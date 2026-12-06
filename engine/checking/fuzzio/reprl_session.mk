@@ -355,15 +355,18 @@ export PosixReprlTransport.Open(a: &Arena, io: Io, shm_id: str): PosixReprlUnava
         d_fd.Abandon()
         fail PosixReprlUnavailable
     }
-    var shm_opt: ?fs.File = none
-    if shm_id.Len() > 0 {
+    shm_opt: ?fs.File = if shm_id.Len() > 0 {
         shm_path := a.Fmt("/dev/shm/{id}", (id: shm_id)) else { "" }
         if shm_path.Len() > 0 {
             match fs.OpenWith(io, shm_path, fs.ReadWrite) {
-                ok(sf) { shm_opt = some(sf) }
-                err(_) {}
+                ok(sf) { some(sf) }
+                err(_) { none }
             }
+        } else {
+            none
         }
+    } else {
+        none
     }
     return PosixReprlTransport(
         io: io,
