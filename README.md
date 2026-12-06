@@ -265,13 +265,13 @@ All benchmarks were measured on Windows 11 Pro (AMD Ryzen 7 9800X3D, 64 GiB RAM)
 
 Across 15 warmed in-process kernels (independent paired processes, alternating engine order), Octavian `v0.1.1`'s geometric-mean time relative to V8 `14.6` improved from **`5.46x`** (`v0.1.0`) to **`4.60x`** via guarded hot-call leaf inlining and RegExp short-miss prefiltering. Octavian beats V8 on **2 of 15** warmed kernels (`try-catch` `15.0 ms` vs `48.0 ms` — **`3.20x` faster**; `json-keys` `65.0 ms` vs `73.0 ms` — **`1.12x` faster**):
 
-| Warmed workload | Octavian `v0.1.0` | Octavian `v0.1.1` | Node.js / V8 14.6 | `v0.1.1` improvement |
+| Warmed workload | Octavian `v0.1.0` | Octavian `v0.1.1` | Node.js / V8 14.6 | 
 |---|---:|---:|---:|---:|
-| Original `call` kernel | 6.500 ms | **0.583 ms** | 0.167 ms | **`11.14x` faster** |
-| `call` (changing inputs) | 2.281 ms | **0.859 ms** | 0.074 ms | **`2.65x` faster** |
-| `rx-exec` (RegExp) | 223.5 ms | **207.5 ms** | 18.0 ms | **`1.08x` faster** |
-| Held-out Acorn 8.19.0 parse | 0.418 ms | **0.387 ms** | 0.0037 ms | **`1.08x` faster** |
-| **15-kernel geometric mean vs V8** | `5.46x` V8 | **`4.60x` V8** | `1.00x` | **`1.19x` faster** |
+| Original `call` kernel | 6.500 ms | **0.583 ms** | 0.167 ms 
+| `call` (changing inputs) | 2.281 ms | **0.859 ms** | 0.074 ms
+| `rx-exec` (RegExp) | 223.5 ms | **207.5 ms** | 18.0 ms 
+| Held-out Acorn 8.19.0 parse | 0.418 ms | **0.387 ms** | 0.0037 ms 
+| **15-kernel geometric mean vs V8** | `5.46x` V8 | **`4.60x` V8** 
 
 ### Cold process wall-clock time (startup + execution, idle machine)
 
