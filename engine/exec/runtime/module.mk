@@ -1,0 +1,231 @@
+// Why: static and dynamic ES module loading must intercept built-in synthetic modules
+// before delegating resolution and loading to HostModuleHooks.
+// What: HasModuleLoader, ResolveModuleNamespace, ResolveModuleNamespaceFrom,
+// LoadImportedModule, and PerformDynamicImportAt.
+// How: resolves `"octavian:agents"` directly when enabled and otherwise forwards referrer,
+// specifier, and phase information through HostModuleHooks and module_eval.mk.
+
+import oct_heap.word
+
+/// Reads UTF-8 bytes of JS string `s` into `a` (or returns none on OOM/non-string).
+ReadJsStringUtf8(env: mut Env, a: &Arena, s: word.Value): ?str from a {
+    if !word.IsString(s) {
+        return none
+    }
+    flat := env.s.Flatten(word.RefIndex(s)) else { return none }
+    cl := env.s.Cells()
+    span := cl.SpanOf(flat) else { return none }
+    var buf := a.Slice[u8](Cast[int](span.len)) else { return none }
+    cl.ReadBytes(span.idx, span.size, span.off, mut buf[..])
+    s_utf8 := str.From(buf[..]) else { return none }
+    return some(s_utf8)
+}
+
+/// Returns true when any module loader (`env.module_hooks`, `host_load_module_fn`, or `octavian:agents`) is active.
+export HasModuleLoader(env: &Env): bool {
+    return env.module_hooks.IsSome() || env.jobs.host_load_module_fn.IsSome() || env.jobs.AgentsModule()
+}
+
+/// Resolves module specifier `specifier` to its Module Namespace object (or sentinel on throw),
+/// checking synthetic `"octavian:agents"` BEFORE `HostLoadImportedModule`.
+export ResolveModuleNamespace(env: mut Env, specifier: str): word.Value {
+    return ResolveModuleNamespaceFrom(env, 0, specifier)
+}
+
+/// Resolves `specifier` relative to `referrer_id` (`0` = root/script) to its Module Namespace object.
+export ResolveModuleNamespaceFrom(env: mut Env, referrer_id: u32, specifier: str): word.Value {
+    // 1. Synthetic `octavian:agents` interception precedes host hook whenever cluster `agents_module` is enabled.
+    if env.jobs.AgentsModule() && specifier == "octavian:agents" {
+        if pin := env.jobs.agents_module_ns_pin {
+            cached := GetPinnedJobRoot(&*env, pin)
+            if cached != word.Undefined {
+                return cached
+            }
+        }
+        builder := env.jobs.oct_agents_build_fn else {
+            return ThrowIn(env, ErrorKind.TypeError, "octavian:agents module builder is not installed")
+        }
+        ns := builder(env)
+        if word.IsSentinel(ns) {
+            return ns
+        }
+        t := ReserveTopWith(env, [ns][..]) else {
+            return word.Exc
+        }
+        defer Release(env, t)
+        if pin := env.jobs.agents_module_ns_pin {
+            SetPinnedJobRoot(env, pin, t.Load(&*env.vs, 0))
+        } else if new_pin := PinJobRoot(env, t.Load(&*env.vs, 0)) {
+            env.jobs.agents_module_ns_pin = some(new_pin)
+        }
+        return t.Load(&*env.vs, 0)
+    }
+
+    // 2. HostModuleHooks (`resolve_module` + `load_module`).
+    if mh := env.module_hooks {
+        if res_fn := mh.resolve_module {
+            spec_atom := env.s.InternBytes(env.atoms, specifier.AsBytes()) else {
+                return Fault(env, OutOfMemory)
+            }
+            var mod_id: u32 = 0
+            st := res_fn(mh.host, mh.ctx, env, referrer_id, word.EncodeStringUnchecked(spec_atom), word.Undefined, mut mod_id)
+            if st == HostModuleStatus.Terminate {
+                return word.Term
+            }
+            if st == HostModuleStatus.Throw {
+                MaterializePendingError(env)
+                return word.Exc
+            }
+            if st == HostModuleStatus.Ok {
+                return LoadAndEvalHostModule(env, mod_id)
+            }
+        }
+    }
+
+    // 3. Otherwise forward to legacy HostLoadImportedModule hook (`06 6.1`).
+    env.jobs.host_load_module_calls = env.jobs.host_load_module_calls +% 1
+    if hook := env.jobs.host_load_module_fn {
+        if loaded := hook(env, env.jobs.host_load_module_ctx, specifier) {
+            return loaded
+        }
+    }
+    return ThrowIn(env, ErrorKind.TypeError, "Cannot resolve imported module")
+}
+
+/// ECMA-262 16.2.1.8 HostLoadImportedModule (referrer, specifier, state).
+/// If `resolve_cap_promise` is a pending Promise cell (or `undefined`), settles it with the resolved namespace or
+/// thrown error; returns the resolved namespace object when `promise_word` is `undefined`.
+export LoadImportedModule(env: mut Env, specifier_word: word.Value, promise_word: word.Value): word.Value {
+    // Slots: 0=specifier, 1=promise, 2=resolved_ns_or_err
+    t := ReserveTopWith(env, [specifier_word, promise_word, word.Undefined][..]) else {
+        return word.Exc
+    }
+    defer Release(env, t)
+
+    sw := ToString(env, t.Load(&*env.vs, 0))
+    if sw == word.Term {
+        return word.Term
+    }
+    var has_err := false
+    if sw != word.Exc {
+        t.Store(mut *env.vs, 0, sw)
+        var sc := env.scratch.Sub() else {
+            return Fault(env, OutOfMemory)
+        }
+        defer sc.Free()
+        spec_opt := ReadJsStringUtf8(env, &sc, t.Load(&*env.vs, 0))
+        if spec_str := spec_opt {
+            res := ResolveModuleNamespace(env, spec_str)
+            if res == word.Term {
+                return word.Term
+            }
+            if res != word.Exc {
+                t.Store(mut *env.vs, 2, res)
+            } else {
+                ev := TakePending(env)
+                t.Store(mut *env.vs, 2, ev)
+                has_err = true
+            }
+        } else {
+            _ = ThrowIn(env, ErrorKind.TypeError, "Invalid module specifier string")
+            ev := TakePending(env)
+            t.Store(mut *env.vs, 2, ev)
+            has_err = true
+        }
+    } else {
+        ev := TakePending(env)
+        t.Store(mut *env.vs, 2, ev)
+        has_err = true
+    }
+
+    pw := t.Load(&*env.vs, 1)
+    if pw == word.Undefined {
+        if has_err {
+            env.s.agent_cx.pending = t.Load(&*env.vs, 2)
+            return word.Exc
+        }
+        return t.Load(&*env.vs, 2)
+    }
+    if word.IsObject(pw) {
+        if has_err {
+            return RejectPromise(env, word.RefIndex(pw), t.Load(&*env.vs, 2))
+        }
+        return FulfillPromise(env, word.RefIndex(pw), t.Load(&*env.vs, 2))
+    }
+    return word.Undefined
+}
+
+/// ECMA-262 13.3.10.1 EvaluateImportCall (`import(specifier, options)`).
+export PerformDynamicImportAt(env: mut Env, spec_word: word.Value, opts_word: word.Value, phase: u32): word.Value {
+    _ = phase
+    // 0. If host installed `env.module_hooks.import_dynamic`, delegate directly (returning its Promise or sentinel).
+    if mh := env.module_hooks {
+        if imp_fn := mh.import_dynamic {
+            res := imp_fn(mh.host, mh.ctx, env, 0, spec_word, opts_word)
+            if res == word.Exc {
+                MaterializePendingError(env)
+            }
+            return res
+        }
+    }
+    // 1. Reserve temporaries: 0=PromiseCtor/[[Promise]], 1=[[Resolve]], 2=[[Reject]], 3=specifier
+    t := ReserveTopWith(env, [word.Undefined, word.Undefined, word.Undefined, spec_word][..]) else {
+        return word.Exc
+    }
+    defer Release(env, t)
+    pctor := PromiseConstructorOf(&*env)
+    t.Store(mut *env.vs, 0, pctor)
+    // 2. Let promiseCapability be ! NewPromiseCapability(%Promise%).
+    made := NewPromiseCapability(env, &t, 0, false)
+    if word.IsSentinel(made) {
+        return made
+    }
+    // 3. Let specifierString be Completion(ToString(specRef)).
+    // 4. IfAbruptRejectPromise(specifierString, promiseCapability).
+    sw := ToString(env, t.Load(&*env.vs, 3))
+    if sw == word.Term {
+        return word.Term
+    }
+    if sw == word.Exc {
+        err_v := TakePending(env)
+        rej := CapReject(env, &t, 0, err_v)
+        if word.IsSentinel(rej) {
+            return rej
+        }
+        return t.Load(&*env.vs, 0)
+    }
+    t.Store(mut *env.vs, 3, sw)
+    var sc := env.scratch.Sub() else {
+        return Fault(env, OutOfMemory)
+    }
+    defer sc.Free()
+    spec_opt := ReadJsStringUtf8(env, &sc, t.Load(&*env.vs, 3))
+    spec_str := spec_opt else {
+        _ = ThrowIn(env, ErrorKind.TypeError, "Invalid module specifier string")
+        err_v := TakePending(env)
+        rej := CapReject(env, &t, 0, err_v)
+        if word.IsSentinel(rej) {
+            return rej
+        }
+        return t.Load(&*env.vs, 0)
+    }
+    // 5. Perform HostLoadImportedModule(referrer, specifierString, ~empty~, promiseCapability).
+    ns := ResolveModuleNamespace(env, spec_str)
+    if ns == word.Term {
+        return word.Term
+    }
+    if ns == word.Exc {
+        err_v := TakePending(env)
+        rej := CapReject(env, &t, 0, err_v)
+        if word.IsSentinel(rej) {
+            return rej
+        }
+        return t.Load(&*env.vs, 0)
+    }
+    res := CapResolve(env, &t, 0, ns)
+    if word.IsSentinel(res) {
+        return res
+    }
+    // 6. Return promiseCapability.[[Promise]].
+    return t.Load(&*env.vs, 0)
+}

@@ -1,0 +1,18 @@
+# Known pathological RegExp backtracking cases routed to the linear automaton.
+# Each case runs on subjects of 10^3 and 10^6 characters to verify linear step scaling.
+#
+# One case per line, tab-separated: pattern, flags, head, unit, tail, source.
+(a+)+b		b	a	!	OWASP
+([a-zA-Z]+)*b		b	a	!	OWASP
+(a|aa)+b		b	a	!	OWASP
+(a|a?)+b			a	!b	OWASP
+(.*a){12}			a	!	OWASP
+^(([a-z])+.)+[A-Z]([a-z])+$			a	!	OWASP
+(a*)*b			a	!b	V8 2021
+a?a?a?a?a?a?a?a?a?a?aaaaaaaaaab		b	a	!	Cox 2007
+\s+$			 	x	SO 2016
+.*(?:.*=.*)x		x	=	!	Cloudflare 2019
+(\w+\s?)+$			a	!	Davis 2018
+(x+x+)+y		y	x	!	Davis 2018
+(\d+|\d+\.)+%		%	1	!	Davis 2018
+(?:a|b|ab)*c	i		aB	!c	Davis 2018
