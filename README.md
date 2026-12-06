@@ -1,6 +1,19 @@
-# Octavian
+<p align="center">
+  <img src="doc/assets/octavian-logo.jpg" alt="Octavian" width="220">
+</p>
 
-Octavian is a fast, memory-safe JavaScript and TypeScript engine written exclusively in [Mk](https://github.com/zerodayokay/Mk-Lang), with zero C in the engine and zero external runtime dependencies.
+<h1 align="center">Octavian</h1>
+
+<p align="center">
+  A fast, memory-safe JavaScript and TypeScript engine written exclusively in <a href="https://github.com/zerodayokay/Mk-Lang">Mk</a>, with zero C in the engine and zero external runtime dependencies.
+</p>
+
+<p align="center">
+  <a href="https://github.com/zerodayokay/Octavian/actions/workflows/ci.yml"><img src="https://github.com/zerodayokay/Octavian/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License"></a>
+  <a href="doc/conformance.md"><img src="https://img.shields.io/badge/Test262-96.92%25-brightgreen" alt="Test262"></a>
+  <a href="doc/security.md"><img src="https://img.shields.io/badge/unsafe%20blocks-90%20(0%20in%20core)-emerald" alt="Unsafe Perimeter"></a>
+</p>
 
 ## Documentation
 
