@@ -7,19 +7,27 @@ import std.atomic
 import std.fs
 
 struct CrashRaceState {
+    ready: atomic.Atomic[u32]
     stop: atomic.Atomic[u32]
     ops: atomic.Atomic[u32]
 }
 
-CrashReaderWorker(st: &CrashRaceState) {
+CrashReaderWorker(io: Io, st: &CrashRaceState) {
+    // release; pairs with acquire wait in test setup
+    _ = st.ready.FetchAdd(1, atomic.Release)
+    var spin: u32 = 0
     // acquire; pairs with release in test teardown
     for st.stop.Load(atomic.Acquire) == 0 {
         _ = ReadCrashU64(0)
         _ = WriteCrashU32(8, 0x1234_5678)
         var tmp: [8]u8 = [0; 8]
         _ = ReadCrashBytes(0, mut tmp[..])
-        // relaxed; telemetry counter
-        _ = st.ops.FetchAdd(1, atomic.Relaxed)
+        // release; pairs with acquire wait before test teardown
+        _ = st.ops.FetchAdd(1, atomic.Release)
+        spin = spin +% 1
+        if (spin & 15) == 0 {
+            _ = io.Yield() else {}
+        }
     }
 }
 
@@ -103,18 +111,33 @@ test "fault CloseCrashRecord drains active-accessor refcount without UAF under c
     }
     defer fs.Remove(sys.io, tmp_path) else {}
 
-    var st := CrashRaceState(stop: atomic.Atomic[u32].New(0), ops: atomic.Atomic[u32].New(0))
+    var st := CrashRaceState(
+        ready: atomic.Atomic[u32].New(0),
+        stop: atomic.Atomic[u32].New(0),
+        ops: atomic.Atomic[u32].New(0),
+    )
     scope sc := sys.io.Scope() {
-        sc.go CrashReaderWorker(&st)
-        sc.go CrashReaderWorker(&st)
+        sc.go CrashReaderWorker(sys.io, &st)
+        sc.go CrashReaderWorker(sys.io, &st)
+        // Wait until both reader tasks are scheduled before racing Open/Close.
+        // acquire; pairs with release FetchAdd in CrashReaderWorker
+        for st.ready.Load(atomic.Acquire) < 2 {
+            _ = sys.io.Yield() else {}
+        }
         for iter in 0..32 {
             _ = iter
             Assert(OpenCrashRecord(tmp_path, 4096))
             Assert(WriteCrashU64(0, 0xCAFE_BABE_DEAD_BEEF))
+            _ = sys.io.Yield() else {}
             Assert(CloseCrashRecord())
             Assert(CrashRecordActiveAccessors() == 0)
             // Duplicate close must return false cleanly.
             Assert(!CloseCrashRecord())
+        }
+        // Wait until concurrent readers record at least one operation before stopping.
+        // acquire; pairs with release FetchAdd in CrashReaderWorker
+        for st.ops.Load(atomic.Acquire) == 0 {
+            _ = sys.io.Yield() else {}
         }
         // release; pairs with acquire load in CrashReaderWorker
         st.stop.Store(1, atomic.Release)
