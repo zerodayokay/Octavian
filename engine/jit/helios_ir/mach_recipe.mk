@@ -4,6 +4,7 @@
 // How: each 8-byte Recipe tags how to materialize one value (including 64-bit XMM scalars
 // and boxed cage indices); MachAllocBuild validates every recipe via IsWellFormed.
 
+/// Materialization tag for a deoptimization exit value recipe.
 export enum RecipeTag: u8 {
     /// `undefined` (also every dead register's cell).
     Undefined

@@ -4,6 +4,7 @@
 // How: Location encodes None, Gpr, Xmm, rbp-relative 8-byte Slot offsets (slot -3 is
 // [rbp-24] for the closure), or MachFunc constant-table indices for rematerialization.
 
+/// Storage kind of a machine operand location.
 export enum LocKind: u8 {
     /// No location: an unassigned operand, a dead value.
     None

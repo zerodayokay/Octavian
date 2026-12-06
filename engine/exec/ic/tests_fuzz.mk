@@ -20,11 +20,11 @@ FuzzStep(t: &StubTable, heads: &[FuzzSites]atomic.Atomic[u32], step: []u8) {
     } else if action == 2 {
         // A corrupted index from a site: any 32 bits.
         index := u32(step[2]) | (u32(step[3]) << 8) | (u32(step[4]) << 16) | (u32(step[5]) << 24)
-        // INVARIANT: a masked index names a whole record of the site's kind
+        // INVARIANT IC: a masked index names a whole record of the site's kind
         Assert(t.Record(index).kind == t.kind)
-        // INVARIANT: an index and its masked value name the same record
+        // INVARIANT IC: an index and its masked value name the same record
         Assert(t.RecordAddr(index) == t.RecordAddr(index & (FuzzRecords - 1)))
-        // INVARIANT: an index and its masked value read the same params
+        // INVARIANT IC: an index and its masked value read the same params
         Assert(t.Record(index).Param(step[6]) == t.Record(index & (FuzzRecords - 1)).Param(step[6]))
         _ = t.OpByte(index)
     } else {
@@ -43,16 +43,16 @@ FuzzAppend(t: &StubTable, head: &atomic.Atomic[u32], step: []u8) {
     got := TryAppend(t, head, case_id, op_count, step[2..], ps[0..n_params], max_len)
     bad := int(op_count) > MaxStubOps || n_params > MaxStubParams || case_id >= CaseMegamorphic
     if bad {
-        // INVARIANT: a stub past the limits or with a reserved case id is refused and changes nothing
+        // INVARIANT IC: a stub past the limits or with a reserved case id is refused and changes nothing
         Assert(got == GotBadStub && LoadHead(head) == before)
     } else if got >= i64(FirstStub) {
         r := t.Record(Trunc[u32](got))
-        // INVARIANT: a chain only grows at its head by a whole, linked record
+        // INVARIANT IC: a chain only grows at its head by a whole, linked record
         Assert(r.next == before && r.case_id == case_id && r.op_count == op_count && int(r.param_count) == n_params)
-        // INVARIANT: a chain only grows at its head by a whole, linked record
+        // INVARIANT IC: a chain only grows at its head by a whole, linked record
         Assert(u32(r.chain_len) <= max_len)
     } else {
-        // INVARIANT: a chain only grows at its head by a whole, linked record
+        // INVARIANT IC: a chain only grows at its head by a whole, linked record
         Assert(got != GotBadStub && LoadHead(head) == before)
     }
 }
@@ -66,24 +66,24 @@ FuzzCheck(t: &StubTable, heads: &[FuzzSites]atomic.Atomic[u32]) {
         var cur := LoadHead(&heads[i])
         var len: u8 = 0
         for IsStubIndex(cur) {
-            // INVARIANT: every record handed out is on one live chain or retired, none lost
+            // INVARIANT IC: every record handed out is on one live chain or retired, none lost
             Assert(cur < FuzzRecords && !live[int(cur)] && !IsRetired(t, cur))
             live[int(cur)] = true
             live_count += 1
             r := t.Record(cur)
-            // INVARIANT: a masked index names a whole record of the site's kind
+            // INVARIANT IC: a masked index names a whole record of the site's kind
             Assert(r.kind == t.kind && r.case_id < CaseMegamorphic && r.chain_len >= 1)
-            // INVARIANT: a chain only grows at its head by a whole, linked record
+            // INVARIANT IC: a chain only grows at its head by a whole, linked record
             Assert(len == 0 || r.chain_len + 1 == len)
             len = r.chain_len
             cur = r.next
         }
-        // INVARIANT: a chain only grows at its head by a whole, linked record
+        // INVARIANT IC: a chain only grows at its head by a whole, linked record
         Assert(cur == GenericStub || cur == MegamorphicStub)
     }
     // relaxed; pairs with nothing: one task made every record this census counts
     handed := t.next_record.Load(atomic.Relaxed) - FirstStub
-    // INVARIANT: every record handed out is on one live chain or retired, none lost
+    // INVARIANT IC: every record handed out is on one live chain or retired, none lost
     Assert(live_count + t.RetiredCount() == handed && RetiredLen(t) == t.RetiredCount())
 }
 
@@ -93,7 +93,7 @@ FuzzIcIndex(data: []u8) {
     }
     kind := data[0] % Trunc[u8](StubKindCount)
     var t := StubTable.New(kind, FuzzRecords, FuzzOpBytes) else {
-        // INVARIANT: a table of a kind below 8 and power-of-two sizes is always made
+        // INVARIANT IC: a table of a kind below 8 and power-of-two sizes is always made
         Assert(false)
         return
     }
@@ -110,7 +110,7 @@ FuzzIcIndex(data: []u8) {
         off += 8
     }
     retired := t.RetiredCount()
-    // INVARIANT: every record handed out is on one live chain or retired, none lost
+    // INVARIANT IC: every record handed out is on one live chain or retired, none lost
     Assert(t.Release() == retired)
 }
 

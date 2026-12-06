@@ -109,7 +109,8 @@ export Rt.GenericSwitchStr(h: mut roots.Heap, vs: mut stack.VmStack, fp: u64, pc
 }
 
 // ECMA-262 14.15.3 Evaluation (sec-try-statement-runtime-semantics-evaluation)
-// ECMA-262 `finally` completion handling (TryStatement : try Block Finally, step 3: when the Finally completes normally, the completion is the Block's): the completion (`kind`, `val`) Lumen
+// ECMA-262 14.15.3 Evaluation (sec-try-statement-runtime-semantics-evaluation)
+// `finally` completion handling (step 3: when the Finally completes normally, the completion is the Block's): the completion (`kind`, `val`) Lumen
 // kept in two registers (gen_try.mk's TryFinally) goes on as it was interrupted.
 /// SwitchCompletion's fallback (frame form): a throw puts `val` back in `cx.pending` and raises EXC; a jump route
 /// (kind CompletionJumpBase + i) goes to its case's target; a normal completion (no case) to the default, past the

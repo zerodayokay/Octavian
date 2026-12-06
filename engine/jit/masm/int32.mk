@@ -2,6 +2,7 @@
 // What: `Glint.AddInt32`, `Glint.SubInt32`, `Glint.AddInt32Imm`, `Glint.SubInt32Imm`, and `Glint.MulInt32`.
 // How: Emits 32-bit ALU operations branching on `Cond.O`, routes constant immediates through `Glint.ScriptImm` for blinding, and guards `MulInt32` against `0 * negative` or `negative * 0`.
 
+/// `add dst32, src32; jo overflow`. Clobbers the flags. O(1).
 export Glint.AddInt32(mut self, dst: Gpr, src: Gpr, overflow: Label) {
     if self.Free(dst) {
         self.code.enc.AluRR(AluOp.Add, Width.W32, dst, src)

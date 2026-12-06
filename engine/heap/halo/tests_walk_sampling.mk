@@ -53,12 +53,12 @@ impl RootSource for HwTestSource {
 }
 
 HwSampleObserver(ctx: uint, c: &cx.Cx, sample: &AllocSample) {
-    // INVARIANT: test-only allocation sampling callback assertion.
+    // INVARIANT TEST: test-only allocation sampling callback assertion.
     Assert(ctx == 0x5A11_7E57 && sample.size_bytes > 0 && sample.sampled_bytes > 0 && sample.lumen_fp == c.lumen_fp && sample.vm_sp == c.vm_sp && sample.entry_top == c.entry_top)
 }
 
 HwSampleStackObserver(ctx: uint, c: &cx.Cx) {
-    // INVARIANT: test-only allocation sampling stack hook assertion.
+    // INVARIANT TEST: test-only allocation sampling stack hook assertion.
     Assert(ctx == 0x5A11_7E57 && c.entry_top >= Trunc[uint](c.vm_sp))
 }
 

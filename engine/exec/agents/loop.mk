@@ -765,7 +765,7 @@ export AgentLoop.FireTimers(mut self, now_ns: u64): bool {
 // turn calls `RunJob` and `MicrotaskCheckpoint`, each after the last one returned, and no Mk activation outlives the job
 // that entered it, so both are clear here.
 AgentLoop.EnterJob(mut self) {
-    // INVARIANT: Run's turn enters one job at a time, and an activation's entry record is popped before it returns.
+    // INVARIANT JOB: Run's turn enters one job at a time, and an activation's entry record is popped before it returns.
     Assert(!self.in_job && self.ag.Cx().entry_top == 0)
     self.in_job = true
 }

@@ -121,7 +121,7 @@ export ReserveTopWith(env: mut Env, init: []word.Value): ?Temps {
 export Release(env: mut Env, t: Temps) {
     cur := env.vs.ReadFrameCell(t.fp, stack.CellArgc)
     if build.Profile != build.ProfileKind.Release {
-        // INVARIANT: reservations nest; a body releases its own before its caller releases the outer one.
+        // INVARIANT TEMPS: reservations nest; a body releases its own before its caller releases the outer one.
         Assert(cur == t.first -% stack.CellArgsBase +% t.count)
     }
     if t.pushed {

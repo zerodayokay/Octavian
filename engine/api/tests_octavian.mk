@@ -252,7 +252,7 @@ BodyTwoClusters(e: mut Engine, sc: &Scope, st: mut ClusterTestState) {
         st.agent_cluster_ok = aref.cluster == c1.Id()
         e.RootScope().go CloseMovedAgent(ag)
 
-        // INVARIANT: ClusterOptions.Default disables spectre_index_mask by default.
+        // INVARIANT API: ClusterOptions.Default disables spectre_index_mask by default.
         Assert(!c1.SpectreIndexMask())
         // The second cluster sets regex_step_limit, which its record keeps; the default is off.
         var limited := ClusterOptions.Default()
@@ -263,7 +263,7 @@ BodyTwoClusters(e: mut Engine, sc: &Scope, st: mut ClusterTestState) {
             st.ok = false
             return
         }
-        // INVARIANT: Cluster retains explicit spectre_index_mask: true from ClusterOptions.
+        // INVARIANT API: Cluster retains explicit spectre_index_mask: true from ClusterOptions.
         Assert(c2.SpectreIndexMask())
         st.live_after_c2 = e.LiveReservations()
         st.distinct_cluster_ids = c2.Id() != c1.Id() && c1.RegexStepLimit() == 0 && c2.RegexStepLimit() == 5000

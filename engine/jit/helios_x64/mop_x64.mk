@@ -5,6 +5,7 @@
 // How: distinguishes straight-line rows encoded by IselEncode from macro opcodes
 // expanded in compile_macros*.mk, tracking read/write flag behavior and AVX2 width.
 
+/// Closed x86-64 machine opcode set used by Helios instruction selection and encoding.
 export enum MopX64: u16 {
     /// `mov r32, r32`: Copies the low 32 bits of a use, zero-extending (also Word64 to Int32 truncation).
     Mov32

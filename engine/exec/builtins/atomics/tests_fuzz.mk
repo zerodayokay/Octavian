@@ -37,7 +37,7 @@ FuzzAtomics(data: []u8) {
     held := AtomicsOnFixedHeap(data) else {
         return
     }
-    // INVARIANT: every Atomics op on legal offsets over a SharedArrayBuffer finishes without panic or misalignment.
+    // INVARIANT FUZZ: every Atomics op on legal offsets over a SharedArrayBuffer finishes without panic or misalignment.
     Assert(held)
 }
 
