@@ -1,0 +1,1 @@
+function s() { for (const x of y) { try { return x } finally { z() } } }

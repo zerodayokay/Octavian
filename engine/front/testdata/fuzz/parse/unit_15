@@ -1,0 +1,1 @@
+function w(o) { return o?.a?.[b]?.(c) ?? o.d?.e }

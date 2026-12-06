@@ -1,0 +1,1 @@
+function bb(o, k) { let {} = o; let {[k]: a, 0: b, c = 1} = o; delete o[k]; delete o.p; return a + b + c }

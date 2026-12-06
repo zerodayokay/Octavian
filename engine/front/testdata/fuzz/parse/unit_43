@@ -1,0 +1,1 @@
+function bm(v, o) { [o.a, o[v] = 1, ...o.r] = v; ({p: o.q, [v]: o.u = 2, ...o.s} = v); let {...t} = v; return t }

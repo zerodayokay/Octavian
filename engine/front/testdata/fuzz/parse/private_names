@@ -1,0 +1,1 @@
+class C { #a = 1; static #b() {} get #c() {} m() { return #a in this && this.#a } }

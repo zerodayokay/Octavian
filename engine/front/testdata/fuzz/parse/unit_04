@@ -1,0 +1,1 @@
+function k() { let x = 1; const y = x + 1; { let z = y; x = z } return x }

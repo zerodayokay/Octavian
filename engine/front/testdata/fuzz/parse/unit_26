@@ -1,0 +1,1 @@
+function ah(xs) { a: for (const x of xs) { for (const y of x) { try { if (y) continue a; break a } finally { f(y) } } } }

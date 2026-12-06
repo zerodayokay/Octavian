@@ -1,0 +1,1 @@
+function bd(xs) { for (const [a, b] of xs) { if (a) break; } let [c] = xs; return new F(...xs) + f(...xs) + c }

@@ -1,0 +1,1 @@
+function bc(o) { with (g()) { typeof x; delete y; z = 1; w++ } return o?.m() + o?.[1]?.n() }

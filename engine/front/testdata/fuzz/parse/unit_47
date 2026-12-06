@@ -1,0 +1,1 @@
+function bp() { return (o) => { with (o) { return arguments } } }

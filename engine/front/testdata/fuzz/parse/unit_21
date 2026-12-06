@@ -1,0 +1,1 @@
+function ac(o) { with (o) { x = y + 1; var z = x } return z }

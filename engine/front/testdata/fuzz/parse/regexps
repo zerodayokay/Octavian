@@ -1,0 +1,1 @@
+x = /[/]\//gimsuy; y = a / b / c; z = /(?<n>a)\k<n>/v; w = /=/; q = }/re/

@@ -1,0 +1,63 @@
+// Why: verify that all 25 defs/arith definitions record valid Sem without errors or duplicate
+// fallbacks.
+//
+// What: unit test exercising every arithmetic, bitwise, unary, and conversion builder.
+//
+// How: runs each builder on a fresh Sem and checks case counts, slot kinds, and fallback names.
+
+import spectrum.sem
+
+test "defs/arith builds all 22 definitions cleanly with distinct fallbacks" (sys: &System) {
+    Assert(Layer() >= 1)
+    var s := sem.Sem.New(sys.arena)
+    Add(mut s)
+    Assert(!s.Failed() && s.CaseCount() == 4 && s.Fallback() == "GenericAdd")
+    Sub(mut s)
+    Assert(!s.Failed() && s.Fallback() == "GenericSub")
+    Mul(mut s)
+    Assert(!s.Failed() && s.Fallback() == "GenericMul")
+    Div(mut s)
+    Assert(!s.Failed() && s.Fallback() == "GenericDiv")
+    Mod(mut s)
+    Assert(!s.Failed() && s.Fallback() == "GenericMod")
+    Exp(mut s)
+    Assert(!s.Failed() && s.Fallback() == "GenericExp")
+    BitAnd(mut s)
+    Assert(!s.Failed() && s.Fallback() == "GenericBitAnd")
+    BitOr(mut s)
+    Assert(!s.Failed() && s.Fallback() == "GenericBitOr")
+    BitXor(mut s)
+    Assert(!s.Failed() && s.Fallback() == "GenericBitXor")
+    Shl(mut s)
+    Assert(!s.Failed() && s.Fallback() == "GenericShl")
+    Sar(mut s)
+    Assert(!s.Failed() && s.Fallback() == "GenericSar")
+    Shr(mut s)
+    Assert(!s.Failed() && s.CaseCount() == 2 && s.Fallback() == "GenericShr")
+    Neg(mut s)
+    Assert(!s.Failed() && s.Fallback() == "GenericNeg")
+    BitNot(mut s)
+    Assert(!s.Failed() && s.Fallback() == "GenericBitNot")
+    Inc(mut s)
+    Assert(!s.Failed() && s.Fallback() == "GenericInc")
+    Dec(mut s)
+    Assert(!s.Failed() && s.Fallback() == "GenericDec")
+    ToNumber(mut s)
+    Assert(!s.Failed() && s.CaseCount() == 2 && s.Fallback() == "GenericToNumber")
+    ToNumeric(mut s)
+    Assert(!s.Failed() && s.CaseCount() == 3 && s.Fallback() == "GenericToNumeric")
+    ToString(mut s)
+    Assert(!s.Failed() && s.CaseCount() == 1 && s.Fallback() == "GenericToString")
+    ToPropertyKey(mut s)
+    Assert(!s.Failed() && s.CaseCount() == 2 && s.Fallback() == "GenericToPropertyKey")
+    Not(mut s)
+    Assert(!s.Failed() && s.CaseCount() == 2 && s.Fallback() == "GenericNot")
+    TypeOf(mut s)
+    Assert(!s.Failed() && s.CaseCount() == 1 && s.Fallback() == "GenericTypeOf")
+    AddImm(mut s)
+    Assert(!s.Failed() && s.CaseCount() == 2 && s.SlotKindVal() == sem.SlotKind.Arith && s.Fallback() == "GenericAddImm")
+    SubImm(mut s)
+    Assert(!s.Failed() && s.CaseCount() == 2 && s.SlotKindVal() == sem.SlotKind.Arith && s.Fallback() == "GenericSubImm")
+    ToObject(mut s)
+    Assert(!s.Failed() && s.CaseCount() == 1 && s.Fallback() == "GenericToObject")
+}

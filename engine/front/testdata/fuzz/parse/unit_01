@@ -1,0 +1,1 @@
+function f(x, y) { return x < y ? x : y } f(1, 2); f.call(null, 3, 4);

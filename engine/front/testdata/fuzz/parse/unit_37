@@ -1,0 +1,1 @@
+function bh(a = 1, {b} = {}, ...c) { var d = a; let e = b; { let f = c; d = f } return a + b + c + d + e }

@@ -1,0 +1,1 @@
+function be() { let t = 0; const h = () => { t = 1; return t }; const o = {get a() { return 1 }, set a(v) {}, [k]() {}}; return h() + o.a + t }

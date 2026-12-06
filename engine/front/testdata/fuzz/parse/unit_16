@@ -1,0 +1,1 @@
+function x(a = 1, {b, c: [d, ...e]} = {}, ...f) { return a + b + d + e.length + f.length }

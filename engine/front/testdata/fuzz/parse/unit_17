@@ -1,0 +1,1 @@
+function y() { let [a, b = 2, , ...c] = z; ({p: a, q: b = 3, ...c} = z); [a, b] = [b, a]; return a }

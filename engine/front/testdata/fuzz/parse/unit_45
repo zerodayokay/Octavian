@@ -1,0 +1,1 @@
+var p; p ||= function () {}; var q = {'s': function () {}, 1() {}, get [p]() { return 1 }}

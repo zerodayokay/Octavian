@@ -1,0 +1,1 @@
+function ai(v) { var r; switch (v) { case 1: { let t = 1; r = () => t; break } case 2: r = 2; default: r = 3 } return r }

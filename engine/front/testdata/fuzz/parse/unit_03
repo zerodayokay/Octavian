@@ -1,0 +1,1 @@
+function h(a, b) { var c = (a && b || !a) ?? b; c ||= 1; c &&= 2; c ??= 3; return c }

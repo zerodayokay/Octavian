@@ -1,0 +1,1 @@
+function ad() { return arguments.length + arguments[0] }

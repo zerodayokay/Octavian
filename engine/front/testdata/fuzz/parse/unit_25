@@ -1,0 +1,1 @@
+function ag(n) { blk: { if (n) break blk; n = 1 } try { try { n() } finally { if (n) return 1 } } catch { n = 2 } return n }

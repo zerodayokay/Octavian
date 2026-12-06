@@ -1,0 +1,1 @@
+function bo(xs) { for (const x of xs) { try { if (x) continue; return x } finally { xs = 0 } } }

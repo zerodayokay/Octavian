@@ -1,0 +1,1 @@
+function t(a) { do { a-- } while (a > 0); while (a < 3) a++; return a }

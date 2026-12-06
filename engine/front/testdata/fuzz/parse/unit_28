@@ -1,0 +1,1 @@
+function aj(o) { 'x' in o; ~o; -o; +o; void o; o.a++; o[1]--; o.b += 2; o.c ??= 3; return delete o?.d }

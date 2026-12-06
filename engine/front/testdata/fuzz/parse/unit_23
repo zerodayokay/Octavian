@@ -1,0 +1,1 @@
+function ae() { 'use strict'; return new Foo(1, ...bar) instanceof Foo && 'p' in this && /re/g.test(1n) }

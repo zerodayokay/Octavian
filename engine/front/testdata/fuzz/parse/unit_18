@@ -1,0 +1,1 @@
+function z() { var x = 1; var f = function () { return x }; var g = () => this; return f() + g() }

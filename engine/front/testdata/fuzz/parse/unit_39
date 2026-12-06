@@ -1,0 +1,1 @@
+function bj([a, b] = [], c = a) { var a2 = a; for (let i = 0; i < c; i++) { let j = i; a2 += j } return a2 + b }

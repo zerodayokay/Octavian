@@ -1,0 +1,1 @@
+"use strict"; with (a) {} let let = 1; delete x; function f(a, a) {} label: label: ; break; class A extends B { constructor() { super(); } constructor() {} }

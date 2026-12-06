@@ -1,0 +1,1 @@
+function af(o) { let a = 1; { let b = 2; with (o) { for (;;) { if (a + b) break; q = () => b } } } return a }
