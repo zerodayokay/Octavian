@@ -1,0 +1,293 @@
+# Test262 path and ECMAScript feature scope table for Octavian 1.0.
+# test262 commit: 2e58f87d8350ad51224617a041c6e041d52f8444
+# Format:
+#   path    <prefix> | <milestone or -> | <reason>
+#   feature <flag>   | <milestone or -> | <status: 1.0|flag|not 1.0> | <note>
+
+[paths]
+path | intl402/Temporal/ | - | non-iso8601 Temporal calendars and Intl Temporal formatting wait on std.intl (MKH-102, L-268, L-292)
+path | intl402/ | L8 | ECMA-402 Intl suite (L-145, L-310)
+path | staging/ | - | staging proposals outside 1.0 gate (L-310)
+path | annexB/built-ins/RegExp/ | L3 | RegExp enters at L3 (L-145)
+path | annexB/built-ins/TypedArrayConstructors/ | L3 | TypedArray enters at L3 (L-145)
+path | annexB/language/literals/regexp/ | L3 | Annex B RegExp literals enter at L3 (L-145)
+path | annexB/language/expressions/yield/ | L3 | generators/yield refused by L1 emitter, implemented at L3 (L-145, L-221)
+path | annexB/language/statements/class/ | L3 | classes refused by L1 emitter, implemented at L3 (L-145, L-221)
+path | annexB/language/statements/for-await-of/ | L3 | async iteration refused by L1 emitter, implemented at L3 (L-145, L-221)
+path | annexB/built-ins/String/prototype/match/ | L3 | String regex methods enter at L3 (L-145)
+path | annexB/built-ins/String/prototype/matchAll/ | L3 | String regex methods enter at L3 (L-145)
+path | annexB/built-ins/String/prototype/replace/ | L3 | String regex methods enter at L3 (L-145)
+path | annexB/built-ins/String/prototype/replaceAll/ | L3 | String regex methods enter at L3 (L-145)
+path | annexB/built-ins/String/prototype/search/ | L3 | String regex methods enter at L3 (L-145)
+path | annexB/built-ins/String/prototype/split/ | L3 | String regex methods enter at L3 (L-145)
+path | built-ins/RegExp/ | L3 | RegExp enters at L3 (L-145)
+path | built-ins/String/prototype/match/ | L3 | String regex methods enter at L3 (L-145)
+path | built-ins/String/prototype/matchAll/ | L3 | String regex methods enter at L3 (L-145)
+path | built-ins/String/prototype/replace/ | L3 | String regex methods enter at L3 (L-145)
+path | built-ins/String/prototype/replaceAll/ | L3 | String regex methods enter at L3 (L-145)
+path | built-ins/String/prototype/search/ | L3 | String regex methods enter at L3 (L-145)
+path | built-ins/String/prototype/split/ | L3 | String regex methods enter at L3 (L-145)
+path | language/literals/regexp/ | L3 | RegExp literals enter at L3 (L-145)
+path | built-ins/TypedArray/ | L3 | TypedArray enters at L3 (L-145)
+path | built-ins/TypedArrayConstructors/ | L3 | TypedArray enters at L3 (L-145)
+path | built-ins/ArrayBuffer/ | L3 | ArrayBuffer enters at L3 (L-145)
+path | built-ins/DataView/ | L3 | DataView enters at L3 (L-145)
+path | built-ins/BigInt/ | L3 | BigInt enters at L3 (L-145)
+path | built-ins/Promise/ | L3 | Promise enters at L3 (L-145)
+path | built-ins/Proxy/ | L3 | Proxy enters at L3 (L-145)
+path | built-ins/Reflect/ | L3 | Reflect enters at L3 (L-145)
+path | built-ins/Map/ | L3 | Map enters at L3 (L-145)
+path | built-ins/Set/ | L3 | Set enters at L3 (L-145)
+path | built-ins/WeakMap/ | L3 | WeakMap enters at L3 (L-145)
+path | built-ins/WeakSet/ | L3 | WeakSet enters at L3 (L-145)
+path | built-ins/Iterator/ | L3 | Iterator and iterator helpers enter at L3 (L-145)
+path | built-ins/DisposableStack/ | L3 | DisposableStack enters at L3 (L-145)
+path | built-ins/AsyncDisposableStack/ | L3 | AsyncDisposableStack enters at L3 (L-145)
+path | built-ins/SuppressedError/ | L3 | SuppressedError enters at L3 (L-145)
+path | built-ins/AbstractModuleSource/ | L3 | AbstractModuleSource enters with modules at L3 (L-145)
+path | built-ins/MapIteratorPrototype/ | L3 | MapIteratorPrototype enters with Map at L3 (L-145)
+path | built-ins/SetIteratorPrototype/ | L3 | SetIteratorPrototype enters with Set at L3 (L-145)
+path | built-ins/RegExpStringIteratorPrototype/ | L3 | RegExpStringIteratorPrototype enters with RegExp/String regex methods at L3 (L-145)
+path | built-ins/Uint8Array/ | L3 | Uint8Array enters with TypedArray at L3 (L-145)
+path | built-ins/Array/fromAsync/ | L3 | Array.fromAsync enters with async iteration at L3 (L-145)
+path | built-ins/AsyncFunction/ | L3 | AsyncFunction enters at L3 (L-145, L-221)
+path | built-ins/AsyncGeneratorFunction/ | L3 | AsyncGeneratorFunction enters at L3 (L-145, L-221)
+path | built-ins/AsyncGeneratorPrototype/ | L3 | AsyncGeneratorPrototype enters at L3 (L-145, L-221)
+path | built-ins/AsyncIteratorPrototype/ | L3 | AsyncIteratorPrototype enters at L3 (L-145, L-221)
+path | built-ins/AsyncFromSyncIteratorPrototype/ | L3 | AsyncFromSyncIteratorPrototype enters at L3 (L-145, L-221)
+path | built-ins/GeneratorFunction/ | L3 | GeneratorFunction enters at L3 (L-145, L-221)
+path | built-ins/GeneratorPrototype/ | L3 | GeneratorPrototype enters at L3 (L-145, L-221)
+path | built-ins/WeakRef/ | L3 | WeakRef enters at L3 (L-145, L-336)
+path | built-ins/FinalizationRegistry/ | L3 | FinalizationRegistry enters at L3 (L-145, L-336)
+path | built-ins/SharedArrayBuffer/ | L6 | SharedArrayBuffer enters at L6 (L-145)
+path | built-ins/Atomics/ | L6 | Atomics enters at L6 (L-145)
+path | built-ins/Temporal/ | L8 | Temporal enters at L8 (L-145)
+path | built-ins/ShadowRealm/ | L8 | ShadowRealm behind flag at L8 (SC3, L-145)
+path | language/module-code/ | L3 | ES modules refused by L1 emitter, implemented at L3 (L-145, L-221)
+path | language/import/ | L3 | ES module imports implemented at L3 (L-145, L-221)
+path | language/export/ | L3 | ES module exports implemented at L3 (L-145, L-221)
+path | language/statements/class/ | L3 | classes refused by L1 emitter, implemented at L3 (L-145, L-221)
+path | language/expressions/class/ | L3 | classes refused by L1 emitter, implemented at L3 (L-145, L-221)
+path | language/statements/generators/ | L3 | generators refused by L1 emitter, implemented at L3 (L-145, L-221)
+path | language/expressions/generators/ | L3 | generators refused by L1 emitter, implemented at L3 (L-145, L-221)
+path | language/statements/async-function/ | L3 | async functions refused by L1 emitter, implemented at L3 (L-145, L-221)
+path | language/expressions/async-function/ | L3 | async functions refused by L1 emitter, implemented at L3 (L-145, L-221)
+path | language/expressions/async-arrow-function/ | L3 | async arrows refused by L1 emitter, implemented at L3 (L-145, L-221)
+path | language/statements/async-generator/ | L3 | async generators refused by L1 emitter, implemented at L3 (L-145, L-221)
+path | language/expressions/async-generator/ | L3 | async generators refused by L1 emitter, implemented at L3 (L-145, L-221)
+path | language/statements/for-await-of/ | L3 | for-await-of refused by L1 emitter, implemented at L3 (L-145, L-221)
+path | language/statements/using/ | L3 | using declarations enter at L3 (L-145)
+path | language/statements/await-using/ | L3 | await using declarations enter at L3 (L-145)
+path | language/expressions/await/ | L3 | await expressions refused by L1 emitter, implemented at L3 (L-145, L-221)
+path | language/expressions/yield/ | L3 | yield expressions refused by L1 emitter, implemented at L3 (L-145, L-221)
+path | language/expressions/dynamic-import/ | L3 | dynamic import enters with modules at L3 (L-145, L-221)
+path | language/expressions/import.meta/ | L3 | import.meta enters with modules at L3 (L-145, L-221)
+path | language/expressions/super/ | L3 | super enters with classes at L3 (L-145, L-221)
+path | language/expressions/new.target/ | L3 | new.target enters at L3 (L-145)
+path | language/computed-property-names/class/ | L3 | classes refused by L1 emitter, implemented at L3 (L-145, L-221)
+path | language/literals/bigint/ | L3 | BigInt semantics enter at L3 (L-145, L-221)
+path | language/ | L1 | core language syntax and semantics (L-145)
+path | built-ins/ | L1 | core builtins (L-145)
+path | annexB/ | L1 | Annex B web compatibility (L-145)
+path | harness/ | L1 | test262 harness self-tests (L-145)
+
+[features]
+feature | Intl.Era-monthcode | L8 | 1.0 | 
+feature | Intl.Locale-info | L8 | 1.0 | 
+feature | Intl.NumberFormat-v3 | L8 | 1.0 | 
+feature | legacy-regexp | L3 | 1.0 | 
+feature | ShadowRealm | L8 | flag | 
+feature | decorators | L3 | flag | 
+feature | source-phase-imports | L3 | flag | 
+feature | source-phase-imports-module-source | L3 | flag | host
+feature | import-defer | L3 | flag | 
+feature | export-defer | - | not 1.0 | Stage 2.7 with no shipping engine named in the inputs: not in 1.0 (SC3)
+feature | import-text | L3 | flag | 
+feature | immutable-arraybuffer | - | not 1.0 | Stage 2.7: not in 1.0 (SC3)
+feature | import-bytes | - | not 1.0 | Stage 2.7: not in 1.0 (SC3)
+feature | nonextensible-applies-to-private | L3 | flag | 
+feature | await-dictionary | L3 | flag | 
+feature | error-stack-accessor | L3 | 1.0 | 
+feature | Iterator.prototype.join | L3 | 1.0 | 
+feature | AggregateError | L1 | 1.0 | 
+feature | align-detached-buffer-semantics-with-web-reality | L3 | 1.0 | 
+feature | arbitrary-module-namespace-names | L3 | 1.0 | 
+feature | ArrayBuffer | L3 | 1.0 | 
+feature | array-find-from-last | L1 | 1.0 | 
+feature | Array.fromAsync | L3 | 1.0 | 
+feature | Array.prototype.at | L1 | 1.0 | 
+feature | Array.prototype.flat | L1 | 1.0 | 
+feature | Array.prototype.flatMap | L1 | 1.0 | 
+feature | Array.prototype.includes | L1 | 1.0 | 
+feature | Array.prototype.values | L1 | 1.0 | 
+feature | Atomics.pause | L6 | 1.0 | 
+feature | Atomics.waitAsync | L6 | 1.0 | 
+feature | array-grouping | L1 | 1.0 | 
+feature | arraybuffer-transfer | L3 | 1.0 | 
+feature | arrow-function | L1 | 1.0 | 
+feature | async-iteration | L3 | 1.0 | 
+feature | async-functions | L3 | 1.0 | 
+feature | Atomics | L6 | 1.0 | 
+feature | BigInt | L3 | 1.0 | 
+feature | caller | L1 | 1.0 | 
+feature | canonical-tz | L8 | 1.0 | ECMA-402 canonical time zone names
+feature | change-array-by-copy | L1 | 1.0 | 
+feature | class | L3 | 1.0 | 
+feature | class-fields-private | L3 | 1.0 | 
+feature | class-fields-private-in | L3 | 1.0 | 
+feature | class-fields-public | L3 | 1.0 | 
+feature | class-methods-private | L3 | 1.0 | 
+feature | class-static-block | L3 | 1.0 | 
+feature | class-static-fields-private | L3 | 1.0 | 
+feature | class-static-fields-public | L3 | 1.0 | 
+feature | class-static-methods-private | L3 | 1.0 | 
+feature | coalesce-expression | L1 | 1.0 | 
+feature | computed-property-names | L1 | 1.0 | 
+feature | const | L1 | 1.0 | 
+feature | cross-realm | L3 | 1.0 | host
+feature | DataView | L3 | 1.0 | 
+feature | DataView.prototype.getFloat32 | L3 | 1.0 | 
+feature | DataView.prototype.getFloat64 | L3 | 1.0 | 
+feature | DataView.prototype.getInt16 | L3 | 1.0 | 
+feature | DataView.prototype.getInt32 | L3 | 1.0 | 
+feature | DataView.prototype.getInt8 | L3 | 1.0 | 
+feature | DataView.prototype.getUint16 | L3 | 1.0 | 
+feature | DataView.prototype.getUint32 | L3 | 1.0 | 
+feature | DataView.prototype.setUint8 | L3 | 1.0 | 
+feature | default-parameters | L1 | 1.0 | 
+feature | destructuring-assignment | L1 | 1.0 | 
+feature | destructuring-binding | L1 | 1.0 | 
+feature | dynamic-import | L3 | 1.0 | 
+feature | error-cause | L1 | 1.0 | 
+feature | Error.isError | L1 | 1.0 | 
+feature | explicit-resource-management | L3 | 1.0 | 
+feature | exponentiation | L1 | 1.0 | 
+feature | export-star-as-namespace-from-module | L3 | 1.0 | 
+feature | FinalizationRegistry | L3 | 1.0 | 
+feature | for-in-order | L1 | 1.0 | 
+feature | for-of | L1 | 1.0 | 
+feature | Float16Array | L3 | 1.0 | 
+feature | Float32Array | L3 | 1.0 | 
+feature | Float64Array | L3 | 1.0 | 
+feature | generators | L3 | 1.0 | 
+feature | globalThis | L1 | 1.0 | 
+feature | hashbang | L1 | 1.0 | 
+feature | import-attributes | L3 | 1.0 | 
+feature | import.meta | L3 | 1.0 | 
+feature | iterator-chunking | L3 | 1.0 | 
+feature | iterator-helpers | L3 | 1.0 | 
+feature | iterator-includes | L3 | 1.0 | 
+feature | iterator-sequencing | L3 | 1.0 | 
+feature | Int8Array | L3 | 1.0 | 
+feature | Int16Array | L3 | 1.0 | 
+feature | Int32Array | L3 | 1.0 | 
+feature | Intl-enumeration | L8 | 1.0 | 
+feature | intl-normative-optional | L8 | 1.0 | 
+feature | Intl.DateTimeFormat-datetimestyle | L8 | 1.0 | 
+feature | Intl.DateTimeFormat-dayPeriod | L8 | 1.0 | 
+feature | Intl.DateTimeFormat-extend-timezonename | L8 | 1.0 | 
+feature | Intl.DateTimeFormat-formatRange | L8 | 1.0 | 
+feature | Intl.DateTimeFormat-fractionalSecondDigits | L8 | 1.0 | 
+feature | Intl.DisplayNames | L8 | 1.0 | 
+feature | Intl.DisplayNames-v2 | L8 | 1.0 | 
+feature | Intl.DurationFormat | L8 | 1.0 | 
+feature | Intl.ListFormat | L8 | 1.0 | 
+feature | Intl.Locale | L8 | 1.0 | 
+feature | Intl.NumberFormat-unified | L8 | 1.0 | 
+feature | Intl.RelativeTimeFormat | L8 | 1.0 | 
+feature | Intl.Segmenter | L8 | 1.0 | 
+feature | joint-iteration | L3 | 1.0 | 
+feature | json-modules | L3 | 1.0 | 
+feature | json-parse-with-source | L3 | 1.0 | 
+feature | json-superset | L1 | 1.0 | 
+feature | let | L1 | 1.0 | 
+feature | logical-assignment-operators | L1 | 1.0 | 
+feature | Map | L3 | 1.0 | 
+feature | Math.sumPrecise | L3 | 1.0 | 
+feature | new.target | L3 | 1.0 | 
+feature | numeric-separator-literal | L1 | 1.0 | 
+feature | object-rest | L1 | 1.0 | 
+feature | object-spread | L1 | 1.0 | 
+feature | Object.fromEntries | L1 | 1.0 | 
+feature | Object.hasOwn | L1 | 1.0 | 
+feature | Object.is | L1 | 1.0 | 
+feature | optional-catch-binding | L1 | 1.0 | 
+feature | optional-chaining | L1 | 1.0 | 
+feature | Promise | L3 | 1.0 | 
+feature | Promise.allSettled | L3 | 1.0 | 
+feature | Promise.any | L3 | 1.0 | 
+feature | Promise.prototype.finally | L3 | 1.0 | 
+feature | promise-with-resolvers | L3 | 1.0 | 
+feature | promise-try | L3 | 1.0 | 
+feature | Proxy | L3 | 1.0 | 
+feature | proxy-missing-checks | L3 | 1.0 | 
+feature | Reflect | L3 | 1.0 | 
+feature | Reflect.construct | L3 | 1.0 | 
+feature | Reflect.set | L3 | 1.0 | 
+feature | Reflect.setPrototypeOf | L3 | 1.0 | 
+feature | regexp-dotall | L3 | 1.0 | 
+feature | regexp-duplicate-named-groups | L3 | 1.0 | 
+feature | RegExp.escape | L3 | 1.0 | 
+feature | regexp-lookbehind | L3 | 1.0 | 
+feature | regexp-match-indices | L3 | 1.0 | 
+feature | regexp-modifiers | L3 | 1.0 | 
+feature | regexp-named-groups | L3 | 1.0 | 
+feature | regexp-unicode-property-escapes | L3 | 1.0 | 
+feature | regexp-v-flag | L3 | 1.0 | 
+feature | resizable-arraybuffer | L3 | 1.0 | 
+feature | rest-parameters | L1 | 1.0 | 
+feature | Set | L3 | 1.0 | 
+feature | set-methods | L3 | 1.0 | 
+feature | SharedArrayBuffer | L6 | 1.0 | 
+feature | stable-array-sort | L1 | 1.0 | 
+feature | stable-typedarray-sort | L3 | 1.0 | 
+feature | string-trimming | L1 | 1.0 | 
+feature | String.fromCodePoint | L1 | 1.0 | 
+feature | String.prototype.at | L1 | 1.0 | 
+feature | String.prototype.endsWith | L1 | 1.0 | 
+feature | String.prototype.includes | L1 | 1.0 | 
+feature | String.prototype.isWellFormed | L1 | 1.0 | 
+feature | String.prototype.matchAll | L3 | 1.0 | 
+feature | String.prototype.replaceAll | L3 | 1.0 | 
+feature | String.prototype.trimEnd | L1 | 1.0 | 
+feature | String.prototype.trimStart | L1 | 1.0 | 
+feature | String.prototype.toWellFormed | L1 | 1.0 | 
+feature | super | L3 | 1.0 | 
+feature | Symbol | L1 | 1.0 | 
+feature | symbols-as-weakmap-keys | L3 | 1.0 | 
+feature | Symbol.asyncIterator | L3 | 1.0 | 
+feature | Symbol.hasInstance | L3 | 1.0 | 
+feature | Symbol.isConcatSpreadable | L3 | 1.0 | 
+feature | Symbol.iterator | L1 | 1.0 | 
+feature | Symbol.match | L3 | 1.0 | 
+feature | Symbol.matchAll | L3 | 1.0 | 
+feature | Symbol.prototype.description | L1 | 1.0 | 
+feature | Symbol.replace | L3 | 1.0 | 
+feature | Symbol.search | L3 | 1.0 | 
+feature | Symbol.species | L3 | 1.0 | 
+feature | Symbol.split | L3 | 1.0 | 
+feature | Symbol.toPrimitive | L3 | 1.0 | 
+feature | Symbol.toStringTag | L3 | 1.0 | 
+feature | Symbol.unscopables | L3 | 1.0 | 
+feature | tail-call-optimization | - | not 1.0 | Proper tail calls: not in 1.0 (SC9)
+feature | template | L1 | 1.0 | 
+feature | Temporal | L8 | 1.0 | 
+feature | top-level-await | L3 | 1.0 | 
+feature | TypedArray | L3 | 1.0 | 
+feature | TypedArray.prototype.at | L3 | 1.0 | 
+feature | u180e | L1 | 1.0 | 
+feature | Uint8Array | L3 | 1.0 | 
+feature | uint8array-base64 | L3 | 1.0 | 
+feature | Uint16Array | L3 | 1.0 | 
+feature | Uint32Array | L3 | 1.0 | 
+feature | Uint8ClampedArray | L3 | 1.0 | 
+feature | upsert | L3 | 1.0 | 
+feature | WeakMap | L3 | 1.0 | 
+feature | WeakRef | L3 | 1.0 | 
+feature | WeakSet | L3 | 1.0 | 
+feature | well-formed-json-stringify | L1 | 1.0 | 
+feature | __proto__ | L1 | 1.0 | 
+feature | __getter__ | L1 | 1.0 | 
+feature | __setter__ | L1 | 1.0 | 
+feature | IsHTMLDDA | L3 | 1.0 | host
+feature | host-gc-required | L3 | 1.0 | host

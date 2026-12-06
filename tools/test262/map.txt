@@ -1,0 +1,59 @@
+# Mapping from Octavian engine modules to Test262 relative path prefixes.
+# Format: <member.module> | <prefix1>, <prefix2>, ...
+
+# Base & Front
+oct_base.unicode | language/identifiers/, built-ins/String/prototype/toLowerCase/, built-ins/String/prototype/toUpperCase/, built-ins/String/prototype/toLocaleLowerCase/, built-ins/String/prototype/toLocaleUpperCase/, built-ins/RegExp/property-escapes/, built-ins/RegExp/unicodeSets/
+oct_front.prism | language/statements/, language/expressions/, language/comments/, language/identifiers/, language/literals/, language/line-terminators/, language/white-space/, language/punctuators/, language/keywords/, language/module-code/
+oct_front.lumen | language/block-scope/, language/function-code/, language/eval-code/, language/statements/variable/, language/statements/let/, language/statements/const/, language/expressions/arrow-function/
+oct_front.spectrum | language/expressions/, language/statements/
+
+# Object model
+oct_object.bigint | language/literals/bigint/, built-ins/BigInt/
+oct_object.closure | language/function-code/, language/expressions/function/, language/expressions/arrow-function/
+oct_object.elements | built-ins/Array/, built-ins/TypedArray/, built-ins/TypedArrayConstructors/
+oct_object.exotic | built-ins/Proxy/, language/expressions/object/, built-ins/String/
+oct_object.prop | language/expressions/object/, built-ins/Object/
+oct_object.protector | built-ins/Array/, built-ins/RegExp/, built-ins/String/, built-ins/Promise/
+oct_object.realm | language/global-code/, built-ins/global/, built-ins/ShadowRealm/
+oct_object.shape | language/expressions/object/, built-ins/Object/
+oct_object.string | built-ins/String/, language/literals/string/, language/literals/template/
+oct_object.symbol | built-ins/Symbol/
+oct_object.value | language/types/, language/expressions/equals/, language/expressions/strict-equals/, language/expressions/typeof/
+
+# Execution core
+oct_exec.agents | built-ins/Atomics/, built-ins/SharedArrayBuffer/
+oct_exec.ic | language/expressions/property-accessor/, language/expressions/assignment/
+oct_exec.ray | language/statements/, language/expressions/
+oct_exec.regex | built-ins/RegExp/, annexB/built-ins/RegExp/, language/literals/regexp/, annexB/language/literals/regexp/
+oct_exec.rt | language/expressions/, language/statements/
+oct_exec.runtime | language/expressions/, language/statements/, language/eval-code/
+oct_exec.serialize | language/expressions/object/
+
+# Builtin families (every oct_exec.builtins/* module per CS30)
+oct_exec.builtins/array | built-ins/Array/, annexB/built-ins/Array/
+oct_exec.builtins/atomics | built-ins/Atomics/
+oct_exec.builtins/bigint | built-ins/BigInt/
+oct_exec.builtins/buffer | built-ins/ArrayBuffer/, built-ins/DataView/, built-ins/SharedArrayBuffer/
+oct_exec.builtins/collections | built-ins/Map/, built-ins/Set/, built-ins/WeakMap/, built-ins/WeakSet/, built-ins/WeakRef/, built-ins/FinalizationRegistry/, built-ins/MapIteratorPrototype/, built-ins/SetIteratorPrototype/
+oct_exec.builtins/date | built-ins/Date/, annexB/built-ins/Date/
+oct_exec.builtins/dispose | built-ins/DisposableStack/, built-ins/AsyncDisposableStack/, built-ins/SuppressedError/, language/statements/using/, language/statements/await-using/
+oct_exec.builtins/errors | built-ins/Error/, built-ins/NativeErrors/, built-ins/SuppressedError/
+oct_exec.builtins/function | built-ins/Function/, annexB/built-ins/Function/
+oct_exec.builtins/gens | built-ins/GeneratorFunction/, built-ins/GeneratorPrototype/, built-ins/AsyncFunction/, built-ins/AsyncGeneratorFunction/, built-ins/AsyncGeneratorPrototype/, built-ins/AsyncIteratorPrototype/, built-ins/AsyncFromSyncIteratorPrototype/
+oct_exec.builtins/global | built-ins/global/, built-ins/eval/, built-ins/decodeURI/, built-ins/decodeURIComponent/, built-ins/encodeURI/, built-ins/encodeURIComponent/, built-ins/isFinite/, built-ins/isNaN/, built-ins/parseFloat/, built-ins/parseInt/, built-ins/Infinity/, built-ins/NaN/, built-ins/undefined/, annexB/built-ins/escape/, annexB/built-ins/unescape/
+oct_exec.builtins/install | built-ins/Object/, built-ins/global/
+oct_exec.builtins/intl | intl402/
+oct_exec.builtins/iterator | built-ins/Iterator/
+oct_exec.builtins/json | built-ins/JSON/
+oct_exec.builtins/math | built-ins/Math/
+oct_exec.builtins/number | built-ins/Number/
+oct_exec.builtins/object | built-ins/Object/, annexB/built-ins/Object/
+oct_exec.builtins/promise | built-ins/Promise/
+oct_exec.builtins/proxy | built-ins/Proxy/, built-ins/Reflect/
+oct_exec.builtins/regexp | built-ins/RegExp/, annexB/built-ins/RegExp/, built-ins/RegExpStringIteratorPrototype/, built-ins/String/prototype/match/, built-ins/String/prototype/matchAll/, built-ins/String/prototype/replace/, built-ins/String/prototype/replaceAll/, built-ins/String/prototype/search/, built-ins/String/prototype/split/
+oct_exec.builtins/shadowrealm | built-ins/ShadowRealm/
+oct_exec.builtins/string | built-ins/String/, annexB/built-ins/String/
+oct_exec.builtins/symbol | built-ins/Symbol/
+oct_exec.builtins/table | built-ins/Object/, built-ins/Array/, built-ins/Function/
+oct_exec.builtins/temporal | built-ins/Temporal/
+oct_exec.builtins/typedarray | built-ins/TypedArray/, built-ins/TypedArrayConstructors/, built-ins/Uint8Array/, annexB/built-ins/TypedArrayConstructors/

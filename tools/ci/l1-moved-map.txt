@@ -1,0 +1,3 @@
+# Test262 closure, TDZ, and call directories run in ray by oct_ci.
+# Format matches tools/test262/map.txt.
+l1-moved | language/function-code/, language/expressions/function/, language/expressions/arrow-function/, language/block-scope/, language/statements/let/, language/statements/const/, language/expressions/call/

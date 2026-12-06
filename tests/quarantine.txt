@@ -1,0 +1,2 @@
+# Quarantined tests (verified by oct_ci).
+# Format: <suite>:<test-id> | <BUG-n|L<m>-<nn>|MKH-nnn> | <expires YYYY-MM-DD> | <reason>

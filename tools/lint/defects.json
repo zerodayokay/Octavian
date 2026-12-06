@@ -1,0 +1,67 @@
+{
+  "records": [
+    {
+      "id": "MKH-92",
+      "title": "std.math lacks exact summation (Math.sumPrecise), n-argument hypot, and infinity-preserving f64-to-f32 cast (Math.fround)",
+      "table": {
+        "mk_state_table": "open"
+      }
+    },
+    {
+      "id": "MKH-100",
+      "title": "std.time.Zone.OffsetAt is unexported and std.time.Time spans 1677-2262; Temporal requires wider ranges and zone transitions",
+      "table": {
+        "mk_state_table": "open"
+      }
+    },
+    {
+      "id": "MKH-196",
+      "title": "Generic store flow *s into s cannot instantiate over a store view holding heap/arena loans",
+      "table": {
+        "mk_state_table": "open"
+      }
+    },
+    {
+      "id": "MKH-303",
+      "title": "mk query sig expands type aliases to target types (Value -> u64)",
+      "table": {
+        "mk_state_table": "open"
+      }
+    },
+    {
+      "id": "MKH-345",
+      "title": "testing.Bench callbacks do not receive System for arena or heap allocation",
+      "table": {
+        "mk_state_table": "open"
+      }
+    },
+    {
+      "id": "MKH-404",
+      "title": "std.Arena lacks mark-and-release rewind; sub-arenas are used instead",
+      "table": {
+        "mk_state_table": "open"
+      }
+    },
+    {
+      "id": "MKH-484",
+      "title": "Arena List lacks bulk Extend",
+      "table": {
+        "mk_state_table": "open"
+      }
+    },
+    {
+      "id": "MKH-493",
+      "title": "Windows fault filters do not receive faults whose PC lies outside Mk code",
+      "table": {
+        "mk_state_table": "open"
+      }
+    },
+    {
+      "id": "MKH-564",
+      "title": "testing.Fuzz targets do not receive System for invoking external oracles",
+      "table": {
+        "mk_state_table": "open"
+      }
+    }
+  ]
+}

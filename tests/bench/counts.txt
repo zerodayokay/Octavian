@@ -1,0 +1,3 @@
+# Counting-build instruction and bytecode budgets for `octavian_check --count`.
+# Row form: budget | <program> | <counter> | <count> | <reason>
+# Counters: bytecodes, op <Name>, slow <Name>.

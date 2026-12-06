@@ -1,0 +1,43 @@
+# Panic-freedom (G1) fuzz target registry verified by `oct_fuzzdrive` and `oct_ci g1`.
+# Format: <target> | <member_dir> | <module> | <fuzz_fn> | <test_name> | <corpus_dir> | <due_milestone> | <due_task> | <status>
+
+boxing       | engine/heap     | word             | FuzzBoxing       | boxing       | engine/heap/testdata/fuzz/boxing        | L0 | L0-05  | active
+coll         | engine/base     | coll             | FuzzColl         | coll         | engine/base/testdata/fuzz/coll          | L1 | L1-08  | active
+charCodeAt   | engine/object   | string           | FuzzCharCodeAt   | charCodeAt   | engine/object/testdata/fuzz/charCodeAt  | L1 | L1-28  | active
+parse        | engine/front    | prism            | FuzzParse        | parse        | engine/front/testdata/fuzz/parse        | L1 | L1-44  | planned
+numconv      | engine/base     | num              | FuzzNumconv      | numconv      | engine/base/testdata/fuzz/numconv       | L1 | L1-44  | active
+bytecode     | engine/front    | lumen/verify     | FuzzBytecode     | bytecode     | engine/front/testdata/fuzz/bytecode     | L1 | L1-44  | planned
+spectrum     | engine/checking | targets          | FuzzSpectrum     | spectrum     | engine/checking/testdata/fuzz/spectrum  | L1 | L1-113 | planned
+sweeper      | engine/heap     | halo             | FuzzSweeper      | sweeper      | engine/heap/testdata/fuzz/sweeper       | L3 | L2-06  | active
+elements     | engine/checking | targets          | FuzzElements     | elements     | engine/checking/testdata/fuzz/elements  | L3 | L2-19  | planned
+properties   | engine/checking | targets          | FuzzProperties   | properties   | engine/checking/testdata/fuzz/properties| L3 | L2-19  | planned
+image        | engine/exec     | serialize        | FuzzImage        | image        | engine/exec/testdata/fuzz/image         | L4 | L4-09  | planned
+regex        | engine/exec     | regex            | FuzzRegex        | regex        | engine/exec/testdata/fuzz/regex         | L3 | L3-45  | planned
+ic           | engine/exec     | ic               | FuzzIcIndex      | icindex      | engine/exec/testdata/fuzz/icindex       | L3 | L3-70  | active
+json         | engine/exec     | builtins/json    | FuzzJson         | json         | engine/exec/testdata/fuzz/json          | L3 | L3-76  | active
+dateparse    | engine/exec     | builtins/date    | FuzzDateParse    | dateparse    | engine/exec/testdata/fuzz/dateparse     | L3 | L3-77  | active
+lumen_image  | engine/front    | lumen            | FuzzImage        | lumen_image  | engine/front/testdata/fuzz/lumen_image  | L4 | L4-07  | active
+masm         | engine/jit      | masm_x64         | FuzzMasm         | masm         | engine/jit/testdata/fuzz/masm           | L4 | L4-08  | planned
+sentinels    | engine/checking | targets          | FuzzSentinels    | sentinels    | engine/checking/testdata/fuzz/sentinels | L4 | L4-33  | planned
+jit          | engine/jit      | rt               | FuzzJit          | jit          | engine/jit/testdata/fuzz/jit            | L4 | L4-39  | planned
+exitdesc     | engine/jit      | helios           | ExitFuzzDesc     | exitdesc     | engine/jit/testdata/fuzz/exitdesc       | L5 | L5-13  | active
+fold         | engine/jit      | helios           | LinFuzzFold      | fold         | engine/jit/testdata/fuzz/fold           | L5 | L5-10  | active
+atomics      | engine/exec     | builtins/atomics | FuzzAtomics      | atomics      | engine/exec/testdata/fuzz/atomics       | L6 | L6-04  | active
+share        | engine/exec     | agents           | FuzzShare        | share        | engine/exec/testdata/fuzz/share         | L6 | L6-09  | active
+deserialize  | engine/exec     | serialize        | FuzzDeserialize  | deserialize  | engine/exec/testdata/fuzz/deserialize   | L6 | L6-14  | active
+abi          | tools/abitest   | main             | FuzzAbi          | abi          | tools/abitest/testdata/fuzz/abi         | L6 | L6-17  | planned
+bounds       | engine/checking | targets          | FuzzBounds       | bounds       | engine/checking/testdata/fuzz/bounds    | L7 | L7-10  | planned
+vector       | engine/checking | targets          | FuzzVector       | vector       | engine/checking/testdata/fuzz/vector    | L7 | L7-12  | planned
+savedcode    | engine/jit      | rt               | FuzzSavedCode    | savedcode    | engine/jit/testdata/fuzz/savedcode      | L7 | L7-19  | planned
+profile      | engine/checking | targets          | FuzzProfile      | profile      | engine/checking/testdata/fuzz/profile   | L7 | L7-20  | planned
+rules        | engine/jit      | helios           | FuzzRules        | rules        | engine/jit/testdata/fuzz/rules          | L7 | L7-26  | active
+heap_image   | engine/checking | fuzzio           | FuzzHeapImage    | heap_image   | tools/fuzz/corpus/heap_image            | L8 | L8-32  | active
+cdp          | cmd/octavian    | fuzz             | FuzzCdpJsonRpc   | cdp          | tools/fuzz/corpus/cdp                   | L8 | L8-32  | active
+prism_lex    | engine/checking | fuzzio           | FuzzPrismLex     | prism_lex    | tools/fuzz/corpus/prism_lex             | L8 | L8-32  | active
+lumen_decode | engine/checking | fuzzio           | FuzzLumenDecode  | lumen_decode | tools/fuzz/corpus/lumen_decode          | L8 | L8-32  | active
+temporal     | engine/checking | fuzzio           | FuzzTemporalParse| temporal     | tools/fuzz/corpus/temporal              | L8 | L8-32  | active
+unicode_case | engine/checking | fuzzio           | FuzzUnicodeCase  | unicode_case | tools/fuzz/corpus/unicode_case          | L8 | L8-32  | active
+reprl_wire   | engine/checking | fuzzio           | FuzzReprlWire    | reprl_wire   | tools/fuzz/corpus/reprl_wire            | L8 | L8-32  | active
+uri_base64   | engine/checking | fuzzio           | FuzzUriBase64Hex | uri_base64   | tools/fuzz/corpus/uri_base64            | L8 | L8-32  | active
+ts_tokens    | engine/checking | fuzzio           | FuzzTsTokens     | ts_tokens    | tools/fuzz/corpus/ts_tokens             | L8 | L8-32  | active
+ray_bytecode | engine/checking | fuzzio           | FuzzRayBytecode  | ray_bytecode | tools/fuzz/corpus/ray_bytecode          | L8 | L8-32  | active

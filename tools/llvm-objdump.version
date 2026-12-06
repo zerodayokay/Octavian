@@ -1,0 +1,37 @@
+# LLVM toolchain bundle pin for static instruction counting, PDB lookup, C header checks, and cross-linking.
+# All tools come from the LLVM bundle named by MK_LLVM (default C:\Program Files\LLVM\bin).
+
+pinned_on: 2026-11-24
+llvm_version: 21.1.8
+llvm_bin_dir: C:\Users\k3nig\AppData\Local\Programs\LLVM\bin
+target: x86_64-pc-windows-msvc
+
+llvm-objdump: LLVM version 21.1.8 (Optimized build)
+llvm-pdbutil: LLVM version 21.1.8 (Optimized build)
+clang: clang version 21.1.8 (Target: x86_64-pc-windows-msvc; Thread model: posix)
+lld-link: LLD 21.1.8
+ld.lld: LLD 21.1.8 (compatible with GNU linkers)
+
+# Exact --version outputs captured on 2026-11-24 from C:\Program Files\LLVM\bin:
+#
+# llvm-objdump.exe --version:
+#   LLVM (http://llvm.org/):
+#     LLVM version 21.1.8
+#     Optimized build.
+#
+# llvm-pdbutil.exe --version:
+#   LLVM (http://llvm.org/):
+#     LLVM version 21.1.8
+#     Optimized build.
+#
+# clang.exe --version:
+#   clang version 21.1.8
+#   Target: x86_64-pc-windows-msvc
+#   Thread model: posix
+#   InstalledDir: C:\Program Files\LLVM\bin
+#
+# lld-link.exe --version:
+#   LLD 21.1.8
+#
+# ld.lld.exe --version:
+#   LLD 21.1.8 (compatible with GNU linkers)

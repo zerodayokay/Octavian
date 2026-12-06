@@ -1,0 +1,5 @@
+# Known peer-engine bugs where Octavian matches ECMA-262 and the peer diverges.
+# Row: id | clause | note
+#   id: lowercase hex SHA-256 of the reduced program (xeng.ProgramId)
+#   clause: ECMA-262 / ECMA-402 section that decides the result
+#   note: observed peer behavior

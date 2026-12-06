@@ -1,0 +1,5 @@
+# oct_lint carried baseline (`oct_lint --baseline tests/lint/carried-baseline.txt`): `<rule> <path> <count>`.
+# Counts may only decrease; zero raw-across-collect findings remain across the workspace.
+# genmc.version remains provisional until GenMC is installed for T2 model checking.
+
+data-pins tools/genmc.version 1

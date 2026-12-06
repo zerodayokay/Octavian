@@ -1,0 +1,48 @@
+# Authoritative unsafe perimeter per workspace member (see doc/security.md; enforced by oct_perimeter).
+# Format:
+#   member <name>
+#     <unsafe_module>
+# Any change here requires perimeter owner approval (see tools/perimeter/owners.txt).
+
+member oct_base
+member oct_platform
+  windows
+  linux
+  cpu
+  vm
+  fault
+  mpsc
+member oct_heap
+  cage
+  trusted
+  stack
+  shared_mem
+member oct_object
+member oct_front
+member oct_exec
+member oct_jit
+  rt
+member octavian
+member oct_inspector
+member oct_capi
+  capi
+member oct_checking
+member oct_shell
+  hook
+member oct_tool_lint
+member oct_tool_perimeter
+member oct_tool_test262
+member oct_tool_diff
+member oct_tool_fuzz
+member oct_tool_bench
+member oct_tool_mkimage
+member oct_tool_spectrum
+member oct_tool_reduce
+member oct_tool_ci
+member oct_tool_cagetest
+member oct_tool_abitest
+  cdrive
+member oct_tool_capi
+member oct_tool_helios_rules
+member oct_tool_protosim
+member oct_tool_tsconf

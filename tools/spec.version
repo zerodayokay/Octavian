@@ -1,0 +1,32 @@
+# Specification and Test262 pins for Octavian.
+# ECMA-262 and ECMA-402 commits are the latest main commits on or before the test262 pin date (2026-11-11).
+# test262 lives in an external checkout outside the Octavian repository (set OCT_TEST262_DIR or place at ..\test262).
+
+pinned_on: 2026-11-24
+pin_cutoff_date: 2026-11-11
+
+ecma262_repo: https://github.com/tc39/ecma262.git
+ecma262_url: https://tc39.es/ecma262/
+ecma262_commit: 828d35d00f8584c4a0fbcac7742b57c7b959c3f3
+ecma262_date: 2026-11-07T22:46:52-08:00
+ecma262_subject: Editorial: Refactor InLeapYear to move float math into callers (#4070)
+ecma262_checkout_env: OCT_ECMA262_DIR
+ecma262_checkout_default: ..\LuxJs-ext\ecma262-828d35d0
+ecma262_files: spec.html (git blob f43b08596743405cc960d39cceca4b41c19711e7) and its three emu-import tables, blobs verified against the commit's tree (downloaded 2026-11-25, owner's OK)
+
+ecma402_repo: https://github.com/tc39/ecma402.git
+ecma402_url: https://tc39.es/ecma402/
+ecma402_commit: 3691634ebc1794f2af74cb26e59824b21090c3ad
+ecma402_date: 2026-10-23T16:14:18-04:00
+ecma402_subject: Editorial: Refactor SetNumberFormatDigitOptions for comprehensibility (#1050)
+
+test262_repo: https://github.com/tc39/test262.git
+test262_commit: 2e58f87d8350ad51224617a041c6e041d52f8444
+test262_date: 2026-11-11
+test262_checkout_env: OCT_TEST262_DIR
+test262_checkout_default: ..\test262
+
+proposals_repo: https://github.com/tc39/proposals.git
+proposals_commit: 07002d4d999558b9c7326f98e5134e0222b13808
+proposals_date: 2026-10-14T15:31:58-06:00
+proposals_subject: more proposal data updates

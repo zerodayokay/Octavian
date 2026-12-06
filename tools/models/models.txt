@@ -1,0 +1,10 @@
+# External formal models of Octavian heap concurrency protocols (read by oct_protosim).
+# Row form: <protocol> | <checker: tlc or genmc> | <file under tools/models/> | <milestone>
+
+OS2 phases | tlc | OS2Phases.tla | L3
+NU5 claim | genmc | nu5_claim.c | L3
+BR1 BR3 buffers | genmc | satb_buffers.c | L3
+O5 hash CAS | genmc | o5_hash_cas.c | L3
+T13 S17 order | genmc | t13_s17_order.c | L3
+PC1 to PC4 | tlc | PCPublicPhases.tla | L6
+WK7 public weak | tlc | WK7PublicWeak.tla | L6

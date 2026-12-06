@@ -1,0 +1,4 @@
+# Pinned external peer JavaScript shells for differential testing and benchmarking (never linked).
+# Fields: engine | shell | version | source | file | sha256 | path | configurations
+#   configurations: `name=flags; name=flags`, flags taken from the shell --help at that version.
+QuickJS-ng | qjs | 0.18.0 | https://github.com/quickjs-ng/quickjs/releases/tag/v0.18.0 | qjs-windows-x86_64.exe | ff03398d74ea6e6bd3a8e58058f7003225abcac229d7d57775b7aaae812a49c7 | F:\LuxJs-ext\peers\qjs-ng-v0.18.0\qjs-windows-x86_64.exe | interpreter=--script

@@ -1,0 +1,6 @@
+# Allow-list for oct_heap.shared_mem (enforced by oct_lint rule `shared-mem`).
+# Format: <member>.<module>.<Function> | <reason>
+# Only listed functions inside oct_heap.shared_mem may construct SharedBytes views via unsafe/raw.
+# All other shared-memory accesses must go through std.atomic.SharedBytes.
+
+oct_heap.shared_mem.DataView | A31 single audited SharedBytes view constructor over the usable Cage data range (L-595)

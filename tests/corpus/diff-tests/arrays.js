@@ -1,0 +1,22 @@
+// Arrays: holes, length, sort with a consistent comparator, callbacks (diff-tests seed).
+var a = [3, 1, , 4];
+print(a.length, 2 in a, a.indexOf(undefined), a.join("-"));
+a.length = 2;
+print(a.join("-"), a.length);
+a[5] = 9;
+print(a.length, a.join("-"));
+var b = [5, 2, 9, 1, 5, 6];
+b.sort(function (x, y) { return x - y; });
+print(b.join(","), b.slice(1, 3).join(","), b.concat([7], 8).join(","));
+print(b.map(function (x) { return x * 2; }).filter(function (x) { return x > 5; }).reduce(function (s, x) { return s + x; }, 0));
+var sp = [1, 2, 3, 4, 5];
+var removed = sp.splice(1, 2, "a", "b", "c");
+print(sp.join(), removed.join(), sp.reverse().join(), sp.lastIndexOf("a"));
+print([1, 2, 3].includes(2), [NaN].includes(NaN), [NaN].indexOf(NaN), Array.isArray([]), [].concat.length);
+var big = [];
+for (var i = 0; i < 1000; i++) big.push(i % 2 ? i : i / 2);
+print(big.length, big[999], big[998], big.every(function (x) { return x >= 0; }), big.some(function (x) { return x > 998; }));
+var words = ["pear", "apple", "fig"];
+words.sort();
+print(words.join(), words.find(function (w) { return w.length === 3; }), words.findIndex(function (w) { return w === "pear"; }));
+print(new Array(3).fill(0).join(), Array.of(7, 8).join(), [1, [2, [3]]].join(";"));

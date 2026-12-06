@@ -1,0 +1,9 @@
+# TLC pin for the heap protocol model checker (`oct_protosim models`).
+# Runs `java -cp <jar> tlc2.TLC` with the jar at OCT_TLC_JAR.
+# Provisional until TLC is installed and its sha256 recorded.
+
+pinned_on: 2026-11-25
+tool: tla2tools.jar (TLC)
+version: 1.7.4
+url: https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+sha256: owed (first T2 run)

@@ -1,0 +1,2 @@
+# Expected Prism parse mismatches on Test262 parse suites (engine/front/prism/tests_test262.mk).
+# Format: <test-path> | <mode: sloppy|strict|module> | parse | fail | <reason>

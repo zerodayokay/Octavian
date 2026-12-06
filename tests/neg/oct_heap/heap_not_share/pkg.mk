@@ -1,0 +1,7 @@
+const Package = pkg.Package(
+    name: "neg_heap_not_share",
+    deps: [
+        pkg.Dep(name: "oct_heap", path: "../../../../engine/heap"),
+    ],
+    mk: "0.6",
+)

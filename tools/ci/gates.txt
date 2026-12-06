@@ -1,0 +1,11 @@
+# Security gates enforced in CI (see doc/security.md).
+# Format: <gate> | <due-milestone> | <tiers> | <jobs>
+G1 | L1 | T1,T2,T3 | oct_ci g1, oct_fuzzdrive replay
+G2 | L1 | T1,T2,T3 | oct_diff (L1-tools-run), oct_ci gates
+G3 | L1 | T1,T2 | octavian_check verifier counters, oct_ci gates
+G4 | L7 | T1,T2 | oct_ci g4, oct_helios_rules --check, oct_protosim sim
+G5 | L3 | T2,T3 | oct_ci g5, oct_diff xeng, oct_fuzzdrive replay
+G6 | L3 | T1,T2 | oct_cagetest
+G7 | L0 | T1 | oct_perimeter, oct_lint(unsafe-reason, exports, layout)
+G8 | L4 | T1,T2 | oct_ci g8, oct_header check, oct_abitest, mk check --all-targets
+G9 | L1 | T1,T2,T3 | oct_fuzzdrive replay, oct_ci gates

@@ -1,0 +1,18 @@
+# Spectrum compile-time fuel and check-time scaling series.
+# Written by `oct_spectrum scale`, read by `oct_spectrum triggers`.
+#   point | <definitions> | <date> | <commit measured> | <warm no-op mk check ms> | <machine>
+#   fuel  | <definitions> | <gen line> | <least fuel> | <stated fuel>
+point | 149 | 2026-11-25 | 11111a94e50953959a4018b5b6404748065a8723 | 3380 | development PC (Windows 11 x64), non-idle, provisional
+fuel | 149 | engine/checking/dispatch/dispatch.mk:5 | 15000000 | 40000000
+fuel | 149 | engine/exec/builtins/install/install.mk:3 | 164794 | 40000000
+fuel | 149 | engine/exec/ray_gen/ray_gen.mk:5 | 10312500 | 40000000
+fuel | 149 | engine/exec/ray_gen/ray_gen.mk:6 | 10000000 | 40000000
+fuel | 149 | engine/exec/ray_gen/ray_gen.mk:7 | 10234375 | 40000000
+fuel | 149 | engine/exec/ray_gen/ray_gen.mk:8 | 10000000 | 40000000
+fuel | 149 | engine/exec/ray_gen/ray_gen.mk:9 | 9843750 | 40000000
+fuel | 149 | engine/exec/ray_gen/ray_gen.mk:10 | 9687500 | 40000000
+fuel | 149 | engine/exec/ray_gen/ray_gen.mk:11 | 9531250 | 40000000
+fuel | 149 | engine/exec/ray_gen/ray_gen.mk:12 | 9531250 | 40000000
+fuel | 149 | engine/exec/ray_gen/ray_gen.mk:13 | 9531250 | 40000000
+fuel | 149 | engine/exec/ray_gen/ray_gen.mk:14 | 22343750 | 40000000
+fuel | 149 | engine/front/lumen/rows/rows.mk:3 | 6484375 | 40000000

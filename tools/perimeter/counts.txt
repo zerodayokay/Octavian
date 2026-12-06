@@ -1,0 +1,18 @@
+# Committed unsafe block ceilings per perimeter module (see doc/security.md; enforced by oct_perimeter).
+# Format: <member>.<module> <max_unsafe_blocks>
+# Counts may ratchet down freely; increasing a ceiling requires explicit security review.
+
+oct_platform.windows 14
+oct_platform.linux 8
+oct_platform.cpu 2
+oct_platform.vm 13
+oct_platform.fault 5
+oct_platform.mpsc 3
+oct_heap.cage 6
+oct_heap.trusted 14
+oct_heap.stack 6
+oct_heap.shared_mem 1
+oct_jit.rt 5
+oct_capi.capi 12
+oct_shell.hook 0
+oct_tool_abitest.cdrive 1

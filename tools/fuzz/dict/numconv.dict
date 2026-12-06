@@ -1,0 +1,18 @@
+# Dictionary of the fuzz target `numconv` (L1-106; 17 6.3; BI5): numeric syntax.
+0x
+0o
+0b
+e+308
+e-324
+1e21
+Infinity
+-Infinity
+NaN
+9007199254740993
+0.1
+.5
+5.
+-0
+4.9406564584124654e-324
+1.7976931348623157e308
+_

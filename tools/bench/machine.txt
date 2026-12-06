@@ -1,0 +1,9 @@
+# Benchmark machine descriptor (see doc/benchmarks.md).
+# `quiet: yes <date> <who>` declares the machine idle/quiet for `oct_bench publish`.
+name: development PC (k3nig)
+cpu: AMD Ryzen 7 9800X3D 8-Core Processor (8 cores, 16 threads)
+memory: 62 GiB
+os: Microsoft Windows 11 Pro, build 26300
+power plan: High performance (8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c)
+turbo: on, not pinned (recorded by the writer of L1-107, 2026-11-25)
+quiet: no

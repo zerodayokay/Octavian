@@ -1,0 +1,5 @@
+# Modules whose `test` blocks may read a clock (enforced by oct_lint rule `no-timing-asserts`).
+# Listed tests read clocks only for ordering or deadlines, never elapsed-time assertions.
+# Format: <member>.<module> | <reason>
+oct_platform.native | the monotonic clock's own tests: two reads never go backwards (L-240)
+oct_exec.agents | the agent loop's timer tests schedule a timer relative to the monotonic clock and assert it fires, not when (04-agents.md 10.3)

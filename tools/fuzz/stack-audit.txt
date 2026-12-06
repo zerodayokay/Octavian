@@ -1,0 +1,29 @@
+# Panic-freedom (G1) stack audit registry verified against `mk query stack`.
+# Format: <target> | <member_dir> | <stack_symbol> | <bound_kind> | <max_frames> | <note>
+#   bound_kind: `bounded` (no indirect call or unbounded recursion) or `audited` (bounded recursion + audited dispatch).
+
+boxing       | engine/heap     | word.FuzzBoxing               | bounded | 5    | mk query stack: bounded, no recursion and no indirect call across 29 functions (5 frames)
+coll         | engine/base     | coll.FuzzColl                 | audited | 12   | mk query stack (O15B): deepest direct chain 10 frames; indirect calls only via TableStore/Arena interfaces on fixed 32 KiB FixedHeap
+charCodeAt   | engine/object   | string.FuzzCharCodeAt         | audited | 22   | mk query stack (O15B): deepest direct chain 20 frames; 6 indirect calls (RunOnHeap body, ConcurrentTable hash/eq); zero unbounded recursion
+numconv      | engine/base     | num.FuzzNumconv               | audited | 1295 | mk query stack at 6919d52c: deepest direct chain 1295 frames; every recursion bounded by u8 depth parameter; 8 indirect calls in std Arena allocator
+deserialize  | engine/exec     | serialize.FuzzDeserialize     | audited | 22   | mk query stack (O15B): deepest direct chain 20 frames; 6 indirect calls (RunOnHeap body, ConcurrentTable hash/eq); zero recursion on input depth (SZ2 explicit worklist)
+share        | engine/exec     | agents.FuzzShare              | audited | 23   | mk query stack (O15B): deepest direct chain 21 frames; 6 indirect calls (RunOnHeap body, ConcurrentTable hash/eq); zero unbounded recursion (explicit BFS queue)
+sweeper      | engine/heap     | halo.FuzzSweeper              | audited | 8    | mk query stack (O15B): deepest direct chain 5 frames; 1 indirect call in std/math; zero recursion
+ic           | engine/exec     | ic.FuzzIcIndex                | audited | 16   | mk query stack (O15B): deepest direct chain 13 frames; 1 indirect call in std/rt/slot; zero recursion
+json         | engine/exec     | builtins.json.FuzzJson        | audited | 26   | mk query stack (O15B): deepest direct chain 23 frames; 6 indirect calls (FixedHeap Arena/RunOnHeap); zero unbounded recursion
+dateparse    | engine/exec     | builtins.date.FuzzDateParse   | bounded | 10   | mk query stack (O15B): bounded, no recursion and no indirect call across 50 functions (8 frames)
+lumen_image  | engine/front    | lumen.FuzzImage               | audited | 14   | mk query stack (O15B): deepest direct chain 11 frames; 4 indirect calls in std Arena allocator; zero recursion
+exitdesc     | engine/jit      | helios.ExitFuzzDesc           | bounded | 14   | mk query stack (O15B): bounded, no recursion and no indirect call across 34 functions (11 frames)
+fold         | engine/jit      | helios.LinFuzzFold            | bounded | 14   | mk query stack (O15B): bounded, no recursion and no indirect call across 120 functions (11 frames)
+atomics      | engine/exec     | builtins.atomics.FuzzAtomics  | audited | 25   | mk query stack (O15B): deepest direct chain 22 frames; 6 indirect calls (FixedHeap Arena/RunOnHeap); zero unbounded recursion
+rules        | engine/jit      | helios.FuzzRules              | audited | 16   | mk query stack (O15B): deepest direct chain 12 frames; 9 indirect calls (Arena/core_fmt); zero recursion
+heap_image   | engine/checking | fuzzio.FuzzHeapImage          | audited | 16   | mk query stack (O15B): deepest direct chain 12 frames (VerifySnapshot/BLAKE3/DecodeSnapshot); 4 indirect calls in FixedHeap Arena; zero recursion
+cdp          | cmd/octavian    | fuzz.FuzzCdpJsonRpc           | bounded | 6    | mk query stack (O15B): bounded, no recursion and no indirect call across 6 functions (3 frames; explicit 32-deep stack)
+prism_lex    | engine/checking | fuzzio.FuzzPrismLex           | audited | 16   | mk query stack (O15B): deepest direct chain 12 frames; 10 indirect calls (FixedHeap Arena/SIMD scanner dispatch); zero recursion
+lumen_decode | engine/checking | fuzzio.FuzzLumenDecode        | audited | 14   | mk query stack (O15B): deepest direct chain 10 frames; 4 indirect calls in FixedHeap Arena; zero recursion
+temporal     | engine/checking | fuzzio.FuzzTemporalParse      | audited | 18   | mk query stack (O15B): deepest direct chain 14 frames; 1 indirect call in std/rt/slot; zero recursion
+unicode_case | engine/checking | fuzzio.FuzzUnicodeCase        | audited | 14   | mk query stack (O15B): deepest direct chain 10 frames; 4 indirect calls in FixedHeap Arena; zero recursion
+reprl_wire   | engine/checking | fuzzio.FuzzReprlWire          | audited | 15   | mk query stack (O15B): deepest direct chain 11 frames; 13 indirect calls (ReprlTransport/ReprlExecutor/FixedHeap Arena); zero recursion
+uri_base64   | engine/checking | fuzzio.FuzzUriBase64Hex       | bounded | 8    | mk query stack (O15B): bounded, no recursion and no indirect call across 13 functions (5 frames)
+ts_tokens    | engine/checking | fuzzio.FuzzTsTokens           | audited | 16   | mk query stack (O15B): deepest direct chain 12 frames; 10 indirect calls (FixedHeap Arena/SIMD scanner dispatch); zero recursion
+ray_bytecode | engine/checking | fuzzio.FuzzRayBytecode        | audited | 15   | mk query stack (O15B): deepest direct chain 11 frames; 4 indirect calls in FixedHeap Arena; zero recursion

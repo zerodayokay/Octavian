@@ -1,0 +1,36 @@
+# QuickJS-ng shell (`qjs`) pin for cross-engine differential testing and benchmark comparisons.
+# Listed in tools/bench/peers.txt.
+
+pinned_on: 2026-11-25
+engine: QuickJS-ng
+version: 0.18.0
+source: https://github.com/quickjs-ng/quickjs/releases/tag/v0.18.0
+file: qjs-windows-x86_64.exe
+sha256: ff03398d74ea6e6bd3a8e58058f7003225abcac229d7d57775b7aaae812a49c7
+size: 1873152
+path: F:\LuxJs-ext\peers\qjs-ng-v0.18.0\qjs-windows-x86_64.exe
+
+# Tier configurations: interpreter=--script (QuickJS has one tier).
+# Verified SHA256 and --version/--help outputs:
+#   Get-FileHash -Algorithm SHA256 <path>  -> ff03398d...a49c7 (matches)
+#   <path> --version                       -> 0.18.0
+#   <path> --help:
+#     QuickJS-ng version 0.18.0
+#     usage: qjs [options] [file [args]]
+#     -h  --help         list options
+#     -v  --version      print version string and then exit
+#     -e  --eval EXPR    evaluate EXPR
+#     -i  --interactive  go to interactive mode
+#     -C  --script       load as JS classic script (default=autodetect)
+#     -m  --module       load as ES module (default=autodetect)
+#     -I  --include file include an additional file
+#         --std          make 'std', 'os' and 'bjson' available to script
+#     -T  --trace        trace memory allocation
+#     -d  --dump         dump the memory usage stats
+#     -D  --dump-flags   flags for dumping debug data (see DUMP_* defines)
+#     -c  --compile FILE compile the given JS file as a standalone executable
+#     -o  --out FILE     output file for standalone executables
+#         --exe          select the executable to use as the base, defaults to the current one
+#         --memory-limit n       limit the memory usage to 'n' Kbytes
+#         --stack-size n         limit the stack size to 'n' Kbytes
+#     -q  --quit         just instantiate the interpreter and quit

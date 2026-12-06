@@ -1,0 +1,14 @@
+# Differential test runner configurations for oct_diff.
+# Row: name | kind | epilogue | program and arguments
+#   kind octavian: exit status, stdout, outcome, and global-state hash compared.
+#   kind peer: exit 0 or 1, compared on output, outcome, and error constructor name.
+#   epilogue hash: appends global-state hash epilogue (`-` for none).
+#   {peer:<shell>} resolves via tools/bench/peers.txt.
+ray-fallback | octavian | hash | ./octavian_check.exe --config=ray-fallback
+ray | octavian | hash | ./octavian_check.exe --config=ray
+default | octavian | hash | ./octavian_check.exe --config=default
+ray-match | octavian | hash | ./octavian_check.exe --config=ray-match
+ray-t4 | octavian | hash | ./octavian_check.exe --config=ray-t4
+ray-t4p | octavian | hash | ./octavian_check.exe --config=ray-t4p
+ray-t6 | octavian | hash | ./octavian_check.exe --config=ray-t6
+qjs | peer | - | {peer:qjs} --script

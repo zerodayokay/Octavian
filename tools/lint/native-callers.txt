@@ -1,0 +1,5 @@
+# Allowed production caller modules for privileged oct_platform.native functions (enforced by oct_lint).
+SetValidCallTargets oct_jit.rt
+InstallUnwindCallback oct_jit.rt
+DeleteUnwindTable oct_jit.rt
+RegisterFirstGlintUnwind oct_jit.rt

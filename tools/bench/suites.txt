@@ -1,0 +1,24 @@
+# Pinned benchmark suites (see doc/benchmarks.md).
+# Fields: suite | name | version | source | path | bytes | sha256
+#   suite parse: real-world JavaScript parse corpus.
+#   suite l1: Octavian microbenchmarks under tests/bench/l1/.
+parse | typescript | 5.9.3 | npm typescript-5.9.3.tgz | F:/LuxJs-ext/corpus/typescript-5.9.3/package/lib/typescript.js | 9112572 | 3ae902c92cc44dace175c0e69e13a4b0899f6983c6121d76b9ab8dd5795e7675
+parse | babel | 8.1.3 | npm @babel/standalone-8.1.3.tgz | F:/LuxJs-ext/corpus/babel-standalone-8.1.3/package/babel.min.js | 2386784 | 5d6600ab2fb41c61139f7f9121bad2971c05001e426b973342c30cf8df1f45ec
+parse | prettier | 3.10.1 | npm prettier-3.10.1.tgz | F:/LuxJs-ext/corpus/prettier-3.10.1/package/standalone.js | 85210 | de3f2d161cca96802c4c511acb17d11a64ae0ba43be8ddcda5b7df48829c97b0
+parse | prettier-babel | 3.10.1 | npm prettier-3.10.1.tgz | F:/LuxJs-ext/corpus/prettier-3.10.1/package/plugins/babel.js | 319739 | 78ec0c9b08128b8d01e79a1b1f67dda19ac099cf5fd82b7d601308b4047e8de3
+parse | prettier-estree | 3.10.1 | npm prettier-3.10.1.tgz | F:/LuxJs-ext/corpus/prettier-3.10.1/package/plugins/estree.js | 220845 | 345cae914870a386045a4b951e3954287149e502c791d23125b548246911152f
+parse | acorn | 8.19.0 | npm acorn-8.19.0.tgz | F:/LuxJs-ext/corpus/acorn-8.19.0/package/dist/acorn.js | 246643 | b95392d79457d0357555c5ed3e56302d074b92dff119bcf3b44179500b10e9df
+parse | esprima | 4.0.1 | npm esprima-4.0.1.tgz | F:/LuxJs-ext/corpus/esprima-4.0.1/package/dist/esprima.js | 283567 | 6c36c0e60387f5398f98f68ac76ae832688b32fa9162eae4cc9b6b2cad5f554e
+l1 | alloc-object | - | repo | tests/bench/l1/alloc-object.js | 193 | 71ca0bc6607366cf7b23e2a0fc939d5a4b56e24a9ea8e6fba9d1153a86713e5f
+l1 | arith-double | - | repo | tests/bench/l1/arith-double.js | 152 | 9925698bb1763b95fb651e1bab7845b44222dc6419bb86f2f639b0a1af275372
+l1 | arith-int | - | repo | tests/bench/l1/arith-int.js | 171 | b53e3933daddc74609591f4a421280732293051818d03fa90e426949dc1a53a6
+l1 | array-index | - | repo | tests/bench/l1/array-index.js | 256 | 4267ef9053605b9ec290b9ca622b1484c98c2e9acd1dcaf13cf8efa7a165589c
+l1 | call | - | repo | tests/bench/l1/call.js | 179 | ec0dbb179a2b4e5636d75b2956835e1b728a3e6bde5bbf07b2a07a87c561f14d
+l1 | closure | - | repo | tests/bench/l1/closure.js | 228 | 9580a14f51ff18c7d8ab376822092e5ed1351388ab52e05c67f722bdb64bafcc
+l1 | prop-get-mega | - | repo | tests/bench/l1/prop-get-mega.js | 262 | 5b184ff0f38e42ca161176cbeb97ec074090a496f4f399a86a99f19709969e2e
+l1 | prop-get-miss | - | repo | tests/bench/l1/prop-get-miss.js | 195 | 90d421f0fe6a3da1b27026a6206b689140ba3106051a8bd2e7a7dd0c0f4794c4
+l1 | prop-get-mono | - | repo | tests/bench/l1/prop-get-mono.js | 192 | 9d100f2c2a2f35ef09c0c5cca0da7de2a3f6964a38130e032659725241fec2a8
+l1 | prop-get-poly | - | repo | tests/bench/l1/prop-get-poly.js | 251 | 8e3ce1cba84ce9159bd9f55854645e1942e84eeb8dd6c81ed0cd96f2fdf5e4d6
+l1 | prop-set | - | repo | tests/bench/l1/prop-set.js | 148 | 1dc22a04c6f9c42331c794b7df50195f97eaf028728ea54060aea0d1e7ad5adf
+l1 | string-concat | - | repo | tests/bench/l1/string-concat.js | 188 | 3917dde410f26f04dff3f32fdcf92a88dfae5a801fd5f8f945bb72ffa67e8162
+l1 | try-catch | - | repo | tests/bench/l1/try-catch.js | 190 | e4fc11967c1d274b4cc37898d1b2046ec990b8ed718e9e1efc9b10a72c3f7142

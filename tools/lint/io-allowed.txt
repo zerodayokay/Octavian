@@ -1,0 +1,4 @@
+# Allowed Io uses in engine layers 0..6 (enforced by oct_lint rule `no-io`).
+# Format: <member>.<module>.<Item> | <reason>
+oct_platform.vm.CarrierTable | L-154/CS5: process-wide table of dedicated carriers' Io values
+oct_platform.vm.CarrierTable.Acquire | L-154/CS5: lazily creates and returns a dedicated carrier Io from CarrierTable
