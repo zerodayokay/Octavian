@@ -395,3 +395,351 @@ warmDrive(warmAdd,12000,false);
 test "warm leaf inlining restores pending calls under moving GC and invalidates dependent callers" (sys: &System) {
     Assert(TierLiveRunChild(sys, "warm-inline-exit", O12bCheckInlineExit))
 }
+
+V2CheckCoreOptimizations(w: mut Inside, stage: mut int): bool {
+    *stage = 1
+    if !rt.LiveTierSetMode(&w.env, rt.TierMode.Default) {
+        return false
+    }
+    // 1. SlackTracker <-> RayIcCache + U1 OSR->Helios entry + NewArrayFromRun KindPackedAny hint (`prop-get-poly`).
+    _ = O12bEvalStr(w, "v2-poly-def.js", """
+function v2RunPoly() {
+    var os = [{ x: 1 }, { y: 0, x: 2 }, { z: 0, y: 0, x: 3 }, { w: 0, z: 0, y: 0, x: 4 }];
+    var s = 0;
+    for (var i = 0; i < 4000; i++) {
+        s = (s + os[i & 3].x) | 0;
+    }
+    return s;
+}
+""") else { return false }
+    poly_fn := FindGlobalJsFn(mut w.env, "v2RunPoly") else { return false }
+    st_p0 := TierStats(&w.env) else { return false }
+    for _ in 0..12 {
+        v := O12bEvalStr(w, "v2-poly-call.js", "v2RunPoly();") else { return false }
+        if v != word.BoxInt32(10000) {
+            return false
+        }
+    }
+    st_p1 := TierStats(&w.env) else { return false }
+    for _ in 0..5 {
+        v := O12bEvalStr(w, "v2-poly-steady.js", "v2RunPoly();") else { return false }
+        if v != word.BoxInt32(10000) {
+            return false
+        }
+    }
+    st_p2 := TierStats(&w.env) else { return false }
+    *stage = 2
+    // Verify `v2RunPoly` stays 4-shape polymorphic (NOT megamorphic!), enters Helios directly (`U1`),
+    // and runs steady-state calls with ZERO deopts.
+    var poly_site_ok := false
+    for site in w.env.jobs.ray_ic.props.Items() {
+        if site.fn_index == poly_fn && !site.megamorphic && site.count == 4 {
+            poly_site_ok = true
+            break
+        }
+    }
+    if !poly_site_ok || st_p2.helios_entries - st_p0.helios_entries < 10 ||
+        st_p2.osr_entries - st_p0.osr_entries > 4 || st_p2.exit_calls != st_p1.exit_calls {
+        return false
+    }
+
+    *stage = 3
+    // 2. SlackTracker call-8 monomorphic non-poisoning (`mono`, `miss`, `set`) + U1 direct Helios entry.
+    _ = O12bEvalStr(w, "v2-mono-def.js", """
+function v2RunMono() {
+    var o = { x: 1, y: 2 };
+    var s = 0;
+    for (var i = 0; i < 4000; i++) s = (s + o.x + o.y) | 0;
+    return s;
+}
+function v2RunMiss() {
+    var o = { x: 1 };
+    var s = 0;
+    for (var i = 0; i < 4000; i++) s = (s + (o.missing === undefined ? 1 : 0)) | 0;
+    return s;
+}
+function v2RunSet() {
+    var o = { x: 0, y: 1 };
+    for (var i = 0; i < 4000; i++) o.x = (o.x + o.y) | 0;
+    return o.x;
+}
+""") else { return false }
+    st_m0 := TierStats(&w.env) else { return false }
+    for _ in 0..12 {
+        vm := O12bEvalStr(w, "v2-mono-call.js", "v2RunMono() + v2RunMiss() + v2RunSet();") else { return false }
+        if vm != word.BoxInt32(20000) {
+            return false
+        }
+    }
+    st_m1 := TierStats(&w.env) else { return false }
+    for _ in 0..5 {
+        vm := O12bEvalStr(w, "v2-mono-steady.js", "v2RunMono() + v2RunMiss() + v2RunSet();") else { return false }
+        if vm != word.BoxInt32(20000) {
+            return false
+        }
+    }
+    st_m2 := TierStats(&w.env) else { return false }
+    if st_m2.helios_entries - st_m0.helios_entries < 30 || st_m2.exit_calls != st_m1.exit_calls {
+        return false
+    }
+
+    *stage = 4
+    // 3. Per-slot double feedback (`arith-double`): integer loop counters stay FbInt32 while double slots stay FbDouble.
+    _ = O12bEvalStr(w, "v2-dbl-def.js", """
+function v2ArithDouble() {
+    var s = 0.5;
+    for (var i = 0; i < 4000; i++) s = s * 1.0000001 + 0.25;
+    return Math.round(s * 100);
+}
+""") else { return false }
+    st_d0 := TierStats(&w.env) else { return false }
+    first_dbl := O12bEvalStr(w, "v2-dbl-0.js", "v2ArithDouble();") else { return false }
+    for _ in 0..14 {
+        dv := O12bEvalStr(w, "v2-dbl-n.js", "v2ArithDouble();") else { return false }
+        if dv != first_dbl {
+            return false
+        }
+    }
+    st_d1 := TierStats(&w.env) else { return false }
+    for _ in 0..4 {
+        dv := O12bEvalStr(w, "v2-dbl-s.js", "v2ArithDouble();") else { return false }
+        if dv != first_dbl {
+            return false
+        }
+    }
+    st_d2 := TierStats(&w.env) else { return false }
+    if st_d2.helios_entries - st_d0.helios_entries < 10 || st_d2.exit_calls != st_d1.exit_calls {
+        return false
+    }
+
+    *stage = 5
+    // 4. `PropKindAddInline` `proto_cells` soundness: hot `new V2Node` compiles inline and invalidates when
+    // `V2Node.prototype.a` becomes a setter.
+    proto_res := O12bEvalStr(w, "v2-proto-cell.js", """
+var v2SetterHits = 0;
+function V2Node(a, b) {
+    this.a = a;
+    this.b = b;
+}
+function v2MakeNodes(n) {
+    var acc = 0;
+    for (var i = 0; i < n; i++) {
+        var nd = new V2Node(i, i + 1);
+        acc = (acc + nd.a + nd.b) | 0;
+    }
+    return acc;
+}
+var preSum = 0;
+for (var r = 0; r < 12; r++) preSum = v2MakeNodes(500);
+Object.defineProperty(V2Node.prototype, "a", {
+    set: function(v) { v2SetterHits = (v2SetterHits + v) | 0; },
+    get: function() { return 0; },
+    configurable: true
+});
+var postSum = v2MakeNodes(10);
+(preSum === 250000 && v2SetterHits === 45 && postSum === 55) ? 1 : 0;
+""") else { return false }
+    if proto_res != word.BoxInt32(1) {
+        return false
+    }
+
+    *stage = 6
+    // 5. `arr.length` RayIcCache read acceleration + exotic length write/truncation/non-writable invariants.
+    arr_res := O12bEvalStr(w, "v2-arr-len.js", """
+'use strict';
+function v2ReadLen(a) {
+    var s = 0;
+    for (var i = 0; i < 4000; i++) s = (s + a.length) | 0;
+    return s;
+}
+var a = [10, 20, 30, 40];
+var s1 = 0;
+for (var k = 0; k < 12; k++) s1 = v2ReadLen(a);
+a.push(50, 60);
+var s2 = v2ReadLen(a);
+a.length = 2;
+var s3 = v2ReadLen(a);
+var tailUndef = a[2] === undefined && a[3] === undefined;
+Object.defineProperty(a, "length", { writable: false });
+var threw = false;
+try { a.length = 0; } catch (e) { threw = e instanceof TypeError; }
+(s1 === 16000 && s2 === 24000 && s3 === 8000 && tailUndef && threw && a.length === 2) ? 1 : 0;
+""") else { return false }
+    if arr_res != word.BoxInt32(1) {
+        return false
+    }
+
+    *stage = 7
+    // 6. GlobalCell deferred init (`Undefined -> Constant -> ConstantType` and `Null -> Constant(Object)`) + invalidation.
+    gl_res := O12bEvalStr(w, "v2-global-cell.js", """
+var v2Keep = null;
+function v2StoreKeep(n) {
+    var acc = 0;
+    for (var i = 0; i < n; i++) {
+        var o = { x: i, y: i + 1 };
+        v2Keep = o;
+        acc = (acc + o.x) | 0;
+    }
+    return acc;
+}
+var gk = 0;
+for (var k = 0; k < 12; k++) gk = v2StoreKeep(500);
+var prevX = v2Keep.x;
+v2Keep = 777;
+(gk === 124750 && prevX === 499 && v2Keep === 777) ? 1 : 0;
+""") else { return false }
+    if gl_res != word.BoxInt32(1) {
+        return false
+    }
+
+    *stage = 8
+    // 7. B2: `Object.create(globalThis)` must NEVER attach `PropKindAddInline` across `InstanceGlobalObject`,
+    // so defining a setter or non-writable property on `globalThis` is always respected after hot Helios warmup.
+    b2_res := O12bEvalStr(w, "v2-b2-global-proto.js", """
+'use strict';
+var v2GSetterHits = 0;
+function v2SetGlobalProto(n) {
+    var acc = 0;
+    for (var i = 0; i < n; i++) {
+        var o = Object.create(globalThis);
+        o.v2GlobProp = i;
+        acc = (acc + o.v2GlobProp) | 0;
+    }
+    return acc;
+}
+var preG = 0;
+for (var r = 0; r < 12; r++) preG = v2SetGlobalProto(500);
+Object.defineProperty(globalThis, "v2GlobProp", {
+    set: function(v) { v2GSetterHits = (v2GSetterHits + v) | 0; },
+    get: function() { return 0; },
+    configurable: true
+});
+var postG = v2SetGlobalProto(10);
+delete globalThis.v2GlobProp;
+
+function v2SetGlobalRO(n) {
+    var acc = 0;
+    for (var i = 0; i < n; i++) {
+        var o = Object.create(globalThis);
+        o.v2GlobRO = i;
+        acc = (acc + o.v2GlobRO) | 0;
+    }
+    return acc;
+}
+for (var r2 = 0; r2 < 12; r2++) v2SetGlobalRO(500);
+Object.defineProperty(globalThis, "v2GlobRO", {
+    value: 7,
+    writable: false,
+    configurable: true
+});
+var roThrew = false;
+try { v2SetGlobalRO(1); } catch (e) { roThrew = e instanceof TypeError; }
+delete globalThis.v2GlobRO;
+(preG === 124750 && v2GSetterHits === 45 && postG === 0 && roThrew) ? 1 : 0;
+""") else { return false }
+    return b2_res == word.BoxInt32(1) && !w.HeapLost() && w.TakeException() == word.Undefined
+}
+
+V2CheckWidenedInlining(w: mut Inside, stage: mut int): bool {
+    *stage = 1
+    empty: [0]helios.SiteProfile = []
+    var dbg := DebuggerSession.New(w.a, 1)
+    dbg.SetEnabled(true)
+    // 1. Capturing closure (`LdCell` / `StCell`) inlined + moving-GC inline deopt + debugger breakpoint invalidation.
+    cap_script := w.CompileScriptDebug(mut dbg, "v2-cap-inline.js", """
+function v2MakeCounter(init) {
+    var c = init;
+    return function(step) {
+        c = c + step;
+        return c;
+    };
+}
+var v2Counter = v2MakeCounter(0);
+""") else { return false }
+    var hits := O13HitCounter(hits: 0, last_fn: 0)
+    _ = w.RunScriptDebugEnv(mut dbg, &cap_script, mut hits) else { return false }
+    _ = O12bEvalStr(w, "v2-cap-drive.js", """
+function v2DriveCap(fn, n, mixed) {
+    var last = 0, effects = 0;
+    for (var i = 0; i < n; i++) {
+        var step = (mixed && i === 25) ? "2" : 1;
+        effects++;
+        last = fn(step);
+    }
+    return last + ":" + effects;
+}
+v2DriveCap(v2Counter, 4000, false);
+""") else { return false }
+    caller := FindGlobalJsFn(mut w.env, "v2DriveCap") else { return false }
+    before := TierStats(&w.env) else { return false }
+    *stage = 2
+    _ = rt.LiveTierUpHelios(mut w.env, caller, helios.PipelineMode.O2, empty[..], protector.InvalidCellId) else { return false }
+    installed := TierStats(&w.env) else { return false }
+    if installed.inlined_calls <= before.inlined_calls {
+        return false
+    }
+    *stage = 3
+    if !TierSetGcPolicy(&w.env, false, true) {
+        return false
+    }
+    // Reset counter to 0, then trigger moving-GC inline deopt on iteration 25 inside the capturing closure!
+    // Iterations 0..24 add 1 -> 25; iter 25 adds "2" -> "252"; iter 26..39 append 1 fourteen times -> "25211111111111111".
+    _ = O12bEvalStr(w, "v2-cap-reset.js", "v2Counter = v2MakeCounter(0);") else { return false }
+    deopt_ok := O12bEvalStr(w, "v2-cap-deopt.js", """
+var res = v2DriveCap(v2Counter, 40, true);
+(res === "25211111111111111:40" && v2Counter(0) === "252111111111111110") ? 1 : 0;
+""") else { return false }
+    after := TierStats(&w.env) else { return false }
+    if deopt_ok != word.BoxInt32(1) || after.exit_calls <= installed.exit_calls ||
+        after.gc_collections <= installed.gc_collections || after.inline_resumes <= installed.inline_resumes || !after.recon_ok {
+        return false
+    }
+    *stage = 4
+    // Breakpoint on line 4 (`c = c + step;`) inside capturing closure invalidates `v2DriveCap` back to Ray and fires on every call.
+    if !TierSetGcPolicy(&w.env, false, false) {
+        return false
+    }
+    _ = O12bEvalStr(w, "v2-cap-reset2.js", "v2Counter = v2MakeCounter(0);") else { return false }
+    bp := w.SetBreakpointByUrl(mut dbg, "v2-cap-inline.js", 4, 1) else { return false }
+    ent := w.env.code.GetFunction(caller) else { return false }
+    if ent.Kind() != trusted.CodeKindRay {
+        return false
+    }
+    dbg_call := w.CompileScriptDebug(mut dbg, "v2-cap-dbg-call.js", "v2DriveCap(v2Counter, 3, false);") else { return false }
+    _ = w.RunScriptDebugEnv(mut dbg, &dbg_call, mut hits) else { return false }
+    if hits.hits != 3 || hits.last_fn != bp.fn_index || !w.RemoveBreakpoint(mut dbg, bp.id) {
+        return false
+    }
+
+    *stage = 5
+    // 2. Glint call-target sampling + 2-way polymorphic inlining (`v2PolyA` / `v2PolyB`).
+    st_i0 := TierStats(&w.env) else { return false }
+    poly_in_res := O12bEvalStr(w, "v2-poly-inline.js", """
+function v2PolyA(x) { return (x + 3) | 0; }
+function v2PolyB(x) { return (x + 5) | 0; }
+function v2DrivePoly(fns) {
+    var s = 0;
+    for (var i = 0; i < 6000; i++) {
+        var f = fns[i & 1];
+        s = (s + f(i & 7)) | 0;
+    }
+    return s;
+}
+var fns = [v2PolyA, v2PolyB];
+var out = 0;
+for (var k = 0; k < 6; k++) out = v2DrivePoly(fns);
+out;
+""") else { return false }
+    st_i1 := TierStats(&w.env) else { return false }
+    // Sum of (i&7) over 6000 iters = 750*(0+1+2+3+4+5+6+7) = 21000; + 3000*3 + 3000*5 = 45000.
+    return poly_in_res == word.BoxInt32(45000) && st_i1.inlined_calls > st_i0.inlined_calls &&
+        w.TakeException() == word.Undefined && !w.HeapLost()
+}
+
+test "V2 runtime tiering: SlackTracker IC, U1 OSR->Helios entry, per-slot double, proto_cells, arr.length, GlobalCell" (sys: &System) {
+    Assert(TierLiveRunChild(sys, "v2-core-opts", V2CheckCoreOptimizations))
+}
+
+test "V2 widened inlining: capturing closures (LdCell/StCell), moving-GC deopt, debugger invalidation, and 2-way poly" (sys: &System) {
+    Assert(TierLiveRunChild(sys, "v2-widened-inline", V2CheckWidenedInlining))
+}

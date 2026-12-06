@@ -32,6 +32,7 @@
 import helios_ir
 import layout
 import oct_heap.cage
+import oct_object.elements
 
 /// The skeleton-load motion pass's state (see the file comment).
 export view struct LoptLicm {
@@ -148,9 +149,56 @@ LoptLicm.Chain(mut self, l: LoopId): layout.CompileError!void {
     self.chain.Push(h) else { fail LoopOom() }
 }
 
+// True for pure total non-mask ops safe to hoist out of a loop when all operands are loop-invariant.
+LoptIsHoistablePure(op: helios_ir.Op, preserve_spectre: bool): bool {
+    if preserve_spectre {
+        return match op {
+            .Index32ToWord64 | .Int32ToUint32 | .Uint32ToWord64 | .Word64Eq | .BitNot { true }
+            _ { false }
+        }
+    }
+    return match op {
+        .Index32ToWord64 | .Int32ToUint32 | .Uint32ToWord64 | .Word64ToInt32 | .Int32ToWord64 |
+            .Int32ToFloat64 | .Uint32ToFloat64 | .BitToInt32 | .Uint32ToInt32 |
+            .Word64Eq | .Word64Lt | .Word64Le | .Int32Eq | .Int32Ne | .Int32Lt | .Int32Le |
+            .Uint32Eq | .Uint32Lt | .Uint32Le | .BitNot | .BitAnd | .BitOr | .BitXor |
+            .Int32Add | .Int32Sub | .Int32Mul | .Int32And | .Int32Or | .Int32Xor | .Int32Not |
+            .Int32Shl | .Int32Sar | .Int32Shr | .Word64Add | .Word64Sub | .Word64And |
+            .Word64Or | .Word64Xor | .Word64Shl | .Word64Shr | .Copy { true }
+        _ { false }
+    }
+}
+
+// True for unbox ops that may hoist together with their dominating `CheckTag` guards.
+LoptIsUnbox(op: helios_ir.Op): bool {
+    return match op {
+        .UnboxIndex | .UnboxInt32 | .UnboxFloat64 | .UnboxBit { true }
+        _ { false }
+    }
+}
+
+// True for checks that may hoist standalone (`CheckShape`/`CheckElementsKind`/`CheckNotDetached`/`CheckBrandRange`,
+// plus invariant `Guard`s in safepoint-free loops whose check kind is not realm/function/unreached).
+LoptIsStandaloneCheck(g: &helios_ir.Graph, n: helios_ir.NodeId, eff: LoptEffects): bool {
+    op := g.Op(n)
+    if op == helios_ir.Op.Guard {
+        if eff.safepoint {
+            return false
+        }
+        return match g.NodeAt(n).check {
+            .SameRealm | .Function | .Unreached { false }
+            _ { true }
+        }
+    }
+    return match op {
+        .CheckShape | .CheckElementsKind | .CheckNotDetached | .CheckBrandRange { true }
+        _ { false }
+    }
+}
+
 // Moves every load of loop `l` that the file comment allows, walking the chain from the header down in execution
-// order and noting each guard met. Also hoists loop-invariant `UnboxIndex` (behind its moving `CheckTag` guard)
-// so a hoisted `LoadGlobal(o)` immediately unlocks hoisting of `CheckShape(UnboxIndex(o))` and `LoadField(o.x)`.
+// order and noting each guard met. Also hoists loop-invariant unboxes (behind their moving `CheckTag` guards),
+// standalone shape/kind/detachment/brand checks, and invariant pure helpers to unlock dense-array and `StoreField` LICM.
 LoptLicm.VisitLoop(mut self, g: mut helios_ir.Graph, l: LoopId): layout.CompileError!void {
     try self.Chain(l)
     eff := LoptEffectsOf(&*g, &self.facts.tree, l)
@@ -166,8 +214,20 @@ LoptLicm.VisitLoop(mut self, g: mut helios_ir.Graph, l: LoopId): layout.CompileE
             next := g.Next(n)
             op := g.Op(n)
             if g.NodeAt(n).effect == helios_ir.Effect.Check {
-                try self.Note(&*g, n, false)
-            } else if op == helios_ir.Op.UnboxIndex && (try self.MovableUnboxIndex(&*g, l, n, eff)) {
+                if LoptIsStandaloneCheck(&*g, n, eff) && (try self.MovableStandaloneCheck(&*g, l, n, eff)) {
+                    if !fs_done {
+                        fs = try LoptEntryState(g, &self.facts.tree, l, mut self.vals)
+                        fs_done = true
+                    }
+                    if fs != helios_ir.NoFrameState {
+                        try self.MoveCheck(g, l, n, fs)
+                    } else {
+                        try self.Note(&*g, n, false)
+                    }
+                } else {
+                    try self.Note(&*g, n, false)
+                }
+            } else if LoptIsUnbox(op) && (try self.MovableUnboxIndex(&*g, l, n, eff)) {
                 if self.related.Len() > 0 && !fs_done {
                     fs = try LoptEntryState(g, &self.facts.tree, l, mut self.vals)
                     fs_done = true
@@ -183,6 +243,12 @@ LoptLicm.VisitLoop(mut self, g: mut helios_ir.Graph, l: LoopId): layout.CompileE
                 if self.related.Len() == 0 || fs != helios_ir.NoFrameState {
                     try self.MoveNode(g, l, n, fs, true)
                 }
+            } else if g.NodeAt(n).effect == helios_ir.Effect.Pure && g.InputCount(n) > 0 &&
+                g.RepOf(n) != helios_ir.Rep.Addr && LoptIsHoistablePure(op, self.preserve_spectre) &&
+                LoptInvariantOperands(&*g, &self.facts.tree, l, n) {
+                t := g.Terminator(self.facts.tree.LoopAt(l).preheader)
+                try g.Unlink(n)
+                try g.PlaceBefore(n, t)
             }
             n = next
         }
@@ -191,6 +257,58 @@ LoptLicm.VisitLoop(mut self, g: mut helios_ir.Graph, l: LoopId): layout.CompileE
             try self.Note(&*g, t, true)
         }
     }
+}
+
+// True when standalone memory check `n` (`CheckShape`, `CheckElementsKind`, `CheckNotDetached`, `CheckBrandRange`)
+// has invariant operands, passes `CheckCanHoist`, and every earlier guard on its subjects can move with it.
+LoptLicm.MovableStandaloneCheck(mut self, g: &helios_ir.Graph, l: LoopId, n: helios_ir.NodeId, eff: LoptEffects): layout.CompileError!bool {
+    self.related.Clear()
+    if !LoptInvariantOperands(g, &self.facts.tree, l, n) || !self.CheckCanHoist(g, l, n, eff, helios_ir.NoNode, helios_ir.NoNode) {
+        return false
+    }
+    pre := self.facts.tree.LoopAt(l).preheader
+    var needs := LoptKeys.Of(g, n, true)
+    var i := self.seen.Len()
+    for i > 0 {
+        i -= 1
+        c := self.seen[i].node
+        if g.IsDead(c) || g.NodeAt(c).block == pre || !self.seen[i].subjects.Meets(&needs) {
+            continue
+        }
+        if self.seen[i].branch || !LoptInvariantOperands(g, &self.facts.tree, l, c) {
+            return false
+        }
+        if LoptCheckReads(g.Op(c)) && !self.CheckCanHoist(g, l, c, eff, helios_ir.NoNode, helios_ir.NoNode) {
+            return false
+        }
+        needs.AddClosure(g, c, true)
+        self.related.Push(c) else { fail LoopOom() }
+    }
+    return true
+}
+
+// Moves standalone check `n` and its related earlier checks to the preheader under `CheckKind.Hoist` with `fs`.
+LoptLicm.MoveCheck(mut self, g: mut helios_ir.Graph, l: LoopId, n: helios_ir.NodeId, fs: helios_ir.FrameStateId): layout.CompileError!void {
+    t := g.Terminator(self.facts.tree.LoopAt(l).preheader)
+    var k := self.related.Len()
+    for k > 0 {
+        k -= 1
+        c := self.related[k]
+        site := g.SiteOf(c)
+        try g.Unlink(c)
+        try g.PlaceBefore(c, t)
+        try g.SetSite(c, site.code, site.offset)
+        try g.SetCheckKind(c, helios_ir.CheckKind.Hoist)
+        try g.SetFrameState(c, fs)
+        self.hoisted += 1
+    }
+    site := g.SiteOf(n)
+    try g.Unlink(n)
+    try g.PlaceBefore(n, t)
+    try g.SetSite(n, site.code, site.offset)
+    try g.SetCheckKind(n, helios_ir.CheckKind.Hoist)
+    try g.SetFrameState(n, fs)
+    self.hoisted += 1
 }
 
 // True when `n` (`Op.UnboxIndex`) has an invariant operand and every guard on its operand in `self.seen` can move
@@ -442,8 +560,57 @@ LoptLicm.CheckCanHoist(&self, g: &helios_ir.Graph, l: LoopId, c: helios_ir.NodeI
     return true
 }
 
+// True when pure `Index32ToWord64` node `u` feeds only into null-check comparisons (`Word64Eq` -> `BitNot` -> `Guard`)
+// that will hoist with `OffStoreLength`/`LoadElement` (so hoisting `elems` leaves zero in-loop uses of `elems`).
+LoptLicm.IsMovableElemsNullCheck(&self, g: &helios_ir.Graph, l: LoopId, elems: helios_ir.NodeId, u: helios_ir.NodeId, ci: int): bool {
+    if LoptFrameStateMentions(g, g.NodeAt(u).frame_state, elems) {
+        return false
+    }
+    w_users := self.uses.Users(u)
+    if w_users.Len() == 0 {
+        return false
+    }
+    for i in 0..w_users.Len() {
+        eq := w_users[i]
+        if eq == helios_ir.NoNode || int(eq) >= g.NodeCount() || g.IsDead(eq) || g.Op(eq) != helios_ir.Op.Word64Eq {
+            return false
+        }
+        for k in 0..g.InputCount(eq) {
+            opd := g.Input(eq, k)
+            if opd != u && !IvIsInvariant(g, &self.facts.tree, l, opd) {
+                return false
+            }
+        }
+        eq_users := self.uses.Users(eq)
+        if eq_users.Len() == 0 {
+            return false
+        }
+        for j in 0..eq_users.Len() {
+            var gnode := eq_users[j]
+            if gnode == helios_ir.NoNode || int(gnode) >= g.NodeCount() || g.IsDead(gnode) {
+                return false
+            }
+            if g.Op(gnode) == helios_ir.Op.BitNot {
+                not_users := self.uses.Users(gnode)
+                if not_users.Len() != 1 {
+                    return false
+                }
+                gnode = not_users[0]
+            }
+            if gnode == helios_ir.NoNode || int(gnode) >= g.NodeCount() || g.IsDead(gnode) || g.Op(gnode) != helios_ir.Op.Guard {
+                return false
+            }
+            if LoptChainPosAfter(g, &self.chain, elems, ci, gnode) < 0 {
+                return false
+            }
+        }
+    }
+    return true
+}
+
 // True when hoisting `n = LoadField:X(obj, OffElements)` out of a safepoint loop (`E7`) will leave zero uses of
-// `n` inside or after `l`: every user must be a `LoadElement` later along `chain` that also moves to the preheader.
+// `n` inside or after `l`: every user must be a movable `LoadElement`, a movable `LoadField(OffStoreLength)`,
+// or an `Index32ToWord64` used solely by `n`'s movable null-check guard along `chain`.
 LoptLicm.CanHoistElementsPtr(mut self, g: mut helios_ir.Graph, l: LoopId, n: helios_ir.NodeId, ci: int, eff: LoptEffects): layout.CompileError!bool {
     if eff.has_store_elements {
         return false
@@ -452,7 +619,19 @@ LoptLicm.CanHoistElementsPtr(mut self, g: mut helios_ir.Graph, l: LoopId, n: hel
     users := self.uses.Users(n)
     for ui in 0..users.Len() {
         u := users[ui]
-        if u == helios_ir.NoNode || int(u) >= g.NodeCount() || g.IsDead(u) || g.Op(u) != helios_ir.Op.LoadElement {
+        if u == helios_ir.NoNode || int(u) >= g.NodeCount() || g.IsDead(u) {
+            return false
+        }
+        uop := g.Op(u)
+        if uop == helios_ir.Op.Index32ToWord64 {
+            if !self.IsMovableElemsNullCheck(&*g, l, n, u, ci) {
+                return false
+            }
+            continue
+        }
+        is_len := uop == helios_ir.Op.LoadField && g.NodeAt(u).imm == elements.OffStoreLength &&
+            !LoptLoadAliasesEffects(g.NodeAt(u), &eff)
+        if uop != helios_ir.Op.LoadElement && !is_len {
             return false
         }
         if LoptFrameStateMentions(&*g, g.NodeAt(u).frame_state, n) {
@@ -461,7 +640,7 @@ LoptLicm.CanHoistElementsPtr(mut self, g: mut helios_ir.Graph, l: LoopId, n: hel
         if g.InputCount(u) < 1 || g.Input(u, 0) != n {
             return false
         }
-        if !LoptLoadElementMovable(&*g, &self.facts.tree, l, u, n, eff.writes) {
+        if uop == helios_ir.Op.LoadElement && !LoptLoadElementMovable(&*g, &self.facts.tree, l, u, n, eff.writes) {
             return false
         }
         uci := LoptChainPosAfter(&*g, &self.chain, n, ci, u)
@@ -501,6 +680,7 @@ LoptLicm.CanHoistElementsPtr(mut self, g: mut helios_ir.Graph, l: LoopId, n: hel
                 j -= 1
             }
         }
+        u_le := if uop == helios_ir.Op.LoadElement { u } else { helios_ir.NoNode }
         var u_needs := LoptKeys.Of(&*g, u, true)
         var u_needs_fs := false
         var ti := self.tmp_guards.Len()
@@ -514,7 +694,7 @@ LoptLicm.CanHoistElementsPtr(mut self, g: mut helios_ir.Graph, l: LoopId, n: hel
             if gd.branch || !LoptInvariantOperands(&*g, &self.facts.tree, l, c) {
                 return false
             }
-            if LoptCheckReads(g.Op(c)) && !self.CheckCanHoist(&*g, l, c, eff, u, n) {
+            if LoptCheckReads(g.Op(c)) && !self.CheckCanHoist(&*g, l, c, eff, u_le, n) {
                 return false
             }
             u_needs.AddClosure(&*g, c, true)
@@ -531,7 +711,7 @@ LoptLicm.CanHoistElementsPtr(mut self, g: mut helios_ir.Graph, l: LoopId, n: hel
             if gd.branch || !LoptInvariantOperands(&*g, &self.facts.tree, l, c) {
                 return false
             }
-            if LoptCheckReads(g.Op(c)) && !self.CheckCanHoist(&*g, l, c, eff, u, n) {
+            if LoptCheckReads(g.Op(c)) && !self.CheckCanHoist(&*g, l, c, eff, u_le, n) {
                 return false
             }
             u_needs.AddClosure(&*g, c, true)
@@ -571,7 +751,7 @@ LoptLoadAliasesEffects(nd: &helios_ir.Node, eff: &LoptEffects): bool {
 // Non-header branches, realm/function checks, and unreached/speculation guards block hoisting; unrelated value checks
 // (`CheckTag`, `CheckShape`, `CheckBounds`, `NoOverflow`, etc.) cannot affect the validity of a VC7 global cell or
 // realm intrinsic load.
-LoptBlocksZeroOpLoad(g: &helios_ir.Graph, h: helios_ir.BlockId, pre: helios_ir.BlockId, gd: LoptGuard): bool {
+LoptBlocksZeroOpLoad(g: &helios_ir.Graph, h: helios_ir.BlockId, pre: helios_ir.BlockId, gd: LoptGuard, is_intrinsic: bool): bool {
     c := gd.node
     if g.IsDead(c) || g.NodeAt(c).block == pre {
         return false
@@ -584,7 +764,8 @@ LoptBlocksZeroOpLoad(g: &helios_ir.Graph, h: helios_ir.BlockId, pre: helios_ir.B
         return true
     }
     return match g.NodeAt(c).check {
-        .SameRealm | .Function | .CaseMiss | .IcMiss | .Unreached { true }
+        .SameRealm | .Function | .Unreached { true }
+        .IcMiss { !is_intrinsic }
         _ { false }
     }
 }
@@ -614,8 +795,9 @@ LoptLicm.Movable(mut self, g: mut helios_ir.Graph, l: LoopId, n: helios_ir.NodeI
     h := self.facts.tree.LoopAt(l).header
     pre := self.facts.tree.LoopAt(l).preheader
     if g.InputCount(n) == 0 {
+        is_intr := g.Op(n) == helios_ir.Op.LoadIntrinsic
         for gi in 0..self.seen.Len() {
-            if LoptBlocksZeroOpLoad(&*g, h, pre, self.seen[gi]) {
+            if LoptBlocksZeroOpLoad(&*g, h, pre, self.seen[gi], is_intr) {
                 return false
             }
         }

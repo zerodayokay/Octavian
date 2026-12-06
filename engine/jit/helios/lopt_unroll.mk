@@ -116,13 +116,42 @@ LoptUnroll.Refresh(mut self, g: &helios_ir.Graph): layout.CompileError!void {
 // What unrolling one loop needs (see the file comment).
 struct LoptUnrollPlan {
     factor: int
-    // The induction variable's phi, step, bound and compare.
+    // The induction variable's phi, step, bound, start and compare.
     phi: helios_ir.NodeId
     step: i64
     bound: helios_ir.NodeId
+    start: helios_ir.NodeId
+    preheader: helios_ir.BlockId
+    // True when `bound` is guaranteed >= -2^31 + (factor - 1) * step (so `bound - span` never underflows i32).
+    bound_nonneg: bool
     cmp: helios_ir.CmpCode
     // The header's successor that stays in the loop.
     stay: u32
+}
+
+// True when `l` is a verified `LoptGlobalSink.TryStripMine` inner chunk loop (`chunk_end = outer_phi + take`,
+// `1 <= take <= min(outer_bound - outer_phi, GlobalSinkStride)`) whose outer header phi starts at a non-negative
+// constant (`>= 0`) and advances via `inner_phi` (`step == 1`), proving `chunk_end >= 1` so `chunk_end - span`
+// cannot wrap signed int32.
+LoptIsNonNegChunkBound(g: &helios_ir.Graph, f: &LoptFacts, l: LoopId, iv_phi: helios_ir.NodeId, start: helios_ir.NodeId, bound: helios_ir.NodeId): bool {
+    m := LoptMatchStripMinedChunk(g, &f.tree, l) else { return false }
+    if IvStrip(g, iv_phi) != m.inner_phi || IvStrip(g, start) != m.outer_phi || IvStrip(g, bound) != m.chunk_end {
+        return false
+    }
+    p_entry := IvEntryEdge(g, &f.tree, m.parent) else { return false }
+    if p_entry < 0 || p_entry >= g.InputCount(m.outer_phi) {
+        return false
+    }
+    s0 := IvConstOf(g, IvStrip(g, g.Input(m.outer_phi, p_entry))) else { return false }
+    if s0 < 0 {
+        return false
+    }
+    latch_slot := g.PredIndex(m.outer_header, m.outer_latch) else { return false }
+    if latch_slot < 0 || latch_slot >= g.InputCount(m.outer_phi) {
+        return false
+    }
+    lv := LoptUnwrapExitPhi(g, m.outer_latch, IvStrip(g, g.Input(m.outer_phi, latch_slot)))
+    return IvStrip(g, lv) == m.inner_phi
 }
 
 // The plan for unrolling loop `l`, or none when it is not a counted loop the file comment allows.
@@ -167,7 +196,8 @@ LoptCountedPlan(g: &helios_ir.Graph, f: &LoptFacts, l: LoopId): ?LoptUnrollPlan 
             continue
         }
         factor := if size * 4 <= LoptUnrollTarget { 4 } else { 2 }
-        return some(LoptUnrollPlan(factor: factor, phi: iv.phi, step: iv.step, bound: iv.bound, cmp: iv.cmp, stay: iv.stay))
+        bn := up && iv.cmp == helios_ir.CmpCode.Lt && iv.step == 1 && LoptIsNonNegChunkBound(g, f, l, iv.phi, iv.start, iv.bound)
+        return some(LoptUnrollPlan(factor: factor, phi: iv.phi, step: iv.step, bound: iv.bound, start: iv.start, preheader: lp.preheader, bound_nonneg: bn, cmp: iv.cmp, stay: iv.stay))
     }
     return none
 }
@@ -232,12 +262,45 @@ LoptUnroll.Double(mut self, g: mut helios_ir.Graph, h: helios_ir.BlockId, stay: 
     self.stale = true
 }
 
-// Step 3: the header's test becomes `i + (f - 1) c cmp n`, exactly, in Word64 (see the file comment).
+// Step 3: the header's test becomes `i + (f - 1) c cmp n`: uses exact 32-bit `cmp i, n - span` when `n` is a
+// constant (or non-negative strip-mined chunk bound) where `n - span` cannot wrap int32, else exact biased Word64.
 LoptRemainTest(g: mut helios_ir.Graph, h: helios_ir.BlockId, plan: LoptUnrollPlan): layout.CompileError!void {
     t := g.Terminator(h)
+    span := i64(plan.factor - 1) * plan.step
+    // Fast exact 32-bit path for constant bounds where `bound - span` fits in signed int32.
+    if bval := IvConstOf(&*g, IvStrip(&*g, plan.bound)) {
+        limit := bval - span
+        if limit >= -2147483648 && limit <= 2147483647 {
+            kl := try LoptConstBefore(g, t, helios_ir.Rep.Int32, limit)
+            var cond := match plan.cmp {
+                .Lt { try g.InsertBefore(t, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, [plan.phi, kl][..]) }
+                .Le { try g.InsertBefore(t, helios_ir.Op.Int32Le, helios_ir.Rep.Bit, [plan.phi, kl][..]) }
+                .Gt { try g.InsertBefore(t, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, [kl, plan.phi][..]) }
+                _ { try g.InsertBefore(t, helios_ir.Op.Int32Le, helios_ir.Rep.Bit, [kl, plan.phi][..]) }
+            }
+            if plan.stay == 1 {
+                cond = try g.InsertBefore(t, helios_ir.Op.BitNot, helios_ir.Rep.Bit, [cond][..])
+            }
+            try g.SetInput(t, 0, cond)
+            return
+        }
+    }
+    // Fast exact 32-bit path for non-negative strip-mined chunk bounds: hoist `limit = bound - span` to preheader.
+    if plan.bound_nonneg && plan.cmp == helios_ir.CmpCode.Lt && span > 0 && span <= 2147483647 &&
+        plan.preheader != helios_ir.NoBlock && !g.BlockAt(plan.preheader).dead && g.Terminator(plan.preheader) != helios_ir.NoNode {
+        pt := g.Terminator(plan.preheader)
+        ks := try LoptConstBefore(g, pt, helios_ir.Rep.Int32, span)
+        limit := try g.InsertBefore(pt, helios_ir.Op.Int32Sub, helios_ir.Rep.Int32, [plan.bound, ks][..])
+        var cond := try g.InsertBefore(t, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, [plan.phi, limit][..])
+        if plan.stay == 1 {
+            cond = try g.InsertBefore(t, helios_ir.Op.BitNot, helios_ir.Rep.Bit, [cond][..])
+        }
+        try g.SetInput(t, 0, cond)
+        return
+    }
     w := helios_ir.Rep.Word64
     // |(f - 1) c| < 2^33: the factor is at most 4 and c an int32.
-    ahead := try LoptConstBefore(g, t, w, i64(plan.factor - 1) * plan.step)
+    ahead := try LoptConstBefore(g, t, w, span)
     bias := try LoptConstBefore(g, t, w, -9223372036854775807 - 1)
     i := try g.InsertBefore(t, helios_ir.Op.Int32ToWord64, w, [plan.phi][..])
     last := try g.InsertBefore(t, helios_ir.Op.Word64Add, w, [i, ahead][..])

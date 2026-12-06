@@ -155,6 +155,8 @@ export enum LowShapeKind: u8 {
     TypedArray
     /// Ordinary JS closure / function shape (`CL1`).
     Function
+    /// Ordinary JS Array exotic shape (`EX1`, `E10`: `internal_words == 1`, `OffArrayLength == 16`).
+    Array
 }
 
 /// Live EX8 / VC7 global property cell descriptor read during Helios lowering.

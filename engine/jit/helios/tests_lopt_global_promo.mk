@@ -596,3 +596,30 @@ test "P4 review [N-Promote]: default-locs Op.Poll (LocSet.Unknown) does not bloc
     _ = try RunStepped(mut gp, mut g, DefaultStepBudget)
     Assert(gp.Promoted() >= 2)
 }
+
+test "V1 review [B3]: O2UnboxFrameStates unwraps BoxInt32/BoxFloat64 but keeps BoxBit boxed" (sys: &System) {
+    var arena := try Arena.New(sys.heap)
+    defer arena.Free()
+    a := &arena
+    var g := helios_ir.Graph.New(a)
+    b := try g.AddBlock()
+    p0 := try g.AddImm(b, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
+    ci := try g.AddImm(b, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 7, helios_ir.NoInputs)
+    cf := try g.AddImm(b, helios_ir.Op.ConstFloat64, helios_ir.Rep.Float64, f64(1.5).Bits(), helios_ir.NoInputs)
+    cb := try g.AddImm(b, helios_ir.Op.ConstBit, helios_ir.Rep.Bit, 1, helios_ir.NoInputs)
+    bi := try g.Add(b, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [ci][..])
+    bf := try g.Add(b, helios_ir.Op.BoxFloat64, helios_ir.Rep.Tagged, [cf][..])
+    bb := try g.Add(b, helios_ir.Op.BoxBit, helios_ir.Rep.Tagged, [cb][..])
+    // Slot 0 = closure, 1 = argc (FsArgc), 2 = bi, 3 = bf, 4 = bb.
+    fs := try g.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, [p0, bi, bi, bf, bb][..])
+    poll := try g.Add(b, helios_ir.Op.Poll, helios_ir.Rep.None, helios_ir.NoInputs)
+    try g.SetFrameState(poll, fs)
+    _ = try g.SetReturn(b, p0)
+
+    n := try O2UnboxFrameStates(mut g)
+    Assert(n == 2)
+    Assert(g.FrameStateValue(fs, helios_ir.FsArgc) == bi)
+    Assert(g.FrameStateValue(fs, 2) == ci)
+    Assert(g.FrameStateValue(fs, 3) == cf)
+    Assert(g.FrameStateValue(fs, 4) == bb)
+}

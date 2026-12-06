@@ -2,40 +2,171 @@
 // What: StrHeap.Concat.
 // How: checks length limits before allocating, rejoins a trailing high surrogate and leading low surrogate into one 4-byte UTF-8 sequence across the seam, and balances or flattens ropes past MaxRopeDepth.
 
+import oct_heap.cage
 import tuning
 
 // Concatenation (ECMA-262 6.1.4): an O(1) rope, a copy when the result is short, and rejoining
 // of a pair whose halves meet at the seam, which shares both sides' bytes instead of copying them.
 
+/// Unthinned string metadata loaded in one HV4 `CellReader` check.
+struct StrMeta {
+    idx: u32
+    form: u32
+    flags: u8
+    depth: u16
+    units: u32
+    bytes: u32
+}
+
+/// Resolves `idx0` through thin forwardings (slow path for `FormThin`).
+Cells.ReadMetaThin(&self, first_target: u32): StrMeta {
+    var cur := first_target
+    for _ in 0..2 {
+        r := self.bt.ReadCell(self.c, cur, FixedCellBytes) else {
+            break
+        }
+        form := r.U32(cage.OffShapeId)
+        if form == FormThin {
+            cur = r.U32(OffRef)
+            continue
+        }
+        w0hi := r.U32(cage.OffAux8)
+        return StrMeta(
+            idx: cur,
+            form: form,
+            flags: Trunc[u8](w0hi),
+            depth: Trunc[u16](w0hi >> 16),
+            units: r.U32(OffUnits),
+            bytes: r.U32(OffByteLen),
+        )
+    }
+    return StrMeta(idx: cur, form: 0, flags: 0, depth: 0, units: 0, bytes: 0)
+}
+
+/// Resolves `idx0` (unthinning if needed) and reads its header/lengths in one `CellReader` check on the hot path.
+Cells.ReadMeta(&self, idx0: u32): StrMeta {
+    r := self.bt.ReadCell(self.c, idx0, FixedCellBytes) else {
+        return StrMeta(idx: idx0, form: 0, flags: 0, depth: 0, units: 0, bytes: 0)
+    }
+    form := r.U32(cage.OffShapeId)
+    if form == FormThin {
+        return self.ReadMetaThin(r.U32(OffRef))
+    }
+    w0hi := r.U32(cage.OffAux8)
+    return StrMeta(
+        idx: idx0,
+        form: form,
+        flags: Trunc[u8](w0hi),
+        depth: Trunc[u16](w0hi >> 16),
+        units: r.U32(OffUnits),
+        bytes: r.U32(OffByteLen),
+    )
+}
+
 /// The string-concatenation of two Strings (ECMA-262 6.1.4, esid sec-ecmascript-language-types-string-type: the
 /// code units of `a0` followed by those of `b0`): O(1) through a rope unless the result is short.
 export StrHeap.Concat(mut self, a0: u32, b0: u32): StrError!u32 {
     cl := self.Cells()
-    a := cl.Unthin(a0)
-    b := cl.Unthin(b0)
-    ua := u64(cl.Units(a))
-    ub := u64(cl.Units(b))
-    if ua == 0 {
-        return b
+    ma := cl.ReadMeta(a0)
+    mb := cl.ReadMeta(b0)
+    if ma.units == 0 {
+        return mb.idx
     }
-    if ub == 0 {
-        return a
+    if mb.units == 0 {
+        return ma.idx
     }
     // T10: the limit is checked before anything is allocated.
-    units := ua +% ub
+    units := u64(ma.units) +% u64(mb.units)
     if units > tuning.StringMaxUnits {
         fail StringTooLong
     }
-    bytes := u64(cl.ByteLen(a)) +% u64(cl.ByteLen(b))
+    bytes := u64(ma.bytes) +% u64(mb.bytes)
+    // Fast path: when either side is valid UTF-8 (no lone surrogates), no seam surrogate pair can form (T5).
+    if ((ma.flags | mb.flags) & FlagUtf8) != 0 {
+        if bytes >= tuning.RopeMinBytes {
+            return try self.ConcatRopeMeta(ma, mb, units, bytes)
+        }
+        return try self.ConcatFlatMeta(ma, mb, units, bytes)
+    }
     var four: [4]u8 = [0; 4]
-    if !cl.SeamPair(a, b, mut four[0..4]) {
-        return try self.Append(a, b, units, bytes)
+    if !cl.SeamPair(ma.idx, mb.idx, mut four[0..4]) {
+        if bytes >= tuning.RopeMinBytes {
+            return try self.ConcatRopeMeta(ma, mb, units, bytes)
+        }
+        return try self.ConcatFlatMeta(ma, mb, units, bytes)
     }
     // T5: the rejoined pair takes four bytes where its halves took six.
     if bytes -% 2 < tuning.RopeMinBytes {
-        return try self.ConcatFlatJoin(a, b, units, bytes -% 2, four[0..4])
+        return try self.ConcatFlatJoin(ma.idx, mb.idx, units, bytes -% 2, four[0..4])
     }
-    return try self.ConcatSplit(a, b, four[0..4])
+    return try self.ConcatSplit(ma.idx, mb.idx, four[0..4])
+}
+
+/// Fast-path O(1) rope allocation using already-loaded `StrMeta` and a single nursery `CellWriteBytes` (4 HV4 checks total).
+StrHeap.ConcatRopeMeta(mut self, ma: StrMeta, mb: StrMeta, units: u64, bytes: u64): OutOfMemory!u32 {
+    if ma.depth >= tuning.MaxRopeDepth || mb.depth >= tuning.MaxRopeDepth {
+        return try self.ConcatRope(ma.idx, mb.idx, units, bytes)
+    }
+    deeper: u16 = if ma.depth > mb.depth { ma.depth } else { mb.depth }
+    depth := deeper +% 1
+    flags := ma.flags & mb.flags & (FlagAscii | FlagUtf8)
+    placed := try self.AllocPrivate(FixedCellBytes, FormRope, flags, depth)
+    if !placed.old {
+        var pack: [24]u8 = [0; 24]
+        WriteLeU32(mut pack[..], 0, Trunc[u32](units))
+        WriteLeU32(mut pack[..], 8, Trunc[u32](bytes))
+        WriteLeU32(mut pack[..], 12, ma.idx)
+        WriteLeU32(mut pack[..], 16, mb.idx)
+        _ = self.bt.CellWriteBytes(self.c, placed.idx, FixedCellBytes, OffUnits, pack[0..24])
+        return placed.idx
+    }
+    out := self.Cells()
+    out.InitHeader(placed.idx, Trunc[u32](units), 0, Trunc[u32](bytes))
+    _ = out.bt.CellStoreRef32(out.c, placed.idx, FixedCellBytes, OffWord3Hi, 0)
+    self.InitRef(placed, OffRef, ma.idx)
+    self.InitRef(placed, OffWord3, mb.idx)
+    return placed.idx
+}
+
+/// Fast-path short flat concat (`bytes < RopeMinBytes <= 40`) packing header + both byte spans + zero tail into one `CellWriteBytes`.
+StrHeap.ConcatFlatMeta(mut self, ma: StrMeta, mb: StrMeta, units: u64, bytes: u64): OutOfMemory!u32 {
+    if ma.form != FormRope && mb.form != FormRope && bytes <= 40 {
+        cl := self.Cells()
+        sa := if ma.form == FormFlat {
+            some(Span(idx: ma.idx, size: FlatCellSize(u64(ma.bytes)), off: OffData, len: u64(ma.bytes)))
+        } else {
+            cl.SpanIn(Resolved(idx: ma.idx, form: ma.form))
+        }
+        sb := if mb.form == FormFlat {
+            some(Span(idx: mb.idx, size: FlatCellSize(u64(mb.bytes)), off: OffData, len: u64(mb.bytes)))
+        } else {
+            cl.SpanIn(Resolved(idx: mb.idx, form: mb.form))
+        }
+        if spa := sa {
+            if spb := sb {
+                if ba := cl.SpanBytes(spa) {
+                    if bb := cl.SpanBytes(spb) {
+                        flags := ma.flags & mb.flags & (FlagAscii | FlagUtf8)
+                        size := FlatCellSize(bytes)
+                        body_len := Cast[int](size -% 8)
+                        var pack: [56]u8 = [0; 56]
+                        WriteLeU32(mut pack[..], 0, Trunc[u32](units))
+                        WriteLeU32(mut pack[..], 8, Trunc[u32](bytes))
+                        na := ba.Len()
+                        nb := bb.Len()
+                        (mut pack[16..16 + na]).CopyFrom(ba)
+                        (mut pack[16 + na..16 + na + nb]).CopyFrom(bb)
+                        placed := try self.AllocPrivate(size, FormFlat, flags, 0)
+                        idx := placed.idx
+                        _ = self.bt.CellWriteBytes(self.c, idx, size, OffUnits, pack[0..body_len])
+                        self.Cells().CheckCreated(idx)
+                        return idx
+                    }
+                }
+            }
+        }
+    }
+    return try self.ConcatFlat(ma.idx, mb.idx, units, bytes)
 }
 
 /// The first three bytes of string `idx` when `first`, else its last three, read from the leaf at that end (a rope's

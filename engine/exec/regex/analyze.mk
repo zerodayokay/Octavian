@@ -185,3 +185,494 @@ export RequiredByte(p: &regexp.ParsedPattern): ?u8 {
 IsAsciiLetter(c: u32): bool {
     return (c | 0x20) >= 0x61 && (c | 0x20) <= 0x7A
 }
+
+/// Kind of bytecode-derived SIMD/bitmap prefilter extracted for `jit/rx` (`V3`).
+export enum PrefilterKind: u8 {
+    /// No specialized prefilter beyond `Program.analysis` (`anchored_start` / `prefix` / `required`).
+    None
+    /// `<pure-ASCII char-class>{min,} <ASCII anchor_byte>` (e.g. email local-part + `@`):
+    /// SIMD-scan for `anchor_byte`, then reverse-scan the leading class bitmap to jump to the exact earliest start.
+    AnchorLeadClass
+    /// `<bounded pure-ASCII prefix DAG [min_before..max_before]> <ASCII literal>` (e.g. `(?:https?|ftp)://`):
+    /// SIMD-scan for `lit[rare_off]`, verify `lit`, and jump straight to `[pos - max_before .. pos - min_before]`
+    /// filtered by `first_ascii`.
+    AnchorLit
+    /// Non-empty pure-ASCII first-byte bitmap (`ascii_lo`, `ascii_hi`) when `prefix` is empty.
+    FirstAscii
+}
+
+/// Bytecode-derived prefilter plan for `jit/rx` (computed without altering `struct Analysis`).
+export struct PrefilterPlan {
+    export kind: PrefilterKind
+    /// Leading class 128-bit ASCII bitmap (`AnchorLeadClass`) or first-byte ASCII bitmap (`AnchorLit` / `FirstAscii`).
+    export ascii_lo: u64
+    export ascii_hi: u64
+    /// True when `(ascii_lo, ascii_hi)` is a sound pure-ASCII first-byte filter (`AnchorLit` / `FirstAscii`).
+    export has_first_ascii: bool
+    /// Single ASCII anchor byte for `AnchorLeadClass`.
+    export anchor_byte: u8
+    /// Minimum leading repetitions (`AnchorLeadClass`) or minimum prefix bytes before `lit` (`AnchorLit`).
+    export min_before: u32
+    /// Maximum prefix bytes before `lit` (`AnchorLit`, `>= min_before`, `<= 64`).
+    export max_before: u32
+    /// Offset and byte length of `AnchorLit` literal in `Program.bytes`.
+    export lit_start: u32
+    export lit_len: u32
+    /// Offset within `lit` of the rarest byte to SIMD-scan for (`0 <= rare_off < lit_len`).
+    export rare_off: u32
+    /// True for `AnchorLeadClass` when failing at the back-scanned start guarantees no later start before `anchor_pos`
+    /// can match using this anchor (no `OpBackref`, no `OpLook`, unbounded class, `anchor_byte` disjoint from class).
+    export skip_on_fail: bool
+}
+
+EmptyPrefilterPlan(): PrefilterPlan {
+    return PrefilterPlan(
+        kind: PrefilterKind.None,
+        ascii_lo: 0,
+        ascii_hi: 0,
+        has_first_ascii: false,
+        anchor_byte: 0,
+        min_before: 0,
+        max_before: 0,
+        lit_start: 0,
+        lit_len: 0,
+        rare_off: 0,
+        skip_on_fail: false,
+    )
+}
+
+/// Follows `OpSave` and `OpJmp` hops from `pc0` up to 8 steps, returning the landing instruction index or `none`.
+SkipMetaOps(p: &Program, pc0: u32): ?u32 {
+    n := p.insts.Len()
+    var pc := pc0
+    for _ in 0..8 {
+        if Cast[int](pc) >= n {
+            return none
+        }
+        ins := p.insts[Cast[int](pc)]
+        if ins.op == OpSave {
+            pc = ins.y
+            continue
+        }
+        if ins.op == OpJmp {
+            pc = ins.x
+            continue
+        }
+        return some(pc)
+    }
+    return none
+}
+
+/// Checks if slice `p.bytes[start .. start + len]` is non-empty and pure ASCII (`< 0x80`).
+IsPureAsciiLit(p: &Program, start: u32, len: u32): bool {
+    if len == 0 || len > 32 {
+        return false
+    }
+    s := Cast[int](start)
+    e := s + Cast[int](len)
+    if s < 0 || e > p.bytes.Len() {
+        return false
+    }
+    for i in s..e {
+        if p.bytes[i] >= 0x80 {
+            return false
+        }
+    }
+    return true
+}
+
+/// Picks the offset within pure-ASCII literal `lit` of its rarest byte (ties prefer leftmost, e.g. `:` in `"://"`).
+PickRarestLitOff(lit: []u8): u32 {
+    var best_off: u32 = 0
+    var best_rank: u8 = 0
+    for i in 0..lit.Len() {
+        r := ByteRarity(lit[i])
+        if r > best_rank {
+            best_rank = r
+            best_off = Trunc[u32](Cast[u64](i))
+            if r == 6 {
+                return best_off
+            }
+        }
+    }
+    return best_off
+}
+
+/// Attempts to extract `PrefilterKind.AnchorLeadClass` from `p` (e.g. `([a-zA-Z0-9._%+-]+)@...`).
+TryAnchorLeadClass(p: &Program): ?PrefilterPlan {
+    star_pc := SkipMetaOps(p, p.start) else { return none }
+    ins := p.insts[Cast[int](star_pc)]
+    if ins.op != OpStar {
+        return none
+    }
+    info := Cast[int](ins.x)
+    if info < 0 || info + 5 > p.pool.Len() {
+        return none
+    }
+    if p.pool[info + 0] != u32(OpSet) {
+        return none
+    }
+    set_idx := p.pool[info + 1]
+    min_cnt := p.pool[info + 2]
+    unbounded := p.pool[info + 4]
+    if min_cnt == 0 || min_cnt > 64 || unbounded == 0 || Cast[int](set_idx) >= p.sets.Len() {
+        return none
+    }
+    st := p.sets[Cast[int](set_idx)]
+    // Pure ASCII class only so backwards byte scanning never crosses a multi-byte UTF-8 sequence.
+    if st.len != 0 || (st.ascii_lo == 0 && st.ascii_hi == 0) {
+        return none
+    }
+    next_pc := SkipMetaOps(p, ins.y) else { return none }
+    nins := p.insts[Cast[int](next_pc)]
+    var anchor: u8 = 0
+    if nins.op == OpChar && nins.x < 128 {
+        anchor = Trunc[u8](nins.x)
+    } else if nins.op == OpString && nins.z > 0 && Cast[int](nins.x) < p.bytes.Len() && p.bytes[Cast[int](nins.x)] < 128 {
+        anchor = p.bytes[Cast[int](nins.x)]
+    } else {
+        return none
+    }
+    if p.InSet(set_idx, u32(anchor)) {
+        return none
+    }
+    var has_backref_or_look := false
+    for pi in p.insts {
+        if pi.op == OpBackref || pi.op == OpLook || pi.op == OpLookEnd {
+            has_backref_or_look = true
+            break
+        }
+    }
+    return some(PrefilterPlan(
+        kind: PrefilterKind.AnchorLeadClass,
+        ascii_lo: st.ascii_lo,
+        ascii_hi: st.ascii_hi,
+        has_first_ascii: true,
+        anchor_byte: anchor,
+        min_before: min_cnt,
+        max_before: 0,
+        lit_start: 0,
+        lit_len: 0,
+        rare_off: 0,
+        skip_on_fail: !has_backref_or_look,
+    ))
+}
+
+/// Computes a sound pure-ASCII first-byte bitmap over all paths from `p.start` (bounded DFS, zero alloc).
+/// Returns `(lo, hi, ok)` where `ok == true` iff every match MUST begin with an ASCII byte in `(lo, hi)`.
+ComputeFirstAscii(p: &Program): (lo: u64, hi: u64, ok: bool) {
+    n := p.insts.Len()
+    var stack: [32]u32 = [0; 32]
+    var visited: [32]u32 = [0; 32]
+    var vlen := 0
+    var top := 1
+    stack[0] = p.start
+    var lo: u64 = 0
+    var hi: u64 = 0
+    var steps := 0
+    for top > 0 {
+        if steps >= 64 {
+            return (lo: 0, hi: 0, ok: false)
+        }
+        steps += 1
+        top -= 1
+        pc := stack[top]
+        if Cast[int](pc) >= n {
+            return (lo: 0, hi: 0, ok: false)
+        }
+        var seen := false
+        for i in 0..vlen {
+            if visited[i] == pc {
+                seen = true
+                break
+            }
+        }
+        if seen {
+            continue
+        }
+        if vlen < 32 {
+            visited[vlen] = pc
+            vlen += 1
+        }
+        ins := p.insts[Cast[int](pc)]
+        if ins.op == OpSave || ins.op == OpReset || ins.op == OpCntInit || ins.op == OpMark || ins.op == OpAssert {
+            if top >= 32 {
+                return (lo: 0, hi: 0, ok: false)
+            }
+            stack[top] = ins.y
+            top += 1
+        } else if ins.op == OpJmp {
+            if top >= 32 {
+                return (lo: 0, hi: 0, ok: false)
+            }
+            stack[top] = ins.x
+            top += 1
+        } else if ins.op == OpSplit {
+            if top + 2 > 32 {
+                return (lo: 0, hi: 0, ok: false)
+            }
+            stack[top] = ins.y
+            stack[top + 1] = ins.x
+            top += 2
+        } else if ins.op == OpChar {
+            if ins.x >= 128 {
+                return (lo: 0, hi: 0, ok: false)
+            }
+            if ins.x < 64 {
+                lo = lo | (u64(1) << u64(ins.x))
+            } else {
+                hi = hi | (u64(1) << u64(ins.x - 64))
+            }
+        } else if ins.op == OpString {
+            if ins.z == 0 || Cast[int](ins.x) >= p.bytes.Len() {
+                return (lo: 0, hi: 0, ok: false)
+            }
+            b0 := p.bytes[Cast[int](ins.x)]
+            if b0 >= 0x80 {
+                return (lo: 0, hi: 0, ok: false)
+            }
+            if b0 < 64 {
+                lo = lo | (u64(1) << u64(b0))
+            } else {
+                hi = hi | (u64(1) << u64(b0 - 64))
+            }
+        } else if ins.op == OpSet {
+            if Cast[int](ins.x) >= p.sets.Len() {
+                return (lo: 0, hi: 0, ok: false)
+            }
+            st := p.sets[Cast[int](ins.x)]
+            if st.len != 0 {
+                return (lo: 0, hi: 0, ok: false)
+            }
+            lo = lo | st.ascii_lo
+            hi = hi | st.ascii_hi
+        } else if ins.op == OpStar {
+            info := Cast[int](ins.x)
+            if info < 0 || info + 5 > p.pool.Len() {
+                return (lo: 0, hi: 0, ok: false)
+            }
+            sop := p.pool[info + 0]
+            val := p.pool[info + 1]
+            min_cnt := p.pool[info + 2]
+            if sop == u32(OpChar) {
+                if val >= 128 {
+                    return (lo: 0, hi: 0, ok: false)
+                }
+                if val < 64 {
+                    lo = lo | (u64(1) << u64(val))
+                } else {
+                    hi = hi | (u64(1) << u64(val - 64))
+                }
+            } else if sop == u32(OpSet) {
+                if Cast[int](val) >= p.sets.Len() {
+                    return (lo: 0, hi: 0, ok: false)
+                }
+                st := p.sets[Cast[int](val)]
+                if st.len != 0 {
+                    return (lo: 0, hi: 0, ok: false)
+                }
+                lo = lo | st.ascii_lo
+                hi = hi | st.ascii_hi
+            } else {
+                return (lo: 0, hi: 0, ok: false)
+            }
+            if min_cnt == 0 {
+                if top >= 32 {
+                    return (lo: 0, hi: 0, ok: false)
+                }
+                stack[top] = ins.y
+                top += 1
+            }
+        } else if ins.op == OpFail {
+            // Dead branch does not add characters.
+        } else {
+            return (lo: 0, hi: 0, ok: false)
+        }
+    }
+    // Reject empty or full-ASCII (128 bits all set gives zero filtering value).
+    full := lo == 0xFFFF_FFFF_FFFF_FFFF && hi == 0xFFFF_FFFF_FFFF_FFFF
+    if (lo == 0 && hi == 0) || full {
+        return (lo: 0, hi: 0, ok: false)
+    }
+    return (lo: lo, hi: hi, ok: true)
+}
+
+struct DagNode {
+    pc: u32
+    min_len: u32
+    max_len: u32
+}
+
+InsertDagNode(nodes: mut []DagNode, count: mut int, pc: u32, min_len: u32, max_len: u32): bool {
+    if max_len > 64 {
+        return false
+    }
+    for i in 0..*count {
+        if nodes[i].pc == pc {
+            if min_len < nodes[i].min_len {
+                nodes[i].min_len = min_len
+            }
+            if max_len > nodes[i].max_len {
+                nodes[i].max_len = max_len
+            }
+            return true
+        }
+    }
+    if *count >= nodes.Len() {
+        return false
+    }
+    nodes[*count] = DagNode(pc: pc, min_len: min_len, max_len: max_len)
+    *count += 1
+    return true
+}
+
+/// Topological min-pc frontier merger detecting a strict post-dominator ASCII literal (`OpString` len >= 2)
+/// reachable by EVERY path from `p.start` through a bounded pure-ASCII DAG (e.g. `(?:https?|ftp)://`).
+TryAnchorLit(p: &Program, first: (lo: u64, hi: u64, ok: bool)): ?PrefilterPlan {
+    n := p.insts.Len()
+    var nodes: [16]DagNode = [DagNode(pc: 0, min_len: 0, max_len: 0); 16]
+    var count := 1
+    nodes[0] = DagNode(pc: p.start, min_len: 0, max_len: 0)
+    for _ in 0..48 {
+        if count == 0 {
+            return none
+        }
+        // Check topological convergence: frontier of size 1 with min_len >= 1 at a multi-byte pure-ASCII OpString!
+        if count == 1 && nodes[0].min_len >= 1 {
+            pc0 := nodes[0].pc
+            if Cast[int](pc0) < n {
+                ins0 := p.insts[Cast[int](pc0)]
+                if ins0.op == OpString && ins0.z >= 2 && IsPureAsciiLit(p, ins0.x, ins0.z) {
+                    s := Cast[int](ins0.x)
+                    e := s + Cast[int](ins0.z)
+                    rare := PickRarestLitOff(p.bytes[s..e])
+                    return some(PrefilterPlan(
+                        kind: PrefilterKind.AnchorLit,
+                        ascii_lo: if first.ok { first.lo } else { 0 },
+                        ascii_hi: if first.ok { first.hi } else { 0 },
+                        has_first_ascii: first.ok,
+                        anchor_byte: 0,
+                        min_before: nodes[0].min_len,
+                        max_before: nodes[0].max_len,
+                        lit_start: ins0.x,
+                        lit_len: ins0.z,
+                        rare_off: rare,
+                        skip_on_fail: false,
+                    ))
+                }
+            }
+        }
+        // Pop the minimum `pc` from the frontier so forward-only DAG branches converge cleanly in topological order.
+        var min_i := 0
+        for i in 1..count {
+            if nodes[i].pc < nodes[min_i].pc {
+                min_i = i
+            }
+        }
+        cur := nodes[min_i]
+        count -= 1
+        nodes[min_i] = nodes[count]
+        if Cast[int](cur.pc) >= n {
+            return none
+        }
+        ins := p.insts[Cast[int](cur.pc)]
+        if ins.op == OpSave {
+            if ins.y <= cur.pc || !InsertDagNode(mut nodes[..], mut count, ins.y, cur.min_len, cur.max_len) {
+                return none
+            }
+        } else if ins.op == OpJmp {
+            if ins.x <= cur.pc || !InsertDagNode(mut nodes[..], mut count, ins.x, cur.min_len, cur.max_len) {
+                return none
+            }
+        } else if ins.op == OpSplit {
+            if ins.x <= cur.pc || ins.y <= cur.pc {
+                return none
+            }
+            if !InsertDagNode(mut nodes[..], mut count, ins.x, cur.min_len, cur.max_len) ||
+                !InsertDagNode(mut nodes[..], mut count, ins.y, cur.min_len, cur.max_len) {
+                return none
+            }
+        } else if ins.op == OpChar {
+            if ins.x >= 128 || ins.y <= cur.pc {
+                return none
+            }
+            if !InsertDagNode(mut nodes[..], mut count, ins.y, cur.min_len +% 1, cur.max_len +% 1) {
+                return none
+            }
+        } else if ins.op == OpString {
+            if !IsPureAsciiLit(p, ins.x, ins.z) || ins.y <= cur.pc {
+                return none
+            }
+            if !InsertDagNode(mut nodes[..], mut count, ins.y, cur.min_len +% ins.z, cur.max_len +% ins.z) {
+                return none
+            }
+        } else if ins.op == OpSet {
+            if Cast[int](ins.x) >= p.sets.Len() || p.sets[Cast[int](ins.x)].len != 0 || ins.y <= cur.pc {
+                return none
+            }
+            if !InsertDagNode(mut nodes[..], mut count, ins.y, cur.min_len +% 1, cur.max_len +% 1) {
+                return none
+            }
+        } else if ins.op == OpStar {
+            info := Cast[int](ins.x)
+            if info < 0 || info + 5 > p.pool.Len() || ins.y <= cur.pc {
+                return none
+            }
+            sop := p.pool[info + 0]
+            val := p.pool[info + 1]
+            min_cnt := p.pool[info + 2]
+            max_cnt := p.pool[info + 3]
+            unbounded := p.pool[info + 4]
+            if unbounded != 0 || max_cnt > 32 {
+                return none
+            }
+            if sop == u32(OpChar) {
+                if val >= 128 {
+                    return none
+                }
+            } else if sop == u32(OpSet) {
+                if Cast[int](val) >= p.sets.Len() || p.sets[Cast[int](val)].len != 0 {
+                    return none
+                }
+            } else {
+                return none
+            }
+            if !InsertDagNode(mut nodes[..], mut count, ins.y, cur.min_len +% min_cnt, cur.max_len +% max_cnt) {
+                return none
+            }
+        } else {
+            return none
+        }
+    }
+    return none
+}
+
+/// Extracts the strongest sound SIMD/bitmap prefilter plan directly from compiled bytecode `p` (`V3`).
+export AnalyzeProgramPrefilter(p: &Program): PrefilterPlan {
+    if p.analysis.anchored_start || p.analysis.prefix.Len() > 0 || p.insts.Len() == 0 {
+        return EmptyPrefilterPlan()
+    }
+    if plan := TryAnchorLeadClass(p) {
+        return plan
+    }
+    first := ComputeFirstAscii(p)
+    if plan := TryAnchorLit(p, first) {
+        return plan
+    }
+    if first.ok {
+        return PrefilterPlan(
+            kind: PrefilterKind.FirstAscii,
+            ascii_lo: first.lo,
+            ascii_hi: first.hi,
+            has_first_ascii: true,
+            anchor_byte: 0,
+            min_before: 0,
+            max_before: 0,
+            lit_start: 0,
+            lit_len: 0,
+            rare_off: 0,
+            skip_on_fail: false,
+        )
+    }
+    return EmptyPrefilterPlan()
+}

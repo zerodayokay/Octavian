@@ -488,22 +488,29 @@ Nursery.TakeSurvivorBlocks(mut self, p: mut NurseryParts, to_blocks: []u32, to_t
     return true
 }
 
-/// NU1's adaptation, by survival: doubles a nursery whose survivors passed 10% of its bytes, halves one past the
-/// default whose survivors stayed under 1%, within 8..512 blocks; a fixed size stays.
-// OCT: NU1 also adapts to the measured pause (section 16), which needs a clock oct_heap has no Io for; owed with
-// the pause measurement.
+/// Adaptive churn-growth ceiling (8 MiB): rapid low-survival allocation grows cleanly up to 256 blocks
+/// while measured nursery pauses stay comfortably under the 1 ms target (`<= NurseryGrowHeadroomNs`).
+const NurseryChurnMaxBlocks: u32 = 256
+
+/// NU1's adaptation, by survival and pause headroom: doubles a nursery whose survivors passed 10% of its bytes,
+/// grows up to 256 blocks (8 MiB) under rapid low-survival churn when pauses remain <= 0.5 ms, and halves an
+/// oversized nursery whose survivors stayed under 1% (within 8..512 blocks); a fixed size stays.
 Nursery.Adapt(mut self, survived: u64, from_blocks: u32) {
     if self.fixed || from_blocks == 0 {
         return
     }
     bytes := u64(from_blocks) *% cage.BlockSize
     per_mille := (survived *% 1000) / bytes
+    fast_pause := self.pause_count >= 2 && self.ema_pause_ns <= NurseryGrowHeadroomNs && self.last_pause_ns <= NurseryGrowHeadroomNs
     if per_mille > tuning.NurseryGrowSurvivalPerMille {
         self.capacity = ClampBlocks(self.capacity *% 2)
-    } else if per_mille < tuning.NurseryShrinkSurvivalPerMille && self.capacity > tuning.NurseryDefaultBlocks {
-        self.capacity = ClampBlocks(self.capacity >> 1)
     } else if self.capacity < tuning.NurseryDefaultBlocks {
         self.capacity = ClampBlocks(self.capacity *% 2)
+    } else if fast_pause && self.capacity < NurseryChurnMaxBlocks {
+        grown := ClampBlocks(self.capacity *% 2)
+        self.capacity = if grown > NurseryChurnMaxBlocks { NurseryChurnMaxBlocks } else { grown }
+    } else if per_mille < tuning.NurseryShrinkSurvivalPerMille && self.capacity > tuning.NurseryDefaultBlocks && !(fast_pause && self.capacity <= NurseryChurnMaxBlocks) {
+        self.capacity = ClampBlocks(self.capacity >> 1)
     }
 }
 

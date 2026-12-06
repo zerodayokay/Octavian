@@ -42,11 +42,17 @@ const MetaValid: u64 = 1 << 0
 const MetaHasNamedGroups: u64 = 1 << 1
 /// Pattern has a mandatory-spine required ASCII byte stored in bits 8..15.
 const MetaHasRequired: u64 = 1 << 2
+/// Cached compiled `CodeTable` regex code index (bits 40..63) and `nregs` (bits 4..7) are valid.
+const MetaHasRxCode: u64 = 1 << 3
 /// Maximum `capture_count` packed into bits 16..39 of `OffReserved`.
 const MetaMaxCaptureCount: u32 = 0xFF_FFFF
 
 /// Extra bit in `TierHooks.ExecRegex` `flags_mask` indicating the flattened subject string has `string.FlagAscii`.
 const ExecFlagSubjectAscii: u32 = 1 << 9
+/// Extra bit in `TierHooks.ExecRegex` `flags_mask`: bits 11..14 = `nregs`, bits 15..31 = `CodeTable` `code_index` (lock-free fast hit).
+const ExecFlagHasCodeHint: u32 = 1 << 10
+/// Extra bit in `TierHooks.ExecRegex` `flags_mask` (when `ExecFlagHasCodeHint == 0`): `out_caps` has 1 trailing slot for `(code_index << 4) | nregs`.
+const ExecFlagReturnCodeHint: u32 = 1 << 11
 
 /// Number of fixed internal words on `InstanceRegExp` (cell.mk).
 const RegExpInternalWords: u32 = 3
@@ -181,6 +187,50 @@ StoreRegExpCache(env: mut runtime.Env, re_idx: u32, re_size: u64, mask: u64, met
     if match_sid != 0 {
         _ = h.StoreRaw64(re_idx, re_size, OffFlags, (u64(match_sid) << 32) | (mask & FlagMaskBits))
     }
+}
+
+/// Caches compiled regex `(code_index, nregs)` packed in `hint = (code_index << 4) | nregs` into `OffReserved`
+/// on private `InstanceRegExp` cell `re_val` (no-op on public/image cells).
+StoreRegExpRxCodeHint(env: mut runtime.Env, re_val: word.Value, prev_reserved: u64, hint: u32) {
+    if hint == 0 || (prev_reserved & MetaValid) == 0 {
+        return
+    }
+    code_idx := hint >> 4
+    nregs := hint & 0xF
+    if code_idx == 0 || code_idx > 0x1_FFFF {
+        return
+    }
+    info := ThisRegExpConst(&*env, re_val) else {
+        return
+    }
+    var h := runtime.HeapOf(mut *env.s)
+    hdr := h.PrototypeHeader(info.idx) else {
+        return
+    }
+    if (hdr.gc & cage.GcPublic) != 0 {
+        return
+    }
+    updated := (prev_reserved & 0x0000_00FF_FFFF_FF07) | MetaHasRxCode | (u64(nregs) << 4) | (u64(code_idx) << 40)
+    _ = h.StoreRaw64(info.idx, info.size, OffReserved, updated)
+}
+
+/// Clears `MetaHasRxCode`, `nregs` (bits 4..7), and `code_index` (bits 40..63) in `OffReserved` on private
+/// `InstanceRegExp` cell `re_val` when a cached `CodeTable` code hint becomes stale (`[B-2]`).
+ClearRegExpRxCodeHint(env: mut runtime.Env, re_val: word.Value, prev_reserved: u64) {
+    if (prev_reserved & MetaHasRxCode) == 0 {
+        return
+    }
+    info := ThisRegExpConst(&*env, re_val) else {
+        return
+    }
+    var h := runtime.HeapOf(mut *env.s)
+    hdr := h.PrototypeHeader(info.idx) else {
+        return
+    }
+    if (hdr.gc & cage.GcPublic) != 0 {
+        return
+    }
+    _ = h.StoreRaw64(info.idx, info.size, OffReserved, prev_reserved & 0x0000_00FF_FFFF_FF07)
 }
 
 /// True when `sid` is the standard 3-inline-slot `MatchArray` shape (`index`, `input`, `groups`) in `env.realm`.

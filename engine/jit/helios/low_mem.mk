@@ -126,6 +126,92 @@ LowMaskWordIdx(b: &Builder, g: mut helios_ir.Graph, blk: helios_ir.BlockId, idx_
 
 // ---- BrandSlot & RayIcCache Property Lowering (`GetNamed`, `SetNamed`, `GetNamedOpt`) ----
 
+// True when constant-pool entry `const_idx` is the 6-byte ASCII atom `"length"`.
+LowIsLengthConst(b: &Builder, const_idx: i64): bool {
+    if const_idx < 0 {
+        return false
+    }
+    bs := b.Record().consts.AtomBytes(Trunc[u32](const_idx)) else { return false }
+    return bs.Len() == 6 && bs[0] == 0x6C && bs[1] == 0x65 && bs[2] == 0x6E && bs[3] == 0x67 && bs[4] == 0x74 && bs[5] == 0x68
+}
+
+// Lowers `GetNamed` of `"length"` on a known JS Array directly to `LoadField:T(obj, elements.OffArrayLength)`
+// (`LocSet.Lengths()`) when Ray skips `PropIcSite` for `InstanceArray.length` (`ray_env_props.mk:389`).
+LowTryArrayLength[S: LowSource, V: ValidityCells](src: &S, b: mut Builder, g: mut helios_ir.Graph, cells: &V, ins: &lumen.DecodedInstr): layout.CompileError!bool {
+    if ins.op != ops.Op.GetNamed || ins.operand_count != 4 || !LowIsLengthConst(&*b, ins.operands[2].val) {
+        return false
+    }
+    dest := Trunc[u32](ins.operands[0].val)
+    recv_val := try b.Reg(int(ins.operands[1].val))
+    // Fast path 1: receiver is a freshly constructed `BoxIndex(AllocArray)` -> zero guards required.
+    if recv_val != helios_ir.NoNode && int(recv_val) < g.NodeCount() && !g.IsDead(recv_val) &&
+        g.Op(recv_val) == helios_ir.Op.BoxIndex && g.InputCount(recv_val) == 1 {
+        inner := g.Input(recv_val, 0)
+        if inner != helios_ir.NoNode && int(inner) < g.NodeCount() && !g.IsDead(inner) && g.Op(inner) == helios_ir.Op.AllocArray {
+            len_v := try g.AddImm(b.Block(), helios_ir.Op.LoadField, helios_ir.Rep.Tagged, elements.OffArrayLength, [inner][..])
+            try g.SetLocs(len_v, helios_ir.LocSet.Lengths())
+            try b.SetReg(int(dest), len_v)
+            return true
+        }
+    }
+    // Fast path 2: guard against up to 4 verified `InstanceArray` shapes observed in `fn_index`.
+    if b.SiteHolds(helios_ir.CheckKind.Object) || b.SiteHolds(helios_ir.CheckKind.Shape) {
+        return false
+    }
+    ks := src.RayKeyedSite(b.FnIndex(), 0xFFFF_FFFF) else { return false }
+    if ks.megamorphic || ks.count == 0 {
+        return false
+    }
+    kc := Cast[int](ks.count)
+    klim := if kc < ic.RayIcPolyMax { kc } else { ic.RayIcPolyMax }
+    var sids: [ic.RayIcPolyMax]u32 = [0; ic.RayIcPolyMax]
+    var scount: int = 0
+    for i in 0..klim {
+        ke := ks.entries[i]
+        if ke.is_array && ke.shape_id != 0 && src.ShapeKind(ke.shape_id) == LowShapeKind.Array && !src.Exotic(ke.shape_id) {
+            sids[scount] = ke.shape_id
+            scount += 1
+        }
+    }
+    if scount == 0 {
+        return false
+    }
+    try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.Object, helios_ir.Op.CheckTag, recv_val, u64(u8(helios_ir.TagKind.Object)))
+    obj := try g.Add(b.Block(), helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [recv_val][..])
+    sh_extra := try g.AddExtra(sids[0..scount])
+    try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.Shape, helios_ir.Op.CheckShape, obj, sh_extra)
+    len_v := try g.AddImm(b.Block(), helios_ir.Op.LoadField, helios_ir.Rep.Tagged, elements.OffArrayLength, [obj][..])
+    try g.SetLocs(len_v, helios_ir.LocSet.Lengths())
+    try b.SetReg(int(dest), len_v)
+    return true
+}
+
+// True when two validated `PropIcEntry` arms perform the exact same memory access (e.g. pre-shrink and
+// post-shrink slack-tracking shapes with identical inline/overflow/absent/proto slot layout), so a multi-shape
+// guard can run one straight-line body with zero branch diamond.
+LowPropArmsIdentical(a: &ic.PropIcEntry, b: &ic.PropIcEntry, is_func_a: bool, is_func_b: bool): bool {
+    if is_func_a != is_func_b || a.kind != b.kind {
+        return false
+    }
+    return match a.kind {
+        ic.PropKindOwnInline | ic.PropKindSharedStruct { a.byte_off == b.byte_off && a.writable == b.writable }
+        ic.PropKindOwnOverflow { a.overflow_idx == b.overflow_idx && a.writable == b.writable }
+        ic.PropKindAbsent {
+            a.chain_len == b.chain_len &&
+                (a.chain_len == 0 || (a.proto_intrinsic == b.proto_intrinsic && a.proto_shapes[0] == b.proto_shapes[0]))
+        }
+        ic.PropKindProtoInline {
+            a.byte_off == b.byte_off && a.holder_hops == b.holder_hops &&
+                a.proto_intrinsic == b.proto_intrinsic && a.proto_shapes[0] == b.proto_shapes[0]
+        }
+        ic.PropKindProtoOverflow {
+            a.overflow_idx == b.overflow_idx && a.holder_hops == b.holder_hops &&
+                a.proto_intrinsic == b.proto_intrinsic && a.proto_shapes[0] == b.proto_shapes[0]
+        }
+        _ { false }
+    }
+}
+
 // Lowers `GetNamed`, `SetNamed`, `DefineNamed`, or `GetNamedOpt` using live `BrandSlot` descriptors or
 // `ic.RayIcCache` `PropIcSite` feedback. Returns true when handled.
 LowRayProp[S: LowSource, V: ValidityCells](st: mut LowState, src: &S, b: mut Builder, g: mut helios_ir.Graph, cells: &V, ins: &lumen.DecodedInstr): layout.CompileError!bool {
@@ -152,8 +238,18 @@ LowRayProp[S: LowSource, V: ValidityCells](st: mut LowState, src: &S, b: mut Bui
             }
         }
     }
-    key_atom := LowGlobalKeyAtom(&*b, ins.operands[if is_write { 1 } else { 2 }].val) else { return false }
-    site := src.RayPropSite(b.FnIndex(), b.Pc(), key_atom) else { return false }
+    key_atom := LowGlobalKeyAtom(&*b, ins.operands[if is_write { 1 } else { 2 }].val) else {
+        if is_get && !is_opt {
+            return try LowTryArrayLength(src, b, g, cells, ins)
+        }
+        return false
+    }
+    site := src.RayPropSite(b.FnIndex(), b.Pc(), key_atom) else {
+        if is_get && !is_opt {
+            return try LowTryArrayLength(src, b, g, cells, ins)
+        }
+        return false
+    }
     dest := if is_get { Trunc[u32](ins.operands[0].val) } else { helios_ir.NoReg }
     if site.megamorphic {
         if is_opt || is_define {
@@ -162,6 +258,69 @@ LowRayProp[S: LowSource, V: ValidityCells](st: mut LowState, src: &S, b: mut Bui
         kind := if is_set { ic.StubKindSet } else { ic.StubKindGet }
         strict_bit: u64 = if is_set && (b.Record().flags & lumen.FlagStrict) != 0 { 0x40 } else { 0 }
         mega_imm := ((u64(kind) | 0x80 | strict_bit) << 32) | u64(key_atom)
+        n_mega := Cast[int](site.count)
+        if n_mega >= 1 && n_mega <= ic.RayIcPolyMax {
+            var all_ok := true
+            var has_func := false
+            for i in 0..n_mega {
+                ent := site.entries[i]
+                if ent.shape_id == 0 || src.Exotic(ent.shape_id) {
+                    all_ok = false
+                    break
+                }
+                if src.ShapeKind(ent.shape_id) == LowShapeKind.Function {
+                    has_func = true
+                }
+                ok_arm := match ent.kind {
+                    ic.PropKindOwnInline | ic.PropKindOwnOverflow { !is_set || ent.writable }
+                    _ { false }
+                }
+                if !ok_arm {
+                    all_ok = false
+                    break
+                }
+            }
+            if has_func && b.SiteHolds(helios_ir.CheckKind.CaseMiss) {
+                all_ok = false
+            }
+            if all_ok {
+                recv_val := try b.Reg(if is_set { int(ins.operands[0].val) } else { int(ins.operands[1].val) })
+                store_val := if is_set { try b.Reg(int(ins.operands[2].val)) } else { helios_ir.NoNode }
+                st.preds.Clear()
+                st.dest = dest
+                st.gen_block = helios_ir.NoBlock
+                st.miss_block = helios_ir.NoBlock
+                st.miss = helios_ir.CheckKind.IcMiss
+                st.tail_generic = true
+                mega_blk := try g.AddBlock()
+                is_obj := try g.AddImm(b.Block(), helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Object)), [recv_val][..])
+                obj_blk := try g.AddBlock()
+                _ = try g.SetBranch(b.Block(), is_obj, obj_blk, mega_blk)
+                b.SetBlock(obj_blk)
+                obj := try g.Add(obj_blk, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [recv_val][..])
+                shape_v := try LowLoadField(g, obj_blk, obj, cage.OffShapeId, helios_ir.Rep.Int32)
+                for i in 0..n_mega {
+                    ent := site.entries[i]
+                    is_func := src.ShapeKind(ent.shape_id) == LowShapeKind.Function
+                    cur_blk := b.Block()
+                    k_sh := try g.AddImm(cur_blk, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, u64(ent.shape_id), helios_ir.NoInputs)
+                    eq := try g.Add(cur_blk, helios_ir.Op.Int32Eq, helios_ir.Rep.Bit, [shape_v, k_sh][..])
+                    hit_blk := try g.AddBlock()
+                    next_blk := if i + 1 < n_mega { try g.AddBlock() } else { mega_blk }
+                    _ = try g.SetBranch(cur_blk, eq, hit_blk, next_blk)
+                    b.SetBlock(hit_blk)
+                    res := try LowEmitPropBody(b, g, cells, obj, store_val, &ent, is_set, is_func, false)
+                    try LowAddPred(st, b.Block(), res)
+                    if i + 1 < n_mega {
+                        b.SetBlock(next_blk)
+                    }
+                }
+                b.SetBlock(mega_blk)
+                try LowEmitGenericCall(st, b, g, ins, helios_ir.Op.CallStub, mega_imm)
+                try LowJoin(st, b, g)
+                return true
+            }
+        }
         st.preds.Clear()
         st.dest = dest
         try LowEmitGenericCall(st, b, g, ins, helios_ir.Op.CallStub, mega_imm)
@@ -206,6 +365,14 @@ LowRayProp[S: LowSource, V: ValidityCells](st: mut LowState, src: &S, b: mut Bui
         ok := match ent.kind {
             ic.PropKindOwnInline { !is_define && (!is_set || ent.writable) }
             ic.PropKindOwnOverflow { !is_define && (!is_set || ent.writable) }
+            ic.PropKindProtoInline | ic.PropKindProtoOverflow {
+                if !is_get || ent.holder_hops != 1 || ent.proto_intrinsic == 0 || ent.proto_shapes[0] == 0 || src.Exotic(ent.proto_shapes[0]) {
+                    false
+                } else {
+                    has_absent_proto = true
+                    true
+                }
+            }
             ic.PropKindAbsent {
                 if !is_get {
                     false
@@ -264,8 +431,21 @@ LowRayProp[S: LowSource, V: ValidityCells](st: mut LowState, src: &S, b: mut Bui
     }
     recv_val := try b.Reg(if is_write { int(ins.operands[0].val) } else { int(ins.operands[1].val) })
     store_val := if is_write { try b.Reg(int(ins.operands[2].val)) } else { helios_ir.NoNode }
+    var all_same_arm := !is_define
+    if all_same_arm && n > 1 {
+        f0 := src.ShapeKind(site.entries[0].shape_id) == LowShapeKind.Function
+        for i in 1..n {
+            fi := src.ShapeKind(site.entries[i].shape_id) == LowShapeKind.Function
+            if !LowPropArmsIdentical(&site.entries[0], &site.entries[i], f0, fi) {
+                all_same_arm = false
+                break
+            }
+        }
+    }
     tail_generic := b.SiteHolds(helios_ir.CheckKind.IcMiss)
-    use_checks := n == 1 && !tail_generic && !is_opt && !b.SiteHolds(helios_ir.CheckKind.Object) && !b.SiteHolds(helios_ir.CheckKind.Shape)
+    use_checks := (n == 1 || all_same_arm) && !tail_generic && !is_opt && !b.SiteHolds(helios_ir.CheckKind.Object) && !b.SiteHolds(helios_ir.CheckKind.Shape)
+    use_guard_same := !use_checks && all_same_arm && !tail_generic && !is_opt && !b.SiteHolds(helios_ir.CheckKind.Object) &&
+        (!has_absent_proto || !b.SiteHolds(helios_ir.CheckKind.CaseMiss))
     if has_absent_proto && !use_checks && b.SiteHolds(helios_ir.CheckKind.CaseMiss) {
         return false
     }
@@ -294,9 +474,36 @@ LowRayProp[S: LowSource, V: ValidityCells](st: mut LowState, src: &S, b: mut Bui
         is_func := src.ShapeKind(ent.shape_id) == LowShapeKind.Function
         try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.Object, helios_ir.Op.CheckTag, recv_val, u64(u8(helios_ir.TagKind.Object)))
         obj := try g.Add(b.Block(), helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [recv_val][..])
-        sh_extra := try g.AddExtra([ent.shape_id][..])
+        var sids: [ic.RayIcPolyMax]u32 = [0; ic.RayIcPolyMax]
+        for i in 0..n {
+            sids[i] = site.entries[i].shape_id
+        }
+        sh_extra := try g.AddExtra(sids[0..n])
         try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.Shape, helios_ir.Op.CheckShape, obj, sh_extra)
         res := try LowEmitPropBody(b, g, cells, obj, store_val, &ent, is_write, is_func, true)
+        if is_get {
+            try b.SetReg(int(dest), res)
+        }
+        return true
+    }
+    if use_guard_same {
+        // Post-slack-shrink straight-line fast path: `CheckKind.Shape` is held after an initial shape shrink,
+        // so guard all identical-layout shapes via `LoadField(OffShapeId)` + `Guard(IcMiss)` (J23-safe & LICM-hoistable).
+        ent := site.entries[0]
+        is_func := src.ShapeKind(ent.shape_id) == LowShapeKind.Function
+        try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.Object, helios_ir.Op.CheckTag, recv_val, u64(u8(helios_ir.TagKind.Object)))
+        gblk := b.Block()
+        obj := try g.Add(gblk, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [recv_val][..])
+        shape_v := try LowLoadField(g, gblk, obj, cage.OffShapeId, helios_ir.Rep.Int32)
+        k0 := try g.AddImm(gblk, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, u64(site.entries[0].shape_id), helios_ir.NoInputs)
+        var ok_sh := try g.Add(gblk, helios_ir.Op.Int32Eq, helios_ir.Rep.Bit, [shape_v, k0][..])
+        for i in 1..n {
+            ki := try g.AddImm(gblk, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, u64(site.entries[i].shape_id), helios_ir.NoInputs)
+            eqi := try g.Add(gblk, helios_ir.Op.Int32Eq, helios_ir.Rep.Bit, [shape_v, ki][..])
+            ok_sh = try g.Add(gblk, helios_ir.Op.BitOr, helios_ir.Rep.Bit, [ok_sh, eqi][..])
+        }
+        try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.IcMiss, helios_ir.Op.Guard, ok_sh, 0)
+        res := try LowEmitPropBody(b, g, cells, obj, store_val, &ent, is_write, is_func, false)
         if is_get {
             try b.SetReg(int(dest), res)
         }
@@ -368,6 +575,28 @@ LowEmitPropBody[V: ValidityCells](b: mut Builder, g: mut helios_ir.Graph, cells:
                 }
             }
             return try LowWord(g, b.Block(), word.Undefined)
+        }
+        if ent.kind == ic.PropKindProtoInline || ent.kind == ic.PropKindProtoOverflow {
+            intr_idx := u64(ent.proto_intrinsic -% 1)
+            proto_w := try g.AddImm(blk, helios_ir.Op.LoadIntrinsic, helios_ir.Rep.Tagged, intr_idx, helios_ir.NoInputs)
+            try g.SetLocs(proto_w, helios_ir.LocSet.Empty())
+            proto_idx := try g.Add(blk, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [proto_w][..])
+            if mono_checks {
+                psh_extra := try g.AddExtra([ent.proto_shapes[0]][..])
+                try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.Shape, helios_ir.Op.CheckShape, proto_idx, psh_extra)
+            } else {
+                psh := try LowLoadField(g, blk, proto_idx, cage.OffShapeId, helios_ir.Rep.Int32)
+                want := try g.AddImm(blk, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, u64(ent.proto_shapes[0]), helios_ir.NoInputs)
+                eq := try g.Add(blk, helios_ir.Op.Int32Eq, helios_ir.Rep.Bit, [psh, want][..])
+                try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.CaseMiss, helios_ir.Op.Guard, eq, 0)
+            }
+            pblk := b.Block()
+            if ent.kind == ic.PropKindProtoOverflow {
+                ov := try LowLoadField(g, pblk, proto_idx, cage.OffOverflow, helios_ir.Rep.Index32)
+                off := cell.OverflowSlotOffset(ent.overflow_idx)
+                return try LowLoadField(g, pblk, ov, off, helios_ir.Rep.Tagged)
+            }
+            return try LowLoadField(g, pblk, proto_idx, u64(ent.byte_off), helios_ir.Rep.Tagged)
         }
         if ent.kind == ic.PropKindOwnOverflow {
             ov := try LowLoadField(g, blk, obj, cage.OffOverflow, helios_ir.Rep.Index32)

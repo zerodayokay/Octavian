@@ -158,9 +158,11 @@ IselCopy(st: mut IselSel): layout.CompileError!void {
         return
     }
     wide := IselIsXmm(rep) || (IselWide(rep) && IselWide(st.sf.VregAt(x.v).rep))
-    if bits := st.Bits(x) {
-        try IselMaterialize(st, d, if wide { bits } else { bits & 0xFFFF_FFFF }, rep)
-        return
+    if !x.loc.IsReg() {
+        if bits := st.Bits(x) {
+            try IselMaterialize(st, d, if wide { bits } else { bits & 0xFFFF_FFFF }, rep)
+            return
+        }
     }
     if IselIsXmm(rep) {
         _ = try st.Emit(MopX64.Movsd, 0, false)

@@ -98,7 +98,50 @@ struct PipeAllocSlow {
     imm: u64
 }
 
-// ---- Barrier ----
+// True when the previous value in `StoreField(obj, _, off)` is provably a non-reference (so SATB logging is a
+// no-op, CT6.2 / BR4): either `obj` was freshly allocated by `AllocObject` in the same block (all inline slots
+// initialized to `word.Undefined`) or the immediately preceding write to `(obj, off)` in the same block stored a
+// statically non-reference primitive, with zero intervening safepoints, calls, allocations, or aliasing writes.
+PipeSlotPrevIsNonRef(g: &helios_ir.Graph, store_n: helios_ir.NodeId): bool {
+    if store_n == helios_ir.NoNode || int(store_n) >= g.NodeCount() || g.IsDead(store_n) {
+        return false
+    }
+    if g.Op(store_n) != helios_ir.Op.StoreField || g.InputCount(store_n) < 2 {
+        return false
+    }
+    obj := g.Input(store_n, 0)
+    off := g.NodeAt(store_n).imm
+    var cur := g.Prev(store_n)
+    var steps := 0
+    for cur != helios_ir.NoNode && steps < 64 {
+        steps += 1
+        nd := g.NodeAt(cur)
+        if cur == obj && nd.op == helios_ir.Op.AllocObject {
+            return true
+        }
+        if nd.op == helios_ir.Op.StoreField && g.InputCount(cur) >= 2 && g.Input(cur, 0) == obj && nd.imm == off {
+            return PipeIsStaticNonRef(g, g.Input(cur, 1))
+        }
+        if g.IsSafepoint(cur) || nd.effect == helios_ir.Effect.Call || nd.effect == helios_ir.Effect.Alloc {
+            return false
+        }
+        if nd.effect == helios_ir.Effect.Write {
+            if nd.op == helios_ir.Op.StoreField && nd.imm != off {
+                cur = g.Prev(cur)
+                continue
+            }
+            if nd.op == helios_ir.Op.StoreGlobal {
+                cur = g.Prev(cur)
+                continue
+            }
+            return false
+        }
+        cur = g.Prev(cur)
+    }
+    return false
+}
+
+// ---- Barrier (CT6.2 SATB + Generational Nursery Barrier + BR4 StoreInit) ----
 
 PipeEmitBarrier(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
     ins := ctx.f.InstAt(ii)
@@ -112,8 +155,10 @@ PipeEmitBarrier(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
     val_in_idx := if has_idx { 2 } else { 1 }
     skip_remember := !ref32 && ins.node != helios_ir.NoNode && int(ins.node) < ctx.g.NodeCount() &&
         ctx.g.InputCount(ins.node) > val_in_idx && PipeIsStaticNonRef(ctx.g, ctx.g.Input(ins.node, val_in_idx))
-    if skip_remember && is_init {
-        // Statically primitive store into freshly allocated slot: neither SATB nor generational barrier applies.
+    skip_satb := is_init || (skip_remember && !has_idx && ins.node != helios_ir.NoNode &&
+        int(ins.node) < ctx.g.NodeCount() && PipeSlotPrevIsNonRef(ctx.g, ins.node))
+    if skip_remember && skip_satb {
+        // Statically primitive store into a provably non-ref slot: neither SATB nor generational barrier applies.
         return
     }
     obj_loc := ctx.al.OperandLoc(ctx.f, ii, 0)
@@ -131,8 +176,8 @@ PipeEmitBarrier(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
     remember := e.NewLabel()
     done := e.NewLabel()
 
-    // Step 1: SATB marking check.
-    if !is_init {
+    // Step 1: SATB marking check (skipped when `skip_satb` proves the overwritten slot holds no prior heap ref).
+    if !skip_satb {
         e.TestMI(masm_x64.Width.W8, masm_x64.Mem.Plus(r15, Trunc[i32](layout.CxBarrierState)), Trunc[i32](barrier.BarrierStateMarkingMask))
         e.JccRelax(masm_x64.Cond.Ne, mark)
     }
@@ -167,7 +212,7 @@ PipeEmitBarrier(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
         inst: ii,
         imm: ins.imm,
         has_idx: has_idx,
-        is_init: is_init,
+        is_init: skip_satb,
         ref32: ref32,
         skip_remember: skip_remember,
     )) else { fail helios_ir.LimitError() }
@@ -359,10 +404,6 @@ PipeEmitAllocInline(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
             e.MovzxRM(w32, masm_x64.Gpr.Rax, masm_x64.Width.W8, masm_x64.Mem.Plus(masm_x64.Gpr.Rdx, ShapeRecInlineCapOff))
             e.MovzxRM(w32, masm_x64.Gpr.Rcx, masm_x64.Width.W8, masm_x64.Mem.Plus(masm_x64.Gpr.Rdx, ShapeRecInternalWordsOff))
             e.AluRR(masm_x64.AluOp.Add, w32, masm_x64.Gpr.Rax, masm_x64.Gpr.Rcx)
-            // r8 = ObjectHeaderBytes + rax * 8
-            e.MovRR(w32, masm_x64.Gpr.R8, masm_x64.Gpr.Rax)
-            e.ShiftRI(masm_x64.ShiftOp.Shl, w64, masm_x64.Gpr.R8, 3)
-            e.AluRI(masm_x64.AluOp.Add, w64, masm_x64.Gpr.R8, Trunc[i32](layout.ObjectHeaderBytes))
 
             // Bump check: bail to slow path under GC/barrier stress, pending collection, or when `top == 0 || top + size > limit`.
             stress_mask := Trunc[i32](barrier.StressBarrierSlow | halo.StressGcEveryAlloc | halo.StressGcEveryN | halo.StressNurseryEverySafepoint)
@@ -373,7 +414,7 @@ PipeEmitAllocInline(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
             e.MovRM(w64, masm_x64.Gpr.R9, masm_x64.Mem.Plus(r15, Trunc[i32](layout.CxAllocTop)))
             e.TestRR(w64, masm_x64.Gpr.R9, masm_x64.Gpr.R9)
             e.JccRelax(masm_x64.Cond.E, slow)
-            e.Lea(w64, masm_x64.Gpr.R10, masm_x64.Mem.Indexed(masm_x64.Gpr.R9, masm_x64.Gpr.R8, masm_x64.Scale.S1, IselNoDisp))
+            e.Lea(w64, masm_x64.Gpr.R10, masm_x64.Mem.Indexed(masm_x64.Gpr.R9, masm_x64.Gpr.Rax, masm_x64.Scale.S8, Trunc[i32](layout.ObjectHeaderBytes)))
             e.AluRM(masm_x64.AluOp.Cmp, w64, masm_x64.Gpr.R10, masm_x64.Mem.Plus(r15, Trunc[i32](layout.CxAllocLimit)))
             e.JccRelax(masm_x64.Cond.A, slow)
             e.MovMR(w64, masm_x64.Mem.Plus(r15, Trunc[i32](layout.CxAllocTop)), masm_x64.Gpr.R10)
@@ -384,12 +425,37 @@ PipeEmitAllocInline(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
             e.MovMR(w64, masm_x64.Mem.At(masm_x64.Gpr.R9), masm_x64.Gpr.Rcx)
             e.AluRR(masm_x64.AluOp.Xor, w32, masm_x64.Gpr.Rcx, masm_x64.Gpr.Rcx)
             e.MovMR(w64, masm_x64.Mem.Plus(masm_x64.Gpr.R9, Trunc[i32](layout.ObjElements)), masm_x64.Gpr.Rcx)
+            e.MovImm64(masm_x64.Gpr.Rcx, Trunc[i64](word.Undefined))
             fill_done := e.NewLabel()
+            fill_other := e.NewLabel()
+            fill_loop_prep := e.NewLabel()
             fill_loop := e.NewLabel()
+            // Fast unrolled path for the default 4-inline-slot object shape (zero loop overhead).
+            e.AluRI(masm_x64.AluOp.Cmp, w32, masm_x64.Gpr.Rax, 4)
+            e.JccRelax(masm_x64.Cond.Ne, fill_other)
+            for k in 0..4 {
+                e.MovMR(w64, masm_x64.Mem.Plus(masm_x64.Gpr.R9, Trunc[i32](layout.ObjectHeaderBytes + k * layout.FrameWordBytes)), masm_x64.Gpr.Rcx)
+            }
+            e.JmpRelax(fill_done)
+            e.Bind(fill_other)
             e.TestRR(w32, masm_x64.Gpr.Rax, masm_x64.Gpr.Rax)
             e.JccRelax(masm_x64.Cond.E, fill_done)
+            e.AluRI(masm_x64.AluOp.Cmp, w32, masm_x64.Gpr.Rax, 4)
+            e.JccRelax(masm_x64.Cond.A, fill_loop_prep)
+            fill_2 := e.NewLabel()
+            fill_1 := e.NewLabel()
+            e.AluRI(masm_x64.AluOp.Cmp, w32, masm_x64.Gpr.Rax, 2)
+            e.JccRelax(masm_x64.Cond.B, fill_1)
+            e.JccRelax(masm_x64.Cond.E, fill_2)
+            slot2_off := Trunc[i32](layout.ObjectHeaderBytes + layout.FrameWordBytes + layout.FrameWordBytes)
+            e.MovMR(w64, masm_x64.Mem.Plus(masm_x64.Gpr.R9, slot2_off), masm_x64.Gpr.Rcx)
+            e.Bind(fill_2)
+            e.MovMR(w64, masm_x64.Mem.Plus(masm_x64.Gpr.R9, Trunc[i32](layout.ObjectHeaderBytes + layout.FrameWordBytes)), masm_x64.Gpr.Rcx)
+            e.Bind(fill_1)
+            e.MovMR(w64, masm_x64.Mem.Plus(masm_x64.Gpr.R9, Trunc[i32](layout.ObjectHeaderBytes)), masm_x64.Gpr.Rcx)
+            e.JmpRelax(fill_done)
+            e.Bind(fill_loop_prep)
             e.Lea(w64, masm_x64.Gpr.Rdx, masm_x64.Mem.Plus(masm_x64.Gpr.R9, Trunc[i32](layout.ObjectHeaderBytes)))
-            e.MovImm64(masm_x64.Gpr.Rcx, Trunc[i64](word.Undefined))
             e.Bind(fill_loop)
             e.MovMR(w64, masm_x64.Mem.At(masm_x64.Gpr.Rdx), masm_x64.Gpr.Rcx)
             e.AluRI(masm_x64.AluOp.Add, w64, masm_x64.Gpr.Rdx, Trunc[i32](layout.FrameWordBytes))

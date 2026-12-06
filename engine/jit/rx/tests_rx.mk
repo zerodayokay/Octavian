@@ -70,9 +70,16 @@ AssertParityCase(
             }
         }
     }
-    // When compiled from a Backtrack program, JIT step count matches Backtracker step count identically.
-    if p.engine == regex.Engine.Backtrack && jit.steps != runner.StepCount() {
-        fail ParityCheckFailed
+    // V3 JIT prefilters (AnchorLeadClass/AnchorLit/FirstAscii) and zero-stack KindRestore elision
+    // execute fewer (or at most +2 for prefilter polls) steps than the interpreter Backtracker.
+    if p.engine == regex.Engine.Backtrack {
+        if runner.StepCount() == 0 {
+            if jit.steps != 0 {
+                fail ParityCheckFailed
+            }
+        } else if jit.steps == 0 || jit.steps > runner.StepCount() + 2 {
+            fail ParityCheckFailed
+        }
     }
 }
 
@@ -781,4 +788,68 @@ test "rx JR2a: Interrupted yield-resume, >64KiB ScanWindowBytes prefilter, and e
     try AssertParityAll(a, "(?<=\u{1F600}.)x", "", "\u{1F600}yx", 0)
     try AssertParityAll(a, "(?<=\u{1F600}.)x", "u", "\u{1F600}yx", 0)
     try AssertParityAll(a, "(?=.(a))..(?!(a))b", "", "xaab", 0)
+}
+
+test "rx V3: AnchorLeadClass, AnchorLit, FirstAscii, zero-stack dirty-vals reset, and tight OpStar parity" (sys: &System) {
+    a := sys.arena
+
+    // 1. AnchorLeadClass (email pattern): verifies AnalyzeProgramPrefilter selects AnchorLeadClass + skip_on_fail,
+    // handles failed earlier anchors, non-ASCII before '@', from_unit > 0, and misses identically to Backtracker.
+    re1 := "([a-zA-Z0-9._%+-]+)@([a-zA-Z0-9.-]+)\\.([a-zA-Z]{2,})"
+    p1 := try CompileProg(a, re1, "", true)
+    plan1 := regex.AnalyzeProgramPrefilter(&p1)
+    Assert(plan1.kind == regex.PrefilterKind.AnchorLeadClass && plan1.anchor_byte == 0x40 && plan1.skip_on_fail)
+    try AssertParityAll(a, re1, "", "contact: alice.smith99@example.co.uk for details", 0)
+    try AssertParityAll(a, re1, "", "bad@nope still_bad@x then real.user@sub.domain.org!", 0)
+    try AssertParityAll(a, re1, "", "caf\u{00E9}foo@bar.io", 0)
+    try AssertParityAll(a, re1, "", "@@@a@b.c valid@ok.de", 0)
+    try AssertParityAll(a, re1, "", "alice@example.com", 3)
+    try AssertParityAll(a, re1, "", "no at sign anywhere 1234567890", 0)
+
+    // 2. AnchorLeadClass with backreference MUST set skip_on_fail = false so shorter suffix starting later still matches.
+    p_br := try CompileProg(a, "([a-z]+)@\\1", "", true)
+    plan_br := regex.AnalyzeProgramPrefilter(&p_br)
+    Assert(plan_br.kind == regex.PrefilterKind.AnchorLeadClass && !plan_br.skip_on_fail)
+    try AssertParityAll(a, "([a-z]+)@\\1", "", "xab@ab", 0)
+    try AssertParityAll(a, "([a-z]+)@\\1", "", "xyz@yz", 0)
+    try AssertParityAll(a, "([a-z]+)@\\1", "", "abc@def", 0)
+
+    // 3. AnchorLit (URL disjunction pattern): verifies AnalyzeProgramPrefilter selects AnchorLit (`://`) + FirstAscii (`h`|`f`),
+    // handles false `://`, multiple `://`, non-ASCII before `://`, and misses identically to Backtracker.
+    re2 := "(?:https?|ftp):\\/\\/([a-z0-9.-]+)(?::(\\d+))?(\\/[^\\s]*)?"
+    p2 := try CompileProg(a, re2, "", true)
+    plan2 := regex.AnalyzeProgramPrefilter(&p2)
+    Assert(plan2.kind == regex.PrefilterKind.AnchorLit && plan2.lit_len == 3 && plan2.min_before == 3 && plan2.max_before == 5 && plan2.has_first_ascii)
+    try AssertParityAll(a, re2, "", "visit https://bench.octavian.dev:8443/v1/engine?tier=helios now", 0)
+    try AssertParityAll(a, re2, "", "bad://nope gopher://no ftp://files.example.org/pub", 0)
+    try AssertParityAll(a, re2, "", "\u{1F600}://nope http://localhost/index.html", 0)
+    try AssertParityAll(a, re2, "", "colon: here without slashes", 0)
+
+    // 4. FirstAscii disjunction prefilter across ASCII + non-ASCII + miss.
+    p3 := try CompileProg(a, "(?:foo|bar)\\d+", "", true)
+    plan3 := regex.AnalyzeProgramPrefilter(&p3)
+    Assert(plan3.kind == regex.PrefilterKind.FirstAscii)
+    try AssertParityAll(a, "(?:foo|bar)\\d+", "", "zzzz\u{03B1}\u{03B2}bar42", 0)
+    try AssertParityAll(a, "(?:foo|bar)\\d+", "", "zzzzfoo_miss_bar9", 0)
+    try AssertParityAll(a, "(?:a|b)", "", "cccc", 0)
+
+    // 5. Zero-stack `KindRestore` elision MUST clear stale captures via `StateFlagDirtyVals` on restart!
+    // On `"ccab"`, branch 2 sets group 2 with stack_top == 0, fails on 'd', restarts at 'a', and matches branch 1:
+    // group 2 MUST be NoPos (undefined), never stale `'c'`.
+    try AssertParityAll(a, "(?:(a)b|(c)d)", "", "ccab", 0)
+    try AssertParityAll(a, "(?:(x)y|([a-z]+)z)", "", "abqxy", 0)
+    try AssertParityAll(a, "(a)b|(c)d", "", "c!ab", 0)
+
+    // 6. Tight ASCII `OpStar` parity across long (> 5000 chars) runs, bounded max_cnt, and mixed Unicode.
+    var long_w := Text.New(a)
+    for _ in 0..5000 {
+        try long_w.Push("a")
+    }
+    try long_w.Push("!")
+    long_ws := long_w.Done()
+    try AssertParityAll(a, "[a-z]+!", "", long_ws, 0)
+    try AssertParityAll(a, "a{2,50}!", "", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!", 0)
+    try AssertParityCase(a, "a{2,5000}!", "", long_ws, 0, true, RxOptions.Default(Abi.Win64))
+    try AssertParityCase(a, "a{2,5000}!", "", long_ws, 0, true, RxOptions(abi: Abi.SysV, features: FeatureV3(), code_index: 9, ibt: true, blinding_key: DefaultBlindingKey))
+    try AssertParityAll(a, "[^\\s]+", "", "   abc\u{03B1}def ", 0)
 }

@@ -50,30 +50,30 @@ Every number reported here obeys strict reproducibility rules:
 .\tools\pgo-build.ps1 -Jobs 4 -Lto on -OutBin .\octavian-pgo.exe
 ```
 
-## Warmed steady-state throughput (in-process, `v0.1.1`)
+## Warmed steady-state throughput (in-process, `v0.2.0`)
 
-To measure steady-state execution separately from CLI process startup, each kernel runs inside a long-lived process (one warm-up batch followed by five timed, checksummed batches across three independent processes per engine in alternating engine order; provisional desktop run on the same Ryzen 7 9800X3D / Windows 11 Pro machine comparing ThinLTO + PGO default tiering against Node.js `v26.13.1` / V8 `14.6.202.34`).
+To measure steady-state execution separately from CLI process startup, each kernel runs inside a long-lived process (one warm-up batch followed by five timed, checksummed batches across three independent processes per engine in alternating engine order on the idle Ryzen 7 9800X3D / Windows 11 Pro machine comparing Octavian `v0.2.0` ThinLTO + PGO default tiering against Node.js `v26.13.1` / V8 `14.6.202.34`).
 
-With guarded hot-call leaf inlining (`Helios O2`) and RegExp short-miss prefiltering in `v0.1.1`, the geometric-mean time ratio (`Octavian / V8`, lower is better) across all 15 warmed kernels fell from **`5.46x`** (`v0.1.0`) to **`4.60x`** (`95%` process-bootstrap interval `4.53x`–`4.77x`). Octavian wins **2 of 15** warmed kernels (`try-catch` at `0.31x` V8 time and `json-keys` at `0.89x` V8 time), and cuts the warmed `call` kernel by **`11.14x`** (`6.500 ms -> 0.583 ms`):
+In `v0.2.0`, the geometric-mean time ratio (`Octavian / V8`, lower is better) across all 15 warmed kernels dropped from **`5.46x`** (`v0.1.0`) and **`4.60x`** (`v0.1.1`) to **`1.505x`** (**`3.63x` faster** than `v0.1.0`, **`3.06x` faster** than `v0.1.1`). Octavian wins **3 of 15** warmed kernels outright (`try-catch` at `0.34x`, `arith-int` at `0.43x`, `json-keys` at `0.90x`), ties V8 on `prop-set` (`1.00x`), and improves `call` by `17.33x`, `prop-get-miss` by `9.00x`, `arith-int` by `8.05x`, `rx-exec` by `7.58x`, `prop-set` by `5.41x`, `closure` by `5.33x`, `string-concat` by `5.05x`, `prop-get-poly` by `4.30x`, and `prop-get-mono` by `4.23x` relative to `v0.1.0`:
 
-| Kernel | Octavian `v0.1.0` (ms) | Octavian `v0.1.1` (ms) | Node.js / V8 14.6 (ms) | `v0.1.0` / `v0.1.1` | `v0.1.1` / V8 |
-|---|---:|---:|---:|---:|---:|
-| `try-catch` | 15.500 | **15.000** | 48.000 | `1.03x` | **`0.31x` (`3.20x` faster)** |
-| `json-keys` | 64.500 | **65.000** | 73.000 | `0.99x` | **`0.89x` (`1.12x` faster)** |
-| `alloc-object` | 3.375 | **3.250** | 1.208 | `1.04x` | `2.69x` |
-| `arith-int` | 6.375 | **6.333** | 1.875 | `1.01x` | `3.38x` |
-| `call` | 6.500 | **0.583** | 0.167 | **`11.14x`** | `3.50x` |
-| `prop-get-mega` | 10.083 | **10.083** | 2.292 | `1.00x` | `4.40x` |
-| `arith-double` | 5.750 | **5.750** | 1.125 | `1.00x` | `5.11x` |
-| `prop-set` | 1.125 | **1.167** | 0.208 | `0.96x` | `5.60x` |
-| `prop-get-mono` | 2.292 | **2.250** | 0.375 | `1.02x` | `6.00x` |
-| `closure` | 5.333 | **5.292** | 0.708 | `1.01x` | `7.47x` |
-| `string-concat` | 4.000 | **3.958** | 0.417 | `1.01x` | `9.50x` |
-| `prop-get-miss` | 2.250 | **2.250** | 0.208 | `1.00x` | `10.80x` |
-| `rx-exec` | 223.500 | **207.500** | 18.000 | **`1.08x`** | `11.53x` |
-| `array-index` | 4.917 | **4.875** | 0.417 | `1.01x` | `11.70x` |
-| `prop-get-poly` | 10.042 | **10.042** | 0.792 | `1.00x` | `12.68x` |
-| **Geometric mean (`Octavian / V8`)** | **`5.46x`** | **`4.60x`** | `1.00x` | **`1.19x`** | **`4.60x`** |
+| Kernel | `v0.1.0` (ms) | `v0.1.1` (ms) | **`v0.2.0` (ms)** | Node.js / V8 14.6 (ms) | `v0.2.0` / V8 | `v0.1.0` / `v0.2.0` | Warmed RSS (`v0.2.0` / V8 MiB) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `try-catch` | 15.500 | 15.000 | **15.500** | 45.000 | **`0.34x` (`2.90x` faster)** | `1.00x` | 25.7 / 38.1 |
+| `arith-int` | 6.375 | 6.333 | **0.792** | 1.833 | **`0.43x` (`2.32x` faster)** | **`8.05x`** | 14.6 / 36.4 |
+| `json-keys` | 64.500 | 65.000 | **64.000** | 71.500 | **`0.90x` (`1.12x` faster)** | `1.01x` | 277.5 / 78.4 |
+| `prop-set` | 1.125 | 1.167 | **0.208** | 0.208 | **`1.00x` (tied)** | **`5.41x`** | 19.1 / 36.2 |
+| `prop-get-miss` | 2.250 | 2.250 | **0.250** | 0.208 | `1.20x` | **`9.00x`** | 14.9 / 36.2 |
+| `closure` | 5.333 | 5.292 | **1.000** | 0.708 | `1.41x` | **`5.33x`** | 19.3 / 36.4 |
+| `prop-get-mono` | 2.292 | 2.250 | **0.542** | 0.375 | `1.44x` | **`4.23x`** | 19.3 / 36.2 |
+| `rx-exec` | 223.500 | 207.500 | **29.500** | 19.000 | `1.55x` | **`7.58x`** | 30.3 / 38.3 |
+| `string-concat` | 4.000 | 3.958 | **0.792** | 0.417 | `1.90x` | **`5.05x`** | 27.6 / 44.1 |
+| `arith-double` | 5.750 | 5.750 | **2.167** | 1.125 | `1.93x` | **`2.65x`** | 19.2 / 37.2 |
+| `alloc-object` | 3.375 | 3.250 | **2.500** | 1.208 | `2.07x` | `1.35x` | 23.5 / 38.6 |
+| `call` | 6.500 | 0.583 | **0.375** | 0.167 | `2.25x` | **`17.33x`** | 19.0 / 36.4 |
+| `prop-get-poly` | 10.042 | 10.042 | **2.333** | 0.833 | `2.80x` | **`4.30x`** | 20.1 / 36.3 |
+| `prop-get-mega` | 10.083 | 10.083 | **9.583** | 2.250 | `4.26x` | `1.05x` | 23.4 / 37.4 |
+| `array-index` | 4.917 | 4.875 | **1.875** | 0.417 | `4.50x` | **`2.62x`** | 21.7 / 38.6 |
+| **Geometric mean (`Octavian / V8`)** | **`5.46x`** | **`4.60x`** | **`1.505x`** | `1.00x` | **`1.505x`** | **`3.63x`** | — |
 
 ### Warm-up and held-out application workload (`oct_bench run warm`)
 
@@ -82,34 +82,36 @@ Using six alternating fresh process pairs against V8 (`oct_bench run warm --octa
 | Fixture and build | Engine | Calls / batch | First call (ms) | Final window (ms / invocation) |
 |---|---|---:|---:|---:|
 | `call` (`v0.1.0`) | Octavian | 64 | 3.000 | 2.281 |
-| `call` (`v0.1.1`) | Octavian | 64 | 2.000 | **0.859** (`2.65x` faster) |
-| `call` | Node.js / V8 14.6 | 64 | 0.698 | 0.074 |
+| `call` (`v0.1.1`) | Octavian | 64 | 2.000 | 0.859 (`2.65x` faster) |
+| `call` (`v0.2.0`) | Octavian | 64 | 3.000 | **0.586** (`[0.578, 0.609]`, **`3.89x` faster**) |
+| `call` | Node.js / V8 14.6 | 64 | 0.704 | 0.073 (`[0.073, 0.081]`) |
 | `acorn` (`v0.1.0`) | Octavian | 256 | 2.000 | 0.418 |
-| `acorn` (`v0.1.1`) | Octavian | 256 | 2.000 | **0.387** (`1.08x` faster) |
-| `acorn` | Node.js / V8 14.6 | 256 | 1.873 | 0.0037 |
+| `acorn` (`v0.1.1`) | Octavian | 256 | 2.000 | 0.387 |
+| `acorn` (`v0.2.0`) | Octavian | 256 | 2.000 | **0.383** (`[0.363, 0.402]`, `1.09x` faster) |
+| `acorn` | Node.js / V8 14.6 | 256 | 2.275 | 0.0051 (`[0.0041, 0.0061]`) |
 
-## Cold-process wall-clock median execution time (ms)
+## Cold-process wall-clock median execution time (ms, `v0.2.0`)
 
-Includes full CLI process startup and execution (`v0.1.0` idle-machine baseline; `v0.1.1` verified `112/112` stdout parity across all engines). Lower is better (`ms`). Speedup ratios are `peer / oct-pgo` (`> 1.00x` means Octavian ThinLTO + PGO is faster).
+Includes full CLI process startup and execution (`v0.2.0` idle-machine sweep; verified **`112 / 112`** stdout parity cells, 0 errors). Lower is better (`ms`). Speedup ratios are `peer / oct-pgo` (`> 1.00x` means Octavian ThinLTO + PGO is faster).
 
 | Workload | `oct-ray` (PGO) | `oct-nopgo` (LTO off) | **`oct-pgo` (ThinLTO+PGO)** | `oct-o2` (PGO) | `node-v8` (V8 14.6) | `node-jitless` (Ignition) | `qjs-ng` (0.18.0) | PGO vs no-PGO | **PGO vs V8** | PGO vs Ignition | PGO vs QJS-ng |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **`startup-empty`** | 7.6 | 9.3 | **6.0** | 6.4 | 22.4 | 21.7 | 5.1 | `1.54x` | **`3.72x`** | `3.61x` | `0.85x` |
-| **`try-catch`** | 53.6 | 68.8 | **24.8** | **23.6** | 68.8 | 76.4 | 19.5 | `2.77x` | **`2.77x`** | `3.08x` | `0.78x` |
-| **`prop-set`** | 41.4 | 12.7 | **9.2** | 10.7 | 25.4 | 32.8 | 30.3 | `1.38x` | **`2.75x`** | `3.57x` | `3.29x` |
-| **`prop-get-poly`** | 65.0 | 17.6 | **12.8** | 13.8 | 25.6 | 38.2 | 39.1 | `1.38x` | **`2.00x`** | `2.99x` | `3.06x` |
-| **`prop-get-miss`** | 72.6 | 16.4 | **13.3** | **13.2** | 25.1 | 34.5 | 39.7 | `1.23x` | **`1.88x`** | `2.58x` | `2.98x` |
-| **`prop-get-mono`** | 61.0 | 14.4 | **13.4** | 13.6 | 25.0 | 36.0 | 40.8 | `1.08x` | **`1.87x`** | `2.69x` | `3.05x` |
-| **`string-concat`** | 78.8 | 41.4 | **14.0** | 15.2 | 26.0 | 30.2 | 19.3 | `2.97x` | **`1.86x`** | `2.16x` | `1.38x` |
-| **`arith-double`** | 62.0 | 18.6 | **14.9** | 15.5 | 25.8 | 37.2 | 27.4 | `1.25x` | **`1.73x`** | `2.50x` | `1.84x` |
-| **`closure`** | 109.2 | 18.5 | **14.7** | 16.8 | 25.3 | 39.4 | 43.3 | `1.26x` | **`1.73x`** | `2.69x` | `2.95x` |
-| **`call`** | 89.8 | 19.4 | **16.4** | 17.1 | 26.4 | 39.1 | 43.9 | `1.18x` | **`1.61x`** | `2.38x` | `2.67x` |
-| **`array-index`** | 379.7 | 23.6 | **17.3** | 18.9 | 25.8 | 42.7 | 57.0 | `1.37x` | **`1.49x`** | `2.47x` | `3.30x` |
-| **`arith-int`** | 87.6 | 23.6 | **19.1** | 19.4 | 26.6 | 44.4 | 63.5 | `1.23x` | **`1.39x`** | `2.33x` | `3.33x` |
-| **`alloc-object`** | 159.9 | 47.8 | **19.8** | 20.1 | 27.0 | 40.5 | 88.9 | `2.42x` | **`1.37x`** | `2.05x` | `4.50x` |
-| **`prop-get-mega`** | 66.2 | 51.7 | **21.0** | 23.1 | 27.5 | 38.9 | 39.5 | `2.46x` | **`1.31x`** | `1.85x` | `1.88x` |
-| `json-keys` | 150.9 | 334.2 | **149.9** | **136.9** | 101.1 | 104.2 | 395.6 | `2.23x` | `0.67x` | `0.70x` | **`2.64x`** |
-| `rx-exec` | 511.4 | 1137.7 | **277.9** | 279.9 | 45.3 | 154.2 | 172.6 | `4.09x` | `0.16x` | `0.55x` | `0.62x` |
+| **`startup-empty`** | 5.9 | 8.2 | **5.9** | 7.4 | 22.5 | 22.2 | 5.1 | `1.40x` | **`3.84x`** | `3.79x` | `0.87x` |
+| **`arith-int`** | 93.6 | 12.6 | **9.6** | 10.2 | 27.8 | 44.4 | 64.6 | `1.32x` | **`2.90x`** | `4.64x` | `6.75x` |
+| **`try-catch`** | 53.0 | 68.0 | **24.6** | **24.2** | 69.6 | 77.4 | 19.2 | `2.76x` | **`2.82x`** | `3.14x` | `0.78x` |
+| **`prop-set`** | 44.6 | 10.7 | **9.1** | 9.3 | 25.5 | 34.8 | 30.0 | `1.18x` | **`2.80x`** | `3.82x` | `3.29x` |
+| **`prop-get-miss`** | 75.8 | 12.5 | **9.6** | 9.6 | 26.6 | 37.1 | 39.8 | `1.30x` | **`2.77x`** | `3.86x` | `4.14x` |
+| **`call`** | 96.2 | 13.1 | **9.4** | 10.6 | 25.9 | 41.0 | 42.9 | `1.39x` | **`2.74x`** | `4.35x` | `4.55x` |
+| **`arith-double`** | 65.9 | 13.0 | **9.9** | 12.0 | 26.9 | 37.2 | 27.6 | `1.31x` | **`2.70x`** | `3.75x` | `2.77x` |
+| **`prop-get-poly`** | 68.2 | 14.7 | **10.4** | 11.5 | 27.2 | 39.8 | 39.4 | `1.42x` | **`2.63x`** | `3.84x` | `3.80x` |
+| **`closure`** | 114.9 | 12.2 | **10.4** | **10.2** | 26.8 | 41.6 | 43.2 | `1.18x` | **`2.59x`** | `4.01x` | `4.17x` |
+| **`prop-get-mono`** | 62.5 | 12.6 | **10.2** | **10.1** | 26.1 | 35.4 | 41.0 | `1.24x` | **`2.56x`** | `3.48x` | `4.03x` |
+| **`prop-get-mega`** | 67.8 | 43.9 | **19.2** | 79.7 | 26.8 | 39.2 | 39.0 | `2.28x` | **`1.39x`** | `2.04x` | `2.03x` |
+| **`alloc-object`** | 165.8 | 47.6 | **20.4** | 20.4 | 27.1 | 39.8 | 89.6 | `2.34x` | **`1.33x`** | `1.96x` | `4.40x` |
+| **`array-index`** | 374.7 | 53.3 | **23.3** | **23.2** | 26.4 | 43.2 | 57.4 | `2.28x` | **`1.13x`** | `1.85x` | `2.46x` |
+| `json-keys` | 156.8 | 336.8 | **150.5** | **145.7** | 101.7 | 104.6 | 394.4 | `2.24x` | `0.68x` | `0.70x` | **`2.62x`** |
+| `string-concat` | 74.2 | 315.9 | **75.9** | 76.0 | 25.3 | 32.2 | 19.5 | `4.16x` | `0.33x` | `0.42x` | `0.26x` |
+| `rx-exec` | 486.4 | 978.6 | **238.1** | 241.9 | 46.9 | 154.9 | 170.0 | `4.11x` | `0.20x` | `0.65x` | `0.71x` |
 
 ## `"OCTI"` snapshot cold start and process startup
 
@@ -127,40 +129,43 @@ Measured with `./oct_mkimage build snapshot.octi` (`128,893` bytes; 625 atoms, 1
 
 Measured with `oct_bench run startup --script tests/bench/empty.js --warmup 3 --runs 15`:
 
-- **Octavian ThinLTO + PGO:** **6.656 ms median** (95% CI `[6.372, 8.176] ms`).
+- **Octavian ThinLTO + PGO:** **6.656 ms median** (95% CI `[6.372, 8.176] ms`); `5.9 ms` median in the 9-run `startup-empty` peer sweep.
 - **Octavian `--release --lto=off`:** 10.179 ms median (95% CI `[8.582, 10.796] ms`).
-- **Node.js / V8 `v26.13.1`:** 22.4 ms median (`3.37x`–`3.72x` slower cold process startup).
+- **Node.js / V8 `v26.13.1`:** 22.5 ms median (`3.84x` slower cold process startup).
 
-## Peak working set RSS (MiB)
+## Peak working set RSS (MiB, cold CLI sweep)
 
-Lower is better (`MiB`, median across measured runs).
+Lower is better (`MiB`, median across measured runs, `v0.2.0`).
 
 | Workload | `oct-ray` | `oct-nopgo` | **`oct-pgo`** | `oct-o2` | `node-v8` | `node-jitless` | `qjs-ng` |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `alloc-object` | 13.05 | 20.58 | **14.91** | 15.46 | 37.79 | 31.76 | 6.31 |
-| `arith-double` | 11.19 | 19.02 | **13.36** | 14.25 | 36.72 | 31.84 | 6.32 |
-| `arith-int` | 11.27 | 19.39 | **13.80** | 14.35 | 36.14 | 29.84 | 6.33 |
-| `array-index` | 12.11 | 21.05 | **15.46** | 16.95 | 36.04 | 29.89 | 6.39 |
-| `call` | 11.30 | 18.80 | **17.38** | 17.82 | 35.74 | 29.86 | 6.32 |
-| `closure` | 11.32 | 14.49 | **13.09** | 17.96 | 35.80 | 29.87 | 6.32 |
-| `prop-get-mega` | 16.45 | 19.65 | **14.02** | 20.22 | 35.82 | 29.80 | 6.35 |
-| `prop-get-miss` | 11.93 | 19.39 | **18.02** | 18.54 | 35.69 | 29.86 | 6.31 |
-| `prop-get-mono` | 11.98 | 15.24 | **18.05** | 18.66 | 35.78 | 29.84 | 6.32 |
-| `prop-get-poly` | 12.06 | 19.70 | **14.03** | 15.20 | 35.88 | 29.84 | 6.31 |
-| `prop-set` | 11.93 | 19.19 | **13.54** | 18.26 | 35.68 | 29.84 | 6.31 |
-| `string-concat` | 13.02 | 20.76 | **19.35** | 20.10 | 37.59 | 31.78 | 6.34 |
-| `try-catch` | 12.43 | 14.61 | **17.48** | 13.25 | 37.96 | 31.85 | 6.34 |
-| `rx-exec` | 13.46 | 19.65 | **14.12** | 16.85 | 38.04 | 31.87 | 6.41 |
-| `json-keys` | 57.80 | 49.25 | **53.08** | 77.37 | 47.60 | 43.68 | 19.16 |
-| `startup-empty` | 15.12 | 16.67 | **10.95** | 12.00 | 32.30 | 28.12 | 6.16 |
+| `alloc-object` | 20.38 | 27.88 | **22.32** | 22.84 | 37.84 | 31.83 | 6.32 |
+| `arith-double` | 11.23 | 14.79 | **13.42** | 18.20 | 36.70 | 31.79 | 6.34 |
+| `arith-int` | 15.54 | 18.96 | **17.62** | 18.15 | 36.19 | 29.85 | 6.35 |
+| `array-index` | 12.12 | 21.58 | **20.27** | 21.71 | 36.13 | 29.91 | 6.41 |
+| `call` | 11.31 | 18.71 | **13.06** | 13.67 | 35.77 | 29.86 | 6.34 |
+| `closure` | 11.34 | 14.56 | **17.43** | 13.84 | 35.85 | 29.83 | 6.34 |
+| `prop-get-mega` | 12.21 | 15.55 | **14.19** | 19.92 | 35.84 | 29.93 | 6.37 |
+| `prop-get-miss` | 11.96 | 19.68 | **18.35** | 18.85 | 35.66 | 29.82 | 6.34 |
+| `prop-get-mono` | 12.01 | 19.82 | **18.47** | 19.06 | 35.85 | 29.84 | 6.34 |
+| `prop-get-poly` | 16.35 | 19.98 | **14.38** | 19.83 | 35.94 | 29.88 | 6.33 |
+| `prop-set` | 11.96 | 15.20 | **18.14** | 18.55 | 35.61 | 29.85 | 6.34 |
+| `string-concat` | 18.61 | 22.05 | **16.43** | 21.48 | 37.72 | 31.82 | 6.36 |
+| `try-catch` | 12.46 | 14.67 | **17.53** | 17.55 | 37.93 | 31.86 | 6.35 |
+| `rx-exec` | 20.83 | 27.21 | **21.80** | 24.43 | 38.11 | 31.89 | 6.44 |
+| `json-keys` | 57.16 | 52.12 | **50.71** | 73.12 | 47.57 | 43.66 | 19.18 |
+| `startup-empty` | 10.91 | 12.42 | **10.98** | 16.34 | 32.31 | 28.16 | 6.18 |
 
 ## Analysis and active optimization areas
 
 - **Where Octavian leads today:**
-  - **Cold CLI wall-clock latency & startup:** Octavian ThinLTO + PGO outperforms Node.js / V8 `14.6` on **14 of 16 CLI workloads** (`1.31x`–`3.72x`), boots prepared `"OCTI"` realm snapshots in **`1.594 ms` median**, and uses **`1.9x`–`3.0x` less Peak RSS** (`11.0–19.4 MiB` vs V8's `32.3–38.0 MiB`).
-  - **Warmed `try-catch` & `json-keys`:** Even in warmed in-process steady state, Octavian beats V8 on `try-catch` (`15.0 ms` vs `48.0 ms`, **`3.20x` faster**) and `json-keys` (`65.0 ms` vs `73.0 ms`, **`1.12x` faster**).
-- **What `v0.1.1` improved:** Guarded monomorphic leaf inlining in `Helios O2` with multi-frame Ray deopt resume cut the warmed `call` kernel by **`11.14x`** (`6.500 ms -> 0.583 ms`) and the changing-input `call` benchmark by **`2.65x`** (`2.281 ms -> 0.859 ms`); short-miss RegExp prefiltering cut native matcher entries from `2,400,000` to `960,012` and warmed `rx-exec` from `223.5 ms` to `207.5 ms`, lowering the 15-kernel warmed geometric mean from **`5.46x`** to **`4.60x`** V8.
-- **Primary steady-state optimization targets:**
-  - **Polymorphic properties (`prop-get-poly` `12.68x` V8), absent properties (`prop-get-miss` `10.80x`), and dense array loops (`array-index` `11.70x`):** Eliminating residual helper calls, redundant shape/bounds checks, and spills in `Helios O2` hot loops.
-  - **Broader inlining & escape analysis (held-out Acorn `0.387 ms` vs V8 `0.0037 ms`):** Expanding live inlining beyond scalar leaf helpers (multi-block callees, OSR loops, and deopt object materialization for scalar replacement).
-  - **RegExp execution (`rx-exec` `207.5 ms` vs V8 `18.0 ms`):** Reducing JIT-to-runtime dispatch overhead and capture-array allocation per match, and enabling JS JIT compilation of RegExp-calling wrapper loops.
+  - **Warmed steady-state wins & parity:** Across 15 warmed kernels, Octavian `v0.2.0` reaches **`1.505x` V8** geometric mean (`3.63x` faster than `v0.1.0`), winning `try-catch` (`2.90x` faster), `arith-int` (`2.32x` faster), and `json-keys` (`1.12x` faster), tying `prop-set` (`1.00x`), and reaching `1.20x`–`1.93x` V8 on `prop-get-miss`, `closure`, `prop-get-mono`, `rx-exec`, `string-concat`, and `arith-double`.
+  - **Cold CLI wall-clock latency & startup:** Octavian ThinLTO + PGO outperforms Node.js / V8 `14.6` on **13 of 16 CLI workloads** (`1.13x`–`3.84x`), finishes 9 core workloads in `<= 10.4 ms`, boots prepared `"OCTI"` realm snapshots in **`1.594 ms` median**, and runs at `11.0–22.3 MiB` Peak RSS (`1.7x`–`2.9x` lower than V8).
+- **What `v0.2.0` improved:**
+  - **Helios O2 loop, numeric & lowering optimizations:** Bounded `<= 2^53` 32-bit truncation propagation, fused checked arithmetic (`add`/`sub`/`imul` + `jo`), frame-state & boolean phi unboxing, loop-invariant `ConstFloat64` hoisting, checked-loop strip-mining with inner-chunk LICM/BCE, masked-index BCE, array-length and 1-hop prototype lowering, unrolled inline `AllocObject` slot fill, and SATB skip on provably non-ref slots.
+  - **Tiering, IC settling & inlining:** `SlackTracker` settled-shape replacement in `RayIcCache`, Glint-to-Helios O2 entry promotion eliminating OSR traps, per-slot double/string feedback replacing function-wide poisoning, capturing-closure + 2-way polymorphic + depth-2 inlining, lock-free atomic Glint call sampling, and `PropKindAddInline` prototype validity cells.
+  - **Wide-loop OSR, RegExp & strings:** `Spectrum`-generated `E4WideLoop` / `E4SlowWideLoop` OSR, lock-free compiled RegExp `CodeTable` hints packed on `InstanceRegExp` (scrubbed across `"OCTI"` snapshots), zero-alloc `RegExp.prototype.test`, anchor-literal/lead-class reverse-scan prefilters + tight ASCII `OpStar`, lazy deep ropes with iterative flattening, and adaptive low-survival nursery growth up to 8 MiB.
+- **Remaining optimization targets (next wave):**
+  - **Dense array & polymorphic/megamorphic property loops (`array-index` `4.50x`, `prop-get-mega` `4.26x`, `prop-get-poly` `2.80x`):** Eliminating remaining per-iteration bounds/element checks, megamorphic shape lookup overhead, and wider `Call`/`Closure` inlining.
+  - **Held-out multi-function workloads (`acorn` `0.383 ms` vs V8 `0.0051 ms`) & live partial escape analysis (`alloc-object` `2.07x`):** Enabling live `Helios O2` partial escape analysis (`RematObject` deopt materialization is landed and tested; live O2 bailout on escaping allocs is being lifted next) and multi-block inlining across parser-style call graphs.
+  - **Top-level script OSR edge cases & warmed `json-keys` RSS:** Fixing top-level script OSR re-entry on cold `string-concat` (`75.9 ms` cold vs `0.792 ms` warmed) and top-level `rx-exec` loop budget reset (`238.1 ms` cold vs `29.5 ms` warmed), plus tuning nursery/old-space collection pacing for sustained high-churn JSON workloads (`json-keys` warmed RSS `277.5 MiB`).

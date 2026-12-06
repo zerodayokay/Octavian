@@ -243,9 +243,52 @@ Cells.FillCrumbs(&self, flat: u32, crumbs: u32, size: u64) {
 /// are the builtin's), with 0 <= from <= to <= the length. T11: a long result whose ends are byte boundaries shares
 /// the parent's bytes as a slice; anything else is copied, a cut pair's half re-encoded as a lone surrogate.
 export StrHeap.Substring(mut self, idx: u32, from: u64, to: u64): StrError!u32 {
-    s := try self.Flattened(idx)
     cl := self.Cells()
-    units := u64(cl.Units(s.idx))
+    var cur_idx := idx
+    var form: u32 = 0
+    var flags: u8 = 0
+    var units: u64 = 0
+    var byte_len: u64 = 0
+    var word3: u32 = 0
+    var word3hi: u32 = 0
+    var ref_field: u32 = 0
+    for _ in 0..3 {
+        if r := cl.bt.ReadCell(cl.c, cur_idx, FixedCellBytes) {
+            form = r.U32(cage.OffShapeId)
+            if form == FormThin {
+                cur_idx = r.U32(OffRef)
+                continue
+            }
+            flags = r.U8(cage.OffAux8)
+            units = u64(r.U32(OffUnits))
+            byte_len = u64(r.U32(OffByteLen))
+            ref_field = r.U32(OffRef)
+            word3 = r.U32(OffWord3)
+            word3hi = r.U32(OffWord3Hi)
+            break
+        }
+        break
+    }
+    var s := Resolved(idx: cur_idx, form: form)
+    if form == FormRope {
+        s = try self.Flattened(cur_idx)
+        cl2 := self.Cells()
+        if r2 := cl2.bt.ReadCell(cl2.c, s.idx, FixedCellBytes) {
+            flags = r2.U8(cage.OffAux8)
+            units = u64(r2.U32(OffUnits))
+            byte_len = u64(r2.U32(OffByteLen))
+            ref_field = r2.U32(OffRef)
+            word3 = r2.U32(OffWord3)
+            word3hi = r2.U32(OffWord3Hi)
+        } else {
+            flags = cl2.Flags(s.idx)
+            units = u64(cl2.Units(s.idx))
+            byte_len = u64(cl2.ByteLen(s.idx))
+            ref_field = cl2.Ref(s.idx)
+            word3 = cl2.Word3(s.idx)
+            word3hi = cl2.Word3Hi(s.idx)
+        }
+    }
     if from == 0 && to == units {
         return s.idx
     }
@@ -255,18 +298,17 @@ export StrHeap.Substring(mut self, idx: u32, from: u64, to: u64): StrError!u32 {
         self.Cells().CheckCreated(e)
         return e
     }
-    // INVARIANT T11: a flattened string is flat or a slice, and both have a span.
-    span := cl.SpanIn(s).Must()
-    flags := cl.Flags(s.idx)
-    flat := span.idx
+    var flat := s.idx
+    var base: u64 = 0
     var uoff: u64 = 0
     if s.form == FormSlice {
-        uoff = u64(cl.Word3Hi(s.idx))
+        flat = self.Cells().Unthin(ref_field)
+        base = u64(word3)
+        uoff = u64(word3hi)
     }
-    base := span.off -% OffData
     var pf := Pos(byte: base +% from, odd: false)
     var pt := Pos(byte: base +% to, odd: false)
-    if (flags & FlagAscii) == 0 {
+    if (flags & FlagAscii) == 0 && byte_len != units {
         pf = self.Locate(flat, uoff +% from)
         pt = self.Locate(flat, uoff +% to)
     }
@@ -292,7 +334,50 @@ StrHeap.NewSlice(mut self, parent: u32, boff: u64, uoff: u64, bytes: u64, units:
 /// half makes both 0, and an uncut copy is short (under `tuning.SliceMinBytes`), so reading it again costs little.
 StrHeap.CopyRange(mut self, flat: u32, pf: Pos, pt: Pos, units: u64): OutOfMemory!u32 {
     cl := self.Cells()
-    fs := cl.FlatSpan(flat)
+    r_flat := cl.bt.ReadCell(cl.c, flat, FixedCellBytes)
+    flat_len := if rf := r_flat { u64(rf.U32(OffByteLen)) } else { u64(cl.ByteLen(flat)) }
+    flat_size := FlatCellSize(flat_len)
+    parent_flags := (if rf := r_flat { rf.U8(cage.OffAux8) } else { cl.Flags(flat) }) & (FlagAscii | FlagUtf8)
+    // Fast path for flat ASCII substrings: every contiguous slice of a pure-ASCII string is guaranteed FlagAscii|FlagUtf8,
+    // packing header + data + zero tail into one `CellWriteBytes` call when <= 64 bytes (skipping SummarizeSpan & 6 HV4 checks).
+    if !pf.odd && !pt.odd && parent_flags == (FlagAscii | FlagUtf8) {
+        bytes := pt.byte -% pf.byte
+        size := FlatCellSize(bytes)
+        if bytes <= 64 {
+            if src := cl.Bytes(flat, flat_size, OffData +% pf.byte, bytes) {
+                n32 := Trunc[u32](bytes)
+                if bytes <= 8 {
+                    var pack: [24]u8 = [0; 24]
+                    WriteLeU32(mut pack[..], 0, n32)
+                    WriteLeU32(mut pack[..], 8, n32)
+                    for i in 0..src.Len() {
+                        pack[16 + i] = src[i]
+                    }
+                    placed := try self.AllocPrivate(FixedCellBytes, FormFlat, FlagAscii | FlagUtf8, 0)
+                    idx := placed.idx
+                    _ = self.bt.CellWriteBytes(self.c, idx, FixedCellBytes, OffUnits, pack[0..24])
+                    self.Cells().CheckCreated(idx)
+                    return idx
+                }
+                var pack: [80]u8 = [0; 80]
+                WriteLeU32(mut pack[..], 0, n32)
+                WriteLeU32(mut pack[..], 8, n32)
+                (mut pack[16..16 + src.Len()]).CopyFrom(src)
+                body_len := Cast[int](size -% 8)
+                placed := try self.AllocPrivate(size, FormFlat, FlagAscii | FlagUtf8, 0)
+                idx := placed.idx
+                _ = self.bt.CellWriteBytes(self.c, idx, size, OffUnits, pack[0..body_len])
+                self.Cells().CheckCreated(idx)
+                return idx
+            }
+        }
+        r := try self.AllocFlat(bytes, units, FlagAscii | FlagUtf8)
+        out := self.Cells()
+        out.CopyBytes(flat, flat_size, OffData +% pf.byte, r, size, OffData, bytes)
+        out.CheckCreated(r)
+        return r
+    }
+    fs := Span(idx: flat, size: flat_size, off: OffData, len: flat_len)
     var head: [3]u8 = [0; 3]
     var tail: [3]u8 = [0; 3]
     var four: [4]u8 = [0; 4]
@@ -313,9 +398,13 @@ StrHeap.CopyRange(mut self, flat: u32, pf: Pos, pt: Pos, units: u64): OutOfMemor
     r := try self.AllocFlat(bytes, units, 0)
     size := FlatCellSize(bytes)
     out := self.Cells()
-    out.WriteBytes(r, size, OffData, head[0..Cast[int](hb)])
+    if hb != 0 {
+        out.WriteBytes(r, size, OffData, head[0..Cast[int](hb)])
+    }
     out.CopyBytes(flat, fs.size, OffData +% body_from, r, size, OffData +% hb, body)
-    out.WriteBytes(r, size, OffData +% hb +% body, tail[0..Cast[int](tb)])
+    if tb != 0 {
+        out.WriteBytes(r, size, OffData +% hb +% body, tail[0..Cast[int](tb)])
+    }
     if hb == 0 && tb == 0 {
         out.SetExactFlags(r)
     }

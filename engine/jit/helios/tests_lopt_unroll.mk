@@ -392,3 +392,121 @@ test "L7-11 unrolling: step Int32Min countdown stays exact in LoptRemainTest" (s
         }
     }
 }
+
+LoptBuildBadChunkGraph(a: &Arena): layout.CompileError!helios_ir.Graph from a {
+    var bad := helios_ir.Graph.New(a)
+    b0 := try bad.AddBlock()
+    b1 := try bad.AddBlock()
+    b2 := try bad.AddBlock()
+    b3 := try bad.AddBlock()
+    b4 := try bad.AddBlock()
+    b5 := try bad.AddBlock()
+    b6 := try bad.AddBlock()
+    p_n := try bad.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
+    n_i := try bad.Add(b0, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, [p_n][..])
+    c0 := try bad.AddImm(b0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 0, helios_ir.NoInputs)
+    c1 := try bad.AddImm(b0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 1, helios_ir.NoInputs)
+    kneg := try bad.AddImm(b0, helios_ir.Op.ConstWord64, helios_ir.Rep.Word64, 0xFFFF_FFFF_8000_0000, helios_ir.NoInputs)
+    _ = try bad.SetJump(b0, b1)
+
+    oi := try bad.AddPhi(b1, helios_ir.Rep.Int32)
+    oc := try bad.AddPhi(b1, helios_ir.Rep.Int32)
+    ocond := try bad.Add(b1, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, [oi, n_i][..])
+    _ = try bad.SetBranch(b1, ocond, b2, b5)
+
+    // Inner preheader `b2`: computes `bound = oi + (-2147483648)` via Word64Add (NOT TryStripMine!)
+    oi64 := try bad.Add(b2, helios_ir.Op.Int32ToWord64, helios_ir.Rep.Word64, [oi][..])
+    sum64 := try bad.Add(b2, helios_ir.Op.Word64Add, helios_ir.Rep.Word64, [oi64, kneg][..])
+    bnd := try bad.Add(b2, helios_ir.Op.Word64ToInt32, helios_ir.Rep.Int32, [sum64][..])
+    _ = try bad.SetJump(b2, b3)
+
+    // Inner header `b3`
+    ii := try bad.AddPhi(b3, helios_ir.Rep.Int32)
+    ic := try bad.AddPhi(b3, helios_ir.Rep.Int32)
+    icond := try bad.Add(b3, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, [ii, bnd][..])
+    _ = try bad.SetBranch(b3, icond, b4, b6)
+
+    ii_next := try bad.Add(b4, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, [ii, c1][..])
+    ic_next := try bad.Add(b4, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, [ic, c1][..])
+    _ = try bad.SetJump(b4, b3)
+    try bad.SetInputs(ii, [oi, ii_next][..])
+    try bad.SetInputs(ic, [oc, ic_next][..])
+
+    oi_next := try bad.Add(b6, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, [oi, c1][..])
+    _ = try bad.SetJump(b6, b1)
+    try bad.SetInputs(oi, [c0, oi_next][..])
+    try bad.SetInputs(oc, [c0, ic][..])
+
+    ret_v := try bad.Add(b5, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [oc][..])
+    _ = try bad.SetReturn(b5, ret_v)
+    return bad
+}
+
+test "V1 review [B5]: LoptIsNonNegChunkBound rejects arbitrary Word64Add bounds and accepts real TryStripMine chunks" (sys: &System) {
+    var arena := try Arena.New(sys.heap)
+    defer arena.Free()
+    a := &arena
+
+    var before := try LoptBuildBadChunkGraph(a)
+    var bad := try LoptBuildBadChunkGraph(a)
+    try LoopTestShape(mut bad, a)
+    _ = try LoptRunUnroll(a, mut bad, DefaultStepBudget)
+    // At N = 1: outer runs once with oi = 0, bnd = INT32_MIN, inner must execute 0 times and return 0!
+    o1 := try LoptRunMN(a, &before, 1, 0)
+    o2 := try LoptRunMN(a, &bad, 1, 0)
+    Assert(o1.kind == OutcomeKind.Returned && o1.value == HtW(0) && RngSame(&o1, &o2))
+
+    // Positive case: a real `TryStripMine` inner chunk loop starting at 0 activates the exact 32-bit `Int32Sub`
+    // preheader remain-test path and matches the original loop across chunk boundaries.
+    sm_text := """
+        b0:
+          v0 = Param:T #0x4
+          v1 = UnboxInt32:I32 v0
+          v2 = Param:T #0x5
+          v3 = UnboxInt32:I32 v2
+          v4 = ConstInt32:I32
+          v5 = ConstInt32:I32 #0x1
+          Jump -> b1
+        b1 <- b0, b2:
+          v7 = Phi:I32 v4, v10
+          v20 = Phi:I32 v4, v22
+          v8 = Int32Lt:B v7, v3
+          Branch v8 -> b2, b3
+        b2 <- b1:
+          v22 = Int32Add:I32 v20, v7
+          v10 = Int32Add:I32 v7, v5
+          v60 = Poll:- {0x0} @fs1
+          Jump -> b1
+        b3 <- b1:
+          v12 = BoxInt32:T v20
+          Return v12
+        fs1 = 0 4 - - [v0, v0, v0, v0, v10, v22]
+        """
+    var sm_orig := RngParse(a, sm_text)
+    var sm := RngParse(a, sm_text)
+    try LoopTestShape(mut sm, a)
+    var sink := try LoptGlobalSink.New(a, &sm)
+    _ = try RunStepped(mut sink, mut sm, DefaultStepBudget)
+    Assert(sink.Sunk() == 1)
+    try LoopTestShape(mut sm, a)
+    sfacts := try LoptFacts.Build(a, &sm)
+    var matched_inner := false
+    for li in 0..sfacts.tree.Count() {
+        if plan := LoptCountedPlan(&sm, &sfacts, Trunc[u32](li)) {
+            if plan.bound_nonneg {
+                matched_inner = true
+            }
+        }
+    }
+    Assert(matched_inner)
+    pu := try LoptRunUnroll(a, mut sm, DefaultStepBudget)
+    Assert(pu.Unrolled() >= 1 && (try LoopTestSsa(&sm, a)))
+    for n in [i32(0), 1, 3, 4, 5, 1023, 1024, 1025] {
+        inputs := HtInputs(HtW(0), HtW(n))
+        var m1 := try Model.New(a, 13, 50_000)
+        var m2 := try Model.New(a, 13, 50_000)
+        r1 := try Run(a, &sm_orig, inputs[..], mut m1)
+        r2 := try Run(a, &sm, inputs[..], mut m2)
+        Assert(r1.kind == OutcomeKind.Returned && RngSame(&r1, &r2))
+    }
+}

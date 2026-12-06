@@ -8,20 +8,22 @@ import helios
 import helios_ir
 import helios_x64
 import layout
+import oct_exec.ic
 import oct_exec.runtime
 import oct_front.lumen
 import oct_front.spectrum.ops
 import oct_front.spectrum.sem
 import oct_heap.cage
 import oct_heap.trusted
+import oct_heap.word
+import oct_object.elements
+import oct_object.prop
 import oct_object.protector
 import oct_object.shape
+import oct_object.string
 import tier
 
-// Collects verified J5-admissible public interned string atoms referenced by `rec.consts` (`LdConst` fast path).
-CollectPublicAtoms(a: &Arena, env: &runtime.Env, rec: &lumen.CodeRecord): []helios.LowPublicAtom from a {
-    var out := List[helios.LowPublicAtom].New(a)
-    cl := env.s.Cells()
+AppendPublicAtomsFrom(out: mut List[helios.LowPublicAtom], cl: &string.Cells, rec: &lumen.CodeRecord) {
     for ci in 0..rec.consts.Len() {
         ent := rec.consts.Get(Trunc[u32](ci)) else { continue }
         if ent.tag != lumen.ConstTag.Atom || ent.u32_a == 0 || ent.u32_a == runtime.NoAtom {
@@ -42,19 +44,303 @@ CollectPublicAtoms(a: &Arena, env: &runtime.Env, rec: &lumen.CodeRecord): []heli
             out.Push(helios.LowPublicAtom(atom_id: atom, public_index: atom)) else { break }
         }
     }
+}
+
+// Collects verified J5-admissible public interned string atoms referenced by `rec` and inlined callees (`LdConst` fast path).
+CollectPublicAtoms(a: &Arena, env: &runtime.Env, rec: &lumen.CodeRecord, callees: &LiveCallees): []helios.LowPublicAtom from a {
+    var out := List[helios.LowPublicAtom].New(a)
+    cl := env.s.Cells()
+    AppendPublicAtomsFrom(mut out, &cl, rec)
+    for t in &callees.targets {
+        AppendPublicAtomsFrom(mut out, &cl, &t.rec)
+    }
     return out.Done()[..]
 }
 
+// Appends realm VC2/VC3 prototype-chain validity cells for warm `PropKindAddInline` `SetNamed` sites in `rec`.
+AppendAddInlineProtoCellsFrom(
+    out: mut List[helios.LowProtoCell],
+    env: mut runtime.Env,
+    fn_index: u32,
+    rec: &lumen.CodeRecord,
+    cached_vc: mut u32,
+) {
+    nsites := env.jobs.ray_ic.props.Len()
+    if nsites == 0 {
+        return
+    }
+    rid := env.realm.Id()
+    pver := env.realm.ProtoVersion()
+    mask := Trunc[u32](nsites - 1)
+    code_bytes := rec.code.Items()
+    var pc: u32 = 0
+    for Cast[int](pc) < code_bytes.Len() {
+        ins := lumen.DecodeInstruction(code_bytes, pc) else { break }
+        if ins.op == ops.Op.SetNamed && ins.operand_count == 4 && ins.operands[1].val >= 0 {
+            if cent := rec.consts.Get(Trunc[u32](ins.operands[1].val)) {
+                if cent.tag == lumen.ConstTag.Atom && cent.u32_a != 0 {
+                    key_atom := cent.u32_a
+                    slot := ic.SiteSlot(fn_index, pc, mask)
+                    if slot >= 0 && slot < nsites {
+                        site := env.jobs.ray_ic.props.Items()[slot]
+                        if site.fn_index == fn_index && site.pc == pc && site.key_atom == key_atom &&
+                            site.realm_id == rid && !site.megamorphic {
+                            k_opt := match prop.AtomPropertyKey(env.s.Cells(), key_atom) {
+                                .Named(k) { some(k) }
+                                .Index(i: _) { none }
+                            }
+                            if k := k_opt {
+                                for i in 0..Cast[int](site.count) {
+                                    ent := env.jobs.ray_ic.props.Items()[slot].entries[i]
+                                    if ent.kind != ic.PropKindAddInline || ent.proto_version != pver || ent.shape_id == 0 {
+                                        continue
+                                    }
+                                    // Walk the live prototype chain from `ent.shape_id`, verify `key_atom` is still absent
+                                    // on every hop, and lazily promote each prototype to `ShapeFlagIsPrototype` (VC3) ONLY
+                                    // here at Helios compile time (never on cold Ray scripts) so any future prototype mutation
+                                    // fires `env.realm.InvalidateProtoChain` without leaking shapes in warm clusters.
+                                    var cur_rec := env.ss.GetShape(ent.shape_id)
+                                    subspace := env.realm.Subspace()
+                                    if !cur_rec.IsValid() || cur_rec.realm_subspace != subspace {
+                                        continue
+                                    }
+                                    var chain_ok := true
+                                    var promoted_shapes := ent.proto_shapes
+                                    var hop: int = 0
+                                    for {
+                                        p := env.realm.ResolveShapePrototype(&cur_rec, &*env.realm) else {
+                                            chain_ok = false
+                                            break
+                                        }
+                                        if word.IsNull(p) {
+                                            if hop != Cast[int](ent.chain_len) {
+                                                chain_ok = false
+                                            }
+                                            break
+                                        }
+                                        if !word.IsObject(p) || hop >= Cast[int](ent.chain_len) || hop >= ic.MaxRayProtoHops {
+                                            chain_ok = false
+                                            break
+                                        }
+                                        p_idx := word.RefIndex(p)
+                                        c2 := env.s.Cells()
+                                        if !runtime.HasValidRayHeader(c2.bt, p_idx) {
+                                            chain_ok = false
+                                            break
+                                        }
+                                        var p_sid := c2.bt.CellLoadShapeId(c2.c, p_idx, cage.ObjectHeaderBytes)
+                                        var p_rec := env.ss.GetShape(p_sid)
+                                        if !runtime.IsPlainAddInlineProtoShape(&p_rec, subspace) ||
+                                            (p_rec.instance_type == shape.InstanceArray && key_atom == env.names.length) ||
+                                            env.ss.LookupOwn(p_sid, &p_rec, k.Index(), k.hash).found.IsSome() {
+                                            chain_ok = false
+                                            break
+                                        }
+                                        if (p_rec.flags & shape.ShapeFlagIsPrototype) == 0 {
+                                            proto_sid := env.ss.PrototypeShape(env.agent, p_sid) else {
+                                                chain_ok = false
+                                                break
+                                            }
+                                            if !env.s.bt.CellStoreShapeId(env.s.c, p_idx, cage.ObjectHeaderBytes, proto_sid) {
+                                                chain_ok = false
+                                                break
+                                            }
+                                            p_sid = proto_sid
+                                            p_rec = env.ss.GetShape(p_sid)
+                                        }
+                                        promoted_shapes[hop] = p_sid
+                                        hop = hop + 1
+                                        cur_rec = p_rec
+                                    }
+                                    if !chain_ok {
+                                        continue
+                                    }
+                                    env.jobs.ray_ic.props.ItemsMut()[slot].entries[i].proto_shapes = promoted_shapes
+                                    if *cached_vc == protector.InvalidCellId {
+                                        if vc := env.realm.EnsureProtoChainCell() {
+                                            *cached_vc = vc
+                                        } else {
+                                            return
+                                        }
+                                    }
+                                    var dup := false
+                                    for prev in out.Items() {
+                                        if prev.shape_id == ent.shape_id && prev.key_atom == key_atom {
+                                            dup = true
+                                            break
+                                        }
+                                    }
+                                    if !dup {
+                                        out.Push(helios.LowProtoCell(
+                                            shape_id: ent.shape_id,
+                                            key_atom: key_atom,
+                                            validity_cell: *cached_vc,
+                                        )) else { return }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if ins.len == 0 {
+            break
+        }
+        pc = pc +% Trunc[u32](ins.len)
+    }
+}
+
+// Collects live realm VC2/VC3 prototype-chain validity cells for `PropKindAddInline` sites across `rec` and `callees`.
+CollectAddInlineProtoCells(a: &Arena, env: mut runtime.Env, fn_index: u32, rec: &lumen.CodeRecord, callees: &LiveCallees): []helios.LowProtoCell from a {
+    var out := List[helios.LowProtoCell].New(a)
+    var cached_vc: u32 = protector.InvalidCellId
+    AppendAddInlineProtoCellsFrom(mut out, env, fn_index, rec, mut cached_vc)
+    for t in &callees.targets {
+        AppendAddInlineProtoCellsFrom(mut out, env, t.index, &t.rec, mut cached_vc)
+    }
+    return out.Done()[..]
+}
+
+// Saved `RayIcCache.keyed` slot overridden temporarily during Helios compilation (`V2`).
+struct KeyedSiteSaved {
+    slot: int
+    site: ic.KeyedIcSite
+}
+
+// Temporarily aligns `RayIcCache.keyed` `elem_kind` hints for `GetKeyed`/`SetKeyed` sites whose receiver
+// register comes from a small `Op.NewArrayFromRun` (`count <= 16`) in the same function:
+//   - Helios function entries (`!is_osr`) execute `LowEmitNewArrayFromRun` -> `Op.AllocArray(KindPackedAny)`,
+//     so specializing `GetKeyed`/`SetKeyed` on `KindPackedAny` avoids a guaranteed Call #2 `CheckElementsKind`
+//     deopt when Ray originally populated `KindPackedInt32`/`KindPackedRef32`.
+//   - Helios OSR entries (`is_osr`) enter a Ray-created array; if a prior Helios exit mixed `KindPackedAny` into
+//     `site.entries`, prefer the non-`KindPackedAny` Ray entry so OSR stays monomorphic.
+// Fully sound: Helios still emits full runtime `CheckShape` + `CheckElementsKind` guards, and the original
+// `RayIcCache.keyed` slots are unconditionally restored immediately after compilation.
+PrepareHeliosNewArrayKeyedHints(
+    a: &Arena,
+    env: mut runtime.Env,
+    fn_index: u32,
+    rec: &lumen.CodeRecord,
+    is_osr: bool,
+): []KeyedSiteSaved from a {
+    var saved := List[KeyedSiteSaved].New(a)
+    nsites := env.jobs.ray_ic.keyed.Len()
+    if nsites == 0 {
+        return saved.Done()[..]
+    }
+    var arr_regs: [256]bool = [false; 256]
+    code_bytes := rec.code.Items()
+    var pc: u32 = 0
+    for Cast[int](pc) < code_bytes.Len() {
+        ins := lumen.DecodeInstruction(code_bytes, pc) else { break }
+        if (ins.op == ops.Op.GetKeyed || ins.op == ops.Op.SetKeyed) && ins.operand_count == 4 {
+            obj_op := if ins.op == ops.Op.SetKeyed { 0 } else { 1 }
+            obj_reg := int(ins.operands[obj_op].val)
+            if obj_reg >= 0 && obj_reg < 256 && arr_regs[obj_reg] {
+                slot := env.jobs.ray_ic.KeyedSlot(fn_index, pc)
+                if slot >= 0 && slot < nsites {
+                    var already := false
+                    for prev in saved.Items() {
+                        if prev.slot == slot {
+                            already = true
+                            break
+                        }
+                    }
+                    if !already {
+                        site := env.jobs.ray_ic.keyed.Items()[slot]
+                        if site.fn_index == fn_index && site.pc == pc && !site.megamorphic && site.count > 0 {
+                            var any_arr: ?ic.KeyedIcEntry = none
+                            var ray_arr: ?ic.KeyedIcEntry = none
+                            for ei in 0..Cast[int](site.count) {
+                                e := site.entries[ei]
+                                if e.is_array && e.shape_id != 0 {
+                                    if any_arr.IsNone() {
+                                        any_arr = some(e)
+                                    }
+                                    if e.elem_kind != elements.KindPackedAny && ray_arr.IsNone() {
+                                        ray_arr = some(e)
+                                    }
+                                }
+                            }
+                            if !is_osr {
+                                if base_e := any_arr {
+                                    if site.count != 1 || site.entries[0].elem_kind != elements.KindPackedAny {
+                                        saved.Push(KeyedSiteSaved(slot: slot, site: site)) else { break }
+                                        var next_site := site
+                                        next_site.count = 1
+                                        next_site.entries[0] = ic.KeyedIcEntry(
+                                            shape_id: base_e.shape_id,
+                                            elem_kind: elements.KindPackedAny,
+                                            is_array: true,
+                                            writable: base_e.writable,
+                                        )
+                                        env.jobs.ray_ic.keyed.ItemsMut()[slot] = next_site
+                                    }
+                                }
+                            } else if site.count > 1 {
+                                if base_e := ray_arr {
+                                    saved.Push(KeyedSiteSaved(slot: slot, site: site)) else { break }
+                                    var next_site := site
+                                    next_site.count = 1
+                                    next_site.entries[0] = base_e
+                                    env.jobs.ray_ic.keyed.ItemsMut()[slot] = next_site
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Track registers produced by small `NewArrayFromRun` (which `LowEmitNewArrayFromRun` allocates as `KindPackedAny`).
+        meta := ops.OpMetaOf(ins.op)
+        var dest_reg := -1
+        for oi in 0..int(ins.operand_count) {
+            if ins.operands[oi].kind == sem.OperandKind.Reg && (meta.write_mask & (u8(1) << Trunc[u8](oi))) != 0 {
+                dest_reg = int(ins.operands[oi].val)
+                break
+            }
+        }
+        if dest_reg >= 0 && dest_reg < 256 {
+            if ins.op == ops.Op.NewArrayFromRun && ins.operand_count == 3 &&
+                ins.operands[1].count > 0 && ins.operands[1].count <= 16 {
+                arr_regs[dest_reg] = true
+            } else if ins.op == ops.Op.Mov && ins.operand_count >= 2 {
+                src_reg := int(ins.operands[1].val)
+                arr_regs[dest_reg] = src_reg >= 0 && src_reg < 256 && arr_regs[src_reg]
+            } else {
+                arr_regs[dest_reg] = false
+            }
+        }
+        if ins.len == 0 {
+            break
+        }
+        pc = pc +% Trunc[u32](ins.len)
+    }
+    return saved.Done()[..]
+}
+
+RestoreHeliosKeyedHints(env: mut runtime.Env, saved: []KeyedSiteSaved) {
+    items := env.jobs.ray_ic.keyed.ItemsMut()
+    for s in saved {
+        if s.slot >= 0 && s.slot < items.Len() {
+            items[s.slot] = s.site
+        }
+    }
+}
+
 // Builds a live `O12A` `LowClusterSource` wired to the active realm, `ShapeSpace`, `RayIcCache`,
-// `global_dict`, `script_scope`, and verified `public_atoms` (`O12B`).
-BuildLiveLowSource(a: &Arena, env: &runtime.Env, rec: &lumen.CodeRecord): helios.LowClusterSource from a, env {
+// `global_dict`, `script_scope`, verified `public_atoms`, and live `proto_cells` (`O12B`, `V2`).
+BuildLiveLowSource(a: &Arena, env: &runtime.Env, proto_cells: []helios.LowProtoCell, rec: &lumen.CodeRecord, callees: &LiveCallees): helios.LowClusterSource from a, env, proto_cells {
+    pub_atoms := CollectPublicAtoms(a, env, rec, callees)
     var src := helios.LowClusterSource.Empty()
     src.realm_id = env.realm.Id()
     src.shapes = some(env.ss)
     src.ray_ic = some(&env.jobs.ray_ic)
     src.global_dict = some(env.realm.GlobalObject().Dict())
     src.script_scope = some(env.realm.GlobalObject().ScriptScope())
-    src.public_atoms = CollectPublicAtoms(a, env, rec)
+    src.public_atoms = pub_atoms
+    src.proto_cells = proto_cells
     return src
 }
 
@@ -122,11 +408,32 @@ CollectMutableGlobalSets(a: &Arena, env: &runtime.Env, rec: &lumen.CodeRecord): 
     return out.Done()[..]
 }
 
-// Builds ledger-aware `SiteProfile`s for `fn_index` (``, `O12B`): consults `ledger.ReadWord(fn_index, pc)`,
-// `rec.consts` (`ConstTag.Double`, `ConstTag.Atom`), and per-slot `SlotKind` so float/string/object/IC sites never
-// enter permanent `FbInt32` deopt storms while pure integer kernels keep full unboxed Int32 speed!
-PrepareHeliosProfiles(a: &Arena, code: &trusted.CodeTable, ledger: &tier.ClusterLedger, fn_index: u32,
+// Looks up the current VC7 `GlobalValueKind` for `GetGlobal` constant index `ci` in `env.realm`.
+LiveGlobalConstKind(env: &runtime.Env, rec: &lumen.CodeRecord, ci: i64): protector.GlobalValueKind {
+    if ci < 0 || ci >= i64(rec.consts.Len()) {
+        return protector.GlobalValueKind.None
+    }
+    ent := rec.consts.Get(Trunc[u32](ci)) else { return protector.GlobalValueKind.None }
+    if ent.tag != lumen.ConstTag.Atom || ent.u32_a == 0 {
+        return protector.GlobalValueKind.None
+    }
+    key_atom := ent.u32_a
+    if found := env.realm.GlobalObject().ScriptScope().Lookup(key_atom) {
+        return found.cell.value_kind
+    }
+    if found := env.realm.GlobalObject().Dict().Lookup(key_atom) {
+        return found.cell.value_kind
+    }
+    return protector.GlobalValueKind.None
+}
+
+// Builds ledger-aware per-slot `SiteProfile`s for `fn_index`: consults
+// `ledger.ReadWord(fn_index, pc)`, per-register double/string dataflow (including `GetGlobal` VC7 kinds,
+// loop-header backedge propagation, and failed-`Int32` input propagation), and per-slot `SlotKind` so
+// integer loop counters (`i < N`, `i++`) stay strictly `FbInt32` even in functions with double constants!
+PrepareHeliosProfiles(a: &Arena, env: &runtime.Env, ledger: &tier.ClusterLedger, fn_index: u32,
     profiles: []helios.SiteProfile): layout.CompileError!(img: trusted.ImageRef, profs: mut []helios.SiteProfile) from a {
+    code := &*env.code
     fn_entry := code.GetFunction(fn_index) else {
         fail layout.CompileError.Verify()
     }
@@ -153,21 +460,12 @@ PrepareHeliosProfiles(a: &Arena, code: &trusted.CodeTable, ledger: &tier.Cluster
     var p := a.Slice[helios.SiteProfile](nslots) else {
         fail layout.CompileError(kind: layout.CompileErrorKind.Limit)
     }
-    var has_double_const := false
-    for ci in 0..rec.consts.Len() {
-        if ent := rec.consts.Get(Trunc[u32](ci)) {
-            if ent.tag == lumen.ConstTag.Double {
-                has_double_const = true
-                break
-            }
-        }
-    }
     for i in 0..nslots {
         var sp := helios.BuildEmptyProfile()
         if i < rec.slots.Len() {
             sp.types = match rec.slots[i] {
                 .Loop { sem.FbNone }
-                .Arith | .Compare { if has_double_const { sem.FbInt32 | sem.FbDouble } else { sem.FbInt32 } }
+                .Arith | .Compare { sem.FbInt32 }
                 _ { sem.FbAny }
             }
         } else {
@@ -175,9 +473,8 @@ PrepareHeliosProfiles(a: &Arena, code: &trusted.CodeTable, ledger: &tier.Cluster
         }
         p[i] = sp
     }
-    // Hydrate exact per-site ledger bits (`J23`) and widen feedback types for any site that previously deopted!
-    // Track statically known string/double registers so `t += "ab"` starts as `FbString` (0 deopts) and an
-    // overflowing `Add`/`Sub`/`Mul` immediately widens downstream arithmetic/bitwise consumers in 1 recompile.
+    // Hydrate exact per-site ledger bits (`J23`) and widen feedback types ONLY on slots that consume
+    // string/double registers or previously deopted (leaving integer loop counters strictly `FbInt32`).
     int32_bit := helios.BuildLedgerBit(helios_ir.CheckKind.Int32)
     int_fail_mask := int32_bit |
         helios.BuildLedgerBit(helios_ir.CheckKind.NoOverflow) |
@@ -186,110 +483,181 @@ PrepareHeliosProfiles(a: &Arena, code: &trusted.CodeTable, ledger: &tier.Cluster
         helios.BuildLedgerBit(helios_ir.CheckKind.CaseMiss) |
         helios.BuildLedgerBit(helios_ir.CheckKind.String) |
         helios.BuildLedgerBit(helios_ir.CheckKind.Object)
-    var str_regs: [256]bool = [false; 256]
-    var dbl_regs: [256]bool = [false; 256]
+    var loop_hdrs: [16]u32 = [0xFFFF_FFFF; 16]
+    var loop_hdr_n := 0
+    var loop_dbl: [256]bool = [false; 256]
+    var loop_str: [256]bool = [false; 256]
+    var param_dbl: [256]bool = [false; 256]
+    var need_pass2 := false
     code_bytes := rec.code.Items()
-    var pc: u32 = 0
-    for Cast[int](pc) < code_bytes.Len() {
-        ins := lumen.DecodeInstruction(code_bytes, pc) else { break }
-        meta := ops.OpMetaOf(ins.op)
-        led := ledger.ReadWord(fn_index, pc)
-        var input_has_str := false
-        var input_has_dbl := false
-        var dest_reg := -1
-        for oi in 0..int(ins.operand_count) {
-            if ins.operands[oi].kind != sem.OperandKind.Reg {
-                continue
-            }
-            r := int(ins.operands[oi].val)
-            is_write := (meta.write_mask & (u8(1) << Trunc[u8](oi))) != 0
-            if is_write {
-                if dest_reg < 0 {
-                    dest_reg = r
-                }
-            } else if r >= 0 && r < 256 {
-                if str_regs[r] {
-                    input_has_str = true
-                }
-                if dbl_regs[r] {
-                    input_has_dbl = true
-                }
-            }
-        }
-        for oi in 0..int(ins.operand_count) {
-            if ins.operands[oi].kind != sem.OperandKind.Slot {
-                continue
-            }
-            slot := int(ins.operands[oi].val)
-            if slot < 0 || slot >= p.Len() || slot >= rec.slots.Len() {
-                continue
-            }
-            p[slot].ledger = p[slot].ledger | led
-            sk := rec.slots[slot]
-            if sk == sem.SlotKind.Arith {
-                if (p[slot].ledger & any_fail_mask) != 0 {
-                    p[slot].types = sem.FbInt32 | sem.FbDouble | sem.FbString | sem.FbAny
-                } else if ins.op == ops.Op.Add && (p[slot].ledger & int32_bit) != 0 {
-                    p[slot].types = sem.FbInt32 | sem.FbDouble | sem.FbString | sem.FbAny
-                } else if ins.op == ops.Op.Add && input_has_str {
-                    p[slot].types = sem.FbString
-                } else if (p[slot].ledger & int_fail_mask) != 0 || has_double_const || input_has_dbl || ins.op == ops.Op.Div {
-                    p[slot].types = sem.FbInt32 | sem.FbDouble
-                } else {
-                    p[slot].types = sem.FbInt32
-                }
-            } else if sk == sem.SlotKind.Compare {
-                is_eq := ins.op == ops.Op.StrictEq || ins.op == ops.Op.StrictNe || ins.op == ops.Op.Eq || ins.op == ops.Op.Ne
-                if (p[slot].ledger & any_fail_mask) != 0 || (is_eq && (p[slot].ledger & int_fail_mask) != 0) {
-                    p[slot].types = sem.FbInt32 | sem.FbDouble | sem.FbBool | sem.FbString | sem.FbAny
-                } else if (p[slot].ledger & int_fail_mask) != 0 || has_double_const || input_has_dbl {
-                    p[slot].types = sem.FbInt32 | sem.FbDouble
-                } else if input_has_str {
-                    p[slot].types = sem.FbString | sem.FbAny
-                } else {
-                    p[slot].types = sem.FbInt32
-                }
-            }
-        }
-        if dest_reg >= 0 && dest_reg < 256 {
-            match ins.op {
-                ops.Op.LdConst {
-                    var is_s := false
-                    var is_d := false
-                    if ins.operand_count >= 2 {
-                        ci := ins.operands[1].val
-                        if ci >= 0 && ci < i64(rec.consts.Len()) {
-                            if ent := rec.consts.Get(Trunc[u32](ci)) {
-                                is_s = ent.tag == lumen.ConstTag.Atom
-                                is_d = ent.tag == lumen.ConstTag.Double
-                            }
-                        }
-                    }
-                    str_regs[dest_reg] = is_s
-                    dbl_regs[dest_reg] = is_d
-                }
-                ops.Op.Mov {
-                    str_regs[dest_reg] = input_has_str
-                    dbl_regs[dest_reg] = input_has_dbl
-                }
-                ops.Op.Add {
-                    str_regs[dest_reg] = input_has_str
-                    dbl_regs[dest_reg] = !input_has_str && ((led & int_fail_mask) != 0 || input_has_dbl)
-                }
-                ops.Op.Sub | ops.Op.Mul | ops.Op.Div | ops.Op.Mod | ops.Op.Exp | ops.Op.Neg | ops.Op.Inc | ops.Op.Dec {
-                    str_regs[dest_reg] = false
-                    dbl_regs[dest_reg] = (led & int_fail_mask) != 0 || input_has_dbl || ins.op == ops.Op.Div
-                }
-                _ {
-                    str_regs[dest_reg] = false
-                    dbl_regs[dest_reg] = false
-                }
-            }
-        }
-        if ins.len == 0 {
+    for pass in 0..2 {
+        if pass == 1 && !need_pass2 {
             break
         }
-        pc = pc +% Trunc[u32](ins.len)
+        var str_regs: [256]bool = [false; 256]
+        var dbl_regs: [256]bool = [false; 256]
+        if pass == 1 {
+            for r in 0..256 {
+                dbl_regs[r] = param_dbl[r]
+            }
+        }
+        var pc: u32 = 0
+        for Cast[int](pc) < code_bytes.Len() {
+            if pass == 1 && loop_hdr_n > 0 {
+                for hi in 0..loop_hdr_n {
+                    if loop_hdrs[hi] == pc {
+                        for r in 0..256 {
+                            if loop_dbl[r] {
+                                dbl_regs[r] = true
+                            }
+                            if loop_str[r] {
+                                str_regs[r] = true
+                            }
+                        }
+                        break
+                    }
+                }
+            }
+            ins := lumen.DecodeInstruction(code_bytes, pc) else { break }
+            meta := ops.OpMetaOf(ins.op)
+            led := ledger.ReadWord(fn_index, pc)
+            var input_has_str := false
+            var input_has_dbl := false
+            var dest_reg := -1
+            for oi in 0..int(ins.operand_count) {
+                if ins.operands[oi].kind != sem.OperandKind.Reg {
+                    continue
+                }
+                r := int(ins.operands[oi].val)
+                is_write := (meta.write_mask & (u8(1) << Trunc[u8](oi))) != 0
+                if is_write {
+                    if dest_reg < 0 {
+                        dest_reg = r
+                    }
+                } else if r >= 0 && r < 256 {
+                    if str_regs[r] {
+                        input_has_str = true
+                    }
+                    if dbl_regs[r] {
+                        input_has_dbl = true
+                    }
+                    if pass == 0 && (led & int32_bit) != 0 && !param_dbl[r] {
+                        param_dbl[r] = true
+                        need_pass2 = true
+                    }
+                }
+            }
+            for oi in 0..int(ins.operand_count) {
+                if ins.operands[oi].kind != sem.OperandKind.Slot {
+                    continue
+                }
+                slot := int(ins.operands[oi].val)
+                if slot < 0 || slot >= p.Len() || slot >= rec.slots.Len() {
+                    continue
+                }
+                p[slot].ledger = p[slot].ledger | led
+                sk := rec.slots[slot]
+                if sk == sem.SlotKind.Arith {
+                    if (p[slot].ledger & any_fail_mask) != 0 {
+                        p[slot].types = sem.FbInt32 | sem.FbDouble | sem.FbString | sem.FbAny
+                    } else if ins.op == ops.Op.Add && (p[slot].ledger & int32_bit) != 0 {
+                        p[slot].types = sem.FbInt32 | sem.FbDouble | sem.FbString | sem.FbAny
+                    } else if ins.op == ops.Op.Add && input_has_str {
+                        p[slot].types = sem.FbString
+                    } else if (p[slot].ledger & int_fail_mask) != 0 || input_has_dbl || ins.op == ops.Op.Div {
+                        p[slot].types = sem.FbInt32 | sem.FbDouble
+                    } else {
+                        p[slot].types = sem.FbInt32
+                    }
+                } else if sk == sem.SlotKind.Compare {
+                    is_eq := ins.op == ops.Op.StrictEq || ins.op == ops.Op.StrictNe || ins.op == ops.Op.Eq || ins.op == ops.Op.Ne
+                    if (p[slot].ledger & any_fail_mask) != 0 || (is_eq && (p[slot].ledger & int_fail_mask) != 0) {
+                        p[slot].types = sem.FbInt32 | sem.FbDouble | sem.FbBool | sem.FbString | sem.FbAny
+                    } else if (p[slot].ledger & int_fail_mask) != 0 || input_has_dbl {
+                        p[slot].types = sem.FbInt32 | sem.FbDouble
+                    } else if input_has_str {
+                        p[slot].types = sem.FbString | sem.FbAny
+                    } else {
+                        p[slot].types = sem.FbInt32
+                    }
+                }
+            }
+            if pass == 0 && ins.op == ops.Op.Loop && ins.operand_count >= 1 {
+                tgt := i64(pc) + ins.operands[0].val
+                if tgt >= 0 && tgt < i64(code_bytes.Len()) {
+                    tpc := Trunc[u32](tgt)
+                    var seen := false
+                    for hi in 0..loop_hdr_n {
+                        if loop_hdrs[hi] == tpc {
+                            seen = true
+                            break
+                        }
+                    }
+                    if !seen && loop_hdr_n < 16 {
+                        loop_hdrs[loop_hdr_n] = tpc
+                        loop_hdr_n += 1
+                    }
+                    for r in 0..256 {
+                        if dbl_regs[r] && !loop_dbl[r] {
+                            loop_dbl[r] = true
+                            need_pass2 = true
+                        }
+                        if str_regs[r] && !loop_str[r] {
+                            loop_str[r] = true
+                            need_pass2 = true
+                        }
+                    }
+                }
+            }
+            if dest_reg >= 0 && dest_reg < 256 {
+                match ins.op {
+                    ops.Op.LdConst {
+                        var is_s := false
+                        var is_d := false
+                        if ins.operand_count >= 2 {
+                            ci := ins.operands[1].val
+                            if ci >= 0 && ci < i64(rec.consts.Len()) {
+                                if ent := rec.consts.Get(Trunc[u32](ci)) {
+                                    is_s = ent.tag == lumen.ConstTag.Atom
+                                    is_d = ent.tag == lumen.ConstTag.Double
+                                }
+                            }
+                        }
+                        str_regs[dest_reg] = is_s
+                        dbl_regs[dest_reg] = is_d
+                    }
+                    ops.Op.GetGlobal {
+                        vk := if ins.operand_count >= 2 { LiveGlobalConstKind(env, &rec, ins.operands[1].val) } else { protector.GlobalValueKind.None }
+                        str_regs[dest_reg] = vk == protector.GlobalValueKind.String
+                        dbl_regs[dest_reg] = vk == protector.GlobalValueKind.Double
+                    }
+                    ops.Op.Mov {
+                        str_regs[dest_reg] = input_has_str
+                        dbl_regs[dest_reg] = input_has_dbl
+                    }
+                    ops.Op.Add {
+                        str_regs[dest_reg] = input_has_str
+                        dbl_regs[dest_reg] = !input_has_str && ((led & int_fail_mask) != 0 || input_has_dbl)
+                    }
+                    ops.Op.Sub | ops.Op.Mul | ops.Op.Div | ops.Op.Mod | ops.Op.Exp | ops.Op.Neg | ops.Op.Inc | ops.Op.Dec {
+                        str_regs[dest_reg] = false
+                        dbl_regs[dest_reg] = (led & int_fail_mask) != 0 || input_has_dbl || ins.op == ops.Op.Div
+                    }
+                    ops.Op.Shr {
+                        str_regs[dest_reg] = false
+                        dbl_regs[dest_reg] = (led & int_fail_mask) != 0
+                    }
+                    _ {
+                        str_regs[dest_reg] = false
+                        dbl_regs[dest_reg] = false
+                    }
+                }
+            }
+            if ins.len == 0 {
+                break
+            }
+            pc = pc +% Trunc[u32](ins.len)
+        }
     }
     return (img: img_ref, profs: p)
 }

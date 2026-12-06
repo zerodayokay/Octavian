@@ -113,7 +113,7 @@ test "P3 [B-1]: Glint OSR fallback never returns an address LiveTierEnter would 
         code_index: glint_ci,
         range: vm.CodeRange(start: 0x2000_1000, end: 0x2000_1100, code_index: glint_ci, cluster_id: 1),
         osr_entry: glint_osr,
-        ic_table: List[u64].New(sys.arena),
+        ic_table: NewAtomicU64Slice(sys.arena, 0),
         smap_words: empty_sm[..],
         stack_bytes: 0,
         retired: false,

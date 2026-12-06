@@ -685,6 +685,13 @@ RxCpu.Step0F(mut self, rex: u8, bytes: int, rex_present: bool) {
     if self.halt != RxHalt.Running {
         return
     }
+    if op >= 0x40 && op <= 0x4F {
+        src := self.ReadRm(&rm, bytes, rex_present)
+        if self.Cond(op & 15) {
+            self.WriteReg(rm.reg, src, bytes, rex_present)
+        }
+        return
+    }
     if op == 0xB6 || op == 0xB7 {
         sw := if op == 0xB6 { 1 } else { 2 }
         v := self.ReadRm(&rm, sw, rex_present)

@@ -294,7 +294,8 @@ RestoreSnapshotIntoRealm(
             }
         }
         if ce.is_dynamic_shape && Cast[int](ce.shape_id) < snap.shapes.Len() {
-            if cell.IsFunctionType(snap.shapes[Cast[int](ce.shape_id)].instance_type) {
+            inst_ty := snap.shapes[Cast[int](ce.shape_id)].instance_type
+            if cell.IsFunctionType(inst_ty) {
                 if sz < closure.OffFunctionIndex +% 4 {
                     fail image.CorruptPayload
                 }
@@ -303,6 +304,19 @@ RestoreSnapshotIntoRealm(
                     fail image.CorruptPayload
                 }
                 if !s.bt.CellStoreRef32(s.c, new_idx, sz, closure.OffFunctionIndex, native_base +% rel_fn) {
+                    fail image.CorruptPayload
+                }
+            } else if inst_ty == cell.InstanceRegExp {
+                // `[B-2]`: defensively scrub cached MatchArray shape id (`OffFlags >> 32`) and cached regex
+                // `CodeTable` code index / metadata (`OffReserved`) on every restored `InstanceRegExp` cell.
+                if sz < cage.ObjectHeaderBytes +% 24 {
+                    fail image.CorruptPayload
+                }
+                flags_w := s.bt.CellLoadValue(s.c, new_idx, sz, cage.ObjectHeaderBytes +% 8)
+                if !s.bt.CellStoreValue(s.c, new_idx, sz, cage.ObjectHeaderBytes +% 8, flags_w & 0x1FF) {
+                    fail image.CorruptPayload
+                }
+                if !s.bt.CellStoreValue(s.c, new_idx, sz, cage.ObjectHeaderBytes +% 16, 0) {
                     fail image.CorruptPayload
                 }
             }

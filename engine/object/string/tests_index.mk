@@ -49,13 +49,13 @@ FlattenBody(input: []u8, a: &Arena, h: mut StrHeap, env: &HeapEnv, ck: mut Check
         buf[i] = Trunc[u8](0x30 + i % 10)
     }
     piece := try h.NewFlat(buf[0..40])
-    // T12: `+=` sixty-four times makes a rope of depth 64, the limit, each step O(1).
+    // T12: `+=` sixty-four times makes a rope of depth 64, each step O(1).
     var acc := piece
     for _ in 0..64 {
         acc = try h.Concat(acc, piece)
     }
     cl := h.Cells()
-    ck.That(cl.Form(acc) == FormRope && cl.Depth(acc) == tuning.MaxRopeDepth && cl.Units(acc) == 65 * 40)
+    ck.That(cl.Form(acc) == FormRope && cl.Depth(acc) == 64 && cl.Units(acc) == 65 * 40)
     ck.That(CheckString(cl, acc, none) == cx.CheckPassed)
     // Indexing flattens it once: one flat cell of its size is allocated, and the rope becomes thin.
     before := h.agent_cx.alloc_top
@@ -64,11 +64,9 @@ FlattenBody(input: []u8, a: &Arena, h: mut StrHeap, env: &HeapEnv, ck: mut Check
     ck.That(u64(after -% before) == FlatCellSize(2600))
     ck.That(h.Cells().Form(acc) == FormThin)
     ck.That(UnitIs(try h.CharCodeAt(acc, 1234), 0x34) && h.agent_cx.alloc_top == after)
-    // T11: one more `+=` past the limit flattens the deeper side first, so no rope grows past 64.
-    var deep := piece
-    for _ in 0..64 {
-        deep = try h.Concat(deep, piece)
-    }
+    // T11: a rope at `tuning.MaxRopeDepth` flattens the deeper side on the next `+=`, so no rope grows past the cap.
+    var deep := try h.Concat(piece, piece)
+    ck.That(h.Cells().bt.CellCasAux16(h.Cells().c, deep, FixedCellBytes, 1, tuning.MaxRopeDepth).ok)
     deeper := try h.Concat(deep, piece)
     ck.That(h.Cells().Depth(deeper) == 1 && h.Cells().Form(deep) == FormThin)
     ck.That(CheckString(h.Cells(), deeper, none) == cx.CheckPassed)
@@ -212,4 +210,88 @@ test "L1-28 T13: a substring to the end of a string a whole number of strides lo
 
 test "L1-28 HV1-lite's T12 and T13 checks each fail on a planted violation" (sys: &System) {
     Assert(try WithHeap(sys, TestSecret, PlantCrumbsBody))
+}
+
+DeepRopeBody(input: []u8, a: &Arena, h: mut StrHeap, env: &HeapEnv, ck: mut Checks): HeapError!void {
+    _ = input
+    _ = env
+    // Depth-2000 left-leaning, right-leaning, and zig-zag ropes must iterate via `NewLeaves` and flatten via
+    // heavy-path `CopyInto` cleanly with exact byte parity and zero stack overflow (G1, V3).
+    n := 2000
+    var pieces: [26]u32 = [0; 26]
+    var pair: [2]u8 = [0; 2]
+    for k in 0..26 {
+        pair[0] = Trunc[u8](0x61 + k)
+        pair[1] = Trunc[u8](0x41 + k)
+        pieces[k] = try h.NewFlat(pair[0..2])
+    }
+    // 1. Left-leaning rope of depth > 1990 (2000 2-byte leaves = 4000 bytes).
+    var left_want := try a.Slice[u8](n * 2)
+    var left_acc := pieces[0]
+    left_want[0] = 0x61
+    left_want[1] = 0x41
+    for i in 1..n {
+        k := i % 26
+        left_want[2 * i] = Trunc[u8](0x61 + k)
+        left_want[2 * i + 1] = Trunc[u8](0x41 + k)
+        left_acc = try h.Concat(left_acc, pieces[k])
+    }
+    ck.That(h.Cells().Form(left_acc) == FormRope && h.Cells().Depth(left_acc) > 1900 && Cast[int](h.Cells().ByteLen(left_acc)) == n * 2)
+    // Verify `NewLeaves` left-to-right iteration before flattening (exercises ring-buffer overflow + re-seek!).
+    var leaf_got := try a.Slice[u8](n * 2)
+    var at := 0
+    var leaves := NewLeaves(left_acc)
+    for {
+        span := leaves.Next(h.Cells()) else {
+            break
+        }
+        k := Cast[int](span.len)
+        ck.That(at + k <= n * 2)
+        h.Cells().ReadBytes(span.idx, span.size, span.off, mut leaf_got[at..at + k])
+        at += k
+    }
+    ck.That(at == n * 2)
+    for i in 0..n * 2 {
+        if leaf_got[i] != left_want[i] {
+            ck.That(false)
+            break
+        }
+    }
+    // Verify `Flatten` (heavy-path `CopyInto`) produces exact bytes and valid flat string.
+    flat_l := try h.Flatten(left_acc)
+    ck.That(h.Cells().Form(left_acc) == FormThin && h.Cells().Form(flat_l) == FormFlat && CheckString(h.Cells(), flat_l, none) == cx.CheckPassed)
+    ck.That((try HoldsBytes(mut *h, flat_l, left_want[..])))
+
+    // 2. Right-leaning rope of depth > 1990.
+    var right_want := try a.Slice[u8](n * 2)
+    var right_acc := pieces[(n - 1) % 26]
+    right_want[2 * (n - 1)] = Trunc[u8](0x61 + (n - 1) % 26)
+    right_want[2 * (n - 1) + 1] = Trunc[u8](0x41 + (n - 1) % 26)
+    var ri := n - 1
+    for ri > 0 {
+        ri -= 1
+        k := ri % 26
+        right_want[2 * ri] = Trunc[u8](0x61 + k)
+        right_want[2 * ri + 1] = Trunc[u8](0x41 + k)
+        right_acc = try h.Concat(pieces[k], right_acc)
+    }
+    ck.That(h.Cells().Form(right_acc) == FormRope && h.Cells().Depth(right_acc) > 1900)
+    flat_r := try h.Flatten(right_acc)
+    ck.That(CheckString(h.Cells(), flat_r, none) == cx.CheckPassed && (try HoldsBytes(mut *h, flat_r, right_want[..])))
+
+    // 3. Alternating zig-zag rope of depth > 500 + ASCII substring fast-path check.
+    var zig := try h.NewFlat("0123456789abcdef".AsBytes())
+    for i in 0..600 {
+        p := pieces[i % 26]
+        zig = if (i & 1) == 0 { try h.Concat(zig, p) } else { try h.Concat(p, zig) }
+    }
+    ck.That(h.Cells().Form(zig) == FormRope && h.Cells().Depth(zig) > 500)
+    flat_z := try h.Flatten(zig)
+    ck.That(CheckString(h.Cells(), flat_z, none) == cx.CheckPassed && h.Cells().ByteLen(flat_z) == 16 + 1200)
+    sub_z := try h.Substring(flat_z, 5, 25)
+    ck.That(h.Cells().Form(sub_z) == FormFlat && h.Cells().Flags(sub_z) == (FlagAscii | FlagUtf8) && CheckString(h.Cells(), sub_z, none) == cx.CheckPassed)
+}
+
+test "V3 T11/T12: depth-2000 left/right/zigzag ropes iterate via Leaves and flatten cleanly without overflow" (sys: &System) {
+    Assert(try WithHeap(sys, TestSecret, DeepRopeBody))
 }

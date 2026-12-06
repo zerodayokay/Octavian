@@ -291,8 +291,11 @@ RxComp.EmitSubUnitBack(mut self) {
 }
 
 // Emits `sub_set_val`: input `esi = idx`, `rdi = new_val`, `edx = ret_id`, `r11d = pc`. Preserves `rsi, rdi, r11`.
+// When `stack_top == 0` (zero active choice/lookaround frames), skips pushing `KindRestore` and sets
+// `StateFlagDirtyVals` in `OffStateSticky` so `OpFail`'s `restart` cleans `vals` before any subsequent start attempt.
 RxComp.EmitSubSetVal(mut self) {
     done := self.em.NewLabel()
+    write_no_undo := self.em.NewLabel()
     full := self.em.NewLabel()
     self.em.Bind(self.sub_set_val)
     self.em.enc.MovRM(masm_x64.Width.W64, masm_x64.Gpr.R8, masm_x64.Mem.Plus(RegState, OffStateValsPtr))
@@ -300,9 +303,17 @@ RxComp.EmitSubSetVal(mut self) {
     self.em.enc.AluRR(masm_x64.AluOp.Cmp, masm_x64.Width.W64, masm_x64.Gpr.R10, masm_x64.Gpr.Rdi)
     self.em.enc.JccRelax(masm_x64.Cond.E, done)
 
+    self.em.enc.AluMI(masm_x64.AluOp.Cmp, masm_x64.Width.W64, masm_x64.Mem.Plus(RegState, OffStateStackTop), DispZero)
+    self.em.enc.JccRelax(masm_x64.Cond.E, write_no_undo)
+
     self.em.enc.MovRI(masm_x64.Width.W32, masm_x64.Gpr.Rax, Trunc[i32](KindRestore))
     self.em.EmitStackPush(masm_x64.Gpr.Rax, masm_x64.Gpr.Rsi, masm_x64.Gpr.R10, masm_x64.Gpr.R8, masm_x64.Gpr.R9, full)
     self.em.enc.MovRM(masm_x64.Width.W64, masm_x64.Gpr.R8, masm_x64.Mem.Plus(RegState, OffStateValsPtr))
+    self.em.enc.MovMR(masm_x64.Width.W64, masm_x64.Mem.Indexed(masm_x64.Gpr.R8, masm_x64.Gpr.Rsi, masm_x64.Scale.S8, DispZero), masm_x64.Gpr.Rdi)
+    self.em.enc.JmpRelax(done)
+
+    self.em.Bind(write_no_undo)
+    self.em.enc.AluMI(masm_x64.AluOp.Or, masm_x64.Width.W32, masm_x64.Mem.Plus(RegState, OffStateSticky), StateFlagDirtyVals)
     self.em.enc.MovMR(masm_x64.Width.W64, masm_x64.Mem.Indexed(masm_x64.Gpr.R8, masm_x64.Gpr.Rsi, masm_x64.Scale.S8, DispZero), masm_x64.Gpr.Rdi)
 
     self.em.Bind(done)

@@ -5,13 +5,66 @@
 import helios_ir
 import layout
 
-// A hoisted guard, shared by the checks of one loop with one bound, start and length.
+// A hoisted guard, shared by the checks of one loop with one bound/start/length or one masked-index bound/length.
 struct BceHoisted {
     loop: LoopId
     bound: helios_ir.NodeId
     start: helios_ir.NodeId
     length: helios_ir.NodeId
+    mask: u32
+    is_masked: bool
     guard: helios_ir.NodeId
+}
+
+// What hoisting one masked-index (`x & mask`, `mask >= 0`) check needs.
+struct BceMaskedHoistPlan {
+    loop: LoopId
+    preheader: helios_ir.BlockId
+    mask: u32
+    length: helios_ir.NodeId
+}
+
+// Returns non-negative bitmask `m` when `idx` (through Copy/Refine) is `Int32And(x, ConstInt32(m))` with `m >= 0`,
+// proving `0 <= (x & m) <= m` for all 32-bit inputs `x`.
+BceMaskedIndexOf(g: &helios_ir.Graph, idx: helios_ir.NodeId): ?u32 {
+    x := IvStrip(g, idx)
+    if x == helios_ir.NoNode || int(x) >= g.NodeCount() || g.IsDead(x) || g.Op(x) != helios_ir.Op.Int32And || g.InputCount(x) != 2 {
+        return none
+    }
+    for k in 0..2 {
+        if c := IvConstOf(g, IvStrip(g, g.Input(x, k))) {
+            if c >= 0 {
+                return some(Trunc[u32](c))
+            }
+        }
+    }
+    return none
+}
+
+// The plan for hoisting a masked-index (`x & mask`) check in `block`, or none.
+BceMaskedPlanOf(f: &BceFacts, g: &helios_ir.Graph, block: helios_ir.BlockId, b: BceBounds): ?BceMaskedHoistPlan {
+    if b.index == helios_ir.NoNode || b.length == helios_ir.NoNode || g.IsDead(b.index) || g.IsDead(b.length) {
+        return none
+    }
+    if g.RepOf(b.index) != helios_ir.Rep.Int32 || g.RepOf(b.length) != helios_ir.Rep.Uint32 {
+        return none
+    }
+    if block == helios_ir.NoBlock || int(block) >= g.BlockCount() || g.BlockAt(block).dead || !f.rpo.Reachable(block) {
+        return none
+    }
+    mask := BceMaskedIndexOf(g, b.index) else { return none }
+    l := f.tree.InnermostOf(block)
+    if l == NoLoop {
+        return none
+    }
+    p := f.tree.LoopAt(l).preheader
+    if p == helios_ir.NoBlock || int(p) >= g.BlockCount() || g.BlockAt(p).dead || g.Terminator(p) == helios_ir.NoNode {
+        return none
+    }
+    if !RngAvailableAt(f, g, b.length, p) {
+        return none
+    }
+    return some(BceMaskedHoistPlan(loop: l, preheader: p, mask: mask, length: b.length))
 }
 
 // What hoisting one check needs: the variable, its loop's preheader and the guard's operands.
@@ -132,40 +185,9 @@ RngEntryValue(f: &BceFacts, g: &helios_ir.Graph, l: LoopId, entry: int, v: helio
 const RngMaxFrames: int = 16
 
 // The preheader's frame state for loop `l` (see the file comment), interned, or `NoFrameState`.
+// Delegates to `LoptEntryState` so strip-mined inner chunk loops whose enclosing loop owns `Op.Poll` hoist too.
 Bce.EntryState(mut self, g: mut helios_ir.Graph, l: LoopId): layout.CompileError!helios_ir.FrameStateId {
-    fs := RngPollState(&self.facts, &*g, l)
-    entry := IvEntryEdge(&*g, &self.facts.tree, l) else { return helios_ir.NoFrameState }
-    if fs == helios_ir.NoFrameState {
-        return fs
-    }
-    // The chain, innermost first; re-interned outermost first so each parent exists before its child.
-    var chain: [16]helios_ir.FrameStateId = [0; 16]
-    var depth := 0
-    var x := fs
-    for x != helios_ir.NoFrameState {
-        if depth == RngMaxFrames {
-            return helios_ir.NoFrameState
-        }
-        chain[depth] = x
-        depth += 1
-        x = g.FrameStateAt(x).parent
-    }
-    var parent := helios_ir.NoFrameState
-    var d := depth
-    for d > 0 {
-        d -= 1
-        st := *g.FrameStateAt(chain[d])
-        if st.pending != helios_ir.NoReg {
-            return helios_ir.NoFrameState
-        }
-        self.scratch.Clear()
-        for i in 0..int(st.nvalues) {
-            v := RngEntryValue(&self.facts, &*g, l, entry, g.FrameStateValue(chain[d], i)) else { return helios_ir.NoFrameState }
-            self.scratch.Push(v) else { fail RngOom() }
-        }
-        parent = try g.InternFrameState(st.code, st.offset, parent, st.pending, self.scratch.Items())
-    }
-    return parent
+    return try LoptEntryState(g, &self.facts.tree, l, mut self.scratch)
 }
 
 // Hoists check `n` (testing `b`) by `plan`: the loop's shared guard, made in the preheader when it is the first.
@@ -173,7 +195,7 @@ Bce.EntryState(mut self, g: mut helios_ir.Graph, l: LoopId): layout.CompileError
 Bce.Hoist(mut self, g: mut helios_ir.Graph, n: helios_ir.NodeId, b: BceBounds, plan: BceHoistPlan): layout.CompileError!helios_ir.NodeId {
     len := IvStrip(&*g, plan.length)
     for h in self.hoisted.Items() {
-        if h.loop == plan.loop && h.bound == plan.bound && h.start == plan.start && IvStrip(&*g, h.length) == len {
+        if !h.is_masked && h.loop == plan.loop && h.bound == plan.bound && h.start == plan.start && IvStrip(&*g, h.length) == len {
             return h.guard
         }
     }
@@ -195,7 +217,32 @@ Bce.Hoist(mut self, g: mut helios_ir.Graph, n: helios_ir.NodeId, b: BceBounds, p
     site := g.SiteOf(n)
     try g.SetSite(guard, site.code, site.offset)
     _ = b
-    self.hoisted.Push(BceHoisted(loop: plan.loop, bound: plan.bound, start: plan.start, length: plan.length, guard: guard)) else { fail RngOom() }
+    self.hoisted.Push(BceHoisted(loop: plan.loop, bound: plan.bound, start: plan.start, length: plan.length, mask: 0, is_masked: false, guard: guard)) else { fail RngOom() }
+    return guard
+}
+
+// Hoists a masked-index (`x & mask`) check to a single preheader `Guard(Uint32Lt(ConstUint32(mask), len))` (`Hoist`).
+Bce.HoistMasked(mut self, g: mut helios_ir.Graph, n: helios_ir.NodeId, plan: BceMaskedHoistPlan): layout.CompileError!helios_ir.NodeId {
+    len := IvStrip(&*g, plan.length)
+    for h in self.hoisted.Items() {
+        if h.is_masked && h.loop == plan.loop && h.mask == plan.mask && IvStrip(&*g, h.length) == len {
+            return h.guard
+        }
+    }
+    fs := try self.EntryState(g, plan.loop)
+    if fs == helios_ir.NoFrameState {
+        return helios_ir.NoNode
+    }
+    t := g.Terminator(plan.preheader)
+    km := try g.InsertBefore(t, helios_ir.Op.ConstUint32, helios_ir.Rep.Uint32, helios_ir.NoInputs)
+    try g.SetImm(km, u64(plan.mask))
+    inb := try g.InsertBefore(t, helios_ir.Op.Uint32Lt, helios_ir.Rep.Bit, [km, plan.length][..])
+    guard := try g.InsertBefore(t, helios_ir.Op.Guard, helios_ir.Rep.None, [inb][..])
+    try g.SetCheckKind(guard, helios_ir.CheckKind.Hoist)
+    try g.SetFrameState(guard, fs)
+    site := g.SiteOf(n)
+    try g.SetSite(guard, site.code, site.offset)
+    self.hoisted.Push(BceHoisted(loop: plan.loop, bound: helios_ir.NoNode, start: helios_ir.NoNode, length: plan.length, mask: plan.mask, is_masked: true, guard: guard)) else { fail RngOom() }
     return guard
 }
 
@@ -275,6 +322,38 @@ export BceHoistRecheck(f: &BceFacts, g: &helios_ir.Graph, p: &BceProof, b: BceBo
     hd := g.NodeAt(h)
     if hd.op != helios_ir.Op.Guard || hd.check != helios_ir.CheckKind.Hoist || hd.frame_state == helios_ir.NoFrameState || g.InputCount(h) != 1 {
         return false
+    }
+    if p.iv == helios_ir.NoNode {
+        // Masked-index hoist proof: `idx = x & mask` (`mask >= 0`) and preheader `Guard(Uint32Lt(ConstUint32(mask), len))`.
+        mask := BceMaskedIndexOf(g, b.index) else { return false }
+        l := f.tree.InnermostOf(p.block)
+        if l == NoLoop {
+            return false
+        }
+        pre := f.tree.LoopAt(l).preheader
+        if pre == helios_ir.NoBlock || g.BlockAt(pre).dead || hd.block != pre {
+            return false
+        }
+        if !RngAvailableBefore(f, g, b.length, h) || !RngHoistStateOk(f, g, hd.frame_state, h) {
+            return false
+        }
+        var after := g.Next(h)
+        for after != helios_ir.NoNode {
+            and := g.NodeAt(after)
+            if and.effect != helios_ir.Effect.Pure && !(and.op == helios_ir.Op.Guard && and.check == helios_ir.CheckKind.Hoist) {
+                return false
+            }
+            after = g.Next(after)
+        }
+        ok := g.Input(h, 0)
+        if !RngAvailableBefore(f, g, ok, h) || g.Op(ok) != helios_ir.Op.Uint32Lt || g.InputCount(ok) != 2 {
+            return false
+        }
+        km := IvStrip(g, g.Input(ok, 0))
+        if km == helios_ir.NoNode || g.IsDead(km) || g.Op(km) != helios_ir.Op.ConstUint32 || g.NodeAt(km).imm != u64(mask) {
+            return false
+        }
+        return IvStrip(g, g.Input(ok, 1)) == IvStrip(g, b.length)
     }
     k := BceInductionShape(f, g, p.block, b) else { return false }
     iv := f.ivs.At(k)

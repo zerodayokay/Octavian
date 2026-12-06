@@ -15,6 +15,7 @@ enum ReprPhase {
     Observe
     Trunc
     Sign
+    TruncChain
     Arith
     Safe
     Types
@@ -167,9 +168,13 @@ ReprPass.Unit(mut self, g: mut helios_ir.Graph): layout.CompileError!void {
         }
         .Sign {
             if try self.sign.Unit(&*g, self.observed[..], self.proven[..]) {
-                self.Enter(&*g, ReprPhase.Arith)
-                self.end = self.uses_len
+                self.phase = ReprPhase.TruncChain
             }
+        }
+        .TruncChain {
+            try ReprBoundedTruncPropagate(self.a, &*g, self.uses_len, self.proven[..], mut self.trunc.out[..])
+            self.Enter(&*g, ReprPhase.Arith)
+            self.end = self.uses_len
         }
         .Arith {
             if self.cursor == self.end {
@@ -255,7 +260,7 @@ ReprPass.ObserveNode(mut self, g: &helios_ir.Graph, n: helios_ir.NodeId): layout
         return
     }
     if nd.op == helios_ir.Op.CheckTag && g.InputCount(n) == 1 && g.Input(n, 0) != helios_ir.NoNode {
-        k := self.lat.types.TypeOf(g.Input(n, 0)).kinds
+        k := self.lat.CheckedValStrict(g, g.Input(n, 0), n).kinds
         mask := LatTagKinds(Trunc[u8](nd.imm))
         if mask != LatAny && k != 0 && (k & ~mask) == 0 {
             self.proven[int(n)] = true
@@ -309,6 +314,59 @@ ReprWrapOf(g: &helios_ir.Graph, n: helios_ir.NodeId): ?helios_ir.Op {
     }
 }
 
+// Returns the signed int32 value of `x` when it is a `ConstInt32`, else none.
+ReprConstI32(g: &helios_ir.Graph, x: helios_ir.NodeId): ?i32 {
+    if x == helios_ir.NoNode || int(x) >= g.NodeCount() || g.Op(x) != helios_ir.Op.ConstInt32 {
+        return none
+    }
+    return some(Trunc[i32](g.NodeAt(x).imm))
+}
+
+// True when checked node `n` can never produce IEEE-754 `-0.0` (e.g. `x * c` with `c > 0`, `x * x`,
+// `x / c` with `c > 0`, `c / y` with `c != 0`, `c % y` with `c >= 0`, `-c` with `c != 0`).
+ReprCannotBeMinusZero(g: &helios_ir.Graph, n: helios_ir.NodeId): bool {
+    op := g.Op(n)
+    return match op {
+        .Int32MulChecked {
+            if g.InputCount(n) != 2 {
+                false
+            } else {
+                a := g.Input(n, 0)
+                b := g.Input(n, 1)
+                ca := ReprConstI32(g, a)
+                cb := ReprConstI32(g, b)
+                a == b || (ca.IsSome() && (ca else { 0 }) > 0) || (cb.IsSome() && (cb else { 0 }) > 0)
+            }
+        }
+        .Int32DivChecked {
+            if g.InputCount(n) != 2 {
+                false
+            } else {
+                ca := ReprConstI32(g, g.Input(n, 0))
+                cb := ReprConstI32(g, g.Input(n, 1))
+                (cb.IsSome() && (cb else { 0 }) > 0) || (ca.IsSome() && (ca else { 0 }) != 0)
+            }
+        }
+        .Int32ModChecked {
+            if g.InputCount(n) != 2 {
+                false
+            } else {
+                ca := ReprConstI32(g, g.Input(n, 0))
+                ca.IsSome() && (ca else { -1 }) >= 0
+            }
+        }
+        .Int32NegChecked {
+            if g.InputCount(n) != 1 {
+                false
+            } else {
+                ca := ReprConstI32(g, g.Input(n, 0))
+                ca.IsSome() && (ca else { 0 }) != 0
+            }
+        }
+        _ { false }
+    }
+}
+
 // Phase 6, one node: specialize or guard Int32 arithmetic nodes.
 ReprPass.Arith(mut self, g: mut helios_ir.Graph, n: helios_ir.NodeId): layout.CompileError!void {
     if !helios_ir.IsLiveNode(&*g, n) {
@@ -324,7 +382,7 @@ ReprPass.Arith(mut self, g: mut helios_ir.Graph, n: helios_ir.NodeId): layout.Co
         }
     }
     pred := ReprMinusZeroTest(g.Op(n)) else { return }
-    if !self.sign.out[int(n)] {
+    if !self.sign.out[int(n)] && !ReprCannotBeMinusZero(&*g, n) {
         try ReprGuardMinusZero(g, n, pred)
     }
 }

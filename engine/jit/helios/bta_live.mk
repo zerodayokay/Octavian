@@ -259,6 +259,13 @@ BacktrackAlloc.Reserve(mut self, f: &helios_ir.MachFunc, o: helios_ir.MachOperan
 
 // Indexes the scan: which vregs are rematerialized constants, loop depths, and the uses grouped by vreg.
 BacktrackAlloc.ScanFinish(mut self, a: &Arena into self, f: &helios_ir.MachFunc, g: &helios_ir.Graph): layout.CompileError!void {
+    try self.LoopDepths(a, f)
+    var used_in_loop := a.Slice[bool](self.nv) else { fail BtaOom() }
+    for u in self.use_list.Items() {
+        if !u.def && self.depth[int(self.inst_block[int(u.point >> 1)])] > 0 {
+            used_in_loop[int(u.vreg)] = true
+        }
+    }
     for v in 0..self.nv {
         vr := f.VregAt(Trunc[u32](v))
         self.vclass[v] = vr.class
@@ -268,11 +275,14 @@ BacktrackAlloc.ScanFinish(mut self, a: &Arena into self, f: &helios_ir.MachFunc,
                 self.vflags[v] |= BtaVVirtual
             }
         }
-        if vr.konst != helios_ir.NoConst && (self.vflags[v] & (BtaVParam | BtaVUseDef)) == 0 {
+        // Keep loop-used `Float64` constants defined outside the loop in allocated XMM registers (hoisted to
+        // entry/preheader) instead of rematerializing them on every loop iteration.
+        keep_f64_reg := vr.rep == helios_ir.Rep.Float64 && self.def_inst[v] != BtaNone && used_in_loop[v] &&
+            self.depth[int(self.inst_block[int(self.def_inst[v])])] == 0
+        if vr.konst != helios_ir.NoConst && (self.vflags[v] & (BtaVParam | BtaVUseDef)) == 0 && !keep_f64_reg {
             self.vflags[v] |= BtaVRemat
         }
     }
-    try self.LoopDepths(a, f)
     n := self.use_list.Len()
     try self.Spend(n)
     for v in 0..self.nv {

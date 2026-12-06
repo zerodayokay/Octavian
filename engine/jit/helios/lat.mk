@@ -68,6 +68,11 @@ export LatType.IsNumber(self): bool {
     return self.kinds != 0 && (self.kinds & ~LatNumber) == 0
 }
 
+/// True when every value is a boolean (and some value exists).
+export LatType.IsBoolean(self): bool {
+    return self.kinds == LatBoolean
+}
+
 /// True when the shape set is "any shape" (or there is no Object bit).
 export LatType.AnyShape(self): bool {
     return self.nshapes == LatAnyShapes
@@ -447,6 +452,36 @@ LatPass.CheckedVal(&self, g: &helios_ir.Graph, x: helios_ir.NodeId, end: helios_
     for i in int(self.check_at[int(x)])..int(self.check_at[int(x) + 1]) {
         c := self.checks[i]
         if helios_ir.NodeDominates(g, &self.dom, self.pos, c, end) {
+            v = LatMeetCheck(g, v, c)
+        }
+    }
+    return v
+}
+
+// Like `CheckedVal`, but strictly excludes `end` itself and tolerates post-lattice inserted nodes (e.g. `Box*`
+// from `ReprPhi`), so `ReprPass.ObserveNode` can prove a `CheckTag` dominated by an earlier `CheckTag` on `x`.
+LatPass.CheckedValStrict(&self, g: &helios_ir.Graph, x: helios_ir.NodeId, end: helios_ir.NodeId): LatVal {
+    if x == helios_ir.NoNode || int(x) >= g.NodeCount() || g.IsDead(x) {
+        return LatNone()
+    }
+    var v := if int(x) < self.types.types.Len() {
+        self.types.Val(x)
+    } else {
+        match g.Op(x) {
+            .BoxInt32 { LatKinds(LatInt32) }
+            .BoxUint32 | .BoxFloat64 { LatKinds(LatInt32 | LatFloat64) }
+            .BoxBit { LatKinds(LatBoolean) }
+            .BoxIndex { LatKinds(LatTagKinds(Trunc[u8](g.NodeAt(x).imm))) }
+            _ { LatKinds(LatAny) }
+        }
+    }
+    if end == helios_ir.NoNode || v.kinds == 0 || int(end) >= self.pos.Len() || int(x) + 1 >= self.check_at.Len() {
+        return v
+    }
+    for i in int(self.check_at[int(x)])..int(self.check_at[int(x) + 1]) {
+        c := self.checks[i]
+        if c != end && int(c) < self.pos.Len() && helios_ir.IsLiveNode(g, c) && !g.IsFloating(c) &&
+            helios_ir.NodeDominates(g, &self.dom, self.pos, c, end) {
             v = LatMeetCheck(g, v, c)
         }
     }

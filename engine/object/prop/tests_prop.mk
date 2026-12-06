@@ -14,6 +14,7 @@ import oct_heap.word
 import oct_platform.vm
 import shape
 import string
+import tuning
 
 const SecretA: hash.Secret = hash.Secret(k0: 0x0123_4567_89AB_CDEF, k1: 0xFEDC_BA98_7654_3210)
 const SecretB: hash.Secret = hash.Secret(k0: 0x0F1E_2D3C_4B5A_6978, k1: 0x8796_A5B4_C3D2_E1F0)
@@ -398,9 +399,9 @@ S18Body(h: mut elements.ObjectHeap, ck: mut Checks, ss: &shape.ShapeSpace, env: 
     ck.That(shape.AddTrigger(&rec, 64, 0) == shape.DictionaryTrigger.TooManyChildren)
     var proto := rec
     proto.flags = proto.flags | shape.ShapeFlagIsPrototype
-    ck.That(shape.PrototypeTrigger(&proto, 30) == shape.DictionaryTrigger.None)
-    ck.That(shape.PrototypeTrigger(&proto, 31) == shape.DictionaryTrigger.PrototypeChurn)
-    ck.That(shape.PrototypeTrigger(&rec, 31) == shape.DictionaryTrigger.None)
+    ck.That(shape.PrototypeTrigger(&proto, tuning.DictPrototypeLayoutChanges - 2) == shape.DictionaryTrigger.None)
+    ck.That(shape.PrototypeTrigger(&proto, tuning.DictPrototypeLayoutChanges - 1) == shape.DictionaryTrigger.PrototypeChurn)
+    ck.That(shape.PrototypeTrigger(&rec, tuning.DictPrototypeLayoutChanges - 1) == shape.DictionaryTrigger.None)
 
     // Objects of one prototype share their dictionary shape (the prototype's unique one is shape's test).
     pa := ss.DictionaryShape(none, h.ShapeId(NewObj(h, ck, env))) else { 0 }

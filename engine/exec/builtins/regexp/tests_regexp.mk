@@ -1,7 +1,8 @@
 // Why: Tests RegExp construction, prototype getters/methods, execution semantics, interrupts, and moving-GC safety.
-// What: Ten `test` blocks covering RegExp construction, errors, getters, `exec`/`lastIndex`, Unicode surrogates, capture groups/indices, step limits, `RewriteRoots`, nursery GC, `RegExp.escape`, and string methods.
+// What: Unit tests covering RegExp construction, errors, getters, `exec`/`lastIndex`, Unicode surrogates, capture groups/indices, step limits, `RewriteRoots`, nursery GC, `RegExp.escape`, string methods, and fast-path guards.
 // How: Exercises `builtins.regexp` natives directly against the heap test fixture including simulated root rewrites and nursery evacuation.
 
+import oct_heap.trusted
 import oct_heap.word
 import oct_object.prop
 import oct_object.realm
@@ -509,4 +510,123 @@ O07ARegExpMethodsBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
 
 test "O07A RegExp.escape, @@match/@@matchAll/@@replace/@@search/@@split, RegExpStringIterator, and String regex methods" (sys: &System) {
     Assert(WithEnv(sys, O07ARegExpMethodsBody).Must())
+}
+
+V3TestFastPathBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
+    _ = a
+    // 1. Zero-allocation fast path on plain, global, and sticky RegExps.
+    re_plain := NewRegExp(env, [Str(env, "([a-z]+)@([a-z]+)\\.([a-z]{2,})")][..])
+    ck.That(CallNative(env, NTest, re_plain, [Str(env, "contact: alice@example.org!")][..]) == word.True)
+    ck.That(CallNative(env, NTest, re_plain, [Str(env, "no email here")][..]) == word.False)
+
+    re_g := NewRegExp(env, [Str(env, "[a-z]+"), Str(env, "g")][..])
+    ck.That(CallNative(env, NTest, re_g, [Str(env, "ab cd")][..]) == word.True && NumIs(GetProp(env, re_g, "lastIndex"), 2))
+    ck.That(CallNative(env, NTest, re_g, [Str(env, "ab cd")][..]) == word.True && NumIs(GetProp(env, re_g, "lastIndex"), 5))
+    ck.That(CallNative(env, NTest, re_g, [Str(env, "ab cd")][..]) == word.False && NumIs(GetProp(env, re_g, "lastIndex"), 0))
+
+    re_y := NewRegExp(env, [Str(env, "cd"), Str(env, "y")][..])
+    ck.That(CallNative(env, NTest, re_y, [Str(env, "abcd")][..]) == word.False && NumIs(GetProp(env, re_y, "lastIndex"), 0))
+    ck.That(SetProp(env, re_y, "lastIndex", word.BoxInt32(2)))
+    ck.That(CallNative(env, NTest, re_y, [Str(env, "abcd")][..]) == word.True && NumIs(GetProp(env, re_y, "lastIndex"), 4))
+    ck.That(CallNative(env, NTest, re_y, [Str(env, "abcd")][..]) == word.False && NumIs(GetProp(env, re_y, "lastIndex"), 0))
+
+    // 2. Overriding RegExp.prototype.exec MUST disable the fast path and invoke the override!
+    re_proto := env.realm.GetIntrinsic(realm.IntrinsicId.RegExpProto)
+    orig_exec := GetProp(env, re_proto, "exec")
+    custom_exec := NativeObject(env, NCustomExec, false) else { word.Undefined }
+    ck.That(DefineProp(env, custom_exec, "custom_ret", word.Null))
+    ck.That(SetProp(env, re_proto, "exec", custom_exec))
+    ck.That(CallNative(env, NTest, re_plain, [Str(env, "alice@example.org")][..]) == word.False)
+    ck.That(GetProp(env, custom_exec, "called") == word.True)
+
+    // 3. Turning RegExp.prototype.exec into a throwing accessor MUST invoke the getter (never bypass!).
+    exec_atom := env.s.InternBytes(env.atoms, "exec".AsBytes()) else { 0 }
+    throw_fn := NativeObject(env, NThrowGetter, false) else { word.Undefined }
+    acc_desc := runtime.PropertyDescriptor(present: runtime.DescGet | runtime.DescConfigurable, attrs: shape.AttrConfigurable, value: word.Undefined, get: throw_fn, set: word.Undefined)
+    _ = runtime.DefineOwnProperty(env, word.RefIndex(re_proto), prop.AtomPropertyKey(env.s.Cells(), exec_atom), &acc_desc)
+    ck.That(ThrewOf(env, CallNative(env, NTest, re_plain, [Str(env, "alice@example.org")][..]), realm.IntrinsicId.TypeErrorProto))
+
+    // 4. Setting RegExp.prototype.exec to a callable returning primitive throws TypeError.
+    bad_exec := NativeObject(env, NBadExec, false) else { word.Undefined }
+    ck.That(DefineProp(env, re_proto, "exec", bad_exec))
+    ck.That(ThrewOf(env, CallNative(env, NTest, re_plain, [Str(env, "alice@example.org")][..]), realm.IntrinsicId.TypeErrorProto))
+
+    // 5. Deleting RegExp.prototype.exec (dictionary mode) disables fast path and falls back to RegExpBuiltinExec (ECMA-262 22.2.7.1 step 4).
+    _ = runtime.DeleteProperty(env, word.RefIndex(re_proto), prop.AtomPropertyKey(env.s.Cells(), exec_atom))
+    ck.That(CallNative(env, NTest, re_plain, [Str(env, "alice@example.org")][..]) == word.True)
+
+    // Restore original exec for cleanliness.
+    _ = DefineProp(env, re_proto, "exec", orig_exec)
+}
+
+test "V3 RegExp.prototype.test zero-alloc fast path and prototype override/accessor/delete fallback" (sys: &System) {
+    Assert(WithEnv(sys, V3TestFastPathBody).Must())
+}
+
+StaleHintMockExecRegex(
+    ctx: uint,
+    table: mut trusted.CodeTable,
+    pat: []u8,
+    flags_mask: u32,
+    subj: []u8,
+    start_byte: u64,
+    start_odd: bool,
+    start_unit: u64,
+    sticky: bool,
+    step_limit: u64,
+    out_caps: mut []u32,
+): u8 {
+    _ = (ctx, table, pat, subj, start_byte, start_odd, start_unit, sticky, step_limit)
+    // Simulate stale CodeTable entry for code_idx == 99 returning Fallback (2), while fresh code_idx == 42 matches [0, 3].
+    if (flags_mask & ExecFlagHasCodeHint) != 0 {
+        code_idx := flags_mask >> 15
+        if code_idx == 99 {
+            return 2
+        }
+        if code_idx == 42 && out_caps.Len() >= 2 {
+            out_caps[0] = 0
+            out_caps[1] = 3
+            return 0
+        }
+        return 2
+    }
+    if (flags_mask & ExecFlagReturnCodeHint) != 0 && out_caps.Len() >= 3 {
+        out_caps[0] = 0
+        out_caps[1] = 3
+        out_caps[2] = (u32(42) << 4) | 0
+        return 0
+    }
+    return 2
+}
+
+V3StaleCodeHintBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
+    _ = a
+    re := NewRegExp(env, [Str(env, "abc")][..])
+    // Populate MetaValid via one initial exec, then inject a stale cached code_idx = 99.
+    _ = CallNative(env, NExec, re, [Str(env, "abc")][..])
+    info := ThisRegExpConst(&*env, re) else {
+        ck.That(false)
+        return
+    }
+    prev_res := env.s.bt.CellLoadValue(env.s.c, info.idx, info.size, OffReserved)
+    StoreRegExpRxCodeHint(env, re, prev_res, (u32(99) << 4) | 0)
+    stale_res := env.s.bt.CellLoadValue(env.s.c, info.idx, info.size, OffReserved)
+    ck.That((stale_res & MetaHasRxCode) != 0 && (stale_res >> 40) == 99)
+
+    var hooks := runtime.TierHooks.Default()
+    hooks.exec_regex_fn = StaleHintMockExecRegex
+    env.tier = some(hooks)
+    defer {
+        env.tier = none
+    }
+
+    // Exec with stale hint 99 -> mock returns status 2 -> exec.mk MUST clear MetaHasRxCode so BuiltinExecIn re-caches 42!
+    m := CallNative(env, NExec, re, [Str(env, "abc")][..])
+    ck.That(StrIs(env, GetElem(env, m, 0), "abc"))
+    after_res := env.s.bt.CellLoadValue(env.s.c, info.idx, info.size, OffReserved)
+    ck.That((after_res & MetaHasRxCode) != 0 && (after_res >> 40) == 42)
+}
+
+test "V3 [B-2] stale CodeTable code_index hint clears MetaHasRxCode and re-resolves cleanly" (sys: &System) {
+    Assert(WithEnv(sys, V3StaleCodeHintBody).Must())
 }

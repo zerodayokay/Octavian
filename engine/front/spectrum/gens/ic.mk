@@ -601,6 +601,100 @@ TryLowerEnvOp(g: &Gen, ar: &Arena, lg: &LoopGen, op: ops.Op): ?EnvOpArm {
     }
 }
 
+// Lowers hot wide Env ops (`Op.Loop`) with a leaf fast backedge and a slow OSR/safepoint sibling (`E4SlowWideLoop`).
+TryLowerEnvWideOp(g: &Gen, ar: &Arena, lg: &LoopGen, op: ops.Op): ?EnvOpArm {
+    if op != ops.Op.Loop {
+        return none
+    }
+    eops := lg.env_ops
+    ntbl := lg.shape.narrow
+    bad := g.Ident("E4Bad")
+    flush := g.Ident("E4FlushRegs")
+    reload := g.Ident("E4ReloadRegs")
+    flush_bud := g.Ident("E4FlushBudget")
+    init_lim := g.Ident("E4InitLoopLimit")
+    slow_wide := g.Ident(Join2(ar, "E4SlowWide", ops.OpName(op)))
+    act_poll := g.Ident("E4ActionPoll")
+    act_osr := g.Ident("E4ActionOsr")
+    return some(EnvOpArm(
+        has_leaf: true,
+        narrow: quote {
+            unit: u32 = if code[Cast[int](ip)] == $(WideCode) { 2 } else { 4 }
+            if runtime.Unlikely(u64(ip) +% 2 +% u64(unit) > Cast[u64](code.Len())) {
+                become $bad(ip, code, regs, fr)
+            }
+            at := u64(ip) +% 2
+            lo := u32(code[Cast[int](at)]) | (u32(code[Cast[int](at +% 1)]) << 8)
+            off: i32 = if unit == 2 {
+                i32(Trunc[i16](lo))
+            } else {
+                Trunc[i32](lo | (u32(code[Cast[int](at +% 2)]) << 16) | (u32(code[Cast[int](at +% 3)]) << 24))
+            }
+            rem := fr.loop_limit -% (1 +% Trunc[i32]((u32(0) -% Trunc[u32](off)) >> 4))
+            fr.loop_limit = rem
+            if runtime.Unlikely(rem < 0 || fr.regs_flushed) {
+                become $slow_wide(ip, code, regs, fr)
+            }
+            next_ip := ip +% Trunc[u32](off)
+            if runtime.Unlikely(u64(next_ip) >= Cast[u64](code.Len())) {
+                become $bad(ip, code, regs, fr)
+            }
+            become $ntbl[Cast[int](code[Cast[int](next_ip)])](next_ip, code, regs, fr)
+        },
+        slow: quote {
+            $flush_bud(fr)
+            unit: u32 = if code[Cast[int](ip)] == $(WideCode) { 2 } else { 4 }
+            at := u64(ip) +% 2
+            lo := u32(code[Cast[int](at)]) | (u32(code[Cast[int](at +% 1)]) << 8)
+            off: i32 = if unit == 2 {
+                i32(Trunc[i16](lo))
+            } else {
+                Trunc[i32](lo | (u32(code[Cast[int](at +% 2)]) << 16) | (u32(code[Cast[int](at +% 3)]) << 24))
+            }
+            next_ip := ip +% Trunc[u32](off)
+            if runtime.Unlikely($eops.NeedsSafepoint(&*fr.env)) {
+                $flush(&*regs, fr)
+                $eops.Safepoint(mut *fr.env, ip)
+                if runtime.Unlikely(fr.env.pk.Pending()) {
+                    fr.thrown = ip
+                    fr.env.s.agent_cx.lumen_pc = ip
+                    fr.call_next_pc = next_ip
+                    fr.call_action = $act_poll
+                    return sem.FallbackWord
+                }
+                $reload(regs, fr)
+            }
+            // Live tier-up & loop OSR for wide loops: fires on `E4SlowWideLoop` (matching `E4SlowLoop`).
+            if fr.self_depth == 0 {
+                if th := fr.env.tier {
+                    var osr := th.OsrEntry(&*fr.env.s.agent_cx, fr.fn_index, next_ip)
+                    if osr == 0 {
+                        $flush(&*regs, fr)
+                        osr = th.OnHot(mut *fr.env, fr.fn_index, 256, next_ip)
+                        $reload(regs, fr)
+                    }
+                    if osr != 0 && u64(next_ip) < Cast[u64](code.Len()) {
+                        $flush(&*regs, fr)
+                        fr.thrown = next_ip
+                        fr.env.s.agent_cx.lumen_pc = next_ip
+                        fr.call_next_pc = next_ip
+                        fr.call_action = $act_osr
+                        return sem.FallbackWord
+                    }
+                }
+            }
+            $init_lim(fr)
+            if runtime.Unlikely(fr.regs_flushed) {
+                $reload(regs, fr)
+            }
+            if runtime.Unlikely(u64(next_ip) >= Cast[u64](code.Len())) {
+                become $bad(ip, code, regs, fr)
+            }
+            become $ntbl[Cast[int](code[Cast[int](next_ip)])](next_ip, code, regs, fr)
+        },
+    ))
+}
+
 // Emits the `RayDispatchEnv` `$pnone` threaded `become` engine (`E4Narrow`/`E4Wide` + `RunFrameEnv`).
 EmitBecomeEnv(g: mut Gen, ar: &Arena, lg: &LoopGen, env_ty: Code, sh: &Shape, arms: &Arms) {
     params := Params(sh)
@@ -655,12 +749,23 @@ EmitBecomeEnv(g: mut Gen, ar: &Arena, lg: &LoopGen, env_ty: Code, sh: &Shape, ar
                 $wb
             }
         })
+        if arms.has_wide_slow[k] {
+            swn := g.Ident(ar.Fmt("E4SlowWide{o}", (o: arms.names[k])) else { "" })
+            swb := arms.wide_slow[k]
+            fns.Add(quote {
+                $swn($params): word.Value {
+                    $swb
+                }
+            })
+        }
         wide_names[k] = wn
     }
 
     n_entries := TableEntries(narrow_names[..], &at, bad, prefix, true)
     w_entries := TableEntries(wide_names[..], &at, bad, prefix, false)
     eops := lg.env_ops
+    loop_code := ops.OpCode(ops.Op.Loop)
+    wide_loop := g.Ident("E4WideLoop")
     act_none := g.Ident("E4ActionNone")
     act_call := g.Ident("E4ActionCall")
     act_env := g.Ident("E4ActionEnvExit")
@@ -789,8 +894,12 @@ EmitBecomeEnv(g: mut Gen, ar: &Arena, lg: &LoopGen, env_ty: Code, sh: &Shape, ar
             if runtime.Unlikely(u64(ip) +% 1 >= Cast[u64](code.Len())) {
                 become $bad(ip, code, regs, fr)
             }
+            wop := code[Cast[int](u64(ip) +% 1)]
+            if wop == $(loop_code) {
+                become $wide_loop(ip, code, regs, fr)
+            }
             $flush_regs(&*regs, fr)
-            become $wtbl[Cast[int](code[Cast[int](u64(ip) +% 1)])](ip, code, regs, fr)
+            become $wtbl[Cast[int](wop)](ip, code, regs, fr)
         }
 
         /// Exported `$pnone` Env-powered narrow opcode dispatch table.

@@ -6,13 +6,16 @@ import helios_ir
 import layout
 import oct_heap.word
 
-// The representation assigned to a Tagged phi of type `t`: Int32, Float64, or Tagged (none).
+// The representation assigned to a Tagged phi of type `t`: Int32, Float64, Bit, or Tagged (none).
 ReprPhiRep(t: LatType): helios_ir.Rep {
     if t.IsInt32() {
         return helios_ir.Rep.Int32
     }
     if t.IsNumber() {
         return helios_ir.Rep.Float64
+    }
+    if t.IsBoolean() {
+        return helios_ir.Rep.Bit
     }
     return helios_ir.Rep.Tagged
 }
@@ -58,14 +61,15 @@ ReprUnboxed(g: mut helios_ir.Graph, x: helios_ir.NodeId, rep: helios_ir.Rep, p: 
     nd := g.NodeAt(x)
     op := nd.op
     imm := nd.imm
-    if op == helios_ir.Op.BoxInt32 || (op == helios_ir.Op.BoxFloat64 && rep == helios_ir.Rep.Float64) {
+    if op == helios_ir.Op.BoxInt32 || (op == helios_ir.Op.BoxFloat64 && rep == helios_ir.Rep.Float64) ||
+        (op == helios_ir.Op.BoxBit && rep == helios_ir.Rep.Bit) {
         y := g.Input(x, 0)
         if op == helios_ir.Op.BoxInt32 && rep == helios_ir.Rep.Float64 {
             return try ReprAtEnd(g, p, helios_ir.Op.Int32ToFloat64, helios_ir.Rep.Float64, 0, [y][..])
         }
         return y
     }
-    if op == helios_ir.Op.ConstTagged && word.IsInt32(imm) {
+    if op == helios_ir.Op.ConstTagged && word.IsInt32(imm) && (rep == helios_ir.Rep.Int32 || rep == helios_ir.Rep.Float64) {
         i := word.UnboxInt32(imm)
         if rep == helios_ir.Rep.Int32 {
             return try ReprAtEnd(g, p, helios_ir.Op.ConstInt32, rep, u64(Trunc[u32](i)), helios_ir.NoInputs)
@@ -75,7 +79,15 @@ ReprUnboxed(g: mut helios_ir.Graph, x: helios_ir.NodeId, rep: helios_ir.Rep, p: 
     if op == helios_ir.Op.ConstTagged && word.IsDouble(imm) && rep == helios_ir.Rep.Float64 {
         return try ReprAtEnd(g, p, helios_ir.Op.ConstFloat64, rep, word.UnboxDouble(imm).Bits(), helios_ir.NoInputs)
     }
-    unbox := if rep == helios_ir.Rep.Int32 { helios_ir.Op.UnboxInt32 } else { helios_ir.Op.UnboxFloat64 }
+    if op == helios_ir.Op.ConstTagged && word.IsBoolean(imm) && rep == helios_ir.Rep.Bit {
+        bit: u64 = if imm == word.True { 1 } else { 0 }
+        return try ReprAtEnd(g, p, helios_ir.Op.ConstBit, rep, bit, helios_ir.NoInputs)
+    }
+    unbox := match rep {
+        .Int32 { helios_ir.Op.UnboxInt32 }
+        .Bit { helios_ir.Op.UnboxBit }
+        _ { helios_ir.Op.UnboxFloat64 }
+    }
     return try ReprAtEnd(g, p, unbox, rep, 0, [x][..])
 }
 
@@ -102,19 +114,22 @@ ReprFillPhi(g: mut helios_ir.Graph, old: helios_ir.NodeId, np: helios_ir.NodeId,
 // Replaces converted phi `old` by a box of its new phi `np` at the start of its block, and removes it.
 ReprRetirePhi(g: mut helios_ir.Graph, old: helios_ir.NodeId, np: helios_ir.NodeId): layout.CompileError!helios_ir.NodeId {
     b := g.NodeAt(old).block
-    box := if g.RepOf(np) == helios_ir.Rep.Int32 { helios_ir.Op.BoxInt32 } else { helios_ir.Op.BoxFloat64 }
+    box := match g.RepOf(np) {
+        .Int32 { helios_ir.Op.BoxInt32 }
+        .Bit { helios_ir.Op.BoxBit }
+        _ { helios_ir.Op.BoxFloat64 }
+    }
     t := try ReprAtStart(g, b, box, helios_ir.Rep.Tagged, [np][..])
     try g.ReplaceUses(old, t)
     try g.Remove(old)
     return t
 }
 
-// Folds unbox node `n` of a box: `UnboxInt32(BoxInt32(y))` and `UnboxFloat64(BoxFloat64(y))` are `y` (the box's
-// canonicalization changes only a NaN's bits, which no use can observe: a box canonicalizes again and a store does
-// too, J6), and `UnboxFloat64(BoxInt32(y))` is `Int32ToFloat64(y)`. True when it folded.
+// Folds unbox node `n` of a box: `UnboxInt32(BoxInt32(y))`, `UnboxFloat64(BoxFloat64(y))`, `UnboxBit(BoxBit(y))`,
+// and `ToBoolean(BoxBit(y))` are `y`, and `UnboxFloat64(BoxInt32(y))` is `Int32ToFloat64(y)`. True when it folded.
 ReprCancel(g: mut helios_ir.Graph, n: helios_ir.NodeId): layout.CompileError!bool {
     op := g.Op(n)
-    if op != helios_ir.Op.UnboxInt32 && op != helios_ir.Op.UnboxFloat64 {
+    if op != helios_ir.Op.UnboxInt32 && op != helios_ir.Op.UnboxFloat64 && op != helios_ir.Op.UnboxBit && op != helios_ir.Op.ToBoolean {
         return false
     }
     x := g.Input(n, 0)
@@ -126,7 +141,9 @@ ReprCancel(g: mut helios_ir.Graph, n: helios_ir.NodeId): layout.CompileError!boo
     if y == helios_ir.NoNode {
         return false
     }
-    if (op == helios_ir.Op.UnboxInt32 && xop == helios_ir.Op.BoxInt32) || (op == helios_ir.Op.UnboxFloat64 && xop == helios_ir.Op.BoxFloat64) {
+    if (op == helios_ir.Op.UnboxInt32 && xop == helios_ir.Op.BoxInt32) ||
+        (op == helios_ir.Op.UnboxFloat64 && xop == helios_ir.Op.BoxFloat64) ||
+        ((op == helios_ir.Op.UnboxBit || op == helios_ir.Op.ToBoolean) && xop == helios_ir.Op.BoxBit) {
         try g.ReplaceUses(n, y)
         try g.Remove(n)
         return true

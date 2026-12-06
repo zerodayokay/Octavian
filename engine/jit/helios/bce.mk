@@ -284,6 +284,14 @@ Bce.Decide(mut self, g: mut helios_ir.Graph, n: helios_ir.NodeId): layout.Compil
         proof.kind = BceProofKind.Hoist
         proof.iv = plan.phi
         proof.hoisted = guard
+    } else if mplan := BceMaskedPlanOf(&self.facts, &*g, block, b) {
+        guard := try self.HoistMasked(g, n, mplan)
+        if guard == helios_ir.NoNode {
+            return
+        }
+        proof.kind = BceProofKind.Hoist
+        proof.iv = helios_ir.NoNode
+        proof.hoisted = guard
     } else {
         return
     }

@@ -155,6 +155,34 @@ struct MachShape {
     clobbers: RegSet
 }
 
+// Appends `OperandKind.Use` operands for every leaf (non-`Remat*`) field input reachable from `RematObject` node `root`
+// so `BacktrackAlloc` keeps every scalar-replaced field value live at the exiting instruction (`bta_exit.mk`).
+MachAddRematFields(f: mut MachFunc, g: &Graph, root: NodeId, pos: OperandPos, seen: mut []NodeId, nseen: mut int): layout.CompileError!void {
+    for k in 0..*nseen {
+        if seen[k] == root {
+            return
+        }
+    }
+    if *nseen < seen.Len() {
+        seen[*nseen] = root
+        *nseen += 1
+    } else {
+        return
+    }
+    for k in 0..g.InputCount(root) {
+        d := g.Input(root, k)
+        if d == NoNode || int(d) >= g.NodeCount() || g.IsDead(d) {
+            continue
+        }
+        op := g.Op(d)
+        if op == Op.RematObject {
+            try MachAddRematFields(f, g, d, pos, seen, nseen)
+        } else if op != Op.RematArguments {
+            try f.AddOperand(MachOperand(vreg: d, kind: OperandKind.Use, pos: pos, constraint: Constraint.Any, aux: 0, loc: Location.None()))
+        }
+    }
+}
+
 // Lifts node `n` into one instruction of the current block.
 MachLiftNode(f: mut MachFunc, g: &Graph, n: NodeId): layout.CompileError!void {
     nd := g.NodeAt(n)
@@ -179,6 +207,22 @@ MachLiftNode(f: mut MachFunc, g: &Graph, n: NodeId): layout.CompileError!void {
         }
     }
     late := Info(nd.op).effect == Effect.Call
+    pos := if late { OperandPos.Late } else { OperandPos.Early }
+    // Keep `RematObject` leaf field inputs live BEFORE the frame-state operands so the tail `ops.Len() - live`
+    // stays in exact 1-to-1 lockstep with `bta_exit.mk` and `rows_recipe.mk`.
+    var remat_seen: [32]NodeId = [NoNode; 32]
+    var n_remat_seen := 0
+    var rfs := nd.frame_state
+    for rfs != NoFrameState {
+        st := g.FrameStateAt(rfs)
+        for k in 0..int(st.nvalues) {
+            d := g.FrameStateValue(rfs, k)
+            if d != NoNode && int(d) < g.NodeCount() && !g.IsDead(d) && g.Op(d) == Op.RematObject {
+                try MachAddRematFields(f, g, d, pos, mut remat_seen[..], mut n_remat_seen)
+            }
+        }
+        rfs = st.parent
+    }
     var fs := nd.frame_state
     for fs != NoFrameState {
         st := g.FrameStateAt(fs)
@@ -187,7 +231,6 @@ MachLiftNode(f: mut MachFunc, g: &Graph, n: NodeId): layout.CompileError!void {
             if d == NoNode {
                 continue
             }
-            pos := if late { OperandPos.Late } else { OperandPos.Early }
             try f.AddOperand(MachOperand(vreg: d, kind: OperandKind.Use, pos: pos, constraint: Constraint.Any, aux: 0, loc: Location.None()))
         }
         fs = st.parent

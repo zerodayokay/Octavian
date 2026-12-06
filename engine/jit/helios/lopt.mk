@@ -67,6 +67,9 @@ struct LoptEffects {
     global_writes: helios_ir.GlobalSlotSet
     // True when it holds a call other than its back-edge `Poll` (12 6.9's "no call" of unrolling).
     calls: bool
+    // True when it holds a call that may run JS or mutate arbitrary memory (excludes pure-alloc runtime helpers
+    // with `!CallMayRunScript && locs.IsEmpty()` such as `StringConcat`).
+    runs_script: bool
     // True when a write or call may alter word 0 header fields (shape, elements kind, brand).
     writes_header: bool
     // True when a write or call may detach/resize a typed-array buffer.
@@ -82,6 +85,7 @@ LoptEffectsOf(g: &helios_ir.Graph, tree: &LoopTree, l: LoopId): LoptEffects {
     var w := helios_ir.LocSet.Empty()
     var gw := helios_ir.GlobalSlotSet.Empty()
     var calls := false
+    var runs_script := false
     var writes_header := false
     var kills_attached := false
     var safepoint := false
@@ -105,13 +109,18 @@ LoptEffectsOf(g: &helios_ir.Graph, tree: &LoopTree, l: LoopId): LoptEffects {
             if nd.op == helios_ir.Op.StoreTypedArray || nd.op == helios_ir.Op.VecStore || (nd.flags & helios_ir.StoreSharedStruct) != 0 {
                 w = w.Union(helios_ir.LocSet.TypedArrays())
             }
-            if nd.effect == helios_ir.Effect.Call && nd.op != helios_ir.Op.Poll {
+            is_non_poll_call := nd.effect == helios_ir.Effect.Call && nd.op != helios_ir.Op.Poll
+            pure_alloc_call := is_non_poll_call && nd.op == helios_ir.Op.CallRuntime && (nd.flags & helios_ir.CallMayRunScript) == 0 && nd.locs.IsEmpty()
+            if is_non_poll_call {
                 calls = true
+                if !pure_alloc_call {
+                    runs_script = true
+                }
             }
-            if (nd.op == helios_ir.Op.StoreField && nd.imm < cage.OffElements) || nd.op == helios_ir.Op.StoreRaw || (nd.effect == helios_ir.Effect.Call && nd.op != helios_ir.Op.Poll) {
+            if (nd.op == helios_ir.Op.StoreField && nd.imm < cage.OffElements) || nd.op == helios_ir.Op.StoreRaw || (is_non_poll_call && !pure_alloc_call) {
                 writes_header = true
             }
-            if nd.op == helios_ir.Op.StoreRaw || (nd.op != helios_ir.Op.Poll && nd.locs.MayAlias(helios_ir.LocSet.BufferState())) || (nd.effect == helios_ir.Effect.Call && nd.op != helios_ir.Op.Poll) {
+            if nd.op == helios_ir.Op.StoreRaw || (nd.op != helios_ir.Op.Poll && nd.locs.MayAlias(helios_ir.LocSet.BufferState())) || (is_non_poll_call && !pure_alloc_call) {
                 kills_attached = true
             }
             if g.IsSafepoint(n) || nd.op == helios_ir.Op.Poll || nd.op == helios_ir.Op.CallJs || nd.op == helios_ir.Op.ConstructJs || nd.op == helios_ir.Op.CallFast {
@@ -127,6 +136,7 @@ LoptEffectsOf(g: &helios_ir.Graph, tree: &LoopTree, l: LoopId): LoptEffects {
         writes: w,
         global_writes: gw,
         calls: calls,
+        runs_script: runs_script,
         writes_header: writes_header,
         kills_attached: kills_attached,
         safepoint: safepoint,
@@ -292,17 +302,12 @@ LoptEntryValue(g: &helios_ir.Graph, tree: &LoopTree, l: LoopId, entry: int, v: h
     return none
 }
 
-// The frame state at loop `l`'s entry, interned: its own poll's (`LoptPollState`) with every header phi read on the
-// entry edge, as 6.8's hoisting builds it (status, coordinator deltas: bce_hoist.mk's `Bce.EntryState` should call
-// this); `NoFrameState` when the loop has no poll of its own, no single entry edge, a pending register, a chain
-// deeper than `RngMaxFrames`, or a state naming another value of the loop. `vals` is scratch.
-LoptEntryState(g: mut helios_ir.Graph, tree: &LoopTree, l: LoopId, vals: mut List[helios_ir.NodeId]): layout.CompileError!helios_ir.FrameStateId {
-    fs := LoptPollState(&*g, tree, l)
-    entry := IvEntryEdge(&*g, tree, l) else { return helios_ir.NoFrameState }
+// Re-interns frame state `fs` at the entry edge `entry` of loop `l` (substituting every header phi with its entry
+// operand), returning `NoFrameState` if any frame is too deep, has a pending call result, or names a body value.
+LoptRebuildEntryState(g: mut helios_ir.Graph, tree: &LoopTree, l: LoopId, entry: int, fs: helios_ir.FrameStateId, vals: mut List[helios_ir.NodeId]): layout.CompileError!helios_ir.FrameStateId {
     if fs == helios_ir.NoFrameState {
-        return fs
+        return helios_ir.NoFrameState
     }
-    // The chain innermost first, re-interned outermost first so each parent exists before its child.
     var chain: [RngMaxFrames]helios_ir.FrameStateId = [0; RngMaxFrames]
     var depth := 0
     var x := fs
@@ -330,6 +335,274 @@ LoptEntryState(g: mut helios_ir.Graph, tree: &LoopTree, l: LoopId, vals: mut Lis
         parent = try g.InternFrameState(st.code, st.offset, parent, st.pending, vals.Items())
     }
     return parent
+}
+
+// Structural description of a verified `LoptGlobalSink.TryStripMine` inner chunk loop (`oh -> pre -> h -> outer_latch -> oh`).
+struct LoptStripChunkMatch {
+    parent: LoopId
+    outer_header: helios_ir.BlockId
+    outer_latch: helios_ir.BlockId
+    preheader: helios_ir.BlockId
+    outer_phi: helios_ir.NodeId
+    inner_phi: helios_ir.NodeId
+    chunk_end: helios_ir.NodeId
+    outer_bound: helios_ir.NodeId
+}
+
+// Recognizes a genuine `LoptGlobalSink.TryStripMine` inner chunk loop `l`:
+//   - `oh -> pre (chunk_prep) -> h (ih) -> outer_latch -> oh`
+//   - `pre` computes `chunk_end = Word64ToInt32(Word64Add(Int32ToWord64(outer_phi), Select(Word64Lt(rem, kspan), rem, kspan)))`
+//     where `rem = Word64Sub(Int32ToWord64(obound), Int32ToWord64(outer_phi))` and `1 <= kspan <= GlobalSinkStride`
+//   - `oh`'s branch onto `pre` proves `outer_phi < obound` (so `take >= 1`, guaranteeing >= 1 inner iteration and no wrap).
+LoptMatchStripMinedChunk(g: &helios_ir.Graph, tree: &LoopTree, l: LoopId): ?LoptStripChunkMatch {
+    lp := tree.LoopAt(l)
+    parent := lp.parent
+    if parent == NoLoop || lp.preheader == helios_ir.NoBlock || tree.Exits(l).Len() != 1 || tree.Latches(parent).Len() != 1 {
+        return none
+    }
+    pre := lp.preheader
+    h := lp.header
+    oh := tree.LoopAt(parent).header
+    outer_latch := tree.Latches(parent)[0]
+    if !tree.Contains(parent, pre) || g.Preds(pre).Len() != 1 || g.Preds(pre)[0] != oh || g.FirstPhi(pre) != helios_ir.NoNode {
+        return none
+    }
+    pt := g.Terminator(pre)
+    if pt == helios_ir.NoNode || g.Op(pt) != helios_ir.Op.Jump || g.Succs(pre).Len() != 1 || g.Succs(pre)[0] != h {
+        return none
+    }
+    ex := tree.Exits(l)[0]
+    if ex.from != h || ex.to != outer_latch {
+        return none
+    }
+    lt := g.Terminator(outer_latch)
+    if lt == helios_ir.NoNode || g.Op(lt) != helios_ir.Op.Jump || g.Succs(outer_latch).Len() != 1 || g.Succs(outer_latch)[0] != oh {
+        return none
+    }
+    entry := IvEntryEdge(g, tree, l) else { return none }
+    ht := g.Terminator(h)
+    if ht == helios_ir.NoNode || g.Op(ht) != helios_ir.Op.Branch || g.Succs(h).Len() != 2 || g.InputCount(ht) < 1 {
+        return none
+    }
+    exit_s := ex.succ
+    if exit_s > 1 {
+        return none
+    }
+    var icond := IvStrip(g, g.Input(ht, 0))
+    var ineg := false
+    if icond != helios_ir.NoNode && !g.IsDead(icond) && g.Op(icond) == helios_ir.Op.BitNot && g.InputCount(icond) == 1 {
+        ineg = true
+        icond = IvStrip(g, g.Input(icond, 0))
+    }
+    if icond == helios_ir.NoNode || g.IsDead(icond) || g.Op(icond) != helios_ir.Op.Int32Lt || g.InputCount(icond) != 2 {
+        return none
+    }
+    if (exit_s == 1) == ineg {
+        return none
+    }
+    inner_phi := IvStrip(g, g.Input(icond, 0))
+    chunk_end := IvStrip(g, g.Input(icond, 1))
+    if inner_phi == helios_ir.NoNode || g.IsDead(inner_phi) || g.Op(inner_phi) != helios_ir.Op.Phi ||
+        g.NodeAt(inner_phi).block != h || g.RepOf(inner_phi) != helios_ir.Rep.Int32 || entry >= g.InputCount(inner_phi) {
+        return none
+    }
+    outer_phi := IvStrip(g, g.Input(inner_phi, entry))
+    if outer_phi == helios_ir.NoNode || g.IsDead(outer_phi) || g.Op(outer_phi) != helios_ir.Op.Phi ||
+        g.NodeAt(outer_phi).block != oh || g.RepOf(outer_phi) != helios_ir.Rep.Int32 {
+        return none
+    }
+    if chunk_end == helios_ir.NoNode || g.IsDead(chunk_end) || g.NodeAt(chunk_end).block != pre ||
+        g.Op(chunk_end) != helios_ir.Op.Word64ToInt32 || g.InputCount(chunk_end) != 1 {
+        return none
+    }
+    end64 := IvStrip(g, g.Input(chunk_end, 0))
+    if end64 == helios_ir.NoNode || g.IsDead(end64) || g.NodeAt(end64).block != pre ||
+        g.Op(end64) != helios_ir.Op.Word64Add || g.InputCount(end64) != 2 {
+        return none
+    }
+    a0 := IvStrip(g, g.Input(end64, 0))
+    a1 := IvStrip(g, g.Input(end64, 1))
+    var iv64 := helios_ir.NoNode
+    var take := helios_ir.NoNode
+    if a0 != helios_ir.NoNode && !g.IsDead(a0) && g.Op(a0) == helios_ir.Op.Int32ToWord64 && g.InputCount(a0) == 1 && IvStrip(g, g.Input(a0, 0)) == outer_phi {
+        iv64 = a0
+        take = a1
+    } else if a1 != helios_ir.NoNode && !g.IsDead(a1) && g.Op(a1) == helios_ir.Op.Int32ToWord64 && g.InputCount(a1) == 1 && IvStrip(g, g.Input(a1, 0)) == outer_phi {
+        iv64 = a1
+        take = a0
+    } else {
+        return none
+    }
+    if take == helios_ir.NoNode || g.IsDead(take) || g.NodeAt(take).block != pre ||
+        g.Op(take) != helios_ir.Op.Select || g.InputCount(take) != 3 {
+        return none
+    }
+    lt_span := IvStrip(g, g.Input(take, 0))
+    rem := IvStrip(g, g.Input(take, 1))
+    kspan := IvStrip(g, g.Input(take, 2))
+    if lt_span == helios_ir.NoNode || g.IsDead(lt_span) || g.Op(lt_span) != helios_ir.Op.Word64Lt || g.InputCount(lt_span) != 2 ||
+        IvStrip(g, g.Input(lt_span, 0)) != rem || IvStrip(g, g.Input(lt_span, 1)) != kspan {
+        return none
+    }
+    if kspan == helios_ir.NoNode || g.IsDead(kspan) || g.Op(kspan) != helios_ir.Op.ConstWord64 {
+        return none
+    }
+    kv := g.NodeAt(kspan).imm
+    if kv < 1 || kv > GlobalSinkStride {
+        return none
+    }
+    if rem == helios_ir.NoNode || g.IsDead(rem) || g.NodeAt(rem).block != pre ||
+        g.Op(rem) != helios_ir.Op.Word64Sub || g.InputCount(rem) != 2 {
+        return none
+    }
+    b64 := IvStrip(g, g.Input(rem, 0))
+    sub_rhs := IvStrip(g, g.Input(rem, 1))
+    rhs_ok := sub_rhs == iv64 || (sub_rhs != helios_ir.NoNode && !g.IsDead(sub_rhs) &&
+        g.Op(sub_rhs) == helios_ir.Op.Int32ToWord64 && g.InputCount(sub_rhs) == 1 && IvStrip(g, g.Input(sub_rhs, 0)) == outer_phi)
+    if !rhs_ok || b64 == helios_ir.NoNode || g.IsDead(b64) || g.Op(b64) != helios_ir.Op.Int32ToWord64 || g.InputCount(b64) != 1 {
+        return none
+    }
+    obound := IvStrip(g, g.Input(b64, 0))
+    if obound == helios_ir.NoNode || g.IsDead(obound) || g.RepOf(obound) != helios_ir.Rep.Int32 {
+        return none
+    }
+    // Verify `oh`'s branch onto `pre` proves `outer_phi < obound`.
+    oht := g.Terminator(oh)
+    if oht == helios_ir.NoNode || g.Op(oht) != helios_ir.Op.Branch || g.Succs(oh).Len() != 2 || g.InputCount(oht) < 1 {
+        return none
+    }
+    pre_s := if g.Succs(oh)[0] == pre { 0 } else if g.Succs(oh)[1] == pre { 1 } else { return none }
+    var oc := IvStrip(g, g.Input(oht, 0))
+    var oneg := false
+    if oc != helios_ir.NoNode && !g.IsDead(oc) && g.Op(oc) == helios_ir.Op.BitNot && g.InputCount(oc) == 1 {
+        oneg = true
+        oc = IvStrip(g, g.Input(oc, 0))
+    }
+    if oc == helios_ir.NoNode || g.IsDead(oc) || g.InputCount(oc) != 2 {
+        return none
+    }
+    oc0 := IvStrip(g, g.Input(oc, 0))
+    oc1 := IvStrip(g, g.Input(oc, 1))
+    proves_lt := (g.Op(oc) == helios_ir.Op.Int32Lt && oc0 == outer_phi && oc1 == obound && ((pre_s == 0) != oneg)) ||
+        (g.Op(oc) == helios_ir.Op.Int32Le && oc0 == obound && oc1 == outer_phi && ((pre_s == 1) != oneg))
+    if !proves_lt {
+        return none
+    }
+    return some(LoptStripChunkMatch(
+        parent: parent,
+        outer_header: oh,
+        outer_latch: outer_latch,
+        preheader: pre,
+        outer_phi: outer_phi,
+        inner_phi: inner_phi,
+        chunk_end: chunk_end,
+        outer_bound: obound,
+    ))
+}
+
+// Unwraps a 1-input `LoopShape` exit phi placed in `outer_latch` back to its inner-loop value.
+LoptUnwrapExitPhi(g: &helios_ir.Graph, outer_latch: helios_ir.BlockId, v: helios_ir.NodeId): helios_ir.NodeId {
+    if v != helios_ir.NoNode && int(v) < g.NodeCount() && !g.IsDead(v) &&
+        g.Op(v) == helios_ir.Op.Phi && g.NodeAt(v).block == outer_latch && g.InputCount(v) == 1 {
+        return g.Input(v, 0)
+    }
+    return v
+}
+
+// True when `v` is a `Box*` node placed in `outer_latch` wrapping an operand valid at `l`'s entry edge.
+LoptStripBoxEntryInput(g: &helios_ir.Graph, tree: &LoopTree, l: LoopId, entry: int, outer_latch: helios_ir.BlockId, v: helios_ir.NodeId): ?helios_ir.NodeId {
+    if v == helios_ir.NoNode || int(v) >= g.NodeCount() || g.IsDead(v) || g.NodeAt(v).block != outer_latch || g.InputCount(v) != 1 {
+        return none
+    }
+    is_box := match g.Op(v) {
+        .BoxInt32 | .BoxFloat64 | .BoxUint32 | .BoxBit | .BoxIndex { true }
+        _ { false }
+    }
+    if !is_box {
+        return none
+    }
+    return LoptEntryValue(g, tree, l, entry, LoptUnwrapExitPhi(g, outer_latch, g.Input(v, 0)))
+}
+
+// For a verified `LoptGlobalSink.TryStripMine` inner chunk loop `l`, derives `chunk_prep`'s entry frame state from
+// `outer_latch`'s `Op.Poll` frame state (whose resume PC is at the outer loop header BEFORE `outer_phi < outer_bound`,
+// never an inside-body PC), remapping `ih`'s phis and `outer_latch` box wrappers back to `oh`'s header phis.
+LoptStripMinedEntryState(g: mut helios_ir.Graph, tree: &LoopTree, l: LoopId, entry: int, vals: mut List[helios_ir.NodeId]): layout.CompileError!helios_ir.FrameStateId {
+    m := LoptMatchStripMinedChunk(&*g, tree, l) else { return helios_ir.NoFrameState }
+    var poll_fs := helios_ir.NoFrameState
+    var pn := g.First(m.outer_latch)
+    for pn != helios_ir.NoNode {
+        if g.Op(pn) == helios_ir.Op.Poll && g.NodeAt(pn).frame_state != helios_ir.NoFrameState {
+            poll_fs = g.NodeAt(pn).frame_state
+            break
+        }
+        pn = g.Next(pn)
+    }
+    if poll_fs == helios_ir.NoFrameState {
+        return helios_ir.NoFrameState
+    }
+    var chain: [RngMaxFrames]helios_ir.FrameStateId = [0; RngMaxFrames]
+    var depth := 0
+    var x := poll_fs
+    for x != helios_ir.NoFrameState {
+        if int(x) >= g.FrameStateCount() || depth == RngMaxFrames {
+            return helios_ir.NoFrameState
+        }
+        st := g.FrameStateAt(x)
+        if st.pending != helios_ir.NoReg {
+            return helios_ir.NoFrameState
+        }
+        for i in 0..int(st.nvalues) {
+            v := g.FrameStateValue(x, i)
+            uv := LoptUnwrapExitPhi(&*g, m.outer_latch, v)
+            if LoptEntryValue(&*g, tree, l, entry, uv).IsNone() &&
+                LoptStripBoxEntryInput(&*g, tree, l, entry, m.outer_latch, v).IsNone() {
+                return helios_ir.NoFrameState
+            }
+        }
+        chain[depth] = x
+        depth += 1
+        x = st.parent
+    }
+    pt := g.Terminator(m.preheader)
+    var parent := helios_ir.NoFrameState
+    var d := depth
+    for d > 0 {
+        d -= 1
+        st := *g.FrameStateAt(chain[d])
+        vals.Clear()
+        for i in 0..int(st.nvalues) {
+            v := g.FrameStateValue(chain[d], i)
+            uv := LoptUnwrapExitPhi(&*g, m.outer_latch, v)
+            mv := if ev := LoptEntryValue(&*g, tree, l, entry, uv) {
+                ev
+            } else {
+                in_ev := LoptStripBoxEntryInput(&*g, tree, l, entry, m.outer_latch, v) else { return helios_ir.NoFrameState }
+                bop := g.Op(v)
+                bimm := g.NodeAt(v).imm
+                bn := try g.InsertBefore(pt, bop, helios_ir.Rep.Tagged, [in_ev][..])
+                if bop == helios_ir.Op.BoxIndex {
+                    try g.SetImm(bn, bimm)
+                }
+                bn
+            }
+            vals.Push(mv) else { fail LoopOom() }
+        }
+        parent = try g.InternFrameState(st.code, st.offset, parent, st.pending, vals.Items())
+    }
+    return parent
+}
+
+// The frame state at loop `l`'s entry, interned: its own poll's (`LoptPollState`) with every header phi read on the
+// entry edge, as 6.8's hoisting builds it (or, for a strip-mined inner chunk loop whose parent loop owns `Poll`,
+// its first pre-effect check's entry state); `NoFrameState` otherwise. `vals` is scratch.
+LoptEntryState(g: mut helios_ir.Graph, tree: &LoopTree, l: LoopId, vals: mut List[helios_ir.NodeId]): layout.CompileError!helios_ir.FrameStateId {
+    entry := IvEntryEdge(&*g, tree, l) else { return helios_ir.NoFrameState }
+    fs := LoptPollState(&*g, tree, l)
+    if fs != helios_ir.NoFrameState {
+        return try LoptRebuildEntryState(g, tree, l, entry, fs, vals)
+    }
+    return try LoptStripMinedEntryState(g, tree, l, entry, vals)
 }
 
 // An integer constant of representation `rep` (`Int32` or `Word64`) with value `v` (wrapped to the width), placed

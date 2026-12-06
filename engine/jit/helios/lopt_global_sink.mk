@@ -234,7 +234,67 @@ SinkRebuildFrameState(g: mut helios_ir.Graph, tree: &LoopTree, l: LoopId, fs: he
     return parent
 }
 
-// Strip-mines loop `l` when it is a single-body counted, guard-free, call-free `StoreGlobal` / `Poll` loop (`step == 1`, `Lt`).
+// True when any value in `fs0`'s frame-state chain is a non-phi, non-const node placed in outer header `h`.
+SinkFsUsesHeaderNode(g: &helios_ir.Graph, h: helios_ir.BlockId, fs0: helios_ir.FrameStateId): bool {
+    var cur := fs0
+    var depth := 0
+    for cur != helios_ir.NoFrameState {
+        if int(cur) >= g.FrameStateCount() || depth >= RngMaxFrames {
+            return true
+        }
+        st := g.FrameStateAt(cur)
+        for k in 0..int(st.nvalues) {
+            v := g.FrameStateValue(cur, k)
+            if v != helios_ir.NoNode && SinkUsesHeaderNode(g, h, v) {
+                return true
+            }
+        }
+        cur = st.parent
+        depth += 1
+    }
+    return false
+}
+
+// Re-interns frame-state chain `fs0` of an in-body check, replacing every outer header phi `h_phis[m]` with
+// the corresponding inner chunk phi `ip_phis[m]` so mid-chunk exits report the exact current iteration's state.
+SinkRemapFrameState(g: mut helios_ir.Graph, fs0: helios_ir.FrameStateId, h_phis: []helios_ir.NodeId, ip_phis: []helios_ir.NodeId, vals: mut List[helios_ir.NodeId]): layout.CompileError!helios_ir.FrameStateId {
+    var chain: [RngMaxFrames]helios_ir.FrameStateId = [0; RngMaxFrames]
+    var depth := 0
+    var cur := fs0
+    for cur != helios_ir.NoFrameState {
+        if int(cur) >= g.FrameStateCount() || depth >= RngMaxFrames {
+            fail layout.CompileError.Internal()
+        }
+        chain[depth] = cur
+        depth += 1
+        cur = g.FrameStateAt(cur).parent
+    }
+    var parent := helios_ir.NoFrameState
+    var d := depth
+    for d > 0 {
+        d -= 1
+        st := *g.FrameStateAt(chain[d])
+        vals.Clear()
+        for k in 0..int(st.nvalues) {
+            var v := g.FrameStateValue(chain[d], k)
+            if v != helios_ir.NoNode {
+                for m in 0..h_phis.Len() {
+                    if v == h_phis[m] {
+                        v = ip_phis[m]
+                        break
+                    }
+                }
+            }
+            vals.Push(v) else { fail LoopOom() }
+        }
+        parent = try g.InternFrameState(st.code, st.offset, parent, st.pending, vals.Items())
+    }
+    return parent
+}
+
+// Strip-mines loop `l` when it is a single-body counted, call-free `StoreGlobal` / `Poll` loop (`step == 1`, `Lt`).
+// When `body` contains `Effect.Check` or `LoadGlobal`, sinks ONLY `Op.Poll` (keeping `StoreGlobal` in `body` so
+// mid-chunk check deopts and global reads observe exact values while making the inner chunk loop safepoint-free!).
 LoptGlobalSink.TryStripMine(mut self, g: mut helios_ir.Graph, l: LoopId): layout.CompileError!bool {
     tree := &self.facts.tree
     lp := tree.LoopAt(l)
@@ -312,11 +372,14 @@ LoptGlobalSink.TryStripMine(mut self, g: mut helios_ir.Graph, l: LoopId): layout
         return false
     }
 
-    // Verify `body` has zero checks, non-Poll calls, allocs, LoadGlobals, raw/atomic ops, header-placed operands,
-    // non-StoreGlobal reads/writes aliasing Globals, or side effects after `Poll` (``, ``).
+    // Verify `body` has zero non-Poll calls, allocs, raw/atomic ops, header-placed operands, non-StoreGlobal
+    // reads/writes aliasing Globals, or side effects/checks after `Poll`.
+    // `Effect.Check` and `LoadGlobal` are allowed for `Poll`-only strip-mining (any `StoreGlobal` stays in `body`).
     var stores := List[SinkStoreDesc].New(self.arena)
     var store_nodes := List[helios_ir.NodeId].New(self.arena)
     var poll_node := helios_ir.NoNode
+    var has_check := false
+    var has_load_global := false
     var n := g.First(body)
     for n != helios_ir.NoNode {
         for ki in 0..g.InputCount(n) {
@@ -340,24 +403,46 @@ LoptGlobalSink.TryStripMine(mut self, g: mut helios_ir.Graph, l: LoopId): layout
             if poll_node != helios_ir.NoNode || nd.imm == OsrDepCell || g.InputCount(n) != 1 {
                 return false
             }
-            spec := SinkClassifyVal(&*g, tree, l, g.Input(n, 0), latch_vals.Items()) else { return false }
-            var found := false
-            for si in 0..stores.Len() {
-                if stores[si].slot == nd.imm {
-                    stores[si] = SinkStoreDesc(slot: nd.imm, flags: nd.flags, val: spec)
-                    found = true
-                    break
+            if !has_check && !has_load_global {
+                if spec := SinkClassifyVal(&*g, tree, l, g.Input(n, 0), latch_vals.Items()) {
+                    var found := false
+                    for si in 0..stores.Len() {
+                        if stores[si].slot == nd.imm {
+                            stores[si] = SinkStoreDesc(slot: nd.imm, flags: nd.flags, val: spec)
+                            found = true
+                            break
+                        }
+                    }
+                    if !found {
+                        stores.Push(SinkStoreDesc(slot: nd.imm, flags: nd.flags, val: spec)) else { fail LoopOom() }
+                    }
+                    store_nodes.Push(n) else { fail LoopOom() }
+                } else {
+                    // Cannot sink this StoreGlobal; fall back to Poll-only strip-mining.
+                    has_check = true
                 }
             }
-            if !found {
-                stores.Push(SinkStoreDesc(slot: nd.imm, flags: nd.flags, val: spec)) else { fail LoopOom() }
-            }
-            store_nodes.Push(n) else { fail LoopOom() }
             n = g.Next(n)
             continue
         }
-        if nd.effect == helios_ir.Effect.Check || nd.effect == helios_ir.Effect.Alloc || nd.effect == helios_ir.Effect.Call ||
-            g.IsSafepoint(n) || nd.op == helios_ir.Op.LoadGlobal || nd.op == helios_ir.Op.LoadRaw ||
+        if nd.effect == helios_ir.Effect.Check {
+            if poll_node != helios_ir.NoNode || SinkFsUsesHeaderNode(&*g, h, nd.frame_state) {
+                return false
+            }
+            has_check = true
+            n = g.Next(n)
+            continue
+        }
+        if nd.op == helios_ir.Op.LoadGlobal {
+            if poll_node != helios_ir.NoNode || nd.imm == OsrDepCell {
+                return false
+            }
+            has_load_global = true
+            n = g.Next(n)
+            continue
+        }
+        if nd.effect == helios_ir.Effect.Alloc || nd.effect == helios_ir.Effect.Call ||
+            g.IsSafepoint(n) || nd.op == helios_ir.Op.LoadRaw ||
             nd.op == helios_ir.Op.StoreRaw || nd.op == helios_ir.Op.Atomic {
             return false
         }
@@ -367,6 +452,10 @@ LoptGlobalSink.TryStripMine(mut self, g: mut helios_ir.Graph, l: LoopId): layout
             }
         }
         n = g.Next(n)
+    }
+    if has_check || has_load_global {
+        stores.Clear()
+        store_nodes.Clear()
     }
     if stores.Len() == 0 && poll_node == helios_ir.NoNode {
         return false
@@ -466,6 +555,11 @@ LoptGlobalSink.TryStripMine(mut self, g: mut helios_ir.Graph, l: LoopId): layout
                     break
                 }
             }
+        }
+        bfs := g.NodeAt(bn).frame_state
+        if bfs != helios_ir.NoFrameState {
+            nfs := try SinkRemapFrameState(g, bfs, h_phis.Items(), ip_phis.Items(), mut self.scratch)
+            try g.SetFrameState(bn, nfs)
         }
         bn = g.Next(bn)
     }

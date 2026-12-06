@@ -437,3 +437,193 @@ test "O12B Snapshot [B-12] adversarial restore rejects forged cells/refs/natives
     _ = try Run(sys.arena, sys.io, Options.Default(), mut ctx, RunSnapB12Suite)
     Assert(ctx.ok)
 }
+
+// --- V3 [B-1] Cross-realm RegExp.prototype.test regression test ---
+
+const CrossRealmRegExpTestSrc: str = """
+var other = $262.createRealm();
+other.evalScript("var called = 0; var origExec = RegExp.prototype.exec; RegExp.prototype.exec = function(s) { called++; return origExec.call(this, s); }; var reB = /abc/;");
+var reB = other.global.reB;
+var r1 = RegExp.prototype.test.call(reB, "abc");
+var c1 = other.evalScript("called");
+other.evalScript("Object.defineProperty(RegExp.prototype, 'exec', { get: function() { throw new TypeError('realmB-getter'); }, configurable: true });");
+var threw = false;
+try {
+    RegExp.prototype.test.call(reB, "abc");
+} catch (e) {
+    threw = (e instanceof other.global.TypeError) && e.message === "realmB-getter";
+}
+print(r1 + ":" + c1 + ":" + threw);
+"""
+
+RunCrossRealmRegExpBody(w: mut Inside, ctx: mut SnapEvalOut) {
+    res := w.Eval("v3-b1-cross-realm.js", CrossRealmRegExpTestSrc) else {
+        ctx.err = true
+        return
+    }
+    if word.IsSentinel(res) {
+        ctx.err = true
+        return
+    }
+    ctx.hv_lost = w.HeapLost()
+    CopyEvalOut(ctx, w.Output())
+}
+
+RunV3B1CrossRealmSuite(e: mut Engine, sc: &Scope, ctx: mut SnapSuiteCtx) {
+    _ = sc
+    a := ctx.a
+    var cl := e.NewCluster(a, ClusterOptions.Default()) else { return }
+    defer cl.Close(mut *e)
+    var out := SnapEvalOut(out_buf: [0; 512], out_len: 0, err: false, prom_ok: false, hv_lost: false)
+    leaks := cl.Enter(&*e, a, some(0x1357_2468_9ABC_DEF0), mut out, RunCrossRealmRegExpBody) else { return }
+    if out.err || out.hv_lost || leaks.leaked_blocks != 0 {
+        return
+    }
+    if !simd.Equal(out.out_buf[0..out.out_len], b"true:1:true\n") {
+        return
+    }
+    ctx.ok = true
+}
+
+test "V3 [B-1] RegExp.prototype.test respects cross-realm overridden and accessor exec" (sys: &System) {
+    var ctx := SnapSuiteCtx(a: sys.arena, ok: false)
+    _ = try Run(sys.arena, sys.io, Options.Default(), mut ctx, RunV3B1CrossRealmSuite)
+    Assert(ctx.ok)
+}
+
+// --- V3 [B-2] Pre-warmed & forged snapshot RegExp CodeTable code_index hijack regression test ---
+
+struct ProbeCodeIdxCtx {
+    code_idx: u32
+    err: bool
+}
+
+RunProbeCodeIdxBody(w: mut Inside, ctx: mut ProbeCodeIdxCtx) {
+    res := w.Eval("v3-b2-probe.js", "var __p = /beta/; __p.exec('beta'); __p.exec('beta');") else {
+        ctx.err = true
+        return
+    }
+    if word.IsSentinel(res) {
+        ctx.err = true
+        return
+    }
+    name_atom := w.env.s.InternBytes(w.env.atoms, "__p".AsBytes()) else {
+        ctx.err = true
+        return
+    }
+    b := w.env.realm.GetGlobalBinding(name_atom)
+    if !word.IsObject(b.val) {
+        ctx.err = true
+        return
+    }
+    re_idx := word.RefIndex(b.val)
+    re_sid := w.env.s.bt.CellLoadShapeId(w.env.s.c, re_idx, 16)
+    re_rec := w.env.ss.GetShape(re_sid)
+    re_sz := cell.ObjectCellSize(u32(re_rec.internal_words), u32(re_rec.inline_cap))
+    reserved := w.env.s.bt.CellLoadValue(w.env.s.c, re_idx, re_sz, 32)
+    ctx.code_idx = Trunc[u32](reserved >> 40)
+}
+
+RunV3B2RestoreCheckBody(w: mut Inside, ctx: mut SnapEvalOut) {
+    // Compile a DIFFERENT regex `/beta/` FIRST in the fresh restored cluster so it takes the first CodeKindRegex slot!
+    res := w.Eval("v3-b2-restore.js", """
+var __other = /beta/;
+var mOther = __other.exec("beta");
+var mHijack = __v3SnapRe.exec("beta");
+var mSelf = __v3SnapRe.exec("alpha");
+print((mOther ? mOther[0] : "null") + ":" + (mHijack ? mHijack[0] : "null") + ":" + (mSelf ? mSelf[0] : "null"));
+""") else {
+        ctx.err = true
+        return
+    }
+    if word.IsSentinel(res) {
+        ctx.err = true
+        return
+    }
+    ctx.hv_lost = w.HeapLost()
+    CopyEvalOut(ctx, w.Output())
+}
+
+RunV3B2SnapshotHijackSuite(e: mut Engine, sc: &Scope, ctx: mut SnapSuiteCtx) {
+    _ = sc
+    a := ctx.a
+    opts := ClusterOptions.Default()
+    fp := BootSnapshotFingerprint(opts)
+
+    // 0. Probe the first CodeKindRegex code_index allocated by a fresh cluster for `/beta/`.
+    var probe_cl := e.NewCluster(a, opts) else { return }
+    defer probe_cl.Close(mut *e)
+    var probe_ctx := ProbeCodeIdxCtx(code_idx: 0, err: false)
+    _ = probe_cl.Enter(&*e, a, some(0x2222_3333_4444_5555), mut probe_ctx, RunProbeCodeIdxBody) else { return }
+    if probe_ctx.err || probe_ctx.code_idx == 0 {
+        return
+    }
+
+    // 1. Capture a snapshot containing a pre-warmed RegExp (`__v3SnapRe = /alpha/`) with live CodeTable hint populated.
+    raw_snap := CaptureBootSnapshotWithEval(mut *e, a, opts, some("var __v3SnapRe = /alpha/; __v3SnapRe.exec('alpha'); __v3SnapRe.exec('alpha');")) else { return }
+
+    // 2. Restore captured snapshot into a fresh cluster: `/beta/` compiles into the same CodeKindRegex slot.
+    //    `__v3SnapRe` MUST NOT hijack `/beta/`'s code entry!
+    var cl1 := e.NewCluster(a, opts) else { return }
+    defer cl1.Close(mut *e)
+    var out1 := SnapEvalOut(out_buf: [0; 512], out_len: 0, err: false, prom_ok: false, hv_lost: false)
+    leaks1 := cl1.EnterFromSnapshot(&*e, a, raw_snap, some(0x6666_7777_8888_9999), mut out1, RunV3B2RestoreCheckBody) else { return }
+    if out1.err || out1.hv_lost || leaks1.leaked_blocks != 0 {
+        return
+    }
+    if !simd.Equal(out1.out_buf[0..out1.out_len], b"beta:null:alpha\n") {
+        return
+    }
+
+    // 3. Verify capture-side scrubbing (`snapshot.mk`) already zeroed `OffReserved` and `OffFlags >> 32`,
+    //    then forge `MetaValid | MetaHasRxCode | (probe_ctx.code_idx << 40)` + bogus `OffFlags >> 32` to verify
+    //    defensive scrubbing in `snapshot_restore.mk` also strips both on restore!
+    var dec := image.DecodeSnapshot(a, raw_snap, some(fp)) else { return }
+    blob_forged := a.Slice[u8](dec.blob.Len()) else { return }
+    for i in 0..dec.blob.Len() {
+        blob_forged[i] = dec.blob[i]
+    }
+    var forged_count := 0
+    for ce in dec.cells {
+        if ce.is_dynamic_shape && !ce.is_string_bytes && Cast[int](ce.shape_id) < dec.shapes.Len() {
+            if dec.shapes[Cast[int](ce.shape_id)].instance_type == cell.InstanceRegExp && ce.payload_len >= 32 {
+                flags_at := Cast[int](ce.payload_off) + 16
+                res_at := Cast[int](ce.payload_off) + 24
+                old_flags := bits.ReadU64LE(blob_forged[..], flags_at) else { return }
+                old_res := bits.ReadU64LE(blob_forged[..], res_at) else { return }
+                // Capture-side scrub MUST already have cleared upper flags and OffReserved!
+                if (old_flags >> 32) != 0 || old_res != 0 {
+                    return
+                }
+                _ = bits.WriteU64LE(blob_forged, flags_at, (old_flags & 0x1FF) | (u64(0xDEAD) << 32))
+                // Forge MetaValid (1) | MetaHasRxCode (8) | (probe_ctx.code_idx << 40).
+                forged_res := u64(1) | u64(8) | (u64(probe_ctx.code_idx) << 40)
+                _ = bits.WriteU64LE(blob_forged, res_at, forged_res)
+                forged_count += 1
+            }
+        }
+    }
+    if forged_count == 0 {
+        return
+    }
+    dec.blob = blob_forged[..]
+    forged_snap := image.EncodeSnapshot(a, &dec) else { return }
+
+    var cl2 := e.NewCluster(a, opts) else { return }
+    defer cl2.Close(mut *e)
+    var out2 := SnapEvalOut(out_buf: [0; 512], out_len: 0, err: false, prom_ok: false, hv_lost: false)
+    leaks2 := cl2.EnterFromSnapshot(&*e, a, forged_snap, some(0xAAAA_BBBB_CCCC_DDDD), mut out2, RunV3B2RestoreCheckBody) else { return }
+    if out2.err || out2.hv_lost || leaks2.leaked_blocks != 0 {
+        return
+    }
+    if !simd.Equal(out2.out_buf[0..out2.out_len], b"beta:null:alpha\n") {
+        return
+    }
+    ctx.ok = true
+}
+
+test "V3 [B-2] snapshot capture and restore scrub RegExp CodeTable hints and prevent cross-cluster regex hijack" (sys: &System) {
+    var ctx := SnapSuiteCtx(a: sys.arena, ok: false)
+    _ = try Run(sys.arena, sys.io, Options.Default(), mut ctx, RunV3B2SnapshotHijackSuite)
+    Assert(ctx.ok)
+}

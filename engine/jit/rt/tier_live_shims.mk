@@ -117,18 +117,23 @@ LiveShimTierCheck(cx_addr: uint, fn_index: u32, pc: u32): u64 {
                 tier_tag := if h_mode == helios.PipelineMode.O2 { u8(2) } else { u8(1) }
                 if ta.pc != masm.TierCheckInvocationPc {
                     // Hot Glint loop backedge: reuse existing Helios OSR entry for `(fn_index, header_pc)` or compile one now.
+                    var hosr: u64 = 0
                     existing := st.LookupOsrEntryAtLockFree(ta.fn_index, ta.pc)
                     if existing.osr_addr != 0 && existing.code_index != 0 {
                         if ce := e.code.GetCodeObject(existing.code_index) {
                             if ce.Kind() == trusted.CodeKindHeliosFn && ce.EntryAddr() == existing.osr_addr {
-                                return LiveHookOut.Addr(v: Trunc[uint](existing.osr_addr))
+                                hosr = existing.osr_addr
                             }
                         }
                     }
-                    hosr := st.TierUpAndInstallHeliosOsr(e, ta.fn_index, ta.pc, h_mode) else {
-                        st.hot_fns[hi].helios_failures += 1
-                        return LiveHookOut.Addr(v: 0)
+                    if hosr == 0 {
+                        hosr = st.TierUpAndInstallHeliosOsr(e, ta.fn_index, ta.pc, h_mode) else {
+                            st.hot_fns[hi].helios_failures += 1
+                            return LiveHookOut.Addr(v: 0)
+                        }
                     }
+                    // U1: Also install the Helios function entry so calls #2..N enter Helios directly on iter 0!
+                    st.TryInstallHeliosEntryFromOsr(e, hi, ta.fn_index, h_mode)
                     return LiveHookOut.Addr(v: Trunc[uint](hosr))
                 }
                 if st.hot_fns[hi].helios_tier != 0 {
@@ -470,10 +475,11 @@ struct LiveExitShimArgs {
     save_addr: u64
     desc_index: u32
     code_index: u32
+    remat_addr: uint
 }
 
 LiveShimExit(cx_addr: uint, save_addr: u64, desc_index: u32): u64 {
-    args := LiveExitShimArgs(cx_addr: cx_addr, save_addr: save_addr, desc_index: desc_index, code_index: 0)
+    args := LiveExitShimArgs(cx_addr: cx_addr, save_addr: save_addr, desc_index: desc_index, code_index: 0, remat_addr: 0)
     return EntDispatchEnv[LiveExitShimArgs](cx_addr, args, LiveExitIn)
 }
 
@@ -484,8 +490,12 @@ LiveExitIn(env: mut runtime.Env, args: LiveExitShimArgs): u64 {
     }
     tier := env.tier else { return EntInternal(env) }
     range := vm.CodeMapLookup(u64(c.exit_pc)) else { return EntInternal(env) }
+    var remat_sc := env.scratch.Sub() else { return EntInternal(env) }
+    defer remat_sc.Free()
+    var remat_buf := ExitRematBuf.New(&remat_sc)
     var full_args := args
     full_args.code_index = range.code_index
+    full_args.remat_addr = raw.Addr(raw.OfMut(mut remat_buf))
     out := WithLiveTierRuntimeEnv[LiveExitShimArgs](tier.ctx, env, &full_args, fn(e: mut runtime.Env, rt: mut LiveTierState, a: &LiveExitShimArgs): LiveHookOut {
         idx := rt.FindFnByCodeIndex(a.code_index) else { return LiveHookOut.Ok(v: false) }
         if u64(e.s.agent_cx.exit_pc) != rt.fns[idx].exit_return {
@@ -529,12 +539,45 @@ LiveExitIn(env: mut runtime.Env, args: LiveExitShimArgs): u64 {
             ExitFrameForm.ArgsOnly
         }
         base := e.s.agent_cx.lumen_fp
-        recon := exits.ReconstructExitFrame(raw_desc, &saved, exit_form,
-            mut *e.s.agent_cx, mut *e.vs) else {
+        var local_remat := ExitRematBuf.New(&sc)
+        recon := exits.ReconstructExitFrameWithRemat(raw_desc, &saved, exit_form,
+            mut *e.s.agent_cx, mut *e.vs, e.ss, mut local_remat) else {
             rt.recon_ok = false
             return LiveHookOut.Ok(v: false)
         }
-        // OR guard kind into cluster ledger unless failing CheckShape shape is foreign agent-local.
+        need_remat := local_remat.NeedsMaterialize()
+        if need_remat {
+            var copy_ok := true
+            RtWithMut[ExitRematBuf, (src: &ExitRematBuf, ok: mut bool)](a.remat_addr, (src: &local_remat, ok: mut copy_ok),
+                fn(dst: mut ExitRematBuf, arg: (src: &ExitRematBuf, ok: mut bool)) {
+                    dst.inner_fp = arg.src.inner_fp
+                    for o in arg.src.objs.Items() {
+                        dst.objs.Push(o) else {
+                            *arg.ok = false
+                            return
+                        }
+                    }
+                    for f in arg.src.field_specs.Items() {
+                        dst.field_specs.Push(f) else {
+                            *arg.ok = false
+                            return
+                        }
+                    }
+                    for p in arg.src.patches.Items() {
+                        dst.patches.Push(p) else {
+                            *arg.ok = false
+                            return
+                        }
+                    }
+            })
+            if !copy_ok {
+                rt.recon_ok = false
+                return LiveHookOut.Ok(v: false)
+            }
+        }
+        // OR guard kind into cluster ledger unless failing CheckShape shape is foreign
+        // agent-local OR a settled `SlackTracker` twin replacing a pre-slack shape.
+        var is_slack_settle := false
         if site := recon.ledger {
             var allow := !suppress_ledger
             if site.kind == helios_ir.CheckKind.Shape && has_shape {
@@ -544,6 +587,10 @@ LiveExitIn(env: mut runtime.Env, args: LiveExitShimArgs): u64 {
                         srec := ref.Record()
                         code_owner := if rt.fns[idx].owner_agent != 0 { rt.fns[idx].owner_agent } else { e.s.agent_cx.agent_id }
                         allow = (srec.owner == 0) || (srec.owner == code_owner)
+                        if allow && runtime.IsRaySiteSlackReplacement(&*e, site.fn_index, site.offset, failing_shape) {
+                            allow = false
+                            is_slack_settle = true
+                        }
                     }
                 }
             }
@@ -551,33 +598,41 @@ LiveExitIn(env: mut runtime.Env, args: LiveExitShimArgs): u64 {
                 _ = rt.ledger.Record(site.fn_index, site.offset, u8(site.kind))
             }
         }
-        // Track per-code-object exits and retire/demote after `LiveMaxHeliosExits` so the next tier-up
-        // recompiles with the updated `rt.ledger` bits (preventing permanent deopt storms).
+        // Track per-code-object exits and retire/demote after `LiveMaxHeliosExits` (or immediately on
+        // a one-time `SlackTracker` settle) so the next tier-up recompiles cleanly against settled shapes / ledger.
         rt.fns[idx].exit_count +%= 1
-        if rt.fns[idx].exit_count >= LiveMaxHeliosExits && rt.fns[idx].owner_agent == 0 && !rt.fns[idx].retired {
+        should_retire := (is_slack_settle || rt.fns[idx].exit_count >= LiveMaxHeliosExits) &&
+            rt.fns[idx].owner_agent == 0 && !rt.fns[idx].retired
+        if should_retire {
             f_fn := rt.fns[idx].fn_index
+            rt.ClearOsrEntry(f_fn)
+            if cur := e.code.GetFunction(f_fn) {
+                if cur.Kind() == trusted.CodeKindFnHeliosO1 || cur.Kind() == trusted.CodeKindFnHeliosO2 {
+                    ray_addr := if rt.ray_range.start != 0 { rt.ray_range.start } else { u64(0) }
+                    _ = e.code.UpdateFunctionTier(f_fn, trusted.CodeKindRay, ray_addr, 0)
+                }
+            }
+            for fi in 0..rt.fns.Len() {
+                if rt.fns[fi].fn_index == f_fn && rt.fns[fi].owner_agent == 0 && !rt.fns[fi].retired {
+                    rt.RetireFnIndex(fi)
+                }
+            }
             if rt.fns[idx].is_osr {
-                rt.ClearOsrEntry(f_fn)
                 // Restore existing Glint OSR entry (if still live) so hot loops re-enter Glint immediately and
-                // recompile Helios OSR once with the updated `rt.ledger` bits.
+                // recompile Helios OSR once with the updated `rt.ledger` / settled shapes.
                 for gi in 0..rt.glint_fns.Len() {
                     if rt.glint_fns[gi].fn_index == f_fn && !rt.glint_fns[gi].retired && rt.glint_fns[gi].osr_entry != 0 {
                         rt.PublishOsrEntry(f_fn, rt.glint_fns[gi].code_index, rt.glint_fns[gi].osr_entry)
                         break
                     }
                 }
-            } else if cur := e.code.GetFunction(f_fn) {
-                if cur.CodeIndex() == rt.fns[idx].code_index {
-                    ray_addr := if rt.ray_range.start != 0 { rt.ray_range.start } else { u64(0) }
-                    _ = e.code.UpdateFunctionTier(f_fn, trusted.CodeKindRay, ray_addr, 0)
-                }
             }
-            rt.RetireFnIndex(idx)
             if hi := rt.FindOrAddHot(f_fn) {
                 rt.hot_fns[hi].helios_tier = 0
                 rt.hot_fns[hi].glint_refills = 0
+                rt.hot_fns[hi].helios_entry_failed = false
                 if rt.fns[idx].is_osr {
-                    if rt.hot_fns[hi].helios_failures < LiveMaxCompileFailures {
+                    if !is_slack_settle && rt.hot_fns[hi].helios_failures < LiveMaxCompileFailures {
                         rt.hot_fns[hi].helios_failures += 1
                     }
                 } else {
@@ -593,38 +648,55 @@ LiveExitIn(env: mut runtime.Env, args: LiveExitShimArgs): u64 {
             fp: recon.fp,
             pc: recon.resume_pc,
         )
-        if !rt.gc_policy.on_exit {
+        if !rt.gc_policy.on_exit && !need_remat {
             rt.resumes.Push(res_entry) else {
                 rt.recon_ok = false
                 return LiveHookOut.Ok(v: false)
             }
-            return LiveHookOut.ExitPlan(ok: true, need_gc: false, resume: res_entry)
+            return LiveHookOut.ExitPlan(ok: true, need_gc: false, need_remat: false, resume: res_entry)
         }
-        return LiveHookOut.ExitPlan(ok: true, need_gc: true, resume: res_entry)
+        return LiveHookOut.ExitPlan(ok: true, need_gc: rt.gc_policy.on_exit, need_remat: need_remat, resume: res_entry)
     }) else { return EntInternal(env) }
     match out {
-        .ExitPlan(ok, need_gc, resume) {
+        .ExitPlan(ok, need_gc, need_remat, resume) {
             if !ok {
                 return EntInternal(env)
             }
-            if !need_gc {
+            if !need_gc && !need_remat {
                 return u64(0)
             }
-            // Release state_lock across nursery GC and env.after_collect callbacks so they may inspect LiveTierRuntime without deadlock.
-            gc_ok := LiveCollectNursery(env)
-            if !gc_ok {
-                _ = WithLiveTierRuntimeEnv[u32](tier.ctx, env, &0, fn(e: mut runtime.Env, rt: mut LiveTierState, unused: &u32): LiveHookOut {
-                    _ = e
-                    _ = unused
-                    rt.collect_ok = false
-                    return LiveHookOut.Ok(v: false)
-                })
-                return EntInternal(env)
+            // CT4.3: Materialize `RematObject` and `Arguments` objects OUTSIDE `state_lock` (moving-GC safe).
+            if need_remat {
+                if !MaterializeExitRemat(env, &remat_buf) {
+                    _ = WithLiveTierRuntimeEnv[u32](tier.ctx, env, &0, fn(e: mut runtime.Env, rt: mut LiveTierState, unused: &u32): LiveHookOut {
+                        _ = e
+                        _ = unused
+                        rt.recon_ok = false
+                        return LiveHookOut.Ok(v: false)
+                    })
+                    return EntInternal(env)
+                }
             }
-            stored := WithLiveTierRuntimeEnv[LiveResumeEntry](tier.ctx, env, &resume, fn(e: mut runtime.Env, rt: mut LiveTierState, r: &LiveResumeEntry): LiveHookOut {
+            if need_gc {
+                // Release state_lock across nursery GC and env.after_collect callbacks so they may inspect LiveTierRuntime without deadlock.
+                gc_ok := LiveCollectNursery(env)
+                if !gc_ok {
+                    _ = WithLiveTierRuntimeEnv[u32](tier.ctx, env, &0, fn(e: mut runtime.Env, rt: mut LiveTierState, unused: &u32): LiveHookOut {
+                        _ = e
+                        _ = unused
+                        rt.collect_ok = false
+                        return LiveHookOut.Ok(v: false)
+                    })
+                    return EntInternal(env)
+                }
+            }
+            fin_arg := (res: resume, did_gc: need_gc)
+            stored := WithLiveTierRuntimeEnv[(res: LiveResumeEntry, did_gc: bool)](tier.ctx, env, &fin_arg, fn(e: mut runtime.Env, rt: mut LiveTierState, fa: &(res: LiveResumeEntry, did_gc: bool)): LiveHookOut {
                 _ = e
-                rt.gc_collections +%= 1
-                rt.resumes.Push(*r) else {
+                if fa.did_gc {
+                    rt.gc_collections +%= 1
+                }
+                rt.resumes.Push(fa.res) else {
                     rt.recon_ok = false
                     return LiveHookOut.Ok(v: false)
                 }

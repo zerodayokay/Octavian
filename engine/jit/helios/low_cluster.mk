@@ -16,6 +16,7 @@ import oct_heap.cage
 import oct_object.cell
 import oct_object.elements
 import oct_object.protector
+import oct_object.realm
 import oct_object.shape
 
 /// Host fast-entry binding mapping a call feedback target id to its `LowHostFast` descriptor.
@@ -222,9 +223,97 @@ impl LowSource for LowClusterSource {
         if slot < 0 || slot >= ric.props.Len() {
             return none
         }
-        site := ric.props.Items()[slot]
+        var site := ric.props.Items()[slot]
         if site.fn_index != fn_index || site.pc != pc || site.key_atom != key_atom || site.realm_id != self.realm_id || (site.count == 0 && !site.megamorphic) {
             return none
+        }
+        if site.megamorphic {
+            // Recover up to `RayIcPolyMax` settled/hot live own-property shapes from `ric.mega_props` for
+            // `(key_atom, realm_id)` so `LowRayProp` can emit inline shape checks with `CallStub(mega)` as a
+            // zero-deopt miss tail (critical when slack tracking settles 4 polymorphic shapes past `RayIcPolyMax`).
+            // Prefer tight/post-shrink shapes (`inline_cap <= prop_count`) and newest `shape_id` so retired
+            // pre-shrink slack shapes never crowd out settled shapes.
+            if ric.mega_props.Len() > 0 {
+                var scores: [ic.RayIcPolyMax]u64 = [0; ic.RayIcPolyMax]
+                var found: int = 0
+                for m in ric.mega_props.Items() {
+                    if m.shape_id == 0 || m.key_atom != key_atom || m.realm_id != self.realm_id {
+                        continue
+                    }
+                    if m.kind != ic.PropKindOwnInline && m.kind != ic.PropKindOwnOverflow {
+                        continue
+                    }
+                    var dup := false
+                    for j in 0..found {
+                        if site.entries[j].shape_id == m.shape_id {
+                            dup = true
+                            break
+                        }
+                    }
+                    if dup {
+                        continue
+                    }
+                    var tight: u64 = 0
+                    if ss := self.shapes {
+                        rec := ss.GetShape(m.shape_id)
+                        if !rec.IsValid() || (rec.flags & shape.ShapeFlagExoticGet) != 0 {
+                            continue
+                        }
+                        if u16(rec.inline_cap) <= rec.prop_count {
+                            tight = u64(1) << 32
+                        }
+                    }
+                    score := tight | u64(m.shape_id)
+                    var ent := ic.EmptyPropIcEntry
+                    ent.shape_id = m.shape_id
+                    ent.kind = m.kind
+                    ent.writable = m.writable
+                    ent.cell_size = m.cell_size
+                    ent.byte_off = m.byte_off
+                    ent.overflow_idx = m.overflow_idx
+                    if found < ic.RayIcPolyMax {
+                        site.entries[found] = ent
+                        scores[found] = score
+                        found += 1
+                    } else {
+                        var min_idx := 0
+                        for j in 1..ic.RayIcPolyMax {
+                            if scores[j] < scores[min_idx] {
+                                min_idx = j
+                            }
+                        }
+                        if score > scores[min_idx] {
+                            site.entries[min_idx] = ent
+                            scores[min_idx] = score
+                        }
+                    }
+                }
+                site.count = Trunc[u8](found)
+            } else {
+                site.count = 0
+            }
+            return some(site)
+        }
+        // Populate verified primary-realm intrinsic prototype index for 1-hop prototype-chain property ICs
+        // (`PropKindProtoInline` / `PropKindProtoOverflow`) so Helios lowers them with `LoadIntrinsic` + `CheckShape`.
+        if !site.megamorphic && self.realm_id == 1 {
+            if ss := self.shapes {
+                cnt := Cast[int](site.count)
+                lim := if cnt < ic.RayIcPolyMax { cnt } else { ic.RayIcPolyMax }
+                for i in 0..lim {
+                    ent := site.entries[i]
+                    if (ent.kind == ic.PropKindProtoInline || ent.kind == ic.PropKindProtoOverflow) &&
+                        ent.holder_hops == 1 && ent.proto_intrinsic == 0 &&
+                        ent.shape_id != 0 && ent.proto_shapes[0] != 0 {
+                        rec := ss.GetShape(ent.shape_id)
+                        if rec.IsValid() && rec.realm_subspace == 0 {
+                            if intr := realm.DecodeIntrinsicProto(rec.prototype) {
+                                site.entries[i].proto_intrinsic = Trunc[u16](realm.IntrinsicIndex(intr)) +% 1
+                            }
+                        }
+                    }
+                }
+            }
         }
         return some(site)
     }
@@ -233,6 +322,46 @@ impl LowSource for LowClusterSource {
         ric := self.ray_ic else { return none }
         if ric.keyed.Len() == 0 {
             return none
+        }
+        // Sentinel `pc == 0xFFFF_FFFF`: collect up to 4 verified `InstanceArray` shapes observed in `fn_index`
+        // for fast `arr.length` (`OffArrayLength`) lowering when Ray intentionally skips `PropIcSite`.
+        if pc == 0xFFFF_FFFF {
+            var out := ic.EmptyKeyedIcSite
+            out.fn_index = fn_index
+            out.pc = pc
+            var found: int = 0
+            for ks in ric.keyed.Items() {
+                if ks.fn_index != fn_index || ks.megamorphic || ks.count == 0 {
+                    continue
+                }
+                kc := Cast[int](ks.count)
+                klim := if kc < ic.RayIcPolyMax { kc } else { ic.RayIcPolyMax }
+                for j in 0..klim {
+                    ke := ks.entries[j]
+                    if !ke.is_array || ke.shape_id == 0 || self.ShapeKind(ke.shape_id) != LowShapeKind.Array || self.Exotic(ke.shape_id) {
+                        continue
+                    }
+                    var dup := false
+                    for d in 0..found {
+                        if out.entries[d].shape_id == ke.shape_id {
+                            dup = true
+                            break
+                        }
+                    }
+                    if !dup && found < ic.RayIcPolyMax {
+                        out.entries[found] = ke
+                        found += 1
+                    }
+                }
+                if found >= ic.RayIcPolyMax {
+                    break
+                }
+            }
+            if found == 0 {
+                return none
+            }
+            out.count = Trunc[u8](found)
+            return some(out)
         }
         slot := ic.SiteSlot(fn_index, pc, Trunc[u32](ric.keyed.Len() - 1))
         if slot < 0 || slot >= ric.keyed.Len() {
@@ -299,6 +428,9 @@ impl LowSource for LowClusterSource {
         }
         if rec.instance_type == shape.InstanceFunction {
             return LowShapeKind.Function
+        }
+        if rec.instance_type == cell.InstanceArray && rec.internal_words == 1 && (rec.flags & shape.ShapeFlagDictionary) == 0 {
+            return LowShapeKind.Array
         }
         return LowShapeKind.Ordinary
     }

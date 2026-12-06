@@ -16,6 +16,7 @@ import oct_heap.halo
 import oct_heap.image
 import oct_heap.stack
 import oct_heap.trusted
+import oct_heap.verify
 import oct_heap.word
 import oct_object.cell
 import oct_object.closure
@@ -484,6 +485,14 @@ CaptureState.DrainWorklist(mut self, s: mut string.StrHeap): SnapshotError!void 
                     _ = bits.WriteU32LE(blob_mut, Cast[int](payload_off) + 8, fn_idx -% self.native_base)
                 }
             }
+            // `[B-2]`: scrub cluster-local cached MatchArray shape id (`OffFlags >> 32`) and cached regex
+            // `CodeTable` code index / metadata (`OffReserved`) on every `InstanceRegExp` cell.
+            if plan.instance_type == cell.InstanceRegExp && payload_len >= 32 {
+                flags_w := s.bt.CellLoadValue(self.c, src_idx, plan.bytes, cage.ObjectHeaderBytes +% 8)
+                blob_mut := self.blob.ItemsMut()
+                _ = bits.WriteU64LE(blob_mut, Cast[int](payload_off) + 16, flags_w & 0x1FF)
+                _ = bits.WriteU64LE(blob_mut, Cast[int](payload_off) + 24, 0)
+            }
             var fc := FieldCollector(out: List[CapturedField].New(self.a), failed: false)
             plan.Fields(0, plan.bytes, mut fc)
             if fc.failed {
@@ -544,6 +553,11 @@ CaptureState.DrainWorklist(mut self, s: mut string.StrHeap): SnapshotError!void 
 
 /// Captures a deterministic, relocatable `"OCTI"` boot snapshot for a realm configured by `opts`.
 export CaptureBootSnapshot(e: mut Engine, a: &Arena, opts: ClusterOptions): SnapshotError![]u8 from a {
+    return try CaptureBootSnapshotWithEval(e, a, opts, none)
+}
+
+/// Internal test helper: captures a snapshot after optionally evaluating `pre_eval` with live tiering attached.
+CaptureBootSnapshotWithEval(e: mut Engine, a: &Arena, opts: ClusterOptions, pre_eval: ?str): SnapshotError![]u8 from a {
     var cl := e.NewCluster(a, opts) else err {
         match err {
             OutOfMemory { fail OutOfMemory }
@@ -551,11 +565,15 @@ export CaptureBootSnapshot(e: mut Engine, a: &Arena, opts: ClusterOptions): Snap
         }
     }
     defer cl.Close(mut *e)
-    return try cl.CaptureBootSnapshot(&*e, a, opts)
+    return try cl.CaptureBootSnapshotIn(&*e, a, opts, pre_eval)
 }
 
 /// Captures a deterministic, relocatable `"OCTI"` boot snapshot using `self`'s address space and `opts`.
 export Cluster.CaptureBootSnapshot(mut self, e: &Engine, a: &Arena, opts: ClusterOptions): SnapshotError![]u8 from a {
+    return try self.CaptureBootSnapshotIn(e, a, opts, none)
+}
+
+Cluster.CaptureBootSnapshotIn(mut self, e: &Engine, a: &Arena, opts: ClusterOptions, pre_eval: ?str): SnapshotError![]u8 from a {
     var blk := try trusted.AgentBlock.NewUnpublished()
     defer {
         _ = blk.Free()
@@ -580,7 +598,7 @@ export Cluster.CaptureBootSnapshot(mut self, e: &Engine, a: &Arena, opts: Cluste
     fp := BootSnapshotFingerprint(opts)
     if c := &self.cage_val.inner {
         if ts := mut self.trusted_space {
-            return try CaptureInSpace(c, ts, &*e.reservations, mut self.code_table, &self.verify_cap, &self.gc_requests, cfg, e, a, fp, mut blk)
+            return try CaptureInSpace(c, ts, &*e.reservations, mut self.code_table, &self.verify_cap, &self.gc_requests, cfg, e, a, fp, mut blk, pre_eval)
         }
     }
     var local_tbl := vm.ReservationTable.New(a)
@@ -591,7 +609,22 @@ export Cluster.CaptureBootSnapshot(mut self, e: &Engine, a: &Arena, opts: Cluste
     defer {
         _ = local_ts.Teardown(mut local_tbl)
     }
-    return try CaptureInSpace(&local_c, mut local_ts, &local_tbl, mut self.code_table, &self.verify_cap, &self.gc_requests, cfg, e, a, fp, mut blk)
+    return try CaptureInSpace(&local_c, mut local_ts, &local_tbl, mut self.code_table, &self.verify_cap, &self.gc_requests, cfg, e, a, fp, mut blk, pre_eval)
+}
+
+struct SnapPreEvalCtx {
+    src: str
+    err: bool
+}
+
+RunSnapPreEvalBody(w: mut Inside, ctx: mut SnapPreEvalCtx) {
+    res := w.Eval("snap-preeval.js", ctx.src) else {
+        ctx.err = true
+        return
+    }
+    if word.IsSentinel(res) {
+        ctx.err = true
+    }
 }
 
 CaptureInSpace(
@@ -606,6 +639,7 @@ CaptureInSpace(
     a: &Arena,
     fp: u64,
     blk: mut trusted.AgentBlock,
+    pre_eval: ?str,
 ): SnapshotError![]u8 from a {
     var scratch := try a.Sub()
     defer scratch.Free()
@@ -766,6 +800,28 @@ CaptureInSpace(
         module_hooks: none,
     )
     try InstallHost(mut env)
+    if src := pre_eval {
+        var sums := try verify.ShapeChecksums.New(ShapesMax, ShapesInit)
+        defer sums.Release()
+        var w := Inside(
+            env: env,
+            code: code,
+            a: &scratch,
+            hv: VerifyView(c: c, types: &types, sums: &sums),
+            classes: NativeClassRegistry.New(&scratch),
+            ext_buffers: ExternalBufferTable.NewWithHost(&scratch, none),
+        )
+        var pe := SnapPreEvalCtx(src: src, err: false)
+        RunWithLiveTier(mut w, pk, cfg.lockdown, cfg.tier_mode, cfg.features, cfg.c_id, secret.k0, cfg.spectre_index_mask, mut pe, RunSnapPreEvalBody)
+        w.ext_buffers.FinalizeAll()
+        if pe.err {
+            _ = code_table.FreeImages(&cta)
+            fail image.CorruptPayload
+        }
+        encoded := try EncodeBootHeapSnapshot(a, &scratch, c, mut *w.env.s, &ss, &types, &wk, &*w.env.realm, natives.Index(0), fp)
+        _ = code_table.FreeImages(&cta)
+        return encoded
+    }
     encoded := try EncodeBootHeapSnapshot(a, &scratch, c, mut *env.s, &ss, &types, &wk, &*env.realm, natives.Index(0), fp)
     _ = code_table.FreeImages(&cta)
     return encoded

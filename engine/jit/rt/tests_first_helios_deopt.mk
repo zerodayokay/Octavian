@@ -7,8 +7,11 @@ import helios
 import helios_ir
 import layout
 import oct_base.hash
+import oct_exec.ic
 import oct_exec.runtime
 import oct_front.lumen
+import oct_front.spectrum.ops
+import oct_front.spectrum.sem
 import oct_heap.barrier
 import oct_heap.cage
 import oct_heap.cx
@@ -17,9 +20,12 @@ import oct_heap.stack
 import oct_heap.trusted
 import oct_heap.word
 import oct_object.cell
+import oct_object.closure
+import oct_object.elements
 import oct_object.realm
 import oct_object.shape
 import oct_object.string
+import oct_platform.cpu
 import oct_platform.vm
 import masm
 import std.raw
@@ -316,6 +322,10 @@ test "L3 FirstHeliosDeopt installed exit link rejects DepUnvalidated, wrong exit
     defer rem.Close()
     var types := try trusted.InstanceTypeTable.NewDefault()
     defer types.Release()
+    try cell.PopulateInstanceTypeTable(mut types)
+    try elements.RegisterStoreTypes(mut types)
+    try string.RegisterTypes(mut types)
+    try closure.RegisterClosureTypes(mut types)
     var env := runtime.Env(s: mut s, pk: h.pk, cycle: mut cycle, ss: &ss, agent: none, atoms: h.atoms,
         realm: mut r, names: names, call: FirstGlintFixtureNoCall, vs: mut vs, code: mut table,
         ray: none, tier: none, first_glint_budget: none, natives: natives, out: mut out, script: none,
@@ -429,4 +439,481 @@ test "L3 FirstHeliosDeopt installed exit link rejects DepUnvalidated, wrong exit
     cc.Release()
     inst.Release()
     Assert(vm.CodeRegionCount() == 0)
+}
+
+RematTestPutVarint(out: mut List[u8], v_in: u32) {
+    var v := v_in
+    for {
+        b := Trunc[u8](v & 0x7F)
+        v = v >> 7
+        if v == 0 {
+            out.Push(b) else {}
+            break
+        }
+        out.Push(b | 0x80) else {}
+    }
+}
+
+RematTestBuildStream(
+    a: &Arena,
+    resume_pc: u32,
+    nregs: u32,
+    s0: u32,
+    s0_nfields: u32,
+    s1: u32,
+    s1_nfields: u32,
+    callee_is_remat: bool,
+): []u8 from a {
+    var body := List[u8].New(a)
+    // Header: flags=0, kind=ExitNoKind, nobjects=2, nfields=s0_nfields+s1_nfields, nframes=1.
+    body.Push(0) else {}
+    body.Push(helios.ExitNoKind) else {}
+    RematTestPutVarint(mut body, 2)
+    RematTestPutVarint(mut body, s0_nfields +% s1_nfields)
+    RematTestPutVarint(mut body, 1)
+    // Frame 0: code=0, offset=resume_pc, pending=0, nregs=nregs.
+    RematTestPutVarint(mut body, 0)
+    RematTestPutVarint(mut body, resume_pc)
+    RematTestPutVarint(mut body, 0)
+    RematTestPutVarint(mut body, nregs)
+    // Header recipes: FsCallee, FsArgc (Const 0), FsNewTarget (Undef), FsThis (Undef).
+    if callee_is_remat {
+        body.Push(u8(helios_ir.RecipeTag.Remat)) else {}
+        body.Push(0) else {}
+    } else {
+        body.Push(u8(helios_ir.RecipeTag.Slot)) else {}
+        body.Push(5) else {} // zigzag(-3) = 5 -> closure slot
+    }
+    body.Push(u8(helios_ir.RecipeTag.Const)) else {}
+    body.Push(0) else {}
+    body.Push(u8(helios_ir.RecipeTag.Undefined)) else {}
+    body.Push(u8(helios_ir.RecipeTag.Undefined)) else {}
+    // Register recipes: reg 0 = Remat(0), reg 1 = Remat(1), reg 2 = Arguments, rest = Undefined.
+    for ri in 0..Cast[int](nregs) {
+        if ri == 0 {
+            body.Push(u8(helios_ir.RecipeTag.Remat)) else {}
+            body.Push(0) else {}
+        } else if ri == 1 {
+            body.Push(u8(helios_ir.RecipeTag.Remat)) else {}
+            body.Push(1) else {}
+        } else if ri == 2 {
+            body.Push(u8(helios_ir.RecipeTag.Arguments)) else {}
+        } else {
+            body.Push(u8(helios_ir.RecipeTag.Undefined)) else {}
+        }
+    }
+    // Object 0: (s0, s0_nfields) -> field 0 = Reg(Rdx) [live nursery obj], field 1 = Remat(1).
+    RematTestPutVarint(mut body, s0)
+    RematTestPutVarint(mut body, s0_nfields)
+    for fi in 0..Cast[int](s0_nfields) {
+        if fi == 0 {
+            body.Push(u8(helios_ir.RecipeTag.Reg)) else {}
+            body.Push(u8(helios_ir.Gpr.Rdx)) else {}
+        } else {
+            body.Push(u8(helios_ir.RecipeTag.Remat)) else {}
+            body.Push(1) else {}
+        }
+    }
+    // Object 1: (s1, s1_nfields) -> field 0 = Remat(0) [cycle!], field 1 = Const(1) [Int32(42)].
+    RematTestPutVarint(mut body, s1)
+    RematTestPutVarint(mut body, s1_nfields)
+    for fi in 0..Cast[int](s1_nfields) {
+        if fi == 0 {
+            body.Push(u8(helios_ir.RecipeTag.Remat)) else {}
+            body.Push(0) else {}
+        } else {
+            body.Push(u8(helios_ir.RecipeTag.Const)) else {}
+            body.Push(1) else {}
+        }
+    }
+    // Wrap in ExitTable header: count=1 (u32 LE), offset[0]=8 (u32 LE).
+    b := body.Items()
+    var out := a.Slice[u8](8 + b.Len()) else {
+        // INVARIANT test-alloc: test arena has headroom for 1-entry exit table
+        Assert(false)
+        return body.Done()[0..0]
+    }
+    out[0] = 1
+    out[1] = 0
+    out[2] = 0
+    out[3] = 0
+    out[4] = 8
+    out[5] = 0
+    out[6] = 0
+    out[7] = 0
+    (mut out[8..]).CopyFrom(b)
+    return out[..]
+}
+
+test "V2 CT4.3 AdmitExitWithRemat + ReconstructExitFrameWithRemat + MaterializeExitRemat cyclic graph + Arguments under moving nursery GC & HV1" (sys: &System) {
+    a := sys.arena
+    secret := hash.Secret.New(31, 37)
+    var tbl := vm.ReservationTable.New(a)
+    defer tbl.Close()
+    var c := try cage.Cage.Reserve(mut tbl, 1, vm.ClusterPreset.Compact, 0)
+    defer c.Release(mut tbl)
+    var ts := try trusted.TrustedSpace.New(a, mut tbl, 1, 16_777_216)
+    ts_base := ts.Base()
+    defer { _ = ts.Teardown(mut tbl) }
+    var pool := trusted.TrustedPool.New(mut ts, &tbl)
+    defer pool.Close()
+    var bt := try trusted.BlockTable.New(8192, 128)
+    defer bt.Release(&pool)
+    var chunks := halo.ChunkPool.New(a, &c)
+    defer chunks.Close()
+    var old := halo.OldAllocator.New(a, 1, 1)
+    defer old.Close()
+    var large := halo.LargeAllocator.New(a, 1, 3)
+    defer large.Close()
+    var public := halo.PublicBlockAllocator.New(a, 3)
+    defer public.Close()
+    var blk := try trusted.AgentBlock.NewUnpublished()
+    defer { _ = blk.Free() }
+    var views := blk.Split()
+    pk := views.AgentPoke()
+    agent_cx := views.CxMut()
+    agent_cx.cage_base = c.ObjBase()
+    var nursery := halo.Nursery.New(a, 1)
+    defer { _ = nursery.Release(&c, &tbl, mut bt, mut chunks, mut *agent_cx, none) }
+    var talloc := trusted.AgentTrustedAlloc.New(&pool, 262_144)
+    defer { _ = talloc.Release() }
+    var state := try halo.AgentObjectState.New(&talloc, ts_base, 1, 0, mut *agent_cx)
+    defer state.Release(mut *agent_cx)
+    var bctx := try barrier.BarrierContext.New(a, &pool, mut *agent_cx)
+    defer bctx.Release()
+    var atoms := try string.AtomTable.New(&pool)
+    defer atoms.Release(&pool)
+    hasher := cell.AgentHashGen.New(&state, 1, secret)
+
+    var store := trusted.ClusterTrustedAlloc.New(&pool, trusted.UnlimitedTrustedBytes)
+    ss := shape.ShapeSpace.New(&pool, &store, 4096, 64, cx.NoChecksHooks) else err {
+        _ = store.Release()
+        fail err
+    }
+    defer {
+        kept := ss.Release()
+        Assert(store.Release().Excluding(kept).leaked_blocks == 0)
+    }
+
+    (table: created, cap) := try trusted.CodeTable.NewPreparedWithVerifyCap(64, 16)
+    var table := created
+    defer {
+        _ = table.FreeImages(&store)
+        table.ReleaseWithVerifyCap(cap)
+    }
+    rec := glint.DrvVerifiedFunction(a, "'use strict'; function rematTarget(a, b, c) { var d = a + b + c; return d; }").Must()
+    index := lumen.MakeFunction(mut table, &store, a, &rec).Must()
+    Assert(FirstGlintTestVerify(a, &table, &cap, index))
+    fn_entry := table.GetFunction(index).Must()
+    resume_pc: u32 = 0
+
+    var s := string.StrHeap(
+        c: &c, tbl: &tbl, pool: &pool, bt: mut bt, chunks: mut chunks, agent_cx: mut *agent_cx,
+        nursery: mut nursery, old: mut old, large: mut large, public: mut public,
+        bctx: mut bctx, state: &state, secret: secret,
+    )
+    h := string.HeapEnv(atoms: &atoms, pool: &pool, hasher: &hasher, pk: pk)
+    s.agent_cx.agent_id = 1
+    var cycle := try halo.OldCycle.New(a, h.pool, 1, s.old.SweepEpoch(), 1024)
+    defer cycle.Release()
+    var r := try realm.Realm.New(a, &ss, none, 1, 0, 1, realm.EncodeIntrinsicProto(realm.IntrinsicId.ObjectProto), s.secret)
+    defer r.Release()
+    runtime.EnterRealm(mut *s.agent_cx, &r)
+    defer { s.agent_cx.realm = 0 }
+    names := try runtime.InternNames(mut s, h.atoms)
+    var vs := try stack.VmStack.New(stack.DefaultVmStackReserveBytes, stack.DefaultVmStackInitCommitBytes)
+    defer vs.Release()
+    s.agent_cx.vm_base = Trunc[uint](vs.Base())
+    s.agent_cx.vm_limit = vs.CommittedBytes()
+    var env_scratch := try a.Sub()
+    defer env_scratch.Free()
+    fns: [0]runtime.NativeFn = []
+    natives := try runtime.RegisterNatives(mut table, fns[..])
+    var out := List[u8].New(a)
+    var jobs := runtime.JobQueue.New(a)
+    var rem := halo.TrustedRemembered.New(a)
+    defer rem.Close()
+    var types := try trusted.InstanceTypeTable.NewDefault()
+    defer types.Release()
+    try cell.PopulateInstanceTypeTable(mut types)
+    try elements.RegisterStoreTypes(mut types)
+    try string.RegisterTypes(mut types)
+    try closure.RegisterClosureTypes(mut types)
+    var env := runtime.Env(s: mut s, pk: h.pk, cycle: mut cycle, ss: &ss, agent: none, atoms: h.atoms,
+        realm: mut r, names: names, call: FirstGlintFixtureNoCall, vs: mut vs, code: mut table,
+        ray: none, tier: none, first_glint_budget: none, natives: natives, out: mut out, script: none,
+        scratch: &env_scratch, jobs: mut jobs, trusted_rem: mut rem, types: &types, after_collect: none, proxy: none, clock: none, symbol_reg: none, hash_gen: none, pinned_syms: none, random_state: runtime.RandomState.Default(), global_object: word.Undefined, root_scope: none, interrupt_hooks: trusted.NoInterruptHooks, host_event_loop: none, module_hooks: none)
+
+    // Create two ordinary 2-property inline shapes `s0` ({a, b}) and `s1` ({back, num}), plus a 1-prop nursery cell.
+    root_k := shape.MakeRootShapeKey(shape.InstanceOrdinary, realm.EncodeIntrinsicProto(realm.IntrinsicId.ObjectProto), 4, 0, env.realm.Subspace(), 0)
+    root_sid := try env.ss.GetOrCreateRootShape(none, root_k)
+    ka := try env.s.InternBytes(env.atoms, "a".AsBytes())
+    kb := try env.s.InternBytes(env.atoms, "b".AsBytes())
+    kback := try env.s.InternBytes(env.atoms, "back".AsBytes())
+    knum := try env.s.InternBytes(env.atoms, "num".AsBytes())
+    s0_a := try env.ss.AddDataProperty(root_sid, ka, shape.AttrDefaultData)
+    s0 := try env.ss.AddDataProperty(s0_a, kb, shape.AttrDefaultData)
+    s1_a := try env.ss.AddDataProperty(root_sid, kback, shape.AttrDefaultData)
+    s1 := try env.ss.AddDataProperty(s1_a, knum, shape.AttrDefaultData)
+
+    // Attach nursery so all object allocations live in nursery and evacuate on CollectNursery!
+    env.s.nursery.Attach(&c, mut *env.s.agent_cx)
+    // Allocate a genuine nursery object cell `live_nursery` with inline slot 0 = Int32(999) + a real closure object.
+    s0a_rec := env.ss.GetShape(s0_a)
+    live_init: [1]word.Value = [word.BoxInt32(999)]
+    var obj_h := runtime.HeapOf(mut *env.s)
+    live_cell := try closure.NewObjectCell(mut obj_h, s0_a, &s0a_rec, elements.KindPackedInt32, live_init[..])
+    live_w := word.EncodeObject(live_cell.idx).Must()
+    root_rec := env.ss.GetShape(root_sid)
+    cl_cell := try closure.NewObjectCell(mut obj_h, root_sid, &root_rec, elements.KindPackedInt32, closure.NoSlots[..])
+    cl_w := word.EncodeObject(cl_cell.idx).Must()
+
+    nregs := u32(fn_entry.Arity()) +% u32(fn_entry.Regs())
+    Assert(nregs >= 3)
+    constants := [
+        helios_ir.MachConst(rep: helios_ir.Rep.Word64, bits: 1),
+        helios_ir.MachConst(rep: helios_ir.Rep.Int32, bits: 42),
+    ]
+    slots := try ExitTestAlloc(a, 0)
+    valid_bytes := RematTestBuildStream(a, resume_pc, nregs, s0, 2, s1, 2, false)
+    exits := try StageExitRecords(a, a, &*env.code, [index][..], valid_bytes, constants[..], &slots)
+
+    // Prepare ArgsOnly caller frame on VmStack.
+    fp := FirstHeliosMarkerBytes
+    env.vs.WriteNativeMarker(0, 0, 0)
+    env.vs.WriteFrameCell(0, stack.CellCodeRecord, stack.EncodeNativeMarkerCell())
+    env.s.agent_cx.lumen_fp = fp
+    env.s.agent_cx.vm_sp = fp +% stack.LumenFrameBytes(fn_entry.Arity(), fn_entry.Regs(), 1)
+    env.s.agent_cx.js_depth = 1
+    env.s.agent_cx.js_depth_limit = 8
+    env.vs.WriteFrameHeader(fp, stack.LumenFrameHeader(
+        caller_vm_sp: 0, code_cell: stack.EncodeLumenCodeCell(index, true), return_state: 0, argc: 1, caller_realm: u64(env.s.agent_cx.realm),
+    ))
+    env.vs.WriteFrameCell(fp, stack.CellCallee, cl_w)
+    env.vs.WriteFrameCell(fp, stack.CellNewTarget, word.Undefined)
+    env.vs.WriteFrameCell(fp, stack.CellThis, word.Undefined)
+    env.vs.WriteFrameCell(fp, stack.CellArgsBase, word.BoxInt32(7))
+
+    var save: [helios.ExitSaveAreaBytes / 8]u64 = [0; helios.ExitSaveAreaBytes / 8]
+    save[helios.ExitSaveGprWord(u8(helios_ir.Gpr.Rdx)).Must()] = live_w
+    empty_spill: [0]u64 = []
+    saved := ExitSavedWords(closure: cl_w, spill: empty_spill[..], save: save[..])
+
+    // Negative 1: Plain `AdmitExit` (without ShapeSpace) must reject Remat/Arguments descriptors.
+    Assert(exits.AdmitExit(0, &saved, ExitFrameForm.ArgsOnly, &*env.s.agent_cx, &*env.vs).IsNone())
+    // Negative 2: Bad shape id rejected by `AdmitExitWithRemat`.
+    bad_shape_bytes := RematTestBuildStream(a, resume_pc, nregs, 999999, 2, s1, 2, false)
+    bad_shape_exits := try StageExitRecords(a, a, &*env.code, [index][..], bad_shape_bytes, constants[..], &slots)
+    Assert(bad_shape_exits.AdmitExitWithRemat(0, &saved, ExitFrameForm.ArgsOnly, &*env.s.agent_cx, &*env.vs, env.ss).IsNone())
+    // Negative 3: `nfields != shape.prop_count` rejected by `AdmitExitWithRemat`.
+    bad_nf_bytes := RematTestBuildStream(a, resume_pc, nregs, s0, 1, s1, 2, false)
+    bad_nf_exits := try StageExitRecords(a, a, &*env.code, [index][..], bad_nf_bytes, constants[..], &slots)
+    Assert(bad_nf_exits.AdmitExitWithRemat(0, &saved, ExitFrameForm.ArgsOnly, &*env.s.agent_cx, &*env.vs, env.ss).IsNone())
+    // Negative 4: `Remat` in `FsCallee` rejected by `AdmitExitWithRemat`.
+    bad_callee_bytes := RematTestBuildStream(a, resume_pc, nregs, s0, 2, s1, 2, true)
+    match StageExitRecords(a, a, &*env.code, [index][..], bad_callee_bytes, constants[..], &slots) {
+        ok(bad_callee_exits) {
+            Assert(bad_callee_exits.AdmitExitWithRemat(0, &saved, ExitFrameForm.ArgsOnly, &*env.s.agent_cx, &*env.vs, env.ss).IsNone())
+        }
+        err(_) {}
+    }
+
+    // Positive: Reconstruct frame + materialize cyclic RematObject graph + Arguments under moving nursery GC & HV1!
+    env.s.agent_cx.stress = halo.StressNurseryEverySafepoint | halo.StressEvacuateAll | halo.StressVerifyHeap
+    var remat := ExitRematBuf.New(a)
+    recon := exits.ReconstructExitFrameWithRemat(0, &saved, ExitFrameForm.ArgsOnly,
+        mut *env.s.agent_cx, mut *env.vs, env.ss, mut remat).Must()
+    Assert(recon.fn_index == index && recon.resume_pc == resume_pc && remat.NeedsMaterialize())
+    Assert(MaterializeExitRemat(mut env, &remat))
+    // Force an actual moving nursery collection + HV1 verify over the reconstructed frame + materialized cyclic graph!
+    before_evac_o0 := env.vs.ReadFrameCell(fp, stack.CellArgsBase)
+    Assert(word.IsObject(before_evac_o0))
+    col_stats := runtime.CollectNursery(a, mut env) else {
+        Assert(false)
+        return
+    }
+    Assert(col_stats.copied +% col_stats.promoted >= 4)
+
+    // Verify reconstructed regs (updated by moving GC!): reg 0 = obj0, reg 1 = obj1, reg 2 = unmapped Arguments object!
+    o0_w := env.vs.ReadFrameCell(fp, stack.CellArgsBase)
+    o1_w := env.vs.ReadFrameCell(fp, stack.CellArgsBase +% 1)
+    args_w := env.vs.ReadFrameCell(fp, stack.CellArgsBase +% 2)
+    Assert(word.IsObject(o0_w) && word.IsObject(o1_w) && word.IsObject(args_w) && o0_w != before_evac_o0)
+    o0_idx := word.RefIndex(o0_w)
+    o1_idx := word.RefIndex(o1_w)
+    args_idx := word.RefIndex(args_w)
+    Assert(env.s.bt.CellLoadShapeId(env.s.c, o0_idx, cage.ObjectHeaderBytes) == s0)
+    Assert(env.s.bt.CellLoadShapeId(env.s.c, o1_idx, cage.ObjectHeaderBytes) == s1)
+    args_sid := env.s.bt.CellLoadShapeId(env.s.c, args_idx, cage.ObjectHeaderBytes)
+    Assert(env.ss.GetShape(args_sid).instance_type == cell.InstanceUnmappedArguments)
+
+    // Verify `arguments[0]` captured the patched `Remat` object `o0_w` (B1: not the pre-patch `undefined` placeholder!).
+    arg0_from_args := runtime.GenericGetKeyed(mut env, args_w, word.BoxInt32(0))
+    Assert(arg0_from_args == o0_w)
+
+    // Verify cyclic fields and evacuated live nursery object cell (`slot 0 == 999`)!
+    s0_rec := env.ss.GetShape(s0)
+    s1_rec := env.ss.GetShape(s1)
+    sz0 := cell.ObjectCellSize(u32(s0_rec.internal_words), u32(s0_rec.inline_cap))
+    sz1 := cell.ObjectCellSize(u32(s1_rec.internal_words), u32(s1_rec.inline_cap))
+    o0_f0 := env.s.bt.CellLoadValue(env.s.c, o0_idx, sz0, cell.InlineSlotOffset(u32(s0_rec.internal_words), 0))
+    o0_f1 := env.s.bt.CellLoadValue(env.s.c, o0_idx, sz0, cell.InlineSlotOffset(u32(s0_rec.internal_words), 1))
+    o1_f0 := env.s.bt.CellLoadValue(env.s.c, o1_idx, sz1, cell.InlineSlotOffset(u32(s1_rec.internal_words), 0))
+    o1_f1 := env.s.bt.CellLoadValue(env.s.c, o1_idx, sz1, cell.InlineSlotOffset(u32(s1_rec.internal_words), 1))
+    Assert(word.IsObject(o0_f0) && o0_f1 == o1_w && o1_f0 == o0_w && o1_f1 == word.BoxInt32(42))
+    // Read the evacuated nursery object's own slot 0 to prove moving GC kept it intact!
+    live_idx := word.RefIndex(o0_f0)
+    Assert(env.s.bt.CellLoadShapeId(env.s.c, live_idx, cage.ObjectHeaderBytes) == s0_a)
+    sz_live := cell.ObjectCellSize(u32(s0a_rec.internal_words), u32(s0a_rec.inline_cap))
+    live_slot0 := env.s.bt.CellLoadValue(env.s.c, live_idx, sz_live, cell.InlineSlotOffset(u32(s0a_rec.internal_words), 0))
+    Assert(live_slot0 == word.BoxInt32(999))
+}
+
+test "V2 B3 EmitGlintCallDirect uses LOCK CMPXCHG for atomic 0->target call sampling" (sys: &System) {
+    a := sys.arena
+    rec := glint.DrvVerifiedFunction(a, "'use strict'; function callDriver(f, x) { return f(x); }").Must()
+    input := glint.GlintCompileInput(
+        function_index: 1,
+        code_object_index: 1,
+        ic_table: 0,
+        features: cpu.Read(),
+        scratch_slots: 2,
+    )
+    compiled := try glint.CompileGlintFull(a, &rec, &input, glint.GlintCompileOptions(spectre_index_mask: false))
+    // Verify emitted Glint call-site sampling contains two LOCK CMPXCHG QWORD ([rcx + disp], r8) instructions:
+    // encoding: 0xF0 (LOCK), 0x4C (REX.WR), 0x0F, 0xB1 (CMPXCHG r/m64, r64).
+    bytes := compiled.bytes
+    var lock_cmpxchg_count := 0
+    for i in 0..bytes.Len() - 3 {
+        if bytes[i] == 0xF0 && bytes[i + 1] == 0x4C && bytes[i + 2] == 0x0F && bytes[i + 3] == 0xB1 {
+            lock_cmpxchg_count += 1
+        }
+    }
+    Assert(lock_cmpxchg_count >= 2)
+}
+
+test "V2 B2 CollectAddInlineProtoCells rejects cross-realm prototype and non-plain prototype shapes" (sys: &System) {
+    a := sys.arena
+    secret := hash.Secret.New(41, 43)
+    var tbl := vm.ReservationTable.New(a)
+    defer tbl.Close()
+    var c := try cage.Cage.Reserve(mut tbl, 1, vm.ClusterPreset.Compact, 0)
+    defer c.Release(mut tbl)
+    var ts := try trusted.TrustedSpace.New(a, mut tbl, 1, 16_777_216)
+    ts_base := ts.Base()
+    defer { _ = ts.Teardown(mut tbl) }
+    var pool := trusted.TrustedPool.New(mut ts, &tbl)
+    defer pool.Close()
+    var bt := try trusted.BlockTable.New(8192, 128)
+    defer bt.Release(&pool)
+    var chunks := halo.ChunkPool.New(a, &c)
+    defer chunks.Close()
+    var old := halo.OldAllocator.New(a, 1, 1)
+    defer old.Close()
+    var large := halo.LargeAllocator.New(a, 1, 3)
+    defer large.Close()
+    var public := halo.PublicBlockAllocator.New(a, 3)
+    defer public.Close()
+    var blk := try trusted.AgentBlock.NewUnpublished()
+    defer { _ = blk.Free() }
+    var views := blk.Split()
+    pk := views.AgentPoke()
+    agent_cx := views.CxMut()
+    agent_cx.cage_base = c.ObjBase()
+    var nursery := halo.Nursery.New(a, 1)
+    defer { _ = nursery.Release(&c, &tbl, mut bt, mut chunks, mut *agent_cx, none) }
+    var talloc := trusted.AgentTrustedAlloc.New(&pool, 262_144)
+    defer { _ = talloc.Release() }
+    var state := try halo.AgentObjectState.New(&talloc, ts_base, 1, 0, mut *agent_cx)
+    defer state.Release(mut *agent_cx)
+    var bctx := try barrier.BarrierContext.New(a, &pool, mut *agent_cx)
+    defer bctx.Release()
+    var atoms := try string.AtomTable.New(&pool)
+    defer atoms.Release(&pool)
+    hasher := cell.AgentHashGen.New(&state, 1, secret)
+    var store := trusted.ClusterTrustedAlloc.New(&pool, trusted.UnlimitedTrustedBytes)
+    ss := shape.ShapeSpace.New(&pool, &store, 4096, 64, cx.NoChecksHooks) else err {
+        _ = store.Release()
+        fail err
+    }
+    defer {
+        kept := ss.Release()
+        Assert(store.Release().Excluding(kept).leaked_blocks == 0)
+    }
+    (table: created, cap) := try trusted.CodeTable.NewPreparedWithVerifyCap(64, 16)
+    var table := created
+    defer {
+        _ = table.FreeImages(&store)
+        table.ReleaseWithVerifyCap(cap)
+    }
+    var s := string.StrHeap(
+        c: &c, tbl: &tbl, pool: &pool, bt: mut bt, chunks: mut chunks, agent_cx: mut *agent_cx,
+        nursery: mut nursery, old: mut old, large: mut large, public: mut public,
+        bctx: mut bctx, state: &state, secret: secret,
+    )
+    h := string.HeapEnv(atoms: &atoms, pool: &pool, hasher: &hasher, pk: pk)
+    s.agent_cx.agent_id = 1
+    var cycle := try halo.OldCycle.New(a, h.pool, 1, s.old.SweepEpoch(), 1024)
+    defer cycle.Release()
+    var r := try realm.Realm.New(a, &ss, none, 1, 0, 1, realm.EncodeIntrinsicProto(realm.IntrinsicId.ObjectProto), s.secret)
+    defer r.Release()
+    runtime.EnterRealm(mut *s.agent_cx, &r)
+    defer { s.agent_cx.realm = 0 }
+    names := try runtime.InternNames(mut s, h.atoms)
+    var vs := try stack.VmStack.New(stack.DefaultVmStackReserveBytes, stack.DefaultVmStackInitCommitBytes)
+    defer vs.Release()
+    s.agent_cx.vm_base = Trunc[uint](vs.Base())
+    s.agent_cx.vm_limit = vs.CommittedBytes()
+    var env_scratch := try a.Sub()
+    defer env_scratch.Free()
+    fns: [0]runtime.NativeFn = []
+    natives := try runtime.RegisterNatives(mut table, fns[..])
+    var out := List[u8].New(a)
+    var jobs := runtime.JobQueue.New(a)
+    var rem := halo.TrustedRemembered.New(a)
+    defer rem.Close()
+    var types := try trusted.InstanceTypeTable.NewDefault()
+    defer types.Release()
+    try cell.PopulateInstanceTypeTable(mut types)
+    var env := runtime.Env(s: mut s, pk: h.pk, cycle: mut cycle, ss: &ss, agent: none, atoms: h.atoms,
+        realm: mut r, names: names, call: FirstGlintFixtureNoCall, vs: mut vs, code: mut table,
+        ray: none, tier: none, first_glint_budget: none, natives: natives, out: mut out, script: none,
+        scratch: &env_scratch, jobs: mut jobs, trusted_rem: mut rem, types: &types, after_collect: none, proxy: none, clock: none, symbol_reg: none, hash_gen: none, pinned_syms: none, random_state: runtime.RandomState.Default(), global_object: word.Undefined, root_scope: none, interrupt_hooks: trusted.NoInterruptHooks, host_event_loop: none, module_hooks: none)
+
+    // Create a foreign-realm prototype object (`realm_subspace = env.realm.Subspace() + 1`, proto = null).
+    foreign_k := shape.MakeRootShapeKey(shape.InstanceOrdinary, word.Null, 4, 0, env.realm.Subspace() +% 1, 0)
+    foreign_proto_sid := try env.ss.GetOrCreateRootShape(none, foreign_k)
+    foreign_proto_rec := env.ss.GetShape(foreign_proto_sid)
+    var oh := runtime.HeapOf(mut *env.s)
+    foreign_proto := try closure.NewObjectCell(mut oh, foreign_proto_sid, &foreign_proto_rec, elements.KindPackedInt32, closure.NoSlots[..])
+    foreign_proto_w := word.EncodeObject(foreign_proto.idx).Must()
+    // Receiver shape inheriting from `foreign_proto` (same realm subspace as `env.realm`, prototype is cross-realm!).
+    recv_k := shape.MakeRootShapeKey(shape.InstanceOrdinary, foreign_proto_w, 4, 0, env.realm.Subspace(), 0)
+    recv_sid := try env.ss.GetOrCreateRootShape(none, recv_k)
+
+    // Build a minimal verified function `SetNamed o, "p", v` using a real interned atom `"p"`.
+    key_atom := try env.s.InternBytes(env.atoms, "p".AsBytes())
+    var cb := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 2)
+    k_p := try cb.consts.AddAtom(key_atom, "p")
+    sl_p := try cb.AllocSlot(sem.SlotKind.Prop)
+    set_pc: u32 = 0
+    _ = try cb.Emit(ops.Op.SetNamed, [lumen.OpReg(1), lumen.OpConst(k_p), lumen.OpReg(2), lumen.OpSlot(sl_p)][..])
+    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(2)][..])
+    rec := try cb.Build()
+    fn_idx: u32 = 10
+    target_sid := try env.ss.AddDataProperty(recv_sid, key_atom, shape.AttrDefaultData)
+    var ent := ic.EmptyPropIcEntry
+    ent.kind = ic.PropKindAddInline
+    ent.shape_id = recv_sid
+    ent.target_shape_id = target_sid
+    ent.chain_len = 1
+    ent.writable = true
+    ent.proto_version = env.realm.ProtoVersion()
+    ent.proto_shapes[0] = foreign_proto_sid
+    slot := env.jobs.ray_ic.PropSlot(fn_idx, set_pc)
+    env.jobs.ray_ic.AttachPropEntry(slot, fn_idx, set_pc, key_atom, env.realm.Id(), ent)
+    callees := LiveCallees(targets: List[LiveInlineTarget].New(a))
+    pcells := CollectAddInlineProtoCells(a, mut env, fn_idx, &rec, &callees)
+    // Cross-realm prototype MUST be rejected (0 LowProtoCells emitted)!
+    Assert(pcells.Len() == 0)
 }

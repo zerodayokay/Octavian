@@ -23,7 +23,7 @@ enum LiveHookOut {
     Err(v: layout.CompileError)
     Resume(ok: bool, base: u64, fp: u64, pc: u32)
     ValidatePlan(ok: bool, code_index: u32, dep_cell: u32, on_validate: bool)
-    ExitPlan(ok: bool, need_gc: bool, resume: LiveResumeEntry)
+    ExitPlan(ok: bool, need_gc: bool, need_remat: bool, resume: LiveResumeEntry)
 }
 
 view struct LivePlainDispatch[A] {

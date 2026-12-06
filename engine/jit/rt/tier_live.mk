@@ -104,7 +104,7 @@ struct LiveGlintFn {
     code_index: u32
     range: vm.CodeRange
     osr_entry: u64
-    ic_table: List[u64]
+    ic_table: []atomic.Atomic[u64]
     smap_words: []u32
     stack_bytes: u64
     retired: bool
@@ -129,8 +129,9 @@ struct LiveRegionStubs {
 
 struct LiveCallSite {
     slot: u32
-    target: u32
-    polymorphic: bool
+    targets: [2]u32
+    ntargets: u8
+    megamorphic: bool
 }
 
 struct LiveHotEntry {
@@ -142,6 +143,7 @@ struct LiveHotEntry {
     helios_failures: u8
     helios_tier: u8
     compiled: bool
+    helios_entry_failed: bool
 }
 
 const OsrDirectSlots: int = 2048

@@ -191,20 +191,86 @@ test "L5-06 repr: int32 + and - whose uses all truncate wrap, with no NoOverflow
     }
 }
 
-test "L5-06 repr: an add that is returned, observed by an exit, or fed to another add keeps its check" (sys: &System) {
+test "L5-06 repr: an add that is returned or observed keeps its check; bounded acyclic chains under truncation wrap" (sys: &System) {
     var arena := try Arena.New(sys.heap)
     defer arena.Free()
-    for use in [ReprUse.Return, ReprUse.Observed, ReprUse.Chain] {
+    for use in [ReprUse.Return, ReprUse.Observed] {
         var g := helios_ir.Graph.New(&arena)
         c := try ReprPlainCase(&arena, mut g, helios_ir.Op.Int32AddChecked, helios_ir.Op.Float64Add, none, use)
         Assert(g.Op(Trunc[u32](c[0])) == helios_ir.Op.Int32AddChecked)
-        if use == ReprUse.Chain {
-            // Arithmetic is not a truncating use: the inner add keeps NoOverflow, the outer one wraps.
-            Assert(g.Op(Trunc[u32](c[1])) == helios_ir.Op.Int32Add)
-        } else {
-            Assert(c[2] == 0)
-        }
+        Assert(c[2] == 0)
     }
+    // Bounded acyclic chain `((a + b) + b) | 0` has max magnitude 3*2^31 << 2^53: both adds wrap safely.
+    var gc := helios_ir.Graph.New(&arena)
+    cc := try ReprPlainCase(&arena, mut gc, helios_ir.Op.Int32AddChecked, helios_ir.Op.Float64Add, none, ReprUse.Chain)
+    Assert(GOpEq(&gc, Trunc[u32](cc[0]), helios_ir.Op.Int32Add))
+    Assert(GOpEq(&gc, Trunc[u32](cc[1]), helios_ir.Op.Int32Add))
+    Assert(cc[2] > 0)
+}
+
+GOpEq(g: &helios_ir.Graph, n: helios_ir.NodeId, op: helios_ir.Op): bool {
+    return g.Op(n) == op
+}
+
+test "V1 repr: >2^53 mul chain keeps inner check; positive-const mul skips NotMinusZero" (sys: &System) {
+    var arena := try Arena.New(sys.heap)
+    defer arena.Free()
+    // `((a * 2097151) * 2097151) | 0` exceeds 2^53: outer wraps (since inner stays int32), inner MUST stay checked!
+    var g := helios_ir.Graph.New(&arena)
+    b := try g.AddBlock()
+    p0 := try g.AddImm(b, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
+    fs0 := try g.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, [p0, p0, p0, p0, p0][..])
+    ct := try g.AddImm(b, helios_ir.Op.CheckTag, helios_ir.Rep.None, u64(u8(helios_ir.TagKind.Int32)), [p0][..])
+    try g.SetCheckKind(ct, helios_ir.CheckKind.Int32)
+    try g.SetFrameState(ct, fs0)
+    a := try g.Add(b, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, [p0][..])
+    k := try g.AddImm(b, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 2097151, helios_ir.NoInputs)
+    m1 := try g.Add(b, helios_ir.Op.Int32MulChecked, helios_ir.Rep.Int32, [a, k][..])
+    try g.SetCheckKind(m1, helios_ir.CheckKind.NoOverflow)
+    try g.SetFrameState(m1, fs0)
+    m2 := try g.Add(b, helios_ir.Op.Int32MulChecked, helios_ir.Rep.Int32, [m1, k][..])
+    try g.SetCheckKind(m2, helios_ir.CheckKind.NoOverflow)
+    try g.SetFrameState(m2, fs0)
+    z := try g.AddImm(b, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 0, helios_ir.NoInputs)
+    or0 := try g.Add(b, helios_ir.Op.Int32Or, helios_ir.Rep.Int32, [m2, z][..])
+    bx := try g.Add(b, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [or0][..])
+    _ = try g.SetReturn(b, bx)
+    _ = try ReprRunPlain(&arena, mut g, 1 << 30)
+    Assert(g.Op(m1) == helios_ir.Op.Int32MulChecked)
+    Assert(g.Op(m2) == helios_ir.Op.Int32Mul)
+    // Positive constant multiplier `a * 3` returned: cannot be `-0.0`, so zero `NotMinusZero` guards!
+    var gp := helios_ir.Graph.New(&arena)
+    _ = try ReprBuildArith(mut gp, helios_ir.Op.Int32MulChecked, some(i32(3)), ReprUse.Return)
+    _ = try ReprRunPlain(&arena, mut gp, 1 << 30)
+    Assert(ReprCount(&gp, helios_ir.Op.Guard) == 0)
+
+    // V1 review [B1]: 3-step `(((a * 2097151) * 2097151) * 2097151) | 0` exceeds 2^53 at `m2`; `m2` and `m1` must stay checked!
+    var g3 := helios_ir.Graph.New(&arena)
+    b3 := try g3.AddBlock()
+    p3 := try g3.AddImm(b3, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
+    fs3 := try g3.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, [p3, p3, p3, p3][..])
+    chk3 := try g3.AddImm(b3, helios_ir.Op.CheckTag, helios_ir.Rep.None, u64(u8(helios_ir.TagKind.Int32)), [p3][..])
+    try g3.SetCheckKind(chk3, helios_ir.CheckKind.Int32)
+    try g3.SetFrameState(chk3, fs3)
+    a3 := try g3.Add(b3, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, [p3][..])
+    k3 := try g3.AddImm(b3, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 2097151, helios_ir.NoInputs)
+    x1 := try g3.Add(b3, helios_ir.Op.Int32MulChecked, helios_ir.Rep.Int32, [a3, k3][..])
+    try g3.SetCheckKind(x1, helios_ir.CheckKind.NoOverflow)
+    try g3.SetFrameState(x1, fs3)
+    x2 := try g3.Add(b3, helios_ir.Op.Int32MulChecked, helios_ir.Rep.Int32, [x1, k3][..])
+    try g3.SetCheckKind(x2, helios_ir.CheckKind.NoOverflow)
+    try g3.SetFrameState(x2, fs3)
+    x3 := try g3.Add(b3, helios_ir.Op.Int32MulChecked, helios_ir.Rep.Int32, [x2, k3][..])
+    try g3.SetCheckKind(x3, helios_ir.CheckKind.NoOverflow)
+    try g3.SetFrameState(x3, fs3)
+    z3 := try g3.AddImm(b3, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 0, helios_ir.NoInputs)
+    or3 := try g3.Add(b3, helios_ir.Op.Int32Or, helios_ir.Rep.Int32, [x3, z3][..])
+    bx3 := try g3.Add(b3, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [or3][..])
+    _ = try g3.SetReturn(b3, bx3)
+    _ = try ReprRunPlain(&arena, mut g3, 1 << 30)
+    Assert(g3.Op(x1) == helios_ir.Op.Int32MulChecked)
+    Assert(g3.Op(x2) == helios_ir.Op.Int32MulChecked)
+    Assert(g3.Op(x3) == helios_ir.Op.Int32Mul)
 }
 
 test "L5-06 repr: * wraps under truncation only with a constant below 2^21 in magnitude" (sys: &System) {

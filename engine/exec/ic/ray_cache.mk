@@ -304,6 +304,23 @@ export RayIcCache.AttachPropEntry(
     realm_id: u32,
     entry: PropIcEntry,
 ) {
+    self.AttachPropEntryReplacing(slot, fn_index, pc, key_atom, realm_id, entry, 0)
+}
+
+/// Appends or replaces a polymorphic arm in `PropIcSite` at `slot`. When `replace_shape_id != 0` and
+/// `entry.shape_id` is not already present, evicts the stale entry matching `replace_shape_id` in place
+/// (used when `SlackTracker` settles pre-slack shapes so sites stay monomorphic/polymorphic instead of
+/// blowing up to megamorphic at call #8).
+export RayIcCache.AttachPropEntryReplacing(
+    mut self,
+    slot: int,
+    fn_index: u32,
+    pc: u32,
+    key_atom: u32,
+    realm_id: u32,
+    entry: PropIcEntry,
+    replace_shape_id: u32,
+) {
     if slot < 0 || slot >= self.props.Len() {
         return
     }
@@ -325,6 +342,15 @@ export RayIcCache.AttachPropEntry(
             site.entries[i] = entry
             sites[slot] = site
             return
+        }
+    }
+    if replace_shape_id != 0 {
+        for i in 0..n {
+            if site.entries[i].shape_id == replace_shape_id {
+                site.entries[i] = entry
+                sites[slot] = site
+                return
+            }
         }
     }
     if n >= RayIcPolyMax {

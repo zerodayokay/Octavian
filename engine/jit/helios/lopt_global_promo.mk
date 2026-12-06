@@ -104,17 +104,18 @@ impl SteppedPass for LoptGlobalPromo {
     }
 }
 
-// True when node `n` is a realm/function/unreached check that blocks hoisting a read-only `LoadGlobal`.
+// True when node `n` is a realm/unreached check that blocks hoisting or promoting a `LoadGlobal`.
+// (`CheckFunction`, `CaseMiss`, and `IcMiss` cannot change the compiling realm or global-dict bounds.)
 PromoBlocksReadOnlyHoist(g: &helios_ir.Graph, n: helios_ir.NodeId): bool {
     nd := g.NodeAt(n)
     if nd.effect != helios_ir.Effect.Check {
         return false
     }
-    if nd.op == helios_ir.Op.CheckSameRealm || nd.op == helios_ir.Op.CheckFunction {
+    if nd.op == helios_ir.Op.CheckSameRealm {
         return true
     }
     return match nd.check {
-        .SameRealm | .Function | .CaseMiss | .IcMiss | .Unreached { true }
+        .SameRealm | .Unreached { true }
         _ { false }
     }
 }
@@ -122,7 +123,7 @@ PromoBlocksReadOnlyHoist(g: &helios_ir.Graph, n: helios_ir.NodeId): bool {
 // Promotes eligible global slots of loop `l`.
 LoptGlobalPromo.VisitLoop(mut self, g: mut helios_ir.Graph, l: LoopId): layout.CompileError!void {
     eff := LoptEffectsOf(&*g, &self.facts.tree, l)
-    if eff.calls || eff.global_writes.all {
+    if eff.runs_script || eff.global_writes.all {
         return
     }
     var slots: [GlobalPromoMaxSlots]GlobalPromoSlot = [
@@ -342,10 +343,11 @@ LoptGlobalPromo.PromoteSlot(mut self, g: mut helios_ir.Graph, l: LoopId, slot: u
 // ---- Post-Peel Boxed-Phi Unboxing (`O2UnboxBoxedPhis`) ----
 
 // Classification of a `Phi:Tagged`'s non-self inputs: `Int32` (all int32 boxes/consts), `Float64` (all number boxes/
-// consts with at least one float64), or `Tagged` (cannot unbox).
+// consts with at least one float64), `Bit` (all boolean boxes/consts), or `Tagged` (cannot unbox).
 BoxedPhiTargetRep(g: &helios_ir.Graph, phi: helios_ir.NodeId, encoding_sensitive: bool): helios_ir.Rep {
     var has_i32 := false
     var has_f64 := false
+    var has_bit := false
     for k in 0..g.InputCount(phi) {
         raw := g.Input(phi, k)
         if raw == helios_ir.NoNode || g.IsDead(raw) {
@@ -372,11 +374,19 @@ BoxedPhiTargetRep(g: &helios_ir.Graph, phi: helios_ir.NodeId, encoding_sensitive
                 }
                 has_f64 = true
             }
+            .BoxBit {
+                if g.InputCount(x) != 1 || g.IsDead(g.Input(x, 0)) || g.RepOf(g.Input(x, 0)) != helios_ir.Rep.Bit {
+                    return helios_ir.Rep.Tagged
+                }
+                has_bit = true
+            }
             .ConstTagged {
                 if word.IsInt32(nd.imm) {
                     has_i32 = true
                 } else if word.IsValidBoxedDouble(nd.imm) {
                     has_f64 = true
+                } else if word.IsBoolean(nd.imm) {
+                    has_bit = true
                 } else {
                     return helios_ir.Rep.Tagged
                 }
@@ -385,6 +395,12 @@ BoxedPhiTargetRep(g: &helios_ir.Graph, phi: helios_ir.NodeId, encoding_sensitive
                 return helios_ir.Rep.Tagged
             }
         }
+    }
+    if has_bit && !has_i32 && !has_f64 {
+        return helios_ir.Rep.Bit
+    }
+    if has_bit {
+        return helios_ir.Rep.Tagged
     }
     if has_i32 && !has_f64 {
         return helios_ir.Rep.Int32
@@ -398,7 +414,7 @@ BoxedPhiTargetRep(g: &helios_ir.Graph, phi: helios_ir.NodeId, encoding_sensitive
     return helios_ir.Rep.Tagged
 }
 
-// Extracts the unboxed (`Int32` or `Float64`) operand for a boxed/const input `raw` of a post-peel phi, creating
+// Extracts the unboxed (`Int32`, `Float64`, or `Bit`) operand for a boxed/const input `raw` of a post-peel phi, creating
 // floating pure conversion/constant nodes when `floating` is true (else placing them at the end of `pred`).
 UnboxPhiInput(g: mut helios_ir.Graph, raw: helios_ir.NodeId, old_phi: helios_ir.NodeId, new_phi: helios_ir.NodeId, rep: helios_ir.Rep, pred: helios_ir.BlockId, floating: bool): layout.CompileError!helios_ir.NodeId {
     x := IvStrip(&*g, raw)
@@ -416,10 +432,19 @@ UnboxPhiInput(g: mut helios_ir.Graph, raw: helios_ir.NodeId, old_phi: helios_ir.
         }
         return try g.InsertBefore(g.Terminator(pred), helios_ir.Op.Int32ToFloat64, helios_ir.Rep.Float64, [y][..])
     }
-    if nd.op == helios_ir.Op.BoxFloat64 {
+    if nd.op == helios_ir.Op.BoxFloat64 || nd.op == helios_ir.Op.BoxBit {
         return g.Input(x, 0)
     }
-    // `ConstTagged` int32 or double.
+    // `ConstTagged` boolean, int32, or double.
+    if rep == helios_ir.Rep.Bit && word.IsBoolean(nd.imm) {
+        bit: u64 = if nd.imm == word.True { 1 } else { 0 }
+        if floating {
+            return try g.AddImm(helios_ir.NoBlock, helios_ir.Op.ConstBit, helios_ir.Rep.Bit, bit, helios_ir.NoInputs)
+        }
+        n := try g.InsertBefore(g.Terminator(pred), helios_ir.Op.ConstBit, helios_ir.Rep.Bit, helios_ir.NoInputs)
+        try g.SetImm(n, bit)
+        return n
+    }
     if word.IsInt32(nd.imm) {
         iv := word.UnboxInt32(nd.imm)
         if rep == helios_ir.Rep.Int32 {
@@ -448,8 +473,9 @@ UnboxPhiInput(g: mut helios_ir.Graph, raw: helios_ir.NodeId, old_phi: helios_ir.
     return n
 }
 
-/// Unboxes `Phi:Tagged` nodes whose inputs are all `BoxInt32` / `BoxFloat64` / numeric `ConstTagged` (such as loop
-/// phis immediately after `LoptPeel`) and cancels `Unbox*(Box*(...))` pairs. Returns the number of phis unboxed.
+/// Unboxes `Phi:Tagged` nodes whose inputs are all `BoxInt32` / `BoxFloat64` / `BoxBit` / numeric or boolean
+/// `ConstTagged` (such as loop phis immediately after `LoptPeel`) and cancels `Unbox*(Box*(...))` pairs.
+/// Returns the number of phis unboxed.
 export O2UnboxBoxedPhis(a: &Arena, g: mut helios_ir.Graph, floating: bool): layout.CompileError!int {
     var total := 0
     for _ in 0..4 {
@@ -476,7 +502,11 @@ export O2UnboxBoxedPhis(a: &Arena, g: mut helios_ir.Graph, floating: bool): layo
                             v := try UnboxPhiInput(g, g.Input(phi, k), phi, np, rep, pred_b, floating)
                             try g.SetInput(np, k, v)
                         }
-                        box_op := if rep == helios_ir.Rep.Int32 { helios_ir.Op.BoxInt32 } else { helios_ir.Op.BoxFloat64 }
+                        box_op := match rep {
+                            .Int32 { helios_ir.Op.BoxInt32 }
+                            .Bit { helios_ir.Op.BoxBit }
+                            _ { helios_ir.Op.BoxFloat64 }
+                        }
                         boxed := if floating {
                             try g.Add(helios_ir.NoBlock, box_op, helios_ir.Rep.Tagged, [np][..])
                         } else {
@@ -510,4 +540,54 @@ export O2UnboxBoxedPhis(a: &Arena, g: mut helios_ir.Graph, floating: bool): layo
         total += round
     }
     return total
+}
+
+/// Unwraps `BoxInt32`, `BoxUint32`, and `BoxFloat64` entries inside every interned `FrameState` so `ExitEncode`
+/// encodes raw `RegI32`/`SlotI32`/`Xmm`/`SlotF64` directly, eliminating live `Box*` instructions and `Tagged` spills
+/// across `Op.Poll` inside hot loops (`U2`). Leaves `BoxBit` boxed so spilled `Rep.Bit` slots never risk 32-bit
+/// high-half garbage under 64-bit `ExitBit` decoding.
+export O2UnboxFrameStates(g: mut helios_ir.Graph): layout.CompileError!int {
+    var unboxed := 0
+    for fsi in 0..g.FrameStateCount() {
+        fs := Trunc[u32](fsi)
+        nvals := int(g.FrameStateAt(fs).nvalues)
+        for k in 0..nvals {
+            if k == helios_ir.FsArgc {
+                continue
+            }
+            v := g.FrameStateValue(fs, k)
+            if v == helios_ir.NoNode || int(v) >= g.NodeCount() || g.IsDead(v) {
+                continue
+            }
+            u := IvStrip(&*g, v)
+            if u == helios_ir.NoNode || int(u) >= g.NodeCount() || g.IsDead(u) || g.InputCount(u) != 1 {
+                continue
+            }
+            uop := g.Op(u)
+            x := g.Input(u, 0)
+            if x == helios_ir.NoNode || int(x) >= g.NodeCount() || g.IsDead(x) {
+                continue
+            }
+            ok := match uop {
+                .BoxInt32 { g.RepOf(x) == helios_ir.Rep.Int32 }
+                .BoxUint32 { g.RepOf(x) == helios_ir.Rep.Uint32 }
+                .BoxFloat64 {
+                    if g.RepOf(x) != helios_ir.Rep.Float64 {
+                        false
+                    } else if g.Op(x) == helios_ir.Op.ConstFloat64 {
+                        // `ExitValueConstant` requires canonical NaN / valid boxed double bits (`exit_format.mk:109`).
+                        word.IsValidBoxedDouble(g.NodeAt(x).imm)
+                    } else {
+                        true
+                    }
+                }
+                _ { false }
+            }
+            if ok {
+                try g.SetFrameStateValue(fs, k, x)
+                unboxed += 1
+            }
+        }
+    }
+    return unboxed
 }

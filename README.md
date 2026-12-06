@@ -188,7 +188,7 @@ octavian --version
 octavian -e 'print("hello from Octavian")'
 ```
 
-To install a specific version, set `$env:OCTAVIAN_VERSION = '0.1.1'` before the Windows command, or pass `| sh -s -- --version 0.1.1` on Linux. You can also download archives directly from the [Releases page](https://github.com/zerodayokay/Octavian/releases/latest) or inspect `tools/install/install.ps1` and `tools/install/install.sh` before running them.
+To install a specific version, set `$env:OCTAVIAN_VERSION = '0.2.0'` before the Windows command, or pass `| sh -s -- --version 0.2.0` on Linux. You can also download archives directly from the [Releases page](https://github.com/zerodayokay/Octavian/releases/latest) or inspect `tools/install/install.ps1` and `tools/install/install.sh` before running them.
 
 ### Building from source
 
@@ -261,43 +261,56 @@ To verify the C11 ABI (`./oct_header check` and `./oct_abitest` on Windows, whic
 
 All benchmarks were measured on Windows 11 Pro (AMD Ryzen 7 9800X3D, 64 GiB RAM) comparing Octavian ThinLTO + PGO against Node.js `v26.13.1` (V8 `14.6.202.34`) and QuickJS-ng `0.18.0`. We report **cold process wall-clock time** and **warmed in-process steady-state throughput** separately so startup savings and JIT peak throughput are both transparent. Full tables, Peak RSS, and methodology are in [doc/benchmarks.md](doc/benchmarks.md).
 
-### Warmed steady-state throughput (`v0.1.1`, in-process, excluding startup)
+### Warmed steady-state throughput (`v0.2.0`, in-process, excluding startup)
 
-Across 15 warmed in-process kernels (independent paired processes, alternating engine order), Octavian `v0.1.1`'s geometric-mean time relative to V8 `14.6` improved from **`5.46x`** (`v0.1.0`) to **`4.60x`** via guarded hot-call leaf inlining and RegExp short-miss prefiltering. Octavian beats V8 on **2 of 15** warmed kernels (`try-catch` `15.0 ms` vs `48.0 ms` — **`3.20x` faster**; `json-keys` `65.0 ms` vs `73.0 ms` — **`1.12x` faster**):
+Across all 15 warmed in-process kernels (3 alternating fresh processes per engine, checksummed batches, idle machine), Octavian `v0.2.0`'s geometric-mean time relative to Node.js / V8 `14.6` dropped from **`5.46x`** (`v0.1.0`) and **`4.60x`** (`v0.1.1`) down to **`1.505x` V8 (`3.63x` faster overall)**. Octavian now wins **3 of 15** warmed kernels outright (`try-catch` **`2.90x` faster**, `arith-int` **`2.32x` faster**, `json-keys` **`1.12x` faster**), ties V8 on `prop-set` (`1.00x`), and sits within `1.20x`–`2.25x` of V8 on 8 more kernels:
 
-| Warmed workload | Octavian `v0.1.0` | Octavian `v0.1.1` | Node.js / V8 14.6 | 
-|---|---:|---:|---:|---:|
-| Original `call` kernel | 6.500 ms | **0.583 ms** | 0.167 ms 
-| `call` (changing inputs) | 2.281 ms | **0.859 ms** | 0.074 ms
-| `rx-exec` (RegExp) | 223.5 ms | **207.5 ms** | 18.0 ms 
-| Held-out Acorn 8.19.0 parse | 0.418 ms | **0.387 ms** | 0.0037 ms 
-| **15-kernel geometric mean vs V8** | `5.46x` V8 | **`4.60x` V8** 
+| Warmed workload | Octavian `v0.1.0` | Octavian `v0.1.1` | **Octavian `v0.2.0`** | Node.js / V8 14.6 | `v0.2.0` vs V8 | vs `v0.1.0` |
+|---|---:|---:|---:|---:|---:|---:|
+| `try-catch` | 15.500 ms | 15.000 ms | **15.500 ms** | 45.000 ms | **`0.34x` (`2.90x` faster)** | `1.00x` |
+| `arith-int` | 6.375 ms | 6.333 ms | **0.792 ms** | 1.833 ms | **`0.43x` (`2.32x` faster)** | **`8.05x` faster** |
+| `json-keys` | 64.500 ms | 65.000 ms | **64.000 ms** | 71.500 ms | **`0.90x` (`1.12x` faster)** | `1.01x` |
+| `prop-set` | 1.125 ms | 1.167 ms | **0.208 ms** | 0.208 ms | **`1.00x` (tied)** | **`5.41x` faster** |
+| `prop-get-miss` | 2.250 ms | 2.250 ms | **0.250 ms** | 0.208 ms | `1.20x` | **`9.00x` faster** |
+| `closure` | 5.333 ms | 5.292 ms | **1.000 ms** | 0.708 ms | `1.41x` | **`5.33x` faster** |
+| `prop-get-mono` | 2.292 ms | 2.250 ms | **0.542 ms** | 0.375 ms | `1.44x` | **`4.23x` faster** |
+| `rx-exec` (RegExp) | 223.500 ms | 207.500 ms | **29.500 ms** | 19.000 ms | `1.55x` | **`7.58x` faster** |
+| `string-concat` | 4.000 ms | 3.958 ms | **0.792 ms** | 0.417 ms | `1.90x` | **`5.05x` faster** |
+| `arith-double` | 5.750 ms | 5.750 ms | **2.167 ms** | 1.125 ms | `1.93x` | **`2.65x` faster** |
+| `alloc-object` | 3.375 ms | 3.250 ms | **2.500 ms** | 1.208 ms | `2.07x` | `1.35x` faster |
+| `call` | 6.500 ms | 0.583 ms | **0.375 ms** | 0.167 ms | `2.25x` | **`17.33x` faster** |
+| `prop-get-poly` | 10.042 ms | 10.042 ms | **2.333 ms** | 0.833 ms | `2.80x` | **`4.30x` faster** |
+| `prop-get-mega` | 10.083 ms | 10.083 ms | **9.583 ms** | 2.250 ms | `4.26x` | `1.05x` faster |
+| `array-index` | 4.917 ms | 4.875 ms | **1.875 ms** | 0.417 ms | `4.50x` | **`2.62x` faster** |
+| **15-kernel geometric mean vs V8** | `5.46x` V8 | `4.60x` V8 | **`1.505x` V8** | `1.00x` | **`1.505x` V8** | **`3.63x` faster** |
+
+On the paired variable-input harnesses (`oct_bench run warm`, 6 alternating fresh process pairs), changing-input `call` dropped **`3.89x`** (`2.281 ms` -> `0.859 ms` -> **`0.586 ms`**, vs V8 `0.073 ms`) and held-out Acorn `8.19.0` parsing improved from `0.418 ms` to **`0.383 ms`** (vs V8 `0.0051 ms`).
 
 ### Cold process wall-clock time (startup + execution, idle machine)
 
-Including cold process startup (`112 / 112` verified stdout parity cells), Octavian ThinLTO + PGO beats Node.js / V8 `14.6` on **14 of 16 CLI workloads** (`1.31x`–`3.72x`):
+Including cold CLI process startup (`112 / 112` verified stdout parity cells, `v0.2.0`), Octavian ThinLTO + PGO beats Node.js / V8 `14.6` on **13 of 16 CLI workloads** (`1.13x`–`3.84x`), completing 9 core workloads in **`<= 10.4 ms`**:
 
-| Workload | Octavian (ThinLTO+PGO) | Node.js / V8 14.6 | QuickJS-ng 0.18.0 | Octavian vs V8 |
+| Workload | Octavian `v0.2.0` (ThinLTO+PGO) | Node.js / V8 14.6 | QuickJS-ng 0.18.0 | Octavian vs V8 |
 |---|---:|---:|---:|---:|
-| `startup-empty` | **6.0 ms** | 22.4 ms | 5.1 ms | **3.72x faster** |
-| `try-catch` | **24.8 ms** | 68.8 ms | 19.5 ms | **2.77x faster** |
-| `prop-set` | **9.2 ms** | 25.4 ms | 30.3 ms | **2.75x faster** |
-| `prop-get-poly` | **12.8 ms** | 25.6 ms | 39.1 ms | **2.00x faster** |
-| `prop-get-miss` | **13.3 ms** | 25.1 ms | 39.7 ms | **1.88x faster** |
-| `prop-get-mono` | **13.4 ms** | 25.0 ms | 40.8 ms | **1.87x faster** |
-| `string-concat` | **14.0 ms** | 26.0 ms | 19.3 ms | **1.86x faster** |
-| `arith-double` | **14.9 ms** | 25.8 ms | 27.4 ms | **1.73x faster** |
-| `closure` | **14.7 ms** | 25.3 ms | 43.3 ms | **1.73x faster** |
-| `call` | **16.4 ms** | 26.4 ms | 43.9 ms | **1.61x faster** |
-| `array-index` | **17.3 ms** | 25.8 ms | 57.0 ms | **1.49x faster** |
-| `arith-int` | **19.1 ms** | 26.6 ms | 63.5 ms | **1.39x faster** |
-| `alloc-object` | **19.8 ms** | 27.0 ms | 88.9 ms | **1.37x faster** |
-| `prop-get-mega` | **21.0 ms** | 27.5 ms | 39.5 ms | **1.31x faster** |
-| `json-keys` | **149.9 ms** | 101.1 ms | 395.6 ms | 0.67x (`2.64x` vs QJS-ng) |
-| `rx-exec` | **277.9 ms** | 45.3 ms | 172.6 ms | 0.16x |
+| `startup-empty` | **5.9 ms** | 22.5 ms | 5.1 ms | **3.84x faster** |
+| `arith-int` | **9.6 ms** | 27.8 ms | 64.6 ms | **2.90x faster** |
+| `try-catch` | **24.6 ms** | 69.6 ms | 19.2 ms | **2.82x faster** |
+| `prop-set` | **9.1 ms** | 25.5 ms | 30.0 ms | **2.80x faster** |
+| `prop-get-miss` | **9.6 ms** | 26.6 ms | 39.8 ms | **2.77x faster** |
+| `call` | **9.4 ms** | 25.9 ms | 42.9 ms | **2.74x faster** |
+| `arith-double` | **9.9 ms** | 26.9 ms | 27.6 ms | **2.70x faster** |
+| `prop-get-poly` | **10.4 ms** | 27.2 ms | 39.4 ms | **2.63x faster** |
+| `closure` | **10.4 ms** | 26.8 ms | 43.2 ms | **2.59x faster** |
+| `prop-get-mono` | **10.2 ms** | 26.1 ms | 41.0 ms | **2.56x faster** |
+| `prop-get-mega` | **19.2 ms** | 26.8 ms | 39.0 ms | **1.39x faster** |
+| `alloc-object` | **20.4 ms** | 27.1 ms | 89.6 ms | **1.33x faster** |
+| `array-index` | **23.3 ms** | 26.4 ms | 57.4 ms | **1.13x faster** |
+| `json-keys` | **150.5 ms** | 101.7 ms | 394.4 ms | 0.68x (`2.62x` vs QJS-ng) |
+| `string-concat` (top-level script) | **75.9 ms** | 25.3 ms | 19.5 ms | 0.33x (`0.792 ms` warmed) |
+| `rx-exec` (top-level script) | **238.1 ms** | 46.9 ms | 170.0 ms | 0.20x (`29.5 ms` warmed) |
 
 - **Prepared `"OCTI"` snapshot cold start:** **1.594 ms median** (`1.366 ms` min) for a pre-bootstrapped realm with full built-in intrinsics.
-- **Peak RSS:** **11.0–19.4 MiB** across the core microbenchmarks, RegExp, and startup (**`1.9x`–`3.0x` lower** than V8's `32.3–38.0 MiB`).
+- **Peak RSS:** **11.0–22.3 MiB** across the core microbenchmarks, RegExp, and startup (**`1.7x`–`2.9x` lower** than V8's `32.3–38.1 MiB`).
 
 ## Conformance & safety
 

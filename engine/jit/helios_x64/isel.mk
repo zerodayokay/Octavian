@@ -450,7 +450,9 @@ IselRepoint(m: &IselMap, sf: &helios_ir.MachFunc, lf: &helios_ir.MachFunc, la: &
         }
     }
     for t in m.temps.Items() {
-        try b.AddRange(t.vreg, helios_ir.PointAfter(t.def), helios_ir.PointAfter(t.last), t.loc)
+        if t.def < t.last {
+            try b.AddRange(t.vreg, helios_ir.PointAfter(t.def), helios_ir.PointAfter(t.last), t.loc)
+        }
     }
     for p in 0..lf.InstCount() * 2 {
         lp := Trunc[u32](p)

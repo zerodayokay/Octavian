@@ -1093,6 +1093,8 @@ struct Arms {
     narrow: [ops.OpCount]Code
     slow: [ops.OpCount]Code
     wide: [ops.OpCount]Code
+    has_wide_slow: [ops.OpCount]bool
+    wide_slow: [ops.OpCount]Code
     bases: Code
     cases: int
 }
@@ -1108,6 +1110,8 @@ BuildArms(g: mut Gen, ar: &Arena, methods: []Method, lg: &LoopGen): ?Arms from a
         narrow: [quote {}; ops.OpCount],
         slow: [quote {}; ops.OpCount],
         wide: [quote {}; ops.OpCount],
+        has_wide_slow: [false; ops.OpCount],
+        wide_slow: [quote {}; ops.OpCount],
         bases: quote {},
         cases: 0,
     )
@@ -1138,7 +1142,13 @@ BuildArms(g: mut Gen, ar: &Arena, methods: []Method, lg: &LoopGen): ?Arms from a
                     arms.has_leaf[k] = env_arm.has_leaf
                     arms.narrow[k] = env_arm.narrow
                     arms.slow[k] = env_arm.slow
-                    arms.wide[k] = VsArmBody(&*g, ar, lg, op, &s, &row, &form, true, base, 0, false)
+                    if w_arm := TryLowerEnvWideOp(&*g, ar, lg, op) {
+                        arms.wide[k] = w_arm.narrow
+                        arms.has_wide_slow[k] = w_arm.has_leaf
+                        arms.wide_slow[k] = w_arm.slow
+                    } else {
+                        arms.wide[k] = VsArmBody(&*g, ar, lg, op, &s, &row, &form, true, base, 0, false)
+                    }
                     continue
                 }
             }

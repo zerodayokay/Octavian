@@ -321,9 +321,12 @@ export GlobalCellTable.Redefine(
     return GlobalCellLookup(slot: s, cell: cell)
 }
 
-/// Returns `cur` written with `new_val` (VC7): Uninitialized becomes Constant; Constant stays for the same value, else
-/// becomes ConstantType when kind and shape stay, else Mutable; ConstantType becomes Mutable when they change. Leaving
-/// Uninitialized or Constant breaks the validity cell and takes a fresh one; becoming Mutable breaks it for good.
+/// Returns `cur` written with `new_val` (VC7): Uninitialized becomes Constant; a hoisted `Constant(Undefined)`
+/// receiving its first non-Undefined value transitions to `Constant(new_val)`, and `Constant(Null)` receiving its
+/// first Object transitions to `Constant(Object)` (monotone ranks, each replacing its validity cell); Constant stays
+/// for the same value, else becomes ConstantType when kind and shape stay, else Mutable; ConstantType becomes Mutable
+/// when they change. Leaving Uninitialized or Constant breaks the validity cell and takes a fresh one; becoming
+/// Mutable breaks it for good.
 Generalize(
     cur: GlobalPropertyCell,
     new_val: word.Value,
@@ -345,8 +348,12 @@ Generalize(
     if cur.state == GlobalCellState.Constant && same_type && cur.val == new_val {
         return c
     }
-    if cur.state == GlobalCellState.Uninitialized || (cur.state == GlobalCellState.Constant && same_type) {
-        c.state = if cur.state == GlobalCellState.Uninitialized { GlobalCellState.Constant } else { GlobalCellState.ConstantType }
+    is_deferred_init := cur.state == GlobalCellState.Constant && (
+        (cur.value_kind == GlobalValueKind.Undefined && vk != GlobalValueKind.Undefined) ||
+        (cur.value_kind == GlobalValueKind.Null && vk == GlobalValueKind.Object)
+    )
+    if cur.state == GlobalCellState.Uninitialized || is_deferred_init || (cur.state == GlobalCellState.Constant && same_type) {
+        c.state = if cur.state == GlobalCellState.Uninitialized || is_deferred_init { GlobalCellState.Constant } else { GlobalCellState.ConstantType }
         c.validity_cell = try assumptions.ReplaceCell(cur.validity_cell, deps, current_epoch)
         return c
     }

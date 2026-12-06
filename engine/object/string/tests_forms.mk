@@ -44,8 +44,8 @@ FormsBody(input: []u8, a: &Arena, h: mut StrHeap, env: &HeapEnv, ck: mut Checks)
     ck.That(cl2.Units(lone) == 1 && cl2.Flags(lone) == 0)
     ck.That(cl2.CellSize(ascii) == 32 && FlatCellSize(9) == 40 && FlatCellSize(40) == 64)
     ck.That((try HoldsBytes(mut *h, bmp, bmp_b[0..5])))
-    // The explicit stack of T11's deepest rope and the breadcrumbs of one chunk follow their targets.
-    ck.That(StackCap == Cast[int](tuning.MaxRopeDepth) + 1 && ChunkCrumbs == ChunkBytes / Cast[int](tuning.CrumbStride) + 1)
+    // Heavy-path CopyInto stack fits any 32-bit string (<= 33 entries), Leaves ring stack is power-of-two, and ChunkCrumbs matches CrumbStride.
+    ck.That(CopyStackCap >= 64 && StackCap >= 65 && (StackCap & (StackCap - 1)) == 0 && ChunkCrumbs == ChunkBytes / Cast[int](tuning.CrumbStride) + 1)
 
     // T9 at the host boundary: a separated pair, an overlong form and a stray continuation byte are refused.
     var pair_b: [6]u8 = [0xED, 0xA0, 0x80, 0xED, 0xB0, 0x80]

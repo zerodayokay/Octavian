@@ -7,6 +7,7 @@ import helios_ir
 import oct_heap.cx
 import oct_heap.stack
 import oct_heap.word
+import oct_object.shape
 
 /// The typed bounds of the staged exit's captured native words. Spills are in descending slot order,
 /// from SlotFirstSpill. The closure slot is separate from the spill range and save area.
@@ -36,24 +37,74 @@ export struct ExitAdmission {
     export vm_sp: u64
     export js_depth: u32
     export ledger: ?ExitLedgerSite
+    export needs_remat: bool
 }
 
 /// Checks a selected exit before any ledger update, VM stack write, growth or allocation.
 /// The caller supplies the activation's matching frame form and captured words.
-/// The staged subset admits direct recipes and in-place Keep. Remat, Arguments and lazy sentinels await
-/// the collecting reconstruction and continuation. Native reference custody still needs a first-use proof.
+/// The non-allocating subset admits direct recipes and in-place Keep (`d.nobjects == 0`, no Remat/Arguments).
 export ExitRecords.AdmitExit(&self, index: u32, saved: &ExitSavedWords,
     form: ExitFrameForm, c: &cx.Cx, vs: &stack.VmStack): ?ExitAdmission {
+    return self.AdmitExitInternal(index, saved, form, c, vs, none)
+}
+
+/// Checks a selected exit including CT4.3 `Remat` object table entries and `Arguments` recipes against `ss`
+/// before any ledger update, VM stack write, or heap materialization.
+export ExitRecords.AdmitExitWithRemat(&self, index: u32, saved: &ExitSavedWords,
+    form: ExitFrameForm, c: &cx.Cx, vs: &stack.VmStack, ss: &shape.ShapeSpace): ?ExitAdmission {
+    return self.AdmitExitInternal(index, saved, form, c, vs, some(ss))
+}
+
+ExitRecords.AdmitExitInternal(&self, index: u32, saved: &ExitSavedWords,
+    form: ExitFrameForm, c: &cx.Cx, vs: &stack.VmStack, ss_opt: ?&shape.ShapeSpace): ?ExitAdmission {
     d := self.stream.Descriptor(int(index)) else { return none }
+    allow_remat := ss_opt.IsSome()
     // Top-level `Script`/`Eval` OSR frames (`ExitFrameForm.Full`) have `CellCallee == word.Undefined`.
     valid_closure := ExitObject(saved.closure) || (form == ExitFrameForm.Full && saved.closure == word.Undefined)
     if saved.save.Len() != helios.ExitSaveAreaBytes / 8 || saved.spill.Len() != int(self.spill_words) ||
-        !valid_closure || d.nobjects != 0 || c.vm_base != Trunc[uint](vs.Base()) ||
+        !valid_closure || (!allow_remat && d.nobjects != 0) || c.vm_base != Trunc[uint](vs.Base()) ||
         c.vm_limit > vs.CommittedBytes() || c.vm_sp > c.vm_limit ||
         c.vm_sp % stack.VmStackCellBytes != 0 || c.lumen_fp % stack.VmStackCellBytes != 0 ||
         c.lumen_fp > c.vm_sp || c.js_depth == 0 || c.js_depth > c.js_depth_limit ||
         d.nframes - 1 > c.js_depth_limit - c.js_depth {
         return none
+    }
+    var needs_remat := d.nobjects > 0
+    if ss := ss_opt {
+        if d.nobjects > 0 {
+            var objs := self.stream.Objects(&d)
+            var no: u32 = 0
+            var nf: u32 = 0
+            for {
+                obj := objs.Next() else { break }
+                if obj.shape == 0 {
+                    return none
+                }
+                srec := ss.GetShape(obj.shape)
+                if !srec.IsValid() || srec.instance_type != shape.InstanceOrdinary ||
+                    (srec.flags & (shape.ShapeFlagDictionary | shape.ShapeFlagExoticGet | shape.ShapeFlagNoTransitions)) != 0 ||
+                    u32(srec.prop_count) > u32(srec.inline_cap) || obj.nfields != u32(srec.prop_count) {
+                    return none
+                }
+                for _ in 0..int(obj.nfields) {
+                    fr := objs.Field() else { return none }
+                    if fr.tag == helios_ir.RecipeTag.Remat {
+                        if fr.at < 0 || Cast[u64](fr.at) >= u64(d.nobjects) {
+                            return none
+                        }
+                    } else if fr.tag == helios_ir.RecipeTag.Arguments {
+                        needs_remat = true
+                    } else if self.ExitValue(saved, fr).IsNone() {
+                        return none
+                    }
+                    nf += 1
+                }
+                no += 1
+            }
+            if no != d.nobjects || nf != d.nfields {
+                return none
+            }
+        }
     }
     outer_record := self.records[0]
     var outer_argc: ?u64 = none
@@ -73,8 +124,17 @@ export ExitRecords.AdmitExit(&self, index: u32, saved: &ExitSavedWords,
             ledger = some(ExitLedgerSite(fn_index: site.fn_index, offset: d.site.offset, kind: kind))
         }
     }
-    if d.has_result && self.ExitValue(saved, d.result).IsNone() {
-        return none
+    if d.has_result {
+        if allow_remat && d.result.tag == helios_ir.RecipeTag.Remat {
+            if d.result.at < 0 || Cast[u64](d.result.at) >= u64(d.nobjects) {
+                return none
+            }
+            needs_remat = true
+        } else if allow_remat && d.result.tag == helios_ir.RecipeTag.Arguments {
+            needs_remat = true
+        } else if self.ExitValue(saved, d.result).IsNone() {
+            return none
+        }
     }
     var end := c.vm_sp
     var frames := self.stream.Frames(&d)
@@ -104,6 +164,15 @@ export ExitRecords.AdmitExit(&self, index: u32, saved: &ExitSavedWords,
                 argc = self.ExitArgc(saved, r, if outer { outer_argc } else { none }) else { return none }
             } else if outer && form == ExitFrameForm.Full && r.tag == helios_ir.RecipeTag.Keep {
                 // In-place full-frame (OSR) exit may keep unmodified cells intact.
+            } else if allow_remat && k != helios_ir.FsCallee && k != helios_ir.FsNewTarget &&
+                r.tag == helios_ir.RecipeTag.Remat {
+                if r.at < 0 || Cast[u64](r.at) >= u64(d.nobjects) {
+                    return none
+                }
+                needs_remat = true
+            } else if allow_remat && k != helios_ir.FsCallee && k != helios_ir.FsNewTarget &&
+                r.tag == helios_ir.RecipeTag.Arguments {
+                needs_remat = true
             } else {
                 value := self.ExitValue(saved, r) else { return none }
                 if k == helios_ir.FsCallee {
@@ -141,7 +210,7 @@ export ExitRecords.AdmitExit(&self, index: u32, saved: &ExitSavedWords,
         caller_argc = inline_argc
         caller_code = f.code
     }
-    return some(ExitAdmission(vm_sp: end, js_depth: c.js_depth + (d.nframes - 1), ledger: ledger))
+    return some(ExitAdmission(vm_sp: end, js_depth: c.js_depth + (d.nframes - 1), ledger: ledger, needs_remat: needs_remat))
 }
 
 // Default-form callers reserve the full frame even while its args-only bit is set.

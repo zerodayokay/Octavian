@@ -340,3 +340,51 @@ test "L5-10 fold: the boundary operands of 17 6.4" {
         }
     }
 }
+
+test "V1 review [B2]: LinFoldTagTest never folds BoxFloat64(int32-valued const) to Int32 or Double" (sys: &System) {
+    var arena := try Arena.New(sys.heap)
+    defer arena.Free()
+    a := &arena
+    var g := helios_ir.Graph.New(a)
+    b := try g.AddBlock()
+    p0 := try g.AddImm(b, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
+    fs0 := try g.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, [p0, p0, p0, p0][..])
+
+    // Floating `BoxFloat64(3.0)`: `LinConstFold` visits `t_i32`/`t_dbl`/`chk_dbl` directly against `.BoxFloat64`
+    // (int32-valued double must NOT fold `TagTest(Int32)` to `0`, `TagTest(Double)` to `1`, or remove `CheckTag(Double)`).
+    c3 := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.ConstFloat64, helios_ir.Rep.Float64, f64(3.0).Bits(), helios_ir.NoInputs)
+    b3 := try g.Add(helios_ir.NoBlock, helios_ir.Op.BoxFloat64, helios_ir.Rep.Tagged, [c3][..])
+    Assert(LinFoldTagTest(&g, b3, helios_ir.TagKind.Int32).IsNone())
+    Assert(LinFoldTagTest(&g, b3, helios_ir.TagKind.Double).IsNone())
+    Assert((LinFoldTagTest(&g, b3, helios_ir.TagKind.Number) else { false }))
+    t_i32 := try g.AddImm(b, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Int32)), [b3][..])
+    t_dbl := try g.AddImm(b, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Double)), [b3][..])
+    t_num := try g.AddImm(b, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Number)), [b3][..])
+    chk_dbl := try g.AddImm(b, helios_ir.Op.CheckTag, helios_ir.Rep.None, u64(u8(helios_ir.TagKind.Double)), [b3][..])
+    try g.SetCheckKind(chk_dbl, helios_ir.CheckKind.Number)
+    try g.SetFrameState(chk_dbl, fs0)
+
+    // Non-int32 `1.5` and `-0.0` are unconditionally Double (never Int32).
+    c_frac := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.ConstFloat64, helios_ir.Rep.Float64, f64(1.5).Bits(), helios_ir.NoInputs)
+    b_frac := try g.Add(helios_ir.NoBlock, helios_ir.Op.BoxFloat64, helios_ir.Rep.Tagged, [c_frac][..])
+    f_i32 := try g.AddImm(b, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Int32)), [b_frac][..])
+    f_dbl := try g.AddImm(b, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Double)), [b_frac][..])
+
+    c_nz := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.ConstFloat64, helios_ir.Rep.Float64, 0x8000_0000_0000_0000, helios_ir.NoInputs)
+    b_nz := try g.Add(helios_ir.NoBlock, helios_ir.Op.BoxFloat64, helios_ir.Rep.Tagged, [c_nz][..])
+    nz_i32 := try g.AddImm(b, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Int32)), [b_nz][..])
+    nz_dbl := try g.AddImm(b, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Double)), [b_nz][..])
+
+    _ = try g.SetReturn(b, b3)
+    var pass := try LinConstFold.New(a, &g)
+    _ = try RunStepped(mut pass, mut g, DefaultStepBudget)
+
+    Assert(g.Op(t_i32) == helios_ir.Op.TagTest)
+    Assert(g.Op(t_dbl) == helios_ir.Op.TagTest)
+    Assert(g.Op(t_num) == helios_ir.Op.ConstBit && g.NodeAt(t_num).imm == 1)
+    Assert(helios_ir.IsLiveNode(&g, chk_dbl) && g.Op(chk_dbl) == helios_ir.Op.CheckTag)
+    Assert(g.Op(f_i32) == helios_ir.Op.ConstBit && g.NodeAt(f_i32).imm == 0)
+    Assert(g.Op(f_dbl) == helios_ir.Op.ConstBit && g.NodeAt(f_dbl).imm == 1)
+    Assert(g.Op(nz_i32) == helios_ir.Op.ConstBit && g.NodeAt(nz_i32).imm == 0)
+    Assert(g.Op(nz_dbl) == helios_ir.Op.ConstBit && g.NodeAt(nz_dbl).imm == 1)
+}

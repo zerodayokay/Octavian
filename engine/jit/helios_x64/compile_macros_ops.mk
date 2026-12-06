@@ -111,11 +111,11 @@ PipeLoadXmm(e: mut masm_x64.Enc, f: &helios_ir.MachFunc, dst: masm_x64.Xmm, loc:
                 fail layout.CompileError.Internal()
             }
             bits := f.ConstAt(Trunc[u32](loc.at)).bits
-            e.MovImm64(masm_x64.Gpr.R11, Trunc[i64](bits))
+            k := e.Const64(bits)
             if v3 {
-                e.VmovdXR(masm_x64.Width.W64, dst, masm_x64.Gpr.R11)
+                e.VexLoad(masm_x64.VecMove.Movsd, masm_x64.VecLen.L128, dst, masm_x64.Mem.Rip(k))
             } else {
-                e.MovdXR(masm_x64.Width.W64, dst, masm_x64.Gpr.R11)
+                e.SseLoad(masm_x64.VecMove.Movsd, dst, masm_x64.Mem.Rip(k))
             }
         }
         _ { fail layout.CompileError.Internal() }

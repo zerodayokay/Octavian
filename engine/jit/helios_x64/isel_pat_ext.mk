@@ -7,16 +7,97 @@
 
 import helios_ir
 import layout
+import masm_x64
 import oct_platform.cpu
+
+// Direct zero-spill selection for `Int32AddFits` / `Int32SubFits` / `Int32MulFits` / `Int32NegFits` / `Uint32FitsInt32`,
+// using scratch `r11` + `CompareResult` so `Guard`/`Branch` fuse directly into `jo`/`je`/`js` without `[rsp]` spills.
+IselSelectIntFits(st: mut IselSel, op: helios_ir.Op): layout.CompileError!void {
+    d := st.Out()
+    if !d.loc.IsReg() && !st.FusesNext(d.v) {
+        try IselMacro(st, MopX64.IntDivMod, u64(u16(op)))
+        return
+    }
+    if op == helios_ir.Op.Int32NegFits {
+        a := st.In(0)
+        x := if a.loc.kind == helios_ir.LocKind.Const { try st.Reg(a, false) } else { a }
+        _ = try st.Emit(MopX64.Cmp32I, u64(Trunc[u32](i64(-0x8000_0000))), false)
+        try st.Use(x)
+        try st.CompareResult(masm_x64.Cond.Ne)
+        return
+    }
+    if op == helios_ir.Op.Uint32FitsInt32 {
+        a := st.In(0)
+        x := if a.loc.kind == helios_ir.LocKind.Const { try st.Reg(a, false) } else { a }
+        try IselEmitCmpImm(st, x, 0, false)
+        try st.CompareResult(masm_x64.Cond.Ns)
+        return
+    }
+    a := st.In(0)
+    b := st.In(1)
+    if a.loc.kind == helios_ir.LocKind.Const && b.loc.kind == helios_ir.LocKind.Const {
+        try IselMacro(st, MopX64.IntDivMod, u64(u16(op)))
+        return
+    }
+    if imm := st.Imm(b, false) {
+        t := try st.Temp(false, helios_ir.Rep.Int32)
+        mop := match op {
+            .Int32AddFits { MopX64.Add32I }
+            .Int32SubFits { MopX64.Sub32I }
+            _ { MopX64.Imul32I }
+        }
+        _ = try st.Emit(mop, u64(Trunc[u32](i64(imm))), false)
+        try st.Def(t)
+        try st.Use(a)
+        try st.CompareResult(masm_x64.Cond.No)
+        return
+    }
+    if op != helios_ir.Op.Int32SubFits {
+        if imm := st.Imm(a, false) {
+            t := try st.Temp(false, helios_ir.Rep.Int32)
+            mop := if op == helios_ir.Op.Int32AddFits { MopX64.Add32I } else { MopX64.Imul32I }
+            _ = try st.Emit(mop, u64(Trunc[u32](i64(imm))), false)
+            try st.Def(t)
+            try st.Use(b)
+            try st.CompareResult(masm_x64.Cond.No)
+            return
+        }
+    }
+    if a.loc.kind == helios_ir.LocKind.Const {
+        ar := try st.Reg(a, false)
+        t := try st.Chain(ar, helios_ir.Rep.Int32)
+        _ = try st.Emit(MopX64.Sub32, 0, false)
+        try st.Def(t)
+        try st.Use(ar)
+        try st.Use(b)
+        try st.CompareResult(masm_x64.Cond.No)
+        return
+    }
+    t := try st.Temp(false, helios_ir.Rep.Int32)
+    mop := match op {
+        .Int32AddFits { MopX64.Add32 }
+        .Int32SubFits { MopX64.Sub32 }
+        _ { MopX64.Imul32 }
+    }
+    _ = try st.Emit(mop, 0, false)
+    try st.Def(t)
+    try st.Use(a)
+    try st.Use(b)
+    try st.CompareResult(masm_x64.Cond.No)
+}
 
 // Selects all extended scalar, guard, global, string, atomic, construct, and vector IR ops.
 IselSelectExt(st: mut IselSel, op: helios_ir.Op): layout.CompileError!void {
     match op {
-        // ---- Int32 division, remainder, overflow/minus-zero predicates, and baseline CLZ ----
+        // ---- Int32 fits predicates (direct r11 + fused CompareResult, zero stack spills) ----
+        .Int32AddFits | .Int32SubFits | .Int32MulFits | .Int32NegFits | .Uint32FitsInt32 {
+            try IselSelectIntFits(st, op)
+        }
+
+        // ---- Int32 division, remainder, minus-zero predicates, and baseline CLZ ----
         .Int32Div | .Int32Mod | .Int32DivChecked | .Int32ModChecked |
-            .Int32AddFits | .Int32SubFits | .Int32MulFits | .Int32NegFits |
             .Int32MulNotMinusZero | .Int32DivFits | .Int32DivNotMinusZero |
-            .Int32ModFits | .Int32ModNotMinusZero | .Uint32FitsInt32 {
+            .Int32ModFits | .Int32ModNotMinusZero {
             try IselMacro(st, MopX64.IntDivMod, u64(u16(op)))
         }
 

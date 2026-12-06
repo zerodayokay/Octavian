@@ -112,6 +112,7 @@ export view struct HeliosO2PipelineWith[P: PeaLayout + Plain] {
     failed: bool
     err: layout.CompileError
     bce_proofs: List[BceProof]
+    pinned_entries: List[helios_ir.BlockId]
     alloc_pass: O2AllocPass
 }
 
@@ -134,6 +135,7 @@ export HeliosO2PipelineWith[P].NewWithOptions(a: &Arena, abi: helios_ir.Abi, lim
         failed: false,
         err: layout.CompileError.Internal(),
         bce_proofs: List[BceProof].New(a),
+        pinned_entries: List[helios_ir.BlockId].New(a),
         alloc_pass: alloc_pass,
     )
 }
@@ -157,6 +159,7 @@ export HeliosO2PipelineWith[P].StartWithOptions(a: &Arena, abi: helios_ir.Abi, l
         failed: false,
         err: layout.CompileError.Internal(),
         bce_proofs: List[BceProof].New(a),
+        pinned_entries: List[helios_ir.BlockId].New(a),
         alloc_pass: alloc_pass,
     )
 }
@@ -197,9 +200,12 @@ export HeliosO2PipelineWith[P].BceProofs(&self): []BceProof from self {
     return self.bce_proofs.Items()
 }
 
-// Runs E-graph saturation, cost extraction (`OpCostsX64`), and elaboration unit-by-unit under `limits`.
+// Runs dead-node sweep (clearing orphaned floating pure nodes from killed branches before intake), E-graph saturation,
+// cost extraction (`OpCostsX64`), and elaboration unit-by-unit under `limits`.
 O2RunEgraph(a: &Arena, g: mut helios_ir.Graph, limits: PipelineLimits, start_work: int, preserve_spectre: bool): layout.CompileError!int {
     var work := start_work
+    var pre_dce := try DeadNodes.New(a, &*g)
+    work = try PipelineRunLocal(mut pre_dce, g, limits, work)
     var eg := if preserve_spectre {
         prot := try HeliosSpectreProtectedNodes(a, &*g)
         try Egraph.NewWithProtected(a, &*g, RulesMatch, prot)
@@ -211,6 +217,178 @@ O2RunEgraph(a: &Arena, g: mut helios_ir.Graph, limits: PipelineLimits, start_wor
     work = try PipelineRunLocal(mut ext, g, limits, work)
     var elb := try Elaborate.New(a, &*g, ext)
     return try PipelineRunLocal(mut elb, g, limits, work)
+}
+
+// Converts `StoreInit` on reference-rep `StoreField`/`StoreElement` nodes (emitted by `PeaPass` for materialized
+// escapes) into `StoreBarrier` right before `SplitAndLift` so x64 ISel and `VerifyBarrier` stay 100% BR4-sound
+// even when `AllocObject` allocates into old space (`tests_rows_isel.mk` / Lane V2 live PEA).
+O2LowerStoreInit(g: mut helios_ir.Graph): layout.CompileError!void {
+    for ni in 0..g.NodeCount() {
+        n := Trunc[u32](ni)
+        if !helios_ir.IsLiveNode(&*g, n) {
+            continue
+        }
+        nd := g.NodeAt(n)
+        if (nd.flags & helios_ir.StoreInit) == 0 {
+            continue
+        }
+        val_idx := match nd.op {
+            .StoreField { 1 }
+            .StoreElement { 2 }
+            _ { -1 }
+        }
+        if val_idx < 0 || g.InputCount(n) <= val_idx {
+            continue
+        }
+        v := g.Input(n, val_idx)
+        if v != helios_ir.NoNode && g.RepOf(v).IsReference() {
+            try g.SetFlags(n, (nd.flags & ~helios_ir.StoreInit) | helios_ir.StoreBarrier)
+        }
+    }
+}
+
+// Re-fuses `SkelSplit`'s `Guard(Int32*Fits(a, b)) !NoOverflow` + matching pure `Int32Add/Sub/Mul/Neg(a, b)` in
+// the same block back into `Int32*Checked(a, b)` right before `SplitAndLift`, giving tight `add/sub/imul + jo exit`
+// with zero duplicate operations or stack spills.
+O2FuseCheckedArith(a: &Arena, g: mut helios_ir.Graph): layout.CompileError!void {
+    nn := g.NodeCount()
+    if nn == 0 {
+        return
+    }
+    var uses := a.Slice[u32](nn) else { fail layout.CompileError(kind: layout.CompileErrorKind.Limit) }
+    for ni in 0..nn {
+        n := Trunc[u32](ni)
+        if !helios_ir.IsLiveNode(&*g, n) {
+            continue
+        }
+        for k in 0..g.InputCount(n) {
+            x := g.Input(n, k)
+            if x != helios_ir.NoNode && int(x) < nn {
+                uses[int(x)] += 1
+            }
+        }
+        var fs := g.NodeAt(n).frame_state
+        for fs != helios_ir.NoFrameState {
+            st := g.FrameStateAt(fs)
+            for k in 0..int(st.nvalues) {
+                x := g.FrameStateValue(fs, k)
+                if x != helios_ir.NoNode && int(x) < nn {
+                    uses[int(x)] += 1
+                }
+            }
+            fs = st.parent
+        }
+    }
+    var fused := 0
+    for bi in 0..g.BlockCount() {
+        b := Trunc[u32](bi)
+        if g.BlockAt(b).dead {
+            continue
+        }
+        var n := g.First(b)
+        for n != helios_ir.NoNode {
+            var next := g.Next(n)
+            if int(n) >= uses.Len() || !helios_ir.IsLiveNode(&*g, n) || uses[int(n)] != 1 {
+                n = next
+                continue
+            }
+            fop := g.Op(n)
+            pure_op := match fop {
+                .Int32AddFits { helios_ir.Op.Int32Add }
+                .Int32SubFits { helios_ir.Op.Int32Sub }
+                .Int32MulFits { helios_ir.Op.Int32Mul }
+                .Int32NegFits { helios_ir.Op.Int32Neg }
+                _ {
+                    n = next
+                    continue
+                }
+            }
+            chk_op := match fop {
+                .Int32AddFits { helios_ir.Op.Int32AddChecked }
+                .Int32SubFits { helios_ir.Op.Int32SubChecked }
+                .Int32MulFits { helios_ir.Op.Int32MulChecked }
+                _ { helios_ir.Op.Int32NegChecked }
+            }
+            is_unary := fop == helios_ir.Op.Int32NegFits
+            if (!is_unary && g.InputCount(n) != 2) || (is_unary && g.InputCount(n) != 1) {
+                n = next
+                continue
+            }
+            in0 := g.Input(n, 0)
+            in1 := if is_unary { helios_ir.NoNode } else { g.Input(n, 1) }
+            // Find the single `Guard(n) !NoOverflow` in this block (only crossing pure nodes).
+            var guard := helios_ir.NoNode
+            var cur := next
+            for cur != helios_ir.NoNode {
+                if g.Op(cur) == helios_ir.Op.Guard && g.InputCount(cur) == 1 && g.Input(cur, 0) == n &&
+                    g.NodeAt(cur).check == helios_ir.CheckKind.NoOverflow {
+                    guard = cur
+                    break
+                }
+                if g.NodeAt(cur).effect != helios_ir.Effect.Pure {
+                    break
+                }
+                cur = g.Next(cur)
+            }
+            if guard == helios_ir.NoNode {
+                n = next
+                continue
+            }
+            // Find matching pure `Int32Add/Sub/Mul/Neg` later in the same block.
+            comm := fop == helios_ir.Op.Int32AddFits || fop == helios_ir.Op.Int32MulFits
+            var arith := helios_ir.NoNode
+            var scan := g.Next(guard)
+            for scan != helios_ir.NoNode {
+                if g.Op(scan) == pure_op {
+                    matched := if is_unary {
+                        g.InputCount(scan) == 1 && g.Input(scan, 0) == in0
+                    } else if g.InputCount(scan) == 2 {
+                        (g.Input(scan, 0) == in0 && g.Input(scan, 1) == in1) ||
+                            (comm && g.Input(scan, 0) == in1 && g.Input(scan, 1) == in0)
+                    } else {
+                        false
+                    }
+                    if matched {
+                        arith = scan
+                        break
+                    }
+                }
+                scan = g.Next(scan)
+            }
+            if arith == helios_ir.NoNode {
+                n = next
+                continue
+            }
+            // Fuse `(n, guard, arith)` into `chk_op` at `guard`'s position.
+            chk := if is_unary {
+                try g.InsertBefore(guard, chk_op, helios_ir.Rep.Int32, [in0][..])
+            } else {
+                try g.InsertBefore(guard, chk_op, helios_ir.Rep.Int32, [in0, in1][..])
+            }
+            gnd := *g.NodeAt(guard)
+            try g.SetCheckKind(chk, gnd.check)
+            try g.SetFrameState(chk, gnd.frame_state)
+            if gnd.site != helios_ir.NoSite {
+                s := g.SiteOf(guard)
+                try g.SetSite(chk, s.code, s.offset)
+            }
+            try g.ReplaceUses(arith, chk)
+            if next == guard {
+                next = g.Next(guard)
+            }
+            if next == arith {
+                next = g.Next(arith)
+            }
+            try g.Remove(arith)
+            try g.Remove(guard)
+            try g.Remove(n)
+            fused += 1
+            n = next
+        }
+    }
+    if fused > 0 {
+        g.CompactForwarding()
+    }
 }
 
 // Strips `RangeRefine` pseudo-ops (`Op.Refine(x, _)`) back to `x`, validating operand and representation invariants.
@@ -269,6 +447,7 @@ HeliosO2PipelineWith[P].StepUnit(mut self, g: mut helios_ir.Graph): layout.Compi
         .Repr {
             var p := try ReprPass.New(self.a, &*g)
             self.work = try PipelineRunLocal(mut p, g, self.limits, self.work)
+            _ = try O2UnboxFrameStates(g)
             self.phase = O2Phase.FoldPre
         }
         .FoldPre {
@@ -294,11 +473,24 @@ HeliosO2PipelineWith[P].StepUnit(mut self, g: mut helios_ir.Graph): layout.Compi
         .BranchPre {
             var p := LinBranchFold.New(self.a, &*g)
             self.work = try PipelineRunLocal(mut p, g, self.limits, self.work)
+            _ = try O2CfgMerge(self.a, g, self.pinned_entries.Items())
+            if (try O2UnboxBoxedPhis(self.a, g, true)) > 0 {
+                _ = try O2UnboxFrameStates(g)
+            }
             self.phase = O2Phase.LoopShapePre
         }
         .LoopShapePre {
             var p := try LoopShape.New(self.a, &*g)
             self.work = try PipelineRunLocal(mut p, g, self.limits, self.work)
+            if GraphHasLoadGlobal(&*g) {
+                var gp := try LoptGlobalPromo.New(self.a, &*g)
+                self.work = try PipelineRunLocal(mut gp, g, self.limits, self.work)
+                if gp.Hoisted() + gp.Promoted() > 0 {
+                    if (try O2UnboxBoxedPhis(self.a, g, true)) > 0 {
+                        _ = try O2UnboxFrameStates(g)
+                    }
+                }
+            }
             self.phase = O2Phase.PeelAndReshape
         }
         .PeelAndReshape {
@@ -308,6 +500,7 @@ HeliosO2PipelineWith[P].StepUnit(mut self, g: mut helios_ir.Graph): layout.Compi
                 var sh := try LoopShape.New(self.a, &*g)
                 self.work = try PipelineRunLocal(mut sh, g, self.limits, self.work)
                 _ = try O2UnboxBoxedPhis(self.a, g, true)
+                _ = try O2UnboxFrameStates(g)
             }
             self.phase = O2Phase.Pea
         }
@@ -321,6 +514,7 @@ HeliosO2PipelineWith[P].StepUnit(mut self, g: mut helios_ir.Graph): layout.Compi
             self.phase = O2Phase.DcePre
         }
         .DcePre {
+            _ = try O2UnboxFrameStates(g)
             var p := try DeadNodes.New(self.a, &*g)
             self.work = try PipelineRunLocal(mut p, g, self.limits, self.work)
             self.phase = O2Phase.Elim
@@ -343,6 +537,7 @@ HeliosO2PipelineWith[P].StepUnit(mut self, g: mut helios_ir.Graph): layout.Compi
         .BranchMid {
             var p := LinBranchFold.New(self.a, &*g)
             self.work = try PipelineRunLocal(mut p, g, self.limits, self.work)
+            _ = try O2CfgMerge(self.a, g, self.pinned_entries.Items())
             self.phase = O2Phase.CopyMid
         }
         .CopyMid {
@@ -395,6 +590,7 @@ HeliosO2PipelineWith[P].StepUnit(mut self, g: mut helios_ir.Graph): layout.Compi
             self.phase = O2Phase.GlobalSink
         }
         .GlobalSink {
+            var sunk := 0
             if self.options.spectre_index_mask && self.bce_proofs.Len() > 0 {
                 nb := g.BlockCount()
                 var skip := self.a.Slice[bool](nb) else { fail layout.CompileError(kind: layout.CompileErrorKind.Limit) }
@@ -405,9 +601,41 @@ HeliosO2PipelineWith[P].StepUnit(mut self, g: mut helios_ir.Graph): layout.Compi
                 }
                 var gs := try LoptGlobalSink.NewWithSkipBlocks(self.a, &*g, skip[..])
                 self.work = try PipelineRunLocal(mut gs, g, self.limits, self.work)
+                sunk = gs.Sunk()
             } else {
                 var gs := try LoptGlobalSink.New(self.a, &*g)
                 self.work = try PipelineRunLocal(mut gs, g, self.limits, self.work)
+                sunk = gs.Sunk()
+            }
+            if sunk > 0 {
+                // Re-run LICM + BCE on the newly safepoint-free inner chunk loops (`eff.safepoint == false`),
+                // hoisting `CheckShape`, `CheckElementsKind`, `OffElements`, `OffStoreLength`, and `CheckBounds`
+                // into `chunk_prep` (100% moving-GC sound because zero safepoints exist inside the chunk!).
+                var sh := try LoopShape.New(self.a, &*g)
+                self.work = try PipelineRunLocal(mut sh, g, self.limits, self.work)
+                var licm := try LoptLicm.NewWithSpectre(self.a, &*g, self.options.spectre_index_mask)
+                self.work = try PipelineRunLocal(mut licm, g, self.limits, self.work)
+                if licm.Moved() > 0 || licm.Hoisted() > 0 {
+                    var elim := try LinRedundancy.New(self.a, &*g, LinScope.Extended)
+                    self.work = try PipelineRunLocal(mut elim, g, self.limits, self.work)
+                }
+                var rr := try RangeRefine.New(self.a, &*g)
+                self.work = try PipelineRunLocal(mut rr, g, self.limits, self.work)
+                var bce2 := try Bce.New(self.a, &*g)
+                self.work = try PipelineRunLocal(mut bce2, g, self.limits, self.work)
+                for pf in bce2.Proofs() {
+                    self.bce_proofs.Push(pf) else { fail layout.CompileError(kind: layout.CompileErrorKind.Limit) }
+                }
+                if self.options.spectre_index_mask && bce2.Proofs().Len() > 0 {
+                    facts := try BceFacts.Build(self.a, &*g)
+                    var search := try BceSearch.New(self.a, g.NodeCount())
+                    for pf in bce2.Proofs() {
+                        if !(try BceRecheck(&facts, &*g, mut search, &pf)) {
+                            fail layout.CompileError.Verify()
+                        }
+                    }
+                }
+                try O2StripRefines(g)
             }
             self.phase = O2Phase.UnrollAndReshape
         }
@@ -451,6 +679,7 @@ HeliosO2PipelineWith[P].StepUnit(mut self, g: mut helios_ir.Graph): layout.Compi
         .BranchPost {
             var p := LinBranchFold.New(self.a, &*g)
             self.work = try PipelineRunLocal(mut p, g, self.limits, self.work)
+            _ = try O2CfgMerge(self.a, g, self.pinned_entries.Items())
             self.phase = O2Phase.EgraphPost
         }
         .EgraphPost {
@@ -458,6 +687,7 @@ HeliosO2PipelineWith[P].StepUnit(mut self, g: mut helios_ir.Graph): layout.Compi
             self.phase = O2Phase.DcePost
         }
         .DcePost {
+            _ = try O2UnboxFrameStates(g)
             var p := try DeadNodes.New(self.a, &*g)
             self.work = try PipelineRunLocal(mut p, g, self.limits, self.work)
             try O2StripRefines(g)
@@ -466,6 +696,8 @@ HeliosO2PipelineWith[P].StepUnit(mut self, g: mut helios_ir.Graph): layout.Compi
         .CopyPost {
             var p := try LinCopyProp.New(self.a, &*g)
             self.work = try PipelineRunLocal(mut p, g, self.limits, self.work)
+            try O2FuseCheckedArith(self.a, g)
+            try O2LowerStoreInit(g)
             self.phase = O2Phase.SplitAndLift
         }
         .SplitAndLift {
@@ -746,6 +978,10 @@ HeliosO2BuildPipeline[L, C, V, P].StepUnit(mut self, g: mut helios_ir.Graph): la
                     max_nodes: self.limits.max_nodes,
                     bta_limit: self.limits.bta_limit,
                 )
+                self.pipe.pinned_entries.Clear()
+                for fr in self.inl.Frames() {
+                    self.pipe.pinned_entries.Push(fr.entry) else { fail helios_ir.LimitError() }
+                }
                 self.pipe.phase = O2Phase.GlobalPromo
                 self.phase = O2BuildPhase.Optimize
             }

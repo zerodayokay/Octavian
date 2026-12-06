@@ -23,6 +23,6 @@ test "object tuning: string targets are in range (T10, T11, T13)" {
     Assert(StringMaxUnits *% 3 < 0x1_0000_0000)
     // T13: `CrumbStride` is `1 << CrumbShift`, a power of two of at least 2 that a 32-bit unit count can reach.
     Assert(CrumbShift > 0 && CrumbShift < 32)
-    // T11: a rope or slice is never shorter than a flat cell's minimum, and a rope is at least one level deep.
-    Assert(RopeMinBytes >= 32 && SliceMinBytes >= 32 && MaxRopeDepth > 0 && FlatInlineMaxBytes > 0)
+    // T11: a rope is at least 13 bytes (like V8 ConsString), a slice at least 32, and a rope depth fits below u16 max.
+    Assert(RopeMinBytes >= 13 && SliceMinBytes >= 32 && MaxRopeDepth > 0 && MaxRopeDepth < 65535 && FlatInlineMaxBytes > 0)
 }

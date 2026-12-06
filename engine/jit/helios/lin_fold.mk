@@ -4,6 +4,7 @@
 
 import helios_ir
 import layout
+import oct_heap.word
 
 /// Constant folding, in stepped form.
 export view struct LinConstFold {
@@ -62,6 +63,86 @@ LinBecomeConst(g: mut helios_ir.Graph, n: helios_ir.NodeId, v: u64): layout.Comp
     return true
 }
 
+// Exact static result of `TagTest(x, #kind)`, or none when dynamic. Respects V8 canonicalization for `BoxFloat64`.
+LinFoldTagTest(g: &helios_ir.Graph, x: helios_ir.NodeId, kind: helios_ir.TagKind): ?bool {
+    if x == helios_ir.NoNode || int(x) >= g.NodeCount() || g.IsDead(x) {
+        return none
+    }
+    nd := g.NodeAt(x)
+    return match nd.op {
+        .BoxInt32 {
+            some(kind == helios_ir.TagKind.Int32 || kind == helios_ir.TagKind.Number)
+        }
+        .BoxUint32 {
+            match kind {
+                .Number { some(true) }
+                .Int32 | .Double { none }
+                _ { some(false) }
+            }
+        }
+        .BoxFloat64 {
+            match kind {
+                .Number { some(true) }
+                .Int32 | .Double {
+                    if g.InputCount(x) == 1 {
+                        y := g.Input(x, 0)
+                        if y != helios_ir.NoNode && int(y) < g.NodeCount() && g.Op(y) == helios_ir.Op.ConstFloat64 {
+                            if LinIsInt32(f64.FromBits(g.NodeAt(y).imm)) {
+                                // Int32-valued doubles stay dynamic (`BoxFloat64` preserves raw double encoding on x64).
+                                none
+                            } else {
+                                some(kind == helios_ir.TagKind.Double)
+                            }
+                        } else {
+                            none
+                        }
+                    } else {
+                        none
+                    }
+                }
+                _ { some(false) }
+            }
+        }
+        .BoxBit {
+            some(kind == helios_ir.TagKind.Boolean)
+        }
+        .BoxIndex {
+            bk := Cast[helios_ir.TagKind](Trunc[u8](nd.imm))
+            some(kind == bk || kind == helios_ir.TagKind.Reference)
+        }
+        .ConstTagged {
+            w := nd.imm
+            if word.IsReference(w) {
+                none
+            } else {
+                res := match kind {
+                    .Int32 { word.IsInt32(w) }
+                    .Double { word.IsDouble(w) }
+                    .Number { word.IsNumber(w) }
+                    .Undefined { word.IsUndefined(w) }
+                    .Null { word.IsNull(w) }
+                    .Nullish { word.IsUndefined(w) || word.IsNull(w) }
+                    .Boolean { word.IsBoolean(w) }
+                    .Hole { w == word.Hole }
+                    .Sentinel { word.IsSentinel(w) }
+                    .Term { word.IsTerm(w) }
+                    .Object | .String | .Symbol | .BigInt | .Reference { false }
+                }
+                some(res)
+            }
+        }
+        _ { none }
+    }
+}
+
+// Signed int32 constant value of `x`, or none.
+LinConstI32(g: &helios_ir.Graph, x: helios_ir.NodeId): ?i32 {
+    if x == helios_ir.NoNode || int(x) >= g.NodeCount() || g.Op(x) != helios_ir.Op.ConstInt32 {
+        return none
+    }
+    return some(Trunc[i32](g.NodeAt(x).imm))
+}
+
 // Folds node `n` if it can; true when it changed the graph. A node an earlier pass forwarded has no use left and is
 // not looked at.
 LinFoldNode(g: mut helios_ir.Graph, n: helios_ir.NodeId): layout.CompileError!bool {
@@ -92,6 +173,108 @@ LinFoldNode(g: mut helios_ir.Graph, n: helios_ir.NodeId): layout.CompileError!bo
         }
         try g.Remove(n)
         return true
+    }
+    if op == helios_ir.Op.TagTest && g.InputCount(n) == 1 {
+        kind := Cast[helios_ir.TagKind](Trunc[u8](g.NodeAt(n).imm))
+        if res := LinFoldTagTest(&*g, g.Input(n, 0), kind) {
+            return try LinBecomeConst(g, n, if res { 1 } else { 0 })
+        }
+    }
+    if op == helios_ir.Op.CheckTag && g.InputCount(n) == 1 {
+        kind := Cast[helios_ir.TagKind](Trunc[u8](g.NodeAt(n).imm))
+        if res := LinFoldTagTest(&*g, g.Input(n, 0), kind) {
+            if res {
+                try g.Remove(n)
+                return true
+            }
+        }
+    }
+    if (op == helios_ir.Op.UnboxInt32 || op == helios_ir.Op.UnboxFloat64 || op == helios_ir.Op.UnboxBit) && g.InputCount(n) == 1 {
+        x := g.Input(n, 0)
+        if x != helios_ir.NoNode && int(x) < g.NodeCount() && !g.IsDead(x) && g.Op(x) == helios_ir.Op.ConstTagged {
+            w := g.NodeAt(x).imm
+            if op == helios_ir.Op.UnboxInt32 && word.IsInt32(w) {
+                return try LinBecomeConst(g, n, u64(Trunc[u32](word.UnboxInt32(w))))
+            }
+            if op == helios_ir.Op.UnboxFloat64 && word.IsNumber(w) {
+                bits := if word.IsInt32(w) { f64(word.UnboxInt32(w)).Bits() } else { word.UnboxDouble(w).Bits() }
+                return try LinBecomeConst(g, n, bits)
+            }
+            if op == helios_ir.Op.UnboxBit && word.IsBoolean(w) {
+                return try LinBecomeConst(g, n, if w == word.True { 1 } else { 0 })
+            }
+        }
+    }
+    if op == helios_ir.Op.ToBoolean && g.InputCount(n) == 1 {
+        x := g.Input(n, 0)
+        if x != helios_ir.NoNode && int(x) < g.NodeCount() && g.Op(x) == helios_ir.Op.BoxBit && g.InputCount(x) == 1 {
+            b := g.Input(x, 0)
+            if b != helios_ir.NoNode && g.RepOf(b) == helios_ir.Rep.Bit {
+                try g.ReplaceUses(n, b)
+                try g.Remove(n)
+                return true
+            }
+        }
+    }
+    if op == helios_ir.Op.BitOr && g.InputCount(n) == 2 {
+        a := g.Input(n, 0)
+        b := g.Input(n, 1)
+        ca := LinConstValue(&*g, a)
+        cb := LinConstValue(&*g, b)
+        if (ca.IsSome() && (ca else { 0 }) != 0) || (cb.IsSome() && (cb else { 0 }) != 0) {
+            return try LinBecomeConst(g, n, 1)
+        }
+        if ca.IsSome() && (ca else { 1 }) == 0 && b != helios_ir.NoNode {
+            try g.ReplaceUses(n, b)
+            try g.Remove(n)
+            return true
+        }
+        if cb.IsSome() && (cb else { 1 }) == 0 && a != helios_ir.NoNode {
+            try g.ReplaceUses(n, a)
+            try g.Remove(n)
+            return true
+        }
+    }
+    if op == helios_ir.Op.BitAnd && g.InputCount(n) == 2 {
+        a := g.Input(n, 0)
+        b := g.Input(n, 1)
+        ca := LinConstValue(&*g, a)
+        cb := LinConstValue(&*g, b)
+        if (ca.IsSome() && (ca else { 1 }) == 0) || (cb.IsSome() && (cb else { 1 }) == 0) {
+            return try LinBecomeConst(g, n, 0)
+        }
+        if ca.IsSome() && (ca else { 0 }) != 0 && b != helios_ir.NoNode {
+            try g.ReplaceUses(n, b)
+            try g.Remove(n)
+            return true
+        }
+        if cb.IsSome() && (cb else { 0 }) != 0 && a != helios_ir.NoNode {
+            try g.ReplaceUses(n, a)
+            try g.Remove(n)
+            return true
+        }
+    }
+    if op == helios_ir.Op.Int32MulNotMinusZero && g.InputCount(n) == 2 {
+        a := g.Input(n, 0)
+        b := g.Input(n, 1)
+        ca := LinConstI32(&*g, a)
+        cb := LinConstI32(&*g, b)
+        if a == b || (ca.IsSome() && (ca else { 0 }) > 0) || (cb.IsSome() && (cb else { 0 }) > 0) {
+            return try LinBecomeConst(g, n, 1)
+        }
+    }
+    if op == helios_ir.Op.Int32DivNotMinusZero && g.InputCount(n) == 2 {
+        ca := LinConstI32(&*g, g.Input(n, 0))
+        cb := LinConstI32(&*g, g.Input(n, 1))
+        if (cb.IsSome() && (cb else { 0 }) > 0) || (ca.IsSome() && (ca else { 0 }) != 0) {
+            return try LinBecomeConst(g, n, 1)
+        }
+    }
+    if op == helios_ir.Op.Int32ModNotMinusZero && g.InputCount(n) == 2 {
+        ca := LinConstI32(&*g, g.Input(n, 0))
+        if ca.IsSome() && (ca else { -1 }) >= 0 {
+            return try LinBecomeConst(g, n, 1)
+        }
     }
     info := helios_ir.Info(op)
     check := LinCheckOf(op)

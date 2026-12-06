@@ -210,7 +210,10 @@ BacktrackAlloc.FieldRecipe(&self, f: &helios_ir.MachFunc, g: &helios_ir.Graph, d
     if self.IsRemat(w) {
         return helios_ir.Recipe.Constant(f.VregAt(w).konst)
     }
-    loc := self.ReportedAt(w, point)
+    var loc := self.ReportedAt(w, point)
+    if loc.IsNone() && f.VregAt(w).konst != helios_ir.NoConst {
+        return helios_ir.Recipe.Constant(f.VregAt(w).konst)
+    }
     if loc.IsNone() {
         // OCT: Unsupported (a Remat field's value is dead at the exit).
         fail BtaUnsupported()

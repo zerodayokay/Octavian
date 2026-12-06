@@ -157,6 +157,196 @@ ReprEncodingUses(g: &helios_ir.Graph, a: &Arena): layout.CompileError![]bool fro
     return sensitive[..]
 }
 
+// True when operand `k` of `u` passes its value on unchanged without crossing a `Phi` cycle, for bounded DAG
+// truncation propagation.
+ReprPassesOnNoPhi(g: &helios_ir.Graph, u: helios_ir.NodeId, k: int): bool {
+    return match g.Op(u) {
+        .Copy | .BoxInt32 | .UnboxInt32 { k == 0 }
+        .Select { k == 1 || k == 2 }
+        _ { false }
+    }
+}
+
+// Maximum exact integer magnitude in IEEE-754 double (`2^53`) and worst-case signed int32 magnitude (`2^31`).
+const ReprMaxExactDouble: u64 = 9_007_199_254_740_992
+const ReprMaxInt32Mag: u64 = 2_147_483_648
+const ReprMaxTruncRounds: int = 8
+
+// Computes an upper bound on the exact integer magnitude of node `n` if `n` and its acyclic arithmetic ancestors
+// compute in exact IEEE-754 integer arithmetic instead of throwing on 32-bit overflow. Never crosses `Phi` nodes
+// so cycles are impossible; sets `can_absorb[n]` iff `n` is a wrappable checked arithmetic op whose result stays
+// within `2^53` even when its candidate ancestors also wrap.
+ReprCalcExactMag(g: &helios_ir.Graph, n: helios_ir.NodeId, state: mut []u8, cand_mag: mut []u64, can_absorb: mut []bool): u64 {
+    if n == helios_ir.NoNode || int(n) >= state.Len() || !helios_ir.IsLiveNode(g, n) {
+        return ReprMaxInt32Mag
+    }
+    st := state[int(n)]
+    if st == 2 {
+        return cand_mag[int(n)]
+    }
+    if st == 1 {
+        return ReprMaxInt32Mag
+    }
+    state[int(n)] = 1
+    var mag := ReprMaxInt32Mag
+    match g.Op(n) {
+        .ConstInt32 {
+            ci := i64(Trunc[i32](g.NodeAt(n).imm))
+            mag = if ci < 0 { Cast[u64](-ci) } else { Cast[u64](ci) }
+        }
+        .Copy | .BoxInt32 | .UnboxInt32 {
+            if g.InputCount(n) >= 1 {
+                mag = ReprCalcExactMag(g, g.Input(n, 0), state, cand_mag, can_absorb)
+            }
+        }
+        .Select {
+            if g.InputCount(n) >= 3 {
+                m1 := ReprCalcExactMag(g, g.Input(n, 1), state, cand_mag, can_absorb)
+                m2 := ReprCalcExactMag(g, g.Input(n, 2), state, cand_mag, can_absorb)
+                mag = if m1 > m2 { m1 } else { m2 }
+            }
+        }
+        .Int32AddChecked | .Int32SubChecked {
+            if g.InputCount(n) == 2 {
+                ma := ReprCalcExactMag(g, g.Input(n, 0), state, cand_mag, can_absorb)
+                mb := ReprCalcExactMag(g, g.Input(n, 1), state, cand_mag, can_absorb)
+                if ma <= ReprMaxExactDouble && mb <= ReprMaxExactDouble - ma {
+                    mag = ma + mb
+                    can_absorb[int(n)] = true
+                }
+            }
+        }
+        .Int32MulChecked {
+            if g.InputCount(n) == 2 {
+                a := g.Input(n, 0)
+                b := g.Input(n, 1)
+                ma := ReprCalcExactMag(g, a, state, cand_mag, can_absorb)
+                mb := ReprCalcExactMag(g, b, state, cand_mag, can_absorb)
+                // Only propagate truncation through constant-multiplier multiplies whose exact product stays <= 2^53.
+                has_small := ReprSmallConst(g, a) || ReprSmallConst(g, b)
+                if has_small && ma <= ReprMaxExactDouble && mb <= ReprMaxExactDouble && (mb == 0 || ma <= ReprMaxExactDouble / mb) {
+                    mag = ma * mb
+                    can_absorb[int(n)] = true
+                }
+            }
+        }
+        _ {}
+    }
+    cand_mag[int(n)] = mag
+    state[int(n)] = 2
+    return mag
+}
+
+// Marks `n` false in `out` and pushes it to `work`, once.
+ReprClearBool(n: helios_ir.NodeId, out: mut []bool, work: mut List[helios_ir.NodeId]): layout.CompileError!void {
+    if !out[int(n)] {
+        return
+    }
+    out[int(n)] = false
+    work.Push(n) else { fail LatOom() }
+}
+
+// Iteratively propagates 32-bit truncation through acyclic bounded (`<= 2^53`) chains of `Int32AddChecked`,
+// `Int32SubChecked`, and small-constant `Int32MulChecked` into `trunc_out`. As each outer checked op becomes
+// wrapped (pure), its frame state disappears, unblocking earlier nodes in the same expression tree (e.g.
+// `((s + i * 3) - (i >> 1)) | 0`). Never propagates across `Phi` nodes.
+ReprBoundedTruncPropagate(a: &Arena, g: &helios_ir.Graph, nn: int, proven: []bool, trunc_out: mut []bool): layout.CompileError!void {
+    if nn == 0 {
+        return
+    }
+    var state := a.Slice[u8](nn) else { fail LatOom() }
+    var cand_mag := a.Slice[u64](nn) else { fail LatOom() }
+    var can_absorb := a.Slice[bool](nn) else { fail LatOom() }
+    var wrapped := a.Slice[bool](nn) else { fail LatOom() }
+    var any_wrapped := false
+    for i in 0..nn {
+        n := Trunc[u32](i)
+        if helios_ir.IsLiveNode(g, n) {
+            _ = ReprCalcExactMag(g, n, state, cand_mag, can_absorb)
+            if trunc_out[i] && ReprWrapOf(g, n).IsSome() {
+                wrapped[i] = true
+                any_wrapped = true
+            }
+        }
+    }
+    if !any_wrapped {
+        return
+    }
+    var obs := a.Slice[bool](nn) else { fail LatOom() }
+    var fs_done := a.Slice[bool](g.FrameStateCount()) else { fail LatOom() }
+    var next_trunc := a.Slice[bool](nn) else { fail LatOom() }
+    var work := List[helios_ir.NodeId].New(a)
+    for _ in 0..ReprMaxTruncRounds {
+        obs.Fill(false)
+        fs_done.Fill(false)
+        for i in 0..nn {
+            u := Trunc[u32](i)
+            if !helios_ir.IsLiveNode(g, u) || proven[i] || wrapped[i] {
+                continue
+            }
+            nd := g.NodeAt(u)
+            if nd.frame_state == helios_ir.NoFrameState || !helios_ir.Info(nd.op).CanExit() {
+                continue
+            }
+            var fs := nd.frame_state
+            for fs != helios_ir.NoFrameState && !fs_done[int(fs)] {
+                fs_done[int(fs)] = true
+                for k in 0..int(g.FrameStateAt(fs).nvalues) {
+                    v := g.FrameStateValue(fs, k)
+                    if v != helios_ir.NoNode && int(v) < nn {
+                        obs[int(v)] = true
+                    }
+                }
+                fs = g.FrameStateAt(fs).parent
+            }
+        }
+        next_trunc.Fill(true)
+        work.Clear()
+        for i in 0..nn {
+            u := Trunc[u32](i)
+            if !helios_ir.IsLiveNode(g, u) {
+                next_trunc[i] = false
+                continue
+            }
+            if obs[i] {
+                try ReprClearBool(u, next_trunc, mut work)
+            }
+            if proven[i] {
+                continue
+            }
+            absorbs := wrapped[i] && can_absorb[i]
+            for k in 0..g.InputCount(u) {
+                x := g.Input(u, k)
+                if x == helios_ir.NoNode || int(x) >= nn || !helios_ir.IsLiveNode(g, x) {
+                    continue
+                }
+                if !ReprTruncates(g, u, k) && !absorbs && !ReprPassesOnNoPhi(g, u, k) {
+                    try ReprClearBool(x, next_trunc, mut work)
+                }
+            }
+        }
+        for v := work.Pop() {
+            for k in 0..g.InputCount(v) {
+                x := g.Input(v, k)
+                if x != helios_ir.NoNode && int(x) < nn && ReprPassesOnNoPhi(g, v, k) {
+                    try ReprClearBool(x, next_trunc, mut work)
+                }
+            }
+        }
+        var newly := 0
+        for i in 0..nn {
+            if !wrapped[i] && next_trunc[i] && can_absorb[i] && ReprWrapOf(g, Trunc[u32](i)).IsSome() {
+                wrapped[i] = true
+                trunc_out[i] = true
+                newly += 1
+            }
+        }
+        if newly == 0 {
+            break
+        }
+    }
+}
+
 ReprEncodingMark(n: helios_ir.NodeId, sensitive: mut []bool, work: mut List[helios_ir.NodeId]): layout.CompileError!void {
     if int(n) < sensitive.Len() && !sensitive[int(n)] {
         sensitive[int(n)] = true

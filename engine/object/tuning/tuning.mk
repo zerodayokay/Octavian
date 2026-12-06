@@ -37,7 +37,7 @@ export const DictMaxChainProperties: u16 = 128
 export const DictMaxChildren: u32 = 64
 
 /// A prototype receiving this many layout changes goes to dictionary mode (S18; a target).
-export const DictPrototypeLayoutChanges: u32 = 32
+export const DictPrototypeLayoutChanges: u32 = 512
 
 /// Under the shape stress mode, every this-many-th object goes to dictionary mode at once (S16; a target).
 export const StressDictionaryEvery: u32 = 4
@@ -71,10 +71,10 @@ export const ElementsMinGrowCap: u32 = 4
 export const StringMaxUnits: u64 = (1 << 30) - 25
 
 /// T11: a concatenation shorter than this many bytes copies into a flat string (a target).
-export const RopeMinBytes: u64 = 32
+export const RopeMinBytes: u64 = 13
 
-/// T11: the deepest rope (a target).
-export const MaxRopeDepth: u16 = 64
+/// T11: the deepest rope (a target; 65534 leaves room for `MaxRopeDepth + 1` in `u16` and terminates `steps <= MaxRopeDepth`).
+export const MaxRopeDepth: u16 = 65534
 
 /// T11: a slice shorter than this many bytes is copied (a target).
 export const SliceMinBytes: u64 = 32

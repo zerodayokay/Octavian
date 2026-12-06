@@ -119,11 +119,11 @@ LiveTierState.TierUpAndInstallGlint(mut self, env: mut runtime.Env, fn_index: u3
     onerr { _ = env.code.CancelCodeObjectReservation(resv) }
 
     ic_slots := if rec.slots.Len() > 0 { rec.slots.Len() } else { 1 }
-    var ic_words := List[u64].New(self.a)
-    ic_words.Resize(ic_slots * 2, 0) else {
+    ic_words := NewAtomicU64Slice(self.a, ic_slots * 2)
+    if ic_words.Len() < ic_slots * 2 {
         fail layout.CompileError(kind: layout.CompileErrorKind.Limit)
     }
-    ic_table_addr := u64(raw.Addr(raw.Of(&ic_words.Items()[0])))
+    ic_table_addr := u64(raw.Addr(raw.Of(&ic_words[0])))
 
     input := glint.GlintCompileInput(
         function_index: fn_index,
@@ -164,10 +164,11 @@ LiveTierState.TierUpAndInstallGlint(mut self, env: mut runtime.Env, fn_index: u3
     self.owned_codes.Push(0) else { fail layout.CompileError(kind: layout.CompileErrorKind.Limit) }
     _ = self.owned_codes.Pop()
     empty_smap := self.a.Slice[u32](0) else { fail layout.CompileError(kind: layout.CompileErrorKind.Limit) }
+    empty_ic := NewAtomicU64Slice(self.a, 0)
     self.glint_fns.Push(LiveGlintFn(
         fn_index: 0, code_index: 0,
         range: vm.CodeRange(start: 0, end: 0, code_index: 0, cluster_id: 0),
-        osr_entry: 0, ic_table: List[u64].New(self.a), smap_words: empty_smap[..], stack_bytes: 0, retired: false, freed: false,
+        osr_entry: 0, ic_table: empty_ic, smap_words: empty_smap[..], stack_bytes: 0, retired: false, freed: false,
     )) else { fail layout.CompileError(kind: layout.CompileErrorKind.Limit) }
     _ = self.glint_fns.Pop()
 
@@ -562,9 +563,11 @@ LiveTierState.AttachGlobalIcAt(mut self, env: mut runtime.Env, fn_idx: u32, pc: 
     if cell_addr == 0 {
         return
     }
-    ic_slice := self.glint_fns.ItemsMut()[gf_i].ic_table.ItemsMut()
-    ic_slice[site * 2] = cell_addr
-    ic_slice[site * 2 + 1] = u64(env.s.agent_cx.realm)
+    ic_slice := self.glint_fns[gf_i].ic_table
+    // release; pairs with the acquire in EmitGlintGetGlobal (publishes `cell_addr` before `realm` is observed).
+    ic_slice[site * 2].Store(cell_addr, atomic.Release)
+    // release; pairs with the acquire in EmitGlintGetGlobal (`realm` at `site*2+1` guards the paired `cell_addr`).
+    ic_slice[site * 2 + 1].Store(u64(env.s.agent_cx.realm), atomic.Release)
 }
 
 struct LiveOnHotArgs {
@@ -579,7 +582,7 @@ LiveTierState.FindOrAddHot(mut self, fn_idx: u32): ?int {
             return some(i)
         }
     }
-    self.hot_fns.Push(LiveHotEntry(calls: List[LiveCallSite].New(self.a), fn_index: fn_idx, ticks: 0, glint_refills: 0, failures: 0, helios_failures: 0, helios_tier: 0, compiled: false)) else {
+    self.hot_fns.Push(LiveHotEntry(calls: List[LiveCallSite].New(self.a), fn_index: fn_idx, ticks: 0, glint_refills: 0, failures: 0, helios_failures: 0, helios_tier: 0, compiled: false, helios_entry_failed: false)) else {
         return none
     }
     return some(self.hot_fns.Len() - 1)
@@ -713,6 +716,7 @@ LiveTierOnHot(ctx: uint, env: mut runtime.Env, fn_idx: u32, ticks: u32, loop_pc:
                             u64(0)
                         }
                         if hosr != 0 {
+                            st.TryInstallHeliosEntryFromOsr(e, hi, a.fn_idx, h_mode)
                             return LiveHookOut.Addr(v: Trunc[uint](hosr))
                         }
                     }
@@ -736,7 +740,10 @@ LiveTierOnHot(ctx: uint, env: mut runtime.Env, fn_idx: u32, ticks: u32, loop_pc:
                     hosr := st.TierUpAndInstallHeliosOsr(e, a.fn_idx, a.loop_pc, h_mode) else { u64(0) }
                     if hosr != 0 {
                         st.hot_fns[hi].compiled = true
-                        st.hot_fns[hi].helios_tier = tier_tag
+                        st.TryInstallHeliosEntryFromOsr(e, hi, a.fn_idx, h_mode)
+                        if st.hot_fns[hi].helios_tier == 0 {
+                            st.hot_fns[hi].helios_tier = tier_tag
+                        }
                         return LiveHookOut.Addr(v: Trunc[uint](hosr))
                     }
                 } else {

@@ -16,16 +16,134 @@ import oct_heap.cage
 import oct_heap.trusted
 import oct_heap.word
 import oct_object.cell
+import oct_object.elements
 import oct_object.exotic
 import oct_object.prop
 import oct_object.realm
 import oct_object.shape
 import oct_object.string
+import oct_object.tuning
 import std.atomic
 import std.runtime
 
+/// Returns true when `new_sid` is the exact post-`SlackTracker` settled twin of pre-slack shape `old_sid`:
+/// identical ordinary-object prototype, flags, and transition chain, with `old_sid` at `SlackInitialInlineCap`
+/// and `new_sid` settled at a different `inline_cap`. Bounded O(prop_count <= 64), zero allocations.
+export IsSlackSettledReplacement(ss: &shape.ShapeSpace, old_sid: u32, new_sid: u32): bool {
+    if old_sid == 0 || new_sid == 0 || old_sid == new_sid {
+        return false
+    }
+    old_rec := ss.GetShape(old_sid)
+    new_rec := ss.GetShape(new_sid)
+    if !old_rec.IsValid() || !new_rec.IsValid() {
+        return false
+    }
+    if old_rec.instance_type != shape.InstanceOrdinary || new_rec.instance_type != shape.InstanceOrdinary {
+        return false
+    }
+    if old_rec.inline_cap != tuning.SlackInitialInlineCap || new_rec.inline_cap == tuning.SlackInitialInlineCap {
+        return false
+    }
+    if old_rec.internal_words != new_rec.internal_words ||
+        old_rec.prototype != new_rec.prototype ||
+        old_rec.realm_subspace != new_rec.realm_subspace ||
+        old_rec.flags != new_rec.flags ||
+        old_rec.prop_count != new_rec.prop_count ||
+        old_rec.prop_count > u16(shape.MaxInlineCap) {
+        return false
+    }
+    var cur_old := old_sid
+    var cur_new := new_sid
+    for _ in 0..(Cast[int](shape.MaxInlineCap) + 1) {
+        a := ss.GetShape(cur_old)
+        b := ss.GetShape(cur_new)
+        if !a.IsValid() || !b.IsValid() {
+            return false
+        }
+        if a.transition_kind != b.transition_kind ||
+            a.transition_key != b.transition_key ||
+            a.transition_attrs != b.transition_attrs ||
+            a.prop_count != b.prop_count {
+            return false
+        }
+        if a.parent == 0 && b.parent == 0 {
+            return a.instance_type == b.instance_type &&
+                a.internal_words == b.internal_words &&
+                a.prototype == b.prototype &&
+                a.realm_subspace == b.realm_subspace &&
+                a.flags == b.flags
+        }
+        if a.parent == 0 || b.parent == 0 {
+            return false
+        }
+        cur_old = a.parent
+        cur_new = b.parent
+    }
+    return false
+}
+
+/// Returns true when `failing_shape` is a settled `SlackTracker` replacement for an existing pre-slack entry
+/// at Ray property IC site `(fn_index, pc)` in the active realm (`V2`: avoids poisoning `CheckKind.Shape` ledger).
+export IsRaySiteSlackReplacement(env: &Env, fn_index: u32, pc: u32, failing_shape: u32): bool {
+    if failing_shape == 0 {
+        return false
+    }
+    sites := env.jobs.ray_ic.props.Items()
+    if sites.Len() == 0 {
+        return false
+    }
+    slot := InlineSlot(fn_index, pc, u32(ic.PropIcCap - 1))
+    site := sites[slot]
+    if site.fn_index != fn_index || site.pc != pc || site.realm_id != env.realm.Id() || site.megamorphic {
+        return false
+    }
+    for i in 0..Cast[int](site.count) {
+        if IsSlackSettledReplacement(env.ss, site.entries[i].shape_id, failing_shape) {
+            return true
+        }
+    }
+    return false
+}
+
+// Attaches `ent` into `ray_ic`, replacing any stale pre-slack twin shape in place so settling never causes
+// monomorphic->2-arm demotion or 4-shape->megamorphic blowup at call #8.
+AttachRayPropEntry(
+    ss: &shape.ShapeSpace,
+    ray_ic: mut ic.RayIcCache,
+    slot: int,
+    fn_index: u32,
+    pc: u32,
+    atom: u32,
+    rid: u32,
+    ent: ic.PropIcEntry,
+) {
+    var replace_sid: u32 = 0
+    if ent.shape_id != 0 && slot >= 0 && slot < ray_ic.props.Len() {
+        site := ray_ic.props.Items()[slot]
+        if site.fn_index == fn_index && site.pc == pc && site.key_atom == atom && site.realm_id == rid && !site.megamorphic {
+            n := Cast[int](site.count)
+            var exact := false
+            for i in 0..n {
+                if site.entries[i].shape_id == ent.shape_id {
+                    exact = true
+                    break
+                }
+            }
+            if !exact {
+                for i in 0..n {
+                    if IsSlackSettledReplacement(ss, site.entries[i].shape_id, ent.shape_id) {
+                        replace_sid = site.entries[i].shape_id
+                        break
+                    }
+                }
+            }
+        }
+    }
+    ray_ic.AttachPropEntryReplacing(slot, fn_index, pc, atom, rid, ent, replace_sid)
+}
+
 // Plain IC shape predicate matching `ic/attach.IsPlainIcShape` (rejects dictionary, exotic-get, unstable,
-// Proxy, mapped arguments, WindowProxy, ModuleNamespace, SharedStruct/Array, Mutex/Condition).
+// Proxy, GlobalObject, mapped arguments, WindowProxy, ModuleNamespace, SharedStruct/Array, Mutex/Condition).
 IsPlainRayIcShape(rec: &trusted.ShapeRecord): bool {
     if !rec.IsValid() {
         return false
@@ -35,6 +153,7 @@ IsPlainRayIcShape(rec: &trusted.ShapeRecord): bool {
     }
     t := rec.instance_type
     if t == cell.InstanceProxy ||
+        t == cell.InstanceGlobalObject ||
         t == cell.InstanceMappedArguments ||
         t == cell.InstanceWindowProxy ||
         t == cell.InstanceModuleNamespace ||
@@ -47,6 +166,15 @@ IsPlainRayIcShape(rec: &trusted.ShapeRecord): bool {
     return true
 }
 
+/// True when `rec` is a same-realm plain promotable prototype shape safe for `PropKindAddInline` VC3 guards (`B2`):
+/// rejects `InstanceGlobalObject`, all non-plain exotic/shared instance types, `ShapeFlagNoTransitions`, and
+/// cross-realm shapes (`rec.realm_subspace != subspace`).
+export IsPlainAddInlineProtoShape(rec: &trusted.ShapeRecord, subspace: u16): bool {
+    return IsPlainRayIcShape(rec) &&
+        (rec.flags & shape.ShapeFlagNoTransitions) == 0 &&
+        rec.realm_subspace == subspace
+}
+
 IsValidRayWindowProxy(rec: &trusted.ShapeRecord): bool {
     return rec.IsValid() &&
         rec.instance_type == exotic.InstanceWindowProxy &&
@@ -56,7 +184,8 @@ IsValidRayWindowProxy(rec: &trusted.ShapeRecord): bool {
         (rec.flags & shape.ShapeFlagDictionary) == 0
 }
 
-HasValidRayHeader(bt: &trusted.BlockTable, obj: u32): bool {
+/// Validates that cage object index `obj` has an HV4-accessible header before reading `OffShapeId` (`B2`).
+export HasValidRayHeader(bt: &trusted.BlockTable, obj: u32): bool {
     return obj != 0 && bt.CheckCellAccess(obj, cage.OffShapeId, 4, cage.ObjectHeaderBytes) == cage.Hv4Status.Ok
 }
 
@@ -388,11 +517,25 @@ TryAttachRayGetNamed(
         return
     }
 
-    // 3. Plain own data property (inline or overflow).
+    // 3. Plain own data property (inline or overflow), including exotic Array `.length` (`elements.OffArrayLength`).
     if !IsPlainRayIcShape(&rec) {
         return
     }
     if rec.instance_type == shape.InstanceArray && atom == names.length {
+        if rec.internal_words >= 1 {
+            var ent := ic.EmptyPropIcEntry
+            ent.kind = ic.PropKindOwnInline
+            ent.shape_id = sid
+            ent.cell_size = Trunc[u32](cell.ObjectCellSize(u32(rec.internal_words), u32(rec.inline_cap)))
+            ent.byte_off = Trunc[u32](elements.OffArrayLength)
+            // Keep `writable = false` so `FastSetNamedHit` / `FastMegaSet` never bypass `ArraySetLength`.
+            ent.writable = false
+            AttachRayPropEntry(ss, mut jobs.ray_ic, slot, fn_index, pc, atom, rid, ent)
+            jobs.ray_ic.StoreMegaProp(ic.MegaPropEntry(
+                shape_id: sid, key_atom: atom, realm_id: rid, kind: ent.kind,
+                writable: false, cell_size: ent.cell_size, byte_off: ent.byte_off, overflow_idx: 0,
+            ))
+        }
         return
     }
     if found := ss.LookupOwn(sid, &rec, k.Index(), k.hash).found {
@@ -411,7 +554,7 @@ TryAttachRayGetNamed(
             ent.kind = ic.PropKindOwnOverflow
             ent.overflow_idx = loc.overflow_slot_index
         }
-        jobs.ray_ic.AttachPropEntry(slot, fn_index, pc, atom, rid, ent)
+        AttachRayPropEntry(ss, mut jobs.ray_ic, slot, fn_index, pc, atom, rid, ent)
         if atom != names.prototype && rec.instance_type != cell.InstanceGlobalObject {
             jobs.ray_ic.StoreMegaProp(ic.MegaPropEntry(
                 shape_id: sid, key_atom: atom, realm_id: rid, kind: ent.kind,
@@ -444,7 +587,7 @@ TryAttachRayGetNamed(
                     ent.proto_intrinsic = Trunc[u16](realm.IntrinsicIndex(intr)) +% 1
                 }
             }
-            jobs.ray_ic.AttachPropEntry(slot, fn_index, pc, atom, rid, ent)
+            AttachRayPropEntry(ss, mut jobs.ray_ic, slot, fn_index, pc, atom, rid, ent)
             return
         }
         if !word.IsObject(p) || hop >= ic.MaxRayProtoHops {
@@ -485,7 +628,7 @@ TryAttachRayGetNamed(
                 ent.kind = ic.PropKindProtoOverflow
                 ent.overflow_idx = loc.overflow_slot_index
             }
-            jobs.ray_ic.AttachPropEntry(slot, fn_index, pc, atom, rid, ent)
+            AttachRayPropEntry(ss, mut jobs.ray_ic, slot, fn_index, pc, atom, rid, ent)
             return
         }
         cur_rec = p_rec
@@ -715,12 +858,12 @@ TryAttachRaySetNamed(env: mut Env, fn_index: u32, pc: u32, obj_val: word.Value, 
         after_rec.transition_key == u64(atom) &&
         (after_rec.flags & shape.ShapeFlagIsPrototype) == 0 {
         before_rec := env.ss.GetShape(before_sid)
-        if IsPlainRayIcShape(&before_rec) && (before_rec.flags & shape.ShapeFlagExtensible) != 0 && (before_rec.flags & shape.ShapeFlagIsPrototype) == 0 {
+        subspace := env.realm.Subspace()
+        if IsPlainAddInlineProtoShape(&before_rec, subspace) && (before_rec.flags & shape.ShapeFlagExtensible) != 0 && (before_rec.flags & shape.ShapeFlagIsPrototype) == 0 {
             prop_slot := u32(before_rec.prop_count)
             loc := shape.ResolveSlot(&before_rec, prop_slot)
             if loc.is_inline {
-                // Verify every prototype up to `null` is plain and absent of `atom`, promoting prototypes so
-                // any future prototype mutation bumps `proto_version`.
+                // Verify every prototype up to `null` is same-realm, plain, non-global, and absent of `atom` (`B2`).
                 var proto_shapes: [ic.MaxRayProtoHops]u32 = [0; ic.MaxRayProtoHops]
                 var cur_rec := before_rec
                 var chain_len: int = 0
@@ -745,7 +888,7 @@ TryAttachRaySetNamed(env: mut Env, fn_index: u32, pc: u32, obj_val: word.Value, 
                     }
                     p_sid := c2.bt.CellLoadShapeId(c2.c, p_idx, cage.ObjectHeaderBytes)
                     p_rec := env.ss.GetShape(p_sid)
-                    if !IsPlainRayIcShape(&p_rec) {
+                    if !IsPlainAddInlineProtoShape(&p_rec, subspace) {
                         ok = false
                         break
                     }
@@ -772,7 +915,7 @@ TryAttachRaySetNamed(env: mut Env, fn_index: u32, pc: u32, obj_val: word.Value, 
                     ent.writable = true
                     ent.proto_version = env.realm.ProtoVersion()
                     ent.proto_shapes = proto_shapes
-                    env.jobs.ray_ic.AttachPropEntry(slot, fn_index, pc, atom, rid, ent)
+                    AttachRayPropEntry(env.ss, mut env.jobs.ray_ic, slot, fn_index, pc, atom, rid, ent)
                     return
                 }
             }
@@ -798,7 +941,7 @@ TryAttachRaySetNamed(env: mut Env, fn_index: u32, pc: u32, obj_val: word.Value, 
         ent.kind = ic.PropKindOwnOverflow
         ent.overflow_idx = loc.overflow_slot_index
     }
-    env.jobs.ray_ic.AttachPropEntry(slot, fn_index, pc, atom, rid, ent)
+    AttachRayPropEntry(env.ss, mut env.jobs.ray_ic, slot, fn_index, pc, atom, rid, ent)
     if atom != env.names.prototype && after_rec.instance_type != cell.InstanceGlobalObject {
         env.jobs.ray_ic.StoreMegaProp(ic.MegaPropEntry(
             shape_id: after_sid, key_atom: atom, realm_id: rid, kind: ent.kind,
@@ -923,7 +1066,7 @@ export RayEnvOps.MissDefineNamedAtom(env: mut Env, fp: u64, fn_index: u32, pc: u
                             ent.cell_size = Trunc[u32](cell.ObjectCellSize(u32(before_rec.internal_words), u32(before_rec.inline_cap)))
                             ent.byte_off = Trunc[u32](loc.inline_byte_offset)
                             ent.writable = true
-                            env.jobs.ray_ic.AttachPropEntry(slot, fn_index, pc, atom, env.realm.Id(), ent)
+                            AttachRayPropEntry(env.ss, mut env.jobs.ray_ic, slot, fn_index, pc, atom, env.realm.Id(), ent)
                         }
                     }
                 }
