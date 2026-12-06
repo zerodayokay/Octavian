@@ -4,13 +4,13 @@
 # simulation, and end-to-end JS/TS execution on both Windows and Linux.
 #
 # What: three parallel jobs on GitHub-hosted runners:
-#   - check-fmt (ubuntu-latest): `mk fmt --check`, `mk check --all-targets`,
+#   - check-fmt (ubuntu-24.04): `mk fmt --check`, `mk check --all-targets`,
 #     `oct_perimeter`, `oct_lint --baseline tests/lint/carried-baseline.txt`,
 #     `oct_helios_rules --check`, and `tools/workspace/layout.py` drift check.
 #   - test-windows (windows-latest): full workspace `mk test ./...`, `oct_header
 #     check`, `oct_abitest`, `oct_cagetest` (`--self-test` & `--planted-fail`),
 #     `oct_fuzzdrive replay`, `oct_protosim sim`, and the 55/55 smoke suite.
-#   - test-linux (ubuntu-latest): `mk check --all-targets`, core engine and
+#   - test-linux (ubuntu-24.04): `mk check --all-targets`, core engine and
 #     shell `mk test`, `oct_perimeter`, `oct_fuzzdrive replay`, and the 55/55
 #     smoke suite.
 #
@@ -38,8 +38,8 @@ env:
 
 jobs:
   check-fmt:
-    name: Format, lint & perimeter (ubuntu-latest)
-    runs-on: ubuntu-latest
+    name: Format, lint & perimeter (ubuntu-24.04)
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -380,8 +380,8 @@ jobs:
           '@ | python -I -X utf8 - ./octavian.exe
 
   test-linux:
-    name: Build & test (ubuntu-latest)
-    runs-on: ubuntu-latest
+    name: Build & test (ubuntu-24.04)
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

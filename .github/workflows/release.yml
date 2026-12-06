@@ -11,7 +11,7 @@
 #     verifies the 55/55 smoke suite, and packages
 #     `octavian-<version>-x86_64-windows.zip` with `octavian.h`, `LICENSE`, and
 #     `CHANGELOG.md`.
-#   - build-linux (ubuntu-latest): builds `--release` `octavian`,
+#   - build-linux (ubuntu-24.04): builds `--release` `octavian`,
 #     `liboctavianjs.so` (+ SONAME `liboctavianjs.so.1`), and
 #     `liboctavianjs_static.a`, verifies the 55/55 smoke suite, and packages
 #     `octavian-<version>-x86_64-linux.tar.gz` with `octavian.h`, `LICENSE`,
@@ -51,7 +51,7 @@ env:
 jobs:
   preflight:
     name: Preflight release checks
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -286,7 +286,7 @@ jobs:
   build-linux:
     name: Build release (x86_64-linux)
     needs: preflight
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     outputs:
       archive: ${{ steps.package.outputs.archive }}
@@ -459,7 +459,7 @@ jobs:
   checksums:
     name: Verify archives & write SHA256SUMS.txt
     needs: [preflight, build-windows, build-linux]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
       sums_sha256: ${{ steps.sums.outputs.sums_sha256 }}
@@ -512,7 +512,7 @@ jobs:
     name: Draft GitHub Release
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: [preflight, build-windows, build-linux, checksums]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
