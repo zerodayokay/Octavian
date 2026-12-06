@@ -166,7 +166,7 @@ int main(void) {
 
 ### Prerequisites
 
-- **Mk 0.9.0 or newer** (see the [Mk installation guide](https://github.com/zerodayokay/Mk-Lang#getting-started)).
+- **Mk 0.9.1 or newer** (see the [Mk installation guide](https://github.com/zerodayokay/Mk-Lang#getting-started)).
 - **LLVM 21 or newer** (`clang` and `lld`, discovered via `MK_LLVM` or `PATH`; bundled in Mk release installs).
 
 ### Building from source
@@ -200,7 +200,10 @@ On Windows PowerShell with a workspace-pinned compiler, `.\tools\mk.ps1` wraps `
 mk test -j 4 ./...
 
 # Verify the unsafe perimeter, C11 ABI header, and Helios rewrite rules
-mk build -j 4 ./tools/perimeter ./tools/capi ./tools/abitest ./tools/helios_rules
+mk build -j 4 ./tools/perimeter
+mk build -j 4 ./tools/capi
+mk build -j 4 ./tools/abitest
+mk build -j 4 ./tools/helios_rules
 ./oct_perimeter
 ./oct_header check
 ./oct_abitest

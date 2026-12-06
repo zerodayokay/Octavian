@@ -56,7 +56,9 @@ Octavian 1.0 intentionally excludes three areas:
 
 ```sh
 # Build the shell and conformance runners
-mk build -j 4 --release ./cmd/octavian ./tools/test262 ./tools/tsconf
+mk build -j 4 --release ./cmd/octavian
+mk build -j 4 --release ./tools/test262
+mk build -j 4 --release ./tools/tsconf
 
 # Run TypeScript, JSX, and bytecode-verifier conformance
 ./oct_tsconf

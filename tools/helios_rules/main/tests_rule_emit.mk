@@ -27,12 +27,21 @@ RuleTestMatcher(a: &Arena, rules: str into a): str from a {
 
 // The number of times `sub` occurs in `s`.
 RuleTestCount(s: str, sub: str): int {
+    sb := s.AsBytes()
+    nb := sub.AsBytes()
     var n := 0
     var at := 0
-    for at + sub.Len() <= s.Len() {
-        if s[at..at + sub.Len()] == sub {
+    for at + nb.Len() <= sb.Len() {
+        var eq := true
+        for k in 0..nb.Len() {
+            if sb[at + k] != nb[k] {
+                eq = false
+                break
+            }
+        }
+        if eq {
             n += 1
-            at += sub.Len()
+            at += nb.Len()
         } else {
             at += 1
         }

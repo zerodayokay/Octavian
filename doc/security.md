@@ -82,7 +82,8 @@ Octavian maintains **25 active fuzz targets** registered in `tools/fuzz/targets.
 Run the fuzzing harness via `oct_fuzzdrive`:
 
 ```sh
-mk build -j 4 ./cmd/octavian ./tools/fuzz
+mk build -j 4 ./cmd/octavian
+mk build -j 4 ./tools/fuzz
 
 # List all registered targets
 ./oct_fuzzdrive list

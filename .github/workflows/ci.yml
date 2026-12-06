@@ -72,12 +72,16 @@ jobs:
           if [ -d "$root/current/kits" ]; then
             echo "MK_KITS=$root/current/kits" >> "$GITHUB_ENV"
           fi
+          if [ -d "$root/current/llvm/bin" ]; then
+            echo "MK_LLVM=$root/current/llvm/bin" >> "$GITHUB_ENV"
+          fi
           # Expose the installed mk at MK_VERSION's gitignored path so tools
           # running `mk query` (oct_perimeter, oct_lint) resolve it cleanly.
           pin_rel=$(sed -n 's/^path:[[:space:]]*//p' MK_VERSION | head -n 1 | tr -d '\r')
           if [ -n "$pin_rel" ]; then
             mkdir -p "$(dirname "$pin_rel")"
             ln -sf "$root/current/bin/mk" "$pin_rel"
+            ln -sf "$root/current/bin/mk" "${pin_rel%.exe}"
           fi
           "$root/current/bin/mk" version
 
@@ -92,7 +96,9 @@ jobs:
 
       - name: Unsafe perimeter, lint, and Helios rewrite rules
         run: |
-          mk build -j 4 ./tools/perimeter ./tools/lint ./tools/helios_rules
+          for pkg in ./tools/perimeter ./tools/lint ./tools/helios_rules; do
+            mk build -j 4 "$pkg"
+          done
           ./oct_perimeter
           ./oct_lint --baseline tests/lint/carried-baseline.txt
           ./oct_helios_rules --check
@@ -190,6 +196,11 @@ jobs:
           if (Test-Path -LiteralPath $kitsDir) {
             Add-Content -Path $env:GITHUB_ENV -Value "MK_KITS=$kitsDir"
           }
+          $llvmBin = Join-Path $root 'current\llvm\bin'
+          if (Test-Path -LiteralPath $llvmBin) {
+            Add-Content -Path $env:GITHUB_ENV -Value "MK_LLVM=$llvmBin"
+            Add-Content -Path $env:GITHUB_PATH -Value $llvmBin
+          }
           # Junction MK_VERSION's gitignored toolchain directory to the installed
           # bundle so `oct_header check` and unit tests resolve `path:` cleanly.
           $pinMatch = Select-String -LiteralPath 'MK_VERSION' -Pattern '^path:\s*(.+)$' | Select-Object -First 1
@@ -211,7 +222,9 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          mk build -j 4 ./cmd/octavian ./engine/capi ./tools/capi ./tools/abitest ./tools/cagetest ./tools/fuzz ./tools/protosim
+          foreach ($pkg in @('./cmd/octavian', './engine/capi', './tools/capi', './tools/abitest', './tools/cagetest', './tools/fuzz', './tools/protosim')) {
+            mk build -j 4 $pkg
+          }
 
       - name: Run full workspace unit tests
         run: |
@@ -401,10 +414,14 @@ jobs:
           if [ -d "$root/current/kits" ]; then
             echo "MK_KITS=$root/current/kits" >> "$GITHUB_ENV"
           fi
+          if [ -d "$root/current/llvm/bin" ]; then
+            echo "MK_LLVM=$root/current/llvm/bin" >> "$GITHUB_ENV"
+          fi
           pin_rel=$(sed -n 's/^path:[[:space:]]*//p' MK_VERSION | head -n 1 | tr -d '\r')
           if [ -n "$pin_rel" ]; then
             mkdir -p "$(dirname "$pin_rel")"
             ln -sf "$root/current/bin/mk" "$pin_rel"
+            ln -sf "$root/current/bin/mk" "${pin_rel%.exe}"
           fi
           "$root/current/bin/mk" version
 
@@ -412,11 +429,14 @@ jobs:
         run: mk check -j 4 --all-targets ./...
 
       - name: Build CLI, perimeter, and fuzz driver
-        run: mk build -j 4 ./cmd/octavian ./tools/perimeter ./tools/fuzz
+        run: |
+          for pkg in ./cmd/octavian ./tools/perimeter ./tools/fuzz; do
+            mk build -j 4 "$pkg"
+          done
 
       - name: Run core engine and shell unit tests
         run: |
-          mk test -j 4 \
+          for pkg in \
             ./engine/base \
             ./engine/platform \
             ./engine/heap \
@@ -427,6 +447,9 @@ jobs:
             ./engine/api \
             ./engine/inspector \
             ./cmd/octavian
+          do
+            mk test -j 4 "$pkg"
+          done
 
       - name: Unsafe perimeter and fuzz corpus replay
         run: |

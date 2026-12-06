@@ -152,6 +152,10 @@ jobs:
           if (Test-Path -LiteralPath $kitsDir) {
             Add-Content -Path $env:GITHUB_ENV -Value "MK_KITS=$kitsDir"
           }
+          $llvmBin = Join-Path $root 'current\llvm\bin'
+          if (Test-Path -LiteralPath $llvmBin) {
+            Add-Content -Path $env:GITHUB_ENV -Value "MK_LLVM=$llvmBin"
+          }
           & (Join-Path $mkBin 'mk.exe') version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -317,6 +321,9 @@ jobs:
           echo "$root/current/bin" >> "$GITHUB_PATH"
           if [ -d "$root/current/kits" ]; then
             echo "MK_KITS=$root/current/kits" >> "$GITHUB_ENV"
+          fi
+          if [ -d "$root/current/llvm/bin" ]; then
+            echo "MK_LLVM=$root/current/llvm/bin" >> "$GITHUB_ENV"
           fi
           "$root/current/bin/mk" version
 

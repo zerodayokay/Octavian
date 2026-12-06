@@ -2,18 +2,19 @@
 
 All notable user-facing changes to Octavian are documented here.
 
-## 1.0.0
+## 0.1.0
 
 Initial public release of Octavian, a JavaScript and TypeScript engine written exclusively in Mk.
 
-### Execution & compilers
+### Execution, compilers & performance
 
 - **Three-tier execution pipeline:**
-  - `Ray`: tail-call threaded bytecode interpreter with inline caches (global, property, keyed/array) and single-source `Spectrum` opcode semantics.
+  - `Ray`: tail-call threaded bytecode interpreter with inline caches (global, monomorphic/polymorphic/megamorphic/absent/define property, dense keyed/array, and settled object-allocation caches) and single-source `Spectrum` opcode semantics.
   - `Glint`: baseline x86-64 JIT compiler with lock-free tier transitions and loop on-stack replacement (OSR).
-  - `Helios`: `O1` fast and `O2` peak SSA/e-graph optimizing JIT compiler with 47 Z3-proved algebraic rewrite rules, inline nursery allocation, deoptimization, and AVX2 vectorization.
-  - Dedicated RegExp JIT compiling hot patterns to native x86-64 machine code with configurable `regex_step_limit`.
-- **ThinLTO + PGO release builds:** End-to-end profile-guided optimization pipeline (`tools/pgo-build.ps1`).
+  - `Helios`: `O1` fast and `O2` peak SSA/e-graph optimizing JIT compiler with 47 Z3-proved algebraic rewrite rules, loop-carried global promotion and strip-mining, inline nursery object and 32-byte rope string allocation, `KindPackedRef32`/`KindPackedInt32`/`KindPackedDouble` dense array lowering, deoptimization, and AVX2 vectorization.
+  - Dedicated RegExp JIT compiling hot patterns to native x86-64 machine code with zero-parse cached metadata, unlocked stack-buffered dispatch, fast 3-inline-slot match arrays, auto-possessive ASCII codegen, and configurable `regex_step_limit`.
+- **SIMD JSON & lazy error stacks:** `std.simd`-accelerated `JSON.parse` / `JSON.stringify` with shape-cached object parsing and flat-ASCII serialization, plus lazy `Error.prototype.stack` capture.
+- **ThinLTO + PGO release builds:** End-to-end profile-guided optimization pipeline (`tools/pgo-build.ps1`), outperforming V8 `14.6` (Node.js `v26.13.1`) on 14 of 16 idle-machine workloads (`1.31x`–`3.72x`) at `11.0–19.4 MiB` Peak RSS (`1.9x`–`3.0x` lower than V8).
 
 ### Language, TypeScript, and conformance
 
@@ -26,7 +27,7 @@ Initial public release of Octavian, a JavaScript and TypeScript engine written e
 
 - **Pointer-compressed virtual cage:** `Compact` (65 GiB object cage + 64 GiB data cage) and `BrowserSite` (65 GiB object cage + 1 TiB data cage + up to 16 Wasm guard reservations) address-space presets with unmapped null and guard regions and out-of-cage trusted metadata.
 - **`Halo` garbage collector:** Moving bump-allocated nursery, Immix old-space collector, generational and SATB write barriers, concurrent public-heap GC, `WeakRef`, and `FinalizationRegistry`.
-- **`"OCTI"` cold-start snapshots:** Deterministic, relocatable, BLAKE3-checksummed binary realm snapshots with `oct_mkimage` CLI tooling, booting a full built-in realm in `1.661 ms` median (`1.285 ms` min).
+- **`"OCTI"` cold-start snapshots:** Deterministic, relocatable, BLAKE3-checksummed binary realm snapshots with `oct_mkimage` CLI tooling, booting a full built-in realm in `1.594 ms` median (`1.366 ms` min).
 - **Minimal audited `unsafe` perimeter:** 90 `unsafe` blocks strictly isolated to 14 perimeter modules; zero `unsafe` in engine core.
 - **Lockdown and hardening:** Immutable `--lockdown` mode (zero executable JIT code memory), `--spectre-index-mask` bounds-check index masking, `oct_cagetest` in-child corruption suite, and 25 active panic-freedom fuzz targets with persistent REPRL support.
 
