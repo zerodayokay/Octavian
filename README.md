@@ -165,26 +165,30 @@ int main(void) {
 
 ## Getting started
 
-### Download a pre-built release
+### Install
 
-Pre-built binaries (`octavian`, C11 shared/static libraries, and `octavian.h`) are published on the [Releases page](https://github.com/zerodayokay/Octavian/releases/latest) for **Linux (x86-64)** and **Windows (x86-64)**:
+A release bundle ships the standalone `octavian` binary plus the C11 shared/static libraries and `octavian.h`, with **no Mk, LLVM, Go, or external runtime dependencies**.
 
-```sh
-# Linux (x86-64)
-curl -fsSLO https://github.com/zerodayokay/Octavian/releases/download/v0.1.0/octavian-0.1.0-x86_64-linux.tar.gz
-tar -xzf octavian-0.1.0-x86_64-linux.tar.gz
-cd octavian-0.1.0-x86_64-linux
-./octavian --version
-./octavian -e 'print("hello from Octavian")'
-```
+On Windows (x86-64), in PowerShell:
 
 ```powershell
-# Windows (x86-64, PowerShell)
-Invoke-WebRequest -Uri https://github.com/zerodayokay/Octavian/releases/download/v0.1.0/octavian-0.1.0-x86_64-windows.zip -OutFile octavian.zip
-Expand-Archive octavian.zip -DestinationPath .
-.\octavian-0.1.0-x86_64-windows\octavian.exe --version
-.\octavian-0.1.0-x86_64-windows\octavian.exe -e 'print("hello from Octavian")'
+irm https://github.com/zerodayokay/Octavian/releases/latest/download/install.ps1 | iex
 ```
+
+On Linux (x86-64), in a terminal:
+
+```sh
+curl -fsSL https://github.com/zerodayokay/Octavian/releases/latest/download/install.sh | sh
+```
+
+The installer verifies the release archive's SHA-256 against `SHA256SUMS.txt`, unpacks it under `%LOCALAPPDATA%\octavian` (Windows) or `~/.local/share/octavian` (Linux), and adds it to your user `PATH`. Open a new terminal and run:
+
+```sh
+octavian --version
+octavian -e 'print("hello from Octavian")'
+```
+
+To install a specific version, set `$env:OCTAVIAN_VERSION = '0.1.0'` before the Windows command, or pass `| sh -s -- --version 0.1.0` on Linux. You can also download archives directly from the [Releases page](https://github.com/zerodayokay/Octavian/releases/latest) or inspect `tools/install/install.ps1` and `tools/install/install.sh` before running them.
 
 ### Building from source
 

@@ -558,11 +558,13 @@ jobs:
           take release-x86_64-windows "$WIN_ARCHIVE" "$WIN_SHA256"
           take release-x86_64-linux "$LINUX_ARCHIVE" "$LINUX_SHA256"
           take release-checksums SHA256SUMS.txt "$SUMS_SHA256"
+          cp tools/install/install.ps1 "$dist/install.ps1"
+          cp tools/install/install.sh "$dist/install.sh"
 
           cd "$dist"
           sha256sum -c SHA256SUMS.txt
           listed=$(awk '{ print $2 }' SHA256SUMS.txt)
-          want=$(printf '%s\n' $listed SHA256SUMS.txt | LC_ALL=C sort)
+          want=$(printf '%s\n' $listed SHA256SUMS.txt install.ps1 install.sh | LC_ALL=C sort)
           have=$(ls -A | LC_ALL=C sort)
           if [ "$have" != "$want" ]; then
             echo "::error::dist contains unexpected files"
