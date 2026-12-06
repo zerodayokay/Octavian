@@ -551,13 +551,19 @@ RunV3B2SnapshotHijackSuite(e: mut Engine, sc: &Scope, ctx: mut SnapSuiteCtx) {
     fp := BootSnapshotFingerprint(opts)
 
     // 0. Probe the first CodeKindRegex code_index allocated by a fresh cluster for `/beta/`.
+    //    On non-Windows targets where live RegExp JIT is disabled, `code_idx` is 0; we still test capture & restore
+    //    scrubbing with a forged non-zero index (`1`).
     var probe_cl := e.NewCluster(a, opts) else { return }
     defer probe_cl.Close(mut *e)
     var probe_ctx := ProbeCodeIdxCtx(code_idx: 0, err: false)
     _ = probe_cl.Enter(&*e, a, some(0x2222_3333_4444_5555), mut probe_ctx, RunProbeCodeIdxBody) else { return }
-    if probe_ctx.err || probe_ctx.code_idx == 0 {
+    if probe_ctx.err {
         return
     }
+    if Target.os == Os.Windows && Target.arch == Arch.X64 && probe_ctx.code_idx == 0 {
+        return
+    }
+    forged_code_idx := if probe_ctx.code_idx != 0 { probe_ctx.code_idx } else { u32(1) }
 
     // 1. Capture a snapshot containing a pre-warmed RegExp (`__v3SnapRe = /alpha/`) with live CodeTable hint populated.
     raw_snap := CaptureBootSnapshotWithEval(mut *e, a, opts, some("var __v3SnapRe = /alpha/; __v3SnapRe.exec('alpha'); __v3SnapRe.exec('alpha');")) else { return }
@@ -596,8 +602,8 @@ RunV3B2SnapshotHijackSuite(e: mut Engine, sc: &Scope, ctx: mut SnapSuiteCtx) {
                     return
                 }
                 _ = bits.WriteU64LE(blob_forged, flags_at, (old_flags & 0x1FF) | (u64(0xDEAD) << 32))
-                // Forge MetaValid (1) | MetaHasRxCode (8) | (probe_ctx.code_idx << 40).
-                forged_res := u64(1) | u64(8) | (u64(probe_ctx.code_idx) << 40)
+                // Forge MetaValid (1) | MetaHasRxCode (8) | (forged_code_idx << 40).
+                forged_res := u64(1) | u64(8) | (u64(forged_code_idx) << 40)
                 _ = bits.WriteU64LE(blob_forged, res_at, forged_res)
                 forged_count += 1
             }
