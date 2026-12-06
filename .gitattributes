@@ -1,0 +1,12 @@
+# Keep LF line endings across all platforms.
+* text=auto eol=lf
+
+# GitHub Linguist treats .mk as Makefile; highlight Mk sources with Go syntax.
+*.mk linguist-language=Go
+
+# Generated outputs and test/benchmark fixtures.
+engine/capi/octavian.h linguist-generated
+tests/bench/** linguist-vendored
+tests/smoke/** linguist-vendored
+tests/test262/** linguist-vendored
+tests/corpora/** linguist-vendored

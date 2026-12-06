@@ -1,0 +1,21 @@
+.mk-cache/
+.toolchain/
+.cache/
+.tmp/
+*.exe
+*.obj
+*.dll
+*.pdb
+*.exp
+*.ilk
+*.mkprof
+/*.lib
+/*.h
+/*.a
+/*.so*
+**/gen/
+__pycache__/
+# Linux executables mk build --target x86_64-linux writes beside the workspace root
+/octavian
+/octavian_*
+/oct_*
