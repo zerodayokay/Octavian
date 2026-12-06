@@ -174,7 +174,7 @@ CheckMkQuerySig(a: &Arena, io: Io, model: &ApiModel): HeaderError!void {
         ok(_) {}
         err(_) { return }
     }
-    mk_bin := FindPinnedMkBin(a, io) else { fail CheckFailed }
+    mk_bin := FindPinnedMkBin(a, io) else { "mk" }
     args: [5]str = [mk_bin, "query", "sig", "--member=oct_capi", "--json"]
     out := proc.Run(a, io, args[0..5], "".AsBytes(), 4194304) else { fail CheckFailed }
     if out.code != 0 { fail CheckFailed }

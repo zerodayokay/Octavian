@@ -28,7 +28,7 @@ Octavian is a 28-member Mk workspace rooted at `pkg.mk`. Dependencies flow stric
 
 ## Building and testing
 
-You need Mk 0.9.0 or newer and LLVM 21 or newer (`clang` and `lld`).
+Install **Mk 0.9.1 or newer** (official release bundles ship the matching LLVM 21 `clang` and `lld` toolchain).
 
 ### Fast inner loop
 
@@ -39,7 +39,7 @@ mk check -j 4 ./engine/exec
 mk test -j 4 --backend=native ./engine/exec
 ```
 
-On Windows PowerShell, `.\tools\mk.ps1` wraps `mk` with workspace LLVM detection:
+On Windows PowerShell, `.\tools\mk.ps1` wraps `mk` with automatic toolchain and LLVM detection:
 
 ```powershell
 .\tools\mk.ps1 check -j 4 ./engine/exec
@@ -53,8 +53,8 @@ mk fmt --check engine
 mk fmt --check cmd
 mk fmt --check tools
 mk check -j 4 --all-targets ./...
-mk build -j 4 ./...
-mk test -j 4 ./...
+mk build -j 4 --bin octavian ./cmd/octavian
+mk test -j 4 ./engine/exec
 ```
 
 ### Automated gate script

@@ -10,6 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/zerodayokay/Octavian/actions/workflows/ci.yml"><img src="https://github.com/zerodayokay/Octavian/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/zerodayokay/Octavian/releases/latest"><img src="https://img.shields.io/github/v/release/zerodayokay/Octavian" alt="Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License"></a>
   <a href="doc/conformance.md"><img src="https://img.shields.io/badge/Test262-96.92%25-brightgreen" alt="Test262"></a>
   <a href="doc/security.md"><img src="https://img.shields.io/badge/unsafe%20blocks-90%20(0%20in%20core)-10b981" alt="Unsafe Perimeter"></a>
@@ -164,12 +165,42 @@ int main(void) {
 
 ## Getting started
 
-### Prerequisites
+### Download a pre-built release
 
-- **Mk 0.9.1 or newer** (see the [Mk installation guide](https://github.com/zerodayokay/Mk-Lang#getting-started)).
-- **LLVM 21 or newer** (`clang` and `lld`, discovered via `MK_LLVM` or `PATH`; bundled in Mk release installs).
+Pre-built binaries (`octavian`, C11 shared/static libraries, and `octavian.h`) are published on the [Releases page](https://github.com/zerodayokay/Octavian/releases/latest) for **Linux (x86-64)** and **Windows (x86-64)**:
+
+```sh
+# Linux (x86-64)
+curl -fsSLO https://github.com/zerodayokay/Octavian/releases/download/v0.1.0/octavian-0.1.0-x86_64-linux.tar.gz
+tar -xzf octavian-0.1.0-x86_64-linux.tar.gz
+cd octavian-0.1.0-x86_64-linux
+./octavian --version
+./octavian -e 'print("hello from Octavian")'
+```
+
+```powershell
+# Windows (x86-64, PowerShell)
+Invoke-WebRequest -Uri https://github.com/zerodayokay/Octavian/releases/download/v0.1.0/octavian-0.1.0-x86_64-windows.zip -OutFile octavian.zip
+Expand-Archive octavian.zip -DestinationPath .
+.\octavian-0.1.0-x86_64-windows\octavian.exe --version
+.\octavian-0.1.0-x86_64-windows\octavian.exe -e 'print("hello from Octavian")'
+```
 
 ### Building from source
+
+Install **Mk 0.9.1 or newer** (official release bundles include the matching LLVM 21 `clang` and `lld` toolchain — no separate LLVM or Go install is required):
+
+```powershell
+# Windows (PowerShell)
+irm https://github.com/zerodayokay/Mk-Lang/releases/latest/download/install.ps1 | iex
+```
+
+```sh
+# Linux (x86-64 / AArch64) and Apple Silicon macOS
+curl -fsSL https://github.com/zerodayokay/Mk-Lang/releases/latest/download/install.sh | sh
+```
+
+Open a new terminal so `mk` is on `PATH`, then clone and build Octavian:
 
 ```sh
 git clone https://github.com/zerodayokay/Octavian
@@ -178,37 +209,49 @@ cd Octavian
 # Type-check the full workspace
 mk check -j 4 ./...
 
-# Build the CLI shell (optimized release binary)
-mk build -j 4 --release ./cmd/octavian
+# Build the shipping CLI binary (outputs ./octavian or .\octavian.exe)
+mk build -j 4 --release --bin octavian ./cmd/octavian
 ./octavian --version
+./octavian -e 'print("hello from Octavian")'
 
 # Build the shared and static C11 libraries
 mk build -j 4 --release ./engine/capi
 ```
 
-On Windows PowerShell with a workspace-pinned compiler, `.\tools\mk.ps1` wraps `mk` with automatic LLVM discovery, and `.\tools\pgo-build.ps1` runs the full ThinLTO + PGO release build pipeline:
+On Windows PowerShell, `.\tools\mk.ps1` wraps `mk` with automatic toolchain detection (using your installed `mk` on `PATH` or a workspace-pinned compiler if present), and `.\tools\pgo-build.ps1` runs the full ThinLTO + PGO release build pipeline:
 
 ```powershell
-.\tools\mk.ps1 build -j 4 --release ./cmd/octavian
+.\tools\mk.ps1 build -j 4 --release --bin octavian ./cmd/octavian
+.\octavian.exe -e 'print("hello from Octavian")'
+
+# Full ThinLTO + PGO optimized release build
 .\tools\pgo-build.ps1 -Jobs 4 -Lto on
 ```
 
 ### Running tests
 
-```sh
-# Unit and integration tests across the workspace
-mk test -j 4 ./...
+Test individual engine or shell packages directly (some `tools/*` packages such as `tools/test262`, `tools/diff`, and `tools/bench` expect external conformance/peer checkouts; see [CONTRIBUTING.md](CONTRIBUTING.md)):
 
-# Verify the unsafe perimeter, C11 ABI header, and Helios rewrite rules
+```sh
+# Run unit tests for any engine member or the CLI shell
+mk test -j 4 ./engine/base
+mk test -j 4 ./engine/platform
+mk test -j 4 ./engine/heap
+mk test -j 4 ./engine/object
+mk test -j 4 ./engine/front
+mk test -j 4 ./engine/exec
+mk test -j 4 ./engine/jit
+mk test -j 4 ./engine/api
+mk test -j 4 ./cmd/octavian
+
+# Verify the unsafe perimeter and Z3-proved Helios rewrite rules
 mk build -j 4 ./tools/perimeter
-mk build -j 4 ./tools/capi
-mk build -j 4 ./tools/abitest
 mk build -j 4 ./tools/helios_rules
 ./oct_perimeter
-./oct_header check
-./oct_abitest
 ./oct_helios_rules --check
 ```
+
+To verify the C11 ABI (`./oct_header check` and `./oct_abitest` on Windows, which additionally require `lld-link` and `llvm-readobj` from a full LLVM install), build `./engine/capi`, `./tools/capi`, and `./tools/abitest` first — see [CONTRIBUTING.md](CONTRIBUTING.md#verification-tools).
 
 ## Performance snapshot
 

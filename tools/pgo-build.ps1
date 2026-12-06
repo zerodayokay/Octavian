@@ -34,7 +34,7 @@ if ([string]::IsNullOrWhiteSpace($OutBin)) {
     $OutBin = Join-Path $repoRoot 'octavian.exe'
 }
 
-$scratchRoot = "C:\mkt\oct-pgo-$PID"
+$scratchRoot = Join-Path ([System.IO.Path]::GetTempPath()) "oct-pgo-$PID"
 $profDir = Join-Path $scratchRoot 'profiles'
 $genExe = Join-Path $scratchRoot 'octavian_pgo_gen.exe'
 $mergedProf = if ([string]::IsNullOrWhiteSpace($ProfileOut)) {
@@ -61,7 +61,7 @@ function Read-SmokeMeta([string]$path) {
             $exp.Stdout.Add($Matches[1])
         } elseif ($line -match '^//\s*expect-stderr-contains:\s*(.+?)\s*$') {
             $exp.StderrContains = $Matches[1]
-        } elseif ($line -match '^//\s*args:\s*(.+?)\s*$') {
+        } elseif ($line -match '^//\s*(?:expect-)?args:\s*(.+?)\s*$') {
             $exp.Args = @($Matches[1] -split '\s+' | Where-Object { $_ -ne '' })
         } elseif (-not ($line -match '^//') -and $line.Trim() -ne '') {
             break

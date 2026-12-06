@@ -287,6 +287,7 @@ jobs:
           if ($probeOut -match 'was not caught' -or $probeOut -notmatch 'write outside cage detected') {
             throw "oct_cagetest --planted-fail did not report expected out-of-cage detection"
           }
+          exit 0
 
       - name: Fuzz corpus replay and protocol simulation
         run: |
