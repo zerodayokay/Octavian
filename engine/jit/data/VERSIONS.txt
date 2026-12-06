@@ -1,0 +1,7 @@
+# oct_jit's data files (CS26, L-205): Helios's rule files, Octavian's own source, read by oct_helios_rules (12 6.4).
+rules_version: 1
+pinned_on: 2026-11-26
+
+# Files under engine/jit/data/ (file | what):
+helios/ir.rules | the IR rewrite rules (12 6.4; L7-04)
+helios/fuzz-only.txt | the fuzz-only list, one rule and its reason a line (12 6.4, J31; L7-04)

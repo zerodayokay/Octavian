@@ -1,0 +1,97 @@
+; Helios's IR rewrite rules (design/12-jit.md 6.3, 6.4; L7-04): int32 and bitwise identities, strength reductions
+; and constant folds, each true modulo 2^32 for every operand. `oct_helios_rules --root .` turns them into
+; engine/jit/helios/matcher.mk. Every rule needs a `proved` line in tests/proofs/cache.txt (L7-25) or a line in
+; fuzz-only.txt with its reason (J31). No floating-point rule yet.
+
+; ---- The ops: each decl is the helios_ir.Op of its name, with its operand and result types ----
+
+(decl ConstInt32 (u32) I32)
+(decl ConstBit (u32) Bit)
+(decl Int32Add (I32 I32) I32 comm)
+(decl Int32Sub (I32 I32) I32)
+(decl Int32Mul (I32 I32) I32 comm)
+(decl Int32Neg (I32) I32)
+(decl Int32And (I32 I32) I32 comm)
+(decl Int32Or (I32 I32) I32 comm)
+(decl Int32Xor (I32 I32) I32 comm)
+(decl Int32Not (I32) I32)
+(decl Int32Shl (I32 I32) I32)
+(decl Int32Sar (I32 I32) I32)
+(decl Int32Shr (I32 I32) U32)
+(decl Int32Min (I32 I32) I32 comm)
+(decl Int32Max (I32 I32) I32 comm)
+(decl Int32Eq (I32 I32) Bit comm)
+(decl Int32Ne (I32 I32) Bit comm)
+(decl Int32Lt (I32 I32) Bit)
+(decl Int32Le (I32 I32) Bit)
+(decl Int32ToUint32 (I32) U32)
+
+; ---- Constant folding (first: a constant is the cheapest node) ----
+
+(rule fold-add 10 (Int32Add (ConstInt32 a) (ConstInt32 b)) (ConstInt32 (add a b)))
+(rule fold-sub 10 (Int32Sub (ConstInt32 a) (ConstInt32 b)) (ConstInt32 (sub a b)))
+(rule fold-mul 10 (Int32Mul (ConstInt32 a) (ConstInt32 b)) (ConstInt32 (mul a b)))
+(rule fold-and 10 (Int32And (ConstInt32 a) (ConstInt32 b)) (ConstInt32 (and a b)))
+(rule fold-or 10 (Int32Or (ConstInt32 a) (ConstInt32 b)) (ConstInt32 (or a b)))
+(rule fold-xor 10 (Int32Xor (ConstInt32 a) (ConstInt32 b)) (ConstInt32 (xor a b)))
+(rule fold-shl 10 (Int32Shl (ConstInt32 a) (ConstInt32 b)) (ConstInt32 (shl a b)))
+(rule fold-neg 10 (Int32Neg (ConstInt32 a)) (ConstInt32 (neg a)))
+(rule fold-not 10 (Int32Not (ConstInt32 a)) (ConstInt32 (not a)))
+
+; ---- Identities ----
+
+(rule add-zero (Int32Add x (ConstInt32 0)) x)
+(rule sub-zero (Int32Sub x (ConstInt32 0)) x)
+(rule sub-self (Int32Sub x x) (ConstInt32 0))
+(rule zero-sub (Int32Sub (ConstInt32 0) x) (Int32Neg x))
+(rule mul-zero (Int32Mul x (ConstInt32 0)) (ConstInt32 0))
+(rule mul-one (Int32Mul x (ConstInt32 1)) x)
+(rule mul-minus-one (Int32Mul x (ConstInt32 0xFFFF_FFFF)) (Int32Neg x))
+(rule neg-neg (Int32Neg (Int32Neg x)) x)
+(rule and-zero (Int32And x (ConstInt32 0)) (ConstInt32 0))
+(rule and-ones (Int32And x (ConstInt32 0xFFFF_FFFF)) x)
+(rule and-self (Int32And x x) x)
+(rule or-zero (Int32Or x (ConstInt32 0)) x)
+(rule or-ones (Int32Or x (ConstInt32 0xFFFF_FFFF)) (ConstInt32 0xFFFF_FFFF))
+(rule or-self (Int32Or x x) x)
+(rule xor-zero (Int32Xor x (ConstInt32 0)) x)
+(rule xor-self (Int32Xor x x) (ConstInt32 0))
+(rule xor-ones (Int32Xor x (ConstInt32 0xFFFF_FFFF)) (Int32Not x))
+(rule not-not (Int32Not (Int32Not x)) x)
+(rule min-self (Int32Min x x) x)
+(rule max-self (Int32Max x x) x)
+(rule eq-self (Int32Eq x x) (ConstBit 1))
+(rule ne-self (Int32Ne x x) (ConstBit 0))
+(rule lt-self (Int32Lt x x) (ConstBit 0))
+(rule le-self (Int32Le x x) (ConstBit 1))
+
+; ---- Shifts: the count is taken modulo 32 ----
+
+(rule shl-zero (Int32Shl x (ConstInt32 c)) (if (eq (and c 31) 0)) x)
+(rule sar-zero (Int32Sar x (ConstInt32 c)) (if (eq (and c 31) 0)) x)
+(rule shr-zero (Int32Shr x (ConstInt32 c)) (if (eq (and c 31) 0)) (Int32ToUint32 x))
+(rule shl-mask (Int32Shl x (ConstInt32 c)) (if (ne (and c 31) c)) (Int32Shl x (ConstInt32 (and c 31))))
+(rule sar-mask (Int32Sar x (ConstInt32 c)) (if (ne (and c 31) c)) (Int32Sar x (ConstInt32 (and c 31))))
+(rule shr-mask (Int32Shr x (ConstInt32 c)) (if (ne (and c 31) c)) (Int32Shr x (ConstInt32 (and c 31))))
+
+; ---- Negation and complement ----
+
+(rule add-neg (Int32Add x (Int32Neg y)) (Int32Sub x y))
+(rule sub-neg (Int32Sub x (Int32Neg y)) (Int32Add x y))
+(rule neg-sub (Int32Neg (Int32Sub x y)) (Int32Sub y x))
+(rule not-neg (Int32Not (Int32Neg x)) (Int32Sub x (ConstInt32 1)))
+(rule neg-not (Int32Neg (Int32Not x)) (Int32Add x (ConstInt32 1)))
+
+; ---- Cancellation ----
+
+(rule add-sub-cancel (Int32Add (Int32Sub x y) y) x)
+(rule sub-add-cancel (Int32Sub (Int32Add x y) y) x)
+
+; No reassociation of constants ((x + a) + b to x + (a + b), and the same for & | ^) until the e-graph can replace a
+; node by a rewrite instead of only joining them (12 6.3): each such right side is rewritten again at the next depth
+; and every class of a chain keeps up to 8 forms, so `v = v + c` 256 times made 81,081 e-graph ids where 514 do
+; without them, past 12 section 11's 4 ids per IR node from 16 steps on (status/L3-HX12-rules-matcher-review.md, F8).
+
+; ---- Strength reduction ----
+
+(rule mul-pow2 (Int32Mul x (ConstInt32 c)) (if (is_pow2 c)) (Int32Shl x (ConstInt32 (log2 c))))

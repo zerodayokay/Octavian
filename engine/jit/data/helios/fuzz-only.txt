@@ -1,0 +1,2 @@
+# Fuzz-only Helios IR rewrite rules (rules without a Z3 proof, with reason).
+# Format: <rule name> | <reason>. All 47/47 IR rules in ir.rules are Z3-proved in tests/proofs/cache.txt.

@@ -1,0 +1,438 @@
+// Why: Bridges live cluster, realm, IC, shape, protector, and feedback tables into the interfaces consumed by Helios O1/O2 lowering and PEA.
+// What: `LowHostFastEntry`, `LowJsFastEntry`, `LowBrandSite`, `LowAtomicsSite`, `LowPublicAtom`, `LowDataBufferSite`, `LowProtoCell`, `LowClusterSource` (`Empty`, `LowSource`), `LiveValidityCells` (`ValidityCells`), and `ShapePeaLayout` (`PeaLayout`).
+// How: Wraps immutable `&` views over lock-free/trusted tables so concurrent Helios compiles query stubs, Ray global/object caches, public atoms, shared buffers, validity cells, and inline object layouts safely without locks.
+
+import helios_ir
+import oct_exec.ic
+import oct_front.spectrum.ops
+import oct_heap.cage
+import oct_object.cell
+import oct_object.elements
+import oct_object.protector
+import oct_object.shape
+
+/// Host fast-entry binding mapping a call feedback target id to its `LowHostFast` descriptor.
+export struct LowHostFastEntry {
+    export target: u32
+    export desc: LowHostFast
+}
+
+/// JS fast-entry binding mapping a non-inlined function target id to its `LowJsFast` descriptor.
+export struct LowJsFastEntry {
+    export target: u32
+    export desc: LowJsFast
+}
+
+/// Per-site `BrandSlot` inline accessor entry keyed by `(fn_index, pc)`.
+export struct LowBrandSite {
+    export fn_index: u32
+    export pc: u32
+    export accessor: LowBrandAccessor
+}
+
+/// Per-site `Atomics` feedback entry keyed by `(fn_index, pc)`.
+export struct LowAtomicsSite {
+    export fn_index: u32
+    export pc: u32
+    export info: LowAtomicsInfo
+}
+
+/// Public string atom mapping from Lumen `atom_id` to its public cage index.
+export struct LowPublicAtom {
+    export atom_id: u32
+    export public_index: u32
+}
+
+/// Per-site `SharedArrayBuffer` data-cage feedback entry keyed by `(fn_index, pc)`.
+export struct LowDataBufferSite {
+    export fn_index: u32
+    export pc: u32
+    export info: LowDataBufferInfo
+}
+
+/// Realm prototype-chain validity cell guarding `PropKindAddInline` on `(shape_id, key_atom)`.
+export struct LowProtoCell {
+    export shape_id: u32
+    export key_atom: u32
+    export validity_cell: u32
+}
+
+/// Live cluster/agent `LowSource` adapter (`plain view struct` -> satisfies `LowSource + Plain`).
+/// All references are immutable `&` views of lock-free/trusted tables, safe for concurrent Helios compiles.
+export plain view struct LowClusterSource {
+    /// Compiling realm id for cross-realm `RayIcCache` site validation.
+    export realm_id: u32
+    /// Live `StubKindGet` table, or none.
+    export stub_get: ?&ic.StubTable
+    /// Live `StubKindSet` table, or none.
+    export stub_set: ?&ic.StubTable
+    /// Live `StubKindHas` table, or none.
+    export stub_has: ?&ic.StubTable
+    /// Live `StubKindCall` table, or none.
+    export stub_call: ?&ic.StubTable
+    /// Live per-agent Ray inline-cache table, or none.
+    export ray_ic: ?&ic.RayIcCache
+    /// Live cluster `ShapeSpace`, or none.
+    export shapes: ?&shape.ShapeSpace
+    /// Live realm `global_dict` cell table (`EX8`), or none.
+    export global_dict: ?&protector.GlobalCellTable
+    /// Live realm `script_scope` lexical cell table (`EX8`), or none.
+    export script_scope: ?&protector.GlobalCellTable
+    /// Published host fast-entry descriptors.
+    export host_fast: []LowHostFastEntry
+    /// Published non-inlined JS fast-entry descriptors.
+    export js_fast: []LowJsFastEntry
+    /// Site-keyed `BrandSlot` inline accessor descriptors.
+    export brand_sites: []LowBrandSite
+    /// Site-keyed `Atomics` feedback entries.
+    export atomics_sites: []LowAtomicsSite
+    /// Public interned string atom cage indices.
+    export public_atoms: []LowPublicAtom
+    /// Site-keyed `SharedArrayBuffer` data-cage descriptors for TypedArray keyed ops.
+    export data_buffer_sites: []LowDataBufferSite
+    /// Realm prototype-chain validity cells guarding `PropKindAddInline`.
+    export proto_cells: []LowProtoCell
+}
+
+const EmptyHostFast: []LowHostFastEntry = []
+const EmptyJsFast: []LowJsFastEntry = []
+const EmptyBrandSites: []LowBrandSite = []
+const EmptyAtomicsSites: []LowAtomicsSite = []
+const EmptyPublicAtoms: []LowPublicAtom = []
+const EmptyDataBufferSites: []LowDataBufferSite = []
+const EmptyProtoCells: []LowProtoCell = []
+
+/// Empty `LowClusterSource` with no tables attached (convenience base for selective initialization).
+export LowClusterSource.Empty(): LowClusterSource {
+    return LowClusterSource(
+        realm_id: 0,
+        stub_get: none,
+        stub_set: none,
+        stub_has: none,
+        stub_call: none,
+        ray_ic: none,
+        shapes: none,
+        global_dict: none,
+        script_scope: none,
+        host_fast: EmptyHostFast,
+        js_fast: EmptyJsFast,
+        brand_sites: EmptyBrandSites,
+        atomics_sites: EmptyAtomicsSites,
+        public_atoms: EmptyPublicAtoms,
+        data_buffer_sites: EmptyDataBufferSites,
+        proto_cells: EmptyProtoCells,
+    )
+}
+
+LowGlobalInfoFromCell(slot: u32, is_scope: bool, c: protector.GlobalPropertyCell): LowGlobalInfo {
+    return LowGlobalInfo(
+        slot: slot,
+        is_scope: is_scope,
+        state: c.state,
+        writable: (c.attrs & shape.AttrWritable) != 0,
+        non_configurable: (c.attrs & shape.AttrConfigurable) == 0,
+        validity_cell: c.validity_cell,
+        const_val: c.val,
+        value_kind: c.value_kind,
+        shape_id: c.shape_id,
+    )
+}
+
+impl LowSource for LowClusterSource {
+    Rows(&self, op: ops.Op): ?LowRows {
+        return LowRowsFor(op)
+    }
+
+    Record(&self, kind: u8, index: u32): ic.StubRecord {
+        tbl := match kind {
+            ic.StubKindGet { self.stub_get }
+            ic.StubKindSet { self.stub_set }
+            ic.StubKindHas { self.stub_has }
+            ic.StubKindCall { self.stub_call }
+            _ { none }
+        }
+        if t := tbl {
+            return t.Record(index)
+        }
+        return LowGenericRecord(kind)
+    }
+
+    Exotic(&self, shape_id: u32): bool {
+        if ss := self.shapes {
+            rec := ss.GetShape(shape_id)
+            if !rec.IsValid() {
+                return true
+            }
+            if rec.instance_type == shape.InstanceSharedStruct || rec.instance_type == shape.InstanceSharedArray {
+                return true
+            }
+            return (rec.flags & shape.ShapeFlagExoticGet) != 0
+        }
+        // Conservative default when no ShapeSpace is connected (PR4).
+        return true
+    }
+
+    HostFast(&self, target: u32): ?LowHostFast {
+        for e in self.host_fast {
+            if e.target == target {
+                return some(e.desc)
+            }
+        }
+        return none
+    }
+
+    HostEntry(&self, entry: u32): ?LowHostFast {
+        for e in self.host_fast {
+            if e.desc.entry == entry {
+                return some(e.desc)
+            }
+        }
+        return none
+    }
+
+    RayPropSite(&self, fn_index: u32, pc: u32, key_atom: u32): ?ic.PropIcSite {
+        ric := self.ray_ic else { return none }
+        if ric.props.Len() == 0 {
+            return none
+        }
+        slot := ic.SiteSlot(fn_index, pc, Trunc[u32](ric.props.Len() - 1))
+        if slot < 0 || slot >= ric.props.Len() {
+            return none
+        }
+        site := ric.props.Items()[slot]
+        if site.fn_index != fn_index || site.pc != pc || site.key_atom != key_atom || site.realm_id != self.realm_id || (site.count == 0 && !site.megamorphic) {
+            return none
+        }
+        return some(site)
+    }
+
+    RayKeyedSite(&self, fn_index: u32, pc: u32): ?ic.KeyedIcSite {
+        ric := self.ray_ic else { return none }
+        if ric.keyed.Len() == 0 {
+            return none
+        }
+        slot := ic.SiteSlot(fn_index, pc, Trunc[u32](ric.keyed.Len() - 1))
+        if slot < 0 || slot >= ric.keyed.Len() {
+            return none
+        }
+        site := ric.keyed.Items()[slot]
+        if site.fn_index != fn_index || site.pc != pc || (site.count == 0 && !site.megamorphic) {
+            return none
+        }
+        return some(site)
+    }
+
+    GlobalInfo(&self, fn_index: u32, pc: u32, key_atom: u32): ?LowGlobalInfo {
+        // EX8: top-level lexical bindings in script_scope always shadow global_dict.
+        if sc := self.script_scope {
+            if found := sc.Lookup(key_atom) {
+                return some(LowGlobalInfoFromCell(found.slot, true, found.cell))
+            }
+        }
+        // Check Ray's direct-mapped GlobalIcEntry first for O(1) slot resolution (same realm only).
+        if ric := self.ray_ic {
+            if ric.globals.Len() > 0 {
+                slot := ic.SiteSlot(fn_index, pc, Trunc[u32](ric.globals.Len() - 1))
+                if slot >= 0 && slot < ric.globals.Len() {
+                    ent := ric.globals.Items()[slot]
+                    if ent.valid && ent.fn_index == fn_index && ent.pc == pc && ent.key_atom == key_atom && ent.realm_id == self.realm_id {
+                        tbl := if ent.is_scope { self.script_scope } else { self.global_dict }
+                        if gt := tbl {
+                            if c := gt.ReadAt(ent.cell_slot) {
+                                if c.key == key_atom {
+                                    return some(LowGlobalInfoFromCell(ent.cell_slot, ent.is_scope, c))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if gd := self.global_dict {
+            if found := gd.Lookup(key_atom) {
+                return some(LowGlobalInfoFromCell(found.slot, false, found.cell))
+            }
+        }
+        return none
+    }
+
+    ShapeKind(&self, shape_id: u32): LowShapeKind {
+        ss := self.shapes else { return LowShapeKind.Unknown }
+        rec := ss.GetShape(shape_id)
+        if !rec.IsValid() {
+            return LowShapeKind.Unknown
+        }
+        if rec.instance_type == shape.InstanceSharedStruct {
+            return LowShapeKind.SharedStruct
+        }
+        if rec.instance_type == shape.InstanceSharedArray {
+            return LowShapeKind.SharedArray
+        }
+        if (rec.flags & shape.ShapeFlagIntegerIndexed) != 0 {
+            return LowShapeKind.TypedArray
+        }
+        if (rec.flags & shape.ShapeFlagExoticGet) != 0 {
+            return LowShapeKind.Exotic
+        }
+        if rec.instance_type == shape.InstanceFunction {
+            return LowShapeKind.Function
+        }
+        return LowShapeKind.Ordinary
+    }
+
+    ObjectBoilerplateShape(&self, blueprint_shape: u32): ?u32 {
+        ss := self.shapes else { return none }
+        rec := ss.GetShape(blueprint_shape)
+        if !rec.IsValid() || rec.instance_type != shape.InstanceOrdinary {
+            return none
+        }
+        if (rec.flags & (shape.ShapeFlagExoticGet | shape.ShapeFlagDictionary)) != 0 {
+            return none
+        }
+        return some(blueprint_shape)
+    }
+
+    BrandAccessor(&self, fn_index: u32, pc: u32): ?LowBrandAccessor {
+        for s in self.brand_sites {
+            if s.fn_index == fn_index && s.pc == pc {
+                return some(s.accessor)
+            }
+        }
+        return none
+    }
+
+    JsFastTarget(&self, target: u32): ?LowJsFast {
+        for e in self.js_fast {
+            if e.target == target {
+                return some(e.desc)
+            }
+        }
+        return none
+    }
+
+    AtomicsFeedback(&self, fn_index: u32, pc: u32): ?LowAtomicsInfo {
+        for s in self.atomics_sites {
+            if s.fn_index == fn_index && s.pc == pc {
+                return some(s.info)
+            }
+        }
+        return none
+    }
+
+    PublicAtom(&self, atom_id: u32): ?u32 {
+        for a in self.public_atoms {
+            if a.atom_id == atom_id {
+                return some(a.public_index)
+            }
+        }
+        return none
+    }
+
+    DataBufferFeedback(&self, fn_index: u32, pc: u32): ?LowDataBufferInfo {
+        for s in self.data_buffer_sites {
+            if s.fn_index == fn_index && s.pc == pc {
+                return some(s.info)
+            }
+        }
+        return none
+    }
+
+    IsSharedArrayBufferShape(&self, shape_id: u32): bool {
+        ss := self.shapes else { return false }
+        rec := ss.GetShape(shape_id)
+        return rec.IsValid() && rec.instance_type == cell.InstanceSharedArrayBuffer
+    }
+
+    AddInlineProtoCell(&self, shape_id: u32, key_atom: u32): u32 {
+        for c in self.proto_cells {
+            if c.shape_id == shape_id && c.key_atom == key_atom {
+                return c.validity_cell
+            }
+        }
+        return BuildNoCell
+    }
+}
+
+/// Live `ValidityCells` backed by a realm's and cluster's `protector.AssumptionTable`s.
+export plain view struct LiveValidityCells {
+    /// Requesting realm's assumption table (VC6 protectors, VC2/VC3 chain cells, VC7 global cells).
+    export realm_cells: ?&protector.AssumptionTable
+    /// Cluster-wide assumption table (field feedback, no-subclass, no-debug cells).
+    export cluster_cells: ?&protector.AssumptionTable
+}
+
+impl ValidityCells for LiveValidityCells {
+    Holds(&self, cell: Assumption): bool {
+        if cell.cell == BuildNoCell || cell.cell == protector.InvalidCellId {
+            return false
+        }
+        tbl := if cell.cluster { self.cluster_cells } else { self.realm_cells }
+        t := tbl else { return false }
+        return t.IsValid(cell.cell)
+    }
+}
+
+/// Live `PeaLayout` backed by `shape.ShapeSpace` so Helios O2 Partial Escape Analysis scalar-replaces ordinary
+/// inline objects and tracks shape transitions.
+export plain view struct ShapePeaLayout {
+    /// Cluster shape space supplying immutable inline slot layouts and parent transition edges.
+    export shapes: &shape.ShapeSpace
+}
+
+impl PeaLayout for ShapePeaLayout {
+    FieldCount(&self, s: u64): ?int {
+        if s > 0xFFFF_FFFF {
+            return none
+        }
+        rec := self.shapes.GetShape(Trunc[u32](s))
+        if !rec.IsValid() || rec.instance_type != shape.InstanceOrdinary {
+            return none
+        }
+        if (rec.flags & (shape.ShapeFlagDictionary | shape.ShapeFlagExoticGet | shape.ShapeFlagNoTransitions)) != 0 {
+            return none
+        }
+        if int(rec.prop_count) > PeaMaxFields || u32(rec.prop_count) > u32(rec.inline_cap) {
+            return none
+        }
+        return some(int(rec.prop_count))
+    }
+
+    FieldOffset(&self, s: u64, i: int): u64 {
+        rec := self.shapes.GetShape(Trunc[u32](s))
+        return cell.InlineSlotOffset(u32(rec.internal_words), Trunc[u32](i))
+    }
+
+    FieldLocs(&self, s: u64, i: int): helios_ir.LocSet {
+        off := self.FieldOffset(s, i)
+        return helios_ir.LocSet.Field(0, Trunc[u32](off))
+    }
+
+    Transition(&self, from: u64, to: u64): bool {
+        if from > 0xFFFF_FFFF || to > 0xFFFF_FFFF {
+            return false
+        }
+        rf := self.shapes.GetShape(Trunc[u32](from))
+        rt := self.shapes.GetShape(Trunc[u32](to))
+        if !rf.IsValid() || !rt.IsValid() || rt.parent != Trunc[u32](from) {
+            return false
+        }
+        return rf.inline_cap == rt.inline_cap && rf.internal_words == rt.internal_words &&
+            rf.instance_type == shape.InstanceOrdinary && rt.instance_type == shape.InstanceOrdinary
+    }
+
+    ShapeOffset(&self): u64 {
+        return cage.OffShapeId
+    }
+
+    LengthOffset(&self): u64 {
+        return elements.OffStoreLength
+    }
+
+    ElementsOffset(&self): u64 {
+        return cage.OffElements
+    }
+
+    ElementsLocs(&self): helios_ir.LocSet {
+        return helios_ir.LocSet.Field(0, Trunc[u32](cage.OffElements))
+    }
+}
