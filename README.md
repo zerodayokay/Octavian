@@ -209,21 +209,29 @@ mk build -j 4 ./tools/perimeter ./tools/capi ./tools/abitest ./tools/helios_rule
 
 ## Performance snapshot
 
-Measured on an idle AMD Ryzen 7 9800X3D (64 GiB RAM, Windows 11 Pro) comparing Octavian ThinLTO + PGO against Node.js `v26.13.1` (V8 `14.6.202.34`) and QuickJS-ng `0.18.0`, with verified stdout parity across every workload. Full methodology, all 16 workloads, Peak RSS, and current optimization gaps are documented in [doc/benchmarks.md](doc/benchmarks.md).
+Measured on an idle AMD Ryzen 7 9800X3D (64 GiB RAM, Windows 11 Pro) comparing Octavian ThinLTO + PGO against Node.js `v26.13.1` (V8 `14.6.202.34`) and QuickJS-ng `0.18.0`, with verified stdout parity across all 112 engine/workload cells. Octavian beats V8 `14.6` on **14 of 16 workloads** (all 13 core microbenchmarks plus cold startup) by **`1.31x`–`3.72x`**. Full methodology, all 16 workloads, Peak RSS, and remaining optimization areas are documented in [doc/benchmarks.md](doc/benchmarks.md).
 
 | Workload | Octavian (ThinLTO+PGO) | Node.js / V8 14.6 | QuickJS-ng 0.18.0 | Octavian vs V8 |
 |---|---:|---:|---:|---:|
-| `startup-empty` | **8.0 ms** | 26.3 ms | 5.9 ms | **3.29x faster** |
-| `prop-set` | **13.4 ms** | 29.4 ms | 33.4 ms | **2.19x faster** |
-| `arith-double` | **17.6 ms** | 31.1 ms | 31.0 ms | **1.76x faster** |
-| `prop-get-mono` | **17.0 ms** | 29.8 ms | 44.9 ms | **1.76x faster** |
-| `try-catch` | **48.5 ms** | 82.7 ms | 27.3 ms | **1.71x faster** |
-| `closure` | **18.3 ms** | 28.6 ms | 56.3 ms | **1.56x faster** |
-| `call` | **24.0 ms** | 29.1 ms | 50.8 ms | **1.21x faster** |
-| `arith-int` | **29.9 ms** | 32.2 ms | 72.5 ms | **1.08x faster** |
+| `startup-empty` | **6.0 ms** | 22.4 ms | 5.1 ms | **3.72x faster** |
+| `try-catch` | **24.8 ms** | 68.8 ms | 19.5 ms | **2.77x faster** |
+| `prop-set` | **9.2 ms** | 25.4 ms | 30.3 ms | **2.75x faster** |
+| `prop-get-poly` | **12.8 ms** | 25.6 ms | 39.1 ms | **2.00x faster** |
+| `prop-get-miss` | **13.3 ms** | 25.1 ms | 39.7 ms | **1.88x faster** |
+| `prop-get-mono` | **13.4 ms** | 25.0 ms | 40.8 ms | **1.87x faster** |
+| `string-concat` | **14.0 ms** | 26.0 ms | 19.3 ms | **1.86x faster** |
+| `arith-double` | **14.9 ms** | 25.8 ms | 27.4 ms | **1.73x faster** |
+| `closure` | **14.7 ms** | 25.3 ms | 43.3 ms | **1.73x faster** |
+| `call` | **16.4 ms** | 26.4 ms | 43.9 ms | **1.61x faster** |
+| `array-index` | **17.3 ms** | 25.8 ms | 57.0 ms | **1.49x faster** |
+| `arith-int` | **19.1 ms** | 26.6 ms | 63.5 ms | **1.39x faster** |
+| `alloc-object` | **19.8 ms** | 27.0 ms | 88.9 ms | **1.37x faster** |
+| `prop-get-mega` | **21.0 ms** | 27.5 ms | 39.5 ms | **1.31x faster** |
+| `json-keys` | **149.9 ms** | 101.1 ms | 395.6 ms | 0.67x (`2.64x` vs QJS-ng) |
+| `rx-exec` | **277.9 ms** | 45.3 ms | 172.6 ms | 0.16x |
 
-- **Prepared `"OCTI"` snapshot cold start:** **1.661 ms median** (`1.285 ms` min) for a pre-bootstrapped realm with full built-in intrinsics.
-- **Peak RSS:** **13.1–19.2 MiB** across the core microbenchmarks (`2.0x`–`2.8x` lower than V8's `32.4–38.2 MiB`).
+- **Prepared `"OCTI"` snapshot cold start:** **1.594 ms median** (`1.366 ms` min) for a pre-bootstrapped realm with full built-in intrinsics.
+- **Peak RSS:** **11.0–19.4 MiB** across the core microbenchmarks, RegExp, and startup (**`1.9x`–`3.0x` lower** than V8's `32.3–38.0 MiB`).
 
 ## Conformance & safety
 

@@ -166,7 +166,7 @@
     <text x="99.0" y="397.5" text-anchor="middle" font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="10" font-weight="600" fill="#059669">OCTI SNAPSHOTS</text>
   </g>
 
-  <text x="166" y="398" font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="11.5" font-weight="700" fill="#059669">1.66 ms median start</text>
+  <text x="166" y="398" font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="11.5" font-weight="700" fill="#059669">1.59 ms median start</text>
   <text x="42" y="426" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#475569">BLAKE3-verified pre-warmed intrinsics &amp; heap image</text>
   <path d="M 354 410 H 442 V 309" fill="none" stroke="#059669" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arrEmerald)"/>
   <g filter="url(#cardShadow)"><rect x="466" y="372" width="310" height="76" rx="12" fill="#ffffff" stroke="#0891b2" stroke-width="1.3"/></g>
@@ -183,6 +183,6 @@
     <text x="889.0" y="397.5" text-anchor="middle" font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="10" font-weight="600" fill="#4f46e5">BUILD · ThinLTO + PGO</text>
   </g>
 
-  <text x="976" y="398" font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="11" font-weight="600" fill="#4f46e5">1.1x–5.9x</text>
+  <text x="976" y="398" font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="11" font-weight="600" fill="#4f46e5">1.1x–4.1x</text>
   <text x="812" y="426" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#475569">Profile-guided native LLVM 21 codegen via Mk 0.9</text>
 </svg>
