@@ -444,7 +444,7 @@ WorkerTermLongSleep(w: mut Inside, sess: mut SpawnAgentSession, arg: u64) {
     if !sess.BeginJob() {
         return
     }
-    _ = w.Eval("term_sleep.js", "HostBlockingSleep100(400, 9)") else { word.Undefined }
+    _ = w.Eval("term_sleep.js", "HostBlockingSleep100(1500, 9)") else { word.Undefined }
     _ = sess.EndJob(&*w)
 }
 

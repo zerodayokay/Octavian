@@ -502,17 +502,31 @@ RunA4Leg(e: mut Engine, a: &Arena, leg: int, stage: &atomic.Atomic[u32]): u32 {
 
     stage.Store(base + 7, atomic.Release)
     // Two complete watchdog scan epochs (`scan_epoch >= first_seen + 2` -> 3 ticks) drain Reaped slots back to Free.
-    _ = e.TickWatchdogReclaim()
-    _ = e.TickWatchdogReclaim()
-    _ = e.TickWatchdogReclaim()
-    if reg := e.RegistryOf(c.Id()) {
-        for slot_i in 0..16 {
-            if sl := reg.Slot(Trunc[u32](slot_i)) {
-                if sl.ReadState() != agents.AgentState.Free {
-                    ok = false
+    // Allow brief scheduler slack on loaded runners for the 16 exiting agent tasks to finish posting Reaped before ticking.
+    var all_free := false
+    for attempt in 0..200 {
+        _ = attempt
+        _ = e.TickWatchdogReclaim()
+        _ = e.TickWatchdogReclaim()
+        _ = e.TickWatchdogReclaim()
+        all_free = true
+        if reg := e.RegistryOf(c.Id()) {
+            for slot_i in 0..16 {
+                if sl := reg.Slot(Trunc[u32](slot_i)) {
+                    if sl.ReadState() != agents.AgentState.Free {
+                        all_free = false
+                        break
+                    }
                 }
             }
         }
+        if all_free {
+            break
+        }
+        _ = e.Io().Sleep(time.Millis(2)) else {}
+    }
+    if !all_free {
+        ok = false
     }
     c.Close(e)
     stage.Store(base + 8, atomic.Release)

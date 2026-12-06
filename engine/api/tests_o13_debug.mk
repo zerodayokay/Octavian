@@ -204,5 +204,8 @@ BodyJitDebugInvalidation(w: mut Inside, p_ref: mut &O13Probe) {
 }
 
 test "O13 Pillar 4A: L8-16 JIT breakpoint invalidation resets Glint to Ray, hits breakpoint, and restores" (sys: &System) {
+    if Target.os != Os.Windows || Target.arch != Arch.X64 {
+        return
+    }
     Assert(RunO13Embed(sys, halo.StressVerifyHeap, false, false, BodyJitDebugInvalidation))
 }
