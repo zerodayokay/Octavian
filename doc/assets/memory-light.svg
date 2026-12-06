@@ -1,0 +1,126 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1140 498" width="1140" height="498" role="img" aria-label="Octavian Virtual Cages, Halo GC, and Memory Isolation">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#f1f5f9"/>
+    </linearGradient>
+    <pattern id="dotGrid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="1.5" cy="1.5" r="1" fill="#e2e8f0" opacity="0.65"/>
+    </pattern>
+    <filter id="cardShadow" x="-8%" y="-8%" width="116%" height="124%">
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="rgba(15,23,42,0.08)"/>
+    </filter>
+    <marker id="arrBlue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#0284c7"/>
+    </marker>
+    <marker id="arrAmber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#b45309"/>
+    </marker>
+    <marker id="arrEmerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#059669"/>
+    </marker>
+    <marker id="arrViolet" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#7e22ce"/>
+    </marker>
+  </defs>
+  <rect x="0.5" y="0.5" width="1139" height="497" rx="18" fill="url(#bgGrad)" stroke="#cbd5e1" stroke-width="1"/>
+  <rect x="1" y="1" width="1138" height="496" rx="18" fill="url(#dotGrid)"/>
+
+  <text x="32" y="40" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="18" font-weight="700" fill="#0f172a">Virtual Cages, Halo GC &amp; Memory Isolation</text>
+  <text x="32" y="60" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12" fill="#475569">Pointer-compressed address isolation per Cluster with zero unsafe blocks in the engine core</text>
+  <g>
+    <rect x="856" y="24" width="256" height="20" rx="10" fill="#d1fae5" stroke="#059669" stroke-width="1"/>
+    <text x="984.0" y="37.5" text-anchor="middle" font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="10" font-weight="600" fill="#059669">90 Audited Perimeter Blocks · 0 in Core</text>
+  </g>
+
+  <rect x="28" y="80" width="1084" height="348" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+  <text x="44" y="102" font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="11" font-weight="700" fill="#0f172a">CLUSTER · Shared Isolation Domain (Mk M:N Scheduler Tasks)</text>
+  <defs><clipPath id="c26"><rect x="44" y="116" width="536" height="296" rx="12"/></clipPath></defs>
+  <g filter="url(#cardShadow)">
+    <rect x="44" y="116" width="536" height="296" rx="12" fill="#ffffff"/>
+    <rect x="44" y="116" width="536" height="4" fill="#4f46e5" clip-path="url(#c26)"/>
+    <rect x="44" y="116" width="536" height="296" rx="12" fill="none" stroke="#4f46e5" stroke-width="1.4"/>
+  </g>
+  <g>
+    <rect x="58" y="130" width="102" height="20" rx="10" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+    <text x="109.0" y="143.5" text-anchor="middle" font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="10" font-weight="600" fill="#4f46e5">OBJECT CAGE</text>
+  </g>
+
+  <text x="170" y="144" font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="11" font-weight="600" fill="#4f46e5">65 GiB Guarded · 32-bit Compressed Refs</text>
+  <rect x="58" y="160" width="508" height="20" rx="5" fill="#ffe4e6" stroke="#e11d48" stroke-width="1" stroke-dasharray="3 2"/>
+  <text x="312" y="174" text-anchor="middle" font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="10" font-weight="600" fill="#be123c">UNMAPPED LOWER GUARD PAGES + CANARIES</text>
+  <rect x="58" y="190" width="256" height="180" rx="10" fill="#f8fafc" stroke="#0284c7" stroke-width="1.2"/>
+  <text x="72" y="210" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="13" font-weight="700" fill="#0f172a">Per-Agent Private Heaps</text>
+  <text x="72" y="226" font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="10" fill="#0284c7">Halo Generational Collector</text>
+  <rect x="72" y="238" width="228" height="47" rx="8" fill="#e0f2fe" stroke="#0284c7" stroke-width="1"/>
+  <text x="84" y="257" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="700" fill="#0f172a">Moving Nursery (Bump-Alloc)</text>
+  <text x="84" y="274" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="10.5" fill="#475569">Fast evacuation + RootScope rewrite</text>
+  <line x1="186" y1="285" x2="186" y2="303" stroke="#0284c7" stroke-width="1.8" marker-end="url(#arrBlue)"/>
+  <text x="198" y="298" font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="9.5" fill="#0284c7">Promote</text>
+  <rect x="72" y="307" width="228" height="50" rx="8" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="84" y="326" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="700" fill="#0f172a">Old Space (Immix Blocks)</text>
+  <text x="84" y="343" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="10.5" fill="#475569">SATB barrier · Incremental mark-sweep</text>
+  <rect x="330" y="190" width="236" height="180" rx="10" fill="#f8fafc" stroke="#059669" stroke-width="1.2"/>
+  <text x="344" y="210" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="13" font-weight="700" fill="#0f172a">Cluster Public Space</text>
+  <text x="344" y="226" font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="10" fill="#059669">Concurrent Mark-Sweep GC</text>
+  <circle cx="349" cy="243" r="2.3" fill="#059669"/>
+  <text x="358" y="247" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">share(x) Frozen Graphs</text>
+  <text x="358" y="260" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="10" fill="#475569">Zero-copy cross-agent reads</text>
+  <circle cx="349" cy="274" r="2.3" fill="#059669"/>
+  <text x="358" y="278" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">Shared Structs &amp; Arrays</text>
+  <text x="358" y="291" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="10" fill="#475569">Tear-free 8-byte fields + Atomics</text>
+  <circle cx="349" cy="305" r="2.3" fill="#059669"/>
+  <text x="358" y="309" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">Published Strings &amp; BigInts</text>
+  <text x="358" y="322" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="10" fill="#475569">Immutable canonical WTF-8</text>
+  <circle cx="349" cy="336" r="2.3" fill="#059669"/>
+  <text x="358" y="340" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">Isolated Functions</text>
+  <text x="358" y="353" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="10" fill="#475569">Shared bytecode + import cells</text>
+  <rect x="58" y="380" width="508" height="20" rx="5" fill="#ffe4e6" stroke="#e11d48" stroke-width="1" stroke-dasharray="3 2"/>
+  <text x="312" y="394" text-anchor="middle" font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="10" font-weight="600" fill="#be123c">UNMAPPED UPPER GUARD PAGES + CANARIES</text>
+  <defs><clipPath id="c27"><rect x="598" y="116" width="498" height="91" rx="12"/></clipPath></defs>
+  <g filter="url(#cardShadow)">
+    <rect x="598" y="116" width="498" height="91" rx="12" fill="#ffffff"/>
+    <rect x="598" y="116" width="498" height="4" fill="#0e7490" clip-path="url(#c27)"/>
+    <rect x="598" y="116" width="498" height="91" rx="12" fill="none" stroke="#0891b2" stroke-width="1.35"/>
+  </g>
+  <text x="612" y="145" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="15" font-weight="700" fill="#0f172a">Data Cage</text>
+  <text x="612" y="162" font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="10.5" fill="#0e7490">64 GiB Compact · 1 TiB BrowserSite (+ Guard Tail)</text>
+  <circle cx="617" cy="178.5" r="2.2" fill="#0e7490" opacity="0.85"/>
+  <text x="626" y="182" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#475569">ArrayBuffer &amp; SharedArrayBuffer backing blocks · Zero-copy host BytesView</text>
+  <circle cx="617" cy="195.0" r="2.2" fill="#0e7490" opacity="0.85"/>
+  <text x="626" y="198.5" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#475569">Tear-free std.atomic.SharedBytes · Generation-tagged refcounted reclamation</text>
+
+  <defs><clipPath id="c28"><rect x="598" y="219" width="498" height="91" rx="12"/></clipPath></defs>
+  <g filter="url(#cardShadow)">
+    <rect x="598" y="219" width="498" height="91" rx="12" fill="#ffffff"/>
+    <rect x="598" y="219" width="498" height="4" fill="#b45309" clip-path="url(#c28)"/>
+    <rect x="598" y="219" width="498" height="91" rx="12" fill="none" stroke="#d97706" stroke-width="1.35"/>
+  </g>
+  <text x="612" y="248" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="15" font-weight="700" fill="#0f172a">Trusted Space</text>
+  <text x="612" y="265" font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="10.5" fill="#b45309">Outside JS Cages · Lock-Free Concurrent Readers</text>
+  <circle cx="617" cy="281.5" r="2.2" fill="#b45309" opacity="0.85"/>
+  <text x="626" y="285" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#475569">Shape hierarchy &amp; transitions · Interned Atom table · Code &amp; IC side tables</text>
+  <circle cx="617" cy="298.0" r="2.2" fill="#b45309" opacity="0.85"/>
+  <text x="626" y="301.5" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#475569">Engine-only metadata unreachable by corrupted JS indices or offsets</text>
+
+  <defs><clipPath id="c29"><rect x="598" y="322" width="498" height="90" rx="12"/></clipPath></defs>
+  <g filter="url(#cardShadow)">
+    <rect x="598" y="322" width="498" height="90" rx="12" fill="#ffffff"/>
+    <rect x="598" y="322" width="498" height="4" fill="#7e22ce" clip-path="url(#c29)"/>
+    <rect x="598" y="322" width="498" height="90" rx="12" fill="none" stroke="#9333ea" stroke-width="1.35"/>
+  </g>
+  <text x="612" y="351" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="15" font-weight="700" fill="#0f172a">W^X Code Space</text>
+  <text x="612" y="368" font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="10.5" fill="#7e22ce">Dynamic CodeRegion / CodeSlice + Fault Filter</text>
+  <circle cx="617" cy="384.5" r="2.2" fill="#7e22ce" opacity="0.85"/>
+  <text x="626" y="388" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#475569">Glint, Helios O1/O2 &amp; RegExp JIT code · Strict Write-XOR-Execute transitions</text>
+  <circle cx="617" cy="401.0" r="2.2" fill="#7e22ce" opacity="0.85"/>
+  <text x="626" y="404.5" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#475569">Win64 .pdata / Linux .eh_frame unwind registration · Signal/SEH trap filter</text>
+
+  <rect x="28" y="442" width="1084" height="38" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>
+  <g>
+    <rect x="42" y="451" width="156" height="20" rx="10" fill="#d1fae5" stroke="#059669" stroke-width="1"/>
+    <text x="120.0" y="464.5" text-anchor="middle" font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="10" font-weight="600" fill="#059669">SECURITY VERIFICATION</text>
+  </g>
+
+  <text x="214" y="465" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#475569">Verified continuously by <tspan font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="11" font-weight="600" fill="#0f172a">oct_perimeter</tspan> (90 blocks), <tspan font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="11" font-weight="600" fill="#0f172a">oct_cagetest</tspan> (41 child runs across 6 tiers), and <tspan font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="11" font-weight="600" fill="#0f172a">oct_fuzzdrive</tspan> (25 fuzz targets + POSIX REPRL)</text>
+</svg>

@@ -1,0 +1,188 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1140 474" width="1140" height="474" role="img" aria-label="Octavian Three-Tier Execution and Compilation Pipeline">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0d1326"/>
+      <stop offset="100%" stop-color="#090d1a"/>
+    </linearGradient>
+    <pattern id="dotGrid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="1.5" cy="1.5" r="1" fill="#172038" opacity="0.65"/>
+    </pattern>
+    <filter id="cardShadow" x="-8%" y="-8%" width="116%" height="124%">
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="rgba(0,0,0,0.45)"/>
+    </filter>
+    <marker id="arrBlue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#38bdf8"/>
+    </marker>
+    <marker id="arrAmber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#fbbf24"/>
+    </marker>
+    <marker id="arrEmerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#34d399"/>
+    </marker>
+    <marker id="arrViolet" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#c084fc"/>
+    </marker>
+  </defs>
+  <rect x="0.5" y="0.5" width="1139" height="473" rx="18" fill="url(#bgGrad)" stroke="#263456" stroke-width="1"/>
+  <rect x="1" y="1" width="1138" height="472" rx="18" fill="url(#dotGrid)"/>
+
+  <text x="32" y="40" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="18" font-weight="700" fill="#f1f5f9">Three-Tier Execution &amp; Compilation Pipeline</text>
+  <text x="32" y="60" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12" fill="#94a3b8">Single-source Spectrum semantics driving Ray, Glint, Helios O1/O2, and the AVX2 RegExp JIT</text>
+  <g>
+    <rect x="946" y="24" width="162" height="20" rx="10" fill="#0a2e26" stroke="#10b981" stroke-width="1"/>
+    <text x="1027.0" y="37.5" text-anchor="middle" font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="10" font-weight="600" fill="#34d399">100% Mk · 0 C</text>
+  </g>
+
+  <rect x="28" y="84" width="326" height="238" rx="14" fill="#111930" stroke="#263456" stroke-width="1" stroke-dasharray="4 4"/>
+  <text x="42" y="104" font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="10.5" font-weight="600" fill="#64748b">FRONTEND · oct_front</text>
+  <rect x="378" y="84" width="734" height="238" rx="14" fill="#111930" stroke="#263456" stroke-width="1" stroke-dasharray="4 4"/>
+  <text x="392" y="104" font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="10.5" font-weight="600" fill="#64748b">MULTI-TIER EXECUTION · oct_exec + oct_jit</text>
+  <defs><clipPath id="c1"><rect x="42" y="118" width="138" height="188" rx="12"/></clipPath></defs>
+  <g filter="url(#cardShadow)">
+    <rect x="42" y="118" width="138" height="188" rx="12" fill="#16203d"/>
+    <rect x="42" y="118" width="138" height="4" fill="#22d3ee" clip-path="url(#c1)"/>
+    <rect x="42" y="118" width="138" height="188" rx="12" fill="none" stroke="#0891b2" stroke-width="1.35"/>
+  </g>
+  <g>
+    <rect x="56" y="132" width="54" height="20" rx="10" fill="#0b2c38" stroke="#0891b2" stroke-width="1"/>
+    <text x="83.0" y="145.5" text-anchor="middle" font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="10" font-weight="600" fill="#22d3ee">PARSE</text>
+  </g>
+
+  <text x="56" y="171" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="15" font-weight="700" fill="#f1f5f9">Prism</text>
+  <text x="56" y="188" font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="10.5" fill="#22d3ee">JS · TS · JSX · ESM</text>
+  <circle cx="61" cy="204.5" r="2.2" fill="#22d3ee" opacity="0.85"/>
+  <text x="70" y="208" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#94a3b8">Recursive parser</text>
+  <circle cx="61" cy="222.0" r="2.2" fill="#22d3ee" opacity="0.85"/>
+  <text x="70" y="225.5" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#94a3b8">TS type erasure</text>
+  <circle cx="61" cy="239.5" r="2.2" fill="#22d3ee" opacity="0.85"/>
+  <text x="70" y="243.0" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#94a3b8">Scope &amp; binding</text>
+  <circle cx="61" cy="257.0" r="2.2" fill="#22d3ee" opacity="0.85"/>
+  <text x="70" y="260.5" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#94a3b8">Panic-free input</text>
+
+  <defs><clipPath id="c2"><rect x="202" y="118" width="138" height="188" rx="12"/></clipPath></defs>
+  <g filter="url(#cardShadow)">
+    <rect x="202" y="118" width="138" height="188" rx="12" fill="#16203d"/>
+    <rect x="202" y="118" width="138" height="4" fill="#38bdf8" clip-path="url(#c2)"/>
+    <rect x="202" y="118" width="138" height="188" rx="12" fill="none" stroke="#0284c7" stroke-width="1.35"/>
+  </g>
+  <g>
+    <rect x="216" y="132" width="65.6" height="20" rx="10" fill="#0c2742" stroke="#0284c7" stroke-width="1"/>
+    <text x="248.8" y="145.5" text-anchor="middle" font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="10" font-weight="600" fill="#38bdf8">COMPILE</text>
+  </g>
+
+  <text x="216" y="171" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="15" font-weight="700" fill="#f1f5f9">Lumen</text>
+  <text x="216" y="188" font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="10.5" fill="#38bdf8">159-Op Bytecode</text>
+  <circle cx="221" cy="204.5" r="2.2" fill="#38bdf8" opacity="0.85"/>
+  <text x="230" y="208" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#94a3b8">Register IR</text>
+  <circle cx="221" cy="222.0" r="2.2" fill="#38bdf8" opacity="0.85"/>
+  <text x="230" y="225.5" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#94a3b8">Spectrum ops</text>
+  <circle cx="221" cy="239.5" r="2.2" fill="#38bdf8" opacity="0.85"/>
+  <text x="230" y="243.0" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#94a3b8">LUMA cache</text>
+  <circle cx="221" cy="257.0" r="2.2" fill="#38bdf8" opacity="0.85"/>
+  <text x="230" y="260.5" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#94a3b8">Verify pass</text>
+
+  <defs><clipPath id="c3"><rect x="394" y="118" width="212" height="188" rx="12"/></clipPath></defs>
+  <g filter="url(#cardShadow)">
+    <rect x="394" y="118" width="212" height="188" rx="12" fill="#16203d"/>
+    <rect x="394" y="118" width="212" height="4" fill="#818cf8" clip-path="url(#c3)"/>
+    <rect x="394" y="118" width="212" height="188" rx="12" fill="none" stroke="#6366f1" stroke-width="1.35"/>
+  </g>
+  <g>
+    <rect x="408" y="132" width="154.0" height="20" rx="10" fill="#1e1f4b" stroke="#6366f1" stroke-width="1"/>
+    <text x="485.0" y="145.5" text-anchor="middle" font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="10" font-weight="600" fill="#818cf8">TIER 0 · INTERPRETER</text>
+  </g>
+
+  <text x="408" y="171" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="15" font-weight="700" fill="#f1f5f9">Ray</text>
+  <text x="408" y="188" font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="10.5" fill="#818cf8">$pnone Threaded VM</text>
+  <circle cx="413" cy="204.5" r="2.2" fill="#818cf8" opacity="0.85"/>
+  <text x="422" y="208" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#94a3b8">Tail-call dispatch loop</text>
+  <circle cx="413" cy="222.0" r="2.2" fill="#818cf8" opacity="0.85"/>
+  <text x="422" y="225.5" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#94a3b8">Live property &amp; element ICs</text>
+  <circle cx="413" cy="239.5" r="2.2" fill="#818cf8" opacity="0.85"/>
+  <text x="422" y="243.0" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#94a3b8">Type &amp; call feedback</text>
+  <circle cx="413" cy="257.0" r="2.2" fill="#818cf8" opacity="0.85"/>
+  <text x="422" y="260.5" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#94a3b8">Lockdown safe (--lockdown)</text>
+
+  <defs><clipPath id="c4"><rect x="636" y="118" width="212" height="188" rx="12"/></clipPath></defs>
+  <g filter="url(#cardShadow)">
+    <rect x="636" y="118" width="212" height="188" rx="12" fill="#16203d"/>
+    <rect x="636" y="118" width="212" height="4" fill="#c084fc" clip-path="url(#c4)"/>
+    <rect x="636" y="118" width="212" height="188" rx="12" fill="none" stroke="#9333ea" stroke-width="1.35"/>
+  </g>
+  <g>
+    <rect x="650" y="132" width="160.79999999999998" height="20" rx="10" fill="#2b1947" stroke="#9333ea" stroke-width="1"/>
+    <text x="730.4" y="145.5" text-anchor="middle" font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="10" font-weight="600" fill="#c084fc">TIER 1 · BASELINE JIT</text>
+  </g>
+
+  <text x="650" y="171" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="15" font-weight="700" fill="#f1f5f9">Glint</text>
+  <text x="650" y="188" font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="10.5" fill="#c084fc">Lock-Free Baseline JIT</text>
+  <circle cx="655" cy="204.5" r="2.2" fill="#c084fc" opacity="0.85"/>
+  <text x="664" y="208" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#94a3b8">O(1) lock-free entry</text>
+  <circle cx="655" cy="222.0" r="2.2" fill="#c084fc" opacity="0.85"/>
+  <text x="664" y="225.5" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#94a3b8">Loop OSR &amp; direct calls</text>
+  <circle cx="655" cy="239.5" r="2.2" fill="#c084fc" opacity="0.85"/>
+  <text x="664" y="243.0" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#94a3b8">Native IC stubs &amp; guards</text>
+  <circle cx="655" cy="257.0" r="2.2" fill="#c084fc" opacity="0.85"/>
+  <text x="664" y="260.5" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#94a3b8">Fast compile, low latency</text>
+
+  <defs><clipPath id="c5"><rect x="878" y="118" width="218" height="188" rx="12"/></clipPath></defs>
+  <g filter="url(#cardShadow)">
+    <rect x="878" y="118" width="218" height="188" rx="12" fill="#16203d"/>
+    <rect x="878" y="118" width="218" height="4" fill="#34d399" clip-path="url(#c5)"/>
+    <rect x="878" y="118" width="218" height="188" rx="12" fill="none" stroke="#10b981" stroke-width="1.35"/>
+  </g>
+  <g>
+    <rect x="892" y="132" width="174.4" height="20" rx="10" fill="#0a2e26" stroke="#10b981" stroke-width="1"/>
+    <text x="979.2" y="145.5" text-anchor="middle" font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="10" font-weight="600" fill="#34d399">TIER 2 · OPTIMIZING JIT</text>
+  </g>
+
+  <text x="892" y="171" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="15" font-weight="700" fill="#f1f5f9">Helios</text>
+  <text x="892" y="188" font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="10.5" fill="#34d399">O1 Fast &amp; O2 Peak JIT</text>
+  <circle cx="897" cy="204.5" r="2.2" fill="#34d399" opacity="0.85"/>
+  <text x="906" y="208" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#94a3b8">SSA + E-Graph optimizer</text>
+  <circle cx="897" cy="222.0" r="2.2" fill="#34d399" opacity="0.85"/>
+  <text x="906" y="225.5" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#94a3b8">47/47 Z3-proved rewrites</text>
+  <circle cx="897" cy="239.5" r="2.2" fill="#34d399" opacity="0.85"/>
+  <text x="906" y="243.0" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#94a3b8">AVX2 SIMD &amp; nursery bump</text>
+  <circle cx="897" cy="257.0" r="2.2" fill="#34d399" opacity="0.85"/>
+  <text x="906" y="260.5" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#94a3b8">Full-frame OSR deopt</text>
+
+  <line x1="180" y1="212" x2="199" y2="212" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrBlue)"/>
+  <line x1="340" y1="212" x2="391" y2="212" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrBlue)"/>
+  <line x1="606" y1="204" x2="633" y2="204" stroke="#c084fc" stroke-width="2" marker-end="url(#arrViolet)"/>
+  <text x="619.5" y="194" text-anchor="middle" font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="9" fill="#c084fc">Hot</text>
+  <line x1="848" y1="204" x2="875" y2="204" stroke="#34d399" stroke-width="2" marker-end="url(#arrEmerald)"/>
+  <text x="861.5" y="194" text-anchor="middle" font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="9" fill="#34d399">OSR</text>
+  <path d="M 987 306 V 342 H 500 V 309" fill="none" stroke="#fbbf24" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#arrAmber)"/>
+  <path d="M 742 306 V 342" fill="none" stroke="#fbbf24" stroke-width="1.8" stroke-dasharray="6 4"/>
+  <g>
+    <rect x="652" y="332" width="236" height="20" rx="10" fill="#33220a" stroke="#d97706" stroke-width="1"/>
+    <text x="770.0" y="345.5" text-anchor="middle" font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="10" font-weight="600" fill="#fbbf24">Speculation Miss · Deopt -&gt; Ray</text>
+  </g>
+
+  <g filter="url(#cardShadow)"><rect x="28" y="372" width="326" height="76" rx="12" fill="#16203d" stroke="#10b981" stroke-width="1.3"/></g>
+  <g>
+    <rect x="42" y="384" width="114" height="20" rx="10" fill="#0a2e26" stroke="#10b981" stroke-width="1"/>
+    <text x="99.0" y="397.5" text-anchor="middle" font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="10" font-weight="600" fill="#34d399">OCTI SNAPSHOTS</text>
+  </g>
+
+  <text x="166" y="398" font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="11.5" font-weight="700" fill="#34d399">1.66 ms median start</text>
+  <text x="42" y="426" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#94a3b8">BLAKE3-verified pre-warmed intrinsics &amp; heap image</text>
+  <path d="M 354 410 H 442 V 309" fill="none" stroke="#34d399" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arrEmerald)"/>
+  <g filter="url(#cardShadow)"><rect x="466" y="372" width="310" height="76" rx="12" fill="#16203d" stroke="#0891b2" stroke-width="1.3"/></g>
+  <g>
+    <rect x="480" y="384" width="136" height="20" rx="10" fill="#0b2c38" stroke="#0891b2" stroke-width="1"/>
+    <text x="548.0" y="397.5" text-anchor="middle" font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="10" font-weight="600" fill="#22d3ee">REGEX JIT · jit/rx</text>
+  </g>
+
+  <text x="626" y="398" font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="11" font-weight="600" fill="#22d3ee">AVX2 / SSE2</text>
+  <text x="480" y="426" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#94a3b8">Native WTF-8 prefilters + bounded NFA fallback</text>
+  <g filter="url(#cardShadow)"><rect x="798" y="372" width="314" height="76" rx="12" fill="#16203d" stroke="#6366f1" stroke-width="1.3"/></g>
+  <g>
+    <rect x="812" y="384" width="154" height="20" rx="10" fill="#1e1f4b" stroke="#6366f1" stroke-width="1"/>
+    <text x="889.0" y="397.5" text-anchor="middle" font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="10" font-weight="600" fill="#818cf8">BUILD · ThinLTO + PGO</text>
+  </g>
+
+  <text x="976" y="398" font-family="'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace" font-size="11" font-weight="600" fill="#818cf8">1.1x–5.9x</text>
+  <text x="812" y="426" font-family="'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#94a3b8">Profile-guided native LLVM 21 codegen via Mk 0.9</text>
+</svg>
