@@ -1,0 +1,592 @@
+# Why: every tagged release should ship smoke-verified `--release` CLI binaries,
+# shared and static C11 ABI libraries, the generated C11 header, and a
+# tamper-checked SHA256SUMS.txt drafted directly from CHANGELOG.md.
+#
+# What: on `v*` tag pushes or manual `workflow_dispatch`:
+#   - preflight: validates the release version (and on tag pushes confirms the
+#     tag commit is on `main` and has a non-empty `## <version>` CHANGELOG.md
+#     section).
+#   - build-windows (windows-latest): builds `--release` `octavian.exe`,
+#     `octavianjs.dll` (+ `octavianjs.lib`), and `octavianjs_static.lib`,
+#     verifies the 55/55 smoke suite, and packages
+#     `octavian-<version>-x86_64-windows.zip` with `octavian.h`, `LICENSE`, and
+#     `CHANGELOG.md`.
+#   - build-linux (ubuntu-latest): builds `--release` `octavian`,
+#     `liboctavianjs.so` (+ SONAME `liboctavianjs.so.1`), and
+#     `liboctavianjs_static.a`, verifies the 55/55 smoke suite, and packages
+#     `octavian-<version>-x86_64-linux.tar.gz` with `octavian.h`, `LICENSE`,
+#     and `CHANGELOG.md`.
+#   - checksums: verifies each archive against its builder job's SHA-256 output
+#     and writes `SHA256SUMS.txt`.
+#   - publish (tag push only): re-verifies every archive and `SHA256SUMS.txt`,
+#     extracts the tag's `CHANGELOG.md` release notes, and drafts a GitHub
+#     Release with `permissions: contents: write`.
+#
+# How: least-privilege by default (`permissions: contents: read`); only the
+# final `publish` job requests `contents: write`. Each archive carries its
+# SHA-256 across job outputs so downstream checksum and publish steps verify
+# byte-exact integrity before uploading.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version without leading 'v' (defaults to top CHANGELOG.md heading)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  MK_RELEASES_URL: https://github.com/zerodayokay/Mk-Lang/releases
+
+jobs:
+  preflight:
+    name: Preflight release checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Determine and validate release version
+        id: version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ "$EVENT_NAME" = "push" ]; then
+            version="${REF_NAME#v}"
+          elif [ -n "$INPUT_VERSION" ]; then
+            version="${INPUT_VERSION#v}"
+          else
+            version=$(sed -n 's/^## \([0-9][0-9A-Za-z.+-]*\).*/\1/p' CHANGELOG.md | head -n 1)
+          fi
+          if ! printf '%s\n' "$version" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?'; then
+            echo "::error::invalid release version '$version' (expected major.minor.patch[-pre])"
+            exit 1
+          fi
+          echo "version=$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Verify tag commit is on main
+        if: github.event_name == 'push'
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::tag $GITHUB_REF_NAME is not on main: merge the release commit to main before tagging"
+            exit 1
+          fi
+
+      - name: Verify CHANGELOG.md has release notes for version
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          awk -v v="$VERSION" '
+            /^## / { if (found) exit; if ($0 == "## " v || index($0, "## " v " ") == 1) { found = 1; next } }
+            found && NF { n++ }
+            END { exit !n }
+          ' CHANGELOG.md || {
+            echo "::error::CHANGELOG.md has no non-empty section '## $VERSION'"
+            exit 1
+          }
+
+  build-windows:
+    name: Build release (x86_64-windows)
+    needs: preflight
+    runs-on: windows-latest
+    timeout-minutes: 60
+    outputs:
+      archive: ${{ steps.package.outputs.archive }}
+      sha256: ${{ steps.package.outputs.sha256 }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prepare workspace temp and cache directories
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tmp = Join-Path $env:RUNNER_TEMP 'tmp'
+          $cache = Join-Path $env:RUNNER_TEMP 'mkcache'
+          New-Item -ItemType Directory -Force -Path $tmp, $cache | Out-Null
+          Add-Content -Path $env:GITHUB_ENV -Value "TMP=$tmp"
+          Add-Content -Path $env:GITHUB_ENV -Value "TEMP=$tmp"
+          Add-Content -Path $env:GITHUB_ENV -Value "TMPDIR=$tmp"
+          Add-Content -Path $env:GITHUB_ENV -Value "MK_CACHE=$cache"
+
+      - name: Cache Mk build cache
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ runner.temp }}/mkcache
+          key: mk-cache-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('MK_VERSION', 'pkg.mk', '**/pkg.mk') }}
+          restore-keys: |
+            mk-cache-release-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Install Mk toolchain
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'mk'
+          $script = Join-Path $env:RUNNER_TEMP 'install.ps1'
+          Invoke-WebRequest -UseBasicParsing "$env:MK_RELEASES_URL/latest/download/install.ps1" -OutFile $script
+          pwsh -NoProfile -File $script -Root $root -NoModifyPath
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 failed with exit code $LASTEXITCODE" }
+          $mkBin = Join-Path $root 'current\bin'
+          Add-Content -Path $env:GITHUB_PATH -Value $mkBin
+          $kitsDir = Join-Path $root 'current\kits'
+          if (Test-Path -LiteralPath $kitsDir) {
+            Add-Content -Path $env:GITHUB_ENV -Value "MK_KITS=$kitsDir"
+          }
+          & (Join-Path $mkBin 'mk.exe') version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build release binary and C11 libraries
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          mk build -j 4 --release --bin octavian ./cmd/octavian
+          mk build -j 4 --release ./engine/capi
+          .\octavian.exe --version
+
+      - name: Verify 55/55 smoke suite on release binary
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          @'
+          import pathlib
+          import re
+          import subprocess
+          import sys
+
+          exe = pathlib.Path(sys.argv[1]).resolve()
+          smoke_dir = pathlib.Path("tests/smoke")
+          status: dict[str, str] = {}
+          for raw in (smoke_dir / "status.txt").read_text(encoding="utf-8").splitlines():
+              line = raw.strip()
+              if not line or line.startswith("#"):
+                  continue
+              m = re.match(r"^(\S+)\s+(pass|owed)$", line)
+              if not m:
+                  raise SystemExit(f"bad status.txt line: {line!r}")
+              status[m.group(1)] = m.group(2)
+
+          scripts = sorted(smoke_dir.glob("*.js"))
+          passed = 0
+          failed = 0
+          for script in scripts:
+              name = script.stem
+              listed = status.get(name)
+              if listed is None:
+                  print(f"FAIL {name}: not listed in tests/smoke/status.txt")
+                  failed += 1
+                  continue
+              exp_exit = None
+              exp_stdout: list[str] = []
+              exp_stderr = None
+              exp_args: list[str] = []
+              for line in script.read_text(encoding="utf-8").splitlines():
+                  if not re.match(r"^\s*//", line):
+                      break
+                  if m := re.match(r"^\s*//\s*expect-exit:\s*(-?\d+)\s*$", line):
+                      exp_exit = int(m.group(1))
+                  elif m := re.match(r"^\s*//\s*expect-stdout:(?: (.*))?$", line):
+                      exp_stdout.append(m.group(1) or "")
+                  elif m := re.match(r"^\s*//\s*expect-stderr-contains: (.+)$", line):
+                      exp_stderr = m.group(1)
+                  elif m := re.match(r"^\s*//\s*expect-args:\s*(\S.*)$", line):
+                      exp_args = m.group(1).strip().split()
+              rel = f"tests/smoke/{script.name}"
+              r = subprocess.run(
+                  [str(exe), *exp_args, rel],
+                  stdin=subprocess.DEVNULL,
+                  capture_output=True,
+                  timeout=20,
+              )
+              got_out = r.stdout.decode("utf-8", errors="replace")
+              got_err = r.stderr.decode("utf-8", errors="replace")
+              want_out = "".join(f"{ln}\n" for ln in exp_stdout)
+              ok = (
+                  r.returncode == exp_exit
+                  and got_out == want_out
+                  and (exp_stderr is None or exp_stderr in got_err)
+              )
+              if ok:
+                  passed += 1
+              elif listed == "pass":
+                  print(f"FAIL {name}: exit={r.returncode} want={exp_exit}")
+                  failed += 1
+
+          print(f"smoke: {passed}/{len(scripts)} passed ({failed} failed)")
+          if failed != 0 or passed != len(scripts):
+              raise SystemExit(1)
+          '@ | python -I -X utf8 - ./octavian.exe
+
+      - name: Stage and package Windows x86-64 release archive
+        id: package
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $top = "octavian-$env:VERSION-x86_64-windows"
+          $archive = "$top.zip"
+          $stage = Join-Path $env:RUNNER_TEMP "stage\$top"
+          $outDir = Join-Path $env:RUNNER_TEMP 'out'
+          if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $stage, $outDir | Out-Null
+
+          foreach ($req in @('octavian.exe', 'octavianjs.dll', 'octavianjs_static.lib', 'engine\capi\octavian.h', 'LICENSE', 'CHANGELOG.md')) {
+            if (-not (Test-Path -LiteralPath $req)) {
+              throw "missing required Windows release artifact: $req"
+            }
+          }
+          Copy-Item -LiteralPath 'octavian.exe' -Destination (Join-Path $stage 'octavian.exe')
+          Copy-Item -LiteralPath 'octavianjs.dll' -Destination (Join-Path $stage 'octavianjs.dll')
+          if (Test-Path -LiteralPath 'octavianjs.lib') {
+            Copy-Item -LiteralPath 'octavianjs.lib' -Destination (Join-Path $stage 'octavianjs.lib')
+          }
+          Copy-Item -LiteralPath 'octavianjs_static.lib' -Destination (Join-Path $stage 'octavianjs_static.lib')
+          Copy-Item -LiteralPath 'engine\capi\octavian.h' -Destination (Join-Path $stage 'octavian.h')
+          Copy-Item -LiteralPath 'LICENSE' -Destination (Join-Path $stage 'LICENSE')
+          Copy-Item -LiteralPath 'CHANGELOG.md' -Destination (Join-Path $stage 'CHANGELOG.md')
+
+          $zipPath = Join-Path $outDir $archive
+          Compress-Archive -Path $stage -DestinationPath $zipPath -Force
+          $sha = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Host "$sha  $archive"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "archive=$archive"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "sha256=$sha"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-x86_64-windows
+          path: ${{ runner.temp }}/out/${{ steps.package.outputs.archive }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  build-linux:
+    name: Build release (x86_64-linux)
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      archive: ${{ steps.package.outputs.archive }}
+      sha256: ${{ steps.package.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prepare workspace temp and cache directories
+        run: |
+          mkdir -p "$RUNNER_TEMP/tmp" "$RUNNER_TEMP/mkcache"
+          {
+            echo "TMP=$RUNNER_TEMP/tmp"
+            echo "TEMP=$RUNNER_TEMP/tmp"
+            echo "TMPDIR=$RUNNER_TEMP/tmp"
+            echo "MK_CACHE=$RUNNER_TEMP/mkcache"
+          } >> "$GITHUB_ENV"
+
+      - name: Cache Mk build cache
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ runner.temp }}/mkcache
+          key: mk-cache-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('MK_VERSION', 'pkg.mk', '**/pkg.mk') }}
+          restore-keys: |
+            mk-cache-release-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Install Mk toolchain
+        run: |
+          root="$RUNNER_TEMP/mk"
+          curl -fsSL --retry 3 "$MK_RELEASES_URL/latest/download/install.sh" | sh -s -- --root "$root" --no-modify-path
+          echo "$root/current/bin" >> "$GITHUB_PATH"
+          if [ -d "$root/current/kits" ]; then
+            echo "MK_KITS=$root/current/kits" >> "$GITHUB_ENV"
+          fi
+          "$root/current/bin/mk" version
+
+      - name: Build release binary and C11 libraries
+        run: |
+          mk build -j 4 --release --bin octavian ./cmd/octavian
+          mk build -j 4 --release ./engine/capi
+          ./octavian --version
+
+      - name: Verify 55/55 smoke suite on release binary
+        run: |
+          python3 -I -X utf8 - ./octavian <<'PY'
+          import pathlib
+          import re
+          import subprocess
+          import sys
+
+          exe = pathlib.Path(sys.argv[1]).resolve()
+          smoke_dir = pathlib.Path("tests/smoke")
+          status: dict[str, str] = {}
+          for raw in (smoke_dir / "status.txt").read_text(encoding="utf-8").splitlines():
+              line = raw.strip()
+              if not line or line.startswith("#"):
+                  continue
+              m = re.match(r"^(\S+)\s+(pass|owed)$", line)
+              if not m:
+                  raise SystemExit(f"bad status.txt line: {line!r}")
+              status[m.group(1)] = m.group(2)
+
+          scripts = sorted(smoke_dir.glob("*.js"))
+          passed = 0
+          failed = 0
+          for script in scripts:
+              name = script.stem
+              listed = status.get(name)
+              if listed is None:
+                  print(f"FAIL {name}: not listed in tests/smoke/status.txt")
+                  failed += 1
+                  continue
+              exp_exit = None
+              exp_stdout: list[str] = []
+              exp_stderr = None
+              exp_args: list[str] = []
+              for line in script.read_text(encoding="utf-8").splitlines():
+                  if not re.match(r"^\s*//", line):
+                      break
+                  if m := re.match(r"^\s*//\s*expect-exit:\s*(-?\d+)\s*$", line):
+                      exp_exit = int(m.group(1))
+                  elif m := re.match(r"^\s*//\s*expect-stdout:(?: (.*))?$", line):
+                      exp_stdout.append(m.group(1) or "")
+                  elif m := re.match(r"^\s*//\s*expect-stderr-contains: (.+)$", line):
+                      exp_stderr = m.group(1)
+                  elif m := re.match(r"^\s*//\s*expect-args:\s*(\S.*)$", line):
+                      exp_args = m.group(1).strip().split()
+              rel = f"tests/smoke/{script.name}"
+              r = subprocess.run(
+                  [str(exe), *exp_args, rel],
+                  stdin=subprocess.DEVNULL,
+                  capture_output=True,
+                  timeout=20,
+              )
+              got_out = r.stdout.decode("utf-8", errors="replace")
+              got_err = r.stderr.decode("utf-8", errors="replace")
+              want_out = "".join(f"{ln}\n" for ln in exp_stdout)
+              ok = (
+                  r.returncode == exp_exit
+                  and got_out == want_out
+                  and (exp_stderr is None or exp_stderr in got_err)
+              )
+              if ok:
+                  passed += 1
+              elif listed == "pass":
+                  print(f"FAIL {name}: exit={r.returncode} want={exp_exit}")
+                  failed += 1
+
+          print(f"smoke: {passed}/{len(scripts)} passed ({failed} failed)")
+          if failed != 0 or passed != len(scripts):
+              raise SystemExit(1)
+          PY
+
+      - name: Stage and package Linux x86-64 release archive
+        id: package
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          top="octavian-${VERSION}-x86_64-linux"
+          archive="${top}.tar.gz"
+          stage="$RUNNER_TEMP/stage/$top"
+          out_dir="$RUNNER_TEMP/out"
+          rm -rf "$stage"
+          mkdir -p "$stage" "$out_dir"
+
+          for req in octavian liboctavianjs_static.a engine/capi/octavian.h LICENSE CHANGELOG.md; do
+            if [ ! -f "$req" ]; then
+              echo "::error::missing required Linux release artifact: $req"
+              exit 1
+            fi
+          done
+          cp octavian "$stage/octavian"
+          chmod 0755 "$stage/octavian"
+          # Mk names ELF shared libraries with their ABI SONAME (.so.1); ship
+          # both the SONAME file and the unversioned linker symlink .so.
+          if [ -f liboctavianjs.so.1 ]; then
+            cp liboctavianjs.so.1 "$stage/liboctavianjs.so.1"
+            ln -s liboctavianjs.so.1 "$stage/liboctavianjs.so"
+          elif [ -f liboctavianjs.so ]; then
+            cp liboctavianjs.so "$stage/liboctavianjs.so"
+          else
+            echo "::error::missing Linux shared library (expected liboctavianjs.so.1 or liboctavianjs.so)"
+            exit 1
+          fi
+          cp liboctavianjs_static.a "$stage/liboctavianjs_static.a"
+          cp engine/capi/octavian.h "$stage/octavian.h"
+          cp LICENSE "$stage/LICENSE"
+          cp CHANGELOG.md "$stage/CHANGELOG.md"
+
+          tar -czf "$out_dir/$archive" -C "$RUNNER_TEMP/stage" "$top"
+          sha=$(sha256sum < "$out_dir/$archive" | cut -d' ' -f1)
+          echo "$sha  $archive"
+          {
+            echo "archive=$archive"
+            echo "sha256=$sha"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-x86_64-linux
+          path: ${{ runner.temp }}/out/${{ steps.package.outputs.archive }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  checksums:
+    name: Verify archives & write SHA256SUMS.txt
+    needs: [preflight, build-windows, build-linux]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      sums_sha256: ${{ steps.sums.outputs.sums_sha256 }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-x86_64-windows
+          path: ${{ runner.temp }}/in/release-x86_64-windows
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-x86_64-linux
+          path: ${{ runner.temp }}/in/release-x86_64-linux
+
+      - name: Verify builder digests and generate SHA256SUMS.txt
+        id: sums
+        env:
+          WIN_ARCHIVE: ${{ needs.build-windows.outputs.archive }}
+          WIN_SHA256: ${{ needs.build-windows.outputs.sha256 }}
+          LINUX_ARCHIVE: ${{ needs.build-linux.outputs.archive }}
+          LINUX_SHA256: ${{ needs.build-linux.outputs.sha256 }}
+        run: |
+          dist="$RUNNER_TEMP/dist"
+          mkdir -p "$dist"
+          take() {
+            art="$1" file="$2" want="$3"
+            [ -n "$file" ] && [ -n "$want" ] || { echo "::error::missing archive or digest for $art"; exit 1; }
+            case "$file" in */* | .*) echo "::error::$file is not a plain filename"; exit 1 ;; esac
+            got=$(sha256sum < "$RUNNER_TEMP/in/$art/$file" | cut -d' ' -f1)
+            [ "$got" = "$want" ] || { echo "::error::$file digest mismatch: got $got, builder reported $want"; exit 1; }
+            cp "$RUNNER_TEMP/in/$art/$file" "$dist/$file"
+          }
+          take release-x86_64-windows "$WIN_ARCHIVE" "$WIN_SHA256"
+          take release-x86_64-linux "$LINUX_ARCHIVE" "$LINUX_SHA256"
+
+          cd "$dist"
+          sha256sum "$WIN_ARCHIVE" "$LINUX_ARCHIVE" | LC_ALL=C sort -k2 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          echo "sums_sha256=$(sha256sum < SHA256SUMS.txt | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-checksums
+          path: ${{ runner.temp }}/dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Draft GitHub Release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [preflight, build-windows, build-linux, checksums]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-x86_64-windows
+          path: ${{ runner.temp }}/in/release-x86_64-windows
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-x86_64-linux
+          path: ${{ runner.temp }}/in/release-x86_64-linux
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-checksums
+          path: ${{ runner.temp }}/in/release-checksums
+
+      - name: Verify all release assets before drafting
+        env:
+          WIN_ARCHIVE: ${{ needs.build-windows.outputs.archive }}
+          WIN_SHA256: ${{ needs.build-windows.outputs.sha256 }}
+          LINUX_ARCHIVE: ${{ needs.build-linux.outputs.archive }}
+          LINUX_SHA256: ${{ needs.build-linux.outputs.sha256 }}
+          SUMS_SHA256: ${{ needs.checksums.outputs.sums_sha256 }}
+        run: |
+          dist="$RUNNER_TEMP/dist"
+          mkdir -p "$dist"
+          echo "DIST=$dist" >> "$GITHUB_ENV"
+          take() {
+            art="$1" file="$2" want="$3"
+            [ -n "$file" ] && [ -n "$want" ] || { echo "::error::missing file or digest for $art"; exit 1; }
+            case "$file" in */* | .*) echo "::error::$file is not a plain filename"; exit 1 ;; esac
+            got=$(sha256sum < "$RUNNER_TEMP/in/$art/$file" | cut -d' ' -f1)
+            [ "$got" = "$want" ] || { echo "::error::$file digest mismatch: got $got, expected $want"; exit 1; }
+            cp "$RUNNER_TEMP/in/$art/$file" "$dist/$file"
+          }
+          take release-x86_64-windows "$WIN_ARCHIVE" "$WIN_SHA256"
+          take release-x86_64-linux "$LINUX_ARCHIVE" "$LINUX_SHA256"
+          take release-checksums SHA256SUMS.txt "$SUMS_SHA256"
+
+          cd "$dist"
+          sha256sum -c SHA256SUMS.txt
+          listed=$(awk '{ print $2 }' SHA256SUMS.txt)
+          want=$(printf '%s\n' $listed SHA256SUMS.txt | LC_ALL=C sort)
+          have=$(ls -A | LC_ALL=C sort)
+          if [ "$have" != "$want" ]; then
+            echo "::error::dist contains unexpected files"
+            diff <(echo "$want") <(echo "$have") || true
+            exit 1
+          fi
+
+      - name: Extract release notes from CHANGELOG.md
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          awk -v v="$VERSION" '
+            /^## / { if (found) exit; if ($0 == "## " v || index($0, "## " v " ") == 1) { found = 1; next } }
+            found { print }
+          ' CHANGELOG.md |
+            sed -E "s|\]\(([^)#:][^):]*)\)|](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/\1)|g" > "$RUNNER_TEMP/notes.md"
+          if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then
+            echo "::error::CHANGELOG.md has no non-empty section '## $VERSION'"
+            exit 1
+          fi
+
+      - name: Draft GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$DIST"
+          assets=$(ls -A | LC_ALL=C sort)
+          pre=""
+          case "$GITHUB_REF_NAME" in *-*) pre=--prerelease ;; esac
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag $pre \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Octavian ${GITHUB_REF_NAME}" \
+            --notes-file "$RUNNER_TEMP/notes.md" \
+            $assets

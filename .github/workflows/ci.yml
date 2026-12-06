@@ -1,0 +1,542 @@
+# Why: pull requests and pushes to main need fast, trustworthy verification of
+# formatting, cross-target type-checking, unsafe-perimeter and lint invariants,
+# C11 ABI parity, virtual cage isolation, fuzz corpus replay, protocol
+# simulation, and end-to-end JS/TS execution on both Windows and Linux.
+#
+# What: three parallel jobs on GitHub-hosted runners:
+#   - check-fmt (ubuntu-latest): `mk fmt --check`, `mk check --all-targets`,
+#     `oct_perimeter`, `oct_lint --baseline tests/lint/carried-baseline.txt`,
+#     `oct_helios_rules --check`, and `tools/workspace/layout.py` drift check.
+#   - test-windows (windows-latest): full workspace `mk test ./...`, `oct_header
+#     check`, `oct_abitest`, `oct_cagetest` (`--self-test` & `--planted-fail`),
+#     `oct_fuzzdrive replay`, `oct_protosim sim`, and the 55/55 smoke suite.
+#   - test-linux (ubuntu-latest): `mk check --all-targets`, core engine and
+#     shell `mk test`, `oct_perimeter`, `oct_fuzzdrive replay`, and the 55/55
+#     smoke suite.
+#
+# How: runs with a read-only token and no secrets, installing the signed latest
+# Mk release bundle (which carries its own LLVM 21 and first-party kits) via
+# the official installer scripts without modifying runner profiles. A newer
+# push to a pull request cancels its superseded run; pushes to main complete.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  MK_RELEASES_URL: https://github.com/zerodayokay/Mk-Lang/releases
+
+jobs:
+  check-fmt:
+    name: Format, lint & perimeter (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prepare workspace temp and cache directories
+        run: |
+          mkdir -p "$RUNNER_TEMP/tmp" "$RUNNER_TEMP/mkcache"
+          {
+            echo "TMP=$RUNNER_TEMP/tmp"
+            echo "TEMP=$RUNNER_TEMP/tmp"
+            echo "TMPDIR=$RUNNER_TEMP/tmp"
+            echo "MK_CACHE=$RUNNER_TEMP/mkcache"
+          } >> "$GITHUB_ENV"
+
+      - name: Cache Mk build cache
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ runner.temp }}/mkcache
+          key: mk-cache-check-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('MK_VERSION', 'pkg.mk', '**/pkg.mk') }}
+          restore-keys: |
+            mk-cache-check-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Install Mk toolchain
+        run: |
+          root="$RUNNER_TEMP/mk"
+          curl -fsSL --retry 3 "$MK_RELEASES_URL/latest/download/install.sh" | sh -s -- --root "$root" --no-modify-path
+          echo "$root/current/bin" >> "$GITHUB_PATH"
+          if [ -d "$root/current/kits" ]; then
+            echo "MK_KITS=$root/current/kits" >> "$GITHUB_ENV"
+          fi
+          # Expose the installed mk at MK_VERSION's gitignored path so tools
+          # running `mk query` (oct_perimeter, oct_lint) resolve it cleanly.
+          pin_rel=$(sed -n 's/^path:[[:space:]]*//p' MK_VERSION | head -n 1 | tr -d '\r')
+          if [ -n "$pin_rel" ]; then
+            mkdir -p "$(dirname "$pin_rel")"
+            ln -sf "$root/current/bin/mk" "$pin_rel"
+          fi
+          "$root/current/bin/mk" version
+
+      - name: Format check
+        run: |
+          mk fmt --check engine
+          mk fmt --check cmd
+          mk fmt --check tools
+
+      - name: Cross-target type check
+        run: mk check -j 4 --all-targets ./...
+
+      - name: Unsafe perimeter, lint, and Helios rewrite rules
+        run: |
+          mk build -j 4 ./tools/perimeter ./tools/lint ./tools/helios_rules
+          ./oct_perimeter
+          ./oct_lint --baseline tests/lint/carried-baseline.txt
+          ./oct_helios_rules --check
+
+      - name: Workspace layout manifest drift check
+        run: |
+          python3 -I -X utf8 -m py_compile tools/workspace/layout.py
+          python3 -I -X utf8 - <<'PY'
+          import difflib
+          import pathlib
+          import sys
+
+          sys.path.insert(0, str(pathlib.Path("tools/workspace").resolve()))
+          import layout
+
+          root = pathlib.Path(".").resolve()
+          dir_by_name = {mname: mdir for mdir, mname, *_ in layout.MEMBERS}
+
+          def check_manifest(rel: str, expected: str) -> list[str]:
+              text = (root / rel).read_text(encoding="utf-8")
+              marker = "const Package ="
+              idx = text.find(marker)
+              if idx < 0:
+                  return [f"{rel}: missing `{marker}` declaration"]
+              actual = text[idx:]
+              if actual == expected:
+                  return []
+              diff = list(difflib.unified_diff(
+                  expected.splitlines(keepends=True),
+                  actual.splitlines(keepends=True),
+                  fromfile=f"{rel} (from tools/workspace/layout.py)",
+                  tofile=f"{rel} (committed)",
+              ))
+              return ["".join(diff)]
+
+          errors: list[str] = []
+          errors.extend(check_manifest("pkg.mk", layout.fmt_root_pkg()))
+          for mdir, mname, _layer, deps, umods, asms, csrcs, bins, links in layout.MEMBERS:
+              expected = layout.fmt_member_pkg(
+                  mdir, mname, deps, umods, asms, csrcs, bins, links, dir_by_name
+              )
+              errors.extend(check_manifest(f"{mdir}/pkg.mk", expected))
+
+          if errors:
+              for err in errors:
+                  print(err, file=sys.stderr)
+              raise SystemExit(
+                  f"tools/workspace/layout.py drift detected in {len(errors)} manifest(s)"
+              )
+          print(f"layout drift check ok: root pkg.mk + {len(layout.MEMBERS)} member manifests match tools/workspace/layout.py")
+          PY
+
+  test-windows:
+    name: Build & test (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prepare workspace temp and cache directories
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tmp = Join-Path $env:RUNNER_TEMP 'tmp'
+          $cache = Join-Path $env:RUNNER_TEMP 'mkcache'
+          New-Item -ItemType Directory -Force -Path $tmp, $cache | Out-Null
+          Add-Content -Path $env:GITHUB_ENV -Value "TMP=$tmp"
+          Add-Content -Path $env:GITHUB_ENV -Value "TEMP=$tmp"
+          Add-Content -Path $env:GITHUB_ENV -Value "TMPDIR=$tmp"
+          Add-Content -Path $env:GITHUB_ENV -Value "MK_CACHE=$cache"
+
+      - name: Cache Mk build cache
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ runner.temp }}/mkcache
+          key: mk-cache-test-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('MK_VERSION', 'pkg.mk', '**/pkg.mk') }}
+          restore-keys: |
+            mk-cache-test-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Install Mk toolchain
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'mk'
+          $script = Join-Path $env:RUNNER_TEMP 'install.ps1'
+          Invoke-WebRequest -UseBasicParsing "$env:MK_RELEASES_URL/latest/download/install.ps1" -OutFile $script
+          pwsh -NoProfile -File $script -Root $root -NoModifyPath
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 failed with exit code $LASTEXITCODE" }
+          $mkBin = Join-Path $root 'current\bin'
+          Add-Content -Path $env:GITHUB_PATH -Value $mkBin
+          $kitsDir = Join-Path $root 'current\kits'
+          if (Test-Path -LiteralPath $kitsDir) {
+            Add-Content -Path $env:GITHUB_ENV -Value "MK_KITS=$kitsDir"
+          }
+          # Junction MK_VERSION's gitignored toolchain directory to the installed
+          # bundle so `oct_header check` and unit tests resolve `path:` cleanly.
+          $pinMatch = Select-String -LiteralPath 'MK_VERSION' -Pattern '^path:\s*(.+)$' | Select-Object -First 1
+          if ($pinMatch) {
+            $pinRel = ($pinMatch.Matches.Groups[1].Value.Trim()) -replace '/', '\'
+            $pinBinDir = Split-Path -Parent $pinRel
+            $pinRootDir = Split-Path -Parent $pinBinDir
+            if ($pinRootDir) {
+              $pinParent = Split-Path -Parent $pinRootDir
+              if ($pinParent) { New-Item -ItemType Directory -Force -Path $pinParent | Out-Null }
+              if (Test-Path -LiteralPath $pinRootDir) { Remove-Item -LiteralPath $pinRootDir -Recurse -Force }
+              New-Item -ItemType Junction -Path $pinRootDir -Target (Join-Path $root 'current') | Out-Null
+            }
+          }
+          & (Join-Path $mkBin 'mk.exe') version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build CLI, C11 ABI libraries, and verification tools
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          mk build -j 4 ./cmd/octavian ./engine/capi ./tools/capi ./tools/abitest ./tools/cagetest ./tools/fuzz ./tools/protosim
+
+      - name: Run full workspace unit tests
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          mk test -j 4 ./...
+
+      - name: Verify C11 ABI header and standalone libraries
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          # Put runner LLVM on PATH for clang, llvm-readobj, and lld-link without
+          # overriding MK_LLVM for mk's bundled toolchain.
+          if (Test-Path -LiteralPath 'C:\Program Files\LLVM\bin') {
+            $env:PATH = "C:\Program Files\LLVM\bin;$env:PATH"
+          }
+          .\oct_header.exe check
+          .\oct_abitest.exe
+
+      - name: Virtual cage corruption self-test and planted-fail probe
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          .\oct_cagetest.exe --self-test
+          # --planted-fail is a negative probe: it must exit non-zero and report
+          # the planted out-of-cage write diagnostic rather than failing to catch it.
+          $PSNativeCommandUseErrorActionPreference = $false
+          $probeOut = (& .\oct_cagetest.exe --planted-fail 2>&1 | Out-String)
+          $probeCode = $LASTEXITCODE
+          Write-Host $probeOut
+          if ($probeCode -eq 0) {
+            throw "oct_cagetest --planted-fail unexpectedly exited 0"
+          }
+          if ($probeOut -match 'was not caught' -or $probeOut -notmatch 'write outside cage detected') {
+            throw "oct_cagetest --planted-fail did not report expected out-of-cage detection"
+          }
+
+      - name: Fuzz corpus replay and protocol simulation
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          .\oct_fuzzdrive.exe check
+          .\oct_fuzzdrive.exe replay
+          .\oct_protosim.exe sim
+
+      - name: Run 55/55 smoke suite
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          @'
+          import pathlib
+          import re
+          import subprocess
+          import sys
+
+          exe = pathlib.Path(sys.argv[1]).resolve()
+          smoke_dir = pathlib.Path("tests/smoke")
+          status: dict[str, str] = {}
+          for raw in (smoke_dir / "status.txt").read_text(encoding="utf-8").splitlines():
+              line = raw.strip()
+              if not line or line.startswith("#"):
+                  continue
+              m = re.match(r"^(\S+)\s+(pass|owed)$", line)
+              if not m:
+                  raise SystemExit(f"bad status.txt line: {line!r}")
+              if m.group(1) in status:
+                  raise SystemExit(f"duplicate status.txt entry: {m.group(1)}")
+              status[m.group(1)] = m.group(2)
+
+          scripts = sorted(smoke_dir.glob("*.js"))
+          if not scripts:
+              raise SystemExit("no tests/smoke/*.js scripts found")
+
+          passed = 0
+          failed = 0
+          seen: set[str] = set()
+          for script in scripts:
+              name = script.stem
+              seen.add(name)
+              listed = status.get(name)
+              if listed is None:
+                  print(f"FAIL {name}: not listed in tests/smoke/status.txt")
+                  failed += 1
+                  continue
+              exp_exit = None
+              exp_stdout: list[str] = []
+              exp_stderr = None
+              exp_args: list[str] = []
+              errors: list[str] = []
+              for line in script.read_text(encoding="utf-8").splitlines():
+                  if not re.match(r"^\s*//", line):
+                      break
+                  if m := re.match(r"^\s*//\s*expect-exit:\s*(-?\d+)\s*$", line):
+                      if exp_exit is not None:
+                          errors.append("two expect-exit lines")
+                      exp_exit = int(m.group(1))
+                  elif m := re.match(r"^\s*//\s*expect-stdout:(?: (.*))?$", line):
+                      exp_stdout.append(m.group(1) or "")
+                  elif m := re.match(r"^\s*//\s*expect-stderr-contains: (.+)$", line):
+                      if exp_stderr is not None:
+                          errors.append("two expect-stderr-contains lines")
+                      exp_stderr = m.group(1)
+                  elif m := re.match(r"^\s*//\s*expect-args:\s*(\S.*)$", line):
+                      if exp_args:
+                          errors.append("two expect-args lines")
+                      exp_args = m.group(1).strip().split()
+                  elif re.match(r"^\s*//\s*expect", line):
+                      errors.append(f"unrecognized header: {line.strip()}")
+              if exp_exit is None:
+                  errors.append("missing expect-exit")
+              if errors:
+                  print(f"FAIL {name}: {'; '.join(errors)}")
+                  failed += 1
+                  continue
+              rel = f"tests/smoke/{script.name}"
+              try:
+                  r = subprocess.run(
+                      [str(exe), *exp_args, rel],
+                      stdin=subprocess.DEVNULL,
+                      capture_output=True,
+                      timeout=20,
+                  )
+              except subprocess.TimeoutExpired:
+                  print(f"FAIL {name}: timed out after 20s")
+                  failed += 1
+                  continue
+              got_out = r.stdout.decode("utf-8", errors="replace")
+              got_err = r.stderr.decode("utf-8", errors="replace")
+              want_out = "".join(f"{ln}\n" for ln in exp_stdout)
+              why = None
+              if r.returncode != exp_exit:
+                  why = f"exit {r.returncode}, want {exp_exit}; stderr={got_err[:200]!r}"
+              elif got_out != want_out:
+                  why = f"stdout mismatch: got {got_out[:200]!r}, want {want_out[:200]!r}"
+              elif exp_stderr is not None and exp_stderr not in got_err:
+                  why = f"stderr lacks {exp_stderr!r}; got {got_err[:200]!r}"
+              if why is None:
+                  passed += 1
+              elif listed == "pass":
+                  print(f"FAIL {name}: {why}")
+                  failed += 1
+              else:
+                  print(f"OWED {name}: {why}")
+
+          for name in sorted(status):
+              if name not in seen:
+                  print(f"FAIL {name}: listed in status.txt but tests/smoke/{name}.js is missing")
+                  failed += 1
+
+          print(f"smoke: {passed}/{len(scripts)} passed ({failed} failed)")
+          if failed != 0 or passed != len(scripts):
+              raise SystemExit(1)
+          '@ | python -I -X utf8 - ./octavian.exe
+
+  test-linux:
+    name: Build & test (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prepare workspace temp and cache directories
+        run: |
+          mkdir -p "$RUNNER_TEMP/tmp" "$RUNNER_TEMP/mkcache"
+          {
+            echo "TMP=$RUNNER_TEMP/tmp"
+            echo "TEMP=$RUNNER_TEMP/tmp"
+            echo "TMPDIR=$RUNNER_TEMP/tmp"
+            echo "MK_CACHE=$RUNNER_TEMP/mkcache"
+          } >> "$GITHUB_ENV"
+
+      - name: Cache Mk build cache
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ runner.temp }}/mkcache
+          key: mk-cache-test-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('MK_VERSION', 'pkg.mk', '**/pkg.mk') }}
+          restore-keys: |
+            mk-cache-test-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Install Mk toolchain
+        run: |
+          root="$RUNNER_TEMP/mk"
+          curl -fsSL --retry 3 "$MK_RELEASES_URL/latest/download/install.sh" | sh -s -- --root "$root" --no-modify-path
+          echo "$root/current/bin" >> "$GITHUB_PATH"
+          if [ -d "$root/current/kits" ]; then
+            echo "MK_KITS=$root/current/kits" >> "$GITHUB_ENV"
+          fi
+          pin_rel=$(sed -n 's/^path:[[:space:]]*//p' MK_VERSION | head -n 1 | tr -d '\r')
+          if [ -n "$pin_rel" ]; then
+            mkdir -p "$(dirname "$pin_rel")"
+            ln -sf "$root/current/bin/mk" "$pin_rel"
+          fi
+          "$root/current/bin/mk" version
+
+      - name: Cross-target type check
+        run: mk check -j 4 --all-targets ./...
+
+      - name: Build CLI, perimeter, and fuzz driver
+        run: mk build -j 4 ./cmd/octavian ./tools/perimeter ./tools/fuzz
+
+      - name: Run core engine and shell unit tests
+        run: |
+          mk test -j 4 \
+            ./engine/base \
+            ./engine/platform \
+            ./engine/heap \
+            ./engine/object \
+            ./engine/front \
+            ./engine/exec \
+            ./engine/jit \
+            ./engine/api \
+            ./engine/inspector \
+            ./cmd/octavian
+
+      - name: Unsafe perimeter and fuzz corpus replay
+        run: |
+          ./oct_perimeter
+          ./oct_fuzzdrive check
+          ./oct_fuzzdrive replay
+
+      - name: Run 55/55 smoke suite
+        run: |
+          python3 -I -X utf8 - ./octavian <<'PY'
+          import pathlib
+          import re
+          import subprocess
+          import sys
+
+          exe = pathlib.Path(sys.argv[1]).resolve()
+          smoke_dir = pathlib.Path("tests/smoke")
+          status: dict[str, str] = {}
+          for raw in (smoke_dir / "status.txt").read_text(encoding="utf-8").splitlines():
+              line = raw.strip()
+              if not line or line.startswith("#"):
+                  continue
+              m = re.match(r"^(\S+)\s+(pass|owed)$", line)
+              if not m:
+                  raise SystemExit(f"bad status.txt line: {line!r}")
+              if m.group(1) in status:
+                  raise SystemExit(f"duplicate status.txt entry: {m.group(1)}")
+              status[m.group(1)] = m.group(2)
+
+          scripts = sorted(smoke_dir.glob("*.js"))
+          if not scripts:
+              raise SystemExit("no tests/smoke/*.js scripts found")
+
+          passed = 0
+          failed = 0
+          seen: set[str] = set()
+          for script in scripts:
+              name = script.stem
+              seen.add(name)
+              listed = status.get(name)
+              if listed is None:
+                  print(f"FAIL {name}: not listed in tests/smoke/status.txt")
+                  failed += 1
+                  continue
+              exp_exit = None
+              exp_stdout: list[str] = []
+              exp_stderr = None
+              exp_args: list[str] = []
+              errors: list[str] = []
+              for line in script.read_text(encoding="utf-8").splitlines():
+                  if not re.match(r"^\s*//", line):
+                      break
+                  if m := re.match(r"^\s*//\s*expect-exit:\s*(-?\d+)\s*$", line):
+                      if exp_exit is not None:
+                          errors.append("two expect-exit lines")
+                      exp_exit = int(m.group(1))
+                  elif m := re.match(r"^\s*//\s*expect-stdout:(?: (.*))?$", line):
+                      exp_stdout.append(m.group(1) or "")
+                  elif m := re.match(r"^\s*//\s*expect-stderr-contains: (.+)$", line):
+                      if exp_stderr is not None:
+                          errors.append("two expect-stderr-contains lines")
+                      exp_stderr = m.group(1)
+                  elif m := re.match(r"^\s*//\s*expect-args:\s*(\S.*)$", line):
+                      if exp_args:
+                          errors.append("two expect-args lines")
+                      exp_args = m.group(1).strip().split()
+                  elif re.match(r"^\s*//\s*expect", line):
+                      errors.append(f"unrecognized header: {line.strip()}")
+              if exp_exit is None:
+                  errors.append("missing expect-exit")
+              if errors:
+                  print(f"FAIL {name}: {'; '.join(errors)}")
+                  failed += 1
+                  continue
+              rel = f"tests/smoke/{script.name}"
+              try:
+                  r = subprocess.run(
+                      [str(exe), *exp_args, rel],
+                      stdin=subprocess.DEVNULL,
+                      capture_output=True,
+                      timeout=20,
+                  )
+              except subprocess.TimeoutExpired:
+                  print(f"FAIL {name}: timed out after 20s")
+                  failed += 1
+                  continue
+              got_out = r.stdout.decode("utf-8", errors="replace")
+              got_err = r.stderr.decode("utf-8", errors="replace")
+              want_out = "".join(f"{ln}\n" for ln in exp_stdout)
+              why = None
+              if r.returncode != exp_exit:
+                  why = f"exit {r.returncode}, want {exp_exit}; stderr={got_err[:200]!r}"
+              elif got_out != want_out:
+                  why = f"stdout mismatch: got {got_out[:200]!r}, want {want_out[:200]!r}"
+              elif exp_stderr is not None and exp_stderr not in got_err:
+                  why = f"stderr lacks {exp_stderr!r}; got {got_err[:200]!r}"
+              if why is None:
+                  passed += 1
+              elif listed == "pass":
+                  print(f"FAIL {name}: {why}")
+                  failed += 1
+              else:
+                  print(f"OWED {name}: {why}")
+
+          for name in sorted(status):
+              if name not in seen:
+                  print(f"FAIL {name}: listed in status.txt but tests/smoke/{name}.js is missing")
+                  failed += 1
+
+          print(f"smoke: {passed}/{len(scripts)} passed ({failed} failed)")
+          if failed != 0 or passed != len(scripts):
+              raise SystemExit(1)
+          PY
