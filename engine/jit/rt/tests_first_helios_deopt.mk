@@ -332,7 +332,7 @@ test "L3 FirstHeliosDeopt installed exit link rejects DepUnvalidated, wrong exit
     owner := StageActiveHeliosRealmDep(a, mut env, index, image).Must()
     (owner: live_opt, refusal: live_why) := InstallFirstHeliosDeopt(a, a, mut cc, &inst, owner, plan, 1)
     var installed := live_opt else {
-        Assert(!vm.QuerySupported() && live_why.Must() == layout.CompileErrorKind.Unsupported)
+        Assert((Target.os != Os.Windows || Target.arch != Arch.X64 || !vm.QuerySupported()) && live_why.Must() == layout.CompileErrorKind.Unsupported)
         cc.Release()
         inst.Release()
         return

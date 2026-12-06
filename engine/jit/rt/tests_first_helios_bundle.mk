@@ -582,7 +582,8 @@ test "L-505 first Helios blinded bundle seals protected pages, publishes O1, val
         rev_owner.target.Input().Reservation().Index()]
     Assert(rev_owner.target.CancelAuxSlot(&rev_bundle.ray_slot))
     rev_placed := cc.PlaceFirstHeliosBundle(a, &inst, rev_bundle).Must()
-    rev_refused := FirstHeliosTestRefusesPublish(&rev_placed, a, layout.CompileErrorKind.Internal)
+    want_rev_err := if Target.os == Os.Windows { layout.CompileErrorKind.Internal } else { layout.CompileErrorKind.Unsupported }
+    rev_refused := FirstHeliosTestRefusesPublish(&rev_placed, a, want_rev_err)
     rev_cancelled := rev_placed.Cancel()
     rev_closed := rev_owner.Close(1)
     Assert(rev_refused && !rev_cancelled && rev_closed)
@@ -650,7 +651,7 @@ test "L-505 first Helios blinded bundle seals protected pages, publishes O1, val
     ]
     (owner: live_opt, refusal: live_why) := InstallFirstHelios(a, mut cc, &inst, live_owner, 1)
     var installed := live_opt else {
-        Assert(!vm.QuerySupported() && live_why.Must() == layout.CompileErrorKind.Unsupported)
+        Assert((Target.os != Os.Windows || Target.arch != Arch.X64 || !vm.QuerySupported()) && live_why.Must() == layout.CompileErrorKind.Unsupported)
         cross_link.Unlock()
         cross_ret := cross_pub.BeginRetirement(&cross_table).Must()
         cross_ret.Finish()

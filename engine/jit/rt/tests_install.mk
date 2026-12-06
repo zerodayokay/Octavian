@@ -165,6 +165,14 @@ InstTestRegionOf(cc: &ClusterCode, idx: u32): u64 {
     return r.chunk.RegionChunk().Base()
 }
 
+// The chunk base of installed object `idx` (independent of OS reservation granularity).
+InstTestChunkOf(cc: &ClusterCode, idx: u32): u64 {
+    r := InstTestRecord(cc, idx) else {
+        return 0
+    }
+    return r.chunk.Base()
+}
+
 // CodeMap check for one installed object: every pc maps to it, and one past its end maps to no object or to one
 // starting there.
 InstTestMapsWhole(s: InstTestInstalled): bool {
@@ -242,7 +250,7 @@ test "install: batches cross chunks, both views are sealed before commit and eve
             if i > 0 {
                 q := placed[i - 1]
                 // A batch's objects in one chunk are placed contiguously (one Write per range).
-                if p.start >> 16 == q.start >> 16 {
+                if InstTestChunkOf(&cc, p.code_index) == InstTestChunkOf(&cc, q.code_index) {
                     Assert(p.start == InstTestAlign(q.start + u64(q.length)))
                 }
             }
@@ -258,10 +266,11 @@ test "install: batches cross chunks, both views are sealed before commit and eve
             Assert(InstTestByteAt(s.start + Trunc[u64](k)) == Trunc[u8](k * 7 + seeds[i]))
         }
         // An object never spans chunks.
-        Assert(s.start >> 16 == (s.start + Trunc[u64](s.length) - 1) >> 16)
-        if s.start >> 16 != last_chunk {
+        cb := InstTestChunkOf(&cc, s.code_index)
+        Assert(cb != 0 && s.start >= cb && s.start + Trunc[u64](s.length) <= cb + Trunc[u64](vm.CodeChunkBytes))
+        if cb != last_chunk {
             chunks += 1
-            last_chunk = s.start >> 16
+            last_chunk = cb
         }
         Assert(InstTestMapsWhole(s))
     }
@@ -373,7 +382,7 @@ test "install: a batch writes adjacent granules together after first fit revisit
     cc.Place(&inst, &ct, objs[..]).Must()
     p := cc.Placed()
     Assert(p[0].failed.IsNone() && p[1].failed.IsNone() && p[2].failed.IsNone())
-    Assert(p[0].start + u64(p[0].length) == p[2].start && p[1].start >> 16 != p[0].start >> 16)
+    Assert(p[0].start + u64(p[0].length) == p[2].start && cc.st.batch.items[1].slot != cc.st.batch.items[0].slot)
     order := cc.st.batch.order.Items()
     Assert(order[0].item == 0 && order[1].item == 2 && order[2].item == 1)
     cc.Commit(&inst, mut ct).Must()

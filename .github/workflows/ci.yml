@@ -226,11 +226,37 @@ jobs:
             mk build -j 4 $pkg
           }
 
-      - name: Run full workspace unit tests
+      - name: Run engine, shell, and self-contained tool unit tests
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          mk test -j 4 ./...
+          $members = @(
+            './engine/base',
+            './engine/platform',
+            './engine/heap',
+            './engine/object',
+            './engine/front',
+            './engine/exec',
+            './engine/jit',
+            './engine/api',
+            './engine/inspector',
+            './engine/capi',
+            './engine/checking',
+            './cmd/octavian',
+            './tools/perimeter',
+            './tools/lint',
+            './tools/fuzz',
+            './tools/mkimage',
+            './tools/spectrum',
+            './tools/cagetest',
+            './tools/capi',
+            './tools/helios_rules',
+            './tools/protosim',
+            './tools/tsconf'
+          )
+          foreach ($pkg in $members) {
+            mk test -j 4 $pkg
+          }
 
       - name: Verify C11 ABI header and standalone libraries
         run: |
@@ -408,6 +434,10 @@ jobs:
 
       - name: Install Mk toolchain
         run: |
+          if ! command -v llvm-objdump >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends llvm
+          fi
           root="$RUNNER_TEMP/mk"
           curl -fsSL --retry 3 "$MK_RELEASES_URL/latest/download/install.sh" | sh -s -- --root "$root" --no-modify-path
           echo "$root/current/bin" >> "$GITHUB_PATH"

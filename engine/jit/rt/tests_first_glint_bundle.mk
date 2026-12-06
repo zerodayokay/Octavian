@@ -310,7 +310,7 @@ test "L-450 first Glint bundle seals exact rows and publishes only the three rea
         live.adapters.entry_end - live.adapters.entry_start, live.code.win64_cold.Must().limit_start, live.code.native_end]
     (owner: live_owner, refusal: live_why) := InstallFirstGlint(mut cc, &inst, live)
     installed := live_owner else {
-        Assert(!vm.QuerySupported() && live_why.Must() == layout.CompileErrorKind.Unsupported)
+        Assert((Target.os != Os.Windows || Target.arch != Arch.X64 || !vm.QuerySupported()) && live_why.Must() == layout.CompileErrorKind.Unsupported)
         for slot in live_slots {
             Assert(ct.GetCodeObject(slot).IsNone())
         }

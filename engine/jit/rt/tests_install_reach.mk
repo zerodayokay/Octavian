@@ -57,7 +57,7 @@ test "install: J7 refuses an out-of-reach CodeRel32 with CompileError.Reach in b
     InstTestBatch(mut cc, &inst, mut ct, bs0[..], offs0[..], rs0[..], rr0[..]).Must()
     pa := cc.Placed()[0]
     Assert(pa.failed.IsNone())
-    chunk := pa.start & ~u64(0xFFFF)
+    chunk := InstTestChunkOf(&cc, pa.code_index)
     // A synthetic address 16 GiB away is out of rel32 reach. A separately installed callee in the same region
     // fits rel32 in normal mode and lies outside A's chunk for far-chunks mode.
     far := ct.AllocCodeObject(trusted.CodeKindGlintFn, pa.start +% (u64(1) << 34)).Must()
@@ -68,7 +68,7 @@ test "install: J7 refuses an out-of-reach CodeRel32 with CompileError.Reach in b
     near_offs := [0, near_len]
     InstTestBatch(mut cc, &inst, mut ct, near_bytes.Items(), near_offs[..], near_relocs.Items(), rr0[..]).Must()
     near := cc.Placed()[0]
-    Assert(near.failed.IsNone() && near.start >> 16 != chunk >> 16)
+    Assert(near.failed.IsNone() && InstTestChunkOf(&cc, near.code_index) != chunk)
     // Batch 1, normal mode: B calls far, C plain, D calls near, E calls A's entry 16.
     var b1 := List[u8].New(&arena)
     var r1 := List[masm_x64.Reloc].New(&arena)
@@ -113,7 +113,7 @@ test "install: J7 refuses an out-of-reach CodeRel32 with CompileError.Reach in b
     p3 := cc.Placed()
     Assert(p3[0].failed.Must() == layout.CompileErrorKind.Reach)
     Assert(p3[1].failed.Must() == layout.CompileErrorKind.Reach)
-    Assert(p3[2].failed.IsNone() && p3[2].start >> 16 == pa.start >> 16)
+    Assert(p3[2].failed.IsNone() && InstTestChunkOf(&cc, p3[2].code_index) == chunk)
     Assert(InstTestRel32Target(p3[2].start + 12) == pa.start + 16)
     if vm.QuerySupported() {
         r := InstTestRecord(&cc, p3[2].code_index).Must()
@@ -249,7 +249,7 @@ test "install: refused forms and batch misuse fail without panic, two clusters s
     ys.Push(InstTestObject(bs[..], 0, 300, rs[..], 0, 2, no_tables[0..0])).Must()
     cc2.Install(&inst, mut ct2, ys.Items()).Must()
     y := cc2.Placed()[0]
-    Assert(y.failed.IsNone() && y.start >> 16 != x.start >> 16)
+    Assert(y.failed.IsNone() && InstTestChunkOf(&cc2, y.code_index) != InstTestChunkOf(&cc, x.code_index))
     Assert(InstTestMapsWhole(InstTestInstalled(start: x.start, length: 100, code_index: x.code_index, cluster: InstTestCluster)))
     Assert(InstTestMapsWhole(InstTestInstalled(start: y.start, length: 300, code_index: y.code_index, cluster: InstTestCluster + 1)))
     Assert(InstTestSitesFilled(&cc2, InstTestInstalled(start: y.start, length: 300, code_index: y.code_index, cluster: InstTestCluster + 1)))
