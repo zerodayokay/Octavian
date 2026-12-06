@@ -188,7 +188,7 @@ octavian --version
 octavian -e 'print("hello from Octavian")'
 ```
 
-To install a specific version, set `$env:OCTAVIAN_VERSION = '0.1.0'` before the Windows command, or pass `| sh -s -- --version 0.1.0` on Linux. You can also download archives directly from the [Releases page](https://github.com/zerodayokay/Octavian/releases/latest) or inspect `tools/install/install.ps1` and `tools/install/install.sh` before running them.
+To install a specific version, set `$env:OCTAVIAN_VERSION = '0.1.1'` before the Windows command, or pass `| sh -s -- --version 0.1.1` on Linux. You can also download archives directly from the [Releases page](https://github.com/zerodayokay/Octavian/releases/latest) or inspect `tools/install/install.ps1` and `tools/install/install.sh` before running them.
 
 ### Building from source
 
@@ -259,7 +259,23 @@ To verify the C11 ABI (`./oct_header check` and `./oct_abitest` on Windows, whic
 
 ## Performance snapshot
 
-Measured on an idle AMD Ryzen 7 9800X3D (64 GiB RAM, Windows 11 Pro) comparing Octavian ThinLTO + PGO against Node.js `v26.13.1` (V8 `14.6.202.34`) and QuickJS-ng `0.18.0`, with verified stdout parity across all 112 engine/workload cells. Octavian beats V8 `14.6` on **14 of 16 workloads** (all 13 core microbenchmarks plus cold startup) by **`1.31x`–`3.72x`**. Full methodology, all 16 workloads, Peak RSS, and remaining optimization areas are documented in [doc/benchmarks.md](doc/benchmarks.md).
+All benchmarks were measured on Windows 11 Pro (AMD Ryzen 7 9800X3D, 64 GiB RAM) comparing Octavian ThinLTO + PGO against Node.js `v26.13.1` (V8 `14.6.202.34`) and QuickJS-ng `0.18.0`. We report **cold process wall-clock time** and **warmed in-process steady-state throughput** separately so startup savings and JIT peak throughput are both transparent. Full tables, Peak RSS, and methodology are in [doc/benchmarks.md](doc/benchmarks.md).
+
+### Warmed steady-state throughput (`v0.1.1`, in-process, excluding startup)
+
+Across 15 warmed in-process kernels (independent paired processes, alternating engine order), Octavian `v0.1.1`'s geometric-mean time relative to V8 `14.6` improved from **`5.46x`** (`v0.1.0`) to **`4.60x`** via guarded hot-call leaf inlining and RegExp short-miss prefiltering. Octavian beats V8 on **2 of 15** warmed kernels (`try-catch` `15.0 ms` vs `48.0 ms` — **`3.20x` faster**; `json-keys` `65.0 ms` vs `73.0 ms` — **`1.12x` faster**):
+
+| Warmed workload | Octavian `v0.1.0` | Octavian `v0.1.1` | Node.js / V8 14.6 | `v0.1.1` improvement |
+|---|---:|---:|---:|---:|
+| Original `call` kernel | 6.500 ms | **0.583 ms** | 0.167 ms | **`11.14x` faster** |
+| `call` (changing inputs) | 2.281 ms | **0.859 ms** | 0.074 ms | **`2.65x` faster** |
+| `rx-exec` (RegExp) | 223.5 ms | **207.5 ms** | 18.0 ms | **`1.08x` faster** |
+| Held-out Acorn 8.19.0 parse | 0.418 ms | **0.387 ms** | 0.0037 ms | **`1.08x` faster** |
+| **15-kernel geometric mean vs V8** | `5.46x` V8 | **`4.60x` V8** | `1.00x` | **`1.19x` faster** |
+
+### Cold process wall-clock time (startup + execution, idle machine)
+
+Including cold process startup (`112 / 112` verified stdout parity cells), Octavian ThinLTO + PGO beats Node.js / V8 `14.6` on **14 of 16 CLI workloads** (`1.31x`–`3.72x`):
 
 | Workload | Octavian (ThinLTO+PGO) | Node.js / V8 14.6 | QuickJS-ng 0.18.0 | Octavian vs V8 |
 |---|---:|---:|---:|---:|

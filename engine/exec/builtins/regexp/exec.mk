@@ -149,21 +149,20 @@ TryFastExecProto(env: mut runtime.Env, fp: u64): ?word.Value {
         string.Advance(subj_bytes, string.Pos(byte: 0, odd: false), last_index)
     }
 
-    tier_hooks := env.tier else {
-        // Lockdown / no-JIT fast non-match prefilter using cached mandatory-spine required ASCII byte.
-        if (reserved & MetaHasRequired) != 0 && subj_bytes.Len() - Cast[int](from.byte) <= regex.ScanWindow {
-            req_b := Trunc[u8]((reserved >> 8) & 0xFF)
-            if simd.IndexByte(subj_bytes[Cast[int](from.byte)..], req_b).IsNone() {
-                if global || sticky {
-                    if !StoreFastLastIndexFrame(mut *env.s, &*env.vs, env.ss, fp, 0) {
-                        return some(runtime.InternalIn(env))
-                    }
+    // Reject a short subject missing a required byte before looking up compiled code.
+    if (reserved & MetaHasRequired) != 0 && !from.odd && !env.pk.Pending() &&
+        subj_bytes.Len() - Cast[int](from.byte) <= regex.ScanWindow {
+        req_b := Trunc[u8]((reserved >> 8) & 0xFF)
+        if simd.IndexByte(subj_bytes[Cast[int](from.byte)..], req_b).IsNone() {
+            if global || sticky {
+                if !StoreFastLastIndexFrame(mut *env.s, &*env.vs, env.ss, fp, 0) {
+                    return some(runtime.InternalIn(env))
                 }
-                return some(word.Null)
             }
+            return some(word.Null)
         }
-        return none
     }
+    tier_hooks := env.tier else { return none }
 
     src_w := env.s.bt.CellLoadValue(env.s.c, info.idx, info.size, OffOriginalSource)
     if !word.IsString(src_w) {

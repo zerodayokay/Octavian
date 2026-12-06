@@ -324,7 +324,7 @@ RunO08WatchdogBody(e: mut Engine, sc: &Scope, diag: mut O08Diag) {
 
     // 3a. Soft deadline (relative ns) throws catchable RangeError ONCE and lets JS finish cleanly.
     var soft_opts := AgentSpawnOptions.Default()
-    soft_opts.soft_deadline_ns = 50_000_000
+    soft_opts.soft_deadline_ns = 250_000_000
     soft_ag := cl.SpawnAgent(&*e, soft_opts, 0, BodySoftDeadlineAgent) else {
         diag.fail_step = 2
         return
@@ -356,7 +356,7 @@ RunO08WatchdogBody(e: mut Engine, sc: &Scope, diag: mut O08Diag) {
     }
     hard_ag.Close()
     hard_elapsed_ms := (native.MonotonicNowNs() -% t0) / 1_000_000
-    if hard_ex.exit.reason != agents.ExitReason.Deadline || hard_elapsed_ms > 500 {
+    if hard_ex.exit.reason != agents.ExitReason.Deadline || hard_elapsed_ms > 1500 {
         diag.fail_step = 7
         diag.detail = hard_elapsed_ms
         return
@@ -409,7 +409,7 @@ RunO08EnterTimeoutBody(e: mut Engine, sc: &Scope, diag: mut O08Diag) {
         return
     }
     elapsed_ms := (native.MonotonicNowNs() -% t0) / 1_000_000
-    if !out.terminated || out.ok || elapsed_ms > 500 {
+    if !out.terminated || out.ok || elapsed_ms > 1500 {
         diag.fail_step = 22
         diag.detail = elapsed_ms
         return

@@ -509,8 +509,26 @@ FailResumeInRay(env: mut runtime.Env, fp: u64): word.Value {
 
 /// Resumes a reconstructed full Lumen frame at `fp` from exact bytecode offset `resume_pc` in Ray.
 export ResumeInRay(env: mut runtime.Env, fp: u64, resume_pc: u32): word.Value {
+    return ResumeFramesInRay(env, fp, fp, resume_pc)
+}
+
+ResumeFramesInRay(env: mut runtime.Env, base: u64, fp: u64, resume_pc: u32): word.Value {
+    // If Ray fails before popping its base, unwind only the admitted reconstructed chain.
+    defer {
+        if base != 0 && base < fp {
+            c := mut *env.s.agent_cx
+            for c.lumen_fp >= base && c.js_depth > 0 && c.vm_sp <= env.vs.CommittedBytes() {
+                at := c.lumen_fp
+                if at % stack.VmStackCellBytes != 0 || at >= c.vm_sp ||
+                    c.vm_sp - at < stack.LumenHeaderFixedCells * stack.VmStackCellBytes { break }
+                prev := env.vs.ReadFrameCell(at, stack.CellCallerVmSp)
+                if prev >= at || prev % stack.VmStackCellBytes != 0 { break }
+                _ = runtime.PopFrame(c, &*env.vs, at)
+            }
+        }
+    }
     c := &*env.s.agent_cx
-    if fp == 0 || fp != c.lumen_fp || fp % stack.VmStackCellBytes != 0 || c.js_depth == 0 ||
+    if base == 0 || base > fp || fp != c.lumen_fp || fp % stack.VmStackCellBytes != 0 || c.js_depth == 0 ||
         u64(c.vm_base) != env.vs.Base() || c.vm_sp > c.vm_limit ||
         c.vm_sp > env.vs.CommittedBytes() || fp >= c.vm_sp ||
         c.vm_sp - fp < stack.LumenHeaderFixedCells * stack.VmStackCellBytes ||
@@ -537,7 +555,7 @@ export ResumeInRay(env: mut runtime.Env, fp: u64, resume_pc: u32): word.Value {
     env.s.agent_cx.lumen_pc = resume_pc
     // Preserve live `cx.exit_fp`/`cx.exit_pc` (`resume_ret`, registered in `smap_words`) while `cx.entry_top != 0`
     // so any GC safepoint or nested JIT activation inside `ray.RunIn` walks the native Helios frame chain cleanly.
-    res := ray.RunIn(env, fp, resume_pc)
+    res := if base == fp { ray.RunIn(env, fp, resume_pc) } else { ray.DriveFrames(env, base, fp, resume_pc, word.Undefined) }
     if env.s.agent_cx.lumen_fp == fp && env.s.agent_cx.vm_sp > fp {
         _ = runtime.PopFrame(mut *env.s.agent_cx, &*env.vs, fp)
     }

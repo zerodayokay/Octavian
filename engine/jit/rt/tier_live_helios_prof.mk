@@ -126,7 +126,7 @@ CollectMutableGlobalSets(a: &Arena, env: &runtime.Env, rec: &lumen.CodeRecord): 
 // `rec.consts` (`ConstTag.Double`, `ConstTag.Atom`), and per-slot `SlotKind` so float/string/object/IC sites never
 // enter permanent `FbInt32` deopt storms while pure integer kernels keep full unboxed Int32 speed!
 PrepareHeliosProfiles(a: &Arena, code: &trusted.CodeTable, ledger: &tier.ClusterLedger, fn_index: u32,
-    profiles: []helios.SiteProfile): layout.CompileError!(img: trusted.ImageRef, profs: []helios.SiteProfile) from a {
+    profiles: []helios.SiteProfile): layout.CompileError!(img: trusted.ImageRef, profs: mut []helios.SiteProfile) from a {
     fn_entry := code.GetFunction(fn_index) else {
         fail layout.CompileError.Verify()
     }
@@ -144,7 +144,7 @@ PrepareHeliosProfiles(a: &Arena, code: &trusted.CodeTable, ledger: &tier.Cluster
         for i, sp in profiles {
             copy[i] = sp
         }
-        return (img: img_ref, profs: copy[..])
+        return (img: img_ref, profs: copy)
     }
     rec := lumen.ReadImage(a, img.Bytes()) else {
         fail layout.CompileError.Verify()
@@ -291,5 +291,5 @@ PrepareHeliosProfiles(a: &Arena, code: &trusted.CodeTable, ledger: &tier.Cluster
         }
         pc = pc +% Trunc[u32](ins.len)
     }
-    return (img: img_ref, profs: p[..])
+    return (img: img_ref, profs: p)
 }

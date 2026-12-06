@@ -49,6 +49,8 @@ export struct TierHooks {
     /// Evaluates hotness & triggers live Glint/Helios tier-up when a Ray invocation or Loop backedge reaches budget.
     /// Returns the compiled OSR entry address when `loop_pc != 0xFFFF_FFFF` and OSR is ready, else 0.
     export on_hot_fn: fn(uint, mut Env, u32, u32, u32): uint
+    /// Sampled caller, feedback slot and same-realm JavaScript target, all scalar indices.
+    export sample_call_fn: ?fn(uint, u32, u32, u32): void
     /// Runs one step of a background compile worker loop.
     export worker_step_fn: fn(uint): bool
     /// Snapshots live native Helios stack-map GC roots across `cx.entry_top` into `out` before moving GC.
@@ -174,6 +176,7 @@ export TierHooks.Default(): TierHooks {
         compile_regex_fn: NoOpCompileRegex,
         run_regex_fn: NoOpRunRegex,
         exec_regex_fn: NoOpExecRegex,
+        sample_call_fn: none,
         on_hot_fn: NoOpOnHot,
         worker_step_fn: NoOpWorkerStep,
         snapshot_native_roots_fn: NoOpSnapshotNativeRoots,

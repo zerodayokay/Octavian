@@ -7,7 +7,7 @@ import std.fs
 import std.proc
 import std.time
 
-const CliUsage = "usage: oct_bench run startup [--octavian <exe>] [--script <file>] [--warmup <n>] [--runs <n>] [--out <json>]\n       oct_bench run parse [--suites <file>] [--out <json>] [--mk <cmd>]...\n       oct_bench run json [--octavian <exe>] [--corpus <file>] [--passes <n>] [--runs <n>] [--mk <cmd>]...\n       oct_bench run shared-mem [--octavian <exe>] [--elems <n>] [--warmup <n>] [--runs <n>] [--mode <all|unordered|seqcst>] [--out <json>]\n       oct_bench corpus [--out <file>]   (writes tests/bench/json/keys.json)\n       oct_bench b9 <census file>\n       oct_bench compare --base <json> --head <json>\n       oct_bench counts --base <counts> --head <counts>\n       oct_bench publish [--machine <file>] [--peers <file>] [--out <md>] <json>...\n"
+const CliUsage = "usage: oct_bench run startup [--octavian <exe>] [--script <file>] [--warmup <n>] [--runs <n>] [--out <json>]\n       oct_bench run parse [--suites <file>] [--out <json>] [--mk <cmd>]...\n       oct_bench run warm [--octavian <exe>] [--peer <exe>] [--kernel <call|acorn>] [--batch <calls>] [--runs <pairs>] [--out <json>]\n       oct_bench run json [--octavian <exe>] [--corpus <file>] [--passes <n>] [--runs <n>] [--mk <cmd>]...\n       oct_bench run shared-mem [--octavian <exe>] [--elems <n>] [--warmup <n>] [--runs <n>] [--mode <all|unordered|seqcst>] [--out <json>]\n       oct_bench corpus [--out <file>]   (writes tests/bench/json/keys.json)\n       oct_bench b9 <census file>\n       oct_bench compare --base <json> --head <json>\n       oct_bench counts --base <counts> --head <counts>\n       oct_bench publish [--machine <file>] [--peers <file>] [--out <md>] <json>...\n"
 
 // The defaults, relative to the repository root, where oct_bench runs.
 const DefaultOctavian = "./octavian.exe"
@@ -117,7 +117,7 @@ export Cli(sys: &System): int {
     }
     status := match args[1] {
         "run" {
-            if args.Len() < 3 { -1 } else if args[2] == "startup" { RunStartup(sys, &f) } else if args[2] == "parse" { RunParse(sys, &f) } else if args[2] == "json" { RunJson(sys, &f) } else if args[2] == "shared-mem" { RunSharedMem(sys, &f) } else { -1 }
+            if args.Len() < 3 { -1 } else if args[2] == "startup" { RunStartup(sys, &f) } else if args[2] == "parse" { RunParse(sys, &f) } else if args[2] == "json" { RunJson(sys, &f) } else if args[2] == "warm" { RunWarm(sys, &f) } else if args[2] == "shared-mem" { RunSharedMem(sys, &f) } else { -1 }
         }
         "compare" { CompareCmd(sys, &f) }
         "counts" { CountsCmd(sys, &f) }
@@ -260,6 +260,10 @@ Finish(sys: &System, f: &Flags, suite: str into sys, build: str into sys, starte
 
 // FinishRows makes the record of a run, prints every row and writes it to --out.
 FinishRows(sys: &System, f: &Flags, suite: str into sys, build: str into sys, started: time.Time, rows: List[record.Row] into sys): int {
+    return FinishTimedRows(sys, f, suite, build, started, rows, none)
+}
+
+FinishTimedRows(sys: &System, f: &Flags, suite: str into sys, build: str into sys, started: time.Time, rows: List[record.Row] into sys, warm: ?&record.WarmDetails): int {
     a := sys.arena
     machine := ReadOr(a, sys.io, DefaultMachine)
     var cmd := Text.New(a)
@@ -275,7 +279,7 @@ FinishRows(sys: &System, f: &Flags, suite: str into sys, build: str into sys, st
     }
     out := f.Get("out", "")
     if out.Len() > 0 {
-        text := RecordJson(a, &rec) else {
+        text := if details := warm { WarmRecordJson(a, &rec, details) } else { RecordJson(a, &rec) } else {
             return 1
         }
         fs.WriteAll(sys.io, out, text.AsBytes()) else e {
@@ -297,7 +301,10 @@ PrintRow(sys: &System, rec: &record.Record, row: &record.Row) {
     mark := if rec.mk_timing { "" } else { " (provisional: MK_TIMING unset)" }
     rate := Rate(row, row.median_ns)
     rate_text := if rate > 0.0 { a.Fmt(", {x} MB/s", (x: Fixed(a, rate, 1) else { "?" })) else { "" } } else { "" }
-    sys.Print("{s} {n}: median {m} ms, 95% CI [{lo}, {hi}] ms{r}, {c} runs, {mach}{mark}\n", (s: rec.suite, n: row.name, m: Fixed(a, row.median_ns / 1e6, 3) else { "?" }, lo: Fixed(a, row.lo_ns / 1e6, 3) else { "?" }, hi: Fixed(a, row.hi_ns / 1e6, 3) else { "?" }, r: rate_text, c: row.times_ns.Len(), mach: rec.machine, mark)) else {}
+    interval := if row.ok {
+        a.Fmt(", 95% CI [{lo}, {hi}] ms", (lo: Fixed(a, row.lo_ns / 1e6, 3) else { "?" }, hi: Fixed(a, row.hi_ns / 1e6, 3) else { "?" })) else { "" }
+    } else { "" }
+    sys.Print("{s} {n}: median {m} ms{ci}{r}, {c} runs, {mach}{mark}\n", (s: rec.suite, n: row.name, m: Fixed(a, row.median_ns / 1e6, 3) else { "?" }, ci: interval, r: rate_text, c: row.times_ns.Len(), mach: rec.machine, mark)) else {}
 }
 
 // CompareCmd is `oct_bench compare`.

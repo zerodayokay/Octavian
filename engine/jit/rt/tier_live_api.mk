@@ -21,7 +21,7 @@ enum LiveHookOut {
     IntVal(v: int)
     StatsVal(v: LiveTierStats)
     Err(v: layout.CompileError)
-    Resume(ok: bool, fp: u64, pc: u32)
+    Resume(ok: bool, base: u64, fp: u64, pc: u32)
     ValidatePlan(ok: bool, code_index: u32, dep_cell: u32, on_validate: bool)
     ExitPlan(ok: bool, need_gc: bool, resume: LiveResumeEntry)
 }
@@ -694,7 +694,7 @@ LiveTierState.HasDebugDisabledAtHotSlot(&self, hslot: u32): bool {
 }
 
 LiveTierState.HasFailedHotAtSlot(&self, hslot: u32): bool {
-    for hf in self.hot_fns.Items() {
+    for hf in &self.hot_fns {
         if (hf.fn_index & OsrDirectMask) == hslot && hf.failures >= LiveMaxCompileFailures {
             return true
         }
@@ -721,13 +721,33 @@ export LiveTierInvalidateForDebug(env: mut runtime.Env, fn_index: u32): bool {
         target := *fi
         // 1. Mark `target` in exact per-function debug-disabled set so neither direct tier-up nor stale `bg_ring` compiles it.
         st.MarkDebugDisabled(target)
-        // 2. Retire active Helios code objects for `target`.
+        // An inline frame depends on its callee's debugger state just as a compiled root does.
         for i in 0..st.fns.Len() {
-            if st.fns[i].fn_index == target && !st.fns[i].retired {
-                ci := st.fns[i].code_index
-                st.RetireFnIndex(i)
-                _ = st.code_gc.RetireCode(ci)
+            if st.fns[i].retired { continue }
+            var affected := false
+            for dependency in st.fns[i].inline_functions {
+                if dependency == target {
+                    affected = true
+                    break
+                }
             }
+            if !affected { continue }
+            ci := st.fns[i].code_index
+            root := st.fns[i].fn_index
+            if root != target {
+                if st.LookupOsrEntryLockFree(root).code_index == ci { st.ClearOsrEntry(root) }
+                if entry := e.code.GetFunction(root) {
+                    if entry.CodeIndex() == ci {
+                        _ = e.code.UpdateFunctionTier(root, trusted.CodeKindRay, st.ray_range.start, 0)
+                    }
+                }
+                if hi := st.FindOrAddHot(root) {
+                    st.hot_fns[hi].compiled = false
+                    st.hot_fns[hi].helios_tier = 0
+                }
+            }
+            st.RetireFnIndex(i)
+            _ = st.code_gc.RetireCode(ci)
         }
         // 3. Retire active Glint code objects for `target`.
         for gi in 0..st.glint_fns.Len() {

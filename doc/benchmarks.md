@@ -50,9 +50,47 @@ Every number reported here obeys strict reproducibility rules:
 .\tools\pgo-build.ps1 -Jobs 4 -Lto on -OutBin .\octavian-pgo.exe
 ```
 
-## Wall-clock median execution time (ms)
+## Warmed steady-state throughput (in-process, `v0.1.1`)
 
-Lower is better (`ms`). Speedup ratios are `peer / oct-pgo` (`> 1.00x` means Octavian ThinLTO + PGO is faster).
+To measure steady-state execution separately from CLI process startup, each kernel runs inside a long-lived process (one warm-up batch followed by five timed, checksummed batches across three independent processes per engine in alternating engine order; provisional desktop run on the same Ryzen 7 9800X3D / Windows 11 Pro machine comparing ThinLTO + PGO default tiering against Node.js `v26.13.1` / V8 `14.6.202.34`).
+
+With guarded hot-call leaf inlining (`Helios O2`) and RegExp short-miss prefiltering in `v0.1.1`, the geometric-mean time ratio (`Octavian / V8`, lower is better) across all 15 warmed kernels fell from **`5.46x`** (`v0.1.0`) to **`4.60x`** (`95%` process-bootstrap interval `4.53x`–`4.77x`). Octavian wins **2 of 15** warmed kernels (`try-catch` at `0.31x` V8 time and `json-keys` at `0.89x` V8 time), and cuts the warmed `call` kernel by **`11.14x`** (`6.500 ms -> 0.583 ms`):
+
+| Kernel | Octavian `v0.1.0` (ms) | Octavian `v0.1.1` (ms) | Node.js / V8 14.6 (ms) | `v0.1.0` / `v0.1.1` | `v0.1.1` / V8 |
+|---|---:|---:|---:|---:|---:|
+| `try-catch` | 15.500 | **15.000** | 48.000 | `1.03x` | **`0.31x` (`3.20x` faster)** |
+| `json-keys` | 64.500 | **65.000** | 73.000 | `0.99x` | **`0.89x` (`1.12x` faster)** |
+| `alloc-object` | 3.375 | **3.250** | 1.208 | `1.04x` | `2.69x` |
+| `arith-int` | 6.375 | **6.333** | 1.875 | `1.01x` | `3.38x` |
+| `call` | 6.500 | **0.583** | 0.167 | **`11.14x`** | `3.50x` |
+| `prop-get-mega` | 10.083 | **10.083** | 2.292 | `1.00x` | `4.40x` |
+| `arith-double` | 5.750 | **5.750** | 1.125 | `1.00x` | `5.11x` |
+| `prop-set` | 1.125 | **1.167** | 0.208 | `0.96x` | `5.60x` |
+| `prop-get-mono` | 2.292 | **2.250** | 0.375 | `1.02x` | `6.00x` |
+| `closure` | 5.333 | **5.292** | 0.708 | `1.01x` | `7.47x` |
+| `string-concat` | 4.000 | **3.958** | 0.417 | `1.01x` | `9.50x` |
+| `prop-get-miss` | 2.250 | **2.250** | 0.208 | `1.00x` | `10.80x` |
+| `rx-exec` | 223.500 | **207.500** | 18.000 | **`1.08x`** | `11.53x` |
+| `array-index` | 4.917 | **4.875** | 0.417 | `1.01x` | `11.70x` |
+| `prop-get-poly` | 10.042 | **10.042** | 0.792 | `1.00x` | `12.68x` |
+| **Geometric mean (`Octavian / V8`)** | **`5.46x`** | **`4.60x`** | `1.00x` | **`1.19x`** | **`4.60x`** |
+
+### Warm-up and held-out application workload (`oct_bench run warm`)
+
+Using six alternating fresh process pairs against V8 (`oct_bench run warm --octavian <bin> --peer node --kernel <call|acorn> --runs 6`), every invocation mutates its input and checks the result (`call`: 262,144 additions per invocation, 64 calls/batch; held-out `acorn`: parsing changing JavaScript functions with Acorn `8.19.0` kept outside PGO training, 256 parses/batch):
+
+| Fixture and build | Engine | Calls / batch | First call (ms) | Final window (ms / invocation) |
+|---|---|---:|---:|---:|
+| `call` (`v0.1.0`) | Octavian | 64 | 3.000 | 2.281 |
+| `call` (`v0.1.1`) | Octavian | 64 | 2.000 | **0.859** (`2.65x` faster) |
+| `call` | Node.js / V8 14.6 | 64 | 0.698 | 0.074 |
+| `acorn` (`v0.1.0`) | Octavian | 256 | 2.000 | 0.418 |
+| `acorn` (`v0.1.1`) | Octavian | 256 | 2.000 | **0.387** (`1.08x` faster) |
+| `acorn` | Node.js / V8 14.6 | 256 | 1.873 | 0.0037 |
+
+## Cold-process wall-clock median execution time (ms)
+
+Includes full CLI process startup and execution (`v0.1.0` idle-machine baseline; `v0.1.1` verified `112/112` stdout parity across all engines). Lower is better (`ms`). Speedup ratios are `peer / oct-pgo` (`> 1.00x` means Octavian ThinLTO + PGO is faster).
 
 | Workload | `oct-ray` (PGO) | `oct-nopgo` (LTO off) | **`oct-pgo` (ThinLTO+PGO)** | `oct-o2` (PGO) | `node-v8` (V8 14.6) | `node-jitless` (Ignition) | `qjs-ng` (0.18.0) | PGO vs no-PGO | **PGO vs V8** | PGO vs Ignition | PGO vs QJS-ng |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -118,7 +156,11 @@ Lower is better (`MiB`, median across measured runs).
 
 ## Analysis and active optimization areas
 
-- **Where Octavian leads:** Octavian ThinLTO + PGO outperforms V8 `14.6` on **14 of 16 workloads** — all 13 core microbenchmarks (`prop-set`, `try-catch`, `prop-get-poly`, `prop-get-miss`, `prop-get-mono`, `string-concat`, `arith-double`, `closure`, `call`, `array-index`, `arith-int`, `alloc-object`, `prop-get-mega`) plus `startup-empty` — by **`1.31x`–`3.72x`**. It beats V8 `--jitless` Ignition on those same 14 workloads by **`1.85x`–`3.61x`**, beats QuickJS-ng `0.18.0` on **13 of 16 workloads** (`1.38x`–`4.50x`, including `2.64x` on `json-keys`), and uses **`1.9x`–`3.0x` less Peak RSS** (`11.0–19.4 MiB` vs V8's `32.3–38.0 MiB`).
-- **Remaining optimization opportunities:**
-  - **JSON throughput (`json-keys` `149.9 ms` / `136.9 ms` O2 vs V8 `101.1 ms`):** SIMD scanning, shape-cached object parsing, and direct flat-ASCII serialization already outperform QuickJS-ng by `2.64x`; speculative schema-key caching across repeated JSON objects can close the remaining gap to V8.
-  - **RegExp execution (`rx-exec` `277.9 ms` vs V8 `45.3 ms`):** Zero-parse pattern metadata, unlocked stack-buffered JIT dispatch, fast 3-inline-slot match arrays, and auto-possessive ASCII codegen leave the JIT-to-runtime call boundary and capture-array boxing per match as the remaining bottleneck.
+- **Where Octavian leads today:**
+  - **Cold CLI wall-clock latency & startup:** Octavian ThinLTO + PGO outperforms Node.js / V8 `14.6` on **14 of 16 CLI workloads** (`1.31x`–`3.72x`), boots prepared `"OCTI"` realm snapshots in **`1.594 ms` median**, and uses **`1.9x`–`3.0x` less Peak RSS** (`11.0–19.4 MiB` vs V8's `32.3–38.0 MiB`).
+  - **Warmed `try-catch` & `json-keys`:** Even in warmed in-process steady state, Octavian beats V8 on `try-catch` (`15.0 ms` vs `48.0 ms`, **`3.20x` faster**) and `json-keys` (`65.0 ms` vs `73.0 ms`, **`1.12x` faster**).
+- **What `v0.1.1` improved:** Guarded monomorphic leaf inlining in `Helios O2` with multi-frame Ray deopt resume cut the warmed `call` kernel by **`11.14x`** (`6.500 ms -> 0.583 ms`) and the changing-input `call` benchmark by **`2.65x`** (`2.281 ms -> 0.859 ms`); short-miss RegExp prefiltering cut native matcher entries from `2,400,000` to `960,012` and warmed `rx-exec` from `223.5 ms` to `207.5 ms`, lowering the 15-kernel warmed geometric mean from **`5.46x`** to **`4.60x`** V8.
+- **Primary steady-state optimization targets:**
+  - **Polymorphic properties (`prop-get-poly` `12.68x` V8), absent properties (`prop-get-miss` `10.80x`), and dense array loops (`array-index` `11.70x`):** Eliminating residual helper calls, redundant shape/bounds checks, and spills in `Helios O2` hot loops.
+  - **Broader inlining & escape analysis (held-out Acorn `0.387 ms` vs V8 `0.0037 ms`):** Expanding live inlining beyond scalar leaf helpers (multi-block callees, OSR loops, and deopt object materialization for scalar replacement).
+  - **RegExp execution (`rx-exec` `207.5 ms` vs V8 `18.0 ms`):** Reducing JIT-to-runtime dispatch overhead and capture-array allocation per match, and enabling JS JIT compilation of RegExp-calling wrapper loops.

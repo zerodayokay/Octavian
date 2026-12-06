@@ -94,6 +94,9 @@ export const OptimizedOut: Value = 0xFFFA_0000_0000_0006
 /// Engine-internal lazily materialized arguments marker (03-execution, V7).
 export const ArgumentsMarker: Value = 0xFFFA_0000_0000_0007
 
+/// Internal return channel for declining work before execution. Never a JavaScript value.
+export const Fallback: Value = 0xFFFF_FFFF_FFFF_FFFD
+
 /// Return-channel exception sentinel (CT9.1). No valid value word is >= Exc.
 export const Exc: Value = 0xFFFF_FFFF_FFFF_FFFE
 

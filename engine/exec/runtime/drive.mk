@@ -43,9 +43,14 @@ export RayEntry.RunInWithRaise(&self, env: mut Env, base: u64, pc: u32, initial_
             return res_env
         }
     }
+    return self.DriveFrames(env, base, base, pc, initial_raise)
+}
+
+/// Continue a reconstructed inline stack using the ordinary Ray return and exception paths.
+export RayEntry.DriveFrames(&self, env: mut Env, base: u64, fp: u64, pc: u32, initial_raise: word.Value): word.Value {
     step := self.step
-    var exit := EnvExit(fp: base, pc: pc)
-    var at := Resume(fp: base, pc: pc, raise: initial_raise)
+    var exit := EnvExit(fp: fp, pc: pc)
+    var at := Resume(fp: fp, pc: pc, raise: initial_raise)
     for {
         // (2): the frame loop's one collection safepoint. The Cx nursery request is the first check.
         SafepointIfDue(env)

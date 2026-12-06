@@ -32,18 +32,6 @@ impl helios.ValidityCells for LiveRealmValidityCells {
     }
 }
 
-// Empty `InlineCallees` adapter for live compiles without pre-materialized callee profiles.
-struct LiveNoCallees {
-    unused: u8
-}
-
-impl helios.InlineCallees for LiveNoCallees {
-    Callee(&self, fn_index: u32): ?helios.InlineCallee from self {
-        _ = fn_index
-        return none
-    }
-}
-
 // Returns true when `rec` (at or after `start_pc`) contains an opcode that implicitly reads or writes
 // parent-frame Lumen registers outside its decoded operand list (``: e.g. `CreateClosure` capturing
 // `ParentReg`/`ParentCell`, `CreateClass`, `GetSuper*`/`SetSuper*`, `CallEval*`, multi-reg iterator/for-in/
@@ -116,6 +104,7 @@ LiveTierState.LivePipelineOptions(&self, mode: helios.PipelineMode, code_index: 
         owner_agent: owner_agent,
         step_budget: if self.cfg.step_budget > 0 { self.cfg.step_budget } else { helios.DefaultStepBudget },
         default_entry: true,
+        osr_entry: false,
         dep_entry: true,
         limits: match mode {
             .O1 { helios.PipelineLimits.O1() }
@@ -249,15 +238,15 @@ LiveTierState.TierUpAndInstallHelios(
     } else {
         fn_name_len = EtwCopyNameBuf(mut fn_name_buf, "oct:helios")
     }
-    input := helios.CompileInput(rec: &record, profiles: prof_buf)
+    callees := try self.InlineInputs(self.a, &*env, fn_index, &record, prof_buf)
+    input := helios.CompileInput(rec: &record, profiles: prof_buf[..])
     opts := helios_x64.CompilePipelineSpectreOptions(
         base: self.LivePipelineOptions(mode, resv.Index(), 0),
         spectre_index_mask: self.cfg.spectre_index_mask,
     )
     src := BuildLiveLowSource(self.a, &*env, &record)
     cells := LiveRealmValidityCells(rlm: &*env.realm)
-    callees := LiveNoCallees(unused: 0)
-    // ``: disable live PEA RematObject emission until ReconstructExitFrame materializes `d.nobjects > 0`.
+    // Disable live PEA RematObject emission until ReconstructExitFrame materializes `d.nobjects > 0`.
     pea := helios.PipelineNoPeaLayout(unused: 0)
     gsets := CollectMutableGlobalSets(self.a, &*env, &record)
     art := try helios_x64.CompileInlineBytecodePipelineWithGlobals(
@@ -308,8 +297,9 @@ LiveTierState.TierUpAndInstallHeliosOsr(
     } else {
         fn_name_len = EtwCopyNameBuf(mut fn_name_buf, "oct:helios:osr")
     }
-    input := helios.CompileInput(rec: &record, profiles: prof_buf)
-    opts := helios_x64.CompilePipelineSpectreOptions(
+    callees := try self.InlineInputs(self.a, &*env, fn_index, &record, prof_buf)
+    input := helios.CompileInput(rec: &record, profiles: prof_buf[..])
+    var opts := helios_x64.CompilePipelineSpectreOptions(
         base: self.LivePipelineOptions(mode, resv.Index(), 0),
         spectre_index_mask: self.cfg.spectre_index_mask,
     )
@@ -318,9 +308,13 @@ LiveTierState.TierUpAndInstallHeliosOsr(
     // ``: disable live PEA RematObject emission until ReconstructExitFrame materializes `d.nobjects > 0`.
     pea := helios.PipelineNoPeaLayout(unused: 0)
     gsets := CollectMutableGlobalSets(self.a, &*env, &record)
-    art := try helios_x64.CompileOsrBytecodePipelineWithGlobals(
-        self.a, &input, src, cells, pea, fn_index, loop_pc, opts, gsets,
-    )
+    opts.base.osr_entry = true
+    art := if mode == helios.PipelineMode.O2 {
+        try helios_x64.CompileInlineBytecodePipelineWithGlobals(self.a, &input, helios.LowClusterLive.New(src),
+            &callees, cells, pea, fn_index, loop_pc, opts, gsets)
+    } else {
+        try helios_x64.CompileOsrBytecodePipelineWithGlobals(self.a, &input, src, cells, pea, fn_index, loop_pc, opts, gsets)
+    }
     try self.InstallHeliosArtifact(mut *env.code, mut *env.realm, fn_index, fn_name_buf, fn_name_len, img_ref, mode, resv, &art, protector.InvalidCellId, some(&*env.s.agent_cx), some(env.pk), 0, env.s.c.DataBase(), loop_pc)
     return self.fns[self.fns.Len() - 1].range.start
 }
@@ -591,7 +585,15 @@ LiveTierState.InstallHeliosArtifact(
     }
     dep_cells := dep_tmp.Done()[..]
 
+    var indices := self.a.Slice[u32](if art.inline_functions.Len() == 0 { 1 } else { art.inline_functions.Len() }) else { fail helios_ir.LimitError() }
+    if art.inline_functions.Len() > 0 {
+        if art.inline_functions[0] != fn_index { fail layout.CompileError.Verify() }
+        indices.CopyFrom(art.inline_functions)
+    } else {
+        indices[0] = fn_index
+    }
     rec := LiveHeliosFn(
+        inline_functions: indices[..],
         fn_index: fn_index,
         fn_kind: fn_kind,
         code_index: range.code_index,

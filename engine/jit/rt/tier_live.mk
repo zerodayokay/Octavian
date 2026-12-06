@@ -43,6 +43,7 @@ export struct LiveTierConfig {
 
 /// Statistics and observability counters captured by `LiveTierRuntime`.
 export struct LiveTierStats {
+    export inlined_calls: int
     export helios_fns: int
     export helios_entries: u64
     export glint_fns: int
@@ -53,6 +54,7 @@ export struct LiveTierStats {
     export rx_jit_runs: u64
     export validate_calls: u32
     export exit_calls: u32
+    export inline_resumes: u32
     export resume_calls: u32
     export interrupt_calls: u32
     export on_budget_calls: u32
@@ -69,6 +71,7 @@ export struct LiveTierGcPolicy {
 }
 
 struct LiveHeliosFn {
+    inline_functions: []u32
     fn_index: u32
     fn_kind: u8
     code_index: u32
@@ -124,7 +127,14 @@ struct LiveRegionStubs {
     native_range: vm.CodeRange
 }
 
+struct LiveCallSite {
+    slot: u32
+    target: u32
+    polymorphic: bool
+}
+
 struct LiveHotEntry {
+    calls: List[LiveCallSite]
     fn_index: u32
     ticks: u32
     glint_refills: u32
@@ -152,6 +162,7 @@ struct LiveOverlayBinding {
 }
 
 struct LiveResumeEntry {
+    base: u64
     cx_addr: uint
     fn_index: u32
     code_index: u32
@@ -302,6 +313,7 @@ linear view struct LiveTierState {
     gc_policy: LiveTierGcPolicy
     validate_calls: u32
     exit_calls: u32
+    inline_resumes: u32
     resume_calls: u32
     interrupt_calls: u32
     on_budget_calls: u32
@@ -355,7 +367,7 @@ FreeEmptyTierState(s: LiveTierState, alloc: &Alloc) {
         hot_ticks: _, retired_bits: _, bg_ring: _, bg_head: _, bg_tail: _, etw_sink: _, etw_ctx: _,
         owned_codes: _, fns: _, glint_fns: _, hot_fns: _, debug_disabled: _, resumes: _, ledger, code_gc: _, agent_overlays: _, rx_entries: _, rx_cache: _, rx_inputs: _,
         ic_stubs_installed: _, ic_stub_addrs: _,
-        budget_queue: _, step_plan: _, gc_policy: _, validate_calls: _, exit_calls: _, resume_calls: _, interrupt_calls: _,
+        budget_queue: _, step_plan: _, gc_policy: _, validate_calls: _, exit_calls: _, resume_calls: _, inline_resumes: _, interrupt_calls: _,
         on_budget_calls: _, worker_steps: _, gc_collections: _, collect_ok: _, recon_ok: _, closed: _) := s
     ledger.Release()
     var sp := spaces
@@ -456,6 +468,7 @@ export LiveTierRuntime.New(a: &Arena, alloc: &Alloc, pk: trusted.AgentPoke, cfg:
         gc_policy: LiveTierGcPolicy(on_validate: false, on_exit: false),
         validate_calls: 0,
         exit_calls: 0,
+        inline_resumes: 0,
         resume_calls: 0,
         interrupt_calls: 0,
         on_budget_calls: 0,
@@ -499,7 +512,7 @@ export LiveTierRuntime.Hooks(mut self): runtime.TierHooks {
     if s.closed || s.magic != LiveTierMagic || s.self_addr == 0 || s.self_addr != raw.Addr(raw.Of(s)) {
         return TierDefaultHooks()
     }
-    return BuildTierHooksFull(
+    var hooks := BuildTierHooksFull(
         s.self_addr,
         s.GprEntryAddr(),
         LiveTierOnBudget,
@@ -513,6 +526,8 @@ export LiveTierRuntime.Hooks(mut self): runtime.TierHooks {
         LiveTierSnapshotNativeRoots,
         LiveTierWriteBackNativeRoots,
     )
+    hooks.sample_call_fn = some(LiveSampleCall)
+    return hooks
 }
 
 /// Configures the live tiering policy mode (`default`, `ray`, `glint-first`, `helios-o1-forced`, `helios-o2-forced`).
@@ -606,6 +621,7 @@ export LiveTierRuntime.SetEtwSink(mut self, sink: ?EtwMethodSink, ctx: uint) {
 export LiveTierRuntime.Stats(&self): LiveTierStats {
     s := self.State() else {
         return LiveTierStats(
+            inlined_calls: 0,
             helios_fns: 0,
             helios_entries: 0,
             glint_fns: 0,
@@ -616,6 +632,7 @@ export LiveTierRuntime.Stats(&self): LiveTierStats {
             rx_jit_runs: 0,
             validate_calls: 0,
             exit_calls: 0,
+            inline_resumes: 0,
             resume_calls: 0,
             interrupt_calls: 0,
             on_budget_calls: 0,
@@ -652,7 +669,10 @@ LiveTierState.Stats(&self): LiveTierStats {
     ic_stubs_compiled := self.ic_stubs_compiled.Load(atomic.Acquire)
     // relaxed; monotonic telemetry counter incremented in ExecRegexNative
     rx_jit_runs := self.rx_jit_runs.Load(atomic.Relaxed)
+    var inlined := 0
+    for f in &self.fns { inlined += f.inline_functions.Len() - 1 }
     return LiveTierStats(
+        inlined_calls: inlined,
         helios_fns: self.fns.Len(),
         helios_entries: helios_entries,
         glint_fns: self.glint_fns.Len(),
@@ -663,6 +683,7 @@ LiveTierState.Stats(&self): LiveTierStats {
         rx_jit_runs: rx_jit_runs,
         validate_calls: self.validate_calls,
         exit_calls: self.exit_calls,
+        inline_resumes: self.inline_resumes,
         resume_calls: self.resume_calls,
         interrupt_calls: self.interrupt_calls,
         on_budget_calls: self.on_budget_calls,

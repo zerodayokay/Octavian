@@ -14,7 +14,7 @@ export Layer(): int {
 
 /// Sentinel word returned by stub `Rt` helpers so generated Ray arms run their fallback path.
 /// Sits in the reserved 0xFFFF tag space below word.Exc (0xFFFF_FFFF_FFFF_FFFE).
-export const Fallback: word.Value = 0xFFFF_FFFF_FFFF_FFFD
+export const Fallback: word.Value = word.Fallback
 
 /// Returns `true` iff `w` is the `Fallback` sentinel.
 export IsFallback(w: word.Value): bool {

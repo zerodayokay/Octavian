@@ -91,12 +91,18 @@ export ExitRecords.AdmitExit(&self, index: u32, saved: &ExitSavedWords,
         if f.nregs != u32(rec.arity) + u32(rec.regs) {
             return none
         }
+        if f.pending != helios_ir.NoReg && (f.pending == 0 || f.pending > f.nregs) {
+            return none
+        }
+        if !suspended && (f.pending != helios_ir.NoReg) != d.has_result {
+            return none
+        }
         var argc: u64 = 0
         for k in 0..helios_ir.FsRegs + int(f.nregs) {
             r := frames.Recipe() else { return none }
             if k == helios_ir.FsArgc {
                 argc = self.ExitArgc(saved, r, if outer { outer_argc } else { none }) else { return none }
-            } else if form == ExitFrameForm.Full && r.tag == helios_ir.RecipeTag.Keep {
+            } else if outer && form == ExitFrameForm.Full && r.tag == helios_ir.RecipeTag.Keep {
                 // In-place full-frame (OSR) exit may keep unmodified cells intact.
             } else {
                 value := self.ExitValue(saved, r) else { return none }

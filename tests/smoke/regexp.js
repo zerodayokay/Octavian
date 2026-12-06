@@ -40,3 +40,15 @@ try {
 } catch (e) {
     print("badflag", e.name);
 }
+
+// A warmed miss resets global/sticky lastIndex. Changing the pattern replaces its required byte.
+var required = /([a-z]+)@([a-z]+)/g;
+for (var attempt = 0; attempt < 3; attempt++) {
+    var hit = required.exec("abc@def");
+    if (!hit || hit[1] !== "abc" || hit[2] !== "def" || required.lastIndex !== 7) throw Error("captures");
+    required.lastIndex = 1;
+    if (required.exec("abcdefgh") !== null || required.lastIndex !== 0) throw Error("required byte miss");
+}
+required.compile("a:b", "y");
+required.lastIndex = 1;
+if (required.exec("xa:b")[0] !== "a:b" || required.lastIndex !== 4) throw Error("required byte after compile");

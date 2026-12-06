@@ -317,6 +317,8 @@ export Glint.EmitGlintLoop(mut self, fn_index: u32, loop_pc: u32, weight: i32, t
     self.code.enc.TestRR(Width.W64, Gpr.Rax, Gpr.Rax)
     self.Jcc(Cond.E, target)
     self.code.CallR(Gpr.Rax)
+    self.code.enc.AluRI(AluOp.Cmp, Width.W64, Gpr.Rax, Trunc[i32](word.Fallback))
+    self.Jcc(Cond.E, target)
     self.code.enc.AluRI(AluOp.Cmp, Width.W64, Gpr.Rax, Trunc[i32](word.Exc))
     self.Jcc(Cond.Ae, sentinel)
     self.Jmp(self.Exit())

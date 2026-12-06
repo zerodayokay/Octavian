@@ -362,7 +362,7 @@ AppendGlobalProbe(sc: &Arena, tmpls: mut List[icc.CompiledTemplate], targets: &i
 
 /// Compiles and installs the cluster's core native x86-64 `icc` IC stubs via `TierIcCache`:
 /// 3-instruction inline `BrandSlot` native-class Get/Set, polymorphic `GuardBrandRange` Get, monomorphic property
-/// Get/Set, dense array element Get/Set, and GlobalCell IC — all sealed through `WriteChunkLockFree`.
+/// Get/Set, dense array element Get/Set, and GlobalCell IC â€” all sealed through `WriteChunkLockFree`.
 LiveTierState.InstallCoreIcStubs(mut self, table: mut trusted.CodeTable) {
     if self.ic_stubs_installed || self.closed || Target.os != Os.Windows || Target.arch != Arch.X64 {
         return
@@ -579,7 +579,7 @@ LiveTierState.FindOrAddHot(mut self, fn_idx: u32): ?int {
             return some(i)
         }
     }
-    self.hot_fns.Push(LiveHotEntry(fn_index: fn_idx, ticks: 0, glint_refills: 0, failures: 0, helios_failures: 0, helios_tier: 0, compiled: false)) else {
+    self.hot_fns.Push(LiveHotEntry(calls: List[LiveCallSite].New(self.a), fn_index: fn_idx, ticks: 0, glint_refills: 0, failures: 0, helios_failures: 0, helios_tier: 0, compiled: false)) else {
         return none
     }
     return some(self.hot_fns.Len() - 1)

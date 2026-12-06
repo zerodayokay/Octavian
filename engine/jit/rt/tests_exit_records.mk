@@ -92,7 +92,7 @@ ExitTestInlineStream(a: &Arena, caller: &lumen.CodeRecord): layout.CompileError!
 }
 
 ExitTestInline(a: &Arena, table: &trusted.CodeTable, indices: []u32, caller: &lumen.CodeRecord,
-    slots: &helios_ir.MachAlloc, saved: &ExitSavedWords, vs: &stack.VmStack): layout.CompileError!bool {
+    slots: &helios_ir.MachAlloc, saved: &ExitSavedWords, vs: mut stack.VmStack): layout.CompileError!bool {
     constants := [helios_ir.MachConst(rep: helios_ir.Rep.Word64, bits: 1)]
     bytes := try ExitTestInlineStream(a, caller)
     exit := try StageExitRecords(a, a, table, indices, bytes, constants[..], slots)
@@ -102,14 +102,14 @@ ExitTestInline(a: &Arena, table: &trusted.CodeTable, indices: []u32, caller: &lu
     ctx.js_depth_limit = 2
     total := stack.LumenFrameBytes(caller.param_count, caller.reg_count, 1) + stack.LumenFrameBytes(1, 1, 1)
     ctx.vm_limit = total
-    got := exit.AdmitExit(0, saved, ExitFrameForm.Fresh, &ctx, vs) else { return false }
+    got := exit.AdmitExit(0, saved, ExitFrameForm.Fresh, &ctx, &*vs) else { return false }
     if !got.ledger.IsNone() || got.vm_sp != total || got.js_depth != 2 {
         return false
     }
     ctx.vm_sp = stack.VmStackCellBytes
     ctx.lumen_fp = ctx.vm_sp
     ctx.vm_limit = total + ctx.vm_sp
-    if exit.AdmitExit(0, saved, ExitFrameForm.Fresh, &ctx, vs).IsSome() {
+    if exit.AdmitExit(0, saved, ExitFrameForm.Fresh, &ctx, &*vs).IsSome() {
         return false
     }
     ctx.vm_sp = 0
@@ -118,7 +118,7 @@ ExitTestInline(a: &Arena, table: &trusted.CodeTable, indices: []u32, caller: &lu
     // Zero argc fits either frame but disagrees with the actual one-argument inline call.
     zero := [helios_ir.MachConst(rep: helios_ir.Rep.Word64, bits: 0)]
     wrong_argc := try StageExitRecords(a, a, table, indices, bytes, zero[..], slots)
-    if wrong_argc.AdmitExit(0, saved, ExitFrameForm.Fresh, &ctx, vs).IsSome() {
+    if wrong_argc.AdmitExit(0, saved, ExitFrameForm.Fresh, &ctx, &*vs).IsSome() {
         return false
     }
     var changed := a.Slice[u8](bytes.Len()) else { fail ExitLimit() }
@@ -126,14 +126,14 @@ ExitTestInline(a: &Arena, table: &trusted.CodeTable, indices: []u32, caller: &lu
     // The verifier has a real instruction at zero, but it is not a call continuation.
     changed[14] = 0
     wrong_pc := try StageExitRecords(a, a, table, indices, changed[..], constants[..], slots)
-    if wrong_pc.AdmitExit(0, saved, ExitFrameForm.Fresh, &ctx, vs).IsSome() {
+    if wrong_pc.AdmitExit(0, saved, ExitFrameForm.Fresh, &ctx, &*vs).IsSome() {
         return false
     }
     changed[14] = bytes[14]
     // Keep the new pending register in range and its placeholder Undefined, but name the wrong destination.
     changed[15] = if bytes[15] == 2 { 3 } else { 2 }
     wrong_reg := try StageExitRecords(a, a, table, indices, changed[..], constants[..], slots)
-    if wrong_reg.AdmitExit(0, saved, ExitFrameForm.Fresh, &ctx, vs).IsSome() {
+    if wrong_reg.AdmitExit(0, saved, ExitFrameForm.Fresh, &ctx, &*vs).IsSome() {
         return false
     }
     outer_len := 23 + int(caller.param_count) + int(caller.reg_count)
@@ -145,7 +145,7 @@ ExitTestInline(a: &Arena, table: &trusted.CodeTable, indices: []u32, caller: &lu
     constructed[inner_target + 1] = 0
     (mut constructed[inner_target + 2..]).CopyFrom(bytes[inner_target + 1..])
     bad_target := try StageExitRecords(a, a, table, indices, constructed[..], constants[..], slots)
-    if bad_target.AdmitExit(0, saved, ExitFrameForm.Fresh, &ctx, vs).IsSome() {
+    if bad_target.AdmitExit(0, saved, ExitFrameForm.Fresh, &ctx, &*vs).IsSome() {
         return false
     }
     // The same call site also supplies the pending destination of a one-frame lazy exit.
@@ -156,22 +156,44 @@ ExitTestInline(a: &Arena, table: &trusted.CodeTable, indices: []u32, caller: &lu
     lazy[13] = u8(helios_ir.RecipeTag.True)
     (mut lazy[14..]).CopyFrom(bytes[13..outer_len])
     lazy_exit := try StageExitRecords(a, a, table, indices, lazy[..], constants[..], slots)
-    planned := lazy_exit.AdmitExit(0, saved, ExitFrameForm.Fresh, &ctx, vs) else { return false }
+    planned := lazy_exit.AdmitExit(0, saved, ExitFrameForm.Fresh, &ctx, &*vs) else { return false }
     if planned.vm_sp != stack.LumenFrameBytes(caller.param_count, caller.reg_count, 1) || planned.js_depth != 1 || !planned.ledger.IsNone() {
         return false
     }
     lazy[16] = changed[15]
     bad_lazy := try StageExitRecords(a, a, table, indices, lazy[..], constants[..], slots)
-    if bad_lazy.AdmitExit(0, saved, ExitFrameForm.Fresh, &ctx, vs).IsSome() {
+    if bad_lazy.AdmitExit(0, saved, ExitFrameForm.Fresh, &ctx, &*vs).IsSome() {
         return false
     }
     ctx.vm_limit = total - stack.VmStackCellBytes
-    if exit.AdmitExit(0, saved, ExitFrameForm.Fresh, &ctx, vs).IsSome() {
+    if exit.AdmitExit(0, saved, ExitFrameForm.Fresh, &ctx, &*vs).IsSome() {
         return false
     }
     ctx.vm_limit = total
     ctx.js_depth_limit = 1
-    return exit.AdmitExit(0, saved, ExitFrameForm.Fresh, &ctx, vs).IsNone() && ctx.vm_sp == 0 && ctx.js_depth == 1
+    if exit.AdmitExit(0, saved, ExitFrameForm.Fresh, &ctx, &*vs).IsSome() || ctx.vm_sp != 0 || ctx.js_depth != 1 {
+        return false
+    }
+    outer_fp := stack.NativeMarkerCells * stack.VmStackCellBytes
+    child_fp := outer_fp + stack.LumenFrameBytes(caller.param_count, caller.reg_count, 1)
+    ctx.lumen_fp = outer_fp
+    ctx.vm_sp = child_fp
+    ctx.vm_limit = outer_fp + total
+    ctx.js_depth_limit = 2
+    vs.WriteFrameHeader(outer_fp, stack.LumenFrameHeader(caller_vm_sp: 0, code_cell: stack.EncodeLumenCodeCell(indices[0], true),
+        return_state: 19, argc: 1, caller_realm: 0))
+    vs.WriteFrameCell(outer_fp, stack.CellCallee, saved.closure)
+    vs.WriteFrameCell(outer_fp, stack.CellNewTarget, word.Undefined)
+    got_frames := exit.ReconstructExitFrame(0, saved, ExitFrameForm.ArgsOnly, mut ctx, vs) else { return false }
+    child := vs.ReadFrameHeader(child_fp)
+    call := lumen.DecodeInstruction(caller.code.Items(), Trunc[u32](child.return_state)) else { return false }
+    return (call.op == ops.Op.Call || call.op == ops.Op.CallUndefThis) &&
+        got_frames.fp == child_fp && got_frames.resume_pc == 0 && got_frames.fn_index == indices[1] &&
+        ctx.lumen_fp == child_fp && ctx.js_depth == 2 && ctx.vm_sp == outer_fp + total &&
+        child.caller_vm_sp == outer_fp && child.code_cell == stack.EncodeLumenCodeCell(indices[1], false) &&
+        child.argc == 1 && vs.ReadFrameCell(child_fp, stack.CellCallee) == saved.save[0] &&
+        vs.ReadFrameCell(outer_fp, stack.CellCodeRecord) == stack.EncodeLumenCodeCell(indices[0], false) &&
+        vs.ReadFrameCell(outer_fp, stack.CellReturnState) == 19
 }
 
 test "JR1a stages immutable verified exit records and checks the current CT4 frame before writes" (sys: &System) {
@@ -323,7 +345,7 @@ test "JR1a stages immutable verified exit records and checks the current CT4 fra
     caller := glint.DrvVerifiedFunction(a, "function outer(x) { return x(x) }").Must()
     caller_index := lumen.MakeFunction(mut ct, &alloc, a, &caller).Must()
     Assert(FirstGlintTestVerify(a, &ct, &cap, caller_index))
-    Assert(ExitTestInline(a, &ct, [caller_index, index][..], &caller, &slots, &saved, &vs).Must())
+    Assert(ExitTestInline(a, &ct, [caller_index, index][..], &caller, &slots, &saved, mut vs).Must())
 
     Assert(ct.FreeEntry(index))
     Assert(ExitTestRecordRefused(a, &ct, index, pool_entries[..], &slots))

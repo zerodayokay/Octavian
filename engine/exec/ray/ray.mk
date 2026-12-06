@@ -334,8 +334,8 @@ export RunInEnv(env: mut runtime.Env, base: u64, pc: u32): word.Value {
                                             osr_addr = th.OnHot(env, fn_idx, 64, osr_pc)
                                         }
                                         if osr_addr != 0 {
-                                            did_osr = true
                                             res = runtime.EnterJitOsr(env, fp, fn_idx, osr_pc, osr_addr)
+                                            did_osr = !rt.IsFallback(res)
                                             if word.IsSentinel(res) {
                                                 // Exception or TERM escaped the compiled OSR frame: pop Ray frame `fp`
                                                 // and unwind in caller (or exit if `fp <= base`).

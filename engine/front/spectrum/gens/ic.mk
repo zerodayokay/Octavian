@@ -552,7 +552,10 @@ TryLowerEnvOp(g: &Gen, ar: &Arena, lg: &LoopGen, op: ops.Op): ?EnvOpArm {
                     this_val := $this_code
                     first := u32(code[Cast[int](u64(ip) +% $(first_off))])
                     count := u32(code[Cast[int](u64(ip) +% $(count_off))])
-                    push := $eops.TryPushFastRayCall(mut *fr.env, fr.fp, fr.fn_index, ip, f_val, this_val, first, count)
+                    slot := if runtime.Unlikely((fr.loop_limit & 63) == 0 || fr.loop_limit == 255) {
+                        u32(code[Cast[int](next_u64 -% 1)])
+                    } else { u32(0xFFFF_FFFF) }
+                    push := $eops.TryPushFastRayCall(mut *fr.env, fr.fp, fr.fn_index, ip, f_val, this_val, first, count, slot)
                     if push.ok {
                         if push.same_fn && fr.self_depth < 32 && !fr.env.pk.Pending() {
                             if fr.has_bud && runtime.Unlikely(fr.bud.Spend(1)) {

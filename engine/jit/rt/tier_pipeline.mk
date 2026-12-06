@@ -351,6 +351,7 @@ export TierUpHeliosBytecodeWithSpectre[S: helios.LowSource + Plain, V: helios.Va
         owner_agent: 0,
         step_budget: job.step_budget,
         default_entry: job.default_entry,
+        osr_entry: false,
         dep_entry: false,
         limits: job.limits,
     )

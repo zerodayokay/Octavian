@@ -129,11 +129,7 @@ ExitRecords.ExitPending(&self, r: &ExitCodeRecord, image: []u8, pc: u32, pending
     if pc == 0 || image.Len() < lumen.ImageCodeOffset + r.code_bytes {
         return none
     }
-    var prev := pc - 1
-    // The bitmap covers the entire verified code. The search crosses at most one Lumen instruction.
-    for prev > 0 && !self.IsExitStart(r, prev) {
-        prev -= 1
-    }
+    prev := self.PreviousExitStart(r, pc)
     code := image[lumen.ImageCodeOffset..lumen.ImageCodeOffset + r.code_bytes]
     ins := lumen.DecodeInstruction(code, prev) else { return none }
     if ins.len != pc - prev || (suspended && ins.op != ops.Op.Call && ins.op != ops.Op.CallUndefThis) {
@@ -153,4 +149,11 @@ ExitRecords.ExitPending(&self, r: &ExitCodeRecord, image: []u8, pc: u32, pending
         }
     }
     return none
+}
+
+// The image and the resume offset were checked by ExitRecord. Cross at most one instruction.
+ExitRecords.PreviousExitStart(&self, r: &ExitCodeRecord, pc: u32): u32 {
+    var prev := pc - 1
+    for prev > 0 && !self.IsExitStart(r, prev) { prev -= 1 }
+    return prev
 }

@@ -18,9 +18,9 @@ struct HeliosColdTestCode {
     calls: [3]int
 }
 
-HeliosColdTestBuild(a: &Arena, size: int): (layout.CompileError | OutOfMemory)!HeliosColdTestCode from a {
+HeliosColdTestBuild(a: &Arena, size: int, osr: bool): (layout.CompileError | OutOfMemory)!HeliosColdTestCode from a {
     var code := HeliosFrameCode(a, cpu.FeatureSet.Baseline)
-    var f := Frame.New(layout.FrameKindHelios)
+    var f := if osr { Frame.NewHeliosOsr() } else { Frame.New(layout.FrameKindHelios) }
     f.PrologueHeliosDefault(mut code, 5, size)
     f.LoadHeliosDefaultHomes(mut code)
     hot := code.enc.NewLabel()
@@ -113,10 +113,23 @@ HeliosColdTestMove(m: mut CallMach, closure: u64) {
     m.Put(CallAt(CallRbp, layout.HeliosClosure), closure)
 }
 
+test "A STEP at Helios OSR entry returns control with the original full frame and depth" (sys: &System) {
+    b := try HeliosColdTestBuild(sys.arena, CallFrameSize, true)
+    closure := word.EncodeObject(7).Must()
+    var m := try HeliosColdTestMach(sys.arena, word.Term, CallAt(CallRbp, layout.FrameDescriptor - CallFrameSize), 10, closure)
+    m.Put(CallAt(HeliosColdTestFrame, layout.LumenCodeRecord), 7)
+    m.Run(b.code, 0, b.hot)
+    Assert(m.stop == CallStop.Call && m.at == b.calls[0])
+    m.Resume(b.code, u64(InterruptStep), -1)
+    Assert(CallLeft(&m, word.Fallback) && m.Load(CallAt(CallCx, layout.CxJsDepth), 4) == u64(HeliosColdTestDepth))
+    Assert(m.Word(CallAt(HeliosColdTestFrame, layout.LumenCodeRecord)) == 7 &&
+        m.Word(CallAt(HeliosColdTestFrame, layout.LumenArgs + layout.LumenCellBytes)) == 0xFEED)
+}
+
 test "HX20 default cold J43: limit shims root the closure outside Win64 home space and balance STEP, TERM and EXC" (sys: &System) {
     a := sys.arena
     size := CallFrameSize
-    b := try HeliosColdTestBuild(a, size)
+    b := try HeliosColdTestBuild(a, size, false)
     closure := word.EncodeObject(7).Must()
     moved := word.EncodeObject(9).Must()
     moved_again := word.EncodeObject(11).Must()
@@ -172,7 +185,7 @@ test "HX20 default cold J43: limit shims root the closure outside Win64 home spa
 test "HX20 default cold J43: a moving interrupt rejoins into a separately rooted depth shim" (sys: &System) {
     a := sys.arena
     size := 4088
-    b := try HeliosColdTestBuild(a, size)
+    b := try HeliosColdTestBuild(a, size, false)
     lowest := CallAt(CallRbp, layout.FrameDescriptor - size)
     closure := word.EncodeObject(7).Must()
     moved := word.EncodeObject(9).Must()
@@ -198,7 +211,7 @@ test "HX20 default cold J16 and J17: shared prefix and depth guard touch precede
     a := sys.arena
     closure := word.EncodeObject(7).Must()
     for size in [24, 4056, 4072, 4088, 4104] {
-        b := try HeliosColdTestBuild(a, size)
+        b := try HeliosColdTestBuild(a, size, false)
         Assert(HasBytes(b.code, 0, b"\x55\x48\x89\xE5\x68\x05\x00\x00\x20"))
         Assert(b.prefix.push_rbp == 1 && b.prefix.set_rbp == 4 && b.prefix.descriptor == 9 && b.prefix.stack_bytes == size)
         Assert(b.prefix.allocation > b.resume && b.prefix.allocation < b.hot)
@@ -232,7 +245,7 @@ test "HX20 default cold J16 and J17: shared prefix and depth guard touch precede
     }
     // The prospective subtraction underflows at this emulator address. Do not run the large-frame probe, but
     // still publish a rooted stack RangeError call entirely inside the early reserve.
-    b := try HeliosColdTestBuild(a, 0x7FFF_FFE8)
+    b := try HeliosColdTestBuild(a, 0x7FFF_FFE8, false)
     moved := word.EncodeObject(9).Must()
     real := CallRbp - 4096
     for native in [real, 0xFFFF_FFFF_FFFF_FFFF] {

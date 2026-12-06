@@ -513,11 +513,13 @@ RunScriptInside(w: mut octavian.Inside, job: mut &RunJob) {
 export DumpTierStats(w: &octavian.Inside, sys: &System) {
     if st := w.TierStats() {
         sys.PrintErr(
-            "tier-stats: glint_fns={gf} glint_entries={ge} helios_fns={hf} helios_entries={he} osr_entries={osr} deopts={ex} ic_stubs={ic} rx_compiled={rxc} rx_jit_runs={rxr} budget_ticks={bt}\n",
+            "tier-stats: glint_fns={gf} glint_entries={ge} helios_fns={hf} inlined_calls={inc} inline_resumes={ir} helios_entries={he} osr_entries={osr} deopts={ex} ic_stubs={ic} rx_compiled={rxc} rx_jit_runs={rxr} budget_ticks={bt}\n",
             (
                 gf: st.glint_fns,
                 ge: st.glint_entries,
                 hf: st.helios_fns,
+                inc: st.inlined_calls,
+                ir: st.inline_resumes,
                 he: st.helios_entries,
                 osr: st.osr_entries,
                 ex: st.exit_calls,
@@ -528,7 +530,7 @@ export DumpTierStats(w: &octavian.Inside, sys: &System) {
             ),
         ) else {}
     } else {
-        sys.PrintErr("tier-stats: mode=lockdown glint_fns=0 glint_entries=0 helios_fns=0 helios_entries=0 osr_entries=0 deopts=0 ic_stubs=0 rx_compiled=0 rx_jit_runs=0 budget_ticks=0\n") else {}
+        sys.PrintErr("tier-stats: mode=lockdown glint_fns=0 glint_entries=0 helios_fns=0 inlined_calls=0 inline_resumes=0 helios_entries=0 osr_entries=0 deopts=0 ic_stubs=0 rx_compiled=0 rx_jit_runs=0 budget_ticks=0\n") else {}
     }
 }
 

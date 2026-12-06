@@ -3,9 +3,12 @@
 // How: compares RayOnly, HeliosO1Forced, HeliosO2Forced, and Default modes against identical JS kernels.
 
 import oct_exec.runtime
+import oct_heap.trusted
 import oct_heap.halo
 import oct_heap.word
+import oct_jit.helios
 import oct_jit.rt
+import oct_object.protector
 
 const O12bParityMode: str = "o12b-helios-parity"
 const O12bGcStressMode: str = "o12b-helios-gc-stress"
@@ -338,4 +341,57 @@ test "O12B live Helios O2 moving nursery GC + AllocSlow + Barrier + HV1 under St
 
 test "O12B review [B-8]/[B-10]/[B-11]: megamorphic CallStub, Helios OSR Int32->Float64 deopt, zero-exit floatMath, and Glint->Helios OSR" (sys: &System) {
     Assert(TierLiveRunChild(sys, O12bReviewMode, O12bCheckReviewRegressions))
+}
+
+O12bCheckInlineExit(w: mut Inside, stage: mut int): bool {
+    *stage = 1
+    empty: [0]helios.SiteProfile = []
+    var dbg := DebuggerSession.New(w.a, 1)
+    dbg.SetEnabled(true)
+    leaf := w.CompileScriptDebug(mut dbg, "inline-add.js", "function warmAdd(a,b) {\n  return a+b;\n}\n") else { return false }
+    var hits := O13HitCounter(hits: 0, last_fn: 0)
+    _ = w.RunScriptDebugEnv(mut dbg, &leaf, mut hits) else { return false }
+    _ = w.Eval("inline-site.js", """
+function warmMul(a,b) { return a * b; }
+function warmDrive(target, n, mixed) {
+    var sum=0, effects=0;
+    for(var i=0;i<n;i++) {
+        var x = mixed && i===30 ? "2" : 1;
+        effects++;
+        sum=target(sum,x)|0;
+    }
+    return sum+effects;
+}
+warmDrive(warmAdd,12000,false);
+""") else { return false }
+    caller := FindGlobalJsFn(mut w.env, "warmDrive") else { return false }
+    callee := FindGlobalJsFn(mut w.env, "warmAdd") else { return false }
+    before := TierStats(&w.env) else { return false }
+    *stage = 2
+    _ = rt.LiveTierUpHelios(mut w.env, caller, helios.PipelineMode.O2, empty[..], protector.InvalidCellId) else { return false }
+    installed := TierStats(&w.env) else { return false }
+    if installed.inlined_calls <= before.inlined_calls { return false }
+    *stage = 3
+    if !TierSetGcPolicy(&w.env, false, true) { return false }
+    // The string first reaches speculation inside the inlined add. All 60 increments must run exactly once.
+    mixed := w.Eval("inline-mixed.js", "warmDrive(warmAdd,60,true);") else { return false }
+    after := TierStats(&w.env) else { return false }
+    if mixed != word.BoxInt32(391) || after.exit_calls <= installed.exit_calls ||
+        after.gc_collections <= installed.gc_collections || after.inline_resumes <= installed.inline_resumes || !after.recon_ok { return false }
+    *stage = 4
+    changed := w.Eval("inline-changed.js", "warmDrive(warmMul,60,false);") else { return false }
+    if changed != word.BoxInt32(60) { return false }
+    *stage = 5
+    bp := w.SetBreakpointByUrl(mut dbg, "inline-add.js", 2, 1) else { return false }
+    if bp.fn_index != callee { return false }
+    e := w.env.code.GetFunction(caller) else { return false }
+    if e.Kind() != trusted.CodeKindRay { return false }
+    call := w.CompileScriptDebug(mut dbg, "inline-debug.js", "warmDrive(warmAdd,3,false);") else { return false }
+    value := w.RunScriptDebugEnv(mut dbg, &call, mut hits) else { return false }
+    return value == word.BoxInt32(6) && hits.hits == 3 && hits.last_fn == callee &&
+        w.RemoveBreakpoint(mut dbg, bp.id) && w.TakeException() == word.Undefined && !w.HeapLost()
+}
+
+test "warm leaf inlining restores pending calls under moving GC and invalidates dependent callers" (sys: &System) {
+    Assert(TierLiveRunChild(sys, "warm-inline-exit", O12bCheckInlineExit))
 }

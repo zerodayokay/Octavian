@@ -204,3 +204,21 @@ test "the pinned machine.txt is not declared quiet, so nothing publishes yet" (s
     peers := PinnedShells(a, fs.ReadText(a, sys.io, a.Fmt("{r}/tools/bench/peers.txt", (r: root)).Must()).Must()).Must()
     Assert(peers.Len() == 1 && peers[0] == "qjs")
 }
+
+test "warm batches report a sustained plateau or an absent onset" (sys: &System) {
+    a := sys.arena
+    Assert(WarmBatchCount("64").Must() == 64 && WarmBatchCount("0").IsNone() && WarmBatchCount("3").IsNone())
+    stable := WarmProcess(a, "octavian", 0, 4, "[2,20,15,10,10,10,10,10,10,10,10,10,10,10,10,10,10]").Must()
+    Assert(stable.plateau_after_calls.Must() == 9 && stable.plateau_after_ms.Must() == 37.0)
+    Assert(stable.final_window_ns_per_call == 2500000.0 && stable.batches_ms.Len() == 16)
+    unstable := WarmProcess(a, "node-v8", 1, 4, "[0,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,20]").Must()
+    Assert(unstable.plateau_after_calls.IsNone() && unstable.plateau_after_ms.IsNone())
+    Assert(WarmProcess(a, "octavian", 0, 4, "[1,2,3]").IsNone())
+    Assert(WarmProcess(a, "octavian", 0, 4, "[0,0,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10]").IsNone())
+    summary := OneRow(a, "warm", 10.0, 9.0, 11.0, true, none)
+    var processes := List[record.WarmProcess].New(a)
+    processes.Push(stable).Must()
+    details := record.WarmDetails(iterations_per_batch: 4, peer_build: "peer", processes: processes)
+    encoded := json.Parse(a, WarmRecordJson(a, &summary, &details).Must()).Must()
+    Assert(record.Record.FromJson(a, &encoded).Must().suite == "warm")
+}

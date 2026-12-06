@@ -2,6 +2,21 @@
 
 All notable user-facing changes to Octavian are documented here.
 
+## 0.1.1
+
+### Performance & JIT
+
+- **Guarded hot-call leaf inlining (`Helios O2`) & multi-frame Ray deopt resume:** Samples monomorphic scalar callee targets at runtime (`engine/jit/rt/tier_live_inline.mk`), inlines pure numeric leaf helpers during live `Helios O2` compilation (both function entry and loop OSR), reconstructs pending multi-frame call chains cleanly on deoptimization under moving GC, and invalidates dependent callers when debugger breakpoints are installed.
+  - Cuts warmed in-process `call` kernel latency by **`11.14x`** (`6.500 ms -> 0.583 ms`), changing-input `call` by **`2.65x`** (`2.281 ms -> 0.859 ms`), and 15-kernel warmed geometric mean from **`5.46x`** to **`4.60x`** V8 `14.6` (with `try-catch` `3.20x` faster and `json-keys` `1.12x` faster than V8 in warmed steady state).
+- **RegExp short-miss prefiltering:** Rejects short non-matching inputs in `RegExp.prototype.exec` before native pattern lookup, cutting native matcher entries on `rx-exec` from `2,400,000` to `960,012` and reducing warmed `rx-exec` time from `223.5 ms` to `207.5 ms`.
+- **Paired warm-throughput benchmark harness (`oct_bench run warm`):** Adds alternating-order paired in-process warm-up and steady-state measurement (`tools/bench/main/warm.mk`, `tests/bench/warm/`) covering variable-input `call` and held-out Acorn `8.19.0` parsing.
+
+### Installation, tooling & reliability
+
+- **Standalone one-line installers (zero Mk / zero LLVM required):** Added `tools/install/install.ps1` (Windows PowerShell) and `tools/install/install.sh` (Linux x86-64), attached directly to GitHub Releases with HTTPS-only redirect checks and `SHA256SUMS.txt` verification.
+- **Clean-clone developer tooling:** `tools/mk.ps1` and `oct_header check` now fall back cleanly to installed `mk` on `PATH` (auto-discovering bundled LLVM and kits) when `.toolchain/` is absent, and `tools/pgo-build.ps1` uses the system temp directory.
+- **Cross-platform CI & test reliability:** Synchronized worker startup in `fault` `CloseCrashRecord` concurrency tests, increased shared-runner headroom in `O08` soft-deadline watchdog tests, and fixed `oct_cagetest --planted-fail` step exit handling on Windows CI.
+
 ## 0.1.0
 
 Initial public release of Octavian, a JavaScript and TypeScript engine written exclusively in Mk.

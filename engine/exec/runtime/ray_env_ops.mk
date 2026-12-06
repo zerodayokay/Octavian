@@ -616,6 +616,7 @@ export RayEnvOps.TryPushFastRayCall(
     this_val: word.Value,
     first_arg_reg: u32,
     argc: u32,
+    sample_slot: u32,
 ): FastCallPush {
     if !word.IsObject(callee_val) {
         return FastCallMiss
@@ -646,6 +647,11 @@ export RayEnvOps.TryPushFastRayCall(
     }
     e := env.code.GetFunction(callee_fn) else {
         return FastCallMiss
+    }
+    if runtime.Unlikely(sample_slot != 0xFFFF_FFFF && e.Kind() != trusted.CodeKindNative) {
+        if th := env.tier {
+            if sample := th.sample_call_fn { sample(th.ctx, caller_fn, sample_slot, callee_fn) }
+        }
     }
     if e.Kind() != trusted.CodeKindRay {
         return FastCallMiss

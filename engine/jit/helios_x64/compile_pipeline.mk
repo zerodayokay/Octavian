@@ -16,6 +16,7 @@ import helios_ir
 import layout
 import masm
 import masm_x64
+import oct_heap.word
 import oct_object.protector
 import oct_platform.cpu
 import verify_rel
@@ -47,6 +48,7 @@ export struct CompilePipelineOptions {
     export owner_agent: u32
     export step_budget: int
     export default_entry: bool
+    export osr_entry: bool
     export dep_entry: bool
     export limits: helios.PipelineLimits
 }
@@ -65,6 +67,7 @@ export CompilePipelineOptions.Default(mode: helios.PipelineMode, abi: helios_ir.
         owner_agent: 0,
         step_budget: helios.DefaultStepBudget,
         default_entry: false,
+        osr_entry: false,
         dep_entry: false,
         limits: limits,
     )
@@ -114,6 +117,7 @@ export view struct CompiledPipelineCode {
     export exit_return: int
     export resume_return: int
     export exit_save_offset: int
+    export inline_functions: []u32
     export deps: []helios.Assumption
 }
 
@@ -191,7 +195,7 @@ CompileEmitIselWithGlobals(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFun
     js_call_off := layout.HeliosClosure - int(al.FrameSlots()) * layout.FrameWordBytes - (if has_exit_save { helios.ExitSaveAreaBytes } else { 0 }) - scan.js_call_words * layout.FrameWordBytes
 
     var code := masm.HeliosFrameCode(a, opts.features)
-    var frame := masm.Frame.New(layout.FrameKindHelios)
+    var frame := if opts.osr_entry { masm.Frame.NewHeliosOsr() } else { masm.Frame.New(layout.FrameKindHelios) }
     frame_size := PipeFrameSize(al, has_exit_save, scan.js_call_words, scan.needs_aux, scan.uses_ymm)
     dep_slow := code.enc.NewLabel()
     dep_homes := code.enc.NewLabel()
@@ -358,7 +362,12 @@ CompileEmitIselWithGlobals(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFun
         ctx.frame.DependencyTest(mut ctx.code, opts.code_index, masm_x64.Gpr.Rax, dep_detour)
         ctx.code.enc.JmpRelax(dep_homes)
         ctx.code.enc.Bind(dep_detour)
-        _ = ctx.frame.DetourEnterRay(mut ctx.code)
+        if opts.osr_entry {
+            ctx.code.enc.MovRI(masm_x64.Width.W64, masm_x64.Gpr.Rax, Trunc[i32](word.Fallback))
+            ctx.code.enc.JmpRelax(ctx.frame.Exit())
+        } else {
+            _ = ctx.frame.DetourEnterRay(mut ctx.code)
+        }
     }
 
     var cold_unwind: ?masm.FrameColdUnwind = none

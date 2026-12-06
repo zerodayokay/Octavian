@@ -498,7 +498,7 @@ LiveExitIn(env: mut runtime.Env, args: LiveExitShimArgs): u64 {
         }
         rt.exit_calls +%= 1
         // Pre-reserve resumes slot before reconstruction alters VM stack state.
-        rt.resumes.Push(LiveResumeEntry(cx_addr: 0, fn_index: 0, code_index: 0, fp: 0, pc: 0)) else {
+        rt.resumes.Push(LiveResumeEntry(base: 0, cx_addr: 0, fn_index: 0, code_index: 0, fp: 0, pc: 0)) else {
             rt.recon_ok = false
             return LiveHookOut.Ok(v: false)
         }
@@ -528,6 +528,7 @@ LiveExitIn(env: mut runtime.Env, args: LiveExitShimArgs): u64 {
         } else {
             ExitFrameForm.ArgsOnly
         }
+        base := e.s.agent_cx.lumen_fp
         recon := exits.ReconstructExitFrame(raw_desc, &saved, exit_form,
             mut *e.s.agent_cx, mut *e.vs) else {
             rt.recon_ok = false
@@ -585,6 +586,7 @@ LiveExitIn(env: mut runtime.Env, args: LiveExitShimArgs): u64 {
             }
         }
         res_entry := LiveResumeEntry(
+            base: base,
             cx_addr: a.cx_addr,
             fn_index: recon.fn_index,
             code_index: rt.fns[idx].code_index,
@@ -656,9 +658,9 @@ LiveResumeIn(env: mut runtime.Env, cx_addr: u64): u64 {
     range := vm.CodeMapLookup(exit_pc) else { return EntInternal(env) }
     arg := LiveResumeArg(exit_pc: exit_pc, code_index: range.code_index)
     out := WithLiveTierRuntimeEnv[LiveResumeArg](tier.ctx, env, &arg, fn(e: mut runtime.Env, rt: mut LiveTierState, a: &LiveResumeArg): LiveHookOut {
-        idx := rt.FindFnByCodeIndex(a.code_index) else { return LiveHookOut.Resume(ok: false, fp: 0, pc: 0) }
+        idx := rt.FindFnByCodeIndex(a.code_index) else { return LiveHookOut.Resume(ok: false, base: 0, fp: 0, pc: 0) }
         if a.exit_pc != rt.fns[idx].resume_return {
-            return LiveHookOut.Resume(ok: false, fp: 0, pc: 0)
+            return LiveHookOut.Resume(ok: false, base: 0, fp: 0, pc: 0)
         }
         cur_cx := raw.Addr(raw.Of(&*e.s.agent_cx))
         var found := -1
@@ -672,15 +674,16 @@ LiveResumeIn(env: mut runtime.Env, cx_addr: u64): u64 {
             }
         }
         if found < 0 {
-            return LiveHookOut.Resume(ok: false, fp: 0, pc: 0)
+            return LiveHookOut.Resume(ok: false, base: 0, fp: 0, pc: 0)
         }
         pending := rt.resumes.Remove(found)
+        if pending.base != pending.fp { rt.inline_resumes +%= 1 }
         rt.resume_calls +%= 1
-        return LiveHookOut.Resume(ok: true, fp: pending.fp, pc: pending.pc)
+        return LiveHookOut.Resume(ok: true, base: pending.base, fp: pending.fp, pc: pending.pc)
     }) else { return FailResumeInRay(env, lumen_fp) }
     return match out {
-        .Resume(ok, fp, pc) {
-            if !ok { FailResumeInRay(env, lumen_fp) } else { ResumeInRay(env, fp, pc) }
+        .Resume(ok, base, fp, pc) {
+            if !ok { FailResumeInRay(env, lumen_fp) } else { ResumeFramesInRay(env, base, fp, pc) }
         }
         _ { FailResumeInRay(env, lumen_fp) }
     }
@@ -693,8 +696,7 @@ StageLiveExitRecords(a: &Arena, scratch: &Arena, table: &trusted.CodeTable,
     var build := try helios_ir.MachAllocBuild.New(scratch, &mf)
     build.SetFrameSlots(f.spill_words)
     alloc := try build.Finish(scratch)
-    fn_indices := [f.fn_index]
-    return try StageExitRecords(a, scratch, table, fn_indices[..], f.exit_bytes, f.constants, &alloc)
+    return try StageExitRecords(a, scratch, table, f.inline_functions, f.exit_bytes, f.constants, &alloc)
 }
 
 LiveReadExitSave(c: &cx.Cx, exit_save_offset: int, spill_words: int, save_addr: u64,

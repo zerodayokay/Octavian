@@ -49,3 +49,24 @@ export struct Record {
 // Fuel for generated JSON codecs.
 gen json.Codec(Row) fuel 4_000_000
 gen json.Codec(Record) fuel 4_000_000
+
+/// In-process batches in acquisition order. Zero first-call times are below the 1 ms clock resolution.
+export struct WarmProcess {
+    export engine: str
+    export pair: int
+    export first_ms: f64
+    export batches_ms: List[f64]
+    export final_window_ns_per_call: f64
+    export plateau_after_calls: ?int
+    export plateau_after_ms: ?f64
+}
+
+/// Shared batch size, peer version and individual process measurements for a paired warm run.
+export struct WarmDetails {
+    export iterations_per_batch: int
+    export peer_build: str
+    export processes: List[WarmProcess]
+}
+
+gen json.Codec(WarmProcess) fuel 4_000_000
+gen json.Codec(WarmDetails) fuel 4_000_000

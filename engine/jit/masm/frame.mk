@@ -4,6 +4,7 @@
 
 import layout
 import masm_x64
+import oct_heap.word
 
 // Shared native frame prologue (`Frame.Prologue`):
 //     push  rbp                           ; [rbp+0] = caller's rbp
@@ -122,6 +123,7 @@ export struct Frame {
     frame_size: int
     // This activation was entered with rbx pointing at a caller-owned args-only Lumen frame.
     helios_default: bool
+    osr: bool
     unwind: FrameUnwind
     // How far rsp sits below the lowest address the code has touched: `AdjustSp` refuses to take it past a page.
     unprobed: int
@@ -136,9 +138,16 @@ export struct Frame {
 /// before its prologue. A kind that names no frame is refused by `Prologue`. O(1).
 export Frame.New(kind: u32): Frame {
     unset := masm_x64.Label(id: 0)
-    return Frame(kind: kind, sp_off: 0, frame_size: 0, helios_default: false,
+    return Frame(kind: kind, sp_off: 0, frame_size: 0, helios_default: false, osr: false,
         unwind: FrameUnwind(stack_bytes: 0, push_rbp: 0, set_rbp: 0, descriptor: 0, allocation: 0),
         unprobed: 0, limit_label: unset, resume_label: unset, depth_label: unset, exit_label: unset)
+}
+
+/// OSR borrows an initialized Lumen frame. A declined prologue returns control to its loop header.
+export Frame.NewHeliosOsr(): Frame {
+    var f := Frame.New(layout.FrameKindHelios)
+    f.osr = true
+    return f
 }
 
 // Writable is true for a register a value macro may write: not rsp and none of the pinned rbx, rbp, r14 and r15.
@@ -503,8 +512,13 @@ Frame.LimitSlow(&self, code: mut masm_x64.Asm, track: bool): LimitSites {
     ShortTail(mut code.enc)
     if js {
         code.enc.Bind(step)
-        CallTearDown(mut code.enc)
-        code.enc.JmpStub(SharedStubId.EnterRay.Id())
+        if self.osr {
+            code.enc.MovRI(Width.W64, Gpr.Rax, Trunc[i32](word.Fallback))
+            ShortTail(mut code.enc)
+        } else {
+            CallTearDown(mut code.enc)
+            code.enc.JmpStub(SharedStubId.EnterRay.Id())
+        }
     }
     return LimitSites(allocated: allocated, interrupt_return: interrupt_return, restored: restored,
         range: range, range_return: range_return, leave: leave, step: step)

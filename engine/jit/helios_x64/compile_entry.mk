@@ -443,6 +443,19 @@ PipeInstClobbersRbx(f: &helios_ir.MachFunc, al: &helios_ir.MachAlloc, ii: u32): 
     return false
 }
 
+// Exit descriptors refer to compile-local ordinals, including duplicate call targets at different sites.
+PipeInlineFunctions(a: &Arena, root: u32, frames: []helios.InlineFrame): layout.CompileError![]u32 from a {
+    var indices := a.Slice[u32](frames.Len() + 1) else { fail helios_ir.LimitError() }
+    indices.Fill(helios.BuildNoCell)
+    indices[0] = root
+    for frame in frames {
+        if frame.code == 0 || int(frame.code) >= indices.Len() || indices[int(frame.code)] != helios.BuildNoCell { fail layout.CompileError.Verify() }
+        indices[int(frame.code)] = frame.fn_index
+    }
+    return indices[..]
+}
+
+const PipeNoInlineFunctions: []u32 = []
 const PipeEmptyDeps: []helios.Assumption = []
 
 PipeCopyDeps(a: &Arena, deps: []helios.Assumption): layout.CompileError![]helios.Assumption from a {
@@ -487,6 +500,7 @@ CompileSelectedPipelineWithGlobals(a: &Arena, g: &helios_ir.Graph, lf: &helios_i
         exit_return: enc.exit_return,
         resume_return: enc.resume_return,
         exit_save_offset: enc.exit_save_offset,
+        inline_functions: PipeNoInlineFunctions,
         deps: PipeEmptyDeps,
     )
 }
@@ -604,15 +618,21 @@ export CompileInlineBytecodePipelineWithGlobals[L: helios.BuildLowering + Plain,
             )
             deps_copy := try PipeCopyDeps(a, p.Deps())
             var out := try CompileSelectedPipelineWithGlobals(a, &g, try p.Func(), try p.Alloc(), base, p.Work(), global_sets)
+            out.inline_functions = try PipeInlineFunctions(a, fn_index, p.Frames())
             out.deps = deps_copy
             return out
         }
         .O2 {
-            p := try helios.HeliosO2BuildRunWithOptions(
-                a, mut g, input, inner, callees, cells, pea_lay, base.abi, base.limits, fn_index, start_pc, pipe_opts, base.step_budget,
-            )
+            p := if base.osr_entry {
+                try helios.HeliosO2OsrBuildRunWithOptions(a, mut g, input, inner, callees, cells, pea_lay, base.abi,
+                    base.limits, fn_index, start_pc, pipe_opts, base.step_budget)
+            } else {
+                try helios.HeliosO2BuildRunWithOptions(a, mut g, input, inner, callees, cells, pea_lay, base.abi,
+                    base.limits, fn_index, start_pc, pipe_opts, base.step_budget)
+            }
             deps_copy := try PipeCopyDeps(a, p.Deps())
             var out := try CompileSelectedPipelineWithGlobals(a, &g, try p.Func(), try p.Alloc(), base, p.Work(), global_sets)
+            out.inline_functions = try PipeInlineFunctions(a, fn_index, p.Frames())
             out.deps = deps_copy
             return out
         }
@@ -672,7 +692,8 @@ export CompileOsrBytecodePipelineWithGlobals[S: helios.LowSource + Plain, V: hel
     )
     var rem_opts := opts
     rem_opts.base.limits = rem
-    base := rem_opts.base
+    var base := rem_opts.base
+    base.osr_entry = true
     pipe_opts := helios.PipelineOptions(spectre_index_mask: rem_opts.spectre_index_mask)
     var out := match base.mode {
         .O1 {
