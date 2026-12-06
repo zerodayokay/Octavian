@@ -255,7 +255,7 @@ jobs:
             './tools/tsconf'
           )
           foreach ($pkg in $members) {
-            mk test -j 4 $pkg
+            mk test -j 4 --timeout 180s $pkg
           }
 
       - name: Verify C11 ABI header and standalone libraries
@@ -478,7 +478,7 @@ jobs:
             ./engine/inspector \
             ./cmd/octavian
           do
-            mk test -j 4 "$pkg"
+            mk test -j 4 --timeout 180s "$pkg"
           done
 
       - name: Unsafe perimeter and fuzz corpus replay
