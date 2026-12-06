@@ -2,6 +2,15 @@
 // What: `Layer`, `Abi`, `MatchResult`, `StackEntry`, `MatchState`, `DefaultBlindingKey`, `RxOptions`, `CompiledRegex`, `LocOfPos`, and `ConvertCaptures`.
 // How: Encodes string positions as integer `Loc` offsets (`(byte << 1) | odd`) inside a 112-byte `MatchState` so GC relocations never invalidate state across yields, and maps capture slots back to UTF-16 indices on match.
 
+// oct_jit.rx: the x86-64 Regex JIT compiler.
+
+// Compiles eligible `oct_exec.regex.Program` bytecode/automaton programs to position-independent x86-64 machine
+// code for both Win64 and SysV ABIs through its own call-free emitter (`RxEmitter`) over `masm_x64.Enc`.
+// Compiled code is a non-collecting leaf (J41): it emits zero `call` instructions, keeps its backtrack stack and
+// capture/register values in trusted-space `MatchState` buffers as integer offsets (`Loc`), enforces step-limit
+// budgets and `poll_ptr` interrupt checks, and exits cleanly with `MatchResult` (`Match`, `NoMatch`, `Budget`,
+// `Interrupted`, `StackFull`).
+
 import layout
 import oct_exec.regex
 import oct_object.string
@@ -46,7 +55,7 @@ export struct StackEntry {
     export loc: u64
 }
 
-/// Trusted-space match-state block passed as arg 3 (`r9` Win64 / `rcx` SysV) to compiled regex code.
+/// Trusted-space match-state block passed as arg 3 (`r9` Win64 / `rcx` SysV) to compiled regex code (the engine specification 9, J41).
 /// Contains only integer offsets and pointers to trusted-space buffers (never GC-managed addresses).
 export struct MatchState {
     /// Base address of the `[]StackEntry` backtrack stack buffer.
@@ -86,7 +95,7 @@ export struct MatchState {
 }
 
 /// Non-zero default blinding key used by convenience constructors (`Default`, `ForFeatures`) in tests;
-/// production installs pass a per-code-object key derived from cluster entropy.
+/// production installs pass a per-code-object key derived from cluster entropy (the engine specification 11.1, SX15).
 export const DefaultBlindingKey: u64 = 0x517C_C1B7_2722_0A95
 
 /// Compilation options for `Compile`.
@@ -99,7 +108,7 @@ export struct RxOptions {
     export code_index: u32
     /// Emit `endbr64` landing pads at the entry point and all indirect jump-table targets when IBT/CET is enabled.
     export ibt: bool
-    /// Per-code-object secret key for constant blinding of 4- and 8-byte script constants (must be non-zero).
+    /// Per-code-object secret key for SX15 constant blinding of 4- and 8-byte script constants (must be non-zero).
     export blinding_key: u64
 }
 
@@ -169,17 +178,40 @@ export LocOfPos(pos: string.Pos): u64 {
     return (pos.byte << 1) | odd
 }
 
-/// Converts raw `Loc` capture slots from `MatchState.vals[0..nslots]` into UTF-16 indices (`regex.NoPos` for unset),
-/// matching `oct_exec.regex`'s `Backtracker.Found` semantics exactly.
-export ConvertCaptures(
-    a: &Arena,
+/// Stack buffer capacity for allocation-free `ConvertCapturesStack` (covers up to 15 capture groups).
+const StackCapOrderLen: int = 32
+
+/// Zero-allocation capture conversion for pure-ASCII subjects (`FlagAscii`, 1 byte == 1 UTF-16 code unit, `start_odd == false`).
+export ConvertCapturesAscii(b_len: u64, vals: []u64, out: mut []u32) {
+    ns := out.Len()
+    if ns == 0 || vals.Len() < ns {
+        return
+    }
+    for i in 0..ns {
+        v := vals[i]
+        if v == regex.NoLoc {
+            out[i] = regex.NoPos
+            continue
+        }
+        vb := v >> 1
+        if vb > b_len {
+            out[i] = regex.NoPos
+            continue
+        }
+        out[i] = Trunc[u32](vb)
+    }
+}
+
+/// Shared capture conversion core over caller-provided scratch slice `order` (`order.Len() >= out.Len()`).
+ConvertCapturesInto(
     b: []u8,
     start_pos: string.Pos,
     start_unit: u64,
     unicode: bool,
     vals: []u64,
     out: mut []u32,
-): OutOfMemory!void {
+    order: mut []CapSlotAt,
+) {
     ns := out.Len()
     if ns == 0 || vals.Len() < ns {
         return
@@ -192,7 +224,6 @@ export ConvertCaptures(
         start_odd = false
     }
     start_end := if start_b <= Cast[u64](b.Len()) { Cast[int](start_b) } else { b.Len() }
-    var order := try a.Slice[CapSlotAt](ns)
     var n := 0
     var low := Cast[u64](start_end)
     for i in 0..ns {
@@ -229,6 +260,47 @@ export ConvertCaptures(
         }
         out[i] = Trunc[u32](units +% (v & 1))
     }
+}
+
+/// Allocation-free capture conversion for `out.Len() <= 32`; returns `false` if `out.Len() > 32`.
+export ConvertCapturesStack(
+    b: []u8,
+    start_pos: string.Pos,
+    start_unit: u64,
+    unicode: bool,
+    vals: []u64,
+    out: mut []u32,
+): bool {
+    if out.Len() > StackCapOrderLen {
+        return false
+    }
+    var order: [StackCapOrderLen]CapSlotAt = [CapSlotAt(loc: 0, slot: 0); StackCapOrderLen]
+    ConvertCapturesInto(b, start_pos, start_unit, unicode, vals, out, mut order[0..out.Len()])
+    return true
+}
+
+/// Converts raw `Loc` capture slots from `MatchState.vals[0..nslots]` into UTF-16 indices (`regex.NoPos` for unset),
+/// matching `oct_exec.regex`'s `Backtracker.Found` semantics exactly.
+export ConvertCaptures(
+    a: &Arena,
+    b: []u8,
+    start_pos: string.Pos,
+    start_unit: u64,
+    unicode: bool,
+    vals: []u64,
+    out: mut []u32,
+): OutOfMemory!void {
+    ns := out.Len()
+    if ns == 0 || vals.Len() < ns {
+        return
+    }
+    if ns <= StackCapOrderLen {
+        var order: [StackCapOrderLen]CapSlotAt = [CapSlotAt(loc: 0, slot: 0); StackCapOrderLen]
+        ConvertCapturesInto(b, start_pos, start_unit, unicode, vals, out, mut order[0..ns])
+        return
+    }
+    var order := try a.Slice[CapSlotAt](ns)
+    ConvertCapturesInto(b, start_pos, start_unit, unicode, vals, out, mut order[..])
 }
 
 // Explicit byte-offset constants for MatchState (112 bytes) and StackEntry (16 bytes).

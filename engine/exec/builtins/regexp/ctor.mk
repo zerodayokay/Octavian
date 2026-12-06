@@ -5,8 +5,12 @@
 import builtins.object
 import oct_front.prism.regexp
 import oct_heap.word
+import oct_object.cell
 import regex
 import runtime
+
+// The RegExp constructor, RegExpInitialize, RegExpCreate, RegExp[@@species], and Annex B's RegExp.prototype.compile
+// (ECMA-262 22.2.3, 22.2.4.2, B.2.5.1).
 
 const CtorNewTarget: u64 = 0
 const CtorPattern: u64 = 1
@@ -161,7 +165,8 @@ export RegExpInitialize(env: mut runtime.Env, t: &runtime.Temps, obj_slot: u64, 
     }
 
     // 6-8. Parse P with F (SyntaxError on early error) and compile the pattern.
-    if !ValidateAndCompilePattern(env, t, pat_slot, parsed_flags) {
+    var pat_meta: u64 = 0
+    if !ValidateAndCompilePattern(env, t, pat_slot, parsed_flags, mut pat_meta) {
         return word.Exc
     }
 
@@ -178,8 +183,22 @@ export RegExpInitialize(env: mut runtime.Env, t: &runtime.Temps, obj_slot: u64, 
     if !SetRegExpSlots(env, re, t, pat_slot, mask) {
         return runtime.InternalIn(env)
     }
+    match_sid := GetOrCreateMatchArrayShape(env) else {
+        return word.Exc
+    }
+    if re2 := ThisRegExpConst(&*env, t.Load(&*env.vs, obj_slot)) {
+        StoreRegExpCache(env, re2.idx, re2.size, mask, pat_meta, match_sid)
+        // 10. Perform ? Set(obj, "lastIndex", +0𝔽, true) — fast path when lastIndex is unmodified inline slot 0.
+        if IsFastLastIndexShape(&re2.rec) {
+            var h := runtime.HeapOf(mut *env.s)
+            if !h.StoreValue(re2.idx, re2.size, cell.InlineSlotOffset(RegExpInternalWords, 0), word.BoxInt32(0)) {
+                return runtime.InternalIn(env)
+            }
+            return t.Load(&*env.vs, obj_slot)
+        }
+    }
 
-    // 10. Perform ? Set(obj, "lastIndex", +0𝔽, true).
+    // 10. Slow path for modified/frozen/reconfigured lastIndex.
     last_index_atom := env.s.InternBytes(env.atoms, "lastIndex".AsBytes()) else {
         return runtime.InternalIn(env)
     }
@@ -218,8 +237,8 @@ ParseFlagsWord(env: mut runtime.Env, flags_word: word.Value): ?regexp.RegexFlags
 }
 
 /// Parses and compiles the pattern String at `pat_slot` of `t` with `flags`; false with a `SyntaxError` (or internal
-/// fault) pending.
-ValidateAndCompilePattern(env: mut runtime.Env, t: &runtime.Temps, pat_slot: u64, flags: regexp.RegexFlags): bool {
+/// fault) pending. On success writes packed pattern metadata into `out_meta`.
+ValidateAndCompilePattern(env: mut runtime.Env, t: &runtime.Temps, pat_slot: u64, flags: regexp.RegexFlags, out_meta: mut u64): bool {
     span := object.FlatSpanOf(env, word.RefIndex(t.Load(&*env.vs, pat_slot))) else {
         return false
     }
@@ -243,7 +262,7 @@ ValidateAndCompilePattern(env: mut runtime.Env, t: &runtime.Temps, pat_slot: u64
         }
         return false
     }
-    _ = regex.CompileWithSource(&sc, &parsed, b) else err {
+    prog := regex.CompileWithSource(&sc, &parsed, b) else err {
         match err {
             OutOfMemory {
                 _ = runtime.InternalIn(env)
@@ -254,6 +273,7 @@ ValidateAndCompilePattern(env: mut runtime.Env, t: &runtime.Temps, pat_slot: u64
         }
         return false
     }
+    *out_meta = PackRegExpMeta(parsed.capture_count, parsed.named_groups.Len() > 0, prog.analysis.required)
     return true
 }
 

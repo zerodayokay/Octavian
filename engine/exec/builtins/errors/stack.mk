@@ -16,20 +16,173 @@ import oct_object.shape
 import oct_object.string
 import runtime
 
+// Error stack capture and V8-shape formatting.
+
+// An Error cell's [[ErrorData]] (cell.mk's Error row: OffErrorData raw word, OffErrorValue value word) tracks:
+// - ErrorStateUncaptured (0): no frames recorded (e.g. runtime.NewError or an empty VM stack), OffErrorValue is undefined.
+// - ErrorStateCaptured (1): OffErrorValue holds a private packed Array of 2 * count boxed i32s (fn_index, pc).
+// - ErrorStateFormatted (2): OffErrorValue holds the lazily formatted stack String cached on first read.
+// - ErrorStateInline (low 2 bits == 3): zero-allocation inline capture for 1 or 2 frames:
+//   - Frame 0 packed in OffErrorData: bits 0..1 = 3, bit 2 = is_no_pc, bits 3..33 = pc (31b), bits 34..63 = fn_index (30b).
+//   - Frame 1 (optional) in OffErrorValue: `undefined` for 1 frame, or `BoxInt32` (bit 0 = is_no_pc, bits 1..15 = fn_index,
+//     bits 16..31 = pc) for 2 frames. Formatting decodes lazily on first `.stack` read and caches into ErrorStateFormatted.
+
+// Rooting: every heap value kept across a call that may allocate or run script (Error objects,
+// internal frame arrays, headers, atoms) lives in a VM-stack temporary (`runtime.Reserve` / `ReserveTop`) or in
+// `cx.pending` and is reloaded after each collecting call. Frame formatting builds its bytes in a scratch sub-arena
+// (`Env.scratch`) with a shared `&runtime.Env` so no GC occurs while reading atoms or code images.
+
 /// The byte offsets of [[ErrorData]]'s words after the header (cell.mk's Error row: raw, then value).
 export const OffErrorData: u64 = 16
 /// The byte offset of [[ErrorData]]'s traced value word after the header (captured frames Array or formatted String).
 export const OffErrorValue: u64 = 24
 
+/// Low 2-bit tag mask in OffErrorData distinguishing ErrorData representations.
+export const ErrorStateTagMask: u64 = 3
 /// [[ErrorData]] state tags stored in OffErrorData: uncaptured (0), captured frames Array (1), formatted String (2).
 export const ErrorStateUncaptured: u64 = 0
 /// [[ErrorData]] state tag: OffErrorValue holds the private packed Array of captured (fn_index, pc) pairs.
 export const ErrorStateCaptured: u64 = 1
 /// [[ErrorData]] state tag: OffErrorValue holds the lazily formatted stack String.
 export const ErrorStateFormatted: u64 = 2
+/// [[ErrorData]] state tag (low 2 bits == 3): 1 or 2 frames packed inline without heap allocation.
+export const ErrorStateInline: u64 = 3
 
-/// Maximum frames captured per stack trace.
-// OCT: mirrors the stack frame limit locally until `oct_exec.tuning` exports it.
+const InlineF0FnMax: u32 = 0x3FFF_FFFF
+const InlineF0PcMax: u32 = 0x7FFF_FFFF
+const InlineF1FnMax: u32 = 0x7FFF
+const InlineF1PcMax: u32 = 0xFFFF
+
+/// True iff `state` (loaded from OffErrorData) encodes 1 or 2 inline-packed stack frames.
+export IsInlineErrorState(state: u64): bool {
+    return (state & ErrorStateTagMask) == ErrorStateInline
+}
+
+/// Inline-packed representation of 0..2 stack frames using only raw integer fields.
+export struct InlinePackedFrames {
+    export data: u64
+    export has_f1: bool
+    export f1_bits: u32
+}
+
+/// Converts an `InlinePackedFrames` second-frame field into its `word.Value` (`Undefined` or `BoxInt32`).
+export InlinePackedFrames.Val(&self): word.Value {
+    return if self.has_f1 { word.BoxInt32(bits.U32AsI32(self.f1_bits)) } else { word.Undefined }
+}
+
+/// Packs 0, 1, or 2 frames into raw inline fields without heap allocation; returns none if > 2 frames or a
+/// frame index / pc exceeds the inline bit budget.
+export TryPackInlineFrames(count: int, f0: runtime.FramePc, f1: runtime.FramePc): ?InlinePackedFrames {
+    if count == 0 {
+        return some(InlinePackedFrames(data: ErrorStateUncaptured, has_f1: false, f1_bits: 0))
+    }
+    if count > 2 {
+        return none
+    }
+    if f0.fn_index > InlineF0FnMax || (f0.pc != runtime.NoPc && f0.pc > InlineF0PcMax) {
+        return none
+    }
+    f0_no_pc: u64 = if f0.pc == runtime.NoPc { 1 } else { 0 }
+    f0_pc: u64 = if f0.pc == runtime.NoPc { 0 } else { u64(f0.pc) }
+    data := ErrorStateInline | (f0_no_pc << 2) | (f0_pc << 3) | (u64(f0.fn_index) << 34)
+    if count == 1 {
+        return some(InlinePackedFrames(data: data, has_f1: false, f1_bits: 0))
+    }
+    if f1.fn_index > InlineF1FnMax || (f1.pc != runtime.NoPc && f1.pc > InlineF1PcMax) {
+        return none
+    }
+    f1_no_pc: u32 = if f1.pc == runtime.NoPc { 1 } else { 0 }
+    f1_pc: u32 = if f1.pc == runtime.NoPc { 0 } else { f1.pc }
+    p1: u32 = f1_no_pc | (f1.fn_index << 1) | (f1_pc << 16)
+    return some(InlinePackedFrames(data: data, has_f1: true, f1_bits: p1))
+}
+
+/// Decodes 1 or 2 inline-packed frames from `(state, val)` into `out` and returns their count.
+export DecodeInlineFrames(state: u64, val: word.Value, out: mut [MaxStackFrames]runtime.FramePc): int {
+    if !IsInlineErrorState(state) {
+        return 0
+    }
+    f0_no_pc := ((state >> 2) & 1) != 0
+    f0_pc := if f0_no_pc { runtime.NoPc } else { Trunc[u32]((state >> 3) & u64(InlineF0PcMax)) }
+    f0_fn := Trunc[u32]((state >> 34) & u64(InlineF0FnMax))
+    out[0] = runtime.FramePc(fn_index: f0_fn, pc: f0_pc)
+    if word.IsInt32(val) {
+        p1 := bits.I32Bits(word.UnboxInt32(val))
+        f1_no_pc := (p1 & 1) != 0
+        f1_fn := (p1 >> 1) & InlineF1FnMax
+        f1_pc := if f1_no_pc { runtime.NoPc } else { (p1 >> 16) & InlineF1PcMax }
+        out[1] = runtime.FramePc(fn_index: f1_fn, pc: f1_pc)
+        return 2
+    }
+    return 1
+}
+
+/// Zero-memset fast VM-stack walk collecting up to 2 frames (same K5 bounds and `skip_self` semantics as
+/// `CaptureStackFrames` with `opt_arg == NoOptArg`). Returns `count == 3` if more than 2 frames exist.
+export WalkInlineFrames(
+    env: &runtime.Env,
+    self_fp: u64,
+    skip_self: bool,
+): (count: int, f0: runtime.FramePc, f1: runtime.FramePc) {
+    empty := runtime.FramePc(fn_index: 0, pc: 0)
+    c := &*env.s.agent_cx
+    vs := &*env.vs
+    if c.vm_sp == 0 {
+        return (count: 0, f0: empty, f1: empty)
+    }
+    skip := env.natives.ScopeIndex()
+    committed := vs.CommittedBytes()
+    has_self := skip_self && self_fp < committed
+    self_fn := if has_self { stack.DecodeFrameFnIndex(vs.ReadFrameCell(self_fp, stack.CellCodeRecord)) } else { 0 }
+    var upper := if c.vm_sp < committed { c.vm_sp } else { committed }
+    var fp := c.lumen_fp
+    var pc := c.lumen_pc
+    var seen_raw := 0
+    var kept := 0
+    var f0 := empty
+    var f1 := empty
+    for {
+        if fp >= upper || upper - fp < WalkedBytes {
+            break
+        }
+        cell1 := vs.ReadFrameCell(fp, stack.CellCodeRecord)
+        if !stack.IsNativeMarkerCell(cell1) {
+            here := pc
+            pc = Trunc[u32](vs.ReadFrameCell(fp, stack.CellReturnState))
+            idx := stack.DecodeFrameFnIndex(cell1)
+            if idx != skip {
+                if seen_raw == 0 && has_self && idx == self_fn {
+                    seen_raw += 1
+                } else {
+                    seen_raw += 1
+                    frame := runtime.FramePc(fn_index: idx, pc: if stack.IsArgsOnlyCell(cell1) { runtime.NoPc } else { here })
+                    if kept == 0 {
+                        f0 = frame
+                        kept = 1
+                    } else if kept == 1 {
+                        f1 = frame
+                        kept = 2
+                    } else {
+                        return (count: 3, f0: f0, f1: f1)
+                    }
+                }
+            }
+        }
+        if fp == 0 {
+            break
+        }
+        prev := vs.ReadFrameCell(fp, stack.CellCallerVmSp)
+        if prev >= fp {
+            break
+        }
+        upper = fp
+        fp = prev
+    }
+    return (count: kept, f0: f0, f1: f1)
+}
+
+/// Maximum frames captured per stack trace (the engine specification section 19; a target).
+// OCT: mirrors 's frame limit locally until oct_exec.tuning exports it.
 export const MaxStackFrames: int = 64
 
 /// Walk window so `constructorOpt` below shallow helpers still leaves up to MaxStackFrames frames.
@@ -38,7 +191,7 @@ const WalkCap: int = 256
 /// Sentinel `opt_arg` meaning no `constructorOpt` argument was supplied.
 export const NoOptArg: u32 = 0xFFFF_FFFF
 
-/// Native stack reserve for recursion guard inside `Error.prototype.stack` getter.
+/// Native stack reserve for CT1.8 recursion guard inside `Error.prototype.stack` getter.
 const StackReserveBytes: u64 = 16 << 10
 
 /// Lumen image directory index of the checkpointed source-position table (lumen/image.mk SecPositions).
@@ -96,7 +249,7 @@ export CaptureStackFrames(
     return count
 }
 
-/// Walks `env`'s VM stack with bounds matching `runtime.WalkFrames` and returns the walked frame index matching
+/// Walks `env`'s VM stack with K5 bounds matching `runtime.WalkFrames` and returns the walked frame index matching
 /// callable `opt` (by `CellCallee` object identity when present, else `opt_fn_index` for synthetic callee-less frames).
 FindOptFrameIndex(env: &runtime.Env, opt: word.Value, opt_fn_index: ?u32): ?int {
     c := &*env.s.agent_cx
@@ -142,8 +295,9 @@ FindOptFrameIndex(env: &runtime.Env, opt: word.Value, opt_fn_index: ?u32): ?int 
     return none
 }
 
-/// Stores `frames` into a private packed Array in `t[arr_cell]` and attaches it to the Error object in `t[err_cell]`.
-/// Clears `t[arr_cell]` on success. Leaves `OffErrorData` at ErrorStateUncaptured when `frames` is empty.
+/// Stores `frames` into the Error object in `t[err_cell]`, using zero-allocation inline packing for 1–2 frames and
+/// falling back to a private packed Array in `t[arr_cell]` for deeper stacks. Clears `t[arr_cell]` on success.
+/// Leaves `OffErrorData` at ErrorStateUncaptured when `frames` is empty.
 export StoreCapturedFrames(
     env: mut runtime.Env,
     t: &runtime.Temps,
@@ -153,6 +307,20 @@ export StoreCapturedFrames(
 ): bool {
     if frames.Len() == 0 {
         return true
+    }
+    if frames.Len() <= 2 {
+        f1 := if frames.Len() == 2 { frames[1] } else { runtime.FramePc(fn_index: 0, pc: 0) }
+        if packed := TryPackInlineFrames(frames.Len(), frames[0], f1) {
+            var h := runtime.HeapOf(mut *env.s)
+            err_idx := word.RefIndex(t.Load(&*env.vs, err_cell))
+            rec := env.ss.GetShape(h.ShapeId(err_idx))
+            size := cell.ObjectCellSize(u32(rec.internal_words), u32(rec.inline_cap))
+            if !h.StoreValue(err_idx, size, OffErrorValue, packed.Val()) || !h.StoreRaw64(err_idx, size, OffErrorData, packed.data) {
+                _ = runtime.InternalIn(env)
+                return false
+            }
+            return true
+        }
     }
     if !runtime.NewListIn(env, t, arr_cell) {
         return false
@@ -179,6 +347,23 @@ export StoreCapturedFrames(
 
 /// Captures frames for a pending Error cell in `cx.pending` (used by ThrowNative, which has no frame of its own).
 export CaptureFramesIntoPending(env: mut runtime.Env): bool {
+    walk := WalkInlineFrames(&*env, 0, false)
+    if walk.count == 0 {
+        return true
+    }
+    if walk.count <= 2 {
+        if packed := TryPackInlineFrames(walk.count, walk.f0, walk.f1) {
+            err_idx := word.RefIndex(env.s.agent_cx.pending)
+            var h := runtime.HeapOf(mut *env.s)
+            rec := env.ss.GetShape(h.ShapeId(err_idx))
+            size := cell.ObjectCellSize(u32(rec.internal_words), u32(rec.inline_cap))
+            if !h.StoreValue(err_idx, size, OffErrorValue, packed.Val()) || !h.StoreRaw64(err_idx, size, OffErrorData, packed.data) {
+                _ = runtime.InternalIn(env)
+                return false
+            }
+            return true
+        }
+    }
     var frames: [MaxStackFrames]runtime.FramePc = [runtime.FramePc(fn_index: 0, pc: 0); MaxStackFrames]
     raw_n := runtime.WalkStack(&*env, mut frames[..])
     if raw_n == 0 {
@@ -239,7 +424,7 @@ export ReadCapturedFrames(
     return n
 }
 
-/// Checks native stack room for recursive getter calls during `Error.prototype.stack` formatting.
+/// Checks native stack room for recursive getter calls during `Error.prototype.stack` formatting (CT1.8).
 export CheckStackRoom(env: mut runtime.Env): bool {
     var h := roots.Heap.New(mut *env.s.agent_cx, env.pk) else {
         _ = runtime.InternalIn(env)

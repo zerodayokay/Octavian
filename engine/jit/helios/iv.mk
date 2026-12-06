@@ -2,6 +2,24 @@
 // What: `NoIv`, `IvChainLimit`, `IvBasic`, `IvLinear`, `IvTable` (`Build`, `Count`, `At`, `BasicOf`, `LinearOf`), `IvStrip`, `IvIsInvariant`, and `IvTripCount`.
 // How: Identifies header phis stepped by constant integer adds/subs (wrapping or checked), matches loop-exit comparisons dominating every latch, and traces affine `scale * i + offset` chains up to `IvChainLimit` while skipping irreducible loops.
 
+// Induction variables and trip counts (the engine specification 6.9's first row; for 's bounds proofs and 's
+// loop optimizations), over HX04's loop tree (loop.mk):
+
+// - A basic induction variable is a phi of a loop's header whose operand on the loop's one entry edge is its start
+//   and whose operand on every back-edge is the phi plus (or minus) one constant step: `Int32Add`, `Int32Sub`, their
+//   checked forms, `Word64Add` or `Word64Sub`, looked at through `Copy` and 6.8's `Refine` (which only rename a
+//   value). A step op that wraps keeps the relation modulo 2^32 (2^64); `checked` says every step exits instead.
+// - A derived induction variable is `scale * i + offset` of a basic one `i`, with constant scale and offset, through
+//   adds, subtracts, multiplies and left shifts by constants (`IvTable.LinearOf`); the relation holds modulo the
+//   representation's width, so a user that needs it exact proves no overflow with range analysis.
+// - The exit test of a basic variable is an exit edge's `Branch` on an integer compare of the variable (or of its
+//   next value, `on_next`) with a loop-invariant bound, in a block that dominates every latch, so it runs on every
+//   iteration; `cmp` is the comparison that holds on the edge staying in the loop. 6.9's trip count of `i = s;
+//   i < n; i += c` is `(n - s + c - 1) / c` when `n > s` (`IvTripCount`).
+
+// Loops whose `irreducible` flag is set get none (6.9). The table is dense: one entry per basic variable and one
+// index per node id. Building it is O(nodes + loop exits); `LinearOf` walks at most `IvChainLimit` nodes.
+
 import helios_ir
 import layout
 import std.math
@@ -86,6 +104,19 @@ IvConstOf(g: &helios_ir.Graph, n: helios_ir.NodeId): ?i64 {
         .ConstWord64 { some(Trunc[i64](imm)) }
         _ { none }
     }
+}
+
+/// True when `n` is loop-invariant in `l` OR is a pure zero-input constant placed in `l`'s header (e.g. rematerialized
+/// by `Elaborate`), so it is loop-invariant and dominates the header's terminator and all loop body blocks.
+export IvIsBoundAvailable(g: &helios_ir.Graph, tree: &LoopTree, l: LoopId, n: helios_ir.NodeId): bool {
+    if IvIsInvariant(g, tree, l, n) {
+        return true
+    }
+    x := g.Resolve(n)
+    if x == helios_ir.NoNode || int(x) >= g.NodeCount() || g.IsDead(x) {
+        return false
+    }
+    return g.InputCount(x) == 0 && helios_ir.Info(g.Op(x)).pure && g.NodeAt(x).block == tree.LoopAt(l).header
 }
 
 /// True when `n`'s value is the same on every iteration of loop `l`: a node placed outside the loop, or a detached
@@ -305,10 +336,10 @@ IvMatchTest(g: &helios_ir.Graph, tree: &LoopTree, iv: IvBasic, t: helios_ir.Node
     x := IvStrip(g, g.Input(cond, 0))
     y := IvStrip(g, g.Input(cond, 1))
     var out := iv
-    if IvReads(g, iv, x, mut out) && IvIsInvariant(g, tree, iv.loop, g.Input(cond, 1)) {
+    if IvReads(g, iv, x, mut out) && IvIsBoundAvailable(g, tree, iv.loop, g.Input(cond, 1)) {
         out.bound = g.Input(cond, 1)
         out.cmp = code
-    } else if IvReads(g, iv, y, mut out) && IvIsInvariant(g, tree, iv.loop, g.Input(cond, 0)) {
+    } else if IvReads(g, iv, y, mut out) && IvIsBoundAvailable(g, tree, iv.loop, g.Input(cond, 0)) {
         out.bound = g.Input(cond, 0)
         out.cmp = RngSwap(code) else { return none }
     } else {
@@ -432,7 +463,7 @@ export IvTable.LinearOf(&self, g: &helios_ir.Graph, n: helios_ir.NodeId): ?IvLin
     return none
 }
 
-/// Trip count of a loop from `start` while `i cmp bound`, stepping by `step`: `(n - s + c - 1) / c` for `i < n`
+/// 6.9's trip count of a loop from `start` while `i cmp bound`, stepping by `step`: `(n - s + c - 1) / c` for `i < n`
 /// with c > 0 and n > s, 0 when n <= s; `<=` and the counting-down forms (`>`, `>=` with c < 0) likewise. None for a
 /// zero step, an unsigned or equality compare, or a count that does not fit an i64.
 export IvTripCount(start: i64, bound: i64, step: i64, cmp: helios_ir.CmpCode): ?i64 {

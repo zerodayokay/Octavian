@@ -4,6 +4,11 @@
 // How: validates shape IDs and prototype chains in place on hits and delegates misses to
 // GenericGetNamed/GenericSetNamed with SlackTracker and IC attachment on success.
 
+// Live monomorphic + 4-shape polymorphic property ICs (`GetNamed`, `GetNamedOpt`, `SetNamed`) directly inside
+// Tier 0 Ray: zero-allocation fast hits (`FastGetNamedHit`, `FastSetNamedHit`) and rooted slow-path
+// misses (`MissGetNamed`, `MissSetNamed`) with `ProtoLookupCache`, `SlackTracker`, `WindowProxy` access checks,
+// `SharedStruct` (`A9`) reads / (`A13`) write exclusions, and lazy closure `.prototype` materialization guards.
+
 import ic
 import oct_front.lumen
 import oct_heap.barrier
@@ -130,16 +135,33 @@ export RayEnvOps.FastGetNamedHit(
     if optional && (obj_val == word.Undefined || obj_val == word.Null) {
         return some(word.Undefined)
     }
-    if !word.IsObject(obj_val) {
-        return none
-    }
     sites := env.jobs.ray_ic.props.Items()
     if sites.Len() == 0 {
         return none
     }
     slot := InlineSlot(fn_index, pc, u32(ic.PropIcCap - 1))
     site := sites[slot]
-    if site.count == 0 || site.megamorphic || site.fn_index != fn_index || site.pc != pc || site.realm_id != env.realm.Id() {
+    if site.fn_index != fn_index || site.pc != pc || site.realm_id != env.realm.Id() {
+        return none
+    }
+    if word.IsString(obj_val) {
+        if !site.megamorphic {
+            for i in 0..Cast[int](site.count) {
+                if site.entries[i].kind == ic.PropKindStringLength {
+                    env.jobs.ray_ic.prop_hits = env.jobs.ray_ic.prop_hits +% 1
+                    return some(word.BoxInt32(Trunc[i32](env.s.Cells().Units(word.RefIndex(obj_val)))))
+                }
+            }
+        }
+        return none
+    }
+    if !word.IsObject(obj_val) {
+        return none
+    }
+    if site.megamorphic {
+        return FastMegaGet(env.s.Cells(), mut env.jobs.ray_ic, env.realm.Id(), obj_val, site.key_atom)
+    }
+    if site.count == 0 {
         return none
     }
     obj := word.RefIndex(obj_val)
@@ -247,6 +269,13 @@ export RayEnvOps.FastGetNamedHit(
             env.jobs.ray_ic.prop_hits = env.jobs.ray_ic.prop_hits +% 1
             return some(val)
         }
+        if e.kind == ic.PropKindAbsent {
+            if e.chain_len == 0 || VerifyAbsentProtoChain(&*env, sid, Cast[int](e.chain_len), &e.proto_shapes) {
+                env.jobs.ray_ic.prop_hits = env.jobs.ray_ic.prop_hits +% 1
+                return some(word.Undefined)
+            }
+            return none
+        }
     }
     return none
 }
@@ -263,11 +292,22 @@ TryAttachRayGetNamed(
     obj_val: word.Value,
     atom: u32,
 ) {
-    if !word.IsObject(obj_val) || atom == NoAtom || atom == 0 {
+    if atom == NoAtom || atom == 0 {
         return
     }
     slot := jobs.ray_ic.PropSlot(fn_index, pc)
     if slot < 0 {
+        return
+    }
+    if word.IsString(obj_val) {
+        if atom == names.length {
+            var ent := ic.EmptyPropIcEntry
+            ent.kind = ic.PropKindStringLength
+            jobs.ray_ic.AttachPropEntry(slot, fn_index, pc, atom, r.Id(), ent)
+        }
+        return
+    }
+    if !word.IsObject(obj_val) {
         return
     }
     obj := word.RefIndex(obj_val)
@@ -372,18 +412,42 @@ TryAttachRayGetNamed(
             ent.overflow_idx = loc.overflow_slot_index
         }
         jobs.ray_ic.AttachPropEntry(slot, fn_index, pc, atom, rid, ent)
+        if atom != names.prototype && rec.instance_type != cell.InstanceGlobalObject {
+            jobs.ray_ic.StoreMegaProp(ic.MegaPropEntry(
+                shape_id: sid, key_atom: atom, realm_id: rid, kind: ent.kind,
+                writable: ent.writable, cell_size: ent.cell_size, byte_off: ent.byte_off, overflow_idx: ent.overflow_idx,
+            ))
+        }
         return
     }
 
-    // 4. Prototype-chain data property (`1..MaxRayProtoHops`), consulting and populating S15 `ProtoLookupCache`.
+    // 4. Prototype-chain data property (`1..MaxRayProtoHops`) or absent-property negative IC (`PropKindAbsent`).
+    if rec.instance_type == cell.InstanceGlobalObject || (rec.instance_type == shape.InstanceFunction && atom == names.prototype) {
+        return
+    }
     var proto_shapes: [ic.MaxRayProtoHops]u32 = [0; ic.MaxRayProtoHops]
     var cur_rec := rec
     var hop: int = 0
-    for hop < ic.MaxRayProtoHops {
+    for hop <= ic.MaxRayProtoHops {
         p := ResolveProtoParts(&*r, &*jobs, &cur_rec) else {
             return
         }
-        if !word.IsObject(p) {
+        if word.IsNull(p) {
+            var ent := ic.EmptyPropIcEntry
+            ent.kind = ic.PropKindAbsent
+            ent.shape_id = sid
+            ent.chain_len = Trunc[u8](hop)
+            ent.proto_version = r.ProtoVersion()
+            ent.proto_shapes = proto_shapes
+            if hop == 1 && rec.realm_subspace == r.Subspace() && cur_rec.prototype == realm.ProtoNull {
+                if intr := realm.DecodeIntrinsicProto(rec.prototype) {
+                    ent.proto_intrinsic = Trunc[u16](realm.IntrinsicIndex(intr)) +% 1
+                }
+            }
+            jobs.ray_ic.AttachPropEntry(slot, fn_index, pc, atom, rid, ent)
+            return
+        }
+        if !word.IsObject(p) || hop >= ic.MaxRayProtoHops {
             return
         }
         p_idx := word.RefIndex(p)
@@ -392,7 +456,7 @@ TryAttachRayGetNamed(
         }
         p_sid := cells.bt.CellLoadShapeId(cells.c, p_idx, cage.ObjectHeaderBytes)
         p_rec := ss.GetShape(p_sid)
-        if !IsPlainRayIcShape(&p_rec) {
+        if !IsPlainRayIcShape(&p_rec) || p_rec.instance_type == cell.InstanceGlobalObject {
             return
         }
         proto_shapes[hop] = p_sid
@@ -428,7 +492,7 @@ TryAttachRayGetNamed(
     }
 }
 
-/// Rooted slow-path miss for `GetNamed` / `GetNamedOpt`: caller MUST have flushed `regs` to `env.vs` at `fp` (CS38).
+/// Rooted slow-path miss for `GetNamed` / `GetNamedOpt`: caller MUST have flushed `regs` to `env.vs` at `fp`.
 export RayEnvOps.MissGetNamed(
     env: mut Env,
     fp: u64,
@@ -439,19 +503,8 @@ export RayEnvOps.MissGetNamed(
     o_reg: u32,
     optional: bool,
 ): word.Value {
-    runtime.Cold()
-    env.jobs.ray_ic.prop_misses = env.jobs.ray_ic.prop_misses +% 1
     atom := ConstField(consts, k_idx, lumen.ConstTag.Atom)
-    obj_val := env.vs.ReadReg(fp, o_reg)
-    if optional && (obj_val == word.Undefined || obj_val == word.Null) {
-        return word.Undefined
-    }
-    res := GenericGetNamed(env, obj_val, atom)
-    if !word.IsSentinel(res) {
-        // Re-read rooted receiver from VM stack (moving GC / getter safety); attacher never collects.
-        TryAttachRayGetNamed(env.s.Cells(), env.ss, mut *env.realm, &env.names, mut *env.jobs, fn_index, pc, env.vs.ReadReg(fp, o_reg), atom)
-    }
-    return res
+    return RayEnvOps.MissGetNamedAtom(env, fp, fn_index, pc, atom, o_reg, optional)
 }
 
 /// Records an observed property count against the most recent unsettled `NewObject` `SlackTracker` site.
@@ -487,7 +540,13 @@ export RayEnvOps.FastSetNamedHit(
     }
     slot := InlineSlot(fn_index, pc, u32(ic.PropIcCap - 1))
     site := sites[slot]
-    if site.count == 0 || site.megamorphic || site.fn_index != fn_index || site.pc != pc || site.realm_id != env.realm.Id() {
+    if site.fn_index != fn_index || site.pc != pc || site.realm_id != env.realm.Id() {
+        return false
+    }
+    if site.megamorphic {
+        return FastMegaSet(env.s.c, mut *env.s.bt, mut *env.s.bctx, mut *env.s.agent_cx, mut env.jobs.ray_ic, env.realm.Id(), obj_val, site.key_atom, val)
+    }
+    if site.count == 0 {
         return false
     }
     obj := word.RefIndex(obj_val)
@@ -740,23 +799,18 @@ TryAttachRaySetNamed(env: mut Env, fn_index: u32, pc: u32, obj_val: word.Value, 
         ent.overflow_idx = loc.overflow_slot_index
     }
     env.jobs.ray_ic.AttachPropEntry(slot, fn_index, pc, atom, rid, ent)
+    if atom != env.names.prototype && after_rec.instance_type != cell.InstanceGlobalObject {
+        env.jobs.ray_ic.StoreMegaProp(ic.MegaPropEntry(
+            shape_id: after_sid, key_atom: atom, realm_id: rid, kind: ent.kind,
+            writable: true, cell_size: ent.cell_size, byte_off: ent.byte_off, overflow_idx: ent.overflow_idx,
+        ))
+    }
 }
 
-/// Rooted slow-path miss for `SetNamed`: caller MUST have flushed `regs` to `env.vs` at `fp` (CS38).
-export RayEnvOps.MissSetNamed(
-    env: mut Env,
-    fp: u64,
-    fn_index: u32,
-    pc: u32,
-    consts: []u8,
-    k_idx: u32,
-    strict: bool,
-    o_reg: u32,
-    v_reg: u32,
-): word.Value {
+/// Rooted slow-path miss for `SetNamed` with pre-decoded `atom`.
+export RayEnvOps.MissSetNamedAtom(env: mut Env, fp: u64, fn_index: u32, pc: u32, atom: u32, strict: bool, o_reg: u32, v_reg: u32): word.Value {
     runtime.Cold()
     env.jobs.ray_ic.prop_misses = env.jobs.ray_ic.prop_misses +% 1
-    atom := ConstField(consts, k_idx, lumen.ConstTag.Atom)
     obj_val := env.vs.ReadReg(fp, o_reg)
     var before_sid: u32 = 0
     if word.IsObject(obj_val) {
@@ -773,4 +827,108 @@ export RayEnvOps.MissSetNamed(
     ok_bool := res == word.True
     TryAttachRaySetNamed(env, fn_index, pc, env.vs.ReadReg(fp, o_reg), atom, before_sid)
     return word.BoxBool(ok_bool)
+}
+
+/// Rooted slow-path miss for `SetNamed`: caller MUST have flushed `regs` to `env.vs` at `fp`.
+export RayEnvOps.MissSetNamed(env: mut Env, fp: u64, fn_index: u32, pc: u32, consts: []u8, k_idx: u32, strict: bool, o_reg: u32, v_reg: u32): word.Value {
+    atom := ConstField(consts, k_idx, lumen.ConstTag.Atom)
+    return RayEnvOps.MissSetNamedAtom(env, fp, fn_index, pc, atom, strict, o_reg, v_reg)
+}
+
+/// Rooted slow-path miss for `GetNamed` / `GetNamedOpt` with pre-decoded `atom`.
+export RayEnvOps.MissGetNamedAtom(env: mut Env, fp: u64, fn_index: u32, pc: u32, atom: u32, o_reg: u32, optional: bool): word.Value {
+    runtime.Cold()
+    env.jobs.ray_ic.prop_misses = env.jobs.ray_ic.prop_misses +% 1
+    obj_val := env.vs.ReadReg(fp, o_reg)
+    if optional && (obj_val == word.Undefined || obj_val == word.Null) {
+        return word.Undefined
+    }
+    res := GenericGetNamed(env, obj_val, atom)
+    if !word.IsSentinel(res) {
+        TryAttachRayGetNamed(env.s.Cells(), env.ss, mut *env.realm, &env.names, mut *env.jobs, fn_index, pc, env.vs.ReadReg(fp, o_reg), atom)
+    }
+    return res
+}
+
+/// Zero-allocation fast-hit path for `DefineNamed` (`CreateDataProperty`, ignores prototype setters, `O12B`).
+export RayEnvOps.FastDefineNamedHit(env: mut Env, fn_index: u32, pc: u32, obj_val: word.Value, val: word.Value): bool {
+    if !word.IsObject(obj_val) || shape.ShapeStress(env.s.agent_cx.stress) {
+        return false
+    }
+    sites := env.jobs.ray_ic.props.Items()
+    if sites.Len() == 0 {
+        return false
+    }
+    site := sites[InlineSlot(fn_index, pc, u32(ic.PropIcCap - 1))]
+    if site.count == 0 || site.megamorphic || site.fn_index != fn_index || site.pc != pc || site.realm_id != env.realm.Id() {
+        return false
+    }
+    obj := word.RefIndex(obj_val)
+    sid := env.s.Cells().bt.CellLoadShapeId(env.s.Cells().c, obj, cage.ObjectHeaderBytes)
+    for i in 0..Cast[int](site.count) {
+        e := site.entries[i]
+        if e.shape_id != sid || e.kind != ic.PropKindDefineInline {
+            continue
+        }
+        if !barrier.WriteBarrierValue(env.s.c, mut *env.s.bt, mut *env.s.bctx, mut *env.s.agent_cx, obj, u64(e.cell_size), u64(e.byte_off), val) ||
+            !env.s.bt.CellStoreShapeId(env.s.c, obj, cage.ObjectHeaderBytes, e.target_shape_id) {
+            return false
+        }
+        ObserveSlackProps(mut *env.jobs, env.ss.GetShape(e.target_shape_id).prop_count)
+        env.jobs.ray_ic.prop_hits = env.jobs.ray_ic.prop_hits +% 1
+        return true
+    }
+    return false
+}
+
+/// Rooted slow-path miss for `DefineNamed`: executes `GenericDefineNamed`, updates `SlackTracker`, and attaches `PropKindDefineInline`.
+export RayEnvOps.MissDefineNamedAtom(env: mut Env, fp: u64, fn_index: u32, pc: u32, atom: u32, o_reg: u32, v_reg: u32): word.Value {
+    runtime.Cold()
+    env.jobs.ray_ic.prop_misses = env.jobs.ray_ic.prop_misses +% 1
+    obj_val := env.vs.ReadReg(fp, o_reg)
+    var before_sid: u32 = 0
+    if word.IsObject(obj_val) {
+        obj_idx := word.RefIndex(obj_val)
+        if HasValidRayHeader(env.s.Cells().bt, obj_idx) {
+            before_sid = env.s.Cells().bt.CellLoadShapeId(env.s.Cells().c, obj_idx, cage.ObjectHeaderBytes)
+        }
+    }
+    res := GenericDefineNamed(env, obj_val, atom, env.vs.ReadReg(fp, v_reg))
+    if word.IsSentinel(res) {
+        return res
+    }
+    o_after := env.vs.ReadReg(fp, o_reg)
+    if word.IsObject(o_after) && atom != NoAtom && atom != 0 {
+        obj := word.RefIndex(o_after)
+        cells := env.s.Cells()
+        if HasValidRayHeader(cells.bt, obj) {
+            after_sid := cells.bt.CellLoadShapeId(cells.c, obj, cage.ObjectHeaderBytes)
+            after_rec := env.ss.GetShape(after_sid)
+            if IsPlainRayIcShape(&after_rec) {
+                ObserveSlackProps(mut *env.jobs, after_rec.prop_count)
+                if before_sid != 0 && before_sid != after_sid &&
+                    after_rec.parent == before_sid && after_rec.transition_kind == shape.EdgeAddData &&
+                    after_rec.transition_key == u64(atom) && after_rec.transition_attrs == shape.AttrDefaultData &&
+                    (after_rec.flags & shape.ShapeFlagIsPrototype) == 0 {
+                    before_rec := env.ss.GetShape(before_sid)
+                    if before_rec.instance_type == shape.InstanceOrdinary && IsPlainRayIcShape(&before_rec) &&
+                        (before_rec.flags & shape.ShapeFlagExtensible) != 0 && (before_rec.flags & shape.ShapeFlagIsPrototype) == 0 {
+                        loc := shape.ResolveSlot(&before_rec, u32(before_rec.prop_count))
+                        slot := env.jobs.ray_ic.PropSlot(fn_index, pc)
+                        if loc.is_inline && slot >= 0 {
+                            var ent := ic.EmptyPropIcEntry
+                            ent.kind = ic.PropKindDefineInline
+                            ent.shape_id = before_sid
+                            ent.target_shape_id = after_sid
+                            ent.cell_size = Trunc[u32](cell.ObjectCellSize(u32(before_rec.internal_words), u32(before_rec.inline_cap)))
+                            ent.byte_off = Trunc[u32](loc.inline_byte_offset)
+                            ent.writable = true
+                            env.jobs.ray_ic.AttachPropEntry(slot, fn_index, pc, atom, env.realm.Id(), ent)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return word.Undefined
 }

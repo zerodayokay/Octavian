@@ -2,6 +2,13 @@
 // What: `LowHostFastEntry`, `LowJsFastEntry`, `LowBrandSite`, `LowAtomicsSite`, `LowPublicAtom`, `LowDataBufferSite`, `LowProtoCell`, `LowClusterSource` (`Empty`, `LowSource`), `LiveValidityCells` (`ValidityCells`), and `ShapePeaLayout` (`PeaLayout`).
 // How: Wraps immutable `&` views over lock-free/trusted tables so concurrent Helios compiles query stubs, Ray global/object caches, public atoms, shared buffers, validity cells, and inline object layouts safely without locks.
 
+// Live cluster & agent feedback adapters for Helios O1/O2 lowering (`O12A`, `12 5.1`, `12 5.7`, `12 6.7`, `CT7.7`, `EX8`, `VC7`):
+// - `LowClusterSource` (`impl LowSource + Plain`): reads live `ic.StubTable`, `ic.RayIcCache`, `shape.ShapeSpace`,
+//     `protector.GlobalCellTable`, host fast descriptors, JS fast-entry targets, `BrandSlot` accessors, `Atomics` feedback,
+//     and public interned atom cage indices.
+//   - `LiveValidityCells` (`impl ValidityCells + Plain`): reads live realm and cluster `protector.AssumptionTable`s (`CT12.2`).
+//   - `ShapePeaLayout` (`impl PeaLayout + Plain`): reads live `shape.ShapeSpace` inline layouts and transitions for O2 PEA (`6.7`).
+
 import helios_ir
 import oct_exec.ic
 import oct_front.spectrum.ops
@@ -37,20 +44,20 @@ export struct LowAtomicsSite {
     export info: LowAtomicsInfo
 }
 
-/// Public string atom mapping from Lumen `atom_id` to its public cage index.
+/// Public string atom mapping from Lumen `atom_id` to its public cage index (`J5`).
 export struct LowPublicAtom {
     export atom_id: u32
     export public_index: u32
 }
 
-/// Per-site `SharedArrayBuffer` data-cage feedback entry keyed by `(fn_index, pc)`.
+/// Per-site `SharedArrayBuffer` data-cage feedback entry keyed by `(fn_index, pc)` (``).
 export struct LowDataBufferSite {
     export fn_index: u32
     export pc: u32
     export info: LowDataBufferInfo
 }
 
-/// Realm prototype-chain validity cell guarding `PropKindAddInline` on `(shape_id, key_atom)`.
+/// Realm VC2/VC3 prototype-chain validity cell guarding `PropKindAddInline` on `(shape_id, key_atom)` (``).
 export struct LowProtoCell {
     export shape_id: u32
     export key_atom: u32
@@ -60,7 +67,7 @@ export struct LowProtoCell {
 /// Live cluster/agent `LowSource` adapter (`plain view struct` -> satisfies `LowSource + Plain`).
 /// All references are immutable `&` views of lock-free/trusted tables, safe for concurrent Helios compiles.
 export plain view struct LowClusterSource {
-    /// Compiling realm id for cross-realm `RayIcCache` site validation.
+    /// Compiling realm id for cross-realm `RayIcCache` site validation (``).
     export realm_id: u32
     /// Live `StubKindGet` table, or none.
     export stub_get: ?&ic.StubTable
@@ -86,11 +93,11 @@ export plain view struct LowClusterSource {
     export brand_sites: []LowBrandSite
     /// Site-keyed `Atomics` feedback entries.
     export atomics_sites: []LowAtomicsSite
-    /// Public interned string atom cage indices.
+    /// Public interned string atom cage indices (`J5`).
     export public_atoms: []LowPublicAtom
-    /// Site-keyed `SharedArrayBuffer` data-cage descriptors for TypedArray keyed ops.
+    /// Site-keyed `SharedArrayBuffer` data-cage descriptors for TypedArray keyed ops (``).
     export data_buffer_sites: []LowDataBufferSite
-    /// Realm prototype-chain validity cells guarding `PropKindAddInline`.
+    /// Realm VC2/VC3 prototype-chain validity cells guarding `PropKindAddInline` (``).
     export proto_cells: []LowProtoCell
 }
 
@@ -192,6 +199,22 @@ impl LowSource for LowClusterSource {
 
     RayPropSite(&self, fn_index: u32, pc: u32, key_atom: u32): ?ic.PropIcSite {
         ric := self.ray_ic else { return none }
+        if key_atom == 0 {
+            sh := ric.LookupNewObjShape(fn_index, pc, self.realm_id) else { return none }
+            ss := self.shapes else { return none }
+            rec := ss.GetShape(sh)
+            if !rec.IsValid() || rec.instance_type != shape.InstanceOrdinary || rec.prop_count != 0 ||
+                (rec.flags & (shape.ShapeFlagExoticGet | shape.ShapeFlagDictionary)) != 0 {
+                return none
+            }
+            var s := ic.EmptyPropIcSite
+            s.fn_index = fn_index
+            s.pc = pc
+            s.realm_id = self.realm_id
+            s.count = 1
+            s.entries[0].shape_id = sh
+            return some(s)
+        }
         if ric.props.Len() == 0 {
             return none
         }
@@ -229,7 +252,7 @@ impl LowSource for LowClusterSource {
                 return some(LowGlobalInfoFromCell(found.slot, true, found.cell))
             }
         }
-        // Check Ray's direct-mapped GlobalIcEntry first for O(1) slot resolution (same realm only).
+        // Check Ray's direct-mapped GlobalIcEntry first for O(1) slot resolution (same realm only, ).
         if ric := self.ray_ic {
             if ric.globals.Len() > 0 {
                 slot := ic.SiteSlot(fn_index, pc, Trunc[u32](ric.globals.Len() - 1))
@@ -353,7 +376,7 @@ impl LowSource for LowClusterSource {
     }
 }
 
-/// Live `ValidityCells` backed by a realm's and cluster's `protector.AssumptionTable`s.
+/// Live `ValidityCells` backed by a realm's and cluster's `protector.AssumptionTable`s (`CT12.2`, `O12A`).
 export plain view struct LiveValidityCells {
     /// Requesting realm's assumption table (VC6 protectors, VC2/VC3 chain cells, VC7 global cells).
     export realm_cells: ?&protector.AssumptionTable
@@ -373,7 +396,7 @@ impl ValidityCells for LiveValidityCells {
 }
 
 /// Live `PeaLayout` backed by `shape.ShapeSpace` so Helios O2 Partial Escape Analysis scalar-replaces ordinary
-/// inline objects and tracks shape transitions.
+/// inline objects and tracks shape transitions (`12 6.7`, `S1`, `O12A`).
 export plain view struct ShapePeaLayout {
     /// Cluster shape space supplying immutable inline slot layouts and parent transition edges.
     export shapes: &shape.ShapeSpace

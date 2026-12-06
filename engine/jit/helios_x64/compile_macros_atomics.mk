@@ -5,6 +5,8 @@
 // How: computes wrapped element offsets in r11, canonicalizes NaNs on float stores, and
 // emits xchg/lock xadd/lock cmpxchg with SATB barriers for shared-heap atomic writes.
 
+// Helios x86-64 TypedArray, 4B scale-4 element, Float64 field, and seq-cst `Op.Atomic` macro expansions (`O12B`).
+
 import helios_ir
 import layout
 import masm
@@ -57,11 +59,17 @@ PipeEmitMemMacro(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
                 }
                 try PipeStoreXmm(e, d_loc, x15)
             } else if cell == elements.CellAny {
-                e.MovRM(w64, r11, masm_x64.Mem.Indexed(r14, r11, masm_x64.Scale.S1, Trunc[i32](layout.ElemsHeaderBytes)))
-                try PipeStoreGpr(e, d_loc, r11, w64)
+                dst := if d_loc.kind == helios_ir.LocKind.Gpr { PipeMasmGpr(d_loc.Gpr()) } else { r11 }
+                e.MovRM(w64, dst, masm_x64.Mem.Indexed(r14, r11, masm_x64.Scale.S1, Trunc[i32](layout.ElemsHeaderBytes)))
+                if d_loc.kind != helios_ir.LocKind.Gpr {
+                    try PipeStoreGpr(e, d_loc, dst, w64)
+                }
             } else {
-                e.MovRM(w32, r11, masm_x64.Mem.Indexed(r14, r11, masm_x64.Scale.S1, Trunc[i32](layout.ElemsHeaderBytes)))
-                try PipeStoreGpr(e, d_loc, r11, w32)
+                dst := if d_loc.kind == helios_ir.LocKind.Gpr { PipeMasmGpr(d_loc.Gpr()) } else { r11 }
+                e.MovRM(w32, dst, masm_x64.Mem.Indexed(r14, r11, masm_x64.Scale.S1, Trunc[i32](layout.ElemsHeaderBytes)))
+                if d_loc.kind != helios_ir.LocKind.Gpr {
+                    try PipeStoreGpr(e, d_loc, dst, w32)
+                }
             }
         }
         .StoreElement {
@@ -173,11 +181,30 @@ PipeEmitMemMacro(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
 }
 
 // Computes `(s*8) + (((start + i) mod 2^32) << scale)` into `r11` (single scratch `r11`, exact wrap-around).
+// Zero stack spills when `s_loc` is a GPR (`Index32` GPRs are zero-extended to 64 bits per `IselElemIndex`).
 PipeEmitElemByteOffset(e: mut masm_x64.Enc, f: &helios_ir.MachFunc, s_loc: helios_ir.Location, i_loc: helios_ir.Location, scale: u8): layout.CompileError!void {
     w32 := masm_x64.Width.W32
     w64 := masm_x64.Width.W64
     r11 := masm_x64.Gpr.R11
     r14 := masm_x64.Gpr.R14
+    if s_loc.kind == helios_ir.LocKind.Gpr {
+        s_gpr := PipeMasmGpr(s_loc.Gpr())
+        e.MovRM(w32, r11, masm_x64.Mem.Indexed(r14, s_gpr, masm_x64.Scale.S8, Trunc[i32](layout.ElemsStart)))
+        match i_loc.kind {
+            .Gpr { e.AluRR(masm_x64.AluOp.Add, w32, r11, PipeMasmGpr(i_loc.Gpr())) }
+            .Slot { e.AluRM(masm_x64.AluOp.Add, w32, r11, PipeSlotMem(i_loc.at)) }
+            .Const {
+                if int(i_loc.at) >= f.ConstCount() {
+                    fail layout.CompileError.Internal()
+                }
+                e.AluRI(masm_x64.AluOp.Add, w32, r11, Trunc[i32](f.ConstAt(Trunc[u32](i_loc.at)).bits))
+            }
+            _ { fail layout.CompileError.Internal() }
+        }
+        e.ShiftRI(masm_x64.ShiftOp.Shl, w64, r11, scale)
+        e.Lea(w64, r11, masm_x64.Mem.Indexed(r11, s_gpr, masm_x64.Scale.S8, IselNoDisp))
+        return
+    }
     try PipeLoadGpr(e, f, r11, s_loc, w32)
     e.MovMR(w64, PipeRspMem(PipeAuxTmp1Off), r11)
     e.MovRM(w32, r11, masm_x64.Mem.Indexed(r14, r11, masm_x64.Scale.S8, Trunc[i32](layout.ElemsStart)))
@@ -193,7 +220,7 @@ PipeEmitElemByteOffset(e: mut masm_x64.Enc, f: &helios_ir.MachFunc, s_loc: helio
         _ { fail layout.CompileError.Internal() }
     }
     e.ShiftRI(masm_x64.ShiftOp.Shl, w64, r11, scale)
-    // `s` is zero-extended u32 in Tmp1; shift by 3 for `s * 8` and add the scaled element offset.
+    // Add `s * 8` without needing a second register: `add r11, [Tmp1]`? `s` is zero-extended u32 -> `s * 8` in Tmp1!
     e.MovMR(w64, PipeRspMem(PipeAuxTmp2Off), r11)
     e.MovRM(w64, r11, PipeRspMem(PipeAuxTmp1Off))
     e.ShiftRI(masm_x64.ShiftOp.Shl, w64, r11, 3)
@@ -294,7 +321,7 @@ PipeEmitStoreTypedArrayMacro(e: mut masm_x64.Enc, f: &helios_ir.MachFunc, al: &h
     mem := masm_x64.Mem.At(r11)
     if kind == TypedKindFloat32 && IselIsXmm(val_rep) {
         try PipeLoadXmm(e, f, x15, v_loc)
-        // Canonicalize NaN to 0x7FC0_0000 before storing Float32.
+        // J6: canonicalize NaN to 0x7FC0_0000 before storing Float32.
         PipeSseOrVexUcomisd(e, x15, x15)
         is_nan := e.NewLabel()
         done := e.NewLabel()
@@ -309,7 +336,7 @@ PipeEmitStoreTypedArrayMacro(e: mut masm_x64.Enc, f: &helios_ir.MachFunc, al: &h
     }
     if kind == TypedKindFloat64 && IselIsXmm(val_rep) {
         try PipeLoadXmm(e, f, x15, v_loc)
-        // Canonicalize NaN to `word.CanonicalNaN` before storing Float64.
+        // J6: canonicalize NaN to `word.CanonicalNaN` before storing Float64.
         PipeSseOrVexUcomisd(e, x15, x15)
         not_nan := e.NewLabel()
         e.JccRelax(masm_x64.Cond.Np, not_nan)
@@ -430,7 +457,7 @@ PipeEmitAtomicMacro(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
             // `xchg [r11], rax` is implicitly LOCKed -> full seq-cst store AND returns old value in rax!
             try PipeLoadGpr(mut ctx.code.enc, f, rax, al.OperandLoc(f, ii, 2), load_w)
             if u.op == builtins.AtomicsOp.Store {
-                // ECMA-262 Atomics.store returns the stored value, NOT the overwritten old value.
+                // ECMA-262 Atomics.store returns the stored value, NOT the overwritten old value !
                 ctx.code.enc.MovMR(w64, PipeRspMem(PipeAuxArg5Off), rax)
             }
             ctx.code.enc.XchgMR(aw, mem, rax)
@@ -500,8 +527,8 @@ PipeEmitAtomicMacro(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
     try PipeStoreGpr(mut ctx.code.enc, d_loc, r11, load_w)
 }
 
-// Emits an SATB marking barrier for the overwritten `old` word in `rax` on `SharedStruct`/`SharedArray` atomic
-// writes. Preserves `rax` and all live volatile GPRs/XMM/YMMs; when `only_if_zf` is true (`lock cmpxchg`),
+// Emits a CT6.2 SATB marking barrier for the overwritten `old` word in `rax` on `SharedStruct`/`SharedArray` atomic
+// writes (``). Preserves `rax` and all live volatile GPRs/XMM/YMMs; when `only_if_zf` is true (`lock cmpxchg`),
 // skips logging if ZF == 0 (CAS failed and nothing was overwritten).
 PipeEmitAtomicSatb(ctx: mut PipeEmitCtx, ii: u32, only_if_zf: bool): layout.CompileError!void {
     w32 := masm_x64.Width.W32

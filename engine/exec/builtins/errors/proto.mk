@@ -10,6 +10,12 @@ import oct_object.realm
 import oct_object.shape
 import runtime
 
+// %Error.prototype%.toString, %Error.prototype%.stack accessor, Error.isError, Error.captureStackTrace and
+// AggregateError.
+// Rooting: `this` and the arguments are re-read from the frame; what a step makes and keeps across a
+// call that may collect (toString's name and message, stack header and captured frames array, the errors Array, a key
+// atom) lives in temporaries.
+
 /// Error.prototype.toString's temporaries: the object, its name String and its message String.
 const StrThis: u64 = 0
 const StrName: u64 = 1
@@ -71,7 +77,7 @@ StringOrDefault(env: mut runtime.Env, o: word.Value, atom: u32, fallback: str): 
 }
 
 // ECMA-262 20.5.2.1 Error.isError (sec-error.iserror)
-/// True when `arg` is an object with [[ErrorData]] (`cell.InstanceError`).
+/// True when `arg` is an object with [[ErrorData]].
 export IsError(env: mut runtime.Env, arg: word.Value): bool {
     // 1. If arg is not an Object, return false. 2. If arg has an [[ErrorData]] internal slot, return true.
     // 3. Return false.
@@ -92,18 +98,28 @@ ErrorStackGetterIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value
     if state == ErrorStateFormatted && word.IsString(val) {
         return val
     }
-    if state == ErrorStateCaptured && word.IsObject(val) {
+    var frames: [MaxStackFrames]runtime.FramePc = [runtime.FramePc(fn_index: 0, pc: 0); MaxStackFrames]
+    is_inline := IsInlineErrorState(state)
+    inline_n := if is_inline {
+        t.Store(mut *env.vs, StackFrames, word.Undefined)
+        DecodeInlineFrames(state, val, mut frames)
+    } else if state == ErrorStateCaptured && word.IsObject(val) {
         t.Store(mut *env.vs, StackFrames, val)
+        0
     } else {
         t.Store(mut *env.vs, StackFrames, word.Undefined)
+        0
     }
     header := ErrorToString(env, t)
     if word.IsSentinel(header) {
         return header
     }
     t.Store(mut *env.vs, StackHeader, header)
-    var frames: [MaxStackFrames]runtime.FramePc = [runtime.FramePc(fn_index: 0, pc: 0); MaxStackFrames]
-    frame_n := ReadCapturedFrames(env, t, StackFrames, mut frames)
+    frame_n := if is_inline {
+        inline_n
+    } else {
+        ReadCapturedFrames(env, t, StackFrames, mut frames)
+    }
     full := AppendFormattedFrames(env, t, StackHeader, frames[0..frame_n])
     if word.IsSentinel(full) {
         return full
@@ -213,7 +229,7 @@ export CaptureStackTrace(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word
 ConstructAggregateError(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     // 1. If NewTarget is undefined, let newTarget be the active function object (the caller's).
     // 2-4. OrdinaryCreateFromConstructor(newTarget, "%AggregateError.prototype%"), `message`, InstallErrorCause.
-    o := ConstructError(env, fp, t, realm.IntrinsicId.AggregateErrorProto, 1)
+    o := ConstructError(env, fp, t, realm.IntrinsicId.AggregateError, realm.IntrinsicId.AggregateErrorProto, 1)
     if word.IsSentinel(o) {
         return o
     }

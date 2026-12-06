@@ -8,7 +8,11 @@ import oct_object.realm
 import oct_object.string
 import runtime
 
-// OCT: stands in for moving-GC nursery testing until nursery collection runs natives under gc-every-alloc.
+// The native rooting route under a stand-in for NU3: the runtime's test-only root rewriter
+// (runtime.RewriteRoots) moves a value to another word in every scanned cell of every frame on the VM stack, as a
+// moving collection rewrites its roots, between two steps of a JSON native. The value moves to a word with other
+// contents, so a native that read a stale Mk local instead of its temporary shows the old contents.
+// OCT: this stands in for NU3 until H3's nursery; the natives run under gc-every-alloc then (owed, H3/H6).
 
 /// Callback 4: a reviver or replacer (its value is argument 1 either way) that, once, moves its own function's `from`
 /// property to its `to` property across every root (runtime.RewriteRoots), counting the cells moved in `moved`; it returns its
@@ -94,34 +98,35 @@ test "L-367: JSON.stringify reads its gap from its temporaries after a root rewr
     Assert(try WithEnv(sys, GapMoves))
 }
 
-/// The bytes of a flushed builder chunk (array/builder.mk's ChunkBytes): the size of the rope pieces RewriteStrings
-/// moves.
-const ChunkBytes: u64 = 2048
-
-/// Callback 7: a replacer that, at key "10", moves every String of ChunkBytes bytes on the VM stack (the output
-/// builder's flushed chunk) to its function's `to`, recording the count in `moved`; it returns its value.
+/// Callback 7: a replacer that, at key "10", moves its function's `from` (the gap String) to `to` across every
+/// VM-stack root (`RecordGap` included), recording the rewritten count in `moved`; it returns its value.
 CbMoveChunk(env: mut runtime.Env, fp: u64): word.Value {
     if IsText(env, runtime.Arg(&*env, fp, 0), "10".AsBytes()) {
+        f := runtime.CalleeArg(&*env, fp)
+        from := Prop(env, f, "from")
         to := Prop(env, runtime.CalleeArg(&*env, fp), "to")
-        n := runtime.RewriteStrings(env, ChunkBytes, to)
+        n := runtime.RewriteRoots(env, from, to)
         _ = SetProp(env, runtime.CalleeArg(&*env, fp), "moved", word.BoxInt32(Trunc[i32](n)))
     }
     return runtime.Arg(&*env, fp, 1)
 }
 
-/// The output builder across chunks: 20 Strings of 300 bytes serialize to 6,061 bytes, three chunks. At key "10" the
-/// first chunk (2,048 bytes, its rope level) moves to a String of 2,048 `Z`s; the output then starts with the moved
-/// piece's contents, so a builder that kept its levels in Mk locals shows the old ones.
+/// Large multi-kilobyte stringify across a root rewrite: 20 Strings of 300 bytes serialize to 6,122 bytes with a
+/// 2-byte gap into the off-heap `JsonBuf`. At key "10" (past 3,000 bytes of buffered output), the gap String moves
+/// from "--" to "**": elements 0..10 keep "--" indentation already in `JsonBuf`, while elements 11..19 reload "**"
+/// from `RecordGap` on the VM stack.
 ChunkMoves(env: mut runtime.Env, ck: mut string.Checks) {
     arr := array.NewArray(env, 0)
     for i in 0..20 {
         _ = array.StoreElement(env, word.RefIndex(arr), Trunc[u32](Cast[u64](i)), Repeated(env, "".AsBytes(), "a".AsBytes(), 300, "".AsBytes()))
     }
+    gap := T(env, "--")
     m := Callback(env, 7)
-    _ = SetProp(env, m, "to", Repeated(env, "".AsBytes(), "Z".AsBytes(), Cast[int](ChunkBytes), "".AsBytes()))
-    r := CallJ(env, "stringify", [arr, m][..])
-    // The text before the move: "[", the 20 quoted Strings joined by ",", "]"; then its first chunk replaced.
-    var want: [6061]u8 = [0; 6061]
+    _ = SetProp(env, m, "from", gap)
+    _ = SetProp(env, m, "to", T(env, "**"))
+    r := CallJ(env, "stringify", [arr, m, gap][..])
+    // "[\n" (2) + 20 * (2 gap + 302 quoted) + 19 * 2 (",\n") + "\n]" (2) = 6,122 bytes.
+    var want: [6122]u8 = [0; 6122]
     var at := 0
     want[at] = 0x5B
     at += 1
@@ -130,6 +135,12 @@ ChunkMoves(env: mut runtime.Env, ck: mut string.Checks) {
             want[at] = 0x2C
             at += 1
         }
+        want[at] = 0x0A
+        at += 1
+        gch: u8 = if i <= 10 { 0x2D } else { 0x2A }
+        want[at] = gch
+        want[at + 1] = gch
+        at += 2
         want[at] = 0x22
         at += 1
         for _ in 0..300 {
@@ -139,21 +150,20 @@ ChunkMoves(env: mut runtime.Env, ck: mut string.Checks) {
         want[at] = 0x22
         at += 1
     }
-    want[at] = 0x5D
-    for j in 0..Cast[int](ChunkBytes) {
-        want[j] = 0x5A
-    }
+    want[at] = 0x0A
+    want[at + 1] = 0x5D
+    at += 2
     ck.That(Moved(env, m))
-    ck.That(IsText(env, r, want[0..6061]))
+    ck.That(IsText(env, r, want[0..at]))
 }
 
-test "L-389: JSON.stringify's output builder keeps its rope pieces in temporaries across chunks" (sys: &System) {
+test "L-389: JSON.stringify buffers off-heap and reloads moved holder roots across large outputs" (sys: &System) {
     Assert(try WithEnv(sys, ChunkMoves))
 }
 
 /// The parser's slow string path past several chunks, as a value and as a key: `{"(ab\t)*2500": 1}` parses (7,500
 /// decoded bytes through the rooted builder) and stringifies back to its text; a control character after 6,000
-/// decoded bytes is a SyntaxError, and the parse after it runs on a sound frame (Release checks LIFO).
+/// decoded bytes is a SyntaxError, and the parse after it runs on a sound frame (Release checks LIFO, (d)).
 LongStrings(env: mut runtime.Env, ck: mut string.Checks) {
     text := Repeated(env, "{\"".AsBytes(), "ab\\t".AsBytes(), 2500, "\":1}".AsBytes())
     o := CallJ(env, "parse", [text][..])

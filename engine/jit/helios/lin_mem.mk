@@ -2,9 +2,20 @@
 // What: Internal `LinMemSlots`, `LinFact`, `LinMemEntry`, and `LinMem` (`New`, `Put`, `PutFact`, `PutLoad`, `FindLoad`, `FindFact`, `KillLoads`, `KillGcLoads`, `KillFacts`, `KillShared`).
 // How: Maintains an 8-slot round-robin table of recent loads and shape/kind/attachment facts so snapshots on single-predecessor blocks and invalidations on writes, safepoints, calls, and atomics run in O(1).
 
+// The memory table of load forwarding and of the checks that read mutable memory (the engine specification 5.8, 6.6; 04
+// 14.7, ): a small fixed table of what the code has loaded or stored at a (base, index, offset) of an alias
+// class, and of the shape, elements kind and attachment its own checks and stores have established. Eight slots, a
+// round-robin victim when full, so every operation is O(1) and a snapshot is a copy of a few hundred bytes.
+
+// Kills: a `Write` clears the loads whose class it may alias; a `Call` clears the loads its location set may alias
+// and every memory fact, except that an empty-set poll acts as a safepoint only; an `Atomic`, every `Call`
+// and every typed-array store clear every typed-array load. Safepoints clear kind facts and loads of word 0
+// (01 E6, E7). HE0's location sets carry no "buffer proved unshared"
+// bit (helios_ir/effect.mk), so every typed-array class is treated as shared (status: question 4).
+
 import helios_ir
 
-// Fixed small-table slot capacity.
+// The number of slots: 12 5.8's "small table" (a target).
 const LinMemSlots: int = 8
 
 // What a memory-table entry records.
@@ -124,6 +135,25 @@ LinMem.KillLoads(mut self, locs: helios_ir.LocSet) {
     }
 }
 
+// Clears loads aliased by `StoreGlobal(slot)` with `locs`: exact-slot `LoadGlobal(slot)` plus any non-global
+// locations in `locs` (normally empty), preserving `LoadGlobal(other)` where `other != slot`.
+LinMem.KillGlobalSlot(mut self, slot: u64, locs: helios_ir.LocSet) {
+    non_global := locs.WithoutGlobals()
+    for i in 0..LinMemSlots {
+        s := &self.slots[i]
+        if !s.live || s.fact != LinFact.Load {
+            continue
+        }
+        if s.op == helios_ir.Op.LoadGlobal {
+            if s.imm == slot || s.locs.MayAlias(non_global) {
+                self.slots[i].live = false
+            }
+        } else if s.locs.MayAlias(locs) {
+            self.slots[i].live = false
+        }
+    }
+}
+
 // Clears word 0 header reads and the backing-store index that E7 requires code to reload after a safepoint.
 LinMem.KillGcLoads(mut self, g: &helios_ir.Graph) {
     for i in 0..LinMemSlots {
@@ -143,7 +173,7 @@ LinMem.KillFacts(mut self, fact: LinFact) {
     }
 }
 
-// What an `Atomic` node and every `Call` do to the table: every typed-array load is invalidated, since no buffer
+// What an `Atomic` node and every `Call` do to the table under every typed-array load goes, since no buffer
 // is proved unshared.
 LinMem.KillShared(mut self) {
     self.KillLoads(helios_ir.LocSet.TypedArrays())

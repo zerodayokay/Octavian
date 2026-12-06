@@ -6,6 +6,21 @@
 //
 // How: compiles targeted bytecode kernels via LowClusterLive and Helios O1/O2 and asserts IR, flags, and verifier errors.
 
+// Dedicated positive and negative regression suite for the Lane O12A pre-merge JIT IR review fix pass:
+// - TypedArray SAB-only guarded data-cage base (`OffTaBuffer` -> `InstanceSharedArrayBuffer` ->
+//            `OffBufferMeta & 0xFFFF_FFFF == store_idx` -> `data_offset + byte_offset`), Uint8Clamped store exclusion.
+// - `SharedStruct` `Atomics` eager field-key string guard (`key_public_index`, `J5` `ConstRefs`, `J24`).
+// - `Atomics.store` on TypedArray returns the already `CheckTag(Int32)`-guarded `v0` value directly.
+// - Dense array `elems != 0` null-region guard, holey store refusal, and 8-byte kind restriction.
+// - `PropKindAddInline` VC2/VC3 + slot-before-shape order (O1 & O2 PEA), Function `OffFunctionFlags == 0`,
+//            cross-realm/key_atom RayIcCache checks, and `Exotic(SharedStruct/SharedArray) == true`.
+// - `SetGlobal` requires live VC7 `ConstantType` + value-kind guard (`Mutable` & broken VC7 stay generic).
+// - `BrandSlot` requires receiver `shape_id` + live VC4 validity cell (`0` / missing / broken stay generic).
+// - `NewArrayFromRun` under `spectre_index_mask: true` hoists all `CheckBounds` before `AllocArray` (`J24`).
+// - `Index32ToWord64` remat/pinned around safepoints + `SharedMemRow.A36DetachedIndex32` positive & negative.
+// - `InlinePass.BuildCallee` propagates `Builder.DataCageMask`.
+// - Polymorphic inlining rejects duplicate targets and non-function shapes (`VerifiedFunctionShape`).
+
 import helios
 import helios_ir
 import layout
@@ -235,7 +250,7 @@ test "O12A review [B-1]: TypedArray requires guarded SAB data-cage base and reje
     Assert(RfCount(&g_at, helios_ir.Op.Atomic) == 0 && RfCount(&g_at, helios_ir.Op.CallGeneric) == 1)
 }
 
-// 2. SharedStruct Atomics field-key guard and Atomics.store return value.
+// 2. & SharedStruct Atomics field-key guard + Atomics.store return value.
 test "O12A review [B-2] & [B-3]: SharedStruct Atomics guards field key (J5/J24) and Atomics.store returns original guarded Int32" (sys: &System) {
     var arena := try Arena.New(sys.heap)
     defer arena.Free()
@@ -258,7 +273,7 @@ test "O12A review [B-2] & [B-3]: SharedStruct Atomics guards field key (J5/J24) 
     u32_sh := try ss.GetOrCreateRootShape(none, V12aMakeRoot(cell.InstanceUint32Array, 0))
     sab_sh := try ss.GetOrCreateRootShape(none, V12aMakeRoot(cell.InstanceSharedArrayBuffer, 0))
 
-    // Atomics.load(sharedStruct, key) emits an eager field-key string guard.
+    // Atomics.load(sharedStruct, key)
     var cb := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 2)
     cb.SetRegisters(4, 4)
     ld_idx := try cb.Emit(ops.Op.CallIntrinsic, [lumen.OpReg(3), lumen.OpIntrinsic(builtins.AtomicsIntrinsicId(builtins.AtomicsOp.Load)), lumen.OpRegRun(1, 2)][..])
@@ -363,8 +378,8 @@ test "O12A review [B-4]: DenseArray guards non-null elements store and restricts
     callees := V12aCallees.Empty()
     cells := helios.PipelineNoCells(unused: 0)
 
-    // 3a: Unsupported kinds (HoleyInt32, PackedRef32, and HoleyDouble) stay CallGeneric on both get and set.
-    for bad_k in [elements.KindHoleyInt32, elements.KindPackedRef32, elements.KindHoleyDouble] {
+    // 3a: Unsupported kinds (HoleyInt32 and HoleyDouble) stay CallGeneric on both get and set.
+    for bad_k in [elements.KindHoleyInt32, elements.KindHoleyDouble] {
         var ric := ic.RayIcCache.New(a)
         ric.AttachKeyedEntry(ric.KeyedSlot(66, get_pc), 66, get_pc, ic.KeyedIcEntry(shape_id: arr_sh, elem_kind: bad_k, is_array: true, writable: true))
         ric.AttachKeyedEntry(ric.KeyedSlot(66, set_pc), 66, set_pc, ic.KeyedIcEntry(shape_id: arr_sh, elem_kind: bad_k, is_array: true, writable: true))
@@ -375,6 +390,19 @@ test "O12A review [B-4]: DenseArray guards non-null elements store and restricts
         _ = try helios.HeliosO1BuildRun(a, mut g, &input, helios.LowClusterLive.New(src), &callees, cells, helios_ir.Abi.Win64, helios.PipelineLimits.O1(), 66, 0, helios.DefaultStepBudget)
         Assert(RfCount(&g, helios_ir.Op.LoadElement) == 0 && RfCount(&g, helios_ir.Op.StoreElement) == 0 && RfCount(&g, helios_ir.Op.CallGeneric) == 2)
     }
+
+    // 3a-ref32: KindPackedRef32 lowers both GetKeyed and SetKeyed directly via 4B Index32 LoadElement/StoreElement.
+    var ric_r := ic.RayIcCache.New(a)
+    ric_r.AttachKeyedEntry(ric_r.KeyedSlot(70, get_pc), 70, get_pc, ic.KeyedIcEntry(shape_id: arr_sh, elem_kind: elements.KindPackedRef32, is_array: true, writable: true))
+    ric_r.AttachKeyedEntry(ric_r.KeyedSlot(70, set_pc), 70, set_pc, ic.KeyedIcEntry(shape_id: arr_sh, elem_kind: elements.KindPackedRef32, is_array: true, writable: true))
+    var src_r := helios.LowClusterSource.Empty()
+    src_r.shapes = some(&ss)
+    src_r.ray_ic = some(&ric_r)
+    var g_r := helios_ir.Graph.New(a)
+    _ = try helios.HeliosO1BuildRun(a, mut g_r, &input, helios.LowClusterLive.New(src_r), &callees, cells, helios_ir.Abi.Win64, helios.PipelineLimits.O1(), 70, 0, helios.DefaultStepBudget)
+    Assert(RfCount(&g_r, helios_ir.Op.LoadElement) == 1 && RfCount(&g_r, helios_ir.Op.StoreElement) == 1 && RfCount(&g_r, helios_ir.Op.CallGeneric) == 0)
+    try VerifySsa(&g_r, a)
+    try VerifyJ35(&g_r)
 
     // 3a-int32 (O15A): KindPackedInt32 lowers both GetKeyed and SetKeyed directly via 4B Int32 LoadElement/StoreElement.
     var ric_i := ic.RayIcCache.New(a)
@@ -544,7 +572,7 @@ test "O12A review [B-5]: AddInline VC2/VC3 + slot-before-shape order, Function l
     Assert(RfOrderOp(&g_fn, helios_ir.Op.Guard, 0, true, helios_ir.Op.LoadField, u64(off0), false))
 }
 
-// 5. SetGlobal requires live VC7 ConstantType + type guard; BrandSlot requires shape + live VC4.
+// 5. & SetGlobal requires live VC7 ConstantType + type guard; BrandSlot requires shape + live VC4.
 test "O12A review [B-6] & [B-7]: SetGlobal requires live VC7 ConstantType + type guard, BrandSlot requires shape + live VC4" (sys: &System) {
     var arena := try Arena.New(sys.heap)
     defer arena.Free()
@@ -656,13 +684,13 @@ test "O12A review [B-6] & [B-7]: SetGlobal requires live VC7 ConstantType + type
     Assert(CheckAssume(&g_bg, true).IsNone())
 }
 
-// 6. NewArrayFromRun Spectre J24 ordering and Index32ToWord64 safepoint safety (A36DetachedIndex32).
+// 6. & NewArrayFromRun Spectre J24 ordering and Index32ToWord64 safepoint safety (A36DetachedIndex32).
 test "O12A review [B-8] & [B-9]: NewArrayFromRun Spectre J24 ordering and Index32ToWord64 safepoint safety" (sys: &System) {
     var arena := try Arena.New(sys.heap)
     defer arena.Free()
     a := &arena
 
-    // 6a: NewArrayFromRun under spectre_index_mask: true hoists all CheckBounds before AllocArray (J24).
+    // 6a : NewArrayFromRun under spectre_index_mask: true hoists all CheckBounds before AllocArray (J24).
     var cb := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 2)
     cb.SetRegisters(4, 4)
     sl0 := try cb.AllocSlot(sem.SlotKind.Alloc)
@@ -687,7 +715,7 @@ test "O12A review [B-8] & [B-9]: NewArrayFromRun Spectre J24 ordering and Index3
     p_sp := try helios.HeliosO2BuildRunWithOptions(a, mut g_sp, &in_arr, helios.LowClusterLive.New(src_empty), &callees, cells, helios.PipelineNoPeaLayout(unused: 0), helios_ir.Abi.Win64, helios.PipelineLimits.O2(), 74, 0, helios.PipelineOptions(spectre_index_mask: true), helios.DefaultStepBudget)
     try V12aVerifyCore(a, &g_sp, try p_sp.Func(), try p_sp.Alloc(), false, true, p_sp.BceProofs())
 
-    // 6b (positive): Loop with Poll + SharedStruct Atomics.load passes O1 & O2 + VerifySharedMemPostAlloc.
+    // 6b ( positive): Loop with Poll + SharedStruct Atomics.load passes O1 & O2 + VerifySharedMemPostAlloc.
     var res_tbl := vm.ReservationTable.New(a)
     defer res_tbl.Close()
     var ts := try trusted.TrustedSpace.New(a, mut res_tbl, 1, 1_048_576)
@@ -737,7 +765,7 @@ test "O12A review [B-8] & [B-9]: NewArrayFromRun Spectre J24 ordering and Index3
     p_lp2 := try helios.HeliosO2BuildRun(a, mut g_lp2, &lin, helios.LowClusterLive.New(lsrc), &callees, cells, helios.ShapePeaLayout(shapes: &ss), helios_ir.Abi.Win64, helios.PipelineLimits.O2(), 75, 0, helios.DefaultStepBudget)
     try V12aVerifyCore(a, &g_lp2, try p_lp2.Func(), try p_lp2.Alloc(), false, false, p_lp2.BceProofs())
 
-    // 6c (negative): Index32ToWord64 separated from Op.Atomic by Op.Poll is rejected with A36DetachedIndex32.
+    // 6c ( negative): Index32ToWord64 separated from Op.Atomic by Op.Poll is rejected with A36DetachedIndex32.
     var g_neg := helios_ir.Graph.New(a)
     b0 := try g_neg.AddBlock()
     p0 := try g_neg.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, 0, helios_ir.NoInputs)
@@ -756,7 +784,7 @@ test "O12A review [B-8] & [B-9]: NewArrayFromRun Spectre J24 ordering and Index3
     }
     Assert(ok_poll)
 
-    // 6d (negative cross-block): Index32ToWord64 in b0 used in b1 is rejected with A36DetachedIndex32.
+    // 6d ( negative cross-block): Index32ToWord64 in b0 used in b1 is rejected with A36DetachedIndex32.
     var g_xb := helios_ir.Graph.New(a)
     xb0 := try g_xb.AddBlock()
     xb1 := try g_xb.AddBlock()
@@ -799,7 +827,7 @@ test "O12A review [N-Promote 1 & 2]: BuildCallee propagates DataCageMask, reject
     fn_sh := try ss.GetOrCreateRootShape(none, V12aMakeRoot(shape.InstanceFunction, 0))
     ord_sh := try ss.GetOrCreateRootShape(none, V12aMakeRoot(shape.InstanceOrdinary, 0))
 
-    // 7a: Callee lowers SAB TypedArray GetKeyed; root compiles with BrowserDataMask -> inlined CageMask carries BrowserDataMask.
+    // 7a : Callee lowers SAB TypedArray GetKeyed; root compiles with BrowserDataMask -> inlined CageMask carries BrowserDataMask!
     var ccb := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 2)
     ccb.SetRegisters(4, 4)
     csl := try ccb.AllocSlot(sem.SlotKind.KeyedProp)
@@ -864,11 +892,11 @@ test "O12A review [N-Promote 1 & 2]: BuildCallee propagates DataCageMask, reject
     }
     Assert(saw_browser_mask && !saw_wrong_mask)
 
-    // 7b: VerifiedFunctionShape rejects InstanceOrdinary and accepts InstanceFunction.
+    // 7b : VerifiedFunctionShape rejects InstanceOrdinary and accepts InstanceFunction.
     Assert(helios.VerifiedFunctionShape(&ss, ord_sh).Raw() == 0)
     Assert(helios.VerifiedFunctionShape(&ss, fn_sh).Raw() == fn_sh)
 
-    // 7c: Duplicate targets `[80, 80]` refused by polymorphic inlining (`Switch == 0`).
+    // 7c : Duplicate targets `[80, 80]` refused by polymorphic inlining (`Switch == 0`).
     var dup_profs := a.Slice[helios.SiteProfile](1) else { fail layout.CompileError.Internal() }
     dup_profs[0] = helios.BuildEmptyProfile()
     dup_profs[0].ntargets = 2
@@ -879,7 +907,7 @@ test "O12A review [N-Promote 1 & 2]: BuildCallee propagates DataCageMask, reject
     p_dup := try RfBuildInline(a, mut g_dup, &dup_in, src, &callees, cells, 79, false, vm.CompactDataMask)
     Assert(p_dup.Frames().Len() == 0 && RfCount(&g_dup, helios_ir.Op.Switch) == 0)
 
-    // 7d: Non-function shape (`VerifiedFunctionShape(&ss, ord_sh)`) refused by polymorphic inlining.
+    // 7d : Non-function shape (`VerifiedFunctionShape(&ss, ord_sh)`) refused by polymorphic inlining.
     var poly_profs := a.Slice[helios.SiteProfile](1) else { fail layout.CompileError.Internal() }
     poly_profs[0] = helios.BuildEmptyProfile()
     poly_profs[0].ntargets = 2

@@ -9,19 +9,16 @@ import layout
 import oct_exec.runtime
 import oct_front.lumen
 import oct_front.spectrum.ops
-import oct_front.spectrum.sem
 import oct_heap.cx
 import oct_heap.trusted
 import oct_object.protector
 import oct_object.realm
-import oct_object.shape
 import oct_platform.vm
 import masm
 import masm_x64
 import std.raw
-import tier
 
-// Live realm `ValidityCells` adapter reading `realm.Realm.IsAssumptionValid`.
+// Live realm `ValidityCells` adapter reading `realm.Realm.IsAssumptionValid` (`O12B`).
 plain view struct LiveRealmValidityCells {
     rlm: &realm.Realm
 }
@@ -47,165 +44,8 @@ impl helios.InlineCallees for LiveNoCallees {
     }
 }
 
-// Builds a live `LowClusterSource` wired to the active realm, `ShapeSpace`, `RayIcCache`,
-// `global_dict`, and `script_scope`.
-BuildLiveLowSource(env: &runtime.Env): helios.LowClusterSource from env {
-    var src := helios.LowClusterSource.Empty()
-    src.realm_id = env.realm.Id()
-    src.shapes = some(env.ss)
-    src.ray_ic = some(&env.jobs.ray_ic)
-    src.global_dict = some(env.realm.GlobalObject().Dict())
-    src.script_scope = some(env.realm.GlobalObject().ScriptScope())
-    return src
-}
-
-// Collects non-configurable, writable, non-accessor `Mutable` `SetGlobal` sites for Helios inline fast-path emission.
-CollectMutableGlobalSets(a: &Arena, env: &runtime.Env, rec: &lumen.CodeRecord): []helios_x64.PipeGlobalSetFast from a {
-    var out := List[helios_x64.PipeGlobalSetFast].New(a)
-    realm_addr := u64(env.s.agent_cx.realm)
-    if realm_addr == 0 {
-        return out.Done()[..]
-    }
-    gd := env.realm.GlobalObject().Dict()
-    sc := env.realm.GlobalObject().ScriptScope()
-    set_op := u32(ops.OpCode(ops.Op.SetGlobal))
-    code_bytes := rec.code.Items()
-    var pc: u32 = 0
-    for Cast[int](pc) < code_bytes.Len() {
-        ins := lumen.DecodeInstruction(code_bytes, pc) else { break }
-        next_pc := pc +% ins.len
-        if ins.op == ops.Op.SetGlobal && ins.operand_count == 3 {
-            ci := ins.operands[0].val
-            if ci >= 0 && ci < i64(rec.consts.Len()) {
-                if ent := rec.consts.Get(Trunc[u32](ci)) {
-                    if ent.tag == lumen.ConstTag.Atom && ent.u32_a != 0 {
-                        key_atom := ent.u32_a
-                        if sc.Lookup(key_atom).IsNone() {
-                            if found := gd.Lookup(key_atom) {
-                                c := found.cell
-                                non_cfg := (c.attrs & shape.AttrConfigurable) == 0
-                                writable := (c.attrs & shape.AttrWritable) != 0
-                                accessor := (c.attrs & shape.AttrAccessor) != 0
-                                if c.state == protector.GlobalCellState.Mutable && non_cfg && writable && !accessor && !c.deleted {
-                                    out.Push(helios_x64.PipeGlobalSetFast(
-                                        op_code: set_op,
-                                        ins_pc: pc,
-                                        next_pc: next_pc,
-                                        slot: found.slot,
-                                        key_atom: key_atom,
-                                        realm_addr: realm_addr,
-                                    )) else { break }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if ins.len == 0 {
-            break
-        }
-        pc = next_pc
-    }
-    return out.Done()[..]
-}
-
-// Builds ledger-aware `SiteProfile`s for `fn_index`: consults `ledger.ReadWord(fn_index, pc)`,
-// `rec.consts` (`ConstTag.Double`), and per-slot `SlotKind` so float/string/object/IC sites never enter
-// permanent `FbInt32` deopt storms while pure integer kernels keep full unboxed Int32 speed!
-PrepareHeliosProfiles(a: &Arena, code: &trusted.CodeTable, ledger: &tier.ClusterLedger, fn_index: u32,
-    profiles: []helios.SiteProfile): layout.CompileError!(img: trusted.ImageRef, profs: []helios.SiteProfile) from a {
-    fn_entry := code.GetFunction(fn_index) else {
-        fail layout.CompileError.Verify()
-    }
-    if fn_entry.Kind() == trusted.CodeKindNative || fn_entry.Kind() == trusted.CodeKindFnWasm {
-        fail layout.CompileError.Verify()
-    }
-    img := code.States().Verified(fn_index) else {
-        fail layout.CompileError.Verify()
-    }
-    img_ref := img.Ref()
-    if profiles.Len() > 0 {
-        var copy := a.Slice[helios.SiteProfile](profiles.Len()) else {
-            fail layout.CompileError(kind: layout.CompileErrorKind.Limit)
-        }
-        for i, sp in profiles {
-            copy[i] = sp
-        }
-        return (img: img_ref, profs: copy[..])
-    }
-    rec := lumen.ReadImage(a, img.Bytes()) else {
-        fail layout.CompileError.Verify()
-    }
-    nslots := if rec.slots.Len() == 0 { 1 } else { rec.slots.Len() }
-    var p := a.Slice[helios.SiteProfile](nslots) else {
-        fail layout.CompileError(kind: layout.CompileErrorKind.Limit)
-    }
-    var has_double_const := false
-    for ci in 0..rec.consts.Len() {
-        if ent := rec.consts.Get(Trunc[u32](ci)) {
-            if ent.tag == lumen.ConstTag.Double {
-                has_double_const = true
-                break
-            }
-        }
-    }
-    for i in 0..nslots {
-        var sp := helios.BuildEmptyProfile()
-        if i < rec.slots.Len() {
-            sp.types = match rec.slots[i] {
-                .Loop { sem.FbNone }
-                .Arith | .Compare { if has_double_const { sem.FbInt32 | sem.FbDouble } else { sem.FbInt32 } }
-                _ { sem.FbAny }
-            }
-        } else {
-            sp.types = sem.FbAny
-        }
-        p[i] = sp
-    }
-    // Hydrate exact per-site ledger bits and widen feedback types for any site that previously deopted.
-    int_fail_mask := helios.BuildLedgerBit(helios_ir.CheckKind.Int32) |
-        helios.BuildLedgerBit(helios_ir.CheckKind.NoOverflow) |
-        helios.BuildLedgerBit(helios_ir.CheckKind.NotMinusZero)
-    any_fail_mask := helios.BuildLedgerBit(helios_ir.CheckKind.Number) |
-        helios.BuildLedgerBit(helios_ir.CheckKind.CaseMiss) |
-        helios.BuildLedgerBit(helios_ir.CheckKind.String) |
-        helios.BuildLedgerBit(helios_ir.CheckKind.Object)
-    code_bytes := rec.code.Items()
-    var pc: u32 = 0
-    for Cast[int](pc) < code_bytes.Len() {
-        ins := lumen.DecodeInstruction(code_bytes, pc) else { break }
-        for oi in 0..int(ins.operand_count) {
-            if ins.operands[oi].kind != sem.OperandKind.Slot {
-                continue
-            }
-            slot := int(ins.operands[oi].val)
-            if slot < 0 || slot >= p.Len() || slot >= rec.slots.Len() {
-                continue
-            }
-            led := ledger.ReadWord(fn_index, pc)
-            p[slot].ledger = p[slot].ledger | led
-            sk := rec.slots[slot]
-            if sk == sem.SlotKind.Arith || sk == sem.SlotKind.Compare {
-                if (p[slot].ledger & any_fail_mask) != 0 {
-                    p[slot].types = sem.FbInt32 | sem.FbDouble | sem.FbString | sem.FbAny
-                } else if (p[slot].ledger & int_fail_mask) != 0 || has_double_const || ins.op == ops.Op.Div {
-                    p[slot].types = sem.FbInt32 | sem.FbDouble
-                } else {
-                    p[slot].types = sem.FbInt32
-                }
-            }
-        }
-        if ins.len == 0 {
-            break
-        }
-        pc = pc +% Trunc[u32](ins.len)
-    }
-    return (img: img_ref, profs: p[..])
-}
-
 // Returns true when `rec` (at or after `start_pc`) contains an opcode that implicitly reads or writes
-// parent-frame Lumen registers outside its decoded operand list (e.g. `CreateClosure` capturing
+// parent-frame Lumen registers outside its decoded operand list (``: e.g. `CreateClosure` capturing
 // `ParentReg`/`ParentCell`, `CreateClass`, `GetSuper*`/`SetSuper*`, `CallEval*`, multi-reg iterator/for-in/
 // disposable/copy-data-props ops). Such functions stay on Glint (which maintains a full Lumen frame).
 HeliosRecordHasImplicitFrameOp(code: &trusted.CodeTable, rec: &lumen.CodeRecord, start_pc: u32): bool {
@@ -414,10 +254,10 @@ LiveTierState.TierUpAndInstallHelios(
         base: self.LivePipelineOptions(mode, resv.Index(), 0),
         spectre_index_mask: self.cfg.spectre_index_mask,
     )
-    src := BuildLiveLowSource(&*env)
+    src := BuildLiveLowSource(self.a, &*env, &record)
     cells := LiveRealmValidityCells(rlm: &*env.realm)
     callees := LiveNoCallees(unused: 0)
-    // Disable live PEA RematObject emission until ReconstructExitFrame materializes `d.nobjects > 0`.
+    // ``: disable live PEA RematObject emission until ReconstructExitFrame materializes `d.nobjects > 0`.
     pea := helios.PipelineNoPeaLayout(unused: 0)
     gsets := CollectMutableGlobalSets(self.a, &*env, &record)
     art := try helios_x64.CompileInlineBytecodePipelineWithGlobals(
@@ -428,7 +268,7 @@ LiveTierState.TierUpAndInstallHelios(
 }
 
 /// Compiles verified JS function `fn_index` from loop header `loop_pc` via Helios OSR (`O1`/`O2`) and
-/// publishes its live OSR entry so hot top-level scripts and loops enter Helios directly.
+/// publishes its live OSR entry so hot top-level scripts and loops enter Helios directly (`O12B`).
 LiveTierState.TierUpAndInstallHeliosOsr(
     mut self,
     env: mut runtime.Env,
@@ -473,9 +313,9 @@ LiveTierState.TierUpAndInstallHeliosOsr(
         base: self.LivePipelineOptions(mode, resv.Index(), 0),
         spectre_index_mask: self.cfg.spectre_index_mask,
     )
-    src := BuildLiveLowSource(&*env)
+    src := BuildLiveLowSource(self.a, &*env, &record)
     cells := LiveRealmValidityCells(rlm: &*env.realm)
-    // Disable live PEA RematObject emission until ReconstructExitFrame materializes `d.nobjects > 0`.
+    // ``: disable live PEA RematObject emission until ReconstructExitFrame materializes `d.nobjects > 0`.
     pea := helios.PipelineNoPeaLayout(unused: 0)
     gsets := CollectMutableGlobalSets(self.a, &*env, &record)
     art := try helios_x64.CompileOsrBytecodePipelineWithGlobals(
@@ -637,7 +477,7 @@ LiveTierState.InstallHeliosArtifact(
     }
     eb.CopyFrom(art.exit_bytes)
 
-    // Preserve the variable-length `StackMaps` produced by Helios.
+    // Preserve the REAL variable-length CT1.5 `StackMaps` produced by Helios.
     if art.smap_words.Len() == 0 {
         fail layout.CompileError.Verify()
     }
@@ -703,7 +543,7 @@ LiveTierState.InstallHeliosArtifact(
                 }
             }
             .CodeRel32 {
-                // Non-host fast-entry prologues are not yet emitted; fail closed.
+                // ``: non-host fast-entry prologues are not yet emitted; fail closed.
                 fail layout.CompileError(kind: layout.CompileErrorKind.Unsupported)
             }
             _ { fail layout.CompileError(kind: layout.CompileErrorKind.Unsupported) }
@@ -866,7 +706,7 @@ LiveTierState.InstallHeliosArtifact(
             _ = code.FreeEntry(range.code_index)
             fail err
         }
-        // Clear any stale Glint OSR slot and retire prior Glint code for `fn_index` now that cluster tier is Helios.
+        // ``: clear any stale Glint OSR slot and retire prior Glint code for `fn_index` now that cluster tier is Helios.
         self.ClearOsrEntry(fn_index)
         for gi in 0..self.glint_fns.Len() {
             if self.glint_fns[gi].fn_index == fn_index && !self.glint_fns[gi].retired {

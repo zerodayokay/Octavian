@@ -8,9 +8,15 @@ import oct_front.lumen
 import oct_front.spectrum.ops
 import oct_front.spectrum.sem
 import oct_heap.roots
+import oct_heap.stack
 import oct_heap.word
 
-/// Runs the collection safepoint if due before entering or resuming Ray's frame loop.
+// The environment's side of Ray (env_exit.mk): RunIn runs frames through Ray's Step and performs, with `mut Env`, each
+// op the loop leaves to it, then resumes Step at the next offset, or at the op's own offset raising its throw. Ray's
+// fast arms are untouched: only an op whose fallback needs the environment pays the exit, a Step return and a decode
+// of the one instruction (recorded as L2 debt in the engine specification).
+
+/// Runs the collection safepoint if due before entering or resuming Ray's frame loop (` (2)`).
 export SafepointIfDue(env: mut Env) {
     if SafepointDue(&*env) {
         Safepoint(env)
@@ -41,7 +47,7 @@ export RayEntry.RunInWithRaise(&self, env: mut Env, base: u64, pc: u32, initial_
     var exit := EnvExit(fp: base, pc: pc)
     var at := Resume(fp: base, pc: pc, raise: initial_raise)
     for {
-        // The frame loop's collection safepoint; the Cx nursery request is the first check.
+        // (2): the frame loop's one collection safepoint. The Cx nursery request is the first check.
         SafepointIfDue(env)
         var h := roots.Heap.NewRunning(mut *env.s.agent_cx, env.pk, &*env.code) else {
             return InternalIn(env)
@@ -171,8 +177,8 @@ HasDest(op: ops.Op): bool {
 }
 
 // The ops the environment performs whose result is one value word (written to operand 0 when HasDest) or a sentinel,
-// each through the runtime's own property, global, conversion, or operator path. Any other
-// op returns an internal error when its fallback asks for the environment without a handler.
+// each through the runtime's own path. Any other
+// op is an internal error: its fallback asked for the environment, which has no path for it at L1.
 PerformValue(env: mut Env, fp: u64, x: &Exited): word.Value {
     return match x.ins.op {
         ops.Op.LdConst { LoadConstAt(env, fp, Trunc[u32](x.ins.operands[1].val)) }
@@ -191,7 +197,14 @@ PerformValue(env: mut Env, fp: u64, x: &Exited): word.Value {
         ops.Op.GetNamed { GenericGetNamed(env, In(&*env, fp, x, 1), x.k) }
         ops.Op.GetNamedOpt { GetNamedOptIn(env, In(&*env, fp, x, 1), x.k) }
         ops.Op.SetNamed { GenericSetNamed(env, In(&*env, fp, x, 0), x.k, In(&*env, fp, x, 2), x.strict) }
-        ops.Op.DefineNamed { GenericDefineNamed(env, In(&*env, fp, x, 0), x.k, In(&*env, fp, x, 2)) }
+        ops.Op.DefineNamed {
+            fn_idx := stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))
+            if RayEnvOps.FastDefineNamedHit(env, fn_idx, x.ins.pc, In(&*env, fp, x, 0), In(&*env, fp, x, 2)) {
+                word.Undefined
+            } else {
+                RayEnvOps.MissDefineNamedAtom(env, fp, fn_idx, x.ins.pc, x.k, Reg(x, 0), Reg(x, 2))
+            }
+        }
         ops.Op.DeleteNamed { GenericDeleteNamed(env, In(&*env, fp, x, 1), x.k, x.strict) }
         ops.Op.GetKeyed { GenericGetKeyed(env, In(&*env, fp, x, 1), In(&*env, fp, x, 2)) }
         ops.Op.SetKeyed { GenericSetKeyed(env, In(&*env, fp, x, 0), In(&*env, fp, x, 1), In(&*env, fp, x, 2), x.strict) }
@@ -259,7 +272,7 @@ PerformValue(env: mut Env, fp: u64, x: &Exited): word.Value {
 }
 
 // Reads a capture cell or, for an isolated function's `ImportCell` capture, loads through the agent-private
-// import-cell table.
+// import-cell table (the engine specification 4, `A10`).
 LoadCellOrImportAt(env: mut Env, fp: u64, x: &Exited): word.Value {
     cap_idx := Reg(x, 1)
     if img := FrameImage(&*env.code, &*env.vs, fp) {

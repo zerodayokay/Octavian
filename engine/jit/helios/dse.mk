@@ -2,6 +2,25 @@
 // What: `DseWindow`, `DsePass` (`SteppedPass`), `DseStart`, and `DseRun`.
 // How: Scans each block forward tracking open `AllocObject`/`AllocArray` pending writes up to `DseWindow`; drops overwritten non-initializing stores (keeping initializing stores followed by a safepoint to satisfy write-barrier invariants) and clears pending tracking on field load or escape (including `Remat` frame-state recipes).
 
+// Dead-store removal: a store into an object this
+// code allocated goes when the same field is stored again before anything can see it, that is before the object
+// escapes (any use other than as the object of a field load or store, its frame-state capture included) and before
+// a load of that field. Escape analysis already removes every store into an object it scalar-replaced; this pass
+// takes the allocations it could not (an unmodelled shape, a context cell) and the ones it materialized.
+
+// BR4: an initializing store skips its barrier because no safepoint lies between the allocation and it; removing it
+// would leave the field unwritten at a later safepoint, so an initializing store a safepoint follows is kept. No call
+// or `Atomics` node can reach an object that has not escaped, so neither ends a window (04 14.7's rule concerns
+// typed-array memory, which this pass never touches).
+
+// One block at a time, forward, and only for allocations made in that block, from the allocation to the object's
+// first escape: an object made or escaped elsewhere may be reached by a call, an exit or another reference. An
+// exit's frame state names an object directly or through the `Remat` recipes escape analysis left (a field of a
+// scalar-replaced object that holds it), and either is an escape: the exit rebuilds what the recipe says.
+// O(nodes x pending stores), the pending list bounded by `DseWindow` (a target); a node's frame state is walked only
+// while an allocation is open.
+// Stepped (12 8.3): one unit of budget is one node; a step ends between blocks.
+
 import helios_ir
 import layout
 
@@ -15,6 +34,12 @@ struct PeaDsePending {
     store: helios_ir.NodeId
 }
 
+// A pending `StoreGlobal(slot)` with no intervening read of `slot`, check, call, or safepoint.
+struct PeaDseGlobal {
+    slot: u64
+    store: helios_ir.NodeId
+}
+
 /// Dead-store removal in stepped form. Make it with `DseStart`.
 export view struct DsePass {
     rpo: helios_ir.Rpo
@@ -25,6 +50,7 @@ export view struct DsePass {
     norig: int
     cursor: int
     pending: List[PeaDsePending]
+    pending_globals: List[PeaDseGlobal]
     // Per allocation, the stamp of the block walked while it is open (allocated there, not escaped yet), and how
     // many are open.
     opened: mut []u32
@@ -46,6 +72,7 @@ export DseStart(a: &Arena, g: &helios_ir.Graph): layout.CompileError!DsePass fro
         norig: nn,
         cursor: 0,
         pending: List[PeaDsePending].New(a),
+        pending_globals: List[PeaDseGlobal].New(a),
         opened: try PeaFilled32(a, nn, 0),
         stamp: 0,
         nopen: 0,
@@ -123,6 +150,7 @@ DsePass.Ref(&self, d: helios_ir.NodeId): helios_ir.NodeId {
 // Walks block `b` and returns the units used: its nodes plus one.
 DsePass.Block(mut self, g: mut helios_ir.Graph, b: helios_ir.BlockId): layout.CompileError!int {
     self.pending.Clear()
+    self.pending_globals.Clear()
     // A new stamp closes every window of the block before.
     self.stamp += 1
     self.nopen = 0
@@ -140,13 +168,38 @@ DsePass.Block(mut self, g: mut helios_ir.Graph, b: helios_ir.BlockId): layout.Co
 
 // Node `n`'s effect on the window.
 DsePass.Node(mut self, g: mut helios_ir.Graph, n: helios_ir.NodeId): layout.CompileError!void {
-    op := g.Op(n)
+    nd := *g.NodeAt(n)
+    op := nd.op
     if g.IsSafepoint(n) || op == helios_ir.Op.Poll {
         self.DropInit(&*g)
+        self.pending_globals.Clear()
     }
     if int(n) < self.norig && self.refs[int(n)] == n && !self.excluded[int(n)] {
         self.opened[int(n)] = self.stamp
         self.nopen += 1
+    }
+    if op == helios_ir.Op.StoreGlobal {
+        try self.Uses(&*g, n, 0)
+        if nd.imm != OsrDepCell {
+            try self.OverwriteGlobal(g, nd.imm, n)
+        }
+        return
+    }
+    if op == helios_ir.Op.LoadGlobal {
+        var i := 0
+        for i < self.pending_globals.Len() {
+            if self.pending_globals[i].slot == nd.imm {
+                self.UnpendGlobal(i)
+            } else {
+                i += 1
+            }
+        }
+        return
+    }
+    if nd.effect == helios_ir.Effect.Check || nd.effect == helios_ir.Effect.Call || nd.effect == helios_ir.Effect.Alloc ||
+        op == helios_ir.Op.LoadRaw || op == helios_ir.Op.Atomic ||
+        (nd.effect == helios_ir.Effect.Read && nd.locs.MayAlias(helios_ir.LocSet.Globals())) {
+        self.pending_globals.Clear()
     }
     if op == helios_ir.Op.StoreField {
         if (g.NodeAt(n).flags & helios_ir.StoreSharedStruct) != 0 {
@@ -280,12 +333,34 @@ DsePass.Unpend(mut self, i: int) {
     _ = self.pending.Pop()
 }
 
+// Drops pending global entry `i` (order does not matter).
+DsePass.UnpendGlobal(mut self, i: int) {
+    last := self.pending_globals.Len() - 1
+    self.pending_globals[i] = self.pending_globals[last]
+    _ = self.pending_globals.Pop()
+}
+
+// Store `n` to global `slot`: removes any pending dead store to the same `slot`, then records `n`.
+DsePass.OverwriteGlobal(mut self, g: mut helios_ir.Graph, slot: u64, n: helios_ir.NodeId): layout.CompileError!void {
+    for i in 0..self.pending_globals.Len() {
+        if self.pending_globals[i].slot == slot {
+            try g.Remove(self.pending_globals[i].store)
+            self.pending_globals[i] = PeaDseGlobal(slot: slot, store: n)
+            return
+        }
+    }
+    if self.pending_globals.Len() == DseWindow {
+        self.UnpendGlobal(0)
+    }
+    self.pending_globals.Push(PeaDseGlobal(slot: slot, store: n)) else { fail helios_ir.LimitError() }
+}
+
 // True when allocation `obj` was made in this block and has not escaped since. O(1).
 DsePass.Open(&self, obj: helios_ir.NodeId): bool {
     return self.opened[int(obj)] == self.stamp
 }
 
-// A safepoint: an initializing store pending stays (BR4), so it leaves the window.
+// A safepoint: an initializing store pending stays, so it leaves the window.
 DsePass.DropInit(mut self, g: &helios_ir.Graph) {
     var i := 0
     for i < self.pending.Len() {

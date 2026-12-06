@@ -2,6 +2,33 @@
 // What: `LoptUnroll` (`New`, `NewWithSkipBlocks`, `Unrolled`, `Factors`, `SteppedPass`).
 // How: Selects factor 4 when four copies stay near `LoptUnrollTarget` (40 nodes) else 2 up to `LoptUnrollLimit` (50 nodes), clones a remainder loop behind a split exit block, doubles the main body, and rewrites the header test in 64-bit arithmetic to guard `f` remaining iterations without overflow.
 
+// Loop unrolling: a counted innermost loop whose body is at most 50 placed
+// nodes and holds no call is unrolled by 2 or 4 (targets: 4 when four copies stay within about 40 nodes, else 2),
+// the original loop kept as the remainder loop; each copy's exits get frame states from that copy's values, so an
+// exit in copy k resumes iteration k.
+
+// Counted: a basic induction variable `i` (iv.mk) of Int32 representation whose exit test, `i cmp n` on the phi
+// itself with `cmp` one of `<`, `<=` stepping up or `>`, `>=` stepping down, is the header's `Branch` and the loop's
+// only exit edge; one latch ending in a `Jump`; and a header whose other nodes are pure, reads or checks, so running
+// them once more on the way into the remainder loop changes nothing. OCTAVIAN: "no call" is read as no `Call` node other
+// than the back-edge `Poll`, which every loop has (CT11.2; status: question Q3); each copy keeps its poll.
+
+// The transformation, for factor f and step c:
+
+//   1. Remainder: R = `CloneLoop` of the loop as an independent copy, its exits going to the loop's exit block E.
+//      The header's exit edge is split by a block D, which gets one phi per header phi and jumps to R's header,
+//      whose phis read D's on that edge. So the loop now leaves through D into R, and R into E.
+//   2. Doubling, once for f = 2, twice for f = 4: C = `CloneLoop` of the loop with its back-edges sent to the header;
+//      the latch's edge moves from the header to C's header, whose phis get the latch's values; C's copy of the
+//      header test becomes a `Jump` to the body. The body is now two copies, one test.
+//   3. The header's test becomes "f iterations remain": `i + (f - 1) c cmp n`, computed exactly in Word64 (int32
+//      operands sign-extended, the signed compare by flipping bit 63), so it never wraps. When it fails, D carries
+//      the values into R, which runs the last iterations (fewer than f) with the original test.
+
+// Inside the unrolled loop every intermediate value is between i and n, so each copy's own `i + c` is exact; every
+// copy's checks and exits keep their frame states, mapped by `CloneLoop` to that copy's values. Unit of step budget:
+// one candidate loop; the loop facts are rebuilt after each clone, and an unrolled loop ends the step.
+
 import helios_ir
 import layout
 
@@ -131,7 +158,7 @@ LoptCountedPlan(g: &helios_ir.Graph, f: &LoptFacts, l: LoopId): ?LoptUnrollPlan 
             continue
         }
         iv := f.ivs.At(k)
-        if iv.test_block != h || iv.on_next || iv.stay > 1 || g.RepOf(iv.phi) != helios_ir.Rep.Int32 || iv.bound == helios_ir.NoNode || int(iv.bound) >= g.NodeCount() || g.IsDead(iv.bound) || g.RepOf(iv.bound) != helios_ir.Rep.Int32 || !IvIsInvariant(g, tree, l, iv.bound) || exit.succ == iv.stay || !Interval.Int32().Has(iv.step) {
+        if iv.test_block != h || iv.on_next || iv.stay > 1 || g.RepOf(iv.phi) != helios_ir.Rep.Int32 || iv.bound == helios_ir.NoNode || int(iv.bound) >= g.NodeCount() || g.IsDead(iv.bound) || g.RepOf(iv.bound) != helios_ir.Rep.Int32 || !IvIsBoundAvailable(g, tree, l, iv.bound) || exit.succ == iv.stay || !Interval.Int32().Has(iv.step) {
             continue
         }
         up := (iv.cmp == helios_ir.CmpCode.Lt || iv.cmp == helios_ir.CmpCode.Le) && iv.step > 0

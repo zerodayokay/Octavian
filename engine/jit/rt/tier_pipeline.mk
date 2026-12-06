@@ -2,6 +2,10 @@
 // What: InitialRxStackCap, MaxRxStackCap, Default*Abi, FunctionKindForPipelineMode, TierHeliosJob, TierHeliosResult, TierUpHeliosBytecode*, TierRunHeliosJob, TierInstallHelios*, and TierHeliosStepJob.
 // How: Validates relocation bounds and separates executable instruction extents from trailing constant pools before sealing, keeping CodeMap limited to executable instructions.
 
+// Safe runtime integration connecting oct_jit.tier, Helios O1/O2 (helios_x64.CompileBytecodePipeline),
+// IC template compilation/caching/linking (oct_jit.icc), regex JIT compilation/yield hooks (oct_jit.rx),
+// and runtime.TierHooks without unsafe, extern, or asm.
+
 import helios
 import helios_ir
 import helios_x64
@@ -14,7 +18,7 @@ import masm_x64
 import rx
 import tier
 
-/// `TERM` bit (bit 0) in `trusted.Poke.interrupt` (matching `oct_exec.runtime.TermBit`).
+/// `TERM` bit (bit 0) in `trusted.Poke.interrupt` (CT11.1, BI3, matching `oct_exec.runtime.TermBit`).
 const RxTermBit: u32 = 1
 
 /// Initial backtrack stack capacity allocated for a compiled regex session.
@@ -293,7 +297,8 @@ ReadVerifiedHeliosRecord(
         fail layout.CompileError.Verify()
     }
     kind := entry.Kind()
-    if kind != trusted.CodeKindRay && kind != trusted.CodeKindFnGlint && kind != trusted.CodeKindFnHeliosO1 {
+    if kind != trusted.CodeKindRay && kind != trusted.CodeKindFnGlint &&
+        kind != trusted.CodeKindFnHeliosO1 && kind != trusted.CodeKindFnHeliosO2 {
         fail layout.CompileError(kind: layout.CompileErrorKind.Unsupported)
     }
     record := lumen.ReadImage(a, image.Bytes()) else err {
@@ -309,7 +314,7 @@ ReadVerifiedHeliosRecord(
 }
 
 /// Compiles verified bytecode for `job` through `helios_x64.CompileBytecodePipeline` (`O1` Fast or `O2` Peak).
-/// Validates the verified `CodeTable` entry and refuses malformed or over-budget compiles cleanly without panicking.
+/// Validates the verified `CodeTable` entry and refuses malformed or over-budget compiles cleanly without panicking (G1).
 export TierUpHeliosBytecode[S: helios.LowSource + Plain, V: helios.ValidityCells + Plain](
     a: &Arena,
     table: &trusted.CodeTable,

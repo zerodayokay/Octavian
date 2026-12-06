@@ -2,6 +2,17 @@
 // What: `Status`, `PollSteps`, `NoPos`, `Matcher`, and `Matcher.{New,Begin,Run,Captures,StepCount}`.
 // How: Follows epsilon closures depth-first with an explicit frame stack to preserve ECMAScript backtracking priority, keeps offset-only state, and returns `Status.Poll` every 4,096 steps.
 
+// The automaton: a Pike VM with thread priorities (13 9.2; Cox 2009 and Go's regexp exec.go, as std.regex's
+// pike.mk, over Octavian's own program). Threads sit in sparse sets (Briggs and Torczon 1993) in priority order; a
+// thread's epsilon closure is followed depth first with an explicit stack that restores capture slots on the way
+// back (Rust regex's PikeVM), so the first thread to reach a pc at a position is the one the backtracking order
+// prefers, and a match cuts every thread of lower priority: captures and greedy or lazy choices come out as 22.2.2
+// gives them. A search starts one thread per position, after the older ones, until a match is found.
+
+// Time is linear in the input times the program (BI11): one step per input unit per live thread (13 9.5), and one
+// per position so that a stretch with no live thread polls too; every 4,096 steps a return with `Status.Poll`. The matcher keeps offsets only, never the subject's address, so a
+// collection during the caller's poll may move the string: `Run` takes its bytes again.
+
 import oct_object.string
 
 /// What a run returned.
@@ -10,11 +21,11 @@ export enum Status {
     Match
     /// No match from the start position.
     NoMatch
-    /// 4,096 steps since the last return: poll the interrupt word, then call `Run` again.
+    /// 4,096 steps since the last return: poll the interrupt word (BI3), then call `Run` again.
     Poll
 }
 
-/// Steps between two polls.
+/// Steps between two polls (13 9.5).
 export const PollSteps: u64 = 4096
 
 /// An unset capture slot (ECMA-262's undefined capture).
@@ -95,6 +106,38 @@ const PhaseNone: u8 = 0
 const PhaseRequired: u8 = 1
 const PhasePrefix: u8 = 2
 
+/// An empty zero-allocation matcher placeholder used when `Runner` selects the backtracker.
+Matcher.Empty(a: &Arena): OutOfMemory!Matcher from a {
+    t0 := Threads(dense: try a.Slice[u32](0), sparse: try a.Slice[u32](0), slots: try a.Slice[u32](0), n: 0)
+    t1 := Threads(dense: try a.Slice[u32](0), sparse: try a.Slice[u32](0), slots: try a.Slice[u32](0), n: 0)
+    return Matcher(
+        lists: [t0, t1],
+        cur: 0,
+        stack: try a.Slice[Frame](0),
+        sp: 0,
+        scratch: try a.Slice[u32](0),
+        best: try a.Slice[u32](0),
+        nslots: 0,
+        unicode: false,
+        sticky: false,
+        prev: NoUnit,
+        unit: NoUnit,
+        at: Cursor(byte: 0, unit: 0, odd: false),
+        after: Cursor(byte: 0, unit: 0, odd: false),
+        next_unit: NoUnit,
+        next_after: Cursor(byte: 0, unit: 0, odd: false),
+        start: 0,
+        idx: 0,
+        stepping: false,
+        matched: false,
+        finished: true,
+        steps: 0,
+        phase: PhaseNone,
+        scan: ScanState(at: 0, units: 0),
+        at_prefix: false,
+    )
+}
+
 /// A matcher for automaton program `p`, its lists sized by `p`, in `a`.
 export Matcher.New(a: &Arena, p: &Program): OutOfMemory!Matcher from a {
     m := p.insts.Len()
@@ -173,7 +216,7 @@ export Matcher.Run(mut self, p: &Program, b: []u8): Status {
         if self.unit == NoUnit {
             break
         }
-        // Each position also takes a step, so a search whose threads all died still polls.
+        // Each position also takes a step, so a search whose threads all died still polls (BI3).
         self.Advance(b)
         self.steps += 1
         if self.steps & (PollSteps - 1) == 0 {
@@ -190,7 +233,7 @@ export Matcher.Captures(&self): []u32 from self {
     return self.best[..]
 }
 
-/// Steps taken since `Begin`.
+/// Steps taken since `Begin` (13 9.5).
 export Matcher.StepCount(&self): u64 {
     return self.steps
 }

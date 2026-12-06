@@ -5,10 +5,12 @@
 // How: effect metadata is packed into small enums and a 64-bit LocSet bitmask so
 // alias checks are single bitwise ANDs and conservative defaults cover unknown calls.
 
-/// A node's effect class. The payload of each class lives in the node: the location set of `Read` and
+// Effect classes, call flags, check kinds and abstract location sets of Helios IR.
+
+/// A node's effect class (12 5.2). The payload of each class lives in the node: the location set of `Read` and
 /// `Write` (and the may-write set of `Call`), the call flags of `Call`, the check kind of `Check`.
 export enum Effect: u8 {
-    /// No memory access and cannot leave the code (when the op is pure).
+    /// No memory access, cannot leave the code (J30 when the op is pure).
     Pure
     /// Reads the abstract locations of the node's set.
     Read
@@ -16,7 +18,7 @@ export enum Effect: u8 {
     Write
     /// Allocates in the nursery; a safepoint on the slow path.
     Alloc
-    /// Calls out of the code, with the node's flags; writes the node's set and every typed-array class.
+    /// Calls out of the code, with the node's flags; writes the node's set, and every typed-array class.
     Call
     /// May exit eagerly, with the node's check kind and frame state.
     Check
@@ -48,34 +50,34 @@ export EffectFromName(s: str): ?Effect {
     return none
 }
 
-/// Call flag: the call may collect (a safepoint). The bits mirror oct_front.spectrum's effect bits
+/// Call flag: the call may collect (a safepoint; CT2.4, CT3.1). The bits mirror oct_front.spectrum's effect bits
 /// (`EffMayCollect`, `EffMayThrow`, `EffMayRunScript`, `EffMayBreakAssumption`) at positions of their own.
 export const CallMayCollect: u8 = 1 << 0
-/// Call flag: the call may return the EXC or TERM sentinel.
+/// Call flag: the call may return the EXC or TERM sentinel (CT9.1).
 export const CallMayThrow: u8 = 1 << 1
 /// Call flag: the call may run script.
 export const CallMayRunScript: u8 = 1 << 2
-/// Call flag: the call may break an assumption, so a post-call check follows it.
+/// Call flag: the call may break an assumption (CT12.6), so a post-call check follows it.
 export const CallMayBreakAssumption: u8 = 1 << 3
-/// Every call flag: conservative default for generic or unknown calls.
+/// Every call flag: the generic `Otherwise` call of 12 5.7, or a call nothing is known of.
 export const CallAll: u8 = CallMayCollect | CallMayThrow | CallMayRunScript | CallMayBreakAssumption
 
-/// Store flag (the flags byte of a `Write` node): the store writes a reference and takes a write barrier.
+/// Store flag (the flags byte of a `Write` node): the store writes a reference and takes CT6's barrier.
 export const StoreBarrier: u8 = 1 << 0
-/// Store flag: an initializing store into an object allocated in this code with no intervening safepoint,
-/// allowing the write barrier to be skipped.
+/// Store flag: an initializing store into an object this code allocated with no safepoint between, which 02 BR4
+/// lets skip the barrier.
 export const StoreInit: u8 = 1 << 1
-/// Store flag: writes to a `SharedStruct` or `SharedArray` slot and requires a dominating value-shareability
-/// guard. Uses bit 4 so `flags` never overlaps `CallMay*` bits 0..3 (`CheckAssume`).
+/// Store flag: writes to a `SharedStruct` or `SharedArray` slot and requires a dominating A13 value-shareability
+/// guard (`04 5.1`, `O12A`). Uses bit 4 so `flags` never overlaps `CallMay*` bits 0..3 (`CheckAssume`).
 export const StoreSharedStruct: u8 = 1 << 4
-/// Load flag: reads from shared memory (`SharedStruct` / `SharedArray` / `SharedArrayBuffer`) subject to
-/// no-duplication and seq-cst barrier rules. Uses bit 5 so `flags` never overlaps `CallMay*` bits 0..3.
+/// Load flag: reads from shared memory (`SharedStruct` / `SharedArray` / `SharedArrayBuffer`) subject to A36
+/// no-duplication and seq-cst barrier rules (`04 14.7`, `O12A`). Uses bit 5 so `flags` never overlaps `CallMay*` bits 0..3.
 export const LoadSharedMem: u8 = 1 << 5
 
-/// The kind of a `Check` node or an `Exit` terminator: a feedback ledger bit position (`TierUp` is not a guard).
-/// Used by `Check` nodes, guards, and `Exit` terminators.
+/// The kind of a `Check` node or an `Exit` terminator: a ledger bit position (12 5.4's table, in its order; the list
+/// is a target, extended by decision). `TierUp` is not a guard (8.2).
 export enum CheckKind: u8 {
-    /// The value is an int32.
+    /// The value is an int32 (tag test, V4).
     Int32
     /// The value is a number.
     Number
@@ -89,7 +91,7 @@ export enum CheckKind: u8 {
     Object
     /// The shape id is one of one to four ids.
     Shape
-    /// The elements kind byte equals the expected kind.
+    /// The elements kind byte equals a kind (01 E4).
     ElementsKind
     /// `0 <= i < length`, unsigned.
     Bounds
@@ -111,11 +113,11 @@ export enum CheckKind: u8 {
     CaseMiss
     /// An IC stub the site has not seen.
     IcMiss
-    /// Never true: a block whose bytecode never ran.
+    /// Never true: a block whose bytecode never ran (5.3).
     Unreached
-    /// A hoisted check failed in a preheader.
+    /// A hoisted check failed in a preheader (6.8).
     Hoist
-    /// Tier-up back-edge exit; not a guard and sets no ledger bit.
+    /// The "leave" back-edge exit of 8.2; not a guard, sets no ledger bit.
     TierUp
 }
 
@@ -160,7 +162,7 @@ export CheckKindFromName(s: str): ?CheckKind {
     return none
 }
 
-/// The value classes `TagTest` and `CheckTag` test (the immediate of both) over NaN-boxed tags.
+/// The value classes `TagTest` and `CheckTag` test (the immediate of both), over 01 V4's tags.
 export enum TagKind: u8 {
     /// An int32 value word.
     Int32
@@ -186,9 +188,9 @@ export enum TagKind: u8 {
     Boolean
     /// The hole special.
     Hole
-    /// The EXC or TERM sentinel.
+    /// The EXC or TERM sentinel (CT9.1).
     Sentinel
-    /// The TERM sentinel.
+    /// The TERM sentinel (CT11.3).
     Term
     /// Any cage reference (object, string, symbol, BigInt).
     Reference
@@ -197,7 +199,7 @@ export enum TagKind: u8 {
 /// Number of `TagKind` variants.
 export const TagKindCount: int = 15
 
-/// A comparison code: the immediate of `Refine` (on the node's path, `x <code> y` holds).
+/// A comparison code: the immediate of `Refine` (6.8: on the node's path, `x <code> y` holds).
 export enum CmpCode: u8 {
     /// Equal.
     Eq
@@ -217,7 +219,7 @@ export enum CmpCode: u8 {
     ULe
 }
 
-/// The lane shape of a vector op (the immediate of every `Vec*` op).
+/// The lane shape of a vector op (the immediate of every `Vec*` op; 12 6.10).
 export enum Lanes: u8 {
     /// Four int32 lanes (SSE2).
     I32x4
@@ -237,25 +239,25 @@ export enum Lanes: u8 {
     U8x32
 }
 
-/// An abstract location set: a 64-bit set of location classes, so union is bitwise OR and may-alias is AND.
+/// An abstract location set (12 5.2): a 64-bit set of location classes, so union is an or and may-alias an and.
 /// Classes: bits 0 to 31 are field classes, a hash of (shape family, field offset); bits 32 to 43 the elements of
-/// the non-typed elements kinds (kinds 0 to 11); bits 44 to 55 the typed-array views (kinds 12
+/// the non-typed elements kinds (01 E4's kinds 0 to 11); bits 44 to 55 the typed-array views of E4's typed kinds 12
 /// to 23; bit 56 the realm's global cells; bit 57 array lengths; bit 58 buffer state (detach and resize); bit 59 the
 /// Lumen frame's cells (`OsrValue`). Two distinct fields may share a class, which only loses precision: may-alias
 /// stays sound. The empty set names immutable memory (string contents, shapes), which no write reaches.
-///
+
 /// Soundness needs one class per location: two accesses of one word under classes that do not alias are a missed
 /// alias, a miscompile in load forwarding. So every access of a location takes the class the rule below gives it,
 /// whatever the access's own shape knowledge:
 ///   - a header word of word 0 or word 1 (the shape id at byte 0, the kind byte at 4, the elements and overflow
-///     references at 8 and 12) is in every shape family: it takes family 0, `Field(0, offset)`;
+///     references at 8 and 12; 01 O1, O2) is in every shape family: it takes family 0, `Field(0, offset)`;
 ///   - an elements store's length takes `Lengths`, never a field class; a typed array's attachment and length
 ///     `BufferState`;
 ///   - elements take `Elements(kind)`, which covers every kind that shares the store's layout, and typed-array data
 ///     every typed class (views of two kinds may share one buffer);
 ///   - memory with no class of its own (validity cells, the dependency byte, trusted tables) keeps `Unknown`.
 /// A `Call` and an `Atomic` node write every typed-array class whatever their sets say, since no buffer is proved
-/// unshared: a pass reads a call's set as `locs.Union(TypedArrays())`.
+/// unshared: a pass reads a call's set as `locs.Union(TypedArrays)`.
 export struct LocSet {
     /// The class bits.
     export bits: u64
@@ -279,10 +281,10 @@ export LocSet.Field(family: u32, offset: u32): LocSet {
     return LocSet(bits: u64(1) << (h >> 59))
 }
 
-/// The elements an access of elements kind `kind` may touch: for a lattice kind (0 to 7) both packed and holey
-/// variants of its cell type (since a store transitions between them in place); for
+/// The elements an access of elements kind `kind` (01 E4) may touch: for a lattice kind (0 to 7) both kinds of its
+/// cell type, since packed and holey share a store and a store changes between them in place (E4, E5); for
 /// Dictionary, MappedArguments, StringWrapper and None (8 to 11) the kind's own class; for a typed kind (12 to 23)
-/// every typed-array class (since views of two kinds may share one buffer); any other kind every elements and
+/// every typed-array class, since views of two kinds may share one buffer (TA1); any other kind every elements and
 /// view class.
 export LocSet.Elements(kind: u8): LocSet {
     if kind < 8 {
@@ -297,7 +299,7 @@ export LocSet.Elements(kind: u8): LocSet {
     return LocSet(bits: 0x00FF_FFFF_0000_0000)
 }
 
-/// Every typed-array view class (kinds 12 to 23).
+/// Every typed-array view class (E4's kinds 12 to 23).
 export LocSet.TypedArrays(): LocSet {
     return LocSet(bits: 0x00FF_F000_0000_0000)
 }
@@ -340,4 +342,97 @@ export LocSet.IsEmpty(self): bool {
 /// True when `self` is every location.
 export LocSet.IsUnknown(self): bool {
     return self.bits == 0xFFFF_FFFF_FFFF_FFFF
+}
+
+/// `self` with the coarse global-cells bit cleared, for passes that track global slots precisely via `GlobalSlotSet`.
+export LocSet.WithoutGlobals(self): LocSet {
+    return LocSet(bits: self.bits & ~LocSet.Globals().bits)
+}
+
+/// Maximum distinct global slot IDs tracked precisely by `GlobalSlotSet` before widening soundly to `all`.
+export const GlobalSlotSetCap: int = 16
+
+/// Per-slot global-cell write set: tracks exact `Op.StoreGlobal(slot)` targets up to `GlobalSlotSetCap`,
+/// widening soundly to `all = true` on overflow or any non-`StoreGlobal` write/call whose `LocSet` may alias
+/// `LocSet.Globals()`. Two distinct `StoreGlobal(slotA)` / `LoadGlobal(slotB)` accesses (`slotA != slotB`) never
+/// alias while `all == false`, while calls and generic/raw writes conservatively alias every global slot.
+export struct GlobalSlotSet {
+    /// True when every global slot may be written (call, generic/raw write, or > `GlobalSlotSetCap` slots).
+    export all: bool
+    /// Number of valid distinct slot IDs in `slots[0..int(n)]` when `!all`.
+    export n: u8
+    /// Distinct written global slot IDs.
+    export slots: [GlobalSlotSetCap]u64
+}
+
+/// Empty global write set: no global slot written.
+export GlobalSlotSet.Empty(): GlobalSlotSet {
+    return GlobalSlotSet(all: false, n: 0, slots: [0; GlobalSlotSetCap])
+}
+
+/// Universal global write set: every global slot may be written.
+export GlobalSlotSet.All(): GlobalSlotSet {
+    return GlobalSlotSet(all: true, n: 0, slots: [0; GlobalSlotSetCap])
+}
+
+/// Global write set containing only exact global `slot`.
+export GlobalSlotSet.Single(slot: u64): GlobalSlotSet {
+    var s := GlobalSlotSet.Empty()
+    s.slots[0] = slot
+    s.n = 1
+    return s
+}
+
+/// Records a write to exact global `slot` (widens to `all` past `GlobalSlotSetCap` distinct slots).
+export GlobalSlotSet.AddSlot(mut self, slot: u64) {
+    if self.all {
+        return
+    }
+    cnt := int(self.n)
+    for i in 0..cnt {
+        if self.slots[i] == slot {
+            return
+        }
+    }
+    if cnt >= GlobalSlotSetCap {
+        self.all = true
+        return
+    }
+    self.slots[cnt] = slot
+    self.n = Trunc[u8](cnt + 1)
+}
+
+/// Records a conservative write that may touch any global slot.
+export GlobalSlotSet.AddAll(mut self) {
+    self.all = true
+}
+
+/// Union of `self` and `other`.
+export GlobalSlotSet.Union(self, other: GlobalSlotSet): GlobalSlotSet {
+    if self.all || other.all {
+        return GlobalSlotSet.All()
+    }
+    var out := self
+    for i in 0..int(other.n) {
+        out.AddSlot(other.slots[i])
+    }
+    return out
+}
+
+/// True when `self` may write global `slot`.
+export GlobalSlotSet.MayAliasSlot(&self, slot: u64): bool {
+    if self.all {
+        return true
+    }
+    for i in 0..int(self.n) {
+        if self.slots[i] == slot {
+            return true
+        }
+    }
+    return false
+}
+
+/// True when no global slot is recorded as written.
+export GlobalSlotSet.IsEmpty(&self): bool {
+    return !self.all && self.n == 0
 }

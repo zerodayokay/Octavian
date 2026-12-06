@@ -2,10 +2,40 @@
 // What: `BceProofKind`, `BceProof`, `BceBounds`, `BceBoundsOf`, `BceFacts` (`Build`, `Start`, `LoopWrites`), `Bce` (`New`, `Proofs`, `CheckCount`, `SteppedPass`), and `BceRun`.
 // How: Proves index safety via range intervals, monotonic +1 induction variables, or bounded ABCD difference-constraint search (`bce_abcd.mk`), recording each removal in `BceProof` for post-pass verification (`BceRecheck`); unremoved IV-indexed checks in preheadered loops are hoisted (`bce_hoist.mk`) while leaving cage masks untouched.
 
+// Bounds-check elimination, Helios O2's pipeline step 7 after range
+// analysis (rng_analysis.mk). A `Bounds` check is `CheckBounds(i, len)` or, after the skeleton split, `Guard` of kind
+// `Bounds` on `Uint32Lt(Int32ToUint32(i), len)` (or on `Uint32Lt(u, len)` of a uint32 `u`); it passes when the index,
+// as a uint32, is below the length. The pass removes one only by 6.8's three proofs, for the exact values it tests:
+
+//   1. Interval: the index's interval is non-negative and below the length's least value.
+//   2. Induction: the index is a basic induction variable (iv.mk) from a start proven non-negative, stepping by +1,
+//      in a loop whose exit test `i < n` stays in the loop on an edge that dominates the check and every latch (so i
+//      never wraps), with n <= len proven: by intervals, by n and len being one value, or by len being a reload in
+//      the loop of the load n is, with nothing in the loop that may write its class, detach or resize the buffer
+//      (a `Write` or `Call` whose location set meets the length's or the buffer state's), and nothing between n's
+//      load and the loop's entry that may (bce_proofs.mk).
+//   3. ABCD: a demand-driven search over difference constraints `v <= w + c` from refinements, adds and phis proves
+//      `i - len <= -1`, within 1,000 steps (a target), and the index's interval is non-negative (bce_abcd.mk).
+
+// Facts come only from range analysis, validated refinement nodes and induction variables, never from another
+// check, so no proof rests on a check that is itself removed. Each removal records its proof (`BceProof`), which
+// J34's verifier row re-checks on the graph after the pass (`BceRecheck`; `oct_jit.verify`'s rows_bce.mk).
+
+// A check no proof removes, whose index is such an induction variable but whose length is not proven, is hoisted
+// when its loop has a preheader and its length and bound are available there: one `Guard` of kind `Hoist` in the
+// preheader, `n <= start || (n - 1) <u len`, at the check's site, with the loop entry's frame state (the header's,
+// from the loop's `Poll`, its phis read on the entry edge); checks of one loop with one bound, start and length share
+// it (bce_hoist.mk). The pass never touches the Cage's `CageMask` or `IndexClamp` nodes (J35): a wrong proof can read a
+// wrong element inside the cage, never outside it.
+
+// Cost. Building the facts is range analysis's and the loop tree's O(nodes + edges) plus O(body nodes x depth) for
+// each loop's written classes (range analysis stepped in the pass's first steps); each check then costs O(1) for proofs 1 and 2, at most 1,000 search steps for proof 3,
+// and O(hoisted guards of its loop) for hoisting. One unit of step budget is one check.
+
 import helios_ir
 import layout
 
-/// Which bounds-check elimination proof removed a check.
+/// Which of 6.8's proofs removed a check.
 export enum BceProofKind: u8 {
     /// Proof 1: the intervals.
     Interval
@@ -17,7 +47,7 @@ export enum BceProofKind: u8 {
     Hoist
 }
 
-/// One removed check's recorded proof: the removed node, whose operands are the values it tested, and the facts
+/// One removed check's recorded proof (J34): the removed node, whose operands are the values it tested, and the facts
 /// its proof used.
 export struct BceProof {
     /// The removed check (removed from its block; its operands still name what it tested).
@@ -95,7 +125,7 @@ export BceBoundsOf(g: &helios_ir.Graph, n: helios_ir.NodeId): ?BceBounds {
 }
 
 /// The facts every proof reads, built from one graph: the ranges, the orders, the loop tree, the induction variables
-/// and the classes each loop may write. The pass and the post-pass verifier build their own.
+/// and the classes each loop may write. The pass and J34's verifier row build their own.
 export view struct BceFacts {
     /// Range analysis's result.
     export ranges: RangeAnalysis
@@ -111,7 +141,7 @@ export view struct BceFacts {
     writes: mut []helios_ir.LocSet
 }
 
-/// Builds the facts of `g` in `a`, range analysis run to its end (for standalone proof verification).
+/// Builds the facts of `g` in `a`, range analysis run to its end (what J34's row calls).
 export BceFacts.Build(a: &Arena, g: &helios_ir.Graph): layout.CompileError!BceFacts from a {
     var f := try BceFacts.Start(a, g)
     for !f.ranges.Advance(g, DefaultStepBudget) {
@@ -119,7 +149,7 @@ export BceFacts.Build(a: &Arena, g: &helios_ir.Graph): layout.CompileError!BceFa
     return f
 }
 
-/// Builds the facts of `g` in `a` with range analysis started but not run: the pass steps it under the compile budget.
+/// Builds the facts of `g` in `a` with range analysis started but not run: the pass steps it (12 8.3).
 export BceFacts.Start(a: &Arena, g: &helios_ir.Graph): layout.CompileError!BceFacts from a {
     ranges := try RangeAnalysis.New(a, g)
     rpo := try helios_ir.ComputeRpo(g, a)
@@ -150,10 +180,15 @@ export BceFacts.LoopWrites(&self, l: LoopId): helios_ir.LocSet {
 }
 
 // The locations a `Write` or `Call` node may touch: a `Call` and an `Atomic` node write every typed-array class
-// whatever their sets say (no buffer is proved unshared), and a non-Poll call that may run script may write anything.
+// whatever their sets say, and a non-Poll call that may run script may write anything.
 BceWriteLocs(nd: &helios_ir.Node): helios_ir.LocSet {
     if nd.effect == helios_ir.Effect.Call {
-        if nd.op != helios_ir.Op.Poll && (nd.flags & helios_ir.CallMayRunScript) != 0 {
+        if nd.op == helios_ir.Op.Poll {
+            // `Op.Poll` is a GC/watchdog safepoint, never a JS
+            // mutation on fields, elements, or globals, even when `BuildPass.BackEdge` leaves `locs == Unknown`.
+            return helios_ir.LocSet.TypedArrays()
+        }
+        if (nd.flags & helios_ir.CallMayRunScript) != 0 {
             return helios_ir.LocSet.Unknown()
         }
         return nd.locs.Union(helios_ir.LocSet.TypedArrays())
@@ -196,7 +231,7 @@ export Bce.New(a: &Arena, g: &helios_ir.Graph): layout.CompileError!Bce from a {
     return Bce(facts: facts, checks: checks[0..k], next: 0, proofs: List[BceProof].New(a), hoisted: List[BceHoisted].New(a), search: search, scratch: List[helios_ir.NodeId].New(a))
 }
 
-/// The proofs of the checks removed so far, in removal order (for post-pass re-checking).
+/// The proofs of the checks removed so far, in removal order (J34's row re-checks them).
 export Bce.Proofs(&self): []BceProof from self {
     return self.proofs.Items()
 }
@@ -256,7 +291,7 @@ Bce.Decide(mut self, g: mut helios_ir.Graph, n: helios_ir.NodeId): layout.Compil
     try g.Remove(n)
 }
 
-/// Runs bounds-check elimination over `g` in `a`: `RangeRefine`, then `Bce`, each stepped with `budget`, and returns the recorded
+/// Runs 6.8 over `g` in `a`: `RangeRefine`, then the pass, each stepped with `budget`, and returns the recorded
 /// proofs of the removed checks.
 export BceRun(a: &Arena, g: mut helios_ir.Graph, budget: int): layout.CompileError![]BceProof from a {
     var refine := try RangeRefine.New(a, &*g)

@@ -26,7 +26,7 @@ export Cells.SpanIn(&self, s: Resolved): ?Span {
         return some(self.FlatSpan(s.idx))
     }
     if s.form == FormSlice {
-        // The parent may have been interned since: its atom holds the same bytes at the same offsets.
+        // The parent may have been interned since (T14): its atom holds the same bytes at the same offsets.
         parent := self.FlatSpan(self.Unthin(self.Ref(s.idx)))
         return some(Span(idx: parent.idx, size: parent.size, off: OffData +% u64(self.Word3(s.idx)), len: u64(self.ByteLen(s.idx))))
     }
@@ -38,7 +38,7 @@ export Cells.SpanOf(&self, idx: u32): ?Span {
     return self.SpanIn(self.Resolve(idx))
 }
 
-/// T9's validator over a span, in place; false when cell verification rejects its cell.
+/// T9's validator over a span, in place; false when HV4 refuses its cell.
 export Cells.ValidSpan(&self, s: Span): bool {
     b := self.SpanBytes(s) else {
         return false
@@ -69,7 +69,7 @@ StrHeap.AllocFlat(mut self, byte_len: u64, units: u64, flags: u8): OutOfMemory!u
     return idx
 }
 
-/// The flags a summary gives.
+/// The flags a summary gives (01 6.1).
 SummaryFlags(s: Summary): u8 {
     var f: u8 = 0
     if s.ascii {
@@ -81,7 +81,7 @@ SummaryFlags(s: Summary): u8 {
     return f
 }
 
-/// Makes a private flat string of host bytes `b` (host input is validated and refused past the length limit before
+/// Makes a private flat string of host bytes `b` (T9: host input is validated; T10: refused past the limit before
 /// anything is allocated).
 export StrHeap.NewFlat(mut self, b: []u8): StrError!u32 {
     if !Valid(b) {
@@ -98,7 +98,84 @@ export StrHeap.NewFlat(mut self, b: []u8): StrError!u32 {
     return idx
 }
 
-/// `Summarize` over a span, in place; an empty summary when cell verification rejects its cell.
+/// Writes little-endian `v` into `dst[off..off+4]`.
+WriteLeU32(dst: mut []u8, off: int, v: u32) {
+    dst[off] = Trunc[u8](v)
+    dst[off + 1] = Trunc[u8](v >> 8)
+    dst[off + 2] = Trunc[u8](v >> 16)
+    dst[off + 3] = Trunc[u8](v >> 24)
+}
+
+/// Makes a private flat string of pure ASCII bytes `b` (all bytes < 0x80), skipping redundant `Valid` and `Summarize`
+/// passes while enforcing T10's length limit and asserting T9 in non-Release builds.
+export StrHeap.NewFlatTrustedAscii(mut self, b: []u8): StrError!u32 {
+    n := Cast[u64](b.Len())
+    if n > tuning.StringMaxUnits {
+        fail StringTooLong
+    }
+    if build.Profile != build.ProfileKind.Release {
+        // INVARIANT T9: caller guarantees all bytes are pure ASCII (< 0x80), so units == byte_len and valid UTF-8.
+        Assert(Summarize(b).ascii)
+    }
+    size := FlatCellSize(n)
+    placed := try self.AllocPrivate(size, FormFlat, FlagAscii | FlagUtf8, 0)
+    idx := placed.idx
+    cl := self.Cells()
+    n32 := Trunc[u32](n)
+    // Tiny flat strings (<= 8 bytes, fixed 32-byte cell): 24-byte stack pack, 1 HV4 check.
+    if b.Len() <= 8 {
+        var pack: [24]u8 = [0; 24]
+        WriteLeU32(mut pack[..], 0, n32)
+        WriteLeU32(mut pack[..], 8, n32)
+        for i in 0..b.Len() {
+            pack[16 + i] = b[i]
+        }
+        _ = cl.bt.CellWriteBytes(cl.c, idx, FixedCellBytes, 8, pack[0..24])
+        cl.CheckCreated(idx)
+        return idx
+    }
+    // Short flat strings (9..40 bytes, cell <= 64 bytes): write header words 1-2, data bytes, and zero tail in ONE
+    // checked `CellWriteBytes` call (1 HV4 check instead of 6).
+    if b.Len() <= 40 {
+        var pack: [56]u8 = [0; 56]
+        WriteLeU32(mut pack[..], 0, n32)
+        WriteLeU32(mut pack[..], 8, n32)
+        if b.Len() > 0 {
+            (mut pack[16..16 + b.Len()]).CopyFrom(b)
+        }
+        body_len := Cast[int](size -% 8)
+        _ = cl.bt.CellWriteBytes(cl.c, idx, size, 8, pack[0..body_len])
+        cl.CheckCreated(idx)
+        return idx
+    }
+    var hdr: [16]u8 = [0; 16]
+    WriteLeU32(mut hdr[..], 0, n32)
+    WriteLeU32(mut hdr[..], 8, n32)
+    _ = cl.bt.CellWriteBytes(cl.c, idx, size, 8, hdr[0..16])
+    if (n & 7) != 0 {
+        cl.ZeroTail(idx, size)
+    }
+    cl.WriteBytes(idx, size, OffData, b)
+    cl.CheckCreated(idx)
+    return idx
+}
+
+/// Makes a private flat string of already-canonical WTF-8 bytes `b` (T5, T9), skipping redundant `Valid` while still
+/// computing exact UTF-16 units and flags via `Summarize` and checking T9 in non-Release builds.
+export StrHeap.NewFlatTrustedWtf8(mut self, b: []u8): StrError!u32 {
+    sum := Summarize(b)
+    if sum.units > tuning.StringMaxUnits {
+        fail StringTooLong
+    }
+    n := Cast[u64](b.Len())
+    idx := try self.AllocFlat(n, sum.units, SummaryFlags(sum))
+    cl := self.Cells()
+    cl.WriteBytes(idx, FlatCellSize(n), OffData, b)
+    cl.CheckCreated(idx)
+    return idx
+}
+
+/// `Summarize` over a span, in place; an empty summary when HV4 refuses its cell.
 Cells.SummarizeSpan(&self, s: Span): Summary {
     b := self.SpanBytes(s) else {
         return Summary(units: 0, ascii: true, utf8: true)

@@ -3,31 +3,342 @@
 // How: Implements ECMA-262 25.5.4.3 and 25.5.4.4, copying unescaped runs in bulk, escaping controls and lone WTF-8 surrogates as `\udXXX`, and rejoining surrogate pairs split across leaf pieces.
 
 import builtins.array
+import oct_base.num
+import oct_heap.cage
+import oct_heap.trusted
 import oct_heap.word
 import oct_object.string
 import runtime
+import std.math
+import std.simd
 
-/// Bytes read from a leaf at a time (on the stack).
-const PieceBytes: int = 512
+// QuoteJSONString (ECMA-262 25.5.4.3) and arena-backed direct-slice JSON output buffer (`JsonBuf`): runs of bytes that
+// need no escape are scanned with 16-lane `std.simd` vectors and bulk-copied directly into `JsonBuf.buf` (zero
+// cross-package `List[u8]` call overhead), converting once at the end via `NewFlatTrustedAscii` / `NewFlatTrustedWtf8`.
+// Flat ASCII strings <= 8 bytes are read via one 32-byte `CellReader` + single 64-bit load (`r.Value(24)`). Ropes are
+// walked leaf by leaf in place without flattening, rejoining any surrogate pair split across leaf boundaries.
 
 /// Lowercase hexadecimal digits (UnicodeEscape step 3: lowercase).
 const Hex: str = "0123456789abcdef"
 
-/// The quoting state across pieces: a lone high surrogate that ended the last piece, held back in case the next piece
-/// starts with its low half.
+/// Two-digit decimal lookup table for fast base-10 integer formatting (100 pairs = 200 bytes).
+const DigitPairs: str = "00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899"
+
+/// Arena-backed growable byte buffer with direct mutable slice access (zero cross-package `List` overhead on appends).
+view struct JsonBuf {
+    buf: mut []u8
+    len: int
+    a: &Arena
+    ascii: bool
+}
+
+/// Creates a new `JsonBuf` backed by arena `a` with initial capacity `init_cap`.
+NewJsonBuf(a: &Arena, init_cap: int): OutOfMemory!JsonBuf from a {
+    b := try a.Slice[u8](init_cap)
+    return JsonBuf(buf: b, len: 0, a: a, ascii: true)
+}
+
+/// Current byte length.
+JsonBuf.Len(&self): int {
+    return self.len
+}
+
+/// Current written bytes as a shared slice.
+JsonBuf.Slice(&self): []u8 from self {
+    return self.buf[0..self.len]
+}
+
+/// Resets length to 0 while keeping backing capacity.
+JsonBuf.Clear(mut self) {
+    self.len = 0
+}
+
+/// Truncates length to `n` (`0 <= n <= self.len`).
+JsonBuf.Truncate(mut self, n: int) {
+    if n >= 0 && n < self.len {
+        self.len = n
+    }
+}
+
+/// Grows `self.buf` to hold at least `self.len + need` bytes.
+JsonBuf.Grow(mut self, need: int): OutOfMemory!void {
+    cur := self.buf.Len()
+    if need > 0x7FFF_FFFF - self.len {
+        fail OutOfMemory
+    }
+    want := self.len + need
+    var next := if cur < 256 { 256 } else { cur * 2 }
+    if next < want {
+        next = want
+    }
+    nb := try self.a.Slice[u8](next)
+    if self.len > 0 {
+        (mut nb[0..self.len]).CopyFrom(self.buf[0..self.len])
+    }
+    self.buf = nb
+}
+
+/// Ensures at least `need` free bytes remain at the end of `self.buf`.
+JsonBuf.Ensure(mut self, need: int): OutOfMemory!void {
+    if need > self.buf.Len() - self.len {
+        try self.Grow(need)
+    }
+}
+
+/// Appends one ASCII byte.
+JsonBuf.PushByte(mut self, b: u8): OutOfMemory!void {
+    if self.len == self.buf.Len() {
+        try self.Grow(1)
+    }
+    self.buf[self.len] = b
+    self.len += 1
+}
+
+/// Appends raw ASCII bytes `bs` directly into `self.buf`.
+JsonBuf.AppendAsciiBytes(mut self, bs: []u8): OutOfMemory!void {
+    k := bs.Len()
+    if k == 0 {
+        return
+    }
+    if k > self.buf.Len() - self.len {
+        try self.Grow(k)
+    }
+    (mut self.buf[self.len..self.len + k]).CopyFrom(bs)
+    self.len += k
+}
+
+/// Appends ASCII string literal `s`.
+JsonBuf.AppendAscii(mut self, s: str): OutOfMemory!void {
+    try self.AppendAsciiBytes(s.AsBytes())
+}
+
+/// Appends `"true"` in 4 direct byte stores.
+JsonBuf.AppendTrue(mut self): OutOfMemory!void {
+    if 4 > self.buf.Len() - self.len {
+        try self.Grow(4)
+    }
+    p := self.len
+    self.buf[p] = 0x74
+    self.buf[p + 1] = 0x72
+    self.buf[p + 2] = 0x75
+    self.buf[p + 3] = 0x65
+    self.len = p + 4
+}
+
+/// Appends `"false"` in 5 direct byte stores.
+JsonBuf.AppendFalse(mut self): OutOfMemory!void {
+    if 5 > self.buf.Len() - self.len {
+        try self.Grow(5)
+    }
+    p := self.len
+    self.buf[p] = 0x66
+    self.buf[p + 1] = 0x61
+    self.buf[p + 2] = 0x6C
+    self.buf[p + 3] = 0x73
+    self.buf[p + 4] = 0x65
+    self.len = p + 5
+}
+
+/// Appends `"null"` in 4 direct byte stores.
+JsonBuf.AppendNull(mut self): OutOfMemory!void {
+    if 4 > self.buf.Len() - self.len {
+        try self.Grow(4)
+    }
+    p := self.len
+    self.buf[p] = 0x6E
+    self.buf[p + 1] = 0x75
+    self.buf[p + 2] = 0x6C
+    self.buf[p + 3] = 0x6C
+    self.len = p + 4
+}
+
+/// Appends canonical WTF-8 bytes `bs`, rejoining a lone high surrogate at the end of `self` with a lone low surrogate
+/// at the start of `bs` (01 T5, e.g. repeated non-ASCII `space` gaps in `JSON.stringify`).
+JsonBuf.AppendWtf8(mut self, bs: []u8): OutOfMemory!void {
+    if bs.Len() == 0 {
+        return
+    }
+    var rest := bs
+    n := self.len
+    if !self.ascii && n >= 3 && string.StartsWithLow(rest) {
+        if string.EndsWithHigh(self.buf[n - 3..n]) {
+            var four: [4]u8 = [0; 4]
+            string.JoinPair(self.buf[n - 3..n], rest[0..3], mut four[0..4])
+            self.len = n - 3
+            try self.AppendAsciiBytes(four[0..4])
+            rest = rest[3..rest.Len()]
+        }
+    }
+    if rest.Len() > 0 {
+        try self.AppendAsciiBytes(rest)
+    }
+}
+
+/// Appends the raw bytes of JS string `idx` (used for `JSON.rawJSON` and `space` gap indentation) without flattening.
+JsonBuf.AppendRawString(mut self, cl: string.Cells, idx: u32): OutOfMemory!void {
+    s := cl.Resolve(idx)
+    if (cl.Flags(s.idx) & string.FlagAscii) == 0 {
+        self.ascii = false
+    }
+    if span := cl.SpanIn(s) {
+        if raw := cl.SpanBytes(span) {
+            try self.AppendWtf8(raw)
+        }
+        return
+    }
+    var leaves := string.NewLeaves(s.idx)
+    for {
+        span := leaves.Next(cl) else {
+            break
+        }
+        if raw := cl.SpanBytes(span) {
+            try self.AppendWtf8(raw)
+        }
+    }
+}
+
+/// Appends unsigned decimal `x0` directly into `self.buf` using a 2-digit table (zero stack buffer zeroing).
+JsonBuf.AppendU32(mut self, x0: u32): OutOfMemory!void {
+    if 10 > self.buf.Len() - self.len {
+        try self.Grow(10)
+    }
+    p := self.len
+    if x0 < 10 {
+        self.buf[p] = 0x30 + Trunc[u8](x0)
+        self.len = p + 1
+        return
+    }
+    pairs := DigitPairs.AsBytes()
+    if x0 < 100 {
+        r := Cast[int](x0) * 2
+        self.buf[p] = pairs[r]
+        self.buf[p + 1] = pairs[r + 1]
+        self.len = p + 2
+        return
+    }
+    if x0 < 10000 {
+        if x0 < 1000 {
+            q := x0 / 100
+            r := Cast[int](x0 -% q *% 100) * 2
+            self.buf[p] = 0x30 + Trunc[u8](q)
+            self.buf[p + 1] = pairs[r]
+            self.buf[p + 2] = pairs[r + 1]
+            self.len = p + 3
+            return
+        }
+        q := x0 / 100
+        r1 := Cast[int](q) * 2
+        r0 := Cast[int](x0 -% q *% 100) * 2
+        self.buf[p] = pairs[r1]
+        self.buf[p + 1] = pairs[r1 + 1]
+        self.buf[p + 2] = pairs[r0]
+        self.buf[p + 3] = pairs[r0 + 1]
+        self.len = p + 4
+        return
+    }
+    if x0 < 100000 {
+        // Common 5-digit range (10000..99999): 2 divisions, 5 direct stores!
+        hi := x0 / 10000
+        rem := x0 -% hi *% 10000
+        q := rem / 100
+        r1 := Cast[int](q) * 2
+        r0 := Cast[int](rem -% q *% 100) * 2
+        self.buf[p] = 0x30 + Trunc[u8](hi)
+        self.buf[p + 1] = pairs[r1]
+        self.buf[p + 2] = pairs[r1 + 1]
+        self.buf[p + 3] = pairs[r0]
+        self.buf[p + 4] = pairs[r0 + 1]
+        self.len = p + 5
+        return
+    }
+    var tmp: [10]u8 = [0; 10]
+    var pos := 10
+    var x := x0
+    for x >= 100 {
+        q := x / 100
+        r := Cast[int](x -% q *% 100) * 2
+        x = q
+        pos -= 2
+        tmp[pos] = pairs[r]
+        tmp[pos + 1] = pairs[r + 1]
+    }
+    if x >= 10 {
+        r := Cast[int](x) * 2
+        pos -= 2
+        tmp[pos] = pairs[r]
+        tmp[pos + 1] = pairs[r + 1]
+    } else {
+        pos -= 1
+        tmp[pos] = 0x30 + Trunc[u8](x)
+    }
+    cnt := 10 - pos
+    (mut self.buf[p..p + cnt]).CopyFrom(tmp[pos..10])
+    self.len = p + cnt
+}
+
+/// Appends signed 32-bit integer `n` directly into `self.buf` (100% identical to ECMA-262 `Number::toString`).
+JsonBuf.AppendInt32(mut self, n: i32): OutOfMemory!void {
+    if n >= 0 {
+        try self.AppendU32(Cast[u32](n))
+        return
+    }
+    try self.PushByte(0x2D)
+    try self.AppendU32(Cast[u32](0 - i64(n)))
+}
+
+/// Appends IEEE-754 double `n` per SerializeJSONProperty step 9 (`NaN` and infinities serialize as `"null"`).
+JsonBuf.AppendDouble(mut self, n: f64): OutOfMemory!void {
+    if math.IsNan(n) || math.IsInf(n) {
+        try self.AppendNull()
+        return
+    }
+    var tmp: [num.NumberStringCap]u8 = [0; num.NumberStringCap]
+    len := num.NumberToStringInto(mut tmp, n)
+    try self.AppendAsciiBytes(tmp[0..len])
+}
+
+/// Materializes the accumulated JSON output as one flat JS string via `NewFlatTrustedAscii` / `NewFlatTrustedWtf8`.
+JsonBuf.Finish(&self, env: mut runtime.Env): word.Value {
+    if self.len == 0 {
+        return word.EncodeStringUnchecked(env.names.empty)
+    }
+    bs := self.buf[0..self.len]
+    if self.ascii {
+        s := env.s.NewFlatTrustedAscii(bs) else err {
+            return array.StringFault(env, err)
+        }
+        return word.EncodeStringUnchecked(s)
+    }
+    s := env.s.NewFlatTrustedWtf8(bs) else err {
+        return array.StringFault(env, err)
+    }
+    return word.EncodeStringUnchecked(s)
+}
+
+/// The quoting state across rope leaves: a lone high surrogate that ended the last leaf, held back in case the next
+/// leaf starts with its low half.
 struct Quoter {
     carry: [3]u8
     has_carry: bool
 }
 
 // ECMA-262 25.5.4.4 UnicodeEscape (sec-unicodeescape)
-/// Writes `\u` and the four lowercase hex digits of code unit `c`.
-Escape(b: mut array.Builder, env: mut runtime.Env, c: u32): word.Value {
+/// Writes `\u` and the four lowercase hex digits of code unit `c` into `buf`.
+AppendUnicodeEscape(buf: mut JsonBuf, c: u32): OutOfMemory!void {
     // 1. Let n be the numeric value of C. 2. Assert: n <= 0xFFFF. 3. Let hex be the String representation of n,
     // formatted as a lowercase hexadecimal number. 4. Return "\u" and hex padded to four digits with "0".
+    if 6 > buf.buf.Len() - buf.len {
+        try buf.Grow(6)
+    }
     digits := Hex.AsBytes()
-    out := [u8(0x5C), 0x75, digits[Cast[int]((c >> 12) & 15)], digits[Cast[int]((c >> 8) & 15)], digits[Cast[int]((c >> 4) & 15)], digits[Cast[int](c & 15)]]
-    return b.Bytes(env, out[0..6])
+    p := buf.len
+    buf.buf[p] = 0x5C
+    buf.buf[p + 1] = 0x75
+    buf.buf[p + 2] = digits[Cast[int]((c >> 12) & 15)]
+    buf.buf[p + 3] = digits[Cast[int]((c >> 8) & 15)]
+    buf.buf[p + 4] = digits[Cast[int]((c >> 4) & 15)]
+    buf.buf[p + 5] = digits[Cast[int](c & 15)]
+    buf.len = p + 6
 }
 
 /// The surrogate code unit of a three-byte surrogate sequence.
@@ -50,26 +361,162 @@ ShortEscape(c: u8): ?u8 {
     }
 }
 
-/// Quotes the whole piece `p` (whole byte sequences), less a lone high surrogate at its end, which it holds in `q`.
-Quoter.Piece(mut self, b: mut array.Builder, env: mut runtime.Env, p: []u8): word.Value {
+/// Writes the JSON escape of ASCII byte `c` (`c < 0x20 || c == '"' || c == '\\'`).
+AppendAsciiEscape(buf: mut JsonBuf, c: u8): OutOfMemory!void {
+    if s := ShortEscape(c) {
+        if 2 > buf.buf.Len() - buf.len {
+            try buf.Grow(2)
+        }
+        p := buf.len
+        buf.buf[p] = 0x5C
+        buf.buf[p + 1] = s
+        buf.len = p + 2
+        return
+    }
+    try AppendUnicodeEscape(buf, u32(c))
+}
+
+/// Scans `raw[from..]` with 16-lane `std.simd` vectors for the first byte needing a JSON escape (`< 0x20`, `"`, `\`).
+/// Returns `raw.Len()` when no escape is needed. Valid for both ASCII and valid-UTF-8 strings (no lone surrogates).
+ScanAsciiClean(raw: []u8, from: int): int {
+    n := raw.Len()
+    var i := from
+    if i + 16 <= n {
+        v20 := simd.Vec[u8, 16].Splat(0x20)
+        vquot := simd.Vec[u8, 16].Splat(0x22)
+        vbs := simd.Vec[u8, 16].Splat(0x5C)
+        for i + 16 <= n {
+            v := simd.Vec[u8, 16].FromSlice(raw, i)
+            m := (v < v20) | (v == vquot) | (v == vbs)
+            if hit := m.FirstSet() {
+                return i + hit
+            }
+            i += 16
+        }
+    }
+    for i < n {
+        c := raw[i]
+        if c < 0x20 || c == 0x22 || c == 0x5C {
+            return i
+        }
+        i += 1
+    }
+    return n
+}
+
+/// Scans canonical WTF-8 `raw[from..]` with 16-lane `std.simd` vectors for the first `< 0x20`, `"`, `\`, or `0xED`
+/// (the only lead byte that can introduce a lone surrogate `ED A0..BF xx`).
+ScanWtf8Clean(raw: []u8, from: int): int {
+    n := raw.Len()
+    var i := from
+    if i + 16 <= n {
+        v20 := simd.Vec[u8, 16].Splat(0x20)
+        vquot := simd.Vec[u8, 16].Splat(0x22)
+        vbs := simd.Vec[u8, 16].Splat(0x5C)
+        ved := simd.Vec[u8, 16].Splat(0xED)
+        for i + 16 <= n {
+            v := simd.Vec[u8, 16].FromSlice(raw, i)
+            m := (v < v20) | (v == vquot) | (v == vbs) | (v == ved)
+            if hit := m.FirstSet() {
+                return i + hit
+            }
+            i += 16
+        }
+    }
+    for i < n {
+        c := raw[i]
+        if c < 0x20 || c == 0x22 || c == 0x5C || c == 0xED {
+            return i
+        }
+        i += 1
+    }
+    return n
+}
+
+// ECMA-262 25.5.4.3 QuoteJSONString (sec-quotejsonstring), step 2 over ASCII or valid-UTF-8 bytes
+/// Writes `raw` with JSON escapes into `buf`, bulk-copying clean runs scanned with SIMD.
+QuoteAsciiRun(buf: mut JsonBuf, raw: []u8): OutOfMemory!void {
+    n := raw.Len()
+    first := ScanAsciiClean(raw, 0)
+    if first == n {
+        try buf.AppendAsciiBytes(raw)
+        return
+    }
+    var run := 0
+    var i := first
+    for {
+        if i > run {
+            try buf.AppendAsciiBytes(raw[run..i])
+        }
+        try AppendAsciiEscape(buf, raw[i])
+        i += 1
+        run = i
+        if i >= n {
+            break
+        }
+        next := ScanAsciiClean(raw, i)
+        if next == n {
+            try buf.AppendAsciiBytes(raw[run..n])
+            break
+        }
+        i = next
+    }
+}
+
+// ECMA-262 25.5.4.3 QuoteJSONString (sec-quotejsonstring), step 2 over canonical WTF-8 bytes (may contain lone surrogates)
+/// Writes canonical WTF-8 `raw` with JSON escapes (including `\udXXX` for lone surrogates) into `buf`.
+QuoteWtf8Run(buf: mut JsonBuf, raw: []u8): OutOfMemory!void {
+    n := raw.Len()
+    var run := 0
+    var i := 0
+    for i < n {
+        hit := ScanWtf8Clean(raw, i)
+        if hit == n {
+            if run < n {
+                try buf.AppendAsciiBytes(raw[run..n])
+            }
+            return
+        }
+        c := raw[hit]
+        if c == 0xED {
+            if hit + 2 < n && raw[hit + 1] >= 0xA0 {
+                if hit > run {
+                    try buf.AppendAsciiBytes(raw[run..hit])
+                }
+                try AppendUnicodeEscape(buf, Surrogate(c, raw[hit + 1], raw[hit + 2]))
+                i = hit + 3
+                run = i
+            } else {
+                // Non-surrogate U+D000..U+D7FF (ED 80..9F xx): keep inside the bulk run.
+                i = hit + 3
+            }
+            continue
+        }
+        if hit > run {
+            try buf.AppendAsciiBytes(raw[run..hit])
+        }
+        try AppendAsciiEscape(buf, c)
+        i = hit + 1
+        run = i
+    }
+    if run < n {
+        try buf.AppendAsciiBytes(raw[run..n])
+    }
+}
+
+/// Quotes one rope leaf `p` (whole byte sequences), carrying any trailing lone high surrogate in `self`.
+Quoter.Piece(mut self, buf: mut JsonBuf, p: []u8): OutOfMemory!void {
     var start := 0
     var end := p.Len()
     if self.has_carry {
         self.has_carry = false
         if string.StartsWithLow(p) {
-            // A pair split across two leaves: its four bytes, unescaped.
             var four: [4]u8 = [0; 4]
             string.JoinPair(self.carry[0..3], p[0..3], mut four[0..4])
-            r := b.Bytes(env, four[0..4])
-            if word.IsSentinel(r) {
-                return r
-            }
+            try buf.AppendAsciiBytes(four[0..4])
             start = 3
         } else {
-            r := Escape(b, env, Surrogate(self.carry[0], self.carry[1], self.carry[2]))
-            if word.IsSentinel(r) {
-                return r
-            }
+            try AppendUnicodeEscape(buf, Surrogate(self.carry[0], self.carry[1], self.carry[2]))
         }
     }
     if end - start >= 3 && string.EndsWithHigh(p[start..end]) {
@@ -77,107 +524,145 @@ Quoter.Piece(mut self, b: mut array.Builder, env: mut runtime.Env, p: []u8): wor
         self.has_carry = true
         end -= 3
     }
-    return QuoteRun(b, env, p[start..end])
+    if start < end {
+        try QuoteWtf8Run(buf, p[start..end])
+    }
 }
 
-// ECMA-262 25.5.4.3 QuoteJSONString (sec-quotejsonstring), step 2 over a run of whole byte sequences
-/// Writes `p`'s code points, each escaped as the step's table says: bulk copies between escapes.
-QuoteRun(b: mut array.Builder, env: mut runtime.Env, p: []u8): word.Value {
-    var run := 0
-    var i := 0
-    for i < p.Len() {
-        c := p[i]
-        // a. If C is in the first column of Table 79 (backspace, tab, newline, form feed, carriage return, `"`, `\`):
-        // its escape. b. Else if C < 0x0020 or C is a leading or trailing surrogate: UnicodeEscape(C).
-        lone := c == 0xED && i + 2 < p.Len() && p[i + 1] >= 0xA0
-        if c >= 0x20 && c != 0x22 && c != 0x5C && !lone {
-            // c. Else: the code point's own code units, copied with the run.
-            i += Cast[int](string.SeqLen(c))
-            continue
-        }
-        r := b.Bytes(env, p[run..i])
-        if word.IsSentinel(r) {
-            return r
-        }
-        var e := word.True
-        if lone {
-            e = Escape(b, env, Surrogate(c, p[i + 1], p[i + 2]))
-            i += 3
-        } else {
-            if s := ShortEscape(c) {
-                pair := [u8(0x5C), s]
-                e = b.Bytes(env, pair[0..2])
+// ECMA-262 25.5.4.3 QuoteJSONString (sec-quotejsonstring)
+/// Fast-path quoting of JS string cell `idx`: handles `FormFlat` ASCII strings <= 8 bytes with ONE 32-byte `ReadCell`
+/// + single 64-bit data word load (zero `Resolve`/`SpanIn`/`CellBytes` calls), and `FormFlat` ASCII > 8 bytes with
+/// one `CellBytes` + SIMD scan; falls back to full `QuoteStringSlow` for thin/slice/rope/non-ASCII strings.
+QuoteStringFast(buf: mut JsonBuf, c: &cage.Cage, bt: &trusted.BlockTable, idx: u32): OutOfMemory!void {
+    if r := bt.ReadCell(c, idx, string.FixedCellBytes) {
+        form := r.U32(0)
+        flags := r.U8(4)
+        if form == string.FormFlat && (flags & string.FlagAscii) != 0 {
+            blen := r.U32(string.OffByteLen)
+            if blen <= 8 {
+                if 10 > buf.buf.Len() - buf.len {
+                    try buf.Grow(10)
+                }
+                start := buf.len
+                buf.buf[start] = 0x22
+                var w := r.Value(string.OffData)
+                var k: u32 = 0
+                var clean := true
+                for k < blen {
+                    ch := Trunc[u8](w)
+                    if ch < 0x20 || ch == 0x22 || ch == 0x5C {
+                        clean = false
+                        break
+                    }
+                    buf.buf[start + 1 + Cast[int](k)] = ch
+                    w = w >> 8
+                    k = k +% 1
+                }
+                if clean {
+                    buf.buf[start + 1 + Cast[int](blen)] = 0x22
+                    buf.len = start + 2 + Cast[int](blen)
+                    return
+                }
             } else {
-                e = Escape(b, env, u32(c))
+                n := u64(blen)
+                sz := string.OffData +% ((n +% 7) & ~u64(7))
+                if raw := bt.CellBytes(c, idx, sz, string.OffData, n) {
+                    first := ScanAsciiClean(raw, 0)
+                    if first == raw.Len() {
+                        need := raw.Len() + 2
+                        if need > buf.buf.Len() - buf.len {
+                            try buf.Grow(need)
+                        }
+                        p := buf.len
+                        buf.buf[p] = 0x22
+                        (mut buf.buf[p + 1..p + 1 + raw.Len()]).CopyFrom(raw)
+                        buf.buf[p + 1 + raw.Len()] = 0x22
+                        buf.len = p + need
+                        return
+                    }
+                    try buf.PushByte(0x22)
+                    try QuoteAsciiRun(buf, raw)
+                    try buf.PushByte(0x22)
+                    return
+                }
             }
-            i += 1
         }
-        if word.IsSentinel(e) {
-            return e
-        }
-        run = i
     }
-    return b.Bytes(env, p[run..p.Len()])
+    try QuoteString(buf, string.Cells(c: c, bt: bt), idx)
 }
 
-/// QuoteJSONString(value) for the String in temporary `cell` of `t`, written to `b`. The String is flattened in place
-/// (its temporary then holds the flat String) and its span read again for each piece: the builder's flushes allocate,
-/// which may move it.
-export Quote(b: mut array.Builder, env: mut runtime.Env, t: &runtime.Temps, cell: u64): word.Value {
+// ECMA-262 25.5.4.3 QuoteJSONString (sec-quotejsonstring)
+/// Quotes JS string cell `idx` directly from cage memory into `buf` without flattening or allocating on the GC heap.
+QuoteString(buf: mut JsonBuf, cl: string.Cells, idx: u32): OutOfMemory!void {
     // 1. Let product be the String value consisting solely of the code unit 0x0022 (QUOTATION MARK).
-    open := b.Ascii(env, "\"")
-    if word.IsSentinel(open) {
-        return open
-    }
-    flat := env.s.Flatten(word.RefIndex(t.Load(&*env.vs, cell))) else {
-        return runtime.InternalIn(env)
-    }
-    t.Store(mut *env.vs, cell, word.EncodeStringUnchecked(flat))
-    // 2. For each code point C of StringToCodePoints(value): its bytes in pieces cut at sequence starts.
-    var q := Quoter(carry: [0; 3], has_carry: false)
-    var tmp: [PieceBytes]u8 = [0; PieceBytes]
-    var at: u64 = 0
-    for {
-        span := env.s.Cells().SpanOf(word.RefIndex(t.Load(&*env.vs, cell))) else {
-            return runtime.InternalIn(env)
+    try buf.PushByte(0x22)
+    s := cl.Resolve(idx)
+    if span := cl.SpanIn(s) {
+        if raw := cl.SpanBytes(span) {
+            flags := cl.Flags(s.idx)
+            if (flags & string.FlagAscii) != 0 {
+                try QuoteAsciiRun(buf, raw)
+            } else if (flags & string.FlagUtf8) != 0 {
+                buf.ascii = false
+                try QuoteAsciiRun(buf, raw)
+            } else {
+                buf.ascii = false
+                try QuoteWtf8Run(buf, raw)
+            }
         }
-        if at >= span.len {
+        // 3. Set product to the string-concatenation of product and the code unit 0x0022.
+        try buf.PushByte(0x22)
+        return
+    }
+    // Rope string: walk leaves directly in place with lone-surrogate carry across leaf boundaries.
+    if (cl.Flags(s.idx) & string.FlagAscii) == 0 {
+        buf.ascii = false
+    }
+    var q := Quoter(carry: [0; 3], has_carry: false)
+    var leaves := string.NewLeaves(s.idx)
+    for {
+        span := leaves.Next(cl) else {
             break
         }
-        var n := if span.len - at < u64(PieceBytes) { Cast[int](span.len - at) } else { PieceBytes }
-        env.s.Cells().ReadBytes(span.idx, span.size, span.off +% at, mut tmp[0..n])
-        n = WholeSequences(tmp[0..n], at +% Trunc[u64](n) < span.len)
-        r := q.Piece(b, env, tmp[0..n])
-        if word.IsSentinel(r) {
-            return r
+        if raw := cl.SpanBytes(span) {
+            try q.Piece(buf, raw)
         }
-        at += Trunc[u64](n)
     }
     if q.has_carry {
-        r := Escape(b, env, Surrogate(q.carry[0], q.carry[1], q.carry[2]))
-        if word.IsSentinel(r) {
-            return r
-        }
+        try AppendUnicodeEscape(buf, Surrogate(q.carry[0], q.carry[1], q.carry[2]))
     }
-    // 3. Set product to the string-concatenation of product and the code unit 0x0022. 4. Return product.
-    return b.Ascii(env, "\"")
+    try buf.PushByte(0x22)
 }
 
-/// The length of `p`'s prefix of whole byte sequences: all of `p` when `more` is false (the leaf ends there), else
-/// up to the start of a sequence the read cut.
-WholeSequences(p: []u8, more: bool): int {
-    if !more {
-        return p.Len()
-    }
-    var start := p.Len()
-    for start > 0 && start > p.Len() - 4 {
-        start -= 1
-        if (p[start] & 0xC0) != 0x80 {
-            if start + Cast[int](string.SeqLen(p[start])) > p.Len() {
-                return start
-            }
-            return p.Len()
+/// Writes an object member key string `idx` quoted and followed by `":"` (or `": "` when `has_gap`).
+QuoteKeyColon(buf: mut JsonBuf, cl: string.Cells, idx: u32, has_gap: bool): OutOfMemory!void {
+    try QuoteStringFast(buf, cl.c, cl.bt, idx)
+    if has_gap {
+        if 2 > buf.buf.Len() - buf.len {
+            try buf.Grow(2)
         }
+        p := buf.len
+        buf.buf[p] = 0x3A
+        buf.buf[p + 1] = 0x20
+        buf.len = p + 2
+        return
     }
-    return p.Len()
+    try buf.PushByte(0x3A)
+}
+
+/// Writes an array-index object member key `k` as `"<k>":` (or `"<k>": ` when `has_gap`) without interning an atom.
+QuoteIndexKeyColon(buf: mut JsonBuf, k: u32, has_gap: bool): OutOfMemory!void {
+    try buf.PushByte(0x22)
+    try buf.AppendU32(k)
+    if has_gap {
+        try buf.AppendAscii("\": ")
+        return
+    }
+    if 2 > buf.buf.Len() - buf.len {
+        try buf.Grow(2)
+    }
+    p := buf.len
+    buf.buf[p] = 0x22
+    buf.buf[p + 1] = 0x3A
+    buf.len = p + 2
 }

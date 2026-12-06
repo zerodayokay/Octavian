@@ -15,6 +15,11 @@ import oct_object.realm
 import std.atomic
 import stdrt = std.runtime
 
+// 's wiring through octavian (02 AL3, NU1 to NU3, HV1, HV2): allocations reached from Mk code request collections, the
+// frame loop runs them at RunIn's safepoint, and what scripts hold survives them. Each run checks HV1 after every
+// collection (`verify-heap`), whose failure `Inside.HeapLost` reports. The scripts keep their live values in function
+// registers, natives' temporaries, or the realm's global cells.
+
 // Runs `body` inside a fresh agent of an engine made with `opts`; true when every check held and nothing leaked.
 RunInsideWith(sys: &System, opts: Options, body: InsideBody[&Probe]): bool {
     probe := Probe(seen: atomic.Atomic[u32].New(0), failed: atomic.Atomic[u32].New(0), census_blocks: atomic.Atomic[u64].New(99))
@@ -56,7 +61,7 @@ test "L-394 safepoint: under nursery-every-safepoint every safepoint collects an
 }
 
 // 100,000 Strings churned through `+`, an op Ray leaves to the environment (no Rt function allocates: each allocating
-// op answers NeedsEnv), whose allocation requests the collection the next safepoint runs; the live String
+// op answers NeedsEnv, (3)), whose allocation requests the collection the next safepoint runs; the live String
 // `keep`, in a register, reads back after the churn.
 const ChurnScript: str = "function churn(n) { var keep = 'live' + n; var t = ''; for (var i = 0; i < n; i++) { t = 'x' + i; } return keep + ':' + t; } print(churn(100000));"
 
@@ -366,7 +371,7 @@ test "OS11 Env: Describing an exception preserves the prior pending error across
 }
 
 CardReuseBody(w: mut Inside, p: mut &Probe) {
-    p.That(Prints(w, "var keep = []; for (var i = 0; i < 42000; i++) { keep[i] = { value: i }; } print(keep[41999].value);", "41999\n"))
+    p.That(Prints(w, "var keep = []; for (var i = 0; i < 90000; i++) { keep[i] = { value: i }; } print(keep[89999].value);", "89999\n"))
     p.That(w.env.cycle.Markings() > 0 && w.env.cycle.Stats().freed_large > 0 && !w.HeapLost())
 }
 

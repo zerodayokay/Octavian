@@ -20,15 +20,33 @@ import runtime
 // word 0 FieldKindValue, words 1 and 2 FieldKindRaw; 4 inline slots, slot 0 reserved for `lastIndex`).
 // - word 0 (`OffOriginalSource`): [[OriginalSource]] as a String word (`undefined` between RegExpAlloc and
 //   RegExpInitialize).
-// - word 1 (`OffFlags`): bitmask of the eight flags `dgimsuvy` (`Flag*` bits 0..7) and `FlagInitialized` (bit 8).
-// - word 2 (`OffReserved`): 0 (reserved for future compiled-pattern / regex JIT id).
+// - word 1 (`OffFlags`): low 9 bits hold `dgimsuvy` (`Flag*` bits 0..7) and `FlagInitialized` (bit 8); upper 32 bits
+//   optionally cache the 3-inline-slot `MatchArray` shape id for this realm (validated against `env.realm.Subspace()`).
+// - word 2 (`OffReserved`): cached immutable pattern metadata (`MetaValid`, `MetaHasNamedGroups`, `MetaHasRequired`,
+//   required ASCII byte in bits 8..15, `capture_count` in bits 16..39); cleared to 0 whenever `SetRegExpSlots` mutates
+//   the pattern or flags.
 
 /// Byte offset of [[OriginalSource]], internal word 0 (FieldKindValue).
 const OffOriginalSource: u64 = cage.ObjectHeaderBytes
 /// Byte offset of the raw flags/state word, internal word 1 (FieldKindRaw).
 const OffFlags: u64 = cage.ObjectHeaderBytes +% 8
-/// Byte offset of the reserved raw word, internal word 2 (FieldKindRaw).
+/// Byte offset of the reserved raw metadata word, internal word 2 (FieldKindRaw).
 const OffReserved: u64 = cage.ObjectHeaderBytes +% 16
+
+/// Low 9 bits of `OffFlags` storing `dgimsuvy` + `FlagInitialized`.
+const FlagMaskBits: u64 = 0x1FF
+
+/// Bitmask bits in `OffReserved`: cached pattern metadata is valid for current source/flags.
+const MetaValid: u64 = 1 << 0
+/// Pattern defines one or more named capture groups.
+const MetaHasNamedGroups: u64 = 1 << 1
+/// Pattern has a mandatory-spine required ASCII byte stored in bits 8..15.
+const MetaHasRequired: u64 = 1 << 2
+/// Maximum `capture_count` packed into bits 16..39 of `OffReserved`.
+const MetaMaxCaptureCount: u32 = 0xFF_FFFF
+
+/// Extra bit in `TierHooks.ExecRegex` `flags_mask` indicating the flattened subject string has `string.FlagAscii`.
+const ExecFlagSubjectAscii: u32 = 1 << 9
 
 /// Number of fixed internal words on `InstanceRegExp` (cell.mk).
 const RegExpInternalWords: u32 = 3
@@ -101,10 +119,126 @@ export OriginalSource(env: mut runtime.Env, r: RegExpRef): word.Value {
     return h.LoadValue(r.idx, r.size, OffOriginalSource)
 }
 
-/// Reads the raw flags/state word of RegExp `r`.
+/// Validated `InstanceRegExp` cell snapshot read without mutable heap borrows.
+struct RegExpInfo {
+    idx: u32
+    size: u64
+    rec: trusted.ShapeRecord
+}
+
+/// Non-collecting `InstanceRegExp` validation returning index, cell size, and shape record in one shape load.
+ThisRegExpConst(env: &runtime.Env, v: word.Value): ?RegExpInfo {
+    if !word.IsObject(v) {
+        return none
+    }
+    idx := word.RefIndex(v)
+    sid := env.s.bt.CellLoadShapeId(env.s.c, idx, cage.ObjectHeaderBytes)
+    rec := env.ss.GetShape(sid)
+    if rec.instance_type != cell.InstanceRegExp {
+        return none
+    }
+    return some(RegExpInfo(idx: idx, size: cell.ObjectCellSize(u32(rec.internal_words), u32(rec.inline_cap)), rec: rec))
+}
+
+/// True when `rec` guarantees inline slot 0 of this `InstanceRegExp` is own writable data property `lastIndex`.
+IsFastLastIndexShape(rec: &trusted.ShapeRecord): bool {
+    return rec.prop_count == 1 &&
+        rec.transition_kind == shape.EdgeAddData &&
+        rec.transition_attrs == shape.AttrWritable &&
+        (rec.flags & (shape.ShapeFlagDictionary | shape.ShapeFlagFrozen)) == 0 &&
+        rec.inline_cap >= 1 &&
+        u32(rec.internal_words) == RegExpInternalWords
+}
+
+/// Packs immutable pattern metadata into the `OffReserved` raw word (returns 0 if `capture_count` exceeds 24 bits).
+PackRegExpMeta(capture_count: u32, has_named: bool, required: ?u8): u64 {
+    if capture_count > MetaMaxCaptureCount {
+        return 0
+    }
+    var w: u64 = MetaValid | (u64(capture_count) << 16)
+    if has_named {
+        w = w | MetaHasNamedGroups
+    }
+    if req := required {
+        w = w | MetaHasRequired | (u64(req) << 8)
+    }
+    return w
+}
+
+/// Stores cached pattern metadata (`OffReserved`) and optional `MatchArray` shape id (`OffFlags >> 32`) on private
+/// `InstanceRegExp` cell `re_idx` (no-op on public/image cells).
+StoreRegExpCache(env: mut runtime.Env, re_idx: u32, re_size: u64, mask: u64, meta: u64, match_sid: u32) {
+    var h := runtime.HeapOf(mut *env.s)
+    hdr := h.PrototypeHeader(re_idx) else {
+        return
+    }
+    if (hdr.gc & cage.GcPublic) != 0 {
+        return
+    }
+    if meta != 0 {
+        _ = h.StoreRaw64(re_idx, re_size, OffReserved, meta)
+    }
+    if match_sid != 0 {
+        _ = h.StoreRaw64(re_idx, re_size, OffFlags, (u64(match_sid) << 32) | (mask & FlagMaskBits))
+    }
+}
+
+/// True when `sid` is the standard 3-inline-slot `MatchArray` shape (`index`, `input`, `groups`) in `env.realm`.
+IsMatchArrayShape(env: &runtime.Env, sid: u32): bool {
+    if sid == 0 {
+        return false
+    }
+    rec := env.ss.GetShape(sid)
+    return rec.instance_type == cell.InstanceArray &&
+        rec.inline_cap == 3 &&
+        rec.internal_words == 1 &&
+        rec.prop_count == 3 &&
+        rec.realm_subspace == env.realm.Subspace() &&
+        rec.prototype == realm.EncodeIntrinsicProto(realm.IntrinsicId.ArrayProto) &&
+        rec.transition_kind == shape.EdgeAddData &&
+        rec.transition_attrs == shape.AttrDefaultData &&
+        (rec.flags & (shape.ShapeFlagDictionary | shape.ShapeFlagFrozen | shape.ShapeFlagLengthReadOnly)) == 0
+}
+
+/// Interns and returns the 3-inline-slot `MatchArray` shape (`index`, `input`, `groups`) for `env.realm`.
+GetOrCreateMatchArrayShape(env: mut runtime.Env): ?u32 {
+    index_atom := env.s.InternBytes(env.atoms, "index".AsBytes()) else {
+        _ = runtime.InternalIn(env)
+        return none
+    }
+    input_atom := env.s.InternBytes(env.atoms, "input".AsBytes()) else {
+        _ = runtime.InternalIn(env)
+        return none
+    }
+    groups_atom := env.s.InternBytes(env.atoms, "groups".AsBytes()) else {
+        _ = runtime.InternalIn(env)
+        return none
+    }
+    sid := MatchArrayShapeIn(env, index_atom, input_atom, groups_atom) else {
+        _ = runtime.InternalIn(env)
+        return none
+    }
+    return some(sid)
+}
+
+MatchArrayShapeIn(env: mut runtime.Env, index_atom: u32, input_atom: u32, groups_atom: u32): vm.Error!u32 {
+    root := try env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(
+        cell.InstanceArray,
+        realm.EncodeIntrinsicProto(realm.IntrinsicId.ArrayProto),
+        3,
+        1,
+        env.realm.Subspace(),
+        0,
+    ))
+    s1 := try env.ss.Transition(none, root, trusted.ShapeEdge(kind: shape.EdgeAddData, attrs: shape.AttrDefaultData, key: u64(index_atom)), false)
+    s2 := try env.ss.Transition(none, s1, trusted.ShapeEdge(kind: shape.EdgeAddData, attrs: shape.AttrDefaultData, key: u64(input_atom)), false)
+    return try env.ss.Transition(none, s2, trusted.ShapeEdge(kind: shape.EdgeAddData, attrs: shape.AttrDefaultData, key: u64(groups_atom)), false)
+}
+
+/// Reads the raw flags/state word (low 9 bits) of RegExp `r`.
 export FlagsMask(env: mut runtime.Env, r: RegExpRef): u64 {
     var h := runtime.HeapOf(mut *env.s)
-    return h.LoadValue(r.idx, r.size, OffFlags)
+    return h.LoadValue(r.idx, r.size, OffFlags) & FlagMaskBits
 }
 
 /// True when `r` has completed RegExpInitialize.
@@ -172,7 +306,8 @@ export FormatCanonicalFlags(env: mut runtime.Env, mask: u64): word.Value {
     return word.EncodeStringUnchecked(atom)
 }
 
-/// Writes [[OriginalSource]] (from `t` at `src_slot`, barriered store) and the raw flags word on RegExp `r`.
+/// Writes [[OriginalSource]] (from `t` at `src_slot`, barriered store) and the raw flags word on RegExp `r`,
+/// clearing `OffReserved` so any previously cached pattern metadata is invalidated (`RegExp.prototype.compile`).
 /// Reads `src_slot` after taking `HeapOf` so no raw value word crosses the heap borrow.
 export SetRegExpSlots(env: mut runtime.Env, r: RegExpRef, t: &runtime.Temps, src_slot: u64, mask: u64): bool {
     var h := runtime.HeapOf(mut *env.s)
@@ -180,7 +315,10 @@ export SetRegExpSlots(env: mut runtime.Env, r: RegExpRef, t: &runtime.Temps, src
     if !h.StoreValue(r.idx, r.size, OffOriginalSource, src) {
         return false
     }
-    return h.StoreRaw64(r.idx, r.size, OffFlags, mask)
+    if !h.StoreRaw64(r.idx, r.size, OffReserved, 0) {
+        return false
+    }
+    return h.StoreRaw64(r.idx, r.size, OffFlags, mask & FlagMaskBits)
 }
 
 // ECMA-262 22.2.3.2 RegExpAlloc (sec-regexpalloc)

@@ -2,6 +2,15 @@
 // What: LowIsJ5Primitive, LowSpecialOp, LowEmitLdHole, LowEmitLdConst, LowGlobalKeyAtom, LowEmitGetGlobal, LowGlobalKindGuard, LowEmitSetGlobal, LowEmitCallOp, LowEmitNewOp, LowEmitNewObject, LowEmitNewArray, LowEmitNewArrayFromRun, LowEmitHoleGuard, LowEmitLdNewTarget, LowEmitNewCell, LowEmitLdLocalCell, LowEmitStLocalCell, LowEmitCheckTdz, LowEmitLdCapture, LowEmitLdCell, and LowEmitStCell.
 // How: Dispatches special opcodes before generic table lowering, folding primitive constants/globals guarded by VC7 cells, hoisting eager bounds checks before allocations, and applying Spectre index masks on literal element stores.
 
+// Direct Helios IR lowering for hot Spectrum ops whose `Sem` definitions are stubs (`O12A`, `12 5.7`):
+//   - Constants: `LdHole`, `LdConst` (Int32, canonical Double, public Atom `ConstIndex32`)
+//   - Globals (`EX8`/`VC7`): `GetGlobal` (constant-fold or `LoadGlobal`), `SetGlobal` (`StoreGlobal`), `TypeOfGlobal`
+//   - Calls & Construct: `Call`, `CallUndefThis` (`CallFast` host/JS or `CallJs`), `New` (`ConstructJs`)
+//   - Allocations: `NewObject` (`AllocObject` for O2 PEA), `NewArray`, `NewArrayFromRun`
+//   - Closures, cells & TDZ (`CL1`/`CL3`): `LdNewTarget`, `NewCell`, `LdLocalCell`, `StLocalCell`,
+//     `LdLocalCellChecked`, `StLocalCellChecked`, `CheckTdz`, `LdCapture`, `LdCell`, `StCell`,
+//     `LdCellChecked`, `StCellChecked`
+
 import helios_ir
 import layout
 import oct_front.lumen
@@ -43,8 +52,89 @@ LowSpecialOp[S: LowSource, V: ValidityCells](st: mut LowState, src: &S, b: mut B
         ops.Op.LdCellChecked { try LowEmitLdCell(b, g, ins, true) }
         ops.Op.StCell { try LowEmitStCell(b, g, ins, false) }
         ops.Op.StCellChecked { try LowEmitStCell(b, g, ins, true) }
+        ops.Op.StrictEq { try LowEmitStrictEqConst(b, g, ins, false) }
+        ops.Op.StrictNe { try LowEmitStrictEqConst(b, g, ins, true) }
+        ops.Op.ToPropertyKey { try LowEmitToPropertyKey(st, b, g, ins) }
         _ { false }
     }
+}
+
+// `ToPropertyKey d, s` (ECMA-262 7.1.21, PR1): Numbers, Strings, and Symbols pass through unchanged without
+// allocating or calling runtime (`conversions.mk:596`); other values fall through to `CallGeneric`.
+LowEmitToPropertyKey(st: mut LowState, b: mut Builder, g: mut helios_ir.Graph, ins: &lumen.DecodedInstr): layout.CompileError!bool {
+    if ins.operand_count != 2 {
+        return false
+    }
+    src_v := try b.Reg(int(ins.operands[1].val))
+    dest := Trunc[u32](ins.operands[0].val)
+    if src_v != helios_ir.NoNode && int(src_v) < g.NodeCount() && !g.IsDead(src_v) {
+        is_direct := match g.Op(src_v) {
+            .BoxInt32 | .BoxUint32 | .BoxFloat64 { true }
+            .BoxIndex {
+                tk := Cast[helios_ir.TagKind](Trunc[u8](g.NodeAt(src_v).imm))
+                tk == helios_ir.TagKind.String || tk == helios_ir.TagKind.Symbol
+            }
+            .ConstTagged {
+                w := g.NodeAt(src_v).imm
+                word.IsNumber(w) || word.IsString(w) || word.IsSymbol(w)
+            }
+            _ { false }
+        }
+        if is_direct {
+            try b.SetReg(int(dest), src_v)
+            return true
+        }
+    }
+    blk := b.Block()
+    t_num := try g.AddImm(blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Number)), [src_v][..])
+    t_str := try g.AddImm(blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.String)), [src_v][..])
+    t_sym := try g.AddImm(blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Symbol)), [src_v][..])
+    or1 := try g.Add(blk, helios_ir.Op.BitOr, helios_ir.Rep.Bit, [t_num, t_str][..])
+    ok := try g.Add(blk, helios_ir.Op.BitOr, helios_ir.Rep.Bit, [or1, t_sym][..])
+    fast_blk := try g.AddBlock()
+    slow_blk := try g.AddBlock()
+    _ = try g.SetBranch(blk, ok, fast_blk, slow_blk)
+    st.preds.Clear()
+    st.dest = dest
+    try LowAddPred(st, fast_blk, src_v)
+    b.SetBlock(slow_blk)
+    try LowEmitGenericCall(st, b, g, ins, helios_ir.Op.CallGeneric, u64(ops.OpCode(ins.op)))
+    try LowJoin(st, b, g)
+    return true
+}
+
+// True when `n` is a `ConstTagged` of a JS special primitive (`Undefined`, `Null`, `True`, `False`) whose
+// `IsStrictlyEqual` (ECMA-262 7.2.15) is exact 64-bit `TaggedEq` against any JS value word (no NaN, no HTMLDDA).
+LowIsStrictEqSpecialConst(g: &helios_ir.Graph, n: helios_ir.NodeId): bool {
+    if n == helios_ir.NoNode || int(n) >= g.NodeCount() || g.IsDead(n) {
+        return false
+    }
+    if g.Op(n) != helios_ir.Op.ConstTagged {
+        return false
+    }
+    w := g.NodeAt(n).imm
+    return w == word.Undefined || w == word.Null || w == word.True || w == word.False
+}
+
+// Lowers `StrictEq` / `StrictNe` when either operand is a static special primitive (`null`, `undefined`, `true`, `false`)
+// directly to `TaggedEq` (+ `BitNot` for `StrictNe`) + `BoxBit` with zero guards and zero deopts (`O12B`).
+LowEmitStrictEqConst(b: mut Builder, g: mut helios_ir.Graph, ins: &lumen.DecodedInstr, invert: bool): layout.CompileError!bool {
+    if ins.operand_count != 4 {
+        return false
+    }
+    a := try b.Reg(int(ins.operands[1].val))
+    rhs := try b.Reg(int(ins.operands[2].val))
+    if !LowIsStrictEqSpecialConst(&*g, a) && !LowIsStrictEqSpecialConst(&*g, rhs) {
+        return false
+    }
+    blk := b.Block()
+    var bit := try g.Add(blk, helios_ir.Op.TaggedEq, helios_ir.Rep.Bit, [a, rhs][..])
+    if invert {
+        bit = try g.Add(blk, helios_ir.Op.BitNot, helios_ir.Rep.Bit, [bit][..])
+    }
+    boxed := try g.Add(blk, helios_ir.Op.BoxBit, helios_ir.Rep.Tagged, [bit][..])
+    try b.SetReg(int(ins.operands[0].val), boxed)
+    return true
 }
 
 // `LdHole d`: loads the TDZ hole sentinel word (J5 special primitive).
@@ -141,7 +231,7 @@ LowEmitGetGlobal[S: LowSource, V: ValidityCells](src: &S, b: mut Builder, g: mut
     return true
 }
 
-// Maps a `GlobalValueKind` to its required `helios_ir.TagKind` and `CheckKind` for `ConstantType` `SetGlobal`.
+// Maps a `GlobalValueKind` to its required `helios_ir.TagKind` and `CheckKind` for `ConstantType` `SetGlobal` (``).
 LowGlobalKindGuard(vk: protector.GlobalValueKind): ?(tag: helios_ir.TagKind, chk: helios_ir.CheckKind) {
     return match vk {
         .Int32 { some((tag: helios_ir.TagKind.Int32, chk: helios_ir.CheckKind.Int32)) }
@@ -157,7 +247,7 @@ LowGlobalKindGuard(vk: protector.GlobalValueKind): ?(tag: helios_ir.TagKind, chk
     }
 }
 
-// `SetGlobal k, v, f` (`EX8`/`VC7`): emits `Op.StoreGlobal(slot)` (`StoreBarrier`, `LocSet.Globals()`) ONLY
+// `SetGlobal k, v, f` (`EX8`/`VC7`, ``): emits `Op.StoreGlobal(slot)` (`StoreBarrier`, `LocSet.Globals`) ONLY
 // when the cell is a writable, non-configurable `ConstantType` `global_dict` cell with a LIVE VC7 `validity_cell`
 // (registering `b.AddDep` so any `Redefine` making the binding read-only/accessor or any type generalization deopts),
 // AND guards that `v` preserves the cell's `(value_kind, shape_id)`. `Mutable` cells without a writability validity
@@ -306,7 +396,15 @@ LowEmitNewObject[S: LowSource](src: &S, b: mut Builder, g: mut helios_ir.Graph, 
     if ent.tag != lumen.ConstTag.ObjectBlueprint || ent.u32_b != 0 || ent.blob_len != 0 {
         return false
     }
-    sh := src.ObjectBoilerplateShape(ent.u32_a) else { return false }
+    var bp_shape := ent.u32_a
+    if bp_shape == 0 {
+        site := src.RayPropSite(b.FnIndex(), b.Pc(), 0) else { return false }
+        if site.count != 1 || site.entries[0].shape_id == 0 {
+            return false
+        }
+        bp_shape = site.entries[0].shape_id
+    }
+    sh := src.ObjectBoilerplateShape(bp_shape) else { return false }
     blk := b.Block()
     obj := try g.AddImm(blk, helios_ir.Op.AllocObject, helios_ir.Rep.Index32, u64(sh), helios_ir.NoInputs)
     boxed := try g.AddImm(blk, helios_ir.Op.BoxIndex, helios_ir.Rep.Tagged, u64(u8(helios_ir.TagKind.Object)), [obj][..])
@@ -332,7 +430,7 @@ LowEmitNewArray(b: mut Builder, g: mut helios_ir.Graph, ins: &lumen.DecodedInstr
 }
 
 // `NewArrayFromRun d, elems, f`: lowers small array literals (`<= 16` elements) to `Op.AllocArray(KindPackedAny)`
-// plus barriered `Op.StoreElement` writes (masked for J35 Spectre compliance; hoists all eager
+// plus barriered `Op.StoreElement` writes (masked for J35 / Spectre compliance; `` hoists all eager
 // `CheckBounds` guards strictly BEFORE `Op.AllocArray` so `J24` / `CheckBuildEager` holds).
 LowEmitNewArrayFromRun[V: ValidityCells](b: mut Builder, g: mut helios_ir.Graph, cells: &V, ins: &lumen.DecodedInstr): layout.CompileError!bool {
     if ins.operand_count != 3 {

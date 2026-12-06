@@ -2,6 +2,10 @@
 // What: Internal helpers (`LinDrop`, `LinIn`, `LinBoxProves`, `LinBoxIndexProves`, `LinConstProves`, `LinLoadKey`) and `LinRedundancy` node visitors (`ValueCheck`, `MemoryCheck`, `Load`, `Write`, `Call`, `Safepoint`, `Visit`).
 // How: Eliminates checks already proved by dominating checks or boxed producers, forwards compatible non-narrowing loads, updates shape facts on code-emitted transitions, and conservatively clears aliasing/shared/GC-mutable entries on stores, atomics, calls, and safepoints.
 
+// What `LinRedundancy` does at each node (lin_elim.mk has the walk and the tables): a check against the value facts
+// or the memory table, a load against the memory table, and the kills of writes and calls (12 5.8, 6.6; 04 14.7,
+// ).
+
 import helios_ir
 import layout
 import oct_heap.word
@@ -19,7 +23,8 @@ LinIn(g: &helios_ir.Graph, n: helios_ir.NodeId, i: int): helios_ir.NodeId {
     return if i < g.InputCount(n) { g.Input(n, i) } else { helios_ir.NoNode }
 }
 
-// True when a tag check of kind `tag` on a value made by `def` cannot fail: the box itself proves the tag.
+// True when a tag check of kind `tag` on a value made by `def` cannot fail: the box itself proves the tag (12 5.8's
+// "an Int32 check on a value whose representation is Int32").
 LinBoxProves(def: helios_ir.Op, tag: u64): bool {
     k := LinTag(tag) else { return false }
     return match def {
@@ -90,6 +95,14 @@ LinRedundancy.ValueCheck(mut self, g: mut helios_ir.Graph, n: helios_ir.NodeId):
         t := a
         a = b
         b = t
+    }
+    if op == helios_ir.Op.Guard && a != helios_ir.NoNode && g.Op(a) == helios_ir.Op.TagTest {
+        tv := LinIn(&*g, a, 0)
+        tk := g.NodeAt(a).imm
+        if tv != helios_ir.NoNode && (LinBoxProves(g.Op(tv), tk) || LinBoxIndexProves(&*g, tv, tk) || LinConstProves(&*g, tv, tk)) {
+            try g.Remove(n)
+            return true
+        }
     }
     if op == helios_ir.Op.CheckTag {
         if a != helios_ir.NoNode && (LinBoxProves(g.Op(a), imm) || LinBoxIndexProves(&*g, a, imm) || LinConstProves(&*g, a, imm)) {
@@ -169,8 +182,19 @@ LinLoadKey(g: &helios_ir.Graph, n: helios_ir.NodeId): ?[2]helios_ir.NodeId {
 }
 
 // A load: replaced by the value the table holds for its key when the representations agree, else recorded.
+// Also folds `ToBoolean(BoxBit(b))` -> `b` (a boxed boolean never reads `[[IsHTMLDDA]]`, unlocking IV/range/BCE/unroll).
 LinRedundancy.Load(mut self, g: mut helios_ir.Graph, n: helios_ir.NodeId): layout.CompileError!bool {
-    // A redundant raw address load might make its previous value live past a safepoint or into another block.
+    if g.Op(n) == helios_ir.Op.ToBoolean && g.InputCount(n) == 1 {
+        src := g.Input(n, 0)
+        if src != helios_ir.NoNode && !g.IsDead(src) && g.Op(src) == helios_ir.Op.BoxBit && g.InputCount(src) == 1 {
+            bit := g.Input(src, 0)
+            if bit != helios_ir.NoNode && !g.IsDead(bit) && g.RepOf(bit) == helios_ir.Rep.Bit {
+                try LinDrop(g, n, bit)
+                return true
+            }
+        }
+    }
+    // A redundant raw address load might make its previous value live past a safepoint or into another block (J26).
     if g.RepOf(n) == helios_ir.Rep.Addr {
         return false
     }
@@ -194,12 +218,16 @@ LinRedundancy.Load(mut self, g: mut helios_ir.Graph, n: helios_ir.NodeId): layou
 }
 
 // A write: it clears what it may overwrite, then records what it stored. A typed-array store records nothing (its
-// kind may narrow the value, and stores canonicalize NaNs), so only a load forwards to a typed-array load;
-// a double stored into elements records nothing either.
+// kind may narrow the value, and J6 canonicalizes a NaN it stores), so only a load forwards to a typed-array load;
+// a double stored into elements records nothing either (01 E8).
 LinRedundancy.Write(mut self, g: &helios_ir.Graph, n: helios_ir.NodeId) {
     nd := g.NodeAt(n)
     op := nd.op
-    self.mem.KillLoads(nd.locs)
+    if op == helios_ir.Op.StoreGlobal {
+        self.mem.KillGlobalSlot(nd.imm, nd.locs)
+    } else {
+        self.mem.KillLoads(nd.locs)
+    }
     if (op == helios_ir.Op.StoreField && nd.imm < LinHeaderBytes) || op == helios_ir.Op.StoreRaw {
         self.mem.KillFacts(LinFact.Shape)
         self.mem.KillFacts(LinFact.Kind)
@@ -212,18 +240,18 @@ LinRedundancy.Write(mut self, g: &helios_ir.Graph, n: helios_ir.NodeId) {
             obj := LinIn(g, n, 0)
             val := LinIn(g, n, 1)
             if (nd.flags & helios_ir.StoreSharedStruct) != 0 {
-                // Shared-struct stores write shared memory; kill shared loads and never forward.
+                // 04 5.1 / 14.7 (A13/A36): shared-struct stores write shared memory; kill shared loads and never forward.
                 self.mem.KillShared()
             } else {
                 self.mem.PutLoad(helios_ir.Op.LoadField, nd.imm, obj, helios_ir.NoNode, val, nd.locs)
             }
-            // An inline shape transition: a constant stored at the shape offset sets the object's shape.
+            // The code's own transition: a constant stored at the shape offset is the object's shape now (6.6).
             if s := PeaShapeStore(g, n, LinShapeOffset) {
                 self.mem.PutFact(LinMemEntry(live: true, fact: LinFact.Shape, op: op, imm: s, run: false, a: obj, b: helios_ir.NoNode, val: n, locs: helios_ir.LocSet.Empty()))
             }
         }
         .StoreElement {
-            // A Double elements store replaces every NaN by `FFF8_0000_0000_0000`, so what a later load reads may not
+            // 01 E8: a Double store replaces every NaN by FFF8_0000_0000_0000, so what a later load reads may not
             // be a Float64 value's bits (the hole NaN among them); only a value of another representation forwards.
             val := LinIn(g, n, 2)
             if val != helios_ir.NoNode && g.RepOf(val) != helios_ir.Rep.Float64 {
@@ -233,9 +261,9 @@ LinRedundancy.Write(mut self, g: &helios_ir.Graph, n: helios_ir.NodeId) {
         .StoreGlobal {
             self.mem.PutLoad(helios_ir.Op.LoadGlobal, nd.imm, helios_ir.NoNode, helios_ir.NoNode, LinIn(g, n, 0), nd.locs)
         }
-        // An Atomics operation clears every typed-array class because no buffer is proved unshared.
+        // 04 14.7, an Atomics operation clears every typed-array class whose buffer is not proved unshared.
         // A typed-array store does too: views of two element kinds may share one buffer, so its own class does not
-        // bound what it overwrites.
+        // bound what it overwrites (status: question 6).
         .Atomic | .StoreTypedArray | .VecStore { self.mem.KillShared() }
         _ {}
     }
@@ -258,8 +286,8 @@ LinRedundancy.Call(mut self, g: &helios_ir.Graph, n: helios_ir.NodeId) {
     self.mem.KillFacts(LinFact.Attached)
 }
 
-// An allocation is a safepoint: a collection there may narrow an array no root of the pause names, rewriting
-// its elements store and then its kind byte, requiring the backing-store index to be reloaded and the
+// An allocation, a safepoint (CT3.1): a collection there may narrow an array no root of the pause names, rewriting
+// its elements store and then its kind byte (01 E6). E7 requires the backing-store index be reloaded and the
 // kept kind check roots the receiver. Shapes, attachment and the values of ordinary fields are not rewritten.
 LinRedundancy.Safepoint(mut self, g: &helios_ir.Graph) {
     self.mem.KillFacts(LinFact.Kind)

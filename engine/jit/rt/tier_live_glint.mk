@@ -21,9 +21,12 @@ import oct_platform.vm
 import std.atomic
 import std.raw
 
+// Live Tier 1 Glint compilation, OSR entry publication, compiled `icc` native IC stubs (including 3-instruction
+// `BrandSlot` native-class accessors), and `LiveTierOnHot` lock-free tier-up dispatch.
+
 const LiveGlintThresholdDefault: u32 = 200
 const LiveNoLoopPc: u32 = 0xFFFF_FFFF
-const LiveMaxCompileFailures: u8 = 2
+const LiveMaxCompileFailures: u8 = 6
 const LiveHotDisabledBit: u32 = 0x8000_0000
 const LiveBrandMemberOffset: i32 = 16
 
@@ -43,6 +46,24 @@ export LiveTierUpGlint(env: mut runtime.Env, fn_index: u32): layout.CompileError
         .Err(v: e) { fail e }
         _ { fail layout.CompileError.Internal() }
     }
+}
+
+GlintRecordHasUnsupportedOp(rec: &lumen.CodeRecord): bool {
+    code_bytes := rec.code.Items()
+    var pc: u32 = 0
+    for Cast[int](pc) < code_bytes.Len() {
+        ins := lumen.DecodeInstruction(code_bytes, pc) else { return true }
+        // `glint_gen.EmitForInNext` emits a plain `CallGeneric` without a conditional branch on exhaustion;
+        // keep functions containing `ForInNext` in Ray until Glint lowers its jump target.
+        if ins.op == ops.Op.ForInNext {
+            return true
+        }
+        if ins.len == 0 {
+            break
+        }
+        pc = pc +% Trunc[u32](ins.len)
+    }
+    return false
 }
 
 LiveTierState.TierUpAndInstallGlint(mut self, env: mut runtime.Env, fn_index: u32): layout.CompileError!u32 {
@@ -80,7 +101,7 @@ LiveTierState.TierUpAndInstallGlint(mut self, env: mut runtime.Env, fn_index: u3
         .Normal | .Arrow | .Method | .Getter | .Setter | .BaseCtor | .DerivedCtor | .FieldInit | .StaticBlock | .Script | .Eval { true }
         _ { false }
     }
-    if !is_sync || rec.suspends.Len() != 0 {
+    if !is_sync || rec.suspends.Len() != 0 || GlintRecordHasUnsupportedOp(&rec) {
         fail helios_ir.UnsupportedError()
     }
 
@@ -492,8 +513,8 @@ LiveTierState.InstallCoreIcStubs(mut self, table: mut trusted.CodeTable) {
     }
 }
 
-/// Attaches a monomorphic `GlobalPropertyCell` pointer into Glint's per-function `ic_table` after a
-/// `GetGlobal` / `SetGlobal` miss using a safe Mk slice store.
+/// Attaches a monomorphic VC7 `GlobalPropertyCell` pointer into Glint's per-function `ic_table` after a
+/// `GetGlobal` / `SetGlobal` miss. 100% safe Mk slice store (0 `unsafe`).
 LiveTierState.AttachGlobalIcAt(mut self, env: mut runtime.Env, fn_idx: u32, pc: u32) {
     var gf_i := -1
     var i := self.glint_fns.Len()
@@ -564,6 +585,38 @@ LiveTierState.FindOrAddHot(mut self, fn_idx: u32): ?int {
     return some(self.hot_fns.Len() - 1)
 }
 
+/// Returns a live Glint multi-PC OSR entry for `fn_idx` only when `code[fn_idx]` still points to that
+/// unretired Glint code object AND `LiveTierEnter` will accept it via the OSR slot (matching or empty slot).
+/// Never returns a Glint OSR address while a Helios OSR entry occupies the slot (`` `EntInternal` guard).
+LiveGlintOsrFallbackAddr(st: mut LiveTierState, code: &trusted.CodeTable, fn_idx: u32): u64 {
+    ent := code.GetFunction(fn_idx) else { return 0 }
+    if ent.Kind() != trusted.CodeKindFnGlint {
+        return 0
+    }
+    code_idx := ent.CodeIndex()
+    if st.IsCodeRetiredLockFree(code_idx) {
+        return 0
+    }
+    osr_cur := st.LookupOsrEntryLockFree(fn_idx)
+    for gi in 0..st.glint_fns.Len() {
+        g_fn := st.glint_fns[gi].fn_index
+        g_ret := st.glint_fns[gi].retired
+        g_osr := st.glint_fns[gi].osr_entry
+        g_ci := st.glint_fns[gi].code_index
+        if g_fn == fn_idx && !g_ret && g_osr != 0 && g_ci == code_idx {
+            if osr_cur.osr_addr == g_osr && osr_cur.code_index == g_ci {
+                return g_osr
+            }
+            if osr_cur.osr_addr == 0 {
+                st.PublishOsrEntry(fn_idx, g_ci, g_osr)
+                return g_osr
+            }
+            return 0
+        }
+    }
+    return 0
+}
+
 /// Live `TierHooks.OnHot` hook: tracks hotness across function invocations and `Op.Loop` backedges,
 /// compiles hot functions automatically to Tier 1 Glint (+ OSR) or Tier 2 Helios O1/O2 (+ Helios OSR), drains
 /// background compile queue requests, and returns the OSR entry address when `loop_pc != LiveNoLoopPc`.
@@ -576,7 +629,7 @@ LiveTierOnHot(ctx: uint, env: mut runtime.Env, fn_idx: u32, ticks: u32, loop_pc:
     if st_ro.magic != LiveTierMagic || st_ro.self_addr != ctx || st_ro.closed_atomic.Load(atomic.Acquire) != 0 {
         return 0
     }
-    // Fast lock-free OSR hit before taking state_lock (including Helios OSR keyed by `loop_pc`).
+    // Fast lock-free OSR hit before taking state_lock (`` + `O12B` Helios OSR keyed by `loop_pc`).
     if loop_pc != LiveNoLoopPc {
         osr_fast := st_ro.LookupOsrEntryAtLockFree(fn_idx, loop_pc)
         if osr_fast.osr_addr != 0 && osr_fast.code_index != 0 && !st_ro.IsCodeRetiredLockFree(osr_fast.code_index) {
@@ -650,17 +703,23 @@ LiveTierOnHot(ctx: uint, env: mut runtime.Env, fn_idx: u32, ticks: u32, loop_pc:
                             }
                         }
                     }
-                    // Function was compiled at entry (no OSR yet): compile Helios OSR now for this hot loop.
-                    if (st.tier_mode == TierMode.HeliosO1Forced || st.tier_mode == TierMode.HeliosO2Forced) &&
+                    // Compile Helios OSR for a newly reached hot loop (`a.loop_pc`) when no OSR entry matches it yet
+                    // (e.g. a second loop in a script whose earlier loop already compiled Helios OSR, or forced O2 entry).
+                    if (st.tier_mode == TierMode.Default || st.tier_mode == TierMode.HeliosO1Forced || st.tier_mode == TierMode.HeliosO2Forced) &&
                         st.hot_fns[hi].helios_failures < LiveMaxCompileFailures {
-                        h_mode := if st.tier_mode == TierMode.HeliosO2Forced { helios.PipelineMode.O2 } else { helios.PipelineMode.O1 }
+                        h_mode := if st.tier_mode == TierMode.HeliosO1Forced { helios.PipelineMode.O1 } else { helios.PipelineMode.O2 }
                         hosr := st.TierUpAndInstallHeliosOsr(e, a.fn_idx, a.loop_pc, h_mode) else {
                             st.hot_fns[hi].helios_failures += 1
-                            return LiveHookOut.Addr(v: 0)
+                            u64(0)
                         }
                         if hosr != 0 {
                             return LiveHookOut.Addr(v: Trunc[uint](hosr))
                         }
+                    }
+                    // Fallback: reuse live Glint multi-PC OSR entry only when CodeTable and OSR slot accept it.
+                    glint_osr := LiveGlintOsrFallbackAddr(st, &*e.code, a.fn_idx)
+                    if glint_osr != 0 {
+                        return LiveHookOut.Addr(v: Trunc[uint](glint_osr))
                     }
                 }
                 return LiveHookOut.Addr(v: 0)

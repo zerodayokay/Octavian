@@ -6,10 +6,19 @@
 // How: pairs zero-alloc fast-hit checks with slow misses that flush registers before
 // allocating or calling generic fallbacks.
 
+// Live Tier 0 Ray `$pnone` runtime fast-path operations:
+// - Monomorphic `GlobalCell` ICs (`FastGetGlobalHit`/`MissGetGlobal`, `FastSetGlobalHit`/`MissSetGlobal`)
+// - 4-shape polymorphic dense-array ICs (`FastGetKeyedHit`/`MissGetKeyed`, `FastSetKeyedHit`/`MissSetKeyed` + `TryUndictionary`)
+// - `NewObject` with `shape.SlackTracker` (`FastNewObject`)
+// - Inline closure/local cell ops (`FastLdCapture`, `FastLdCell`, `FastStCell`, `FastLdLocalCell`, `FastStLocalCell`)
+// - Inline Ray-to-Ray call/return frame helpers (`TryPushFastRayCall`, `PopFastRayReturn`)
+// - Safepoint + interrupt poll (`FastEnvPoll`)
+
 import ic
 import oct_front.lumen
 import oct_heap.barrier
 import oct_heap.cage
+import oct_heap.cx
 import oct_heap.halo
 import oct_heap.roots
 import oct_heap.stack
@@ -19,6 +28,7 @@ import oct_object.cell
 import oct_object.closure
 import oct_object.elements
 import oct_object.exotic
+import oct_object.prop
 import oct_object.realm
 import oct_object.shape
 import oct_object.string
@@ -138,7 +148,7 @@ export RayEnvOps.FastSetGlobalHit(env: mut Env, fn_index: u32, pc: u32, val: wor
 }
 
 /// Slow-path miss for `SetGlobal`: executes `GenericSetGlobal` and attaches monomorphic `GlobalIcEntry`.
-/// Caller MUST have flushed `regs` to `env.vs` at `fp` (CS38).
+/// Caller MUST have flushed `regs` to `env.vs` at `fp`.
 export RayEnvOps.MissSetGlobal(
     env: mut Env,
     fp: u64,
@@ -242,7 +252,7 @@ export RayEnvOps.FastGetKeyedHit(
     return none
 }
 
-// Attempts to attach a dense-lattice keyed IC entry for `obj_val` (`Int32`/`Ref32`/`Double`/`Any`) without collecting (CS38).
+// Attempts to attach a dense-lattice keyed IC entry for `obj_val` (`Int32`/`Ref32`/`Double`/`Any`) without collecting.
 TryAttachRayKeyed(
     cells: string.Cells,
     ss: &shape.ShapeSpace,
@@ -289,7 +299,7 @@ TryAttachRayKeyed(
     ))
 }
 
-/// Rooted slow-path miss for `GetKeyed`: caller MUST have flushed `regs` to `env.vs` at `fp` (CS38).
+/// Rooted slow-path miss for `GetKeyed`: caller MUST have flushed `regs` to `env.vs` at `fp`.
 export RayEnvOps.MissGetKeyed(
     env: mut Env,
     fp: u64,
@@ -365,7 +375,7 @@ export RayEnvOps.FastSetKeyedHit(
             return false
         }
         store_size := elements.LatticeStoreBytes(kind, store_cap)
-        // Non-allocating direct in-place element write via `barrier` / `bt` (zero `ObjectHeap`, CS38-clean).
+        // Non-allocating direct in-place element write via `barrier` / `bt`.
         if cell_kind == elements.CellAny {
             off := elements.StoreHeaderBytes +% (u64(slot_idx) << 3)
             if elements.IsHoley(kind) && cells.bt.CellLoadValue(cells.c, store_idx, store_size, off) == word.Hole {
@@ -420,7 +430,7 @@ export RayEnvOps.FastSetKeyedHit(
 
 /// Rooted slow-path miss for `SetKeyed`: runs `GenericSetKeyed`, attempts `TryUndictionary` when dense
 /// dictionary elements qualify (`elements.ShouldTryUndictionary`), and attaches dense `KeyedIcEntry`.
-/// Caller MUST have flushed `regs` to `env.vs` at `fp` (CS38).
+/// Caller MUST have flushed `regs` to `env.vs` at `fp`.
 export RayEnvOps.MissSetKeyed(
     env: mut Env,
     fp: u64,
@@ -440,7 +450,7 @@ export RayEnvOps.MissSetKeyed(
     if word.IsSentinel(res) {
         return res
     }
-    // `GenericSetKeyed` returns only boolean `True`/`False` when non-sentinel; keep as `bool` across `TryUndictionary` (CS38).
+    // `GenericSetKeyed` returns only boolean `True`/`False` when non-sentinel; keep as `bool` across `TryUndictionary`.
     ok_bool := res == word.True
     o_after := env.vs.ReadReg(fp, o_reg)
     k_after := env.vs.ReadReg(fp, k_reg)
@@ -460,7 +470,7 @@ export RayEnvOps.MissSetKeyed(
 // ============================================================================================================
 
 /// Allocates an ordinary object at `(fn_index, pc)` using a per-site `shape.SlackTracker`.
-/// Caller MUST have flushed `regs` to `env.vs` at `fp` before calling (allocates in heap, CS38).
+/// Caller MUST have flushed `regs` to `env.vs` at `fp` before calling.
 export RayEnvOps.FastNewObject(env: mut Env, fn_index: u32, pc: u32): word.Value {
     rid := env.realm.Id()
     sub := env.realm.Subspace()
@@ -485,6 +495,7 @@ export RayEnvOps.FastNewObject(env: mut Env, fn_index: u32, pc: u32): word.Value
         _ = sites[slot].tracker.RecordObservation(env.ss, none, sites[slot].pending_max) else {}
     }
     alloc := sites[slot].tracker.BeginAlloc()
+    env.jobs.ray_ic.RecordNewObjShape(fn_index, pc, rid, alloc.root_shape)
     env.jobs.ray_ic.last_alloc_site = Trunc[u32](slot)
     env.jobs.ray_ic.has_last_alloc = !sites[slot].tracker.IsSettled()
     rec := env.ss.GetShape(alloc.root_shape)
@@ -501,7 +512,7 @@ export RayEnvOps.FastNewObject(env: mut Env, fn_index: u32, pc: u32): word.Value
 // 4. Inline Closure & Local Cell Ops (`LdCapture`..`StLocalCellChecked`)
 // ============================================================================================================
 
-// Non-collecting capture read through `cells` + `vs` (CS38), supporting both inline captures and `>64` CaptureList.
+// Non-collecting capture read through `cells` + `vs`, supporting both inline captures and `>64` CaptureList.
 FastCaptureOf(cells: string.Cells, vs: &stack.VmStack, fp: u64, cap_idx: u32): word.Value {
     f := vs.ReadFrameCell(fp, stack.CellCallee)
     if !word.IsObject(f) {
@@ -528,7 +539,7 @@ FastCaptureOf(cells: string.Cells, vs: &stack.VmStack, fp: u64, cap_idx: u32): w
     return cells.bt.CellLoadValue(cells.c, f_idx, closure.CaptureOffset(k), closure.CaptureOffset(cap_idx))
 }
 
-// Non-collecting local cell read through `cells` (CS38).
+// Non-collecting local cell read through `cells`.
 FastLoadCellOf(cells: string.Cells, c: word.Value, checked: bool): ?word.Value {
     if !word.IsObject(c) {
         return none
@@ -546,7 +557,7 @@ export RayEnvOps.FastLdCapture(env: mut Env, fp: u64, cap_idx: u32): word.Value 
 }
 
 /// Zero-allocation fast `LdLocalCell` / `LdLocalCellChecked`: returns `none` on TDZ or invalid cell so
-/// the slow path flushes `regs` before allocating a ReferenceError (moving-GC safe).
+/// the slow path flushes `regs` before allocating a ReferenceError.
 export RayEnvOps.FastLdLocalCellHit(env: mut Env, c: word.Value, checked: bool): ?word.Value {
     return FastLoadCellOf(env.s.Cells(), c, checked)
 }
@@ -593,7 +604,7 @@ export RayEnvOps.FastStCellHit(env: mut Env, fp: u64, cap_idx: u32, v: word.Valu
 // 5. Fast Inline Ray-to-Ray Calls & Returns + Safepoint/Interrupt Polls
 // ============================================================================================================
 
-/// Attempts to push a fast Ray-to-Ray callee frame directly without `NeedsEnv()` / `DecodeInstruction`.
+/// Attempts to push a fast Ray-to-Ray callee frame directly without `NeedsEnv` / `DecodeInstruction`.
 /// Caller MUST have already flushed caller's active `regs[0..caller_reg_count]` into `env.vs` at `caller_fp`.
 /// Returns `ok: true` when callee frame is pushed and ready to enter (with `same_fn` flagging direct self-recursion).
 export RayEnvOps.TryPushFastRayCall(
@@ -713,4 +724,155 @@ export RayEnvOps.Safepoint(env: mut Env, pc: u32) {
     runtime.Cold()
     env.s.agent_cx.lumen_pc = pc
     SafepointIfDue(env)
+}
+
+// ============================================================================================================
+// 6. O(1) Megamorphic Property Cache Fast Paths (`GetNamed` / `SetNamed` for Ray & Helios `CallStub`, `O12B`)
+// ============================================================================================================
+
+FastMegaGet(cells: string.Cells, ric: mut ic.RayIcCache, realm_id: u32, obj_val: word.Value, key_atom: u32): ?word.Value {
+    if !word.IsObject(obj_val) {
+        return none
+    }
+    obj := word.RefIndex(obj_val)
+    sid := cells.bt.CellLoadShapeId(cells.c, obj, cage.ObjectHeaderBytes)
+    me := ric.LookupMegaProp(sid, key_atom, realm_id) else { return none }
+    if me.kind == ic.PropKindOwnInline {
+        ric.prop_hits = ric.prop_hits +% 1
+        return some(cells.bt.CellLoadValue(cells.c, obj, u64(me.cell_size), u64(me.byte_off)))
+    }
+    if me.kind == ic.PropKindOwnOverflow {
+        ov := cells.bt.CellLoadRef32(cells.c, obj, cage.ObjectHeaderBytes, cage.OffOverflow)
+        if ov == 0 {
+            return none
+        }
+        ov_cap := cells.bt.CellLoadRef32(cells.c, ov, cell.OverflowHeaderBytes, cell.OffOverflowCap)
+        if me.overflow_idx >= ov_cap {
+            return none
+        }
+        ric.prop_hits = ric.prop_hits +% 1
+        return some(cells.bt.CellLoadValue(cells.c, ov, cell.OverflowCellSize(ov_cap), cell.OverflowSlotOffset(me.overflow_idx)))
+    }
+    return none
+}
+
+FastMegaSet(
+    c: &cage.Cage,
+    bt: mut trusted.BlockTable,
+    bctx: mut barrier.BarrierContext,
+    agent_cx: mut cx.Cx,
+    ric: mut ic.RayIcCache,
+    realm_id: u32,
+    obj_val: word.Value,
+    key_atom: u32,
+    val: word.Value,
+): bool {
+    if !word.IsObject(obj_val) {
+        return false
+    }
+    obj := word.RefIndex(obj_val)
+    sid := bt.CellLoadShapeId(c, obj, cage.ObjectHeaderBytes)
+    me := ric.LookupMegaProp(sid, key_atom, realm_id) else { return false }
+    if !me.writable {
+        return false
+    }
+    if me.kind == ic.PropKindOwnInline {
+        if !barrier.WriteBarrierValue(c, bt, bctx, agent_cx, obj, u64(me.cell_size), u64(me.byte_off), val) {
+            return false
+        }
+        ric.prop_hits = ric.prop_hits +% 1
+        return true
+    }
+    if me.kind == ic.PropKindOwnOverflow {
+        ov := bt.CellLoadRef32(c, obj, cage.ObjectHeaderBytes, cage.OffOverflow)
+        if ov == 0 {
+            return false
+        }
+        ov_cap := bt.CellLoadRef32(c, ov, cell.OverflowHeaderBytes, cell.OffOverflowCap)
+        if me.overflow_idx >= ov_cap {
+            return false
+        }
+        if !barrier.WriteBarrierValue(c, bt, bctx, agent_cx, ov, cell.OverflowCellSize(ov_cap), cell.OverflowSlotOffset(me.overflow_idx), val) {
+            return false
+        }
+        ric.prop_hits = ric.prop_hits +% 1
+        return true
+    }
+    return false
+}
+
+PopulateMegaProp(
+    cells: string.Cells,
+    ss: &shape.ShapeSpace,
+    ric: mut ic.RayIcCache,
+    realm_id: u32,
+    proto_atom: u32,
+    length_atom: u32,
+    obj_val: word.Value,
+    atom: u32,
+    require_writable: bool,
+) {
+    if !word.IsObject(obj_val) || atom == NoAtom || atom == 0 || atom == proto_atom {
+        return
+    }
+    obj := word.RefIndex(obj_val)
+    if !HasValidRayHeader(cells.bt, obj) {
+        return
+    }
+    sid := cells.bt.CellLoadShapeId(cells.c, obj, cage.ObjectHeaderBytes)
+    rec := ss.GetShape(sid)
+    if !IsPlainRayIcShape(&rec) || rec.instance_type == cell.InstanceGlobalObject || (rec.instance_type == shape.InstanceArray && atom == length_atom) {
+        return
+    }
+    k := match prop.AtomPropertyKey(cells, atom) {
+        .Named(k) { k }
+        .Index(i: _) { return }
+    }
+    found := ss.LookupOwn(sid, &rec, k.Index(), k.hash).found else { return }
+    if (found.attrs & shape.AttrAccessor) != 0 || (require_writable && (found.attrs & shape.AttrWritable) == 0) {
+        return
+    }
+    loc := shape.ResolveSlot(&rec, found.slot)
+    ric.StoreMegaProp(ic.MegaPropEntry(
+        shape_id: sid, key_atom: atom, realm_id: realm_id,
+        kind: if loc.is_inline { ic.PropKindOwnInline } else { ic.PropKindOwnOverflow },
+        writable: (found.attrs & shape.AttrWritable) != 0,
+        cell_size: Trunc[u32](cell.ObjectCellSize(u32(rec.internal_words), u32(rec.inline_cap))),
+        byte_off: if loc.is_inline { Trunc[u32](loc.inline_byte_offset) } else { 0 },
+        overflow_idx: if loc.is_inline { 0 } else { loc.overflow_slot_index },
+    ))
+}
+
+/// Direct O(1) megamorphic `GetNamed` helper for Helios `CallStub` (`O12B`).
+export MegaGetNamedFast(env: mut Env, obj_val: word.Value, key_atom: u32): word.Value {
+    if hit := FastMegaGet(env.s.Cells(), mut env.jobs.ray_ic, env.realm.Id(), obj_val, key_atom) {
+        return hit
+    }
+    if word.IsString(obj_val) && key_atom == env.names.length {
+        return word.BoxInt32(Trunc[i32](env.s.Cells().Units(word.RefIndex(obj_val))))
+    }
+    obj_r := elements.PushWordRoot(env.root_scope, obj_val)
+    defer obj_r.Pop()
+    res := GenericGetNamed(env, obj_r.Get(), key_atom)
+    if !word.IsSentinel(res) {
+        PopulateMegaProp(env.s.Cells(), env.ss, mut env.jobs.ray_ic, env.realm.Id(), env.names.prototype, env.names.length, obj_r.Get(), key_atom, false)
+    }
+    return res
+}
+
+/// Direct O(1) megamorphic `SetNamed` helper for Helios `CallStub` (`O12B`).
+export MegaSetNamedFast(env: mut Env, obj_val: word.Value, key_atom: u32, val: word.Value, strict: bool): word.Value {
+    if FastMegaSet(env.s.c, mut *env.s.bt, mut *env.s.bctx, mut *env.s.agent_cx, mut env.jobs.ray_ic, env.realm.Id(), obj_val, key_atom, val) {
+        return word.Undefined
+    }
+    obj_r := elements.PushWordRoot(env.root_scope, obj_val)
+    defer obj_r.Pop()
+    val_r := elements.PushWordRoot(env.root_scope, val)
+    defer val_r.Pop()
+    res := GenericSetNamed(env, obj_r.Get(), key_atom, val_r.Get(), strict)
+    if word.IsSentinel(res) {
+        return res
+    }
+    PopulateMegaProp(env.s.Cells(), env.ss, mut env.jobs.ray_ic, env.realm.Id(), env.names.prototype, env.names.length, obj_r.Get(), key_atom, true)
+    return word.Undefined
 }

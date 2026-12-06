@@ -19,7 +19,7 @@ import masm
 import stdmath = std.math
 import std.raw
 
-// Each table row binds its body to one concrete scalar-only C signature; Cx is always first.
+// J13: each table row binds its body to one concrete scalar-only C signature. Cx is always first.
 type EntShimOne = fn(uint): u64
 type EntShimTwo = fn(uint, u64): u64
 type EntShimThree = fn(uint, u32, u32): u64
@@ -59,14 +59,14 @@ export BuildShimTable(): layout.CompileError![masm.ShimCount]u64 {
 }
 
 // Shared audited read-only reference decoder for live runtime structures (entry records, hooks blocks,
-// overlay slots, stack save words). Callers establish non-zero, alignment, and lifetime invariants.
+// overlay slots, stack save words; ``). Callers establish non-zero, alignment, and lifetime invariants.
 RtRef[T](addr: uint): &T {
     unsafe "invariant: addr is a nonzero AlignOf[T]()-aligned address of an initialized live T (entry record, HooksBlock, Cx, TierBudgetTable overlay slot, function word, or live task stack save slot); established by: caller non-zero, alignment, and activation/stack bounds checks" {
         return &*raw.FromAddr[T](addr)
     }
 }
 
-// Each table row identifies an ordinary Mk function value matching its fixed signature.
+// P-REVPUN: the fixed signature at each table row identifies an ordinary Mk function value.
 EntBodyAddr[F](f: &F): u64 {
     if SizeOf[F]() != SizeOf[uint]() {
         return 0
@@ -75,7 +75,7 @@ EntBodyAddr[F](f: &F): u64 {
 }
 
 // The live activation was linked by the entry stub before it called code. The checked call path must provide the
-// pinned Cx of that activation as argument zero, and only verified entry stubs may enter code that calls these bodies.
+// pinned Cx of that activation as argument zero, and only CT2 route 3 may enter code that calls these bodies.
 EntEnvAddr(cx_addr: uint): uint {
     entry := EntEntryAddr(cx_addr)
     if entry == 0 || (entry & 7) != 0 {
@@ -167,7 +167,7 @@ EntInterruptIn(env: mut runtime.Env): u64 {
     a := trusted.LendAgent(mut *env.s.agent_cx, env.pk) else {
         return EntInternal(env)
     }
-    // The hook owns the poke/limit synchronization, including restoration of native_limit.
+    // The hook owns the CT11.7 poke/limit synchronization, including restoration of native_limit.
     r := hooks.Invoke(a)
     return if word.IsSentinel(r) || r == u64(masm.InterruptStep) { r } else { 0 }
 }
@@ -206,7 +206,7 @@ EntBarrierIn(env: mut runtime.Env, obj: u32, bytes: u64, val: u32, off_flags: u6
     barrier.BarrierSlow(s.c, mut *s.bt, mut *s.bctx, mut *s.agent_cx, obj, sz, val, off_flags)
 }
 
-// ---- Helios x64 `Abs64Cluster` Leaf & Call Helpers ----
+// ---- Helios x64 `Abs64Cluster` Leaf & Call Helpers (`O12B`, 0 new `unsafe`) ----
 
 type HeliosLeafTwo = fn(u64, u64): u64
 type HeliosLeafCxOne = fn(uint, u64): u64
@@ -359,13 +359,46 @@ struct HeliosStoreGlobalArg {
 HeliosLeafStoreGlobalRef(cx_addr: uint, slot: u64, val: u64): u64 {
     arg := HeliosStoreGlobalArg(slot: Trunc[u32](slot), val: val)
     return EntDispatchEnv[HeliosStoreGlobalArg](cx_addr, arg, fn(env: mut runtime.Env, a: HeliosStoreGlobalArg): u64 {
-        old_val := env.realm.GlobalObject().Dict().ValueAt(a.slot)
-        barrier.SatbLogValue(env.s.c, mut *env.s.bt, mut *env.s.bctx, mut *env.s.agent_cx, old_val)
+        if (env.s.agent_cx.barrier_state & barrier.BarrierStateMarkingMask) != 0 {
+            old_val := env.realm.GlobalObject().Dict().ValueAt(a.slot)
+            barrier.SatbLogValue(env.s.c, mut *env.s.bt, mut *env.s.bctx, mut *env.s.agent_cx, old_val)
+        }
         _ = env.realm.GlobalObjectMut().DictMut().RewriteValue(a.slot, a.val)
         if halo.NamesNursery(&*env.s.bt, a.val) {
             env.trusted_rem.Add(runtime.RangeGlobalDict, a.slot)
         }
         return 0
+    })
+}
+
+struct HeliosMegaGetArg {
+    recv: word.Value
+    key_atom: u32
+}
+
+HeliosLeafMegaGet(cx_addr: uint, recv: u64, key_atom: u64): u64 {
+    arg := HeliosMegaGetArg(recv: recv, key_atom: Trunc[u32](key_atom))
+    return EntDispatchEnv[HeliosMegaGetArg](cx_addr, arg, fn(env: mut runtime.Env, a: HeliosMegaGetArg): u64 {
+        return runtime.MegaGetNamedFast(env, a.recv, a.key_atom)
+    })
+}
+
+struct HeliosMegaSetArg {
+    recv: word.Value
+    val: word.Value
+    key_atom: u32
+    strict: bool
+}
+
+HeliosLeafMegaSet(cx_addr: uint, recv: u64, val: u64, packed_key: u64): u64 {
+    arg := HeliosMegaSetArg(
+        recv: recv,
+        val: val,
+        key_atom: Trunc[u32](packed_key & 0xFFFF_FFFF),
+        strict: (packed_key >> 32) != 0,
+    )
+    return EntDispatchEnv[HeliosMegaSetArg](cx_addr, arg, fn(env: mut runtime.Env, a: HeliosMegaSetArg): u64 {
+        return runtime.MegaSetNamedFast(env, a.recv, a.key_atom, a.val, a.strict)
     })
 }
 
@@ -376,9 +409,9 @@ struct HeliosGenericOpArg {
     nins: u32
 }
 
-// Executes a Helios `CallGeneric` / `CallStub` fallback bytecode op:
+// Executes a Helios `CallGeneric` / `CallStub` fallback bytecode op (`O12B`):
 // 1. Resolves exact Spectrum instruction PC from `fs_off` (either exact PC for `no_next` ops or `NextPc` for fall-through ops).
-// 2. If `lumen_fp` is a Helios `args_only` frame, temporarily promotes it via `runtime.Prologue` (preserving
+// 2. If `lumen_fp` is a Helios `args_only` frame (CT1.1 / J43), temporarily promotes it via `runtime.Prologue` (preserving
 //    any overwritten `this`/declared-arg cells in GC-rooted `pinned_roots`) so `WalkRoots` traces & relocates EVERY
 //    staged local register across GC inside `ExecuteGlintGenericOp`, then restores exact `args_only` layout on exit.
 // 3. Invokes `runtime.ExecuteGlintGenericOp(env, fp, op, ins_pc)` and returns the written destination register word (or sentinel).
@@ -407,6 +440,15 @@ FindGenericOpInst(code_bytes: []u8, op_code: u32, fs_off: u32): ?(pc: u32, dec: 
     return some((pc: ins_pc, dec: out))
 }
 
+DecodeGenericOpTarget(bc: []u8, op_code: u32, fs_off: u32): ?(pc: u32, dec: lumen.DecodedInstr) {
+    if (fs_off & 0x8000_0000) != 0 {
+        direct_pc := fs_off & 0x7FFF_FFFF
+        direct_dec := lumen.DecodeInstruction(bc, direct_pc) else { return none }
+        return some((pc: direct_pc, dec: direct_dec))
+    }
+    return FindGenericOpInst(bc, op_code, fs_off)
+}
+
 HeliosLeafGenericOp(cx_addr: uint, packed: u64, stage_ptr: uint, nins: u32): u64 {
     arg := HeliosGenericOpArg(
         op_code: Trunc[u32](packed >> 32),
@@ -427,15 +469,26 @@ HeliosLeafGenericOp(cx_addr: uint, packed: u64, stage_ptr: uint, nins: u32): u64
         regs := fn_entry.Regs()
         argc := env.vs.ReadFrameCell(fp, stack.CellArgc)
         img := env.code.States().Verified(fn_idx) else { return EntInternal(env) }
-        hit := FindGenericOpInst(runtime.CodeOf(img.Bytes()), a.op_code, a.fs_off) else {
-            return EntInternal(env)
-        }
+        bc := runtime.CodeOf(img.Bytes())
+        hit := DecodeGenericOpTarget(bc, a.op_code, a.fs_off) else { return EntInternal(env) }
         ins_pc := hit.pc
         dec := hit.dec
         meta := ops.OpMetaOf(dec.op)
-        // Collect target registers & values before mutating `env.vs` so we can promote `args_only` cleanly.
-        var stage_regs: [256]u32 = [0; 256]
-        var stage_vals: [256]word.Value = [word.Undefined; 256]
+        // Small fast staging buffer (avoids 3.3 KB stack zeroing on 99.9% of calls); scratch fallback for `nins > 8`.
+        var small_regs: [8]u32 = [0; 8]
+        var small_vals: [8]word.Value = [word.Undefined; 8]
+        var sc := env.scratch.Sub() else { return EntInternal(env) }
+        defer sc.Free()
+        var stage_regs: mut []u32 = if a.nins > 8 {
+            sc.Slice[u32](Cast[int](a.nins)) else { return EntInternal(env) }
+        } else {
+            mut small_regs[..]
+        }
+        var stage_vals: mut []word.Value = if a.nins > 8 {
+            sc.Slice[word.Value](Cast[int](a.nins)) else { return EntInternal(env) }
+        } else {
+            mut small_vals[..]
+        }
         var arg_k: u32 = 0
         var has_dest := false
         var dest_reg: u32 = 0
@@ -471,7 +524,7 @@ HeliosLeafGenericOp(cx_addr: uint, packed: u64, stage_ptr: uint, nins: u32): u64
                 _ {}
             }
         }
-        // If `fp` is an `args_only` Helios frame, promote it to a full traced Lumen frame for the duration
+        // If `fp` is an `args_only` Helios frame (CT1.1 / J43), promote it to a full traced Lumen frame for the duration
         // of `ExecuteGlintGenericOp` so `WalkRoots` visits & relocates all staged registers across GC!
         var saved_regs: [32]u32 = [0; 32]
         var saved_pins: [32]u32 = [0; 32]
@@ -587,9 +640,18 @@ HeliosClusterHelperAddr(id: u32): u64 {
         f: HeliosLeafRuntimeFn = HeliosLeafCallRuntime
         return EntBodyAddr(&f)
     }
+    if id == helios_x64.HeliosClusterMegaGet {
+        f: HeliosLeafCxTwo = HeliosLeafMegaGet
+        return EntBodyAddr(&f)
+    }
+    if id == helios_x64.HeliosClusterMegaSet {
+        f: HeliosLeafMegaSetFn = HeliosLeafMegaSet
+        return EntBodyAddr(&f)
+    }
     return 0
 }
 
+type HeliosLeafMegaSetFn = fn(uint, u64, u64, u64): u64
 type HeliosLeafRuntimeFn = fn(uint, u64, u64, u32): u64
 
 struct HeliosRuntimeArg {

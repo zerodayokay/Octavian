@@ -5,7 +5,10 @@
 import oct_heap.roots
 import oct_heap.word
 
-/// Stub returning `Fallback` so generated Ray arms take the fallback path.
+// Rt's string runtime functions (03 3.1): the calls Spectrum's string cases make, each string operand its
+// cage index (03 3.2's Ray form, which every tier passes; rt-convention Q5).
+
+/// L0 stub: returns Fallback sentinel.
 export Rt.StringConcat(h: mut roots.Heap, a: u32, b: u32): word.Value {
     _ = h
     _ = a
@@ -13,23 +16,25 @@ export Rt.StringConcat(h: mut roots.Heap, a: u32, b: u32): word.Value {
     return Fallback
 }
 
-/// Stub returning `Fallback` so generated Ray arms take the fallback path.
+/// Fast same-cell identity check for String equality; unequal cells fall back to full WTF-8 comparison.
 export Rt.StringEq(h: mut roots.Heap, a: u32, b: u32): word.Value {
     _ = h
-    _ = a
-    _ = b
+    if a == b {
+        return word.True
+    }
     return Fallback
 }
 
-/// Stub returning `Fallback` so generated Ray arms take the fallback path.
+/// Fast same-cell identity check for String inequality; unequal cells fall back to full WTF-8 comparison.
 export Rt.StringNe(h: mut roots.Heap, a: u32, b: u32): word.Value {
     _ = h
-    _ = a
-    _ = b
+    if a == b {
+        return word.False
+    }
     return Fallback
 }
 
-/// Stub returning `Fallback` so generated Ray arms take the fallback path.
+/// L0 stub: returns Fallback sentinel.
 export Rt.StringCompare(h: mut roots.Heap, a: u32, b: u32): word.Value {
     _ = h
     _ = a

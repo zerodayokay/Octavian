@@ -2,7 +2,12 @@
 // What: `Glint.LoadCellU32`, `Glint.MovCell`, `Glint.StoreInt32ImmCell`, bitwise/shift/unary/comparison/jump macros (`Glint.BitAndInt32`..`Glint.NotCellFast`), `Glint.EmitGlintLoop`, `Glint.EmitGlintGetGlobalFast`, `Glint.EmitGlintSetGlobalFast`, `Glint.CallIcMiss`, `Glint.EmitGlintCallDirect`, `Glint.EmitHandlerTrampoline`, `Glint.EmitSwitchGeneric`, and `Glint.EmitGlintOsrEntry`.
 // How: Accesses Lumen cells via `[rbx + disp]` using named layout displacements, guards direct closures and `GlobalPropertyCell` ICs inline, and defers misses and polls to `CallGeneric`, `ShimId.IcMiss`, `ShimId.Interrupt`, and `ShimId.TierCheck`.
 
+// Baseline Tier 1 Glint inline x86-64 macros: bitwise, shifts, unary, comparisons, conditional jumps,
+// loops + interrupt/budget polls, direct JS calls, GlobalCell ICs, exception handler routing (CT9.4), and OSR entry.
+// Every memory displacement uses a named layout constant (`jit-disp` J4) and zero `unsafe`.
+
 import layout
+import oct_heap.barrier
 import oct_heap.word
 import oct_object.cell
 import oct_object.closure
@@ -63,7 +68,7 @@ export Glint.MovCell(mut self, dst: i32, src: i32) {
     }
 }
 
-/// Loads a 32-bit signed immediate boxed as Int32 into `[rbx + dst]` through `ScriptImm`. O(1).
+/// Loads a 32-bit signed immediate boxed as Int32 into `[rbx + dst]` through `ScriptImm` (SX15/G8). O(1).
 export Glint.StoreInt32ImmCell(mut self, dst: i32, val: i32) {
     if self.Cell(dst) {
         self.LoadConst(Gpr.Rax, word.BoxInt32(val))
@@ -122,7 +127,7 @@ export Glint.ShrInt32Cl(mut self, dst: Gpr, overflow: Label) {
     }
 }
 
-/// `neg dst32`, jumping to `overflow` on `0` (`-0.0` is a double) or `INT32_MIN`. O(1).
+/// `neg dst32`, jumping to `overflow` on `0` (`-0.0` is a double, V8) or `INT32_MIN`. O(1).
 export Glint.NegInt32(mut self, dst: Gpr, overflow: Label) {
     if self.Free(dst) {
         self.code.enc.TestRR(Width.W32, dst, dst)
@@ -280,7 +285,7 @@ export Glint.EmitGlintLoop(mut self, fn_index: u32, loop_pc: u32, weight: i32, t
     poll_slow := self.NewLabel()
     tier_slow := self.NewLabel()
     skip_budget := self.NewLabel()
-    // 1. Interrupt / TERM / GC poll via cx.native_limit.
+    // 1. Interrupt / TERM / GC poll via cx.native_limit (CT11.7).
     self.code.enc.AluRM(AluOp.Cmp, Width.W64, Gpr.Rsp, Mem.Plus(Gpr.R15, Trunc[i32](layout.CxNativeLimit)))
     self.Jcc(Cond.B, poll_slow)
     // 2. Spend loop weight from cx.tier_budget[fn_index] when installed and in bounds.
@@ -302,9 +307,9 @@ export Glint.EmitGlintLoop(mut self, fn_index: u32, loop_pc: u32, weight: i32, t
     _ = self.CallShim(ShimId.Interrupt, some(sentinel))
     self.Jmp(target)
 
-    // Cold tier-budget refill, safepoint & live Helios O2 OSR upgrade slow path.
+    // Cold tier-budget refill, safepoint & live Helios O2 OSR upgrade slow path (``).
     // Non-zero return from `TierCheck` carries a live Helios O2 OSR entry address in `rax`; invoke it directly
-    // on the active native activation (preserving 1:1 `NativeMarker` <-> `EntryRecord` pairing) and exit cleanly.
+    // on the active native activation (preserving CT1.2 1:1 `NativeMarker` <-> `EntryRecord` pairing) and exit cleanly.
     self.Bind(tier_slow)
     self.code.enc.MovImm32(masm_x64.RelocKind.Imm32Function, Gpr.Rdx, fn_index)
     self.code.enc.MovRI(Width.W32, Gpr.R8, Trunc[i32](loop_pc))
@@ -351,7 +356,7 @@ export Glint.EmitGlintGetGlobalFast(mut self, op_code: u16, ops: &Operands, site
 }
 
 /// Emits an inline `GlobalPropertyCell` fast-hit write for `Op.SetGlobal`, covering both `Mutable` (any non-ref)
-/// and `ConstantType(Int32)` (Int32 value) with zero GC write barrier.
+/// and `ConstantType(Int32)` (Int32 value) with zero GC write barrier and zero VC7 violation.
 export Glint.EmitGlintSetGlobalFast(mut self, op_code: u16, ops: &Operands, site: u32) {
     src := ops.cell[1]
     if !self.Cell(src) {
@@ -359,6 +364,7 @@ export Glint.EmitGlintSetGlobalFast(mut self, op_code: u16, ops: &Operands, site
     }
     off := Trunc[i32](Cast[int](site) * Cast[int](GlintIcEntryBytes))
     miss := self.NewLabel()
+    ref_store := self.NewLabel()
     do_store := self.NewLabel()
     done := self.NewLabel()
     self.code.enc.MovRM(Width.W64, Gpr.Rax, Mem.Plus(Gpr.Rbp, Trunc[i32](layout.GlintIcTable)))
@@ -390,18 +396,40 @@ export Glint.EmitGlintSetGlobalFast(mut self, op_code: u16, ops: &Operands, site
     self.code.enc.AluRI(AluOp.Cmp, Width.W32, Gpr.Rdx, Trunc[i32](word.HiInt32))
     self.Jcc(Cond.Ne, miss)
     self.code.enc.JmpShort(do_store)
-    // Fast case B: state == Mutable && val is non-heap-ref (hi32 <= HiSpecial, no GC barrier needed).
+    // Fast case B: state == Mutable && !marking && val is non-heap-ref (hi32 <= HiSpecial, no GC barrier needed).
+    // When the cell is already attached & Mutable but marking is active or val is a heap ref, route directly to
+    // `ShimId.IcInterpret` (zero `state_lock` / `AttachGlobalIcAt` thrashing while preserving SATB + `trusted_rem`).
     self.Bind(check_mut)
     self.code.enc.AluMI(AluOp.Cmp, Width.W8, Mem.Plus(Gpr.Rcx, GlintGlobalStateDisp), GlintStateMutable)
     self.Jcc(Cond.Ne, miss)
+    self.code.enc.TestMI(Width.W8, Mem.Plus(Gpr.R15, Trunc[i32](layout.CxBarrierState)), Trunc[i32](barrier.BarrierStateMarkingMask))
+    self.Jcc(Cond.Ne, ref_store)
     self.code.enc.AluRI(AluOp.Cmp, Width.W32, Gpr.Rdx, GlintMaxNonRefHi32)
-    self.Jcc(Cond.A, miss)
+    self.Jcc(Cond.A, ref_store)
     self.Bind(do_store)
     self.code.enc.MovMR(Width.W64, Mem.Plus(Gpr.Rcx, GlintGlobalValDisp), Gpr.Rax)
+    self.Jmp(done)
+    self.Bind(ref_store)
+    _ = self.CallIcInterpret(op_code, ops)
     self.Jmp(done)
     self.Bind(miss)
     _ = self.CallIcMiss(op_code, ops)
     self.Bind(done)
+}
+
+/// Calls `ShimId.IcInterpret` with `(op_code, pc)`, executing the already-attached op without acquiring `state_lock`.
+export Glint.CallIcInterpret(mut self, op_code: u16, ops: &Operands): Label {
+    depth := self.frame.sp_off
+    if !self.frame.CallBodyReady(depth) {
+        self.Refuse(Fault.BadForm)
+        return self.NewLabel()
+    }
+    a1 := ShimArg(1) else { return self.NewLabel() }
+    a2 := ShimArg(2) else { return self.NewLabel() }
+    self.code.enc.MovRI(Width.W32, a1, i32(op_code))
+    self.code.enc.MovRI(Width.W32, a2, Trunc[i32](ops.pc))
+    id := ShimId.IcInterpret
+    return CallShimSeq(mut self.code, depth, id, id.Effects(), some(Trunc[i32](layout.GlintLumenOffset)), some(ops.sentinel))
 }
 
 /// Calls `ShimId.IcMiss` with `(op_code, pc)`, populating Glint's IC table and executing the op on miss.
@@ -441,7 +469,7 @@ export Glint.EmitGlintCallDirect(
     self.LoadCellU32(Gpr.Rax, callee_cell)
     self.code.enc.TestRR(Width.W32, Gpr.Rax, Gpr.Rax)
     self.Jcc(Cond.E, d.entry)
-    // Guard 2: check `ObjShapeId` (`+0`, inside every valid 16B cell) and `instance_type` in
+    // Guard 2 (``): check `ObjShapeId` (`+0`, inside every valid 16B cell) and `instance_type` in
     // `[InstanceFunction..InstanceMethodFunction]` (`3..5`, excluding class constructors `6`, proxies, bound fns,
     // and non-function objects) STRICTLY BEFORE reading closure fields (`+16..+28`).
     self.code.enc.MovRM(Width.W64, Gpr.Rcx, Mem.Plus(Gpr.R15, Trunc[i32](layout.CxShapeTable)))
@@ -466,7 +494,7 @@ export Glint.EmitGlintCallDirect(
     self.Jcc(Cond.Ne, d.entry)
     self.Bind(same_realm_ok)
     // Guard 4: load `fn_idx`, bail to `CallGeneric` (`entry_route_full`) if an agent-owned Helios overlay is
-    // installed (protecting Win64 `xmm6..xmm15` from GPR-only `EntryRoute`), and require `CodeKindFnGlint`.
+    // installed (``, protecting Win64 `xmm6..xmm15` from GPR-only `EntryRoute`), and require `CodeKindFnGlint`.
     self.code.enc.MovRM(Width.W32, Gpr.Rdx, Mem.Indexed(Gpr.R14, Gpr.Rax, Scale.S8, Trunc[i32](layout.ClosureFunctionIndex)))
     self.code.enc.AluRI(AluOp.And, Width.W32, Gpr.Rdx, Trunc[i32](layout.DescriptorIndexMask))
     overlay_clear := self.NewLabel()
@@ -486,7 +514,7 @@ export Glint.EmitGlintCallDirect(
     self.code.enc.ShiftRI(masm_x64.ShiftOp.Shl, Width.W64, Gpr.Rdx, Trunc[u8](layout.CodeEntryShift))
     self.code.enc.MovRM(Width.W32, Gpr.Rdx, Mem.Indexed(Gpr.Rcx, Gpr.Rdx, Scale.S1, Trunc[i32](layout.CodeEntryKindWord)))
     self.code.enc.AluRI(AluOp.And, Width.W32, Gpr.Rdx, GlintCodeKindMask)
-    // Accept Glint, Helios O1, and Helios O2 directly (Glint enters via `entry_route_full` preserving XMM6..15).
+    // Accept Glint, Helios O1, and Helios O2 directly (``; Glint enters via `entry_route_full` preserving XMM6..15).
     self.code.enc.AluRI(AluOp.Sub, Width.W32, Gpr.Rdx, GlintCodeKindGlint)
     self.code.enc.AluRI(AluOp.Cmp, Width.W32, Gpr.Rdx, GlintCodeKindDirectRange)
     self.Jcc(Cond.A, d.entry)
@@ -516,7 +544,7 @@ export Glint.EmitGlintCallDirect(
     self.Bind(d.resume)
 }
 
-/// Emits a sentinel dispatch stub for one `try/catch/finally` handler: `TERM` (`-1`) bypasses the handler
+/// Emits a CT9.4 sentinel dispatch stub for one `try/catch/finally` handler: `TERM` (`-1`) bypasses the handler
 /// and exits the frame directly; `EXC` (`-2`) jumps to `handler_label`.
 export Glint.EmitHandlerTrampoline(mut self, stub_label: Label, handler_label: Label) {
     self.Bind(stub_label)
@@ -533,7 +561,7 @@ export Glint.EmitSwitchGeneric(mut self, op_code: u16, ops: &Operands, target_pc
         self.code.enc.AluRI(AluOp.Cmp, Width.W32, Gpr.Rax, Trunc[i32](target_pcs[i]))
         self.Jcc(Cond.E, target_labels[i])
     }
-    // Defensive fallback if target PC was not among table labels.
+    // Defensive G1 fallback if target PC was not among table labels.
     self.code.enc.MovRI(Width.W64, Gpr.Rax, Trunc[i32](word.Exc))
     self.Jmp(self.Exit())
 }

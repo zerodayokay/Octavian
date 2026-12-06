@@ -2,6 +2,10 @@
 // What: Internal `Analyze` and spine traversal helpers (`BeginsAnchored`, `PrefixUnits`, `EncodePrefix`, `Required`).
 // How: Walks the mandatory spine of sequences, non-modifier groups, and `min >= 1` quantifiers to guide fast `std.simd` prefiltering in both regex engines.
 
+// What analysis records for the search (13 9.2): a leading `^`, the literal prefix every match starts with, and a
+// byte every match contains. Each is read off the tree's mandatory spine: sequences, groups without modifiers, and
+// quantifiers with min >= 1. Both engines use them.
+
 import oct_front.prism.regexp
 
 /// The longest prefix recorded, in bytes: enough to skip quickly, short enough to compare cheaply.
@@ -110,13 +114,41 @@ PushUtf8(out: mut List[u8], cp: u32): OutOfMemory!void {
     }
 }
 
-/// An ASCII byte every match of node `i` contains, the last one on its mandatory spine (a failing search is usually
-/// decided by its tail), or none. With `icase` letters are skipped, since they match in two cases.
+/// Ranks ASCII bytes by inverse frequency in typical JS/text subjects so `Required` picks the most selective
+/// mandatory-spine literal (e.g. `@` beats `.` in email patterns, while `/` ties `:` so the rightmost `/` wins in URLs).
+ByteRarity(b: u8): u8 {
+    // Whitespace and very common English letters.
+    if b == 0x20 || b == 0x65 || b == 0x74 || b == 0x61 || b == 0x6F || b == 0x69 || b == 0x6E || b == 0x73 || b == 0x72 {
+        return 1
+    }
+    // Remaining lowercase letters.
+    if b >= 0x61 && b <= 0x7A {
+        return 2
+    }
+    // Digits and uppercase letters.
+    if (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x5A) {
+        return 3
+    }
+    // Common path/separator punctuation (`.`, `-`, `_`, `,`).
+    if b == 0x2E || b == 0x2D || b == 0x5F || b == 0x2C {
+        return 4
+    }
+    // Structured punctuation (`/`, `:`, `;`, `?`, `=`, `&`, `+`, `(`, `)`, `[`, `]`, `"`, `'`).
+    if b == 0x2F || b == 0x3A || b == 0x3B || b == 0x3F || b == 0x3D || b == 0x26 || b == 0x2B ||
+        b == 0x28 || b == 0x29 || b == 0x5B || b == 0x5D || b == 0x22 || b == 0x27 {
+        return 5
+    }
+    // Rare symbols (`@`, `#`, `$`, `%`, `^`, `*`, `~`, `` ` ``, `{`, `}`, `|`, `\`, `<`, `>`, `!`, control chars).
+    return 6
+}
+
+/// An ASCII byte every match of node `i` contains, picking the rarest byte on its mandatory spine (ties broken in favor
+/// of the rightmost literal so failing searches are decided quickly), or none. With `icase` letters are skipped.
 Required(t: &Tree, i: u32, icase: bool): ?u8 {
     n := t.nodes[Cast[int](i)]
     return match n.kind {
         .Literal { if n.val < 0x80 && !(icase && IsAsciiLetter(n.val)) { some(Trunc[u8](n.val)) } else { none } }
-        .Sequence { LastRequired(t, n, icase) }
+        .Sequence { BestRequired(t, n, icase) }
         .CaptureGroup { Required(t, n.aux_a, icase) }
         .NonCaptureGroup { if IsModifierGroup(n) { none } else { Required(t, n.val, icase) } }
         .Quantifier { if n.aux_a > 0 { Required(t, n.val, icase) } else { none } }
@@ -124,15 +156,30 @@ Required(t: &Tree, i: u32, icase: bool): ?u8 {
     }
 }
 
-LastRequired(t: &Tree, n: regexp.RegNode, icase: bool): ?u8 {
+BestRequired(t: &Tree, n: regexp.RegNode, icase: bool): ?u8 {
+    var best: ?u8 = none
+    var best_rank: u8 = 0
     var k := n.aux_b
     for k > 0 {
         k -= 1
         if b := Required(t, t.Child(n, k), icase) {
-            return some(b)
+            r := ByteRarity(b)
+            if r > best_rank {
+                best = some(b)
+                best_rank = r
+                if r == 6 {
+                    return best
+                }
+            }
         }
     }
-    return none
+    return best
+}
+
+/// Computes the required mandatory-spine ASCII byte directly from parsed pattern `p` without compiling bytecode.
+export RequiredByte(p: &regexp.ParsedPattern): ?u8 {
+    t := Tree(nodes: p.nodes, children: p.children)
+    return Required(&t, p.root, p.flags.ignore_case)
 }
 
 IsAsciiLetter(c: u32): bool {

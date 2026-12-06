@@ -5,6 +5,12 @@
 // How: steps front-end/O2/LSRA/IselRun passes under a budget, checks VerifyAlloc and
 // VerifyJ27, encodes blocks/exits/cold stubs with masm, and builds SmapBuild stack maps.
 
+// End-to-end Helios x86-64 compilation pipeline:
+// Lumen bytecode (`helios.CompileInput`) or IR `Graph` -> stepped `HeliosO1Pipeline` / `HeliosO2PipelineWith` ->
+// `IselRun` -> `verify_rel` (`VerifyAlloc`, `VerifyJ27`) -> `ExitEncode` -> `masm` frame + x86-64 machine encoding +
+// `SmapBuild` stack-map table. Macro expansions live in `compile_macros.mk`, `compile_macros_ops.mk`,
+// `compile_macros_mem.mk`, and `compile_macros_vec.mk`.
+
 import helios
 import helios_ir
 import layout
@@ -14,7 +20,7 @@ import oct_object.protector
 import oct_platform.cpu
 import verify_rel
 
-/// Bit 31 set in the exit shim's descriptor argument when a `Shape` guard's exit-stub check already found
+/// Bit 31 set in the exit shim's descriptor argument when a `Shape` guard's A-22 exit-stub check already found
 /// the failing shape is agent-local to a different agent and must record nothing in the site's ledger.
 export const ExitSuppressLedgerBit: u8 = 31
 
@@ -22,7 +28,7 @@ export const ExitSuppressLedgerBit: u8 = 31
 export const ExitSuppressLedgerFlag: u32 = 0x8000_0000
 
 /// Bit 30 set in the exit shim's descriptor argument by `CheckShape` exit stubs when the failing `u32` `shape_id`
-/// was stashed in `ExitSaveArea` word `r11` (`ExitSaveR11Off`) for bounds-checked `ShapeTable` lookup inside `ShimId.Exit`.
+/// was stashed in `ExitSaveArea` word `r11` (`ExitSaveR11Off`) for bounds-checked `ShapeTable` A-22 lookup inside `ShimId.Exit`.
 export const ExitShapeSavedBit: u8 = 30
 
 /// Mask form of `ExitShapeSavedBit` (`0x4000_0000`).
@@ -64,7 +70,7 @@ export CompilePipelineOptions.Default(mode: helios.PipelineMode, abi: helios_ir.
     )
 }
 
-/// Fast inline hint for a non-configurable, writable, non-accessor `Mutable` `SetGlobal` `CallGeneric` site.
+/// Fast inline hint for a non-configurable, writable, non-accessor `Mutable` `SetGlobal` `CallGeneric` site (``).
 export struct PipeGlobalSetFast {
     export op_code: u32
     export ins_pc: u32
@@ -482,12 +488,11 @@ PipeEmitMacroOrTerm(ctx: mut PipeEmitCtx, bi: int, nb: int, blk: &helios_ir.Mach
         .Poll {
             slow := ctx.code.enc.NewLabel()
             resume := ctx.code.enc.NewLabel()
-            // Safepoint and interrupt poll: check `cx.native_limit`, `cx.interrupt`, and `cx.collect_due`.
+            // CT11.7 + moving-GC safepoint poll: check `cx.native_limit` and combined `cx.collect_due | cx.interrupt`.
             ctx.code.enc.AluRM(masm_x64.AluOp.Cmp, masm_x64.Width.W64, masm_x64.Gpr.Rsp, masm_x64.Mem.Plus(masm_x64.Gpr.R15, Trunc[i32](layout.CxNativeLimit)))
             ctx.code.enc.JccRelax(masm_x64.Cond.B, slow)
-            ctx.code.enc.AluMI(masm_x64.AluOp.Cmp, masm_x64.Width.W32, masm_x64.Mem.Plus(masm_x64.Gpr.R15, Trunc[i32](layout.CxInterrupt)), 0)
-            ctx.code.enc.JccRelax(masm_x64.Cond.Ne, slow)
-            ctx.code.enc.AluMI(masm_x64.AluOp.Cmp, masm_x64.Width.W8, masm_x64.Mem.Plus(masm_x64.Gpr.R15, Trunc[i32](layout.CxCollectDue)), 0)
+            ctx.code.enc.MovzxRM(masm_x64.Width.W32, masm_x64.Gpr.R11, masm_x64.Width.W8, masm_x64.Mem.Plus(masm_x64.Gpr.R15, Trunc[i32](layout.CxCollectDue)))
+            ctx.code.enc.AluRM(masm_x64.AluOp.Or, masm_x64.Width.W32, masm_x64.Gpr.R11, masm_x64.Mem.Plus(masm_x64.Gpr.R15, Trunc[i32](layout.CxInterrupt)))
             ctx.code.enc.JccRelax(masm_x64.Cond.Ne, slow)
             ctx.code.enc.Bind(resume)
             ctx.need_sentinel = true

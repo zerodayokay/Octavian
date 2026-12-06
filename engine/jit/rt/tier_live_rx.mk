@@ -13,6 +13,7 @@ import masm_x64
 import rx
 import std.atomic
 import std.raw
+import std.simd
 
 /// Compiles and installs the registered regex program `pat_id` into the live cluster code space.
 export LiveTierRuntime.CompileAndInstallRegex(mut self, table: mut trusted.CodeTable, pat_id: u32): layout.CompileError!void {
@@ -56,7 +57,7 @@ LiveTierState.CompileAndInstallRegex(mut self, table: mut trusted.CodeTable, pat
     try self.InstallCompiledRegex(table, found, resv, compiled)
 }
 
-/// Immediately compiles `&prog` with constant blinding and installs it under `pat_id`.
+/// Immediately compiles `&prog` with SX15 blinding and installs it under `pat_id`.
 export LiveTierRuntime.CompileAndInstallRegexWith(
     mut self,
     table: mut trusted.CodeTable,
@@ -232,25 +233,43 @@ LiveTierState.InstallCompiledRegex(mut self, table: mut trusted.CodeTable, slot:
 
 const LiveRxMaxCachedPatterns: int = 256
 const LiveRxDefaultSliceBudget: i64 = 4096
+/// Bit 9 of `flags_mask` signals the flattened subject string has `string.FlagAscii` (1 byte == 1 UTF-16 code unit).
+const ExecFlagSubjectAscii: u32 = 1 << 9
+/// Compilation-relevant flags only (`i`, `m`, `s`, `u`, `v` — bits 2..6); `d`/`g`/`y` do not alter compiled machine code.
+const ExecCompFlagsMask: u32 = 0x7C
+/// Stack-allocated fast-path capacities for `LiveTierExecRegex` (zero sub-arena / zero heap allocation on hot path).
+const LiveRxStackFastCap: int = 32
+const LiveRxValsFastCap: int = 32
+/// Backtracker slice poll ceiling when `step_limit == 0` (~131k steps) before falling back to linear-time Pike NFA (`BI11`).
+const LiveRxRedosMaxPolls: int = 32
 
-HashRxPattern(pat: []u8, flags_mask: u32): u64 {
-    var h: u64 = 0xCBF2_9CE4_8422_2325 ^ u64(flags_mask)
-    for b in pat {
-        h = (h ^ u64(b)) *% 0x0000_0100_0000_01B3
+HashRxPattern(pat: []u8, comp_flags: u32): u64 {
+    n := pat.Len()
+    var h: u64 = trusted.Mix64((u64(comp_flags) << 32) ^ Cast[u64](n) ^ 0xCBF2_9CE4_8422_2325)
+    var i := 0
+    for i + 8 <= n {
+        w := u64(pat[i]) |
+            (u64(pat[i + 1]) << 8) |
+            (u64(pat[i + 2]) << 16) |
+            (u64(pat[i + 3]) << 24) |
+            (u64(pat[i + 4]) << 32) |
+            (u64(pat[i + 5]) << 40) |
+            (u64(pat[i + 6]) << 48) |
+            (u64(pat[i + 7]) << 56)
+        h = trusted.Mix64(h ^ w)
+        i += 8
+    }
+    if i < n {
+        var tail: u64 = 0
+        var shift: u64 = 0
+        for i < n {
+            tail = tail | (u64(pat[i]) << shift)
+            shift += 8
+            i += 1
+        }
+        h = trusted.Mix64(h ^ tail)
     }
     return h
-}
-
-RxBytesEq(a: []u8, b: []u8): bool {
-    if a.Len() != b.Len() {
-        return false
-    }
-    for i in 0..a.Len() {
-        if a[i] != b[i] {
-            return false
-        }
-    }
-    return true
 }
 
 RxFlagsFromMask(mask: u32): regexp.RegexFlags {
@@ -266,10 +285,26 @@ RxFlagsFromMask(mask: u32): regexp.RegexFlags {
     )
 }
 
-view struct LiveRxExecCall {
+/// Immutable snapshot of a compiled regex cache entry copied out under `state_lock` before unlocked native execution.
+struct ResolvedRx {
+    code_start: u64
+    nslots: u32
+    nregs: u32
+    ok: bool
+}
+
+view struct LiveRxLookupCall {
     table: mut trusted.CodeTable
     pat_bytes: []u8
-    flags_mask: u32
+    comp_flags: u32
+    pat_hash: u64
+    out: mut ResolvedRx
+}
+
+view struct LiveRxHeapCall {
+    resolved: ResolvedRx
+    comp_flags: u32
+    subj_ascii: bool
     subj_bytes: []u8
     start_byte: u64
     start_odd: bool
@@ -284,7 +319,7 @@ LiveTierState.InstallCachedRegex(
     mut self,
     table: mut trusted.CodeTable,
     pat_bytes: []u8,
-    flags_mask: u32,
+    comp_flags: u32,
     pat_hash: u64,
 ): ?int {
     if self.closed || self.rx_cache.Len() >= LiveRxMaxCachedPatterns {
@@ -296,17 +331,18 @@ LiveTierState.InstallCachedRegex(
     }
     var sc := self.a.Sub() else { return none }
     defer sc.Free()
-    flags := RxFlagsFromMask(flags_mask)
+    flags := RxFlagsFromMask(comp_flags)
     parsed := regexp.ParseBytesWithFlags(&sc, pat_bytes, flags) else {
         _ = self.rx_cache.Push(LiveRxPatternCache(
-            hash: pat_hash, flags_mask: flags_mask, pat_bytes: pat_copy[..],
+            hash: pat_hash, flags_mask: comp_flags, pat_bytes: pat_copy[..],
             unsupported: true, compiled: none, range: none, code_index: 0,
         )) else {}
         return none
     }
-    prog := regex.CompileWithSource(&sc, &parsed, pat_bytes) else {
+    // Compile with backtracker bytecode (`OpStar`, `OpString`, `OpLoop`) for native JIT speed.
+    prog := regex.CompileBacktrackWithSource(&sc, &parsed, pat_bytes) else {
         _ = self.rx_cache.Push(LiveRxPatternCache(
-            hash: pat_hash, flags_mask: flags_mask, pat_bytes: pat_copy[..],
+            hash: pat_hash, flags_mask: comp_flags, pat_bytes: pat_copy[..],
             unsupported: true, compiled: none, range: none, code_index: 0,
         )) else {}
         return none
@@ -314,7 +350,7 @@ LiveTierState.InstallCachedRegex(
     chk_opts := rx.RxOptions.WithBlinding(DefaultRxAbi(), self.cfg.features, 0, false, rx.DefaultBlindingKey)
     rx.ValidateProgram(&prog, chk_opts) else {
         _ = self.rx_cache.Push(LiveRxPatternCache(
-            hash: pat_hash, flags_mask: flags_mask, pat_bytes: pat_copy[..],
+            hash: pat_hash, flags_mask: comp_flags, pat_bytes: pat_copy[..],
             unsupported: true, compiled: none, range: none, code_index: 0,
         )) else {}
         return none
@@ -328,7 +364,7 @@ LiveTierState.InstallCachedRegex(
     compiled := CompileRegexProgram(self.a, &prog, &cfg) else {
         _ = table.CancelCodeObjectReservation(resv)
         _ = self.rx_cache.Push(LiveRxPatternCache(
-            hash: pat_hash, flags_mask: flags_mask, pat_bytes: pat_copy[..],
+            hash: pat_hash, flags_mask: comp_flags, pat_bytes: pat_copy[..],
             unsupported: true, compiled: none, range: none, code_index: 0,
         )) else {}
         return none
@@ -403,7 +439,7 @@ LiveTierState.InstallCachedRegex(
     }
     self.rx_cache.Push(LiveRxPatternCache(
         hash: pat_hash,
-        flags_mask: flags_mask,
+        flags_mask: comp_flags,
         pat_bytes: pat_copy[..],
         unsupported: false,
         compiled: some(compiled),
@@ -426,11 +462,46 @@ LiveTierState.InstallCachedRegex(
     return some(self.rx_cache.Len() - 1)
 }
 
-LiveTierState.ExecRegexInternal(
+LiveTierState.LookupOrInstallRx(
     mut self,
     table: mut trusted.CodeTable,
     pat_bytes: []u8,
-    flags_mask: u32,
+    comp_flags: u32,
+    pat_hash: u64,
+): ResolvedRx {
+    empty := ResolvedRx(code_start: 0, nslots: 0, nregs: 0, ok: false)
+    if self.closed || self.tier_mode == TierMode.RayOnly || table.IsPrepared() {
+        return empty
+    }
+    var slot := -1
+    items := self.rx_cache.Items()
+    for i in 0..items.Len() {
+        e := &items[i]
+        if e.hash == pat_hash && e.flags_mask == comp_flags && simd.Equal(e.pat_bytes, pat_bytes) {
+            if e.unsupported {
+                return empty
+            }
+            slot = i
+            break
+        }
+    }
+    if slot < 0 {
+        slot = self.InstallCachedRegex(table, pat_bytes, comp_flags, pat_hash) else {
+            return empty
+        }
+    }
+    compiled := if c := &self.rx_cache[slot].compiled { c } else { return empty }
+    range := self.rx_cache[slot].range else { return empty }
+    return ResolvedRx(code_start: range.start, nslots: compiled.nslots, nregs: compiled.nregs, ok: true)
+}
+
+/// Rare heap-backed execution path (used only when `nslots + nregs > 32` or backtrack stack exceeds 32 frames).
+/// Caller holds `state_lock` so `self.a.Sub()` is serialized across cluster agents.
+LiveTierState.ExecRegexHeapSlow(
+    mut self,
+    resolved: ResolvedRx,
+    comp_flags: u32,
+    subj_ascii: bool,
     subj_bytes: []u8,
     start_byte: u64,
     start_odd: bool,
@@ -439,40 +510,18 @@ LiveTierState.ExecRegexInternal(
     step_limit: u64,
     out_caps: mut []u32,
 ): u8 {
-    if self.closed || self.tier_mode == TierMode.RayOnly || table.IsPrepared() {
-        return 2
-    }
-    // Small explicit step limits use the interpreter for exact step-count parity.
-    if step_limit > 0 && step_limit < 1024 {
-        return 2
-    }
-    pat_hash := HashRxPattern(pat_bytes, flags_mask)
-    var slot := -1
-    for i in 0..self.rx_cache.Len() {
-        e := &self.rx_cache[i]
-        if e.hash == pat_hash && e.flags_mask == flags_mask && RxBytesEq(e.pat_bytes, pat_bytes) {
-            if e.unsupported {
-                return 2
-            }
-            slot = i
-            break
-        }
-    }
-    if slot < 0 {
-        slot = self.InstallCachedRegex(table, pat_bytes, flags_mask, pat_hash) else {
-            return 2
-        }
-    }
-    compiled := if c := &self.rx_cache[slot].compiled { c } else { return 2 }
-    range := self.rx_cache[slot].range else { return 2 }
-    if Cast[int](compiled.nslots) != out_caps.Len() {
+    if self.closed {
         return 2
     }
     var sc := self.a.Sub() else { return 2 }
     defer sc.Free()
-    full_unicode := ((flags_mask & (1 << 5)) != 0) || ((flags_mask & (1 << 6)) != 0)
-    // In `/u` and `/v` Unicode modes, snap an odd surrogate start position back to the leading
-    // code point boundary for matching while preserving original `start_pos` for `ConvertCaptures`.
+    nvals := Cast[int](u64(resolved.nslots) + u64(resolved.nregs))
+    var vals := List[u64].New(&sc)
+    vals.Resize(nvals, regex.NoLoc) else { return 2 }
+    var stack := List[rx.StackEntry].New(&sc)
+    stack.Resize(InitialRxStackCap, rx.StackEntry(op: 0, idx: 0, loc: 0)) else { return 2 }
+
+    full_unicode := ((comp_flags & (1 << 5)) != 0) || ((comp_flags & (1 << 6)) != 0)
     start_pos := string.Pos(byte: start_byte, odd: start_odd)
     match_pos := string.Pos(byte: start_byte, odd: if full_unicode { false } else { start_odd })
     start_loc := rx.LocOfPos(match_pos)
@@ -481,25 +530,19 @@ LiveTierState.ExecRegexInternal(
     } else {
         LiveRxDefaultSliceBudget
     }
-    var sess := TierRxSession.New(&sc, compiled, start_loc, sticky, step_limit, slice_budget) else {
-        return 2
-    }
-    if sess.stack.Len() == 0 || sess.vals.Len() == 0 {
-        return 2
-    }
     var dummy: u8 = 0
     b_ptr := if subj_bytes.Len() > 0 { raw.Addr(raw.Of(&subj_bytes[0])) } else { raw.Addr(raw.Of(&dummy)) }
     b_len := Cast[u64](subj_bytes.Len())
     var st := LiveRxNativeState(
-        stack_ptr: Trunc[u64](raw.Addr(raw.OfMut[rx.StackEntry](mut sess.stack.ItemsMut()[0]))),
+        stack_ptr: Trunc[u64](raw.Addr(raw.OfMut[rx.StackEntry](mut stack.ItemsMut()[0]))),
         stack_top: 0,
-        stack_cap: sess.stack_cap,
-        vals_ptr: Trunc[u64](raw.Addr(raw.OfMut[u64](mut sess.vals.ItemsMut()[0]))),
-        vals_len: sess.vals_len,
+        stack_cap: Cast[u64](InitialRxStackCap),
+        vals_ptr: Trunc[u64](raw.Addr(raw.OfMut[u64](mut vals.ItemsMut()[0]))),
+        vals_len: Cast[u64](nvals),
         poll_ptr: 0,
-        budget: sess.budget,
+        budget: slice_budget,
         start_loc: start_loc,
-        resume_loc: sess.resume_loc,
+        resume_loc: start_loc,
         star_n: 0,
         scan_at: 0,
         resume_pc: 0,
@@ -509,22 +552,33 @@ LiveTierState.ExecRegexInternal(
         sticky: if sticky { u32(1) } else { u32(0) },
         pad: 0,
     )
+    var steps_used: u64 = 0
+    var polls := 0
     for {
-        st.stack_ptr = Trunc[u64](raw.Addr(raw.OfMut[rx.StackEntry](mut sess.stack.ItemsMut()[0])))
-        st.stack_cap = sess.stack_cap
-        st.vals_ptr = Trunc[u64](raw.Addr(raw.OfMut[u64](mut sess.vals.ItemsMut()[0])))
-        st.vals_len = sess.vals_len
-        st.budget = sess.budget
-        st.resume = sess.resume
-        st.resume_loc = sess.resume_loc
-        res := CallRxNative(Trunc[uint](range.start), b_ptr, b_len, start_loc, mut st)
-        sess.budget = st.budget
-        sess.resume_loc = st.resume_loc
-        action := sess.HandleYieldPoke(res, self.pk, slice_budget)
-        match action {
-            .Matched {
-                rx.ConvertCaptures(&sc, subj_bytes, start_pos, start_unit, full_unicode, sess.vals.Items(), out_caps) else {
-                    return 2
+        st.stack_ptr = Trunc[u64](raw.Addr(raw.OfMut[rx.StackEntry](mut stack.ItemsMut()[0])))
+        st.stack_cap = Cast[u64](stack.Len())
+        st.vals_ptr = Trunc[u64](raw.Addr(raw.OfMut[u64](mut vals.ItemsMut()[0])))
+        st.vals_len = Cast[u64](nvals)
+        res := CallRxNative(Trunc[uint](resolved.code_start), b_ptr, b_len, start_loc, mut st)
+        if slice_budget > st.budget {
+            delta := Trunc[u64](slice_budget) -% Trunc[u64](st.budget)
+            if steps_used > 0xFFFF_FFFF_FFFF_FFFF -% delta {
+                steps_used = 0xFFFF_FFFF_FFFF_FFFF
+            } else {
+                steps_used += delta
+            }
+        }
+        if step_limit != 0 && steps_used > step_limit {
+            return 4
+        }
+        match res {
+            .Match {
+                if subj_ascii && !start_odd {
+                    rx.ConvertCapturesAscii(b_len, vals.Items(), out_caps)
+                } else {
+                    rx.ConvertCaptures(&sc, subj_bytes, start_pos, start_unit, full_unicode, vals.Items(), out_caps) else {
+                        return 2
+                    }
                 }
                 // relaxed; monotonic telemetry counter read by Stats
                 _ = self.rx_jit_runs.FetchAdd(1, atomic.Relaxed)
@@ -535,21 +589,169 @@ LiveTierState.ExecRegexInternal(
                 _ = self.rx_jit_runs.FetchAdd(1, atomic.Relaxed)
                 return 1
             }
-            .Resume {}
-            .Interrupted { return 3 }
-            .StepLimit {
-                // If no host `regex_step_limit` is set, StackFull past MaxRxStackCap falls back to linear-time NFA.
-                if step_limit == 0 {
+            .StackFull {
+                if self.pk.Has(RxTermBit) {
+                    return 3
+                }
+                cur := stack.Len()
+                if cur >= MaxRxStackCap {
+                    return if step_limit == 0 { u8(2) } else { u8(4) }
+                }
+                var next := cur * 2
+                if next > MaxRxStackCap {
+                    next = MaxRxStackCap
+                }
+                stack.Resize(next, rx.StackEntry(op: 0, idx: 0, loc: 0)) else {
+                    return if step_limit == 0 { u8(2) } else { u8(4) }
+                }
+                st.resume = 1
+                st.budget = slice_budget
+            }
+            .Budget | .Interrupted {
+                polls += 1
+                if self.pk.Has(RxTermBit) {
+                    return 3
+                }
+                if step_limit == 0 && polls >= LiveRxRedosMaxPolls {
                     return 2
                 }
-                return 4
+                st.resume = 1
+                st.budget = slice_budget
             }
         }
     }
 }
 
-/// Live `TierHooks.ExecRegex` implementation: compiles eligible JS RegExp patterns lazily via `jit/rx`
-/// and runs them natively over WTF-8 bytes, falling back cleanly (`2`) for unsupported features or non-x64.
+/// Fast unlocked native regex execution over stack-allocated `vals`/`stack` buffers (`nslots + nregs <= 32`).
+/// Returns `0` Match, `1` NoMatch, `2` Fallback, `3` Interrupted, `4` StepLimit, or `5` StackOverflow (retry heap slow path).
+ExecRegexFastStack(
+    st_ro: &LiveTierState,
+    resolved: ResolvedRx,
+    comp_flags: u32,
+    subj_ascii: bool,
+    subj_bytes: []u8,
+    start_byte: u64,
+    start_odd: bool,
+    start_unit: u64,
+    sticky: bool,
+    step_limit: u64,
+    out_caps: mut []u32,
+): u8 {
+    nvals := Cast[int](u64(resolved.nslots) + u64(resolved.nregs))
+    var stack_buf: [LiveRxStackFastCap]rx.StackEntry = [rx.StackEntry(op: 0, idx: 0, loc: 0); LiveRxStackFastCap]
+    var vals_buf: [LiveRxValsFastCap]u64 = [regex.NoLoc; LiveRxValsFastCap]
+
+    full_unicode := ((comp_flags & (1 << 5)) != 0) || ((comp_flags & (1 << 6)) != 0)
+    start_pos := string.Pos(byte: start_byte, odd: start_odd)
+    match_pos := string.Pos(byte: start_byte, odd: if full_unicode { false } else { start_odd })
+    start_loc := rx.LocOfPos(match_pos)
+    slice_budget := if step_limit > 0 && step_limit < u64(LiveRxDefaultSliceBudget) {
+        Cast[i64](step_limit)
+    } else {
+        LiveRxDefaultSliceBudget
+    }
+    var dummy: u8 = 0
+    b_ptr := if subj_bytes.Len() > 0 { raw.Addr(raw.Of(&subj_bytes[0])) } else { raw.Addr(raw.Of(&dummy)) }
+    b_len := Cast[u64](subj_bytes.Len())
+    var st := LiveRxNativeState(
+        stack_ptr: Trunc[u64](raw.Addr(raw.OfMut[rx.StackEntry](mut stack_buf[0]))),
+        stack_top: 0,
+        stack_cap: Cast[u64](LiveRxStackFastCap),
+        vals_ptr: Trunc[u64](raw.Addr(raw.OfMut[u64](mut vals_buf[0]))),
+        vals_len: Cast[u64](nvals),
+        poll_ptr: 0,
+        budget: slice_budget,
+        start_loc: start_loc,
+        resume_loc: start_loc,
+        star_n: 0,
+        scan_at: 0,
+        resume_pc: 0,
+        resume: 0,
+        phase: 0,
+        star_live: 0,
+        sticky: if sticky { u32(1) } else { u32(0) },
+        pad: 0,
+    )
+    var steps_used: u64 = 0
+    var polls := 0
+    for {
+        res := CallRxNative(Trunc[uint](resolved.code_start), b_ptr, b_len, start_loc, mut st)
+        if slice_budget > st.budget {
+            delta := Trunc[u64](slice_budget) -% Trunc[u64](st.budget)
+            if steps_used > 0xFFFF_FFFF_FFFF_FFFF -% delta {
+                steps_used = 0xFFFF_FFFF_FFFF_FFFF
+            } else {
+                steps_used += delta
+            }
+        }
+        if step_limit != 0 && steps_used > step_limit {
+            return 4
+        }
+        match res {
+            .Match {
+                if subj_ascii && !start_odd {
+                    rx.ConvertCapturesAscii(b_len, vals_buf[0..Cast[int](resolved.nslots)], out_caps)
+                } else if !rx.ConvertCapturesStack(subj_bytes, start_pos, start_unit, full_unicode, vals_buf[0..Cast[int](resolved.nslots)], out_caps) {
+                    return 5
+                }
+                // relaxed; monotonic telemetry counter read by Stats
+                _ = st_ro.rx_jit_runs.FetchAdd(1, atomic.Relaxed)
+                return 0
+            }
+            .NoMatch {
+                // relaxed; monotonic telemetry counter read by Stats
+                _ = st_ro.rx_jit_runs.FetchAdd(1, atomic.Relaxed)
+                return 1
+            }
+            .StackFull {
+                if st_ro.pk.Has(RxTermBit) {
+                    return 3
+                }
+                return 5
+            }
+            .Budget | .Interrupted {
+                polls += 1
+                if st_ro.pk.Has(RxTermBit) {
+                    return 3
+                }
+                if step_limit == 0 && polls >= LiveRxRedosMaxPolls {
+                    return 2
+                }
+                st.resume = 1
+                st.budget = slice_budget
+            }
+        }
+    }
+}
+
+/// Resolves or compiles the cached regex entry while holding `state_lock`, returning an immutable snapshot.
+ResolveCachedRx(
+    ctx: uint,
+    lock_ref: &atomic.Spin[u32],
+    table: mut trusted.CodeTable,
+    pat_bytes: []u8,
+    comp_flags: u32,
+    pat_hash: u64,
+): ResolvedRx {
+    var g := lock_ref.Lock()
+    defer g.Unlock()
+    var resolved := ResolvedRx(code_start: 0, nslots: 0, nregs: 0, ok: false)
+    lookup := LiveRxLookupCall(
+        table: table,
+        pat_bytes: pat_bytes,
+        comp_flags: comp_flags,
+        pat_hash: pat_hash,
+        out: mut resolved,
+    )
+    RtWithMut[LiveTierState, LiveRxLookupCall](ctx, lookup, fn(st: mut LiveTierState, c: LiveRxLookupCall) {
+        LiveRxLookupCall(table: tbl, pat_bytes: pb, comp_flags: cf, pat_hash: ph, out: dst) := c
+        *dst = st.LookupOrInstallRx(tbl, pb, cf, ph)
+    })
+    return resolved
+}
+
+/// Live `TierHooks.ExecRegex` implementation: holds `state_lock` ONLY for cache lookup/compile,
+/// releases `state_lock` before native regex execution over stack-allocated buffers, and uses ASCII capture conversion.
 LiveTierExecRegex(
     ctx: uint,
     table: mut trusted.CodeTable,
@@ -566,19 +768,50 @@ LiveTierExecRegex(
     if Target.os != Os.Windows || Target.arch != Arch.X64 || table.IsPrepared() || ctx == 0 || (ctx & 7) != 0 {
         return 2
     }
-    st_ro := RtRef[LiveTierState](ctx)
-    // acquire; pairs with the release in LiveTierRuntime.Close
-    if st_ro.magic != LiveTierMagic || st_ro.self_addr != ctx || st_ro.closed_atomic.Load(atomic.Acquire) != 0 {
+    // Small explicit step limits use the interpreter for exact step-count parity.
+    if step_limit > 0 && step_limit < 1024 {
         return 2
     }
+    st_ro := RtRef[LiveTierState](ctx)
+    if st_ro.magic != LiveTierMagic || st_ro.self_addr != ctx {
+        return 2
+    }
+    // acquire; pairs with the release in LiveTierRuntime.Close
+    if st_ro.closed_atomic.Load(atomic.Acquire) != 0 {
+        return 2
+    }
+    // acquire; pairs with the release in LiveTierRuntime.SetTierMode
+    if st_ro.tier_mode_atomic.Load(atomic.Acquire) == u32(TierMode.RayOnly) {
+        return 2
+    }
+
+    subj_ascii := (flags_mask & ExecFlagSubjectAscii) != 0
+    comp_flags := flags_mask & ExecCompFlagsMask
+    pat_hash := HashRxPattern(pat_bytes, comp_flags)
+
+    // Acquire state_lock ONLY to resolve/compile the immutable cache entry; release BEFORE running CallRxNative!
     lock_ref := RtRef[atomic.Spin[u32]](raw.Addr(raw.Of(&st_ro.state_lock)))
-    var g := lock_ref.Lock()
-    defer g.Unlock()
+    resolved := ResolveCachedRx(ctx, lock_ref, table, pat_bytes, comp_flags, pat_hash)
+    if !resolved.ok || Cast[int](resolved.nslots) != out_caps.Len() {
+        return 2
+    }
+
+    nvals := Cast[int](u64(resolved.nslots) + u64(resolved.nregs))
+    if nvals <= LiveRxValsFastCap {
+        fast := ExecRegexFastStack(st_ro, resolved, comp_flags, subj_ascii, subj_bytes, start_byte, start_odd, start_unit, sticky, step_limit, out_caps)
+        if fast != 5 {
+            return fast
+        }
+    }
+
+    // Rare heap fallback (`nvals > 32` or backtrack stack overflow past 32 entries): serialize arena access under state_lock.
+    var g2 := lock_ref.Lock()
+    defer g2.Unlock()
     var status: u8 = 2
-    call := LiveRxExecCall(
-        table: table,
-        pat_bytes: pat_bytes,
-        flags_mask: flags_mask,
+    hcall := LiveRxHeapCall(
+        resolved: resolved,
+        comp_flags: comp_flags,
+        subj_ascii: subj_ascii,
         subj_bytes: subj_bytes,
         start_byte: start_byte,
         start_odd: start_odd,
@@ -588,13 +821,13 @@ LiveTierExecRegex(
         out_caps: out_caps,
         status: mut status,
     )
-    RtWithMut[LiveTierState, LiveRxExecCall](ctx, call, fn(st: mut LiveTierState, c: LiveRxExecCall) {
-        LiveRxExecCall(
-            table: tbl, pat_bytes: pb, flags_mask: fm, subj_bytes: sb,
+    RtWithMut[LiveTierState, LiveRxHeapCall](ctx, hcall, fn(st: mut LiveTierState, c: LiveRxHeapCall) {
+        LiveRxHeapCall(
+            resolved: r, comp_flags: cf, subj_ascii: sa, subj_bytes: sb,
             start_byte: st_b, start_odd: st_o, start_unit: st_u,
             sticky: stk, step_limit: lim, out_caps: caps, status: out_st,
         ) := c
-        *out_st = st.ExecRegexInternal(tbl, pb, fm, sb, st_b, st_o, st_u, stk, lim, caps)
+        *out_st = st.ExecRegexHeapSlow(r, cf, sa, sb, st_b, st_o, st_u, stk, lim, caps)
     })
     return status
 }

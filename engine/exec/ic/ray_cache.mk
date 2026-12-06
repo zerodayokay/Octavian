@@ -2,6 +2,11 @@
 // What: GlobalIcEntry, PropIcEntry, PropIcSite, KeyedIcEntry, KeyedIcSite, RayIcCache, SiteSlot, and cache slot/attach methods.
 // How: direct-mapped tables indexed by Fibonacci hash of (fn_index, pc) store only non-moving trusted-space IDs (shape IDs, realm IDs, atom IDs, slot offsets, proto versions, element kinds) with 4-arm polymorphism before megamorphic fallback.
 
+// Per-agent zero-heap-reference Inline Cache tables for Tier 0 Ray.
+// Every field stores only non-moving trusted-space IDs (shape IDs, realm IDs, atom IDs, slot offsets,
+// proto versions, element kinds) — NEVER heap `word.Value` or cage object indices — so moving nursery GC
+// never needs to scan or fix up these tables.
+
 /// Direct-mapped GlobalCell IC table size (power of two).
 export const GlobalIcCap: int = 2048
 const GlobalIcMask: u32 = 2047
@@ -14,7 +19,7 @@ const PropIcMask: u32 = 2047
 export const KeyedIcCap: int = 1024
 const KeyedIcMask: u32 = 1023
 
-/// Maximum polymorphic shapes tracked at one Ray property or keyed site before going megamorphic.
+/// Maximum polymorphic shapes tracked at one Ray property or keyed site before going megamorphic (CT7.3).
 export const RayIcPolyMax: int = 4
 
 /// Maximum prototype-chain hops guarded inline inside a Ray property IC entry.
@@ -30,14 +35,28 @@ export const PropKindOwnOverflow: u8 = 2
 export const PropKindProtoInline: u8 = 3
 /// Property IC entry kind: prototype-chain overflow data property.
 export const PropKindProtoOverflow: u8 = 4
-/// Property IC entry kind: SharedStruct inline read with acquire fence.
+/// Property IC entry kind: SharedStruct inline read with A9 acquire fence.
 export const PropKindSharedStruct: u8 = 5
 /// Property IC entry kind: WindowProxy forwarding with AccessCheckHooks guard.
 export const PropKindWindowProxy: u8 = 6
 /// Property IC entry kind: inline property addition transition (`SetNamed`).
 export const PropKindAddInline: u8 = 7
+/// Property IC entry kind: absent own + prototype chain property (`GetNamed` -> `undefined`).
+export const PropKindAbsent: u8 = 8
+/// Property IC entry kind: primitive String `.length` (`GetNamed` -> `StringLength`).
+export const PropKindStringLength: u8 = 9
+/// Property IC entry kind: inline data-property addition transition (`DefineNamed`, ignores prototypes).
+export const PropKindDefineInline: u8 = 10
 
-/// Monomorphic `GetGlobal` / `SetGlobal` IC entry referencing a `GlobalCellTable` slot.
+/// Direct-mapped Megamorphic Property Cache size (power of two).
+export const MegaPropCap: int = 2048
+const MegaPropMask: u32 = 2047
+
+/// Direct-mapped `NewObject` settled root-shape IC table size (power of two).
+export const NewObjIcCap: int = 512
+const NewObjIcMask: u32 = 511
+
+/// Monomorphic `GetGlobal` / `SetGlobal` IC entry referencing an EX8 `GlobalCellTable` slot.
 export struct GlobalIcEntry {
     export valid: bool
     export is_scope: bool
@@ -78,6 +97,7 @@ export struct PropIcEntry {
     export win_shape_id: u32
     export win_cell_size: u32
     export win_byte_off: u32
+    export proto_intrinsic: u16
     export proto_version: u64
     export proto_shapes: [MaxRayProtoHops]u32
 }
@@ -96,6 +116,7 @@ export const EmptyPropIcEntry: PropIcEntry = PropIcEntry(
     win_shape_id: 0,
     win_cell_size: 0,
     win_byte_off: 0,
+    proto_intrinsic: 0,
     proto_version: 0,
     proto_shapes: [0; MaxRayProtoHops],
 )
@@ -156,12 +177,54 @@ export const EmptyKeyedIcSite: KeyedIcSite = KeyedIcSite(
     entries: [EmptyKeyedIcEntry; RayIcPolyMax],
 )
 
+/// One direct-mapped entry in the zero-heap-ref Megamorphic Property Cache (`O12B`).
+export struct MegaPropEntry {
+    export shape_id: u32
+    export key_atom: u32
+    export realm_id: u32
+    export kind: u8
+    export writable: bool
+    export cell_size: u32
+    export byte_off: u32
+    export overflow_idx: u32
+}
+
+/// Empty sentinel for an unoccupied megamorphic property cache slot (`O12B`).
+export const EmptyMegaPropEntry: MegaPropEntry = MegaPropEntry(
+    shape_id: 0,
+    key_atom: 0,
+    realm_id: 0,
+    kind: PropKindEmpty,
+    writable: false,
+    cell_size: 0,
+    byte_off: 0,
+    overflow_idx: 0,
+)
+
+/// Direct-mapped `NewObject` settled root-shape entry keyed by `(fn_index, pc, realm_id)` (`O12B`).
+export struct NewObjIcEntry {
+    export fn_index: u32
+    export pc: u32
+    export realm_id: u32
+    export shape_id: u32
+}
+
+/// Empty sentinel for an unoccupied `NewObject` settled root-shape cache slot (`O12B`).
+export const EmptyNewObjIcEntry: NewObjIcEntry = NewObjIcEntry(
+    fn_index: 0,
+    pc: 0,
+    realm_id: 0,
+    shape_id: 0,
+)
+
 /// Per-agent live Ray Inline Cache store: lazily sized on first probe in the agent's arena.
-/// Contains zero heap `word.Value` or cage object indices so moving nursery GC never scans or patches it.
+/// Contains ZERO heap `word.Value` or cage object indices.
 export view struct RayIcCache {
     export globals: List[GlobalIcEntry]
     export props: List[PropIcSite]
     export keyed: List[KeyedIcSite]
+    export mega_props: List[MegaPropEntry]
+    export new_objs: List[NewObjIcEntry]
     export global_hits: u64
     export global_misses: u64
     export prop_hits: u64
@@ -180,6 +243,8 @@ export RayIcCache.New(a: &Arena): RayIcCache from a {
         globals: List[GlobalIcEntry].New(a),
         props: List[PropIcSite].New(a),
         keyed: List[KeyedIcSite].New(a),
+        mega_props: List[MegaPropEntry].New(a),
+        new_objs: List[NewObjIcEntry].New(a),
         global_hits: 0,
         global_misses: 0,
         prop_hits: 0,
@@ -309,4 +374,68 @@ export RayIcCache.AttachKeyedEntry(
     site.entries[n] = entry
     site.count = site.count +% 1
     sites[slot] = site
+}
+
+/// Fibonacci hash mapping `(shape_id, key_atom)` to a direct-mapped Megamorphic Property Cache slot.
+export MegaPropSlot(shape_id: u32, key_atom: u32): int {
+    h := ((u64(shape_id) << 32) | u64(key_atom)) *% 0x9E37_79B9_7F4A_7C15
+    return Cast[int](Trunc[u32](h >> 32) & MegaPropMask)
+}
+
+/// Looks up `(shape_id, key_atom, realm_id)` in the O(1) Megamorphic Property Cache.
+export RayIcCache.LookupMegaProp(&self, shape_id: u32, key_atom: u32, realm_id: u32): ?MegaPropEntry {
+    items := self.mega_props.Items()
+    if items.Len() == 0 || shape_id == 0 {
+        return none
+    }
+    ent := items[MegaPropSlot(shape_id, key_atom)]
+    if ent.kind == PropKindEmpty || ent.shape_id != shape_id || ent.key_atom != key_atom || ent.realm_id != realm_id {
+        return none
+    }
+    return some(ent)
+}
+
+/// Stores `ent` into the O(1) Megamorphic Property Cache (lazily allocating the table on first use).
+export RayIcCache.StoreMegaProp(mut self, ent: MegaPropEntry) {
+    if ent.shape_id == 0 || ent.key_atom == 0 || ent.kind == PropKindEmpty {
+        return
+    }
+    if self.mega_props.Len() == 0 {
+        self.mega_props.Resize(MegaPropCap, EmptyMegaPropEntry) else {
+            return
+        }
+    }
+    self.mega_props.ItemsMut()[MegaPropSlot(ent.shape_id, ent.key_atom)] = ent
+}
+
+/// Records the active `NewObject` root `shape_id` for `(fn_index, pc, realm_id)` (`O12B`).
+export RayIcCache.RecordNewObjShape(mut self, fn_index: u32, pc: u32, realm_id: u32, shape_id: u32) {
+    if shape_id == 0 {
+        return
+    }
+    if self.new_objs.Len() == 0 {
+        self.new_objs.Resize(NewObjIcCap, EmptyNewObjIcEntry) else {
+            return
+        }
+    }
+    slot := SiteSlot(fn_index, pc, NewObjIcMask)
+    self.new_objs.ItemsMut()[slot] = NewObjIcEntry(
+        fn_index: fn_index,
+        pc: pc,
+        realm_id: realm_id,
+        shape_id: shape_id,
+    )
+}
+
+/// Looks up the recorded `NewObject` root shape for `(fn_index, pc, realm_id)` (`O12B`).
+export RayIcCache.LookupNewObjShape(&self, fn_index: u32, pc: u32, realm_id: u32): ?u32 {
+    items := self.new_objs.Items()
+    if items.Len() == 0 {
+        return none
+    }
+    ent := items[SiteSlot(fn_index, pc, NewObjIcMask)]
+    if ent.shape_id == 0 || ent.fn_index != fn_index || ent.pc != pc || ent.realm_id != realm_id {
+        return none
+    }
+    return some(ent.shape_id)
 }

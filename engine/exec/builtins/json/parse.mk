@@ -3,63 +3,96 @@
 // How: Implements ECMA-262 25.5.2 and ECMA-404 in one pass over a stack window of flattened WTF-8 bytes, checking native stack room per nesting level, polling every 4,096 values, and rooting frame temporaries.
 
 import builtins.array
-import oct_base.num
-import oct_heap.roots
+import oct_heap.stack
 import oct_heap.word
+import oct_object.cell
 import oct_object.realm
+import oct_object.shape
 import oct_object.string
-import oct_object.value
 import runtime
+import std.math
 
-/// The input window's bytes.
-const WinBytes: int = 4096
+// JSON.parse's scanner and parser: copies the flattened input once
+// into a scratch sub-arena slice for direct SIMD scanning (`parse_scan.mk`), caches repeated object keys in a 256-entry
+// parser-local `KeyCache`, caches repeated object schemas in a 256-entry 2-way `ShapeTemplate` predictive matcher (skipping
+// key scanning, hashing, interning, bloom-filtering, and shape-transition verification on repeated schemas), and allocates
+// plain objects with sized inline slots (`4/8/16/32/64`, 0 overflow stores) in one `closure.NewObjectCell` call and packed
+// arrays in one exact `NewLatticeStore` call.
+// Rooting: a single 256-slot VM-stack value buffer (`val_temps`) is reserved once per `ParseText` call;
+// heap references (`IsReference`) are rooted in `val_temps` (tracked by a 64-bit `ref_mask`), while non-reference
+// primitives (`Int32`, `Boolean`, `Null`, `Double`) stay in scratch `val_buf` so primitive properties pay zero VM-stack
+// stores, loads, or cleanup writes. Deep nesting or large containers spill cleanly to rooted object/array cells; reviver
+// parses live in `parse_record.mk`.
 
-/// The native stack one nesting level of the parser, the serializer or the reviver needs before it recurses: its
-/// frames, the stack buffers they hold (a piece or a run) and the calls they make.
+/// Native stack headroom checked before recursive container levels (CT1.8).
 const NestReserveBytes: u64 = 32768
 
-/// The longest number token parsed from a stack buffer; a longer one goes through StringToNumber on a String.
-const NumberBytes: int = 128
+/// Value slots reserved once on the VM stack per `ParseText` call for rooting in-flight fast object/array children.
+const ValTempsCap: u64 = 256
 
-/// The bytes a string's escapes and multi-byte sequences gather in before they join the builder.
-const RunBytes: int = 256
+/// Maximum distinct string properties buffered for one-shot inline `NewObjectCell` allocation (`<= MaxInlineCap`).
+const MaxFastObjProps: u32 = 64
 
-/// The piece a token's source text is read in (Source): a token this long or shorter needs no builder.
-const SourceBytes: int = 256
+/// Maximum array elements buffered in `val_temps` for exact one-shot `NewLatticeStore` allocation before materializing.
+const MaxFastArrElems: u32 = 64
 
-/// The input as the parser reads it: the flat string's length, the read position, and the window over it.
-struct Src {
-    len: u64
-    pos: u64
-    win: [WinBytes]u8
-    win_at: u64
-    win_len: int
+/// Direct-mapped shape-sequence cache capacity (128 entries).
+const ShapeCacheSize: int = 128
+const ShapeCacheMask: u32 = 127
+
+/// 2-way set-associative predictive `ShapeTemplate` cache (128 buckets x 2 ways = 256 entries).
+const ShapeTplCount: int = 256
+const ShapeTplBucketMask: u32 = 127
+
+/// Cap on raw key bytes stored inside `ShapeTemplate` per `ParseText` call.
+const MaxTplBytes: int = 32768
+
+/// One cached mapping from a key-atom sequence hash + count to its final shape id (all `AttrDefaultData` add edges).
+struct ShapeCacheEntry {
+    seq_hash: u32
+    prop_count: u16
+    shape_id: u32
 }
 
-/// The parser: its input, the native frame it reserves in (`fp`) and the temporary holding the flat input String
-/// (`cell` of `input`), whether it makes parse records (a reviver was given), and the values made (for periodic interrupt polling).
-struct Parser {
-    src: Src
+/// One predictive schema template keyed by `first_atom` (key 0's atom): stores the final `shape_id`, all `prop_count`
+/// key atoms in `tpl_atoms[atoms_base..]`, and raw unescaped key bytes for keys `1..prop_count-1` in `tpl_bytes`.
+struct ShapeTemplate {
+    first_atom: u32
+    shape_id: u32
+    prop_count: u16
+    atoms_base: u32
+    offs_base: u32
+}
+
+/// The parser state for one `ParseText` invocation (all scratch buffers live in `sc`).
+view struct Parser {
+    buf: []u8
+    pos: int
+    input_ascii: bool
     fp: u64
-    input: runtime.Temps
-    cell: u64
     record: bool
     count: u64
+    sc: &Arena
+    val_temps: runtime.Temps
+    val_buf: mut []word.Value
+    val_sp: u64
+    key_buf: mut []u32
+    key_sp: int
+    str_buf: List[u8]
+    key_cache: mut []KeyCacheEntry
+    shape_cache: mut []ShapeCacheEntry
+    tpls: mut []ShapeTemplate
+    tpl_bytes: JsonBuf
+    tpl_atoms: mut []u32
+    tpl_atoms_len: int
+    tpl_offs: mut []u32
+    tpl_offs_len: int
+    obj_roots: [5]u32
+    arr_root: u32
+    shape_stress: bool
 }
 
-/// The temporaries of a record [value, more] and of one nesting level: the value (a primitive, or the level's object
-/// or array), `more` (a primitive's source text, or the level's entries or elements), the record array once made, and
-/// a member's or element's record while its value is stored and a member's key while its value is parsed (a level's
-/// only).
-const RecValue: u64 = 0
-const RecMore: u64 = 1
-const RecSelf: u64 = 2
-const RecCells: u64 = 3
-const LevelMember: u64 = 3
-const LevelKey: u64 = 4
-const LevelCells: u64 = 5
-
-/// A parsed value and its parse record (undefined without a reviver), or a sentinel in `v`.
+/// A parsed value and its parse record (`undefined` without a reviver), or a sentinel in `v`.
 struct Parsed {
     v: word.Value
     rec: word.Value
@@ -70,722 +103,467 @@ Stop(r: word.Value): Parsed {
     return Parsed(v: r, rec: word.Undefined)
 }
 
-/// The byte at the read position, refilling the window when it is past it; none at the end of the input.
-Parser.Peek(mut self, env: mut runtime.Env): ?u8 {
-    rel := self.src.pos -% self.src.win_at
-    if self.src.pos >= self.src.win_at && rel < Trunc[u64](self.src.win_len) {
-        return some(self.src.win[Cast[int](rel)])
-    }
-    if self.src.pos >= self.src.len {
-        return none
-    }
-    left := self.src.len - self.src.pos
-    n := if left < u64(WinBytes) { Cast[int](left) } else { WinBytes }
-    span := self.Span(env) else {
-        return none
-    }
-    env.s.Cells().ReadBytes(span.idx, span.size, span.off +% self.src.pos, mut self.src.win[0..n])
-    self.src.win_at = self.src.pos
-    self.src.win_len = n
-    return some(self.src.win[0])
-}
-
-/// The input's span, read again from its temporary: a collection may have moved the String since the last read.
-Parser.Span(&self, env: mut runtime.Env): ?string.Span {
-    span := env.s.Cells().SpanOf(word.RefIndex(self.input.Load(&*env.vs, self.cell))) else {
-        return none
-    }
-    return some(span)
-}
-
-/// Skips JSON whitespace (tab, newline, carriage return, space) and returns the next byte, none at the end.
-Parser.SkipWs(mut self, env: mut runtime.Env): ?u8 {
-    for {
-        c := self.Peek(env) else {
-            return none
-        }
-        if c != 0x20 && c != 0x09 && c != 0x0A && c != 0x0D {
-            return some(c)
-        }
-        self.src.pos += 1
-    }
-}
-
-/// The SyntaxError at the read position: the end of the input or an unexpected character.
-Parser.Bad(mut self, env: mut runtime.Env): word.Value {
-    if self.Peek(env).IsNone() {
-        return runtime.ThrowIn(env, runtime.ErrorKind.SyntaxError, "Unexpected end of JSON input")
-    }
-    return runtime.ThrowIn(env, runtime.ErrorKind.SyntaxError, "Unexpected token in JSON")
-}
-
-/// Consumes byte `want` or fails with a SyntaxError.
-Parser.Expect(mut self, env: mut runtime.Env, want: u8): word.Value {
-    c := self.SkipWs(env) else {
-        return self.Bad(env)
-    }
-    if c != want {
-        return self.Bad(env)
-    }
-    self.src.pos += 1
-    return word.True
-}
-
-/// Parses the whole input, the String in temporary `cell` of `input` (reserved in the native frame at `fp`), as one
-/// JSON text (ECMA-404: a value with whitespace around it); a SyntaxError for anything after it. The flattened input
-/// replaces the String in its temporary.
-ParseText(env: mut runtime.Env, fp: u64, input: &runtime.Temps, cell: u64, record: bool): Parsed {
-    flat := env.s.Flatten(word.RefIndex(input.Load(&*env.vs, cell))) else {
-        return Stop(runtime.InternalIn(env))
-    }
-    input.Store(mut *env.vs, cell, word.EncodeStringUnchecked(flat))
-    span := env.s.Cells().SpanOf(flat) else {
-        return Stop(runtime.InternalIn(env))
-    }
-    var p := Parser(src: Src(len: span.len, pos: 0, win: [0; WinBytes], win_at: 0, win_len: 0), fp: fp, input: *input, cell: cell, record: record, count: 0)
-    r := p.Value(env)
-    if word.IsSentinel(r.v) {
-        return r
-    }
-    v_r := PushJsonRoot(env.root_scope, r.v)
-    defer v_r.Pop()
-    rec_r := PushJsonRoot(env.root_scope, r.rec)
-    defer rec_r.Pop()
-    if p.SkipWs(env).IsSome() {
-        return Stop(p.Bad(env))
-    }
-    return Parsed(v: v_r.Get(), rec: rec_r.Get())
-}
-
-/// One JSON value at the read position.
-Parser.Value(mut self, env: mut runtime.Env): Parsed {
-    self.count += 1
-    poll := array.Poll(env, self.count)
-    if word.IsSentinel(poll) {
-        return Stop(poll)
-    }
-    c := self.SkipWs(env) else {
-        return Stop(self.Bad(env))
-    }
-    if c == 0x7B {
-        return self.Object(env)
-    }
-    if c == 0x5B {
-        return self.Array(env)
-    }
-    start := self.src.pos
-    var v := word.Undefined
-    if c == 0x22 {
-        self.src.pos += 1
-        v = self.String(env, false)
-    } else if c == 0x2D || (c >= 0x30 && c <= 0x39) {
-        v = self.Number(env)
-    } else if c == 0x74 {
-        v = self.Literal(env, "true", word.True)
-    } else if c == 0x66 {
-        v = self.Literal(env, "false", word.False)
-    } else if c == 0x6E {
-        v = self.Literal(env, "null", word.Null)
-    } else {
-        v = self.Bad(env)
-    }
-    if word.IsSentinel(v) || !self.record {
-        return Parsed(v: v, rec: word.Undefined)
-    }
-    // A primitive's record holds the source text its token matched (25.5.2.4 step 3.a.iii).
-    t := runtime.Reserve(env, self.fp, 0, RecCells) else {
-        return Stop(word.Exc)
-    }
-    defer runtime.Release(env, t)
-    t.Store(mut *env.vs, RecValue, v)
-    return self.PrimitiveRecord(env, &t, start)
-}
-
-/// The record of the primitive in temporary RecValue of `t`, whose token began at `start`.
-Parser.PrimitiveRecord(mut self, env: mut runtime.Env, t: &runtime.Temps, start: u64): Parsed {
-    source := self.Source(env, start, self.src.pos)
-    if word.IsSentinel(source) {
-        return Stop(source)
-    }
-    t.Store(mut *env.vs, RecMore, source)
-    return Record(env, t)
-}
-
-/// The value in temporary RecValue of `t` and its parse record [value, more] (see the module comment), made from
-/// temporaries RecValue and RecMore into RecSelf; a sentinel in `v` when an allocation fails.
-Record(env: mut runtime.Env, t: &runtime.Temps): Parsed {
-    rec := array.NewArray(env, 0)
-    if word.IsSentinel(rec) {
-        return Stop(rec)
-    }
-    t.Store(mut *env.vs, RecSelf, rec)
-    r0 := array.StoreElement(env, word.RefIndex(t.Load(&*env.vs, RecSelf)), 0, t.Load(&*env.vs, RecValue))
-    if word.IsSentinel(r0) {
-        return Stop(r0)
-    }
-    r1 := array.StoreElement(env, word.RefIndex(t.Load(&*env.vs, RecSelf)), 1, t.Load(&*env.vs, RecMore))
-    if word.IsSentinel(r1) {
-        return Stop(r1)
-    }
-    return Parsed(v: t.Load(&*env.vs, RecValue), rec: t.Load(&*env.vs, RecSelf))
-}
-
-/// The input's bytes `[from, to)` as a String (a token's source text): a short token is copied once and made flat,
-/// with no reservation; a longer one goes through the builder, its pieces in BuilderCells temporaries of the parse's
-/// frame.
-Parser.Source(mut self, env: mut runtime.Env, from: u64, to: u64): word.Value {
-    if to - from <= u64(SourceBytes) {
-        var tmp: [SourceBytes]u8 = [0; SourceBytes]
-        n := Cast[int](to - from)
-        span := self.Span(env) else {
-            return runtime.InternalIn(env)
-        }
-        env.s.Cells().ReadBytes(span.idx, span.size, span.off +% from, mut tmp[0..n])
-        return array.NewString(env, tmp[0..n])
-    }
-    t := runtime.Reserve(env, self.fp, 0, array.BuilderCells) else {
-        return word.Exc
-    }
-    defer runtime.Release(env, t)
-    return self.LongSource(env, &t, from, to)
-}
-
-/// Source's long path over the builder's temporaries `t`.
-Parser.LongSource(mut self, env: mut runtime.Env, t: &runtime.Temps, from: u64, to: u64): word.Value {
-    var b := array.NewRootedBuilder(t, 0)
-    var tmp: [SourceBytes]u8 = [0; SourceBytes]
-    var at := from
-    for at < to {
-        var n := if to - at < u64(SourceBytes) { Cast[int](to - at) } else { SourceBytes }
-        // The span is read again for each piece: the builder's flush allocates, which may move the input.
-        span := self.Span(env) else {
-            return runtime.InternalIn(env)
-        }
-        env.s.Cells().ReadBytes(span.idx, span.size, span.off +% at, mut tmp[0..n])
-        n = WholeSequences(tmp[0..n], at +% Trunc[u64](n) < to)
-        r := b.Bytes(env, tmp[0..n])
-        if word.IsSentinel(r) {
-            return r
-        }
-        at += Trunc[u64](n)
-    }
-    return b.Finish(env)
-}
-
-/// The literal `text` (true, false, null) at the read position, giving `v`.
-Parser.Literal(mut self, env: mut runtime.Env, text: str, v: word.Value): word.Value {
-    v_r := PushJsonRoot(env.root_scope, v)
-    defer v_r.Pop()
-    for c in text.AsBytes() {
-        got := self.Peek(env) else {
-            return self.Bad(env)
-        }
-        if got != c {
-            return self.Bad(env)
-        }
-        self.src.pos += 1
-    }
-    return v_r.Get()
-}
-
-/// The native stack check of one nesting level: a RangeError when the stack is short.
+/// Native stack check of one nesting level (CT1.8): RangeError when native stack is short (used by revive & stringify).
 StackRoom(env: mut runtime.Env): word.Value {
-    var h := roots.Heap.New(mut *env.s.agent_cx, env.pk) else {
-        return runtime.InternalIn(env)
-    }
-    if word.IsSentinel(runtime.CheckStack(mut h, NestReserveBytes)) {
+    if !HasStackRoom(&*env, NestReserveBytes) {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Maximum call stack size exceeded")
     }
     return word.True
 }
 
-/// A JSON object at the read position (`{`): a new ordinary object with each member a data property, the last of a
-/// repeated key winning.
-Parser.Object(mut self, env: mut runtime.Env): Parsed {
-    room := StackRoom(env)
-    if word.IsSentinel(room) {
-        return Stop(room)
+/// Inline capacity bucket `(bucket_index, inline_cap)` for an object of `n <= 64` properties.
+ObjInlineBucket(n: u32): (idx: int, cap: u8) {
+    if n <= 4 {
+        return (idx: 0, cap: 4)
     }
-    self.src.pos += 1
-    t := runtime.Reserve(env, self.fp, 0, LevelCells) else {
-        return Stop(word.Exc)
+    if n <= 8 {
+        return (idx: 1, cap: 8)
     }
-    defer runtime.Release(env, t)
-    return self.ObjectIn(env, &t)
+    if n <= 16 {
+        return (idx: 2, cap: 16)
+    }
+    if n <= 32 {
+        return (idx: 3, cap: 32)
+    }
+    return (idx: 4, cap: 64)
 }
 
-/// Object's body over its level's temporaries `t`: the object in RecValue, its entries by key in RecMore.
-Parser.ObjectIn(mut self, env: mut runtime.Env, t: &runtime.Temps): Parsed {
-    obj := runtime.OrdinaryCreateFromConstructor(env, word.Undefined, realm.IntrinsicId.ObjectProto)
-    if word.IsSentinel(obj) {
-        return Stop(obj)
+/// Returns (lazily caching) the realm's ordinary object root shape for inline-capacity bucket `bucket_idx` (`cap`).
+Parser.ObjRootShape(mut self, env: mut runtime.Env, bucket_idx: int, cap: u8): ?u32 {
+    if self.obj_roots[bucket_idx] != 0 {
+        return some(self.obj_roots[bucket_idx])
     }
-    t.Store(mut *env.vs, RecValue, obj)
-    if self.record {
-        entries := NullProtoObject(env)
-        if word.IsSentinel(entries) {
-            return Stop(entries)
-        }
-        t.Store(mut *env.vs, RecMore, entries)
+    sid := env.ss.GetOrCreateRootShape(
+        none,
+        shape.MakeRootShapeKey(
+            cell.InstanceOrdinary,
+            realm.EncodeIntrinsicProto(realm.IntrinsicId.ObjectProto),
+            cap,
+            0,
+            env.realm.Subspace(),
+            0,
+        ),
+    ) else {
+        _ = runtime.InternalIn(env)
+        return none
     }
-    c := self.SkipWs(env) else {
-        return Stop(self.Bad(env))
-    }
-    if c == 0x7D {
-        self.src.pos += 1
-        return self.Done(env, t)
-    }
-    for {
-        m := self.Member(env, t)
-        if word.IsSentinel(m) {
-            return Stop(m)
-        }
-        next := self.SkipWs(env) else {
-            return Stop(self.Bad(env))
-        }
-        self.src.pos += 1
-        if next == 0x7D {
-            return self.Done(env, t)
-        }
-        if next != 0x2C {
-            self.src.pos -= 1
-            return Stop(self.Bad(env))
-        }
-    }
+    self.obj_roots[bucket_idx] = sid
+    return some(sid)
 }
 
-/// The finished object or array of level `t` and, with records, its record [value, entries or elements].
-Parser.Done(mut self, env: mut runtime.Env, t: &runtime.Temps): Parsed {
-    if !self.record {
-        return Parsed(v: t.Load(&*env.vs, RecValue), rec: word.Undefined)
+/// Returns (lazily caching) the realm's Array root shape.
+Parser.ArrayRootShape(mut self, env: mut runtime.Env): ?u32 {
+    if self.arr_root != 0 {
+        return some(self.arr_root)
     }
-    return Record(env, t)
+    sid := env.ss.GetOrCreateRootShape(
+        none,
+        shape.MakeRootShapeKey(
+            cell.InstanceArray,
+            realm.EncodeIntrinsicProto(realm.IntrinsicId.ArrayProto),
+            0,
+            1,
+            env.realm.Subspace(),
+            0,
+        ),
+    ) else {
+        _ = runtime.InternalIn(env)
+        return none
+    }
+    self.arr_root = sid
+    return some(sid)
 }
 
-/// One member `"key": value` of the object of level `t`: CreateDataProperty(obj, key, value), and its record under
-/// the key in the entries.
-Parser.Member(mut self, env: mut runtime.Env, t: &runtime.Temps): word.Value {
-    q := self.Expect(env, 0x22)
-    if word.IsSentinel(q) {
-        return q
+/// Appends `atom` to the direct `key_buf` slice, growing in `self.sc` only if needed.
+Parser.PushKey(mut self, atom: u32): OutOfMemory!void {
+    if self.key_sp == self.key_buf.Len() {
+        nb := try self.sc.Slice[u32](self.key_buf.Len() * 2)
+        (mut nb[0..self.key_sp]).CopyFrom(self.key_buf[0..self.key_sp])
+        self.key_buf = nb
     }
-    key := self.String(env, true)
-    if word.IsSentinel(key) {
-        return key
-    }
-    // The key is an atom: it never moves, and its temporary keeps it alive across the value's parse.
-    t.Store(mut *env.vs, LevelKey, key)
-    colon := self.Expect(env, 0x3A)
-    if word.IsSentinel(colon) {
-        return colon
-    }
-    v := self.Value(env)
-    if word.IsSentinel(v.v) {
-        return v.v
-    }
-    t.Store(mut *env.vs, LevelMember, v.rec)
-    atom := word.RefIndex(t.Load(&*env.vs, LevelKey))
-    d := runtime.GenericDefineNamed(env, t.Load(&*env.vs, RecValue), atom, v.v)
-    if word.IsSentinel(d) || !self.record {
-        return d
-    }
-    return runtime.GenericDefineNamed(env, t.Load(&*env.vs, RecMore), word.RefIndex(t.Load(&*env.vs, LevelKey)), t.Load(&*env.vs, LevelMember))
+    self.key_buf[self.key_sp] = atom
+    self.key_sp += 1
 }
 
-/// A new object with a null prototype and no properties (a record's entries by key, which no inherited key may
-/// answer).
-NullProtoObject(env: mut runtime.Env): word.Value {
-    o := runtime.OrdinaryCreateFromConstructor(env, word.Undefined, realm.IntrinsicId.ObjectProto)
-    if word.IsSentinel(o) {
-        return o
-    }
-    o_r := PushJsonRoot(env.root_scope, o)
-    defer o_r.Pop()
-    r := runtime.SetPrototypeOf(env, word.RefIndex(o_r.Get()), word.Null)
-    return if word.IsSentinel(r) { r } else { o_r.Get() }
-}
-
-/// A JSON array at the read position (`[`): a new array of its elements.
-Parser.Array(mut self, env: mut runtime.Env): Parsed {
-    room := StackRoom(env)
-    if word.IsSentinel(room) {
-        return Stop(room)
-    }
-    self.src.pos += 1
-    t := runtime.Reserve(env, self.fp, 0, LevelCells) else {
-        return Stop(word.Exc)
-    }
-    defer runtime.Release(env, t)
-    return self.ArrayIn(env, &t)
-}
-
-/// Array's body over its level's temporaries `t`: the array in RecValue, its elements' records in RecMore.
-Parser.ArrayIn(mut self, env: mut runtime.Env, t: &runtime.Temps): Parsed {
-    arr := array.NewArray(env, 0)
-    if word.IsSentinel(arr) {
-        return Stop(arr)
-    }
-    t.Store(mut *env.vs, RecValue, arr)
-    if self.record {
-        elems := array.NewArray(env, 0)
-        if word.IsSentinel(elems) {
-            return Stop(elems)
-        }
-        t.Store(mut *env.vs, RecMore, elems)
-    }
-    c := self.SkipWs(env) else {
-        return Stop(self.Bad(env))
-    }
-    if c == 0x5D {
-        self.src.pos += 1
-        return self.Done(env, t)
-    }
-    var n: u32 = 0
-    for {
-        v := self.Value(env)
-        if word.IsSentinel(v.v) {
-            return v
-        }
-        t.Store(mut *env.vs, LevelMember, v.rec)
-        r := array.StoreElement(env, word.RefIndex(t.Load(&*env.vs, RecValue)), n, v.v)
-        if word.IsSentinel(r) {
-            return Stop(r)
-        }
-        if self.record {
-            e := array.StoreElement(env, word.RefIndex(t.Load(&*env.vs, RecMore)), n, t.Load(&*env.vs, LevelMember))
-            if word.IsSentinel(e) {
-                return Stop(e)
-            }
-        }
-        n += 1
-        next := self.SkipWs(env) else {
-            return Stop(self.Bad(env))
-        }
-        self.src.pos += 1
-        if next == 0x5D {
-            return self.Done(env, t)
-        }
-        if next != 0x2C {
-            self.src.pos -= 1
-            return Stop(self.Bad(env))
-        }
-    }
-}
-
-/// A JSON string after its opening quote, as a String (an atom when `key`): the window's bytes when the whole token
-/// is there with no escape, else the slow path.
-Parser.String(mut self, env: mut runtime.Env, key: bool): word.Value {
-    if self.Peek(env).IsNone() {
-        return self.Bad(env)
-    }
-    rel := Cast[int](self.src.pos - self.src.win_at)
-    var i := rel
-    for i < self.src.win_len {
-        c := self.src.win[i]
-        if c == 0x22 {
-            self.src.pos += Trunc[u64](i - rel) +% 1
-            return Made(env, self.src.win[rel..i], key)
-        }
-        if c == 0x5C || c < 0x20 {
-            break
-        }
-        i += 1
-    }
-    return self.SlowString(env, key)
-}
-
-/// A String (or atom, `key`) of WTF-8 bytes `b` that hold whole sequences.
-Made(env: mut runtime.Env, b: []u8, key: bool): word.Value {
-    if key {
-        atom := env.s.InternBytes(env.atoms, b) else err {
-            return array.StringFault(env, err)
-        }
-        return word.EncodeStringUnchecked(atom)
-    }
-    return array.NewString(env, b)
-}
-
-/// The run buffer of the slow string path: escapes and sequences gather here before they join the builder, which
-/// rejoins a surrogate pair split across two flushes.
-struct Run {
-    buf: [RunBytes]u8
-    n: int
-}
-
-/// Appends code unit `u` as WTF-8, rejoining a low surrogate with a high one just before it.
-Run.Unit(mut self, u: u32) {
-    if u >= 0xDC00 && u <= 0xDFFF && self.n >= 3 && string.EndsWithHigh(self.buf[self.n - 3..self.n]) {
-        lo := [u8(0xED), Trunc[u8](0x80 | ((u >> 6) & 0x3F)), Trunc[u8](0x80 | (u & 0x3F))]
-        var four: [4]u8 = [0; 4]
-        string.JoinPair(self.buf[self.n - 3..self.n], lo[0..3], mut four[0..4])
-        self.n -= 3
-        for j in 0..4 {
-            self.buf[self.n + j] = four[j]
-        }
-        self.n += 4
+/// Grows `self.tpl_atoms` to hold at least `need` more entries.
+Parser.EnsureTplAtoms(mut self, need: int): OutOfMemory!void {
+    if need <= self.tpl_atoms.Len() - self.tpl_atoms_len {
         return
     }
-    if u < 0x80 {
-        self.buf[self.n] = Trunc[u8](u)
-        self.n += 1
-    } else if u < 0x800 {
-        self.buf[self.n] = Trunc[u8](0xC0 | (u >> 6))
-        self.buf[self.n + 1] = Trunc[u8](0x80 | (u & 0x3F))
-        self.n += 2
+    var next := self.tpl_atoms.Len() * 2
+    if next < self.tpl_atoms_len + need {
+        next = self.tpl_atoms_len + need
+    }
+    nb := try self.sc.Slice[u32](next)
+    if self.tpl_atoms_len > 0 {
+        (mut nb[0..self.tpl_atoms_len]).CopyFrom(self.tpl_atoms[0..self.tpl_atoms_len])
+    }
+    self.tpl_atoms = nb
+}
+
+/// Grows `self.tpl_offs` to hold at least `need` more entries.
+Parser.EnsureTplOffs(mut self, need: int): OutOfMemory!void {
+    if need <= self.tpl_offs.Len() - self.tpl_offs_len {
+        return
+    }
+    var next := self.tpl_offs.Len() * 2
+    if next < self.tpl_offs_len + need {
+        next = self.tpl_offs_len + need
+    }
+    nb := try self.sc.Slice[u32](next)
+    if self.tpl_offs_len > 0 {
+        (mut nb[0..self.tpl_offs_len]).CopyFrom(self.tpl_offs[0..self.tpl_offs_len])
+    }
+    self.tpl_offs = nb
+}
+
+/// SyntaxError at `self.pos`: end of input or unexpected token.
+Parser.Bad(&self, env: mut runtime.Env): word.Value {
+    if self.pos >= self.buf.Len() {
+        return runtime.ThrowIn(env, runtime.ErrorKind.SyntaxError, "Unexpected end of JSON input")
+    }
+    return runtime.ThrowIn(env, runtime.ErrorKind.SyntaxError, "Unexpected token in JSON")
+}
+
+/// Skips JSON whitespace and returns the next byte, or none at EOF.
+Parser.SkipWs(mut self): ?u8 {
+    self.pos = SkipWsFast(self.buf, self.pos)
+    if self.pos >= self.buf.Len() {
+        return none
+    }
+    return some(self.buf[self.pos])
+}
+
+/// Consumes `want` after skipping whitespace, or returns a SyntaxError sentinel.
+Parser.Expect(mut self, env: mut runtime.Env, want: u8): word.Value {
+    c := self.SkipWs() else {
+        return self.Bad(env)
+    }
+    if c != want {
+        return self.Bad(env)
+    }
+    self.pos += 1
+    return word.True
+}
+
+/// Stores parsed child `v` at `slot` (`vbase + bit_idx`): heap references are rooted in VM-stack `val_temps` (setting
+/// bit `bit_idx` in `*ref_mask`); non-reference primitives go straight into scratch `val_buf` with zero VM-stack writes.
+Parser.StoreChild(mut self, vs: mut stack.VmStack, slot: u64, bit_idx: u32, v: word.Value, ref_mask: mut u64) {
+    bit := u64(1) << bit_idx
+    if (v -% word.RefBase) < word.RefSpan {
+        self.val_temps.Store(vs, slot, v)
+        *ref_mask = *ref_mask | bit
     } else {
-        self.buf[self.n] = Trunc[u8](0xE0 | (u >> 12))
-        self.buf[self.n + 1] = Trunc[u8](0x80 | ((u >> 6) & 0x3F))
-        self.buf[self.n + 2] = Trunc[u8](0x80 | (u & 0x3F))
-        self.n += 3
+        if (*ref_mask & bit) != 0 {
+            self.val_temps.Store(vs, slot, word.Undefined)
+            *ref_mask = *ref_mask & ~bit
+        }
+        self.val_buf[Cast[int](slot)] = v
     }
 }
 
-/// The slow string path: escapes decoded and sequences copied through the run buffer; a control character or a bad
-/// escape is a SyntaxError. A string whose bytes fit the run is made from it with no reservation; a longer one goes on
-/// through the builder (LongString).
-Parser.SlowString(mut self, env: mut runtime.Env, key: bool): word.Value {
-    var run := Run(buf: [0; RunBytes], n: 0)
-    f := self.FillRun(env, mut run)
-    if word.IsSentinel(f) {
-        return f
+/// Clears ONLY the VM-stack `val_temps` slots marked in `ref_mask` back to `undefined` and restores `self.val_sp = from`.
+/// Takes `vs: mut stack.VmStack` (not `mut Env`), so it never counts as a collection point.
+Parser.PopValTempsMasked(mut self, vs: mut stack.VmStack, from: u64, ref_mask: u64) {
+    var m := ref_mask
+    for m != 0 {
+        bit := Cast[u64](math.TrailingZeros64(m))
+        self.val_temps.Store(vs, from +% bit, word.Undefined)
+        m = m & (m -% 1)
     }
-    if f == word.True {
-        return Made(env, run.buf[0..run.n], key)
-    }
-    return self.LongString(env, key, mut run)
+    self.val_sp = from
 }
 
-/// Decodes the string at the read position into `run` until its closing quote (`word.True`, the quote consumed) or
-/// until the run is full (`word.False`, for the caller to drain); a SyntaxError sentinel for a control character or a
-/// bad escape. Nothing here allocates but the error.
-Parser.FillRun(mut self, env: mut runtime.Env, run: mut Run): word.Value {
-    for run.n <= RunBytes - 8 {
-        c := self.Peek(env) else {
-            return self.Bad(env)
-        }
-        if c == 0x22 {
-            self.src.pos += 1
-            return word.True
-        }
-        if c < 0x20 {
-            return self.Bad(env)
-        }
-        if c == 0x5C {
-            self.src.pos += 1
-            u := self.EscapeUnit(env)
-            if u > 0xFFFF {
-                return self.Bad(env)
-            }
-            run.Unit(u)
-            continue
-        }
-        // A sequence's bytes, as they are (the input is WTF-8, T5).
-        for _ in 0..string.SeqLen(c) {
-            byte := self.Peek(env) else {
-                return self.Bad(env)
-            }
-            run.buf[run.n] = byte
-            run.n += 1
-            self.src.pos += 1
-        }
+/// Clears `val_temps[from..self.val_sp]` back to `undefined` and restores `self.val_sp = from` (for spilled paths).
+Parser.PopValTemps(mut self, vs: mut stack.VmStack, from: u64) {
+    var i := from
+    for i < self.val_sp {
+        self.val_temps.Store(vs, i, word.Undefined)
+        i = i +% 1
     }
-    return word.False
+    self.val_sp = from
 }
 
-/// SlowString's long path: the full `run` and the rest of the string through the builder, whose pieces live in
-/// BuilderCells temporaries of the parse's frame.
-Parser.LongString(mut self, env: mut runtime.Env, key: bool, run: mut Run): word.Value {
-    t := runtime.Reserve(env, self.fp, 0, array.BuilderCells) else {
-        return word.Exc
+/// Parses the whole input, the String in temporary `in_cell` of `input` (reserved in the native frame at `fp`), as one
+/// JSON text (ECMA-404: a value with whitespace around it); a SyntaxError for anything after it.
+ParseText(env: mut runtime.Env, fp: u64, input: &runtime.Temps, in_cell: u64, record: bool): Parsed {
+    flat := env.s.Flatten(word.RefIndex(input.Load(&*env.vs, in_cell))) else {
+        return Stop(runtime.InternalIn(env))
     }
-    defer runtime.Release(env, t)
-    return self.BuildString(env, key, &t, run)
-}
-
-/// LongString's body over the builder's temporaries `t`: drains `run` into the builder and refills it until the
-/// closing quote, then the String (an atom when `key`).
-Parser.BuildString(mut self, env: mut runtime.Env, key: bool, t: &runtime.Temps, run: mut Run): word.Value {
-    var b := array.NewRootedBuilder(t, 0)
-    for {
-        r := b.Bytes(env, run.buf[0..run.n])
-        if word.IsSentinel(r) {
-            return r
-        }
-        run.n = 0
-        f := self.FillRun(env, run)
-        if word.IsSentinel(f) {
-            return f
-        }
-        if f == word.True {
-            break
-        }
+    input.Store(mut *env.vs, in_cell, word.EncodeStringUnchecked(flat))
+    cl := env.s.Cells()
+    span := cl.SpanOf(flat) else {
+        return Stop(runtime.InternalIn(env))
     }
-    r := b.Bytes(env, run.buf[0..run.n])
-    if word.IsSentinel(r) {
+    input_ascii := (cl.Flags(flat) & string.FlagAscii) != 0
+    var sc := env.scratch.Sub() else {
+        return Stop(runtime.InternalIn(env))
+    }
+    defer sc.Free()
+    in_len := Cast[int](span.len)
+    buf_mut := sc.Slice[u8](in_len) else {
+        return Stop(runtime.InternalIn(env))
+    }
+    if in_len > 0 {
+        cl.ReadBytes(span.idx, span.size, span.off, buf_mut)
+    }
+    vbuf := sc.Slice[word.Value](Cast[int](ValTempsCap)) else {
+        return Stop(runtime.InternalIn(env))
+    }
+    kbuf := sc.Slice[u32](256) else {
+        return Stop(runtime.InternalIn(env))
+    }
+    kc := sc.Slice[KeyCacheEntry](KeyCacheSize) else {
+        return Stop(runtime.InternalIn(env))
+    }
+    for i in 0..KeyCacheSize {
+        kc[i] = KeyCacheEntry(hash: 0, off: 0, len: 0, atom: 0, is_index: false)
+    }
+    shc := sc.Slice[ShapeCacheEntry](ShapeCacheSize) else {
+        return Stop(runtime.InternalIn(env))
+    }
+    for i in 0..ShapeCacheSize {
+        shc[i] = ShapeCacheEntry(seq_hash: 0, prop_count: 0, shape_id: 0)
+    }
+    tpls := sc.Slice[ShapeTemplate](ShapeTplCount) else {
+        return Stop(runtime.InternalIn(env))
+    }
+    for i in 0..ShapeTplCount {
+        tpls[i] = ShapeTemplate(first_atom: 0, shape_id: 0, prop_count: 0, atoms_base: 0, offs_base: 0)
+    }
+    tpl_bytes := NewJsonBuf(&sc, 256) else {
+        return Stop(runtime.InternalIn(env))
+    }
+    tpl_atoms := sc.Slice[u32](64) else {
+        return Stop(runtime.InternalIn(env))
+    }
+    tpl_offs := sc.Slice[u32](64) else {
+        return Stop(runtime.InternalIn(env))
+    }
+    vt := runtime.Reserve(env, fp, 0, ValTempsCap) else {
+        return Stop(word.Exc)
+    }
+    defer runtime.Release(env, vt)
+    var p := Parser(
+        buf: buf_mut[..],
+        pos: 0,
+        input_ascii: input_ascii,
+        fp: fp,
+        record: record,
+        count: 0,
+        sc: &sc,
+        val_temps: vt,
+        val_buf: vbuf,
+        val_sp: 0,
+        key_buf: kbuf,
+        key_sp: 0,
+        str_buf: List[u8].New(&sc),
+        key_cache: kc,
+        shape_cache: shc,
+        tpls: tpls,
+        tpl_bytes: tpl_bytes,
+        tpl_atoms: tpl_atoms,
+        tpl_atoms_len: 0,
+        tpl_offs: tpl_offs,
+        tpl_offs_len: 0,
+        obj_roots: [0; 5],
+        arr_root: 0,
+        shape_stress: shape.ShapeStress(env.s.agent_cx.stress),
+    )
+    if !record {
+        v := p.ValueFast(env, 0)
+        if v >= word.Exc {
+            return Stop(v)
+        }
+        if p.SkipWs().IsSome() {
+            return Stop(p.Bad(env))
+        }
+        return Parsed(v: v, rec: word.Undefined)
+    }
+    r := p.ValueRecord(env)
+    if r.v >= word.Exc {
         return r
     }
-    s := b.Finish(env)
-    if !key || word.IsSentinel(s) {
-        return s
+    if p.SkipWs().IsSome() {
+        return Stop(p.Bad(env))
     }
-    atom := env.s.Intern(env.atoms, word.RefIndex(s)) else err {
+    return r
+}
+
+/// Fast non-reviver value parser: zero `Reserve`/`Release` on primitives, inline literal matching, direct numbers,
+/// SIMD strings, one-shot inline objects, and exact-sized packed arrays.
+Parser.ValueFast(mut self, env: mut runtime.Env, depth: u32): word.Value {
+    self.count += 1
+    if (self.count & 4095) == 4095 && runtime.TermPending(&*env) {
+        return word.Term
+    }
+    n := self.buf.Len()
+    if self.pos < n && self.buf[self.pos] <= 0x20 {
+        self.pos = SkipWsFast(self.buf, self.pos)
+    }
+    if self.pos >= n {
+        return self.Bad(env)
+    }
+    c := self.buf[self.pos]
+    if c == 0x22 {
+        self.pos += 1
+        return self.ParseStringVal(env)
+    }
+    if c == 0x7B {
+        return self.ObjectFast(env, depth)
+    }
+    if c == 0x5B {
+        return self.ArrayFast(env, depth)
+    }
+    if c >= 0x31 && c <= 0x39 {
+        var acc: u32 = u32(c - 0x30)
+        var p := self.pos + 1
+        var lim := self.pos + 9
+        if lim > n {
+            lim = n
+        }
+        for p < lim {
+            d := self.buf[p]
+            if d < 0x30 || d > 0x39 {
+                break
+            }
+            acc = acc *% 10 +% u32(d - 0x30)
+            p += 1
+        }
+        if p >= n {
+            self.pos = p
+            return (u64(word.TagInt32) << 48) | u64(acc)
+        }
+        t := self.buf[p]
+        if t != 0x2E && t != 0x65 && t != 0x45 && (t < 0x30 || t > 0x39) {
+            self.pos = p
+            return (u64(word.TagInt32) << 48) | u64(acc)
+        }
+        ns := ScanNumberFast(self.buf, self.pos)
+        self.pos = ns.next_pos
+        if !ns.ok {
+            return self.Bad(env)
+        }
+        return ns.v
+    }
+    if c == 0x2D || c == 0x30 {
+        ns := ScanNumberFast(self.buf, self.pos)
+        self.pos = ns.next_pos
+        if !ns.ok {
+            return self.Bad(env)
+        }
+        return ns.v
+    }
+    if c == 0x74 {
+        if self.pos + 4 <= n && self.buf[self.pos + 1] == 0x72 && self.buf[self.pos + 2] == 0x75 && self.buf[self.pos + 3] == 0x65 {
+            self.pos += 4
+            return word.True
+        }
+        return self.BadLiteral(env, "true")
+    }
+    if c == 0x66 {
+        if self.pos + 5 <= n && self.buf[self.pos + 1] == 0x61 && self.buf[self.pos + 2] == 0x6C && self.buf[self.pos + 3] == 0x73 && self.buf[self.pos + 4] == 0x65 {
+            self.pos += 5
+            return word.False
+        }
+        return self.BadLiteral(env, "false")
+    }
+    if c == 0x6E {
+        if self.pos + 4 <= n && self.buf[self.pos + 1] == 0x75 && self.buf[self.pos + 2] == 0x6C && self.buf[self.pos + 3] == 0x6C {
+            self.pos += 4
+            return word.Null
+        }
+        return self.BadLiteral(env, "null")
+    }
+    return self.Bad(env)
+}
+
+/// Advances `self.pos` to the first mismatching byte of `text` so `Bad(env)` distinguishes EOF vs unexpected token.
+Parser.BadLiteral(mut self, env: mut runtime.Env, text: str): word.Value {
+    for want in text.AsBytes() {
+        if self.pos >= self.buf.Len() || self.buf[self.pos] != want {
+            return self.Bad(env)
+        }
+        self.pos += 1
+    }
+    return self.Bad(env)
+}
+
+/// Parses a JSON string value after its opening `"` using SIMD scanning and `NewFlatTrustedAscii`/`NewFlatTrustedWtf8`.
+Parser.ParseStringVal(mut self, env: mut runtime.Env): word.Value {
+    start := self.pos
+    scan := ScanPlainString(self.buf, start, self.input_ascii)
+    if scan.kind == ScanQuote {
+        self.pos = scan.end + 1
+        if scan.end == start {
+            return (u64(word.TagString) << 48) | u64(env.names.empty)
+        }
+        if scan.ascii {
+            s := env.s.NewFlatTrustedAscii(self.buf[start..scan.end]) else err {
+                return array.StringFault(env, err)
+            }
+            return (u64(word.TagString) << 48) | u64(s)
+        }
+        s := env.s.NewFlatTrustedWtf8(self.buf[start..scan.end]) else err {
+            return array.StringFault(env, err)
+        }
+        return (u64(word.TagString) << 48) | u64(s)
+    }
+    if scan.kind == ScanBad {
+        self.pos = scan.end
+        return self.Bad(env)
+    }
+    dec := DecodeEscapedString(self.buf, start, scan.end, scan.ascii, self.input_ascii, mut self.str_buf)
+    self.pos = dec.end
+    if dec.oom {
+        return runtime.InternalIn(env)
+    }
+    if !dec.ok {
+        return self.Bad(env)
+    }
+    bs := self.str_buf.Items()
+    if bs.Len() == 0 {
+        return (u64(word.TagString) << 48) | u64(env.names.empty)
+    }
+    if dec.ascii {
+        s := env.s.NewFlatTrustedAscii(bs) else err {
+            return array.StringFault(env, err)
+        }
+        return (u64(word.TagString) << 48) | u64(s)
+    }
+    s := env.s.NewFlatTrustedWtf8(bs) else err {
         return array.StringFault(env, err)
     }
-    return word.EncodeStringUnchecked(atom)
+    return (u64(word.TagString) << 48) | u64(s)
 }
 
-/// The code unit of the escape after a `\` (ECMA-404's escapes), or 0x10000 for a bad one.
-Parser.EscapeUnit(mut self, env: mut runtime.Env): u32 {
-    c := self.Peek(env) else {
-        return 0x10000
+/// Parses a JSON object key string after its opening `"` via the parser-local `KeyCache`.
+Parser.ParseStringKey(mut self, env: mut runtime.Env): ?KeyInfo {
+    start := self.pos
+    scan := ScanPlainString(self.buf, start, self.input_ascii)
+    if scan.kind == ScanQuote {
+        self.pos = scan.end + 1
+        return InternKeyCached(env, mut self.key_cache[..], self.buf, start, scan.end)
     }
-    self.src.pos += 1
-    return match c {
-        0x22 { 0x22 }
-        0x5C { 0x5C }
-        0x2F { 0x2F }
-        0x62 { 0x08 }
-        0x66 { 0x0C }
-        0x6E { 0x0A }
-        0x72 { 0x0D }
-        0x74 { 0x09 }
-        0x75 { self.Hex4(env) }
-        _ { 0x10000 }
+    if scan.kind == ScanBad {
+        self.pos = scan.end
+        _ = self.Bad(env)
+        return none
     }
-}
-
-/// The four hex digits of a `\u` escape, or 0x10000 when they are not four hex digits.
-Parser.Hex4(mut self, env: mut runtime.Env): u32 {
-    var u: u32 = 0
-    for _ in 0..4 {
-        c := self.Peek(env) else {
-            return 0x10000
-        }
-        d := HexDigit(c) else {
-            return 0x10000
-        }
-        u = (u << 4) | d
-        self.src.pos += 1
+    dec := DecodeEscapedString(self.buf, start, scan.end, scan.ascii, self.input_ascii, mut self.str_buf)
+    self.pos = dec.end
+    if dec.oom {
+        _ = runtime.InternalIn(env)
+        return none
     }
-    return u
-}
-
-/// The value of hex digit `c`, or none.
-HexDigit(c: u8): ?u32 {
-    if c >= 0x30 && c <= 0x39 {
-        return some(u32(c - 0x30))
+    if !dec.ok {
+        _ = self.Bad(env)
+        return none
     }
-    if c >= 0x61 && c <= 0x66 {
-        return some(u32(c - 0x61) + 10)
+    atom := env.s.InternBytes(env.atoms, self.str_buf.Items()) else err {
+        _ = array.StringFault(env, err)
+        return none
     }
-    if c >= 0x41 && c <= 0x46 {
-        return some(u32(c - 0x41) + 10)
-    }
-    return none
-}
-
-/// A JSON number at the read position (ECMA-404: `-`? int frac? exp?): an Int32 for a short integer, else
-/// StringToNumber of its text.
-Parser.Number(mut self, env: mut runtime.Env): word.Value {
-    start := self.src.pos
-    var buf: [NumberBytes]u8 = [0; NumberBytes]
-    var n := 0
-    var simple := true
-    if (self.Peek(env) else { 0 }) == 0x2D {
-        n = Keep(mut buf, n, 0x2D)
-        self.src.pos += 1
-    }
-    // int: 0, or a nonzero digit then digits; a digit after a leading zero is the bad character.
-    first := self.Peek(env) else {
-        return self.Bad(env)
-    }
-    if first < 0x30 || first > 0x39 {
-        return self.Bad(env)
-    }
-    if first == 0x30 {
-        n = Keep(mut buf, n, 0x30)
-        self.src.pos += 1
-        next := self.Peek(env) else { 0 }
-        if next >= 0x30 && next <= 0x39 {
-            return self.Bad(env)
-        }
-    } else {
-        n = self.Digits(env, mut buf, n)
-    }
-    // frac: `.` then digits.
-    if (self.Peek(env) else { 0 }) == 0x2E {
-        simple = false
-        n = Keep(mut buf, n, 0x2E)
-        self.src.pos += 1
-        before := n
-        n = self.Digits(env, mut buf, n)
-        if n == before {
-            return self.Bad(env)
-        }
-    }
-    // exp: `e` or `E`, a sign, then digits.
-    e := self.Peek(env) else { 0 }
-    if e == 0x65 || e == 0x45 {
-        simple = false
-        n = Keep(mut buf, n, 0x65)
-        self.src.pos += 1
-        sign := self.Peek(env) else { 0 }
-        if sign == 0x2B || sign == 0x2D {
-            n = Keep(mut buf, n, sign)
-            self.src.pos += 1
-        }
-        before := n
-        n = self.Digits(env, mut buf, n)
-        if n == before {
-            return self.Bad(env)
-        }
-    }
-    long := n >= NumberBytes
-    kept := if long { NumberBytes } else { n }
-    return self.NumberValue(env, buf[0..kept], long, simple, start)
-}
-
-/// Appends byte `c` to the number buffer when it fits; the count goes on past it, marking the token long.
-Keep(buf: mut [NumberBytes]u8, n: int, c: u8): int {
-    if n < NumberBytes {
-        buf[n] = c
-    }
-    return n + 1
-}
-
-/// Consumes a run of digits into the buffer; the new count (past NumberBytes when the run overflowed it).
-Parser.Digits(mut self, env: mut runtime.Env, buf: mut [NumberBytes]u8, n0: int): int {
-    var n := n0
-    for {
-        c := self.Peek(env) else {
-            return n
-        }
-        if c < 0x30 || c > 0x39 {
-            return n
-        }
-        n = Keep(buf, n, c)
-        self.src.pos += 1
-    }
-}
-
-/// The Number of a scanned token: an Int32 for an integer of at most nine digits (not -0), else StringToNumber of its
-/// text, from the buffer or, past it, from a String of the input's bytes.
-Parser.NumberValue(mut self, env: mut runtime.Env, text: []u8, long: bool, simple: bool, start: u64): word.Value {
-    neg := text.Len() > 0 && text[0] == 0x2D
-    from := if neg { 1 } else { 0 }
-    digits := text.Len() - from
-    if simple && !long && digits <= 9 && !(neg && text.Len() == 2 && text[1] == 0x30) {
-        var x: i32 = 0
-        for c in text[from..text.Len()] {
-            x = x * 10 + i32(c - 0x30)
-        }
-        return word.BoxInt32(if neg { -x } else { x })
-    }
-    if !long {
-        // The token's bytes are ASCII (digits, `-`, `.`, `e`, `+`), so always a `str`.
-        t := str.From(text) else { "" }
-        return value.FromNumber(num.StringToNumber(t))
-    }
-    s := self.Source(env, start, self.src.pos)
-    return if word.IsSentinel(s) { s } else { runtime.ToNumber(env, s) }
+    is_idx := (env.s.Cells().Flags(atom) & string.FlagArrayIndex) != 0
+    return some(KeyInfo(atom: atom, is_index: is_idx))
 }

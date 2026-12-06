@@ -16,7 +16,7 @@ import oct_heap.word
 
 const RjeMarkerBytes: u64 = stack.NativeMarkerCells * stack.VmStackCellBytes
 
-// Ray has already left its frame loop with `NeedsEnv`.
+// 03 4.1.2 step 4: Ray has already left its frame loop with NeedsEnv.
 // Resolve selected an ordinary call and its caller checked the native stack. Copy the hook table before lending Env.
 EnterJit(env: mut Env, r: &Resolved, args: []word.Value, run: ArgRun, fn_index: u32, entry: trusted.CodeTableEntry): word.Value {
     argc := Cast[u64](args.Len()) +% u64(run.count)
@@ -123,7 +123,7 @@ export ExecuteGlintGenericOp(env: mut Env, fp: u64, op_code: u32, pc: u32): word
     match op {
         ops.Op.Nop { return 0 }
         ops.Op.Debugger | ops.Op.Break {
-            // Raise InterruptDebugBit so the active debugger exit path observes the trap cleanly.
+            // Raise InterruptDebugBit so the active debugger / exit path observes the trap cleanly (G1-safe).
             if ag := trusted.LendAgent(mut *env.s.agent_cx, env.pk) {
                 var ag_v := ag
                 var sy := sync.EngineSync.New()
@@ -239,6 +239,81 @@ export ExecuteGlintGenericOp(env: mut Env, fp: u64, op_code: u32, pc: u32): word
             SafepointIfDue(env)
             return 0
         }
+        ops.Op.GetNamed | ops.Op.GetNamedOpt {
+            fn_idx := stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))
+            opt := op == ops.Op.GetNamedOpt
+            if hit := RayEnvOps.FastGetNamedHit(env, fn_idx, pc, In(&*env, fp, &x, 1), opt) {
+                env.vs.WriteReg(fp, Reg(&x, 0), hit)
+                return 0
+            }
+            v := RayEnvOps.MissGetNamedAtom(env, fp, fn_idx, pc, x.k, Reg(&x, 1), opt)
+            if word.IsSentinel(v) {
+                return v
+            }
+            env.vs.WriteReg(fp, Reg(&x, 0), v)
+            SafepointIfDue(env)
+            return 0
+        }
+        ops.Op.SetNamed {
+            fn_idx := stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))
+            if RayEnvOps.FastSetNamedHit(env, fn_idx, pc, In(&*env, fp, &x, 0), In(&*env, fp, &x, 2)) {
+                return 0
+            }
+            r := RayEnvOps.MissSetNamedAtom(env, fp, fn_idx, pc, x.k, x.strict, Reg(&x, 0), Reg(&x, 2))
+            if word.IsSentinel(r) {
+                return r
+            }
+            SafepointIfDue(env)
+            return 0
+        }
+        ops.Op.DefineNamed {
+            fn_idx := stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))
+            if RayEnvOps.FastDefineNamedHit(env, fn_idx, pc, In(&*env, fp, &x, 0), In(&*env, fp, &x, 2)) {
+                return 0
+            }
+            r := RayEnvOps.MissDefineNamedAtom(env, fp, fn_idx, pc, x.k, Reg(&x, 0), Reg(&x, 2))
+            if word.IsSentinel(r) {
+                return r
+            }
+            SafepointIfDue(env)
+            return 0
+        }
+        ops.Op.GetKeyed {
+            fn_idx := stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))
+            if hit := RayEnvOps.FastGetKeyedHit(env, fn_idx, pc, In(&*env, fp, &x, 1), In(&*env, fp, &x, 2)) {
+                env.vs.WriteReg(fp, Reg(&x, 0), hit)
+                return 0
+            }
+            v := RayEnvOps.MissGetKeyed(env, fp, fn_idx, pc, Reg(&x, 1), Reg(&x, 2))
+            if word.IsSentinel(v) {
+                return v
+            }
+            env.vs.WriteReg(fp, Reg(&x, 0), v)
+            SafepointIfDue(env)
+            return 0
+        }
+        ops.Op.SetKeyed {
+            fn_idx := stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))
+            if RayEnvOps.FastSetKeyedHit(env, fn_idx, pc, In(&*env, fp, &x, 0), In(&*env, fp, &x, 1), In(&*env, fp, &x, 2)) {
+                return 0
+            }
+            r := RayEnvOps.MissSetKeyed(env, fp, fn_idx, pc, x.strict, Reg(&x, 0), Reg(&x, 1), Reg(&x, 2))
+            if word.IsSentinel(r) {
+                return r
+            }
+            SafepointIfDue(env)
+            return 0
+        }
+        ops.Op.NewObject {
+            fn_idx := stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))
+            v := RayEnvOps.FastNewObject(env, fn_idx, pc)
+            if word.IsSentinel(v) {
+                return v
+            }
+            env.vs.WriteReg(fp, Reg(&x, 0), v)
+            SafepointIfDue(env)
+            return 0
+        }
         ops.Op.SwitchInt {
             k := Trunc[u32](x.ins.operands[1].val)
             img := FrameImage(&*env.code, &*env.vs, fp) else { return InternalIn(env) }
@@ -308,7 +383,7 @@ export ExecuteGlintGenericOp(env: mut Env, fp: u64, op_code: u32, pc: u32): word
     SafepointIfDue(env)
     // Conditional jump ops return 1 when taken, 0 when falling through.
     match op {
-        ops.Op.JmpTrue | ops.Op.JmpFalse | ops.Op.JmpNullish | ops.Op.JmpUndef {
+        ops.Op.JmpTrue | ops.Op.JmpFalse | ops.Op.JmpNullish | ops.Op.JmpUndef | ops.Op.ForInNext {
             return if res.pc != x.next { u64(1) } else { u64(0) }
         }
         ops.Op.SwitchStr {

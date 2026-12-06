@@ -24,13 +24,14 @@ export Layer(): int {
 
 // Run's entry and exit around the generated frame loop. The loop runs
 // one frame until it returns or ends abruptly; Run loads each frame's code from its function state record, pops the
-// returning frame, hands its value to the caller's call instruction, and on a sentinel runs the exception-table walk
-// (exc.mk), resuming at the handler it finds or popping every frame down to and including `base`. Run polls
-// interrupts at its entry (EntryPoll) and the arms at every `Loop`; frame pushes from Call arms push directly.
+// returning frame, hands its value to the caller's call instruction, and on a sentinel runs 03 2.5's table walk
+// (exc.mk), resuming at the handler it finds or popping every frame down to and including `base` (RY5). Run polls
+// interrupts at its entry (EntryPoll) and the arms at every `Loop` (03 4.1.6); frame pushes from the Call arms are
+// 's.
 
 /// The frame loop Run uses: ray_gen's arms, or a checking bin's other shape or fallback-only arms.
 /// Its parameters are the frame's base, its image's constants' section (`runtime.RayRt.Consts`), its code array, the
-/// pc to start at, and where it writes, on an abrupt end only, the offset of the instruction that left it.
+/// pc to start at, and where it writes, on an abrupt end only, the offset of the instruction that left it (03 2.5).
 /// An arm leaves with NeedsEnv before a TierHooks entry runs generated code.
 export type FrameLoop = fn(mut roots.Heap, mut stack.VmStack, u64, []u8, []u8, u32, mut u32): word.Value
 
@@ -56,7 +57,7 @@ const SmallConstsCap: int = 256
 const CodeCacheSlots: int = 4
 
 // 4-slot L1 stack cache of verified small function bytecode/consts so `RunInEnv` passes zero-borrow slices
-// into `ray_gen.RunFrameEnv` without holding a loan on `env.code` across `mut runtime.Env` (zero `unsafe`).
+// into `ray_gen.RunFrameEnv` without holding a loan on `env.code` across `mut runtime.Env`.
 struct SmallCodeEntry {
     valid: bool
     fn_index: u32
@@ -146,7 +147,7 @@ struct FramePrep {
     thrown: ?u32
 }
 
-// Validates the frame and refreshes the 4-slot L1 bytecode cache (non-collecting).
+// Validates the frame and refreshes the 4-slot L1 bytecode cache.
 PrepareFrameEnv(
     cx_ref: mut cx.Cx,
     vs: mut stack.VmStack,
@@ -192,9 +193,9 @@ PrepareFrameEnv(
     return FramePrep(has_img: true, is_small: false, at: at, thrown: none)
 }
 
-/// Runs frames starting at `base` from `pc` through `ray_gen.RunFrameEnv` (`$pnone` threaded `become` with live
-/// GlobalCell/Property/Array ICs and inline Ray-to-Ray calls/returns), maintaining exact parity with `Step`
-/// with exception unwinding, interrupt polling, and `PerformEnvExit` for slow/native/JIT ops.
+/// Runs frames starting at `base` from `pc` through `ray_gen.RunFrameEnv` (`E4` `$pnone` threaded `become` with live
+/// GlobalCell/Property/Array ICs and inline Ray-to-Ray calls/returns, ``), maintaining exact parity with `Step`
+/// (`RY5`, `CT12.5`, `03 2.5` exception unwinding, interrupt polling, and `PerformEnvExit` for slow/native/JIT ops).
 export RunInEnv(env: mut runtime.Env, base: u64, pc: u32): word.Value {
     var fp := base
     var at := pc
@@ -212,7 +213,7 @@ export RunInEnv(env: mut runtime.Env, base: u64, pc: u32): word.Value {
     // Shared 256-slot register window reused across all frames in this `RunInEnv` (zero per-call 2 KiB memset!).
     var regs: [256]u64 = [word.Undefined; 256]
 
-    // Entry poll before first frame run.
+    // Entry poll before first frame run (03 4.1.6).
     runtime.SafepointIfDue(env)
     if stdrt.Unlikely(env.pk.Pending()) {
         var hp := roots.Heap.NewRunning(mut *env.s.agent_cx, env.pk, &*env.code) else {
@@ -275,7 +276,7 @@ export RunInEnv(env: mut runtime.Env, base: u64, pc: u32): word.Value {
                             e4.loop_limit = 256
                             fp = e4.call_fp
                             at = 0
-                            // Callee entry poll: guaranteed forward progress into callee at pc 0.
+                            // Callee entry poll (03 4.1.6): guaranteed forward progress into callee at pc 0.
                             if stdrt.Unlikely(env.pk.Pending()) {
                                 if hp0 := roots.Heap.NewRunning(mut *env.s.agent_cx, env.pk, &*env.code) {
                                     var hp := hp0
@@ -322,10 +323,16 @@ export RunInEnv(env: mut runtime.Env, base: u64, pc: u32): word.Value {
                             osr_pc := e4.call_next_pc
                             var did_osr := false
                             if th := env.tier {
-                                // Only enter Glint OSR while the cluster CodeTable entry is still CodeKindFnGlint.
+                                // `` + `O12B`: enter OSR from Ray regardless of cluster tier (Ray/Glint/HeliosFn),
+                                // triggering `OnHot` compilation when an OSR entry for `osr_pc` is not yet published.
                                 if ent := env.code.GetFunction(fn_idx) {
-                                    if ent.Kind() == trusted.CodeKindFnGlint {
-                                        osr_addr := th.OsrEntry(&*env.s.agent_cx, fn_idx, osr_pc)
+                                    ent_kind := ent.Kind()
+                                    if ent_kind == trusted.CodeKindFnGlint || ent_kind == trusted.CodeKindRay ||
+                                        ent_kind == trusted.CodeKindFnHeliosO1 || ent_kind == trusted.CodeKindFnHeliosO2 {
+                                        var osr_addr := th.OsrEntry(&*env.s.agent_cx, fn_idx, osr_pc)
+                                        if osr_addr == 0 {
+                                            osr_addr = th.OnHot(env, fn_idx, 64, osr_pc)
+                                        }
                                         if osr_addr != 0 {
                                             did_osr = true
                                             res = runtime.EnterJitOsr(env, fp, fn_idx, osr_pc, osr_addr)
@@ -452,8 +459,8 @@ export RunInEnv(env: mut runtime.Env, base: u64, pc: u32): word.Value {
 
 /// Runs the Lumen frame its caller pushed at `base` (PushFrame, then Prologue) from bytecode offset `pc`, with
 /// ray_gen's arms; returns the frame's value, or EXC (with `cx.pending` set) or TERM. On return the frame is popped:
-/// `vm_sp`, `lumen_fp`, `cx.realm` and the depth are as they were before its push, on the sentinel path too,
-/// and so is `cx.code`.
+/// `vm_sp`, `lumen_fp`, `cx.realm` and the depth are as they were before its push, on the sentinel path too (RY5,
+/// CT12.5), and so is `cx.code`.
 export Run(h: mut roots.Heap, vs: mut stack.VmStack, ct: &trusted.CodeTable, base: u64, pc: u32): word.Value {
     return RunWith(ray_gen.RunFrame, h, vs, ct, base, base, pc)
 }
@@ -474,7 +481,7 @@ export RunWith(
     var exit := runtime.EnvExit(fp: start_fp, pc: pc)
     var res := Step(run_frame, h, vs, ct, &trusted.NoInterruptHooks, base, start_fp, pc, word.Undefined, mut exit)
     for rt.IsFallback(res) {
-        // A Loop's poll exit goes on at the loop's header, where Step's entry poll handles the pending bits
+        // A Loop's poll exit goes on at the loop's header, where Step's entry poll handles the pending bits (
         // (2)); any other op left for an environment is an internal error here.
         if header := PollExitTarget(ct, &*vs, &exit) {
             res = Step(run_frame, h, vs, ct, &trusted.NoInterruptHooks, base, exit.fp, header, word.Undefined, mut exit)
@@ -504,7 +511,7 @@ PollExitTarget(ct: &trusted.CodeTable, vs: &stack.VmStack, exit: &runtime.EnvExi
 
 // Run's entry poll: an interrupt bit is pending as the frame at `fp` starts or resumes at `pc`,
 // which covers every function entry, since a call from script resumes Step at its callee's pc 0. Delegates cleanly
-// through `rt.PollSlow` with the caller's `InterruptHooks` (`Env.interrupt_hooks`). TERM or EXC to raise
+// through `rt.PollSlow` with the caller's `InterruptHooks`. TERM or EXC to raise
 // at `pc`, or Undefined to go on.
 EntryPoll(h: mut roots.Heap, vs: &stack.VmStack, ih: &trusted.InterruptHooks, fp: u64, pc: u32): word.Value {
     stdrt.Cold()
@@ -513,11 +520,11 @@ EntryPoll(h: mut roots.Heap, vs: &stack.VmStack, ih: &trusted.InterruptHooks, fp
 }
 
 /// Runs frames from the frame at `start_fp` (`base` or one pushed above it) at offset `pc`, as RunWith, until the
-/// frame at `base` returns or a sentinel pops it (its value or the sentinel), or until an op needs the
+/// frame at `base` returns or a sentinel pops it (its value or the sentinel, RY5), or until an op needs the
 /// environment: then every frame stays as it is, `exit` names the frame and the op's offset, `cx.code` is the
 /// caller's again, and Step returns the Fallback word (runtime/env_exit.mk). `raise`, EXC or TERM (EXC with
 /// `cx.pending` set), raises that sentinel at `pc` in the frame at `start_fp` before anything runs: the throw of an op
-/// the environment performed, whose handlers are searched from that op; Undefined runs from `pc`.
+/// the environment performed, whose handlers are searched from that op (03 2.5); Undefined runs from `pc`.
 export Step(
     run_frame: FrameLoop,
     h: mut roots.Heap,
@@ -534,19 +541,19 @@ export Step(
     var at := pc
     // `cx.code` names the running Lumen frame's code array, so Step gives its caller's back on every
     // exit: 0 after an outermost run, the calling frame's code after one nested in a slow path. Nothing here reads
-    // it: the frame-form fallbacks get the code slice itself, so `cx.code` holds the active frame's code.
+    // it: the frame-form fallbacks get the code slice itself (03 3.1), so `cx.code` is T4's.
     // `cx.lumen_pc` likewise: `base`'s cell 2 holds the pc of the frame below it (PushFrame), which
-    // every exit that leaves `base` restores, and the entry stores `pc`, so a first entry, a resumption and a
+    // every exit that leaves `base` restores, and the entry stores `pc` (K3), so a first entry, a resumption and a
     // raise each start with the running frame's pc.
-    // The sentinel to raise at `at` before running, consumed by the first turn. `raise` is one of the constant sentinel
-    // words or Undefined, and it is read here, before the first store through `h`, so only boolean flags cross it (nothing heap-allocated crosses
-    // the store).
+    // The sentinel to raise at `at` before running, consumed by the first turn. `raise` is one of CT9.1's constant
+    // words or Undefined, and it is read here, before the first store through `h`, so only flags cross it (CS38's
+    // lint site).
     var raising := word.IsSentinel(raise)
     var raise_term := raise == word.Term
     raise_fallback := rt.IsFallback(raise)
     caller := Caller(code: h.Cx().code, pc: Trunc[u32](vs.ReadFrameCell(base, stack.CellReturnState)))
     h.CxMut().lumen_pc = pc
-    // Run's entry poll: one relaxed load of the poke record and a not-taken branch; a poll's TERM or EXC is
+    // Run's entry poll (03 4.1.6): one relaxed load of the poke record and a not-taken branch; a poll's TERM or EXC is
     // raised at `pc` as an op's throw is. A raise already carries its sentinel, and the walk it starts polls nothing.
     if !raising && stdrt.Unlikely(h.AgentPoke().Pending()) {
         polled := EntryPoll(h, &*vs, ih, start_fp, pc)
@@ -556,7 +563,7 @@ export Step(
         }
     }
     // A callee's value on its way to the caller's call instruction at `call_pc`, which Deliver places once the
-    // caller's image is loaded, so each frame change reads one image (the value crosses only the
+    // caller's image is loaded, so each frame change reads one image (CS38's lint site: the value crosses only the
     // pop and that read, neither of which collects).
     var ret: ?word.Value = none
     // Whether a callee just returned into the frame at `fp` (`ret` is set), kept as a flag so the cold branch below
@@ -582,7 +589,7 @@ export Step(
                     at = next
                 } else {
                     // A cold error branch after a return: the walk sees the caller at its call, not the callee's
-                    // last store.
+                    // last store (K3).
                     h.CxMut().lumen_pc = call_pc
                     thrown = some(call_pc)
                 }
@@ -602,11 +609,11 @@ export Step(
             }
         } else {
             // No verified code for the frame, which only a corrupt frame names: the internal error is raised where the
-            // frame stands, its call after a return (`cx.lumen_pc` is the callee's last store then), else `at`.
+            // frame stands, its call after a return (K3: `cx.lumen_pc` is the callee's last store then), else `at`.
             h.CxMut().lumen_pc = if after_return { call_pc } else { at }
         }
         if res < rt.Fallback {
-            // Return: pop the frame; the base hands its value to Run's caller. Frames above `base` have
+            // Return (03 4.1.2): pop the frame; the base hands its value to Run's caller. Frames above `base` have
             // higher offsets, so `<=` also stops a corrupt cell-0 chain that skips `base` at Run's own frames.
             call_pc = Trunc[u32](vs.ReadFrameCell(fp, stack.CellReturnState))
             prev := runtime.PopFrame(h.CxMut(), &*vs, fp)
@@ -619,8 +626,8 @@ export Step(
             after_return = true
             continue
         }
-        // A sentinel: the Fallback word, which no `Rt` function leaves a frame with, becomes an internal
-        // error thrown in the running frame's realm, as any error of its ops is; `res` is one of the three
+        // A sentinel (03 4.1.7): the Fallback word, which no `Rt` function leaves a frame with, becomes an internal
+        // error thrown in the running frame's realm, as any error of its ops is; `res` is one of CT9.1's three
         // constant words, so only whether it is TERM crosses the walk's pops.
         term := res == word.Term
         // A value still on its way to a caller with no verified code dies with that frame.
@@ -639,13 +646,13 @@ export Step(
 }
 
 // What Step gives back to its caller when `base` leaves: `cx.code` as Step found it, and `cx.lumen_pc` as
-// `base`'s push found it, the pc of the frame below (its cell 2).
+// `base`'s push found it, the pc of the frame below.
 struct Caller {
     code: uint
     pc: u32
 }
 
-// Restores `caller`'s `cx.code` and `cx.lumen_pc`: `base` has returned or been popped by the walk.
+// Restores `caller`'s `cx.code` and `cx.lumen_pc`: `base` has returned or been popped by the walk (RY5).
 Leave(c: mut cx.Cx, caller: &Caller) {
     c.code = caller.code
     c.lumen_pc = caller.pc
@@ -653,7 +660,7 @@ Leave(c: mut cx.Cx, caller: &Caller) {
 
 // Runs the frame at `fp`, whose verified image is `img`, from `at` with `run_frame`: entry, a return into a
 // caller, or a handler's resumption. The running frame's code array goes to the loop, which hands it to every
-// frame-form fallback, and its address into `cx.code`.
+// frame-form fallback (03 3.1), and its address into `cx.code`.
 Enter(
     run_frame: FrameLoop,
     h: mut roots.Heap,
@@ -672,13 +679,13 @@ Enter(
     return run_frame(h, vs, fp, runtime.RayRt.Consts(bytes), runtime.CodeOf(bytes), at, thrown)
 }
 
-// Verified frame shape in the checked build: the frame Ray enters, or returns into, is the top one,
-// reserved for its function entry's A and R, which the collector reads, and its own argc, and its prologue
+// LB1 and CT1's frame shape, in the checked build: the frame Ray enters, or returns into, is the top one,
+// reserved for its function entry's A and R, which the collector reads (CT1.1), and its own argc, and its prologue
 // ran. With Prologue's own check (the fill covers the R it was given), the fill covers the entry's R cells.
 CheckFrame(c: &cx.Cx, vs: &stack.VmStack, ct: &trusted.CodeTable, fp: u64) {
-    // INVARIANT LB7: runtime.FrameImage found a verified record at this index, at a function entry's index.
+    // INVARIANT LB7: runtime.FrameImage found a verified record at this index, at a function entry's index ( (1)).
     e := ct.GetFunction(stack.DecodeFrameFnIndex(vs.ReadFrameCell(fp, stack.CellCodeRecord))).Must()
-    // INVARIANT LB1: the prologue clears the args-only bit after its move and fill, before Run.
+    // INVARIANT LB1: the prologue clears the args-only bit after its move and fill, before Run (CT1).
     Assert(!stack.IsArgsOnlyCell(vs.ReadFrameCell(fp, stack.CellCodeRecord)))
     // A popped callee leaves `vm_sp` at its caller's end, so the top frame spans what its push reserved:
     // INVARIANT LB1: PushFrame reserved 8 * (8 + R + max(argc, A)) bytes for the entry's A and R.
@@ -687,7 +694,7 @@ CheckFrame(c: &cx.Cx, vs: &stack.VmStack, ct: &trusted.CodeTable, fp: u64) {
 
 // Writes `v` to the destination register (operand 0) of the call instruction at `call_pc` in the frame at `fp`
 // and returns the offset after it. The instruction is decoded forward from its first byte, its prefix if any, since
-// instructions cannot be decoded backward. None for an offset that holds no instruction with a register
+// instructions cannot be decoded backward (03 4.1.2). None for an offset that holds no instruction with a register
 // destination, which only a corrupt frame gives.
 Deliver(vs: mut stack.VmStack, fp: u64, code: []u8, call_pc: u32, v: word.Value): ?u32 {
     ins := lumen.DecodeInstruction(code, call_pc) else {

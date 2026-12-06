@@ -5,6 +5,9 @@
 // How: uses r11 as scratch to inspect NaN-boxed tags, shape tables, global property cells,
 // and data-cage entries without disturbing live allocatable registers.
 
+// Helios x86-64 NaN-boxing, tag/truthiness/typeof, inline guards, globals/strings, data-cage/element memory,
+// and seq-cst `Op.Atomic` macro expansions.
+
 import helios_ir
 import layout
 import masm_x64
@@ -91,9 +94,14 @@ PipeEmitBoxMacro(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
             try PipeStoreGpr(e, d_loc, r11, w64)
         }
         .BoxFloat64 {
-            // Canonicalize any NaN to `word.CanonicalNaN`.
+            // Canonicalize any NaN to `word.CanonicalNaN` (V1/J6) and prefer `BoxInt32` for exact
+            // non-negative-zero int32-range doubles (the engine specification V8).
             try PipeLoadXmm(e, f, x15, a_loc)
-            k := e.Const64(word.CanonicalNaN)
+            k_nan := e.Const64(word.CanonicalNaN)
+            k_i32 := e.Const64(u64(word.TagInt32) << 48)
+            box_i32 := e.NewLabel()
+            not_int := e.NewLabel()
+            done := e.NewLabel()
             if v3 {
                 e.VmovdRX(w64, r11, x15)
                 e.VexUnRR(masm_x64.VecUn.Ucomisd, masm_x64.VecLen.L128, x15, x15)
@@ -101,7 +109,30 @@ PipeEmitBoxMacro(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
                 e.MovdRX(w64, r11, x15)
                 e.SseUnRR(masm_x64.VecUn.Ucomisd, x15, x15)
             }
-            e.CmovRM(masm_x64.Cond.P, w64, r11, masm_x64.Mem.Rip(k))
+            e.CmovRM(masm_x64.Cond.P, w64, r11, masm_x64.Mem.Rip(k_nan))
+            e.JccRelax(masm_x64.Cond.P, done)
+            e.MovMR(w64, PipeRspMem(PipeAuxTmp0Off), r11)
+            if v3 {
+                e.Vcvttsd2siRX(w32, r11, x15)
+                e.Vcvtsi2sdXR(w32, x15, x15, r11)
+                e.VexUnRM(masm_x64.VecUn.Ucomisd, masm_x64.VecLen.L128, x15, PipeRspMem(PipeAuxTmp0Off))
+            } else {
+                e.Cvttsd2siRX(w32, r11, x15)
+                e.Cvtsi2sdXR(w32, x15, r11)
+                e.SseUnRM(masm_x64.VecUn.Ucomisd, x15, PipeRspMem(PipeAuxTmp0Off))
+            }
+            e.JccRelax(masm_x64.Cond.Ne, not_int)
+            e.TestRR(w32, r11, r11)
+            e.JccRelax(masm_x64.Cond.Ne, box_i32)
+            // Reject `-0.0` (`0x8000_0000_0000_0000`): only `+0.0` (`0`) canonicalizes to `BoxInt32(0)` (V8).
+            e.AluMI(masm_x64.AluOp.Cmp, w64, PipeRspMem(PipeAuxTmp0Off), 0)
+            e.JccRelax(masm_x64.Cond.Ne, not_int)
+            e.Bind(box_i32)
+            e.AluRM(masm_x64.AluOp.Or, w64, r11, masm_x64.Mem.Rip(k_i32))
+            e.JmpRelax(done)
+            e.Bind(not_int)
+            e.MovRM(w64, r11, PipeRspMem(PipeAuxTmp0Off))
+            e.Bind(done)
             try PipeStoreGpr(e, d_loc, r11, w64)
         }
         .BoxBit {
@@ -288,7 +319,7 @@ PipeEmitTagMacro(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
             try PipeStoreGpr(e, d_loc, r11, w32)
         }
         .ToBoolean {
-            // Exact ECMA-262 7.1.2 `ToBoolean` + `[[IsHTMLDDA]]` (ECMA-262 B.3.6).
+            // Exact ECMA-262 7.1.2 `ToBoolean` + `[[IsHTMLDDA]]` (B.3.6).
             try PipeLoadGpr(e, f, r11, a_loc, w64)
             e.MovMR(w64, PipeRspMem(PipeAuxTmp0Off), r11)
             ret_true := e.NewLabel()
@@ -454,7 +485,7 @@ PipeEmitCheckGuard(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
             e.JccRelax(masm_x64.Cond.Ne, ex_lbl)
         }
         .CheckBrandRange {
-            // `a` is Index32: check `ShapeRecord.instance_type in [lo, hi]` (lo = imm >> 32, hi = imm & 0xFFFF_FFFF).
+            // `a` is Index32: check `ShapeRecord.instance_type in [lo, hi]` (lo = imm >> 32, hi = imm & 0xFFFF_FFFF; 06 B11).
             lo := Trunc[u32](ins.imm >> 32)
             hi := Trunc[u32](ins.imm & 0xFFFF_FFFF)
             span := hi -% lo
@@ -528,35 +559,45 @@ PipeEmitGlobalMacro(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
     if op == helios_ir.Op.StoreGlobal {
         v_loc := al.OperandLoc(f, ii, 0)
         byte_off := ins.imm *% Cast[u64](GlobalCellStride)
+        non_ref := ins.node != helios_ir.NoNode && int(ins.node) < ctx.g.NodeCount() &&
+            ctx.g.InputCount(ins.node) >= 1 && PipeIsStaticNonRef(ctx.g, ctx.g.Input(ins.node, 0))
         slow_gl := ctx.code.enc.NewLabel()
         done_gl := ctx.code.enc.NewLabel()
-        // Load value `v` into Tmp2, check if `v` is a heap ref OR marking is active -> slow helper handles SATB + `trusted_rem`!
-        try PipeLoadGpr(mut ctx.code.enc, f, r11, v_loc, w64)
-        ctx.code.enc.MovMR(w64, PipeRspMem(PipeAuxTmp2Off), r11)
+        // Check active marking (SATB requires logging old global value) and dynamic ref tag only if not statically primitive!
         ctx.code.enc.TestMI(masm_x64.Width.W8, masm_x64.Mem.Plus(r15, Trunc[i32](layout.CxBarrierState)), Trunc[i32](barrier.BarrierStateMarkingMask))
         ctx.code.enc.JccRelax(masm_x64.Cond.Ne, slow_gl)
-        ctx.code.enc.ShiftRI(masm_x64.ShiftOp.Shr, w64, r11, 48)
-        ctx.code.enc.AluRI(masm_x64.AluOp.Sub, w32, r11, Trunc[i32](word.RefBase >> 48))
-        ctx.code.enc.AluRI(masm_x64.AluOp.Cmp, w32, r11, Trunc[i32]((word.RefSpan >> 48) - 1))
-        ctx.code.enc.JccRelax(masm_x64.Cond.Be, slow_gl)
-        // Fast inline store for primitives (Int32, Float64, Boolean, Undefined, Null) when not marking!
+        if !non_ref {
+            try PipeLoadGpr(mut ctx.code.enc, f, r11, v_loc, w64)
+            ctx.code.enc.ShiftRI(masm_x64.ShiftOp.Shr, w64, r11, 48)
+            ctx.code.enc.AluRI(masm_x64.AluOp.Sub, w32, r11, Trunc[i32](word.RefBase >> 48))
+            ctx.code.enc.AluRI(masm_x64.AluOp.Cmp, w32, r11, Trunc[i32]((word.RefSpan >> 48) - 1))
+            ctx.code.enc.JccRelax(masm_x64.Cond.Be, slow_gl)
+        }
+        // Fast inline store with ZERO stack spills when `v_loc` is already in a GPR!
         ctx.code.enc.MovRM(w64, r11, masm_x64.Mem.Plus(r15, Trunc[i32](layout.CxRealm)))
         ctx.code.enc.MovRM(w64, r11, masm_x64.Mem.Plus(r11, Trunc[i32](layout.RealmGlobalDict)))
+        var dst_mem := masm_x64.Mem.At(r11)
         if byte_off != 0 {
             if byte_off <= 0x7FFF_FFFF {
-                ctx.code.enc.AluRI(masm_x64.AluOp.Add, w64, r11, Trunc[i32](byte_off))
+                dst_mem = masm_x64.Mem.Plus(r11, Trunc[i32](byte_off))
             } else {
                 k := ctx.code.enc.Const64(byte_off)
                 ctx.code.enc.AluRM(masm_x64.AluOp.Add, w64, r11, masm_x64.Mem.Rip(k))
             }
         }
-        ctx.code.enc.MovMR(w64, PipeRspMem(PipeAuxTmp0Off), masm_x64.Gpr.Rax)
-        ctx.code.enc.MovRM(w64, masm_x64.Gpr.Rax, PipeRspMem(PipeAuxTmp2Off))
-        ctx.code.enc.MovMR(w64, masm_x64.Mem.At(r11), masm_x64.Gpr.Rax)
-        ctx.code.enc.MovRM(w64, masm_x64.Gpr.Rax, PipeRspMem(PipeAuxTmp0Off))
+        if v_loc.kind == helios_ir.LocKind.Gpr {
+            ctx.code.enc.MovMR(w64, dst_mem, PipeMasmGpr(v_loc.Gpr()))
+        } else {
+            ctx.code.enc.MovMR(w64, PipeRspMem(PipeAuxTmp0Off), masm_x64.Gpr.Rax)
+            try PipeLoadGpr(mut ctx.code.enc, f, masm_x64.Gpr.Rax, v_loc, w64)
+            ctx.code.enc.MovMR(w64, dst_mem, masm_x64.Gpr.Rax)
+            ctx.code.enc.MovRM(w64, masm_x64.Gpr.Rax, PipeRspMem(PipeAuxTmp0Off))
+        }
         ctx.code.enc.JmpRelax(done_gl)
         // Slow helper: `HeliosClusterStoreGlobalRef(cx, slot, val)` updates cell, SATB, and `trusted_rem`.
         ctx.code.enc.Bind(slow_gl)
+        try PipeLoadGpr(mut ctx.code.enc, f, r11, v_loc, w64)
+        ctx.code.enc.MovMR(w64, PipeRspMem(PipeAuxTmp2Off), r11)
         ctx.code.enc.MovMR(w64, PipeRspMem(PipeAuxTmp0Off), r15)
         ctx.code.enc.MovImm64(r11, Trunc[i64](ins.imm))
         ctx.code.enc.MovMR(w64, PipeRspMem(PipeAuxTmp1Off), r11)

@@ -2,27 +2,33 @@
 // What: `Host`, `Interrupted`, `StepLimit`, `ExecError`, `StepLimitMessage`, `Runner`, and `Runner.{New,Exec,Captures,StepCount}`.
 // How: Polls the static generic `Host` every 4,096 steps, enforces `regex_step_limit`, and re-reads subject bytes from `Host.Subject()` after each poll in case GC moved the string.
 
+// The one caller loop of both engines. An engine returns `Status.Poll` after exactly every 4,096
+// steps with its state as offsets only; this loop then applies the host's `regex_step_limit` and has its caller poll
+// the interrupt word, and resumes the engine over the subject's bytes read again. `oct_exec.regex` sits below
+// `oct_exec.runtime`, so the caller supplies the poll and the bytes as a `Host`, bound
+// statically: no indirect call per poll.
+
 import oct_object.string
 
 /// What a match's caller gives the loop.
 export interface Host {
     /// The subject's bytes as they are now: read again after every poll, which a moving collection may have moved.
     Subject(&self): []u8
-    /// Polls the interrupt word; an error ends the match.
+    /// Polls the interrupt word (BI3); an error ends the match.
     Poll(mut self): Interrupted!void
 }
 
 /// The host's poll ended the match (a pending interrupt or termination).
 export error Interrupted
 
-/// The match took more steps than the host's `regex_step_limit` allows: the caller throws a RangeError
+/// The match took more steps than the host's `regex_step_limit` allows (13 9.5): the caller throws a RangeError
 /// with `StepLimitMessage`.
 export error StepLimit(limit: u64)
 
 /// What a match can fail with.
 export type ExecError = OutOfMemory | Interrupted | StepLimit
 
-/// The RangeError's message for an exceeded `regex_step_limit`: it names the limit.
+/// The RangeError's message for an exceeded `regex_step_limit`: it names the limit (13 9.5, 07 1.2).
 export StepLimitMessage(a: &Arena, limit: u64): OutOfMemory!str from a {
     return try a.Fmt("regex_step_limit exceeded: the match took more than {limit} steps", (limit))
 }
@@ -34,9 +40,12 @@ export view struct Runner {
     back: Backtracker
 }
 
-/// The engine state for program `p`, in `a`.
+/// The engine state for program `p`, in `a`, allocating only the engine `p.engine` selects.
 export Runner.New(a: &Arena, p: &Program): OutOfMemory!Runner from a {
-    return Runner(bt: p.engine == Engine.Backtrack, pike: try Matcher.New(a, p), back: try Backtracker.New(a, p))
+    if p.engine == Engine.Backtrack {
+        return Runner(bt: true, pike: try Matcher.Empty(a), back: try Backtracker.New(a, p))
+    }
+    return Runner(bt: false, pike: try Matcher.New(a, p), back: try Backtracker.Empty(a))
 }
 
 /// Searches the host's subject from UTF-16 index `unit` at position `from` (with `sticky`, only there): true on a
@@ -49,7 +58,7 @@ export Runner.Exec[H: Host](mut self, p: &Program, h: mut H, from: string.Pos, u
     }
     for {
         s := if self.bt { try self.back.Run(p, h.Subject()) } else { self.pike.Run(p, h.Subject()) }
-        // A match that exceeds the limit throws, whether it ended or polled past it.
+        // 13 9.5: a match that exceeds the limit throws, whether it ended or polled past it.
         if limit != 0 && self.StepCount() > limit {
             fail StepLimit(limit: limit)
         }
@@ -68,7 +77,7 @@ export Runner.Captures(&self): []u32 from self {
     return if self.bt { self.back.Captures() } else { self.pike.Captures() }
 }
 
-/// Steps the last match took.
+/// Steps the last match took (13 9.5).
 export Runner.StepCount(&self): u64 {
     return if self.bt { self.back.StepCount() } else { self.pike.StepCount() }
 }

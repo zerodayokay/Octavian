@@ -2,6 +2,20 @@
 // What: `Backtracker`, `Backtracker.New`, `Backtracker.Begin`, `Backtracker.Captures`, `Backtracker.StepCount`, and `Backtracker.Run`.
 // How: Uses a heap/arena-grown explicit choice and undo-trail stack (zero Mk recursion) with offset-only positions (`input.mk`) so execution polls every 4,096 steps and survives moving GC.
 
+// The backtracker (13 9.2): a bytecode interpreter over an explicit backtrack stack, never Mk recursion on the
+// pattern or the subject (G1), with 22.2.2's semantics for every pattern: backreferences, lookaround in both
+// directions, modifiers, and Annex B's grammar (compiled in by `compile.mk`).
+
+// The stack holds choice points and an undo trail: a write to a capture slot or a register pushes the old value,
+// and failing pops frames, undoing writes, until a choice point resumes. So captures are copied only when a match
+// succeeds, and when the stack empties every slot is back to undefined for the next start position. Failing is
+// itself the instruction at pc 0, one step per frame popped, so a long unwinding polls too.
+
+// Steps (13 9.5): one per instruction executed, per frame popped, per unit a repetition takes and per prefilter
+// window; every 4,096 a return with `Status.Poll`. The state is offsets only (positions are a byte offset and the
+// odd bit, `input.mk`'s Loc), so `Run` takes the subject's bytes again after a poll, which a collection may have
+// moved. The stack grows by doubling in the arena the caller gives (the agent's), and nothing is allocated per step.
+
 import oct_base.unicode
 import oct_object.string
 import std.simd
@@ -58,6 +72,29 @@ export view struct Backtracker {
     steps: u64
 }
 
+/// An empty zero-allocation backtracker placeholder used when `Runner` selects the automaton.
+Backtracker.Empty(a: &Arena): OutOfMemory!Backtracker from a {
+    return Backtracker(
+        stack: List[Entry].New(a),
+        vals: try a.Slice[u64](0),
+        best: try a.Slice[u32](0),
+        order: try a.Slice[SlotAt](0),
+        nslots: 0,
+        unicode: false,
+        sticky: false,
+        start: Cursor(byte: 0, unit: 0, odd: false),
+        pc: FailPc,
+        loc: 0,
+        star_live: false,
+        star_n: 0,
+        phase: PhaseNone,
+        scan: ScanState(at: 0, units: 0),
+        matched: false,
+        finished: true,
+        steps: 0,
+    )
+}
+
 /// A backtracker for program `p` (either engine's program runs; the automaton's has none of the backtracker's own
 /// opcodes), its stack in `a`.
 export Backtracker.New(a: &Arena, p: &Program): OutOfMemory!Backtracker from a {
@@ -110,7 +147,7 @@ export Backtracker.Captures(&self): []u32 from self {
     return self.best[..]
 }
 
-/// Steps taken since `Begin`.
+/// Steps taken since `Begin` (13 9.5).
 export Backtracker.StepCount(&self): u64 {
     return self.steps
 }
@@ -198,13 +235,21 @@ Backtracker.Step(mut self, p: &Program, b: []u8): OutOfMemory!void {
         self.pc = if self.StringHere(p, b, ins) { ins.y } else { FailPc }
     } else if op == OpStar {
         self.Star(p, b, ins)
-        if !self.star_live && self.pc != FailPc && self.star_n > Cast[u64](p.pool[Cast[int](ins.x) + StarMin]) {
-            // The units past min may be given back, newest first.
-            give := Trunc[u32](self.star_n - Cast[u64](p.pool[Cast[int](ins.x) + StarMin]))
-            try self.Push(FrameGive | (ins.y << 3), give, self.loc)
+        info := Cast[int](ins.x)
+        if !self.star_live && self.pc != FailPc && self.star_n > Cast[u64](p.pool[info + StarMin]) {
+            possessive := p.pool[info + StarOp] != u32(OpChar) && p.IsPossessiveStarSet(p.pool[info + StarVal], ins.y)
+            if !possessive {
+                // The units past min may be given back, newest first.
+                give := Trunc[u32](self.star_n - Cast[u64](p.pool[info + StarMin]))
+                try self.Push(FrameGive | (ins.y << 3), give, self.loc)
+            }
         }
     } else if op == OpSave {
-        try self.Set(Cast[int](ins.x), self.loc)
+        if self.pc == p.start && ins.x == 0 {
+            self.vals[0] = self.loc
+        } else {
+            try self.Set(Cast[int](ins.x), self.loc)
+        }
         self.pc = ins.y
     } else if op == OpReset {
         for s in ins.x..ins.z {
@@ -524,7 +569,7 @@ Backtracker.BackrefHere(mut self, p: &Program, b: []u8, ins: Inst): bool {
             self.loc += Cast[u64](n) << 1
             return true
         }
-        // Canonical WTF-8 joins every pair, so subject units equal to the capture's would be its bytes.
+        // Canonical WTF-8 joins every pair, so subject units equal to the capture's would be its bytes (T5).
         return false
     }
     // 2.e to 2.i: the units of the capture against those at the position.
