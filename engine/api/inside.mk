@@ -39,7 +39,9 @@ const InsideAgent: u32 = 1
 const FirstRealm: u32 = 1
 
 // Default table sizes for the agent shape space, code table, and trusted bytes.
-const ShapesMax: u32 = 4096
+// Matches `SpawnShapesMax` (131,072 virtual cap, 64 committed on demand) so multi-realm browser hosts
+// with full ES + WebAssembly intrinsics do not exhaust the shape cap on a 3rd realm (`BW235`).
+const ShapesMax: u32 = 131_072
 const ShapesInit: u32 = 64
 const CodeEntriesMax: u32 = 1 << 20
 const CodeEntriesInit: u32 = 256
