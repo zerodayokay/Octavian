@@ -115,6 +115,21 @@ export ReserveTopWith(env: mut Env, init: []word.Value): ?Temps {
     return some(t)
 }
 
+/// ReserveTop for `head.Len() + tail.Len()` temporaries holding `head` then `tail` in order.
+export ReserveTopWith2(env: mut Env, head: []word.Value, tail: []word.Value): ?Temps {
+    t := ReserveTop(env, Cast[u64](head.Len()) +% Cast[u64](tail.Len())) else {
+        return none
+    }
+    for i in 0..head.Len() {
+        t.Store(mut *env.vs, Cast[u64](i), head[i])
+    }
+    base := Cast[u64](head.Len())
+    for i in 0..tail.Len() {
+        t.Store(mut *env.vs, base +% Cast[u64](i), tail[i])
+    }
+    return some(t)
+}
+
 /// Releases `t`, the frame's last reservation: cell 3 and `vm_sp` go back to what they were before Reserve, or, for
 /// the scope frame ReserveTop pushed, the frame is popped (PopFrame: `vm_sp`, `lumen_fp`, `cx.realm` and `js_depth`
 /// restored). `t` and its copies are dead after it.

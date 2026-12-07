@@ -454,11 +454,11 @@ Contains(items: []u64, v: u64): bool {
     return false
 }
 
-/// Fast `KindPackedAny` state Array step for `ForInNextAt` : returns `some(resume)` when the loop terminates
+/// Fast `KindPackedAny` state Array step for `ForInNextAt`: returns `some(resume)` when the loop terminates
 /// (`i >= sv.len`) or yields the next key via O(1) unchanged-shape check, or `none` to fall back to `GenericHasKeyed`.
-ForInTryFastNext(env: mut Env, fp: u64, x: &Exited, st_w: word.Value, done: Resume): ?Resume {
+ForInTryFastNext(env: mut Env, fp: u64, x: &Exited, st_idx: u32, done: Resume): ?Resume {
     var h := HeapOf(mut *env.s)
-    sv := elements.ReadStore(&h, word.RefIndex(st_w))
+    sv := elements.ReadStore(&h, st_idx)
     if sv.idx == 0 || sv.kind != elements.KindPackedAny || sv.len < u32(StateKeys) {
         return none
     }
@@ -511,7 +511,7 @@ ForInNextAt(env: mut Env, fp: u64, x: &Exited): Resume {
     if !word.IsObject(st_w) {
         return done
     }
-    if fast := ForInTryFastNext(env, fp, x, st_w, done) {
+    if fast := ForInTryFastNext(env, fp, x, word.RefIndex(st_w), done) {
         return fast
     }
     pos := GenericGetKeyed(env, In(&*env, fp, x, 1), word.BoxInt32(StatePos))

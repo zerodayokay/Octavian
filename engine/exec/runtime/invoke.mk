@@ -588,6 +588,10 @@ ConstructCompiled(
     fn_index: u32,
     entry: trusted.CodeTableEntry,
 ): word.Value {
+    t := ReserveTopWith2(env, [f, r.target, r.new_target, word.Undefined][..], args) else {
+        return word.Exc
+    }
+    defer Release(env, t)
     var is_derived := false
     if img := env.code.States().Verified(fn_index) {
         if info := lumen.ImageFunction(img.Bytes()) {
@@ -595,20 +599,9 @@ ConstructCompiled(
         }
     }
     if is_derived {
-        return CallRay(env, f, r, args, run, fn_index, entry.Arity(), entry.Regs(), true)
+        return CallRay(env, t.Load(&*env.vs, 0), r, args, run, fn_index, entry.Arity(), entry.Regs(), true)
     }
     nargs := args.Len()
-    t := ReserveTop(env, 4 +% Cast[u64](nargs)) else {
-        return word.Exc
-    }
-    defer Release(env, t)
-    t.Store(mut *env.vs, 0, f)
-    t.Store(mut *env.vs, 1, r.target)
-    t.Store(mut *env.vs, 2, r.new_target)
-    t.Store(mut *env.vs, 3, word.Undefined)
-    for i in 0..nargs {
-        t.Store(mut *env.vs, 4 +% Cast[u64](i), args[i])
-    }
     prev_realm := SwitchEnvToCalleeRealm(env, t.Load(&*env.vs, 1))
     defer RestoreEnvFromCalleeRealm(env, prev_realm)
     // 10.2.2 3.a. Let thisArgument be ? OrdinaryCreateFromConstructor(newTarget, "%Object.prototype%").

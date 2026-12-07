@@ -462,19 +462,17 @@ LowRayProp[S: LowSource, V: ValidityCells](st: mut LowState, src: &S, b: mut Bui
                 undef := try LowWord(g, null_blk, word.Undefined)
                 try LowAddPred(st, null_blk, undef)
                 b.SetBlock(non_null_blk)
-                k_atom := try LowWord(g, non_null_blk, word.BoxInt32(Trunc[i32](key_atom)))
                 st.args.Clear()
                 st.args.Push(recv_val) else { fail LowOom() }
-                st.args.Push(k_atom) else { fail LowOom() }
+                st.args.Push(try LowWord(g, non_null_blk, word.BoxInt32(Trunc[i32](key_atom)))) else { fail LowOom() }
                 c := try b.Call(g, helios_ir.Op.CallFast, imm, st.args.Items(), flags, dest)
                 try LowAddPred(st, b.Block(), c)
                 try LowJoin(st, b, g)
                 return true
             }
-            k_atom := try LowWord(g, b.Block(), word.BoxInt32(Trunc[i32](key_atom)))
             st.args.Clear()
             st.args.Push(recv_val) else { fail LowOom() }
-            st.args.Push(k_atom) else { fail LowOom() }
+            st.args.Push(try LowWord(g, b.Block(), word.BoxInt32(Trunc[i32](key_atom)))) else { fail LowOom() }
             c := try b.Call(g, helios_ir.Op.CallFast, imm, st.args.Items(), flags, dest)
             try b.SetReg(int(dest), c)
             return true

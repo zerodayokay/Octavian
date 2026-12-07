@@ -57,7 +57,7 @@ TestCheckShapeHook(ctx: uint, id: u32): u32 {
 
 TestRecordShapeChecksum(ctx: uint, shape_id: u32, sum: u64) {
     // The test's context word names nothing; the recorder only checks what it is handed.
-    // INVARIANT : the test hands Record exactly these words, so a dispatch that loses one fails here.
+    // INVARIANT CX-TEST: the test hands Record exactly these words, so a dispatch that loses one fails here.
     Assert(ctx == 0x9999 && shape_id == 1 && sum == 0x1234_5678)
 }
 
