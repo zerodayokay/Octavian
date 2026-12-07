@@ -1,6 +1,5 @@
-// Why: HTML StructuredSerializeInternal and StructuredSerializeWithTransfer must handle arbitrarily deep graphs without Mk call-stack recursion.
-// What: SerFrameKind, SerFrame, SerState, and SerializeEntry, plus transfer-list validation and commit helpers.
-// How: drives serialization via an explicit arena worklist and VM-stack-rooted value stack, transferring buffers only after graph encoding succeeds.
+// Explicit-worklist StructuredSerializeInternal and StructuredSerializeWithTransfer
+// (HTML 2.7.4, 2.7.8; 06-embedding.md section 10, SZ2, SZ3, SZ4, SZ7).
 
 import builtins.buffer
 import oct_heap.cage
@@ -392,6 +391,10 @@ CollectTransferList(env: mut runtime.Env, a: &Arena, t: &runtime.Temps, hooks: &
                 _ = ThrowDataCloneError(env, "Cannot transfer an already detached ArrayBuffer")
                 return false
             }
+            if buffer.HasFixedDetachKey(&*env, cur_idx) {
+                _ = ThrowDataCloneError(env, "Cannot transfer an ArrayBuffer with a fixed [[ArrayBufferDetachKey]]")
+                return false
+            }
         } else {
             var is_host_xfer := false
             if ct := hooks.can_transfer {
@@ -448,8 +451,8 @@ CommitTransfers(
         }
         bidx := word.RefIndex(buf_val)
         inst := env.ss.GetShape(env.s.bt.CellLoadShapeId(env.s.c, bidx, cage.ObjectHeaderBytes)).instance_type
-        if inst == cell.InstanceArrayBuffer && buffer.IsDetachedBuffer(&*env, bidx) {
-            _ = ThrowDataCloneError(env, "Transferred ArrayBuffer was detached during serialization")
+        if inst == cell.InstanceArrayBuffer && (buffer.IsDetachedBuffer(&*env, bidx) || buffer.HasFixedDetachKey(&*env, bidx)) {
+            _ = ThrowDataCloneError(env, "Transferred ArrayBuffer was detached or non-transferable during serialization")
             return false
         }
         i = i +% 1
@@ -467,23 +470,17 @@ CommitTransfers(
         inst := env.ss.GetShape(env.s.bt.CellLoadShapeId(env.s.c, buf_idx, cage.ObjectHeaderBytes)).instance_type
         if inst == cell.InstanceArrayBuffer {
             meta := buffer.ReadBufferMeta(&*env, buf_idx)
-            byte_len := buffer.MetaByteLen(meta)
-            max_len := buffer.MetaMaxByteLen(meta)
+            byte_len := buffer.ArrayBufferByteLength(&*env, buf_idx)
+            max_len := buffer.ArrayBufferMaxByteLength(&*env, buf_idx)
             resizable := buffer.MetaResizable(meta)
             off := Cast[u64](transfer_bytes.Len())
             if byte_len > 0 {
-                store_idx := buffer.BufferStoreIdx(&*env, buf_idx)
-                if store_idx == 0 {
-                    _ = runtime.InternalIn(env)
-                    return false
-                }
-                store_size := buffer.BufferStoreSize(&*env, store_idx)
                 var bi: u64 = 0
                 for bi < byte_len {
                     if Poll(env, bi) == word.Term {
                         return false
                     }
-                    _ = transfer_bytes.Push(buffer.ReadByte(&*env, store_idx, store_size, bi)) else {
+                    _ = transfer_bytes.Push(buffer.ReadArrayBufferByte(&*env, buf_idx, bi)) else {
                         _ = runtime.InternalIn(env)
                         return false
                     }

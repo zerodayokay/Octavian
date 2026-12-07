@@ -1,7 +1,3 @@
-// Why: Implements the `ArrayBuffer` constructor, allocation abstract operations, `ArrayBuffer.isView`, and `ArrayBuffer[Symbol.species]`.
-// What: `ToIndexU64`, `GetProtoFromConstructor`, `AllocWithProto`, `GetArrayBufferMaxByteLengthOption`, `AllocateArrayBuffer`, `ArrayBufferConstructor`, `ArrayBufferIsView`, `ArrayBufferSpeciesGetter`.
-// How: Evaluates `length` and `{ maxByteLength }` before `GetPrototypeFromConstructor`, allocates zeroed `LayoutInt32Store` backing cells, and roots objects in `runtime.Temps` across constructor and property calls.
-
 import builtins.object
 import oct_heap.cage
 import oct_heap.word
@@ -13,6 +9,9 @@ import oct_object.shape
 import oct_object.value
 import oct_platform.vm
 import runtime
+
+// ArrayBuffer constructor, allocation abstract operations, and ArrayBuffer statics
+// (ECMA-262 25.1.3.1, 25.1.3.7, 25.1.4.1, 25.1.5; 13-builtins.md section 12).
 
 /// Converts `v` via `ToIndex` into a `u64`, or returns `none` with an exception/termination pending.
 export ToIndexU64(env: mut runtime.Env, v: word.Value): ?u64 {
@@ -141,12 +140,13 @@ export AllocateArrayBuffer(
         return proto
     }
     t.Store(mut *env.vs, proto_slot, proto)
-    if !AllocWithProto(env, t, out_slot, proto_slot, cell.InstanceArrayBuffer, 1, realm.IntrinsicId.ArrayBufferProto) {
+    if !AllocWithProto(env, t, out_slot, proto_slot, cell.InstanceArrayBuffer, 2, realm.IntrinsicId.ArrayBufferProto) {
         return word.Exc
     }
-    // 4-8. Initialize [[ArrayBufferByteLength]], [[ArrayBufferMaxByteLength]], and zeroed [[ArrayBufferData]].
+    // 4-8. Initialize [[ArrayBufferByteLength]], [[ArrayBufferMaxByteLength]], OffBufferExt = 0, and zeroed [[ArrayBufferData]].
     meta := PackBufferMeta(byte_len, effective_max, false, has_max)
-    if !WriteBufferMeta(&*env, word.RefIndex(t.Load(&*env.vs, out_slot)), meta) {
+    ab_idx := word.RefIndex(t.Load(&*env.vs, out_slot))
+    if !WriteBufferMeta(&*env, ab_idx, meta) || !WriteBufferExt(&*env, ab_idx, 0) {
         return runtime.InternalIn(env)
     }
     if effective_max > 0 {

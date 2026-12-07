@@ -1,6 +1,5 @@
-// Why: Enforces the `layout`, `dag`, `unsafe-reason`, and `globals` workspace structure and safety-annotation rules.
-// What: `ExtractManifestFieldStrings`, `CheckSingleMemberManifest`, `CheckLayoutManifests`, `CheckLayoutSourceFile`, `CheckDagFile`, `CheckUnsafeReasonFile`, and `CheckGlobalsFile`.
-// How: Validates `pkg.mk` manifests against workspace tables, checks intra-member module DAG import order, enforces `unsafe` invariant/established-by clauses, and restricts module-level `var`s.
+// Rules 1..4 of design/15-code-standards.md section 13:
+// layout, dag, unsafe-reason, globals.
 
 import std.fs
 
@@ -234,7 +233,7 @@ CheckSingleMemberManifest(
     }
     got_deps := try ExtractManifestDeps(a, mtext)
     if !ListsEqualSet(got_deps.Items(), m.deps.Items()) {
-        msg := try a.Fmt("member `{n}` deps differ from tools/workspace/layout.py", (n: m.name))
+        msg := try a.Fmt("member `{n}` deps differ from handoff/make_workspace.py", (n: m.name))
         try AddFinding(a, findings, "layout", mp_rel, 1, msg)
     }
     // CS4: no engine member may depend on oct_checking.
@@ -246,17 +245,17 @@ CheckSingleMemberManifest(
     }
     got_unsafe := try ExtractManifestFieldStrings(a, mtext, "unsafe_modules")
     if !ListsEqualSet(got_unsafe.Items(), m.unsafe_modules.Items()) {
-        msg := try a.Fmt("member `{n}` unsafe_modules differ from tools/workspace/layout.py", (n: m.name))
+        msg := try a.Fmt("member `{n}` unsafe_modules differ from handoff/make_workspace.py", (n: m.name))
         try AddFinding(a, findings, "layout", mp_rel, 1, msg)
     }
     got_asm := try ExtractManifestAsmSources(a, mtext)
     if !ListsEqualSet(got_asm.Items(), m.asm_sources.Items()) {
-        msg := try a.Fmt("member `{n}` asm_sources differ from tools/workspace/layout.py", (n: m.name))
+        msg := try a.Fmt("member `{n}` asm_sources differ from handoff/make_workspace.py", (n: m.name))
         try AddFinding(a, findings, "layout", mp_rel, 1, msg)
     }
     got_csrc := try ExtractManifestCSources(a, mtext)
     if !ListsEqualSet(got_csrc.Items(), m.c_sources.Items()) {
-        msg := try a.Fmt("member `{n}` c_sources differ from tools/workspace/layout.py", (n: m.name))
+        msg := try a.Fmt("member `{n}` c_sources differ from handoff/make_workspace.py", (n: m.name))
         try AddFinding(a, findings, "layout", mp_rel, 1, msg)
     }
     if IsEngineOrShell(m.name) && got_csrc.Items().Len() > 0 {
@@ -265,7 +264,7 @@ CheckSingleMemberManifest(
     }
     got_bins := try ExtractManifestBins(a, mtext)
     if !ListsEqualSet(got_bins.Items(), m.bins.Items()) {
-        msg := try a.Fmt("member `{n}` bins differ from tools/workspace/layout.py", (n: m.name))
+        msg := try a.Fmt("member `{n}` bins differ from handoff/make_workspace.py", (n: m.name))
         try AddFinding(a, findings, "layout", mp_rel, 1, msg)
     }
 }
@@ -284,7 +283,7 @@ CheckLayoutManifests(a: &Arena into findings, io: Io, root: str, layout: &Worksp
         try want_dirs.Push(try DupStr(a, ms[mi].dir))
     }
     if !ListsEqualSet(got_members.Items(), want_dirs.Items()) {
-        try AddFinding(a, findings, "layout", "pkg.mk", 1, "root pkg.mk members differ from tools/workspace/layout.py")
+        try AddFinding(a, findings, "layout", "pkg.mk", 1, "root pkg.mk members differ from handoff/make_workspace.py")
     }
 
     for mi in 0..ms.Len() {
@@ -319,7 +318,7 @@ CheckLayoutManifests(a: &Arena into findings, io: Io, root: str, layout: &Worksp
             var has_pkg := true
             _ = fs.Stat(io, pkg_cand) else { has_pkg = false }
             if has_pkg && !ListHas(want_dirs.Items(), rel) {
-                msg := try a.Fmt("unlisted member directory `{d}` with pkg.mk is not in tools/workspace/layout.py", (d: rel))
+                msg := try a.Fmt("unlisted member directory `{d}` with pkg.mk is not in handoff/make_workspace.py", (d: rel))
                 try AddFinding(a, findings, "layout", rel, 1, msg)
             }
         }
@@ -334,19 +333,16 @@ CheckLayoutSourceFile(
     asm_globals: []str,
     findings: mut List[Finding],
 ): OutOfMemory!void {
-    // 1. Module directory must exist in layout.modules (tools/workspace/layout.py).
+    // 1. Module directory must exist in layout.modules (19a-layout.md).
     if FindModuleOrder(layout, sf.member, sf.mod_dir) < 0 {
-        msg := try a.Fmt("module `{m}.{d}` is not listed in tools/workspace/layout.py", (m: sf.member, d: sf.mod_dir))
+        msg := try a.Fmt("module `{m}.{d}` is not listed in handoff/make_workspace.py / 19a-layout.md", (m: sf.member, d: sf.mod_dir))
         try AddFinding(a, findings, "layout", sf.rel_path, 1, msg)
     }
 
-    // 2. SC10: no module or member name contains `wasm` (case-insensitive).
-    if ContainsLower(sf.member, "wasm") || ContainsLower(sf.mod_dir, "wasm") {
-        msg := try a.Fmt("module `{m}.{d}` violates SC10 (contains `wasm` outside 11-contracts.md Part 4 reservations)", (m: sf.member, d: sf.mod_dir))
-        try AddFinding(a, findings, "layout", sf.rel_path, 1, msg)
-    }
+    // 2. SC10 (L-295) was retired in L-677 when L9 Wave 1 (W1 WebAssembly Core 2.0) opened.
+    // Wasm modules are still constrained by check (1) above to the exact entries in handoff/make_workspace.py.
 
-    // 3. AS13: extern, export extern, extern var, std.linux placement
+    // 3. AS13 (L-188, L-250, L-302): extern, export extern, extern var, std.linux placement
     // governs engine members and oct_shell (including tests_*.mk inside those modules).
     if !IsEngineOrShell(sf.member) {
         return
@@ -412,7 +408,7 @@ ParseImportTarget(code: str): str from code {
     return rest[0..end]
 }
 
-// Rule 2: `dag` — within each member, a module imports only modules listed before it in tools/workspace/layout.py.
+// Rule 2: `dag` — within each member, a module imports only modules listed before it in 19a-layout.md.
 // Handles both single-segment (`import cage`) and dotted subpath (`import lumen.rows`, `import prism.regexp`) imports.
 CheckDagFile(a: &Arena into findings, layout: &WorkspaceLayout, sf: &SourceFile, findings: mut List[Finding]): OutOfMemory!void {
     my_order := FindModuleOrder(layout, sf.member, sf.mod_dir)
@@ -536,7 +532,7 @@ CheckUnsafeReasonFile(a: &Arena into findings, sf: &SourceFile, findings: mut Li
     }
 }
 
-// Rule 4: `globals` — no module-level `var` outside oct_platform.vm, oct_platform.fault, and oct_capi.capi.
+// Rule 4: `globals` (AS4, L-165) — no module-level `var` outside oct_platform.vm, oct_platform.fault, and oct_capi.capi.
 CheckGlobalsFile(a: &Arena into findings, sf: &SourceFile, findings: mut List[Finding]): OutOfMemory!void {
     if !IsEngineOrShell(sf.member) || sf.is_test {
         return

@@ -1,8 +1,16 @@
-// Why: TypedArray builtins share cell offsets, element-kind descriptors, buffer witness validation, and the package layer witness.
+// The TypedArray family of builtins (13-builtins.md section 12; ECMA-262 10.4.5, 23.2):
+// %TypedArray% (abstract base), %TypedArray.prototype% (all getters and methods), %ArrayIteratorPrototype%,
+// and all 12 concrete TypedArray constructors and prototypes (Int8Array through BigUint64Array, including
+// Float16Array, BigInt64Array, and BigUint64Array).
 //
-// What: Layer, OffTa*, TypedArrayCellBytes, AutoLength, PollMask, TypedArrayKind, TypedArraySpec, SpecOf, KindFromInstanceType, TypedArrayKindOf, IsTypedArrayObj, RequireTypedArray, TypedArray*Of, TypedArrayWitness, MakeTypedArrayWithBufferWitnessRecord, IsTypedArrayOutOfBounds, TypedArrayLength, TypedArrayByteLength, IsTypedArrayFixedLength, ValidateTypedArray, and RevalidateTypedArray.
-//
-// How: Encodes AUTO length/byteLength as u64 max and computes live witness bounds dynamically from the underlying ArrayBuffer or SharedArrayBuffer.
+// Cell layout (01-values-objects.md TA1, O9; engine/object/cell/cell.mk):
+// Each TypedArray instance uses `cell.InstanceInt8Array..cell.InstanceBigUint64Array` (`31..42`) with
+// `elements_kind = elements.KindTypedFirst + kind_offset` (`12..23`), `OffElements = 0` (`CheckO4` TA2),
+// and 4 fixed internal words (`TypedArrayCellBytes = 48`):
+// - word 2 (+16, `OffTaBuffer`, `FieldKindValue`): `[[ViewedArrayBuffer]]`
+// - word 3 (+24, `OffTaByteOffset`, `FieldKindRaw`): `[[ByteOffset]]`
+// - word 4 (+32, `OffTaByteLength`, `FieldKindRaw`): `[[ByteLength]]` (`AutoLength` for `AUTO`)
+// - word 5 (+40, `OffTaArrayLength`, `FieldKindRaw`): `[[ArrayLength]]` (`AutoLength` for `AUTO`)
 
 import builtins
 import builtins.array
@@ -39,7 +47,7 @@ export const TypedArrayCellBytes: u64 = cage.ObjectHeaderBytes +% 32
 /// Sentinel value for `[[ByteLength]]` and `[[ArrayLength]]` on a length-tracking TypedArray (`AUTO`).
 export const AutoLength: u64 = 0xFFFF_FFFF_FFFF_FFFF
 
-/// Poll cadence mask for TypedArray element loops.
+/// Poll cadence mask for TypedArray element loops (13-builtins.md section 1.4, BI3).
 export const PollMask: u64 = 4095
 
 /// All 12 concrete TypedArray kinds in ECMA-262 Table 71 / `cell.InstanceInt8Array..InstanceBigUint64Array` order.
@@ -216,7 +224,7 @@ export MakeTypedArrayWithBufferWitnessRecord(env: &runtime.Env, ta_idx: u32, kin
     }
     meta := buffer.ReadBufferMeta(env, buf_idx)
     detached := buffer.MetaDetached(meta)
-    cached_len := if detached { u64(0) } else { buffer.MetaByteLen(meta) }
+    cached_len := if detached { u64(0) } else { buffer.ArrayBufferByteLength(env, buf_idx) }
     // 4. Return the TypedArray With Buffer Witness Record.
     return TypedArrayWitness(
         ta_idx: ta_idx,

@@ -1,17 +1,13 @@
-// Why: bytecode and runtime paths need dense, stable numeric identifiers for every built-in intrinsic object and prototype.
-// What: IntrinsicCount, IntrinsicId enum (141 variants), IntrinsicIndex, IntrinsicFromIndex, and ChainCellForIntrinsic.
-// How: assigns contiguous tags 0..140 aligned with the built-in prototype chain validity cells starting at protector.ChainCellBase.
-
 import protector
 
-/// Number of intrinsic slots, one per `IntrinsicId`.
-export const IntrinsicCount: u32 = 141
+/// Number of intrinsic slots, one per `IntrinsicId` (L-171).
+export const IntrinsicCount: u32 = 158
 
-/// The intrinsic numbers, a handwritten dense enum: `oct_front.lumen` names them in its operands, the realm's
-/// intrinsic table is indexed by them, covering every intrinsic the builtin installer populates: the
+/// The intrinsic numbers, a handwritten dense enum (L-171): `oct_front.lumen` names them in its operands, the realm's
+/// intrinsic table is indexed by them, and L1-70 extends them with every intrinsic the builtin table installs: the
 /// holder objects and the well-known function intrinsics, never one number per builtin function, since each number is
 /// also a chain cell below `protector.DynamicCellBase` (VC2). New numbers are appended, never renumbered. A realm makes
-/// only the intrinsics its build's table lists; unused numbers keep an empty slot.
+/// only the intrinsics its build's table lists (13 1.1, BI1); a later milestone's number keeps an empty slot until then.
 /// The tag is the index: `u32(id)`, and `Cast[IntrinsicId]` back after a range check (IntrinsicFromIndex).
 export enum IntrinsicId: u8 {
     /// `%Object.prototype%` (index 0).
@@ -295,11 +291,45 @@ export enum IntrinsicId: u8 {
     ShadowRealm
     /// Internal native wrapper target shared by `%WrappedFunction%` exotic callables (index 139).
     WrappedFunctionCall
-    /// `%SharedArray%` constructor (`experimental_structs` only, index 140).
+    /// `%SharedArray%` constructor (`04 5.1`, `experimental_structs` only, index 140).
     SharedArray
+    /// `%WebAssembly%` namespace object (WebAssembly JS API, index 141).
+    WebAssembly
+    /// `%WebAssembly.Module.prototype%` (index 142).
+    WebAssemblyModuleProto
+    /// `%WebAssembly.Module%` constructor (index 143).
+    WebAssemblyModule
+    /// `%WebAssembly.Instance.prototype%` (index 144).
+    WebAssemblyInstanceProto
+    /// `%WebAssembly.Instance%` constructor (index 145).
+    WebAssemblyInstance
+    /// `%WebAssembly.Memory.prototype%` (index 146).
+    WebAssemblyMemoryProto
+    /// `%WebAssembly.Memory%` constructor (index 147).
+    WebAssemblyMemory
+    /// `%WebAssembly.Table.prototype%` (index 148).
+    WebAssemblyTableProto
+    /// `%WebAssembly.Table%` constructor (index 149).
+    WebAssemblyTable
+    /// `%WebAssembly.Global.prototype%` (index 150).
+    WebAssemblyGlobalProto
+    /// `%WebAssembly.Global%` constructor (index 151).
+    WebAssemblyGlobal
+    /// `%WebAssembly.CompileError.prototype%` (index 152).
+    WebAssemblyCompileErrorProto
+    /// `%WebAssembly.CompileError%` constructor (index 153).
+    WebAssemblyCompileError
+    /// `%WebAssembly.LinkError.prototype%` (index 154).
+    WebAssemblyLinkErrorProto
+    /// `%WebAssembly.LinkError%` constructor (index 155).
+    WebAssemblyLinkError
+    /// `%WebAssembly.RuntimeError.prototype%` (index 156).
+    WebAssemblyRuntimeErrorProto
+    /// `%WebAssembly.RuntimeError%` constructor (index 157).
+    WebAssemblyRuntimeError
 }
 
-/// Returns `id`'s dense index in `0..IntrinsicCount`.
+/// Returns `id`'s dense index in `0..IntrinsicCount` (L-171).
 export IntrinsicIndex(id: IntrinsicId): u32 {
     return u32(id)
 }
@@ -310,7 +340,7 @@ export IntrinsicFromIndex(idx: u32): ?IntrinsicId {
         return none
     }
     // The tags run 0, 1, 2, ... with no gap, and the enum's test checks the last is IntrinsicCount - 1.
-    // INVARIANT intrinsic-index: idx < IntrinsicCount, and every index below IntrinsicCount is a variant's tag.
+    // INVARIANT L-171: idx < IntrinsicCount, and every index below IntrinsicCount is a variant's tag.
     return some(Cast[IntrinsicId](Trunc[u8](idx)))
 }
 

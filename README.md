@@ -5,7 +5,7 @@
 <h1 align="center">Octavian</h1>
 
 <p align="center">
-  A fast, memory-safe JavaScript and TypeScript engine written exclusively in <a href="https://github.com/zerodayokay/Mk-Lang">Mk</a>, with zero C in the engine and zero external runtime dependencies.
+  A fast, memory-safe JavaScript, TypeScript, and WebAssembly engine written exclusively in <a href="https://github.com/zerodayokay/Mk-Lang">Mk</a>, with zero C in the engine and zero external runtime dependencies.
 </p>
 
 <p align="center">
@@ -35,7 +35,7 @@
 
 Octavian is designed for two embedding targets at once: high-throughput JavaScript/TypeScript server and CLI runtimes, and multi-realm browser engines.
 
-- **Three execution tiers from one semantics.** A single `Spectrum` specification drives the `Ray` threaded interpreter with inline caches, the `Glint` baseline JIT with loop OSR, and the `Helios` optimizing JIT (`O1` fast and `O2` peak SSA/e-graph compiler with AVX2 vectorization and Z3-proved algebraic rewrite rules), plus a dedicated RegExp JIT.
+- **Three execution tiers for JS/TS and WebAssembly.** A single `Spectrum` specification drives `Ray` (threaded interpreter with ICs), `Glint` (baseline JIT with loop OSR), and `Helios` (`O1`/`O2` SSA/e-graph JIT with AVX2 vectorization and Z3-proved rewrites), alongside a RegExp JIT and a full **WebAssembly Core 2.0 + SIMD128** three-tier runtime (`WasmInterp` -> `Glint-Wasm` Liftoff -> `Helios-Wasm O2`) with 10 GiB hardware guard-page linear memories.
 - **Zero `unsafe` in engine core.** Parser, bytecode compiler and verifier, interpreter, object model, builtins, garbage collector algorithms, compilers, and trusted tables are written in safe Mk. Hardware, OS virtual-memory, W^X JIT entry, and C ABI boundaries are isolated inside 14 perimeter modules totaling 90 `unsafe` blocks.
 - **Virtual cage and moving generational GC.** Each cluster runs inside a pointer-compressed virtual cage (`Compact` 129 GiB or `BrowserSite` 1.065 TiB) with unmapped guard regions and out-of-cage trusted metadata. `Halo` combines bump-allocated nurseries, Immix old-space collection, concurrent public-heap GC, and deterministic `"OCTI"` realm snapshots that boot in under 2 ms.
 - **First-class Mk and C11 embedding.** Mk hosts get compile-time binding generators (`gen octavian.Bind`, `gen octavian.Class`), borrow-checked zero-copy binary I/O views, event-loop and `AsyncContext` hooks, ES module loaders, and an integrated Chrome DevTools Protocol server. C, C++, and Rust hosts get a 159-export C11 ABI shipped as both shared and static libraries.
@@ -188,7 +188,7 @@ octavian --version
 octavian -e 'print("hello from Octavian")'
 ```
 
-To install a specific version, set `$env:OCTAVIAN_VERSION = '0.3.0'` before the Windows command, or pass `| sh -s -- --version 0.3.0` on Linux. You can also download archives directly from the [Releases page](https://github.com/zerodayokay/Octavian/releases/latest) or inspect `tools/install/install.ps1` and `tools/install/install.sh` before running them.
+To install a specific version, set `$env:OCTAVIAN_VERSION = '0.4.0'` before the Windows command, or pass `| sh -s -- --version 0.4.0` on Linux. You can also download archives directly from the [Releases page](https://github.com/zerodayokay/Octavian/releases/latest) or inspect `tools/install/install.ps1` and `tools/install/install.sh` before running them.
 
 ### Building from source
 
@@ -313,9 +313,29 @@ Including cold CLI process startup (`0` parity errors), Octavian ThinLTO + PGO s
 - **Prepared `"OCTI"` snapshot cold start:** **1.594 ms median** (`1.366 ms` min) for a pre-bootstrapped realm with full built-in intrinsics.
 - **Peak RSS:** **11.0–32.1 MiB** across the core microbenchmarks, RegExp, and startup (**lower than standalone V8 `d8` on 15/15 warmed and 15/16 cold workloads**).
 
+### WebAssembly Core 2.0 + SIMD128 (`v0.4.0`)
+
+Across an 11-kernel pure WebAssembly Core 2.0 + SIMD128 benchmark suite on the same idle Ryzen 7 9800X3D (5-trial interleaved median, `--release`, no PGO, **0 parity errors**, **+0 new `unsafe`**), **Octavian `v0.4.0` beats standalone V8 `d8 16.1.74` (Liftoff + TurboFan) at `0.983x` geometric mean (`1.02x` faster median; `0.956x` / `1.05x` faster min)**:
+
+| WebAssembly kernel | Octavian `v0.4.0` (`--release`) | Standalone V8 `d8` (`16.1.74`) | Octavian vs V8 `d8` |
+|---|---:|---:|---:|
+| `wasm-sieve` | **16.00 ms** (`15.00 ms` min) | 19.29 ms | **`1.21x` faster** (`0.83x`) |
+| `wasm-simd-i32x4` | **23.00 ms** (`22.00 ms` min) | 24.80 ms | **`1.08x` faster** (`0.93x`) |
+| `wasm-fib-rec` | **20.00 ms** (`19.00 ms` min) | 21.29 ms | **`1.06x` faster** (`0.94x`) |
+| `wasm-quicksort` | **35.00 ms** (`34.00 ms` min) | 35.31 ms | **`1.01x` faster** (`0.99x`) |
+| `wasm-primes-div` | **22.00 ms** | 21.72 ms | `1.01x` (tie) |
+| `wasm-mandelbrot` | **40.00 ms** | 39.39 ms | `1.02x` (tie) |
+| `wasm-matmul-f64` | **18.00 ms** (`17.00 ms` min) | 17.70 ms | `1.02x` (tie) |
+| `wasm-nbody-f64` | **21.00 ms** (`20.00 ms` min) | 20.64 ms | `1.02x` (tie) |
+| `wasm-fib-iter` | **19.00 ms** (`18.00 ms` min) | 18.62 ms | `1.02x` (tie) |
+| `wasm-simd-dot` | **31.00 ms** (`30.00 ms` min) | 30.32 ms | `1.02x` (tie) |
+| `wasm-sha256-mix` | **16.00 ms** (`15.00 ms` min) | 15.32 ms | `1.04x` (tie) |
+| **11 pure-Wasm geometric mean** | **`0.983x` `d8`** (`0.956x` min) | `1.00x` | **`1.02x` faster (`1.05x` min)** |
+
 ## Conformance & safety
 
 - **Test262:** **89,554 / 92,399 (`96.92%`)** passing across non-`intl402` Test262 on both the default multi-tier JIT and pure-interpreter lockdown mode, with **0 crashes**, **0 timeouts**, and **0 interpreter-vs-JIT divergences** ([doc/conformance.md](doc/conformance.md)).
+- **WebAssembly Core 2.0 + SIMD128:** Full Core 2.0 + all 236 SIMD128 opcodes and `WebAssembly.*` JS API with **136 / 136 bit-exact matches (0 diffs)** against standalone V8 `d8 16.1.74` across Tier 0 (`--lockdown`), Tier 1 (`Glint-Wasm` Liftoff), and Tier 2 (`Helios-Wasm O2`) ([doc/conformance.md](doc/conformance.md)).
 - **Audited `unsafe` perimeter:** **90 `unsafe` blocks** confined to 14 explicitly listed perimeter modules across the entire workspace; **0 `unsafe` blocks** in the parser, bytecode compiler/verifier, interpreter, object model, builtins, GC algorithms, compilers, or public Mk API ([doc/security.md](doc/security.md)).
 - **Formal & adversarial verification:** 47 Z3-proved Helios algebraic rewrite rules, 25 active panic-freedom fuzz targets with persistent REPRL support, and 7 classes of automated in-process virtual-cage corruption testing (`oct_cagetest`).
 

@@ -1,6 +1,13 @@
-// Why: Root module of `ArrayBuffer`, `SharedArrayBuffer`, and `DataView`, defining buffer cell layout, store helpers, and typed/shared memory accessors.
-// What: `Layer`, `OffBufferMeta`, `ArrayBufferCellBytes`, `MaxBufferBytes`, `PackBufferMeta`, `MetaByteLen`, `MetaMaxByteLen`, `MetaDetached`, `MetaResizable`, `ReadBufferMeta`, `WriteBufferMeta`, `BufferStoreIdx`, `BufferStoreWords`, `BufferStoreSize`, `IsArrayBufferObj`, `IsSharedArrayBufferObj`, `IsAnyBufferObj`, `IsSharedArrayBufferCell`, `IsDataViewObj`, `RequireArrayBuffer`, `RequireSharedArrayBuffer`, `SharedBufferStoreIdx`, `WriteSharedBufferStoreIdx`, `SharedBufferByteLength`, `SharedBufferView`, `SharedBufferMaxByteLength`, `IsGrowableSharedArrayBuffer`, `IsAnyBufferDetached`, `AnyBufferByteLength`, `IsFixedLengthAnyBuffer`, `IsDetachedBuffer`, `IsFixedLengthArrayBuffer`, `ArrayBufferByteLength`, `DetachArrayBuffer`, `ResizeBufferInPlace`, `ReadByte`..`WriteU64`, `ReadSharedByte`..`WriteSharedU64`, `CopyBufferBytes`, `Float16ToF64`, `F64ToFloat16`, `F64ToF32Bits`.
-// How: Stores unshared buffer bytes in GC-traced `LayoutInt32Store` cells (`OffElements`) with packed metadata in `OffBufferMeta` (`byte_len` bits 0..30, `FlagBufferDetached` bit 31, `max_byte_len` bits 32..62, `FlagBufferResizable` bit 63), and routes `SharedArrayBuffer` reads/writes/copies through `oct_heap.shared_mem` in safe Mk.
+// The ArrayBuffer and DataView family of builtins (13-builtins.md section 12; ECMA-262 25.1, 25.3):
+// ArrayBuffer(length, options), ArrayBuffer.isView, ArrayBuffer.prototype.{byteLength, detached,
+// maxByteLength, resizable, resize, slice, transfer, transferToFixedLength}, and DataView with all
+// typed element getters/setters (Int8..BigUint64 including Float16).
+//
+// Backing storage (safe Mk, zero unsafe): each non-empty ArrayBuffer owns a `LayoutInt32Store` cell
+// (`KindPackedInt32`, `VarRaw`) referenced via `OffElements` (+8, traced and rewritten by Halo GC,
+// checked by HV1 `walk.Walk` and `elements.CheckO4`). Word 2 (+16, `OffBufferMeta`, `FieldKindRaw`)
+// packs `byte_len` (bits 0..30), `FlagBufferDetached` (bit 31), `max_byte_len` (bits 32..62), and
+// `FlagBufferResizable` (bit 63).
 
 import builtins
 import oct_heap.cage
@@ -17,11 +24,14 @@ export Layer(): int {
     return 1 + builtins.Layer()
 }
 
-/// Byte offset of the packed metadata word inside an `InstanceArrayBuffer` cell (word 2 raw).
+/// Byte offset of the packed metadata word inside an `InstanceArrayBuffer` / `InstanceSharedArrayBuffer` cell (word 2 raw, O9).
 export const OffBufferMeta: u64 = cage.ObjectHeaderBytes
 
-/// Minimum byte size of an `InstanceArrayBuffer` cell (24 bytes: header + 1 raw internal word).
-export const ArrayBufferCellBytes: u64 = cage.ObjectHeaderBytes +% 8
+/// Fixed byte size of an `InstanceSharedArrayBuffer` cell (24 bytes: header + 1 raw internal word).
+export const SharedArrayBufferCellBytes: u64 = cage.ObjectHeaderBytes +% 8
+
+/// Fixed byte size of an `InstanceArrayBuffer` cell (32 bytes: header + 2 raw internal words: `OffBufferMeta`, `OffBufferExt`).
+export const ArrayBufferCellBytes: u64 = cage.ObjectHeaderBytes +% 16
 
 /// Maximum supported ArrayBuffer byte length in safe `LayoutInt32Store` backing (1 GiB: `2^28` u32 words).
 export const MaxBufferBytes: u64 = 0x4000_0000
@@ -35,7 +45,7 @@ const FlagBufferDetached: u64 = u64(1) << 31
 /// Flag bit 63 in `OffBufferMeta`: buffer is resizable (`[[ArrayBufferMaxByteLength]]` present).
 const FlagBufferResizable: u64 = u64(1) << 63
 
-/// Poll cadence mask for byte-copy loops (interrupt check every 4,096 iterations).
+/// Poll cadence mask for byte-copy loops (13-builtins.md section 1.4, BI3).
 const PollMask: u64 = 4095
 
 /// Packs ArrayBuffer metadata fields into the 64-bit `OffBufferMeta` word.
@@ -70,14 +80,14 @@ export MetaResizable(meta: u64): bool {
     return (meta & FlagBufferResizable) != 0
 }
 
-/// Reads the `OffBufferMeta` word of `InstanceArrayBuffer` cell `buf_idx`.
+/// Reads the `OffBufferMeta` word of `InstanceArrayBuffer` or `InstanceSharedArrayBuffer` cell `buf_idx`.
 export ReadBufferMeta(env: &runtime.Env, buf_idx: u32): u64 {
-    return env.s.bt.CellLoadValue(env.s.c, buf_idx, ArrayBufferCellBytes, OffBufferMeta)
+    return env.s.bt.CellLoadValue(env.s.c, buf_idx, SharedArrayBufferCellBytes, OffBufferMeta)
 }
 
-/// Writes the `OffBufferMeta` word of `InstanceArrayBuffer` cell `buf_idx`.
+/// Writes the `OffBufferMeta` word of `InstanceArrayBuffer` or `InstanceSharedArrayBuffer` cell `buf_idx`.
 export WriteBufferMeta(env: &runtime.Env, buf_idx: u32, meta: u64): bool {
-    return env.s.bt.CellStoreValue(env.s.c, buf_idx, ArrayBufferCellBytes, OffBufferMeta, meta)
+    return env.s.bt.CellStoreValue(env.s.c, buf_idx, SharedArrayBufferCellBytes, OffBufferMeta, meta)
 }
 
 /// Reads the `OffElements` backing `LayoutInt32Store` index of `InstanceArrayBuffer` cell `buf_idx` (0 when empty/detached).
@@ -90,7 +100,7 @@ export BufferStoreWords(bytes: u64): u32 {
     return Trunc[u32]((bytes +% 3) >> 2)
 }
 
-/// Byte size of `LayoutInt32Store` cell `store_idx`, computed from its capacity word using u64 arithmetic.
+/// Byte size of `LayoutInt32Store` cell `store_idx`, computed from its capacity word (O1, CS20).
 export BufferStoreSize(env: &runtime.Env, store_idx: u32): u64 {
     cap := env.s.bt.CellLoadRef32(env.s.c, store_idx, elements.StoreHeaderBytes, elements.OffStoreCapacity)
     return elements.LatticeStoreBytes(elements.KindPackedInt32, cap)
@@ -172,12 +182,12 @@ export WriteSharedBufferStoreIdx(env: &runtime.Env, sab_idx: u32, idx: trusted.S
     return WriteBufferMeta(env, sab_idx, u64(idx.raw))
 }
 
-/// Returns the current byte length of `SharedArrayBuffer` `sab_idx` via SeqCst load.
+/// Returns the current byte length of `SharedArrayBuffer` `sab_idx` via SeqCst load (`04 14.6`, `13 12`).
 export SharedBufferByteLength(env: &runtime.Env, sab_idx: u32): u64 {
     return env.realm.SharedStoreByteLength(SharedBufferStoreIdx(env, sab_idx))
 }
 
-/// Returns the `StoreView` (Relaxed offset, Acquire byte_len) of `SharedArrayBuffer` `sab_idx`.
+/// Returns the `StoreView` (Relaxed offset, Acquire byte_len) of `SharedArrayBuffer` `sab_idx` (`04 14.3`).
 export SharedBufferView(env: &runtime.Env, sab_idx: u32): trusted.StoreView {
     return env.realm.SharedStoreView(SharedBufferStoreIdx(env, sab_idx))
 }
@@ -240,19 +250,29 @@ export ArrayBufferByteLength(env: &runtime.Env, buf_idx: u32): u64 {
     if MetaDetached(meta) {
         return 0
     }
-    return MetaByteLen(meta)
+    raw := MetaByteLen(meta)
+    ext := ReadBufferExt(env, buf_idx)
+    return if (ext & FlagBufferLenInWasmPages) != 0 { raw << 16 } else { raw }
 }
 
 // ECMA-262 25.1.3.5 DetachArrayBuffer (sec-detacharraybuffer)
 /// Detaches ArrayBuffer `buf_idx`, clearing its backing store reference and setting length to 0.
+/// Refuses (`return false`) if `[[ArrayBufferDetachKey]]` (`FlagBufferFixedDetachKey`) is set.
 export DetachArrayBuffer(env: mut runtime.Env, buf_idx: u32): bool {
-    // 1-2. Set arrayBuffer.[[ArrayBufferData]] to null and [[ArrayBufferByteLength]] to 0.
+    // 1. If key is not present (undefined) and [[ArrayBufferDetachKey]] is fixed, refuse detach.
+    if HasFixedDetachKey(&*env, buf_idx) {
+        return false
+    }
+    // 2. Set arrayBuffer.[[ArrayBufferData]] to null and [[ArrayBufferByteLength]] to 0.
     meta := ReadBufferMeta(&*env, buf_idx)
     if MetaDetached(meta) {
         return true
     }
     next_meta := PackBufferMeta(0, MetaMaxByteLen(meta), true, MetaResizable(meta))
     if !WriteBufferMeta(&*env, buf_idx, next_meta) {
+        return false
+    }
+    if !WriteBufferExt(&*env, buf_idx, 0) {
         return false
     }
     var h := runtime.HeapOf(mut *env.s)
@@ -262,9 +282,35 @@ export DetachArrayBuffer(env: mut runtime.Env, buf_idx: u32): bool {
 /// Resizes resizable ArrayBuffer `buf_idx` in place to `new_len` (`0 <= new_len <= max_byte_len`).
 export ResizeBufferInPlace(env: mut runtime.Env, buf_idx: u32, new_len: u64): bool {
     meta := ReadBufferMeta(&*env, buf_idx)
-    old_len := MetaByteLen(meta)
-    max_len := MetaMaxByteLen(meta)
-    if MetaDetached(meta) || !MetaResizable(meta) || new_len > max_len {
+    ext := ReadBufferExt(&*env, buf_idx)
+    if MetaDetached(meta) || !MetaResizable(meta) {
+        return false
+    }
+    if (ext & FlagBufferWasmOwned) != 0 {
+        return false
+    }
+    old_len := ArrayBufferByteLength(&*env, buf_idx)
+    max_len := ArrayBufferMaxByteLength(&*env, buf_idx)
+    if new_len > max_len {
+        return false
+    }
+    if (ext & FlagBufferDataStore) != 0 {
+        sv := env.realm.SharedStoreView(trusted.StoreIndex(raw: Trunc[u32](ext & BufferExtIdMask)))
+        if new_len > sv.byte_len {
+            return false
+        }
+        if new_len < old_len {
+            _ = env.s.c.DataFill(sv.offset +% new_len, 0, old_len -% new_len)
+        }
+        if (ext & FlagBufferLenInWasmPages) != 0 {
+            if (new_len & 0xFFFF) != 0 {
+                return false
+            }
+            return WriteBufferMeta(&*env, buf_idx, PackBufferMeta(new_len >> 16, max_len >> 16, false, true))
+        }
+        return WriteBufferMeta(&*env, buf_idx, PackBufferMeta(new_len, max_len, false, true))
+    }
+    if (ext & FlagBufferExternalMem) != 0 {
         return false
     }
     store_idx := BufferStoreIdx(&*env, buf_idx)
@@ -283,7 +329,7 @@ export ResizeBufferInPlace(env: mut runtime.Env, buf_idx: u32, new_len: u64): bo
                     return false
                 }
             }
-            // Zero every slot >= store length before lowering OffStoreLength.
+            // AL7 requires every slot >= store length to be 0 before lowering OffStoreLength.
             var wi := new_words
             for wi < old_words {
                 off := elements.StoreHeaderBytes +% (u64(wi) << 2)
@@ -409,17 +455,17 @@ Swap64(v: u64): u64 {
         ((v >> 56) & 0x0000_0000_0000_00FF)
 }
 
-/// Reads 1 byte from a SharedArrayBuffer at data-cage byte offset `base_off + pos` via `shared_mem`.
+/// Reads 1 byte from a SharedArrayBuffer at data-cage byte offset `base_off + pos` via `shared_mem` (`04 14.3`).
 export ReadSharedByte(env: &runtime.Env, base_off: u64, pos: u64): u8 {
     return shared_mem.Load8(env.s.c, base_off +% pos)
 }
 
-/// Writes 1 byte into a SharedArrayBuffer at data-cage byte offset `base_off + pos` via `shared_mem`.
+/// Writes 1 byte into a SharedArrayBuffer at data-cage byte offset `base_off + pos` via `shared_mem` (`04 14.3`).
 export WriteSharedByte(env: &runtime.Env, base_off: u64, pos: u64, b: u8) {
     shared_mem.Store8(env.s.c, base_off +% pos, b)
 }
 
-/// Reads 16 bits from a SharedArrayBuffer via `shared_mem` (2-byte aligned access when aligned, 1-byte reads otherwise).
+/// Reads 16 bits from a SharedArrayBuffer via `shared_mem` (2-byte stub when aligned, 1-byte stubs otherwise; `04 14.3`).
 export ReadSharedU16(env: &runtime.Env, base_off: u64, pos: u64, little_endian: bool): u16 {
     abs := base_off +% pos
     if (abs & 1) == 0 {
@@ -431,7 +477,7 @@ export ReadSharedU16(env: &runtime.Env, base_off: u64, pos: u64, little_endian: 
     return if little_endian { b0 | (b1 << 8) } else { (b0 << 8) | b1 }
 }
 
-/// Writes 16 bits into a SharedArrayBuffer via `shared_mem` (2-byte aligned access when aligned, 1-byte writes otherwise).
+/// Writes 16 bits into a SharedArrayBuffer via `shared_mem` (2-byte stub when aligned, 1-byte stubs otherwise; `04 14.3`).
 export WriteSharedU16(env: &runtime.Env, base_off: u64, pos: u64, v: u16, little_endian: bool) {
     abs := base_off +% pos
     if (abs & 1) == 0 {
@@ -450,7 +496,7 @@ export WriteSharedU16(env: &runtime.Env, base_off: u64, pos: u64, v: u16, little
     }
 }
 
-/// Reads 32 bits from a SharedArrayBuffer via `shared_mem` (4-byte aligned access when aligned, 1-byte reads otherwise).
+/// Reads 32 bits from a SharedArrayBuffer via `shared_mem` (4-byte stub when aligned, 1-byte stubs otherwise; `04 14.3`).
 export ReadSharedU32(env: &runtime.Env, base_off: u64, pos: u64, little_endian: bool): u32 {
     abs := base_off +% pos
     if (abs & 3) == 0 {
@@ -467,7 +513,7 @@ export ReadSharedU32(env: &runtime.Env, base_off: u64, pos: u64, little_endian: 
     return (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
 }
 
-/// Writes 32 bits into a SharedArrayBuffer via `shared_mem` (4-byte aligned access when aligned, 1-byte writes otherwise).
+/// Writes 32 bits into a SharedArrayBuffer via `shared_mem` (4-byte stub when aligned, 1-byte stubs otherwise; `04 14.3`).
 export WriteSharedU32(env: &runtime.Env, base_off: u64, pos: u64, v: u32, little_endian: bool) {
     abs := base_off +% pos
     if (abs & 3) == 0 {
@@ -492,7 +538,7 @@ export WriteSharedU32(env: &runtime.Env, base_off: u64, pos: u64, v: u32, little
     }
 }
 
-/// Reads 64 bits from a SharedArrayBuffer via `shared_mem` (8-byte aligned access when aligned, 1-byte reads otherwise).
+/// Reads 64 bits from a SharedArrayBuffer via `shared_mem` (8-byte stub when aligned, 1-byte stubs otherwise; `04 14.3`).
 export ReadSharedU64(env: &runtime.Env, base_off: u64, pos: u64, little_endian: bool): u64 {
     abs := base_off +% pos
     if (abs & 7) == 0 {
@@ -513,7 +559,7 @@ export ReadSharedU64(env: &runtime.Env, base_off: u64, pos: u64, little_endian: 
     return out
 }
 
-/// Writes 64 bits into a SharedArrayBuffer via `shared_mem` (8-byte aligned access when aligned, 1-byte writes otherwise).
+/// Writes 64 bits into a SharedArrayBuffer via `shared_mem` (8-byte stub when aligned, 1-byte stubs otherwise; `04 14.3`).
 export WriteSharedU64(env: &runtime.Env, base_off: u64, pos: u64, v: u64, little_endian: bool) {
     abs := base_off +% pos
     if (abs & 7) == 0 {
@@ -533,8 +579,8 @@ export WriteSharedU64(env: &runtime.Env, base_off: u64, pos: u64, v: u64, little
     }
 }
 
-/// Copies `count` bytes from `src_buf[src_off..src_off+count]` to `dst_buf[dst_off..dst_off+count]` with interrupt polling.
-/// Routes all SharedArrayBuffer reads/writes strictly through `oct_heap.shared_mem`.
+/// Copies `count` bytes from `src_buf[src_off..src_off+count]` to `dst_buf[dst_off..dst_off+count]` with BI3 polling.
+/// Routes all SharedArrayBuffer reads/writes strictly through `oct_heap.shared_mem` (`04 14.3`, `14.5`).
 export CopyBufferBytes(env: &runtime.Env, dst_buf: u32, dst_off: u64, src_buf: u32, src_off: u64, count: u64): word.Value {
     if count == 0 {
         return word.True
@@ -576,28 +622,18 @@ export CopyBufferBytes(env: &runtime.Env, dst_buf: u32, dst_off: u64, src_buf: u
     }
     if dst_shared {
         dst_view := SharedBufferView(env, dst_buf)
-        src_store := BufferStoreIdx(env, src_buf)
-        if src_store == 0 {
-            return word.Exc
-        }
-        src_size := BufferStoreSize(env, src_store)
         var i: u64 = 0
         for i < count {
             if (i & PollMask) == PollMask && runtime.TermPending(env) {
                 return word.Term
             }
-            b := ReadByte(env, src_store, src_size, src_off +% i)
+            b := ReadArrayBufferByte(env, src_buf, src_off +% i)
             shared_mem.Store8(env.s.c, dst_view.offset +% dst_off +% i, b)
             i = i +% 1
         }
         return word.True
     }
     if src_shared {
-        dst_store := BufferStoreIdx(env, dst_buf)
-        if dst_store == 0 {
-            return word.Exc
-        }
-        dst_size := BufferStoreSize(env, dst_store)
         src_view := SharedBufferView(env, src_buf)
         var i: u64 = 0
         for i < count {
@@ -605,12 +641,16 @@ export CopyBufferBytes(env: &runtime.Env, dst_buf: u32, dst_off: u64, src_buf: u
                 return word.Term
             }
             b := shared_mem.Load8(env.s.c, src_view.offset +% src_off +% i)
-            if !WriteByte(env, dst_store, dst_size, dst_off +% i, b) {
+            if !WriteArrayBufferByte(env, dst_buf, dst_off +% i, b) {
                 return word.Exc
             }
             i = i +% 1
         }
         return word.True
+    }
+    if (ReadBufferExt(env, dst_buf) & (FlagBufferDataStore | FlagBufferExternalMem)) != 0 ||
+        (ReadBufferExt(env, src_buf) & (FlagBufferDataStore | FlagBufferExternalMem)) != 0 {
+        return CopyExtBufferBytes(env, dst_buf, dst_off, src_buf, src_off, count)
     }
     dst_store := BufferStoreIdx(env, dst_buf)
     src_store := BufferStoreIdx(env, src_buf)

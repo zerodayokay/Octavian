@@ -1,7 +1,3 @@
-// Why: Core oct_jit.rt geometry constants and layout queries need a sanity test.
-// What: Unit test verifying Layer, CodeRegionBytes, CodeChunkBytes, CodeGranuleBytes, MaxCodeRegions, and CxLayoutSize.
-// How: Asserts expected constant values and non-zero layout/layer invariants.
-
 import glint
 import helios
 import helios_ir
@@ -29,9 +25,10 @@ import oct_platform.vm
 import masm
 import masm_x64
 import tier
+import wasm_jit = wasm
 
 test "rt L0 skeleton constants layout size and layer" {
-    expected_layer := 1 + glint.Layer() + helios.Layer() + helios_ir.Layer() + helios_x64.Layer() + layout.Layer() + agents.Layer() + runtime.Layer() + hash.Layer() + lumen.Layer() + ops.Layer() + barrier.Layer() + cx.Layer() + stack.Layer() + trusted.Layer() + word.Layer() + closure.Layer() + exotic.Layer() + protector.Layer() + realm.Layer() + shape.Layer() + cpu.Layer() + fault.Layer() + native.Layer() + vm.Layer() + masm.Layer() + masm_x64.Layer() + tier.Layer()
+    expected_layer := 1 + glint.Layer() + helios.Layer() + helios_ir.Layer() + helios_x64.Layer() + layout.Layer() + agents.Layer() + runtime.Layer() + hash.Layer() + lumen.Layer() + ops.Layer() + barrier.Layer() + cx.Layer() + stack.Layer() + trusted.Layer() + word.Layer() + closure.Layer() + exotic.Layer() + protector.Layer() + realm.Layer() + shape.Layer() + cpu.Layer() + fault.Layer() + native.Layer() + vm.Layer() + masm.Layer() + masm_x64.Layer() + tier.Layer() + wasm_jit.Layer()
     Assert(Layer() == expected_layer)
     Assert(CxLayoutSize() == 208)
     Assert(CxLayoutSize() == layout.CxSize)

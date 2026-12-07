@@ -1,7 +1,3 @@
-// Why: the API layer needs a non-lockdown wiring seam connecting runtime.TierHooks to live Glint, Helios, OSR, and Regex compilers.
-// What: NewLiveTierRuntime, RunWithLiveTier, Inside.TierStats, TierSetMode, TierUpGlint, FindGlobalJsFn, TierUpJsFn, TierUpJsGraph, TierSetGcPolicy, TierStats, TierCodeIndexOf, TierInstallRegex, TierStageRxInput, TierStageWorkerJob, TierWorkerJobDone, TierBudgetQueueLen, TierInvalidateForDebug, TierRestoreNoDebug, TierEnqueueBgForTest, and TierIsDebugDisabled.
-// How: constructs a lazy LiveTierRuntime bound to cluster CPU features and blinding seed, wiring TierHooks only when lockdown is false.
-
 import oct_exec.regex
 import oct_exec.runtime
 import oct_heap.trusted
@@ -34,8 +30,8 @@ export NewLiveTierRuntime(
     return rt.LiveTierRuntime.New(a, a.Alloc(), pk, cfg)
 }
 
-/// Runs a `Cluster.EnterWith` body with live `TierHooks` installed in `w.env.tier` unless `lockdown` is true,
-/// then tears down any installed native code, Win64 unwind registrations, and code objects cleanly before exit.
+/// Runs a `Cluster.EnterWith` body with live `TierHooks` and `WasmHooks` installed unless `lockdown` is true (`L4-01`, `L-677`),
+/// then tears down any installed native code, hardware trap sites, OS unwind registrations, and code objects cleanly before exit.
 export RunWithLiveTier[C](
     w: mut Inside,
     pk: trusted.AgentPoke,
@@ -50,6 +46,7 @@ export RunWithLiveTier[C](
 ) {
     if lockdown {
         w.env.tier = none
+        w.env.SetWasmHooks(none)
         body(w, ctx)
         return
     }
@@ -58,23 +55,45 @@ export RunWithLiveTier[C](
     var budget := rt.LiveAgentBudget.New(pk, &*w.env.code)
     _ = budget.Attach(mut *w.env.s.agent_cx, mut *w.env.code)
     w.env.tier = some(tier_rt.Hooks())
+    w.env.SetWasmHooks(some(tier_rt.WasmHooks()))
     body(w, ctx)
+    w.env.SetWasmHooks(none)
     w.env.tier = none
     budget.Close(mut *w.env.s.agent_cx, mut *w.env.code)
     tier_rt.Close(mut *w.env.code, mut *w.env.realm)
 }
 
-/// Reads live JIT tier statistics for this entered agent, or `none` in lockdown.
+// Wraps `install.Natives` entries so exported WebAssembly functions execute natively when `WasmHooks` are attached.
+WrapNative(f: runtime.NativeFn): runtime.NativeFn {
+    return rt.WrapBuiltinNative(f)
+}
+
+/// Reads live WebAssembly JIT compilation/execution/tier-up counters for this entered agent, or `none` in lockdown.
+export Inside.WasmStats(&self): ?rt.LiveWasmStats {
+    return rt.LiveWasmStatsOf(&self.env)
+}
+
+/// Reads live WebAssembly JIT statistics for `env`, or `none` in lockdown / non-tier clusters.
+export WasmStats(env: &runtime.Env): ?rt.LiveWasmStats {
+    return rt.LiveWasmStatsOf(env)
+}
+
+/// Configures the per-function call threshold before `Glint-Wasm` functions trigger automatic Tier-2 promotion.
+export WasmSetTierUpBudget(env: &runtime.Env, budget: i32): bool {
+    return rt.LiveWasmSetTierUpBudget(env, budget)
+}
+
+/// Reads live JIT tier statistics for this entered agent, or `none` in lockdown (`O16`).
 export Inside.TierStats(&self): ?LiveTierStats {
     return TierStats(&self.env)
 }
 
-/// Configures the live tiering policy mode (`Default`, `RayOnly`, `GlintFirst`, `HeliosO1Forced`, `HeliosO2Forced`).
+/// Configures the live tiering policy mode (`Default`, `RayOnly`, `GlintFirst`, `HeliosO1Forced`, `HeliosO2Forced`; `O11`).
 export TierSetMode(env: &runtime.Env, mode: rt.TierMode): bool {
     return rt.LiveTierSetMode(env, mode)
 }
 
-/// Explicitly compiles verified JS function `fn_index` through Tier 1 Glint (`CompileGlintFull`) and installs it live.
+/// Explicitly compiles verified JS function `fn_index` through Tier 1 Glint (`CompileGlintFull`) and installs it live (`O11`).
 export TierUpGlint(env: mut runtime.Env, fn_index: u32): layout.CompileError!u32 {
     return try rt.LiveTierUpGlint(env, fn_index)
 }
@@ -172,23 +191,23 @@ export TierBudgetQueueLen(env: &runtime.Env): int {
     return rt.LiveTierBudgetQueueLen(env)
 }
 
-/// JIT debug-copy invalidation: retires Glint/Helios code for `fn_index`, clears OSR/overlay,
-/// resets `CodeTable` entry to Ray, suppresses re-tiering, and pokes `InterruptDebugBit`.
+/// `L8-16` JIT debug-copy invalidation: retires Glint/Helios code for `fn_index`, clears OSR/overlay,
+/// resets `CodeTable` entry to Ray, suppresses re-tiering, and pokes `InterruptDebugBit` (`O13`).
 export TierInvalidateForDebug(env: mut runtime.Env, fn_index: u32): bool {
     return rt.LiveTierInvalidateForDebug(env, fn_index)
 }
 
-/// Restores re-tiering eligibility for `fn_index` once its last breakpoint and debug copy retire.
+/// Restores re-tiering eligibility for `fn_index` once its last breakpoint and debug copy retire (`L8-16`, `O13`).
 export TierRestoreNoDebug(env: mut runtime.Env, fn_index: u32): bool {
     return rt.LiveTierRestoreNoDebug(env, fn_index)
 }
 
-/// Enqueues a background Glint compile request for `fn_index` (for stale-queue testing).
+/// Enqueues a background Glint compile request for `fn_index` (for `L8-16` / `[B-6]` stale-queue testing).
 export TierEnqueueBgForTest(env: mut runtime.Env, fn_index: u32): bool {
     return rt.LiveTierEnqueueBgForTest(env, fn_index)
 }
 
-/// Returns whether `fn_index` is marked debug-disabled in the live tier runtime.
+/// Returns whether `fn_index` is marked debug-disabled in the live tier runtime (`[B-6]`).
 export TierIsDebugDisabled(env: mut runtime.Env, fn_index: u32): bool {
     return rt.LiveTierIsDebugDisabled(env, fn_index)
 }

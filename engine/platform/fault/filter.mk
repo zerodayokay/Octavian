@@ -1,17 +1,21 @@
-// Why: Installs the engine's process-wide hardware fault filter and routes claimed cage faults and unclaimed JIT-code faults without allocating or taking locks.
-// What: `ClaimedFaultStatus`, `SinkSlots`, `CodeFaultRecord`, `InstallFilter`, `ReleaseFilter`, `UninstallFilter`, `FilterInstalled`, `LastCodeFault`, `ClearLastCodeFault`, `OpenSink`, and `CloseSink`.
-// How: Preallocates per-cluster diagnostic sinks and standard-error handles outside the filter; inside `Filter`, claimed faults format one diagnostic line lock-free and exit with status 71 while unclaimed faults in JIT code record `CodeFaultRecord`.
-
 import native
 import std.atomic
 import std.runtime
 import vm
 
-/// The exit status of a claimed fault, distinct from the runtime's default 101.
+// The engine's one fault filter (07-security.md 14.2, 14.5; L-106, L-131, L-165, L-237, L-294, L-312, O10), added
+// through `runtime.AddFaultFilter` when `octavian` makes a cluster and removed via `runtime.RemoveFaultFilter` on
+// teardown (`ReleaseFilter` / `UninstallFilter`), and the fault sinks it writes through: one per live cluster, holding
+// the diagnostic handle the cluster options gave (standard error's by default) and the diagnostic buffer preallocated
+// for it. Code reachable from `Filter` takes no Io, no lock and allocates nothing (04-agents.md A20, CS46, SX30): it
+// reads only the claim table, the lock-free code map snapshot ring (`vm.CodeMapLookup`), and the sinks, all published
+// without a lock.
+
+/// The exit status of a claimed fault, distinct from Mk's 101 (18-tooling.md section 1.5; L-131).
 export const ClaimedFaultStatus: u32 = 71
 
 /// Fault sinks: slot 0 is the default (standard error's handle, for a claim no cluster registered), and slots 1 up are
-/// the live clusters.
+/// the live clusters' (a target; 19-architecture.md's 64+ clusters per process).
 export const SinkSlots: int = 256
 
 // A sink's cluster word holds the owning cluster's id, 0 when the slot is free (cluster ids start at 1); slot 0 keeps 0.
@@ -19,8 +23,8 @@ export const SinkSlots: int = 256
 // 1 while the process fault filter is registered, 0 otherwise; read lock-free by FilterInstalled().
 var FilterActive: atomic.Atomic[u32] = atomic.Atomic[u32].New(0)
 
-// Lock-free crash words recording the most recent unclaimed fault whose PC landed inside a published JIT code range.
-// Written only inside `Filter` before passing to Mk's report, or cleared by tests.
+// Lock-free crash words recording the most recent unclaimed fault whose PC landed inside a published JIT code range
+// (07-security.md 14.2, O10). Written only inside `Filter` before passing to Mk's report, or cleared by tests.
 var LastCodeFaultValid: atomic.Atomic[u32] = atomic.Atomic[u32].New(0)
 var LastCodeFaultPc: atomic.Atomic[u64] = atomic.Atomic[u64].New(0)
 var LastCodeFaultClusterCode: atomic.Atomic[u64] = atomic.Atomic[u64].New(0)
@@ -30,7 +34,7 @@ var LastCodeFaultOffset: atomic.Atomic[u64] = atomic.Atomic[u64].New(0)
 // ends the process only after 2.
 var Dying: atomic.Atomic[u32] = atomic.Atomic[u32].New(0)
 
-/// Code-map attribution recorded lock-free for an unclaimed fault whose PC landed in a JIT code range.
+/// Code-map attribution recorded lock-free for an unclaimed fault whose PC landed in a JIT code range (`O10`).
 export struct CodeFaultRecord {
     export pc: u64
     export cluster_id: u32
@@ -52,7 +56,7 @@ FaultFilterRegOp(add: bool, old: ?runtime.FilterId): ?runtime.FilterId {
 }
 
 /// Adds the process fault filter if not yet installed (or increments its reference count so multiple engines share one
-/// registration), obtaining the default sink's standard-error handle first, outside the filter.
+/// registration; L-165, O10), obtaining the default sink's standard-error handle first, outside the filter (L-312 (2)).
 /// Pair with `ReleaseFilter()` on engine teardown, or call `UninstallFilter()` to unregister immediately.
 export InstallFilter() {
     var g := ClaimLock.Lock()
@@ -72,8 +76,8 @@ export InstallFilter() {
     FilterActive.Store(1, atomic.Release)
 }
 
-/// Decrements the fault filter reference count and unregisters it via `runtime.RemoveFaultFilter` when the last
-/// reference ends. Returns `true` iff this call removed the process filter.
+/// Decrements the fault filter reference count and unregisters it via Mk 0.9 `runtime.RemoveFaultFilter` when the last
+/// reference ends (`O10`). Returns `true` iff this call removed the process filter.
 export ReleaseFilter(): bool {
     var g := ClaimLock.Lock()
     defer g.Unlock()
@@ -93,8 +97,8 @@ export ReleaseFilter(): bool {
     return old.IsSome()
 }
 
-/// Immediately unregisters the process fault filter via `runtime.RemoveFaultFilter` regardless of reference
-/// count. Safe to call repeatedly; returns `true` iff a filter was removed.
+/// Immediately unregisters the process fault filter via Mk 0.9 `runtime.RemoveFaultFilter` regardless of reference
+/// count (`O10`). Safe to call repeatedly; returns `true` iff a filter was removed.
 export UninstallFilter(): bool {
     var g := ClaimLock.Lock()
     defer g.Unlock()
@@ -157,7 +161,7 @@ RecordCodeFault(pc: u64, cr: vm.CodeRange) {
 }
 
 /// Opens cluster `cluster`'s fault sink (cluster ids are nonzero) with the diagnostic handle its options give, or, with
-/// none, standard error's, obtained here at cluster creation and never inside the filter. False when the
+/// none, standard error's, obtained here at cluster creation and never inside the filter (L-312 (2)). False when the
 /// id is 0 or every sink is in use. Takes the claim table's writer lock.
 export OpenSink(cluster: u32, handle: ?u64): bool {
     if cluster == 0 {
@@ -210,20 +214,29 @@ SinkOf(cluster: u32): int {
     return 0
 }
 
-// The engine's fault filter policy.
-// Note: on Windows a fault whose PC is in host code never reaches registered filters, so host-code faults
-// follow the OS path there while Linux routes them here.
+// The engine's fault filter (07-security.md 14.2's policy).
+// DEFECT MKH-493: on Windows a fault whose pc is in host code never reaches the filters, so 14.6's host-code case
+// takes the OS's path until Mk routes it; Linux routes it here.
 Filter(c: &runtime.FaultContext): runtime.FaultAction {
     // Rule 1: a `Stack` fault passes to Mk, which reports the overflow wherever it happened.
     if c.Kind() == runtime.FaultKind.Stack {
         return runtime.FaultAction.Pass
     }
-    // Rule 1: a fault at a claimed address ends the process with status 71 whatever its PC (no trap table
-    // exists, so every PC is outside a trap table).
     pc := u64(c.Pc())
+    // Wasm / JIT registered hardware-trap sites redirect to their recovery handler PC with `TrapKind` in
+    // register 0 (`rax` on x86-64) before claimed-address termination (`plan/W1.md`, `L-677`).
+    if c.Kind() == runtime.FaultKind.Access || c.Kind() == runtime.FaultKind.Illegal {
+        if trap := LookupTrapSite(pc) {
+            var next := *c
+            next.SetPc(Trunc[uint](trap.handler_pc))
+            next.SetReg(0, u64(trap.kind))
+            return runtime.FaultAction.Resume(ctx: next)
+        }
+    }
+    // Rule 1: a fault at a claimed address outside the trap table ends the process with status 71 whatever its pc (L-237).
     hit := Lookup(u64(c.Addr())) else {
         // An unclaimed fault whose pc is inside a published JIT code range records its code object lock-free in the
-        // crash words before passing to Mk's report.
+        // crash words before passing to Mk's report (07-security.md 14.2, O10).
         if cr := vm.CodeMapLookup(pc) {
             RecordCodeFault(pc, cr)
         }
@@ -234,7 +247,7 @@ Filter(c: &runtime.FaultContext): runtime.FaultAction {
     return runtime.FaultAction.Pass
 }
 
-// Rule 2: writes the diagnostic with one write to the claim's sink and ends the process with status 71.
+// Rule 2: writes the diagnostic with one write to the claim's sink and ends the process with status 71 (SX29).
 EndClaimedFault(addr: u64, pc: u64, hit: ClaimHit) {
     // acq_rel on success, acquire on failure; pairs with a racing EndClaimedFault's compare-exchange; the first claimed
     // fault alone fills a sink's buffer
@@ -248,7 +261,7 @@ EndClaimedFault(addr: u64, pc: u64, hit: ClaimHit) {
         Dying.Store(2, atomic.Release)
     } else {
         // A racing claimed fault waits on this one-shot flag, no lock, until the diagnostic is written, so the
-        // process never ends before it.
+        // process never ends before it (SX29).
         // acquire; pairs with the winner's release store of 2
         for Dying.Load(atomic.Acquire) != 2 {
             atomic.Pause()
@@ -265,8 +278,8 @@ RegionName(k: ClaimKind): str {
     }
 }
 
-// Formats the diagnostic of a claimed fault into sink `sink`'s buffer and returns its length:
-// the fault address, the PC, the code object from `vm.CodeMapLookup(pc)` (`<cluster>:<code_index>+0x<off>`
+// Formats the diagnostic of a claimed fault into sink `sink`'s buffer and returns its length (07-security.md 14.2 rule
+// 2, O10): the fault address, the pc, the code object from `vm.CodeMapLookup(pc)` (`<cluster>:<code_index>+0x<off>`
 // or `none`), the claimed region, the cluster and the agent. No cage contents; the access kind is omitted, since Mk's
 // fault context does not carry it. Private: only the dying filter fills a sink's buffer (words.mk's SinkDiag), and the
 // module's tests.

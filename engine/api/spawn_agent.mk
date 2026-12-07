@@ -1,7 +1,3 @@
-// Why: each spawned agent task needs full heap/realm initialization, JIT/service wiring, script/idle execution, and ordered teardown.
-// What: RunSpawnedAgent, VerifySpawnedAgentHv1, and AgentBodyOutcome.
-// How: enters a cluster slot, starts RunAgentSvcLoop and RunBlockingDispatcher inside a task scope, runs the agent body, hands off public blocks, and drains waiter/mutex tables on exit.
-
 import oct_base.hash
 import oct_base.sync
 import oct_exec.agents
@@ -26,7 +22,7 @@ import oct_platform.native
 import std.atomic
 import stdrt = std.runtime
 
-// Runs `HV1` verification over `w.env` + `pub_pool`.
+// Runs `HV1` verification over `w.env` + `pub_pool` (`A46`).
 VerifySpawnedAgentHv1(w: &Inside, a: &Arena, pub_pool: &halo.PublicBlockPool): bool {
     var pub_sums := verify.PublicChecksums.New(a)
     defer pub_sums.Done()
@@ -224,7 +220,7 @@ RunSpawnedAgentBody(
 
     var fns := List[runtime.NativeFn].New(agent_a)
     for f in install.Natives {
-        _ = fns.Push(f) else {}
+        _ = fns.Push(WrapNative(f)) else {}
     }
     for f in HostNatives {
         _ = fns.Push(f) else {}
@@ -416,7 +412,7 @@ RunSpawnedAgentBody(
         return EmptyOutcome(agents.ExitReason.Terminated, true, 1016)
     }
 
-    // Wire live Tier 1 Glint + OSR + ICs + Regex JIT for spawned agents when not in lockdown.
+    // Wire live Tier 1 Glint + OSR + ICs + Regex JIT for spawned agents when not in lockdown (`O11`, `O16`).
     var opt_tier_rt: ?rt.LiveTierRuntime = if !sup.lockdown {
         some(NewLiveTierRuntime(agent_a, pk, sup.features, sup.c_id, secret.k0, sup.spectre_index_mask))
     } else {
@@ -431,10 +427,11 @@ RunSpawnedAgentBody(
         tr.SetTierMode(sup.tier_mode)
         _ = agent_budget.Attach(mut *w.env.s.agent_cx, mut *w.env.code)
         w.env.tier = some(tr.Hooks())
+        w.env.SetWasmHooks(some(tr.WasmHooks()))
     }
 
     // Run body and idle keepAlive loop inside `svc_scope` so `RunAgentSvcLoop` stays alive for JS host requests
-    // and exits cleanly when `svc_pipe.RequestClose` runs before `w` & `svc_pipe` drop.
+    // and exits cleanly when `svc_pipe.RequestClose()` runs before `w` & `svc_pipe` drop (`L6-08`).
     var pub_large_swept_cycle: u32 = 0
     scope svc_scope := io.ScopeWith(Limits(tasks: 16, stack: StackSize.Default)) {
         svc_scope.go RunAgentSvcLoop(io, sup, id, slot, svc_pipe, blk_pipe, t262_is_worker, t262_group_slot, t262_group_gen)
@@ -506,7 +503,7 @@ RunSpawnedAgentBody(
             sess.terminated = true
         }
 
-        // Idle `keepAlive` loop until terminated (`12.4`, Idle leg).
+        // Idle `keepAlive` loop until terminated (`04 12.3`, `12.4`, `A4` Idle leg, `L-345`).
         hooks := agents.SchedulerHooks.Default()
         for !sess.terminated && !AgentTermObserved(mut w) && !w.HeapLost() {
             if w.env.pk.Has(agents.InterruptTermBit) {
@@ -601,6 +598,7 @@ RunSpawnedAgentBody(
         svc_pipe.RequestClose()
     }
     w.ext_buffers.FinalizeAll()
+    w.env.SetWasmHooks(none)
     w.env.tier = none
     agent_budget.Close(mut *w.env.s.agent_cx, mut *w.env.code)
     if tier_rt := opt_tier_rt {
@@ -633,7 +631,7 @@ RunSpawnedAgentBody(
     }
 
     // 04 17 step 1b: flush PC2 buffer, sweep unmarked public large allocs if in PC6 sweep, hand off mixed blocks
-    // and surviving public large allocs to cluster custody, then leave public collector membership.
+    // and surviving public large allocs to cluster custody, then leave public collector membership (PC5).
     w.env.s.public.FlushBuffer(sup.cage_val, mut *w.env.s.bt)
     var pub_exit_s := sync.EngineSync.New()
     if sup.pub_gc.proto.Phase(mut pub_exit_s) == halo.PubPhaseSweeping {
@@ -700,8 +698,8 @@ AgentTermObserved(w: mut Inside): bool {
     return false
 }
 
-// Runs the claimed block and agent session inside a dedicated scope so `blk.Free` completes
-// strictly BEFORE `slot.MarkReaped` or `sup.exits.PublishFull(...)` executes.
+// Runs the claimed block and agent session inside a dedicated scope so `blk.Free()` completes
+// strictly BEFORE `slot.MarkReaped()` or `sup.exits.PublishFull(...)` executes (`A24`).
 RunSpawnedAgentInner(
     io: Io,
     sup: &ClusterSupervisorShared,
@@ -740,11 +738,11 @@ RunSpawnedAgentInner(
     }
     defer agent_a.Free()
 
-    // Emit `agent` spawn trace event (`04`, `18`).
+    // Emit `agent` spawn trace event (`04` / `18`).
     agents.EmitAgentTraceEvent(some(sup.trace_sink), id, agents.AgentTraceSpawn, sup.c_id)
     var views := blk.Split()
 
-    // Arm optional per-agent soft/hard deadlines (`AgentSpawnOptions`) and wake watchdog.
+    // Arm optional per-agent soft/hard deadlines (`AgentSpawnOptions`, `04 16.3`, `O08`) and wake watchdog.
     if opts.hard_deadline_ns > 0 || opts.soft_deadline_ns > 0 {
         now := native.MonotonicNowNs()
         hard_at := if opts.hard_deadline_ns > 0 { now +% opts.hard_deadline_ns } else { u64(0) }
@@ -753,7 +751,7 @@ RunSpawnedAgentInner(
         sup.wd.Signal()
     }
 
-    // Optional `Starting` gate (terminate while `Starting`).
+    // Optional `Starting` gate (`A4`: terminate while `Starting`).
     if gid := opts.start_gate_id {
         if g := sup.reg_host.StartGateAt(gid) {
             // release; pairs with Acquire load in WaitStartGateEntered
@@ -832,7 +830,7 @@ RunSpawnedAgentInner(
     // 04 17 step 2: cancel the agent's Mk scope immediately; step 12 waits for cancelled children (e.g. runtime.Blocking).
     agent_scope.Cancel()
     blk_pipe.RequestClose()
-    // 04 17 step 3: close users count before removing waiter-table entries.
+    // 04 17 step 3: close users count before removing waiter-table entries (`A24`).
     slot.CloseUsers()
     // 04 17 steps 6 & 7: answer all queued and active pending incoming calls with `AgentTerminatedError`.
     if ib := sup.inboxes {
@@ -842,10 +840,10 @@ RunSpawnedAgentInner(
     for ic in pending_in.Items() {
         SendReplyToCaller(sup, id, agents.NewAgentId(ic.caller_cluster, ic.caller_slot, ic.caller_sig), ic.call_id, term_pay[..])
     }
-    // Teardown step 4: remove every entry this agent has in `WaiterTable` and `ParkingTable`.
+    // 04 17 step 4: remove every entry this agent has in `WaiterTable` and `ParkingTable` (`L3-46`, `A41`, `L6-12`).
     _ = sup.waiters.RemoveAgentEntries(id.signifier, mut bucket_list)
     _ = sup.parking.RemoveAgentEntries(id.signifier, mut park_bucket_list)
-    // Teardown step 5: release every held `Atomics.Mutex` to its next waiter.
+    // 04 17 step 5: release every held `Atomics.Mutex` to its next waiter (`L-133`, `AES Q16`).
     released_locks := agents.ReleaseHeldMutexesOnTeardown(
         sup.parking,
         sup.cage_val,
@@ -896,8 +894,8 @@ SignalBridgePipeClose(sup: &ClusterSupervisorShared, req: &SupervisorSpawnReq) {
     }
 }
 
-// Runs one spawned agent inside `agents_scope` (child of `Engine.RootScope()`),
-// matching `Cluster.Enter` initialization and running agent teardown.
+// Runs one spawned agent inside `agents_scope` (child of `Engine.RootScope()`, `L-109`),
+// matching `Cluster.Enter` initialization and running `04-agents.md 17` teardown (`A4`, `A41`, `A46`).
 RunSpawnedAgent(io: Io, sup: &ClusterSupervisorShared, claim: trusted.SpawnClaim, req: SupervisorSpawnReq, ts_base: u64) {
     id := sup.reg.IdOf(&claim)
     slot := sup.reg.Slot(id.slot) else {
@@ -969,7 +967,7 @@ RunSpawnedAgent(io: Io, sup: &ClusterSupervisorShared, claim: trusted.SpawnClaim
         // Signal BridgePipe strictly BEFORE PublishFull so once Agent.Wait returns and caller releases/reuses the
         // bridge slot, this worker never touches the BridgePipe again.
         SignalBridgePipeClose(sup, &req)
-        // 04 17 step 11: after `blk.Free` finished draining users & clearing `gate.block`, emit trace end, mark Dead, publish exit.
+        // 04 17 step 11: after `blk.Free()` finished draining users & clearing `gate.block`, emit trace end, mark Dead, publish exit.
         if out.emit_end {
             agents.EmitAgentTraceEvent(some(sup.trace_sink), id, agents.AgentTraceEnd, agents.ExitReasonCode(out.ex.reason))
         }

@@ -15,12 +15,12 @@ import masm
 import masm_x64
 import std.raw
 
-// Live PEA toggle : enabled with virtual `RematObject` vregs, loop-carried virtual object phi,
+// Live PEA toggle (`V2`, `W2B`): enabled with virtual `RematObject` vregs, loop-carried virtual object phi,
 // and constant-size `AllocInline`. `AdmitExitWithRemat` and `MaterializeExitRemat` are fully live.
 const LiveEnablePea: bool = true
 
 // Ensures the 2-way Megamorphic Property Cache (`4096 * 32B`, fixed capacity) is allocated in the agent's arena
-// and publishes its stable base address to `Cx.mega_prop_table` (offset 168) with zero `unsafe` blocks .
+// and publishes its stable base address to `Cx.mega_prop_table` (offset 168) with zero `unsafe` blocks (`W2B`).
 SyncMegaPropTable(cx_ptr: mut cx.Cx, ray_ic: mut ic.RayIcCache) {
     if ray_ic.EnsureMegaProps() {
         cx_ptr.mega_prop_table = Trunc[uint](raw.Addr(raw.Of(&ray_ic.mega_props.Items()[0])))
@@ -67,7 +67,7 @@ LiveTierState.TryInstallHeliosEntryFromOsr(mut self, e: mut runtime.Env, hi: int
     }
 }
 
-// Live realm `ValidityCells` adapter reading `realm.Realm.IsAssumptionValid` .
+// Live realm `ValidityCells` adapter reading `realm.Realm.IsAssumptionValid` (`O12B`).
 plain view struct LiveRealmValidityCells {
     rlm: &realm.Realm
 }
@@ -82,7 +82,7 @@ impl helios.ValidityCells for LiveRealmValidityCells {
 }
 
 // Returns true when `rec` (at or after `start_pc`) contains an opcode that implicitly reads or writes
-// parent-frame Lumen registers outside its decoded operand list (: e.g. `CreateClosure` capturing
+// parent-frame Lumen registers outside its decoded operand list (`O16`: e.g. `CreateClosure` capturing
 // `ParentReg`/`ParentCell`, `CreateClass`, `GetSuper*`/`SetSuper*`, `CallEval*`, multi-reg iterator/for-in/
 // disposable/copy-data-props ops). Such functions stay on Glint (which maintains a full Lumen frame).
 HeliosRecordHasImplicitFrameOp(code: &trusted.CodeTable, rec: &lumen.CodeRecord, start_pc: u32): bool {
@@ -295,7 +295,8 @@ LiveTierState.TierUpAndInstallHelios(
     } else {
         fn_name_len = EtwCopyNameBuf(mut fn_name_buf, "oct:helios")
     }
-    callees := try self.InlineInputs(self.a, &*env, fn_index, &record, prof_buf)
+    var callees := try self.InlineInputs(self.a, &*env, fn_index, &record, prof_buf)
+    wasm_hints := self.PopulateWasmCallHints(self.a, &*env, fn_index, &record, prof_buf, mut callees)
     input := helios.CompileInput(rec: &record, profiles: prof_buf[..])
     opts := helios_x64.CompilePipelineSpectreOptions(
         base: self.LivePipelineOptions(mode, resv.Index(), 0),
@@ -305,21 +306,22 @@ LiveTierState.TierUpAndInstallHelios(
     saved_keyed := PrepareHeliosNewArrayKeyedHints(self.a, env, fn_index, &record, false)
     compile_realm_id := if env.realm.Id() != realm.InvalidRealmId { env.realm.Id() } else { u32(0) }
     art := if true {
-        src := BuildLiveLowSource(self.a, &*env, proto_cells, &record, &callees)
+        var src := BuildLiveLowSource(self.a, &*env, proto_cells, &record, &callees)
+        src.host_fast = wasm_hints.host_fast
         cells := LiveRealmValidityCells(rlm: &*env.realm)
         gsets := CollectMutableGlobalSets(self.a, &*env, &record)
         if LiveEnablePea {
             pea := helios.ShapePeaLayout(shapes: env.ss)
-            helios_x64.CompileInlineBytecodePipelineWithRealm(
-                self.a, &input, helios.LowClusterLive.New(src), &callees, cells, pea, some(env.ss), fn_index, 0, opts, gsets, compile_realm_id,
+            helios_x64.CompileInlineBytecodePipelineWithWasm(
+                self.a, &input, helios.LowClusterLive.New(src), &callees, cells, pea, some(env.ss), fn_index, 0, opts, gsets, compile_realm_id, wasm_hints.wasm_calls,
             ) else err {
                 RestoreHeliosKeyedHints(env, saved_keyed)
                 fail err
             }
         } else {
             pea := helios.PipelineNoPeaLayout(unused: 0)
-            helios_x64.CompileInlineBytecodePipelineWithRealm(
-                self.a, &input, helios.LowClusterLive.New(src), &callees, cells, pea, some(env.ss), fn_index, 0, opts, gsets, compile_realm_id,
+            helios_x64.CompileInlineBytecodePipelineWithWasm(
+                self.a, &input, helios.LowClusterLive.New(src), &callees, cells, pea, some(env.ss), fn_index, 0, opts, gsets, compile_realm_id, wasm_hints.wasm_calls,
             ) else err {
                 RestoreHeliosKeyedHints(env, saved_keyed)
                 fail err
@@ -334,7 +336,7 @@ LiveTierState.TierUpAndInstallHelios(
 }
 
 /// Compiles verified JS function `fn_index` from loop header `loop_pc` via Helios OSR (`O1`/`O2`) and
-/// publishes its live OSR entry so hot top-level scripts and loops enter Helios directly .
+/// publishes its live OSR entry so hot top-level scripts and loops enter Helios directly (`O12B`).
 LiveTierState.TierUpAndInstallHeliosOsr(
     mut self,
     env: mut runtime.Env,
@@ -375,7 +377,8 @@ LiveTierState.TierUpAndInstallHeliosOsr(
     } else {
         fn_name_len = EtwCopyNameBuf(mut fn_name_buf, "oct:helios:osr")
     }
-    callees := try self.InlineInputs(self.a, &*env, fn_index, &record, prof_buf)
+    var callees := try self.InlineInputs(self.a, &*env, fn_index, &record, prof_buf)
+    wasm_hints := self.PopulateWasmCallHints(self.a, &*env, fn_index, &record, prof_buf, mut callees)
     input := helios.CompileInput(rec: &record, profiles: prof_buf[..])
     var opts := helios_x64.CompilePipelineSpectreOptions(
         base: self.LivePipelineOptions(mode, resv.Index(), 0),
@@ -386,19 +389,20 @@ LiveTierState.TierUpAndInstallHeliosOsr(
     compile_realm_id := if env.realm.Id() != realm.InvalidRealmId { env.realm.Id() } else { u32(0) }
     opts.base.osr_entry = true
     art := if true {
-        src := BuildLiveLowSource(self.a, &*env, proto_cells, &record, &callees)
+        var src := BuildLiveLowSource(self.a, &*env, proto_cells, &record, &callees)
+        src.host_fast = wasm_hints.host_fast
         cells := LiveRealmValidityCells(rlm: &*env.realm)
         gsets := CollectMutableGlobalSets(self.a, &*env, &record)
         if LiveEnablePea {
             pea := helios.ShapePeaLayout(shapes: env.ss)
             if mode == helios.PipelineMode.O2 {
-                helios_x64.CompileInlineBytecodePipelineWithRealm(self.a, &input, helios.LowClusterLive.New(src),
-                    &callees, cells, pea, some(env.ss), fn_index, loop_pc, opts, gsets, compile_realm_id) else err {
+                helios_x64.CompileInlineBytecodePipelineWithWasm(self.a, &input, helios.LowClusterLive.New(src),
+                    &callees, cells, pea, some(env.ss), fn_index, loop_pc, opts, gsets, compile_realm_id, wasm_hints.wasm_calls) else err {
                     RestoreHeliosKeyedHints(env, saved_keyed)
                     fail err
                 }
             } else {
-                helios_x64.CompileOsrBytecodePipelineWithRealm(self.a, &input, src, cells, pea, some(env.ss), fn_index, loop_pc, opts, gsets, compile_realm_id) else err {
+                helios_x64.CompileOsrBytecodePipelineWithWasm(self.a, &input, src, cells, pea, some(env.ss), fn_index, loop_pc, opts, gsets, compile_realm_id, wasm_hints.wasm_calls) else err {
                     RestoreHeliosKeyedHints(env, saved_keyed)
                     fail err
                 }
@@ -406,13 +410,13 @@ LiveTierState.TierUpAndInstallHeliosOsr(
         } else {
             pea := helios.PipelineNoPeaLayout(unused: 0)
             if mode == helios.PipelineMode.O2 {
-                helios_x64.CompileInlineBytecodePipelineWithRealm(self.a, &input, helios.LowClusterLive.New(src),
-                    &callees, cells, pea, some(env.ss), fn_index, loop_pc, opts, gsets, compile_realm_id) else err {
+                helios_x64.CompileInlineBytecodePipelineWithWasm(self.a, &input, helios.LowClusterLive.New(src),
+                    &callees, cells, pea, some(env.ss), fn_index, loop_pc, opts, gsets, compile_realm_id, wasm_hints.wasm_calls) else err {
                     RestoreHeliosKeyedHints(env, saved_keyed)
                     fail err
                 }
             } else {
-                helios_x64.CompileOsrBytecodePipelineWithRealm(self.a, &input, src, cells, pea, some(env.ss), fn_index, loop_pc, opts, gsets, compile_realm_id) else err {
+                helios_x64.CompileOsrBytecodePipelineWithWasm(self.a, &input, src, cells, pea, some(env.ss), fn_index, loop_pc, opts, gsets, compile_realm_id, wasm_hints.wasm_calls) else err {
                     RestoreHeliosKeyedHints(env, saved_keyed)
                     fail err
                 }
@@ -580,7 +584,7 @@ LiveTierState.InstallHeliosArtifact(
     }
     eb.CopyFrom(art.exit_bytes)
 
-    // Preserve the REAL variable-length CT1.5 `StackMaps` produced by Helios .
+    // Preserve the REAL variable-length CT1.5 `StackMaps` produced by Helios (`O11`, `[B-7]`).
     if art.smap_words.Len() == 0 {
         fail layout.CompileError.Verify()
     }
@@ -646,7 +650,7 @@ LiveTierState.InstallHeliosArtifact(
                 }
             }
             .CodeRel32 {
-                // : non-host fast-entry prologues are not yet emitted; fail closed.
+                // `[N-Promote-1]`: non-host fast-entry prologues are not yet emitted; fail closed.
                 fail layout.CompileError(kind: layout.CompileErrorKind.Unsupported)
             }
             _ { fail layout.CompileError(kind: layout.CompileErrorKind.Unsupported) }
@@ -817,7 +821,7 @@ LiveTierState.InstallHeliosArtifact(
             _ = code.FreeEntry(range.code_index)
             fail err
         }
-        // : clear any stale Glint OSR slot and retire prior Glint code for `fn_index` now that cluster tier is Helios,
+        // `[B-3]`: clear any stale Glint OSR slot and retire prior Glint code for `fn_index` now that cluster tier is Helios,
         // preserving any live Helios OSR entry installed alongside this function entry (`U1`).
         cur_osr := self.LookupOsrEntryLockFree(fn_index)
         for gi in 0..self.glint_fns.Len() {

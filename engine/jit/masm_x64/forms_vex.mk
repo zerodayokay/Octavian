@@ -1,6 +1,12 @@
-// Why: Provides 128-bit and 256-bit VEX-encoded AVX/AVX2 vector operations, broadcasts, lane extracts, GPR-vector transfers, and `vzeroupper`.
-// What: `Enc.Vex*`, `Enc.Vroundsd*`, `Enc.Vpblendvb*`, `Enc.Vmovd*`, `Enc.Vcvtsi2sd*`, `Enc.Vcvttsd2si*`, `Enc.VmovmskRX`, `Enc.Vextract*`, `Enc.Vbroadcast*`, and `Enc.Vzeroupper`.
-// How: Checks AVX/AVX2 requirements per width and operation type, refuses 256-bit scalar forms, and commutes eligible packed/symmetric operations to prefer 2-byte `C5` VEX prefixes over 3-byte `C4`.
+// The VEX forms of 12-jit.md 3.4 (Intel SDM vol. 2 2.3): AVX's 128-bit forms of every vector operation and its
+// 256-bit float forms, AVX2's 256-bit integer forms, the extracts and broadcasts, and `vzeroupper`. Every form asserts
+// AVX, or AVX2 for a 256-bit integer form, against the code object's set (J9); a 256-bit form of a scalar operation
+// is `BadForm`. The two-operand legacy forms become three-operand ones: `vop dst, a, b` with a in VEX.vvvv.
+//
+// AVX-SSE transitions: only a VEX.256 form leaves the YMM upper halves dirty; a legacy SSE form after it, before a
+// `vzeroupper`, costs a state transition (or a false dependency on newer cores). A `v3` code object therefore uses
+// these forms for every vector operation, and `vzeroupper` after 256-bit code before any call, return or exit is the
+// caller's duty (12-jit.md 6.10; the macro layer and Helios's backend, status L3-PF1).
 
 import oct_platform.cpu
 
@@ -17,7 +23,7 @@ Enc.VexOk(mut self, info: &OpInfo, l: VecLen): bool {
 /// (FComm) whose b alone needs REX.B, the sources are swapped so the two-byte VEX prefix encodes it, as LLVM's
 /// assembler does. The bitwise rows give the same bits either way; `addp*` and `mulp*` return the first source's NaN
 /// when both lanes are NaN (Intel SDM vol. 1 4.8.3.5), so the swap changes only that payload, which no program
-/// observes: every NaN is canonicalized before it is boxed or stored to a typed array.
+/// observes: every NaN is canonicalized before it is boxed or stored to a typed array (12-jit.md J6; status L3-PF1 Q4).
 export Enc.VexRRR(mut self, op: VecOp, l: VecLen, dst: Xmm, a: Xmm, b: Xmm) {
     info := op.Info()
     if !self.VexOk(&info, l) {
@@ -38,26 +44,30 @@ export Enc.VexRRM(mut self, op: VecOp, l: VecLen, dst: Xmm, a: Xmm, m: Mem) {
     }
 }
 
-// Enc.VexUnOk asserts what a one-source operation's VEX form of length l needs: AVX; `vucomisd` has no 256-bit form.
-Enc.VexUnOk(mut self, op: VecUn, l: VecLen): bool {
-    if l == VecLen.L256 && op.Info().shape == ShapeScalar {
+// Enc.VexUnOk asserts what a one-source operation's VEX form of length l needs: AVX, or AVX2 for a 256-bit integer
+// form; scalar compares (`vucomisd`, `vucomiss`) have no 256-bit form.
+Enc.VexUnOk(mut self, info: &UnInfo, l: VecLen): bool {
+    if l == VecLen.L256 && (info.shape == ShapeScalar64 || info.shape == ShapeScalar32) {
         self.Fail(Fault.BadForm)
         return false
     }
-    return self.Needs(cpu.Feature.Avx)
+    return self.NeedsVex(l, (info.flags & FInt) != 0)
 }
 
-/// `vop dst, src` for a one-source operation; at L256 a half-width side is an XMM register (`vcvtpd2ps xmm, ymm`).
+/// `vop dst, src` for a one-source operation; at L256 a half-width side is an XMM register (`vcvtpd2ps xmm, ymm`,
+/// `vpmovsxbw ymm, xmm`).
 export Enc.VexUnRR(mut self, op: VecUn, l: VecLen, dst: Xmm, src: Xmm) {
-    if self.VexUnOk(op, l) {
-        self.VexRegs(op.Info().code, false, l, X(dst), NoVvvv, X(src), 0, 0)
+    info := op.Info()
+    if self.VexUnOk(&info, l) {
+        self.VexRegs(info.code, false, l, X(dst), NoVvvv, X(src), 0, 0)
     }
 }
 
 /// `vop dst, [m]` for a one-source operation.
 export Enc.VexUnRM(mut self, op: VecUn, l: VecLen, dst: Xmm, m: Mem) {
-    if self.VexUnOk(op, l) {
-        self.VexMem(op.Info().code, false, l, X(dst), NoVvvv, &m, 0, 0)
+    info := op.Info()
+    if self.VexUnOk(&info, l) {
+        self.VexMem(info.code, false, l, X(dst), NoVvvv, &m, 0, 0)
     }
 }
 
@@ -284,7 +294,7 @@ export Enc.VbroadcastRM(mut self, op: VecBcast, l: VecLen, dst: Xmm, m: Mem) {
 }
 
 /// `vzeroupper` (VEX.128.0F.WIG 77): zeroes the YMM upper halves, so legacy SSE code after it pays no transition
-/// (AVX). Required after 256-bit code before any call, return or exit.
+/// (AVX). Owed after 256-bit code before any call, return or exit (12-jit.md 6.10).
 export Enc.Vzeroupper(mut self) {
     if self.Needs(cpu.Feature.Avx) {
         self.Raw(b"\xC5\xF8\x77")

@@ -1,7 +1,3 @@
-// Why: Tests `Error` and `NativeError` construction, `AggregateError`, `toString`, `Error.prototype.stack`, `Error.captureStackTrace`, and nursery GC safety.
-// What: Seven `test` blocks covering constructors, prototypes, `cause`, `AggregateError`, stack capture/formatting, 64-frame cap, and moving nursery collections mid-getter.
-// How: Exercises both direct fixture calls and compiled Lumen bytecode frames so real JS call stacks and native frames are captured and formatted.
-
 import builtins.object
 import oct_base.hash
 import oct_front.lumen
@@ -23,6 +19,8 @@ import oct_object.shape
 import oct_object.string
 import oct_platform.vm
 import runtime
+
+// L1-71: the Error family through Call and Construct (ECMA-262 20.5).
 
 const Natives: [9]runtime.NativeFn = [
     ErrorNative,
@@ -146,7 +144,7 @@ test "L1-71 AggregateError collects its errors into a fresh Array (ECMA-262 20.5
     Assert(try object.WithEnv(sys, Natives[..], AggregateBody))
 }
 
-// Tests for Error.prototype.stack lazy accessor, nested JS/native/anonymous frames, 64-frame cap,
+// L3-40 tests: Error.prototype.stack lazy accessor, nested JS/native/anonymous frames, 64-frame cap,
 // Error.captureStackTrace(target, constructorOpt), custom getters, and moving nursery GC.
 
 const StackSecret: hash.Secret = hash.Secret(k0: 0x4552_525F_5354_4143, k1: 0x4B5F_5445_5354_3031)
@@ -1072,4 +1070,40 @@ MovingGcBody(
 
 test "L3-40 Error.prototype.stack and captureStackTrace survive moving nursery GC mid-getter" (sys: &System) {
     Assert(try WithVerifiedEnv(sys, MovingGcBody))
+}
+
+WasmStackFrameBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
+    wasm_fn := env.code.AllocRayFunction(0, 0) else {
+        ck.That(false)
+        return
+    }
+    ck.That(env.code.UpdateFunctionTier(wasm_fn, trusted.CodeKindFnWasm, 0x4000, 0))
+
+    var out_nopc := List[u8].New(a)
+    ck.That(FormatFrame(&*env, runtime.FramePc(fn_index: wasm_fn, pc: runtime.NoPc), mut out_nopc))
+    want_nopc := a.Fmt("    at wasm-function[{n}]", (n: wasm_fn)) else {
+        ck.That(false)
+        return
+    }
+    got_nopc := str.From(out_nopc.Items()) else {
+        ck.That(false)
+        return
+    }
+    ck.That(got_nopc == want_nopc)
+
+    var out_pc := List[u8].New(a)
+    ck.That(FormatFrame(&*env, runtime.FramePc(fn_index: wasm_fn, pc: 12), mut out_pc))
+    want_pc := a.Fmt("    at wasm-function[{n}] (pc:12)", (n: wasm_fn)) else {
+        ck.That(false)
+        return
+    }
+    got_pc := str.From(out_pc.Items()) else {
+        ck.That(false)
+        return
+    }
+    ck.That(got_pc == want_pc)
+}
+
+test "W1D Error stack FormatFrame formats CodeKindFnWasm as wasm-function[N]" (sys: &System) {
+    Assert(try object.WithEnv(sys, Natives[..], WasmStackFrameBody))
 }

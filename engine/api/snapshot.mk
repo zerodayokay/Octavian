@@ -1,7 +1,3 @@
-// Why: embedders need fast cold-start realm initialization by capturing and verifying deterministic relocatable boot snapshots.
-// What: SnapshotError, BootSnapshotFingerprint, VerifyBootSnapshot, PrepareBootSnapshot, CaptureBootSnapshot, and Cluster.CaptureBootSnapshot.
-// How: walks reachable realm shapes, strings, symbols, closures, cells, and arrays from a deterministic seed into an OCTI image.
-
 import oct_base.bits
 import oct_exec.agents
 import oct_exec.builtins.install
@@ -28,12 +24,12 @@ import oct_platform.vm
 import std.atomic
 import stdrt = std.runtime
 
-/// Combined error type for snapshot capture, verification, decoding, and snapshot-bootstrapped agent entry.
+/// Combined error type for snapshot capture, verification, decoding, and snapshot-bootstrapped agent entry (`IMG4`, `O12B`).
 export type SnapshotError = EnterError | image.ImageError
 
 const CanonicalCaptureSeed: u64 = 0x4F43_5449_424F_4F54
 
-/// Computes the ABI and cluster-feature fingerprint for a pre-bootstrapped realm snapshot (step 1).
+/// Computes the ABI and cluster-feature fingerprint for a pre-bootstrapped realm snapshot (`IMG4` step 1).
 export BootSnapshotFingerprint(opts: ClusterOptions): u64 {
     return BootSnapshotFingerprintFlags(opts.shared_memory, opts.experimental_structs, opts.proposals)
 }
@@ -57,17 +53,17 @@ BootSnapshotFingerprintFlags(shared_memory: bool, experimental_structs: bool, pr
 }
 
 /// Verifies a binary `"OCTI"` boot snapshot against the running engine's ABI and `opts` fingerprint without allocating
-/// decoded tables (G1 panic-free).
+/// decoded tables (`IMG4`, G1 panic-free).
 export VerifyBootSnapshot(bytes: []u8, opts: ClusterOptions): image.ImageError!image.SnapshotInfo {
     return try image.VerifySnapshot(bytes, some(BootSnapshotFingerprint(opts)))
 }
 
-/// Verifies and decodes a binary `"OCTI"` boot snapshot into `a` for repeated low-latency agent boots.
+/// Verifies and decodes a binary `"OCTI"` boot snapshot into `a` for repeated low-latency agent boots (`IMG5`).
 export PrepareBootSnapshot(a: &Arena, bytes: []u8, opts: ClusterOptions): image.ImageError!image.SnapshotData from a, bytes {
     return try image.DecodeSnapshot(a, bytes, some(BootSnapshotFingerprint(opts)))
 }
 
-// Fast O(1) open-addressing u32 -> u32 table (key 0 = empty slot, all valid cage indices and shape ids are >= 1).
+// Fast O(1) open-addressing u32 -> u32 table (key 0 = empty slot; all valid cage indices and shape ids are >= 1).
 struct IdMap {
     keys: mut []u32
     vals: mut []u32
@@ -551,7 +547,7 @@ CaptureState.DrainWorklist(mut self, s: mut string.StrHeap): SnapshotError!void 
     }
 }
 
-/// Captures a deterministic, relocatable `"OCTI"` boot snapshot for a realm configured by `opts`.
+/// Captures a deterministic, relocatable `"OCTI"` boot snapshot for a realm configured by `opts` (`IMG6`, `O12B`).
 export CaptureBootSnapshot(e: mut Engine, a: &Arena, opts: ClusterOptions): SnapshotError![]u8 from a {
     return try CaptureBootSnapshotWithEval(e, a, opts, none)
 }
@@ -568,7 +564,7 @@ CaptureBootSnapshotWithEval(e: mut Engine, a: &Arena, opts: ClusterOptions, pre_
     return try cl.CaptureBootSnapshotIn(&*e, a, opts, pre_eval)
 }
 
-/// Captures a deterministic, relocatable `"OCTI"` boot snapshot using `self`'s address space and `opts`.
+/// Captures a deterministic, relocatable `"OCTI"` boot snapshot using `self`'s address space and `opts` (`IMG6`, `O12B`).
 export Cluster.CaptureBootSnapshot(mut self, e: &Engine, a: &Arena, opts: ClusterOptions): SnapshotError![]u8 from a {
     return try self.CaptureBootSnapshotIn(e, a, opts, none)
 }
@@ -745,7 +741,7 @@ CaptureInSpace(
     WireWellKnownNames(mut names, &wk)
     var fns := List[runtime.NativeFn].New(&scratch)
     for f in install.Natives {
-        try fns.Push(f)
+        try fns.Push(WrapNative(f))
     }
     for f in HostNatives {
         try fns.Push(f)

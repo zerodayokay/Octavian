@@ -1,7 +1,3 @@
-// Why: a multi-agent engine needs background dispatcher and cluster-supervisor tasks to manage cages, agents, and public GC cycles.
-// What: ClusterDispatcher, RunPublicCollectorCoordinator, and cluster bootstrap/shape-reclaimer helpers.
-// How: claims disjoint cage chunk windows, spawns agent tasks inside a shared scope, and drives phased public GC handshakes across active agents.
-
 import oct_base.hash
 import oct_base.sync
 import oct_exec.agents
@@ -147,7 +143,7 @@ RunClusterBootstrap(
     defer ct_b.Release()
     var fns_b := List[runtime.NativeFn].New(a)
     for f in install.Natives {
-        _ = fns_b.Push(f) else {}
+        _ = fns_b.Push(WrapNative(f)) else {}
     }
     for f in HostNatives {
         _ = fns_b.Push(f) else {}
@@ -187,7 +183,7 @@ RunClusterBootstrap(
     ))
 }
 
-// Per-engine supervisor dispatcher started on `Engine.RootScope` BEFORE `Engine` construction,
+// Per-engine supervisor dispatcher started on `Engine.RootScope()` BEFORE `Engine` construction (`L-109`),
 // holding zero loan on `Engine` so `Cluster.Close(e: mut Engine)` never hits a borrow conflict.
 ClusterDispatcher(io: Io, h_opt: ?&agents.ProcessHeap, reg_host: &ClusterRegistryHost, wd: &watchdog.WatchdogScope) {
     scope sup_scope := io.ScopeWith(Limits(tasks: 32, stack: StackSize.Large)) {
@@ -257,7 +253,7 @@ SpawnSlotWithGrowth(
     return reg.SpawnSlot(can_block, is_pool)
 }
 
-// Cluster bootstrap & supervisor task running inside `Engine.RootScope`.
+// Cluster bootstrap & supervisor task running inside `Engine.RootScope()` (`L-109`).
 ClusterSupervisorMain(
     io: Io,
     h: &agents.ProcessHeap,
@@ -780,7 +776,7 @@ RunOneClusterPublicCycle(
     }
 
     // PC6: sweep BlockStatePublic blocks, await every active agent's H8 mixed-block sweep,
-    // and reclaim cluster shapes (when agents are quiesced and none joined mid-cycle).
+    // and reclaim cluster shapes (S20 when agents are quiesced and none joined mid-cycle).
     sup.pub_gc.proto.EnterSweep(mut s)
     PokeAgentsForPublic(sup.reg, sup.pub_gc, 5, c_num, 0)
     _ = sup.pub_gc.SweepPublicSpace(sup.cage_val, sup.tbl, mut *pub_bt, mut *pub_chunks, layouts)

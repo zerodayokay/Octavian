@@ -1,7 +1,3 @@
-// Why: Implements `Error` and `NativeError` constructors, `cause` installation, and `ThrowNative`.
-// What: `HiddenAttrs`, `DefineHidden`, `ThrowNative`, `NewTargetOrCallee`, `ErrorNative`, `EvalErrorNative`, `RangeErrorNative`, `ReferenceErrorNative`, `SyntaxErrorNative`, `TypeErrorNative`, and `UriErrorNative`.
-// How: Implements ECMA-262 20.5.1.1 and 20.5.6.1.1, allocating `InstanceError` cells, resolving `newTarget` prototypes, rooting values in `runtime.Temps` or `cx.pending`, and capturing stack frames.
-
 import builtins.object
 import oct_heap.stack
 import oct_heap.word
@@ -17,13 +13,13 @@ import runtime
 // Error objects made by the constructors (ECMA-262 20.5.1.1, 20.5.6.1.1, 20.5.7.1): an object of the Error instance
 // type, whose [[ErrorData]] is cell.mk's Error row (a raw word, then a value word), its prototype `newTarget`'s
 // `prototype` or the realm's %NativeError.prototype%.
-// Rooting: a constructor keeps the error it makes, the value a step carries across a call that may
+// Rooting (13 1.2, L-367): a constructor keeps the error it makes, the value a step carries across a call that may
 // collect, and a key atom no shape names yet in temporaries of its frame (ErrObject, ErrValue, ErrKey); `message`,
 // `options` and `newTarget` are re-read from the frame. ThrowNative, which has no frame of its own, roots its error in
 // `cx.pending` (02 RT1) from the moment it is made.
 // OCT: runtime.NewError makes the four kinds its throw helpers throw, with the current realm's prototype only; this
 // path takes any NativeError and `newTarget`. One maker of Error cells is the coordinator's call (status Q3).
-// OCT: stub until each slow function's first line is 's `Cov`, which does not exist yet.
+// OCT: stub until L1-90: each slow function's first line is L1-90's `Cov`, which does not exist yet.
 
 /// The attributes of `message`, `cause`, `errors` and `stack`: writable, configurable, not enumerable
 /// (CreateNonEnumerableDataPropertyOrThrow).
@@ -95,7 +91,7 @@ RootedKey(env: &runtime.Env, t: &runtime.Temps, at: u64): prop.PropertyKey {
     return prop.AtomPropertyKey(env.s.Cells(), word.RefIndex(t.Load(&*env.vs, at)))
 }
 
-/// Reads argument `i` directly from `vs` at frame `fp`.
+/// Reads argument `i` directly from `vs` at frame `fp` (disjoint borrow from `env.s` for post-alloc CS38 reload).
 ReadFrameArg(vs: &stack.VmStack, fp: u64, i: u32): word.Value {
     argc := vs.ReadFrameCell(fp, stack.CellArgc)
     return if u64(i) < argc { vs.ReadFrameCell(fp, stack.CellArgsBase +% u64(i)) } else { word.Undefined }
@@ -103,7 +99,7 @@ ReadFrameArg(vs: &stack.VmStack, fp: u64, i: u32): word.Value {
 
 /// Fast single-allocation Error cell for default-constructor calls with `undefined` or String `message`, non-object
 /// `options`, and `<= 2` inline-packable stack frames: skips Reserve, PrototypeFrom, SetPrototypeOf, DefineOwnProperty,
-/// and Array allocation. Reloads `message` from `env.vs` after `NewObjectCell` so no heap ref crosses GC.
+/// and Array allocation. Reloads `message` from `env.vs` after `NewObjectCell` so no heap ref crosses GC (CS38).
 MakeFastErrorCell(
     env: mut runtime.Env,
     fp: u64,
@@ -322,6 +318,28 @@ NativeErrorIn(env: mut runtime.Env, fp: u64, ctor_id: realm.IntrinsicId, fallbac
     }
     defer runtime.Release(env, t)
     return ConstructError(env, fp, &t, ctor_id, fallback, 0)
+}
+
+/// Maps a `NativeError` prototype intrinsic id to its paired constructor intrinsic id for the fast path.
+CtorForNativeErrorProto(proto_id: realm.IntrinsicId): realm.IntrinsicId {
+    return match proto_id {
+        realm.IntrinsicId.EvalErrorProto { realm.IntrinsicId.EvalError }
+        realm.IntrinsicId.RangeErrorProto { realm.IntrinsicId.RangeError }
+        realm.IntrinsicId.ReferenceErrorProto { realm.IntrinsicId.ReferenceError }
+        realm.IntrinsicId.SyntaxErrorProto { realm.IntrinsicId.SyntaxError }
+        realm.IntrinsicId.TypeErrorProto { realm.IntrinsicId.TypeError }
+        realm.IntrinsicId.UriErrorProto { realm.IntrinsicId.UriError }
+        realm.IntrinsicId.WebAssemblyCompileErrorProto { realm.IntrinsicId.WebAssemblyCompileError }
+        realm.IntrinsicId.WebAssemblyLinkErrorProto { realm.IntrinsicId.WebAssemblyLinkError }
+        realm.IntrinsicId.WebAssemblyRuntimeErrorProto { realm.IntrinsicId.WebAssemblyRuntimeError }
+        _ { realm.IntrinsicId.Error }
+    }
+}
+
+/// Shared NativeError constructor helper reusing exact `Error` / `NativeError` semantics (`.stack`, `.cause`,
+/// `new.target` subclassing, and fast-path inline stack capture) for `proto_id` (ECMA-262 20.5.6.1.1, W1D).
+export ConstructNativeErrorIn(env: mut runtime.Env, fp: u64, proto_id: realm.IntrinsicId): word.Value {
+    return NativeErrorIn(env, fp, CtorForNativeErrorProto(proto_id), proto_id)
 }
 
 /// The native of Error (20.5.1.1).

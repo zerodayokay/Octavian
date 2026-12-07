@@ -1,7 +1,3 @@
-// Why: Implements all standard `Atomics` operations (`add`, `and`, `compareExchange`, `exchange`, `isLockFree`, `load`, `notify`, `or`, `pause`, `store`, `sub`, `wait`, `waitAsync`, `xor`).
-// What: `AtomicsAdd`, `AtomicsAnd`, `AtomicsExchange`, `AtomicsOr`, `AtomicsSub`, `AtomicsXor`, `AtomicsCompareExchange`, `AtomicsLoad`, `AtomicsStore`, `AtomicsIsLockFree`, `AtomicsWait`, `AtomicsWaitAsync`, `AtomicsNotify`, `AtomicsPause`.
-// How: Validates integer TypedArrays (or dispatches `SharedStruct`/`SharedArray` targets to `shared_struct.mk`), routes `SharedArrayBuffer` accesses through `oct_heap.shared_mem` and non-shared buffers through safe store slots, and dispatches `wait`/`waitAsync`/`notify`/`pause` via `cx.AtomicsHooks`.
-
 import builtins.bigint
 import builtins.buffer
 import builtins.object
@@ -15,6 +11,9 @@ import oct_object.value
 import runtime
 import std.atomic
 import std.math
+
+// ECMA-262 25.4 Atomics built-in functions:
+// add, and, compareExchange, exchange, isLockFree, load, notify, or, pause, store, sub, wait, waitAsync, xor.
 
 /// Temps slot holding the validated TypedArray argument across ToIndex/ToIntegerOrInfinity/ToBigInt coercions.
 const SlotTa: u64 = 0
@@ -60,52 +59,52 @@ NumberToRawBits(n: f64, kind: typedarray.TypedArrayKind): u64 {
     return u64(math.WrapU32(n)) & WidthMask(kind)
 }
 
-/// Reads an integer TypedArray element of `kind` at `byte_idx` from `store_idx` as zero-extended `u64` bits.
-ReadStoreRawBits(
+/// Reads an integer TypedArray element of `kind` at `byte_idx` from unshared `InstanceArrayBuffer` `buf_idx`
+/// (Heap, DataStore, or ExternalMem) as zero-extended `u64` bits.
+ReadBufferRawBits(
     env: &runtime.Env,
-    store_idx: u32,
-    store_size: u64,
+    buf_idx: u32,
     byte_idx: u64,
     kind: typedarray.TypedArrayKind,
 ): u64 {
     return match kind {
         typedarray.TypedArrayKind.Int8 | typedarray.TypedArrayKind.Uint8 {
-            u64(buffer.ReadByte(env, store_idx, store_size, byte_idx))
+            u64(buffer.ReadArrayBufferByte(env, buf_idx, byte_idx))
         }
         typedarray.TypedArrayKind.Int16 | typedarray.TypedArrayKind.Uint16 {
-            u64(buffer.ReadU16(env, store_idx, store_size, byte_idx, true))
+            u64(buffer.ReadArrayBufferU16(env, buf_idx, byte_idx, true))
         }
         typedarray.TypedArrayKind.Int32 | typedarray.TypedArrayKind.Uint32 {
-            u64(buffer.ReadU32(env, store_idx, store_size, byte_idx, true))
+            u64(buffer.ReadArrayBufferU32(env, buf_idx, byte_idx, true))
         }
         typedarray.TypedArrayKind.BigInt64 | typedarray.TypedArrayKind.BigUint64 {
-            buffer.ReadU64(env, store_idx, store_size, byte_idx, true)
+            buffer.ReadArrayBufferU64(env, buf_idx, byte_idx, true)
         }
         _ { 0 }
     }
 }
 
-/// Writes `raw` (masked to element width) at `byte_idx` into `store_idx` in host little-endian byte order.
-WriteStoreRawBits(
+/// Writes `raw` (masked to element width) at `byte_idx` into unshared `InstanceArrayBuffer` `buf_idx`
+/// (Heap, DataStore, or ExternalMem) in host little-endian byte order.
+WriteBufferRawBits(
     env: &runtime.Env,
-    store_idx: u32,
-    store_size: u64,
+    buf_idx: u32,
     byte_idx: u64,
     kind: typedarray.TypedArrayKind,
     raw: u64,
 ): bool {
     return match kind {
         typedarray.TypedArrayKind.Int8 | typedarray.TypedArrayKind.Uint8 {
-            buffer.WriteByte(env, store_idx, store_size, byte_idx, Trunc[u8](raw & 0xFF))
+            buffer.WriteArrayBufferByte(env, buf_idx, byte_idx, Trunc[u8](raw & 0xFF))
         }
         typedarray.TypedArrayKind.Int16 | typedarray.TypedArrayKind.Uint16 {
-            buffer.WriteU16(env, store_idx, store_size, byte_idx, Trunc[u16](raw & 0xFFFF), true)
+            buffer.WriteArrayBufferU16(env, buf_idx, byte_idx, Trunc[u16](raw & 0xFFFF), true)
         }
         typedarray.TypedArrayKind.Int32 | typedarray.TypedArrayKind.Uint32 {
-            buffer.WriteU32(env, store_idx, store_size, byte_idx, Trunc[u32](raw & 0xFFFF_FFFF), true)
+            buffer.WriteArrayBufferU32(env, buf_idx, byte_idx, Trunc[u32](raw & 0xFFFF_FFFF), true)
         }
         typedarray.TypedArrayKind.BigInt64 | typedarray.TypedArrayKind.BigUint64 {
-            buffer.WriteU64(env, store_idx, store_size, byte_idx, raw, true)
+            buffer.WriteArrayBufferU64(env, buf_idx, byte_idx, raw, true)
         }
         _ { false }
     }
@@ -174,14 +173,9 @@ AtomicReadModifyWriteIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps, op: At
         old := SharedRmw(&*env, sv.offset +% byte_idx, w.kind, op, arg_bits)
         return RawBitsToReturnWord(env, old, w.kind)
     }
-    store_idx := buffer.BufferStoreIdx(&*env, w.buf_idx)
-    if store_idx == 0 {
-        return runtime.InternalIn(env)
-    }
-    store_size := buffer.BufferStoreSize(&*env, store_idx)
-    old := ReadStoreRawBits(&*env, store_idx, store_size, byte_idx, w.kind)
+    old := ReadBufferRawBits(&*env, w.buf_idx, byte_idx, w.kind)
     next := ApplyRmw(op, old, arg_bits, WidthMask(w.kind))
-    if !WriteStoreRawBits(&*env, store_idx, store_size, byte_idx, w.kind, next) {
+    if !WriteBufferRawBits(&*env, w.buf_idx, byte_idx, w.kind, next) {
         return runtime.InternalIn(env)
     }
     return RawBitsToReturnWord(env, old, w.kind)
@@ -295,15 +289,10 @@ CompareExchangeIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value 
         old := SharedCompareExchange(&*env, sv.offset +% byte_idx, w.kind, exp_bits, rep_bits)
         return RawBitsToReturnWord(env, old, w.kind)
     }
-    store_idx := buffer.BufferStoreIdx(&*env, w.buf_idx)
-    if store_idx == 0 {
-        return runtime.InternalIn(env)
-    }
-    store_size := buffer.BufferStoreSize(&*env, store_idx)
-    old := ReadStoreRawBits(&*env, store_idx, store_size, byte_idx, w.kind)
+    old := ReadBufferRawBits(&*env, w.buf_idx, byte_idx, w.kind)
     mask := WidthMask(w.kind)
     if (old & mask) == (exp_bits & mask) {
-        if !WriteStoreRawBits(&*env, store_idx, store_size, byte_idx, w.kind, rep_bits & mask) {
+        if !WriteBufferRawBits(&*env, w.buf_idx, byte_idx, w.kind, rep_bits & mask) {
             return runtime.InternalIn(env)
         }
     }
@@ -340,12 +329,7 @@ LoadIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
         raw := SharedLoadSeqCst(&*env, sv.offset +% byte_idx, w.kind)
         return RawBitsToReturnWord(env, raw, w.kind)
     }
-    store_idx := buffer.BufferStoreIdx(&*env, w.buf_idx)
-    if store_idx == 0 {
-        return runtime.InternalIn(env)
-    }
-    store_size := buffer.BufferStoreSize(&*env, store_idx)
-    raw := ReadStoreRawBits(&*env, store_idx, store_size, byte_idx, w.kind)
+    raw := ReadBufferRawBits(&*env, w.buf_idx, byte_idx, w.kind)
     return RawBitsToReturnWord(env, raw, w.kind)
 }
 
@@ -401,12 +385,7 @@ StoreIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
         }
         return value.FromNumber(coerced_num)
     }
-    store_idx := buffer.BufferStoreIdx(&*env, w.buf_idx)
-    if store_idx == 0 {
-        return runtime.InternalIn(env)
-    }
-    store_size := buffer.BufferStoreSize(&*env, store_idx)
-    if !WriteStoreRawBits(&*env, store_idx, store_size, byte_idx, w.kind, raw_bits) {
+    if !WriteBufferRawBits(&*env, w.buf_idx, byte_idx, w.kind, raw_bits) {
         return runtime.InternalIn(env)
     }
     // 8. Return coerced.
@@ -428,7 +407,7 @@ export AtomicsStore(env: mut runtime.Env, fp: u64): word.Value {
 // ---- Atomics.isLockFree ----
 
 // ECMA-262 25.4.8 Atomics.isLockFree (sec-atomics.islockfree)
-/// The native of `Atomics.isLockFree(size)`: `true` for 1, 2, 4, 8 on x86-64.
+/// The native of `Atomics.isLockFree(size)`: `true` for 1, 2, 4, 8 on x86-64 (04-agents.md section 14.4).
 export AtomicsIsLockFree(env: mut runtime.Env, fp: u64): word.Value {
     // 1. Let n be ? ToIntegerOrInfinity(size).
     n := runtime.ToIntegerOrInfinity(env, runtime.Arg(&*env, fp, 0)) else {
@@ -691,7 +670,7 @@ export AtomicsNotify(env: mut runtime.Env, fp: u64): word.Value {
 /// The native of `Atomics.pause()`: updates the agent's spinning hint flag, issues `atomic.Pause()`, and returns `undefined`.
 export AtomicsPause(env: mut runtime.Env, fp: u64): word.Value {
     _ = fp
-    // 1. Signal CPU spin-wait hint and mark spinning flag via `AtomicsHooks`.
+    // 1. Signal CPU spin-wait hint and mark spinning flag via `AtomicsHooks` (04-agents.md 15.6, AES S10).
     env.realm.AtomicsHooksMut().SetPauseFlag(true)
     atomic.Pause()
     // 2. Return undefined.

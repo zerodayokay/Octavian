@@ -1,9 +1,3 @@
-// Why: TypedArray constructors allocate backing buffers and initialize views from lengths, TypedArrays, ArrayBuffers, or iterables.
-//
-// What: TypedArrayConstructor, TypedArraySpeciesGetter, AllocTypedArrayCell, AllocateTypedArray*, InitializeTypedArray*, all 12 concrete *ArrayConstructor entrypoints, TypedArrayCreate*, TypedArrayFrom, and TypedArrayOf.
-//
-// How: Dispatches all 12 concrete constructors through a shared helper parameterized by TypedArrayKind and roots cells/buffers across iterable and element conversions.
-
 import builtins.array
 import builtins.buffer
 import oct_heap.word
@@ -12,6 +6,10 @@ import oct_object.realm
 import oct_object.shape
 import oct_object.value
 import runtime
+
+// %TypedArray% constructor (abstract), %TypedArray%.{from, of, [@@species]},
+// TypedArrayCreateFromConstructor, TypedArrayCreateSameType, TypedArraySpeciesCreate,
+// and all 12 concrete TypedArray constructors (ECMA-262 23.2.1, 23.2.2, 23.2.4, 23.2.5).
 
 // ECMA-262 23.2.1.1 %TypedArray% (sec-%typedarray%)
 /// `%TypedArray%` abstract constructor: always throws a `TypeError`.
@@ -201,7 +199,7 @@ export InitializeTypedArrayFromTypedArray(
     dst_sr := OpenStoreRef(&*env, dst_w.buf_idx) else {
         return runtime.InternalIn(env)
     }
-    // 16. Cross-type element conversion with periodic termination polling (no JS allocation per element).
+    // 16. Cross-type element conversion with BI3 polling (no JS allocation per element).
     for k in 0..elem_len {
         if (k & PollMask) == PollMask && runtime.TermPending(&*env) {
             return word.Term
@@ -282,15 +280,11 @@ export InitializeTypedArrayFromArrayBuffer(
         byte_len = buf_byte_len -% offset
         arr_len = byte_len >> spec.elem_shift
     } else {
-        // 10.b. Explicit element length.
-        max_bytes := if buffer.IsSharedArrayBufferCell(&*env, buf_idx) { u64(4_294_967_296) } else { buffer.MaxBufferBytes }
-        if new_len > (max_bytes >> spec.elem_shift) {
-            return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "TypedArray length exceeds maximum supported buffer size")
-        }
-        byte_len = new_len << spec.elem_shift
-        if offset > buf_byte_len || byte_len > (buf_byte_len -% offset) {
+        // 10.b. Explicit element length (overflow-safe against any buffer length including >1 GiB Wasm memories).
+        if offset > buf_byte_len || new_len > ((buf_byte_len -% offset) >> spec.elem_shift) {
             return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "TypedArray length exceeds ArrayBuffer bounds")
         }
+        byte_len = new_len << spec.elem_shift
         arr_len = new_len
     }
     // 11-15. Store slots on O and return O.

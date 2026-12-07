@@ -1,4 +1,4 @@
-// End-to-end Helios x86-64 compilation pipeline (engine docs 3, 5, 6, 8.3; ):
+// End-to-end Helios x86-64 compilation pipeline (design/12-jit.md 3, 5, 6, 8.3; `O12B`):
 // Lumen bytecode (`helios.CompileInput`) or IR `Graph` -> stepped `HeliosO1Pipeline` / `HeliosO2PipelineWith` ->
 // `IselRun` -> `verify_rel` (`VerifyAlloc`, `VerifyJ27`) -> `ExitEncode` -> `masm` frame + x86-64 machine encoding +
 // `SmapBuild` stack-map table. Macro expansions live in `compile_macros.mk`, `compile_macros_ops.mk`,
@@ -15,7 +15,7 @@ import oct_platform.cpu
 import verify_rel
 
 /// Bit 31 set in the exit shim's descriptor argument when a `Shape` guard's A-22 exit-stub check already found
-/// the failing shape is agent-local to a different agent and must record nothing in the site's ledger (12 5.9, ).
+/// the failing shape is agent-local to a different agent and must record nothing in the site's ledger (12 5.9, L-201).
 export const ExitSuppressLedgerBit: u8 = 31
 
 /// Mask form of `ExitSuppressLedgerBit` (`0x8000_0000`).
@@ -66,7 +66,7 @@ export CompilePipelineOptions.Default(mode: helios.PipelineMode, abi: helios_ir.
     )
 }
 
-/// Fast inline hint for a non-configurable, writable, non-accessor `Mutable` `SetGlobal` `CallGeneric` site .
+/// Fast inline hint for a non-configurable, writable, non-accessor `Mutable` `SetGlobal` `CallGeneric` site (`[B-11]`).
 export struct PipeGlobalSetFast {
     export op_code: u32
     export ins_pc: u32
@@ -77,6 +77,29 @@ export struct PipeGlobalSetFast {
 }
 
 const PipeNoGlobalSets: [0]PipeGlobalSetFast = []
+
+/// Fast inline direct-call hint for a monomorphic pure-scalar WebAssembly Exported Function call site (`W1L`).
+export struct PipeWasmCallFast {
+    export ins_pc: u32
+    export next_pc: u32
+    export target_inst_id: u32
+    export target_func_idx: u32
+    export wasm_fn_index: u32
+    export wasm_shape_id: u32
+    export inst_shape_id: u32
+    export inst_addr: u64
+    export func_slot_addr: u64
+    export dropped_addr: u64
+    export native_calls_addr: u64
+    export fast_calls_addr: u64
+    export off_stack_limit: i32
+    export off_trap_code: i32
+    export param_count: u8
+    export param_types: [4]u8
+    export ret_type: u8
+}
+
+const PipeNoWasmCalls: [0]PipeWasmCallFast = []
 
 /// Extended compilation options adding Spectre bounds-check index masking (`07 12.2`, `L8-06`).
 export struct CompilePipelineSpectreOptions {
@@ -141,7 +164,7 @@ struct PipeJsSlow {
     inst: u32
 }
 
-// FrameState-only `BoxInt32`/`BoxIndex` sunk out of its hot block into per-exit cold rematerialization stubs .
+// FrameState-only `BoxInt32`/`BoxIndex` sunk out of its hot block into per-exit cold rematerialization stubs (`W4A`).
 struct PipeLazyBox {
     box_inst: u32
     a_vreg: helios_ir.Vreg
@@ -164,7 +187,7 @@ struct PipeLazyExitStub {
     items_len: int
 }
 
-// Cold overflow-restore stub for `PipeTryEmitCheckedInPlace` : restores original 32-bit `d_gpr` via exact
+// Cold overflow-restore stub for `PipeTryEmitCheckedInPlace` (`W4A`): restores original 32-bit `d_gpr` via exact
 // two's-complement inverse (`sub`/`add`) before jumping to `target`, eliminating `r11` clobber on the hot path.
 struct PipeCheckedFixup {
     label: masm_x64.Label
@@ -186,6 +209,7 @@ view struct PipeEmitCtx {
     const_realm_id: u32
     mega_table_guarded: bool
     global_sets: []PipeGlobalSetFast
+    wasm_calls: []PipeWasmCallFast
     exits: &helios.ExitEncoding
     code: masm_x64.Asm
     frame: masm.Frame
@@ -205,6 +229,7 @@ view struct PipeEmitCtx {
     alloc_slows: List[PipeAllocSlow]
     prop_slows: List[PipePropSlow]
     str_slows: List[PipeStringConcatSlow]
+    wasm_slows: List[PipeWasmDirectSlow]
     polls: List[PipePollStub]
     tramps: List[PipeTrampoline]
     lazy_boxes: []PipeLazyBox
@@ -232,12 +257,16 @@ CompileEmitIselWithGlobals(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFun
 }
 
 CompileEmitIselWithRealm(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFunc, al: &helios_ir.MachAlloc, opts: CompilePipelineOptions, global_sets: []PipeGlobalSetFast, const_realm_id: u32): layout.CompileError!PipeEncoded from a {
+    return try CompileEmitIselWithWasm(a, g, f, al, opts, global_sets, const_realm_id, PipeNoWasmCalls[..])
+}
+
+CompileEmitIselWithWasm(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFunc, al: &helios_ir.MachAlloc, opts: CompilePipelineOptions, global_sets: []PipeGlobalSetFast, const_realm_id: u32, wasm_calls: []PipeWasmCallFast): layout.CompileError!PipeEncoded from a {
     try verify_rel.VerifyAlloc(f, al, a)
     try verify_rel.VerifyJ27(f, al)
     exits := try helios.ExitEncode(g, f, al, a)
     scan := try PipeScanFunc(g, f, opts.features)
     lazy := try PipeAnalyzeLazyBoxes(a, f, al, &exits)
-    // Soundness : embed `const_realm_id` into `LoadPropMega` / `MegaGet` ONLY when the prologue guards
+    // Soundness (`W4A`): embed `const_realm_id` into `LoadPropMega` / `MegaGet` ONLY when the prologue guards
     // `[[r15 + CxRealm] + RealmIndex] == const_realm_id` + `CxMegaPropTable != 0` (`default_entry && dep_entry`),
     // or in direct non-default-entry graph compiles (`!default_entry`) where callers explicitly supply a test realm id.
     eff_realm_id := if const_realm_id != 0 && (!opts.default_entry || opts.dep_entry) { const_realm_id } else { u32(0) }
@@ -261,7 +290,7 @@ CompileEmitIselWithRealm(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFunc,
         frame.PrologueHeliosDefault(mut code, opts.code_index, frame_size)
         if opts.dep_entry {
             if mega_table_guarded {
-                // Prologue cross-realm & mega-table guard : guarantees `[[r15 + CxRealm] + RealmIndex] == eff_realm_id`
+                // Prologue cross-realm & mega-table guard (`W4A`): guarantees `[[r15 + CxRealm] + RealmIndex] == eff_realm_id`
                 // and `Cx.mega_prop_table != 0` across the entire activation, eliminating per-iteration realm chases in `LoadPropMega`.
                 code.enc.MovRM(masm_x64.Width.W64, masm_x64.Gpr.Rax, masm_x64.Mem.Plus(masm_x64.Gpr.R15, Trunc[i32](layout.CxRealm)))
                 code.enc.AluMI(masm_x64.AluOp.Cmp, masm_x64.Width.W32, masm_x64.Mem.Plus(masm_x64.Gpr.Rax, Trunc[i32](layout.RealmIndex)), Trunc[i32](eff_realm_id))
@@ -311,6 +340,7 @@ CompileEmitIselWithRealm(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFunc,
         const_realm_id: eff_realm_id,
         mega_table_guarded: mega_table_guarded,
         global_sets: global_sets,
+        wasm_calls: wasm_calls,
         exits: &exits,
         code: code,
         frame: frame,
@@ -330,6 +360,7 @@ CompileEmitIselWithRealm(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFunc,
         alloc_slows: List[PipeAllocSlow].New(a),
         prop_slows: List[PipePropSlow].New(a),
         str_slows: List[PipeStringConcatSlow].New(a),
+        wasm_slows: List[PipeWasmDirectSlow].New(a),
         polls: List[PipePollStub].New(a),
         tramps: List[PipeTrampoline].New(a),
         lazy_boxes: lazy.boxes,
@@ -359,7 +390,7 @@ CompileEmitIselWithRealm(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFunc,
                 ctx.elem_base_valid = false
             }
             try PipeEmitMovesAt(mut ctx.code.enc, f, al, helios_ir.PointBefore(ii))
-            // Sunk FrameState-only `BoxInt32`/`BoxIndex` : zero hot-path instructions, rematerialized only in cold exit trampolines.
+            // Sunk FrameState-only `BoxInt32`/`BoxIndex` (`W4A`): zero hot-path instructions, rematerialized only in cold exit trampolines.
             if ctx.inst_lazy_box[int(ii)] >= 0 {
                 if rbx_live && PipeMovesWriteRbx(al, helios_ir.PointAfter(ii)) {
                     rbx_live = false
@@ -384,7 +415,7 @@ CompileEmitIselWithRealm(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFunc,
                 k += 3
                 continue
             }
-            // 4-op `LoadElement(CellAny)` peephole : fuses `IselElemIndex` + `LoadCage64` onto the block-local
+            // 4-op `LoadElement(CellAny)` peephole (`W3A`): fuses `IselElemIndex` + `LoadCage64` onto the block-local
             // `r11` `ElemBase` cache (`scale = 3`) without altering `IselRun`'s `MachFunc` shape for `MmaskCheck`.
             if try PipeTryEmitCellAnyLoadElemBase(mut ctx, blk, k, ii) {
                 end_ii := ii + 3
@@ -398,7 +429,7 @@ CompileEmitIselWithRealm(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFunc,
                 k += 4
                 continue
             }
-            // 3-op `CheckedTarget` in-place peephole : turns `mov r11d, d; add/sub r11d, b/imm; jo exit; mov d, r11d`
+            // 3-op `CheckedTarget` in-place peephole (`W4A`): turns `mov r11d, d; add/sub r11d, b/imm; jo exit; mov d, r11d`
             // into in-place `add/sub d32, b/imm; jo fixup_stub` with exact cold two's-complement restore, eliminating
             // 2 hot moves AND preserving the block-local `r11` `ElemBase` cache into `StoreElement`!
             if try PipeTryEmitCheckedInPlace(mut ctx, blk, k, ii) {
@@ -413,7 +444,7 @@ CompileEmitIselWithRealm(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFunc,
                 k += 3
                 continue
             }
-            // 3-op `TagTest + Test32 + ExitIf` peephole : fuses `TagTest(Int32/Object/String/Symbol/BigInt)` +
+            // 3-op `TagTest + Test32 + ExitIf` peephole (`W3A`): fuses `TagTest(Int32/Object/String/Symbol/BigInt)` +
             // `Guard` into `mov d, a; shr d, 32; cmp d32, Hi*; jne exit` with ZERO `r11` clobber (`ElemBase` survives!).
             if try PipeTryEmitTagGuard3Op(mut ctx, blk, k, ii) {
                 end_ii := ii + 2
@@ -427,7 +458,7 @@ CompileEmitIselWithRealm(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFunc,
                 k += 3
                 continue
             }
-            // Direct GPR `BoxInt32`/`BoxIndex` peephole : writes `d_gpr` directly without touching `r11`
+            // Direct GPR `BoxInt32`/`BoxIndex` peephole (`W3A`): writes `d_gpr` directly without touching `r11`
             // so `ElemBase` survives `BoxIndex` inside `KindPackedRef32` / `LoadPropPoly` loops.
             if PipeTryEmitBoxGprDirect(mut ctx, ii) {
                 if rbx_live && (PipeInstClobbersRbx(f, al, ii) || PipeMovesWriteRbx(al, helios_ir.PointAfter(ii))) {
@@ -440,7 +471,7 @@ CompileEmitIselWithRealm(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFunc,
                 k += 1
                 continue
             }
-            // Slot-backed `LoadElement` `ElemBase` peephole : caches `r11` `ElemBase` even when the array's
+            // Slot-backed `LoadElement` `ElemBase` peephole (`W3A`): caches `r11` `ElemBase` even when the array's
             // `elems` store pointer was spilled to a stack slot (`[rbp - disp]`), eliminating 2 store-forwarding stalls
             // per load and reusing `[r11 + idx*scale]` across all unrolled copies.
             if try PipeTryEmitSlotElemLoadElemBase(mut ctx, ii) {
@@ -539,6 +570,10 @@ CompileEmitIselWithRealm(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFunc,
     for si_s in 0..ctx.str_slows.Len() {
         s_s := ctx.str_slows[si_s]
         try PipeEmitStringConcatSlow(mut ctx, &s_s)
+    }
+    for wi_s in 0..ctx.wasm_slows.Len() {
+        w_s := ctx.wasm_slows[wi_s]
+        try PipeEmitWasmDirectSlow(mut ctx, &w_s)
     }
     for js in ctx.js_slows.Items() {
         push_ret := ctx.frame.EmitJsPushSlowRet(mut ctx.code, &js.slow)
@@ -756,7 +791,7 @@ PipeTryEmitIndexClamp3Op(ctx: mut PipeEmitCtx, blk: &helios_ir.MachBlock, k: int
         }
         e.CmovRR(masm_x64.Cond.B, w, d_gpr, a_gpr)
     } else {
-        // In-place (`d == a` or `d == b`) branch-free clamp with zero `r11` clobber :
+        // In-place (`d == a` or `d == b`) branch-free clamp with zero `r11` clobber (`W4A`):
         // prefer a provably dead GPR zero (`xor z32, z32; cmp a, b; [mov d, a]; cmovae d, z` — 0-cycle zero, zero L1 load!)
         // falling back to `[rip + 0]` only when all registers are live.
         b_avoid := if !is_imm && b_loc.kind == helios_ir.LocKind.Gpr { PipeMasmGpr(b_loc.Gpr()) } else { masm_x64.Gpr.R11 }
@@ -798,7 +833,7 @@ PipeTryEmitIndexClamp3Op(ctx: mut PipeEmitCtx, blk: &helios_ir.MachBlock, k: int
 // Peephole for `IselLoadElement(CellAny)`'s 4-instruction sequence (`LoadCage32(ElemsStart) -> Add32/Add32I ->
 // Add64(s) -> LoadCage64(ElemsHeaderBytes)`): fuses it onto the block-local `r11` `ElemBase` cache (`scale = 3`),
 // yielding a single `mov d, [r11 + i*8]` / `mov d, [r11 + disp]` on cache hits while leaving `IselRun`'s
-// `MachFunc` untouched for `MmaskCheck` .
+// `MachFunc` untouched for `MmaskCheck` (`W3A`).
 PipeTryEmitCellAnyLoadElemBase(ctx: mut PipeEmitCtx, blk: &helios_ir.MachBlock, k: int, ii: u32): layout.CompileError!bool {
     if k + 3 >= int(blk.ninsts) {
         return false
@@ -905,7 +940,7 @@ PipeTryEmitCellAnyLoadElemBase(ctx: mut PipeEmitCtx, blk: &helios_ir.MachBlock, 
 }
 
 // Peephole for `IselSel.CheckedTarget` (`Add32I/Sub32I/Add32/Sub32/Neg32` into `r11` + `ExitIf(Cond.O)` +
-// `Mov32(d, r11)` when `d` is a non-`r11` GPR matching the `Rep.Int32` LHS operand; ): emits the checked
+// `Mov32(d, r11)` when `d` is a non-`r11` GPR matching the `Rep.Int32` LHS operand; `W4A`): emits the checked
 // arithmetic directly in-place on `d_gpr` (`add/sub/neg d32, ...; jo fixup_lbl`) and restores exact original
 // `d_gpr` in a cold out-of-line fixup stub (`sub/add d32, ...; jmp exit_lbl`). Eliminates 2 hot moves AND
 // never clobbers `r11`, preserving the block-local `ElemBase` cache across `Int32AddChecked` into `StoreElement`.

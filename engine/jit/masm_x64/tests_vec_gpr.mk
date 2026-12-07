@@ -1,6 +1,6 @@
-// Why: Completes the vector/BMI disassembly sweep and runs both `llvm-objdump` and `llvm-mc` verification tests.
-// What: `Harness` methods (`Rounds`, `Blends`, `Extracts`, `Bcasts`, `GprVec`, `Bits`, `AllVec`) and the full vector/VEX/BMI disassembly + shortest-encoding test.
-// How: Encodes every SSE4.1, AVX/AVX2, GPR-to-XMM, and BMI form into a `FeatureSet.V3` encoder and checks both `llvm-objdump` text and `llvm-mc` byte-for-byte shortest encoding.
+// The rest of the L4-19 harness sweep (tests_vec_disasm.mk): the SSE4.1 and AVX special forms (`roundsd`,
+// `pblendvb`, the extracts, the broadcasts, `vzeroupper`), the forms between general and vector registers, and the
+// bit-count and BMI forms; then the test that runs the whole sweep through llvm-objdump.
 
 import oct_platform.cpu
 
@@ -110,7 +110,7 @@ Harness.Lanes(mut self, ms: []Mem): OutOfMemory!void {
             try self.want.End()
         }
     }
-    for t in 0..5 {
+    for t in 0..VecBcastCount {
         op := Cast[VecBcast](Trunc[u8](t))
         for l in Lens {
             if op == VecBcast.Vbroadcastsd && l == VecLen.L128 {
@@ -129,6 +129,7 @@ Harness.Lanes(mut self, ms: []Mem): OutOfMemory!void {
                     self.code.enc.VbroadcastRM(op, l, d, m)
                     ptr := match op {
                         .Vpbroadcastb { BytePtr }
+                        .Vpbroadcastw { WordPtr }
                         .Vpbroadcastd | .Vbroadcastss { DwordPtr }
                         _ { QwordPtr }
                     }
@@ -289,7 +290,7 @@ Harness.Bits(mut self, ms: []Mem): OutOfMemory!void {
     }
 }
 
-// Harness.AllVec emits every vector, VEX, and bit-count form of the sweep.
+// Harness.AllVec emits every L4-19 form of the sweep.
 Harness.AllVec(mut self, ms: []Mem): OutOfMemory!void {
     try self.VecOps(ms)
     try self.VecUns(ms)
@@ -317,7 +318,7 @@ test "masm_x64 3.12: every vector, VEX and bit-count form disassembles to its in
     Assert(h.code.enc.Failure() == Fault.None)
     out := try Disassemble(sys, h.code.enc.Bytes(), false)
     if !out.found {
-        // Fails where the environment requires llvm-objdump; skips only where none exists.
+        // Fails where the environment requires llvm-objdump (L-399); skips only where none exists.
         Assert(!ObjdumpRequired(sys))
         sys.Print("masm_x64 vector disasm harness: SKIPPED: no llvm-objdump in MK_LLVM's directory or on PATH (L-113)\n") else {}
         return

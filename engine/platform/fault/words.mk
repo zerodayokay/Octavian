@@ -1,45 +1,78 @@
-// Why: Provides the single static word array backing the claim table and preallocated per-cluster fault sinks with bounds-isolated row slices.
-// What: `ClaimStride`, `DiagWords`, `SinkStride`, `TableWords`, and table/row/diagnostic-word accessors (`ClaimRangeWord`, `ClaimOwnerWord`, `SinkClusterWord`, `SinkHandleWord`, `SinkDiagWord`, `SinkDiagWords`).
-// How: Slices the subtable first and then the row so any out-of-bounds index traps on that slice rather than aliasing adjacent slots or sinks.
-
 import std.atomic
 import std.mem
 import std.raw
 
+// The fault filter's static claim slots and fault sinks. The filter reads the tables without a lock (SX30).
+
 /// Words per claim slot: the packed range, then the owner.
 const ClaimStride: int = 2
 
-/// Words of a fault sink's preallocated diagnostic buffer.
+/// Words of a fault sink's preallocated diagnostic buffer (07-security.md 14.2 rule 2; L-131).
 const DiagWords: int = 24
 
 /// Words per fault sink: the cluster id, the diagnostic handle, then the diagnostic buffer.
 const SinkStride: int = 2 + DiagWords
 
-// The sinks' words follow the claim table's.
-const SinkBase: int = ClaimSlots * ClaimStride
+/// Maximum number of hardware-trap redirect sites held in each double-buffered bank (`plan/W1.md`, `L-677`).
+export const TrapTableCap: int = 8192
 
-/// Words of TableWords: the claim table's, then the sinks'.
-const TableLen: int = SinkBase + SinkSlots * SinkStride
+// Number of double-buffered trap-table banks (active bank + writer scratch bank).
+const TrapBanks: int = 2
+
+// Words per trap-site slot: `fault_pc`, `handler_pc`, and `kind`.
+const TrapStride: int = 3
+
+// Words in one trap-table bank.
+const TrapBankWords: int = TrapTableCap * TrapStride
+
+// The sinks' words follow the claim table's; the trap-table banks follow the sinks'.
+const SinkBase: int = ClaimSlots * ClaimStride
+const TrapBase: int = SinkBase + SinkSlots * SinkStride
+
+/// Words of TableWords: the claim table's, the sinks', then the two trap-table banks.
+const TableLen: int = TrapBase + TrapBanks * TrapBankWords
 
 var TableWords: [TableLen]atomic.Atomic[u64] = mem.Zeroed[[TableLen]atomic.Atomic[u64]]()
 
-// The two tables TableWords holds.
+// The four tables TableWords holds.
 enum FaultTable {
     Claims
     Sinks
+    Traps0
+    Traps1
 }
 
 // Slice the table first and then the row, so an out-of-bounds row can never reach another table.
 Row(t: FaultTable, row: int): []atomic.Atomic[u64] {
     words := match t {
         .Claims { TableWords[0..SinkBase] }
-        .Sinks { TableWords[SinkBase..TableLen] }
+        .Sinks { TableWords[SinkBase..TrapBase] }
+        .Traps0 { TableWords[TrapBase..TrapBase + TrapBankWords] }
+        .Traps1 { TableWords[TrapBase + TrapBankWords..TableLen] }
     }
     stride := match t {
         .Claims { ClaimStride }
         .Sinks { SinkStride }
+        .Traps0 { TrapStride }
+        .Traps1 { TrapStride }
     }
     return words[row * stride..row * stride + stride]
+}
+
+TrapBankTable(bank: int): FaultTable {
+    return if bank == 0 { FaultTable.Traps0 } else { FaultTable.Traps1 }
+}
+
+TrapSiteFaultPc(bank: int, i: int): &atomic.Atomic[u64] {
+    return &Row(TrapBankTable(bank), i)[0]
+}
+
+TrapSiteHandlerPc(bank: int, i: int): &atomic.Atomic[u64] {
+    return &Row(TrapBankTable(bank), i)[1]
+}
+
+TrapSiteKind(bank: int, i: int): &atomic.Atomic[u64] {
+    return &Row(TrapBankTable(bank), i)[2]
 }
 
 ClaimRange(i: int): &atomic.Atomic[u64] {

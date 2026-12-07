@@ -44,13 +44,21 @@ Enable Stage 2 shared structs, `Atomics.Mutex`, and `Atomics.Condition` with `--
 - JSX and TSX elements, fragments, spread attributes, and configurable JSX factories.
 - Exact line-table preservation so runtime stack traces and debugger breakpoints match the original `.ts` / `.tsx` lines without sourcemaps.
 
-## Scope boundaries in 1.0
+## WebAssembly Core 2.0 + SIMD128 support
 
-Octavian 1.0 intentionally excludes three areas:
+Starting in `v0.4.0`, Octavian includes a built-in WebAssembly Core 2.0 + SIMD128 runtime written in pure safe Mk:
+
+- **Core 2.0 + all 236 SIMD128 opcodes:** Complete binary decoder, Appendix A.3 polymorphic validator, tail calls (`return_call` / `return_call_indirect`), multi-value blocks/functions, reference types (`funcref`/`externref`), bulk memory/table operations, sign-extension, saturating float-to-int truncations, and all 236 fixed-width 128-bit SIMD instructions.
+- **`WebAssembly.*` JavaScript API:** `validate`, `Module`, `Instance`, `Memory` (backed by 10 GiB guarded `WasmLinearRegion` with automatic `SharedArrayBuffer`/explicit-bounds fallback and detachment on `grow`), `Table`, `Global` (including `i64` BigInt), `compile`, `instantiate`, `compileStreaming`, `instantiateStreaming`, and `CompileError` / `LinkError` / `RuntimeError`.
+- **3-tier equivalence:** **136 / 136 bit-exact matches (0 diffs)** against standalone V8 `d8 16.1.74` across Tier 0 (`--lockdown` `WasmInterp`), Tier 1 (`--tiers=ray,glint` `Glint-Wasm` Liftoff), and Tier 2 (default Liftoff -> `Helios-Wasm O2` + Helios JS O2 direct calls).
+- **Post-2.0 proposals deferred beyond `v0.4.0`:** Multi-memory (`mem_idx > 0`), multi-table indirect dispatch (`table_idx > 0`), Wasm GC, Exception Handling, Wasm Threads/Atomics, and running the external official `WebAssembly/spec` `.wast` harness are tracked as future milestones.
+
+## Scope boundaries
+
+Octavian intentionally excludes two areas in the current release series:
 
 1. **ECMA-402 (`intl402` / CLDR locale data):** Full CLDR-backed `Intl.*` locale formatting and non-ISO-8601 `Temporal` calendars are deferred until an external-data-free `Intl` module is available.
-2. **WebAssembly:** Octavian 1.0 does not bundle a WebAssembly compiler or runtime. (`ClusterPreset.BrowserSite` reserves optional Wasm guard ranges so browser hosts integrating an external Wasm engine can share the address-space layout.)
-3. **Staging proposals:** Unfinished `staging/` Test262 suites outside the opt-in proposal list are excluded from the 1.0 gate.
+2. **Staging proposals:** Unfinished `staging/` Test262 suites outside the opt-in proposal list (and post-2.0 WebAssembly proposals listed above) are excluded from the release gate.
 
 ## Running conformance suites
 

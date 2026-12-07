@@ -1,9 +1,3 @@
-// Why: TypedArray builtins share numeric/BigInt element conversions, backing-store accessors, SharedArrayBuffer-safe copies, and loop polling.
-//
-// What: LenWord, Poll, RelativeIndex, RelativeArg, RelativeArgAt, IsCallable, IsConstructor, Atom, ToUint8Clamp, StoreRef/OpenStoreRef, StoreRead*/StoreWrite*, Read/WriteTypedElement*, SharedFillElements, SharedCopy*, CopyTypedElements, Convert*Value, TypedArrayGet/SetElement, CompareBigInts, EqualValue, CompareTypedArrayElements, and GetMethodSymbol.
-//
-// How: Polls TermPending every 4,096 elements and routes any SharedArrayBuffer access through element-width oct_heap.shared_mem operations.
-
 import builtins.bigint
 import builtins.buffer
 import builtins.object
@@ -20,12 +14,15 @@ import obj_bigint = oct_object.bigint
 import runtime
 import std.math
 
+// TypedArray element conversions, backing-store read/write, BigInt equality/comparison, BI3 polling,
+// and symbol/constructor helpers (ECMA-262 7.1.11, 10.4.5.17, 10.4.5.18, 23.2.4).
+
 /// Converts `len` (`u64`) to a JS Number word (`Int32` when in `[0, 2^31 - 1]`, else `Double`).
 export LenWord(n: u64): word.Value {
     return value.FromNumber(Cast[f64](n))
 }
 
-/// Termination poll every 4,096 iterations: returns `word.Term` when termination is pending, else `word.Undefined`.
+/// BI3 poll every 4,096 iterations: returns `word.Term` when termination is pending, else `word.Undefined`.
 export Poll(env: mut runtime.Env, i: u64): word.Value {
     if (i & PollMask) != PollMask {
         return word.Undefined
@@ -119,19 +116,59 @@ export ToUint8Clamp(n: f64): u8 {
     return b
 }
 
-/// Backing store handle for either an unshared `ArrayBuffer` (`LayoutInt32Store`) or a `SharedArrayBuffer` (`shared_mem`).
+/// Backing store handle for an unshared `ArrayBuffer` (Heap, DataCage DataStore, or ExternalMem) or `SharedArrayBuffer`.
 export struct StoreRef {
     export is_shared: bool
     export store_idx: u32
     export store_size: u64
     export shared_off: u64
+    export backing_kind: u8
+    export data_len: u64
+    export wasm_mem_id: u32
 }
+
+const StoreKindHeap: u8 = 0
+const StoreKindShared: u8 = 1
+const StoreKindDataStore: u8 = 2
+const StoreKindExternalMem: u8 = 3
 
 /// Opens a `StoreRef` for buffer cell `buf_idx` (ArrayBuffer or SharedArrayBuffer), or `none` if empty/unbacked.
 export OpenStoreRef(env: &runtime.Env, buf_idx: u32): ?StoreRef {
     if buffer.IsSharedArrayBufferCell(env, buf_idx) {
         sv := buffer.SharedBufferView(env, buf_idx)
-        return some(StoreRef(is_shared: true, store_idx: 0, store_size: 0, shared_off: sv.offset))
+        return some(StoreRef(
+            is_shared: true,
+            store_idx: 0,
+            store_size: 0,
+            shared_off: sv.offset,
+            backing_kind: StoreKindShared,
+            data_len: sv.byte_len,
+            wasm_mem_id: 0,
+        ))
+    }
+    ext := buffer.ReadBufferExt(env, buf_idx)
+    if (ext & buffer.FlagBufferDataStore) != 0 {
+        sv := env.realm.SharedStoreView(buffer.BufferDataStoreIdx(env, buf_idx))
+        return some(StoreRef(
+            is_shared: false,
+            store_idx: 0,
+            store_size: 0,
+            shared_off: sv.offset,
+            backing_kind: StoreKindDataStore,
+            data_len: sv.byte_len,
+            wasm_mem_id: 0,
+        ))
+    }
+    if (ext & buffer.FlagBufferExternalMem) != 0 {
+        return some(StoreRef(
+            is_shared: false,
+            store_idx: 0,
+            store_size: 0,
+            shared_off: 0,
+            backing_kind: StoreKindExternalMem,
+            data_len: buffer.ArrayBufferByteLength(env, buf_idx),
+            wasm_mem_id: buffer.BufferExternalMemId(env, buf_idx),
+        ))
     }
     store_idx := buffer.BufferStoreIdx(env, buf_idx)
     if store_idx == 0 {
@@ -142,73 +179,208 @@ export OpenStoreRef(env: &runtime.Env, buf_idx: u32): ?StoreRef {
         store_idx: store_idx,
         store_size: buffer.BufferStoreSize(env, store_idx),
         shared_off: 0,
+        backing_kind: StoreKindHeap,
+        data_len: 0,
+        wasm_mem_id: 0,
     ))
 }
 
-/// Reads a byte at offset `pos` from `sr` (routing through `shared_mem` when backed by `SharedArrayBuffer`).
+/// Reads a byte at offset `pos` from `sr` (routing Shared, DataStore, ExternalMem, and Heap cleanly).
 export StoreReadByte(env: &runtime.Env, sr: &StoreRef, pos: u64): u8 {
-    if sr.is_shared {
+    if sr.backing_kind == StoreKindShared {
         return buffer.ReadSharedByte(env, sr.shared_off, pos)
+    }
+    if sr.backing_kind == StoreKindDataStore {
+        if pos >= sr.data_len {
+            return 0
+        }
+        return env.s.c.DataLoad8(sr.shared_off +% pos)
+    }
+    if sr.backing_kind == StoreKindExternalMem {
+        hooks := env.WasmHooks() else {
+            return 0
+        }
+        var b: [1]u8 = [0]
+        if !hooks.MemRead(sr.wasm_mem_id, pos, mut b[..]) {
+            return 0
+        }
+        return b[0]
     }
     return buffer.ReadByte(env, sr.store_idx, sr.store_size, pos)
 }
 
-/// Writes a byte at offset `pos` to `sr` (routing through `shared_mem` when backed by `SharedArrayBuffer`).
+/// Writes a byte at offset `pos` to `sr` (routing Shared, DataStore, ExternalMem, and Heap cleanly).
 export StoreWriteByte(env: &runtime.Env, sr: &StoreRef, pos: u64, b: u8): bool {
-    if sr.is_shared {
+    if sr.backing_kind == StoreKindShared {
         buffer.WriteSharedByte(env, sr.shared_off, pos, b)
         return true
+    }
+    if sr.backing_kind == StoreKindDataStore {
+        if pos >= sr.data_len {
+            return false
+        }
+        env.s.c.DataStore8(sr.shared_off +% pos, b)
+        return true
+    }
+    if sr.backing_kind == StoreKindExternalMem {
+        hooks := env.WasmHooks() else {
+            return false
+        }
+        src: [1]u8 = [b]
+        return hooks.MemWrite(sr.wasm_mem_id, pos, src[..])
     }
     return buffer.WriteByte(env, sr.store_idx, sr.store_size, pos, b)
 }
 
-/// Reads a little-endian `u16` at offset `pos` from `sr` (through `shared_mem` for `SharedArrayBuffer`).
+/// Reads a little-endian `u16` at offset `pos` from `sr`.
 export StoreReadU16(env: &runtime.Env, sr: &StoreRef, pos: u64): u16 {
-    if sr.is_shared {
+    if sr.backing_kind == StoreKindShared {
         return buffer.ReadSharedU16(env, sr.shared_off, pos, true)
+    }
+    if sr.backing_kind == StoreKindDataStore {
+        if pos > sr.data_len || 2 > (sr.data_len -% pos) {
+            return 0
+        }
+        return env.s.c.DataLoad16(sr.shared_off +% pos)
+    }
+    if sr.backing_kind == StoreKindExternalMem {
+        hooks := env.WasmHooks() else {
+            return 0
+        }
+        var b: [2]u8 = [0; 2]
+        if !hooks.MemRead(sr.wasm_mem_id, pos, mut b[..]) {
+            return 0
+        }
+        return u16(b[0]) | (u16(b[1]) << 8)
     }
     return buffer.ReadU16(env, sr.store_idx, sr.store_size, pos, true)
 }
 
-/// Writes a little-endian `u16` at offset `pos` to `sr` (through `shared_mem` for `SharedArrayBuffer`).
+/// Writes a little-endian `u16` at offset `pos` to `sr`.
 export StoreWriteU16(env: &runtime.Env, sr: &StoreRef, pos: u64, v: u16): bool {
-    if sr.is_shared {
+    if sr.backing_kind == StoreKindShared {
         buffer.WriteSharedU16(env, sr.shared_off, pos, v, true)
         return true
+    }
+    if sr.backing_kind == StoreKindDataStore {
+        if pos > sr.data_len || 2 > (sr.data_len -% pos) {
+            return false
+        }
+        env.s.c.DataStore16(sr.shared_off +% pos, v)
+        return true
+    }
+    if sr.backing_kind == StoreKindExternalMem {
+        hooks := env.WasmHooks() else {
+            return false
+        }
+        src: [2]u8 = [Trunc[u8](v & 0xFF), Trunc[u8]((v >> 8) & 0xFF)]
+        return hooks.MemWrite(sr.wasm_mem_id, pos, src[..])
     }
     return buffer.WriteU16(env, sr.store_idx, sr.store_size, pos, v, true)
 }
 
-/// Reads a little-endian `u32` at offset `pos` from `sr` (through `shared_mem` for `SharedArrayBuffer`).
+/// Reads a little-endian `u32` at offset `pos` from `sr`.
 export StoreReadU32(env: &runtime.Env, sr: &StoreRef, pos: u64): u32 {
-    if sr.is_shared {
+    if sr.backing_kind == StoreKindShared {
         return buffer.ReadSharedU32(env, sr.shared_off, pos, true)
+    }
+    if sr.backing_kind == StoreKindDataStore {
+        if pos > sr.data_len || 4 > (sr.data_len -% pos) {
+            return 0
+        }
+        return env.s.c.DataLoad32(sr.shared_off +% pos)
+    }
+    if sr.backing_kind == StoreKindExternalMem {
+        hooks := env.WasmHooks() else {
+            return 0
+        }
+        var b: [4]u8 = [0; 4]
+        if !hooks.MemRead(sr.wasm_mem_id, pos, mut b[..]) {
+            return 0
+        }
+        return u32(b[0]) | (u32(b[1]) << 8) | (u32(b[2]) << 16) | (u32(b[3]) << 24)
     }
     return buffer.ReadU32(env, sr.store_idx, sr.store_size, pos, true)
 }
 
-/// Writes a little-endian `u32` at offset `pos` to `sr` (through `shared_mem` for `SharedArrayBuffer`).
+/// Writes a little-endian `u32` at offset `pos` to `sr`.
 export StoreWriteU32(env: &runtime.Env, sr: &StoreRef, pos: u64, v: u32): bool {
-    if sr.is_shared {
+    if sr.backing_kind == StoreKindShared {
         buffer.WriteSharedU32(env, sr.shared_off, pos, v, true)
         return true
+    }
+    if sr.backing_kind == StoreKindDataStore {
+        if pos > sr.data_len || 4 > (sr.data_len -% pos) {
+            return false
+        }
+        env.s.c.DataStore32(sr.shared_off +% pos, v)
+        return true
+    }
+    if sr.backing_kind == StoreKindExternalMem {
+        hooks := env.WasmHooks() else {
+            return false
+        }
+        src: [4]u8 = [
+            Trunc[u8](v & 0xFF),
+            Trunc[u8]((v >> 8) & 0xFF),
+            Trunc[u8]((v >> 16) & 0xFF),
+            Trunc[u8]((v >> 24) & 0xFF),
+        ]
+        return hooks.MemWrite(sr.wasm_mem_id, pos, src[..])
     }
     return buffer.WriteU32(env, sr.store_idx, sr.store_size, pos, v, true)
 }
 
-/// Reads a little-endian `u64` at offset `pos` from `sr` (through `shared_mem` for `SharedArrayBuffer`).
+/// Reads a little-endian `u64` at offset `pos` from `sr`.
 export StoreReadU64(env: &runtime.Env, sr: &StoreRef, pos: u64): u64 {
-    if sr.is_shared {
+    if sr.backing_kind == StoreKindShared {
         return buffer.ReadSharedU64(env, sr.shared_off, pos, true)
+    }
+    if sr.backing_kind == StoreKindDataStore {
+        if pos > sr.data_len || 8 > (sr.data_len -% pos) {
+            return 0
+        }
+        return env.s.c.DataLoad64(sr.shared_off +% pos)
+    }
+    if sr.backing_kind == StoreKindExternalMem {
+        hooks := env.WasmHooks() else {
+            return 0
+        }
+        var b: [8]u8 = [0; 8]
+        if !hooks.MemRead(sr.wasm_mem_id, pos, mut b[..]) {
+            return 0
+        }
+        var out: u64 = 0
+        for k in 0..8 {
+            out = out | (u64(b[k]) << (Cast[u64](k) << 3))
+        }
+        return out
     }
     return buffer.ReadU64(env, sr.store_idx, sr.store_size, pos, true)
 }
 
-/// Writes a little-endian `u64` at offset `pos` to `sr` (through `shared_mem` for `SharedArrayBuffer`).
+/// Writes a little-endian `u64` at offset `pos` to `sr`.
 export StoreWriteU64(env: &runtime.Env, sr: &StoreRef, pos: u64, v: u64): bool {
-    if sr.is_shared {
+    if sr.backing_kind == StoreKindShared {
         buffer.WriteSharedU64(env, sr.shared_off, pos, v, true)
         return true
+    }
+    if sr.backing_kind == StoreKindDataStore {
+        if pos > sr.data_len || 8 > (sr.data_len -% pos) {
+            return false
+        }
+        env.s.c.DataStore64(sr.shared_off +% pos, v)
+        return true
+    }
+    if sr.backing_kind == StoreKindExternalMem {
+        hooks := env.WasmHooks() else {
+            return false
+        }
+        var src: [8]u8 = [0; 8]
+        for k in 0..8 {
+            src[k] = Trunc[u8]((v >> (Cast[u64](k) << 3)) & 0xFF)
+        }
+        return hooks.MemWrite(sr.wasm_mem_id, pos, src[..])
     }
     return buffer.WriteU64(env, sr.store_idx, sr.store_size, pos, v, true)
 }
@@ -337,7 +509,7 @@ export WriteTypedElementToStore(
 }
 
 /// Fills `[start_idx, end_idx)` of a SharedArrayBuffer-backed TypedArray using `oct_heap.shared_mem.Fill*`
-/// in 4,096-element chunks with periodic `TermPending` polling.
+/// in 4,096-element chunks with BI3 `TermPending` polling (`04-agents.md` 14.5).
 export SharedFillElements(
     env: &runtime.Env,
     buf_idx: u32,
@@ -403,13 +575,23 @@ export SharedFillElements(
     return word.True
 }
 
-/// True when `a_buf` and `b_buf` reference the same underlying buffer or shared backing store.
+/// True when `a_buf` and `b_buf` reference the same underlying buffer, shared store, DataStore, or external Wasm memory.
 export AreSameUnderlyingBuffer(env: &runtime.Env, a_buf: u32, b_buf: u32): bool {
     if a_buf == b_buf {
         return true
     }
-    if buffer.IsSharedArrayBufferCell(env, a_buf) && buffer.IsSharedArrayBufferCell(env, b_buf) {
+    a_sh := buffer.IsSharedArrayBufferCell(env, a_buf)
+    b_sh := buffer.IsSharedArrayBufferCell(env, b_buf)
+    if a_sh && b_sh {
         return buffer.SharedBufferStoreIdx(env, a_buf).raw == buffer.SharedBufferStoreIdx(env, b_buf).raw
+    }
+    if !a_sh && !b_sh {
+        if buffer.IsDataStoreBuffer(env, a_buf) && buffer.IsDataStoreBuffer(env, b_buf) {
+            return buffer.BufferDataStoreIdx(env, a_buf).raw == buffer.BufferDataStoreIdx(env, b_buf).raw
+        }
+        if buffer.IsExternalMemBuffer(env, a_buf) && buffer.IsExternalMemBuffer(env, b_buf) {
+            return buffer.BufferExternalMemId(env, a_buf) == buffer.BufferExternalMemId(env, b_buf)
+        }
     }
     return false
 }
@@ -427,7 +609,7 @@ SharedCopyChunk(env: &runtime.Env, dst: u64, src: u64, step: u64, elem_shift: u6
 }
 
 /// Copies `count` elements from SharedArrayBuffer `src_buf` to `dst_buf` using `oct_heap.shared_mem.Copy*`
-/// at element width in 4,096-element chunks with overlap-preserving direction and periodic `TermPending` polling.
+/// at element width in 4,096-element chunks with overlap-preserving direction and BI3 polling (`04-agents.md` 14.5).
 export SharedCopyBetweenBuffers(
     env: &runtime.Env,
     dst_buf: u32,
@@ -475,7 +657,7 @@ export SharedCopyBetweenBuffers(
 }
 
 /// Copies `count` elements inside a SharedArrayBuffer using `oct_heap.shared_mem.Copy*` at element width
-/// in 4,096-element chunks with overlap-preserving direction and periodic `TermPending` polling.
+/// in 4,096-element chunks with overlap-preserving direction and BI3 `TermPending` polling (`04-agents.md` 14.5).
 export SharedCopyByteOffsets(
     env: &runtime.Env,
     buf_idx: u32,
@@ -488,7 +670,7 @@ export SharedCopyByteOffsets(
 }
 
 /// Copies `elem_count` same-kind TypedArray elements between distinct buffers (or distinct shared slices),
-/// routing any SharedArrayBuffer side exclusively through element-width `shared_mem` helpers.
+/// routing any SharedArrayBuffer side exclusively through element-width `shared_mem` stubs (`04-agents.md` 14.3/14.5).
 export CopyTypedElements(
     env: &runtime.Env,
     dst_buf: u32,

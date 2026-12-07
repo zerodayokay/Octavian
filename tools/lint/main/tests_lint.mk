@@ -1,6 +1,6 @@
-// Why: Unit tests for the core 15 `oct_lint` workspace rules from `layout` through `module-tests`.
-// What: `MakeTestLayout`, `MakeSrc`, and 16 `test` blocks covering planted violations and passing cases for each rule.
-// How: Constructs synthetic `WorkspaceLayout` and `SourceFile` fixtures (plus temp-file contract JSON checks) to verify every sub-condition.
+// Unit tests for all 15 L0 lint rules of design/15-code-standards.md section 13 (L0-02).
+// Every rule is tested with planted violations covering each sub-condition of plan/L0.md L0-02
+// as well as clean passing cases.
 
 import std.fs
 
@@ -34,31 +34,31 @@ test "rule 1 layout: unlisted module, manifest mismatch, SC10 wasm, AS13 extern/
     CheckLayoutSourceFile(sys.arena, &layout, &sf1, no_asm.Items(), mut f1).Must()
     Assert(f1.Items().Len() == 1 && f1.Items()[0].rule == "layout")
 
-    // Module name containing `wasm` fails.
+    // Unlisted wasm module still fails check (1) (SC10 global name ban retired in L-677).
     var f2 := List[Finding].New(sys.arena)
     sf2 := MakeSrc("oct_heap", "wasm_rt", "engine/heap/wasm_rt/a.mk", "a.mk", false, false, "export Foo(): int { return 1 }\n")
     CheckLayoutSourceFile(sys.arena, &layout, &sf2, no_asm.Items(), mut f2).Must()
-    Assert(f2.Items().Len() >= 2)
+    Assert(f2.Items().Len() == 1 && f2.Items()[0].rule == "layout")
 
-    // OS `extern` outside `oct_platform.native` fails (including inside `tests_*.mk`).
+    // AS13: OS extern outside oct_platform.native fails (including inside tests_*.mk).
     var f3 := List[Finding].New(sys.arena)
     sf3 := MakeSrc("oct_heap", "cage", "engine/heap/cage/tests_cage.mk", "tests_cage.mk", true, true, "extern VirtualAlloc(): int\n")
     CheckLayoutSourceFile(sys.arena, &layout, &sf3, no_asm.Items(), mut f3).Must()
     Assert(f3.Items().Len() == 1 && f3.Items()[0].rule == "layout")
 
-    // `std.linux` import outside `oct_platform.native` fails.
+    // AS13: std.linux import outside oct_platform.native fails.
     var f3b := List[Finding].New(sys.arena)
     sf3b := MakeSrc("oct_heap", "cage", "engine/heap/cage/cage.mk", "cage.mk", false, true, "import std.linux\n")
     CheckLayoutSourceFile(sys.arena, &layout, &sf3b, no_asm.Items(), mut f3b).Must()
     Assert(f3b.Items().Len() == 1 && f3b.Items()[0].rule == "layout")
 
-    // `export extern` outside `capi`/`rt`/`hook` fails.
+    // AS13: export extern outside capi/rt/hook fails.
     var f4 := List[Finding].New(sys.arena)
     sf4 := MakeSrc("oct_heap", "cage", "engine/heap/cage/cage.mk", "cage.mk", false, true, "export extern BadExport(): void {}\n")
     CheckLayoutSourceFile(sys.arena, &layout, &sf4, no_asm.Items(), mut f4).Must()
     Assert(f4.Items().Len() == 1 && f4.Items()[0].rule == "layout")
 
-    // `export extern var` and `export extern` inside `oct_jit.rt` pass; `asm .globl` in `shared_mem` passes.
+    // AS13: export extern var and export extern inside oct_jit.rt pass; asm .globl in shared_mem passes.
     var f5 := List[Finding].New(sys.arena)
     sf5 := MakeSrc("oct_jit", "rt", "engine/jit/rt/rt.mk", "rt.mk", false, true, "export extern __jit_debug_register_code(): void {}\nexport extern var __jit_debug_descriptor: u64 = 0\n")
     CheckLayoutSourceFile(sys.arena, &layout, &sf5, no_asm.Items(), mut f5).Must()
@@ -71,7 +71,7 @@ test "rule 1 layout: unlisted module, manifest mismatch, SC10 wasm, AS13 extern/
     CheckLayoutSourceFile(sys.arena, &layout, &sf6, asm_syms.Items(), mut f6).Must()
     Assert(f6.Items().Len() == 0)
 
-    // Manifest check: planted `c_sources` in an engine member fails layout.
+    // Manifest check: planted c_sources in engine member fails CS35 & layout.
     var f7 := List[Finding].New(sys.arena)
     bad_pkg := "const Package = pkg.Package(\n    name: \"oct_heap\",\n    deps: [\n        pkg.Dep(name: \"oct_base\", path: \"../base\"),\n        pkg.Dep(name: \"oct_platform\", path: \"../platform\"),\n    ],\n    c_sources: [\n        pkg.CSource(path: \"bad.c\"),\n    ],\n    unsafe_modules: [\"cage\", \"shared_mem\"],\n    mk: \"0.6\",\n)\n"
     CheckSingleMemberManifest(sys.arena, &layout.members.Items()[1], "engine/heap/pkg.mk", bad_pkg, mut f7).Must()
@@ -129,7 +129,7 @@ test "rule 4 globals: module-level var outside L-165 places fails" (sys: &System
     CheckGlobalsFile(sys.arena, &sf_bad, mut f_bad).Must()
     Assert(f_bad.Items().Len() == 1 && f_bad.Items()[0].rule == "globals")
 
-    // Disallowed in `oct_platform.windows` (not an approved mutable global module).
+    // Disallowed in oct_platform.windows (not one of the published tables of L-165).
     var f_nat := List[Finding].New(sys.arena)
     sf_nat := MakeSrc("oct_platform", "windows", "engine/platform/windows/native.mk", "native.mk", false, true, "var bad_global: int = 0\n")
     CheckGlobalsFile(sys.arena, &sf_nat, mut f_nat).Must()
@@ -173,13 +173,13 @@ test "rule 6 todo: bare TODO, unregistered BUG, and malformed bugs.txt fail; val
     CheckTodoFile(sys.arena, &sf1, bugs.Items(), mut f1).Must()
     Assert(f1.Items().Len() == 1 && f1.Items()[0].rule == "todo")
 
-    // Unregistered bug ID fails even when paired with a valid task ID.
+    // Unregistered BUG-99 fails (even when paired with L1-10).
     var f2 := List[Finding].New(sys.arena)
     sf2 := MakeSrc("oct_heap", "halo", "engine/heap/halo/halo.mk", "halo.mk", false, false, "// TODO(L1-10, BUG-99): missing from bugs.txt\n")
     CheckTodoFile(sys.arena, &sf2, bugs.Items(), mut f2).Must()
     Assert(f2.Items().Len() == 1 && f2.Items()[0].rule == "todo")
 
-    // Registered bug ID, task ID, and hole ID pass.
+    // Registered BUG-7, task L1-10, and hole MKH-41 pass.
     var f3 := List[Finding].New(sys.arena)
     sf3 := MakeSrc("oct_heap", "halo", "engine/heap/halo/halo.mk", "halo.mk", false, false, "// TODO(BUG-7): ok\n// TODO(L1-10): ok\n// TODO(MKH-41): ok\n")
     CheckTodoFile(sys.arena, &sf3, bugs.Items(), mut f3).Must()
@@ -258,7 +258,7 @@ test "rule 10 invariant-marks: source scan, panics JSON, L-319 contracts, and co
     CheckInvariantMarksSource(sys.arena, &sf_ok, mut f_ok).Must()
     Assert(f_ok.Items().Len() == 0)
 
-    // Contract-clause check through `CheckInvariantMarksFromPanicsJson` using temp files.
+    // L-319 contract test through CheckInvariantMarksFromPanicsJson using temp files.
     tmp_dir := fs.TempDir(sys.arena, sys.io).Must()
     root := JoinPath(sys.arena, tmp_dir, "oct_lint_l319_test").Must()
     mod_dir := JoinPath(sys.arena, root, "m").Must()
@@ -311,7 +311,7 @@ test "rule 11 exports: multi-line raw pointer, mk query sig JSON, aliased perime
     CheckExportSigJson(sys.arena, &qi, sig_json, mut acc_sig).Must()
     Assert(acc_sig.findings.Items().Len() == 1 && acc_sig.findings.Items()[0].rule == "exports")
 
-    // Aliased import of a raw-signature perimeter export by a non-perimeter module fails.
+    // Aliased import of raw-signature perimeter export by non-perimeter module fails SX4.
     var acc_p := ExportsAcc(raw_perim_exports: List[RawPerimExport].New(sys.arena), query_items: List[ExportQueryItem].New(sys.arena), findings: List[Finding].New(sys.arena))
     sf_perim := MakeSrc("oct_heap", "cage", "engine/heap/cage/cage.mk", "cage.mk", false, true, "/// Raw helper.\nexport RawAddr(): *u8 { Panic(\"x\") }\n")
     CheckExportsFile(sys.arena, &sf_perim, mut acc_p).Must()
@@ -350,7 +350,7 @@ test "rule 12 gen-leaf: a struct its own gen json.Codec line targets passes, any
 }
 
 test "rule 13 lock-table: unmarked, unknown, or stopword lock fails; listed lock and fn param pass" (sys: &System) {
-    agents_md := "## Lock Hierarchy\n| Rank | Lock | Where | Taken under it |\n|---|---|---|---|\n| 2 | The process code-space lock | `oct_platform.vm` | None |\n| leaf | The carrier table's `Mutex` | `oct_platform.vm` | Only Mk |\n"
+    agents_md := "### 13.3 Locks (CS18)\n| Rank | Lock | Where | Taken under it | Evidence |\n|---|---|---|---|---|\n| 2 | The process code-space lock | `oct_platform.vm` | None | L-166 |\n| leaf | The carrier table's `Mutex` | `oct_platform.vm` | Only Mk | L-154 |\n"
     rows := ParseLockTable(sys.arena, agents_md) else { Panic("oom") }
 
     // Unmarked lock field fails.

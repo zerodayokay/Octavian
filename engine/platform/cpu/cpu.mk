@@ -1,6 +1,7 @@
-// Why: Exposes the host processor's x86-64 feature level and individual ISA extensions so JIT compilers emit only supported encodings.
-// What: `Layer`, `FeatureSet`, `Feature`, `FeatureSet.Has`, and `Read`.
-// How: Reads `cpuid` leaves and `xgetbv` XCR0 via inline `asm` once per engine (avoiding hypervisor exits on hot paths), then decodes baseline, `v2`, and `v3` levels purely without module-level state.
+// The CPU feature set (12-jit.md 3.4, J9; L4-03; L-159, L-258): one reader of `cpuid` and `xgetbv` by inline `asm`
+// (L-159), written as Mk's own `Cpuid` example (doc/reference.md "Inline assembly"@cc2eefa1), and a pure decode of
+// what it read into the levels the JIT compiles for. `octavian`'s root task calls `Read` once per engine and hands the
+// set to compiles through each cluster's record; nothing here is a module-level variable (L-108, L-165).
 
 import oct_base.bits
 
@@ -9,23 +10,29 @@ export Layer(): int {
     return 1 + bits.Layer()
 }
 
-/// The feature set a cluster's compiles assume: the x86-64 baseline (SSE2), `v2` (SSE3, SSSE3,
+/// The feature set a cluster's compiles assume (12-jit.md 3.4): the x86-64 baseline (SSE2), `v2` (SSE3, SSSE3,
 /// SSE4.1, SSE4.2, POPCNT) or `v3` (`v2` and AVX, AVX2, BMI1, BMI2, LZCNT, FMA, with the OS saving YMM state). Each
-/// level holds the one below it. AVX-512 is not a target level.
+/// level holds the one below it. AVX-512 is never a level in 1.0 (L-061, L-130).
 export enum FeatureSet: u8 {
     /// x86-64 with SSE2, which every x86-64 processor has.
     Baseline
-    /// x86-64-v2 extensions.
+    /// x86-64-v2's extensions of 12-jit.md 3.4.
     V2
-    /// x86-64-v3 extensions.
+    /// x86-64-v3's extensions of 12-jit.md 3.4.
     V3
 }
 
-/// An extension an encoder form requires: the encoder asserts it against the code object's
-/// feature set before emitting the form. FMA is omitted because no FMA form is emitted.
+/// An extension one of the encoder's forms needs (12-jit.md J9): the encoder asserts it against the code object's
+/// feature set before it emits the form. There is no FMA feature, since the encoder has no FMA form (J9, L-130).
 export enum Feature: u8 {
-    /// SSE4.1 (`roundsd`, `pblendvb`, `pminsd`, `pmaxsd`).
+    /// SSE3 (`movddup`).
+    Sse3
+    /// SSSE3 (`pshufb`, `palignr`, `pabsb/w/d`, `pmaddubsw`, `pmulhrsw`).
+    Ssse3
+    /// SSE4.1 (`roundsd`, `pblendvb`, `pminsd`, `pmaxsd`, `ptest`, `pmovsx/zx`, `pextr/pinsr`; L-303 (4)).
     Sse41
+    /// SSE4.2 (`pcmpgtq`).
+    Sse42
     /// POPCNT.
     Popcnt
     /// LZCNT (without it `F3 0F BD` decodes as `bsr`, a different result).
@@ -40,11 +47,11 @@ export enum Feature: u8 {
     Avx2
 }
 
-// Feature.Level is the lowest level holding f: SSE4.1 and POPCNT belong to `v2`, the rest to `v3`.
-// Every feature is listed, so a new one must be given its level.
+// Feature.Level is the level that first holds f: SSE3, SSSE3, SSE4.1, SSE4.2 and POPCNT are `v2`'s,
+// the rest `v3`'s (12-jit.md 3.4). Every feature is listed, so a new one must be given its level.
 Feature.Level(self): FeatureSet {
     return match self {
-        .Sse41 | .Popcnt { FeatureSet.V2 }
+        .Sse3 | .Ssse3 | .Sse41 | .Sse42 | .Popcnt { FeatureSet.V2 }
         .Lzcnt | .Bmi1 | .Bmi2 | .Avx | .Avx2 { FeatureSet.V3 }
     }
 }
@@ -104,7 +111,7 @@ AllOf(word: u32, bits: u32): bool {
     return (word & bits) == bits
 }
 
-// Decode maps `ids` to a FeatureSet. `v3` is refused unless `v2` holds, every `v3` bit is set, and
+// Decode is the feature set ids show (12-jit.md 3.4). `v3` is refused unless `v2` holds, every `v3` bit is set and
 // XCR0 shows the OS saving SSE and YMM state, so a processor with AVX under an OS that does not save YMM gets `v2`.
 // Pure; O(1).
 Decode(ids: Ids): FeatureSet {
@@ -144,7 +151,7 @@ Xcr0(): u64 {
 
 // ReadIds reads the processor's ids: `cpuid` leaves 0, 1, 7 and 80000000h, 80000001h when they exist, and XCR0 when
 // the OS enabled XSAVE. At most five `cpuid`s and one `xgetbv`, but `cpuid` exits to the hypervisor in a virtual
-// machine, so it stays off hot paths and is read once per engine.
+// machine, so it stays off every hot path: `octavian`'s root task reads once per engine (L-258).
 ReadIds(): Ids {
     l0 := Cpuid(0, 0)
     l1 := if l0.a >= LeafFeatures { Cpuid(LeafFeatures, 0).c } else { 0 }
@@ -155,7 +162,7 @@ ReadIds(): Ids {
     return Ids(max_leaf: l0.a, leaf1_ecx: l1, leaf7_ebx: l7, max_ext: e0.a, ext1_ecx: e1, xcr0: xcr)
 }
 
-/// The feature set of the processor this runs on: `Decode(ReadIds())`. No precondition; `cpuid`
+/// The feature set of the processor this runs on (12-jit.md 3.4): `Decode(ReadIds())`. No precondition; `cpuid`
 /// exists on every x86-64 processor. Not for a hot path (ReadIds).
 export Read(): FeatureSet {
     return Decode(ReadIds())

@@ -1,7 +1,3 @@
-// Why: Win64 Helios activations hold tagged closures and live GC slots in native frames that must be validated, snapshotted, and rewritten in place across GC.
-// What: `HeliosDefaultRoots`, `LiveHeliosFrames`, `HeliosRootVisitor`, `StageHeliosDefaultRoots`, `WalkOwnedHeliosRoots`, `LiveNativeFrameMap`, `StageVariableStackMap`, `LiveNativeMapProvider`, `WalkLiveNativeChain`, `SnapshotLiveNativeRoots`, `WriteBackLiveNativeRoots`, `CheckLiveHeliosColdExit`, and `WalkLiveHeliosRoots`.
-// How: binary-searches pre-validated `StackMaps` tables by return-PC offset and walks `rbp` chains bounded by the live stack and `EntryRecord.start_rbp`.
-
 import cx
 import oct_platform.vm
 import std.raw
@@ -16,7 +12,10 @@ const HeliosDefaultKindShift: int = 28
 const HeliosNativeWordBytes: u64 = 8
 const HeliosLimitReserveBytes: u64 = 56
 
-// Validate and the three cold return PCs share the sole closure stack map.
+/// CT1.4 native frame descriptor kind for compiled WebAssembly functions (`plan/W1.md`, `L-677`).
+export const FrameKindWasm: u32 = 6
+
+// L-484 and L-490: Validate and the three cold return PCs share the sole CT1.5 closure map.
 const HeliosDefaultSites: int = 4
 const HeliosDefaultMapAt: int = 1 + 2 * HeliosDefaultSites
 const HeliosDefaultMapWords: int = HeliosDefaultMapAt + 2
@@ -145,7 +144,7 @@ impl HeliosRootVisitor for HeliosPreflightVisitor {
     }
 }
 
-/// Variable-length stack-map entry for one compiled Glint, Helios, or SharedStubs code extent.
+/// Variable-length CT1.5 stack-map entry for one compiled Glint, Helios, SharedStubs, or Wasm code extent (`O11`, `L-677`).
 export view struct LiveNativeFrameMap {
     export table: &trusted.CodeTable
     export range: vm.CodeRange
@@ -153,9 +152,10 @@ export view struct LiveNativeFrameMap {
     export smap_words: []u32
 }
 
-/// Validates a variable-length `StackMaps` table for one compiled code extent.
+/// Validates a variable-length CT1.5 `StackMaps` table for one compiled code extent (`O11`, `L-677`).
 /// Checks ascending safepoint PCs within `[0, range.end - range.start)`, valid map bounds, and 8-byte aligned
-/// negative `rbp` spill/closure offsets (`<= -24`), without panicking on malformed input (G1).
+/// negative `rbp` spill/closure offsets (`<= -16` for Wasm frames below `[rbp - 8]` descriptor, `<= -24` for
+/// JS frames), without panicking on malformed input (G1).
 export StageVariableStackMap(
     table: &trusted.CodeTable,
     owned: vm.CodeRange,
@@ -164,7 +164,7 @@ export StageVariableStackMap(
 ): ?LiveNativeFrameMap from table, words {
     if owned.start == 0 || owned.start >= owned.end || owned.end - owned.start > 0xFFFF_FFFF ||
         owned.code_index > trusted.CodeIndexMask || owned.code_index >= table.CommittedLen() ||
-        (frame_kind != 1 && frame_kind != 2 && frame_kind != 4) || words.Len() == 0 {
+        (frame_kind != 1 && frame_kind != 2 && frame_kind != 4 && frame_kind != FrameKindWasm) || words.Len() == 0 {
         return none
     }
     n := Cast[int](words[0])
@@ -172,6 +172,7 @@ export StageVariableStackMap(
         return none
     }
     span := owned.end - owned.start
+    max_slot_offset := if frame_kind == FrameKindWasm { -i64(HeliosDefaultHeaderAbove) } else { -i64(HeliosDefaultClosureBelow) }
     var prev: u32 = 0
     for i in 0..n {
         pc := words[1 + i]
@@ -189,7 +190,7 @@ export StageVariableStackMap(
         }
         for k in 0..count {
             slot := DecodeMapSlot(words[m + 1 + k])
-            if (slot.rbp_offset & 7) != 0 || slot.rbp_offset > -i64(HeliosDefaultClosureBelow) {
+            if (slot.rbp_offset & 7) != 0 || slot.rbp_offset > max_slot_offset {
                 return none
             }
         }
@@ -236,7 +237,9 @@ ExpectedCodeKindForFrame(frame_kind: u32): u8 {
     return match frame_kind {
         1 { trusted.CodeKindGlintFn }
         2 { trusted.CodeKindHeliosFn }
-        _ { trusted.CodeKindSharedStubs }
+        4 { trusted.CodeKindSharedStubs }
+        6 { trusted.CodeKindWasmFn }
+        _ { trusted.CodeKindFree }
     }
 }
 
@@ -251,7 +254,7 @@ NativeSlotAddr(rbp: u64, rbp_offset: i64, floor: u64): ?u64 {
     return some(rbp - below)
 }
 
-/// Static lookup provider for variable-length `StackMaps` during native stack walking (zero allocation).
+/// Static lookup provider for variable-length CT1.5 `StackMaps` during native stack walking (zero allocation; `[B-7]`).
 export interface LiveNativeMapProvider {
     LookupFrameMap(&self, got: &vm.CodeRange, descriptor: u64, code_table: &trusted.CodeTable): ?LiveNativeFrameMap from self, code_table
 }
@@ -269,7 +272,7 @@ impl LiveNativeMapProvider for SliceNativeMapProvider {
 }
 
 /// Walks the full `cx.entry_top` -> `prev_entry_top` nested activation chain and every native `rbp` -> `[rbp+0]`
-/// frame chain using variable-length `StackMaps`.
+/// frame chain using variable-length `StackMaps` (`O11`, CT1.4, CT1.5, CT3.2, CT3.3, CT3.5).
 /// Performs a read-only preflight over the entire VM and native stacks before visiting or rewriting any root.
 export WalkLiveNativeChain[V: RootVisitor + HeliosRootVisitor](
     c: &cx.Cx,
@@ -323,7 +326,7 @@ impl HeliosRootVisitor for NativeWriteBackVisitor {
     }
 }
 
-/// Validates and snapshots all live native Helios stack-map roots across the full `cx.entry_top` chain into `out`.
+/// Validates and snapshots all live native Helios stack-map roots across the full `cx.entry_top` chain into `out` (`[B-7]`).
 /// Zero heap allocation for map lookup via `P: LiveNativeMapProvider`. Returns `Ok(true)` on success, `Ok(false)` on OOM,
 /// or `WalkError` if the native entry/frame chain is corrupt.
 export SnapshotLiveNativeRoots[P: LiveNativeMapProvider](
@@ -345,7 +348,7 @@ export SnapshotLiveNativeRoots[P: LiveNativeMapProvider](
     return !snap.oom
 }
 
-/// Writes relocated GC root words from `words` back into the live native Helios stack slots in place.
+/// Writes relocated GC root words from `words` back into the live native Helios stack slots in place (`[B-7]`).
 export WriteBackLiveNativeRoots[P: LiveNativeMapProvider](
     c: &cx.Cx,
     code_table: &trusted.CodeTable,
@@ -400,7 +403,7 @@ WalkNativeChainPass[P: LiveNativeMapProvider, V: HeliosRootVisitor](
                 fail BrokenEntryChain(entry_record: entry)
             }
             obj := code_table.GetCodeObject(got.code_index) else { fail BrokenEntryChain(entry_record: entry) }
-            // Verified Glint native frames (`frame_kind == 1`) hold all JS roots in `VmStack` Lumen cells
+            // `[B-7]`: verified Glint native frames (`frame_kind == 1`) hold all JS roots in VmStack Lumen cells
             // (zero native spill roots); validate CodeTable object + descriptor and step past cleanly.
             frame_kind := Trunc[u32](hdr.descriptor >> HeliosDefaultKindShift)
             if frame_kind == 1 {
@@ -415,6 +418,19 @@ WalkNativeChainPass[P: LiveNativeMapProvider, V: HeliosRootVisitor](
                 continue
             }
             m := provider.LookupFrameMap(&got, hdr.descriptor, code_table) else {
+                // Wasm frames (`FrameKindWasm == 6`) with zero spilled GC roots (e.g., pure numeric Wasm calling
+                // a JS import) register no `StackMaps` entry; validate CodeTable object + descriptor and step cleanly.
+                if frame_kind == FrameKindWasm {
+                    if hdr.descriptor != ((u64(FrameKindWasm) << HeliosDefaultKindShift) | u64(got.code_index)) ||
+                        obj.Kind() != trusted.CodeKindWasmFn || obj.CodeIndex() != got.code_index ||
+                        obj.EntryAddr() != got.start {
+                        fail BrokenEntryChain(entry_record: entry)
+                    }
+                    min_rbp = cur_rbp + HeliosDefaultHeaderAbove
+                    cur_rbp = hdr.caller_rbp
+                    cur_pc = hdr.return_pc
+                    continue
+                }
                 fail BrokenEntryChain(entry_record: entry)
             }
             if raw.Addr(raw.Of(m.table)) != raw.Addr(raw.Of(code_table)) ||
@@ -508,7 +524,7 @@ ValidateAndWalkLiveHelios[V: RootVisitor + HeliosRootVisitor](c: &cx.Cx, vs: mut
     if record.env != env_addr || frame.function >= code_table.CommittedLen() {
         fail BrokenEntryChain(entry_record: entry)
     }
-    // Nested activations or multi-frame `rbp` chains delegate to the full variable-depth native chain walker.
+    // Nested activations or multi-frame rbp chains delegate to the full variable-depth native chain walker (`O11`).
     if visit && (record.prev_entry_top != 0 || (c.exit_fp != 0 && u64(c.exit_fp) < entry && entry - u64(c.exit_fp) != FirstGlintEntryRbpGap)) {
         m0 := LiveNativeFrameMap(table: code_table, range: frame.roots.owned, frame_kind: Trunc[u32](HeliosDefaultFrameKind), smap_words: frame.roots.words[..])
         m1 := LiveNativeFrameMap(table: code_table, range: frame.ray, frame_kind: 4, smap_words: frame.ray_maps[..])

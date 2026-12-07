@@ -165,7 +165,7 @@ LiveTierOnBudget(ctx: uint, cx_ref: mut cx.Cx, fn_idx: u32) {
     })
 }
 
-// Lock-free O(1) live JIT entry : ZERO spinlock and ZERO linear `st.fns` scan!
+// Lock-free O(1) live JIT entry (`O11`): ZERO spinlock and ZERO linear `st.fns` scan!
 // Dispatches Glint & OSR via the lightweight GPR-only `EntryRoute` (saving 320B XMM save/restore traffic),
 // and Helios / agent-overlay entries via the full XMM `EntryRoute`.
 LiveTierEnter(ctx: uint, env: mut runtime.Env, code_addr: uint, fp: u64): word.Value {
@@ -184,7 +184,7 @@ LiveTierEnter(ctx: uint, env: mut runtime.Env, code_addr: uint, fp: u64): word.V
     kind := fn_entry.Kind()
     code_idx := fn_entry.CodeIndex()
     target_u64 := u64(code_addr)
-    // Fast Path 0 ( / CT8.1 / L6-15): agent-owned Helios overlay takes precedence over cluster code
+    // Fast Path 0 (`[B-4]` / CT8.1 / L6-15): agent-owned Helios overlay takes precedence over cluster code
     // whenever `target_u64` is either the overlay address directly or the cluster function's entry address
     // (e.g., `EmitGlintCallDirect` overlay bail -> `CallGeneric` -> `EnterJit`), routing through `entry_route_full`
     // to preserve Win64 `xmm6..xmm15`. Foreign agents' overlay addresses still fail closed (`EntInternal`).
@@ -211,7 +211,7 @@ LiveTierEnter(ctx: uint, env: mut runtime.Env, code_addr: uint, fp: u64): word.V
         _ = st.helios_entries.FetchAdd(1, atomic.Relaxed)
         return CallWin64Route(Trunc[uint](full), env, Trunc[uint](ov_addr), fp)
     }
-    // Fast Path 1: Cluster-wide Glint function or Glint OSR entry -> full Win64 EntryRoute (, preserving
+    // Fast Path 1: Cluster-wide Glint function or Glint OSR entry -> full Win64 EntryRoute (`[B-11]`, preserving
     // Win64 `xmm6..xmm15` so direct Glint->Helios O1/O2 calls in `EmitGlintCallDirect` are XMM-safe).
     if kind == trusted.CodeKindFnGlint && !st.IsCodeRetiredLockFree(code_idx) {
         if env.s.agent_cx.code_table == 0 {
@@ -273,7 +273,7 @@ LiveTierEnter(ctx: uint, env: mut runtime.Env, code_addr: uint, fp: u64): word.V
                 if env.s.agent_cx.shape_table == 0 {
                     env.s.agent_cx.shape_table = Trunc[uint](env.ss.Table().TableBase())
                 }
-                // defense-in-depth (B1, B2): if the Helios OSR code object's realm dep is already `DepInvalid`,
+                // W2C defense-in-depth (B1, B2): if the Helios OSR code object's realm dep is already `DepInvalid`,
                 // retire/clear this stale OSR slot immediately and restore live Glint OSR (or return `word.Fallback`
                 // to resume Ray cleanly without calling already-retired Helios code).
                 if env.realm.ReadCodeDep(osr_h.code_index) == protector.DepInvalid {
@@ -319,7 +319,7 @@ LiveTierEnter(ctx: uint, env: mut runtime.Env, code_addr: uint, fp: u64): word.V
     return EntInternal(env)
 }
 
-// Lock-free O(1) OSR entry lookup : matches Glint multi-PC OSR or Helios single-header `pc` OSR.
+// Lock-free O(1) OSR entry lookup (`O11`, `O12B`): matches Glint multi-PC OSR or Helios single-header `pc` OSR.
 LiveTierOsrEntry(ctx: uint, cx_ref: &cx.Cx, fn_idx: u32, pc: u32): uint {
     _ = cx_ref
     if Target.os != Os.Windows || Target.arch != Arch.X64 || ctx == 0 || (ctx & 7) != 0 {
@@ -481,7 +481,7 @@ LiveTierWorkerStep(ctx: uint): bool {
     }
 }
 
-// Zero-allocation `stack.LiveNativeMapProvider` over `LiveTierState` : serves real variable-length
+// Zero-allocation `stack.LiveNativeMapProvider` over `LiveTierState` (`[B-7]`): serves real variable-length
 // `LiveHeliosFn.smap_words` for every active Helios function and `ray_maps` for per-region `EnterRay`/`EnterNative`.
 impl stack.LiveNativeMapProvider for LiveTierState {
     LookupFrameMap(&self, got: &vm.CodeRange, descriptor: u64, code_table: &trusted.CodeTable): ?stack.LiveNativeFrameMap from self, code_table {
@@ -509,6 +509,19 @@ impl stack.LiveNativeMapProvider for LiveTierState {
                 if rs.native_range.start == got.start && rs.native_range.end == got.end &&
                     rs.native_range.cluster_id == got.cluster_id && rs.native_range.code_index == got.code_index {
                     return stack.StageVariableStackMap(code_table, rs.native_range, 4, self.native_maps[..])
+                }
+            }
+            return none
+        }
+        if kind == WasmFrameKind {
+            for i in 0..self.wasm.code_objects.Len() {
+                co := &self.wasm.code_objects[i]
+                if co.retired || co.smap_words.Len() == 0 {
+                    continue
+                }
+                if co.range.start == got.start && co.range.end == got.end &&
+                    co.range.cluster_id == got.cluster_id && co.range.code_index == got.code_index {
+                    return stack.StageVariableStackMap(code_table, co.range, WasmFrameKind, co.smap_words)
                 }
             }
             return none

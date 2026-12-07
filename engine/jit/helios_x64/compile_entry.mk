@@ -1,4 +1,4 @@
-// Helios x86-64 frame/parameter/shim helpers and public `Compile*Pipeline*` entry points (, split from `compile_pipeline.mk`).
+// Helios x86-64 frame/parameter/shim helpers and public `Compile*Pipeline*` entry points (`O12B`, split from `compile_pipeline.mk`).
 
 import helios
 import helios_ir
@@ -245,7 +245,7 @@ PipeEmitShimCall(abi: helios_ir.Abi, frame: &masm.Frame, code: mut masm_x64.Asm,
 }
 
 // Scans `f` for frame requirements: outgoing staging words, static RSP aux scratch area, 256-bit YMM usage,
-// and megamorphic property probes that can consume `const_realm_id` .
+// and megamorphic property probes that can consume `const_realm_id` (`W4A`).
 struct PipeScanInfo {
     js_call_words: int
     has_call_js: bool
@@ -483,6 +483,10 @@ CompileSelectedPipelineWithGlobals(a: &Arena, g: &helios_ir.Graph, lf: &helios_i
 }
 
 CompileSelectedPipelineWithRealm(a: &Arena, g: &helios_ir.Graph, lf: &helios_ir.MachFunc, la: &helios_ir.MachAlloc, opts: CompilePipelineOptions, work: int, global_sets: []PipeGlobalSetFast, const_realm_id: u32): layout.CompileError!CompiledPipelineCode from a {
+    return try CompileSelectedPipelineWithWasm(a, g, lf, la, opts, work, global_sets, const_realm_id, PipeNoWasmCalls[..])
+}
+
+CompileSelectedPipelineWithWasm(a: &Arena, g: &helios_ir.Graph, lf: &helios_ir.MachFunc, la: &helios_ir.MachAlloc, opts: CompilePipelineOptions, work: int, global_sets: []PipeGlobalSetFast, const_realm_id: u32, wasm_calls: []PipeWasmCallFast): layout.CompileError!CompiledPipelineCode from a {
     if opts.default_entry && opts.abi != helios_ir.Abi.Win64 {
         fail helios_ir.UnsupportedError()
     }
@@ -490,7 +494,7 @@ CompileSelectedPipelineWithRealm(a: &Arena, g: &helios_ir.Graph, lf: &helios_ir.
         fail helios_ir.UnsupportedError()
     }
     isel := try IselRun(g, lf, la, opts.features, a)
-    enc := try CompileEmitIselWithRealm(a, g, &isel.func, &isel.alloc, opts, global_sets, const_realm_id)
+    enc := try CompileEmitIselWithWasm(a, g, &isel.func, &isel.alloc, opts, global_sets, const_realm_id, wasm_calls)
     IselOut(func: sf, alloc: sa) := isel
     return CompiledPipelineCode(
         bytes: enc.bytes,
@@ -516,14 +520,19 @@ CompileSelectedPipelineWithRealm(a: &Arena, g: &helios_ir.Graph, lf: &helios_ir.
 
 /// Compiles an IR graph `g` through the selected Helios O1/O2 x86-64 pipeline (`compile_pipeline.mk`).
 export CompileGraphPipeline(a: &Arena, g: mut helios_ir.Graph, ledger: &helios.ReprLedger, opts: CompilePipelineOptions): layout.CompileError!CompiledPipelineCode from a {
+    return try CompileGraphPipelineWithWasm(a, g, ledger, opts, PipeNoWasmCalls[..])
+}
+
+/// Compiles an IR graph `g` with optional `PipeWasmCallFast` direct-call hints (`W1L`).
+export CompileGraphPipelineWithWasm(a: &Arena, g: mut helios_ir.Graph, ledger: &helios.ReprLedger, opts: CompilePipelineOptions, wasm_calls: []PipeWasmCallFast): layout.CompileError!CompiledPipelineCode from a {
     match opts.mode {
         .O1 {
             p := try helios.HeliosO1Run(a, g, opts.abi, opts.limits, ledger, opts.step_budget)
-            return try CompileSelectedPipeline(a, &*g, try p.Func(), try p.Alloc(), opts, p.Work())
+            return try CompileSelectedPipelineWithWasm(a, &*g, try p.Func(), try p.Alloc(), opts, p.Work(), PipeNoGlobalSets[..], 0, wasm_calls)
         }
         .O2 {
             p := try helios.HeliosO2Run(a, g, opts.abi, opts.limits, ledger, opts.step_budget)
-            return try CompileSelectedPipeline(a, &*g, try p.Func(), try p.Alloc(), opts, p.Work())
+            return try CompileSelectedPipelineWithWasm(a, &*g, try p.Func(), try p.Alloc(), opts, p.Work(), PipeNoGlobalSets[..], 0, wasm_calls)
         }
     }
 }
@@ -582,7 +591,7 @@ export CompileGraphPipelineWithSpectre(a: &Arena, g: mut helios_ir.Graph, ledger
     return try CompileGraphPipelineWithRealm(a, g, ledger, opts, 0)
 }
 
-/// Compiles an IR graph `g` through Helios O1/O2 x86-64 codegen with Spectre options and compile-time `const_realm_id` .
+/// Compiles an IR graph `g` through Helios O1/O2 x86-64 codegen with Spectre options and compile-time `const_realm_id` (`W4A`).
 export CompileGraphPipelineWithRealm(a: &Arena, g: mut helios_ir.Graph, ledger: &helios.ReprLedger, opts: CompilePipelineSpectreOptions, const_realm_id: u32): layout.CompileError!CompiledPipelineCode from a {
     base := opts.base
     pipe_opts := helios.PipelineOptions(spectre_index_mask: opts.spectre_index_mask)
@@ -609,7 +618,7 @@ export CompileInlineBytecodePipelineWithSpectre[L: helios.BuildLowering + Plain,
 }
 
 /// Compiles bytecode `input` through `InlinePass` + O1/O2 with a live `PeaLayout` (e.g. `helios.ShapePeaLayout`)
-/// and Spectre options .
+/// and Spectre options (`O12B`).
 export CompileInlineBytecodePipelineWithPea[L: helios.BuildLowering + Plain, C: helios.InlineCallees, V: helios.ValidityCells + Plain, P: helios.PeaLayout + Plain](
     a: &Arena, input: &helios.CompileInput, inner: L, callees: &C, cells: V, pea_lay: P,
     fn_index: u32, start_pc: u32, opts: CompilePipelineSpectreOptions,
@@ -618,7 +627,7 @@ export CompileInlineBytecodePipelineWithPea[L: helios.BuildLowering + Plain, C: 
 }
 
 // Packs immutable ordinary-object `total_words = u8(inline_cap + internal_words)` (1..=255, `internal_words == 0`)
-// into bits 32..39 of every live `Op.AllocObject.imm` right before x64 ISel , so `PipeEmitAllocInline`
+// into bits 32..39 of every live `Op.AllocObject.imm` right before x64 ISel (`W2B`), so `PipeEmitAllocInline`
 // skips `CxShapeTable` loads and emits straight-line unrolled `undefined` fills.
 PipePackAllocObjectSizes(g: mut helios_ir.Graph, shapes: ?&shape.ShapeSpace): layout.CompileError!void {
     ss := shapes else { return }
@@ -644,7 +653,7 @@ PipePackAllocObjectSizes(g: mut helios_ir.Graph, shapes: ?&shape.ShapeSpace): la
     }
 }
 
-/// Compiles bytecode `input` through `InlinePass` + O1/O2 with `PeaLayout` and inline `Mutable` `SetGlobal` fast-path hints .
+/// Compiles bytecode `input` through `InlinePass` + O1/O2 with `PeaLayout` and inline `Mutable` `SetGlobal` fast-path hints (`[B-11]`).
 export CompileInlineBytecodePipelineWithGlobals[L: helios.BuildLowering + Plain, C: helios.InlineCallees, V: helios.ValidityCells + Plain, P: helios.PeaLayout + Plain](
     a: &Arena, input: &helios.CompileInput, inner: L, callees: &C, cells: V, pea_lay: P,
     fn_index: u32, start_pc: u32, opts: CompilePipelineSpectreOptions, global_sets: []PipeGlobalSetFast,
@@ -653,7 +662,7 @@ export CompileInlineBytecodePipelineWithGlobals[L: helios.BuildLowering + Plain,
 }
 
 /// Compiles bytecode `input` through `InlinePass` + O1/O2 with `PeaLayout`, `SetGlobal` hints, and optional
-/// `ShapeSpace` for constant-size inline `AllocObject` packing .
+/// `ShapeSpace` for constant-size inline `AllocObject` packing (`W2B`).
 export CompileInlineBytecodePipelineWithShapes[L: helios.BuildLowering + Plain, C: helios.InlineCallees, V: helios.ValidityCells + Plain, P: helios.PeaLayout + Plain](
     a: &Arena, input: &helios.CompileInput, inner: L, callees: &C, cells: V, pea_lay: P, shapes: ?&shape.ShapeSpace,
     fn_index: u32, start_pc: u32, opts: CompilePipelineSpectreOptions, global_sets: []PipeGlobalSetFast,
@@ -661,10 +670,21 @@ export CompileInlineBytecodePipelineWithShapes[L: helios.BuildLowering + Plain, 
     return try CompileInlineBytecodePipelineWithRealm(a, input, inner, callees, cells, pea_lay, shapes, fn_index, start_pc, opts, global_sets, 0)
 }
 
-/// Compiles bytecode `input` through `InlinePass` + O1/O2 with `ShapeSpace` and compile-time `const_realm_id` .
+/// Compiles bytecode `input` through `InlinePass` + O1/O2 with `ShapeSpace` and compile-time `const_realm_id` (`W4A`).
 export CompileInlineBytecodePipelineWithRealm[L: helios.BuildLowering + Plain, C: helios.InlineCallees, V: helios.ValidityCells + Plain, P: helios.PeaLayout + Plain](
     a: &Arena, input: &helios.CompileInput, inner: L, callees: &C, cells: V, pea_lay: P, shapes: ?&shape.ShapeSpace,
     fn_index: u32, start_pc: u32, opts: CompilePipelineSpectreOptions, global_sets: []PipeGlobalSetFast, const_realm_id: u32,
+): layout.CompileError!CompiledPipelineCode from a {
+    return try CompileInlineBytecodePipelineWithWasm(
+        a, input, inner, callees, cells, pea_lay, shapes, fn_index, start_pc, opts, global_sets, const_realm_id, PipeNoWasmCalls[..],
+    )
+}
+
+/// Compiles bytecode `input` through `InlinePass` + O1/O2 with `ShapeSpace`, `const_realm_id`, and direct Wasm fast-call hints (`W1L`).
+export CompileInlineBytecodePipelineWithWasm[L: helios.BuildLowering + Plain, C: helios.InlineCallees, V: helios.ValidityCells + Plain, P: helios.PeaLayout + Plain](
+    a: &Arena, input: &helios.CompileInput, inner: L, callees: &C, cells: V, pea_lay: P, shapes: ?&shape.ShapeSpace,
+    fn_index: u32, start_pc: u32, opts: CompilePipelineSpectreOptions, global_sets: []PipeGlobalSetFast, const_realm_id: u32,
+    wasm_calls: []PipeWasmCallFast,
 ): layout.CompileError!CompiledPipelineCode from a {
     base := opts.base
     pipe_opts := helios.PipelineOptions(spectre_index_mask: opts.spectre_index_mask)
@@ -676,7 +696,7 @@ export CompileInlineBytecodePipelineWithRealm[L: helios.BuildLowering + Plain, C
             )
             try PipePackAllocObjectSizes(mut g, shapes)
             deps_copy := try PipeCopyDeps(a, p.Deps())
-            var out := try CompileSelectedPipelineWithRealm(a, &g, try p.Func(), try p.Alloc(), base, p.Work(), global_sets, const_realm_id)
+            var out := try CompileSelectedPipelineWithWasm(a, &g, try p.Func(), try p.Alloc(), base, p.Work(), global_sets, const_realm_id, wasm_calls)
             out.inline_functions = try PipeInlineFunctions(a, fn_index, p.Frames())
             out.deps = deps_copy
             return out
@@ -691,7 +711,7 @@ export CompileInlineBytecodePipelineWithRealm[L: helios.BuildLowering + Plain, C
             }
             try PipePackAllocObjectSizes(mut g, shapes)
             deps_copy := try PipeCopyDeps(a, p.Deps())
-            var out := try CompileSelectedPipelineWithRealm(a, &g, try p.Func(), try p.Alloc(), base, p.Work(), global_sets, const_realm_id)
+            var out := try CompileSelectedPipelineWithWasm(a, &g, try p.Func(), try p.Alloc(), base, p.Work(), global_sets, const_realm_id, wasm_calls)
             out.inline_functions = try PipeInlineFunctions(a, fn_index, p.Frames())
             out.deps = deps_copy
             return out
@@ -700,7 +720,7 @@ export CompileInlineBytecodePipelineWithRealm[L: helios.BuildLowering + Plain, C
 }
 
 /// Compiles a Helios OSR entry starting at loop header `loop_pc` from live Lumen frame cells (`Op.OsrValue`),
-/// using the standard `default_entry` + `dep_entry` prologue so `EnterJitOsr` enters Helios O1/O2 directly .
+/// using the standard `default_entry` + `dep_entry` prologue so `EnterJitOsr` enters Helios O1/O2 directly (`O12B`).
 export CompileOsrBytecodePipelineWithPea[S: helios.LowSource + Plain, V: helios.ValidityCells + Plain, P: helios.PeaLayout + Plain](
     a: &Arena, input: &helios.CompileInput, src: S, cells: V, pea_lay: P,
     fn_index: u32, loop_pc: u32, opts: CompilePipelineSpectreOptions,
@@ -708,7 +728,7 @@ export CompileOsrBytecodePipelineWithPea[S: helios.LowSource + Plain, V: helios.
     return try CompileOsrBytecodePipelineWithGlobals(a, input, src, cells, pea_lay, fn_index, loop_pc, opts, PipeNoGlobalSets[..])
 }
 
-/// Compiles a Helios OSR entry with `PeaLayout` and inline `Mutable` `SetGlobal` fast-path hints .
+/// Compiles a Helios OSR entry with `PeaLayout` and inline `Mutable` `SetGlobal` fast-path hints (`[B-11]`).
 export CompileOsrBytecodePipelineWithGlobals[S: helios.LowSource + Plain, V: helios.ValidityCells + Plain, P: helios.PeaLayout + Plain](
     a: &Arena, input: &helios.CompileInput, src: S, cells: V, pea_lay: P,
     fn_index: u32, loop_pc: u32, opts: CompilePipelineSpectreOptions, global_sets: []PipeGlobalSetFast,
@@ -716,7 +736,7 @@ export CompileOsrBytecodePipelineWithGlobals[S: helios.LowSource + Plain, V: hel
     return try CompileOsrBytecodePipelineWithShapes(a, input, src, cells, pea_lay, none, fn_index, loop_pc, opts, global_sets)
 }
 
-/// Compiles a Helios OSR entry with `PeaLayout`, `SetGlobal` hints, and optional `ShapeSpace` .
+/// Compiles a Helios OSR entry with `PeaLayout`, `SetGlobal` hints, and optional `ShapeSpace` (`W2B`).
 export CompileOsrBytecodePipelineWithShapes[S: helios.LowSource + Plain, V: helios.ValidityCells + Plain, P: helios.PeaLayout + Plain](
     a: &Arena, input: &helios.CompileInput, src: S, cells: V, pea_lay: P, shapes: ?&shape.ShapeSpace,
     fn_index: u32, loop_pc: u32, opts: CompilePipelineSpectreOptions, global_sets: []PipeGlobalSetFast,
@@ -724,10 +744,21 @@ export CompileOsrBytecodePipelineWithShapes[S: helios.LowSource + Plain, V: heli
     return try CompileOsrBytecodePipelineWithRealm(a, input, src, cells, pea_lay, shapes, fn_index, loop_pc, opts, global_sets, 0)
 }
 
-/// Compiles a Helios OSR entry with `ShapeSpace` and compile-time `const_realm_id` .
+/// Compiles a Helios OSR entry with `ShapeSpace` and compile-time `const_realm_id` (`W4A`).
 export CompileOsrBytecodePipelineWithRealm[S: helios.LowSource + Plain, V: helios.ValidityCells + Plain, P: helios.PeaLayout + Plain](
     a: &Arena, input: &helios.CompileInput, src: S, cells: V, pea_lay: P, shapes: ?&shape.ShapeSpace,
     fn_index: u32, loop_pc: u32, opts: CompilePipelineSpectreOptions, global_sets: []PipeGlobalSetFast, const_realm_id: u32,
+): layout.CompileError!CompiledPipelineCode from a {
+    return try CompileOsrBytecodePipelineWithWasm(
+        a, input, src, cells, pea_lay, shapes, fn_index, loop_pc, opts, global_sets, const_realm_id, PipeNoWasmCalls[..],
+    )
+}
+
+/// Compiles a Helios OSR entry with `ShapeSpace`, `const_realm_id`, and direct Wasm fast-call hints (`W1L`).
+export CompileOsrBytecodePipelineWithWasm[S: helios.LowSource + Plain, V: helios.ValidityCells + Plain, P: helios.PeaLayout + Plain](
+    a: &Arena, input: &helios.CompileInput, src: S, cells: V, pea_lay: P, shapes: ?&shape.ShapeSpace,
+    fn_index: u32, loop_pc: u32, opts: CompilePipelineSpectreOptions, global_sets: []PipeGlobalSetFast, const_realm_id: u32,
+    wasm_calls: []PipeWasmCallFast,
 ): layout.CompileError!CompiledPipelineCode from a {
     var g := helios_ir.Graph.New(a)
     b0 := try g.AddBlock()
@@ -736,7 +767,7 @@ export CompileOsrBytecodePipelineWithRealm[S: helios.LowSource + Plain, V: helio
     b.SetSpectreMask(opts.spectre_index_mask)
     try b.Enter(b0)
     // Use `Op.Param` for the outer header cells (matching `Builder.EnterDefault`) so `bta_exit` emits
-    // `RecipeTag.Keep` for `OuterArgc` and `ExitEncode` admits every OSR deopt exit cleanly .
+    // `RecipeTag.Keep` for `OuterArgc` and `ExitEncode` admits every OSR deopt exit cleanly (`[B-11]`).
     callee := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamClosure, helios_ir.NoInputs)
     nt := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamNewTarget, helios_ir.NoInputs)
     argc := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Word64, helios_ir.ParamArgc, helios_ir.NoInputs)
@@ -775,19 +806,19 @@ export CompileOsrBytecodePipelineWithRealm[S: helios.LowSource + Plain, V: helio
         .O1 {
             p := try helios.HeliosO1RunWithOptions(a, mut g, base.abi, base.limits, &ledger, pipe_opts, base.step_budget)
             try PipePackAllocObjectSizes(mut g, shapes)
-            try CompileSelectedPipelineWithRealm(a, &g, try p.Func(), try p.Alloc(), base, p.Work() + build_work, global_sets, const_realm_id)
+            try CompileSelectedPipelineWithWasm(a, &g, try p.Func(), try p.Alloc(), base, p.Work() + build_work, global_sets, const_realm_id, wasm_calls)
         }
         .O2 {
             p := try helios.HeliosO2RunWithOptionsAndPea(a, mut g, base.abi, base.limits, &ledger, pea_lay, pipe_opts, base.step_budget)
             try PipePackAllocObjectSizes(mut g, shapes)
-            try CompileSelectedPipelineWithRealm(a, &g, try p.Func(), try p.Alloc(), base, p.Work() + build_work, global_sets, const_realm_id)
+            try CompileSelectedPipelineWithWasm(a, &g, try p.Func(), try p.Alloc(), base, p.Work() + build_work, global_sets, const_realm_id, wasm_calls)
         }
     }
     out.deps = deps_copy
     return out
 }
 
-// ---- Lazy Exit Rematerialization for FrameState-Only `BoxIndex` / `BoxInt32` ----
+// ---- Lazy Exit Rematerialization for FrameState-Only `BoxIndex` / `BoxInt32` (`W4A`) ----
 
 view struct PipeLazyBoxPlan {
     boxes: []PipeLazyBox
@@ -842,7 +873,7 @@ PipeLazyExitFirstFs(op: MopX64): ?int {
 
 // Identifies single-block FrameState-only `BoxInt32`/`BoxIndex` instructions whose output is never read outside
 // early FrameState operands of supported `InstExit` sites and never crosses a safepoint/call, so x64 codegen
-// omits the hot-path `BoxMacro` and rematerializes it strictly inside per-exit cold trampolines .
+// omits the hot-path `BoxMacro` and rematerializes it strictly inside per-exit cold trampolines (`W4A`).
 PipeAnalyzeLazyBoxes(
     a: &Arena,
     f: &helios_ir.MachFunc,
@@ -1162,7 +1193,7 @@ PipeExitLabelFor(ctx: mut PipeEmitCtx, ii: u32, is_shape: bool): layout.CompileE
     return tramp
 }
 
-// Emits one cold exit rematerialization trampoline for sunk FrameState-only `BoxInt32`/`BoxIndex` values .
+// Emits one cold exit rematerialization trampoline for sunk FrameState-only `BoxInt32`/`BoxIndex` values (`W4A`).
 // Preserves `r11d` (failing `shape_id` for A-22) whenever `s.is_shape` is true.
 PipeEmitLazyExitStub(ctx: mut PipeEmitCtx, s: &PipeLazyExitStub) {
     e := mut ctx.code.enc

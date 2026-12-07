@@ -1,7 +1,3 @@
-// Why: entering a cluster requires assembling a private heap, shape space, verifier hooks, builtins, and host natives in order.
-// What: ClusterVerifyHooks, Cluster.Enter, and Cluster.EnterWithSlot.
-// How: binds the agent Cx to a nursery/old-space allocator and ShapeSpace, installs builtin and host natives, initializes realm 1, and verifies the trusted census on exit.
-
 import oct_base.hash
 import oct_exec.agents
 import oct_exec.builtins.collections
@@ -32,7 +28,12 @@ import oct_platform.vm
 import std.atomic
 import stdrt = std.runtime
 
-// Instance types: cell rows first, then each owning module rows.
+// Entering a cluster's one agent at L1 (06 section 2; L-109, L-282): the agent's heap over the cluster's cage and
+// trusted space, the cluster's shape space on its trusted allocator, the instance-type table with every L1 row, the
+// verifier hooks composed over the object-side checks, and realm 1. Mirrors `string.RunOnHeap` and the runtime
+// tests' environment, which are its test-only forms.
+
+// Instance types (O9, O10): the cell rows, then each owning module's rows (L1-20, L1-22, L1-27; objects-closures Q1).
 NewInstanceTypes(): vm.Error!trusted.InstanceTypeTable {
     var types := try trusted.InstanceTypeTable.NewDefault()
     onerr types.Release()
@@ -45,9 +46,9 @@ NewInstanceTypes(): vm.Error!trusted.InstanceTypeTable {
     return types
 }
 
-// VerifyHooks.check_object over a `trusted.VerifyContext` word: each object-side structure check in
+// VerifyHooks.check_object over a `trusted.VerifyContext` word (L-282, dict Q6): each object-side structure check in
 // turn, the first failure's code winning. Each passes a cell that is not its structure.
-// OCT: string validation that needs the cluster secret joins when VerifyContext carries it.
+// OCT: T9 to T14's string check needs the cluster secret in VerifyContext (heap-access ruling 3); it joins then.
 CheckObject(ctx: uint, idx: u32): u32 {
     return CheckObjectMode(ctx, idx, true)
 }
@@ -68,7 +69,7 @@ CheckObjectMode(ctx: uint, idx: u32, follow: bool): u32 {
     if code2 != cx.CheckPassed {
         return code2
     }
-    // BG1 and BG2: no leading zero limb, no negative zero, the limb count within the limit.
+    // BG1 and BG2 (01 section 9): no leading zero limb, no negative zero, the limb count within the limit (L-409).
     return trusted.VerifyCheckCell(ctx, idx, bigint.CheckBigIntCell)
 }
 
@@ -77,23 +78,23 @@ ShapeChecksum(ctx: uint, shape_id: u32): u64 {
     return shape.ShapeChecksumHook(trusted.VerifyContextShapes(ctx), shape_id)
 }
 
-/// The verifier hooks a cluster's HV1-lite runs with: context `ctx` is a live `trusted.VerifyContext`'s word.
+/// The verifier hooks a cluster's HV1-lite runs with (L-282): context `ctx` is a live `trusted.VerifyContext`'s word.
 export ClusterVerifyHooks(ctx: uint): cx.VerifyHooks {
     return cx.VerifyHooks(ctx: ctx, shape_checksum: some(ShapeChecksum), check_object: some(CheckObject), check_shape: none)
 }
 
-/// Enters the cluster's agent ('s inside face): builds its heap, shape space, instance types, verifier
+/// Enters the cluster's agent (06 section 2's inside face): builds its heap, shape space, instance types, verifier
 /// hooks and realm over the cluster's cage and trusted space, runs `body` with them and `ctx`, then frees every
-/// image the agent's scripts made and releases the rest. `seed` fixes the cluster secret (`--seed`). The
-/// census of the cluster's trusted allocator, less what the shape space keeps on purpose, is returned: no
+/// image the agent's scripts made and releases the rest. `seed` fixes the cluster secret (`--seed`, 18 1.2). The
+/// census of the cluster's trusted allocator, less what the shape space keeps on purpose (AL8), is returned: no
 /// leak is 0 blocks.
 export Cluster.Enter[C](mut self, e: &Engine, a: &Arena, seed: ?u64, ctx: mut C, body: InsideBody[C]): EnterError!trusted.LeakCensus {
     return try self.EnterWith(e, a, seed, none, ctx, body)
 }
 
 Cluster.EnterWith[C](mut self, e: &Engine, a: &Arena, seed: ?u64, ext_req: ?&atomic.Atomic[u32], ctx: mut C, body: InsideBody[C]): EnterError!trusted.LeakCensus {
-    // The agent's block: its Cx after the poke record, reached through the block's views. Unpublished:
-    // the cluster's one agent at L1 has no registry slot another task could poke it through.
+    // The agent's block (CT1, L-352): its Cx after the poke record, reached through the block's views. Unpublished:
+    // the cluster's one agent at L1 has no registry slot another task could poke it through (06 section 2).
     var blk := try trusted.AgentBlock.NewUnpublished()
     defer {
         _ = blk.Free()
@@ -101,7 +102,7 @@ Cluster.EnterWith[C](mut self, e: &Engine, a: &Arena, seed: ?u64, ext_req: ?&ato
     return try self.EnterWithBlock(e, a, SecretOf(seed), ext_req, mut blk, ctx, body)
 }
 
-/// Enters an agent bound to `slot` at `slot_gen` so watchdog deadlines and interrupts can poke its gate.
+/// Enters an agent bound to `slot` at `slot_gen` so watchdog deadlines and interrupts can poke its gate (L3-51).
 export Cluster.EnterWithSlot[C](
     mut self,
     e: &Engine,
@@ -236,12 +237,12 @@ EnterWithSpace[C](
     var views := blk.Split()
     pk := views.AgentPoke()
     agent_cx := views.CxMut()
-    // No nursery block is open: the first allocation's slow path takes one through the agent's nursery.
+    // No nursery block is open: the first allocation's slow path takes one through the agent's nursery (L-394).
     agent_cx.cage_base = c.ObjBase()
     agent_cx.agent_id = InsideAgent
-    // Copy the run stress word from the cluster checks record into cx.stress.
+    // L-394 (7): the run's stress word, from the checks slot's record that only the checking roots fill (L-111).
     agent_cx.stress = e.Options().checks.stress
-    // The agent's one nursery, which both heap views hold (StrHeap, ObjectHeap); its blocks go back to the pool
+    // The agent's one nursery (NU1), which both heap views hold (StrHeap, ObjectHeap); its blocks go back to the pool
     // at the agent's end.
     var nursery := halo.Nursery.New(a, InsideAgent)
     defer {
@@ -265,7 +266,7 @@ EnterWithSpace[C](
     var vs := try stack.VmStack.New(stack.DefaultVmStackReserveBytes, stack.DefaultVmStackInitCommitBytes)
     defer vs.Release()
     vs.Own(cfg.c_id, InsideAgent)
-    // The views pair the Cx and the token by construction, so the start is refused only for a forged pair.
+    // The views pair the Cx and the token by construction, so the start is refused only for a forged pair (L-390).
     if !runtime.StartAgentLimits(mut *agent_cx, pk, &vs) {
         fail vm.Unsupported
     }
@@ -279,7 +280,7 @@ EnterWithSpace[C](
     }
     var agent := try shape.AgentShapes.New(&talloc, &state, InsideAgent)
     defer agent.Release()
-    // The agent's one old allocator and its one old-space cycle: every old placement of the agent goes
+    // The agent's one old allocator and its one old-space cycle (OS2; H5's Q1): every old placement of the agent goes
     // through `old`, and its private large cells through `large`; released after the cycle, in reverse order.
     var old := halo.OldAllocator.New(a, InsideAgent, 1)
     defer old.Close()
@@ -356,12 +357,12 @@ EnterWithSpace[C](
     names.search = wk.Get(symbol.WellKnownId.Search)
     names.split = wk.Get(symbol.WellKnownId.Split)
     names.unscopables = wk.Get(symbol.WellKnownId.Unscopables)
-    // The cluster's native functions, one consecutive table: the builtins' (install.Natives), then the
+    // The cluster's native functions (L-293), one consecutive table: the builtins' (install.Natives), then the
     // host's (host.mk), whose indexes HostNative offsets.
-    // OCT: host natives are registered once at agent entry.
+    // OCT: registered at the agent's entry, which is once per cluster at L1 (integrate-shell Q3).
     var fns := List[runtime.NativeFn].New(a)
     for f in install.Natives {
-        try fns.Push(f)
+        try fns.Push(WrapNative(f))
     }
     for f in HostNatives {
         try fns.Push(f)
@@ -375,7 +376,7 @@ EnterWithSpace[C](
         hi = hi +% 1
     }
     natives := try runtime.RegisterNatives(mut *code_table, fns.Items())
-    // Realm 1 intrinsics and global properties from the builtin table.
+    // Realm 1's intrinsics and global properties from the builtin table (13 1.1, BI1; L1-111).
     var ih := InstallHeap(s: mut s, ss: &ss, atoms: &atoms, names: &names, well_known: &wk, natives: natives, types: &types, subspace: r1.Subspace())
     try install.Install(mut ih, &ss, &types, mut r1)
     var out := List[u8].New(a)

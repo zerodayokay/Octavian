@@ -1,8 +1,10 @@
-// Why: Provides Intel-syntax formatting helpers and independent commutativity/symmetry predicates for the vector disassembly harness.
-// What: `VecOpNames`..`ShiftXNames`, `Commutes`, `Symmetric`, `ShortSwap`, `Listing.VMn`/`X`/`VMem`, `VecOpPtr`, `VecUnLens`, `Stripped`, and `VecInstructions`.
-// How: Encodes `llvm-objdump` access-size keywords (`qword ptr`, `xmmword ptr`, `ymmword ptr`), strips trailing `#` shuffle comments, and duplicates commutativity knowledge independently of `vec_ops.mk`.
+// The vector forms' expected text for the 12-jit.md 3.12 harness (tests_vec_disasm.mk), in llvm-objdump's Intel
+// syntax as probed on llvm-objdump 21.1.8 (status L3-PF1): a VEX form's mnemonic takes a `v`; a 256-bit register
+// is `ymm`; a memory operand's keyword is its access size (`qword ptr` for a double, `xmmword ptr` for 128 bits,
+// `ymmword ptr` for 256); vector immediates print unsigned; `cmp*` prints its predicate in the mnemonic; legacy
+// `pblendvb` prints its implicit `xmm0`; shuffles carry a `# ...` comment, which StripComments drops.
 
-const VecOpNames: [83]str = [
+const VecOpNames: [112]str = [
     "addsd", "subsd", "mulsd", "divsd", "minsd", "maxsd", "sqrtsd", "cvtsd2ss",
     "addss", "subss", "mulss", "divss", "minss", "maxss", "sqrtss", "cvtss2sd",
     "addpd", "subpd", "mulpd", "divpd", "minpd", "maxpd", "andpd", "andnpd", "orpd", "xorpd", "unpcklpd", "unpckhpd",
@@ -12,39 +14,56 @@ const VecOpNames: [83]str = [
     "punpcklbw", "punpcklwd", "punpckldq", "punpcklqdq", "punpckhbw", "punpckhwd", "punpckhdq", "punpckhqdq",
     "psllw", "pslld", "psllq", "psrlw", "psrld", "psrlq", "psraw", "psrad", "pminsd", "pmaxsd",
     "pmulld", "packusdw", "pminub", "pmaxub", "pcmpeqq",
+    "paddsb", "paddsw", "paddusb", "paddusw", "psubsb", "psubsw", "psubusb", "psubusw",
+    "pavgb", "pavgw", "pmullw", "pmulhw", "pmulhuw", "pmaddwd", "pmulhrsw", "pmaddubsw", "pmuldq",
+    "pminsw", "pmaxsw", "pminsb", "pmaxsb", "pminuw", "pmaxuw", "pminud", "pmaxud",
+    "pcmpgtq", "unpcklps", "unpckhps", "pshufb",
 ]
-const VecUnNames: [11]str = ["sqrtpd", "sqrtps", "cvtps2pd", "cvtpd2ps", "cvtdq2pd", "cvtpd2dq", "cvttpd2dq", "cvtdq2ps", "cvtps2dq", "cvttps2dq", "ucomisd"]
+const VecUnNames: [23]str = [
+    "sqrtpd", "sqrtps", "cvtps2pd", "cvtpd2ps", "cvtdq2pd", "cvtpd2dq", "cvttpd2dq",
+    "cvtdq2ps", "cvtps2dq", "cvttps2dq", "ucomisd", "ucomiss",
+    "pabsb", "pabsw", "pabsd", "movddup",
+    "pmovsxbw", "pmovsxwd", "pmovsxdq", "pmovzxbw", "pmovzxwd", "pmovzxdq", "ptest",
+]
 const VecMoveNames: [8]str = ["movsd", "movss", "movapd", "movupd", "movaps", "movups", "movdqa", "movdqu"]
 const VecShufNames: [3]str = ["pshufd", "pshuflw", "pshufhw"]
 const VecShiftNames: [10]str = ["psllw", "pslld", "psllq", "psrlw", "psrld", "psrlq", "psraw", "psrad", "psrldq", "pslldq"]
-const VecCmpSuffixes: [3]str = ["pd", "ps", "sd"]
+const VecCmpSuffixes: [4]str = ["pd", "ps", "sd", "ss"]
 const CmpPredNames: [8]str = ["eq", "lt", "le", "unord", "neq", "nlt", "nle", "ord"]
 const VecMaskNames: [3]str = ["movmskpd", "movmskps", "pmovmskb"]
 const VecExtractNames: [2]str = ["vextractf128", "vextracti128"]
-const VecBcastNames: [5]str = ["vbroadcastsd", "vpbroadcastd", "vpbroadcastq", "vbroadcastss", "vpbroadcastb"]
+const VecBcastNames: [6]str = ["vbroadcastsd", "vpbroadcastd", "vpbroadcastq", "vbroadcastss", "vpbroadcastb", "vpbroadcastw"]
+const VecBinImmNames: [6]str = ["shufps", "shufpd", "palignr", "pblendw", "blendps", "blendpd"]
 const ShiftXNames: [4]str = ["", "shlx", "sarx", "shrx"]
 
 // The counts of each operation enum, to sweep them by tag.
-const VecOpCount: int = 83
-const VecUnCount: int = 11
+const VecOpCount: int = 112
+const VecUnCount: int = 23
 const VecMoveCount: int = 8
 const VecShiftCount: int = 10
+const VecCmpCount: int = 4
+const VecBcastCount: int = 6
+const VecBinImmCount: int = 6
 
 // The keyword of a memory operand by access size.
 const BytePtr: str = "byte ptr "
+const WordPtr: str = "word ptr "
 const DwordPtr: str = "dword ptr "
 const QwordPtr: str = "qword ptr "
 const XmmwordPtr: str = "xmmword ptr "
 const YmmwordPtr: str = "ymmword ptr "
 
 // Commutes is true when op's two sources commute: bitwise, or IEEE arithmetic up to which NaN payload a lane returns
-// when both are NaN, which no program observes. Written from each instruction's operation in the
+// when both are NaN, which no program observes (12-jit.md J6). Written from each instruction's operation in the
 // Intel SDM, apart from the encoder's FComm flags, so that the expected text checks them (Harness.VexOp).
 Commutes(op: VecOp): bool {
     return match op {
         .Addpd | .Mulpd | .Andpd | .Orpd | .Xorpd | .Addps | .Mulps | .Andps | .Orps | .Xorps { true }
         .Paddb | .Paddw | .Paddd | .Paddq | .Pmuludq | .Pand | .Por | .Pxor | .Pcmpeqb | .Pcmpeqw | .Pcmpeqd { true }
         .Pminsd | .Pmaxsd | .Pmulld | .Pminub | .Pmaxub | .Pcmpeqq { true }
+        .Paddsb | .Paddsw | .Paddusb | .Paddusw | .Pavgb | .Pavgw { true }
+        .Pmullw | .Pmulhw | .Pmulhuw | .Pmaddwd | .Pmulhrsw | .Pmuldq { true }
+        .Pminsw | .Pmaxsw | .Pminsb | .Pmaxsb | .Pminuw | .Pmaxuw | .Pminud | .Pmaxud { true }
         _ { false }
     }
 }
@@ -140,7 +159,9 @@ VecUnLens(op: VecUn, l: VecLen): (d: VecLen, s: VecLen) {
 VecUnPtr(op: VecUn, l: VecLen): str {
     return match op.Info().shape {
         ShapeHalfSrc { HalfPtr(l) }
-        ShapeScalar { QwordPtr }
+        ShapeScalar64 { QwordPtr }
+        ShapeScalar32 { DwordPtr }
+        ShapeDup64 { if l == VecLen.L256 { YmmwordPtr } else { QwordPtr } }
         _ { VecPtr(l) }
     }
 }

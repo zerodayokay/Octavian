@@ -1,7 +1,3 @@
-// Why: First-Helios forced deoptimization needs tests for args-only frame reconstruction, save-area validation, exit link security, and ResumeInRay.
-// What: Tests for ReconstructExitFrame, StageFirstHeliosDeoptBundle, LockInstalledExitLink, and ResumeInRay.
-// How: Verifies overflow argument shifting across arity boundaries, constant blinding of guard/fold values, alignment checks on ExitSaveArea, and DepInvalid rejection.
-
 import glint
 import helios
 import helios_ir
@@ -183,7 +179,7 @@ test "L3 FirstHeliosDeopt staged native code seals guarded SX15 body and rejects
     Assert(bytes.Len() > 0 && storage.Len() > bytes.Len() &&
         native.exit_return > 0 && native.resume_return > native.exit_return &&
         native.validate_return > native.resume_return && native.detour_jump > native.validate_return)
-    // Neither guard target 17 nor fast result 36 may appear in clear in staged bytes or the blinded pool.
+    // SX15: neither guard target 17 nor fast result 36 appears in clear in staged bytes or blinded pool.
     Assert(!masm.HasScriptConstant(storage, word.BoxInt32(DeoptGuardTarget), masm.Width.W64))
     Assert(!masm.HasScriptConstant(storage, word.BoxInt32(DeoptFoldResult), masm.Width.W64))
     Assert(native.Relocs().Len() == 12)
@@ -342,7 +338,7 @@ test "L3 FirstHeliosDeopt installed exit link rejects DepUnvalidated, wrong exit
     owner := StageActiveHeliosRealmDep(a, mut env, index, image).Must()
     (owner: live_opt, refusal: live_why) := InstallFirstHeliosDeopt(a, a, mut cc, &inst, owner, plan, 1)
     var installed := live_opt else {
-        Assert((Target.os != Os.Windows || Target.arch != Arch.X64 || !vm.QuerySupported()) && live_why.Must() == layout.CompileErrorKind.Unsupported)
+        Assert(!vm.QuerySupported() && live_why.Must() == layout.CompileErrorKind.Unsupported)
         cc.Release()
         inst.Release()
         return
@@ -529,7 +525,7 @@ RematTestBuildStream(
     // Wrap in ExitTable header: count=1 (u32 LE), offset[0]=8 (u32 LE).
     b := body.Items()
     var out := a.Slice[u8](8 + b.Len()) else {
-        // INVARIANT test-alloc: test arena has headroom for 1-entry exit table
+        // INVARIANT DEOPT-TEST: synthetic test arena has ample capacity for a 1-entry ExitTable header
         Assert(false)
         return body.Done()[0..0]
     }

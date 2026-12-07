@@ -1,9 +1,3 @@
-// Why: Realm initialization and code generators need structured descriptors for all ECMAScript intrinsics and global object bindings.
-//
-// What: Layer, AttrBuiltin, AttrAccessorBuiltin, AttrFixed, Form, IntrinsicRow, PropValue, PropKey, Prop, PropRow, ArrayUnscopablesNames, Intrinsics, and Globals.
-//
-// How: Defines table constructors and constant arrays Intrinsics and Globals in ascending IntrinsicId order for compile-time parity checks.
-
 import builtins
 import builtins.array
 import builtins.atomics
@@ -29,6 +23,7 @@ import builtins.string
 import builtins.symbol
 import builtins.temporal
 import builtins.typedarray
+import builtins.wasm
 import oct_object.cell
 import oct_object.realm
 import oct_object.shape
@@ -38,7 +33,7 @@ import stdmath = std.math
 
 /// Layer witness for workspace dependency checks.
 export Layer(): int {
-    return 1 + builtins.Layer() + array.Layer() + atomics.Layer() + bigint.Layer() + buffer.Layer() + collections.Layer() + date.Layer() + dispose.Layer() + errors.Layer() + function.Layer() + global.Layer() + intl.Layer() + iterator.Layer() + json.Layer() + math.Layer() + number.Layer() + object.Layer() + promise.Layer() + proxy.Layer() + regexp.Layer() + shadowrealm.Layer() + string.Layer() + symbol.Layer() + temporal.Layer() + typedarray.Layer() + oct_sym.Layer()
+    return 1 + builtins.Layer() + array.Layer() + atomics.Layer() + bigint.Layer() + buffer.Layer() + collections.Layer() + date.Layer() + dispose.Layer() + errors.Layer() + function.Layer() + global.Layer() + intl.Layer() + iterator.Layer() + json.Layer() + math.Layer() + number.Layer() + object.Layer() + promise.Layer() + proxy.Layer() + regexp.Layer() + shadowrealm.Layer() + string.Layer() + symbol.Layer() + temporal.Layer() + typedarray.Layer() + wasm.Layer() + oct_sym.Layer()
 }
 
 /// The attributes of a builtin method, of a constructor's global binding and of `constructor` (ECMA-262 18):
@@ -51,23 +46,23 @@ export const AttrAccessorBuiltin: u8 = shape.AttrConfigurable
 /// No attribute: a constructor's `prototype`, and the global `NaN`, `Infinity` and `undefined`.
 export const AttrFixed: u8 = 0
 
-/// How an intrinsic object is constructed.
+/// What an intrinsic is made as (13 1.1, O10).
 export enum Form {
     /// An object of instance type `instance_type` (cell.Instance*).
     Object(instance_type: u16)
-    /// A builtin function: its `name` and `length` (ECMA-262 18), the native entrypoint its calls reach,
-    /// and whether it is a constructor.
+    /// A builtin function: its `name` and `length` (ECMA-262 18), the native its calls reach (13 1.1's
+    /// implementation column, L1-65's native form), and whether it is a constructor.
     Function(name: str, length: u8, call: runtime.NativeFn, constructor: bool)
 }
 
-/// One intrinsic object: the row makes intrinsic `id`, its `[[Prototype]]` an intrinsic or null.
+/// One intrinsic object: the row makes intrinsic `id` (L-171), its `[[Prototype]]` an intrinsic or null.
 export struct IntrinsicRow {
     export id: realm.IntrinsicId
     export proto: ?realm.IntrinsicId
     export form: Form
 }
 
-/// A property's value.
+/// A property's value (13 1.1).
 export enum PropValue {
     /// Another intrinsic of the same realm.
     Intrinsic(id: realm.IntrinsicId)
@@ -76,7 +71,7 @@ export enum PropValue {
     /// `undefined`.
     Undefined
     /// A builtin method: a builtin function object, no constructor, named as its property, calling native `call`,
-    /// of `length`; `polls` when its loop grows with its input.
+    /// of `length`; `polls` when its loop grows with its input (1.4, BI3).
     Method(call: runtime.NativeFn, length: u8, polls: bool)
     /// A String: the error prototypes' `name` and `message`, or `[Symbol.toStringTag]` data values.
     String(s: str)
@@ -269,9 +264,12 @@ Global(name: str, target: realm.IntrinsicId): Prop {
     return Prop(key: PropKey.Name(name: name), attrs: AttrBuiltin, value: PropValue.Intrinsic(id: target))
 }
 
-/// The intrinsics a realm makes, in ascending intrinsic number with no number twice:
-/// every slot in realm.IntrinsicId is covered in 1:1 parity.
-/// Every function intrinsic names its own native entrypoint.
+/// The intrinsics a realm makes, in ascending intrinsic number with no number twice (L-171; the generator checks): those
+/// whose builtins exist at the build's milestone (10a, L-145; BI1). A number not here is not made, and its slot of the
+/// realm's intrinsic table stays empty; the generator checks that no prototype, property or global names one. A
+/// family's milestone adds its intrinsics' rows (L3: BigInt, Reflect, RegExp, the collections, buffers and typed
+/// arrays; L6: SharedArrayBuffer). `%Iterator.prototype%` is made without its `Iterator` constructor (L3), since L1's
+/// iterator prototypes inherit from it. Every function intrinsic names its native (L1-65), so none calls another's.
 export const Intrinsics: []IntrinsicRow = [
     IntrinsicRow(id: realm.IntrinsicId.ObjectProto, proto: none, form: Form.Object(instance_type: cell.InstanceOrdinary)),
     Ctor(realm.IntrinsicId.Object, "Object", 1, object.ObjectNative),
@@ -347,7 +345,7 @@ export const Intrinsics: []IntrinsicRow = [
     // ECMA-262 25.1.6, 25.1.4: %ArrayBuffer.prototype% and %ArrayBuffer%.
     Ord(realm.IntrinsicId.ArrayBufferProto, realm.IntrinsicId.ObjectProto),
     Ctor(realm.IntrinsicId.ArrayBuffer, "ArrayBuffer", 1, buffer.ArrayBufferConstructor),
-    // ECMA-262 25.2.5, 25.2.3: %SharedArrayBuffer.prototype% and %SharedArrayBuffer% (gated on cluster shared_memory).
+    // ECMA-262 25.2.5, 25.2.3: %SharedArrayBuffer.prototype% and %SharedArrayBuffer% (gated on cluster shared_memory, SX18).
     Ord(realm.IntrinsicId.SharedArrayBufferProto, realm.IntrinsicId.ObjectProto),
     Ctor(realm.IntrinsicId.SharedArrayBuffer, "SharedArrayBuffer", 1, buffer.SharedArrayBufferConstructor),
     // ECMA-262 25.3.4, 25.3.2: %DataView.prototype% and %DataView%.
@@ -443,12 +441,30 @@ export const Intrinsics: []IntrinsicRow = [
     Ord(realm.IntrinsicId.ShadowRealmProto, realm.IntrinsicId.ObjectProto),
     Ctor(realm.IntrinsicId.ShadowRealm, "ShadowRealm", 0, shadowrealm.ShadowRealmConstructorNative),
     NonCtor(realm.IntrinsicId.WrappedFunctionCall, "", 0, shadowrealm.WrappedFunctionCallNative),
-    // Proposal Shared Structs: %SharedArray% constructor (`experimental_structs` only).
+    // Proposal Shared Structs (`04 5.1`, `L6-28`): %SharedArray% constructor (`experimental_structs` only).
     Ctor(realm.IntrinsicId.SharedArray, "SharedArray", 1, atomics.SharedArrayConstructor),
+    // WebAssembly JS API (W1D, L-677): namespace, host constructors, and Error subclasses.
+    Ord(realm.IntrinsicId.WebAssembly, realm.IntrinsicId.ObjectProto),
+    Ord(realm.IntrinsicId.WebAssemblyModuleProto, realm.IntrinsicId.ObjectProto),
+    Ctor(realm.IntrinsicId.WebAssemblyModule, "Module", 1, wasm.WebAssemblyModuleConstructor),
+    Ord(realm.IntrinsicId.WebAssemblyInstanceProto, realm.IntrinsicId.ObjectProto),
+    Ctor(realm.IntrinsicId.WebAssemblyInstance, "Instance", 1, wasm.WebAssemblyInstanceConstructor),
+    Ord(realm.IntrinsicId.WebAssemblyMemoryProto, realm.IntrinsicId.ObjectProto),
+    Ctor(realm.IntrinsicId.WebAssemblyMemory, "Memory", 1, wasm.WebAssemblyMemoryConstructor),
+    Ord(realm.IntrinsicId.WebAssemblyTableProto, realm.IntrinsicId.ObjectProto),
+    Ctor(realm.IntrinsicId.WebAssemblyTable, "Table", 1, wasm.WebAssemblyTableConstructor),
+    Ord(realm.IntrinsicId.WebAssemblyGlobalProto, realm.IntrinsicId.ObjectProto),
+    Ctor(realm.IntrinsicId.WebAssemblyGlobal, "Global", 1, wasm.WebAssemblyGlobalConstructor),
+    Ord(realm.IntrinsicId.WebAssemblyCompileErrorProto, realm.IntrinsicId.ErrorProto),
+    Fun(realm.IntrinsicId.WebAssemblyCompileError, realm.IntrinsicId.Error, "CompileError", 1, wasm.WebAssemblyCompileErrorConstructor, true),
+    Ord(realm.IntrinsicId.WebAssemblyLinkErrorProto, realm.IntrinsicId.ErrorProto),
+    Fun(realm.IntrinsicId.WebAssemblyLinkError, realm.IntrinsicId.Error, "LinkError", 1, wasm.WebAssemblyLinkErrorConstructor, true),
+    Ord(realm.IntrinsicId.WebAssemblyRuntimeErrorProto, realm.IntrinsicId.ErrorProto),
+    Fun(realm.IntrinsicId.WebAssemblyRuntimeError, realm.IntrinsicId.Error, "RuntimeError", 1, wasm.WebAssemblyRuntimeErrorConstructor, true),
 ]
 
-/// The global object's properties (ECMA-262 19): constructors, namespaces, functions, and value properties.
-/// OCT: `globalThis` is installed separately by the runtime when the global object cell is created.
+/// The global object's properties (ECMA-262 19): L1's constructors, namespaces and functions (10a, L-145), and the
+/// value properties. OCTAVIAN: `globalThis` waits for the global object's cell (EX8 keeps no object word yet).
 export const Globals: []Prop = [
     // ECMA-262 19.1: the value properties.
     Prop(key: PropKey.Name(name: "Infinity"), attrs: AttrFixed, value: PropValue.Number(n: stdmath.Inf)),
@@ -464,7 +480,7 @@ export const Globals: []Prop = [
     Global("decodeURIComponent", realm.IntrinsicId.DecodeUriComponent),
     Global("encodeURI", realm.IntrinsicId.EncodeUri),
     Global("encodeURIComponent", realm.IntrinsicId.EncodeUriComponent),
-    // ECMA-262 19.3: the constructor properties on the global object.
+    // ECMA-262 19.3: the constructor properties in L1's scope and L3 wired families.
     Global("AggregateError", realm.IntrinsicId.AggregateError),
     Global("Array", realm.IntrinsicId.Array),
     Global("ArrayBuffer", realm.IntrinsicId.ArrayBuffer),
@@ -490,7 +506,7 @@ export const Globals: []Prop = [
     Global("Map", realm.IntrinsicId.Map),
     Global("Number", realm.IntrinsicId.Number),
     Global("Object", realm.IntrinsicId.Object),
-    // ECMA-262 19.3: the Promise constructor.
+    // ECMA-262 19.3: the L3-38 Promise constructor.
     Global("Promise", realm.IntrinsicId.Promise),
     Global("Proxy", realm.IntrinsicId.Proxy),
     Global("RangeError", realm.IntrinsicId.RangeError),
@@ -513,10 +529,11 @@ export const Globals: []Prop = [
     Global("WeakMap", realm.IntrinsicId.WeakMap),
     Global("WeakRef", realm.IntrinsicId.WeakRef),
     Global("WeakSet", realm.IntrinsicId.WeakSet),
-    // ECMA-262 19.4: the namespace and other properties on the global object.
+    // ECMA-262 19.4: the other properties in L1's scope and L3 wired namespaces.
     Global("Atomics", realm.IntrinsicId.Atomics),
     Global("JSON", realm.IntrinsicId.Json),
     Global("Math", realm.IntrinsicId.Math),
     Global("Reflect", realm.IntrinsicId.Reflect),
     Global("Temporal", realm.IntrinsicId.Temporal),
+    Global("WebAssembly", realm.IntrinsicId.WebAssembly),
 ]

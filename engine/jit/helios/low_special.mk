@@ -1,11 +1,11 @@
-// Direct Helios IR lowering for hot Spectrum ops whose `Sem` definitions are stubs (, `12 5.7`):
-// - Constants: `LdHole`, `LdConst` (Int32, canonical Double, public Atom `ConstIndex32`)
-// - Globals (`EX8`/`VC7`): `GetGlobal` (constant-fold or `LoadGlobal`), `SetGlobal` (`StoreGlobal`), `TypeOfGlobal`
-// - Calls & Construct: `Call`, `CallUndefThis` (`CallFast` host/JS or `CallJs`), `New` (`ConstructJs`)
-// - Allocations: `NewObject` (`AllocObject` for O2 PEA), `NewArray`, `NewArrayFromRun`
-// - Closures, cells & TDZ (`CL1`/`CL3`): `LdNewTarget`, `NewCell`, `LdLocalCell`, `StLocalCell`,
-// `LdLocalCellChecked`, `StLocalCellChecked`, `CheckTdz`, `LdCapture`, `LdCell`, `StCell`,
-// `LdCellChecked`, `StCellChecked`
+// Direct Helios IR lowering for hot Spectrum ops whose `Sem` definitions are stubs (`O12A`, `12 5.7`):
+//   - Constants: `LdHole`, `LdConst` (Int32, canonical Double, public Atom `ConstIndex32`)
+//   - Globals (`EX8`/`VC7`): `GetGlobal` (constant-fold or `LoadGlobal`), `SetGlobal` (`StoreGlobal`), `TypeOfGlobal`
+//   - Calls & Construct: `Call`, `CallUndefThis` (`CallFast` host/JS or `CallJs`), `New` (`ConstructJs`)
+//   - Allocations: `NewObject` (`AllocObject` for O2 PEA), `NewArray`, `NewArrayFromRun`
+//   - Closures, cells & TDZ (`CL1`/`CL3`): `LdNewTarget`, `NewCell`, `LdLocalCell`, `StLocalCell`,
+//     `LdLocalCellChecked`, `StLocalCellChecked`, `CheckTdz`, `LdCapture`, `LdCell`, `StCell`,
+//     `LdCellChecked`, `StCellChecked`
 
 import helios_ir
 import layout
@@ -22,15 +22,17 @@ import oct_object.protector
 import oct_object.realm
 import oct_object.string
 
-/// Synthetic host-fast entry id for direct Helios O2 `RegExp.prototype.{exec,test}` dispatch .
+/// Synthetic host-fast entry id for direct Helios O2 `RegExp.prototype.{exec,test}` dispatch (`W2C`).
 export const LowHostRegExpDirect: u32 = 0x5258_0001
-/// High-bit tag in `CallFast` host-fast entry id marking direct user-prototype `GetNamed` dispatch .
+/// Synthetic host-fast entry id for direct Helios O2 WebAssembly Exported Function dispatch (`W1L`).
+export const LowHostWasmDirect: u32 = 0x5741_534D
+/// High-bit tag in `CallFast` host-fast entry id marking direct user-prototype `GetNamed` dispatch (`W4B`).
 /// Low 14 bits (`LowHostProtoSlotMask`) name the direct-mapped `RayIcCache.props` site slot.
 export const LowHostProtoBit: u32 = 0x4000_0000
-/// Bitmask extracting the `RayIcCache.props` slot from a `LowHostProtoBit` host-fast entry id .
+/// Bitmask extracting the `RayIcCache.props` slot from a `LowHostProtoBit` host-fast entry id (`W4B`).
 export const LowHostProtoSlotMask: u32 = 0x3FFF
 
-/// Resolved metadata for unmodified `%String.prototype%.charCodeAt` derived directly from `oct_exec.builtins.table` .
+/// Resolved metadata for unmodified `%String.prototype%.charCodeAt` derived directly from `oct_exec.builtins.table` (`W4B`).
 struct LowCharCodeAtMeta {
     valid: bool
     prop_count: u16
@@ -209,11 +211,11 @@ LowEmitTaggedStrictBit(g: mut helios_ir.Graph, blk: helios_ir.BlockId, a: helios
 
 // Lowers `StrictEq` / `StrictNe` (ECMA-262 7.2.15):
 // 1. Static identity operand (`null`/`undefined`/`bool`/`Object`/`Symbol`): single `TaggedEq` (+ `BitNot`) + `BoxBit`,
-// zero branches and zero deopts .
+//    zero branches and zero deopts (`O12B`, `W2C`).
 // 2. Dynamic `FbAny` site: inline tagged fast path for `Object`/`Symbol`/`Boolean`/`Null`/`Undefined`, `Int32`/`Int32`,
-// and identical non-Double words (`a == b && !Double(a)`), falling back to `CallGeneric` only for `Number`/`String`/`BigInt`
-// pairs (preserving IEEE-754 `NaN !== NaN`, `+0 === -0`, and String/BigInt content equality). Monomorphic numeric/string/bool
-// sites (`(prof.types & FbAny) == 0`) return `false` to keep Spectrum's specialized unboxed lowering.
+//    and identical non-Double words (`a == b && !Double(a)`), falling back to `CallGeneric` only for `Number`/`String`/`BigInt`
+//    pairs (preserving IEEE-754 `NaN !== NaN`, `+0 === -0`, and String/BigInt content equality). Monomorphic numeric/string/bool
+//    sites (`(prof.types & FbAny) == 0`) return `false` to keep Spectrum's specialized unboxed lowering.
 LowEmitStrictEq(st: mut LowState, b: mut Builder, g: mut helios_ir.Graph, ins: &lumen.DecodedInstr, invert: bool): layout.CompileError!bool {
     if ins.operand_count != 4 {
         return false
@@ -300,7 +302,7 @@ LowEmitLdHole(b: mut Builder, g: mut helios_ir.Graph, ins: &lumen.DecodedInstr):
     return true
 }
 
-// `LdConst d, k`: lowers Int32, canonical Double (J5/), and public interned string Atoms (`ConstIndex32` +
+// `LdConst d, k`: lowers Int32, canonical Double (J5/V1), and public interned string Atoms (`ConstIndex32` +
 // `Builder.AddConstRef` for J5). Other constant kinds stay generic.
 LowEmitLdConst[S: LowSource](src: &S, b: mut Builder, g: mut helios_ir.Graph, ins: &lumen.DecodedInstr): layout.CompileError!bool {
     if ins.operand_count != 2 || ins.operands[1].val < 0 {
@@ -316,7 +318,7 @@ LowEmitLdConst[S: LowSource](src: &S, b: mut Builder, g: mut helios_ir.Graph, in
             return true
         }
         .Double {
-            // J5/: canonicalize NaN via `word.Box` so every ConstTagged double is valid.
+            // J5/V1: canonicalize NaN via `word.Box` so every ConstTagged double is valid.
             w := word.Box(f64.FromBits(ent.u64_val))
             n := try LowWord(g, blk, w)
             try b.SetReg(dest, n)
@@ -346,7 +348,7 @@ LowGlobalKeyAtom(b: &Builder, const_idx: i64): ?u32 {
     return some(ent.u32_a)
 }
 
-// True when `b.Record` contains any `SetGlobal` bytecode writing `key_atom` .
+// True when `b.Record()` contains any `SetGlobal` bytecode writing `key_atom` (`W2C`).
 // Prevents constant-folding a `GlobalCellState.Constant` global that this function itself will mutate
 // (e.g. cold OSR loops that mutate a `var` global after the loop body, avoiding guaranteed VC7 deopt).
 LowFunctionMutatesGlobal(b: &Builder, key_atom: u32): bool {
@@ -371,7 +373,7 @@ LowFunctionMutatesGlobal(b: &Builder, key_atom: u32): bool {
 }
 
 // `GetGlobal d, k, f` and `TypeOfGlobal d, k, f` (`EX8`/`VC7`): constant-folds J5 primitives guarded by a live VC7
-// validity cell (`b.AddDep`), or emits `Op.LoadGlobal(slot)` (`LocSet.Globals`) for stable `global_dict` slots.
+// validity cell (`b.AddDep`), or emits `Op.LoadGlobal(slot)` (`LocSet.Globals()`) for stable `global_dict` slots.
 LowEmitGetGlobal[S: LowSource, V: ValidityCells](src: &S, b: mut Builder, g: mut helios_ir.Graph, cells: &V, ins: &lumen.DecodedInstr): layout.CompileError!bool {
     if ins.operand_count != 3 {
         return false
@@ -412,7 +414,7 @@ LowEmitGetGlobal[S: LowSource, V: ValidityCells](src: &S, b: mut Builder, g: mut
     return true
 }
 
-// Maps a `GlobalValueKind` to its required `helios_ir.TagKind` and `CheckKind` for `ConstantType` `SetGlobal` .
+// Maps a `GlobalValueKind` to its required `helios_ir.TagKind` and `CheckKind` for `ConstantType` `SetGlobal` (`[B-6]`).
 LowGlobalKindGuard(vk: protector.GlobalValueKind): ?(tag: helios_ir.TagKind, chk: helios_ir.CheckKind) {
     return match vk {
         .Int32 { some((tag: helios_ir.TagKind.Int32, chk: helios_ir.CheckKind.Int32)) }
@@ -428,7 +430,7 @@ LowGlobalKindGuard(vk: protector.GlobalValueKind): ?(tag: helios_ir.TagKind, chk
     }
 }
 
-// `SetGlobal k, v, f` (`EX8`/`VC7`, ): emits `Op.StoreGlobal(slot)` (`StoreBarrier`, `LocSet.Globals`) ONLY
+// `SetGlobal k, v, f` (`EX8`/`VC7`, `[B-6]`): emits `Op.StoreGlobal(slot)` (`StoreBarrier`, `LocSet.Globals()`) ONLY
 // when the cell is a writable, non-configurable `ConstantType` `global_dict` cell with a LIVE VC7 `validity_cell`
 // (registering `b.AddDep` so any `Redefine` making the binding read-only/accessor or any type generalization deopts),
 // AND guards that `v` preserves the cell's `(value_kind, shape_id)`. `Mutable` cells without a writability validity
@@ -520,7 +522,7 @@ LowCalleeFromRegExpProto(g: &helios_ir.Graph, callee: helios_ir.NodeId): bool {
     return false
 }
 
-// True when `n` is a `LoadField(UnboxIndex(LoadIntrinsic(StringProto)), slot_off)` .
+// True when `n` is a `LoadField(UnboxIndex(LoadIntrinsic(StringProto)), slot_off)` (`W4B`).
 LowNodeFromStringProtoSlot(g: &helios_ir.Graph, n: helios_ir.NodeId, slot_off: u64): bool {
     if n == helios_ir.NoNode || int(n) >= g.NodeCount() || g.IsDead(n) {
         return false
@@ -566,12 +568,12 @@ LowCalleeFromStringProtoSlot(g: &helios_ir.Graph, callee: helios_ir.NodeId, slot
     return false
 }
 
-// Inline `String.prototype.charCodeAt(i)` (ECMA-262 22.1.3.2; ):
-// 1. `CheckFunction(callee, meta.fn_index)` guards against in-place `String.prototype.charCodeAt = customFn`.
-// 2. Inline `TagTest(String)` on `this` and `TagTest(Int32)` on `idx`: non-String / non-Int32 branch to `CallJs` (0 deopt).
-// 3. Unsigned `u32(idx) < u32(StringLength(s_idx))`: OOB / negative / EOF returns `word.CanonicalNaN` inline (0 deopt).
-// 4. Inline `(LoadField:Int32(s_idx, cage.OffAux8) & string.FlagAscii) != 0`: ASCII strings execute `Op.StringCodeUnit`
-// (+ Spectre mask when enabled) + `BoxInt32`; non-ASCII WTF-8 strings branch to `CallJs` for exact UTF-16 code units.
+// Inline `String.prototype.charCodeAt(i)` (ECMA-262 22.1.3.2; `W4B`):
+//   1. `CheckFunction(callee, meta.fn_index)` guards against in-place `String.prototype.charCodeAt = customFn`.
+//   2. Inline `TagTest(String)` on `this` and `TagTest(Int32)` on `idx`: non-String / non-Int32 branch to `CallJs` (0 deopt).
+//   3. Unsigned `u32(idx) < u32(StringLength(s_idx))`: OOB / negative / EOF returns `word.CanonicalNaN` inline (0 deopt).
+//   4. Inline `(LoadField:Int32(s_idx, cage.OffAux8) & string.FlagAscii) != 0`: ASCII strings execute `Op.StringCodeUnit`
+//      (+ Spectre mask when enabled) + `BoxInt32`; non-ASCII WTF-8 strings branch to `CallJs` for exact UTF-16 code units.
 LowEmitStringCharCodeAtCall[V: ValidityCells](
     st: mut LowState,
     b: mut Builder,
@@ -646,7 +648,7 @@ LowEmitStringCharCodeAtCall[V: ValidityCells](
 
 // `Call d, fn, this, args, f` (`has_this == true`) and `CallUndefThis d, fn, args, f` (`has_this == false`):
 // 1. Bound host `fast_ok` call (`LowHostCall` / `CallFast` with `LowHostEntryBit`, 06 B1/B3);
-// 2. Direct `%RegExp.prototype%.{exec,test}` 1-arg method call (`LowHostRegExpDirect`, );
+// 2. Direct `%RegExp.prototype%.{exec,test}` 1-arg method call (`LowHostRegExpDirect`, `W2C`);
 // 3. Monomorphic non-inlined JS fast entry (`JsFastTarget` -> `CheckFunction` + `CheckSameRealm` + `CallFast`, 12 5.6);
 // 4. Direct `Op.CallJs` with `callee`, `this` (or `undefined`), and exact argument run (CT2 route 1).
 LowEmitCallOp[S: LowSource, V: ValidityCells](st: mut LowState, src: &S, b: mut Builder, g: mut helios_ir.Graph, cells: &V, ins: &lumen.DecodedInstr, has_this: bool): layout.CompileError!bool {
@@ -668,7 +670,7 @@ LowEmitCallOp[S: LowSource, V: ValidityCells](st: mut LowState, src: &S, b: mut 
     slot := Trunc[u32](ins.operands[if has_this { 4 } else { 3 }].val)
     prof := b.input.Profile(slot)
 
-    // Inline 1-arg `%String.prototype%.charCodeAt(i)` : lowers directly to `Op.StringCodeUnit` on ASCII
+    // Inline 1-arg `%String.prototype%.charCodeAt(i)` (`W4B`): lowers directly to `Op.StringCodeUnit` on ASCII
     // strings with zero-deopt OOB `NaN` and exact `CallJs` fallback for non-ASCII / non-String / non-Int32.
     if has_this && run.count == 1 && !b.SiteHolds(helios_ir.CheckKind.Function) {
         cc_meta := LowStringCharCodeAtMeta()
@@ -678,7 +680,7 @@ LowEmitCallOp[S: LowSource, V: ValidityCells](st: mut LowState, src: &S, b: mut 
         }
     }
 
-    // Direct 1-arg `%RegExp.prototype%.{exec,test}` fast host call : skips `VmStack` native-frame push,
+    // Direct 1-arg `%RegExp.prototype%.{exec,test}` fast host call (`W2C`): skips `VmStack` native-frame push,
     // `EnterNative`, and `AdapterCallNative` when `callee` is unmodified intrinsic `exec`/`test`, falling back
     // cleanly to `runtime.Call` on any mismatch or nursery full.
     if has_this && run.count == 1 && LowCalleeFromRegExpProto(&*g, callee) {
@@ -692,27 +694,44 @@ LowEmitCallOp[S: LowSource, V: ValidityCells](st: mut LowState, src: &S, b: mut 
         return true
     }
 
-    // Bound host functions (`06 B1/B3`): if the target is a bound host entry, either emit its fast `CallFast`
-    // (handled above for `Call` and below for `CallUndefThis`) or return `false` so non-qualifying host entries
-    // (wrong arity, unboxed scalar ABI, may-collect/may-run-script, or held ledger) stay `CallGeneric`.
+    // Bound host functions (`06 B1/B3`) and direct WebAssembly Exported Function calls (`W1L`):
+    // - `LowHostWasmDirect`: lowers `0..4`-arg `Call` / `CallUndefThis` directly to `CallFast(LowHostWasmDirect)`
+    //   without speculative `CheckFunction` guards (polymorphic JS callees fall back cleanly with zero deopts);
+    //   arity > 4 falls through to general `Op.CallJs`.
+    // - Other bound host entries emit fast `CallFast` when qualifying or return `false` (`CallGeneric`).
     if prof.ntargets == 1 {
         if h := src.HostFast(prof.targets[0]) {
-            if !has_this && h.values && run.count == u32(h.arity) &&
-                (h.flags & (helios_ir.CallMayCollect | helios_ir.CallMayRunScript)) == 0 &&
-                !b.SiteHolds(helios_ir.CheckKind.Function) && !b.SiteHolds(helios_ir.CheckKind.SameRealm) {
-                try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.Function, helios_ir.Op.CheckFunction, callee, u64(prof.targets[0]))
-                try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.SameRealm, helios_ir.Op.CheckSameRealm, callee, 0)
-                st.args.Clear()
-                st.args.Push(callee) else { fail LowOom() }
-                st.args.Push(this_n) else { fail LowOom() }
-                for r in int(run.val)..int(run.val) + int(run.count) {
-                    st.args.Push(try b.Reg(r)) else { fail LowOom() }
+            if h.entry == LowHostWasmDirect {
+                if run.count <= 4 {
+                    st.args.Clear()
+                    st.args.Push(callee) else { fail LowOom() }
+                    st.args.Push(this_n) else { fail LowOom() }
+                    for r in int(run.val)..int(run.val) + int(run.count) {
+                        st.args.Push(try b.Reg(r)) else { fail LowOom() }
+                    }
+                    flags := helios_ir.CallMayCollect | helios_ir.CallMayThrow | helios_ir.CallMayRunScript
+                    c := try b.Call(g, helios_ir.Op.CallFast, LowHostEntryBit | u64(LowHostWasmDirect), st.args.Items(), flags, dest)
+                    try b.SetReg(int(dest), c)
+                    return true
                 }
-                c := try b.Call(g, helios_ir.Op.CallFast, LowHostEntryBit | u64(h.entry), st.args.Items(), h.flags, dest)
-                try b.SetReg(int(dest), c)
-                return true
+            } else {
+                if !has_this && h.values && run.count == u32(h.arity) &&
+                    (h.flags & (helios_ir.CallMayCollect | helios_ir.CallMayRunScript)) == 0 &&
+                    !b.SiteHolds(helios_ir.CheckKind.Function) && !b.SiteHolds(helios_ir.CheckKind.SameRealm) {
+                    try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.Function, helios_ir.Op.CheckFunction, callee, u64(prof.targets[0]))
+                    try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.SameRealm, helios_ir.Op.CheckSameRealm, callee, 0)
+                    st.args.Clear()
+                    st.args.Push(callee) else { fail LowOom() }
+                    st.args.Push(this_n) else { fail LowOom() }
+                    for r in int(run.val)..int(run.val) + int(run.count) {
+                        st.args.Push(try b.Reg(r)) else { fail LowOom() }
+                    }
+                    c := try b.Call(g, helios_ir.Op.CallFast, LowHostEntryBit | u64(h.entry), st.args.Items(), h.flags, dest)
+                    try b.SetReg(int(dest), c)
+                    return true
+                }
+                return false
             }
-            return false
         }
     }
 
@@ -814,8 +833,8 @@ LowEmitNewArray(b: mut Builder, g: mut helios_ir.Graph, ins: &lumen.DecodedInstr
 }
 
 // `NewArrayFromRun d, elems, f`: lowers small array literals (`<= 16` elements) to specialized `Op.AllocArray`
-// (`KindPackedRef32` for all-Object runs, `KindPackedInt32` for all-Int32 runs, else `KindPackedAny`; )
-// plus `Op.StoreElement` writes (masked for J35 / L8-06 Spectre compliance; hoists all eager
+// (`KindPackedRef32` for all-Object runs, `KindPackedInt32` for all-Int32 runs, else `KindPackedAny`; `W3A`)
+// plus `Op.StoreElement` writes (masked for J35 / L8-06 Spectre compliance; `[B-8]` hoists all eager
 // `CheckBounds` guards strictly BEFORE `Op.AllocArray` so `J24` / `CheckBuildEager` holds).
 LowEmitNewArrayFromRun[V: ValidityCells](b: mut Builder, g: mut helios_ir.Graph, cells: &V, ins: &lumen.DecodedInstr): layout.CompileError!bool {
     if ins.operand_count != 3 {
@@ -828,7 +847,7 @@ LowEmitNewArrayFromRun[V: ValidityCells](b: mut Builder, g: mut helios_ir.Graph,
     if run.count > 0 && b.SpectreMask() && b.SiteHolds(helios_ir.CheckKind.Bounds) {
         return false
     }
-    // Classify run elements BEFORE emitting any IR so we pick the tightest packed element kind safely .
+    // Classify run elements BEFORE emitting any IR so we pick the tightest packed element kind safely (`W3A`).
     var elem_kind := elements.KindPackedAny
     var raw_vals: [16]helios_ir.NodeId = [helios_ir.NoNode; 16]
     var unbox_vals: [16]helios_ir.NodeId = [helios_ir.NoNode; 16]

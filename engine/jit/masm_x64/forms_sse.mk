@@ -1,18 +1,36 @@
-// Why: Provides legacy SSE2 and SSE4.1 scalar/packed floating-point, integer vector, rounding, blending, conversion, and mask-extraction forms.
-// What: `Enc.Sse*`, `Enc.Roundsd*`, `Enc.Pblendvb*`, `Enc.MovdXR`, `Enc.MovdRX`, `Enc.Cvtsi2sd*`, `Enc.Cvttsd2si*`, and `Enc.MovmskRX`.
-// How: Gates SSE4.1 forms (`roundsd`, `pblendvb`, `pminsd`, `pmaxsd`, `pmulld`, `packusdw`, `pcmpeqq`) via `Enc.Needs` and delegates byte emission to `LegacyRegs`/`LegacyMem`.
+// The legacy SSE forms of 12-jit.md 3.4 (Intel SDM vol. 2): SSE2's scalar and packed operations, moves, shuffles,
+// shifts, compares and conversions, always available (the x86-64 baseline), and SSE4.1's `roundsd`, `pblendvb`,
+// `pminsd` and `pmaxsd`, which assert `v2`'s SSE4.1 (J9, L-303 (4)). A code object whose set has `v3` should use the VEX
+// forms of forms_vex.mk instead, so that no legacy form runs with dirty YMM upper halves (the selector's rule for
+// M03 and Helios; whether the encoder enforces it is status L3-PF1's Q2).
+//
+// The scalar forms that write only the low lane (`sqrtsd`, `cvtsd2ss`, `cvtss2sd`, `cvtsi2sd`, `roundsd`) keep the
+// destination's other bits, so they depend on its old value: the macro layer breaks that dependency (`xorps dst,
+// dst` first) where the destination's old value is not wanted.
 
 import oct_platform.cpu
 
-// Enc.Sse41 asserts SSE4.1 for an operation whose legacy form is SSE4.1's.
-Enc.Sse41(mut self, info: &OpInfo): bool {
-    return !info.Has(FSse41) || self.Needs(cpu.Feature.Sse41)
+// Enc.SseFeature asserts the legacy extension required by flags (SSE3, SSSE3, SSE4.1 or SSE4.2), or true for SSE2.
+Enc.SseFeature(mut self, flags: u8): bool {
+    if (flags & FSse3) != 0 {
+        return self.Needs(cpu.Feature.Sse3)
+    }
+    if (flags & FSsse3) != 0 {
+        return self.Needs(cpu.Feature.Ssse3)
+    }
+    if (flags & FSse41) != 0 {
+        return self.Needs(cpu.Feature.Sse41)
+    }
+    if (flags & FSse42) != 0 {
+        return self.Needs(cpu.Feature.Sse42)
+    }
+    return true
 }
 
 /// `op dst, src`: dst = dst op src (or, for the scalar converts and square roots, the low lane of dst = op src).
 export Enc.SseRR(mut self, op: VecOp, dst: Xmm, src: Xmm) {
     info := op.Info()
-    if self.Sse41(&info) {
+    if self.SseFeature(info.flags) {
         self.LegacyRegs(info.code, Width.W32, X(dst), X(src), 0, 0)
     }
 }
@@ -20,19 +38,25 @@ export Enc.SseRR(mut self, op: VecOp, dst: Xmm, src: Xmm) {
 /// `op dst, [m]`; a packed form needs m 16-byte aligned (Intel SDM vol. 1 4.1.1), a scalar one does not.
 export Enc.SseRM(mut self, op: VecOp, dst: Xmm, m: Mem) {
     info := op.Info()
-    if self.Sse41(&info) {
+    if self.SseFeature(info.flags) {
         self.LegacyMem(info.code, Width.W32, X(dst), &m, 0, 0)
     }
 }
 
-/// `op dst, src` for a one-source operation (`ucomisd` sets the flags only).
+/// `op dst, src` for a one-source operation (`ucomisd`, `ucomiss` and `ptest` set the flags only).
 export Enc.SseUnRR(mut self, op: VecUn, dst: Xmm, src: Xmm) {
-    self.LegacyRegs(op.Info().code, Width.W32, X(dst), X(src), 0, 0)
+    info := op.Info()
+    if self.SseFeature(info.flags) {
+        self.LegacyRegs(info.code, Width.W32, X(dst), X(src), 0, 0)
+    }
 }
 
 /// `op dst, [m]` for a one-source operation.
 export Enc.SseUnRM(mut self, op: VecUn, dst: Xmm, m: Mem) {
-    self.LegacyMem(op.Info().code, Width.W32, X(dst), &m, 0, 0)
+    info := op.Info()
+    if self.SseFeature(info.flags) {
+        self.LegacyMem(info.code, Width.W32, X(dst), &m, 0, 0)
+    }
 }
 
 /// `op dst, [m]`, a load.
@@ -85,7 +109,7 @@ export Enc.SseCmpRM(mut self, op: VecCmp, pred: CmpPred, dst: Xmm, m: Mem) {
 const RoundsdCode: Code = Code(pp: Pp66, map: Map0F3A, op: 0x0B)
 const PblendvbCode: Code = Code(pp: Pp66, map: Map0F38, op: 0x10)
 
-/// `roundsd dst, src, mode`: the low double of dst = src rounded by mode (SSE4.1).
+/// `roundsd dst, src, mode`: the low double of dst = src rounded by mode (SSE4.1; 13 BI6).
 export Enc.Roundsd(mut self, mode: RoundMode, dst: Xmm, src: Xmm) {
     if self.Needs(cpu.Feature.Sse41) {
         self.LegacyRegs(RoundsdCode, Width.W32, X(dst), X(src), u8(mode) | RoundInexact, 1)

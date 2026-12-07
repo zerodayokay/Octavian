@@ -1,6 +1,8 @@
-// Why: Sweeps legacy SSE and VEX (`L128`/`L256`) vector operations over registers and memory operands for `llvm-objdump` and `llvm-mc` verification.
-// What: `Harness` vector sweep methods (`LegacyVec`, `VexOp`, `Vex1`, `Moves`, `Shuffles`, `Shifts`, `Compares`).
-// How: Tests all `16x16` register pairs and rotating/full 3-register triples, checking encoder commutativity and symmetric compare swaps independently against SDM tables.
+// The 12-jit.md 3.12 harness over the vector, VEX and bit-count forms (L4-19), on M01's machinery (tests_disasm.mk):
+// every form at every length it has, over every register in each of its register fields (all 16 x 16 pairs; for
+// three-register forms every (a, b) pair with a rotating destination, and every triple for one operation of each
+// prefix shape) and the sample memory operands, encoded into one `v3` encoder, disassembled by llvm-objdump and
+// compared line by line with the intended instruction (tests_vec_text.mk).
 
 const Lens: [2]VecLen = [VecLen.L128, VecLen.L256]
 const Dwords: [2]Width = [Width.W32, Width.W64]
@@ -128,7 +130,8 @@ Harness.VecUns(mut self, ms: []Mem): OutOfMemory!void {
         for form in 0..3 {
             vex := form > 0
             l := if form == 2 { VecLen.L256 } else { VecLen.L128 }
-            if l == VecLen.L256 && op.Info().shape == ShapeScalar {
+            shape := op.Info().shape
+            if l == VecLen.L256 && (shape == ShapeScalar64 || shape == ShapeScalar32) {
                 continue
             }
             for i in 0..256 {
@@ -279,14 +282,15 @@ Harness.CmpMn(mut self, vex: bool, op: VecCmp, pred: CmpPred): OutOfMemory!void 
 
 // Harness.Compares sweeps the compares with every predicate over every register pair and every memory operand.
 Harness.Compares(mut self, ms: []Mem): OutOfMemory!void {
-    for t in 0..3 {
+    for t in 0..VecCmpCount {
         op := Cast[VecCmp](Trunc[u8](t))
         info := op.Info()
         for i in 0..256 + ms.Len() {
             // The predicate's stride is coprime to the registers', so every predicate meets every register pair kind.
             pred := Cast[CmpPred](Trunc[u8]((i / 16 + i) % 8))
             d := XAt(i / 16)
-            ptr := if info.Has(FScalar) { QwordPtr } else { XmmwordPtr }
+            scalar_ptr := if info.code.pp == PpF3 { DwordPtr } else { QwordPtr }
+            ptr := if info.Has(FScalar) { scalar_ptr } else { XmmwordPtr }
             try self.Mark()
             try self.CmpMn(false, op, pred)
             try self.want.X(VecLen.L128, d)
@@ -310,7 +314,7 @@ Harness.Compares(mut self, ms: []Mem): OutOfMemory!void {
                 if i < 256 {
                     self.code.enc.VexCmpRRR(op, pred, l, d, a, XAt(i))
                     // Packed only: a scalar compare takes its upper lanes from a.
-                    swap := Symmetric(pred) && op != VecCmp.Cmpsd && ShortSwap(a, XAt(i))
+                    swap := Symmetric(pred) && !info.Has(FScalar) && ShortSwap(a, XAt(i))
                     try self.SwapMark(swap)
                     try self.want.X(l, if swap { XAt(i) } else { a })
                     try self.want.X(l, if swap { a } else { XAt(i) })
@@ -318,7 +322,7 @@ Harness.Compares(mut self, ms: []Mem): OutOfMemory!void {
                     try self.want.X(l, a)
                     m := ms[i - 256]
                     self.code.enc.VexCmpRRM(op, pred, l, d, a, m)
-                    try self.want.VMem(if info.Has(FScalar) { QwordPtr } else { VecPtr(l) }, &m)
+                    try self.want.VMem(if info.Has(FScalar) { scalar_ptr } else { VecPtr(l) }, &m)
                 }
                 try self.want.End()
             }

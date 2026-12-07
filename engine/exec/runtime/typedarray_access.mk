@@ -1,10 +1,3 @@
-// Why: ECMA-262 10.4.5 Integer-Indexed exotic objects require canonical numeric key
-// parsing, bounds/detachment validation, and typed element reads/writes across all kinds.
-// What: CanonicalNumericIndex, IsValidIntegerIndex, TypedArrayGetElement,
-// TypedArraySetElement, TypedArrayDefineOwnProperty, and TypedArrayOwnIndexes.
-// How: supports all 12 TypedArray kinds (including Float16, Uint8Clamped, and BigInts),
-// tracks resizable/growable AUTO lengths, and handles SharedArrayBuffer atomics.
-
 import oct_base.bits
 import oct_base.num
 import oct_heap.cage
@@ -20,6 +13,12 @@ import oct_object.tuning
 import oct_object.value
 import oct_platform.vm
 import stdmath = std.math
+
+// ECMA-262 10.4.5 Integer-Indexed Exotic Objects (TypedArray element dispatch, 01-values-objects.md TA1 / EX6):
+// CanonicalNumericIndexString, IsValidIntegerIndex, TypedArrayGetElement, TypedArraySetElement,
+// TypedArrayDefineOwnProperty, and TypedArrayOwnIndexes across all 12 TypedArray kinds (Int8..BigUint64,
+// including Float16, Uint8Clamped, BigInt64/BigUint64, AUTO length-tracking over resizable ArrayBuffers, and
+// detached/OOB handling).
 
 /// Byte offset of `[[ViewedArrayBuffer]]` inside a TypedArray cell (word 2, Value).
 const OffTaBuffer: u64 = cage.ObjectHeaderBytes
@@ -39,11 +38,29 @@ const TypedArrayCellBytes: u64 = cage.ObjectHeaderBytes +% 32
 /// Sentinel value for `[[ByteLength]]` and `[[ArrayLength]]` on a length-tracking TypedArray (`AUTO`).
 const AutoLength: u64 = 0xFFFF_FFFF_FFFF_FFFF
 
-/// Byte offset of packed metadata inside `InstanceArrayBuffer` (word 2, raw u64).
+/// Byte offset of packed metadata inside `InstanceArrayBuffer` / `InstanceSharedArrayBuffer` (word 2, raw u64).
 const OffBufferMeta: u64 = cage.ObjectHeaderBytes
 
-/// Fixed byte size of `InstanceArrayBuffer` metadata header.
+/// Fixed byte size of `InstanceSharedArrayBuffer` (24 bytes: header + 1 raw word).
 const ArrayBufferCellBytes: u64 = cage.ObjectHeaderBytes +% 8
+
+/// Byte offset of extended backing descriptor inside `InstanceArrayBuffer` (word 3, raw u64).
+const OffBufferExt: u64 = cage.ObjectHeaderBytes +% 8
+
+/// Fixed byte size of `InstanceArrayBuffer` (32 bytes: header + 2 raw words).
+const ArrayBufferFullCellBytes: u64 = cage.ObjectHeaderBytes +% 16
+
+/// Low 32-bit mask for `StoreIndex.raw` or `wasm_mem_id` in `OffBufferExt`.
+const BufferExtIdMask: u64 = 0xFFFF_FFFF
+
+/// Flag bit 34 in `OffBufferExt`: external/guarded Wasm linear memory accessed via `env.WasmHooks()`.
+const FlagBufferExternalMem: u64 = u64(1) << 34
+
+/// Flag bit 35 in `OffBufferExt`: non-moving `DataCage` `data.Stores` backing.
+const FlagBufferDataStore: u64 = u64(1) << 35
+
+/// Flag bit 36 in `OffBufferExt`: `OffBufferMeta` lengths are scaled in 64 KiB Wasm pages.
+const FlagBufferLenInWasmPages: u64 = u64(1) << 36
 
 /// Mask for 31-bit byte length in `OffBufferMeta`.
 const BufferLenMask: u64 = 0x7FFF_FFFF
@@ -137,8 +154,16 @@ MakeTypedArrayWitness(env: &Env, ta_idx: u32, inst_type: u16): TypedArrayWitness
         return DetachedTypedArrayWitness(ta_idx, inst_type)
     }
     meta := env.s.bt.CellLoadValue(env.s.c, buf_idx, ArrayBufferCellBytes, OffBufferMeta)
+    ext := env.s.bt.CellLoadValue(env.s.c, buf_idx, ArrayBufferFullCellBytes, OffBufferExt)
     detached := (meta & FlagBufferDetached) != 0
-    cached_len := if detached { u64(0) } else { meta & BufferLenMask }
+    raw_len := meta & BufferLenMask
+    cached_len := if detached {
+        u64(0)
+    } else if (ext & FlagBufferLenInWasmPages) != 0 {
+        raw_len << 16
+    } else {
+        raw_len
+    }
     return TypedArrayWitness(
         ta_idx: ta_idx,
         buf_idx: buf_idx,
@@ -172,7 +197,7 @@ TaWitnessOutOfBounds(w: &TypedArrayWitness): bool {
 }
 
 // ECMA-262 10.4.5.13 TypedArrayLength (sec-typedarraylength)
-// Clamps fixed lengths to `(min(raw_byte_len, cached_buf_len - byte_offset)) >> shift`.
+// Clamps fixed lengths to `(min(raw_byte_len, cached_buf_len - byte_offset)) >> shift` (`01-values-objects.md` TA3, G1).
 TaWitnessLength(w: &TypedArrayWitness): u64 {
     if TaWitnessOutOfBounds(w) {
         return 0
@@ -497,8 +522,38 @@ TaReadSharedBits(env: &Env, w: &TypedArrayWitness, pos: u64, shift: u64): ?u64 {
     }
 }
 
-/// Reads raw element bits at byte offset `pos` from an unshared `ArrayBuffer` (`LayoutInt32Store`).
+/// Reads raw element bits at byte offset `pos` from an unshared `ArrayBuffer` (Heap, DataStore, or ExternalMem).
 TaReadLocalBits(env: &Env, w: &TypedArrayWitness, pos: u64, shift: u64): ?u64 {
+    ext := env.s.bt.CellLoadValue(env.s.c, w.buf_idx, ArrayBufferFullCellBytes, OffBufferExt)
+    if (ext & FlagBufferDataStore) != 0 {
+        sv := env.realm.SharedStoreView(trusted.StoreIndex(raw: Trunc[u32](ext & BufferExtIdMask)))
+        elem_bytes := u64(1) << shift
+        if pos > sv.byte_len || elem_bytes > (sv.byte_len -% pos) {
+            return none
+        }
+        off := sv.offset +% pos
+        return match shift {
+            0 { some(u64(env.s.c.DataLoad8(off))) }
+            1 { some(u64(env.s.c.DataLoad16(off))) }
+            2 { some(u64(env.s.c.DataLoad32(off))) }
+            _ { some(env.s.c.DataLoad64(off)) }
+        }
+    }
+    if (ext & FlagBufferExternalMem) != 0 {
+        hooks := env.WasmHooks() else {
+            return none
+        }
+        elem_bytes := Cast[int](u64(1) << shift)
+        var b: [8]u8 = [0; 8]
+        if !hooks.MemRead(Trunc[u32](ext & BufferExtIdMask), pos, mut b[0..elem_bytes]) {
+            return none
+        }
+        var out: u64 = 0
+        for k in 0..elem_bytes {
+            out = out | (u64(b[k]) << (Cast[u64](k) << 3))
+        }
+        return some(out)
+    }
     store_idx := env.s.bt.CellLoadRef32(env.s.c, w.buf_idx, cage.ObjectHeaderBytes, cage.OffElements)
     if store_idx == 0 {
         return none
@@ -632,8 +687,38 @@ TaWriteSharedBits(env: &Env, w: &TypedArrayWitness, pos: u64, shift: u64, raw: u
     return true
 }
 
-/// Writes raw element bits at byte offset `pos` into an unshared `ArrayBuffer` (`LayoutInt32Store`).
+/// Writes raw element bits at byte offset `pos` into an unshared `ArrayBuffer` (Heap, DataStore, or ExternalMem).
 TaWriteLocalBits(env: &Env, w: &TypedArrayWitness, pos: u64, shift: u64, raw: u64): bool {
+    ext := env.s.bt.CellLoadValue(env.s.c, w.buf_idx, ArrayBufferFullCellBytes, OffBufferExt)
+    if (ext & FlagBufferDataStore) != 0 {
+        sv := env.realm.SharedStoreView(trusted.StoreIndex(raw: Trunc[u32](ext & BufferExtIdMask)))
+        elem_bytes := u64(1) << shift
+        if pos > sv.byte_len || elem_bytes > (sv.byte_len -% pos) {
+            return false
+        }
+        off := sv.offset +% pos
+        if shift == 0 {
+            env.s.c.DataStore8(off, Trunc[u8](raw))
+        } else if shift == 1 {
+            env.s.c.DataStore16(off, Trunc[u16](raw))
+        } else if shift == 2 {
+            env.s.c.DataStore32(off, Trunc[u32](raw))
+        } else {
+            env.s.c.DataStore64(off, raw)
+        }
+        return true
+    }
+    if (ext & FlagBufferExternalMem) != 0 {
+        hooks := env.WasmHooks() else {
+            return false
+        }
+        elem_bytes := Cast[int](u64(1) << shift)
+        var b: [8]u8 = [0; 8]
+        for k in 0..elem_bytes {
+            b[k] = Trunc[u8]((raw >> (Cast[u64](k) << 3)) & 0xFF)
+        }
+        return hooks.MemWrite(Trunc[u32](ext & BufferExtIdMask), pos, b[0..elem_bytes])
+    }
     store_idx := env.s.bt.CellLoadRef32(env.s.c, w.buf_idx, cage.ObjectHeaderBytes, cage.OffElements)
     if store_idx == 0 {
         return false

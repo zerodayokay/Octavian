@@ -1,10 +1,10 @@
-// Helios x86-64 runtime, allocation, write-barrier, and call macro expansions (, engine docs 3.8, 5.6, 5.7, 5.13):
-// - `MopX64.Barrier` (`CT6.2` inline SATB + generational write barrier + `02 BR4` `StoreInit` fast path)
-// - `MopX64.AllocInline` (inline bump-pointer nursery allocation + out-of-line `ShimId.AllocSlow` with `StackMap`)
-// - `MopX64.CallFast` (direct `CodeRel32` JS-to-JS call + `LowHostEntryBit` fast host call with `StackMap`)
-// - `MopX64.CallStub` (direct call to compiled `icc` native IC stub with `StackMap` + `IcInterpret` fallback)
-// - `MopX64.CallShim` (`CallGeneric` with exact `(op, pc)` & `CallRuntime` argument marshaling + `StackMap`)
-// - `MopX64.CallJs` (default-form `CallJs` + `ConstructJs` with `StackMap`)
+// Helios x86-64 runtime, allocation, write-barrier, and call macro expansions (`O12B`, design/12-jit.md 3.8, 5.6, 5.7, 5.13):
+//   - `MopX64.Barrier` (`CT6.2` inline SATB + generational write barrier + `02 BR4` `StoreInit` fast path)
+//   - `MopX64.AllocInline` (inline bump-pointer nursery allocation + out-of-line `ShimId.AllocSlow` with `StackMap`)
+//   - `MopX64.CallFast` (direct `CodeRel32` JS-to-JS call + `LowHostEntryBit` fast host call with `StackMap`)
+//   - `MopX64.CallStub` (direct call to compiled `icc` native IC stub with `StackMap` + `IcInterpret` fallback)
+//   - `MopX64.CallShim` (`CallGeneric` with exact `(op, pc)` & `CallRuntime` argument marshaling + `StackMap`)
+//   - `MopX64.CallJs` (default-form `CallJs` + `ConstructJs` with `StackMap`)
 
 import helios
 import helios_ir
@@ -43,9 +43,9 @@ export const HeliosClusterConstructJs: u32 = 8
 export const HeliosClusterStoreGlobalRef: u32 = 9
 /// Cluster-table relocation id: generic Spectrum op fallback helper (`Abs64Cluster`).
 export const HeliosClusterGenericOp: u32 = 10
-/// Cluster-table relocation id: general `CallJs` slow-path helper (`BoundFunction`/`Proxy`/non-closure; ).
+/// Cluster-table relocation id: general `CallJs` slow-path helper (`BoundFunction`/`Proxy`/non-closure; `O16`).
 export const HeliosClusterCallJs: u32 = 11
-/// Cluster-table relocation id: Spectrum `CallRuntime` helper (`StringConcat`/`StringEq`/`BigInt*`; ).
+/// Cluster-table relocation id: Spectrum `CallRuntime` helper (`StringConcat`/`StringEq`/`BigInt*`; `O16`).
 export const HeliosClusterCallRuntime: u32 = 12
 /// Cluster-table relocation id: O(1) megamorphic `GetNamed` cache leaf helper (`Abs64Cluster`).
 export const HeliosClusterMegaGet: u32 = 13
@@ -53,6 +53,17 @@ export const HeliosClusterMegaGet: u32 = 13
 export const HeliosClusterMegaSet: u32 = 14
 /// Cluster-table relocation id: direct 3-arg `RegExp.prototype.{exec,test}` C-ABI leaf helper (`Abs64Cluster`).
 export const HeliosClusterRegExpDirect: u32 = 15
+/// Cluster-table relocation id: direct WebAssembly Exported Function / fallback C-ABI leaf helper (`Abs64Cluster`, `W1L`).
+export const HeliosClusterWasmDirect: u32 = 16
+
+/// `PipeWasmCallFast` scalar type tag: void (return only).
+export const PipeWasmValVoid: u8 = 0
+/// `PipeWasmCallFast` scalar type tag: Wasm `i32`.
+export const PipeWasmValI32: u8 = 1
+/// `PipeWasmCallFast` scalar type tag: Wasm `f32`.
+export const PipeWasmValF32: u8 = 2
+/// `PipeWasmCallFast` scalar type tag: Wasm `f64`.
+export const PipeWasmValF64: u8 = 3
 
 const HeliosShapeInstTypeDisp: i32 = Trunc[i32](mem.OffsetOf[trusted.ShapeRecord]("instance_type"))
 const HeliosShapeSlotShift: u8 = 6
@@ -507,7 +518,7 @@ PipeEmitAllocInline(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
             e.MovMR(w64, masm_x64.Mem.Plus(r15, Trunc[i32](layout.CxAllocTop)), masm_x64.Gpr.R10)
             e.MovImm64(masm_x64.Gpr.Rcx, Trunc[i64](u64(closure.CellLayout)))
             e.MovMR(w64, masm_x64.Mem.At(masm_x64.Gpr.R9), masm_x64.Gpr.Rcx)
-            // Fast path is guaranteed freshly allocated in nursery (`ObjGc == 0`): raw initializing store is sound .
+            // Fast path is guaranteed freshly allocated in nursery (`ObjGc == 0`): raw initializing store is sound ([B-9]).
             init_loc := ctx.al.OperandLoc(ctx.f, ii, 0)
             try PipeLoadGpr(e, ctx.f, masm_x64.Gpr.Rcx, init_loc, w64)
             e.MovMR(w64, masm_x64.Mem.Plus(masm_x64.Gpr.R9, Trunc[i32](layout.CaptureCellValue)), masm_x64.Gpr.Rcx)
@@ -580,7 +591,7 @@ PipeEmitAllocSlow(ctx: mut PipeEmitCtx, al_s: &PipeAllocSlow): layout.CompileErr
     ret := try PipeEmitShimCall(abi, &ctx.frame, mut ctx.code, masm.ShimId.AllocSlow, some(ctx.sentinel_exit))
     ctx.smap_sites.Push(PipeSmapSite(label: ret, inst: al_s.inst)) else { fail helios_ir.LimitError() }
     if al_s.op == helios_ir.Op.AllocCell {
-        // : `AllocSlow` may return an old-space cell (`ObjGc & GcBarrier != 0`); write the GC-relocated
+        // `[B-9]`: `AllocSlow` may return an old-space cell (`ObjGc & GcBarrier != 0`); write the GC-relocated
         // `init_val` AND invoke non-collecting `BarrierSlow` when storing a reference into a barriered cell!
         r11 := masm_x64.Gpr.R11
         r14 := masm_x64.Gpr.R14
@@ -716,7 +727,7 @@ PipeEmitDirectCallArgs3(
     }
 }
 
-// ---- CallFast (LowHostEntryBit fast host call with StackMap; non-host JS CallFast fails closed per ) ----
+// ---- CallFast (LowHostEntryBit fast host call with StackMap; non-host JS CallFast fails closed per [N-Promote-1]) ----
 
 PipeEmitCallFast(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
     ins := ctx.f.InstAt(ii)
@@ -730,12 +741,12 @@ PipeEmitCallFast(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
         ctx.code.enc.Vzeroupper()
     }
     if !helios.LowIsHostEntry(ins.imm) {
-        // : Helios fast-entry prologues (`FastArgGpr`) are not yet emitted; fail closed so enabling
+        // `[N-Promote-1]`: Helios fast-entry prologues (`FastArgGpr`) are not yet emitted; fail closed so enabling
         // `js_fast` cannot silently jump into a default-entry prologue with mismatched calling convention.
         fail helios_ir.UnsupportedError()
     }
     // Bound host `fast_ok` call (06 B1/B3): direct 3-arg RegExp leaf passes `(cx, callee, this, arg0)` in
-    // C-ABI registers with zero stack staging ; other host fast calls stage `(callee, this, args...)`.
+    // C-ABI registers with zero stack staging (`W3B`); other host fast calls stage `(callee, this, args...)`.
     host_idx := Trunc[u32](ins.imm & ~helios.LowHostEntryBit)
     abi := ctx.opts.abi
     ret := ctx.code.enc.NewLabel()
@@ -748,6 +759,9 @@ PipeEmitCallFast(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
         ctx.code.enc.MovRR(masm_x64.Width.W64, PipeAbiArgReg(abi, 0), masm_x64.Gpr.R15)
         rx_slot := ctx.code.enc.Abs64(masm_x64.RelocKind.Abs64Cluster, HeliosClusterRegExpDirect)
         ctx.code.CallM(masm_x64.Mem.Rip(rx_slot))
+    } else if host_idx == helios.LowHostWasmDirect && nins >= 2 && nins <= 6 {
+        try PipeEmitWasmDirectCall(ctx, ii, nins)
+        return
     } else {
         for k in 0..nins {
             slot_off := ctx.js_call_off + k * layout.FrameWordBytes
@@ -774,7 +788,7 @@ PipeEmitCallFast(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
     PipeEmitPostCallDepCheck(ctx, ii)
 }
 
-// ---- CallStub (safe Spectrum generic-op dispatch with exact GC rooting and StackMap, ) ----
+// ---- CallStub (safe Spectrum generic-op dispatch with exact GC rooting and StackMap, [B-8]) ----
 
 PipeEmitCallStub(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
     ins := ctx.f.InstAt(ii)
@@ -787,7 +801,7 @@ PipeEmitCallStub(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
     if ctx.uses_ymm {
         ctx.code.enc.Vzeroupper()
     }
-    // Fast O(1) megamorphic property cache leaf dispatch (, bit 7 in high word set by `LowRayProp`).
+    // Fast O(1) megamorphic property cache leaf dispatch (`O12B`, bit 7 in high word set by `LowRayProp`).
     hi_stub := Trunc[u32](ins.imm >> 32)
     if (hi_stub & 0x80) != 0 {
         key_atom := Trunc[u32](ins.imm & 0xFFFF_FFFF)
@@ -801,7 +815,7 @@ PipeEmitCallStub(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
             return
         }
     }
-    // : stage IR inputs cleanly and invoke `HeliosClusterGenericOp(cx, (0xFFFF_FFFF<<32)|fs_off, stage_ptr, nins)`
+    // `[B-8]`: stage IR inputs cleanly and invoke `HeliosClusterGenericOp(cx, (0xFFFF_FFFF<<32)|fs_off, stage_ptr, nins)`
     // with real `smap_words` and sentinel handling (eliminating OOB stub-table reads and mismatched `icc` ABI).
     for k in 0..nins {
         slot_off := ctx.js_call_off + k * layout.FrameWordBytes
@@ -853,7 +867,7 @@ PipeEmitCallShim(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
             fs_off = ctx.g.FrameStateAt(ins.state).offset
         }
         op32 := Trunc[u32](ins.imm)
-        // + : fast path for non-configurable, writable, non-accessor `Mutable` `SetGlobal` sites:
+        // `[B-11]` + `O12B`: fast path for non-configurable, writable, non-accessor `Mutable` `SetGlobal` sites:
         // inline store for non-ref values when not marking, and direct `HeliosClusterStoreGlobalRef` for heap refs
         // or active marking (skipping `HeliosClusterGenericOp` / `args_only` promotion / bytecode re-decode!).
         var fast_gs: ?PipeGlobalSetFast = none
@@ -948,7 +962,7 @@ PipeEmitCallShim(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
     // `CallRuntime`: `OsrRtValidate` invokes `ShimId.Validate` directly (no sentinel exit: `OsrBuildDepTest`
     // tests `TagTest(Sentinel)` on `rax`); all Spectrum `sem.RtEffects` helpers (`StringConcat`, `StringEq`,
     // `StringNe`, `StringCompare`, `BigInt*`) invoke `HeliosClusterCallRuntime(cx, arg0, arg1, rt_idx)` with
-    // `arg0`/`arg1` already placed in `ShimArgGpr(abi, 1..2)` by `mach_lift` .
+    // `arg0`/`arg1` already placed in `ShimArgGpr(abi, 1..2)` by `mach_lift` (`O16`).
     if ins.imm == helios.OsrRtValidate {
         ret := try PipeEmitShimCall(abi, &ctx.frame, mut ctx.code, masm.ShimId.Validate, none)
         ctx.smap_sites.Push(PipeSmapSite(label: ret, inst: ii)) else { fail helios_ir.LimitError() }
@@ -1035,7 +1049,7 @@ PipeEmitCallJs(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
     this_off := callee_off + layout.FrameWordBytes
     args_off := this_off + layout.FrameWordBytes
 
-    // Inline callee guard : fast-path `CallJs` ONLY for non-zero same-realm Object cells whose
+    // Inline callee guard (`O16`): fast-path `CallJs` ONLY for non-zero same-realm Object cells whose
     // `instance_type` is in `[InstanceFunction..InstanceMethodFunction]` (3..5), excluding `BoundFunction`,
     // `Proxy`, `ClassConstructor`, `Generator`/`Async`, cross-realm closures, and non-callables.
     slow_call := ctx.code.enc.NewLabel()

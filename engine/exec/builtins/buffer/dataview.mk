@@ -1,7 +1,3 @@
-// Why: Implements the `DataView` constructor, prototype getters (`buffer`, `byteLength`, `byteOffset`), and all 11 typed getter/setter methods (`Int8`..`BigUint64` including `Float16`).
-// What: `OffDataViewBuffer`, `OffDataViewByteOffset`, `OffDataViewByteLength`, `DataViewCellBytes`, `AutoByteLength`, `ElementKind`, `DataViewWitness`, `MakeDataViewWithBufferWitnessRecord`, `IsDataViewOutOfBounds`, `DataViewWitnessByteLength`, `DataViewConstructor`, `DataViewProtoBuffer`, `DataViewProtoByteLength`, `DataViewProtoByteOffset`, and all 22 `DataViewProtoGet*` / `DataViewProtoSet*` natives.
-// How: Evaluates offset and value coercions before buffer-bounds revalidation, handles `AUTO` length-tracking views on resizable/growable buffers, and routes shared-buffer accesses through `shared_mem` with canonical NaN normalization.
-
 import builtins.bigint
 import builtins.object
 import oct_base.bits
@@ -11,6 +7,9 @@ import oct_object.cell
 import oct_object.realm
 import oct_object.value
 import runtime
+
+// DataView constructor, %DataView.prototype% accessors, and all typed GetViewValue/SetViewValue natives
+// (ECMA-262 25.3; 13-builtins.md section 12).
 
 /// Byte offset of `[[ViewedArrayBuffer]]` inside `InstanceDataView` (word 2, Value).
 export const OffDataViewBuffer: u64 = cage.ObjectHeaderBytes
@@ -103,7 +102,7 @@ export MakeDataViewWithBufferWitnessRecord(env: &runtime.Env, view_idx: u32): Da
     }
     meta := ReadBufferMeta(env, buf_idx)
     detached := MetaDetached(meta)
-    cached_len := if detached { u64(0) } else { MetaByteLen(meta) }
+    cached_len := if detached { u64(0) } else { ArrayBufferByteLength(env, buf_idx) }
     return DataViewWitness(
         view_idx: view_idx,
         buf_idx: buf_idx,
@@ -295,12 +294,7 @@ GetViewValueBody(env: mut runtime.Env, fp: u64, t: &runtime.Temps, kind: Element
         sv := SharedBufferView(&*env, w.buf_idx)
         return ReadTypedFromShared(env, sv.offset, buf_pos, kind, little_endian)
     }
-    store_idx := BufferStoreIdx(&*env, w.buf_idx)
-    if store_idx == 0 {
-        return runtime.InternalIn(env)
-    }
-    store_size := BufferStoreSize(&*env, store_idx)
-    return ReadTypedFromStore(env, store_idx, store_size, buf_pos, kind, little_endian)
+    return ReadTypedFromUnshared(env, w.buf_idx, buf_pos, kind, little_endian)
 }
 
 ReadTypedFromShared(
@@ -359,58 +353,57 @@ ReadTypedFromShared(
     }
 }
 
-ReadTypedFromStore(
+ReadTypedFromUnshared(
     env: mut runtime.Env,
-    store_idx: u32,
-    store_size: u64,
+    buf_idx: u32,
     pos: u64,
     kind: ElementKind,
     little_endian: bool,
 ): word.Value {
     return match kind {
         ElementKind.Int8 {
-            b := ReadByte(&*env, store_idx, store_size, pos)
+            b := ReadArrayBufferByte(&*env, buf_idx, pos)
             word.BoxInt32(i32(Trunc[i8](b)))
         }
         ElementKind.Uint8 {
-            b := ReadByte(&*env, store_idx, store_size, pos)
+            b := ReadArrayBufferByte(&*env, buf_idx, pos)
             word.BoxInt32(i32(b))
         }
         ElementKind.Int16 {
-            u := ReadU16(&*env, store_idx, store_size, pos, little_endian)
+            u := ReadArrayBufferU16(&*env, buf_idx, pos, little_endian)
             word.BoxInt32(i32(Trunc[i16](u)))
         }
         ElementKind.Uint16 {
-            u := ReadU16(&*env, store_idx, store_size, pos, little_endian)
+            u := ReadArrayBufferU16(&*env, buf_idx, pos, little_endian)
             word.BoxInt32(i32(u))
         }
         ElementKind.Int32 {
-            u := ReadU32(&*env, store_idx, store_size, pos, little_endian)
+            u := ReadArrayBufferU32(&*env, buf_idx, pos, little_endian)
             word.BoxInt32(bits.U32AsI32(u))
         }
         ElementKind.Uint32 {
-            u := ReadU32(&*env, store_idx, store_size, pos, little_endian)
+            u := ReadArrayBufferU32(&*env, buf_idx, pos, little_endian)
             w := Cast[u64](u)
             value.FromNumber(Cast[f64](w))
         }
         ElementKind.Float16 {
-            u := ReadU16(&*env, store_idx, store_size, pos, little_endian)
+            u := ReadArrayBufferU16(&*env, buf_idx, pos, little_endian)
             word.Box(Float16ToF64(u))
         }
         ElementKind.Float32 {
-            u := ReadU32(&*env, store_idx, store_size, pos, little_endian)
+            u := ReadArrayBufferU32(&*env, buf_idx, pos, little_endian)
             word.Box(f64(f32.FromBits(u)))
         }
         ElementKind.Float64 {
-            u := ReadU64(&*env, store_idx, store_size, pos, little_endian)
+            u := ReadArrayBufferU64(&*env, buf_idx, pos, little_endian)
             word.Box(f64.FromBits(u))
         }
         ElementKind.BigInt64 {
-            u := ReadU64(&*env, store_idx, store_size, pos, little_endian)
+            u := ReadArrayBufferU64(&*env, buf_idx, pos, little_endian)
             bigint.FromInt64(env, Trunc[i64](u))
         }
         ElementKind.BigUint64 {
-            u := ReadU64(&*env, store_idx, store_size, pos, little_endian)
+            u := ReadArrayBufferU64(&*env, buf_idx, pos, little_endian)
             bigint.FromUint64(env, u)
         }
     }
@@ -471,12 +464,7 @@ SetViewValueBody(env: mut runtime.Env, fp: u64, t: &runtime.Temps, kind: Element
         WriteTypedToShared(&*env, sv.offset, buf_pos, kind, little_endian, num_val, bi_bits)
         return word.Undefined
     }
-    store_idx := BufferStoreIdx(&*env, w.buf_idx)
-    if store_idx == 0 {
-        return runtime.InternalIn(env)
-    }
-    store_size := BufferStoreSize(&*env, store_idx)
-    if !WriteTypedToStore(&*env, store_idx, store_size, buf_pos, kind, little_endian, num_val, bi_bits) {
+    if !WriteTypedToUnshared(&*env, w.buf_idx, buf_pos, kind, little_endian, num_val, bi_bits) {
         return runtime.InternalIn(env)
     }
     return word.Undefined
@@ -528,10 +516,9 @@ WriteTypedToShared(
     }
 }
 
-WriteTypedToStore(
+WriteTypedToUnshared(
     env: &runtime.Env,
-    store_idx: u32,
-    store_size: u64,
+    buf_idx: u32,
     pos: u64,
     kind: ElementKind,
     little_endian: bool,
@@ -540,37 +527,37 @@ WriteTypedToStore(
 ): bool {
     return match kind {
         ElementKind.Int8 {
-            WriteByte(env, store_idx, store_size, pos, Trunc[u8](object.Int32Of(num_val)))
+            WriteArrayBufferByte(env, buf_idx, pos, Trunc[u8](object.Int32Of(num_val)))
         }
         ElementKind.Uint8 {
-            WriteByte(env, store_idx, store_size, pos, Trunc[u8](object.Uint32Of(num_val)))
+            WriteArrayBufferByte(env, buf_idx, pos, Trunc[u8](object.Uint32Of(num_val)))
         }
         ElementKind.Int16 {
-            WriteU16(env, store_idx, store_size, pos, Trunc[u16](object.Int32Of(num_val)), little_endian)
+            WriteArrayBufferU16(env, buf_idx, pos, Trunc[u16](object.Int32Of(num_val)), little_endian)
         }
         ElementKind.Uint16 {
-            WriteU16(env, store_idx, store_size, pos, Trunc[u16](object.Uint32Of(num_val)), little_endian)
+            WriteArrayBufferU16(env, buf_idx, pos, Trunc[u16](object.Uint32Of(num_val)), little_endian)
         }
         ElementKind.Int32 {
-            WriteU32(env, store_idx, store_size, pos, bits.I32Bits(object.Int32Of(num_val)), little_endian)
+            WriteArrayBufferU32(env, buf_idx, pos, bits.I32Bits(object.Int32Of(num_val)), little_endian)
         }
         ElementKind.Uint32 {
-            WriteU32(env, store_idx, store_size, pos, object.Uint32Of(num_val), little_endian)
+            WriteArrayBufferU32(env, buf_idx, pos, object.Uint32Of(num_val), little_endian)
         }
         ElementKind.Float16 {
-            WriteU16(env, store_idx, store_size, pos, F64ToFloat16(num_val), little_endian)
+            WriteArrayBufferU16(env, buf_idx, pos, F64ToFloat16(num_val), little_endian)
         }
         ElementKind.Float32 {
-            WriteU32(env, store_idx, store_size, pos, F64ToF32Bits(num_val), little_endian)
+            WriteArrayBufferU32(env, buf_idx, pos, F64ToF32Bits(num_val), little_endian)
         }
         ElementKind.Float64 {
-            WriteU64(env, store_idx, store_size, pos, num_val.Bits(), little_endian)
+            WriteArrayBufferU64(env, buf_idx, pos, num_val.Bits(), little_endian)
         }
         ElementKind.BigInt64 {
-            WriteU64(env, store_idx, store_size, pos, bi_bits, little_endian)
+            WriteArrayBufferU64(env, buf_idx, pos, bi_bits, little_endian)
         }
         ElementKind.BigUint64 {
-            WriteU64(env, store_idx, store_size, pos, bi_bits, little_endian)
+            WriteArrayBufferU64(env, buf_idx, pos, bi_bits, little_endian)
         }
     }
 }

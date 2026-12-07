@@ -1,11 +1,9 @@
-// Why: Implements `%ArrayBuffer.prototype%` getters (`byteLength`, `detached`, `maxByteLength`, `resizable`) and methods (`resize`, `slice`, `transfer`, `transferToFixedLength`).
-// What: `ArrayBufferProtoByteLength`, `ArrayBufferProtoDetached`, `ArrayBufferProtoMaxByteLength`, `ArrayBufferProtoResizable`, `ArrayBufferProtoResize`, `ArrayBufferProtoSlice`, `ArrayBufferCopyAndDetach`, `ArrayBufferProtoTransfer`, `ArrayBufferProtoTransferToFixedLength`.
-// How: Enforces `[[ArrayBufferData]]` non-shared receiver checks, revalidates detachment after `ToIndex`/species-constructor side effects, and resizes or detaches stores while preserving byte contents.
-
 import oct_heap.word
 import oct_object.realm
 import oct_object.value
 import runtime
+
+// %ArrayBuffer.prototype% getters and methods (ECMA-262 25.1.3.3, 25.1.6; 13-builtins.md section 12).
 
 /// Converts `len` (`u64`) to a JS Number word (`Int32` when in `[0, 2^31 - 1]`, else `Double`).
 LenWord(n: u64): word.Value {
@@ -62,16 +60,8 @@ export ArrayBufferProtoMaxByteLength(env: mut runtime.Env, fp: u64): word.Value 
     buf_idx := RequireArrayBuffer(env, runtime.ThisArg(&*env, fp), "get ArrayBuffer.prototype.maxByteLength called on incompatible receiver") else {
         return word.Exc
     }
-    // 3. If IsDetachedBuffer(O) is true, return +0.
-    meta := ReadBufferMeta(&*env, buf_idx)
-    if MetaDetached(meta) {
-        return word.BoxInt32(0)
-    }
-    // 4-5. Return [[ArrayBufferByteLength]] if fixed, else [[ArrayBufferMaxByteLength]].
-    if !MetaResizable(meta) {
-        return LenWord(MetaByteLen(meta))
-    }
-    return LenWord(MetaMaxByteLen(meta))
+    // 3-5. Return 0 if detached, else [[ArrayBufferByteLength]] if fixed or [[ArrayBufferMaxByteLength]] if resizable.
+    return LenWord(ArrayBufferMaxByteLength(&*env, buf_idx))
 }
 
 // ECMA-262 25.1.6.5 get ArrayBuffer.prototype.resizable (sec-get-arraybuffer.prototype.resizable)
@@ -106,8 +96,11 @@ ResizeBody(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
         return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Cannot resize a detached ArrayBuffer")
     }
     // 5. If newByteLength > O.[[ArrayBufferMaxByteLength]], throw RangeError.
-    if new_len > MetaMaxByteLen(meta) {
+    if new_len > ArrayBufferMaxByteLength(&*env, buf_idx) {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "ArrayBuffer resize length exceeds maxByteLength")
+    }
+    if IsWasmOwnedBuffer(&*env, buf_idx) {
+        return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Cannot resize a WebAssembly-owned ArrayBuffer")
     }
     // 6-8. Resize in place.
     if !ResizeBufferInPlace(env, buf_idx, new_len) {
@@ -270,9 +263,13 @@ export ArrayBufferCopyAndDetach(
     if MetaDetached(meta) {
         return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Cannot transfer a detached ArrayBuffer")
     }
+    // ECMA-262 25.1.3.3 step 6: If arrayBuffer.[[ArrayBufferDetachKey]] is not undefined, throw TypeError.
+    if HasFixedDetachKey(&*env, src_idx) {
+        return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Cannot transfer an ArrayBuffer with a fixed [[ArrayBufferDetachKey]]")
+    }
     // 6. Determine newMaxByteLength if preserve_resizability and resizable.
     has_max := preserve_resizability && MetaResizable(meta)
-    max_len := if has_max { MetaMaxByteLen(meta) } else { 0 }
+    max_len := if has_max { ArrayBufferMaxByteLength(&*env, src_idx) } else { 0 }
     // 7-8. Allocate newBuffer via %ArrayBuffer% (validates newByteLength <= newMaxByteLength before detaching).
     t.Store(mut *env.vs, ctor_slot, env.realm.GetIntrinsic(realm.IntrinsicId.ArrayBuffer))
     nb := AllocateArrayBuffer(env, t, ctor_slot, out_slot, proto_slot, new_byte_len, has_max, max_len)

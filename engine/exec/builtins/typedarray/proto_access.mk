@@ -1,15 +1,14 @@
-// Why: %TypedArray%.prototype accessors and structural methods inspect view bounds and copy, slice, fill, reverse, or update elements.
-//
-// What: TypedArrayProtoBuffer, TypedArrayProtoByteLength, TypedArrayProtoByteOffset, TypedArrayProtoLength, TypedArrayProtoToStringTag, TypedArrayProtoAt, TypedArrayProtoFill, TypedArrayProtoCopyWithin, TypedArrayProtoReverse, TypedArrayProtoSet, TypedArrayProtoSlice, TypedArrayProtoSubarray, TypedArrayProtoWith, and TypedArrayProtoToReversed.
-//
-// How: Revalidates buffer witness records after coercive argument steps so mid-operation detachment or resizing is handled per ECMA-262.
-
 import builtins.array
 import builtins.buffer
 import oct_heap.word
 import oct_object.realm
 import runtime
 import std.math
+
+// %TypedArray%.prototype getters and structural/mutating/copying methods:
+// buffer, byteLength, byteOffset, length, [Symbol.toStringTag],
+// at, copyWithin, fill, reverse, set, slice, subarray, toReversed, with
+// (ECMA-262 23.2.3.1-4, .6, .9, .21, .25-27, .30, .32, .36, .38).
 
 // ---- Getters ----
 
@@ -156,7 +155,7 @@ export TypedArrayProtoFill(env: mut runtime.Env, fp: u64): word.Value {
 
 // ---- copyWithin & shared byte-move ----
 
-/// Moves `byte_count` bytes inside `store_idx` from `src_off` to `dst_off` handling overlap and termination polling.
+/// Moves `byte_count` bytes inside `store_idx` from `src_off` to `dst_off` handling overlap and BI3 polling.
 MoveSameStoreBytes(
     env: &runtime.Env,
     store_idx: u32,
@@ -238,12 +237,7 @@ CopyWithinIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
                     return word.Term
                 }
             } else {
-                store_idx := buffer.BufferStoreIdx(&*env, w.buf_idx)
-                if store_idx == 0 {
-                    return runtime.InternalIn(env)
-                }
-                store_size := buffer.BufferStoreSize(&*env, store_idx)
-                mv := MoveSameStoreBytes(&*env, store_idx, store_size, dst_off, src_off, count << spec.elem_shift)
+                mv := buffer.MoveArrayBufferBytes(&*env, w.buf_idx, dst_off, src_off, count << spec.elem_shift)
                 if mv == word.Term {
                     return word.Term
                 }
@@ -365,12 +359,7 @@ SetTypedArrayFromTypedArray(
                 }
                 return word.Undefined
             }
-            store_idx := buffer.BufferStoreIdx(&*env, dst_w0.buf_idx)
-            if store_idx == 0 {
-                return runtime.InternalIn(env)
-            }
-            store_size := buffer.BufferStoreSize(&*env, store_idx)
-            mv := MoveSameStoreBytes(&*env, store_idx, store_size, dst_byte_off, src_w0.byte_offset, byte_count)
+            mv := buffer.MoveArrayBufferBytes(&*env, dst_w0.buf_idx, dst_byte_off, src_w0.byte_offset, byte_count)
             if mv == word.Term {
                 return word.Term
             }

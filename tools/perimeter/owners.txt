@@ -71,6 +71,7 @@ engine/front/lumen                       front
 engine/front/lumen/rows                  front
 engine/front/lumen/verify                front
 engine/front/lumen/cache                 front
+engine/front/wasm                        front
 engine/exec                              execution
 engine/exec/tuning                       execution
 engine/exec/ic                           execution
@@ -101,6 +102,8 @@ engine/exec/builtins/temporal            execution
 engine/exec/builtins/intl                execution
 engine/exec/builtins/dispose             execution
 engine/exec/builtins/shadowrealm         execution
+engine/exec/wasm                         execution
+engine/exec/builtins/wasm                execution
 engine/exec/builtins/table               execution
 engine/exec/builtins/gens                execution
 engine/exec/builtins/install             execution
@@ -126,6 +129,8 @@ engine/jit/helios_gen                    compilers
 engine/jit/helios                        compilers
 engine/jit/helios_x64                    compilers
 engine/jit/rx                            compilers
+engine/jit/wasm_ir                       compilers
+engine/jit/wasm                          compilers
 engine/jit/verify                        compilers
 engine/jit/rt                            perimeter
 engine/api                               api

@@ -1,9 +1,3 @@
-// Why: Realm initialization needs a single declarative table of every intrinsic object property, constant, alias, and accessor.
-//
-// What: Props.
-//
-// How: Lists PropRow entries grouped by holder in ascending IntrinsicId order, binding constructors, prototypes, methods, constants, and well-known symbol properties.
-
 import builtins.array
 import builtins.atomics
 import builtins.bigint
@@ -26,13 +20,17 @@ import builtins.string
 import builtins.symbol
 import builtins.temporal
 import builtins.typedarray
+import builtins.wasm
 import oct_object.realm
 import oct_object.shape
 import oct_sym = oct_object.symbol
 import stdmath = std.math
 
-/// The properties of the intrinsics, grouped by holder in intrinsic-number order: the links
-/// between intrinsics, the constants, and each builtin family's methods, accessors, and symbol-keyed properties.
+/// The properties of the intrinsics, grouped by holder in intrinsic-number order (the generator checks it): the links
+/// between intrinsics (L1-70), the constants, and the families' methods (L1-71 to L1-79; status/L1-builtins-a.md,
+/// L1-builtins-b.md and L1-builtins-c.md name them). Symbol-keyed rows (@@iterator, @@toPrimitive, @@toStringTag,
+/// @@hasInstance, @@species, @@unscopables) and accessor rows (`__proto__`, Symbol.prototype.description) wait for
+/// their row forms.
 export const Props: []PropRow = [
     // ECMA-262 20.1.3: %Object.prototype%.
     CtorOf(realm.IntrinsicId.ObjectProto, realm.IntrinsicId.Object),
@@ -134,7 +132,7 @@ export const Props: []PropRow = [
     // ECMA-262 23.1.5.2: %ArrayIteratorPrototype%.
     Meth(realm.IntrinsicId.ArrayIteratorProto, "next", typedarray.ArrayIteratorNext, 0, false),
     SymText(realm.IntrinsicId.ArrayIteratorProto, oct_sym.WellKnownId.ToStringTag, "Array Iterator"),
-    // ECMA-262 22.1.3: %String.prototype%'s `length` is +0, fixed, an own property in its shape.
+    // ECMA-262 22.1.3 and EX5: %String.prototype%'s `length` is +0, fixed, an own property in its shape.
     Const(realm.IntrinsicId.StringProto, "length", 0.0),
     CtorOf(realm.IntrinsicId.StringProto, realm.IntrinsicId.String),
     Link(realm.IntrinsicId.StringProto, "trimEnd", AttrBuiltin, realm.IntrinsicId.StringProtoTrimEnd),
@@ -204,7 +202,7 @@ export const Props: []PropRow = [
     Meth(realm.IntrinsicId.BooleanProto, "toString", number.BooleanToStringNative, 0, false),
     Meth(realm.IntrinsicId.BooleanProto, "valueOf", number.BooleanValueOfNative, 0, false),
     ProtoOf(realm.IntrinsicId.Boolean, realm.IntrinsicId.BooleanProto),
-    // ECMA-262 21.1.3: %Number.prototype%; toLocaleString aliases toString without ECMA-402.
+    // ECMA-262 21.1.3: %Number.prototype%; toLocaleString is toString until ECMA-402 (L3).
     CtorOf(realm.IntrinsicId.NumberProto, realm.IntrinsicId.Number),
     Meth(realm.IntrinsicId.NumberProto, "toExponential", number.ToExponentialNative, 1, false),
     Meth(realm.IntrinsicId.NumberProto, "toFixed", number.ToFixedNative, 1, false),
@@ -264,7 +262,7 @@ export const Props: []PropRow = [
     ProtoOf(realm.IntrinsicId.BigInt, realm.IntrinsicId.BigIntProto),
     Meth(realm.IntrinsicId.BigInt, "asIntN", bigint.AsIntNNative, 2, false),
     Meth(realm.IntrinsicId.BigInt, "asUintN", bigint.AsUintNNative, 2, false),
-    // ECMA-262 21.3.1: the Math object's value properties, fixed. The bit patterns are the f64 nearest each
+    // ECMA-262 21.3.1: the Math object's value properties, fixed (L1-76). The bit patterns are the f64 nearest each
     // constant, as the specification's "Number value for" asks.
     Const(realm.IntrinsicId.Math, "E", stdmath.E),
     Const(realm.IntrinsicId.Math, "LN10", f64.FromBits(0x40026BB1BBB55516)),
@@ -417,7 +415,7 @@ export const Props: []PropRow = [
     // ECMA-262 22.2.9.2: %RegExpStringIteratorPrototype%.
     Meth(realm.IntrinsicId.RegExpStringIteratorProto, "next", regexp.RegExpStringIteratorNext, 0, false),
     SymText(realm.IntrinsicId.RegExpStringIteratorProto, oct_sym.WellKnownId.ToStringTag, "RegExp String Iterator"),
-    // ECMA-262 20.5.3: %Error.prototype%; 20.5.2: %Error% (isError, captureStackTrace, stack accessor).
+    // ECMA-262 20.5.3: %Error.prototype%; 20.5.2: %Error% (isError; captureStackTrace, L-329; stack accessor, L3-40).
     CtorOf(realm.IntrinsicId.ErrorProto, realm.IntrinsicId.Error),
     Text(realm.IntrinsicId.ErrorProto, "message", ""),
     Text(realm.IntrinsicId.ErrorProto, "name", "Error"),
@@ -1052,4 +1050,58 @@ export const Props: []PropRow = [
     Meth(realm.IntrinsicId.ShadowRealmProto, "importValue", shadowrealm.ShadowRealmImportValueNative, 2, false),
     SymText(realm.IntrinsicId.ShadowRealmProto, oct_sym.WellKnownId.ToStringTag, "ShadowRealm"),
     ProtoOf(realm.IntrinsicId.ShadowRealm, realm.IntrinsicId.ShadowRealmProto),
+    // WebAssembly JS API (W1D, L-677): %WebAssembly% namespace, Module, Instance, Memory, Table, Global, and Errors.
+    Link(realm.IntrinsicId.WebAssembly, "CompileError", AttrBuiltin, realm.IntrinsicId.WebAssemblyCompileError),
+    Link(realm.IntrinsicId.WebAssembly, "Global", AttrBuiltin, realm.IntrinsicId.WebAssemblyGlobal),
+    Link(realm.IntrinsicId.WebAssembly, "Instance", AttrBuiltin, realm.IntrinsicId.WebAssemblyInstance),
+    Link(realm.IntrinsicId.WebAssembly, "LinkError", AttrBuiltin, realm.IntrinsicId.WebAssemblyLinkError),
+    Link(realm.IntrinsicId.WebAssembly, "Memory", AttrBuiltin, realm.IntrinsicId.WebAssemblyMemory),
+    Link(realm.IntrinsicId.WebAssembly, "Module", AttrBuiltin, realm.IntrinsicId.WebAssemblyModule),
+    Link(realm.IntrinsicId.WebAssembly, "RuntimeError", AttrBuiltin, realm.IntrinsicId.WebAssemblyRuntimeError),
+    Link(realm.IntrinsicId.WebAssembly, "Table", AttrBuiltin, realm.IntrinsicId.WebAssemblyTable),
+    Meth(realm.IntrinsicId.WebAssembly, "compile", wasm.WebAssemblyCompile, 1, false),
+    Meth(realm.IntrinsicId.WebAssembly, "compileStreaming", wasm.WebAssemblyCompileStreaming, 1, false),
+    Meth(realm.IntrinsicId.WebAssembly, "instantiate", wasm.WebAssemblyInstantiate, 1, false),
+    Meth(realm.IntrinsicId.WebAssembly, "instantiateStreaming", wasm.WebAssemblyInstantiateStreaming, 1, false),
+    Meth(realm.IntrinsicId.WebAssembly, "validate", wasm.WebAssemblyValidate, 1, false),
+    SymText(realm.IntrinsicId.WebAssembly, oct_sym.WellKnownId.ToStringTag, "WebAssembly"),
+    CtorOf(realm.IntrinsicId.WebAssemblyModuleProto, realm.IntrinsicId.WebAssemblyModule),
+    SymText(realm.IntrinsicId.WebAssemblyModuleProto, oct_sym.WellKnownId.ToStringTag, "WebAssembly.Module"),
+    ProtoOf(realm.IntrinsicId.WebAssemblyModule, realm.IntrinsicId.WebAssemblyModuleProto),
+    Meth(realm.IntrinsicId.WebAssemblyModule, "customSections", wasm.WebAssemblyModuleCustomSections, 2, false),
+    Meth(realm.IntrinsicId.WebAssemblyModule, "exports", wasm.WebAssemblyModuleExports, 1, false),
+    Meth(realm.IntrinsicId.WebAssemblyModule, "imports", wasm.WebAssemblyModuleImports, 1, false),
+    CtorOf(realm.IntrinsicId.WebAssemblyInstanceProto, realm.IntrinsicId.WebAssemblyInstance),
+    Get(realm.IntrinsicId.WebAssemblyInstanceProto, "exports", wasm.WebAssemblyInstanceExportsGetter),
+    SymText(realm.IntrinsicId.WebAssemblyInstanceProto, oct_sym.WellKnownId.ToStringTag, "WebAssembly.Instance"),
+    ProtoOf(realm.IntrinsicId.WebAssemblyInstance, realm.IntrinsicId.WebAssemblyInstanceProto),
+    CtorOf(realm.IntrinsicId.WebAssemblyMemoryProto, realm.IntrinsicId.WebAssemblyMemory),
+    Get(realm.IntrinsicId.WebAssemblyMemoryProto, "buffer", wasm.WebAssemblyMemoryBufferGetter),
+    Meth(realm.IntrinsicId.WebAssemblyMemoryProto, "grow", wasm.WebAssemblyMemoryGrow, 1, false),
+    SymText(realm.IntrinsicId.WebAssemblyMemoryProto, oct_sym.WellKnownId.ToStringTag, "WebAssembly.Memory"),
+    ProtoOf(realm.IntrinsicId.WebAssemblyMemory, realm.IntrinsicId.WebAssemblyMemoryProto),
+    CtorOf(realm.IntrinsicId.WebAssemblyTableProto, realm.IntrinsicId.WebAssemblyTable),
+    Meth(realm.IntrinsicId.WebAssemblyTableProto, "get", wasm.WebAssemblyTableGet, 1, false),
+    Meth(realm.IntrinsicId.WebAssemblyTableProto, "grow", wasm.WebAssemblyTableGrow, 1, false),
+    Get(realm.IntrinsicId.WebAssemblyTableProto, "length", wasm.WebAssemblyTableLengthGetter),
+    Meth(realm.IntrinsicId.WebAssemblyTableProto, "set", wasm.WebAssemblyTableSet, 1, false),
+    SymText(realm.IntrinsicId.WebAssemblyTableProto, oct_sym.WellKnownId.ToStringTag, "WebAssembly.Table"),
+    ProtoOf(realm.IntrinsicId.WebAssemblyTable, realm.IntrinsicId.WebAssemblyTableProto),
+    CtorOf(realm.IntrinsicId.WebAssemblyGlobalProto, realm.IntrinsicId.WebAssemblyGlobal),
+    GetSet(realm.IntrinsicId.WebAssemblyGlobalProto, "value", wasm.WebAssemblyGlobalValueGetter, wasm.WebAssemblyGlobalValueSetter),
+    Meth(realm.IntrinsicId.WebAssemblyGlobalProto, "valueOf", wasm.WebAssemblyGlobalValueOf, 0, false),
+    SymText(realm.IntrinsicId.WebAssemblyGlobalProto, oct_sym.WellKnownId.ToStringTag, "WebAssembly.Global"),
+    ProtoOf(realm.IntrinsicId.WebAssemblyGlobal, realm.IntrinsicId.WebAssemblyGlobalProto),
+    CtorOf(realm.IntrinsicId.WebAssemblyCompileErrorProto, realm.IntrinsicId.WebAssemblyCompileError),
+    Text(realm.IntrinsicId.WebAssemblyCompileErrorProto, "message", ""),
+    Text(realm.IntrinsicId.WebAssemblyCompileErrorProto, "name", "CompileError"),
+    ProtoOf(realm.IntrinsicId.WebAssemblyCompileError, realm.IntrinsicId.WebAssemblyCompileErrorProto),
+    CtorOf(realm.IntrinsicId.WebAssemblyLinkErrorProto, realm.IntrinsicId.WebAssemblyLinkError),
+    Text(realm.IntrinsicId.WebAssemblyLinkErrorProto, "message", ""),
+    Text(realm.IntrinsicId.WebAssemblyLinkErrorProto, "name", "LinkError"),
+    ProtoOf(realm.IntrinsicId.WebAssemblyLinkError, realm.IntrinsicId.WebAssemblyLinkErrorProto),
+    CtorOf(realm.IntrinsicId.WebAssemblyRuntimeErrorProto, realm.IntrinsicId.WebAssemblyRuntimeError),
+    Text(realm.IntrinsicId.WebAssemblyRuntimeErrorProto, "message", ""),
+    Text(realm.IntrinsicId.WebAssemblyRuntimeErrorProto, "name", "RuntimeError"),
+    ProtoOf(realm.IntrinsicId.WebAssemblyRuntimeError, realm.IntrinsicId.WebAssemblyRuntimeErrorProto),
 ]

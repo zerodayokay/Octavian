@@ -1,8 +1,8 @@
-// Helios x86-64 fast-path IC/string/static-type macro helpers :
-// - `PipeIsStaticNonRef`: static non-reference proof for write-barrier & `StoreGlobal` tag-check elision
-// - `PipeResolveInsPc`: compile-time `next_pc -> ins_pc` lookup eliminating O(N) `FindGenericOpInst`
-// - `PipeEmitMegaGetStub` / `PipeEmitMegaSetStub`: O(1) direct megamorphic property cache leaf dispatch
-// - `PipeEmitStringConcatFast`: inline 32-byte nursery rope bump-pointer allocation + empty-string identity
+// Helios x86-64 fast-path IC/string/static-type macro helpers (`O12B`):
+//   - `PipeIsStaticNonRef`: static non-reference proof for write-barrier & `StoreGlobal` tag-check elision
+//   - `PipeResolveInsPc`: compile-time `next_pc -> ins_pc` lookup eliminating O(N) `FindGenericOpInst`
+//   - `PipeEmitMegaGetStub` / `PipeEmitMegaSetStub`: O(1) direct megamorphic property cache leaf dispatch
+//   - `PipeEmitStringConcatFast`: inline 32-byte nursery rope bump-pointer allocation + empty-string identity
 
 import helios_ir
 import layout
@@ -11,10 +11,12 @@ import oct_front.spectrum.sem
 import oct_heap.barrier
 import oct_heap.halo
 import oct_heap.word
+import oct_object.cell
+import oct_object.closure
 import oct_object.string
 import oct_object.tuning
 
-// Out-of-line cold slow path for `CallRuntime("StringConcat")` : keeps the hot `ASCII FormRope + ASCII FormFlat`
+// Out-of-line cold slow path for `CallRuntime("StringConcat")` (`W4A`): keeps the hot `ASCII FormRope + ASCII FormFlat`
 // bump-pointer path straight-line with ZERO taken jumps while emitting `general_path` (short 32B/40B `FormFlat`,
 // `general_rope`, empty identity) and the `HeliosClusterCallRuntime` fallback + `SentinelTest` + `PostCallDepCheck` out-of-line.
 struct PipeStringConcatSlow {
@@ -169,7 +171,7 @@ PipeIdxAlreadyZeroExt(g: &helios_ir.Graph, n: helios_ir.NodeId): bool {
 
 // Emits the hot inline `ASCII FormRope + ASCII FormFlat` fast path for `CallRuntime("StringConcat")` on Win64.
 // Falls straight through with ZERO taken jumps on hit (tagged String result in `rax`), branching out-of-line to
-// `general_path` / `ret_a` / `slow_rt` with `rdx`/`r8` (and `r10`/`r11` on `general_path`) completely intact .
+// `general_path` / `ret_a` / `slow_rt` with `rdx`/`r8` (and `r10`/`r11` on `general_path`) completely intact (`W4A`).
 PipeEmitStringConcatHot(
     e: mut masm_x64.Enc,
     need_zext_a: bool,
@@ -209,7 +211,7 @@ PipeEmitStringConcatHot(
     e.MovRM(w64, r10, masm_x64.Mem.Indexed(r14, rdx, masm_x64.Scale.S8, Trunc[i32](layout.ObjShapeId)))
     e.MovRM(w64, r11, masm_x64.Mem.Indexed(r14, r8, masm_x64.Scale.S8, Trunc[i32](layout.ObjShapeId)))
 
-    // Single-branch combined form + `FlagAscii|FlagUtf8` check :
+    // Single-branch combined form + `FlagAscii|FlagUtf8` check (`W4A`):
     // `FormFlat + 1 == FormRope` and `FlagAscii|FlagUtf8 == 0x3` (bits 32..33), so `shl rax, 30` checks bits 0..33
     // of both headers simultaneously while ignoring extra aux8 bits, gc bits (40..47), and depth bits (48..63).
     if PipeFormFlat + 1 == PipeFormRope && PipeFlagAsciiUtf8 == 3 {
@@ -513,7 +515,7 @@ PipeEmitStringConcatFast(ctx: mut PipeEmitCtx, slow_rt: masm_x64.Label, done_rt:
     PipeEmitStringConcatColdBody(e, general_path, ret_a, slow_rt, done_rt)
 }
 
-// Out-of-line `CallRuntime("StringConcat")` fast-path emitter : emits ONLY the straight-line
+// Out-of-line `CallRuntime("StringConcat")` fast-path emitter (`W4A`): emits ONLY the straight-line
 // `ASCII FormRope + ASCII FormFlat` fast path inline (ZERO taken jumps on hit!), and queues `general_path`,
 // `ret_a`, and the full `HeliosClusterCallRuntime` fallback + `SentinelTest` + `PostCallDepCheck` into `ctx.str_slows`.
 PipeTryEmitStringConcatCall(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!bool {
@@ -548,7 +550,7 @@ PipeTryEmitStringConcatCall(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!
 }
 
 // Emits the queued out-of-line cold paths (`general_path` + `slow_rt` runtime call + `SentinelTest` + `PostCallDepCheck`)
-// for one `CallRuntime("StringConcat")` site .
+// for one `CallRuntime("StringConcat")` site (`W4A`).
 PipeEmitStringConcatSlow(ctx: mut PipeEmitCtx, s: &PipeStringConcatSlow): layout.CompileError!void {
     PipeEmitStringConcatColdBody(mut ctx.code.enc, s.general_path, s.ret_a, s.slow_rt, s.done_rt)
     ctx.code.enc.Bind(s.slow_rt)
@@ -570,4 +572,304 @@ PipeEmitStringConcatSlow(ctx: mut PipeEmitCtx, s: &PipeStringConcatSlow): layout
     ctx.frame.SentinelTest(mut ctx.code, ctx.sentinel_exit)
     PipeEmitPostCallDepCheck(ctx, s.inst)
     ctx.code.enc.JmpRelax(s.done_rt)
+}
+
+// ---- Direct Inline Pure-Scalar WebAssembly Exported Function Fast Call (`W1L`) ----
+
+const HeliosWasmFnIndexDisp: i32 = Trunc[i32](closure.OffFunctionIndex)
+const HeliosWasmCaptureCountDisp: i32 = Trunc[i32](closure.OffCaptureCount)
+const HeliosWasmCap0Disp: i32 = Trunc[i32](closure.OffFirstCapture)
+const HeliosWasmCap1Disp: i32 = Trunc[i32](closure.OffFirstCapture +% u64(layout.FrameWordBytes))
+const HeliosWasmHandleDisp: i32 = Trunc[i32](cell.OffWasmHandle)
+const HeliosWasmTrapFlag: u32 = 0x8000_0000
+
+const PipeWasmParamGprs: [4]masm_x64.Gpr = [
+    masm_x64.Gpr.Rdi,
+    masm_x64.Gpr.Rsi,
+    masm_x64.Gpr.Rdx,
+    masm_x64.Gpr.Rcx,
+]
+
+const PipeWasmParamXmms: [4]masm_x64.Xmm = [
+    masm_x64.Xmm.X0,
+    masm_x64.Xmm.X1,
+    masm_x64.Xmm.X2,
+    masm_x64.Xmm.X3,
+]
+
+struct PipeWasmDirectSlow {
+    slow_shim: masm_x64.Label
+    trap_shim: masm_x64.Label
+    done: masm_x64.Label
+    inst: u32
+    argc: u32
+}
+
+// Resolves a matching monomorphic pure-scalar `PipeWasmCallFast` hint for `CallFast(LowHostWasmDirect)` at `ii`.
+// Strictly rejects nested inlined frame states (`parent != NoFrameState`) so outer PCs never alias inner callees.
+PipeLookupWasmCallHint(ctx: &PipeEmitCtx, ii: u32, argc: int): ?PipeWasmCallFast {
+    if ctx.wasm_calls.Len() == 0 || ctx.opts.abi != helios_ir.Abi.Win64 {
+        return none
+    }
+    ins := ctx.f.InstAt(ii)
+    if ins.state == helios_ir.NoFrameState {
+        return none
+    }
+    fs := ctx.g.FrameStateAt(ins.state)
+    if fs.parent != helios_ir.NoFrameState {
+        return none
+    }
+    fs_off := fs.offset
+    var fallback: ?PipeWasmCallFast = none
+    for wc in ctx.wasm_calls {
+        if wc.inst_addr == 0 || wc.func_slot_addr == 0 || wc.dropped_addr == 0 ||
+            wc.wasm_fn_index == 0 || wc.wasm_shape_id == 0 || wc.inst_shape_id == 0 || wc.target_inst_id == 0 ||
+            int(wc.param_count) > 4 || argc < int(wc.param_count) {
+            continue
+        }
+        if fs_off == wc.next_pc {
+            return some(wc)
+        }
+        if fs_off == wc.ins_pc {
+            fallback = some(wc)
+        }
+    }
+    return fallback
+}
+
+// Emits a direct WebAssembly Exported Function call (`CallFast(LowHostWasmDirect)`, `W1L`):
+//   - Always stages `[callee, this, arg0..arg_{argc-1}]` at `[rbp + js_call_off]` so fallback needs zero re-staging.
+//   - When a verified monomorphic pure-scalar `PipeWasmCallFast` hint matches on Win64 (`argc >= param_count`),
+//     emits a zero-trampoline straight-line inline call directly to `[func_slot_addr]` (automatically picking up
+//     Liftoff -> Helios-Wasm O2 tier-up!) with zero taken branches on hit and out-of-line `slow_shim`/`trap_shim`.
+//   - Otherwise emits a single C-ABI leaf call to `HeliosClusterWasmDirect(cx, stage_ptr, argc)`.
+PipeEmitWasmDirectCall(ctx: mut PipeEmitCtx, ii: u32, nins: int): layout.CompileError!void {
+    f := ctx.f
+    al := ctx.al
+    abi := ctx.opts.abi
+    argc := nins - 2
+    for k in 0..nins {
+        slot_off := ctx.js_call_off + k * layout.FrameWordBytes
+        try PipeEmitStoreWordToSlot(mut ctx.code.enc, f, al.OperandLoc(f, ii, k), slot_off)
+    }
+    ctx.need_sentinel = true
+    hint_opt := PipeLookupWasmCallHint(&*ctx, ii, argc)
+    h := hint_opt else {
+        // `PipeEmitCallFast` already emitted `Vzeroupper()` when `ctx.uses_ymm`.
+        ret := ctx.code.enc.NewLabel()
+        ctx.code.enc.MovMR(masm_x64.Width.W64, masm_x64.Mem.Plus(masm_x64.Gpr.R15, Trunc[i32](layout.CxExitFp)), masm_x64.Gpr.Rbp)
+        ctx.code.enc.Lea(masm_x64.Width.W64, masm_x64.Gpr.Rax, masm_x64.Mem.Rip(ret))
+        ctx.code.enc.MovMR(masm_x64.Width.W64, masm_x64.Mem.Plus(masm_x64.Gpr.R15, Trunc[i32](layout.CxExitPc)), masm_x64.Gpr.Rax)
+        ctx.code.enc.MovRR(masm_x64.Width.W64, PipeAbiArgReg(abi, 0), masm_x64.Gpr.R15)
+        ctx.code.enc.Lea(masm_x64.Width.W64, PipeAbiArgReg(abi, 1), masm_x64.Mem.Plus(masm_x64.Gpr.Rbp, Trunc[i32](ctx.js_call_off)))
+        ctx.code.enc.MovRI(masm_x64.Width.W32, PipeAbiArgReg(abi, 2), Trunc[i32](argc))
+        slot := ctx.code.enc.Abs64(masm_x64.RelocKind.Abs64Cluster, HeliosClusterWasmDirect)
+        ctx.code.CallM(masm_x64.Mem.Rip(slot))
+        ctx.code.enc.Bind(ret)
+        ctx.smap_sites.Push(PipeSmapSite(label: ret, inst: ii)) else { fail helios_ir.LimitError() }
+        ctx.frame.SentinelTest(mut ctx.code, ctx.sentinel_exit)
+        PipeEmitPostCallDepCheck(ctx, ii)
+        return
+    }
+
+    w8 := masm_x64.Width.W8
+    w32 := masm_x64.Width.W32
+    w64 := masm_x64.Width.W64
+    rax := masm_x64.Gpr.Rax
+    rcx := masm_x64.Gpr.Rcx
+    rdx := masm_x64.Gpr.Rdx
+    rbx := masm_x64.Gpr.Rbx
+    r10 := masm_x64.Gpr.R10
+    r11 := masm_x64.Gpr.R11
+    r12 := masm_x64.Gpr.R12
+    r14 := masm_x64.Gpr.R14
+    r15 := masm_x64.Gpr.R15
+    rbp := masm_x64.Gpr.Rbp
+
+    slow_shim := ctx.code.enc.NewLabel()
+    trap_shim := ctx.code.enc.NewLabel()
+    done := ctx.code.enc.NewLabel()
+
+    // 1. Moving-GC-safe callee guard: verify non-zero Object, exact Exported Wasm Function shape,
+    //    `capture_count == 2`, `cap1 == BoxInt32(target_func_idx)`, and `cap0` is the matching
+    //    `InstanceWasmInstance` with `OffWasmHandle == target_inst_id`.
+    ctx.code.enc.MovRM(w64, rax, masm_x64.Mem.Plus(rbp, Trunc[i32](ctx.js_call_off)))
+    ctx.code.enc.MovRR(w64, rcx, rax)
+    ctx.code.enc.ShiftRI(masm_x64.ShiftOp.Shr, w64, rcx, 32)
+    ctx.code.enc.AluRI(masm_x64.AluOp.Cmp, w32, rcx, Trunc[i32](word.HiObject))
+    ctx.code.enc.JccRelax(masm_x64.Cond.Ne, slow_shim)
+    ctx.code.enc.MovRR(w32, rcx, rax)
+    ctx.code.enc.TestRR(w32, rcx, rcx)
+    ctx.code.enc.JccRelax(masm_x64.Cond.E, slow_shim)
+    ctx.code.enc.AluMI(masm_x64.AluOp.Cmp, w32, masm_x64.Mem.Indexed(r14, rcx, masm_x64.Scale.S8, Trunc[i32](layout.ObjShapeId)), Trunc[i32](h.wasm_shape_id))
+    ctx.code.enc.JccRelax(masm_x64.Cond.Ne, slow_shim)
+    ctx.code.enc.AluMI(masm_x64.AluOp.Cmp, w32, masm_x64.Mem.Indexed(r14, rcx, masm_x64.Scale.S8, HeliosWasmFnIndexDisp), Trunc[i32](h.wasm_fn_index))
+    ctx.code.enc.JccRelax(masm_x64.Cond.Ne, slow_shim)
+    ctx.code.enc.AluMI(masm_x64.AluOp.Cmp, w32, masm_x64.Mem.Indexed(r14, rcx, masm_x64.Scale.S8, HeliosWasmCaptureCountDisp), 2)
+    ctx.code.enc.JccRelax(masm_x64.Cond.Ne, slow_shim)
+    want_cap1 := word.BoxInt32(Trunc[i32](h.target_func_idx))
+    ctx.code.enc.MovImm64(rdx, Trunc[i64](want_cap1))
+    ctx.code.enc.AluRM(masm_x64.AluOp.Cmp, w64, rdx, masm_x64.Mem.Indexed(r14, rcx, masm_x64.Scale.S8, HeliosWasmCap1Disp))
+    ctx.code.enc.JccRelax(masm_x64.Cond.Ne, slow_shim)
+    ctx.code.enc.MovRM(w64, rax, masm_x64.Mem.Indexed(r14, rcx, masm_x64.Scale.S8, HeliosWasmCap0Disp))
+    ctx.code.enc.MovRR(w64, rdx, rax)
+    ctx.code.enc.ShiftRI(masm_x64.ShiftOp.Shr, w64, rdx, 32)
+    ctx.code.enc.AluRI(masm_x64.AluOp.Cmp, w32, rdx, Trunc[i32](word.HiObject))
+    ctx.code.enc.JccRelax(masm_x64.Cond.Ne, slow_shim)
+    ctx.code.enc.MovRR(w32, rdx, rax)
+    ctx.code.enc.TestRR(w32, rdx, rdx)
+    ctx.code.enc.JccRelax(masm_x64.Cond.E, slow_shim)
+    ctx.code.enc.AluMI(masm_x64.AluOp.Cmp, w32, masm_x64.Mem.Indexed(r14, rdx, masm_x64.Scale.S8, Trunc[i32](layout.ObjShapeId)), Trunc[i32](h.inst_shape_id))
+    ctx.code.enc.JccRelax(masm_x64.Cond.Ne, slow_shim)
+    ctx.code.enc.AluMI(masm_x64.AluOp.Cmp, w32, masm_x64.Mem.Indexed(r14, rdx, masm_x64.Scale.S8, HeliosWasmHandleDisp), Trunc[i32](h.target_inst_id))
+    ctx.code.enc.JccRelax(masm_x64.Cond.Ne, slow_shim)
+
+    // 2. Verify module is still live (`dropped == 0`), `stack_limit` matches `Cx.stack_limit`, and load live `target_pc`
+    //    from `inst.func_table[func_idx]` into `r10` (never a Wasm param GPR).
+    ctx.code.enc.MovImm64(r11, Trunc[i64](h.dropped_addr))
+    ctx.code.enc.AluMI(masm_x64.AluOp.Cmp, w8, masm_x64.Mem.At(r11), 0)
+    ctx.code.enc.JccRelax(masm_x64.Cond.Ne, slow_shim)
+    ctx.code.enc.MovImm64(r12, Trunc[i64](h.inst_addr))
+    ctx.code.enc.MovRM(w64, r11, masm_x64.Mem.Plus(r12, h.off_stack_limit))
+    ctx.code.enc.AluRM(masm_x64.AluOp.Cmp, w64, r11, masm_x64.Mem.Plus(r15, Trunc[i32](layout.CxStackLimit)))
+    ctx.code.enc.JccRelax(masm_x64.Cond.Ne, slow_shim)
+    ctx.code.enc.MovImm64(r10, Trunc[i64](h.func_slot_addr))
+    ctx.code.enc.MovRM(w64, r10, masm_x64.Mem.At(r10))
+    ctx.code.enc.TestRR(w64, r10, r10)
+    ctx.code.enc.JccRelax(masm_x64.Cond.E, slow_shim)
+
+    // 3. Unbox `0..4` scalar parameters directly into frozen Wasm ABI parameter registers
+    //    (`PipeEmitCallFast` already emitted `Vzeroupper()` when `ctx.uses_ymm`).
+    var gpr_i := 0
+    var xmm_i := 0
+    for p in 0..int(h.param_count) {
+        arg_off := ctx.js_call_off + (2 + p) * layout.FrameWordBytes
+        ctx.code.enc.MovRM(w64, rax, masm_x64.Mem.Plus(rbp, Trunc[i32](arg_off)))
+        pt := h.param_types[p]
+        if pt == PipeWasmValI32 {
+            ctx.code.enc.MovRR(w64, r11, rax)
+            ctx.code.enc.ShiftRI(masm_x64.ShiftOp.Shr, w64, r11, 32)
+            ctx.code.enc.AluRI(masm_x64.AluOp.Cmp, w32, r11, Trunc[i32](word.HiInt32))
+            ctx.code.enc.JccRelax(masm_x64.Cond.Ne, slow_shim)
+            ctx.code.enc.MovRR(w32, PipeWasmParamGprs[gpr_i], rax)
+            gpr_i += 1
+        } else {
+            px := PipeWasmParamXmms[xmm_i]
+            is_int := ctx.code.enc.NewLabel()
+            unboxed := ctx.code.enc.NewLabel()
+            ctx.code.enc.MovImm64(r11, Trunc[i64](word.DoubleLimit))
+            ctx.code.enc.AluRR(masm_x64.AluOp.Cmp, w64, rax, r11)
+            ctx.code.enc.JccRelax(masm_x64.Cond.Ae, is_int)
+            ctx.code.enc.MovdXR(w64, px, rax)
+            if pt == PipeWasmValF32 {
+                ctx.code.enc.SseRR(masm_x64.VecOp.Cvtsd2ss, px, px)
+            }
+            ctx.code.enc.JmpRelax(unboxed)
+            ctx.code.enc.Bind(is_int)
+            ctx.code.enc.MovRR(w64, r11, rax)
+            ctx.code.enc.ShiftRI(masm_x64.ShiftOp.Shr, w64, r11, 32)
+            ctx.code.enc.AluRI(masm_x64.AluOp.Cmp, w32, r11, Trunc[i32](word.HiInt32))
+            ctx.code.enc.JccRelax(masm_x64.Cond.Ne, slow_shim)
+            ctx.code.enc.SseRR(masm_x64.VecOp.Xorpd, px, px)
+            if pt == PipeWasmValF32 {
+                ctx.code.enc.Cvtsi2ss(w32, px, rax)
+            } else {
+                ctx.code.enc.Cvtsi2sdXR(w32, px, rax)
+            }
+            ctx.code.enc.Bind(unboxed)
+            xmm_i += 1
+        }
+    }
+
+    // 4. Clear `trap_code`, zero `rbx` (`RegMem0Base`, pure module has 0 memories), and call `target_pc` directly!
+    //    Sound: `is_pure_fast == true` guarantees 0 memories/tables/globals/imports -> 0 Halo GC / 0 JS re-entry.
+    ctx.code.enc.MovMI(w64, masm_x64.Mem.Plus(r12, h.off_trap_code), 0)
+    ctx.code.enc.AluRR(masm_x64.AluOp.Xor, w32, rbx, rbx)
+    ctx.code.CallR(r10)
+
+    // 5. Check Wasm trap; if trapped, route to out-of-line `trap_shim` to throw exact `WebAssembly.RuntimeError`.
+    ctx.code.enc.AluMI(masm_x64.AluOp.Cmp, w64, masm_x64.Mem.Plus(r12, h.off_trap_code), 0)
+    ctx.code.enc.JccRelax(masm_x64.Cond.Ne, trap_shim)
+
+    // 6. Box scalar return value into NaN-boxed `word.Value` in `rax`.
+    if h.ret_type == PipeWasmValVoid {
+        ctx.code.enc.MovImm64(rax, Trunc[i64](word.Undefined))
+    } else if h.ret_type == PipeWasmValI32 {
+        ctx.code.enc.MovRR(w32, rax, rax)
+        ctx.code.enc.MovImm64(r11, Trunc[i64](word.DoubleLimit))
+        ctx.code.enc.AluRR(masm_x64.AluOp.Or, w64, rax, r11)
+    } else {
+        if h.ret_type == PipeWasmValF32 {
+            ctx.code.enc.SseRR(masm_x64.VecOp.Cvtss2sd, masm_x64.Xmm.X0, masm_x64.Xmm.X0)
+        }
+        is_nan := ctx.code.enc.NewLabel()
+        boxed_fp := ctx.code.enc.NewLabel()
+        ctx.code.enc.SseUnRR(masm_x64.VecUn.Ucomisd, masm_x64.Xmm.X0, masm_x64.Xmm.X0)
+        ctx.code.enc.JccRelax(masm_x64.Cond.P, is_nan)
+        ctx.code.enc.MovdRX(w64, rax, masm_x64.Xmm.X0)
+        ctx.code.enc.JmpRelax(boxed_fp)
+        ctx.code.enc.Bind(is_nan)
+        ctx.code.enc.MovImm64(rax, Trunc[i64](word.CanonicalNaN))
+        ctx.code.enc.Bind(boxed_fp)
+    }
+
+    // 7. Non-RMW relaxed telemetry bump (`native_calls` & `fast_wrapper_calls`, avoiding ~18-cycle `lock xadd`).
+    if h.native_calls_addr != 0 {
+        ctx.code.enc.MovImm64(r11, Trunc[i64](h.native_calls_addr))
+        ctx.code.enc.AluMI(masm_x64.AluOp.Add, w64, masm_x64.Mem.At(r11), 1)
+    }
+    if h.fast_calls_addr != 0 {
+        ctx.code.enc.MovImm64(r11, Trunc[i64](h.fast_calls_addr))
+        ctx.code.enc.AluMI(masm_x64.AluOp.Add, w64, masm_x64.Mem.At(r11), 1)
+    }
+
+    ctx.code.enc.Bind(done)
+    ctx.wasm_slows.Push(PipeWasmDirectSlow(
+        slow_shim: slow_shim,
+        trap_shim: trap_shim,
+        done: done,
+        inst: ii,
+        argc: Trunc[u32](argc),
+    )) else { fail helios_ir.LimitError() }
+}
+
+// Emits the out-of-line `slow_shim` (polymorphic/coercion/stateful/miss) and `trap_shim` (Wasm trap throw)
+// paths for one inline `PipeEmitWasmDirectCall` site (`W1L`), each with exact `CxExitFp`/`CxExitPc` + `StackMap`.
+PipeEmitWasmDirectSlow(ctx: mut PipeEmitCtx, w: &PipeWasmDirectSlow): layout.CompileError!void {
+    abi := ctx.opts.abi
+    w32 := masm_x64.Width.W32
+    w64 := masm_x64.Width.W64
+    r15 := masm_x64.Gpr.R15
+
+    ctx.code.enc.Bind(w.slow_shim)
+    slow_ret := ctx.code.enc.NewLabel()
+    ctx.code.enc.MovMR(w64, masm_x64.Mem.Plus(r15, Trunc[i32](layout.CxExitFp)), masm_x64.Gpr.Rbp)
+    ctx.code.enc.Lea(w64, masm_x64.Gpr.Rax, masm_x64.Mem.Rip(slow_ret))
+    ctx.code.enc.MovMR(w64, masm_x64.Mem.Plus(r15, Trunc[i32](layout.CxExitPc)), masm_x64.Gpr.Rax)
+    ctx.code.enc.MovRR(w64, PipeAbiArgReg(abi, 0), r15)
+    ctx.code.enc.Lea(w64, PipeAbiArgReg(abi, 1), masm_x64.Mem.Plus(masm_x64.Gpr.Rbp, Trunc[i32](ctx.js_call_off)))
+    ctx.code.enc.MovRI(w32, PipeAbiArgReg(abi, 2), Trunc[i32](w.argc))
+    slot_s := ctx.code.enc.Abs64(masm_x64.RelocKind.Abs64Cluster, HeliosClusterWasmDirect)
+    ctx.code.CallM(masm_x64.Mem.Rip(slot_s))
+    ctx.code.enc.Bind(slow_ret)
+    ctx.smap_sites.Push(PipeSmapSite(label: slow_ret, inst: w.inst)) else { fail helios_ir.LimitError() }
+    ctx.frame.SentinelTest(mut ctx.code, ctx.sentinel_exit)
+    PipeEmitPostCallDepCheck(ctx, w.inst)
+    ctx.code.enc.JmpRelax(w.done)
+
+    ctx.code.enc.Bind(w.trap_shim)
+    trap_ret := ctx.code.enc.NewLabel()
+    ctx.code.enc.MovMR(w64, masm_x64.Mem.Plus(r15, Trunc[i32](layout.CxExitFp)), masm_x64.Gpr.Rbp)
+    ctx.code.enc.Lea(w64, masm_x64.Gpr.Rax, masm_x64.Mem.Rip(trap_ret))
+    ctx.code.enc.MovMR(w64, masm_x64.Mem.Plus(r15, Trunc[i32](layout.CxExitPc)), masm_x64.Gpr.Rax)
+    ctx.code.enc.MovRR(w64, PipeAbiArgReg(abi, 0), r15)
+    ctx.code.enc.MovRR(w64, PipeAbiArgReg(abi, 1), masm_x64.Gpr.R12)
+    ctx.code.enc.MovRI(w32, PipeAbiArgReg(abi, 2), Trunc[i32](HeliosWasmTrapFlag))
+    slot_t := ctx.code.enc.Abs64(masm_x64.RelocKind.Abs64Cluster, HeliosClusterWasmDirect)
+    ctx.code.CallM(masm_x64.Mem.Rip(slot_t))
+    ctx.code.enc.Bind(trap_ret)
+    ctx.smap_sites.Push(PipeSmapSite(label: trap_ret, inst: w.inst)) else { fail helios_ir.LimitError() }
+    ctx.frame.SentinelTest(mut ctx.code, ctx.sentinel_exit)
+    PipeEmitPostCallDepCheck(ctx, w.inst)
+    ctx.code.enc.JmpRelax(w.done)
 }

@@ -29,6 +29,8 @@ enum Kind {
     Native(fn_index: u32)
     /// A function whose entry names generated JS code.
     Compiled(fn_index: u32, entry: trusted.CodeTableEntry)
+    /// A function whose entry names a compiled WebAssembly function (`CodeKindFnWasm`, W1D).
+    Wasm(fn_index: u32)
     /// A Proxy exotic object (EX3).
     Proxy
     /// A SharedStruct constructor function (`04 5`).
@@ -125,6 +127,9 @@ InvokeResolved(env: mut Env, f: word.Value, r: &Resolved, args: []word.Value, ru
             }
             return EnterJit(env, r, args, run, fn_index, entry)
         }
+        Kind.Wasm(fn_index) {
+            return CallWasm(env, f, r, args, run, fn_index, construct)
+        }
         Kind.Proxy {
             return CallProxy(env, f, r, args, run, construct)
         }
@@ -151,7 +156,7 @@ Resolve(env: mut Env, f: word.Value, this: word.Value, new_target: word.Value, c
             Kind.Bound {}
             Kind.Compiled(fn_index, entry) {
                 // Keep bound-function chains and no-tier environments on Ray. For `[[Construct]]`, enter compiled
-                // Tier 2 Helios (`O1`/`O2`) directly , while keeping Tier 1 Glint constructors on Ray where
+                // Tier 2 Helios (`O1`/`O2`) directly (`W4B`), while keeping Tier 1 Glint constructors on Ray where
                 // `$pnone` inline `FastSetNamedHit` avoids Glint's `GenericOp` property-init overhead (3.4x faster).
                 if r.levels != 0 || env.tier.IsNone() || (construct && entry.Kind() == trusted.CodeKindFnGlint) {
                     r.kind = Kind.Ray(fn_index: fn_index, arity: entry.Arity(), regs: entry.Regs())
@@ -244,8 +249,8 @@ Classify(env: mut Env, f: word.Value, construct: bool): Kind {
         return Kind.ClassCall
     }
     idx := closure.FunctionIndex(&h, word.RefIndex(f_r.Get()))
-    // SharedStruct constructors always carry `env.natives.ScopeIndex` as their function index (`shared_struct.mk`);
-    // gate the extra shape/capture check so regular JS and native calls skip `SharedStructShapeOfCtor` .
+    // SharedStruct constructors always carry `env.natives.ScopeIndex()` as their function index (`shared_struct.mk`);
+    // gate the extra shape/capture check so regular JS and native calls skip `SharedStructShapeOfCtor` (`O09`).
     if idx == env.natives.ScopeIndex() && SharedStructShapeOfCtor(&*env, f_r.Get()).IsSome() {
         return Kind.SharedStruct
     }
@@ -261,6 +266,9 @@ Classify(env: mut Env, f: word.Value, construct: bool): Kind {
     }
     if k == trusted.CodeKindFnGlint || k == trusted.CodeKindFnHeliosO1 || k == trusted.CodeKindFnHeliosO2 {
         return Kind.Compiled(fn_index: idx, entry: e)
+    }
+    if k == trusted.CodeKindFnWasm {
+        return Kind.Wasm(fn_index: idx)
     }
     return Kind.Internal
 }
@@ -472,7 +480,7 @@ CallProxy(env: mut Env, f: word.Value, r: &Resolved, args: []word.Value, run: Ar
 
 // ECMA-262 10.2.1 [[Call]] and 10.2.2 [[Construct]] of an ECMAScript function object (sec-ecmascript-function-
 // objects-call-thisargument-argumentslist, sec-ecmascript-function-objects-construct-argumentslist-newtarget), Ray's
-// side: the frame is pushed, the prologue run and the body run through Ray's entry (03 4.1.2 step 3, ).
+// side: the frame is pushed, the prologue run and the body run through Ray's entry (03 4.1.2 step 3, L-227).
 CallRay(env: mut Env, f: word.Value, r: &Resolved, args: []word.Value, run: ArgRun, fn_index: u32, arity: u16, regs: u16, construct: bool): word.Value {
     // 03 4.1.2 step 3: a body whose code pointer is null is built and verified first.
     // OCT: stub until L1-41's build function lands: a function with no verified code is an internal error.
@@ -495,7 +503,7 @@ CallRay(env: mut Env, f: word.Value, r: &Resolved, args: []word.Value, run: ArgR
         return ray.RunIn(env, fp, 0)
     }
     // [[Construct]] allocates thisArgument before the push: F, the target and newTarget wait in temporaries across it,
-    // and thisArgument across the body, read back after Run's pop ( (1)).
+    // and thisArgument across the body, read back after Run's pop (L-384 (1)).
     // OCT: `args`, a caller's list, is held across the allocation; script's `new` passes its arguments in `run`.
     t := ReserveTopWith(env, [f, r.target, r.new_target, word.Undefined][..]) else {
         return word.Exc
@@ -515,7 +523,7 @@ ConstructRay(env: mut Env, t: &Temps, r: &Resolved, args: []word.Value, run: Arg
     prev_realm := SwitchEnvToCalleeRealm(env, t.Load(&*env.vs, 1))
     defer RestoreEnvFromCalleeRealm(env, prev_realm)
     if is_derived {
-        // ECMA-262 10.2.2 [[Construct]] derived branch: `this` starts unbound (`TdzSpecial`) until `super`.
+        // ECMA-262 10.2.2 [[Construct]] derived branch: `this` starts unbound (`TdzSpecial`) until `super()`.
         var rr := *r
         rr.target = t.Load(&*env.vs, 1)
         rr.new_target = t.Load(&*env.vs, 2)
@@ -571,14 +579,14 @@ ConstructRay(env: mut Env, t: &Temps, r: &Resolved, args: []word.Value, run: Arg
     return t.Load(&*env.vs, 3)
 }
 
-// ECMA-262 10.2.2 [[Construct]] entering compiled Glint/Helios JS constructors :
-// 1. Derived constructors stay on `CallRay` (TDZ `this` + `super` post-return `r0` protocol).
-// 2. Roots `f`, `target`, `new_target`, `thisArgument`, and any caller `args` slice on `env.vs` across
-// `OrdinaryCreateFromConstructor` and `InitializeInstanceElements`.
-// 3. Re-reads `env.code.GetFunction(fn_index)` after allocation/getters/field-initializers (which may run JS
-// and tier-up or demote `fn_index`), entering `EnterJitConstruct` with exact `CellNewTarget` and callee realm
-// if still compiled, or falling back cleanly to Ray if demoted.
-// 4. Applies exact ES2025 10.2.2 step 10/12 return coercion: returns `res` if sentinel or Object, else `thisArgument`.
+// ECMA-262 10.2.2 [[Construct]] entering compiled Glint/Helios JS constructors (`W4B`):
+//   1. Derived constructors stay on `CallRay` (TDZ `this` + `super()` post-return `r0` protocol).
+//   2. Roots `f`, `target`, `new_target`, `thisArgument`, and any caller `args` slice on `env.vs` across
+//      `OrdinaryCreateFromConstructor` and `InitializeInstanceElements`.
+//   3. Re-reads `env.code.GetFunction(fn_index)` after allocation/getters/field-initializers (which may run JS
+//      and tier-up or demote `fn_index`), entering `EnterJitConstruct` with exact `CellNewTarget` and callee realm
+//      if still compiled, or falling back cleanly to Ray if demoted.
+//   4. Applies exact ES2025 10.2.2 step 10/12 return coercion: returns `res` if sentinel or Object, else `thisArgument`.
 ConstructCompiled(
     env: mut Env,
     f: word.Value,
@@ -684,7 +692,7 @@ PushCalleeTemps(env: mut Env, f: word.Value, r: &Resolved, t: &Temps, nargs: int
 }
 
 // Enters a compiled Glint/Helios constructor frame with exact `CellNewTarget = t[2]`, `CellThis = t[3]`,
-// active callee `realm`, and GC-rooted arguments from `t[4..4+nargs]` + `run` .
+// active callee `realm`, and GC-rooted arguments from `t[4..4+nargs]` + `run` (`W4B`).
 EnterJitConstruct(
     env: mut Env,
     t: &Temps,
@@ -748,6 +756,57 @@ CallNative(env: mut Env, f: word.Value, r: &Resolved, args: []word.Value, run: A
         return word.Exc
     }
     res := native(env, fp)
+    _ = PopFrame(mut *env.s.agent_cx, &*env.vs, fp)
+    return res
+}
+
+// Extracts the Wasm store instance id attached to a `CodeKindFnWasm` function cell, checking either
+// `home_object` (`InstanceWasmInstance`) or capture 0 (`InstanceWasmInstance` or boxed i32 id).
+WasmInstanceIdOf(env: &Env, target: word.Value): u32 {
+    if !word.IsObject(target) {
+        return 0
+    }
+    f_idx := word.RefIndex(target)
+    home := env.s.bt.CellLoadValue(env.s.c, f_idx, closure.OffFirstCapture, closure.OffHomeObject)
+    if word.IsObject(home) {
+        h_idx := word.RefIndex(home)
+        if LookShape(env, h_idx).instance_type == cell.InstanceWasmInstance {
+            return Trunc[u32](env.s.bt.CellLoadValue(env.s.c, h_idx, cell.ObjectCellSize(2, 0), cell.OffWasmHandle))
+        }
+    }
+    k := env.s.bt.CellLoadRef32(env.s.c, f_idx, closure.OffHomeObject, closure.OffCaptureCount)
+    if k >= 1 {
+        cap0 := env.s.bt.CellLoadValue(env.s.c, f_idx, closure.CaptureOffset(k), closure.OffFirstCapture)
+        if word.IsObject(cap0) {
+            c_idx := word.RefIndex(cap0)
+            if LookShape(env, c_idx).instance_type == cell.InstanceWasmInstance {
+                return Trunc[u32](env.s.bt.CellLoadValue(env.s.c, c_idx, cell.ObjectCellSize(2, 0), cell.OffWasmHandle))
+            }
+        } else if word.IsInt32(cap0) {
+            return Trunc[u32](word.UnboxInt32(cap0))
+        }
+    }
+    return 0
+}
+
+// Invokes a compiled `CodeKindFnWasm` function through the CS41 `env.WasmHooks()` seam (W1D, L-677).
+// Matches `CallNative` frame protocol: `PushCallee` atomically roots all bound args, `args`, and `run` on
+// `env.vs` before any safepoint, and preserves `InternalIn(env)` with untouched `env.vs` when no hooks are installed.
+CallWasm(env: mut Env, f: word.Value, r: &Resolved, args: []word.Value, run: ArgRun, fn_index: u32, construct: bool): word.Value {
+    hooks := env.WasmHooks() else {
+        return InternalIn(env)
+    }
+    if construct {
+        return ThrowIn(env, ErrorKind.TypeError, "WebAssembly exported function is not a constructor")
+    }
+    instance_id := WasmInstanceIdOf(&*env, r.target)
+    var rr := *r
+    rr.this = word.Undefined
+    rr.new_target = word.Undefined
+    fp := PushCallee(env, f, &rr, args, run, fn_index, 0, 0, 0) else {
+        return word.Exc
+    }
+    res := hooks.CallWasm(env, fn_index, instance_id, fp)
     _ = PopFrame(mut *env.s.agent_cx, &*env.vs, fp)
     return res
 }

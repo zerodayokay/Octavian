@@ -1,6 +1,10 @@
-// Why: Provides x86-64 bit-count (`popcnt`, `tzcnt`, `lzcnt`) and BMI1/BMI2 (`andn`, `shlx`, `sarx`, `shrx`) forms.
-// What: `BitCount`, `ShiftX`, `Enc.BitCountRR`, `Enc.BitCountRM`, `Enc.AndnRRR`, `Enc.AndnRRM`, `Enc.ShiftXRRR`, and `Enc.ShiftXRMR`.
-// How: Asserts the corresponding CPU feature bit on the encoder before emitting (`lzcnt`/`tzcnt` otherwise decode as `bsr`/`bsf`) and checks destination write permissions.
+// The bit-count and BMI forms of 12-jit.md 3.4 (Intel SDM vol. 2): POPCNT (`v2`), LZCNT, and BMI1's `tzcnt` and
+// `andn` and BMI2's `shlx`, `sarx` and `shrx` (`v3`), each asserting its feature against the code object's set (J9).
+// The assertion matters most for `lzcnt` and `tzcnt`: without their feature `F3 0F BD` and `F3 0F BC` decode as
+// `bsr` and `bsf`, which give a different result, never a fault.
+//
+// For the macro layer: `popcnt`, `lzcnt` and `tzcnt` carry a false dependency on their destination on older Intel
+// cores, so in a loop the macro layer zeroes the destination first (`xor r32, r32`) unless it is also the source.
 
 import oct_platform.cpu
 
@@ -82,5 +86,22 @@ export Enc.ShiftXRRR(mut self, op: ShiftX, w: Width, dst: Gpr, src: Gpr, count: 
 export Enc.ShiftXRMR(mut self, op: ShiftX, w: Width, dst: Gpr, m: Mem, count: Gpr) {
     if self.BmiOk(cpu.Feature.Bmi2, w, dst) {
         self.VexMem(C(u8(op), Map0F38, 0xF7), w == Width.W64, VecLen.L128, u8(dst), u8(count), &m, 0, 0)
+    }
+}
+
+// The opcode of `rorx` (VEX.LZ.F2.0F3A.W0/W1 F0 /r ib).
+const RorxCode: Code = Code(pp: PpF2, map: Map0F3A, op: 0xF0)
+
+/// `rorx dst, src, imm`: dst = src rotated right by imm (masked to width w: W32 or W64) without touching flags (BMI2).
+export Enc.RorxRRI(mut self, w: Width, dst: Gpr, src: Gpr, imm: u8) {
+    if self.BmiOk(cpu.Feature.Bmi2, w, dst) {
+        self.VexRegs(RorxCode, w == Width.W64, VecLen.L128, u8(dst), NoVvvv, u8(src), imm, 1)
+    }
+}
+
+/// `rorx dst, [m], imm`: rotate-right from memory without touching flags (W32 or W64; BMI2).
+export Enc.RorxRMI(mut self, w: Width, dst: Gpr, m: Mem, imm: u8) {
+    if self.BmiOk(cpu.Feature.Bmi2, w, dst) {
+        self.VexMem(RorxCode, w == Width.W64, VecLen.L128, u8(dst), NoVvvv, &m, imm, 1)
     }
 }

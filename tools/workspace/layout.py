@@ -1,6 +1,6 @@
 """Generates the Octavian Mk workspace manifests (pkg.mk) and stub modules.
 
-Authoritative 28-member, 164-module workspace layout.
+Authoritative 28-member, 169-module workspace layout.
 
 A module file that still begins with MARKER is a generated stub and is rewritten on regeneration;
 deleting MARKER when implementing a module freezes that file against regeneration.
@@ -135,7 +135,8 @@ MODULES: list[tuple[str, str, str, list[str]]] = [
     ("oct_front", "lumen/rows", "Lumen generated opcode rows", ["lumen", "spectrum/gens"]),
     ("oct_front", "lumen/verify", "Lumen bytecode verifier, disassembler, and VerifyCap bit publication", ["lumen", "lumen/rows", "oct_heap.trusted"]),
     ("oct_front", "lumen/cache", "verified bytecode cache", ["lumen", "lumen/verify"]),
-    # oct_exec (39)
+    ("oct_front", "wasm", "WebAssembly Core 2.0 + SIMD128 binary decoder, validator, and immutable module IR", ["oct_base.bits"]),
+    # oct_exec (41)
     ("oct_exec", "tuning", "oct_exec tuning constants", []),
     ("oct_exec", "ic", "inline cache side tables and feedback storage", ["oct_heap.trusted", "oct_platform.vm"]),
     ("oct_exec", "runtime", "abstract operations, realms, modules, jobs, eval/Function, TierHooks, and HeapHooks", ["ic", "tuning", "oct_object.prop", "oct_object.realm", "oct_object.elements", "oct_object.closure", "oct_object.exotic", "oct_object.symbol", "oct_object.bigint", "oct_front.lumen", "oct_front.lumen/verify", "oct_front.prism"]),
@@ -165,7 +166,9 @@ MODULES: list[tuple[str, str, str, list[str]]] = [
     ("oct_exec", "builtins/intl", "Intl stub module", ["builtins"]),
     ("oct_exec", "builtins/dispose", "Explicit Resource Management (DisposableStack / AsyncDisposableStack) built-ins", ["builtins", "builtins/errors", "builtins/object", "oct_heap.word", "oct_object.cell", "oct_object.closure", "oct_object.elements", "oct_object.prop", "oct_object.realm", "oct_object.shape", "oct_platform.vm", "runtime", "oct_base.hash", "oct_heap.cx", "oct_heap.halo", "oct_heap.stack", "oct_heap.trusted", "oct_heap.verify", "oct_heap.walk", "oct_object.bigint", "oct_object.exotic", "oct_object.string", "oct_object.symbol"]),
     ("oct_exec", "builtins/shadowrealm", "ShadowRealm built-ins", ["builtins"]),
-    ("oct_exec", "builtins/table", "builtin table row definitions", ["builtins", "builtins/object", "builtins/function", "builtins/errors", "builtins/symbol", "builtins/global", "builtins/number", "builtins/math", "builtins/bigint", "builtins/string", "builtins/regexp", "builtins/array", "builtins/typedarray", "builtins/buffer", "builtins/atomics", "builtins/collections", "builtins/iterator", "builtins/promise", "builtins/proxy", "builtins/json", "builtins/date", "builtins/temporal", "builtins/intl", "builtins/dispose", "builtins/shadowrealm", "runtime"]),
+    ("oct_exec", "wasm", "WebAssembly Core 2.0 runtime store (instances, memories, tables, globals) and Tier 0 lockdown/oracle interpreter", ["builtins", "builtins/buffer", "builtins/errors", "builtins/object", "builtins/promise", "runtime", "oct_front.wasm", "oct_base.bits", "oct_heap.cage", "oct_heap.data", "oct_heap.shared_mem", "oct_heap.trusted", "oct_heap.word", "oct_object.bigint", "oct_object.cell", "oct_object.elements", "oct_object.realm", "oct_object.string", "oct_object.value", "oct_platform.vm"]),
+    ("oct_exec", "builtins/wasm", "WebAssembly.* JavaScript API built-ins", ["builtins", "builtins/buffer", "builtins/errors", "builtins/object", "builtins/promise", "runtime", "wasm", "oct_front.wasm"]),
+    ("oct_exec", "builtins/table", "builtin table row definitions", ["builtins", "builtins/object", "builtins/function", "builtins/errors", "builtins/symbol", "builtins/global", "builtins/number", "builtins/math", "builtins/bigint", "builtins/string", "builtins/regexp", "builtins/array", "builtins/typedarray", "builtins/buffer", "builtins/atomics", "builtins/collections", "builtins/iterator", "builtins/promise", "builtins/proxy", "builtins/json", "builtins/date", "builtins/temporal", "builtins/intl", "builtins/dispose", "builtins/shadowrealm", "builtins/wasm", "runtime"]),
     ("oct_exec", "builtins/gens", "builtin installer generator", ["builtins/table", "runtime"]),
     ("oct_exec", "builtins/install", "generated builtin installer", ["builtins/gens", "runtime"]),
     ("oct_exec", "rt", "Rt runtime type spliced by Spectrum consumers", ["runtime", "builtins"]),
@@ -190,8 +193,10 @@ MODULES: list[tuple[str, str, str, list[str]]] = [
     ("oct_jit", "helios", "Helios unified optimizing compiler (O1 Fast and O2 Peak)", ["tuning", "helios_ir", "helios_gen", "verify_rel", "layout", "masm", "oct_exec.rt", "oct_front.lumen", "oct_front.spectrum.ops", "oct_front.spectrum.sem", "oct_heap.stack", "oct_heap.word", "oct_object.protector"]),
     ("oct_jit", "helios_x64", "Helios x86-64 lowering, register allocation, AVX2 emission, and encoding", ["helios", "helios_ir", "layout", "oct_base.hash", "oct_front.lumen", "oct_front.spectrum.ops", "oct_front.spectrum.sem", "oct_heap.stack", "oct_heap.trusted", "oct_heap.word", "oct_object.elements", "oct_platform.cpu", "masm", "masm_x64", "verify_rel"]),
     ("oct_jit", "rx", "RegExp JIT reached through TierHooks", ["layout", "masm_x64", "oct_exec.regex", "oct_platform.cpu", "oct_object.string", "oct_front.prism.regexp"]),
+    ("oct_jit", "wasm_ir", "WebAssembly SSA IR, structured CFG builder, and optimizing passes (GVN, LICM, strength reduction, BCE, if-conversion, unrolling)", ["layout", "oct_front.wasm", "oct_base.bits"]),
+    ("oct_jit", "wasm", "WebAssembly Tier 1 Glint-Wasm single-pass baseline JIT, Tier 2 Helios-Wasm O2 x64 backend + 16B-spill regalloc, and JS<->Wasm trampolines", ["layout", "masm", "masm_x64", "wasm_ir", "oct_front.wasm", "oct_exec.wasm", "oct_exec.runtime", "oct_heap.cx", "oct_heap.word", "oct_platform.cpu"]),
     ("oct_jit", "verify", "checking-only full Helios IR verifier", ["layout", "verify_rel", "helios", "helios_ir", "helios_x64", "oct_heap.stack", "oct_heap.word"]),
-    ("oct_jit", "rt", "JIT installation, entry/exit shims, unwind registration, code map builder, code GC, and tier-up entry", ["layout", "tier", "glint", "helios", "helios_ir", "helios_x64", "icc", "rx", "masm", "masm_x64", "oct_exec.agents", "oct_exec.runtime", "oct_base.hash", "oct_front.lumen", "oct_front.spectrum.ops", "oct_heap.barrier", "oct_heap.cx", "oct_heap.stack", "oct_heap.trusted", "oct_heap.word", "oct_object.closure", "oct_object.exotic", "oct_object.protector", "oct_object.realm", "oct_object.shape", "oct_platform.vm", "oct_platform.fault", "oct_platform.cpu", "oct_platform.native"]),
+    ("oct_jit", "rt", "JIT installation, entry/exit shims, unwind registration, code map builder, code GC, and tier-up entry for Glint, Helios, and Wasm", ["layout", "tier", "glint", "helios", "helios_ir", "helios_x64", "icc", "rx", "wasm_ir", "wasm", "masm", "masm_x64", "oct_exec.agents", "oct_exec.runtime", "oct_exec.wasm", "oct_base.hash", "oct_front.lumen", "oct_front.spectrum.ops", "oct_front.wasm", "oct_heap.barrier", "oct_heap.cx", "oct_heap.stack", "oct_heap.trusted", "oct_heap.word", "oct_object.closure", "oct_object.exotic", "oct_object.protector", "oct_object.realm", "oct_object.shape", "oct_platform.vm", "oct_platform.fault", "oct_platform.cpu", "oct_platform.native"]),
     # octavian (2)
     ("octavian", "profiler", "CPU sampling profiler and chunked heap snapshot streaming API", ["oct_jit.rt", "oct_heap.stack", "oct_heap.trace"]),
     ("octavian", ".", "public Mk embedding API: Engine, Cluster, Inside, Bind, BindBlocking, Class, snapshots, debugger, modules, and buffers", ["profiler", "oct_exec.ray", "oct_exec.builtins", "oct_exec.builtins/install", "oct_exec.ic/attach", "oct_exec.agents", "oct_exec.agents/watchdog", "oct_exec.serialize", "oct_front.lumen/cache", "oct_jit.glint", "oct_jit.helios_x64", "oct_jit.rx", "oct_jit.tier", "oct_jit.rt", "oct_heap.roots", "oct_heap.cage", "oct_heap.trusted", "oct_platform.vm", "oct_platform.native", "oct_platform.fault", "oct_exec.builtins/gens"]),

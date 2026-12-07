@@ -1,7 +1,3 @@
-// Why: The JIT runtime module needs shared region/chunk/granule sizing constants, layout size queries, and a workspace layer witness.
-// What: Layer, CodeRegionBytes, CodeChunkBytes, CodeGranuleBytes, MaxCodeRegions, and CxLayoutSize.
-// How: Exports fixed virtual code-space geometry constants and aggregates lower-layer Layer() checks.
-
 import glint
 import helios
 import helios_ir
@@ -29,22 +25,23 @@ import oct_platform.vm
 import masm
 import masm_x64
 import tier
+import wasm_jit = wasm
 
 /// Layer witness for workspace dependency checks.
 export Layer(): int {
-    return 1 + glint.Layer() + helios.Layer() + helios_ir.Layer() + helios_x64.Layer() + layout.Layer() + agents.Layer() + runtime.Layer() + hash.Layer() + lumen.Layer() + ops.Layer() + barrier.Layer() + cx.Layer() + stack.Layer() + trusted.Layer() + word.Layer() + closure.Layer() + exotic.Layer() + protector.Layer() + realm.Layer() + shape.Layer() + cpu.Layer() + fault.Layer() + native.Layer() + vm.Layer() + masm.Layer() + masm_x64.Layer() + tier.Layer()
+    return 1 + glint.Layer() + helios.Layer() + helios_ir.Layer() + helios_x64.Layer() + layout.Layer() + agents.Layer() + runtime.Layer() + hash.Layer() + lumen.Layer() + ops.Layer() + barrier.Layer() + cx.Layer() + stack.Layer() + trusted.Layer() + word.Layer() + closure.Layer() + exotic.Layer() + protector.Layer() + realm.Layer() + shape.Layer() + cpu.Layer() + fault.Layer() + native.Layer() + vm.Layer() + masm.Layer() + masm_x64.Layer() + tier.Layer() + wasm_jit.Layer()
 }
 
-/// Target size in bytes of one executable code region (64 MiB).
+/// Target size in bytes of one executable code region (64 MiB, 12-jit.md 2.2).
 export const CodeRegionBytes: uint = 64 * 1024 * 1024
 
-/// Target size in bytes of one per-cluster code chunk inside a region (64 KiB).
+/// Target size in bytes of one per-cluster code chunk inside a region (64 KiB, 12-jit.md 2.2).
 export const CodeChunkBytes: uint = 64 * 1024
 
-/// Target code object alignment granule in bytes inside a chunk (64 B).
+/// Target code object alignment granule in bytes inside a chunk (64 B, 12-jit.md 2.2).
 export const CodeGranuleBytes: uint = 64
 
-/// Target maximum number of live code regions per engine (16).
+/// Target maximum number of live code regions per engine (16, 12-jit.md 2.2, L0-17 P-COMMIT).
 export const MaxCodeRegions: u32 = 16
 
 /// Returns the verified Cx byte size from oct_jit.layout.

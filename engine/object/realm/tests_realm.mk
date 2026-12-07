@@ -1,7 +1,3 @@
-// Why: realms must enforce dense intrinsic encoding, cross-subspace prototype resolution, dynamic subspace table growth, proposal gating, and access-check hooks.
-// What: tests for IntrinsicId density, multi-realm prototype resolution, 16-bit subspace growth, ShadowRealm creation/hooks, origin_key access checks, and peer root accessors.
-// How: constructs primary and secondary realms in a test cluster and verifies isolation, hook invocation, and clean teardown.
-
 import oct_base.hash
 import oct_heap.cx
 import oct_heap.trusted
@@ -52,7 +48,24 @@ test "L1-26 the intrinsic enum is dense, its tags are its indexes, and its proto
     Assert(IntrinsicIndex(IntrinsicId.ShadowRealmProto) == 137)
     Assert(IntrinsicIndex(IntrinsicId.ShadowRealm) == 138)
     Assert(IntrinsicIndex(IntrinsicId.WrappedFunctionCall) == 139)
-    Assert(IntrinsicIndex(IntrinsicId.SharedArray) == 140 && IntrinsicIndex(IntrinsicId.SharedArray) == IntrinsicCount - 1)
+    Assert(IntrinsicIndex(IntrinsicId.SharedArray) == 140)
+    Assert(IntrinsicIndex(IntrinsicId.WebAssembly) == 141)
+    Assert(IntrinsicIndex(IntrinsicId.WebAssemblyModuleProto) == 142)
+    Assert(IntrinsicIndex(IntrinsicId.WebAssemblyModule) == 143)
+    Assert(IntrinsicIndex(IntrinsicId.WebAssemblyInstanceProto) == 144)
+    Assert(IntrinsicIndex(IntrinsicId.WebAssemblyInstance) == 145)
+    Assert(IntrinsicIndex(IntrinsicId.WebAssemblyMemoryProto) == 146)
+    Assert(IntrinsicIndex(IntrinsicId.WebAssemblyMemory) == 147)
+    Assert(IntrinsicIndex(IntrinsicId.WebAssemblyTableProto) == 148)
+    Assert(IntrinsicIndex(IntrinsicId.WebAssemblyTable) == 149)
+    Assert(IntrinsicIndex(IntrinsicId.WebAssemblyGlobalProto) == 150)
+    Assert(IntrinsicIndex(IntrinsicId.WebAssemblyGlobal) == 151)
+    Assert(IntrinsicIndex(IntrinsicId.WebAssemblyCompileErrorProto) == 152)
+    Assert(IntrinsicIndex(IntrinsicId.WebAssemblyCompileError) == 153)
+    Assert(IntrinsicIndex(IntrinsicId.WebAssemblyLinkErrorProto) == 154)
+    Assert(IntrinsicIndex(IntrinsicId.WebAssemblyLinkError) == 155)
+    Assert(IntrinsicIndex(IntrinsicId.WebAssemblyRuntimeErrorProto) == 156)
+    Assert(IntrinsicIndex(IntrinsicId.WebAssemblyRuntimeError) == 157 && IntrinsicIndex(IntrinsicId.WebAssemblyRuntimeError) == IntrinsicCount - 1)
     for i in 0..IntrinsicCount {
         id := IntrinsicFromIndex(i).Must()
         Assert(IntrinsicIndex(id) == i && ChainCellForIntrinsic(id) == protector.ChainCellBase +% i)
@@ -186,7 +199,7 @@ test "objects-core Q7, S4 VC2: a realm's subspace table grows to the 16-bit fiel
     Assert(far.SubspaceRealmId(0) == r0.Id() && far.SubspaceRealmId(0xFFFF) == far.Id() && far.SubspaceRealmId(17) == InvalidRealmId)
     Assert(mid.SubspaceRealmId(17) == mid.Id() && mid.SubspaceRealmId(0xFFFF) == InvalidRealmId)
 
-    // Verify shared_memory flag, AtomicsHooks slots, and SAB reservation budget defaults/updates.
+    // L6-04: shared_memory flag, AtomicsHooks slots, and SAB reservation budget defaults/updates.
     Assert(!r0.SharedMemory() && !r0.HasStores() && r0.SabBudgetLimit().IsNone() && r0.SabReserved() == 0)
     Assert(!r0.CrossOriginIsolated() && r0.HtmlClusterKey() == 0)
     Assert(r0.PublishHooks().InvokePublishCell(1) == 0)
@@ -314,14 +327,14 @@ test "L8-27 and L6-28: origin_key, access-check hook, CheckSubspaceAccess, and E
     var r := try Realm.New(&a, &ss, none, 1, 0, 1, 0x8000_0001, secret)
     defer r.Release()
 
-    // Verify experimental_structs flag defaults to false and toggles cleanly.
+    // L6-28: experimental_structs flag defaults to false and toggles cleanly.
     Assert(!r.ExperimentalStructs())
     r.SetExperimentalStructs(true)
     Assert(r.ExperimentalStructs())
     r.SetExperimentalStructs(false)
     Assert(!r.ExperimentalStructs())
 
-    // Verify origin_key defaults to 0 on primary and newly created secondary realms and triggers access check when changed.
+    // L8-27: origin_key defaults to 0 on primary and newly created secondary realms; changing it triggers access check.
     rid2 := try r.CreateSecondaryRealm(&ss, none, 0x8000_0002, secret)
     sub2 := r.RealmSubspaceId(rid2).Must()
     Assert(r.OriginKey() == 0)
@@ -366,7 +379,7 @@ test "L8-27 and L6-28: origin_key, access-check hook, CheckSubspaceAccess, and E
     Assert(r.CheckSubspaceAccess(0, wp, win))
     _ = r.SwitchActiveRealm(1).Must()
 
-    // Verify multi-realm peer root iteration accessors and PromiseRejectionHooks.
+    // O01 shared contracts: multi-realm peer root iteration accessors (`O03`) and PromiseRejectionHooks (`O13`/`O14`).
     Assert(r.PeerCount() == 2)
     Assert(r.PeerIdAt(0) == 1 && r.PeerIdAt(1) == rid2 && r.PeerIdAt(-1) == InvalidRealmId && r.PeerIdAt(2) == InvalidRealmId)
     p0_obj := word.EncodeObjectUnchecked(555)

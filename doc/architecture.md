@@ -65,6 +65,15 @@ Speculative guards in `Helios` carry compact exit descriptors mapping machine re
 
 `engine/jit/rx` compiles hot ECMAScript regular expressions to native x86-64 machine code alongside the backtracking interpreter in `engine/exec/regex`. Both paths honor `ClusterOptions.regex_step_limit` when configured by the host.
 
+### WebAssembly Core 2.0 + SIMD128 runtime
+
+Octavian embeds a complete three-tier WebAssembly Core 2.0 + SIMD128 engine with zero C and zero additional `unsafe` blocks:
+
+- **Decoder & validator (`engine/front/wasm`):** Panic-free binary decoder and Appendix A.3 single-pass polymorphic validator covering Core 2.0 and all 236 SIMD128 opcodes.
+- **Tier 0 `WasmInterp` (`engine/exec/wasm`, `engine/exec/builtins/wasm`):** Generic interpreter sharing full Core 2.0 + SIMD128 semantics between `--lockdown` (zero executable memory) and the `WebAssembly.*` JS API.
+- **Tier 1 `Glint-Wasm` Liftoff (`engine/jit/wasm`):** Single-pass x86-64 baseline JIT over the frozen 128-byte `WasmVmCtx` ABI (Windows x64 and Linux SysV) with 10 GiB hardware guard-page linear memories (`engine/heap/cage/wasm_mem.mk` + lock-free Dekker trap table in `engine/platform/fault/trap_table.mk`) and loop back-edge tier-up countdowns.
+- **Tier 2 `Helios-Wasm O2` (`engine/jit/wasm_ir`, `engine/jit/wasm`):** Dedicated arena-backed SSA-with-block-parameters optimizer (constant folding, Granlund-Montgomery constant div/rem, BMI1 `andn`/BMI2 `rorx`, GVN, LICM, trap-precise BCE, bounded self-recursion inlining, pure triangle/diamond If-Conversion into branchless `cmov`, exact 2x/4x loop unrolling with LCSSA) and 12-GPR / 14-XMM backtracking linear-scan register allocator with 16-byte aligned `V128` spill recycling, paired with Helios JS O2 direct inline exported-Wasm fast calls (`engine/jit/helios_x64`, `engine/jit/rt`).
+
 ## Values, objects, and virtual cages
 
 ### 64-bit NaN-boxed values

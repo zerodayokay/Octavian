@@ -1,7 +1,3 @@
-// Why: Live JS execution needs a process/cluster-level tier runtime managing code spaces, tier policy, OSR slots, background queues, and GC hooks.
-// What: TierMode, LiveTierConfig, LiveTierStats, LiveTierGcPolicy, LiveTierRuntime, LiveAgentBudget, and internal LiveTierState containers.
-// How: Pins LiveTierState in an Alloc-backed Box so stack moves never invalidate TierHooks.ctx, synchronizes hotness/OSR/retirement atomically, and unregisters unwind rows before releasing chunks.
-
 import helios
 import helios_ir
 import layout
@@ -18,7 +14,7 @@ import std.atomic
 import std.raw
 import tier
 
-/// Tiering execution mode for `LiveTierRuntime`.
+/// Tiering execution mode for `LiveTierRuntime` (`O11`).
 export enum TierMode: u8 {
     /// Live automatic tier-up (Ray -> Glint -> Helios) + OSR enabled by default.
     Default
@@ -274,7 +270,7 @@ linear view struct LiveTierState {
     entry_gpr_start: u64
     entry_return: u64
     entry_gpr_return: u64
-    // Lock-free atomic mirrors for O(1) LiveTierEnter and LiveTierOsrEntry.
+    // Lock-free atomic mirrors for O(1) LiveTierEnter and LiveTierOsrEntry (`O11`).
     closed_atomic: atomic.Atomic[u32]
     tier_mode_atomic: atomic.Atomic[u32]
     entry_route_full: atomic.Atomic[u64]
@@ -290,7 +286,7 @@ linear view struct LiveTierState {
     osr_pcs: []atomic.Atomic[u32]
     hot_ticks: []atomic.Atomic[u32]
     retired_bits: []atomic.Atomic[u64]
-    // Lock-free compile request ring buffer for background workers.
+    // Lock-free compile request ring buffer for background workers (`O11`).
     bg_ring: []atomic.Atomic[u64]
     bg_head: atomic.Atomic[u32]
     bg_tail: atomic.Atomic[u32]
@@ -324,6 +320,7 @@ linear view struct LiveTierState {
     collect_ok: bool
     recon_ok: bool
     closed: bool
+    wasm: LiveWasmState
 }
 
 NewAtomicU64Slice(a: &Arena, n: int): []atomic.Atomic[u64] from a {
@@ -370,14 +367,15 @@ FreeEmptyTierState(s: LiveTierState, alloc: &Alloc) {
         owned_codes: _, fns: _, glint_fns: _, hot_fns: _, debug_disabled: _, resumes: _, ledger, code_gc: _, agent_overlays: _, rx_entries: _, rx_cache: _, rx_inputs: _,
         ic_stubs_installed: _, ic_stub_addrs: _,
         budget_queue: _, step_plan: _, gc_policy: _, validate_calls: _, exit_calls: _, resume_calls: _, inline_resumes: _, interrupt_calls: _,
-        on_budget_calls: _, worker_steps: _, gc_collections: _, collect_ok: _, recon_ok: _, closed: _) := s
+        on_budget_calls: _, worker_steps: _, gc_collections: _, collect_ok: _, recon_ok: _, closed: _, wasm) := s
+    FreeEmptyWasmState(wasm, alloc)
     ledger.Release()
     var sp := spaces
     for sp.Len() > 0 {
         if slot := sp.Pop() {
             if item := slot {
                 LiveCodeSpace(inst, cc) := item
-                // Unregister OS unwind metadata on every owned chunk BEFORE releasing chunks/spaces.
+                // O10 [B-2]: unregister OS unwind metadata on every owned chunk BEFORE releasing chunks/spaces.
                 var g := inst.space.Lock()
                 for ci in 0..cc.st.chunks.n {
                     if ch := cc.st.chunks.slots[ci].chunk {
@@ -479,6 +477,7 @@ export LiveTierRuntime.New(a: &Arena, alloc: &Alloc, pk: trusted.AgentPoke, cfg:
         collect_ok: true,
         recon_ok: true,
         closed: false,
+        wasm: NewLiveWasmState(a, alloc),
     )
     var box := Box[LiveTierState].New(alloc, st) else {
         FreeEmptyTierState(st, alloc)
@@ -532,7 +531,7 @@ export LiveTierRuntime.Hooks(mut self): runtime.TierHooks {
     return hooks
 }
 
-/// Configures the live tiering policy mode (`default`, `ray`, `glint-first`, `helios-o1-forced`, `helios-o2-forced`).
+/// Configures the live tiering policy mode (`default`, `ray`, `glint-first`, `helios-o1-forced`, `helios-o2-forced`; `O11`).
 export LiveTierRuntime.SetTierMode(mut self, mode: TierMode) {
     s := self.StateMut() else { return }
     s.tier_mode = mode
@@ -540,13 +539,13 @@ export LiveTierRuntime.SetTierMode(mut self, mode: TierMode) {
     s.tier_mode_atomic.Store(u32(u8(mode)), atomic.Release)
 }
 
-/// Agent-local linear guard owning a `TierBudgetTable` and its `CodeTable.SetBlockHook` binding.
+/// Agent-local linear guard owning a `TierBudgetTable` and its `CodeTable.SetBlockHook` binding (`O11`).
 /// Stack-pinned for the duration of an agent run (`RunWithLiveTier` / `SpawnAgent`); serialized by `CodeTable.code_lock`.
 export linear view struct LiveAgentBudget {
     tbl: ?trusted.TierBudgetTable
 }
 
-// Block-commit callback registered with `CodeTable.SetBlockHook`.
+// Block-commit callback registered with `CodeTable.SetBlockHook` (`L-303`, `O11`).
 // Runs exclusively under `CodeTable.code_lock` and never acquires `LiveTierState.state_lock`.
 LiveBudgetBlockHook(ctx: uint, block: u32): bool {
     if ctx == 0 || (ctx & 7) != 0 {
@@ -578,7 +577,7 @@ export LiveAgentBudget.New(pk: trusted.AgentPoke, table: &trusted.CodeTable): Li
     return LiveAgentBudget(tbl: some(tbl))
 }
 
-/// Installs this budget table into `c.tier_budget` and registers `CodeTable.SetBlockHook`.
+/// Installs this budget table into `c.tier_budget` and registers `CodeTable.SetBlockHook` (`O11`).
 /// Caller must keep `self` pinned at its address until `Close` clears the block hook.
 export LiveAgentBudget.Attach(mut self, c: mut cx.Cx, table: mut trusted.CodeTable): bool {
     if table.IsPrepared() || c.tier_budget != 0 {
@@ -612,7 +611,7 @@ export LiveTierRuntime.SetGcPolicy(mut self, policy: LiveTierGcPolicy) {
     s.gc_policy = policy
 }
 
-/// Attaches or clears an optional ETW method-event capture sink on `LiveTierRuntime`.
+/// Attaches or clears an optional ETW method-event capture sink on `LiveTierRuntime` (`L8-18`, `TL5`).
 export LiveTierRuntime.SetEtwSink(mut self, sink: ?EtwMethodSink, ctx: uint) {
     s := self.StateMut() else { return }
     s.etw_sink = sink
@@ -792,6 +791,9 @@ export LiveTierRuntime.Close(self, table: mut trusted.CodeTable, r: mut realm.Re
         s.self_addr = 0
         if !s.closed {
             s.closed = true
+            // O10 + W1A mandatory teardown order: unregister ALL Wasm hardware trap ranges BEFORE
+            // freeing code-table entries, unregistering OS unwind metadata, or releasing CodeSpace chunks.
+            s.UnregisterAllWasmTraps()
             // release; pairs with the acquire in LiveTierEnter, LiveTierOsrEntry, LiveTierOnHot, and LiveTierExecRegex
             s.closed_atomic.Store(1, atomic.Release)
             // release; pairs with the acquire in LiveTierEnter

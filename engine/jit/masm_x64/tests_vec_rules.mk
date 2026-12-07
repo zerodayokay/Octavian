@@ -1,6 +1,6 @@
-// Why: Tests CPU feature gating, sticky `NoFeature` faults, stub-mode pinned-register checks on vector-to-GPR forms, `BadForm` refusals, and prefix selection.
-// What: Unit tests for `FeatureSet` gating, absence of FMA/EVEX rows in `vec_ops.mk`, SSE2 baseline emission, stub-mode refusal on `MovdRX`/`VmovdRX`/`MovmskRX`/`BitCount*`/`Bmi*`, and 2-byte vs 3-byte VEX choices.
-// How: Sweeps feature-gated forms across feature sets lacking single bits and verifies zero bytes emitted on failure and exact prefix bytes on success.
+// Tests of the L4-19 forms' rules: J9's feature assertion (a form outside the code object's set is refused with
+// `NoFeature`, never emitted, and the refusal is sticky), stub mode on the forms that write a general register
+// (J21), the forms with no encoding, and byte-exact checks of the prefix choices (12-jit.md 3.3, 3.4).
 
 import oct_platform.cpu
 
@@ -134,7 +134,7 @@ IsFma(c: Code): bool {
 }
 
 // NoFmaRow is true when c is no FMA opcode and lies in the maps 0F, 0F 38 or 0F 3A, the only ones the legacy and VEX
-// encodings here say (AVX-512's maps need EVEX, which the encoder lacks).
+// encodings here say (AVX-512's maps need EVEX, which the encoder lacks; L-130).
 NoFmaRow(c: Code): bool {
     return !IsFma(c) && c.map >= Map0F && c.map <= Map0F3A
 }
@@ -153,8 +153,16 @@ test "masm_x64 J9: no operation row is a fused multiply-add, and none is outside
         Assert(NoFmaRow(Cast[VecShiftImm](Trunc[u8](t)).Info().code))
     }
     for t in 0..3 {
-        Assert(NoFmaRow(Cast[VecShuf](Trunc[u8](t)).Info().code) && NoFmaRow(Cast[VecCmp](Trunc[u8](t)).Info().code))
-        Assert(NoFmaRow(Cast[VecMask](Trunc[u8](t)).Info().code) && NoFmaRow(Cast[VecBcast](Trunc[u8](t)).Code()))
+        Assert(NoFmaRow(Cast[VecShuf](Trunc[u8](t)).Info().code) && NoFmaRow(Cast[VecMask](Trunc[u8](t)).Info().code))
+    }
+    for t in 0..VecCmpCount {
+        Assert(NoFmaRow(Cast[VecCmp](Trunc[u8](t)).Info().code))
+    }
+    for t in 0..VecBcastCount {
+        Assert(NoFmaRow(Cast[VecBcast](Trunc[u8](t)).Code()))
+    }
+    for t in 0..VecBinImmCount {
+        Assert(NoFmaRow(Cast[VecBinImm](Trunc[u8](t)).Info().code))
     }
     Assert(NoFmaRow(VecExtract.Vextractf128.Info().code) && NoFmaRow(VecExtract.Vextracti128.Info().code))
     fixed: [7]Code = [RoundsdCode, PblendvbCode, VpblendvbCode, AndnCode, C(Pp66, Map0F38, 0xF7), MovdToX, Cvtsi2sdCode]
@@ -169,8 +177,12 @@ test "masm_x64 J9: no operation row is a fused multiply-add, and none is outside
 // of them need nothing beyond the baseline.
 EmitSse2Rest(e: mut Enc, m: Mem) {
     for t in 0..VecUnCount {
-        e.SseUnRR(VecUnAt(t), Xmm.X0, Xmm.X9)
-        e.SseUnRM(VecUnAt(t), Xmm.X1, m)
+        op := VecUnAt(t)
+        if (op.Info().flags & FLegacyGate) != 0 {
+            continue
+        }
+        e.SseUnRR(op, Xmm.X0, Xmm.X9)
+        e.SseUnRM(op, Xmm.X1, m)
     }
     for t in 0..VecMoveCount {
         mv := VecMoveAt(t)
@@ -186,9 +198,11 @@ EmitSse2Rest(e: mut Enc, m: Mem) {
     for t in 0..3 {
         e.SseShufRR(Cast[VecShuf](Trunc[u8](t)), Xmm.X6, Xmm.X7, 0x1B)
         e.SseShufRM(Cast[VecShuf](Trunc[u8](t)), Xmm.X6, m, 0x1B)
+        e.MovmskRX(Cast[VecMask](Trunc[u8](t)), Gpr.Rdx, Xmm.X10)
+    }
+    for t in 0..VecCmpCount {
         e.SseCmpRR(Cast[VecCmp](Trunc[u8](t)), CmpPred.Nle, Xmm.X8, Xmm.X9)
         e.SseCmpRM(Cast[VecCmp](Trunc[u8](t)), CmpPred.Ord, Xmm.X8, m)
-        e.MovmskRX(Cast[VecMask](Trunc[u8](t)), Gpr.Rdx, Xmm.X10)
     }
     for w in Dwords {
         e.MovdXR(w, Xmm.X11, Gpr.R9)
@@ -200,7 +214,7 @@ EmitSse2Rest(e: mut Enc, m: Mem) {
     }
 }
 
-test "masm_x64 J9: every legacy SSE2 form is emitted under the baseline; of the VecOps only SSE4.1's are refused" (sys: &System) {
+test "masm_x64 J9: every legacy SSE2 form is emitted under the baseline; of the VecOps only gated ones are refused" (sys: &System) {
     a := sys.arena
     m := Mem.Indexed(Gpr.Rax, Gpr.R11, Scale.S8, DispWord)
     for t in 0..VecOpCount {
@@ -208,7 +222,7 @@ test "masm_x64 J9: every legacy SSE2 form is emitted under the baseline; of the 
         var e := Enc.New(a)
         e.SseRR(op, Xmm.X0, Xmm.X14)
         e.SseRM(op, Xmm.X15, m)
-        if op.Info().Has(FSse41) {
+        if (op.Info().flags & FLegacyGate) != 0 {
             Assert(Refused(&e, Fault.NoFeature))
         } else {
             Assert(e.Failure() == Fault.None && e.Offset() > 0)
@@ -251,7 +265,7 @@ test "masm_x64 J21: in stub mode a form that writes a pinned general register is
             var e := Enc.NewStub(a)
             e.features = cpu.FeatureSet.V3
             EmitGprWriter(mut e, i, dst)
-            // rsp written explicitly is refused in stub mode too.
+            // rsp written explicitly is refused in stub mode too (L-399).
             if IsPinned(dst) || dst == Gpr.Rsp {
                 Assert(Refused(&e, Fault.PinnedWrite))
             } else {

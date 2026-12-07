@@ -2,6 +2,28 @@
 
 All notable user-facing changes to Octavian are documented here.
 
+## 0.4.0
+
+### High-performance WebAssembly Core 2.0 + SIMD128 runtime (100% Mk, 0 C, +0 `unsafe`)
+
+Octavian now ships a full **three-tier WebAssembly Core 2.0 + all 236 SIMD128** compiler and runtime written exclusively in safe Mk — **zero C**, **zero external dependencies**, and **zero new `unsafe` blocks** (preserving the strict `90`-block perimeter ceiling across all 14 audited modules):
+
+- **Beats standalone V8 `d8 16.1.74` across the 11-kernel pure WebAssembly benchmark suite (`--release`, no PGO):** **`0.983x` V8 `d8` geometric mean (`1.02x` faster median; `0.956x` / `1.05x` faster min)** on an idle Ryzen 7 9800X3D with **0 parity errors** — winning `wasm-sieve` (**`1.21x` faster**, `16.0` vs `19.29 ms`), `wasm-simd-i32x4` (**`1.08x`**, `23.0` vs `24.80 ms`), `wasm-fib-rec` (**`1.06x`**, `20.0` vs `21.29 ms`), and `wasm-quicksort` (**`1.01x`**, `35.0` vs `35.31 ms`), and tying all 7 other pure-Wasm kernels within `1.01x`–`1.04x` (`wasm-primes-div`, `wasm-mandelbrot`, `wasm-matmul-f64`, `wasm-nbody-f64`, `wasm-fib-iter`, `wasm-simd-dot`, `wasm-sha256-mix`).
+- **3-tier bit-exact conformance:** **136 / 136 MATCH (0 diffs)** against standalone V8 `d8 16.1.74` across all three execution tiers (`--lockdown` Tier 0 `WasmInterp`, `--tiers=ray,glint` Tier 1 `Glint-Wasm` Liftoff, and default Native JIT Liftoff -> `Helios-Wasm O2` + Helios JS O2 direct calls).
+
+### WebAssembly frontend, JS API & 10 GiB hardware guard-page memory
+
+- **Decoder & validator (`oct_front.wasm`):** Panic-free WebAssembly Core 2.0 + all 236 SIMD128 binary decoder and Appendix A.3 single-pass polymorphic validator (`300/300` front tests + 320+ fuzz inputs with 0 panics and 0 leaks).
+- **Full `WebAssembly.*` JS API (`oct_exec.wasm`, `oct_exec.builtins/wasm`):** `WebAssembly.validate`, `Module`, `Instance`, `Memory`, `Table`, `Global` (including `i64` BigInt and `funcref`/`externref`), `compile`, `instantiate`, `compileStreaming`, `instantiateStreaming`, and spec `CompileError`, `LinkError`, and `RuntimeError` classes, backed by non-moving `ArrayBuffer`/`TypedArray`/`DataView` stores with spec-compliant detachment on `memory.grow`.
+- **Zero-instruction bounds checks (`oct_platform.fault`, `oct_heap.cage`, `oct_heap.stack`):** 10 GiB guarded `WasmLinearRegion` backing for unshared JS `WebAssembly.Memory` (automatic explicit-bounds fallback for `SharedArrayBuffer` or >16 memories), lock-free double-buffered Dekker `SeqCst` hardware PC trap-site table converting VEH/`SIGSEGV` OOB faults directly into `WebAssembly.RuntimeError`, and `FrameKindWasm = 6` moving-GC stack walking.
+
+### Three-tier Wasm execution & Helios JS O2 fast interop
+
+- **Tier 0 `WasmInterp` (`oct_exec.wasm`):** Complete Core 2.0 + all 236 SIMD128 interpreter with `O(1)`-stack tail calls (`return_call*`) and interrupt polling; runs under `--lockdown` with zero executable memory.
+- **Tier 1 `Glint-Wasm` Liftoff (`oct_jit.wasm`, `masm_x64/forms_wasm_simd.mk`):** Single-pass x86-64 baseline JIT over the frozen 128-byte `WasmVmCtx` ABI (Windows x64 and Linux SysV) covering Core 2.0 + all 236 SIMD128 instructions across `Baseline`/`V2`/`V3` (`277,445` x86-64 forms verified byte-for-byte against `llvm-mc`), loop back-edge tier-up countdown (`budget = 100`), and Win64/SysV JS<->Wasm trampolines.
+- **Tier 2 `Helios-Wasm O2` (`oct_jit.wasm_ir`, `oct_jit.wasm`):** Arena-backed SSA-with-block-parameters IR + independent dominator verifier, Granlund-Montgomery constant division/remainder strength reduction, BMI1 `andn` & BMI2 `rorx`, scoped GVN, LICM, trap-precise bounds-check elimination, bounded 3-level self-recursion inlining with wrapping reassociation, pure triangle/diamond If-Conversion into branchless `cmov`, exact 2x/4x loop unrolling with single-predecessor LCSSA exit promotion, 12-GPR backtracking linear-scan register allocation with 16-byte aligned `V128` spill-slot recycling, `MovMI` immediate store folding, direct `call rel32` self/intra-module calls, and zero-copy `val_is_zext32` scaled addressing.
+- **Helios JS O2 direct exported-Wasm fast calls (`engine/jit/helios*`, `engine/jit/rt`):** Zero-GC-allocation pure JS->Wasm dispatch (`0` nursery bytes across 100,000 steady-state calls) and straight-line inline Win64 `CodeKindFnWasm` calls from Helios JS O2 (`3.7 ns/call` across 10M calls — **64x faster** than generic native dispatch), with automatic Liftoff -> Tier-2 O2 pickup, moving-GC-safe callee guards, WebIDL coercion fallback, and exact `WebAssembly.RuntimeError` trap propagation.
+
 ## 0.3.0
 
 ### Beating standalone non-Node V8 `d8` (`16.1.74`) on warmed, cold, and Peak RSS

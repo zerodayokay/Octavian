@@ -1,7 +1,3 @@
-// Why: Captures VM call stacks into `[[ErrorData]]` and formats V8-style stack trace strings lazily.
-// What: `OffErrorData`, `OffErrorValue`, `ErrorStateUncaptured`, `ErrorStateCaptured`, `ErrorStateFormatted`, `MaxStackFrames`, `NoOptArg`, `CaptureStackFrames`, `StoreCapturedFrames`, `CaptureFramesIntoPending`, `LoadThisErrorData`, `ReadCapturedFrames`, `CheckStackRoom`, and `AppendFormattedFrames`.
-// How: Stores raw `(fn_index, pc)` pairs in a private packed Array on capture and formats source positions on first `stack` read in a scratch sub-arena before caching the result string.
-
 import builtins.object
 import oct_base.bits
 import oct_front.lumen
@@ -16,8 +12,8 @@ import oct_object.shape
 import oct_object.string
 import runtime
 
-// Error stack capture and V8-shape formatting.
-
+// Error stack capture and V8-shape formatting (13-builtins.md section 19, 10-scope.md section 4; L3-40, L-329).
+//
 // An Error cell's [[ErrorData]] (cell.mk's Error row: OffErrorData raw word, OffErrorValue value word) tracks:
 // - ErrorStateUncaptured (0): no frames recorded (e.g. runtime.NewError or an empty VM stack), OffErrorValue is undefined.
 // - ErrorStateCaptured (1): OffErrorValue holds a private packed Array of 2 * count boxed i32s (fn_index, pc).
@@ -26,8 +22,8 @@ import runtime
 //   - Frame 0 packed in OffErrorData: bits 0..1 = 3, bit 2 = is_no_pc, bits 3..33 = pc (31b), bits 34..63 = fn_index (30b).
 //   - Frame 1 (optional) in OffErrorValue: `undefined` for 1 frame, or `BoxInt32` (bit 0 = is_no_pc, bits 1..15 = fn_index,
 //     bits 16..31 = pc) for 2 frames. Formatting decodes lazily on first `.stack` read and caches into ErrorStateFormatted.
-
-// Rooting: every heap value kept across a call that may allocate or run script (Error objects,
+//
+// Rooting (13 1.2, L-367, CS38): every heap value kept across a call that may allocate or run script (Error objects,
 // internal frame arrays, headers, atoms) lives in a VM-stack temporary (`runtime.Reserve` / `ReserveTop`) or in
 // `cx.pending` and is reloaded after each collecting call. Frame formatting builds its bytes in a scratch sub-arena
 // (`Env.scratch`) with a shared `&runtime.Env` so no GC occurs while reading atoms or code images.
@@ -58,7 +54,7 @@ export IsInlineErrorState(state: u64): bool {
     return (state & ErrorStateTagMask) == ErrorStateInline
 }
 
-/// Inline-packed representation of 0..2 stack frames using only raw integer fields.
+/// Inline-packed representation of 0..2 stack frames using only raw integer fields (no heap reference, CS38-safe).
 export struct InlinePackedFrames {
     export data: u64
     export has_f1: bool
@@ -181,8 +177,8 @@ export WalkInlineFrames(
     return (count: kept, f0: f0, f1: f1)
 }
 
-/// Maximum frames captured per stack trace (the engine specification section 19; a target).
-// OCT: mirrors 's frame limit locally until oct_exec.tuning exports it.
+/// Maximum frames captured per stack trace (13-builtins.md section 19; a target).
+// OCT: mirrors L3-40's frame limit locally until oct_exec.tuning exports it.
 export const MaxStackFrames: int = 64
 
 /// Walk window so `constructorOpt` below shallow helpers still leaves up to MaxStackFrames frames.
@@ -470,6 +466,12 @@ FormatFrame(env: &runtime.Env, frame: runtime.FramePc, out: mut List[u8]): bool 
     }
     if entry.Kind() == trusted.CodeKindNative {
         return PushStr(out, "<native>")
+    }
+    if entry.Kind() == trusted.CodeKindFnWasm {
+        if !PushStr(out, "wasm-function[") || !PushU32(out, frame.fn_index) || !PushStr(out, "]") {
+            return false
+        }
+        return if frame.pc != runtime.NoPc { AppendPcLoc(out, frame.pc) } else { true }
     }
     img := env.code.States().Verified(frame.fn_index) else {
         if !PushStr(out, "<anonymous>") {

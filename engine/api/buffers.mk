@@ -1,6 +1,7 @@
-// Why: host runtimes need zero-copy views over JS buffers and external ArrayBuffers with exactly-once finalizers.
-// What: BufferFinalizerFn, ExternalBufferTable, Inside.{BytesView, SharedBytesView, WriteBufferBytes, NewArrayBuffer, NewArrayBufferFromBytes, NewUint8Array, NewSharedArrayBuffer, NewExternalArrayBuffer, AdoptBuffer, DetachArrayBuffer, PollBufferFinalizers, LiveExternalBufferCount}.
-// How: tracks external/adopted buffers via WeakRef entries in ExternalBufferTable so finalizers fire exactly once on detach, GC, or teardown.
+// Zero-copy binary I/O buffers for Node/Bun/Deno runtimes and WebGPU/Canvas hosts (`06-embedding.md` §2, `B9`, `O13`).
+// Provides `BytesView` (zero-copy `BlockTable.CellBytes`), `SharedBytesView` (tear-free `SharedBytes`),
+// `NewExternalArrayBuffer`, `AdoptBuffer` with exactly-once finalizer delivery on detach / Halo GC / teardown,
+// and bulk `WriteBufferBytes` — zero `unsafe` blocks.
 
 import oct_exec.builtins.buffer
 import oct_exec.builtins.collections
@@ -39,7 +40,7 @@ export ExternalBufferTable.New(a: &Arena): ExternalBufferTable from a {
     return ExternalBufferTable(entries: List[ExternalBufferEntry].New(a), default_host: none)
 }
 
-/// Creates an `ExternalBufferTable` pre-bound to `default_host` from `EnterHooks.buffer_host`.
+/// Creates an `ExternalBufferTable` pre-bound to `default_host` from `EnterHooks.buffer_host` (`O13`).
 export ExternalBufferTable.NewWithHost(a: &Arena, default_host: ?dyn.SharedRef into a): ExternalBufferTable from a {
     return ExternalBufferTable(entries: List[ExternalBufferEntry].New(a), default_host: default_host)
 }
@@ -85,13 +86,30 @@ AllocTrackingWeakRef(env: mut runtime.Env, t: &runtime.Temps, target_slot: u64, 
         return false
     }
     t.Store(mut *env.vs, wr_slot, word.EncodeObjectUnchecked(o.idx))
-    // Store target into OffWeakRefTarget (+16) through write barrier.
+    // Store target into OffWeakRefTarget (+16) through write barrier (`WK3`/`WK4`).
     return h.StoreValue(o.idx, cage.ObjectHeaderBytes +% 8, cage.ObjectHeaderBytes, t.Load(&*env.vs, target_slot))
 }
 
+// Extracts the underlying `InstanceArrayBuffer` cell index for an attached unshared ArrayBuffer/TypedArray/DataView.
+ResolveUnsharedBufIdx(env: &runtime.Env, val: word.Value): ?u32 {
+    if buffer.IsArrayBufferObj(env, val) {
+        return some(word.RefIndex(val))
+    }
+    if ta_kind := typedarray.TypedArrayKindOf(env, val) {
+        w := typedarray.MakeTypedArrayWithBufferWitnessRecord(env, word.RefIndex(val), ta_kind)
+        return some(w.buf_idx)
+    }
+    if buffer.IsDataViewObj(env, val) {
+        w := buffer.MakeDataViewWithBufferWitnessRecord(env, word.RefIndex(val))
+        return some(w.buf_idx)
+    }
+    return none
+}
+
 /// Returns a zero-copy, borrow-checked `[]u8` slice directly over the live backing store of an unshared, attached,
-/// in-bounds `ArrayBuffer`, `TypedArray`, or `DataView`.
-/// Returns `none` for non-buffers, detached buffers, out-of-bounds views, and `SharedArrayBuffer`s.
+/// in-bounds `ArrayBuffer`, `TypedArray`, or `DataView` (`O13`, `B9`).
+/// Returns `none` for non-buffers, detached buffers, out-of-bounds views, `SharedArrayBuffer`s, and non-moving
+/// DataStore/ExternalMem Wasm buffers (`B9`, W1D).
 export Inside.BytesView(&self, val: word.Value): ?[]u8 from self {
     (err, store_idx, byte_off, byte_len) := ResolveUnsharedBytesVal(&self.env, val)
     if err != 0 {
@@ -100,18 +118,22 @@ export Inside.BytesView(&self, val: word.Value): ?[]u8 from self {
     if byte_len == 0 {
         return some(b"")
     }
+    if store_idx == 0 {
+        return none
+    }
     store_size := buffer.BufferStoreSize(&self.env, store_idx)
     return self.env.s.bt.CellBytes(self.env.s.c, store_idx, store_size, elements.StoreHeaderBytes +% byte_off, byte_len)
 }
 
-/// Returns a tear-free `SharedBytes` view over a `SharedArrayBuffer` (or a `TypedArray`, `DataView` over one),
-/// or `none` if `val` is not backed by a `SharedArrayBuffer`.
+/// Returns a tear-free `SharedBytes` view over a `SharedArrayBuffer` (or a `TypedArray` / `DataView` over one),
+/// or `none` if `val` is not backed by a `SharedArrayBuffer` (`B9`, `O13`).
 export Inside.SharedBytesView(&self, val: word.Value): ?SharedBytes from self {
     return SyncBorrowSharedBytesVal(&self.env, val)
 }
 
 /// Bulk-copies `src` into an attached, unshared `ArrayBuffer`, `TypedArray`, or `DataView` at `offset` via
-/// `BlockTable.CellWriteBytes`. Returns `false` if detached, shared, non-buffer, or out of bounds.
+/// `BlockTable.CellWriteBytes` or `buffer.WriteArrayBufferSlice` for DataStore/ExternalMem buffers (`O13`, W1D).
+/// Returns `false` if detached, shared, non-buffer, or out of bounds.
 export Inside.WriteBufferBytes(mut self, val: word.Value, offset: u64, src: []u8): bool {
     (err, store_idx, byte_off, byte_len) := ResolveUnsharedBytesVal(&self.env, val)
     if err != 0 {
@@ -124,6 +146,12 @@ export Inside.WriteBufferBytes(mut self, val: word.Value, offset: u64, src: []u8
     if slen == 0 {
         return true
     }
+    if store_idx == 0 {
+        buf_idx := ResolveUnsharedBufIdx(&self.env, val) else {
+            return false
+        }
+        return buffer.WriteArrayBufferSlice(&self.env, buf_idx, byte_off +% offset, src)
+    }
     store_size := buffer.BufferStoreSize(&self.env, store_idx)
     return self.env.s.bt.CellWriteBytes(
         self.env.s.c,
@@ -134,7 +162,7 @@ export Inside.WriteBufferBytes(mut self, val: word.Value, offset: u64, src: []u8
     )
 }
 
-/// Allocates a zero-initialized JS `ArrayBuffer` of `byte_len` bytes.
+/// Allocates a zero-initialized JS `ArrayBuffer` of `byte_len` bytes (`O13`).
 export Inside.NewArrayBuffer(mut self, byte_len: u64): EvalError!word.Value {
     t := runtime.ReserveTop(mut self.env, 3) else { fail OutOfMemory }
     defer runtime.Release(mut self.env, t)
@@ -149,7 +177,7 @@ export Inside.NewArrayBuffer(mut self, byte_len: u64): EvalError!word.Value {
     return t.Load(&*self.env.vs, 1)
 }
 
-/// Allocates a JS `ArrayBuffer` initialized with `data` using a single bulk `CellWriteBytes` copy.
+/// Allocates a JS `ArrayBuffer` initialized with `data` using a single bulk `CellWriteBytes` copy (`O13`).
 export Inside.NewArrayBufferFromBytes(mut self, data: []u8): EvalError!word.Value {
     n := Cast[u64](data.Len())
     ab := try self.NewArrayBuffer(n)
@@ -162,7 +190,7 @@ export Inside.NewArrayBufferFromBytes(mut self, data: []u8): EvalError!word.Valu
     return ab
 }
 
-/// Allocates a JS `Uint8Array` of `byte_len` bytes.
+/// Allocates a JS `Uint8Array` of `byte_len` bytes (`O13`).
 export Inside.NewUint8Array(mut self, byte_len: u64): EvalError!word.Value {
     t := runtime.ReserveTop(mut self.env, 5) else { fail OutOfMemory }
     defer runtime.Release(mut self.env, t)
@@ -177,7 +205,7 @@ export Inside.NewUint8Array(mut self, byte_len: u64): EvalError!word.Value {
     return t.Load(&*self.env.vs, 1)
 }
 
-/// Allocates a JS `SharedArrayBuffer` of `byte_len` bytes (requires `shared_memory: true`).
+/// Allocates a JS `SharedArrayBuffer` of `byte_len` bytes (`O13`, requires `shared_memory: true`).
 export Inside.NewSharedArrayBuffer(mut self, byte_len: u64): EvalError!word.Value {
     t := runtime.ReserveTop(mut self.env, 3) else { fail OutOfMemory }
     defer runtime.Release(mut self.env, t)
@@ -192,14 +220,14 @@ export Inside.NewSharedArrayBuffer(mut self, byte_len: u64): EvalError!word.Valu
     return t.Load(&*self.env.vs, 1)
 }
 
-// Pins temp slot `slot` into `env.jobs` and returns its non-GC pin handle.
+// Pins temp slot `slot` into `env.jobs` and returns its non-GC pin handle (`O13`).
 PinExtBufferTempSlot(env: mut runtime.Env, t: &runtime.Temps, slot: u64): ?u32 {
     return runtime.PinJobRoot(env, t.Load(&*env.vs, slot))
 }
 
 /// Creates an `ArrayBuffer` populated from host-supplied `data` and registers `on_finalize(host, ctx, byte_len)` to
-/// run **exactly once** when the buffer is detached (by host or JS `transfer`), collected by Halo GC, or at agent
-/// teardown.
+/// run **exactly once** when the buffer is detached (by host or JS `transfer()`), collected by Halo GC, or at agent
+/// teardown (`O13`).
 export Inside.NewExternalArrayBuffer(
     mut self,
     data: []u8,
@@ -244,7 +272,7 @@ export Inside.NewExternalArrayBuffer(
 
 /// Adopts an owned `HeapList[u8]` buffer into a JS `ArrayBuffer`, releasing `buf` via `alloc` on success
 /// (on error, `buf` remains owned by the caller per Mk's linear-on-failure rule) and registering
-/// `on_finalize(host, ctx, byte_len)` to run exactly once on detach, GC collection, or teardown.
+/// `on_finalize(host, ctx, byte_len)` to run exactly once on detach, GC collection, or teardown (`O13`).
 export Inside.AdoptBuffer(
     mut self,
     buf: HeapList[u8],
@@ -258,7 +286,7 @@ export Inside.AdoptBuffer(
     return res
 }
 
-/// Detaches unshared `ArrayBuffer` `ab` and immediately fires its registered external finalizer (if any) once.
+/// Detaches unshared `ArrayBuffer` `ab` and immediately fires its registered external finalizer (if any) once (`O13`).
 export Inside.DetachArrayBuffer(mut self, ab: word.Value): bool {
     if !buffer.IsArrayBufferObj(&self.env, ab) {
         return false
@@ -276,7 +304,7 @@ export Inside.DetachArrayBuffer(mut self, ab: word.Value): bool {
 
 /// Polls all registered external `ArrayBuffer`s: any buffer collected by Halo GC (its `InstanceWeakRef` target cleared
 /// to `undefined`) or detached (`IsDetachedBuffer`, including JS `ArrayBuffer.prototype.transfer`) has its finalizer
-/// invoked exactly once and its weak-ref tracking slot recycled. Returns the count of finalizers invoked.
+/// invoked exactly once and its weak-ref tracking slot recycled (`O13`, `[B-5]`). Returns the count of finalizers invoked.
 export Inside.PollBufferFinalizers(mut self): u32 {
     var sc := self.env.scratch.Sub() else {
         return 0

@@ -1,7 +1,3 @@
-// Why: snapshot-bootstrapped agents need fast, validated restoration of OCTI images into a cluster cage and realm.
-// What: Cluster.EnterFromSnapshot and Cluster.EnterFromPreparedSnapshot.
-// How: validates every cell layout against halo.Layouts.Plan, remaps node/shape/atom tables, rehashes cluster secrets, and wires live natives and intrinsics.
-
 import oct_base.bits
 import oct_base.hash
 import oct_exec.agents
@@ -32,7 +28,7 @@ import stdrt = std.runtime
 
 const EmptyU32Slice: [0]u32 = []
 
-/// Enters the cluster's agent bootstrapped from a verified binary `"OCTI"` snapshot (`< 3 ms` startup).
+/// Enters the cluster's agent bootstrapped from a verified binary `"OCTI"` snapshot (`IMG5`, `< 3 ms` startup).
 /// Verifies magic, version, flags, ABI/feature fingerprint, and BLAKE3 checksum before allocating any realm state.
 export Cluster.EnterFromSnapshot[C](
     mut self,
@@ -50,7 +46,7 @@ export Cluster.EnterFromSnapshot[C](
     return try self.EnterFromPreparedSnapshot(e, a, &snap, seed, ctx, body)
 }
 
-/// Enters the cluster's agent bootstrapped from a pre-verified `image.SnapshotData`.
+/// Enters the cluster's agent bootstrapped from a pre-verified `image.SnapshotData` (`IMG5`).
 export Cluster.EnterFromPreparedSnapshot[C](
     mut self,
     e: &Engine,
@@ -235,7 +231,7 @@ RestoreSnapshotIntoRealm(
     for i in 0..snap.shapes.Len() {
         se := &snap.shapes[i]
         parent_ready := se.parent == image.NoParentShape || shape_map[Cast[int](se.parent)] != 0
-        // : defer shapes whose `key_ref` is a `Cell` OR an unallocated private/registered `Symbol`.
+        // `[B-12]`: defer shapes whose `key_ref` is a `Cell` OR an unallocated private/registered `Symbol`.
         key_ready := if se.key_kind == image.ShapeKeyKind.NodeRef {
             match se.key_ref.kind {
                 .Atom { true }
@@ -273,7 +269,7 @@ RestoreSnapshotIntoRealm(
                 sid = try ss.GetOrCreateRootShape(none, tmp_key)
             }
         } else if ce.shape_id >= trusted.FirstDynamicShapeId {
-            // : fixed-form cell must never forge a raw dynamic shape id.
+            // `[B-12]`: fixed-form cell must never forge a raw dynamic shape id.
             fail image.InvalidShapeGraph
         }
         sz := u64(ce.cell_bytes)
@@ -368,7 +364,7 @@ RestoreSnapshotIntoRealm(
         }
     }
 
-    // IMG4 layout & GC-soundness validation: verify every restored cell against `halo.Layouts.Plan`
+    // `[B-12]` IMG4 layout & GC-soundness validation: verify every restored cell against `halo.Layouts.Plan`
     // (exact `cell_bytes` and valid `shape_id`) and confirm every pre-relocation `ValueField`/`Ref32Field`
     // holds a safe non-reference primitive / `0` before exposing the heap to relocations or GC!
     layouts := halo.Layouts(shapes: ss.Table(), types: types)
@@ -621,7 +617,7 @@ EnterSnapshotWithSpace[C](
 
     var fns := List[runtime.NativeFn].New(a)
     for f in install.Natives {
-        try fns.Push(f)
+        try fns.Push(WrapNative(f))
     }
     for f in HostNatives {
         try fns.Push(f)

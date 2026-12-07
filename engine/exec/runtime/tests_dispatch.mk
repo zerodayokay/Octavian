@@ -1,9 +1,3 @@
-// Why: TypedArray element access, ProxyHooks trap dispatch, and the iterator protocol
-// must remain sound across all kinds, edge cases, and moving GC during callbacks.
-// What: unit tests for typedarray_access.mk, proxy_hooks.mk, and iterator.mk.
-// How: tests all 12 TypedArray kinds, AUTO resizable buffers, all 13 Proxy traps, and
-// GetIterator/IteratorStepValue/IteratorClose under forced nursery collections.
-
 import oct_heap.cage
 import oct_heap.word
 import oct_object.bigint
@@ -18,6 +12,8 @@ import oct_object.string
 import oct_object.symbol
 import oct_object.value
 import stdmath = std.math
+
+// L3-67 / TypedArray / ProxyHooks / RT1b Iterator dispatch tests with moving-GC verification (CS38).
 
 /// Allocates an `InstanceArrayBuffer` with optional initial `byte_len` and `max_byte_len` (resizable when true).
 MakeTestBuffer(env: mut Env, byte_len: u64, max_byte_len: u64, resizable: bool): ?u32 {
@@ -35,7 +31,7 @@ MakeTestBuffer(env: mut Env, byte_len: u64, max_byte_len: u64, resizable: bool):
         }
         store_idx = sv.idx
     }
-    sid := env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(cell.InstanceArrayBuffer, realm.EncodeIntrinsicProto(realm.IntrinsicId.ObjectProto), 0, 1, env.realm.Subspace(), 0)) else {
+    sid := env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(cell.InstanceArrayBuffer, realm.EncodeIntrinsicProto(realm.IntrinsicId.ObjectProto), 0, 2, env.realm.Subspace(), 0)) else {
         return none
     }
     rec := env.ss.GetShape(sid)
@@ -50,7 +46,8 @@ MakeTestBuffer(env: mut Env, byte_len: u64, max_byte_len: u64, resizable: bool):
     if resizable {
         meta = meta | (u64(1) << 63)
     }
-    if !h.StoreRaw64(buf.idx, buf.size, cage.ObjectHeaderBytes, meta) {
+    if !h.StoreRaw64(buf.idx, buf.size, cage.ObjectHeaderBytes, meta) ||
+        !h.StoreRaw64(buf.idx, buf.size, cage.ObjectHeaderBytes +% 8, 0) {
         return none
     }
     return some(buf.idx)

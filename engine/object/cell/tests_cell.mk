@@ -1,7 +1,3 @@
-// Why: cell header bitfields, forwarding writes, overflow store growth, instance-type descriptors, and concurrent identity hashing must uphold heap invariants.
-// What: tests for word-0/word-1 field widths, forwarding, PopulateInstanceTypeTable, GrowOverflowStore, AgentHashGen distribution, 8-agent pinned-hash races, and heap-walk sizing.
-// How: exercises single-agent and 8-carrier multi-agent races over shared pinned cells and verifies overflow store sizing via heap walks.
-
 import oct_base.hash
 import oct_heap.cage
 import oct_heap.cx
@@ -81,7 +77,7 @@ test "object cell word 0 field widths, O3 gc bits, word 1 ref32, and V5 inline v
     Assert(GcFlags(&c, bounds, start_idx, cell_size) == (cage.GcPublic | cage.GcPinned | cage.GcAged))
     Assert(Hash16(&c, bounds, start_idx, cell_size) == 0xCAFE)
 
-    // Word 1 independent ref32 updates.
+    // Word 1 independent ref32 updates (O11).
     Assert(SetElementsRef(&c, bounds, start_idx, cell_size, 0x00AA_BBCC))
     Assert(ElementsRef(&c, bounds, start_idx, cell_size) == 0x00AA_BBCC)
     Assert(OverflowRef(&c, bounds, start_idx, cell_size) == 0x0044_5566)
@@ -122,13 +118,13 @@ test "L1-17 O9 O10 O11 instance-type table populated from oct_object.cell in tru
         return
     }
 
-    // Every instance type (1..49) and engine-internal layout (128..137) is registered except flat/thin strings, whose
-    // rows `oct_object.string` registers with their sizing rules, and the BigInt cell, whose row
-    // `oct_object.bigint` registers with its limb count; and the exotic-get flag is set exactly for exotic-get types.
-    // types, the one predicate the root shapes read too.
+    // Every O10 type (1..49, 53..57) and engine-internal layout (128..137) is registered except the flat and thin
+    // strings, whose rows `oct_object.string` registers with their sizing rules (heap-access ruling), and the BigInt
+    // cell, whose row `oct_object.bigint` registers with its limb count (BG1, L-409); 50..52 are owned by
+    // `oct_object.exotic` (SharedArray, Mutex, Condition). And the exotic-get flag is set exactly for PR4's types.
     var t: u16 = 1
     for t <= 137 {
-        if t <= 49 || t >= 128 {
+        if t <= 49 || (t >= InstanceWasmModule && t <= InstanceWasmGlobal) || t >= 128 {
             d := tbl.Get(t)
             owned_elsewhere := t == InstanceInternalStringFlat || t == InstanceInternalStringThin || t == InstanceInternalBigInt
             Assert(d.IsValid() == !owned_elsewhere)
@@ -140,13 +136,29 @@ test "L1-17 O9 O10 O11 instance-type table populated from oct_object.cell in tru
     Assert(IsExoticGetType(InstanceGlobalObject) && IsExoticGetType(InstanceFloat64Array))
     Assert(!IsExoticGetType(InstanceBoundFunction) && !IsExoticGetType(InstanceUnmappedArguments))
 
+    // ArrayBuffer carries 2 raw internal words (+16 meta, +24 ext); SharedArrayBuffer stays at 1 raw word.
+    d_ab := tbl.Get(InstanceArrayBuffer)
+    Assert(d_ab.fixed_internal_words == 2 && d_ab.FieldKindAt(0) == trusted.FieldKindRaw && d_ab.FieldKindAt(1) == trusted.FieldKindRaw && d_ab.CellSize(0) == 32)
+    d_sab := tbl.Get(InstanceSharedArrayBuffer)
+    Assert(d_sab.fixed_internal_words == 1 && d_sab.FieldKindAt(0) == trusted.FieldKindRaw && d_sab.CellSize(0) == 24)
+
+    // WebAssembly host cell layouts: Module/Table/Global have 1 raw word (24B); Instance/Memory add 1 traced value slot (32B).
+    for wt in [InstanceWasmModule, InstanceWasmTable, InstanceWasmGlobal] {
+        dw := tbl.Get(wt)
+        Assert(dw.fixed_internal_words == 1 && dw.has_word1_refs == 1 && dw.FieldKindAt(0) == trusted.FieldKindRaw && dw.CellSize(0) == 24)
+    }
+    for wt in [InstanceWasmInstance, InstanceWasmMemory] {
+        dw := tbl.Get(wt)
+        Assert(dw.fixed_internal_words == 2 && dw.has_word1_refs == 1 && dw.FieldKindAt(0) == trusted.FieldKindRaw && dw.FieldKindAt(1) == trusted.FieldKindValue && dw.CellSize(0) == 32)
+    }
+
     d_ord := tbl.Get(InstanceOrdinary)
     Assert(d_ord.fixed_internal_words == 0 && d_ord.CellSize(2) == 32)
     d_arr := tbl.Get(InstanceArray)
     Assert(d_arr.fixed_internal_words == 1 && d_arr.FieldKindAt(0) == trusted.FieldKindValue && d_arr.CellSize(0) == 24)
     d_fn := tbl.Get(InstanceFunction)
     Assert(d_fn.var_kind == trusted.VarCaptures && d_fn.var_count_offset == 24 && d_fn.var_unit == 8)
-    // The overflow store's slots are property slots, counted at byte 12.
+    // The overflow store's slots are property slots, counted at byte 12 (O7; review QR1, QR6).
     d_ov := tbl.Get(InstanceInternalOverflow)
     Assert(d_ov.var_kind == trusted.VarSlots && u64(d_ov.var_count_offset) == OffOverflowCap && d_ov.var_unit == 8)
     Assert(d_fn.FieldKindAt(0) == trusted.FieldKindRaw && d_fn.FieldKindAt(2) == trusted.FieldKindValue)
@@ -455,7 +467,7 @@ test "L1-18 O5 one value from 8 agents at once, over 32 rounds: through the pinn
         Assert(bt.CellCasAux16(&c, cell +% 4, obj_size, 0, 1).value == Trunc[u16](ho))
     }
 
-    // Once set, hash16 is only read: with the block read-only (as an image cell's page is), a ninth agent
+    // Once set, hash16 is only read: with the block read-only, as an image cell's page is (02 IMG3), a ninth agent
     // hashing round 0's cells writes nothing and gets the same values.
     h0 := pinned_hashes.Get(base).Must()
     h0_ov := bt.CellLoadRef32(&c, base +% 8, OverflowHeaderBytes, OffOverflowHash)

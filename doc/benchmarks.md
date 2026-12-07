@@ -111,6 +111,27 @@ Measured with `./oct_mkimage build snapshot.octi` (`128,893` bytes; 625 atoms, 1
 | **`--release --lto=on` (ThinLTO)** | `EnterFromSnapshot` (raw bytes) | 1.445 ms | **1.649 ms** | 1.655 ms |
 | **`--release --lto=on` (ThinLTO)** | **`EnterFromPreparedSnapshot`** | **1.366 ms** | **1.594 ms** | **1.617 ms** |
 
+## WebAssembly Core 2.0 + SIMD128 throughput (`v0.4.0`)
+
+Measured on the same idle Ryzen 7 9800X3D (Windows 11 Pro, `2026-12-07`, 5-trial interleaved median, `--release`, no PGO) running identical WebAssembly Core 2.0 + SIMD128 binaries against standalone V8 `d8 16.1.74` (Liftoff + TurboFan) with **0 parity errors** and **+0 new `unsafe` blocks**:
+
+| Kernel | **Octavian `v0.4.0` Med (Min)** | Standalone V8 `d8` (`16.1.74`) Med (Min) | `Oct / d8` | Result |
+|---|---:|---:|---:|---:|
+| **`wasm-sieve`** | **16.00 ms** (`15.00 ms`) | 19.29 ms (`18.96 ms`) | **`0.829x`** | **`1.21x` faster** |
+| **`wasm-simd-i32x4`** | **23.00 ms** (`22.00 ms`) | 24.80 ms (`23.99 ms`) | **`0.928x`** | **`1.08x` faster** |
+| **`wasm-fib-rec`** | **20.00 ms** (`19.00 ms`) | 21.29 ms (`20.79 ms`) | **`0.940x`** | **`1.06x` faster** |
+| **`wasm-quicksort`** | **35.00 ms** (`34.00 ms`) | 35.31 ms (`34.46 ms`) | **`0.991x`** | **`1.01x` faster** |
+| `wasm-primes-div` | **22.00 ms** (`22.00 ms`) | 21.72 ms (`21.65 ms`) | `1.013x` | tie |
+| `wasm-mandelbrot` | **40.00 ms** (`40.00 ms`) | 39.39 ms (`39.33 ms`) | `1.015x` | tie |
+| `wasm-matmul-f64` | **18.00 ms** (`17.00 ms`) | 17.70 ms (`17.41 ms`) | `1.017x` | tie |
+| `wasm-nbody-f64` | **21.00 ms** (`20.00 ms`) | 20.64 ms (`20.38 ms`) | `1.018x` | tie |
+| `wasm-fib-iter` | **19.00 ms** (`18.00 ms`) | 18.62 ms (`18.54 ms`) | `1.021x` | tie |
+| `wasm-simd-dot` | **31.00 ms** (`30.00 ms`) | 30.32 ms (`30.29 ms`) | `1.022x` | tie |
+| `wasm-sha256-mix` | **16.00 ms** (`15.00 ms`) | 15.32 ms (`15.27 ms`) | `1.044x` | tie |
+| **11 pure-Wasm geometric mean** | **`0.983x` `d8`** (`0.956x` min) | `1.00x` | **`0.983x`** | **`1.02x` faster (`1.05x` min)** |
+| `wasm-js-call` (10M calls) | **37.00 ms** (`36.00 ms`) | 16.36 ms (`16.20 ms`) | `2.261x` | `3.7 ns/call` (`64x` vs generic native) |
+| **All 12 geometric mean** | `1.054x` `d8` | `1.00x` | `1.054x` | `0` parity errors |
+
 ## Engineering summary & next frontier
 
 - **Why Octavian `v0.3.0` beats standalone V8 `d8 16.1.74` on both warmed and cold suites:**

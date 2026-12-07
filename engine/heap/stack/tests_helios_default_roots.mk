@@ -1,7 +1,3 @@
-// Why: verifies Helios `StackMaps` validation, return-PC lookup, closure relocation, and live Win64 frame-chain walking.
-// What: tests for `StageHeliosDefaultRoots`, `HeliosDefaultRoots.Locate`, `WalkOwnedHeliosRoots`, and `WalkLiveHeliosRoots`.
-// How: constructs synthetic `CodeTable` extents and live/owned frame stacks, checking exact PC matching, malformed-map rejection, and `[rbp - 24]` rewriting.
-
 import cx
 import oct_platform.vm
 import std.raw
@@ -658,4 +654,290 @@ test "NativeReg walks live Win64 Helios activation, rewrites [rbp - 24], and rej
     c.entry_top = 0
     Assert(HeliosLiveColdRejected(&c, mut vs, &table, &live_frame, env_addr, 64))
     c.entry_top = Trunc[uint](entry)
+}
+
+WasmTestDescriptor(index: u32): u64 {
+    return (u64(FrameKindWasm) << 28) | u64(index)
+}
+
+WasmPublish2(cs: &vm.CodeSpace, ranges: [2]vm.CodeRange): bool {
+    var g := cs.Lock()
+    defer g.Unlock()
+    snap := vm.CodeMapSnapshot.Of(ranges[..]) else { return false }
+    _ = g.Publish(&snap) else { return false }
+    return true
+}
+
+WasmPublish1(cs: &vm.CodeSpace, ranges: [1]vm.CodeRange): bool {
+    var g := cs.Lock()
+    defer g.Unlock()
+    snap := vm.CodeMapSnapshot.Of(ranges[..]) else { return false }
+    _ = g.Publish(&snap) else { return false }
+    return true
+}
+
+WasmPublish4(cs: &vm.CodeSpace, ranges: [4]vm.CodeRange): bool {
+    var g := cs.Lock()
+    defer g.Unlock()
+    snap := vm.CodeMapSnapshot.Of(ranges[..]) else { return false }
+    _ = g.Publish(&snap) else { return false }
+    return true
+}
+
+WasmSnapshotFails[P: LiveNativeMapProvider](
+    c: &cx.Cx,
+    table: &trusted.CodeTable,
+    provider: &P,
+    out: mut List[u64],
+): bool {
+    _ = SnapshotLiveNativeRoots(c, table, provider, out) else { return true }
+    return false
+}
+
+test "FrameKindWasm: StageVariableStackMap accepts Wasm spill slots <= -16 and rejects -8 or bad kind" {
+    var table := try trusted.CodeTable.New(256, 16)
+    defer table.Release()
+    wasm_idx := try table.AllocCodeObject(trusted.CodeKindWasmFn, HeliosTestPc)
+    range := HeliosTestRange(wasm_idx)
+    slot_m16 := EncodeMapSlot(-16, true).Must()
+    slot_m24 := EncodeMapSlot(-24, true).Must()
+    slot_m8 := EncodeMapSlot(-8, true).Must()
+
+    wasm_words: [6]u32 = [1, 20, 3, 2, slot_m16, slot_m24]
+    staged := StageVariableStackMap(&table, range, FrameKindWasm, wasm_words[..]) else {
+        Assert(false)
+        return
+    }
+    Assert(staged.frame_kind == FrameKindWasm)
+
+    // Helios frames must still reject -16 (reserved for lumen_fp); only Wasm allows -16.
+    Assert(StageVariableStackMap(&table, range, 2, wasm_words[..]).IsNone())
+
+    // Descriptor slot at [rbp - 8] must always be rejected even for Wasm.
+    bad_desc_slot: [5]u32 = [1, 20, 3, 1, slot_m8]
+    Assert(StageVariableStackMap(&table, range, FrameKindWasm, bad_desc_slot[..]).IsNone())
+
+    // Unknown frame kinds are rejected.
+    valid_m24: [5]u32 = [1, 20, 3, 1, slot_m24]
+    for bad_kind in [u32(0), 3, 5, 7] {
+        Assert(StageVariableStackMap(&table, range, bad_kind, valid_m24[..]).IsNone())
+    }
+}
+
+test "FrameKindWasm: zero-root numeric Wasm frame walks cleanly across JS-import safepoint" (sys: &System) {
+    var cs := vm.CodeSpace.New(1).Must()
+    defer cs.Release()
+    var table := try trusted.CodeTable.New(256, 16)
+    defer table.Release()
+    var g := cs.Lock()
+    chunk := g.NewChunk().Must().chunk
+    g.Unlock()
+    base := chunk.Base()
+
+    wasm_idx := try table.AllocCodeObject(trusted.CodeKindWasmFn, base + 0x100)
+    fn_index := try table.AllocRayFunction(1, 2)
+    wasm_range := vm.CodeRange(start: base + 0x100, end: base + 0x200, code_index: wasm_idx, cluster_id: 7)
+    Assert(WasmPublish1(&cs, [wasm_range]))
+
+    var vs := try VmStack.New(65_536, 65_536)
+    defer vs.Release()
+    var c := cx.NewCx()
+    c.vm_base = Trunc[uint](vs.Base())
+
+    var storage: [96]word.Value = [0; 96]
+    align := Trunc[int]((HeliosTestAddress(&storage[0]) >> 3) & 1)
+    var slots := mut storage[align..align + 94]
+    frame_at := 20
+    entry_at := frame_at + 6
+    rbp := HeliosTestAddress(&slots[frame_at])
+    entry := HeliosTestAddress(&slots[entry_at])
+
+    outer_lumen := PushTestFrame(mut vs, mut c, fn_index, 1, 2, 0, false)
+    _ = PushTestMarker(mut vs, mut c, entry)
+    vs.WriteFrameCell(outer_lumen, CellThis, HeliosTestBefore)
+
+    slots[frame_at + 1] = wasm_range.start + 4
+    slots[frame_at] = entry
+    slots[frame_at - 1] = WasmTestDescriptor(wasm_idx)
+    slots[entry_at] = c.vm_sp
+    slots[entry_at + 5] = entry
+
+    c.entry_top = Trunc[uint](entry)
+    c.exit_fp = Trunc[uint](rbp)
+    c.exit_pc = Trunc[uint](wasm_range.start + 16)
+
+    // Empty provider (LookupFrameMap returns none): numeric Wasm frame fast-paths cleanly with 0 roots.
+    empty_maps: [0]LiveNativeFrameMap = []
+    prov := SliceNativeMapProvider(maps: empty_maps[..])
+    var snapped := List[u64].New(sys.arena)
+    Assert(try SnapshotLiveNativeRoots(&c, &table, &prov, mut snapped))
+    Assert(snapped.Items().Len() == 0)
+    try WriteBackLiveNativeRoots(&c, &table, &prov, snapped.Items())
+
+    // Full WalkLiveNativeChain walks both the numeric Wasm native frame (0 roots) and Lumen VM stack roots.
+    var reloc := HeliosRelocator(native: 0, lumen: 0, vm_calls: 0, seen: 0)
+    counts := try WalkLiveNativeChain(&c, mut vs, &table, empty_maps[..], mut reloc)
+    Assert(counts.activations == 1 && counts.frames == 1)
+    Assert(reloc.native == 0 && reloc.lumen == 1)
+    Assert(vs.ReadFrameCell(outer_lumen, CellThis) == HeliosTestAfter)
+}
+
+test "FrameKindWasm: spilled GC roots snapshot and write back across mixed Wasm call chain" (sys: &System) {
+    var cs := vm.CodeSpace.New(1).Must()
+    defer cs.Release()
+    var table := try trusted.CodeTable.New(256, 16)
+    defer table.Release()
+    var g := cs.Lock()
+    chunk := g.NewChunk().Must().chunk
+    g.Unlock()
+    base := chunk.Base()
+
+    outer_idx := try table.AllocCodeObject(trusted.CodeKindWasmFn, base + 0x100)
+    inner_idx := try table.AllocCodeObject(trusted.CodeKindWasmFn, base + 0x200)
+    outer_range := vm.CodeRange(start: base + 0x100, end: base + 0x200, code_index: outer_idx, cluster_id: 9)
+    inner_range := vm.CodeRange(start: base + 0x200, end: base + 0x300, code_index: inner_idx, cluster_id: 9)
+    Assert(WasmPublish2(&cs, [outer_range, inner_range]))
+
+    // Outer Wasm frame spills two tagged GC roots at [rbp - 16] and [rbp - 24] at safepoint PC offset 20.
+    // Inner Wasm frame is pure numeric with no registered frame map (0 GC roots).
+    outer_smap: [6]u32 = [1, 20, 3, 2, EncodeMapSlot(-16, true).Must(), EncodeMapSlot(-24, true).Must()]
+    staged_outer := StageVariableStackMap(&table, outer_range, FrameKindWasm, outer_smap[..]).Must()
+    maps := [staged_outer]
+    prov := SliceNativeMapProvider(maps: maps[..])
+
+    var storage: [112]word.Value = [0; 112]
+    align := Trunc[int]((HeliosTestAddress(&storage[0]) >> 3) & 1)
+    var slots := mut storage[align..align + 110]
+    inner_at := 16
+    outer_at := 26
+    entry_at := outer_at + 6
+    inner_rbp := HeliosTestAddress(&slots[inner_at])
+    outer_rbp := HeliosTestAddress(&slots[outer_at])
+    entry := HeliosTestAddress(&slots[entry_at])
+
+    root1_before: word.Value = 0xFFFB_0000_0000_0041
+    root2_before: word.Value = 0xFFFB_0000_0000_0082
+    root1_after: word.Value = 0xFFFB_0000_0000_0441
+    root2_after: word.Value = 0xFFFB_0000_0000_0882
+    untagged_sentinel: u64 = 0x1234_5678_9ABC_DEF0
+
+    slots[inner_at + 1] = outer_range.start + 20
+    slots[inner_at] = outer_rbp
+    slots[inner_at - 1] = WasmTestDescriptor(inner_idx)
+    slots[outer_at + 1] = outer_range.start + 4
+    slots[outer_at] = entry
+    slots[outer_at - 1] = WasmTestDescriptor(outer_idx)
+    slots[outer_at - 2] = root1_before
+    slots[outer_at - 3] = root2_before
+    slots[outer_at - 4] = untagged_sentinel
+    slots[entry_at + 5] = entry
+
+    var c := cx.NewCx()
+    c.entry_top = Trunc[uint](entry)
+    c.exit_fp = Trunc[uint](inner_rbp)
+    c.exit_pc = Trunc[uint](inner_range.start + 12)
+
+    var snapped := List[u64].New(sys.arena)
+    Assert(try SnapshotLiveNativeRoots(&c, &table, &prov, mut snapped))
+    Assert(snapped.Items().Len() == 2)
+    Assert(snapped.Items()[0] == root1_before && snapped.Items()[1] == root2_before)
+
+    relocated := [u64(root1_after), u64(root2_after)]
+    try WriteBackLiveNativeRoots(&c, &table, &prov, relocated[..])
+    Assert(slots[outer_at - 2] == root1_after)
+    Assert(slots[outer_at - 3] == root2_after)
+    Assert(slots[outer_at - 4] == untagged_sentinel)
+    Assert(slots[outer_at - 1] == WasmTestDescriptor(outer_idx))
+    Assert(slots[inner_at - 1] == WasmTestDescriptor(inner_idx))
+}
+
+test "FrameKindWasm: mismatched CodeKind, descriptor, or safepoint fails integrity" (sys: &System) {
+    var cs := vm.CodeSpace.New(1).Must()
+    defer cs.Release()
+    var table := try trusted.CodeTable.New(256, 16)
+    defer table.Release()
+    var g := cs.Lock()
+    chunk := g.NewChunk().Must().chunk
+    g.Unlock()
+    base := chunk.Base()
+
+    wasm_idx := try table.AllocCodeObject(trusted.CodeKindWasmFn, base + 0x100)
+    helios_idx := try table.AllocCodeObject(trusted.CodeKindHeliosFn, base + 0x200)
+    glint_idx := try table.AllocCodeObject(trusted.CodeKindGlintFn, base + 0x300)
+    moved_idx := try table.AllocCodeObject(trusted.CodeKindWasmFn, base + 0x408)
+
+    wasm_range := vm.CodeRange(start: base + 0x100, end: base + 0x200, code_index: wasm_idx, cluster_id: 11)
+    helios_range := vm.CodeRange(start: base + 0x200, end: base + 0x300, code_index: helios_idx, cluster_id: 11)
+    glint_range := vm.CodeRange(start: base + 0x300, end: base + 0x400, code_index: glint_idx, cluster_id: 11)
+    moved_range := vm.CodeRange(start: base + 0x400, end: base + 0x500, code_index: moved_idx, cluster_id: 11)
+
+    Assert(WasmPublish4(&cs, [wasm_range, helios_range, glint_range, moved_range]))
+
+    var storage: [96]word.Value = [0; 96]
+    align := Trunc[int]((HeliosTestAddress(&storage[0]) >> 3) & 1)
+    var slots := mut storage[align..align + 94]
+    frame_at := 20
+    entry_at := frame_at + 6
+    rbp := HeliosTestAddress(&slots[frame_at])
+    entry := HeliosTestAddress(&slots[entry_at])
+    slots[frame_at] = entry
+    slots[frame_at + 1] = wasm_range.start + 4
+    slots[entry_at + 5] = entry
+
+    var c := cx.NewCx()
+    c.entry_top = Trunc[uint](entry)
+    c.exit_fp = Trunc[uint](rbp)
+
+    var out := List[u64].New(sys.arena)
+    empty_maps: [0]LiveNativeFrameMap = []
+    empty_prov := SliceNativeMapProvider(maps: empty_maps[..])
+
+    // 1. Mismatched CodeKind (HeliosFn / GlintFn) with FrameKindWasm descriptor fails on 0-root path.
+    slots[frame_at - 1] = WasmTestDescriptor(helios_idx)
+    c.exit_pc = Trunc[uint](helios_range.start + 12)
+    Assert(WasmSnapshotFails(&c, &table, &empty_prov, mut out))
+
+    slots[frame_at - 1] = WasmTestDescriptor(glint_idx)
+    c.exit_pc = Trunc[uint](glint_range.start + 12)
+    Assert(WasmSnapshotFails(&c, &table, &empty_prov, mut out))
+
+    // 2. Mismatched EntryAddr fails on 0-root path.
+    slots[frame_at - 1] = WasmTestDescriptor(moved_idx)
+    c.exit_pc = Trunc[uint](moved_range.start + 12)
+    Assert(WasmSnapshotFails(&c, &table, &empty_prov, mut out))
+
+    // 3. Mismatched CodeKind also fails on mapped-root path.
+    smap_words: [5]u32 = [1, 12, 3, 1, EncodeMapSlot(-16, true).Must()]
+    bad_map := StageVariableStackMap(&table, helios_range, FrameKindWasm, smap_words[..]).Must()
+    bad_maps := [bad_map]
+    bad_prov := SliceNativeMapProvider(maps: bad_maps[..])
+    slots[frame_at - 1] = WasmTestDescriptor(helios_idx)
+    c.exit_pc = Trunc[uint](helios_range.start + 12)
+    Assert(WasmSnapshotFails(&c, &table, &bad_prov, mut out))
+
+    // 4. Valid Wasm code object: corrupted upper descriptor bits, wrong code_index, or bad safepoint PC fail.
+    good_map := StageVariableStackMap(&table, wasm_range, FrameKindWasm, smap_words[..]).Must()
+    good_maps := [good_map]
+    good_prov := SliceNativeMapProvider(maps: good_maps[..])
+
+    slots[frame_at - 1] = WasmTestDescriptor(wasm_idx) | (u64(1) << 32)
+    c.exit_pc = Trunc[uint](wasm_range.start + 12)
+    Assert(WasmSnapshotFails(&c, &table, &empty_prov, mut out))
+    Assert(WasmSnapshotFails(&c, &table, &good_prov, mut out))
+
+    slots[frame_at - 1] = WasmTestDescriptor(moved_idx)
+    Assert(WasmSnapshotFails(&c, &table, &empty_prov, mut out))
+
+    slots[frame_at - 1] = WasmTestDescriptor(wasm_idx)
+    c.exit_pc = Trunc[uint](wasm_range.start + 16) // undeclared safepoint PC in good_map
+    Assert(WasmSnapshotFails(&c, &table, &good_prov, mut out))
+
+    // 5. Freed Wasm CodeTable entry fails cleanly on both 0-root and mapped-root paths.
+    Assert(table.FreeEntry(wasm_idx))
+    freed_map := StageVariableStackMap(&table, wasm_range, FrameKindWasm, smap_words[..]).Must()
+    freed_maps := [freed_map]
+    freed_prov := SliceNativeMapProvider(maps: freed_maps[..])
+    c.exit_pc = Trunc[uint](wasm_range.start + 12)
+    Assert(WasmSnapshotFails(&c, &table, &empty_prov, mut out))
+    Assert(WasmSnapshotFails(&c, &table, &freed_prov, mut out))
 }

@@ -22,7 +22,7 @@ import stdmath = std.math
 import std.raw
 import std.simd
 
-// J13: each table row binds its body to one concrete scalar-only C signature. Cx is always first .
+// J13: each table row binds its body to one concrete scalar-only C signature. Cx is always first (L-424).
 type EntShimOne = fn(uint): u64
 type EntShimTwo = fn(uint, u64): u64
 type EntShimThree = fn(uint, u32, u32): u64
@@ -62,14 +62,14 @@ export BuildShimTable(): layout.CompileError![masm.ShimCount]u64 {
 }
 
 // Shared audited read-only reference decoder for live runtime structures (entry records, hooks blocks,
-// overlay slots, stack save words; ). Callers establish non-zero, alignment, and lifetime invariants.
+// overlay slots, stack save words; `L-570`). Callers establish non-zero, alignment, and lifetime invariants.
 RtRef[T](addr: uint): &T {
     unsafe "invariant: addr is a nonzero AlignOf[T]()-aligned address of an initialized live T (entry record, HooksBlock, Cx, TierBudgetTable overlay slot, function word, or live task stack save slot); established by: caller non-zero, alignment, and activation/stack bounds checks" {
         return &*raw.FromAddr[T](addr)
     }
 }
 
-// P-REVPUN (L0-17, ): the fixed signature at each table row identifies an ordinary Mk function value.
+// P-REVPUN (L0-17, L-318): the fixed signature at each table row identifies an ordinary Mk function value.
 EntBodyAddr[F](f: &F): u64 {
     if SizeOf[F]() != SizeOf[uint]() {
         return 0
@@ -102,7 +102,7 @@ struct EntBarrierArgs {
 }
 
 // Single audited mutable raw-address callback decoder for live synchronous JIT activations and scoped
-// TierHooks/LiveTierState owners . Callers establish non-zero, alignment, exclusivity,
+// TierHooks/LiveTierState owners (`L-424`, `L-570`). Callers establish non-zero, alignment, exclusivity,
 // and lifetime invariants before calling.
 RtWithMut[T, A](addr: uint, arg: A, body: fn(mut T, A)) {
     unsafe "invariant: addr is a nonzero AlignOf[T]()-aligned address of an initialized live T with exclusive mutable access for the synchronous duration of body; established by: caller validation (active CT2 entry record, matching env.tier.ctx witness scope, or LiveTierState state_lock)" {
@@ -117,7 +117,7 @@ view struct EntMutCall[A] {
     body: fn(mut runtime.Env, uint, &A): u64
 }
 
-// Live JIT shim activation decoder routing through shared `RtWithMut` .
+// Live JIT shim activation decoder routing through shared `RtWithMut` (`L-424`, `L-570`).
 EntWithEnv[A](env_addr: uint, cx_addr: uint, arg: &A, body: fn(mut runtime.Env, uint, &A): u64): u64 {
     if env_addr == 0 || (env_addr & 7) != 0 {
         return word.Exc
@@ -209,7 +209,7 @@ EntBarrierIn(env: mut runtime.Env, obj: u32, bytes: u64, val: u32, off_flags: u6
     barrier.BarrierSlow(s.c, mut *s.bt, mut *s.bctx, mut *s.agent_cx, obj, sz, val, off_flags)
 }
 
-// ---- Helios x64 `Abs64Cluster` Leaf & Call Helpers (, 0 new `unsafe`) ----
+// ---- Helios x64 `Abs64Cluster` Leaf & Call Helpers (`O12B`, 0 new `unsafe`) ----
 
 type HeliosLeafTwo = fn(u64, u64): u64
 type HeliosLeafCxOne = fn(uint, u64): u64
@@ -300,7 +300,7 @@ view struct HeliosRxDirectCall {
 
 type LiveExecRegexFn = fn(uint, mut trusted.CodeTable, []u8, u32, []u8, u64, bool, u64, bool, u64, mut []u32): u8
 
-// In-module fast path for Helios O2 direct `RegExp.prototype.{exec,test}` :
+// In-module fast path for Helios O2 direct `RegExp.prototype.{exec,test}` (`W3B`):
 // when `env.tier` is the live `LiveTierExecRegex` hook and the RegExp has cached `CodeTable` metadata over a pure-ASCII
 // subject (`nvals <= 8`), runs `simd.IndexByte` + `LiveTierExecRegexMicroVals` + `TryStampMatchFromVals*` directly in
 // `oct_jit.rt` (eliminating the 14-arg indirect `tier_hooks.ExecRegex` call, `[9]u32` stack buffer, and `ConvertCapturesAscii`).
@@ -429,7 +429,7 @@ TryDirectRegExpInModule(
     return some(arr)
 }
 
-// Direct Helios O2 `RegExp.prototype.{exec,test}` fast dispatch : verifies `callee` is the
+// Direct Helios O2 `RegExp.prototype.{exec,test}` fast dispatch (`W2C` / `W3B`): verifies `callee` is the
 // same-realm intrinsic `%RegExp.prototype%.exec` or `%RegExp.prototype%.test` native method in a single
 // 24-byte `ReadCell` (zero `Resize`), and runs `TryDirectRegExpInModule` / `regexp.TryFastExecDirect` with
 // zero `VmStack` native-frame push, zero `EnterNative`, and zero scratch allocation. 100% non-collecting:
@@ -493,7 +493,7 @@ TryHeliosRegExpDirect(env: mut runtime.Env, args_ptr: uint): ?word.Value {
     return TryHeliosRegExpDirectWords(env, callee, this_val, arg0)
 }
 
-// Direct C-ABI leaf for `HeliosClusterRegExpDirect(cx, callee, this_val, arg0)` :
+// Direct C-ABI leaf for `HeliosClusterRegExpDirect(cx, callee, this_val, arg0)` (`W3B`):
 // bypasses `ctx.js_call_off` stack staging and `EntWithEnv` indirect dispatch, preserving Win64/SysV
 // callee-saved non-reference registers in the caller.
 HeliosLeafRegExpDirect(cx_addr: uint, callee: u64, this_val: u64, arg0: u64): u64 {
@@ -635,6 +635,64 @@ HeliosLeafCallJs(cx_addr: uint, stage_ptr: uint, argc: u32): u64 {
     })
 }
 
+// Direct C-ABI leaf for `HeliosClusterWasmDirect(cx, stage_ptr_or_inst, argc_or_trap)` (`W1L`):
+//   - `(argc & 0x8000_0000) != 0`: inline x64 Wasm trap exit (`arg1 == inst_addr`) -> throws exact `WebAssembly.RuntimeError`.
+//   - Otherwise attempts zero-alloc pure-Wasm `TryExecPureWasmDirect` directly over staged `arg1 + 16`,
+//     falling back cleanly to full `runtime.Call` (handles polymorphic JS functions, Proxies, coercion,
+//     stateful Wasm instances, missing args, and moving Halo GC with zero deopts).
+HeliosLeafWasmDirect(cx_addr: uint, arg1: uint, argc: u32): u64 {
+    env_addr := EntEnvAddr(cx_addr)
+    if env_addr == 0 || (env_addr & 7) != 0 {
+        return word.Exc
+    }
+    if (argc & 0x8000_0000) != 0 {
+        return EntWithEnv[uint](env_addr, cx_addr, &arg1, fn(env: mut runtime.Env, unused_cx: uint, ia: &uint): u64 {
+            _ = unused_cx
+            return ThrowWasmDirectTrap(env, *ia, true)
+        })
+    }
+    if arg1 == 0 || (arg1 & 7) != 0 || argc > u32(masm.JsCallMaxArgs) {
+        return EntDispatchEnv[u64](cx_addr, 0, fn(env: mut runtime.Env, unused: u64): u64 {
+            _ = unused
+            return EntInternal(env)
+        })
+    }
+    env_ro := RtRef[runtime.Env](env_addr)
+    callee_w := *RtRef[word.Value](arg1)
+    fast := TryExecPureWasmDirect(env_ro, callee_w, arg1 +% 16, argc)
+    if fast.status == WasmDirectOk {
+        return fast.val
+    }
+    if fast.status == WasmDirectTrap {
+        ia := fast.inst_addr
+        return EntWithEnv[uint](env_addr, cx_addr, &ia, fn(env: mut runtime.Env, unused_cx: uint, p: &uint): u64 {
+            _ = unused_cx
+            return ThrowWasmDirectTrap(env, *p, false)
+        })
+    }
+    arg := HeliosConstructArg(stage_ptr: arg1, argc: argc)
+    return EntWithEnv[HeliosConstructArg](env_addr, cx_addr, &arg, fn(env: mut runtime.Env, unused_cx: uint, a: &HeliosConstructArg): u64 {
+        _ = unused_cx
+        callee := *RtRef[word.Value](a.stage_ptr)
+        this_val := *RtRef[word.Value](a.stage_ptr +% 8)
+        nargs := Cast[int](a.argc)
+        if nargs <= 16 {
+            var small_args: [16]word.Value = [0; 16]
+            for i in 0..nargs {
+                small_args[i] = *RtRef[word.Value](a.stage_ptr +% Cast[uint]((i + 2) * 8))
+            }
+            return runtime.Call(env, callee, this_val, small_args[0..nargs])
+        }
+        var sc := env.scratch.Sub() else { return EntInternal(env) }
+        defer sc.Free()
+        var args := sc.Slice[word.Value](nargs) else { return EntInternal(env) }
+        for i in 0..nargs {
+            args[i] = *RtRef[word.Value](a.stage_ptr +% Cast[uint]((i + 2) * 8))
+        }
+        return runtime.Call(env, callee, this_val, args[..])
+    })
+}
+
 struct HeliosStoreGlobalArg {
     slot: u32
     val: u64
@@ -693,11 +751,11 @@ struct HeliosGenericOpArg {
     nins: u32
 }
 
-// Executes a Helios `CallGeneric` / `CallStub` fallback bytecode op :
+// Executes a Helios `CallGeneric` / `CallStub` fallback bytecode op (`O12B`):
 // 1. Resolves exact Spectrum instruction PC from `fs_off` (either exact PC for `no_next` ops or `NextPc` for fall-through ops).
 // 2. If `lumen_fp` is a Helios `args_only` frame (CT1.1 / J43), temporarily promotes it via `runtime.Prologue` (preserving
-// any overwritten `this`/declared-arg cells in GC-rooted `pinned_roots`) so `WalkRoots` traces & relocates EVERY
-// staged local register across GC inside `ExecuteGlintGenericOp`, then restores exact `args_only` layout on exit.
+//    any overwritten `this`/declared-arg cells in GC-rooted `pinned_roots`) so `WalkRoots` traces & relocates EVERY
+//    staged local register across GC inside `ExecuteGlintGenericOp`, then restores exact `args_only` layout on exit.
 // 3. Invokes `runtime.ExecuteGlintGenericOp(env, fp, op, ins_pc)` and returns the written destination register word (or sentinel).
 FindGenericOpInst(code_bytes: []u8, op_code: u32, fs_off: u32): ?(pc: u32, dec: lumen.DecodedInstr) {
     var cur: u32 = 0
@@ -758,7 +816,7 @@ HeliosLeafGenericOp(cx_addr: uint, packed: u64, stage_ptr: uint, nins: u32): u64
         ins_pc := hit.pc
         dec := hit.dec
         meta := ops.OpMetaOf(dec.op)
-        // Small fast staging buffer (avoids 3.3 KB stack zeroing and `env.scratch.Sub` OS alloc/free on 99.9% of calls).
+        // Small fast staging buffer (avoids 3.3 KB stack zeroing and `env.scratch.Sub()` OS alloc/free on 99.9% of calls).
         var small_regs: [8]u32 = [0; 8]
         var small_vals: [8]word.Value = [word.Undefined; 8]
         var sc_opt: ?Arena = if a.nins > 8 {
@@ -944,6 +1002,10 @@ HeliosClusterHelperAddr(id: u32): u64 {
         f: HeliosLeafMegaSetFn = HeliosLeafRegExpDirect
         return EntBodyAddr(&f)
     }
+    if id == helios_x64.HeliosClusterWasmDirect {
+        f: HeliosLeafConstructFn = HeliosLeafWasmDirect
+        return EntBodyAddr(&f)
+    }
     return 0
 }
 
@@ -956,7 +1018,7 @@ struct HeliosRuntimeArg {
     rt_idx: u32
 }
 
-// Dispatches Spectrum `CallRuntime` helpers from Helios : `StringConcat`, `StringEq`, `StringNe`,
+// Dispatches Spectrum `CallRuntime` helpers from Helios (`O16`): `StringConcat`, `StringEq`, `StringNe`,
 // `BigIntEq`, `BigIntNe`, and returns `sem.FallbackWord` for ropes / `StringCompare` / `BigInt*` so
 // `LowEmitCall` branches cleanly to `LowGenBlock` (`CallGeneric`) with full safepoint & exact spec semantics.
 HeliosLeafCallRuntime(cx_addr: uint, a: u64, b: u64, rt_idx: u32): u64 {

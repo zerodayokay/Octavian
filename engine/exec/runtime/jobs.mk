@@ -12,7 +12,7 @@ import oct_object.realm
 // with `this` undefined and no arguments through the environment's call seam, or a FinalizationRegistry cleanup job.
 // The queue is the environment's (`Env.jobs`), so the collector's root source reaches its jobs and `kept_objects`
 // (safepoint.mk, RT1, WK5, WK6).
-// SvcPipe and async metadata types live in `jobs_svc.mk` .
+// SvcPipe and async metadata types live in `jobs_svc.mk` (`O13`).
 
 /// The agent's microtask queue: jobs run in the order they were enqueued, `head` naming the next one.
 /// Also holds the agent-private import-cell table (`A10`), primary-realm intrinsics (`A47`),
@@ -72,10 +72,12 @@ export view struct JobQueue {
     export ray_ic: ic.RayIcCache
     export slack_sites: List[SlackAllocSite]
     export cleanup_fr: ?fn(mut Env, word.Value): word.Value
-    /// Agent-local persistent `JSON.parse` key-atom and shape-template cache .
+    /// Agent-local persistent `JSON.parse` key-atom and shape-template cache (`W2D`).
     export json_parse_cache: JsonParseCache
-    /// Agent-local persistent `JSON.stringify` clean-shape and output-size EMA cache .
+    /// Agent-local persistent `JSON.stringify` clean-shape and output-size EMA cache (`W2D`).
     export json_stringify_cache: JsonStringifyCache
+    /// Installed CS41 WebAssembly backend hooks (`W1D`, `L-677`); `none` when no Wasm backend is attached.
+    export wasm_hooks: ?WasmHooks
     mod_link_runtime_throw: bool
 }
 
@@ -138,6 +140,7 @@ export JobQueue.New(a: &Arena): JobQueue from a {
         cleanup_fr: none,
         json_parse_cache: JsonParseCache.New(a),
         json_stringify_cache: JsonStringifyCache.New(a),
+        wasm_hooks: none,
         mod_link_runtime_throw: false,
     )
 }
@@ -202,7 +205,7 @@ export JobQueue.HasPendingAsyncWork(&self): bool {
     return false
 }
 
-/// Reports whether an active `self.onmessage` handler is installed and `self.close` was not called (`L6-08`).
+/// Reports whether an active `self.onmessage` handler is installed and `self.close()` was not called (`L6-08`).
 export JobQueue.HasActiveOnmessage(&self): bool {
     return self.has_onmessage && !self.self_closed
 }
@@ -212,12 +215,12 @@ export JobQueue.SetHasOnmessage(mut self, v: bool) {
     self.has_onmessage = v
 }
 
-/// Marks whether `self.close` has been invoked on this agent (`L6-08`).
+/// Marks whether `self.close()` has been invoked on this agent (`L6-08`).
 export JobQueue.SetSelfClosed(mut self, v: bool) {
     self.self_closed = v
 }
 
-/// Reports whether `self.close` has been invoked on this agent (`L6-08`).
+/// Reports whether `self.close()` has been invoked on this agent (`L6-08`).
 export JobQueue.SelfClosed(&self): bool {
     return self.self_closed
 }
@@ -547,7 +550,7 @@ export JobQueue.AddPostSerializeStats(mut self, copied_string_bytes: u64, pub_re
     self.post_public_ref_count = self.post_public_ref_count +% pub_refs
 }
 
-// Advances a slot generation counter, skipping 0 so every valid generation tag is non-zero .
+// Advances a slot generation counter, skipping 0 so every valid generation tag is non-zero (`[B-9]`).
 BumpPinGen(g: u32): u32 {
     next := g +% 1
     return if next == 0 { u32(1) } else { next }
@@ -623,7 +626,7 @@ export SetPinnedJobRoot(env: mut Env, idx: u32, val: word.Value) {
     }
 }
 
-/// Clears a strongly-pinned root slot to `undefined`, advances its generation, and recycles its index (`L6-08`, ).
+/// Clears a strongly-pinned root slot to `undefined`, advances its generation, and recycles its index (`L6-08`, `[B-9]`).
 export UnpinJobRoot(env: mut Env, idx: u32) {
     at := Cast[int](idx)
     if at >= 0 && at < env.jobs.pinned_roots.Len() {
@@ -638,7 +641,7 @@ export UnpinJobRoot(env: mut Env, idx: u32) {
     }
 }
 
-/// Pins `val` in `JobQueue.pinned_roots` and returns a generation-tagged `u64` handle `(gen << 32) | idx` .
+/// Pins `val` in `JobQueue.pinned_roots` and returns a generation-tagged `u64` handle `(gen << 32) | idx` (`[B-9]`).
 /// Recycled slots advance their generation so stale/double-released handles across Mk or C-ABI FFI cannot corrupt live pins.
 export PinJobRootGen(env: mut Env, val: word.Value): ?u64 {
     idx := PinJobRoot(env, val) else {
@@ -649,7 +652,7 @@ export PinJobRootGen(env: mut Env, val: word.Value): ?u64 {
     return some((u64(slot_gen) << 32) | u64(idx))
 }
 
-/// Reads a generation-tagged pinned root handle `(gen << 32) | idx`, returning `undefined` on stale/invalid handle .
+/// Reads a generation-tagged pinned root handle `(gen << 32) | idx`, returning `undefined` on stale/invalid handle (`[B-9]`).
 export GetPinnedJobRootGen(env: &Env, handle: u64): word.Value {
     slot_gen := Trunc[u32](handle >> 32)
     idx := Trunc[u32](handle)
@@ -663,7 +666,7 @@ export GetPinnedJobRootGen(env: &Env, handle: u64): word.Value {
     return env.jobs.pinned_roots.Items()[at]
 }
 
-/// Updates a generation-tagged pinned root handle `(gen << 32) | idx`; returns `false` without mutating on stale handle .
+/// Updates a generation-tagged pinned root handle `(gen << 32) | idx`; returns `false` without mutating on stale handle (`[B-9]`).
 export SetPinnedJobRootGen(env: mut Env, handle: u64, val: word.Value): bool {
     t := ReserveTopWith(env, [val][..]) else { return false }
     defer Release(env, t)
@@ -685,7 +688,7 @@ export SetPinnedJobRootGen(env: mut Env, handle: u64, val: word.Value): bool {
     return true
 }
 
-/// Unpins a generation-tagged pinned root handle `(gen << 32) | idx`, bumping its slot generation; stale/double unpin is a safe no-op .
+/// Unpins a generation-tagged pinned root handle `(gen << 32) | idx`, bumping its slot generation; stale/double unpin is a safe no-op (`[B-9]`).
 export UnpinJobRootGen(env: mut Env, handle: u64): bool {
     slot_gen := Trunc[u32](handle >> 32)
     idx := Trunc[u32](handle)

@@ -1,7 +1,3 @@
-// Why: per-type serialization helpers keep the explicit-worklist encoder modular while preserving GC safety across property and value reads.
-// What: AssignObjectId, SerializeObject, SerializeRegExp, SerializeArrayBuffer, SerializeSharedArrayBuffer, SerializeDataView, SerializeTypedArray, SerializeMap, SerializeSet, SerializeError, CollectSerializableKeys, SerializeArray, SerializeOrdinary, WriteStringWord, and WriteBigIntWord.
-// How: encodes primitives, wrappers, buffers, collections, errors, and enumerable own properties onto WireWriter while pushing nested values onto the explicit worklist.
-
 import builtins.buffer
 import builtins.date
 import builtins.object
@@ -34,7 +30,7 @@ SerializeObject(
     shared_buffers: mut List[SharedBufferEntry],
     st: mut SerState,
 ): bool {
-    // Check transferred host objects (`0x41`) before built-in/host-record fallbacks.
+    // Check transferred host objects (`0x41`, `06-embedding.md` 10) before built-in/host-record fallbacks.
     if inst != cell.InstanceArrayBuffer {
         xfer := IdentityMapGet(env, t, SerTXferMap, SerTCurVal)
         if !xfer.ok {
@@ -275,8 +271,8 @@ SerializeArrayBuffer(env: mut runtime.Env, t: &runtime.Temps, body: mut WireWrit
     }
     cur_idx := word.RefIndex(t.Load(&*env.vs, SerTCurVal))
     meta := buffer.ReadBufferMeta(&*env, cur_idx)
-    byte_len := buffer.MetaByteLen(meta)
-    max_len := buffer.MetaMaxByteLen(meta)
+    byte_len := buffer.ArrayBufferByteLength(&*env, cur_idx)
+    max_len := buffer.ArrayBufferMaxByteLength(&*env, cur_idx)
     resizable := buffer.MetaResizable(meta)
     if resizable {
         if !body.Byte(TagResizableArrayBuffer) || !body.Leb(byte_len) || !body.Leb(max_len) {
@@ -300,7 +296,7 @@ SerializeSharedArrayBuffer(
     shared_buffers: mut List[SharedBufferEntry],
     st: mut SerState,
 ): bool {
-    // HTML 2.7.4 step 20 (SharedArrayBuffer).
+    // HTML 2.7.4 step 20 (SharedArrayBuffer) / 06-embedding.md SZ5.
     if st.for_storage {
         _ = ThrowDataCloneError(env, "SharedArrayBuffer cannot be serialized for storage")
         return false
@@ -394,6 +390,30 @@ SerializeSharedArrayBuffer(
 
 WriteBufferRawBytes(env: mut runtime.Env, buf_idx: u32, byte_len: u64, body: mut WireWriter): bool {
     if byte_len == 0 {
+        return true
+    }
+    if buffer.IsDataStoreBuffer(&*env, buf_idx) || buffer.IsExternalMemBuffer(&*env, buf_idx) {
+        var tmp: [256]u8 = [0; 256]
+        var done: u64 = 0
+        for done < byte_len {
+            if done != 0 && Poll(env, done) == word.Term {
+                return false
+            }
+            rem := byte_len -% done
+            step := if rem > 256 { u64(256) } else { rem }
+            n := Cast[int](step)
+            if !buffer.ReadArrayBufferSlice(&*env, buf_idx, done, mut tmp[0..n]) {
+                _ = runtime.InternalIn(env)
+                return false
+            }
+            for k in 0..n {
+                if !body.Byte(tmp[k]) {
+                    _ = runtime.InternalIn(env)
+                    return false
+                }
+            }
+            done = done +% step
+        }
         return true
     }
     store_idx := buffer.BufferStoreIdx(&*env, buf_idx)
