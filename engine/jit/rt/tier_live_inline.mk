@@ -1,3 +1,7 @@
+// Why: Feeds observed monomorphic leaf call targets into live Helios O2 compilation so hot helper calls inline directly.
+// What: `LiveSampleCall`, `LiveInlineTarget`, `LiveCallees`, `LiveInlineLeaf`, and `LiveTierState.InlineInputs`.
+// How: Records monomorphic scalar callee targets per call slot, validates pure leaf bytecodes and arity bounds, and builds `helios.InlineCallees` profiles for O2 inlining.
+
 import helios
 import helios_ir
 import layout
@@ -410,9 +414,9 @@ LiveTierState.HarvestCallSamples(&self, a: &Arena, caller: u32, rec: &lumen.Code
                 if int(ins.operand_count) > run + 1 && ins.operands[run + 1].kind == sem.OperandKind.Slot {
                     s := int(ins.operands[run + 1].val)
                     if s >= 0 && s * 2 + 1 < tbl.Len() {
-                        // relaxed; monotonic 2-target feedback table updated atomically via LOCK CMPXCHG in Glint (`B3`)
+                        // relaxed; monotonic 2-target feedback table updated atomically via LOCK CMPXCHG in Glint
                         w0 := tbl[s * 2].Load(atomic.Relaxed)
-                        // relaxed; second feedback slot of monotonic 2-target table updated atomically in Glint (`B3`)
+                        // relaxed; paired second target slot updated monotonically via LOCK CMPXCHG in Glint
                         w1 := tbl[s * 2 + 1].Load(atomic.Relaxed)
                         if w0 == GlintCallMegaSentinel {
                             MergeCallSample(mut out, Trunc[u32](s), 0, true)

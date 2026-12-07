@@ -1,3 +1,7 @@
+// Why: Live Tier 1 execution needs on-demand Glint compilation, compiled native IC stubs, GlobalCell caching, and hotness-driven tier-up dispatch.
+// What: LiveTierUpGlint, InstallCoreIcStubs, AttachGlobalIcAt, and LiveTierOnHot.
+// How: Compiles verified functions via CompileGlintFull with Win64 OSR/cold unwind rows, installs native x86-64 IC templates, and upgrades hot functions or loop backedges to Glint or Helios.
+
 import glint
 import helios
 import helios_ir
@@ -18,7 +22,7 @@ import std.atomic
 import std.raw
 
 // Live Tier 1 Glint compilation, OSR entry publication, compiled `icc` native IC stubs (including 3-instruction
-// `BrandSlot` native-class accessors), and `LiveTierOnHot` lock-free tier-up dispatch (`O11`).
+// `BrandSlot` native-class accessors), and `LiveTierOnHot` lock-free tier-up dispatch.
 
 const LiveGlintThresholdDefault: u32 = 200
 const LiveNoLoopPc: u32 = 0xFFFF_FFFF
@@ -27,7 +31,7 @@ const LiveHotDisabledBit: u32 = 0x8000_0000
 const LiveBrandMemberOffset: i32 = 16
 
 /// Compiles verified JS function `fn_index` through Tier 1 Glint (`CompileGlintFull`) and installs it live
-/// with Win64 unwind, OSR entry, `GlintIcTable`, and core compiled `icc` IC stubs (`O11`).
+/// with Win64 unwind, OSR entry, `GlintIcTable`, and core compiled `icc` IC stubs.
 export LiveTierUpGlint(env: mut runtime.Env, fn_index: u32): layout.CompileError!u32 {
     tier := env.tier else { fail layout.CompileError.Internal() }
     out := WithLiveTierRuntimeEnv[u32](tier.ctx, env, &fn_index,
@@ -357,7 +361,7 @@ AppendGlobalProbe(sc: &Arena, tmpls: mut List[icc.CompiledTemplate], targets: &i
     _ = tmpls.Push(t) else {}
 }
 
-/// Compiles and installs the cluster's core native x86-64 `icc` IC stubs via `TierIcCache` (`O11`):
+/// Compiles and installs the cluster's core native x86-64 `icc` IC stubs via `TierIcCache`:
 /// 3-instruction inline `BrandSlot` native-class Get/Set, polymorphic `GuardBrandRange` Get, monomorphic property
 /// Get/Set, dense array element Get/Set, and GlobalCell IC â€” all sealed through `WriteChunkLockFree`.
 LiveTierState.InstallCoreIcStubs(mut self, table: mut trusted.CodeTable) {
@@ -511,7 +515,7 @@ LiveTierState.InstallCoreIcStubs(mut self, table: mut trusted.CodeTable) {
 }
 
 /// Attaches a monomorphic VC7 `GlobalPropertyCell` pointer into Glint's per-function `ic_table` after a
-/// `GetGlobal` / `SetGlobal` miss (`O11`). 100% safe Mk slice store (0 `unsafe`).
+/// `GetGlobal` / `SetGlobal` miss. 100% safe Mk slice store (0 `unsafe`).
 LiveTierState.AttachGlobalIcAt(mut self, env: mut runtime.Env, fn_idx: u32, pc: u32) {
     var gf_i := -1
     var i := self.glint_fns.Len()
@@ -560,9 +564,9 @@ LiveTierState.AttachGlobalIcAt(mut self, env: mut runtime.Env, fn_idx: u32, pc: 
         return
     }
     ic_slice := self.glint_fns[gf_i].ic_table
-    // release; pairs with the acquire in Glint global-cell fast-path check on `ic_slice[site*2+1]`
+    // release; pairs with the acquire in EmitGlintGetGlobal (publishes `cell_addr` before `realm` is observed).
     ic_slice[site * 2].Store(cell_addr, atomic.Release)
-    // release; pairs with the acquire in Glint global-cell fast-path check before reading `cell_addr`
+    // release; pairs with the acquire in EmitGlintGetGlobal (`realm` at `site*2+1` guards the paired `cell_addr`).
     ic_slice[site * 2 + 1].Store(u64(env.s.agent_cx.realm), atomic.Release)
 }
 
@@ -586,7 +590,7 @@ LiveTierState.FindOrAddHot(mut self, fn_idx: u32): ?int {
 
 /// Returns a live Glint multi-PC OSR entry for `fn_idx` only when `code[fn_idx]` still points to that
 /// unretired Glint code object AND `LiveTierEnter` will accept it via the OSR slot (matching or empty slot).
-/// Never returns a Glint OSR address while a Helios OSR entry occupies the slot (`[B-1]` `EntInternal` guard).
+/// Never returns a Glint OSR address while a Helios OSR entry occupies the slot (`` `EntInternal` guard).
 LiveGlintOsrFallbackAddr(st: mut LiveTierState, code: &trusted.CodeTable, fn_idx: u32): u64 {
     ent := code.GetFunction(fn_idx) else { return 0 }
     if ent.Kind() != trusted.CodeKindFnGlint {
@@ -616,7 +620,7 @@ LiveGlintOsrFallbackAddr(st: mut LiveTierState, code: &trusted.CodeTable, fn_idx
     return 0
 }
 
-/// Live `TierHooks.OnHot` hook (`O11`, `O12B`): tracks hotness across function invocations and `Op.Loop` backedges,
+/// Live `TierHooks.OnHot` hook: tracks hotness across function invocations and `Op.Loop` backedges,
 /// compiles hot functions automatically to Tier 1 Glint (+ OSR) or Tier 2 Helios O1/O2 (+ Helios OSR), drains
 /// background compile queue requests, and returns the OSR entry address when `loop_pc != LiveNoLoopPc`.
 LiveTierOnHot(ctx: uint, env: mut runtime.Env, fn_idx: u32, ticks: u32, loop_pc: u32): uint {
@@ -628,7 +632,7 @@ LiveTierOnHot(ctx: uint, env: mut runtime.Env, fn_idx: u32, ticks: u32, loop_pc:
     if st_ro.magic != LiveTierMagic || st_ro.self_addr != ctx || st_ro.closed_atomic.Load(atomic.Acquire) != 0 {
         return 0
     }
-    // Fast lock-free OSR hit before taking state_lock (`[B-3]` + `O12B` Helios OSR keyed by `loop_pc`).
+    // Fast lock-free OSR hit before taking state_lock (`` + `O12B` Helios OSR keyed by `loop_pc`).
     if loop_pc != LiveNoLoopPc {
         osr_fast := st_ro.LookupOsrEntryAtLockFree(fn_idx, loop_pc)
         if osr_fast.osr_addr != 0 && osr_fast.code_index != 0 && !st_ro.IsCodeRetiredLockFree(osr_fast.code_index) {
