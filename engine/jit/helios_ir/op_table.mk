@@ -1,13 +1,11 @@
-// Why: IR passes, verifiers, and printers need O(1) lookup of each Op's arity,
-// operand/result representations, effect class, purity, commutativity, and tier mode.
-// What: Mode, ImmUse, OpInfo, OpTable, OpInfoOf, OpInfoOfTag, and OpFromName.
-// How: a flat compile-time array indexed directly by Op tag, keeping every opcode's
-// structural and algebraic metadata in one place.
+// The op table (engine docs 5.2, 6.2, J30): one flat row per opcode, indexed by the opcode's tag, which every
+// pass, both verifier modules, the interpreter and the text form read. The op set is closed: an op is added only by
+// the coordinator, with its row here and its definition on its `Op` variant.
 
-/// Which Helios mode builds an op.
+/// Which Helios mode builds an op (12 5.1, 6.1).
 export enum Mode: u8 {
-    /// Helios O1's form: the shared front end builds it in both modes, and Helios O2's skeleton split
-    /// turns it into a pure part and a `Guard`, so none is left in O2 after that step.
+    /// Helios O1's form: the shared front end (5.3 to 5.7) builds it in both modes, and Helios O2's skeleton split
+    /// (6.1 step 2) turns it into a pure part and a `Guard`, so none is left in O2 after that step.
     O1
     /// Helios O2 only (refinements, rematerialization recipes, vectors).
     O2
@@ -25,7 +23,7 @@ export enum ImmUse: u8 {
     Extra
 }
 
-/// One op's metadata (arity, representations, effect class, purity, and mode).
+/// One op's metadata (12 5.2's node fields; 7.1's representation and effect rows; J30's purity).
 export struct OpInfo {
     /// The opcode this row describes; `OpTable[int(u16(op))].op == op`.
     export op: Op
@@ -41,11 +39,11 @@ export struct OpInfo {
     export out: RepSpec
     /// The effect class every node of the op has.
     export effect: Effect
-    /// Pure: the op never reads memory, never traps and never exits, so a pure node may be detached from its block
-    /// and placed anywhere that dominates its uses. Phis, terminators, parameters (the entry's values),
+    /// J30: the op never reads memory, never traps and never exits, so a pure node may be detached from its block
+    /// and placed anywhere that dominates its uses (6.2, 6.5). Phis, terminators, parameters (the entry's values),
     /// refinements (their branch edge's facts) and frame-state-only recipes are pinned even when effect-free.
     export pure: bool
-    /// Operands 0 and 1 may be swapped during hash-consing and algebraic rewrites.
+    /// Operands 0 and 1 may be swapped (6.3's hash-consing, 6.4's rules).
     export commutative: bool
     /// The modes that build the op.
     export mode: Mode
@@ -61,12 +59,12 @@ export OpInfo.Variadic(&self): bool {
 }
 
 /// True when a node of the op can leave the code and so carries a frame state: a check, an exit, or a call (whose
-/// frame state is its lazy exit's).
+/// frame state is its lazy exit's, CT4.7).
 export OpInfo.CanExit(&self): bool {
     return self.effect == Effect.Check || self.effect == Effect.Call
 }
 
-/// True when a node of the op is a safepoint: an allocation, or any call (whose flags say whether it may
+/// True when a node of the op is a safepoint (CT3.1): an allocation, or any call (whose flags say whether it may
 /// collect; `IsSafepoint` of a node reads them).
 export OpInfo.MaySafepoint(&self): bool {
     return self.effect == Effect.Alloc || self.effect == Effect.Call
@@ -143,8 +141,8 @@ export const OpTable: [OpCount]OpInfo = [
     OpRow(Op.ConstWord64, "ConstWord64", [OpSN, OpSN, OpSN, OpSN], 0, OpSN, OpSW, OpPure, OpKPure | OpKBoth, OpImm),
     OpRow(Op.ConstTagged, "ConstTagged", [OpSN, OpSN, OpSN, OpSN], 0, OpSN, OpST, OpPure, OpKPure | OpKBoth, OpImm),
     OpRow(Op.ConstIndex32, "ConstIndex32", [OpSN, OpSN, OpSN, OpSN], 0, OpSN, OpSX, OpPure, OpKPure | OpKBoth, OpImm),
-    // A parameter is the entry's value of a frame cell or an argument register: it exists only
-    // at the entry, so it is not pure and stays in the entry block.
+    // A parameter is the entry's value of a frame cell or an argument register (12 5.14 step 2, 5.6): it exists only
+    // at the entry, so it is not pure (J30) and stays in the entry block.
     OpRow(Op.Param, "Param", [OpSN, OpSN, OpSN, OpSN], 0, OpSN, OpSY, OpPure, OpKBoth, OpImm),
     OpRow(Op.OsrValue, "OsrValue", [OpSN, OpSN, OpSN, OpSN], 0, OpSN, OpST, OpRead, OpKBoth, OpImm),
     OpRow(Op.Phi, "Phi", [OpSN, OpSN, OpSN, OpSN], 0, OpSO, OpSY, OpPure, OpKBoth, OpNoImm),
@@ -292,14 +290,16 @@ export const OpTable: [OpCount]OpInfo = [
     OpRow(Op.CheckSameRealm, "CheckSameRealm", [OpST, OpSN, OpSN, OpSN], 1, OpSN, OpSN, OpCheck, OpKBoth, OpNoImm),
     OpRow(Op.CheckNotDetached, "CheckNotDetached", [OpSX, OpSN, OpSN, OpSN], 1, OpSN, OpSN, OpCheck, OpKBoth, OpNoImm),
     OpRow(Op.CheckBrandRange, "CheckBrandRange", [OpSX, OpSN, OpSN, OpSN], 1, OpSN, OpSN, OpCheck, OpKBoth, OpImm),
+    OpRow(Op.LoadPropPoly, "LoadPropPoly", [OpSX, OpSN, OpSN, OpSN], 1, OpSN, OpST, OpCheck, OpKBoth, OpExtra),
+    OpRow(Op.LoadPropMega, "LoadPropMega", [OpSX, OpSN, OpSN, OpSN], 1, OpSN, OpST, OpCheck, OpKBoth, OpImm),
     OpRow(Op.Jump, "Jump", [OpSN, OpSN, OpSN, OpSN], 0, OpSN, OpSN, OpPure, OpKBoth | OpKTerm, OpNoImm),
     OpRow(Op.Branch, "Branch", [OpSB, OpSN, OpSN, OpSN], 1, OpSN, OpSN, OpPure, OpKBoth | OpKTerm, OpNoImm),
     OpRow(Op.Switch, "Switch", [OpSI, OpSN, OpSN, OpSN], 1, OpSN, OpSN, OpPure, OpKBoth | OpKTerm, OpExtra),
     OpRow(Op.Return, "Return", [OpST, OpSN, OpSN, OpSN], 1, OpSN, OpSN, OpPure, OpKBoth | OpKTerm, OpNoImm),
     OpRow(Op.ReturnSentinel, "ReturnSentinel", [OpSN, OpSN, OpSN, OpSN], 0, OpSN, OpSN, OpPure, OpKBoth | OpKTerm, OpImm),
     OpRow(Op.Exit, "Exit", [OpSN, OpSN, OpSN, OpSN], 0, OpSN, OpSN, OpCheck, OpKBoth | OpKTerm, OpNoImm),
-    // Vector opcode rows using Rep.Vec for SIMD lanes.
-    // Each row encodes operand/result shapes via Lanes in the node immediate.
+    // PROVISIONAL (coordinator ruling 2, HE0): the vector rows' operand specs and `Rep.Vec` stand until the
+    // vectorizer's batch (L7-12) amends them by a decision.
     OpRow(Op.VecLoad, "VecLoad", [OpSW, OpSW, OpSN, OpSN], 2, OpSN, OpSV, OpRead, OpKO2, OpImm),
     OpRow(Op.VecStore, "VecStore", [OpSW, OpSW, OpSV, OpSN], 3, OpSN, OpSN, OpWrite, OpKO2, OpImm),
     OpRow(Op.VecSplat, "VecSplat", [OpSY, OpSN, OpSN, OpSN], 1, OpSN, OpSV, OpPure, OpKPure | OpKO2, OpImm),

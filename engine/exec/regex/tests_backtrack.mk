@@ -1,6 +1,6 @@
-// Why: Tests backtracker-specific RegExp features including backreferences, lookahead/lookbehind, counted loops, and Annex B escapes.
-// What: Five `test` blocks covering `22.2.2.7.2`, `22.2.2.4`, `22.2.2.3.1`, and `B.1.2` semantics.
-// How: Compiles and runs patterns through `Bt` in `tests_fixture.mk`, verifying both capture arrays and failure cases.
+// The backtracker against ECMA-262 22.2.2's semantics where the automaton does not go: backreferences, lookaround
+// in both directions, counted loops, Annex B's decimal escapes, and the automaton's patterns run again (BI10, through
+// `Bt`, which also runs the automaton when analysis picks it).
 
 test "backtracker backreferences (22.2.2.7.2)" (sys: &System) {
     a := sys.arena
@@ -99,4 +99,47 @@ test "backtracker Annex B decimal escapes and modifiers (B.1.2, 22.2.2)" (sys: &
     Assert(try Bt(a, "(a)(?i:\\1)", "", "aA", [0, 2, 0, 1][..]))
     Assert(try Bt(a, "(?i:(a))(?-i:\\1)", "", "Aa", Miss[..]))
     Assert(try Bt(a, "^(?m:a$)\\nb", "", "a\nb", [0, 3][..]))
+}
+
+test "W3B: optional non-nullable {0,1} groups lower to OpSplit without counters/marks and preserve ES2025 semantics" (sys: &System) {
+    a := sys.arena
+    // 1. URL regex `re2` (`(?::(\d+))?` and `(\/[^\s]*)?`): both optional groups are non-nullable -> 0 registers,
+    // 0 `OpCntInit`/`OpMark`/`OpLoop`/`OpLoopEnd` instructions!
+    p_url := try CompileParsed(a, &try ParseText(a, "(?:https?|ftp):\\/\\/([a-z0-9.-]+)(?::(\\d+))?(\\/[^\\s]*)?", ""), true)
+    Assert(p_url.regs == 0)
+    for ins in p_url.insts {
+        Assert(ins.op != OpCntInit && ins.op != OpMark && ins.op != OpLoop && ins.op != OpLoopEnd)
+    }
+
+    // Matching & non-matching optional groups.
+    Assert(try Bt(a, "(?:https?|ftp):\\/\\/([a-z0-9.-]+)(?::(\\d+))?(\\/[^\\s]*)?", "", "https://api.io:8443/v1", [0, 22, 8, 14, 15, 19, 19, 22][..]))
+    Assert(try Bt(a, "(?:https?|ftp):\\/\\/([a-z0-9.-]+)(?::(\\d+))?(\\/[^\\s]*)?", "", "http://localhost/index.html", [0, 27, 7, 16, U, U, 16, 27][..]))
+    Assert(try Bt(a, "(?:https?|ftp):\\/\\/([a-z0-9.-]+)(?::(\\d+))?(\\/[^\\s]*)?", "", "ftp://files.net", [0, 15, 6, 15, U, U, U, U][..]))
+
+    // Lazy `??`: skips optional group when continuation succeeds, takes it when needed.
+    Assert(try Bt(a, "(?::(\\d+))??", "", ":12", [0, 0, U, U][..]))
+    Assert(try Bt(a, "(?::(\\d+))??a", "", ":12a", [0, 4, 1, 3][..]))
+
+    // Capture reset on backtrack out of optional group: `(?::(\d+))?:` on `":12"` tries `:12` then backtracks ->
+    // matches `:` at 0..1 with group 1 restored to `undefined`!
+    Assert(try Bt(a, "(?::(\\d+))?:", "", ":12", [0, 1, U, U][..]))
+
+    // Nested inside outer `+`: second iteration MUST reset inner capture to `undefined`!
+    Assert(try Bt(a, "(?:(?:(\\d))?x)+", "", "1xx", [0, 3, U, U][..]))
+    Assert(try Bt(a, "(?:(?:(\\d))?x){2}", "", "1xx", [0, 3, U, U][..]))
+
+    // Nullable `{0,1}` (`(?:(a*))?` on `""`): RepeatMatcher step 2.a MUST reject empty match so group 1 stays `undefined`!
+    p_null := try CompileParsed(a, &try ParseText(a, "(?:(a*))?", ""), true)
+    var saw_mark := false
+    for ins in p_null.insts {
+        if ins.op == OpMark {
+            saw_mark = true
+        }
+    }
+    Assert(saw_mark)
+    Assert(try Bt(a, "(?:(a*))?", "", "", [0, 0, U, U][..]))
+    Assert(try Bt(a, "(?:(a*))?", "", "aa", [0, 2, 0, 2][..]))
+
+    // `/v` (`unicode_sets`) empty class string `[\q{}]?` MUST NOT skip empty-match guard!
+    Assert(try Bt(a, "([\\q{}])?", "v", "", [0, 0, U, U][..]))
 }

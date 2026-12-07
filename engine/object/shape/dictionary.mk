@@ -1,7 +1,3 @@
-// Why: objects entering dictionary mode or changing integrity while in dictionary mode need dedicated non-transitioning dictionary shapes.
-// What: EdgeToDictionary, DictionaryTrigger, AddTrigger, PrototypeTrigger, ShapeSpace.DictionaryShape, ShapeSpace.DictionaryIntegrityShape, and IntegrityHolds.
-// How: interns dictionary shapes keyed by root attributes and flags (except prototype shapes, which remain unique) and carries existing integrity flags across.
-
 import oct_heap.trusted
 import oct_platform.vm
 import tuning
@@ -28,10 +24,30 @@ export enum DictionaryTrigger {
     PrototypeChurn
 }
 
+/// Extended fast-shape transition chain ceiling for prototype objects (`ShapeFlagIsPrototype` or newly-materialized
+/// constructor/class `.prototype` objects whose property 0 carries the ECMA-262 `constructor` attribute pattern
+/// `AttrWritable | AttrConfigurable`; ). Keeps large real-world prototypes (e.g. Acorn's 272-method
+/// `Parser.prototype`) in fast shapes for inline-cached property/method loads.
+export const DictMaxProtoChainProperties: u16 = 512
+
+/// True when `rec` is an explicit prototype (`ShapeFlagIsPrototype`) or a constructor/class `.prototype` object whose
+/// property 0 has the non-enumerable `constructor` attributes (`AttrWritable | AttrConfigurable`, ECMA-262 10.2.5 /
+/// 15.7.14) before its first instance marks `ShapeFlagIsPrototype` .
+export IsPrototypeLikeShape(rec: &trusted.ShapeRecord): bool {
+    if (rec.flags & ShapeFlagIsPrototype) != 0 {
+        return true
+    }
+    if rec.prop_count > 0 && !rec.descriptors.IsNone() {
+        return DescriptorAttrs(rec.descriptors.At(0)) == (AttrWritable | AttrConfigurable)
+    }
+    return false
+}
+
 /// S18's triggers for adding a property to an object of shape `rec`: the chain's length, the parent's child count
 /// (`children`, the edges it already has), and for a prototype the layout changes it has received.
 export AddTrigger(rec: &trusted.ShapeRecord, children: u32, proto_changes: u32): DictionaryTrigger {
-    if rec.prop_count >= tuning.DictMaxChainProperties {
+    max_props := if IsPrototypeLikeShape(rec) { DictMaxProtoChainProperties } else { tuning.DictMaxChainProperties }
+    if rec.prop_count >= max_props {
         return DictionaryTrigger.ChainTooLong
     }
     if children >= tuning.DictMaxChildren {

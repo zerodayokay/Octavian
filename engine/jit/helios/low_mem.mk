@@ -1,9 +1,5 @@
-// Why: Direct inline-cache lowering for hot property, keyed-element, TypedArray, SharedStruct/SharedArray, and BrandSlot sites avoids generic stub calls in Helios.
-// What: LowEmitCheck1, LowEmitCheck2, LowIsStaticPrimitive, LowEmitA13Guard, LowEmitCapMaskHere, LowEmitConstMaskHere, LowMaskElemIdx, LowMaskWordIdx, LowRayProp, LowEmitPropBody, LowEmitBrandAccessor, LowIsSupportedDenseElemKind, LowEmitSabBase, LowRayKeyed, LowEmitDenseArrayKeyed, LowEmitTypedArrayKeyed, and LowEmitSharedArrayKeyed.
-// How: Validates all polymorphic arms, exotic-shape exclusions, shareability guards, and VC2/VC3/VC4 validity cells before emitting IR; enforces Spectre capacity masking and stores new inline property slots before publishing target_shape_id.
-
 // Live RayIcCache property, keyed-element, TypedArray, SharedStruct/SharedArray, and BrandSlot lowering
-// .
+// (, `12 5.7`, `04 5.1 A12/A13`, `04 14.7 A36`, `06 B11`, `07 12.2 L8-06`).
 
 import helios_ir
 import layout
@@ -13,6 +9,7 @@ import oct_exec.ic
 import oct_front.lumen
 import oct_front.spectrum.defs.builtins
 import oct_front.spectrum.ops
+import oct_front.spectrum.sem
 import oct_heap.cage
 import oct_heap.word
 import oct_object.cell
@@ -20,6 +17,25 @@ import oct_object.closure
 import oct_object.elements
 import oct_object.exotic
 import oct_object.protector
+
+const LowPolyPairsCap: int = ic.RayIcPolyMax * 2
+
+// Helper: unwraps `BoxIndex(Object, inner)` directly when `recv_val` is already a boxed Object cage index
+// (e.g. straight from `LoadElement(KindPackedRef32)`), avoiding redundant `CheckTag(Object)` + `UnboxIndex`
+// on the critical dependency chain of `LoadPropPoly` / `LoadPropMega` / `CheckShape` .
+LowUnwrapObjIndex[V: ValidityCells](b: mut Builder, g: mut helios_ir.Graph, cells: &V, recv_val: helios_ir.NodeId): layout.CompileError!helios_ir.NodeId {
+    if recv_val != helios_ir.NoNode && int(recv_val) < g.NodeCount() && !g.IsDead(recv_val) &&
+        g.Op(recv_val) == helios_ir.Op.BoxIndex && g.InputCount(recv_val) == 1 &&
+        g.NodeAt(recv_val).imm == u64(u8(helios_ir.TagKind.Object)) {
+        inner := g.Input(recv_val, 0)
+        if inner != helios_ir.NoNode && int(inner) < g.NodeCount() && !g.IsDead(inner) &&
+            g.RepOf(inner) == helios_ir.Rep.Index32 {
+            return inner
+        }
+    }
+    try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.Object, helios_ir.Op.CheckTag, recv_val, u64(u8(helios_ir.TagKind.Object)))
+    return try g.Add(b.Block(), helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [recv_val][..])
+}
 
 // Helper: emits a single-input `Check` node via `Builder.Speculate` (caller verified `!b.SiteHolds(kind)`).
 LowEmitCheck1[V: ValidityCells](b: mut Builder, g: mut helios_ir.Graph, cells: &V, kind: helios_ir.CheckKind, op: helios_ir.Op, v: helios_ir.NodeId, imm: u64): layout.CompileError!void {
@@ -54,7 +70,7 @@ LowIsStaticPrimitive(g: &helios_ir.Graph, v: helios_ir.NodeId): bool {
     }
 }
 
-// Emits the mandatory A13 value-shareability guard (`04 5.1`, `O12A`) before storing `val` into a `SharedStruct` or
+// Emits the mandatory A13 value-shareability guard (`04 5.1`, ) before storing `val` into a `SharedStruct` or
 // `SharedArray` slot. Accepts shareable primitives (`Number | Boolean | Undefined | Null`) inline; exits eagerly on
 // references so Ray runs `04 3.2` publication and A13 validation.
 LowEmitA13Guard[V: ValidityCells](b: mut Builder, g: mut helios_ir.Graph, cells: &V, val: helios_ir.NodeId): layout.CompileError!void {
@@ -71,7 +87,7 @@ LowEmitA13Guard[V: ValidityCells](b: mut Builder, g: mut helios_ir.Graph, cells:
 }
 
 // Appends a dynamic-capacity Spectre index mask (`Select(cap <= 1, 0, smear6(cap - 1)) & idx`) to `blk`, matching
-// `HeliosEmitSpectreCapMask` and `HeliosCheckSpectreMaskWithProofs`.
+// `HeliosEmitSpectreCapMask` and `HeliosCheckSpectreMaskWithProofs` (`07 12.2`, `L8-06`).
 LowEmitCapMaskHere(g: mut helios_ir.Graph, blk: helios_ir.BlockId, idx: helios_ir.NodeId, cap_w64: helios_ir.NodeId): layout.CompileError!helios_ir.NodeId {
     zero := try g.AddImm(blk, helios_ir.Op.ConstWord64, helios_ir.Rep.Word64, 0, helios_ir.NoInputs)
     one := try g.AddImm(blk, helios_ir.Op.ConstWord64, helios_ir.Rep.Word64, 1, helios_ir.NoInputs)
@@ -91,7 +107,7 @@ LowEmitCapMaskHere(g: mut helios_ir.Graph, blk: helios_ir.BlockId, idx: helios_i
     return try g.Add(blk, helios_ir.Op.Int32And, helios_ir.Rep.Int32, [idx, mask_i][..])
 }
 
-// Appends a constant-capacity Spectre mask (`CageMask:W` or `Int32And:I32`) to `blk`.
+// Appends a constant-capacity Spectre mask (`CageMask:W` or `Int32And:I32`) to `blk` (`07 12.2`, `L8-06`).
 LowEmitConstMaskHere(g: mut helios_ir.Graph, blk: helios_ir.BlockId, idx: helios_ir.NodeId, cap: u32): layout.CompileError!helios_ir.NodeId {
     mask := u64(SpectreCapacityMask(cap))
     if g.RepOf(idx) == helios_ir.Rep.Word64 {
@@ -102,7 +118,7 @@ LowEmitConstMaskHere(g: mut helios_ir.Graph, blk: helios_ir.BlockId, idx: helios
 }
 
 // Masks `idx_i32` (after `CheckBounds`) into `Int32` for `LoadElement`/`StoreElement`: Spectre dynamic cap mask when
-// `b.SpectreMask()` is enabled, else `IndexClamp` (J35).
+// `b.SpectreMask` is enabled, else `IndexClamp` (J35).
 LowMaskElemIdx(b: &Builder, g: mut helios_ir.Graph, blk: helios_ir.BlockId, idx_i32: helios_ir.NodeId, len_w64: helios_ir.NodeId): layout.CompileError!helios_ir.NodeId {
     if b.SpectreMask() {
         return try LowEmitCapMaskHere(g, blk, idx_i32, len_w64)
@@ -114,7 +130,7 @@ LowMaskElemIdx(b: &Builder, g: mut helios_ir.Graph, blk: helios_ir.BlockId, idx_
 }
 
 // Masks `idx_i32` (after `CheckBounds`) into `Word64` for `LoadTypedArray`/`StoreTypedArray`/`Atomic`: Spectre dynamic
-// cap mask when `b.SpectreMask()` is enabled, else `IndexClamp` (J35).
+// cap mask when `b.SpectreMask` is enabled, else `IndexClamp` (J35).
 LowMaskWordIdx(b: &Builder, g: mut helios_ir.Graph, blk: helios_ir.BlockId, idx_i32: helios_ir.NodeId, len_w64: helios_ir.NodeId): layout.CompileError!helios_ir.NodeId {
     idx_u := try g.Add(blk, helios_ir.Op.Int32ToUint32, helios_ir.Rep.Uint32, [idx_i32][..])
     idx_w := try g.Add(blk, helios_ir.Op.Uint32ToWord64, helios_ir.Rep.Word64, [idx_u][..])
@@ -135,8 +151,64 @@ LowIsLengthConst(b: &Builder, const_idx: i64): bool {
     return bs.Len() == 6 && bs[0] == 0x6C && bs[1] == 0x65 && bs[2] == 0x6E && bs[3] == 0x67 && bs[4] == 0x74 && bs[5] == 0x68
 }
 
+// True when constant-pool entry `const_idx` is the 10-byte ASCII atom `"charCodeAt"` .
+LowIsCharCodeAtConst(b: &Builder, const_idx: i64): bool {
+    if const_idx < 0 {
+        return false
+    }
+    bs := b.Record().consts.AtomBytes(Trunc[u32](const_idx)) else { return false }
+    return bs.Len() == 10 &&
+        bs[0] == b'c' && bs[1] == b'h' && bs[2] == b'a' && bs[3] == b'r' &&
+        bs[4] == b'C' && bs[5] == b'o' && bs[6] == b'd' && bs[7] == b'e' &&
+        bs[8] == b'A' && bs[9] == b't'
+}
+
+// Lowers `GetNamed` of `"charCodeAt"` on a primitive String when Ray skips `PropIcSite` (`ray_env_props.mk:425`):
+// emits `CheckTag(String)` + `LoadIntrinsic(StringProto)` + `CheckShape(sp_sids)` + `LoadField(cc_off)` ,
+// feeding `LowEmitStringCharCodeAtCall` in `low_special.mk` for inline `Op.StringCodeUnit` lowering.
+LowTryStringCharCodeAtGet[S: LowSource, V: ValidityCells](
+    src: &S,
+    b: mut Builder,
+    g: mut helios_ir.Graph,
+    cells: &V,
+    ins: &lumen.DecodedInstr,
+    key_atom: u32,
+): layout.CompileError!bool {
+    if ins.op != ops.Op.GetNamed || ins.operand_count != 4 || !LowIsCharCodeAtConst(&*b, ins.operands[2].val) {
+        return false
+    }
+    if b.SiteHolds(helios_ir.CheckKind.String) || b.SiteHolds(helios_ir.CheckKind.Shape) {
+        return false
+    }
+    sp := src.RayPropSite(b.FnIndex(), 0xFFFF_FFFE, key_atom) else { return false }
+    cnt := Cast[int](sp.count)
+    if cnt < 1 || cnt > ic.RayIcPolyMax || sp.entries[0].proto_intrinsic == 0 ||
+        sp.entries[0].byte_off < Trunc[u32](layout.ObjectHeaderBytes) {
+        return false
+    }
+    var sids: [ic.RayIcPolyMax]u32 = [0; ic.RayIcPolyMax]
+    for i in 0..cnt {
+        if sp.entries[i].shape_id == 0 {
+            return false
+        }
+        sids[i] = sp.entries[i].shape_id
+    }
+    recv_val := try b.Reg(int(ins.operands[1].val))
+    try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.String, helios_ir.Op.CheckTag, recv_val, u64(u8(helios_ir.TagKind.String)))
+    blk := b.Block()
+    intr_idx := u64(sp.entries[0].proto_intrinsic -% 1)
+    proto_w := try g.AddImm(blk, helios_ir.Op.LoadIntrinsic, helios_ir.Rep.Tagged, intr_idx, helios_ir.NoInputs)
+    try g.SetLocs(proto_w, helios_ir.LocSet.Empty())
+    proto_idx := try g.Add(blk, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [proto_w][..])
+    psh_extra := try g.AddExtra(sids[0..cnt])
+    try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.Shape, helios_ir.Op.CheckShape, proto_idx, psh_extra)
+    res := try LowLoadField(g, b.Block(), proto_idx, u64(sp.entries[0].byte_off), helios_ir.Rep.Tagged)
+    try b.SetReg(int(ins.operands[0].val), res)
+    return true
+}
+
 // Lowers `GetNamed` of `"length"` on a known JS Array directly to `LoadField:T(obj, elements.OffArrayLength)`
-// (`LocSet.Lengths()`) when Ray skips `PropIcSite` for `InstanceArray.length` (`ray_env_props.mk:389`).
+// (`LocSet.Lengths`) when Ray skips `PropIcSite` for `InstanceArray.length` (`ray_env_props.mk:389`).
 LowTryArrayLength[S: LowSource, V: ValidityCells](src: &S, b: mut Builder, g: mut helios_ir.Graph, cells: &V, ins: &lumen.DecodedInstr): layout.CompileError!bool {
     if ins.op != ops.Op.GetNamed || ins.operand_count != 4 || !LowIsLengthConst(&*b, ins.operands[2].val) {
         return false
@@ -202,18 +274,52 @@ LowPropArmsIdentical(a: &ic.PropIcEntry, b: &ic.PropIcEntry, is_func_a: bool, is
         }
         ic.PropKindProtoInline {
             a.byte_off == b.byte_off && a.holder_hops == b.holder_hops &&
-                a.proto_intrinsic == b.proto_intrinsic && a.proto_shapes[0] == b.proto_shapes[0]
+                a.proto_intrinsic == b.proto_intrinsic && a.win_shape_id == b.win_shape_id &&
+                a.proto_shapes[0] == b.proto_shapes[0] &&
+                (a.holder_hops < 2 || a.proto_shapes[1] == b.proto_shapes[1])
         }
         ic.PropKindProtoOverflow {
             a.overflow_idx == b.overflow_idx && a.holder_hops == b.holder_hops &&
-                a.proto_intrinsic == b.proto_intrinsic && a.proto_shapes[0] == b.proto_shapes[0]
+                a.proto_intrinsic == b.proto_intrinsic && a.win_shape_id == b.win_shape_id &&
+                a.proto_shapes[0] == b.proto_shapes[0] &&
+                (a.holder_hops < 2 || a.proto_shapes[1] == b.proto_shapes[1])
         }
         _ { false }
     }
 }
 
+// True when the current property/keyed IC bytecode's slot was marked unexecuted (`FbNone` with no IC chain).
+LowSiteUnreached(b: &Builder, ins: &lumen.DecodedInstr): bool {
+    if ins.operand_count < 4 || ins.operands[3].kind != sem.OperandKind.Slot || ins.operands[3].val < 0 {
+        return false
+    }
+    prof := b.input.Profile(Trunc[u32](ins.operands[3].val))
+    return prof.types == sem.FbNone && prof.ic_head == BuildNoStub
+}
+
+// Emits an eager `CheckKind.Unreached` exit for a property/keyed IC site that has never executed ,
+// recording `(code, pc)` so `LiveShimExit` retires the stale code immediately and records `CheckKind.Unreached`
+// in the cluster ledger (guaranteeing max 1 deopt). Advances `b` to a fresh 0-predecessor unreachable block so
+// `BuildPass` completes the bytecode block cleanly and `BldRemoveUnreachable` prunes the dead tail.
+LowEmitUnreachedExit(b: mut Builder, g: mut helios_ir.Graph, dest: u32): layout.CompileError!bool {
+    blk := b.Block()
+    if blk == helios_ir.NoBlock {
+        return false
+    }
+    fs := try b.EagerState(g)
+    x := try g.SetExit(blk, helios_ir.CheckKind.Unreached, fs)
+    try g.SetSite(x, b.Frame().code, b.Pc())
+    dead := try g.AddBlock()
+    b.SetBlock(dead)
+    if dest != helios_ir.NoReg {
+        undef := try g.AddImm(dead, helios_ir.Op.ConstTagged, helios_ir.Rep.Tagged, word.Undefined, helios_ir.NoInputs)
+        try b.SetReg(int(dest), undef)
+    }
+    return true
+}
+
 // Lowers `GetNamed`, `SetNamed`, `DefineNamed`, or `GetNamedOpt` using live `BrandSlot` descriptors or
-// `ic.RayIcCache` `PropIcSite` feedback. Returns true when handled.
+// `ic.RayIcCache` `PropIcSite` feedback . Returns true when handled.
 LowRayProp[S: LowSource, V: ValidityCells](st: mut LowState, src: &S, b: mut Builder, g: mut helios_ir.Graph, cells: &V, ins: &lumen.DecodedInstr): layout.CompileError!bool {
     is_get := ins.op == ops.Op.GetNamed || ins.op == ops.Op.GetNamedOpt
     is_opt := ins.op == ops.Op.GetNamedOpt
@@ -226,7 +332,8 @@ LowRayProp[S: LowSource, V: ValidityCells](st: mut LowState, src: &S, b: mut Bui
     if ins.operand_count != 4 {
         return false
     }
-    // Check live BrandSlot inline accessor descriptor first (06 B11, requires receiver shape + live VC4 dep).
+    dest := if is_get { Trunc[u32](ins.operands[0].val) } else { helios_ir.NoReg }
+    // Check live BrandSlot inline accessor descriptor first (06 B11, : requires receiver shape + live VC4 dep).
     if !is_define {
         if ba := src.BrandAccessor(b.FnIndex(), b.Pc()) {
             if ba.is_store == is_set && !is_opt && ba.shape_id != 0 &&
@@ -246,81 +353,42 @@ LowRayProp[S: LowSource, V: ValidityCells](st: mut LowState, src: &S, b: mut Bui
     }
     site := src.RayPropSite(b.FnIndex(), b.Pc(), key_atom) else {
         if is_get && !is_opt {
-            return try LowTryArrayLength(src, b, g, cells, ins)
+            if try LowTryArrayLength(src, b, g, cells, ins) {
+                return true
+            }
+            if try LowTryStringCharCodeAtGet(src, b, g, cells, ins, key_atom) {
+                return true
+            }
+        }
+        if !is_define && LowSiteUnreached(&*b, ins) && !b.SiteHolds(helios_ir.CheckKind.Unreached) {
+            return try LowEmitUnreachedExit(b, g, dest)
         }
         return false
     }
-    dest := if is_get { Trunc[u32](ins.operands[0].val) } else { helios_ir.NoReg }
     if site.megamorphic {
         if is_opt || is_define {
             return false
         }
-        kind := if is_set { ic.StubKindSet } else { ic.StubKindGet }
-        strict_bit: u64 = if is_set && (b.Record().flags & lumen.FlagStrict) != 0 { 0x40 } else { 0 }
-        mega_imm := ((u64(kind) | 0x80 | strict_bit) << 32) | u64(key_atom)
-        n_mega := Cast[int](site.count)
-        if n_mega >= 1 && n_mega <= ic.RayIcPolyMax {
-            var all_ok := true
-            var has_func := false
-            for i in 0..n_mega {
-                ent := site.entries[i]
-                if ent.shape_id == 0 || src.Exotic(ent.shape_id) {
-                    all_ok = false
-                    break
-                }
-                if src.ShapeKind(ent.shape_id) == LowShapeKind.Function {
-                    has_func = true
-                }
-                ok_arm := match ent.kind {
-                    ic.PropKindOwnInline | ic.PropKindOwnOverflow { !is_set || ent.writable }
-                    _ { false }
-                }
-                if !ok_arm {
-                    all_ok = false
-                    break
-                }
-            }
-            if has_func && b.SiteHolds(helios_ir.CheckKind.CaseMiss) {
-                all_ok = false
-            }
-            if all_ok {
-                recv_val := try b.Reg(if is_set { int(ins.operands[0].val) } else { int(ins.operands[1].val) })
-                store_val := if is_set { try b.Reg(int(ins.operands[2].val)) } else { helios_ir.NoNode }
-                st.preds.Clear()
-                st.dest = dest
-                st.gen_block = helios_ir.NoBlock
-                st.miss_block = helios_ir.NoBlock
-                st.miss = helios_ir.CheckKind.IcMiss
-                st.tail_generic = true
-                mega_blk := try g.AddBlock()
-                is_obj := try g.AddImm(b.Block(), helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Object)), [recv_val][..])
-                obj_blk := try g.AddBlock()
-                _ = try g.SetBranch(b.Block(), is_obj, obj_blk, mega_blk)
-                b.SetBlock(obj_blk)
-                obj := try g.Add(obj_blk, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [recv_val][..])
-                shape_v := try LowLoadField(g, obj_blk, obj, cage.OffShapeId, helios_ir.Rep.Int32)
-                for i in 0..n_mega {
-                    ent := site.entries[i]
-                    is_func := src.ShapeKind(ent.shape_id) == LowShapeKind.Function
-                    cur_blk := b.Block()
-                    k_sh := try g.AddImm(cur_blk, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, u64(ent.shape_id), helios_ir.NoInputs)
-                    eq := try g.Add(cur_blk, helios_ir.Op.Int32Eq, helios_ir.Rep.Bit, [shape_v, k_sh][..])
-                    hit_blk := try g.AddBlock()
-                    next_blk := if i + 1 < n_mega { try g.AddBlock() } else { mega_blk }
-                    _ = try g.SetBranch(cur_blk, eq, hit_blk, next_blk)
-                    b.SetBlock(hit_blk)
-                    res := try LowEmitPropBody(b, g, cells, obj, store_val, &ent, is_set, is_func, false)
-                    try LowAddPred(st, b.Block(), res)
-                    if i + 1 < n_mega {
-                        b.SetBlock(next_blk)
-                    }
-                }
-                b.SetBlock(mega_blk)
-                try LowEmitGenericCall(st, b, g, ins, helios_ir.Op.CallStub, mega_imm)
-                try LowJoin(st, b, g)
+        // Two-tier megamorphic property lowering :
+        // - Tier A (`GetNamed`, `!SiteHolds(Object) && !SiteHolds(IcMiss) && !SpectreMask`): `CheckTag(Object)` +
+        // `UnboxIndex:Index32` + single-block `Op.LoadPropMega` (inline 2-way Fibonacci probe, zero tag check in
+        // loop, keeps loop IVs in registers; exits on miss).
+        // - Tier B (`SiteHolds(Object) || SiteHolds(IcMiss) || SpectreMask` or `SetNamed`): single-block
+        // `CallStub(mega_imm)` (for `GetNamed`, `PipeEmitMegaGetStub` runs the inline probe first).
+        if is_get && !b.SiteHolds(helios_ir.CheckKind.Object) && !b.SiteHolds(helios_ir.CheckKind.IcMiss) && !b.SpectreMask() {
+            recv_val := try b.Reg(int(ins.operands[1].val))
+            obj := try LowUnwrapObjIndex(b, g, cells, recv_val)
+            s := SpecGuard(helios_ir.CheckKind.IcMiss, helios_ir.Op.LoadPropMega, obj, u64(key_atom))
+            r := try b.Speculate(g, cells, &s)
+            if r.outcome == SpecOutcome.Guarded {
+                try g.SetLocs(r.node, helios_ir.LocSet.Unknown().WithoutGlobals())
+                try b.SetReg(int(dest), r.node)
                 return true
             }
         }
+        kind := if is_set { ic.StubKindSet } else { ic.StubKindGet }
+        strict_bit: u64 = if is_set && (b.Record().flags & lumen.FlagStrict) != 0 { 0x40 } else { 0 }
+        mega_imm := ((u64(kind) | 0x80 | strict_bit) << 32) | u64(key_atom)
         st.preds.Clear()
         st.dest = dest
         try LowEmitGenericCall(st, b, g, ins, helios_ir.Op.CallStub, mega_imm)
@@ -328,6 +396,12 @@ LowRayProp[S: LowSource, V: ValidityCells](st: mut LowState, src: &S, b: mut Bui
         return true
     }
     n := Cast[int](site.count)
+    if n == 0 {
+        if !is_define && !b.SiteHolds(helios_ir.CheckKind.Unreached) {
+            return try LowEmitUnreachedExit(b, g, dest)
+        }
+        return false
+    }
     if n < 1 || n > ic.RayIcPolyMax {
         return false
     }
@@ -349,6 +423,63 @@ LowRayProp[S: LowSource, V: ValidityCells](st: mut LowState, src: &S, b: mut Bui
         }
         return false
     }
+    // Direct user-prototype `GetNamed` / `GetNamedOpt` lowering : when any arm hits a non-intrinsic
+    // user-prototype holder (`proto_intrinsic == 0 && win_byte_off > 0`), emit zero-deopt guarded `CallFast`
+    // (`LowHostProtoBit | ic_slot`) carrying `(recv_val, key_atom)` instead of slow `CallGeneric`.
+    if is_get {
+        var user_proto_slot: u32 = 0
+        var has_user_proto := false
+        var all_get_arms := true
+        for i in 0..n {
+            ent := site.entries[i]
+            if ent.shape_id == 0 || src.Exotic(ent.shape_id) {
+                all_get_arms = false
+                break
+            }
+            if (ent.kind == ic.PropKindProtoInline || ent.kind == ic.PropKindProtoOverflow) &&
+                ent.proto_intrinsic == 0 && ent.win_byte_off > 0 && (ent.win_byte_off -% 1) <= LowHostProtoSlotMask {
+                has_user_proto = true
+                user_proto_slot = ent.win_byte_off -% 1
+            } else if ent.kind != ic.PropKindOwnInline && ent.kind != ic.PropKindOwnOverflow &&
+                ent.kind != ic.PropKindProtoInline && ent.kind != ic.PropKindProtoOverflow &&
+                ent.kind != ic.PropKindAbsent {
+                all_get_arms = false
+                break
+            }
+        }
+        if has_user_proto && all_get_arms {
+            recv_val := try b.Reg(int(ins.operands[1].val))
+            flags := helios_ir.CallMayCollect | helios_ir.CallMayThrow | helios_ir.CallMayRunScript
+            imm := LowHostEntryBit | u64(LowHostProtoBit | user_proto_slot)
+            if is_opt {
+                st.preds.Clear()
+                st.dest = dest
+                blk := b.Block()
+                is_null := try g.AddImm(blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Nullish)), [recv_val][..])
+                null_blk := try g.AddBlock()
+                non_null_blk := try g.AddBlock()
+                _ = try g.SetBranch(blk, is_null, null_blk, non_null_blk)
+                undef := try LowWord(g, null_blk, word.Undefined)
+                try LowAddPred(st, null_blk, undef)
+                b.SetBlock(non_null_blk)
+                k_atom := try LowWord(g, non_null_blk, word.BoxInt32(Trunc[i32](key_atom)))
+                st.args.Clear()
+                st.args.Push(recv_val) else { fail LowOom() }
+                st.args.Push(k_atom) else { fail LowOom() }
+                c := try b.Call(g, helios_ir.Op.CallFast, imm, st.args.Items(), flags, dest)
+                try LowAddPred(st, b.Block(), c)
+                try LowJoin(st, b, g)
+                return true
+            }
+            k_atom := try LowWord(g, b.Block(), word.BoxInt32(Trunc[i32](key_atom)))
+            st.args.Clear()
+            st.args.Push(recv_val) else { fail LowOom() }
+            st.args.Push(k_atom) else { fail LowOom() }
+            c := try b.Call(g, helios_ir.Op.CallFast, imm, st.args.Items(), flags, dest)
+            try b.SetReg(int(dest), c)
+            return true
+        }
+    }
     // Validate every arm before emitting any node (PR4 exotic exclusion + AddInline VC2/VC3 + LazyPrototype + J23/J24).
     var has_shared_store := false
     var has_func_arm := false
@@ -366,11 +497,16 @@ LowRayProp[S: LowSource, V: ValidityCells](st: mut LowState, src: &S, b: mut Bui
             ic.PropKindOwnInline { !is_define && (!is_set || ent.writable) }
             ic.PropKindOwnOverflow { !is_define && (!is_set || ent.writable) }
             ic.PropKindProtoInline | ic.PropKindProtoOverflow {
-                if !is_get || ent.holder_hops != 1 || ent.proto_intrinsic == 0 || ent.proto_shapes[0] == 0 || src.Exotic(ent.proto_shapes[0]) {
+                if !is_get || ent.proto_intrinsic == 0 || ent.proto_shapes[0] == 0 || src.Exotic(ent.proto_shapes[0]) {
                     false
-                } else {
+                } else if ent.holder_hops == 1 {
                     has_absent_proto = true
                     true
+                } else if ent.holder_hops == 2 && ent.win_shape_id > 0 && ent.proto_shapes[1] != 0 && !src.Exotic(ent.proto_shapes[1]) {
+                    has_absent_proto = true
+                    true
+                } else {
+                    false
                 }
             }
             ic.PropKindAbsent {
@@ -472,8 +608,7 @@ LowRayProp[S: LowSource, V: ValidityCells](st: mut LowState, src: &S, b: mut Bui
     if use_checks {
         ent := site.entries[0]
         is_func := src.ShapeKind(ent.shape_id) == LowShapeKind.Function
-        try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.Object, helios_ir.Op.CheckTag, recv_val, u64(u8(helios_ir.TagKind.Object)))
-        obj := try g.Add(b.Block(), helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [recv_val][..])
+        obj := try LowUnwrapObjIndex(b, g, cells, recv_val)
         var sids: [ic.RayIcPolyMax]u32 = [0; ic.RayIcPolyMax]
         for i in 0..n {
             sids[i] = site.entries[i].shape_id
@@ -491,9 +626,8 @@ LowRayProp[S: LowSource, V: ValidityCells](st: mut LowState, src: &S, b: mut Bui
         // so guard all identical-layout shapes via `LoadField(OffShapeId)` + `Guard(IcMiss)` (J23-safe & LICM-hoistable).
         ent := site.entries[0]
         is_func := src.ShapeKind(ent.shape_id) == LowShapeKind.Function
-        try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.Object, helios_ir.Op.CheckTag, recv_val, u64(u8(helios_ir.TagKind.Object)))
+        obj := try LowUnwrapObjIndex(b, g, cells, recv_val)
         gblk := b.Block()
-        obj := try g.Add(gblk, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [recv_val][..])
         shape_v := try LowLoadField(g, gblk, obj, cage.OffShapeId, helios_ir.Rep.Int32)
         k0 := try g.AddImm(gblk, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, u64(site.entries[0].shape_id), helios_ir.NoInputs)
         var ok_sh := try g.Add(gblk, helios_ir.Op.Int32Eq, helios_ir.Rep.Bit, [shape_v, k0][..])
@@ -507,6 +641,39 @@ LowRayProp[S: LowSource, V: ValidityCells](st: mut LowState, src: &S, b: mut Bui
         if is_get {
             try b.SetReg(int(dest), res)
         }
+        return true
+    }
+
+    // Single-block branchless polymorphic own-inline load (`Op.LoadPropPoly`; ): eliminates the 11-block CFG
+    // cascade for 2..4 non-exotic, non-function `PropKindOwnInline` arms when neither `Object` nor `Shape` is held.
+    var use_poly_load := is_get && !is_opt && n >= 2 && n <= ic.RayIcPolyMax && !tail_generic && !has_func_arm &&
+        !b.SiteHolds(helios_ir.CheckKind.Object) && !b.SiteHolds(helios_ir.CheckKind.Shape)
+    if use_poly_load {
+        for i in 0..n {
+            ent := site.entries[i]
+            if ent.kind != ic.PropKindOwnInline || ent.byte_off < Trunc[u32](layout.ObjectHeaderBytes) {
+                use_poly_load = false
+                break
+            }
+        }
+    }
+    if use_poly_load {
+        obj := try LowUnwrapObjIndex(b, g, cells, recv_val)
+        var pairs: [LowPolyPairsCap]u32 = [0; LowPolyPairsCap]
+        var locs := helios_ir.LocSet.Field(0, Trunc[u32](cage.OffShapeId))
+        for i in 0..n {
+            pairs[i * 2] = site.entries[i].shape_id
+            pairs[i * 2 + 1] = site.entries[i].byte_off
+            locs = locs.Union(helios_ir.LocSet.Field(0, site.entries[i].byte_off))
+        }
+        extra := try g.AddExtra(pairs[0..(n * 2)])
+        s := SpecGuard(helios_ir.CheckKind.Shape, helios_ir.Op.LoadPropPoly, obj, extra)
+        r := try b.Speculate(g, cells, &s)
+        if r.outcome == SpecOutcome.Generic {
+            fail LowBad()
+        }
+        try g.SetLocs(r.node, locs)
+        try b.SetReg(int(dest), r.node)
         return true
     }
 
@@ -547,7 +714,7 @@ LowRayProp[S: LowSource, V: ValidityCells](st: mut LowState, src: &S, b: mut Bui
 // Emits the memory read or write for one validated `PropIcEntry` arm.
 LowEmitPropBody[V: ValidityCells](b: mut Builder, g: mut helios_ir.Graph, cells: &V, obj: helios_ir.NodeId, val: helios_ir.NodeId, ent: &ic.PropIcEntry, is_set: bool, is_func: bool, mono_checks: bool): layout.CompileError!helios_ir.NodeId {
     if is_func {
-        // guard `OffFunctionFlags == 0` so unmaterialized lazy `.prototype` on functions bails out to Ray.
+        // : guard `OffFunctionFlags == 0` so unmaterialized lazy `.prototype` on functions bails out to Ray.
         fblk := b.Block()
         flags_off := closure.OffFunctionIndex +% 4
         fl := try g.AddImm(fblk, helios_ir.Op.LoadField, helios_ir.Rep.Int32, flags_off, [obj][..])
@@ -577,17 +744,37 @@ LowEmitPropBody[V: ValidityCells](b: mut Builder, g: mut helios_ir.Graph, cells:
             return try LowWord(g, b.Block(), word.Undefined)
         }
         if ent.kind == ic.PropKindProtoInline || ent.kind == ic.PropKindProtoOverflow {
+            var cur_blk := blk
+            var holder_shape := ent.proto_shapes[0]
+            if ent.holder_hops == 2 && ent.win_shape_id > 0 {
+                // Guard intermediate intrinsic prototype (hop 0) before loading from holder intrinsic (hop 1).
+                mid_intr := u64(ent.win_shape_id -% 1)
+                mid_w := try g.AddImm(cur_blk, helios_ir.Op.LoadIntrinsic, helios_ir.Rep.Tagged, mid_intr, helios_ir.NoInputs)
+                try g.SetLocs(mid_w, helios_ir.LocSet.Empty())
+                mid_idx := try g.Add(cur_blk, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [mid_w][..])
+                if mono_checks {
+                    msh_extra := try g.AddExtra([ent.proto_shapes[0]][..])
+                    try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.Shape, helios_ir.Op.CheckShape, mid_idx, msh_extra)
+                } else {
+                    msh := try LowLoadField(g, cur_blk, mid_idx, cage.OffShapeId, helios_ir.Rep.Int32)
+                    mwant := try g.AddImm(cur_blk, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, u64(ent.proto_shapes[0]), helios_ir.NoInputs)
+                    meq := try g.Add(cur_blk, helios_ir.Op.Int32Eq, helios_ir.Rep.Bit, [msh, mwant][..])
+                    try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.CaseMiss, helios_ir.Op.Guard, meq, 0)
+                }
+                cur_blk = b.Block()
+                holder_shape = ent.proto_shapes[1]
+            }
             intr_idx := u64(ent.proto_intrinsic -% 1)
-            proto_w := try g.AddImm(blk, helios_ir.Op.LoadIntrinsic, helios_ir.Rep.Tagged, intr_idx, helios_ir.NoInputs)
+            proto_w := try g.AddImm(cur_blk, helios_ir.Op.LoadIntrinsic, helios_ir.Rep.Tagged, intr_idx, helios_ir.NoInputs)
             try g.SetLocs(proto_w, helios_ir.LocSet.Empty())
-            proto_idx := try g.Add(blk, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [proto_w][..])
+            proto_idx := try g.Add(cur_blk, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [proto_w][..])
             if mono_checks {
-                psh_extra := try g.AddExtra([ent.proto_shapes[0]][..])
+                psh_extra := try g.AddExtra([holder_shape][..])
                 try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.Shape, helios_ir.Op.CheckShape, proto_idx, psh_extra)
             } else {
-                psh := try LowLoadField(g, blk, proto_idx, cage.OffShapeId, helios_ir.Rep.Int32)
-                want := try g.AddImm(blk, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, u64(ent.proto_shapes[0]), helios_ir.NoInputs)
-                eq := try g.Add(blk, helios_ir.Op.Int32Eq, helios_ir.Rep.Bit, [psh, want][..])
+                psh := try LowLoadField(g, cur_blk, proto_idx, cage.OffShapeId, helios_ir.Rep.Int32)
+                want := try g.AddImm(cur_blk, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, u64(holder_shape), helios_ir.NoInputs)
+                eq := try g.Add(cur_blk, helios_ir.Op.Int32Eq, helios_ir.Rep.Bit, [psh, want][..])
                 try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.CaseMiss, helios_ir.Op.Guard, eq, 0)
             }
             pblk := b.Block()
@@ -633,7 +820,7 @@ LowEmitPropBody[V: ValidityCells](b: mut Builder, g: mut helios_ir.Graph, cells:
         try g.SetFlags(n, helios_ir.StoreBarrier)
         return val
     }
-    // write the new property slot BEFORE publishing `target_shape_id` (01 O2 / GC initialization invariant).
+    // : write the new property slot BEFORE publishing `target_shape_id` (01 O2 / GC initialization invariant).
     off := u64(ent.byte_off)
     n := try g.AddImm(blk, helios_ir.Op.StoreField, helios_ir.Rep.None, off, [obj, val][..])
     try g.SetLocs(n, helios_ir.LocSet.Field(0, ent.byte_off))
@@ -646,7 +833,7 @@ LowEmitPropBody[V: ValidityCells](b: mut Builder, g: mut helios_ir.Graph, cells:
     return val
 }
 
-// Emits a `BrandSlot` inline native member load or store (`06 B11`, `O12A`, ``): registers realm VC4 dep,
+// Emits a `BrandSlot` inline native member load or store (`06 B11`, , ): registers realm VC4 dep,
 // guards receiver shape (proving no own shadow) + `CheckBrandRange`, then emits `LoadField`/`StoreField` on `obj`.
 LowEmitBrandAccessor[V: ValidityCells](b: mut Builder, g: mut helios_ir.Graph, cells: &V, ins: &lumen.DecodedInstr, ba: LowBrandAccessor, is_set: bool): layout.CompileError!bool {
     try b.AddDep(Assumption(cluster: false, cell: ba.validity_cell))
@@ -675,7 +862,7 @@ LowEmitBrandAccessor[V: ValidityCells](b: mut Builder, g: mut helios_ir.Graph, c
 // ---- RayIcCache Keyed Lowering (Dense Arrays, TypedArrays, SharedArrays) ----
 
 // True when `k` is a dense lattice elements kind whose slot width & hole semantics match `LoadElement`/`StoreElement`
-// (``, `O12B`, `isel_pat_mem.mk:IselElemCell`): `KindPackedInt32`, `KindPackedRef32`, `KindPackedDouble`,
+// (, , `isel_pat_mem.mk:IselElemCell`): `KindPackedInt32`, `KindPackedRef32`, `KindPackedDouble`,
 // `KindPackedAny`, and load-only `KindHoleyAny`.
 LowIsSupportedDenseElemKind(k: u8, is_set: bool): bool {
     return match k {
@@ -687,7 +874,7 @@ LowIsSupportedDenseElemKind(k: u8, is_set: bool): bool {
 
 // Emits eager `SharedArrayBuffer` backing-store guards (`OffTaBuffer` -> `CheckShape(buf_shape_id)` ->
 // `OffBufferMeta & 0xFFFF_FFFF == store_idx`) and returns the `CageMask`-protected data-cage base offset
-// `CageMask(data_offset + OffTaByteOffset, DataCageMask)` (``, `J35`).
+// `CageMask(data_offset + OffTaByteOffset, DataCageMask)` (, `J35`).
 LowEmitSabBase[V: ValidityCells](b: mut Builder, g: mut helios_ir.Graph, cells: &V, ta: helios_ir.NodeId, db: LowDataBufferInfo): layout.CompileError!helios_ir.NodeId {
     var blk := b.Block()
     buf_w := try g.AddImm(blk, helios_ir.Op.LoadField, helios_ir.Rep.Tagged, typedarray.OffTaBuffer, [ta][..])
@@ -713,7 +900,7 @@ LowEmitSabBase[V: ValidityCells](b: mut Builder, g: mut helios_ir.Graph, cells: 
     return try g.AddImm(blk, helios_ir.Op.CageMask, helios_ir.Rep.Word64, b.DataCageMask(), [raw_base][..])
 }
 
-// Lowers `GetKeyed` / `SetKeyed` using live `ic.RayIcCache` `KeyedIcSite` feedback,
+// Lowers `GetKeyed` / `SetKeyed` using live `ic.RayIcCache` `KeyedIcSite` feedback ,
 // covering dense arrays, SharedArrayBuffer-backed TypedArrays (`LoadTypedArray`/`StoreTypedArray`),
 // and `SharedArray` (`Op.Atomic` + A13).
 LowRayKeyed[S: LowSource, V: ValidityCells](st: mut LowState, src: &S, b: mut Builder, g: mut helios_ir.Graph, cells: &V, ins: &lumen.DecodedInstr): layout.CompileError!bool {
@@ -722,7 +909,19 @@ LowRayKeyed[S: LowSource, V: ValidityCells](st: mut LowState, src: &S, b: mut Bu
     if (!is_get && !is_set) || ins.operand_count != 4 {
         return false
     }
-    site := src.RayKeyedSite(b.FnIndex(), b.Pc()) else { return false }
+    dest := if is_get { Trunc[u32](ins.operands[0].val) } else { helios_ir.NoReg }
+    site := src.RayKeyedSite(b.FnIndex(), b.Pc()) else {
+        if LowSiteUnreached(&*b, ins) && !b.SiteHolds(helios_ir.CheckKind.Unreached) {
+            return try LowEmitUnreachedExit(b, g, dest)
+        }
+        return false
+    }
+    if !site.megamorphic && site.count == 0 {
+        if !b.SiteHolds(helios_ir.CheckKind.Unreached) {
+            return try LowEmitUnreachedExit(b, g, dest)
+        }
+        return false
+    }
     if site.megamorphic || site.count != 1 {
         // Only specialize clean monomorphic keyed sites with eager checks here; polymorphic/megamorphic stay generic/probe.
         return false
@@ -754,7 +953,7 @@ LowRayKeyed[S: LowSource, V: ValidityCells](st: mut LowState, src: &S, b: mut Bu
 
 // Lowers monomorphic dense-array `GetKeyed` / `SetKeyed` (`KindPackedInt32`, `KindPackedDouble`, `KindPackedAny`,
 // load-only `KindHoleyAny`) into `CheckShape` + `CheckElementsKind` + `elems != 0` guard + `CheckBounds` + mask +
-// `LoadElement`/`StoreElement` (``, `O12B`).
+// `LoadElement`/`StoreElement` .
 LowEmitDenseArrayKeyed[V: ValidityCells](b: mut Builder, g: mut helios_ir.Graph, cells: &V, ins: &lumen.DecodedInstr, shape_id: u32, elem_kind: u8, is_set: bool): layout.CompileError!bool {
     if !LowIsSupportedDenseElemKind(elem_kind, is_set) || b.SiteHolds(helios_ir.CheckKind.ElementsKind) || b.SiteHolds(helios_ir.CheckKind.CaseMiss) {
         return false
@@ -793,7 +992,7 @@ LowEmitDenseArrayKeyed[V: ValidityCells](b: mut Builder, g: mut helios_ir.Graph,
     try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.ElementsKind, helios_ir.Op.CheckElementsKind, obj, u64(elem_kind))
     blk = b.Block()
     elems := try LowLoadField(g, blk, obj, cage.OffElements, helios_ir.Rep.Index32)
-    // empty arrays (`[]`) have `OffElements == 0`; guard non-zero before reading `OffStoreLength` (no null-region fault).
+    // : empty arrays (`[]`) have `OffElements == 0`; guard non-zero before reading `OffStoreLength` (no null-region fault).
     elems_w := try g.Add(blk, helios_ir.Op.Index32ToWord64, helios_ir.Rep.Word64, [elems][..])
     zero_w := try g.AddImm(blk, helios_ir.Op.ConstWord64, helios_ir.Rep.Word64, 0, helios_ir.NoInputs)
     is_null := try g.Add(blk, helios_ir.Op.Word64Eq, helios_ir.Rep.Bit, [elems_w, zero_w][..])
@@ -843,7 +1042,7 @@ LowEmitDenseArrayKeyed[V: ValidityCells](b: mut Builder, g: mut helios_ir.Graph,
 }
 
 // Lowers monomorphic `SharedArrayBuffer`-backed TypedArray `GetKeyed` / `SetKeyed` into buffer-backing guards +
-// `CheckNotDetached` + `CheckBounds` + Spectre/Cage mask + `LoadTypedArray` / `StoreTypedArray` (``).
+// `CheckNotDetached` + `CheckBounds` + Spectre/Cage mask + `LoadTypedArray` / `StoreTypedArray` .
 // Unshared object-cage `ArrayBuffer` views and `Uint8ClampedArray` stores stay on generic lowering.
 LowEmitTypedArrayKeyed[S: LowSource, V: ValidityCells](src: &S, b: mut Builder, g: mut helios_ir.Graph, cells: &V, ins: &lumen.DecodedInstr, shape_id: u32, elem_kind: u8, is_set: bool): layout.CompileError!bool {
     if builtins.IsBigIntTypedKind(elem_kind) || (is_set && elem_kind == elements.KindTypedUint8Clamped) {
@@ -885,7 +1084,7 @@ LowEmitTypedArrayKeyed[S: LowSource, V: ValidityCells](src: &S, b: mut Builder, 
     try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.Shape, helios_ir.Op.CheckShape, obj, sh_extra)
     try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.ElementsKind, helios_ir.Op.CheckElementsKind, obj, u64(elem_kind))
     try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.NotDetached, helios_ir.Op.CheckNotDetached, obj, 0)
-    // guard `OffTaBuffer` is the expected `SharedArrayBuffer` & `SharedStore` and compute real data-cage base.
+    // : guard `OffTaBuffer` is the expected `SharedArrayBuffer` & `SharedStore` and compute real data-cage base.
     base_off := try LowEmitSabBase(b, g, cells, obj, db)
     blk = b.Block()
     len_w := try g.AddImm(blk, helios_ir.Op.LoadField, helios_ir.Rep.Word64, typedarray.OffTaArrayLength, [obj][..])
@@ -928,7 +1127,7 @@ LowEmitTypedArrayKeyed[S: LowSource, V: ValidityCells](src: &S, b: mut Builder, 
 }
 
 // Lowers monomorphic `SharedArray` `GetKeyed` / `SetKeyed` into `CheckBounds` + Spectre/Cage mask + `Op.Atomic`
-// (`SharedArrayAtomicKind`) with mandatory A13 value-shareability guard on stores (`04 5.1`, `O12A`).
+// (`SharedArrayAtomicKind`) with mandatory A13 value-shareability guard on stores (`04 5.1`, ).
 LowEmitSharedArrayKeyed[V: ValidityCells](b: mut Builder, g: mut helios_ir.Graph, cells: &V, ins: &lumen.DecodedInstr, shape_id: u32, is_set: bool): layout.CompileError!bool {
     if is_set && b.SiteHolds(helios_ir.CheckKind.CaseMiss) {
         return false
@@ -955,7 +1154,7 @@ LowEmitSharedArrayKeyed[V: ValidityCells](b: mut Builder, g: mut helios_ir.Graph
     try LowEmitCheck2(b, g, cells, helios_ir.CheckKind.Bounds, helios_ir.Op.CheckBounds, idx, len_u)
     blk = b.Block()
     masked_idx := try LowMaskWordIdx(&*b, g, blk, idx, len_w)
-    // emit `Index32ToWord64` + `CageMask` immediately adjacent to `Op.Atomic` with zero intervening safepoints.
+    // : emit `Index32ToWord64` + `CageMask` immediately adjacent to `Op.Atomic` with zero intervening safepoints.
     raw_base := try g.Add(blk, helios_ir.Op.Index32ToWord64, helios_ir.Rep.Word64, [obj][..])
     base_w := try g.AddImm(blk, helios_ir.Op.CageMask, helios_ir.Rep.Word64, 0xFFFF_FFFF, [raw_base][..])
     locs := helios_ir.LocSet.Field(0, Trunc[u32](exotic.OffSharedArrayElements)).Union(helios_ir.LocSet.TypedArrays())

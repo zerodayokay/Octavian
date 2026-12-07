@@ -1,6 +1,5 @@
-// Why: Compiles ECMA-262 `RepeatMatcher` quantifiers for the Pike VM automaton.
-// What: Internal `Comp.Repeat`, `Comp.Iteration`, `Comp.Optional`, `Comp.Fresh`, and `Moved`.
-// How: Unrolls required and bounded optional iterations, inserts `OpReset` to clear inner captures per iteration, and emits "fresh" non-empty-check body copies so empty optional iterations fail.
+// Quantifiers in the automaton's program: RepeatMatcher unrolled into its iterations (see compile.mk's header for
+// the fresh copies that carry the empty check).
 
 import oct_front.prism.regexp
 
@@ -21,7 +20,7 @@ Comp.Repeat(mut self, n: regexp.RegNode, m: Mods): OutOfMemory!void {
             break
         }
     }
-    nullable := self.t.Nullable(child)
+    nullable := self.t.Nullable(child, self.flags.unicode_sets)
     if n.flags & 1 != 0 {
         // max = +inf: one optional iteration that loops back to its own choice.
         _ = try self.Optional(child, slots, m, greedy, nullable, true)

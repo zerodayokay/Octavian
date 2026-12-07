@@ -1,8 +1,16 @@
-// Why: implements Helios O1 x86-64 instruction selection patterns for constants, moves,
-// integer/bitwise/shift/compare/branch operations, min/max, and scalar Float64 ops.
-// What: IselSelect and scalar/branch pattern helpers used by IselRun.
-// How: selects immediate encodings when constants fit, emits 32-bit zero-extending ops
-// for Int32, folds single-use compares into Jcc/ExitIf, and delegates memory/ext/SIMD ops.
+// Helios O1's selection patterns (engine docs 5.13): one function per family of IR ops, each emitting the
+// selected instructions of the current lifted instruction through isel.mk's `IselSel`. 5.13's patterns:
+// - a compare feeding a branch or a guard fuses into `cmp`/`test` and `jcc` (`Jcc`, or `ExitIf` for a guard);
+// - a load with one use folds into its user's memory operand: the table's memory compares (`Cmp32M`, `Cmp64M`);
+// - address arithmetic becomes `lea`: `AddrAdd`, and an integer add or subtract whose def is in neither input's
+// register (which also saves the two-address copy);
+// - a cage field access is one `[r14 + idx*8 + offset]` operand (`LoadCage*`, `StoreCage*`);
+// - an allocation is the `AllocInline` macro and a reference store takes the `Barrier` macro before the store
+// (11 CT6.2, CT6.3). Initializing reference stores (02 BR4) wait for the allocation/barrier macro contract;
+// - the Cage's mask stays on every data-cage and elements index (J35): `CageMask` is an `and`, `IndexClamp` a
+// compare and a `cmov`.
+// Where an input is a constant that fits, the immediate row is taken (the shortest encoding); every 32-bit operation
+// takes its 32-bit row, which writes the whole register (no partial-register write).
 
 import helios_ir
 import layout
@@ -17,16 +25,30 @@ IselSelect(st: mut IselSel): layout.CompileError!void {
             try IselConst(st)
         }
         .Param | .OsrValue {
-            // Defined by the entry prologue where the allocation says; the `Nop` holds the def.
+            // Defined by the entry (HX20: 5.14 step 2, 5.10) where the allocation says; the `Nop` holds the def.
             _ = try st.Emit(MopX64.Nop, 0, false)
             try st.Def(st.Out())
         }
         .Copy | .Int32ToUint32 | .Uint32ToInt32 | .BitToInt32 | .Uint32ToWord64 | .Index32ToWord64 {
-            // A 32-bit value is zero-extended in its register (every 32-bit op writes the full 64-bit register), so
+            // A 32-bit value is zero-extended in its register (every 32-bit row writes the whole register, 3.3), so
             // widening it is a copy.
             try IselCopy(st)
         }
-        .Word64ToInt32 | .UnboxInt32 | .UnboxIndex {
+        .Word64ToInt32 {
+            if IselHasZeroUpper32(st.g, st.In(0).v) {
+                try IselCopy(st)
+            } else {
+                try IselUnary(st, MopX64.Mov32, false)
+            }
+        }
+        .UnboxInt32 {
+            if IselCanElideUnboxInt32(&*st) {
+                try IselCopy(st)
+            } else {
+                try IselUnary(st, MopX64.Mov32, false)
+            }
+        }
+        .UnboxIndex {
             // The low 32 bits, zero-extended: `mov r32, r32` even onto itself, which clears the high half.
             try IselUnary(st, MopX64.Mov32, false)
         }
@@ -106,13 +128,153 @@ IselIsXmm(rep: helios_ir.Rep): bool {
     return rep.Class() == helios_ir.RegClass.Xmm
 }
 
+// True when `v` is a 64-bit node guaranteed to already hold zero in bits 32..63 .
+IselHasZeroUpper32(g: &helios_ir.Graph, v: helios_ir.Vreg): bool {
+    if v == helios_ir.NoNode || int(v) >= g.NodeCount() || g.IsDead(v) {
+        return false
+    }
+    return match g.Op(v) {
+        .Uint32ToWord64 | .Index32ToWord64 { true }
+        .ConstWord64 { g.NodeAt(v).imm <= 0xFFFF_FFFF }
+        .IndexClamp {
+            if g.InputCount(v) >= 1 {
+                a := g.Input(v, 0)
+                if a != helios_ir.NoNode && int(a) < g.NodeCount() && !g.IsDead(a) {
+                    match g.Op(a) {
+                        .Uint32ToWord64 | .Index32ToWord64 { true }
+                        .ConstWord64 { g.NodeAt(a).imm <= 0xFFFF_FFFF }
+                        _ { false }
+                    }
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        }
+        _ { false }
+    }
+}
+
+// True when `UnboxInt32(x)` placed in the same GPR (`d.loc == x.loc`) can safely skip `mov r32, r32` :
+// requires single-range GPR lifetime, zero moves touching `d.loc`, zero edge-arg/phi uses, and every non-FS use
+// strictly reading only the low 32 bits (note `RecipeTag.RegI32` also truncates to `i32` on deopt).
+IselCanElideUnboxInt32(st: &IselSel): bool {
+    d := st.Out()
+    x := st.In(0)
+    if !d.loc.IsReg() || !d.loc.Same(x.loc) {
+        return false
+    }
+    rs := st.la.RangesOf(d.v)
+    if rs.Len() != 1 || !rs[0].loc.Same(d.loc) {
+        return false
+    }
+    r0 := rs[0]
+    var cur_blk_idx := -1
+    for bi in 0..st.lf.BlockCount() {
+        b := st.lf.BlockAt(Trunc[u32](bi))
+        if b.insts_at <= st.cur && st.cur < b.insts_at + b.ninsts {
+            cur_blk_idx = bi
+            break
+        }
+    }
+    if cur_blk_idx < 0 {
+        return false
+    }
+    blk := st.lf.BlockAt(Trunc[u32](cur_blk_idx))
+    blk_end := helios_ir.PointAfter(blk.insts_at + blk.ninsts - 1)
+    if r0.from < helios_ir.PointAfter(st.cur) || r0.to > blk_end {
+        return false
+    }
+    var p := r0.from
+    for p <= r0.to {
+        for mv in st.la.MovesAt(p) {
+            if mv.src.Same(d.loc) || (p < r0.to && mv.dst.Same(d.loc)) {
+                return false
+            }
+        }
+        p += 1
+    }
+    for ek in 0..int(blk.nsuccs) {
+        eid := blk.succs_at + Trunc[u32](ek)
+        for av in st.lf.EdgeArgs(eid) {
+            if av == d.v {
+                return false
+            }
+        }
+    }
+    for ii in 0..st.lf.InstCount() {
+        i := Trunc[u32](ii)
+        if i == st.cur {
+            continue
+        }
+        ins := st.lf.InstAt(i)
+        ops := st.lf.Operands(i)
+        n_in := if ins.node != helios_ir.NoNode && int(ins.node) < st.g.NodeCount() {
+            st.g.InputCount(ins.node)
+        } else {
+            ops.Len()
+        }
+        for k in 0..n_in {
+            if k < ops.Len() && ops[k].vreg == d.v {
+                if ins.node == helios_ir.NoNode || int(ins.node) >= st.g.NodeCount() {
+                    return false
+                }
+                uop := st.g.Op(ins.node)
+                ok32 := match uop {
+                    .Int32Add | .Int32Sub | .Int32Mul |
+                        .Int32AddChecked | .Int32SubChecked | .Int32MulChecked |
+                        .Int32And | .Int32Or | .Int32Xor | .Int32Neg | .Int32NegChecked | .Int32Not |
+                        .Int32Min | .Int32Max |
+                        .Int32Eq | .Int32Ne | .Int32Lt | .Int32Le |
+                        .Int32ToWord64 | .Int32ToFloat64 | .BoxInt32 { true }
+                    _ { false }
+                }
+                if !ok32 {
+                    return false
+                }
+            }
+        }
+    }
+    return true
+}
+
 // A constant node: loaded into its register when the allocation gave it one (a rematerialized constant held in no
-// register selects nothing; its uses read it as an immediate or load it themselves).
+// register selects nothing; its uses read it as an immediate or load it themselves). Also drops dead 1-point
+// rematerialized O2 defs (`[PointAfter(cur), PointAfter(cur)+1)` with zero moves reading `d.loc`; ).
 IselConst(st: mut IselSel): layout.CompileError!void {
     d := st.Out()
     if !d.loc.IsReg() && d.loc.kind != helios_ir.LocKind.Slot {
         st.m.dropped[int(d.v)] = true
         return
+    }
+    if st.lf.VregAt(d.v).konst != helios_ir.NoConst {
+        pa := helios_ir.PointAfter(st.cur)
+        rs := st.la.RangesOf(d.v)
+        var dead_def := false
+        for r in rs {
+            if r.from <= pa && pa < r.to {
+                if r.from == pa && r.to == pa + 1 {
+                    dead_def = true
+                }
+                break
+            }
+        }
+        if dead_def {
+            var move_reads := false
+            for mv in st.la.MovesAt(pa) {
+                if mv.src.Same(d.loc) {
+                    move_reads = true
+                    break
+                }
+            }
+            if !move_reads {
+                if rs.Len() == 1 {
+                    st.m.dropped[int(d.v)] = true
+                }
+                return
+            }
+        }
     }
     rep := st.g.RepOf(st.node)
     bits := st.g.NodeAt(st.node).imm
@@ -170,7 +332,7 @@ IselCopy(st: mut IselSel): layout.CompileError!void {
         try st.Use(x)
         return
     }
-    // A 32-bit source widens by a 32-bit move into a register, which zero-extends it, or from a slot, whose spill
+    // A 32-bit source widens by a 32-bit move into a register, which zero-extends it (3.3), or from a slot, whose spill
     // wrote 4 bytes (`IselEncMove`). Into a slot the register is stored whole: its upper half is zero, so a widened
     // value's slot holds the whole word.
     _ = try st.Emit(if wide || d.loc.kind == helios_ir.LocKind.Slot { MopX64.Mov64 } else { MopX64.Mov32 }, 0, false)
@@ -234,10 +396,20 @@ IselBinary(st: mut IselSel, rr: MopX64, ri: ?MopX64, checked: bool): layout.Comp
     d := st.Out()
     if rio := ri {
         if imm := st.Imm(b, wide) {
-            if !checked && (add || (sub && imm != -0x8000_0000)) && a.loc.kind == helios_ir.LocKind.Gpr && !a.loc.Same(d.loc) {
+            if !checked && (add || (sub && imm != -0x8000_0000)) && a.loc.kind == helios_ir.LocKind.Gpr && d.loc.kind == helios_ir.LocKind.Gpr && !a.loc.Same(d.loc) {
                 disp := if sub { -imm } else { imm }
                 _ = try st.Emit(if wide { MopX64.Lea64 } else { MopX64.Lea32 }, MopDisp(disp, 0), false)
                 try st.Def(d)
+                try st.Use(a)
+                return
+            }
+            if !checked && (rr == MopX64.Imul32 || rr == MopX64.Imul64) &&
+                a.loc.kind == helios_ir.LocKind.Gpr && d.loc.kind == helios_ir.LocKind.Gpr &&
+                (imm == 3 || imm == 5 || imm == 9) {
+                scale: u8 = if imm == 3 { 1 } else if imm == 5 { 2 } else { 3 }
+                _ = try st.Emit(if wide { MopX64.Lea64 } else { MopX64.Lea32 }, MopDisp(IselNoDisp, scale), false)
+                try st.Def(d)
+                try st.Use(a)
                 try st.Use(a)
                 return
             }
@@ -285,7 +457,7 @@ IselBinaryImm(st: mut IselSel, op: MopX64, x: IselV, imm: u64, checked: bool): l
 }
 
 // A shift: by a constant, the immediate row; else BMI2's three-operand row when the set has it, or the row by `cl`
-// (the lifted form fixed the count in rcx).
+// (the lifted form fixed the count in rcx, 5.12 step 2).
 IselShift(st: mut IselSel, by_cl: MopX64, by_imm: MopX64, bmi: MopX64, wide: bool): layout.CompileError!void {
     b := st.In(1)
     if bits := st.Bits(b) {
@@ -405,7 +577,7 @@ IselCompare(st: mut IselSel, wide: bool, cc: masm_x64.Cond): layout.CompileError
     a := st.In(0)
     b := st.In(1)
     if st.folded != helios_ir.NoVreg && (st.folded == a.v || st.folded == b.v) && a.v != b.v {
-        // The folded load: `cmp other, [mem]`, swapped when the load was the left input.
+        // The folded load (5.13): `cmp other, [mem]`, swapped when the load was the left input.
         other := if st.folded == a.v { b } else { a }
         c := if st.folded == a.v { IselSwapCc(cc) } else { cc }
         o := try st.Reg(other, false)
@@ -421,6 +593,27 @@ IselCompare(st: mut IselSel, wide: bool, cc: masm_x64.Cond): layout.CompileError
     try st.CompareResult(c)
 }
 
+// Evaluates integer comparison `a cc b` at width `wide` for two compile-time constants (`IselEmitCmp` dual-const).
+IselConstCmp(ab: u64, bb: u64, wide: bool, cc: masm_x64.Cond): ?bool {
+    ua := if wide { ab } else { u64(Trunc[u32](ab)) }
+    ub := if wide { bb } else { u64(Trunc[u32](bb)) }
+    sa := if wide { Trunc[i64](ab) } else { i64(Trunc[i32](ab)) }
+    sb := if wide { Trunc[i64](bb) } else { i64(Trunc[i32](bb)) }
+    return match cc {
+        .E { some(ua == ub) }
+        .Ne { some(ua != ub) }
+        .B { some(ua < ub) }
+        .Be { some(ua <= ub) }
+        .A { some(ua > ub) }
+        .Ae { some(ua >= ub) }
+        .L { some(sa < sb) }
+        .Le { some(sa <= sb) }
+        .G { some(sa > sb) }
+        .Ge { some(sa >= sb) }
+        _ { none }
+    }
+}
+
 // Emits `cmp a, b` of the given width (an immediate row for a constant, swapping the inputs and the condition for a
 // constant on the left; one memory operand at most) and returns the condition that holds when `a cc b` does.
 IselEmitCmp(st: mut IselSel, a: IselV, b: IselV, wide: bool, cc: masm_x64.Cond): layout.CompileError!masm_x64.Cond {
@@ -433,6 +626,21 @@ IselEmitCmp(st: mut IselSel, a: IselV, b: IselV, wide: bool, cc: masm_x64.Cond):
         y := if b.loc.kind == helios_ir.LocKind.Const { try st.Reg(b, false) } else { b }
         try IselEmitCmpImm(st, y, imm, wide)
         return IselSwapCc(cc)
+    }
+    if a.loc.kind == helios_ir.LocKind.Const && b.loc.kind == helios_ir.LocKind.Const {
+        if ab := st.Bits(a) {
+            if bb := st.Bits(b) {
+                if holds := IselConstCmp(ab, bb, wide, cc) {
+                    t := try st.Temp(false, helios_ir.Rep.Int32)
+                    _ = try st.Emit(MopX64.Mov32I, if holds { 0 } else { 1 }, false)
+                    try st.Def(t)
+                    _ = try st.Emit(MopX64.Test32, 0, false)
+                    try st.Use(t)
+                    try st.Use(t)
+                    return masm_x64.Cond.E
+                }
+            }
+        }
     }
     x := if a.loc.IsReg() || (a.loc.kind == helios_ir.LocKind.Slot && b.loc.IsReg()) { a } else { try st.Reg(a, false) }
     y := if b.loc.IsReg() || (b.loc.kind == helios_ir.LocKind.Slot && x.loc.IsReg()) { b } else { try st.Reg(b, false) }
@@ -510,7 +718,7 @@ IselSignMask(st: mut IselSel, op: MopX64, mask: u64): layout.CompileError!void {
     try st.Use(x)
 }
 
-// `roundsd def, a, mode` (round-to-nearest/floor/ceil/trunc mode immediate).
+// `roundsd def, a, mode` (13 BI6).
 IselRound(st: mut IselSel, mode: u64): layout.CompileError!void {
     d := st.Out()
     a := try st.Reg(st.In(0), true)

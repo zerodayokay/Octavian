@@ -1,10 +1,7 @@
-// Why: Implements well-formed `QuoteJSONString` formatting into `array.Builder`.
-// What: `Quote`.
-// How: Implements ECMA-262 25.5.4.3 and 25.5.4.4, copying unescaped runs in bulk, escaping controls and lone WTF-8 surrogates as `\udXXX`, and rejoining surrogate pairs split across leaf pieces.
-
 import builtins.array
 import oct_base.num
 import oct_heap.cage
+import oct_heap.halo
 import oct_heap.trusted
 import oct_heap.word
 import oct_object.string
@@ -23,6 +20,14 @@ const Hex: str = "0123456789abcdef"
 
 /// Two-digit decimal lookup table for fast base-10 integer formatting (100 pairs = 200 bytes).
 const DigitPairs: str = "00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899"
+
+/// 64-bit SWAR masks for one-word JSON escape detection over pure ASCII strings (`<= 8` bytes).
+const SwarLo8: u64 = 0x0101_0101_0101_0101
+const SwarHi8: u64 = 0x8080_8080_8080_8080
+const SwarSp8: u64 = 0x2020_2020_2020_2020
+const SwarQt8: u64 = 0x2222_2222_2222_2222
+const SwarBs8: u64 = 0x5C5C_5C5C_5C5C_5C5C
+const SwarAt8: u64 = 0x4040_4040_4040_4040
 
 /// Arena-backed growable byte buffer with direct mutable slice access (zero cross-package `List` overhead on appends).
 view struct JsonBuf {
@@ -303,16 +308,24 @@ JsonBuf.Finish(&self, env: mut runtime.Env): word.Value {
         return word.EncodeStringUnchecked(env.names.empty)
     }
     bs := self.buf[0..self.len]
-    if self.ascii {
+    res := if self.ascii {
         s := env.s.NewFlatTrustedAscii(bs) else err {
             return array.StringFault(env, err)
         }
-        return word.EncodeStringUnchecked(s)
+        word.EncodeStringUnchecked(s)
+    } else {
+        s := env.s.NewFlatTrustedWtf8(bs) else err {
+            return array.StringFault(env, err)
+        }
+        word.EncodeStringUnchecked(s)
     }
-    s := env.s.NewFlatTrustedWtf8(bs) else err {
-        return array.StringFault(env, err)
+    // Large flat string (> MediumMaxBytes): wake JIT/Ray safepoint polls when an old/large GC cycle is due or running.
+    if Cast[u64](self.len) > halo.MediumMaxBytes -% string.OffData && env.s.nursery.Attached() && !halo.Flagged(&*env.s.agent_cx) {
+        if env.cycle.Phase() != halo.PhaseIdle || env.cycle.DueWithLarge(&*env.s.old, some(&*env.s.large), env.s.agent_cx.stress) {
+            env.s.agent_cx.collect_due = 1
+        }
     }
-    return word.EncodeStringUnchecked(s)
+    return res
 }
 
 /// The quoting state across rope leaves: a lone high surrogate that ended the last leaf, held back in case the next
@@ -377,7 +390,7 @@ AppendAsciiEscape(buf: mut JsonBuf, c: u8): OutOfMemory!void {
 }
 
 /// Scans `raw[from..]` with 16-lane `std.simd` vectors for the first byte needing a JSON escape (`< 0x20`, `"`, `\`).
-/// Returns `raw.Len()` when no escape is needed. Valid for both ASCII and valid-UTF-8 strings (no lone surrogates).
+/// Returns `raw.Len` when no escape is needed. Valid for both ASCII and valid-UTF-8 strings (no lone surrogates).
 ScanAsciiClean(raw: []u8, from: int): int {
     n := raw.Len()
     var i := from
@@ -540,25 +553,42 @@ QuoteStringFast(buf: mut JsonBuf, c: &cage.Cage, bt: &trusted.BlockTable, idx: u
         if form == string.FormFlat && (flags & string.FlagAscii) != 0 {
             blen := r.U32(string.OffByteLen)
             if blen <= 8 {
-                if 10 > buf.buf.Len() - buf.len {
-                    try buf.Grow(10)
-                }
-                start := buf.len
-                buf.buf[start] = 0x22
-                var w := r.Value(string.OffData)
-                var k: u32 = 0
-                var clean := true
-                for k < blen {
-                    ch := Trunc[u8](w)
-                    if ch < 0x20 || ch == 0x22 || ch == 0x5C {
-                        clean = false
-                        break
+                if blen == 0 {
+                    if 2 > buf.buf.Len() - buf.len {
+                        try buf.Grow(2)
                     }
-                    buf.buf[start + 1 + Cast[int](k)] = ch
-                    w = w >> 8
-                    k = k +% 1
+                    p := buf.len
+                    buf.buf[p] = 0x22
+                    buf.buf[p + 1] = 0x22
+                    buf.len = p + 2
+                    return
                 }
-                if clean {
+                w := r.Value(string.OffData)
+                // Pad unused upper bytes `blen..7` with 0x40 ('@') so zero-tail padding never false-triggers `< 0x20`.
+                wc := if blen < 8 {
+                    mask := (u64(1) << (u64(blen) << 3)) -% 1
+                    (w & mask) | (SwarAt8 & ~mask)
+                } else {
+                    w
+                }
+                xq := wc ^ SwarQt8
+                xb := wc ^ SwarBs8
+                // 4-op 64-bit SWAR check: detects any byte `< 0x20`, `"` (0x22), or `\` (0x5C) in one word.
+                dirty := ((wc -% SwarSp8) | ((xq -% SwarLo8) & ~xq) | ((xb -% SwarLo8) & ~xb)) & SwarHi8
+                if dirty == 0 {
+                    if 10 > buf.buf.Len() - buf.len {
+                        try buf.Grow(10)
+                    }
+                    start := buf.len
+                    buf.buf[start] = 0x22
+                    buf.buf[start + 1] = Trunc[u8](w)
+                    buf.buf[start + 2] = Trunc[u8](w >> 8)
+                    buf.buf[start + 3] = Trunc[u8](w >> 16)
+                    buf.buf[start + 4] = Trunc[u8](w >> 24)
+                    buf.buf[start + 5] = Trunc[u8](w >> 32)
+                    buf.buf[start + 6] = Trunc[u8](w >> 40)
+                    buf.buf[start + 7] = Trunc[u8](w >> 48)
+                    buf.buf[start + 8] = Trunc[u8](w >> 56)
                     buf.buf[start + 1 + Cast[int](blen)] = 0x22
                     buf.len = start + 2 + Cast[int](blen)
                     return

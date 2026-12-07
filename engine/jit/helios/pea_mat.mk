@@ -1,6 +1,15 @@
-// Why: When a virtual object escapes along an edge or before an instruction, it must be allocated and initialized on demand while preserving GC and cycle invariants.
-// What: PeaPass methods Closure, VirtualSet, Refs, Materialize, NextToAllocate, Emit, Allocate, EmitStore, MarkMaterialization, RecheckInitStores, and InitTarget.
-// How: Computes the transitive closure of reachable virtual objects, allocates children first with barrier-free StoreInit stores (no intervening safepoints), links cyclic references afterward with StoreBarrier, and verifies init-store invariants after the apply round.
+// Escape analysis's materialization and frame states (see pea.mk; 12 6.7, 5.9; 11 CT4.1, CT4.3; 02 BR4).
+//
+// Materializing a virtual object makes every virtual object its fields reach real too (the closure). Objects are
+// allocated children first, each followed at once by its initializing stores: no safepoint lies between an
+// allocation and its own stores, so they carry `StoreInit` and skip the barrier (BR4, AL1). A field that refers to
+// an object of the same closure not allocated yet (a cycle) is linked after every allocation, with `StoreBarrier`.
+//
+// An exit's frame state that names a virtual object names a detached `RematObject` (shape and one operand per field,
+// nested for a virtual field value) or `RematArguments` instead; the allocator turns it into a `Remat` recipe and
+// the exit shim allocates all of an exit's objects first and links them after (CT4.3, L5-18). What a recipe cannot
+// express is materialized before the node instead: an array, an object with a field not written yet, a cycle of
+// virtual objects, and anything a call that may run script captures (6.7).
 
 import helios_ir
 import layout
@@ -173,7 +182,7 @@ PeaPass.Allocate(mut self, g: mut helios_ir.Graph, w: int, v: int, vals: []helio
     return match vt.kind {
         .Object {
             m := try g.InsertBefore(at, helios_ir.Op.AllocObject, helios_ir.Rep.Index32, helios_ir.NoInputs)
-            try g.SetImm(m, self.shapes.Id(self.Info(w, v)))
+            try g.SetImm(m, (vt.imm & 0xFF_0000_0000) | self.shapes.Id(self.Info(w, v)))
             m
         }
         .Array {
@@ -224,7 +233,7 @@ PeaPass.MarkMaterialization(mut self, n: helios_ir.NodeId, owner: helios_ir.Node
     self.mat_owner[int(n)] = owner
 }
 
-// Re-verify BR4 after the apply round in each block where a materialization sits before a node (`mid`): there an
+// BR4 again, after the apply round, in each block where a materialization sits before a node (`mid`): there an
 // allocation may now lie between an earlier allocation and its initializing store, so a `StoreInit` store that is
 // not into the block's last allocation since its last safepoint loses the flag, and takes the barrier when it
 // stores a reference. O(nodes of those blocks).

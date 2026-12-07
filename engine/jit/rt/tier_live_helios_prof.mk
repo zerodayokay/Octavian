@@ -1,8 +1,4 @@
-// Why: Prepare widened site feedback profiles, pinned public atom tables, and O(1) generic-op hints before Helios compilation.
-// What: Live profiling and cluster-source helpers feeding Helios O1/O2 and OSR compilation.
-// How: Propagates statically known string/double register types, widens deopt-failing sites, and collects pinned public atoms.
-
-// Live Helios profile hydration, public-atom collection, and fast-SetGlobal / O(1) ins_pc metadata (`O12B`).
+// Live Helios profile hydration, public-atom collection, and fast-SetGlobal / O(1) ins_pc metadata .
 
 import helios
 import helios_ir
@@ -202,7 +198,7 @@ CollectAddInlineProtoCells(a: &Arena, env: mut runtime.Env, fn_index: u32, rec: 
     return out.Done()[..]
 }
 
-// Saved `RayIcCache.keyed` slot overridden temporarily during Helios compilation (`V2`).
+// Saved `RayIcCache.keyed` slot overridden temporarily during Helios compilation .
 struct KeyedSiteSaved {
     slot: int
     site: ic.KeyedIcSite
@@ -210,11 +206,11 @@ struct KeyedSiteSaved {
 
 // Temporarily aligns `RayIcCache.keyed` `elem_kind` hints for `GetKeyed`/`SetKeyed` sites whose receiver
 // register comes from a small `Op.NewArrayFromRun` (`count <= 16`) in the same function:
-//   - Helios function entries (`!is_osr`) execute `LowEmitNewArrayFromRun` -> `Op.AllocArray(KindPackedAny)`,
-//     so specializing `GetKeyed`/`SetKeyed` on `KindPackedAny` avoids a guaranteed Call #2 `CheckElementsKind`
-//     deopt when Ray originally populated `KindPackedInt32`/`KindPackedRef32`.
-//   - Helios OSR entries (`is_osr`) enter a Ray-created array; if a prior Helios exit mixed `KindPackedAny` into
-//     `site.entries`, prefer the non-`KindPackedAny` Ray entry so OSR stays monomorphic.
+// - Helios function entries (`!is_osr`) execute `LowEmitNewArrayFromRun` -> `Op.AllocArray(KindPackedAny)`,
+// so specializing `GetKeyed`/`SetKeyed` on `KindPackedAny` avoids a guaranteed Call #2 `CheckElementsKind`
+// deopt when Ray originally populated `KindPackedInt32`/`KindPackedRef32`.
+// - Helios OSR entries (`is_osr`) enter a Ray-created array; if a prior Helios exit mixed `KindPackedAny` into
+// `site.entries`, prefer the non-`KindPackedAny` Ray entry so OSR stays monomorphic.
 // Fully sound: Helios still emits full runtime `CheckShape` + `CheckElementsKind` guards, and the original
 // `RayIcCache.keyed` slots are unconditionally restored immediately after compilation.
 PrepareHeliosNewArrayKeyedHints(
@@ -229,7 +225,8 @@ PrepareHeliosNewArrayKeyedHints(
     if nsites == 0 {
         return saved.Done()[..]
     }
-    var arr_regs: [256]bool = [false; 256]
+    var arr_kind: [256]u8 = [0; 256]
+    var reg_kind: [256]u8 = [0; 256]
     code_bytes := rec.code.Items()
     var pc: u32 = 0
     for Cast[int](pc) < code_bytes.Len() {
@@ -237,7 +234,8 @@ PrepareHeliosNewArrayKeyedHints(
         if (ins.op == ops.Op.GetKeyed || ins.op == ops.Op.SetKeyed) && ins.operand_count == 4 {
             obj_op := if ins.op == ops.Op.SetKeyed { 0 } else { 1 }
             obj_reg := int(ins.operands[obj_op].val)
-            if obj_reg >= 0 && obj_reg < 256 && arr_regs[obj_reg] {
+            if obj_reg >= 0 && obj_reg < 256 && arr_kind[obj_reg] != 0 {
+                want_kind := arr_kind[obj_reg]
                 slot := env.jobs.ray_ic.KeyedSlot(fn_index, pc)
                 if slot >= 0 && slot < nsites {
                     var already := false
@@ -265,13 +263,13 @@ PrepareHeliosNewArrayKeyedHints(
                             }
                             if !is_osr {
                                 if base_e := any_arr {
-                                    if site.count != 1 || site.entries[0].elem_kind != elements.KindPackedAny {
+                                    if site.count != 1 || site.entries[0].elem_kind != want_kind {
                                         saved.Push(KeyedSiteSaved(slot: slot, site: site)) else { break }
                                         var next_site := site
                                         next_site.count = 1
                                         next_site.entries[0] = ic.KeyedIcEntry(
                                             shape_id: base_e.shape_id,
-                                            elem_kind: elements.KindPackedAny,
+                                            elem_kind: want_kind,
                                             is_array: true,
                                             writable: base_e.writable,
                                         )
@@ -292,7 +290,9 @@ PrepareHeliosNewArrayKeyedHints(
                 }
             }
         }
-        // Track registers produced by small `NewArrayFromRun` (which `LowEmitNewArrayFromRun` allocates as `KindPackedAny`).
+        // Track registers produced by small `NewArrayFromRun` and their specialized element kind ,
+        // matching `LowEmitNewArrayFromRun`: `KindPackedRef32` for all-Object runs, `KindPackedInt32` for
+        // all-Int32 runs, and `KindPackedAny` otherwise.
         meta := ops.OpMetaOf(ins.op)
         var dest_reg := -1
         for oi in 0..int(ins.operand_count) {
@@ -304,12 +304,72 @@ PrepareHeliosNewArrayKeyedHints(
         if dest_reg >= 0 && dest_reg < 256 {
             if ins.op == ops.Op.NewArrayFromRun && ins.operand_count == 3 &&
                 ins.operands[1].count > 0 && ins.operands[1].count <= 16 {
-                arr_regs[dest_reg] = true
+                base_r := int(ins.operands[1].val)
+                cnt := int(ins.operands[1].count)
+                var all_obj := true
+                var all_i32 := true
+                for ri in 0..cnt {
+                    r := base_r + ri
+                    rk := if r >= 0 && r < 256 { reg_kind[r] } else { u8(0) }
+                    if rk != 1 {
+                        all_obj = false
+                    }
+                    if rk != 2 {
+                        all_i32 = false
+                    }
+                }
+                arr_kind[dest_reg] = if all_obj {
+                    elements.KindPackedRef32
+                } else if all_i32 {
+                    elements.KindPackedInt32
+                } else {
+                    elements.KindPackedAny
+                }
+                reg_kind[dest_reg] = 1
+            } else if ins.op == ops.Op.NewObject && ins.operand_count == 3 && ins.operands[1].val >= 0 {
+                var is_fast_obj := false
+                if ent := rec.consts.Get(Trunc[u32](ins.operands[1].val)) {
+                    if ent.tag == lumen.ConstTag.ObjectBlueprint && ent.u32_b == 0 && ent.blob_len == 0 {
+                        var bp := ent.u32_a
+                        if bp == 0 {
+                            if sh := env.jobs.ray_ic.LookupNewObjShape(fn_index, pc, env.realm.Id()) {
+                                bp = sh
+                            }
+                        }
+                        if bp != 0 {
+                            srec := env.ss.GetShape(bp)
+                            is_fast_obj = srec.IsValid() && srec.instance_type == shape.InstanceOrdinary &&
+                                (srec.flags & (shape.ShapeFlagExoticGet | shape.ShapeFlagDictionary)) == 0
+                        }
+                    }
+                }
+                arr_kind[dest_reg] = 0
+                reg_kind[dest_reg] = if is_fast_obj { 1 } else { 0 }
+            } else if ins.op == ops.Op.NewArray && ins.operand_count == 3 && ins.operands[1].val >= 0 {
+                var is_fast_arr := false
+                if ent := rec.consts.Get(Trunc[u32](ins.operands[1].val)) {
+                    is_fast_arr = ent.tag == lumen.ConstTag.ArrayBlueprint && ent.blob_len == 0 &&
+                        ent.u32_a <= u32(elements.KindHoleyAny) && ent.u32_b <= 1024
+                }
+                arr_kind[dest_reg] = 0
+                reg_kind[dest_reg] = if is_fast_arr { 1 } else { 0 }
+            } else if ins.op == ops.Op.LdInt {
+                arr_kind[dest_reg] = 0
+                reg_kind[dest_reg] = 2
+            } else if ins.op == ops.Op.LdConst && ins.operand_count >= 2 && ins.operands[1].val >= 0 {
+                var is_i32 := false
+                if ent := rec.consts.Get(Trunc[u32](ins.operands[1].val)) {
+                    is_i32 = ent.tag == lumen.ConstTag.Int32
+                }
+                arr_kind[dest_reg] = 0
+                reg_kind[dest_reg] = if is_i32 { 2 } else { 0 }
             } else if ins.op == ops.Op.Mov && ins.operand_count >= 2 {
                 src_reg := int(ins.operands[1].val)
-                arr_regs[dest_reg] = src_reg >= 0 && src_reg < 256 && arr_regs[src_reg]
+                arr_kind[dest_reg] = if src_reg >= 0 && src_reg < 256 { arr_kind[src_reg] } else { 0 }
+                reg_kind[dest_reg] = if src_reg >= 0 && src_reg < 256 { reg_kind[src_reg] } else { 0 }
             } else {
-                arr_regs[dest_reg] = false
+                arr_kind[dest_reg] = 0
+                reg_kind[dest_reg] = 0
             }
         }
         if ins.len == 0 {
@@ -329,8 +389,8 @@ RestoreHeliosKeyedHints(env: mut runtime.Env, saved: []KeyedSiteSaved) {
     }
 }
 
-// Builds a live `O12A` `LowClusterSource` wired to the active realm, `ShapeSpace`, `RayIcCache`,
-// `global_dict`, `script_scope`, verified `public_atoms`, and live `proto_cells` (`O12B`, `V2`).
+// Builds a live `LowClusterSource` wired to the active realm, `ShapeSpace`, `RayIcCache`,
+// `global_dict`, `script_scope`, verified `public_atoms`, and live `proto_cells` .
 BuildLiveLowSource(a: &Arena, env: &runtime.Env, proto_cells: []helios.LowProtoCell, rec: &lumen.CodeRecord, callees: &LiveCallees): helios.LowClusterSource from a, env, proto_cells {
     pub_atoms := CollectPublicAtoms(a, env, rec, callees)
     var src := helios.LowClusterSource.Empty()
@@ -345,7 +405,7 @@ BuildLiveLowSource(a: &Arena, env: &runtime.Env, proto_cells: []helios.LowProtoC
 }
 
 // Collects non-configurable, writable, non-accessor `Mutable` `SetGlobal` sites for Helios inline fast-path emission
-// plus `(op_code, ins_pc, next_pc)` entries (`slot: 0xFFFF_FFFF`) so `HeliosLeafGenericOp` decodes in O(1) (``, `O12B`).
+// plus `(op_code, ins_pc, next_pc)` entries (`slot: 0xFFFF_FFFF`) so `HeliosLeafGenericOp` decodes in O(1) .
 CollectMutableGlobalSets(a: &Arena, env: &runtime.Env, rec: &lumen.CodeRecord): []helios_x64.PipeGlobalSetFast from a {
     var out := List[helios_x64.PipeGlobalSetFast].New(a)
     realm_addr := u64(env.s.agent_cx.realm)
@@ -427,7 +487,7 @@ LiveGlobalConstKind(env: &runtime.Env, rec: &lumen.CodeRecord, ci: i64): protect
     return protector.GlobalValueKind.None
 }
 
-// Builds ledger-aware per-slot `SiteProfile`s for `fn_index`: consults
+// Builds ledger-aware per-slot `SiteProfile`s for `fn_index` : consults
 // `ledger.ReadWord(fn_index, pc)`, per-register double/string dataflow (including `GetGlobal` VC7 kinds,
 // loop-header backedge propagation, and failed-`Int32` input propagation), and per-slot `SlotKind` so
 // integer loop counters (`i < N`, `i++`) stay strictly `FbInt32` even in functions with double constants!
@@ -476,6 +536,7 @@ PrepareHeliosProfiles(a: &Arena, env: &runtime.Env, ledger: &tier.ClusterLedger,
     // Hydrate exact per-site ledger bits (`J23`) and widen feedback types ONLY on slots that consume
     // string/double registers or previously deopted (leaving integer loop counters strictly `FbInt32`).
     int32_bit := helios.BuildLedgerBit(helios_ir.CheckKind.Int32)
+    unreached_bit := helios.BuildLedgerBit(helios_ir.CheckKind.Unreached)
     int_fail_mask := int32_bit |
         helios.BuildLedgerBit(helios_ir.CheckKind.NoOverflow) |
         helios.BuildLedgerBit(helios_ir.CheckKind.NotMinusZero)
@@ -486,6 +547,7 @@ PrepareHeliosProfiles(a: &Arena, env: &runtime.Env, ledger: &tier.ClusterLedger,
     var loop_hdrs: [16]u32 = [0xFFFF_FFFF; 16]
     var loop_hdr_n := 0
     var loop_dbl: [256]bool = [false; 256]
+    var loop_pure_dbl: [256]bool = [false; 256]
     var loop_str: [256]bool = [false; 256]
     var param_dbl: [256]bool = [false; 256]
     var need_pass2 := false
@@ -496,6 +558,7 @@ PrepareHeliosProfiles(a: &Arena, env: &runtime.Env, ledger: &tier.ClusterLedger,
         }
         var str_regs: [256]bool = [false; 256]
         var dbl_regs: [256]bool = [false; 256]
+        var pure_dbl_regs: [256]bool = [false; 256]
         if pass == 1 {
             for r in 0..256 {
                 dbl_regs[r] = param_dbl[r]
@@ -510,6 +573,9 @@ PrepareHeliosProfiles(a: &Arena, env: &runtime.Env, ledger: &tier.ClusterLedger,
                             if loop_dbl[r] {
                                 dbl_regs[r] = true
                             }
+                            if loop_pure_dbl[r] {
+                                pure_dbl_regs[r] = true
+                            }
                             if loop_str[r] {
                                 str_regs[r] = true
                             }
@@ -522,7 +588,10 @@ PrepareHeliosProfiles(a: &Arena, env: &runtime.Env, ledger: &tier.ClusterLedger,
             meta := ops.OpMetaOf(ins.op)
             led := ledger.ReadWord(fn_index, pc)
             var input_has_str := false
+            var in_reg_count := 0
+            var str_in_reg_count := 0
             var input_has_dbl := false
+            var input_has_pure_dbl := false
             var dest_reg := -1
             for oi in 0..int(ins.operand_count) {
                 if ins.operands[oi].kind != sem.OperandKind.Reg {
@@ -535,11 +604,16 @@ PrepareHeliosProfiles(a: &Arena, env: &runtime.Env, ledger: &tier.ClusterLedger,
                         dest_reg = r
                     }
                 } else if r >= 0 && r < 256 {
+                    in_reg_count += 1
                     if str_regs[r] {
                         input_has_str = true
+                        str_in_reg_count += 1
                     }
                     if dbl_regs[r] {
                         input_has_dbl = true
+                    }
+                    if pure_dbl_regs[r] {
+                        input_has_pure_dbl = true
                     }
                     if pass == 0 && (led & int32_bit) != 0 && !param_dbl[r] {
                         param_dbl[r] = true
@@ -547,6 +621,7 @@ PrepareHeliosProfiles(a: &Arena, env: &runtime.Env, ledger: &tier.ClusterLedger,
                     }
                 }
             }
+            input_all_str := in_reg_count > 0 && str_in_reg_count == in_reg_count
             for oi in 0..int(ins.operand_count) {
                 if ins.operands[oi].kind != sem.OperandKind.Slot {
                     continue
@@ -558,12 +633,20 @@ PrepareHeliosProfiles(a: &Arena, env: &runtime.Env, ledger: &tier.ClusterLedger,
                 p[slot].ledger = p[slot].ledger | led
                 sk := rec.slots[slot]
                 if sk == sem.SlotKind.Arith {
+                    is_bin_dbl_op := ins.op == ops.Op.Add || ins.op == ops.Op.Sub || ins.op == ops.Op.Mul || ins.op == ops.Op.Div
                     if (p[slot].ledger & any_fail_mask) != 0 {
                         p[slot].types = sem.FbInt32 | sem.FbDouble | sem.FbString | sem.FbAny
                     } else if ins.op == ops.Op.Add && (p[slot].ledger & int32_bit) != 0 {
                         p[slot].types = sem.FbInt32 | sem.FbDouble | sem.FbString | sem.FbAny
-                    } else if ins.op == ops.Op.Add && input_has_str {
+                    } else if ins.op == ops.Op.Add && input_all_str {
                         p[slot].types = sem.FbString
+                    } else if ins.op == ops.Op.Add && input_has_str {
+                        // Mixed string + non-string (e.g. `"p" + k`): avoid emitting String+String guards that deopt .
+                        p[slot].types = sem.FbInt32 | sem.FbDouble | sem.FbString | sem.FbAny
+                    } else if is_bin_dbl_op && input_has_pure_dbl && !(ins.op == ops.Op.Add && input_has_str) {
+                        // `FbDouble` guards `Number` (accepting both Int32 and Double without deopt); skipping the
+                        // dead `FbInt32` diamond eliminates speculative int32 branches on proven double ops.
+                        p[slot].types = sem.FbDouble
                     } else if (p[slot].ledger & int_fail_mask) != 0 || input_has_dbl || ins.op == ops.Op.Div {
                         p[slot].types = sem.FbInt32 | sem.FbDouble
                     } else {
@@ -579,6 +662,56 @@ PrepareHeliosProfiles(a: &Arena, env: &runtime.Env, ledger: &tier.ClusterLedger,
                         p[slot].types = sem.FbString | sem.FbAny
                     } else {
                         p[slot].types = sem.FbInt32
+                    }
+                } else if sk == sem.SlotKind.KeyedProp && (ins.op == ops.Op.GetKeyed || ins.op == ops.Op.SetKeyed) &&
+                    (p[slot].ledger & unreached_bit) == 0 {
+                    // Mark unexecuted keyed IC sites `FbNone` so `LowRayKeyed` emits a one-shot `CheckKind.Unreached`
+                    // exit instead of burning `CallGeneric` after premature OSR on an earlier loop .
+                    var populated := false
+                    nk := env.jobs.ray_ic.keyed.Len()
+                    if nk > 0 {
+                        ks := ic.SiteSlot(fn_index, pc, Trunc[u32](nk - 1))
+                        if ks >= 0 && ks < nk {
+                            site := env.jobs.ray_ic.keyed.Items()[ks]
+                            populated = site.fn_index == fn_index && site.pc == pc && (site.count > 0 || site.megamorphic)
+                        }
+                    }
+                    if !populated {
+                        p[slot].types = sem.FbNone
+                    }
+                } else if sk == sem.SlotKind.Prop &&
+                    (ins.op == ops.Op.GetNamed || ins.op == ops.Op.SetNamed || ins.op == ops.Op.GetNamedOpt) &&
+                    ins.operand_count == 4 && (p[slot].ledger & unreached_bit) == 0 {
+                    ci := ins.operands[if ins.op == ops.Op.SetNamed { 1 } else { 2 }].val
+                    if ci >= 0 && ci < i64(rec.consts.Len()) {
+                        var is_len := false
+                        if ins.op == ops.Op.GetNamed {
+                            if bs := rec.consts.AtomBytes(Trunc[u32](ci)) {
+                                is_len = bs.Len() == 6 && bs[0] == 0x6C && bs[1] == 0x65 && bs[2] == 0x6E &&
+                                    bs[3] == 0x67 && bs[4] == 0x74 && bs[5] == 0x68
+                            }
+                        }
+                        if !is_len {
+                            if cent := rec.consts.Get(Trunc[u32](ci)) {
+                                if cent.tag == lumen.ConstTag.Atom && cent.u32_a != 0 {
+                                    key_atom := cent.u32_a
+                                    var populated := false
+                                    np := env.jobs.ray_ic.props.Len()
+                                    if np > 0 {
+                                        ps := ic.SiteSlot(fn_index, pc, Trunc[u32](np - 1))
+                                        if ps >= 0 && ps < np {
+                                            site := env.jobs.ray_ic.props.Items()[ps]
+                                            populated = site.fn_index == fn_index && site.pc == pc &&
+                                                site.key_atom == key_atom && site.realm_id == env.realm.Id() &&
+                                                (site.count > 0 || site.megamorphic)
+                                        }
+                                    }
+                                    if !populated {
+                                        p[slot].types = sem.FbNone
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -602,6 +735,10 @@ PrepareHeliosProfiles(a: &Arena, env: &runtime.Env, ledger: &tier.ClusterLedger,
                             loop_dbl[r] = true
                             need_pass2 = true
                         }
+                        if pure_dbl_regs[r] && !loop_pure_dbl[r] {
+                            loop_pure_dbl[r] = true
+                            need_pass2 = true
+                        }
                         if str_regs[r] && !loop_str[r] {
                             loop_str[r] = true
                             need_pass2 = true
@@ -614,42 +751,56 @@ PrepareHeliosProfiles(a: &Arena, env: &runtime.Env, ledger: &tier.ClusterLedger,
                     ops.Op.LdConst {
                         var is_s := false
                         var is_d := false
+                        var is_pd := false
                         if ins.operand_count >= 2 {
                             ci := ins.operands[1].val
                             if ci >= 0 && ci < i64(rec.consts.Len()) {
                                 if ent := rec.consts.Get(Trunc[u32](ci)) {
                                     is_s = ent.tag == lumen.ConstTag.Atom
                                     is_d = ent.tag == lumen.ConstTag.Double
+                                    if is_d {
+                                        dv := f64.FromBits(ent.u64_val)
+                                        in_i32 := dv >= -2147483648.0 && dv <= 2147483647.0 &&
+                                            f64(Cast[i32](dv)) == dv && !(dv == 0.0 && ent.u64_val != 0)
+                                        is_pd = !in_i32
+                                    }
                                 }
                             }
                         }
                         str_regs[dest_reg] = is_s
                         dbl_regs[dest_reg] = is_d
+                        pure_dbl_regs[dest_reg] = is_pd
                     }
                     ops.Op.GetGlobal {
                         vk := if ins.operand_count >= 2 { LiveGlobalConstKind(env, &rec, ins.operands[1].val) } else { protector.GlobalValueKind.None }
                         str_regs[dest_reg] = vk == protector.GlobalValueKind.String
                         dbl_regs[dest_reg] = vk == protector.GlobalValueKind.Double
+                        pure_dbl_regs[dest_reg] = vk == protector.GlobalValueKind.Double
                     }
                     ops.Op.Mov {
                         str_regs[dest_reg] = input_has_str
                         dbl_regs[dest_reg] = input_has_dbl
+                        pure_dbl_regs[dest_reg] = input_has_pure_dbl
                     }
                     ops.Op.Add {
                         str_regs[dest_reg] = input_has_str
                         dbl_regs[dest_reg] = !input_has_str && ((led & int_fail_mask) != 0 || input_has_dbl)
+                        pure_dbl_regs[dest_reg] = !input_has_str && input_has_pure_dbl
                     }
                     ops.Op.Sub | ops.Op.Mul | ops.Op.Div | ops.Op.Mod | ops.Op.Exp | ops.Op.Neg | ops.Op.Inc | ops.Op.Dec {
                         str_regs[dest_reg] = false
                         dbl_regs[dest_reg] = (led & int_fail_mask) != 0 || input_has_dbl || ins.op == ops.Op.Div
+                        pure_dbl_regs[dest_reg] = input_has_pure_dbl
                     }
                     ops.Op.Shr {
                         str_regs[dest_reg] = false
                         dbl_regs[dest_reg] = (led & int_fail_mask) != 0
+                        pure_dbl_regs[dest_reg] = false
                     }
                     _ {
                         str_regs[dest_reg] = false
                         dbl_regs[dest_reg] = false
+                        pure_dbl_regs[dest_reg] = false
                     }
                 }
             }

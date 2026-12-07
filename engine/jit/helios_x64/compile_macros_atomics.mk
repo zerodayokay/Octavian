@@ -1,11 +1,4 @@
-// Why: implements x86-64 macro expansion for TypedArray indexed loads/stores, Float64
-// fields, 4-byte scale-4 element stores, and sequentially consistent JS Atomics.
-// What: PipeEmitMemMacro, PipeEmitLoadTypedArrayMacro, PipeEmitStoreTypedArrayMacro,
-// and PipeEmitAtomicMacro.
-// How: computes wrapped element offsets in r11, canonicalizes NaNs on float stores, and
-// emits xchg/lock xadd/lock cmpxchg with SATB barriers for shared-heap atomic writes.
-
-// Helios x86-64 TypedArray, 4B scale-4 element, Float64 field, and seq-cst `Op.Atomic` macro expansions (`O12B`).
+// Helios x86-64 TypedArray, 4B scale-4 element, Float64 field, and seq-cst `Op.Atomic` macro expansions .
 
 import helios_ir
 import layout
@@ -22,10 +15,64 @@ import oct_platform.cpu
 const SharedArrElemsOff: i32 = Trunc[i32](exotic.OffSharedArrayElements)
 const CanonicalNaN32Bits: i32 = Trunc[i32](0x7FC0_0000)
 
+// Resolves an element access using the 1-slot block-local `r11` `ElemBase` cache
+// (`r11 = r14 + elems*8 + (ElemsStart << scale) + ElemsHeaderBytes`), returning a single indexed/displaced
+// `[r11 + idx*scale]` or `[r11 + const_disp]` memory operand when eligible, or `none` to fall back.
+PipeTryElemBaseMem(ctx: mut PipeEmitCtx, s_loc: helios_ir.Location, i_loc: helios_ir.Location, scale: u8): layout.CompileError!?masm_x64.Mem {
+    if s_loc.kind != helios_ir.LocKind.Gpr {
+        return none
+    }
+    s_gpr := PipeMasmGpr(s_loc.Gpr())
+    r11 := masm_x64.Gpr.R11
+    if s_gpr == r11 {
+        return none
+    }
+    f := ctx.f
+    var mem := masm_x64.Mem.At(r11)
+    match i_loc.kind {
+        .Gpr {
+            i_gpr := PipeMasmGpr(i_loc.Gpr())
+            if i_gpr == r11 {
+                return none
+            }
+            mem = masm_x64.Mem.Indexed(r11, i_gpr, Cast[masm_x64.Scale](scale), IselNoDisp)
+        }
+        .Const {
+            if int(i_loc.at) >= f.ConstCount() {
+                fail layout.CompileError.Internal()
+            }
+            iv := u64(Trunc[u32](f.ConstAt(Trunc[u32](i_loc.at)).bits))
+            off := iv << scale
+            if off > 0x7FFF_FFFF {
+                return none
+            }
+            disp := Trunc[i32](off)
+            mem = masm_x64.Mem.Plus(r11, disp)
+        }
+        _ { return none }
+    }
+    if !(ctx.elem_base_valid && ctx.elem_base_gpr == s_gpr && ctx.elem_base_scale == scale) {
+        e := mut ctx.code.enc
+        w32 := masm_x64.Width.W32
+        w64 := masm_x64.Width.W64
+        r14 := masm_x64.Gpr.R14
+        e.MovRM(w32, r11, masm_x64.Mem.Indexed(r14, s_gpr, masm_x64.Scale.S8, Trunc[i32](layout.ElemsStart)))
+        e.ShiftRI(masm_x64.ShiftOp.Shl, w64, r11, scale)
+        e.Lea(w64, r11, masm_x64.Mem.Indexed(r11, s_gpr, masm_x64.Scale.S8, IselNoDisp))
+        e.Lea(w64, r11, masm_x64.Mem.Indexed(r14, r11, masm_x64.Scale.S1, Trunc[i32](layout.ElemsHeaderBytes)))
+        ctx.elem_base_valid = true
+        ctx.elem_base_gpr = s_gpr
+        ctx.elem_base_scale = scale
+    }
+    return some(mem)
+}
+
 PipeEmitMemMacro(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
     ins := ctx.f.InstAt(ii)
     op := ctx.g.Op(ins.node)
-    e := mut ctx.code.enc
+    if op != helios_ir.Op.LoadElement && op != helios_ir.Op.StoreElement {
+        ctx.elem_base_valid = false
+    }
     f := ctx.f
     al := ctx.al
     v3 := ctx.opts.features.Has(cpu.Feature.Avx2)
@@ -38,11 +85,11 @@ PipeEmitMemMacro(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
 
     match op {
         .LoadTypedArray {
-            try PipeEmitLoadTypedArrayMacro(e, f, al, ii, ins.imm, ctx.g.RepOf(ins.node), v3)
+            try PipeEmitLoadTypedArrayMacro(mut ctx.code.enc, f, al, ii, ins.imm, ctx.g.RepOf(ins.node), v3)
         }
         .StoreTypedArray {
             val_rep := f.VregAt(f.Operands(ii)[2].vreg).rep
-            try PipeEmitStoreTypedArrayMacro(e, f, al, ii, ins.imm, val_rep, v3)
+            try PipeEmitStoreTypedArrayMacro(mut ctx.code.enc, f, al, ii, ins.imm, val_rep, v3)
         }
         .LoadElement {
             s_loc := al.OperandLoc(f, ii, 0)
@@ -50,25 +97,42 @@ PipeEmitMemMacro(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
             d_loc := al.OperandLoc(f, ii, 2)
             cell := elements.CellOf(Trunc[u8](ins.imm))
             scale: u8 = if cell == elements.CellInt32 || cell == elements.CellRef32 { 2 } else { 3 }
-            try PipeEmitElemByteOffset(e, f, s_loc, i_loc, scale)
+            can_cache := cell == elements.CellDouble || d_loc.kind == helios_ir.LocKind.Gpr
+            var mem := masm_x64.Mem.Indexed(r14, r11, masm_x64.Scale.S1, Trunc[i32](layout.ElemsHeaderBytes))
+            var used_cache := false
+            if can_cache {
+                if cm := try PipeTryElemBaseMem(ctx, s_loc, i_loc, scale) {
+                    mem = cm
+                    used_cache = true
+                }
+            }
+            if !used_cache {
+                ctx.elem_base_valid = false
+                try PipeEmitElemByteOffset(mut ctx.code.enc, f, s_loc, i_loc, scale)
+            }
+            e := mut ctx.code.enc
             if cell == elements.CellDouble {
                 if v3 {
-                    e.VexLoad(masm_x64.VecMove.Movsd, l128, x15, masm_x64.Mem.Indexed(r14, r11, masm_x64.Scale.S1, Trunc[i32](layout.ElemsHeaderBytes)))
+                    e.VexLoad(masm_x64.VecMove.Movsd, l128, x15, mem)
                 } else {
-                    e.SseLoad(masm_x64.VecMove.Movsd, x15, masm_x64.Mem.Indexed(r14, r11, masm_x64.Scale.S1, Trunc[i32](layout.ElemsHeaderBytes)))
+                    e.SseLoad(masm_x64.VecMove.Movsd, x15, mem)
                 }
                 try PipeStoreXmm(e, d_loc, x15)
             } else if cell == elements.CellAny {
                 dst := if d_loc.kind == helios_ir.LocKind.Gpr { PipeMasmGpr(d_loc.Gpr()) } else { r11 }
-                e.MovRM(w64, dst, masm_x64.Mem.Indexed(r14, r11, masm_x64.Scale.S1, Trunc[i32](layout.ElemsHeaderBytes)))
+                e.MovRM(w64, dst, mem)
                 if d_loc.kind != helios_ir.LocKind.Gpr {
                     try PipeStoreGpr(e, d_loc, dst, w64)
+                } else if ctx.elem_base_valid && dst == ctx.elem_base_gpr {
+                    ctx.elem_base_valid = false
                 }
             } else {
                 dst := if d_loc.kind == helios_ir.LocKind.Gpr { PipeMasmGpr(d_loc.Gpr()) } else { r11 }
-                e.MovRM(w32, dst, masm_x64.Mem.Indexed(r14, r11, masm_x64.Scale.S1, Trunc[i32](layout.ElemsHeaderBytes)))
+                e.MovRM(w32, dst, mem)
                 if d_loc.kind != helios_ir.LocKind.Gpr {
                     try PipeStoreGpr(e, d_loc, dst, w32)
+                } else if ctx.elem_base_valid && dst == ctx.elem_base_gpr {
+                    ctx.elem_base_valid = false
                 }
             }
         }
@@ -78,27 +142,40 @@ PipeEmitMemMacro(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
             v_loc := al.OperandLoc(f, ii, 2)
             cell := elements.CellOf(Trunc[u8](ins.imm))
             scale: u8 = if cell == elements.CellInt32 || cell == elements.CellRef32 { 2 } else { 3 }
-            try PipeEmitElemByteOffset(e, f, s_loc, i_loc, scale)
+            var mem := masm_x64.Mem.Indexed(r14, r11, masm_x64.Scale.S1, Trunc[i32](layout.ElemsHeaderBytes))
+            if cm := try PipeTryElemBaseMem(ctx, s_loc, i_loc, scale) {
+                mem = cm
+            } else {
+                ctx.elem_base_valid = false
+                try PipeEmitElemByteOffset(mut ctx.code.enc, f, s_loc, i_loc, scale)
+            }
+            e := mut ctx.code.enc
             if cell == elements.CellDouble {
                 try PipeLoadXmm(e, f, x15, v_loc)
                 if v3 {
-                    e.VexStore(masm_x64.VecMove.Movsd, l128, masm_x64.Mem.Indexed(r14, r11, masm_x64.Scale.S1, Trunc[i32](layout.ElemsHeaderBytes)), x15)
+                    e.VexStore(masm_x64.VecMove.Movsd, l128, mem, x15)
                 } else {
-                    e.SseStore(masm_x64.VecMove.Movsd, masm_x64.Mem.Indexed(r14, r11, masm_x64.Scale.S1, Trunc[i32](layout.ElemsHeaderBytes)), x15)
+                    e.SseStore(masm_x64.VecMove.Movsd, mem, x15)
                 }
             } else {
                 w := if cell == elements.CellAny { w64 } else { w32 }
                 if v_loc.kind == helios_ir.LocKind.Gpr {
-                    e.MovMR(w, masm_x64.Mem.Indexed(r14, r11, masm_x64.Scale.S1, Trunc[i32](layout.ElemsHeaderBytes)), PipeMasmGpr(v_loc.Gpr()))
+                    e.MovMR(w, mem, PipeMasmGpr(v_loc.Gpr()))
                 } else {
-                    e.MovMR(w64, PipeRspMem(PipeAuxTmp0Off), masm_x64.Gpr.Rax)
-                    try PipeLoadGpr(e, f, masm_x64.Gpr.Rax, v_loc, w)
-                    e.MovMR(w, masm_x64.Mem.Indexed(r14, r11, masm_x64.Scale.S1, Trunc[i32](layout.ElemsHeaderBytes)), masm_x64.Gpr.Rax)
-                    e.MovRM(w64, masm_x64.Gpr.Rax, PipeRspMem(PipeAuxTmp0Off))
+                    tmp := if i_loc.kind == helios_ir.LocKind.Gpr && PipeMasmGpr(i_loc.Gpr()) == masm_x64.Gpr.Rax {
+                        masm_x64.Gpr.Rcx
+                    } else {
+                        masm_x64.Gpr.Rax
+                    }
+                    e.MovMR(w64, PipeRspMem(PipeAuxTmp0Off), tmp)
+                    try PipeLoadGpr(e, f, tmp, v_loc, w)
+                    e.MovMR(w, mem, tmp)
+                    e.MovRM(w64, tmp, PipeRspMem(PipeAuxTmp0Off))
                 }
             }
         }
         .LoadField {
+            e := mut ctx.code.enc
             obj_loc := al.OperandLoc(f, ii, 0)
             d_loc := al.OperandLoc(f, ii, 1)
             try PipeLoadGpr(e, f, r11, obj_loc, w32)
@@ -110,6 +187,7 @@ PipeEmitMemMacro(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
             try PipeStoreXmm(e, d_loc, x15)
         }
         .StoreField {
+            e := mut ctx.code.enc
             obj_loc := al.OperandLoc(f, ii, 0)
             v_loc := al.OperandLoc(f, ii, 1)
             v_rep := f.VregAt(f.Operands(ii)[1].vreg).rep
@@ -134,6 +212,7 @@ PipeEmitMemMacro(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
             }
         }
         .CageMask {
+            e := mut ctx.code.enc
             a_loc := al.OperandLoc(f, ii, 0)
             d_loc := al.OperandLoc(f, ii, 1)
             try PipeLoadGpr(e, f, r11, a_loc, w64)
@@ -142,6 +221,7 @@ PipeEmitMemMacro(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
             try PipeStoreGpr(e, d_loc, r11, w64)
         }
         .IndexClamp {
+            e := mut ctx.code.enc
             a_loc := al.OperandLoc(f, ii, 0)
             b_loc := al.OperandLoc(f, ii, 1)
             d_loc := al.OperandLoc(f, ii, 2)
@@ -157,6 +237,7 @@ PipeEmitMemMacro(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
             try PipeStoreGpr(e, d_loc, r11, w)
         }
         .StoreRaw {
+            e := mut ctx.code.enc
             a_loc := al.OperandLoc(f, ii, 0)
             v_loc := al.OperandLoc(f, ii, 1)
             v_rep := f.VregAt(f.Operands(ii)[1].vreg).rep
@@ -528,7 +609,7 @@ PipeEmitAtomicMacro(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
 }
 
 // Emits a CT6.2 SATB marking barrier for the overwritten `old` word in `rax` on `SharedStruct`/`SharedArray` atomic
-// writes (``). Preserves `rax` and all live volatile GPRs/XMM/YMMs; when `only_if_zf` is true (`lock cmpxchg`),
+// writes . Preserves `rax` and all live volatile GPRs/XMM/YMMs; when `only_if_zf` is true (`lock cmpxchg`),
 // skips logging if ZF == 0 (CAS failed and nothing was overwritten).
 PipeEmitAtomicSatb(ctx: mut PipeEmitCtx, ii: u32, only_if_zf: bool): layout.CompileError!void {
     w32 := masm_x64.Width.W32

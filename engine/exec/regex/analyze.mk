@@ -1,7 +1,3 @@
-// Why: Extracts static prefilter hints (`^` start anchor, literal prefix, and required byte) from parsed RegExp trees.
-// What: Internal `Analyze` and spine traversal helpers (`BeginsAnchored`, `PrefixUnits`, `EncodePrefix`, `Required`).
-// How: Walks the mandatory spine of sequences, non-modifier groups, and `min >= 1` quantifiers to guide fast `std.simd` prefiltering in both regex engines.
-
 // What analysis records for the search (13 9.2): a leading `^`, the literal prefix every match starts with, and a
 // byte every match contains. Each is read off the tree's mandatory spine: sequences, groups without modifiers, and
 // quantifiers with min >= 1. Both engines use them.
@@ -133,12 +129,12 @@ ByteRarity(b: u8): u8 {
     if b == 0x2E || b == 0x2D || b == 0x5F || b == 0x2C {
         return 4
     }
-    // Structured punctuation (`/`, `:`, `;`, `?`, `=`, `&`, `+`, `(`, `)`, `[`, `]`, `"`, `'`).
+    // Structured punctuation (`/`, `:`, `;`, `?`, `=`, `&`, `+`, , `[`, `]`, `"`, `'`).
     if b == 0x2F || b == 0x3A || b == 0x3B || b == 0x3F || b == 0x3D || b == 0x26 || b == 0x2B ||
         b == 0x28 || b == 0x29 || b == 0x5B || b == 0x5D || b == 0x22 || b == 0x27 {
         return 5
     }
-    // Rare symbols (`@`, `#`, `$`, `%`, `^`, `*`, `~`, `` ` ``, `{`, `}`, `|`, `\`, `<`, `>`, `!`, control chars).
+    // Rare symbols (`@`, `#`, `$`, `%`, `^`, `*`, `~`, ` , `{`, `}`, `|`, `\`, `<`, `>`, `!`, control chars).
     return 6
 }
 
@@ -186,7 +182,7 @@ IsAsciiLetter(c: u32): bool {
     return (c | 0x20) >= 0x61 && (c | 0x20) <= 0x7A
 }
 
-/// Kind of bytecode-derived SIMD/bitmap prefilter extracted for `jit/rx` (`V3`).
+/// Kind of bytecode-derived SIMD/bitmap prefilter extracted for `jit/rx` .
 export enum PrefilterKind: u8 {
     /// No specialized prefilter beyond `Program.analysis` (`anchored_start` / `prefix` / `required`).
     None
@@ -223,6 +219,22 @@ export struct PrefilterPlan {
     /// True for `AnchorLeadClass` when failing at the back-scanned start guarantees no later start before `anchor_pos`
     /// can match using this anchor (no `OpBackref`, no `OpLook`, unbounded class, `anchor_byte` disjoint from class).
     export skip_on_fail: bool
+    /// True when `jit/rx` can skip forward rescanning of the leading prefix/anchor and jump straight to `anchor_after_pc` .
+    export direct_jump: bool
+    /// Target VM PC after the verified anchor (`direct_jump == true`).
+    export anchor_after_pc: u32
+    /// Number of anchor bytes already consumed past `anchor_pos` for `AnchorLeadClass` (`1` for `OpChar`/1-byte `OpString`, `0` for multi-byte `OpString`).
+    export anchor_advance: u32
+    /// Capture slots written at match-start (`start_byte << 1`) before the anchor (`pre_saves[0..pre_save_count]`).
+    export pre_saves: [4]u32
+    export pre_save_count: u8
+    /// Capture slots written at `anchor_pos << 1` after the leading class (`AnchorLeadClass`, `post_saves[0..post_save_count]`).
+    export post_saves: [4]u32
+    export post_save_count: u8
+    /// Deduplicated pure-ASCII prefix literal branches for `AnchorLit` direct jump, sorted descending by length (`alt_count <= 4`).
+    export alt_bytes: [4][16]u8
+    export alt_lens: [4]u8
+    export alt_count: u8
 }
 
 EmptyPrefilterPlan(): PrefilterPlan {
@@ -238,7 +250,48 @@ EmptyPrefilterPlan(): PrefilterPlan {
         lit_len: 0,
         rare_off: 0,
         skip_on_fail: false,
+        direct_jump: false,
+        anchor_after_pc: 0,
+        anchor_advance: 0,
+        pre_saves: [0; 4],
+        pre_save_count: 0,
+        post_saves: [0; 4],
+        post_save_count: 0,
+        alt_bytes: [[0; 16]; 4],
+        alt_lens: [0; 4],
+        alt_count: 0,
     )
+}
+
+/// Walks pure `OpSave`/`OpJmp` hops from `pc0` up to 8 steps until landing on `target_pc`, recording up to 4 save slots.
+CollectSavePath(p: &Program, pc0: u32, target_pc: u32, saves: mut []u32): (count: u8, ok: bool) {
+    n := p.insts.Len()
+    var pc := pc0
+    var cnt: u8 = 0
+    for _ in 0..9 {
+        if pc == target_pc {
+            return (count: cnt, ok: true)
+        }
+        if Cast[int](pc) >= n {
+            return (count: 0, ok: false)
+        }
+        ins := p.insts[Cast[int](pc)]
+        if ins.op == OpSave {
+            if int(cnt) >= saves.Len() {
+                return (count: 0, ok: false)
+            }
+            saves[int(cnt)] = ins.x
+            cnt +%= 1
+            pc = ins.y
+            continue
+        }
+        if ins.op == OpJmp {
+            pc = ins.x
+            continue
+        }
+        return (count: 0, ok: false)
+    }
+    return (count: 0, ok: false)
 }
 
 /// Follows `OpSave` and `OpJmp` hops from `pc0` up to 8 steps, returning the landing instruction index or `none`.
@@ -326,10 +379,18 @@ TryAnchorLeadClass(p: &Program): ?PrefilterPlan {
     next_pc := SkipMetaOps(p, ins.y) else { return none }
     nins := p.insts[Cast[int](next_pc)]
     var anchor: u8 = 0
+    var anchor_after: u32 = next_pc
+    var anchor_adv: u32 = 0
     if nins.op == OpChar && nins.x < 128 {
         anchor = Trunc[u8](nins.x)
+        anchor_after = nins.y
+        anchor_adv = 1
     } else if nins.op == OpString && nins.z > 0 && Cast[int](nins.x) < p.bytes.Len() && p.bytes[Cast[int](nins.x)] < 128 {
         anchor = p.bytes[Cast[int](nins.x)]
+        if nins.z == 1 {
+            anchor_after = nins.y
+            anchor_adv = 1
+        }
     } else {
         return none
     }
@@ -343,19 +404,29 @@ TryAnchorLeadClass(p: &Program): ?PrefilterPlan {
             break
         }
     }
-    return some(PrefilterPlan(
-        kind: PrefilterKind.AnchorLeadClass,
-        ascii_lo: st.ascii_lo,
-        ascii_hi: st.ascii_hi,
-        has_first_ascii: true,
-        anchor_byte: anchor,
-        min_before: min_cnt,
-        max_before: 0,
-        lit_start: 0,
-        lit_len: 0,
-        rare_off: 0,
-        skip_on_fail: !has_backref_or_look,
-    ))
+    var pre_saves: [4]u32 = [0; 4]
+    var post_saves: [4]u32 = [0; 4]
+    pre_r := CollectSavePath(p, p.start, star_pc, mut pre_saves[..])
+    post_r := CollectSavePath(p, ins.y, next_pc, mut post_saves[..])
+    can_direct := pre_r.ok && post_r.ok && Cast[int](anchor_after) < p.insts.Len()
+    var plan := EmptyPrefilterPlan()
+    plan.kind = PrefilterKind.AnchorLeadClass
+    plan.ascii_lo = st.ascii_lo
+    plan.ascii_hi = st.ascii_hi
+    plan.has_first_ascii = true
+    plan.anchor_byte = anchor
+    plan.min_before = min_cnt
+    plan.skip_on_fail = !has_backref_or_look
+    if can_direct {
+        plan.direct_jump = true
+        plan.anchor_after_pc = anchor_after
+        plan.anchor_advance = anchor_adv
+        plan.pre_saves = pre_saves
+        plan.pre_save_count = pre_r.count
+        plan.post_saves = post_saves
+        plan.post_save_count = post_r.count
+    }
+    return some(plan)
 }
 
 /// Computes a sound pure-ASCII first-byte bitmap over all paths from `p.start` (bounded DFS, zero alloc).
@@ -526,6 +597,233 @@ InsertDagNode(nodes: mut []DagNode, count: mut int, pc: u32, min_len: u32, max_l
     return true
 }
 
+/// True when `lit` appears as a substring of `pfx ++ lit` starting at any offset `0 <= k < pfx.Len`.
+/// Rejecting overlapping prefixes guarantees no later anchor `r10' > r10` can yield an earlier match start .
+LitOccursBeforeAnchor(pfx: []u8, lit: []u8): bool {
+    plen := pfx.Len()
+    llen := lit.Len()
+    for start in 0..plen {
+        var matched := true
+        for j in 0..llen {
+            pos := start + j
+            b := if pos < plen { pfx[pos] } else { lit[pos - plen] }
+            if b != lit[j] {
+                matched = false
+                break
+            }
+        }
+        if matched {
+            return true
+        }
+    }
+    return false
+}
+
+struct LitPathState {
+    pc: u32
+    buf: [16]u8
+    len: u8
+}
+
+/// Attempts to enumerate a finite set (`1..=4`) of pure-ASCII literal prefix strings (`1..=16` bytes each)
+/// reaching `join_pc` from `p.start` with zero backreferences/lookarounds, zero mid-DAG `OpSave`, and zero
+/// anchor overlap (`LitOccursBeforeAnchor`). Deduplicates and sorts strictly descending by length (leftmost match first).
+TryCollectAnchorLitDirect(p: &Program, join_pc: u32, lit: []u8, plan: mut PrefilterPlan): bool {
+    for pi in p.insts {
+        if pi.op == OpBackref || pi.op == OpLook || pi.op == OpLookEnd {
+            return false
+        }
+    }
+    n := p.insts.Len()
+    // Collect `OpSave`/`OpJmp` strictly before the first consuming/branching op.
+    var pre_saves: [4]u32 = [0; 4]
+    var pre_cnt: u8 = 0
+    var entry_pc := p.start
+    var entry_ok := false
+    for _ in 0..9 {
+        if Cast[int](entry_pc) >= n {
+            return false
+        }
+        ins := p.insts[Cast[int](entry_pc)]
+        if ins.op == OpSave {
+            if int(pre_cnt) >= 4 {
+                return false
+            }
+            pre_saves[int(pre_cnt)] = ins.x
+            pre_cnt +%= 1
+            entry_pc = ins.y
+            continue
+        }
+        if ins.op == OpJmp {
+            entry_pc = ins.x
+            continue
+        }
+        entry_ok = true
+        break
+    }
+    if !entry_ok || entry_pc == join_pc {
+        return false
+    }
+
+    var work: [16]LitPathState = [LitPathState(pc: 0, buf: [0; 16], len: 0); 16]
+    var top := 1
+    work[0] = LitPathState(pc: entry_pc, buf: [0; 16], len: 0)
+    var alts: [4][16]u8 = [[0; 16]; 4]
+    var alt_lens: [4]u8 = [0; 4]
+    var alt_cnt := 0
+    var steps := 0
+    for top > 0 {
+        if steps >= 48 {
+            return false
+        }
+        steps += 1
+        top -= 1
+        cur := work[top]
+        if cur.pc == join_pc {
+            if cur.len == 0 {
+                return false
+            }
+            var dup := false
+            for i in 0..alt_cnt {
+                if alt_lens[i] == cur.len {
+                    var eq := true
+                    for k in 0..int(cur.len) {
+                        if alts[i][k] != cur.buf[k] {
+                            eq = false
+                            break
+                        }
+                    }
+                    if eq {
+                        dup = true
+                        break
+                    }
+                }
+            }
+            if !dup {
+                if alt_cnt >= 4 {
+                    return false
+                }
+                if LitOccursBeforeAnchor(cur.buf[0..int(cur.len)], lit) {
+                    return false
+                }
+                alts[alt_cnt] = cur.buf
+                alt_lens[alt_cnt] = cur.len
+                alt_cnt += 1
+            }
+            continue
+        }
+        if Cast[int](cur.pc) >= n {
+            return false
+        }
+        ins := p.insts[Cast[int](cur.pc)]
+        if ins.op == OpJmp {
+            if ins.x <= cur.pc || top >= 16 {
+                return false
+            }
+            var nxt := cur
+            nxt.pc = ins.x
+            work[top] = nxt
+            top += 1
+        } else if ins.op == OpSplit {
+            if ins.x <= cur.pc || ins.y <= cur.pc || top + 2 > 16 {
+                return false
+            }
+            var b2 := cur
+            b2.pc = ins.y
+            var b1 := cur
+            b1.pc = ins.x
+            work[top] = b2
+            work[top + 1] = b1
+            top += 2
+        } else if ins.op == OpChar {
+            if ins.x >= 128 || ins.y <= cur.pc || int(cur.len) >= 16 || top >= 16 {
+                return false
+            }
+            var nxt := cur
+            nxt.buf[int(nxt.len)] = Trunc[u8](ins.x)
+            nxt.len +%= 1
+            nxt.pc = ins.y
+            work[top] = nxt
+            top += 1
+        } else if ins.op == OpString {
+            if !IsPureAsciiLit(p, ins.x, ins.z) || ins.y <= cur.pc || int(cur.len) + Cast[int](ins.z) > 16 || top >= 16 {
+                return false
+            }
+            var nxt := cur
+            for k in 0..Cast[int](ins.z) {
+                nxt.buf[int(nxt.len)] = p.bytes[Cast[int](ins.x) + k]
+                nxt.len +%= 1
+            }
+            nxt.pc = ins.y
+            work[top] = nxt
+            top += 1
+        } else if ins.op == OpStar {
+            // Bounded pure-ASCII `OpChar` repetition (e.g. `s?` in `(?:https?|ftp)://` compiles to `OpStar(OpChar('s'), 0..1)`).
+            info := Cast[int](ins.x)
+            if info < 0 || info + 5 > p.pool.Len() || ins.y <= cur.pc {
+                return false
+            }
+            sop := p.pool[info + 0]
+            val := p.pool[info + 1]
+            min_cnt := p.pool[info + 2]
+            max_cnt := p.pool[info + 3]
+            unbounded := p.pool[info + 4]
+            if unbounded != 0 || sop != u32(OpChar) || val >= 128 || max_cnt < min_cnt || (max_cnt - min_cnt) > 3 {
+                return false
+            }
+            if int(cur.len) + Cast[int](max_cnt) > 16 {
+                return false
+            }
+            variants := Cast[int](max_cnt - min_cnt) + 1
+            if top + variants > 16 {
+                return false
+            }
+            var rep := min_cnt
+            for rep <= max_cnt {
+                var nxt := cur
+                for _ in 0..Cast[int](rep) {
+                    nxt.buf[int(nxt.len)] = Trunc[u8](val)
+                    nxt.len +%= 1
+                }
+                nxt.pc = ins.y
+                work[top] = nxt
+                top += 1
+                rep += 1
+            }
+        } else {
+            return false
+        }
+    }
+    if alt_cnt == 0 {
+        return false
+    }
+    // Sort descending by length (longer prefix = earlier leftmost match start at the same anchor position).
+    for i in 0..alt_cnt {
+        for j in i + 1..alt_cnt {
+            if alt_lens[j] > alt_lens[i] {
+                tmp_b := alts[i]
+                tmp_l := alt_lens[i]
+                alts[i] = alts[j]
+                alt_lens[i] = alt_lens[j]
+                alts[j] = tmp_b
+                alt_lens[j] = tmp_l
+            }
+        }
+    }
+    after_pc := p.insts[Cast[int](join_pc)].y
+    if Cast[int](after_pc) >= n {
+        return false
+    }
+    plan.direct_jump = true
+    plan.anchor_after_pc = after_pc
+    plan.pre_saves = pre_saves
+    plan.pre_save_count = pre_cnt
+    plan.alt_bytes = alts
+    plan.alt_lens = alt_lens
+    plan.alt_count = Trunc[u8](alt_cnt)
+    return true
+}
+
 /// Topological min-pc frontier merger detecting a strict post-dominator ASCII literal (`OpString` len >= 2)
 /// reachable by EVERY path from `p.start` through a bounded pure-ASCII DAG (e.g. `(?:https?|ftp)://`).
 TryAnchorLit(p: &Program, first: (lo: u64, hi: u64, ok: bool)): ?PrefilterPlan {
@@ -545,20 +843,20 @@ TryAnchorLit(p: &Program, first: (lo: u64, hi: u64, ok: bool)): ?PrefilterPlan {
                 if ins0.op == OpString && ins0.z >= 2 && IsPureAsciiLit(p, ins0.x, ins0.z) {
                     s := Cast[int](ins0.x)
                     e := s + Cast[int](ins0.z)
-                    rare := PickRarestLitOff(p.bytes[s..e])
-                    return some(PrefilterPlan(
-                        kind: PrefilterKind.AnchorLit,
-                        ascii_lo: if first.ok { first.lo } else { 0 },
-                        ascii_hi: if first.ok { first.hi } else { 0 },
-                        has_first_ascii: first.ok,
-                        anchor_byte: 0,
-                        min_before: nodes[0].min_len,
-                        max_before: nodes[0].max_len,
-                        lit_start: ins0.x,
-                        lit_len: ins0.z,
-                        rare_off: rare,
-                        skip_on_fail: false,
-                    ))
+                    lit := p.bytes[s..e]
+                    rare := PickRarestLitOff(lit)
+                    var plan := EmptyPrefilterPlan()
+                    plan.kind = PrefilterKind.AnchorLit
+                    plan.ascii_lo = if first.ok { first.lo } else { 0 }
+                    plan.ascii_hi = if first.ok { first.hi } else { 0 }
+                    plan.has_first_ascii = first.ok
+                    plan.min_before = nodes[0].min_len
+                    plan.max_before = nodes[0].max_len
+                    plan.lit_start = ins0.x
+                    plan.lit_len = ins0.z
+                    plan.rare_off = rare
+                    _ = TryCollectAnchorLitDirect(p, pc0, lit, mut plan)
+                    return some(plan)
                 }
             }
         }
@@ -647,7 +945,7 @@ TryAnchorLit(p: &Program, first: (lo: u64, hi: u64, ok: bool)): ?PrefilterPlan {
     return none
 }
 
-/// Extracts the strongest sound SIMD/bitmap prefilter plan directly from compiled bytecode `p` (`V3`).
+/// Extracts the strongest sound SIMD/bitmap prefilter plan directly from compiled bytecode `p` .
 export AnalyzeProgramPrefilter(p: &Program): PrefilterPlan {
     if p.analysis.anchored_start || p.analysis.prefix.Len() > 0 || p.insts.Len() == 0 {
         return EmptyPrefilterPlan()
@@ -660,19 +958,12 @@ export AnalyzeProgramPrefilter(p: &Program): PrefilterPlan {
         return plan
     }
     if first.ok {
-        return PrefilterPlan(
-            kind: PrefilterKind.FirstAscii,
-            ascii_lo: first.lo,
-            ascii_hi: first.hi,
-            has_first_ascii: true,
-            anchor_byte: 0,
-            min_before: 0,
-            max_before: 0,
-            lit_start: 0,
-            lit_len: 0,
-            rare_off: 0,
-            skip_on_fail: false,
-        )
+        var plan := EmptyPrefilterPlan()
+        plan.kind = PrefilterKind.FirstAscii
+        plan.ascii_lo = first.lo
+        plan.ascii_hi = first.hi
+        plan.has_first_ascii = true
+        return plan
     }
     return EmptyPrefilterPlan()
 }

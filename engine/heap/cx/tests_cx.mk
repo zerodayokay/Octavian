@@ -1,7 +1,3 @@
-// Why: verifies that `Cx` matches its frozen 208-byte ABI offsets and that upward hook structs default and dispatch safely.
-// What: tests for `CxSize` and `Off*` layout constants, default flags, `HeapHooks`, `VerifyHooks`, `ChecksHooks`, `AtomicsHooks`, and `PublishHooks`.
-// How: asserts field offsets in declaration order against expected byte positions and exercises callback dispatch and unset defaults.
-
 import word
 
 // The number of Cx fields with a size (the zero-size `nosend` marker is not one).
@@ -16,7 +12,7 @@ test "cx CT1: 208 bytes, every field at its frozen offset, packed in declaration
         OffCageBase, OffRealm, OffVmSp, OffVmLimit, OffJsDepth, OffJsDepthLimit, OffVmBase, OffExitFp, OffExitPc,
         OffTierBudget, OffSatbCursor, OffAllocTop, OffAllocLimit, OffBarrierState, OffLumenPc, OffCodeTable,
         OffShapeTable, OffLumenFp, OffSatbLimit, OffStackLimit, OffEntryTop, OffPending, OffCollectDue,
-        OffReserved168, OffAgentId, OffFlags, OffStress, OffObjectState, OffHooks, OffCode,
+        OffMegaPropTable, OffAgentId, OffFlags, OffStress, OffObjectState, OffHooks, OffCode,
     ]
     frozen: [CxFieldCount]int = [
         0, 8, 16, 24, 32, 36, 40, 48, 56, 64, 72, 80, 88, 96, 100, 104, 112, 120, 128, 136, 144, 152, 160, 168, 176,
@@ -27,7 +23,7 @@ test "cx CT1: 208 bytes, every field at its frozen offset, packed in declaration
     wu := SizeOf[uint]()
     widths: [CxFieldCount]int = [
         w64, wu, w64, w64, w32, w32, wu, wu, wu, wu, wu, wu, wu, w32, w32, wu, wu, w64, wu, w64, wu,
-        SizeOf[word.Value](), w64, w64, w32, w32, w32, w32, wu, wu,
+        SizeOf[word.Value](), w64, wu, w32, w32, w32, w32, wu, wu,
     ]
     var at := 0
     for i in 0..CxFieldCount {
@@ -61,7 +57,7 @@ TestCheckShapeHook(ctx: uint, id: u32): u32 {
 
 TestRecordShapeChecksum(ctx: uint, shape_id: u32, sum: u64) {
     // The test's context word names nothing; the recorder only checks what it is handed.
-    // INVARIANT cx-hook-record: the test hands Record exactly these words, so a dispatch that loses one fails here.
+    // INVARIANT : the test hands Record exactly these words, so a dispatch that loses one fails here.
     Assert(ctx == 0x9999 && shape_id == 1 && sum == 0x1234_5678)
 }
 
@@ -96,7 +92,7 @@ test "cx defaults flags and the heap and verify hooks" {
     Assert(c.entry_top == 0)
     Assert(c.pending == word.Undefined)
     Assert(c.collect_due == 0)
-    Assert(c.reserved168 == 0)
+    Assert(c.mega_prop_table == 0)
     Assert(c.agent_id == 0)
     Assert(c.flags == 0)
     Assert(c.stress == 0)
@@ -112,7 +108,7 @@ test "cx defaults flags and the heap and verify hooks" {
     Assert((FlagIntegrity & FlagNoCollect) == 0)
     Assert((FlagReserved2 & FlagChecking) == 0)
 
-    // The hooks block itself is `oct_heap.trusted`'s (it names the agent's views); its heap and verify parts are here.
+    // The hooks block itself is oct_heap.trusted's (it names the agent's views, ); its heap and verify parts are here.
     var hb := TestHookParts(
         heap: HeapHooks(ctx: 0, on_index_block: none, run_helpers: none, retire_code: none, trace_c_host: none, describe_cell: none),
         verify: NoVerifyHooks,
@@ -139,7 +135,7 @@ test "cx defaults flags and the heap and verify hooks" {
         Assert(false)
     }
 
-    // `VerifyHooks` entries dispatch with their context word; an unset entry yields none or passes.
+    // VerifyHooks' entries dispatch with their context word; an unset entry yields none or passes .
     hb.verify.check_object = some(TestCheckObjectHook)
     if sum := hb.verify.InvokeShapeChecksum(0x00AA) {
         Assert(sum == (0x5678 ^ 0x00AA))
@@ -151,7 +147,7 @@ test "cx defaults flags and the heap and verify hooks" {
     hb.verify.check_shape = some(TestCheckShapeHook)
     Assert(hb.verify.InvokeCheckShape(256) == CheckPassed)
     Assert(hb.verify.InvokeCheckShape(7) == InvariantCode(0x53, 13))
-    // A failure code names its invariant: 'S' 13 packs to 0x530D and never collides with `CheckPassed`.
+    // A failure code names its invariant: 'S' 13 packs to 0x530D and never collides with CheckPassed .
     Assert(InvariantCode(0x53, 13) == 0x530D && InvariantCode(0x41, 0) != CheckPassed)
     empty := NoVerifyHooks
     Assert(empty.InvokeShapeChecksum(1).IsNone() && empty.InvokeCheckObject(1) == CheckPassed && empty.InvokeCheckShape(1) == CheckPassed)
@@ -161,7 +157,7 @@ test "cx defaults flags and the heap and verify hooks" {
     ch.Record(1, 0x1234_5678)
     NoChecksHooks.Record(1, 0)
 
-    // `AtomicsHooks` default to `AtomicsTypeError` for wait/notify/waitAsync and mutex/condition hooks and support custom callbacks plus pause flag.
+    // AtomicsHooks default to AtomicsTypeError for wait/notify/waitAsync and mutex/condition hooks and support custom callbacks + pause flag (L6-04, L6-12).
     Assert(NoAtomicsHooks.InvokeWait(1, 0, false, 0, false, 0.0) == AtomicsTypeError)
     nr0 := NoAtomicsHooks.InvokeNotify(1, 0, 1)
     Assert(nr0.status == AtomicsTypeError && nr0.woken == 0)

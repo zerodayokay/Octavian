@@ -2,6 +2,36 @@
 
 All notable user-facing changes to Octavian are documented here.
 
+## 0.3.0
+
+### Beating standalone non-Node V8 `d8` (`16.1.74`) on warmed, cold, and Peak RSS
+
+Measured on an idle Ryzen 7 9800X3D against Google's official standalone Win64 release of **V8 `d8 16.1.74`** (zero Node.js overhead, **0 parity errors**, **0 new `unsafe` blocks** — 90 total across 14 perimeter modules):
+
+- **Warmed steady-state (15 in-process kernels):** **`0.807x` V8 `d8` geometric mean (`1.24x` faster overall)** — winning **7 of 15** kernels outright (`alloc-object` **`4.50x` faster**, `closure` **`2.18x`**, `prop-get-mono` **`1.80x`**, `arith-int` **`1.64x`**, `json-keys` **`1.51x`**, `prop-get-mega` **`1.39x`**, `try-catch` **`1.16x`**), tying **3** (`arith-double`, `prop-get-miss`, `prop-set`), staying within `1.15x`–`1.27x` on the remaining 5 (`rx-exec`, `array-index`, `call`, `prop-get-poly`, `string-concat`), and using **lower Peak RSS on all 15 of 15 kernels** (`18.5–54.5 MiB` vs `32.2–73.2 MiB`).
+- **Cold CLI wall-clock (16 workloads):** **`0.547x` V8 `d8` geometric mean (`1.83x` faster overall)** — a **16 / 16 clean sweep** (`1.18x`–`3.23x` faster on every single workload), with lower Peak RSS on 15 of 16 workloads (`11.0–32.1 MiB` on core + RegExp + startup).
+- **Variable-input & real-world harnesses (`oct_bench run warm`):** Changing-input `call` drops to **`0.078 ms`** vs V8 `d8` `0.076 ms` (`1.03x`), and held-out Acorn `8.19.0` parsing improves to **`0.258 ms`** (from `0.383 ms`).
+
+### Helios O2 optimizing JIT & x86-64 backend
+
+- **Live Partial Escape Analysis (`LiveEnablePea = true`):** Promotes loop-carried virtual object phis (including duplicate sibling phis and `FrameState`-only `Poll`/`Guard` uses with exact CFG reachability), clears dead multi-predecessor `before_term_test` sentinel merges cleanly, and rematerializes escaped objects on deoptimization with exact `===` identity preservation (`alloc-object`: **`0.167 ms`**, `4.50x` faster than V8 `d8`).
+- **Zero-spill property, array & loop optimizations:**
+  - Single-block inline compare-and-load `Op.LoadPropPoly` and 2-way set-associative `Op.LoadPropMega` (`Rep.Index32` receiver, 4096-entry cache-line-aligned `mega_props` table, prologue `const_realm_id` + `CxMegaPropTable` guard, Way 1 realm-mismatch fallback, zero `r11` clobber on hit).
+  - Block-local GPR and slot-backed `r11` `ElemBase` caching preserved across `ExitIf`, `Exit`, `LoadPropPoly`, `LoadPropMega`, `TagGuard3Op`, and in-place `CheckedTarget` arithmetic (`PipeTryEmitCheckedInPlace` with cold two's-complement inverse overflow restoration).
+  - Lazy exit rematerialization of single-block FrameState-only `BoxIndex`/`BoxInt32` in cold per-exit trampolines (`PipeAnalyzeLazyBoxes`/`PipeEmitLazyExitStub`).
+  - Max-1-deopt `CheckKind.Unreached` exits for unpopulated cold `Prop`/`KeyedProp` ICs; `NewArrayFromRun` specialization to `KindPackedRef32` / `KindPackedInt32`; `LoptUnroll` 4x unrolling with single latch `Poll`; `LoptLicm` `IndexClamp` hoisting + wrapping 32-bit recurrence reassociation; `LoptOverflow` multiply bounds & `-0` proofs; `imul 3/5/9 -> lea` lowering; scoped pure-op GVN, `CaptureCellValue` scalar promotion, and `Select` / `UnboxIndex(BoxIndex)` / `StringLength(StringConcat)` folds.
+
+### Halo GC pacing & SIMD JSON turbo
+
+- **Adaptive nursery & large-object GC pacing:** Survival-guarded `Nursery.AdaptForPause` (`> 50‰` or `>= 256 KiB` live keeps a `16x` working-set floor), `LargeTriggerMinBytes = 8 MiB` wired into `OldCycle.DueWithLarge`, single-safepoint large-triggered old-space mark+sweep drain, and a bounded `10 MiB` committed free-run cache in `LargeAllocator` (with pre- and post-coalesce AL6 decommit checks and automatic `ReleaseUnused` on span miss) — eliminating steady-state OS page faults and cutting `json-keys` warmed Peak RSS from `277.5 MiB` down to **`54.5 MiB`** (`18.7 MiB` smaller than V8 `d8`).
+- **Persistent JSON caches & bulk barriers:** Agent-persistent `JsonParseCache` / `JsonStringifyCache` guarded by tear-free `OldCycle.PublicShapeEpoch()`, LIFO scratch-frame input reuse (`<= 524 KiB`), direct open-nursery cell writers (`AllocFastObj16/64`, `NewFlatTrustedAscii`), 64-bit SWAR `QuoteStringFast`, and bulk write-barrier `MaterializeChunkedArray` (`json-keys`: **`56.0 ms`** warmed / **`89.55 ms`** cold, beating V8 `d8` on both).
+
+### RegExp JIT, strings & real-world OO JS
+
+- **Direct `InstCallShim` RegExp pipeline:** Lifts 3-arg `%RegExp.prototype%.{exec,test}` calls as `InstCallShim` (`HeliosClusterRegExpDirect`) with cycle-safe direct register args, `Realm`-cached native `fn_index` checks, unified `LiveRxStackMicroCap = 16`, `{0,1}` quantifier `OpSplit` lowering (plus `/v` `Tree.Nullable` fix for `\q{}`), validated `simd.IndexByte` hit-offset forwarding (`ExecFlagHasReqHit` / `StateFlagHasHit`), CS38-clean non-collecting `NurseryRefillCap` eliminating 32 KiB block-boundary double regex executions, VEX-128 `< 32B` SIMD byte scanning, single `vzeroupper`, and inline ASCII `KindGive` backtracking.
+- **Straight-line `StringConcat`:** Out-of-line cold/slow paths (`ctx.str_slows`), 1-branch ASCII `FormRope + FormFlat` header check, `Rep.Index32`-guarded zero-ext elision, 0 `Const64` pool loads, and inline 32B (`<= 8B`) / 40B (`9..12B`) short `FormFlat + FormFlat` nursery bump allocation.
+- **Real-world OO JS & PGO training:** 512-property fast prototype shapes (`DictMaxProtoChainProperties = 512`) with matching 512-key O(1) own-key hash tables, inline ASCII `String.prototype.charCodeAt` via `Op.StringCodeUnit` (with non-ASCII WTF-8 fallback fix), 2-hop intrinsic & `LowHostProtoBit` user-prototype loads, JIT-tiered `[[Construct]]` for compiled Helios constructors, 64-entry shape-keyed `ForInEnumCache`, live Glint restoration on non-OSR `LiveMaxHeliosExits`, and JSON/RegExp/OO-lexer training in `tools/pgo-build.ps1`.
+
 ## 0.2.0
 
 ### Warmed steady-state throughput leap (`5.46x` -> `1.505x` V8)

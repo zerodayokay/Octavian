@@ -1,7 +1,3 @@
-// Why: young nursery allocations must be scavenged at agent safepoints, promoting aged survivors and keeping the remembered set and old-space assists coherent.
-// What: Nursery.Collect, Nursery.CollectWithLiveHelios, Nursery.CollectWithPublish, Nursery.Alloc, Nursery.Safepoint, NurseryParts, NurseryRoots, Flagged, and stress-mode constants.
-// How: closes the open nursery block, drains SATB buffers if marking is active, forwards roots and remembered cells via Cheney copying, promotes pinned blocks in place, rebuilds remembered sets, and adapts nursery capacity to bound pauses.
-
 import barrier
 import cage
 import cx
@@ -11,17 +7,17 @@ import trusted
 import tuning
 import word
 
-// A nursery collection pause of the owning agent at one of its safepoints.
+// A nursery collection (02-heap.md NU1 to NU4, RT1, BR3, BR6, ML5; 11 CT3.1, CT3.5, CT6.3): a pause of the owning
 // agent at one of its safepoints. In order: the CT6.3 check; the open block's tail filled and every nursery block
 // condemned; the remembered set gathered (BR3: listed cells, carded stores' dirty lines, dirty blocks' remembered
 // cells); then the roots of NU2 forwarded (the VM stack through the one walk, `cx.pending`, the source's handles and
 // `Global`s, the trusted remembered list, the remembered cells) and Cheney's loop run to its end; the source's rewrite
 // hook; pinned blocks promoted in place; NU4's rebuild of the remembered set and the trusted remembered list; the
 // condemned blocks freed; the last survivor block left open for the mutator; NU1's size adapted.
-// While the agent's old space is marking, the pause first drains the SATB buffers into the marker, so
-// no entry outlives the cell it names, and promoted cells are placed black.
+// While the agent's old space is marking (L2-05), the pause first drains the SATB buffers into the marker (BR3), so
+// no entry outlives the cell it names, and promoted cells are placed black (OS7, NU6).
 
-/// Stress `gc-every-alloc` bit: every allocation collects first.
+/// HV2's `gc-every-alloc`: every allocation collects first (17 7.1; bit 0 of `oct_checking.stress`'s table, ).
 export const StressGcEveryAlloc: u32 = 1 << 0
 /// HV1 after every collection: the frame loop's safepoint runs the agent's verifier after each nursery collection it
 /// runs (bit 1, `verify-heap`; `octavian`'s `Env.after_collect`).
@@ -52,7 +48,7 @@ export view struct NurseryParts {
     export layouts: Layouts
     /// The object-state record whose T13 cursor cache names strings by index; cleared by every collection.
     export state: ?&AgentObjectState
-    /// The agent's old-space cycle: its worklist takes the SATB drain at every pause's start.
+    /// The agent's old-space cycle (OS2, L2-05): its worklist takes the SATB drain at every pause's start (BR3).
     export cycle: mut OldCycle
     /// The agent's large-object allocator, whose unmarked cells the final pause frees (OS8, AL6).
     export large: mut LargeAllocator
@@ -96,7 +92,7 @@ impl barrier.RootVisitor for RemGather {
     }
 }
 
-/// Sets nursery capacity to `blocks` (clamped to 8..512) and fixes it (`--nursery=<blocks>`): no adaptation after.
+/// Sets NU1's capacity to `blocks` (held to 8..512) and fixes it (`--nursery=<blocks>`, ): no adaptation after.
 export Nursery.FixCapacity(mut self, blocks: u32) {
     self.capacity = ClampBlocks(blocks)
     self.fixed = true
@@ -123,7 +119,7 @@ ClampBlocks(blocks: u32): u32 {
 }
 
 /// Runs a nursery collection (NU2 to NU4) with scratch lists in `a`. Fails, having moved nothing, inside a no-collect
-/// window and once the agent's integrity flag is set. A broken VM stack or a failed scratch push
+/// window (CT6.3) and once the agent's integrity flag is set ( (R5)). A broken VM stack or a failed scratch push
 /// leaves from-space allocated and sets the flag, so no later collection runs and the agent ends at its next
 /// allocation slow path (BR2 (d)); it is reported in `broken`.
 export Nursery.Collect[S: RootSource](mut self, a: &Arena, p: mut NurseryParts, r: mut NurseryRoots[S]): CannotCollect!CollectStats {
@@ -279,6 +275,12 @@ Nursery.CollectWithMode[S: RootSource](
         p.agent_cx.flags = p.agent_cx.flags | cx.FlagIntegrity
     }
     ClampForStress(mut *p.agent_cx)
+    self.last_survived_bytes = stats.survived_bytes
+    self.last_survival_per_mille = if stats.from_blocks == 0 {
+        0
+    } else {
+        (stats.survived_bytes *% 1000) / (u64(stats.from_blocks) *% cage.BlockSize)
+    }
     self.Adapt(stats.survived_bytes, stats.from_blocks)
     self.collections = self.collections +% 1
     p.agent_cx.collect_due = DueAfterCollection(p.agent_cx.stress)
@@ -378,7 +380,7 @@ Nursery.CopyAll[S: RootSource](
         }
     } else {
         _ = ScanVmStack(&*p.agent_cx, mut *r.vs, r.code_table, mut cp) else {
-            // A broken stack was not walked to its end: some roots kept their from-space words.
+            // A broken stack (L2-15's errors) was not walked to its end: some roots kept their from-space words.
             cp.broken = true
         }
     }
@@ -406,7 +408,7 @@ Nursery.CopyAll[S: RootSource](
 
 /// NU3's in-place promotion: each block holding a pinned survivor becomes old-private (IM2) and is registered in
 /// `old.all_blocks` so later sweeps and agent teardown reclaim it, its live cells get start bits (IM4) and `barrier`
-/// and its mark bitmap, which listed them, is cleared. Dead cells are holes for the sweeper.
+/// (O3), and its mark bitmap, which listed them, is cleared. Dead cells are holes for the sweeper (L2-06).
 PromotePinned(bt: mut trusted.BlockTable, old: mut OldAllocator, c: &cage.Cage, owner: u32, pinned: []u32): bool {
     var ok := true
     for idx in pinned {
@@ -493,7 +495,7 @@ Nursery.TakeSurvivorBlocks(mut self, p: mut NurseryParts, to_blocks: []u32, to_t
 const NurseryChurnMaxBlocks: u32 = 256
 
 /// NU1's adaptation, by survival and pause headroom: doubles a nursery whose survivors passed 10% of its bytes,
-/// grows up to 256 blocks (8 MiB) under rapid low-survival churn when pauses remain <= 0.5 ms, and halves an
+/// grows up to 128 blocks (4 MiB) under rapid low-survival churn when pauses remain <= 0.5 ms, and halves an
 /// oversized nursery whose survivors stayed under 1% (within 8..512 blocks); a fixed size stays.
 Nursery.Adapt(mut self, survived: u64, from_blocks: u32) {
     if self.fixed || from_blocks == 0 {
@@ -541,7 +543,7 @@ export Nursery.Alloc[S: RootSource](
     return try self.AllocSlow(a, mut *p, mut *r, size_bytes, shape_id, aux8, gc_bits)
 }
 
-/// Slow path of `Alloc`. A flagged agent's fails: its heap is not collected again, and the agent
+/// AL3's slow path of `Alloc`. A flagged agent's fails ( (R5)): its heap is not collected again, and the agent
 /// ends at this allocation.
 Nursery.AllocSlow[S: RootSource](
     mut self,
@@ -565,7 +567,7 @@ Nursery.AllocSlow[S: RootSource](
         // The collection clamped the limit again; this allocation bumps within the open block.
         self.RestoreLimit(mut *p)
     }
-    // The old space's duties at the slow path: cycle trigger, marking assists, and on-demand sweeping.
+    // The old space's duties at the slow path: OS1's trigger, marking assists, on-demand sweeping (L2-05, L2-06).
     if self.DriveOldSpace(a, mut *p, mut *r) {
         self.RestoreLimit(mut *p)
     }
@@ -638,7 +640,7 @@ Nursery.RestoreCursorLimit(&self, c: &cage.Cage, agent_cx: mut cx.Cx) {
     }
 }
 
-/// Stress `nursery-every-safepoint`: a safepoint of a stressed agent runs a nursery collection. Returns
+/// HV2's `nursery-every-safepoint`: a safepoint of a stressed agent runs a nursery collection (17 7.1). Returns
 /// whether one ran.
 export Nursery.Safepoint[S: RootSource](mut self, a: &Arena, p: mut NurseryParts, r: mut NurseryRoots[S]): bool {
     if (p.agent_cx.stress & StressNurseryEverySafepoint) == 0 {

@@ -1,7 +1,3 @@
-// Why: live JIT tiering must respect lockdown, execute Glint/OSR/Helios/Regex JIT under moving GC, and work in spawned agents.
-// What: tests for lockdown tier refusal, multi-function Helios O1/O2 execution and deopt, live Regex JIT, Glint+OSR parity and GC stress, and SpawnAgent live tiering.
-// How: exercises child processes and in-process Cluster.Enter runs with Validate GC and HV1 checks enabled.
-
 import oct_exec.regex
 import oct_exec.runtime
 import oct_front.prism.regexp
@@ -196,7 +192,8 @@ TierLiveBuildGuardGraph(a: &Arena, g: mut helios_ir.Graph, arity: u16, regs: u16
     fs0 := try g.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, values[..])
     c_exp := try g.AddImm(b0, helios_ir.Op.ConstTagged, helios_ir.Rep.Tagged, word.BoxInt32(expect), helios_ir.NoInputs)
     eq := try g.Add(b0, helios_ir.Op.TaggedEq, helios_ir.Rep.Bit, [arg0, c_exp][..])
-    chk := try g.AddImm(b0, helios_ir.Op.Guard, helios_ir.Rep.None, u64(u8(helios_ir.CheckKind.Int32)), [eq][..])
+    chk := try g.Add(b0, helios_ir.Op.Guard, helios_ir.Rep.None, [eq][..])
+    try g.SetCheckKind(chk, helios_ir.CheckKind.Int32)
     try g.SetFrameState(chk, fs0)
     try g.SetSite(chk, 0, 0)
     c_ret := try g.AddImm(b0, helios_ir.Op.ConstTagged, helios_ir.Rep.Tagged, word.BoxInt32(ret_val), helios_ir.NoInputs)
@@ -257,7 +254,7 @@ TierLiveCheckDeopt(w: mut Inside, stage: mut int): bool {
 
     *stage = 7
     // 2. O2 guard fail inside JS caller holding live nursery object `boxed`:
-    //    wrapCall(o2Add, 1.5) -> Exit + nursery GC + HV1 -> ResumeInRay -> 14.5 + 11 = 25.5!
+    // wrapCall(o2Add, 1.5) -> Exit + nursery GC + HV1 -> ResumeInRay -> 14.5 + 11 = 25.5!
     flt := w.Eval("tier-live.js", "wrapCall(o2Add, 1.5);") else { return false }
     side := w.Eval("tier-live.js", "side;") else { return false }
     bv := w.Eval("tier-live.js", "boxed.v;") else { return false }
@@ -271,8 +268,8 @@ TierLiveCheckDeopt(w: mut Inside, stage: mut int): bool {
 
     *stage = 9
     // 3. Selective dependency invalidation: invalidate c_arr (o2Add) while c_obj (o1Add) stays valid.
-    //    o2Add sees DepInvalid in DependencyTest and detours directly to EnterRay without hitting Exit;
-    //    o1Add keeps DepValid and stays on compiled O1 fast path.
+    // o2Add sees DepInvalid in DependencyTest and detours directly to EnterRay without hitting Exit;
+    // o1Add keeps DepValid and stays on compiled O1 fast path.
     _ = TierSetGcPolicy(&w.env, false, false)
     if !w.env.realm.InvalidateAssumption(c_arr, 1) {
         return false

@@ -1,7 +1,3 @@
-// Why: Computes flat/slice byte `Span`s, validates WTF-8 strings on construction, and allocates private flat string cells.
-// What: `Span`, `Cells.FlatSpan`, `Cells.SpanIn`, `Cells.SpanOf`, `Cells.ValidSpan`, and `StrHeap.NewFlat`.
-// How: Validates host bytes as canonical WTF-8 and checks `tuning.StringMaxUnits` before allocating flat cells, zeroing tail padding and setting ASCII/UTF-8 summary flags.
-
 import std.build
 import tuning
 
@@ -46,7 +42,7 @@ export Cells.ValidSpan(&self, s: Span): bool {
     return Valid(b)
 }
 
-/// T9's checked-build validator, run on every string a constructor makes.
+/// T9's checked-build validator, run on every string a constructor makes .
 Cells.CheckCreated(&self, idx: u32) {
     if build.Profile != build.ProfileKind.Release {
         if span := self.SpanOf(idx) {
@@ -106,6 +102,32 @@ WriteLeU32(dst: mut []u8, off: int, v: u32) {
     dst[off + 3] = Trunc[u8](v >> 24)
 }
 
+/// Packs 8 contiguous bytes `b[from..from+8]` little-endian into a single `u64` (LLVM folds to 1 load on x86-64).
+PackLeU64Full(b: []u8, from: int): u64 {
+    return u64(b[from]) |
+        (u64(b[from + 1]) << 8) |
+        (u64(b[from + 2]) << 16) |
+        (u64(b[from + 3]) << 24) |
+        (u64(b[from + 4]) << 32) |
+        (u64(b[from + 5]) << 40) |
+        (u64(b[from + 6]) << 48) |
+        (u64(b[from + 7]) << 56)
+}
+
+/// Packs `b[from..from+len]` (`0 <= len <= 8`) little-endian into a `u64` with zero upper padding bytes.
+PackLeU64Tail(b: []u8, from: int, len: int): u64 {
+    if len == 8 {
+        return PackLeU64Full(b, from)
+    }
+    var w: u64 = 0
+    var i := len - 1
+    for i >= 0 {
+        w = (w << 8) | u64(b[from + i])
+        i -= 1
+    }
+    return w
+}
+
 /// Makes a private flat string of pure ASCII bytes `b` (all bytes < 0x80), skipping redundant `Valid` and `Summarize`
 /// passes while enforcing T10's length limit and asserting T9 in non-Release builds.
 export StrHeap.NewFlatTrustedAscii(mut self, b: []u8): StrError!u32 {
@@ -120,28 +142,65 @@ export StrHeap.NewFlatTrustedAscii(mut self, b: []u8): StrError!u32 {
     size := FlatCellSize(n)
     placed := try self.AllocPrivate(size, FormFlat, FlagAscii | FlagUtf8, 0)
     idx := placed.idx
-    cl := self.Cells()
     n32 := Trunc[u32](n)
-    // Tiny flat strings (<= 8 bytes, fixed 32-byte cell): 24-byte stack pack, 1 HV4 check.
-    if b.Len() <= 8 {
+    blen := b.Len()
+    // Direct open-nursery-block fast path for short ASCII strings (<= 40 bytes): zero stack pack zeroing,
+    // zero byte-by-byte WriteLeU32, zero double copy, and zero BlockTable.GetDesc lookups.
+    open := self.nursery.OpenBlock()
+    if !placed.old && open != 0 && (idx >> 12) == open && blen <= 40 {
+        bounds := self.nursery.OpenBounds(&*self.agent_cx)
+        c := self.c
+        if blen <= 8 {
+            w := PackLeU64Tail(b, 0, blen)
+            if c.InitWord1(bounds, idx, FixedCellBytes, n32, 0) &&
+                c.InitValueSlot(bounds, idx, FixedCellBytes, OffByteLen, u64(n32)) &&
+                c.InitValueSlot(bounds, idx, FixedCellBytes, OffData, w) {
+                self.Cells().CheckCreated(idx)
+                return idx
+            }
+        } else if c.InitWord1(bounds, idx, size, n32, 0) &&
+            c.InitValueSlot(bounds, idx, size, OffByteLen, u64(n32)) {
+            var ok := true
+            var pos := 0
+            var off := OffData
+            for pos + 8 <= blen {
+                if !c.InitValueSlot(bounds, idx, size, off, PackLeU64Full(b, pos)) {
+                    ok = false
+                    break
+                }
+                pos += 8
+                off = off +% 8
+            }
+            if ok && pos < blen {
+                ok = c.InitValueSlot(bounds, idx, size, off, PackLeU64Tail(b, pos, blen - pos))
+            }
+            if ok {
+                self.Cells().CheckCreated(idx)
+                return idx
+            }
+        }
+    }
+    cl := self.Cells()
+    // Fallback for non-open-nursery / spilled cells (<= 8 bytes, fixed 32-byte cell): 24-byte stack pack, 1 HV4 check.
+    if blen <= 8 {
         var pack: [24]u8 = [0; 24]
         WriteLeU32(mut pack[..], 0, n32)
         WriteLeU32(mut pack[..], 8, n32)
-        for i in 0..b.Len() {
+        for i in 0..blen {
             pack[16 + i] = b[i]
         }
         _ = cl.bt.CellWriteBytes(cl.c, idx, FixedCellBytes, 8, pack[0..24])
         cl.CheckCreated(idx)
         return idx
     }
-    // Short flat strings (9..40 bytes, cell <= 64 bytes): write header words 1-2, data bytes, and zero tail in ONE
+    // Fallback for short flat strings (9..40 bytes, cell <= 64 bytes): write header words 1-2, data bytes, and zero tail in ONE
     // checked `CellWriteBytes` call (1 HV4 check instead of 6).
-    if b.Len() <= 40 {
+    if blen <= 40 {
         var pack: [56]u8 = [0; 56]
         WriteLeU32(mut pack[..], 0, n32)
         WriteLeU32(mut pack[..], 8, n32)
-        if b.Len() > 0 {
-            (mut pack[16..16 + b.Len()]).CopyFrom(b)
+        if blen > 0 {
+            (mut pack[16..16 + blen]).CopyFrom(b)
         }
         body_len := Cast[int](size -% 8)
         _ = cl.bt.CellWriteBytes(cl.c, idx, size, 8, pack[0..body_len])

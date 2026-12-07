@@ -1,11 +1,4 @@
-// Why: drives end-to-end Helios O1/O2 compilation from IR or Lumen bytecode through
-// optimization, allocation, selection, verification, and x86-64 machine code emission.
-// What: ExitSuppressLedger*/ExitShapeSaved*, CompilePipelineOptions, PipeGlobalSetFast,
-// CompilePipelineSpectreOptions, CompiledPipelineCode, and core pipeline drivers.
-// How: steps front-end/O2/LSRA/IselRun passes under a budget, checks VerifyAlloc and
-// VerifyJ27, encodes blocks/exits/cold stubs with masm, and builds SmapBuild stack maps.
-
-// End-to-end Helios x86-64 compilation pipeline:
+// End-to-end Helios x86-64 compilation pipeline (engine docs 3, 5, 6, 8.3; ):
 // Lumen bytecode (`helios.CompileInput`) or IR `Graph` -> stepped `HeliosO1Pipeline` / `HeliosO2PipelineWith` ->
 // `IselRun` -> `verify_rel` (`VerifyAlloc`, `VerifyJ27`) -> `ExitEncode` -> `masm` frame + x86-64 machine encoding +
 // `SmapBuild` stack-map table. Macro expansions live in `compile_macros.mk`, `compile_macros_ops.mk`,
@@ -22,7 +15,7 @@ import oct_platform.cpu
 import verify_rel
 
 /// Bit 31 set in the exit shim's descriptor argument when a `Shape` guard's A-22 exit-stub check already found
-/// the failing shape is agent-local to a different agent and must record nothing in the site's ledger.
+/// the failing shape is agent-local to a different agent and must record nothing in the site's ledger (12 5.9, ).
 export const ExitSuppressLedgerBit: u8 = 31
 
 /// Mask form of `ExitSuppressLedgerBit` (`0x8000_0000`).
@@ -73,7 +66,7 @@ export CompilePipelineOptions.Default(mode: helios.PipelineMode, abi: helios_ir.
     )
 }
 
-/// Fast inline hint for a non-configurable, writable, non-accessor `Mutable` `SetGlobal` `CallGeneric` site (``).
+/// Fast inline hint for a non-configurable, writable, non-accessor `Mutable` `SetGlobal` `CallGeneric` site .
 export struct PipeGlobalSetFast {
     export op_code: u32
     export ins_pc: u32
@@ -85,7 +78,7 @@ export struct PipeGlobalSetFast {
 
 const PipeNoGlobalSets: [0]PipeGlobalSetFast = []
 
-/// Extended compilation options adding Spectre bounds-check index masking.
+/// Extended compilation options adding Spectre bounds-check index masking (`07 12.2`, `L8-06`).
 export struct CompilePipelineSpectreOptions {
     export base: CompilePipelineOptions
     export spectre_index_mask: bool
@@ -148,12 +141,50 @@ struct PipeJsSlow {
     inst: u32
 }
 
+// FrameState-only `BoxInt32`/`BoxIndex` sunk out of its hot block into per-exit cold rematerialization stubs .
+struct PipeLazyBox {
+    box_inst: u32
+    a_vreg: helios_ir.Vreg
+    d_vreg: helios_ir.Vreg
+    d_loc: helios_ir.Location
+    tag_hi: u64
+}
+
+struct PipeLazyExitItem {
+    a_loc: helios_ir.Location
+    d_loc: helios_ir.Location
+    tag_hi: u64
+}
+
+struct PipeLazyExitStub {
+    label: masm_x64.Label
+    target: masm_x64.Label
+    is_shape: bool
+    items_at: int
+    items_len: int
+}
+
+// Cold overflow-restore stub for `PipeTryEmitCheckedInPlace` : restores original 32-bit `d_gpr` via exact
+// two's-complement inverse (`sub`/`add`) before jumping to `target`, eliminating `r11` clobber on the hot path.
+struct PipeCheckedFixup {
+    label: masm_x64.Label
+    target: masm_x64.Label
+    d_gpr: masm_x64.Gpr
+    inv_op: masm_x64.AluOp
+    is_imm: bool
+    is_neg: bool
+    imm: i32
+    b_loc: helios_ir.Location
+}
+
 // Mutable emission context shared across `compile_pipeline.mk` and `compile_macros*.mk`.
 view struct PipeEmitCtx {
     g: &helios_ir.Graph
     f: &helios_ir.MachFunc
     al: &helios_ir.MachAlloc
     opts: CompilePipelineOptions
+    const_realm_id: u32
+    mega_table_guarded: bool
     global_sets: []PipeGlobalSetFast
     exits: &helios.ExitEncoding
     code: masm_x64.Asm
@@ -172,20 +203,45 @@ view struct PipeEmitCtx {
     js_slows: List[PipeJsSlow]
     bar_slows: List[PipeBarrierSlow]
     alloc_slows: List[PipeAllocSlow]
+    prop_slows: List[PipePropSlow]
+    str_slows: List[PipeStringConcatSlow]
     polls: List[PipePollStub]
     tramps: List[PipeTrampoline]
+    lazy_boxes: []PipeLazyBox
+    inst_lazy_box: []int
+    lazy_exit_stubs: List[PipeLazyExitStub]
+    lazy_exit_items: List[PipeLazyExitItem]
+    checked_fixups: List[PipeCheckedFixup]
+    // 1-slot block-local `r11` `ElemBase` cache (`r14 + elems*8 + (ElemsStart << scale) + ElemsHeaderBytes`).
+    // Strictly invalidated at every block entry, safepoint, call, barrier, write, move clobber, or non-whitelisted op.
+    // When `elem_base_gpr == Gpr.R11`, the cached store pointer lives in stack slot `elem_base_slot` (zero desync
+    // with `PipeTryElemBaseMem`, which rejects `s_gpr == R11` and overwrites `elem_base_gpr` with a non-`R11` GPR).
+    elem_base_valid: bool
+    elem_base_gpr: masm_x64.Gpr
+    elem_base_slot: i32
+    elem_base_scale: u8
 }
 
 // Emits selected machine code, macros, exit snippets, poll/barrier/alloc/call slow paths, and stack-map table.
 CompileEmitIsel(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFunc, al: &helios_ir.MachAlloc, opts: CompilePipelineOptions): layout.CompileError!PipeEncoded from a {
-    return try CompileEmitIselWithGlobals(a, g, f, al, opts, PipeNoGlobalSets[..])
+    return try CompileEmitIselWithRealm(a, g, f, al, opts, PipeNoGlobalSets[..], 0)
 }
 
 CompileEmitIselWithGlobals(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFunc, al: &helios_ir.MachAlloc, opts: CompilePipelineOptions, global_sets: []PipeGlobalSetFast): layout.CompileError!PipeEncoded from a {
+    return try CompileEmitIselWithRealm(a, g, f, al, opts, global_sets, 0)
+}
+
+CompileEmitIselWithRealm(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFunc, al: &helios_ir.MachAlloc, opts: CompilePipelineOptions, global_sets: []PipeGlobalSetFast, const_realm_id: u32): layout.CompileError!PipeEncoded from a {
     try verify_rel.VerifyAlloc(f, al, a)
     try verify_rel.VerifyJ27(f, al)
     exits := try helios.ExitEncode(g, f, al, a)
     scan := try PipeScanFunc(g, f, opts.features)
+    lazy := try PipeAnalyzeLazyBoxes(a, f, al, &exits)
+    // Soundness : embed `const_realm_id` into `LoadPropMega` / `MegaGet` ONLY when the prologue guards
+    // `[[r15 + CxRealm] + RealmIndex] == const_realm_id` + `CxMegaPropTable != 0` (`default_entry && dep_entry`),
+    // or in direct non-default-entry graph compiles (`!default_entry`) where callers explicitly supply a test realm id.
+    eff_realm_id := if const_realm_id != 0 && (!opts.default_entry || opts.dep_entry) { const_realm_id } else { u32(0) }
+    mega_table_guarded := eff_realm_id != 0 && opts.default_entry && opts.dep_entry && scan.uses_const_realm
 
     has_exit_save := exits.Count() > 0 && opts.default_entry && opts.abi == helios_ir.Abi.Win64
     save_off := if has_exit_save { layout.HeliosClosure - int(al.FrameSlots()) * layout.FrameWordBytes - helios.ExitSaveAreaBytes } else { 0 }
@@ -196,7 +252,7 @@ CompileEmitIselWithGlobals(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFun
 
     var code := masm.HeliosFrameCode(a, opts.features)
     var frame := if opts.osr_entry { masm.Frame.NewHeliosOsr() } else { masm.Frame.New(layout.FrameKindHelios) }
-    frame_size := PipeFrameSize(al, has_exit_save, scan.js_call_words, scan.needs_aux, scan.uses_ymm)
+    frame_size := PipeFrameSize(al, has_exit_save, scan.js_call_words, scan.needs_aux || lazy.needs_aux, scan.uses_ymm)
     dep_slow := code.enc.NewLabel()
     dep_homes := code.enc.NewLabel()
     dep_detour := code.enc.NewLabel()
@@ -204,6 +260,15 @@ CompileEmitIselWithGlobals(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFun
     if opts.default_entry {
         frame.PrologueHeliosDefault(mut code, opts.code_index, frame_size)
         if opts.dep_entry {
+            if mega_table_guarded {
+                // Prologue cross-realm & mega-table guard : guarantees `[[r15 + CxRealm] + RealmIndex] == eff_realm_id`
+                // and `Cx.mega_prop_table != 0` across the entire activation, eliminating per-iteration realm chases in `LoadPropMega`.
+                code.enc.MovRM(masm_x64.Width.W64, masm_x64.Gpr.Rax, masm_x64.Mem.Plus(masm_x64.Gpr.R15, Trunc[i32](layout.CxRealm)))
+                code.enc.AluMI(masm_x64.AluOp.Cmp, masm_x64.Width.W32, masm_x64.Mem.Plus(masm_x64.Gpr.Rax, Trunc[i32](layout.RealmIndex)), Trunc[i32](eff_realm_id))
+                code.enc.JccRelax(masm_x64.Cond.Ne, dep_detour)
+                code.enc.AluMI(masm_x64.AluOp.Cmp, masm_x64.Width.W64, masm_x64.Mem.Plus(masm_x64.Gpr.R15, Trunc[i32](layout.CxMegaPropTable)), 0)
+                code.enc.JccRelax(masm_x64.Cond.E, dep_detour)
+            }
             frame.DependencyTest(mut code, opts.code_index, masm_x64.Gpr.Rax, dep_slow)
             code.enc.Bind(dep_homes)
         }
@@ -243,6 +308,8 @@ CompileEmitIselWithGlobals(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFun
         f: f,
         al: al,
         opts: opts,
+        const_realm_id: eff_realm_id,
+        mega_table_guarded: mega_table_guarded,
         global_sets: global_sets,
         exits: &exits,
         code: code,
@@ -261,30 +328,144 @@ CompileEmitIselWithGlobals(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFun
         js_slows: List[PipeJsSlow].New(a),
         bar_slows: List[PipeBarrierSlow].New(a),
         alloc_slows: List[PipeAllocSlow].New(a),
+        prop_slows: List[PipePropSlow].New(a),
+        str_slows: List[PipeStringConcatSlow].New(a),
         polls: List[PipePollStub].New(a),
         tramps: List[PipeTrampoline].New(a),
+        lazy_boxes: lazy.boxes,
+        inst_lazy_box: lazy.inst_map,
+        lazy_exit_stubs: List[PipeLazyExitStub].New(a),
+        lazy_exit_items: List[PipeLazyExitItem].New(a),
+        checked_fixups: List[PipeCheckedFixup].New(a),
+        elem_base_valid: false,
+        elem_base_gpr: masm_x64.Gpr.Rax,
+        elem_base_slot: 0,
+        elem_base_scale: 0,
     )
 
     for bi in 0..nb {
         b := Trunc[u32](bi)
         ctx.code.enc.Bind(block_labels[bi])
+        ctx.elem_base_valid = false
         blk := f.BlockAt(b)
         var rbx_live := bi == 0 && opts.default_entry
-        for k in 0..int(blk.ninsts) {
+        var k := 0
+        for k < int(blk.ninsts) {
             ii := blk.insts_at + Trunc[u32](k)
             if rbx_live && PipeMovesWriteRbx(al, helios_ir.PointBefore(ii)) {
                 rbx_live = false
             }
+            if ctx.elem_base_valid && PipeMovesInvalidateElemBase(al, helios_ir.PointBefore(ii), ctx.elem_base_gpr, ctx.elem_base_slot) {
+                ctx.elem_base_valid = false
+            }
             try PipeEmitMovesAt(mut ctx.code.enc, f, al, helios_ir.PointBefore(ii))
+            // Sunk FrameState-only `BoxInt32`/`BoxIndex` : zero hot-path instructions, rematerialized only in cold exit trampolines.
+            if ctx.inst_lazy_box[int(ii)] >= 0 {
+                if rbx_live && PipeMovesWriteRbx(al, helios_ir.PointAfter(ii)) {
+                    rbx_live = false
+                }
+                if ctx.elem_base_valid && PipeMovesInvalidateElemBase(al, helios_ir.PointAfter(ii), ctx.elem_base_gpr, ctx.elem_base_slot) {
+                    ctx.elem_base_valid = false
+                }
+                try PipeEmitMovesAt(mut ctx.code.enc, f, al, helios_ir.PointAfter(ii))
+                k += 1
+                continue
+            }
+            // 3-op `IndexClamp` peephole (`xor d32, d32; cmp a, b; cmovb d, a`): eliminates `r11` clobber and `mov d, a`.
+            if try PipeTryEmitIndexClamp3Op(mut ctx, blk, k, ii) {
+                end_ii := ii + 2
+                if rbx_live && (PipeInstClobbersRbx(f, al, end_ii) || PipeMovesWriteRbx(al, helios_ir.PointAfter(end_ii))) {
+                    rbx_live = false
+                }
+                if ctx.elem_base_valid && PipeMovesInvalidateElemBase(al, helios_ir.PointAfter(end_ii), ctx.elem_base_gpr, ctx.elem_base_slot) {
+                    ctx.elem_base_valid = false
+                }
+                try PipeEmitMovesAt(mut ctx.code.enc, f, al, helios_ir.PointAfter(end_ii))
+                k += 3
+                continue
+            }
+            // 4-op `LoadElement(CellAny)` peephole : fuses `IselElemIndex` + `LoadCage64` onto the block-local
+            // `r11` `ElemBase` cache (`scale = 3`) without altering `IselRun`'s `MachFunc` shape for `MmaskCheck`.
+            if try PipeTryEmitCellAnyLoadElemBase(mut ctx, blk, k, ii) {
+                end_ii := ii + 3
+                if rbx_live && (PipeInstClobbersRbx(f, al, end_ii) || PipeMovesWriteRbx(al, helios_ir.PointAfter(end_ii))) {
+                    rbx_live = false
+                }
+                if ctx.elem_base_valid && PipeMovesInvalidateElemBase(al, helios_ir.PointAfter(end_ii), ctx.elem_base_gpr, ctx.elem_base_slot) {
+                    ctx.elem_base_valid = false
+                }
+                try PipeEmitMovesAt(mut ctx.code.enc, f, al, helios_ir.PointAfter(end_ii))
+                k += 4
+                continue
+            }
+            // 3-op `CheckedTarget` in-place peephole : turns `mov r11d, d; add/sub r11d, b/imm; jo exit; mov d, r11d`
+            // into in-place `add/sub d32, b/imm; jo fixup_stub` with exact cold two's-complement restore, eliminating
+            // 2 hot moves AND preserving the block-local `r11` `ElemBase` cache into `StoreElement`!
+            if try PipeTryEmitCheckedInPlace(mut ctx, blk, k, ii) {
+                end_ii := ii + 2
+                if rbx_live && (PipeInstClobbersRbx(f, al, end_ii) || PipeMovesWriteRbx(al, helios_ir.PointAfter(end_ii))) {
+                    rbx_live = false
+                }
+                if ctx.elem_base_valid && PipeMovesInvalidateElemBase(al, helios_ir.PointAfter(end_ii), ctx.elem_base_gpr, ctx.elem_base_slot) {
+                    ctx.elem_base_valid = false
+                }
+                try PipeEmitMovesAt(mut ctx.code.enc, f, al, helios_ir.PointAfter(end_ii))
+                k += 3
+                continue
+            }
+            // 3-op `TagTest + Test32 + ExitIf` peephole : fuses `TagTest(Int32/Object/String/Symbol/BigInt)` +
+            // `Guard` into `mov d, a; shr d, 32; cmp d32, Hi*; jne exit` with ZERO `r11` clobber (`ElemBase` survives!).
+            if try PipeTryEmitTagGuard3Op(mut ctx, blk, k, ii) {
+                end_ii := ii + 2
+                if rbx_live && (PipeInstClobbersRbx(f, al, ii) || PipeInstClobbersRbx(f, al, end_ii) || PipeMovesWriteRbx(al, helios_ir.PointAfter(end_ii))) {
+                    rbx_live = false
+                }
+                if ctx.elem_base_valid && PipeMovesInvalidateElemBase(al, helios_ir.PointAfter(end_ii), ctx.elem_base_gpr, ctx.elem_base_slot) {
+                    ctx.elem_base_valid = false
+                }
+                try PipeEmitMovesAt(mut ctx.code.enc, f, al, helios_ir.PointAfter(end_ii))
+                k += 3
+                continue
+            }
+            // Direct GPR `BoxInt32`/`BoxIndex` peephole : writes `d_gpr` directly without touching `r11`
+            // so `ElemBase` survives `BoxIndex` inside `KindPackedRef32` / `LoadPropPoly` loops.
+            if PipeTryEmitBoxGprDirect(mut ctx, ii) {
+                if rbx_live && (PipeInstClobbersRbx(f, al, ii) || PipeMovesWriteRbx(al, helios_ir.PointAfter(ii))) {
+                    rbx_live = false
+                }
+                if ctx.elem_base_valid && PipeMovesInvalidateElemBase(al, helios_ir.PointAfter(ii), ctx.elem_base_gpr, ctx.elem_base_slot) {
+                    ctx.elem_base_valid = false
+                }
+                try PipeEmitMovesAt(mut ctx.code.enc, f, al, helios_ir.PointAfter(ii))
+                k += 1
+                continue
+            }
+            // Slot-backed `LoadElement` `ElemBase` peephole : caches `r11` `ElemBase` even when the array's
+            // `elems` store pointer was spilled to a stack slot (`[rbp - disp]`), eliminating 2 store-forwarding stalls
+            // per load and reusing `[r11 + idx*scale]` across all unrolled copies.
+            if try PipeTryEmitSlotElemLoadElemBase(mut ctx, ii) {
+                if rbx_live && (PipeInstClobbersRbx(f, al, ii) || PipeMovesWriteRbx(al, helios_ir.PointAfter(ii))) {
+                    rbx_live = false
+                }
+                if ctx.elem_base_valid && PipeMovesInvalidateElemBase(al, helios_ir.PointAfter(ii), ctx.elem_base_gpr, ctx.elem_base_slot) {
+                    ctx.elem_base_valid = false
+                }
+                try PipeEmitMovesAt(mut ctx.code.enc, f, al, helios_ir.PointAfter(ii))
+                k += 1
+                continue
+            }
             ins := f.InstAt(ii)
             info := MopInfoOfTag(ins.op) else { fail layout.CompileError.Internal() }
             if !(info.terminator || info.call || info.macro) {
+                var is_param_load := false
                 if opts.default_entry && ins.op == u16(MopX64.Nop) &&
                     ins.node != helios_ir.NoNode && int(ins.node) < g.NodeCount() {
                     nop_op := g.Op(ins.node)
                     if nop_op == helios_ir.Op.Param {
+                        is_param_load = true
                         try PipeEmitParamLoad(mut ctx.code.enc, f, al, ii, g.NodeAt(ins.node).imm, rbx_live)
                     } else if nop_op == helios_ir.Op.OsrValue {
+                        is_param_load = true
                         try PipeEmitOsrValueLoad(mut ctx.code.enc, f, al, ii, g.NodeAt(ins.node).imm, rbx_live)
                     } else {
                         try IselEncode(mut ctx.code.enc, f, ii)
@@ -292,16 +473,30 @@ CompileEmitIselWithGlobals(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFun
                 } else {
                     try IselEncode(mut ctx.code.enc, f, ii)
                 }
+                if ctx.elem_base_valid && (is_param_load || !PipeInstPreservesElemBase(f, ii, info.op, ctx.elem_base_gpr, ctx.elem_base_slot)) {
+                    ctx.elem_base_valid = false
+                }
                 if rbx_live && (PipeInstClobbersRbx(f, al, ii) || PipeMovesWriteRbx(al, helios_ir.PointAfter(ii))) {
                     rbx_live = false
                 }
+                if ctx.elem_base_valid && PipeMovesInvalidateElemBase(al, helios_ir.PointAfter(ii), ctx.elem_base_gpr, ctx.elem_base_slot) {
+                    ctx.elem_base_valid = false
+                }
                 try PipeEmitMovesAt(mut ctx.code.enc, f, al, helios_ir.PointAfter(ii))
+                k += 1
                 continue
             }
+            if info.op != MopX64.MemMacro && info.op != MopX64.ExitIf && info.op != MopX64.Exit && info.op != MopX64.LoadPropPoly && info.op != MopX64.LoadPropMega {
+                ctx.elem_base_valid = false
+            }
             try PipeEmitMacroOrTerm(mut ctx, bi, nb, blk, ii, info.op, block_labels[..])
+            if ctx.elem_base_valid && PipeMovesInvalidateElemBase(al, helios_ir.PointAfter(ii), ctx.elem_base_gpr, ctx.elem_base_slot) {
+                ctx.elem_base_valid = false
+            }
             if rbx_live && (PipeInstClobbersRbx(f, al, ii) || PipeMovesWriteRbx(al, helios_ir.PointAfter(ii))) {
                 rbx_live = false
             }
+            k += 1
         }
     }
 
@@ -337,9 +532,25 @@ CompileEmitIselWithGlobals(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFun
         a_s := ctx.alloc_slows[ai_s]
         try PipeEmitAllocSlow(mut ctx, &a_s)
     }
+    for pi_s in 0..ctx.prop_slows.Len() {
+        p_s := ctx.prop_slows[pi_s]
+        PipeEmitPropSlow(mut ctx, &p_s)
+    }
+    for si_s in 0..ctx.str_slows.Len() {
+        s_s := ctx.str_slows[si_s]
+        try PipeEmitStringConcatSlow(mut ctx, &s_s)
+    }
     for js in ctx.js_slows.Items() {
         push_ret := ctx.frame.EmitJsPushSlowRet(mut ctx.code, &js.slow)
         ctx.smap_sites.Push(PipeSmapSite(label: push_ret, inst: js.inst)) else { fail helios_ir.LimitError() }
+    }
+    for ci_s in 0..ctx.checked_fixups.Len() {
+        c_s := ctx.checked_fixups[ci_s]
+        PipeEmitCheckedFixup(mut ctx, &c_s)
+    }
+    for li_s in 0..ctx.lazy_exit_stubs.Len() {
+        l_s := ctx.lazy_exit_stubs[li_s]
+        PipeEmitLazyExitStub(mut ctx, &l_s)
     }
 
     // Deopt exit snippets, shared exit stub, sentinel exit, dep_slow, and frame epilogue.
@@ -387,6 +598,456 @@ CompileEmitIselWithGlobals(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFun
         try ctx.code.enc.Finish()
     }
     return try PipeFinalizeEncoded(a, &ctx, opts, cold_unwind, cold_returns, validate_ret, exit_ret, resume_ret, any_exit, has_resume_ret)
+}
+
+// True when any parallel move at `p` writes `elems_gpr` (or `elem_slot` when `elems_gpr == R11`) or may touch scratch `r11`.
+PipeMovesInvalidateElemBase(al: &helios_ir.MachAlloc, p: helios_ir.MachPoint, elems_gpr: masm_x64.Gpr, elem_slot: i32): bool {
+    is_slot := elems_gpr == masm_x64.Gpr.R11
+    for m in al.MovesAt(p) {
+        if m.dst.kind == helios_ir.LocKind.Gpr {
+            dg := PipeMasmGpr(m.dst.Gpr())
+            if dg == masm_x64.Gpr.R11 || (!is_slot && dg == elems_gpr) {
+                return true
+            }
+        }
+        if is_slot && m.dst.kind == helios_ir.LocKind.Slot && m.dst.at == elem_slot {
+            return true
+        }
+        if m.src.kind == helios_ir.LocKind.Gpr && m.src.Gpr() == helios_ir.Gpr.R11 {
+            return true
+        }
+        if m.dst.kind == helios_ir.LocKind.Slot && m.src.kind != helios_ir.LocKind.Gpr && m.src.kind != helios_ir.LocKind.Xmm {
+            return true
+        }
+        if m.dst.kind == helios_ir.LocKind.Xmm && m.src.kind == helios_ir.LocKind.Const {
+            return true
+        }
+    }
+    return false
+}
+
+// Conservative whitelist of straight-line `IselEncode` ops proven not to clobber `r11`, not to write `elems_gpr`
+// (or `elem_slot` when `elems_gpr == R11`), and not to mutate memory (preserving J26 / B-9 soundness for `ElemBase`).
+PipeInstPreservesElemBase(f: &helios_ir.MachFunc, ii: u32, op: MopX64, elems_gpr: masm_x64.Gpr, elem_slot: i32): bool {
+    ins := f.InstAt(ii)
+    if !ins.clobbers.IsEmpty() {
+        return false
+    }
+    is_slot := elems_gpr == masm_x64.Gpr.R11
+    ops := f.Operands(ii)
+    for o in ops {
+        if o.loc.kind == helios_ir.LocKind.Gpr {
+            g := PipeMasmGpr(o.loc.Gpr())
+            if g == masm_x64.Gpr.R11 {
+                return false
+            }
+            if !is_slot && o.kind != helios_ir.OperandKind.Use && g == elems_gpr {
+                return false
+            }
+        } else if is_slot && o.loc.kind == helios_ir.LocKind.Slot && o.kind != helios_ir.OperandKind.Use && o.loc.at == elem_slot {
+            return false
+        }
+    }
+    return match op {
+        .Nop | .Mov32 | .Mov64 | .Mov32I | .Mov64I | .Movsxd | .Movzx8 | .Movzx16 | .Movsx8 | .Movsx16 |
+            .Add32 | .Add64 | .Add32I | .Add64I | .Sub32I | .Sub64I |
+            .And32 | .And64 | .And32I | .And64I | .Or32 | .Or64 | .Or32I | .Or64I |
+            .Xor32 | .Xor64 | .Xor32I | .Xor64I | .Imul32 | .Imul64 | .Imul32I | .Imul64I |
+            .Neg32 | .Neg64 | .Not32 | .Not64 | .Lea32 | .Lea64 | .DecodeCage |
+            .Shl32I | .Shl64I | .Shr32I | .Shr64I | .Sar32I | .Sar64I | .Rol32I | .Rol64I | .Ror32I | .Ror64I |
+            .Cmp32 | .Cmp64 | .Cmp32I | .Cmp64I | .Test32 | .Test64 | .Test32I | .Test64I |
+            .Cmov32 | .Cmov64 | .Setcc |
+            .LoadCage32 | .LoadCage64 | .Load32 | .Load64 | .Load8Zx | .Load16Zx | .Load32Sx | .LoadCx32 | .LoadCx64 |
+            .Movsd | .Addsd | .Subsd | .Mulsd | .Divsd | .Sqrtsd | .Ucomisd | .Cvtsi2sd32 | .Cvtsi2sd64 | .Cvttsd2si32 {
+            true
+        }
+        .Sub32 | .Sub64 {
+            ops.Len() == 3 && !ops[2].loc.Same(ops[0].loc)
+        }
+        _ { false }
+    }
+}
+
+// Peephole for `IselIndexClamp`'s 3-instruction sequence (`Mov32I r11, 0; Cmp a, b/imm; CmovAe d, a, r11`) when
+// `d` is a GPR distinct from `a` and `b`: emits 3-op `xor d32, d32; cmp a, b/imm; cmovb d, a` with ZERO `r11`
+// clobber, keeping the block-local `r11` `ElemBase` cache alive across unrolled element accesses.
+PipeTryEmitIndexClamp3Op(ctx: mut PipeEmitCtx, blk: &helios_ir.MachBlock, k: int, ii: u32): layout.CompileError!bool {
+    if k + 2 >= int(blk.ninsts) {
+        return false
+    }
+    f := ctx.f
+    al := ctx.al
+    ins0 := f.InstAt(ii)
+    if ins0.op != u16(MopX64.Mov32I) || ins0.imm != 0 || ins0.node == helios_ir.NoNode ||
+        int(ins0.node) >= ctx.g.NodeCount() || ctx.g.Op(ins0.node) != helios_ir.Op.IndexClamp {
+        return false
+    }
+    ins1 := f.InstAt(ii + 1)
+    ins2 := f.InstAt(ii + 2)
+    if ins1.node != ins0.node || ins2.node != ins0.node {
+        return false
+    }
+    if al.MovesAt(helios_ir.PointAfter(ii)).Len() != 0 ||
+        al.MovesAt(helios_ir.PointBefore(ii + 1)).Len() != 0 ||
+        al.MovesAt(helios_ir.PointAfter(ii + 1)).Len() != 0 ||
+        al.MovesAt(helios_ir.PointBefore(ii + 2)).Len() != 0 {
+        return false
+    }
+    ops0 := f.Operands(ii)
+    ops1 := f.Operands(ii + 1)
+    ops2 := f.Operands(ii + 2)
+    if ops0.Len() != 1 || ops0[0].loc.kind != helios_ir.LocKind.Gpr || ops0[0].loc.Gpr() != helios_ir.Gpr.R11 {
+        return false
+    }
+    if ops2.Len() != 3 || ins2.imm != u64(u8(masm_x64.Cond.Ae)) {
+        return false
+    }
+    var wide := false
+    if ins2.op == u16(MopX64.Cmov64) {
+        wide = true
+    } else if ins2.op != u16(MopX64.Cmov32) {
+        return false
+    }
+    d_loc := ops2[0].loc
+    a_loc := ops2[1].loc
+    z_loc := ops2[2].loc
+    if d_loc.kind != helios_ir.LocKind.Gpr || a_loc.kind != helios_ir.LocKind.Gpr ||
+        z_loc.kind != helios_ir.LocKind.Gpr || z_loc.Gpr() != helios_ir.Gpr.R11 ||
+        d_loc.Gpr() == helios_ir.Gpr.R11 ||
+        IselBadLocation(d_loc) || IselBadLocation(a_loc) {
+        return false
+    }
+    var is_imm := false
+    var b_loc := helios_ir.Location.None()
+    if wide && ins1.op == u16(MopX64.Cmp64) && ops1.Len() == 2 {
+        b_loc = ops1[1].loc
+    } else if !wide && ins1.op == u16(MopX64.Cmp32) && ops1.Len() == 2 {
+        b_loc = ops1[1].loc
+    } else if wide && ins1.op == u16(MopX64.Cmp64I) && ops1.Len() == 1 {
+        is_imm = true
+    } else if !wide && ins1.op == u16(MopX64.Cmp32I) && ops1.Len() == 1 {
+        is_imm = true
+    } else {
+        return false
+    }
+    if !ops1[0].loc.Same(a_loc) {
+        return false
+    }
+    if !is_imm {
+        if (b_loc.kind != helios_ir.LocKind.Gpr && b_loc.kind != helios_ir.LocKind.Slot) ||
+            IselBadLocation(b_loc) {
+            return false
+        }
+    }
+    e := mut ctx.code.enc
+    d_gpr := PipeMasmGpr(d_loc.Gpr())
+    a_gpr := PipeMasmGpr(a_loc.Gpr())
+    w := IselW(wide)
+    disjoint := !d_loc.Same(a_loc) && (is_imm || !d_loc.Same(b_loc))
+    if disjoint {
+        // 3-op branch-free clamp with zero `r11` clobber and zero memory read: `xor d32, d32; cmp a, b; cmovb d, a`.
+        e.AluRR(masm_x64.AluOp.Xor, masm_x64.Width.W32, d_gpr, d_gpr)
+        if is_imm {
+            e.AluRI(masm_x64.AluOp.Cmp, w, a_gpr, Trunc[i32](ins1.imm))
+        } else if b_loc.kind == helios_ir.LocKind.Slot {
+            e.AluRM(masm_x64.AluOp.Cmp, w, a_gpr, IselSlotMem(b_loc))
+        } else {
+            e.AluRR(masm_x64.AluOp.Cmp, w, a_gpr, PipeMasmGpr(b_loc.Gpr()))
+        }
+        e.CmovRR(masm_x64.Cond.B, w, d_gpr, a_gpr)
+    } else {
+        // In-place (`d == a` or `d == b`) branch-free clamp with zero `r11` clobber :
+        // prefer a provably dead GPR zero (`xor z32, z32; cmp a, b; [mov d, a]; cmovae d, z` — 0-cycle zero, zero L1 load!)
+        // falling back to `[rip + 0]` only when all registers are live.
+        b_avoid := if !is_imm && b_loc.kind == helios_ir.LocKind.Gpr { PipeMasmGpr(b_loc.Gpr()) } else { masm_x64.Gpr.R11 }
+        elem_avoid := if ctx.elem_base_valid { ctx.elem_base_gpr } else { masm_x64.Gpr.R11 }
+        if z_gpr := PipeFindDeadGprSpan(f, al, ctx.lazy_boxes, ii, ii + 2, d_gpr, a_gpr, b_avoid, elem_avoid) {
+            e.AluRR(masm_x64.AluOp.Xor, masm_x64.Width.W32, z_gpr, z_gpr)
+            if is_imm {
+                e.AluRI(masm_x64.AluOp.Cmp, w, a_gpr, Trunc[i32](ins1.imm))
+            } else if b_loc.kind == helios_ir.LocKind.Slot {
+                e.AluRM(masm_x64.AluOp.Cmp, w, a_gpr, IselSlotMem(b_loc))
+            } else {
+                e.AluRR(masm_x64.AluOp.Cmp, w, a_gpr, PipeMasmGpr(b_loc.Gpr()))
+            }
+            if !d_loc.Same(a_loc) {
+                e.MovRR(w, d_gpr, a_gpr)
+            }
+            e.CmovRR(masm_x64.Cond.Ae, w, d_gpr, z_gpr)
+        } else {
+            if is_imm {
+                e.AluRI(masm_x64.AluOp.Cmp, w, a_gpr, Trunc[i32](ins1.imm))
+            } else if b_loc.kind == helios_ir.LocKind.Slot {
+                e.AluRM(masm_x64.AluOp.Cmp, w, a_gpr, IselSlotMem(b_loc))
+            } else {
+                e.AluRR(masm_x64.AluOp.Cmp, w, a_gpr, PipeMasmGpr(b_loc.Gpr()))
+            }
+            if !d_loc.Same(a_loc) {
+                e.MovRR(w, d_gpr, a_gpr)
+            }
+            zk := e.Const64(0)
+            e.CmovRM(masm_x64.Cond.Ae, w, d_gpr, masm_x64.Mem.Rip(zk))
+        }
+    }
+    if ctx.elem_base_valid && d_gpr == ctx.elem_base_gpr {
+        ctx.elem_base_valid = false
+    }
+    return true
+}
+
+// Peephole for `IselLoadElement(CellAny)`'s 4-instruction sequence (`LoadCage32(ElemsStart) -> Add32/Add32I ->
+// Add64(s) -> LoadCage64(ElemsHeaderBytes)`): fuses it onto the block-local `r11` `ElemBase` cache (`scale = 3`),
+// yielding a single `mov d, [r11 + i*8]` / `mov d, [r11 + disp]` on cache hits while leaving `IselRun`'s
+// `MachFunc` untouched for `MmaskCheck` .
+PipeTryEmitCellAnyLoadElemBase(ctx: mut PipeEmitCtx, blk: &helios_ir.MachBlock, k: int, ii: u32): layout.CompileError!bool {
+    if k + 3 >= int(blk.ninsts) {
+        return false
+    }
+    f := ctx.f
+    al := ctx.al
+    ins0 := f.InstAt(ii)
+    if ins0.op != u16(MopX64.LoadCage32) || ins0.imm != Cast[u64](layout.ElemsStart) ||
+        ins0.node == helios_ir.NoNode || int(ins0.node) >= ctx.g.NodeCount() ||
+        ctx.g.Op(ins0.node) != helios_ir.Op.LoadElement {
+        return false
+    }
+    ins1 := f.InstAt(ii + 1)
+    ins2 := f.InstAt(ii + 2)
+    ins3 := f.InstAt(ii + 3)
+    if ins1.node != ins0.node || ins2.node != ins0.node || ins3.node != ins0.node {
+        return false
+    }
+    if al.MovesAt(helios_ir.PointAfter(ii)).Len() != 0 ||
+        al.MovesAt(helios_ir.PointBefore(ii + 1)).Len() != 0 ||
+        al.MovesAt(helios_ir.PointAfter(ii + 1)).Len() != 0 ||
+        al.MovesAt(helios_ir.PointBefore(ii + 2)).Len() != 0 ||
+        al.MovesAt(helios_ir.PointAfter(ii + 2)).Len() != 0 ||
+        al.MovesAt(helios_ir.PointBefore(ii + 3)).Len() != 0 {
+        return false
+    }
+    ops0 := f.Operands(ii)
+    ops1 := f.Operands(ii + 1)
+    ops2 := f.Operands(ii + 2)
+    ops3 := f.Operands(ii + 3)
+    if ops0.Len() != 2 || ops0[0].loc.kind != helios_ir.LocKind.Gpr || ops0[0].loc.Gpr() != helios_ir.Gpr.R11 {
+        return false
+    }
+    s_loc := ops0[1].loc
+    if s_loc.kind != helios_ir.LocKind.Gpr || s_loc.Gpr() == helios_ir.Gpr.R11 || IselBadLocation(s_loc) {
+        return false
+    }
+    var is_imm := false
+    var iv: u64 = 0
+    var i_loc := helios_ir.Location.None()
+    if ins1.op == u16(MopX64.Add32I) && ops1.Len() == 2 {
+        if ops1[0].loc.kind != helios_ir.LocKind.Gpr || ops1[0].loc.Gpr() != helios_ir.Gpr.R11 ||
+            ops1[1].loc.kind != helios_ir.LocKind.Gpr || ops1[1].loc.Gpr() != helios_ir.Gpr.R11 {
+            return false
+        }
+        is_imm = true
+        iv = u64(Trunc[u32](ins1.imm))
+        if (iv << 3) > 0x7FFF_FFFF {
+            return false
+        }
+    } else if ins1.op == u16(MopX64.Add32) && ops1.Len() == 3 {
+        if ops1[0].loc.kind != helios_ir.LocKind.Gpr || ops1[0].loc.Gpr() != helios_ir.Gpr.R11 ||
+            ops1[1].loc.kind != helios_ir.LocKind.Gpr || ops1[1].loc.Gpr() != helios_ir.Gpr.R11 {
+            return false
+        }
+        i_loc = ops1[2].loc
+        if i_loc.kind != helios_ir.LocKind.Gpr || i_loc.Gpr() == helios_ir.Gpr.R11 || IselBadLocation(i_loc) {
+            return false
+        }
+    } else {
+        return false
+    }
+    if ins2.op != u16(MopX64.Add64) || ops2.Len() != 3 ||
+        ops2[0].loc.kind != helios_ir.LocKind.Gpr || ops2[0].loc.Gpr() != helios_ir.Gpr.R11 ||
+        ops2[1].loc.kind != helios_ir.LocKind.Gpr || ops2[1].loc.Gpr() != helios_ir.Gpr.R11 ||
+        !ops2[2].loc.Same(s_loc) {
+        return false
+    }
+    if ins3.op != u16(MopX64.LoadCage64) || ins3.imm != Cast[u64](layout.ElemsHeaderBytes) || ops3.Len() != 2 ||
+        ops3[1].loc.kind != helios_ir.LocKind.Gpr || ops3[1].loc.Gpr() != helios_ir.Gpr.R11 {
+        return false
+    }
+    d_loc := ops3[0].loc
+    if d_loc.kind != helios_ir.LocKind.Gpr || d_loc.Gpr() == helios_ir.Gpr.R11 || IselBadLocation(d_loc) {
+        return false
+    }
+    s_gpr := PipeMasmGpr(s_loc.Gpr())
+    d_gpr := PipeMasmGpr(d_loc.Gpr())
+    r11 := masm_x64.Gpr.R11
+    var mem := masm_x64.Mem.At(r11)
+    if is_imm {
+        if !(ctx.elem_base_valid && ctx.elem_base_gpr == s_gpr && ctx.elem_base_scale == 3) {
+            e := mut ctx.code.enc
+            r14 := masm_x64.Gpr.R14
+            e.MovRM(masm_x64.Width.W32, r11, masm_x64.Mem.Indexed(r14, s_gpr, masm_x64.Scale.S8, Trunc[i32](layout.ElemsStart)))
+            e.ShiftRI(masm_x64.ShiftOp.Shl, masm_x64.Width.W64, r11, 3)
+            e.Lea(masm_x64.Width.W64, r11, masm_x64.Mem.Indexed(r11, s_gpr, masm_x64.Scale.S8, IselNoDisp))
+            e.Lea(masm_x64.Width.W64, r11, masm_x64.Mem.Indexed(r14, r11, masm_x64.Scale.S1, Trunc[i32](layout.ElemsHeaderBytes)))
+            ctx.elem_base_valid = true
+            ctx.elem_base_gpr = s_gpr
+            ctx.elem_base_scale = 3
+        }
+        byte_off := Trunc[i32](iv << 3)
+        mem = masm_x64.Mem.Plus(r11, byte_off)
+    } else {
+        cm := try PipeTryElemBaseMem(ctx, s_loc, i_loc, 3) else { return false }
+        mem = cm
+    }
+    ctx.code.enc.MovRM(masm_x64.Width.W64, d_gpr, mem)
+    if ctx.elem_base_valid && d_gpr == ctx.elem_base_gpr {
+        ctx.elem_base_valid = false
+    }
+    return true
+}
+
+// Peephole for `IselSel.CheckedTarget` (`Add32I/Sub32I/Add32/Sub32/Neg32` into `r11` + `ExitIf(Cond.O)` +
+// `Mov32(d, r11)` when `d` is a non-`r11` GPR matching the `Rep.Int32` LHS operand; ): emits the checked
+// arithmetic directly in-place on `d_gpr` (`add/sub/neg d32, ...; jo fixup_lbl`) and restores exact original
+// `d_gpr` in a cold out-of-line fixup stub (`sub/add d32, ...; jmp exit_lbl`). Eliminates 2 hot moves AND
+// never clobbers `r11`, preserving the block-local `ElemBase` cache across `Int32AddChecked` into `StoreElement`.
+PipeTryEmitCheckedInPlace(ctx: mut PipeEmitCtx, blk: &helios_ir.MachBlock, k: int, ii: u32): layout.CompileError!bool {
+    if k + 2 >= int(blk.ninsts) {
+        return false
+    }
+    f := ctx.f
+    al := ctx.al
+    ins0 := f.InstAt(ii)
+    ins1 := f.InstAt(ii + 1)
+    ins2 := f.InstAt(ii + 2)
+    if ins0.node == helios_ir.NoNode || ins1.node != ins0.node || ins2.node != ins0.node {
+        return false
+    }
+    if ins1.op != u16(MopX64.ExitIf) || ins1.imm != u64(u8(masm_x64.Cond.O)) || ins2.op != u16(MopX64.Mov32) {
+        return false
+    }
+    if al.MovesAt(helios_ir.PointAfter(ii)).Len() != 0 ||
+        al.MovesAt(helios_ir.PointBefore(ii + 1)).Len() != 0 ||
+        al.MovesAt(helios_ir.PointAfter(ii + 1)).Len() != 0 ||
+        al.MovesAt(helios_ir.PointBefore(ii + 2)).Len() != 0 {
+        return false
+    }
+    ops0 := f.Operands(ii)
+    ops2 := f.Operands(ii + 2)
+    if ops2.Len() != 2 || ops2[0].kind != helios_ir.OperandKind.Def || ops2[1].kind != helios_ir.OperandKind.Use {
+        return false
+    }
+    d_loc := ops2[0].loc
+    tmp_loc := ops2[1].loc
+    if d_loc.kind != helios_ir.LocKind.Gpr || d_loc.Gpr() == helios_ir.Gpr.R11 || IselBadLocation(d_loc) ||
+        tmp_loc.kind != helios_ir.LocKind.Gpr || tmp_loc.Gpr() != helios_ir.Gpr.R11 {
+        return false
+    }
+    if ops0.Len() < 2 || !ops0[0].loc.Same(tmp_loc) {
+        return false
+    }
+    var alu_op := masm_x64.AluOp.Add
+    var inv_op := masm_x64.AluOp.Sub
+    var is_imm := false
+    var is_neg := false
+    var imm32: i32 = 0
+    var b_loc := helios_ir.Location.None()
+    var a_vreg := helios_ir.NoVreg
+    if ins0.op == u16(MopX64.Add32I) && ops0.Len() == 2 && ops0[1].loc.Same(d_loc) {
+        alu_op = masm_x64.AluOp.Add
+        inv_op = masm_x64.AluOp.Sub
+        is_imm = true
+        imm32 = Trunc[i32](ins0.imm)
+        a_vreg = ops0[1].vreg
+    } else if ins0.op == u16(MopX64.Sub32I) && ops0.Len() == 2 && ops0[1].loc.Same(d_loc) {
+        alu_op = masm_x64.AluOp.Sub
+        inv_op = masm_x64.AluOp.Add
+        is_imm = true
+        imm32 = Trunc[i32](ins0.imm)
+        a_vreg = ops0[1].vreg
+    } else if ins0.op == u16(MopX64.Add32) && ops0.Len() == 3 {
+        alu_op = masm_x64.AluOp.Add
+        inv_op = masm_x64.AluOp.Sub
+        if ops0[1].loc.Same(d_loc) {
+            a_vreg = ops0[1].vreg
+            b_loc = ops0[2].loc
+        } else if ops0[2].loc.Same(d_loc) {
+            a_vreg = ops0[2].vreg
+            b_loc = ops0[1].loc
+        } else {
+            return false
+        }
+        if b_loc.Same(d_loc) || IselBadLocation(b_loc) ||
+            (b_loc.kind != helios_ir.LocKind.Gpr && b_loc.kind != helios_ir.LocKind.Slot) ||
+            (b_loc.kind == helios_ir.LocKind.Gpr && b_loc.Gpr() == helios_ir.Gpr.R11) {
+            return false
+        }
+    } else if ins0.op == u16(MopX64.Sub32) && ops0.Len() == 3 && ops0[1].loc.Same(d_loc) {
+        alu_op = masm_x64.AluOp.Sub
+        inv_op = masm_x64.AluOp.Add
+        a_vreg = ops0[1].vreg
+        b_loc = ops0[2].loc
+        if b_loc.Same(d_loc) || IselBadLocation(b_loc) ||
+            (b_loc.kind != helios_ir.LocKind.Gpr && b_loc.kind != helios_ir.LocKind.Slot) ||
+            (b_loc.kind == helios_ir.LocKind.Gpr && b_loc.Gpr() == helios_ir.Gpr.R11) {
+            return false
+        }
+    } else if ins0.op == u16(MopX64.Neg32) && ops0.Len() == 2 && ops0[1].loc.Same(d_loc) {
+        is_neg = true
+        a_vreg = ops0[1].vreg
+    } else {
+        return false
+    }
+    if a_vreg == helios_ir.NoVreg || f.VregAt(a_vreg).rep != helios_ir.Rep.Int32 {
+        return false
+    }
+    exit_target := try PipeExitLabelFor(ctx, ii + 1, false)
+    d_gpr := PipeMasmGpr(d_loc.Gpr())
+    w32 := masm_x64.Width.W32
+    e := mut ctx.code.enc
+    if is_neg {
+        e.UnaryR(masm_x64.UnOp.Neg, w32, d_gpr)
+        // `Neg32` overflows ONLY on `INT32_MIN` (`0x8000_0000`), whose negation is `0x8000_0000` itself!
+        e.JccRelax(masm_x64.Cond.O, exit_target)
+    } else {
+        fixup_lbl := e.NewLabel()
+        if is_imm {
+            e.AluRI(alu_op, w32, d_gpr, imm32)
+        } else if b_loc.kind == helios_ir.LocKind.Slot {
+            e.AluRM(alu_op, w32, d_gpr, PipeSlotMem(b_loc.at))
+        } else {
+            e.AluRR(alu_op, w32, d_gpr, PipeMasmGpr(b_loc.Gpr()))
+        }
+        e.JccRelax(masm_x64.Cond.O, fixup_lbl)
+        ctx.checked_fixups.Push(PipeCheckedFixup(
+            label: fixup_lbl,
+            target: exit_target,
+            d_gpr: d_gpr,
+            inv_op: inv_op,
+            is_imm: is_imm,
+            is_neg: false,
+            imm: imm32,
+            b_loc: b_loc,
+        )) else { fail helios_ir.LimitError() }
+    }
+    if ctx.elem_base_valid && d_gpr == ctx.elem_base_gpr {
+        ctx.elem_base_valid = false
+    }
+    return true
+}
+
+PipeEmitCheckedFixup(ctx: mut PipeEmitCtx, s: &PipeCheckedFixup) {
+    e := mut ctx.code.enc
+    w32 := masm_x64.Width.W32
+    e.Bind(s.label)
+    if !s.is_neg {
+        if s.is_imm {
+            e.AluRI(s.inv_op, w32, s.d_gpr, s.imm)
+        } else if s.b_loc.kind == helios_ir.LocKind.Slot {
+            e.AluRM(s.inv_op, w32, s.d_gpr, PipeSlotMem(s.b_loc.at))
+        } else {
+            e.AluRR(s.inv_op, w32, s.d_gpr, PipeMasmGpr(s.b_loc.Gpr()))
+        }
+    }
+    e.JmpRelax(s.target)
 }
 
 // Dispatches every terminator, call, and macro opcode in `CompileEmitIsel`.
@@ -478,20 +1139,15 @@ PipeEmitMacroOrTerm(ctx: mut PipeEmitCtx, bi: int, nb: int, blk: &helios_ir.Mach
             if al.MovesAt(helios_ir.PointAfter(ii)).Len() != 0 {
                 fail layout.CompileError.Internal()
             }
-            desc := ctx.exits.DescriptorOf(ii)
-            if desc == helios_ir.NoMachIndex || int(desc) >= ctx.exit_labels.Len() {
-                fail layout.CompileError.Verify()
-            }
-            ctx.exit_used[int(desc)] = true
-            ctx.code.enc.JmpRelax(ctx.exit_labels[int(desc)])
+            exit_lbl := try PipeExitLabelFor(ctx, ii, false)
+            ctx.code.enc.JmpRelax(exit_lbl)
         }
         .ExitIf {
-            desc := ctx.exits.DescriptorOf(ii)
-            if desc == helios_ir.NoMachIndex || int(desc) >= ctx.exit_labels.Len() || ins.imm > 15 {
+            if ins.imm > 15 {
                 fail layout.CompileError.Verify()
             }
-            ctx.exit_used[int(desc)] = true
-            ctx.code.enc.JccRelax(Cast[masm_x64.Cond](Trunc[u8](ins.imm)), ctx.exit_labels[int(desc)])
+            exit_lbl := try PipeExitLabelFor(ctx, ii, false)
+            ctx.code.enc.JccRelax(Cast[masm_x64.Cond](Trunc[u8](ins.imm)), exit_lbl)
             try PipeEmitMovesAt(mut ctx.code.enc, f, al, helios_ir.PointAfter(ii))
         }
         .Poll {
@@ -510,6 +1166,14 @@ PipeEmitMacroOrTerm(ctx: mut PipeEmitCtx, bi: int, nb: int, blk: &helios_ir.Mach
         }
         .CheckShape {
             try PipeEmitCheckShape(ctx, ii)
+            try PipeEmitMovesAt(mut ctx.code.enc, f, al, helios_ir.PointAfter(ii))
+        }
+        .LoadPropPoly {
+            try PipeEmitLoadPropPoly(ctx, ii)
+            try PipeEmitMovesAt(mut ctx.code.enc, f, al, helios_ir.PointAfter(ii))
+        }
+        .LoadPropMega {
+            try PipeEmitLoadPropMega(ctx, ii)
             try PipeEmitMovesAt(mut ctx.code.enc, f, al, helios_ir.PointAfter(ii))
         }
         .Barrier {
@@ -533,7 +1197,9 @@ PipeEmitMacroOrTerm(ctx: mut PipeEmitCtx, bi: int, nb: int, blk: &helios_ir.Mach
             try PipeEmitMovesAt(mut ctx.code.enc, f, al, helios_ir.PointAfter(ii))
         }
         .CallShim {
-            try PipeEmitCallShim(ctx, ii)
+            if !(try PipeTryEmitStringConcatCall(ctx, ii)) {
+                try PipeEmitCallShim(ctx, ii)
+            }
             try PipeEmitMovesAt(mut ctx.code.enc, f, al, helios_ir.PointAfter(ii))
         }
         .IntDivMod {
@@ -600,13 +1266,7 @@ PipeEmitCheckShape(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
     }
     r_obj := PipeMasmGpr(obj_loc.Gpr())
     ctx.code.enc.MovRM(masm_x64.Width.W32, masm_x64.Gpr.R11, masm_x64.Mem.Indexed(masm_x64.Gpr.R14, r_obj, masm_x64.Scale.S8, Trunc[i32](layout.ObjShapeId)))
-    var miss_lbl := ctx.exit_labels[int(desc)]
-    if ctx.has_exit_save {
-        ctx.shape_exit_used[int(desc)] = true
-        miss_lbl = ctx.shape_exit_labels[int(desc)]
-    } else {
-        ctx.exit_used[int(desc)] = true
-    }
+    miss_lbl := try PipeExitLabelFor(ctx, ii, true)
     if shapes.Len() == 1 {
         ctx.code.enc.AluRI(masm_x64.AluOp.Cmp, masm_x64.Width.W32, masm_x64.Gpr.R11, Trunc[i32](shapes[0]))
         ctx.code.enc.JccRelax(masm_x64.Cond.Ne, miss_lbl)

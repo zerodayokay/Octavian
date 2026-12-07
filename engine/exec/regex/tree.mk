@@ -1,6 +1,5 @@
-// Why: Provides uniform AST accessors, nullability checks, and capture-slot range queries over Prism's `ParsedPattern` tree.
-// What: Internal `Tree`, `Slots`, `Inner`, `IsModifierGroup`, and `Tree.{Child,Nullable,AllNullable,AnyNullable,SlotsIn,WidenSlots}`.
-// How: Normalizes differences in how `RegNode` variants store child indices (`val` vs `aux_a`) and computes whether nodes can match empty or contain captures.
+// Reading Prism's pattern tree (`regexp.ParsedPattern`): each node kind keeps its child in a different field, which
+// these accessors name once.
 
 import oct_front.prism.regexp
 
@@ -32,31 +31,32 @@ IsModifierGroup(n: regexp.RegNode): bool {
 }
 
 /// True when node `i` can match the empty string (ECMA-262 22.2.2.3.1's empty check needs it only for the bodies
-/// of optional iterations).
-Tree.Nullable(&self, i: u32): bool {
+/// of optional iterations). With `/v` (`unicode_sets`), a `CharClass` may carry an empty string via `\q{}`.
+Tree.Nullable(&self, i: u32, unicode_sets: bool): bool {
     n := self.nodes[Cast[int](i)]
     return match n.kind {
-        .Literal | .Dot | .BuiltinClass | .UnicodeProp | .CharClass { false }
-        .Sequence { self.AllNullable(n) }
-        .Disjunction { self.AnyNullable(n) }
-        .Quantifier { n.aux_a == 0 || self.Nullable(n.val) }
-        .CaptureGroup | .NonCaptureGroup { self.Nullable(Inner(n)) }
+        .Literal | .Dot | .BuiltinClass | .UnicodeProp { false }
+        .CharClass { unicode_sets }
+        .Sequence { self.AllNullable(n, unicode_sets) }
+        .Disjunction { self.AnyNullable(n, unicode_sets) }
+        .Quantifier { n.aux_a == 0 || self.Nullable(n.val, unicode_sets) }
+        .CaptureGroup | .NonCaptureGroup { self.Nullable(Inner(n), unicode_sets) }
         _ { true }
     }
 }
 
-Tree.AllNullable(&self, n: regexp.RegNode): bool {
+Tree.AllNullable(&self, n: regexp.RegNode, unicode_sets: bool): bool {
     for k in 0..n.aux_b {
-        if !self.Nullable(self.Child(n, k)) {
+        if !self.Nullable(self.Child(n, k), unicode_sets) {
             return false
         }
     }
     return true
 }
 
-Tree.AnyNullable(&self, n: regexp.RegNode): bool {
+Tree.AnyNullable(&self, n: regexp.RegNode, unicode_sets: bool): bool {
     for k in 0..n.aux_b {
-        if self.Nullable(self.Child(n, k)) {
+        if self.Nullable(self.Child(n, k), unicode_sets) {
             return true
         }
     }

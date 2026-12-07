@@ -1,6 +1,7 @@
-// Why: Walking each skeleton block updates the working virtual-object state across allocations, property/element loads and stores, shape checks, and escaping uses.
-// What: PeaPass block-walk methods Transfer, Birth, VirtualOperand, Replace, Drop, LoadVirtual, ReplaceBySlot, ElementSlot, LoadElementVirtual, StoreVirtual, StoreElementVirtual, CheckVirtual, UseAll, and NoteElementsWrite.
-// How: Marks candidate births virtual, resolves virtual field/element accesses and shape-transitioning inline adds directly against state slots, materializes on external calls/escapes via UseAll, and drops stale field aliases when unmodelled writes occur.
+// Escape analysis's walk of a block's skeleton (see pea.mk): each node's effect on the working state, and in an
+// apply round its edit of the graph. A candidate's allocation makes it virtual; loads, stores and shape checks of a
+// virtual object act on the state; every other use goes through `UseAll`, which materializes what escapes and
+// rewrites the operands and the frame state.
 
 import helios_ir
 import layout
@@ -24,6 +25,8 @@ PeaPass.Transfer(mut self, g: mut helios_ir.Graph, b: helios_ir.BlockId, n: heli
         .StoreField { try self.StoreVirtual(g, n, apply) }
         .StoreElement { try self.StoreElementVirtual(g, n, apply) }
         .CheckShape { try self.CheckVirtual(g, n, apply) }
+        .CheckTag { try self.CheckTagVirtual(g, n, apply) }
+        .TaggedEq { try self.TaggedEqVirtual(g, n, apply) }
         _ { false }
     }
     if !handled {
@@ -36,7 +39,7 @@ PeaPass.Birth(mut self, g: &helios_ir.Graph, v: int, n: helios_ir.NodeId, apply:
     vt := self.virts[v]
     self.dirty_work[PeaCur] &= ~PeaBit(v)
     self.SetStatus(PeaCur, v, PeaVirtual)
-    self.SetInfo(PeaCur, v, Trunc[u32](if vt.kind == PeaKind.Object { vt.imm } else { 0 }))
+    self.SetInfo(PeaCur, v, Trunc[u32](if vt.kind == PeaKind.Object { vt.imm & 0xFFFF_FFFF } else { 0 }))
     for k in 0..int(vt.cap) {
         self.SetSlot(PeaCur, v, k, if vt.kind == PeaKind.Arguments { self.Res(g, g.Input(n, k)) } else { helios_ir.NoNode })
     }
@@ -157,7 +160,7 @@ PeaPass.StoreVirtual(mut self, g: mut helios_ir.Graph, n: helios_ir.NodeId, appl
     }
     var k := self.shapes.Slot(self.Info(PeaCur, v), off)
     if k < 0 {
-        // `PropKindAddInline` writes the new inline slot BEFORE publishing `target_shape_id` so runtime
+        // : `PropKindAddInline` writes the new inline slot BEFORE publishing `target_shape_id` so runtime
         // initialization invariant O2 holds. Accept a pre-transition slot write when the next non-pure node in the
         // same block is a valid shape transition extending the current shape to include `off`.
         var next := g.Next(n)
@@ -223,6 +226,29 @@ PeaPass.CheckVirtual(mut self, g: mut helios_ir.Graph, n: helios_ir.NodeId, appl
         }
     }
     return false
+}
+
+// `CheckTag(Object)` of a boxed virtual candidate: every candidate (`AllocObject`/`AllocArray`/`AllocArguments`) is
+// statically an Object, so the check cannot fail and is dropped without materializing the object.
+PeaPass.CheckTagVirtual(mut self, g: mut helios_ir.Graph, n: helios_ir.NodeId, apply: bool): layout.CompileError!bool {
+    if g.NodeAt(n).imm != u64(u8(helios_ir.TagKind.Object)) {
+        return false
+    }
+    if self.VirtualOperand(&*g, n, 0, PeaBoxed) < 0 {
+        return false
+    }
+    return try self.Drop(g, n, apply)
+}
+
+// Placed `TaggedEq` that folds against a virtual candidate (e.g. `keep === null` on a loop-carried virtual object phi):
+// folds to `ConstBit(0/1)` without materializing the virtual object.
+PeaPass.TaggedEqVirtual(mut self, g: mut helios_ir.Graph, n: helios_ir.NodeId, apply: bool): layout.CompileError!bool {
+    fold := self.Fold(&*g, n, PeaCur) else { return false }
+    if apply {
+        c := try self.ConstBit(g, fold)
+        try self.Replace(g, n, c, true)
+    }
+    return true
 }
 
 // Any other use of values by node or terminator `n`: what its operands' cones and its frame state let escape is

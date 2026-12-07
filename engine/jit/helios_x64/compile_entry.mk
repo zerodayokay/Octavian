@@ -1,9 +1,4 @@
-// Why: exposes the public x86-64 compilation entry points and entry-block parameter/
-// OSR-value lowering helpers for Helios O1 and O2.
-// What: CompileGraphPipeline*, CompileBytecodePipeline*, CompileInlineBytecodePipeline*,
-// CompileOsrBytecodePipeline*, and frame/param/shim prologue helpers.
-// How: lowers Op.Param and Op.OsrValue from rbx while live (falling back to the saved
-// frame offset), scans frame scratch/YMM requirements, and drives compile_pipeline.mk.
+// Helios x86-64 frame/parameter/shim helpers and public `Compile*Pipeline*` entry points (, split from `compile_pipeline.mk`).
 
 import helios
 import helios_ir
@@ -12,6 +7,7 @@ import masm
 import masm_x64
 import oct_heap.stack
 import oct_heap.word
+import oct_object.shape
 import oct_platform.cpu
 
 // Maps `helios_ir.Gpr` to `masm_x64.Gpr`.
@@ -248,16 +244,18 @@ PipeEmitShimCall(abi: helios_ir.Abi, frame: &masm.Frame, code: mut masm_x64.Asm,
     return ret
 }
 
-// Scans `f` for frame requirements: outgoing staging words, static RSP aux scratch area, and 256-bit YMM usage.
+// Scans `f` for frame requirements: outgoing staging words, static RSP aux scratch area, 256-bit YMM usage,
+// and megamorphic property probes that can consume `const_realm_id` .
 struct PipeScanInfo {
     js_call_words: int
     has_call_js: bool
     needs_aux: bool
     uses_ymm: bool
+    uses_const_realm: bool
 }
 
 PipeScanFunc(g: &helios_ir.Graph, f: &helios_ir.MachFunc, features: cpu.FeatureSet): layout.CompileError!PipeScanInfo {
-    var info := PipeScanInfo(js_call_words: 0, has_call_js: false, needs_aux: false, uses_ymm: false)
+    var info := PipeScanInfo(js_call_words: 0, has_call_js: false, needs_aux: false, uses_ymm: false, uses_const_realm: false)
     v3 := features.Has(cpu.Feature.Avx2)
     for ii in 0..f.InstCount() {
         ins := f.InstAt(Trunc[u32](ii))
@@ -305,9 +303,16 @@ PipeScanFunc(g: &helios_ir.Graph, f: &helios_ir.MachFunc, features: cpu.FeatureS
                         info.js_call_words = words
                     }
                 }
+                if mi.op == MopX64.CallStub && (Trunc[u32](ins.imm >> 32) & 0x80) != 0 {
+                    info.uses_const_realm = true
+                }
                 info.needs_aux = true
             }
-            .Barrier | .IntDivMod | .FloatMacro | .TagMacro | .CheckGuard | .GlobalMacro | .AtomicMacro | .MemMacro {
+            .LoadPropMega {
+                info.needs_aux = true
+                info.uses_const_realm = true
+            }
+            .Barrier | .IntDivMod | .FloatMacro | .TagMacro | .CheckGuard | .GlobalMacro | .AtomicMacro | .MemMacro | .LoadPropPoly {
                 info.needs_aux = true
             }
             .VecMacro {
@@ -470,10 +475,14 @@ PipeCopyDeps(a: &Arena, deps: []helios.Assumption): layout.CompileError![]helios
 }
 
 CompileSelectedPipeline(a: &Arena, g: &helios_ir.Graph, lf: &helios_ir.MachFunc, la: &helios_ir.MachAlloc, opts: CompilePipelineOptions, work: int): layout.CompileError!CompiledPipelineCode from a {
-    return try CompileSelectedPipelineWithGlobals(a, g, lf, la, opts, work, PipeNoGlobalSets[..])
+    return try CompileSelectedPipelineWithRealm(a, g, lf, la, opts, work, PipeNoGlobalSets[..], 0)
 }
 
 CompileSelectedPipelineWithGlobals(a: &Arena, g: &helios_ir.Graph, lf: &helios_ir.MachFunc, la: &helios_ir.MachAlloc, opts: CompilePipelineOptions, work: int, global_sets: []PipeGlobalSetFast): layout.CompileError!CompiledPipelineCode from a {
+    return try CompileSelectedPipelineWithRealm(a, g, lf, la, opts, work, global_sets, 0)
+}
+
+CompileSelectedPipelineWithRealm(a: &Arena, g: &helios_ir.Graph, lf: &helios_ir.MachFunc, la: &helios_ir.MachAlloc, opts: CompilePipelineOptions, work: int, global_sets: []PipeGlobalSetFast, const_realm_id: u32): layout.CompileError!CompiledPipelineCode from a {
     if opts.default_entry && opts.abi != helios_ir.Abi.Win64 {
         fail helios_ir.UnsupportedError()
     }
@@ -481,7 +490,7 @@ CompileSelectedPipelineWithGlobals(a: &Arena, g: &helios_ir.Graph, lf: &helios_i
         fail helios_ir.UnsupportedError()
     }
     isel := try IselRun(g, lf, la, opts.features, a)
-    enc := try CompileEmitIselWithGlobals(a, g, &isel.func, &isel.alloc, opts, global_sets)
+    enc := try CompileEmitIselWithRealm(a, g, &isel.func, &isel.alloc, opts, global_sets, const_realm_id)
     IselOut(func: sf, alloc: sa) := isel
     return CompiledPipelineCode(
         bytes: enc.bytes,
@@ -527,7 +536,7 @@ export CompileBytecodePipeline[S: helios.LowSource + Plain, V: helios.ValidityCe
     )
 }
 
-/// Compiles verified Lumen bytecode `input` through Helios O1/O2 x86-64 codegen with Spectre index-masking options.
+/// Compiles verified Lumen bytecode `input` through Helios O1/O2 x86-64 codegen with Spectre index-masking options (`L8-06`).
 export CompileBytecodePipelineWithSpectre[S: helios.LowSource + Plain, V: helios.ValidityCells + Plain](a: &Arena, input: &helios.CompileInput, src: S, cells: V, start_pc: u32, opts: CompilePipelineSpectreOptions): layout.CompileError!CompiledPipelineCode from a {
     var g := helios_ir.Graph.New(a)
     var b := helios.Builder.New(a, helios.CompileInput(rec: input.rec, profiles: input.profiles), helios.BuildFrame.Outer())
@@ -568,23 +577,28 @@ export CompileInlineBytecodePipeline[L: helios.BuildLowering + Plain, C: helios.
     )
 }
 
-/// Compiles an IR graph `g` through Helios O1/O2 x86-64 codegen with explicit Spectre index-masking options.
+/// Compiles an IR graph `g` through Helios O1/O2 x86-64 codegen with explicit Spectre index-masking options (`L8-06`).
 export CompileGraphPipelineWithSpectre(a: &Arena, g: mut helios_ir.Graph, ledger: &helios.ReprLedger, opts: CompilePipelineSpectreOptions): layout.CompileError!CompiledPipelineCode from a {
+    return try CompileGraphPipelineWithRealm(a, g, ledger, opts, 0)
+}
+
+/// Compiles an IR graph `g` through Helios O1/O2 x86-64 codegen with Spectre options and compile-time `const_realm_id` .
+export CompileGraphPipelineWithRealm(a: &Arena, g: mut helios_ir.Graph, ledger: &helios.ReprLedger, opts: CompilePipelineSpectreOptions, const_realm_id: u32): layout.CompileError!CompiledPipelineCode from a {
     base := opts.base
     pipe_opts := helios.PipelineOptions(spectre_index_mask: opts.spectre_index_mask)
     match base.mode {
         .O1 {
             p := try helios.HeliosO1RunWithOptions(a, g, base.abi, base.limits, ledger, pipe_opts, base.step_budget)
-            return try CompileSelectedPipeline(a, &*g, try p.Func(), try p.Alloc(), base, p.Work())
+            return try CompileSelectedPipelineWithRealm(a, &*g, try p.Func(), try p.Alloc(), base, p.Work(), PipeNoGlobalSets[..], const_realm_id)
         }
         .O2 {
             p := try helios.HeliosO2RunWithOptions(a, g, base.abi, base.limits, ledger, pipe_opts, base.step_budget)
-            return try CompileSelectedPipeline(a, &*g, try p.Func(), try p.Alloc(), base, p.Work())
+            return try CompileSelectedPipelineWithRealm(a, &*g, try p.Func(), try p.Alloc(), base, p.Work(), PipeNoGlobalSets[..], const_realm_id)
         }
     }
 }
 
-/// Compiles verified Lumen bytecode `input` with speculative inlining and Spectre options.
+/// Compiles verified Lumen bytecode `input` with speculative inlining and Spectre options (`L8-06`).
 export CompileInlineBytecodePipelineWithSpectre[L: helios.BuildLowering + Plain, C: helios.InlineCallees, V: helios.ValidityCells + Plain](
     a: &Arena, input: &helios.CompileInput, inner: L, callees: &C, cells: V,
     fn_index: u32, start_pc: u32, opts: CompilePipelineSpectreOptions,
@@ -595,7 +609,7 @@ export CompileInlineBytecodePipelineWithSpectre[L: helios.BuildLowering + Plain,
 }
 
 /// Compiles bytecode `input` through `InlinePass` + O1/O2 with a live `PeaLayout` (e.g. `helios.ShapePeaLayout`)
-/// and Spectre options.
+/// and Spectre options .
 export CompileInlineBytecodePipelineWithPea[L: helios.BuildLowering + Plain, C: helios.InlineCallees, V: helios.ValidityCells + Plain, P: helios.PeaLayout + Plain](
     a: &Arena, input: &helios.CompileInput, inner: L, callees: &C, cells: V, pea_lay: P,
     fn_index: u32, start_pc: u32, opts: CompilePipelineSpectreOptions,
@@ -603,10 +617,54 @@ export CompileInlineBytecodePipelineWithPea[L: helios.BuildLowering + Plain, C: 
     return try CompileInlineBytecodePipelineWithGlobals(a, input, inner, callees, cells, pea_lay, fn_index, start_pc, opts, PipeNoGlobalSets[..])
 }
 
-/// Compiles bytecode `input` through `InlinePass` + O1/O2 with `PeaLayout` and inline `Mutable` `SetGlobal` fast-path hints.
+// Packs immutable ordinary-object `total_words = u8(inline_cap + internal_words)` (1..=255, `internal_words == 0`)
+// into bits 32..39 of every live `Op.AllocObject.imm` right before x64 ISel , so `PipeEmitAllocInline`
+// skips `CxShapeTable` loads and emits straight-line unrolled `undefined` fills.
+PipePackAllocObjectSizes(g: mut helios_ir.Graph, shapes: ?&shape.ShapeSpace): layout.CompileError!void {
+    ss := shapes else { return }
+    for ni in 0..g.NodeCount() {
+        n := Trunc[u32](ni)
+        if !helios_ir.IsLiveNode(&*g, n) || g.Op(n) != helios_ir.Op.AllocObject {
+            continue
+        }
+        imm := g.NodeAt(n).imm
+        if ((imm >> 32) & 0xFF) != 0 {
+            continue
+        }
+        sid := Trunc[u32](imm)
+        rec := ss.GetShape(sid)
+        if !rec.IsValid() || rec.instance_type != shape.InstanceOrdinary || rec.internal_words != 0 {
+            continue
+        }
+        total_words := u32(rec.inline_cap) + u32(rec.internal_words)
+        if total_words == 0 || total_words > 255 {
+            continue
+        }
+        try g.SetImm(n, u64(sid) | (u64(total_words) << 32))
+    }
+}
+
+/// Compiles bytecode `input` through `InlinePass` + O1/O2 with `PeaLayout` and inline `Mutable` `SetGlobal` fast-path hints .
 export CompileInlineBytecodePipelineWithGlobals[L: helios.BuildLowering + Plain, C: helios.InlineCallees, V: helios.ValidityCells + Plain, P: helios.PeaLayout + Plain](
     a: &Arena, input: &helios.CompileInput, inner: L, callees: &C, cells: V, pea_lay: P,
     fn_index: u32, start_pc: u32, opts: CompilePipelineSpectreOptions, global_sets: []PipeGlobalSetFast,
+): layout.CompileError!CompiledPipelineCode from a {
+    return try CompileInlineBytecodePipelineWithShapes(a, input, inner, callees, cells, pea_lay, none, fn_index, start_pc, opts, global_sets)
+}
+
+/// Compiles bytecode `input` through `InlinePass` + O1/O2 with `PeaLayout`, `SetGlobal` hints, and optional
+/// `ShapeSpace` for constant-size inline `AllocObject` packing .
+export CompileInlineBytecodePipelineWithShapes[L: helios.BuildLowering + Plain, C: helios.InlineCallees, V: helios.ValidityCells + Plain, P: helios.PeaLayout + Plain](
+    a: &Arena, input: &helios.CompileInput, inner: L, callees: &C, cells: V, pea_lay: P, shapes: ?&shape.ShapeSpace,
+    fn_index: u32, start_pc: u32, opts: CompilePipelineSpectreOptions, global_sets: []PipeGlobalSetFast,
+): layout.CompileError!CompiledPipelineCode from a {
+    return try CompileInlineBytecodePipelineWithRealm(a, input, inner, callees, cells, pea_lay, shapes, fn_index, start_pc, opts, global_sets, 0)
+}
+
+/// Compiles bytecode `input` through `InlinePass` + O1/O2 with `ShapeSpace` and compile-time `const_realm_id` .
+export CompileInlineBytecodePipelineWithRealm[L: helios.BuildLowering + Plain, C: helios.InlineCallees, V: helios.ValidityCells + Plain, P: helios.PeaLayout + Plain](
+    a: &Arena, input: &helios.CompileInput, inner: L, callees: &C, cells: V, pea_lay: P, shapes: ?&shape.ShapeSpace,
+    fn_index: u32, start_pc: u32, opts: CompilePipelineSpectreOptions, global_sets: []PipeGlobalSetFast, const_realm_id: u32,
 ): layout.CompileError!CompiledPipelineCode from a {
     base := opts.base
     pipe_opts := helios.PipelineOptions(spectre_index_mask: opts.spectre_index_mask)
@@ -616,8 +674,9 @@ export CompileInlineBytecodePipelineWithGlobals[L: helios.BuildLowering + Plain,
             p := try helios.HeliosO1BuildRunWithOptions(
                 a, mut g, input, inner, callees, cells, base.abi, base.limits, fn_index, start_pc, pipe_opts, base.step_budget,
             )
+            try PipePackAllocObjectSizes(mut g, shapes)
             deps_copy := try PipeCopyDeps(a, p.Deps())
-            var out := try CompileSelectedPipelineWithGlobals(a, &g, try p.Func(), try p.Alloc(), base, p.Work(), global_sets)
+            var out := try CompileSelectedPipelineWithRealm(a, &g, try p.Func(), try p.Alloc(), base, p.Work(), global_sets, const_realm_id)
             out.inline_functions = try PipeInlineFunctions(a, fn_index, p.Frames())
             out.deps = deps_copy
             return out
@@ -630,8 +689,9 @@ export CompileInlineBytecodePipelineWithGlobals[L: helios.BuildLowering + Plain,
                 try helios.HeliosO2BuildRunWithOptions(a, mut g, input, inner, callees, cells, pea_lay, base.abi,
                     base.limits, fn_index, start_pc, pipe_opts, base.step_budget)
             }
+            try PipePackAllocObjectSizes(mut g, shapes)
             deps_copy := try PipeCopyDeps(a, p.Deps())
-            var out := try CompileSelectedPipelineWithGlobals(a, &g, try p.Func(), try p.Alloc(), base, p.Work(), global_sets)
+            var out := try CompileSelectedPipelineWithRealm(a, &g, try p.Func(), try p.Alloc(), base, p.Work(), global_sets, const_realm_id)
             out.inline_functions = try PipeInlineFunctions(a, fn_index, p.Frames())
             out.deps = deps_copy
             return out
@@ -640,7 +700,7 @@ export CompileInlineBytecodePipelineWithGlobals[L: helios.BuildLowering + Plain,
 }
 
 /// Compiles a Helios OSR entry starting at loop header `loop_pc` from live Lumen frame cells (`Op.OsrValue`),
-/// using the standard `default_entry` + `dep_entry` prologue so `EnterJitOsr` enters Helios O1/O2 directly.
+/// using the standard `default_entry` + `dep_entry` prologue so `EnterJitOsr` enters Helios O1/O2 directly .
 export CompileOsrBytecodePipelineWithPea[S: helios.LowSource + Plain, V: helios.ValidityCells + Plain, P: helios.PeaLayout + Plain](
     a: &Arena, input: &helios.CompileInput, src: S, cells: V, pea_lay: P,
     fn_index: u32, loop_pc: u32, opts: CompilePipelineSpectreOptions,
@@ -648,10 +708,26 @@ export CompileOsrBytecodePipelineWithPea[S: helios.LowSource + Plain, V: helios.
     return try CompileOsrBytecodePipelineWithGlobals(a, input, src, cells, pea_lay, fn_index, loop_pc, opts, PipeNoGlobalSets[..])
 }
 
-/// Compiles a Helios OSR entry with `PeaLayout` and inline `Mutable` `SetGlobal` fast-path hints.
+/// Compiles a Helios OSR entry with `PeaLayout` and inline `Mutable` `SetGlobal` fast-path hints .
 export CompileOsrBytecodePipelineWithGlobals[S: helios.LowSource + Plain, V: helios.ValidityCells + Plain, P: helios.PeaLayout + Plain](
     a: &Arena, input: &helios.CompileInput, src: S, cells: V, pea_lay: P,
     fn_index: u32, loop_pc: u32, opts: CompilePipelineSpectreOptions, global_sets: []PipeGlobalSetFast,
+): layout.CompileError!CompiledPipelineCode from a {
+    return try CompileOsrBytecodePipelineWithShapes(a, input, src, cells, pea_lay, none, fn_index, loop_pc, opts, global_sets)
+}
+
+/// Compiles a Helios OSR entry with `PeaLayout`, `SetGlobal` hints, and optional `ShapeSpace` .
+export CompileOsrBytecodePipelineWithShapes[S: helios.LowSource + Plain, V: helios.ValidityCells + Plain, P: helios.PeaLayout + Plain](
+    a: &Arena, input: &helios.CompileInput, src: S, cells: V, pea_lay: P, shapes: ?&shape.ShapeSpace,
+    fn_index: u32, loop_pc: u32, opts: CompilePipelineSpectreOptions, global_sets: []PipeGlobalSetFast,
+): layout.CompileError!CompiledPipelineCode from a {
+    return try CompileOsrBytecodePipelineWithRealm(a, input, src, cells, pea_lay, shapes, fn_index, loop_pc, opts, global_sets, 0)
+}
+
+/// Compiles a Helios OSR entry with `ShapeSpace` and compile-time `const_realm_id` .
+export CompileOsrBytecodePipelineWithRealm[S: helios.LowSource + Plain, V: helios.ValidityCells + Plain, P: helios.PeaLayout + Plain](
+    a: &Arena, input: &helios.CompileInput, src: S, cells: V, pea_lay: P, shapes: ?&shape.ShapeSpace,
+    fn_index: u32, loop_pc: u32, opts: CompilePipelineSpectreOptions, global_sets: []PipeGlobalSetFast, const_realm_id: u32,
 ): layout.CompileError!CompiledPipelineCode from a {
     var g := helios_ir.Graph.New(a)
     b0 := try g.AddBlock()
@@ -660,7 +736,7 @@ export CompileOsrBytecodePipelineWithGlobals[S: helios.LowSource + Plain, V: hel
     b.SetSpectreMask(opts.spectre_index_mask)
     try b.Enter(b0)
     // Use `Op.Param` for the outer header cells (matching `Builder.EnterDefault`) so `bta_exit` emits
-    // `RecipeTag.Keep` for `OuterArgc` and `ExitEncode` admits every OSR deopt exit cleanly.
+    // `RecipeTag.Keep` for `OuterArgc` and `ExitEncode` admits every OSR deopt exit cleanly .
     callee := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamClosure, helios_ir.NoInputs)
     nt := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamNewTarget, helios_ir.NoInputs)
     argc := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Word64, helios_ir.ParamArgc, helios_ir.NoInputs)
@@ -698,13 +774,459 @@ export CompileOsrBytecodePipelineWithGlobals[S: helios.LowSource + Plain, V: hel
     var out := match base.mode {
         .O1 {
             p := try helios.HeliosO1RunWithOptions(a, mut g, base.abi, base.limits, &ledger, pipe_opts, base.step_budget)
-            try CompileSelectedPipelineWithGlobals(a, &g, try p.Func(), try p.Alloc(), base, p.Work() + build_work, global_sets)
+            try PipePackAllocObjectSizes(mut g, shapes)
+            try CompileSelectedPipelineWithRealm(a, &g, try p.Func(), try p.Alloc(), base, p.Work() + build_work, global_sets, const_realm_id)
         }
         .O2 {
             p := try helios.HeliosO2RunWithOptionsAndPea(a, mut g, base.abi, base.limits, &ledger, pea_lay, pipe_opts, base.step_budget)
-            try CompileSelectedPipelineWithGlobals(a, &g, try p.Func(), try p.Alloc(), base, p.Work() + build_work, global_sets)
+            try PipePackAllocObjectSizes(mut g, shapes)
+            try CompileSelectedPipelineWithRealm(a, &g, try p.Func(), try p.Alloc(), base, p.Work() + build_work, global_sets, const_realm_id)
         }
     }
     out.deps = deps_copy
     return out
+}
+
+// ---- Lazy Exit Rematerialization for FrameState-Only `BoxIndex` / `BoxInt32` ----
+
+view struct PipeLazyBoxPlan {
+    boxes: []PipeLazyBox
+    inst_map: []int
+    needs_aux: bool
+}
+
+PipeLazyBoxTagHi(ins: &helios_ir.MachInst): ?u64 {
+    op := Cast[helios_ir.Op](Trunc[u16](ins.imm & 0xFFFF))
+    if op == helios_ir.Op.BoxInt32 {
+        return some(u64(word.TagInt32) << 48)
+    }
+    if op != helios_ir.Op.BoxIndex {
+        return none
+    }
+    tag_imm := Trunc[u8]((ins.imm >> 16) & 0xFF)
+    tag := match Cast[helios_ir.TagKind](tag_imm) {
+        .String { word.TagString }
+        .Symbol { word.TagSymbol }
+        .BigInt { word.TagBigInt }
+        _ { word.TagObject }
+    }
+    return some(u64(tag) << 48)
+}
+
+PipeLazyBoxSourceAt(f: &helios_ir.MachFunc, al: &helios_ir.MachAlloc, a_vreg: helios_ir.Vreg, jj: u32): ?helios_ir.Location {
+    loc := al.LocationAt(a_vreg, helios_ir.PointBefore(jj))
+    if loc.kind == helios_ir.LocKind.Gpr {
+        if loc.Gpr() != helios_ir.Gpr.R11 && !IselBadLocation(loc) {
+            return some(loc)
+        }
+        return none
+    }
+    if loc.kind == helios_ir.LocKind.Slot {
+        return some(loc)
+    }
+    konst := f.VregAt(a_vreg).konst
+    if konst != helios_ir.NoConst && int(konst) < f.ConstCount() {
+        return some(helios_ir.Location.OfConst(konst))
+    }
+    return none
+}
+
+PipeLazyExitFirstFs(op: MopX64): ?int {
+    return match op {
+        .ExitIf | .Exit { some(0) }
+        .CheckShape { some(1) }
+        .LoadPropPoly | .LoadPropMega { some(2) }
+        _ { none }
+    }
+}
+
+// Identifies single-block FrameState-only `BoxInt32`/`BoxIndex` instructions whose output is never read outside
+// early FrameState operands of supported `InstExit` sites and never crosses a safepoint/call, so x64 codegen
+// omits the hot-path `BoxMacro` and rematerializes it strictly inside per-exit cold trampolines .
+PipeAnalyzeLazyBoxes(
+    a: &Arena,
+    f: &helios_ir.MachFunc,
+    al: &helios_ir.MachAlloc,
+    exits: &helios.ExitEncoding,
+): layout.CompileError!PipeLazyBoxPlan from a {
+    ninst := f.InstCount()
+    var inst_map := a.Slice[int](ninst) else { fail helios_ir.LimitError() }
+    inst_map.Fill(-1)
+    var inst_blk := a.Slice[int](ninst) else { fail helios_ir.LimitError() }
+    inst_blk.Fill(-1)
+    for bi in 0..f.BlockCount() {
+        blk := f.BlockAt(Trunc[u32](bi))
+        for k in 0..int(blk.ninsts) {
+            inst_blk[int(blk.insts_at) + k] = bi
+        }
+    }
+
+    var boxes := List[PipeLazyBox].New(a)
+    for bi in 0..f.BlockCount() {
+        blk := f.BlockAt(Trunc[u32](bi))
+        blk_end := blk.insts_at + blk.ninsts
+        for k in 0..int(blk.ninsts) {
+            ii := blk.insts_at + Trunc[u32](k)
+            ins := f.InstAt(ii)
+            if ins.op != u16(MopX64.BoxMacro) {
+                continue
+            }
+            tag_hi := PipeLazyBoxTagHi(ins) else { continue }
+            ops := f.Operands(ii)
+            if ops.Len() != 2 || ops[0].kind != helios_ir.OperandKind.Use || ops[1].kind != helios_ir.OperandKind.Def {
+                continue
+            }
+            a_vreg := ops[0].vreg
+            d_vreg := ops[1].vreg
+            d_loc := al.OperandLoc(f, ii, 1)
+            d_ok := (d_loc.kind == helios_ir.LocKind.Gpr && d_loc.Gpr() != helios_ir.Gpr.R11 && !IselBadLocation(d_loc)) ||
+                d_loc.kind == helios_ir.LocKind.Slot
+            if !d_ok {
+                continue
+            }
+            rs := al.RangesOf(d_vreg)
+            if rs.Len() != 1 || !rs[0].loc.Same(d_loc) ||
+                rs[0].from < helios_ir.PointAfter(ii) || rs[0].to > helios_ir.PointAfter(blk_end - 1) {
+                continue
+            }
+            var bad := false
+            var mp := helios_ir.PointAfter(ii)
+            for mp <= rs[0].to {
+                for mv in al.MovesAt(mp) {
+                    if mv.src.Same(d_loc) {
+                        bad = true
+                        break
+                    }
+                }
+                if bad {
+                    break
+                }
+                mp += 1
+            }
+            if bad {
+                continue
+            }
+            for ek in 0..int(blk.nsuccs) {
+                eid := blk.succs_at + Trunc[u32](ek)
+                for av in f.EdgeArgs(eid) {
+                    if av == d_vreg {
+                        bad = true
+                        break
+                    }
+                }
+                if !bad {
+                    for mv in al.EdgeMoves(eid) {
+                        if mv.src.Same(d_loc) {
+                            bad = true
+                            break
+                        }
+                    }
+                }
+                if bad {
+                    break
+                }
+            }
+            if bad {
+                continue
+            }
+            var use_count := 0
+            var last_use: u32 = ii
+            for j_i in 0..ninst {
+                jj := Trunc[u32](j_i)
+                if jj == ii {
+                    continue
+                }
+                jops := f.Operands(jj)
+                var has_d := false
+                for ko in 0..jops.Len() {
+                    if jops[ko].vreg == d_vreg {
+                        has_d = true
+                        break
+                    }
+                }
+                if !has_d {
+                    continue
+                }
+                if inst_blk[j_i] != bi || jj <= ii {
+                    bad = true
+                    break
+                }
+                jins := f.InstAt(jj)
+                if (jins.flags & helios_ir.InstExit) == 0 || exits.DescriptorOf(jj) == helios_ir.NoMachIndex {
+                    bad = true
+                    break
+                }
+                jinfo := MopInfoOfTag(jins.op) else {
+                    bad = true
+                    break
+                }
+                first_fs := PipeLazyExitFirstFs(jinfo.op) else {
+                    bad = true
+                    break
+                }
+                for ko in 0..jops.Len() {
+                    if jops[ko].vreg == d_vreg {
+                        if ko < first_fs || jops[ko].kind != helios_ir.OperandKind.Use ||
+                            jops[ko].pos != helios_ir.OperandPos.Early ||
+                            !al.OperandLoc(f, jj, ko).Same(d_loc) {
+                            bad = true
+                            break
+                        }
+                    }
+                }
+                if bad {
+                    break
+                }
+                a_loc_j := PipeLazyBoxSourceAt(f, al, a_vreg, jj) else {
+                    bad = true
+                    break
+                }
+                if a_loc_j.Same(d_loc) {
+                    bad = true
+                    break
+                }
+                use_count += 1
+                if jj > last_use {
+                    last_use = jj
+                }
+            }
+            if bad || use_count == 0 {
+                continue
+            }
+            var m := ii
+            for m <= last_use {
+                if (f.InstAt(m).flags & (helios_ir.InstSafepoint | helios_ir.InstCallJs | helios_ir.InstCallShim)) != 0 {
+                    bad = true
+                    break
+                }
+                m += 1
+            }
+            if bad {
+                continue
+            }
+            idx := boxes.Len()
+            boxes.Push(PipeLazyBox(
+                box_inst: ii,
+                a_vreg: a_vreg,
+                d_vreg: d_vreg,
+                d_loc: d_loc,
+                tag_hi: tag_hi,
+            )) else { fail helios_ir.LimitError() }
+            inst_map[int(ii)] = idx
+        }
+    }
+
+    // Defensive check: ensure no two sunk boxes active at the same exit collide on `d_loc == other.a_loc`.
+    if boxes.Len() > 1 {
+        for j_i in 0..ninst {
+            jj := Trunc[u32](j_i)
+            jins := f.InstAt(jj)
+            if (jins.flags & helios_ir.InstExit) == 0 {
+                continue
+            }
+            jops := f.Operands(jj)
+            for b1 in 0..boxes.Len() {
+                if boxes[b1].box_inst == helios_ir.NoMachIndex {
+                    continue
+                }
+                var used1 := false
+                for ko in 0..jops.Len() {
+                    if jops[ko].vreg == boxes[b1].d_vreg {
+                        used1 = true
+                        break
+                    }
+                }
+                if !used1 {
+                    continue
+                }
+                for b2 in 0..boxes.Len() {
+                    if b1 == b2 || boxes[b2].box_inst == helios_ir.NoMachIndex {
+                        continue
+                    }
+                    var used2 := false
+                    for ko in 0..jops.Len() {
+                        if jops[ko].vreg == boxes[b2].d_vreg {
+                            used2 = true
+                            break
+                        }
+                    }
+                    if !used2 {
+                        continue
+                    }
+                    if a2 := PipeLazyBoxSourceAt(f, al, boxes[b2].a_vreg, jj) {
+                        if boxes[b1].d_loc.Same(a2) {
+                            inst_map[int(boxes[b1].box_inst)] = -1
+                            boxes[b1].box_inst = helios_ir.NoMachIndex
+                            break
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    var needs_aux := false
+    for b in boxes.Items() {
+        if b.box_inst != helios_ir.NoMachIndex && b.d_loc.kind == helios_ir.LocKind.Slot {
+            needs_aux = true
+            break
+        }
+    }
+    return PipeLazyBoxPlan(boxes: boxes.Done()[..], inst_map: inst_map[..], needs_aux: needs_aux)
+}
+
+// True when GPR `r` holds the live unboxed source of any sunk FrameState-only `Box*` needed at exit `ii`.
+PipeLazyBoxSourceGprAtExit(f: &helios_ir.MachFunc, al: &helios_ir.MachAlloc, lazy_boxes: []PipeLazyBox, ii: u32, r: masm_x64.Gpr): bool {
+    if lazy_boxes.Len() == 0 {
+        return false
+    }
+    ops := f.Operands(ii)
+    for b in lazy_boxes {
+        if b.box_inst == helios_ir.NoMachIndex {
+            continue
+        }
+        var used := false
+        for ko in 0..ops.Len() {
+            if ops[ko].vreg == b.d_vreg {
+                used = true
+                break
+            }
+        }
+        if used {
+            if a_loc := PipeLazyBoxSourceAt(f, al, b.a_vreg, ii) {
+                if a_loc.kind == helios_ir.LocKind.Gpr && PipeMasmGpr(a_loc.Gpr()) == r {
+                    return true
+                }
+            }
+        }
+    }
+    return false
+}
+
+// Returns the exit branch target for exiting instruction `ii` (`is_shape` selects `shape_exit_labels` when
+// `ctx.has_exit_save`). When `ii`'s FrameState references any sunk `PipeLazyBox`, allocates and queues a cold
+// rematerialization trampoline that materializes every needed boxed word before jumping to the real exit tail.
+PipeExitLabelFor(ctx: mut PipeEmitCtx, ii: u32, is_shape: bool): layout.CompileError!masm_x64.Label {
+    desc := ctx.exits.DescriptorOf(ii)
+    if desc == helios_ir.NoMachIndex || int(desc) >= ctx.exit_labels.Len() {
+        fail layout.CompileError.Verify()
+    }
+    use_shape := is_shape && ctx.has_exit_save
+    orig_lbl := if use_shape {
+        ctx.shape_exit_used[int(desc)] = true
+        ctx.shape_exit_labels[int(desc)]
+    } else {
+        ctx.exit_used[int(desc)] = true
+        ctx.exit_labels[int(desc)]
+    }
+    if ctx.lazy_boxes.Len() == 0 {
+        return orig_lbl
+    }
+    ops := ctx.f.Operands(ii)
+    start_items := ctx.lazy_exit_items.Len()
+    for b in ctx.lazy_boxes {
+        if b.box_inst == helios_ir.NoMachIndex {
+            continue
+        }
+        var used := false
+        for ko in 0..ops.Len() {
+            if ops[ko].vreg == b.d_vreg {
+                used = true
+                break
+            }
+        }
+        if !used {
+            continue
+        }
+        a_loc := PipeLazyBoxSourceAt(ctx.f, ctx.al, b.a_vreg, ii) else {
+            fail layout.CompileError.Internal()
+        }
+        ctx.lazy_exit_items.Push(PipeLazyExitItem(
+            a_loc: a_loc,
+            d_loc: b.d_loc,
+            tag_hi: b.tag_hi,
+        )) else { fail helios_ir.LimitError() }
+    }
+    count := ctx.lazy_exit_items.Len() - start_items
+    if count == 0 {
+        return orig_lbl
+    }
+    tramp := ctx.code.enc.NewLabel()
+    ctx.lazy_exit_stubs.Push(PipeLazyExitStub(
+        label: tramp,
+        target: orig_lbl,
+        is_shape: use_shape,
+        items_at: start_items,
+        items_len: count,
+    )) else { fail helios_ir.LimitError() }
+    return tramp
+}
+
+// Emits one cold exit rematerialization trampoline for sunk FrameState-only `BoxInt32`/`BoxIndex` values .
+// Preserves `r11d` (failing `shape_id` for A-22) whenever `s.is_shape` is true.
+PipeEmitLazyExitStub(ctx: mut PipeEmitCtx, s: &PipeLazyExitStub) {
+    e := mut ctx.code.enc
+    w32 := masm_x64.Width.W32
+    w64 := masm_x64.Width.W64
+    r11 := masm_x64.Gpr.R11
+
+    e.Bind(s.label)
+    var need_save_r11 := false
+    if s.is_shape {
+        for k in s.items_at..(s.items_at + s.items_len) {
+            if ctx.lazy_exit_items[k].d_loc.kind == helios_ir.LocKind.Slot {
+                need_save_r11 = true
+                break
+            }
+        }
+    }
+    if need_save_r11 {
+        e.MovMR(w64, PipeRspMem(PipeAuxTmp0Off), r11)
+    }
+    for k in s.items_at..(s.items_at + s.items_len) {
+        it := ctx.lazy_exit_items[k]
+        if it.d_loc.kind == helios_ir.LocKind.Gpr {
+            r_d := PipeMasmGpr(it.d_loc.Gpr())
+            match it.a_loc.kind {
+                .Gpr { e.MovRR(w32, r_d, PipeMasmGpr(it.a_loc.Gpr())) }
+                .Slot { e.MovRM(w32, r_d, PipeSlotMem(it.a_loc.at)) }
+                .Const {
+                    c := ctx.f.ConstAt(Trunc[u32](it.a_loc.at))
+                    e.MovImm64(r_d, Trunc[i64](it.tag_hi | (c.bits & 0xFFFF_FFFF)))
+                    continue
+                }
+                _ {}
+            }
+            if !s.is_shape {
+                e.MovImm64(r11, Trunc[i64](it.tag_hi))
+                e.AluRR(masm_x64.AluOp.Or, w64, r_d, r11)
+            } else {
+                ck := e.Const64(it.tag_hi)
+                e.AluRM(masm_x64.AluOp.Or, w64, r_d, masm_x64.Mem.Rip(ck))
+            }
+        } else {
+            match it.a_loc.kind {
+                .Gpr {
+                    e.MovRR(w32, r11, PipeMasmGpr(it.a_loc.Gpr()))
+                    ck := e.Const64(it.tag_hi)
+                    e.AluRM(masm_x64.AluOp.Or, w64, r11, masm_x64.Mem.Rip(ck))
+                }
+                .Slot {
+                    e.MovRM(w32, r11, PipeSlotMem(it.a_loc.at))
+                    ck := e.Const64(it.tag_hi)
+                    e.AluRM(masm_x64.AluOp.Or, w64, r11, masm_x64.Mem.Rip(ck))
+                }
+                .Const {
+                    c := ctx.f.ConstAt(Trunc[u32](it.a_loc.at))
+                    e.MovImm64(r11, Trunc[i64](it.tag_hi | (c.bits & 0xFFFF_FFFF)))
+                }
+                _ {}
+            }
+            e.MovMR(w64, PipeSlotMem(it.d_loc.at), r11)
+        }
+    }
+    if need_save_r11 {
+        e.MovRM(w64, r11, PipeRspMem(PipeAuxTmp0Off))
+    }
+    e.JmpRelax(s.target)
 }

@@ -1,6 +1,8 @@
-// Why: Admitted Spectrum cases must translate step-by-step into Helios IR nodes with exact alias classes, write barriers, and lazy exit frame states.
-// What: LowFallbackWord and LowCallFlags, plus internal helpers LowEmitCase, LowNodeOf, LowKonst, LowSet, LowPure, LowCmp, LowEmitStep, LowEmitValueStep, LowWord, LowBoxRef, LowRead, LowEmitMemory, LowEmitStore, LowEmitCall, and LowCallLocs.
-// How: Walks a case's steps in order, tracking step values in a scratch array, translating pure ops, comparisons, field/slot memory ops, allocations, and trailing calls, and branching on sentinel results when a step falls back or throws.
+// A Spectrum case as Helios IR (engine docs 5.7's table, 03 3.4): each step becomes its node, with its effect
+// from the step's declaration (X2): a read names the field class it reads, a write carries the reference-store
+// barrier (CT6.4), an allocation is an `Alloc` node, a runtime call is a `Call` with its `RtEffects` row's flags. The
+// step-to-op table is status/L3-HE0-helios-ir-interp.md's "Spectrum steps in helios_ir". The plan (low_plan.mk) has
+// already admitted every step, so a step this file does not know is an internal error.
 
 import helios_ir
 import layout
@@ -293,13 +295,13 @@ LowEmitStore(st: mut LowState, b: mut Builder, g: mut helios_ir.Graph, ins: &lum
 }
 
 /// The word a runtime function answers when its case does not apply: before any effect, the case falls to the next
-/// and finally to the op's fallback (including when its allocation finds a collection due). It is no
+/// and finally to the op's fallback (; (3): also when its allocation finds a collection due). It is no
 /// value word (its tag is the reserved 0xFFFF, below the sentinels), so it never reaches a register.
 export const LowFallbackWord: u64 = sem.FallbackWord
 
-// A runtime or JavaScript call step: a `Call` node with the flags its declaration gives (`RtEffects`'s row;
+// A runtime or JavaScript call step: a `Call` node with the flags its declaration gives (03 3.5: `RtEffects`'s row;
 // `CallJs` may run script), made by `Builder.Call` with the bytecode's lazy exit (its result pending in the
-// destination; the plan made the call the case's result) and, when it may throw, the exception sentinel test.
+// destination; the plan made the call the case's result) and, when it may throw, the sentinel test of 5.3 step 5.
 // A runtime call's Fallback answer then goes to the generic call, which does the op as Ray's fallback does (X9:
 // every case agrees with it), so the reserved word is never the op's result.
 LowEmitCall(st: mut LowState, b: mut Builder, g: mut helios_ir.Graph, ins: &lumen.DecodedInstr, s: &sem.Step): layout.CompileError!void {
@@ -317,12 +319,16 @@ LowEmitCall(st: mut LowState, b: mut Builder, g: mut helios_ir.Graph, ins: &lume
     imm := LowRtIndex(s.name) else { fail LowBad() }
     c := try b.Call(g, helios_ir.Op.CallRuntime, imm, st.args.Items(), LowCallFlags(s.effects), st.dest)
     try g.SetLocs(c, LowCallLocs(s.effects))
-    blk := b.Block()
-    fell := try g.Add(blk, helios_ir.Op.TaggedEq, helios_ir.Rep.Bit, [c, try LowWord(g, blk, LowFallbackWord)][..])
-    generic := try LowGenBlock(st, g)
-    cont := try g.AddBlock()
-    _ = try g.SetBranch(blk, fell, generic, cont)
-    b.SetBlock(cont)
+    // `HeliosLeafCallRuntime("StringConcat")` handles all string forms, OOM, and StringTooLong directly and never
+    // returns `LowFallbackWord` (sentinel errors already branch in `b.Call`), keeping string concatenation straight-line.
+    if s.name != "StringConcat" {
+        blk := b.Block()
+        fell := try g.Add(blk, helios_ir.Op.TaggedEq, helios_ir.Rep.Bit, [c, try LowWord(g, blk, LowFallbackWord)][..])
+        generic := try LowGenBlock(st, g)
+        cont := try g.AddBlock()
+        _ = try g.SetBranch(blk, fell, generic, cont)
+        b.SetBlock(cont)
+    }
     LowSet(st, s, c)
 }
 

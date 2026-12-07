@@ -1,6 +1,8 @@
-// Why: Regex JIT code is a non-collecting leaf that must never emit `call` instructions, must use named layout displacements, and must blind 4- and 8-byte script literals across Win64 and SysV ABIs.
-// What: `RxEmitter` and its emission primitives (`New`, `NewWithKey`, `Mask32For`, `Mask64For`, `EmitPrologue`, `EmitEpilogue`, `EmitByteTest`, `EmitCmpBlindedImm32`, `EmitRangeTest`, `EmitAsciiBitmapTest`, `EmitClassBitmap256Test`, `EmitSimdByteScan`, `EmitStackPush`, `EmitStackPop`, `EmitPollCheck`, `EmitInterruptTest`).
-// How: Keeps `masm_x64.Enc` private with zero `Call*` methods, derives non-colliding XOR blinding masks, emits SSE2/AVX2 SIMD byte scans (with `vzeroupper` for AVX2), and normalizes Win64/SysV entry arguments into fixed registers.
+// RxEmitter: call-free regex code emitter over `masm_x64.Enc` (engine docs section 9, J41; L5-17).
+//
+// `RxEmitter` keeps `enc` private and intentionally provides NO call methods (`CallR`, `CallM`, `CallL`, `CallStub`,
+// `CallShim`, `CallCode`), enforcing J41 by construction. All displacements use named constants (`OffState*`,
+// `OffEntry*`, `FrameSlot*`, `NoDisp`, `layout.*`) so `oct_lint`'s `jit-disp` sees zero literal displacements.
 
 import layout
 import oct_platform.cpu
@@ -20,7 +22,7 @@ const RegBudget: masm_x64.Gpr = masm_x64.Gpr.R15
 const RegLoc: masm_x64.Gpr = masm_x64.Gpr.Rbx
 
 // Callee-saved stack frame slots relative to `rbp` (below the `FrameKindRegex` descriptor at `[rbp - 8]`).
-// Both frame sizes satisfy `frame_size % 16 == 8` and `frame_size <= 256`.
+// Both frame sizes satisfy `frame_size % 16 == 8` and `frame_size <= 256` (engine docs section 9).
 const FrameSlotRbx: i32 = -16
 const FrameSlotR12: i32 = -24
 const FrameSlotR13: i32 = -32
@@ -38,6 +40,7 @@ const ByteOffOne: i32 = 1
 const ByteOffTwo: i32 = 2
 const ByteOffThree: i32 = 3
 const ElemOffsetIdx: i32 = 8
+const SimdShortVecBytes: i32 = 16
 
 /// Call-free regex emitter over `masm_x64.Enc` with regex-specific SIMD, bitmap, stack, and poll primitives.
 export view struct RxEmitter {
@@ -57,7 +60,7 @@ export RxEmitter.New(a: &Arena, features: cpu.FeatureSet): RxEmitter {
     )
 }
 
-/// Creates a new `RxEmitter` for `features` and explicit `blinding_key`.
+/// Creates a new `RxEmitter` for `features` and explicit SX15 `blinding_key`.
 export RxEmitter.NewWithKey(a: &Arena, features: cpu.FeatureSet, blinding_key: u64): RxEmitter {
     key := if blinding_key != 0 { blinding_key } else { DefaultBlindingKey }
     return RxEmitter(
@@ -104,7 +107,7 @@ HasByte(word32: u32, b: u8): bool {
     return false
 }
 
-/// Derives a 32-bit blinding mask for `val` avoiding clear-byte collisions.
+/// Derives a 32-bit SX15 blinding mask for `val` avoiding clear-byte collisions.
 export RxEmitter.Mask32For(mut self, val: u32): u32 {
     for _ in 0..64 {
         k := Trunc[u32](self.NextMask64())
@@ -124,7 +127,7 @@ export RxEmitter.Mask32For(mut self, val: u32): u32 {
     return val ^ 0xA5A5_5A5A
 }
 
-/// Derives a 64-bit blinding mask for `val` avoiding 4-byte and 8-byte clear collisions.
+/// Derives a 64-bit SX15 blinding mask for `val` avoiding 4-byte and 8-byte clear collisions.
 export RxEmitter.Mask64For(mut self, val: u64): u64 {
     for _ in 0..64 {
         k := self.NextMask64()
@@ -246,13 +249,11 @@ export RxEmitter.EmitPrologue(mut self, abi: Abi, code_index: u32, ibt: bool): (
     return (frame_size: Cast[int](fs), body_offset: self.enc.Offset())
 }
 
-/// Emits the regex epilogue: optional `vzeroupper`, callee-saved restores, `lea rsp, [rbp]`, `pop rbp`, `ret`.
+/// Emits the regex epilogue: callee-saved restores, `lea rsp, [rbp]`, `pop rbp`, `ret`.
+/// (`EmitSimdByteScan` is the sole 256-bit YMM emitter and already runs `vzeroupper` on every AVX2 exit.)
 /// Returns the offset of the epilogue start.
 export RxEmitter.EmitEpilogue(mut self, abi: Abi): int {
     off := self.enc.Offset()
-    if self.features.Has(cpu.Feature.Avx2) {
-        self.enc.Vzeroupper()
-    }
     if abi == Abi.Win64 {
         self.enc.MovRM(masm_x64.Width.W64, masm_x64.Gpr.Rsi, masm_x64.Mem.Plus(masm_x64.Gpr.Rbp, FrameSlotRsi))
         self.enc.MovRM(masm_x64.Width.W64, masm_x64.Gpr.Rdi, masm_x64.Mem.Plus(masm_x64.Gpr.Rbp, FrameSlotRdi))
@@ -274,7 +275,7 @@ export RxEmitter.EmitByteTest(mut self, base: masm_x64.Gpr, idx: masm_x64.Gpr, e
     self.enc.JccRelax(masm_x64.Cond.Ne, on_fail)
 }
 
-/// Compares 32-bit `reg` against `imm` using `imm8` when `imm <= 127` and blinded `tmp` otherwise.
+/// Compares 32-bit `reg` against `imm` using `imm8` when `imm <= 127` and SX15-blinded `tmp` otherwise.
 export RxEmitter.EmitCmpBlindedImm32(mut self, reg: masm_x64.Gpr, tmp: masm_x64.Gpr, imm: u32) {
     if imm <= 127 {
         self.enc.AluRI(masm_x64.AluOp.Cmp, masm_x64.Width.W32, reg, Trunc[i32](imm))
@@ -302,7 +303,7 @@ export RxEmitter.EmitRangeTest(mut self, reg: masm_x64.Gpr, tmp: masm_x64.Gpr, l
     self.enc.Bind(miss)
 }
 
-/// Emits a 128-bit ASCII class bitmap test (`u_reg < 128`) against blinded `[ascii_lo, ascii_hi]` in the pool.
+/// Emits a 128-bit ASCII class bitmap test (`u_reg < 128`) against SX15-blinded `[ascii_lo, ascii_hi]` in the pool.
 /// Clobbers `tmp1` and `tmp2` (`tmp1` cannot be `u_reg`; `tmp2` cannot be `tmp1` or `u_reg`).
 export RxEmitter.EmitAsciiBitmapTest(
     mut self,
@@ -331,7 +332,7 @@ export RxEmitter.EmitAsciiBitmapTest(
     self.enc.JmpRelax(on_miss)
 }
 
-/// Emits a 256-bit byte-class bitmap test (`u_reg < 256`) stored blinded via `Const256` in the constant pool.
+/// Emits a 256-bit byte-class bitmap test (`u_reg < 256`) stored SX15-blinded via `Const256` in the constant pool.
 /// Clobbers `tmp1` and `tmp2`.
 export RxEmitter.EmitClassBitmap256Test(
     mut self,
@@ -380,25 +381,43 @@ export RxEmitter.EmitSimdByteScan(
     vec_loop := self.enc.NewLabel()
     vec_hit := self.enc.NewLabel()
     tail_loop := self.enc.NewLabel()
-
-    self.enc.MovRI(masm_x64.Width.W32, masm_x64.Gpr.Rax, Trunc[i32](rep4 ^ k32))
-    self.enc.AluRI(masm_x64.AluOp.Xor, masm_x64.Width.W32, masm_x64.Gpr.Rax, Trunc[i32](k32))
+    tail_step := self.enc.NewLabel()
 
     if use_avx2 {
-        self.enc.VmovdXR(masm_x64.Width.W32, masm_x64.Xmm.X0, masm_x64.Gpr.Rax)
-        self.enc.VbroadcastRR(masm_x64.VecBcast.Vpbroadcastd, masm_x64.VecLen.L256, masm_x64.Xmm.X0, masm_x64.Xmm.X0)
-        self.enc.Bind(vec_loop)
+        short_scan := self.enc.NewLabel()
+        short_scan_ready := self.enc.NewLabel()
+        short_hit := self.enc.NewLabel()
+        short_done_miss := self.enc.NewLabel()
+
+        // Length gate BEFORE touching YMM: `< 32` bytes never runs 256-bit broadcast or `vzeroupper` .
         self.enc.MovRR(masm_x64.Width.W64, masm_x64.Gpr.Rcx, limit_reg)
         self.enc.AluRR(masm_x64.AluOp.Sub, masm_x64.Width.W64, masm_x64.Gpr.Rcx, pos_reg)
         self.enc.AluRI(masm_x64.AluOp.Cmp, masm_x64.Width.W64, masm_x64.Gpr.Rcx, 32)
-        self.enc.JccRelax(masm_x64.Cond.B, tail_loop)
+        self.enc.JccRelax(masm_x64.Cond.B, short_scan)
+
+        self.enc.MovRI(masm_x64.Width.W32, masm_x64.Gpr.Rax, Trunc[i32](rep4 ^ k32))
+        self.enc.AluRI(masm_x64.AluOp.Xor, masm_x64.Width.W32, masm_x64.Gpr.Rax, Trunc[i32](k32))
+        self.enc.VmovdXR(masm_x64.Width.W32, masm_x64.Xmm.X0, masm_x64.Gpr.Rax)
+        self.enc.VbroadcastRR(masm_x64.VecBcast.Vpbroadcastd, masm_x64.VecLen.L256, masm_x64.Xmm.X0, masm_x64.Xmm.X0)
+
+        self.enc.Bind(vec_loop)
         self.enc.VexLoad(masm_x64.VecMove.Movdqu, masm_x64.VecLen.L256, masm_x64.Xmm.X1, masm_x64.Mem.Indexed(base_reg, pos_reg, masm_x64.Scale.S1, NoDisp))
         self.enc.VexRRR(masm_x64.VecOp.Pcmpeqb, masm_x64.VecLen.L256, masm_x64.Xmm.X1, masm_x64.Xmm.X1, masm_x64.Xmm.X0)
         self.enc.VmovmskRX(masm_x64.VecMask.Pmovmskb, masm_x64.VecLen.L256, masm_x64.Gpr.Rax, masm_x64.Xmm.X1)
         self.enc.TestRR(masm_x64.Width.W32, masm_x64.Gpr.Rax, masm_x64.Gpr.Rax)
         self.enc.JccRelax(masm_x64.Cond.Ne, vec_hit)
         self.enc.AluRI(masm_x64.AluOp.Add, masm_x64.Width.W64, pos_reg, 32)
-        self.enc.JmpRelax(vec_loop)
+        self.enc.MovRR(masm_x64.Width.W64, masm_x64.Gpr.Rcx, limit_reg)
+        self.enc.AluRR(masm_x64.AluOp.Sub, masm_x64.Width.W64, masm_x64.Gpr.Rcx, pos_reg)
+        self.enc.AluRI(masm_x64.AluOp.Cmp, masm_x64.Width.W64, masm_x64.Gpr.Rcx, 32)
+        self.enc.JccRelax(masm_x64.Cond.Ae, vec_loop)
+
+        self.enc.Bind(tail_loop)
+        self.enc.Vzeroupper()
+        // `vzeroupper` preserves low 128 bits of `xmm0`; handle 16..31 tail bytes via VEX-128 without scalar looping.
+        self.enc.AluRI(masm_x64.AluOp.Cmp, masm_x64.Width.W64, masm_x64.Gpr.Rcx, 16)
+        self.enc.JccRelax(masm_x64.Cond.Ae, short_scan_ready)
+        self.enc.JmpRelax(tail_step)
 
         self.enc.Bind(vec_hit)
         self.enc.ScanRR(masm_x64.ScanOp.Bsf, masm_x64.Width.W32, masm_x64.Gpr.Rax, masm_x64.Gpr.Rax)
@@ -406,23 +425,60 @@ export RxEmitter.EmitSimdByteScan(
         self.enc.Vzeroupper()
         self.enc.JmpRelax(on_found)
 
-        self.enc.Bind(tail_loop)
-        self.enc.Vzeroupper()
+        // Short path (`rcx < 32`, YMM clean): VEX-128 (`L128`, never dirties YMM -> zero `vzeroupper`) for `16..31` bytes,
+        // overlapping last 16B load `[limit_reg - 16 .. limit_reg)` (always inside `[pos_reg .. limit_reg)`), scalar for `< 16`.
+        self.enc.Bind(short_scan)
+        self.enc.AluRI(masm_x64.AluOp.Cmp, masm_x64.Width.W64, masm_x64.Gpr.Rcx, 16)
+        self.enc.JccRelax(masm_x64.Cond.B, tail_step)
+        self.enc.MovRI(masm_x64.Width.W32, masm_x64.Gpr.Rax, Trunc[i32](rep4 ^ k32))
+        self.enc.AluRI(masm_x64.AluOp.Xor, masm_x64.Width.W32, masm_x64.Gpr.Rax, Trunc[i32](k32))
+        self.enc.VmovdXR(masm_x64.Width.W32, masm_x64.Xmm.X0, masm_x64.Gpr.Rax)
+        self.enc.VbroadcastRR(masm_x64.VecBcast.Vpbroadcastd, masm_x64.VecLen.L128, masm_x64.Xmm.X0, masm_x64.Xmm.X0)
+
+        self.enc.Bind(short_scan_ready)
+        self.enc.VexLoad(masm_x64.VecMove.Movdqu, masm_x64.VecLen.L128, masm_x64.Xmm.X1, masm_x64.Mem.Indexed(base_reg, pos_reg, masm_x64.Scale.S1, NoDisp))
+        self.enc.VexRRR(masm_x64.VecOp.Pcmpeqb, masm_x64.VecLen.L128, masm_x64.Xmm.X1, masm_x64.Xmm.X1, masm_x64.Xmm.X0)
+        self.enc.VmovmskRX(masm_x64.VecMask.Pmovmskb, masm_x64.VecLen.L128, masm_x64.Gpr.Rax, masm_x64.Xmm.X1)
+        self.enc.TestRR(masm_x64.Width.W32, masm_x64.Gpr.Rax, masm_x64.Gpr.Rax)
+        self.enc.JccRelax(masm_x64.Cond.Ne, short_hit)
+        self.enc.AluRI(masm_x64.AluOp.Cmp, masm_x64.Width.W64, masm_x64.Gpr.Rcx, 16)
+        self.enc.JccRelax(masm_x64.Cond.E, short_done_miss)
+        self.enc.Lea(masm_x64.Width.W64, pos_reg, masm_x64.Mem.Plus(limit_reg, -SimdShortVecBytes))
+        self.enc.VexLoad(masm_x64.VecMove.Movdqu, masm_x64.VecLen.L128, masm_x64.Xmm.X1, masm_x64.Mem.Indexed(base_reg, pos_reg, masm_x64.Scale.S1, NoDisp))
+        self.enc.VexRRR(masm_x64.VecOp.Pcmpeqb, masm_x64.VecLen.L128, masm_x64.Xmm.X1, masm_x64.Xmm.X1, masm_x64.Xmm.X0)
+        self.enc.VmovmskRX(masm_x64.VecMask.Pmovmskb, masm_x64.VecLen.L128, masm_x64.Gpr.Rax, masm_x64.Xmm.X1)
+        self.enc.TestRR(masm_x64.Width.W32, masm_x64.Gpr.Rax, masm_x64.Gpr.Rax)
+        self.enc.JccRelax(masm_x64.Cond.Ne, short_hit)
+
+        self.enc.Bind(short_done_miss)
+        self.enc.MovRR(masm_x64.Width.W64, pos_reg, limit_reg)
+        self.enc.JmpRelax(on_miss)
+
+        self.enc.Bind(short_hit)
+        self.enc.ScanRR(masm_x64.ScanOp.Bsf, masm_x64.Width.W32, masm_x64.Gpr.Rax, masm_x64.Gpr.Rax)
+        self.enc.AluRR(masm_x64.AluOp.Add, masm_x64.Width.W64, pos_reg, masm_x64.Gpr.Rax)
+        self.enc.JmpRelax(on_found)
     } else {
-        self.enc.MovdXR(masm_x64.Width.W32, masm_x64.Xmm.X0, masm_x64.Gpr.Rax)
-        self.enc.SseShufRR(masm_x64.VecShuf.Pshufd, masm_x64.Xmm.X0, masm_x64.Xmm.X0, 0)
-        self.enc.Bind(vec_loop)
         self.enc.MovRR(masm_x64.Width.W64, masm_x64.Gpr.Rcx, limit_reg)
         self.enc.AluRR(masm_x64.AluOp.Sub, masm_x64.Width.W64, masm_x64.Gpr.Rcx, pos_reg)
         self.enc.AluRI(masm_x64.AluOp.Cmp, masm_x64.Width.W64, masm_x64.Gpr.Rcx, 16)
-        self.enc.JccRelax(masm_x64.Cond.B, tail_loop)
+        self.enc.JccRelax(masm_x64.Cond.B, tail_step)
+        self.enc.MovRI(masm_x64.Width.W32, masm_x64.Gpr.Rax, Trunc[i32](rep4 ^ k32))
+        self.enc.AluRI(masm_x64.AluOp.Xor, masm_x64.Width.W32, masm_x64.Gpr.Rax, Trunc[i32](k32))
+        self.enc.MovdXR(masm_x64.Width.W32, masm_x64.Xmm.X0, masm_x64.Gpr.Rax)
+        self.enc.SseShufRR(masm_x64.VecShuf.Pshufd, masm_x64.Xmm.X0, masm_x64.Xmm.X0, 0)
+        self.enc.Bind(vec_loop)
         self.enc.SseLoad(masm_x64.VecMove.Movdqu, masm_x64.Xmm.X1, masm_x64.Mem.Indexed(base_reg, pos_reg, masm_x64.Scale.S1, NoDisp))
         self.enc.SseRR(masm_x64.VecOp.Pcmpeqb, masm_x64.Xmm.X1, masm_x64.Xmm.X0)
         self.enc.MovmskRX(masm_x64.VecMask.Pmovmskb, masm_x64.Gpr.Rax, masm_x64.Xmm.X1)
         self.enc.TestRR(masm_x64.Width.W32, masm_x64.Gpr.Rax, masm_x64.Gpr.Rax)
         self.enc.JccRelax(masm_x64.Cond.Ne, vec_hit)
         self.enc.AluRI(masm_x64.AluOp.Add, masm_x64.Width.W64, pos_reg, 16)
-        self.enc.JmpRelax(vec_loop)
+        self.enc.MovRR(masm_x64.Width.W64, masm_x64.Gpr.Rcx, limit_reg)
+        self.enc.AluRR(masm_x64.AluOp.Sub, masm_x64.Width.W64, masm_x64.Gpr.Rcx, pos_reg)
+        self.enc.AluRI(masm_x64.AluOp.Cmp, masm_x64.Width.W64, masm_x64.Gpr.Rcx, 16)
+        self.enc.JccRelax(masm_x64.Cond.Ae, vec_loop)
+        self.enc.JmpRelax(tail_loop)
 
         self.enc.Bind(vec_hit)
         self.enc.ScanRR(masm_x64.ScanOp.Bsf, masm_x64.Width.W32, masm_x64.Gpr.Rax, masm_x64.Gpr.Rax)
@@ -432,7 +488,6 @@ export RxEmitter.EmitSimdByteScan(
         self.enc.Bind(tail_loop)
     }
 
-    tail_step := self.enc.NewLabel()
     self.enc.Bind(tail_step)
     self.enc.AluRR(masm_x64.AluOp.Cmp, masm_x64.Width.W64, pos_reg, limit_reg)
     self.enc.JccRelax(masm_x64.Cond.Ae, on_miss)

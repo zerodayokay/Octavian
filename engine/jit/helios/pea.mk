@@ -1,6 +1,29 @@
-// Why: Helios O2 eliminates short-lived object, array, and arguments allocations and scalar-replaces their fields along non-escaping execution paths.
-// What: PeaLoopRounds, PeaMaxVirtual, PeaMaxStateWords, PeaNoVirt, PeaStart, PeaRun, and PeaPass (Virtuals, Materializations, Births, plus SteppedPass).
-// How: Runs iterative dry reverse-postorder dataflow rounds (forcing loop headers after PeaLoopRounds) to converge virtual states and edge materializations, then applies edits in one pass while tracking Remat frame recipes and BR4 init-store invariants.
+// Partial escape analysis and scalar replacement on the skeleton (engine docs 6.7; Stadler, Wurthinger and
+// Mossenbock, "Partial Escape Analysis and Scalar Replacement for Java", CGO 2014), with the IR half of `Remat`
+// recipes (6.7, 11 CT4.1, CT4.3; L7-08) and BR4's initializing stores (02 BR4).
+//
+// An allocation the analysis can model (a candidate: `AllocObject` of a shape `PeaLayout` knows, `AllocArray` of a
+// constant length up to `PeaMaxFields`, `AllocArguments`) becomes a virtual object at its allocation: a status, a
+// shape and one value per field slot in the state of every block. Loads from it are replaced by the slot's value,
+// stores update the slot (a shape-word store follows the transition table, S1), an identity compare of it folds, a
+// shape check of it folds, and a frame state of an exit that names it names a `RematObject` of its fields instead
+// (the allocator, HX08, turns that into a `Remat` recipe). Any other use is an escape: the object, and every
+// virtual object its fields reach, is materialized just before the use (an allocation, then initializing stores
+// with no safepoint between them, so they skip the barrier as BR4 allows; a store that links objects allocated
+// later in the same materialization takes the barrier). A virtual object never materialized has no allocation left.
+//
+// Order. The pass walks blocks in reverse post-order. A block's entry state is the meet of its predecessors' exit
+// states (pea_merge.mk): an object virtual with one shape on every edge stays virtual, one phi per field slot whose
+// values differ; otherwise it is materialized on each edge where it is still virtual. Because loop headers see their
+// back edges only after the body, the pass first runs dry rounds that change nothing in the graph and iterate the
+// states to a fixpoint (a loop's header state settles); after `PeaLoopRounds` rounds every loop header is forced, so
+// what is virtual at it is materialized on its forward edges, which is the preheader. Then one apply round replays
+// the converged decisions and edits the graph. A graph with no loop needs no dry round: every predecessor is walked
+// before its successors, so the apply round alone decides as a dry round would. Each round is O(nodes x live
+// virtual objects); the dry rounds are bounded by the lattice (a status only falls) and by the forcing.
+//
+// Stepped (12 8.3): one unit of budget is one node of a block walked; a step ends between blocks, so the result never
+// depends on the budget.
 
 import helios_ir
 import layout
@@ -25,8 +48,9 @@ enum PeaKind: u8 {
     Arguments
 }
 
-// A candidate allocation: its node, kind, run of field slots, birth block and immediate (an object's shape index,
-// an array's elements kind).
+// A candidate allocation (or loop-carried same-shape object phi): its node, kind, run of field slots, birth block,
+// immediate (an object's shape index plus optional packed total_words in bits 32..39, or an array's elements kind),
+// and phi-virtual metadata.
 struct PeaVirt {
     node: helios_ir.NodeId
     kind: PeaKind
@@ -34,6 +58,8 @@ struct PeaVirt {
     cap: u32
     birth: helios_ir.BlockId
     imm: u64
+    is_phi: bool
+    phi_kind: u32
 }
 
 // The status of a virtual object in a state.
@@ -115,6 +141,7 @@ export view struct PeaPass {
     dirty_out: mut []u64
     dirty_work: [2]u64
     loops: bool
+    nheaders: int
     // A loop header's entry fields from the last dry round and entry statuses (row `hidx[b]`), so the apply round
     // makes the phis the dry rounds found and closes its back edges by the converged decisions.
     hidx: mut []u32
@@ -208,6 +235,7 @@ export PeaStart[L: PeaLayout](a: &Arena, g: &helios_ir.Graph, lay: &L): layout.C
         dirty_out: a.Slice[u64](0) else { fail helios_ir.LimitError() },
         dirty_work: [0; 2],
         loops: false,
+        nheaders: 0,
         hidx: try PeaFilled32(a, 0, 0),
         hin: try PeaFilled32(a, 0, 0),
         hst: try PeaFilled32(a, 0, 0),
@@ -260,6 +288,9 @@ export PeaStart[L: PeaLayout](a: &Arena, g: &helios_ir.Graph, lay: &L): layout.C
     try p.AllocNodes(a, g)
     try p.FindAliases(a, g)
     try p.FindHeaders(a, g)
+    if p.loops {
+        try p.FindPhiVirtuals(a, g)
+    }
     try p.AllocStates(a)
     p.phase = if p.loops { PeaPhase.Dry } else { PeaPhase.Apply }
     return p
@@ -322,7 +353,7 @@ PeaAddShapes[L: PeaLayout](t: mut PeaShapes, g: &helios_ir.Graph, lay: &L): layo
             continue
         }
         if g.Op(n) == helios_ir.Op.AllocObject {
-            _ = try PeaShapesAdd(t, lay, g.NodeAt(n).imm)
+            _ = try PeaShapesAdd(t, lay, g.NodeAt(n).imm & 0xFFFF_FFFF)
         } else if id := PeaShapeStore(g, n, t.shape_off) {
             _ = try PeaShapesAdd(t, lay, id)
         }

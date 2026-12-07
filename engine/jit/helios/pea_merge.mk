@@ -1,9 +1,114 @@
-// Why: At control-flow joins, partial escape analysis must meet incoming predecessor virtual states, insert field phis, and materialize divergent or escaping objects on edges.
-// What: PeaPass join and edge methods Enter, ClearCurrent, Usable, Back, EdgeStatus, MeetStatus, SameShape, FindSlotPhis, EdgeEscapes, EnterDry, EnterApply, NewPhi, ApplyEdge, EmitEdge, FillEdge, and MergeMaterialized.
-// How: Meets predecessor statuses and shapes (forcing loop headers on bounded rounds), closes edge-escape sets to a fixpoint over fields and phi operands, and splits shared predecessor edges before emitting edge materializations.
+// Escape analysis's merges (see pea.mk; 12 6.7): a block's entry state from its predecessors' exit states, and in an
+// apply round the phis and the materializations on its edges.
+//
+// An object virtual with one shape, the same written slots and one representation per slot on every edge stays
+// virtual (unless the block is a forced loop header), with one phi per slot whose values differ; an object absent on
+// some edge is absent; any other object is materialized on each edge where it is still virtual. An edge also materializes what a phi operand on it
+// lets escape (an original phi, or a slot phi whose operand is a virtual object's alias), and every escape closes
+// over fields, so the sets are grown to a fixpoint. A materialization on an edge whose predecessor has other
+// successors goes in a block split into the edge, so no other path sees it.
 
 import helios_ir
 import layout
+
+// True when block `start` or any block reachable from it may observe any tracked candidate (directly, through an
+// original phi, through a `mayref` operand/cone, through a FrameState, or via a node/FrameState created by `Apply`).
+// Returns the identical result across `Dry` and `Apply` rounds so dead merges (e.g., `exc_block`/`term_block` or
+// peeled sentinel blocks leading only to `ReturnSentinel`) never force dead materializations on `before_term_test` edges.
+PeaPass.ReachableTracked(mut self, g: &helios_ir.Graph, start: helios_ir.BlockId): layout.CompileError!bool {
+    nb := g.BlockCount()
+    var seen_bits: [64]u64 = [0; 64]
+    var seen_big := if nb > 4096 { try PeaFlags(self.arena, nb) } else { try PeaFlags(self.arena, 0) }
+    var fast_q: [256]helios_ir.BlockId = [0; 256]
+    var fast_len := 1
+    fast_q[0] = start
+    var spill_q := List[helios_ir.BlockId].New(self.arena)
+    if nb <= 4096 {
+        seen_bits[int(start) >> 6] |= u64(1) << (int(start) & 63)
+    } else {
+        seen_big[int(start)] = true
+    }
+    for fast_len > 0 || spill_q.Len() > 0 {
+        q := if spill_q.Len() > 0 {
+            spill_q.Pop() else { break }
+        } else {
+            fast_len -= 1
+            fast_q[fast_len]
+        }
+        var ph := g.FirstPhi(q)
+        for ph != helios_ir.NoNode {
+            if helios_ir.IsLiveNode(g, ph) {
+                if int(ph) >= self.norig || self.alias[int(ph)] != PeaNoAlias {
+                    return true
+                }
+                for k in 0..g.InputCount(ph) {
+                    d := g.Input(ph, k)
+                    if d != helios_ir.NoNode && (int(d) >= self.norig || self.Tracked(d) || self.Tracked(self.Res(g, d))) {
+                        return true
+                    }
+                }
+            }
+            ph = g.Next(ph)
+        }
+        var n := g.First(q)
+        for n != helios_ir.NoNode {
+            if helios_ir.IsLiveNode(g, n) {
+                if int(n) >= self.norig || self.cand[int(n)] != PeaNoVirt {
+                    return true
+                }
+                // `LoadField` transiently writes an ephemeral `PeaElems` alias cleared in `Transfer` on each round,
+                // so always inspect its operands instead of skipping on stale `self.alias[n]` from a prior Dry round.
+                if self.alias[int(n)] == PeaNoAlias || g.Op(n) == helios_ir.Op.LoadField {
+                    for k in 0..g.InputCount(n) {
+                        d := g.Input(n, k)
+                        if d != helios_ir.NoNode && (int(d) >= self.norig || self.Tracked(d) || self.Tracked(self.Res(g, d))) {
+                            return true
+                        }
+                    }
+                    fs := g.NodeAt(n).frame_state
+                    if fs != helios_ir.NoFrameState && (int(fs) >= self.fs_refs.Len() || (try self.ChainTracked(g, fs))) {
+                        return true
+                    }
+                }
+            }
+            n = g.Next(n)
+        }
+        t := g.Terminator(q)
+        if t != helios_ir.NoNode && helios_ir.IsLiveNode(g, t) {
+            if int(t) >= self.norig {
+                return true
+            }
+            for k in 0..g.InputCount(t) {
+                d := g.Input(t, k)
+                if d != helios_ir.NoNode && (int(d) >= self.norig || self.Tracked(d) || self.Tracked(self.Res(g, d))) {
+                    return true
+                }
+            }
+            fs := g.NodeAt(t).frame_state
+            if fs != helios_ir.NoFrameState && (int(fs) >= self.fs_refs.Len() || (try self.ChainTracked(g, fs))) {
+                return true
+            }
+        }
+        for s in g.Succs(q) {
+            si := int(s)
+            already := if nb <= 4096 { (seen_bits[si >> 6] & (u64(1) << (si & 63))) != 0 } else { seen_big[si] }
+            if !already {
+                if nb <= 4096 {
+                    seen_bits[si >> 6] |= u64(1) << (si & 63)
+                } else {
+                    seen_big[si] = true
+                }
+                if fast_len < 256 {
+                    fast_q[fast_len] = s
+                    fast_len += 1
+                } else {
+                    spill_q.Push(s) else { fail helios_ir.LimitError() }
+                }
+            }
+        }
+    }
+    return false
+}
 
 // The entry state of block `b` in the current working state.
 PeaPass.Enter(mut self, g: mut helios_ir.Graph, b: helios_ir.BlockId, apply: bool): layout.CompileError!void {
@@ -24,18 +129,25 @@ PeaPass.Enter(mut self, g: mut helios_ir.Graph, b: helios_ir.BlockId, apply: boo
             self.dirty_work[PeaCur] |= self.dirty_out[int(self.preds[i])]
         }
     }
+    dead_merge := np >= 2 && !(try self.ReachableTracked(&*g, b))
     for {
-        self.MeetStatus(&*g, b)
-        self.FindSlotPhis(b, apply)
+        if dead_merge {
+            self.ClearCurrent()
+        } else {
+            self.MeetStatus(&*g, b)
+        }
+        self.FindSlotPhis(&*g, b, apply)
         var grew := false
-        for i in 0..np {
-            if !self.Usable(i) {
-                continue
-            }
-            add := try self.EdgeEscapes(&*g, b, i)
-            if (add & ~self.esc[i]) != 0 {
-                self.esc[i] |= add
-                grew = true
+        if !dead_merge {
+            for i in 0..np {
+                if !self.Usable(i) {
+                    continue
+                }
+                add := try self.EdgeEscapes(&*g, b, i)
+                if (add & ~self.esc[i]) != 0 {
+                    self.esc[i] |= add
+                    grew = true
+                }
             }
         }
         if !grew {
@@ -85,11 +197,13 @@ PeaPass.MeetStatus(mut self, g: &helios_ir.Graph, b: helios_ir.BlockId) {
     for v in 0..self.nv {
         var res := PeaVirtual
         var first := -1
+        var first_v := v
         for i in 0..self.preds.Len() {
             if !self.Usable(i) {
                 continue
             }
-            s := self.EdgeStatus(i, v)
+            sv := self.SourceVirt(g, b, v, i)
+            s := self.EdgeStatus(i, sv)
             if s == PeaAbsent {
                 res = PeaAbsent
                 break
@@ -98,7 +212,8 @@ PeaPass.MeetStatus(mut self, g: &helios_ir.Graph, b: helios_ir.BlockId) {
                 res = PeaMat
             } else if first < 0 {
                 first = i
-            } else if res == PeaVirtual && !self.SameShape(g, v, self.preds[first], self.preds[i]) {
+                first_v = sv
+            } else if res == PeaVirtual && !self.SameShapeBetween(g, first_v, self.preds[first], sv, self.preds[i]) {
                 res = PeaMat
             }
         }
@@ -106,19 +221,22 @@ PeaPass.MeetStatus(mut self, g: &helios_ir.Graph, b: helios_ir.BlockId) {
             res = PeaMat
         }
         self.SetStatus(PeaCur, v, res)
-        self.SetInfo(PeaCur, v, if res == PeaVirtual && first >= 0 { self.OutInfo(self.preds[first], v) } else { 0 })
+        self.SetInfo(PeaCur, v, if res == PeaVirtual && first >= 0 { self.OutInfo(self.preds[first], first_v) } else { 0 })
     }
 }
 
-// True when `v` has one shape and the same written slots at the exits of `p` and `q`, each slot's values of one
-// representation (so a slot phi is well formed).
-PeaPass.SameShape(&self, g: &helios_ir.Graph, v: int, p: helios_ir.BlockId, q: helios_ir.BlockId): bool {
-    if self.OutInfo(p, v) != self.OutInfo(q, v) {
+// True when `v1` at `p`'s exit and `v2` at `q`'s exit have one shape and the same written slots, each differing slot's
+// values of one representation (so a slot phi is well formed).
+PeaPass.SameShapeBetween(&self, g: &helios_ir.Graph, v1: int, p: helios_ir.BlockId, v2: int, q: helios_ir.BlockId): bool {
+    if self.OutInfo(p, v1) != self.OutInfo(q, v2) {
         return false
     }
-    for k in 0..int(self.virts[v].cap) {
-        x := self.OutField(p, v, k)
-        y := self.OutField(q, v, k)
+    c1 := int(self.virts[v1].cap)
+    c2 := int(self.virts[v2].cap)
+    cap := if c1 > c2 { c1 } else { c2 }
+    for k in 0..cap {
+        x := self.SafeOutField(p, v1, k)
+        y := self.SafeOutField(q, v2, k)
         if (x == helios_ir.NoNode) != (y == helios_ir.NoNode) {
             return false
         }
@@ -130,12 +248,12 @@ PeaPass.SameShape(&self, g: &helios_ir.Graph, v: int, p: helios_ir.BlockId, q: h
 }
 
 // Compute whether a slot needs a phi once per meet, rather than re-walking the same predecessors for each edge.
-PeaPass.FindSlotPhis(mut self, b: helios_ir.BlockId, apply: bool) {
+PeaPass.FindSlotPhis(mut self, g: &helios_ir.Graph, b: helios_ir.BlockId, apply: bool) {
     for v in 0..self.nv {
         if self.Status(PeaCur, v) == PeaVirtual {
             vt := self.virts[v]
             for k in 0..int(vt.cap) {
-                self.slot_phi[int(vt.at) + k] = self.SlotIsPhi(b, v, k, apply)
+                self.slot_phi[int(vt.at) + k] = self.SlotIsPhi(g, b, v, k, apply)
             }
         }
     }
@@ -143,7 +261,7 @@ PeaPass.FindSlotPhis(mut self, b: helios_ir.BlockId, apply: bool) {
 
 // True when slot `k` of `v`, virtual at `b`'s entry, needs a phi: its values differ on the usable edges, or, in an
 // apply round at a loop header, the last dry round found them differ.
-PeaPass.SlotIsPhi(&self, b: helios_ir.BlockId, v: int, k: int, apply: bool): bool {
+PeaPass.SlotIsPhi(&self, g: &helios_ir.Graph, b: helios_ir.BlockId, v: int, k: int, apply: bool): bool {
     if apply && self.header[int(b)] {
         return PeaIsMarker(self.hin[int(self.hidx[int(b)]) * self.ns + int(self.virts[v].at) + k])
     }
@@ -153,7 +271,8 @@ PeaPass.SlotIsPhi(&self, b: helios_ir.BlockId, v: int, k: int, apply: bool): boo
         if !self.Usable(i) {
             continue
         }
-        x := self.OutField(self.preds[i], v, k)
+        sv := self.SourceVirt(g, b, v, i)
+        x := self.SafeOutField(self.preds[i], sv, k)
         if !seen {
             first = x
             seen = true
@@ -176,14 +295,15 @@ PeaPass.EdgeEscapes(mut self, g: &helios_ir.Graph, b: helios_ir.BlockId, i: int)
     }
     var add: u64 = 0
     for v in 0..self.nv {
-        if self.Status(PeaCur, v) == PeaMat && self.Status(PeaTmp, v) == PeaVirtual {
-            add |= PeaBit(v)
+        sv := self.SourceVirt(g, b, v, i)
+        if self.Status(PeaCur, v) == PeaMat && self.Status(PeaTmp, sv) == PeaVirtual {
+            add |= PeaBit(sv)
         }
         if self.Status(PeaCur, v) != PeaVirtual {
             continue
         }
         for k in 0..int(self.virts[v].cap) {
-            x := self.SlotOf(PeaTmp, v, k)
+            x := self.SafeSlotOf(PeaTmp, sv, k)
             if x != helios_ir.NoNode && self.slot_phi[int(self.virts[v].at) + k] {
                 add |= try self.Collect(g, x, PeaTmp)
             }
@@ -208,7 +328,7 @@ PeaPass.EnterDry(mut self, g: &helios_ir.Graph, b: helios_ir.BlockId) {
         for k in 0..int(self.virts[v].cap) {
             var x := helios_ir.NoNode
             if virtual {
-                x = self.FirstField(v, k)
+                x = self.FirstField(g, b, v, k)
                 if x != helios_ir.NoNode && self.slot_phi[int(self.virts[v].at) + k] {
                     x = PeaMarkerOf(self.SlotRep(g, x))
                 }
@@ -225,10 +345,11 @@ PeaPass.EnterDry(mut self, g: &helios_ir.Graph, b: helios_ir.BlockId) {
 }
 
 // Slot `k` of `v` on the first usable edge.
-PeaPass.FirstField(&self, v: int, k: int): u32 {
+PeaPass.FirstField(&self, g: &helios_ir.Graph, b: helios_ir.BlockId, v: int, k: int): u32 {
     for i in 0..self.preds.Len() {
         if self.Usable(i) {
-            return self.OutField(self.preds[i], v, k)
+            sv := self.SourceVirt(g, b, v, i)
+            return self.SafeOutField(self.preds[i], sv, k)
         }
     }
     return helios_ir.NoNode
@@ -244,7 +365,7 @@ PeaPass.EnterApply(mut self, g: mut helios_ir.Graph, b: helios_ir.BlockId): layo
         for k in 0..int(self.virts[v].cap) {
             var x := helios_ir.NoNode
             if s == PeaVirtual {
-                x = self.FirstForwardField(b, v, k)
+                x = self.FirstForwardField(&*g, b, v, k)
                 if x != helios_ir.NoNode && self.slot_phi[int(self.virts[v].at) + k] {
                     x = try self.NewPhi(g, b, v, k, g.RepOf(self.Res(&*g, x)))
                 }
@@ -278,10 +399,11 @@ PeaPass.EnterApply(mut self, g: mut helios_ir.Graph, b: helios_ir.BlockId): layo
 }
 
 // Slot `k` of `v` on the first usable forward edge of `b` (a loop header's back edges hold dry values).
-PeaPass.FirstForwardField(&self, b: helios_ir.BlockId, v: int, k: int): u32 {
+PeaPass.FirstForwardField(&self, g: &helios_ir.Graph, b: helios_ir.BlockId, v: int, k: int): u32 {
     for i in 0..self.preds.Len() {
         if self.Usable(i) && !self.Back(b, i) {
-            return self.OutField(self.preds[i], v, k)
+            sv := self.SourceVirt(g, b, v, i)
+            return self.SafeOutField(self.preds[i], sv, k)
         }
     }
     return helios_ir.NoNode
@@ -358,7 +480,8 @@ PeaPass.EffectAnchor(mut self, g: mut helios_ir.Graph, at: helios_ir.NodeId): la
 PeaPass.FillEdge(mut self, g: mut helios_ir.Graph, b: helios_ir.BlockId, i: int, from: int, to: int, at: helios_ir.NodeId): layout.CompileError!void {
     for e in from..to {
         en := self.phis[e]
-        y := if en.slot >= 0 { try self.Rebuild(g, self.SlotOf(PeaTmp, int(en.v), en.slot), PeaTmp, at) } else { self.Info(PeaTmp, int(en.v)) }
+        sv := self.SourceVirt(&*g, b, int(en.v), i)
+        y := if en.slot >= 0 { try self.Rebuild(g, self.SafeSlotOf(PeaTmp, sv, en.slot), PeaTmp, at) } else { self.Info(PeaTmp, sv) }
         try g.SetInput(en.phi, i, y)
     }
     var ph := g.FirstPhi(b)
@@ -464,14 +587,16 @@ PeaPass.BackEscapes(mut self, g: &helios_ir.Graph, s: helios_ir.BlockId, i: int,
     h := int(self.hidx[int(s)])
     var add: u64 = 0
     for v in 0..self.nv {
-        if self.hst[h * self.nv + v] == u32(PeaMat) && self.Status(PeaTmp, v) == PeaVirtual {
-            add |= PeaBit(v)
+        sv := self.SourceVirt(g, s, v, i)
+        if self.hst[h * self.nv + v] == u32(PeaMat) && self.Status(PeaTmp, sv) == PeaVirtual {
+            add |= PeaBit(sv)
         }
     }
     for e in from..to {
         en := self.phis[e]
         if en.slot >= 0 {
-            add |= try self.Collect(g, self.SlotOf(PeaTmp, int(en.v), en.slot), PeaTmp)
+            sv := self.SourceVirt(g, s, int(en.v), i)
+            add |= try self.Collect(g, self.SafeSlotOf(PeaTmp, sv, en.slot), PeaTmp)
         }
     }
     var ph := g.FirstPhi(s)

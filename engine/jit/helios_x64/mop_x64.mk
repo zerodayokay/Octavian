@@ -1,11 +1,27 @@
-// Why: defines the closed x86-64 machine opcode set, operand shapes, immediate kinds,
-// CPU feature requirements, and flag-effect metadata shared by selection and encoding.
-// What: MopX64 (270 opcodes), MopCount, MopShape, MopImm, MopFeature, MopInfo,
-// MopDisp packing helpers, and predicate methods.
-// How: distinguishes straight-line rows encoded by IselEncode from macro opcodes
-// expanded in compile_macros*.mk, tracking read/write flag behavior and AVX2 width.
+// The x86-64 opcode table of Helios's machine form (engine docs 3.4, 5.13, 6.10, 6.11; (2)): every opcode a
+// selector (HX13's O1 selection, HX19's lowering rules) puts in `helios_ir.MachInst.op` and the emitter (HX20)
+// encodes, one row each. HX13 and HX19 add nothing: a missing form is a question for the coordinator.
+//
+// What the rows say, and who reads it. The allocators and the post-allocation rows never read this table: what they
+// need is on the instruction itself (operand constraints, clobbers, `Inst*` flags; `helios_ir.MachFunc`). The table
+// tells a selector how to lay out the operands (`MopShape`), what the immediate holds (`MopImm`), which CPU feature
+// the form needs (`MopFeature`, for J9's check against the code object's feature set, 3.4), and how it treats the
+// flags (6.11: BMI2's shifts leave them alone, so a selector may move one between a compare and its branch).
+//
+// Widths. Integer opcodes carry their width in the name (`Add32`, `Add64`): an `Int32` value takes the 32-bit form,
+// a `Tagged`, `Word64`, `Index32` (zero-extended) or `Addr` value the 64-bit one.
+//
+// Addresses. A `DA`/`UA` row's address is its base operand and an optional index operand (the operand count says
+// which), and its immediate is `MopDisp`'s packing: the signed displacement in the low 32 bits, the index scale's
+// log2 in bits 32 and 33. A cage access `[r14 + idx*8 + disp]` (5.13) uses the `Cage` rows, whose base is the pinned
+// `r14`; a `cx` field uses the `Cx` rows (`r15`). Spills and reloads are the allocation result's moves, never
+// instructions.
+//
+// Macro opcodes (calls, barriers, inline allocation, exits, polls, post-call sequences, returns) are one instruction
+// to the allocators, with their constraints, clobbers and flags set by the selector as the row says; HX20 expands
+// each into the sequences of 3.8, 3.9, 5.9 and CT6.
 
-/// Closed x86-64 machine opcode set used by Helios instruction selection and encoding.
+/// A machine opcode: the tag is `helios_ir.MachInst.op`.
 export enum MopX64: u16 {
     /// `mov r32, r32`: Copies the low 32 bits of a use, zero-extending (also Word64 to Int32 truncation).
     Mov32
@@ -47,19 +63,19 @@ export enum MopX64: u16 {
     Store32
     /// `mov m64, r64`: Stores a use's low 64 bits at the address.
     Store64
-    /// `lea r32, m`: The address's low 32 bits (int32 address arithmetic).
+    /// `lea r32, m`: The address's low 32 bits (int32 address arithmetic, 5.13).
     Lea32
-    /// `lea r64, m`: The address (64-bit address arithmetic).
+    /// `lea r64, m`: The address (5.13's address arithmetic).
     Lea64
-    /// `mov r32, [r14 + idx*8 + disp]`: Loads 32 bits of a cage field: one `[r14 + idx*8 + imm]` operand.
+    /// `mov r32, [r14 + idx*8 + disp]`: Loads 32 bits of a cage field: one `[r14 + idx*8 + imm]` operand (5.13).
     LoadCage32
     /// `mov r64, [r14 + idx*8 + disp]`: Loads a cage field's 64 bits.
     LoadCage64
-    /// `mov [r14 + idx*8 + disp], r32`: Stores 32 bits to a cage field (operands: value, index); a reference store takes `Barrier` too.
+    /// `mov [r14 + idx*8 + disp], r32`: Stores 32 bits to a cage field (operands: value, index); a reference store takes `Barrier` too (CT6).
     StoreCage32
     /// `mov [r14 + idx*8 + disp], r64`: Stores 64 bits to a cage field (operands: value, index).
     StoreCage64
-    /// `lea r64, [r14 + idx*8]`: The address of a cage index (an `Addr` value, never live across a safepoint).
+    /// `lea r64, [r14 + idx*8]`: The address of a cage index (an `Addr` value, J26).
     DecodeCage
     /// `mov r64, [r15 + disp]`: Loads the `cx` field at offset imm.
     LoadCx64
@@ -115,7 +131,7 @@ export enum MopX64: u16 {
     Imul32I
     /// `imul r64, r64, imm32`: Def = use * imm, 64-bit.
     Imul64I
-    /// `mul r64`: rdx:rax = rax * use, unsigned (magic-number division): fixed operands use rax, use src, def rdx, def rax.
+    /// `mul r64`: rdx:rax = rax * use, unsigned (magic-number division, 6.11): fixed operands use rax, use src, def rdx, def rax.
     Mul64Wide
     /// `imul r64`: rdx:rax = rax * use, signed: fixed operands as `Mul64Wide`.
     Imul64Wide
@@ -123,11 +139,11 @@ export enum MopX64: u16 {
     Cdq
     /// `cqo`: rdx = the sign of rax: fixed operands use rax, def rdx.
     Cqo
-    /// `idiv r32`: Signed 32-bit divide of rdx:rax by a use: fixed operands use rax, use rdx, use divisor, def rax (quotient), def rdx (remainder).
+    /// `idiv r32`: Signed 32-bit divide of rdx:rax by a use: fixed operands use rax, use rdx, use divisor, def rax (quotient), def rdx (remainder) (5.12's idiv constraint).
     Idiv32
     /// `div r32`: Unsigned 32-bit divide: fixed operands as `Idiv32`.
     Div32
-    /// `idiv r64`: Signed 64-bit divide of rdx:rax by a use: fixed operands use rax, use rdx, use divisor, def rax (quotient), def rdx (remainder).
+    /// `idiv r64`: Signed 64-bit divide of rdx:rax by a use: fixed operands use rax, use rdx, use divisor, def rax (quotient), def rdx (remainder) (5.12's idiv constraint).
     Idiv64
     /// `div r64`: Unsigned 64-bit divide: fixed operands as `Idiv64`.
     Div64
@@ -139,57 +155,57 @@ export enum MopX64: u16 {
     Not32
     /// `not r64`: Def = not use, 64-bit; the def reuses the use's register.
     Not64
-    /// `shl r32, cl`: Def = use 0 shl by cl, 32-bit: operands def (reusing operand 1), use value, use count fixed in rcx.
+    /// `shl r32, cl`: Def = use 0 shl by cl, 32-bit: operands def (reusing operand 1), use value, use count fixed in rcx (5.12's shift constraint).
     Shl32
     /// `shl r32, imm8`: Def = use shl by imm & 31, 32-bit; the def reuses the use's register.
     Shl32I
-    /// `shl r64, cl`: Def = use 0 shl by cl, 64-bit: operands def (reusing operand 1), use value, use count fixed in rcx.
+    /// `shl r64, cl`: Def = use 0 shl by cl, 64-bit: operands def (reusing operand 1), use value, use count fixed in rcx (5.12's shift constraint).
     Shl64
     /// `shl r64, imm8`: Def = use shl by imm & 63, 64-bit; the def reuses the use's register.
     Shl64I
-    /// `shr r32, cl`: Def = use 0 shr by cl, 32-bit: operands def (reusing operand 1), use value, use count fixed in rcx.
+    /// `shr r32, cl`: Def = use 0 shr by cl, 32-bit: operands def (reusing operand 1), use value, use count fixed in rcx (5.12's shift constraint).
     Shr32
     /// `shr r32, imm8`: Def = use shr by imm & 31, 32-bit; the def reuses the use's register.
     Shr32I
-    /// `shr r64, cl`: Def = use 0 shr by cl, 64-bit: operands def (reusing operand 1), use value, use count fixed in rcx.
+    /// `shr r64, cl`: Def = use 0 shr by cl, 64-bit: operands def (reusing operand 1), use value, use count fixed in rcx (5.12's shift constraint).
     Shr64
     /// `shr r64, imm8`: Def = use shr by imm & 63, 64-bit; the def reuses the use's register.
     Shr64I
-    /// `sar r32, cl`: Def = use 0 sar by cl, 32-bit: operands def (reusing operand 1), use value, use count fixed in rcx.
+    /// `sar r32, cl`: Def = use 0 sar by cl, 32-bit: operands def (reusing operand 1), use value, use count fixed in rcx (5.12's shift constraint).
     Sar32
     /// `sar r32, imm8`: Def = use sar by imm & 31, 32-bit; the def reuses the use's register.
     Sar32I
-    /// `sar r64, cl`: Def = use 0 sar by cl, 64-bit: operands def (reusing operand 1), use value, use count fixed in rcx.
+    /// `sar r64, cl`: Def = use 0 sar by cl, 64-bit: operands def (reusing operand 1), use value, use count fixed in rcx (5.12's shift constraint).
     Sar64
     /// `sar r64, imm8`: Def = use sar by imm & 63, 64-bit; the def reuses the use's register.
     Sar64I
-    /// `rol r32, cl`: Def = use 0 rol by cl, 32-bit: operands def (reusing operand 1), use value, use count fixed in rcx.
+    /// `rol r32, cl`: Def = use 0 rol by cl, 32-bit: operands def (reusing operand 1), use value, use count fixed in rcx (5.12's shift constraint).
     Rol32
     /// `rol r32, imm8`: Def = use rol by imm & 31, 32-bit; the def reuses the use's register.
     Rol32I
-    /// `rol r64, cl`: Def = use 0 rol by cl, 64-bit: operands def (reusing operand 1), use value, use count fixed in rcx.
+    /// `rol r64, cl`: Def = use 0 rol by cl, 64-bit: operands def (reusing operand 1), use value, use count fixed in rcx (5.12's shift constraint).
     Rol64
     /// `rol r64, imm8`: Def = use rol by imm & 63, 64-bit; the def reuses the use's register.
     Rol64I
-    /// `ror r32, cl`: Def = use 0 ror by cl, 32-bit: operands def (reusing operand 1), use value, use count fixed in rcx.
+    /// `ror r32, cl`: Def = use 0 ror by cl, 32-bit: operands def (reusing operand 1), use value, use count fixed in rcx (5.12's shift constraint).
     Ror32
     /// `ror r32, imm8`: Def = use ror by imm & 31, 32-bit; the def reuses the use's register.
     Ror32I
-    /// `ror r64, cl`: Def = use 0 ror by cl, 64-bit: operands def (reusing operand 1), use value, use count fixed in rcx.
+    /// `ror r64, cl`: Def = use 0 ror by cl, 64-bit: operands def (reusing operand 1), use value, use count fixed in rcx (5.12's shift constraint).
     Ror64
     /// `ror r64, imm8`: Def = use ror by imm & 63, 64-bit; the def reuses the use's register.
     Ror64I
-    /// `shlx r32, r32, r32`: Def = use 0 shl by use 1, 32-bit, three-operand, flags untouched (BMI2).
+    /// `shlx r32, r32, r32`: Def = use 0 shl by use 1, 32-bit, three-operand, flags untouched (BMI2, 6.11).
     Shlx32
-    /// `shlx r64, r64, r64`: Def = use 0 shl by use 1, 64-bit, three-operand, flags untouched (BMI2).
+    /// `shlx r64, r64, r64`: Def = use 0 shl by use 1, 64-bit, three-operand, flags untouched (BMI2, 6.11).
     Shlx64
-    /// `shrx r32, r32, r32`: Def = use 0 shr by use 1, 32-bit, three-operand, flags untouched (BMI2).
+    /// `shrx r32, r32, r32`: Def = use 0 shr by use 1, 32-bit, three-operand, flags untouched (BMI2, 6.11).
     Shrx32
-    /// `shrx r64, r64, r64`: Def = use 0 shr by use 1, 64-bit, three-operand, flags untouched (BMI2).
+    /// `shrx r64, r64, r64`: Def = use 0 shr by use 1, 64-bit, three-operand, flags untouched (BMI2, 6.11).
     Shrx64
-    /// `sarx r32, r32, r32`: Def = use 0 sar by use 1, 32-bit, three-operand, flags untouched (BMI2).
+    /// `sarx r32, r32, r32`: Def = use 0 sar by use 1, 32-bit, three-operand, flags untouched (BMI2, 6.11).
     Sarx32
-    /// `sarx r64, r64, r64`: Def = use 0 sar by use 1, 64-bit, three-operand, flags untouched (BMI2).
+    /// `sarx r64, r64, r64`: Def = use 0 sar by use 1, 64-bit, three-operand, flags untouched (BMI2, 6.11).
     Sarx64
     /// `andn r32, r32, r32`: Def = (not use 0) and use 1, 32-bit (BMI1).
     Andn32
@@ -223,7 +239,7 @@ export enum MopX64: u16 {
     Bswap64
     /// `bt r64, r64`: CF = bit use 1 of use 0.
     Bt64
-    /// `cmp r32, r32`: Flags of use 0 - use 1, 32-bit (a compare feeding a branch fuses into cmp/jcc).
+    /// `cmp r32, r32`: Flags of use 0 - use 1, 32-bit (5.13: a compare feeding a branch fuses into cmp/jcc).
     Cmp32
     /// `cmp r32, imm32`: Flags of use - imm, 32-bit.
     Cmp32I
@@ -233,7 +249,7 @@ export enum MopX64: u16 {
     Test32I
     /// `cmovcc r32, r32`: Def = use 1 when condition imm holds, else use 0, 32-bit; the def reuses use 0.
     Cmov32
-    /// `cmp r64, r64`: Flags of use 0 - use 1, 64-bit (a compare feeding a branch fuses into cmp/jcc).
+    /// `cmp r64, r64`: Flags of use 0 - use 1, 64-bit (5.13: a compare feeding a branch fuses into cmp/jcc).
     Cmp64
     /// `cmp r64, imm32`: Flags of use - imm, 64-bit.
     Cmp64I
@@ -243,7 +259,7 @@ export enum MopX64: u16 {
     Test64I
     /// `cmovcc r64, r64`: Def = use 1 when condition imm holds, else use 0, 64-bit; the def reuses use 0.
     Cmov64
-    /// `cmp r32, m32`: Flags of use 0 - the 32 bits at the address (single-use load folded): operands use, base[, index].
+    /// `cmp r32, m32`: Flags of use 0 - the 32 bits at the address (a single-use load folded, 6.11): operands use, base[, index].
     Cmp32M
     /// `cmp r64, m64`: Flags of use 0 - the 64 bits at the address: operands use, base[, index].
     Cmp64M
@@ -283,7 +299,7 @@ export enum MopX64: u16 {
     Movsd
     /// `movsd xmm, m64`: Loads a double at the address.
     MovsdLoad
-    /// `movsd m64, xmm`: Stores a double at the address (NaN canonicalized before store).
+    /// `movsd m64, xmm`: Stores a double at the address (NaN canonicalized before, J6).
     MovsdStore
     /// `movss xmm, m32`: Loads a float at the address (`Float32Array`; `Cvtss2sd` follows).
     MovssLoad
@@ -305,9 +321,9 @@ export enum MopX64: u16 {
     Mulsd
     /// `divsd xmm, xmm`: Def = use 0 div use 1, IEEE double; the def reuses use 0.
     Divsd
-    /// `minsd xmm, xmm`: Def = use 0 min use 1, IEEE double; the def reuses use 0 (differs from JavaScript Math.min on NaN and -0).
+    /// `minsd xmm, xmm`: Def = use 0 min use 1, IEEE double; the def reuses use 0 (min/max are not JavaScript's Math.min/max on NaN and -0, 6.10).
     Minsd
-    /// `maxsd xmm, xmm`: Def = use 0 max use 1, IEEE double; the def reuses use 0 (differs from JavaScript Math.max on NaN and -0).
+    /// `maxsd xmm, xmm`: Def = use 0 max use 1, IEEE double; the def reuses use 0 (min/max are not JavaScript's Math.min/max on NaN and -0, 6.10).
     Maxsd
     /// `sqrtsd xmm, xmm`: Def = the square root of the use.
     Sqrtsd
@@ -317,7 +333,7 @@ export enum MopX64: u16 {
     Cvtsi2sd32
     /// `cvtsi2sd xmm, r64`: Def = an int64 as a double (a uint32 zero-extended first, exact).
     Cvtsi2sd64
-    /// `cvttsd2si r32, xmm`: Def = a double truncated to int32; 0x80000000 when out of range.
+    /// `cvttsd2si r32, xmm`: Def = a double truncated to int32; 0x80000000 when out of range (5.5's slow path).
     Cvttsd2si32
     /// `cvttsd2si r64, xmm`: Def = a double truncated to int64; 0x8000000000000000 when out of range.
     Cvttsd2si64
@@ -333,7 +349,7 @@ export enum MopX64: u16 {
     Orpd
     /// `xorpd xmm, xmm`: Def = use 0 xor use 1, bitwise over 128 bits (abs, neg, zeroing); the def reuses use 0.
     Xorpd
-    /// `roundsd xmm, xmm, imm8`: Def = the use rounded by mode imm (floor 9, ceil 10, trunc 11).
+    /// `roundsd xmm, xmm, imm8`: Def = the use rounded by mode imm (floor 9, ceil 10, trunc 11; 13 BI6, L4-19).
     Roundsd
     /// `movdqu xmm, m128`: Loads 128 bits at the address.
     MovdquLoad
@@ -491,35 +507,35 @@ export enum MopX64: u16 {
     VExtracti128
     /// `vpblendvb ymm, ymm, ymm, ymm`: Def = bytes of use 1 where mask use 2 is set, else of use 0: operands def, use, use, use mask.
     VPblendvb
-    /// `vzeroupper`: Clears every YMM upper half before any call or return after 256-bit code.
+    /// `vzeroupper`: Clears every YMM upper half: before any call or return after 256-bit code (6.10).
     Vzeroupper
-    /// `call (default form)`: A JS call by the default form: operands use callee, use this, the argument uses (written to Lumen cells by the sequence), def result fixed in rax; flags InstCallJs, InstSafepoint, InstLazyExit; clobbers `JsCallClobbers`.
+    /// `call (default form)`: A JS call by the default form (3.8): operands use callee, use this, the argument uses (written to Lumen cells by the sequence), def result fixed in rax; flags InstCallJs, InstSafepoint, InstLazyExit; clobbers `JsCallClobbers`.
     CallJs
-    /// `call rel32 (fast entry)`: A native fast-path call: uses fixed in r10, rdi, rsi, rdx, rcx, r8, r9 and stack-constrained further arguments, def result in rax; imm the callee code object; flags as `CallJs`.
+    /// `call rel32 (fast entry)`: A native fast-path call (5.6): uses fixed in r10, rdi, rsi, rdx, rcx, r8, r9 and stack-constrained further arguments, def result in rax; imm the callee code object; flags as `CallJs`.
     CallFast
-    /// `call [rip+ShimSlot]`: A C-ABI shim call: uses fixed in the ABI's argument registers (`ShimArgGpr`), def result in rax; imm the shim; flags InstCallShim, and InstSafepoint when it may collect; clobbers `ShimCallClobbers`.
+    /// `call [rip+ShimSlot]`: A C-ABI shim call (3.8): uses fixed in the ABI's argument registers (`ShimArgGpr`), def result in rax; imm the shim; flags InstCallShim, and InstSafepoint when it may collect; clobbers `ShimCallClobbers`.
     CallShim
-    /// `call stub`: An IC stub call: its operands fixed by the stub record's convention (r13 is the stub's r0, so clobbered); imm the stub record.
+    /// `call stub`: An IC stub call (5.7): its operands fixed by the stub record's convention (r13 the stub's r0, so clobbered); imm the stub record.
     CallStub
-    /// `write barrier`: The write barrier before a reference store: uses object and stored value; the slow path is a non-collecting call with its clobbers.
+    /// `write barrier (CT6)`: The write barrier after a reference store: uses object and stored value; the slow path is a non-collecting call (3.8's barrier row) with its clobbers.
     Barrier
-    /// `inline allocation`: An inline nursery allocation: def the new object's cage index; imm the size and shape; its slow path is a collecting shim (InstSafepoint, with a stack map).
+    /// `inline allocation (5.13)`: An inline nursery allocation: def the new object's cage index; imm the size and shape; its slow path is a collecting shim: InstSafepoint, with a stack map.
     AllocInline
-    /// `check shape`: Guard receiver object (use 0, `Index32`) has one of `ExtraRun(imm)` shape ids; on miss exits with owner compare in its exit stub.
+    /// `check shape (5.9, A-22)`: Guard receiver object (use 0, `Index32`) has one of `ExtraRun(imm)` shape ids; on miss exits with `A-22` owner compare in its exit stub.
     CheckShape
-    /// `jcc exit snippet`: A guard: when condition imm holds, `mov eax, descriptor; jmp exit_stub`; flag InstExit; uses nothing but the frame state's values (the exit's recipes).
+    /// `jcc exit snippet`: A guard: when condition imm holds, `mov eax, descriptor; jmp exit_stub` (5.9); flag InstExit; uses nothing but the frame state's values (the exit's recipes).
     ExitIf
     /// `jmp exit snippet`: An unconditional exit (`Exit` terminator; imm its kind); flags InstExit, InstTerminator.
     Exit
-    /// `back-edge poll`: The back-edge test of `cx.interrupt`, whose slow path calls the interrupt stub at the loop header's exit descriptor: InstExit (and InstSafepoint when the stub may collect).
+    /// `back-edge poll (CT11.2)`: The back-edge test of `cx.interrupt`, whose slow path calls the interrupt stub at the loop header's exit descriptor: InstExit (and InstSafepoint when the stub may collect).
     Poll
-    /// `post-call sequence`: After a may-throw or deps-relying call: the sentinel `jae` and the dependency-byte test, whose failure is the call's lazy exit; uses the call's result.
+    /// `post-call sequence (CT9.2)`: After a may-throw or deps-relying call: the sentinel `jae` and the dependency-byte test, whose failure is the call's lazy exit (CT4.7): uses the call's result.
     PostCall
-    /// `dependency-byte test`: An entry's dependency-byte test: its slow path validates or detours; InstExit for OSR and resume entries.
+    /// `dependency-byte test (CT12.3, J44)`: An entry's dependency-byte test (3.9): its slow path validates (J38) or detours; InstExit for OSR and resume entries.
     DepTest
-    /// `epilogue and ret`: Returns the use fixed in rax through the frame epilogue (restoring `cx.lumen_fp` first).
+    /// `epilogue and ret`: Returns the use fixed in rax through the epilogue of 3.9 (restoring `cx.lumen_fp` first, 3.8).
     Return
-    /// `sentinel return`: Returns the EXC (imm 0) or TERM (imm 1) sentinel.
+    /// `sentinel return`: Returns the EXC (imm 0) or TERM (imm 1) sentinel (CT9.1, CT11.3).
     ReturnSentinel
     /// `jump table`: A `Switch` terminator: uses the key; imm names the case run; the emitter picks compares or a table.
     Switch
@@ -545,12 +561,16 @@ export enum MopX64: u16 {
     MemMacro
     /// `vec macro`: Multi-instruction AVX2/SSE SIMD op (`VecLoad`/`VecStore`/`VecSplat`/`VecReduce*`/`VecSelect`/`VecSh*`/`VecCmp*`/`VecPackSat`/`VecConvert`/`U8*`).
     VecMacro
+    /// `poly prop load`: Single-block branchless `cmove` polymorphic own-inline property load (imm: extra run of [shape, off] pairs; A-22 exit on miss).
+    LoadPropPoly
+    /// `mega prop load`: Single-block 2-way Fibonacci-hash megamorphic property load via `Cx.mega_prop_table` (imm: key_atom; exits IcMiss on miss).
+    LoadPropMega
     /// `nop`: Nothing (a placeholder the emitter drops).
     Nop
 }
 
 /// Number of `MopX64` variants (tags 0 to MopCount - 1 are contiguous).
-export const MopCount: int = 270
+export const MopCount: int = 272
 
 /// How a row's operands are laid out, in operand order (`D` a def, `U` a use, `A` an address: a base use and an
 /// optional index use, `X` a cage index use, `Var` the selector's operands as the row's line says).
@@ -593,7 +613,7 @@ export enum MopImm: u8 {
     Callee
 }
 
-/// The CPU feature a form needs (SSE2 is the baseline; `v2` adds SSE4.1 and POPCNT, `v3` AVX2, BMI1, BMI2 and
+/// The CPU feature a form needs (12 3.4: SSE2 is the baseline; `v2` adds SSE4.1 and POPCNT, `v3` AVX2, BMI1, BMI2 and
 /// LZCNT).
 export enum MopFeature: u8 {
     /// x86-64 with SSE2.
@@ -612,7 +632,7 @@ export enum MopFeature: u8 {
     Avx2
 }
 
-/// The feature level a form needs: 1 the baseline, 2 `v2`, 3 `v3`.
+/// The feature level a form needs: 1 the baseline, 2 `v2`, 3 `v3` (12 3.4's sets).
 export MopFeature.Level(self): int {
     return match self {
         .Base { 1 }
@@ -641,11 +661,11 @@ export struct MopInfo {
     export terminator: bool
     /// It is a call (its selector sets `InstCallJs` or `InstCallShim` and the clobbers).
     export call: bool
-    /// It is a macro opcode expanded by the emitter.
+    /// It is a macro opcode HX20 expands.
     export macro: bool
     /// Its def, operand 0, reuses use 0's register, operand 1 (`DefReuse(v, 1)`).
     export two_address: bool
-    /// It works on 256-bit registers (so `Vzeroupper` follows before a call or return).
+    /// It works on 256-bit registers (so `Vzeroupper` follows before a call or return, 6.10).
     export wide: bool
 }
 

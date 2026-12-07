@@ -1,7 +1,3 @@
-// Why: long-lived old-space objects must be collected incrementally across mutator safepoints without breaking SATB invariants or public-cycle coordination.
-// What: OldCycle, MarkStats, StressMarkingAlways, AssistCells, OldTriggerMinBytes, MaxFinalRetries, Nursery.StartMarking, MarkStep, FinishMarking, SyncPublicCycle, Nursery.DriveOldSpace, and Nursery.RunOldCycle.
-// How: drives the phase state machine from a promote-all start pause through budgeted SATB marking assists, synchronous final rescan, weak/ephemeron clearing, evacuation slices, and on-demand sweeping, while synchronizing with cluster PublicGC cycles.
-
 import barrier
 import cage
 import cx
@@ -10,45 +6,57 @@ import oct_platform.vm
 import std.atomic
 import trusted
 
-// An agent's old-space collection cycle. The phases are `CyclePhases` (phases.mk); this file holds the cycle's
-// state and the agent's steps of it:
+// An agent's old-space cycle (02-heap.md OS1, OS2, OS7, OS13, NU6, IM3, IM5, IM6; BR3; , ). The phases
+// are `CyclePhases` (phases.mk); this file holds the cycle's state and the agent's steps of it:
 //
 // 1. The start pause (`Nursery.StartMarking`): a nursery collection that promotes every survivor (NU6), the next mark
-//    epoch, the agent's mark bitmaps, live counts and rescan flags cleared, the roots' old referents marked and
-//    pushed, then the phase and `cx.barrier_state` set to marking (CT6.5). From here old cells are placed black (OS7,
-//    the allocators' branch on `barrier_state`) and the barrier logs overwritten references (BR1).
-// 2. Marking (`MarkStep`): the attached agent assists at frame-loop safepoints and
-//    drains its SATB buffers there and at the start of every pause that moves cells (BR3).
+// epoch, the agent's mark bitmaps, live counts and rescan flags cleared, the roots' old referents marked and
+// pushed, then the phase and `cx.barrier_state` set to marking (CT6.5). From here old cells are placed black (OS7,
+// the allocators' branch on `barrier_state`) and the barrier logs overwritten references (BR1).
+// 2. Marking (`MarkStep`): the attached agent assists at frame-loop safepoints (OS13 rule 1, ) and
+// drains its SATB buffers there and at the start of every pause that moves cells (BR3).
 // 3. The final pause (`FinishMarking`), when an assist empties the worklist: the SATB buffers and the worklist
-//    drained, the `rescan` blocks traced again, all synchronously (OS13 rule 2, retry count 0), then marking off and
-//    the agent's blocks queued for sweeping (sweep.mk).
+// drained, the `rescan` blocks traced again, all synchronously (OS13 rule 2, retry count 0), then marking off and
+// the agent's blocks queued for sweeping (sweep.mk).
 //
 // Until a block is swept for the epoch, no allocator finds holes in it by its line marks (IM6): the start pause and
 // the final pause retire the old allocator's open holes and the start pause empties its recycled list, so cells
 // placed meanwhile go to fresh blocks, and the sweeper hands back each block it swept once per cycle.
 //
-// 4. Evacuation (evac.mk, evac_slice.mk): the candidates picked at the start pause, kept by the final pause,
-//    moved in slices until none is left; then sweeping (sweep.mk).
+// 4. Evacuation (evac.mk, evac_slice.mk, L2-07): the candidates OS9 picked at the start pause, kept by the final pause,
+// moved in slices until none is left; then sweeping (sweep.mk).
 //
-// OCT: old-space trigger uses the old allocator's byte count and swept-block live bytes (large objects are
-// budgeted separately).
+// OCT: WK2's fixed point and WK3's clearing (L2-09) are not run yet; the public cycle's
+// report (PC1) is L6-01's. OS1's trigger uses the old allocator's count and swept-block live bytes;
+// L2-10's limits row owns the large-object budget.
 
 /// HV2's `marking-always`: old-space marking is kept running, a new cycle starting at the first slow path after the
-/// last one's sweep, so the barrier's SATB branch stays on.
+/// last one's sweep, so the barrier's SATB branch is on (bit 14 of oct_checking.stress's table, ).
 export const StressMarkingAlways: u32 = 1 << 14
 
 /// OS13 rule 1's assist cap (a target): cells per attached safepoint or per standalone slow path.
 export const AssistCells: u64 = 512
 
+/// : fast-drain assist cap for large-triggered old-space cycles so small promoted nursery live sets
+/// finish marking in 1-2 safepoints instead of dragging across dozens of black large allocations.
+export const LargeAssistCells: u64 = 16_384
+
 // Targets for attached agents. At the minimum cell size, a trace cell costs half a cell's old placement bytes
 // against OS1's half-live growth margin. The floor advances marking even when allocation stops.
 const AssistBytesPerCell: u64 = cage.CellHeaderBytes / 2
 const AssistFloorCells: u64 = 32
+const LargeAssistFloorCells: u64 = 4096
+const FastAssistDebtBytes: u64 = 256 * 1024
+const LargeSweepInlineMaxBlocks: int = 64
 
 /// OS1's floor: a cycle starts only once the old bytes allocated since the last one exceed both half the old live
 /// bytes after it and this floor, so a nearly empty old space does not cycle at every slow path (a target).
-// OCT: adds a 1 MiB minimum floor so a nearly empty old space does not trigger a cycle at every slow path.
+// OCT: 02 OS1 names no floor; coordinator delta in status/L3-H5-marking-sweep.md.
 export const OldTriggerMinBytes: u64 = 1 << 20
+
+/// Large-object trigger floor (8 MiB): an old-space cycle starts once private large bytes allocated since the last
+/// final pause exceed both half the surviving private large bytes and this floor (AL6, OS8, ).
+export const LargeTriggerMinBytes: u64 = 8 * 1024 * 1024
 
 /// OS13 rule 2: the final pause's returns to marking before it waits for the helpers (4, a target).
 export const MaxFinalRetries: u32 = 4
@@ -77,7 +85,7 @@ export struct MarkStats {
 const NoStats: MarkStats = MarkStats(traced: 0, refused: 0, unsized: 0, rescanned: 0, satb_pushed: 0, freed_blocks: 0, recycled_blocks: 0, decommitted_blocks: 0, freed_large: 0)
 
 /// An agent's old-space cycle state (OS2): the phase words, the epoch of the latest marking, the marker's worklist in
-/// trusted space, the drain's scratch, the blocks left to sweep, the free pool's idle blocks, and the
+/// trusted space , the drain's scratch, the blocks left to sweep, the free pool's idle blocks (OS12), and OS1's
 /// two numbers.
 export linear view struct OldCycle {
     owner: u32
@@ -94,6 +102,11 @@ export linear view struct OldCycle {
     /// OS1: the old live bytes after the last marking, and the allocator's count when it ended.
     c_live_after: u64
     alloc_at_end: u64
+    /// Private large-object bytes live after the last final-pause sweep, and cumulative allocated count then.
+    large_live_after: u64
+    large_alloc_at_end: u64
+    /// : true while the active old-space cycle was triggered by private large-object allocation growth.
+    large_triggered: bool
     /// OS13: cumulative private placement bytes through the credit already applied in this marking.
     assist_alloc: u64
     /// The live bytes of the blocks swept so far in this cycle.
@@ -107,9 +120,9 @@ export linear view struct OldCycle {
     evac_budget: u64
     /// OS13 rule 2: the final pause's returns to marking in this cycle.
     final_retries: u32
-    /// External/internal full-collection request word, taken at the agent's safepoint.
+    /// OS11's request word, set by the host's request (06 section 2) and taken at the agent's safepoint .
     requests: atomic.Atomic[u32]
-    /// Optional cluster-owned external request word attached for an entry's lifetime.
+    /// Optional external request word (cluster-owned, 06 section 2) attached for an entry's lifetime.
     external_requests: ?&atomic.Atomic[u32]
     /// WK1-WK3 & WK6 weak references, ephemerons, and pending FinalizationRegistry cleanups.
     weak: WeakLists
@@ -123,7 +136,7 @@ export linear view struct OldCycle {
     pub_report_cycle: u32
     pub_mixed_swept_cycle: u32
     pub_weak_cleared_cycle: u32
-    /// Per-agent stable node ID table while a heap-walk session is attached.
+    /// HW2: Per-agent stable node ID table while a heap-walk session is attached.
     walk_ids: WalkIdTable
 }
 
@@ -147,6 +160,9 @@ export OldCycle.New(a: &Arena, pool: &trusted.TrustedPool, owner: u32, epoch: u8
         c_markings: 0,
         c_live_after: 0,
         alloc_at_end: 0,
+        large_live_after: 0,
+        large_alloc_at_end: 0,
+        large_triggered: false,
         assist_alloc: 0,
         sweep_live: 0,
         fallbacks_at_start: 0,
@@ -170,17 +186,17 @@ export OldCycle.New(a: &Arena, pool: &trusted.TrustedPool, owner: u32, epoch: u8
     )
 }
 
-/// Attaches a profiler/snapshot session to this agent's `WalkIdTable`.
+/// Attaches a profiler/snapshot session to this agent's `WalkIdTable` (HW2).
 export OldCycle.AttachWalkIds(mut self) {
     self.walk_ids.Attach()
 }
 
-/// Detaches the profiler/snapshot session and clears all tracked node-ID mappings.
+/// Detaches the profiler/snapshot session and clears all tracked node-ID mappings (HW2).
 export OldCycle.DetachWalkIds(mut self) {
     self.walk_ids.Detach()
 }
 
-/// True when a walk-ID session is currently attached to this cycle.
+/// True when a HW2 walk-ID session is currently attached to this cycle.
 export OldCycle.WalkIdsAttached(&self): bool {
     return self.walk_ids.IsAttached()
 }
@@ -215,9 +231,36 @@ export OldCycle.ActivePublicCycle(&self): u32 {
     return 0
 }
 
+/// Sentinel returned by `OldCycle.PublicShapeEpoch` during `PubPhaseSweeping` (S20 active shape sweep) or when
+/// concurrent `(cycle, phase)` loads do not settle; per-agent shape caches must clear and refuse reuse.
+export const PublicShapeEpochUncacheable: u32 = 0xFFFF_FFFF
+
+/// Monotonic public-GC shape epoch `(cycle << 3) | (phase & 7)` (0 when no `PublicGC` is attached), or
+/// `PublicShapeEpochUncacheable` during `PubPhaseSweeping` or a concurrent `(cycle, phase)` transition,
+/// allowing per-agent shape caches to invalidate cleanly across S20 public shape sweeps.
+export OldCycle.PublicShapeEpoch(&self): u32 {
+    if pgc := self.pub_gc {
+        var s := sync.EngineSync.New()
+        for _ in 0..8 {
+            c1 := pgc.proto.Cycle(mut s)
+            ph1 := pgc.proto.Phase(mut s)
+            c2 := pgc.proto.Cycle(mut s)
+            ph2 := pgc.proto.Phase(mut s)
+            if c1 == c2 && ph1 == ph2 {
+                if ph1 == PubPhaseSweeping {
+                    return PublicShapeEpochUncacheable
+                }
+                return (c1 << 3) | (ph1 & 7)
+            }
+        }
+        return PublicShapeEpochUncacheable
+    }
+    return 0
+}
+
 /// Returns the worklist's pages to trusted space.
 export OldCycle.Release(self) {
-    OldCycle(owner, phases, c_epoch, work, public_work, scratch, pending, idle, c_markings, c_live_after, alloc_at_end, assist_alloc, sweep_live, fallbacks_at_start, may_rescan, c_stats, ev, evac_budget, final_retries, requests, external_requests, weak, pub_starts, pub_gc, pub_slot, pub_noticed_cycle, pub_report_needed, pub_report_cycle, pub_mixed_swept_cycle, pub_weak_cleared_cycle, walk_ids) := self
+    OldCycle(owner, phases, c_epoch, work, public_work, scratch, pending, idle, c_markings, c_live_after, alloc_at_end, large_live_after, large_alloc_at_end, large_triggered, assist_alloc, sweep_live, fallbacks_at_start, may_rescan, c_stats, ev, evac_budget, final_retries, requests, external_requests, weak, pub_starts, pub_gc, pub_slot, pub_noticed_cycle, pub_report_needed, pub_report_cycle, pub_mixed_swept_cycle, pub_weak_cleared_cycle, walk_ids) := self
     _ = pub_gc
     _ = pub_slot
     _ = pub_noticed_cycle
@@ -239,6 +282,9 @@ export OldCycle.Release(self) {
     _ = c_markings
     _ = c_live_after
     _ = alloc_at_end
+    _ = large_live_after
+    _ = large_alloc_at_end
+    _ = large_triggered
     _ = assist_alloc
     _ = sweep_live
     _ = fallbacks_at_start
@@ -271,6 +317,16 @@ export OldCycle.LiveAfter(&self): u64 {
     return self.c_live_after
 }
 
+/// Private large-object live bytes recorded at the end of the last final-pause sweep .
+export OldCycle.LargeLiveAfter(&self): u64 {
+    return self.large_live_after
+}
+
+/// True while the current old-space cycle was triggered by private large-object allocation growth .
+export OldCycle.LargeTriggered(&self): bool {
+    return self.large_triggered
+}
+
 /// The final pause's returns to marking in the running or last cycle (OS13 rule 2).
 export OldCycle.FinalRetries(&self): u32 {
     return self.final_retries
@@ -287,20 +343,34 @@ export OldCycle.Stats(&self): MarkStats {
     return self.c_stats
 }
 
-/// Local old-space cycle trigger (OS1 allocation ratio, `marking-always`, or pending PC1 public report).
-OldCycle.LocalDue(&self, old: &OldAllocator, stress: u32): bool {
+/// Local old-space cycle trigger (OS1 old + private large allocation ratio, `marking-always`, or pending PC1 report).
+OldCycle.LocalDue(&self, old: &OldAllocator, large: ?&LargeAllocator, stress: u32): bool {
     if (stress & StressMarkingAlways) != 0 || self.pub_report_needed {
         return true
     }
     since := old.AllocatedBytes() -% self.alloc_at_end
     half := self.c_live_after >> 1
-    return since > half && since > OldTriggerMinBytes
+    if since > half && since > OldTriggerMinBytes {
+        return true
+    }
+    if lg := large {
+        large_since := lg.PrivateAllocatedBytes() -% self.large_alloc_at_end
+        if large_since > (self.large_live_after >> 1) && large_since > LargeTriggerMinBytes {
+            return true
+        }
+    }
+    return false
 }
 
-/// OS1's allocation-ratio trigger plus pending public-collector duties (`PC1`, `PC4`, `WK7`, `PC6`) so
-/// `SafepointDue` wakes the agent on the next safepoint / back-edge.
+/// OS1's allocation-ratio trigger (old space) plus pending public-collector duties (`PC1`, `PC4`, `WK7`, `PC6`).
 export OldCycle.Due(&self, old: &OldAllocator, stress: u32): bool {
-    if self.LocalDue(old, stress) {
+    return self.DueWithLarge(old, none, stress)
+}
+
+/// OS1's old-space and private large-object allocation-ratio triggers plus pending public-collector duties so
+/// `SafepointDue` wakes the agent on the next safepoint / back-edge.
+export OldCycle.DueWithLarge(&self, old: &OldAllocator, large: ?&LargeAllocator, stress: u32): bool {
+    if self.LocalDue(old, large, stress) {
         return true
     }
     if pgc := self.pub_gc {
@@ -349,6 +419,10 @@ export Nursery.StartMarking[S: RootSource](mut self, a: &Arena, p: mut NurseryPa
     if p.cycle.phases.Current() != PhaseIdle {
         return false
     }
+    old_since := p.old.AllocatedBytes() -% p.cycle.alloc_at_end
+    old_due := old_since > (p.cycle.c_live_after >> 1) && old_since > OldTriggerMinBytes
+    large_since := p.large.PrivateAllocatedBytes() -% p.cycle.large_alloc_at_end
+    is_large_triggered := large_since > (p.cycle.large_live_after >> 1) && large_since > LargeTriggerMinBytes
     // 1. The nursery collection, every survivor promoted (NU6).
     _ = self.CollectWith(a, mut *p, mut *r, true) else {
         return false
@@ -356,14 +430,24 @@ export Nursery.StartMarking[S: RootSource](mut self, a: &Arena, p: mut NurseryPa
     if self.BlockCount() != 0 || (p.agent_cx.flags & cx.FlagIntegrity) != 0 {
         return false
     }
+    p.cycle.large_triggered = is_large_triggered
     p.cycle.assist_alloc = self.AssistAllocatedBytes(&*p)
     // 3. The mark epoch; old cells placed from here go to fresh blocks (IM6) and carry it (OS7).
     p.cycle.c_epoch = NextEpoch(p.cycle.c_epoch)
     p.old.BeginMarking(p.c, mut *p.bt, p.cycle.c_epoch)
     p.large.sweep_epoch = p.cycle.c_epoch
     // 2. Evacuation candidates (OS9), ranked by the live counts step 4 clears; after BeginMarking, so no cell is placed
-    //    in a candidate (its holes were retired and the recycled list dropped).
-    p.cycle.SelectCandidates(&*p.bt, p.agent_cx.stress)
+    // in a candidate (its holes were retired and the recycled list dropped).
+    // : skip evacuation candidate selection on purely large-triggered cycles (non-full, non-evacuate-all, old not due)
+    // so freshly promoted blocks do not allocate 2 MiB EvacSlots or delay large-object reclamation with evac slices.
+    if is_large_triggered && !old_due && !p.cycle.ev.full && (p.agent_cx.stress & StressEvacuateAll) == 0 {
+        p.cycle.ev.cands.Clear()
+        p.cycle.ev.slots.list.Clear()
+        p.cycle.ev.slots.on = false
+        p.cycle.ev.walk = false
+    } else {
+        p.cycle.SelectCandidates(&*p.bt, p.agent_cx.stress)
+    }
     // 4. The agent's mark bitmaps, live counts and rescan flags (IM3, IM7, BR3).
     ResetMarkState(&*p.bt, p.cycle.owner)
     p.cycle.weak.ClearForCycle()
@@ -371,7 +455,7 @@ export Nursery.StartMarking[S: RootSource](mut self, a: &Arena, p: mut NurseryPa
     p.cycle.may_rescan = false
     p.cycle.final_retries = 0
     // 5. The roots' old referents marked and pushed (RT1's full scope: stacks, `cx.pending`, handles, `Global`s,
-    //    realm and trusted words).
+    // realm and trusted words).
     var s0 := sync.EngineSync.New()
     active_pub := if pgc := p.cycle.pub_gc { pgc.proto.ActiveCycle(mut s0) } else { u32(0) }
     p.cycle.pub_report_cycle = active_pub
@@ -391,7 +475,7 @@ export Nursery.StartMarking[S: RootSource](mut self, a: &Arena, p: mut NurseryPa
     out := MarkOut(refused: m.refused, unsized: m.unsized, traced: m.traced)
     p.cycle.Absorb(out)
     if !walked {
-        // A broken VM stack hides roots: the next safepoint ends the agent.
+        // A broken VM stack (L2-15's errors) hides roots: the next safepoint ends the agent (G1).
         p.agent_cx.flags = p.agent_cx.flags | cx.FlagIntegrity
     }
     // 6. Marking on (CT6.5).
@@ -422,7 +506,7 @@ OldCycle.Absorb(mut self, out: MarkOut) {
 }
 
 /// Clears the mark bitmap, the live count and the `rescan` flag of every old-private and mixed block of agent
-/// `owner` at the start of its marking cycle.
+/// `owner` (IM3: per agent at its cycle's start; helpers will do it concurrently before the pause, L2-17).
 ResetMarkState(bt: &trusted.BlockTable, owner: u32) {
     blocks := bt.CommittedLen()
     var b: u32 = 0
@@ -647,6 +731,8 @@ FinishMarkingPostWeak(p: mut NurseryParts, s: mut sync.EngineSync) {
     p.old.RetireCursors(p.c, mut *p.bt)
     // OS8 here, before any large cell is placed unmarked: the large cells this marking left unmarked are freed.
     freed_large := p.large.SweepUnmarkedWithIds(p.c, p.tbl, mut *p.bt, mut p.cycle.walk_ids)
+    p.cycle.large_alloc_at_end = p.large.PrivateAllocatedBytes()
+    p.cycle.large_live_after = p.large.LiveBytes()
     p.old.SetMarkingHold(false)
     p.large.SetMarkingHold(false)
     p.bctx.DropReclaimedCards(&*p.bt)
@@ -672,13 +758,18 @@ Nursery.AssistAllocatedBytes(&self, p: &NurseryParts): u64 {
 
 /// Preserve excess credit across safepoints and compare wrapping counts like OS1.
 OldCycle.AssistBudget(mut self, allocated: u64): u64 {
+    return self.AssistBudgetWithBounds(allocated, AssistFloorCells, AssistCells)
+}
+
+/// Preserve excess credit across safepoints with caller-selected `[floor, cap]` assist bounds .
+OldCycle.AssistBudgetWithBounds(mut self, allocated: u64, floor: u64, cap: u64): u64 {
     cells := (allocated -% self.assist_alloc) / AssistBytesPerCell
-    if cells > AssistCells {
-        self.assist_alloc = self.assist_alloc +% (AssistCells * AssistBytesPerCell)
-        return AssistCells
+    if cells > cap {
+        self.assist_alloc = self.assist_alloc +% (cap *% AssistBytesPerCell)
+        return cap
     }
     self.assist_alloc = allocated
-    return if cells < AssistFloorCells { AssistFloorCells } else { cells }
+    return if cells < floor { floor } else { cells }
 }
 
 GreyPublicRoots[S: RootSource](p: mut NurseryParts, r: mut NurseryRoots[S], pgc: &PublicGC, pub_cycle: u32) {
@@ -848,7 +939,7 @@ export SyncPublicCycle[S: RootSource](p: mut NurseryParts, r: mut NurseryRoots[S
 }
 
 /// Marks cluster/agent shape trees referenced by any cell sitting in `self`'s nursery blocks so `S20` never
-/// reclaims shapes held only by unpromoted nursery cells during an active public cycle.
+/// reclaims shapes held only by unpromoted nursery cells during an active public cycle (`01 S20`, `02 NU6`).
 Nursery.MarkPublicShapes(&self, p: &NurseryParts) {
     pgc := p.cycle.pub_gc else {
         return
@@ -931,13 +1022,23 @@ export Nursery.DriveOldSpace[S: RootSource](mut self, a: &Arena, p: mut NurseryP
     SyncPublicCycle(mut *p, mut *r)
     ph := p.cycle.phases.Current()
     if ph == PhaseMarking {
-        var budget := AssistCells
+        large_since := p.large.PrivateAllocatedBytes() -% p.cycle.large_alloc_at_end
+        allocated := if self.attached { self.AssistAllocatedBytes(&*p) } else { u64(0) }
+        high_debt := self.attached && (allocated -% p.cycle.assist_alloc) >= FastAssistDebtBytes
+        fast_large := p.cycle.large_triggered || large_since > LargeTriggerMinBytes || high_debt
+        cap := if fast_large { LargeAssistCells } else { AssistCells }
+        floor := if p.cycle.large_triggered || large_since > LargeTriggerMinBytes { LargeAssistFloorCells } else { AssistFloorCells }
+        var budget := cap
         if self.attached {
-            allocated := self.AssistAllocatedBytes(&*p)
-            budget = p.cycle.AssistBudget(allocated)
+            budget = p.cycle.AssistBudgetWithBounds(allocated, floor, cap)
         }
         if MarkStep(mut *p, budget) {
-            _ = FinishMarking(mut *p)
+            if FinishMarking(mut *p) && fast_large && p.cycle.phases.Current() == PhaseSweeping && p.cycle.pending.Len() <= LargeSweepInlineMaxBlocks {
+                SweepSome(mut *p, LargeSweepInlineMaxBlocks)
+            }
+            if p.cycle.phases.Current() == PhaseIdle {
+                p.cycle.large_triggered = false
+            }
         }
         return false
     }
@@ -950,11 +1051,31 @@ export Nursery.DriveOldSpace[S: RootSource](mut self, a: &Arena, p: mut NurseryP
         return true
     }
     if ph == PhaseSweeping {
-        SweepSome(mut *p, SweepBlocksPerSlowPath)
+        sweep_n := if p.cycle.large_triggered || p.cycle.pending.Len() >= 32 { LargeSweepInlineMaxBlocks } else { SweepBlocksPerSlowPath }
+        SweepSome(mut *p, sweep_n)
+        if p.cycle.phases.Current() == PhaseIdle {
+            p.cycle.large_triggered = false
+        }
         return false
     }
-    if ph == PhaseIdle && p.cycle.LocalDue(&*p.old, p.agent_cx.stress) {
-        return self.StartMarking(a, mut *p, mut *r)
+    if ph == PhaseIdle && p.cycle.LocalDue(&*p.old, some(&*p.large), p.agent_cx.stress) {
+        if !self.StartMarking(a, mut *p, mut *r) {
+            return false
+        }
+        // : a large-triggered cycle with a small promoted live set (<= LargeAssistCells) drains marking
+        // immediately in the same safepoint so dead large allocations are swept right away instead of keeping
+        // new large allocations black across subsequent iterations. Preserve active marking windows under StressMarkingAlways.
+        if p.cycle.large_triggered && (p.agent_cx.stress & StressMarkingAlways) == 0 {
+            if MarkStep(mut *p, LargeAssistCells) {
+                if FinishMarking(mut *p) && p.cycle.phases.Current() == PhaseSweeping && p.cycle.pending.Len() <= LargeSweepInlineMaxBlocks {
+                    SweepSome(mut *p, LargeSweepInlineMaxBlocks)
+                }
+                if p.cycle.phases.Current() == PhaseIdle {
+                    p.cycle.large_triggered = false
+                }
+            }
+        }
+        return true
     }
     return false
 }

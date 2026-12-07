@@ -1,7 +1,3 @@
-// Why: verifies Cheney nursery copying, promotion/aging, remembered-set rebuilding, carded-store line scanning, stress modes, adaptive sizing, and single-pass verification.
-// What: tests for nursery copying, `tiny-reserve` dirty-block fallback, `CardArrays` dirty-line scanning, stress flags, `NurseryBlocks` sizing, and `CheckWalkAndRememberedWithUnswept`.
-// How: builds synthetic heaps with strings, objects, and large element arrays, runs nursery collections, and validates invariants with `walk` and `CheckRemembered`.
-
 import barrier
 import cage
 import cx
@@ -11,6 +7,10 @@ import stack
 import trusted
 import walk
 import word
+
+// L2-03's nursery tests (02 NU1 to NU4, BR3, BR6, HV1, HV2; 01 O6, T11): each collection is followed by HV1's cell
+// walk (which reports a `forwarded` bit outside a collection, O6) and the generational check (every old cell holding
+// a nursery reference is remembered, BR3).
 
 /// The thin string's layout (01 T11) as `halo` repeats it, and an elements store of value words counted at byte 8.
 const TThin: u16 = 135
@@ -626,21 +626,17 @@ test "L2-03 NU1: a full nursery collects at its capacity; sizes adapt by surviva
     cells: [3]word.Value = [word.Undefined, word.Undefined, word.Undefined]
     fp := PushFrame(mut *g.vs, mut *g.agent_cx, fn_idx, 0, true, cells[..])
 
-    // NU1's adaptation: from 8 blocks toward the 32-block default while survival is low, ...
-    Assert(g.n.CapacityBlocks() == 8)
-    _ = g.Obj(shape, 0)
-    Assert(g.TryCollect() && g.n.CapacityBlocks() == 16)
-    _ = g.Obj(shape, 0)
-    Assert(g.TryCollect() && g.n.CapacityBlocks() == 32)
-    // ... past it when survivors exceed 10% of the condemned bytes (200 live cells of one block), ...
+    // NU1's adaptation: starts at `NurseryStartBlocks` (64 = `NurseryDefaultBlocks`), grows past default when
+    // survivors exceed 10% of condemned bytes (200 live cells of one block), and shrinks back toward default under 1%.
+    Assert(g.n.CapacityBlocks() == 64)
     Assert(g.Chain(fp, shape, 200) == 200)
-    Assert(g.TryCollect() && g.n.CapacityBlocks() == 64)
+    Assert(g.TryCollect() && g.n.CapacityBlocks() == 128)
     // ... and back toward the default when under 1% survive (the chain dropped, three blocks of dead cells).
     g.vs.WriteFrameCell(fp, stack.CellCallee, word.Undefined)
     for _ in 0..3000 {
         _ = g.Obj(shape, 0)
     }
-    Assert(g.TryCollect() && g.n.CapacityBlocks() == 32)
+    Assert(g.TryCollect() && g.n.CapacityBlocks() == 64)
 
     // `--nursery=8` (FixCapacity): allocation past 8 blocks of dead cells collects at the capacity, the nursery never
     // holds more, and the size no longer adapts.

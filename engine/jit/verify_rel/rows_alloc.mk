@@ -1,11 +1,21 @@
-// Why: release compiles must verify safepoint stack maps and register preservation after allocation.
+// The post-allocation rows of the IR verifier's release subset (engine docs 7.1; , (2), the fan-out's
+// R8: one row for both allocators) over a `helios_ir.MachFunc` and its `helios_ir.MachAlloc`, and the test-only
+// allocation checker the allocators' tests and reviews run (fan-out section 4).
 //
-// What: AllocRow, AllocFinding, AllocLive, AllocVisitClobbers, CheckJ26, CheckJ29, AllocFirstFinding,
-// VerifyAlloc, AllocCheckKind, AllocCheckFinding, and AllocCheck.
+// J26 (5.9, CT3.2, CT3.3): no `Addr` value is live across a safepoint, every reference live across one is in a slot
+// its stack map names with the right tagged-or-index bit, and the map names nothing else.
+// J29 (5.12, CT2.4, J18): no reference is in a register across a may-collect call, no value is in a register the
+// instruction clobbers, no allocatable register carries a value across a JS call, and only a C-ABI callee-saved
+// one carries a value across a shim call.
 //
-// How: computes backward bitset liveness over MachFunc and walks each instruction once to verify J26
-// (no Addr live across safepoints, exact stack maps) and J29 (caller-saved/clobber rules); AllocCheck
-// simulates value flow across ranges and moves for test verification.
+// "Live across instruction i" is computed here, not taken from the allocator: the vregs live after i that i does
+// not define, i's early defs live after it (written before its call or clobbers), and i's late uses (a lazy exit's
+// frame-state values, read after the call returns). Their location across i is the allocation's range at `2i + 1`.
+// Liveness is one backward dataflow over dense bitsets, O((blocks + edges) x vregs / 64) per iteration, then one
+// backward walk per block. A JS call is a safepoint whatever its flags say (CT3.1).
+//
+// Each row returns its first finding, so a test can tell which fired; `VerifyAlloc` runs both over one liveness and
+// turns a finding into `CompileError.Verify`.
 
 import helios_ir
 import layout
@@ -23,7 +33,7 @@ export enum AllocRow: u8 {
     /// J29: a value is in a register the instruction clobbers.
     J29Clobber
     /// J29: a value is in a register a call does not preserve (any allocatable one for a JS call, one the C ABI
-    /// does not save for a shim call; any XMM register for a `Vec`, since `vzeroupper` precedes every call).
+    /// does not save for a shim call; any XMM register for a `Vec`, since `vzeroupper` precedes every call, 6.10).
     J29Call
     /// J29: a value live across an instruction that calls or clobbers has no location there, so nothing shows it
     /// survives (only a rematerializable constant may have none).
@@ -36,7 +46,7 @@ AllocIsSafepoint(flags: u16): bool {
 }
 
 // True for an instruction that makes a call (a JS or shim call, a safepoint's slow path, or a clobber of XMM
-// registers): no `Vec` survives it in a register (`vzeroupper` precedes every call; Win64 keeps only the low
+// registers): no `Vec` survives it in a register (`vzeroupper` precedes every call, 6.10; Win64 keeps only the low
 // 128 bits of xmm6-15).
 AllocCallLike(ins: &helios_ir.MachInst): bool {
     calls := helios_ir.InstCallJs | helios_ir.InstCallShim | helios_ir.InstSafepoint
@@ -112,7 +122,7 @@ export AllocLive.Build(f: &helios_ir.MachFunc, a: &Arena): layout.CompileError!A
                     }
                 }
                 for v in f.EdgeArgs(e) {
-                    if !AllocHas(live_out[..], o, v) {
+                    if !f.VregAt(v).virtual && !AllocHas(live_out[..], o, v) {
                         AllocSet(live_out, o, v)
                         changed = true
                     }
@@ -130,18 +140,20 @@ export AllocLive.Build(f: &helios_ir.MachFunc, a: &Arena): layout.CompileError!A
 // Block `b`'s upward-exposed uses (`used`) and defs (`kill`, its parameters included).
 AllocLocalSets(f: &helios_ir.MachFunc, b: u32, used: mut []u64, kill: mut []u64, at: int) {
     for p in f.Params(b) {
-        AllocSet(kill, at, p)
+        if !f.VregAt(p).virtual {
+            AllocSet(kill, at, p)
+        }
     }
     blk := f.BlockAt(b)
     for ii in 0..int(blk.ninsts) {
         i := blk.insts_at + Trunc[u32](ii)
         for o in f.Operands(i) {
-            if o.kind != helios_ir.OperandKind.Def && !AllocHas(kill[..], at, o.vreg) {
+            if o.kind != helios_ir.OperandKind.Def && !f.VregAt(o.vreg).virtual && !AllocHas(kill[..], at, o.vreg) {
                 AllocSet(used, at, o.vreg)
             }
         }
         for o in f.Operands(i) {
-            if o.kind != helios_ir.OperandKind.Use {
+            if o.kind != helios_ir.OperandKind.Use && !f.VregAt(o.vreg).virtual {
                 AllocSet(kill, at, o.vreg)
             }
         }
@@ -188,7 +200,7 @@ export AllocLive.EachCrossing(mut self, f: &helios_ir.MachFunc, mask: u16, const
                 }
                 // Visit each value once, even when more than one exit recipe names the same late use.
                 for o in ops {
-                    if o.kind != helios_ir.OperandKind.Def && o.pos == helios_ir.OperandPos.Late {
+                    if o.kind != helios_ir.OperandKind.Def && o.pos == helios_ir.OperandPos.Late && !f.VregAt(o.vreg).virtual {
                         self.cur[int(o.vreg >> 6)] |= u64(1) << u64(o.vreg & 63)
                     }
                 }
@@ -209,7 +221,7 @@ export AllocLive.EachCrossing(mut self, f: &helios_ir.MachFunc, mask: u16, const
                 }
             }
             for o in ops {
-                if o.kind != helios_ir.OperandKind.Def {
+                if o.kind != helios_ir.OperandKind.Def && !f.VregAt(o.vreg).virtual {
                     self.cur[int(o.vreg >> 6)] |= u64(1) << u64(o.vreg & 63)
                 }
             }
@@ -310,6 +322,9 @@ AllocJ26(f: &helios_ir.MachFunc, alloc: &helios_ir.MachAlloc, live: mut AllocLiv
 // J26 for one value `v` live across safepoint `i`.
 AllocJ26Value(f: &helios_ir.MachFunc, alloc: &helios_ir.MachAlloc, i: u32, v: helios_ir.Vreg): ?AllocFinding {
     vr := f.VregAt(v)
+    if vr.virtual {
+        return none
+    }
     if vr.rep == helios_ir.Rep.Addr {
         return AllocAt(AllocRow.J26Addr, i, v)
     }
@@ -347,6 +362,9 @@ AllocJ29(f: &helios_ir.MachFunc, alloc: &helios_ir.MachAlloc, live: mut AllocLiv
     return live.EachCrossing(f, mask, fn(i: u32, v: helios_ir.Vreg): ?AllocFinding {
         ins := f.InstAt(i)
         vr := f.VregAt(v)
+        if vr.virtual {
+            return none
+        }
         loc := alloc.LocationAt(v, helios_ir.PointAfter(i))
         regs := loc.Regs()
         if regs.IsEmpty() {
@@ -504,7 +522,7 @@ AllocCheckAt(kind: AllocCheckKind, i: u32, v: helios_ir.Vreg): ?AllocCheckFindin
 // address, -1 the descriptor, -2 the Lumen frame offset).
 AllocChecker.LocOk(&self, loc: helios_ir.Location, write: bool, scratch: bool, rep: helios_ir.Rep): bool {
     if rep == helios_ir.Rep.Vec && loc.kind == helios_ir.LocKind.Slot {
-        // A vector names the lower of two aligned, allocated spill slots.
+        // (15): the vector names the lower of two aligned, allocated spill slots.
         return loc.at % 2 == 0 && AllocIsSpill(self.alloc, loc.at) && AllocIsSpill(self.alloc, loc.at + 1)
     }
     return match loc.kind {
@@ -798,6 +816,9 @@ AllocChecker.RunBlock(mut self, b: u32): ?AllocCheckFinding {
 AllocChecker.CheckOperands(&self, i: u32): ?AllocCheckFinding {
     ops := self.f.Operands(i)
     for k, o in ops {
+        if self.f.VregAt(o.vreg).virtual {
+            continue
+        }
         loc := self.alloc.OperandLoc(self.f, i, k)
         if !self.Fits(i, o, loc) || !self.LocOk(loc, o.kind != helios_ir.OperandKind.Use, false, self.f.VregAt(o.vreg).rep) {
             return AllocCheckAt(AllocCheckKind.Constraint, i, o.vreg)
@@ -810,7 +831,7 @@ AllocChecker.CheckOperands(&self, i: u32): ?AllocCheckFinding {
             continue
         }
         for j, u in ops {
-            if u.kind != helios_ir.OperandKind.Def && u.vreg != o.vreg && self.alloc.OperandLoc(self.f, i, j).Same(loc) {
+            if !self.f.VregAt(u.vreg).virtual && u.kind != helios_ir.OperandKind.Def && u.vreg != o.vreg && self.alloc.OperandLoc(self.f, i, j).Same(loc) {
                 return AllocCheckAt(AllocCheckKind.Constraint, i, o.vreg)
             }
         }
@@ -821,7 +842,7 @@ AllocChecker.CheckOperands(&self, i: u32): ?AllocCheckFinding {
 // The uses of instruction `i` at `pos` that do not read their value, if any.
 AllocChecker.CheckUses(&self, i: u32, pos: helios_ir.OperandPos): ?AllocCheckFinding {
     for k, o in self.f.Operands(i) {
-        if o.pos != pos || o.kind == helios_ir.OperandKind.Def {
+        if o.pos != pos || o.kind == helios_ir.OperandKind.Def || self.f.VregAt(o.vreg).virtual {
             continue
         }
         loc := self.alloc.OperandLoc(self.f, i, k)
@@ -836,7 +857,7 @@ AllocChecker.CheckUses(&self, i: u32, pos: helios_ir.OperandPos): ?AllocCheckFin
 AllocChecker.WriteDefs(mut self, i: u32, early: bool) {
     ops := self.f.Operands(i)
     for k, o in ops {
-        if o.kind == helios_ir.OperandKind.Use {
+        if o.kind == helios_ir.OperandKind.Use || self.f.VregAt(o.vreg).virtual {
             continue
         }
         is_early := o.kind == helios_ir.OperandKind.Def && o.pos == helios_ir.OperandPos.Early
@@ -907,12 +928,18 @@ AllocChecker.RunEdge(mut self, e: u32): ?AllocCheckFinding {
     params := self.f.Params(t)
     args := self.f.EdgeArgs(e)
     for k, p in params {
+        if self.f.VregAt(p).virtual {
+            continue
+        }
         ploc := self.alloc.LocationAt(p, helios_ir.PointBefore(first))
         if ploc.IsNone() || ploc.kind == helios_ir.LocKind.Const || !self.Holds(self.TokenAt(ploc, self.edge[..]), ploc, args[k]) {
             return AllocCheckAt(AllocCheckKind.Param, first, p)
         }
     }
     for p in params {
+        if self.f.VregAt(p).virtual {
+            continue
+        }
         loc := self.alloc.LocationAt(p, helios_ir.PointBefore(first))
         AllocPut(mut self.edge[..], self.locs.Index(loc), loc, self.f.VregAt(p).rep, p)
     }

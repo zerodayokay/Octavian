@@ -1,9 +1,8 @@
-// Why: all Helios IR builders, optimization passes, verifiers, and backends must agree
-// on a single closed set of IR opcodes and their operand/immediate conventions.
-// What: Op (187 variants), OpCount, ParamClosure..ParamArg0, and SentinelExc/SentinelTerm.
-// How: Op variants are contiguous u16 tags indexing OpTable; pure ops are total (checked
-// arithmetic/conversions split into pure computation plus guard), and every operand order
-// and immediate/extra-word meaning is documented directly on its variant.
+// The opcodes of Helios IR (engine docs 5.2 to 5.9, 6.2 to 6.10). Each variant's line is its definition: the
+// IR interpreter (oct_jit.helios, L7-31) and the e-graph's rules (6.4) take their meaning from it. Operands are
+// listed in order; "imm" is the node's immediate, "extra" a run of the graph's extra words. Pure ops are total:
+// division, modulus and failing conversions are a pure part plus a skeleton check (J30). The metadata of every op
+// is the one table of op_table.mk.
 
 /// A Helios IR opcode. The tags are contiguous from 0 and index `OpTable`.
 export enum Op: u16 {
@@ -17,15 +16,15 @@ export enum Op: u16 {
     ConstBit
     /// imm as a raw word.
     ConstWord64
-    /// imm as a value word of an inline primitive or canonical constant kind.
+    /// imm as a value word of one of J5's constant kinds.
     ConstTagged
-    /// imm's low 32 bits as a cage index of a public cell, listed in `const_refs`.
+    /// imm's low 32 bits as a cage index of a public cell, listed in `const_refs` (J5).
     ConstIndex32
     /// The entry value of slot imm: 0 the closure, 1 `new_target`, 2 `argc` (a Word64), 3 `this`, 4 + i argument i
-    /// (default entry; `ParamClosure` and the constants beside it). It stands in the entry block,
-    /// whose cells and registers hold the values (not pure).
+    /// (12 5.14 step 2's default entry; `ParamClosure` and the constants beside it). It stands in the entry block,
+    /// whose cells and registers hold the values (not pure, J30).
     Param
-    /// The Lumen frame cell imm, loaded by an OSR entry.
+    /// The Lumen frame cell imm, loaded by an OSR entry (12 5.10).
     OsrValue
     /// A block parameter: one input per predecessor edge, in the block's predecessor order.
     Phi
@@ -205,11 +204,11 @@ export enum Op: u16 {
     Index32ToWord64
     /// a (0 or 1) as an int32.
     BitToInt32
-    /// The int32 NaN-boxed value word of a.
+    /// The int32 value word of a (01 V4).
     BoxInt32
     /// The value word of the number a: an int32 word when a < 2^31, else a double.
     BoxUint32
-    /// The double NaN-boxed value word of a, with NaN canonicalized.
+    /// The double value word of a, with NaN canonicalized (J6).
     BoxFloat64
     /// `true` or `false`.
     BoxBit
@@ -237,13 +236,13 @@ export enum Op: u16 {
     DataAddr
     /// Address a plus byte offset b.
     AddrAdd
-    /// a and imm: the Cage's mask on a data-cage offset.
+    /// a and imm: the Cage's mask on a data-cage offset (02 C4, J35).
     CageMask
-    /// a when a < b, else 0: the clamp on an index of length b.
+    /// a when a < b, else 0: the clamp on an index of length b (02 C4, J35).
     IndexClamp
-    /// a, known on this path to satisfy `a <imm's CmpCode> b` (path-sensitive refinement node).
+    /// a, known on this path to satisfy `a <imm's CmpCode> b` (6.8's refinement node).
     Refine
-    /// A scalar-replaced object of shape imm with one operand per field, for frame states only (`Remat`).
+    /// A scalar-replaced object of shape imm with one operand per field, for frame states only (`Remat`, 6.7).
     RematObject
     /// An elided `arguments` object with one operand per argument, for frame states only (`Arguments` recipe).
     RematArguments
@@ -255,9 +254,9 @@ export enum Op: u16 {
     LoadElement
     /// Stores c to element b of elements store a, of elements kind imm.
     StoreElement
-    /// Element b of the typed-array data at data-cage offset a, of typed elements kind imm (12 to 23).
+    /// Element b of the typed-array data at data-cage offset a, of typed elements kind imm (01 E4's 12 to 23).
     LoadTypedArray
-    /// Stores c to element b of the typed-array data at a, of kind imm (NaN canonicalized).
+    /// Stores c to element b of the typed-array data at a, of kind imm (NaN canonicalized, J6).
     StoreTypedArray
     /// The word at address a plus imm.
     LoadRaw
@@ -267,13 +266,13 @@ export enum Op: u16 {
     LoadGlobal
     /// Stores a to the realm's global cell imm.
     StoreGlobal
-    /// The realm's intrinsic imm (through `cx.realm`).
+    /// The realm's intrinsic imm (through `cx.realm`, CT12).
     LoadIntrinsic
     /// The length of string a, in code units.
     StringLength
     /// Code unit b of string a.
     StringCodeUnit
-    /// The `Atomics` operation imm on element b of shared typed-array data a, with its value operands.
+    /// The `Atomics` operation imm on element b of shared typed-array data a, with its value operands (12 5.15).
     Atomic
     /// A new object of shape imm.
     AllocObject
@@ -283,21 +282,21 @@ export enum Op: u16 {
     AllocCell
     /// A new `arguments` object of its operands.
     AllocArguments
-    /// JavaScript `[[Call]]` of a with `this` b and the rest as arguments, by the default form.
+    /// JavaScript `[[Call]]` of a with `this` b and the rest as arguments, by the default form (CT2 route 1).
     CallJs
     /// JavaScript `[[Construct]]` of a with `new_target` b and the rest as arguments.
     ConstructJs
-    /// A call of code object imm's native fast entry with closure a, `this` b and the rest as arguments.
+    /// A call of code object imm's native fast entry with closure a, `this` b and the rest as arguments (12 5.6).
     CallFast
     /// A call of runtime function imm with its operands.
     CallRuntime
     /// A call of IC stub record imm with its operands.
     CallStub
-    /// The generic runtime function of Spectrum operation imm (`Otherwise`).
+    /// The generic Mk function of Spectrum operation imm (`Otherwise`, 12 5.7).
     CallGeneric
-    /// A back-edge interrupt poll of `cx.interrupt`, with the loop header's frame state.
+    /// A back-edge interrupt poll of `cx.interrupt` (CT11.2), with the loop header's frame state.
     Poll
-    /// Exits with the node's kind when a is 0 (O2 split form of every check).
+    /// Exits with the node's kind when a is 0 (6.1 step 2's split form of every check).
     Guard
     /// Exits unless a is of imm's `TagKind`.
     CheckTag
@@ -317,6 +316,10 @@ export enum Op: u16 {
     CheckNotDetached
     /// Exits unless native wrapper a's brand id lies in [imm >> 32, imm & 0xFFFF_FFFF].
     CheckBrandRange
+    /// Branchless polymorphic own-inline property load on cage object a; extra run holds [shape0, off0, ...] pairs; exits with Shape on miss.
+    LoadPropPoly
+    /// Single-block 2-way megamorphic property load on tagged receiver a for key atom imm; exits with IcMiss on miss.
+    LoadPropMega
     /// Terminator: goes to the block's one successor.
     Jump
     /// Terminator: goes to successor 0 when a is 1, else successor 1.
@@ -325,12 +328,12 @@ export enum Op: u16 {
     Switch
     /// Terminator: returns a.
     Return
-    /// Terminator: returns the EXC sentinel (imm 0) or the TERM sentinel (imm 1).
+    /// Terminator: returns the EXC sentinel (imm 0) or the TERM sentinel (imm 1) (CT9.1, CT11.3).
     ReturnSentinel
-    /// Terminator: exits with the node's kind and frame state (e.g. `Unreached` or `TierUp`).
+    /// Terminator: exits with the node's kind and frame state (5.3's `Unreached`, 8.2's `TierUp`).
     Exit
-    /// Lanes of typed-array data a from element b on.
-    /// imm encodes the Lanes shape.
+    /// Lanes of typed-array data a from element b on. (The vector ops from here on are PROVISIONAL, ruling 2: the
+    /// vectorizer's batch, L7-12, may amend their shapes by a decision.)
     VecLoad
     /// Stores lanes c to typed-array data a from element b on.
     VecStore
@@ -387,7 +390,7 @@ export enum Op: u16 {
 }
 
 /// Number of `Op` variants (tags 0 to OpCount - 1 are contiguous).
-export const OpCount: int = 187
+export const OpCount: int = 189
 
 /// `Param` slot of the closure.
 export const ParamClosure: u64 = 0

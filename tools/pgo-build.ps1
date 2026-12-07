@@ -1,6 +1,6 @@
-﻿# tools/pgo-build.ps1 — End-to-end Mk 0.9.0 Profile-Guided Optimization (PGO) build pipeline for Octavian.
+﻿# tools/pgo-build.ps1 — End-to-end Mk 0.9.0 Profile-Guided Optimization (PGO) build pipeline for Octavian (O12B).
 #
-# Pipeline:
+# Pipeline (per V:\Mk\doc\tools.md §10):
 #   1. Build instrumented binary:   mk build --release --lto=<on|off> --pgo-gen --bin octavian -o <scratch>\octavian_pgo_gen.exe ./cmd/octavian
 #   2. Train under MK_PROFILE_DIR:  tests\smoke\*.js + tests\bench\l1\*.js (default + ray tiers)
 #   3. Merge profiles:              mk profile merge -o <merged.mkprof> <profDir>\*.mkprof
@@ -9,7 +9,7 @@
 #
 # Usage:
 #   .\tools\pgo-build.ps1
-#   .\tools\pgo-build.ps1 -Jobs 4 -Lto off -OutBin .\octavian-pgo.exe
+#   .\tools\pgo-build.ps1 -Jobs 4 -Lto off -OutBin F:\LuxJs-wt\oct-O12B\octavian-pgo.exe
 #Requires -Version 7.0
 [CmdletBinding()]
 param(
@@ -34,7 +34,7 @@ if ([string]::IsNullOrWhiteSpace($OutBin)) {
     $OutBin = Join-Path $repoRoot 'octavian.exe'
 }
 
-$scratchRoot = Join-Path ([System.IO.Path]::GetTempPath()) "oct-pgo-$PID"
+$scratchRoot = "C:\mkt\oct-pgo-$PID"
 $profDir = Join-Path $scratchRoot 'profiles'
 $genExe = Join-Path $scratchRoot 'octavian_pgo_gen.exe'
 $mergedProf = if ([string]::IsNullOrWhiteSpace($ProfileOut)) {
@@ -61,7 +61,7 @@ function Read-SmokeMeta([string]$path) {
             $exp.Stdout.Add($Matches[1])
         } elseif ($line -match '^//\s*expect-stderr-contains:\s*(.+?)\s*$') {
             $exp.StderrContains = $Matches[1]
-        } elseif ($line -match '^//\s*(?:expect-)?args:\s*(.+?)\s*$') {
+        } elseif ($line -match '^//\s*args:\s*(.+?)\s*$') {
             $exp.Args = @($Matches[1] -split '\s+' | Where-Object { $_ -ne '' })
         } elseif (-not ($line -match '^//') -and $line.Trim() -ne '') {
             break
@@ -152,6 +152,126 @@ try {
             }
         }
     }
+
+    # Representative JSON, RegExp, and real-world parser workloads so PGO profiles
+    # builtins/json, builtins/regexp, jit/rx, halo/large, and prism/parser as hot code.
+    $pgoExtraDir = Join-Path $scratchRoot 'train_scripts'
+    New-Item -ItemType Directory -Force -Path $pgoExtraDir | Out-Null
+
+    $jsonTrainPath = Join-Path $pgoExtraDir 'train_json.js'
+    $jsonFixture = Join-Path $repoRoot 'tests\bench\json\keys.json'
+    if (Test-Path -LiteralPath $jsonFixture) {
+        $jsonText = [System.IO.File]::ReadAllText($jsonFixture, [System.Text.UTF8Encoding]::new($false))
+        $escapedJson = $jsonText.Replace('\', '\\').Replace('"', '\"').Replace("`r", '').Replace("`n", '\n')
+        $jsonJs = @"
+var raw = "$escapedJson";
+var total = 0;
+for (var i = 0; i < 6; i++) {
+  var parsed = JSON.parse(raw);
+  total += parsed.length;
+  var out = JSON.stringify(parsed);
+  total += out.length;
+}
+if (total === 0) throw new Error("empty");
+"@
+        [System.IO.File]::WriteAllText($jsonTrainPath, $jsonJs, [System.Text.UTF8Encoding]::new($false))
+        $r = Invoke-ProcessCaptured $genExe @($jsonTrainPath) 45000 $trainEnv
+        if ($null -eq $r.Exit -or $r.Exit -ne 0) {
+            throw "Stage 2 training failed on train_json.js: exit=$($r.Exit) stderr=$($r.Stderr)"
+        }
+        $trainRuns += 1
+    }
+
+    $rxTrainPath = Join-Path $pgoExtraDir 'train_regexp.js'
+    $rxJs = @'
+var r1 = /([a-zA-Z0-9._%+-]+)@([a-zA-Z0-9.-]+)\.([a-zA-Z]{2,})/;
+var r2 = /(?:https?|ftp):\/\/([a-z0-9.-]+)(?::(\d+))?(\/[^\s]*)?/;
+var r3 = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})Z$/;
+var inputs = [
+  "user: dev.ops+42@octavian-lang.org sent",
+  "see https://docs.example.org:8443/guide/jit?opt=1 ok",
+  "plain text without any match 0123456789",
+  "http://localhost/healthz",
+  "2026-12-07T08:30:00Z"
+];
+var acc = 0;
+for (var i = 0; i < 40000; i++) {
+  var s = inputs[i % 5];
+  var m1 = r1.exec(s);
+  if (m1) acc += m1[1].length + m1[3].length;
+  var m2 = r2.exec(s);
+  if (m2) acc += m2[1].length;
+  if (r3.test(s)) acc += 1;
+}
+if (acc === 0) throw new Error("empty");
+'@
+    [System.IO.File]::WriteAllText($rxTrainPath, $rxJs, [System.Text.UTF8Encoding]::new($false))
+    $r = Invoke-ProcessCaptured $genExe @($rxTrainPath) 45000 $trainEnv
+    if ($null -eq $r.Exit -or $r.Exit -ne 0) {
+        throw "Stage 2 training failed on train_regexp.js: exit=$($r.Exit) stderr=$($r.Stderr)"
+    }
+    $trainRuns += 1
+
+    $ooTrainPath = Join-Path $pgoExtraDir 'train_oo_lexer.js'
+    $ooJs = @'
+function Lexer(src, opts) {
+  this.src = src;
+  this.pos = 0;
+  this.len = src.length;
+  this.flags = 0;
+  for (var k in opts) {
+    if (opts[k]) this.flags += k.length;
+  }
+}
+Lexer.prototype.peek = function () {
+  return this.pos < this.len ? this.src.charCodeAt(this.pos) : -1;
+};
+Lexer.prototype.nextToken = function () {
+  var c = this.peek();
+  while (c === 32 || c === 9 || c === 10) {
+    this.pos++;
+    c = this.peek();
+  }
+  if (c < 0) return 0;
+  var start = this.pos;
+  if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95) {
+    this.pos++;
+    while (this.pos < this.len) {
+      var d = this.src.charCodeAt(this.pos);
+      if ((d >= 65 && d <= 90) || (d >= 97 && d <= 122) || (d >= 48 && d <= 57) || d === 95) this.pos++;
+      else break;
+    }
+    return this.pos - start;
+  }
+  if (c >= 48 && c <= 57) {
+    this.pos++;
+    while (this.pos < this.len) {
+      var n = this.src.charCodeAt(this.pos);
+      if (n >= 48 && n <= 57) this.pos++;
+      else break;
+    }
+    return (this.pos - start) + 16;
+  }
+  this.pos++;
+  return c;
+};
+var sample = "function compute(alpha, beta) { var total = (alpha + beta) * 3; return total - 17; }";
+var defaultOpts = { strict: true, locations: false, ranges: true, ecmaVersion: 2025 };
+var sum = 0;
+for (var it = 0; it < 2000; it++) {
+  var lx = new Lexer(sample, defaultOpts);
+  sum += lx.flags;
+  var tok;
+  while ((tok = lx.nextToken()) !== 0) sum = (sum + tok) | 0;
+}
+if (sum === 0) throw new Error("empty");
+'@
+    [System.IO.File]::WriteAllText($ooTrainPath, $ooJs, [System.Text.UTF8Encoding]::new($false))
+    $r = Invoke-ProcessCaptured $genExe @($ooTrainPath) 45000 $trainEnv
+    if ($null -eq $r.Exit -or $r.Exit -ne 0) {
+        throw "Stage 2 training failed on train_oo_lexer.js: exit=$($r.Exit) stderr=$($r.Stderr)"
+    }
+    $trainRuns += 1
 
     $profFiles = @(Get-ChildItem -LiteralPath $profDir -Filter '*.mkprof' -File | Sort-Object Name)
     if ($profFiles.Count -eq 0) {

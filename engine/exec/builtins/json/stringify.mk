@@ -1,7 +1,3 @@
-// Why: Implements streaming `JSON.stringify` serialization into an `array.Builder`.
-// What: `JsonStringify`.
-// How: Implements ECMA-262 25.5.4, resolving `toJSON`, replacer functions, and boxed primitives before emitting keys/elements directly into a rooted builder with cycle detection, stack guards, and periodic polls.
-
 import builtins.array
 import oct_heap.cage
 import oct_heap.word
@@ -11,13 +7,13 @@ import oct_object.realm
 import oct_object.value
 import runtime
 
-// JSON.stringify, streaming into an arena-backed `JsonBuf` (`List[u8]`):
+// JSON.stringify (ECMA-262 25.5.4; 13 section 10; L1-77), streaming into an arena-backed `JsonBuf` (`List[u8]`):
 // plain objects and plain arrays with unmodified `%Object.prototype%`/`%Array.prototype%` and no replacer/PropertyList
 // take `stringify_fast.mk`'s zero-allocation fast path (`&runtime.Env`, direct shape descriptors + inline/overflow
 // slots + SIMD `QuoteString` + direct `i32` formatting + `NewFlatTrustedAscii`/`NewFlatTrustedWtf8`), falling back
 // cleanly to the full specification steps below for replacers, PropertyLists, Proxies, getters, `toJSON`, wrappers,
 // BigInts, callables, custom prototypes, or dictionary objects.
-// Rooting: slow-path serialization values live in temporaries of JSON.stringify's frame ([[Stack]],
+// Rooting (13 1.2, ): slow-path serialization values live in temporaries of JSON.stringify's frame ([[Stack]],
 // [[Gap]], [[PropertyList]], and wrapper in one run, and each slow nesting level's key list, key, value, and toJSON
 // in a run of its own). The output `JsonBuf` lives off the GC heap in a dedicated scratch sub-arena (`out_sc`), so it
 // grows in place and never requires VM-stack chunk rooting.
@@ -103,6 +99,81 @@ export JsonStringify(env: mut runtime.Env, fp: u64): word.Value {
     return Stringify(env, fp, &t)
 }
 
+/// Smart initial `JsonBuf` capacity clamped to `[512, 1 << 20]`, blending top-level container/string size hints
+/// (for cold first calls) with the agent-local output-length EMA (+12.5% headroom for zero-realloc warmed calls).
+EstimateStringifyCap(env: &runtime.Env, v: word.Value): int {
+    var est: u64 = 512
+    hi := Trunc[u32](v >> 32)
+    ref_idx := Trunc[u32](v)
+    if hi == word.HiString {
+        s_est := u64(env.s.Cells().ByteLen(ref_idx)) +% 16
+        if s_est > est {
+            est = s_est
+        }
+    } else if hi == word.HiObject {
+        c := env.s.c
+        bt := &*env.s.bt
+        if r0 := bt.ReadCell(c, ref_idx, cage.ObjectHeaderBytes) {
+            sid := r0.U32(0)
+            rec := env.ss.GetShape(sid)
+            if rec.instance_type == cell.InstanceArray {
+                if ar := r0.Resize(24) {
+                    arr_len := u64(ReadArrayLenWord(ar.Value(elements.OffArrayLength)))
+                    kind := ar.U8(cage.OffAux8) & cage.KindMask
+                    per_elem: u64 = if kind == elements.KindPackedRef32 { 160 } else { 16 }
+                    s_est := if arr_len > 65536 { u64(1 << 20) } else { arr_len *% per_elem +% 16 }
+                    if s_est > est {
+                        est = s_est
+                    }
+                }
+            } else if rec.instance_type == cell.InstanceOrdinary {
+                s_est := u64(rec.prop_count) *% 24 +% 16
+                if s_est > est {
+                    est = s_est
+                }
+            }
+        }
+        ema := u64(env.jobs.json_stringify_cache.ema_out_len)
+        ema_est := ema +% (ema >> 3)
+        if ema_est > est {
+            est = ema_est
+        }
+    }
+    if est < 512 {
+        return 512
+    }
+    if est > u64(1 << 20) {
+        return 1 << 20
+    }
+    return Cast[int](est)
+}
+
+/// Runs `FastSerializeTop` with disjoint borrows of `FastReadCtx` and `env.jobs.json_stringify_cache`.
+RunFastTop(
+    env: mut runtime.Env,
+    aux: &Arena,
+    out: mut JsonBuf,
+    protos: mut FastProtos,
+    gap_w: word.Value,
+    val0: word.Value,
+): (loaded: bool, outcome: FastOutcome) {
+    use_persist := env.jobs.json_stringify_cache.Prepare(
+        env.realm.Id(),
+        env.realm.Subspace(),
+        protos.obj_proto_obj,
+        env.cycle.PublicShapeEpoch(),
+    )
+    var rc := FastReadCtx(c: env.s.c, bt: &*env.s.bt, agent_cx: &*env.s.agent_cx, ss: env.ss, pk: env.pk)
+    var fast := NewFastState(aux, *protos, mut env.jobs.json_stringify_cache, use_persist, 0, 0)
+    if !fast.LoadGap(rc.Cells(), gap_w) {
+        *protos = fast.protos
+        return (loaded: false, outcome: FastOutcome.Bail)
+    }
+    outcome := FastSerializeTop(&rc, out, mut fast, val0)
+    *protos = fast.protos
+    return (loaded: true, outcome: outcome)
+}
+
 /// JSON.stringify's steps over the record's temporaries `t`.
 Stringify(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     // Dedicated sub-arena for `out: JsonBuf` so its `List[u8]` always grows in place; separate sub-arena for cycle stack.
@@ -140,43 +211,44 @@ Stringify(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
         return gap
     }
     t.Store(mut *env.vs, RecordGap, gap)
-    protos := CheckProtosClean(&*env, to_json_atom)
-    var out := NewJsonBuf(&out_sc, 512) else {
-        return runtime.InternalIn(env)
+    var protos := CheckProtosClean(&*env, to_json_atom)
+    val0 := runtime.Arg(&*env, fp, 0)
+    init_cap := EstimateStringifyCap(&*env, val0)
+    var out := NewJsonBuf(&out_sc, init_cap) else {
+        NewJsonBuf(&out_sc, 512) else {
+            return runtime.InternalIn(env)
+        }
     }
     // Fast path: no replacer function and no PropertyList -> zero-allocation traversal straight into `JsonBuf`.
     if !has_replacer && !has_list {
-        var fast := NewFastState(&aux_sc, protos, 0, 0) else {
-            return runtime.InternalIn(env)
-        }
-        if fast.LoadGap(&*env, t.Load(&*env.vs, RecordGap)) {
-            outcome := FastSerializeTop(&*env, mut out, mut fast, runtime.Arg(&*env, fp, 0))
-            if outcome == FastOutcome.Ok {
+        gap_w := t.Load(&*env.vs, RecordGap)
+        run := RunFastTop(env, &aux_sc, mut out, mut protos, gap_w, val0)
+        if run.loaded {
+            if run.outcome == FastOutcome.Ok {
+                env.jobs.json_stringify_cache.RecordOutLen(out.Len())
                 return out.Finish(env)
             }
-            if outcome == FastOutcome.Omitted {
+            if run.outcome == FastOutcome.Omitted {
                 return word.Undefined
             }
-            if outcome == FastOutcome.Circular {
+            if run.outcome == FastOutcome.Circular {
                 return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Converting circular structure to JSON")
             }
-            if outcome == FastOutcome.RangeError {
+            if run.outcome == FastOutcome.RangeError {
                 return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Maximum call stack size exceeded")
             }
-            if outcome == FastOutcome.Term {
+            if run.outcome == FastOutcome.Term {
                 return word.Term
             }
-            if outcome == FastOutcome.Oom {
+            if run.outcome == FastOutcome.Oom {
                 return runtime.InternalIn(env)
             }
             // FastOutcome.Bail: fall through to the full spec path with a clean `JsonBuf`.
-            saved_protos := fast.protos
             out.Clear()
             out.ascii = true
-            return StringifySlow(env, fp, t, has_replacer, has_list, mut out, saved_protos, 1)
+            return StringifySlow(env, fp, t, has_replacer, has_list, mut out, protos, 1)
         }
-        saved_protos := fast.protos
-        return StringifySlow(env, fp, t, has_replacer, has_list, mut out, saved_protos, MaxFastBails)
+        return StringifySlow(env, fp, t, has_replacer, has_list, mut out, protos, MaxFastBails)
     }
     return StringifySlow(env, fp, t, has_replacer, has_list, mut out, protos, 0)
 }
@@ -245,6 +317,7 @@ Top(env: mut runtime.Env, s: mut State, lt: &runtime.Temps): word.Value {
     if word.IsSentinel(w) {
         return w
     }
+    env.jobs.json_stringify_cache.RecordOutLen(s.out.Len())
     return s.out.Finish(env)
 }
 
@@ -373,6 +446,7 @@ Resolve(env: mut runtime.Env, s: mut State, lt: &runtime.Temps): word.Value {
     val := lt.Load(&*env.vs, SerValue)
     if word.IsObject(val) || word.IsBigInt(val) {
         to_json := runtime.GenericGetNamed(env, lt.Load(&*env.vs, SerValue), s.protos.to_json_atom)
+        s.protos_dirty = true
         if word.IsSentinel(to_json) {
             return to_json
         }
@@ -489,6 +563,60 @@ Emit(env: mut runtime.Env, s: mut State, lt: &runtime.Temps): word.Value {
     return Nested(env, s, lt)
 }
 
+/// Runs fast subtree serialization with disjoint borrows of `FastReadCtx` and `env.jobs.json_stringify_cache`.
+RunFastSubtree(
+    env: mut runtime.Env,
+    aux: &Arena,
+    s: mut State,
+    gap_w: word.Value,
+    stack_w: word.Value,
+    obj_idx: u32,
+): (ran: bool, outcome: FastOutcome, members: u64) {
+    use_persist := env.jobs.json_stringify_cache.Prepare(
+        env.realm.Id(),
+        env.realm.Subspace(),
+        s.protos.obj_proto_obj,
+        env.cycle.PublicShapeEpoch(),
+    )
+    var rc := FastReadCtx(c: env.s.c, bt: &*env.s.bt, agent_cx: &*env.s.agent_cx, ss: env.ss, pk: env.pk)
+    var fast := NewFastState(aux, s.protos, mut env.jobs.json_stringify_cache, use_persist, s.depth, s.members)
+    // Populate ancestor objects from RecordStack so cycles back into slow ancestors are caught.
+    if word.IsObject(stack_w) && s.depth > 0 {
+        st_idx := word.RefIndex(stack_w)
+        oh := rc.bt.ReadCell(rc.c, st_idx, cage.ObjectHeaderBytes) else {
+            return (ran: false, outcome: FastOutcome.Bail, members: s.members)
+        }
+        skind := oh.U8(cage.OffAux8) & cage.KindMask
+        sel := oh.U32(cage.OffElements)
+        if !elements.IsLatticeKind(skind) || sel == 0 {
+            return (ran: false, outcome: FastOutcome.Bail, members: s.members)
+        }
+        sh := rc.bt.ReadCell(rc.c, sel, elements.StoreHeaderBytes) else {
+            return (ran: false, outcome: FastOutcome.Bail, members: s.members)
+        }
+        scap := sh.U32(elements.OffStoreCapacity)
+        sstart := sh.U32(elements.OffStoreStart)
+        sr := sh.Resize(elements.LatticeStoreBytes(skind, scap)) else {
+            return (ran: false, outcome: FastOutcome.Bail, members: s.members)
+        }
+        for i in 0..Trunc[u32](s.depth) {
+            if anc := ReadLatticeSlotFast(&sr, skind, scap, sstart +% i) {
+                if word.IsObject(anc) {
+                    fast.PushCycle(word.RefIndex(anc)) else {
+                        return (ran: false, outcome: FastOutcome.Bail, members: s.members)
+                    }
+                }
+            }
+        }
+    }
+    if !fast.LoadGap(rc.Cells(), gap_w) {
+        return (ran: false, outcome: FastOutcome.Bail, members: s.members)
+    }
+    outcome := FastSerializeObjOrArr(&rc, mut *s.out, mut fast, obj_idx)
+    s.protos = fast.protos
+    return (ran: true, outcome: outcome, members: fast.members)
+}
+
 /// Attempts fast-path serialization of an already-resolved subtree `v` from the slow path (bounded by `MaxFastBails` so
 /// rollback stays O(N) even on pathological deep trees). Returns `some(result)` if handled, `none` to continue slow.
 TryFastSubtree(env: mut runtime.Env, s: mut State, v: word.Value): ?word.Value {
@@ -508,59 +636,24 @@ TryFastSubtree(env: mut runtime.Env, s: mut State, v: word.Value): ?word.Value {
     saved_members := s.members
     gap_w := s.Gap(&*env)
     stack_w := s.Stack(&*env)
-    var fast := NewFastState(&aux_sc, s.protos, s.depth, s.members) else {
+    run := RunFastSubtree(env, &aux_sc, s, gap_w, stack_w, word.RefIndex(v))
+    if !run.ran {
         return none
     }
-    // Populate ancestor objects from RecordStack so cycles back into slow ancestors are caught.
-    if word.IsObject(stack_w) && s.depth > 0 {
-        c := env.s.c
-        bt := &*env.s.bt
-        st_idx := word.RefIndex(stack_w)
-        oh := bt.ReadCell(c, st_idx, cage.ObjectHeaderBytes) else {
-            return none
-        }
-        skind := oh.U8(cage.OffAux8) & cage.KindMask
-        sel := oh.U32(cage.OffElements)
-        if !elements.IsLatticeKind(skind) || sel == 0 {
-            return none
-        }
-        sh := bt.ReadCell(c, sel, elements.StoreHeaderBytes) else {
-            return none
-        }
-        scap := sh.U32(elements.OffStoreCapacity)
-        sstart := sh.U32(elements.OffStoreStart)
-        sr := sh.Resize(elements.LatticeStoreBytes(skind, scap)) else {
-            return none
-        }
-        for i in 0..Trunc[u32](s.depth) {
-            if anc := ReadLatticeSlotFast(&sr, skind, scap, sstart +% i) {
-                if word.IsObject(anc) {
-                    fast.PushCycle(word.RefIndex(anc)) else {
-                        return none
-                    }
-                }
-            }
-        }
-    }
-    if !fast.LoadGap(&*env, gap_w) {
-        return none
-    }
-    outcome := FastSerializeObjOrArr(&*env, mut *s.out, mut fast, word.RefIndex(v))
-    s.protos = fast.protos
-    if outcome == FastOutcome.Ok {
-        s.members = fast.members
+    if run.outcome == FastOutcome.Ok {
+        s.members = run.members
         return some(word.True)
     }
-    if outcome == FastOutcome.Circular {
+    if run.outcome == FastOutcome.Circular {
         return some(runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Converting circular structure to JSON"))
     }
-    if outcome == FastOutcome.RangeError {
+    if run.outcome == FastOutcome.RangeError {
         return some(runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Maximum call stack size exceeded"))
     }
-    if outcome == FastOutcome.Term {
+    if run.outcome == FastOutcome.Term {
         return some(word.Term)
     }
-    if outcome == FastOutcome.Oom {
+    if run.outcome == FastOutcome.Oom {
         return some(runtime.InternalIn(env))
     }
     // Roll back partial bytes from this subtree and count the bail.
@@ -682,6 +775,7 @@ SerializeObject(env: mut runtime.Env, s: mut State, lt: &runtime.Temps): word.Va
     if word.IsUndefined(keys) {
         top := s.Holder(env)
         keys = EnumerableKeys(env, s.fp, top)
+        s.protos_dirty = true
     }
     if word.IsSentinel(keys) {
         return keys
@@ -704,6 +798,7 @@ SerializeObject(env: mut runtime.Env, s: mut State, lt: &runtime.Temps): word.Va
         // a. Let strP be ? SerializeJSONProperty(state, P, value).
         top := s.Holder(env)
         got := runtime.GenericGetKeyed(env, top, lt.Load(&*env.vs, SerKey))
+        s.protos_dirty = true
         if word.IsSentinel(got) {
             return got
         }
@@ -749,6 +844,7 @@ SerializeArray(env: mut runtime.Env, s: mut State, lt: &runtime.Temps): word.Val
     len := array.LengthOf(env, top) else {
         return word.Exc
     }
+    s.protos_dirty = true
     open := OutAscii(env, s, "[")
     if word.IsSentinel(open) {
         return open
@@ -767,6 +863,7 @@ SerializeArray(env: mut runtime.Env, s: mut State, lt: &runtime.Temps): word.Val
         // a. Let strP be ? SerializeJSONProperty(state, ! ToString(𝔽(index)), value).
         holder := s.Holder(env)
         got := array.GetIndex(env, holder, k)
+        s.protos_dirty = true
         if word.IsSentinel(got) {
             return got
         }

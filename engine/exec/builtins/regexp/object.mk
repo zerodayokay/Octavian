@@ -1,7 +1,3 @@
-// Why: Defines the `InstanceRegExp` object layout, flag bitmasks, validation helpers, and pattern source escaping.
-// What: `FlagHasIndices`..`FlagInitialized`, `RegExpRef`, `ThisRegExp`, `NotARegExp`, `OriginalSource`, `FlagsMask`, `IsInitialized`, `MaskOfFlags`, `ToRegexFlags`, `FormatCanonicalFlags`, `SetRegExpSlots`, `RegExpAlloc`, and `EscapeRegExpPattern`.
-// How: Maps ECMA-262 22.2.6 internal slots onto `cell.InstanceRegExp` internal words (`OffOriginalSource`, `OffFlags`, `OffReserved`) and inline `lastIndex` slot 0.
-
 import builtins.object
 import oct_front.prism.regexp
 import oct_heap.cage
@@ -19,12 +15,12 @@ import runtime
 // RegExp objects (ECMA-262 22.2.6): a cell of instance type `cell.InstanceRegExp` (cell.mk: 3 internal words —
 // word 0 FieldKindValue, words 1 and 2 FieldKindRaw; 4 inline slots, slot 0 reserved for `lastIndex`).
 // - word 0 (`OffOriginalSource`): [[OriginalSource]] as a String word (`undefined` between RegExpAlloc and
-//   RegExpInitialize).
+// RegExpInitialize).
 // - word 1 (`OffFlags`): low 9 bits hold `dgimsuvy` (`Flag*` bits 0..7) and `FlagInitialized` (bit 8); upper 32 bits
-//   optionally cache the 3-inline-slot `MatchArray` shape id for this realm (validated against `env.realm.Subspace()`).
+// optionally cache the 3-inline-slot `MatchArray` shape id for this realm (validated against `env.realm.Subspace`).
 // - word 2 (`OffReserved`): cached immutable pattern metadata (`MetaValid`, `MetaHasNamedGroups`, `MetaHasRequired`,
-//   required ASCII byte in bits 8..15, `capture_count` in bits 16..39); cleared to 0 whenever `SetRegExpSlots` mutates
-//   the pattern or flags.
+// required ASCII byte in bits 8..15, `capture_count` in bits 16..39); cleared to 0 whenever `SetRegExpSlots` mutates
+// the pattern or flags.
 
 /// Byte offset of [[OriginalSource]], internal word 0 (FieldKindValue).
 const OffOriginalSource: u64 = cage.ObjectHeaderBytes
@@ -47,6 +43,8 @@ const MetaHasRxCode: u64 = 1 << 3
 /// Maximum `capture_count` packed into bits 16..39 of `OffReserved`.
 const MetaMaxCaptureCount: u32 = 0xFF_FFFF
 
+/// Extra bit in `TierHooks.ExecRegex` `flags_mask`: `out_caps[0]` carries the pre-scanned byte offset of the pattern's first required byte >= `start_byte`.
+const ExecFlagHasReqHit: u32 = 1 << 8
 /// Extra bit in `TierHooks.ExecRegex` `flags_mask` indicating the flattened subject string has `string.FlagAscii`.
 const ExecFlagSubjectAscii: u32 = 1 << 9
 /// Extra bit in `TierHooks.ExecRegex` `flags_mask`: bits 11..14 = `nregs`, bits 15..31 = `CodeTable` `code_index` (lock-free fast hit).
@@ -125,7 +123,7 @@ export OriginalSource(env: mut runtime.Env, r: RegExpRef): word.Value {
     return h.LoadValue(r.idx, r.size, OffOriginalSource)
 }
 
-/// Validated `InstanceRegExp` cell snapshot read without mutable heap borrows.
+/// Validated `InstanceRegExp` cell snapshot read without mutable heap borrows (`CS38`).
 struct RegExpInfo {
     idx: u32
     size: u64
@@ -215,7 +213,7 @@ StoreRegExpRxCodeHint(env: mut runtime.Env, re_val: word.Value, prev_reserved: u
 }
 
 /// Clears `MetaHasRxCode`, `nregs` (bits 4..7), and `code_index` (bits 40..63) in `OffReserved` on private
-/// `InstanceRegExp` cell `re_val` when a cached `CodeTable` code hint becomes stale (`[B-2]`).
+/// `InstanceRegExp` cell `re_val` when a cached `CodeTable` code hint becomes stale .
 ClearRegExpRxCodeHint(env: mut runtime.Env, re_val: word.Value, prev_reserved: u64) {
     if (prev_reserved & MetaHasRxCode) == 0 {
         return
@@ -358,7 +356,7 @@ export FormatCanonicalFlags(env: mut runtime.Env, mask: u64): word.Value {
 
 /// Writes [[OriginalSource]] (from `t` at `src_slot`, barriered store) and the raw flags word on RegExp `r`,
 /// clearing `OffReserved` so any previously cached pattern metadata is invalidated (`RegExp.prototype.compile`).
-/// Reads `src_slot` after taking `HeapOf` so no raw value word crosses the heap borrow.
+/// Reads `src_slot` after taking `HeapOf` so no raw value word crosses the heap borrow (CS38).
 export SetRegExpSlots(env: mut runtime.Env, r: RegExpRef, t: &runtime.Temps, src_slot: u64, mask: u64): bool {
     var h := runtime.HeapOf(mut *env.s)
     src := t.Load(&*env.vs, src_slot)
@@ -379,7 +377,7 @@ export RegExpAlloc(env: mut runtime.Env, new_target: word.Value): word.Value {
     var proto := word.Undefined
     if word.IsObject(new_target) {
         // 1. Let obj be ? OrdinaryCreateFromConstructor(newTarget, "%RegExp.prototype%", « [[OriginalSource]],
-        //    [[OriginalFlags]], [[RegExpMatcher]] »).
+        // [[OriginalFlags]], [[RegExpMatcher]] »).
         // 10.1.14 GetPrototypeFromConstructor step 3: Let proto be ? Get(constructor, "prototype").
         proto = runtime.GenericGetNamed(env, new_target, env.names.prototype)
         if word.IsSentinel(proto) {
@@ -418,7 +416,7 @@ AllocRegExpIn(env: mut runtime.Env, proto: word.Value, last_index_atom: u32): vm
     }
     root := try env.ss.GetOrCreateRootShape(env.agent, shape.MakeRootShapeKey(cell.InstanceRegExp, key, RegExpInlineSlots, Trunc[u8](RegExpInternalWords), env.realm.Subspace(), owner))
     // 2. Perform ! DefinePropertyOrThrow(obj, "lastIndex", PropertyDescriptor { [[Writable]]: true,
-    //    [[Enumerable]]: false, [[Configurable]]: false }).
+    // [[Enumerable]]: false, [[Configurable]]: false }).
     sid := try env.ss.Transition(env.agent, root, trusted.ShapeEdge(kind: shape.EdgeAddData, attrs: shape.AttrWritable, key: u64(last_index_atom)), owner != 0)
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)

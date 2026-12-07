@@ -1,7 +1,3 @@
-// Why: Provides a single-agent `runtime.Env` test fixture for JSON builtin unit and fuzz tests.
-// What: Test helpers (`WithEnv`, `WithInputEnv`, `EnvOnHeap`, `InstallIntrinsics`, `CallJ`, and mock callbacks).
-// How: Wires `%JSON%` natives, test callbacks, and prototype intrinsics over `string.RunOnHeap` so JSON tests run against real VM stack frames and GC roots.
-
 import oct_base.hash
 import oct_heap.cx
 import oct_heap.halo
@@ -19,10 +15,13 @@ import oct_platform.vm
 import runtime
 import builtins.array
 
-/// The tests' cluster secret.
+// The JSON builtins' test fixture, as `builtins/array`'s (an environment whose call seam is `runtime.Call`, the
+// family's natives and the test callbacks below registered, the intrinsics the builtins read made as plain objects).
+
+/// The tests' cluster secret (HS1).
 const TestSecret: hash.Secret = hash.Secret(k0: 0x4152_5241_595F_5445, k1: 0x5354_5F4C_3137_3220)
 
-/// The tests' agent id (never 0).
+/// The tests' agent id (S12: never 0).
 const TestAgent: u32 = 1
 
 /// A test body.
@@ -114,7 +113,7 @@ EnvOnHeap(input: []u8, a: &Arena, s: mut string.StrHeap, henv: &string.HeapEnv, 
     state := s.state
     var agent := try shape.AgentShapes.New(&talloc, state, TestAgent)
     defer agent.Release()
-    // The agent's old-space cycle beside its one old allocator (matching nursery allocator layout); a small worklist, no cycle runs.
+    // The agent's old-space cycle beside its one old allocator (H5's NurseryParts); a small worklist, no cycle runs.
     var cyc := try halo.OldCycle.New(a, henv.pool, TestAgent, s.old.SweepEpoch(), 1024)
     defer cyc.Release()
     var r1 := try realm.Realm.New(a, &ss, none, 1, 0, TestAgent, realm.EncodeIntrinsicProto(realm.IntrinsicId.ObjectProto), TestSecret)
@@ -140,6 +139,11 @@ EnvOnHeap(input: []u8, a: &Arena, s: mut string.StrHeap, henv: &string.HeapEnv, 
     defer trem.Close()
     var types := try trusted.InstanceTypeTable.NewDefault()
     defer types.Release()
+    try cell.PopulateInstanceTypeTable(mut types)
+    try closure.RegisterClosureTypes(mut types)
+    try exotic.RegisterExoticTypes(mut types)
+    try string.RegisterTypes(mut types)
+    try elements.RegisterStoreTypes(mut types)
     var jobs := runtime.JobQueue.New(a)
     var env := runtime.Env(
         s: mut *s,

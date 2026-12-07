@@ -1,6 +1,26 @@
-// Why: Implements dominator-tree redundant-check elimination and block/extended-scope load forwarding for both Helios O1 and O2.
-// What: `LinScope` (`Block`, `Extended`), `LinRedundancy` (`New`, `Removed`, `SteppedPass`).
-// How: Walks reachable blocks in dominator-tree preorder with an explicit stack; scopes immutable value facts (tag/brand/bounds/closure/checked-op) by dominator-tree undo marks while maintaining mutable memory facts (`lin_mem.mk`) per block in O1 or across single-predecessor dominator chains in O2.
+// Redundant-check and redundant-load removal, one pass for both Helios modes (engine docs 5.8, 6.6; 04 14.7,
+// ), stepped (8.3): Helios O1's check elimination by dominance and load elimination within a block, and Helios
+// O2's redundant-check removal and load forwarding on the skeleton, are this one walk with two scopes (`LinScope`).
+//
+// The walk visits the reachable blocks in dominator-tree preorder with an explicit stack (8.3). Two tables:
+//
+// - Facts about values, which nothing can change once a dominating node has established them (a tag, a guard's
+// condition, a bounds pair, a closure's function index and realm, a wrapper's brand, a checked op's result): a
+// chained hash in the compile's arena, scoped to the dominator subtree by an undo mark per frame, so a check is
+// removed exactly when an identical one dominates it (12 5.8). A tag check on a value its own box proves (an
+// `Int32` check on a `BoxInt32`) is removed too.
+// - Facts about memory, which a write or a call can change (loads, a shape, an elements kind, a buffer's
+// attachment): the fixed table of lin_mem.mk. In `LinScope.Block` (Helios O1) it starts empty in every block, so
+// loads are forwarded within a block only. In `LinScope.Extended` (Helios O2's forward flow) a block with one
+// predecessor starts from the table its predecessor (its immediate dominator) ended with, and a merge starts empty:
+// a path into a merge may cross a write the dominator never saw. That is 6.6's forward dataflow with an empty meet
+// at merges and loop headers, sound without iteration, and O(nodes).
+//
+// Lowering's 32-bit store of a constant at the cell's shape offset is the code's own transition: the
+// `CheckShape` it dominates in the memory table, with `s` in its set, is removed (6.6).
+//
+// Removing a check or a load: `ReplaceUses` to the dominating node (a value-producing check or a load) and `Remove`.
+// O(nodes) in total, the tables O(1) per node; one unit of budget is one node, one block entered or one left.
 
 import helios_ir
 import layout
@@ -8,9 +28,9 @@ import oct_heap.cage
 
 /// How far the memory table of loads and memory checks reaches (the value facts always reach the dominator subtree).
 export enum LinScope {
-    /// Within a block: Helios O1 load elimination.
+    /// Within a block: Helios O1's load elimination (12 5.8).
     Block
-    /// Along single-predecessor edges from the dominator: Helios O2 skeleton passes.
+    /// Along single-predecessor edges from the dominator: Helios O2's skeleton passes (12 6.6).
     Extended
 }
 
@@ -61,6 +81,8 @@ export view struct LinRedundancy {
     facts: List[LinValueFact]
     mem: LinMem
     snaps: List[LinMem]
+    preserve_spectre: bool
+    protected: []bool
     /// The number of checks and loads removed.
     export removed: int
 }
@@ -68,6 +90,11 @@ export view struct LinRedundancy {
 /// The pass's state for `g` under `reach`, in `a`: the dominator tree (O(blocks + edges), computed here once) and a
 /// value-fact hash of a power of two at least the node count.
 export LinRedundancy.New(a: &Arena, g: &helios_ir.Graph, reach: LinScope): layout.CompileError!LinRedundancy from a {
+    return try LinRedundancy.NewWithSpectre(a, g, reach, false)
+}
+
+/// Redundancy removal with explicit `preserve_spectre`: skips pure GVN on Spectre-protected index masks.
+export LinRedundancy.NewWithSpectre(a: &Arena, g: &helios_ir.Graph, reach: LinScope, preserve_spectre: bool): layout.CompileError!LinRedundancy from a {
     rpo := try helios_ir.ComputeRpo(g, a)
     dom := try helios_ir.ComputeDominators(g, &rpo, a)
     var size := 16
@@ -76,6 +103,11 @@ export LinRedundancy.New(a: &Arena, g: &helios_ir.Graph, reach: LinScope): layou
     }
     var heads := a.Slice[u32](size) else { fail helios_ir.LimitError() }
     heads.Fill(LinNone)
+    protected := if preserve_spectre {
+        try HeliosSpectreProtectedNodes(a, g)
+    } else {
+        (a.Slice[bool](0) else { fail helios_ir.LimitError() })[..]
+    }
     return LinRedundancy(
         reach: reach,
         dom: dom,
@@ -87,6 +119,8 @@ export LinRedundancy.New(a: &Arena, g: &helios_ir.Graph, reach: LinScope): layou
         facts: List[LinValueFact].New(a),
         mem: LinMem.New(),
         snaps: List[LinMem].New(a),
+        preserve_spectre: preserve_spectre,
+        protected: protected,
         removed: 0,
     )
 }
@@ -141,7 +175,7 @@ LinRedundancy.Enter(mut self, g: &helios_ir.Graph, b: helios_ir.BlockId, parent_
 }
 
 // One unit of the walk's control: enter the next child of the top frame, or leave the top frame. Done when the
-// stack empties, and on every later call (a step after `Done` reads no frame).
+// stack empties, and on every later call (J2: a step after `Done` reads no frame).
 LinRedundancy.Advance(mut self, g: &helios_ir.Graph): layout.CompileError!StepResult {
     if self.stack.Len() == 0 {
         return StepResult.Done
@@ -203,10 +237,10 @@ impl SteppedPass for LinRedundancy {
     }
 }
 
-// The offset of a cell's shape id (`cage.OffShapeId`, word 0), where an inline shape transition stores it.
+// The offset of a cell's shape id (01 O1's word 0; oct_heap.cage), where the code's own transition stores it.
 const LinShapeOffset: u64 = cage.OffShapeId
 
-// The elements-store index reload required after a safepoint.
+// The elements-store index reload required after a safepoint (01 E7).
 const LinElementsOffset: u64 = cage.OffElements
 
 // The size of a cell's word 0 (shape id, kind byte, gc byte, hash): a store below it may change a shape or a kind.

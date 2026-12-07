@@ -1,10 +1,3 @@
-// Why: each agent maintains a FIFO microtask queue, primary-realm intrinsic cache,
-// import-cell table, pinned GC roots, and cross-agent async work tracking.
-// What: JobQueue (with queue, pipe, scope, and flag methods), PinJobRoot*, LinkImportCell,
-// LoadImportCell, AttachPrimaryRealm, AddToKeptObjects, ClearKeptObjects, and DrainJobs.
-// How: roots queued jobs, kept objects, import cells, and generation-tagged pinned handles
-// through AgentRoots and drains microtasks in FIFO turn order.
-
 import ic
 import oct_heap.cage
 import oct_heap.halo
@@ -14,9 +7,16 @@ import oct_object.cell
 import oct_object.closure
 import oct_object.realm
 
+// The agent's microtask queue and its drain (L1-111; 06 11.6 `oct_microtask_checkpoint`, 04 12.3; ECMA-262 9.5
+// HostEnqueuePromiseJob, 9.9-9.12 KeptObjects / FinalizationRegistry cleanup): a FIFO of jobs, each a function called
+// with `this` undefined and no arguments through the environment's call seam, or a FinalizationRegistry cleanup job.
+// The queue is the environment's (`Env.jobs`), so the collector's root source reaches its jobs and `kept_objects`
+// (safepoint.mk, RT1, WK5, WK6).
+// SvcPipe and async metadata types live in `jobs_svc.mk` .
+
 /// The agent's microtask queue: jobs run in the order they were enqueued, `head` naming the next one.
 /// Also holds the agent-private import-cell table (`A10`), primary-realm intrinsics (`A47`),
-/// per-agent `isolated(f)` identity cache, cluster agent/module flags, and strong pinned roots.
+/// per-agent `isolated(f)` identity cache (`A11`), cluster agent/module flags, and strong pinned roots (`L6-08`).
 export view struct JobQueue {
     jobs: List[word.Value]
     job_async_ctxs: List[u64]
@@ -72,6 +72,10 @@ export view struct JobQueue {
     export ray_ic: ic.RayIcCache
     export slack_sites: List[SlackAllocSite]
     export cleanup_fr: ?fn(mut Env, word.Value): word.Value
+    /// Agent-local persistent `JSON.parse` key-atom and shape-template cache .
+    export json_parse_cache: JsonParseCache
+    /// Agent-local persistent `JSON.stringify` clean-shape and output-size EMA cache .
+    export json_stringify_cache: JsonStringifyCache
     mod_link_runtime_throw: bool
 }
 
@@ -132,11 +136,13 @@ export JobQueue.New(a: &Arena): JobQueue from a {
         ray_ic: ic.RayIcCache.New(a),
         slack_sites: List[SlackAllocSite].New(a),
         cleanup_fr: none,
+        json_parse_cache: JsonParseCache.New(a),
+        json_stringify_cache: JsonStringifyCache.New(a),
         mod_link_runtime_throw: false,
     )
 }
 
-/// Attaches the agent's `SvcPipe` (`into self`) and identity.
+/// Attaches the agent's `SvcPipe` (`into self`) and identity (`04 6`, `L6-08`).
 export JobQueue.AttachServicePipe(mut self, p: &SvcPipe into self, cluster: u32, slot: u32, sig: u64, name: str) {
     self.svc_pipe = some(p)
     self.self_cluster = cluster
@@ -148,32 +154,32 @@ export JobQueue.AttachServicePipe(mut self, p: &SvcPipe into self, cluster: u32,
     }
 }
 
-/// Borrows the attached `SvcPipe`, if any.
+/// Borrows the attached `SvcPipe`, if any (`L6-08`).
 export JobQueue.ServicePipe(&self): ?&SvcPipe from self {
     return self.svc_pipe
 }
 
-/// Returns this agent's `(cluster, slot, sig)` identity.
+/// Returns this agent's `(cluster, slot, sig)` identity (`L6-08`).
 export JobQueue.SelfId(&self): (cluster: u32, slot: u32, sig: u64) {
     return (cluster: self.self_cluster, slot: self.self_slot, sig: self.self_sig)
 }
 
-/// Returns this agent's symbolic `self.name` string.
+/// Returns this agent's symbolic `self.name` string (`L6-08`).
 export JobQueue.SelfName(&self): str from self {
     return str.From(self.self_name.Items()) else { "" }
 }
 
-/// Records the host-native table base index for `octavian:agents` host functions.
+/// Records the host-native table base index for `octavian:agents` host functions (`L6-08`).
 export JobQueue.SetNativeBase(mut self, base: u32) {
     self.native_base = base
 }
 
-/// Returns the host-native table base index for `octavian:agents` host functions.
+/// Returns the host-native table base index for `octavian:agents` host functions (`L6-08`).
 export JobQueue.NativeBase(&self): u32 {
     return self.native_base
 }
 
-/// Reports whether any active scopes, pending calls, pending spawns, or incoming async calls remain.
+/// Reports whether any active scopes, pending calls, pending spawns, or incoming async calls remain (`L6-08`).
 export JobQueue.HasPendingAsyncWork(&self): bool {
     if self.active_scopes > 0 {
         return true
@@ -196,27 +202,27 @@ export JobQueue.HasPendingAsyncWork(&self): bool {
     return false
 }
 
-/// Reports whether an active `self.onmessage` handler is installed and `self.close()` was not called.
+/// Reports whether an active `self.onmessage` handler is installed and `self.close` was not called (`L6-08`).
 export JobQueue.HasActiveOnmessage(&self): bool {
     return self.has_onmessage && !self.self_closed
 }
 
-/// Records whether `self.onmessage` is currently a callable handler.
+/// Records whether `self.onmessage` is currently a callable handler (`L6-08`).
 export JobQueue.SetHasOnmessage(mut self, v: bool) {
     self.has_onmessage = v
 }
 
-/// Marks whether `self.close()` has been invoked on this agent.
+/// Marks whether `self.close` has been invoked on this agent (`L6-08`).
 export JobQueue.SetSelfClosed(mut self, v: bool) {
     self.self_closed = v
 }
 
-/// Reports whether `self.close()` has been invoked on this agent.
+/// Reports whether `self.close` has been invoked on this agent (`L6-08`).
 export JobQueue.SelfClosed(&self): bool {
     return self.self_closed
 }
 
-/// Records script source bytes and maps each compiled function index to `(span_idx, body_id)`.
+/// Records script source bytes and maps each compiled function index to `(span_idx, body_id)` (`A10`, `L6-08`).
 export JobQueue.RecordScriptSources(mut self, text: str, fns: []u32, bodies: []u32) {
     if fns.Len() != bodies.Len() || fns.Len() == 0 {
         return
@@ -233,7 +239,7 @@ export JobQueue.RecordScriptSources(mut self, text: str, fns: []u32, bodies: []u
     }
 }
 
-/// Looks up the script source slice and `body_id` for `fn_index`, if compiled via `ScriptEvaluation`.
+/// Looks up the script source slice and `body_id` for `fn_index`, if compiled via `ScriptEvaluation` (`A10`, `L6-08`).
 export JobQueue.LookupFnBody(&self, fn_index: u32): ?(source: str, body_id: u32) from self {
     entry := self.fn_bodies.Get(&fn_index) else { return none }
     spans := self.script_spans.Items()
@@ -249,36 +255,36 @@ export JobQueue.LookupFnBody(&self, fn_index: u32): ?(source: str, body_id: u32)
     return some((source: s, body_id: entry.body_id))
 }
 
-/// Returns the `(span_idx, body_id)` entry for `fn_index` if registered.
+/// Returns the `(span_idx, body_id)` entry for `fn_index` if registered (`L6-08`).
 export JobQueue.FnBodyEntryOf(&self, fn_index: u32): ?FnBodyEntry {
     v := self.fn_bodies.Get(&fn_index) else { return none }
     return some(*v)
 }
 
-/// Registers an `(span_idx, body_id)` entry for `fn_index` (e.g. an isolated recompile).
+/// Registers an `(span_idx, body_id)` entry for `fn_index` (e.g. an isolated recompile, `L6-08`).
 export JobQueue.RecordFnBodyEntry(mut self, fn_index: u32, entry: FnBodyEntry) {
     self.fn_bodies.Set(fn_index, entry) else {}
 }
 
-/// Looks up a remote-compiled `isolated(f)` local `fn_index` keyed by its public closure cell index.
+/// Looks up a remote-compiled `isolated(f)` local `fn_index` keyed by its public closure cell index (`L6-08`).
 export JobQueue.LookupRemoteIsolatedFn(&self, pub_cell_idx: u32): ?u32 {
     v := self.remote_iso_fns.Get(&pub_cell_idx) else { return none }
     return some(*v)
 }
 
-/// Caches `pub_cell_idx -> local_fn_idx` after compiling a cross-agent `isolated(f)` target.
+/// Caches `pub_cell_idx -> local_fn_idx` after compiling a cross-agent `isolated(f)` target (`L6-08`).
 export JobQueue.CacheRemoteIsolatedFn(mut self, pub_cell_idx: u32, local_fn_idx: u32) {
     self.remote_iso_fns.Set(pub_cell_idx, local_fn_idx) else {}
 }
 
-/// Allocates and returns the next unique call/spawn identifier.
+/// Allocates and returns the next unique call/spawn identifier (`L6-08`).
 export JobQueue.NextCallId(mut self): u64 {
     id := self.next_call_id
     self.next_call_id = id +% 1
     return id
 }
 
-/// Records an outgoing pending `agent.call` / `scope.run` entry.
+/// Records an outgoing pending `agent.call` / `scope.run` entry (`L6-08`).
 export JobQueue.AddPendingCall(mut self, c: PendingCallMeta) {
     items := self.pending_calls.ItemsMut()
     for i in 0..items.Len() {
@@ -290,7 +296,7 @@ export JobQueue.AddPendingCall(mut self, c: PendingCallMeta) {
     self.pending_calls.Push(c) else {}
 }
 
-/// Removes and returns the active `PendingCallMeta` for `call_id`, if any.
+/// Removes and returns the active `PendingCallMeta` for `call_id`, if any (`L6-08`).
 export JobQueue.TakePendingCall(mut self, call_id: u64): ?PendingCallMeta {
     items := self.pending_calls.ItemsMut()
     for i in 0..items.Len() {
@@ -303,12 +309,12 @@ export JobQueue.TakePendingCall(mut self, call_id: u64): ?PendingCallMeta {
     return none
 }
 
-/// Clears all tracked pending outgoing calls.
+/// Clears all tracked pending outgoing calls (`L6-08`).
 export JobQueue.ClearPendingCalls(mut self) {
     self.pending_calls.Clear()
 }
 
-/// Records an in-flight `Agent.spawn` request.
+/// Records an in-flight `Agent.spawn` request (`L6-08`).
 export JobQueue.AddPendingSpawn(mut self, s: PendingSpawnMeta) {
     items := self.pending_spawns.ItemsMut()
     for i in 0..items.Len() {
@@ -320,7 +326,7 @@ export JobQueue.AddPendingSpawn(mut self, s: PendingSpawnMeta) {
     self.pending_spawns.Push(s) else {}
 }
 
-/// Removes and returns the active `PendingSpawnMeta` for `spawn_id`, if any.
+/// Removes and returns the active `PendingSpawnMeta` for `spawn_id`, if any (`L6-08`).
 export JobQueue.TakePendingSpawn(mut self, spawn_id: u64): ?PendingSpawnMeta {
     items := self.pending_spawns.ItemsMut()
     for i in 0..items.Len() {
@@ -333,12 +339,12 @@ export JobQueue.TakePendingSpawn(mut self, spawn_id: u64): ?PendingSpawnMeta {
     return none
 }
 
-/// Clears all tracked pending spawn entries.
+/// Clears all tracked pending spawn entries (`L6-08`).
 export JobQueue.ClearPendingSpawns(mut self) {
     self.pending_spawns.Clear()
 }
 
-/// Tracks an unsettled incoming async `call` handled by this agent.
+/// Tracks an unsettled incoming async `call` handled by this agent (`04 17 step 6`, `L6-08`).
 export JobQueue.AddIncomingCall(mut self, c: IncomingCallMeta) {
     items := self.incoming_calls.ItemsMut()
     for i in 0..items.Len() {
@@ -350,7 +356,7 @@ export JobQueue.AddIncomingCall(mut self, c: IncomingCallMeta) {
     self.incoming_calls.Push(c) else {}
 }
 
-/// Marks incoming async `call_id` as settled.
+/// Marks incoming async `call_id` as settled (`04 17 step 6`, `L6-08`).
 export JobQueue.ClearIncomingCall(mut self, call_id: u64) {
     items := self.incoming_calls.ItemsMut()
     for i in 0..items.Len() {
@@ -360,44 +366,44 @@ export JobQueue.ClearIncomingCall(mut self, call_id: u64) {
     }
 }
 
-/// Borrows the slice of incoming call metadata entries for teardown draining.
+/// Borrows the slice of incoming call metadata entries for teardown draining (`04 17 step 6`, `L6-08`).
 export JobQueue.ActiveIncomingCalls(&self): []IncomingCallMeta from self {
     return self.incoming_calls.Items()
 }
 
-/// Clears all incoming call metadata entries after teardown.
+/// Clears all incoming call metadata entries after teardown (`04 17 step 6`, `L6-08`).
 export JobQueue.ClearAllIncomingCalls(mut self) {
     self.incoming_calls.Clear()
 }
 
-/// Returns the root handle of this agent's `self` object, if created.
+/// Returns the root handle of this agent's `self` object, if created (`L6-08`).
 export JobQueue.SelfObjPin(&self): ?u32 {
     return self.self_obj_pin
 }
 
-/// Records the root handle of this agent's `self` object.
+/// Records the root handle of this agent's `self` object (`L6-08`).
 export JobQueue.SetSelfObjPin(mut self, p: u32) {
     self.self_obj_pin = some(p)
 }
 
-/// Returns the root handle of `self.onmessage`, if set.
+/// Returns the root handle of `self.onmessage`, if set (`L6-08`).
 export JobQueue.OnmessagePin(&self): ?u32 {
     return self.onmessage_pin
 }
 
-/// Updates or clears the root handle of `self.onmessage`.
+/// Updates or clears the root handle of `self.onmessage` (`L6-08`).
 export JobQueue.SetOnmessagePin(mut self, p: ?u32) {
     self.onmessage_pin = p
 }
 
-/// Allocates and returns the next unique `scope(...)` identifier.
+/// Allocates and returns the next unique `scope(...)` identifier (`L6-08`).
 export JobQueue.NextScopeId(mut self): u64 {
     id := self.next_scope_id
     self.next_scope_id = id +% 1
     return id
 }
 
-/// Registers an active `ScopeEntry`.
+/// Registers an active `ScopeEntry` (`L6-08`).
 export JobQueue.AddScope(mut self, s: ScopeEntry) {
     items := self.scopes.ItemsMut()
     for i in 0..items.Len() {
@@ -409,7 +415,7 @@ export JobQueue.AddScope(mut self, s: ScopeEntry) {
     self.scopes.Push(s) else {}
 }
 
-/// Returns the backing array index of active `scope_id`, if present.
+/// Returns the backing array index of active `scope_id`, if present (`L6-08`).
 export JobQueue.ScopeAtMut(mut self, scope_id: u64): ?int {
     items := self.scopes.Items()
     for i in 0..items.Len() {
@@ -420,7 +426,7 @@ export JobQueue.ScopeAtMut(mut self, scope_id: u64): ?int {
     return none
 }
 
-/// Returns a value copy of the active `ScopeEntry` for `scope_id`.
+/// Returns a value copy of the active `ScopeEntry` for `scope_id` (`L6-08`).
 export JobQueue.GetScope(&self, scope_id: u64): ?ScopeEntry {
     items := self.scopes.Items()
     for i in 0..items.Len() {
@@ -431,7 +437,7 @@ export JobQueue.GetScope(&self, scope_id: u64): ?ScopeEntry {
     return none
 }
 
-/// Overwrites the active `ScopeEntry` for `scope_id`.
+/// Overwrites the active `ScopeEntry` for `scope_id` (`L6-08`).
 export JobQueue.UpdateScope(mut self, scope_id: u64, updated: ScopeEntry) {
     items := self.scopes.ItemsMut()
     for i in 0..items.Len() {
@@ -442,80 +448,80 @@ export JobQueue.UpdateScope(mut self, scope_id: u64, updated: ScopeEntry) {
     }
 }
 
-/// Increments the active scope counter keeping the event loop alive.
+/// Increments the active scope counter keeping the event loop alive (`L6-08`).
 export JobQueue.IncActiveScopes(mut self) {
     self.active_scopes = self.active_scopes +% 1
 }
 
-/// Decrements the active scope counter when a scope settles.
+/// Decrements the active scope counter when a scope settles (`L6-08`).
 export JobQueue.DecActiveScopes(mut self) {
     if self.active_scopes > 0 {
         self.active_scopes = self.active_scopes -% 1
     }
 }
 
-/// Reports whether this agent's `[[CanBlock]]` flag is true.
+/// Reports whether this agent's `[[CanBlock]]` flag is true (`04 11`, `06 2`, `L6-08`).
 export JobQueue.CanBlock(&self): bool {
     return self.can_block
 }
 
-/// Sets this agent's `[[CanBlock]]` flag.
+/// Sets this agent's `[[CanBlock]]` flag (`L6-08`).
 export JobQueue.SetCanBlock(mut self, v: bool) {
     self.can_block = v
 }
 
-/// Reports whether the synthetic `"octavian:agents"` module is enabled on this agent's cluster.
+/// Reports whether the synthetic `"octavian:agents"` module is enabled on this agent's cluster (`L6-08`).
 export JobQueue.AgentsModule(&self): bool {
     return self.agents_module
 }
 
-/// Enables or disables the synthetic `"octavian:agents"` module on this agent's cluster.
+/// Enables or disables the synthetic `"octavian:agents"` module on this agent's cluster (`L6-08`).
 export JobQueue.SetAgentsModule(mut self, v: bool) {
     self.agents_module = v
 }
 
-/// Reports whether `experimental_structs` is enabled on this agent's cluster.
+/// Reports whether `experimental_structs` is enabled on this agent's cluster (`L6-08`).
 export JobQueue.ExperimentalStructs(&self): bool {
     return self.experimental_structs
 }
 
-/// Enables or disables `experimental_structs` on this agent's cluster.
+/// Enables or disables `experimental_structs` on this agent's cluster (`L6-08`).
 export JobQueue.SetExperimentalStructs(mut self, v: bool) {
     self.experimental_structs = v
 }
 
-/// Returns the host-configured proposal flags bitmask on this agent's cluster.
+/// Returns the host-configured proposal flags bitmask on this agent's cluster (`L6-08`).
 export JobQueue.Proposals(&self): u32 {
     return self.proposals
 }
 
-/// Sets the host-configured proposal flags bitmask on this agent's cluster.
+/// Sets the host-configured proposal flags bitmask on this agent's cluster (`L6-08`).
 export JobQueue.SetProposals(mut self, p: u32) {
     self.proposals = p
 }
 
-/// Sets the builder hook invoked when `"octavian:agents"` is resolved synthetically.
+/// Sets the builder hook invoked when `"octavian:agents"` is resolved synthetically (`L6-08`).
 export JobQueue.SetOctAgentsBuilder(mut self, f: ?BuildOctAgentsModuleFn) {
     self.oct_agents_build_fn = f
 }
 
-/// Sets the host `HostLoadImportedModule` hook and context word.
+/// Sets the host `HostLoadImportedModule` hook and context word (`06 6.1`, `L6-08`).
 export JobQueue.SetHostLoadImportedModule(mut self, ctx: u64, f: ?HostLoadImportedModuleFn) {
     self.host_load_module_ctx = ctx
     self.host_load_module_fn = f
 }
 
-/// Counter tracking how many times `HostLoadImportedModule` was invoked on this agent.
+/// Debug counter: how many times `HostLoadImportedModule` was invoked on this agent (`L6-08`).
 export JobQueue.HostLoadModuleCalls(&self): u64 {
     return self.host_load_module_calls
 }
 
-/// Hit counter for the `isolated(f)` identity cache.
+/// Debug counters for `isolated(f)` identity cache (`A11`, `L6-08`).
 export JobQueue.IsolatedCacheHits(&self): u64 {
     return self.isolated_cache_hits
 }
 
-/// Miss counter for the `isolated(f)` identity cache.
+/// Debug counter: cache misses in `isolated(f)` (`A11`, `L6-08`).
 export JobQueue.IsolatedCacheMisses(&self): u64 {
     return self.isolated_cache_misses
 }
@@ -525,29 +531,29 @@ export RecordIsolatedCacheHit(env: mut Env) {
     env.jobs.isolated_cache_hits = env.jobs.isolated_cache_hits +% 1
 }
 
-/// Counter tracking string payload bytes copied during `post` serialization.
+/// Debug counter: string payload bytes copied during `post` (`SZ8`, `L6-08`).
 export JobQueue.PostStringBytesCopied(&self): u64 {
     return self.post_string_bytes_copied
 }
 
-/// Counter tracking public heap refs emitted during `post` serialization.
+/// Debug counter: public heap refs emitted during `post` (`SZ8`, `L6-08`).
 export JobQueue.PostPublicRefCount(&self): u64 {
     return self.post_public_ref_count
 }
 
-/// Accumulates `post` serialization counters for verification.
+/// Accumulates `post` serialization counters for `SZ8` verification (`L6-08`).
 export JobQueue.AddPostSerializeStats(mut self, copied_string_bytes: u64, pub_refs: u64) {
     self.post_string_bytes_copied = self.post_string_bytes_copied +% copied_string_bytes
     self.post_public_ref_count = self.post_public_ref_count +% pub_refs
 }
 
-// Advances a slot generation counter, skipping 0 so every valid generation tag is non-zero.
+// Advances a slot generation counter, skipping 0 so every valid generation tag is non-zero .
 BumpPinGen(g: u32): u32 {
     next := g +% 1
     return if next == 0 { u32(1) } else { next }
 }
 
-/// Pins a JS value in `JobQueue.pinned_roots` (strong GC root) and returns its slot index.
+/// Pins a JS value in `JobQueue.pinned_roots` (strong GC root) and returns its slot index (`L6-08`).
 export PinJobRoot(env: mut Env, val: word.Value): ?u32 {
     t := ReserveTopWith(env, [val][..]) else {
         return none
@@ -591,14 +597,14 @@ export PinJobRoot(env: mut Env, val: word.Value): ?u32 {
     return some(idx)
 }
 
-/// Reads a strongly-pinned value from `JobQueue.pinned_roots`.
+/// Reads a strongly-pinned value from `JobQueue.pinned_roots` (`L6-08`).
 export GetPinnedJobRoot(env: &Env, idx: u32): word.Value {
     items := env.jobs.pinned_roots.Items()
     at := Cast[int](idx)
     return if at < items.Len() { items[at] } else { word.Undefined }
 }
 
-/// Rewrites (or clears to `undefined`) a strongly-pinned value in `JobQueue.pinned_roots`.
+/// Rewrites (or clears to `undefined`) a strongly-pinned value in `JobQueue.pinned_roots` (`L6-08`).
 export SetPinnedJobRoot(env: mut Env, idx: u32, val: word.Value) {
     t := ReserveTopWith(env, [val][..]) else { return }
     defer Release(env, t)
@@ -617,7 +623,7 @@ export SetPinnedJobRoot(env: mut Env, idx: u32, val: word.Value) {
     }
 }
 
-/// Clears a strongly-pinned root slot to `undefined`, advances its generation, and recycles its index.
+/// Clears a strongly-pinned root slot to `undefined`, advances its generation, and recycles its index (`L6-08`, ).
 export UnpinJobRoot(env: mut Env, idx: u32) {
     at := Cast[int](idx)
     if at >= 0 && at < env.jobs.pinned_roots.Len() {
@@ -632,7 +638,7 @@ export UnpinJobRoot(env: mut Env, idx: u32) {
     }
 }
 
-/// Pins `val` in `JobQueue.pinned_roots` and returns a generation-tagged `u64` handle `(gen << 32) | idx`.
+/// Pins `val` in `JobQueue.pinned_roots` and returns a generation-tagged `u64` handle `(gen << 32) | idx` .
 /// Recycled slots advance their generation so stale/double-released handles across Mk or C-ABI FFI cannot corrupt live pins.
 export PinJobRootGen(env: mut Env, val: word.Value): ?u64 {
     idx := PinJobRoot(env, val) else {
@@ -643,7 +649,7 @@ export PinJobRootGen(env: mut Env, val: word.Value): ?u64 {
     return some((u64(slot_gen) << 32) | u64(idx))
 }
 
-/// Reads a generation-tagged pinned root handle `(gen << 32) | idx`, returning `undefined` on stale/invalid handle.
+/// Reads a generation-tagged pinned root handle `(gen << 32) | idx`, returning `undefined` on stale/invalid handle .
 export GetPinnedJobRootGen(env: &Env, handle: u64): word.Value {
     slot_gen := Trunc[u32](handle >> 32)
     idx := Trunc[u32](handle)
@@ -657,7 +663,7 @@ export GetPinnedJobRootGen(env: &Env, handle: u64): word.Value {
     return env.jobs.pinned_roots.Items()[at]
 }
 
-/// Updates a generation-tagged pinned root handle `(gen << 32) | idx`; returns `false` without mutating on stale handle.
+/// Updates a generation-tagged pinned root handle `(gen << 32) | idx`; returns `false` without mutating on stale handle .
 export SetPinnedJobRootGen(env: mut Env, handle: u64, val: word.Value): bool {
     t := ReserveTopWith(env, [val][..]) else { return false }
     defer Release(env, t)
@@ -679,7 +685,7 @@ export SetPinnedJobRootGen(env: mut Env, handle: u64, val: word.Value): bool {
     return true
 }
 
-/// Unpins a generation-tagged pinned root handle `(gen << 32) | idx`, bumping its slot generation; stale/double unpin is a safe no-op.
+/// Unpins a generation-tagged pinned root handle `(gen << 32) | idx`, bumping its slot generation; stale/double unpin is a safe no-op .
 export UnpinJobRootGen(env: mut Env, handle: u64): bool {
     slot_gen := Trunc[u32](handle >> 32)
     idx := Trunc[u32](handle)
@@ -702,7 +708,7 @@ ImportCellKey(module_id: u32, export_index: u32): u64 {
 }
 
 /// Records the agent's primary realm intrinsics on `env.jobs` so secondary realms resolve public shapes in the
-/// primary realm.
+/// primary realm (`04-agents.md` 3, `A47`).
 export AttachPrimaryRealm(env: mut Env) {
     env.jobs.primary_realm_id = env.realm.Id()
     env.jobs.primary_intrinsics.Clear()
@@ -859,7 +865,7 @@ export JobQueue.Len(&self): int {
     return self.jobs.Len() - self.head
 }
 
-/// Pops the next queued microtask job (retaining queue storage until empty) for debug job draining.
+/// Pops the next queued microtask job (retaining queue storage until empty) for debug job draining (`L8-15`).
 export PopNextJob(env: mut Env): ?word.Value {
     if env.jobs.head >= env.jobs.jobs.Len() {
         env.jobs.jobs.Clear()

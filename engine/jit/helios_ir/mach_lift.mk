@@ -1,9 +1,32 @@
-// Why: Helios O1 runs linear-scan register allocation over scheduled SSA IR before
-// x86-64 instruction selection so allocation sees exact ABI and fixed-register constraints.
-// What: MachLift(g: &Graph, abi: Abi, a: &Arena), producing a MachFunc over IR opcodes.
-// How: emits one MachInst per placed node with vreg n = node n, block parameters for phis,
-// ABI/instruction constraints (idiv in rax/rdx, shift count in rcx, shim/fast args),
-// and trailing frame-state operands on checks, polls, calls, and Exit terminators.
+// The lifted machine form of Helios O1 (engine docs 5.12; (2)): the scheduled SSA graph, one machine
+// instruction per placed node, vreg `n` for node `n`, so linear scan (HX07) allocates over SSA values and is checked
+// by the post-allocation rows and the allocation checker before any selector exists, and selection (HX13) reads the
+// result per node.
+//
+// What a lifted instruction holds, for the placed node n of a block in the order given:
+// - op: n's `Op` tag (a lifted function's opcodes are IR opcodes, not `MopX64`'s); node: n; imm: n's immediate;
+// state: n's frame state;
+// - operands: one use per input, in input order; then n's def when its representation is not `None`; then one
+// use per value of its frame state's chain (innermost frame first, `NoNode` entries skipped), the values an exit
+// there reads through its recipes (late for a call, which they must survive, early otherwise);
+// - constraints: 5.12 step 2's fixed intervals (x64), so every allocation is one the selector can emit without a
+// scratch: a division's dividend in `rax` and its result in `rax` (the quotient) or `rdx` (the remainder), with
+// `rax` and `rdx` clobbered, and its divisor a late use in a register (so neither `rax` nor `rdx`, which the sign
+// extension writes first, and no constant: `idiv` takes none); a variable shift count a late use in `rcx` (so the
+// def, which the two-address `shl` writes, never takes `rcx`); a fast-path call's closure, `this` and arguments in
+// `FastArgGpr`'s registers and further ones on the stack; a shim call's arguments in `ShimArgGpr`'s registers
+// and further ones as late stack uses . Shim arguments are general-class words (J13) with C
+// argument 0 reserved for `cx`;
+// a call's result in `rax` (`xmm0`
+// for a double); a return's value in `rax`; an allocation's inputs late uses, since the inline allocation stores
+// them after its collecting slow path; every other use `Any` and every other def `Reg`;
+// - flags and clobbers: a JS call `InstCallJs`, clobbering `JsCallClobbers`; a runtime, stub or generic call
+// `InstCallShim`, clobbering `ShimCallClobbers` (and `r13` for a stub, its r0); `InstSafepoint` for a node
+// `Graph.IsSafepoint` names, a JS call and a poll; `InstLazyExit` for a call or a poll with a frame state (a
+// poll's exit is taken by the interrupt stub after its shim returns); `InstExit` for a check and an `Exit`; an
+// allocation's or a poll's slow-path shim clobbers too; `InstTerminator` for a terminator.
+// Phis are block parameters and phi operands edge arguments, edges in each block's successor order. A constant
+// node's vreg holds its constant (`MachVreg.konst`), so an allocator may rematerialize it.
 
 import layout
 
@@ -15,9 +38,12 @@ export MachLift(g: &Graph, order: []BlockId, abi: Abi, a: &Arena): layout.Compil
     for i in 0..g.NodeCount() {
         n := Trunc[u32](i)
         v := try f.AddVreg(g.RepOf(n), n)
-        if MachIsConst(g.Op(n)) {
+        op := g.Op(n)
+        if MachIsConst(op) {
             k := try f.AddConst(g.NodeAt(n).imm, g.RepOf(n))
             try f.SetVregConst(v, k)
+        } else if op == Op.RematObject || op == Op.RematArguments {
+            try f.SetVregVirtual(v)
         }
     }
     // The machine block of each IR block.
@@ -101,6 +127,16 @@ MachLiftEdges(f: mut MachFunc, g: &Graph, b: BlockId, mb: []u32, args: mut List[
     }
 }
 
+// Synthetic `CallFast` immediate for direct Helios O2 `RegExp.prototype.{exec,test}` shim dispatch .
+// Matches `helios.LowHostEntryBit | helios.LowHostRegExpDirect` without importing `helios`.
+const MachHostRegExpDirectImm: u64 = (u64(1) << 63) | 0x5258_0001
+
+// True when `n` is a 3-input (`callee`, `this`, `arg0`) direct RegExp host fast call lowered to a C-ABI shim.
+MachIsRegExpDirectFastCall(g: &Graph, n: NodeId): bool {
+    nd := g.NodeAt(n)
+    return nd.op == Op.CallFast && nd.imm == MachHostRegExpDirectImm && g.InputCount(n) == 3
+}
+
 // The flags and clobbers of node `n`'s lifted instruction.
 MachLiftShape(g: &Graph, n: NodeId, abi: Abi): MachShape {
     nd := g.NodeAt(n)
@@ -117,10 +153,20 @@ MachLiftShape(g: &Graph, n: NodeId, abi: Abi): MachShape {
         flags |= InstSafepoint
     }
     match nd.op {
-        .CallJs | .ConstructJs | .CallFast {
-            // A JS call is always a safepoint, whatever its flags say.
+        .CallJs | .ConstructJs {
+            // A JS call is always a safepoint (3.8's table), whatever its flags say.
             flags |= InstCallJs | InstSafepoint
             clobbers = JsCallClobbers()
+        }
+        .CallFast {
+            if MachIsRegExpDirectFastCall(g, n) {
+                // Direct 3-arg RegExp shim preserves C-ABI callee-saved non-reference registers while keeping full GC safepoint.
+                flags |= InstCallShim | InstSafepoint
+                clobbers = ShimCallClobbers(abi)
+            } else {
+                flags |= InstCallJs | InstSafepoint
+                clobbers = JsCallClobbers()
+            }
         }
         .CallRuntime | .CallGeneric {
             flags |= InstCallShim
@@ -175,9 +221,9 @@ MachAddRematFields(f: mut MachFunc, g: &Graph, root: NodeId, pos: OperandPos, se
             continue
         }
         op := g.Op(d)
-        if op == Op.RematObject {
+        if op == Op.RematObject || op == Op.RematArguments {
             try MachAddRematFields(f, g, d, pos, seen, nseen)
-        } else if op != Op.RematArguments {
+        } else {
             try f.AddOperand(MachOperand(vreg: d, kind: OperandKind.Use, pos: pos, constraint: Constraint.Any, aux: 0, loc: Location.None()))
         }
     }
@@ -208,16 +254,17 @@ MachLiftNode(f: mut MachFunc, g: &Graph, n: NodeId): layout.CompileError!void {
     }
     late := Info(nd.op).effect == Effect.Call
     pos := if late { OperandPos.Late } else { OperandPos.Early }
-    // Keep `RematObject` leaf field inputs live BEFORE the frame-state operands so the tail `ops.Len() - live`
+    // Keep `RematObject` leaf field inputs live BEFORE the frame-state operands so the tail `ops.Len - live`
     // stays in exact 1-to-1 lockstep with `bta_exit.mk` and `rows_recipe.mk`.
-    var remat_seen: [32]NodeId = [NoNode; 32]
+    // Capacity matches `PeaMaxVirtual == 64` .
+    var remat_seen: [64]NodeId = [NoNode; 64]
     var n_remat_seen := 0
     var rfs := nd.frame_state
     for rfs != NoFrameState {
         st := g.FrameStateAt(rfs)
         for k in 0..int(st.nvalues) {
             d := g.FrameStateValue(rfs, k)
-            if d != NoNode && int(d) < g.NodeCount() && !g.IsDead(d) && g.Op(d) == Op.RematObject {
+            if d != NoNode && int(d) < g.NodeCount() && !g.IsDead(d) && (g.Op(d) == Op.RematObject || g.Op(d) == Op.RematArguments) {
                 try MachAddRematFields(f, g, d, pos, mut remat_seen[..], mut n_remat_seen)
             }
         }
@@ -237,7 +284,7 @@ MachLiftNode(f: mut MachFunc, g: &Graph, n: NodeId): layout.CompileError!void {
     }
 }
 
-// How input `k` of node `n` is used.
+// How input `k` of node `n` is used (5.12 step 2; see the file comment).
 struct MachUse {
     c: Constraint
     loc: Location
@@ -249,12 +296,13 @@ MachUseIn(r: Gpr): MachUse {
     return MachUse(c: Constraint.Fixed, loc: Location.InGpr(r), pos: OperandPos.Early)
 }
 
-// The use of input `k` of node `n`; fails on a shim argument that is not a general-class word.
+// The use of input `k` of node `n`; fails on a shim argument that is no general-class word (J13).
 MachUseOf(g: &Graph, n: NodeId, k: int, abi: Abi): layout.CompileError!MachUse {
     any := MachUse(c: Constraint.Any, loc: Location.None(), pos: OperandPos.Early)
     stack := MachUse(c: Constraint.Stack, loc: Location.None(), pos: OperandPos.Late)
     op := g.Op(n)
-    shim := op == Op.CallRuntime || op == Op.CallStub || op == Op.CallGeneric
+    rx_direct := MachIsRegExpDirectFastCall(g, n)
+    shim := op == Op.CallRuntime || op == Op.CallStub || op == Op.CallGeneric || rx_direct
     if shim && g.RepOf(g.Input(n, k)).Class() != RegClass.General {
         fail MachBad()
     }
@@ -270,7 +318,11 @@ MachUseOf(g: &Graph, n: NodeId, k: int, abi: Abi): layout.CompileError!MachUse {
             }
         }
         .CallFast {
-            if r := FastArgGpr(k) { MachUseIn(r) } else { stack }
+            if rx_direct {
+                if r := ShimArgGpr(abi, k + 1) { MachUseIn(r) } else { stack }
+            } else {
+                if r := FastArgGpr(k) { MachUseIn(r) } else { stack }
+            }
         }
         .CallRuntime | .CallStub | .CallGeneric {
             if r := ShimArgGpr(abi, k + 1) { MachUseIn(r) } else { stack }
@@ -286,7 +338,7 @@ MachUseOf(g: &Graph, n: NodeId, k: int, abi: Abi): layout.CompileError!MachUse {
     }
 }
 
-// The fixed location of node `n`'s def, `Location.None()` for none.
+// The fixed location of node `n`'s def, `Location.None` for none.
 MachDefConstraint(g: &Graph, n: NodeId): Location {
     return match g.Op(n) {
         .Int32Div | .Int32DivChecked { Location.InGpr(Gpr.Rax) }

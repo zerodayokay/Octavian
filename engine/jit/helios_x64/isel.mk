@@ -1,9 +1,30 @@
-// Why: lowers Helios O1's post-LSRA lifted IR (MachLift) into final fixed-location
-// x86-64 MachFunc instructions while keeping the allocation and maps in sync.
-// What: IselOut and IselRun(g, lf, la, set, a).
-// How: walks lifted blocks and instructions, selects MopX64 rows via isel_pat*.mk,
-// folds eligible single-use loads/compares, and monotonically re-points MachAlloc points,
-// ranges, moves, stack maps, exits, and Remat records onto the selected instructions.
+// Helios O1's instruction selection (engine docs 5.13; (2), the fan-out's R6, (4)): after linear
+// scan, node by node, from the lifted form (`helios_ir.MachLift`, one instruction per placed node, vreg n = node n)
+// and its allocation into the final machine form, every operand `Constraint.Fixed` at the location the allocation
+// gave it, with the allocation re-pointed at the selected instructions: its ranges, moves, edge moves, stack maps,
+// exits and `Remat` objects. One emitter (isel_enc.mk for the straight-line rows, HX20 for the rest) encodes it, as it
+// encodes O2's form.
+//
+// The shape is kept: the selected form has the lifted form's blocks, block parameters and edges in the same order, and
+// its vregs are the lifted vregs (so `MachVreg`'s representations and constants carry over), plus one vreg per
+// scratch temporary an expansion uses (`r11` or `xmm15`, live only inside its node's instructions). A lifted
+// instruction becomes zero or more selected ones, in order; the one that carries the lifted flags, clobbers, frame
+// state, stack map and exit is its "main" instruction, with the frame-state values as its last operands
+// (`mach_func.mk`'s invariant 7).
+//
+// Re-pointing. A lifted point maps to a selected one monotonically: the point before lifted instruction i to the point
+// before its first selected instruction, the point after it to the point after its last; a node that selects nothing
+// (a load folded into its user, a constant kept in no register) hands both its points to the next instruction. Moves
+// keep their order. So the post-allocation rows (`verify_rel`) and the allocation checker run on the selected form as
+// on the lifted one, which is how the tests show the re-pointing kept every map.
+//
+// Fusions are made only where the allocation shows them sound: a compare fuses into the branch or guard right after
+// it when that is its only use (the moves between them are `mov`s, which keep the flags: HX20 encodes them with
+// `IselEncMove`); a load folds into the compare right after it only when the load is that compare's only use, no move
+// runs between them and its base is in the same register at the compare.
+//
+// Cost: linear passes over the lifted instructions, ranges, and moves. Load-fold lookups walk each vreg's ranges
+// forward only. No allocation per instruction beyond the machine form's own lists.
 
 import helios_ir
 import layout
@@ -67,7 +88,7 @@ view struct IselSel {
 
 // The error for an IR op O1 does not select yet.
 IselUnsupported(): layout.CompileError {
-    // OCT: return Unsupported when an opcode has no selection pattern; never panic.
+    // OCT: stub until the ops' selection lands (status: tasks open); the compile is abandoned, never a panic.
     return helios_ir.UnsupportedError()
 }
 
@@ -87,6 +108,9 @@ export IselRun(g: &helios_ir.Graph, lf: &helios_ir.MachFunc, la: &helios_ir.Mach
         v := try sf.AddVreg(x.rep, x.node)
         if x.konst != helios_ir.NoConst {
             try sf.SetVregConst(v, x.konst)
+        }
+        if x.virtual {
+            try sf.SetVregVirtual(v)
         }
     }
     var m := try IselMap.New(lf, a)

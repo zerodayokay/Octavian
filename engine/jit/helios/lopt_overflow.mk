@@ -1,9 +1,23 @@
-// Why: Eliminates `NoOverflow` checks on `i + c` and `i - c` of basic induction variables when range and trip-bound facts prove no int32 overflow.
-// What: `LoptOverflow` (`New`, `Removed`, `SteppedPass`).
-// How: Replaces `Int32AddChecked`/`Int32SubChecked` with wrapping ops and drops `Guard !NoOverflow` over `Int32AddFits`/`Int32SubFits` when the operand's range intersected with dominating exit-test bounds plus constant `c` fits within int32.
+// Overflow-check removal on induction variables (engine docs 6.9's second row; L7-11): "the `NoOverflow` check
+// on `i + c` is removed when the trip bound proves `i + c` stays in range". The check has two forms:
+//
+// - O1's `Int32AddChecked(x, c)` (or `c + x`) and `Int32SubChecked(x, c)`: it becomes `Int32Add` (`Int32Sub`), its
+// uses reading the wrapping op, which is exact where it cannot overflow;
+// - the skeleton split's `Guard !NoOverflow` on `Int32AddFits(x, c)` (or `Int32SubFits`): the guard is removed, the
+// pure add stays.
+//
+// `x` must rename (through `Copy` and `Refine`) a basic induction variable `i` (iv.mk) and `c` must be a constant. The
+// proof: `i`'s interval from range analysis, met with its trip bound where that holds, plus `c`, lies in int32. The
+// trip bound holds at a check that the staying edge of `i`'s exit test dominates (its target has the test's block as
+// its one predecessor): there `i cmp bound` holds for this iteration's `i`, so `i < n` gives `i <= n.hi - 1` (`<=`,
+// `>`, `>=` likewise; a test on the next value or an unsigned compare gives nothing). The interval read is the add's
+// operand's, never the checked add's own, which range analysis has already met with int32.
+//
+// Unit of step budget: range analysis's node visits first, then one loop (the blocks whose innermost loop it is).
 
 import helios_ir
 import layout
+import std.math
 
 /// The overflow-check removal pass's state (see the file comment).
 export view struct LoptOverflow {
@@ -100,7 +114,7 @@ LoptAddendOf(g: &helios_ir.Graph, n: helios_ir.NodeId, sub: bool): ?LoptAddend {
     return none
 }
 
-// Removes `n` when it is a provable `NoOverflow` check of either form (see the file comment); true when it did.
+// Removes `n` when it is a provable `NoOverflow` or `NotMinusZero` check (see the file comment); true when it did.
 LoptOverflow.Visit(&self, g: mut helios_ir.Graph, n: helios_ir.NodeId, b: helios_ir.BlockId): layout.CompileError!bool {
     if n == helios_ir.NoNode || int(n) >= g.NodeCount() || g.IsDead(n) {
         return false
@@ -121,14 +135,41 @@ LoptOverflow.Visit(&self, g: mut helios_ir.Graph, n: helios_ir.NodeId, b: helios
         try g.Remove(n)
         return true
     }
-    if op != helios_ir.Op.Guard || g.NodeAt(n).check != helios_ir.CheckKind.NoOverflow || g.InputCount(n) != 1 {
+    if op == helios_ir.Op.Int32MulChecked {
+        if g.RepOf(n) != helios_ir.Rep.Int32 || !self.ProvesMul(&*g, n, b) {
+            return false
+        }
+        v := try g.InsertBefore(n, helios_ir.Op.Int32Mul, helios_ir.Rep.Int32, [g.Input(n, 0), g.Input(n, 1)][..])
+        try g.ReplaceUses(n, v)
+        try g.Remove(n)
+        return true
+    }
+    if op != helios_ir.Op.Guard || g.InputCount(n) != 1 {
         return false
     }
     cond := g.Input(n, 0)
     if cond == helios_ir.NoNode || int(cond) >= g.NodeCount() || g.IsDead(cond) {
         return false
     }
+    ck := g.NodeAt(n).check
     cop := g.Op(cond)
+    if ck == helios_ir.CheckKind.NotMinusZero && cop == helios_ir.Op.Int32MulNotMinusZero {
+        if !self.ProvesMulNotMinusZero(&*g, cond, b) {
+            return false
+        }
+        try g.Remove(n)
+        return true
+    }
+    if ck != helios_ir.CheckKind.NoOverflow {
+        return false
+    }
+    if cop == helios_ir.Op.Int32MulFits {
+        if !self.ProvesMul(&*g, cond, b) {
+            return false
+        }
+        try g.Remove(n)
+        return true
+    }
     if cop != helios_ir.Op.Int32AddFits && cop != helios_ir.Op.Int32SubFits {
         return false
     }
@@ -138,6 +179,78 @@ LoptOverflow.Visit(&self, g: mut helios_ir.Graph, n: helios_ir.NodeId, b: helios
     }
     try g.Remove(n)
     return true
+}
+
+// Interval of `v` at block `b`, narrowed by its basic induction variable's trip fact (and non-wrapping start bound)
+// when available.
+LoptOverflow.NarrowRange(&self, g: &helios_ir.Graph, v: helios_ir.NodeId, b: helios_ir.BlockId): Interval {
+    var r := self.facts.ranges.RangeOf(v)
+    k := self.facts.ivs.BasicOf(g, v)
+    if k != NoIv {
+        iv := self.facts.ivs.At(k)
+        if !g.IsDead(iv.phi) && g.RepOf(iv.phi) == helios_ir.Rep.Int32 {
+            r = r.Meet(LoptTripFact(&self.facts, g, k, b))
+            if !iv.on_next && iv.step != 0 &&
+                iv.test_block != helios_ir.NoBlock && int(iv.test_block) < g.BlockCount() && !g.BlockAt(iv.test_block).dead &&
+                iv.start != helios_ir.NoNode && int(iv.start) < g.NodeCount() && !g.IsDead(iv.start) &&
+                iv.bound != helios_ir.NoNode && int(iv.bound) < g.NodeCount() && !g.IsDead(iv.bound) &&
+                g.RepOf(iv.bound) == helios_ir.Rep.Int32 {
+                succs := g.Succs(iv.test_block)
+                if int(iv.stay) < succs.Len() {
+                    s := succs[int(iv.stay)]
+                    if s != helios_ir.NoBlock && int(s) < g.BlockCount() && !g.BlockAt(s).dead &&
+                        g.Preds(s).Len() == 1 && self.facts.dom.Dominates(s, b) {
+                        i32_rng := Interval.Int32()
+                        s_p := self.facts.ranges.RangeOf(iv.start)
+                        b_p := self.facts.ranges.RangeOf(iv.bound)
+                        if !s_p.IsEmpty() && !b_p.IsEmpty() && s_p.Within(i32_rng) && b_p.Within(i32_rng) {
+                            if iv.step > 0 && (iv.cmp == helios_ir.CmpCode.Lt || iv.cmp == helios_ir.CmpCode.Le) {
+                                stay_hi := if iv.cmp == helios_ir.CmpCode.Lt { b_p.hi - 1 } else { b_p.hi }
+                                if stay_hi >= s_p.lo && (iv.checked || stay_hi + iv.step <= i32_rng.hi) {
+                                    r = r.Meet(Interval.Of(s_p.lo, stay_hi))
+                                }
+                            } else if iv.step < 0 && (iv.cmp == helios_ir.CmpCode.Gt || iv.cmp == helios_ir.CmpCode.Ge) {
+                                stay_lo := if iv.cmp == helios_ir.CmpCode.Gt { b_p.lo + 1 } else { b_p.lo }
+                                if stay_lo <= s_p.hi && (iv.checked || stay_lo + iv.step >= i32_rng.lo) {
+                                    r = r.Meet(Interval.Of(stay_lo, s_p.hi))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return r
+}
+
+// True when `op_node`'s two `Int32` operands cannot produce JS `-0` (`a < 0 && b == 0` or `b < 0 && a == 0`).
+LoptOverflow.ProvesMulNotMinusZero(&self, g: &helios_ir.Graph, op_node: helios_ir.NodeId, b: helios_ir.BlockId): bool {
+    if op_node == helios_ir.NoNode || int(op_node) >= g.NodeCount() || g.IsDead(op_node) || g.InputCount(op_node) != 2 {
+        return false
+    }
+    a := g.Input(op_node, 0)
+    c := g.Input(op_node, 1)
+    if a == helios_ir.NoNode || int(a) >= g.NodeCount() || g.IsDead(a) || g.RepOf(a) != helios_ir.Rep.Int32 ||
+        c == helios_ir.NoNode || int(c) >= g.NodeCount() || g.IsDead(c) || g.RepOf(c) != helios_ir.Rep.Int32 {
+        return false
+    }
+    ra := self.NarrowRange(g, a, b)
+    rc := self.NarrowRange(g, c, b)
+    if ra.IsEmpty() || rc.IsEmpty() {
+        return false
+    }
+    return !(ra.lo < 0 && rc.lo <= 0 && rc.hi >= 0) && !(rc.lo < 0 && ra.lo <= 0 && ra.hi >= 0)
+}
+
+// True when signed 32-bit multiply `a * b` at block `b` stays in signed `Int32` AND cannot produce `-0` .
+LoptOverflow.ProvesMul(&self, g: &helios_ir.Graph, op_node: helios_ir.NodeId, b: helios_ir.BlockId): bool {
+    if !self.ProvesMulNotMinusZero(g, op_node, b) {
+        return false
+    }
+    ra := self.NarrowRange(g, g.Input(op_node, 0), b)
+    rc := self.NarrowRange(g, g.Input(op_node, 1), b)
+    return ra.Mul(rc).Within(Interval.Int32())
 }
 
 // True when `e.x` renames a basic induction variable and `e.x + e.d` stays in int32 at block `b`.
@@ -154,7 +267,86 @@ LoptOverflow.Proves(&self, g: &helios_ir.Graph, e: LoptAddend, b: helios_ir.Bloc
         return false
     }
     r := self.facts.ranges.RangeOf(e.x).Meet(LoptTripFact(&self.facts, g, k, b))
-    return r.Add(Interval.Const(e.d)).Within(Interval.Int32())
+    if r.Add(Interval.Const(e.d)).Within(Interval.Int32()) {
+        return true
+    }
+    return LoptSecondaryTripProves(&self.facts, g, k, b, e.d)
+}
+
+// Proves a secondary basic IV `k` (without its own exit test, e.g., accumulator `n += 1` inside `for (i = 0; i < N; i++)`)
+// stays in `Int32` (both on all prior iterations and after adding `d`) by consulting a primary non-wrapping counted
+// exit-tested basic IV `p` of the same loop whose staying edge dominates `b`.
+LoptSecondaryTripProves(f: &BceFacts, g: &helios_ir.Graph, k: u32, b: helios_ir.BlockId, d: i64): bool {
+    iv := f.ivs.At(k)
+    if iv.step == 0 || iv.start == helios_ir.NoNode || int(iv.start) >= g.NodeCount() || g.IsDead(iv.start) {
+        return false
+    }
+    if !f.tree.Contains(iv.loop, b) {
+        return false
+    }
+    s_n := f.ranges.RangeOf(iv.start)
+    if s_n.IsEmpty() || !s_n.Within(Interval.Int32()) {
+        return false
+    }
+    i32_rng := Interval.Int32()
+    for pi in 0..f.ivs.Count() {
+        p := Trunc[u32](pi)
+        if p == k {
+            continue
+        }
+        piv := f.ivs.At(p)
+        if piv.loop != iv.loop || piv.step == 0 || piv.on_next ||
+            piv.test_block == helios_ir.NoBlock || int(piv.test_block) >= g.BlockCount() || g.BlockAt(piv.test_block).dead ||
+            piv.bound == helios_ir.NoNode || int(piv.bound) >= g.NodeCount() || g.IsDead(piv.bound) ||
+            g.RepOf(piv.bound) != helios_ir.Rep.Int32 || g.RepOf(piv.phi) != helios_ir.Rep.Int32 ||
+            piv.start == helios_ir.NoNode || int(piv.start) >= g.NodeCount() || g.IsDead(piv.start) {
+            continue
+        }
+        succs := g.Succs(piv.test_block)
+        if int(piv.stay) >= succs.Len() {
+            continue
+        }
+        s := succs[int(piv.stay)]
+        if s == helios_ir.NoBlock || int(s) >= g.BlockCount() || g.BlockAt(s).dead ||
+            g.Preds(s).Len() != 1 || !f.dom.Dominates(s, b) {
+            continue
+        }
+        s_p := f.ranges.RangeOf(piv.start)
+        b_p := f.ranges.RangeOf(piv.bound)
+        if s_p.IsEmpty() || b_p.IsEmpty() || !s_p.Within(i32_rng) || !b_p.Within(i32_rng) {
+            continue
+        }
+        var total_opt: ?i64 = none
+        if piv.step > 0 && (piv.cmp == helios_ir.CmpCode.Lt || piv.cmp == helios_ir.CmpCode.Le) {
+            stay_hi := if piv.cmp == helios_ir.CmpCode.Lt { b_p.hi - 1 } else { b_p.hi }
+            if !piv.checked && stay_hi + piv.step > i32_rng.hi {
+                continue
+            }
+            total_opt = IvTripCount(s_p.lo, b_p.hi, piv.step, piv.cmp)
+        } else if piv.step < 0 && (piv.cmp == helios_ir.CmpCode.Gt || piv.cmp == helios_ir.CmpCode.Ge) {
+            stay_lo := if piv.cmp == helios_ir.CmpCode.Gt { b_p.lo + 1 } else { b_p.lo }
+            if !piv.checked && stay_lo + piv.step < i32_rng.lo {
+                continue
+            }
+            total_opt = IvTripCount(s_p.hi, b_p.lo, piv.step, piv.cmp)
+        }
+        total := total_opt else { continue }
+        if total <= 0 {
+            return true
+        }
+        iter_max := total - 1
+        mul_res := math.MulOverflow[i64](iv.step, iter_max)
+        if mul_res.overflow {
+            continue
+        }
+        delta := mul_res.value
+        shift := if delta >= 0 { Interval.Of(0, delta) } else { Interval.Of(delta, 0) }
+        n_at_b := s_n.Add(shift)
+        if n_at_b.Within(i32_rng) && n_at_b.Add(Interval.Const(d)).Within(i32_rng) {
+            return true
+        }
+    }
+    return false
 }
 
 // What basic induction variable `k`'s exit test says of its value at block `b` (see the file comment): an interval

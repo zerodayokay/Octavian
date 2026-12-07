@@ -1,7 +1,3 @@
-// Why: Tests RegExp construction, prototype getters/methods, execution semantics, interrupts, and moving-GC safety.
-// What: Unit tests covering RegExp construction, errors, getters, `exec`/`lastIndex`, Unicode surrogates, capture groups/indices, step limits, `RewriteRoots`, nursery GC, `RegExp.escape`, string methods, and fast-path guards.
-// How: Exercises `builtins.regexp` natives directly against the heap test fixture including simulated root rewrites and nursery evacuation.
-
 import oct_heap.trusted
 import oct_heap.word
 import oct_object.prop
@@ -10,9 +6,12 @@ import oct_object.shape
 import oct_object.string
 import runtime
 
+// L3-33 / BI4 unit & fixture tests for RegExp constructor, prototype getters/methods, RegExpBuiltinExec,
+// lastIndex/AdvanceStringIndex semantics, capture groups/named groups/indices, step limit/TERM, and moving GC.
+
 CtorBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     _ = a
-    // Default new RegExp(): source "(?:)", flags "", lastIndex 0.
+    // Default new RegExp: source "(?:)", flags "", lastIndex 0.
     r0 := NewRegExp(env, NoArgs[..])
     ck.That(word.IsObject(r0))
     ck.That(StrIs(env, GetProp(env, r0, "source"), "(?:)"))
@@ -484,7 +483,7 @@ O07ARegExpMethodsBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     n3 := CallNative(env, NReIterNext, it, NoArgs[..])
     ck.That(GetProp(env, n3, "done") == word.True && GetProp(env, n3, "value") == word.Undefined)
 
-    // 4. RegExp.prototype[@@replace] with named capture `$<k>`, `$&`, `$$`, `` $` ``, `$'`
+    // 4. RegExp.prototype[@@replace] with named capture `$<k>`, `$&`, `$$`, $` , `$'`
     re_rep := NewRegExp(env, [Str(env, "(?<k>[a-z]+)=(\\d+)"), Str(env, "g")][..])
     rep_out := CallNative(env, NSymReplace, re_rep, [Str(env, "a=1,b=2"), Str(env, "[$<k>:$2:$&$$]")][..])
     ck.That(StrIs(env, rep_out, "[a:1:a=1$],[b:2:b=2$]"))
@@ -629,4 +628,218 @@ V3StaleCodeHintBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
 
 test "V3 [B-2] stale CodeTable code_index hint clears MetaHasRxCode and re-resolves cleanly" (sys: &System) {
     Assert(WithEnv(sys, V3StaleCodeHintBody).Must())
+}
+
+W2cSingleBumpAndDirectBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
+    _ = a
+    // 1. Single-bump MatchArray covering: flat ASCII capture (< 32B), FormSlice capture (>= 32B),
+    // empty capture, non-participating (`undefined`) capture, and whole-subject capture.
+    re := NewRegExp(env, [Str(env, "(head)-([a-z]{36})-(?:(opt)|())-(tail)")][..])
+    subj_str := "head-abcdefghijklmnopqrstuvwxyzabcdefghij--tail"
+    // Warm up MetaValid + cached MatchArray shape on first exec.
+    m0 := CallNative(env, NExec, re, [Str(env, subj_str)][..])
+    ck.That(StrIs(env, GetElem(env, m0, 0), subj_str))
+    ck.That(StrIs(env, GetElem(env, m0, 1), "head"))
+    ck.That(StrIs(env, GetElem(env, m0, 2), "abcdefghijklmnopqrstuvwxyzabcdefghij"))
+    ck.That(GetElem(env, m0, 3) == word.Undefined)
+    ck.That(StrIs(env, GetElem(env, m0, 4), ""))
+    ck.That(StrIs(env, GetElem(env, m0, 5), "tail"))
+
+    // 2. Verify ASCII FormSlice capture over an ASCII slice of a NON-ASCII parent records exact `OffWord3`/`OffWord3Hi`!
+    // Parent `"éééé" + 40 ASCII chars`: UTF-8 byte offset of ASCII suffix is 8, UTF-16 unit offset is 4!
+    parent_s := Str(env, "\u{00E9}\u{00E9}\u{00E9}\u{00E9}prefix_0123456789012345678901234567890123456789_end")
+    sub_idx := env.s.Substring(word.RefIndex(parent_s), 4, 55) else {
+        ck.That(false)
+        return
+    }
+    sub_word := word.EncodeStringUnchecked(sub_idx)
+    re_slice := NewRegExp(env, [Str(env, "prefix_([0-9]{40})_end")][..])
+    _ = CallNative(env, NExec, re_slice, [sub_word][..])
+    // Second exec hits `TryBuildFastMatchArraySingleBump` with `FormSlice` over an ASCII slice of a non-ASCII parent.
+    m1 := CallNative(env, NExec, re_slice, [sub_word][..])
+    ck.That(StrIs(env, GetElem(env, m1, 1), "0123456789012345678901234567890123456789"))
+    // Root `m1` across a forced moving nursery collection and verify all single-bump cells survive cleanly!
+    roots_m1: [1]word.Value = [m1]
+    rt_m1 := runtime.ReserveTopWith(env, roots_m1[..]) else {
+        ck.That(false)
+        return
+    }
+    defer runtime.Release(env, rt_m1)
+    env.s.agent_cx.collect_due = 1
+    runtime.SafepointIfDue(env)
+    m1_after := rt_m1.Load(&*env.vs, 0)
+    ck.That(StrIs(env, GetElem(env, m1_after, 0), "prefix_0123456789012345678901234567890123456789_end"))
+    ck.That(StrIs(env, GetElem(env, m1_after, 1), "0123456789012345678901234567890123456789"))
+
+    // 3. `TryFastExecDirect`: global `.exec` / `.test` advances `lastIndex`, resets to 0 on miss,
+    // and leaves `lastIndex` strictly unmutated when falling back (`stress != 0` forces `none`!).
+    re_g := NewRegExp(env, [Str(env, "abc"), Str(env, "g")][..])
+    _ = CallNative(env, NExec, re_g, [Str(env, "abc abc")][..])
+    ck.That(SetProp(env, re_g, "lastIndex", word.BoxInt32(0)))
+    var hooks := runtime.TierHooks.Default()
+    hooks.exec_regex_fn = StaleHintMockExecRegex
+    env.tier = some(hooks)
+    defer {
+        env.tier = none
+    }
+    // `stress != 0` makes `TryBuildFastMatchArraySingleBump` return `none` -> `TryFastExecDirect` MUST return `none`
+    // WITHOUT mutating `lastIndex` (stays 0, NOT 3!).
+    env.s.agent_cx.stress = 1
+    d_fb := TryFastExecDirect(env, re_g, Str(env, "abc"), false, NExec)
+    env.s.agent_cx.stress = 0
+    ck.That(d_fb.IsNone())
+    ck.That(NumIs(GetProp(env, re_g, "lastIndex"), 0))
+
+    // Normal `TryFastExecDirect` succeeds and advances `lastIndex` to 3!
+    d_ok := TryFastExecDirect(env, re_g, Str(env, "abc"), false, NExec)
+    ck.That(d_ok.IsSome())
+    if arr := d_ok {
+        ck.That(StrIs(env, GetElem(env, arr, 0), "abc"))
+    }
+    ck.That(NumIs(GetProp(env, re_g, "lastIndex"), 3))
+}
+
+test "W2C: single-bump MatchArray (flat, FormSlice, non-ASCII parent, GC) and TryFastExecDirect purity" (sys: &System) {
+    Assert(WithEnv(sys, W2cSingleBumpAndDirectBody).Must())
+}
+
+W3bRefillMockExecRegex(
+    ctx: uint,
+    table: mut trusted.CodeTable,
+    pat: []u8,
+    flags_mask: u32,
+    subj: []u8,
+    start_byte: u64,
+    start_odd: bool,
+    start_unit: u64,
+    sticky: bool,
+    step_limit: u64,
+    out_caps: mut []u32,
+): u8 {
+    _ = (ctx, table, pat, subj, start_byte, start_odd, start_unit, sticky, step_limit)
+    // Verify `ExecFlagHasReqHit` carries exact hit offset when set (for `head-...`, `'@'` is at byte 45!).
+    if (flags_mask & ExecFlagHasReqHit) != 0 && out_caps.Len() >= 1 {
+        if out_caps[0] != 45 {
+            return 2
+        }
+    }
+    if out_caps.Len() < 8 {
+        return 2
+    }
+    // Captures for `"head-0123456789012345678901234567890123456789@tail"` (50 B):
+    // [0]: 0..50 (whole subject), [1]: 0..4 ("head"), [2]: 5..45 (40B FormSlice), [3]: 46..50 ("tail").
+    out_caps[0] = 0
+    out_caps[1] = 50
+    out_caps[2] = 0
+    out_caps[3] = 4
+    out_caps[4] = 5
+    out_caps[5] = 45
+    out_caps[6] = 46
+    out_caps[7] = 50
+    if (flags_mask & ExecFlagReturnCodeHint) != 0 && out_caps.Len() >= 9 {
+        out_caps[8] = (u32(77) << 4) | 0
+    }
+    return 0
+}
+
+W3bNurseryRefillAndFastStampBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
+    _ = a
+    re := NewRegExp(env, [Str(env, "([a-z]+)[-_]([0-9]{40})@([a-z]+)")][..])
+    subj_str := "head-0123456789012345678901234567890123456789@tail"
+    subj := Str(env, subj_str)
+    // Warm up MetaValid + cached MatchArray shape on first exec (via interpreter).
+    m0 := CallNative(env, NExec, re, [subj][..])
+    ck.That(StrIs(env, GetElem(env, m0, 0), subj_str))
+    ck.That(StrIs(env, GetElem(env, m0, 1), "head"))
+    ck.That(StrIs(env, GetElem(env, m0, 2), "0123456789012345678901234567890123456789"))
+    ck.That(StrIs(env, GetElem(env, m0, 3), "tail"))
+
+    // Root `re` and `subj` so we can also force a moving GC cleanly (CS38).
+    roots_buf: [2]word.Value = [re, subj]
+    rt := runtime.ReserveTopWith(env, roots_buf[..]) else {
+        ck.That(false)
+        return
+    }
+    defer runtime.Release(env, rt)
+
+    var hooks := runtime.TierHooks.Default()
+    hooks.exec_regex_fn = W3bRefillMockExecRegex
+    env.tier = some(hooks)
+    defer {
+        env.tier = none
+    }
+
+    // 1. Run 320 direct matches (~51 KiB > 32 KiB nursery block!): EVERY match MUST succeed in a single
+    // `TryFastExecDirect` call via `TryBuildFastMatchArrayRefill` (`Nursery.Request`) with zero `none` fallbacks!
+    var refill_hits := 0
+    for i in 0..320 {
+        if env.s.agent_cx.collect_due != 0 {
+            runtime.SafepointIfDue(env)
+        }
+        cur_re := rt.Load(&*env.vs, 0)
+        cur_subj := rt.Load(&*env.vs, 1)
+        got := TryFastExecDirect(env, cur_re, cur_subj, false, NExec)
+        ck.That(got.IsSome())
+        if arr := got {
+            if i == 0 || i == 150 || i == 319 {
+                ck.That(StrIs(env, GetElem(env, arr, 0), subj_str))
+                ck.That(StrIs(env, GetElem(env, arr, 1), "head"))
+                ck.That(StrIs(env, GetElem(env, arr, 2), "0123456789012345678901234567890123456789"))
+                ck.That(StrIs(env, GetElem(env, arr, 3), "tail"))
+            }
+            refill_hits += 1
+        }
+    }
+    ck.That(refill_hits == 320)
+
+    // 2. Post-GC `OpenBlock == 0` refill: force minor GC so open block resets, then verify the VERY FIRST
+    // `TryFastExecDirect` call refills via `Nursery.Request` cleanly without returning `none`!
+    env.s.agent_cx.collect_due = 1
+    runtime.SafepointIfDue(env)
+    post_gc := TryFastExecDirect(env, rt.Load(&*env.vs, 0), rt.Load(&*env.vs, 1), false, NExec)
+    ck.That(post_gc.IsSome())
+    if arr := post_gc {
+        ck.That(StrIs(env, GetElem(env, arr, 1), "head"))
+        ck.That(StrIs(env, GetElem(env, arr, 2), "0123456789012345678901234567890123456789"))
+        ck.That(StrIs(env, GetElem(env, arr, 3), "tail"))
+    }
+
+    // 3. `TryPrepDirectRegExp` + `TryStampMatchFromValsRefill` direct `u64` Loc stamping across all short flat lengths
+    // (1..9 bytes at both mid-string and end-of-string offsets, testing `PackLeBytes64` masked 64-bit load & byte tail).
+    prep := TryPrepDirectRegExp(&*env, rt.Load(&*env.vs, 0), rt.Load(&*env.vs, 1), false, NExec)
+    ck.That(prep.kind == 2 && prep.code_idx == 77 && prep.has_required && prep.req_byte == 0x40)
+    // Verify capture lengths 1, 2, 3, 4, 5, 6, 7, 8, 9 (and end-of-string tail 47..50 = "ail") via `TryStampMatchFromValsRefill`.
+    vals_end: [8]u64 = [0, 50 << 1, 47 << 1, 50 << 1, 5 << 1, 45 << 1, 49 << 1, 50 << 1]
+    var rc := NurseryRefillCap(
+        c: env.s.c,
+        tbl: env.s.tbl,
+        pool: env.s.pool,
+        bt: mut *env.s.bt,
+        chunks: mut *env.s.chunks,
+        agent_cx: mut *env.s.agent_cx,
+        nursery: mut *env.s.nursery,
+    )
+    arr_vals := TryStampMatchFromValsRefill(
+        mut rc,
+        env.ss,
+        env.realm.Subspace(),
+        env.names.empty,
+        rt.Load(&*env.vs, 1),
+        prep.capture_count,
+        prep.cached_sid,
+        vals_end[..],
+        prep.subj_span,
+        prep.subj_parent_uoff,
+    )
+    ck.That(arr_vals.IsSome())
+    if av := arr_vals {
+        ck.That(StrIs(env, GetElem(env, av, 0), subj_str))
+        ck.That(StrIs(env, GetElem(env, av, 1), "ail"))
+        ck.That(StrIs(env, GetElem(env, av, 2), "0123456789012345678901234567890123456789"))
+        ck.That(StrIs(env, GetElem(env, av, 3), "l"))
+    }
+}
+
+test "W3B: 32 KiB nursery block-boundary refill eliminates double exec and InitValueSlot/PackLeBytes64 fast-stamps" (sys: &System) {
+    Assert(WithNurseryEnv(sys, W3bNurseryRefillAndFastStampBody).Must())
 }

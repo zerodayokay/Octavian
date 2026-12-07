@@ -1,7 +1,3 @@
-// Why: Implements the streaming `JSON.parse` scanner, recursive-descent parser, and parse-record builder.
-// What: Internal `Parser`, `Src`, `Parsed`, `Record`, and `ParseText` helpers.
-// How: Implements ECMA-262 25.5.2 and ECMA-404 in one pass over a stack window of flattened WTF-8 bytes, checking native stack room per nesting level, polling every 4,096 values, and rooting frame temporaries.
-
 import builtins.array
 import oct_heap.stack
 import oct_heap.word
@@ -12,13 +8,13 @@ import oct_object.string
 import runtime
 import std.math
 
-// JSON.parse's scanner and parser: copies the flattened input once
+// JSON.parse's scanner and parser (ECMA-262 25.5.2, ECMA-404; 13 section 10; L1-77): copies the flattened input once
 // into a scratch sub-arena slice for direct SIMD scanning (`parse_scan.mk`), caches repeated object keys in a 256-entry
 // parser-local `KeyCache`, caches repeated object schemas in a 256-entry 2-way `ShapeTemplate` predictive matcher (skipping
 // key scanning, hashing, interning, bloom-filtering, and shape-transition verification on repeated schemas), and allocates
 // plain objects with sized inline slots (`4/8/16/32/64`, 0 overflow stores) in one `closure.NewObjectCell` call and packed
 // arrays in one exact `NewLatticeStore` call.
-// Rooting: a single 256-slot VM-stack value buffer (`val_temps`) is reserved once per `ParseText` call;
+// Rooting (13 1.2, ): a single 256-slot VM-stack value buffer (`val_temps`) is reserved once per `ParseText` call;
 // heap references (`IsReference`) are rooted in `val_temps` (tracked by a 64-bit `ref_mask`), while non-reference
 // primitives (`Int32`, `Boolean`, `Null`, `Double`) stay in scratch `val_buf` so primitive properties pay zero VM-stack
 // stores, loads, or cleanup writes. Deep nesting or large containers spill cleanly to rooted object/array cells; reviver
@@ -36,35 +32,7 @@ const MaxFastObjProps: u32 = 64
 /// Maximum array elements buffered in `val_temps` for exact one-shot `NewLatticeStore` allocation before materializing.
 const MaxFastArrElems: u32 = 64
 
-/// Direct-mapped shape-sequence cache capacity (128 entries).
-const ShapeCacheSize: int = 128
-const ShapeCacheMask: u32 = 127
-
-/// 2-way set-associative predictive `ShapeTemplate` cache (128 buckets x 2 ways = 256 entries).
-const ShapeTplCount: int = 256
-const ShapeTplBucketMask: u32 = 127
-
-/// Cap on raw key bytes stored inside `ShapeTemplate` per `ParseText` call.
-const MaxTplBytes: int = 32768
-
-/// One cached mapping from a key-atom sequence hash + count to its final shape id (all `AttrDefaultData` add edges).
-struct ShapeCacheEntry {
-    seq_hash: u32
-    prop_count: u16
-    shape_id: u32
-}
-
-/// One predictive schema template keyed by `first_atom` (key 0's atom): stores the final `shape_id`, all `prop_count`
-/// key atoms in `tpl_atoms[atoms_base..]`, and raw unescaped key bytes for keys `1..prop_count-1` in `tpl_bytes`.
-struct ShapeTemplate {
-    first_atom: u32
-    shape_id: u32
-    prop_count: u16
-    atoms_base: u32
-    offs_base: u32
-}
-
-/// The parser state for one `ParseText` invocation (all scratch buffers live in `sc`).
+/// The parser state for one `ParseText` invocation (all scratch buffers live in `sc`; key/shape caches persist on `env.jobs`).
 view struct Parser {
     buf: []u8
     pos: int
@@ -79,16 +47,7 @@ view struct Parser {
     key_buf: mut []u32
     key_sp: int
     str_buf: List[u8]
-    key_cache: mut []KeyCacheEntry
-    shape_cache: mut []ShapeCacheEntry
-    tpls: mut []ShapeTemplate
-    tpl_bytes: JsonBuf
-    tpl_atoms: mut []u32
-    tpl_atoms_len: int
-    tpl_offs: mut []u32
-    tpl_offs_len: int
-    obj_roots: [5]u32
-    arr_root: u32
+    use_cache: bool
     shape_stress: bool
 }
 
@@ -128,10 +87,10 @@ ObjInlineBucket(n: u32): (idx: int, cap: u8) {
     return (idx: 4, cap: 64)
 }
 
-/// Returns (lazily caching) the realm's ordinary object root shape for inline-capacity bucket `bucket_idx` (`cap`).
-Parser.ObjRootShape(mut self, env: mut runtime.Env, bucket_idx: int, cap: u8): ?u32 {
-    if self.obj_roots[bucket_idx] != 0 {
-        return some(self.obj_roots[bucket_idx])
+/// Returns (lazily caching on `env.jobs.json_parse_cache`) the realm's ordinary object root shape for `bucket_idx` (`cap`).
+Parser.ObjRootShape(&self, env: mut runtime.Env, bucket_idx: int, cap: u8): ?u32 {
+    if self.use_cache && env.jobs.json_parse_cache.obj_roots[bucket_idx] != 0 {
+        return some(env.jobs.json_parse_cache.obj_roots[bucket_idx])
     }
     sid := env.ss.GetOrCreateRootShape(
         none,
@@ -147,14 +106,16 @@ Parser.ObjRootShape(mut self, env: mut runtime.Env, bucket_idx: int, cap: u8): ?
         _ = runtime.InternalIn(env)
         return none
     }
-    self.obj_roots[bucket_idx] = sid
+    if self.use_cache {
+        env.jobs.json_parse_cache.obj_roots[bucket_idx] = sid
+    }
     return some(sid)
 }
 
-/// Returns (lazily caching) the realm's Array root shape.
-Parser.ArrayRootShape(mut self, env: mut runtime.Env): ?u32 {
-    if self.arr_root != 0 {
-        return some(self.arr_root)
+/// Returns (lazily caching on `env.jobs.json_parse_cache`) the realm's Array root shape.
+Parser.ArrayRootShape(&self, env: mut runtime.Env): ?u32 {
+    if self.use_cache && env.jobs.json_parse_cache.arr_root != 0 {
+        return some(env.jobs.json_parse_cache.arr_root)
     }
     sid := env.ss.GetOrCreateRootShape(
         none,
@@ -170,7 +131,9 @@ Parser.ArrayRootShape(mut self, env: mut runtime.Env): ?u32 {
         _ = runtime.InternalIn(env)
         return none
     }
-    self.arr_root = sid
+    if self.use_cache {
+        env.jobs.json_parse_cache.arr_root = sid
+    }
     return some(sid)
 }
 
@@ -183,38 +146,6 @@ Parser.PushKey(mut self, atom: u32): OutOfMemory!void {
     }
     self.key_buf[self.key_sp] = atom
     self.key_sp += 1
-}
-
-/// Grows `self.tpl_atoms` to hold at least `need` more entries.
-Parser.EnsureTplAtoms(mut self, need: int): OutOfMemory!void {
-    if need <= self.tpl_atoms.Len() - self.tpl_atoms_len {
-        return
-    }
-    var next := self.tpl_atoms.Len() * 2
-    if next < self.tpl_atoms_len + need {
-        next = self.tpl_atoms_len + need
-    }
-    nb := try self.sc.Slice[u32](next)
-    if self.tpl_atoms_len > 0 {
-        (mut nb[0..self.tpl_atoms_len]).CopyFrom(self.tpl_atoms[0..self.tpl_atoms_len])
-    }
-    self.tpl_atoms = nb
-}
-
-/// Grows `self.tpl_offs` to hold at least `need` more entries.
-Parser.EnsureTplOffs(mut self, need: int): OutOfMemory!void {
-    if need <= self.tpl_offs.Len() - self.tpl_offs_len {
-        return
-    }
-    var next := self.tpl_offs.Len() * 2
-    if next < self.tpl_offs_len + need {
-        next = self.tpl_offs_len + need
-    }
-    nb := try self.sc.Slice[u32](next)
-    if self.tpl_offs_len > 0 {
-        (mut nb[0..self.tpl_offs_len]).CopyFrom(self.tpl_offs[0..self.tpl_offs_len])
-    }
-    self.tpl_offs = nb
 }
 
 /// SyntaxError at `self.pos`: end of input or unexpected token.
@@ -263,7 +194,7 @@ Parser.StoreChild(mut self, vs: mut stack.VmStack, slot: u64, bit_idx: u32, v: w
 }
 
 /// Clears ONLY the VM-stack `val_temps` slots marked in `ref_mask` back to `undefined` and restores `self.val_sp = from`.
-/// Takes `vs: mut stack.VmStack` (not `mut Env`), so it never counts as a collection point.
+/// Takes `vs: mut stack.VmStack` (not `mut Env`), so it never counts as a collection point (CS38).
 Parser.PopValTempsMasked(mut self, vs: mut stack.VmStack, from: u64, ref_mask: u64) {
     var m := ref_mask
     for m != 0 {
@@ -291,59 +222,51 @@ ParseText(env: mut runtime.Env, fp: u64, input: &runtime.Temps, in_cell: u64, re
         return Stop(runtime.InternalIn(env))
     }
     input.Store(mut *env.vs, in_cell, word.EncodeStringUnchecked(flat))
+    use_cache := env.jobs.json_parse_cache.Prepare(env.realm.Id(), env.realm.Subspace(), env.cycle.PublicShapeEpoch())
     cl := env.s.Cells()
     span := cl.SpanOf(flat) else {
         return Stop(runtime.InternalIn(env))
     }
     input_ascii := (cl.Flags(flat) & string.FlagAscii) != 0
-    var sc := env.scratch.Sub() else {
-        return Stop(runtime.InternalIn(env))
+    in_len := Cast[int](span.len)
+    // : Reuse `env.scratch`'s warm 1 MiB current chunk via a LIFO `Arena.NewIn(env.scratch.Alloc)` frame for inputs
+    // up to `JsonInputFrameMaxBytes` (~512 KiB) once cache byte pools are pre-reserved, eliminating per-call OS
+    // `VirtualAlloc`/`VirtualFree` + page-fault churn while unwinding `env.scratch` back to zero bytes on `sc.Free`.
+    use_frame := use_cache && env.jobs.json_parse_cache.active_parses == 0 && in_len <= runtime.JsonInputFrameMaxBytes && (if in_len > 1024 {
+        env.jobs.json_parse_cache.PrepareLargeInput()
+    } else {
+        env.jobs.json_parse_cache.pools_reserved
+    })
+    var sc := if use_frame {
+        Arena.NewIn(env.scratch.Alloc()) else {
+            return Stop(runtime.InternalIn(env))
+        }
+    } else {
+        env.scratch.Sub() else {
+            return Stop(runtime.InternalIn(env))
+        }
     }
     defer sc.Free()
-    in_len := Cast[int](span.len)
-    buf_mut := sc.Slice[u8](in_len) else {
-        return Stop(runtime.InternalIn(env))
+    var small_in: [1024]u8 = [0; 1024]
+    buf_mut := if in_len <= 1024 {
+        mut small_in[0..in_len]
+    } else {
+        sc.Slice[u8](in_len) else {
+            return Stop(runtime.InternalIn(env))
+        }
     }
     if in_len > 0 {
         cl.ReadBytes(span.idx, span.size, span.off, buf_mut)
     }
-    vbuf := sc.Slice[word.Value](Cast[int](ValTempsCap)) else {
-        return Stop(runtime.InternalIn(env))
-    }
-    kbuf := sc.Slice[u32](256) else {
-        return Stop(runtime.InternalIn(env))
-    }
-    kc := sc.Slice[KeyCacheEntry](KeyCacheSize) else {
-        return Stop(runtime.InternalIn(env))
-    }
-    for i in 0..KeyCacheSize {
-        kc[i] = KeyCacheEntry(hash: 0, off: 0, len: 0, atom: 0, is_index: false)
-    }
-    shc := sc.Slice[ShapeCacheEntry](ShapeCacheSize) else {
-        return Stop(runtime.InternalIn(env))
-    }
-    for i in 0..ShapeCacheSize {
-        shc[i] = ShapeCacheEntry(seq_hash: 0, prop_count: 0, shape_id: 0)
-    }
-    tpls := sc.Slice[ShapeTemplate](ShapeTplCount) else {
-        return Stop(runtime.InternalIn(env))
-    }
-    for i in 0..ShapeTplCount {
-        tpls[i] = ShapeTemplate(first_atom: 0, shape_id: 0, prop_count: 0, atoms_base: 0, offs_base: 0)
-    }
-    tpl_bytes := NewJsonBuf(&sc, 256) else {
-        return Stop(runtime.InternalIn(env))
-    }
-    tpl_atoms := sc.Slice[u32](64) else {
-        return Stop(runtime.InternalIn(env))
-    }
-    tpl_offs := sc.Slice[u32](64) else {
-        return Stop(runtime.InternalIn(env))
-    }
+    var vbuf_arr: [256]word.Value = [0; 256]
+    var kbuf_arr: [256]u32 = [0; 256]
     vt := runtime.Reserve(env, fp, 0, ValTempsCap) else {
         return Stop(word.Exc)
     }
     defer runtime.Release(env, vt)
+    if use_cache {
+        env.jobs.json_parse_cache.active_parses = env.jobs.json_parse_cache.active_parses +% 1
+    }
     var p := Parser(
         buf: buf_mut[..],
         pos: 0,
@@ -353,23 +276,23 @@ ParseText(env: mut runtime.Env, fp: u64, input: &runtime.Temps, in_cell: u64, re
         count: 0,
         sc: &sc,
         val_temps: vt,
-        val_buf: vbuf,
+        val_buf: mut vbuf_arr[..],
         val_sp: 0,
-        key_buf: kbuf,
+        key_buf: mut kbuf_arr[..],
         key_sp: 0,
         str_buf: List[u8].New(&sc),
-        key_cache: kc,
-        shape_cache: shc,
-        tpls: tpls,
-        tpl_bytes: tpl_bytes,
-        tpl_atoms: tpl_atoms,
-        tpl_atoms_len: 0,
-        tpl_offs: tpl_offs,
-        tpl_offs_len: 0,
-        obj_roots: [0; 5],
-        arr_root: 0,
+        use_cache: use_cache,
         shape_stress: shape.ShapeStress(env.s.agent_cx.stress),
     )
+    out := ParseTextRun(mut p, env, record)
+    if use_cache && env.jobs.json_parse_cache.active_parses > 0 {
+        env.jobs.json_parse_cache.active_parses = env.jobs.json_parse_cache.active_parses -% 1
+    }
+    return out
+}
+
+/// Inner dispatch for `ParseText` so `active_parses` is always decremented cleanly without a `defer` borrowing `env`.
+ParseTextRun(p: mut Parser, env: mut runtime.Env, record: bool): Parsed {
     if !record {
         v := p.ValueFast(env, 0)
         if v >= word.Exc {
@@ -537,13 +460,57 @@ Parser.ParseStringVal(mut self, env: mut runtime.Env): word.Value {
     return (u64(word.TagString) << 48) | u64(s)
 }
 
-/// Parses a JSON object key string after its opening `"` via the parser-local `KeyCache`.
+/// Interns `buf[start..end]` via the agent-persistent `env.jobs.json_parse_cache` key cache (pinned T14 atoms).
+InternKeyPersistent(env: mut runtime.Env, buf: []u8, start: int, end: int): ?KeyInfo {
+    klen := end - start
+    slice := buf[start..end]
+    h := HashKeyFast(slice)
+    if env.jobs.json_parse_cache.initialized {
+        slot := Cast[int](h & runtime.JsonKeyCacheMask)
+        e := env.jobs.json_parse_cache.key_cache.Items()[slot]
+        if e.atom != 0 && e.hash == h && Cast[int](e.len) == klen {
+            off := Cast[int](e.off)
+            kb := env.jobs.json_parse_cache.key_bytes.Items()
+            if off + klen <= kb.Len() && BytesEqFast(kb[off..off + klen], slice) {
+                return some(KeyInfo(atom: e.atom, is_index: e.is_index))
+            }
+        }
+    }
+    atom := env.s.InternBytes(env.atoms, slice) else err {
+        _ = array.StringFault(env, err)
+        return none
+    }
+    is_idx := (env.s.Cells().Flags(atom) & string.FlagArrayIndex) != 0
+    if env.jobs.json_parse_cache.initialized && klen <= 128 {
+        if env.jobs.json_parse_cache.key_bytes.Len() + klen > runtime.JsonKeyCacheMaxBytes {
+            env.jobs.json_parse_cache.ClearKeys()
+        }
+        off := env.jobs.json_parse_cache.key_bytes.Len()
+        var ok := true
+        env.jobs.json_parse_cache.key_bytes.Extend(slice) else {
+            ok = false
+        }
+        if ok {
+            slot := Cast[int](h & runtime.JsonKeyCacheMask)
+            env.jobs.json_parse_cache.key_cache.ItemsMut()[slot] = runtime.JsonKeyCacheEntry(
+                hash: h,
+                off: Trunc[u32](Cast[u64](off)),
+                len: Trunc[u32](Cast[u64](klen)),
+                atom: atom,
+                is_index: is_idx,
+            )
+        }
+    }
+    return some(KeyInfo(atom: atom, is_index: is_idx))
+}
+
+/// Parses a JSON object key string after its opening `"` via the agent-persistent key cache.
 Parser.ParseStringKey(mut self, env: mut runtime.Env): ?KeyInfo {
     start := self.pos
     scan := ScanPlainString(self.buf, start, self.input_ascii)
     if scan.kind == ScanQuote {
         self.pos = scan.end + 1
-        return InternKeyCached(env, mut self.key_cache[..], self.buf, start, scan.end)
+        return InternKeyPersistent(env, self.buf, start, scan.end)
     }
     if scan.kind == ScanBad {
         self.pos = scan.end

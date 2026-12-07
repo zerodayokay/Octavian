@@ -1,7 +1,3 @@
-// Why: Pins every `oct_jit.layout` offset, size, shift, and `disp8` placement invariant against its owner struct definitions.
-// What: `FitsDisp8`, `DescriptorKindOf`, and layout regression tests covering `Cx`, poke offsets, hot/cold `disp8` splits, Lumen frames, `ValueHighHalf`, Glint/Helios native slots, descriptor bits, entry records, cage cells, trusted tables, realm records, and `CompileError`.
-// How: Asserts exact numeric values alongside `mem.OffsetOf`/`SizeOf` checks and structural invariants so any unintentional layout drift fails immediately.
-
 import oct_exec.ic
 import oct_front.lumen
 import oct_heap.cx
@@ -10,16 +6,22 @@ import oct_heap.trusted
 import oct_object.realm
 import std.mem
 
-// True iff `disp` fits a signed 8-bit displacement, the short ModRM form.
+// The freeze (L4-11, E10): every const is pinned at its value, so a re-layout fails here until the decisions.md line
+// and this test change together (11-contracts.md CT1), and every `mem.OffsetOf` const is checked against the field
+// it names. The values a type does not give are checked by relations here and at run time in oct_jit.rt's tests.
+
+// True iff `disp` fits a signed 8-bit displacement, the short ModRM form (12-jit.md 3.3).
 FitsDisp8(disp: int): bool {
     return disp >= -128 && disp <= 127
 }
 
-// Bytes of the Win64 shadow space above a call's return address.
+// Bytes of the Win64 shadow space above a call's return address (CT2.6).
 const ShadowSpaceBytes: int = 32
 
-// Expected tier-budget entry layout, words in order and width: the budget, Ray's `quick_fails` in the
-// spare bytes after it, then the agent-local overlay word; `tables.mk`'s constants must match its offsets.
+// 12-jit.md 8.1's tier-budget entry, the words in their order and widths: the budget, Ray's `quick_fails` in the
+// spare bytes after it, then the agent-local overlay word. tables.mk's stub consts must equal its offsets until
+// C4-ray-polls-hints declares the type in oct_heap.trusted (ruling Q6), whose type must then match or be changed by a
+// decision.
 struct BudgetEntryOf81 {
     budget: i32
     quick_fails: u16
@@ -54,6 +56,7 @@ test "layout J4 every Cx offset matches oct_heap.cx.Cx via mem.OffsetOf" {
     Assert(CxEntryTop == 144 && CxEntryTop == mem.OffsetOf[cx.Cx]("entry_top"))
     Assert(CxPending == 152 && CxPending == mem.OffsetOf[cx.Cx]("pending"))
     Assert(CxCollectDue == 160 && CxCollectDue == mem.OffsetOf[cx.Cx]("collect_due"))
+    Assert(CxMegaPropTable == 168 && CxMegaPropTable == mem.OffsetOf[cx.Cx]("mega_prop_table"))
     Assert(CxAgentId == 176 && CxAgentId == mem.OffsetOf[cx.Cx]("agent_id"))
     Assert(CxFlags == 180 && CxFlags == mem.OffsetOf[cx.Cx]("flags"))
     Assert(CxStress == 184 && CxStress == mem.OffsetOf[cx.Cx]("stress"))
@@ -72,7 +75,7 @@ test "layout the poke record's words sit at -16 and -8 from r15, from the agent 
 }
 
 test "layout every Cx word a hot path reads takes the disp8 form from r15, and only cold ones do not (L4-11 Q1)" {
-    // Hot-path `Cx` fields: any field moved past offset 127 fails here.
+    // The hot words (12-jit.md 3.8, 3.9, 4.3, 4.5, 4.6, 8.1, CT6.2): a field moved past 127 fails here.
     hot: [18]int = [
         CxNativeLimit, CxInterrupt, CxRealm, CxVmSp, CxVmLimit, CxJsDepth, CxJsDepthLimit, CxVmBase, CxExitFp, CxExitPc,
         CxTierBudget, CxSatbCursor, CxAllocTop, CxAllocLimit, CxBarrierState, CxCodeTable, CxShapeTable, CxLumenFp,
@@ -80,14 +83,13 @@ test "layout every Cx word a hot path reads takes the disp8 form from r15, and o
     for d in hot {
         Assert(FitsDisp8(d))
     }
-    // Exactly these take disp32: slow paths, the entry stub, throw and catch, exit stubs and Mk-only readers.
-    cold: [11]int = [CxSatbLimit, CxStackLimit, CxEntryTop, CxPending, CxCollectDue, CxAgentId, CxFlags, CxStress,
-        CxObjectState, CxHooks, CxCode]
+    // Exactly these take disp32: slow paths, the entry stub, throw and catch, exit stubs, mega cache, and Mk-only readers.
+    cold: [12]int = [CxSatbLimit, CxStackLimit, CxEntryTop, CxPending, CxCollectDue, CxMegaPropTable, CxAgentId, CxFlags,
+        CxStress, CxObjectState, CxHooks, CxCode]
     for d in cold {
         Assert(!FitsDisp8(d))
     }
-    // cage_base and lumen_pc complete the 30 fields with the reserved word 168: r14 holds cage_base, and only Ray
-    // (Mk code) writes lumen_pc.
+    // cage_base and lumen_pc complete the 30 fields: r14 holds cage_base, and only Ray (Mk code) writes lumen_pc.
     Assert(FitsDisp8(CxCageBase) && FitsDisp8(CxLumenPc))
 }
 
@@ -105,7 +107,7 @@ test "layout Lumen frame cells match oct_heap.stack's cell numbers" {
 
 test "layout ValueHighHalf addresses the tag half of a value word in memory" {
     Assert(ValueHighHalf == 4 && ValueHighHalf * 2 == LumenCellBytes)
-    // The high half of an Int32 word, read at ValueHighHalf from the word's first byte, is its tag.
+    // The high half of an Int32 word, read at ValueHighHalf from the word's first byte, is its tag (, V4).
     w: u64 = (u64(0xFFF9_0000) << 32) | 0x1234_5678
     var bytes: [8]u8 = [0; 8]
     for i in 0..8 {
@@ -122,7 +124,7 @@ test "layout native frame words, Glint's and Helios's slots are CT1's contiguous
     Assert(FrameWordBytes == 8)
     Assert(FrameReturnAddr == 8 && FrameCallerRbp == 0 && FrameDescriptor == -8)
     Assert(FrameReturnAddr == FrameCallerRbp + FrameWordBytes && FrameDescriptor == FrameCallerRbp - FrameWordBytes)
-    // Glint: the six fixed slots, then scratch, each one word below the last.
+    // Glint (12-jit.md 4.2): the six fixed slots, then scratch, each one word below the last.
     glint: [7]int = [GlintLumenOffset, GlintIcTable, GlintStubR4, GlintStubR5, GlintStubR6, GlintStubR7, GlintScratch]
     var at := FrameDescriptor
     for i in 0..7 {
@@ -130,7 +132,7 @@ test "layout native frame words, Glint's and Helios's slots are CT1's contiguous
         Assert(glint[i] == at)
     }
     Assert(GlintLumenOffset == -16 && GlintIcTable == -24 && GlintStubR7 == -56 && GlintScratch == -64)
-    // Helios: the Lumen offset, the closure, then the seven fast-entry spills.
+    // Helios (12-jit.md 5.6, 5.13): the Lumen offset, the closure, then the seven fast-entry spills.
     helios: [8]int = [HeliosLumenOffset, HeliosClosure, HeliosFastThis, HeliosFastArg0, HeliosFastArg1, HeliosFastArg2,
         HeliosFastArg3, HeliosFastArg4]
     at = FrameDescriptor
@@ -142,7 +144,7 @@ test "layout native frame words, Glint's and Helios's slots are CT1's contiguous
     Assert(HeliosNotOwnLumenBit == 63)
     // limit_slow runs with rsp at rbp - 8 (rbp 16-aligned): after `sub rsp, 104`, rsp is 16-aligned and its 32-byte
     // Win64 shadow space lies below the lowest spill slot; the next smaller aligned reserve would overlap that slot,
-    // so 104 is the least that works.
+    // so 104 is the least that works (12-jit.md 5.6, CT2.6).
     Assert(HeliosFastSpillReserve == 104)
     Assert((-FrameDescriptor + HeliosFastSpillReserve) % 16 == 0)
     Assert(FrameDescriptor - HeliosFastSpillReserve + ShadowSpaceBytes <= HeliosFastArg4)
@@ -150,7 +152,7 @@ test "layout native frame words, Glint's and Helios's slots are CT1's contiguous
     Assert(FitsDisp8(GlintScratch) && FitsDisp8(HeliosFastArg4))
 }
 
-// All valid native frame kinds.
+// The kinds of 12-jit.md 3.9, every one a frame.
 const FrameKinds: [6]u32 = [FrameKindGlint, FrameKindHelios, FrameKindExitStub, FrameKindStub, FrameKindRegex, FrameKindWasm]
 
 // The frame kind descriptor word `desc` names, or none: a walker's decode.
@@ -171,7 +173,7 @@ test "layout frame descriptor: index bits 27..0, kind bits 30..28, bit 31 zero, 
     Assert(DescriptorIndexMask + 1 == Cast[u32](1) << Cast[u32](DescriptorKindShift))
     kind_bits := DescriptorKindMask << Cast[u32](DescriptorKindShift)
     Assert((kind_bits & DescriptorIndexMask) == 0 && (kind_bits | DescriptorIndexMask) == ~(Cast[u32](1) << 31))
-    // Frame kind tags: 0 is no frame, 7 is spare.
+    // The numbers, frozen (delta D5): 0 is no frame, 7 is spare.
     Assert(FrameKindInvalid == 0 && FrameKindGlint == 1 && FrameKindHelios == 2 && FrameKindExitStub == 3)
     Assert(FrameKindStub == 4 && FrameKindRegex == 5 && FrameKindWasm == 6)
     // A zeroed descriptor slot names no frame, whatever its index bits, and neither does the spare kind.
@@ -210,6 +212,7 @@ test "layout entry record: oct_heap.stack's prefix, then CT2.5's saves in order"
 test "layout cage cell offsets are the owners' values" {
     Assert(CellHeaderBytes == 8 && ObjectHeaderBytes == 16)
     Assert(ObjShapeId == 0 && ObjAux8 == 4 && ObjGc == 5 && ObjAux16 == 6 && ObjElements == 8 && ObjOverflow == 12)
+    Assert(OverflowCap == 12 && OverflowHeaderBytes == 16)
     Assert(ElemsLength == 8 && ElemsCapacity == 12 && ElemsStart == 16 && ElemsHeaderBytes == 24)
     Assert(ArrayLength == 16)
     Assert(StrUnits == 8 && StrHash == 12 && StrByteLen == 16 && StrRef == 20 && StrData == 24)
@@ -246,13 +249,22 @@ test "layout code-table, tier-budget, image, IC entry and stub record offsets" {
     Assert(StubChainLen == 17 && StubChainLen == mem.OffsetOf[ic.StubRecord]("chain_len"))
     Assert(StubParams == 24 && StubParams == mem.OffsetOf[ic.StubRecord]("params") && StubParamBytes == 8)
     Assert(StubParams + ic.MaxStubParams * StubParamBytes == StubRecordBytes)
+
+    Assert(MegaEntryBytes == 32 && MegaEntryBytes == SizeOf[ic.MegaPropEntry]() && AlignOf[ic.MegaPropEntry]() == 8)
+    Assert(MegaSetBytes == 64 && (1 << Cast[int](MegaSetShift)) == MegaSetBytes && MegaSetMask == 2047)
+    Assert(MegaOffShapeId == 0 && MegaOffShapeId == mem.OffsetOf[ic.MegaPropEntry]("shape_id"))
+    Assert(MegaOffKeyAtom == 4 && MegaOffKeyAtom == mem.OffsetOf[ic.MegaPropEntry]("key_atom"))
+    Assert(MegaOffRealmId == 8 && MegaOffRealmId == mem.OffsetOf[ic.MegaPropEntry]("realm_id"))
+    Assert(MegaOffKind == 12 && MegaOffKind == mem.OffsetOf[ic.MegaPropEntry]("kind"))
+    Assert(MegaOffByteOff == 20 && MegaOffByteOff == mem.OffsetOf[ic.MegaPropEntry]("byte_off"))
+    Assert(MegaOffOverflowIdx == 24 && MegaOffOverflowIdx == mem.OffsetOf[ic.MegaPropEntry]("overflow_idx"))
 }
 
 test "layout realm record offsets are pinned, the header is disp8 and the intrinsics fit the record (L-410 Q2, RL1)" {
     Assert(RealmDepsBase == 0 && RealmIndex == 8 && RealmPrimary == 16 && RealmSubspaceBase == 24)
     Assert(RealmSubspaceMask == 32 && RealmCellsBase == 40 && RealmCellsMask == 48)
     Assert(RealmGlobalDict == 56 && RealmScriptScope == 64 && RealmIntrinsics == 128 && RealmIntrinsicBytes == 8)
-    // The dependency test is two disp8 loads: `[r15 + CxRealm]`, then `[rax + RealmDepsBase]`.
+    // 3.9's dependency test is two disp8 loads: `[r15 + CxRealm]`, then `[rax + RealmDepsBase]`.
     header: [9]int = [RealmDepsBase, RealmIndex, RealmPrimary, RealmSubspaceBase, RealmSubspaceMask, RealmCellsBase,
         RealmCellsMask, RealmGlobalDict, RealmScriptScope]
     for d in header {

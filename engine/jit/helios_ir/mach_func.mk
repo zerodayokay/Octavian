@@ -1,13 +1,27 @@
-// Why: both Helios O1 and O2 need one arena-backed machine-instruction IR between
-// lowering, register allocation, stack-map/exit encoding, and target code emission.
-// What: Vreg, NoVreg, OperandKind, OperandPos, Constraint, Inst* flags, MachVreg,
-// MachOperand, MachInst, MachBlock, MachEdge, MachConst, and MachFunc.
-// How: O2 lowers directly to MachFunc on virtual registers before backtracking allocation;
-// O1 lifts scheduled SSA nodes via MachLift for linear scan before instruction selection.
+// The machine-instruction form (engine docs 5.12, 5.13, 6.11, 6.12; (2), the fan-out's ruling R6): the
+// one form both Helios orders allocate and emit from.
 //
-// Layout. Instructions are 32 bytes plus 16 bytes per operand in dense arena lists,
-// ordered by block emission order so instruction i owns points 2i and 2i + 1. Exit-capable
-// instructions carry their frame-state chain's live operands as trailing Any uses.
+// O2: selection (HX19's lowering rules) builds it on virtual registers; the backtracking allocator (HX08) assigns
+// locations into a `MachAlloc`; the emitter (HX20) encodes the instructions with the result's locations.
+// O1: linear scan (HX07) allocates over the scheduled SSA graph lifted one instruction per node (`MachLift`, vreg
+// `v` = node `v`), so its `MachAlloc` is over the lifted form's points and HX07 is checked with no selector;
+// selection (HX13) then emits the final form with every operand's location fixed (`Constraint.Fixed`), and
+// copies the lifted result's moves, safepoint maps and exits to its own points.
+//
+// Layout. Every list is dense and arena-backed: an instruction is 32 bytes plus 16 per operand, a block 36 bytes,
+// and building appends to lists with no other allocation. Blocks are numbered in emission order; a block's
+// instructions are contiguous and global instruction ids follow block order, so instruction i owns the program
+// points `2i` (before: early uses and early defs, and the moves placed before it) and `2i + 1` (after: late uses,
+// late defs, clobbers, and the moves placed after it). The last instruction of every block is its terminator.
+//
+// Phis are block parameters: a block lists the vregs it defines on entry, and each edge into it lists the vregs it
+// passes, in order (regalloc2's form). An edge is named by a global edge id; a block's out-edges are contiguous.
+//
+// Exits. An instruction that can exit (`InstExit`, `InstLazyExit`) keeps its frame state's values alive as its last
+// operands: one `Any` use per value of `MachInst.state`'s chain, innermost frame first, each frame's values in order
+// (`FsRegs` header values, then the registers), `NoNode` entries skipped; late uses for a call, whose lazy exit reads
+// them after it returns. Every selector writes them so (the lift does), and the exit encoder (HX09) finds each value's
+// location at those operands.
 
 import layout
 
@@ -18,7 +32,7 @@ export type Vreg = u32
 export const NoVreg: Vreg = 0xFFFF_FFFF
 
 /// The machine form's error for a builder misuse (an id out of range, a parameter after an instruction): an internal
-/// invariant of the caller, reported as `CompileError.Internal` (never a panic).
+/// invariant of the caller, reported as `CompileError.Internal` (G1: never a panic).
 MachBad(): layout.CompileError {
     return layout.CompileError.Internal()
 }
@@ -75,21 +89,21 @@ export struct MachOperand {
     export constraint: Constraint
     /// For `Reuse`, the index of the use operand whose register the def takes; 0 otherwise.
     export aux: u8
-    /// For `Fixed`, the location it must be in; `Location.None()` otherwise.
+    /// For `Fixed`, the location it must be in; `Location.None` otherwise.
     export loc: Location
 }
 
-/// Instruction flag: a safepoint (an allocation's slow path or a call that may collect); every reference
-/// live across it must be in a slot named by its stack map, none in a register.
+/// Instruction flag: a safepoint (CT3.1), an allocation's slow path or a call that may collect: every reference
+/// live across it must be in a slot its stack map names (J26), none in a register (J29).
 export const InstSafepoint: u16 = 1
-/// Instruction flag: a JS call (default form or fast path); it clobbers every allocatable register.
+/// Instruction flag: a JS call (default form or fast path): it clobbers every allocatable register (J18).
 export const InstCallJs: u16 = 2
-/// Instruction flag: a C-ABI shim call; it clobbers what `ShimCallClobbers` names.
+/// Instruction flag: a C-ABI shim call: it clobbers what `ShimCallClobbers` names (CT2.4).
 export const InstCallShim: u16 = 4
 /// Instruction flag: it may exit eagerly (a guard's jump to its exit snippet, an `Exit`), so the allocation result
 /// holds its frame state's recipes; `MachInst.state` names the frame state.
 export const InstExit: u16 = 8
-/// Instruction flag: a call whose post-call sequence may take a lazy exit at `MachInst.state`; its recipes
+/// Instruction flag: a call whose post-call sequence may take a lazy exit (CT4.7) at `MachInst.state`; its recipes
 /// are read after the call, from the locations live across it.
 export const InstLazyExit: u16 = 16
 /// Instruction flag: the block's terminator (a jump, a branch, a switch, a return, an exit).
@@ -165,12 +179,15 @@ export struct MachVreg {
     export konst: u32
     /// The IR node it carries, or `NoNode`.
     export node: NodeId
+    /// True for virtual scalar-replaced recipe vregs (`Op.RematObject` / `Op.RematArguments`) that exist only in
+    /// exit recipes (never in registers or stack-map slots; their leaf field operands stay non-virtual and verified).
+    export virtual: bool
 }
 
 /// No constant.
 export const NoConst: u32 = 0xFFFF_FFFF
 
-/// One constant-table entry: the value's bits and representation for constant operands and pool emission.
+/// One constant-table entry: the value's bits and representation (5.9's `Const` operand, 3.6's pool).
 export struct MachConst {
     /// The bits (a value word, an int32, a double's bits...).
     export bits: u64
@@ -218,7 +235,7 @@ export MachFunc.Abi(&self): Abi {
     return self.abi
 }
 
-/// The vreg count: vregs are `0..VregCount()`.
+/// The vreg count: vregs are `0..VregCount`.
 export MachFunc.VregCount(&self): int {
     return self.vregs.Len()
 }
@@ -228,7 +245,7 @@ export MachFunc.VregAt(&self, v: Vreg): &MachVreg from self {
     return &self.vregs[int(v)]
 }
 
-/// The instruction count: instructions are `0..InstCount()`, in block order.
+/// The instruction count: instructions are `0..InstCount`, in block order.
 export MachFunc.InstCount(&self): int {
     return self.insts.Len()
 }
@@ -250,7 +267,7 @@ export MachFunc.OperandCount(&self): int {
     return self.operands.Len()
 }
 
-/// The block count: blocks are `0..BlockCount()`, in emission order; block 0 is the entry.
+/// The block count: blocks are `0..BlockCount`, in emission order; block 0 is the entry.
 export MachFunc.BlockCount(&self): int {
     return self.blocks.Len()
 }
@@ -267,7 +284,7 @@ export MachFunc.Params(&self, b: u32): []Vreg from self {
     return self.runs.Items()[at..at + int(blk.nparams)]
 }
 
-/// The edge count: edge ids are `0..EdgeCount()`.
+/// The edge count: edge ids are `0..EdgeCount`.
 export MachFunc.EdgeCount(&self): int {
     return self.edges.Len()
 }
@@ -348,12 +365,21 @@ export PointIsAfter(p: MachPoint): bool {
 
 // ---- Building ----
 
-/// Adds a vreg holding values of representation `rep` (its class is `rep.Class()`), carrying IR node `node` (or
+/// Adds a vreg holding values of representation `rep` (its class is `rep.Class`), carrying IR node `node` (or
 /// `NoNode`).
 export MachFunc.AddVreg(mut self, rep: Rep, node: NodeId): layout.CompileError!Vreg {
     v := Trunc[u32](self.vregs.Len())
-    self.vregs.Push(MachVreg(rep: rep, class: rep.Class(), konst: NoConst, node: node)) else { fail MachOom() }
+    self.vregs.Push(MachVreg(rep: rep, class: rep.Class(), konst: NoConst, node: node, virtual: false)) else { fail MachOom() }
     return v
+}
+
+/// Marks vreg `v` as a virtual recipe vreg (`Op.RematObject` / `Op.RematArguments`) so post-allocation checks skip
+/// its non-materialized container while continuing to verify every non-virtual leaf field operand.
+export MachFunc.SetVregVirtual(mut self, v: Vreg): layout.CompileError!void {
+    if int(v) >= self.vregs.Len() {
+        fail MachBad()
+    }
+    self.vregs[int(v)].virtual = true
 }
 
 /// Marks vreg `v` as always holding constant-table entry `k` (so an allocator may rematerialize it and a use may

@@ -1,7 +1,3 @@
-// Why: incremental old-space evacuation slices at Ray safepoints must make bounded progress while JS mutators run.
-// What: test exercising bounded old-space evacuation slicing across interleaved live and dead strings.
-// How: seeds sparse medium flat strings via SeedSliceGraph and records cumulative moved bytes per safepoint alongside HV1 checks.
-
 import oct_base.bits
 import oct_exec.runtime
 import oct_heap.barrier
@@ -9,6 +5,7 @@ import oct_heap.cx
 import oct_heap.halo
 import oct_heap.verify
 import oct_heap.word
+import std.atomic
 
 // Medium flat Strings interleaved with dead Strings are sparse after the first mark and sweep. Mk setup performs the
 // allocations and fills a normal script array before the next frame-loop safepoint can promote or collect them.
@@ -113,6 +110,38 @@ OldSpaceSlicesBody(w: mut Inside, p: mut &Probe) {
     p.That(prev == st.moved_bytes)
 }
 
+// Runs in lockdown (Ray-only) so Ray loop safepoints deterministically drive every OS10 slice even when
+// Helios O2 inlines `String.prototype.charCodeAt` .
+EngineBodyLockdown(e: mut Engine, sc: &Scope, c: &Case into sc) {
+    _ = sc
+    a := c.a
+    var co := ClusterOptions.Default()
+    co.lockdown = true
+    var cl := e.NewCluster(a, co) else {
+        c.probe.That(false)
+        return
+    }
+    var p := c.probe
+    census := cl.Enter(&*e, a, some(7), mut p, c.body) else {
+        c.probe.That(false)
+        cl.Close(e)
+        return
+    }
+    // relaxed; read after octavian.Run returns
+    c.probe.census_blocks.Store(census.leaked_blocks, atomic.Relaxed)
+    cl.Close(e)
+}
+
+RunInsideLockdownWith(sys: &System, opts: Options, body: InsideBody[&Probe]): bool {
+    probe := Probe(seen: atomic.Atomic[u32].New(0), failed: atomic.Atomic[u32].New(0), census_blocks: atomic.Atomic[u64].New(99))
+    c := Case(body: body, probe: &probe, a: sys.arena)
+    Run[&Case](sys.arena, sys.io, opts, &c, EngineBodyLockdown) else {
+        return false
+    }
+    // relaxed; octavian.Run joined the body
+    return probe.AllHeld() && probe.census_blocks.Load(atomic.Relaxed) == 0
+}
+
 test "OS10 Env: attached Ray safepoints evacuate sparse old blocks in bounded slices while the script reads its live graph" (sys: &System) {
-    Assert(RunInsideWith(sys, GcOptions(0), OldSpaceSlicesBody))
+    Assert(RunInsideLockdownWith(sys, GcOptions(0), OldSpaceSlicesBody))
 }

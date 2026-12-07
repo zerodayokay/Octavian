@@ -1,7 +1,3 @@
-// Why: Serialize plain JSON objects, arrays, and flat ASCII strings without per-character allocation overhead.
-// What: Fast-path JSON.stringify encoder for ordinary objects, dense packed arrays, and flat strings.
-// How: Appends directly into a growable byte buffer with SIMD escape scanning and falls back cleanly on getters, replacers, or cycles.
-
 import oct_heap.cage
 import oct_heap.trusted
 import oct_heap.word
@@ -18,7 +14,7 @@ import runtime
 // `stringify_fast_state.mk`.
 
 /// Top-level fast entry: serializes `v` directly into `out`, returning `Omitted` for top-level `undefined`/`Symbol`.
-FastSerializeTop(env: &runtime.Env, out: mut JsonBuf, s: mut FastState, v: word.Value): FastOutcome {
+FastSerializeTop(rc: &FastReadCtx, out: mut JsonBuf, s: mut FastState, v: word.Value): FastOutcome {
     hi := Trunc[u32](v >> 32)
     if v == word.Undefined || hi == word.HiSymbol {
         return FastOutcome.Omitted
@@ -26,11 +22,11 @@ FastSerializeTop(env: &runtime.Env, out: mut JsonBuf, s: mut FastState, v: word.
     if hi == word.HiBigInt {
         return FastOutcome.Bail
     }
-    return FastEmitValue(env, out, s, v)
+    return FastEmitValue(rc, out, s, v)
 }
 
 /// Serializes any JS value `v` that is already known not to be `undefined`/`Symbol`/`BigInt`.
-FastEmitValue(env: &runtime.Env, out: mut JsonBuf, s: mut FastState, v: word.Value): FastOutcome {
+FastEmitValue(rc: &FastReadCtx, out: mut JsonBuf, s: mut FastState, v: word.Value): FastOutcome {
     hi := Trunc[u32](v >> 32)
     if hi == word.HiInt32 {
         out.AppendInt32(Trunc[i32](Trunc[u32](v))) else {
@@ -39,7 +35,7 @@ FastEmitValue(env: &runtime.Env, out: mut JsonBuf, s: mut FastState, v: word.Val
         return FastOutcome.Ok
     }
     if hi == word.HiString {
-        QuoteStringFast(out, env.s.c, &*env.s.bt, Trunc[u32](v)) else {
+        QuoteStringFast(out, rc.c, rc.bt, Trunc[u32](v)) else {
             return FastOutcome.Oom
         }
         return FastOutcome.Ok
@@ -69,40 +65,40 @@ FastEmitValue(env: &runtime.Env, out: mut JsonBuf, s: mut FastState, v: word.Val
         return FastOutcome.Ok
     }
     if hi == word.HiObject {
-        return FastSerializeObjOrArr(env, out, s, Trunc[u32](v))
+        return FastSerializeObjOrArr(rc, out, s, Trunc[u32](v))
     }
     return FastOutcome.Bail
 }
 
-/// Dispatches a JS object cell `obj` using a single `ReadCell` header validation + 2-way `clean_meta` hit check.
-FastSerializeObjOrArr(env: &runtime.Env, out: mut JsonBuf, s: mut FastState, obj: u32): FastOutcome {
-    c := env.s.c
-    bt := &*env.s.bt
+/// Dispatches a JS object cell `obj` using a single `ReadCell` header validation + 2-way clean-shape hit check.
+FastSerializeObjOrArr(rc: &FastReadCtx, out: mut JsonBuf, s: mut FastState, obj: u32): FastOutcome {
+    c := rc.c
+    bt := rc.bt
     r0 := bt.ReadCell(c, obj, cage.ObjectHeaderBytes) else {
         return FastOutcome.Bail
     }
     sid := r0.U32(0)
     way := s.FindCleanShape(sid)
     if way >= 0 {
-        meta := s.clean_meta[way]
-        return FastSerializeCleanObject(env, out, s, obj, &r0, meta)
+        meta := s.CleanMetaAt(way)
+        return FastSerializeCleanObject(rc, out, s, obj, &r0, meta)
     }
-    rec := env.ss.GetShape(sid)
+    rec := rc.ss.GetShape(sid)
     if (rec.flags & (shape.ShapeFlagDictionary | shape.ShapeFlagExoticGet | shape.ShapeFlagCallable)) != 0 {
         return FastOutcome.Bail
     }
     if rec.instance_type == cell.InstanceOrdinary {
-        return FastSerializeObjectCheck(env, out, s, obj, sid, &r0, &rec)
+        return FastSerializeObjectCheck(rc, out, s, obj, sid, &r0, &rec)
     }
     if rec.instance_type == cell.InstanceArray {
-        return FastSerializeArray(env, out, s, obj, sid, &r0, &rec)
+        return FastSerializeArray(rc, out, s, obj, sid, &r0, &rec)
     }
     return FastOutcome.Bail
 }
 
 /// Validates a non-cached ordinary object's prototype, `RawJson`, `toJSON`, and descriptors, caching clean shapes.
 FastSerializeObjectCheck(
-    env: &runtime.Env,
+    rc: &FastReadCtx,
     out: mut JsonBuf,
     s: mut FastState,
     obj: u32,
@@ -120,7 +116,7 @@ FastSerializeObjectCheck(
             if Trunc[u32](raw_v >> 32) != word.HiString {
                 return FastOutcome.Bail
             }
-            out.AppendRawString(env.s.Cells(), Trunc[u32](raw_v)) else {
+            out.AppendRawString(rc.Cells(), Trunc[u32](raw_v)) else {
                 return FastOutcome.Oom
             }
             return FastOutcome.Ok
@@ -134,7 +130,7 @@ FastSerializeObjectCheck(
         }
     }
     // Single pass over descriptors: reject own `toJSON` (even non-enumerable) and any enumerable string accessor.
-    cl := env.s.Cells()
+    cl := rc.Cells()
     to_json := s.protos.to_json_atom
     n := u32(rec.prop_count)
     var all_clean := true
@@ -154,28 +150,28 @@ FastSerializeObjectCheck(
         i = i +% 1
     }
     if all_clean {
-        way := s.CacheCleanShape(env, sid, rec) else {
+        way := s.CacheCleanShape(rc, sid, rec) else {
             return FastOutcome.Oom
         }
         if way >= 0 {
-            meta := s.clean_meta[way]
-            return FastSerializeCleanObject(env, out, s, obj, r0, meta)
+            meta := s.CleanMetaAt(way)
+            return FastSerializeCleanObject(rc, out, s, obj, r0, meta)
         }
     }
-    return FastSerializeObjectBody(env, out, s, obj, r0, rec, all_clean)
+    return FastSerializeObjectBody(rc, out, s, obj, r0, rec, all_clean)
 }
 
 /// Emits own integer elements (ECMA-262 10.1.11.1 step 2) directly from lattice store `el_idx`.
 FastSerializeOwnElements(
-    env: &runtime.Env,
+    rc: &FastReadCtx,
     out: mut JsonBuf,
     s: mut FastState,
     kind: u8,
     el_idx: u32,
     any: mut bool,
 ): FastOutcome {
-    c := env.s.c
-    bt := &*env.s.bt
+    c := rc.c
+    bt := rc.bt
     sh := bt.ReadCell(c, el_idx, elements.StoreHeaderBytes) else {
         return FastOutcome.Bail
     }
@@ -188,18 +184,18 @@ FastSerializeOwnElements(
     sr := sh.Resize(elements.LatticeStoreBytes(kind, sv_cap)) else {
         return FastOutcome.Bail
     }
-    cl := env.s.Cells()
+    cl := rc.Cells()
     var i: u32 = 0
     for i < sv_len {
         s.members = s.members +% 1
         if s.members >= s.next_poll {
             s.next_poll = s.members +% 4096
-            if runtime.TermPending(env) {
+            if rc.TermPending() {
                 return FastOutcome.Term
             }
         }
         if val := ReadLatticeSlotFast(&sr, kind, sv_cap, sv_start +% i) {
-            r := FastEmitMemberVal(env, out, s, cl, true, i, 0, val, any)
+            r := FastEmitMemberVal(rc, out, s, cl, true, i, 0, val, any)
             if r != FastOutcome.Ok {
                 return r
             }
@@ -209,16 +205,16 @@ FastSerializeOwnElements(
     return FastOutcome.Ok
 }
 
-/// Serializes a cached `CleanShapeMeta` object with zero `GetShape`, zero descriptor lookups, and pre-quoted keys.
+/// Serializes a cached `JsonCleanShapeMeta` object with zero `GetShape`, zero descriptor lookups, and pre-quoted keys.
 FastSerializeCleanObject(
-    env: &runtime.Env,
+    rc: &FastReadCtx,
     out: mut JsonBuf,
     s: mut FastState,
     obj: u32,
     r0: &trusted.CellReader,
-    meta: CleanShapeMeta,
+    meta: runtime.JsonCleanShapeMeta,
 ): FastOutcome {
-    if s.depth >= MaxNesting || ((s.depth & 7) == 7 && !HasStackRoom(env, NestReserveBytes)) {
+    if s.depth >= MaxNesting || ((s.depth & 7) == 7 && !rc.HasStackRoom(NestReserveBytes)) {
         return FastOutcome.RangeError
     }
     if s.OnCycle(obj) {
@@ -237,50 +233,53 @@ FastSerializeCleanObject(
     }
     s.depth += 1
     out_r := if !s.has_gap && el_idx == 0 && meta.prop_count <= meta.inline_cap {
-        FastSerializeCleanCompactInline(env, out, s, &or, meta)
+        FastSerializeCleanCompactInline(rc, out, s, &or, meta)
     } else {
-        FastSerializeCleanGeneral(env, out, s, &or, kind, el_idx, meta)
+        FastSerializeCleanGeneral(rc, out, s, &or, kind, el_idx, meta)
     }
     s.PopCycle()
     s.depth -= 1
     return out_r
 }
 
-/// Ultra-hot loop for compact JSON (`!has_gap`), element-free, all-inline cached plain objects (100% of `keys.json`).
+/// Ultra-hot loop for compact JSON (`!has_gap`), element-free, all-inline cached plain objects:
+/// single object-level `out.Ensure(total_key_bytes + n * 16 + 2)` + `slots_identity` direct slot indexing.
 FastSerializeCleanCompactInline(
-    env: &runtime.Env,
+    rc: &FastReadCtx,
     out: mut JsonBuf,
     s: mut FastState,
     or: &trusted.CellReader,
-    meta: CleanShapeMeta,
+    meta: runtime.JsonCleanShapeMeta,
 ): FastOutcome {
-    c := env.s.c
-    bt := &*env.s.bt
+    c := rc.c
+    bt := rc.bt
     n := Cast[int](meta.prop_count)
     s.members = s.members +% u64(meta.prop_count) +% 1
     if s.members >= s.next_poll {
         s.next_poll = s.members +% 4096
-        if runtime.TermPending(env) {
+        if rc.TermPending() {
             return FastOutcome.Term
         }
     }
-    if out.len == out.buf.Len() {
-        out.Grow(64) else {
-            return FastOutcome.Oom
-        }
+    // One-shot object-level Ensure covering `{`, all pre-quoted keys, up to 16 bytes per field value, and `}`.
+    need := Cast[int](meta.total_key_bytes) + n * 16 + 2
+    out.Ensure(need) else {
+        return FastOutcome.Oom
     }
     out.buf[out.len] = 0x7B
     out.len += 1
+    var fast_room := true
     if n > 0 {
         ob := Cast[int](meta.offs_base)
         sb := Cast[int](meta.slots_base)
         base_off := u64(meta.base_off)
+        id_slots := meta.slots_identity
         var any := false
         for i in 0..n {
-            if n > 1024 && (i & 4095) == 4095 && runtime.TermPending(env) {
+            if n > 1024 && (i & 4095) == 4095 && rc.TermPending() {
                 return FastOutcome.Term
             }
-            slot := u64(s.clean_slots[sb + i])
+            slot := if id_slots { Cast[u64](i) } else { u64(s.CleanSlotAt(sb + i)) }
             val := or.Value(base_off +% (slot << 3))
             hi := Trunc[u32](val >> 32)
             if val == word.Undefined || hi == word.HiSymbol {
@@ -293,21 +292,21 @@ FastSerializeCleanCompactInline(
                 v_idx := Trunc[u32](val)
                 v_sid := bt.CellLoadShapeId(c, v_idx, cage.ObjectHeaderBytes)
                 if s.FindCleanShape(v_sid) < 0 {
-                    if (env.ss.GetShape(v_sid).flags & shape.ShapeFlagCallable) != 0 {
+                    if (rc.ss.GetShape(v_sid).flags & shape.ShapeFlagCallable) != 0 {
                         return FastOutcome.Bail
                     }
                 }
             }
-            k0 := Cast[int](s.clean_offs[ob + i])
-            k1 := Cast[int](s.clean_offs[ob + i + 1])
+            k0 := Cast[int](s.CleanOffAt(ob + i))
+            k1 := Cast[int](s.CleanOffAt(ob + i + 1))
             ks := if any { k0 } else { k0 + 1 }
             klen := k1 - ks
-            if klen > out.buf.Len() - out.len {
+            if !fast_room && klen > out.buf.Len() - out.len {
                 out.Grow(klen + 32) else {
                     return FastOutcome.Oom
                 }
             }
-            (mut out.buf[out.len..out.len + klen]).CopyFrom(s.clean_bytes.buf[ks..k1])
+            (mut out.buf[out.len..out.len + klen]).CopyFrom(s.CleanBytesSlice(ks, k1))
             out.len += klen
             if !meta.key_ascii {
                 out.ascii = false
@@ -317,8 +316,12 @@ FastSerializeCleanCompactInline(
                     return FastOutcome.Oom
                 }
             } else if hi == word.HiString {
+                before_v := out.len
                 QuoteStringFast(out, c, bt, Trunc[u32](val)) else {
                     return FastOutcome.Oom
+                }
+                if out.len - before_v > 16 {
+                    fast_room = false
                 }
             } else if val == word.True {
                 out.AppendTrue() else {
@@ -333,11 +336,16 @@ FastSerializeCleanCompactInline(
                     return FastOutcome.Oom
                 }
             } else if val < word.DoubleLimit {
+                before_v := out.len
                 out.AppendDouble(f64.FromBits(val)) else {
                     return FastOutcome.Oom
                 }
+                if out.len - before_v > 16 {
+                    fast_room = false
+                }
             } else if hi == word.HiObject {
-                r := FastSerializeObjOrArr(env, out, s, Trunc[u32](val))
+                fast_room = false
+                r := FastSerializeObjOrArr(rc, out, s, Trunc[u32](val))
                 if r != FastOutcome.Ok {
                     return r
                 }
@@ -347,7 +355,7 @@ FastSerializeCleanCompactInline(
             any = true
         }
     }
-    if out.len == out.buf.Len() {
+    if !fast_room && out.len == out.buf.Len() {
         out.Grow(1) else {
             return FastOutcome.Oom
         }
@@ -359,22 +367,22 @@ FastSerializeCleanCompactInline(
 
 /// Cached clean-shape serializer handling own elements, overflow slots, and pretty-printed `has_gap`.
 FastSerializeCleanGeneral(
-    env: &runtime.Env,
+    rc: &FastReadCtx,
     out: mut JsonBuf,
     s: mut FastState,
     or: &trusted.CellReader,
     kind: u8,
     el_idx: u32,
-    meta: CleanShapeMeta,
+    meta: runtime.JsonCleanShapeMeta,
 ): FastOutcome {
-    c := env.s.c
-    bt := &*env.s.bt
+    c := rc.c
+    bt := rc.bt
     out.PushByte(0x7B) else {
         return FastOutcome.Oom
     }
     var any := false
     if el_idx != 0 {
-        er := FastSerializeOwnElements(env, out, s, kind, el_idx, mut any)
+        er := FastSerializeOwnElements(rc, out, s, kind, el_idx, mut any)
         if er != FastOutcome.Ok {
             return er
         }
@@ -400,15 +408,16 @@ FastSerializeCleanGeneral(
         ob := Cast[int](meta.offs_base)
         sb := Cast[int](meta.slots_base)
         base_off := u64(meta.base_off)
+        id_slots := meta.slots_identity
         for i in 0..n {
             s.members = s.members +% 1
             if s.members >= s.next_poll {
                 s.next_poll = s.members +% 4096
-                if runtime.TermPending(env) {
+                if rc.TermPending() {
                     return FastOutcome.Term
                 }
             }
-            slot := s.clean_slots[sb + i]
+            slot := if id_slots { Trunc[u16](Cast[u64](i)) } else { s.CleanSlotAt(sb + i) }
             val := if slot < inline_cap {
                 or.Value(base_off +% (u64(slot) << 3))
             } else if has_ov {
@@ -427,13 +436,13 @@ FastSerializeCleanGeneral(
                 v_idx := Trunc[u32](val)
                 v_sid := bt.CellLoadShapeId(c, v_idx, cage.ObjectHeaderBytes)
                 if s.FindCleanShape(v_sid) < 0 {
-                    if (env.ss.GetShape(v_sid).flags & shape.ShapeFlagCallable) != 0 {
+                    if (rc.ss.GetShape(v_sid).flags & shape.ShapeFlagCallable) != 0 {
                         return FastOutcome.Bail
                     }
                 }
             }
-            k0 := Cast[int](s.clean_offs[ob + i])
-            k1 := Cast[int](s.clean_offs[ob + i + 1])
+            k0 := Cast[int](s.CleanOffAt(ob + i))
+            k1 := Cast[int](s.CleanOffAt(ob + i + 1))
             if s.has_gap {
                 FastSep(out, &*s, !any) else {
                     return FastOutcome.Oom
@@ -444,7 +453,7 @@ FastSerializeCleanGeneral(
                         return FastOutcome.Oom
                     }
                 }
-                (mut out.buf[out.len..out.len + klen]).CopyFrom(s.clean_bytes.buf[k0..k1])
+                (mut out.buf[out.len..out.len + klen]).CopyFrom(s.CleanBytesSlice(k0, k1))
                 out.len += klen
             } else {
                 ks := if any { k0 } else { k0 + 1 }
@@ -454,13 +463,13 @@ FastSerializeCleanGeneral(
                         return FastOutcome.Oom
                     }
                 }
-                (mut out.buf[out.len..out.len + klen]).CopyFrom(s.clean_bytes.buf[ks..k1])
+                (mut out.buf[out.len..out.len + klen]).CopyFrom(s.CleanBytesSlice(ks, k1))
                 out.len += klen
             }
             if !meta.key_ascii {
                 out.ascii = false
             }
-            r := FastEmitValue(env, out, s, val)
+            r := FastEmitValue(rc, out, s, val)
             if r != FastOutcome.Ok {
                 return r
             }
@@ -475,7 +484,7 @@ FastSerializeCleanGeneral(
 
 /// Emits one uncached object member (index or named key + value) directly on the fast path.
 FastEmitMemberVal(
-    env: &runtime.Env,
+    rc: &FastReadCtx,
     out: mut JsonBuf,
     s: mut FastState,
     cl: string.Cells,
@@ -493,9 +502,9 @@ FastEmitMemberVal(
         return FastOutcome.Bail
     }
     if hi == word.HiObject {
-        v_sid := env.s.bt.CellLoadShapeId(env.s.c, Trunc[u32](val), cage.ObjectHeaderBytes)
+        v_sid := rc.bt.CellLoadShapeId(rc.c, Trunc[u32](val), cage.ObjectHeaderBytes)
         if s.FindCleanShape(v_sid) < 0 {
-            if (env.ss.GetShape(v_sid).flags & shape.ShapeFlagCallable) != 0 {
+            if (rc.ss.GetShape(v_sid).flags & shape.ShapeFlagCallable) != 0 {
                 return FastOutcome.Bail
             }
         }
@@ -512,7 +521,7 @@ FastEmitMemberVal(
             return FastOutcome.Oom
         }
     }
-    r := FastEmitValue(env, out, s, val)
+    r := FastEmitValue(rc, out, s, val)
     if r == FastOutcome.Ok {
         *any = true
     }
@@ -521,7 +530,7 @@ FastEmitMemberVal(
 
 /// Serializes an uncached plain ordinary object directly from its elements store (if any) and shape descriptors.
 FastSerializeObjectBody(
-    env: &runtime.Env,
+    rc: &FastReadCtx,
     out: mut JsonBuf,
     s: mut FastState,
     obj: u32,
@@ -529,7 +538,7 @@ FastSerializeObjectBody(
     rec: &trusted.ShapeRecord,
     all_clean: bool,
 ): FastOutcome {
-    if s.depth >= MaxNesting || ((s.depth & 7) == 7 && !HasStackRoom(env, NestReserveBytes)) {
+    if s.depth >= MaxNesting || ((s.depth & 7) == 7 && !rc.HasStackRoom(NestReserveBytes)) {
         return FastOutcome.RangeError
     }
     if s.OnCycle(obj) {
@@ -550,7 +559,7 @@ FastSerializeObjectBody(
         return FastOutcome.Oom
     }
     s.depth += 1
-    out_r := FastSerializeObjectInner(env, out, s, &or, rec, kind, el_idx, int_words, inline_cap, all_clean)
+    out_r := FastSerializeObjectInner(rc, out, s, &or, rec, kind, el_idx, int_words, inline_cap, all_clean)
     s.PopCycle()
     s.depth -= 1
     return out_r
@@ -558,7 +567,7 @@ FastSerializeObjectBody(
 
 /// Body of uncached `FastSerializeObjectBody` while `obj` is pushed on `s.cycle`.
 FastSerializeObjectInner(
-    env: &runtime.Env,
+    rc: &FastReadCtx,
     out: mut JsonBuf,
     s: mut FastState,
     or: &trusted.CellReader,
@@ -572,18 +581,18 @@ FastSerializeObjectInner(
     out.PushByte(0x7B) else {
         return FastOutcome.Oom
     }
-    cl := env.s.Cells()
+    cl := rc.Cells()
     var any := false
     if el_idx != 0 {
-        er := FastSerializeOwnElements(env, out, s, kind, el_idx, mut any)
+        er := FastSerializeOwnElements(rc, out, s, kind, el_idx, mut any)
         if er != FastOutcome.Ok {
             return er
         }
     }
     n := u32(rec.prop_count)
     if n > 0 {
-        c := env.s.c
-        bt := &*env.s.bt
+        c := rc.c
+        bt := rc.bt
         var ov_r := trusted.NoCellReader
         var has_ov := false
         if n > inline_cap {
@@ -605,7 +614,7 @@ FastSerializeObjectInner(
             s.members = s.members +% 1
             if s.members >= s.next_poll {
                 s.next_poll = s.members +% 4096
-                if runtime.TermPending(env) {
+                if rc.TermPending() {
                     return FastOutcome.Term
                 }
             }
@@ -626,7 +635,7 @@ FastSerializeObjectInner(
             } else {
                 word.Undefined
             }
-            r := FastEmitMemberVal(env, out, s, cl, false, 0, key, val, mut any)
+            r := FastEmitMemberVal(rc, out, s, cl, false, 0, key, val, mut any)
             if r != FastOutcome.Ok {
                 return r
             }
@@ -641,7 +650,7 @@ FastSerializeObjectInner(
 
 /// Serializes a plain Array exotic object directly from its lattice elements store, skipping `IndexString` interning.
 FastSerializeArray(
-    env: &runtime.Env,
+    rc: &FastReadCtx,
     out: mut JsonBuf,
     s: mut FastState,
     obj: u32,
@@ -655,10 +664,10 @@ FastSerializeArray(
     if rec.prototype != s.protos.arr_proto_intr && rec.prototype != s.protos.arr_proto_obj {
         return FastOutcome.Bail
     }
-    if rec.prop_count > 0 && env.ss.LookupPropertyIn(sid, rec, s.protos.to_json_atom, s.protos.to_json_hash).IsSome() {
+    if rec.prop_count > 0 && rc.ss.LookupPropertyIn(sid, rec, s.protos.to_json_atom, s.protos.to_json_hash).IsSome() {
         return FastOutcome.Bail
     }
-    if s.depth >= MaxNesting || ((s.depth & 7) == 7 && !HasStackRoom(env, NestReserveBytes)) {
+    if s.depth >= MaxNesting || ((s.depth & 7) == 7 && !rc.HasStackRoom(NestReserveBytes)) {
         return FastOutcome.RangeError
     }
     if s.OnCycle(obj) {
@@ -677,7 +686,7 @@ FastSerializeArray(
         return FastOutcome.Oom
     }
     s.depth += 1
-    out_r := FastSerializeArrayInner(env, out, s, kind, el_idx, arr_len)
+    out_r := FastSerializeArrayInner(rc, out, s, kind, el_idx, arr_len)
     s.PopCycle()
     s.depth -= 1
     return out_r
@@ -685,7 +694,7 @@ FastSerializeArray(
 
 /// Body of `FastSerializeArray` while `obj` is pushed on `s.cycle`, with tight loops for packed Ref32/Int32 stores.
 FastSerializeArrayInner(
-    env: &runtime.Env,
+    rc: &FastReadCtx,
     out: mut JsonBuf,
     s: mut FastState,
     kind: u8,
@@ -701,8 +710,8 @@ FastSerializeArrayInner(
         var sv_start: u32 = 0
         var sr := trusted.NoCellReader
         if el_idx != 0 {
-            c := env.s.c
-            bt := &*env.s.bt
+            c := rc.c
+            bt := rc.bt
             sh := bt.ReadCell(c, el_idx, elements.StoreHeaderBytes) else {
                 return FastOutcome.Bail
             }
@@ -724,7 +733,7 @@ FastSerializeArrayInner(
                     s.members = s.members +% 1
                     if s.members >= s.next_poll {
                         s.next_poll = s.members +% 4096
-                        if runtime.TermPending(env) {
+                        if rc.TermPending() {
                             return FastOutcome.Term
                         }
                     }
@@ -739,7 +748,7 @@ FastSerializeArrayInner(
                             return FastOutcome.Oom
                         }
                     } else {
-                        r := FastSerializeObjOrArr(env, out, s, raw)
+                        r := FastSerializeObjOrArr(rc, out, s, raw)
                         if r != FastOutcome.Ok {
                             return r
                         }
@@ -759,7 +768,7 @@ FastSerializeArrayInner(
                     s.members = s.members +% 1
                     if s.members >= s.next_poll {
                         s.next_poll = s.members +% 4096
-                        if runtime.TermPending(env) {
+                        if rc.TermPending() {
                             return FastOutcome.Term
                         }
                     }
@@ -785,7 +794,7 @@ FastSerializeArrayInner(
             s.members = s.members +% 1
             if s.members >= s.next_poll {
                 s.next_poll = s.members +% 4096
-                if runtime.TermPending(env) {
+                if rc.TermPending() {
                     return FastOutcome.Term
                 }
             }
@@ -817,7 +826,7 @@ FastSerializeArrayInner(
             if hi == word.HiBigInt {
                 return FastOutcome.Bail
             }
-            r := FastEmitValue(env, out, s, elem)
+            r := FastEmitValue(rc, out, s, elem)
             if r != FastOutcome.Ok {
                 return r
             }

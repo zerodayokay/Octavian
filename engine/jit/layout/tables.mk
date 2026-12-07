@@ -1,19 +1,20 @@
-// Why: Exports trusted-space table strides, shifts, and field offsets indexed by generated JIT code.
-// What: `StackProbeAddressBias`, `RegionShimTableOffset`, code-table constants (`CodeEntryBytes`..`CodeEntryRegs`), tier-budget constants (`BudgetEntryBytes`..`BudgetOverlay`), code-image offsets (`ImageKind`..`ImageCode`), and IC/stub-record constants (`IcEntryBytes`..`StubParamBytes`).
-// How: Pairs non-power-of-two or 16/64-byte entry sizes with explicit log2 shift constants and derives field offsets directly from owner packages (`oct_heap.trusted`, `oct_front.lumen`, `oct_exec.ic`).
-
 import oct_exec.ic
 import oct_front.lumen
 import oct_heap.trusted
 import std.atomic
+import std.mem
 
-/// The stack probe addresses each page by adding its signed offset directly to the original RSP.
+// Trusted-space tables generated code indexes (11-contracts.md CT7, CT8; 12-jit.md 2.4, 4.5, 8.1; 03-execution.md
+// 2.1, 2.7). An entry size that is not 1, 2, 4 or 8 bytes is not a SIB scale (12-jit.md 3.3), so each table also
+// has its shift: an index is scaled by `shl` (or folded into a `lea`) before it is added to the base.
+
+/// The stack probe addresses each page by adding its signed offset directly to the original RSP (J17).
 export const StackProbeAddressBias: int = 0
 
-/// Start of the shim addresses in the region-owned chunk.
+/// Start of the shim addresses in the region-owned chunk (12-jit.md 2.2).
 export const RegionShimTableOffset: int = 64
 
-// ----- Code-table entries (`oct_heap.trusted.CodeTableEntry`). -----
+// ----- Code-table entries (CT8.1, 12-jit.md 2.4; oct_heap.trusted's CodeTableEntry). -----
 
 /// Bytes of a code-table entry, function entry or code-object entry alike (16).
 export const CodeEntryBytes: int = trusted.CodeTableEntrySize
@@ -36,14 +37,15 @@ export const CodeEntryPayload: int = trusted.OffCodePayload
 /// The entry address in the legacy staged table (8).
 export const CodeEntryAddr: int = trusted.OffCodeAddr
 
-/// A, the declared parameter count, a u16: bits 47..32 of the little-endian kind word (4).
-/// `oct_jit.rt`'s layout test checks it against `trusted.PackCodeKindWord`.
+/// A, the declared parameter count, a u16: bits 47..32 of the little-endian kind word (4; 12-jit.md 3.8's frame
+/// reservation reads it from the entry it loads anyway). oct_jit.rt's layout test checks it against
+/// `trusted.PackCodeKindWord`.
 export const CodeEntryArity: int = trusted.OffCodeArity
 
 /// R, the register count, a u16: bits 63..48 of the kind word (6).
 export const CodeEntryRegs: int = trusted.OffCodeRegs
 
-// ----- Tier-budget entries, reached from `cx.tier_budget`. -----
+// ----- Tier-budget entries (12-jit.md 2.4, 8.1; , ), reached from `cx.tier_budget`. -----
 
 /// Bytes of a tier-budget entry (16).
 export const BudgetEntryBytes: int = trusted.BudgetEntryBytes
@@ -54,13 +56,13 @@ export const BudgetEntryShift: int = 4
 /// The function's budget, an i32, decremented by `sub dword [entry], weight` (0).
 export const BudgetValue: int = trusted.OffBudget
 
-/// Ray's `quick_fails`, a u16 in the spare bytes after the budget (4).
+/// Ray's `quick_fails`, a u16 in the spare bytes after the budget (4; 03 4.1.4, ).
 export const BudgetQuickFails: int = trusted.OffQuickFails
 
-/// The agent-local overlay word: this agent's code address for the function, or 0 (8).
+/// The agent-local overlay word: this agent's code address for the function, or 0 (8; 12-jit.md 2.4, ).
 export const BudgetOverlay: int = trusted.OffOverlay
 
-// ----- The code record's trusted image (`oct_front.lumen`). -----
+// ----- The code record's trusted image (03 2.1, 2.7; oct_front.lumen's image.mk, (2)). -----
 // The image is what a function state record's code pointer names and what `cx.code` points into, so generated code
 // and the compilers read A, R and the flags from it. Each offset is image.mk's own export, the one its writer and
 // reader use; oct_jit.rt's layout test reads a written image back at each.
@@ -95,21 +97,21 @@ export const ImageSourceLen: int = lumen.ImageOffSourceLen
 /// The section directory: per section an offset (u32) and a count (u32) (24).
 export const ImageDir: int = lumen.ImageDirOffset
 
-/// The instruction bytes: `cx.code` is the image's address plus this (112).
+/// The instruction bytes: `cx.code` is the image's address plus this (112; ).
 export const ImageCode: int = lumen.ImageCodeOffset
 
-// ----- IC entries and stub records. -----
-// OCT: provisional layout: the stub record belongs to `oct_exec.ic`, so these mirror its constants and
-// move with any re-layout. An IC entry is the head word of a site's chain, an `atomic.Atomic[u32]` held
-// per site in the code record's IC table.
+// ----- IC entries and stub records (CT7.1, CT7.4 to CT7.7; 12-jit.md 4.5). -----
+// OCT: provisional layout, : the stub record is oct_exec.ic's (IC1, its Q1 open), so these are its consts and
+// move with a re-layout. An IC entry is the head word of a site's chain, an `atomic.Atomic[u32]` the code record's
+// IC table holds per site (where that table lives is L3-29's, Q7).
 
 /// Bytes of an IC entry (4).
 export const IcEntryBytes: int = SizeOf[atomic.Atomic[u32]]()
 
-/// log2 of `IcEntryBytes` (2): `lea r9, [r9 + site * 4]`.
+/// log2 of `IcEntryBytes` (2): `lea r9, [r9 + site * 4]` (12-jit.md 4.5 step 1).
 export const IcEntryShift: int = 2
 
-/// The chain's head record index, read with acquire order, a plain load on x86-64 (0).
+/// The chain's head record index, read with acquire order, a plain load on x86-64 (0; CT7.7).
 export const IcEntryHead: int = 0
 
 /// Bytes of a stub record (64): one cache line holds everything a hit reads.
@@ -121,7 +123,7 @@ export const StubRecordShift: int = 6
 /// The next record of the chain, a u32 (0).
 export const StubNext: int = ic.OffStubNext
 
-/// The record's machine template's code-table index, a u32 (4).
+/// The record's machine template's code-table index, a u32 (4; 12-jit.md 4.5 step 3).
 export const StubTemplate: int = ic.OffStubTemplate
 
 /// The op list's offset in the kind's op pool, a u32 (8).
@@ -142,8 +144,40 @@ export const StubParamCount: int = ic.OffStubParamCount
 /// The chain length from this record, a u8 (17).
 export const StubChainLen: int = ic.OffStubChainLen
 
-/// Param 0, a u64; param i is at StubParams + StubParamBytes * i, `[r10 + field]` in a template (24).
+/// Param 0, a u64; param i is at StubParams + StubParamBytes i, `[r10 + field]` in a template (24; 4.5 step 5).
 export const StubParams: int = ic.OffStubParams
 
 /// Bytes of one stub param (8).
 export const StubParamBytes: int = SizeOf[u64]()
+
+// ----- 2-way Megamorphic Property Cache (`oct_exec.ic.MegaPropEntry`, reached from `cx.mega_prop_table`; ). -----
+
+/// Bytes of one 2-way megamorphic property cache entry (32; `align(8)` padded so 2 ways = 1 64-byte cache line).
+export const MegaEntryBytes: int = SizeOf[ic.MegaPropEntry]()
+
+/// Bytes of one 2-way megamorphic cache set (64 = 2 * 32).
+export const MegaSetBytes: int = MegaEntryBytes * 2
+
+/// log2 of `MegaSetBytes` (6): `shl r, 6` scales a set index (`0..2047`) into its byte offset.
+export const MegaSetShift: u8 = 6
+
+/// Set-index bitmask (`MegaPropSets - 1` = 2047).
+export const MegaSetMask: int = Cast[int](ic.MegaPropSetMask)
+
+/// Byte offset of `MegaPropEntry.shape_id` (0, u32).
+export const MegaOffShapeId: int = mem.OffsetOf[ic.MegaPropEntry]("shape_id")
+
+/// Byte offset of `MegaPropEntry.key_atom` (4, u32).
+export const MegaOffKeyAtom: int = mem.OffsetOf[ic.MegaPropEntry]("key_atom")
+
+/// Byte offset of `MegaPropEntry.realm_id` (8, u32).
+export const MegaOffRealmId: int = mem.OffsetOf[ic.MegaPropEntry]("realm_id")
+
+/// Byte offset of `MegaPropEntry.kind` (12, u8).
+export const MegaOffKind: int = mem.OffsetOf[ic.MegaPropEntry]("kind")
+
+/// Byte offset of `MegaPropEntry.byte_off` (20, u32).
+export const MegaOffByteOff: int = mem.OffsetOf[ic.MegaPropEntry]("byte_off")
+
+/// Byte offset of `MegaPropEntry.overflow_idx` (24, u32).
+export const MegaOffOverflowIdx: int = mem.OffsetOf[ic.MegaPropEntry]("overflow_idx")

@@ -1,15 +1,11 @@
-// Why: Defines the `oct_exec.regex` bytecode ISA, `Program` representation, `Analysis` metadata, and package `Layer` witness.
-// What: `Layer`, `Engine`, `OpFail`..`OpMark`, `AssertBegin`..`AssertNotWordFold`, `FailPc`, `Inst`, `Range`, `Set`, `Analysis`, `Program`, and `Program.InSet`.
-// How: Uses explicit relative-independent jump targets and an ASCII bitmap plus non-ASCII sorted ranges in `Set` so compiled programs work uniformly in both the Pike VM and backtracker.
-
-// oct_exec.regex: RegExp analysis and the engines.
-
+// oct_exec.regex: RegExp analysis and the engines (engine docs section 9.2 and 9.5; , ).
+//
 // A pattern Prism parsed (`oct_front.prism/regexp`, 13 9.1) compiles here to a Program. Analysis picks the engine:
 // the automaton, a Pike VM with thread priorities (`pike.mk`), takes every pattern with no backreference and no
 // lookaround within its bounds; every other pattern goes to the backtracker (`backtrack.mk`). The program records
 // what the search needs before any thread runs: a leading `^`, a literal prefix and a byte every match contains,
 // searched with `std.simd` (`search.mk`). Both engines run under one caller loop (`exec.mk`).
-
+//
 // Positions are UTF-16 indices, as `lastIndex` and the match's indices are, over the subject's WTF-8 bytes in place:
 // without `u` or `v` a step is one code unit (a pair's halves are two steps), with them one code point (`input.mk`).
 // A match is resumable: it returns `Status.Poll` every 4,096 steps so its caller polls the interrupt word (13 9.5,
@@ -27,7 +23,7 @@ export Layer(): int {
 export enum Engine {
     /// The Pike VM: linear in the input times the pattern (BI11).
     Automaton
-    /// The backtracker over an explicit stack: every pattern.
+    /// The backtracker over an explicit stack (L3-43): every pattern.
     Backtrack
 }
 
@@ -179,34 +175,142 @@ export Program.InSet(&self, s: u32, c: u32): bool {
 }
 
 /// True when an `OpStar` over `OpSet(set_idx)` can safely omit pushing `FrameGive`:
-/// `next_pc` leads through `OpSave`/`OpJmp` directly to `OpMatch`, or directly to a disjoint ASCII `OpChar`/`OpString`.
+/// bounded DFS from `next_pc` through `OpSave`/`OpReset`/`OpJmp`/`OpSplit` reaches ONLY `OpMatch`, `OpFail`,
+/// or a pure-ASCII literal/set (`OpChar`/`OpString`/`OpSet`) disjoint from `set_idx` (e.g. `([a-z0-9.-]+)(?::(\d+))?(\/[^\s]*)?`).
 /// Shared by both `Backtracker` and `jit/rx` so step counts and backtracking behavior remain identical.
 export Program.IsPossessiveStarSet(&self, set_idx: u32, next_pc: u32): bool {
-    var cur := next_pc
-    for _ in 0..8 {
+    if Cast[int](set_idx) >= self.sets.Len() {
+        return false
+    }
+    s := self.sets[Cast[int](set_idx)]
+    var stack: [16]u32 = [0; 16]
+    var visited: [32]u32 = [0; 32]
+    var vlen := 0
+    var top := 1
+    stack[0] = next_pc
+    var steps := 0
+    for top > 0 {
+        if steps >= 32 {
+            return false
+        }
+        steps += 1
+        top -= 1
+        cur := stack[top]
         if Cast[int](cur) >= self.insts.Len() {
             return false
         }
+        var seen := false
+        for i in 0..vlen {
+            if visited[i] == cur {
+                seen = true
+                break
+            }
+        }
+        if seen {
+            continue
+        }
+        if vlen >= 32 {
+            return false
+        }
+        visited[vlen] = cur
+        vlen += 1
         ins := self.insts[Cast[int](cur)]
-        if ins.op == OpSave {
-            cur = ins.y
+        if ins.op == OpSave || ins.op == OpReset || ins.op == OpCntInit || ins.op == OpMark {
+            if top >= 16 {
+                return false
+            }
+            stack[top] = ins.y
+            top += 1
             continue
         }
         if ins.op == OpJmp {
-            cur = ins.x
+            if top >= 16 {
+                return false
+            }
+            stack[top] = ins.x
+            top += 1
             continue
         }
-        if ins.op == OpMatch {
-            return true
+        if ins.op == OpSplit {
+            if top + 2 > 16 {
+                return false
+            }
+            stack[top] = ins.y
+            stack[top + 1] = ins.x
+            top += 2
+            continue
+        }
+        if ins.op == OpLoop {
+            info := Cast[int](ins.x)
+            if info < 0 || info + 6 > self.pool.Len() {
+                return false
+            }
+            min_cnt := self.pool[info + LoopMin]
+            exit_pc := self.pool[info + LoopExit]
+            if min_cnt == 0 {
+                if top + 2 > 16 {
+                    return false
+                }
+                stack[top] = exit_pc
+                stack[top + 1] = ins.y
+                top += 2
+            } else {
+                if top >= 16 {
+                    return false
+                }
+                stack[top] = ins.y
+                top += 1
+            }
+            continue
+        }
+        if ins.op == OpLoopEnd {
+            // Non-nullable, max-1 loop (`(?::(\d+))?`, `(\/[^\s]*)?`): reaching `OpLoopEnd` always
+            // advances `count` from 0 to 1 == max and exits immediately to `LoopExit`.
+            info := Cast[int](ins.x)
+            if info < 0 || info + 6 > self.pool.Len() {
+                return false
+            }
+            flags := self.pool[info + LoopFlags]
+            if (flags & (LoopUnbounded | LoopNullable)) != 0 || self.pool[info + LoopMax] != 1 {
+                return false
+            }
+            if top >= 16 {
+                return false
+            }
+            stack[top] = self.pool[info + LoopExit]
+            top += 1
+            continue
+        }
+        if ins.op == OpMatch || ins.op == OpFail {
+            continue
         }
         if ins.op == OpChar {
-            return ins.x < 128 && !self.InSet(set_idx, ins.x)
+            if ins.x >= 128 || self.InSet(set_idx, ins.x) {
+                return false
+            }
+            continue
         }
-        if ins.op == OpString && ins.z > 0 && Cast[int](ins.x) < self.bytes.Len() {
+        if ins.op == OpString {
+            if ins.z == 0 || Cast[int](ins.x) >= self.bytes.Len() {
+                return false
+            }
             b0 := u32(self.bytes[Cast[int](ins.x)])
-            return b0 < 128 && !self.InSet(set_idx, b0)
+            if b0 >= 128 || self.InSet(set_idx, b0) {
+                return false
+            }
+            continue
+        }
+        if ins.op == OpSet {
+            if Cast[int](ins.x) >= self.sets.Len() {
+                return false
+            }
+            other := self.sets[Cast[int](ins.x)]
+            if other.len != 0 || (other.ascii_lo & s.ascii_lo) != 0 || (other.ascii_hi & s.ascii_hi) != 0 {
+                return false
+            }
+            continue
         }
         return false
     }
-    return false
+    return true
 }

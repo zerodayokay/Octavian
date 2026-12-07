@@ -1,13 +1,15 @@
-// Why: Exports cage-cell byte offsets and layout IDs addressed by generated code via `[r14 + index * 8 + field]`.
-// What: Object/cell header constants (`CellHeaderBytes`..`ObjOverflow`), elements-store constants (`ElemsLength`..`ElemsLayoutAnyStore`), string constants (`StrUnits`..`StrData`), and closure constants (`ClosureFunctionIndex`..`CaptureCellValue`).
-// How: Mirrors owner-exported constants directly from `oct_heap.cage`, `oct_object.elements`, `oct_object.string`, and `oct_object.closure` so generated offsets cannot drift from Mk accessors.
-
 import oct_heap.cage
+import oct_object.cell
 import oct_object.closure
 import oct_object.elements
 import oct_object.string
 
-// ----- Every cell's header and an ordinary object's (`oct_heap.cage`). -----
+// Cage cells as generated code addresses them, `[r14 + index * 8 + field]` (12-jit.md 3.2, 2.5; 01-values-objects.md).
+// A cage cell is words in the cage, not a Mk value, so no `mem.OffsetOf` names its fields: each const here is the
+// owner module's own exported const, the one its accessors use, so the two cannot drift. A cell layout change is the
+// owner's, made in 01 first (12-jit.md 2.5).
+
+// ----- Every cell's header and an ordinary object's (oct_heap.cage, 01 O1, ). -----
 
 /// Bytes of the header word every cell starts with (8).
 export const CellHeaderBytes: int = Cast[int](cage.CellHeaderBytes)
@@ -15,7 +17,7 @@ export const CellHeaderBytes: int = Cast[int](cage.CellHeaderBytes)
 /// Bytes of an ordinary object's header: the header word, then the elements and overflow indexes (16).
 export const ObjectHeaderBytes: int = Cast[int](cage.ObjectHeaderBytes)
 
-/// The shape id, a u32: the word an IC template's shape guard compares (0).
+/// The shape id, a u32: the word an IC template's shape guard compares (0; 12-jit.md 4.5 step 5).
 export const ObjShapeId: int = Cast[int](cage.OffShapeId)
 
 /// The header's aux8 byte (4).
@@ -33,7 +35,13 @@ export const ObjElements: int = Cast[int](cage.OffElements)
 /// The overflow (out-of-line slots) cell's cage index, a u32 (12).
 export const ObjOverflow: int = Cast[int](cage.OffOverflow)
 
-// ----- The elements store (`oct_object.elements`). -----
+/// Byte offset of the 32-bit slot capacity in an O7 overflow backing store (12).
+export const OverflowCap: int = Cast[int](cell.OffOverflowCap)
+
+/// Header size in bytes of an O7 overflow backing store, where slot 0 begins (16).
+export const OverflowHeaderBytes: int = Cast[int](cell.OverflowHeaderBytes)
+
+// ----- The elements store (oct_object.elements, 01 E3, E11). -----
 
 /// The store's length, a u32 (8).
 export const ElemsLength: int = Cast[int](elements.OffStoreLength)
@@ -41,7 +49,7 @@ export const ElemsLength: int = Cast[int](elements.OffStoreLength)
 /// The store's capacity, a u32 (12).
 export const ElemsCapacity: int = Cast[int](elements.OffStoreCapacity)
 
-/// The store's start, a u32: slot i is at ElemsHeaderBytes + 8 ((start + i) mod 2^32) (16).
+/// The store's start, a u32: slot i is at ElemsHeaderBytes + 8 ((start + i) mod 2^32) (16; 12-jit.md 2.5).
 export const ElemsStart: int = Cast[int](elements.OffStoreStart)
 
 /// Bytes of the store's header, where slot 0 begins (24).
@@ -65,7 +73,7 @@ export const ElemsLayoutInt32Store: int = Cast[int](elements.LayoutInt32Store)
 /// Internal layout id `LayoutAnyStore` (254) for tagged value elements stores.
 export const ElemsLayoutAnyStore: int = Cast[int](elements.LayoutAnyStore)
 
-// ----- Strings (`oct_object.string`). -----
+// ----- Strings (oct_object.string, 01 6.1). -----
 
 /// A string's UTF-16 length, a u32 (8).
 export const StrUnits: int = Cast[int](string.OffUnits)
@@ -82,9 +90,10 @@ export const StrRef: int = Cast[int](string.OffRef)
 /// A flat string's first data byte (24).
 export const StrData: int = Cast[int](string.OffData)
 
-// ----- Closures (`oct_object.closure`). -----
+// ----- Closures (oct_object.closure, 01 CL1). -----
 
-/// The function index the closure runs, the guard of `Function` speculation and the code-table index of a call (16).
+/// The function index the closure runs, the guard of `Function` speculation and the code-table index of a call
+/// (16; 12-jit.md 2.4, J5).
 export const ClosureFunctionIndex: int = Cast[int](closure.OffFunctionIndex)
 
 /// The closure's capture count (24).
@@ -93,8 +102,9 @@ export const ClosureCaptureCount: int = Cast[int](closure.OffCaptureCount)
 /// The closure's home object (32).
 export const ClosureHomeObject: int = Cast[int](closure.OffHomeObject)
 
-/// Capture 0; capture j is 8 j higher (40).
+/// Capture 0; capture j is 8 j higher (40; 12-jit.md 2.5).
 export const ClosureFirstCapture: int = Cast[int](closure.OffFirstCapture)
 
-/// A closure cell's value word, through which a captured `let`, `const`, or module binding is read and written (8).
+/// A closure cell's value word, which a captured `let`, `const` or module binding is read and written through
+/// (8; 01 CL3).
 export const CaptureCellValue: int = Cast[int](closure.OffCellValue)

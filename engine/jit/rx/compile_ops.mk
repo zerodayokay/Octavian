@@ -1,7 +1,3 @@
-// Why: Each regex backtracker instruction in `oct_exec.regex.Program` must lower to call-free x86-64 code operating on `MatchState` stacks, registers, and capture slots identically to the interpreter.
-// What: `RxComp.EmitInstructions`, `EmitJumpNext`, `EmitOpFail`, `EmitOpAssert`, `EmitIsLineTerminator`, `EmitIsWordChar`, `EmitOpString`, `EmitOpBackref`, `EmitOpLoop`, `EmitOpLoopEnd`, `EmitOpStar`, `EmitOpLook`, and `EmitOpLookEnd`.
-// How: Binds per-PC labels (with `endbr64` when IBT is enabled), emits step-budget and periodic `poll_ptr` checks, pushes/pops typed `StackEntry` frames, and yields cleanly on budget, interrupt, or stack-full conditions.
-
 import oct_exec.regex
 import masm_x64
 
@@ -37,6 +33,24 @@ RxComp.EmitInstructions(mut self): InternalCompileError!void {
             self.EmitJumpNext(pc_i, ins.y)
         } else if op == regex.OpSplit {
             try self.EmitStepPoll(pc, true)
+            if guard := self.SplitGuardAsciiChar(ins.x) {
+                // : `ins.x` begins with `0..2 OpSave` then forward ASCII `OpChar(guard.ch)`:
+                // if the current byte cannot match `guard.ch`, jump straight to `ins.y` with zero `KindChoice` push!
+                // If `guard.always_matches` (e.g. `(\/[^\s]*)?` at regex tail), matching `guard.ch` cannot fail back
+                // to `ins.y`, so jump straight to `ins.x` with zero `KindChoice` push as well!
+                self.em.enc.TestRI(masm_x64.Width.W32, RegLoc, 1)
+                self.em.enc.JccRelax(masm_x64.Cond.Ne, self.pc_labels[Cast[int](ins.y)])
+                self.em.enc.MovRR(masm_x64.Width.W64, masm_x64.Gpr.Rax, RegLoc)
+                self.em.enc.ShiftRI(masm_x64.ShiftOp.Shr, masm_x64.Width.W64, masm_x64.Gpr.Rax, 1)
+                self.em.enc.AluRR(masm_x64.AluOp.Cmp, masm_x64.Width.W64, masm_x64.Gpr.Rax, RegLen)
+                self.em.enc.JccRelax(masm_x64.Cond.Ae, self.pc_labels[Cast[int](ins.y)])
+                self.em.enc.AluMI(masm_x64.AluOp.Cmp, masm_x64.Width.W8, masm_x64.Mem.Indexed(RegInput, masm_x64.Gpr.Rax, masm_x64.Scale.S1, DispZero), i32(guard.ch))
+                self.em.enc.JccRelax(masm_x64.Cond.Ne, self.pc_labels[Cast[int](ins.y)])
+                if guard.always_matches {
+                    self.EmitJumpNext(pc_i, ins.x)
+                    continue
+                }
+            }
             s_lbl := try self.AddYield(pc, YieldStackUndo)
             choice_op := KindChoice | (ins.y << 3)
             self.em.enc.MovRI(masm_x64.Width.W32, masm_x64.Gpr.Rax, Trunc[i32](choice_op))
@@ -48,16 +62,35 @@ RxComp.EmitInstructions(mut self): InternalCompileError!void {
             self.EmitJumpNext(pc_i, ins.x)
         } else if op == regex.OpSave {
             try self.EmitStepPoll(pc, check_poll)
-            if pc == self.p.start && ins.x == 0 {
+            slot_off := Trunc[i32](Cast[int](ins.x) * SizeOfU64)
+            if (pc == self.p.start && ins.x == 0) || (self.p.slots > 2 && self.LeadsDirectlyToMatch(ins.y)) {
                 // Entry `OpSave(0)` runs with an empty backtrack stack before any choice/lookaround;
-                // writing `vals[0] = RegLoc` directly avoids `CallSetVal` and per-position `FrameRestore` churn.
+                // terminal `OpSave` chains leading unconditionally to `OpMatch` can never backtrack.
+                // Writing `vals[ins.x] = RegLoc` directly skips `CallSetVal` and `FrameRestore` churn .
                 self.em.enc.MovRM(masm_x64.Width.W64, masm_x64.Gpr.R8, masm_x64.Mem.Plus(RegState, OffStateValsPtr))
-                self.em.enc.MovMR(masm_x64.Width.W64, masm_x64.Mem.At(masm_x64.Gpr.R8), RegLoc)
+                self.em.enc.MovMR(masm_x64.Width.W64, masm_x64.Mem.Plus(masm_x64.Gpr.R8, slot_off), RegLoc)
             } else {
-                self.em.enc.MovRI(masm_x64.Width.W32, masm_x64.Gpr.R11, Trunc[i32](pc))
+                // Inline 5-insn `stack_top == 0` fast path before `CallSetVal` .
+                save_slow := self.em.NewLabel()
+                save_done := self.em.NewLabel()
+                self.em.enc.AluMI(masm_x64.AluOp.Cmp, masm_x64.Width.W64, masm_x64.Mem.Plus(RegState, OffStateStackTop), DispZero)
+                self.em.enc.JccRelax(masm_x64.Cond.Ne, save_slow)
+                self.em.enc.MovRM(masm_x64.Width.W64, masm_x64.Gpr.R8, masm_x64.Mem.Plus(RegState, OffStateValsPtr))
+                self.em.enc.MovMR(masm_x64.Width.W64, masm_x64.Mem.Plus(masm_x64.Gpr.R8, slot_off), RegLoc)
+                self.em.enc.AluMI(masm_x64.AluOp.Or, masm_x64.Width.W32, masm_x64.Mem.Plus(RegState, OffStateSticky), StateFlagDirtyVals)
+                self.em.enc.JmpRelax(save_done)
+                self.em.Bind(save_slow)
+                // : inline `KindRestore` push + store (eliminates `sub_set_val` indirect jump-table dispatch!).
+                s_lbl := try self.AddYield(pc, YieldStackUndo)
+                self.em.enc.MovRM(masm_x64.Width.W64, masm_x64.Gpr.R10, masm_x64.Mem.Plus(RegState, OffStateValsPtr))
+                self.em.enc.MovRM(masm_x64.Width.W64, masm_x64.Gpr.Rdx, masm_x64.Mem.Plus(masm_x64.Gpr.R10, slot_off))
+                self.em.enc.AluRR(masm_x64.AluOp.Cmp, masm_x64.Width.W64, masm_x64.Gpr.Rdx, RegLoc)
+                self.em.enc.JccRelax(masm_x64.Cond.E, save_done)
+                self.em.enc.MovRI(masm_x64.Width.W32, masm_x64.Gpr.Rax, Trunc[i32](KindRestore))
                 self.em.enc.MovRI(masm_x64.Width.W32, masm_x64.Gpr.Rsi, Trunc[i32](ins.x))
-                self.em.enc.MovRR(masm_x64.Width.W64, masm_x64.Gpr.Rdi, RegLoc)
-                try self.CallSetVal()
+                self.em.EmitStackPush(masm_x64.Gpr.Rax, masm_x64.Gpr.Rsi, masm_x64.Gpr.Rdx, masm_x64.Gpr.R8, masm_x64.Gpr.R9, s_lbl)
+                self.em.enc.MovMR(masm_x64.Width.W64, masm_x64.Mem.Plus(masm_x64.Gpr.R10, slot_off), RegLoc)
+                self.em.Bind(save_done)
             }
             self.EmitJumpNext(pc_i, ins.y)
         } else if op == regex.OpReset {
@@ -127,6 +160,30 @@ RxComp.EmitInstructions(mut self): InternalCompileError!void {
     }
 }
 
+// True when `pc0` leads unconditionally through `OpSave`/`OpJmp` hops straight to `OpMatch` (can never backtrack).
+RxComp.LeadsDirectlyToMatch(&self, pc0: u32): bool {
+    var cur := pc0
+    for _ in 0..8 {
+        if Cast[int](cur) >= self.p.insts.Len() {
+            return false
+        }
+        ins := self.p.insts[Cast[int](cur)]
+        if ins.op == regex.OpMatch {
+            return true
+        }
+        if ins.op == regex.OpSave {
+            cur = ins.y
+            continue
+        }
+        if ins.op == regex.OpJmp {
+            cur = ins.x
+            continue
+        }
+        return false
+    }
+    return false
+}
+
 // Emits a jump to `target` unless `target == pc_i + 1` (fall-through).
 RxComp.EmitJumpNext(mut self, pc_i: int, target: u32) {
     if Cast[int](target) != pc_i + 1 {
@@ -173,13 +230,33 @@ RxComp.EmitOpFail(mut self): OutOfMemory!void {
     self.em.enc.MovRR(masm_x64.Width.W64, RegLoc, masm_x64.Gpr.Rdi)
     self.em.enc.JmpRelax(self.pc_dispatch)
 
-    // FrameGive: if `idx > 0`, step back one unit, re-push `(op, idx - 1, prev)`, and resume at `op >> 3`.
+    // FrameGive: if `idx > 0`, step back one unit (inline ASCII fast path `lea rcx, [rdi - 2]`, skipping
+    // `sub_unit_back`'s `Switch` jump table!), re-push `(op, idx - 1, prev)`, and resume at `op >> 3`.
     self.em.Bind(is_give)
     self.em.enc.TestRR(masm_x64.Width.W32, masm_x64.Gpr.Rsi, masm_x64.Gpr.Rsi)
     self.em.enc.JccRelax(masm_x64.Cond.E, self.pc_labels[0])
     self.em.enc.MovRR(masm_x64.Width.W32, masm_x64.Gpr.R10, masm_x64.Gpr.Rax)
+    give_slow := self.em.NewLabel()
+    give_done := self.em.NewLabel()
+    self.em.enc.TestRI(masm_x64.Width.W32, masm_x64.Gpr.Rdi, 1)
+    self.em.enc.JccRelax(masm_x64.Cond.Ne, give_slow)
+    self.em.enc.TestRR(masm_x64.Width.W64, masm_x64.Gpr.Rdi, masm_x64.Gpr.Rdi)
+    self.em.enc.JccRelax(masm_x64.Cond.E, give_slow)
+    self.em.enc.MovRR(masm_x64.Width.W64, masm_x64.Gpr.R8, masm_x64.Gpr.Rdi)
+    self.em.enc.ShiftRI(masm_x64.ShiftOp.Shr, masm_x64.Width.W64, masm_x64.Gpr.R8, 1)
+    self.em.enc.StepR(masm_x64.StepOp.Dec, masm_x64.Width.W64, masm_x64.Gpr.R8)
+    self.em.enc.AluRR(masm_x64.AluOp.Cmp, masm_x64.Width.W64, masm_x64.Gpr.R8, RegLen)
+    self.em.enc.JccRelax(masm_x64.Cond.Ae, give_slow)
+    self.em.enc.MovzxRM(masm_x64.Width.W32, masm_x64.Gpr.R9, masm_x64.Width.W8, masm_x64.Mem.Indexed(RegInput, masm_x64.Gpr.R8, masm_x64.Scale.S1, DispZero))
+    self.em.enc.AluRI(masm_x64.AluOp.Cmp, masm_x64.Width.W32, masm_x64.Gpr.R9, 128)
+    self.em.enc.JccRelax(masm_x64.Cond.Ae, give_slow)
+    self.em.enc.Lea(masm_x64.Width.W64, masm_x64.Gpr.Rcx, masm_x64.Mem.Plus(masm_x64.Gpr.Rdi, -DispTwo))
+    self.em.enc.JmpRelax(give_done)
+
+    self.em.Bind(give_slow)
     self.em.enc.MovRR(masm_x64.Width.W64, masm_x64.Gpr.Rax, masm_x64.Gpr.Rdi)
     try self.CallUnitBack()
+    self.em.Bind(give_done)
     self.em.enc.StepR(masm_x64.StepOp.Dec, masm_x64.Width.W32, masm_x64.Gpr.Rsi)
     self.em.EmitStackPush(masm_x64.Gpr.R10, masm_x64.Gpr.Rsi, masm_x64.Gpr.Rcx, masm_x64.Gpr.R8, masm_x64.Gpr.R9, self.exit_no_match)
     self.em.enc.MovRR(masm_x64.Width.W64, RegLoc, masm_x64.Gpr.Rcx)
@@ -271,61 +348,71 @@ RxComp.EmitOpFail(mut self): OutOfMemory!void {
         self.em.Bind(normal_restart)
     } else if self.plan.kind == regex.PrefilterKind.AnchorLit {
         normal_restart := self.em.NewLabel()
-        next_anchor := self.em.NewLabel()
-        lit_loop := self.em.NewLabel()
-        lit_inc := self.em.NewLabel()
-        lit_ok := self.em.NewLabel()
-        min_b := Trunc[i32](self.plan.min_before)
-
         self.em.enc.TestMI(masm_x64.Width.W32, masm_x64.Mem.Plus(RegState, OffStateSticky), StateFlagAnchorActive)
         self.em.enc.JccRelax(masm_x64.Cond.E, normal_restart)
-        self.em.enc.MovRM(masm_x64.Width.W64, masm_x64.Gpr.Rcx, masm_x64.Mem.Plus(RegState, OffStateStartLoc))
-        self.em.enc.ShiftRI(masm_x64.ShiftOp.Shr, masm_x64.Width.W64, masm_x64.Gpr.Rcx, 1)
-        self.em.enc.StepR(masm_x64.StepOp.Inc, masm_x64.Width.W64, masm_x64.Gpr.Rcx)
-        self.em.enc.MovRM(masm_x64.Width.W64, masm_x64.Gpr.R10, masm_x64.Mem.Plus(RegState, OffStateScanAt))
-        self.em.enc.MovRR(masm_x64.Width.W64, masm_x64.Gpr.R11, masm_x64.Gpr.R10)
-        self.em.enc.AluRI(masm_x64.AluOp.Sub, masm_x64.Width.W64, masm_x64.Gpr.R11, min_b)
-
-        if self.plan.has_first_ascii {
-            self.EmitLoadAsciiBitmap(self.plan.ascii_lo, self.plan.ascii_hi, masm_x64.Gpr.R8, masm_x64.Gpr.R9, masm_x64.Gpr.Rax)
-            self.em.Bind(lit_loop)
-            self.em.enc.AluRR(masm_x64.AluOp.Cmp, masm_x64.Width.W64, masm_x64.Gpr.Rcx, masm_x64.Gpr.R11)
-            self.em.enc.JccRelax(masm_x64.Cond.A, next_anchor)
-            self.em.enc.MovzxRM(masm_x64.Width.W32, masm_x64.Gpr.Rax, masm_x64.Width.W8, masm_x64.Mem.Indexed(RegInput, masm_x64.Gpr.Rcx, masm_x64.Scale.S1, DispZero))
-            self.em.enc.AluRI(masm_x64.AluOp.Cmp, masm_x64.Width.W32, masm_x64.Gpr.Rax, 128)
-            self.em.enc.JccRelax(masm_x64.Cond.Ae, lit_inc)
-            self.em.enc.MovRR(masm_x64.Width.W64, masm_x64.Gpr.Rdx, masm_x64.Gpr.R8)
-            self.em.enc.AluRI(masm_x64.AluOp.Cmp, masm_x64.Width.W32, masm_x64.Gpr.Rax, 64)
-            self.em.enc.CmovRR(masm_x64.Cond.Ae, masm_x64.Width.W64, masm_x64.Gpr.Rdx, masm_x64.Gpr.R9)
-            self.em.enc.BtRR(masm_x64.Width.W64, masm_x64.Gpr.Rdx, masm_x64.Gpr.Rax)
-            self.em.enc.JccRelax(masm_x64.Cond.B, lit_ok)
-            self.em.Bind(lit_inc)
-            self.em.enc.StepR(masm_x64.StepOp.Inc, masm_x64.Width.W64, masm_x64.Gpr.Rcx)
-            self.em.enc.JmpRelax(lit_loop)
+        if self.plan.direct_jump {
+            // Direct-jump `AnchorLit`: `OffStateStartLoc` still holds the original search lower bound;
+            // advance `OffStateScanAt` past the failed anchor position and SIMD-scan for the next anchor.
+            self.em.enc.MovRM(masm_x64.Width.W64, masm_x64.Gpr.R10, masm_x64.Mem.Plus(RegState, OffStateScanAt))
+            self.em.enc.StepR(masm_x64.StepOp.Inc, masm_x64.Width.W64, masm_x64.Gpr.R10)
+            self.em.enc.MovMR(masm_x64.Width.W64, masm_x64.Mem.Plus(RegState, OffStateScanAt), masm_x64.Gpr.R10)
+            self.em.enc.MovMI(masm_x64.Width.W32, masm_x64.Mem.Plus(RegState, OffStatePhase), PhaseAnchor)
+            self.em.enc.JmpRelax(self.phase_anchor_lbl)
         } else {
-            self.em.Bind(lit_loop)
-            self.em.enc.AluRR(masm_x64.AluOp.Cmp, masm_x64.Width.W64, masm_x64.Gpr.Rcx, masm_x64.Gpr.R11)
-            self.em.enc.JccRelax(masm_x64.Cond.A, next_anchor)
-            self.em.enc.MovzxRM(masm_x64.Width.W32, masm_x64.Gpr.Rax, masm_x64.Width.W8, masm_x64.Mem.Indexed(RegInput, masm_x64.Gpr.Rcx, masm_x64.Scale.S1, DispZero))
-            self.em.enc.AluRI(masm_x64.AluOp.Cmp, masm_x64.Width.W32, masm_x64.Gpr.Rax, 128)
-            self.em.enc.JccRelax(masm_x64.Cond.B, lit_ok)
+            next_anchor := self.em.NewLabel()
+            lit_loop := self.em.NewLabel()
+            lit_inc := self.em.NewLabel()
+            lit_ok := self.em.NewLabel()
+            min_b := Trunc[i32](self.plan.min_before)
+
+            self.em.enc.MovRM(masm_x64.Width.W64, masm_x64.Gpr.Rcx, masm_x64.Mem.Plus(RegState, OffStateStartLoc))
+            self.em.enc.ShiftRI(masm_x64.ShiftOp.Shr, masm_x64.Width.W64, masm_x64.Gpr.Rcx, 1)
             self.em.enc.StepR(masm_x64.StepOp.Inc, masm_x64.Width.W64, masm_x64.Gpr.Rcx)
-            self.em.enc.JmpRelax(lit_loop)
+            self.em.enc.MovRM(masm_x64.Width.W64, masm_x64.Gpr.R10, masm_x64.Mem.Plus(RegState, OffStateScanAt))
+            self.em.enc.MovRR(masm_x64.Width.W64, masm_x64.Gpr.R11, masm_x64.Gpr.R10)
+            self.em.enc.AluRI(masm_x64.AluOp.Sub, masm_x64.Width.W64, masm_x64.Gpr.R11, min_b)
+
+            if self.plan.has_first_ascii {
+                self.EmitLoadAsciiBitmap(self.plan.ascii_lo, self.plan.ascii_hi, masm_x64.Gpr.R8, masm_x64.Gpr.R9, masm_x64.Gpr.Rax)
+                self.em.Bind(lit_loop)
+                self.em.enc.AluRR(masm_x64.AluOp.Cmp, masm_x64.Width.W64, masm_x64.Gpr.Rcx, masm_x64.Gpr.R11)
+                self.em.enc.JccRelax(masm_x64.Cond.A, next_anchor)
+                self.em.enc.MovzxRM(masm_x64.Width.W32, masm_x64.Gpr.Rax, masm_x64.Width.W8, masm_x64.Mem.Indexed(RegInput, masm_x64.Gpr.Rcx, masm_x64.Scale.S1, DispZero))
+                self.em.enc.AluRI(masm_x64.AluOp.Cmp, masm_x64.Width.W32, masm_x64.Gpr.Rax, 128)
+                self.em.enc.JccRelax(masm_x64.Cond.Ae, lit_inc)
+                self.em.enc.MovRR(masm_x64.Width.W64, masm_x64.Gpr.Rdx, masm_x64.Gpr.R8)
+                self.em.enc.AluRI(masm_x64.AluOp.Cmp, masm_x64.Width.W32, masm_x64.Gpr.Rax, 64)
+                self.em.enc.CmovRR(masm_x64.Cond.Ae, masm_x64.Width.W64, masm_x64.Gpr.Rdx, masm_x64.Gpr.R9)
+                self.em.enc.BtRR(masm_x64.Width.W64, masm_x64.Gpr.Rdx, masm_x64.Gpr.Rax)
+                self.em.enc.JccRelax(masm_x64.Cond.B, lit_ok)
+                self.em.Bind(lit_inc)
+                self.em.enc.StepR(masm_x64.StepOp.Inc, masm_x64.Width.W64, masm_x64.Gpr.Rcx)
+                self.em.enc.JmpRelax(lit_loop)
+            } else {
+                self.em.Bind(lit_loop)
+                self.em.enc.AluRR(masm_x64.AluOp.Cmp, masm_x64.Width.W64, masm_x64.Gpr.Rcx, masm_x64.Gpr.R11)
+                self.em.enc.JccRelax(masm_x64.Cond.A, next_anchor)
+                self.em.enc.MovzxRM(masm_x64.Width.W32, masm_x64.Gpr.Rax, masm_x64.Width.W8, masm_x64.Mem.Indexed(RegInput, masm_x64.Gpr.Rcx, masm_x64.Scale.S1, DispZero))
+                self.em.enc.AluRI(masm_x64.AluOp.Cmp, masm_x64.Width.W32, masm_x64.Gpr.Rax, 128)
+                self.em.enc.JccRelax(masm_x64.Cond.B, lit_ok)
+                self.em.enc.StepR(masm_x64.StepOp.Inc, masm_x64.Width.W64, masm_x64.Gpr.Rcx)
+                self.em.enc.JmpRelax(lit_loop)
+            }
+
+            self.em.Bind(lit_ok)
+            self.em.enc.Lea(masm_x64.Width.W64, RegLoc, masm_x64.Mem.Indexed(masm_x64.Gpr.Rcx, masm_x64.Gpr.Rcx, masm_x64.Scale.S1, DispZero))
+            self.em.enc.MovMR(masm_x64.Width.W64, masm_x64.Mem.Plus(RegState, OffStateStartLoc), RegLoc)
+            self.em.enc.JmpRelax(self.pc_labels[Cast[int](self.p.start)])
+
+            self.em.Bind(next_anchor)
+            self.em.enc.Lea(masm_x64.Width.W64, masm_x64.Gpr.Rax, masm_x64.Mem.Plus(masm_x64.Gpr.R11, DispOne))
+            self.em.enc.Lea(masm_x64.Width.W64, masm_x64.Gpr.Rax, masm_x64.Mem.Indexed(masm_x64.Gpr.Rax, masm_x64.Gpr.Rax, masm_x64.Scale.S1, DispZero))
+            self.em.enc.MovMR(masm_x64.Width.W64, masm_x64.Mem.Plus(RegState, OffStateStartLoc), masm_x64.Gpr.Rax)
+            self.em.enc.StepR(masm_x64.StepOp.Inc, masm_x64.Width.W64, masm_x64.Gpr.R10)
+            self.em.enc.MovMR(masm_x64.Width.W64, masm_x64.Mem.Plus(RegState, OffStateScanAt), masm_x64.Gpr.R10)
+            self.em.enc.MovMI(masm_x64.Width.W32, masm_x64.Mem.Plus(RegState, OffStatePhase), PhaseAnchor)
+            self.em.enc.JmpRelax(self.phase_anchor_lbl)
         }
-
-        self.em.Bind(lit_ok)
-        self.em.enc.Lea(masm_x64.Width.W64, RegLoc, masm_x64.Mem.Indexed(masm_x64.Gpr.Rcx, masm_x64.Gpr.Rcx, masm_x64.Scale.S1, DispZero))
-        self.em.enc.MovMR(masm_x64.Width.W64, masm_x64.Mem.Plus(RegState, OffStateStartLoc), RegLoc)
-        self.em.enc.JmpRelax(self.pc_labels[Cast[int](self.p.start)])
-
-        self.em.Bind(next_anchor)
-        self.em.enc.Lea(masm_x64.Width.W64, masm_x64.Gpr.Rax, masm_x64.Mem.Plus(masm_x64.Gpr.R11, DispOne))
-        self.em.enc.Lea(masm_x64.Width.W64, masm_x64.Gpr.Rax, masm_x64.Mem.Indexed(masm_x64.Gpr.Rax, masm_x64.Gpr.Rax, masm_x64.Scale.S1, DispZero))
-        self.em.enc.MovMR(masm_x64.Width.W64, masm_x64.Mem.Plus(RegState, OffStateStartLoc), masm_x64.Gpr.Rax)
-        self.em.enc.StepR(masm_x64.StepOp.Inc, masm_x64.Width.W64, masm_x64.Gpr.R10)
-        self.em.enc.MovMR(masm_x64.Width.W64, masm_x64.Mem.Plus(RegState, OffStateScanAt), masm_x64.Gpr.R10)
-        self.em.enc.MovMI(masm_x64.Width.W32, masm_x64.Mem.Plus(RegState, OffStatePhase), PhaseAnchor)
-        self.em.enc.JmpRelax(self.phase_anchor_lbl)
 
         self.em.Bind(normal_restart)
     }
@@ -717,13 +804,22 @@ RxComp.EmitOpStar(mut self, pc: u32, pc_i: int, ins: regex.Inst): OutOfMemory!vo
         self.em.enc.StepR(masm_x64.StepOp.Inc, masm_x64.Width.W64, masm_x64.Gpr.R10)
         self.em.enc.JmpRelax(loop_break)
     } else if !is_char && (self.p.sets[Cast[int](val)].ascii_lo != 0 || self.p.sets[Cast[int](val)].ascii_hi != 0) {
-        // Tight flat-ASCII byte-index loop for `OpSet` (`[a-zA-Z0-9._%+-]+`, `\d+`, `[^\s]*`, etc.):
-        // unblinds the 128-bit ASCII bitmap ONCE into `rsi`/`rdi`, amortizes `RegBudget`, and uses branchless `cmovae`.
+        // Tight flat-ASCII byte-index loop for `OpSet` (`[a-zA-Z0-9._%+-]+`, `\d+`, `[a-zA-Z]{2,}`, `[^\s]*`, etc.):
+        // specializes single contiguous ASCII ranges (`\d+`) and ASCII letters (`[a-zA-Z]+`) to a single unsigned
+        // range test, otherwise unblinds the 128-bit ASCII bitmap ONCE into `rsi`/`rdi` with an inverted hot loop.
         st := self.p.sets[Cast[int](val)]
-        self.EmitLoadAsciiBitmap(st.ascii_lo, st.ascii_hi, masm_x64.Gpr.Rsi, masm_x64.Gpr.Rdi, masm_x64.Gpr.R9)
+        ascii_range := AsciiContiguousRange(st.ascii_lo, st.ascii_hi, st.len)
+        ascii_letters := ascii_range.IsNone() && IsAsciiLettersOnly(st.ascii_lo, st.ascii_hi, st.len)
+        possessive_pre := self.p.IsPossessiveStarSet(val, ins.y)
+        delim_opt := if !possessive_pre { self.StarFollowingAsciiDelim(ins.y) } else { none }
+        if ascii_range.IsNone() && !ascii_letters {
+            self.EmitLoadAsciiBitmap(st.ascii_lo, st.ascii_hi, masm_x64.Gpr.Rsi, masm_x64.Gpr.Rdi, masm_x64.Gpr.R9)
+        }
 
         ascii_entry := self.em.NewLabel()
         ascii_done := self.em.NewLabel()
+        ascii_delim_seek := self.em.NewLabel()
+        ascii_exit_target := if delim_opt.IsSome() { ascii_delim_seek } else { loop_break }
         ascii_non_ascii := self.em.NewLabel()
         slow_unit := self.em.NewLabel()
         non_ascii_target := if st.len == 0 { loop_break } else { slow_unit }
@@ -762,19 +858,33 @@ RxComp.EmitOpStar(mut self, pc: u32, pc_i: int, ins: regex.Inst): OutOfMemory!vo
         self.em.enc.MovRR(masm_x64.Width.W64, masm_x64.Gpr.R8, masm_x64.Gpr.Rcx)
         self.em.Bind(bud_ok)
 
-        self.em.Bind(loop_top)
         self.em.enc.AluRR(masm_x64.AluOp.Cmp, masm_x64.Width.W64, masm_x64.Gpr.Rcx, masm_x64.Gpr.R8)
         self.em.enc.JccRelax(masm_x64.Cond.Ae, ascii_done)
+        self.em.Bind(loop_top)
         self.em.enc.MovzxRM(masm_x64.Width.W32, masm_x64.Gpr.Rax, masm_x64.Width.W8, masm_x64.Mem.Indexed(RegInput, masm_x64.Gpr.Rcx, masm_x64.Scale.S1, DispZero))
-        self.em.enc.AluRI(masm_x64.AluOp.Cmp, masm_x64.Width.W32, masm_x64.Gpr.Rax, 128)
-        self.em.enc.JccRelax(masm_x64.Cond.Ae, if st.len == 0 { ascii_done } else { ascii_non_ascii })
-        self.em.enc.MovRR(masm_x64.Width.W64, masm_x64.Gpr.R9, masm_x64.Gpr.Rsi)
-        self.em.enc.AluRI(masm_x64.AluOp.Cmp, masm_x64.Width.W32, masm_x64.Gpr.Rax, 64)
-        self.em.enc.CmovRR(masm_x64.Cond.Ae, masm_x64.Width.W64, masm_x64.Gpr.R9, masm_x64.Gpr.Rdi)
-        self.em.enc.BtRR(masm_x64.Width.W64, masm_x64.Gpr.R9, masm_x64.Gpr.Rax)
-        self.em.enc.JccRelax(masm_x64.Cond.Ae, ascii_done)
+        if rng := ascii_range {
+            if rng.lo != 0 {
+                self.em.enc.AluRI(masm_x64.AluOp.Sub, masm_x64.Width.W32, masm_x64.Gpr.Rax, rng.lo)
+            }
+            self.em.enc.AluRI(masm_x64.AluOp.Cmp, masm_x64.Width.W32, masm_x64.Gpr.Rax, rng.span)
+            self.em.enc.JccRelax(masm_x64.Cond.Ae, ascii_done)
+        } else if ascii_letters {
+            self.em.enc.AluRI(masm_x64.AluOp.Or, masm_x64.Width.W32, masm_x64.Gpr.Rax, 32)
+            self.em.enc.AluRI(masm_x64.AluOp.Sub, masm_x64.Width.W32, masm_x64.Gpr.Rax, 97)
+            self.em.enc.AluRI(masm_x64.AluOp.Cmp, masm_x64.Width.W32, masm_x64.Gpr.Rax, 26)
+            self.em.enc.JccRelax(masm_x64.Cond.Ae, ascii_done)
+        } else {
+            self.em.enc.AluRI(masm_x64.AluOp.Cmp, masm_x64.Width.W32, masm_x64.Gpr.Rax, 128)
+            self.em.enc.JccRelax(masm_x64.Cond.Ae, if st.len == 0 { ascii_done } else { ascii_non_ascii })
+            self.em.enc.MovRR(masm_x64.Width.W64, masm_x64.Gpr.R9, masm_x64.Gpr.Rsi)
+            self.em.enc.AluRI(masm_x64.AluOp.Cmp, masm_x64.Width.W32, masm_x64.Gpr.Rax, 64)
+            self.em.enc.CmovRR(masm_x64.Cond.Ae, masm_x64.Width.W64, masm_x64.Gpr.R9, masm_x64.Gpr.Rdi)
+            self.em.enc.BtRR(masm_x64.Width.W64, masm_x64.Gpr.R9, masm_x64.Gpr.Rax)
+            self.em.enc.JccRelax(masm_x64.Cond.Ae, ascii_done)
+        }
         self.em.enc.StepR(masm_x64.StepOp.Inc, masm_x64.Width.W64, masm_x64.Gpr.Rcx)
-        self.em.enc.JmpRelax(loop_top)
+        self.em.enc.AluRR(masm_x64.AluOp.Cmp, masm_x64.Width.W64, masm_x64.Gpr.Rcx, masm_x64.Gpr.R8)
+        self.em.enc.JccRelax(masm_x64.Cond.B, loop_top)
 
         self.em.Bind(ascii_done)
         self.em.enc.MovRR(masm_x64.Width.W64, masm_x64.Gpr.Rdx, masm_x64.Gpr.Rcx)
@@ -783,27 +893,94 @@ RxComp.EmitOpStar(mut self, pc: u32, pc_i: int, ins: regex.Inst): OutOfMemory!vo
         self.em.enc.AluRR(masm_x64.AluOp.Sub, masm_x64.Width.W64, RegBudget, masm_x64.Gpr.Rdx)
         self.em.enc.Lea(masm_x64.Width.W64, RegLoc, masm_x64.Mem.Indexed(masm_x64.Gpr.Rcx, masm_x64.Gpr.Rcx, masm_x64.Scale.S1, DispZero))
         self.em.enc.AluRR(masm_x64.AluOp.Cmp, masm_x64.Width.W64, masm_x64.Gpr.Rcx, masm_x64.Gpr.R8)
-        self.em.enc.JccRelax(masm_x64.Cond.B, loop_break)
+        self.em.enc.JccRelax(masm_x64.Cond.B, ascii_exit_target)
         // Reached `r8`: check if budget ran out before EOF / max_cnt and the next character matches.
         self.em.enc.AluRR(masm_x64.AluOp.Cmp, masm_x64.Width.W64, masm_x64.Gpr.Rcx, RegLen)
-        self.em.enc.JccRelax(masm_x64.Cond.Ae, loop_break)
+        self.em.enc.JccRelax(masm_x64.Cond.Ae, ascii_exit_target)
         if !unbounded {
             self.em.enc.MovImm64(masm_x64.Gpr.Rax, i64(max_cnt))
             self.em.enc.AluRR(masm_x64.AluOp.Cmp, masm_x64.Width.W64, masm_x64.Gpr.R10, masm_x64.Gpr.Rax)
-            self.em.enc.JccRelax(masm_x64.Cond.Ae, loop_break)
+            self.em.enc.JccRelax(masm_x64.Cond.Ae, ascii_exit_target)
         }
         self.em.enc.MovzxRM(masm_x64.Width.W32, masm_x64.Gpr.Rax, masm_x64.Width.W8, masm_x64.Mem.Indexed(RegInput, masm_x64.Gpr.Rcx, masm_x64.Scale.S1, DispZero))
-        self.em.enc.AluRI(masm_x64.AluOp.Cmp, masm_x64.Width.W32, masm_x64.Gpr.Rax, 128)
-        self.em.enc.JccRelax(masm_x64.Cond.Ae, non_ascii_target)
-        self.em.enc.MovRR(masm_x64.Width.W64, masm_x64.Gpr.R9, masm_x64.Gpr.Rsi)
-        self.em.enc.AluRI(masm_x64.AluOp.Cmp, masm_x64.Width.W32, masm_x64.Gpr.Rax, 64)
-        self.em.enc.CmovRR(masm_x64.Cond.Ae, masm_x64.Width.W64, masm_x64.Gpr.R9, masm_x64.Gpr.Rdi)
-        self.em.enc.BtRR(masm_x64.Width.W64, masm_x64.Gpr.R9, masm_x64.Gpr.Rax)
-        self.em.enc.JccRelax(masm_x64.Cond.Ae, loop_break)
+        if rng := ascii_range {
+            if rng.lo != 0 {
+                self.em.enc.AluRI(masm_x64.AluOp.Sub, masm_x64.Width.W32, masm_x64.Gpr.Rax, rng.lo)
+            }
+            self.em.enc.AluRI(masm_x64.AluOp.Cmp, masm_x64.Width.W32, masm_x64.Gpr.Rax, rng.span)
+            self.em.enc.JccRelax(masm_x64.Cond.Ae, ascii_exit_target)
+        } else if ascii_letters {
+            self.em.enc.AluRI(masm_x64.AluOp.Or, masm_x64.Width.W32, masm_x64.Gpr.Rax, 32)
+            self.em.enc.AluRI(masm_x64.AluOp.Sub, masm_x64.Width.W32, masm_x64.Gpr.Rax, 97)
+            self.em.enc.AluRI(masm_x64.AluOp.Cmp, masm_x64.Width.W32, masm_x64.Gpr.Rax, 26)
+            self.em.enc.JccRelax(masm_x64.Cond.Ae, ascii_exit_target)
+        } else {
+            self.em.enc.AluRI(masm_x64.AluOp.Cmp, masm_x64.Width.W32, masm_x64.Gpr.Rax, 128)
+            self.em.enc.JccRelax(masm_x64.Cond.Ae, non_ascii_target)
+            self.em.enc.MovRR(masm_x64.Width.W64, masm_x64.Gpr.R9, masm_x64.Gpr.Rsi)
+            self.em.enc.AluRI(masm_x64.AluOp.Cmp, masm_x64.Width.W32, masm_x64.Gpr.Rax, 64)
+            self.em.enc.CmovRR(masm_x64.Cond.Ae, masm_x64.Width.W64, masm_x64.Gpr.R9, masm_x64.Gpr.Rdi)
+            self.em.enc.BtRR(masm_x64.Width.W64, masm_x64.Gpr.R9, masm_x64.Gpr.Rax)
+            self.em.enc.JccRelax(masm_x64.Cond.Ae, ascii_exit_target)
+        }
         self.em.EmitPollCheck(star_budget, star_budget, false)
         self.em.enc.AluRI(masm_x64.AluOp.Add, masm_x64.Width.W64, RegLoc, DispTwo)
         self.em.enc.StepR(masm_x64.StepOp.Inc, masm_x64.Width.W64, masm_x64.Gpr.R10)
         self.em.enc.JmpRelax(ascii_entry)
+
+        if delim := delim_opt {
+            // : fast-seek backward inside the just-scanned ASCII run to the rightmost `delim` before pushing `KindGive`
+            // (eliminates `OpFail`/`KindGive`/`pc_dispatch` churn on patterns like `([a-zA-Z0-9.-]+)\.`).
+            delim_scan := self.em.NewLabel()
+            delim_loop := self.em.NewLabel()
+            delim_miss := self.em.NewLabel()
+            delim_found := self.em.NewLabel()
+            self.em.Bind(ascii_delim_seek)
+            if min_cnt > 0 {
+                self.em.enc.MovImm64(masm_x64.Gpr.Rax, i64(min_cnt))
+                self.em.enc.AluRR(masm_x64.AluOp.Cmp, masm_x64.Width.W64, masm_x64.Gpr.R10, masm_x64.Gpr.Rax)
+                self.em.enc.JccRelax(masm_x64.Cond.B, self.pc_labels[0])
+            }
+            self.em.enc.AluRR(masm_x64.AluOp.Cmp, masm_x64.Width.W64, masm_x64.Gpr.Rcx, RegLen)
+            self.em.enc.JccRelax(masm_x64.Cond.Ae, delim_scan)
+            self.em.enc.AluMI(masm_x64.AluOp.Cmp, masm_x64.Width.W8, masm_x64.Mem.Indexed(RegInput, masm_x64.Gpr.Rcx, masm_x64.Scale.S1, DispZero), i32(delim))
+            self.em.enc.JccRelax(masm_x64.Cond.E, loop_break)
+
+            self.em.Bind(delim_scan)
+            self.em.enc.MovRR(masm_x64.Width.W64, masm_x64.Gpr.R8, masm_x64.Gpr.R10)
+            if min_cnt > 0 {
+                self.em.enc.AluRR(masm_x64.AluOp.Sub, masm_x64.Width.W64, masm_x64.Gpr.R8, masm_x64.Gpr.Rax)
+            }
+            self.em.enc.MovRR(masm_x64.Width.W64, masm_x64.Gpr.R9, masm_x64.Gpr.Rcx)
+            self.em.enc.AluRR(masm_x64.AluOp.Sub, masm_x64.Width.W64, masm_x64.Gpr.R9, masm_x64.Gpr.R11)
+            self.em.enc.AluRR(masm_x64.AluOp.Cmp, masm_x64.Width.W64, masm_x64.Gpr.R8, masm_x64.Gpr.R9)
+            self.em.enc.CmovRR(masm_x64.Cond.A, masm_x64.Width.W64, masm_x64.Gpr.R8, masm_x64.Gpr.R9)
+            self.em.enc.TestRR(masm_x64.Width.W64, masm_x64.Gpr.R8, masm_x64.Gpr.R8)
+            self.em.enc.JccRelax(masm_x64.Cond.E, delim_miss)
+
+            self.em.Bind(delim_loop)
+            self.em.enc.StepR(masm_x64.StepOp.Dec, masm_x64.Width.W64, masm_x64.Gpr.Rcx)
+            self.em.enc.StepR(masm_x64.StepOp.Dec, masm_x64.Width.W64, masm_x64.Gpr.R10)
+            self.em.enc.AluMI(masm_x64.AluOp.Cmp, masm_x64.Width.W8, masm_x64.Mem.Indexed(RegInput, masm_x64.Gpr.Rcx, masm_x64.Scale.S1, DispZero), i32(delim))
+            self.em.enc.JccRelax(masm_x64.Cond.E, delim_found)
+            self.em.enc.StepR(masm_x64.StepOp.Dec, masm_x64.Width.W64, masm_x64.Gpr.R8)
+            self.em.enc.JccRelax(masm_x64.Cond.Ne, delim_loop)
+
+            self.em.Bind(delim_miss)
+            self.em.enc.Lea(masm_x64.Width.W64, RegLoc, masm_x64.Mem.Indexed(masm_x64.Gpr.Rcx, masm_x64.Gpr.Rcx, masm_x64.Scale.S1, DispZero))
+            if min_cnt > 0 {
+                self.em.enc.AluRR(masm_x64.AluOp.Cmp, masm_x64.Width.W64, masm_x64.Gpr.R10, masm_x64.Gpr.Rax)
+                self.em.enc.JccRelax(masm_x64.Cond.Be, self.pc_labels[0])
+            } else {
+                self.em.enc.TestRR(masm_x64.Width.W64, masm_x64.Gpr.R10, masm_x64.Gpr.R10)
+                self.em.enc.JccRelax(masm_x64.Cond.E, self.pc_labels[0])
+            }
+            self.em.enc.JmpRelax(loop_break)
+
+            self.em.Bind(delim_found)
+            self.em.enc.Lea(masm_x64.Width.W64, RegLoc, masm_x64.Mem.Indexed(masm_x64.Gpr.Rcx, masm_x64.Gpr.Rcx, masm_x64.Scale.S1, DispZero))
+            self.em.enc.JmpRelax(loop_break)
+        }
 
         if st.len > 0 {
             self.em.Bind(ascii_non_ascii)
@@ -1011,6 +1188,139 @@ RxComp.EmitOpLookEnd(mut self, ins: regex.Inst) {
         self.em.enc.MovMR(masm_x64.Width.W64, masm_x64.Mem.Plus(RegState, OffStateStackTop), masm_x64.Gpr.Rsi)
         self.em.enc.JmpRelax(self.pc_labels[0])
     }
+}
+
+// Returns `(lo, span)` (`span = hi - lo + 1`) when pure-ASCII set (`set_len == 0`) is a single contiguous
+// byte range `[lo..=hi]` in `0..128` (e.g. `\d` = `'0'..'9'`, `[a-z]`, `[A-Z]`).
+AsciiContiguousRange(ascii_lo: u64, ascii_hi: u64, set_len: u32): ?(lo: i32, span: i32) {
+    if set_len != 0 {
+        return none
+    }
+    var lo := -1
+    var hi := -1
+    var seen_gap := false
+    for b in 0..128 {
+        word := if b < 64 { ascii_lo } else { ascii_hi }
+        bit := (word >> Cast[u64](b & 63)) & 1
+        if bit != 0 {
+            if seen_gap {
+                return none
+            }
+            if lo < 0 {
+                lo = b
+            }
+            hi = b
+        } else if lo >= 0 {
+            seen_gap = true
+        }
+    }
+    if lo < 0 {
+        return none
+    }
+    return some((lo: Trunc[i32](lo), span: Trunc[i32](hi - lo + 1)))
+}
+
+// True when pure-ASCII set (`set_len == 0`) is exactly `[A-Za-z]`.
+IsAsciiLettersOnly(ascii_lo: u64, ascii_hi: u64, set_len: u32): bool {
+    letters_hi: u64 = (u64(0x03FF_FFFF) << 1) | (u64(0x03FF_FFFF) << 33)
+    return set_len == 0 && ascii_lo == 0 && ascii_hi == letters_hi
+}
+
+// Returns the exact ASCII delimiter byte when `pc0` leads through `0..4` `OpSave`/`OpJmp` hops directly to
+// a forward `OpChar(ch)` (`ch < 128`, non-letter when `ignore_case` is set), or `none`.
+RxComp.StarFollowingAsciiDelim(&self, pc0: u32): ?u8 {
+    var cur := pc0
+    for _ in 0..4 {
+        if Cast[int](cur) >= self.p.insts.Len() {
+            return none
+        }
+        ins := self.p.insts[Cast[int](cur)]
+        if ins.op == regex.OpSave {
+            cur = ins.y
+            continue
+        }
+        if ins.op == regex.OpJmp {
+            cur = ins.x
+            continue
+        }
+        if ins.op == regex.OpChar && ins.x < 128 {
+            ch := Trunc[u8](ins.x)
+            if self.p.flags.ignore_case && ((ch | 0x20) >= 0x61 && (ch | 0x20) <= 0x7A) {
+                return none
+            }
+            return some(ch)
+        }
+        return none
+    }
+    return none
+}
+
+// True when execution from `pc0` is guaranteed to reach `OpMatch` (never failing back to an enclosing choice).
+RxComp.BranchAlwaysMatches(&self, pc0: u32, depth: int): bool {
+    if depth <= 0 {
+        return false
+    }
+    var cur := pc0
+    for _ in 0..12 {
+        if Cast[int](cur) >= self.p.insts.Len() {
+            return false
+        }
+        ins := self.p.insts[Cast[int](cur)]
+        if ins.op == regex.OpMatch {
+            return true
+        }
+        if ins.op == regex.OpSave {
+            cur = ins.y
+            continue
+        }
+        if ins.op == regex.OpJmp {
+            cur = ins.x
+            continue
+        }
+        if ins.op == regex.OpStar {
+            info := Cast[int](ins.x)
+            if self.p.pool[info + PoolStarMin] == 0 {
+                cur = ins.y
+                continue
+            }
+            return false
+        }
+        if ins.op == regex.OpSplit {
+            return self.BranchAlwaysMatches(ins.x, depth - 1) || self.BranchAlwaysMatches(ins.y, depth - 1)
+        }
+        return false
+    }
+    return false
+}
+
+// If `pc0` begins with `0..2` `OpSave`/`OpJmp` hops then a forward ASCII `OpChar(ch)` (non-letter if `ignore_case`),
+// returns `(ch, always_matches)` where `always_matches` is true iff the continuation after `OpChar(ch)` is
+// guaranteed to reach `OpMatch` (cannot fail back to an enclosing `OpSplit`).
+RxComp.SplitGuardAsciiChar(&self, pc0: u32): ?(ch: u8, always_matches: bool) {
+    var cur := pc0
+    for _ in 0..3 {
+        if Cast[int](cur) >= self.p.insts.Len() {
+            return none
+        }
+        ins := self.p.insts[Cast[int](cur)]
+        if ins.op == regex.OpSave {
+            cur = ins.y
+            continue
+        }
+        if ins.op == regex.OpJmp {
+            cur = ins.x
+            continue
+        }
+        if ins.op == regex.OpChar && ins.x < 128 {
+            ch := Trunc[u8](ins.x)
+            if self.p.flags.ignore_case && ((ch | 0x20) >= 0x61 && (ch | 0x20) <= 0x7A) {
+                return none
+            }
+            return some((ch: ch, always_matches: self.BranchAlwaysMatches(ins.y, 3)))
+        }
+        return none
+    }
+    return none
 }
 
 // Emits out-of-line yield stubs for per-instruction `Budget`/`Interrupted`/`StackFull` returns.

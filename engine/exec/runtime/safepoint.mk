@@ -1,12 +1,3 @@
-// Why: nursery collections, incremental old-space work, cleanup draining, and native-root
-// updates must execute only at points where every live heap reference is discoverable.
-// What: AgentRoots, Range* constants, SnapshotRootScope, WriteBackRootScope,
-// DrainPendingCleanups, EnqueueJob, RequestFullCollection, NotifyMemoryPressure,
-// SnapshotEnvNativeRoots, RunPublishStep3, CollectNursery, LiveHeliosCollectSpec,
-// CollectNurseryWithLiveHelios, Safepoint, and CollectionCount.
-// How: enumerates all agent, peer-realm, job, RootScope, and native-frame root ranges as
-// a Halo RootSource and writes relocated words back after collection.
-
 import oct_base.sync
 import oct_heap.barrier
 import oct_heap.cx
@@ -19,8 +10,15 @@ import oct_object.shape
 import oct_platform.vm
 import stdrt = std.runtime
 
+// The frame loop's one safepoint ( (2); 02 AL3, NU2, RT1): an allocation reached from Mk code only requests a
+// nursery collection (oct_heap.halo's request.mk), and the top of `RunIn`'s loop (drive.mk) runs it. There no value
+// word is live outside the VM stack, `cx.pending`, and `Env.root_scope` .
+// Ray's loop back-edge polls (C4) and generated code's polls reach it by returning to the frame loop. Evacuation
+// slices, marking assists, public-large sweep under coordinator-held `PubPhaseSweeping`, and pause-based adaptive
+// nursery sizing (`L2-23`) all run at this same safepoint.
+
 /// The agent's root holders that oct_exec.runtime reaches (RT1), as the collector's one `RootSource`, one range per
-/// holder: primary realm intrinsics/globals/script scope, microtask queue, agent-local
+/// holder ( (3), , ): primary realm intrinsics/globals/script scope, microtask queue, agent-local
 /// shape prototypes, WK5 KeptObjects, import cells, primary intrinsics, isolated cache keys, agent-pinned roots,
 /// all secondary peer realms' intrinsics/globals/script scopes, `Env.global_object`, and `Env.root_scope` shadow stack.
 export view struct AgentRoots {
@@ -37,33 +35,33 @@ export view struct AgentRoots {
 export const RangeIntrinsics: u32 = 0
 /// Range 1: the microtask queue's jobs, by queue position; its length changes as the queue grows and drains.
 export const RangeJobs: u32 = 1
-/// Range 2: the primary realm's global object dictionary of property cells, by slot.
+/// Range 2: the primary realm's global object dictionary of property cells, by slot ( (4)).
 export const RangeGlobalDict: u32 = 2
-/// Range 3: the primary realm's script scope declarative cells, by slot.
+/// Range 3: the primary realm's script scope declarative cells, by slot ( (4)).
 export const RangeScriptScope: u32 = 3
-/// Range 4: agent-local shapes' prototype fields, a full-scope (marking) root only.
+/// Range 4: agent-local shapes' prototype fields, a full-scope (marking) root only ( (2)).
 export const RangeShapeProtos: u32 = 4
 /// Range 5: WK5 KeptObjects strong root list, cleared at the end of each job.
 export const RangeKeptObjects: u32 = 5
-/// Range 6: agent-private import-cell table values.
+/// Range 6: agent-private import-cell table values (`04-agents.md` 4, `A10`).
 export const RangeImportCells: u32 = 6
-/// Range 7: primary-realm intrinsics table.
+/// Range 7: primary-realm intrinsics table (`04-agents.md` 3, `A47`).
 export const RangePrimaryIntrinsics: u32 = 7
 /// Range 8: agent-private `isolated(f)` identity cache keys (`A11`).
 export const RangeIsolatedCacheKeys: u32 = 8
-/// Range 9: strongly-pinned agent roots (`octavian:agents` namespace, pending `call` promises).
+/// Range 9: strongly-pinned agent roots (`octavian:agents` namespace, pending `call` promises) (`L6-08`).
 export const RangeAgentPinned: u32 = 9
-/// Range 10: all secondary peer realms' (`peers[1..]`) intrinsics.
+/// Range 10: all secondary peer realms' (`peers[1..]`) intrinsics .
 export const RangePeerIntrinsics: u32 = 10
-/// Range 11: all secondary peer realms' (`peers[1..]`) global dictionaries.
+/// Range 11: all secondary peer realms' (`peers[1..]`) global dictionaries .
 export const RangePeerGlobalDict: u32 = 11
-/// Range 12: all secondary peer realms' (`peers[1..]`) script scopes.
+/// Range 12: all secondary peer realms' (`peers[1..]`) script scopes .
 export const RangePeerScriptScope: u32 = 12
-/// Range 13: `Env.global_object` JS backing global object word.
+/// Range 13: `Env.global_object` JS backing global object word .
 export const RangeEnvGlobalObj: u32 = 13
-/// Range 14: `Env.root_scope` (`std.runtime.RootScope`) exact shadow-stack handle slots.
+/// Range 14: `Env.root_scope` (`std.runtime.RootScope`) exact shadow-stack handle slots .
 export const RangeRootScope: u32 = 14
-/// Range 15: snapshotted live native Helios stack-map GC root words across `cx.entry_top`.
+/// Range 15: snapshotted live native Helios stack-map GC root words across `cx.entry_top` .
 export const RangeNativeRoots: u32 = 15
 /// The number of ranges.
 const AgentRangeCount: u32 = 16
@@ -101,7 +99,7 @@ export AgentRoots.OfFull(
     )
 }
 
-/// Builds a complete `AgentRoots` covering `global_obj`, `rs_buf` (`Env.root_scope`), and `native_buf` (live native Helios stack roots).
+/// Builds a complete `AgentRoots` covering `global_obj`, `rs_buf` (`Env.root_scope`), and `native_buf` (live native Helios stack roots; ).
 export AgentRoots.OfFullWithNative(
     r: mut realm.Realm,
     jobs: mut JobQueue,
@@ -579,7 +577,7 @@ export EnqueueJob(env: mut Env, job: word.Value): OutOfMemory!void {
     }
 }
 
-/// The root source covers all owned realms (`peers[0..PeerCount]`) and the owning agent's shape catalogue.
+/// The root source covers all owned realms (`peers[0..PeerCount]`) and the owning agent's shape catalogue .
 OldSpaceEnabled(env: &Env): bool {
     if !env.s.nursery.Attached() {
         return false
@@ -605,10 +603,10 @@ export NotifyMemoryPressure(env: &Env) {
     }
 }
 
-/// Takes the cheap nursery check first, then checks OS1 and any in-flight old work on attached agents.
+/// Takes the cheap nursery check first, then checks OS1 (old + private large) and any in-flight old work on attached agents.
 SafepointDue(env: &Env): bool {
     return halo.CollectionDue(&*env.s.agent_cx) || (OldSpaceEnabled(env) && barrier.MayCollect(&*env.s.agent_cx) &&
-        (env.cycle.FullRequested() || env.cycle.Phase() != halo.PhaseIdle || env.cycle.Due(&*env.s.old, env.s.agent_cx.stress)))
+        (env.cycle.FullRequested() || env.cycle.Phase() != halo.PhaseIdle || env.cycle.DueWithLarge(&*env.s.old, some(&*env.s.large), env.s.agent_cx.stress)))
 }
 
 /// PC6: Sweeps this agent's unmarked public large cells ONLY while the public coordinator holds
@@ -628,7 +626,7 @@ SweepPublicLargeIfDue(env: mut Env) {
     }
 }
 
-/// Snapshots live native Helios stack-map roots across `cx.entry_top` into `out`.
+/// Snapshots live native Helios stack-map roots across `cx.entry_top` into `out` .
 export SnapshotEnvNativeRoots(env: &Env, out: mut List[u64]): bool {
     out.Clear()
     if env.s.agent_cx.entry_top == 0 {
@@ -678,7 +676,7 @@ RunPublishStep3Inner(
 }
 
 /// Runs H7 `PublishStep3` over `env` with full root coverage (`Env.root_scope`, `Env.global_object`, live native
-/// Helios frames, and all peer realms), aborting before collection on OOM/broken native chain and writing back relocated roots.
+/// Helios frames, and all peer realms), aborting before collection on OOM/broken native chain and writing back relocated roots (`B-5`, ).
 export RunPublishStep3(
     sc: &Arena,
     env: mut Env,
@@ -736,7 +734,7 @@ CollectNurseryInner(sc: &Arena, env: mut Env, rs_buf: mut List[u64], native_buf:
 
 /// Runs a moving nursery collection over `env` with full root coverage (`Env.root_scope`, `Env.global_object`,
 /// live native Helios frames across `cx.entry_top`, and all peer realms), aborting before collection on snapshot failure
-/// and writing back relocated roots.
+/// and writing back relocated roots (`B-5`, ).
 export CollectNursery(sc: &Arena, env: mut Env): halo.CannotCollect!halo.CollectStats {
     var rs_buf := List[u64].New(sc)
     defer {
@@ -856,7 +854,7 @@ RunSafepointCollect(sc: &Arena, env: mut Env, rs_buf: mut List[u64], native_buf:
     var r := halo.NurseryRoots[AgentRoots](vs: mut *env.vs, code_table: &*env.code, source: mut src, trusted_rem: mut *env.trusted_rem)
     if old_enabled && (p.cycle.FullRequested() || phase_before == halo.PhaseEvacuating) {
         _ = env.s.nursery.OldSpaceAtSafepoint(sc, mut p, mut r)
-    } else if old_enabled && phase_before == halo.PhaseIdle && p.cycle.Due(&*p.old, p.agent_cx.stress) {
+    } else if old_enabled && phase_before == halo.PhaseIdle && p.cycle.DueWithLarge(&*p.old, some(&*p.large), p.agent_cx.stress) {
         // The start pause's promoting collection also services a pending nursery request.
         _ = env.s.nursery.DriveOldSpace(sc, mut p, mut r)
     } else {
@@ -867,7 +865,7 @@ RunSafepointCollect(sc: &Arena, env: mut Env, rs_buf: mut List[u64], native_buf:
     }
 }
 
-/// The frame loop's collection safepoint. The nursery, old space, secondary realms,
+/// The frame loop's collection safepoint ( (2), (6), ). The nursery, OS1, OS11, secondary realms,
 /// `Env.global_object`, `Env.root_scope`, and live native Helios stack roots share the agent's roots.
 export Safepoint(env: mut Env) {
     if !env.pk.Pairs(&*env.s.agent_cx) {
@@ -920,13 +918,17 @@ export Safepoint(env: mut Env) {
     // Also sweep public large cells if coordinator entered PubPhaseSweeping during this safepoint.
     SweepPublicLargeIfDue(env)
 
-    // Feed measured nursery pause duration into pause-based adaptive nursery sizing (< 1 ms p99).
+    // L2-23 / NU1: feed measured nursery pause duration + survival metrics into pause-based adaptive nursery sizing (< 1 ms p99).
     if env.s.nursery.CollectionCount() != before {
         if t0 := t0_ns {
             if clk := env.clock {
                 if t1 := clk.NowEpochNs() {
                     if t1 >= t0 {
-                        env.s.nursery.AdaptForPause(Cast[u64](t1 - t0))
+                        env.s.nursery.AdaptForPause(
+                            Cast[u64](t1 - t0),
+                            env.s.nursery.LastSurvivedBytes(),
+                            env.s.nursery.LastSurvivalPerMille(),
+                        )
                     }
                 }
             }

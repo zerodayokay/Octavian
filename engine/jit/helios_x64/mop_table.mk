@@ -1,8 +1,5 @@
-// Why: stores the complete metadata row for every MopX64 opcode in a separate file
-// for modularity without bloating the opcode enum and flag declarations.
-// What: MopTable, MopInfoOf, MopInfoOfTag, and MopFromName.
-// How: defines one MopInfo entry per MopX64 variant in exact tag order so lookups by
-// opcode tag are direct array reads.
+// The x86-64 opcode metadata table of Helios's machine form (split from `mop_x64.mk` for modularity; engine docs
+// 3.4, 5.13, 6.10, 6.11). Every row's position matches `MopX64`'s tag (`MopTable[int(u16(op))].op == op`).
 
 const MopW: u8 = 1
 const MopF: u8 = 2
@@ -324,5 +321,7 @@ export const MopTable: [MopCount]MopInfo = [
     MopRow(MopX64.AtomicMacro, "AtomicMacro", MopShape.Var, MopImm.Value, MopFeature.Base, MopW | MopM),
     MopRow(MopX64.MemMacro, "MemMacro", MopShape.Var, MopImm.Value, MopFeature.Base, MopW | MopM),
     MopRow(MopX64.VecMacro, "VecMacro", MopShape.Var, MopImm.Value, MopFeature.Base, MopW | MopM),
+    MopRow(MopX64.LoadPropPoly, "LoadPropPoly", MopShape.Var, MopImm.Value, MopFeature.Base, MopW | MopM),
+    MopRow(MopX64.LoadPropMega, "LoadPropMega", MopShape.Var, MopImm.Value, MopFeature.Base, MopW | MopM),
     MopRow(MopX64.Nop, "Nop", MopShape.None, MopImm.None, MopFeature.Base, 0),
 ]

@@ -1,30 +1,26 @@
-// Why: Unrolls small counted call-free innermost loops by 2x or 4x with an explicit remainder loop and per-copy deoptimization frame states.
-// What: `LoptUnroll` (`New`, `NewWithSkipBlocks`, `Unrolled`, `Factors`, `SteppedPass`).
-// How: Selects factor 4 when four copies stay near `LoptUnrollTarget` (40 nodes) else 2 up to `LoptUnrollLimit` (50 nodes), clones a remainder loop behind a split exit block, doubles the main body, and rewrites the header test in 64-bit arithmetic to guard `f` remaining iterations without overflow.
-
-// Loop unrolling: a counted innermost loop whose body is at most 50 placed
+// Loop unrolling (engine docs 6.9's last row; L7-11): a counted innermost loop whose body is at most 50 placed
 // nodes and holds no call is unrolled by 2 or 4 (targets: 4 when four copies stay within about 40 nodes, else 2),
 // the original loop kept as the remainder loop; each copy's exits get frame states from that copy's values, so an
 // exit in copy k resumes iteration k.
-
+//
 // Counted: a basic induction variable `i` (iv.mk) of Int32 representation whose exit test, `i cmp n` on the phi
 // itself with `cmp` one of `<`, `<=` stepping up or `>`, `>=` stepping down, is the header's `Branch` and the loop's
 // only exit edge; one latch ending in a `Jump`; and a header whose other nodes are pure, reads or checks, so running
 // them once more on the way into the remainder loop changes nothing. OCTAVIAN: "no call" is read as no `Call` node other
 // than the back-edge `Poll`, which every loop has (CT11.2; status: question Q3); each copy keeps its poll.
-
+//
 // The transformation, for factor f and step c:
-
-//   1. Remainder: R = `CloneLoop` of the loop as an independent copy, its exits going to the loop's exit block E.
-//      The header's exit edge is split by a block D, which gets one phi per header phi and jumps to R's header,
-//      whose phis read D's on that edge. So the loop now leaves through D into R, and R into E.
-//   2. Doubling, once for f = 2, twice for f = 4: C = `CloneLoop` of the loop with its back-edges sent to the header;
-//      the latch's edge moves from the header to C's header, whose phis get the latch's values; C's copy of the
-//      header test becomes a `Jump` to the body. The body is now two copies, one test.
-//   3. The header's test becomes "f iterations remain": `i + (f - 1) c cmp n`, computed exactly in Word64 (int32
-//      operands sign-extended, the signed compare by flipping bit 63), so it never wraps. When it fails, D carries
-//      the values into R, which runs the last iterations (fewer than f) with the original test.
-
+//
+// 1. Remainder: R = `CloneLoop` of the loop as an independent copy, its exits going to the loop's exit block E.
+// The header's exit edge is split by a block D, which gets one phi per header phi and jumps to R's header,
+// whose phis read D's on that edge. So the loop now leaves through D into R, and R into E.
+// 2. Doubling, once for f = 2, twice for f = 4: C = `CloneLoop` of the loop with its back-edges sent to the header;
+// the latch's edge moves from the header to C's header, whose phis get the latch's values; C's copy of the
+// header test becomes a `Jump` to the body. The body is now two copies, one test.
+// 3. The header's test becomes "f iterations remain": `i + (f - 1) c cmp n`, computed exactly in Word64 (int32
+// operands sign-extended, the signed compare by flipping bit 63), so it never wraps. When it fails, D carries
+// the values into R, which runs the last iterations (fewer than f) with the original test.
+//
 // Inside the unrolled loop every intermediate value is between i and n, so each copy's own `i + c` is exact; every
 // copy's checks and exits keep their frame states, mapped by `CloneLoop` to that copy's values. Unit of step budget:
 // one candidate loop; the loop facts are rebuilt after each clone, and an unrolled loop ends the step.
@@ -124,6 +120,8 @@ struct LoptUnrollPlan {
     preheader: helios_ir.BlockId
     // True when `bound` is guaranteed >= -2^31 + (factor - 1) * step (so `bound - span` never underflows i32).
     bound_nonneg: bool
+    // True when intermediate unrolled copies drop redundant cloned `Op.Poll` nodes (keeping 1 latch `Poll`; ).
+    drop_inner_polls: bool
     cmp: helios_ir.CmpCode
     // The header's successor that stays in the loop.
     stay: u32
@@ -162,7 +160,8 @@ LoptCountedPlan(g: &helios_ir.Graph, f: &LoptFacts, l: LoopId): ?LoptUnrollPlan 
         return none
     }
     size := LoptBodySize(g, tree, l)
-    if size > LoptUnrollLimit || LoptEffectsOf(g, tree, l).calls {
+    eff := LoptEffectsOf(g, tree, l)
+    if size > LoptUnrollLimit || eff.calls {
         return none
     }
     h := lp.header
@@ -195,9 +194,11 @@ LoptCountedPlan(g: &helios_ir.Graph, f: &LoptFacts, l: LoopId): ?LoptUnrollPlan 
         if !up && !down {
             continue
         }
-        factor := if size * 4 <= LoptUnrollTarget { 4 } else { 2 }
+        target := if eff.has_poll && !eff.has_string_concat { 40 } else { LoptUnrollTarget }
+        factor := if size * 4 <= target { 4 } else { 2 }
+        drop_inner_polls := factor == 4 || eff.has_string_concat
         bn := up && iv.cmp == helios_ir.CmpCode.Lt && iv.step == 1 && LoptIsNonNegChunkBound(g, f, l, iv.phi, iv.start, iv.bound)
-        return some(LoptUnrollPlan(factor: factor, phi: iv.phi, step: iv.step, bound: iv.bound, start: iv.start, preheader: lp.preheader, bound_nonneg: bn, cmp: iv.cmp, stay: iv.stay))
+        return some(LoptUnrollPlan(factor: factor, phi: iv.phi, step: iv.step, bound: iv.bound, start: iv.start, preheader: lp.preheader, bound_nonneg: bn, drop_inner_polls: drop_inner_polls, cmp: iv.cmp, stay: iv.stay))
     }
     return none
 }
@@ -221,7 +222,7 @@ LoptUnroll.Unroll(mut self, g: mut helios_ir.Graph, h: helios_ir.BlockId, plan: 
     try self.AddRemainder(g, h, plan.stay)
     var copies := 1
     for copies < plan.factor {
-        try self.Double(g, h, plan.stay)
+        try self.Double(g, h, plan.stay, plan.drop_inner_polls)
         copies *= 2
     }
     try LoptRemainTest(g, h, plan)
@@ -246,7 +247,9 @@ LoptUnroll.AddRemainder(mut self, g: mut helios_ir.Graph, h: helios_ir.BlockId, 
 }
 
 // Step 2: one doubling of the loop headed by `h`: a copy C after the body, C's header test folded.
-LoptUnroll.Double(mut self, g: mut helios_ir.Graph, h: helios_ir.BlockId, stay: u32): layout.CompileError!void {
+// When `drop_inner_polls` holds , drops cloned intermediate `Op.Poll` nodes from the earlier half so only
+// the final latch `Poll` runs once per unrolled iteration.
+LoptUnroll.Double(mut self, g: mut helios_ir.Graph, h: helios_ir.BlockId, stay: u32, drop_inner_polls: bool): layout.CompileError!void {
     try self.Refresh(&*g)
     l := LoptLoopOf(&*g, &self.facts.tree, h)
     if l == NoLoop || self.facts.tree.Latches(l).Len() != 1 {
@@ -255,6 +258,18 @@ LoptUnroll.Double(mut self, g: mut helios_ir.Graph, h: helios_ir.BlockId, stay: 
     x := self.facts.tree.Latches(l)[0]
     try LoptSaveEdge(&*g, x, h, mut self.vals)
     c := try CloneLoop(g, &self.facts.tree, l, h, self.arena)
+    if drop_inner_polls {
+        for b in self.facts.tree.Body(l) {
+            var n := g.First(b)
+            for n != helios_ir.NoNode {
+                nxt := g.Next(n)
+                if g.Op(n) == helios_ir.Op.Poll {
+                    try g.Remove(n)
+                }
+                n = nxt
+            }
+        }
+    }
     ch := c.Header()
     _ = try g.SetJump(x, ch)
     try LoptFillEdge(g, x, ch, self.vals.Items())

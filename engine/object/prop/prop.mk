@@ -1,7 +1,3 @@
-// Why: own named-property lookup, mutation, overflow growth, and own-key hash-table construction sit between shapes and exotic wrappers.
-// What: PropKey, KeySource, CellsOf, ObjectView, ViewObject, OverflowOf, OverflowSize, LoadSlot, StoreSlot, OverflowGrowth, AllocOverflow, InstallOverflow, GetOwnProperty, IsExoticGet, SetOwnValue, DictionaryVersion, and Layer.
-// How: provides KeySource-generic lookups over both fast shapes (lazily building own-key tables with cached hashes) and dictionary overflow tables.
-
 import cell
 import elements
 import oct_heap.cage
@@ -11,14 +7,13 @@ import oct_platform.vm
 import shape
 import string
 import symbol
-import tuning
 
 /// Layer witness for workspace dependency checks.
 export Layer(): int {
     return 1 + shape.Layer() + string.Layer() + symbol.Layer() + elements.Layer()
 }
 
-/// A property key: a String- or Symbol-tagged reference to an atom or a symbol, and its cached hash.
+/// A property key: a String- or Symbol-tagged reference to an atom or a symbol , and its cached hash (HS1).
 export struct PropKey {
     /// The key's value word; its cage index is what a shape descriptor holds (S13).
     export word: word.Value
@@ -36,9 +31,9 @@ export PropKey.Index(&self): u32 {
 
 /// Gives the value word and cached hash of a descriptor's key (a cage index): moving a fast object's properties into
 /// its property dictionary, listing its keys and building a shape's own-key table (S14) need them. `CellKeys` reads
-/// real atoms and symbols (`key.mk`) through `cl`, the caller's read view of the cells; unit tests
+/// real atoms and symbols (, `key.mk`) through `cl`, the caller's read view of the cells; the layer's older tests
 /// stand in index-numbered keys for them. The view is an argument, not a field, so a key source holds no loan on the
-/// block table and can sit beside the `mut` object heap that every mutating path takes.
+/// block table and can sit beside the `mut` object heap that every mutating path takes (L1-64).
 export interface KeySource {
     /// Returns key `key`'s word and hash.
     Key(&self, cl: string.Cells, key: u32): PropKey
@@ -103,7 +98,7 @@ StoreSlot(h: mut elements.ObjectHeap, o: &ObjectView, slot: u32, v: word.Value):
 }
 
 /// The capacity object `obj`'s overflow store must grow to so it holds `need` slots, or none when it holds them:
-/// Pre-allocation query for `AddProperty`. Reads only.
+/// AddProperty's query ( (2)). Reads only.
 export OverflowGrowth(h: &elements.ObjectHeap, obj: u32, need: u32): ?u32 {
     old := OverflowOf(h, obj)
     old_cap := if old == 0 { u32(0) } else { h.LoadU32(old, cell.OverflowHeaderBytes, cell.OffOverflowCap) }
@@ -114,7 +109,7 @@ export OverflowGrowth(h: &elements.ObjectHeap, obj: u32, need: u32): ?u32 {
 }
 
 /// Allocates an overflow store of `cap` slots, each undefined: the allocation step of a property add whose store must
-/// grow, made with no raw word live; `InstallOverflow` then fills and links it.
+/// grow ( (2)), made with no raw word live; InstallOverflow then fills and links it.
 export AllocOverflow(h: mut elements.ObjectHeap, cap: u32): vm.Error!u32 {
     size := cell.OverflowCellSize(cap)
     ov := try h.Alloc(size, cell.InternalShapeOverflowStore, 0)
@@ -196,15 +191,15 @@ LookupKey[K: KeySource](ss: &shape.ShapeSpace, cl: string.Cells, keys: &K, shape
 }
 
 /// S14: a shape above the scan limit with no own-key table gets one on its first lookup, built here because only this
-/// layer reads the keys' cached hashes (`shape.LookupProperty`'s hand-off). O(n) once per shape; a lookup
-/// of a shape that has its table pays one word load (the table word sits beside the record). A failed build
+/// layer reads the keys' cached hashes (`shape.LookupProperty`'s hand-off, review Q12). O(n) once per shape; a lookup
+/// of a shape that has its table pays one word load (the table word sits beside the record, ). A failed build
 /// (out of trusted memory) or a lost race leaves the lookups to scan or to the winner's table, which find the same
 /// descriptor.
-/// OCT: a shape past S18's chain limit (`tuning.DictMaxChainProperties`) is never built through this layer, which
+/// OCT: a shape past `shape.DictMaxProtoChainProperties` (512) is never built through this layer, which
 /// sends such an object to dictionary mode; one built elsewhere scans.
 BuildOwnKeyTable[K: KeySource](ss: &shape.ShapeSpace, cl: string.Cells, keys: &K, shape_id: u32, rec: &trusted.ShapeRecord) {
     n := u32(rec.prop_count)
-    if n > u32(tuning.DictMaxChainProperties) {
+    if n > u32(shape.DictMaxProtoChainProperties) {
         return
     }
     var hashes: [OwnKeyBuildMax]u32 = [0; OwnKeyBuildMax]
@@ -216,8 +211,8 @@ BuildOwnKeyTable[K: KeySource](ss: &shape.ShapeSpace, cl: string.Cells, keys: &K
     _ = ss.BuildOwnKeyTable(shape_id, hashes[0..Cast[int](n)]) else {}
 }
 
-/// The most keys BuildOwnKeyTable hashes at once: S18's chain limit.
-const OwnKeyBuildMax: int = int(tuning.DictMaxChainProperties)
+/// The most keys BuildOwnKeyTable hashes at once: S18's fast-prototype chain limit.
+const OwnKeyBuildMax: int = int(shape.DictMaxProtoChainProperties)
 
 /// PR4: true when object `obj`'s shape has the exotic-get flag (3.1), which its instance type gives its root shape
 /// and every transition and dictionary shape keeps: such an object takes no plain shape-keyed property stub, only a

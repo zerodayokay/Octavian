@@ -1,11 +1,8 @@
-// Why: Live Tier 2 execution needs ledger-guided Helios O1/O2 bytecode and IR-graph compilation, OSR entry publication, and overlay installation.
-// What: LiveGraphBuildFn, TierUpAndInstallHelios, TierUpAndInstallHeliosOsr, TierUpAndInstallHeliosGraph, and feedback/source adapters.
-// How: Hydrates site feedback profiles from the cluster deopt ledger, skips functions with implicit parent-frame ops, installs blinded code into fresh pages, and routes agent-local shapes to overlays.
-
 import helios
 import helios_ir
 import helios_x64
 import layout
+import oct_exec.ic
 import oct_exec.runtime
 import oct_front.lumen
 import oct_front.spectrum.ops
@@ -18,9 +15,17 @@ import masm
 import masm_x64
 import std.raw
 
-// Live PEA toggle (`V2`): flip to `true` right after Lane V1 merges `MachLiftNode` + `IselNeedsBarrier`
-// support for `RematObject` + `StoreInit`. `AdmitExitWithRemat` and `MaterializeExitRemat` are fully live.
-const LiveEnablePea: bool = false
+// Live PEA toggle : enabled with virtual `RematObject` vregs, loop-carried virtual object phi,
+// and constant-size `AllocInline`. `AdmitExitWithRemat` and `MaterializeExitRemat` are fully live.
+const LiveEnablePea: bool = true
+
+// Ensures the 2-way Megamorphic Property Cache (`4096 * 32B`, fixed capacity) is allocated in the agent's arena
+// and publishes its stable base address to `Cx.mega_prop_table` (offset 168) with zero `unsafe` blocks .
+SyncMegaPropTable(cx_ptr: mut cx.Cx, ray_ic: mut ic.RayIcCache) {
+    if ray_ic.EnsureMegaProps() {
+        cx_ptr.mega_prop_table = Trunc[uint](raw.Addr(raw.Of(&ray_ic.mega_props.Items()[0])))
+    }
+}
 
 // True when `fn_index` is a callable JS function (not a one-shot top-level `Script`/`Eval`/`StaticBlock`)
 // whose Helios function entry should be installed alongside Helios OSR (`U1`).
@@ -62,7 +67,7 @@ LiveTierState.TryInstallHeliosEntryFromOsr(mut self, e: mut runtime.Env, hi: int
     }
 }
 
-// Live realm `ValidityCells` adapter reading `realm.Realm.IsAssumptionValid` (`O12B`).
+// Live realm `ValidityCells` adapter reading `realm.Realm.IsAssumptionValid` .
 plain view struct LiveRealmValidityCells {
     rlm: &realm.Realm
 }
@@ -77,7 +82,7 @@ impl helios.ValidityCells for LiveRealmValidityCells {
 }
 
 // Returns true when `rec` (at or after `start_pc`) contains an opcode that implicitly reads or writes
-// parent-frame Lumen registers outside its decoded operand list (``: e.g. `CreateClosure` capturing
+// parent-frame Lumen registers outside its decoded operand list (: e.g. `CreateClosure` capturing
 // `ParentReg`/`ParentCell`, `CreateClass`, `GetSuper*`/`SetSuper*`, `CallEval*`, multi-reg iterator/for-in/
 // disposable/copy-data-props ops). Such functions stay on Glint (which maintains a full Lumen frame).
 HeliosRecordHasImplicitFrameOp(code: &trusted.CodeTable, rec: &lumen.CodeRecord, start_pc: u32): bool {
@@ -161,18 +166,25 @@ DetectGraphShapeOwner(g: &helios_ir.Graph, env: &runtime.Env, force_agent_owned:
     var found_owner: u32 = 0
     for ni in 0..g.NodeCount() {
         nid := Trunc[u32](ni)
-        if !helios_ir.IsLiveNode(g, nid) || g.Op(nid) != helios_ir.Op.CheckShape {
+        if !helios_ir.IsLiveNode(g, nid) {
+            continue
+        }
+        op := g.Op(nid)
+        if op != helios_ir.Op.CheckShape && op != helios_ir.Op.LoadPropPoly {
             continue
         }
         shapes := g.ExtraRun(g.NodeAt(nid).imm)
-        for sid in shapes {
-            rec := env.ss.GetShape(sid)
+        step := if op == helios_ir.Op.LoadPropPoly { 2 } else { 1 }
+        var si := 0
+        for si < shapes.Len() {
+            rec := env.ss.GetShape(shapes[si])
             if rec.owner != 0 {
                 if found_owner != 0 && found_owner != rec.owner {
                     fail layout.CompileError.Verify()
                 }
                 found_owner = rec.owner
             }
+            si += step
         }
     }
     if found_owner != 0 {
@@ -260,6 +272,7 @@ LiveTierState.TierUpAndInstallHelios(
     }
     env.s.agent_cx.code_table = Trunc[uint](env.code.TableBase())
     env.s.agent_cx.shape_table = Trunc[uint](env.ss.Table().TableBase())
+    SyncMegaPropTable(mut *env.s.agent_cx, mut env.jobs.ray_ic)
     (img: img_ref, profs: prof_buf) := try PrepareHeliosProfiles(self.a, &*env, &self.ledger, fn_index, profiles)
     resv := env.code.ReserveCodeObject(trusted.CodeKindHeliosFn) else {
         fail layout.CompileError.Internal()
@@ -290,22 +303,23 @@ LiveTierState.TierUpAndInstallHelios(
     )
     proto_cells := CollectAddInlineProtoCells(self.a, env, fn_index, &record, &callees)
     saved_keyed := PrepareHeliosNewArrayKeyedHints(self.a, env, fn_index, &record, false)
+    compile_realm_id := if env.realm.Id() != realm.InvalidRealmId { env.realm.Id() } else { u32(0) }
     art := if true {
         src := BuildLiveLowSource(self.a, &*env, proto_cells, &record, &callees)
         cells := LiveRealmValidityCells(rlm: &*env.realm)
         gsets := CollectMutableGlobalSets(self.a, &*env, &record)
         if LiveEnablePea {
             pea := helios.ShapePeaLayout(shapes: env.ss)
-            helios_x64.CompileInlineBytecodePipelineWithGlobals(
-                self.a, &input, helios.LowClusterLive.New(src), &callees, cells, pea, fn_index, 0, opts, gsets,
+            helios_x64.CompileInlineBytecodePipelineWithRealm(
+                self.a, &input, helios.LowClusterLive.New(src), &callees, cells, pea, some(env.ss), fn_index, 0, opts, gsets, compile_realm_id,
             ) else err {
                 RestoreHeliosKeyedHints(env, saved_keyed)
                 fail err
             }
         } else {
             pea := helios.PipelineNoPeaLayout(unused: 0)
-            helios_x64.CompileInlineBytecodePipelineWithGlobals(
-                self.a, &input, helios.LowClusterLive.New(src), &callees, cells, pea, fn_index, 0, opts, gsets,
+            helios_x64.CompileInlineBytecodePipelineWithRealm(
+                self.a, &input, helios.LowClusterLive.New(src), &callees, cells, pea, some(env.ss), fn_index, 0, opts, gsets, compile_realm_id,
             ) else err {
                 RestoreHeliosKeyedHints(env, saved_keyed)
                 fail err
@@ -320,7 +334,7 @@ LiveTierState.TierUpAndInstallHelios(
 }
 
 /// Compiles verified JS function `fn_index` from loop header `loop_pc` via Helios OSR (`O1`/`O2`) and
-/// publishes its live OSR entry so hot top-level scripts and loops enter Helios directly (`O12B`).
+/// publishes its live OSR entry so hot top-level scripts and loops enter Helios directly .
 LiveTierState.TierUpAndInstallHeliosOsr(
     mut self,
     env: mut runtime.Env,
@@ -337,6 +351,7 @@ LiveTierState.TierUpAndInstallHeliosOsr(
     }
     env.s.agent_cx.code_table = Trunc[uint](env.code.TableBase())
     env.s.agent_cx.shape_table = Trunc[uint](env.ss.Table().TableBase())
+    SyncMegaPropTable(mut *env.s.agent_cx, mut env.jobs.ray_ic)
     empty_p: [0]helios.SiteProfile = []
     (img: img_ref, profs: prof_buf) := try PrepareHeliosProfiles(self.a, &*env, &self.ledger, fn_index, empty_p[..])
     record := try ReadVerifiedHeliosRecord(self.a, &*env.code, fn_index)
@@ -368,6 +383,7 @@ LiveTierState.TierUpAndInstallHeliosOsr(
     )
     proto_cells := CollectAddInlineProtoCells(self.a, env, fn_index, &record, &callees)
     saved_keyed := PrepareHeliosNewArrayKeyedHints(self.a, env, fn_index, &record, true)
+    compile_realm_id := if env.realm.Id() != realm.InvalidRealmId { env.realm.Id() } else { u32(0) }
     opts.base.osr_entry = true
     art := if true {
         src := BuildLiveLowSource(self.a, &*env, proto_cells, &record, &callees)
@@ -376,13 +392,13 @@ LiveTierState.TierUpAndInstallHeliosOsr(
         if LiveEnablePea {
             pea := helios.ShapePeaLayout(shapes: env.ss)
             if mode == helios.PipelineMode.O2 {
-                helios_x64.CompileInlineBytecodePipelineWithGlobals(self.a, &input, helios.LowClusterLive.New(src),
-                    &callees, cells, pea, fn_index, loop_pc, opts, gsets) else err {
+                helios_x64.CompileInlineBytecodePipelineWithRealm(self.a, &input, helios.LowClusterLive.New(src),
+                    &callees, cells, pea, some(env.ss), fn_index, loop_pc, opts, gsets, compile_realm_id) else err {
                     RestoreHeliosKeyedHints(env, saved_keyed)
                     fail err
                 }
             } else {
-                helios_x64.CompileOsrBytecodePipelineWithGlobals(self.a, &input, src, cells, pea, fn_index, loop_pc, opts, gsets) else err {
+                helios_x64.CompileOsrBytecodePipelineWithRealm(self.a, &input, src, cells, pea, some(env.ss), fn_index, loop_pc, opts, gsets, compile_realm_id) else err {
                     RestoreHeliosKeyedHints(env, saved_keyed)
                     fail err
                 }
@@ -390,13 +406,13 @@ LiveTierState.TierUpAndInstallHeliosOsr(
         } else {
             pea := helios.PipelineNoPeaLayout(unused: 0)
             if mode == helios.PipelineMode.O2 {
-                helios_x64.CompileInlineBytecodePipelineWithGlobals(self.a, &input, helios.LowClusterLive.New(src),
-                    &callees, cells, pea, fn_index, loop_pc, opts, gsets) else err {
+                helios_x64.CompileInlineBytecodePipelineWithRealm(self.a, &input, helios.LowClusterLive.New(src),
+                    &callees, cells, pea, some(env.ss), fn_index, loop_pc, opts, gsets, compile_realm_id) else err {
                     RestoreHeliosKeyedHints(env, saved_keyed)
                     fail err
                 }
             } else {
-                helios_x64.CompileOsrBytecodePipelineWithGlobals(self.a, &input, src, cells, pea, fn_index, loop_pc, opts, gsets) else err {
+                helios_x64.CompileOsrBytecodePipelineWithRealm(self.a, &input, src, cells, pea, some(env.ss), fn_index, loop_pc, opts, gsets, compile_realm_id) else err {
                     RestoreHeliosKeyedHints(env, saved_keyed)
                     fail err
                 }
@@ -471,7 +487,9 @@ LiveTierState.TierUpAndInstallHeliosGraph(
     )
     env.s.agent_cx.code_table = Trunc[uint](env.code.TableBase())
     env.s.agent_cx.shape_table = Trunc[uint](env.ss.Table().TableBase())
-    art := try helios_x64.CompileGraphPipelineWithSpectre(self.a, mut g, &empty, opts)
+    SyncMegaPropTable(mut *env.s.agent_cx, mut env.jobs.ray_ic)
+    compile_realm_id := if env.realm.Id() != realm.InvalidRealmId { env.realm.Id() } else { u32(0) }
+    art := try helios_x64.CompileGraphPipelineWithRealm(self.a, mut g, &empty, opts, compile_realm_id)
     try self.InstallHeliosArtifact(mut *env.code, mut *env.realm, fn_index, fn_name_buf, fn_name_len, img_ref, mode, resv, &art, dep_cell, some(&*env.s.agent_cx), some(env.pk), owner_agent, env.s.c.DataBase(), LiveNoLoopPc)
     return resv.Index()
 }
@@ -562,7 +580,7 @@ LiveTierState.InstallHeliosArtifact(
     }
     eb.CopyFrom(art.exit_bytes)
 
-    // Preserve the REAL variable-length CT1.5 `StackMaps` produced by Helios.
+    // Preserve the REAL variable-length CT1.5 `StackMaps` produced by Helios .
     if art.smap_words.Len() == 0 {
         fail layout.CompileError.Verify()
     }
@@ -628,7 +646,7 @@ LiveTierState.InstallHeliosArtifact(
                 }
             }
             .CodeRel32 {
-                // ``: non-host fast-entry prologues are not yet emitted; fail closed.
+                // : non-host fast-entry prologues are not yet emitted; fail closed.
                 fail layout.CompileError(kind: layout.CompileErrorKind.Unsupported)
             }
             _ { fail layout.CompileError(kind: layout.CompileErrorKind.Unsupported) }
@@ -799,8 +817,8 @@ LiveTierState.InstallHeliosArtifact(
             _ = code.FreeEntry(range.code_index)
             fail err
         }
-        // Clear any stale Glint OSR slot and retire prior Glint code for `fn_index` now that cluster tier is Helios,
-        // preserving any live Helios OSR entry installed alongside this function entry.
+        // : clear any stale Glint OSR slot and retire prior Glint code for `fn_index` now that cluster tier is Helios,
+        // preserving any live Helios OSR entry installed alongside this function entry (`U1`).
         cur_osr := self.LookupOsrEntryLockFree(fn_index)
         for gi in 0..self.glint_fns.Len() {
             if self.glint_fns[gi].fn_index == fn_index && !self.glint_fns[gi].retired {

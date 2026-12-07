@@ -1,7 +1,3 @@
-// Why: allocator size classes, filler cells, pinned-symbol blocks, public cluster blocks, large page-run reuse, HV4 checks, AgentObjectState caches, and adaptive nursery sizing must meet invariants.
-// What: unit tests covering SizeClass/OldAllocator/PinnedSymbolAllocator, PublicBlockAllocator/LargeAllocator, AssertHv4 hooks, AgentObjectState caches, and Nursery.AdaptForPause.
-// How: exercises every size class and line offset, verifies failed HV4 transitions invoke hooks cleanly, round-trips T13/PR1 caches, and checks 1 ms pause-budget adaptation.
-
 import barrier
 import cage
 import cx
@@ -257,7 +253,7 @@ test "L1-11 pinned-symbol blocks public cluster blocks and AL6 large page-run al
     Assert(wrong_owner && foreign.pinned_credit.bytes == 0 && pinned.active.hole_cur_gran == before_gran)
     Assert(bt.GetDescForIndex(sym1).pinned_count == 2)
 
-    // 2. Cluster-owned PublicBlockAllocator (BlockStatePublic, owner == 0, GcPublic).
+    // 2. Cluster-owned PublicBlockAllocator (, BlockStatePublic, owner == 0, GcPublic).
     var pub := PublicBlockAllocator.New(&a, 3)
     defer pub.Close()
     agent_cx.barrier_state = barrier.BarrierStatePublicMark
@@ -295,21 +291,26 @@ test "L1-11 pinned-symbol blocks public cluster blocks and AL6 large page-run al
     Assert((bt.CellLoadGc(&c, l3, 16_384) & (cage.GcLarge | cage.GcPublic)) == (cage.GcLarge | cage.GcPublic))
     Assert(bt.GetDescForIndex(l3).state == trusted.BlockStatePublic)
 
-    // Freeing l2 (16 pages = 64 KiB) hits LargeDecommitPages and decommits cleanly; freeing l1+l3 coalesces the whole 4 MiB chunk back to Free!
+    // Freeing l2 (16 pages = 64 KiB) + l1 (3 pages = 12 KiB) keeps private runs warm in the bounded committed free-run
+    // cache , while public l3 returns its chunk; ReleaseUnused decommits cached private runs back to BlockStateFree!
     Assert(large.FreeLarge(&c, &tbl, mut bt, l2, none))
-    Assert(large.DecommittedPages() >= 16)
+    Assert(large.CommittedFreeBytes() == 16 *% LargePageBytes)
     chunk_l1 := cage.Cage.ChunkIndex(l1)
     Assert(large.FreeLarge(&c, &tbl, mut bt, l1, none))
+    Assert(large.CommittedFreeBytes() == 19 *% LargePageBytes)
     Assert(large.FreeLarge(&c, &tbl, mut bt, l3, none))
     Assert(large.LiveCount() == 0)
     Assert(large.l_private_allocated == charged)
-    Assert(bt.GetDesc(chunk_l1 *% cage.BlocksPerChunk).state == trusted.BlockStateFree)
-    // Whole freed 4 MiB chunks remain reusable in LargeAllocator without opening new chunks!
+    // Whole freed 4 MiB chunks remain reusable in LargeAllocator (hitting the committed cache!) without opening new chunks!
     chunks_before := large.ChunksAcquired()
     l_reuse := large.AllocLarge(&c, &tbl, &pool, mut bt, mut chunks, &agent_cx, near_threshold, 705, 0, false, none).Must()
     Assert(large.ChunksAcquired() == chunks_before)
     Assert(cage.Cage.ChunkIndex(l_reuse) == chunk_l1)
+    Assert(large.CommittedFreeBytes() == 16 *% LargePageBytes)
     Assert(large.FreeLarge(&c, &tbl, mut bt, l_reuse, none))
+    Assert(large.ReleaseUnused(&c, &tbl, mut bt, none) == 19)
+    Assert(large.CommittedFreeBytes() == 0 && large.DecommittedPages() >= 19)
+    Assert(bt.GetDesc(chunk_l1 *% cage.BlocksPerChunk).state == trusted.BlockStateFree)
 
     // Multi-chunk (> 4 MiB) allocation: 5 MiB (1280 pages = 2 chunks) commits, writes header, and frees back cleanly!
     big_sz: u64 = 5_242_880
@@ -448,7 +449,7 @@ test "L1-11 AgentObjectState L-218 Cx.object_state offset 188 HS3 words T13 and 
     Assert(state.RootShapeTableAddr() == ts_base +% 4096)
     Assert(state.TransitionOverlayAddr() == ts_base +% 8192)
 
-    // PRNG's two words hold (seed, counter) as given; the generator over them lives in `oct_object.cell`.
+    // HS3's two words hold (seed, counter) as given; the one generator over them is oct_object.cell's (review Q5).
     Assert(alloc.ReadU64(state.Addr(), OffStatePrngS0) == 0x1234_5678_9ABC_DEF0)
     Assert(alloc.ReadU64(state.Addr(), OffStatePrngS1) == 0x0FED_CBA9_8765_4321)
     // P8: the typed O(1) accessors read and write the same words the allocator's validated access does.
@@ -458,7 +459,7 @@ test "L1-11 AgentObjectState L-218 Cx.object_state offset 188 HS3 words T13 and 
     Assert(alloc.ReadU64(state.Addr(), OffStatePrngS1) == 77 && alloc.ReadU64(state.Addr(), OffStatePrngS0) == 78)
     Assert(alloc.WriteU64(state.Addr(), OffStatePrngS1, 0x0FED_CBA9_8765_4321) && state.HashCounter() == 0x0FED_CBA9_8765_4321)
 
-    // 64-entry string cursor cache round-trip + clear.
+    // T13 64-entry string cursor cache round-trip + clear.
     for slot in 0..64 {
         Assert(state.SetCursorCache(Cast[u32](slot), Cast[u64](1000 + slot), Cast[u64](slot * 7)))
     }
@@ -490,29 +491,32 @@ test "L1-11 AgentObjectState L-218 Cx.object_state offset 188 HS3 words T13 and 
     _ = ts.Teardown(mut tbl)
 }
 
-test "O03 L2-23 NU1: Nursery.AdaptForPause bounds pauses under 1 ms, grows gently when fast, and honors FixCapacity" (sys: &System) {
+test "O03 L2-23 NU1: Nursery.AdaptForPause bounds pauses under 1 ms, skips survival-dominated shrinks, grows gently when fast, and honors FixCapacity" (sys: &System) {
     var a := try Arena.New(sys.heap)
     defer a.Free()
     var n := Nursery.New(&a, 1)
     defer n.Forget()
 
-    // Start at `tuning.NurseryStartBlocks` (8), grow via survival to `tuning.NurseryDefaultBlocks` (32).
+    // Start at `tuning.NurseryStartBlocks` (64), grow via survival to 256 blocks.
     Assert(n.CapacityBlocks() == tuning.NurseryStartBlocks)
     n.Adapt(u64(n.CapacityBlocks()) * cage.BlockSize, n.CapacityBlocks())
     n.Adapt(u64(n.CapacityBlocks()) * cage.BlockSize, n.CapacityBlocks())
-    Assert(n.CapacityBlocks() == tuning.NurseryDefaultBlocks)
-    // A 1.5 ms pause (> 1 ms target) halves capacity (32 -> 16).
-    n.AdaptForPause(1_500_000)
-    Assert(n.CapacityBlocks() == 16)
+    Assert(n.CapacityBlocks() == 256)
+    // Survival-dominated pause (per_mille > 200) must NOT shrink capacity.
+    n.AdaptForPause(1_500_000, u64(64) * cage.BlockSize, 250)
+    Assert(n.CapacityBlocks() == 256 && n.PauseShrinkCount() == 0)
+    // A 1.5 ms low-survival pause (> 1 ms target, per_mille <= 200) halves capacity (256 -> 128).
+    n.AdaptForPause(1_500_000, u64(4) * cage.BlockSize, 50)
+    Assert(n.CapacityBlocks() == 128)
     Assert(n.LastPauseNs() == 1_500_000 && n.WindowMaxPauseNs() == 1_500_000)
-    // A 3.0 ms spike (> 2 ms) quarters capacity (16 -> 4, clamped at `tuning.NurseryMinBlocks`=8).
-    n.AdaptForPause(3_000_000)
-    Assert(n.CapacityBlocks() == tuning.NurseryMinBlocks && n.PauseShrinkCount() == 2)
+    // A 3.0 ms low-survival spike (> 2 ms) quarters capacity (128 -> 32, clamped at `max(NurseryDefaultBlocks, 4 * survived_blocks)` = 64).
+    n.AdaptForPause(3_000_000, u64(4) * cage.BlockSize, 50)
+    Assert(n.CapacityBlocks() == tuning.NurseryDefaultBlocks && n.PauseShrinkCount() == 2)
 
     // Sustained fast pauses (<= 0.5 ms) recover capacity gently once window max drops under headroom.
     prev_cap := n.CapacityBlocks()
     for _ in 0..20 {
-        n.AdaptForPause(200_000)
+        n.AdaptForPause(200_000, u64(1) * cage.BlockSize, 20)
     }
     Assert(n.CapacityBlocks() > prev_cap && n.CapacityBlocks() <= tuning.NurseryMaxBlocks)
     Assert(n.WindowMaxPauseNs() == 200_000)
@@ -520,6 +524,6 @@ test "O03 L2-23 NU1: Nursery.AdaptForPause bounds pauses under 1 ms, grows gentl
     // Fixed capacity (`--nursery=<blocks>`) must ignore pause adaptation.
     n.FixCapacity(12)
     Assert(n.CapacityBlocks() == 12)
-    n.AdaptForPause(5_000_000)
+    n.AdaptForPause(5_000_000, 0, 0)
     Assert(n.CapacityBlocks() == 12)
 }

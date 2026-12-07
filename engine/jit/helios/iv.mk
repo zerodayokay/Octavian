@@ -1,22 +1,18 @@
-// Why: Detects basic and derived linear induction variables, exit tests, and closed-form trip counts over the loop tree.
-// What: `NoIv`, `IvChainLimit`, `IvBasic`, `IvLinear`, `IvTable` (`Build`, `Count`, `At`, `BasicOf`, `LinearOf`), `IvStrip`, `IvIsInvariant`, and `IvTripCount`.
-// How: Identifies header phis stepped by constant integer adds/subs (wrapping or checked), matches loop-exit comparisons dominating every latch, and traces affine `scale * i + offset` chains up to `IvChainLimit` while skipping irreducible loops.
-
-// Induction variables and trip counts (the engine specification 6.9's first row; for 's bounds proofs and 's
+// Induction variables and trip counts (engine docs 6.9's first row; L7-09, for L7-10's bounds proofs and L7-11's
 // loop optimizations), over HX04's loop tree (loop.mk):
-
+//
 // - A basic induction variable is a phi of a loop's header whose operand on the loop's one entry edge is its start
-//   and whose operand on every back-edge is the phi plus (or minus) one constant step: `Int32Add`, `Int32Sub`, their
-//   checked forms, `Word64Add` or `Word64Sub`, looked at through `Copy` and 6.8's `Refine` (which only rename a
-//   value). A step op that wraps keeps the relation modulo 2^32 (2^64); `checked` says every step exits instead.
+// and whose operand on every back-edge is the phi plus (or minus) one constant step: `Int32Add`, `Int32Sub`, their
+// checked forms, `Word64Add` or `Word64Sub`, looked at through `Copy` and 6.8's `Refine` (which only rename a
+// value). A step op that wraps keeps the relation modulo 2^32 (2^64); `checked` says every step exits instead.
 // - A derived induction variable is `scale * i + offset` of a basic one `i`, with constant scale and offset, through
-//   adds, subtracts, multiplies and left shifts by constants (`IvTable.LinearOf`); the relation holds modulo the
-//   representation's width, so a user that needs it exact proves no overflow with range analysis.
+// adds, subtracts, multiplies and left shifts by constants (`IvTable.LinearOf`); the relation holds modulo the
+// representation's width, so a user that needs it exact proves no overflow with range analysis.
 // - The exit test of a basic variable is an exit edge's `Branch` on an integer compare of the variable (or of its
-//   next value, `on_next`) with a loop-invariant bound, in a block that dominates every latch, so it runs on every
-//   iteration; `cmp` is the comparison that holds on the edge staying in the loop. 6.9's trip count of `i = s;
-//   i < n; i += c` is `(n - s + c - 1) / c` when `n > s` (`IvTripCount`).
-
+// next value, `on_next`) with a loop-invariant bound, in a block that dominates every latch, so it runs on every
+// iteration; `cmp` is the comparison that holds on the edge staying in the loop. 6.9's trip count of `i = s;
+// i < n; i += c` is `(n - s + c - 1) / c` when `n > s` (`IvTripCount`).
+//
 // Loops whose `irreducible` flag is set get none (6.9). The table is dense: one entry per basic variable and one
 // index per node id. Building it is O(nodes + loop exits); `LinearOf` walks at most `IvChainLimit` nodes.
 
@@ -107,7 +103,7 @@ IvConstOf(g: &helios_ir.Graph, n: helios_ir.NodeId): ?i64 {
 }
 
 /// True when `n` is loop-invariant in `l` OR is a pure zero-input constant placed in `l`'s header (e.g. rematerialized
-/// by `Elaborate`), so it is loop-invariant and dominates the header's terminator and all loop body blocks.
+/// by `Elaborate`), so it is loop-invariant and dominates the header's terminator and all loop body blocks .
 export IvIsBoundAvailable(g: &helios_ir.Graph, tree: &LoopTree, l: LoopId, n: helios_ir.NodeId): bool {
     if IvIsInvariant(g, tree, l, n) {
         return true
@@ -143,6 +139,9 @@ export IvIsInvariant(g: &helios_ir.Graph, tree: &LoopTree, l: LoopId, n: helios_
         }
         if b != helios_ir.NoBlock {
             if tree.Contains(l, b) {
+                if g.InputCount(x) == 0 && helios_ir.Info(g.Op(x)).pure && !g.IsDead(x) {
+                    continue
+                }
                 return false
             }
             continue

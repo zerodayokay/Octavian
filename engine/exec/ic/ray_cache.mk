@@ -1,8 +1,4 @@
-// Why: Tier 0 Ray needs per-agent inline caches for globals, named properties, and keyed elements that never break under moving nursery GC.
-// What: GlobalIcEntry, PropIcEntry, PropIcSite, KeyedIcEntry, KeyedIcSite, RayIcCache, SiteSlot, and cache slot/attach methods.
-// How: direct-mapped tables indexed by Fibonacci hash of (fn_index, pc) store only non-moving trusted-space IDs (shape IDs, realm IDs, atom IDs, slot offsets, proto versions, element kinds) with 4-arm polymorphism before megamorphic fallback.
-
-// Per-agent zero-heap-reference Inline Cache tables for Tier 0 Ray.
+// Per-agent zero-heap-reference Inline Cache tables for Tier 0 Ray (, `X14`, moving-GC safe).
 // Every field stores only non-moving trusted-space IDs (shape IDs, realm IDs, atom IDs, slot offsets,
 // proto versions, element kinds) — NEVER heap `word.Value` or cage object indices — so moving nursery GC
 // never needs to scan or fix up these tables.
@@ -12,8 +8,8 @@ export const GlobalIcCap: int = 2048
 const GlobalIcMask: u32 = 2047
 
 /// Direct-mapped Property IC table size (power of two).
-export const PropIcCap: int = 2048
-const PropIcMask: u32 = 2047
+export const PropIcCap: int = 16384
+const PropIcMask: u32 = 16383
 
 /// Direct-mapped Keyed-Element IC table size (power of two).
 export const KeyedIcCap: int = 1024
@@ -48,15 +44,22 @@ export const PropKindStringLength: u8 = 9
 /// Property IC entry kind: inline data-property addition transition (`DefineNamed`, ignores prototypes).
 export const PropKindDefineInline: u8 = 10
 
-/// Direct-mapped Megamorphic Property Cache size (power of two).
-export const MegaPropCap: int = 2048
-const MegaPropMask: u32 = 2047
+/// Number of 2-way sets in the Megamorphic Property Cache (power of two; 2 ways * 32B = 64B cache line per set).
+export const MegaPropSets: int = 2048
+/// Set-index mask for the 2-way Megamorphic Property Cache (`MegaPropSets - 1`).
+export const MegaPropSetMask: u32 = 2047
+/// Total entry capacity of the 2-way Megamorphic Property Cache (`2048 * 2 = 4096` entries = 128 KiB).
+export const MegaPropCap: int = 4096
+/// 32-bit Fibonacci hash multiplier applied to `shape_id` by both Ray and inline Helios `LoadPropMega`.
+export const MegaPropHashShapeMul: u32 = 0x7F4A_7C15
+/// 32-bit Fibonacci hash multiplier applied to `key_atom` by both Ray and inline Helios `LoadPropMega`.
+export const MegaPropHashKeyMul: u32 = 0x9E37_79B9
 
 /// Direct-mapped `NewObject` settled root-shape IC table size (power of two).
 export const NewObjIcCap: int = 512
 const NewObjIcMask: u32 = 511
 
-/// Monomorphic `GetGlobal` / `SetGlobal` IC entry referencing an EX8 `GlobalCellTable` slot.
+/// Monomorphic `GetGlobal` / `SetGlobal` IC entry referencing an EX8 `GlobalCellTable` slot .
 export struct GlobalIcEntry {
     export valid: bool
     export is_scope: bool
@@ -69,7 +72,7 @@ export struct GlobalIcEntry {
     export scope_len: u32
 }
 
-/// Default empty `GlobalIcEntry` initializer.
+/// Default empty `GlobalIcEntry` initializer .
 export const EmptyGlobalIcEntry: GlobalIcEntry = GlobalIcEntry(
     valid: false,
     is_scope: false,
@@ -82,7 +85,7 @@ export const EmptyGlobalIcEntry: GlobalIcEntry = GlobalIcEntry(
     scope_len: 0,
 )
 
-/// One polymorphic arm of a Ray `GetNamed` / `GetNamedOpt` / `SetNamed` IC site.
+/// One polymorphic arm of a Ray `GetNamed` / `GetNamedOpt` / `SetNamed` IC site .
 /// Stores zero heap pointers: only immutable shape IDs, byte/overflow offsets, and realm `proto_version`.
 export struct PropIcEntry {
     export kind: u8
@@ -102,7 +105,7 @@ export struct PropIcEntry {
     export proto_shapes: [MaxRayProtoHops]u32
 }
 
-/// Default empty `PropIcEntry` initializer.
+/// Default empty `PropIcEntry` initializer .
 export const EmptyPropIcEntry: PropIcEntry = PropIcEntry(
     kind: PropKindEmpty,
     holder_hops: 0,
@@ -121,7 +124,7 @@ export const EmptyPropIcEntry: PropIcEntry = PropIcEntry(
     proto_shapes: [0; MaxRayProtoHops],
 )
 
-/// Monomorphic + 4-shape polymorphic Ray property IC site.
+/// Monomorphic + 4-shape polymorphic Ray property IC site .
 export struct PropIcSite {
     export fn_index: u32
     export pc: u32
@@ -132,7 +135,7 @@ export struct PropIcSite {
     export entries: [RayIcPolyMax]PropIcEntry
 }
 
-/// Default empty `PropIcSite` initializer.
+/// Default empty `PropIcSite` initializer .
 export const EmptyPropIcSite: PropIcSite = PropIcSite(
     fn_index: 0,
     pc: 0,
@@ -143,7 +146,7 @@ export const EmptyPropIcSite: PropIcSite = PropIcSite(
     entries: [EmptyPropIcEntry; RayIcPolyMax],
 )
 
-/// One polymorphic arm of a Ray dense-array `GetKeyed` / `SetKeyed` IC site.
+/// One polymorphic arm of a Ray dense-array `GetKeyed` / `SetKeyed` IC site .
 export struct KeyedIcEntry {
     export shape_id: u32
     export elem_kind: u8
@@ -151,7 +154,7 @@ export struct KeyedIcEntry {
     export writable: bool
 }
 
-/// Default empty `KeyedIcEntry` initializer.
+/// Default empty `KeyedIcEntry` initializer .
 export const EmptyKeyedIcEntry: KeyedIcEntry = KeyedIcEntry(
     shape_id: 0,
     elem_kind: 0,
@@ -159,7 +162,7 @@ export const EmptyKeyedIcEntry: KeyedIcEntry = KeyedIcEntry(
     writable: false,
 )
 
-/// Monomorphic + 4-shape polymorphic Ray dense-element IC site.
+/// Monomorphic + 4-shape polymorphic Ray dense-element IC site .
 export struct KeyedIcSite {
     export fn_index: u32
     export pc: u32
@@ -168,7 +171,7 @@ export struct KeyedIcSite {
     export entries: [RayIcPolyMax]KeyedIcEntry
 }
 
-/// Default empty `KeyedIcSite` initializer.
+/// Default empty `KeyedIcSite` initializer .
 export const EmptyKeyedIcSite: KeyedIcSite = KeyedIcSite(
     fn_index: 0,
     pc: 0,
@@ -177,8 +180,9 @@ export const EmptyKeyedIcSite: KeyedIcSite = KeyedIcSite(
     entries: [EmptyKeyedIcEntry; RayIcPolyMax],
 )
 
-/// One direct-mapped entry in the zero-heap-ref Megamorphic Property Cache (`O12B`).
-export struct MegaPropEntry {
+/// One 32-byte entry in the 2-way set-associative zero-heap-ref Megamorphic Property Cache .
+/// `align(8)` pads the 28-byte payload to exact 32 bytes so two ways fit one 64-byte cache line with zero caller churn.
+export align(8) struct MegaPropEntry {
     export shape_id: u32
     export key_atom: u32
     export realm_id: u32
@@ -189,7 +193,7 @@ export struct MegaPropEntry {
     export overflow_idx: u32
 }
 
-/// Empty sentinel for an unoccupied megamorphic property cache slot (`O12B`).
+/// Empty sentinel for an unoccupied megamorphic property cache slot .
 export const EmptyMegaPropEntry: MegaPropEntry = MegaPropEntry(
     shape_id: 0,
     key_atom: 0,
@@ -201,7 +205,7 @@ export const EmptyMegaPropEntry: MegaPropEntry = MegaPropEntry(
     overflow_idx: 0,
 )
 
-/// Direct-mapped `NewObject` settled root-shape entry keyed by `(fn_index, pc, realm_id)` (`O12B`).
+/// Direct-mapped `NewObject` settled root-shape entry keyed by `(fn_index, pc, realm_id)` .
 export struct NewObjIcEntry {
     export fn_index: u32
     export pc: u32
@@ -209,7 +213,7 @@ export struct NewObjIcEntry {
     export shape_id: u32
 }
 
-/// Empty sentinel for an unoccupied `NewObject` settled root-shape cache slot (`O12B`).
+/// Empty sentinel for an unoccupied `NewObject` settled root-shape cache slot .
 export const EmptyNewObjIcEntry: NewObjIcEntry = NewObjIcEntry(
     fn_index: 0,
     pc: 0,
@@ -217,8 +221,8 @@ export const EmptyNewObjIcEntry: NewObjIcEntry = NewObjIcEntry(
     shape_id: 0,
 )
 
-/// Per-agent live Ray Inline Cache store: lazily sized on first probe in the agent's arena.
-/// Contains ZERO heap `word.Value` or cage object indices.
+/// Per-agent live Ray Inline Cache store : lazily sized on first probe in the agent's arena.
+/// Contains ZERO heap `word.Value` or cage object indices (safe across moving nursery GC).
 export view struct RayIcCache {
     export globals: List[GlobalIcEntry]
     export props: List[PropIcSite]
@@ -402,39 +406,72 @@ export RayIcCache.AttachKeyedEntry(
     sites[slot] = site
 }
 
-/// Fibonacci hash mapping `(shape_id, key_atom)` to a direct-mapped Megamorphic Property Cache slot.
-export MegaPropSlot(shape_id: u32, key_atom: u32): int {
-    h := ((u64(shape_id) << 32) | u64(key_atom)) *% 0x9E37_79B9_7F4A_7C15
-    return Cast[int](Trunc[u32](h >> 32) & MegaPropMask)
+/// Ensures the 2-way Megamorphic Property Cache backing slice is allocated (`MegaPropCap` entries).
+export RayIcCache.EnsureMegaProps(mut self): bool {
+    if self.mega_props.Len() == 0 {
+        self.mega_props.Resize(MegaPropCap, EmptyMegaPropEntry) else {
+            return false
+        }
+    }
+    return self.mega_props.Len() == MegaPropCap
 }
 
-/// Looks up `(shape_id, key_atom, realm_id)` in the O(1) Megamorphic Property Cache.
+/// Fibonacci hash mapping `(shape_id, key_atom)` to a 2-way Megamorphic Property Cache set index (`0..MegaPropSets`).
+/// Matches the inline x64 sequence `imul r, sid, 0x7F4A7C15; add r, key_atom*0x9E3779B9; and r, 2047` bit-for-bit.
+export MegaPropSet(shape_id: u32, key_atom: u32): int {
+    h := ((shape_id *% MegaPropHashShapeMul) +% (key_atom *% MegaPropHashKeyMul)) & MegaPropSetMask
+    return Cast[int](h)
+}
+
+/// First slot index (`set * 2`) of `(shape_id, key_atom)`'s 2-way set in `mega_props`.
+export MegaPropSlot(shape_id: u32, key_atom: u32): int {
+    return MegaPropSet(shape_id, key_atom) * 2
+}
+
+/// Looks up `(shape_id, key_atom, realm_id)` across both ways of the 2-way Megamorphic Property Cache.
 export RayIcCache.LookupMegaProp(&self, shape_id: u32, key_atom: u32, realm_id: u32): ?MegaPropEntry {
     items := self.mega_props.Items()
-    if items.Len() == 0 || shape_id == 0 {
+    if items.Len() < MegaPropCap || shape_id == 0 {
         return none
     }
-    ent := items[MegaPropSlot(shape_id, key_atom)]
-    if ent.kind == PropKindEmpty || ent.shape_id != shape_id || ent.key_atom != key_atom || ent.realm_id != realm_id {
-        return none
+    base := MegaPropSet(shape_id, key_atom) * 2
+    e0 := items[base]
+    if e0.kind != PropKindEmpty && e0.shape_id == shape_id && e0.key_atom == key_atom && e0.realm_id == realm_id {
+        return some(e0)
     }
-    return some(ent)
+    e1 := items[base + 1]
+    if e1.kind != PropKindEmpty && e1.shape_id == shape_id && e1.key_atom == key_atom && e1.realm_id == realm_id {
+        return some(e1)
+    }
+    return none
 }
 
-/// Stores `ent` into the O(1) Megamorphic Property Cache (lazily allocating the table on first use).
+/// Stores `ent` into the 2-way MRU Megamorphic Property Cache (lazily allocating the table on first use).
 export RayIcCache.StoreMegaProp(mut self, ent: MegaPropEntry) {
     if ent.shape_id == 0 || ent.key_atom == 0 || ent.kind == PropKindEmpty {
         return
     }
-    if self.mega_props.Len() == 0 {
-        self.mega_props.Resize(MegaPropCap, EmptyMegaPropEntry) else {
-            return
-        }
+    if !self.EnsureMegaProps() {
+        return
     }
-    self.mega_props.ItemsMut()[MegaPropSlot(ent.shape_id, ent.key_atom)] = ent
+    base := MegaPropSet(ent.shape_id, ent.key_atom) * 2
+    items := self.mega_props.ItemsMut()
+    e0 := items[base]
+    if e0.kind != PropKindEmpty && e0.shape_id == ent.shape_id && e0.key_atom == ent.key_atom && e0.realm_id == ent.realm_id {
+        items[base] = ent
+        return
+    }
+    e1 := items[base + 1]
+    if e1.kind != PropKindEmpty && e1.shape_id == ent.shape_id && e1.key_atom == ent.key_atom && e1.realm_id == ent.realm_id {
+        items[base + 1] = e0
+        items[base] = ent
+        return
+    }
+    items[base + 1] = e0
+    items[base] = ent
 }
 
-/// Records the active `NewObject` root `shape_id` for `(fn_index, pc, realm_id)` (`O12B`).
+/// Records the active `NewObject` root `shape_id` for `(fn_index, pc, realm_id)` .
 export RayIcCache.RecordNewObjShape(mut self, fn_index: u32, pc: u32, realm_id: u32, shape_id: u32) {
     if shape_id == 0 {
         return
@@ -453,7 +490,7 @@ export RayIcCache.RecordNewObjShape(mut self, fn_index: u32, pc: u32, realm_id: 
     )
 }
 
-/// Looks up the recorded `NewObject` root shape for `(fn_index, pc, realm_id)` (`O12B`).
+/// Looks up the recorded `NewObject` root shape for `(fn_index, pc, realm_id)` .
 export RayIcCache.LookupNewObjShape(&self, fn_index: u32, pc: u32, realm_id: u32): ?u32 {
     items := self.new_objs.Items()
     if items.Len() == 0 {

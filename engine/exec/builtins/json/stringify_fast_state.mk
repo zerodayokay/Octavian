@@ -1,8 +1,5 @@
-// Why: Isolate fast-path JSON.stringify buffer management, cycle detection, and fallback state from the traversal logic.
-// What: State structs and byte-buffer append helpers for fast JSON serialization.
-// How: Tracks visited object indices in a small inline stack before spilling and preserves exact formatting options.
-
 import oct_heap.cage
+import oct_heap.cx
 import oct_heap.trusted
 import oct_heap.word
 import oct_object.cell
@@ -13,23 +10,46 @@ import oct_object.string
 import runtime
 import stdrt = std.runtime
 
-// Zero-allocation fast path for `JSON.stringify` (ECMA-262 25.5.4): every function here takes a shared `&runtime.Env`
-// (never `mut`), so no GC collection or script execution can happen during traversal, eliminating all intermediate
-// `EnumerableKeys` arrays, `GenericGetKeyed` calls, `IndexString` atom interning, `Reserve`/`Release` pairs, and
-// repeated HV4 checks (`CellReader.Resize` validates each object cell once). Clean plain shapes are cached in a
-// 256-entry 2-way `CleanShapeMeta` table with pre-quoted key byte slices in `aux_sc`, so repeated objects skip
-// `GetShape`, descriptor walks, and key quoting completely. Any exotic/proxy/getter/callable/wrapper/BigInt/`toJSON`/
-// dictionary value bails cleanly to the full specification path in `stringify.mk`.
-
-/// 2-way set-associative cache capacity (128 buckets x 2 ways) for verified plain, `toJSON`-free, all-enumerable shapes.
-const CleanShapeCacheSize: int = 256
-const CleanShapeBucketMask: u32 = 127
-
-/// Cap on pre-rendered key bytes cached per `JSON.stringify` call (avoids memory blowup on unique-shape workloads).
-const MaxCleanKeyBytes: int = 65536
+// Zero-allocation fast path for `JSON.stringify` (ECMA-262 25.5.4): every traversal function takes a shared
+// `&FastReadCtx` (never `mut Env`), so no GC collection or script execution can happen during traversal, eliminating
+// intermediate `EnumerableKeys` arrays, `GenericGetKeyed` calls, `IndexString` atom interning, `Reserve`/`Release`
+// pairs, and repeated HV4 checks (`CellReader.Resize` validates each object cell once). Clean compact plain shapes
+// persist across calls on `env.jobs.json_stringify_cache` , keyed by realm, prototype, public shape epoch,
+// and prototype cleanliness, with pre-quoted key slices, `slots_identity`, and `total_key_bytes`.
 
 /// Compact shape-id cache size inside `FastProtos` (shared with slow-path `FastHasNoToJson`).
 const ProtoCleanShapeSize: int = 64
+
+/// Read-only heap/shape/poke view for non-allocating `JSON.stringify` fast traversal, disjoint from `env.jobs` so
+/// `env.jobs.json_stringify_cache` can be updated in place with zero allocation/GC capability and zero CS38 risk.
+view struct FastReadCtx {
+    c: &cage.Cage
+    bt: &trusted.BlockTable
+    agent_cx: &cx.Cx
+    ss: &shape.ShapeSpace
+    pk: trusted.AgentPoke
+}
+
+/// Returns the read-only `string.Cells` view for this fast context.
+FastReadCtx.Cells(&self): string.Cells from self {
+    return string.Cells(c: self.c, bt: self.bt)
+}
+
+/// Non-allocating CT1.8 native stack room check over `FastReadCtx`.
+FastReadCtx.HasStackRoom(&self, reserve: u64): bool {
+    limit := self.agent_cx.stack_limit
+    if limit == 0 {
+        return true
+    }
+    lo := u64(stdrt.StackBounds().lo)
+    floor := (limit -% lo) +% reserve
+    return u64(stdrt.StackRemaining()) >= floor
+}
+
+/// Non-allocating BI3 termination poll over `FastReadCtx`.
+FastReadCtx.TermPending(&self): bool {
+    return self.pk.Has(runtime.InterruptTermBit) && self.pk.Pairs(self.agent_cx)
+}
 
 /// Result of a fast-path serialization attempt.
 enum FastOutcome {
@@ -57,31 +77,18 @@ struct FastProtos {
     clean_shapes: [ProtoCleanShapeSize]u32
 }
 
-/// Cached metadata for one verified plain, `toJSON`-free, all-enumerable-data-property shape with pre-quoted keys.
-/// Key `i` spans `clean_bytes.buf[clean_offs[offs_base + i]..clean_offs[offs_base + i + 1]]`: `,"<key>":` when
-/// `!has_gap` (skip byte 0 for first member) or `"<key>": ` when `has_gap`.
-struct CleanShapeMeta {
-    shape_id: u32
-    prop_count: u16
-    inline_cap: u16
-    base_off: u16
-    obj_size: u16
-    offs_base: u32
-    slots_base: u32
-    key_ascii: bool
-}
-
-/// Non-allocating fast-path serializer state over `&runtime.Env` (borrows ONLY `aux`; `out: mut JsonBuf` is passed
-/// separately so `out_sc` and `aux_sc` lifetimes remain strictly disjoint).
+/// Non-allocating fast-path serializer state (borrows `aux` for rare miss scratch and `pcache` for persistent compact
+/// clean-shape metadata; `out: mut JsonBuf` is passed separately so `out_sc` and `aux_sc` lifetimes stay disjoint).
 view struct FastState {
     aux: &Arena
     protos: FastProtos
-    clean_meta: mut []CleanShapeMeta
-    clean_bytes: JsonBuf
-    clean_offs: mut []u32
-    clean_offs_len: int
-    clean_slots: mut []u16
-    clean_slots_len: int
+    pcache: mut runtime.JsonStringifyCache
+    use_persist: bool
+    local_init: bool
+    local_meta: List[runtime.JsonCleanShapeMeta]
+    local_bytes: List[u8]
+    local_offs: List[u32]
+    local_slots: List[u16]
     cycle_inline: [64]u32
     cycle_spill: List[u32]
     cycle_len: int
@@ -94,33 +101,26 @@ view struct FastState {
     next_poll: u64
 }
 
-/// Initializes a `FastState` backed by `aux` with a 256-entry 2-way pre-quoted `CleanShapeMeta` cache.
-NewFastState(aux: &Arena, protos: FastProtos, depth: u64, members: u64): OutOfMemory!FastState from aux {
-    cm := try aux.Slice[CleanShapeMeta](CleanShapeCacheSize)
-    for i in 0..CleanShapeCacheSize {
-        cm[i] = CleanShapeMeta(
-            shape_id: 0,
-            prop_count: 0,
-            inline_cap: 0,
-            base_off: 0,
-            obj_size: 0,
-            offs_base: 0,
-            slots_base: 0,
-            key_ascii: true,
-        )
-    }
-    cb := try NewJsonBuf(aux, 256)
-    co := try aux.Slice[u32](64)
-    cs := try aux.Slice[u16](64)
+/// Initializes a `FastState` with zero eager `aux` allocations: compact (`!has_gap`) calls reuse `pcache` directly,
+/// while pretty-printed (`has_gap`) calls lazily allocate scratch tables in `aux` only on first object miss.
+NewFastState(
+    aux: &Arena,
+    protos: FastProtos,
+    pcache: mut runtime.JsonStringifyCache,
+    use_persist: bool,
+    depth: u64,
+    members: u64,
+): FastState from aux, pcache {
     return FastState(
         aux: aux,
         protos: protos,
-        clean_meta: cm,
-        clean_bytes: cb,
-        clean_offs: co,
-        clean_offs_len: 0,
-        clean_slots: cs,
-        clean_slots_len: 0,
+        pcache: pcache,
+        use_persist: use_persist,
+        local_init: false,
+        local_meta: List[runtime.JsonCleanShapeMeta].New(aux),
+        local_bytes: List[u8].New(aux),
+        local_offs: List[u32].New(aux),
+        local_slots: List[u16].New(aux),
         cycle_inline: [0; 64],
         cycle_spill: List[u32].New(aux),
         cycle_len: 0,
@@ -242,14 +242,13 @@ CheckProtosClean(env: &runtime.Env, to_json_atom: u32): FastProtos {
 }
 
 /// Copies the gap JS string (at most 10 UTF-16 code units, <= 40 WTF-8 bytes) into `self.gap` for fast-path indentation.
-FastState.LoadGap(mut self, env: &runtime.Env, gap_w: word.Value): bool {
+FastState.LoadGap(mut self, cl: string.Cells, gap_w: word.Value): bool {
     if gap_w == word.Undefined {
         self.has_gap = false
         self.gap_len = 0
         self.gap_ascii = true
         return true
     }
-    cl := env.s.Cells()
     idx := Trunc[u32](gap_w)
     res := cl.Resolve(idx)
     self.gap_ascii = (cl.Flags(res.idx) & string.FlagAscii) != 0
@@ -285,6 +284,9 @@ FastState.LoadGap(mut self, env: &runtime.Env, gap_w: word.Value): bool {
     }
     self.gap_len = n
     self.has_gap = n > 0
+    if self.has_gap {
+        self.use_persist = false
+    }
     return true
 }
 
@@ -400,90 +402,180 @@ FastState.OnCycle(&self, obj: u32): bool {
     return false
 }
 
-/// Looks up `sid` in the 2-way `clean_meta` table, returning its index or `-1`.
+/// Looks up `sid` in the active 2-way `JsonCleanShapeMeta` table, verifying prototype cleanliness on persistent hits.
 FastState.FindCleanShape(&self, sid: u32): int {
-    b := Cast[int](((sid ^ (sid >> 6)) & CleanShapeBucketMask) << 1)
-    if self.clean_meta[b].shape_id == sid {
+    b := Cast[int](((sid ^ (sid >> 6)) & runtime.JsonCleanShapeBucketMask) << 1)
+    if self.use_persist {
+        cm := self.pcache.clean_meta.Items()
+        m0 := cm[b]
+        if m0.shape_id == sid && (m0.proto_is_null || self.protos.obj_proto_clean) {
+            return b
+        }
+        m1 := cm[b + 1]
+        if m1.shape_id == sid && (m1.proto_is_null || self.protos.obj_proto_clean) {
+            return b + 1
+        }
+        return -1
+    }
+    if !self.local_init {
+        return -1
+    }
+    cm := self.local_meta.Items()
+    if cm[b].shape_id == sid {
         return b
     }
-    if self.clean_meta[b + 1].shape_id == sid {
+    if cm[b + 1].shape_id == sid {
         return b + 1
     }
     return -1
 }
 
-/// Grows `self.clean_offs` to hold at least `need` more `u32` entries.
-FastState.EnsureCleanOffs(mut self, need: int): OutOfMemory!void {
-    if need <= self.clean_offs.Len() - self.clean_offs_len {
-        return
+/// Reads the `JsonCleanShapeMeta` entry at bucket index `way` from the active cache.
+FastState.CleanMetaAt(&self, way: int): runtime.JsonCleanShapeMeta {
+    return if self.use_persist {
+        self.pcache.clean_meta.Items()[way]
+    } else {
+        self.local_meta.Items()[way]
     }
-    var next := self.clean_offs.Len() * 2
-    if next < self.clean_offs_len + need {
-        next = self.clean_offs_len + need
-    }
-    nb := try self.aux.Slice[u32](next)
-    if self.clean_offs_len > 0 {
-        (mut nb[0..self.clean_offs_len]).CopyFrom(self.clean_offs[0..self.clean_offs_len])
-    }
-    self.clean_offs = nb
 }
 
-/// Grows `self.clean_slots` to hold at least `need` more `u16` entries.
-FastState.EnsureCleanSlots(mut self, need: int): OutOfMemory!void {
-    if need <= self.clean_slots.Len() - self.clean_slots_len {
-        return
+/// Reads key byte offset `idx` from the active clean-shape offset pool.
+FastState.CleanOffAt(&self, idx: int): u32 {
+    return if self.use_persist {
+        self.pcache.clean_offs.Items()[idx]
+    } else {
+        self.local_offs.Items()[idx]
     }
-    var next := self.clean_slots.Len() * 2
-    if next < self.clean_slots_len + need {
-        next = self.clean_slots_len + need
-    }
-    nb := try self.aux.Slice[u16](next)
-    if self.clean_slots_len > 0 {
-        (mut nb[0..self.clean_slots_len]).CopyFrom(self.clean_slots[0..self.clean_slots_len])
-    }
-    self.clean_slots = nb
 }
 
-/// Caches a verified `all_clean` shape `sid` with pre-quoted key bytes into `self.clean_meta`; returns its entry index
-/// or `-1` if the pre-quoted byte cap is reached.
-FastState.CacheCleanShape(mut self, env: &runtime.Env, sid: u32, rec: &trusted.ShapeRecord): OutOfMemory!int {
+/// Reads property slot index `idx` from the active clean-shape slot pool.
+FastState.CleanSlotAt(&self, idx: int): u16 {
+    return if self.use_persist {
+        self.pcache.clean_slots.Items()[idx]
+    } else {
+        self.local_slots.Items()[idx]
+    }
+}
+
+/// Borrows pre-quoted key byte slice `[lo..hi]` from the active clean-shape byte pool.
+FastState.CleanBytesSlice(&self, lo: int, hi: int): []u8 from self {
+    return if self.use_persist {
+        self.pcache.clean_bytes.Items()[lo..hi]
+    } else {
+        self.local_bytes.Items()[lo..hi]
+    }
+}
+
+/// Caches a verified `all_clean` shape `sid` with pre-quoted key bytes, `slots_identity`, and `total_key_bytes`
+/// into either `self.pcache` (compact `!has_gap`) or `self.local_*` (`has_gap`); returns entry index or `-1`.
+FastState.CacheCleanShape(mut self, rc: &FastReadCtx, sid: u32, rec: &trusted.ShapeRecord): OutOfMemory!int {
     int_words := u32(rec.internal_words)
     inline_cap := u32(rec.inline_cap)
     obj_size := cell.ObjectCellSize(int_words, inline_cap)
     base_off := cell.InlineSlotOffset(int_words, 0)
-    if obj_size > 65535 || base_off > 65535 || self.clean_bytes.len >= MaxCleanKeyBytes {
+    cur_bytes := if self.use_persist { self.pcache.clean_bytes.Len() } else { self.local_bytes.Len() }
+    if obj_size > 65535 || base_off > 65535 || cur_bytes >= runtime.JsonMaxCleanKeyBytes {
         return -1
     }
     n := Cast[int](rec.prop_count)
-    try self.EnsureCleanOffs(n + 1)
-    try self.EnsureCleanSlots(n)
-    offs_base := self.clean_offs_len
-    slots_base := self.clean_slots_len
-    bytes_before := self.clean_bytes.len
-    self.clean_bytes.ascii = true
-    cl := env.s.Cells()
+    // Format keys once into a tiny scratch `JsonBuf` on cache miss (only once per shape in the agent's lifetime).
+    var kb := try NewJsonBuf(self.aux, n * 16 + 32)
+    rel_offs := try self.aux.Slice[u32](n + 1)
+    slots_tmp := try self.aux.Slice[u16](if n > 0 { n } else { 1 })
+    cl := rc.Cells()
+    var slots_identity := true
     for i in 0..n {
         d := rec.descriptors.At(Trunc[u32](Cast[u64](i)))
         key := shape.DescriptorKey(d)
         slot := shape.DescriptorSlot(d)
-        self.clean_offs[offs_base + i] = Trunc[u32](Cast[u64](self.clean_bytes.len))
-        if !self.has_gap {
-            try self.clean_bytes.PushByte(0x2C)
+        if slot != Trunc[u32](Cast[u64](i)) {
+            slots_identity = false
         }
-        try QuoteKeyColon(mut self.clean_bytes, cl, key, self.has_gap)
-        self.clean_slots[slots_base + i] = Trunc[u16](slot)
+        rel_offs[i] = Trunc[u32](Cast[u64](kb.len))
+        if !self.has_gap {
+            try kb.PushByte(0x2C)
+        }
+        try QuoteKeyColon(mut kb, cl, key, self.has_gap)
+        slots_tmp[i] = Trunc[u16](slot)
     }
-    self.clean_offs[offs_base + n] = Trunc[u32](Cast[u64](self.clean_bytes.len))
-    key_ascii := self.clean_bytes.ascii
-    if self.clean_bytes.len > MaxCleanKeyBytes {
-        self.clean_bytes.Truncate(bytes_before)
+    rel_offs[n] = Trunc[u32](Cast[u64](kb.len))
+    if cur_bytes + kb.len > runtime.JsonMaxCleanKeyBytes {
         return -1
     }
-    self.clean_offs_len = offs_base + n + 1
-    self.clean_slots_len = slots_base + n
-    b := Cast[int](((sid ^ (sid >> 6)) & CleanShapeBucketMask) << 1)
-    way := if self.clean_meta[b].shape_id == 0 { b } else if self.clean_meta[b + 1].shape_id == 0 { b + 1 } else { b }
-    self.clean_meta[way] = CleanShapeMeta(
+    total_key_bytes := Trunc[u32](Cast[u64](kb.len))
+    key_ascii := kb.ascii
+    proto_is_null := rec.prototype == realm.ProtoNull
+    b := Cast[int](((sid ^ (sid >> 6)) & runtime.JsonCleanShapeBucketMask) << 1)
+    if self.use_persist {
+        bytes_base := Trunc[u32](Cast[u64](self.pcache.clean_bytes.Len()))
+        offs_base := self.pcache.clean_offs.Len()
+        slots_base := self.pcache.clean_slots.Len()
+        self.pcache.clean_bytes.Extend(kb.Slice()) else {
+            return -1
+        }
+        for i in 0..n + 1 {
+            self.pcache.clean_offs.Push(bytes_base +% rel_offs[i]) else {
+                self.pcache.clean_bytes.Truncate(Cast[int](bytes_base))
+                self.pcache.clean_offs.Truncate(offs_base)
+                return -1
+            }
+        }
+        for i in 0..n {
+            self.pcache.clean_slots.Push(slots_tmp[i]) else {
+                self.pcache.clean_bytes.Truncate(Cast[int](bytes_base))
+                self.pcache.clean_offs.Truncate(offs_base)
+                self.pcache.clean_slots.Truncate(slots_base)
+                return -1
+            }
+        }
+        cm := self.pcache.clean_meta.ItemsMut()
+        way := if cm[b].shape_id == 0 { b } else if cm[b + 1].shape_id == 0 { b + 1 } else { b }
+        cm[way] = runtime.JsonCleanShapeMeta(
+            shape_id: sid,
+            prop_count: rec.prop_count,
+            inline_cap: u16(rec.inline_cap),
+            base_off: Trunc[u16](base_off),
+            obj_size: Trunc[u16](obj_size),
+            offs_base: Trunc[u32](Cast[u64](offs_base)),
+            slots_base: Trunc[u32](Cast[u64](slots_base)),
+            total_key_bytes: total_key_bytes,
+            key_ascii: key_ascii,
+            slots_identity: slots_identity,
+            proto_is_null: proto_is_null,
+        )
+        self.protos.clean_shapes[(sid ^ (sid >> 6)) & 63] = sid
+        return way
+    }
+    if !self.local_init {
+        self.local_meta.Resize(runtime.JsonCleanShapeCacheSize, runtime.EmptyCleanShapeMeta) else {
+            return -1
+        }
+        self.local_init = true
+    }
+    bytes_base := Trunc[u32](Cast[u64](self.local_bytes.Len()))
+    offs_base := self.local_offs.Len()
+    slots_base := self.local_slots.Len()
+    self.local_bytes.Extend(kb.Slice()) else {
+        return -1
+    }
+    for i in 0..n + 1 {
+        self.local_offs.Push(bytes_base +% rel_offs[i]) else {
+            self.local_bytes.Truncate(Cast[int](bytes_base))
+            self.local_offs.Truncate(offs_base)
+            return -1
+        }
+    }
+    for i in 0..n {
+        self.local_slots.Push(slots_tmp[i]) else {
+            self.local_bytes.Truncate(Cast[int](bytes_base))
+            self.local_offs.Truncate(offs_base)
+            self.local_slots.Truncate(slots_base)
+            return -1
+        }
+    }
+    cm := self.local_meta.ItemsMut()
+    way := if cm[b].shape_id == 0 { b } else if cm[b + 1].shape_id == 0 { b + 1 } else { b }
+    cm[way] = runtime.JsonCleanShapeMeta(
         shape_id: sid,
         prop_count: rec.prop_count,
         inline_cap: u16(rec.inline_cap),
@@ -491,7 +583,10 @@ FastState.CacheCleanShape(mut self, env: &runtime.Env, sid: u32, rec: &trusted.S
         obj_size: Trunc[u16](obj_size),
         offs_base: Trunc[u32](Cast[u64](offs_base)),
         slots_base: Trunc[u32](Cast[u64](slots_base)),
+        total_key_bytes: total_key_bytes,
         key_ascii: key_ascii,
+        slots_identity: slots_identity,
+        proto_is_null: proto_is_null,
     )
     self.protos.clean_shapes[(sid ^ (sid >> 6)) & 63] = sid
     return way

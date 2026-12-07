@@ -1,7 +1,3 @@
-// Why: Live Glint and Helios JIT code needs runtime shim implementations for TierCheck promotion, slow nursery allocation, IC misses, Validate, Exit, and ResumeBaseline.
-// What: BuildLiveTierShimTable and LiveShim* handlers (TierCheck, AllocSlow, OsrLookup, IcMiss, IcInterpret, CallNative, Interrupt, Validate, Exit, ResumeBaseline).
-// How: Promotes hot Glint loops to Helios O2 OSR, roots newly allocated arrays across GC, records non-foreign guard exits in the cluster ledger, and reconstructs frames before Ray resumption.
-
 import helios
 import helios_ir
 import helios_x64
@@ -68,7 +64,7 @@ struct LiveTierCheckArg {
 
 const LiveMaxHeliosExits: u32 = 3
 
-// Resolves a Glint `Op.Loop` backedge PC (`loop_ins_pc`) to its actual loop header bytecode PC.
+// Resolves a Glint `Op.Loop` backedge PC (`loop_ins_pc`) to its actual loop header bytecode PC .
 LiveResolveLoopHeaderPc(code: &trusted.CodeTable, fn_index: u32, loop_ins_pc: u32): u32 {
     img := code.States().Verified(fn_index) else { return loop_ins_pc }
     bc := runtime.CodeOf(img.Bytes())
@@ -82,9 +78,94 @@ LiveResolveLoopHeaderPc(code: &trusted.CodeTable, fn_index: u32, loop_ins_pc: u3
     return loop_ins_pc
 }
 
-// TierCheck shim called when a Glint invocation or backedge budget reaches negative.
+struct LiveDepRetireArg {
+    fn_index: u32
+    stale_code_index: u32
+}
+
+// Retires a specific `DepInvalid` cluster-wide Helios OSR entry (`stale_code_index`) for `fn_index` immediately
+// under `state_lock` (, `B1`, `B2`):
+// - If `stale_code_index` is already retired, returns `0` without clearing or retiring newer entries.
+// - Retires only cluster `rt.fns[fi]` entries whose `code_index == stale_code_index` or `ReadCodeDep == DepInvalid`.
+// - Only clears/replaces the OSR slot if it still names `stale_code_index`.
+// - Restores `CodeTable[fn_index]` to `CodeKindFnGlint` BEFORE publishing Glint OSR (`B1`), and only demotes to
+// `CodeKindRay` when no live unretired Glint entry exists.
+RetireDepInvalidOsrLocked(e: mut runtime.Env, rt: mut LiveTierState, fn_index: u32, stale_code_index: u32): u64 {
+    if stale_code_index == 0 || rt.IsCodeRetiredLockFree(stale_code_index) {
+        return 0
+    }
+    osr_owns_stale := rt.LookupOsrEntryLockFree(fn_index).code_index == stale_code_index
+    for fi in 0..rt.fns.Len() {
+        if rt.fns[fi].fn_index == fn_index && rt.fns[fi].owner_agent == 0 && !rt.fns[fi].retired {
+            cidx := rt.fns[fi].code_index
+            if cidx == stale_code_index || e.realm.ReadCodeDep(cidx) == protector.DepInvalid {
+                rt.RetireFnIndex(fi)
+            }
+        }
+    }
+    rt.MarkCodeRetired(stale_code_index)
+
+    var live_glint_code: u32 = 0
+    var live_glint_start: u64 = 0
+    var live_glint_osr: u64 = 0
+    for gi in 0..rt.glint_fns.Len() {
+        gf := &rt.glint_fns[gi]
+        if gf.fn_index == fn_index && !gf.retired && !rt.IsCodeRetiredLockFree(gf.code_index) &&
+            gf.range.start != 0 && gf.osr_entry != 0 {
+            live_glint_code = gf.code_index
+            live_glint_start = gf.range.start
+            live_glint_osr = gf.osr_entry
+            break
+        }
+    }
+
+    var fn_is_stale_helios := false
+    if cur := e.code.GetFunction(fn_index) {
+        if cur.Kind() == trusted.CodeKindFnHeliosO1 || cur.Kind() == trusted.CodeKindFnHeliosO2 {
+            cur_ci := cur.CodeIndex()
+            if cur_ci == stale_code_index || rt.IsCodeRetiredLockFree(cur_ci) ||
+                e.realm.ReadCodeDep(cur_ci) == protector.DepInvalid {
+                fn_is_stale_helios = true
+            }
+        }
+    }
+
+    var restored_glint: u64 = 0
+    if osr_owns_stale {
+        if live_glint_osr != 0 {
+            // B1: restore `CodeKindFnGlint` BEFORE publishing Glint OSR so `LiveTierEnter` Fast Path 1 matches.
+            _ = e.code.UpdateFunctionTier(fn_index, trusted.CodeKindFnGlint, live_glint_start, live_glint_code)
+            rt.PublishOsrEntry(fn_index, live_glint_code, live_glint_osr)
+            restored_glint = live_glint_osr
+        } else {
+            rt.ClearOsrEntry(fn_index)
+            if fn_is_stale_helios {
+                ray_addr := if rt.ray_range.start != 0 { rt.ray_range.start } else { u64(0) }
+                _ = e.code.UpdateFunctionTier(fn_index, trusted.CodeKindRay, ray_addr, 0)
+            }
+        }
+    } else if fn_is_stale_helios {
+        if live_glint_osr != 0 {
+            _ = e.code.UpdateFunctionTier(fn_index, trusted.CodeKindFnGlint, live_glint_start, live_glint_code)
+        } else {
+            ray_addr := if rt.ray_range.start != 0 { rt.ray_range.start } else { u64(0) }
+            _ = e.code.UpdateFunctionTier(fn_index, trusted.CodeKindRay, ray_addr, 0)
+        }
+    }
+
+    if osr_owns_stale || fn_is_stale_helios {
+        if hi := rt.FindOrAddHot(fn_index) {
+            rt.hot_fns[hi].helios_tier = 0
+            rt.hot_fns[hi].glint_refills = 0
+            rt.hot_fns[hi].helios_entry_failed = false
+        }
+    }
+    return restored_glint
+}
+
+// TierCheck shim called when a Glint invocation or backedge budget reaches negative (`12-jit.md` 8.1, , ).
 // Refills the budget entry, runs GC safepoint if due, notifies `TierHooks.OnBudget`, promotes hot Glint functions
-// to Tier 2 Helios O1/O2, and upgrades hot Glint OSR loops directly into Helios O2 OSR.
+// to Tier 2 Helios O1/O2, and upgrades hot Glint OSR loops directly into Helios O2 OSR !
 LiveShimTierCheck(cx_addr: uint, fn_index: u32, pc: u32): u64 {
     arg := LiveTierCheckArg(fn_index: fn_index, pc: pc)
     return EntDispatchEnv[LiveTierCheckArg](cx_addr, arg, fn(env: mut runtime.Env, a: LiveTierCheckArg): u64 {
@@ -116,13 +197,19 @@ LiveShimTierCheck(cx_addr: uint, fn_index: u32, pc: u32): u64 {
                 h_mode := if st.tier_mode == TierMode.HeliosO1Forced { helios.PipelineMode.O1 } else { helios.PipelineMode.O2 }
                 tier_tag := if h_mode == helios.PipelineMode.O2 { u8(2) } else { u8(1) }
                 if ta.pc != masm.TierCheckInvocationPc {
-                    // Hot Glint loop backedge: reuse existing Helios OSR entry for `(fn_index, header_pc)` or compile one now.
+                    // Hot Glint loop backedge: reuse existing Helios OSR entry for `(fn_index, header_pc)` or compile one now .
+                    // If the existing Helios OSR code object's realm dep is already `DepInvalid`, retire it immediately
+                    // (without bumping `helios_failures`) and recompile fresh .
                     var hosr: u64 = 0
                     existing := st.LookupOsrEntryAtLockFree(ta.fn_index, ta.pc)
                     if existing.osr_addr != 0 && existing.code_index != 0 {
                         if ce := e.code.GetCodeObject(existing.code_index) {
                             if ce.Kind() == trusted.CodeKindHeliosFn && ce.EntryAddr() == existing.osr_addr {
-                                hosr = existing.osr_addr
+                                if e.realm.ReadCodeDep(existing.code_index) == protector.DepInvalid {
+                                    _ = RetireDepInvalidOsrLocked(e, st, ta.fn_index, existing.code_index)
+                                } else {
+                                    hosr = existing.osr_addr
+                                }
                             }
                         }
                     }
@@ -165,7 +252,7 @@ LiveShimTierCheck(cx_addr: uint, fn_index: u32, pc: u32): u64 {
         // relaxed; monotonic telemetry counter read by LiveTierState.Stats
         _ = st_ro.osr_entries.FetchAdd(1, atomic.Relaxed)
         // Return the Helios O2 OSR entry address directly to Glint (`EmitGlintLoop` executes `call rax; jmp exit`),
-        // keeping the 1:1 `NativeMarker` <-> `EntryRecord` invariant intact across moving nursery collections.
+        // keeping CT1.2's 1:1 `NativeMarker` <-> `EntryRecord` invariant intact across moving nursery collections.
         return u64(osr_addr)
     })
 }
@@ -176,7 +263,7 @@ struct LiveAllocSlowArg {
     arg2: u64
 }
 
-// `ShimId.AllocSlow(cx, kind, arg1, arg2)`: slow-path allocation for inline bump-pointer nursery misses
+// `ShimId.AllocSlow(cx, kind, arg1, arg2)` : slow-path allocation for inline bump-pointer nursery misses
 // (`AllocObject`, `AllocCell`, `AllocArray`, `AllocArguments`). Returns Index32 in low 32 bits, or `word.Exc` on OOM/throw.
 LiveShimAllocSlow(cx_addr: uint, kind: u32, arg1: u32, arg2: u64): u64 {
     arg := LiveAllocSlowArg(kind: kind, arg1: arg1, arg2: arg2)
@@ -213,15 +300,15 @@ LiveShimAllocSlow(cx_addr: uint, kind: u32, arg1: u32, arg2: u64): u64 {
                 return runtime.Fault(env, err)
             }
             if arr_len > 0 && arr_len <= 0xFFFF_FFFF && elements.IsLatticeKind(elem_kind) {
-                // Root `arr` on `VmStack` across `elements.NewLatticeStore` so moving nursery GC updates `arr`
-                // and no raw value words are held across collecting calls.
+                // : root `arr` on `VmStack` across `elements.NewLatticeStore` so moving nursery GC updates `arr`
+                // and CS38 sees zero raw value words held across collecting calls.
                 arr_w := word.EncodeObjectUnchecked(arr)
                 t := runtime.ReserveTopWith(env, [arr_w][..]) else {
                     return EntInternal(env)
                 }
                 defer runtime.Release(env, t)
                 len32 := Trunc[u32](arr_len)
-                // Allocate and initialize a valid dense backing store matching `elem_kind` so `LowEmitNewArrayFromRun`
+                // Allocate and initialize a valid E3/AL7 dense backing store matching `elem_kind` so `LowEmitNewArrayFromRun`
                 // and `StoreElement` write directly into `[elems + ElemsHeaderBytes + i*stride]` cleanly!
                 var sv := if true {
                     var h2 := runtime.HeapOf(mut *env.s)
@@ -336,7 +423,7 @@ LiveCollectNursery(env: mut runtime.Env): bool {
 LiveShimCallNative(cx_addr: uint, fp: u64): u64 {
     return EntDispatchEnv[u64](cx_addr, fp, fn(env: mut runtime.Env, frame_fp: u64): u64 {
         res := runtime.AdapterCallNative(env, frame_fp)
-        // Service immediate full-GC / nursery requests triggered by natives like `$262.gc()` (matching Ray's post-call safepoint).
+        // Service immediate full-GC / nursery requests triggered by natives like `$262.gc` (matching Ray's post-call safepoint).
         if !word.IsSentinel(res) && (env.cycle.FullRequested() || env.s.agent_cx.collect_due != 0) {
             t := runtime.ReserveTopWith(env, [res][..]) else {
                 return EntInternal(env)
@@ -439,7 +526,7 @@ LiveValidateIn(env: mut runtime.Env, cx_addr: u64): u64 {
                 return EntInternal(env)
             }
             if on_validate {
-                // Route Validate moving GC through LiveCollectNursery -> TierHooks native-root snapshot/writeback,
+                // : route Validate moving GC through LiveCollectNursery -> TierHooks native-root snapshot/writeback,
                 // covering nested Glint + Helios activations with real variable-length `smap_words`.
                 gc_ok := LiveCollectNursery(env)
                 _ = WithLiveTierRuntimeEnv[bool](tier.ctx, env, &gc_ok, fn(e: mut runtime.Env, rt: mut LiveTierState, res: &bool): LiveHookOut {
@@ -530,7 +617,7 @@ LiveExitIn(env: mut runtime.Env, args: LiveExitShimArgs): u64 {
         suppress_ledger := (a.desc_index & helios_x64.ExitSuppressLedgerFlag) != 0
         has_shape := (a.desc_index & helios_x64.ExitShapeSavedFlag) != 0
         raw_desc := a.desc_index & ~(helios_x64.ExitSuppressLedgerFlag | helios_x64.ExitShapeSavedFlag)
-        // Select `ExitFrameForm.Full` for Helios OSR (or any non-args-only full Lumen frame) and
+        // : select `ExitFrameForm.Full` for Helios OSR (or any non-args-only full Lumen frame) and
         // `ExitFrameForm.ArgsOnly` for default-entry Helios frames.
         exit_hdr := e.vs.ReadFrameHeader(e.s.agent_cx.lumen_fp)
         exit_form := if rt.fns[idx].is_osr || !stack.IsArgsOnlyCell(exit_hdr.code_cell) {
@@ -575,10 +662,12 @@ LiveExitIn(env: mut runtime.Env, args: LiveExitShimArgs): u64 {
                 return LiveHookOut.Ok(v: false)
             }
         }
-        // OR guard kind into cluster ledger unless failing CheckShape shape is foreign
-        // agent-local OR a settled `SlackTracker` twin replacing a pre-slack shape.
+        // 12-jit.md 5.9 step 1 & A-22: OR guard kind into cluster ledger unless failing CheckShape shape is foreign
+        // agent-local OR a settled `SlackTracker` twin replacing a pre-slack shape .
         var is_slack_settle := false
+        var is_unreached := false
         if site := recon.ledger {
+            is_unreached = site.kind == helios_ir.CheckKind.Unreached
             var allow := !suppress_ledger
             if site.kind == helios_ir.CheckKind.Shape && has_shape {
                 if r11_word := helios.ExitSaveGprWord(u8(helios_ir.Gpr.R11)) {
@@ -598,32 +687,41 @@ LiveExitIn(env: mut runtime.Env, args: LiveExitShimArgs): u64 {
                 _ = rt.ledger.Record(site.fn_index, site.offset, u8(site.kind))
             }
         }
-        // Track per-code-object exits and retire/demote after `LiveMaxHeliosExits` (or immediately on
-        // a one-time `SlackTracker` settle) so the next tier-up recompiles cleanly against settled shapes / ledger.
+        // , , , : track per-code-object exits and retire/demote after `LiveMaxHeliosExits`, or
+        // immediately on a one-time `SlackTracker` settle, `CheckKind.Unreached` cold-IC exit, or `DepInvalid` code
+        // object, so the next tier-up recompiles cleanly with populated IC feedback.
         rt.fns[idx].exit_count +%= 1
-        should_retire := (is_slack_settle || rt.fns[idx].exit_count >= LiveMaxHeliosExits) &&
+        is_dep_invalid := e.realm.ReadCodeDep(rt.fns[idx].code_index) == protector.DepInvalid
+        should_retire := (is_slack_settle || is_unreached || is_dep_invalid || rt.fns[idx].exit_count >= LiveMaxHeliosExits) &&
             rt.fns[idx].owner_agent == 0 && !rt.fns[idx].retired
         if should_retire {
             f_fn := rt.fns[idx].fn_index
             rt.ClearOsrEntry(f_fn)
-            if cur := e.code.GetFunction(f_fn) {
-                if cur.Kind() == trusted.CodeKindFnHeliosO1 || cur.Kind() == trusted.CodeKindFnHeliosO2 {
-                    ray_addr := if rt.ray_range.start != 0 { rt.ray_range.start } else { u64(0) }
-                    _ = e.code.UpdateFunctionTier(f_fn, trusted.CodeKindRay, ray_addr, 0)
-                }
-            }
             for fi in 0..rt.fns.Len() {
                 if rt.fns[fi].fn_index == f_fn && rt.fns[fi].owner_agent == 0 && !rt.fns[fi].retired {
                     rt.RetireFnIndex(fi)
                 }
             }
-            if rt.fns[idx].is_osr {
-                // Restore existing Glint OSR entry (if still live) so hot loops re-enter Glint immediately and
-                // recompile Helios OSR once with the updated `rt.ledger` / settled shapes.
-                for gi in 0..rt.glint_fns.Len() {
-                    if rt.glint_fns[gi].fn_index == f_fn && !rt.glint_fns[gi].retired && rt.glint_fns[gi].osr_entry != 0 {
-                        rt.PublishOsrEntry(f_fn, rt.glint_fns[gi].code_index, rt.glint_fns[gi].osr_entry)
-                        break
+            var restored_glint := false
+            // : Restore existing live unretired Glint function tier (and Glint OSR when present) on BOTH OSR
+            // and non-OSR Helios retirements so functions hitting `LiveMaxHeliosExits` demote to Glint instead of Ray.
+            for gi in 0..rt.glint_fns.Len() {
+                gf := &rt.glint_fns[gi]
+                if gf.fn_index == f_fn && !gf.retired && !rt.IsCodeRetiredLockFree(gf.code_index) &&
+                    gf.range.start != 0 && (!rt.fns[idx].is_osr || gf.osr_entry != 0) {
+                    _ = e.code.UpdateFunctionTier(f_fn, trusted.CodeKindFnGlint, gf.range.start, gf.code_index)
+                    if gf.osr_entry != 0 {
+                        rt.PublishOsrEntry(f_fn, gf.code_index, gf.osr_entry)
+                    }
+                    restored_glint = true
+                    break
+                }
+            }
+            if !restored_glint {
+                if cur := e.code.GetFunction(f_fn) {
+                    if cur.Kind() == trusted.CodeKindFnHeliosO1 || cur.Kind() == trusted.CodeKindFnHeliosO2 {
+                        ray_addr := if rt.ray_range.start != 0 { rt.ray_range.start } else { u64(0) }
+                        _ = e.code.UpdateFunctionTier(f_fn, trusted.CodeKindRay, ray_addr, 0)
                     }
                 }
             }
@@ -631,8 +729,8 @@ LiveExitIn(env: mut runtime.Env, args: LiveExitShimArgs): u64 {
                 rt.hot_fns[hi].helios_tier = 0
                 rt.hot_fns[hi].glint_refills = 0
                 rt.hot_fns[hi].helios_entry_failed = false
-                if rt.fns[idx].is_osr {
-                    if !is_slack_settle && rt.hot_fns[hi].helios_failures < LiveMaxCompileFailures {
+                if restored_glint || rt.fns[idx].is_osr {
+                    if !is_slack_settle && !is_unreached && !is_dep_invalid && rt.hot_fns[hi].helios_failures < LiveMaxCompileFailures {
                         rt.hot_fns[hi].helios_failures += 1
                     }
                 } else {

@@ -1,18 +1,15 @@
-// Why: Bridges live cluster, realm, IC, shape, protector, and feedback tables into the interfaces consumed by Helios O1/O2 lowering and PEA.
-// What: `LowHostFastEntry`, `LowJsFastEntry`, `LowBrandSite`, `LowAtomicsSite`, `LowPublicAtom`, `LowDataBufferSite`, `LowProtoCell`, `LowClusterSource` (`Empty`, `LowSource`), `LiveValidityCells` (`ValidityCells`), and `ShapePeaLayout` (`PeaLayout`).
-// How: Wraps immutable `&` views over lock-free/trusted tables so concurrent Helios compiles query stubs, Ray global/object caches, public atoms, shared buffers, validity cells, and inline object layouts safely without locks.
-
-// Live cluster & agent feedback adapters for Helios O1/O2 lowering (`O12A`, `12 5.1`, `12 5.7`, `12 6.7`, `CT7.7`, `EX8`, `VC7`):
-// - `LowClusterSource` (`impl LowSource + Plain`): reads live `ic.StubTable`, `ic.RayIcCache`, `shape.ShapeSpace`,
-//     `protector.GlobalCellTable`, host fast descriptors, JS fast-entry targets, `BrandSlot` accessors, `Atomics` feedback,
-//     and public interned atom cage indices.
-//   - `LiveValidityCells` (`impl ValidityCells + Plain`): reads live realm and cluster `protector.AssumptionTable`s (`CT12.2`).
-//   - `ShapePeaLayout` (`impl PeaLayout + Plain`): reads live `shape.ShapeSpace` inline layouts and transitions for O2 PEA (`6.7`).
+// Live cluster & agent feedback adapters for Helios O1/O2 lowering (, `12 5.1`, `12 5.7`, `12 6.7`, `CT7.7`, `EX8`, `VC7`):
+// - `LowClusterSource` (`impl LowSource + Plain`): reads live `ic.StubTable`, `ic.RayIcCache` , `shape.ShapeSpace`,
+// `protector.GlobalCellTable`, host fast descriptors, JS fast-entry targets, `BrandSlot` accessors, `Atomics` feedback,
+// and public interned atom cage indices.
+// - `LiveValidityCells` (`impl ValidityCells + Plain`): reads live realm and cluster `protector.AssumptionTable`s (`CT12.2`).
+// - `ShapePeaLayout` (`impl PeaLayout + Plain`): reads live `shape.ShapeSpace` inline layouts and transitions for O2 PEA (`6.7`).
 
 import helios_ir
 import oct_exec.ic
 import oct_front.spectrum.ops
 import oct_heap.cage
+import oct_heap.trusted
 import oct_object.cell
 import oct_object.elements
 import oct_object.protector
@@ -51,14 +48,14 @@ export struct LowPublicAtom {
     export public_index: u32
 }
 
-/// Per-site `SharedArrayBuffer` data-cage feedback entry keyed by `(fn_index, pc)` (``).
+/// Per-site `SharedArrayBuffer` data-cage feedback entry keyed by `(fn_index, pc)` .
 export struct LowDataBufferSite {
     export fn_index: u32
     export pc: u32
     export info: LowDataBufferInfo
 }
 
-/// Realm VC2/VC3 prototype-chain validity cell guarding `PropKindAddInline` on `(shape_id, key_atom)` (``).
+/// Realm VC2/VC3 prototype-chain validity cell guarding `PropKindAddInline` on `(shape_id, key_atom)` .
 export struct LowProtoCell {
     export shape_id: u32
     export key_atom: u32
@@ -68,7 +65,7 @@ export struct LowProtoCell {
 /// Live cluster/agent `LowSource` adapter (`plain view struct` -> satisfies `LowSource + Plain`).
 /// All references are immutable `&` views of lock-free/trusted tables, safe for concurrent Helios compiles.
 export plain view struct LowClusterSource {
-    /// Compiling realm id for cross-realm `RayIcCache` site validation (``).
+    /// Compiling realm id for cross-realm `RayIcCache` site validation .
     export realm_id: u32
     /// Live `StubKindGet` table, or none.
     export stub_get: ?&ic.StubTable
@@ -78,7 +75,7 @@ export plain view struct LowClusterSource {
     export stub_has: ?&ic.StubTable
     /// Live `StubKindCall` table, or none.
     export stub_call: ?&ic.StubTable
-    /// Live per-agent Ray inline-cache table, or none.
+    /// Live per-agent Ray inline-cache table , or none.
     export ray_ic: ?&ic.RayIcCache
     /// Live cluster `ShapeSpace`, or none.
     export shapes: ?&shape.ShapeSpace
@@ -96,9 +93,9 @@ export plain view struct LowClusterSource {
     export atomics_sites: []LowAtomicsSite
     /// Public interned string atom cage indices (`J5`).
     export public_atoms: []LowPublicAtom
-    /// Site-keyed `SharedArrayBuffer` data-cage descriptors for TypedArray keyed ops (``).
+    /// Site-keyed `SharedArrayBuffer` data-cage descriptors for TypedArray keyed ops .
     export data_buffer_sites: []LowDataBufferSite
-    /// Realm VC2/VC3 prototype-chain validity cells guarding `PropKindAddInline` (``).
+    /// Realm VC2/VC3 prototype-chain validity cells guarding `PropKindAddInline` .
     export proto_cells: []LowProtoCell
 }
 
@@ -190,6 +187,14 @@ impl LowSource for LowClusterSource {
     }
 
     HostEntry(&self, entry: u32): ?LowHostFast {
+        if entry == LowHostRegExpDirect || (entry & LowHostProtoBit) != 0 {
+            return some(LowHostFast(
+                entry: entry,
+                arity: 1,
+                values: true,
+                flags: helios_ir.CallMayCollect | helios_ir.CallMayThrow | helios_ir.CallMayRunScript,
+            ))
+        }
         for e in self.host_fast {
             if e.desc.entry == entry {
                 return some(e.desc)
@@ -199,6 +204,60 @@ impl LowSource for LowClusterSource {
     }
 
     RayPropSite(&self, fn_index: u32, pc: u32, key_atom: u32): ?ic.PropIcSite {
+        // Sentinel `pc == 0xFFFF_FFFE`: discover unmodified primary-realm `%String.prototype%` shapes for inline
+        // `String.prototype.charCodeAt` method loads .
+        if pc == 0xFFFF_FFFE && key_atom != 0 {
+            if self.realm_id != 1 {
+                return none
+            }
+            ss := self.shapes else { return none }
+            meta := LowStringCharCodeAtMeta()
+            if !meta.valid {
+                return none
+            }
+            want_proto := realm.EncodeIntrinsicProto(realm.IntrinsicId.ObjectProto)
+            committed := ss.Table().CommittedLen()
+            scan_lim := if committed < 8192 { committed } else { u32(8192) }
+            var out := ic.EmptyPropIcSite
+            out.fn_index = fn_index
+            out.pc = pc
+            out.key_atom = key_atom
+            out.realm_id = self.realm_id
+            var found: int = 0
+            var sid := trusted.FirstDynamicShapeId
+            for sid < scan_lim && found < ic.RayIcPolyMax {
+                rec := ss.GetShape(sid)
+                if rec.IsValid() && rec.owner == 0 && rec.realm_subspace == 0 &&
+                    rec.instance_type == cell.InstanceStringWrapper &&
+                    rec.prototype == want_proto &&
+                    rec.prop_count == meta.prop_count &&
+                    u16(rec.inline_cap) == meta.prop_count &&
+                    rec.internal_words == 1 &&
+                    // Note: `InstanceStringWrapper` sets `ShapeFlagExoticGet` for integer string indices; `"charCodeAt"`
+                    // is a non-index named property so only `ShapeFlagDictionary` disqualifies `%String.prototype%`.
+                    (rec.flags & shape.ShapeFlagDictionary) == 0 &&
+                    !rec.descriptors.IsNone() {
+                    desc := rec.descriptors.At(meta.slot)
+                    if shape.DescriptorKey(desc) == key_atom &&
+                        (shape.DescriptorAttrs(desc) & shape.AttrAccessor) == 0 &&
+                        shape.DescriptorSlot(desc) == meta.slot {
+                        var ent := ic.EmptyPropIcEntry
+                        ent.kind = ic.PropKindProtoInline
+                        ent.shape_id = sid
+                        ent.byte_off = Trunc[u32](meta.byte_off)
+                        ent.proto_intrinsic = Trunc[u16](realm.IntrinsicIndex(realm.IntrinsicId.StringProto)) +% 1
+                        out.entries[found] = ent
+                        found += 1
+                    }
+                }
+                sid = sid +% 1
+            }
+            if found == 0 {
+                return none
+            }
+            out.count = Trunc[u8](found)
+            return some(out)
+        }
         ric := self.ray_ic else { return none }
         if key_atom == 0 {
             sh := ric.LookupNewObjShape(fn_index, pc, self.realm_id) else { return none }
@@ -294,21 +353,57 @@ impl LowSource for LowClusterSource {
             }
             return some(site)
         }
-        // Populate verified primary-realm intrinsic prototype index for 1-hop prototype-chain property ICs
-        // (`PropKindProtoInline` / `PropKindProtoOverflow`) so Helios lowers them with `LoadIntrinsic` + `CheckShape`.
-        if !site.megamorphic && self.realm_id == 1 {
+        // Populate verified intrinsic prototype indices (1-hop and 2-hop intrinsic-to-intrinsic) for direct inline
+        // `LoadIntrinsic` + `CheckShape` lowering, and attach `win_byte_off = ic_slot + 1` for arbitrary same-realm
+        // user-prototype chains (`Parser.prototype`, class hierarchies, `Object.create(p)`) so `LowRayProp` lowers them
+        // to fast guarded `CallFast(LowHostProtoBit | ic_slot)` instead of slow `CallGeneric` .
+        if !site.megamorphic {
             if ss := self.shapes {
                 cnt := Cast[int](site.count)
                 lim := if cnt < ic.RayIcPolyMax { cnt } else { ic.RayIcPolyMax }
                 for i in 0..lim {
                     ent := site.entries[i]
                     if (ent.kind == ic.PropKindProtoInline || ent.kind == ic.PropKindProtoOverflow) &&
-                        ent.holder_hops == 1 && ent.proto_intrinsic == 0 &&
-                        ent.shape_id != 0 && ent.proto_shapes[0] != 0 {
+                        ent.proto_intrinsic == 0 && ent.shape_id != 0 {
                         rec := ss.GetShape(ent.shape_id)
-                        if rec.IsValid() && rec.realm_subspace == 0 {
+                        if !rec.IsValid() || (rec.flags & shape.ShapeFlagExoticGet) != 0 {
+                            continue
+                        }
+                        if self.realm_id == 1 && rec.realm_subspace == 0 && ent.holder_hops == 1 && ent.proto_shapes[0] != 0 {
                             if intr := realm.DecodeIntrinsicProto(rec.prototype) {
                                 site.entries[i].proto_intrinsic = Trunc[u16](realm.IntrinsicIndex(intr)) +% 1
+                                continue
+                            }
+                        } else if self.realm_id == 1 && rec.realm_subspace == 0 && ent.holder_hops == 2 &&
+                            ent.proto_shapes[0] != 0 && ent.proto_shapes[1] != 0 {
+                            if intr0 := realm.DecodeIntrinsicProto(rec.prototype) {
+                                p0 := ss.GetShape(ent.proto_shapes[0])
+                                if p0.IsValid() && p0.realm_subspace == 0 && (p0.flags & shape.ShapeFlagExoticGet) == 0 {
+                                    if intr1 := realm.DecodeIntrinsicProto(p0.prototype) {
+                                        site.entries[i].win_shape_id = u32(realm.IntrinsicIndex(intr0)) +% 1
+                                        site.entries[i].proto_intrinsic = Trunc[u16](realm.IntrinsicIndex(intr1)) +% 1
+                                        continue
+                                    }
+                                }
+                            }
+                        }
+                        if ent.holder_hops >= 1 && ent.holder_hops <= u8(ic.MaxRayProtoHops) &&
+                            slot >= 0 && slot <= Cast[int](LowHostProtoSlotMask) {
+                            var chain_ok := true
+                            for h in 0..Cast[int](ent.holder_hops) {
+                                psid := ent.proto_shapes[h]
+                                if psid == 0 {
+                                    chain_ok = false
+                                    break
+                                }
+                                prec := ss.GetShape(psid)
+                                if !prec.IsValid() || (prec.flags & (shape.ShapeFlagExoticGet | shape.ShapeFlagDictionary)) != 0 {
+                                    chain_ok = false
+                                    break
+                                }
+                            }
+                            if chain_ok {
+                                site.entries[i].win_byte_off = Trunc[u32](slot) +% 1
                             }
                         }
                     }
@@ -508,7 +603,7 @@ impl LowSource for LowClusterSource {
     }
 }
 
-/// Live `ValidityCells` backed by a realm's and cluster's `protector.AssumptionTable`s (`CT12.2`, `O12A`).
+/// Live `ValidityCells` backed by a realm's and cluster's `protector.AssumptionTable`s (`CT12.2`, ).
 export plain view struct LiveValidityCells {
     /// Requesting realm's assumption table (VC6 protectors, VC2/VC3 chain cells, VC7 global cells).
     export realm_cells: ?&protector.AssumptionTable
@@ -528,7 +623,7 @@ impl ValidityCells for LiveValidityCells {
 }
 
 /// Live `PeaLayout` backed by `shape.ShapeSpace` so Helios O2 Partial Escape Analysis scalar-replaces ordinary
-/// inline objects and tracks shape transitions (`12 6.7`, `S1`, `O12A`).
+/// inline objects and tracks shape transitions (`12 6.7`, `S1`, ).
 export plain view struct ShapePeaLayout {
     /// Cluster shape space supplying immutable inline slot layouts and parent transition edges.
     export shapes: &shape.ShapeSpace

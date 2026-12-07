@@ -1,6 +1,8 @@
-// Why: Folds `Branch` and `Switch` terminators with constant conditions into unconditional jumps and prunes newly unreachable blocks.
-// What: `LinBranchFold` (`New`, `Changed`, `SteppedPass`).
-// How: Runs in two stepped phases—retargeting constant branches/switches while preserving target phi operands, then BFS-pruning unreachable blocks and stripping their outgoing phi arguments.
+// Branch folding on constant conditions (engine docs 5.8), stepped (8.3). Phase one turns every `Branch` on a
+// constant Bit and every `Switch` on a constant int32 into a `Jump` to the successor it would take, keeping that
+// edge's phi operands; phase two removes the blocks no longer reachable from the entry, whose edges take their
+// successors' phi operands with them. A phi left with one operand is copy propagation's (lin_copy.mk). O(blocks +
+// edges + phis of the kept successors); one unit of budget is one block.
 
 import helios_ir
 import layout
@@ -13,12 +15,15 @@ enum LinBranchPhase {
     Prune
 }
 
+const LinNoPinned: []helios_ir.BlockId = []
+
 /// Branch folding, in stepped form.
 export view struct LinBranchFold {
     a: &Arena
     phase: LinBranchPhase
     cursor: int
     reach: []u32
+    pinned: []helios_ir.BlockId
     // The kept edge's phi operands, saved across `SetJump`.
     saved: List[helios_ir.NodeId]
     /// The number of terminators folded and blocks removed.
@@ -27,8 +32,97 @@ export view struct LinBranchFold {
 
 /// The pass's state for `g`, in `a`.
 export LinBranchFold.New(a: &Arena, g: &helios_ir.Graph): LinBranchFold from a {
+    return LinBranchFold.NewWithPinned(a, g, LinNoPinned)
+}
+
+/// Branch folding with pinned `InlineFrame` entry blocks (trampoline folding never bypasses pinned blocks).
+export LinBranchFold.NewWithPinned(a: &Arena, g: &helios_ir.Graph, pinned: []helios_ir.BlockId): LinBranchFold from a, pinned {
     _ = g
-    return LinBranchFold(a: a, phase: LinBranchPhase.Fold, cursor: 0, reach: helios_ir.NoInputs, saved: List[helios_ir.NodeId].New(a), changed: 0)
+    return LinBranchFold(a: a, phase: LinBranchPhase.Fold, cursor: 0, reach: helios_ir.NoInputs, pinned: pinned, saved: List[helios_ir.NodeId].New(a), changed: 0)
+}
+
+// True when `b` is in `pinned`.
+LinBranchIsPinned(pinned: []helios_ir.BlockId, b: helios_ir.BlockId): bool {
+    for pb in pinned {
+        if pb == b {
+            return true
+        }
+    }
+    return false
+}
+
+// Result of following zero or more trivial empty unpinned single-pred jump trampolines from one branch arm.
+struct LinArmDest {
+    pred: helios_ir.BlockId
+    target: helios_ir.BlockId
+    edge_k: int
+}
+
+// Resolves branch arm `(from, succ_k)` through up to 8 trivial empty unpinned single-predecessor jump trampolines.
+LinResolveArm(g: &helios_ir.Graph, pinned: []helios_ir.BlockId, from: helios_ir.BlockId, succ_k: int): ?LinArmDest {
+    var prev := from
+    var cur := g.Succs(from)[succ_k]
+    var ek := succ_k
+    for _ in 0..8 {
+        if cur == helios_ir.NoBlock || int(cur) >= g.BlockCount() || g.BlockAt(cur).dead {
+            return none
+        }
+        if cur == from || cur == 0 || LinBranchIsPinned(pinned, cur) ||
+            g.Preds(cur).Len() != 1 || g.FirstPhi(cur) != helios_ir.NoNode || g.First(cur) != helios_ir.NoNode {
+            return some(LinArmDest(pred: prev, target: cur, edge_k: ek))
+        }
+        ct := g.Terminator(cur)
+        if ct == helios_ir.NoNode || g.Op(ct) != helios_ir.Op.Jump || g.Succs(cur).Len() != 1 {
+            return some(LinArmDest(pred: prev, target: cur, edge_k: ek))
+        }
+        nxt := g.Succs(cur)[0]
+        if nxt == cur || nxt == prev {
+            return some(LinArmDest(pred: prev, target: cur, edge_k: ek))
+        }
+        prev = cur
+        cur = nxt
+        ek = 0
+    }
+    return some(LinArmDest(pred: prev, target: cur, edge_k: ek))
+}
+
+// Folds a dead branch diamond when both arms of `Branch` `t` in `b` resolve through trivial empty unpinned jump
+// trampolines to the same target block with identical phi inputs on both edges.
+LinBranchFold.TryFoldDiamond(mut self, g: mut helios_ir.Graph, b: helios_ir.BlockId, t: helios_ir.NodeId): layout.CompileError!bool {
+    if g.Op(t) != helios_ir.Op.Branch || g.Succs(b).Len() != 2 {
+        return false
+    }
+    d0 := LinResolveArm(&*g, self.pinned, b, 0) else { return false }
+    d1 := LinResolveArm(&*g, self.pinned, b, 1) else { return false }
+    if d0.target != d1.target || d0.target == b || g.BlockAt(d0.target).dead {
+        return false
+    }
+    target := d0.target
+    slot0 := LinEdgeSlot(&*g, d0.pred, d0.edge_k, target) else { return false }
+    slot1 := LinEdgeSlot(&*g, d1.pred, d1.edge_k, target) else { return false }
+    self.saved.Clear()
+    var phi := g.FirstPhi(target)
+    for phi != helios_ir.NoNode {
+        if slot0 >= g.InputCount(phi) || slot1 >= g.InputCount(phi) {
+            return false
+        }
+        v0 := g.Input(phi, slot0)
+        if v0 != g.Input(phi, slot1) {
+            return false
+        }
+        self.saved.Push(v0) else { fail helios_ir.LimitError() }
+        phi = g.Next(phi)
+    }
+    _ = try g.SetJump(b, target)
+    last := g.Preds(target).Len() - 1
+    var i := 0
+    phi = g.FirstPhi(target)
+    for phi != helios_ir.NoNode {
+        try g.SetInput(phi, last, self.saved[i])
+        i += 1
+        phi = g.Next(phi)
+    }
+    return true
 }
 
 // The index of the successor `b`'s terminator `t` takes when its condition is a constant, or none.
@@ -39,7 +133,7 @@ LinTakenSuccessor(g: &helios_ir.Graph, b: helios_ir.BlockId, t: helios_ir.NodeId
     }
     v := LinConstValue(g, g.Input(t, 0)) else { return none }
     nsucc := g.Succs(b).Len()
-    // A terminator whose successors do not match its op (a malformed graph) is left alone.
+    // J2: a terminator whose successors do not match its op (a malformed graph) is left alone.
     if op == helios_ir.Op.Branch {
         return if nsucc == 2 { some(if v != 0 { 0 } else { 1 }) } else { none }
     }
@@ -126,9 +220,12 @@ impl SteppedPass for LinBranchFold {
                 if t == helios_ir.NoNode {
                     continue
                 }
-                k := LinTakenSuccessor(&*g, b, t) else { continue }
-                try self.Retarget(g, b, k)
-                self.changed += 1
+                if k := LinTakenSuccessor(&*g, b, t) {
+                    try self.Retarget(g, b, k)
+                    self.changed += 1
+                } else if try self.TryFoldDiamond(g, b, t) {
+                    self.changed += 1
+                }
             } else if self.reach[int(b)] == helios_ir.NoIndex {
                 try g.RemoveBlock(b)
                 self.changed += 1

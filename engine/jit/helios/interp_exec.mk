@@ -1,6 +1,5 @@
-// Why: Interprets Helios IR skeleton operations—parameters, guards/checks, memory accesses, allocations, and calls—against the model heap.
-// What: Internal `InterpMachine` execution methods (`Args`, `Exec`, `ExecCheck`, `ExecMemory`, `ExecAlloc`, `ExecCall`) and helper predicates (`InterpArityOk`, `InterpIsVector`, `InterpTruthy`, `InterpTypeOfWord`).
-// How: Evaluates every op directly from its IR definition without lowering assumptions, rejecting vector ops cleanly with `Unsupported` and routing failing guards/checks to deoptimization exit snapshots.
+// The interpreter's skeleton semantics (L7-31; see interp.mk): parameters, checks, memory, allocations and calls
+// over the model heap, each from its op's definition (`helios_ir.Op`'s variant lines).
 
 import helios_ir
 import layout
@@ -54,7 +53,7 @@ InterpArityOk(g: &helios_ir.Graph, n: helios_ir.NodeId): bool {
     return k >= int(info.fixed) && (info.Variadic() || k == int(info.fixed))
 }
 
-// True for vector ops, which the interpreter model does not evaluate.
+// True for the vector ops of 12 6.10, which the model does not evaluate.
 InterpIsVector(op: helios_ir.Op): bool {
     return u16(op) >= u16(helios_ir.Op.VecLoad)
 }
@@ -65,6 +64,7 @@ InterpMachine.ExecCheck(mut self, a: &Arena, g: &helios_ir.Graph, m: mut Model, 
     obj := ops[0] & 0xFFFF_FFFF
     // The index a closure or typed-array check reads its header through: the reference word's cage index.
     any := helios_ir.LocSet.Unknown()
+    var poly_off: u64 = 0
     pass: bool = match nd.op {
         .Guard { ops[0] != 0 }
         .CheckTag { TagIs(InterpTagOf(nd.imm) else { helios_ir.TagKind.Reference }, ops[0]) }
@@ -76,6 +76,22 @@ InterpMachine.ExecCheck(mut self, a: &Arena, g: &helios_ir.Graph, m: mut Model, 
         .CheckSameRealm { m.Read(ModelClass.Header, obj, HeaderRealm, any) == ModelRealm }
         .CheckNotDetached { m.Read(ModelClass.Header, obj, HeaderDetached, any) == 0 }
         .CheckBrandRange { InterpInRange(m.Read(ModelClass.Header, obj, HeaderBrand, any), nd.imm) }
+        .LoadPropPoly {
+            sid := m.Read(ModelClass.Header, obj, HeaderShape, any) & 0xFFFF_FFFF
+            pairs := g.ExtraRun(nd.imm)
+            var matched := false
+            var pi := 0
+            for pi + 1 < pairs.Len() {
+                if u64(pairs[pi]) == sid {
+                    poly_off = u64(pairs[pi + 1])
+                    matched = true
+                    break
+                }
+                pi += 2
+            }
+            matched
+        }
+        .LoadPropMega { false }
         .Int32AddChecked { InterpHolds(helios_ir.Op.Int32AddFits, ops[0], ops[1]) }
         .Int32SubChecked { InterpHolds(helios_ir.Op.Int32SubFits, ops[0], ops[1]) }
         .Int32MulChecked { InterpHolds(helios_ir.Op.Int32MulFits, ops[0], ops[1]) }
@@ -86,6 +102,10 @@ InterpMachine.ExecCheck(mut self, a: &Arena, g: &helios_ir.Graph, m: mut Model, 
     }
     if !pass {
         return InterpStep.Halt(o: try self.ExitAt(a, g, n, nd.check))
+    }
+    if nd.op == helios_ir.Op.LoadPropPoly {
+        self.Set(g, n, m.Read(ModelClass.Field, obj, poly_off, nd.locs))
+        return InterpStep.Next
     }
     // An overflow-checked op's value is its wrapping op's, which it now equals.
     wrapped: ?helios_ir.Op = match nd.op {
@@ -159,7 +179,7 @@ InterpMachine.ExecMemory(mut self, a: &Arena, g: &helios_ir.Graph, m: mut Model,
             }
         }
         .StoreTypedArray {
-            // The element's conversion and canonical NaN rules are handled by `interp_typed.mk`.
+            // The element's conversion and J6's canonical NaN are the model's (interp_typed.mk).
             match try m.StoreTyped(nd.imm, ops[0], ops[1], g.RepOf(g.Input(n, 2)), ops[2], locs) {
                 .Value(v: _) {}
                 .Unsupported {
@@ -192,7 +212,7 @@ InterpMachine.ExecMemory(mut self, a: &Arena, g: &helios_ir.Graph, m: mut Model,
             v = m.Read(ModelClass.String, ops[0] & 0xFFFF_FFFF, (ops[1] & 0xFFFF_FFFF) + 1, locs) & 0xFFFF
         }
         .Atomic {
-            // Conservative seq-cst write: every typed-array class written, the result unconstrained.
+            // The weakest seq-cst write : every typed-array class written, the result unconstrained.
             v = m.Atomic(locs)
         }
         .ToBoolean {
@@ -210,7 +230,7 @@ InterpMachine.ExecMemory(mut self, a: &Arena, g: &helios_ir.Graph, m: mut Model,
 }
 
 // ECMA-262 ToBoolean (7.1.2) over the model: a string's length and a BigInt's digits are model reads.
-// OCT: an `[[IsHTMLDDA]]` object (ECMA-262 B.3.6) is not modelled: the model is an agent that has none, so every
+// OCT: an `[[IsHTMLDDA]]` object (B.3.6, 06 BW7) is not modelled: the model is an agent that has none, so every
 // object is true here and `typeof` of one is "object" or "function".
 InterpTruthy(m: &Model, w: u64, locs: helios_ir.LocSet): bool {
     // Steps 1 to 5: booleans, undefined, null, numbers.
@@ -261,7 +281,7 @@ InterpTypeOfWord(m: &Model, w: u64, locs: helios_ir.LocSet): u64 {
     return InterpRefWord(helios_ir.TagKind.String, k)
 }
 
-// An allocation: a fresh cage index, with an object's shape id in word 0.
+// An allocation: a fresh cage index, with an object's shape id in word 0 .
 InterpMachine.ExecAlloc(mut self, a: &Arena, g: &helios_ir.Graph, m: mut Model, n: helios_ir.NodeId): layout.CompileError!InterpStep from a {
     obj := u64(m.Alloc())
     if g.Op(n) == helios_ir.Op.AllocObject {
@@ -272,7 +292,7 @@ InterpMachine.ExecAlloc(mut self, a: &Arena, g: &helios_ir.Graph, m: mut Model, 
     return InterpStep.Next
 }
 
-// A call writes every class of its location set (and every typed-array class) and returns an
+// A call (12 6.6, ): it writes every class of its location set (and every typed-array class) and returns an
 // unconstrained value: the one a test forced for it, else `InterpCallValue` of the model's mix.
 InterpMachine.ExecCall(mut self, a: &Arena, g: &helios_ir.Graph, m: mut Model, n: helios_ir.NodeId): InterpStep from a {
     nd := g.NodeAt(n)
@@ -282,9 +302,9 @@ InterpMachine.ExecCall(mut self, a: &Arena, g: &helios_ir.Graph, m: mut Model, n
     return InterpStep.Next
 }
 
-// The value a call returns in the model: unconstrained and deterministic, its kind picked by the mix so
+// The value a call returns in the model: unconstrained (12 6.6) and deterministic, its kind picked by the mix so
 // that every kind of value word comes back on some seed (an int32, a double, `undefined`, `null`, a boolean, an
-// object), and the EXC or TERM sentinel on some seeds when, and only when, the call may throw. A call of
+// object), and the EXC or TERM sentinel on some seeds when, and only when, the call may throw (CT9.1). A call of
 // another representation returns the mix, which `Set` cuts to it.
 InterpCallValue(mix: u64, flags: u8, rep: helios_ir.Rep): u64 {
     if rep != helios_ir.Rep.Tagged {

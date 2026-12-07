@@ -1,8 +1,16 @@
-// Why: implements Helios O1 x86-64 selection patterns for cage/field/element/typed-array
-// memory accesses, address masking, inline allocation, calls, guards, and terminators.
-// What: IselSelectMem and address/barrier/element/branch/guard pattern helpers.
-// How: emits [r14 + idx*8 + off] cage accesses, preserves cage masks and clamps,
-// places Barrier before reference stores (refusing unsafe StoreInit), and forwards macros.
+// Helios O1's selection patterns for addresses, memory, allocation, calls, guards and terminators (engine docs
+// 5.13, 3.8, 5.9; 11 CT6; 02 BR4; J35). Calls, allocations, polls, exits and returns are macro instructions (HX20
+// expands them, 3.8, 5.9, 5.13): selection copies the lifted instruction's operands to them at their locations, with
+// its flags, clobbers and frame state, so the call sequences and their constraints are exactly what linear scan
+// allocated around.
+//
+// The write barrier (CT6.2, CT6.3): a reference store takes `Barrier` right before the store, never after, since the
+// barrier's fast path logs the field's old value under marking (snapshot at the beginning) before it is overwritten.
+// Its operands are the object's cage index, the stored value and, for an element, the element index; its immediate is
+// the field's `MopDisp` (offset, and the index scale). A reference StoreInit is refused until the allocation and
+// barrier macros can preserve BR4's old-space generational test without logging stale data. The barrier's
+// fast path uses `r11` and its slow path is a call that preserves every allocatable register (status: HX20's
+// requirement), so no scratch temporary is live across it.
 
 import helios_ir
 import layout
@@ -42,6 +50,7 @@ IselSelectMem(st: mut IselSel, op: helios_ir.Op): layout.CompileError!void {
             try st.Use(obj)
             try st.FrameUses()
         }
+        .LoadPropPoly | .LoadPropMega { try IselLoadProp(st, op) }
         .Guard { try IselGuard(st) }
         .CheckBounds {
             // Exits unless a < b, unsigned.
@@ -132,7 +141,7 @@ IselAddrAdd(st: mut IselSel): layout.CompileError!void {
     try st.Use(bb)
 }
 
-// `CageMask(a)`: `and def, a, imm`, loading the mask via `r11` when wider than a sign-extended imm32.
+// `CageMask(a)` (02 C4, J35): `and def, a, imm`, the mask through `r11` when it is wider than a sign-extended imm32.
 IselCageMask(st: mut IselSel): layout.CompileError!void {
     wide := IselWide(st.g.RepOf(st.node))
     mask := st.g.NodeAt(st.node).imm
@@ -156,7 +165,7 @@ IselCageMask(st: mut IselSel): layout.CompileError!void {
     try st.Use(t)
 }
 
-// `IndexClamp(a, b)`: a when a < b unsigned, else 0, branch-free: `mov r11d, 0; cmp a, b; cmovae
+// `IndexClamp(a, b)` (02 C4, J35): a when a < b unsigned, else 0, branch-free: `mov r11d, 0; cmp a, b; cmovae
 // def, r11` (the zero is loaded before the compare, as `mov`, so the flags are the compare's).
 IselIndexClamp(st: mut IselSel): layout.CompileError!void {
     wide := IselWide(st.g.RepOf(st.node))
@@ -190,7 +199,7 @@ IselNarrow(rep: helios_ir.Rep): bool {
 }
 
 // Current field producers supply only an offset. Refuse packed widths until the producers and verifier agree on
-// how to encode them; truncating here would silently select a width from the value representation.
+// how to encode them ( (3)); truncating here would silently select a width from the value representation.
 IselFieldOffset(imm: u64): layout.CompileError!u64 {
     if imm > 0x7FFF_FFFF {
         fail IselUnsupported()
@@ -198,7 +207,7 @@ IselFieldOffset(imm: u64): layout.CompileError!u64 {
     return imm
 }
 
-// `LoadField(obj, off)`: one `mov def, [r14 + obj*8 + off]`, or `MemMacro` for Float64 fields.
+// `LoadField(obj, off)`: one `mov def, [r14 + obj*8 + off]` (5.13, 3.2), or `MemMacro` for Float64 fields.
 IselLoadField(st: mut IselSel): layout.CompileError!void {
     rep := st.g.RepOf(st.node)
     off := try IselFieldOffset(st.g.NodeAt(st.node).imm)
@@ -213,7 +222,7 @@ IselLoadField(st: mut IselSel): layout.CompileError!void {
     try st.Use(obj)
 }
 
-// `StoreField(obj, v, off)`: the barrier first when the store takes one, then `mov [r14 + obj*8 + off], v`.
+// `StoreField(obj, v, off)`: the barrier first when the store takes one (CT6, BR4), then `mov [r14 + obj*8 + off], v`.
 IselStoreField(st: mut IselSel): layout.CompileError!void {
     nd := st.g.NodeAt(st.node)
     off := try IselFieldOffset(nd.imm)
@@ -246,7 +255,7 @@ IselStoreField(st: mut IselSel): layout.CompileError!void {
     try st.Use(o)
 }
 
-// Whether a store takes a barrier. Refuses `StoreInit` on a reference store unless the barrier macro
+// Whether a store takes a barrier (CT6.2, 02 BR4). Refuses `StoreInit` on a reference store until `rows_barrier`
 // carries an old-vs-nursery placement proof (`tests_rows_isel.mk`).
 IselNeedsBarrier(flags: u8, rep: helios_ir.Rep): layout.CompileError!bool {
     is_init := (flags & helios_ir.StoreInit) != 0
@@ -260,7 +269,7 @@ IselNeedsBarrier(flags: u8, rep: helios_ir.Rep): layout.CompileError!bool {
     return marked
 }
 
-// The cell type of an element access's store of elements kind `kind`, checked against
+// The cell type of an element access's store of elements kind `kind` (01 E4), checked against
 // the accessed value's representation `rep`: Int32 (`CellInt32`), Ref32 (`CellRef32`), Double (`CellDouble`), or Any (`CellAny`).
 IselElemCell(kind: u64, rep: helios_ir.Rep): layout.CompileError!u8 {
     if kind > u64(elements.KindHoleyAny) {
@@ -278,10 +287,10 @@ IselElemCell(kind: u64, rep: helios_ir.Rep): layout.CompileError!u8 {
     fail IselUnsupported()
 }
 
-// Element `i`'s slot in store `s` as a cage operand's index: the element is slot
+// Element `i`'s slot in store `s` as a cage operand's index (01 E3, E11; 12 2.5; 02 C8): the element is slot
 // `(start + i) mod 2^32`, at byte `ElemsHeaderBytes + 8 * slot` of the store, so with x = s + slot the access is one
 // `[r14 + x*8 + ElemsHeaderBytes]` operand: `mov r11d, [r14 + s*8 + start]`, `add r11d, i` (32-bit: E3's wrap), `add
-// r11, s` (both zero-extended, so x < 2^33 stays within cage bounds). Returns the scratch step holding x.
+// r11, s` (both zero-extended, so x < 2^33 and C8's bound holds). Returns the scratch step holding x.
 IselElemIndex(st: mut IselSel, s: IselV, i: IselV): layout.CompileError!IselV {
     start := try st.Temp(false, helios_ir.Rep.Int32)
     _ = try st.Emit(MopX64.LoadCage32, Cast[u64](layout.ElemsStart), false)
@@ -339,7 +348,7 @@ IselLoadElement(st: mut IselSel): layout.CompileError!void {
     try st.Use(x)
 }
 
-// `StoreElement(store, i, v)` of Int32, Ref32, Double, or Any store: barrier before store.
+// `StoreElement(store, i, v)` of Int32, Ref32, Double, or Any store: barrier before store (CT6.2, BR4).
 IselStoreElement(st: mut IselSel): layout.CompileError!void {
     nd := st.g.NodeAt(st.node)
     s := st.In(0)
@@ -405,7 +414,7 @@ IselLoadRaw(st: mut IselSel): layout.CompileError!void {
     try st.Use(base)
 }
 
-// True when the raw load `d` at `base` can fold into the compare right after it: that compare is its only use,
+// True when the raw load `d` at `base` can fold into the compare right after it (5.13): that compare is its only use,
 // of its width, against a non-constant; no move runs between them; and the base is in the same register there.
 IselSel.FoldsIntoNext(mut self, d: IselV, base: IselV): bool {
     rep := self.g.RepOf(self.node)
@@ -439,14 +448,14 @@ IselSel.FoldsIntoNext(mut self, d: IselV, base: IselV): bool {
     return self.LocationAtNext(base.v, helios_ir.PointBefore(nx)).Same(base.loc)
 }
 
-// `StoreRaw(addr, v, off)`: `mov [addr + off], v` (a raw internal word: no barrier).
+// `StoreRaw(addr, v, off)`: `mov [addr + off], v` (a raw internal word: no barrier, BR4).
 IselStoreRaw(st: mut IselSel): layout.CompileError!void {
     nd := st.g.NodeAt(st.node)
     addr := st.In(0)
     v := st.In(1)
     rep := st.sf.VregAt(v.v).rep
     if rep.IsReference() || (nd.flags & helios_ir.StoreBarrier) != 0 {
-        // OCT: raw stores cannot name the cage index that a reference write barrier needs.
+        // OCT: raw stores cannot name the cage index that either reference barrier needs (CT6.3, BR4).
         fail IselUnsupported()
     }
     off := Cast[i64](nd.imm)
@@ -465,7 +474,7 @@ IselStoreRaw(st: mut IselSel): layout.CompileError!void {
     try st.Use(a)
 }
 
-// Typed-array elements kind codes (matching `oct_object.elements`). Float16 (19) is unsupported.
+// Typed-array elements kind codes (01 E4, elements.mk). Float16 (19) is unsupported.
 const TypedKindInt8: u64 = 12
 const TypedKindUint8: u64 = 13
 const TypedKindUint8Clamped: u64 = 14
@@ -502,7 +511,7 @@ IselLoadTypedArray(st: mut IselSel): layout.CompileError!void {
     try IselMacro(st, MopX64.MemMacro, kind)
 }
 
-// `StoreTypedArray(base, idx, val) #kind` across widths 1/2/4/8 via `MemMacro` with data-cage base & NaN canonicalization.
+// `StoreTypedArray(base, idx, val) #kind` across widths 1/2/4/8 via `MemMacro` with data-cage base & NaN canonicalization (J6).
 IselStoreTypedArray(st: mut IselSel): layout.CompileError!void {
     nd := st.g.NodeAt(st.node)
     kind := nd.imm

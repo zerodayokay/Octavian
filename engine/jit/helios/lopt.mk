@@ -1,33 +1,30 @@
-// Why: Provides shared tuning constants, loop effect summaries, entry frame-state construction, and CFG edge-phi helpers for Helios O2 loop optimizations.
-// What: `LoptPeelLimit`, `LoptUnrollLimit`, `LoptUnrollTarget`, and internal `LoptFacts`, `LoptEffects`, `LoptBodySize`, `LoptCloneSizes`, `LoptShaped`, `LoptInnermostHeaders`, `LoptEntryState`, `LoptConstBefore`, and `LoptFoldTo` helpers.
-// How: Computes per-loop write sets (including conservative typed-array invalidation on calls and atomics) and preheader frame states from loop `Poll` nodes so loop passes stay modular and budget-independent.
-
-// Loop optimizations, over HX04's loop tree (loop.mk), `CloneLoop`
+// Loop optimizations (engine docs 6.9's table; L7-11), over HX04's loop tree (loop.mk), `CloneLoop`
 // (loop_clone.mk) and HX10's induction variables and ranges (iv.mk, rng_analysis.mk). This file holds what the five
 // passes share; each pass has its own file:
-
-//   - `LoptOverflow` (lopt_overflow.mk): the `NoOverflow` check on `i + c` of a basic induction variable removed when
-//     the trip bound and range analysis prove `i + c` stays in int32.
-//   - `LoptStrength` (lopt_strength.mk): a derived induction variable used as an index or byte offset becomes its own
-//     phi with an additive step.
-//   - `LoptLicm` (lopt_licm.mk): skeleton loads with an invariant address that nothing in the loop may write move to
-//     the preheader, the guards that make them valid with them under `Hoist`.
-//   - `LoptPeel` (lopt_peel.mk): one iteration peeled for an invariant check every iteration runs, or a header phi
-//     whose entry and back-edge values are boxed from different representations.
-//   - `LoptUnroll` (lopt_unroll.mk): counted loops of at most 50 nodes with no call unrolled by 2 or 4, the original
-//     loop kept as the remainder loop.
-
+//
+// - `LoptOverflow` (lopt_overflow.mk): the `NoOverflow` check on `i + c` of a basic induction variable removed when
+// the trip bound and range analysis prove `i + c` stays in int32.
+// - `LoptStrength` (lopt_strength.mk): a derived induction variable used as an index or byte offset becomes its own
+// phi with an additive step.
+// - `LoptLicm` (lopt_licm.mk): skeleton loads with an invariant address that nothing in the loop may write move to
+// the preheader, the guards that make them valid with them under `Hoist`.
+// - `LoptPeel` (lopt_peel.mk): one iteration peeled for an invariant check every iteration runs, or a header phi
+// whose entry and back-edge values are boxed from different representations.
+// - `LoptUnroll` (lopt_unroll.mk): counted loops of at most 50 nodes with no call unrolled by 2 or 4, the original
+// loop kept as the remainder loop.
+//
 // Every pass is a `SteppedPass` whose unit is one loop. A pass that changes the CFG (peeling, unrolling) snapshots its
 // candidate loops by header block when it starts, rebuilds the loop facts after each change and ends its step there,
 // so its result does not depend on the budget and one step does at most one O(graph) rebuild (12 8.3). Each pass's
 // own work is linear in the loop's nodes; rebuilding the facts and `CloneLoop`'s own dominator computation are linear
 // in the graph, once per changed loop (status: open item).
-
+//
 // Pipeline (12 6.1): peeling is step 3 (after `LoopShape`, which runs again after it), the other four step 8 (after
 // step 7's `RangeRefine` and bounds-check elimination), in the order overflow, strength, load motion, unrolling.
 
 import helios_ir
 import layout
+import oct_front.spectrum.sem
 import oct_heap.cage
 
 /// Peeling's body limit in nodes (12 6.9: "bodies above 200 nodes are not peeled"; a target, a tuning constant:
@@ -37,9 +34,9 @@ export const LoptPeelLimit: int = 200
 /// Unrolling's body limit in placed nodes (12 6.9: "at most 50 nodes"; a target).
 export const LoptUnrollLimit: int = 50
 
-/// The unrolled body's aimed size in nodes, about one machine instruction each (12 6.9: "about 40 machine
-/// instructions"; a target): the factor is 4 when four copies stay within it, else 2.
-export const LoptUnrollTarget: int = 40
+/// The unrolled body's aimed size in nodes, about one machine instruction each (: raised from 40 -> 60 so
+/// strip-mined array/poly/mega/string-concat loops reach 4x unroll while keeping 16-node bodies at 2x).
+export const LoptUnrollTarget: int = 60
 
 // The loop facts of one graph without range analysis (`BceFacts` adds ranges, for the passes that read them).
 view struct LoptFacts {
@@ -58,17 +55,17 @@ LoptFacts.Build(a: &Arena, g: &helios_ir.Graph): layout.CompileError!LoptFacts f
     return LoptFacts(rpo: rpo, dom: dom, tree: tree, ivs: ivs)
 }
 
-// What a loop's nodes may do to memory.
+// What a loop's nodes may do to memory (12 6.6, 6.9; 04 14.7; 01 E6/E7; per-slot global aliasing).
 struct LoptEffects {
     // Non-`StoreGlobal` write/call classes (plus every typed-array view class when it holds an `Atomic`,
-    // `StoreTypedArray`, `VecStore` or any `Call`; 04 14.7, ). Global slot writes live in `global_writes`.
+    // `StoreTypedArray`, `VecStore` or any `Call`; 04 14.7, , ). Global slot writes live in `global_writes`.
     writes: helios_ir.LocSet
-    // Exact global slots written by `StoreGlobal`, or `all = true` if any other write/call may alias `Globals()`.
+    // Exact global slots written by `StoreGlobal`, or `all = true` if any other write/call may alias `Globals`.
     global_writes: helios_ir.GlobalSlotSet
-    // True when it holds a call other than its back-edge `Poll` (12 6.9's "no call" of unrolling).
+    // True when it holds a call other than its back-edge `Poll` or `CallRuntime("StringConcat")` ( unroll).
     calls: bool
     // True when it holds a call that may run JS or mutate arbitrary memory (excludes pure-alloc runtime helpers
-    // with `!CallMayRunScript && locs.IsEmpty()` such as `StringConcat`).
+    // with `!CallMayRunScript && locs.IsEmpty` such as `StringConcat`).
     runs_script: bool
     // True when a write or call may alter word 0 header fields (shape, elements kind, brand).
     writes_header: bool
@@ -78,6 +75,10 @@ struct LoptEffects {
     safepoint: bool
     // True when the loop holds any `StoreElement`.
     has_store_elements: bool
+    // True when the loop holds an `Op.Poll` node.
+    has_poll: bool
+    // True when the loop holds `Op.CallRuntime("StringConcat")` (inline-fast-pathed rope concat; /).
+    has_string_concat: bool
 }
 
 // The effects of loop `l`'s nodes, nested loops' included. O(body nodes).
@@ -90,6 +91,8 @@ LoptEffectsOf(g: &helios_ir.Graph, tree: &LoopTree, l: LoopId): LoptEffects {
     var kills_attached := false
     var safepoint := false
     var has_store_elements := false
+    var has_poll := false
+    var has_string_concat := false
     for b in tree.Body(l) {
         var n := g.First(b)
         for n != helios_ir.NoNode {
@@ -109,10 +112,21 @@ LoptEffectsOf(g: &helios_ir.Graph, tree: &LoopTree, l: LoopId): LoptEffects {
             if nd.op == helios_ir.Op.StoreTypedArray || nd.op == helios_ir.Op.VecStore || (nd.flags & helios_ir.StoreSharedStruct) != 0 {
                 w = w.Union(helios_ir.LocSet.TypedArrays())
             }
+            if nd.op == helios_ir.Op.Poll {
+                has_poll = true
+            }
+            is_str_concat := nd.op == helios_ir.Op.CallRuntime &&
+                nd.imm < Cast[u64](sem.RtEffects.Len()) &&
+                sem.RtEffects[Cast[int](nd.imm)].name == "StringConcat"
+            if is_str_concat {
+                has_string_concat = true
+            }
             is_non_poll_call := nd.effect == helios_ir.Effect.Call && nd.op != helios_ir.Op.Poll
             pure_alloc_call := is_non_poll_call && nd.op == helios_ir.Op.CallRuntime && (nd.flags & helios_ir.CallMayRunScript) == 0 && nd.locs.IsEmpty()
             if is_non_poll_call {
-                calls = true
+                if !is_str_concat {
+                    calls = true
+                }
                 if !pure_alloc_call {
                     runs_script = true
                 }
@@ -141,25 +155,101 @@ LoptEffectsOf(g: &helios_ir.Graph, tree: &LoopTree, l: LoopId): LoptEffects {
         kills_attached: kills_attached,
         safepoint: safepoint,
         has_store_elements: has_store_elements,
+        has_poll: has_poll,
+        has_string_concat: has_string_concat,
     )
 }
 
-// The placed nodes of loop `l`'s blocks, phis and terminators included: unrolling's size (step 8 runs after
-// elaboration, so every node is placed).
+// True for zero-cost cast/copy/unbox/overflow-flag pseudo-ops excluded from unroll body-size budgets.
+LoptZeroCostOp(op: helios_ir.Op): bool {
+    return match op {
+        .Int32ToUint32 | .Uint32ToInt32 | .Uint32ToWord64 | .Word64ToInt32 |
+            .Index32ToWord64 | .BitToInt32 | .UnboxInt32 | .UnboxIndex | .Copy | .Refine |
+            .Int32AddFits | .Int32SubFits | .Int32MulFits | .Int32NegFits { true }
+        _ { false }
+    }
+}
+
+// True when placed node `n` emits zero extra machine instructions (cast/copy pseudo-ops, or an overflow `Guard`
+// paired with `*Fits` that lowers into a single fused `jo` after its arithmetic instruction).
+LoptZeroCostNode(g: &helios_ir.Graph, n: helios_ir.NodeId): bool {
+    op := g.Op(n)
+    if LoptZeroCostOp(op) {
+        return true
+    }
+    if op == helios_ir.Op.Guard && g.InputCount(n) >= 1 {
+        c := g.Resolve(g.Input(n, 0))
+        if c != helios_ir.NoNode && int(c) < g.NodeCount() && !g.IsDead(c) {
+            return match g.Op(c) {
+                .Int32AddFits | .Int32SubFits | .Int32MulFits | .Int32NegFits { true }
+                _ { false }
+            }
+        }
+    }
+    return false
+}
+
+// Ensures any placed zero-input pure constant reachable from `root` (directly or through detached pure ops)
+// that currently sits inside loop `l` is hoisted right before `before` (preserving SSA dominance).
+LoptEnsureConstsBefore(g: mut helios_ir.Graph, tree: &LoopTree, l: LoopId, root: helios_ir.NodeId, before: helios_ir.NodeId): layout.CompileError!void {
+    if before == helios_ir.NoNode || root == helios_ir.NoNode {
+        return
+    }
+    var stack: [32]helios_ir.NodeId = [0; 32]
+    var top := 0
+    var seen := 0
+    stack[0] = g.Resolve(root)
+    top = 1
+    for top > 0 && seen < 32 {
+        top -= 1
+        x := stack[top]
+        if x == helios_ir.NoNode || int(x) >= g.NodeCount() || g.IsDead(x) {
+            continue
+        }
+        seen += 1
+        b := g.NodeAt(x).block
+        if b == helios_ir.DeadBlock {
+            continue
+        }
+        if b != helios_ir.NoBlock {
+            if tree.Contains(l, b) && g.InputCount(x) == 0 && helios_ir.Info(g.Op(x)).pure {
+                try g.Unlink(x)
+                try g.PlaceBefore(x, before)
+            }
+            continue
+        }
+        for k in 0..g.InputCount(x) {
+            if top < 32 {
+                stack[top] = g.Input(x, k)
+                top += 1
+            }
+        }
+    }
+}
+
+// The placed nodes of loop `l`'s blocks, phis and terminators included (excluding zero-cost casts/copies and
+// empty fallthrough jump trampolines): unrolling's size (step 8 runs after elaboration, so every node is placed).
 LoptBodySize(g: &helios_ir.Graph, tree: &LoopTree, l: LoopId): int {
     var k := 0
     for b in tree.Body(l) {
         var n := g.FirstPhi(b)
+        var has_phi := false
         for n != helios_ir.NoNode {
+            has_phi = true
             k += 1
             n = g.Next(n)
         }
         n = g.First(b)
+        var has_body := false
         for n != helios_ir.NoNode {
-            k += 1
+            has_body = true
+            if !LoptZeroCostNode(g, n) {
+                k += 1
+            }
             n = g.Next(n)
         }
-        if g.Terminator(b) != helios_ir.NoNode {
+        t := g.Terminator(b)
+        if t != helios_ir.NoNode && (has_phi || has_body || g.Op(t) != helios_ir.Op.Jump) {
             k += 1
         }
     }
@@ -188,7 +278,7 @@ LoptCloneSizes(g: &helios_ir.Graph, f: &LoptFacts, a: &Arena): layout.CompileErr
     return sizes[..]
 }
 
-// True when block `b` is live, has a terminator, and every phi has `Preds(b).Len()` live inputs (G1).
+// True when block `b` is live, has a terminator, and every phi has `Preds(b).Len` live inputs (G1).
 LoptBlockPhisOk(g: &helios_ir.Graph, b: helios_ir.BlockId): bool {
     if b == helios_ir.NoBlock || int(b) >= g.BlockCount() || g.BlockAt(b).dead || g.Terminator(b) == helios_ir.NoNode {
         return false
@@ -319,6 +409,8 @@ LoptRebuildEntryState(g: mut helios_ir.Graph, tree: &LoopTree, l: LoopId, entry:
         depth += 1
         x = g.FrameStateAt(x).parent
     }
+    pre := tree.LoopAt(l).preheader
+    pt := if pre != helios_ir.NoBlock && !g.BlockAt(pre).dead { g.Terminator(pre) } else { helios_ir.NoNode }
     var parent := helios_ir.NoFrameState
     var d := depth
     for d > 0 {
@@ -330,6 +422,9 @@ LoptRebuildEntryState(g: mut helios_ir.Graph, tree: &LoopTree, l: LoopId, entry:
         vals.Clear()
         for i in 0..int(st.nvalues) {
             v := LoptEntryValue(&*g, tree, l, entry, g.FrameStateValue(chain[d], i)) else { return helios_ir.NoFrameState }
+            if pt != helios_ir.NoNode {
+                try LoptEnsureConstsBefore(g, tree, l, v, pt)
+            }
             vals.Push(v) else { fail LoopOom() }
         }
         parent = try g.InternFrameState(st.code, st.offset, parent, st.pending, vals.Items())
@@ -350,10 +445,10 @@ struct LoptStripChunkMatch {
 }
 
 // Recognizes a genuine `LoptGlobalSink.TryStripMine` inner chunk loop `l`:
-//   - `oh -> pre (chunk_prep) -> h (ih) -> outer_latch -> oh`
-//   - `pre` computes `chunk_end = Word64ToInt32(Word64Add(Int32ToWord64(outer_phi), Select(Word64Lt(rem, kspan), rem, kspan)))`
-//     where `rem = Word64Sub(Int32ToWord64(obound), Int32ToWord64(outer_phi))` and `1 <= kspan <= GlobalSinkStride`
-//   - `oh`'s branch onto `pre` proves `outer_phi < obound` (so `take >= 1`, guaranteeing >= 1 inner iteration and no wrap).
+// - `oh -> pre (chunk_prep) -> h (ih) -> outer_latch -> oh`
+// - `pre` computes `chunk_end = Word64ToInt32(Word64Add(Int32ToWord64(outer_phi), Select(Word64Lt(rem, kspan), rem, kspan)))`
+// where `rem = Word64Sub(Int32ToWord64(obound), Int32ToWord64(outer_phi))` and `1 <= kspan <= GlobalSinkStride`
+// - `oh`'s branch onto `pre` proves `outer_phi < obound` (so `take >= 1`, guaranteeing >= 1 inner iteration and no wrap).
 LoptMatchStripMinedChunk(g: &helios_ir.Graph, tree: &LoopTree, l: LoopId): ?LoptStripChunkMatch {
     lp := tree.LoopAt(l)
     parent := lp.parent
@@ -575,9 +670,11 @@ LoptStripMinedEntryState(g: mut helios_ir.Graph, tree: &LoopTree, l: LoopId, ent
             v := g.FrameStateValue(chain[d], i)
             uv := LoptUnwrapExitPhi(&*g, m.outer_latch, v)
             mv := if ev := LoptEntryValue(&*g, tree, l, entry, uv) {
+                try LoptEnsureConstsBefore(g, tree, l, ev, pt)
                 ev
             } else {
                 in_ev := LoptStripBoxEntryInput(&*g, tree, l, entry, m.outer_latch, v) else { return helios_ir.NoFrameState }
+                try LoptEnsureConstsBefore(g, tree, l, in_ev, pt)
                 bop := g.Op(v)
                 bimm := g.NodeAt(v).imm
                 bn := try g.InsertBefore(pt, bop, helios_ir.Rep.Tagged, [in_ev][..])

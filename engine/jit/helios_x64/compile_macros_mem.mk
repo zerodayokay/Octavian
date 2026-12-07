@@ -1,12 +1,5 @@
-// Why: implements x86-64 macro expansion for NaN-boxed value conversions, tag tests,
-// ECMA-262 ToBoolean/TypeOf, inline guards, globals, strings, and data-cage loads.
-// What: PipeEmitIntDivMod, PipeEmitIntClzBase, PipeEmitSelectMacro, and memory/tag
-// macro helpers shared across compile_macros*.mk.
-// How: uses r11 as scratch to inspect NaN-boxed tags, shape tables, global property cells,
-// and data-cage entries without disturbing live allocatable registers.
-
 // Helios x86-64 NaN-boxing, tag/truthiness/typeof, inline guards, globals/strings, data-cage/element memory,
-// and seq-cst `Op.Atomic` macro expansions.
+// and seq-cst `Op.Atomic` macro expansions (, engine docs 5.13, 5.15, 01 V4/E3/E4/O1, 04 A13/A36, J6/J35).
 
 import helios_ir
 import layout
@@ -94,8 +87,8 @@ PipeEmitBoxMacro(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
             try PipeStoreGpr(e, d_loc, r11, w64)
         }
         .BoxFloat64 {
-            // Canonicalize any NaN to `word.CanonicalNaN` (V1/J6) and prefer `BoxInt32` for exact
-            // non-negative-zero int32-range doubles (the engine specification V8).
+            // Canonicalize any NaN to `word.CanonicalNaN` (/J6) and prefer `BoxInt32` for exact
+            // non-negative-zero int32-range doubles (`01-values-objects.md` V8).
             try PipeLoadXmm(e, f, x15, a_loc)
             k_nan := e.Const64(word.CanonicalNaN)
             k_i32 := e.Const64(u64(word.TagInt32) << 48)
@@ -532,12 +525,11 @@ PipeEmitGlobalMacro(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
     r15 := masm_x64.Gpr.R15
 
     if op == helios_ir.Op.StringCodeUnit {
-        // Fast inline path for flat ASCII & flat UTF-16 strings; fallback leaf helper for ropes/slices/thin.
+        // Fast inline path for flat ASCII strings; fallback leaf helper for non-ASCII WTF-8/ropes/slices/thin.
         s_loc := al.OperandLoc(f, ii, 0)
         i_loc := al.OperandLoc(f, ii, 1)
         d_loc := al.OperandLoc(f, ii, 2)
         slow := ctx.code.enc.NewLabel()
-        utf16 := ctx.code.enc.NewLabel()
         done := ctx.code.enc.NewLabel()
         try PipeLoadGpr(mut ctx.code.enc, f, r11, s_loc, w32)
         ctx.code.enc.MovMR(w64, PipeRspMem(PipeAuxTmp1Off), r11)
@@ -546,17 +538,12 @@ PipeEmitGlobalMacro(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
         ctx.code.enc.MovRM(w32, r11, PipeRspMem(PipeAuxTmp1Off))
         ctx.code.enc.AluMI(masm_x64.AluOp.Cmp, w32, masm_x64.Mem.Indexed(r14, r11, masm_x64.Scale.S8, Trunc[i32](layout.ObjShapeId)), Trunc[i32](string.FormFlat))
         ctx.code.enc.JccRelax(masm_x64.Cond.Ne, slow)
+        // Non-ASCII `FormFlat` cells store WTF-8 bytes (not UTF-16 code units), so delegate directly to `slow`.
         ctx.code.enc.TestMI(masm_x64.Width.W8, masm_x64.Mem.Indexed(r14, r11, masm_x64.Scale.S8, Trunc[i32](layout.ObjAux8)), i32(string.FlagAscii))
-        ctx.code.enc.JccRelax(masm_x64.Cond.E, utf16)
+        ctx.code.enc.JccRelax(masm_x64.Cond.E, slow)
         ctx.code.enc.ShiftRI(masm_x64.ShiftOp.Shl, w64, r11, 3)
         ctx.code.enc.AluRM(masm_x64.AluOp.Add, w64, r11, PipeRspMem(PipeAuxTmp2Off))
         ctx.code.enc.MovzxRM(w32, r11, masm_x64.Width.W8, masm_x64.Mem.Indexed(r14, r11, masm_x64.Scale.S1, Trunc[i32](layout.StrData)))
-        ctx.code.enc.JmpRelax(done)
-        ctx.code.enc.Bind(utf16)
-        ctx.code.enc.ShiftRI(masm_x64.ShiftOp.Shl, w64, r11, 3)
-        ctx.code.enc.AluRM(masm_x64.AluOp.Add, w64, r11, PipeRspMem(PipeAuxTmp2Off))
-        ctx.code.enc.AluRM(masm_x64.AluOp.Add, w64, r11, PipeRspMem(PipeAuxTmp2Off))
-        ctx.code.enc.MovzxRM(w32, r11, masm_x64.Width.W16, masm_x64.Mem.Indexed(r14, r11, masm_x64.Scale.S1, Trunc[i32](layout.StrData)))
         ctx.code.enc.JmpRelax(done)
         ctx.code.enc.Bind(slow)
         ctx.code.enc.MovMR(w64, PipeRspMem(PipeAuxTmp0Off), r15)

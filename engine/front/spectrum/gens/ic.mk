@@ -1,11 +1,12 @@
-// Why: Tier 0 execution needs an Env-powered `$pnone` threaded `become` interpreter with live inline
-// caches, fast calls, and OSR/tier-up exits.
+// Tier 0 Ray live Inline Cache & Env-powered `$pnone` threaded `become` generator .
 //
-// What: HasIcCases and RayDispatchEnv.
-//
-// How: lowers pure leaf ops inline inside `$pnone` handlers, attaches and probes
-// monomorphic/polymorphic property and global ICs, performs fast Ray-to-Ray calls/returns, and exits
-// cleanly via E4Exit for env/OSR/poll actions.
+// Emits `RayDispatchEnv` (`E4Frame`, `E4Handler`, `E4Narrow`, `E4Wide`, `RunFrameEnv`) into `oct_exec.ray_gen`:
+// - Keeps every pure leaf op (`Mov`, `Add`, `Sub`, `Mul`, `BitOr`, `Lt`, `JmpFalse`, `Loop`, `Return`, ...)
+// 100% LEAF `$pnone` (`<= 12-18` insns, zero spills, zero non-tail calls, `musttail jmp`).
+// - Lowers Spectrum IC ops (`GetNamed`, `GetNamedOpt`, `SetNamed`, `GetKeyed`, `SetKeyed`), `GetGlobal`/`SetGlobal`
+// (monomorphic `GlobalCell` ICs), `NewObject` (`SlackTracker`), closure/local cell ops, and fast inline Ray-to-Ray
+// calls (`Call`, `CallUndefThis`, self-recursion + cross-function fast return) directly inside `$pnone` without
+// exiting to `NeedsEnv` / `DecodeInstruction`.
 
 import oct_heap.stack
 import oct_heap.trusted
@@ -15,7 +16,7 @@ import spectrum.sem
 import std.runtime
 import tuning
 
-/// Returns true iff Spectrum definition `s` declares at least one IC case.
+/// Returns true iff Spectrum definition `s` declares at least one IC case (03-execution.md section 3.7).
 export HasIcCases(s: &sem.Sem): bool {
     for c in s.Cases() {
         if c.is_ic {
@@ -26,7 +27,7 @@ export HasIcCases(s: &sem.Sem): bool {
 }
 
 // Returns true iff Spectrum case `c` is an IC-stub case handled by `RayDispatchEnv` / `ic/attach` rather than
-// the non-Env pure-value `T4` / `S` fallback loop.
+// the non-Env pure-value `T4` / `S` fallback loop .
 IsIcStubCase(c: &sem.CaseRec): bool {
     return c.is_ic
 }
@@ -64,7 +65,7 @@ struct EnvOpArm {
     slow: Code
 }
 
-// Attempts to lower `op` directly inside `RayDispatchEnv` (`E4`) using `lg.env_ops`.
+// Attempts to lower `op` directly inside `RayDispatchEnv` (`E4`) using `lg.env_ops` .
 // Returns `none` for ops lowered by `ray.mk`'s standard leaf/slow `$pnone` machinery (`Add`, `Mov`, `Lt`, etc.).
 TryLowerEnvOp(g: &Gen, ar: &Arena, lg: &LoopGen, op: ops.Op): ?EnvOpArm {
     eops := lg.env_ops
@@ -125,7 +126,7 @@ TryLowerEnvOp(g: &Gen, ar: &Arena, lg: &LoopGen, op: ops.Op): ?EnvOpArm {
                     off := i32(Trunc[i8](code[Cast[int](u64(ip) +% 1)]))
                     rem := fr.loop_limit -% (1 +% Trunc[i32]((u32(0) -% Trunc[u32](off)) >> 4))
                     fr.loop_limit = rem
-                    if runtime.Unlikely(rem < 0) {
+                    if runtime.Unlikely(rem <= 0) {
                         become $slow_fn(ip, code, regs, fr)
                     }
                     next_ip := ip +% Trunc[u32](off)
@@ -150,7 +151,7 @@ TryLowerEnvOp(g: &Gen, ar: &Arena, lg: &LoopGen, op: ops.Op): ?EnvOpArm {
                         }
                         $reload(regs, fr)
                     }
-                    // Live tier-up & loop OSR: fires only on Loop slow arm (every ~256 iterations).
+                    // Live tier-up & loop OSR : fires only on Loop slow arm (every ~256 iterations).
                     if fr.self_depth == 0 {
                         if th := fr.env.tier {
                             var osr := th.OsrEntry(&*fr.env.s.agent_cx, fr.fn_index, next_ip)
@@ -537,13 +538,20 @@ TryLowerEnvOp(g: &Gen, ar: &Arena, lg: &LoopGen, op: ops.Op): ?EnvOpArm {
                         $flush_bud(fr)
                         $eops.Safepoint(mut *fr.env, ip)
                         if fr.loop_limit <= 0 {
-                            if th := fr.env.tier {
-                                _ = th.OnHot(mut *fr.env, fr.fn_index, 256, 0xFFFF_FFFF)
+                            if fr.self_depth > 0 {
+                                if th := fr.env.tier {
+                                    _ = th.OnHot(mut *fr.env, fr.fn_index, 256, 0xFFFF_FFFF)
+                                }
+                                $init_lim(fr)
+                            } else {
+                                // Preserve zero limit so the enclosing loop's next `Loop`/`Loop.w`
+                                // enters `E4SlowLoop`/`E4SlowWideLoop` with its actual `next_ip` and triggers OSR.
+                                fr.loop_limit = 0
+                                fr.budget_base = 0
                             }
                         }
                         $reload(regs, fr)
                         $flush(&*regs, fr)
-                        $init_lim(fr)
                     }
                     fr.env.s.agent_cx.lumen_pc = ip
                     d := u32(code[Cast[int](u64(ip) +% 1)])
@@ -632,7 +640,7 @@ TryLowerEnvWideOp(g: &Gen, ar: &Arena, lg: &LoopGen, op: ops.Op): ?EnvOpArm {
             }
             rem := fr.loop_limit -% (1 +% Trunc[i32]((u32(0) -% Trunc[u32](off)) >> 4))
             fr.loop_limit = rem
-            if runtime.Unlikely(rem < 0 || fr.regs_flushed) {
+            if runtime.Unlikely(rem <= 0 || fr.regs_flushed) {
                 become $slow_wide(ip, code, regs, fr)
             }
             next_ip := ip +% Trunc[u32](off)
@@ -664,7 +672,7 @@ TryLowerEnvWideOp(g: &Gen, ar: &Arena, lg: &LoopGen, op: ops.Op): ?EnvOpArm {
                 }
                 $reload(regs, fr)
             }
-            // Live tier-up & loop OSR for wide loops: fires on `E4SlowWideLoop` (matching `E4SlowLoop`).
+            // Live tier-up & loop OSR for wide loops : fires on `E4SlowWideLoop` (matching `E4SlowLoop`).
             if fr.self_depth == 0 {
                 if th := fr.env.tier {
                     var osr := th.OsrEntry(&*fr.env.s.agent_cx, fr.fn_index, next_ip)
@@ -695,7 +703,7 @@ TryLowerEnvWideOp(g: &Gen, ar: &Arena, lg: &LoopGen, op: ops.Op): ?EnvOpArm {
     ))
 }
 
-// Emits the `RayDispatchEnv` `$pnone` threaded `become` engine (`E4Narrow`/`E4Wide` + `RunFrameEnv`).
+// Emits the `RayDispatchEnv` `$pnone` threaded `become` engine (`E4Narrow`/`E4Wide` + `RunFrameEnv`) .
 EmitBecomeEnv(g: mut Gen, ar: &Arena, lg: &LoopGen, env_ty: Code, sh: &Shape, arms: &Arms) {
     params := Params(sh)
     hty := HandlerType(sh)
@@ -774,14 +782,14 @@ EmitBecomeEnv(g: mut Gen, ar: &Arena, lg: &LoopGen, env_ty: Code, sh: &Shape, ar
     exit_ty := g.Ident("E4Exit")
 
     g.Emit(quote {
-        /// Action codes reported by `RunFrameEnv` via `E4Exit.action`.
+        /// Action codes reported by `RunFrameEnv` via `E4Exit.action` .
         export const $act_none: u8 = 0
         export const $act_call: u8 = 1
         export const $act_env: u8 = 2
         export const $act_poll: u8 = 3
         export const $act_osr: u8 = 4
 
-        /// Exit descriptor populated by `RunFrameEnv` for `ray.RunInEnv`.
+        /// Exit descriptor populated by `RunFrameEnv` for `ray.RunInEnv` .
         export struct $exit_ty {
             export thrown: u32
             export action: u8
@@ -794,7 +802,7 @@ EmitBecomeEnv(g: mut Gen, ar: &Arena, lg: &LoopGen, env_ty: Code, sh: &Shape, ar
             export loop_limit: i32
         }
 
-        /// Active frame state carried in 1 GP register across Env-powered `$pnone` `E4` handlers.
+        /// Active frame state carried in 1 GP register across Env-powered `$pnone` `E4` handlers .
         /// `loop_limit` sits at offset 0 for single-load `Loop` back-edge checks.
         export view struct $fr_ty {
             export loop_limit: i32
@@ -902,13 +910,13 @@ EmitBecomeEnv(g: mut Gen, ar: &Arena, lg: &LoopGen, env_ty: Code, sh: &Shape, ar
             become $wtbl[Cast[int](wop)](ip, code, regs, fr)
         }
 
-        /// Exported `$pnone` Env-powered narrow opcode dispatch table.
+        /// Exported `$pnone` Env-powered narrow opcode dispatch table .
         export const $ntbl: [256]$hty_name = [$n_entries]
 
-        /// Exported `$pnone` Env-powered wide opcode dispatch table.
+        /// Exported `$pnone` Env-powered wide opcode dispatch table .
         export const $wtbl: [256]$hty_name = [$w_entries]
 
-        /// Runs the Lumen frame at `fp` from `pc0` using Env-powered `$pnone` threaded `become` with live ICs and fast calls.
+        /// Runs the Lumen frame at `fp` from `pc0` using Env-powered `$pnone` threaded `become` with live ICs and fast calls .
         /// Reuses the caller-provided `regs` window so cross-function Ray calls pay zero per-call 2 KiB stack `memset`.
         export RunFrameEnv(
             env: mut $env_ty,
@@ -1005,13 +1013,13 @@ EmitBecomeEnv(g: mut Gen, ar: &Arena, lg: &LoopGen, env_ty: Code, sh: &Shape, ar
 }
 
 /// Emits Ray's shipping Env-powered `$pnone` threaded `become` engine (`RunFrameEnv` + live GlobalCell/Prop/Array ICs
-/// + fast Ray-to-Ray calls & returns) into `oct_exec.ray_gen`.
+/// + fast Ray-to-Ray calls & returns) into `oct_exec.ray_gen` .
 export RayDispatchEnv(g: mut Gen, rt: Type, ray_rt: Type, env_ty: Type, env_ops: Type) {
     methods := rt.Methods()
     if !CheckRtSurface(g, methods) {
         return
     }
-    // INVARIANT EVAL-ARENA: EvalArena runs only inside compile-time generators (E0705 forbids native calls).
+    // INVARIANT X4: EvalArena runs only inside compile-time generators (E0705 forbids native calls).
     ar := EvalArena()
     sh := EnvShape(&*g)
     lg := LoopGen(

@@ -1,10 +1,3 @@
-// Why: JS calls and `new` invocations must validate callability, push frames or invoke
-// native/JIT/exotic targets, and construct default `this` objects.
-// What: Call, Construct, Call0, ArgRun, NoRun, TryPushRayCall,
-// OrdinaryCreateFromConstructor, InternalIn, IsCallable, and IsConstructor.
-// How: unwraps bound functions iteratively, dispatches Proxy/SharedStruct/Ray/native/JIT
-// callees over CallFrame, and checks stack limits before native recursion.
-
 import oct_front.lumen
 import oct_heap.roots
 import oct_heap.stack
@@ -18,6 +11,9 @@ import oct_object.realm
 import oct_object.shape
 import oct_platform.vm
 import tuning
+
+// [[Call]] and [[Construct]] of every callable kind (ECMA-262 10.2.1, 10.2.2, 10.3.1, 10.3.2, 10.4.1.1, 10.4.1.2),
+// over the frame protocol of frames.mk (03 4.1.2; L1-65).
 
 /// What a callee is, read from its shape and, for a function, its function entry (CT8.1).
 enum Kind {
@@ -124,6 +120,9 @@ InvokeResolved(env: mut Env, f: word.Value, r: &Resolved, args: []word.Value, ru
             return CallNative(env, f, r, args, run, fn_index, construct)
         }
         Kind.Compiled(fn_index, entry) {
+            if construct {
+                return ConstructCompiled(env, f, r, args, run, fn_index, entry)
+            }
             return EnterJit(env, r, args, run, fn_index, entry)
         }
         Kind.Proxy {
@@ -151,9 +150,10 @@ Resolve(env: mut Env, f: word.Value, this: word.Value, new_target: word.Value, c
         match r.kind {
             Kind.Bound {}
             Kind.Compiled(fn_index, entry) {
-                // G03c owns generated bound and constructor entry. Keep fallback calls on the Ray path,
-                // including its in-loop dispatch for call bytecodes.
-                if construct || r.levels != 0 || env.tier.IsNone() {
+                // Keep bound-function chains and no-tier environments on Ray. For `[[Construct]]`, enter compiled
+                // Tier 2 Helios (`O1`/`O2`) directly , while keeping Tier 1 Glint constructors on Ray where
+                // `$pnone` inline `FastSetNamedHit` avoids Glint's `GenericOp` property-init overhead (3.4x faster).
+                if r.levels != 0 || env.tier.IsNone() || (construct && entry.Kind() == trusted.CodeKindFnGlint) {
                     r.kind = Kind.Ray(fn_index: fn_index, arity: entry.Arity(), regs: entry.Regs())
                 }
                 return r
@@ -178,7 +178,7 @@ Resolve(env: mut Env, f: word.Value, this: word.Value, new_target: word.Value, c
 }
 
 /// Attempts to resolve `f` as a `Kind.Ray` function and push its frame args+prologue onto `env.vs`,
-/// returning `some(fp)` for debug stepping/run entries, or `none` if `f` is non-Ray or push fails.
+/// returning `some(fp)` for `StepWithDebug` / `RunInWithDebug`, or `none` if `f` is non-Ray or push fails (`L8-15`).
 export TryPushRayCall(env: mut Env, f: word.Value, this: word.Value, args: []word.Value): ?u64 {
     t := ReserveTopWith(env, [f, this][..]) else {
         return none
@@ -244,8 +244,8 @@ Classify(env: mut Env, f: word.Value, construct: bool): Kind {
         return Kind.ClassCall
     }
     idx := closure.FunctionIndex(&h, word.RefIndex(f_r.Get()))
-    // SharedStruct constructors always carry `env.natives.ScopeIndex()` as their function index (`shared_struct.mk`);
-    // gate the extra shape/capture check so regular JS and native calls skip `SharedStructShapeOfCtor`.
+    // SharedStruct constructors always carry `env.natives.ScopeIndex` as their function index (`shared_struct.mk`);
+    // gate the extra shape/capture check so regular JS and native calls skip `SharedStructShapeOfCtor` .
     if idx == env.natives.ScopeIndex() && SharedStructShapeOfCtor(&*env, f_r.Get()).IsSome() {
         return Kind.SharedStruct
     }
@@ -472,10 +472,10 @@ CallProxy(env: mut Env, f: word.Value, r: &Resolved, args: []word.Value, run: Ar
 
 // ECMA-262 10.2.1 [[Call]] and 10.2.2 [[Construct]] of an ECMAScript function object (sec-ecmascript-function-
 // objects-call-thisargument-argumentslist, sec-ecmascript-function-objects-construct-argumentslist-newtarget), Ray's
-// side: the frame is pushed, the prologue run and the body run through Ray's entry.
+// side: the frame is pushed, the prologue run and the body run through Ray's entry (03 4.1.2 step 3, ).
 CallRay(env: mut Env, f: word.Value, r: &Resolved, args: []word.Value, run: ArgRun, fn_index: u32, arity: u16, regs: u16, construct: bool): word.Value {
     // 03 4.1.2 step 3: a body whose code pointer is null is built and verified first.
-    // OCT: a function with no verified code returns an internal error.
+    // OCT: stub until L1-41's build function lands: a function with no verified code is an internal error.
     if env.code.States().Verified(fn_index).IsNone() {
         return InternalIn(env)
     }
@@ -495,7 +495,7 @@ CallRay(env: mut Env, f: word.Value, r: &Resolved, args: []word.Value, run: ArgR
         return ray.RunIn(env, fp, 0)
     }
     // [[Construct]] allocates thisArgument before the push: F, the target and newTarget wait in temporaries across it,
-    // and thisArgument across the body, read back after Run's pop.
+    // and thisArgument across the body, read back after Run's pop ( (1)).
     // OCT: `args`, a caller's list, is held across the allocation; script's `new` passes its arguments in `run`.
     t := ReserveTopWith(env, [f, r.target, r.new_target, word.Undefined][..]) else {
         return word.Exc
@@ -515,7 +515,7 @@ ConstructRay(env: mut Env, t: &Temps, r: &Resolved, args: []word.Value, run: Arg
     prev_realm := SwitchEnvToCalleeRealm(env, t.Load(&*env.vs, 1))
     defer RestoreEnvFromCalleeRealm(env, prev_realm)
     if is_derived {
-        // ECMA-262 10.2.2 [[Construct]] derived branch: `this` starts unbound (`TdzSpecial`) until `super()`.
+        // ECMA-262 10.2.2 [[Construct]] derived branch: `this` starts unbound (`TdzSpecial`) until `super`.
         var rr := *r
         rr.target = t.Load(&*env.vs, 1)
         rr.new_target = t.Load(&*env.vs, 2)
@@ -569,6 +569,175 @@ ConstructRay(env: mut Env, t: &Temps, r: &Resolved, args: []word.Value, run: Arg
     }
     // 10.2.2 10.b-c and 12. Return thisArgument.
     return t.Load(&*env.vs, 3)
+}
+
+// ECMA-262 10.2.2 [[Construct]] entering compiled Glint/Helios JS constructors :
+// 1. Derived constructors stay on `CallRay` (TDZ `this` + `super` post-return `r0` protocol).
+// 2. Roots `f`, `target`, `new_target`, `thisArgument`, and any caller `args` slice on `env.vs` across
+// `OrdinaryCreateFromConstructor` and `InitializeInstanceElements`.
+// 3. Re-reads `env.code.GetFunction(fn_index)` after allocation/getters/field-initializers (which may run JS
+// and tier-up or demote `fn_index`), entering `EnterJitConstruct` with exact `CellNewTarget` and callee realm
+// if still compiled, or falling back cleanly to Ray if demoted.
+// 4. Applies exact ES2025 10.2.2 step 10/12 return coercion: returns `res` if sentinel or Object, else `thisArgument`.
+ConstructCompiled(
+    env: mut Env,
+    f: word.Value,
+    r: &Resolved,
+    args: []word.Value,
+    run: ArgRun,
+    fn_index: u32,
+    entry: trusted.CodeTableEntry,
+): word.Value {
+    var is_derived := false
+    if img := env.code.States().Verified(fn_index) {
+        if info := lumen.ImageFunction(img.Bytes()) {
+            is_derived = info.kind == lumen.FunctionKind.DerivedCtor
+        }
+    }
+    if is_derived {
+        return CallRay(env, f, r, args, run, fn_index, entry.Arity(), entry.Regs(), true)
+    }
+    nargs := args.Len()
+    t := ReserveTop(env, 4 +% Cast[u64](nargs)) else {
+        return word.Exc
+    }
+    defer Release(env, t)
+    t.Store(mut *env.vs, 0, f)
+    t.Store(mut *env.vs, 1, r.target)
+    t.Store(mut *env.vs, 2, r.new_target)
+    t.Store(mut *env.vs, 3, word.Undefined)
+    for i in 0..nargs {
+        t.Store(mut *env.vs, 4 +% Cast[u64](i), args[i])
+    }
+    prev_realm := SwitchEnvToCalleeRealm(env, t.Load(&*env.vs, 1))
+    defer RestoreEnvFromCalleeRealm(env, prev_realm)
+    // 10.2.2 3.a. Let thisArgument be ? OrdinaryCreateFromConstructor(newTarget, "%Object.prototype%").
+    this := OrdinaryCreateFromConstructor(env, t.Load(&*env.vs, 2), realm.IntrinsicId.ObjectProto)
+    if word.IsSentinel(this) {
+        return this
+    }
+    t.Store(mut *env.vs, 3, this)
+    // 10.2.2 step 7 (base class): InitializeInstanceElements(thisArgument, F) before running constructor body.
+    init_r := InitializeInstanceElements(env, &t, 3, 1)
+    if word.IsSentinel(init_r) {
+        return init_r
+    }
+    var rr := *r
+    rr.target = t.Load(&*env.vs, 1)
+    rr.new_target = t.Load(&*env.vs, 2)
+    rr.this = t.Load(&*env.vs, 3)
+    cur_e := env.code.GetFunction(fn_index) else {
+        return InternalIn(env)
+    }
+    k := cur_e.Kind()
+    var res := word.Undefined
+    if env.tier.IsSome() && (k == trusted.CodeKindFnHeliosO1 || k == trusted.CodeKindFnHeliosO2) {
+        res = EnterJitConstruct(env, &t, nargs, run, fn_index, cur_e)
+    } else {
+        ray := env.ray else {
+            return InternalIn(env)
+        }
+        if env.code.States().Verified(fn_index).IsNone() {
+            return InternalIn(env)
+        }
+        fp := PushCalleeTemps(env, t.Load(&*env.vs, 0), &rr, &t, nargs, run, fn_index, cur_e.Arity(), cur_e.Regs()) else {
+            return word.Exc
+        }
+        Prologue(mut *env.vs, fp, cur_e.Arity(), cur_e.Regs(), Trunc[u32](env.vs.ReadFrameCell(fp, stack.CellArgc)))
+        res = ray.RunIn(env, fp, 0)
+    }
+    if word.IsSentinel(res) || word.IsObject(res) {
+        return res
+    }
+    return t.Load(&*env.vs, 3)
+}
+
+// Writes `t[4..4+nargs]` followed by `run` into callee frame `fp` (reads GC-relocated words straight from `env.vs`).
+WriteArgsFromTemps(vs: mut stack.VmStack, fp: u64, t: &Temps, nargs: int, run: ArgRun) {
+    for i in 0..nargs {
+        vs.WriteFrameCell(fp, stack.CellArgsBase +% Cast[u64](i), t.Load(&*vs, 4 +% Cast[u64](i)))
+    }
+    at := stack.CellArgsBase +% Cast[u64](nargs)
+    for j in 0..run.count {
+        vs.WriteFrameCell(fp, at +% u64(j), vs.ReadReg(run.fp, run.first +% j))
+    }
+}
+
+// Fallback Ray frame push reading rooted `args` from `t[4..4+nargs]` when a constructor demotes to Ray during setup.
+PushCalleeTemps(env: mut Env, f: word.Value, r: &Resolved, t: &Temps, nargs: int, run: ArgRun, fn_index: u32, arity: u16, regs: u16): ?u64 {
+    _ = f
+    argc := Cast[u64](nargs) +% u64(run.count)
+    if argc > u64(MaxArgs) {
+        _ = ThrowIn(env, ErrorKind.RangeError, "too many arguments")
+        return none
+    }
+    fp := env.s.agent_cx.vm_sp
+    frame := CallFrame(
+        fn_index: fn_index,
+        arity: arity,
+        regs: regs,
+        argc: Trunc[u32](argc),
+        return_state: 0,
+        callee: r.target,
+        new_target: r.new_target,
+        this: r.this,
+        realm: env.s.agent_cx.realm,
+    )
+    if word.IsSentinel(PushIn(env, &frame)) {
+        return none
+    }
+    WriteArgsFromTemps(mut *env.vs, fp, t, nargs, run)
+    return some(fp)
+}
+
+// Enters a compiled Glint/Helios constructor frame with exact `CellNewTarget = t[2]`, `CellThis = t[3]`,
+// active callee `realm`, and GC-rooted arguments from `t[4..4+nargs]` + `run` .
+EnterJitConstruct(
+    env: mut Env,
+    t: &Temps,
+    nargs: int,
+    run: ArgRun,
+    fn_index: u32,
+    entry: trusted.CodeTableEntry,
+): word.Value {
+    argc := Cast[u64](nargs) +% u64(run.count)
+    if argc > u64(MaxArgs) {
+        return ThrowIn(env, ErrorKind.RangeError, "too many arguments")
+    }
+    marker := env.s.agent_cx.vm_sp
+    caller_fp := env.s.agent_cx.lumen_fp
+    caller_pc := env.s.agent_cx.lumen_pc
+    callee_realm := env.s.agent_cx.realm
+    bytes := stack.LumenFrameBytes(entry.Arity(), entry.Regs(), argc)
+    if bytes +% RjeMarkerBytes > Room(&*env.s.agent_cx, marker) {
+        res := GrowVmStackForEntry(env, marker +% RjeMarkerBytes +% bytes)
+        if word.IsSentinel(res) {
+            return res
+        }
+    }
+    hooks := env.tier else { return InternalIn(env) }
+    env.vs.WriteNativeMarker(marker, caller_fp, 0)
+    env.s.agent_cx.lumen_fp = marker
+    fp := marker +% RjeMarkerBytes
+    frame := CallFrame(
+        fn_index: fn_index,
+        arity: entry.Arity(),
+        regs: entry.Regs(),
+        argc: Trunc[u32](argc),
+        return_state: u64(caller_pc),
+        callee: t.Load(&*env.vs, 1),
+        new_target: t.Load(&*env.vs, 2),
+        this: t.Load(&*env.vs, 3),
+        realm: callee_realm,
+    )
+    WriteCalleeFrame(mut *env.s.agent_cx, mut *env.vs, fp, bytes, &frame)
+    WriteArgsFromTemps(mut *env.vs, fp, t, nargs, run)
+    res := hooks.Enter(env, Trunc[uint](entry.EntryAddr()), fp)
+    env.s.agent_cx.vm_sp = marker
+    env.s.agent_cx.lumen_fp = caller_fp
+    env.s.agent_cx.lumen_pc = caller_pc
+    env.s.agent_cx.realm = callee_realm
+    return res
 }
 
 // 10.3.1 [[Call]] and 10.3.2 [[Construct]] of a built-in function object (sec-built-in-function-objects-call-

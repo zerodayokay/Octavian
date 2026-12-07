@@ -1,7 +1,3 @@
-// Why: ECMAScript Realms own per-realm intrinsics, global objects, subspace mappings, prototype caches, validity tables, and host embedding hooks.
-// What: proposal flags, HostShadowRealm* codes, AccessCheckHooks, RealmInstallCtx, ParseProposalsMask, intrinsic prototype encoding helpers, ProtoCacheEntry, Realm, and Layer.
-// How: keeps active and peer secondary realms in a stable peer list backed by trusted-space RealmRecords, switching active_idx without relocating RealmCore pointers.
-
 import exotic
 import oct_base.hash
 import oct_heap.cage
@@ -23,30 +19,30 @@ export Layer(): int {
 /// Sentinel invalid realm identifier inside `Realm.subspace_realms`.
 export const InvalidRealmId: u32 = 0xFFFF_FFFF
 
-/// No optional or experimental ECMAScript proposals enabled.
+/// No optional or experimental ECMAScript proposals enabled (`10-scope.md` SC2, SC3).
 export const ProposalNone: u32 = 0
 
-/// Enables the Stage 2.7 `ShadowRealm` global, intrinsics, and wrapped functions.
+/// Enables the Stage 2.7 `ShadowRealm` global, intrinsics, and wrapped functions (`10-scope.md` SC3).
 export const ProposalShadowRealm: u32 = 1 << 0
 
-/// Host hook status: initialization succeeded.
+/// Host hook status: initialization succeeded (`06-embedding.md` 6.3, `L8-26`).
 export const HostShadowRealmOk: u32 = 0
-/// Host hook status: host explicitly requested a caller-realm `TypeError`.
+/// Host hook status: host explicitly requested a caller-realm `TypeError` (`06-embedding.md` 6.3, `L8-26`).
 export const HostShadowRealmThrowTypeError: u32 = 1
-/// Host hook status: host hit an allocation failure during initialization.
+/// Host hook status: host hit an allocation failure during initialization (`06-embedding.md` 6.3, `L8-26`).
 export const HostShadowRealmOutOfMemory: u32 = 2
-/// Host hook status: host hook raised or observed an abrupt pending exception.
+/// Host hook status: host hook raised or observed an abrupt pending exception (`06-embedding.md` 6.3, `L8-26`).
 export const HostShadowRealmExc: u32 = 3
 
-/// Host hook invoked by `HostInitializeShadowRealm`.
+/// Host hook invoked by `HostInitializeShadowRealm` (`06-embedding.md` 6.3, `L8-26`).
 /// Receives `(ctx, new_realm_id, realm_mgr)`. Returns a `HostShadowRealm*` status code.
 export type HostShadowRealmFn = fn(u64, u32, mut Realm): u32
 
-/// Host access-check hook invoked when a `WindowProxy` access crosses realms with unequal `origin_key`s.
+/// Host access-check hook invoked when a `WindowProxy` access crosses realms with unequal `origin_key`s (`06-embedding.md` 11.3, `BW5`).
 /// Receives `(ctx, caller_realm_id, target_realm_id, proxy_val, target_val)`. Returns `true` iff access is permitted.
 export type AccessCheckFn = fn(u64, u32, u32, word.Value, word.Value): bool
 
-/// Host access-check hook slot declared on `Realm`.
+/// Host access-check hook slot declared on `Realm` (`06-embedding.md` 11.3, `L8-27`, exposed to hosts in `L8-08`).
 export struct AccessCheckHooks {
     /// Host callback invoked when caller and target `origin_key`s differ (`none` denies cross-origin access by default).
     export check: ?AccessCheckFn
@@ -58,7 +54,7 @@ export struct AccessCheckHooks {
 export const NoAccessCheckHooks: AccessCheckHooks = AccessCheckHooks(check: none, ctx: 0)
 
 /// Borrowed heap & shape context passed to `RealmInstallFn` so secondary realms install
-/// builtins without an upward dependency.
+/// builtins without an upward dependency (`CS41`, `L8-26`).
 export view struct RealmInstallCtx {
     export s: mut string.StrHeap
     export ss: &shape.ShapeSpace
@@ -73,7 +69,7 @@ export view struct RealmInstallCtx {
 /// Callback registered by `builtins/install` to populate intrinsics & globals on secondary realms.
 export type RealmInstallFn = fn(mut RealmInstallCtx, mut Realm): vm.Error!void
 
-/// Parses a comma-separated list of proposal names (`"ShadowRealm"` etc.) into a `Proposal*` bitmask.
+/// Parses a comma-separated list of proposal names (`"ShadowRealm"` etc.) into a `Proposal*` bitmask (`10-scope.md` SC2, SC3).
 export ParseProposalsMask(csv: str): u32 {
     bs := csv.AsBytes()
     var mask: u32 = ProposalNone
@@ -132,7 +128,7 @@ export IsObjectProto(proto: u64): bool {
     return word.IsObject(proto)
 }
 
-/// Single entry in the per-realm prototype lookup cache.
+/// Single entry in the per-realm S15 prototype lookup cache (`01-values-objects.md` S15, §3.2).
 /// Valid only while `chain_cell` remains valid (`CellValid`) in the prototype's realm.
 export struct ProtoCacheEntry {
     /// True iff this slot holds a populated entry.
@@ -161,12 +157,12 @@ const EmptyProtoCacheEntry: ProtoCacheEntry = ProtoCacheEntry(
     desc_idx: 0,
 )
 
-/// Per-realm storage swapped atomically inside `Realm` when entering a secondary realm.
+/// Per-realm storage swapped atomically inside `Realm` when entering a secondary realm (`04 13.2`).
 linear struct RealmCore {
     realm_id: u32
     subspace_id: u16
     owner_agent_id: u32
-    /// Per-realm 32-bit origin-domain key.
+    /// Per-realm 32-bit origin-domain key (`06-embedding.md` 11.3, `oct_realm_set_origin_key`).
     origin_key: u32
     rec: vm.TrustedTable[u64]
     subspace_records: vm.TrustedTable[u64]
@@ -180,15 +176,19 @@ linear struct RealmCore {
     global_object: exotic.GlobalObject
     intrinsics_sealed: bool
     proto_cache: [tuning.ProtoLookupCacheCap]ProtoCacheEntry
-    /// Live realm prototype-chain validity cell, allocated lazily on first prototype IC/cache store.
+    /// Live realm prototype-chain validity cell, allocated lazily on first prototype IC/cache store .
     proto_chain_cell: u32
-    /// Monotonic prototype-chain version bumped on every prototype layout or `[[Prototype]]` mutation.
+    /// Monotonic prototype-chain version bumped on every prototype layout or `[[Prototype]]` mutation .
     proto_version: u64
+    /// Cached native `fn_index` of `%RegExp.prototype%.exec` (0 until populated; ).
+    regexp_exec_fn_index: u32
+    /// Cached native `fn_index` of `%RegExp.prototype%.test` (0 until populated; ).
+    regexp_test_fn_index: u32
 }
 
-/// ECMAScript Realm record owning per-realm intrinsics, global object, prototype cache, and validity tables.
+/// VH B10 ECMAScript Realm record (`01-values-objects.md` VC2, S3, S4, S5, S15, ).
 /// Holds all owned `RealmCore` entries (`peers[0]` = primary realm, `peers[1..]` = secondary agent realms,
-/// ShadowRealms) and tracks `active_idx`, switching `active_idx` without moving cores.
+/// `04-agents.md` 13.2, `13-builtins.md` 21) and tracks `active_idx`, switching `active_idx` without moving cores.
 export linear view struct Realm {
     arena: &Arena
     alloc: &Alloc
@@ -199,37 +199,37 @@ export linear view struct Realm {
     next_subspace_id: u16
     /// Shared backing-store table attached by `octavian.Cluster.Enter` (`none` when unattached in low-level tests).
     stores: ?mut data.Stores
-    /// Shared cluster-wide backing-store table attached as `&data.Stores` (`none` when unattached).
+    /// Shared cluster-wide backing-store table attached as `&data.Stores` (, `none` when unattached).
     shared_stores: ?&data.Stores
     /// Optional owned shared backing-store table (for single-realm tests; released in `Realm.Release`).
     owned_stores: ?data.Stores
     /// Cluster `shared_memory` flag (`SX18`): when false, `SharedArrayBuffer` must not be exposed.
     shared_memory: bool
-    /// Atomics coordination hook slots installed by `octavian`.
+    /// Atomics coordination hook slots installed by `octavian` (`L6-04`).
     atomics_hooks: cx.AtomicsHooks
-    /// Optional per-agent SharedArrayBuffer reservation cap in bytes (`RangeError` if exceeded).
+    /// Optional per-agent SharedArrayBuffer reservation cap in bytes (`04 14.2`, `RangeError` if exceeded).
     sab_budget_limit: ?u64
-    /// Bytes reserved by `SharedArrayBuffer` creations charged to this agent.
+    /// Bytes reserved by `SharedArrayBuffer` creations charged to this agent (`04 14.2`).
     sab_reserved: u64
-    /// Optional explicit HTML cross-origin-isolation bit (`none` defaults to `shared_memory`).
+    /// Optional explicit HTML cross-origin-isolation bit (`06 6.5`; `none` defaults to `shared_memory`).
     cross_origin_isolated: ?bool
-    /// Optional HTML agent cluster key used by SharedArrayBuffer structured cloning.
+    /// Optional HTML agent cluster key used by `SZ5` SharedArrayBuffer structured cloning (`06 10`, `L6-14`).
     html_cluster_key: u64
-    /// Cluster-wide publish upward hook slots installed by `octavian`.
+    /// Cluster-wide publish upward hook slots installed by `octavian` (`L6-14`, `SZ8`).
     publish_hooks: cx.PublishHooks
-    /// Enabled optional ECMAScript proposals bitmask.
+    /// Enabled optional ECMAScript proposals bitmask (`10-scope.md` SC2, SC3).
     proposals_mask: u32
-    /// Optional `HostInitializeShadowRealm` callback.
+    /// Optional `HostInitializeShadowRealm` callback (`06-embedding.md` 6.3).
     shadow_realm_init_fn: ?HostShadowRealmFn
     /// Opaque context word passed to `shadow_realm_init_fn`.
     shadow_realm_init_ctx: u64
-    /// Builtin installer function set by `builtins/install` for secondary realms.
+    /// Builtin installer function set by `builtins/install` for secondary realms (`L8-26`).
     install_fn: ?RealmInstallFn
-    /// Host same-origin access-check hook slot for `WindowProxy` / cross-origin objects.
+    /// Host same-origin access-check hook slot for `WindowProxy` / cross-origin objects (`06 11.3`, `L8-27`).
     access_check_hooks: AccessCheckHooks
-    /// Host `HostPromiseRejectionTracker` hook slot (`ECMA-262 27.5.1.9`).
+    /// Host `HostPromiseRejectionTracker` hook slot (`ECMA-262 27.5.1.9`, /).
     promise_rejection_hooks: PromiseRejectionHooks
-    /// Whether `experimental_structs` is enabled.
+    /// Whether `experimental_structs` is enabled (`10-scope.md` SC4, `L6-28`).
     experimental_structs: bool
 }
 
@@ -290,6 +290,8 @@ RealmCore.New(
         proto_cache: [EmptyProtoCacheEntry; tuning.ProtoLookupCacheCap],
         proto_chain_cell: protector.InvalidCellId,
         proto_version: 1,
+        regexp_exec_fn_index: 0,
+        regexp_test_fn_index: 0,
     )
 }
 
@@ -366,7 +368,7 @@ export Realm.NewWithStores(
     return AttachOwnedStores(r, st)
 }
 
-/// Creates a realm owning an isolated data-cage `data.Stores` window (`[start_page, start_page + window_pages)`).
+/// Creates a realm owning an isolated data-cage `data.Stores` window (`[start_page, start_page + window_pages)`) (`L6-06`).
 export Realm.NewWithStoresRange(
     a: &Arena,
     ss: &shape.ShapeSpace,
@@ -455,7 +457,7 @@ Realm.ActiveMut(mut self): mut RealmCore from self {
     return mut self.peers.ItemsMut()[self.active_idx]
 }
 
-/// The address of this realm's record, the word `cx.realm` holds while the realm is current: fixed
+/// The address of this realm's record, the word `cx.realm` holds while the realm is current (CT12.1; Q1): fixed
 /// from `New` to `Release`, never stored in a cage (C15).
 export Realm.RecordAddr(&self): u64 {
     return self.Active().rec.EntryAddr(0)
@@ -482,7 +484,7 @@ export Realm.AgentId(&self): u32 {
     return self.Active().owner_agent_id
 }
 
-/// Attaches the cluster's shared backing-store table to this realm for `SharedArrayBuffer`.
+/// Attaches the cluster's shared backing-store table to this realm for `SharedArrayBuffer` (`L6-04`).
 export Realm.AttachStores(mut self, stores: mut data.Stores into self) {
     self.stores = some(stores)
 }
@@ -507,12 +509,12 @@ export Realm.SharedMemory(&self): bool {
     return self.shared_memory
 }
 
-/// Sets this realm's explicit HTML cross-origin-isolation state.
+/// Sets this realm's explicit HTML cross-origin-isolation state (`06 6.5`, `SZ5`).
 export Realm.SetCrossOriginIsolated(mut self, isolated: bool) {
     self.cross_origin_isolated = some(isolated)
 }
 
-/// True when this realm is cross-origin isolated (defaults to `shared_memory` when unset).
+/// True when this realm is cross-origin isolated (`06 6.5`, `SZ5`; defaults to `shared_memory` when unset).
 export Realm.CrossOriginIsolated(&self): bool {
     if iso := self.cross_origin_isolated {
         return iso
@@ -520,7 +522,7 @@ export Realm.CrossOriginIsolated(&self): bool {
     return self.shared_memory
 }
 
-/// Sets this realm's HTML agent cluster key used by SharedArrayBuffer structured serialization.
+/// Sets this realm's HTML agent cluster key used by `SZ5` SharedArrayBuffer structured serialization (`L6-14`).
 export Realm.SetHtmlClusterKey(mut self, key: u64) {
     self.html_cluster_key = key
 }
@@ -530,17 +532,17 @@ export Realm.HtmlClusterKey(&self): u64 {
     return self.html_cluster_key
 }
 
-/// Installs the cluster-wide `PublishHooks` slots on this realm.
+/// Installs the cluster-wide `PublishHooks` slots on this realm (`L6-14`, `SZ8`).
 export Realm.SetPublishHooks(mut self, hooks: cx.PublishHooks) {
     self.publish_hooks = hooks
 }
 
-/// Reads this realm's `PublishHooks` slots.
+/// Reads this realm's `PublishHooks` slots (`L6-14`, `SZ8`).
 export Realm.PublishHooks(&self): &cx.PublishHooks from self {
     return &self.publish_hooks
 }
 
-/// Installs the `Atomics` coordination hook slots on this realm.
+/// Installs the `Atomics` coordination hook slots on this realm (`L6-04`).
 export Realm.SetAtomicsHooks(mut self, hooks: cx.AtomicsHooks) {
     self.atomics_hooks = hooks
 }
@@ -570,7 +572,7 @@ export Realm.SabReserved(&self): u64 {
     return self.sab_reserved
 }
 
-/// Checks whether reserving `reservation_bytes` for a new `SharedArrayBuffer` would exceed this agent's budget.
+/// Checks whether reserving `reservation_bytes` for a new `SharedArrayBuffer` would exceed this agent's budget (`04 14.2`).
 export Realm.CanReserveSab(&self, reservation_bytes: u64): bool {
     if limit := self.sab_budget_limit {
         if reservation_bytes > limit || self.sab_reserved > limit - reservation_bytes {
@@ -580,7 +582,7 @@ export Realm.CanReserveSab(&self, reservation_bytes: u64): bool {
     return true
 }
 
-/// Allocates a shared backing store charged to this agent's reservation budget.
+/// Allocates a shared backing store charged to this agent's reservation budget (`04 14.2`, `02 7`).
 /// Reserves `max_len` against `sab_budget_limit` (when set) before calling `Stores.AllocateWith`.
 export Realm.AllocateSharedStore(mut self, c: &cage.Cage, rt: &vm.ReservationTable, byte_len: u64, max_len: u64, flags: u8): vm.Error!trusted.StoreIndex {
     if !self.CanReserveSab(max_len) {
@@ -605,7 +607,7 @@ export Realm.AllocateSharedStore(mut self, c: &cage.Cage, rt: &vm.ReservationTab
     fail vm.Unsupported
 }
 
-/// Grows a growable shared backing store via `Stores.Resize`.
+/// Grows a growable shared backing store via `Stores.Resize` (`04 14.6`).
 export Realm.ResizeSharedStore(mut self, c: &cage.Cage, rt: &vm.ReservationTable, idx: trusted.StoreIndex, new_len: u64): vm.Error!void {
     if s := mut self.stores {
         try s.Resize(c, rt, idx, new_len)
@@ -622,7 +624,7 @@ export Realm.ResizeSharedStore(mut self, c: &cage.Cage, rt: &vm.ReservationTable
     fail vm.Unsupported
 }
 
-/// Reads the current byte length of a shared backing store using SeqCst ordering.
+/// Reads the current byte length of a shared backing store using SeqCst ordering (`04 14.6`, `13 12`).
 export Realm.SharedStoreByteLength(&self, idx: trusted.StoreIndex): u64 {
     if s := &self.stores {
         return s.Table().ByteLength(idx)
@@ -636,7 +638,7 @@ export Realm.SharedStoreByteLength(&self, idx: trusted.StoreIndex): u64 {
     return 0
 }
 
-/// Reads the `StoreView` (`offset` Relaxed, `byte_len` Acquire) of a shared backing store.
+/// Reads the `StoreView` (`offset` Relaxed, `byte_len` Acquire) of a shared backing store (`04 14.3`).
 export Realm.SharedStoreView(&self, idx: trusted.StoreIndex): trusted.StoreView {
     if s := &self.stores {
         return s.Table().View(idx)
@@ -764,7 +766,7 @@ export Realm.SetIntrinsic(mut self, id: IntrinsicId, val: word.Value): bool {
     return c.rec.Set(IntrinsicWord(u32(id)), val)
 }
 
-/// Refuses subsequent intrinsic installation when the agent attaches its moving nursery.
+/// Refuses subsequent intrinsic installation when the agent attaches its moving nursery ( (5)).
 export Realm.SealIntrinsics(mut self) {
     self.ActiveMut().intrinsics_sealed = true
 }
@@ -786,7 +788,7 @@ export Realm.GetIntrinsic(&self, id: IntrinsicId): word.Value {
     return self.Active().rec.Get(IntrinsicWord(u32(id)))
 }
 
-/// Lengthens `realms` to hold an entry for `subspace`, the new entries naming no realm.
+/// Lengthens `realms` to hold an entry for `subspace`, the new entries naming no realm (S4, VC2; ruling Q7).
 /// A subspace is 16 bits, so the table never passes 65,536 entries.
 CoverSubspace(realms: &vm.TrustedTable[u32], subspace: u16): OutOfMemory!void {
     for u32(subspace) >= realms.CommittedLen() {
@@ -872,7 +874,7 @@ export Realm.ResolveShapePrototype(&self, rec: &trusted.ShapeRecord, subspace_re
     return some(word.Null)
 }
 
-/// Resolves shape `rec`'s prototype across any realm owned by this agent (`self` or its secondary peers).
+/// Resolves shape `rec`'s prototype across any realm owned by this agent (`self` or its secondary peers, `04 13.2`).
 export Realm.ResolveShapePrototypeOwned(&self, rec: &trusted.ShapeRecord): ?word.Value {
     if intr_id := DecodeIntrinsicProto(rec.prototype) {
         target_id := self.SubspaceRealmId(rec.realm_subspace)
@@ -1017,17 +1019,37 @@ export Realm.IsProtectorIntact(&self, protector_id: u32): bool {
     return protector.IsProtectorIntact(&self.Active().assumptions, protector_id)
 }
 
-/// Checks whether validity cell `cell_id` (protector, intrinsic chain cell, or dynamic cell) holds in this realm.
+/// Checks whether validity cell `cell_id` (protector, intrinsic chain cell, or dynamic cell) holds in this realm .
 export Realm.IsAssumptionValid(&self, cell_id: u32): bool {
     return self.Active().assumptions.IsValid(cell_id)
 }
 
-/// Returns the active realm's monotonic prototype-chain version.
+/// Returns the active realm's monotonic prototype-chain version .
 export Realm.ProtoVersion(&self): u64 {
     return self.Active().proto_version
 }
 
-/// Returns a live prototype-chain validity cell for the active realm, allocating one lazily if needed.
+/// Returns the cached native `fn_index` of `%RegExp.prototype%.exec` for the active realm (`0` if uncached; ).
+export Realm.RegExpExecFnIndex(&self): u32 {
+    return self.Active().regexp_exec_fn_index
+}
+
+/// Records the cached native `fn_index` of `%RegExp.prototype%.exec` for the active realm .
+export Realm.SetRegExpExecFnIndex(mut self, fn_index: u32) {
+    self.ActiveMut().regexp_exec_fn_index = fn_index
+}
+
+/// Returns the cached native `fn_index` of `%RegExp.prototype%.test` for the active realm (`0` if uncached; ).
+export Realm.RegExpTestFnIndex(&self): u32 {
+    return self.Active().regexp_test_fn_index
+}
+
+/// Records the cached native `fn_index` of `%RegExp.prototype%.test` for the active realm .
+export Realm.SetRegExpTestFnIndex(mut self, fn_index: u32) {
+    self.ActiveMut().regexp_test_fn_index = fn_index
+}
+
+/// Returns a live prototype-chain validity cell for the active realm, allocating one lazily if needed .
 export Realm.EnsureProtoChainCell(mut self): ?u32 {
     core := self.ActiveMut()
     if core.proto_chain_cell != protector.InvalidCellId && core.assumptions.IsValid(core.proto_chain_cell) {
@@ -1042,7 +1064,7 @@ export Realm.EnsureProtoChainCell(mut self): ?u32 {
 }
 
 /// Invalidates the active realm's prototype-chain validity cell, drops dependent `proto_cache` entries, and bumps
-/// `proto_version`. Called on any prototype layout or `[[Prototype]]` mutation.
+/// `proto_version` . Called on any prototype layout or `[[Prototype]]` mutation.
 export Realm.InvalidateProtoChain(mut self, current_epoch: u64): bool {
     core := self.ActiveMut()
     core.proto_version = core.proto_version +% 1
@@ -1097,24 +1119,24 @@ export Realm.DefineGlobalProperty(
     return try self.ActiveMut().DefineGlobalPropertyCore(key, val, attrs, obj_shape, current_epoch)
 }
 
-/// Deletes a configurable named global property from this realm's global object.
+/// Deletes a configurable named global property from this realm's EX8 global object .
 export Realm.DeleteGlobalProperty(mut self, key: u32, current_epoch: u64): bool {
     core := self.ActiveMut()
     defer core.SyncCellsMask()
     return core.global_object.DeleteGlobalProperty(key, mut core.assumptions, &core.deps, current_epoch)
 }
 
-/// Trusted-space base address of the active realm's `global_dict` cell table (`RealmRecord.dict_base`).
+/// Trusted-space base address of the active realm's `global_dict` cell table (`RealmRecord.dict_base`, ).
 export Realm.GlobalDictBaseAddr(&self): u64 {
     return self.Active().global_object.DictBaseAddr()
 }
 
-/// Trusted-space base address of the active realm's `script_scope` cell table (`RealmRecord.scope_base`).
+/// Trusted-space base address of the active realm's `script_scope` cell table (`RealmRecord.scope_base`, ).
 export Realm.ScriptScopeBaseAddr(&self): u64 {
     return self.Active().global_object.ScopeBaseAddr()
 }
 
-/// Fast-path direct GlobalCell IC read: checks active realm id and reads slot in one call.
+/// Fast-path direct GlobalCell IC read : checks active realm id and reads slot in one call.
 export Realm.FastReadGlobalCell(&self, expected_realm_id: u32, is_scope: bool, slot: u32, expected_key: u32, expected_scope_len: u32): ?word.Value {
     core := self.Active()
     if core.realm_id != expected_realm_id {
@@ -1123,7 +1145,7 @@ export Realm.FastReadGlobalCell(&self, expected_realm_id: u32, is_scope: bool, s
     return core.global_object.FastReadSlot(is_scope, slot, expected_key, expected_scope_len)
 }
 
-/// Fast-path direct GlobalCell IC write: checks active realm id and writes slot with global-cell generalization.
+/// Fast-path direct GlobalCell IC write : checks active realm id and writes slot with VC7 generalization.
 export Realm.FastWriteGlobalCell(
     mut self,
     expected_realm_id: u32,
@@ -1143,7 +1165,7 @@ export Realm.FastWriteGlobalCell(
     return core.global_object.FastWriteSlot(is_scope, slot, expected_key, expected_scope_len, val, obj_shape, mut core.assumptions, &core.deps, current_epoch)
 }
 
-/// Resolves a live, initialized global binding slot for monomorphic GlobalCell IC attachment.
+/// Resolves a live, initialized global binding slot for monomorphic GlobalCell IC attachment .
 export Realm.LookupGlobalCellSlot(&self, key: u32): ?(is_scope: bool, slot: u32, writable: bool, scope_len: u32) {
     return self.Active().global_object.LookupGlobalSlot(key)
 }
@@ -1197,17 +1219,17 @@ export Realm.GlobalShapeId(&self): u32 {
     return self.Active().global_object.ShapeId()
 }
 
-/// Returns the enabled proposal bitmask (`Proposal*`).
+/// Returns the enabled proposal bitmask (`Proposal*`, `10-scope.md` SC2, SC3).
 export Realm.ProposalsMask(&self): u32 {
     return self.proposals_mask
 }
 
-/// Sets the enabled proposal bitmask.
+/// Sets the enabled proposal bitmask (`10-scope.md` SC2, SC3).
 export Realm.SetProposalsMask(mut self, mask: u32) {
     self.proposals_mask = mask
 }
 
-/// True iff the `ShadowRealm` proposal is enabled.
+/// True iff the `ShadowRealm` proposal is enabled (`10-scope.md` SC3).
 export Realm.ShadowRealmEnabled(&self): bool {
     return (self.proposals_mask & ProposalShadowRealm) != 0
 }
@@ -1218,22 +1240,22 @@ export Realm.SetShadowRealmEnabled(mut self, enabled: bool) {
     self.proposals_mask = mask
 }
 
-/// Enables or disables `experimental_structs` on this realm.
+/// Enables or disables `experimental_structs` on this realm (`10-scope.md` SC4, `L6-28`).
 export Realm.SetExperimentalStructs(mut self, enabled: bool) {
     self.experimental_structs = enabled
 }
 
-/// True iff `experimental_structs` is enabled on this realm.
+/// True iff `experimental_structs` is enabled on this realm (`10-scope.md` SC4, `L6-28`).
 export Realm.ExperimentalStructs(&self): bool {
     return self.experimental_structs
 }
 
-/// Returns the active realm's 32-bit origin-domain key.
+/// Returns the active realm's 32-bit origin-domain key (`06-embedding.md` 11.3, `L8-27`).
 export Realm.OriginKey(&self): u32 {
     return self.Active().origin_key
 }
 
-/// Updates the active realm's 32-bit origin-domain key.
+/// Updates the active realm's 32-bit origin-domain key (`06-embedding.md` 11.3, `oct_realm_set_origin_key`).
 export Realm.SetOriginKey(mut self, key: u32) {
     self.ActiveMut().origin_key = key
 }
@@ -1261,22 +1283,22 @@ export Realm.SetOriginKeyIn(mut self, realm_id: u32, key: u32): bool {
     return false
 }
 
-/// Installs the host `AccessCheckHooks` slot on this realm.
+/// Installs the host `AccessCheckHooks` slot on this realm (`06-embedding.md` 11.3, `L8-27`).
 export Realm.SetAccessCheckHooks(mut self, hooks: AccessCheckHooks) {
     self.access_check_hooks = hooks
 }
 
-/// Installs or clears the host same-origin access-check callback.
+/// Installs or clears the host same-origin access-check callback (`06-embedding.md` 11.3, `BW5`).
 export Realm.SetAccessCheckHook(mut self, check: ?AccessCheckFn, ctx: u64) {
     self.access_check_hooks = AccessCheckHooks(check: check, ctx: ctx)
 }
 
-/// Reads this realm's `AccessCheckHooks` slot.
+/// Reads this realm's `AccessCheckHooks` slot (`06-embedding.md` 11.3).
 export Realm.AccessCheckHooks(&self): &AccessCheckHooks from self {
     return &self.access_check_hooks
 }
 
-/// Enforces same-origin comparison between the caller/active realm's `origin_key` and
+/// Enforces `06-embedding.md` 11.3 same-origin comparison between the caller/active realm's `origin_key` and
 /// `target_origin_key`: equal keys pass immediately; unequal keys invoke the host `access_check_hooks.check` callback
 /// (`false` if no hook is installed).
 export Realm.CheckSameOriginAccess(
@@ -1296,7 +1318,7 @@ export Realm.CheckSameOriginAccess(
     return false
 }
 
-/// Resolves the realm owning `target_subspace` via `subspace_realms` and enforces `CheckSameOriginAccess`.
+/// Resolves the realm owning `target_subspace` via `subspace_realms` and enforces `CheckSameOriginAccess` (`06 11.3`,
 /// `BW5`). If `target_subspace` does not map to a known local peer realm, invokes the host access-check hook (or
 /// returns `false` when unset).
 export Realm.CheckSubspaceAccess(&self, target_subspace: u16, proxy_val: word.Value, target_val: word.Value): bool {
@@ -1313,7 +1335,7 @@ export Realm.CheckSubspaceAccess(&self, target_subspace: u16, proxy_val: word.Va
     return false
 }
 
-/// Installs or clears the secondary-realm installer callback.
+/// Installs or clears the secondary-realm installer callback (`L8-26`).
 export Realm.SetInstallFn(mut self, f: ?RealmInstallFn) {
     self.install_fn = f
 }
@@ -1323,7 +1345,7 @@ export Realm.InstallFn(&self): ?RealmInstallFn {
     return self.install_fn
 }
 
-/// Installs the optional `HostInitializeShadowRealm` hook.
+/// Installs the optional `HostInitializeShadowRealm` hook (`06-embedding.md` 6.3).
 export Realm.SetHostShadowRealmHook(mut self, hook: ?HostShadowRealmFn, ctx: u64) {
     self.shadow_realm_init_fn = hook
     self.shadow_realm_init_ctx = ctx
@@ -1401,7 +1423,7 @@ export Realm.GetIntrinsicIn(&self, realm_id: u32, id: IntrinsicId): ?word.Value 
     return none
 }
 
-/// Creates a new secondary realm belonging to this agent,
+/// Creates a new secondary realm belonging to this agent (`04-agents.md` 13.2, `13-builtins.md` 21),
 /// bidirectionally linking its subspace with the active realm and all existing peers, and returns its `realm_id`.
 export Realm.CreateSecondaryRealm(
     mut self,
@@ -1449,18 +1471,18 @@ export Realm.SwitchActiveRealm(mut self, target_id: u32): ?u32 {
 
 /// Releases all linear resources owned by this `Realm`, its record's reservation among them.
 ///
-/// Call only when no `cx.realm`, no Lumen frame's cell 4, and no entry record's `caller_realm` names
+/// RR1 ( Q2): call it only when no `cx.realm`, no Lumen frame's cell 4 and no entry record's `caller_realm` names
 /// this realm's record. Those words are trusted-space addresses (`RecordAddr`), which the type system does not tie to
 /// the Realm: a word left naming a released record lets generated code read its dependency bytes and intrinsics from
 /// whatever reservation later takes that address, a type confusion reachable from script. Today the one Realm octavian
-/// creates is released after its agent's body returns, when no frame is live; releasing a realm while its
+/// makes is released after its agent's body returns, when no frame is live; the batch that lets a realm die while its
 /// agent runs must first find every such word: the agent's `cx.realm`, cell 4 of every Lumen frame on its VM stack and
 /// `caller_realm` of every entry record on `cx.entry_top`'s list.
 export Realm.Release(self) {
     _ = self.ReleaseWithDataOpt(none, none)
 }
 
-/// Releases all linear resources owned by this `Realm` and decommits its owned non-shared `data.Stores` window.
+/// Releases all linear resources owned by this `Realm` and decommits its owned non-shared `data.Stores` window (`L6-06`).
 /// Returns `true` iff no live `StoreFlagShared` store prevented recycling the data-cage window.
 export Realm.ReleaseWithData(self, c: &cage.Cage, rt: &vm.ReservationTable): bool {
     return self.ReleaseWithDataOpt(some(c), some(rt))
@@ -1485,6 +1507,8 @@ RealmCore.Release(self) {
         proto_cache,
         proto_chain_cell,
         proto_version,
+        regexp_exec_fn_index,
+        regexp_test_fn_index,
     ) := self
     _ = realm_id
     _ = subspace_id
@@ -1495,6 +1519,8 @@ RealmCore.Release(self) {
     _ = proto_cache
     _ = proto_chain_cell
     _ = proto_version
+    _ = regexp_exec_fn_index
+    _ = regexp_test_fn_index
     _ = intrinsics_sealed
     global_object.Release()
     protectors.Release()

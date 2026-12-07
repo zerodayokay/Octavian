@@ -1,8 +1,4 @@
-// Why: Helios O2 Peak needs a stepped, budget-bounded optimizing pipeline combining middle-end e-graph/PEA/loop passes with backtracking register allocation.
-// What: HeliosO2PipelineWith, HeliosO2Pipeline, HeliosO2Run, HeliosO2RunWithOptions, HeliosO2RunWith, HeliosO2RunWithOptionsAndPea, HeliosO2BuildPipeline, and HeliosO2BuildRun / HeliosO2BuildRunWithOptions.
-// How: Sequences ReprFloatPass, ReprPass, SkelSplit, LoopShape, PeelPass, PeaPass, Egraph + Extract + Elaborate, DsePass, linear cleanups, RangeRefine/RangeAnalysis/BcePass, loop opts, post-unroll e-graph cleanup, BacktrackAlloc, and VerifyRel.
-
-// Helios O2 Peak pipeline driver: stepped driver chaining representation lowering,
+// Helios O2 Peak pipeline driver (engine docs 6, 8.3, 11): stepped driver chaining representation lowering,
 // skeleton split, loop shaping, peeling, partial escape analysis + scalar replacement, e-graph rewriting + extraction +
 // elaboration, dead-store elimination, linear cleanups, range refinement + BCE, loop optimizations (overflow, strength
 // reduction, LICM, unrolling), post-unroll cleanup + e-graph pass, critical-edge split, `MachLift`, backtracking
@@ -174,7 +170,7 @@ export HeliosO2PipelineWith[P].IsDone(&self): bool {
     return self.phase == O2Phase.Done && !self.failed
 }
 
-/// Machine function produced once `IsDone()`.
+/// Machine function produced once `IsDone`.
 export HeliosO2PipelineWith[P].Func(&self): layout.CompileError!&helios_ir.MachFunc from self {
     if !self.IsDone() {
         fail layout.CompileError.Internal()
@@ -182,7 +178,7 @@ export HeliosO2PipelineWith[P].Func(&self): layout.CompileError!&helios_ir.MachF
     return &self.alloc_pass.func
 }
 
-/// Register allocation produced once `IsDone()`.
+/// Register allocation produced once `IsDone`.
 export HeliosO2PipelineWith[P].Alloc(&self): layout.CompileError!&helios_ir.MachAlloc from self {
     if !self.IsDone() {
         fail layout.CompileError.Internal()
@@ -190,12 +186,12 @@ export HeliosO2PipelineWith[P].Alloc(&self): layout.CompileError!&helios_ir.Mach
     return &self.alloc_pass.alloc
 }
 
-/// Backtracking allocator statistics once `IsDone()`.
+/// Backtracking allocator statistics once `IsDone`.
 export HeliosO2PipelineWith[P].BtaStats(&self): BacktrackStats {
     return self.alloc_pass.stats
 }
 
-/// Bounds-check elimination proofs recorded during `BcePass`.
+/// Bounds-check elimination proofs recorded during `BcePass` (J34 / L8-06).
 export HeliosO2PipelineWith[P].BceProofs(&self): []BceProof from self {
     return self.bce_proofs.Items()
 }
@@ -221,7 +217,7 @@ O2RunEgraph(a: &Arena, g: mut helios_ir.Graph, limits: PipelineLimits, start_wor
 
 // Converts `StoreInit` on reference-rep `StoreField`/`StoreElement` nodes (emitted by `PeaPass` for materialized
 // escapes) into `StoreBarrier` right before `SplitAndLift` so x64 ISel and `VerifyBarrier` stay 100% BR4-sound
-// even when `AllocObject` allocates into old space (`tests_rows_isel.mk` / Lane V2 live PEA).
+// even when `AllocObject` allocates into old space (`tests_rows_isel.mk` / Lane live PEA).
 O2LowerStoreInit(g: mut helios_ir.Graph): layout.CompileError!void {
     for ni in 0..g.NodeCount() {
         n := Trunc[u32](ni)
@@ -456,7 +452,7 @@ HeliosO2PipelineWith[P].StepUnit(mut self, g: mut helios_ir.Graph): layout.Compi
             self.phase = O2Phase.ElimPre
         }
         .ElimPre {
-            var p := try LinRedundancy.New(self.a, &*g, LinScope.Block)
+            var p := try LinRedundancy.NewWithSpectre(self.a, &*g, LinScope.Block, self.options.spectre_index_mask)
             self.work = try PipelineRunLocal(mut p, g, self.limits, self.work)
             self.phase = O2Phase.SkelPre
         }
@@ -471,7 +467,7 @@ HeliosO2PipelineWith[P].StepUnit(mut self, g: mut helios_ir.Graph): layout.Compi
             self.phase = O2Phase.BranchPre
         }
         .BranchPre {
-            var p := LinBranchFold.New(self.a, &*g)
+            var p := LinBranchFold.NewWithPinned(self.a, &*g, self.pinned_entries.Items())
             self.work = try PipelineRunLocal(mut p, g, self.limits, self.work)
             _ = try O2CfgMerge(self.a, g, self.pinned_entries.Items())
             if (try O2UnboxBoxedPhis(self.a, g, true)) > 0 {
@@ -520,7 +516,7 @@ HeliosO2PipelineWith[P].StepUnit(mut self, g: mut helios_ir.Graph): layout.Compi
             self.phase = O2Phase.Elim
         }
         .Elim {
-            var p := try LinRedundancy.New(self.a, &*g, LinScope.Extended)
+            var p := try LinRedundancy.NewWithSpectre(self.a, &*g, LinScope.Extended, self.options.spectre_index_mask)
             self.work = try PipelineRunLocal(mut p, g, self.limits, self.work)
             self.phase = O2Phase.Dse
         }
@@ -535,9 +531,11 @@ HeliosO2PipelineWith[P].StepUnit(mut self, g: mut helios_ir.Graph): layout.Compi
             self.phase = O2Phase.BranchMid
         }
         .BranchMid {
-            var p := LinBranchFold.New(self.a, &*g)
+            var p := LinBranchFold.NewWithPinned(self.a, &*g, self.pinned_entries.Items())
             self.work = try PipelineRunLocal(mut p, g, self.limits, self.work)
             _ = try O2CfgMerge(self.a, g, self.pinned_entries.Items())
+            var cf := try LinConstFold.NewWithSpectre(self.a, &*g, self.options.spectre_index_mask)
+            self.work = try PipelineRunLocal(mut cf, g, self.limits, self.work)
             self.phase = O2Phase.CopyMid
         }
         .CopyMid {
@@ -584,7 +582,7 @@ HeliosO2PipelineWith[P].StepUnit(mut self, g: mut helios_ir.Graph): layout.Compi
             if p.Moved() > 0 {
                 // Deduplicate hoisted loads against peeled iteration-0 loads in the preheader so dominating
                 // tag/shape guards eliminate redundant checks inside the loop body before GlobalSink/Unroll.
-                var elim := try LinRedundancy.New(self.a, &*g, LinScope.Extended)
+                var elim := try LinRedundancy.NewWithSpectre(self.a, &*g, LinScope.Extended, self.options.spectre_index_mask)
                 self.work = try PipelineRunLocal(mut elim, g, self.limits, self.work)
             }
             self.phase = O2Phase.GlobalSink
@@ -616,7 +614,7 @@ HeliosO2PipelineWith[P].StepUnit(mut self, g: mut helios_ir.Graph): layout.Compi
                 var licm := try LoptLicm.NewWithSpectre(self.a, &*g, self.options.spectre_index_mask)
                 self.work = try PipelineRunLocal(mut licm, g, self.limits, self.work)
                 if licm.Moved() > 0 || licm.Hoisted() > 0 {
-                    var elim := try LinRedundancy.New(self.a, &*g, LinScope.Extended)
+                    var elim := try LinRedundancy.NewWithSpectre(self.a, &*g, LinScope.Extended, self.options.spectre_index_mask)
                     self.work = try PipelineRunLocal(mut elim, g, self.limits, self.work)
                 }
                 var rr := try RangeRefine.New(self.a, &*g)
@@ -642,6 +640,7 @@ HeliosO2PipelineWith[P].StepUnit(mut self, g: mut helios_ir.Graph): layout.Compi
         .UnrollAndReshape {
             var pre_sh := try LoopShape.New(self.a, &*g)
             self.work = try PipelineRunLocal(mut pre_sh, g, self.limits, self.work)
+            var unrolled := 0
             if self.options.spectre_index_mask && self.bce_proofs.Len() > 0 {
                 nb := g.BlockCount()
                 var skip := self.a.Slice[bool](nb) else { fail layout.CompileError(kind: layout.CompileErrorKind.Limit) }
@@ -652,17 +651,17 @@ HeliosO2PipelineWith[P].StepUnit(mut self, g: mut helios_ir.Graph): layout.Compi
                 }
                 var p := try LoptUnroll.NewWithSkipBlocks(self.a, &*g, skip[..])
                 self.work = try PipelineRunLocal(mut p, g, self.limits, self.work)
-                if p.Unrolled() > 0 {
-                    var sh := try LoopShape.New(self.a, &*g)
-                    self.work = try PipelineRunLocal(mut sh, g, self.limits, self.work)
-                }
+                unrolled = p.Unrolled()
             } else {
                 var p := try LoptUnroll.New(self.a, &*g)
                 self.work = try PipelineRunLocal(mut p, g, self.limits, self.work)
-                if p.Unrolled() > 0 {
-                    var sh := try LoopShape.New(self.a, &*g)
-                    self.work = try PipelineRunLocal(mut sh, g, self.limits, self.work)
-                }
+                unrolled = p.Unrolled()
+            }
+            if unrolled > 0 {
+                var sh := try LoopShape.New(self.a, &*g)
+                self.work = try PipelineRunLocal(mut sh, g, self.limits, self.work)
+                var cf := try LinConstFold.NewWithSpectre(self.a, &*g, self.options.spectre_index_mask)
+                self.work = try PipelineRunLocal(mut cf, g, self.limits, self.work)
             }
             self.phase = O2Phase.SkelPost
         }
@@ -677,7 +676,7 @@ HeliosO2PipelineWith[P].StepUnit(mut self, g: mut helios_ir.Graph): layout.Compi
             self.phase = O2Phase.BranchPost
         }
         .BranchPost {
-            var p := LinBranchFold.New(self.a, &*g)
+            var p := LinBranchFold.NewWithPinned(self.a, &*g, self.pinned_entries.Items())
             self.work = try PipelineRunLocal(mut p, g, self.limits, self.work)
             _ = try O2CfgMerge(self.a, g, self.pinned_entries.Items())
             self.phase = O2Phase.EgraphPost
@@ -775,22 +774,22 @@ export HeliosO2Pipeline.IsDone(&self): bool {
     return self.inner.IsDone()
 }
 
-/// Machine function produced once `IsDone()`.
+/// Machine function produced once `IsDone`.
 export HeliosO2Pipeline.Func(&self): layout.CompileError!&helios_ir.MachFunc from self {
     return try self.inner.Func()
 }
 
-/// Register allocation produced once `IsDone()`.
+/// Register allocation produced once `IsDone`.
 export HeliosO2Pipeline.Alloc(&self): layout.CompileError!&helios_ir.MachAlloc from self {
     return try self.inner.Alloc()
 }
 
-/// Backtracking allocator statistics once `IsDone()`.
+/// Backtracking allocator statistics once `IsDone`.
 export HeliosO2Pipeline.BtaStats(&self): BacktrackStats {
     return self.inner.BtaStats()
 }
 
-/// Bounds-check elimination proofs recorded during `BcePass`.
+/// Bounds-check elimination proofs recorded during `BcePass` (J34 / L8-06).
 export HeliosO2Pipeline.BceProofs(&self): []BceProof from self {
     return self.inner.BceProofs()
 }
@@ -874,14 +873,14 @@ export HeliosO2BuildPipeline[L, C, V, P].NewWithOptions(a: &Arena, g: mut helios
     )
 }
 
-/// Creates a stepped OSR bytecode-to-O2 pipeline starting at loop header `loop_pc` with full `InlinePass`:
+/// Creates a stepped OSR bytecode-to-O2 pipeline starting at loop header `loop_pc` with full `InlinePass` :
 /// enters block 0 with `Param` header cells (`Keep` for `OuterArgc`) and `Op.OsrValue` live frame registers, then
 /// runs `InlinePass` with `InlineLimitsO2` from `loop_pc` through `HeliosO2PipelineWith`.
 export HeliosO2BuildPipeline[L, C, V, P].NewOsr(a: &Arena, g: mut helios_ir.Graph, input: &CompileInput, inner: L, callees: &C, cells: V, pea_layout: P, abi: helios_ir.Abi, limits: PipelineLimits, fn_index: u32, loop_pc: u32): layout.CompileError!HeliosO2BuildPipeline[L, C, V, P] from a, input, inner, callees, cells, pea_layout {
     return try HeliosO2BuildPipeline[L, C, V, P].NewOsrWithOptions(a, g, input, inner, callees, cells, pea_layout, abi, limits, fn_index, loop_pc, PipelineOptions.Default())
 }
 
-/// Creates a stepped OSR bytecode-to-O2 pipeline with explicit `PipelineOptions` and `InlinePass`.
+/// Creates a stepped OSR bytecode-to-O2 pipeline with explicit `PipelineOptions` and `InlinePass` .
 export HeliosO2BuildPipeline[L, C, V, P].NewOsrWithOptions(a: &Arena, g: mut helios_ir.Graph, input: &CompileInput, inner: L, callees: &C, cells: V, pea_layout: P, abi: helios_ir.Abi, limits: PipelineLimits, fn_index: u32, loop_pc: u32, options: PipelineOptions): layout.CompileError!HeliosO2BuildPipeline[L, C, V, P] from a, input, inner, callees, cells, pea_layout {
     if g.BlockCount() != 0 {
         fail layout.CompileError.Verify()
@@ -924,17 +923,17 @@ export HeliosO2BuildPipeline[L, C, V, P].IsDone(&self): bool {
     return self.phase == O2BuildPhase.Done && !self.failed
 }
 
-/// Machine function produced once `IsDone()`.
+/// Machine function produced once `IsDone`.
 export HeliosO2BuildPipeline[L, C, V, P].Func(&self): layout.CompileError!&helios_ir.MachFunc from self {
     return try self.pipe.Func()
 }
 
-/// Register allocation produced once `IsDone()`.
+/// Register allocation produced once `IsDone`.
 export HeliosO2BuildPipeline[L, C, V, P].Alloc(&self): layout.CompileError!&helios_ir.MachAlloc from self {
     return try self.pipe.Alloc()
 }
 
-/// Backtracking allocator statistics once `IsDone()`.
+/// Backtracking allocator statistics once `IsDone`.
 export HeliosO2BuildPipeline[L, C, V, P].BtaStats(&self): BacktrackStats {
     return self.pipe.BtaStats()
 }
@@ -954,7 +953,7 @@ export HeliosO2BuildPipeline[L, C, V, P].ConstRefs(&self): []u32 from self {
     return self.inl.ConstRefs()
 }
 
-/// Bounds-check elimination proofs recorded during O2 `BcePass`.
+/// Bounds-check elimination proofs recorded during O2 `BcePass` (J34 / L8-06).
 export HeliosO2BuildPipeline[L, C, V, P].BceProofs(&self): []BceProof from self {
     return self.pipe.BceProofs()
 }
@@ -1029,12 +1028,12 @@ export HeliosO2BuildRunWithOptions[L: BuildLowering + Plain, C: InlineCallees, V
     return p
 }
 
-/// Compiles an OSR loop starting at `loop_pc` through `InlinePass` (O2 limits) and `HeliosO2PipelineWith`.
+/// Compiles an OSR loop starting at `loop_pc` through `InlinePass` (O2 limits) and `HeliosO2PipelineWith` .
 export HeliosO2OsrBuildRun[L: BuildLowering + Plain, C: InlineCallees, V: ValidityCells + Plain, P: PeaLayout + Plain](a: &Arena, g: mut helios_ir.Graph, input: &CompileInput, inner: L, callees: &C, cells: V, pea_layout: P, abi: helios_ir.Abi, limits: PipelineLimits, fn_index: u32, loop_pc: u32, budget: int): layout.CompileError!HeliosO2BuildPipeline[L, C, V, P] from a, input, inner, callees, cells, pea_layout {
     return try HeliosO2OsrBuildRunWithOptions(a, g, input, inner, callees, cells, pea_layout, abi, limits, fn_index, loop_pc, PipelineOptions.Default(), budget)
 }
 
-/// Compiles an OSR loop starting at `loop_pc` through `InlinePass` and `HeliosO2PipelineWith` with explicit `PipelineOptions`.
+/// Compiles an OSR loop starting at `loop_pc` through `InlinePass` and `HeliosO2PipelineWith` with explicit `PipelineOptions` .
 export HeliosO2OsrBuildRunWithOptions[L: BuildLowering + Plain, C: InlineCallees, V: ValidityCells + Plain, P: PeaLayout + Plain](a: &Arena, g: mut helios_ir.Graph, input: &CompileInput, inner: L, callees: &C, cells: V, pea_layout: P, abi: helios_ir.Abi, limits: PipelineLimits, fn_index: u32, loop_pc: u32, options: PipelineOptions, budget: int): layout.CompileError!HeliosO2BuildPipeline[L, C, V, P] from a, input, inner, callees, cells, pea_layout {
     var p := try HeliosO2BuildPipeline[L, C, V, P].NewOsrWithOptions(a, g, input, inner, callees, cells, pea_layout, abi, limits, fn_index, loop_pc, options)
     _ = try RunStepped(mut p, g, budget)

@@ -1,12 +1,13 @@
-// Why: allocations larger than 8 KiB cannot use Immix 32 KiB blocks and need direct page-run allocation inside 4 MiB chunks with coalescing and decommit.
-// What: LargeFreeRun and LargeAllocator (New, AllocLarge, FreeLarge, ReleasePrivate, Close, and accounting accessors).
-// How: maintains power-of-two binned free page runs per private or public large chunk, coalesces adjacent free runs on free, decommits >= 64 KiB free runs, and records page-run lengths atomically in BlockTable.
-
 import barrier
 import cage
 import cx
 import oct_platform.vm
 import trusted
+
+/// Bounded committed free-run cache budget for `LargeAllocator` (10 MiB, ): retains recently freed private
+/// large page runs committed in-place (cleanly covering one `8 MiB` `LargeTriggerMinBytes` wave plus overshoot
+/// and previous-cycle survivor) to eliminate repeated `Decommit`/`Commit` syscalls and OS zero-fill faults.
+export const LargeCommittedCacheMaxBytes: u64 = 10 * 1024 * 1024
 
 /// Free page-run entry inside a 4 MiB large-object chunk (AL6).
 export struct LargeFreeRun {
@@ -43,7 +44,7 @@ LargePageBin(pages: u32): int {
 }
 
 /// Large-object page-run allocator managing 4 MiB large chunks, multi-chunk (> 4 MiB) spans,
-/// power-of-two binned free page-runs, neighbor coalescing, and >= 64 KiB decommit on free.
+/// power-of-two binned free page-runs, neighbor coalescing, and >= 64 KiB decommit on free (02-heap.md AL6).
 export linear view struct LargeAllocator {
     owner_id: u32
     sweep_epoch: u8
@@ -61,8 +62,12 @@ export linear view struct LargeAllocator {
     active: List[LargeAllocRec]
     l_chunks_acquired: u32
     l_decommitted_pages: u64
+    /// : exact byte total of `committed == true` free runs currently cached across `bin0..bin10`.
+    l_committed_free_bytes: u64
     /// OS13: cumulative logical cell bytes placed for this allocator's private owner.
     l_private_allocated: u64
+    /// Live private large-object bytes currently tracked in `active`.
+    l_live_bytes: u64
     /// H9 / BR2 (d): when true, public large cells carry `GcBarrier` so private stores trigger integrity checks.
     backstop: bool
     /// WK7 hold: true while `OldCycle` is in `PhaseWk7Wait` so new private large allocs stay alive until sweep.
@@ -103,7 +108,9 @@ export LargeAllocator.New(a: &Arena, owner_id: u32, sweep_epoch: u8): LargeAlloc
         active: List[LargeAllocRec].New(a),
         l_chunks_acquired: 0,
         l_decommitted_pages: 0,
+        l_committed_free_bytes: 0,
         l_private_allocated: 0,
+        l_live_bytes: 0,
         backstop: false,
         marking_hold: false,
     )
@@ -147,9 +154,24 @@ export LargeAllocator.DecommittedPages(&self): u64 {
     return self.l_decommitted_pages
 }
 
+/// Returns total bytes currently held committed in the free-run cache .
+export LargeAllocator.CommittedFreeBytes(&self): u64 {
+    return self.l_committed_free_bytes
+}
+
 /// Returns number of currently live large allocations tracked by this allocator.
 export LargeAllocator.LiveCount(&self): int {
     return self.active.Items().Len()
+}
+
+/// Returns cumulative private large-object bytes allocated by this allocator (OS13).
+export LargeAllocator.PrivateAllocatedBytes(&self): u64 {
+    return self.l_private_allocated
+}
+
+/// Returns currently live private large-object bytes tracked by this allocator.
+export LargeAllocator.LiveBytes(&self): u64 {
+    return self.l_live_bytes
 }
 
 /// Returns total number of free page runs across all 11 power-of-two bins.
@@ -169,36 +191,67 @@ LargeAllocator.InsertFreeRun(mut self, run: LargeFreeRun): bool {
     self.BinMut(b).Push(run) else {
         return false
     }
+    if run.committed {
+        self.l_committed_free_bytes = self.l_committed_free_bytes +% (u64(run.page_count) *% LargePageBytes)
+    }
     return true
+}
+
+LargeAllocator.RemoveFreeRun(mut self, b: int, idx: int): LargeFreeRun {
+    removed := self.BinMut(b).Remove(idx)
+    if removed.committed {
+        bytes := u64(removed.page_count) *% LargePageBytes
+        if self.l_committed_free_bytes >= bytes {
+            self.l_committed_free_bytes = self.l_committed_free_bytes -% bytes
+        } else {
+            self.l_committed_free_bytes = 0
+        }
+    }
+    return removed
 }
 
 LargeAllocator.TakeBestFitRun(mut self, req_pages: u32, is_public: bool): ?LargeFreeRun {
     start_bin := LargePageBin(req_pages)
-    var best_bin: int = -1
-    var best_idx: int = -1
-    var best_pages: u32 = 0xFFFF_FFFF
+    var best_c_bin: int = -1
+    var best_c_idx: int = -1
+    var best_c_pages: u32 = 0xFFFF_FFFF
+    var best_u_bin: int = -1
+    var best_u_idx: int = -1
+    var best_u_pages: u32 = 0xFFFF_FFFF
 
     for b in start_bin..LargeBinCount {
         items := self.BinRef(b).Items()
         for idx in 0..items.Len() {
             r := items[idx]
-            if r.is_public == is_public && r.page_count >= req_pages && r.page_count < best_pages {
-                best_bin = b
-                best_idx = idx
-                best_pages = r.page_count
-                if best_pages == req_pages {
-                    break
+            if r.is_public != is_public || r.page_count < req_pages {
+                continue
+            }
+            if r.committed {
+                if r.page_count < best_c_pages {
+                    best_c_bin = b
+                    best_c_idx = idx
+                    best_c_pages = r.page_count
+                    if best_c_pages == req_pages {
+                        break
+                    }
                 }
+            } else if best_c_idx < 0 && r.page_count < best_u_pages {
+                best_u_bin = b
+                best_u_idx = idx
+                best_u_pages = r.page_count
             }
         }
-        if best_idx >= 0 {
+        if best_c_idx >= 0 {
             break
         }
     }
-    if best_bin < 0 || best_idx < 0 {
-        return none
+    if best_c_bin >= 0 && best_c_idx >= 0 {
+        return some(self.RemoveFreeRun(best_c_bin, best_c_idx))
     }
-    return some(self.BinMut(best_bin).Remove(best_idx))
+    if best_u_bin >= 0 && best_u_idx >= 0 {
+        return some(self.RemoveFreeRun(best_u_bin, best_u_idx))
+    }
+    return none
 }
 
 LargeAllocator.TransitionSpanBlocks(
@@ -266,7 +319,7 @@ export LargeAllocator.AllocLarge(
     if req_pages_u64 == 0 || req_pages_u64 > 0x0010_0000 {
         fail InvalidSize
     }
-    span := try self.TakeSpan(pool, mut *bt, mut *chunks, Trunc[u32](req_pages_u64), is_public)
+    span := try self.TakeSpan(c, tbl, pool, mut *bt, mut *chunks, Trunc[u32](req_pages_u64), is_public, hook)
     if span.need_commit {
         c.CommitObjectRange(tbl, u64(span.CageIdx()) << 3, u64(span.pages) *% LargePageBytes) else {
             self.Rollback(c, tbl, mut *bt, &span, false, is_public, hook)
@@ -306,18 +359,25 @@ export LargeAllocator.AllocLarge(
     if target_owner != 0 {
         self.l_private_allocated = self.l_private_allocated +% size_bytes
     }
+    if !is_public {
+        self.l_live_bytes = self.l_live_bytes +% size_bytes
+    }
     return cage_idx
 }
 
-/// Finds the pages for `req_pages`: the best free run of a chunk of the same kind, else a fresh chunk whose rest
-/// becomes a free run, else, above one chunk, whole fresh chunks (AL6).
+/// Finds the pages for `req_pages`: the best free run of a chunk of the same kind (coalescing cached committed
+/// private runs before opening a fresh chunk if needed), else a fresh chunk whose rest becomes a free run, else,
+/// above one chunk, whole fresh chunks (AL6, ).
 LargeAllocator.TakeSpan(
     mut self,
+    c: &cage.Cage,
+    tbl: &vm.ReservationTable,
     pool: &trusted.TrustedPool,
     bt: mut trusted.BlockTable,
     chunks: mut ChunkPool,
     req_pages: u32,
     is_public: bool,
+    hook: ?Hv4FailHook,
 ): AllocError!LargeSpan {
     if req_pages > PagesPerChunk {
         num_chunks := (req_pages +% PagesPerChunk -% 1) >> 10
@@ -333,6 +393,17 @@ LargeAllocator.TakeSpan(
             fail OutOfMemory
         }
         return LargeSpan(chunk_idx: picked.chunk_idx, start_page: picked.start_page, pages: req_pages, num_chunks: 1, need_commit: !picked.committed)
+    }
+    if !is_public && self.l_committed_free_bytes > 0 {
+        // Evict cached committed private free runs so adjacent committed/uncommitted spans coalesce before opening a new 4 MiB chunk.
+        _ = self.ReleaseUnused(c, tbl, mut *bt, hook)
+        if picked := self.TakeBestFitRun(req_pages, is_public) {
+            if !self.InsertFreeRun(TailRun(&picked, req_pages)) {
+                _ = self.InsertFreeRun(picked)
+                fail OutOfMemory
+            }
+            return LargeSpan(chunk_idx: picked.chunk_idx, start_page: picked.start_page, pages: req_pages, num_chunks: 1, need_commit: !picked.committed)
+        }
     }
     chunk_idx := chunks.AcquireWholeChunks(pool, mut *bt, 1) else {
         fail OutOfMemory
@@ -381,7 +452,7 @@ LargeAllocator.ClaimSpanBlocks(
 }
 
 /// Places the large cell at `cage_idx`: its committed run in the descriptor and words 0 and 1 (O2), THEN its IM4
-/// start bit (`Release`), which bounds every concurrent heap-walk read of it.
+/// start bit (`Release`), which bounds every concurrent heap-walk read of it (AL6, review Q-F).
 PlaceLargeCell(
     c: &cage.Cage,
     bt: mut trusted.BlockTable,
@@ -396,7 +467,7 @@ PlaceLargeCell(
 }
 
 /// Decommits and frees any remaining private (`!is_public`) large allocations and private large free runs owned by
-/// this agent on teardown. Public large allocations stay live in `ClusterBlockMeta`.
+/// this agent on teardown (`L6-06`). Public large allocations stay live in `ClusterBlockMeta`.
 export LargeAllocator.ReleasePrivate(
     mut self,
     c: &cage.Cage,
@@ -416,16 +487,16 @@ export LargeAllocator.ReleasePrivate(
     }
     own := self.owner_id
     for b in 0..LargeBinCount {
-        bin := self.BinMut(b)
         var j: int = 0
-        for j < bin.Items().Len() {
-            r := bin.Items()[j]
+        for j < self.BinRef(b).Items().Len() {
+            r := self.BinRef(b).Items()[j]
             if !r.is_public {
-                removed := bin.Remove(j)
+                removed := self.RemoveFreeRun(b, j)
                 if removed.committed {
                     byte_off := (u64(removed.chunk_idx) *% cage.ChunkSize) +% (u64(removed.start_page) *% LargePageBytes)
                     byte_len := u64(removed.page_count) *% LargePageBytes
                     c.DecommitObjectRange(tbl, byte_off, byte_len) else {}
+                    self.l_decommitted_pages = self.l_decommitted_pages +% u64(removed.page_count)
                 }
                 first_blk := removed.start_page >> 3
                 last_blk := (removed.start_page +% removed.page_count -% 1) >> 3
@@ -444,6 +515,50 @@ export LargeAllocator.ReleasePrivate(
             }
         }
     }
+}
+
+/// Decommits all cached committed private free runs, coalescing them with adjacent uncommitted runs and
+/// transitioning wholly free 32 KiB blocks back to `BlockStateFree` . Returns total 4 KiB pages decommitted.
+export LargeAllocator.ReleaseUnused(
+    mut self,
+    c: &cage.Cage,
+    tbl: &vm.ReservationTable,
+    bt: mut trusted.BlockTable,
+    hook: ?Hv4FailHook,
+): u64 {
+    var decommitted: u64 = 0
+    for {
+        var found_bin: int = -1
+        var found_idx: int = -1
+        for b in 0..LargeBinCount {
+            items := self.BinRef(b).Items()
+            for j in 0..items.Len() {
+                r := items[j]
+                if r.committed && !r.is_public {
+                    found_bin = b
+                    found_idx = j
+                    break
+                }
+            }
+            if found_bin >= 0 {
+                break
+            }
+        }
+        if found_bin < 0 {
+            break
+        }
+        removed := self.RemoveFreeRun(found_bin, found_idx)
+        off := (u64(removed.chunk_idx) *% cage.ChunkSize) +% (u64(removed.start_page) *% LargePageBytes)
+        byte_len := u64(removed.page_count) *% LargePageBytes
+        c.DecommitObjectRange(tbl, off, byte_len) else {
+            _ = self.InsertFreeRun(removed)
+            break
+        }
+        self.l_decommitted_pages = self.l_decommitted_pages +% u64(removed.page_count)
+        decommitted = decommitted +% u64(removed.page_count)
+        _ = self.CoalesceAndReturnRun(c, tbl, mut *bt, removed.chunk_idx, removed.start_page, removed.page_count, false, false, hook)
+    }
+    return decommitted
 }
 
 /// Records a live allocation for `FreeLarge`; false when the record cannot be kept.
@@ -497,41 +612,107 @@ LargeAllocator.CoalesceAndReturnRun(
     var cur_count := page_count
     var cur_committed := committed
 
-    // Coalesce with any adjacent left or right free run inside the same 4 MiB chunk.
-    var changed := true
-    for changed {
-        changed = false
-        for b in 0..LargeBinCount {
-            var idx: int = 0
-            for idx < self.BinRef(b).Items().Len() {
-                r := self.BinRef(b).Items()[idx]
-                left := (r.start_page +% r.page_count) == cur_start
-                if r.chunk_idx == chunk_idx && r.is_public == is_public && (left || (cur_start +% cur_count) == r.start_page) {
-                    removed := self.BinMut(b).Remove(idx)
-                    cur_committed = self.MergeCommitted(c, tbl, chunk_idx, &removed, cur_start, cur_count, cur_committed)
-                    if left {
-                        cur_start = removed.start_page
-                    }
-                    cur_count = cur_count +% removed.page_count
-                    changed = true
-                    break
-                }
-                idx = idx +% 1
+    if !is_public && cur_committed {
+        // : check the committed cache budget BEFORE coalescing with adjacent committed runs so an over-budget
+        // return decommits ONLY the incoming run and never evicts already-cached warm neighbors.
+        in_bytes := u64(cur_count) *% LargePageBytes
+        if cur_count >= LargeDecommitPages && (self.l_committed_free_bytes +% in_bytes) > LargeCommittedCacheMaxBytes {
+            off := (u64(chunk_idx) *% cage.ChunkSize) +% (u64(cur_start) *% LargePageBytes)
+            c.DecommitObjectRange(tbl, off, in_bytes) else {
+                return false
             }
-            if changed {
-                break
+            self.l_decommitted_pages = self.l_decommitted_pages +% u64(cur_count)
+            cur_committed = false
+        } else {
+            // Coalesce private committed runs ONLY with adjacent committed runs so an uncommitted chunk tail
+            // never triggers domino decommit of warm cached runs.
+            var changed := true
+            for changed {
+                changed = false
+                for b in 0..LargeBinCount {
+                    var idx: int = 0
+                    for idx < self.BinRef(b).Items().Len() {
+                        r := self.BinRef(b).Items()[idx]
+                        left := (r.start_page +% r.page_count) == cur_start
+                        if r.chunk_idx == chunk_idx && !r.is_public && r.committed && (left || (cur_start +% cur_count) == r.start_page) {
+                            removed := self.RemoveFreeRun(b, idx)
+                            if left {
+                                cur_start = removed.start_page
+                            }
+                            cur_count = cur_count +% removed.page_count
+                            changed = true
+                            break
+                        }
+                        idx = idx +% 1
+                    }
+                    if changed {
+                        break
+                    }
+                }
+            }
+            // B1: re-check cache budget after coalescing so sub-64KiB (< LargeDecommitPages) runs that
+            // coalesce past 64 KiB still enforce LargeCommittedCacheMaxBytes and AL6 decommit.
+            coalesced_bytes := u64(cur_count) *% LargePageBytes
+            if cur_count >= LargeDecommitPages && (self.l_committed_free_bytes +% coalesced_bytes) > LargeCommittedCacheMaxBytes {
+                off := (u64(chunk_idx) *% cage.ChunkSize) +% (u64(cur_start) *% LargePageBytes)
+                c.DecommitObjectRange(tbl, off, coalesced_bytes) else {
+                    _ = self.InsertFreeRun(
+                        LargeFreeRun(
+                            chunk_idx: chunk_idx,
+                            start_page: cur_start,
+                            page_count: cur_count,
+                            committed: true,
+                            is_public: false,
+                        ),
+                    )
+                    return false
+                }
+                self.l_decommitted_pages = self.l_decommitted_pages +% u64(cur_count)
+                cur_committed = false
             }
         }
     }
 
-    // AL6: decommit free page runs >= 64 KiB (16 pages).
-    if cur_committed && cur_count >= LargeDecommitPages {
-        off := (u64(chunk_idx) *% cage.ChunkSize) +% (u64(cur_start) *% LargePageBytes)
-        c.DecommitObjectRange(tbl, off, u64(cur_count) *% LargePageBytes) else {
-            return false
+    if is_public || !cur_committed {
+        // Coalesce with adjacent compatible runs inside the same 4 MiB chunk: public runs coalesce across
+        // commitment via MergeCommitted; uncommitted private runs coalesce only with uncommitted neighbors
+        // so warm committed runs stay cached.
+        var changed := true
+        for changed {
+            changed = false
+            for b in 0..LargeBinCount {
+                var idx: int = 0
+                for idx < self.BinRef(b).Items().Len() {
+                    r := self.BinRef(b).Items()[idx]
+                    left := (r.start_page +% r.page_count) == cur_start
+                    compat := is_public || !r.committed
+                    if r.chunk_idx == chunk_idx && r.is_public == is_public && compat && (left || (cur_start +% cur_count) == r.start_page) {
+                        removed := self.RemoveFreeRun(b, idx)
+                        cur_committed = self.MergeCommitted(c, tbl, chunk_idx, &removed, cur_start, cur_count, cur_committed)
+                        if left {
+                            cur_start = removed.start_page
+                        }
+                        cur_count = cur_count +% removed.page_count
+                        changed = true
+                        break
+                    }
+                    idx = idx +% 1
+                }
+                if changed {
+                    break
+                }
+            }
         }
-        self.l_decommitted_pages = self.l_decommitted_pages +% u64(cur_count)
-        cur_committed = false
+
+        // AL6: decommit public free page runs >= 64 KiB (16 pages).
+        if cur_committed && cur_count >= LargeDecommitPages {
+            off := (u64(chunk_idx) *% cage.ChunkSize) +% (u64(cur_start) *% LargePageBytes)
+            c.DecommitObjectRange(tbl, off, u64(cur_count) *% LargePageBytes) else {
+                return false
+            }
+            self.l_decommitted_pages = self.l_decommitted_pages +% u64(cur_count)
+            cur_committed = false
+        }
     }
 
     // Transition any 32 KiB (8-page) blocks wholly covered by a decommitted free run back to BlockStateFree.
@@ -613,6 +794,13 @@ LargeAllocator.FreeRecord(
     rec: LargeAllocRec,
     hook: ?Hv4FailHook,
 ): bool {
+    if !rec.is_public {
+        if self.l_live_bytes >= rec.size_bytes {
+            self.l_live_bytes = self.l_live_bytes -% rec.size_bytes
+        } else {
+            self.l_live_bytes = 0
+        }
+    }
     cage_idx := rec.cage_idx
     ClearLargeStart(mut *bt, cage_idx)
 
@@ -656,7 +844,9 @@ export LargeAllocator.Close(self) {
         active,
         l_chunks_acquired,
         l_decommitted_pages,
+        l_committed_free_bytes,
         l_private_allocated,
+        l_live_bytes,
         backstop,
         marking_hold,
     ) := self
@@ -664,7 +854,9 @@ export LargeAllocator.Close(self) {
     _ = sweep_epoch
     _ = l_chunks_acquired
     _ = l_decommitted_pages
+    _ = l_committed_free_bytes
     _ = l_private_allocated
+    _ = l_live_bytes
     _ = backstop
     _ = marking_hold
     _ = bin0.Done()

@@ -1,7 +1,3 @@
-// Why: each agent needs fast bump-pointer young allocation across 32 KiB nursery blocks plus pause-bounded adaptive nursery sizing.
-// What: Nursery, NurseryTargetPauseNs, NurseryGrowHeadroomNs, AllocLocal, and Nursery methods for allocation, cursor management, pause adaptation, and teardown.
-// How: allocates into the open block via Cx.alloc_top/alloc_limit, fills unused block tails with parseable filler cells on block switch, adapts target capacity toward a 1 ms p99 pause budget, and closes/reopens the native cursor safely around collections.
-
 import cage
 import cx
 import oct_platform.vm
@@ -9,42 +5,52 @@ import roots
 import trusted
 import tuning
 
-/// Target p99 nursery collection pause budget (1 ms).
+/// L2-23 / NU1 target p99 nursery collection pause budget (1 ms).
 export const NurseryTargetPauseNs: u64 = 1_000_000
-/// Pause headroom below which a pause-shrunk nursery may step back up (0.5 ms).
+/// L2-23 / NU1 pause headroom below which a pause-shrunk nursery may step back up (0.5 ms).
 export const NurseryGrowHeadroomNs: u64 = 500_000
+/// / NU1: live survival floor (256 KiB) above which nursery pause duration is driven by copying live cells
+/// rather than nursery block count, so `AdaptForPause` must not shrink capacity.
+export const NurserySurvivalGuardBytes: u64 = 256 * 1024
+/// / NU1: survival ratio floor (5%, 50 per-mille) above which shrinking multiplies GC frequency and
+/// oscillates against `Nursery.Adapt`'s 10% growth threshold without reducing pause duration.
+export const NurserySurvivalGuardPerMille: u64 = 50
 const NurseryPauseWindow: int = 16
 
-/// The agent's nursery: a list of 32 KiB blocks handed out by `ChunkPool` in state nursery so each block
-/// has an owner descriptor and heap walks reach every cell. Allocation bumps `Cx.alloc_top` to `Cx.alloc_limit`
-/// in the open block; a cell that does not fit takes a fresh block and fills the old block's tail so it stays
-/// parseable. `AllocCell` alone only adds blocks; `Alloc` collects at capacity; `Request` asks the frame loop
-/// to collect at the next safepoint.
+/// The agent's nursery (02-heap.md NU1, AL1 to AL3, IM2): a list of 32 KiB blocks that the `ChunkPool` hands out in
+/// state nursery, so each one has a block descriptor naming the agent and HV1's walk reaches every nursery cell
+/// (review Q-G). Allocation bumps `Cx.alloc_top` to `Cx.alloc_limit` in the open block; a cell that does not fit in
+/// its rest takes a fresh block, and the old block's tail gets a filler so it stays parseable to its end (AL2, IM4).
+/// `AllocCell` alone only adds blocks; `Alloc` (collect.mk) collects when the nursery holds its capacity (NU1, AL3);
+/// `Request` (request.mk), the slow path of allocations reached from Mk code, only asks the frame loop to .
 export linear view struct Nursery {
     owner: u32
     open: u32
     blocks: List[u32]
     /// NU1: the blocks the nursery may hold before `Alloc` collects.
     capacity: u32
-    /// Fixed nursery block capacity (`--nursery=<blocks>`), which adaptive sizing leaves alone.
+    /// NU1: a size the shell fixed (`--nursery=<blocks>`, ), which the adaptation leaves alone.
     fixed: bool
     /// HV2's `gc-every-n`: allocations since the last forced collection.
     since_forced: u32
     /// Collections run, which a stressed run reports so that a pass is known to have collected.
     collections: u32
-    /// True once attached to the agent's frame loop; before attachment, `Request` never triggers a collection.
+    /// : the agent's frame loop collects this nursery (`Attach`); before, `Request` never asks it to.
     attached: bool
     /// OS13: logical bytes of successful mutator placements into the nursery.
     n_allocated: u64
     /// HW4: allocation sampler active state (zero overhead when disabled).
     sampling: AllocSampler
-    /// Recent nursery pause durations (ns) for p99-bounded adaptive sizing.
+    /// L2-23 / NU1: recent nursery pause durations (ns) for p99-bounded adaptive sizing.
     pause_samples: [16]u64
     pause_pos: u32
     pause_count: u32
     last_pause_ns: u64
     ema_pause_ns: u64
     pause_shrinks: u32
+    /// Last nursery collection survival metrics fed into `AdaptForPause`.
+    last_survived_bytes: u64
+    last_survival_per_mille: u64
 }
 
 /// A nursery for the agent whose nonzero slot id is `owner` (IM2), with no block yet: the first allocation takes one.
@@ -67,12 +73,16 @@ export Nursery.New(a: &Arena, owner: u32): Nursery from a {
         last_pause_ns: 0,
         ema_pause_ns: 0,
         pause_shrinks: 0,
+        last_survived_bytes: 0,
+        last_survival_per_mille: 0,
     )
 }
 
-/// Adapts nursery block capacity based on measured nursery pause duration (ns),
-/// targeting `< 1 ms` p99 nursery pauses while honoring `--nursery=<fixed>`.
-export Nursery.AdaptForPause(mut self, pause_ns: u64) {
+/// L2-23 / NU1: adapts nursery block capacity based on measured nursery pause duration (ns) and survival metrics,
+/// targeting `< 1 ms` p99 nursery pauses without shrinking on survival-dominated pauses
+/// (`per_mille > 50` or `survived_bytes >= 256 KiB`) or below `min(NurseryMaxBlocks, max(NurseryDefaultBlocks, 16 * survived_blocks))`,
+/// while honoring `--nursery=<fixed>`.
+export Nursery.AdaptForPause(mut self, pause_ns: u64, survived_bytes: u64, per_mille: u64) {
     slot := Cast[int](self.pause_pos % Trunc[u32](NurseryPauseWindow))
     self.pause_samples[slot] = pause_ns
     self.pause_pos = self.pause_pos +% 1
@@ -89,33 +99,64 @@ export Nursery.AdaptForPause(mut self, pause_ns: u64) {
         return
     }
     if pause_ns > NurseryTargetPauseNs || (self.pause_count >= 4 && self.ema_pause_ns > NurseryTargetPauseNs) {
-        // Halve capacity on > 1 ms overshoot (quarter on severe > 2 ms spikes), clamped to NurseryMinBlocks.
+        // Survival-dominated pause (> 5% survived or >= 256 KiB live working set): shrinking below the live working
+        // set increases GC frequency and premature promotion without lowering live-cell copy time, so hold capacity.
+        if per_mille > NurserySurvivalGuardPerMille || survived_bytes >= NurserySurvivalGuardBytes {
+            return
+        }
+        // Halve capacity on > 1 ms overshoot (quarter on severe > 2 ms spikes), clamped to
+        // `min(NurseryMaxBlocks, max(NurseryDefaultBlocks, 16 * survived_blocks))`.
         next := if pause_ns > (NurseryTargetPauseNs *% 2) {
             self.capacity >> 2
         } else {
             self.capacity >> 1
         }
-        clamped := if next < tuning.NurseryMinBlocks { tuning.NurseryMinBlocks } else { next }
+        survived_blocks_u64 := (survived_bytes +% (cage.BlockSize -% 1)) / cage.BlockSize
+        survived_blocks := if survived_blocks_u64 > u64(tuning.NurseryMaxBlocks) {
+            tuning.NurseryMaxBlocks
+        } else {
+            Trunc[u32](survived_blocks_u64)
+        }
+        working_floor := survived_blocks *% 16
+        var floor := if working_floor > tuning.NurseryDefaultBlocks {
+            working_floor
+        } else {
+            tuning.NurseryDefaultBlocks
+        }
+        if floor > tuning.NurseryMaxBlocks {
+            floor = tuning.NurseryMaxBlocks
+        }
+        clamped := if next < floor { floor } else { next }
         if clamped < self.capacity {
             self.capacity = clamped
             self.pause_shrinks = self.pause_shrinks +% 1
         }
         return
     }
-    // Once sustained window pauses stay well under target (<= 0.5 ms), gently recover toward default capacity.
-    if self.pause_shrinks > 0 && self.pause_count >= 8 && self.capacity < tuning.NurseryDefaultBlocks {
+    // Once sustained window pauses stay well under target (<= 0.5 ms), gently recover toward churn capacity.
+    if self.pause_shrinks > 0 && self.pause_count >= 8 && self.capacity < NurseryChurnMaxBlocks {
         if self.WindowMaxPauseNs() <= NurseryGrowHeadroomNs {
             grown := self.capacity +% (self.capacity >> 1)
             next := if grown <= self.capacity {
                 self.capacity +% 1
-            } else if grown > tuning.NurseryDefaultBlocks {
-                tuning.NurseryDefaultBlocks
+            } else if grown > NurseryChurnMaxBlocks {
+                NurseryChurnMaxBlocks
             } else {
                 grown
             }
             self.capacity = if next > tuning.NurseryMaxBlocks { tuning.NurseryMaxBlocks } else { next }
         }
     }
+}
+
+/// Returns the survived bytes recorded by the most recent nursery collection.
+export Nursery.LastSurvivedBytes(&self): u64 {
+    return self.last_survived_bytes
+}
+
+/// Returns the survival ratio in per-mille (`0..=1000`) recorded by the most recent nursery collection.
+export Nursery.LastSurvivalPerMille(&self): u64 {
+    return self.last_survival_per_mille
 }
 
 /// Returns the most recent measured nursery collection pause duration in nanoseconds.
@@ -192,7 +233,7 @@ export Nursery.Bounds(&self, bt: &trusted.BlockTable, agent_cx: &cx.Cx, idx: u32
 
 /// HV4's bounds of the open block, its bumped prefix, from the cursor alone (no descriptor read); empty bounds when
 /// the cursor lies outside the open block.
-Nursery.OpenBounds(&self, agent_cx: &cx.Cx): cage.NurseryBounds {
+export Nursery.OpenBounds(&self, agent_cx: &cx.Cx): cage.NurseryBounds {
     start := self.open *% trusted.GranulesPerBlock
     end := start +% trusted.GranulesPerBlock
     if self.open == 0 {
@@ -385,7 +426,7 @@ export Nursery.Forget(self) {
 
 /// The block list, the rest of the record dropped.
 Nursery.TakeBlocks(self): List[u32] {
-    Nursery(owner, open, blocks, capacity, fixed, since_forced, collections, attached, n_allocated, sampling, pause_samples, pause_pos, pause_count, last_pause_ns, ema_pause_ns, pause_shrinks) := self
+    Nursery(owner, open, blocks, capacity, fixed, since_forced, collections, attached, n_allocated, sampling, pause_samples, pause_pos, pause_count, last_pause_ns, ema_pause_ns, pause_shrinks, last_survived_bytes, last_survival_per_mille) := self
     _ = owner
     _ = open
     _ = capacity
@@ -401,11 +442,13 @@ Nursery.TakeBlocks(self): List[u32] {
     _ = last_pause_ns
     _ = ema_pause_ns
     _ = pause_shrinks
+    _ = last_survived_bytes
+    _ = last_survival_per_mille
     return blocks
 }
 
 /// Allocates a nursery cell as `Nursery.AllocCell` does and returns it as a 4-byte `Local[T]` rooted in `sc` (AL1,
-/// slot). A full `Roots` fails `OutOfMemory` before any bump, so no nursery space leaks.
+/// Ruling 1). A full `Roots` fails `OutOfMemory` before any bump, so no nursery space leaks.
 export AllocLocal[T](
     n: mut Nursery,
     c: &cage.Cage,

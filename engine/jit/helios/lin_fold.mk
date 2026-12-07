@@ -1,6 +1,12 @@
-// Why: Folds pure operations, checked integer arithmetic, guards, bounds checks, and selects with constant inputs in reverse post-order.
-// What: `LinConstFold` (`New`, `NewWithSpectre`, `Changed`, `SteppedPass`).
-// How: Walks reachable blocks forward once so folded operands feed downstream users in place without allocating new nodes; respects `preserve_spectre` around `CageMask` nodes and leaves malformed or runtime-addressed nodes untouched.
+// Constant folding (engine docs 5.8, section 1.2, J2, J6), stepped (8.3): one forward walk over the reachable
+// blocks in reverse post-order, each block's list in order, so every operand is folded before its users (a phi's
+// back-edge operand aside: phis are copy propagation's). A pure node whose operands are all constants becomes, in
+// place, the constant of its value (`LinEval`): no new node, no forwarding. A checked int32 op on constants whose
+// check holds becomes its constant and loses its exit; one whose check fails stays and exits. A `Guard` on a constant
+// 1 and a `CheckBounds` on constants that pass are removed. A `Select` on a constant condition forwards to the operand
+// it picks and is removed. Nothing else is folded: addresses (whose bases are run-time values), references (J5's
+// `const_refs` are the lowering's to list, so a `ConstIndex32` is never an operand: `LinConstValue`), the Cage's masks
+// (J35's rows read them) and the memory ops. O(nodes); one unit of budget is one node.
 
 import helios_ir
 import layout
@@ -137,10 +143,151 @@ LinFoldTagTest(g: &helios_ir.Graph, x: helios_ir.NodeId, kind: helios_ir.TagKind
 
 // Signed int32 constant value of `x`, or none.
 LinConstI32(g: &helios_ir.Graph, x: helios_ir.NodeId): ?i32 {
-    if x == helios_ir.NoNode || int(x) >= g.NodeCount() || g.Op(x) != helios_ir.Op.ConstInt32 {
+    if x == helios_ir.NoNode || int(x) >= g.NodeCount() || g.IsDead(x) || g.Op(x) != helios_ir.Op.ConstInt32 {
         return none
     }
     return some(Trunc[i32](g.NodeAt(x).imm))
+}
+
+// Unsigned word64 constant value of `x`, or none.
+LinConstW64(g: &helios_ir.Graph, x: helios_ir.NodeId): ?u64 {
+    if x == helios_ir.NoNode || int(x) >= g.NodeCount() || g.IsDead(x) || g.Op(x) != helios_ir.Op.ConstWord64 {
+        return none
+    }
+    return some(g.NodeAt(x).imm)
+}
+
+// True when `target` is a singleton tagged literal (`Null`, `Undefined`, `True`, or `False`) that value `x` can
+// statically never equal (bounded 1-level check for non-self-recursive `Phi`s of incompatible inputs).
+LinTaggedIncompat(g: &helios_ir.Graph, raw: helios_ir.NodeId, target: u64, depth: int): bool {
+    x := IvStrip(g, raw)
+    if x == helios_ir.NoNode || int(x) >= g.NodeCount() || g.IsDead(x) {
+        return false
+    }
+    is_nullish := target == word.Null || target == word.Undefined
+    return match g.Op(x) {
+        .BoxIndex | .BoxInt32 | .BoxUint32 | .BoxFloat64 { true }
+        .BoxBit { is_nullish }
+        .ConstTagged {
+            w := g.NodeAt(x).imm
+            (word.IsInt32(w) || word.IsSpecial(w) || word.IsValidBoxedDouble(w)) && w != target
+        }
+        .Phi {
+            if depth > 0 || g.InputCount(x) == 0 {
+                return false
+            }
+            for k in 0..g.InputCount(x) {
+                inp := g.Input(x, k)
+                if inp == x || !LinTaggedIncompat(g, inp, target, depth + 1) {
+                    return false
+                }
+            }
+            true
+        }
+        _ { false }
+    }
+}
+
+// True when `n` is a singleton `ConstTagged` (`Null`, `Undefined`, `True`, or `False`).
+LinSingletonTagged(g: &helios_ir.Graph, n: helios_ir.NodeId): ?u64 {
+    if n == helios_ir.NoNode || int(n) >= g.NodeCount() || g.IsDead(n) || g.Op(n) != helios_ir.Op.ConstTagged {
+        return none
+    }
+    w := g.NodeAt(n).imm
+    if w == word.Null || w == word.Undefined || w == word.True || w == word.False {
+        return some(w)
+    }
+    return none
+}
+
+// Reassociates wrapping `Int32Add(Int32Add(x, c1), c2)` -> `Int32Add(x, c1 +% c2)` (never checked/float).
+LinReassocInt32Add(g: mut helios_ir.Graph, n: helios_ir.NodeId): layout.CompileError!bool {
+    if g.InputCount(n) != 2 || g.RepOf(n) != helios_ir.Rep.Int32 {
+        return false
+    }
+    a := g.Input(n, 0)
+    b := g.Input(n, 1)
+    ca := LinConstI32(&*g, a)
+    cb := LinConstI32(&*g, b)
+    if ca.IsSome() == cb.IsSome() {
+        return false
+    }
+    c2 := if v := ca { v } else { cb else { 0 } }
+    inner := if ca.IsSome() { b } else { a }
+    if inner == helios_ir.NoNode || int(inner) >= g.NodeCount() || g.IsDead(inner) ||
+        g.Op(inner) != helios_ir.Op.Int32Add || g.InputCount(inner) != 2 || g.RepOf(inner) != helios_ir.Rep.Int32 {
+        return false
+    }
+    ia := g.Input(inner, 0)
+    ib := g.Input(inner, 1)
+    ica := LinConstI32(&*g, ia)
+    icb := LinConstI32(&*g, ib)
+    if ica.IsSome() == icb.IsSome() {
+        return false
+    }
+    c1 := if v := ica { v } else { icb else { 0 } }
+    x := if ica.IsSome() { ib } else { ia }
+    if x == helios_ir.NoNode || x == n || int(x) >= g.NodeCount() || g.IsDead(x) || g.RepOf(x) != helios_ir.Rep.Int32 {
+        return false
+    }
+    sum := c1 +% c2
+    if cx := LinConstI32(&*g, x) {
+        return try LinBecomeConst(g, n, u64(Trunc[u32](cx +% sum)))
+    }
+    if sum == 0 {
+        try g.ReplaceUses(n, x)
+        try g.Remove(n)
+        return true
+    }
+    new_c := try g.InsertBefore(n, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, helios_ir.NoInputs)
+    try g.SetImm(new_c, u64(Trunc[u32](sum)))
+    try g.SetInputs(n, [x, new_c][..])
+    return true
+}
+
+// Reassociates wrapping `Word64Add(Word64Add(x, c1), c2)` -> `Word64Add(x, c1 +% c2)`.
+LinReassocWord64Add(g: mut helios_ir.Graph, n: helios_ir.NodeId): layout.CompileError!bool {
+    if g.InputCount(n) != 2 || g.RepOf(n) != helios_ir.Rep.Word64 {
+        return false
+    }
+    a := g.Input(n, 0)
+    b := g.Input(n, 1)
+    ca := LinConstW64(&*g, a)
+    cb := LinConstW64(&*g, b)
+    if ca.IsSome() == cb.IsSome() {
+        return false
+    }
+    c2 := if v := ca { v } else { cb else { 0 } }
+    inner := if ca.IsSome() { b } else { a }
+    if inner == helios_ir.NoNode || int(inner) >= g.NodeCount() || g.IsDead(inner) ||
+        g.Op(inner) != helios_ir.Op.Word64Add || g.InputCount(inner) != 2 || g.RepOf(inner) != helios_ir.Rep.Word64 {
+        return false
+    }
+    ia := g.Input(inner, 0)
+    ib := g.Input(inner, 1)
+    ica := LinConstW64(&*g, ia)
+    icb := LinConstW64(&*g, ib)
+    if ica.IsSome() == icb.IsSome() {
+        return false
+    }
+    c1 := if v := ica { v } else { icb else { 0 } }
+    x := if ica.IsSome() { ib } else { ia }
+    if x == helios_ir.NoNode || x == n || int(x) >= g.NodeCount() || g.IsDead(x) || g.RepOf(x) != helios_ir.Rep.Word64 {
+        return false
+    }
+    sum := c1 +% c2
+    if cx := LinConstW64(&*g, x) {
+        return try LinBecomeConst(g, n, cx +% sum)
+    }
+    if sum == 0 {
+        try g.ReplaceUses(n, x)
+        try g.Remove(n)
+        return true
+    }
+    new_c := try g.InsertBefore(n, helios_ir.Op.ConstWord64, helios_ir.Rep.Word64, helios_ir.NoInputs)
+    try g.SetImm(new_c, sum)
+    try g.SetInputs(n, [x, new_c][..])
+    return true
 }
 
 // Folds node `n` if it can; true when it changed the graph. A node an earlier pass forwarded has no use left and is
@@ -151,12 +298,27 @@ LinFoldNode(g: mut helios_ir.Graph, n: helios_ir.NodeId): layout.CompileError!bo
     }
     op := g.Op(n)
     if op == helios_ir.Op.Select {
-        // A malformed select (fewer than its three operands) is left alone.
+        // J2: a malformed select (fewer than its three operands) is left alone.
         if g.InputCount(n) != 3 {
             return false
         }
-        c := LinConstValue(&*g, g.Input(n, 0)) else { return false }
-        pick := g.Input(n, if c != 0 { 1 } else { 2 })
+        t_arm := g.Input(n, 1)
+        f_arm := g.Input(n, 2)
+        if t_arm != helios_ir.NoNode && t_arm == f_arm {
+            try g.ReplaceUses(n, t_arm)
+            try g.Remove(n)
+            return true
+        }
+        cond := IvStrip(&*g, g.Resolve(g.Input(n, 0)))
+        var cv := LinConstValue(&*g, cond)
+        if cv.IsNone() && cond != helios_ir.NoNode && int(cond) < g.NodeCount() && !g.IsDead(cond) &&
+            g.Op(cond) == helios_ir.Op.BitNot && g.InputCount(cond) == 1 {
+            if ic := LinConstValue(&*g, IvStrip(&*g, g.Resolve(g.Input(cond, 0)))) {
+                cv = some(if ic != 0 { u64(0) } else { u64(1) })
+            }
+        }
+        c := cv else { return false }
+        pick := if c != 0 { t_arm } else { f_arm }
         if pick == helios_ir.NoNode {
             return false
         }
@@ -202,6 +364,18 @@ LinFoldNode(g: mut helios_ir.Graph, n: helios_ir.NodeId): layout.CompileError!bo
             }
             if op == helios_ir.Op.UnboxBit && word.IsBoolean(w) {
                 return try LinBecomeConst(g, n, if w == word.True { 1 } else { 0 })
+            }
+        }
+    }
+    if op == helios_ir.Op.UnboxIndex && g.InputCount(n) == 1 {
+        x := g.Resolve(g.Input(n, 0))
+        if x != helios_ir.NoNode && int(x) < g.NodeCount() && !g.IsDead(x) &&
+            g.Op(x) == helios_ir.Op.BoxIndex && g.InputCount(x) == 1 {
+            inner := g.Resolve(g.Input(x, 0))
+            if inner != helios_ir.NoNode && !g.IsDead(inner) && g.RepOf(inner) == g.RepOf(n) {
+                try g.ReplaceUses(n, inner)
+                try g.Remove(n)
+                return true
             }
         }
     }
@@ -274,6 +448,33 @@ LinFoldNode(g: mut helios_ir.Graph, n: helios_ir.NodeId): layout.CompileError!bo
         ca := LinConstI32(&*g, g.Input(n, 0))
         if ca.IsSome() && (ca else { -1 }) >= 0 {
             return try LinBecomeConst(g, n, 1)
+        }
+    }
+    if op == helios_ir.Op.TaggedEq && g.InputCount(n) == 2 {
+        a := g.Input(n, 0)
+        b := g.Input(n, 1)
+        if a != helios_ir.NoNode && a == b && !g.IsDead(a) {
+            return try LinBecomeConst(g, n, 1)
+        }
+        if tw := LinSingletonTagged(&*g, b) {
+            if LinTaggedIncompat(&*g, a, tw, 0) {
+                return try LinBecomeConst(g, n, 0)
+            }
+        }
+        if tw := LinSingletonTagged(&*g, a) {
+            if LinTaggedIncompat(&*g, b, tw, 0) {
+                return try LinBecomeConst(g, n, 0)
+            }
+        }
+    }
+    if op == helios_ir.Op.Int32Add {
+        if try LinReassocInt32Add(g, n) {
+            return true
+        }
+    }
+    if op == helios_ir.Op.Word64Add {
+        if try LinReassocWord64Add(g, n) {
+            return true
         }
     }
     info := helios_ir.Info(op)

@@ -1,6 +1,8 @@
-// Why: Every pure IR operation must match its scalar/ECMA-262 definition on boundary inputs and every `helios_ir.Op` must be covered by unit or graph tests.
-// What: `HtCase`, boundary constants (`HtAnyNaN`, `HtMinI`, `HtMaxI`, `HtTwo31`, `HtTwo32m1`, `HtTwo53`), `HtInt32Cases`, `HtFloatCases`, `HtOtherCases`, `HtConstCases`, `HtMoreCases`, `HtGraphOps`, and 5 `test` blocks.
-// How: Evaluates pure op tables directly against boundary values (int32 wrap, `-0`, NaN, infinities, `2^31`, `2^32 - 1`, `2^53`, large `ToInt32`) and cross-checks total coverage against `helios_ir.Op`.
+// Unit tests of every pure op on 17 6.4's boundary values (L7-31): int32 wrap (2^31 - 1 + 1), minus zero, NaN, the
+// infinities, 2^31, 2^32 - 1 and 2^53. Each expected result is written from the op's definition (its `Op` variant
+// line, and ECMA-262 for the JavaScript-defined ones), not from the interpreter's code. The ops the pure semantics
+// does not evaluate (parameters, phis, memory, checks, calls, allocations, terminators, recipes) are exercised by
+// tests_interp.mk's graphs; the last test here checks that every op of the table is one or the other.
 
 import helios_ir
 import oct_heap.word
@@ -16,7 +18,7 @@ struct HtCase {
     want: u64
 }
 
-// Stands for "some NaN": Mk leaves an arithmetic NaN's payload unspecified, so a NaN result is checked
+// Stands for "some NaN": Mk leaves an arithmetic NaN's payload unspecified (MKH-138), so a NaN result is checked
 // by being a NaN.
 const HtAnyNaN: u64 = 0x7FF8_DEAD_BEEF_0001
 
@@ -352,7 +354,7 @@ HtConstCases(): [7]HtCase {
     ]
 }
 
-// Additional boundary cases: ToInt32 of large and negative magnitudes (1e20 is 2^20 x 5^20, and 5^20 mod
+// More boundary cases (review R27): ToInt32 of large and negative magnitudes (1e20 is 2^20 x 5^20, and 5^20 mod
 // 2^12 is 1585, so its residue is 1585 x 2^20), remainders with negative divisors, powers of negative bases, and
 // the largest uint32 that boxes as an int32.
 HtMoreCases(): [16]HtCase {
@@ -400,7 +402,7 @@ test "L7-31 interpreter: word, bit, conversion, boxing, tag and address ops on t
 }
 
 // The ops tests_interp.mk's graphs run (the interpreter's skeleton and control semantics).
-const HtGraphOps: [56]helios_ir.Op = [
+const HtGraphOps: [58]helios_ir.Op = [
     helios_ir.Op.Param, helios_ir.Op.OsrValue, helios_ir.Op.Phi, helios_ir.Op.Int32AddChecked,
     helios_ir.Op.Int32SubChecked, helios_ir.Op.Int32MulChecked, helios_ir.Op.Int32NegChecked,
     helios_ir.Op.Int32DivChecked, helios_ir.Op.Int32ModChecked, helios_ir.Op.ToBoolean, helios_ir.Op.TypeOf,
@@ -413,8 +415,9 @@ const HtGraphOps: [56]helios_ir.Op = [
     helios_ir.Op.CallStub, helios_ir.Op.CallGeneric, helios_ir.Op.Poll, helios_ir.Op.Guard, helios_ir.Op.CheckTag,
     helios_ir.Op.CheckShape, helios_ir.Op.CheckElementsKind, helios_ir.Op.CheckBounds, helios_ir.Op.CheckNotHole,
     helios_ir.Op.CheckFunction, helios_ir.Op.CheckSameRealm, helios_ir.Op.CheckNotDetached,
-    helios_ir.Op.CheckBrandRange, helios_ir.Op.Jump, helios_ir.Op.Branch, helios_ir.Op.Switch, helios_ir.Op.Return,
-    helios_ir.Op.ReturnSentinel, helios_ir.Op.Exit, helios_ir.Op.Copy, helios_ir.Op.ConstTagged,
+    helios_ir.Op.CheckBrandRange, helios_ir.Op.LoadPropPoly, helios_ir.Op.LoadPropMega, helios_ir.Op.Jump,
+    helios_ir.Op.Branch, helios_ir.Op.Switch, helios_ir.Op.Return, helios_ir.Op.ReturnSentinel, helios_ir.Op.Exit,
+    helios_ir.Op.Copy, helios_ir.Op.ConstTagged,
 ]
 
 // True when some case or graph test names `op`.

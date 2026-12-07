@@ -1,12 +1,3 @@
-// Why: the Ray interpreter needs generated per-opcode slow-path handlers, dispatch loops, and
-// fallback-only checking loops from one Spectrum specification.
-//
-// What: Ray, RayDispatchDefault, RayDispatchShape, RayShapeLoops, and RayFallbackOnly.
-//
-// How: decodes narrow/wide/extra-wide operands, binds inputs by Row operand index, lowers non-IC cases
-// with fused binary Int32/ToBoolean optimizations, and emits either `become` or `match` dispatch
-// loops.
-
 import oct_heap.roots
 import oct_heap.stack
 import oct_heap.word
@@ -15,7 +6,12 @@ import spectrum.sem
 import std.runtime
 import tuning
 
-// Lumen instruction width prefixes.
+// Ray's consumers (03 3.9, 4.1.1; L1-58, L1-59; ): `Ray`, one line per group, emits each op's slow path;
+// `RayDispatchDefault` emits the frame loop in the shape oct_front.tuning names (`DispatchT4`, Mk 0.9 `$pnone`
+// threaded `become`, become.mk; or `S` match loop); `RayDispatchShape` emits another shape for checking bins;
+// `RayFallbackOnly` emits the S loop with no case, each arm its op's fallback alone (X9, ).
+
+// The width prefixes (03 2.2).
 const WideCode: u8 = 0xFE
 const ExtraWideCode: u8 = 0xFF
 
@@ -69,7 +65,7 @@ JumpOperand(row: &sem.OperandRow): int {
 }
 
 // The input of `row` (1-based) that operand value `v` binds to: the Row operand `v.operand` names (Sem.Operand's
-// Lumen operand index), never its declaration order. -1 when `v` names no Row operand or is not an input.
+// Lumen index, 03 3.3), never its declaration order. -1 when `v` names no Row operand or is not an input.
 BoundInput(row: &sem.OperandRow, v: sem.Val): int {
     if !v.is_operand || v.operand >= row.operand_count {
         return -1
@@ -191,7 +187,7 @@ LeadLeafCount(s: &sem.Sem, row: &sem.OperandRow): int {
     return n
 }
 
-// Detects the 2-case `ToBoolVal` conditional jump pattern (`JmpTrue` / `JmpFalse`) so `ToBoolean` is
+// Detects the 2-case `ToBoolVal` conditional jump pattern (`JmpTrue` / `JmpFalse`, ) so `ToBoolean` is
 // evaluated strictly ONCE instead of twice. Returns `some(true)` when case 0 jumps on true (`JmpTrue`),
 // `some(false)` when case 0 jumps on false (`JmpFalse`), or `none`.
 DetectBoolJumpPair(s: &sem.Sem, lo: int, hi: int): ?bool {
@@ -245,7 +241,7 @@ DetectBoolJumpPair(s: &sem.Sem, lo: int, hi: int): ?bool {
     return none
 }
 
-// Lowers `JmpTrue` / `JmpFalse` with a single ToBoolean evaluation and fast-path Boolean checks.
+// Lowers `JmpTrue` / `JmpFalse` with a single ToBoolean evaluation and fast-path Boolean checks .
 LowerBoolJumpPair(g: &Gen, ar: &Arena, lg: &LoopGen, end: &ArmEnd, case_base: int, jump_on_true: bool): Code {
     x1 := g.Ident("x1")
     tb := g.Ident("tb_jmp")
@@ -347,7 +343,7 @@ LoadInput(g: &Gen, ar: &Arena, lg: &LoopGen, row: &sem.OperandRow, n: int, i: in
     }
 }
 
-// Lowers non-IC cases in `[lo, hi)` of `s`, using single-ToBoolean lowering for JmpTrue/JmpFalse.
+// Lowers non-IC cases in `[lo, hi)` of `s`, using single-ToBoolean lowering for JmpTrue/JmpFalse .
 LowerCasesRange(g: &Gen, ar: &Arena, lg: &LoopGen, s: &sem.Sem, row: &sem.OperandRow, end: &ArmEnd, case_base: int, lo: int, hi: int): Code {
     if jump_on_true := DetectBoolJumpPair(s, lo, hi) {
         return LowerBoolJumpPair(g, ar, lg, end, case_base + lo, jump_on_true)
@@ -361,7 +357,7 @@ LowerCasesRange(g: &Gen, ar: &Arena, lg: &LoopGen, s: &sem.Sem, row: &sem.Operan
         }
         cid := Trunc[u16](ci)
         var body := g.Block()
-        // Collect steps for this case so consecutive binary `GuardInt32` pairs fuse into one branch.
+        // Collect steps for this case so consecutive binary `GuardInt32` pairs fuse into one branch .
         var idx_buf: [64]int = [0; 64]
         var sc: int = 0
         for si in 0..steps.Len() {
@@ -474,7 +470,7 @@ ValueEnd(g: &Gen, ar: &Arena, e: &ArmEnd, v: Code): Code {
     }
     len := e.len
     if e.leaf_regs {
-        // Sequential leaf narrow handler already verified `next_u64 := u64(ip) +% len < Cast[u64](code.Len())`.
+        // Sequential leaf narrow handler already verified `next_u64 := u64(ip) +% len < Cast[u64](code.Len)`.
         next := GotoAt(&e.shape, quote { Trunc[u32](next_u64) }, quote { next_u64 })
         if e.has_dest {
             d := e.dest
@@ -738,7 +734,7 @@ LeafNarrowBody(
             off := i32(Trunc[i8](code[Cast[int](u64(ip) +% 1)]))
             rem := fr.loop_limit -% (1 +% Trunc[i32]((u32(0) -% Trunc[u32](off)) >> 4))
             fr.loop_limit = rem
-            if runtime.Unlikely(rem < 0) {
+            if runtime.Unlikely(rem <= 0) {
                 become $slow_fn(ip, code, regs, fr)
             }
             next_ip := ip +% Trunc[u32](off)
@@ -1024,7 +1020,7 @@ FallbackCall(g: &Gen, ar: &Arena, lg: &LoopGen, op: ops.Op, s: &sem.Sem, args: C
     return quote { $slow($args) }
 }
 
-// `Break` dispatch arm.
+// `Break`'s arm .
 BreakArm(g: &Gen, ar: &Arena, lg: &LoopGen, wide: bool): Code {
     rt_name := lg.rt_name
     brk := ops.OpCode(ops.Op.Break)
@@ -1175,7 +1171,7 @@ EmitRunFrame(g: mut Gen, rt: Type, lg: &LoopGen, name: str) {
     if !CheckRtSurface(g, methods) {
         return
     }
-    // INVARIANT EVAL-ARENA: EvalArena runs only inside compile-time generators (E0705 forbids native calls).
+    // INVARIANT X4: EvalArena runs only inside compile-time generators (E0705 forbids native calls).
     ar := EvalArena()
     arms := BuildArms(g, ar, methods, lg) else {
         return
@@ -1256,10 +1252,10 @@ NewLoopGen(rt: Type, ray_rt: Type, shape: Shape, fallback_only: bool, direct_rt:
     )
 }
 
-// Emits the generated leaf module's layer witness.
+// Emits the gen-leaf module's layer witness (CS49).
 EmitLayer(g: mut Gen) {
     g.Emit(quote {
-        /// Layer witness emitted into the generated leaf module.
+        /// Layer witness emitted into the gen-leaf module (CS49).
         export Layer(): int {
             return 1
         }
@@ -1307,7 +1303,7 @@ export Ray(g: mut Gen, rt: Type, group: int) {
     if !CheckRtSurface(g, methods) {
         return
     }
-    // INVARIANT EVAL-ARENA: EvalArena runs only inside compile-time generators (E0705 forbids native calls).
+    // INVARIANT X4: EvalArena runs only inside compile-time generators (E0705 forbids native calls).
     ar := EvalArena()
     var s := sem.Sem.New(ar)
     var s2 := sem.Sem.New(ar)
@@ -1346,7 +1342,7 @@ export RayDispatchShape(g: mut Gen, rt: Type, ray_rt: Type, id: int) {
     if id == tuning.DefaultDispatchId {
         return
     }
-    // INVARIANT EVAL-ARENA: EvalArena runs only inside compile-time generators (E0705 forbids native calls).
+    // INVARIANT X4: EvalArena runs only inside compile-time generators (E0705 forbids native calls).
     ar := EvalArena()
     lg := NewLoopGen(rt, ray_rt, shape, false, true)
     EmitRunFrame(g, rt, &lg, Join2(ar, "RunFrame", shape.name))
@@ -1354,7 +1350,7 @@ export RayDispatchShape(g: mut Gen, rt: Type, ray_rt: Type, id: int) {
 
 /// Emits `OtherShapeLoop(id): ?loop` for every dispatch shape other than the default.
 export RayShapeLoops(g: mut Gen, loop: Type) {
-    // INVARIANT EVAL-ARENA: EvalArena runs only inside compile-time generators (E0705 forbids native calls).
+    // INVARIANT X4: EvalArena runs only inside compile-time generators (E0705 forbids native calls).
     ar := EvalArena()
     var arms := g.Block()
     for id in 0..ShapeCount {
@@ -1377,7 +1373,7 @@ export RayShapeLoops(g: mut Gen, loop: Type) {
     })
 }
 
-/// Emits `RunFrameFallbackOnly`, the frame loop whose every arm is its op's fallback alone.
+/// Emits `RunFrameFallbackOnly`, the S frame loop whose every arm is its op's fallback alone (X9, ).
 export RayFallbackOnly(g: mut Gen, rt: Type, ray_rt: Type) {
     shape := ShapeOf(&*g, tuning.DispatchS) else {
         return

@@ -1,11 +1,16 @@
-// Why: Instruction operands and detached pure nodes referencing virtual objects must fold when safe (like identity checks) or trigger materialization and cone rebuilding.
-// What: PeaMovable, PeaBit, and PeaPass use-rewriting methods Res, SlotRep, Tracked, AliasOf, Collect, Rebuild, Copy, Fold, Real, and ElementsOf.
-// How: Follows forwarded/scalar-replaced values, folds TaggedEq on unescaped virtual objects, collects escaping closures across pure operand cones, triggers Materialize, and iteratively rebuilds detached pure nodes with real materialized inputs.
+// Escape analysis's uses (see pea.mk): what a use of a value needs given a state, and the rewritten value. A use
+// reads a value through forwarding and the loads the pass replaced (`Res`). A value that is a candidate's alias
+// stands for its virtual object; a pure node whose operands reach one is rebuilt at each use, because pure nodes are
+// detached (6.2) and so have no single place: an alias in a `TaggedEq` folds while its object is virtual (no other
+// value can be an object that has not escaped), and an alias anywhere else is an escape. `Collect` finds a use's
+// escapes, `Materialize` (pea_mat.mk) makes them real, and `Rebuild` then gives the value with every alias replaced by
+// its materialized node.
 
 import helios_ir
 import layout
+import oct_heap.word
 
-// Restrict cone rebuilding for `Refine` nodes regardless of op-table purity.
+// Restrict cone rebuilding even before is reflected in the op table.
 PeaMovable(op: helios_ir.Op): bool {
     return op != helios_ir.Op.Refine && helios_ir.Info(op).pure
 }
@@ -86,8 +91,11 @@ PeaPass.Collect(mut self, g: &helios_ir.Graph, d: helios_ir.NodeId, w: int): lay
             oa := self.alias[int(o)]
             if oa != PeaNoAlias {
                 v := int(oa >> 2)
-                if self.Status(w, v) == PeaVirtual && !(eq && (oa & 3) == PeaBoxed) {
-                    bits |= PeaBit(v)
+                if self.Status(w, v) == PeaVirtual {
+                    can_fold := eq && (oa & 3) == PeaBoxed && (!self.virts[v].is_phi || self.Fold(g, x, w).IsSome())
+                    if !can_fold {
+                        bits |= PeaBit(v)
+                    }
                 }
                 continue
             }
@@ -184,17 +192,42 @@ PeaPass.Copy(mut self, g: mut helios_ir.Graph, x: helios_ir.NodeId, w: int, at: 
     return c
 }
 
+// True when `r` is statically guaranteed NOT to be a JS Object (primitive constant or primitive box).
+PeaIsNonObject(g: &helios_ir.Graph, r: helios_ir.NodeId): bool {
+    if r == helios_ir.NoNode || PeaIsMarker(r) || int(r) >= g.NodeCount() {
+        return false
+    }
+    return match g.Op(r) {
+        .ConstTagged { !word.IsObject(g.NodeAt(r).imm) }
+        .BoxInt32 | .BoxUint32 | .BoxFloat64 | .BoxBit { true }
+        _ { false }
+    }
+}
+
 // The value of `TaggedEq` node `x` when one side is a boxed alias of an object still virtual in work state `w`: 1 when both
-// sides are the same object, else 0 (no other value can be an object that has not escaped).
+// sides are the same object, else 0 (no other value can be an object that has not escaped). For a loop-carried
+// phi-virtual, only self-comparison and comparison against a provably non-object value fold; comparing against another
+// object returns `none` so `Collect` conservatively materializes it.
 PeaPass.Fold(&self, g: &helios_ir.Graph, x: helios_ir.NodeId, w: int): ?u64 {
-    a := self.AliasOf(self.Res(g, g.Input(x, 0)))
-    b := self.AliasOf(self.Res(g, g.Input(x, 1)))
+    ra := self.Res(g, g.Input(x, 0))
+    rb := self.Res(g, g.Input(x, 1))
+    a := self.AliasOf(ra)
+    b := self.AliasOf(rb)
     av := a != PeaNoAlias && (a & 3) == PeaBoxed && self.Status(w, int(a >> 2)) == PeaVirtual
     bv := b != PeaNoAlias && (b & 3) == PeaBoxed && self.Status(w, int(b >> 2)) == PeaVirtual
     if !av && !bv {
         return none
     }
-    return some(if a == b { 1 } else { 0 })
+    if a == b {
+        return some(1)
+    }
+    if av && self.virts[int(a >> 2)].is_phi && !PeaIsNonObject(g, rb) {
+        return none
+    }
+    if bv && self.virts[int(b >> 2)].is_phi && !PeaIsNonObject(g, ra) {
+        return none
+    }
+    return some(0)
 }
 
 // The real value of alias `al` in work state `w`, where its object is materialized: the node, the node boxed (a detached

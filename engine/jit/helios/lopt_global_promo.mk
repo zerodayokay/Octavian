@@ -1,21 +1,17 @@
-// Why: Hoist invariant loop-carried global variable loads and stores into SSA loop phis in Helios O2.
-// What: Loop-carried global promotion pass identifying safe mutable global cells eligible for register promotion across counted loops.
-// How: Verifies absence of intervening aliasing calls or safepoint-observable side effects before replacing loop body accesses with SSA phis.
-
-// Loop global-slot scalar promotion, post-peel phi unboxing, and counted global-store strip-mining:
-
-//   1. `LoptGlobalPromo` (runs before `Repr` in O2): for every reducible shaped loop with no non-`Poll` calls and no
-//      wildcard global writes, hoists read-only `LoadGlobal(slot)` to the preheader and promotes loop-carried
-//      `LoadGlobal(slot)` / `StoreGlobal(slot, v)` pairs to loop-header SSA `Phi`s while keeping `StoreGlobal` in
-//      place so every check, deopt, and `Poll` observes exact up-to-date global cells.
-//   2. `O2UnboxBoxedPhis` (runs after `LoptPeel` in O2): after peeling turns a mixed-rep `Phi:Tagged` (entry from
-//      `LoadGlobal` / `OsrValue`, back-edge from `BoxInt32` / `BoxFloat64`) into an all-boxed `Phi:Tagged`, converts
-//      it to an unboxed `Phi:Int32` or `Phi:Float64` and cancels `Unbox*(Box*(...))` so `IvTable`, `RangeRefine`,
-//      `Bce`, `LoptOverflow`, `LoptStrength`, and `LoptUnroll` fire on top-level `var` and OSR loops.
-//   3. `LoptGlobalSink` (runs after `LoptLicm` and before `LoptUnroll` in O2): strip-mines single-body counted,
-//      guard-free, call-free `StoreGlobal` loops (`step == 1`, `cmp == Lt`) with chunk stride `GlobalSinkStride`
-//      (1024), moving `StoreGlobal` and `Poll` to the outer chunk latch so every `Poll` / interrupt / exit observes
-//      100% exact global values while the inner chunk loop runs register-only and unrolls 4x.
+// Loop global-slot scalar promotion, post-peel phi unboxing, and counted global-store strip-mining :
+//
+// 1. `LoptGlobalPromo` (runs before `Repr` in O2): for every reducible shaped loop with no non-`Poll` calls and no
+// wildcard global writes, hoists read-only `LoadGlobal(slot)` to the preheader and promotes loop-carried
+// `LoadGlobal(slot)` / `StoreGlobal(slot, v)` pairs to loop-header SSA `Phi`s while keeping `StoreGlobal` in
+// place so every check, deopt, and `Poll` observes exact up-to-date global cells.
+// 2. `O2UnboxBoxedPhis` (runs after `LoptPeel` in O2): after peeling turns a mixed-rep `Phi:Tagged` (entry from
+// `LoadGlobal` / `OsrValue`, back-edge from `BoxInt32` / `BoxFloat64`) into an all-boxed `Phi:Tagged`, converts
+// it to an unboxed `Phi:Int32` or `Phi:Float64` and cancels `Unbox*(Box*(...))` so `IvTable`, `RangeRefine`,
+// `Bce`, `LoptOverflow`, `LoptStrength`, and `LoptUnroll` fire on top-level `var` and OSR loops.
+// 3. `LoptGlobalSink` (runs after `LoptLicm` and before `LoptUnroll` in O2): strip-mines single-body counted,
+// guard-free, call-free `StoreGlobal` loops (`step == 1`, `cmp == Lt`) with chunk stride `GlobalSinkStride`
+// (1024), moving `StoreGlobal` and `Poll` to the outer chunk latch so every `Poll` / interrupt / exit observes
+// 100% exact global values while the inner chunk loop runs register-only and unrolls 4x.
 
 import helios_ir
 import layout
@@ -30,6 +26,7 @@ struct GlobalPromoSlot {
     has_load: bool
     has_store: bool
     stored_in_subloop: bool
+    unguarded_on_entry: bool
     valid: bool
 }
 
@@ -41,6 +38,7 @@ export view struct LoptGlobalPromo {
     promoted: int
     hoisted: int
     body_rpo: List[helios_ir.BlockId]
+    chain: List[helios_ir.BlockId]
 }
 
 /// True when `g` contains any live `Op.LoadGlobal` (fast O(nodes) skip for functions without globals).
@@ -76,6 +74,7 @@ export LoptGlobalPromo.New(a: &Arena, g: &helios_ir.Graph): layout.CompileError!
         promoted: 0,
         hoisted: 0,
         body_rpo: List[helios_ir.BlockId].New(a),
+        chain: List[helios_ir.BlockId].New(a),
     )
 }
 
@@ -120,6 +119,38 @@ PromoBlocksReadOnlyHoist(g: &helios_ir.Graph, n: helios_ir.NodeId): bool {
     }
 }
 
+// Collects `l`'s every-iteration dominator chain (latches' LCA up to header, header last) into `self.chain`.
+LoptGlobalPromo.CollectEntryChain(mut self, l: LoopId): layout.CompileError!void {
+    self.chain.Clear()
+    h := self.facts.tree.LoopAt(l).header
+    latches := self.facts.tree.Latches(l)
+    if latches.Len() == 0 {
+        return
+    }
+    limit := self.facts.rpo.order.Len() + 1
+    var c := latches[0]
+    var steps := 0
+    for i in 1..latches.Len() {
+        for c != h && c != helios_ir.NoBlock && !self.facts.dom.Dominates(c, latches[i]) {
+            if steps >= limit {
+                fail layout.CompileError.Internal()
+            }
+            steps += 1
+            c = self.facts.dom.Idom(c)
+        }
+    }
+    steps = 0
+    for c != h && c != helios_ir.NoBlock {
+        if steps >= limit {
+            fail layout.CompileError.Internal()
+        }
+        steps += 1
+        self.chain.Push(c) else { fail LoopOom() }
+        c = self.facts.dom.Idom(c)
+    }
+    self.chain.Push(h) else { fail LoopOom() }
+}
+
 // Promotes eligible global slots of loop `l`.
 LoptGlobalPromo.VisitLoop(mut self, g: mut helios_ir.Graph, l: LoopId): layout.CompileError!void {
     eff := LoptEffectsOf(&*g, &self.facts.tree, l)
@@ -127,7 +158,7 @@ LoptGlobalPromo.VisitLoop(mut self, g: mut helios_ir.Graph, l: LoopId): layout.C
         return
     }
     var slots: [GlobalPromoMaxSlots]GlobalPromoSlot = [
-        GlobalPromoSlot(slot: 0, has_load: false, has_store: false, stored_in_subloop: false, valid: false);
+        GlobalPromoSlot(slot: 0, has_load: false, has_store: false, stored_in_subloop: false, unguarded_on_entry: false, valid: false);
         GlobalPromoMaxSlots
     ]
     var nslots := 0
@@ -157,7 +188,7 @@ LoptGlobalPromo.VisitLoop(mut self, g: mut helios_ir.Graph, l: LoopId): layout.C
                         continue
                     }
                     idx = nslots
-                    slots[idx] = GlobalPromoSlot(slot: nd.imm, has_load: false, has_store: false, stored_in_subloop: false, valid: true)
+                    slots[idx] = GlobalPromoSlot(slot: nd.imm, has_load: false, has_store: false, stored_in_subloop: false, unguarded_on_entry: false, valid: true)
                     nslots += 1
                 }
                 if nd.op == helios_ir.Op.LoadGlobal {
@@ -186,6 +217,46 @@ LoptGlobalPromo.VisitLoop(mut self, g: mut helios_ir.Graph, l: LoopId): layout.C
     if nslots == 0 {
         return
     }
+    if has_blocking_check {
+        // Order-aware analysis: walk the loop's every-iteration dominator chain from header down, stopping at the
+        // first `CheckSameRealm`, `CheckKind.Unreached`, or non-header branch. Any `LoadGlobal(slot)` strictly before
+        // that point executes unconditionally on entry and is safe to hoist (`B-3` loads after stay blocked).
+        try self.CollectEntryChain(l)
+        h := self.facts.tree.LoopAt(l).header
+        var ci := self.chain.Len()
+        var blocked := false
+        for ci > 0 && !blocked {
+            ci -= 1
+            b := self.chain[ci]
+            var n := g.First(b)
+            for n != helios_ir.NoNode {
+                if PromoBlocksReadOnlyHoist(&*g, n) {
+                    blocked = true
+                    break
+                }
+                nd := g.NodeAt(n)
+                if nd.op == helios_ir.Op.LoadGlobal && nd.imm != OsrDepCell {
+                    for k in 0..nslots {
+                        if slots[k].slot == nd.imm {
+                            slots[k].unguarded_on_entry = true
+                            break
+                        }
+                    }
+                }
+                n = g.Next(n)
+            }
+            if !blocked && ci > 0 {
+                nxt := self.chain[ci - 1]
+                t := g.Terminator(b)
+                if b != h && (t == helios_ir.NoNode || g.Op(t) != helios_ir.Op.Jump) {
+                    blocked = true
+                } else if g.Preds(nxt).Len() != 1 || g.Preds(nxt)[0] != b {
+                    // Never step across a merge block whose side arms could hold a `CheckSameRealm`/`Unreached`.
+                    blocked = true
+                }
+            }
+        }
+    }
     var changed := false
     for k in 0..nslots {
         s := slots[k]
@@ -193,11 +264,11 @@ LoptGlobalPromo.VisitLoop(mut self, g: mut helios_ir.Graph, l: LoopId): layout.C
             continue
         }
         if !s.has_store {
-            if !has_blocking_check {
+            if !has_blocking_check || s.unguarded_on_entry {
                 try self.HoistReadOnly(g, l, s.slot)
                 changed = true
             }
-        } else if !s.stored_in_subloop && !has_blocking_check {
+        } else if !s.stored_in_subloop && (!has_blocking_check || s.unguarded_on_entry) {
             if try self.PromoteSlot(g, l, s.slot) {
                 changed = true
             }
@@ -542,10 +613,42 @@ export O2UnboxBoxedPhis(a: &Arena, g: mut helios_ir.Graph, floating: bool): layo
     return total
 }
 
-/// Unwraps `BoxInt32`, `BoxUint32`, and `BoxFloat64` entries inside every interned `FrameState` so `ExitEncode`
-/// encodes raw `RegI32`/`SlotI32`/`Xmm`/`SlotF64` directly, eliminating live `Box*` instructions and `Tagged` spills
-/// across `Op.Poll` inside hot loops (`U2`). Leaves `BoxBit` boxed so spilled `Rep.Bit` slots never risk 32-bit
-/// high-half garbage under 64-bit `ExitBit` decoding.
+// Unwraps a `BoxInt32`, `BoxUint32`, or `BoxFloat64` node (leaving `BoxBit` boxed for 64-bit `ExitBit` safety).
+O2UnboxableNode(g: &helios_ir.Graph, v: helios_ir.NodeId): ?helios_ir.NodeId {
+    if v == helios_ir.NoNode || int(v) >= g.NodeCount() || g.IsDead(v) {
+        return none
+    }
+    u := IvStrip(g, v)
+    if u == helios_ir.NoNode || int(u) >= g.NodeCount() || g.IsDead(u) || g.InputCount(u) != 1 {
+        return none
+    }
+    uop := g.Op(u)
+    x := g.Input(u, 0)
+    if x == helios_ir.NoNode || int(x) >= g.NodeCount() || g.IsDead(x) {
+        return none
+    }
+    ok := match uop {
+        .BoxInt32 { g.RepOf(x) == helios_ir.Rep.Int32 }
+        .BoxUint32 { g.RepOf(x) == helios_ir.Rep.Uint32 }
+        .BoxFloat64 {
+            if g.RepOf(x) != helios_ir.Rep.Float64 {
+                false
+            } else if g.Op(x) == helios_ir.Op.ConstFloat64 {
+                // `ExitValueConstant` requires canonical NaN / valid boxed double bits (`exit_format.mk:109`).
+                word.IsValidBoxedDouble(g.NodeAt(x).imm)
+            } else {
+                true
+            }
+        }
+        _ { false }
+    }
+    return if ok { some(x) } else { none }
+}
+
+/// Unwraps `BoxInt32`, `BoxUint32`, and `BoxFloat64` entries inside every interned `FrameState` and inside every
+/// floating `Op.RematObject` field input so `ExitEncode` encodes raw `RegI32`/`SlotI32`/`Xmm`/`SlotF64` directly,
+/// eliminating live `Box*` instructions and `Tagged` spills across `Op.Poll` inside hot loops (`U2`). Leaves `BoxBit`
+/// boxed so spilled `Rep.Bit` slots never risk 32-bit high-half garbage under 64-bit `ExitBit` decoding.
 export O2UnboxFrameStates(g: mut helios_ir.Graph): layout.CompileError!int {
     var unboxed := 0
     for fsi in 0..g.FrameStateCount() {
@@ -555,36 +658,20 @@ export O2UnboxFrameStates(g: mut helios_ir.Graph): layout.CompileError!int {
             if k == helios_ir.FsArgc {
                 continue
             }
-            v := g.FrameStateValue(fs, k)
-            if v == helios_ir.NoNode || int(v) >= g.NodeCount() || g.IsDead(v) {
-                continue
-            }
-            u := IvStrip(&*g, v)
-            if u == helios_ir.NoNode || int(u) >= g.NodeCount() || g.IsDead(u) || g.InputCount(u) != 1 {
-                continue
-            }
-            uop := g.Op(u)
-            x := g.Input(u, 0)
-            if x == helios_ir.NoNode || int(x) >= g.NodeCount() || g.IsDead(x) {
-                continue
-            }
-            ok := match uop {
-                .BoxInt32 { g.RepOf(x) == helios_ir.Rep.Int32 }
-                .BoxUint32 { g.RepOf(x) == helios_ir.Rep.Uint32 }
-                .BoxFloat64 {
-                    if g.RepOf(x) != helios_ir.Rep.Float64 {
-                        false
-                    } else if g.Op(x) == helios_ir.Op.ConstFloat64 {
-                        // `ExitValueConstant` requires canonical NaN / valid boxed double bits (`exit_format.mk:109`).
-                        word.IsValidBoxedDouble(g.NodeAt(x).imm)
-                    } else {
-                        true
-                    }
-                }
-                _ { false }
-            }
-            if ok {
+            if x := O2UnboxableNode(&*g, g.FrameStateValue(fs, k)) {
                 try g.SetFrameStateValue(fs, k, x)
+                unboxed += 1
+            }
+        }
+    }
+    for ni in 0..g.NodeCount() {
+        n := Trunc[u32](ni)
+        if !helios_ir.IsLiveNode(&*g, n) || g.Op(n) != helios_ir.Op.RematObject {
+            continue
+        }
+        for fi in 0..g.InputCount(n) {
+            if x := O2UnboxableNode(&*g, g.Input(n, fi)) {
+                try g.SetInput(n, fi, x)
                 unboxed += 1
             }
         }

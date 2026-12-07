@@ -1,17 +1,10 @@
-// Why: lowers high-level GC write barriers, inline nursery allocation, and JS/fast/IC/
-// shim/runtime call macros in the x86-64 emitter.
-// What: HeliosCluster* relocation IDs, HeliosAllocKind*, and macro emitters for Barrier,
-// AllocInline, DepTest, CallFast, CallStub, CallShim (CallGeneric/CallRuntime), and CallJs.
-// How: expands SATB + generational barriers, fast nursery bump allocation with AllocSlow
-// stack maps, and Win64/SysV argument marshaling while keeping pinned registers intact.
-
-// Helios x86-64 runtime, allocation, write-barrier, and call macro expansions:
-// - `MopX64.Barrier`
-//   - `MopX64.AllocInline` (inline bump-pointer nursery allocation + out-of-line `ShimId.AllocSlow` with `StackMap`)
-//   - `MopX64.CallFast` (direct `CodeRel32` JS-to-JS call + `LowHostEntryBit` fast host call with `StackMap`)
-//   - `MopX64.CallStub` (direct call to compiled `icc` native IC stub with `StackMap` + `IcInterpret` fallback)
-//   - `MopX64.CallShim` (`CallGeneric` with exact `(op, pc)` & `CallRuntime` argument marshaling + `StackMap`)
-//   - `MopX64.CallJs` (default-form `CallJs` + `ConstructJs` with `StackMap`)
+// Helios x86-64 runtime, allocation, write-barrier, and call macro expansions (, engine docs 3.8, 5.6, 5.7, 5.13):
+// - `MopX64.Barrier` (`CT6.2` inline SATB + generational write barrier + `02 BR4` `StoreInit` fast path)
+// - `MopX64.AllocInline` (inline bump-pointer nursery allocation + out-of-line `ShimId.AllocSlow` with `StackMap`)
+// - `MopX64.CallFast` (direct `CodeRel32` JS-to-JS call + `LowHostEntryBit` fast host call with `StackMap`)
+// - `MopX64.CallStub` (direct call to compiled `icc` native IC stub with `StackMap` + `IcInterpret` fallback)
+// - `MopX64.CallShim` (`CallGeneric` with exact `(op, pc)` & `CallRuntime` argument marshaling + `StackMap`)
+// - `MopX64.CallJs` (default-form `CallJs` + `ConstructJs` with `StackMap`)
 
 import helios
 import helios_ir
@@ -50,14 +43,16 @@ export const HeliosClusterConstructJs: u32 = 8
 export const HeliosClusterStoreGlobalRef: u32 = 9
 /// Cluster-table relocation id: generic Spectrum op fallback helper (`Abs64Cluster`).
 export const HeliosClusterGenericOp: u32 = 10
-/// Cluster-table relocation id: general `CallJs` slow-path helper.
+/// Cluster-table relocation id: general `CallJs` slow-path helper (`BoundFunction`/`Proxy`/non-closure; ).
 export const HeliosClusterCallJs: u32 = 11
-/// Cluster-table relocation id: Spectrum `CallRuntime` helper.
+/// Cluster-table relocation id: Spectrum `CallRuntime` helper (`StringConcat`/`StringEq`/`BigInt*`; ).
 export const HeliosClusterCallRuntime: u32 = 12
 /// Cluster-table relocation id: O(1) megamorphic `GetNamed` cache leaf helper (`Abs64Cluster`).
 export const HeliosClusterMegaGet: u32 = 13
 /// Cluster-table relocation id: O(1) megamorphic `SetNamed` cache leaf helper (`Abs64Cluster`).
 export const HeliosClusterMegaSet: u32 = 14
+/// Cluster-table relocation id: direct 3-arg `RegExp.prototype.{exec,test}` C-ABI leaf helper (`Abs64Cluster`).
+export const HeliosClusterRegExpDirect: u32 = 15
 
 const HeliosShapeInstTypeDisp: i32 = Trunc[i32](mem.OffsetOf[trusted.ShapeRecord]("instance_type"))
 const HeliosShapeSlotShift: u8 = 6
@@ -397,13 +392,18 @@ PipeEmitAllocInline(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
         .AllocObject {
             // Fast inline nursery bump (`MachLift` clobbers `ShimCallClobbers`: rax, rcx, rdx, r8, r9, r10 free!).
             shape_id := Trunc[u32](ins.imm)
-            e.MovRM(w64, masm_x64.Gpr.Rdx, masm_x64.Mem.Plus(r15, Trunc[i32](layout.CxShapeTable)))
-            e.MovRI(w32, masm_x64.Gpr.Rcx, Trunc[i32](shape_id & 0x00FF_FFFF))
-            e.ShiftRI(masm_x64.ShiftOp.Shl, w64, masm_x64.Gpr.Rcx, ShapeRecShift)
-            e.AluRR(masm_x64.AluOp.Add, w64, masm_x64.Gpr.Rdx, masm_x64.Gpr.Rcx)
-            e.MovzxRM(w32, masm_x64.Gpr.Rax, masm_x64.Width.W8, masm_x64.Mem.Plus(masm_x64.Gpr.Rdx, ShapeRecInlineCapOff))
-            e.MovzxRM(w32, masm_x64.Gpr.Rcx, masm_x64.Width.W8, masm_x64.Mem.Plus(masm_x64.Gpr.Rdx, ShapeRecInternalWordsOff))
-            e.AluRR(masm_x64.AluOp.Add, w32, masm_x64.Gpr.Rax, masm_x64.Gpr.Rcx)
+            // Bits 32..39 optionally carry compile-time `total_words = u8(inline_cap + internal_words)` (1..=255,
+            // ordinary objects with `internal_words == 0`); `0` falls back to dynamic `CxShapeTable` lookup.
+            const_words := int(Trunc[u32]((ins.imm >> 32) & 0xFF))
+            if const_words == 0 {
+                e.MovRM(w64, masm_x64.Gpr.Rdx, masm_x64.Mem.Plus(r15, Trunc[i32](layout.CxShapeTable)))
+                e.MovRI(w32, masm_x64.Gpr.Rcx, Trunc[i32](shape_id & 0x00FF_FFFF))
+                e.ShiftRI(masm_x64.ShiftOp.Shl, w64, masm_x64.Gpr.Rcx, ShapeRecShift)
+                e.AluRR(masm_x64.AluOp.Add, w64, masm_x64.Gpr.Rdx, masm_x64.Gpr.Rcx)
+                e.MovzxRM(w32, masm_x64.Gpr.Rax, masm_x64.Width.W8, masm_x64.Mem.Plus(masm_x64.Gpr.Rdx, ShapeRecInlineCapOff))
+                e.MovzxRM(w32, masm_x64.Gpr.Rcx, masm_x64.Width.W8, masm_x64.Mem.Plus(masm_x64.Gpr.Rdx, ShapeRecInternalWordsOff))
+                e.AluRR(masm_x64.AluOp.Add, w32, masm_x64.Gpr.Rax, masm_x64.Gpr.Rcx)
+            }
 
             // Bump check: bail to slow path under GC/barrier stress, pending collection, or when `top == 0 || top + size > limit`.
             stress_mask := Trunc[i32](barrier.StressBarrierSlow | halo.StressGcEveryAlloc | halo.StressGcEveryN | halo.StressNurseryEverySafepoint)
@@ -414,7 +414,12 @@ PipeEmitAllocInline(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
             e.MovRM(w64, masm_x64.Gpr.R9, masm_x64.Mem.Plus(r15, Trunc[i32](layout.CxAllocTop)))
             e.TestRR(w64, masm_x64.Gpr.R9, masm_x64.Gpr.R9)
             e.JccRelax(masm_x64.Cond.E, slow)
-            e.Lea(w64, masm_x64.Gpr.R10, masm_x64.Mem.Indexed(masm_x64.Gpr.R9, masm_x64.Gpr.Rax, masm_x64.Scale.S8, Trunc[i32](layout.ObjectHeaderBytes)))
+            if const_words != 0 {
+                alloc_bytes := layout.ObjectHeaderBytes + const_words * layout.FrameWordBytes
+                e.Lea(w64, masm_x64.Gpr.R10, masm_x64.Mem.Plus(masm_x64.Gpr.R9, Trunc[i32](alloc_bytes)))
+            } else {
+                e.Lea(w64, masm_x64.Gpr.R10, masm_x64.Mem.Indexed(masm_x64.Gpr.R9, masm_x64.Gpr.Rax, masm_x64.Scale.S8, Trunc[i32](layout.ObjectHeaderBytes)))
+            }
             e.AluRM(masm_x64.AluOp.Cmp, w64, masm_x64.Gpr.R10, masm_x64.Mem.Plus(r15, Trunc[i32](layout.CxAllocLimit)))
             e.JccRelax(masm_x64.Cond.A, slow)
             e.MovMR(w64, masm_x64.Mem.Plus(r15, Trunc[i32](layout.CxAllocTop)), masm_x64.Gpr.R10)
@@ -426,42 +431,59 @@ PipeEmitAllocInline(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
             e.AluRR(masm_x64.AluOp.Xor, w32, masm_x64.Gpr.Rcx, masm_x64.Gpr.Rcx)
             e.MovMR(w64, masm_x64.Mem.Plus(masm_x64.Gpr.R9, Trunc[i32](layout.ObjElements)), masm_x64.Gpr.Rcx)
             e.MovImm64(masm_x64.Gpr.Rcx, Trunc[i64](word.Undefined))
-            fill_done := e.NewLabel()
-            fill_other := e.NewLabel()
-            fill_loop_prep := e.NewLabel()
-            fill_loop := e.NewLabel()
-            // Fast unrolled path for the default 4-inline-slot object shape (zero loop overhead).
-            e.AluRI(masm_x64.AluOp.Cmp, w32, masm_x64.Gpr.Rax, 4)
-            e.JccRelax(masm_x64.Cond.Ne, fill_other)
-            for k in 0..4 {
-                e.MovMR(w64, masm_x64.Mem.Plus(masm_x64.Gpr.R9, Trunc[i32](layout.ObjectHeaderBytes + k * layout.FrameWordBytes)), masm_x64.Gpr.Rcx)
+            if const_words != 0 {
+                if const_words <= 16 {
+                    // Straight-line unrolled `undefined` initialization: zero `CxShapeTable` loads, zero fill branches!
+                    for k in 0..const_words {
+                        e.MovMR(w64, masm_x64.Mem.Plus(masm_x64.Gpr.R9, Trunc[i32](layout.ObjectHeaderBytes + k * layout.FrameWordBytes)), masm_x64.Gpr.Rcx)
+                    }
+                } else {
+                    const_fill_loop := e.NewLabel()
+                    e.MovRI(w32, masm_x64.Gpr.Rax, Trunc[i32](const_words))
+                    e.Lea(w64, masm_x64.Gpr.Rdx, masm_x64.Mem.Plus(masm_x64.Gpr.R9, Trunc[i32](layout.ObjectHeaderBytes)))
+                    e.Bind(const_fill_loop)
+                    e.MovMR(w64, masm_x64.Mem.At(masm_x64.Gpr.Rdx), masm_x64.Gpr.Rcx)
+                    e.AluRI(masm_x64.AluOp.Add, w64, masm_x64.Gpr.Rdx, Trunc[i32](layout.FrameWordBytes))
+                    e.StepR(masm_x64.StepOp.Dec, w32, masm_x64.Gpr.Rax)
+                    e.JccRelax(masm_x64.Cond.Ne, const_fill_loop)
+                }
+            } else {
+                fill_done := e.NewLabel()
+                fill_other := e.NewLabel()
+                fill_loop_prep := e.NewLabel()
+                fill_loop := e.NewLabel()
+                // Fast unrolled path for the default 4-inline-slot object shape (zero loop overhead).
+                e.AluRI(masm_x64.AluOp.Cmp, w32, masm_x64.Gpr.Rax, 4)
+                e.JccRelax(masm_x64.Cond.Ne, fill_other)
+                for k in 0..4 {
+                    e.MovMR(w64, masm_x64.Mem.Plus(masm_x64.Gpr.R9, Trunc[i32](layout.ObjectHeaderBytes + k * layout.FrameWordBytes)), masm_x64.Gpr.Rcx)
+                }
+                e.JmpRelax(fill_done)
+                e.Bind(fill_other)
+                e.TestRR(w32, masm_x64.Gpr.Rax, masm_x64.Gpr.Rax)
+                e.JccRelax(masm_x64.Cond.E, fill_done)
+                e.AluRI(masm_x64.AluOp.Cmp, w32, masm_x64.Gpr.Rax, 4)
+                e.JccRelax(masm_x64.Cond.A, fill_loop_prep)
+                fill_2 := e.NewLabel()
+                fill_1 := e.NewLabel()
+                e.AluRI(masm_x64.AluOp.Cmp, w32, masm_x64.Gpr.Rax, 2)
+                e.JccRelax(masm_x64.Cond.B, fill_1)
+                e.JccRelax(masm_x64.Cond.E, fill_2)
+                e.MovMR(w64, masm_x64.Mem.Plus(masm_x64.Gpr.R9, Trunc[i32](layout.ObjectHeaderBytes + layout.FrameWordBytes + layout.FrameWordBytes)), masm_x64.Gpr.Rcx)
+                e.Bind(fill_2)
+                e.MovMR(w64, masm_x64.Mem.Plus(masm_x64.Gpr.R9, Trunc[i32](layout.ObjectHeaderBytes + layout.FrameWordBytes)), masm_x64.Gpr.Rcx)
+                e.Bind(fill_1)
+                e.MovMR(w64, masm_x64.Mem.Plus(masm_x64.Gpr.R9, Trunc[i32](layout.ObjectHeaderBytes)), masm_x64.Gpr.Rcx)
+                e.JmpRelax(fill_done)
+                e.Bind(fill_loop_prep)
+                e.Lea(w64, masm_x64.Gpr.Rdx, masm_x64.Mem.Plus(masm_x64.Gpr.R9, Trunc[i32](layout.ObjectHeaderBytes)))
+                e.Bind(fill_loop)
+                e.MovMR(w64, masm_x64.Mem.At(masm_x64.Gpr.Rdx), masm_x64.Gpr.Rcx)
+                e.AluRI(masm_x64.AluOp.Add, w64, masm_x64.Gpr.Rdx, Trunc[i32](layout.FrameWordBytes))
+                e.StepR(masm_x64.StepOp.Dec, w32, masm_x64.Gpr.Rax)
+                e.JccRelax(masm_x64.Cond.Ne, fill_loop)
+                e.Bind(fill_done)
             }
-            e.JmpRelax(fill_done)
-            e.Bind(fill_other)
-            e.TestRR(w32, masm_x64.Gpr.Rax, masm_x64.Gpr.Rax)
-            e.JccRelax(masm_x64.Cond.E, fill_done)
-            e.AluRI(masm_x64.AluOp.Cmp, w32, masm_x64.Gpr.Rax, 4)
-            e.JccRelax(masm_x64.Cond.A, fill_loop_prep)
-            fill_2 := e.NewLabel()
-            fill_1 := e.NewLabel()
-            e.AluRI(masm_x64.AluOp.Cmp, w32, masm_x64.Gpr.Rax, 2)
-            e.JccRelax(masm_x64.Cond.B, fill_1)
-            e.JccRelax(masm_x64.Cond.E, fill_2)
-            slot2_off := Trunc[i32](layout.ObjectHeaderBytes + layout.FrameWordBytes + layout.FrameWordBytes)
-            e.MovMR(w64, masm_x64.Mem.Plus(masm_x64.Gpr.R9, slot2_off), masm_x64.Gpr.Rcx)
-            e.Bind(fill_2)
-            e.MovMR(w64, masm_x64.Mem.Plus(masm_x64.Gpr.R9, Trunc[i32](layout.ObjectHeaderBytes + layout.FrameWordBytes)), masm_x64.Gpr.Rcx)
-            e.Bind(fill_1)
-            e.MovMR(w64, masm_x64.Mem.Plus(masm_x64.Gpr.R9, Trunc[i32](layout.ObjectHeaderBytes)), masm_x64.Gpr.Rcx)
-            e.JmpRelax(fill_done)
-            e.Bind(fill_loop_prep)
-            e.Lea(w64, masm_x64.Gpr.Rdx, masm_x64.Mem.Plus(masm_x64.Gpr.R9, Trunc[i32](layout.ObjectHeaderBytes)))
-            e.Bind(fill_loop)
-            e.MovMR(w64, masm_x64.Mem.At(masm_x64.Gpr.Rdx), masm_x64.Gpr.Rcx)
-            e.AluRI(masm_x64.AluOp.Add, w64, masm_x64.Gpr.Rdx, Trunc[i32](layout.FrameWordBytes))
-            e.StepR(masm_x64.StepOp.Dec, w32, masm_x64.Gpr.Rax)
-            e.JccRelax(masm_x64.Cond.Ne, fill_loop)
-            e.Bind(fill_done)
 
             // Convert `r9` address to cage index `(r9 - r14) >> 3`.
             e.AluRR(masm_x64.AluOp.Sub, w64, masm_x64.Gpr.R9, r14)
@@ -558,7 +580,7 @@ PipeEmitAllocSlow(ctx: mut PipeEmitCtx, al_s: &PipeAllocSlow): layout.CompileErr
     ret := try PipeEmitShimCall(abi, &ctx.frame, mut ctx.code, masm.ShimId.AllocSlow, some(ctx.sentinel_exit))
     ctx.smap_sites.Push(PipeSmapSite(label: ret, inst: al_s.inst)) else { fail helios_ir.LimitError() }
     if al_s.op == helios_ir.Op.AllocCell {
-        // ``: `AllocSlow` may return an old-space cell (`ObjGc & GcBarrier != 0`); write the GC-relocated
+        // : `AllocSlow` may return an old-space cell (`ObjGc & GcBarrier != 0`); write the GC-relocated
         // `init_val` AND invoke non-collecting `BarrierSlow` when storing a reference into a barriered cell!
         r11 := masm_x64.Gpr.R11
         r14 := masm_x64.Gpr.R14
@@ -603,7 +625,7 @@ PipeEmitAllocSlow(ctx: mut PipeEmitCtx, al_s: &PipeAllocSlow): layout.CompileErr
     ctx.code.enc.JmpRelax(al_s.done)
 }
 
-// CT4.7 / the engine specification 3.8: after any call in a dependency-guarded Helios frame, verify our `DepEntry` byte is
+// CT4.7 / 12-jit.md 3.8: after any call in a dependency-guarded Helios frame, verify our `DepEntry` byte is
 // still `DepValid` (using scratch `r11`, preserving call return value in `rax`) and take the lazy exit if invalidated.
 PipeEmitPostCallDepCheck(ctx: mut PipeEmitCtx, ii: u32) {
     if !ctx.opts.dep_entry || !ctx.has_exit_save {
@@ -615,6 +637,83 @@ PipeEmitPostCallDepCheck(ctx: mut PipeEmitCtx, ii: u32) {
     }
     ctx.exit_used[int(desc)] = true
     ctx.frame.DependencyTest(mut ctx.code, ctx.opts.code_index, masm_x64.Gpr.R11, ctx.exit_labels[int(desc)])
+}
+
+// Cycle-safe parallel move of 3 64-bit call arguments into C-ABI registers `PipeAbiArgReg(abi, 1..3)`.
+// Uses scratch `r11` (never an ABI arg register on Win64 or SysV) to break any register cycle; emits 0 moves
+// when `mach_lift` has already placed all 3 operands in their target registers.
+PipeEmitDirectCallArgs3(
+    e: mut masm_x64.Enc,
+    f: &helios_ir.MachFunc,
+    abi: helios_ir.Abi,
+    locs: [3]helios_ir.Location,
+): layout.CompileError!void {
+    w64 := masm_x64.Width.W64
+    r11 := masm_x64.Gpr.R11
+    dst: [3]masm_x64.Gpr = [PipeAbiArgReg(abi, 1), PipeAbiArgReg(abi, 2), PipeAbiArgReg(abi, 3)]
+    var src_is_gpr: [3]bool = [false, false, false]
+    var src_gpr: [3]masm_x64.Gpr = [r11, r11, r11]
+    var done: [3]bool = [false, false, false]
+
+    for i in 0..3 {
+        if locs[i].kind == helios_ir.LocKind.Gpr {
+            g := PipeMasmGpr(locs[i].Gpr())
+            if g == dst[i] {
+                done[i] = true
+            } else {
+                src_is_gpr[i] = true
+                src_gpr[i] = g
+            }
+        }
+    }
+
+    for _ in 0..6 {
+        var moved := false
+        for i in 0..3 {
+            if done[i] || !src_is_gpr[i] {
+                continue
+            }
+            var clobbers_pending := false
+            for j in 0..3 {
+                if !done[j] && src_is_gpr[j] && src_gpr[j] == dst[i] {
+                    clobbers_pending = true
+                    break
+                }
+            }
+            if !clobbers_pending {
+                e.MovRR(w64, dst[i], src_gpr[i])
+                done[i] = true
+                moved = true
+                break
+            }
+        }
+        if moved {
+            continue
+        }
+        var broke_cycle := false
+        for i in 0..3 {
+            if !done[i] && src_is_gpr[i] {
+                saved := src_gpr[i]
+                e.MovRR(w64, r11, saved)
+                for j in 0..3 {
+                    if !done[j] && src_is_gpr[j] && src_gpr[j] == saved {
+                        src_gpr[j] = r11
+                    }
+                }
+                broke_cycle = true
+                break
+            }
+        }
+        if !broke_cycle {
+            break
+        }
+    }
+
+    for i in 0..3 {
+        if !done[i] {
+            try PipeLoadGpr(e, f, dst[i], locs[i], w64)
+        }
+    }
 }
 
 // ---- CallFast (LowHostEntryBit fast host call with StackMap; non-host JS CallFast fails closed per ) ----
@@ -631,27 +730,39 @@ PipeEmitCallFast(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
         ctx.code.enc.Vzeroupper()
     }
     if !helios.LowIsHostEntry(ins.imm) {
-        // ``: Helios fast-entry prologues (`FastArgGpr`) are not yet emitted; fail closed so enabling
+        // : Helios fast-entry prologues (`FastArgGpr`) are not yet emitted; fail closed so enabling
         // `js_fast` cannot silently jump into a default-entry prologue with mismatched calling convention.
         fail helios_ir.UnsupportedError()
     }
-    // Bound host `fast_ok` call (06 B1/B3): stage `(callee, this, args...)` and invoke host fast table directly!
+    // Bound host `fast_ok` call (06 B1/B3): direct 3-arg RegExp leaf passes `(cx, callee, this, arg0)` in
+    // C-ABI registers with zero stack staging ; other host fast calls stage `(callee, this, args...)`.
     host_idx := Trunc[u32](ins.imm & ~helios.LowHostEntryBit)
-    for k in 0..nins {
-        slot_off := ctx.js_call_off + k * layout.FrameWordBytes
-        try PipeEmitStoreWordToSlot(mut ctx.code.enc, f, al.OperandLoc(f, ii, k), slot_off)
-    }
     abi := ctx.opts.abi
     ret := ctx.code.enc.NewLabel()
-    ctx.code.enc.MovMR(masm_x64.Width.W64, masm_x64.Mem.Plus(masm_x64.Gpr.R15, Trunc[i32](layout.CxExitFp)), masm_x64.Gpr.Rbp)
-    ctx.code.enc.Lea(masm_x64.Width.W64, masm_x64.Gpr.Rax, masm_x64.Mem.Rip(ret))
-    ctx.code.enc.MovMR(masm_x64.Width.W64, masm_x64.Mem.Plus(masm_x64.Gpr.R15, Trunc[i32](layout.CxExitPc)), masm_x64.Gpr.Rax)
-    ctx.code.enc.MovRR(masm_x64.Width.W64, PipeAbiArgReg(abi, 0), masm_x64.Gpr.R15)
-    ctx.code.enc.MovRI(masm_x64.Width.W32, PipeAbiArgReg(abi, 1), Trunc[i32](host_idx))
-    ctx.code.enc.Lea(masm_x64.Width.W64, PipeAbiArgReg(abi, 2), masm_x64.Mem.Plus(masm_x64.Gpr.Rbp, Trunc[i32](ctx.js_call_off)))
-    ctx.code.enc.MovRI(masm_x64.Width.W32, PipeAbiArgReg(abi, 3), Trunc[i32](nins))
-    tbl := ctx.code.enc.Abs64(masm_x64.RelocKind.Abs64Cluster, HeliosClusterHostFastTable)
-    ctx.code.CallM(masm_x64.Mem.Rip(tbl))
+    if host_idx == helios.LowHostRegExpDirect && nins == 3 {
+        locs: [3]helios_ir.Location = [al.OperandLoc(f, ii, 0), al.OperandLoc(f, ii, 1), al.OperandLoc(f, ii, 2)]
+        try PipeEmitDirectCallArgs3(mut ctx.code.enc, f, abi, locs)
+        ctx.code.enc.MovMR(masm_x64.Width.W64, masm_x64.Mem.Plus(masm_x64.Gpr.R15, Trunc[i32](layout.CxExitFp)), masm_x64.Gpr.Rbp)
+        ctx.code.enc.Lea(masm_x64.Width.W64, masm_x64.Gpr.Rax, masm_x64.Mem.Rip(ret))
+        ctx.code.enc.MovMR(masm_x64.Width.W64, masm_x64.Mem.Plus(masm_x64.Gpr.R15, Trunc[i32](layout.CxExitPc)), masm_x64.Gpr.Rax)
+        ctx.code.enc.MovRR(masm_x64.Width.W64, PipeAbiArgReg(abi, 0), masm_x64.Gpr.R15)
+        rx_slot := ctx.code.enc.Abs64(masm_x64.RelocKind.Abs64Cluster, HeliosClusterRegExpDirect)
+        ctx.code.CallM(masm_x64.Mem.Rip(rx_slot))
+    } else {
+        for k in 0..nins {
+            slot_off := ctx.js_call_off + k * layout.FrameWordBytes
+            try PipeEmitStoreWordToSlot(mut ctx.code.enc, f, al.OperandLoc(f, ii, k), slot_off)
+        }
+        ctx.code.enc.MovMR(masm_x64.Width.W64, masm_x64.Mem.Plus(masm_x64.Gpr.R15, Trunc[i32](layout.CxExitFp)), masm_x64.Gpr.Rbp)
+        ctx.code.enc.Lea(masm_x64.Width.W64, masm_x64.Gpr.Rax, masm_x64.Mem.Rip(ret))
+        ctx.code.enc.MovMR(masm_x64.Width.W64, masm_x64.Mem.Plus(masm_x64.Gpr.R15, Trunc[i32](layout.CxExitPc)), masm_x64.Gpr.Rax)
+        ctx.code.enc.MovRR(masm_x64.Width.W64, PipeAbiArgReg(abi, 0), masm_x64.Gpr.R15)
+        ctx.code.enc.MovRI(masm_x64.Width.W32, PipeAbiArgReg(abi, 1), Trunc[i32](host_idx))
+        ctx.code.enc.Lea(masm_x64.Width.W64, PipeAbiArgReg(abi, 2), masm_x64.Mem.Plus(masm_x64.Gpr.Rbp, Trunc[i32](ctx.js_call_off)))
+        ctx.code.enc.MovRI(masm_x64.Width.W32, PipeAbiArgReg(abi, 3), Trunc[i32](nins))
+        tbl := ctx.code.enc.Abs64(masm_x64.RelocKind.Abs64Cluster, HeliosClusterHostFastTable)
+        ctx.code.CallM(masm_x64.Mem.Rip(tbl))
+    }
     ctx.code.enc.Bind(ret)
     if (ctx.g.NodeAt(ins.node).flags & helios_ir.CallMayCollect) != 0 {
         ctx.smap_sites.Push(PipeSmapSite(label: ret, inst: ii)) else { fail helios_ir.LimitError() }
@@ -676,7 +787,7 @@ PipeEmitCallStub(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
     if ctx.uses_ymm {
         ctx.code.enc.Vzeroupper()
     }
-    // Fast O(1) megamorphic property cache leaf dispatch (`O12B`, bit 7 in high word set by `LowRayProp`).
+    // Fast O(1) megamorphic property cache leaf dispatch (, bit 7 in high word set by `LowRayProp`).
     hi_stub := Trunc[u32](ins.imm >> 32)
     if (hi_stub & 0x80) != 0 {
         key_atom := Trunc[u32](ins.imm & 0xFFFF_FFFF)
@@ -690,7 +801,7 @@ PipeEmitCallStub(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
             return
         }
     }
-    // ``: stage IR inputs cleanly and invoke `HeliosClusterGenericOp(cx, (0xFFFF_FFFF<<32)|fs_off, stage_ptr, nins)`
+    // : stage IR inputs cleanly and invoke `HeliosClusterGenericOp(cx, (0xFFFF_FFFF<<32)|fs_off, stage_ptr, nins)`
     // with real `smap_words` and sentinel handling (eliminating OOB stub-table reads and mismatched `icc` ABI).
     for k in 0..nins {
         slot_off := ctx.js_call_off + k * layout.FrameWordBytes
@@ -742,7 +853,7 @@ PipeEmitCallShim(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
             fs_off = ctx.g.FrameStateAt(ins.state).offset
         }
         op32 := Trunc[u32](ins.imm)
-        // `` + `O12B`: fast path for non-configurable, writable, non-accessor `Mutable` `SetGlobal` sites:
+        // + : fast path for non-configurable, writable, non-accessor `Mutable` `SetGlobal` sites:
         // inline store for non-ref values when not marking, and direct `HeliosClusterStoreGlobalRef` for heap refs
         // or active marking (skipping `HeliosClusterGenericOp` / `args_only` promotion / bytecode re-decode!).
         var fast_gs: ?PipeGlobalSetFast = none
@@ -837,7 +948,7 @@ PipeEmitCallShim(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
     // `CallRuntime`: `OsrRtValidate` invokes `ShimId.Validate` directly (no sentinel exit: `OsrBuildDepTest`
     // tests `TagTest(Sentinel)` on `rax`); all Spectrum `sem.RtEffects` helpers (`StringConcat`, `StringEq`,
     // `StringNe`, `StringCompare`, `BigInt*`) invoke `HeliosClusterCallRuntime(cx, arg0, arg1, rt_idx)` with
-    // `arg0`/`arg1` already placed in `ShimArgGpr(abi, 1..2)` by `mach_lift`.
+    // `arg0`/`arg1` already placed in `ShimArgGpr(abi, 1..2)` by `mach_lift` .
     if ins.imm == helios.OsrRtValidate {
         ret := try PipeEmitShimCall(abi, &ctx.frame, mut ctx.code, masm.ShimId.Validate, none)
         ctx.smap_sites.Push(PipeSmapSite(label: ret, inst: ii)) else { fail helios_ir.LimitError() }
@@ -924,7 +1035,7 @@ PipeEmitCallJs(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
     this_off := callee_off + layout.FrameWordBytes
     args_off := this_off + layout.FrameWordBytes
 
-    // Inline callee guard: fast-path `CallJs` ONLY for non-zero same-realm Object cells whose
+    // Inline callee guard : fast-path `CallJs` ONLY for non-zero same-realm Object cells whose
     // `instance_type` is in `[InstanceFunction..InstanceMethodFunction]` (3..5), excluding `BoundFunction`,
     // `Proxy`, `ClassConstructor`, `Generator`/`Async`, cross-realm closures, and non-callables.
     slow_call := ctx.code.enc.NewLabel()

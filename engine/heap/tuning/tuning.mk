@@ -1,37 +1,37 @@
-// Why: heap policy defaults (nursery sizing, survival thresholds, overflow cap, and testing intervals) need one central home.
-// What: `Layer`, `NurseryStartBlocks`, `NurseryDefaultBlocks`, `NurseryMinBlocks`, `NurseryMaxBlocks`, `NurseryGrowSurvivalPerMille`, `NurseryShrinkSurvivalPerMille`, `NurseryOverflowFactor`, `GcEveryNAllocations`, and `SharedMemUseAtomicBaseline`.
-// How: exports target tuning constants used by Halo allocation, collection heuristics, and shared-memory dispatch.
+// oct_heap's tuning constants . Every number here is a target (AGENTS.md rule 12), not a measurement.
 
 /// Layer witness for workspace dependency checks.
 export Layer(): int {
     return 1
 }
 
-/// Initial nursery size for a new agent, in 32 KiB blocks.
-export const NurseryStartBlocks: u32 = 8
+/// NU1: a new agent's nursery, in 32 KiB blocks (2 MiB; blocks are acquired lazily by `Nursery.Refill`).
+export const NurseryStartBlocks: u32 = 64
 
-/// Default nursery size the adaptive policy grows toward (1 MiB).
-export const NurseryDefaultBlocks: u32 = 32
+/// NU1: the default nursery size the adaptation grows toward (2 MiB).
+export const NurseryDefaultBlocks: u32 = 64
 
-/// Minimum nursery size, in 32 KiB blocks.
+/// NU1: the least nursery size.
 export const NurseryMinBlocks: u32 = 8
 
-/// Maximum nursery size, in 32 KiB blocks (16 MiB).
+/// NU1: the largest nursery size (16 MiB, NU5's cap).
 export const NurseryMaxBlocks: u32 = 512
 
-/// Survival ratio (per-mille) above which a nursery collection doubles the nursery (10%).
+/// NU1: a collection whose survivors exceed this per-mille of the nursery's bytes doubles the nursery (10%).
 export const NurseryGrowSurvivalPerMille: u64 = 100
 
-/// Survival ratio (per-mille) below which a nursery past default halves its size (1%).
+/// NU1: a collection whose survivors stay under this per-mille of a nursery past its default halves it (1%).
 export const NurseryShrinkSurvivalPerMille: u64 = 10
 
-/// Nursery overflow cap: allocations reached from Mk code take fresh nursery blocks up to this multiple of
-/// capacity before routing small and medium cells to old space until the frame loop collects.
+/// 's overflow cap: an allocation reached from Mk code keeps taking fresh nursery blocks past the capacity until the
+/// nursery holds this many times its capacity; past it, small and medium cells go to old space until the frame loop
+/// collects (02 AL3).
 export const NurseryOverflowFactor: u32 = 2
 
-/// Number of allocations between two forced nursery collections in `gc-every-n` stress mode.
+/// HV2's `gc-every-n`: the allocations between two forced nursery collections.
 export const GcEveryNAllocations: u32 = 64
 
-/// Comparison switch: when true, routes `oct_heap.shared_mem` 32-bit accessors through `Atomic[u32]`;
-/// the shipping default is `false` (using `std.atomic.SharedBytes`).
+/// / L6-26 (04-agents.md 14.3, A31's one exception): when true, routes `oct_heap.shared_mem`'s 32-bit
+/// accessors through `Atomic[u32]` as the baseline for L6-26's 1.5x measurement alone; the shipping default is
+/// `false` ('s assembly stubs).
 export const SharedMemUseAtomicBaseline: bool = false

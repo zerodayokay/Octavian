@@ -1,6 +1,6 @@
-// Why: Compiles quantifiers into compact counter-register loops and greedy `OpStar` runs for the backtracker.
-// What: Internal `Comp.Loop`, `Comp.Star`, and loop/star metadata pool layout constants.
-// How: Avoids unrolling large counted quantifiers (`a{1000}`), tracks empty-iteration marks per ECMA-262 22.2.2.3.1, and lowers single-unit unbounded greedy repeats to `OpStar`.
+// Quantifiers in the backtracker's program (22.2.2.3.1 RepeatMatcher): a loop over a counter register, never
+// unrolled, so `a{1000}` costs one body; a greedy repetition of one unit moving forward is one `OpStar`, which takes as
+// many units as it can and gives them back one at a time.
 
 import oct_front.prism.regexp
 
@@ -43,8 +43,27 @@ Comp.Loop(mut self, n: regexp.RegNode, m: Mods): OutOfMemory!void {
     if greedy && !m.back && try self.Star(n, m) {
         return
     }
+    nullable := self.t.Nullable(child, self.flags.unicode_sets)
+    // Optional non-nullable atom (`{0,1}` / `?` / `??`, e.g. `(?::(\d+))?`, `(\/[^\s]*)?`):
+    // RepeatMatcher (22.2.2.3.1 step 2.a) only fails an empty match when the body can match zero units;
+    // when `!nullable && !unicode_sets` (excluding `/v` `\q{}` empty class strings), the body is guaranteed
+    // to consume >= 1 unit and cannot loop, so a single `OpSplit` preserves exact greedy/lazy & capture semantics
+    // with zero counter/mark registers and zero `OpCntInit`/`OpLoop`/`OpLoopEnd` stack frames.
+    if !unbounded && n.aux_a == 0 && n.aux_b == 1 && !nullable && !self.flags.unicode_sets {
+        split := try self.Emit(OpSplit, 0, 0, 0)
+        body_pc := self.Pc()
+        try self.Node(child, m)
+        after_pc := self.Pc()
+        if greedy {
+            self.insts[Cast[int](split)].x = body_pc
+            self.insts[Cast[int](split)].y = after_pc
+        } else {
+            self.insts[Cast[int](split)].x = after_pc
+            self.insts[Cast[int](split)].y = body_pc
+        }
+        return
+    }
     slots := self.t.SlotsIn(child)
-    nullable := self.t.Nullable(child)
     cnt := self.Reg()
     mark := if nullable { self.Reg() } else { 0 }
     try self.Next(OpCntInit, cnt, 0)

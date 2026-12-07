@@ -1,8 +1,5 @@
-// Why: verifies the machine-IR types and Helios O1 lift invariants across register
-// sets, locations, recipes, MachFunc builders, MachAlloc, MachText, and MachLift.
-// What: 7 unit tests covering Win64/SysV clobber sets, recipes, builder error checks,
-// allocation range validation, lifted constraints, stack-arg spills, and textual dumps.
-// How: constructs representative graphs and machine functions and checks all invariants.
+// Tests of the machine form's seam types (L7-02, R6; engine docs 5.9, 5.12, 5.13): the register file's sets,
+// locations, recipes, the machine-function builder and O1's lift.
 
 test "R6 register file: allocatable, scratch, pinned and callee-saved sets follow 5.12, L-181 and CT2" {
     al := AllocatableRegs()
@@ -22,11 +19,11 @@ test "R6 register file: allocatable, scratch, pinned and callee-saved sets follo
     Assert(w.Gprs().Count() == 5 && w.Xmms().Count() == 9 && w.HasGpr(Gpr.Rsi) && !w.HasXmm(5) && w.HasXmm(6))
     Assert(s.Gprs().Count() == 3 && s.Xmms().IsEmpty() && !s.HasGpr(Gpr.Rsi) && s.HasGpr(Gpr.R13))
     Assert(al.Covers(w) && al.Covers(s) && w.Covers(s))
-    // A JS call clobbers everything allocatable; a shim call clobbers what the ABI does not preserve.
+    // A JS call clobbers everything allocatable (J18); a shim call what the ABI does not keep.
     Assert(JsCallClobbers().Covers(al))
     Assert(ShimCallClobbers(Abi.Win64).Intersect(w).IsEmpty() && ShimCallClobbers(Abi.Win64).HasGpr(Gpr.Rax))
     Assert(ShimCallClobbers(Abi.SysV).HasGpr(Gpr.Rsi) && ShimCallClobbers(Abi.SysV).HasXmm(6))
-    // Argument registers for C-ABI shims and native fast calls.
+    // Argument registers (3.8, 5.6).
     Assert((ShimArgGpr(Abi.Win64, 0) else { Gpr.Rsp }) == Gpr.Rcx && ShimArgGpr(Abi.Win64, 4).IsNone())
     Assert((ShimArgGpr(Abi.SysV, 0) else { Gpr.Rsp }) == Gpr.Rdi && (ShimArgGpr(Abi.SysV, 5) else { Gpr.Rsp }) == Gpr.R9)
     Assert((FastArgGpr(0) else { Gpr.Rsp }) == Gpr.R10 && (FastArgGpr(1) else { Gpr.Rsp }) == Gpr.Rdi && FastArgGpr(7).IsNone())
@@ -41,7 +38,7 @@ test "R6 locations and recipes: forms per representation, J27 by type, no recipe
     Assert(rax.IsReg() && x.IsReg() && !s.IsReg() && Location.None().IsNone())
     Assert(rax.Regs().HasGpr(Gpr.Rax) && x.Regs().HasXmm(3) && s.Regs().IsEmpty())
     Assert(SlotClosure == -3 && SlotFirstSpill < SlotClosure)
-    // The recipe of each representation in every storage kind.
+    // The recipe of each representation where it lives (5.9's table).
     tagged := Recipe.FromLocation(s, Rep.Tagged, TagKind.Object) else { Recipe.Constant(0) }
     Assert(tagged.tag == RecipeTag.Slot && tagged.at == -5)
     ri := Recipe.FromLocation(rax, Rep.Int32, TagKind.Object) else { Recipe.Constant(0) }
@@ -58,7 +55,7 @@ test "R6 locations and recipes: forms per representation, J27 by type, no recipe
     Assert(Recipe.FromLocation(s, Rep.Addr, TagKind.Object).IsNone() && Recipe.FromLocation(s, Rep.Word64, TagKind.Object).IsNone())
     Assert(Recipe.FromLocation(x, Rep.Vec, TagKind.Object).IsNone())
     Assert(Recipe.FromLocation(s, Rep.Index32, TagKind.Int32).IsNone())
-    // An Xmm recipe names xmm0..xmm14 (low 64 bits) and never scratch xmm15 or wider YMM.
+    // J27: an Xmm recipe names xmm0..xmm14 (the low 64 bits) and nothing wider; xmm15, the scratch, holds no value.
     for r in 0..32 {
         xr := Recipe.FromLocation(Location.InXmm(Trunc[u8](r)), Rep.Float64, TagKind.Object) else { Recipe.Constant(0) }
         Assert(if (r & 15) == 15 { xr.tag == RecipeTag.Const } else { xr.tag == RecipeTag.Xmm && xr.reg < 15 })
@@ -264,4 +261,50 @@ test "HI1 machine form: the C argument after the Win64 register arguments is a l
     ops := f.Operands(1)
     Assert(ops.Len() == 5 && ops[3].vreg == p && ops[3].kind == OperandKind.Use)
     Assert(ops[3].constraint == Constraint.Stack && ops[3].pos == OperandPos.Late)
+}
+
+test "W4A MachLift: remat_seen handles >32 (up to 64) virtual RematObject nodes in one FrameState" (sys: &System) {
+    var arena := try Arena.New(sys.heap)
+    defer arena.Free()
+    a := &arena
+    var g := Graph.New(a)
+    b := try g.AddBlock()
+    p := try g.AddImm(b, Op.Param, Rep.Tagged, ParamArg0, NoInputs)
+    p_argc := try g.AddImm(b, Op.Param, Rep.Word64, ParamArgc, NoInputs)
+    k := try g.AddImm(b, Op.ConstInt32, Rep.Int32, 7, NoInputs)
+    // Build 40 distinct virtual RematObjects each carrying field `k` plus a shared leaf `p` on object #39.
+    var fs_vals := List[NodeId].New(a)
+    fs_vals.Push(p) else { fail MachOom() }
+    fs_vals.Push(p_argc) else { fail MachOom() }
+    fs_vals.Push(p) else { fail MachOom() }
+    fs_vals.Push(p) else { fail MachOom() }
+    var last_remat := NoNode
+    for idx in 0..40 {
+        f_val := if idx == 39 { p } else { k }
+        ro := try g.AddImm(NoBlock, Op.RematObject, Rep.Tagged, Trunc[u64](100 + idx), [f_val][..])
+        fs_vals.Push(ro) else { fail MachOom() }
+        last_remat = ro
+    }
+    fs := try g.InternFrameState(0, 12, NoFrameState, NoReg, fs_vals.Items())
+    tt := try g.AddImm(b, Op.TagTest, Rep.Bit, u64(u8(TagKind.Int32)), [p][..])
+    grd := try g.Add(b, Op.Guard, Rep.None, [tt][..])
+    try g.SetFrameState(grd, fs)
+    _ = try g.SetReturn(b, p)
+    f := try MachLift(&g, [b][..], Abi.Win64, a)
+    // Find lifted Guard instruction: it must include all 40 RematObject field leaves (including object #39's `p`!)
+    // BEFORE the 44 FrameState operands (`1 input + 40 remat leaves + 44 fs values = 85 operands`).
+    var guard_ops := -1
+    var saw_last := false
+    for ii in 0..f.InstCount() {
+        i := Trunc[u32](ii)
+        if f.InstAt(i).node == grd {
+            ops := f.Operands(i)
+            guard_ops = ops.Len()
+            // Operand 40 (1 + 39) is the leaf field of virtual object #39 (`p`), proving `remat_seen` did not truncate at 32.
+            if ops.Len() > 40 && ops[40].vreg == p && ops[ops.Len() - 1].vreg == last_remat {
+                saw_last = true
+            }
+        }
+    }
+    Assert(guard_ops == 85 && saw_last)
 }
