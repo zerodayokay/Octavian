@@ -8,7 +8,6 @@
 import oct_heap.cage
 import oct_heap.word
 import oct_object.cell
-import oct_object.closure
 import oct_object.elements
 import oct_object.realm
 import oct_object.shape
@@ -79,19 +78,17 @@ NewPromiseWithPrototype(env: mut Env, key: u64, owner: u32): vm.Error!u32 {
         sid = try env.ss.GetOrCreateRootShape(env.agent, shape.MakeRootShapeKey(cell.InstancePromise, key, 0, Trunc[u8](PromiseWords), env.realm.Subspace(), owner))
         if cache { env.jobs.builtin_shapes.promise = sid }
     }
-    rec := env.ss.GetShape(sid)
+    // The fixed layout has no inline properties. Initialize word 1,
+    // the pending state, undefined result and empty list in a single
+    // checked span. None of these fields points into the heap yet.
+    size := PromiseCellBytes()
     var h := HeapOf(mut *env.s)
-    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots)
-    // 4. [[PromiseState]] pending. 5-6. Both reaction lists empty. 7. [[PromiseIsHandled]] false.
-    if !h.StoreRaw64(o.idx, o.size, OffPromiseState, u64(PromisePending)) {
+    idx := try h.Alloc(size, sid, elements.KindPackedInt32)
+    init := [u64(0), u64(PromisePending), word.Undefined, u64(0)]
+    if !h.Blocks().CellInitWords(h.Cage(), idx, size, cage.CellHeaderBytes, &init) {
         fail vm.RangeError
     }
-    if !h.InitValue(o.idx, o.size, OffPromiseResult, word.Undefined) ||
-        !h.InitRef32(o.idx, o.size, OffPromiseHeadRef, 0) ||
-        !h.InitRef32(o.idx, o.size, OffPromiseTailRef, 0) {
-        fail vm.RangeError
-    }
-    return o.idx
+    return idx
 }
 
 /// NewPromiseCell as a value word, or EXC with an internal error pending (G1).
@@ -229,10 +226,25 @@ RejectPromise(env: mut Env, p: u32, reason: word.Value): word.Value {
     return SettlePromise(env, p, PromiseRejected, reason)
 }
 
+StorePromiseResult(env: mut Env, p: u32, result: word.Value): bool {
+    var heap := HeapOf(mut *env.s)
+    return heap.StoreValue(p, PromiseCellBytes(), OffPromiseResult, result)
+}
+
 SettlePromise(env: mut Env, p: u32, state: u32, result: word.Value): word.Value {
-    // The hot path has no jobs. Its host callback, if any, is the last use of the promise.
-    if env.s.bt.CellLoadRef32(env.s.c, p, PromiseCellBytes(), OffPromiseHeadRef) == 0 {
-        if !Settle(env, p, state, result) {
+    // A pending promise without a reaction has a zero tail and an
+    // undefined result. Only write fields that change, preserving the
+    // handled bit and the ordinary barrier on every result reference.
+    size := PromiseCellBytes()
+    promise := env.s.bt.ReadCell(env.s.c, p, size) else {
+        return InternalIn(env)
+    }
+    if promise.U32(OffPromiseHeadRef) == 0 {
+        bits := (promise.U32(OffPromiseState) & PromiseHandledBit) | state
+        if result != word.Undefined && !StorePromiseResult(env, p, result) {
+            return InternalIn(env)
+        }
+        if !env.s.bt.CellStoreRef32(env.s.c, p, size, OffPromiseState, bits) {
             return InternalIn(env)
         }
         TrackSettled(env, p, state)
