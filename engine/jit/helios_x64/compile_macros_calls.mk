@@ -222,7 +222,7 @@ PipeEmitCallStub(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
     if ins.state != helios_ir.NoFrameState {
         pc = ctx.g.FrameStateAt(ins.state).offset
     }
-    resolved_pc := PipeResolveInsPc(&*ctx, 0xFFFF_FFFF, pc)
+    resolved_pc := DirectPc(SiteAt(ctx.bytecode_sites, AnySiteOp, pc), pc)
     packed_fb := (u64(0xFFFF_FFFF) << 32) | u64(resolved_pc)
     ret_fb := ctx.code.enc.NewLabel()
     ctx.code.enc.MovMR(w64, masm_x64.Mem.Plus(masm_x64.Gpr.R15, Trunc[i32](layout.CxExitFp)), masm_x64.Gpr.Rbp)
@@ -239,21 +239,6 @@ PipeEmitCallStub(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
     ctx.need_sentinel = true
     ctx.frame.SentinelTest(mut ctx.code, ctx.sentinel_exit)
     PipeEmitPostCallDepCheck(ctx, ii)
-}
-
-// The module-binding slot of the `LdModuleVar` that `PipeResolveInsPc` resolves `fs_off` to, recorded at tier-up
-//; none when the site was not recorded, which keeps the generic leaf.
-PipeModuleVarSite(ctx: &PipeEmitCtx, op32: u32, fs_off: u32): ?PipeGlobalSetFast {
-    resolved := PipeResolveInsPc(ctx, op32, fs_off)
-    if (resolved & 0x8000_0000) == 0 {
-        return none
-    }
-    for gs in ctx.global_sets {
-        if gs.op_code == op32 && (gs.ins_pc | 0x8000_0000) == resolved && gs.slot != 0xFFFF_FFFF {
-            return some(gs)
-        }
-    }
-    return none
 }
 
 // a live module-binding read calls `HeliosClusterLdModuleVar(cx, (slot << 32) | resolved_pc)`, which
@@ -302,8 +287,10 @@ PipeEmitCallShim(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
             fs_off = ctx.g.FrameStateAt(ins.state).offset
         }
         op32 := Trunc[u32](ins.imm)
+        site := SiteAt(ctx.bytecode_sites, op32, fs_off)
+        resolved_off := DirectPc(site, fs_off)
         if nins == 0 && op32 == u32(ops.OpCode(ops.Op.LdModuleVar)) {
-            if mv := PipeModuleVarSite(&*ctx, op32, fs_off) {
+            if mv := SlottedSite(site) {
                 if mv.has_fold {
                     // an initialized module-owned `const` primitive never changes again (no throw, no
                     // safepoint, no allocation), so its read is the constant word itself, left in `rax` as the call's
@@ -311,22 +298,14 @@ PipeEmitCallShim(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
                     ctx.code.enc.MovImm64(masm_x64.Gpr.Rax, Trunc[i64](mv.fold))
                     return
                 }
-                try PipeEmitLdModuleVar(ctx, ii, mv.slot, PipeResolveInsPc(&*ctx, op32, fs_off))
+                try PipeEmitLdModuleVar(ctx, ii, mv.slot, resolved_off)
                 return
             }
         }
         // `[B-11]` + `O12B`: fast path for non-configurable, writable, non-accessor `Mutable` `SetGlobal` sites:
         // inline store for non-ref values when not marking, and direct `HeliosClusterStoreGlobalRef` for heap refs
         // or active marking (skipping `HeliosClusterGenericOp` / `args_only` promotion / bytecode re-decode!).
-        var fast_gs: ?PipeGlobalSetFast = none
-        if nins == 1 {
-            for gs in ctx.global_sets {
-                if gs.slot != 0xFFFF_FFFF && gs.op_code == op32 && (fs_off == gs.next_pc || fs_off == gs.ins_pc) {
-                    fast_gs = some(gs)
-                    break
-                }
-            }
-        }
+        fast_gs := if nins == 1 { SlottedSite(site) } else { none }
         slow_gen := ctx.code.enc.NewLabel()
         done_gen := ctx.code.enc.NewLabel()
         if gs := fast_gs {
@@ -388,7 +367,6 @@ PipeEmitCallShim(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
             ctx.code.enc.JmpRelax(done_gen)
             ctx.code.enc.Bind(slow_gen)
         }
-        resolved_off := PipeResolveInsPc(&*ctx, op32, fs_off)
         packed := (u64(op32) << 32) | u64(resolved_off)
         ctx.need_sentinel = true
         ret := ctx.code.enc.NewLabel()
@@ -463,7 +441,7 @@ PipeEmitCallJs(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
     var call_pc: u32 = 0
     if ins.state != helios_ir.NoFrameState {
         offset := ctx.g.FrameStateAt(ins.state).offset
-        call_pc = PipeResolveInsPc(&*ctx, 0xFFFF_FFFF, offset) & 0x7FFF_FFFF
+        call_pc = if site := SiteAt(ctx.bytecode_sites, AnySiteOp, offset) { site.ins_pc } else { offset }
     }
     op := ctx.g.Op(ins.node)
     if op != helios_ir.Op.CallJs && op != helios_ir.Op.ConstructJs {

@@ -424,8 +424,8 @@ ResolveLiveWasmExportFnIndex(env: &runtime.Env): u32 {
 // plus `(op_code, ins_pc, next_pc)` entries (`slot: 0xFFFF_FFFF`) so `HeliosLeafGenericOp` decodes in O(1) (`[B-11]`, `O12B`),
 // and each `LdModuleVar`'s binding slot so Helios reads it through `HeliosLeafLdModuleVar`, or as a
 // constant when it is an initialized module-owned `const` primitive.
-CollectMutableGlobalSets(a: &Arena, env: &runtime.Env, fn_index: u32, rec: &lumen.CodeRecord): []helios_x64.PipeGlobalSetFast from a {
-    var out := List[helios_x64.PipeGlobalSetFast].New(a)
+CollectBytecodeSites(a: &Arena, env: &runtime.Env, fn_index: u32, rec: &lumen.CodeRecord): []helios_x64.BytecodeSite from a {
+    var out := List[helios_x64.BytecodeSite].New(a)
     realm_addr := u64(env.s.agent_cx.realm)
     if realm_addr == 0 {
         return out.Done()[..]
@@ -448,7 +448,7 @@ CollectMutableGlobalSets(a: &Arena, env: &runtime.Env, fn_index: u32, rec: &lume
                             writable := (c.attrs & shape.AttrWritable) != 0
                             accessor := (c.attrs & shape.AttrAccessor) != 0
                             if c.state == protector.GlobalCellState.Mutable && writable && !accessor && !c.deleted {
-                                out.Push(helios_x64.PipeGlobalSetFast(
+                                out.Push(helios_x64.BytecodeSite(
                                     op_code: set_op,
                                     ins_pc: pc,
                                     next_pc: next_pc,
@@ -466,7 +466,7 @@ CollectMutableGlobalSets(a: &Arena, env: &runtime.Env, fn_index: u32, rec: &lume
                             writable := (c.attrs & shape.AttrWritable) != 0
                             accessor := (c.attrs & shape.AttrAccessor) != 0
                             if c.state == protector.GlobalCellState.Mutable && non_cfg && writable && !accessor && !c.deleted {
-                                out.Push(helios_x64.PipeGlobalSetFast(
+                                out.Push(helios_x64.BytecodeSite(
                                     op_code: set_op,
                                     ins_pc: pc,
                                     next_pc: next_pc,
@@ -492,7 +492,7 @@ CollectMutableGlobalSets(a: &Arena, env: &runtime.Env, fn_index: u32, rec: &lume
                 has_fold = true
                 fold_w = fv
             }
-            out.Push(helios_x64.PipeGlobalSetFast(
+            out.Push(helios_x64.BytecodeSite(
                 op_code: u32(ops.OpCode(ins.op)),
                 ins_pc: pc,
                 next_pc: next_pc,
@@ -505,7 +505,7 @@ CollectMutableGlobalSets(a: &Arena, env: &runtime.Env, fn_index: u32, rec: &lume
             pushed = true
         }
         if !pushed {
-            out.Push(helios_x64.PipeGlobalSetFast(
+            out.Push(helios_x64.BytecodeSite(
                 op_code: u32(ops.OpCode(ins.op)),
                 ins_pc: pc,
                 next_pc: next_pc,

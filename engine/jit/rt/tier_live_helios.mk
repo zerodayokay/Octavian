@@ -332,11 +332,11 @@ LiveTierState.TierUpAndInstallHelios(
         src.data_buffer_sites = data_buffer_sites
         src.wasm_inlines = wasm_hints.wasm_inlines
         cells := LiveRealmValidityCells(rlm: &*env.realm)
-        gsets := CollectMutableGlobalSets(&sc, &*env, fn_index, &record)
+        sites := CollectBytecodeSites(&sc, &*env, fn_index, &record)
         if LiveEnablePea {
             pea := helios.ShapePeaLayout(shapes: env.ss)
             helios_x64.CompileInlineBytecodePipelineWithWasm(
-                &sc, &input, helios.LowClusterLive.New(src), &callees, cells, pea, some(env.ss), fn_index, 0, opts, gsets, compile_realm_id, wasm_hints.wasm_calls,
+                &sc, &input, helios.LowClusterLive.New(src), &callees, cells, pea, some(env.ss), fn_index, 0, opts, sites, compile_realm_id, wasm_hints.wasm_calls,
             ) else err {
                 RestoreHeliosKeyedHints(env, saved_keyed)
                 fail err
@@ -344,7 +344,7 @@ LiveTierState.TierUpAndInstallHelios(
         } else {
             pea := helios.PipelineNoPeaLayout(unused: 0)
             helios_x64.CompileInlineBytecodePipelineWithWasm(
-                &sc, &input, helios.LowClusterLive.New(src), &callees, cells, pea, some(env.ss), fn_index, 0, opts, gsets, compile_realm_id, wasm_hints.wasm_calls,
+                &sc, &input, helios.LowClusterLive.New(src), &callees, cells, pea, some(env.ss), fn_index, 0, opts, sites, compile_realm_id, wasm_hints.wasm_calls,
             ) else err {
                 RestoreHeliosKeyedHints(env, saved_keyed)
                 fail err
@@ -428,17 +428,17 @@ LiveTierState.TierUpAndInstallHeliosOsr(
         src.data_buffer_sites = data_buffer_sites
         src.wasm_inlines = wasm_hints.wasm_inlines
         cells := LiveRealmValidityCells(rlm: &*env.realm)
-        gsets := CollectMutableGlobalSets(&sc, &*env, fn_index, &record)
+        sites := CollectBytecodeSites(&sc, &*env, fn_index, &record)
         if LiveEnablePea {
             pea := helios.ShapePeaLayout(shapes: env.ss)
             if mode == helios.PipelineMode.O2 {
                 helios_x64.CompileInlineBytecodePipelineWithWasm(&sc, &input, helios.LowClusterLive.New(src),
-                    &callees, cells, pea, some(env.ss), fn_index, loop_pc, opts, gsets, compile_realm_id, wasm_hints.wasm_calls) else err {
+                    &callees, cells, pea, some(env.ss), fn_index, loop_pc, opts, sites, compile_realm_id, wasm_hints.wasm_calls) else err {
                     RestoreHeliosKeyedHints(env, saved_keyed)
                     fail err
                 }
             } else {
-                helios_x64.CompileOsrBytecodePipelineWithWasm(&sc, &input, src, cells, pea, some(env.ss), fn_index, loop_pc, opts, gsets, compile_realm_id, wasm_hints.wasm_calls) else err {
+                helios_x64.CompileOsrBytecodePipelineWithWasm(&sc, &input, src, cells, pea, some(env.ss), fn_index, loop_pc, opts, sites, compile_realm_id, wasm_hints.wasm_calls) else err {
                     RestoreHeliosKeyedHints(env, saved_keyed)
                     fail err
                 }
@@ -447,12 +447,12 @@ LiveTierState.TierUpAndInstallHeliosOsr(
             pea := helios.PipelineNoPeaLayout(unused: 0)
             if mode == helios.PipelineMode.O2 {
                 helios_x64.CompileInlineBytecodePipelineWithWasm(&sc, &input, helios.LowClusterLive.New(src),
-                    &callees, cells, pea, some(env.ss), fn_index, loop_pc, opts, gsets, compile_realm_id, wasm_hints.wasm_calls) else err {
+                    &callees, cells, pea, some(env.ss), fn_index, loop_pc, opts, sites, compile_realm_id, wasm_hints.wasm_calls) else err {
                     RestoreHeliosKeyedHints(env, saved_keyed)
                     fail err
                 }
             } else {
-                helios_x64.CompileOsrBytecodePipelineWithWasm(&sc, &input, src, cells, pea, some(env.ss), fn_index, loop_pc, opts, gsets, compile_realm_id, wasm_hints.wasm_calls) else err {
+                helios_x64.CompileOsrBytecodePipelineWithWasm(&sc, &input, src, cells, pea, some(env.ss), fn_index, loop_pc, opts, sites, compile_realm_id, wasm_hints.wasm_calls) else err {
                     RestoreHeliosKeyedHints(env, saved_keyed)
                     fail err
                 }

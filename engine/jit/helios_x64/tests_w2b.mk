@@ -160,7 +160,7 @@ test "W2B x64 LoadPropPoly and LoadPropMega: O1/O2 codegen, branchless cmove, 2-
     for mode in [helios.PipelineMode.O1, helios.PipelineMode.O2] {
         art_poly := try CompileInlineBytecodePipelineWithShapes(
             a, &input, helios.LowClusterLive.New(src_poly), &callees, cells, pea, some(&ss),
-            0, 0, O12bOpts(mode, cpu.FeatureSet.Baseline, 1, false), &PipeNoGlobalSets,
+            0, 0, O12bOpts(mode, cpu.FeatureSet.Baseline, 1, false), &NoBytecodeSites,
         )
         Assert(art_poly.code_len > 0 && art_poly.exit_count >= 1)
         Assert(O12bHasMnemonic(sys, art_poly.Text(), "cmp"))
@@ -180,14 +180,14 @@ test "W2B x64 LoadPropPoly and LoadPropMega: O1/O2 codegen, branchless cmove, 2-
     src_mega.ray_ic = some(&ric)
     art_mega_a := try CompileInlineBytecodePipelineWithShapes(
         a, &input, helios.LowClusterLive.New(src_mega), &callees, cells, pea, some(&ss),
-        0, 0, O12bOpts(helios.PipelineMode.O2, cpu.FeatureSet.Baseline, 2, false), &PipeNoGlobalSets,
+        0, 0, O12bOpts(helios.PipelineMode.O2, cpu.FeatureSet.Baseline, 2, false), &NoBytecodeSites,
     )
     Assert(art_mega_a.code_len > 0 && art_mega_a.exit_count >= 1)
     Assert(O12bHasMnemonic(sys, art_mega_a.Text(), "imul"))
 
     art_mega_b := try CompileInlineBytecodePipelineWithShapes(
         a, &input, helios.LowClusterLive.New(src_mega), &callees, cells, pea, some(&ss),
-        0, 0, O12bOpts(helios.PipelineMode.O2, cpu.FeatureSet.Baseline, 3, true), &PipeNoGlobalSets,
+        0, 0, O12bOpts(helios.PipelineMode.O2, cpu.FeatureSet.Baseline, 3, true), &NoBytecodeSites,
     )
     Assert(art_mega_b.code_len > 0)
     Assert(O12bHasMnemonic(sys, art_mega_b.Text(), "imul"))

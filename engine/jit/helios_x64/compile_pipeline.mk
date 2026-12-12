@@ -67,22 +67,6 @@ export CompilePipelineOptions.Default(mode: helios.PipelineMode, abi: helios_ir.
     )
 }
 
-/// Fast inline hint for a non-configurable, writable, non-accessor `Mutable` `SetGlobal` `CallGeneric` site (`[B-11]`).
-export struct PipeGlobalSetFast {
-    export op_code: u32
-    export ins_pc: u32
-    export next_pc: u32
-    export slot: u32
-    export key_atom: u32
-    export realm_addr: u64
-    // an `LdModuleVar` of an initialized module-owned `const` binding holding a non-reference primitive
-    // reads `fold` (that value word) as a constant instead of calling `HeliosClusterLdModuleVar`.
-    export has_fold: bool
-    export fold: u64
-}
-
-const PipeNoGlobalSets: [0]PipeGlobalSetFast = []
-
 /// Fast inline direct-call hint for a monomorphic pure-scalar WebAssembly Exported Function call site (`W1L`).
 export struct PipeWasmCallFast {
     export ins_pc: u32
@@ -221,7 +205,7 @@ view struct PipeEmitCtx {
     opts: CompilePipelineOptions
     const_realm_id: u32
     mega_table_guarded: bool
-    global_sets: []PipeGlobalSetFast
+    bytecode_sites: []BytecodeSite
     wasm_calls: []PipeWasmCallFast
     exits: &helios.ExitEncoding
     code: masm_x64.Asm
@@ -262,18 +246,14 @@ view struct PipeEmitCtx {
 
 // Emits selected machine code, macros, exit snippets, poll/barrier/alloc/call slow paths, and stack-map table.
 CompileEmitIsel(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFunc, al: &helios_ir.MachAlloc, opts: CompilePipelineOptions): layout.CompileError!PipeEncoded from a {
-    return try CompileEmitIselWithRealm(a, g, f, al, opts, &PipeNoGlobalSets, 0)
+    return try CompileEmitIselWithRealm(a, g, f, al, opts, &NoBytecodeSites, 0)
 }
 
-CompileEmitIselWithGlobals(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFunc, al: &helios_ir.MachAlloc, opts: CompilePipelineOptions, global_sets: []PipeGlobalSetFast): layout.CompileError!PipeEncoded from a {
-    return try CompileEmitIselWithRealm(a, g, f, al, opts, global_sets, 0)
+CompileEmitIselWithRealm(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFunc, al: &helios_ir.MachAlloc, opts: CompilePipelineOptions, bytecode_sites: []BytecodeSite, const_realm_id: u32): layout.CompileError!PipeEncoded from a {
+    return try CompileEmitIselWithWasm(a, g, f, al, opts, bytecode_sites, const_realm_id, &PipeNoWasmCalls)
 }
 
-CompileEmitIselWithRealm(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFunc, al: &helios_ir.MachAlloc, opts: CompilePipelineOptions, global_sets: []PipeGlobalSetFast, const_realm_id: u32): layout.CompileError!PipeEncoded from a {
-    return try CompileEmitIselWithWasm(a, g, f, al, opts, global_sets, const_realm_id, &PipeNoWasmCalls)
-}
-
-CompileEmitIselWithWasm(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFunc, al: &helios_ir.MachAlloc, opts: CompilePipelineOptions, global_sets: []PipeGlobalSetFast, const_realm_id: u32, wasm_calls: []PipeWasmCallFast): layout.CompileError!PipeEncoded from a {
+CompileEmitIselWithWasm(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFunc, al: &helios_ir.MachAlloc, opts: CompilePipelineOptions, bytecode_sites: []BytecodeSite, const_realm_id: u32, wasm_calls: []PipeWasmCallFast): layout.CompileError!PipeEncoded from a {
     try verify_rel.VerifyAlloc(f, al, a)
     try verify_rel.VerifyJ27(f, al)
     exits := try helios.ExitEncode(g, f, al, a)
@@ -350,7 +330,7 @@ CompileEmitIselWithWasm(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFunc, 
         opts: opts,
         const_realm_id: eff_realm_id,
         mega_table_guarded: mega_table_guarded,
-        global_sets: global_sets,
+        bytecode_sites: bytecode_sites,
         wasm_calls: wasm_calls,
         exits: &exits,
         code: code,

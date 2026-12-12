@@ -316,7 +316,7 @@ test "W3A x64 prop-get-poly O2: 4x unroll, slot-backed ElemBase cache, TagGuard3
     src_p.ray_ic = some(&ric)
     art_bc := try CompileInlineBytecodePipelineWithShapes(
         a, &input, helios.LowClusterLive.New(src_p), &callees, cells, pea, some(&ss),
-        0, 0, O12bOpts(helios.PipelineMode.O2, cpu.FeatureSet.Baseline, 2, false), &PipeNoGlobalSets,
+        0, 0, O12bOpts(helios.PipelineMode.O2, cpu.FeatureSet.Baseline, 2, false), &NoBytecodeSites,
     )
     Assert(art_bc.code_len > 0)
     listing2 := IselTDisasm(sys, art_bc.Text())

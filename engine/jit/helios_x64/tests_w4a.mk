@@ -140,7 +140,7 @@ test "W4A Target 1: lazy BoxIndex sinking, dead IselConst, UnboxInt32/Word64ToIn
     src_p.ray_ic = some(&ric)
     art := try CompileInlineBytecodePipelineWithShapes(
         a, &in_p, helios.LowClusterLive.New(src_p), &callees, cells, pea, some(&ss),
-        0, 0, O12bOpts(helios.PipelineMode.O2, cpu.FeatureSet.Baseline, 2, false), &PipeNoGlobalSets,
+        0, 0, O12bOpts(helios.PipelineMode.O2, cpu.FeatureSet.Baseline, 2, false), &NoBytecodeSites,
     )
     try PipeVerifyArtifact(sys, a, &art, false)
     listing := IselTDisasm(sys, art.Text())
@@ -281,7 +281,7 @@ test "W4A Target 2: LoadPropMega const_realm_id prologue guard, ElemBase preserv
     // hot 4x-unrolled `LoadPropMega` uses imm32 `0x7` compares AND preserves `r11` `ElemBase` across all 4 copies!
     art_const := try CompileInlineBytecodePipelineWithRealm(
         a, &in_m, helios.LowClusterLive.New(src_m), &callees, cells, pea, some(&ss),
-        0, 0, O12bOpts(helios.PipelineMode.O2, cpu.FeatureSet.Baseline, 5, false), &PipeNoGlobalSets, 7,
+        0, 0, O12bOpts(helios.PipelineMode.O2, cpu.FeatureSet.Baseline, 5, false), &NoBytecodeSites, 7,
     )
     try PipeVerifyArtifact(sys, a, &art_const, false)
     list_c := IselTDisasm(sys, art_const.Text())
@@ -306,7 +306,7 @@ test "W4A Target 2: LoadPropMega const_realm_id prologue guard, ElemBase preserv
     // 2b. Compile with `const_realm_id = 0` (generic multi-realm): Way 0 realm mismatch reloads `shape_id` and probes Way 1!
     art_gen := try CompileInlineBytecodePipelineWithRealm(
         a, &in_m, helios.LowClusterLive.New(src_m), &callees, cells, pea, some(&ss),
-        0, 0, O12bOpts(helios.PipelineMode.O2, cpu.FeatureSet.Baseline, 6, false), &PipeNoGlobalSets, 0,
+        0, 0, O12bOpts(helios.PipelineMode.O2, cpu.FeatureSet.Baseline, 6, false), &NoBytecodeSites, 0,
     )
     try PipeVerifyArtifact(sys, a, &art_gen, false)
     list_g := IselTDisasm(sys, art_gen.Text())
@@ -571,7 +571,7 @@ test "W4A Target 4: CheckedTarget in-place peephole with cold inverse fixup and 
     src_ai.ray_ic = some(&ric_ai)
     art_ai := try CompileInlineBytecodePipelineWithShapes(
         a, &in_ai, helios.LowClusterLive.New(src_ai), &callees, cells, pea, some(&ss),
-        0, 0, O12bOpts(helios.PipelineMode.O2, cpu.FeatureSet.Baseline, 54, false), &PipeNoGlobalSets,
+        0, 0, O12bOpts(helios.PipelineMode.O2, cpu.FeatureSet.Baseline, 54, false), &NoBytecodeSites,
     )
     try PipeVerifyArtifact(sys, a, &art_ai, false)
     list_ai := IselTDisasm(sys, art_ai.Text())

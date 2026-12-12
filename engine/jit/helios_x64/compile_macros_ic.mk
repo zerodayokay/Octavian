@@ -1,6 +1,5 @@
 // Helios x86-64 fast-path IC/string/static-type macro helpers (`O12B`):
 //   - `PipeIsStaticNonRef`: static non-reference proof for write-barrier & `StoreGlobal` tag-check elision
-//   - `PipeResolveInsPc`: compile-time `next_pc -> ins_pc` lookup eliminating O(N) `FindGenericOpInst`
 //   - `PipeEmitMegaGetStub` / `PipeEmitMegaSetStub`: O(1) direct megamorphic property cache leaf dispatch
 //   - `PipeTryEmitStringConcatCall`: inline 32-byte nursery rope bump-pointer allocation + empty-string identity
 
@@ -84,21 +83,6 @@ PipeIsStaticNonRefDepth(g: &helios_ir.Graph, v: helios_ir.NodeId, depth: int): b
 
 PipeIsStaticNonRef(g: &helios_ir.Graph, v: helios_ir.NodeId): bool {
     return PipeIsStaticNonRefDepth(g, v, 1)
-}
-
-// Resolves `fs_off` (either `next_pc` or `ins_pc`) to `ins_pc | 0x8000_0000` at compile time when present in
-// `ctx.global_sets`, so `HeliosLeafGenericOp` decodes directly in O(1) without scanning from PC 0.
-PipeResolveInsPc(ctx: &PipeEmitCtx, op32: u32, fs_off: u32): u32 {
-    var fallback_pc: u32 = fs_off
-    for gs in ctx.global_sets {
-        if (op32 == 0xFFFF_FFFF || gs.op_code == op32) && (fs_off == gs.next_pc || fs_off == gs.ins_pc) {
-            if fs_off == gs.next_pc {
-                return gs.ins_pc | 0x8000_0000
-            }
-            fallback_pc = gs.ins_pc | 0x8000_0000
-        }
-    }
-    return fallback_pc
 }
 
 // Emits a direct Win64/SysV call to `HeliosClusterMegaGet(cx, recv, key_atom)` for a megamorphic `GetNamed` `CallStub`.
