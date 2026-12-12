@@ -35,6 +35,15 @@ for (let n = 0; n < 6; ++n) { ints.shift(); doubles.shift(); }
 check(ints);
 check(doubles);
 
+// Exercise several full vector blocks before a wide or nonfinite lane.
+// Also cover the scalar tail and the first chunk after the bailout.
+for (const edge of [-2147483648, 2147483648, NaN, -Infinity, 4294967297, -0]) {
+    const samples = [];
+    for (let j = 0; j < 1067; ++j)
+        samples.push(j === 45 ? edge : (j & 1 ? 2147483647.75 - j : j - 2147483647.5));
+    check(samples);
+}
+
 const changed = [1, 2, 3];
 const mapped = Int16Array.from(changed, x => { changed[1] = 0; return x; });
 if (mapped.join() !== "1,2,3") throw new Error("mapper ran before iteration finished");

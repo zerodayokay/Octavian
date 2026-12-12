@@ -5,12 +5,12 @@
 
 import builtins.array
 import oct_base.bits
-import oct_heap.trusted
 import oct_heap.word
 import oct_object.elements
 import oct_object.realm
 import oct_object.value
 import runtime
+import std.simd
 
 // %TypedArray%.from with either a mapper or a custom constructor must finish
 // reading its input before that user code can mutate the source.
@@ -117,7 +117,7 @@ PackWindow(
         }
         return some(word.Undefined)
     }
-    reader := env.s.bt.ReadCell(env.s.c, sv.idx, sv.size) else { return none }
+    bytes := env.s.bt.CellBytes(env.s.c, sv.idx, sv.size, src, len << shift) else { return none }
     var chunk: [PackBytes]u8 = [0; PackBytes]
     batch := Cast[u64](PackBytes) >> spec.elem_shift
     var start: u64 = 0
@@ -126,9 +126,9 @@ PackWindow(
             return some(word.Term)
         }
         count := if len -% start > batch { batch } else { len -% start }
-        off := src +% (start << shift)
+        off := Cast[int](start << shift)
         used := Cast[int](count << spec.elem_shift)
-        if !PackChunk(&reader, off, shift, spec, count, mut chunk[0..used]) ||
+        if !PackChunk(bytes[off..off + Cast[int](count << shift)], shift, spec, Cast[int](count), mut chunk[0..used]) ||
             !env.s.bt.WriteBufferBytes(env.s.c, sr.store_idx, sr.store_size,
                 pos +% (start << spec.elem_shift), chunk[0..used]) {
             return none
@@ -142,21 +142,54 @@ PackWindow(
 // their widths before looping. Clamped and floating-point writes use the
 // same scalar encoders as DataView and element stores.
 PackChunk(
-    src: &trusted.CellReader, off: u64, shift: u64, spec: &TypedArraySpec, count: u64, out: mut []u8,
+    src: []u8, shift: u64, spec: &TypedArraySpec, count: int, out: mut []u8,
 ): bool {
     return match spec.kind {
-        TypedArrayKind.Int8 | TypedArrayKind.Uint8 { PackWidth[0](src, off, shift, count, out) }
-        TypedArrayKind.Int16 | TypedArrayKind.Uint16 { PackWidth[1](src, off, shift, count, out) }
-        TypedArrayKind.Int32 | TypedArrayKind.Uint32 { PackWidth[2](src, off, shift, count, out) }
-        _ { PackFloat(src, off, shift, spec, count, out) }
+        TypedArrayKind.Int8 | TypedArrayKind.Uint8 { PackWidth[0](src, shift, count, out) }
+        TypedArrayKind.Int16 | TypedArrayKind.Uint16 { PackWidth[1](src, shift, count, out) }
+        TypedArrayKind.Int32 | TypedArrayKind.Uint32 { PackWidth[2](src, shift, count, out) }
+        _ { PackFloat(src, shift, spec, count, out) }
     }
 }
 
-PackWidth[const LogSize: int](src: &trusted.CellReader, off: u64, shift: u64, count: u64, out: mut []u8): bool {
-    for i in 0..count {
-        at := off +% (i << shift)
-        encoded := if shift == IntSlotShift { src.U32(at) } else { bits.ToUint32(f64.FromBits(src.Value(at))) }
-        pos := Cast[int](i << LogSize)
+// Eight lanes consume a cache line of packed doubles and produce a
+// complete 16-byte block for 16-bit samples on little-endian targets.
+const PackLanes: int = 8
+const Int32Limit: f64 = 2147483648.0
+
+PackWidth[const LogSize: int](src: []u8, shift: u64, count: int, out: mut []u8): bool {
+    var first := 0
+    for count - first >= PackLanes {
+        at := first << shift
+        lanes := if shift == IntSlotShift {
+            simd.Vec[u8, 32].FromSlice(src, at).Reinterpret[i32, 8]()
+        } else {
+            block := simd.Vec[u8, 64].FromSlice(src, at).Reinterpret[f64, 8]()
+            // Truncation toward zero equals ToUint32 in this interval.
+            // On a nonfinite or wider input let the scalar loop handle
+            // this block and the rest of the chunk, including any tail.
+            if !(block.Abs() < simd.Vec[f64, 8].Splat(Int32Limit)).All() { break }
+            block.Cast[i32]()
+        }
+        pos := first << LogSize
+        if LogSize == 0 {
+            lanes.Trunc[u8]().CopyTo(out, pos)
+        } else if LogSize == 1 {
+            lanes.Trunc[u16]().Reinterpret[u8, 16]().CopyTo(out, pos)
+        } else {
+            lanes.Reinterpret[u8, 32]().CopyTo(out, pos)
+        }
+        first += PackLanes
+    }
+    for i in first..count {
+        at := i << shift
+        encoded := if shift == IntSlotShift {
+            (bits.ReadU32LE(src, at) else { return false })
+        } else {
+            raw := bits.ReadU64LE(src, at) else { return false }
+            bits.ToUint32(f64.FromBits(raw))
+        }
+        pos := i << LogSize
         if LogSize == 0 {
             out[pos] = Trunc[u8](encoded)
         } else if LogSize == 1 {
@@ -170,13 +203,19 @@ PackWidth[const LogSize: int](src: &trusted.CellReader, off: u64, shift: u64, co
 }
 
 PackFloat(
-    src: &trusted.CellReader, off: u64, shift: u64, spec: &TypedArraySpec, count: u64, out: mut []u8,
+    src: []u8, shift: u64, spec: &TypedArraySpec, count: int, out: mut []u8,
 ): bool {
     for i in 0..count {
-        at := off +% (i << shift)
-        n := if shift == IntSlotShift { f64(bits.U32AsI32(src.U32(at))) } else { f64.FromBits(src.Value(at)) }
+        at := i << shift
+        n := if shift == IntSlotShift {
+            raw := bits.ReadU32LE(src, at) else { return false }
+            f64(bits.U32AsI32(raw))
+        } else {
+            raw := bits.ReadU64LE(src, at) else { return false }
+            f64.FromBits(raw)
+        }
         encoded := runtime.TaEncodeBits(spec.instance_type, n, 0)
-        pos := Cast[int](i << spec.elem_shift)
+        pos := i << spec.elem_shift
         if spec.elem_shift == 0 {
             out[pos] = Trunc[u8](encoded)
         } else if spec.elem_shift == 1 {
