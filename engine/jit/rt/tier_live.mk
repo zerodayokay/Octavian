@@ -9,7 +9,6 @@ import oct_object.realm
 import oct_platform.cpu
 import oct_platform.vm
 import masm
-import rx
 import std.atomic
 import std.raw
 import tier
@@ -107,12 +106,19 @@ struct LiveGlintFn {
     freed: bool
 }
 
+// Native code is published in the code space. Execution needs only the
+// two register counts, never the compiler's bytes or relocation tables.
+struct LiveRxRegisters {
+    nslots: u32
+    nregs: u32
+}
+
 struct LiveRxPatternCache {
     hash: u64
     flags_mask: u32
     pat_bytes: []u8
     unsupported: bool
-    compiled: ?rx.CompiledRegex
+    registers: ?LiveRxRegisters
     range: ?vm.CodeRange
     code_index: u32
 }
@@ -173,7 +179,7 @@ struct LiveResumeEntry {
 struct LiveRxEntry {
     pat_id: u32
     prog: ?regex.Program
-    compiled: ?rx.CompiledRegex
+    registers: ?LiveRxRegisters
     range: ?vm.CodeRange
     code_index: u32
     step_limit: u64
@@ -703,13 +709,13 @@ LiveTierState.Stats(&self): LiveTierStats {
     var rx_ok := 0
     for i in 0..self.rx_entries.Len() {
         e := &self.rx_entries[i]
-        if e.compiled.IsSome() && e.range.IsSome() {
+        if e.registers.IsSome() && e.range.IsSome() {
             rx_ok += 1
         }
     }
     for i in 0..self.rx_cache.Len() {
         e := &self.rx_cache[i]
-        if !e.unsupported && e.compiled.IsSome() && e.range.IsSome() {
+        if !e.unsupported && e.registers.IsSome() && e.range.IsSome() {
             rx_ok += 1
         }
     }
@@ -786,7 +792,7 @@ export LiveTierRuntime.RegisterRegex(mut self, pat_id: u32, prog: regex.Program 
     s.rx_entries.Push(LiveRxEntry(
         pat_id: pat_id,
         prog: some(prog),
-        compiled: none,
+        registers: none,
         range: none,
         code_index: 0,
         step_limit: step_limit,

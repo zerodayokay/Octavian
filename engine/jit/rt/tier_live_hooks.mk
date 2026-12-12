@@ -339,7 +339,7 @@ LiveTierCompileRegex(ctx: uint, pat_id: u32): bool {
         for i in 0..st.rx_entries.Len() {
             e := &st.rx_entries[i]
             if e.pat_id == *id {
-                return LiveHookOut.Ok(v: e.compiled.IsSome() && e.range.IsSome())
+                return LiveHookOut.Ok(v: e.registers.IsSome() && e.range.IsSome())
             }
         }
         return LiveHookOut.Ok(v: false)
@@ -384,7 +384,7 @@ LiveTierState.RunRxInternal(mut self, pat_id: u32, input_ptr: uint, start_pos: i
     if rx_idx < 0 {
         return -1
     }
-    compiled := if c := &self.rx_entries[rx_idx].compiled { c } else { return -1 }
+    regs := if c := &self.rx_entries[rx_idx].registers { c } else { return -1 }
     range := self.rx_entries[rx_idx].range else { return -1 }
     empty_in: [0]u8 = []
     var input := empty_in[..]
@@ -405,7 +405,7 @@ LiveTierState.RunRxInternal(mut self, pat_id: u32, input_ptr: uint, start_pos: i
     sticky := self.rx_entries[rx_idx].sticky
     step_limit := self.rx_entries[rx_idx].step_limit
     slice_budget := self.rx_entries[rx_idx].slice_budget
-    var sess := TierRxSession.New(&sc, compiled, start_loc, sticky, step_limit, slice_budget) else {
+    var sess := TierRxSession.FromRegisters(&sc, regs, start_loc, sticky, step_limit, slice_budget) else {
         return -1
     }
     if sess.stack.Len() == 0 || sess.vals.Len() == 0 {
