@@ -236,3 +236,47 @@ ResolveEdgesBody(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
 test "L3-38 resolving functions settle once, reject self resolution and capture a throwing then getter" (sys: &System) {
     Assert(WithEnv(sys, ResolveEdgesBody).Must())
 }
+
+// Move all three job roots across compaction before the debugger asks
+// for a callable. No live slot has its original index after the move.
+CheckedCompactReaction(env: mut Env, ck: mut string.Checks): vm.Error!void {
+    env.call = Call
+    native := try ReviewFunction(env, TestPromiseInternal, &[word.BoxInt32(KindReactionJob)])
+    ck.That(env.realm.SetIntrinsic(realm.IntrinsicId.PromiseInternal, word.EncodeObjectUnchecked(native)))
+    handler := try ReviewFunction(env, TestPromiseLog, &[word.BoxInt32(1)])
+    source := try NewPromiseWithPrototype(env, realm.ProtoNull, 0)
+    child := try NewPromiseWithPrototype(env, realm.ProtoNull, 0)
+    ck.That(FulfillPromise(env, source, word.BoxInt32(42)) == word.Undefined)
+    for _ in 0..JobPrefixThreshold { try EnqueueJob(env, word.Undefined) }
+    env.s.nursery.Attach(env.s.c, mut *env.s.agent_cx)
+    h := try YoungClone(env, handler)
+    s := try YoungClone(env, source)
+    c := try YoungClone(env, child)
+    entry := JobMeta(token: 0, reaction: true, handler: word.EncodeObjectUnchecked(h), derived: word.EncodeObjectUnchecked(c))
+    try PushJob(env, word.EncodeObjectUnchecked(s), entry)
+    for _ in 0..JobPrefixThreshold {
+        _ = PopNextJob(env) else { fail vm.RangeError }
+        FinishJobTurn(env)
+    }
+    ck.That(env.jobs.head == 0 && env.jobs.Len() == 1)
+    env.s.agent_cx.collect_due = 1
+    Safepoint(env)
+    moved := env.jobs.job_meta.Items()[0]
+    ck.That(word.RefIndex(moved.handler) != h && word.RefIndex(moved.derived) != c)
+    ck.That(word.RefIndex(env.jobs.jobs.Items()[0]) != s)
+    job := PopNextJob(env) else { fail vm.RangeError }
+    ck.That(IsReactionJob(env, job))
+    ck.That(env.jobs.job_meta.Items()[0].derived == word.Undefined)
+    ck.That(CallFunction(env, job, word.Undefined, &[]) == word.Undefined)
+    ck.That(env.out.Len() == 1 && env.out.Items()[0] == 43)
+    FinishJobTurn(env)
+}
+
+CompactReactionBody(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
+    _ = fx
+    CheckedCompactReaction(env, ck) else { ck.That(false) }
+}
+
+test "promise queue traces a moved callback and child through debug handoff" (sys: &System) {
+    Assert(WithEnv(sys, CompactReactionBody).Must())
+}

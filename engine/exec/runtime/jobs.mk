@@ -793,9 +793,11 @@ export LoadImportCell(env: mut Env, module_id: u32, export_index: u32, fallback_
 
 /// Enqueues `job` after every job already queued; `EnqueueJob` (safepoint.mk) is the engine's route, which also tells
 /// the collector.
-JobQueue.Push(mut self, job: word.Value): OutOfMemory!void {
+JobQueue.Push(mut self, job: word.Value, meta: JobMeta): OutOfMemory!void {
+    // RangeJobs uses a u32 position for every word of a job.
+    if self.jobs.Len() >= MaxQueueEntries { fail OutOfMemory }
     try self.jobs.Push(job)
-    self.job_meta.Push(EmptyJobMeta) else {
+    self.job_meta.Push(meta) else {
         // Keep parallel AsyncContext list in lockstep with `jobs` on OOM.
         _ = self.jobs.Pop()
         fail OutOfMemory
@@ -813,7 +815,12 @@ export PopNextJob(env: mut Env): ?word.Value {
         CompactJobs(env)
         return none
     }
-    job := env.jobs.jobs.Items()[env.jobs.head]
+    at := env.jobs.head
+    if env.jobs.job_meta.Items()[at].derived != word.Undefined {
+        v := MaterializeReaction(env, at)
+        if word.IsSentinel(v) { return none }
+    }
+    job := env.jobs.jobs.Items()[at]
     env.jobs.head += 1
     return some(job)
 }
@@ -925,7 +932,10 @@ export DrainJobs(env: mut Env): ScriptError!void {
         // Only internal promise operations can tag an entry. User callbacks
         // still enter through CallFunction. Multi-realm jobs need the native
         // wrapper to select the owning realm, as do debugger call frames.
-        if meta.reaction && env.realm.SecondaryRealmCount() == 0 && !env.pk.Has(InterruptStepBit) {
+        if meta.derived != word.Undefined {
+            res = DispatchSettled(env, idx)
+            if HeapLost(&*env) { res = word.Term }
+        } else if meta.reaction && env.realm.SecondaryRealmCount() == 0 && !env.pk.Has(InterruptStepBit) {
             res = DispatchReaction(env, idx)
             if HeapLost(&*env) { res = word.Term }
         } else if IsFinalizationRegistryJob(&*env, job) {

@@ -83,6 +83,7 @@ private_eval.js
 promise_combinators.js
 promise_guards.js
 promise_jobs.js
+promise_queue.js
 promise_try.js
 property_key_order.js
 property_pairs.js

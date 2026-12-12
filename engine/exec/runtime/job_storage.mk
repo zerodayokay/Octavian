@@ -6,13 +6,21 @@
 import oct_heap.halo
 import oct_heap.word
 
-// Non-GC metadata moves in lockstep with the traced job queue.
+// The job root is a callable for ordinary jobs. A settled reaction
+// keeps the parent there and the handler and derived promise here.
+// RangeJobs traces all three, including while a handler is executing.
+const JobRootStride: u32 = 3
+const JobHandlerRoot: u32 = 1
+const JobDerivedRoot: u32 = 2
+const MaxQueueEntries: int = 0xFFFF_FFFF / 3
 struct JobMeta {
     token: u64
     reaction: bool
+    handler: word.Value
+    derived: word.Value
 }
 
-const EmptyJobMeta: JobMeta = JobMeta(token: 0, reaction: false)
+const EmptyJobMeta: JobMeta = JobMeta(token: 0, reaction: false, handler: word.Undefined, derived: word.Undefined)
 
 /// A host timeout names a pinned callback or a pinned list containing the callback
 /// and its arguments. The scheduler never holds a raw heap word over a collection.
@@ -56,13 +64,20 @@ CompactJobs(env: mut Env) {
         meta := env.jobs.job_meta.Items()[head + i]
         env.jobs.jobs.ItemsMut()[i] = v
         env.jobs.job_meta.ItemsMut()[i] = meta
-        if halo.NamesNursery(&*env.s.bt, v) {
-            // Stale positions beyond the shortened RangeLen are ignored by
-            // TrustedRemembered.Scan. A new position needs its own entry.
-            env.trusted_rem.Add(RangeJobs, if i > Cast[int](halo.RootIndexMask) { halo.RootIndexMask +% 1 } else { Trunc[u32](i) })
-        }
+        // Stale indices beyond RangeLen are ignored by TrustedRemembered.
+        RememberJobRoots(env, Trunc[u32](i))
     }
     env.jobs.jobs.Truncate(pending)
     env.jobs.job_meta.Truncate(pending)
     env.jobs.head = 0
+}
+
+RememberJobRoots(env: mut Env, index: u32) {
+    job := env.jobs.jobs.Items()[Cast[int](index)]
+    meta := env.jobs.job_meta.Items()[Cast[int](index)]
+    start := index *% JobRootStride
+    if halo.NamesNursery(&*env.s.bt, job) { env.trusted_rem.Add(RangeJobs, start) }
+    if meta.derived == word.Undefined { return }
+    if halo.NamesNursery(&*env.s.bt, meta.handler) { env.trusted_rem.Add(RangeJobs, start +% JobHandlerRoot) }
+    if halo.NamesNursery(&*env.s.bt, meta.derived) { env.trusted_rem.Add(RangeJobs, start +% JobDerivedRoot) }
 }

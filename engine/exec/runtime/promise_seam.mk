@@ -24,7 +24,8 @@ QueueMicrotask(env: mut Env, job: word.Value, reaction: bool): word.Value {
         return Fault(env, err)
     }
     pos := env.jobs.job_meta.Len() - 1
-    env.jobs.job_meta.ItemsMut()[pos] = JobMeta(token: async_tok, reaction: reaction)
+    env.jobs.job_meta.ItemsMut()[pos].token = async_tok
+    env.jobs.job_meta.ItemsMut()[pos].reaction = reaction
     if hel := env.host_event_loop {
         hel.OnEnqueueMicrotask()
         hel.Wake()

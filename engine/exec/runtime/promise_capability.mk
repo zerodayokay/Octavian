@@ -133,6 +133,9 @@ export PerformPromiseThen(env: mut Env, t: &Temps, base: u64, cap: u64): word.Va
     if state != PromisePending {
         settled = some(base)
     }
+    if state != PromisePending && CanQueueSettled(&*env, t, cap) {
+        return QueueSettled(env, t, base, cap, state)
+    }
     r := NewReactionRecord(env, t, cap, base +% 1, settled)
     if word.IsSentinel(r) {
         return r

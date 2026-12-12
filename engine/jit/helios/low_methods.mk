@@ -12,6 +12,7 @@ enum MethodSource {
     RegExp
     Map
     Collection
+    Promise
 }
 
 LowMethodSource(g: &helios_ir.Graph, n: helios_ir.NodeId): MethodSource {
@@ -51,6 +52,7 @@ LowMethodSource(g: &helios_ir.Graph, n: helios_ir.NodeId): MethodSource {
     if g.Op(intr) != helios_ir.Op.LoadIntrinsic { return MethodSource.Other }
     id := g.NodeAt(intr).imm
     if id == u64(realm.IntrinsicIndex(realm.IntrinsicId.RegExpProto)) { return MethodSource.RegExp }
+    if id == u64(realm.IntrinsicIndex(realm.IntrinsicId.PromiseProto)) { return MethodSource.Promise }
     if id == u64(realm.IntrinsicIndex(realm.IntrinsicId.MapProto)) { return MethodSource.Map }
     if id == u64(realm.IntrinsicIndex(realm.IntrinsicId.SetProto)) ||
         id == u64(realm.IntrinsicIndex(realm.IntrinsicId.WeakMapProto)) ||

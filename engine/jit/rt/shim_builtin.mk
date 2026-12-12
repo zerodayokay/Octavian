@@ -1,10 +1,11 @@
 // Why: Small builtin calls spend much of their time entering a new native frame.
 // What: Direct one-argument calls for array push, String conversion and collection methods.
 // How: Check the callee and receiver before any side effect. A mismatch runs runtime.Call
-// at the same safepoint. Only String conversion allocates on the direct path.
+// at the same safepoint. The promise leaf roots its inputs across allocation.
 
 import helios_x64
 import oct_exec.builtins.array
+import oct_exec.builtins.promise
 import oct_exec.builtins.table
 import builtin_string = oct_exec.builtins.string
 import oct_exec.runtime
@@ -84,12 +85,15 @@ TryHeliosBuiltinDirectWords(env: mut runtime.Env, callee: u64, this_val: u64, ar
     if nat_addr == EntBodyAddr(&string_fn) {
         return TryBuiltinStringDirect(env, arg0)
     }
+    then_fn: runtime.NativeFn = promise.PromiseThen
+    if nat_addr == EntBodyAddr(&then_fn) {
+        return runtime.TryFulfilledThen(env, this_val, arg0)
+    }
     ordinal := env.natives.OrdinalOf(fn_index) else { return none }
     return table.CollectionLeaf(env, ordinal, this_val, 1, arg0, word.Undefined)
 }
 
-// The leaf's body on the dispatched `env`: the fast path, else the full call. The fast path's only allocation is the
-// String result it returns, so `a`'s words are still the values the stage passed whenever the full call runs.
+// A declined leaf never collects, so the original call stage is still valid.
 HeliosBuiltinDirectIn(env: mut runtime.Env, a: HeliosBuiltinDirectArg): u64 {
     if fast := TryHeliosBuiltinDirectWords(env, a.callee, a.this_val, a.arg0) {
         env.jobs.builtin_direct_calls = env.jobs.builtin_direct_calls +% 1
