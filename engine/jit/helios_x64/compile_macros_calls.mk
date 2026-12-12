@@ -9,8 +9,13 @@ import masm
 import masm_x64
 import oct_exec.ic
 import oct_heap.barrier
+import oct_heap.cage
 import oct_front.spectrum.ops
 import oct_heap.word
+
+// A cage index counts eight-byte granules. A smaller XOR of two reference
+// words means their tags and block numbers agree, including the generation.
+const GlobalBlockGranules: i32 = Trunc[i32](cage.BlockSize >> 3)
 
 // CT4.7 / 12-jit.md 3.8: after any call in a dependency-guarded Helios frame, verify our `DepEntry` byte is
 // still `DepValid` (using scratch `r11`, preserving call return value in `rax`) and take the lazy exit if invalidated.
@@ -303,8 +308,8 @@ PipeEmitCallShim(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
             }
         }
         // `[B-11]` + `O12B`: fast path for non-configurable, writable, non-accessor `Mutable` `SetGlobal` sites:
-        // inline store for non-ref values when not marking, and direct `HeliosClusterStoreGlobalRef` for heap refs
-        // or active marking (skipping `HeliosClusterGenericOp` / `args_only` promotion / bytecode re-decode!).
+        // Inline primitives and same-block references outside marking.
+        // Changes of block and marking use HeliosClusterStoreGlobalRef.
         fast_gs := if nins == 1 { SlottedSite(site) } else { none }
         slow_gen := ctx.code.enc.NewLabel()
         done_gen := ctx.code.enc.NewLabel()
@@ -352,10 +357,22 @@ PipeEmitCallShim(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
             ctx.code.enc.ShiftRI(masm_x64.ShiftOp.Shr, w64, masm_x64.Gpr.Rcx, 48)
             ctx.code.enc.AluRI(masm_x64.AluOp.Sub, w32, masm_x64.Gpr.Rcx, Trunc[i32](word.RefBase >> 48))
             ctx.code.enc.AluRI(masm_x64.AluOp.Cmp, w32, masm_x64.Gpr.Rcx, Trunc[i32]((word.RefSpan >> 48) - 1))
-            ctx.code.enc.JccRelax(masm_x64.Cond.Be, ref_store)
+            write_cell := ctx.code.enc.NewLabel()
+            check_ref := ctx.code.enc.NewLabel()
+            ctx.code.enc.JccRelax(masm_x64.Cond.Be, check_ref)
+            ctx.code.enc.Bind(write_cell)
             ctx.code.enc.MovMR(w64, masm_x64.Mem.Plus(r11, GlobalValOff), rax)
             ctx.code.enc.MovImm64(rax, Trunc[i64](word.Undefined))
             ctx.code.enc.JmpRelax(done_gen)
+            ctx.code.enc.Bind(check_ref)
+            // Outside marking a trusted global needs only a nursery reminder.
+            // The reminder names this slot, not the referent. If the previous
+            // reference names the same block, the slot is already covered, or
+            // neither is young. A tag or block change takes the full barrier.
+            ctx.code.enc.MovRM(w64, masm_x64.Gpr.Rcx, masm_x64.Mem.Plus(r11, GlobalValOff))
+            ctx.code.enc.AluRR(masm_x64.AluOp.Xor, w64, masm_x64.Gpr.Rcx, rax)
+            ctx.code.enc.AluRI(masm_x64.AluOp.Cmp, w64, masm_x64.Gpr.Rcx, GlobalBlockGranules)
+            ctx.code.enc.JccRelax(masm_x64.Cond.B, write_cell)
             // Direct non-allocating ref/SATB store helper (preserves `trusted_rem` + SATB with zero generic overhead).
             ctx.code.enc.Bind(ref_store)
             ctx.code.enc.MovRR(w64, PipeAbiArgReg(abi, 0), r15)
