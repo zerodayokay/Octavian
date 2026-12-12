@@ -106,10 +106,12 @@ export PopOwn(h: mut ObjectHeap, arr: u32): ?word.Value {
     if ShouldShrink(sv.cap, idx) { return none }
     slot := SlotOf(&sv, idx)
     v := ReadSlot(&*h, &sv, slot) else { return none }
+    result := PushWordRoot(h.root_scope, v)
+    defer result.Pop()
     if !WriteHole(h, &sv, slot) || !SetStoreLength(&*h, mut sv, idx) || !SetArrayLengthField(h, arr, idx) {
         return some(word.Exc)
     }
-    return some(v)
+    return some(result.Get())
 }
 
 /// Clears lattice store `sv`'s elements `[new_len, len)` to holes and sets its length; under
