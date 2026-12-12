@@ -191,7 +191,9 @@ DrvCompileGlint(
         g.Bind(label)
         instr := lumen.DecodeInstruction(bc, pc) else { fail layout.CompileError.Verify() }
         sentinel := DrvSentinelFor(pc, record.handlers.Items(), tramps.Items(), g.Exit())
-        operands := try DrvOperands(&instr, labels.Items(), sentinel)
+        var operands := try DrvOperands(&instr, labels.Items(), sentinel)
+        operands.fn_index = input.function_index
+        operands.capture_count = record.captures.Len()
         try DrvEmit(a, g, record, input, &instr, operands, labels.Items(), emitters, calls, inline_consts)
         pc += instr.len
     }

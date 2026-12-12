@@ -432,7 +432,7 @@ export PublishHooks.InvokePublishCell(&self, cell_idx: u32): u32 {
 }
 
 /// Per-agent context record in trusted space reached by JIT code via r15 (engine docs CT1).
-/// Exact layout is 208 bytes with fixed field offsets 0..200 , frozen by L4-11 .
+/// Exact layout is 224 bytes. The property cache follows the frozen 208-byte prefix.
 /// Generated code reaches offsets -128..127 from r15 with a 1-byte displacement and the rest with 4 bytes (12-jit.md
 /// 3.3), so the fields it reads on hot paths (prologues, calls, budgets, the barrier's SATB append) sit below 128 and
 /// the cold ones above (L4-11's re-layout). The two words another task writes are not here: they are the poke record
@@ -504,6 +504,12 @@ export struct Cx {
     export hooks: uint
     /// Offset 200: address of the running Lumen frame's code array for Ray T4 handlers .
     export code: uint
+    /// Offset 208: this entry's fixed-size Ray property table, zero outside native execution.
+    export ray_props: uint
+    /// Offset 216: mask for this table's power-of-two site count.
+    export ray_prop_mask: u32
+    /// Offset 220: atom for the lazy function 'prototype' property.
+    export prototype_atom: u32
     // Zero bytes: a raw pointer type keeps the Cx, and every reference to it, on the agent's task (K6, ).
     nosend: [0]*u8
 }
@@ -541,11 +547,14 @@ export NewCx(): Cx {
         object_state: 0,
         hooks: 0,
         code: 0,
+        ray_props: 0,
+        ray_prop_mask: 0,
+        prototype_atom: 0,
         nosend: [],
     )
 }
 
-/// Total size in bytes of Cx (208 bytes, CT1, , ).
+/// Total size in bytes of Cx (224 bytes, CT1).
 export const CxSize: int = SizeOf[Cx]()
 
 /// Byte offset of Cx.cage_base (0).
@@ -637,3 +646,12 @@ export const OffHooks: int = mem.OffsetOf[Cx]("hooks")
 
 /// Byte offset of Cx.code (200).
 export const OffCode: int = mem.OffsetOf[Cx]("code")
+
+/// Byte offset of Cx.ray_props (208).
+export const OffRayProps: int = mem.OffsetOf[Cx]("ray_props")
+
+/// Byte offset of Cx.ray_prop_mask (216).
+export const OffRayPropMask: int = mem.OffsetOf[Cx]("ray_prop_mask")
+
+/// Byte offset of Cx.prototype_atom (220).
+export const OffPrototypeAtom: int = mem.OffsetOf[Cx]("prototype_atom")

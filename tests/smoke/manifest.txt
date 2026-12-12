@@ -51,6 +51,7 @@ function_source.js
 gc_churn.js
 generator_roots.js
 getter_in_try.js
+glint_named.js
 global_instantiation.js
 global_roots.js
 indexed_views.js

@@ -1,0 +1,154 @@
+// Probe the current agent's first Ray property IC arm. The table contains
+// only shape IDs and slot metadata, so a collection can never leave an
+// embedded heap address behind. Every miss goes through the full IC handler.
+
+import layout
+import masm_x64
+import oct_exec.ic
+import oct_heap.trusted
+import std.mem
+
+const PropSiteBytes: i32 = Trunc[i32](SizeOf[ic.PropIcSite]())
+const PropFn: i32 = Trunc[i32](mem.OffsetOf[ic.PropIcSite]("fn_index"))
+const PropPc: i32 = Trunc[i32](mem.OffsetOf[ic.PropIcSite]("pc"))
+const PropRealm: i32 = Trunc[i32](mem.OffsetOf[ic.PropIcSite]("realm_id"))
+const PropAtom: i32 = Trunc[i32](mem.OffsetOf[ic.PropIcSite]("key_atom"))
+const PropMega: i32 = Trunc[i32](mem.OffsetOf[ic.PropIcSite]("megamorphic"))
+const PropEntries: i32 = Trunc[i32](mem.OffsetOf[ic.PropIcSite]("entries"))
+const PropShape: i32 = PropEntries + Trunc[i32](mem.OffsetOf[ic.PropIcEntry]("shape_id"))
+const PropKind: i32 = PropEntries + Trunc[i32](mem.OffsetOf[ic.PropIcEntry]("kind"))
+const PropByteOff: i32 = PropEntries + Trunc[i32](mem.OffsetOf[ic.PropIcEntry]("byte_off"))
+const PropWritable: i32 = PropEntries + Trunc[i32](mem.OffsetOf[ic.PropIcEntry]("writable"))
+const PropHops: i32 = PropEntries + Trunc[i32](mem.OffsetOf[ic.PropIcEntry]("holder_hops"))
+const PropFirstShape: i32 = PropEntries + Trunc[i32](mem.OffsetOf[ic.PropIcEntry]("proto_shapes"))
+const ShapePrototype: i32 = Trunc[i32](mem.OffsetOf[trusted.ShapeRecord]("prototype"))
+const PropIndex: i32 = PropEntries + Trunc[i32](mem.OffsetOf[ic.PropIcEntry]("overflow_idx"))
+
+// r8 points at the site, r9 at the receiver. The candidate slot comes
+// from verified code. The dynamic mask always reflects the active table.
+Glint.NamedReceiver(mut self, fn_index: u32, pc: u32, recv: i32, miss: Label) {
+    slot := ic.SiteSlot(fn_index, pc, Trunc[u32](ic.PropIcCap - 1))
+    self.LoadCell(Gpr.Rax, recv)
+    self.GuardObjectCagePtr(Gpr.R9, Gpr.Rax, Gpr.Rcx, miss)
+    self.code.enc.MovRM(Width.W64, Gpr.R8, Mem.Plus(Gpr.R15, Trunc[i32](layout.CxRayProps)))
+    self.code.enc.TestRR(Width.W64, Gpr.R8, Gpr.R8)
+    self.Jcc(Cond.E, miss)
+    self.code.enc.MovRI(Width.W32, Gpr.Rdx, Trunc[i32](slot))
+    self.code.enc.AluRM(AluOp.And, Width.W32, Gpr.Rdx, Mem.Plus(Gpr.R15, Trunc[i32](layout.CxRayPropMask)))
+    self.code.enc.ImulRRI(Width.W32, Gpr.Rdx, Gpr.Rdx, PropSiteBytes)
+    self.code.enc.AluRR(AluOp.Add, Width.W64, Gpr.R8, Gpr.Rdx)
+    self.code.enc.MovImm32(masm_x64.RelocKind.Imm32Function, Gpr.Rdx, fn_index)
+    self.code.enc.AluRM(AluOp.Cmp, Width.W32, Gpr.Rdx, Mem.Plus(Gpr.R8, PropFn))
+    self.Jcc(Cond.Ne, miss)
+    self.code.enc.AluMI(AluOp.Cmp, Width.W32, Mem.Plus(Gpr.R8, PropPc), Trunc[i32](pc))
+    self.Jcc(Cond.Ne, miss)
+    self.code.enc.MovRM(Width.W64, Gpr.Rcx, Mem.Plus(Gpr.R15, Trunc[i32](layout.CxRealm)))
+    self.code.enc.TestRR(Width.W64, Gpr.Rcx, Gpr.Rcx)
+    self.Jcc(Cond.E, miss)
+    self.code.enc.MovRM(Width.W32, Gpr.Rdx, Mem.Plus(Gpr.Rcx, Trunc[i32](layout.RealmIndex)))
+    self.code.enc.AluRM(AluOp.Cmp, Width.W32, Gpr.Rdx, Mem.Plus(Gpr.R8, PropRealm))
+    self.Jcc(Cond.Ne, miss)
+    self.code.enc.MovRM(Width.W32, Gpr.Rdx, Mem.Plus(Gpr.R15, Trunc[i32](layout.CxPrototypeAtom)))
+    self.code.enc.AluRM(AluOp.Cmp, Width.W32, Gpr.Rdx, Mem.Plus(Gpr.R8, PropAtom))
+    self.Jcc(Cond.E, miss)
+    self.code.enc.AluMI(AluOp.Cmp, Width.W8, Mem.Plus(Gpr.R8, PropMega), 0)
+    self.Jcc(Cond.Ne, miss)
+    self.code.enc.MovRM(Width.W32, Gpr.Rdx, Mem.Plus(Gpr.R9, Trunc[i32](layout.ObjShapeId)))
+    self.code.enc.AluRM(AluOp.Cmp, Width.W32, Gpr.Rdx, Mem.Plus(Gpr.R8, PropShape))
+    self.Jcc(Cond.Ne, miss)
+}
+
+// r9 becomes the backing store and rdx its checked byte offset.
+Glint.NamedOverflow(mut self, miss: Label) {
+    self.code.enc.MovRM(Width.W32, Gpr.R9, Mem.Plus(Gpr.R9, Trunc[i32](layout.ObjOverflow)))
+    self.code.enc.TestRR(Width.W32, Gpr.R9, Gpr.R9)
+    self.Jcc(Cond.E, miss)
+    self.DecodeCageIndex(Gpr.R9, Gpr.R9)
+    self.code.enc.MovRM(Width.W32, Gpr.Rax, Mem.Plus(Gpr.R9, Trunc[i32](layout.OverflowCap)))
+    self.code.enc.MovRM(Width.W32, Gpr.Rdx, Mem.Plus(Gpr.R8, PropIndex))
+    self.BoundsCheckMask(Gpr.Rdx, Gpr.Rax, Gpr.Rax, Gpr.R10, Gpr.Rcx, miss)
+    self.code.enc.ShiftRI(masm_x64.ShiftOp.Shl, Width.W64, Gpr.Rdx, 3)
+    self.code.enc.AluRI(AluOp.Add, Width.W64, Gpr.Rdx, Trunc[i32](layout.OverflowHeaderBytes))
+}
+
+// A one-hop object prototype is immutable in the receiver's shape. Guard
+// the actual holder's current shape before reading its own data slot.
+// Intrinsic prototypes need realm resolution and stay on the slow path.
+Glint.NamedHolder(mut self, miss: Label) {
+    self.code.enc.AluMI(AluOp.Cmp, Width.W8, Mem.Plus(Gpr.R8, PropHops), 1)
+    self.Jcc(Cond.Ne, miss)
+    self.code.enc.MovRM(Width.W64, Gpr.Rax, Mem.Plus(Gpr.R15, Trunc[i32](layout.CxShapeTable)))
+    self.code.enc.TestRR(Width.W64, Gpr.Rax, Gpr.Rax)
+    self.Jcc(Cond.E, miss)
+    self.code.enc.AluRI(AluOp.And, Width.W32, Gpr.Rdx, GlintShapeIndexMask)
+    self.code.enc.ShiftRI(masm_x64.ShiftOp.Shl, Width.W64, Gpr.Rdx, GlintShapeSlotShift)
+    self.code.enc.MovRM(Width.W64, Gpr.Rax, Mem.Indexed(Gpr.Rax, Gpr.Rdx, Scale.S1, ShapePrototype))
+    self.GuardObjectCagePtr(Gpr.R9, Gpr.Rax, Gpr.Rcx, miss)
+    self.code.enc.MovRM(Width.W32, Gpr.Rdx, Mem.Plus(Gpr.R9, Trunc[i32](layout.ObjShapeId)))
+    self.code.enc.AluRM(AluOp.Cmp, Width.W32, Gpr.Rdx, Mem.Plus(Gpr.R8, PropFirstShape))
+    self.Jcc(Cond.Ne, miss)
+}
+
+// Converge own and inherited data reads on the same slot computation.
+// A store may only update an existing writable own property.
+Glint.NamedSlot(mut self, store: bool, miss: Label) {
+    inline_slot := self.NewLabel()
+    overflow := self.NewLabel()
+    done := self.NewLabel()
+    if store {
+        self.code.enc.AluMI(AluOp.Cmp, Width.W8, Mem.Plus(Gpr.R8, PropWritable), 1)
+        self.Jcc(Cond.Ne, miss)
+    }
+    self.code.enc.AluMI(AluOp.Cmp, Width.W8, Mem.Plus(Gpr.R8, PropKind), i32(ic.PropKindOwnInline))
+    self.Jcc(Cond.E, inline_slot)
+    self.code.enc.AluMI(AluOp.Cmp, Width.W8, Mem.Plus(Gpr.R8, PropKind), i32(ic.PropKindOwnOverflow))
+    self.Jcc(Cond.E, overflow)
+    if store {
+        self.Jmp(miss)
+    } else {
+        self.NamedHolder(miss)
+        self.code.enc.AluMI(AluOp.Cmp, Width.W8, Mem.Plus(Gpr.R8, PropKind), i32(ic.PropKindProtoInline))
+        self.Jcc(Cond.E, inline_slot)
+        self.code.enc.AluMI(AluOp.Cmp, Width.W8, Mem.Plus(Gpr.R8, PropKind), i32(ic.PropKindProtoOverflow))
+        self.Jcc(Cond.Ne, miss)
+    }
+    self.Bind(overflow)
+    self.NamedOverflow(miss)
+    self.Jmp(done)
+    self.Bind(inline_slot)
+    self.code.enc.MovRM(Width.W32, Gpr.Rdx, Mem.Plus(Gpr.R8, PropByteOff))
+    self.Bind(done)
+}
+
+/// Read a data slot from a checked receiver or its immediate prototype.
+/// An accessor or exotic operation leaves the original registers intact.
+export Glint.GetNamed(mut self, fn_index: u32, op: u16, ops: &Operands) {
+    if fn_index == 0 || ops.ic_site.IsNone() {
+        _ = self.CallGeneric(op, ops)
+        return
+    }
+    d := self.Defer(op, ops)
+    self.NamedReceiver(fn_index, ops.pc, ops.cell[1], d.entry)
+    self.NamedSlot(false, d.entry)
+    self.code.enc.MovRM(Width.W64, Gpr.Rax, Mem.Indexed(Gpr.R9, Gpr.Rdx, Scale.S1, NoDisp))
+    dst := ops.cell[0]
+    self.StoreCell(dst, Gpr.Rax)
+    self.Bind(d.resume)
+}
+
+/// Store an existing writable data property only if the write barrier
+/// would do no work. In particular, never skip an old-value log.
+export Glint.SetNamed(mut self, fn_index: u32, op: u16, ops: &Operands) {
+    if fn_index == 0 || ops.ic_site.IsNone() {
+        _ = self.CallGeneric(op, ops)
+        return
+    }
+    d := self.Defer(op, ops)
+    self.NamedReceiver(fn_index, ops.pc, ops.cell[0], d.entry)
+    self.NamedSlot(true, d.entry)
+    src := ops.cell[2]
+    self.LoadCell(Gpr.Rax, src)
+    self.GuardPreStoreBarrier(Gpr.R9, Gpr.Rax, Gpr.R10, d.entry)
+    self.code.enc.MovMR(Width.W64, Mem.Indexed(Gpr.R9, Gpr.Rdx, Scale.S1, NoDisp), Gpr.Rax)
+    self.Bind(d.resume)
+}

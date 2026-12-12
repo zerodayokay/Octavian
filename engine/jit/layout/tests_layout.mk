@@ -30,7 +30,7 @@ struct BudgetEntryOf81 {
 
 test "layout J4 every Cx offset matches oct_heap.cx.Cx via mem.OffsetOf" {
     Assert(Layer() == 1 + lumen.Layer() + cx.Layer())
-    Assert(CxSize == 208)
+    Assert(CxSize == 224)
     Assert(CxSize == SizeOf[cx.Cx]())
 
     Assert(CxCageBase == 0 && CxCageBase == mem.OffsetOf[cx.Cx]("cage_base"))
@@ -63,6 +63,9 @@ test "layout J4 every Cx offset matches oct_heap.cx.Cx via mem.OffsetOf" {
     Assert(CxObjectState == 188 && CxObjectState == mem.OffsetOf[cx.Cx]("object_state"))
     Assert(CxHooks == 192 && CxHooks == mem.OffsetOf[cx.Cx]("hooks"))
     Assert(CxCode == 200 && CxCode == mem.OffsetOf[cx.Cx]("code"))
+    Assert(CxRayProps == 208 && CxRayProps == mem.OffsetOf[cx.Cx]("ray_props"))
+    Assert(CxRayPropMask == 216 && CxRayPropMask == mem.OffsetOf[cx.Cx]("ray_prop_mask"))
+    Assert(CxPrototypeAtom == 220 && CxPrototypeAtom == mem.OffsetOf[cx.Cx]("prototype_atom"))
 }
 
 test "layout the poke record's words sit at -16 and -8 from r15, from the agent block's layout" {
@@ -84,12 +87,12 @@ test "layout every Cx word a hot path reads takes the disp8 form from r15, and o
         Assert(FitsDisp8(d))
     }
     // Exactly these take disp32: slow paths, the entry stub, throw and catch, exit stubs, mega cache, and Mk-only readers.
-    cold: [12]int = [CxSatbLimit, CxStackLimit, CxEntryTop, CxPending, CxCollectDue, CxMegaPropTable, CxAgentId, CxFlags,
-        CxStress, CxObjectState, CxHooks, CxCode]
+    cold: [15]int = [CxSatbLimit, CxStackLimit, CxEntryTop, CxPending, CxCollectDue, CxMegaPropTable, CxAgentId, CxFlags,
+        CxStress, CxObjectState, CxHooks, CxCode, CxRayProps, CxRayPropMask, CxPrototypeAtom]
     for d in cold {
         Assert(!FitsDisp8(d))
     }
-    // cage_base and lumen_pc complete the 30 fields: r14 holds cage_base, and only Ray (Mk code) writes lumen_pc.
+    // cage_base and lumen_pc complete the 33 fields: r14 holds cage_base, and only Ray (Mk code) writes lumen_pc.
     Assert(FitsDisp8(CxCageBase) && FitsDisp8(CxLumenPc))
 }
 

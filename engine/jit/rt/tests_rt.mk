@@ -30,7 +30,7 @@ import wasm_jit = wasm
 test "rt L0 skeleton constants layout size and layer" {
     expected_layer := 1 + glint.Layer() + helios.Layer() + helios_ir.Layer() + helios_x64.Layer() + layout.Layer() + agents.Layer() + runtime.Layer() + hash.Layer() + lumen.Layer() + ops.Layer() + barrier.Layer() + cx.Layer() + stack.Layer() + trusted.Layer() + word.Layer() + closure.Layer() + exotic.Layer() + protector.Layer() + realm.Layer() + shape.Layer() + cpu.Layer() + fault.Layer() + native.Layer() + vm.Layer() + masm.Layer() + masm_x64.Layer() + tier.Layer() + wasm_jit.Layer()
     Assert(Layer() == expected_layer)
-    Assert(CxLayoutSize() == 208)
+    Assert(CxLayoutSize() == 224)
     Assert(CxLayoutSize() == layout.CxSize)
 
     Assert(CodeRegionBytes == 67_108_864)

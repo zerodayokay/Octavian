@@ -218,6 +218,29 @@ ExecuteStaged(env: mut Env, fp: u64, x: &Exited): word.Value {
             env.vs.WriteReg(fp, Reg(x, 0), env.vs.ReadFrameCell(fp, stack.CellNewTarget))
             return 0
         }
+        ops.Op.StrictEq | ops.Op.StrictNe {
+            if same := TryStrictComparison(&*env, In(&*env, fp, x, 1), In(&*env, fp, x, 2)) {
+                env.vs.WriteReg(fp, Reg(x, 0), word.BoxBool(same == (op == ops.Op.StrictEq)))
+                return 0
+            }
+        }
+        ops.Op.LdCapture {
+            capture := RayEnvOps.FastLdCapture(env, fp, Reg(x, 1))
+            env.vs.WriteReg(fp, Reg(x, 0), capture)
+            return 0
+        }
+        ops.Op.LdCell | ops.Op.LdCellChecked {
+            if captured_cell := RayEnvOps.FastLdCellHit(env, fp, Reg(x, 1), op == ops.Op.LdCellChecked) {
+                env.vs.WriteReg(fp, Reg(x, 0), captured_cell)
+                return 0
+            }
+        }
+        ops.Op.LdLocalCell | ops.Op.LdLocalCellChecked {
+            if local_cell := RayEnvOps.FastLdLocalCellHit(env, In(&*env, fp, x, 1), op == ops.Op.LdLocalCellChecked) {
+                env.vs.WriteReg(fp, Reg(x, 0), local_cell)
+                return 0
+            }
+        }
         ops.Op.Mov {
             env.vs.WriteReg(fp, Reg(x, 0), In(&*env, fp, x, 1))
             return 0

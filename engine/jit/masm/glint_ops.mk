@@ -16,6 +16,10 @@ export const OperandsMax: int = 5
 export struct Operands {
     /// The instruction's bytecode offset: its pc-table key and the generic shim's argument.
     export pc: u32
+    /// Verified function owning this site. Zero for a standalone emitter.
+    export fn_index: u32
+    /// Number of lexical captures, excluding any class element plan.
+    export capture_count: int
     /// The instruction's IC site index (its `Slot` operand's site in the code record's IC table), or none.
     export ic_site: ?u32
     /// Where a sentinel answer of this instruction jumps: the handler covering its offset, or the frame's sentinel
@@ -33,7 +37,7 @@ export struct Operands {
 /// driver fills the operands its row names). O(1).
 export Operands.New(pc: u32, sentinel: Label): Operands {
     unset := masm_x64.Label(id: 0)
-    return Operands(pc: pc, ic_site: none, sentinel: sentinel, cell: [0; 5], imm: [0; 5], target: [unset; 5])
+    return Operands(pc: pc, fn_index: 0, capture_count: 0, ic_site: none, sentinel: sentinel, cell: [0; 5], imm: [0; 5], target: [unset; 5])
 }
 
 /// A deferred slow path (`Glint.Defer`): the fast path jumps to `entry` on a miss and binds `resume` where it
