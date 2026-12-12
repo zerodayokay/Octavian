@@ -236,6 +236,32 @@ EvalTableHas(env: mut Env, tbl: word.Value, atom: u32): bool {
     return own.outcome == ProxyOwnOutcome.Found
 }
 
+// ECMA-262 19.2.1.3 EvalDeclarationInstantiation step 3.d. A var cannot
+// cross a conflicting lexical binding on the way to the variable environment.
+CheckEvalDeclaration(env: mut Env, dyn: word.Value, atom: u32): word.Value {
+    t := ReserveTopWith(env, &[dyn, word.Undefined, word.Undefined]) else {
+        return word.Exc
+    }
+    defer Release(env, t)
+    for word.IsObject(t.Load(&*env.vs, 0)) {
+        kind := ReadDynEnvStep(env, &t, 0, 1, BindingOuter) else {
+            return InternalIn(env)
+        }
+        if kind == closure.DynEnvKind.EvalVars {
+            break
+        }
+        if kind == closure.DynEnvKind.Static {
+            if hit := FindStaticBinding(env, word.RefIndex(t.Load(&*env.vs, 0)), atom) {
+                if (hit.flags & lumen.ScopeEntryBlocksVar) != 0 {
+                    return ThrowIn(env, ErrorKind.SyntaxError, "Identifier has already been declared")
+                }
+            }
+        }
+        t.Store(mut *env.vs, 0, t.Load(&*env.vs, BindingOuter))
+    }
+    return word.Undefined
+}
+
 /// Ensures the nearest `DynEnvKind.EvalVars` in `dyn` has a backing `null`-proto variable table and returns it,
 /// or `word.Undefined` when no `EvalVars` record exists in `dyn` (so sloppy eval `var`s go to the global object).
 EnsureNearestEvalVarTable(env: mut Env, dyn: word.Value): word.Value {

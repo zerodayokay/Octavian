@@ -77,7 +77,21 @@ InstantiateSloppyEvalVars(env: mut Env, unit: &prism.ParseUnit, map: &lumen.Atom
     }
     var target_tbl := word.Undefined
     if direct && word.IsObject(caller_dynenv) {
-        target_tbl = EnsureNearestEvalVarTable(env, caller_dynenv)
+        chain := ReserveTopWith(env, &[caller_dynenv]) else {
+            return word.Exc
+        }
+        defer Release(env, chain)
+        // 3.d. Check all lexical conflicts before installing any var. A
+        // with record never participates, even if its object has a trap.
+        for dec in decls {
+            if dec.scope_id == 0 && (dec.kind == prism.DeclKind.Var || dec.kind == prism.DeclKind.Function) {
+                status := CheckEvalDeclaration(env, chain.Load(&*env.vs, 0), map.Of(dec.name_atom))
+                if word.IsSentinel(status) {
+                    return status
+                }
+            }
+        }
+        target_tbl = EnsureNearestEvalVarTable(env, chain.Load(&*env.vs, 0))
         if word.IsSentinel(target_tbl) {
             return target_tbl
         }

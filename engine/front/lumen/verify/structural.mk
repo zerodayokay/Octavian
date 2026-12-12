@@ -190,14 +190,14 @@ Verifier.CheckPlacement(mut self, rec: &lumen.CodeRecord, ins: &lumen.DecodedIns
         ops.Op.GetSuper | ops.Op.SetSuper | ops.Op.GetSuperKeyed | ops.Op.SetSuperKeyed {
             rec.flags & lumen.FlagNeedsHomeObject != 0
         }
-        // Dynamic scope pushes only in sloppy code with a DynEnv chain.
-        ops.Op.PushWith | ops.Op.PushEvalScope | ops.Op.PushStaticScope {
+        // Only sloppy code may introduce a with or a variable environment.
+        ops.Op.PushWith | ops.Op.PushEvalScope {
             !self.strict && rec.flags & lumen.FlagUsesDynEnv != 0 && rec.flags & lumen.FlagIsolated == 0
         }
         // Dynamic name lookups/stores allowed whenever the body captures or owns a DynEnv chain,
         // including strict functions/classes lexically nested inside a sloppy `with` (O05A/O05B).
         ops.Op.LdName | ops.Op.TypeOfName | ops.Op.DeleteName | ops.Op.StName |
-            ops.Op.ResolveName | ops.Op.LdResolvedName | ops.Op.StResolvedName | ops.Op.WithBaseObject {
+            ops.Op.ResolveName | ops.Op.LdResolvedName | ops.Op.StResolvedName | ops.Op.WithBaseObject | ops.Op.PushStaticScope {
             rec.flags & lumen.FlagUsesDynEnv != 0 && rec.flags & lumen.FlagIsolated == 0
         }
         // An isolated function must not perform direct module-env accesses, dynamic import, or super accesses.

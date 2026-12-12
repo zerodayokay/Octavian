@@ -548,9 +548,9 @@ ArgumentsTarget(bs: &prism.BodyScope, decl_reg: []u32, arguments_atom: u32, loca
 // Whether `arguments` needs a cell on the body's `dynenv` chain (args_cell): sloppy code with a
 // chain and an arguments object no declaration holds, its own (a non-arrow), or an arrow's
 // captured one when the chain starts at the arrow (a chain continued from the parent already
-// holds the parent's entry). Strict code has no `with`, so its binding stays local.
+// holds the parent's entry). Strict eval can also read an arguments object.
 NeedsArgumentsEntry(br: &prism.BodyRecord, bs: &prism.BodyScope, args_reg: u32, args_decl: i32, caps: &CapturePlan): bool {
-    if !bs.uses_dynenv || br.strict || args_decl >= 0 {
+    if !bs.uses_dynenv || (args_decl >= 0 && br.has_simple_params) {
         return false
     }
     if !br.kind.IsArrow() {

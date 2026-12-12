@@ -14,6 +14,8 @@ import spectrum.ops
 export const ScopeEntryTdz: u8 = 1
 /// A ScopeDesc entry's flag: the binding is immutable.
 export const ScopeEntryConst: u8 = 2
+/// EvalDeclarationInstantiation must not hoist a var past this binding.
+export const ScopeEntryBlocksVar: u8 = 1 << 2
 
 // Opens Prism's scope 0, which must be `kind`, and instantiates its bindings.
 FnGen.EnterRootScope(mut self, kind: prism.ScopeKind): GenError!void {
@@ -212,7 +214,7 @@ FnGen.HoistFunctions(mut self, sid: u32, stmts: []u32): GenError!void {
 // Pushes scope `sid`'s static DynEnv entry when `with` code may name its cells (
 // PushStaticScope): its cells are one register run (gen_plan.mk), and its descriptor names
 // them in run order. The payload: per cell its atom (u32) and flags (ScopeEntryTdz,
-// ScopeEntryConst). The root scope extends the chain in place; an inner scope saves the outer
+// ScopeEntryConst, ScopeEntryBlocksVar). The root scope extends the chain in place. An inner scope saves the outer
 // entry, which CloseScope and every jump out of the scope restore.
 FnGen.PushStaticScope(mut self, sid: u32): GenError!u32 {
     if self.lay.dynenv_reg == NoReg || !self.bs.scopes[int(sid)].needs_static_desc {
@@ -238,6 +240,14 @@ FnGen.PushStaticScope(mut self, sid: u32): GenError!u32 {
         }
         if dec.kind == prism.DeclKind.Const || dec.kind == prism.DeclKind.Using || dec.kind == prism.DeclKind.AwaitUsing {
             flags = flags | ScopeEntryConst
+        }
+        // 19.2.1.3. Function-scope var bindings may be redeclared. A
+        // formal in a separate parameter environment is a lexical barrier.
+        if dec.kind == prism.DeclKind.Let || dec.kind == prism.DeclKind.Class || dec.kind == prism.DeclKind.Const ||
+            dec.kind == prism.DeclKind.Using || dec.kind == prism.DeclKind.AwaitUsing ||
+            (dec.kind == prism.DeclKind.Param && !self.br.has_simple_params) ||
+            (dec.kind == prism.DeclKind.Function && sid != self.VarScope()) {
+            flags = flags | ScopeEntryBlocksVar
         }
         try payload.Push(flags)
         count += 1

@@ -460,13 +460,14 @@ enum RefKind {
     Named
     Dynamic
     Keyed
+    Computed
     Private
     SuperNamed
     SuperKeyed
 }
 
 // A property reference kept open for a read and a write (assign, update, compound/logical assignment):
-// its object and, for a keyed one, its ToPropertyKey-converted key, each evaluated once.
+// its object and the original key value, evaluated once in that order.
 struct Ref {
     kind: RefKind
     obj: Val
@@ -489,9 +490,8 @@ IsLiteralPropertyKey(br: &prism.BodyRecord, node: u32): bool {
     return k == prism.NodeKind.LiteralStr || k == prism.NodeKind.LiteralNum
 }
 
-// Evaluates the object and key of the member/private/super reference `node` once; for keyed references,
-// converts the key via ToPropertyKey once into a fresh temporary before any later RHS/read/write
-// (ECMA-262 13.3.2.1 step 4 / 6.2.5.5).
+// ECMA-262 13.3.2.1 EvaluatePropertyAccessWithExpressionKey. Evaluate
+// the key expression now. Its conversion belongs to GetValue or PutValue.
 FnGen.OpenRef(mut self, node: u32, later: ?u32): GenError!Ref {
     n := self.br.nodes[int(node)]
     self.pos = n.pos
@@ -510,8 +510,12 @@ FnGen.OpenRef(mut self, node: u32, later: ?u32): GenError!Ref {
                 return Ref(kind: RefKind.SuperKeyed, obj: no_val, key: k, atom: 0)
             }
             o := try self.RefBaseBefore(n.a, n.b, later)
-            k := try self.RefKeyPart(n.b, later)
-            return Ref(kind: RefKind.Keyed, obj: o, key: k, atom: 0)
+            if IsLiteralPropertyKey(self.br, n.b) {
+                k := try self.RefPart(n.b, later)
+                return Ref(kind: RefKind.Keyed, obj: o, key: k, atom: 0)
+            }
+            k := try self.ExprTemp(n.b)
+            return Ref(kind: RefKind.Computed, obj: o, key: k, atom: 0)
         }
         .PrivateMemberExpr {
             o := try self.RefPart(n.a, later)
@@ -557,6 +561,15 @@ FnGen.RefGet(mut self, r: &Ref, dst: ?u32): GenError!Val {
         .Dynamic { try self.S3(ops.Op.LdResolvedName, OpReg(v.reg), OpReg(r.obj.reg), try self.AtomK(r.atom)) }
         .Named { try self.S3(ops.Op.GetNamed, OpReg(v.reg), OpReg(r.obj.reg), try self.AtomK(r.atom)) }
         .Keyed { try self.S3(ops.Op.GetKeyed, OpReg(v.reg), OpReg(r.obj.reg), OpReg(r.key.reg)) }
+        .Computed {
+            // 6.2.5.5 step 3. A nullish base throws before coercion. In
+            // other cases save the converted key for the matching PutValue.
+            read := try self.Label()
+            _ = try self.cb.EmitCondJump(ops.Op.JmpNullish, r.obj.reg, read)
+            try self.E2(ops.Op.ToPropertyKey, OpReg(r.key.reg), OpReg(r.key.reg))
+            try self.Bind(read)
+            try self.S3(ops.Op.GetKeyed, OpReg(v.reg), OpReg(r.obj.reg), OpReg(r.key.reg))
+        }
         .Private { try self.S3(ops.Op.GetPrivate, OpReg(v.reg), OpReg(r.obj.reg), OpCapture(r.atom)) }
         .SuperNamed { try self.S2(ops.Op.GetSuper, OpReg(v.reg), try self.AtomK(r.atom)) }
         .SuperKeyed { try self.S2(ops.Op.GetSuperKeyed, OpReg(v.reg), OpReg(r.key.reg)) }
@@ -569,7 +582,7 @@ FnGen.RefSet(mut self, r: &Ref, v: u32): GenError!void {
     match r.kind {
         .Dynamic { try self.S3(ops.Op.StResolvedName, OpReg(r.obj.reg), try self.AtomK(r.atom), OpReg(v)) }
         .Named { try self.S3(ops.Op.SetNamed, OpReg(r.obj.reg), try self.AtomK(r.atom), OpReg(v)) }
-        .Keyed { try self.S3(ops.Op.SetKeyed, OpReg(r.obj.reg), OpReg(r.key.reg), OpReg(v)) }
+        .Keyed | .Computed { try self.S3(ops.Op.SetKeyed, OpReg(r.obj.reg), OpReg(r.key.reg), OpReg(v)) }
         .Private { try self.S3(ops.Op.SetPrivate, OpReg(r.obj.reg), OpCapture(r.atom), OpReg(v)) }
         .SuperNamed { try self.S2(ops.Op.SetSuper, try self.AtomK(r.atom), OpReg(v)) }
         .SuperKeyed { try self.S2(ops.Op.SetSuperKeyed, OpReg(r.key.reg), OpReg(v)) }
@@ -579,7 +592,7 @@ FnGen.RefSet(mut self, r: &Ref, v: u32): GenError!void {
 // Releases the reference's temporaries, newest first.
 FnGen.CloseRef(mut self, r: &Ref) {
     match r.kind {
-        .Keyed {
+        .Keyed | .Computed {
             self.Release(r.key)
             self.Release(r.obj)
         }

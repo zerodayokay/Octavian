@@ -83,20 +83,23 @@ FnGen.EmitBody(mut self): GenError!void {
     } else if br.has_simple_params {
         try self.BindSimpleParams()
         try self.CreateArguments()
-        if self.bs.needs_eval_vars && !br.strict && self.lay.dynenv_reg != NoReg {
-            env := self.lay.dynenv_reg
-            try self.E2(ops.Op.PushEvalScope, OpReg(env), OpReg(env))
-        }
+        try self.PushEvalVars()
         try self.EnterRootScope(prism.ScopeKind.Function)
         try self.HoistFunctions(0, stmts)
     } else {
+        // 10.2.11 steps 20-26. Sloppy parameter eval creates variables in
+        // the callee environment, outside the formals and own arguments.
+        // A captured arguments binding of an arrow is even farther out.
+        if !br.kind.IsArrow() {
+            try self.PushEvalVars()
+        }
         try self.CreateArguments()
+        if br.kind.IsArrow() {
+            try self.PushEvalVars()
+        }
         try self.EnterRootScope(prism.ScopeKind.Parameter)
         try self.BindFormals()
-        if self.bs.needs_eval_vars && !br.strict && self.lay.dynenv_reg != NoReg {
-            env := self.lay.dynenv_reg
-            try self.E2(ops.Op.PushEvalScope, OpReg(env), OpReg(env))
-        }
+        try self.PushEvalVars()
         // 10.2.11 step 28: a separate variable scope; each var named like a parameter starts
         // with the parameter's value.
         sid := try self.OpenVarScope()
@@ -126,6 +129,15 @@ ProgramItems(br: &prism.BodyRecord): []u32 from br {
     span := int(prog.a)
     cnt := int(br.extra[span])
     return br.extra[span + 1..span + 1 + cnt]
+}
+
+// A sloppy function can acquire var bindings at run time through direct
+// eval. The eval body itself shares its caller's variable environment.
+FnGen.PushEvalVars(mut self): GenError!void {
+    if self.bs.needs_eval_vars && !self.br.strict && self.lay.dynenv_reg != NoReg && self.br.kind != prism.FunctionKind.Eval {
+        env := self.lay.dynenv_reg
+        try self.E2(ops.Op.PushEvalScope, OpReg(env), OpReg(env))
+    }
 }
 
 // The `dynenv` register's initial value: the parent's chain this closure captured, or
@@ -213,10 +225,10 @@ FnGen.ArgumentCells(mut self, mode: i32): GenError!Operand {
 // holding the object, its own (or, for an arrow that starts the chain, its captured one), in a
 // static entry under every `with` entry of the body, so a name lookup through `with (o)` finds
 // `o.arguments` first and this binding after it (9.1.1.2.1, 10.2.11 step 22.f). The payload is
-// ScopeDesc's (PushStaticScope): the atom and no flags.
+// ScopeDesc's (PushStaticScope). An own parameter-scope binding blocks eval var hoisting.
 FnGen.PushArgumentsEntry(mut self): GenError!void {
     c := self.lay.args_cell
-    if c == NoReg || self.lay.dynenv_reg == NoReg || self.br.strict {
+    if c == NoReg || self.lay.dynenv_reg == NoReg {
         return
     }
     if self.br.kind.IsArrow() {
@@ -230,7 +242,8 @@ FnGen.PushArgumentsEntry(mut self): GenError!void {
     }
     var payload := List[u8].New(self.a)
     try PushU32LE(mut payload, self.map.Of(self.atoms.arguments))
-    try payload.Push(0)
+    blocks := !self.br.kind.IsArrow() && !self.br.has_simple_params
+    try payload.Push(if blocks { ScopeEntryBlocksVar } else { 0 })
     k := try self.cb.consts.AddScopeDesc(1, payload.Items())
     env := self.lay.dynenv_reg
     try self.E4(ops.Op.PushStaticScope, OpReg(env), OpRegRun(c, 1), OpReg(env), OpConst(k))

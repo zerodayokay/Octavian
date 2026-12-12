@@ -353,7 +353,7 @@ ComputeBodyModes(a: &Arena, bodies: []BodyRecord, sbs: mut List[BodyScopeBuilder
     arguments_atom := atoms.Lookup("arguments")
     for k in 0..n {
         br := &bodies[k]
-        if br.kind.IsArrow() || br.kind == FunctionKind.Script || br.kind == FunctionKind.Module {
+        if br.kind.IsArrow() || br.kind == FunctionKind.Script || br.kind == FunctionKind.Module || br.kind == FunctionKind.Eval || br.kind == FunctionKind.ClassFieldInit || br.kind == FunctionKind.StaticBlock {
             continue
         }
         // In a derived constructor `this` is a cell with a hole until `super()` returns.
@@ -407,7 +407,9 @@ PropagateArrowCaptures(bodies: []BodyRecord, modes: mut []BodyModes, owner_this:
 // FunctionDeclarationInstantiation step 15-18 (ECMA-262 10.2.11): a parameter or
 // a lexically declared function, class or binding named `arguments` shadows the object.
 BodyScopeBuilder.DeclaresArguments(&self, arguments_atom: u32): bool {
-    return self.DeclaresNonVar(0, arguments_atom) || self.DeclaresNonVar(self.var_scope_id, arguments_atom)
+    // A body declaration in the separate variable scope cannot shadow
+    // the arguments object during parameter initialization.
+    return self.DeclaresNonVar(0, arguments_atom)
 }
 
 BodyScopeBuilder.DeclaresNonVar(&self, scope_id: u32, atom: u32): bool {
@@ -524,7 +526,9 @@ BuildBodyScopes(
             opened: try BuildScopeOpenings(a, sb),
             args_mode: m.args,
             this_mode: m.this,
-            uses_dynenv: sb.uses_dynenv,
+            // Strict eval and an eval in a descendant can both read these
+            // cells without introducing any additional variable bindings.
+            uses_dynenv: sb.uses_dynenv || sb.has_direct_eval || recs.descriptors.Len() > 0,
             needs_eval_vars: sb.needs_eval_vars,
             captures_derived_this: m.cap_derived_this,
             captures_arguments: m.cap_args,
