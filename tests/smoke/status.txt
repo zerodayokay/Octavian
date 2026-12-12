@@ -37,6 +37,7 @@ promise_jobs pass
 error_stack pass
 bigint pass
 regexp pass
+regexp_history pass
 map pass
 set pass
 arraybuffer pass

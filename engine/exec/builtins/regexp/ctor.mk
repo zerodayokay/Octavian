@@ -317,8 +317,12 @@ export RegExpSpecies(env: mut runtime.Env, fp: u64): word.Value {
 export RegExpProtoCompile(env: mut runtime.Env, fp: u64): word.Value {
     // 1. Let O be the this value.
     // 2. Perform ? RequireInternalSlot(O, [[RegExpMatcher]]).
-    if !HasRegExpSlot(env, runtime.ThisArg(&*env, fp)) {
+    info := ThisRegExpConst(&*env, runtime.ThisArg(&*env, fp)) else {
         return NotARegExp(env)
+    }
+    if info.rec.realm_subspace != env.realm.Subspace() ||
+        (env.s.bt.CellLoadValue(env.s.c, info.idx, info.size, OffFlags) & FlagLegacyDisabled) != 0 {
+        return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "RegExp.compile requires an ordinary RegExp from this realm")
     }
     t := runtime.Reserve(env, fp, 2, 3) else {
         return word.Exc

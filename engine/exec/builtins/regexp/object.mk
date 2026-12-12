@@ -16,7 +16,8 @@ import runtime
 // word 0 FieldKindValue, words 1 and 2 FieldKindRaw; 4 inline slots, slot 0 reserved for `lastIndex`).
 // - word 0 (`OffOriginalSource`): [[OriginalSource]] as a String word (`undefined` between RegExpAlloc and
 // RegExpInitialize).
-// - word 1 (`OffFlags`): low 9 bits hold `dgimsuvy` (`Flag*` bits 0..7) and `FlagInitialized` (bit 8); upper 32 bits
+// - word 1 (`OffFlags`): low 9 bits hold `dgimsuvy` (`Flag*` bits 0..7) and `FlagInitialized` (bit 8); bit 9 disables
+// legacy updates for subclass instances. The upper 32 bits
 // optionally cache the 3-inline-slot `MatchArray` shape id for this realm (validated against `env.realm.Subspace`).
 // - word 2 (`OffReserved`): cached immutable pattern metadata (`MetaValid`, `MetaHasNamedGroups`, `MetaHasRequired`,
 // required ASCII byte in bits 8..15, `capture_count` in bits 16..39); cleared to 0 whenever `SetRegExpSlots` mutates
@@ -31,6 +32,7 @@ const OffReserved: u64 = cage.ObjectHeaderBytes +% 16
 
 /// Low 9 bits of `OffFlags` storing `dgimsuvy` + `FlagInitialized`.
 const FlagMaskBits: u64 = 0x1FF
+const FlagLegacyDisabled: u64 = 1 << 9
 
 /// Bitmask bits in `OffReserved`: cached pattern metadata is valid for current source/flags.
 const MetaValid: u64 = 1 << 0
@@ -183,7 +185,8 @@ StoreRegExpCache(env: mut runtime.Env, re_idx: u32, re_size: u64, mask: u64, met
         _ = h.StoreRaw64(re_idx, re_size, OffReserved, meta)
     }
     if match_sid != 0 {
-        _ = h.StoreRaw64(re_idx, re_size, OffFlags, (u64(match_sid) << 32) | (mask & FlagMaskBits))
+        brand := h.LoadValue(re_idx, re_size, OffFlags) & FlagLegacyDisabled
+        _ = h.StoreRaw64(re_idx, re_size, OffFlags, (u64(match_sid) << 32) | brand | (mask & FlagMaskBits))
     }
 }
 
@@ -366,7 +369,12 @@ export SetRegExpSlots(env: mut runtime.Env, r: RegExpRef, t: &runtime.Temps, src
     if !h.StoreRaw64(r.idx, r.size, OffReserved, 0) {
         return false
     }
-    return h.StoreRaw64(r.idx, r.size, OffFlags, mask & FlagMaskBits)
+    brand := h.LoadValue(r.idx, r.size, OffFlags) & FlagLegacyDisabled
+    return h.StoreRaw64(r.idx, r.size, OffFlags, brand | (mask & FlagMaskBits))
+}
+
+UsesCustomConstructor(env: &runtime.Env, target: word.Value): bool {
+    return word.IsObject(target) && target != env.realm.GetIntrinsic(realm.IntrinsicId.RegExp)
 }
 
 // ECMA-262 22.2.3.2 RegExpAlloc (sec-regexpalloc)
@@ -374,6 +382,7 @@ export SetRegExpSlots(env: mut runtime.Env, r: RegExpRef, t: &runtime.Temps, src
 /// when `new_target` is `undefined` or its `prototype` is not an Object), with `lastIndex` defined as writable,
 /// non-enumerable, non-configurable (`+0` initial value).
 export RegExpAlloc(env: mut runtime.Env, new_target: word.Value): word.Value {
+    subclass := UsesCustomConstructor(&*env, new_target)
     var proto := word.Undefined
     if word.IsObject(new_target) {
         // 1. Let obj be ? OrdinaryCreateFromConstructor(newTarget, "%RegExp.prototype%", « [[OriginalSource]],
@@ -384,12 +393,12 @@ export RegExpAlloc(env: mut runtime.Env, new_target: word.Value): word.Value {
             return proto
         }
     }
-    return AllocRegExpWithProto(env, proto)
+    return AllocRegExpWithProto(env, proto, subclass)
 }
 
 /// Allocates an uninitialized RegExp cell with `%RegExp.prototype%` when `proto` is not an Object or equals
 /// `%RegExp.prototype%`, else with object `proto` as its `[[Prototype]]`.
-AllocRegExpWithProto(env: mut runtime.Env, proto: word.Value): word.Value {
+AllocRegExpWithProto(env: mut runtime.Env, proto: word.Value, subclass: bool): word.Value {
     // Root `proto` across InternBytes("lastIndex"), which takes `mut *env.s`.
     t := runtime.ReserveTopWith(env, &[proto]) else {
         return word.Exc
@@ -399,12 +408,12 @@ AllocRegExpWithProto(env: mut runtime.Env, proto: word.Value): word.Value {
         return runtime.InternalIn(env)
     }
     p := t.Load(&*env.vs, 0)
-    return AllocRegExpIn(env, p, last_index_atom) else {
+    return AllocRegExpIn(env, p, last_index_atom, subclass) else {
         runtime.InternalIn(env)
     }
 }
 
-AllocRegExpIn(env: mut runtime.Env, proto: word.Value, last_index_atom: u32): vm.Error!word.Value {
+AllocRegExpIn(env: mut runtime.Env, proto: word.Value, last_index_atom: u32, subclass: bool): vm.Error!word.Value {
     var key := realm.EncodeIntrinsicProto(realm.IntrinsicId.RegExpProto)
     var owner: u32 = 0
     if word.IsObject(proto) && proto != env.realm.GetIntrinsic(realm.IntrinsicId.RegExpProto) {
@@ -421,7 +430,8 @@ AllocRegExpIn(env: mut runtime.Env, proto: word.Value, last_index_atom: u32): vm
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
     o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots)
-    if !h.InitValue(o.idx, o.size, OffOriginalSource, word.Undefined) || !h.StoreRaw64(o.idx, o.size, OffFlags, 0) || !h.StoreRaw64(o.idx, o.size, OffReserved, 0) {
+    brand := if subclass { FlagLegacyDisabled } else { u64(0) }
+    if !h.InitValue(o.idx, o.size, OffOriginalSource, word.Undefined) || !h.StoreRaw64(o.idx, o.size, OffFlags, brand) || !h.StoreRaw64(o.idx, o.size, OffReserved, 0) {
         fail vm.RangeError
     }
     if !h.InitValue(o.idx, o.size, cell.InlineSlotOffset(RegExpInternalWords, 0), word.BoxInt32(0)) {

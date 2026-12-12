@@ -134,6 +134,9 @@ export TryPrepDirectRegExp(
         return fb
     }
     flags_word := ReadCellWord64(&rr, OffFlags)
+    if !LegacyReceiver(&*env, re_rec.realm_subspace, flags_word) {
+        return fb
+    }
     if (flags_word & FlagInitialized) == 0 {
         return DirectRxPrep(
             kind: 1, imm_val: if bool_only { word.False } else { word.Null },
@@ -583,13 +586,17 @@ RunFastExecWithBuf(
             return some(runtime.InternalIn(env))
         }
     }
-    if cx.bool_only {
-        return some(word.True)
-    }
-
     full_unicode := (cx.mask & (FlagUnicode | FlagUnicodeSets)) != 0
     snap_override = full_unicode && cx.from.odd && raw_start < cx.last_index
     match_start = if snap_override { cx.last_index } else { raw_start }
+    if cx.bool_only {
+        subj := runtime.Arg(&*env, fp, 0)
+        var pins := runtime.PinWriter(jobs: mut *env.jobs, bt: &*env.s.bt, rem: mut *env.trusted_rem)
+        if !SaveHistory(mut pins, env.realm.MatchHistoryMut(), subj, caps_buf[0..cx.nslots], match_start) {
+            return some(runtime.InternalIn(env))
+        }
+        return some(word.True)
+    }
     cached_sid := Trunc[u32](cx.flags_word >> 32)
     num_elems := cx.capture_count +% 1
     if num_elems <= FastInlineMatchElems {
@@ -617,6 +624,11 @@ RunFastExecWithBuf(
         } else {
             need_refill = true
         }
+    }
+    subj := runtime.Arg(&*env, fp, 0)
+    var pins := runtime.PinWriter(jobs: mut *env.jobs, bt: &*env.s.bt, rem: mut *env.trusted_rem)
+    if !SaveHistory(mut pins, env.realm.MatchHistoryMut(), subj, caps_buf[0..cx.nslots], match_start) {
+        return some(runtime.InternalIn(env))
     }
     if arr := fast_arr_done {
         return some(arr)
@@ -706,6 +718,9 @@ TryFastExecProtoCore(env: mut runtime.Env, fp: u64, bool_only: bool): ?word.Valu
         return none
     }
     flags_word := ReadCellWord64(&rr, OffFlags)
+    if !LegacyReceiver(&*env, re_rec.realm_subspace, flags_word) {
+        return none
+    }
     if (flags_word & FlagInitialized) == 0 {
         return some(if bool_only { word.False } else { word.Null })
     }
@@ -1030,17 +1045,10 @@ FinishFastExecDirectRefill(
     return some(arr)
 }
 
-RunFastExecDirectSmall(
-    rc: mut NurseryRefillCap,
-    ss: &shape.ShapeSpace,
-    realm_subspace: u16,
-    empty_str_idx: u32,
-    tier_hooks: runtime.TierHooks,
-    code: mut trusted.CodeTable,
-    subj_word: word.Value,
-    cx: &FastExecCtx,
-): ?word.Value {
-    cl := string.Cells(c: rc.c, bt: &*rc.bt)
+// Share the subject preflight and refill logic, keeping the large capture
+// array out of common frames and both buffers off the required-byte miss.
+DirectMatch(env: mut runtime.Env, subj_word: word.Value, cx: &FastExecCtx): ?word.Value {
+    cl := string.Cells(c: env.s.c, bt: &*env.s.bt)
     subj_bytes := cl.SpanBytes(cx.subj_span) else {
         return none
     }
@@ -1062,107 +1070,81 @@ RunFastExecDirectSmall(
             }
         } else {
             if cx.global || cx.sticky {
-                if !StoreFastLastIndexDirect(rc.c, &*rc.bt, cx.re_idx, cx.re_size, 0) {
+                if !StoreFastLastIndexDirect(env.s.c, &*env.s.bt, cx.re_idx, cx.re_size, 0) {
                     return none
                 }
             }
             return some(if cx.bool_only { word.False } else { word.Null })
         }
     }
-    // Zero-init `small_caps` ONLY after `simd.IndexByte` hits (zero stack init on miss!).
-    var small_caps: [SmallStackCapsLen]u32 = [0; SmallStackCapsLen]
-    out := RunFastExecDirectBump(
-        rc.c,
-        &*rc.bt,
-        &*rc.nursery,
-        mut *rc.agent_cx,
-        ss,
-        realm_subspace,
-        empty_str_idx,
-        tier_hooks,
-        code,
-        subj_word,
-        cx,
-        subj_bytes,
-        from,
-        hit_flag,
-        req_hit_byte,
-        mut small_caps,
-    )
-    if out.kind == 1 {
-        return some(out.val)
+    if cx.nslots + 1 <= SmallStackCapsLen {
+        var small: [SmallStackCapsLen]u32 = [0; SmallStackCapsLen]
+        return DirectWithBuffer(env, subj_word, cx, from, hit_flag, req_hit_byte, mut small)
     }
-    if out.kind != 2 {
-        return none
-    }
-    return FinishFastExecDirectRefill(rc, ss, realm_subspace, empty_str_idx, subj_word, cx, &small_caps, out)
+    return DirectLarge(env, subj_word, cx, from, hit_flag, req_hit_byte)
 }
 
-RunFastExecDirectLarge(
-    rc: mut NurseryRefillCap,
-    ss: &shape.ShapeSpace,
-    realm_subspace: u16,
-    empty_str_idx: u32,
-    tier_hooks: runtime.TierHooks,
-    code: mut trusted.CodeTable,
-    subj_word: word.Value,
-    cx: &FastExecCtx,
-): ?word.Value {
+DirectLarge(env: mut runtime.Env, subj_word: word.Value, cx: &FastExecCtx,
+    from: string.Pos, hit_flag: u32, req_hit_byte: u32): ?word.Value {
+    var large: [StackCapsLen]u32 = [0; StackCapsLen]
+    return DirectWithBuffer(env, subj_word, cx, from, hit_flag, req_hit_byte, mut large)
+}
+
+DirectWithBuffer(env: mut runtime.Env, subj_word: word.Value, cx: &FastExecCtx,
+    from: string.Pos, hit_flag: u32, req_hit_byte: u32, caps: mut []u32): ?word.Value {
+    tier_hooks := env.tier else { return none }
+    var rc := NurseryRefillCap(
+        c: env.s.c,
+        tbl: env.s.tbl,
+        pool: env.s.pool,
+        bt: mut *env.s.bt,
+        chunks: mut *env.s.chunks,
+        agent_cx: mut *env.s.agent_cx,
+        nursery: mut *env.s.nursery,
+    )
     cl := string.Cells(c: rc.c, bt: &*rc.bt)
-    subj_bytes := cl.SpanBytes(cx.subj_span) else {
-        return none
-    }
-    from := if cx.subj_ascii {
-        string.Pos(byte: cx.last_index, odd: false)
-    } else {
-        string.Advance(subj_bytes, string.Pos(byte: 0, odd: false), cx.last_index)
-    }
-    var hit_flag: u32 = 0
-    var req_hit_byte: u32 = 0
-    if (cx.reserved & MetaHasRequired) != 0 && !from.odd &&
-        subj_bytes.Len() - Cast[int](from.byte) <= regex.ScanWindow {
-        req_b := Trunc[u8]((cx.reserved >> 8) & 0xFF)
-        if hit := simd.IndexByte(subj_bytes[Cast[int](from.byte)..], req_b) {
-            hb := from.byte +% Cast[u64](hit)
-            if !cx.sticky && hb <= 0xFFFF_FFFF {
-                req_hit_byte = Trunc[u32](hb)
-                hit_flag = ExecFlagHasReqHit
-            }
-        } else {
-            if cx.global || cx.sticky {
-                if !StoreFastLastIndexDirect(rc.c, &*rc.bt, cx.re_idx, cx.re_size, 0) {
-                    return none
-                }
-            }
-            return some(if cx.bool_only { word.False } else { word.Null })
-        }
-    }
-    var jit_caps: [StackCapsLen]u32 = [0; StackCapsLen]
+    subj_bytes := cl.SpanBytes(cx.subj_span) else { return none }
     out := RunFastExecDirectBump(
         rc.c,
         &*rc.bt,
         &*rc.nursery,
         mut *rc.agent_cx,
-        ss,
-        realm_subspace,
-        empty_str_idx,
+        env.ss,
+        env.realm.Subspace(),
+        env.names.empty,
         tier_hooks,
-        code,
+        mut *env.code,
         subj_word,
         cx,
         subj_bytes,
         from,
         hit_flag,
         req_hit_byte,
-        mut jit_caps,
+        caps,
     )
-    if out.kind == 1 {
+    if out.kind == 1 && out.val != word.True && !word.IsObject(out.val) {
         return some(out.val)
     }
-    if out.kind != 2 {
+    if out.kind != 1 && out.kind != 2 {
         return none
     }
-    return FinishFastExecDirectRefill(rc, ss, realm_subspace, empty_str_idx, subj_word, cx, &jit_caps, out)
+    if out.kind == 2 {
+        result := FinishFastExecDirectRefill(mut rc, env.ss, env.realm.Subspace(), env.names.empty, subj_word, cx, caps[..], out) else {
+            return none
+        }
+        var pins := runtime.PinWriter(jobs: mut *env.jobs, bt: &*env.s.bt, rem: mut *env.trusted_rem)
+        if !SaveHistory(mut pins, env.realm.MatchHistoryMut(), subj_word, caps[0..cx.nslots], out.match_start) {
+            return some(runtime.InternalIn(env))
+        }
+        return some(result)
+    }
+    raw := u64(caps[0])
+    snap := (cx.mask & (FlagUnicode | FlagUnicodeSets)) != 0 && from.odd && raw < cx.last_index
+    var pins := runtime.PinWriter(jobs: mut *env.jobs, bt: &*env.s.bt, rem: mut *env.trusted_rem)
+    if !SaveHistory(mut pins, env.realm.MatchHistoryMut(), subj_word, caps[0..cx.nslots], if snap { cx.last_index } else { raw }) {
+        return some(runtime.InternalIn(env))
+    }
+    return some(out.val)
 }
 
 /// Zero-frame, zero-GC-collection fast entry for Helios O2 direct `RegExp.prototype.{exec,test}` dispatch .
@@ -1202,6 +1184,9 @@ export TryFastExecDirect(
         return none
     }
     flags_word := ReadCellWord64(&rr, OffFlags)
+    if !LegacyReceiver(&*env, re_rec.realm_subspace, flags_word) {
+        return none
+    }
     if (flags_word & FlagInitialized) == 0 {
         return some(if bool_only { word.False } else { word.Null })
     }
@@ -1301,38 +1286,7 @@ export TryFastExecDirect(
         has_req_hit: false,
         req_hit_byte: 0,
     )
-    tier_hooks := env.tier else { return none }
-    var rc := NurseryRefillCap(
-        c: env.s.c,
-        tbl: env.s.tbl,
-        pool: env.s.pool,
-        bt: mut *env.s.bt,
-        chunks: mut *env.s.chunks,
-        agent_cx: mut *env.s.agent_cx,
-        nursery: mut *env.s.nursery,
-    )
-    if nslots + 1 <= SmallStackCapsLen {
-        return RunFastExecDirectSmall(
-            mut rc,
-            env.ss,
-            env.realm.Subspace(),
-            env.names.empty,
-            tier_hooks,
-            mut *env.code,
-            subj_word,
-            &cx,
-        )
-    }
-    return RunFastExecDirectLarge(
-        mut rc,
-        env.ss,
-        env.realm.Subspace(),
-        env.names.empty,
-        tier_hooks,
-        mut *env.code,
-        subj_word,
-        &cx,
-    )
+    return DirectMatch(env, subj_word, &cx)
 }
 
 // ECMA-262 22.2.6.2 RegExp.prototype.exec (sec-regexp.prototype.exec)
@@ -1773,6 +1727,9 @@ BuiltinExecIn(env: mut runtime.Env, et: &runtime.Temps, limit: u64): word.Value 
                             return set
                         }
                     }
+                    if !SaveBuiltinMatch(env, et, jit_caps[0..nslots], match_start) {
+                        return runtime.InternalIn(env)
+                    }
                     if !has_named {
                         return BuildMatchResult(env, et, capture_count, &NoNamedGroups, cached_sid, jit_caps[0..nslots], match_start, last_index, snap_override, flags.has_indices)
                     }
@@ -1918,6 +1875,9 @@ BuiltinExecSlow(
                     return set
                 }
             }
+            if !SaveBuiltinMatch(env, et, jit_caps[..], match_start) {
+                return runtime.InternalIn(env)
+            }
             return BuildMatchResult(env, et, out.capture_count, out.named_groups, cached_sid, jit_caps[..], match_start, last_index, snap_override, flags.has_indices)
         }
         out = RunCachedSlowMatch(&sc, &*env.s, &*env.vs, env.pk, mut *env.jobs, et, src_val, flags, from, last_index, sticky, limit, false)
@@ -1962,6 +1922,9 @@ BuiltinExecSlow(
         if word.IsSentinel(set) {
             return set
         }
+    }
+    if !SaveBuiltinMatch(env, et, caps, match_start) {
+        return runtime.InternalIn(env)
     }
     return BuildMatchResult(env, et, out.capture_count, out.named_groups, cached_sid, caps, match_start, last_index, snap_override, flags.has_indices)
 }

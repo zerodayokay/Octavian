@@ -382,7 +382,7 @@ TryDirectRegExpInModule(
                 return none
             }
         }
-        return some(word.True)
+        return FinishDirectMatch(env, subj_word, vals_buf[0..prep.nslots], word.True)
     }
     if arr := regexp.TryStampMatchFromValsBumpOnly(
         env.s.c,
@@ -404,7 +404,7 @@ TryDirectRegExpInModule(
                 return none
             }
         }
-        return some(arr)
+        return FinishDirectMatch(env, subj_word, vals_buf[0..prep.nslots], arr)
     }
     var rc := regexp.NurseryRefillCap(
         c: env.s.c,
@@ -434,7 +434,17 @@ TryDirectRegExpInModule(
             return none
         }
     }
-    return some(arr)
+    return FinishDirectMatch(env, subj_word, vals_buf[0..prep.nslots], arr)
+}
+
+// Updating the traced subject and offsets here is non-collecting, just
+// like stamping the array. The caller still holds raw direct-call words.
+FinishDirectMatch(env: mut runtime.Env, subject: word.Value, vals: []u64, result: word.Value): ?word.Value {
+    var pins := runtime.PinWriter(jobs: mut *env.jobs, bt: &*env.s.bt, rem: mut *env.trusted_rem)
+    if !regexp.SaveDirectMatch(mut pins, env.realm.MatchHistoryMut(), subject, vals) {
+        return some(runtime.InternalIn(env))
+    }
+    return some(result)
 }
 
 // Direct Helios O2 `RegExp.prototype.{exec,test}` fast dispatch (`W2C` / `W3B`): verifies `callee` is the

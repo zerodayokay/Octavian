@@ -185,6 +185,7 @@ linear struct RealmCore {
     regexp_exec_fn_index: u32
     /// Cached native `fn_index` of `%RegExp.prototype%.test` (0 until populated).
     regexp_test_fn_index: u32
+    regexp_history: RegExpHistory
 }
 
 /// VH B10 ECMAScript Realm record (`01-values-objects.md` VC2, S3, S4, S5, S15).
@@ -294,6 +295,7 @@ RealmCore.New(
         proto_version: 1,
         regexp_exec_fn_index: 0,
         regexp_test_fn_index: 0,
+        regexp_history: EmptyRegExpHistory,
     )
 }
 
@@ -1536,6 +1538,7 @@ RealmCore.Release(self) {
         proto_version,
         regexp_exec_fn_index,
         regexp_test_fn_index,
+        regexp_history,
     ) := self
     _ = realm_id
     _ = subspace_id
@@ -1548,6 +1551,7 @@ RealmCore.Release(self) {
     _ = proto_version
     _ = regexp_exec_fn_index
     _ = regexp_test_fn_index
+    _ = regexp_history
     _ = intrinsics_sealed
     _ = intrinsics_frozen
     global_object.Release()
