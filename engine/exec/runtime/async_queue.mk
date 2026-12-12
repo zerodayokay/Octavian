@@ -1,0 +1,138 @@
+// Why: A consumer can keep an async generator busy without ever draining
+// its pending requests. Advancing the head must release each argument.
+// What: A bounded FIFO of (completion kind, argument, intrinsic promise).
+// How: A traced capture list holds two tagged cursors and a circular array.
+// Growth copies live entries in order before publishing the replacement.
+
+import oct_heap.trusted
+import oct_heap.word
+import oct_object.closure
+
+// AsyncGeneratorPrototype calls NewPromiseCapability(%Promise%) with an
+// unexposed executor. The resolver and rejector are always implicit.
+const AsyncReqStride: u32 = 3
+const AsyncReqOffMode: u32 = 0
+const AsyncReqOffVal: u32 = 1
+const AsyncReqOffPromise: u32 = 2
+const QueueHead: u32 = 0
+const QueueCount: u32 = 1
+const QueueHeader: u32 = 2
+const InitialRequests: u32 = 4
+const MaxAsyncRequests: u32 = 1_000_000
+
+// Like a CellReader, valid only until a safepoint.
+struct RequestQueue {
+    idx: u32
+    size: u64
+    data: trusted.CellReader
+    head: u32
+    count: u32
+    capacity: u32
+}
+
+ReadRequests(env: &Env, g: u32): ?RequestQueue {
+    q := GenSlotGet(env, g, GenSlotAsyncQueue)
+    if !word.IsObject(q) { return none }
+    idx := word.RefIndex(q)
+    hdr := env.s.bt.ReadCell(env.s.c, idx, closure.CaptureListBytes(QueueHeader)) else { return none }
+    n := hdr.U32(closure.OffCaptureListCount)
+    if n <= QueueHeader || n > QueueHeader + MaxAsyncRequests * AsyncReqStride { return none }
+    capacity := (n - QueueHeader) / AsyncReqStride
+    head := Trunc[u32](word.UnboxInt32(GenField(&hdr, QueueHead)))
+    count := Trunc[u32](word.UnboxInt32(GenField(&hdr, QueueCount)))
+    if count > capacity || head >= capacity { return none }
+    size := closure.CaptureListBytes(n)
+    data := hdr.Resize(size) else { return none }
+    return some(RequestQueue(idx: idx, size: size, data: data, head: head, count: count, capacity: capacity))
+}
+
+RequestQueue.Base(&self, i: u32): u32 {
+    pos := self.head +% i
+    at := if pos >= self.capacity { pos -% self.capacity } else { pos }
+    return QueueHeader +% at *% AsyncReqStride
+}
+
+// On failure the old queue is intact. Reload it after the only allocation.
+GrowRequests(env: mut Env, t: &Temps, slot: u64, current: u32): word.Value {
+    if current >= MaxAsyncRequests { return Fault(env, OutOfMemory) }
+    doubled := if current == 0 { InitialRequests } else { current *% 2 }
+    capacity := if doubled > MaxAsyncRequests { MaxAsyncRequests } else { doubled }
+    n := QueueHeader +% capacity *% AsyncReqStride
+    var h := HeapOf(mut *env.s)
+    idx := closure.EmptyCaptureList(mut h, n) else err { return Fault(env, err) }
+    size := closure.CaptureListBytes(n)
+    if current != 0 {
+        old := ReadRequests(&*env, word.RefIndex(t.Load(&*env.vs, slot))) else { return InternalIn(env) }
+        if old.count != current { return InternalIn(env) }
+        for i in 0..current {
+            src := old.Base(i)
+            dst := QueueHeader +% i *% AsyncReqStride
+            for j in 0..AsyncReqStride {
+                var heap := HeapOf(mut *env.s)
+                if !heap.StoreValue(idx, size, closure.CaptureListBytes(dst +% j), GenField(&old.data, src +% j)) {
+                    return InternalIn(env)
+                }
+            }
+        }
+    }
+    var out := HeapOf(mut *env.s)
+    if !out.StoreValue(idx, size, closure.CaptureListBytes(QueueHead), word.BoxInt32(0)) ||
+        !out.StoreValue(idx, size, closure.CaptureListBytes(QueueCount), word.BoxInt32(Trunc[i32](current))) {
+        return InternalIn(env)
+    }
+    st := GenStateListIdx(&*env, word.RefIndex(t.Load(&*env.vs, slot))) else { return InternalIn(env) }
+    var target := HeapOf(mut *env.s)
+    if !target.StoreValue(st, closure.CaptureListBytes(GenStateLen), closure.CaptureListBytes(GenSlotAsyncQueue), word.EncodeObjectUnchecked(idx)) {
+        return InternalIn(env)
+    }
+    return word.Undefined
+}
+
+AsyncGenEnqueue(env: mut Env, t: &Temps, gen_slot: u64, mode: i32, val_slot: u64, cap_base: u64): word.Value {
+    var current: u32 = 0
+    if q := ReadRequests(&*env, word.RefIndex(t.Load(&*env.vs, gen_slot))) {
+        if q.count < q.capacity { return AppendRequest(env, &q, t, mode, val_slot, cap_base) }
+        current = q.count
+    }
+    grown := GrowRequests(env, t, gen_slot, current)
+    if word.IsSentinel(grown) { return grown }
+    q := ReadRequests(&*env, word.RefIndex(t.Load(&*env.vs, gen_slot))) else { return InternalIn(env) }
+    return AppendRequest(env, &q, t, mode, val_slot, cap_base)
+}
+
+AppendRequest(env: mut Env, q: &RequestQueue, t: &Temps, mode: i32, val_slot: u64, cap_base: u64): word.Value {
+    base := q.Base(q.count)
+    var h := HeapOf(mut *env.s)
+    // Publish the length last. A free slot holds only undefined.
+    if !h.StoreValue(q.idx, q.size, closure.CaptureListBytes(base +% AsyncReqOffMode), word.BoxInt32(mode)) ||
+        !h.StoreValue(q.idx, q.size, closure.CaptureListBytes(base +% AsyncReqOffVal), t.Load(&*env.vs, val_slot)) ||
+        !h.StoreValue(q.idx, q.size, closure.CaptureListBytes(base +% AsyncReqOffPromise), t.Load(&*env.vs, cap_base)) ||
+        !h.StoreValue(q.idx, q.size, closure.CaptureListBytes(QueueCount), word.BoxInt32(Trunc[i32](q.count +% 1))) {
+        return InternalIn(env)
+    }
+    return word.Undefined
+}
+
+AsyncGenPeekOrPopInto(env: mut Env, gen_idx: u32, pop: bool, dst: &Temps, dst_base: u64): bool {
+    q := ReadRequests(&*env, gen_idx) else { return false }
+    if q.count == 0 { return false }
+    base := q.Base(0)
+    for i in 0..AsyncReqStride {
+        dst.Store(mut *env.vs, dst_base +% u64(i), GenField(&q.data, base +% i))
+    }
+    if !pop { return true }
+    // Let a burst's oversized backing store die when the last request
+    // leaves. A short queue can be reused even across a full drain.
+    if q.count == 1 && q.capacity > InitialRequests {
+        st := GenStateListIdx(&*env, gen_idx) else { return false }
+        var h := HeapOf(mut *env.s)
+        return h.StoreValue(st, closure.CaptureListBytes(GenStateLen), closure.CaptureListBytes(GenSlotAsyncQueue), word.Undefined)
+    }
+    var h := HeapOf(mut *env.s)
+    for i in 0..AsyncReqStride {
+        if !h.StoreValue(q.idx, q.size, closure.CaptureListBytes(base +% i), word.Undefined) { return false }
+    }
+    next := if q.count == 1 || q.head +% 1 == q.capacity { u32(0) } else { q.head +% 1 }
+    return h.StoreValue(q.idx, q.size, closure.CaptureListBytes(QueueHead), word.BoxInt32(Trunc[i32](next))) &&
+        h.StoreValue(q.idx, q.size, closure.CaptureListBytes(QueueCount), word.BoxInt32(Trunc[i32](q.count -% 1)))
+}

@@ -41,14 +41,6 @@ const OffGenStateRef: u64 = 32
 const OffGenStateHiPad: u64 = 36
 const GenCellBytes: u64 = 40
 
-// Flat 5-element stride per queued request inside `AsyncGenerator`'s internal JS Array (zero internal cells in `Place.Element`).
-const AsyncReqStride: u32 = 5
-const AsyncReqOffMode: u32 = 0
-const AsyncReqOffVal: u32 = 1
-const AsyncReqOffPromise: u32 = 2
-const AsyncReqOffResolve: u32 = 3
-const AsyncReqOffReject: u32 = 4
-
 // Fixed 16-slot state CaptureList indices.
 const GenStateLen: u32 = 16
 const GenSlotCallee: u32 = 0
@@ -307,21 +299,6 @@ GenStartAt(env: mut Env, fp: u64, x: &Exited): Resume {
             return Resume(fp: fp, pc: x.ins.pc, raise: g)
         }
         t.Store(mut *env.vs, 5, g)
-        if is_ag {
-            // Allocate empty async request queue `[NewArray, 0]`.
-            qarr := NewArrayIn(env)
-            if word.IsSentinel(qarr) {
-                return Resume(fp: fp, pc: x.ins.pc, raise: qarr)
-            }
-            t.Store(mut *env.vs, 3, qarr)
-            var hq := HeapOf(mut *env.s)
-            var qpair: [2]word.Value = [t.Load(&*env.vs, 3), word.BoxInt32(0)]
-            qcl := closure.NewCaptureList(mut hq, &qpair) else err {
-                return Resume(fp: fp, pc: x.ins.pc, raise: Fault(env, err))
-            }
-            t.Store(mut *env.vs, 3, word.EncodeObjectUnchecked(qcl))
-            _ = GenSlotSetFrom(env, &t, 5, GenSlotAsyncQueue, 3)
-        }
     } else {
         // AsyncFunction: allocate internal InstanceGenerator + NewPromiseCapability(%Promise%).
         t.Store(mut *env.vs, 2, PromiseConstructorOf(&*env))
