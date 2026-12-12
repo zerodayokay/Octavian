@@ -12,6 +12,7 @@ import oct_heap.word
 import oct_object.cell
 import oct_object.closure
 import oct_object.protector
+import oct_object.shape
 import oct_heap.trusted
 import masm_x64
 import std.mem
@@ -39,6 +40,7 @@ const GlintStateConstType: i32 = 2
 const GlintStateMutable: i32 = 3
 const GlintKindInt32: i32 = 4
 const GlintClosureRealmDisp: i32 = Trunc[i32](closure.OffFunctionRealm)
+const GlintShapeFlagsDisp: i32 = Trunc[i32](mem.OffsetOf[trusted.ShapeRecord]("flags"))
 const GlintShapeInstTypeDisp: i32 = Trunc[i32](mem.OffsetOf[trusted.ShapeRecord]("instance_type"))
 const GlintShapeSlotShift: u8 = 6
 const GlintShapeIndexMask: i32 = 0x00FF_FFFF
@@ -204,8 +206,35 @@ export Glint.JmpIfNullishCell(mut self, cell_disp: i32, target: Label) {
     self.Jcc(Cond.E, target)
 }
 
-/// Fast path for `JmpTrue` / `JmpFalse`: handles `True`, `False`, `Undefined`, `Null`, and `Int32` inline,
-/// falling back to `CallGeneric` (returning 1 if taken, 0 if not) for Double / String / Object / BigInt / Symbol.
+// rax holds the value, ecx its high word. Only objects carrying
+// [[IsHTMLDDA]] are false. Strings are false exactly when empty.
+Glint.BranchReference(mut self, truthy: Label, falsy: Label, slow: Label) {
+    not_object := self.NewLabel()
+    self.code.enc.MovRR(Width.W32, Gpr.Rax, Gpr.Rax)
+    self.code.enc.TestRR(Width.W32, Gpr.Rax, Gpr.Rax)
+    self.Jcc(Cond.E, slow)
+    self.code.enc.AluRI(AluOp.Cmp, Width.W32, Gpr.Rcx, Trunc[i32](word.HiObject))
+    self.Jcc(Cond.Ne, not_object)
+    self.code.enc.MovRM(Width.W64, Gpr.Rdx, Mem.Plus(Gpr.R15, Trunc[i32](layout.CxShapeTable)))
+    self.code.enc.TestRR(Width.W64, Gpr.Rdx, Gpr.Rdx)
+    self.Jcc(Cond.E, slow)
+    self.code.enc.MovRM(Width.W32, Gpr.Rax, Mem.Indexed(Gpr.R14, Gpr.Rax, Scale.S8, Trunc[i32](layout.ObjShapeId)))
+    self.code.enc.AluRI(AluOp.And, Width.W32, Gpr.Rax, GlintShapeIndexMask)
+    self.code.enc.ShiftRI(masm_x64.ShiftOp.Shl, Width.W64, Gpr.Rax, GlintShapeSlotShift)
+    self.code.enc.TestMI(Width.W16, Mem.Indexed(Gpr.Rdx, Gpr.Rax, Scale.S1, GlintShapeFlagsDisp), i32(shape.ShapeFlagIsHtmlDda))
+    self.Jcc(Cond.Ne, falsy)
+    self.Jmp(truthy)
+    self.Bind(not_object)
+    self.code.enc.AluRI(AluOp.Cmp, Width.W32, Gpr.Rcx, Trunc[i32](word.HiSymbol))
+    self.Jcc(Cond.E, truthy)
+    self.code.enc.AluRI(AluOp.Cmp, Width.W32, Gpr.Rcx, Trunc[i32](word.HiString))
+    self.Jcc(Cond.Ne, slow)
+    self.code.enc.AluMI(AluOp.Cmp, Width.W32, Mem.Indexed(Gpr.R14, Gpr.Rax, Scale.S8, Trunc[i32](layout.StrUnits)), 0)
+    self.Jcc(Cond.E, falsy)
+    self.Jmp(truthy)
+}
+
+/// Branch on tagged values inline, deferring double and BigInt conversion.
 export Glint.JmpTruthinessCell(mut self, op_code: u16, ops: &Operands, jump_on_true: bool) {
     cell_disp := ops.cell[0]
     target := ops.target[1]
@@ -231,6 +260,9 @@ export Glint.JmpTruthinessCell(mut self, op_code: u16, ops: &Operands, jump_on_t
     self.Jcc(if jump_on_true { Cond.Ne } else { Cond.E }, target)
     self.Jmp(fall)
     self.Bind(not_bool)
+    reference := self.NewLabel()
+    self.code.enc.AluRI(AluOp.Cmp, Width.W32, Gpr.Rcx, Trunc[i32](word.HiObject))
+    self.Jcc(Cond.Ae, reference)
     self.code.enc.MovAbs(Gpr.Rcx, GlintUndefBits)
     self.code.enc.AluRR(AluOp.Cmp, Width.W64, Gpr.Rax, Gpr.Rcx)
     self.Jcc(Cond.E, if jump_on_true { fall } else { target })
@@ -238,6 +270,12 @@ export Glint.JmpTruthinessCell(mut self, op_code: u16, ops: &Operands, jump_on_t
     self.code.enc.AluRR(AluOp.Cmp, Width.W64, Gpr.Rax, Gpr.Rcx)
     self.Jcc(Cond.E, if jump_on_true { fall } else { target })
     self.Jmp(slow)
+    self.Bind(reference)
+    if jump_on_true {
+        self.BranchReference(target, fall, slow)
+    } else {
+        self.BranchReference(fall, target, slow)
+    }
     self.Bind(slow)
     _ = self.CallGeneric(op_code, ops)
     self.code.enc.TestRR(Width.W32, Gpr.Rax, Gpr.Rax)

@@ -4,6 +4,7 @@ import helios_x64
 import layout
 import oct_exec.builtins.regexp
 import oct_exec.builtins.table
+import oct_exec.ic
 import oct_exec.regex
 import oct_exec.runtime
 import oct_front.spectrum.sem
@@ -582,7 +583,9 @@ HeliosLeafHostFastIn(env: mut runtime.Env, a: &HeliosHostFastArg): u64 {
         slot_i := Cast[int](ic_slot)
         if slot_i >= 0 && slot_i < sites.Len() {
             site := &sites[slot_i]
-            if site.key_atom == key_atom && site.realm_id == env.realm.Id() {
+            // A keyed operation can evict this site and share its PC with a
+            // different atom. A named re-probe must resolve to the same slot.
+            if site.key_atom == key_atom && ic.LookupPropSlot(sites, site.fn_index, site.pc, env.realm.Id(), 0) == slot_i {
                 if hit := runtime.RayEnvOps.FastGetNamedHit(env, site.fn_index, site.pc, recv, false) {
                     return hit
                 }

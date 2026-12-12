@@ -139,7 +139,7 @@ InlinePropSiteLowersDirect(env: &runtime.Env, ledger: &tier.ClusterLedger, calle
     if sites.Len() == 0 {
         return false
     }
-    slot := ic.SiteSlot(callee_fn, pc, Trunc[u32](sites.Len() - 1))
+    slot := ic.LookupPropSlot(sites, callee_fn, pc, env.realm.Id(), 0)
     if slot < 0 || slot >= sites.Len() {
         return false
     }

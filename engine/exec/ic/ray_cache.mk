@@ -331,9 +331,12 @@ export RayIcCache.SetPropCapacity(mut self, cap: int): bool {
     return true
 }
 
+/// Multiplicative hash used by both the IC and native keyed probes.
+export const SiteSlotMultiplier: u64 = 0x9E37_79B9_7F4A_7C15
+
 /// Fibonacci hash mapping `(fn_index, pc)` to a direct-mapped IC table slot.
 export SiteSlot(fn_index: u32, pc: u32, mask: u32): int {
-    h := ((u64(fn_index) << 32) | u64(pc)) *% 0x9E37_79B9_7F4A_7C15
+    h := ((u64(fn_index) << 32) | u64(pc)) *% SiteSlotMultiplier
     return Cast[int](Trunc[u32](h >> 32) & mask)
 }
 
@@ -355,6 +358,39 @@ export RayIcCache.PropSlot(mut self, fn_index: u32, pc: u32): int {
         }
     }
     return SiteSlot(fn_index, pc, Trunc[u32](self.props.Len() - 1))
+}
+
+// The low bit picks the preferred slot of a two-way set. The mask is
+// always at least MinPropIcCap - 1, so toggling that bit stays in range.
+MatchesPropSlot(site: &PropIcSite, fn_index: u32, pc: u32, realm_id: u32, dynamic_key: u32): bool {
+    return site.fn_index == fn_index && site.pc == pc && site.realm_id == realm_id && site.count != 0 &&
+        (dynamic_key == 0 || site.key_atom == dynamic_key)
+}
+
+/// Find an existing property site in either slot. Named accesses use
+/// zero for dynamic_key. Computed accesses require the exact atom.
+export LookupPropSlot(sites: []PropIcSite, fn_index: u32, pc: u32, realm_id: u32, dynamic_key: u32): int {
+    if sites.Len() < 2 || (sites.Len() & 1) != 0 { return -1 }
+    slot := SiteSlot(fn_index, pc ^ dynamic_key, Trunc[u32](sites.Len() - 1))
+    if MatchesPropSlot(&sites[slot], fn_index, pc, realm_id, dynamic_key) { return slot }
+    if MatchesPropSlot(&sites[slot ^ 1], fn_index, pc, realm_id, dynamic_key) { return slot ^ 1 }
+    return -1
+}
+
+/// Reuse an exact site or a vacant neighbor before evicting a live one.
+/// Entries never move, so native callers can guard the preferred slot
+/// directly and recover a collision on the runtime path.
+export RayIcCache.ReservePropSlot(mut self, fn_index: u32, pc: u32, realm_id: u32, dynamic_key: u32): int {
+    slot := self.PropSlot(fn_index, pc ^ dynamic_key)
+    if slot < 0 { return -1 }
+    sites := self.props.Items()
+    if MatchesPropSlot(&sites[slot], fn_index, pc, realm_id, dynamic_key) { return slot }
+    other := slot ^ 1
+    if MatchesPropSlot(&sites[other], fn_index, pc, realm_id, dynamic_key) { return other }
+    if sites[slot].count != 0 && sites[other].count == 0 && !sites[other].megamorphic {
+        return other
+    }
+    return slot
 }
 
 /// Ensures the Keyed-Element IC table is allocated and returns the slot index for `(fn_index, pc)`, or `-1` on OOM.

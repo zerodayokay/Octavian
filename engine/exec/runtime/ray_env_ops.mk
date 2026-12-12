@@ -69,7 +69,7 @@ CompletedCall(result: word.Value): FastCallPush {
 
 // Local inlined Fibonacci slot hash (avoids cross-module `ic.SiteSlot` call under `--lto=off`).
 InlineSlot(fn_index: u32, pc: u32, mask: u32): int {
-    h := ((u64(fn_index) << 32) | u64(pc)) *% 0x9E37_79B9_7F4A_7C15
+    h := ((u64(fn_index) << 32) | u64(pc)) *% ic.SiteSlotMultiplier
     return Cast[int](Trunc[u32](h >> 32) & mask)
 }
 

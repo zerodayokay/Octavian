@@ -27,7 +27,7 @@ export const LowHostRegExpDirect: u32 = helios_ir.MachHostRegExpDirect
 /// Synthetic host-fast entry id for direct Helios O2 WebAssembly Exported Function dispatch (`W1L`).
 export const LowHostWasmDirect: u32 = 0x5741_534D
 /// High-bit tag in `CallFast` host-fast entry id marking direct user-prototype `GetNamed` dispatch (`W4B`).
-/// Low 14 bits (`LowHostProtoSlotMask`) name the direct-mapped `RayIcCache.props` site slot.
+/// Low 14 bits (`LowHostProtoSlotMask`) name the `RayIcCache.props` site slot.
 export const LowHostProtoBit: u32 = 0x4000_0000
 /// Bitmask extracting the `RayIcCache.props` slot from a `LowHostProtoBit` host-fast entry id (`W4B`).
 export const LowHostProtoSlotMask: u32 = 0x3FFF

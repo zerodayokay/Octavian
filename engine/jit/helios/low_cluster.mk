@@ -291,7 +291,7 @@ impl LowSource for LowClusterSource {
         if ric.props.Len() == 0 {
             return none
         }
-        slot := ic.SiteSlot(fn_index, pc, Trunc[u32](ric.props.Len() - 1))
+        slot := ic.LookupPropSlot(ric.props.Items(), fn_index, pc, self.realm_id, 0)
         if slot < 0 || slot >= ric.props.Len() {
             return none
         }

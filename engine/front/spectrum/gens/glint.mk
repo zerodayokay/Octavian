@@ -346,6 +346,12 @@ GlintEmitterBody(op: ops.Op, code_u16: int, gpr_ty: Code, cond_ty: Code): Code {
         .SetNamed {
             quote { g.SetNamed(ops.fn_index, $(code_u16), &ops) }
         }
+        .GetKeyed {
+            quote { g.ComputedProperty($(code_u16), &ops, false) }
+        }
+        .SetKeyed {
+            quote { g.ComputedProperty($(code_u16), &ops, true) }
+        }
         .GetGlobal {
             quote {
                 if site := ops.ic_site {

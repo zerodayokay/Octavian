@@ -69,7 +69,6 @@ AppendAddInlineProtoCellsFrom(
     }
     rid := env.realm.Id()
     pver := env.realm.ProtoVersion()
-    mask := Trunc[u32](nsites - 1)
     code_bytes := rec.code.Items()
     var pc: u32 = 0
     for Cast[int](pc) < code_bytes.Len() {
@@ -78,7 +77,7 @@ AppendAddInlineProtoCellsFrom(
             if cent := rec.consts.Get(Trunc[u32](ins.operands[1].val)) {
                 if cent.tag == lumen.ConstTag.Atom && cent.u32_a != 0 {
                     key_atom := cent.u32_a
-                    slot := ic.SiteSlot(fn_index, pc, mask)
+                    slot := ic.LookupPropSlot(env.jobs.ray_ic.props.Items(), fn_index, pc, rid, 0)
                     if slot >= 0 && slot < nsites {
                         site := env.jobs.ray_ic.props.Items()[slot]
                         if site.fn_index == fn_index && site.pc == pc && site.key_atom == key_atom &&
@@ -758,7 +757,7 @@ PrepareHeliosProfiles(a: &Arena, env: &runtime.Env, ledger: &tier.ClusterLedger,
                                     var populated := false
                                     np := env.jobs.ray_ic.props.Len()
                                     if np > 0 {
-                                        ps := ic.SiteSlot(fn_index, pc, Trunc[u32](np - 1))
+                                        ps := ic.LookupPropSlot(env.jobs.ray_ic.props.Items(), fn_index, pc, env.realm.Id(), 0)
                                         if ps >= 0 && ps < np {
                                             site := env.jobs.ray_ic.props.Items()[ps]
                                             populated = site.fn_index == fn_index && site.pc == pc &&

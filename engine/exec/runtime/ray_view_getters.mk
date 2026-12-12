@@ -59,7 +59,7 @@ FastViewGetter(env: &Env, obj: u32, atom: u32, e: &ic.PropIcEntry): ?word.Value 
     hops := int(e.holder_hops)
     holder := WalkGuardedProtos(env, e.shape_id, hops, &e.proto_shapes) else { return none }
     rec := env.ss.GetShape(e.proto_shapes[hops - 1])
-    if !MatchesIntrinsicGetter(env.s.Cells(), env.ss, holder, &rec, e.overflow_idx, want) {
+    if !MatchesIntrinsicGetter(env.s.Cells(), env.ss, holder.idx, &rec, e.overflow_idx, want) {
         return none
     }
     if atom == env.names.buffer {

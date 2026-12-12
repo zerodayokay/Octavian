@@ -12,6 +12,7 @@ import oct_heap.word
 import oct_object.cell
 import oct_object.exotic
 import oct_object.prop
+import oct_object.realm
 import oct_object.shape
 import std.runtime
 
@@ -64,15 +65,9 @@ RaySetPropertyHit(env: mut Env, fn_index: u32, pc: u32, obj_val: word.Value, val
         return false
     }
     sites := env.jobs.ray_ic.props.Items()
-    if sites.Len() == 0 {
-        return false
-    }
-    slot := InlineSlot(fn_index, pc ^ dynamic_key, Trunc[u32](sites.Len() - 1))
+    slot := ic.LookupPropSlot(sites, fn_index, pc, env.realm.Id(), dynamic_key)
+    if slot < 0 { return false }
     site := &sites[slot]
-    if site.fn_index != fn_index || site.pc != pc || site.realm_id != env.realm.Id() ||
-        (dynamic_key != 0 && site.key_atom != dynamic_key) {
-        return false
-    }
     if site.megamorphic {
         atom := site.key_atom
         return FastMegaSet(env.s.c, mut *env.s.bt, mut *env.s.bctx, mut *env.s.agent_cx, mut env.jobs.ray_ic, env.realm.Id(), obj_val, atom, val)
@@ -122,7 +117,7 @@ RaySetPropertyHit(env: mut Env, fn_index: u32, pc: u32, obj_val: word.Value, val
             if shape.ShapeStress(env.s.agent_cx.stress) {
                 return false
             }
-            if !VerifyAbsentProtoChain(&*env, sid, Cast[int](e.chain_len), &e.proto_shapes) {
+            if !VerifyAbsentProtoChain(&*env, sid, &e) {
                 return false
             }
             // Write slot BEFORE publishing target shape id (O2 release store).
@@ -134,8 +129,8 @@ RaySetPropertyHit(env: mut Env, fn_index: u32, pc: u32, obj_val: word.Value, val
             if !stored || !env.s.bt.CellStoreShapeId(env.s.c, obj, cage.ObjectHeaderBytes, e.target_shape_id) {
                 return false
             }
-            trec := env.ss.GetShape(e.target_shape_id)
-            ObserveSlackProps(mut *env.jobs, trec.prop_count)
+            prop_count := env.ss.Table().Ref(e.target_shape_id).PropertyCount()
+            ObserveSlackProps(mut *env.jobs, prop_count)
             env.jobs.ray_ic.prop_hits = env.jobs.ray_ic.prop_hits +% 1
             return true
         }
@@ -175,7 +170,7 @@ TryAttachRaySetNamed(env: mut Env, fn_index: u32, pc: u32, obj_val: word.Value, 
     if !word.IsObject(obj_val) || atom == NoAtom || atom == 0 {
         return
     }
-    slot := env.jobs.ray_ic.PropSlot(fn_index, if computed { pc ^ atom } else { pc })
+    slot := env.jobs.ray_ic.ReservePropSlot(fn_index, pc, env.realm.Id(), if computed { atom } else { 0 })
     if slot < 0 {
         return
     }
@@ -302,6 +297,11 @@ TryAttachRaySetNamed(env: mut Env, fn_index: u32, pc: u32, obj_val: word.Value, 
                     ent.overflow_idx = loc.overflow_slot_index
                 }
                 ent.chain_len = Trunc[u8](chain_len)
+                if chain_len == 1 && cur_rec.prototype == realm.ProtoNull {
+                    if intr := realm.DecodeIntrinsicProto(before_rec.prototype) {
+                        ent.proto_intrinsic = Trunc[u16](realm.IntrinsicIndex(intr)) +% 1
+                    }
+                }
                 ent.writable = true
                 ent.proto_version = env.realm.ProtoVersion()
                 ent.proto_shapes = proto_shapes
@@ -376,11 +376,10 @@ export RayEnvOps.FastDefineNamedHit(env: mut Env, fn_index: u32, pc: u32, obj_va
         return false
     }
     sites := env.jobs.ray_ic.props.Items()
-    if sites.Len() == 0 {
-        return false
-    }
-    site := sites[InlineSlot(fn_index, pc, Trunc[u32](sites.Len() - 1))]
-    if site.count == 0 || site.megamorphic || site.fn_index != fn_index || site.pc != pc || site.realm_id != env.realm.Id() {
+    slot := ic.LookupPropSlot(sites, fn_index, pc, env.realm.Id(), 0)
+    if slot < 0 { return false }
+    site := &sites[slot]
+    if site.count == 0 || site.megamorphic {
         return false
     }
     obj := word.RefIndex(obj_val)
@@ -394,7 +393,7 @@ export RayEnvOps.FastDefineNamedHit(env: mut Env, fn_index: u32, pc: u32, obj_va
             !env.s.bt.CellStoreShapeId(env.s.c, obj, cage.ObjectHeaderBytes, e.target_shape_id) {
             return false
         }
-        ObserveSlackProps(mut *env.jobs, env.ss.GetShape(e.target_shape_id).prop_count)
+        ObserveSlackProps(mut *env.jobs, env.ss.Table().Ref(e.target_shape_id).PropertyCount())
         env.jobs.ray_ic.prop_hits = env.jobs.ray_ic.prop_hits +% 1
         return true
     }
@@ -434,7 +433,7 @@ export RayEnvOps.MissDefineNamedAtom(env: mut Env, fp: u64, fn_index: u32, pc: u
                     if before_rec.instance_type == shape.InstanceOrdinary && IsPlainRayIcShape(&before_rec) &&
                         (before_rec.flags & shape.ShapeFlagExtensible) != 0 && (before_rec.flags & shape.ShapeFlagIsPrototype) == 0 {
                         loc := shape.ResolveSlot(&before_rec, u32(before_rec.prop_count))
-                        slot := env.jobs.ray_ic.PropSlot(fn_index, pc)
+                        slot := env.jobs.ray_ic.ReservePropSlot(fn_index, pc, env.realm.Id(), 0)
                         if loc.is_inline && slot >= 0 {
                             var ent := ic.EmptyPropIcEntry
                             ent.kind = ic.PropKindDefineInline

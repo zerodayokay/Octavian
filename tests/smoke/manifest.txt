@@ -62,6 +62,7 @@ computed_keys.js
 for_in.js
 global_instantiation.js
 global_roots.js
+has_own.js
 indexed_views.js
 iteration_scope.js
 iterator.js
