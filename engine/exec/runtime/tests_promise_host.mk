@@ -102,6 +102,38 @@ test "a queued nursery function survives a prefix move and collection at its new
     Assert(WithEnv(sys, MovedJobBody).Must())
 }
 
+// Reusing the same short queue thousands of times should register its
+// root positions once, then rewrite the current job on collection.
+CheckRollingJobRoots(env: mut Env, ck: mut string.Checks): vm.Error!void {
+    env.call = Call
+    handler := try ReviewFunction(env, TestPromiseLog, &[word.BoxInt32(1)])
+    env.s.nursery.Attach(env.s.c, mut *env.s.agent_cx)
+    young := try YoungClone(env, handler)
+    before := env.trusted_rem.Len()
+    try EnqueueJob(env, word.EncodeObjectUnchecked(young))
+    for _ in 0..QueueTestTurns {
+        next := PopNextJob(env) else { fail vm.RangeError }
+        try EnqueueJob(env, next)
+        FinishJobTurn(env)
+    }
+    bound := (JobPrefixThreshold + 1) * int(JobRootStride)
+    ck.That(env.trusted_rem.Len() <= before + bound && !env.trusted_rem.ScansWhole(RangeJobs))
+    env.s.agent_cx.collect_due = 1
+    Safepoint(env)
+    ck.That(env.jobs.Len() == 1 && word.RefIndex(env.jobs.jobs.Items()[env.jobs.head]) != young)
+    DrainJobs(env) else { fail vm.RangeError }
+    ck.That(env.out.Len() == 1 && env.out.Items()[0] == 1)
+}
+
+RollingJobRootsBody(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
+    _ = fx
+    CheckRollingJobRoots(env, ck) else { ck.That(false) }
+}
+
+test "a rolling young job reuses a bounded set of remembered root positions" (sys: &System) {
+    Assert(WithEnv(sys, RollingJobRootsBody).Must())
+}
+
 // These native callbacks return directly, with no Ray entry poll.
 RequestCollectionAfterCall(env: mut Env, f: word.Value, this: word.Value, args: []word.Value): word.Value {
     res := Call(env, f, this, args)

@@ -136,6 +136,19 @@ test "L-412 (3) RT1: an index past 24 bits sets its own range's scan-all bit and
     Assert(halo.RootNumber(3, 7) == 0x0300_0007 && halo.RootRange(0x0300_0007) == 3 && halo.RootIndex(0x0300_0007) == 7)
 }
 
+test "RT1 prefix registration keeps prior ranges and falls back for an oversized prefix" (sys: &System) {
+    var a := try Arena.New(sys.heap)
+    defer a.Free()
+    var rem := halo.TrustedRemembered.New(&a)
+    defer rem.Close()
+    rem.AddPrefix(0, 3)
+    rem.AddPrefix(1, 2)
+    rem.AddPrefix(1, 1)
+    Assert(rem.Len() == 5 && !rem.ScansWhole(0) && !rem.ScansWhole(1))
+    rem.AddPrefix(1, u32(halo.TrustedRememberedCap) +% 1)
+    Assert(rem.Len() == 5 && !rem.ScansWhole(0) && rem.ScansWhole(1))
+}
+
 test "L-412 (3) NU2 NU4: a full list sets the range's bit; the next collection scans the range whole and clears it" (sys: &System) {
     var a := try Arena.New(sys.heap)
     defer a.Free()
@@ -214,6 +227,51 @@ test "L-412 (3) NU2 NU4: a full list sets the range's bit; the next collection s
     z2 := word.RefIndex(g.src.words[11])
     Assert(!g.failed && s2.promoted == 1 && z2 != z1 && State(&*g.bt, z2) == trusted.BlockStateOldPrivate)
     Assert(g.trem.Len() == 0 && !g.trem.ScansWhole(TestTrustedRange) && !g.Broken())
+    CheckRollingPrefix(mut g, shape)
+}
+
+// The same queue positions are repeatedly cleared and reused. Once a
+// nursery rebuild has dropped the empty slots, the next prefix must
+// register even a slot that was covered before that collection.
+CheckRollingPrefix(g: mut Gc, shape: u32) {
+    g.src.words[11] = word.Undefined
+    first := g.Obj(shape, 0)
+    g.src.words[9] = Obj(first)
+    for _ in 0..halo.TrustedRememberedCap {
+        g.trem.AddPrefix(TestTrustedRange, 2)
+        g.trem.AddPrefix(TestTrustedRange, 3)
+    }
+    Assert(g.trem.Len() == 3 && !g.trem.ScansWhole(TestTrustedRange))
+    moved := g.CollectKept()
+    Assert(!g.failed && moved.copied == 1 && word.RefIndex(g.src.words[9]) != first)
+    Assert(g.trem.Len() == 1)
+    second := g.Obj(shape, 0)
+    g.src.words[11] = Obj(second)
+    g.trem.AddPrefix(TestTrustedRange, 3)
+    promoted := g.CollectKept()
+    Assert(!g.failed && promoted.promoted == 1 && promoted.copied == 1)
+    Assert(g.trem.Len() == 1 && word.RefIndex(g.src.words[11]) != second)
+    // The prefix overlaps the survivor already listed by the rebuild.
+    // A second rebuild must still retain one nursery position, not two.
+    g.trem.AddPrefix(TestTrustedRange, 3)
+    Assert(g.trem.Rebuild(&*g.src, &*g.bt) == 1)
+    _ = g.CollectKept()
+    Assert(g.trem.Len() == 0 && !g.failed)
+    a := word.RefIndex(g.src.words[9])
+    b := word.RefIndex(g.src.words[11])
+    g.trem.AddPrefix(TestTrustedRange, 3)
+    g.agent_cx.stress = halo.StressEvacuateAll
+    Assert(g.OldCycle())
+    Assert(word.RefIndex(g.src.words[9]) != a && word.RefIndex(g.src.words[11]) != b && g.HeapOk())
+    g.agent_cx.stress = 0
+    third := g.Obj(shape, 0)
+    g.src.words[10] = Obj(third)
+    g.trem.AddPrefix(TestTrustedRange, 3)
+    g.cycle.RequestFull()
+    Assert(g.SafepointOld() && g.HeapOk() && !g.failed && !g.Broken())
+    for i in 9..12 {
+        Assert(word.IsObject(g.src.words[i]) && g.bt.HasStartBit(word.RefIndex(g.src.words[i])))
+    }
 }
 
 test "L-412 (3) NU2: a young word stored at an index past 24 bits is found by its range's whole scan" (sys: &System) {

@@ -42,6 +42,9 @@ export struct HostTimer {
 // Allow a short consumed prefix to avoid shifting a small queue on every turn.
 // Waiting until the prefix is at least as long as the suffix amortizes the move.
 const JobPrefixThreshold: int = 64
+// With a backlog below the threshold, the next append can be at
+// threshold + backlog - 1 immediately before compaction.
+const CompactJobSlots: u32 = 2 * u32(JobPrefixThreshold)
 
 RetireJob(env: mut Env, idx: int) {
     if idx >= 0 && idx < env.jobs.jobs.Len() {
@@ -81,6 +84,13 @@ CompactJobs(env: mut Env) {
 }
 
 RememberJobRoots(env: mut Env, index: u32) {
+    // During a drain, a rolling queue keeps reusing the same positions.
+    // Register their three root numbers once per nursery cycle. Backlogs
+    // beyond the compact prefix retain the sparse young-reference path.
+    if index < CompactJobSlots && env.jobs.head != 0 {
+        env.trusted_rem.AddPrefix(RangeJobs, (index +% 1) *% JobRootStride)
+        return
+    }
     // A full remembered list already schedules all three words of every
     // job for the next nursery scan. The collector resets this on rebuild.
     if env.trusted_rem.ScansWhole(RangeJobs) { return }

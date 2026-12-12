@@ -189,11 +189,15 @@ export linear view struct TrustedRemembered {
     /// Bit `RangeBit(r)` set: range `r` is scanned whole by the next nursery collection. Ranges from 63 up share bit
     /// 63, which only scans more.
     scan_all: u64
+    // Last contiguous range added by AddPrefix. Its entries live in
+    // slots like any other store and are valid only until Rebuild.
+    prefix_range: u32
+    prefix_end: u32
 }
 
 /// An empty list in `a`.
 export TrustedRemembered.New(a: &Arena): TrustedRemembered from a {
-    return TrustedRemembered(slots: List[u32].New(a), scan_all: 0)
+    return TrustedRemembered(slots: List[u32].New(a), scan_all: 0, prefix_range: 0, prefix_end: 0)
 }
 
 /// Range `r`'s scan-all bit.
@@ -226,6 +230,29 @@ export TrustedRemembered.Add(mut self, r: u32, i: u32) {
     }
 }
 
+/// Remember every position below end once, even when its contents
+/// change repeatedly before the next nursery collection. A rolling
+/// queue, for example, may reuse the same short range thousands of
+/// times. Switching ranges leaves prior entries in the ordinary list.
+export TrustedRemembered.AddPrefix(mut self, r: u32, end: u32) {
+    if end == 0 || (self.prefix_range == r && self.prefix_end >= end) || self.ScansWhole(r) {
+        return
+    }
+    if r > RootRangeMax || end > u32(TrustedRememberedCap) {
+        self.scan_all = self.scan_all | RangeBit(r)
+        return
+    }
+    if self.prefix_range != r {
+        self.prefix_range = r
+        self.prefix_end = 0
+    }
+    for i in self.prefix_end..end {
+        self.Add(r, i)
+        if self.ScansWhole(r) { return }
+    }
+    self.prefix_end = end
+}
+
 /// The listed words.
 export TrustedRemembered.Len(&self): int {
     return self.slots.Len()
@@ -238,7 +265,7 @@ export TrustedRemembered.ScansWhole(&self, r: u32): bool {
 
 /// Releases the list.
 export TrustedRemembered.Close(self) {
-    TrustedRemembered(slots, scan_all) := self
+    TrustedRemembered(slots, scan_all, prefix_range: _, prefix_end: _) := self
     _ = scan_all
     _ = slots.Done()
 }
@@ -278,11 +305,17 @@ export TrustedRemembered.Scan[S: RootSource, V: RootWords](&self, s: mut S, v: m
 export TrustedRemembered.Rebuild[S: RootSource](mut self, s: &S, bt: &trusted.BlockTable): u32 {
     nr := s.RangeCount()
     whole := self.scan_all
+    prefix := self.prefix_range
+    end := self.prefix_end
+    self.prefix_end = 0
     items := self.slots.ItemsMut()
     var kept := 0
     for j in 0..items.Len() {
         n := items[j]
         r := RootRange(n)
+        // Relist a prefix once, including survivors from prior cycles.
+        // Otherwise a frequently reused position could accumulate copies.
+        if r == prefix && RootIndex(n) < end { continue }
         if r < nr && (whole & RangeBit(r)) == 0 && s.RangeKind(r).IsTrustedRoot() && RootIndex(n) < s.RangeLen(r) && NamesNursery(bt, s.LoadRoot(n)) {
             items[kept] = n
             kept += 1
@@ -293,6 +326,10 @@ export TrustedRemembered.Rebuild[S: RootSource](mut self, s: &S, bt: &trusted.Bl
     if whole != 0 {
         self.RelistWhole(s, bt, whole)
     }
+    if end != 0 && prefix < nr && (whole & RangeBit(prefix)) == 0 && s.RangeKind(prefix).IsTrustedRoot() {
+        len := RangeLenClamped(s, prefix)
+        self.RelistWords(s, bt, prefix, if len < end { len } else { end })
+    }
     return Trunc[u32](self.slots.Len())
 }
 
@@ -302,16 +339,17 @@ TrustedRemembered.RelistWhole[S: RootSource](mut self, s: &S, bt: &trusted.Block
     var r: u32 = 0
     for r < nr {
         if (whole & RangeBit(r)) != 0 && s.RangeKind(r).IsTrustedRoot() {
-            len := RangeLenClamped(s, r)
-            var i: u32 = 0
-            for i < len {
-                if NamesNursery(bt, s.LoadRoot(RootNumber(r, i))) {
-                    self.Add(r, i)
-                }
-                i = i +% 1
-            }
+            self.RelistWords(s, bt, r, RangeLenClamped(s, r))
         }
         r = r +% 1
+    }
+}
+
+TrustedRemembered.RelistWords[S: RootSource](mut self, s: &S, bt: &trusted.BlockTable, r: u32, len: u32) {
+    for i in 0..len {
+        if NamesNursery(bt, s.LoadRoot(RootNumber(r, i))) {
+            self.Add(r, i)
+        }
     }
 }
 
