@@ -37,4 +37,24 @@ Object.defineProperty(wide, "name", { get() { return 17; } });
 if (readName(child) !== 17) throw new Error("changed descriptor");
 Object.setPrototypeOf(child, {name: 42});
 if (readName(child) !== 42) throw new Error("changed prototype");
+// Keep a small method hot in a loop, then replace the holder data and
+// force the optimized caller to use its original receiver on a getter.
+const root = {tag: "alpha"};
+const receiver = Object.create(root);
+receiver.label = "gamma";
+function tag(o) { return o.tag; }
+function match(o, wanted) {
+    let matches = 0;
+    for (let i = 0; i < 256; i++) if (tag(o) === wanted) matches++;
+    return matches;
+}
+for (let j = 0; j < 80; j++) {
+    if (match(receiver, "alpha") !== 256) throw new Error("inlined prototype");
+}
+root.tag = "beta";
+$262.gc();
+if (match(receiver, "beta") !== 256) throw new Error("new slot value");
+let observed = 0;
+Object.defineProperty(root, "tag", {get() { observed++; return this.label; }});
+if (match(receiver, "gamma") !== 256 || observed !== 256) throw new Error("getter after inlining");
 print("inherited reads ok");

@@ -17,21 +17,25 @@ LowReadPrototypeSlot(g: mut helios_ir.Graph, blk: helios_ir.BlockId, holder: hel
     return try LowLoadField(g, blk, holder, u64(ent.byte_off), helios_ir.Rep.Tagged)
 }
 
+/// A single shape guard on the holder can prove this slot, provided the
+/// receiver is known to store its immediate prototype as an object word.
+export IsImmediatePrototypeSlot(ent: &ic.PropIcEntry): bool {
+    if ent.holder_hops != 1 || ent.proto_intrinsic != 0 || ent.shape_id == 0 || ent.proto_shapes[0] == 0 {
+        return false
+    }
+    if ent.kind == ic.PropKindProtoInline {
+        return u64(ent.byte_off) >= cage.ObjectHeaderBytes && u64(ent.byte_off) + 8 <= u64(ent.cell_size)
+    }
+    return ent.kind == ic.PropKindProtoOverflow
+}
+
 LowReadObjectPrototype[S: LowSource, V: ValidityCells](src: &S, b: mut Builder, g: mut helios_ir.Graph, cells: &V, ins: &lumen.DecodedInstr, ent: &ic.PropIcEntry): layout.CompileError!bool {
     // Keep changing sites on the guarded multi-arm path. A function's
     // lazy prototype, dictionary or exotic access still needs the runtime.
     if b.SiteHolds(helios_ir.CheckKind.Object) || b.SiteHolds(helios_ir.CheckKind.Shape) ||
         b.SiteHolds(helios_ir.CheckKind.IcMiss) || b.SiteHolds(helios_ir.CheckKind.CaseMiss) ||
-        ent.holder_hops != 1 || ent.proto_intrinsic != 0 || ent.shape_id == 0 || ent.proto_shapes[0] == 0 ||
-        src.Exotic(ent.shape_id) || src.Exotic(ent.proto_shapes[0]) ||
+        !IsImmediatePrototypeSlot(ent) || src.Exotic(ent.shape_id) || src.Exotic(ent.proto_shapes[0]) ||
         src.ShapeKind(ent.shape_id) != LowShapeKind.Ordinary || src.ShapeKind(ent.proto_shapes[0]) != LowShapeKind.Ordinary {
-        return false
-    }
-    if ent.kind == ic.PropKindProtoInline {
-        if u64(ent.byte_off) < cage.ObjectHeaderBytes || u64(ent.byte_off) + 8 > u64(ent.cell_size) {
-            return false
-        }
-    } else if ent.kind != ic.PropKindProtoOverflow {
         return false
     }
     recv := try b.Reg(int(ins.operands[1].val))

@@ -174,6 +174,20 @@ InlinePropSiteLowersDirect(env: &runtime.Env, ledger: &tier.ClusterLedger, calle
         }
         arm_ok := match ent.kind {
             ic.PropKindOwnInline | ic.PropKindOwnOverflow { !is_set || ent.writable }
+            ic.PropKindProtoInline | ic.PropKindProtoOverflow {
+                // LowReadObjectPrototype emits two shape checks and a slot
+                // read. Never admit a site needing a generic outer frame.
+                blocked := helios.BuildLedgerBit(helios_ir.CheckKind.Shape) | helios.BuildLedgerBit(helios_ir.CheckKind.Object)
+                reject := shape.ShapeFlagDictionary | shape.ShapeFlagExoticGet | shape.ShapeFlagIntegerIndexed
+                if is_set || n != 1 || (led & blocked) != 0 || !helios.IsImmediatePrototypeSlot(&ent) ||
+                    srec.instance_type != shape.InstanceOrdinary || (srec.flags & reject) != 0 ||
+                    !realm.IsObjectProto(srec.prototype) {
+                    false
+                } else {
+                    holder := env.ss.GetShape(ent.proto_shapes[0])
+                    holder.IsValid() && holder.instance_type == shape.InstanceOrdinary && (holder.flags & reject) == 0
+                }
+            }
             ic.PropKindAbsent {
                 !is_set && (ent.chain_len == 0 || (ent.chain_len == 1 && ent.proto_intrinsic > 0 && ent.proto_shapes[0] != 0))
             }
