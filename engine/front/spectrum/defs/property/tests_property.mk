@@ -66,6 +66,8 @@ test "defs/property builds all 8 definitions including 5 IC-case ops cleanly" (s
     Assert(!s.Failed() && s.Fallback() == "GenericLdResolvedName")
     StResolvedName(mut s)
     Assert(!s.Failed() && s.Fallback() == "GenericStResolvedName")
+    InitEvalFunction(mut s)
+    Assert(!s.Failed() && s.Fallback() == "GenericInitEvalFunction")
     TypeOfName(mut s)
     Assert(!s.Failed() && s.Fallback() == "GenericTypeOfName")
     DeleteName(mut s)

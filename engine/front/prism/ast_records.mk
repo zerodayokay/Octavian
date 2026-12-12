@@ -426,7 +426,7 @@ export struct NameResolution {
     /// True iff the binding is a named function expression's own name (DeclKind.FunctionName): immutable, but a
     /// sloppy write to it does nothing (15.2.5 step 3's non-strict immutable binding).
     export is_fn_name: bool
-    /// Body index that declared the resolved binding (`-1` for `Global`/`Dynamic`).
+    /// Body index that declared the resolved binding, or -1 for an unresolved name.
     export decl_body_id: i32
     /// Declaration kind of the resolved binding (`DeclKind.Var` for `Global`/`Dynamic`).
     export decl_kind: DeclKind

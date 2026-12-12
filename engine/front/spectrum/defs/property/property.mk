@@ -452,3 +452,8 @@ export LdSuperBase(s: mut sem.Sem) {
 export NewPrivateName(s: mut sem.Sem) {
     defs.StubDef(s, ops.Op.NewPrivateName, "GenericNewPrivateName")
 }
+
+/// Store a hoisted function in the variable environment of sloppy eval.
+export InitEvalFunction(s: mut sem.Sem) {
+    defs.StubDef(s, ops.Op.InitEvalFunction, "GenericInitEvalFunction")
+}

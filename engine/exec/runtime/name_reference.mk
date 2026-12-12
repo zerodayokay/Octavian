@@ -22,6 +22,12 @@ enum BindingBase {
     Static
 }
 
+enum BindingLookup {
+    Normal
+    Saved
+    EvalFunction
+}
+
 // No GC words live here. A static binding's cell stays in traced slot one.
 struct BindingInfo {
     base: BindingBase
@@ -30,13 +36,20 @@ struct BindingInfo {
 
 // ECMA-262 9.1.2.1 GetIdentifierReference steps 1-5. A saved reference
 // bypasses HasBinding and must never fall through to an outer record.
-SelectBinding(env: mut Env, t: &Temps, atom: u32, saved: bool, info: mut BindingInfo): word.Value {
+SelectBinding(env: mut Env, t: &Temps, atom: u32, lookup: BindingLookup, info: mut BindingInfo): word.Value {
+    saved := lookup == BindingLookup.Saved
     for word.IsObject(t.Load(&*env.vs, 0)) {
         kind := ReadDynEnvStep(env, t, 0, 1, BindingOuter) else {
             return InternalIn(env)
         }
         match kind {
             .With {
+                // Function declarations create a binding in the caller's
+                // variable environment without consulting with objects.
+                if lookup == BindingLookup.EvalFunction {
+                    t.Store(mut *env.vs, 0, t.Load(&*env.vs, BindingOuter))
+                    continue
+                }
                 if !saved {
                     has := WithHasBinding(env, t, 1, atom)
                     if word.IsSentinel(has) {
@@ -182,7 +195,7 @@ DynamicNameAt(env: mut Env, fp: u64, x: &Exited): word.Value {
     if x.k == NoAtom {
         return InternalIn(env)
     }
-    store := op == ops.Op.StName || op == ops.Op.StResolvedName
+    store := op == ops.Op.StName || op == ops.Op.StResolvedName || op == ops.Op.InitEvalFunction
     dyn := In(&*env, fp, x, if store { 0 } else { 1 })
     val := if store { In(&*env, fp, x, 2) } else { word.Undefined }
     t := ReserveTopWith(env, &[dyn, word.Undefined, word.Undefined, val]) else {
@@ -190,8 +203,12 @@ DynamicNameAt(env: mut Env, fp: u64, x: &Exited): word.Value {
     }
     defer Release(env, t)
     var info := BindingInfo(base: BindingBase.Global, flags: 0)
-    saved := op == ops.Op.LdResolvedName || op == ops.Op.StResolvedName
-    status := SelectBinding(env, &t, x.k, saved, mut info)
+    lookup := match op {
+        .LdResolvedName | .StResolvedName { BindingLookup.Saved }
+        .InitEvalFunction { BindingLookup.EvalFunction }
+        _ { BindingLookup.Normal }
+    }
+    status := SelectBinding(env, &t, x.k, lookup, mut info)
     if word.IsSentinel(status) {
         return status
     }
@@ -228,7 +245,7 @@ WithBaseObjectAt(env: mut Env, fp: u64, x: &Exited): Resume {
     }
     defer Release(env, t)
     var info := BindingInfo(base: BindingBase.Global, flags: 0)
-    status := SelectBinding(env, &t, x.k, false, mut info)
+    status := SelectBinding(env, &t, x.k, BindingLookup.Normal, mut info)
     if word.IsSentinel(status) {
         resume.raise = status
         return resume

@@ -115,9 +115,6 @@ FnGen.ResolvedPlace(mut self, r: prism.NameResolution, pos: u32): GenError!Place
         if r.kind == prism.ResolutionKind.Global {
             return Place(kind: PlaceKind.Dynamic, index: 0, atom: r.name_atom, decl: -1, tdz: false, is_const: false, silent: false)
         }
-        if !self.unit.bodies[0].strict && r.decl_body_id == 0 && (r.decl_kind == prism.DeclKind.Var || r.decl_kind == prism.DeclKind.Function) {
-            return Place(kind: PlaceKind.Dynamic, index: 0, atom: r.name_atom, decl: -1, tdz: false, is_const: false, silent: false)
-        }
     }
     return match r.kind {
         .Register { try self.LocalPlace(self.lay.reg_decl, r.slot_index, r, pos) }
@@ -418,7 +415,11 @@ FnGen.StoreRaw(mut self, p: &Place, v: u32, init: bool): GenError!void {
             try self.S2(ops.Op.SetGlobal, try self.AtomK(p.atom), OpReg(v))
         }
         .Dynamic {
-            try self.S3(ops.Op.StName, OpReg(self.lay.dynenv_reg), try self.AtomK(p.atom), OpReg(v))
+            if init && self.br.kind == prism.FunctionKind.Eval {
+                try self.InitEvalFunction(p.atom, v)
+            } else {
+                try self.S3(ops.Op.StName, OpReg(self.lay.dynenv_reg), try self.AtomK(p.atom), OpReg(v))
+            }
         }
         .ModuleVar {
             try self.E2(ops.Op.StModuleVar, OpReg(v), OpIndex(p.index))

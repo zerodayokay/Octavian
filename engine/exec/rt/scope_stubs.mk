@@ -85,3 +85,8 @@ export Rt.GenericPushStaticScope(h: mut roots.Heap, vs: mut stack.VmStack, fp: u
     _ = code
     return NeedsEnv()
 }
+
+/// EvalDeclarationInstantiation exits to runtime/name_reference.mk.
+export Rt.GenericInitEvalFunction(h: mut roots.Heap, vs: mut stack.VmStack, fp: u64, pc: u32, code: []u8): u64 {
+    return Rt.GenericStName(h, vs, fp, pc, code)
+}

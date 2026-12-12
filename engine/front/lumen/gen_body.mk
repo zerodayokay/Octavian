@@ -145,6 +145,12 @@ FnGen.PushEvalVars(mut self): GenError!void {
     }
 }
 
+// Sloppy eval receives the caller's lexical chain as its first parameter.
+// Hoisting targets its variable environment, bypassing inner with records.
+FnGen.InitEvalFunction(mut self, atom: u32, v: u32): GenError!void {
+    try self.S3(ops.Op.InitEvalFunction, OpReg(1), try self.AtomK(atom), OpReg(v))
+}
+
 // The `dynenv` register's initial value: the parent's chain this closure captured, or
 // undefined at the boundary of the chain.
 FnGen.InitDynEnv(mut self): GenError!void {

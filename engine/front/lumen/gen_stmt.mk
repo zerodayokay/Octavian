@@ -333,7 +333,12 @@ FnGen.FunctionDeclStmt(mut self, n: prism.AstNode): GenError!void {
     from := try self.PlaceOfLocalDecl(d, n.pos)
     to := try self.PlaceOfLocalDecl(int(dec.annex_b_var_decl_id), n.pos)
     v := try self.Load(&from, none)
-    try self.Store(&to, v.reg)
+    if to.kind == PlaceKind.Dynamic {
+        // B.3.2.3 copies the block function to the variable environment.
+        try self.InitEvalFunction(to.atom, v.reg)
+    } else {
+        try self.Store(&to, v.reg)
+    }
     self.Release(v)
 }
 

@@ -197,7 +197,7 @@ PerformValue(env: mut Env, fp: u64, x: &Exited): word.Value {
         ops.Op.PushEvalScope { PushEvalScopeAt(env, fp, x) }
         ops.Op.PushStaticScope { PushStaticScopeAt(env, fp, x) }
         ops.Op.LdName | ops.Op.StName | ops.Op.TypeOfName | ops.Op.DeleteName |
-            ops.Op.ResolveName | ops.Op.LdResolvedName | ops.Op.StResolvedName { DynamicNameAt(env, fp, x) }
+            ops.Op.ResolveName | ops.Op.LdResolvedName | ops.Op.StResolvedName | ops.Op.InitEvalFunction { DynamicNameAt(env, fp, x) }
         ops.Op.SetProtoLiteral { SetProtoLiteralIn(env, In(&*env, fp, x, 0), In(&*env, fp, x, 1)) }
         ops.Op.GetNamed { GenericGetNamed(env, In(&*env, fp, x, 1), x.k) }
         ops.Op.GetNamedOpt { GetNamedOptIn(env, In(&*env, fp, x, 1), x.k) }

@@ -42,8 +42,8 @@ export const GroupGenerator: int = 8
 /// Group id for module operations (`defs/module`).
 export const GroupModule: int = 9
 
-/// Total number of Spectrum base operations (168 <= 192 base opcode cap 0x00..0xBF).
-export const OpCount: int = 168
+/// Total number of Spectrum base operations (169 <= 192 base opcode cap 0x00..0xBF).
+export const OpCount: int = 169
 
 /// Spectrum operation enum covering all Lumen base opcodes.
 /// Indices 0..161 assign dense base opcode numbers in fixed order across all operation groups.
@@ -432,6 +432,8 @@ export enum Op: u8 {
     NewPrivateName
     /// End of the module declaration instantiation prefix.
     ModuleBody
+    /// Store a sloppy eval hoist in its variable environment (19.2.1.3).
+    InitEvalFunction
 }
 
 /// Single-source metadata specification for one Spectrum base operation.
@@ -852,6 +854,7 @@ export const OpSpecs: [OpCount]OpSpec = [
     FrameCells(Spec(Op.LdSuperConstructor, "LdSuperConstructor", GroupCall, 1, KReg, KNone, KNone, KNone, KNone, CNone, CNone, CNone, CNone, SNone, sem.FnMaskDerivedCtor, 1, false, false, true, "d")),
     Spec(Op.NewPrivateName, "NewPrivateName", GroupProperty, 2, KReg, KConst, KNone, KNone, KNone, CNone, CAtom, CNone, CNone, SNone, FAll, 1, false, false, true, "d, name"),
     FrameCells(Spec(Op.ModuleBody, "ModuleBody", GroupModule, 1, KReg, KNone, KNone, KNone, KNone, CNone, CNone, CNone, CNone, SNone, sem.FnMaskModule, 0, false, false, true, "env")),
+    Spec(Op.InitEvalFunction, "InitEvalFunction", GroupProperty, 4, KReg, KConst, KReg, KSlot, KNone, CNone, CAtom, CNone, CNone, SProp, sem.FnEval, 0, false, false, true, "env, k, v, f"),
 ]
 
 BuildAllOps(): [OpCount]Op {

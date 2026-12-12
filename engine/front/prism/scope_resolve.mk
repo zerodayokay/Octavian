@@ -44,7 +44,7 @@ AnalyzeScopes(a: &Arena, atoms: &AtomTable, bodies: []BodyRecord, guard: StackGu
     MarkCapturesNotByValue(mut sbs, res, sites)
     modes := try ComputeBodyModes(a, bodies, mut sbs, atoms)
     for bi in 0..sbs.Len() {
-        sbs.ItemsMut()[bi].AssignStorage()
+        sbs.ItemsMut()[bi].AssignStorage(bodies[bi].kind == FunctionKind.Eval && !bodies[bi].strict)
     }
     return try BuildBodyScopes(a, bodies, sbs.Items(), res, modes)
 }
@@ -439,7 +439,7 @@ BodyScopeBuilder.ArgumentsObjectMode(mut self, br: &BodyRecord): OutOfMemory!Arg
 }
 
 // Pass 5: assigns storage (`Register`, `CapturedValue`, `Cell`, `ModuleBinding`, `Global`) and slot index to every declaration.
-BodyScopeBuilder.AssignStorage(mut self) {
+BodyScopeBuilder.AssignStorage(mut self, sloppy_eval: bool) {
     var regs: u32 = 0
     var cells: u32 = 0
     ordered_params := self.OrderedParams()
@@ -453,9 +453,14 @@ BodyScopeBuilder.AssignStorage(mut self) {
         if sc.has_direct_eval && BindsInOrder(d.kind, ordered_params) {
             d.has_tdz = true
         }
+        // ECMA-262 19.2.1.3. Sloppy eval shares the caller's var bindings.
+        // Give them name-based storage like globals. Lumen resolves those
+        // names against the caller chain in eval code. A local cell here
+        // would shadow the actual variable when an inner eval escapes.
+        eval_var := sloppy_eval && d.scope_id == self.var_scope_id && (d.kind == DeclKind.Var || d.kind == DeclKind.Function)
         d.storage = if sc.kind == ScopeKind.Module {
             BindingStorage.ModuleBinding
-        } else if sc.kind == ScopeKind.Global {
+        } else if sc.kind == ScopeKind.Global || eval_var {
             BindingStorage.Global
         } else if d.exposed_to_dyn || (d.is_captured && d.not_by_value) {
             BindingStorage.Cell

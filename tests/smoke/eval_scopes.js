@@ -81,4 +81,20 @@ const param = function localName(arg = eval("localName")) {
 };
 const pair = param();
 check(pair[0] === param && pair[1] === 1, "parameter name");
+function nestedEval(p) {
+    eval('var p = 3, local = 4; eval("p++; local += 2");');
+    check(p === 4 && local === 6 && arguments[0] === 4, "nested eval variables");
+    const scope = {hoist: 10, ordinary: 20};
+    with (scope) {
+        eval("function hoist() { return ordinary; } var ordinary = 30;");
+    }
+    $262.gc();
+    check(scope.hoist === 10 && hoist() === 30, "hoist bypasses with");
+    check(scope.ordinary === 30 && ordinary === undefined, "initializer honors with");
+    let capture;
+    eval('{ function block() { return 42; } capture = () => eval("block"); block = 7; }');
+    $262.gc();
+    check(block() === 42 && capture() === 7, "block binding and var are distinct");
+}
+nestedEval(1);
 print("eval scopes ok");

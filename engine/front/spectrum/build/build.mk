@@ -106,6 +106,7 @@ export Build(s: mut sem.Sem, op: ops.Op) {
         ops.Op.ResolveName { property.ResolveName(s) }
         ops.Op.LdResolvedName { property.LdResolvedName(s) }
         ops.Op.StResolvedName { property.StResolvedName(s) }
+        ops.Op.InitEvalFunction { property.InitEvalFunction(s) }
         ops.Op.WithBaseObject { property.WithBaseObject(s) }
 
         // defs/control (29)
