@@ -3,24 +3,24 @@
 // How: Read the live prototype chain and both lengths, then publish one barriered slot without allocating.
 
 import oct_heap.cage
+import oct_heap.trusted
 import oct_heap.word
 import oct_object.cell
 import oct_object.elements
 import oct_object.shape
 
-/// True when no object on `obj`'s prototype chain holds an element or is exotic for its elements, so a hole or an
-/// index past the end reads `undefined` and a write there finds no setter: a walk of the (short) chain, one shape and
-/// one store header per prototype, in place of the no-elements protector.
-// OCT: VC6's no-elements protector is not broken by the define paths yet, so the chain is checked here; when L1-64's
-// defines invalidate it, this becomes one protector read.
-// each step reads the object's header once (shape id, kind byte and elements index, one HV4 check) and its
-// shape once (flags and prototype word), where GetPrototypeOf, LookAt and ReadStore each read them again; a prototype
-// with no store (elements index 0) holds no element without its store header being read. Reads only, no safepoint.
+/// Walk the live prototype chain. Indexed setters and proxies must remain
+/// observable even if they were added after this store site warmed up.
 export ProtosElementFree(env: &Env, obj: u32): bool {
     hdr := env.s.bt.ReadCell(env.s.c, obj, cage.ObjectHeaderBytes) else {
         return false
     }
-    var rec := env.ss.GetShape(hdr.U32(cage.OffShapeId))
+    rec := env.ss.GetShape(hdr.U32(cage.OffShapeId))
+    return ProtosFromShape(env, &rec)
+}
+
+ProtosFromShape(env: &Env, first: &trusted.ShapeRecord): bool {
+    var rec := *first
     for {
         if rec.instance_type == cell.InstanceProxy {
             // A Proxy receiver's [[GetPrototypeOf]] is a trap: the generic path runs it.
@@ -60,31 +60,48 @@ export ProtosElementFree(env: &Env, obj: u32): bool {
 // Length may be read-only, the receiver may have been sealed, or the prototypes may have
 // gained an indexed setter since the site warmed. Adding a slot must recheck all three.
 TryAppendElement(env: mut Env, obj: u32, sid: u32, idx: u32, val: word.Value): bool {
+    return AppendDense(env, obj, sid, some(idx), val).IsSome()
+}
+
+/// ECMA-262 Array.prototype.push with one value. A miss leaves the receiver
+/// unchanged so the builtin can perform a growing, widening or exotic write.
+export TryPushElement(env: mut Env, receiver: word.Value, val: word.Value): ?u32 {
+    if !word.IsObject(receiver) || word.IsSentinel(val) || word.IsInternalSpecial(val) {
+        return none
+    }
+    obj := word.RefIndex(receiver)
+    hdr := env.s.bt.ReadCell(env.s.c, obj, cage.ObjectHeaderBytes) else { return none }
+    return AppendDense(env, obj, hdr.U32(cage.OffShapeId), none, val)
+}
+
+AppendDense(env: mut Env, obj: u32, sid: u32, expected: ?u32, val: word.Value): ?u32 {
     rec := env.ss.GetShape(sid)
     if rec.instance_type != cell.InstanceArray || !shape.LengthWritable(rec.flags) ||
         (rec.flags & (shape.ShapeFlagExtensible | shape.ShapeFlagIsPrototype | shape.ShapeFlagHasWatched)) != shape.ShapeFlagExtensible {
-        return false
+        return none
     }
-    if !ProtosElementFree(&*env, obj) {
-        return false
-    }
-    return AppendToStore(mut HeapOf(mut *env.s), obj, idx, val)
+    if !ProtosFromShape(&*env, &rec) { return none }
+    return AppendToStore(mut HeapOf(mut *env.s), obj, expected, val)
 }
 
 // No script or allocation occurs while a raw slot value and the checked view are live.
-AppendToStore(h: mut elements.ObjectHeap, obj: u32, idx: u32, val: word.Value): bool {
-    if elements.ArrayLength(&*h, obj) != idx {
-        return false
+AppendToStore(h: mut elements.ObjectHeap, obj: u32, expected: ?u32, val: word.Value): ?u32 {
+    idx := elements.ArrayLength(&*h, obj)
+    if key := expected {
+        if key != idx { return none }
     }
     var sv := elements.ReadStore(&*h, obj)
     if !elements.IsLatticeKind(sv.kind) || sv.len != idx || sv.start >= sv.cap || idx >= sv.cap -% sv.start {
-        return false
+        return none
     }
+    current := elements.CellOf(sv.kind)
+    if elements.JoinCell(current, elements.CellFor(val)) != current { return none }
     // WriteSlot updates the presence bitmap of a holey Int32 store and applies
     // normal overwrite barriers to all reference-bearing slots, including after shift.
-    if !elements.WriteSlot(h, &sv, sv.start +% idx, val, false) {
-        return false
-    }
+    if !elements.WriteSlot(h, &sv, sv.start +% idx, val, false) { return none }
     length := idx +% 1
-    return elements.SetStoreLength(&*h, mut sv, length) && elements.SetArrayLengthField(h, obj, length)
+    if !elements.SetStoreLength(&*h, mut sv, length) || !elements.SetArrayLengthField(h, obj, length) {
+        return none
+    }
+    return some(length)
 }

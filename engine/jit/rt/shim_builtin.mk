@@ -13,7 +13,6 @@ import oct_heap.trusted
 import oct_heap.word
 import oct_object.cell
 import oct_object.closure
-import oct_object.elements
 import oct_object.shape
 
 /// The call a direct builtin leaf runs (`callee`, `this`, `arg0` as the Helios call stage passed them).
@@ -27,33 +26,8 @@ struct HeliosBuiltinDirectArg {
 // write barrier), then the store length and the array's `length` (ECMA-262 23.1.3.23 steps 5 to 7 for one item), and
 // the new length returned; none (nothing changed) for any other receiver, a full store or a length past 2^32 - 2.
 TryBuiltinPushDirect(env: mut runtime.Env, this_val: u64, v: u64): ?word.Value {
-    arr := array.FastArray(env, this_val) else {
-        return none
-    }
-    if !array.ProtosElementFree(env, arr) {
-        return none
-    }
-    len := array.ArrayLen(env, arr)
-    if u64(len) +% 1 > array.MaxIndex +% 1 {
-        return none
-    }
-    var h := runtime.HeapOf(mut *env.s)
-    sv := elements.ReadStore(&h, arr)
-    if sv.idx == 0 || u64(sv.start) +% u64(len) >= u64(sv.cap) {
-        return none
-    }
-    grow := elements.SetElementInPlace(mut h, arr, len, v) else {
-        return some(runtime.InternalIn(env))
-    }
-    if g := grow {
-        // A kind change whose layout differs needs a new store: the full call makes it (nothing was changed).
-        _ = g
-        return none
-    }
-    if !elements.SetArrayLengthField(mut h, arr, len +% 1) {
-        return some(runtime.InternalIn(env))
-    }
-    return some(array.Num(u64(len) +% 1))
+    len := runtime.TryPushElement(env, this_val, v) else { return none }
+    return some(array.Num(u64(len)))
 }
 
 // `String(v)` for a Number or a String `v` (ECMA-262 22.1.1.1 steps 2 and 4: ToString(v), returned as is when no
