@@ -123,7 +123,12 @@ NewPromiseFnCell(env: mut Env, sid: u32, kind: i32, k: u32): vm.Error!u32 {
 
 /// A record of `kind` with `k` captures (promise_jobs.mk's layouts), no properties: the function word.
 NewPromiseRecord(env: mut Env, kind: i32, k: u32): vm.Error!word.Value {
-    sid := try PromiseFnRoot(env, k, 0)
+    cache := k == ReactionCaptures && env.jobs.builtin_shapes.Prepare(env.realm.Id(), env.realm.Subspace(), env.cycle.PublicShapeEpoch())
+    var sid := if cache { env.jobs.builtin_shapes.reaction } else { u32(0) }
+    if sid == 0 {
+        sid = try PromiseFnRoot(env, k, 0)
+        if cache { env.jobs.builtin_shapes.reaction = sid }
+    }
     f := try NewPromiseFnCell(env, sid, kind, k)
     return word.EncodeObjectUnchecked(f)
 }

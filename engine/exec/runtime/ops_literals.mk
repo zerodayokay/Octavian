@@ -190,22 +190,18 @@ export CreateIterResultObject(env: mut Env, val: word.Value, done: bool): word.V
 // ECMA-262 7.4.17 CreateIteratorResultObject (sec-createiterresultobject)
 /// Creates an iterator result using two existing roots for its value and the new object.
 export CreateIterResultIn(env: mut Env, t: &Temps, val_slot: u64, obj_slot: u64, done: bool): word.Value {
-    // 1-2. Let obj be OrdinaryObjectCreate(%Object.prototype%).
-    obj := NewOrdinaryObject(env, word.Undefined, realm.IntrinsicId.ObjectProto) else err {
+    // These are fresh own data properties. Inherited setters cannot
+    // observe creation. Install both in specification order at allocation.
+    sid := IterResultShape(env) else err { return Fault(env, err) }
+    rec := env.ss.GetShape(sid)
+    slots := [t.Load(&*env.vs, val_slot), word.BoxBool(done)]
+    var h := HeapOf(mut *env.s)
+    result := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &slots) else err {
         return Fault(env, err)
     }
+    obj := word.EncodeObjectUnchecked(result.idx)
     t.Store(mut *env.vs, obj_slot, obj)
-    // 3-4. Define the two own data properties in insertion order.
-    r1 := GenericDefineNamed(env, t.Load(&*env.vs, obj_slot), env.names.iter_value, t.Load(&*env.vs, val_slot))
-    if word.IsSentinel(r1) {
-        return r1
-    }
-    r2 := GenericDefineNamed(env, t.Load(&*env.vs, obj_slot), env.names.iter_done, word.BoxBool(done))
-    if word.IsSentinel(r2) {
-        return r2
-    }
-    // 5. Return obj.
-    return t.Load(&*env.vs, obj_slot)
+    return obj
 }
 
 /// Freezes an Array or Object in place (ECMA-262 7.3.15 SetIntegrityLevel(O, frozen)): marks every own

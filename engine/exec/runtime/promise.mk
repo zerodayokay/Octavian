@@ -72,7 +72,13 @@ NewPromiseCell(env: mut Env, proto: word.Value): vm.Error!u32 {
 
 // The promise layout is independent of its root shape's prototype.
 NewPromiseWithPrototype(env: mut Env, key: u64, owner: u32): vm.Error!u32 {
-    sid := try env.ss.GetOrCreateRootShape(env.agent, shape.MakeRootShapeKey(cell.InstancePromise, key, 0, Trunc[u8](PromiseWords), env.realm.Subspace(), owner))
+    cache := owner == 0 && key == realm.EncodeIntrinsicProto(realm.IntrinsicId.PromiseProto) &&
+        env.jobs.builtin_shapes.Prepare(env.realm.Id(), env.realm.Subspace(), env.cycle.PublicShapeEpoch())
+    var sid := if cache { env.jobs.builtin_shapes.promise } else { u32(0) }
+    if sid == 0 {
+        sid = try env.ss.GetOrCreateRootShape(env.agent, shape.MakeRootShapeKey(cell.InstancePromise, key, 0, Trunc[u8](PromiseWords), env.realm.Subspace(), owner))
+        if cache { env.jobs.builtin_shapes.promise = sid }
+    }
     rec := env.ss.GetShape(sid)
     var h := HeapOf(mut *env.s)
     o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots)
