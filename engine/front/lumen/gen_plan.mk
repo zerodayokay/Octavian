@@ -121,8 +121,7 @@ ComputeLexicalNewTarget(a: &Arena, bodies: []prism.BodyRecord, scopes: []prism.B
 }
 
 // Whether a non-arrow sloppy body `b` must store its `arguments` object in a shared `Cell`
-// (`args_cell`) because an arrow captures `arguments` and either `b` or a capturing arrow writes it
-// (eliminating Refusal.LexicalArgumentsWrite).
+// (`args_cell`) because an arrow captures `arguments` and either `b` or a capturing arrow writes it.
 ComputeArgsCell(a: &Arena, bodies: []prism.BodyRecord, scopes: []prism.BodyScope, tree: &BodyTree, args_atom: u32): OutOfMemory![]bool from a {
     n := bodies.Len()
     need := try a.Slice[bool](n)

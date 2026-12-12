@@ -38,16 +38,6 @@ IndexOf(ins: []DecodedInstr, op: ops.Op): int {
     return -1
 }
 
-// The refusal compiling `src` fails with, if any.
-RefusalOf(a: &Arena, src: str): ?Refusal {
-    var sink := KeepSink(a: a, recs: List[List[u8]].New(a))
-    return match GenSource(a, src, mut sink) {
-        ok(_) { none }
-        err(Unsupported(what: w, pos: _)) { some(w) }
-        err(_) { none }
-    }
-}
-
 test "a finally ends in SwitchCompletion, which falls through on a normal completion and jumps straight to each exit (03 2.5)" (sys: &System) {
     a := sys.arena
     srcs := [

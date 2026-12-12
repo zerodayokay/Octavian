@@ -1,7 +1,7 @@
 // Why: parsed JavaScript and TypeScript ASTs must be compiled into verified Lumen bytecode across
 // scripts, modules, and isolated functions.
 //
-// What: Refusal, GenError, RecordSink, TrustedSink, ImportBindingMapEntry, CompiledMod,
+// What: GenError, RecordSink, TrustedSink, ImportBindingMapEntry, CompiledMod,
 // GenerateScript, GenerateScriptWith, GenerateModule, GenerateModuleWith, and GenerateIsolatedWith.
 //
 // How: pre-plans body order and register layouts via UnitPlan, compiles bodies children-first so
@@ -12,18 +12,6 @@ import oct_heap.trusted
 import prism
 import std.build
 
-/// A construct the generator historically refused (retained for API compatibility; Lumen now lowers all JS/TS constructs with zero hard refusals).
-export enum Refusal {
-    /// A generator function or `yield`.
-    Generator
-    /// An async function, `await`, or `for await`.
-    Async
-    /// Module code (`import`, `export`, `import.meta`, dynamic `import()`).
-    Module
-}
-
-/// Retained for API compatibility with downstream tools; Lumen itself never raises Unsupported.
-export error Unsupported(what: Refusal, pos: u32)
 /// `GenerateIsolatedWith` rejected a function that violates import-cell isolation rules or references an unmapped import.
 export error IsolatedRejected(pos: u32)
 /// The generator's recursion would cross the native stack reserve (RangeError).
@@ -32,7 +20,7 @@ export error GenStackOverflow(pos: u32)
 export error GenInternal(pos: u32)
 
 /// Everything the generator can fail with.
-export type GenError = Unsupported | IsolatedRejected | GenStackOverflow | GenInternal | LumenError
+export type GenError = IsolatedRejected | GenStackOverflow | GenInternal | LumenError
 
 /// Where the generator hands each code record it makes: the sink creates the
 /// record's function, its function entry and function state record at one index, and returns that

@@ -177,14 +177,6 @@ RunCase(a: &Arena, c: &ConfCase): OutOfMemory!CaseResult from a {
     )
     _ = lumen.GenerateScript(a, &unit, mut sink) else err {
         msg := match err {
-            lumen.Unsupported(what: w, pos: p) {
-                rname := match w {
-                    lumen.Refusal.Generator { "Generator" }
-                    lumen.Refusal.Async { "Async" }
-                    lumen.Refusal.Module { "Module" }
-                }
-                try a.Fmt("lumen refused ({w}) at {p}", (w: rname, p: p))
-            }
             lumen.GenInternal(pos: p) {
                 try a.Fmt("lumen internal error at {p}", (p: p))
             }
