@@ -145,7 +145,7 @@ GenerateUnitWith[S: RecordSink](
     no_bools := try a.Slice[bool](0)
     no_pcaps := try a.Slice[PrivateCapPlan](0)
     no_imports: [0]ImportBindingMapEntry = []
-    var layouts := List[FnLayout].New(a)
+    var layouts := try List[FnLayout].WithCapacity(a, n)
     for _ in 0..n {
         try layouts.Push(EmptyLayout(a, no_u32[..], no_caps[..], no_bools[..], no_pcaps[..]))
     }
@@ -229,7 +229,7 @@ export GenerateIsolatedWith[S: RecordSink](
     no_caps := try a.Slice[CaptureDesc](0)
     no_bools := try a.Slice[bool](0)
     no_pcaps := try a.Slice[PrivateCapPlan](0)
-    var layouts := List[FnLayout].New(a)
+    var layouts := try List[FnLayout].WithCapacity(a, n)
     for _ in 0..n {
         try layouts.Push(EmptyLayout(a, no_u32[..], no_caps[..], no_bools[..], no_pcaps[..]))
     }

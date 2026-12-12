@@ -360,15 +360,13 @@ EntryFlags(a: &Arena, sec: []u8, size: int, flag_at: int, flag: u8): OutOfMemory
 // A list in `a` holding `bytes`.
 ByteList(a: &Arena, bytes: []u8): OutOfMemory!List[u8] from a {
     var l := List[u8].New(a)
-    for b in bytes {
-        try l.Push(b)
-    }
+    try l.Extend(bytes)
     return l
 }
 
 // The constant entries of a constants section.
 ReadConsts(a: &Arena, sec: []u8): LumenError!List[ConstEntry] from a {
-    var l := List[ConstEntry].New(a)
+    var l := try List[ConstEntry].WithCapacity(a, sec.Len() / ImageConstBytes)
     for i in 0..sec.Len() / ImageConstBytes {
         e := sec[i * ImageConstBytes..(i + 1) * ImageConstBytes]
         tag := ConstTagFromU8(e[28]) else {
@@ -389,7 +387,7 @@ ReadConsts(a: &Arena, sec: []u8): LumenError!List[ConstEntry] from a {
 
 // The feedback slot kinds of a slots section.
 ReadSlots(a: &Arena, sec: []u8): LumenError!List[sem.SlotKind] from a {
-    var l := List[sem.SlotKind].New(a)
+    var l := try List[sem.SlotKind].WithCapacity(a, sec.Len())
     for b in sec {
         sk := SlotKindFromU8(b) else {
             fail BadRecordTable
@@ -401,7 +399,7 @@ ReadSlots(a: &Arena, sec: []u8): LumenError!List[sem.SlotKind] from a {
 
 // The exception table of a handlers section.
 ReadHandlers(a: &Arena, sec: []u8): LumenError!List[ExceptionHandler] from a {
-    var l := List[ExceptionHandler].New(a)
+    var l := try List[ExceptionHandler].WithCapacity(a, sec.Len() / ImageHandlerBytes)
     for i in 0..sec.Len() / ImageHandlerBytes {
         e := sec[i * ImageHandlerBytes..(i + 1) * ImageHandlerBytes]
         kind := HandlerKindFromU8(e[12]) else {
@@ -415,7 +413,7 @@ ReadHandlers(a: &Arena, sec: []u8): LumenError!List[ExceptionHandler] from a {
 // The suspend points of a suspends section.
 ReadSuspends(a: &Arena, sec: []u8): OutOfMemory!List[SuspendEntry] from a {
     size := SecEntryBytes[SecSuspends]
-    var l := List[SuspendEntry].New(a)
+    var l := try List[SuspendEntry].WithCapacity(a, sec.Len() / size)
     for i in 0..sec.Len() / size {
         e := sec[i * size..(i + 1) * size]
         try l.Push(SuspendEntry(
@@ -431,7 +429,7 @@ ReadSuspends(a: &Arena, sec: []u8): OutOfMemory!List[SuspendEntry] from a {
 // The capture descriptors of a captures section.
 ReadCaptures(a: &Arena, sec: []u8): LumenError!List[CaptureDesc] from a {
     size := SecEntryBytes[SecCaptures]
-    var l := List[CaptureDesc].New(a)
+    var l := try List[CaptureDesc].WithCapacity(a, sec.Len() / size)
     for i in 0..sec.Len() / size {
         e := sec[i * size..(i + 1) * size]
         kind := CaptureKindFromU8(e[0] & ~TdzCapableFlag) else {
@@ -448,7 +446,7 @@ ReadCaptures(a: &Arena, sec: []u8): LumenError!List[CaptureDesc] from a {
 // The name slots of a names section.
 ReadNames(a: &Arena, sec: []u8): LumenError!List[NameSlot] from a {
     size := SecEntryBytes[SecNames]
-    var l := List[NameSlot].New(a)
+    var l := try List[NameSlot].WithCapacity(a, sec.Len() / size)
     for i in 0..sec.Len() / size {
         e := sec[i * size..(i + 1) * size]
         place := NamePlaceFromU8(e[8] & ~NamePlaceFlagMask) else {

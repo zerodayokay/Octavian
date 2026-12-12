@@ -572,7 +572,7 @@ Parser.New(a: &Arena, src: Source, opts: ParseOptions): ParseResultError!Parser 
 
 // Every body's record, by id: each builder's lists become the record's slices.
 FreezeBodies(a: &Arena, builders: mut List[BodyBuilder]): OutOfMemory![]BodyRecord from a *builders into a {
-    var out := List[BodyRecord].New(a)
+    var out := try List[BodyRecord].WithCapacity(a, builders.Len())
     // Builders are by id, so popping them gives the records last id first.
     for b := builders.Pop() {
         try out.Push(b.Freeze())

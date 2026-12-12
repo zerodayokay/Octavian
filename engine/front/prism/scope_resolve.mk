@@ -42,7 +42,7 @@ AnalyzeScopes(a: &Arena, atoms: &AtomTable, bodies: []BodyRecord, guard: StackGu
 }
 
 AnalyzeWithScratch(dest: &Arena, a: &Arena, atoms: &AtomTable, bodies: []BodyRecord, guard: StackGuard): ParseResultError![]BodyScope from dest {
-    var sbs := List[BodyScopeBuilder].New(a)
+    var sbs := try List[BodyScopeBuilder].WithCapacity(a, bodies.Len())
     arguments_atom := atoms.Lookup("arguments")
     for bi in 0..bodies.Len() {
         try sbs.Push(try BodyScopeBuilder.New(a, &bodies[bi], guard, arguments_atom))
@@ -213,7 +213,7 @@ ResolveName(sbs: []BodyScopeBuilder, sites: []CreationSite, body: int, start_sco
 // Pass 3: binds each use once and marks the writes, captures and TDZ reads it implies.
 // A write inside an inner body counts as a write of the binding.
 ResolveUses(a: &Arena, sbs: mut List[BodyScopeBuilder], sites: []CreationSite): OutOfMemory![][]UseRes from a {
-    var out := List[[]UseRes].New(a)
+    var out := try List[[]UseRes].WithCapacity(a, sbs.Len())
     for bi in 0..sbs.Len() {
         n_uses := sbs.Items()[bi].uses.Len()
         rs := try a.Slice[UseRes](n_uses)
@@ -506,16 +506,16 @@ BuildBodyScopes(
     modes: []BodyModes,
 ): OutOfMemory![]BodyScope from a {
     n := sbs.Len()
-    var captures := List[CaptureList].New(scratch)
+    var captures := try List[CaptureList].WithCapacity(scratch, n)
     for _ in 0..n {
         try captures.Push(CaptureList(entries: List[CaptureEntry].New(scratch), index: Map[u64, u32].New(scratch)))
     }
     // Every body's resolutions first: a use deep inside adds captures to each body between.
-    var all_res := List[[]NameResolution].New(a)
+    var all_res := try List[[]NameResolution].WithCapacity(a, n)
     for bi in 0..n {
         try all_res.Push(try BuildResolutions(a, bodies, sbs, mut captures, bi, res[bi]))
     }
-    var out := List[BodyScope].New(a)
+    var out := try List[BodyScope].WithCapacity(a, n)
     for bi in 0..n {
         sb := &sbs[bi]
         resolutions := all_res.Items()[bi]
