@@ -1,5 +1,5 @@
 // Why: Exposes the C11 ABI `export extern` entry points for native classes, browser realms, `WindowProxy`, HTML script contexts, structured serialization, snapshot images, inspector, debugger, profiler, and trace events.
-// What: `oct_cluster_register_class`, `oct_class_register_batch`, `oct_native_*`, `oct_alloc_old`, `oct_member_*`, `oct_visit`, `oct_realm_*`, `oct_window_proxy_*`, `oct_*_hooks`, `oct_*_realm`, `oct_*_script_context`, `oct_serialize`/`oct_deserialize`, `oct_image_*`, `oct_inspector_*`, `oct_debugger_*`, `oct_profiler_*`, `oct_heap_snapshot`, `oct_alloc_tracking`, and `oct_trace_events`.
+// What: `oct_cluster_register_class`, `oct_class_register_batch`, `oct_native_*`, `oct_alloc_old`, `oct_member_*`, `oct_visit`, `oct_realm_*`, `oct_window_proxy_*`, `oct_*_hooks`, `oct_*_realm`, `oct_*_script_context`, `oct_serialize`/`oct_deserialize`, `oct_image_capture`, `oct_inspector_*`, `oct_debugger_*`, `oct_profiler_*`, `oct_heap_snapshot`, `oct_alloc_tracking`, and `oct_agent_trace_counters`.
 // How: Thin zero-`unsafe` wrappers forwarding to `Bridge*` implementations with `/// c-sig:` metadata for header generation.
 
 /// Registers a native class descriptor on `cluster`, writing its 1-based `oct_class_id` to `out_id`.
@@ -122,21 +122,9 @@ export extern oct_serialize(agent: *u8, val: u64, transfer: *u8, n: uint, flags:
 /// c-sig: oct_status (oct_agent *agent, oct_realm *realm, const void *bytes, size_t len, uint32_t flags, oct_value *out)
 export extern oct_deserialize(agent: *u8, realm: *u8, bytes: *u8, len: uint, flags: u32, out_val: *u8): i32 { return BridgeDeserialize(agent, realm, bytes, len, flags, out_val) }
 
-/// Captures a clean-state realm image header into `writer` (IG3: refuses active JS stack or pending microtasks).
+/// Writes an OCTI realm snapshot. Use zero flags, an idle stack and an empty microtask queue.
 /// c-sig: oct_status (oct_agent *agent, uint32_t flags, oct_writer writer, void *ctx)
 export extern oct_image_capture(agent: *u8, flags: u32, writer: *u8, ctx: *u8): i32 { return BridgeImageCapture(agent, flags, writer, ctx) }
-
-/// Validates and loads a serialized `"OCTI"` snapshot image from `bytes[0..len]` on `engine`.
-/// c-sig: oct_status (oct_engine *engine, const void *bytes, size_t len, oct_image **out)
-export extern oct_image_load(engine: *u8, bytes: *u8, len: uint, out_img: *u8): i32 { return BridgeImageLoad(engine, bytes, len, out_img) }
-
-/// Maps a snapshot image file at UTF-8 NUL-terminated `path` on `engine` (returns `OCT_VERSION` if invalid/unsupported).
-/// c-sig: oct_status (oct_engine *engine, const char *path, oct_image **out)
-export extern oct_image_map(engine: *u8, path: *u8, out_img: *u8): i32 { return BridgeImageMap(engine, path, out_img) }
-
-/// Releases a previously loaded `oct_image*` handle.
-/// c-sig: oct_status (oct_image *image)
-export extern oct_image_free(image: *u8): i32 { return BridgeImageFree(image) }
 
 /// Connects a CDP Inspector session on `agent`, delivering JSON-RPC responses/events to `send_fn`.
 /// c-sig: oct_status (oct_agent *agent, oct_send_fn send_fn, void *ctx, oct_session **out)
@@ -190,6 +178,6 @@ export extern oct_heap_snapshot(agent: *u8, writer: *u8, ctx: *u8): i32 { return
 /// c-sig: oct_status (oct_agent *agent, bool enable)
 export extern oct_alloc_tracking(agent: *u8, enable: u8): i32 { return BridgeAllocTracking(agent, enable) }
 
-/// Streams Chrome trace-event JSON filtered by `categories` (`NULL` for all) from `engine` to `writer`.
-/// c-sig: oct_status (oct_engine *engine, const char *categories, oct_writer writer, void *ctx)
-export extern oct_trace_events(engine: *u8, categories: *u8, writer: *u8, ctx: *u8): i32 { return BridgeTraceEvents(engine, categories, writer, ctx) }
+/// Writes one Chrome trace counter sample for this agent at the current monotonic time.
+/// c-sig: oct_status (oct_agent *agent, oct_writer writer, void *ctx)
+export extern oct_agent_trace_counters(agent: *u8, writer: *u8, ctx: *u8): i32 { return BridgeAgentTraceCounters(agent, writer, ctx) }

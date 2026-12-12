@@ -235,9 +235,8 @@ BridgeClassRegisterBatchBody(ctx: mut InsideCtx, arg: InsideCallArg): i32 {
     var parsed := List[ParsedBatchClass].New(&sc)
     for i in 0..Cast[int](count) {
         off := i * 64
-        sz := ReadAt[u32](arg.ptr_arg, off)
-        if sz < 56 { return StInvalidArgument }
-        if sz > 64 { return StVersion }
+        layout := LayoutStatus(ReadAt[u32](arg.ptr_arg, off), ClassDescSize)
+        if layout != StOk { return layout }
         name_ptr := ReadAt[*u8](arg.ptr_arg, off + 8)
         name_len := ReadAt[uint](arg.ptr_arg, off + 16)
         parent_id := ReadAt[u32](arg.ptr_arg, off + 24)
@@ -246,7 +245,7 @@ BridgeClassRegisterBatchBody(ctx: mut InsideCtx, arg: InsideCallArg): i32 {
         flags := ReadAt[u32](arg.ptr_arg, off + 36)
         trace_fn := PtrAddr(ReadAt[*u8](arg.ptr_arg, off + 40))
         fin_fn := PtrAddr(ReadAt[*u8](arg.ptr_arg, off + 48))
-        fin_ctx := if sz >= 64 { PtrAddr(ReadAt[*u8](arg.ptr_arg, off + 56)) } else { u64(0) }
+        fin_ctx := PtrAddr(ReadAt[*u8](arg.ptr_arg, off + 56))
         if name_len == 0 || name_len > 256 || PtrAddr(name_ptr) == 0 { return StInvalidArgument }
         cname := str.From(ConstSlice[u8](name_ptr, name_len)) else { return StInvalidArgument }
         var p_off := 0

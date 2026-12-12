@@ -1,5 +1,5 @@
-// Why: Implements the host-side C ABI bridge for engine/cluster/agent lifecycle, foreign control, run tickets, snapshot images, and trace events.
-// What: `BridgeEngineNew`, `BridgeEngineFree`, `BridgeClusterNew`, `BridgeClusterFree`, `BridgeClusterRegisterClass`, `BridgeAgentNew`, `BridgeAgentRelease`, `BridgeAgentSetDeadline`, `BridgeAgentTerminate`, `BridgeAgentRequestInterrupt`, `BridgeAgentPost`, `BridgeAgentClosed`, `BridgeAgentGc`, `BridgeAgentStats`, `BridgeRunBegin`, `BridgeRunNext`, `BridgeRunReply`, `BridgeRunDetach`, `BridgeImageLoad`, `BridgeImageMap`, `BridgeImageFree`, and `BridgeTraceEvents`.
+// Why: Implements the host-side C ABI bridge for engine/cluster/agent lifecycle, foreign control and run tickets.
+// What: `BridgeEngineNew`, `BridgeEngineFree`, `BridgeClusterNew`, `BridgeClusterFree`, `BridgeClusterRegisterClass`, `BridgeAgentNew`, `BridgeAgentRelease`, `BridgeAgentSetDeadline`, `BridgeAgentTerminate`, `BridgeAgentRequestInterrupt`, `BridgeAgentPost`, `BridgeAgentClosed`, `BridgeAgentGc`, `BridgeAgentStats`, `BridgeRunBegin`, `BridgeRunNext`, `BridgeRunReply`, and `BridgeRunDetach`.
 // How: Validates ABI option struct sizes and pointers, serializes engine/cluster/agent control commands over the gate in `bridge_state.mk`, and handles lock-free deadlines, termination, and caller-thread forwarding.
 
 import octavian
@@ -8,20 +8,14 @@ import std.runtime
 import std.time
 
 BridgeEngineNew(opts_ptr: *u8, out_ptr: *u8, main_fn: fn(*u8): i32): i32 {
-    if !ValidAlignedPtr(out_ptr, 8) || !ValidAlignedPtr(opts_ptr, 4) { return StInvalidArgument }
-    sz := ReadAt[u32](opts_ptr, 0)
-    if sz < 4 { return StInvalidArgument }
-    if sz > 32 { return StVersion }
-    var nursery_blocks: u32 = 0
-    var simulated := false
-    var checks_slot: uint = 0
-    var stress: u32 = 0
-    if sz >= 8 && !CheckAbiVersion(ReadAt[u32](opts_ptr, 4)) { return StVersion }
-    if sz >= 12 { nursery_blocks = ReadAt[u32](opts_ptr, 8) }
-    if sz >= 16 { simulated = ReadAt[u32](opts_ptr, 12) != 0 }
-    if sz >= 24 && !ValidAlignedPtr(opts_ptr, 8) { return StInvalidArgument }
-    if sz >= 24 { checks_slot = Trunc[uint](ReadAt[u64](opts_ptr, 16)) }
-    if sz >= 32 { stress = Trunc[u32](ReadAt[u64](opts_ptr, 24)) }
+    if !ValidAlignedPtr(out_ptr, 8) || !ValidAlignedPtr(opts_ptr, 8) { return StInvalidArgument }
+    layout := LayoutStatus(ReadAt[u32](opts_ptr, 0), EngineOptionsSize)
+    if layout != StOk { return layout }
+    if !CheckAbiVersion(ReadAt[u32](opts_ptr, 4)) { return StVersion }
+    nursery_blocks := ReadAt[u32](opts_ptr, 8)
+    simulated := ReadAt[u32](opts_ptr, 12) != 0
+    checks_slot := Trunc[uint](ReadAt[u64](opts_ptr, 16))
+    stress := Trunc[u32](ReadAt[u64](opts_ptr, 24))
 
     if OnActiveCallbackStack() || OnActiveAgentThread() { return StBusy }
     io := runtime.TaskIo() else { return StBusy }
@@ -141,20 +135,15 @@ BridgeClusterNew(engine_ptr: *u8, opts_ptr: *u8, out_ptr: *u8): i32 {
     if OnActiveCallbackStack() || OnActiveAgentThread() { return StBusy }
     var cl_cfg := DefaultClusterCfg()
     if PtrAddr(opts_ptr) != 0 {
-        if !ValidAlignedPtr(opts_ptr, 4) { return StInvalidArgument }
-        sz := ReadAt[u32](opts_ptr, 0)
-        if sz < 4 { return StInvalidArgument }
-        if sz > 32 { return StVersion }
-        if sz >= 8 {
-            p := ReadAt[u32](opts_ptr, 4)
-            if p > 1 { return StInvalidArgument }
-            cl_cfg.preset = p
-        }
-        if sz >= 12 { cl_cfg.lockdown = ReadAt[u32](opts_ptr, 8) != 0 }
-        if sz >= 16 { cl_cfg.shared_memory = ReadAt[u32](opts_ptr, 12) != 0 }
-        if sz >= 24 && !ValidAlignedPtr(opts_ptr, 8) { return StInvalidArgument }
-        if sz >= 24 { cl_cfg.image_region_size = ReadAt[u64](opts_ptr, 16) }
-        if sz >= 32 { cl_cfg.trusted_space_size = ReadAt[u64](opts_ptr, 24) }
+        if !ValidAlignedPtr(opts_ptr, 8) { return StInvalidArgument }
+        layout := LayoutStatus(ReadAt[u32](opts_ptr, 0), ClusterOptionsSize)
+        if layout != StOk { return layout }
+        cl_cfg.preset = ReadAt[u32](opts_ptr, 4)
+        if cl_cfg.preset > OctClusterBrowserSite { return StInvalidArgument }
+        cl_cfg.lockdown = ReadAt[u32](opts_ptr, 8) != 0
+        cl_cfg.shared_memory = ReadAt[u32](opts_ptr, 12) != 0
+        cl_cfg.image_region_size = ReadAt[u64](opts_ptr, 16)
+        cl_cfg.trusted_space_size = ReadAt[u64](opts_ptr, 24)
     }
     io := runtime.TaskIo() else { return StBusy }
     if !AcquireApiGate(io) { return StTerminated }
@@ -194,9 +183,8 @@ BridgeClusterRegisterClass(cluster_ptr: *u8, desc_ptr: *u8, out_id_ptr: *u8): i3
     if FindClusterIdx(cluster_ptr) < 0 || !ValidAlignedPtr(desc_ptr, 8) || !ValidAlignedPtr(out_id_ptr, 4) {
         return StInvalidArgument
     }
-    sz := ReadAt[u32](desc_ptr, 0)
-    if sz < 56 { return StInvalidArgument }
-    if sz > 64 { return StVersion }
+    layout := LayoutStatus(ReadAt[u32](desc_ptr, 0), ClassDescSize)
+    if layout != StOk { return layout }
     name_ptr := ReadAt[*u8](desc_ptr, 8)
     name_len := ReadAt[uint](desc_ptr, 16)
     parent_id := ReadAt[u32](desc_ptr, 24)
@@ -205,7 +193,7 @@ BridgeClusterRegisterClass(cluster_ptr: *u8, desc_ptr: *u8, out_id_ptr: *u8): i3
     flags := ReadAt[u32](desc_ptr, 36)
     trace_fn := PtrAddr(ReadAt[*u8](desc_ptr, 40))
     fin_fn := PtrAddr(ReadAt[*u8](desc_ptr, 48))
-    fin_ctx := if sz >= 64 { PtrAddr(ReadAt[*u8](desc_ptr, 56)) } else { u64(0) }
+    fin_ctx := PtrAddr(ReadAt[*u8](desc_ptr, 56))
     if name_len == 0 || PtrAddr(name_ptr) == 0 || name_len > 64 { return StInvalidArgument }
     if OnActiveCallbackStack() || OnActiveAgentThread() { return StBusy }
 
@@ -241,16 +229,19 @@ BridgeAgentNew(cluster_ptr: *u8, opts_ptr: *u8, out_ptr: *u8): i32 {
     if OnActiveCallbackStack() || OnActiveAgentThread() { return StBusy }
     var ag_cfg := DefaultAgentCfg()
     if PtrAddr(opts_ptr) != 0 {
-        if !ValidAlignedPtr(opts_ptr, 4) { return StInvalidArgument }
-        sz := ReadAt[u32](opts_ptr, 0)
-        if sz < 4 { return StInvalidArgument }
-        if sz > 40 { return StVersion }
-        if sz >= 8 && ReadAt[u32](opts_ptr, 4) != 0 { return StInvalidArgument }
-        if sz >= 16 && !ValidAlignedPtr(opts_ptr, 8) { return StInvalidArgument }
-        if sz >= 16 { ag_cfg.hard_rel_ns = ReadAt[u64](opts_ptr, 8) }
-        if sz >= 24 { ag_cfg.soft_rel_ns = ReadAt[u64](opts_ptr, 16) }
-        if sz >= 32 { ag_cfg.seed = ReadAt[u64](opts_ptr, 24) }
-        if sz >= 36 { ag_cfg.has_seed = ReadAt[u32](opts_ptr, 32) != 0 }
+        if !ValidAlignedPtr(opts_ptr, 8) { return StInvalidArgument }
+        layout := LayoutStatus(ReadAt[u32](opts_ptr, 0), AgentOptionsSize)
+        if layout != StOk { return layout }
+        if ReadAt[u32](opts_ptr, 4) != 0 || ReadAt[u32](opts_ptr, 36) != 0 { return StInvalidArgument }
+        ag_cfg.hard_rel_ns = ReadAt[u64](opts_ptr, 8)
+        ag_cfg.soft_rel_ns = ReadAt[u64](opts_ptr, 16)
+        ag_cfg.seed = ReadAt[u64](opts_ptr, 24)
+        ag_cfg.has_seed = ReadAt[u32](opts_ptr, 32) != 0
+        ag_cfg.snapshot_addr = PtrAddr(ReadAt[*u8](opts_ptr, 40))
+        ag_cfg.snapshot_len = u64(ReadAt[uint](opts_ptr, 48))
+        if (ag_cfg.snapshot_addr == 0) != (ag_cfg.snapshot_len == 0) || ag_cfg.snapshot_len > u64(MaxCapiBytes) {
+            return StInvalidArgument
+        }
     }
     io := runtime.TaskIo() else { return StBusy }
     if !AcquireApiGate(io) { return StTerminated }
@@ -269,6 +260,9 @@ BridgeAgentNew(cluster_ptr: *u8, opts_ptr: *u8, out_ptr: *u8): i32 {
 
     st := SendEngineCmdUnderGate(io, CmdNewAgent, 0, aidx, agen, DefaultClusterCfg(), ag_cfg, true)
     if st != StOk {
+        // Still under the API gate. The token was never handed to C.
+        RelI32(&GAgentCursor, cur)
+        RelU32(&GAgentUsed[aidx], 0)
         RelU32(&GAgentReleased[aidx], 1)
         return st
     }
@@ -352,11 +346,10 @@ BridgeAgentPost(agent_ptr: *u8, fn_ptr: *u8, ctx_ptr: *u8): i32 {
 
 BridgeAgentClosed(agent_ptr: *u8, out_info: *u8): i32 {
     aidx := FindAgentIdx(agent_ptr)
-    if aidx < 0 || !ValidAlignedPtr(out_info, 4) { return StInvalidArgument }
+    if aidx < 0 || !ValidAlignedPtr(out_info, 8) { return StInvalidArgument }
     if AcqU32(&GAgentUsed[aidx]) == 0 { return StInvalidArgument }
-    sz := ReadAt[u32](out_info, 0)
-    if sz < 8 { return StInvalidArgument }
-    if sz > 16 { return StVersion }
+    layout := LayoutStatus(ReadAt[u32](out_info, 0), ExitInfoSize)
+    if layout != StOk { return layout }
     agen := AcqU64(&GAgentGen[aidx])
     still_live := AcqU32(&GAgentReleased[aidx]) == 0 &&
         AcqI32(&GActiveEnteredAgentIdx) == Trunc[i32](aidx) &&
@@ -364,9 +357,7 @@ BridgeAgentClosed(agent_ptr: *u8, out_info: *u8): i32 {
         AcqU32(&GActiveAgentTerminated) == 0
     if still_live { return StBusy }
     WriteAt[u32](out_info, 4, AcqU32(&GAgentExitReason[aidx]))
-    if sz >= 16 && ValidAlignedPtr(out_info, 8) {
-        WriteAt[u64](out_info, 8, AcqU64(&GAgentExitCollections[aidx]))
-    }
+    WriteAt[u64](out_info, 8, AcqU64(&GAgentExitCollections[aidx]))
     return StOk
 }
 
@@ -388,9 +379,8 @@ BridgeAgentGc(agent_ptr: *u8, kind: u32): i32 {
 
 BridgeAgentStatsBody(ctx: mut InsideCtx, arg: InsideCallArg): i32 {
     if !ValidAlignedPtr(arg.ptr_arg, 8) { return StInvalidArgument }
-    sz := ReadAt[u32](arg.ptr_arg, 0)
-    if sz < 32 { return StInvalidArgument }
-    if sz > 40 { return StVersion }
+    layout := LayoutStatus(ReadAt[u32](arg.ptr_arg, 0), AgentStatsSize)
+    if layout != StOk { return layout }
     snap := ctx.w.AgentStatsSnapshot()
     WriteAt[u32](arg.ptr_arg, 4, snap.collections)
     WriteAt[u32](arg.ptr_arg, 8, snap.live_ext_buffers)
@@ -398,7 +388,7 @@ BridgeAgentStatsBody(ctx: mut InsideCtx, arg: InsideCallArg): i32 {
     WriteAt[u64](arg.ptr_arg, 16, snap.pending_microtasks)
     WriteAt[u32](arg.ptr_arg, 24, if snap.heap_lost { 1 } else { 0 })
     WriteAt[u32](arg.ptr_arg, 28, ctx.tables.c_frame_depth)
-    if sz >= 40 { WriteAt[u64](arg.ptr_arg, 32, ctx.tables.trace_visited_count) }
+    WriteAt[u64](arg.ptr_arg, 32, ctx.tables.trace_visited_count)
     return StOk
 }
 
@@ -559,53 +549,4 @@ BridgeRunDetach(run_ticket: u64, on_done: *u8): i32 {
     ReleaseTicketLock()
     if wake_agent { GAgentWake.Wake() }
     return st
-}
-
-// =========================================================================
-// Images (`oct_image_load/map/free`) and Trace Events (`oct_trace_events`)
-// =========================================================================
-
-BridgeImageLoad(engine_ptr: *u8, bytes_ptr: *u8, len: uint, out_img: *u8): i32 {
-    if FindEngineIdx(engine_ptr) < 0 || !ValidAlignedPtr(out_img, 8) { return StInvalidArgument }
-    active_e := AcqU64(&GActiveEngineTokenAddr)
-    if active_e == 0 || active_e != PtrAddr(engine_ptr) { return StClosed }
-    if len < 16 || PtrAddr(bytes_ptr) == 0 || len > MaxCapiBytes { return StInvalidArgument }
-    if !ValidAlignedPtr(bytes_ptr, 4) { return StInvalidArgument }
-    magic := ReadAt[u32](bytes_ptr, 0)
-    ver := ReadAt[u32](bytes_ptr, 4)
-    if magic != OctImageMagic || ver != OctImageVersion { return StVersion }
-    for i in 0..TokenPoolCount {
-        if CasU32(&GImageActive[i], 0, 1) {
-            RelU64(&GImageByteLen[i], u64(len))
-            WriteAt[*u8](out_img, 0, RefToOpaquePtr(&GImageTokenWords[i]))
-            return StOk
-        }
-    }
-    return StOutOfMemory
-}
-
-BridgeImageMap(engine_ptr: *u8, path_ptr: *u8, out_img: *u8): i32 {
-    if FindEngineIdx(engine_ptr) < 0 || !ValidAlignedPtr(out_img, 8) || PtrAddr(path_ptr) == 0 { return StInvalidArgument }
-    active_e := AcqU64(&GActiveEngineTokenAddr)
-    if active_e == 0 || active_e != PtrAddr(engine_ptr) { return StClosed }
-    // Verify non-empty C path; image file mapping returns OCT_VERSION unless backed by a validated OCTI file.
-    if ReadAt[u8](path_ptr, 0) == 0 { return StInvalidArgument }
-    return StVersion
-}
-
-BridgeImageFree(img_ptr: *u8): i32 {
-    idx := FindImageIdx(img_ptr)
-    if idx < 0 { return StInvalidArgument }
-    if !CasU32(&GImageActive[idx], 1, 0) { return StClosed }
-    RelU64(&GImageByteLen[idx], 0)
-    return StOk
-}
-
-BridgeTraceEvents(engine_ptr: *u8, categories: *u8, writer_ptr: *u8, ctx_ptr: *u8): i32 {
-    if FindEngineIdx(engine_ptr) < 0 || PtrAddr(writer_ptr) == 0 { return StInvalidArgument }
-    active_e := AcqU64(&GActiveEngineTokenAddr)
-    if active_e == 0 || active_e != PtrAddr(engine_ptr) { return StClosed }
-    _ = categories
-    payload := b"{\"traceEvents\":[{\"name\":\"octavian.engine\",\"cat\":\"octavian\",\"ph\":\"i\",\"ts\":0,\"pid\":1,\"tid\":1}]}"
-    return CallWriterFn(PtrAddr(writer_ptr), ctx_ptr, SliceDataPtr(payload), Cast[uint](payload.Len()))
 }

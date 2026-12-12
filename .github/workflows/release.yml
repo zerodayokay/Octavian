@@ -12,7 +12,7 @@
 #     `octavian-<version>-x86_64-windows.zip` with `octavian.h`, `LICENSE`, and
 #     `CHANGELOG.md`.
 #   - build-linux (ubuntu-24.04): builds `--release` `octavian`,
-#     `liboctavianjs.so` (+ SONAME `liboctavianjs.so.1`), and
+#     `liboctavianjs.so` (+ SONAME `liboctavianjs.so.2`), and
 #     `liboctavianjs_static.a`, verifies the smoke suite, and packages
 #     `octavian-<version>-x86_64-linux.tar.gz` with `octavian.h`, `LICENSE`,
 #     and `CHANGELOG.md`.
@@ -204,16 +204,14 @@ jobs:
           if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
           New-Item -ItemType Directory -Force -Path $stage, $outDir | Out-Null
 
-          foreach ($req in @('octavian.exe', 'octavianjs.dll', 'octavianjs_static.lib', 'engine\capi\octavian.h', 'LICENSE', 'CHANGELOG.md')) {
+          foreach ($req in @('octavian.exe', 'octavianjs.dll', 'octavianjs.lib', 'octavianjs_static.lib', 'engine\capi\octavian.h', 'LICENSE', 'CHANGELOG.md')) {
             if (-not (Test-Path -LiteralPath $req)) {
               throw "missing required Windows release artifact: $req"
             }
           }
           Copy-Item -LiteralPath 'octavian.exe' -Destination (Join-Path $stage 'octavian.exe')
           Copy-Item -LiteralPath 'octavianjs.dll' -Destination (Join-Path $stage 'octavianjs.dll')
-          if (Test-Path -LiteralPath 'octavianjs.lib') {
-            Copy-Item -LiteralPath 'octavianjs.lib' -Destination (Join-Path $stage 'octavianjs.lib')
-          }
+          Copy-Item -LiteralPath 'octavianjs.lib' -Destination (Join-Path $stage 'octavianjs.lib')
           Copy-Item -LiteralPath 'octavianjs_static.lib' -Destination (Join-Path $stage 'octavianjs_static.lib')
           Copy-Item -LiteralPath 'engine\capi\octavian.h' -Destination (Join-Path $stage 'octavian.h')
           Copy-Item -LiteralPath 'LICENSE' -Destination (Join-Path $stage 'LICENSE')
@@ -315,7 +313,7 @@ jobs:
           rm -rf "$stage"
           mkdir -p "$stage" "$out_dir"
 
-          for req in octavian liboctavianjs_static.a engine/capi/octavian.h LICENSE CHANGELOG.md; do
+          for req in octavian liboctavianjs.so.2 liboctavianjs_static.a engine/capi/octavian.h LICENSE CHANGELOG.md; do
             if [ ! -f "$req" ]; then
               echo "::error::missing required Linux release artifact: $req"
               exit 1
@@ -323,17 +321,9 @@ jobs:
           done
           cp octavian "$stage/octavian"
           chmod 0755 "$stage/octavian"
-          # Mk names ELF shared libraries with their ABI SONAME (.so.1); ship
-          # both the SONAME file and the unversioned linker symlink .so.
-          if [ -f liboctavianjs.so.1 ]; then
-            cp liboctavianjs.so.1 "$stage/liboctavianjs.so.1"
-            ln -s liboctavianjs.so.1 "$stage/liboctavianjs.so"
-          elif [ -f liboctavianjs.so ]; then
-            cp liboctavianjs.so "$stage/liboctavianjs.so"
-          else
-            echo "::error::missing Linux shared library (expected liboctavianjs.so.1 or liboctavianjs.so)"
-            exit 1
-          fi
+          readelf -d liboctavianjs.so.2 | grep -F 'Library soname: [liboctavianjs.so.2]'
+          cp liboctavianjs.so.2 "$stage/liboctavianjs.so.2"
+          ln -s liboctavianjs.so.2 "$stage/liboctavianjs.so"
           cp liboctavianjs_static.a "$stage/liboctavianjs_static.a"
           cp engine/capi/octavian.h "$stage/octavian.h"
           cp LICENSE "$stage/LICENSE"

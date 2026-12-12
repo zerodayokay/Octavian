@@ -1,3 +1,7 @@
+// Why: An image contains relative references into a different heap.
+// What: Realm reconstruction and reference, shape and cell validation.
+// How: Build relocation maps before exposing restored objects to the agent.
+
 import oct_base.bits
 import oct_base.hash
 import oct_exec.agents
@@ -28,117 +32,6 @@ import std.atomic
 import stdrt = std.runtime
 
 const EmptyU32Slice: [0]u32 = []
-
-/// Enters the cluster's agent bootstrapped from a verified binary `"OCTI"` snapshot (`IMG5`, `< 3 ms` startup).
-/// Verifies magic, version, flags, ABI/feature fingerprint, and BLAKE3 checksum before allocating any realm state.
-export Cluster.EnterFromSnapshot[C](
-    mut self,
-    e: &Engine,
-    a: &Arena,
-    snap_bytes: []u8,
-    seed: ?u64,
-    ctx: mut C,
-    body: InsideBody[C],
-): SnapshotError!trusted.LeakCensus {
-    return try self.EnterFromSnapshotWithHooks(e, a, snap_bytes, seed, NoEnterHooks, ctx, body)
-}
-
-/// Enters the cluster's agent bootstrapped from a verified binary `"OCTI"` snapshot with pre-installed
-/// `EnterHooks` (`event_loop`, `module_hooks`, `promise_rejection`, `buffer_host`).
-export Cluster.EnterFromSnapshotWithHooks[C](
-    mut self,
-    e: &Engine,
-    a: &Arena,
-    snap_bytes: []u8,
-    seed: ?u64,
-    hooks: EnterHooks into a,
-    ctx: mut C,
-    body: InsideBody[C],
-): SnapshotError!trusted.LeakCensus {
-    var dec_arena := try a.Sub()
-    defer dec_arena.Free()
-    snap := try self.PrepareSnapshot(&dec_arena, snap_bytes)
-    return try self.EnterFromPreparedSnapshotWithHooks(e, a, &snap, seed, hooks, ctx, body)
-}
-
-/// Enters the cluster's agent bootstrapped from a pre-verified `PreparedSnapshot` (`IMG5`).
-export Cluster.EnterFromPreparedSnapshot[C](
-    mut self,
-    e: &Engine,
-    a: &Arena,
-    snap: &image.SnapshotData,
-    seed: ?u64,
-    ctx: mut C,
-    body: InsideBody[C],
-): SnapshotError!trusted.LeakCensus {
-    return try self.EnterFromPreparedSnapshotWithHooks(e, a, snap, seed, NoEnterHooks, ctx, body)
-}
-
-/// Enters the cluster's agent bootstrapped from a pre-verified `PreparedSnapshot` with pre-installed
-/// `EnterHooks` (`event_loop`, `module_hooks`, `promise_rejection`, `buffer_host`).
-export Cluster.EnterFromPreparedSnapshotWithHooks[C](
-    mut self,
-    e: &Engine,
-    a: &Arena,
-    snap: &image.SnapshotData,
-    seed: ?u64,
-    hooks: EnterHooks into a,
-    ctx: mut C,
-    body: InsideBody[C],
-): SnapshotError!trusted.LeakCensus {
-    app_fp := self.AppSnapshotFingerprint()
-    boot_fp := BootSnapshotFingerprintFlags(self.shared_memory, self.experimental_structs, self.proposals)
-    var snap_has_host_fns := false
-    if snap.abi_fingerprint == app_fp {
-        snap_has_host_fns = self.host_fns.Len() > 0
-    } else if snap.abi_fingerprint == boot_fp {
-        snap_has_host_fns = false
-    } else {
-        fail image.FingerprintMismatch
-    }
-    var blk := try trusted.AgentBlock.NewUnpublished()
-    defer {
-        _ = blk.Free()
-    }
-    cfg := EnterClusterCfg(
-        c_id: self.c_id,
-        backstop: self.backstop,
-        shared_memory: self.shared_memory,
-        experimental_structs: self.experimental_structs,
-        proposals: self.proposals,
-        mutex_policy: self.mutex_policy,
-        atomics_hooks: self.atomics_hooks,
-        hooks_block: self.hooks_block,
-        agents_module: self.agents_module,
-        frame_loop: self.frame_loop,
-        use_env_ray: self.use_env_ray,
-        lockdown: self.lockdown,
-        tier_mode: self.tier_mode,
-        features: self.features,
-        spectre_index_mask: self.spectre_index_mask,
-        jsx: self.jsx,
-        velox_schema_lowering: self.velox_schema_lowering,
-        nursery_blocks: self.nursery_blocks,
-        regex_limit: self.regex_limit,
-        freeze_intrinsics: self.freeze_intrinsics,
-        replay_hooks: self.replay_hooks,
-    )
-    secret := SecretOf(seed)
-    if c := &self.cage_val.inner {
-        if ts := mut self.trusted_space {
-            return try EnterSnapshotWithSpace(c, ts, &*e.reservations, mut self.code_table, &self.verify_cap, &self.gc_requests, &self.host_fns, cfg, e, a, secret, snap, snap_has_host_fns, hooks, mut blk, ctx, body)
-        }
-    }
-    var local_tbl := vm.ReservationTable.New(a)
-    defer local_tbl.Close()
-    var local_c := try cage.Cage.Reserve(mut local_tbl, self.c_id, self.c_preset, self.image_region_size)
-    defer local_c.Release(mut local_tbl)
-    var local_ts := try trusted.TrustedSpace.New(a, mut local_tbl, self.c_id, self.trusted_space_size)
-    defer {
-        _ = local_ts.Teardown(mut local_tbl)
-    }
-    return try EnterSnapshotWithSpace(&local_c, mut local_ts, &local_tbl, mut self.code_table, &self.verify_cap, &self.gc_requests, &self.host_fns, cfg, e, a, secret, snap, snap_has_host_fns, hooks, mut blk, ctx, body)
-}
 
 ResolveNodeMap(r: image.NodeRef, atom_map: []u32, sym_map: []u32, cell_map: []u32): image.ImageError!u32 {
     return match r.kind {
@@ -949,6 +842,7 @@ EnterSnapshotWithSpace[C](
         ),
         code: code,
         a: a,
+        snapshot: some(SnapshotSource(wk: &wk, native_count: Trunc[u32](Cast[u64](fns.Len())), fingerprint: AppSnapshotFingerprintFlags(cfg.shared_memory, cfg.experimental_structs, cfg.proposals, host_fns))),
         hv: VerifyView(c: c, types: &types, sums: &sums),
         classes: NativeClassRegistry.New(a),
         ext_buffers: ExternalBufferTable.NewWithHostAndAlloc(a, hooks.buffer_host, &ext_alloc, &ext_alloc_backing),

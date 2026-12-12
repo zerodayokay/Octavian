@@ -400,6 +400,7 @@ RunSpawnedAgentBody(
         ),
         code: code,
         a: agent_a,
+        snapshot: none,
         hv: VerifyView(c: sup.cage_val, types: sup.types, sums: &sums),
         classes: NativeClassRegistry.New(agent_a),
         ext_buffers: ExternalBufferTable.NewWithHostAndAlloc(agent_a, none, &ext_alloc, &ext_alloc_backing),

@@ -276,6 +276,8 @@ ReadEngineCmd(io: Io): (kind: i32, cl_cfg: ClusterConfig, ag_cfg: AgentConfig, a
             soft_rel_ns: AcqU64(&GCmdAgentSoftNs),
             has_seed: AcqU32(&GCmdAgentHasSeed) != 0,
             seed: AcqU64(&GCmdAgentSeed),
+            snapshot_addr: AcqU64(&GCmdAgentSnapshot),
+            snapshot_len: AcqU64(&GCmdAgentSnapshotLen),
         ),
         aidx: Cast[int](AcqI32(&GCmdAgentIdx)),
         agen: AcqU64(&GCmdAgentGen),
@@ -299,10 +301,23 @@ RunOneAgent(e: mut octavian.Engine, cl: mut octavian.Cluster, parent_a: &Arena, 
         checks_enabled: checks_enabled, agent_idx: aidx, agent_gen: agen,
         slot_gen: slot_gen, hard_rel_ns: ag_cfg.hard_rel_ns, soft_rel_ns: ag_cfg.soft_rel_ns,
     )
-    match cl.EnterWithSlot(&*e, &ag_arena, seed, e.CapiWatch().AgentSlot(), slot_gen, none, mut bargs, AgentInsideBody) {
+    // Snapshot data may be consulted after AgentInsideBody signals that oct_agent_new can return.
+    // Keep a stable agent-owned copy through verification, relocation and teardown.
+    bytes := ConstSlice[u8](VoidFromAddr(ag_cfg.snapshot_addr), Trunc[uint](ag_cfg.snapshot_len))
+    image := ag_arena.Slice[u8](bytes.Len()) else {
+        CompleteEngineCmd(e.Io(), StOutOfMemory)
+        return false
+    }
+    if bytes.Len() != 0 { (mut image[..]).CopyFrom(bytes) }
+    match cl.EnterWithSlot(&*e, &ag_arena, seed, e.CapiWatch().AgentSlot(), slot_gen, image[..], mut bargs, AgentInsideBody) {
         ok(_) {}
-        err(_) {
-            if CmdIsPending() { CompleteEngineCmd(e.Io(), StOutOfMemory) }
+        err(reason) {
+            st := match reason {
+                OutOfMemory { StOutOfMemory }
+                _ { if ag_cfg.snapshot_len != 0 { StVersion } else { StOutOfMemory } }
+            }
+            if CmdIsPending() { CompleteEngineCmd(e.Io(), st) }
+            return false
         }
     }
     return true
@@ -470,8 +485,8 @@ BridgeEngineMain(): i32 {
     octavian.RunEngineThread(io, EngineThreadEntry)
     RelU32(&GEngineAlive, 0)
     RelU64(&GActiveEngineTokenAddr, 0)
-    if AcqI32(&GCmdKind) == CmdShutdownEngine && CmdIsPending() {
-        CompleteEngineCmd(io, StOk)
+    if CmdIsPending() {
+        CompleteEngineCmd(io, if AcqI32(&GCmdKind) == CmdShutdownEngine { StOk } else { StClosed })
     }
     RelU32(&GEngineStopped, 1)
     GEngineExitWake.Wake()

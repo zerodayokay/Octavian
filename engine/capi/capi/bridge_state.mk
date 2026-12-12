@@ -7,24 +7,30 @@ import std.atomic
 import std.mem
 import std.runtime
 
-const StOk: i32 = 0
-const StThrown: i32 = 1
-const StTerminated: i32 = 2
-const StClosed: i32 = 3
-const StOutOfMemory: i32 = 4
-const StInvalidArgument: i32 = 5
-const StWrongAgent: i32 = 6
-const StBusy: i32 = 7
-const StNotInside: i32 = 8
-const StUnsupported: i32 = 9
-const StVersion: i32 = 10
-const StWouldBlock: i32 = 11
-const StTimeout: i32 = 12
+const StOk: i32 = OctOk
+const StThrown: i32 = OctThrown
+const StTerminated: i32 = OctTerminated
+const StClosed: i32 = OctClosed
+const StOutOfMemory: i32 = OctOutOfMemory
+const StInvalidArgument: i32 = OctInvalidArgument
+const StWrongAgent: i32 = OctWrongAgent
+const StBusy: i32 = OctBusy
+const StNotInside: i32 = OctNotInside
+const StUnsupported: i32 = OctUnsupported
+const StVersion: i32 = OctVersion
+const StWouldBlock: i32 = OctWouldBlock
+const StTimeout: i32 = OctTimeout
 
 const NoTimeoutNs: u64 = 0xFFFF_FFFF_FFFF_FFFF
-const AbiVersionConst: u32 = 1
-const OctImageMagic: u32 = 0x4954434F // "OCTI" little-endian
-const OctImageVersion: u32 = 1
+// Exact 64-bit layouts. tools/capi checks these sizes and offsets against the C compiler.
+const EngineOptionsSize: u32 = 32
+const ClusterOptionsSize: u32 = 32
+const AgentOptionsSize: u32 = 56
+const RealmOptionsSize: u32 = 16
+const ExitInfoSize: u32 = 16
+const AgentStatsSize: u32 = 40
+const ClassDescSize: u32 = 64
+const FunctionDescSize: u32 = 32
 
 const MaxAgentTokens: int = 4096
 const TokenPoolCount: int = 256
@@ -80,6 +86,8 @@ struct AgentConfig {
     soft_rel_ns: u64
     has_seed: bool
     seed: u64
+    snapshot_addr: u64
+    snapshot_len: u64
 }
 
 mut view struct InsideCtx {
@@ -147,6 +155,8 @@ var GCmdAgentHardNs: atomic.Atomic[u64] = atomic.Atomic[u64].New(0)
 var GCmdAgentSoftNs: atomic.Atomic[u64] = atomic.Atomic[u64].New(0)
 var GCmdAgentHasSeed: atomic.Atomic[u32] = atomic.Atomic[u32].New(0)
 var GCmdAgentSeed: atomic.Atomic[u64] = atomic.Atomic[u64].New(0)
+var GCmdAgentSnapshot: atomic.Atomic[u64] = atomic.Atomic[u64].New(0)
+var GCmdAgentSnapshotLen: atomic.Atomic[u64] = atomic.Atomic[u64].New(0)
 var GCmdStatus: atomic.Atomic[i32] = atomic.Atomic[i32].New(StOk)
 var GCmdOutClassId: atomic.Atomic[u32] = atomic.Atomic[u32].New(0)
 
@@ -187,9 +197,6 @@ var GRealmTokenWords: [MaxHandleTokens]u64 = [0; MaxHandleTokens]
 var GScriptTokenWords: [MaxHandleTokens]u64 = [0; MaxHandleTokens]
 var GModuleTokenWords: [MaxHandleTokens]u64 = [0; MaxHandleTokens]
 var GSessionTokenWords: [TokenPoolCount]u64 = [0; TokenPoolCount]
-var GImageTokenWords: [TokenPoolCount]u64 = [0; TokenPoolCount]
-var GImageActive: [TokenPoolCount]atomic.Atomic[u32] = mem.Zeroed[[TokenPoolCount]atomic.Atomic[u32]]()
-var GImageByteLen: [TokenPoolCount]atomic.Atomic[u64] = mem.Zeroed[[TokenPoolCount]atomic.Atomic[u64]]()
 var GVisitorTokenWord: u64 = 0
 
 var GActiveEngineTokenAddr: atomic.Atomic[u64] = atomic.Atomic[u64].New(0)
@@ -562,7 +569,6 @@ FindRealmIdx(p: *u8): int { return MatchTokenByBase(p, AddrOf(&GRealmTokenWords[
 FindScriptIdx(p: *u8): int { return MatchTokenByBase(p, AddrOf(&GScriptTokenWords[0]), MaxHandleTokens) }
 FindModuleIdx(p: *u8): int { return MatchTokenByBase(p, AddrOf(&GModuleTokenWords[0]), MaxHandleTokens) }
 FindSessionIdx(p: *u8): int { return MatchTokenByBase(p, AddrOf(&GSessionTokenWords[0]), TokenPoolCount) }
-FindImageIdx(p: *u8): int { return MatchTokenByBase(p, AddrOf(&GImageTokenWords[0]), TokenPoolCount) }
 
 ComputeAbsDeadline(rel_ns: u64): u64 {
     if rel_ns == 0 || rel_ns == NoTimeoutNs {
@@ -645,8 +651,13 @@ PokeActiveAgentHost(expected_idx: int, expected_agen: u64): bool {
 }
 
 CheckAbiVersion(ver: u32): bool {
-    if ver == 0 { return false }
-    return (ver >> 16) == (AbiVersionConst >> 16) && (ver & 0xFFFF) <= (AbiVersionConst & 0xFFFF)
+    return ver == AbiVersion
+}
+
+LayoutStatus(size: u32, expected: u32): i32 {
+    if size < expected { return StInvalidArgument }
+    if size > expected { return StVersion }
+    return StOk
 }
 
 DefaultClusterCfg(): ClusterConfig {
@@ -654,7 +665,7 @@ DefaultClusterCfg(): ClusterConfig {
 }
 
 DefaultAgentCfg(): AgentConfig {
-    return AgentConfig(hard_rel_ns: 0, soft_rel_ns: 0, has_seed: false, seed: 0)
+    return AgentConfig(hard_rel_ns: 0, soft_rel_ns: 0, has_seed: false, seed: 0, snapshot_addr: 0, snapshot_len: 0)
 }
 
 SendEngineCmdUnderGate(io: Io, kind: i32, arg_u64: u64, agent_idx: int, agent_gen: u64, cl_cfg: ClusterConfig, ag_cfg: AgentConfig, wake_agent: bool): i32 {
@@ -676,6 +687,8 @@ SendEngineCmdUnderGate(io: Io, kind: i32, arg_u64: u64, agent_idx: int, agent_ge
     RelU64(&GCmdAgentSoftNs, ag_cfg.soft_rel_ns)
     RelU32(&GCmdAgentHasSeed, if ag_cfg.has_seed { 1 } else { 0 })
     RelU64(&GCmdAgentSeed, ag_cfg.seed)
+    RelU64(&GCmdAgentSnapshot, ag_cfg.snapshot_addr)
+    RelU64(&GCmdAgentSnapshotLen, ag_cfg.snapshot_len)
     RelI32(&GCmdStatus, StOk)
     RelI32(&GCmdKind, kind)
     RelU32(&GCmdDoneFlag, 0)
@@ -687,7 +700,8 @@ SendEngineCmdUnderGate(io: Io, kind: i32, arg_u64: u64, agent_idx: int, agent_ge
         if AcqU32(&GCmdDoneFlag) != 0 {
             break
         }
-        GCmdDoneWake.Wait(io) else { return StTerminated }
+        // Once posted, the command owns a borrow of the caller's input until the reply.
+        GCmdDoneWake.Wait(io.NoCancel()) else {}
     }
     return AcqI32(&GCmdStatus)
 }

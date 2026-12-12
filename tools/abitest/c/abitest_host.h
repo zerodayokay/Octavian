@@ -137,7 +137,6 @@ static oct_status abi_count_writer(void *raw_ctx, const void *data, size_t len) 
 typedef struct {
     int32_t failures;
     oct_class_id cluster_cls_id;
-    abi_writer_buf img_buf;
     abi_writer_buf ser_buf;
     abi_writer_buf prof_buf;
     abi_stream_counter snap_cnt;
@@ -410,10 +409,8 @@ static oct_status run_host_suite(void *raw_ctx, oct_agent *a) {
     HCHK(f, oct_deserialize(a, primary_r, hc->ser_buf.buf, hc->ser_buf.len, 0, &xfer_out) == OCT_OK);
     HCHK(f, oct_arraybuffer_data(a, xfer_out, &xp, &xl) == OCT_OK && xp != NULL && xl == 8 && ((uint8_t *)xp)[0] == 0x5A && ((uint8_t *)xp)[7] == 0xA5);
 
-    /* 5. Image Capture (IG3) */
-    oct_memset(&hc->img_buf, 0, sizeof(hc->img_buf));
-    HCHK(f, oct_image_capture(a, 0, abi_collect_writer, &hc->img_buf) == OCT_OK);
-    HCHK(f, hc->img_buf.len >= 16);
+    /* This agent owns multiple realms and native pointers. They cannot cross the image boundary. */
+    HCHK(f, oct_image_capture(a, 0, abi_collect_writer, &hc->ser_buf) == OCT_UNSUPPORTED);
 
     /* 6. Inspector CDP Connect / Dispatch / Close */
     static cdp_recv_buf cdp_out;
@@ -557,6 +554,86 @@ static oct_status run_moving_gc_stress_b3(void *raw_ctx, oct_agent *a) {
     return OCT_OK;
 }
 
+/* Keep large output off the engine thread's stack. */
+static uint8_t snapshot_bytes[4 * 1024 * 1024];
+
+static oct_status save_snapshot(void *ctx, const void *data, size_t len) {
+    size_t *written = (size_t *)ctx;
+    if (len > sizeof(snapshot_bytes) - *written) return OCT_OUT_OF_MEMORY;
+    oct_memcpy(snapshot_bytes + *written, data, len);
+    *written += len;
+    return OCT_OK;
+}
+
+typedef struct {
+    int32_t failures;
+    size_t written;
+} image_test;
+
+static oct_status capture_order(void *ctx, oct_agent *a) {
+    image_test *t = (image_test *)ctx;
+    int32_t *f = &t->failures;
+    oct_scope s;
+    oct_value result = 0;
+    static abi_writer_buf trace;
+    static const char src[] = "Promise.resolve(2).then(n => { globalThis.taxed = x => x + n; })";
+    HCHK(f, oct_scope_open(a, &s) == OCT_OK);
+    HCHK(f, oct_image_capture(a, 1, save_snapshot, &t->written) == OCT_INVALID_ARGUMENT);
+    HCHK(f, oct_eval(a, "boot.js", 7, src, sizeof(src) - 1, &result) == OCT_OK);
+    HCHK(f, oct_image_capture(a, 0, save_snapshot, &t->written) == OCT_BUSY && t->written == 0);
+    trace.len = 0;
+    HCHK(f, oct_agent_trace_counters(a, abi_collect_writer, &trace) == OCT_OK);
+    HCHK(f, oct_mem_contains((const char *)trace.buf, trace.len, "\"pendingMicrotasks\":1"));
+    HCHK(f, oct_microtask_checkpoint(a) == OCT_OK);
+    trace.len = 0;
+    HCHK(f, oct_agent_trace_counters(a, abi_collect_writer, &trace) == OCT_OK);
+    HCHK(f, oct_mem_contains((const char *)trace.buf, trace.len, "\"pendingMicrotasks\":0"));
+    HCHK(f, oct_mem_contains((const char *)trace.buf, trace.len, "\"ph\":\"C\""));
+    HCHK(f, !oct_mem_contains((const char *)trace.buf, trace.len, "\"ts\":0,"));
+    HCHK(f, oct_scope_close(a, &s) == OCT_OK);
+    return oct_image_capture(a, 0, save_snapshot, &t->written);
+}
+
+static oct_status check_order(void *ctx, oct_agent *a) {
+    int32_t *f = (int32_t *)ctx;
+    oct_scope s;
+    oct_value result = 0;
+    int32_t amount = 0;
+    HCHK(f, oct_scope_open(a, &s) == OCT_OK);
+    HCHK(f, oct_agent_gc(a, OCT_GC_FULL) == OCT_OK);
+    HCHK(f, oct_eval(a, "read.js", 7, "taxed(40)", 9, &result) == OCT_OK);
+    HCHK(f, oct_to_int32(a, result, &amount) == OCT_OK && amount == 42);
+    HCHK(f, oct_scope_close(a, &s) == OCT_OK);
+    return OCT_OK;
+}
+
+static void test_image_roundtrip(oct_cluster *c, int32_t *f) {
+    oct_agent *a = NULL;
+    image_test t = {0};
+    HCHK(f, oct_agent_new(c, NULL, &a) == OCT_OK);
+    HCHK(f, oct_agent_run(a, capture_order, &t, OCT_NO_TIMEOUT, NULL) == OCT_OK);
+    HCHK(f, oct_agent_release(a) == OCT_OK);
+    *f += t.failures;
+    HCHK(f, t.written > 16 && oct_memcmp(snapshot_bytes, "OCTI", 4) == 0);
+    if (t.written <= 16) return;
+    a = NULL;
+    oct_agent_options opts = {.size = sizeof(opts), .snapshot = snapshot_bytes};
+    HCHK(f, oct_agent_new(c, &opts, &a) == OCT_INVALID_ARGUMENT);
+    opts.snapshot_len = 16;
+    opts.snapshot = NULL;
+    HCHK(f, oct_agent_new(c, &opts, &a) == OCT_INVALID_ARGUMENT);
+    opts.snapshot = snapshot_bytes;
+    HCHK(f, oct_agent_new(c, &opts, &a) == OCT_VERSION && a == NULL);
+    opts.snapshot_len = t.written;
+    snapshot_bytes[t.written - 1] ^= 1;
+    HCHK(f, oct_agent_new(c, &opts, &a) == OCT_VERSION && a == NULL);
+    snapshot_bytes[t.written - 1] ^= 1;
+    HCHK(f, oct_agent_new(c, &opts, &a) == OCT_OK && a != NULL);
+    oct_memset(snapshot_bytes, 0, t.written);
+    HCHK(f, oct_agent_run(a, check_order, f, OCT_NO_TIMEOUT, NULL) == OCT_OK);
+    HCHK(f, oct_agent_release(a) == OCT_OK);
+}
+
 static void test_host_browser_and_tools_suite(int32_t *failures) {
     /* 1. Crash hook set & clear */
     HCHK(failures, oct_set_crash_hook(abi_dummy_crash_hook, NULL) == OCT_OK);
@@ -568,6 +645,8 @@ static void test_host_browser_and_tools_suite(int32_t *failures) {
     oct_agent *a = NULL;
     HCHK(failures, oct_engine_new(&eo, &e) == OCT_OK);
     HCHK(failures, oct_cluster_new(e, NULL, &c) == OCT_OK);
+
+    test_image_roundtrip(c, failures);
 
     /* Cluster-level class registration inherited by new agent */
     oct_class_descriptor cl_desc;
@@ -614,25 +693,6 @@ static void test_host_browser_and_tools_suite(int32_t *failures) {
     HCHK(failures, cdp_foreign_out.msgs >= 1 && oct_mem_contains(cdp_foreign_out.buf, cdp_foreign_out.len, "42"));
     HCHK(failures, oct_agent_run(a, run_close_foreign_cdp, &fcc, OCT_NO_TIMEOUT, NULL) == OCT_OK);
     *failures += fcc.failures;
-
-    /* Image Load / Map / Free (using captured image bytes from hc.img_buf) */
-    oct_image *img = NULL;
-    HCHK(failures, oct_image_load(e, hc.img_buf.buf, hc.img_buf.len, &img) == OCT_OK && img != NULL);
-    HCHK(failures, oct_image_free(img) == OCT_OK);
-    HCHK(failures, oct_image_free(img) == OCT_CLOSED);
-    /* Bad magic image rejected with OCT_VERSION */
-    const uint8_t bad_img[16] = { 0 };
-    HCHK(failures, oct_image_load(e, bad_img, 16, &img) == OCT_VERSION);
-    /* Nonexistent image path rejected cleanly without panic */
-    oct_image *mapped = NULL;
-    oct_status map_st = oct_image_map(e, "Z:\\nonexistent_oct_image_o14.img", &mapped);
-    HCHK(failures, map_st != OCT_OK && mapped == NULL);
-
-    /* Trace Events on engine */
-    static abi_writer_buf tr_buf;
-    oct_memset(&tr_buf, 0, sizeof(tr_buf));
-    HCHK(failures, oct_trace_events(e, "octavian", abi_collect_writer, &tr_buf) == OCT_OK);
-    HCHK(failures, tr_buf.len > 2 && tr_buf.buf[0] == '{');
 
     HCHK(failures, oct_agent_release(a) == OCT_OK);
     /* Finalizers for uncollected native instances run on agent teardown */

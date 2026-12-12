@@ -3,7 +3,7 @@
    1. In-process via oct_tool_abitest.cdrive (with oct_checking moving-GC stress hooks)
    2. Standalone freestanding C11 host linked dynamically against octavianjs.dll (`octavianjs.lib`)
    3. Standalone freestanding C11 host linked statically (`-DOCT_STATIC`) against `octavianjs_static.lib`
-   Covers ALL 158 `oct_*` C11 exports + `OctAbiVersion` (159 total). */
+   Exercises the generated C11 interface and runtime entry points. */
 
 #include "abitest_common.h"
 #include "abitest_values.h"
@@ -88,8 +88,13 @@ static void test_struct_sizes_and_options(int32_t *failures) {
     eo.abi_version = OCT_ABI_VERSION;
     check(failures, oct_engine_new(&eo, NULL) == OCT_INVALID_ARGUMENT);
 
-    /* Historical smaller struct size = 4 (defaults abi_version=1). */
+    /* Never infer the ABI from a truncated record. */
     eo.size = 4;
+    check(failures, oct_engine_new(&eo, &e) == OCT_INVALID_ARGUMENT);
+    eo.size = sizeof(eo);
+    eo.abi_version = 1;
+    check(failures, oct_engine_new(&eo, &e) == OCT_VERSION);
+    eo.abi_version = OCT_ABI_VERSION;
     check(failures, oct_engine_new(&eo, &e) == OCT_OK && e != NULL);
     /* Second concurrent engine -> OCT_UNSUPPORTED. */
     oct_engine *e2 = NULL;
@@ -98,8 +103,9 @@ static void test_struct_sizes_and_options(int32_t *failures) {
     check(failures, oct_engine_free(e) == OCT_OK);
     check(failures, oct_engine_free(e) == OCT_CLOSED);
 
-    /* Re-create engine at historical size 8 and test cluster/agent options sizes + presets. */
     eo.size = 8;
+    check(failures, oct_engine_new(&eo, &e) == OCT_INVALID_ARGUMENT);
+    eo.size = sizeof(eo);
     eo.abi_version = OCT_ABI_VERSION;
     check(failures, oct_engine_new(&eo, &e) == OCT_OK);
 
@@ -127,6 +133,8 @@ static void test_struct_sizes_and_options(int32_t *failures) {
     check(failures, oct_agent_new(c, &ao, &a) == OCT_VERSION);
 
     ao.size = 4;
+    check(failures, oct_agent_new(c, &ao, &a) == OCT_INVALID_ARGUMENT);
+    ao.size = sizeof(ao);
     check(failures, oct_agent_new(c, &ao, &a) == OCT_OK && a != NULL);
     check(failures, oct_agent_run(a, noop_run, NULL, OCT_NO_TIMEOUT, NULL) == OCT_OK);
     check(failures, oct_agent_release(a) == OCT_OK);
@@ -164,7 +172,7 @@ static void test_struct_sizes_and_options(int32_t *failures) {
     check(failures, oct_cluster_new(e, &bad_co, &bad_c) == OCT_INVALID_ARGUMENT);
     check(failures, oct_engine_free(e) == OCT_OK);
 
-    /* Non-8-byte-aligned options structs with u64 fields must return OCT_INVALID_ARGUMENT; size=8 u32-only works on 4-byte align */
+    /* Non-8-byte-aligned options structs with u64 fields must return OCT_INVALID_ARGUMENT */
     uint64_t mis_backing[8];
     oct_memset(mis_backing, 0, sizeof(mis_backing));
     char *mis4 = (char *)mis_backing + 4;
@@ -177,7 +185,8 @@ static void test_struct_sizes_and_options(int32_t *failures) {
 
     uint32_t mis_sz8 = 8;
     oct_memcpy(mis4, &mis_sz8, sizeof(mis_sz8));
-    check(failures, oct_engine_new((const oct_engine_options *)mis4, &mis_e) == OCT_OK && mis_e != NULL);
+    check(failures, oct_engine_new((const oct_engine_options *)mis4, &mis_e) == OCT_INVALID_ARGUMENT);
+    check(failures, oct_engine_new(&eo, &mis_e) == OCT_OK && mis_e != NULL);
 
     uint32_t zero_u32 = 0;
     oct_memcpy(mis4, &mis_sz32, sizeof(mis_sz32));
@@ -186,8 +195,8 @@ static void test_struct_sizes_and_options(int32_t *failures) {
     check(failures, oct_cluster_new(mis_e, (const oct_cluster_options *)mis4, &mis_c) == OCT_INVALID_ARGUMENT);
     check(failures, oct_cluster_new(mis_e, NULL, &mis_c) == OCT_OK && mis_c != NULL);
 
-    uint32_t mis_sz40 = 40;
-    oct_memcpy(mis4, &mis_sz40, sizeof(mis_sz40));
+    uint32_t mis_agent_size = sizeof(oct_agent_options);
+    oct_memcpy(mis4, &mis_agent_size, sizeof(mis_agent_size));
     oct_agent *mis_a = NULL;
     check(failures, oct_agent_new(mis_c, (const oct_agent_options *)mis4, &mis_a) == OCT_INVALID_ARGUMENT);
     check(failures, oct_cluster_free(mis_c) == OCT_OK);

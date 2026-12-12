@@ -6,6 +6,6 @@ test "K16: abitest.c core + K1/K3/K4b/K10-GC0 runs in process with oct_checking 
     Assert(RunSuitePart(1) == 0)
 }
 
-test "K16/O14: abitest.c K10-EvacuateAll + full 159-export C ABI surface runs in process with oct_checking hooks" {
+test "K16/O14: abitest.c K10-EvacuateAll + C ABI surface runs in process with oct_checking hooks" {
     Assert(RunSuitePart(2) == 0)
 }

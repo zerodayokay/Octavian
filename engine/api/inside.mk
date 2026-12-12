@@ -74,6 +74,7 @@ export linear view struct Inside {
     code: runtime.ScriptCode
     a: &Arena
     hv: VerifyView
+    snapshot: ?SnapshotSource
     classes: NativeClassRegistry
     ext_buffers: ExternalBufferTable
     replay_hooks: ?runtime.ReplayHooks
@@ -83,7 +84,7 @@ export linear view struct Inside {
 /// Consumes `Inside`, unpinning any deferred replay Promise roots (`[B-5]`) and finalizing/freeing all remaining
 /// adopted external `ArrayBuffer` backing stores.
 Inside.Close(self) {
-    Inside(env: e, code: _, a: _, hv: _, classes: _, ext_buffers: eb, replay_hooks: _, cluster_replay_hooks: _) := self
+    Inside(env: e, code: _, a: _, hv: _, snapshot: _, classes: _, ext_buffers: eb, replay_hooks: _, cluster_replay_hooks: _) := self
     var e_v := e
     for e_v.jobs.DeferredPromiseCount() > 0 {
         removed := e_v.jobs.RemoveDeferredPromise(0)
