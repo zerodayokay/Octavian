@@ -10,6 +10,7 @@ ascii_index.js
 async_cleanup.js
 async_generator_calls.js
 atomics.js
+await_depth.js
 await_handoff.js
 await_images.js
 await_reuse.js

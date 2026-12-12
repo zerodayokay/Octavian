@@ -421,7 +421,7 @@ StoreOwn(env: mut Env, o: &ObjView, key: prop.PropertyKey, v: word.Value): vm.Er
                 existing := GlobalOwnNamed(env, o.obj, k) else {
                     return word.False
                 }
-                return word.BoxBool(try GlobalDefineStringProp(env, o.obj, k.Index(), v_r.Get(), existing.attrs))
+                return try GlobalDefineStringProp(env, o.obj, k.Index(), v_r.Get(), existing.attrs)
             }
             if IsArrayLength(o, env.names.length, k) {
                 // An array's `length` takes ArraySetLength, which may delete elements (10.4.2.1 step 1).
@@ -496,7 +496,7 @@ CreateOwn(env: mut Env, o: &ObjView, key: prop.PropertyKey, v: word.Value): vm.E
     match key {
         .Named(k) {
             if o.rec.instance_type == cell.InstanceGlobalObject && word.IsString(k.word) {
-                return word.BoxBool(try GlobalDefineStringProp(env, o.obj, k.Index(), v, shape.AttrDefaultData))
+                return try GlobalDefineStringProp(env, o.obj, k.Index(), v, shape.AttrDefaultData)
             }
             res := try AddOwn(env, o.obj, k, v, shape.AttrDefaultData)
             if res == word.True && (o.rec.flags & shape.ShapeFlagIsPrototype) != 0 {

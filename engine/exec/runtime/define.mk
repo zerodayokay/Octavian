@@ -301,7 +301,7 @@ DefineNamed(env: mut Env, o: &ObjView, k: prop.PropKey, desc: &PropertyDescripto
         }
         var h_g := HeapOf(mut *env.s)
         p := try StoredOf(mut h_g, &v, current)
-        return word.BoxBool(try GlobalDefineStringProp(env, o.obj, k.Index(), p.value, p.attrs))
+        return try GlobalDefineStringProp(env, o.obj, k.Index(), p.value, p.attrs)
     }
     // 1. Let current be ? O.[[GetOwnProperty]](P).
     var h := HeapOf(mut *env.s)

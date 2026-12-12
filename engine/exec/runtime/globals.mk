@@ -204,10 +204,11 @@ GlobalOwnNamed(env: mut Env, obj_idx: u32, k: prop.PropKey): ?elements.Property 
 }
 
 /// Defines or updates an own String-keyed property in `global_dict` of an `InstanceGlobalObject` cell.
-GlobalDefineStringProp(env: mut Env, obj_idx: u32, atom: u32, val: word.Value, attrs: u8): vm.Error!bool {
+/// Return a boxed boolean so a failed stack reservation can propagate its pending exception.
+GlobalDefineStringProp(env: mut Env, obj_idx: u32, atom: u32, val: word.Value, attrs: u8): vm.Error!word.Value {
     init_vals := [word.EncodeObjectUnchecked(obj_idx), val]
     t := ReserveTopWith(env, &init_vals) else {
-        fail OutOfMemory
+        return FailSentinel(&*env)
     }
     defer Release(env, t)
     rid := GlobalObjectRealmId(&*env, word.RefIndex(t.Load(&*env.vs, 0)))
@@ -218,13 +219,13 @@ GlobalDefineStringProp(env: mut Env, obj_idx: u32, atom: u32, val: word.Value, a
     obj_shape := CellShapeOf(&*env, v)
     def := try env.realm.DefineGlobalProperty(atom, v, attrs, obj_shape, NoEpoch)
     got := def else {
-        return false
+        return word.False
     }
     if young {
         env.trusted_rem.Add(RangeGlobalDict, got.slot)
     }
     InvalidateGlobalIcForAtom(env, env.realm.Id(), atom)
-    return true
+    return word.True
 }
 
 /// Deletes an own String-keyed property from `global_dict` of an `InstanceGlobalObject` cell.
@@ -321,7 +322,7 @@ GlobalLookup(env: mut Env, atom: u32): vm.Error!?word.Value {
                     }
                     init_g := [getter]
                     tg := ReserveTopWith(env, &init_g) else {
-                        fail OutOfMemory
+                        return some(FailSentinel(&*env))
                     }
                     defer Release(env, tg)
                     recv := GlobalObjectOf(env)
@@ -408,7 +409,7 @@ CellShapeOf(env: &Env, v: word.Value): u32 {
 
 SetGlobalIn(env: mut Env, atom: u32, v: word.Value, strict: bool): vm.Error!word.Value {
     t := ReserveTopWith(env, &[v]) else {
-        fail OutOfMemory
+        return FailSentinel(&*env)
     }
     defer Release(env, t)
     return try SetGlobalRooted(env, &t, atom, strict)
@@ -455,7 +456,7 @@ SetGlobalRooted(env: mut Env, t: &Temps, atom: u32, strict: bool): vm.Error!word
             }
             init_s := [setter]
             ts := ReserveTopWith(env, &init_s) else {
-                fail OutOfMemory
+                return FailSentinel(&*env)
             }
             defer Release(env, ts)
             recv := GlobalObjectOf(env)
