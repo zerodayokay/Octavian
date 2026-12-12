@@ -50,6 +50,18 @@ export Call(env: mut Env, f: word.Value, this: word.Value, args: []word.Value): 
     return Invoke(env, f, this, word.Undefined, args, NoRun, false)
 }
 
+/// Call the JavaScript receiver of Function.prototype.call. Its frame
+/// already roots and stores the complete argument list. Skip the first
+/// argument (thisArg) and let the normal dispatcher check callability.
+export CallFromNativeFrame(env: mut Env, fp: u64): word.Value {
+    n := ArgCount(&*env, fp)
+    argc := if n > 0 { n -% 1 } else { u32(0) }
+    first := Trunc[u32](stack.CellArgsBase - stack.CellThis) +% 1
+    run := ArgRun(fp: fp, first: first, count: argc)
+    RayRt.Cov(&*env.s.agent_cx, CovCall)
+    return Invoke(env, ThisArg(&*env, fp), Arg(&*env, fp, 0), word.Undefined, &NoArgs, run, false)
+}
+
 // ECMA-262 7.3.14 Construct (sec-construct)
 /// Constructs with `f`, `args` and `new_target` (`f` itself when the caller has no other): the new object, or EXC
 /// or TERM with `cx.pending` set.
@@ -871,10 +883,18 @@ NewReceiver(env: mut Env, proto: word.Value, fallback: realm.IntrinsicId, width:
     }
     sid := try env.ss.GetOrCreateRootShape(env.agent, shape.MakeRootShapeKey(cell.InstanceOrdinary, key, width, 0, env.realm.Subspace(), owner))
     // The first word holds the two ref32 halves, the rest are slots.
-    var body: [RecordFieldLimit + 1]word.Value = [word.Undefined; RecordFieldLimit + 1]
-    body[0] = 0
-    if fresh := TryFreshObject(env.s.c, &*env.s.bt, mut *env.s.nursery, mut *env.s.agent_cx, sid, body[..1 + Cast[int](width)]) {
-        return fresh
+    if width > WideReceiverSlots {
+        var wide: [ReceiverSlotLimit + 1]word.Value = [word.Undefined; ReceiverSlotLimit + 1]
+        wide[0] = 0
+        if fresh := TryFreshObject(env.s.c, &*env.s.bt, mut *env.s.nursery, mut *env.s.agent_cx, sid, wide[..1 + Cast[int](width)]) {
+            return fresh
+        }
+    } else {
+        var body: [RecordFieldLimit + 1]word.Value = [word.Undefined; RecordFieldLimit + 1]
+        body[0] = 0
+        if fresh := TryFreshObject(env.s.c, &*env.s.bt, mut *env.s.nursery, mut *env.s.agent_cx, sid, body[..1 + Cast[int](width)]) {
+            return fresh
+        }
     }
     var target_heap := HeapOf(mut *env.s)
     rec := env.ss.GetShape(sid)

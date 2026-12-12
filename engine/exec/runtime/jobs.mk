@@ -31,6 +31,7 @@ export view struct JobQueue {
     export ascii_units: [AsciiCount]word.Value
     frame_plans: [FramePlanSlots]FramePlan
     builtin_shapes: BuiltinShapes
+    receivers: [ReceiverSites]ReceiverSize
     record_ctor: RecordConstructor
     exits: List[ExitRecord]
     exit_evictions: u32
@@ -176,6 +177,7 @@ JobQueue.NewCore(a: &Arena, cache: ?mut regex.ProgramCache): JobQueue from a, ca
         ascii_units: [word.Undefined; AsciiCount],
         frame_plans: [EmptyPlan; FramePlanSlots],
         builtin_shapes: EmptyBuiltinShapes,
+        receivers: [NoReceiverSize; ReceiverSites],
         record_ctor: NoRecordConstructor,
         exits: List[ExitRecord].New(a),
         exit_evictions: 0,

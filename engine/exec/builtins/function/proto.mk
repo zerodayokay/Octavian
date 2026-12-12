@@ -410,28 +410,7 @@ RestArgs(env: mut runtime.Env, fp: u64, from: u32, buf: mut []word.Value): ?int 
 // ECMA-262 20.2.3.3 Function.prototype.call (sec-function.prototype.call)
 /// The native of Function.prototype.call.
 export CallNative(env: mut runtime.Env, fp: u64): word.Value {
-    // 1. Let func be the this value. 2. If IsCallable(func) is false, throw a TypeError exception.
-    if !runtime.IsCallable(env, runtime.ThisArg(&*env, fp)) {
-        return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Function.prototype.call was called on a non-function")
-    }
-    // 3. Perform PrepareForTailCall(). 4. Return ? Call(func, thisArg, args): copied from the frame just before the
-    // call, to a stack buffer, or a scratch arena past it.
-    n := RestCount(&*env, fp, 1)
-    if n <= MaxStackArgs {
-        var buf: [MaxStackArgs]word.Value = [word.Undefined; MaxStackArgs]
-        CopyArgs(&*env, fp, 1, mut buf[0..n])
-        return CallWith(env, fp, buf[0..n])
-    }
-    // Use a call-scoped scratch sub-arena so temporary argument slices are released on return.
-    var sc := env.scratch.Sub() else {
-        return runtime.InternalIn(env)
-    }
-    defer sc.Free()
-    var list := sc.Slice[word.Value](n) else {
-        return runtime.InternalIn(env)
-    }
-    CopyArgs(&*env, fp, 1, mut list[..])
-    return CallWith(env, fp, list[..])
+    return runtime.CallFromNativeFrame(env, fp)
 }
 
 /// The native of %Function.prototype% itself (20.2.3: it accepts any arguments and returns undefined).

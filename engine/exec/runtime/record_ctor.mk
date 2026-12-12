@@ -5,6 +5,7 @@
 import oct_base.bits
 import oct_front.lumen
 import oct_front.spectrum.ops
+import oct_object.shape
 
 const DefaultReceiverSlots: u8 = 4
 const WideReceiverSlots: u8 = 8
@@ -64,14 +65,72 @@ RecordConstructor.ReadBody(mut self, bytes: []u8, arity: u32) {
     }
 }
 
+// Count distinct names written through the original this register.
+// This affects only capacity, never which writes execute. A conditional
+// write can overestimate it, and computed keys still use normal growth.
+// Keep the estimate stable so one allocation site does not introduce
+// multiple receiver shapes as the constructor warms up.
+const ReceiverSites: int = 64
+const ReceiverSlotLimit: int = Cast[int](shape.MaxInlineCap)
+const MaxSizingBytes: u32 = 4096
+struct ReceiverSize {
+    image: uint
+    width: u8
+}
+const NoReceiverSize: ReceiverSize = ReceiverSize(image: 0, width: DefaultReceiverSlots)
+
+FunctionCapacity(bytes: []u8): u8 {
+    len := bits.ReadU32LE(bytes, lumen.ImageDirOffset + 4) else { return DefaultReceiverSlots }
+    code := CodeOf(bytes)
+    if len > MaxSizingBytes || Cast[int](len) > code.Len() { return DefaultReceiverSlots }
+    var names: [ReceiverSlotLimit]u32 = [0; ReceiverSlotLimit]
+    var used := 0
+    var pc: u32 = 0
+    for pc < len && used < ReceiverSlotLimit {
+        ins := lumen.DecodeInstruction(code, pc) else { break }
+        if ins.len == 0 { break }
+        pc = pc +% ins.len
+        if ins.op != ops.Op.SetNamed || ins.operands[0].val != 0 { continue }
+        id := Trunc[u32](ins.operands[1].val)
+        var seen := false
+        for i in 0..used {
+            if names[i] == id {
+                seen = true
+                break
+            }
+        }
+        if !seen {
+            names[used] = id
+            used += 1
+        }
+    }
+    if used <= Cast[int](DefaultReceiverSlots) { return DefaultReceiverSlots }
+    return Trunc[u8](used)
+}
+
 // The verified image is immutable and is never reused for another
 // function during the agent's lifetime. No object references are cached.
 ReceiverCapacity(env: mut Env, fn_index: u32, arity: u16): u8 {
-    img := env.code.States().Verified(fn_index) else { return DefaultReceiverSlots }
+    img := env.code.States().Verified(fn_index) else {
+        env.jobs.record_ctor = NoRecordConstructor
+        return DefaultReceiverSlots
+    }
     address := img.Ref().Addr()
+    slot := Cast[int](fn_index & Cast[u32](ReceiverSites - 1))
+    if env.jobs.receivers[slot].image == address {
+        if env.jobs.record_ctor.count != 0 { env.jobs.record_ctor = NoRecordConstructor }
+        return env.jobs.receivers[slot].width
+    }
     if env.jobs.record_ctor.image != address {
         env.jobs.record_ctor = NoRecordConstructor
         env.jobs.record_ctor.image = address
+        if info := lumen.ImageFunction(img.Bytes()) {
+            if info.kind == lumen.FunctionKind.Normal {
+                width := FunctionCapacity(img.Bytes())
+                env.jobs.receivers[slot] = ReceiverSize(image: address, width: width)
+                return width
+            }
+        }
         env.jobs.record_ctor.ReadBody(img.Bytes(), u32(arity))
     }
     return if env.jobs.record_ctor.count > Cast[int](DefaultReceiverSlots) { WideReceiverSlots } else { DefaultReceiverSlots }
