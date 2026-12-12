@@ -11,6 +11,45 @@ import trusted
 import tuning
 import word
 
+const TeardownTrustedBytes: u64 = 8_388_608
+
+// Sweeping returns pages for fast reuse. A later agent must not inherit a
+// resident cache when a public block prevents this window from being recycled.
+test "agent teardown decommits cached blocks exactly once and preserves reacquired blocks" (sys: &System) {
+    var tbl := vm.ReservationTable.New(sys.arena)
+    defer tbl.Close()
+    var c := try cage.Cage.Reserve(mut tbl, 1, vm.ClusterPreset.Compact, 0)
+    defer c.Release(mut tbl)
+    var ts := try trusted.TrustedSpace.New(sys.arena, mut tbl, 1, TeardownTrustedBytes)
+    defer {
+        _ = ts.Teardown(mut tbl)
+    }
+    var pool := trusted.TrustedPool.New(mut ts, &tbl)
+    defer pool.Close()
+    var bt := try trusted.BlockTable.NewDefault()
+    defer bt.Release(&pool)
+    var chunks := ChunkPool.New(sys.arena, &c)
+    defer chunks.Close()
+    a := try chunks.AcquireBlock(&c, &tbl, &pool, mut bt, trusted.BlockStateOldPrivate, 1, 0, none)
+    b := try chunks.AcquireBlock(&c, &tbl, &pool, mut bt, trusted.BlockStateOldPrivate, 1, 0, none)
+    d := try chunks.AcquireBlock(&c, &tbl, &pool, mut bt, trusted.BlockStateNursery, 1, 0, none)
+    Assert(chunks.ReleaseBlock(&c, &tbl, mut bt, d, true, none))
+    Assert(chunks.ReleaseBlock(&c, &tbl, mut bt, a, false, none))
+    Assert(chunks.ReleaseBlock(&c, &tbl, mut bt, b, false, none))
+    again := try chunks.AcquireBlock(&c, &tbl, &pool, mut bt, trusted.BlockStateNursery, 1, 0, none)
+    Assert(again == b)
+    Assert(chunks.DecommitCachedBlocks(&c, &tbl, &bt) == cage.BlockSize)
+    Assert(chunks.DecommitCachedBlocks(&c, &tbl, &bt) == 0)
+    Assert(bt.GetDesc(again).state == trusted.BlockStateNursery)
+    reused := try chunks.AcquireBlock(&c, &tbl, &pool, mut bt, trusted.BlockStateOldPrivate, 1, 0, none)
+    Assert(reused == a)
+    Assert(chunks.ReleaseBlock(&c, &tbl, mut bt, reused, false, none))
+    Assert(chunks.ReleaseBlock(&c, &tbl, mut bt, again, false, none))
+    // Skipping the uncommitted tail to align a whole chunk cannot add charged blocks.
+    _ = try chunks.AcquireWholeChunks(&pool, mut bt, 1)
+    Assert(chunks.DecommitCachedBlocks(&c, &tbl, &bt) == 2 * cage.BlockSize)
+}
+
 // Deferred collection request path tests: under capacity a fresh block and no request; at capacity
 // a fresh block and the collection-due flag; past the overflow cap none for a caller that can spill to old space; the
 // stress clamps; an unattached nursery; and the frame loop's `RunDue`.
@@ -311,7 +350,7 @@ CheckLastSurvivorBlock(a: &Arena, n: mut Nursery, p: mut NurseryParts, r: mut Nu
         fail OutOfMemory
     }
     last := trusted.DefaultMaxBlocks -% 1
-    try p.chunks.free_blocks.Push(last)
+    try p.chunks.free_blocks.Push(FreeBlock(index: last, committed: false))
     p.agent_cx.pending = word.EncodeObjectUnchecked(first)
     p.agent_cx.collect_due = 1
     stats := n.RunDue(a, p, r) else {

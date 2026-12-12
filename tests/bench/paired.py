@@ -6,6 +6,7 @@ the filesystem and checks the output. Run from the repository root.
 
 import argparse
 import ctypes
+import hashlib
 import json
 from pathlib import Path
 import statistics
@@ -45,12 +46,44 @@ def peak_working_set(child):
     return counters.peak
 
 
-def measure(exe, case):
-    command = [str(exe), f"tests/bench/{case}.js"]
+def worker_input(root, count):
+    """Replay distinct, unmodified Unicode cases in a single warm cluster."""
+    directory = root / "test/built-ins/RegExp/property-escapes/generated"
+    files = sorted(directory.glob("Script_-_*.js"), key=lambda path: path.name)[:count]
+    if len(files) != count:
+        raise ValueError(f"need {count} pinned Script tests in {directory}")
+    lines = []
+    for index, path in enumerate(files, 1):
+        request = dict(id=index, path=path.resolve().as_posix(), mode="sloppy",
+                       includes=["assert.js", "sta.js", "regExpUtils.js"],
+                       canBlock=True, configuration="default", timeout_ms=10000)
+        request["async"] = False
+        lines.append(json.dumps(request) + "\n")
+    return "".join(lines).encode()
+
+
+def checked_results(stdout, count):
+    """Check every result, then compare the entire response apart from elapsed time."""
+    rows = [json.loads(line) for line in stdout.splitlines()]
+    if len(rows) != count:
+        raise RuntimeError(f"received {len(rows)} results, expected {count}")
+    for index, row in enumerate(rows, 1):
+        if row["id"] != index or row["status"] != "pass":
+            raise RuntimeError((index, row))
+        del row["ms"]
+    digest = hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
+    return f"{count} pass {digest}".encode()
+
+
+def measure(exe, case, requests=None):
+    args = ["--test262", "--config=default"] if requests else [f"tests/bench/{case}.js"]
+    command = [str(exe), *args]
     start = time.perf_counter_ns()
-    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+    with subprocess.Popen(command, stdin=subprocess.PIPE if requests else None,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
         try:
-            stdout, stderr = child.communicate(timeout=60)
+            timeout = max(60, requests.count(b"\n") * 10) if requests else 60
+            stdout, stderr = child.communicate(input=requests, timeout=timeout)
         except subprocess.TimeoutExpired:
             child.kill()
             child.wait()
@@ -58,15 +91,17 @@ def measure(exe, case):
         elapsed = (time.perf_counter_ns() - start) / 1_000_000
         if child.returncode or stderr or not stdout:
             raise RuntimeError((command, child.returncode, stdout, stderr))
+        if requests:
+            stdout = checked_results(stdout, requests.count(b"\n"))
         return stdout, elapsed, peak_working_set(child)
 
 
-def compare(binaries, case, pairs):
+def compare(binaries, case, pairs, requests=None):
     reference = None
     samples = [[], []]
     for iteration in range(pairs + 1):
         for index in ((1, 0) if iteration % 2 == 0 else (0, 1)):
-            output, elapsed, peak = measure(binaries[index], case)
+            output, elapsed, peak = measure(binaries[index], case, requests)
             if reference is None:
                 reference = output
             if output != reference:
@@ -85,9 +120,18 @@ if __name__ == "__main__":
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--pairs", type=int, default=8)
     parser.add_argument("--cases", nargs="+", choices=FIXTURES, default=FIXTURES)
+    parser.add_argument("--worker-suite", type=Path,
+                        help="instead of JS fixtures, use this pinned Test262 checkout")
+    parser.add_argument("--worker-count", type=int, default=32)
     args = parser.parse_args()
     if args.pairs < 2 or args.pairs % 2:
         parser.error("use a positive even number of pairs to balance execution order")
     binaries = [args.baseline.resolve(strict=True), args.candidate.resolve(strict=True)]
-    for fixture in args.cases:
-        print(json.dumps(compare(binaries, fixture, args.pairs)), flush=True)
+    if args.worker_suite:
+        if args.worker_count < 1:
+            parser.error("worker count must be positive")
+        jobs = worker_input(args.worker_suite, args.worker_count)
+        print(json.dumps(compare(binaries, "worker-unicode", args.pairs, jobs)), flush=True)
+    else:
+        for fixture in args.cases:
+            print(json.dumps(compare(binaries, fixture, args.pairs)), flush=True)
