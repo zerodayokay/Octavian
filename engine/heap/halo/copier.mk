@@ -529,7 +529,12 @@ Copier.ScanRange(mut self, idx: u32, limit: u32, from: u64, to: u64, old: bool):
         return Trunc[u32](plan.bytes >> 3)
     }
     var fs := FieldForwarder(cp: mut *self, idx: idx, bytes: plan.bytes, old: old)
-    plan.Fields(from, to, mut fs)
+    if old && plan.slots == 0 && u64(plan.var_count) >= SlotsPerCard &&
+        (plan.var_kind == trusted.VarElements || plan.var_kind == trusted.VarRef32) {
+        fs.ScanStore(&r, &plan, from, to)
+    } else {
+        plan.Fields(from, to, mut fs)
+    }
     return Trunc[u32](plan.bytes >> 3)
 }
 

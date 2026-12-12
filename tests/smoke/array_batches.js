@@ -42,6 +42,37 @@ $262.gc();
 for (let i = 1; i < many.length; i += 32) {
     check(many[i].id === i && many[i + 1].id === -1, "remembered line");
 }
+// Fill partial cards with repeated references on both sides of a slot
+// that must keep its own identity. A tagged store also includes holes.
+function sharedRows(tagged) {
+    const size = 4113;
+    const first = { label: 0 };
+    const last = { label: 1 };
+    const rows = new Array(size).fill(first);
+    if (tagged) rows[0] = "header";
+    rows.fill(last, 29, size - 17);
+    rows[2017] = { label: 2 };
+    if (tagged) {
+        delete rows[2018];
+        rows[2019] = -0;
+    }
+    return rows;
+}
+const compressed = sharedRows(false);
+const tagged = sharedRows(true);
+$262.gc();
+for (const rows of [compressed, tagged]) {
+    const end = rows.length - 17;
+    check(rows[1].label === 0 && rows[29].label === 1 && rows[2017].label === 2, "retained groups");
+    for (let i = 1; i < rows.length; i++) {
+        if (i === 2017) continue;
+        if (rows === tagged && i === 2018) check(!(i in rows), "hole in group");
+        else if (rows === tagged && i === 2019) check(Object.is(rows[i], -0), "number in group");
+        else check(rows[i] === rows[i < 29 || i >= end ? 1 : 29], "reference after GC");
+    }
+}
+check(tagged[0] === "header" && compressed[0] === compressed[1], "first slot");
+
 const holes = new Array(261);
 fill(holes, -17, 0, 259);
 for (let i = 5; i < 259; i += 31) delete holes[i];
