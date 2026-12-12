@@ -95,6 +95,7 @@ ordered_indexes.js
 packed_append.js
 packed_push.js
 pattern_close.js
+pending_queue.js
 primitive_patterns.js
 print_unicode.js
 private_eval.js
