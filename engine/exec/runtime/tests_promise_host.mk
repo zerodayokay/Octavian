@@ -28,6 +28,80 @@ test "L3-38 PromiseHost default enqueues on the agent's queue in FIFO order (06 
     Assert(WithEnv(sys, EnqueueBody).Must())
 }
 
+const QueueTestBacklog: int = 7
+const QueueTestTurns: int = 1024
+const QueueTestMaxSlots: int = 128
+
+// A producer maintaining a fixed backlog must pay for the live jobs only.
+// Each turn also gives the next job a distinct AsyncContext snapshot.
+RollingQueueBody(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
+    _ = fx
+    for i in 0..QueueTestTurns {
+        EnqueueJob(env, word.BoxInt32(Cast[i32](i))) else {
+            ck.That(false)
+            return
+        }
+        env.jobs.SetLastJobAsyncContext(Cast[u64](i + 1))
+        if i >= QueueTestBacklog {
+            ck.That(env.jobs.job_async_ctxs.Items()[env.jobs.head] == Cast[u64](i - QueueTestBacklog + 1))
+            job := PopNextJob(env) else {
+                ck.That(false)
+                return
+            }
+            ck.That(job == word.BoxInt32(Cast[i32](i - QueueTestBacklog)))
+            FinishJobTurn(env)
+        }
+    }
+    ck.That(env.jobs.Len() == QueueTestBacklog && env.jobs.jobs.Len() <= QueueTestMaxSlots)
+    ck.That(env.jobs.job_async_ctxs.Len() == env.jobs.jobs.Len())
+    for i in (QueueTestTurns - QueueTestBacklog)..QueueTestTurns {
+        job := PopNextJob(env) else {
+            ck.That(false)
+            return
+        }
+        ck.That(job == word.BoxInt32(Cast[i32](i)))
+        FinishJobTurn(env)
+    }
+    ck.That(env.jobs.Len() == 0 && env.jobs.jobs.Len() == 0)
+}
+
+test "a rolling microtask queue releases completed jobs and preserves FIFO context tokens" (sys: &System) {
+    Assert(WithEnv(sys, RollingQueueBody).Must())
+}
+
+// Only the last position contains a young reference. After compaction, the
+// original remembered position lies past RangeLen and cannot keep it alive.
+CheckMovedJob(env: mut Env, ck: mut string.Checks): vm.Error!void {
+    env.call = Call
+    handler := try ReviewFunction(env, TestPromiseLog, &[word.BoxInt32(1)])
+    env.s.nursery.Attach(env.s.c, mut *env.s.agent_cx)
+    for _ in 0..JobPrefixThreshold {
+        try EnqueueJob(env, word.Undefined)
+    }
+    young := try YoungClone(env, handler)
+    try EnqueueJob(env, word.EncodeObjectUnchecked(young))
+    for _ in 0..JobPrefixThreshold {
+        _ = PopNextJob(env) else { fail vm.RangeError }
+        FinishJobTurn(env)
+    }
+    ck.That(env.jobs.head == 0 && env.jobs.Len() == 1)
+    env.s.agent_cx.collect_due = 1
+    Safepoint(env)
+    ck.That(!env.s.bt.HasStartBit(young))
+    ck.That(word.RefIndex(env.jobs.jobs.Items()[0]) != young)
+    DrainJobs(env) else { fail vm.RangeError }
+    ck.That(env.out.Len() == 1 && env.out.Items()[0] == 1)
+}
+
+MovedJobBody(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
+    _ = fx
+    CheckMovedJob(env, ck) else { ck.That(false) }
+}
+
+test "a queued nursery function survives a prefix move and collection at its new slot" (sys: &System) {
+    Assert(WithEnv(sys, MovedJobBody).Must())
+}
+
 /// HostPromiseRejectionTracker's default tracks nothing: neither operation leaves a pending value, writes output or
 /// runs anything (06 6.1; the shell's recording tracker is octavian's, AP1a).
 TrackBody(env: mut Env, fx: &Fixture, ck: mut string.Checks) {

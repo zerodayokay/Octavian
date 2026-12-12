@@ -1,3 +1,7 @@
+// Why: Each agent needs a traced task queue and private state for its active realm.
+// What: JobQueue, its scheduling hooks, pinned roots and microtask checkpoints.
+// How: Enqueue in FIFO order, keep the active callback rooted through reentry and retire it on return.
+
 import ic
 import oct_front.prism.ts
 import oct_heap.cage
@@ -25,6 +29,7 @@ export view struct JobQueue {
     job_async_ctxs: List[u64]
     head: int
     draining_host: bool
+    executing: bool
     dyn_natives: List[DynNativeSlot]
     kept_objects: List[word.Value]
     import_cells: List[ImportCellSlot]
@@ -154,6 +159,7 @@ JobQueue.NewCore(a: &Arena, cache: ?mut regex.ProgramCache): JobQueue from a, ca
         job_async_ctxs: List[u64].New(a),
         head: 0,
         draining_host: false,
+        executing: false,
         dyn_natives: List[DynNativeSlot].New(a),
         kept_objects: List[word.Value].New(a),
         import_cells: List[ImportCellSlot].New(a),
@@ -841,12 +847,10 @@ export JobQueue.Len(&self): int {
     return self.jobs.Len() - self.head
 }
 
-/// Pops the next queued microtask job (retaining queue storage until empty) for debug job draining (`L8-15`).
+/// Pops one microtask for a debug turn. FinishJobTurn releases its root after the call.
 export PopNextJob(env: mut Env): ?word.Value {
     if env.jobs.head >= env.jobs.jobs.Len() {
-        env.jobs.jobs.Clear()
-        env.jobs.job_async_ctxs.Clear()
-        env.jobs.head = 0
+        CompactJobs(env)
         return none
     }
     job := env.jobs.jobs.Items()[env.jobs.head]
@@ -856,6 +860,7 @@ export PopNextJob(env: mut Env): ?word.Value {
 
 /// Cleans up per-job `KeptObjects` and `FinalizationRegistry` cleanups at a microtask boundary (`WK5`, `WK6`).
 export FinishJobTurn(env: mut Env) {
+    RetireJob(env, env.jobs.head - 1)
     ClearKeptObjects(env)
     DrainPendingCleanups(env)
 }
@@ -945,6 +950,8 @@ export DrainJobs(env: mut Env): ScriptError!void {
         job := env.jobs.jobs.Items()[idx]
         tok := if idx < env.jobs.job_async_ctxs.Len() { env.jobs.job_async_ctxs.Items()[idx] } else { u64(0) }
         env.jobs.head += 1
+        outer := env.jobs.executing
+        env.jobs.executing = true
         var entered_ctx := false
         var prior_ctx: u64 = 0
         if tok != 0 {
@@ -966,6 +973,8 @@ export DrainJobs(env: mut Env): ScriptError!void {
                 hel.LeaveAsyncContext(prior_ctx)
             }
         }
+        env.jobs.executing = outer
+        RetireJob(env, idx)
         ClearKeptObjects(env)
         DrainPendingCleanups(env)
         if res == word.Exc {
@@ -975,7 +984,5 @@ export DrainJobs(env: mut Env): ScriptError!void {
             fail ScriptTerminated
         }
     }
-    env.jobs.jobs.Clear()
-    env.jobs.job_async_ctxs.Clear()
-    env.jobs.head = 0
+    CompactJobs(env)
 }
