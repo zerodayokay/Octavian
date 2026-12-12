@@ -14,7 +14,7 @@ const MaxIteratorCount: f64 = 9_007_199_254_740_991.0
 const JoinStackReserve: u64 = 32_768
 const IteratorJoinCells: u64 = ECells + array.BuilderCells
 
-// ECMA-262 sec-iterator.prototype.includes
+// ECMA-262 27.1.3.3.9 Iterator.prototype.includes (sec-iterator.prototype.includes)
 /// Consume a direct iterator until a SameValueZero match, skipping the requested prefix.
 export IteratorProtoIncludes(env: mut runtime.Env, fp: u64): word.Value {
     return runtime.WithTemps(env, fp, 2, ECells, IncludesIn)
@@ -74,7 +74,7 @@ CloseWithError(env: mut runtime.Env, t: &runtime.Temps, kind: runtime.ErrorKind,
     return IfAbruptCloseIterator(env, t, EIter, EErr, EScratch, err)
 }
 
-// ECMA-262 sec-iterator.prototype.join
+// ECMA-262 27.1.3.3.10 Iterator.prototype.join (sec-iterator.prototype.join)
 /// Convert the separator once, then concatenate the successive string values.
 export IteratorProtoJoin(env: mut runtime.Env, fp: u64): word.Value {
     var hr := roots.Heap.New(mut *env.s.agent_cx, env.pk) else {

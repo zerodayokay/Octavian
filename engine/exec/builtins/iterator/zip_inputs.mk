@@ -22,13 +22,13 @@ const ZipCells: u64 = ZipKey + 1
 const ZipPair: u32 = 2
 const MaxZipSources: u32 = 0xffff_ffff / ZipPair
 
-// ECMA-262 sec-iterator.zip
+// ECMA-262 27.1.3.2.4 Iterator.zip (sec-iterator.zip)
 /// Open each source from an iterable and yield corresponding elements in arrays.
 export IteratorZip(env: mut runtime.Env, fp: u64): word.Value {
     return StartZip(env, fp, false)
 }
 
-// ECMA-262 sec-iterator.zipkeyed
+// ECMA-262 27.1.3.2.5 Iterator.zipKeyed (sec-iterator.zipkeyed)
 /// Open enumerable own sources in key order and yield null-prototype records.
 export IteratorZipKeyed(env: mut runtime.Env, fp: u64): word.Value {
     return StartZip(env, fp, true)

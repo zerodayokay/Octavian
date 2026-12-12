@@ -11,7 +11,7 @@ import stdmath = std.math
 
 const GroupMaxSize: f64 = 4_294_967_295.0
 
-// ECMA-262 sec-iterator.prototype.chunks
+// ECMA-262 27.1.3.3.1 Iterator.prototype.chunks (sec-iterator.prototype.chunks)
 /// Group successive input elements, including a final short chunk.
 export IteratorProtoChunks(env: mut runtime.Env, fp: u64): word.Value {
     return runtime.WithTemps(env, fp, 1, ECells, ChunksIn)
@@ -21,7 +21,7 @@ ChunksIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     return GroupIn(env, fp, t, false)
 }
 
-// ECMA-262 sec-iterator.prototype.windows
+// ECMA-262 27.1.3.3.16 Iterator.prototype.windows (sec-iterator.prototype.windows)
 /// Slide a window by one input element at a time.
 export IteratorProtoWindows(env: mut runtime.Env, fp: u64): word.Value {
     return runtime.WithTemps(env, fp, 2, ECells, WindowsIn)

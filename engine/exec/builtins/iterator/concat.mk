@@ -10,7 +10,7 @@ import runtime
 const ConcatPair: u32 = 2
 const MaxConcatInputs: u32 = 0xffff_ffff / ConcatPair
 
-// ECMA-262 sec-iterator.concat
+// ECMA-262 27.1.3.2.1 Iterator.concat (sec-iterator.concat)
 /// Validate the inputs from left to right once. A failed getter cannot close a future source.
 export IteratorConcat(env: mut runtime.Env, fp: u64): word.Value {
     count := runtime.ArgCount(&*env, fp)

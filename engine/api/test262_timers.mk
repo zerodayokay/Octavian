@@ -6,6 +6,7 @@
 import oct_exec.agents
 import oct_exec.runtime
 import oct_heap.word
+import oct_object.elements
 import oct_object.value
 import oct_platform.vm
 
@@ -128,17 +129,18 @@ CallTest262Timer(env: mut runtime.Env, entry: runtime.HostTimer): word.Value {
         var empty: [0]word.Value = []
         return runtime.CallFunction(env, runtime.GetPinnedJobRoot(&*env, entry.pin), word.Undefined, &empty)
     }
-    t := runtime.ReserveTopWith(env, &[runtime.GetPinnedJobRoot(&*env, entry.pin)]) else {
-        return word.Exc
-    }
-    defer runtime.Release(env, t)
     var sc := env.scratch.Sub() else { return runtime.InternalIn(env) }
     defer sc.Free()
     args := sc.Slice[word.Value](Cast[int](entry.argc)) else { return runtime.InternalIn(env) }
+    // The private payload remains pinned until the call returns. Read it without
+    // any allocation or script entry between these loads and the call frame.
+    payload := word.RefIndex(runtime.GetPinnedJobRoot(&*env, entry.pin))
+    var heap := runtime.HeapOf(mut *env.s)
     for i in 0..entry.argc {
-        args[Cast[int](i)] = runtime.ItemIn(env, &t, 0, i +% 1)
+        args[Cast[int](i)] = elements.GetElement(&heap, payload, i +% 1) else { return runtime.InternalIn(env) }
     }
-    return runtime.CallFunction(env, runtime.ItemIn(env, &t, 0, 0), word.Undefined, args[..])
+    callback := elements.GetElement(&heap, payload, 0) else { return runtime.InternalIn(env) }
+    return runtime.CallFunction(env, callback, word.Undefined, args[..])
 }
 
 RunEvalTurn(w: mut Inside): EvalError!void {

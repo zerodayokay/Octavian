@@ -27,6 +27,7 @@ import oct_object.shape
 import oct_sym = oct_object.symbol
 import stdmath = std.math
 
+/// Ordered intrinsic properties, assembled once for the generated installer.
 export const Props: []PropRow = BuildProps(EvalArena()).Must() fuel 4_000_000
 
 BuildProps(a: &Arena): OutOfMemory![]PropRow from a {

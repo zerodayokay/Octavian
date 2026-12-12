@@ -21,7 +21,7 @@ ZipCount(env: mut runtime.Env, t: &runtime.Temps): ?u32 {
     return some(Cast[u32](n))
 }
 
-// ECMA-262 sec-iteratorcloseall
+// ECMA-262 7.4.12 IteratorCloseAll (sec-iteratorcloseall)
 CloseZip(env: mut runtime.Env, t: &runtime.Temps, count: u32, initial: word.Value): word.Value {
     var status := initial
     var i := count
@@ -67,7 +67,7 @@ ZipMismatch(env: mut runtime.Env, t: &runtime.Temps, count: u32): HelperStep {
     return FinishZip(env, t, count, status)
 }
 
-// ECMA-262 sec-iteratorzip
+// ECMA-262 27.1.3.4.1 IteratorZip (sec-iteratorzip)
 StepZip(env: mut runtime.Env, t: &runtime.Temps, kind: u8): HelperStep {
     count := ZipCount(env, t) else { return HelperStep.Abrupt(sentinel: runtime.InternalIn(env)) }
     if count == 0 {
