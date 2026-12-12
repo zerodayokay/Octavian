@@ -22,7 +22,7 @@ import oct_platform.vm
 const ArgsChunk: int = 64
 
 // length, @@iterator and callee in spec creation order.
-const ArgsInlineSlots: u8 = 3
+const ArgsInlineSlots: int = 3
 
 const NoParamCells: [0]u32 = []
 
@@ -165,41 +165,43 @@ ArgsFromFrame(env: mut Env, fp: u64, mapped: bool, param_cells: []u32, buf: mut 
     // 1-4 (unmapped) and 1-11, 16 (mapped). Both shapes have an own length.
     t := if mapped { cell.InstanceMappedArguments } else { cell.InstanceUnmappedArguments }
     words := if mapped { exotic.MappedInternalWords } else { exotic.UnmappedInternalWords }
-    root := try env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(t, realm.EncodeIntrinsicProto(realm.IntrinsicId.ObjectProto), ArgsInlineSlots, Trunc[u8](words), env.realm.Subspace(), 0))
+    root := try env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(t, realm.EncodeIntrinsicProto(realm.IntrinsicId.ObjectProto), Cast[u8](ArgsInlineSlots), Trunc[u8](words), env.realm.Subspace(), 0))
     var sid := try env.ss.AddDataProperty(root, env.names.length, ArgsPropAttrs)
-    var slots := [word.BoxInt32(Cast[i32](buf.Len())), word.Undefined, word.Undefined]
-    var used := 1
     // 7 / 20. Use the original intrinsic even if Array.prototype.values changed.
-    iterator := env.realm.GetIntrinsic(realm.IntrinsicId.ArrayProtoValues)
-    if env.names.iterator != 0 && word.IsObject(iterator) {
+    has_iterator := env.names.iterator != 0 && word.IsObject(env.realm.GetIntrinsic(realm.IntrinsicId.ArrayProtoValues))
+    if has_iterator {
         sid = try env.ss.AddDataProperty(sid, env.names.iterator, ArgsPropAttrs)
-        slots[used] = iterator
-        used += 1
     }
     // 8 / 21. The unmapped callee is a non-configurable accessor pair. In a
     // bootstrap realm with no installed builtins the thrower does not yet exist.
+    has_thrower := !mapped && word.IsObject(env.realm.GetIntrinsic(realm.IntrinsicId.ThrowTypeError))
     if mapped {
         sid = try env.ss.AddDataProperty(sid, env.names.callee, ArgsPropAttrs)
-        slots[used] = env.vs.ReadFrameCell(fp, stack.CellCallee)
-        used += 1
-    } else {
-        thrower := env.realm.GetIntrinsic(realm.IntrinsicId.ThrowTypeError)
-        if word.IsObject(thrower) {
-            sid = try env.ss.AddAccessorProperty(sid, env.names.callee, 0)
-            slots[used] = try prop.NewAccessorPair(mut HeapOf(mut *env.s), thrower, thrower)
-            used += 1
-        }
+    } else if has_thrower {
+        sid = try env.ss.AddAccessorProperty(sid, env.names.callee, 0)
     }
     rec := env.ss.GetShape(sid)
-    // 5-6 / 15. Read the live frame once, after all shape and accessor setup.
+    // 5-6 / 15. Read the live frame once, after all shape setup.
     for i in 0..buf.Len() {
         buf[i] = FrameArg(&*env, fp, e.Arity(), e.Regs(), Trunc[u32](Cast[u64](i)))
     }
     var h := HeapOf(mut *env.s)
-    obj := if mapped {
-        try exotic.CreateMappedArguments(mut h, sid, &rec, buf[..], param_cells, slots[..used])
+    var slots: [ArgsInlineSlots]word.Value = [word.Undefined; ArgsInlineSlots]
+    used := Cast[int](rec.prop_count)
+    if has_thrower {
+        thrower := env.realm.GetIntrinsic(realm.IntrinsicId.ThrowTypeError)
+        slots[used - 1] = try prop.NewAccessorPair(mut h, thrower, thrower)
+    }
+    slots[0] = word.BoxInt32(Cast[i32](buf.Len()))
+    if has_iterator {
+        slots[1] = env.realm.GetIntrinsic(realm.IntrinsicId.ArrayProtoValues)
+    }
+    var obj: u32 = 0
+    if mapped {
+        slots[used - 1] = env.vs.ReadFrameCell(fp, stack.CellCallee)
+        obj = try exotic.CreateMappedArguments(mut h, sid, &rec, buf[..], param_cells, slots[..used])
     } else {
-        try exotic.CreateUnmappedArguments(mut h, sid, &rec, buf[..], slots[..used])
+        obj = try exotic.CreateUnmappedArguments(mut h, sid, &rec, buf[..], slots[..used])
     }
     return word.EncodeObject(obj) else { fail vm.RangeError }
 }

@@ -156,7 +156,8 @@ OpenZipSources(env: mut runtime.Env, t: &runtime.Temps, count: mut u32): word.Va
 OpenKeyedSources(env: mut runtime.Env, t: &runtime.Temps, count: mut u32): word.Value {
     var sc := env.scratch.Sub() else { return runtime.InternalIn(env) }
     defer sc.Free()
-    keys := object.ReadOwnKeys(env, &sc, word.RefIndex(t.Load(&*env.vs, ZipInput))) else {
+    input := word.RefIndex(t.Load(&*env.vs, ZipInput))
+    keys := object.ReadOwnKeys(env, &sc, input) else {
         return if runtime.TermPending(&*env) { word.Term } else { word.Exc }
     }
     if !object.RootNames(env, &keys, t, ZipAllKeys) {

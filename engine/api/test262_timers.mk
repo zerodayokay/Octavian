@@ -136,8 +136,13 @@ CallTest262Timer(env: mut runtime.Env, entry: runtime.HostTimer): word.Value {
     }
     // The private payload remains pinned until the call returns. Read it without
     // any allocation or script entry between these loads and the call frame.
-    payload := word.RefIndex(runtime.GetPinnedJobRoot(&*env, entry.pin))
+    pinned := [runtime.GetPinnedJobRoot(&*env, entry.pin)]
+    t := runtime.ReserveTopWith(env, &pinned) else {
+        return word.Exc
+    }
+    defer runtime.Release(env, t)
     var heap := runtime.HeapOf(mut *env.s)
+    payload := word.RefIndex(t.Load(&*env.vs, 0))
     for i in 0..entry.argc {
         args[Cast[int](i)] = elements.GetElement(&heap, payload, i +% 1) else {
             return runtime.InternalIn(env)

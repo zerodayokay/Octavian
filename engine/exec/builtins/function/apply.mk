@@ -5,6 +5,7 @@
 // Any missing entry discards the copy before script can observe it. The generic
 // path then processes every getter, inherited index and proxy trap in order.
 
+import oct_heap.stack
 import oct_heap.word
 import oct_object.cell
 import oct_object.elements
@@ -30,8 +31,8 @@ TryArrayApply(env: mut runtime.Env, fp: u64, n: int): ?word.Value {
 // The receiver stays in argument 1 of this native. Reject dictionary elements
 // (indexed accessors) and every exotic receiver before interpreting its store.
 HasArrayWindow(env: mut runtime.Env, fp: u64, n: int): bool {
-    a := word.RefIndex(runtime.Arg(&*env, fp, 1))
     var h := runtime.HeapOf(mut *env.s)
+    a := word.RefIndex(env.vs.ReadFrameCell(fp, stack.CellArgsBase +% 1))
     if env.ss.GetShape(h.ShapeId(a)).instance_type != cell.InstanceArray ||
         !elements.IsLatticeKind(h.Kind(a)) || u64(elements.ArrayLength(&h, a)) != Cast[u64](n) {
         return false
@@ -43,8 +44,8 @@ HasArrayWindow(env: mut runtime.Env, fp: u64, n: int): bool {
 CopyAndCall(env: mut runtime.Env, fp: u64, buf: mut []word.Value): ?word.Value {
     // Mk scratch allocation never enters script. Read the current store and do
     // no allocating work between the first loaded word and CallWith.
-    a := word.RefIndex(runtime.Arg(&*env, fp, 1))
     var h := runtime.HeapOf(mut *env.s)
+    a := word.RefIndex(env.vs.ReadFrameCell(fp, stack.CellArgsBase +% 1))
     sv := elements.ReadStore(&h, a)
     for i in 0..buf.Len() {
         v := elements.ReadSlot(&h, &sv, sv.start +% Trunc[u32](Cast[u64](i))) else {

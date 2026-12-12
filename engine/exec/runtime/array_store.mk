@@ -68,19 +68,23 @@ TryAppendElement(env: mut Env, obj: u32, sid: u32, idx: u32, val: word.Value): b
     if !ProtosElementFree(&*env, obj) {
         return false
     }
-    var h := HeapOf(mut *env.s)
-    if elements.ArrayLength(&h, obj) != idx {
+    return AppendToStore(mut HeapOf(mut *env.s), obj, idx, val)
+}
+
+// No script or allocation occurs while a raw slot value and the checked view are live.
+AppendToStore(h: mut elements.ObjectHeap, obj: u32, idx: u32, val: word.Value): bool {
+    if elements.ArrayLength(&*h, obj) != idx {
         return false
     }
-    var sv := elements.ReadStore(&h, obj)
+    var sv := elements.ReadStore(&*h, obj)
     if !elements.IsLatticeKind(sv.kind) || sv.len != idx || sv.start >= sv.cap || idx >= sv.cap -% sv.start {
         return false
     }
     // WriteSlot updates the presence bitmap of a holey Int32 store and applies
     // normal overwrite barriers to all reference-bearing slots, including after shift.
-    if !elements.WriteSlot(mut h, &sv, sv.start +% idx, val, false) {
+    if !elements.WriteSlot(h, &sv, sv.start +% idx, val, false) {
         return false
     }
     length := idx +% 1
-    return elements.SetStoreLength(&h, mut sv, length) && elements.SetArrayLengthField(mut h, obj, length)
+    return elements.SetStoreLength(&*h, mut sv, length) && elements.SetArrayLengthField(h, obj, length)
 }
