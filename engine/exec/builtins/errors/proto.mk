@@ -244,9 +244,49 @@ ConstructAggregateError(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.
     return t.Load(&*env.vs, ErrObject)
 }
 
+const AggIterator: u64 = ErrCells
+const AggNext: u64 = AggIterator + 1
+const AggScratch: u64 = AggNext + 1
+const AggCells: u64 = AggScratch + 1
+const ArrayLengthLimit: u32 = 0xFFFF_FFFF
+
 /// IteratorToList(GetIterator(errors, sync)) then CreateArrayFromList, as one Array built in ErrValue of `t` from
 /// argument 0 of the frame at `fp`: no List outlives the call, and the intermediate List is unobservable.
 IterableToArray(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
+    // An isolated intrinsic fixture may have no well-known symbols.
+    if env.names.iterator == 0 {
+        return CopyArrayErrors(env, fp, t)
+    }
+    // ErrKey is available until the final definition of "errors".
+    t.Store(mut *env.vs, ErrKey, runtime.Arg(&*env, fp, 0))
+    iter := runtime.GetIterator(env, t, ErrKey, AggIterator, AggNext, AggScratch)
+    if word.IsSentinel(iter) {
+        return iter
+    }
+    if !runtime.NewListIn(env, t, ErrValue) {
+        return runtime.FailSentinel(&*env)
+    }
+    var index: u32 = 0
+    for {
+        // Abrupt IteratorStepValue completions propagate without closing.
+        step := runtime.IteratorStepValue(env, t, AggIterator, AggNext, ErrKey, AggScratch)
+        match step {
+            .Done { return t.Load(&*env.vs, ErrValue) }
+            .Throw { return word.Exc }
+            .Term { return word.Term }
+            .Value {}
+        }
+        if index == ArrayLengthLimit {
+            return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Invalid array length")
+        }
+        if !runtime.SetItemIn(env, t, ErrValue, index, t.Load(&*env.vs, ErrKey)) {
+            return runtime.FailSentinel(&*env)
+        }
+        index += 1
+    }
+}
+
+CopyArrayErrors(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     n := object.IterableArrayLength(env, runtime.Arg(&*env, fp, 0)) else {
         return word.Exc
     }
@@ -291,7 +331,7 @@ export CaptureStackTraceNative(env: mut runtime.Env, fp: u64): word.Value {
 
 /// The native of AggregateError.
 export AggregateErrorNative(env: mut runtime.Env, fp: u64): word.Value {
-    t := runtime.Reserve(env, fp, 3, ErrCells) else {
+    t := runtime.Reserve(env, fp, 3, AggCells) else {
         return word.Exc
     }
     defer runtime.Release(env, t)

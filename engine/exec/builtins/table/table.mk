@@ -232,7 +232,7 @@ SymUnscopables(holder: realm.IntrinsicId, sym: oct_sym.WellKnownId, attrs: u8, n
     return PropRow(holder: holder, prop: Prop(key: PropKey.Symbol(id: sym), attrs: attrs, value: PropValue.Unscopables(names: names)))
 }
 
-/// The 13 property names of `Array.prototype[Symbol.unscopables]` (ECMA-262 23.1.3.39).
+/// The property names of `Array.prototype[Symbol.unscopables]` (ECMA-262 23.1.3.39).
 export const ArrayUnscopablesNames: []str = [
     "at",
     "copyWithin",
@@ -246,6 +246,9 @@ export const ArrayUnscopablesNames: []str = [
     "flatMap",
     "includes",
     "keys",
+    "toReversed",
+    "toSorted",
+    "toSpliced",
     "values",
 ]
 

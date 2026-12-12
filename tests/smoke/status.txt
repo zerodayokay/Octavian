@@ -37,6 +37,8 @@ promise_jobs pass
 error_stack pass
 bigint pass
 regexp pass
+descriptor_lists pass
+builtin_abrupt pass
 regexp_history pass
 map pass
 set pass

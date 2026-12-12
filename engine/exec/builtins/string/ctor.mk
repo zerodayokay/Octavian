@@ -148,7 +148,11 @@ RawSteps(env: mut runtime.Env, r: &Rooted, argc: u32): word.Value {
     }
     r.Store(mut *env.vs, RawLiterals, literals)
     // 4. Let literalCount be ? LengthOfArrayLike(literals).
-    count_w := runtime.ToLength(env, runtime.GenericGetNamed(env, r.Load(&*env.vs, RawLiterals), env.names.length))
+    length := runtime.GenericGetNamed(env, r.Load(&*env.vs, RawLiterals), env.names.length)
+    if word.IsSentinel(length) {
+        return length
+    }
+    count_w := runtime.ToLength(env, length)
     if word.IsSentinel(count_w) {
         return count_w
     }

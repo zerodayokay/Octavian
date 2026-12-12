@@ -131,10 +131,6 @@ export AllocateArrayBuffer(
     if has_max && byte_len > max_byte_len {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "ArrayBuffer byteLength exceeds maxByteLength")
     }
-    effective_max := if has_max { max_byte_len } else { byte_len }
-    if byte_len > MaxBufferBytes || effective_max > MaxBufferBytes {
-        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "ArrayBuffer allocation failed: byte length exceeds limit")
-    }
     // 3. Let obj be ? OrdinaryCreateFromConstructor(constructor, "%ArrayBuffer.prototype%", slots).
     proto := runtime.IntrinsicConstructorPrototype(env, t.Load(&*env.vs, ctor_slot), realm.IntrinsicId.ArrayBuffer, realm.IntrinsicId.ArrayBufferProto)
     if word.IsSentinel(proto) {
@@ -145,6 +141,12 @@ export AllocateArrayBuffer(
         return runtime.FailSentinel(&*env)
     }
     // 4-8. Initialize [[ArrayBufferByteLength]], [[ArrayBufferMaxByteLength]], OffBufferExt = 0, and zeroed [[ArrayBufferData]].
+    // The implementation's storage limit is checked after the observable
+    // prototype lookup, unlike the explicit maxByteLength constraint.
+    effective_max := if has_max { max_byte_len } else { byte_len }
+    if effective_max > MaxBufferBytes {
+        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "ArrayBuffer allocation failed: byte length exceeds limit")
+    }
     meta := PackBufferMeta(byte_len, effective_max, false, has_max)
     ab_idx := word.RefIndex(t.Load(&*env.vs, out_slot))
     if !WriteBufferMeta(&*env, ab_idx, meta) || !WriteBufferExt(&*env, ab_idx, 0) {
