@@ -23,6 +23,12 @@ For a named entry, call `Inside.ModulePending(id)` after the checkpoint. A true 
 
 For an anonymous module, `Inside.EvalModuleAsync` returns a promise for its namespace. `Inside.DynamicImport` returns the same kind of result for a specifier resolved by the host.
 
+### When a continuation hits the stack limit
+
+A call to `next()` can reach the engine with enough stack for the method but too little for the generator body. If the body hasn't resumed, the caller can try again after unwinding. For an async generator the refused request rejects with `RangeError`.
+
+A job that has already taken a suspended `await` off the queue cannot retry it. If the frame won't fit, the engine rejects the pending promise, closes the generator and settles the remaining requests in order. The [host regression test](../engine/api/tests_await_depth.mk) exercises both an async function and a generator with a second request waiting.
+
 ## Load from C
 
 In ABI 2, `oct_eval_module` takes source and `oct_import_module` takes a specifier. Both return a promise through their output parameter on success. Check the call's status first. A syntax error in source can return `OCT_THROWN` before there is a promise to inspect.

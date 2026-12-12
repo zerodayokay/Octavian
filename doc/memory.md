@@ -49,6 +49,17 @@ A host root keeps a value **reachable**. The collector can update the root when 
 
 Use the handle and lifetime rules for your host language, [Mk](./embedding-mk.md) or [C](./embedding-c.md). Release roots when you finish with them. A rooted closure can also keep an entire captured object graph alive.
 
+## What survives a yield
+
+Suppose an async generator yields an order and pauses. Its caller can request the next ten orders before the first promise settles. The collector now needs to find two different sets of values.
+
+- The [saved frame](../engine/exec/runtime/generator_frame.mk) holds the arguments and registers the generator will need when it resumes. The compiler records which registers are live at each suspension point.
+- The [request queue](../engine/exec/runtime/async_queue.mk) holds the arguments and promises for pending calls to `next()`, `throw()` and `return()`. A request can outlive the body of the generator.
+
+The collector follows a separate reference to each list. When the body finishes, the engine can release its frame even if a caller still holds the generator. A small queue can stay attached for reuse. After a burst grows the queue past four slots, draining the last request drops that larger allocation.
+
+The [queue lifetime test](../tests/smoke/queue_lifetime.js) forces a collection while the generator is suspended and again after it finishes. The [stream measurements](./benchmarks.md#pending-reads) show the cost of keeping more requests in flight.
+
 ## When memory stays high
 
 A program can finish a large batch and keep a large process working set. Check three different things before calling it a leak.
