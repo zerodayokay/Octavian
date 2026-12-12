@@ -344,6 +344,35 @@ export ShapeRef.LookupView(&self): ShapeLookupView {
     )
 }
 
+/// The layout and flags in the first atomic word of a ShapeRecord.
+/// Use Record for the prototype, realm or descriptor pointers.
+export struct ShapeHeader {
+    export instance_type: u16
+    export flags: u16
+    export inline_cap: u8
+    export internal_words: u8
+    export prop_count: u16
+}
+
+/// As with ShapeRecord, the invalid slot has no instance type.
+export ShapeHeader.IsValid(&self): bool {
+    return self.instance_type != 0
+}
+
+/// Read a masked shape's layout with one load. Like LookupView this
+/// reads the immutable fields after publication and retains no pointer.
+export ShapeRef.Header(&self): ShapeHeader {
+    // relaxed; as LoadRecord
+    w := RecordWord(self.slot, 0).Load(atomic.Relaxed)
+    return ShapeHeader(
+        instance_type: Trunc[u16](w >> (Cast[u64](OffRecInstanceType) << 3)),
+        flags: Trunc[u16](w >> (Cast[u64](OffRecFlags) << 3)),
+        inline_cap: Trunc[u8](w >> (Cast[u64](OffRecInlineCap) << 3)),
+        internal_words: Trunc[u8](w >> (Cast[u64](OffRecInternalWords) << 3)),
+        prop_count: Trunc[u16](w >> (Cast[u64](OffRecPropCount) << 3)),
+    )
+}
+
 /// What an own-property lookup reads of a shape record: its flags, its descriptor count n and its descriptors (S13).
 export struct ShapeLookupView {
     export flags: u16
@@ -357,6 +386,9 @@ export ShapeRecord.LookupView(&self): ShapeLookupView {
 }
 
 const OffRecPrototype: int = mem.OffsetOf[ShapeRecord]("prototype")
+const OffRecInstanceType: int = mem.OffsetOf[ShapeRecord]("instance_type")
+const OffRecInlineCap: int = mem.OffsetOf[ShapeRecord]("inline_cap")
+const OffRecInternalWords: int = mem.OffsetOf[ShapeRecord]("internal_words")
 const OffRecFlags: int = mem.OffsetOf[ShapeRecord]("flags")
 const OffRecPropCount: int = mem.OffsetOf[ShapeRecord]("prop_count")
 const OffRecDescriptors: int = mem.OffsetOf[ShapeRecord]("descriptors")
