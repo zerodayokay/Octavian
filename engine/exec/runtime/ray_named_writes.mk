@@ -129,7 +129,7 @@ RaySetPropertyHit(env: mut Env, fn_index: u32, pc: u32, obj_val: word.Value, val
             if !stored || !env.s.bt.CellStoreShapeId(env.s.c, obj, cage.ObjectHeaderBytes, e.target_shape_id) {
                 return false
             }
-            prop_count := env.ss.Table().Ref(e.target_shape_id).PropertyCount()
+            prop_count := env.ss.Table().Ref(e.target_shape_id).Header().prop_count
             ObserveSlackProps(mut *env.jobs, prop_count)
             env.jobs.ray_ic.prop_hits = env.jobs.ray_ic.prop_hits +% 1
             return true
@@ -393,7 +393,7 @@ export RayEnvOps.FastDefineNamedHit(env: mut Env, fn_index: u32, pc: u32, obj_va
             !env.s.bt.CellStoreShapeId(env.s.c, obj, cage.ObjectHeaderBytes, e.target_shape_id) {
             return false
         }
-        ObserveSlackProps(mut *env.jobs, env.ss.Table().Ref(e.target_shape_id).PropertyCount())
+        ObserveSlackProps(mut *env.jobs, env.ss.Table().Ref(e.target_shape_id).Header().prop_count)
         env.jobs.ray_ic.prop_hits = env.jobs.ray_ic.prop_hits +% 1
         return true
     }

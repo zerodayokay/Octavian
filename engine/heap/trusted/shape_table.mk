@@ -323,13 +323,6 @@ export ShapeRef.PrototypeWord(&self): u64 {
     return RecordWord(self.slot, OffRecPrototype >> 3).Load(atomic.Relaxed)
 }
 
-/// The count used by the constructor's inline slack tracker.
-export ShapeRef.PropertyCount(&self): u16 {
-    // relaxed; same immutable field as LookupView
-    w := RecordWord(self.slot, 0).Load(atomic.Relaxed)
-    return Trunc[u16](w >> (Cast[u64](OffRecPropCount) << 3))
-}
-
 /// The three fields an own-property lookup reads (S13, S14), by two relaxed word loads instead of the whole record:
 /// the hot path stays one masked address and its field loads (trusted-tables Q2-T).
 export ShapeRef.LookupView(&self): ShapeLookupView {

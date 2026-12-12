@@ -42,7 +42,7 @@ test "shape table: masked ids, free to the invalid shape, growth by block, one-l
         id1 := st.AllocShape(record).Must()
         Assert(id1 == 256 && id1 == FirstDynamicShapeId && st.Get(id1).IsValid() && st.Get(id1).prototype == 1)
         Assert(st.Ref(id1).PrototypeWord() == st.Get(id1).prototype)
-        Assert(st.Ref(id1).PropertyCount() == st.Get(id1).prop_count)
+        Assert(st.Ref(id1).Header().prop_count == st.Get(id1).prop_count)
         Assert(st.CommittedLen() == 512)
 
         // An id past the committed size reads the entry it masks to, and never touches an uncommitted page.
