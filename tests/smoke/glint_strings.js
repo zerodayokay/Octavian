@@ -61,4 +61,21 @@ try {
     Object.defineProperty(String.prototype, "charCodeAt", descriptor);
 }
 check(code("abc", 1), 98);
+function compare(a, b, expected) {
+    check(a === b, expected);
+    check(a !== b, !expected);
+}
+for (let i = 0; i < 512; ++i) {
+    const dynamic = String.fromCharCode(97 + (i & 1), 98);
+    compare(dynamic, "ab", (i & 1) === 0);
+    compare(dynamic, "aa", false);
+    compare(dynamic, "abc", false);
+    compare(dynamic, dynamic, true);
+    compare("ab", "bb", false);
+    compare("ab", new String("ab"), false);
+    compare("ab", 12, false);
+    compare("12", 12, false);
+    compare("\uD83D\uDE03", String.fromCharCode(0xD83D, 0xDE03), true);
+    compare("\uD83D", String.fromCharCode(0xDE03), false);
+}
 print("string reads ok");

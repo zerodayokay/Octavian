@@ -267,10 +267,10 @@ test "layout code-table, tier-budget, image, IC entry and stub record offsets" {
 test "layout realm record offsets are pinned, the header is disp8 and the intrinsics fit the record (L-410 Q2, RL1)" {
     Assert(RealmDepsBase == 0 && RealmIndex == 8 && RealmPrimary == 16 && RealmSubspaceBase == 24)
     Assert(RealmSubspaceMask == 32 && RealmCellsBase == 40 && RealmCellsMask == 48)
-    Assert(RealmGlobalDict == 56 && RealmScriptScope == 64 && RealmIntrinsics == 128 && RealmIntrinsicBytes == 8)
+    Assert(RealmGlobalDict == 56 && RealmScriptScope == 64 && RealmProtoVersion == 72 && RealmIntrinsics == 128 && RealmIntrinsicBytes == 8)
     // 3.9's dependency test is two disp8 loads: `[r15 + CxRealm]`, then `[rax + RealmDepsBase]`.
-    header: [9]int = [RealmDepsBase, RealmIndex, RealmPrimary, RealmSubspaceBase, RealmSubspaceMask, RealmCellsBase,
-        RealmCellsMask, RealmGlobalDict, RealmScriptScope]
+    header: [10]int = [RealmDepsBase, RealmIndex, RealmPrimary, RealmSubspaceBase, RealmSubspaceMask, RealmCellsBase,
+        RealmCellsMask, RealmGlobalDict, RealmScriptScope, RealmProtoVersion]
     for d in header {
         Assert(FitsDisp8(d))
     }

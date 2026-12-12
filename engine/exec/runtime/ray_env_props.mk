@@ -214,19 +214,25 @@ WalkGuardedProtos(env: &Env, recv_sid: u32, hops: int, proto_shapes: &[ic.MaxRay
     return some(holder)
 }
 
-// A cached absence is valid only while every link is unchanged. For a
-// single, same-realm intrinsic ending at null, the holder shape proves
-// the entire chain. The realm's current intrinsic is always read anew.
+// A shape fixes the prototype link. When the last link is a same-realm
+// intrinsic ending at null, guard its current shape and, for a two-hop
+// chain, the shape of the direct prototype that names it.
 VerifyAbsentProtoChain(env: &Env, sid: u32, e: &ic.PropIcEntry): bool {
     n := Cast[int](e.chain_len)
     if n == 0 { return env.ss.Table().Ref(sid).PrototypeWord() == realm.ProtoNull }
-    if n == 1 && e.proto_intrinsic != 0 {
+    if (n == 1 || n == 2) && e.proto_intrinsic != 0 {
+        cells := env.s.Cells()
+        if n == 2 {
+            direct := env.ss.Table().Ref(sid).PrototypeWord()
+            if !realm.IsObjectProto(direct) { return false }
+            first := cells.bt.ReadCell(cells.c, word.RefIndex(direct), cage.ObjectHeaderBytes) else { return false }
+            if first.U32(cage.OffShapeId) != e.proto_shapes[0] { return false }
+        }
         id := realm.IntrinsicFromIndex(u32(e.proto_intrinsic) -% 1) else { return false }
         p := env.realm.GetIntrinsic(id)
         if !word.IsObject(p) { return false }
-        cells := env.s.Cells()
         holder := cells.bt.ReadCell(cells.c, word.RefIndex(p), cage.ObjectHeaderBytes) else { return false }
-        return holder.U32(cage.OffShapeId) == e.proto_shapes[0]
+        return holder.U32(cage.OffShapeId) == e.proto_shapes[n - 1]
     }
     return ChainEndsAtNull(env, sid, n, &e.proto_shapes)
 }

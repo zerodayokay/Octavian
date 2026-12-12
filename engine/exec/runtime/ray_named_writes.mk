@@ -8,6 +8,7 @@ import ic
 import oct_front.lumen
 import oct_heap.barrier
 import oct_heap.cage
+import oct_heap.cx
 import oct_heap.word
 import oct_object.cell
 import oct_object.exotic
@@ -17,8 +18,8 @@ import oct_object.shape
 import std.runtime
 
 /// Records an observed property count against the most recent unsettled `NewObject` `SlackTracker` site.
-ObserveSlackProps(jobs: mut JobQueue, prop_count: u16) {
-    if !jobs.ray_ic.has_last_alloc {
+ObserveSlackProps(jobs: mut JobQueue, flags: u32, prop_count: u16) {
+    if (flags & cx.FlagTrackSlack) == 0 {
         return
     }
     idx := Cast[int](jobs.ray_ic.last_alloc_site)
@@ -130,7 +131,7 @@ RaySetPropertyHit(env: mut Env, fn_index: u32, pc: u32, obj_val: word.Value, val
                 return false
             }
             prop_count := env.ss.Table().Ref(e.target_shape_id).Header().prop_count
-            ObserveSlackProps(mut *env.jobs, prop_count)
+            ObserveSlackProps(mut *env.jobs, env.s.agent_cx.flags, prop_count)
             env.jobs.ray_ic.prop_hits = env.jobs.ray_ic.prop_hits +% 1
             return true
         }
@@ -230,7 +231,7 @@ TryAttachRaySetNamed(env: mut Env, fn_index: u32, pc: u32, obj_val: word.Value, 
     if after_rec.instance_type == shape.InstanceArray && atom == env.names.length {
         return
     }
-    ObserveSlackProps(mut *env.jobs, after_rec.prop_count)
+    ObserveSlackProps(mut *env.jobs, env.s.agent_cx.flags, after_rec.prop_count)
 
     // Case A: Adding a new data property (`before_sid -> after_sid` along `EdgeAddData`).
     if before_sid != 0 &&
@@ -297,9 +298,18 @@ TryAttachRaySetNamed(env: mut Env, fn_index: u32, pc: u32, obj_val: word.Value, 
                     ent.overflow_idx = loc.overflow_slot_index
                 }
                 ent.chain_len = Trunc[u8](chain_len)
-                if chain_len == 1 && cur_rec.prototype == realm.ProtoNull {
-                    if intr := realm.DecodeIntrinsicProto(before_rec.prototype) {
-                        ent.proto_intrinsic = Trunc[u16](realm.IntrinsicIndex(intr)) +% 1
+                if cur_rec.prototype == realm.ProtoNull {
+                    // Record a terminal intrinsic for an ordinary object,
+                    // or for a constructor whose direct prototype points to it.
+                    if chain_len == 1 {
+                        if intr := realm.DecodeIntrinsicProto(before_rec.prototype) {
+                            ent.proto_intrinsic = Trunc[u16](realm.IntrinsicIndex(intr)) +% 1
+                        }
+                    } else if chain_len == 2 && realm.IsObjectProto(before_rec.prototype) {
+                        link := env.ss.Table().Ref(proto_shapes[0]).PrototypeWord()
+                        if intr := realm.DecodeIntrinsicProto(link) {
+                            ent.proto_intrinsic = Trunc[u16](realm.IntrinsicIndex(intr)) +% 1
+                        }
                     }
                 }
                 ent.writable = true
@@ -431,7 +441,7 @@ export RayEnvOps.FastDefineNamedHit(env: mut Env, fn_index: u32, pc: u32, obj_va
             !env.s.bt.CellStoreShapeId(env.s.c, obj, cage.ObjectHeaderBytes, e.target_shape_id) {
             return false
         }
-        ObserveSlackProps(mut *env.jobs, env.ss.Table().Ref(e.target_shape_id).Header().prop_count)
+        ObserveSlackProps(mut *env.jobs, env.s.agent_cx.flags, env.ss.Table().Ref(e.target_shape_id).Header().prop_count)
         env.jobs.ray_ic.prop_hits = env.jobs.ray_ic.prop_hits +% 1
         return true
     }
@@ -462,7 +472,7 @@ export RayEnvOps.MissDefineNamedAtom(env: mut Env, fp: u64, fn_index: u32, pc: u
             after_sid := cells.bt.CellLoadShapeId(cells.c, obj, cage.ObjectHeaderBytes)
             after_rec := env.ss.GetShape(after_sid)
             if IsPlainRayIcShape(&after_rec) {
-                ObserveSlackProps(mut *env.jobs, after_rec.prop_count)
+                ObserveSlackProps(mut *env.jobs, env.s.agent_cx.flags, after_rec.prop_count)
                 if before_sid != 0 && before_sid != after_sid &&
                     after_rec.parent == before_sid && after_rec.transition_kind == shape.EdgeAddData &&
                     after_rec.transition_key == u64(atom) && after_rec.transition_attrs == shape.AttrDefaultData &&

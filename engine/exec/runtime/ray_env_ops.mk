@@ -615,7 +615,11 @@ export RayEnvOps.FastNewObject(env: mut Env, fn_index: u32, pc: u32): word.Value
     alloc := sites[slot].tracker.BeginAlloc()
     env.jobs.ray_ic.RecordNewObjShape(fn_index, pc, rid, alloc.root_shape)
     env.jobs.ray_ic.last_alloc_site = Trunc[u32](slot)
-    env.jobs.ray_ic.has_last_alloc = !sites[slot].tracker.IsSettled()
+    if sites[slot].tracker.IsSettled() {
+        env.s.agent_cx.flags = env.s.agent_cx.flags & ~cx.FlagTrackSlack
+    } else {
+        env.s.agent_cx.flags = env.s.agent_cx.flags | cx.FlagTrackSlack
+    }
     rec := env.ss.GetShape(alloc.root_shape)
     var h := HeapOf(mut *env.s)
     o := closure.NewObjectCell(mut h, alloc.root_shape, &rec, elements.KindPackedInt32, &closure.NoSlots) else err {

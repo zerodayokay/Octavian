@@ -105,7 +105,8 @@ test "cx defaults flags and the heap and verify hooks" {
     Assert(FlagNoCollect == 2)
     Assert(FlagReserved2 == 4)
     Assert(FlagChecking == 8)
-    Assert((FlagIntegrity | FlagNoCollect | FlagReserved2 | FlagChecking) == 0xF)
+    Assert(FlagTrackSlack == 16)
+    Assert((FlagIntegrity | FlagNoCollect | FlagReserved2 | FlagChecking | FlagTrackSlack) == 0x1F)
     Assert((FlagIntegrity & FlagNoCollect) == 0)
     Assert((FlagReserved2 & FlagChecking) == 0)
 

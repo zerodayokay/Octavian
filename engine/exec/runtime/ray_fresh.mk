@@ -5,6 +5,7 @@
 import ic
 import oct_front.spectrum.ops
 import oct_heap.cage
+import oct_heap.cx
 import oct_heap.word
 import oct_object.cell
 import oct_object.tuning
@@ -17,11 +18,10 @@ const LiteralWords: int = 1 + LiteralSlots
 
 InlineTarget(env: &Env, fn_index: u32, pc: u32, sid: u32, size: u64, field: u32): ?u32 {
     sites := env.jobs.ray_ic.props.Items()
-    if sites.Len() == 0 { return none }
-    site := &sites[InlineSlot(fn_index, pc, Trunc[u32](sites.Len() - 1))]
-    if site.count == 0 || site.megamorphic || site.fn_index != fn_index || site.pc != pc || site.realm_id != env.realm.Id() {
-        return none
-    }
+    slot := ic.LookupPropSlot(sites, fn_index, pc, env.realm.Id(), 0)
+    if slot < 0 { return none }
+    site := &sites[slot]
+    if site.megamorphic { return none }
     for i in 0..int(site.count) {
         e := &site.entries[i]
         if e.shape_id == sid && e.kind == ic.PropKindDefineInline && u64(e.cell_size) == size &&
@@ -77,7 +77,7 @@ export RayEnvOps.TryFreshLiteral(
     // The JIT consumes the shape at NewObject, before any definitions.
     env.jobs.ray_ic.RecordNewObjShape(fn_index, pc, env.realm.Id(), alloc.root_shape)
     env.jobs.ray_ic.last_alloc_site = Trunc[u32](slot)
-    env.jobs.ray_ic.has_last_alloc = false
+    env.s.agent_cx.flags = env.s.agent_cx.flags & ~cx.FlagTrackSlack
     env.jobs.ray_ic.prop_hits = env.jobs.ray_ic.prop_hits +% u64(n)
     return some((value: made, after: at))
 }

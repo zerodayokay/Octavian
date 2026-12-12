@@ -16,12 +16,13 @@ test "RL1: RealmRecord's offsets are the frozen ones, its word numbers agree, an
     Assert(mem.OffsetOf[RealmRecord]("primary") == 16 && mem.OffsetOf[RealmRecord]("subspace_base") == 24)
     Assert(mem.OffsetOf[RealmRecord]("subspace_mask") == 32 && mem.OffsetOf[RealmRecord]("cells_base") == 40)
     Assert(mem.OffsetOf[RealmRecord]("cells_mask") == 48 && mem.OffsetOf[RealmRecord]("dict_base") == 56)
-    Assert(mem.OffsetOf[RealmRecord]("scope_base") == 64 && mem.OffsetOf[RealmRecord]("reserved") == 72)
+    Assert(mem.OffsetOf[RealmRecord]("scope_base") == 64 && mem.OffsetOf[RealmRecord]("proto_version") == 72)
+    Assert(mem.OffsetOf[RealmRecord]("reserved") == 80)
     Assert(mem.OffsetOf[RealmRecord]("intrinsics") == 128)
-    words: [10]u32 = [WordDepsBase, WordIndex, WordPrimary, WordSubspaceBase, WordSubspaceMask, WordCellsBase, WordCellsMask,
-        WordDictBase, WordScopeBase, WordIntrinsic0]
-    offs: [10]int = [0, 8, 16, 24, 32, 40, 48, 56, 64, 128]
-    for i in 0..10 {
+    words: [11]u32 = [WordDepsBase, WordIndex, WordPrimary, WordSubspaceBase, WordSubspaceMask, WordCellsBase, WordCellsMask,
+        WordDictBase, WordScopeBase, WordProtoVersion, WordIntrinsic0]
+    offs: [11]int = [0, 8, 16, 24, 32, 40, 48, 56, 64, 72, 128]
+    for i in 0..11 {
         Assert(Cast[int](words[i]) * 8 == offs[i])
     }
     // Every u8 intrinsic number has its word inside the record, and the record is one power-of-two page.
@@ -55,7 +56,7 @@ test "RL1: a realm's record holds its dependency base, number, cells and intrins
     defer r1.Release()
 
     // The header: 3.9's base is the table's, its index the realm's number; dict_base & scope_base (56, 64) hold the
-    // live GlobalCellTable bases, reserved words 72..127 are zero, and intrinsics are undefined until installed.
+    // live GlobalCellTable bases, reserved words 80..127 are zero, and intrinsics are undefined until installed.
     Assert(r0.RecordAddr() != r1.RecordAddr() && r0.RecordAddr() != 0 && r0.RecordAddr() % 4096 == 0)
     Assert(r0.RecordWord(0) == r0.Active().deps.BaseAddr() && r1.RecordWord(0) == r1.Active().deps.BaseAddr())
     Assert(r0.RecordWord(8) == 1 && r1.RecordWord(8) == 7)
@@ -64,7 +65,10 @@ test "RL1: a realm's record holds its dependency base, number, cells and intrins
     Assert(r0.RecordWord(64) == r0.ScriptScopeBaseAddr() && r0.RecordWord(64) != 0)
     Assert(r1.RecordWord(56) == r1.GlobalDictBaseAddr() && r1.RecordWord(56) != r0.RecordWord(56))
     Assert(r1.RecordWord(64) == r1.ScriptScopeBaseAddr() && r1.RecordWord(64) != r0.RecordWord(64))
-    var w := 72
+    Assert(r0.RecordWord(72) == 1 && r1.RecordWord(72) == 1)
+    _ = r0.InvalidateProtoChain(0)
+    Assert(r0.RecordWord(72) == 2 && r0.ProtoVersion() == 2 && r1.RecordWord(72) == 1)
+    var w := 80
     for w < 128 {
         Assert(r0.RecordWord(w) == 0)
         w += 8

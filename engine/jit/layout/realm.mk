@@ -1,5 +1,5 @@
 // Why: Exports byte offsets of `realm.RealmRecord` fields addressed through `cx.realm` in generated code.
-// What: `RealmDepsBase`, `RealmIndex`, `RealmPrimary`, `RealmSubspaceBase`, `RealmSubspaceMask`, `RealmCellsBase`, `RealmCellsMask`, `RealmGlobalDict`, `RealmScriptScope`, `RealmIntrinsics`, and `RealmIntrinsicBytes`.
+// What: `RealmDepsBase`, `RealmIndex`, `RealmPrimary`, `RealmSubspaceBase`, `RealmSubspaceMask`, `RealmCellsBase`, `RealmCellsMask`, `RealmGlobalDict`, `RealmScriptScope`, `RealmProtoVersion`, `RealmIntrinsics`, and `RealmIntrinsicBytes`.
 // How: Uses `mem.OffsetOf` over `oct_object.realm.RealmRecord`, keeping header fields within the `disp8` range while placing the intrinsics array at offset 128.
 
 import oct_heap.word
@@ -32,6 +32,9 @@ export const RealmGlobalDict: int = mem.OffsetOf[realm.RealmRecord]("dict_base")
 
 /// The script scope cells' base: 0, likewise.
 export const RealmScriptScope: int = mem.OffsetOf[realm.RealmRecord]("scope_base")
+
+/// Version invalidating cached prototype transitions in the current realm.
+export const RealmProtoVersion: int = mem.OffsetOf[realm.RealmRecord]("proto_version")
 
 /// The realm's intrinsic table: intrinsic n's value word is at RealmIntrinsics + RealmIntrinsicBytes * n.
 export const RealmIntrinsics: int = mem.OffsetOf[realm.RealmRecord]("intrinsics")

@@ -299,7 +299,6 @@ export view struct RayIcCache {
     export inline_calls: u64
     export inline_returns: u64
     export last_alloc_site: u32
-    export has_last_alloc: bool
     /// Sites the Property IC table gets when first probed: a power of two from
     /// `MinPropIcCap` to `PropIcCap`. Every reader masks with the table's own length.
     export prop_cap: int
@@ -323,7 +322,6 @@ export RayIcCache.New(a: &Arena): RayIcCache from a {
         inline_calls: 0,
         inline_returns: 0,
         last_alloc_site: 0,
-        has_last_alloc: false,
         prop_cap: PropIcCap,
     )
 }

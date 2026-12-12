@@ -18,6 +18,9 @@ export const FlagReserved2: u32 = 1 << 2
 /// Bit 3 of Cx.flags: checking bins bit enabling force_tier and tier_roulette checks .
 export const FlagChecking: u32 = 1 << 3
 
+/// The latest object allocation site still needs property-count feedback.
+export const FlagTrackSlack: u32 = 1 << 4
+
 /// Upward heap hooks filled by octavian (and oct_capi for trace_c_host) at cluster creation .
 /// Every entry signature uses only plain words and an opaque context word so layers from
 /// oct_heap.trusted upward call through it without importing higher layers.
@@ -494,7 +497,7 @@ export struct Cx {
     export mega_prop_table: uint
     /// Offset 176: 32-bit agent slot index (, CT4.5).
     export agent_id: u32
-    /// Offset 180: agent flags (bit 0 integrity, bit 1 no-collect, bit 2 reserved 0, bit 3 checking, ).
+    /// Offset 180: agent flags (bit 0 integrity, bit 1 no-collect, bit 2 reserved 0, bit 3 checking, bit 4 tracking slack).
     export flags: u32
     /// Offset 184: checking bins stress-mode bitmask read on slow paths only .
     export stress: u32
