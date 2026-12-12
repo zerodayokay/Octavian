@@ -85,6 +85,13 @@ PropertyOrdinal(holder: realm.IntrinsicId, name: str, getter: bool): ?u32 {
 
 /// The getter of a symbol-keyed accessor, using the installer's row order.
 export NativeOrdinalOfSymbolGetter(holder: realm.IntrinsicId, symbol: oct_sym.WellKnownId): ?u32 {
+    return SymbolOrdinal(holder, symbol, true)
+}
+
+/// Location of the unbound, self-returning iterator method in the native table.
+export const IteratorSelfOrdinal: u32 = SymbolOrdinal(realm.IntrinsicId.IteratorProto, oct_sym.WellKnownId.Iterator, false).Must() fuel 4_000_000
+
+SymbolOrdinal(holder: realm.IntrinsicId, symbol: oct_sym.WellKnownId, getter: bool): ?u32 {
     var n := FunctionIntrinsicCount()
     for row in Props {
         if row.holder == holder {
@@ -92,7 +99,8 @@ export NativeOrdinalOfSymbolGetter(holder: realm.IntrinsicId, symbol: oct_sym.We
                 .Symbol(id) {
                     if id == symbol {
                         return match row.prop.value {
-                            .Accessor(get, set: _) { if get.IsSome() { some(n) } else { none } }
+                            .Method(call: _, length: _, polls: _) { if getter { none } else { some(n) } }
+                            .Accessor(get, set: _) { if getter && get.IsSome() { some(n) } else { none } }
                             _ { none }
                         }
                     }

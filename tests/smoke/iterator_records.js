@@ -94,4 +94,46 @@ wrong.next = prices.keys().next;
 let threw = false;
 try { [...wrong]; } catch (e) { threw = e instanceof TypeError; }
 check(threw, "borrowed incompatible native");
+// Warm one opening site, then change data properties without changing
+// their attributes. A new loop must see both the current symbol method
+// and the current next, while a loop already in progress keeps its next.
+function collect(it) {
+    let code = 0;
+    for (const x of it) code = code * 10 + x;
+    return code;
+}
+const stream = new Map([[1, 2], [3, 4]]);
+for (let i = 0; i < 4096; ++i) check(collect(stream.values()) === 24, "warm open");
+const mapIter = Object.getPrototypeOf(stream.values());
+const shared = Object.getPrototypeOf(mapIter);
+const oldSelf = shared[Symbol.iterator];
+const oldNext = mapIter.next;
+let symbolCalls = 0, nextCalls = 0;
+shared[Symbol.iterator] = function () {
+    ++symbolCalls;
+    return [9].values();
+};
+check(collect(stream.values()) === 9 && symbolCalls === 1, "replaced iterator symbol");
+shared[Symbol.iterator] = oldSelf;
+mapIter.next = function () {
+    mapIter.next = oldNext;
+    ++nextCalls;
+    return oldNext.call(this);
+};
+check(collect(stream.values()) === 24 && nextCalls === 3, "captured prototype method");
+let lookups = "";
+Object.defineProperty(mapIter, Symbol.iterator, {
+    configurable: true,
+    get() {
+        lookups += "i";
+        return function () { lookups += "s"; return this; };
+    }
+});
+Object.defineProperty(mapIter, "next", {
+    configurable: true,
+    get() { lookups += "n"; return oldNext; }
+});
+check(collect(stream.values()) === 24 && lookups === "isn", "open getter order");
+delete mapIter[Symbol.iterator];
+Object.defineProperty(mapIter, "next", {value: oldNext, writable: true, configurable: true});
 print("iterator records ok");

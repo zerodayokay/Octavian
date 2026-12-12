@@ -8,14 +8,17 @@ import oct_object.closure
 
 /// GetIterator at a native call site. The protocol is identical to Ray's,
 /// including when next is looked up and what is rooted across its getter.
-export OpenIteratorPair(env: mut Env, input: word.Value): word.Value {
+export OpenIteratorPair(env: mut Env, input: word.Value, self_ordinal: u32): word.Value {
     t := ReserveTopWith(env, &[input, word.Undefined, word.Undefined, word.Undefined]) else {
         return word.Exc
     }
     defer Release(env, t)
-    r := GetIterator(env, &t, 0, 1, 2, 3)
-    if word.IsSentinel(r) {
-        return r
+    if next := DirectIteratorNext(&*env, t.Load(&*env.vs, 0), self_ordinal) {
+        t.Store(mut *env.vs, 1, t.Load(&*env.vs, 0))
+        t.Store(mut *env.vs, 2, next)
+    } else {
+        r := GetIterator(env, &t, 0, 1, 2, 3)
+        if word.IsSentinel(r) { return r }
     }
     var h := HeapOf(mut *env.s)
     size := closure.CaptureListBytes(2)

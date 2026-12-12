@@ -3,6 +3,7 @@
 // How: Temporarily promote arguments-only frames and pin any overwritten arguments.
 // Restore their layout after the runtime operation, including on exceptional exit.
 
+import oct_exec.builtins.table
 import oct_exec.runtime
 import oct_front.lumen
 import oct_front.spectrum.ops
@@ -249,7 +250,7 @@ HeliosIteratorOp(env: mut runtime.Env, op: ops.Op, pc: u32, args: []word.Value):
     defer { env.s.agent_cx.lumen_pc = old_pc }
     match op {
         .GetIterator {
-            if args.Len() == 1 { return runtime.OpenIteratorPair(env, args[0]) }
+            if args.Len() == 1 { return runtime.OpenIteratorPair(env, args[0], table.IteratorSelfOrdinal) }
         }
         .IterNext {
             if args.Len() == 3 { return runtime.NativeIteratorStep(env, args) }
