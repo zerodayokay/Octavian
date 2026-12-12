@@ -295,6 +295,13 @@ test "BR6: a carded store is dirtied per line, keeps its barrier, is scanned by 
         Assert(bctx.ScanRemembered(&c, &bt, mut seen) == 1 && seen.ranges.Len() == 2)
         Assert(seen.ranges.Items()[0] == 0 && seen.ranges.Items()[1] == 3 * CardLineBytes)
         seen.ranges.Clear()
+        // The same unaligned run as a repeated fill needs the first
+        // and last partial lines too.
+        Assert(FinishFill(&c, mut bt, mut bctx, mut agent_cx, big, BigSize, off, count, true))
+        Assert(bctx.ScanRemembered(&c, &bt, mut seen) == 1 && seen.ranges.Len() == 2)
+        Assert(seen.ranges.Items()[0] == 0 && seen.ranges.Items()[1] == 3 * CardLineBytes)
+        seen.ranges.Clear()
+        Assert(!FinishFill(&c, mut bt, mut bctx, mut agent_cx, big, BigSize, off, count, false))
         Assert(!FinishRange(&c, mut bt, mut bctx, mut agent_cx, big, BigSize, off, count, false))
         Assert(!FinishRange(&c, mut bt, mut bctx, mut agent_cx, big, BigSize, BigSize, 1, true))
         Assert(bctx.ScanRemembered(&c, &bt, mut seen) == 1 && seen.ranges.Len() == 0)

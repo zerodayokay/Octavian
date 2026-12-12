@@ -19,6 +19,22 @@ export FinishRange(
     c: &cage.Cage, bt: mut trusted.BlockTable, bctx: mut BarrierContext, agent_cx: mut cx.Cx,
     obj_idx: u32, obj_size: u64, off: u64, count: u64, ref32: bool,
 ): bool {
+    return FinishSlots(c, mut *bt, mut *bctx, mut *agent_cx, obj_idx, obj_size, off, count, ref32, false)
+}
+
+/// Finish a range written with a single repeated reference. Candidates
+/// and public holders still require the ordinary per-field checks.
+export FinishFill(
+    c: &cage.Cage, bt: mut trusted.BlockTable, bctx: mut BarrierContext, agent_cx: mut cx.Cx,
+    obj_idx: u32, obj_size: u64, off: u64, count: u64, ref32: bool,
+): bool {
+    return FinishSlots(c, mut *bt, mut *bctx, mut *agent_cx, obj_idx, obj_size, off, count, ref32, true)
+}
+
+FinishSlots(
+    c: &cage.Cage, bt: mut trusted.BlockTable, bctx: mut BarrierContext, agent_cx: mut cx.Cx,
+    obj_idx: u32, obj_size: u64, off: u64, count: u64, ref32: bool, repeated: bool,
+): bool {
     width := if ref32 { RefSlotBytes } else { ValueSlotBytes }
     if off < cage.CellHeaderBytes || off % width != 0 || off > obj_size || count > (obj_size - off) / width {
         return false
@@ -53,6 +69,18 @@ export FinishRange(
             cached = ref.stable
             young = ref.young
             last_block = block
+        }
+        if repeated && cached {
+            if young {
+                saw_nursery = true
+                limit := off +% count *% width
+                var line := off
+                for carded && line < limit {
+                    carded = bctx.cards.Dirty(obj_idx, obj_size, line)
+                    line = (line / CardLineBytes +% 1) *% CardLineBytes
+                }
+            }
+            break
         }
         if !young { continue }
         saw_nursery = true

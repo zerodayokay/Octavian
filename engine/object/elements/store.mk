@@ -4,7 +4,6 @@
 
 import oct_base.bits
 import oct_heap.cage
-import oct_heap.halo
 import oct_heap.trusted
 import oct_heap.word
 import oct_platform.vm
@@ -273,12 +272,9 @@ export NewLatticeStore(h: mut ObjectHeap, k: u8, cap: u32, len: u32, start: u32)
         fail vm.RangeError
     }
     if k == KindHoleyInt32 {
-        var w: u32 = 0
-        for w < ((cap +% 31) >> 5) {
-            if !h.StoreRaw32(idx, size, BitmapWordOffset(cap, w << 5), 0) {
-                fail vm.RangeError
-            }
-            w = w +% 1
+        words := (cap +% (PresenceBits - 1)) / PresenceBits
+        if words > 0 && !h.bt.FillRaw32Slots(h.c, idx, size, BitmapWordOffset(cap, 0), words, 0) {
+            fail vm.RangeError
         }
     }
     if !InitHoles(h, &sv, 0, start) || !InitHoles(h, &sv, Trunc[u32](end), cap) {
@@ -313,7 +309,8 @@ SetStoreWindow(h: &ObjectHeap, sv: mut StoreView, start: u32, len: u32): bool {
 /// by value, writing each destination slot once: E5's conversions are ReadSlot's boxing followed by WriteSlot's
 /// encoding (Int32 to Double exactly; Double, Int32 and Ref32 into Any boxed), and a hole becomes the destination's.
 CopyElementsAt(h: mut ObjectHeap, src: &StoreView, dst: &StoreView, n: u32, at: u32): vm.Error!void {
-    if CopySameKindNursery(&*h, src, dst, n, at) || ExpandSlots(h, src, dst, n, at) {
+    if (src.kind == dst.kind && src.kind != KindHoleyInt32 && CopyPayload(h, src, dst, 0, at, n)) ||
+        ExpandSlots(h, src, dst, n, at) {
         return
     }
     var i: u32 = 0
@@ -330,26 +327,6 @@ CopyElementsAt(h: mut ObjectHeap, src: &StoreView, dst: &StoreView, n: u32, at: 
         }
         i = i +% 1
     }
-}
-
-/// `CopyElementsAt`'s bulk form for a store growing within its kind (an append past capacity copied each
-/// slot with its own HV4 check): when `dst` has `src`'s kind (not holey Int32, whose presence bitmap is laid out by
-/// capacity) and lies in the nursery, every per-slot write above is a plain store of the slot's bytes (a hole is the
-/// same bytes in both stores; `InitValue` and `InitRef32` take no barrier for a nursery cell, BR4; a stored double is
-/// already canonical, so `DoubleBits` keeps it), so one checked span read and one checked span write copy them all,
-/// each from and to the slots its store's window names (`SlotOf`, which counts from the store's `start`).
-/// False, having written nothing, for any other case, which the per-slot loop then copies.
-CopySameKindNursery(h: &ObjectHeap, src: &StoreView, dst: &StoreView, n: u32, at: u32): bool {
-    if n == 0 || src.kind != dst.kind || src.kind == KindHoleyInt32 || !IsLatticeKind(src.kind) ||
-        src.idx == 0 || !halo.IndexInNursery(&*h.bt, dst.idx) {
-        return false
-    }
-    c := CellOf(src.kind)
-    bytes := h.bt.CellBytes(h.c, src.idx, src.size, SlotOffset(c, SlotOf(src, 0)), SlotWidth(c) *% u64(n)) else {
-        return false
-    }
-    // Element `at` of `dst` is slot `dst.start + at` (E11: an unshift's new store opens a front gap).
-    return h.bt.CellWriteBytes(h.c, dst.idx, dst.size, SlotOffset(c, SlotOf(dst, at)), bytes)
 }
 
 /// Replaces `obj`'s store by a fresh one of kind `k` and capacity `cap`, start 0, holding its first `keep <= sv.len`

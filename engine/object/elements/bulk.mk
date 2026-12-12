@@ -56,7 +56,9 @@ export FillSlots(h: mut ObjectHeap, sv: &StoreView, first: u32, end: u32, v: wor
         } else {
             h.bt.FillRaw32Slots(h.c, sv.idx, sv.size, off, count, word.RefIndex(v))
         }
-        return filled && FinishSlots(h, sv, off, count)
+        if !filled || !word.IsReference(v) { return filled }
+        return barrier.FinishFill(h.c, mut *h.bt, mut *h.bctx, mut *h.agent_cx,
+            sv.idx, sv.size, off, u64(count), c == CellRef32)
     }
     for i in first..end {
         if !WriteSlot(h, sv, i, v, false) { return false }
@@ -73,16 +75,26 @@ export CopyDenseRange(h: mut ObjectHeap, src: &StoreView, dst: &StoreView, first
         !IsLatticeKind(src.kind) || !IsLatticeKind(dst.kind) || IsHoley(dst.kind) {
         return false
     }
+    return CopyPayload(h, src, dst, first, first, end - first)
+}
+
+// Same-width slots use identical encodings in packed and holey stores.
+// Callers prove the destination does not require a presence bitmap and
+// that any holes are permitted. The new store is still unpublished.
+CopyPayload(h: mut ObjectHeap, src: &StoreView, dst: &StoreView, first: u32, at: u32, n: u32): bool {
     c := CellOf(src.kind)
-    if c != CellOf(dst.kind) || (h.agent_cx.stress & barrier.StressBarrierSlow) != 0 {
+    if n == 0 || src.idx == 0 || src.idx == dst.idx || !IsLatticeKind(src.kind) || !IsLatticeKind(dst.kind) ||
+        c != CellOf(dst.kind) || dst.kind == KindHoleyInt32 || (h.agent_cx.stress & barrier.StressBarrierSlow) != 0 ||
+        first > src.len || n > src.len -% first || src.start > src.cap || src.len > src.cap -% src.start ||
+        dst.start > dst.cap || at > dst.cap -% dst.start || n > dst.cap -% dst.start -% at {
         return false
     }
     off := SlotOffset(c, SlotOf(src, first))
-    count := SlotWidth(c) *% u64(end - first)
+    count := SlotWidth(c) *% u64(n)
     bytes := h.bt.CellBytes(h.c, src.idx, src.size, off, count) else { return false }
-    at := SlotOffset(c, first)
-    if !h.bt.CellWriteBytes(h.c, dst.idx, dst.size, at, bytes) { return false }
-    return (c != CellAny && c != CellRef32) || FinishSlots(h, dst, at, end - first)
+    target := SlotOffset(c, SlotOf(dst, at))
+    if !h.bt.CellWriteBytes(h.c, dst.idx, dst.size, target, bytes) { return false }
+    return (c != CellAny && c != CellRef32) || FinishSlots(h, dst, target, n)
 }
 
 // A two KiB scratch window confines initialization to the current stack
@@ -95,7 +107,8 @@ const ExpandBatch: int = 256
 ExpandSlots(h: mut ObjectHeap, src: &StoreView, dst: &StoreView, n: u32, at: u32): bool {
     from := CellOf(src.kind)
     to := CellOf(dst.kind)
-    if int(n) < ExpandBatch || n > src.len || at > dst.len || n > dst.len -% at ||
+    if int(n) < ExpandBatch || n > src.len || src.start > src.cap || src.len > src.cap -% src.start ||
+        dst.start > dst.cap || dst.len > dst.cap -% dst.start || at > dst.len || n > dst.len -% at ||
         !IsLatticeKind(src.kind) || !IsLatticeKind(dst.kind) || from == to || src.idx == dst.idx ||
         (to != CellAny && !(to == CellDouble && from == CellInt32)) ||
         (h.agent_cx.stress & barrier.StressBarrierSlow) != 0 {
@@ -107,12 +120,20 @@ ExpandSlots(h: mut ObjectHeap, src: &StoreView, dst: &StoreView, n: u32, at: u32
     for start < n {
         left := n - start
         count := if int(left) > ExpandBatch { ExpandBatch } else { int(left) }
-        for j in 0..count {
-            slot := SlotOf(src, start +% Trunc[u32](j))
-            if v := ReadStoreSlot(&reader, src, slot) {
-                buf[j] = if to == CellDouble { DoubleBits(v) } else { v }
-            } else {
-                buf[j] = if to == CellDouble { HoleNaN } else { word.Hole }
+        if from == CellRef32 {
+            base := SlotOffset(from, SlotOf(src, start))
+            for j in 0..count {
+                idx := reader.U32(base +% Cast[u64](j) *% SlotWidth(CellRef32))
+                buf[j] = if idx == 0 { word.Hole } else { word.EncodeObjectUnchecked(idx) }
+            }
+        } else {
+            for j in 0..count {
+                slot := SlotOf(src, start +% Trunc[u32](j))
+                if v := ReadStoreSlot(&reader, src, slot) {
+                    buf[j] = if to == CellDouble { DoubleBits(v) } else { v }
+                } else {
+                    buf[j] = if to == CellDouble { HoleNaN } else { word.Hole }
+                }
             }
         }
         off := SlotOffset(to, SlotOf(dst, at +% start))
