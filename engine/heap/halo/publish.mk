@@ -480,7 +480,7 @@ CopyCellToPublicBuffer(
     extra: u8 = if pub_alloc.Backstop() || (p.agent_cx.stress & barrier.StressBarrierSlow) != 0 { cage.GcBarrier } else { 0 }
     kept := old_gc & (0xFF ^ (cage.GcForwarded | cage.GcRemembered | cage.GcAged | cage.GcBarrier))
     new_gc := kept | cage.GcPublic | cage.GcPinned | extra
-    if !CopyCellBytes(p.c, &*p.bt, from, to, &hdr, size_bytes, new_gc) {
+    if !p.bt.CopyEvacuated(p.c, from, to, &hdr, size_bytes, new_gc) {
         fail OutOfMemory
     }
     return to

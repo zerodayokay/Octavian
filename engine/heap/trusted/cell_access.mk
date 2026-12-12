@@ -236,3 +236,34 @@ export BlockTable.CellLoadAux16(&self, c: &cage.Cage, idx: u32, cell_size: u64):
     // relaxed; as CellCasAux16: hash16 is a cache, a rope's depth is written before publication (O2, O5)
     return RawAtomicU16(u64(addr)).Load(atomic.Relaxed)
 }
+
+/// Copy a sized, nonoverlapping cell during evacuation. The collector
+/// already validated the source header to compute its layout. Validate
+/// the destination once before initializing either header or payload.
+export BlockTable.CopyEvacuated(
+    &self, c: &cage.Cage, from_idx: u32, to: u32, header: &CellReader, bytes: u64, gc: u8,
+): bool {
+    src := header.Resize(bytes) else { return false }
+    if src.addr != Trunc[uint](c.DecodeOffset(from_idx, 0)) { return false }
+    dst := self.ReadCell(c, to, bytes) else { return false }
+    gap := if dst.addr >= src.addr { dst.addr -% src.addr } else { src.addr -% dst.addr }
+    if u64(gap) < bytes { return false }
+    // relaxed, matching CellLoadAux16 while the collector owns this source.
+    aux := RawAtomicU16(u64(src.addr) +% cage.OffAux16).Load(atomic.Relaxed)
+    InitWord0At(dst.addr, src.U32(cage.OffShapeId), src.U8(cage.OffAux8), gc, aux)
+    if bytes > cage.CellHeaderBytes {
+        payload := self.ReaderBytes(&src, cage.CellHeaderBytes, bytes -% cage.CellHeaderBytes) else { return false }
+        RawCopyBytes(u64(dst.addr) +% cage.CellHeaderBytes, payload)
+    }
+    return true
+}
+
+/// Install a forwarding pointer while the collector owns the source
+/// header. The shape field is published before the forwarded bit (O6).
+export CellReader.PublishForward(&self, to: u32): bool {
+    if self.size < cage.CellHeaderBytes || to == 0 { return false }
+    StoreAtomicU32(self.addr, to, true)
+    // relaxed, matching CellFetchOrGc after the shape field release store.
+    _ = RawAtomicU8(u64(self.addr) +% cage.OffGc).FetchOr(cage.GcForwarded, atomic.Relaxed)
+    return true
+}

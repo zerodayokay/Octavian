@@ -29,7 +29,7 @@ export BlockTable.ReadCell(&self, c: &cage.Cage, idx: u32, cell_size: u64): ?Cel
         return none
     }
     start := bits.CageOffset(idx)
-    usable := c.ObjUsableSize()
+    usable := if self.obj_usable_size < c.ObjUsableSize() { self.obj_usable_size } else { c.ObjUsableSize() }
     if start >= usable || cell_size > (usable -% start) {
         return none
     }

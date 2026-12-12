@@ -225,7 +225,7 @@ MoveCell(p: mut NurseryParts, idx: u32): bool {
         _ = p.cycle.ev.moves.Pop()
         return false
     }
-    if !CopyCellBytes(p.c, &*p.bt, idx, to, &hdr, bytes, gc) {
+    if !p.bt.CopyEvacuated(p.c, idx, to, &hdr, bytes, gc) {
         _ = p.bt.ClearStartBit(to)
         _ = p.cycle.ev.moves.Pop()
         return false
@@ -236,8 +236,7 @@ MoveCell(p: mut NurseryParts, idx: u32): bool {
         _ = p.bt.MarkCellLines(to, bytes, p.cycle.c_epoch)
     }
     // O6: the new index into the shape-id field, then `forwarded`.
-    _ = p.bt.CellStoreShapeId(p.c, idx, bytes, to)
-    _ = p.bt.CellFetchOrGc(p.c, idx, bytes, cage.GcForwarded)
+    if !hdr.PublishForward(to) { return false }
     if bytes > barrier.CardedStoreMin && p.bctx.HasCards(idx) {
         _ = p.bctx.RekeyCards(idx, to)
     }
@@ -265,22 +264,6 @@ UndoMoves(p: mut NurseryParts, first: int, bytes_before: u64) {
         }
         p.cycle.ev.ev_stats.moved = p.cycle.ev.ev_stats.moved -% 1
     }
-}
-
-/// Copies cell `from` (`bytes`, header `r`) into `to`: word 0 at its field widths (O2) with gc byte `gc` and the
-/// cell's 16-bit aux (e.g. `hash16`), then the body in one span copy.
-CopyCellBytes(c: &cage.Cage, bt: &trusted.BlockTable, from: u32, to: u32, r: &trusted.CellReader, bytes: u64, gc: u8): bool {
-    aux16 := bt.CellLoadAux16(c, from, cage.CellHeaderBytes)
-    if !bt.CellInitWord0(c, to, bytes, r.U32(cage.OffShapeId), r.U8(cage.OffAux8), gc, aux16) {
-        return false
-    }
-    if bytes == cage.CellHeaderBytes {
-        return true
-    }
-    body := bt.CellBytes(c, from, bytes, cage.CellHeaderBytes, bytes -% cage.CellHeaderBytes) else {
-        return false
-    }
-    return bt.CellWriteBytes(c, to, bytes, cage.CellHeaderBytes, body)
 }
 
 /// The batch as a bitmap by block number, which every rewrite tests with one load; false when the arena cannot hold it.

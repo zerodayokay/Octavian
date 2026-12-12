@@ -57,6 +57,24 @@ test "CellBytes spans a cell's body after one HV4 check, refuses word 0 and anyt
     Assert(bt.CellSpanAddr(&c, idx, size, 46, 3).IsNone())
     Assert(bt.CellWriteBytes(&c, idx, size, 48, patch[0..0]) && bt.CellLoadShapeId(&c, idx, size) == 135)
 
+    // Evacuation reuses the layout reader. Invalid destinations, a different
+    // source or overlapping cells must fail before changing either header.
+    header := bt.ReadCell(&c, idx, cage.CellHeaderBytes).Must()
+    dest := idx +% 6
+    Assert(!bt.CopyEvacuated(&c, idx, dest, &header, size, cage.GcAged))
+    Assert(bt.SetStartBit(dest))
+    Assert(!bt.CopyEvacuated(&c, dest, idx, &header, size, cage.GcAged))
+    Assert(!bt.CopyEvacuated(&c, idx, idx, &header, size, cage.GcAged))
+    Assert(!bt.CopyEvacuated(&c, idx, dest, &header, size +% 1, cage.GcAged))
+    Assert(bt.CopyEvacuated(&c, idx, dest, &header, size, cage.GcAged))
+    copied := bt.ReadCell(&c, dest, size).Must()
+    Assert(copied.U32(cage.OffShapeId) == 135 && copied.U8(cage.OffAux8) == 0x21)
+    Assert(copied.U8(cage.OffGc) == cage.GcAged && bt.CellLoadAux16(&c, dest, size) == 7)
+    Assert(copied.Value(16) == 0x1716_1514_CCBB_AA10 && copied.Value(40) == 0xBBAA_2D2C_2B2A_2928)
+    Assert(!NoCellReader.PublishForward(idx) && !copied.PublishForward(0))
+    Assert(copied.PublishForward(idx) && copied.U32(cage.OffShapeId) == idx)
+    Assert(copied.U8(cage.OffGc) == (cage.GcAged | cage.GcForwarded))
+
     // Validate both endpoints before moving any bytes. A move may overlap in either direction.
     Assert(!bt.MoveBufferBytes(&c, idx, size, 40, idx, size, 32, 9))
     Assert(!bt.MoveBufferBytes(&c, idx, size, 32, idx, size, 40, 9))
