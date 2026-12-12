@@ -187,6 +187,19 @@ DetectGraphShapeOwner(g: &helios_ir.Graph, env: &runtime.Env, force_agent_owned:
             continue
         }
         op := g.Op(nid)
+        if op == helios_ir.Op.LoadShapePrototype {
+            // A receiver check may be folded after inlining. Its immutable
+            // shape still binds this load to the owner of the prototype.
+            rec := env.ss.GetShape(Trunc[u32](g.NodeAt(nid).imm))
+            if !rec.IsValid() || !realm.IsObjectProto(rec.prototype) ||
+                (rec.owner != 0 && found_owner != 0 && rec.owner != found_owner) {
+                fail layout.CompileError.Verify()
+            }
+            if rec.owner != 0 {
+                found_owner = rec.owner
+            }
+            continue
+        }
         if op != helios_ir.Op.CheckShape && op != helios_ir.Op.LoadPropPoly {
             continue
         }

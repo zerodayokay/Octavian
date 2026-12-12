@@ -112,6 +112,8 @@ export struct PropIcEntry {
     export win_cell_size: u32
     export win_byte_off: u32
     export proto_intrinsic: u16
+    /// Set only on a compiler's feedback copy when the shape holds the holder directly.
+    export object_proto: bool
     export proto_version: u64
     export proto_shapes: [MaxRayProtoHops]u32
     /// Inclusive lower bound of native `BrandSlot` DFS class id range (`PropKindBrandSlot`).
@@ -135,6 +137,7 @@ export const EmptyPropIcEntry: PropIcEntry = PropIcEntry(
     win_cell_size: 0,
     win_byte_off: 0,
     proto_intrinsic: 0,
+    object_proto: false,
     proto_version: 0,
     proto_shapes: [0; MaxRayProtoHops],
     brand_min: 0,

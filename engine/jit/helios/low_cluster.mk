@@ -416,6 +416,7 @@ impl LowSource for LowClusterSource {
                                 }
                             }
                             if chain_ok {
+                                site.entries[i].object_proto = ent.holder_hops == 1 && realm.IsObjectProto(rec.prototype)
                                 site.entries[i].win_byte_off = Trunc[u32](slot) +% 1
                             }
                         }

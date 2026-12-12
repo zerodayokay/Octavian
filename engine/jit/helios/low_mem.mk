@@ -393,6 +393,11 @@ LowRayProp[S: LowSource, V: ValidityCells](st: mut LowState, src: &S, b: mut Bui
         }
         return false
     }
+    if is_get && !is_opt && n == 1 && site.entries[0].object_proto {
+        if try LowReadObjectPrototype(src, b, g, cells, ins, &site.entries[0]) {
+            return true
+        }
+    }
     // Direct user-prototype `GetNamed` / `GetNamedOpt` lowering : when any arm hits a non-intrinsic
     // user-prototype holder (`proto_intrinsic == 0 && win_byte_off > 0`), emit zero-deopt guarded `CallFast`
     // (`LowHostProtoBit | ic_slot`) carrying `(recv_val, key_atom)` instead of slow `CallGeneric`.
@@ -745,13 +750,7 @@ LowEmitPropBody[V: ValidityCells](b: mut Builder, g: mut helios_ir.Graph, cells:
                 eq := try g.Add(cur_blk, helios_ir.Op.Int32Eq, helios_ir.Rep.Bit, &[psh, want])
                 try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.CaseMiss, helios_ir.Op.Guard, eq, 0)
             }
-            pblk := b.Block()
-            if ent.kind == ic.PropKindProtoOverflow {
-                ov := try LowLoadField(g, pblk, proto_idx, cage.OffOverflow, helios_ir.Rep.Index32)
-                off := cell.OverflowSlotOffset(ent.overflow_idx)
-                return try LowLoadField(g, pblk, ov, off, helios_ir.Rep.Tagged)
-            }
-            return try LowLoadField(g, pblk, proto_idx, u64(ent.byte_off), helios_ir.Rep.Tagged)
+            return try LowReadPrototypeSlot(g, b.Block(), proto_idx, ent)
         }
         if ent.kind == ic.PropKindOwnOverflow {
             ov := try LowLoadField(g, blk, obj, cage.OffOverflow, helios_ir.Rep.Index32)

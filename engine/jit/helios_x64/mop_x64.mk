@@ -553,7 +553,7 @@ export enum MopX64: u16 {
     TagMacro
     /// `check guard`: Inline guard exiting to its descriptor on failure (`CheckTag`, `CheckElementsKind`, `CheckNotHole`, `CheckFunction`, `CheckSameRealm`, `CheckNotDetached`, `CheckBrandRange`).
     CheckGuard
-    /// `global/string/data macro`: `DataAddr`, `LoadGlobal`, `StoreGlobal`, `LoadIntrinsic`, or `StringCodeUnit`.
+    /// `global/string/data macro`: `DataAddr`, `LoadGlobal`, `StoreGlobal`, `LoadIntrinsic`, `LoadShapePrototype`, or `StringCodeUnit`.
     GlobalMacro
     /// `atomic macro`: Seq-cst 8/16/32/64-bit TypedArray and 64-bit SharedStruct/SharedArray `Op.Atomic`.
     AtomicMacro

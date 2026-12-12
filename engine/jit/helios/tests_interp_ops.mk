@@ -402,14 +402,14 @@ test "L7-31 interpreter: word, bit, conversion, boxing, tag and address ops on t
 }
 
 // The ops tests_interp.mk's graphs run (the interpreter's skeleton and control semantics).
-const HtGraphOps: [58]helios_ir.Op = [
+const HtGraphOps: [59]helios_ir.Op = [
     helios_ir.Op.Param, helios_ir.Op.OsrValue, helios_ir.Op.Phi, helios_ir.Op.Int32AddChecked,
     helios_ir.Op.Int32SubChecked, helios_ir.Op.Int32MulChecked, helios_ir.Op.Int32NegChecked,
     helios_ir.Op.Int32DivChecked, helios_ir.Op.Int32ModChecked, helios_ir.Op.ToBoolean, helios_ir.Op.TypeOf,
     helios_ir.Op.RematObject, helios_ir.Op.RematArguments, helios_ir.Op.LoadField, helios_ir.Op.StoreField,
     helios_ir.Op.LoadElement, helios_ir.Op.StoreElement, helios_ir.Op.LoadTypedArray, helios_ir.Op.StoreTypedArray,
     helios_ir.Op.LoadRaw, helios_ir.Op.StoreRaw, helios_ir.Op.LoadGlobal, helios_ir.Op.StoreGlobal,
-    helios_ir.Op.LoadIntrinsic, helios_ir.Op.StringLength, helios_ir.Op.StringCodeUnit, helios_ir.Op.Atomic,
+    helios_ir.Op.LoadIntrinsic, helios_ir.Op.LoadShapePrototype, helios_ir.Op.StringLength, helios_ir.Op.StringCodeUnit, helios_ir.Op.Atomic,
     helios_ir.Op.AllocObject, helios_ir.Op.AllocArray, helios_ir.Op.AllocCell, helios_ir.Op.AllocArguments,
     helios_ir.Op.CallJs, helios_ir.Op.ConstructJs, helios_ir.Op.CallFast, helios_ir.Op.CallRuntime,
     helios_ir.Op.CallStub, helios_ir.Op.CallGeneric, helios_ir.Op.Poll, helios_ir.Op.Guard, helios_ir.Op.CheckTag,

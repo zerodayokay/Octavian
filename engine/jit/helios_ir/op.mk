@@ -268,6 +268,8 @@ export enum Op: u16 {
     StoreGlobal
     /// The realm's intrinsic imm (through `cx.realm`, CT12).
     LoadIntrinsic
+    /// The live prototype word of the checked receiver shape imm (S3).
+    LoadShapePrototype
     /// The length of string a, in code units.
     StringLength
     /// Code unit b of string a.
@@ -390,7 +392,7 @@ export enum Op: u16 {
 }
 
 /// Number of `Op` variants (tags 0 to OpCount - 1 are contiguous).
-export const OpCount: int = 189
+export const OpCount: int = 190
 
 /// `Param` slot of the closure.
 export const ParamClosure: u64 = 0

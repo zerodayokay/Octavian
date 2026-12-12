@@ -2,8 +2,8 @@
 // 1. `LowStringCharCodeAtMeta` resolves `%String.prototype%.charCodeAt` at compile time from `table.Props`
 // 2. `LowEmitCallOp` lowers `%String.prototype%.charCodeAt(i)` to `CheckFunction` + `TagTest` + `Uint32Lt` +
 // `CanonicalNaN` OOB arm + `FlagAscii` check + `Op.StringCodeUnit` + `Op.CallJs` fallback
-// 3. `LowRayProp` lowers user-prototype `PropKindProtoInline` (`proto_intrinsic == 0`, `win_byte_off == slot + 1`)
-// to `CallFast(LowHostEntryBit | LowHostProtoBit | slot, [recv, BoxInt32(key_atom)])`
+// 3. `LowRayProp` guards immediate user-prototype slots directly and uses
+// `CallFast(LowHostEntryBit | LowHostProtoBit | slot)` for unresolved chains.
 
 import helios_ir
 import layout
@@ -30,7 +30,8 @@ impl LowSource for W4bLowSource {
     }
 
     Exotic(&self, sh: u32): bool {
-        if sh == self.proto_site.entries[0].shape_id || sh == self.string_proto_site.entries[0].proto_shapes[0] {
+        if sh == self.proto_site.entries[0].shape_id || sh == self.proto_site.entries[0].proto_shapes[0] ||
+            sh == self.string_proto_site.entries[0].proto_shapes[0] {
             return false
         }
         return true
@@ -81,6 +82,9 @@ impl LowSource for W4bLowSource {
     }
 
     ShapeKind(&self, shape_id: u32): LowShapeKind {
+        if shape_id == self.proto_site.entries[0].shape_id || shape_id == self.proto_site.entries[0].proto_shapes[0] {
+            return LowShapeKind.Ordinary
+        }
         return self.stub.ShapeKind(shape_id)
     }
 
@@ -233,7 +237,7 @@ test "W4B: LowStringCharCodeAtMeta uses the generated installer order and LowEmi
     Assert(saw_nan)
 }
 
-test "W4B: LowRayProp lowers user-prototype PropKindProtoInline to CallFast(LowHostProtoBit | slot)" (sys: &System) {
+test "W4B: guard immediate object prototypes in code and keep the helper for unresolved chains" (sys: &System) {
     a := sys.arena
     var cb := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 1)
     cb.SetRegisters(1, 2)
@@ -287,4 +291,25 @@ test "W4B: LowRayProp lowers user-prototype PropKindProtoInline to CallFast(LowH
         }
     }
     Assert(saw_proto_fast)
+
+    // Known immediate object holder, inline or overflow. Check both the
+    // original receiver and the current holder before touching a slot.
+    for kind in [ic.PropKindProtoInline, ic.PropKindProtoOverflow] {
+        up_site.entries[0].object_proto = true
+        up_site.entries[0].kind = kind
+        up_site.entries[0].cell_size = 32
+        up_site.entries[0].byte_off = 24
+        known := W4bLowSource(stub: LowStubSource(unused: 0), proto_site: up_site, string_proto_site: ic.EmptyPropIcSite)
+        var known_low := W4bLowering(a: a, src: known)
+        var direct := helios_ir.Graph.New(a)
+        result := HeliosO1BuildRunWithOptions(
+            a, mut direct, &input, known_low, &callees, cells,
+            helios_ir.Abi.Win64, PipelineLimits.O1(), 7, 0, PipelineOptions.Default(), DefaultStepBudget,
+        ).Must()
+        Assert(result.IsDone())
+        Assert(W4bCountOp(&direct, helios_ir.Op.CallFast) == 0 && W4bCountOp(&direct, helios_ir.Op.CallGeneric) == 0)
+        Assert(W4bCountOp(&direct, helios_ir.Op.LoadShapePrototype) == 1)
+        Assert(W4bCountOp(&direct, helios_ir.Op.CheckShape) == 2)
+        Assert(W4bCountOp(&direct, helios_ir.Op.LoadField) == if kind == ic.PropKindProtoInline { 1 } else { 2 })
+    }
 }

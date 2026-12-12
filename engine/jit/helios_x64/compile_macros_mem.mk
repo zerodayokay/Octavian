@@ -20,6 +20,7 @@ import oct_platform.cpu
 import std.mem
 
 // Named `ShapeRecord` and `GlobalPropertyCell` offsets (zero raw integer literals for `oct_lint` `jit-disp`).
+const ShapeRecPrototypeOff: i32 = Trunc[i32](mem.OffsetOf[trusted.ShapeRecord]("prototype"))
 const ShapeRecInstanceOff: i32 = Trunc[i32](mem.OffsetOf[trusted.ShapeRecord]("instance_type"))
 const ShapeRecFlagsOff: i32 = Trunc[i32](mem.OffsetOf[trusted.ShapeRecord]("flags"))
 const ShapeRecInlineCapOff: i32 = Trunc[i32](mem.OffsetOf[trusted.ShapeRecord]("inline_cap"))
@@ -526,7 +527,7 @@ PipeEmitCheckGuard(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
     }
 }
 
-// ---- GlobalMacro (`DataAddr`, `LoadGlobal`, `StoreGlobal`, `LoadIntrinsic`, `StringLength`, `StringCodeUnit`) ----
+// ---- GlobalMacro (`DataAddr`, `LoadGlobal`, `StoreGlobal`, `LoadIntrinsic`, `LoadShapePrototype`, `StringLength`, `StringCodeUnit`) ----
 
 PipeEmitGlobalMacro(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
     ins := ctx.f.InstAt(ii)
@@ -655,6 +656,19 @@ PipeEmitGlobalMacro(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
             byte_off := Cast[u64](layout.RealmIntrinsics) +% (ins.imm *% Cast[u64](layout.RealmIntrinsicBytes))
             e.MovRM(w64, r11, masm_x64.Mem.Plus(r15, Trunc[i32](layout.CxRealm)))
             e.MovRM(w64, r11, masm_x64.Mem.Plus(r11, Trunc[i32](byte_off)))
+            try PipeStoreGpr(e, d_loc, r11, w64)
+        }
+        .LoadShapePrototype {
+            // Use the checked shape ID, never an index from the cage. Reload
+            // the tagged holder from trusted memory to follow a moving GC.
+            d_loc := al.OperandLoc(f, ii, 0)
+            rec_off := (Trunc[i32](ins.imm) & HeliosShapeIndexMask) << ShapeRecShift
+            no_table := e.NewLabel()
+            e.MovRM(w64, r11, masm_x64.Mem.Plus(r15, Trunc[i32](layout.CxShapeTable)))
+            e.TestRR(w64, r11, r11)
+            e.JccRelax(masm_x64.Cond.E, no_table)
+            e.MovRM(w64, r11, masm_x64.Mem.Plus(r11, rec_off +% ShapeRecPrototypeOff))
+            e.Bind(no_table)
             try PipeStoreGpr(e, d_loc, r11, w64)
         }
         .StringLength {

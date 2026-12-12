@@ -205,6 +205,9 @@ InterpMachine.ExecMemory(mut self, a: &Arena, g: &helios_ir.Graph, m: mut Model,
         .LoadIntrinsic {
             v = m.Read(ModelClass.Global, nd.imm, 1, locs)
         }
+        .LoadShapePrototype {
+            v = m.Read(ModelClass.Global, nd.imm, 2, locs)
+        }
         .StringLength {
             v = m.Read(ModelClass.String, ops[0] & 0xFFFF_FFFF, 0, locs)
         }
