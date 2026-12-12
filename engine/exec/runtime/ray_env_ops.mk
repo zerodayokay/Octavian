@@ -371,9 +371,8 @@ export RayEnvOps.MissGetKeyed(
     return res
 }
 
-/// Zero-allocation in-place fast-hit path for `SetKeyed` across dense `Int32`/`Ref32`/`Double`/`Any` stores.
-/// Only writes existing non-hole slots (`idx < sv.len` and non-hole when holey) matching the store's cell kind
-/// so prototype setters and element widening/growth are never bypassed.
+/// In-place dense writes and exact-end array appends. Only appends re-check the
+/// inherited indexed properties. Holes, growth and widening use the generic path.
 export RayEnvOps.FastSetKeyedHit(
     env: mut Env,
     fn_index: u32,
@@ -410,7 +409,7 @@ export RayEnvOps.FastSetKeyedHit(
     store_cap := cells.bt.CellLoadRef32(cells.c, store_idx, elements.StoreHeaderBytes, elements.OffStoreCapacity)
     store_start := cells.bt.CellLoadRef32(cells.c, store_idx, elements.StoreHeaderBytes, elements.OffStoreStart)
     slot_idx := store_start +% idx
-    if idx >= store_len || slot_idx >= store_cap {
+    if idx > store_len || slot_idx >= store_cap {
         return false
     }
     n := Cast[int](site.count)
@@ -422,6 +421,13 @@ export RayEnvOps.FastSetKeyedHit(
         cell_kind := elements.CellOf(kind)
         if !ValueFitsElemCell(cell_kind, val) {
             return false
+        }
+        if idx == store_len {
+            if !e.is_array || !TryAppendElement(env, obj, sid, idx, val) {
+                return false
+            }
+            env.jobs.ray_ic.keyed_hits = env.jobs.ray_ic.keyed_hits +% 1
+            return true
         }
         store_size := elements.LatticeStoreBytes(kind, store_cap)
         // Non-allocating direct in-place element write via `barrier` / `bt`.

@@ -747,7 +747,7 @@ SortIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     if len <= 1 {
         return t.Load(&*env.vs, 0)
     }
-    if word.IsUndefined(cmp) {
+    if word.IsUndefined(runtime.Arg(&*env, fp, 0)) {
         if fast := SortHeapView(&*env, &w, &w) {
             return if fast == word.True { t.Load(&*env.vs, 0) } else if fast == word.Term { word.Term } else { runtime.InternalIn(env) }
         }

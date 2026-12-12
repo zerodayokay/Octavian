@@ -1,4 +1,3 @@
-import oct_heap.cage
 // Why: Centralizes shared array helpers for creation, length coercion, species creation, element fast paths, generic property ops, and interrupt polling.
 // What: `MaxSafeLength`, `MaxIndex`, `PollMask`, `Poll`, `Atom`, `Num`, `Look`, `LookAt`, `Writable`, `ArrayLen`, `FastArray`, `ProtosElementFree`, `IsArrayStatus`, `IsArray`, `NewArray`, `StoreElement`, `LengthOf`, `ToLength`, `GetIndex`, `HasIndex`, `GetIfPresent`, `SetIndex`, `Refused`, `CreateIndex`, `DeleteIndex`, `SetLength`, `SpeciesCreate`.
 // How: Uses direct lattice-store reads and `exotic.ArraySetIndex` writes when shape flags and element-free prototypes guarantee no interceptors, falling back to full internal methods and rooting operands in `runtime.Temps` across script calls.
@@ -93,48 +92,9 @@ export FastArray(env: mut runtime.Env, v: word.Value): ?u32 {
     return if Writable(&l) { some(obj) } else { none }
 }
 
-/// True when no object on `obj`'s prototype chain holds an element or is exotic for its elements, so a hole or an
-/// index past the end reads `undefined` and a write there finds no setter: a walk of the (short) chain, one shape and
-/// one store header per prototype, in place of the no-elements protector.
-// OCT: VC6's no-elements protector is not broken by the define paths yet, so the chain is checked here; when L1-64's
-// defines invalidate it, this becomes one protector read.
-// each step reads the object's header once (shape id, kind byte and elements index, one HV4 check) and its
-// shape once (flags and prototype word), where GetPrototypeOf, LookAt and ReadStore each read them again; a prototype
-// with no store (elements index 0) holds no element without its store header being read. Reads only, no safepoint.
+/// Reuse the indexed-store guard shared with the interpreter and JIT exit path.
 export ProtosElementFree(env: mut runtime.Env, obj: u32): bool {
-    hdr := env.s.bt.ReadCell(env.s.c, obj, cage.ObjectHeaderBytes) else {
-        return false
-    }
-    var rec := env.ss.GetShape(hdr.U32(cage.OffShapeId))
-    for {
-        if rec.instance_type == cell.InstanceProxy {
-            // A Proxy receiver's [[GetPrototypeOf]] is a trap: the generic path runs it.
-            return false
-        }
-        p := runtime.ResolveProtoParts(&*env.realm, &*env.jobs, &rec) else {
-            // A prototype no realm resolves takes the generic path, which reports it.
-            return false
-        }
-        if !word.IsObject(p) {
-            return !word.IsSentinel(p)
-        }
-        cur := word.RefIndex(p)
-        ph := env.s.bt.ReadCell(env.s.c, cur, cage.ObjectHeaderBytes) else {
-            return false
-        }
-        rec = env.ss.GetShape(ph.U32(cage.OffShapeId))
-        kind := ph.U8(cage.OffAux8) & cage.KindMask
-        if rec.instance_type == cell.InstanceProxy || !elements.IsLatticeKind(kind) ||
-            (rec.flags & (shape.ShapeFlagExoticGet | shape.ShapeFlagIntegerIndexed)) != 0 {
-            return false
-        }
-        if ph.U32(cage.OffElements) != 0 {
-            var h := runtime.HeapOf(mut *env.s)
-            if elements.ReadStore(&h, cur).len != 0 {
-                return false
-            }
-        }
-    }
+    return runtime.ProtosElementFree(&*env, obj)
 }
 
 // ECMA-262 7.2.2 IsArray (sec-isarray)
