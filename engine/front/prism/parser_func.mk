@@ -205,7 +205,7 @@ Parser.ParseFormalParams(
     mark := self.scratch.Len()
     var seen_names := Set[u32].New(self.a)
     var is_simple := true
-    var saw_non_simple_len := false
+    var saw_default := false
     var length_cnt: u16 = 0
     var decl_cnt: u16 = 0
 
@@ -221,7 +221,6 @@ Parser.ParseFormalParams(
                 fail ParseError(kind: ParseErrorKind.UnexpectedToken, pos: self.cur.start, phase: ErrorPhase.Syntax)
             }
             is_simple = false
-            saw_non_simple_len = true
             stok := try self.Advance(LexGoal.Div)
             target := try self.ParseBindingPattern(false, true)
             if self.ts {
@@ -239,8 +238,12 @@ Parser.ParseFormalParams(
         n := self.CurBody().nodes.Items()[int(pel)]
         if n.kind != NodeKind.BindingIdent {
             is_simple = false
-            saw_non_simple_len = true
-        } else if !saw_non_simple_len {
+        }
+        // ExpectedArgumentCount counts a binding pattern as one parameter.
+        // Only a top-level initializer (or rest, above) stops the count.
+        if n.kind == NodeKind.AssignPattern {
+            saw_default = true
+        } else if !saw_default {
             length_cnt += 1
         }
         try self.CollectPatternParamNames(pel, mut seen_names)

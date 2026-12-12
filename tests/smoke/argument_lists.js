@@ -54,4 +54,16 @@ function mapped(a, b) {
     check(it.next().value === marker && it.next().done, "aliased parameter");
 }
 mapped(1, 2);
+function nested(arguments) {
+    function inner(x) {
+        const read = () => arguments;
+        return [arguments.length, read()[0], eval("arguments[0]")];
+    }
+    return inner(marker);
+}
+const own = nested(null);
+check(own[0] === 1 && own[1] === marker && own[2] === marker, "own arguments");
+check((([x = 1], {y}, z, a = 1, b) => x).length === 3, "arrow length");
+check((function* ({x = 1}, [y], ...z) {}).length === 2, "generator length");
+check((async ({a} = {}, b) => b).length === 0, "default pattern length");
 print("argument lists ok");

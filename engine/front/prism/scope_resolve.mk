@@ -188,7 +188,9 @@ ResolveName(sbs: []BodyScopeBuilder, sites: []CreationSite, body: int, start_sco
         if sb.needs_eval_vars {
             crossed = true
         }
-        if sites[b].parent < 0 {
+        // FunctionDeclarationInstantiation supplies an implicit arguments
+        // binding before any search reaches a declaration in an outer body.
+        if sites[b].parent < 0 || (atom == sb.arguments_atom && HasOwnArguments(sb.kind)) {
             return UseRes(body: -1, decl: -1, via: via, crossed_dyn: crossed)
         }
         sc = CreationScope(sbs, sites, b)
