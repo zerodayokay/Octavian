@@ -80,13 +80,13 @@ SaveFrameIntoGen(env: mut Env, fp: u64, t: &Temps, x: &Exited, dest_reg: u32): w
 // No allocation or script while borrowing both frame and image. The
 // suspension map covers only registers, never the argument areas.
 SaveFrameWords(env: mut Env, fp: u64, t: &Temps, x: &Exited, arity: u32, regs: u32, len: u32): bool {
+    img := FrameImage(&*env.code, &*env.vs, fp) else { return false }
+    row := Trunc[u32](x.ins.operands[2].val)
+    live := lumen.ImageSuspendMap(img.Bytes(), row, x.ins.pc, regs) else { return false }
     saved := word.RefIndex(GenSlotGet(&*env, word.RefIndex(t.Load(&*env.vs, 0)), GenSlotSavedRegs))
     if CaptureListLenIn(&*env, saved) != len {
         return false
     }
-    img := FrameImage(&*env.code, &*env.vs, fp) else { return false }
-    row := Trunc[u32](x.ins.operands[2].val)
-    live := lumen.ImageSuspendMap(img.Bytes(), row, x.ins.pc, regs) else { return false }
     return WriteSuspendedFrame(mut *env.s, &*env.vs, fp, saved, &live, arity, regs, len)
 }
 
