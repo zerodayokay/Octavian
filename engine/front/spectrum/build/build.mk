@@ -83,6 +83,8 @@ export Build(s: mut sem.Sem, op: ops.Op) {
         ops.Op.SetPrivate { property.SetPrivate(s) }
         ops.Op.DefinePrivate { property.DefinePrivate(s) }
         ops.Op.HasPrivate { property.HasPrivate(s) }
+        ops.Op.LdSuperBase { property.LdSuperBase(s) }
+        ops.Op.LdSuperConstructor { call.LdSuperConstructor(s) }
         ops.Op.GetSuper { property.GetSuper(s) }
         ops.Op.SetSuper { property.SetSuper(s) }
         ops.Op.GetSuperKeyed { property.GetSuperKeyed(s) }

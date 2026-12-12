@@ -150,6 +150,8 @@ test "O05A class, extends, super, #private, static block, and fields emit comple
     src := "class Base { #x = 1; static #s = 2; static { Base.#s += 1; } #m() { return this.#x; } get p() { return this.#m(); } set p(v) { this.#x = v; } has(o) { return #x in o; } }\nclass Sub extends Base { constructor(a) { super(a); } r() { return super.p + super['p']; } w(v) { super.p = v; super['p'] = v; } }\nclass DefaultBase {}\nclass DefaultSub extends DefaultBase {}"
     sink := Compile(a, src).Must()
     Assert(HasOpAny(a, &sink, ops.Op.CreateClass).Must())
+    Assert(HasOpAny(a, &sink, ops.Op.LdSuperBase).Must())
+    Assert(HasOpAny(a, &sink, ops.Op.LdSuperConstructor).Must())
     Assert(HasOpAny(a, &sink, ops.Op.SuperCall).Must())
     // Rebinding after SuperCall would run fields before this becomes visible.
     Assert(!HasOpAny(a, &sink, ops.Op.BindThis).Must())

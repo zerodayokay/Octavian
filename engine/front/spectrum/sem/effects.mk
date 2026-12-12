@@ -21,7 +21,7 @@ const EffRwThrow: u32 = EffReads | EffWrites | EffMayThrow
 
 /// Declared effect table for every static runtime function on oct_exec.rt.Rt.
 /// Generators verify every Rt method has a row and every row names an Rt method.
-export const RtEffects: [189]RtEffectRow = [
+export const RtEffects: [191]RtEffectRow = [
     RtEffectRow(name: "ReadCodeByte", effects: EffReads),
     RtEffectRow(name: "DebugBreak", effects: EffScript),
     RtEffectRow(name: "StringConcat", effects: EffAllocThrow),
@@ -211,6 +211,8 @@ export const RtEffects: [189]RtEffectRow = [
     RtEffectRow(name: "GenericStResolvedName", effects: EffScript),
     RtEffectRow(name: "GenericCheckIterResult", effects: EffAllocThrow),
     RtEffectRow(name: "GenericYieldResult", effects: EffScript),
+    RtEffectRow(name: "GenericLdSuperBase", effects: EffScript),
+    RtEffectRow(name: "GenericLdSuperConstructor", effects: EffScript),
 ]
 
 /// Looks up the declared effect bitmask for an Rt function name, or none if unknown.

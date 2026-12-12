@@ -330,8 +330,9 @@ SynthesizeDefaultCtor[S: RecordSink](
     } else {
         cb.SetRegisters(0, 2)
         slot := try cb.AllocSlot(ops.OpMetaOf(ops.Op.SuperCallSpread).slot_kind)
+        _ = try cb.Emit(ops.Op.LdSuperConstructor, &[OpReg(2)])
         _ = try cb.Emit(ops.Op.CreateRest, &[OpReg(1), OpImm(0)])
-        _ = try cb.Emit(ops.Op.SuperCallSpread, &[OpReg(2), OpReg(1), OpSlot(slot)])
+        _ = try cb.Emit(ops.Op.SuperCallSpread, &[OpReg(2), OpReg(1), OpReg(2), OpSlot(slot)])
         _ = try cb.Emit(ops.Op.Return, &[OpReg(0)])
     }
     rec := try cb.Build()

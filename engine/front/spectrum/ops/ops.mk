@@ -42,8 +42,8 @@ export const GroupGenerator: int = 8
 /// Group id for module operations (`defs/module`).
 export const GroupModule: int = 9
 
-/// Total number of Spectrum base operations (164 <= 192 base opcode cap 0x00..0xBF).
-export const OpCount: int = 164
+/// Total number of Spectrum base operations (166 <= 192 base opcode cap 0x00..0xBF).
+export const OpCount: int = 166
 
 /// Spectrum operation enum covering all Lumen base opcodes.
 /// Indices 0..161 assign dense base opcode numbers in fixed order across all operation groups.
@@ -424,6 +424,10 @@ export enum Op: u8 {
     CheckIterResult
     /// Suspend a sync generator with an existing delegated IteratorResult.
     YieldResult
+    /// Capture [[HomeObject]].[[Prototype]] before coercion and assignment.
+    LdSuperBase
+    /// Select the parent constructor before evaluating arguments.
+    LdSuperConstructor
 }
 
 /// Single-source metadata specification for one Spectrum base operation.
@@ -715,10 +719,10 @@ export const OpSpecs: [OpCount]OpSpec = [
     SpecSetPriv(Op.SetPrivate, "SetPrivate"),
     SpecSetPriv(Op.DefinePrivate, "DefinePrivate"),
     SpecGetPriv(Op.HasPrivate, "HasPrivate"),
-    FrameCells(Spec(Op.GetSuper, "GetSuper", GroupProperty, 3, KReg, KConst, KSlot, KNone, KNone, CNone, CAtom, CNone, CNone, SProp, sem.FnMaskHomeObject, 1, false, false, true, "d, k, f")),
-    FrameCells(Spec(Op.SetSuper, "SetSuper", GroupProperty, 3, KConst, KReg, KSlot, KNone, KNone, CAtom, CNone, CNone, CNone, SProp, sem.FnMaskHomeObject, 0, false, false, true, "k, v, f")),
-    FrameCells(Spec(Op.GetSuperKeyed, "GetSuperKeyed", GroupProperty, 3, KReg, KReg, KSlot, KNone, KNone, CNone, CNone, CNone, CNone, SKeyed, sem.FnMaskHomeObject, 1, false, false, true, "d, key, f")),
-    FrameCells(Spec(Op.SetSuperKeyed, "SetSuperKeyed", GroupProperty, 3, KReg, KReg, KSlot, KNone, KNone, CNone, CNone, CNone, CNone, SKeyed, sem.FnMaskHomeObject, 0, false, false, true, "key, v, f")),
+    FrameCells(Spec(Op.GetSuper, "GetSuper", GroupProperty, 4, KReg, KConst, KReg, KSlot, KNone, CNone, CAtom, CNone, CNone, SProp, sem.FnMaskHomeObject, 1, false, false, true, "d, k, base, f")),
+    FrameCells(Spec(Op.SetSuper, "SetSuper", GroupProperty, 4, KConst, KReg, KReg, KSlot, KNone, CAtom, CNone, CNone, CNone, SProp, sem.FnMaskHomeObject, 0, false, false, true, "k, v, base, f")),
+    FrameCells(Spec(Op.GetSuperKeyed, "GetSuperKeyed", GroupProperty, 4, KReg, KReg, KReg, KSlot, KNone, CNone, CNone, CNone, CNone, SKeyed, sem.FnMaskHomeObject, 1, false, false, true, "d, key, base, f")),
+    FrameCells(Spec(Op.SetSuperKeyed, "SetSuperKeyed", GroupProperty, 4, KReg, KReg, KReg, KSlot, KNone, CNone, CNone, CNone, CNone, SKeyed, sem.FnMaskHomeObject, 0, false, false, true, "key, v, base, f")),
     SpecGetGlob(Op.GetGlobal, "GetGlobal"),
     Spec(Op.SetGlobal, "SetGlobal", GroupProperty, 3, KConst, KReg, KSlot, KNone, KNone, CAtom, CNone, CNone, CNone, SProp, FAll, 0, false, false, true, "k, v, f"),
     SpecGetGlob(Op.TypeOfGlobal, "TypeOfGlobal"),
@@ -751,8 +755,8 @@ export const OpSpecs: [OpCount]OpSpec = [
     FrameCells(Spec(Op.CallSpread, "CallSpread", GroupCall, 5, KReg, KReg, KReg, KReg, KSlot, CNone, CNone, CNone, CNone, SCall, FAll, 1, false, false, true, "d, fn, this, arr, f")),
     Spec(Op.New, "New", GroupCall, 5, KReg, KReg, KReg, KRun, KSlot, CNone, CNone, CNone, CNone, SCall, FAll, 1, false, false, true, "d, fn, nt, args, f"),
     FrameCells(Spec(Op.NewSpread, "NewSpread", GroupCall, 5, KReg, KReg, KReg, KReg, KSlot, CNone, CNone, CNone, CNone, SCall, FAll, 1, false, false, true, "d, fn, nt, arr, f")),
-    FrameCells(Spec(Op.SuperCall, "SuperCall", GroupCall, 3, KReg, KRun, KSlot, KNone, KNone, CNone, CNone, CNone, CNone, SCall, sem.FnMaskDerivedCtor, 1, false, false, true, "d, args, f")),
-    FrameCells(Spec(Op.SuperCallSpread, "SuperCallSpread", GroupCall, 3, KReg, KReg, KSlot, KNone, KNone, CNone, CNone, CNone, CNone, SCall, sem.FnMaskDerivedCtor, 1, false, false, true, "d, arr, f")),
+    FrameCells(Spec(Op.SuperCall, "SuperCall", GroupCall, 4, KReg, KRun, KReg, KSlot, KNone, CNone, CNone, CNone, CNone, SCall, sem.FnMaskDerivedCtor, 1, false, false, true, "d, args, ctor, f")),
+    FrameCells(Spec(Op.SuperCallSpread, "SuperCallSpread", GroupCall, 4, KReg, KReg, KReg, KSlot, KNone, CNone, CNone, CNone, CNone, SCall, sem.FnMaskDerivedCtor, 1, false, false, true, "d, arr, ctor, f")),
     Spec(Op.CallIntrinsic, "CallIntrinsic", GroupCall, 3, KReg, KIntr, KRun, KNone, KNone, CNone, CNone, CNone, CNone, SNone, FAll, 1, false, false, true, "d, i, args"),
     Spec(Op.CallRuntime, "CallRuntime", GroupCall, 3, KReg, KIdx, KRun, KNone, KNone, CNone, CNone, CNone, CNone, SNone, FAll, 1, false, false, true, "d, r, args"),
 
@@ -840,6 +844,8 @@ export const OpSpecs: [OpCount]OpSpec = [
     SpecSetDyn(Op.StResolvedName, "StResolvedName"),
     Spec(Op.CheckIterResult, "CheckIterResult", GroupIteration, 1, KReg, KNone, KNone, KNone, KNone, CNone, CNone, CNone, CNone, SNone, FAll, 0, false, false, true, "result"),
     FrameCells(Spec(Op.YieldResult, "YieldResult", GroupGenerator, 3, KReg, KReg, KIdx, KNone, KNone, CNone, CNone, CNone, CNone, SNone, sem.FnGenerator, 1, false, false, true, "d, result, i")),
+    FrameCells(Spec(Op.LdSuperBase, "LdSuperBase", GroupProperty, 1, KReg, KNone, KNone, KNone, KNone, CNone, CNone, CNone, CNone, SNone, sem.FnMaskHomeObject, 1, false, false, true, "d")),
+    FrameCells(Spec(Op.LdSuperConstructor, "LdSuperConstructor", GroupCall, 1, KReg, KNone, KNone, KNone, KNone, CNone, CNone, CNone, CNone, SNone, sem.FnMaskDerivedCtor, 1, false, false, true, "d")),
 ]
 
 BuildAllOps(): [OpCount]Op {

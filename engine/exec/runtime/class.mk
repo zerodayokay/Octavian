@@ -654,68 +654,50 @@ ArrayLenIn(env: mut Env, arr_idx: u32): u32 {
     return elements.ArrayLength(&h, arr_idx)
 }
 
-// ECMA-262 13.3.7.1 SuperCall (`Op.SuperCall d, args, f` and `Op.SuperCallSpread d, arr, f`).
-SuperCallAt(env: mut Env, fp: u64, pc: u32, x: &Exited, is_spread: bool): Resume {
+// ECMA-262 13.3.7.2 GetSuperConstructor (sec-getsuperconstructor)
+// The caller evaluates argument expressions only after this lookup.
+SuperConstructor(env: mut Env, fp: u64): word.Value {
     ctx := ContextOf(&*env, fp)
-    new_target := LexicalNewTarget(env, fp, &ctx)
     callee := LexicalCallee(&*env, fp, &ctx)
     if !word.IsObject(callee) {
-        return Resume(fp: fp, pc: pc, raise: InternalIn(env))
+        return InternalIn(env)
     }
+    return GetPrototypeOf(env, word.RefIndex(callee))
+}
+
+// ECMA-262 13.3.7.1 SuperCall. The constructor and all argument registers
+// stay live in the caller until Construct returns. Only spread uses a list.
+SuperCallAt(env: mut Env, fp: u64, pc: u32, x: &Exited, is_spread: bool): Resume {
+    ctx := ContextOf(&*env, fp)
     RayRt.Cov(&*env.s.agent_cx, CovConstruct)
-    var sc := env.scratch.Sub() else {
-        return Resume(fp: fp, pc: pc, raise: InternalIn(env))
-    }
-    defer sc.Free()
-    var args := List[word.Value].New(&sc)
-    defer {
-        _ = args.Done()
-    }
-    // Temps: 0=callee, 1=new_target, 2=super_ctor, 3=result.
-    t := ReserveTopWith(env, &[callee, new_target, word.Undefined, word.Undefined]) else {
+    init := [LexicalCallee(&*env, fp, &ctx), LexicalNewTarget(env, fp, &ctx), In(&*env, fp, x, 2), word.Undefined]
+    t := ReserveTopWith(env, &init) else {
         return Resume(fp: fp, pc: pc, raise: word.Exc)
     }
     defer Release(env, t)
-    // 1. Evaluate argument list first (spec order: arguments before GetSuperConstructor check? Actually 13.3.7.1
-    // evaluates args at step 3, then checks IsConstructor(func) at step 4!).
+    if !IsConstructor(env, t.Load(&*env.vs, 2)) {
+        return Resume(fp: fp, pc: pc, raise: ThrowIn(env, ErrorKind.TypeError, "Super constructor is not a constructor"))
+    }
+    var res := word.Undefined
     if is_spread {
+        var sc := env.scratch.Sub() else {
+            return Resume(fp: fp, pc: pc, raise: InternalIn(env))
+        }
+        defer sc.Free()
+        var args := List[word.Value].New(&sc)
+        defer {
+            _ = args.Done()
+        }
         rd := ReadSpreadArgs(env, In(&*env, fp, x, 1), mut args)
         if word.IsSentinel(rd) {
             return Resume(fp: fp, pc: pc, raise: rd)
         }
+        res = Invoke(env, t.Load(&*env.vs, 2), word.Undefined, t.Load(&*env.vs, 1), args.Items(), NoRun, true)
     } else {
         o := x.ins.operands[1]
-        first := Trunc[u32](o.val)
-        cnt := Cast[int](o.count)
-        for j in 0..cnt {
-            args.Push(env.vs.ReadReg(fp, first +% Trunc[u32](Cast[u64](j)))) else {
-                return Resume(fp: fp, pc: pc, raise: Fault(env, OutOfMemory))
-            }
-        }
+        run := ArgRun(fp: fp, first: Trunc[u32](o.val), count: o.count)
+        res = Invoke(env, t.Load(&*env.vs, 2), word.Undefined, t.Load(&*env.vs, 1), &NoArgs, run, true)
     }
-    // Root evaluated argument values across GetPrototypeOf (which may invoke a Proxy trap and GC!).
-    at := ReserveTopWith(env, args.Items()) else {
-        return Resume(fp: fp, pc: pc, raise: word.Exc)
-    }
-    defer Release(env, at)
-    super_ctor := GetPrototypeOf(env, word.RefIndex(t.Load(&*env.vs, 0)))
-    if word.IsSentinel(super_ctor) {
-        return Resume(fp: fp, pc: pc, raise: super_ctor)
-    }
-    t.Store(mut *env.vs, 2, super_ctor)
-    if !IsConstructor(env, t.Load(&*env.vs, 2)) {
-        return Resume(fp: fp, pc: pc, raise: ThrowIn(env, ErrorKind.TypeError, "Super constructor is not a constructor"))
-    }
-    var rargs := List[word.Value].New(&sc)
-    defer {
-        _ = rargs.Done()
-    }
-    for j in 0..args.Len() {
-        rargs.Push(at.Load(&*env.vs, Cast[u64](j))) else {
-            return Resume(fp: fp, pc: pc, raise: Fault(env, OutOfMemory))
-        }
-    }
-    res := Construct(env, t.Load(&*env.vs, 2), rargs.Items(), t.Load(&*env.vs, 1))
     if word.IsSentinel(res) {
         return Resume(fp: fp, pc: pc, raise: res)
     }
@@ -753,102 +735,52 @@ SuperBaseObject(env: mut Env, fp: u64): word.Value {
     if !word.IsObject(home) {
         return InternalIn(env)
     }
-    bv := GetPrototypeOf(env, word.RefIndex(home))
-    if word.IsSentinel(bv) {
-        return bv
-    }
-    if word.IsNull(bv) || word.IsUndefined(bv) {
-        return ThrowIn(env, ErrorKind.TypeError, "Cannot read properties of null (reading super property)")
-    }
-    return bv
+    // null is a valid base. Reject it only at GetValue or PutValue.
+    return GetPrototypeOf(env, word.RefIndex(home))
 }
 
 ReadHomeObjectIn(env: &Env, f_idx: u32): word.Value {
     return env.s.bt.CellLoadValue(env.s.c, f_idx, closure.OffFirstCapture, closure.OffHomeObject)
 }
 
-// `Op.GetSuper d, k, f`
-GetSuperAt(env: mut Env, fp: u64, x: &Exited): word.Value {
-    if x.k == NoAtom {
+// The reference base lives in operand 2. A key coercion or assignment
+// RHS may change the home object's prototype but cannot retarget this use.
+// GetValue caches a computed key for subsequent PutValue. Both operations
+// check a null base before key conversion, which may invoke arbitrary JS.
+SuperPropertyAt(env: mut Env, fp: u64, x: &Exited, keyed: bool, write: bool): word.Value {
+    if !word.IsObject(In(&*env, fp, x, 2)) {
+        return ThrowIn(env, ErrorKind.TypeError, "Cannot access property of null super base")
+    }
+    recv := SuperReceiver(env, fp)
+    if word.IsSentinel(recv) {
+        return recv
+    }
+    t := ReserveTopWith(env, &[recv, word.Undefined]) else {
+        return word.Exc
+    }
+    defer Release(env, t)
+    if keyed {
+        key_index := if write { 0 } else { 1 }
+        key := ToPropertyKey(env, In(&*env, fp, x, key_index))
+        if word.IsSentinel(key) {
+            return key
+        }
+        t.Store(mut *env.vs, 1, key)
+    } else if x.k == NoAtom {
         return InternalIn(env)
     }
-    bv := SuperBaseObject(env, fp)
-    if word.IsSentinel(bv) {
-        return bv
+    k := if keyed {
+        KeyOf(env, t.Load(&*env.vs, 1)) else err {
+            return Fault(env, err)
+        }
+    } else {
+        prop.AtomPropertyKey(env.s.Cells(), x.k)
     }
-    return GetProperty(env, word.RefIndex(bv), prop.AtomPropertyKey(env.s.Cells(), x.k), SuperReceiver(env, fp))
-}
-
-// `Op.SetSuper k, v, f`
-SetSuperAt(env: mut Env, fp: u64, x: &Exited): word.Value {
-    if x.k == NoAtom {
-        return InternalIn(env)
+    base := word.RefIndex(In(&*env, fp, x, 2))
+    if !write {
+        return GetProperty(env, base, k, t.Load(&*env.vs, 0))
     }
-    val := In(&*env, fp, x, 1)
-    t := ReserveTopWith(env, &[val, word.Undefined]) else {
-        return word.Exc
-    }
-    defer Release(env, t)
-    bv := SuperBaseObject(env, fp)
-    if word.IsSentinel(bv) {
-        return bv
-    }
-    t.Store(mut *env.vs, 1, bv)
-    r := SetProperty(env, word.RefIndex(t.Load(&*env.vs, 1)), prop.AtomPropertyKey(env.s.Cells(), x.k), t.Load(&*env.vs, 0), SuperReceiver(env, fp))
-    if word.IsSentinel(r) {
-        return r
-    }
-    if r == word.False && x.strict {
-        return ThrowIn(env, ErrorKind.TypeError, "Cannot assign to read only property of super")
-    }
-    return word.Undefined
-}
-
-// `Op.GetSuperKeyed d, key, f`
-GetSuperKeyedAt(env: mut Env, fp: u64, x: &Exited): word.Value {
-    key_v := In(&*env, fp, x, 1)
-    t := ReserveTopWith(env, &[key_v, word.Undefined]) else {
-        return word.Exc
-    }
-    defer Release(env, t)
-    pk := ToPropertyKey(env, t.Load(&*env.vs, 0))
-    if word.IsSentinel(pk) {
-        return pk
-    }
-    t.Store(mut *env.vs, 0, pk)
-    bv := SuperBaseObject(env, fp)
-    if word.IsSentinel(bv) {
-        return bv
-    }
-    t.Store(mut *env.vs, 1, bv)
-    k := KeyOf(env, t.Load(&*env.vs, 0)) else err {
-        return Fault(env, err)
-    }
-    return GetProperty(env, word.RefIndex(t.Load(&*env.vs, 1)), k, SuperReceiver(env, fp))
-}
-
-// `Op.SetSuperKeyed key, v, f`
-SetSuperKeyedAt(env: mut Env, fp: u64, x: &Exited): word.Value {
-    key_v := In(&*env, fp, x, 0)
-    val := In(&*env, fp, x, 1)
-    t := ReserveTopWith(env, &[key_v, val, word.Undefined]) else {
-        return word.Exc
-    }
-    defer Release(env, t)
-    pk := ToPropertyKey(env, t.Load(&*env.vs, 0))
-    if word.IsSentinel(pk) {
-        return pk
-    }
-    t.Store(mut *env.vs, 0, pk)
-    bv := SuperBaseObject(env, fp)
-    if word.IsSentinel(bv) {
-        return bv
-    }
-    t.Store(mut *env.vs, 2, bv)
-    k := KeyOf(env, t.Load(&*env.vs, 0)) else err {
-        return Fault(env, err)
-    }
-    r := SetProperty(env, word.RefIndex(t.Load(&*env.vs, 2)), k, t.Load(&*env.vs, 1), SuperReceiver(env, fp))
+    r := SetProperty(env, base, k, In(&*env, fp, x, 1), t.Load(&*env.vs, 0))
     if word.IsSentinel(r) {
         return r
     }

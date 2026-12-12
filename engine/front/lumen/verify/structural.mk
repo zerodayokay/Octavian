@@ -187,7 +187,7 @@ Verifier.CheckPlacement(mut self, rec: &lumen.CodeRecord, ins: &lumen.DecodedIns
             }
         }
         // GetSuper and SetSuper only with a home object.
-        ops.Op.GetSuper | ops.Op.SetSuper | ops.Op.GetSuperKeyed | ops.Op.SetSuperKeyed {
+        ops.Op.LdSuperBase | ops.Op.GetSuper | ops.Op.SetSuper | ops.Op.GetSuperKeyed | ops.Op.SetSuperKeyed {
             rec.flags & lumen.FlagNeedsHomeObject != 0
         }
         // Only sloppy code may introduce a with or a variable environment.
@@ -201,7 +201,7 @@ Verifier.CheckPlacement(mut self, rec: &lumen.CodeRecord, ins: &lumen.DecodedIns
             rec.flags & lumen.FlagUsesDynEnv != 0 && rec.flags & lumen.FlagIsolated == 0
         }
         // An isolated function must not perform direct module-env accesses, dynamic import, or super accesses.
-        ops.Op.SuperCall | ops.Op.SuperCallSpread {
+        ops.Op.LdSuperConstructor | ops.Op.SuperCall | ops.Op.SuperCallSpread {
             rec.flags & lumen.FlagIsolated == 0 && (rec.kind == lumen.FunctionKind.DerivedCtor || rec.flags & lumen.FlagEvalSuperCall != 0)
         }
         ops.Op.BindThis { rec.kind == lumen.FunctionKind.DerivedCtor }

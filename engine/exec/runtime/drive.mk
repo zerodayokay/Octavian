@@ -225,10 +225,12 @@ PerformValue(env: mut Env, fp: u64, x: &Exited): word.Value {
         ops.Op.SpreadInto { SpreadIntoAt(env, fp, Reg(x, 0), Reg(x, 1)) }
         ops.Op.CopyDataProps { CopyDataPropsAt(env, fp, x) }
         ops.Op.CreateClass { CreateClassAt(env, fp, x) }
-        ops.Op.GetSuper { GetSuperAt(env, fp, x) }
-        ops.Op.SetSuper { SetSuperAt(env, fp, x) }
-        ops.Op.GetSuperKeyed { GetSuperKeyedAt(env, fp, x) }
-        ops.Op.SetSuperKeyed { SetSuperKeyedAt(env, fp, x) }
+        ops.Op.LdSuperBase { SuperBaseObject(env, fp) }
+        ops.Op.LdSuperConstructor { SuperConstructor(env, fp) }
+        ops.Op.GetSuper { SuperPropertyAt(env, fp, x, false, false) }
+        ops.Op.SetSuper { SuperPropertyAt(env, fp, x, false, true) }
+        ops.Op.GetSuperKeyed { SuperPropertyAt(env, fp, x, true, false) }
+        ops.Op.SetSuperKeyed { SuperPropertyAt(env, fp, x, true, true) }
         ops.Op.DefinePrivate { DefinePrivateAt(env, fp, x) }
         ops.Op.GetPrivate { GetPrivateAt(env, fp, x) }
         ops.Op.SetPrivate { SetPrivateAt(env, fp, x) }

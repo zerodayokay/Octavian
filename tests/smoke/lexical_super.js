@@ -65,6 +65,39 @@ const obj = {
 const probe = obj.probe.call({value: 8});
 $262.gc();
 check(probe() === 9, "escaping method");
+const left = {p: 5, set write(x) { this.chosen = "left " + x; }};
+const right = {p: -5, set write(x) { this.chosen = "right " + x; }};
+const changed = {
+    __proto__: left,
+    add(key) { return super[key] += 2; },
+    writeTo(key, value) { super[key] = value(); },
+    erase(key) { delete super[key]; }
+};
+let conversions = 0;
+check(changed.add({toString() {
+    ++conversions;
+    Object.setPrototypeOf(changed, right);
+    $262.gc();
+    return "p";
+}}) === 7 && conversions === 1, "base before coercion");
+Object.setPrototypeOf(changed, left);
+let trace = "";
+const key = {toString() { trace += "k"; return "write"; }};
+changed.writeTo(key, () => {
+    trace += "v";
+    Object.setPrototypeOf(changed, right);
+    $262.gc();
+    return 9;
+});
+throws(ReferenceError, () => changed.erase(key), "delete");
+check(changed.chosen === "left 9" && trace === "vk", "saved base and deferred key");
+class Replacement { constructor() { throw new Error("late parent"); } }
+class Switch extends Base {
+    constructor() {
+        super((Object.setPrototypeOf(Switch, Replacement), $262.gc(), 42));
+    }
+}
+check(new Switch().value === 42, "parent before arguments");
 throws(SyntaxError, () => eval("new.target"), "script arrow");
 throws(SyntaxError, () => {
     class Field { x = (() => eval("arguments"))(); }

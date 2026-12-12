@@ -442,3 +442,8 @@ export DeleteGlobal(s: mut sem.Sem) {
 export WithBaseObject(s: mut sem.Sem) {
     defs.StubDef(s, ops.Op.WithBaseObject, "GenericWithBaseObject")
 }
+
+/// Resolve the base when forming a Super Reference Record.
+export LdSuperBase(s: mut sem.Sem) {
+    defs.StubDef(s, ops.Op.LdSuperBase, "GenericLdSuperBase")
+}

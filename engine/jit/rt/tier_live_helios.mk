@@ -142,6 +142,7 @@ HeliosRecordHasImplicitFrameOp(code: &trusted.CodeTable, fn_index: u32, rec: &lu
                     needs_parent
                 }
                 ops.Op.CreateClass | ops.Op.CreateSharedStruct |
+                    ops.Op.LdSuperBase | ops.Op.LdSuperConstructor |
                     ops.Op.GetSuper | ops.Op.SetSuper | ops.Op.GetSuperKeyed | ops.Op.SetSuperKeyed |
                     ops.Op.SuperCall | ops.Op.SuperCallSpread |
                     ops.Op.CallEval | ops.Op.CallEvalSpread |
