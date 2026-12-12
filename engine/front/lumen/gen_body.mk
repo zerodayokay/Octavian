@@ -458,6 +458,14 @@ FnGen.AddNames(mut self): GenError!void {
             try self.AddName(mut n, caps[i].name_atom, NamePlace.Capture, Trunc[u32](i), self.lay.cap_tdz[i], is_const)
         }
     }
+    if self.br.has_direct_eval {
+        for pc in self.lay.priv_caps {
+            owner := ResolvePrivateDeclClass(self.unit, self.br.enclosing_class_idx, pc.atom) else { continue }
+            if owner == pc.class_id {
+                try self.AddName(mut n, pc.atom, NamePlace.Private, pc.cap_index, false, true)
+            }
+        }
+    }
     // Eval and SuperCall obtain these bindings in constant time from the
     // tail of the name table, without duplicating or reordering captures.
     if self.lay.derived_this_cell != NoReg {

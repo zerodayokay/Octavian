@@ -83,6 +83,8 @@ export enum NamePlace {
     Capture
     /// Heap cell slot.
     Cell
+    /// A private identity captured for direct eval, never an identifier binding.
+    Private
 }
 
 /// Binding metadata slot in CodeRecord.names.
@@ -173,6 +175,7 @@ NamePlaceToU8(p: NamePlace): u8 {
         NamePlace.Reg { 0 }
         NamePlace.Capture { 1 }
         NamePlace.Cell { 2 }
+        NamePlace.Private { 3 }
     }
 }
 
@@ -182,6 +185,7 @@ NamePlaceFromU8(b: u8): ?NamePlace {
         0 { some(NamePlace.Reg) }
         1 { some(NamePlace.Capture) }
         2 { some(NamePlace.Cell) }
+        3 { some(NamePlace.Private) }
         _ { none }
     }
 }

@@ -456,6 +456,20 @@ ParseSourceBytesChecked(
     goal: prism.ParseGoal,
     parse_opts: &prism.ParseOptions,
 ): ScriptError!prism.ParseUnit from a {
+    empty: [0]prism.EvalPrivateName = []
+    return try ParseBytesWithPrivateNames(env, a, name, bytes, kind, goal, parse_opts, &empty)
+}
+
+ParseBytesWithPrivateNames(
+    env: mut Env,
+    a: &Arena,
+    name: str,
+    bytes: []u8,
+    kind: prism.SourceKind,
+    goal: prism.ParseGoal,
+    parse_opts: &prism.ParseOptions,
+    names: []prism.EvalPrivateName,
+): ScriptError!prism.ParseUnit from a {
     kept := try a.Fmt("{n}", (n: name))
     src := prism.Source.New(a, kept, bytes, kind, goal) else err {
         match err {
@@ -466,7 +480,7 @@ ParseSourceBytesChecked(
             }
         }
     }
-    unit := prism.ParseSource(a, src, *parse_opts) else err {
+    unit := ParseWithCallerNames(a, src, *parse_opts, names) else err {
         match err {
             OutOfMemory { fail OutOfMemory }
             prism.ParseError(kind: pk, pos: _, phase: _) { ThrowEarly(env, pk) }

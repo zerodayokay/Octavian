@@ -80,6 +80,9 @@ PrivKey(class_id: u32, atom: u32): u64 {
     return (u64(class_id) << 32) | u64(atom)
 }
 
+// A private name from an enclosing eval caller has no class in this unit.
+const EvalPrivateOwner: u32 = 0xffff_ffff
+
 // Resolves `#atom` starting at `start_class_idx` up the enclosing class chain.
 ResolvePrivateDeclClass(unit: &prism.ParseUnit, start_class_idx: i32, atom: u32): ?u32 {
     var c := start_class_idx
@@ -92,6 +95,11 @@ ResolvePrivateDeclClass(unit: &prism.ParseUnit, start_class_idx: i32, atom: u32)
         }
         c = ci.parent_class_id
     }
+    for binding in unit.eval_privates {
+        if binding.atom == atom {
+            return some(EvalPrivateOwner)
+        }
+    }
     return none
 }
 
@@ -99,7 +107,7 @@ ResolvePrivateDeclClass(unit: &prism.ParseUnit, start_class_idx: i32, atom: u32)
 BuildClassUnitPlan(a: &Arena, unit: &prism.ParseUnit, ctor_atom: u32): GenError!ClassUnitPlan from a {
     nc := unit.classes.Len()
     nb := unit.bodies.Len()
-    if nc == 0 {
+    if nc == 0 && unit.eval_privates.Len() == 0 {
         var empty_c := List[ClassPlan].New(a)
         var empty_b := List[BodyClassPlan].New(a)
         for _ in 0..nb {
@@ -214,6 +222,26 @@ BuildClassUnitPlan(a: &Arena, unit: &prism.ParseUnit, ctor_atom: u32): GenError!
         if pf_atom[bi] != prism.NoAtom {
             _ = try EnsurePrivateCapChain(unit, &cplans[..], mut cap_lists, mut cap_maps, bi, pf_cls[bi], pf_atom[bi])
         }
+        // A direct eval may mention any private name visible here. Capture
+        // the nearest declaration once, including through intervening closures.
+        if br.has_direct_eval {
+            var visible := Set[u32].New(a)
+            var cid := br.enclosing_class_idx
+            for cid >= 0 {
+                info := &unit.classes[int(cid)]
+                for decl in info.decls {
+                    if try visible.Add(decl.name_atom) {
+                        _ = try EnsurePrivateCapChain(unit, &cplans[..], mut cap_lists, mut cap_maps, bi, info.class_id, decl.name_atom)
+                    }
+                }
+                cid = info.parent_class_id
+            }
+            for binding in unit.eval_privates {
+                if !visible.Has(&binding.atom) {
+                    _ = try EnsurePrivateCapChain(unit, &cplans[..], mut cap_lists, mut cap_maps, bi, EvalPrivateOwner, binding.atom)
+                }
+            }
+        }
         for pu in br.private_uses {
             decl_cls := ResolvePrivateDeclClass(unit, pu.class_idx, pu.name_atom) else {
                 continue
@@ -258,7 +286,23 @@ EnsurePrivateCapChain(
     if existing := cap_maps.Items()[use_body].Get(&key) {
         return Trunc[i32](*existing)
     }
-    owner := int(cplans[int(decl_cls)].owner_body_id)
+    if decl_cls == EvalPrivateOwner && use_body == 0 {
+        // The root is an eval frame. Its private captures come directly
+        // from the caller's closure, which need not be its lexical home.
+        for binding in unit.eval_privates {
+            if binding.atom == atom {
+                idx := Trunc[u32](cap_lists.Items()[use_body].Len())
+                try cap_lists.ItemsMut()[use_body].Push(PrivateCapPlan(
+                    class_id: decl_cls, atom: atom, cap_index: 0,
+                    parent_priv_idx: Trunc[i32](binding.capture),
+                ))
+                try cap_maps.ItemsMut()[use_body].Set(key, idx)
+                return Trunc[i32](idx)
+            }
+        }
+        fail GenInternal(pos: unit.bodies[use_body].start_pos)
+    }
+    owner := if decl_cls == EvalPrivateOwner { -1 } else { int(cplans[int(decl_cls)].owner_body_id) }
     if use_body == owner {
         // Direct use inside the class's own owner body (e.g. computed key `[#x in o]()`).
         // Add a local synthetic capture entry so LV7 (`n < rec.captures.Len()`) holds.

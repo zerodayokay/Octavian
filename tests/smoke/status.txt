@@ -84,3 +84,4 @@ delegated_results pass
 promise_try pass
 generator_roots pass
 lexical_super pass
+private_eval pass

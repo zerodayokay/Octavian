@@ -268,6 +268,10 @@ Verifier.CheckSideTables(mut self, rec: &lumen.CodeRecord): Rejected!void {
         ok := match nm.place {
             lumen.NamePlace.Reg | lumen.NamePlace.Cell { i64(nm.index) < self.frame }
             lumen.NamePlace.Capture { int(nm.index) < rec.captures.Len() }
+            lumen.NamePlace.Private {
+                rec.flags & lumen.FlagHasDirectEval != 0 && int(nm.index) < rec.captures.Len() &&
+                    rec.captures.Items()[int(nm.index)].kind == lumen.CaptureKind.Value
+            }
         }
         if !ok {
             try self.Reject(Rule.SideTables, 0)

@@ -46,6 +46,22 @@ export struct PrivateNameDecl {
     export pos: u32
 }
 
+/// A private identifier inherited by direct eval, before interning.
+export struct EvalPrivateName {
+    /// The identifier without its leading hash.
+    export name: str
+    /// The lexical function's private capture slot.
+    export capture: u32
+}
+
+/// An outer private name expressed in the parsed unit's atom space.
+export struct EvalPrivateBinding {
+    /// The identifier atom in the eval source.
+    export atom: u32
+    /// The slot in the caller closure containing its private identity.
+    export capture: u32
+}
+
 /// Private identifier reference inside a class body or nested body.
 export struct PrivateNameUse {
     /// Atom id of the private name (without `#`).
@@ -470,6 +486,8 @@ export view struct ParseUnit {
     export bodies: []BodyRecord
     /// Class private-name declaration records across the unit.
     export classes: []ClassPrivateInfo
+    /// The private environment inherited by direct eval, empty for other goals.
+    export eval_privates: []EvalPrivateBinding
     /// Per-function-body scope & closure analysis results (1:1 with `bodies`).
     export scopes: []BodyScope
     /// All diagnostics collected across all phases.

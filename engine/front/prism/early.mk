@@ -330,18 +330,18 @@ Parser.CheckClassDuplicatePrivateNames(mut self, cls_id: u32): ParseResultError!
 
 // Phase B cross-body early errors: every private
 // name used in a class body is declared by an enclosing class (AllPrivateIdentifiersValid).
-Parser.CheckCrossBodyEarlyErrors(mut self): ParseResultError!void {
+Parser.CheckCrossBodyEarlyErrors(mut self, outer: []EvalPrivateBinding): ParseResultError!void {
     for bi in 0..self.bodies.Len() {
         for ui in 0..self.bodies.Items()[bi].private_uses.Len() {
             u := self.bodies.Items()[bi].private_uses.Items()[ui]
-            if !self.PrivateNameDeclared(u) {
+            if !self.PrivateNameDeclared(u, outer) {
                 try self.AddDiag(ErrorPhase.Resolution, ParseErrorKind.UndeclaredPrivateName, u.pos, 0)
             }
         }
     }
 }
 
-Parser.PrivateNameDeclared(&self, u: PrivateNameUse): bool {
+Parser.PrivateNameDeclared(&self, u: PrivateNameUse, outer: []EvalPrivateBinding): bool {
     var cid := u.class_idx
     for cid >= 0 {
         for d in self.class_decls.Items()[int(cid)].Items() {
@@ -350,6 +350,11 @@ Parser.PrivateNameDeclared(&self, u: PrivateNameUse): bool {
             }
         }
         cid = self.classes.Items()[int(cid)].parent_class_id
+    }
+    for binding in outer {
+        if binding.atom == u.name_atom {
+            return true
+        }
     }
     return false
 }

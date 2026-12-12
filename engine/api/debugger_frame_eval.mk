@@ -90,6 +90,7 @@ ReadDebugFrameSlot(
     cap_kind: lumen.CaptureKind,
 ): ?word.Value {
     match place {
+        lumen.NamePlace.Private { return none }
         lumen.NamePlace.Reg {
             v := vs.ReadReg(fp, index)
             if word.IsSentinel(v) || closure.IsTdz(v) {
@@ -165,6 +166,7 @@ WriteDebugFrameSlotRooted(
         return
     }
     match b.place {
+        lumen.NamePlace.Private { return }
         lumen.NamePlace.Reg {
             env.vs.WriteReg(fp, b.index, t.Load(&*env.vs, val_slot))
         }

@@ -12,6 +12,7 @@ import oct_object.closure
 struct LexicalContext {
     flags: u16
     arrow: bool
+    eval_closure: bool
     receiver: u32
     target: u32
 }
@@ -19,11 +20,12 @@ struct LexicalContext {
 // Name slots for a lexical receiver and optional new.target are appended
 // by FnGen.AddNames. No atom lookup, stack walk or parent-frame pin.
 ContextOf(env: &Env, fp: u64): LexicalContext {
-    var ctx := LexicalContext(flags: 0, arrow: false, receiver: NoAtom, target: NoAtom)
+    var ctx := LexicalContext(flags: 0, arrow: false, eval_closure: false, receiver: NoAtom, target: NoAtom)
     img := FrameImage(&*env.code, &*env.vs, fp) else { return ctx }
     bytes := img.Bytes()
     info := lumen.ImageFunction(bytes) else { return ctx }
     ctx.flags = lumen.ImageFlags(bytes)
+    ctx.eval_closure = info.kind == lumen.FunctionKind.Eval && HasInheritedPrivate(bytes)
     ctx.arrow = info.kind == lumen.FunctionKind.Arrow || info.kind == lumen.FunctionKind.AsyncArrow
     if (ctx.flags & lumen.FlagLexicalThis) == 0 {
         return ctx
@@ -48,7 +50,7 @@ ContextOf(env: &Env, fp: u64): LexicalContext {
 // which owns both the actual home object and any instance initializers.
 LexicalCallee(env: &Env, fp: u64, ctx: &LexicalContext): word.Value {
     callee := env.vs.ReadFrameCell(fp, stack.CellCallee)
-    if ctx.arrow && word.IsObject(callee) {
+    if (ctx.arrow || ctx.eval_closure) && word.IsObject(callee) {
         return ReadHomeObjectIn(env, word.RefIndex(callee))
     }
     return callee

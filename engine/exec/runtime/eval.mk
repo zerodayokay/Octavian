@@ -236,7 +236,7 @@ export PerformEvalIn(
     if allow_super_call {
         flags = flags | lumen.FlagEvalSuperCall
     }
-    return PerformEvalWithContext(env, x, strict_caller, direct, caller_dynenv, caller_this, word.Undefined, word.Undefined, flags)
+    return PerformEvalWithContext(env, x, strict_caller, direct, caller_dynenv, caller_this, word.Undefined, word.Undefined, flags, none)
 }
 
 // ECMA-262 19.2.1.1 PerformEval (sec-performeval)
@@ -244,7 +244,7 @@ export PerformEvalIn(
 // compilation and execution. A derived receiver is still a cell here.
 PerformEvalWithContext(
     env: mut Env, x: word.Value, strict_caller: bool, direct: bool,
-    caller_dynenv: word.Value, caller_this: word.Value, callee: word.Value, target: word.Value, flags: u16,
+    caller_dynenv: word.Value, caller_this: word.Value, callee: word.Value, target: word.Value, flags: u16, caller_fp: ?u64,
 ): word.Value {
     // 2. If x is not a String, return x.
     if !word.IsString(x) {
@@ -276,7 +276,10 @@ PerformEvalWithContext(
     parse_opts.allow_super_prop = direct && (flags & lumen.FlagEvalSuperProperty) != 0
     parse_opts.allow_super_call = direct && (flags & lumen.FlagEvalSuperCall) != 0
     parse_opts.in_class_field_init = direct && (flags & lumen.FlagFieldContext) != 0
-    unit := ParseSourceBytesChecked(env, &sc, "<eval>", text, prism.SourceKind.Script, prism.ParseGoal.EvalGoal, &parse_opts) else err {
+    names := EvalPrivateNames(&*env, &sc, caller_fp) else {
+        return Fault(env, OutOfMemory)
+    }
+    unit := ParseBytesWithPrivateNames(env, &sc, "<eval>", text, prism.SourceKind.Script, prism.ParseGoal.EvalGoal, &parse_opts, names) else err {
         return match err {
             ScriptThrow(phase: _) { word.Exc }
             ScriptTerminated { word.Term }
@@ -298,6 +301,15 @@ PerformEvalWithContext(
         return match err {
             OutOfMemory { Fault(env, OutOfMemory) }
             _ { InternalIn(env) }
+        }
+    }
+    if fp := caller_fp {
+        if names.Len() != 0 {
+            wrapper := EvalClosure(env, fp, fn_index, &t, 3)
+            if word.IsSentinel(wrapper) {
+                return wrapper
+            }
+            t.Store(mut *env.vs, 3, wrapper)
         }
     }
     var eval_this := word.Undefined
@@ -407,9 +419,9 @@ CallEvalAt(env: mut Env, fp: u64, pc: u32, x: &Exited, is_spread: bool): Resume 
     // Direct eval sees the caller's lexical this, super and new.target.
     // Neither a nested eval nor an arrow creates a new function environment.
     ctx := ContextOf(&*env, fp)
-    v := PerformEvalWithContext(env, args.Items()[0], x.strict, true, t.Load(&*env.vs, 1),
-        ReceiverBinding(env, fp, &ctx), LexicalCallee(&*env, fp, &ctx), LexicalNewTarget(env, fp, &ctx), ctx.flags)
-    return FinishCallAt(env, fp, pc, x, v)
+    return FinishCallAt(env, fp, pc, x, PerformEvalWithContext(env, args.Items()[0], x.strict, true,
+        t.Load(&*env.vs, 1), ReceiverBinding(env, fp, &ctx), LexicalCallee(&*env, fp, &ctx),
+        LexicalNewTarget(env, fp, &ctx), ctx.flags, some(fp)))
 }
 
 // ECMA-262 20.2.1.1.1 CreateDynamicFunction (sec-createdynamicfunction)

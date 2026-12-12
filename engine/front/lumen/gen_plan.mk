@@ -759,7 +759,11 @@ BuildCaptures(
     bp := mut class_plans.bodies[bi]
     for i in 0..bp.priv_caps.Len() {
         bp.priv_caps[i].cap_index = Trunc[u32](out.Len())
-        try out.Push(CaptureDesc(kind: CaptureKind.Value, src_kind: CaptureSrc.ParentReg, index: 0))
+        if bp.priv_caps[i].class_id == EvalPrivateOwner {
+            try out.Push(CaptureDesc(kind: CaptureKind.Value, src_kind: CaptureSrc.ParentCapture, index: Trunc[u32](bp.priv_caps[i].parent_priv_idx)))
+        } else {
+            try out.Push(CaptureDesc(kind: CaptureKind.Value, src_kind: CaptureSrc.ParentReg, index: 0))
+        }
         try tdz.Push(false)
     }
     return CapturePlan(descs: out.Done()[..], tdz: tdz.Done()[..], this_cap: NoCap, args_cap: NoCap, new_target_cap: NoCap, dynenv_cap: NoCap)
