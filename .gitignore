@@ -2,6 +2,13 @@
 .toolchain/
 .cache/
 .tmp/
+/website/node_modules/
+/website/.vitepress/dist/
+/website/.vitepress/cache/
+/website/.vitepress/.temp/
+/tests/bench/local-results.md
+/output/playwright/
+/.playwright-cli/
 *.exe
 *.obj
 *.dll

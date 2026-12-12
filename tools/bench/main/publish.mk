@@ -1,16 +1,7 @@
-// Why: Compares benchmark JSON records using median confidence intervals and gates publication of `tests/bench/RESULTS.md`.
-// What: `Verdict`, `Compared`, `Compare`, `VerdictName`, `CheckPublish`, `ResultsMd`, and `Fixed`.
-// How: Computes ratio bounds `[head.lo / base.hi, head.hi / base.lo]` against `1.0` for `compare`, and enforces `MK_TIMING=1`, a quiet-machine declaration, matching machine names, and pinned peer names before rendering markdown tables.
-
-//
-// compare: row by row, head's median over base's, and the interval of that
-// ratio from the two medians' intervals; a row is over when the interval
-// lies above 1, under when below, within when it holds 1.
-// publish: writes tests/bench/RESULTS.md, the only place a performance
-// number lives, and is refused unless MK_TIMING=1 is set, machine.txt
-// carries the owner's quiet-machine word, every record was made with
-// MK_TIMING=1 on that machine, and every peer row's shell is pinned in
-// peers.txt (PF4).
+// Why: Developers need a reproducible comparison of their local benchmark runs.
+// What: Compare median intervals and render a report for checked records.
+// How: Require MK_TIMING, a matching quiet-machine declaration and pinned
+// peer shells. The published release measurements live under doc/results/.
 
 import record
 
@@ -106,7 +97,7 @@ Pinned(peers: []str, shell: str): bool {
     return false
 }
 
-/// ResultsMd is tests/bench/RESULTS.md for records. O(rows); allocates in a.
+/// ResultsMd formats a local report for these records. O(rows); allocates in a.
 export ResultsMd(a: &Arena, machine: str, records: []record.Record): OutOfMemory!str from a {
     var t := Text.New(a)
     try t.Push("# Octavian benchmark results\n\nWritten by `oct_bench publish` (see doc/benchmarks.md).\n\n")

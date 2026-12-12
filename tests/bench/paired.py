@@ -15,6 +15,11 @@ import sys
 import tempfile
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import corpus
+from idle import Quiet, process_ticks
+
+MAX_RETRIES = 12
 
 FIXTURES = (
     "buffer-move", "buffer-reuse",
@@ -127,12 +132,14 @@ def make_graph(directory, count):
     return entry
 
 
-def measure(exe, case, config, requests=None, module=None):
+def measure(exe, case, config, requests=None, entry=None):
     args = [f"--config={config}"]
     if case.startswith("embed-"):
         args = [case.removeprefix("embed-")]
-    elif module:
-        args.extend(["--module", str(module)])
+    elif entry:
+        if case not in corpus.PROGRAMS:
+            args.append("--module")
+        args.append(str(entry))
     else:
         args.append("--test262" if requests else f"tests/bench/{case}.js")
     command = [str(exe), *args]
@@ -140,7 +147,7 @@ def measure(exe, case, config, requests=None, module=None):
     with subprocess.Popen(command, stdin=subprocess.PIPE if requests else None,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
         try:
-            timeout = max(60, requests.count(b"\n") * 10) if requests else 60
+            timeout = max(60, requests.count(b"\n") * 10) if requests else 180
             stdout, stderr = child.communicate(input=requests, timeout=timeout)
         except subprocess.TimeoutExpired:
             child.kill()
@@ -151,25 +158,63 @@ def measure(exe, case, config, requests=None, module=None):
             raise RuntimeError((command, child.returncode, stdout, stderr))
         if requests:
             stdout = checked_results(stdout, requests.count(b"\n"))
-        return stdout, elapsed, peak_working_set(child)
+        return stdout, dict(ms=elapsed, peak_bytes=peak_working_set(child),
+                            cpu_ticks=process_ticks(child) if sys.platform == "win32" else None)
 
 
-def compare(binaries, case, pairs, config, requests=None, module=None):
+def collect(name, exes, count, run, quiet):
+    """Prime once, alternate the first executable and retry the same order if busy."""
     reference = None
-    samples = [[], []]
-    for iteration in range(pairs + 1):
-        for index in ((1, 0) if iteration % 2 == 0 else (0, 1)):
-            output, elapsed, peak = measure(binaries[index], case, config, requests, module)
-            if reference is None:
-                reference = output
-            if output != reference:
-                raise RuntimeError((case, reference, output))
-            if iteration:
-                samples[index].append((elapsed, peak))
-    times = [statistics.median(t for t, _ in group) for group in samples]
-    peaks = [statistics.median(p for _, p in group) if group[0][1] else None for group in samples]
-    return dict(case=case, config=config, stdout=reference.decode().strip(), median_ms=times,
-                ratio=times[0] / times[1], median_peak_bytes=peaks, samples=samples)
+    pairs, rejected = [], []
+    prime = None
+    for index in range(count + 1):
+        order = (0, 1) if index % 2 else (1, 0)
+        for _ in range(MAX_RETRIES):
+            gate = Quiet() if quiet else None
+            if gate:
+                gate.start()
+            runs = [None, None]
+            for i in order:
+                output, runs[i] = run(exes[i])
+                if reference is None:
+                    reference = output
+                if output != reference:
+                    raise RuntimeError((name, exes[i], reference, output))
+            record = dict(first=order[0], runs=runs)
+            if gate:
+                accepted = gate.finish(sum(row["cpu_ticks"] for row in runs))
+                record.update(gate.record())
+                if not accepted:
+                    rejected.append(record)
+                    continue
+            if index:
+                pairs.append(record)
+            else:
+                prime = record
+            break
+        else:
+            raise RuntimeError(f"{name}: too many busy pairs")
+
+    def medians(key):
+        return [statistics.median(pair["runs"][i][key] for pair in pairs) for i in (0, 1)]
+
+    return reference, dict(median_ms=medians("ms"),
+                           median_peak_bytes=medians("peak_bytes") if sys.platform == "win32" else [None, None],
+                           prime=prime, pairs=pairs, rejected=rejected)
+
+
+def compare(binaries, case, pairs, config, requests=None, entry=None, quiet=False):
+    started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    hashes = [hashlib.sha256(exe.read_bytes()).hexdigest() for exe in binaries]
+    output, records = collect(case, binaries, pairs,
+                              lambda exe: measure(exe, case, config, requests, entry), quiet)
+    times = records["median_ms"]
+    script = entry or Path(f"tests/bench/{case}.js")
+    digest = hashlib.sha256(script.read_bytes()).hexdigest() if script.is_file() else None
+    return dict(case=case, config=config, stdout=output.decode("utf-8"), start_utc=started, sha256=digest,
+                end_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                binaries=hashes, pre_seconds=Quiet.SECONDS if quiet else None,
+                limit_pct=Quiet.LIMIT if quiet else None, ratio=times[0] / times[1], **records)
 
 
 if __name__ == "__main__":
@@ -178,14 +223,18 @@ if __name__ == "__main__":
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--pairs", type=int, default=8)
     parser.add_argument("--config", choices=("default", "ray", "glint-first", "helios-o1-forced", "helios-o2-forced"), default="default")
+    parser.add_argument("--quiet", action="store_true", help="gate each pair on background CPU usage (Windows)")
+    parser.add_argument("--corpus", type=Path, help="verified libraries from tests/bench/corpus.py")
     workloads = parser.add_mutually_exclusive_group()
-    workloads.add_argument("--cases", nargs="+", choices=FIXTURES, default=FIXTURES)
+    workloads.add_argument("--cases", nargs="+", choices=FIXTURES + tuple(corpus.PROGRAMS), default=FIXTURES)
     workloads.add_argument("--worker-suite", type=Path, help="use this pinned Test262 checkout")
     workloads.add_argument("--embed", action="store_true", help="compare two tests/bench/embed binaries")
     workloads.add_argument("--module-exports", type=int, help="benchmark a generated ES module of this width")
     workloads.add_argument("--module-graph", type=int, help="benchmark this many imports with a shared dependency")
     parser.add_argument("--worker-count", type=int, default=32)
     args = parser.parse_args()
+    if args.quiet and sys.platform != "win32":
+        parser.error("--quiet uses Windows CPU counters")
     if args.pairs < 2 or args.pairs % 2:
         parser.error("use a positive even number of pairs to balance execution order")
     binaries = [args.baseline.resolve(strict=True), args.candidate.resolve(strict=True)]
@@ -193,7 +242,7 @@ if __name__ == "__main__":
         if args.config != "default":
             parser.error("embedding workloads use the default engine configuration")
         for workload in ("source", "luma", "syntax"):
-            print(json.dumps(compare(binaries, f"embed-{workload}", args.pairs, args.config)), flush=True)
+            print(json.dumps(compare(binaries, f"embed-{workload}", args.pairs, args.config, quiet=args.quiet)), flush=True)
     elif args.module_exports is not None or args.module_graph is not None:
         generator, label, count = ((make_graph, "graph", args.module_graph) if args.module_graph is not None
                                    else (make_module, "module", args.module_exports))
@@ -202,12 +251,19 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory() as folder:
             entry = generator(folder, count)
             case = f"{label}-{count}"
-            print(json.dumps(compare(binaries, case, args.pairs, args.config, module=entry)), flush=True)
+            print(json.dumps(compare(binaries, case, args.pairs, args.config, entry=entry, quiet=args.quiet)), flush=True)
     elif args.worker_suite:
         if args.worker_count < 1:
             parser.error("worker count must be positive")
         jobs = worker_input(args.worker_suite, args.worker_count, args.config)
-        print(json.dumps(compare(binaries, "worker-unicode", args.pairs, args.config, jobs)), flush=True)
+        print(json.dumps(compare(binaries, "worker-unicode", args.pairs, args.config, jobs, quiet=args.quiet)), flush=True)
     else:
-        for fixture in args.cases:
-            print(json.dumps(compare(binaries, fixture, args.pairs, args.config)), flush=True)
+        if not args.corpus and any(x in corpus.PROGRAMS for x in args.cases):
+            parser.error("run tests/bench/corpus.py .tmp/programs and use --corpus .tmp/programs")
+        with tempfile.TemporaryDirectory(prefix="octavian-paired-") as folder:
+            for fixture in args.cases:
+                program = None
+                if fixture in corpus.PROGRAMS:
+                    program = corpus.program(args.corpus, Path(folder), fixture)
+                row = compare(binaries, fixture, args.pairs, args.config, entry=program, quiet=args.quiet)
+                print(json.dumps(row, separators=(",", ":")), flush=True)
