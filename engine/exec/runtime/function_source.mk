@@ -82,8 +82,9 @@ export FunctionSource(env: mut Env, func: word.Value): ?word.Value {
     fi := env.s.bt.CellLoadRef32(env.s.c, idx, closure.OffCaptureCount, closure.OffFunctionIndex)
     entry := env.jobs.FnBodyEntryOf(fi) else { return none }
     img := env.code.States().Verified(fi) else { return none }
-    start := bits.ReadU32LE(img.Bytes(), lumen.ImageOffSourceStart) else { return none }
-    len := bits.ReadU32LE(img.Bytes(), lumen.ImageOffSourceLen) else { return none }
+    header := img.Bytes()
+    start := bits.ReadU32LE(header, lumen.ImageOffSourceStart) else { return none }
+    len := bits.ReadU32LE(header, lumen.ImageOffSourceLen) else { return none }
     text := env.jobs.ScriptBytes(&entry) else { return none }
     end := int(start) + int(len)
     if len == 0 || end > text.Len() {

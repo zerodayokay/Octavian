@@ -418,10 +418,18 @@ LocaleCompareSteps(env: mut runtime.Env, r: &Rooted): word.Value {
         return runtime.InternalIn(env)
     }
     defer sc.Free()
-    wa := wtf8.Wtf8.From(a) else { return runtime.InternalIn(env) }
-    wb := wtf8.Wtf8.From(b) else { return runtime.InternalIn(env) }
-    left := wtf8.NormalizeWtf8(&sc, wa, text.Form.Nfc) else { return runtime.InternalIn(env) }
-    right := wtf8.NormalizeWtf8(&sc, wb, text.Form.Nfc) else { return runtime.InternalIn(env) }
+    wa := wtf8.Wtf8.From(a) else {
+        return runtime.InternalIn(env)
+    }
+    wb := wtf8.Wtf8.From(b) else {
+        return runtime.InternalIn(env)
+    }
+    left := wtf8.NormalizeWtf8(&sc, wa, text.Form.Nfc) else {
+        return runtime.InternalIn(env)
+    }
+    right := wtf8.NormalizeWtf8(&sc, wb, text.Form.Nfc) else {
+        return runtime.InternalIn(env)
+    }
     return CompareCanonical(left.AsBytes(), right.AsBytes())
 }
 

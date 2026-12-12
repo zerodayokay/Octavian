@@ -34,7 +34,9 @@ EnterJit(env: mut Env, r: &Resolved, args: []word.Value, run: ArgRun, fn_index: 
             return res
         }
     }
-    hooks := env.tier else { return InternalIn(env) }
+    hooks := env.tier else {
+        return InternalIn(env)
+    }
     // No safepoint until the hook's entry stub fills the marker's cell 2 and links its record (CT1.2).
     // The generated prologue and tail own the callee's depth (CT1.6), including early failure before counting it.
     env.vs.WriteNativeMarker(marker, caller_fp, 0)
@@ -52,8 +54,8 @@ EnterJit(env: mut Env, r: &Resolved, args: []word.Value, run: ArgRun, fn_index: 
     if env.realm.SecondaryRealmCount() != 0 {
         prev = SwitchEnvToCalleeRealm(env, CalleeArg(&*env, fp))
     }
+    defer RestoreEnvFromCalleeRealm(env, prev)
     res := hooks.Enter(env, Trunc[uint](entry.EntryAddr()), fp)
-    RestoreEnvFromCalleeRealm(env, prev)
     // Also valid when an interrupt redirected the callee to Ray and Ray already popped the Lumen frame.
     env.s.agent_cx.vm_sp = marker
     env.s.agent_cx.lumen_fp = caller_fp
