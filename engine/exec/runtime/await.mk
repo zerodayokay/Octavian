@@ -158,7 +158,7 @@ RunAwaitJob(env: mut Env, job: word.Value, direct: bool): word.Value {
     if !h.StoreValue(j, ReactionBytes(), CaptureOff(ReactionLink), word.Undefined) {
         return InternalIn(env)
     }
-    return AsyncResume(env, t, reject)
+    return AsyncResume(env, t, reject, none)
 }
 
 // The awaited value and generator stay in the native VM frame until the

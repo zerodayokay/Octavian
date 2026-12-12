@@ -81,11 +81,11 @@ AsyncGenResumeNext(env: mut Env, gen_w: word.Value): word.Value {
         return word.Exc
     }
     defer Release(env, t)
-    return AsyncGenResumeNextIn(env, t)
+    return AsyncGenResumeNextIn(env, t, none)
 }
 
 // Reload both state and request queue after any call to ResolvePromise.
-AsyncGenResumeNextIn(env: mut Env, t: Temps): word.Value {
+AsyncGenResumeNextIn(env: mut Env, t: Temps, cache: ?mut RayFrameCache): word.Value {
     for {
         hdr := GenHeaderOf(&*env, word.RefIndex(t.Load(&*env.vs, 0)))
         var state := GenStateOfHeader(hdr)
@@ -140,7 +140,7 @@ AsyncGenResumeNextIn(env: mut Env, t: Temps): word.Value {
         }
         mode := word.UnboxInt32(t.Load(&*env.vs, 1 +% u64(AsyncReqOffMode)))
         start := ResumeYieldAt(env, &ray, &frame, &t, mode, 2)
-        res := ray.RunIn(env, frame.fp, start)
+        res := ray.RunWithCache(env, frame.fp, start, cache)
         is_term := res == word.Term
         RestoreEnvFromCalleeRealm(env, prev_realm)
         if is_term {

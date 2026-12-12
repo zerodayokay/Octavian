@@ -437,15 +437,15 @@ YieldAt(env: mut Env, fp: u64, x: &Exited, delegated: bool): Resume {
     }
     defer Release(env, t2)
     // AsyncGenerator yield: resolve head queued request with `{ value, done: false }` and pump next queued request.
-    return Resume(fp: SuspendReturnFp, pc: 0, raise: ResolveYield(env, &t2))
+    return Resume(fp: SuspendReturnFp, pc: 0, raise: ResolveYield(env, &t2, none))
 }
 
 // The value and result of the previous request can use the next
 // request's slots. Only the generator survives both operations.
-ResolveYield(env: mut Env, t: &Temps): word.Value {
+ResolveYield(env: mut Env, t: &Temps, cache: ?mut RayFrameCache): word.Value {
     res := ResolveRequestIn(env, t, 0, t, 1, false)
     if word.IsSentinel(res) { return res }
-    return AsyncGenResumeNextIn(env, *t)
+    return AsyncGenResumeNextIn(env, *t, cache)
 }
 
 // `Op.GenResumeMode mode, val`: writes `(resume_mode, resume_val)` from active generator into `(op0, op1)`.
@@ -634,7 +634,7 @@ FinishAsyncAbrupt(env: mut Env, t: &Temps, gen_slot: u64, err_slot: u64): word.V
 }
 
 // Resume after exactly one reaction job, with the original completion.
-AsyncResume(env: mut Env, t: Temps, is_reject: bool): word.Value {
+AsyncResume(env: mut Env, t: Temps, is_reject: bool, cache: ?mut RayFrameCache): word.Value {
     hdr := GenHeaderOf(&*env, word.RefIndex(t.Load(&*env.vs, 0)))
     kind := GenKindOfHeader(hdr)
     flags := GenFlagsOfHeader(hdr) & ~GenFlagAwaitYield
@@ -653,7 +653,7 @@ AsyncResume(env: mut Env, t: Temps, is_reject: bool): word.Value {
         if HeapLost(&*env) { return word.Term }
         if !env.pk.Pending() && ray.run_env.IsSome() {
             _ = SetGenHeader(env, &t, 0, kind, GenStateSuspendedYield, flags)
-            return ResolveYield(env, &t)
+            return ResolveYield(env, &t, cache)
         }
     }
     _ = SetGenHeader(env, &t, 0, kind, GenStateExecuting, flags)
@@ -683,7 +683,7 @@ AsyncResume(env: mut Env, t: Temps, is_reject: bool): word.Value {
         res = ray.RunInWithRaise(env, frame_fp, frame.suspend_pc, word.Exc)
     } else {
         env.vs.WriteReg(frame_fp, frame.dest_reg, t.Load(&*env.vs, 1))
-        res = ray.RunIn(env, frame_fp, frame.resume_pc)
+        res = ray.RunWithCache(env, frame_fp, frame.resume_pc, cache)
     }
     if res == word.Term {
         return word.Term

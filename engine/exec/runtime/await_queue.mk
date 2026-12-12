@@ -36,7 +36,7 @@ MaterializeAwait(env: mut Env, i: int): word.Value {
     return word.Undefined
 }
 
-DispatchAwait(env: mut Env, i: int): word.Value {
+DispatchAwait(env: mut Env, i: int, cache: mut ?RayFrameCache): word.Value {
     if !CanQueueAwait(&*env) {
         rebuilt := MaterializeAwait(env, i)
         if word.IsSentinel(rebuilt) { return rebuilt }
@@ -45,7 +45,8 @@ DispatchAwait(env: mut Env, i: int): word.Value {
     init := [env.jobs.jobs.Items()[i], env.jobs.job_meta.Items()[i].handler, word.Undefined, word.Undefined]
     t := ReserveTopWith(env, &init) else { return word.Exc }
     defer Release(env, t)
-    return AsyncResume(env, t, false)
+    if batch := mut *cache { return AsyncResume(env, t, false, some(mut *batch)) }
+    return AsyncResume(env, t, false, none)
 }
 
 // With only an await reaction, the fulfilled value is the continuation's

@@ -55,12 +55,25 @@ struct FastRet {
 /// Runs frames starting at `base` from `pc` through `ray_gen.RunFrameEnv` (`E4` `$pnone` threaded `become` with live
 /// GlobalCell/Property/Array ICs and inline Ray-to-Ray calls/returns, ``), maintaining exact parity with `Step`
 /// (`RY5`, `CT12.5`, `03 2.5` exception unwinding, interrupt polling, and `PerformEnvExit` for slow/native/JIT ops).
-export RunInEnv(env: mut runtime.Env, base: u64, pc: u32): word.Value {
-    var fp := base
-    var at := pc
+export RunInEnv(env: mut runtime.Env, base: u64, pc: u32, shared: ?mut runtime.RayFrameCache): word.Value {
     caller := Caller(code: env.s.agent_cx.code, pc: Trunc[u32](env.vs.ReadFrameCell(base, stack.CellReturnState)))
     env.s.agent_cx.lumen_pc = pc
+    if cache := shared {
+        return RunCached(env, base, pc, caller, cache)
+    }
+    var area := env.scratch.Sub() else {
+        _ = runtime.PopFrame(mut *env.s.agent_cx, &*env.vs, base)
+        Leave(mut *env.s.agent_cx, &caller)
+        return runtime.Fault(env, OutOfMemory)
+    }
+    defer area.Free()
+    var cache := runtime.RayFrameCache.New(&area, false)
+    return RunCached(env, base, pc, caller, mut cache)
+}
 
+RunCached(env: mut runtime.Env, base: u64, pc: u32, caller: Caller, cache: mut runtime.RayFrameCache): word.Value {
+    var fp := base
+    var at := pc
     var raising := false
     var raise_term := false
     var raise_fallback := false
@@ -68,13 +81,6 @@ export RunInEnv(env: mut runtime.Env, base: u64, pc: u32): word.Value {
     var fast_rets: [64]FastRet = [FastRet(callee_fp: 0, dest_reg: 0, next_pc: 0, caller_loop_limit: 256); 64]
     var fast_top: int = 0
 
-    var cache_arena := env.scratch.Sub() else {
-        _ = runtime.PopFrame(mut *env.s.agent_cx, &*env.vs, base)
-        Leave(mut *env.s.agent_cx, &caller)
-        return runtime.Fault(env, OutOfMemory)
-    }
-    defer cache_arena.Free()
-    var cache := FrameCache.New(&cache_arena)
     // Shared 256-slot register window reused across all frames in this `RunInEnv` (zero per-call 2 KiB memset!).
     var regs: [256]u64 = [word.Undefined; 256]
 
@@ -111,12 +117,12 @@ export RunInEnv(env: mut runtime.Env, base: u64, pc: u32): word.Value {
             thrown = some(at)
         } else {
             fn_idx := stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))
-            if slot := cache.Prepare(&*env, fp, fn_idx) {
-                cache.recent = slot
-                env.s.agent_cx.code = cache.entries[slot].code_addr
-                bytes := cache.entries[slot].bytes.Items()
-                n := cache.entries[slot].code_len
-                res = ray_gen.RunFrameEnv(env, fp, fn_idx, cache.entries[slot].strict, bytes[n..], bytes[0..n], at, mut regs, mut e4)
+            if image := cache.Load(&*env, fp, fn_idx) {
+                if build.Profile != build.ProfileKind.Release {
+                    CheckFrame(&*env.s.agent_cx, &*env.vs, &*env.code, fp)
+                }
+                env.s.agent_cx.code = image.address
+                res = ray_gen.RunFrameEnv(env, fp, fn_idx, image.strict, image.consts, image.code, at, mut regs, mut e4)
                 if rt.IsFallback(res) {
                     if e4.action == ray_gen.E4ActionCall {
                         if fast_top < 64 {

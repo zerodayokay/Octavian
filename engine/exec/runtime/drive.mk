@@ -34,16 +34,19 @@ export RayEntry.RunIn(&self, env: mut Env, base: u64, pc: u32): word.Value {
 /// Like `RunIn`, optionally raising an initial exception sentinel (`word.Exc` / `word.Term`) at `pc` in `base`
 /// before running instructions (used to resume a rejected `await` directly into enclosing `try`/`catch`/`finally`).
 export RayEntry.RunInWithRaise(&self, env: mut Env, base: u64, pc: u32, initial_raise: word.Value): word.Value {
-    if initial_raise == word.Undefined {
-        if f := self.run_env {
-            res_env := f(env, base, pc)
-            if res_env == word.Exc {
-                MaterializePendingError(env)
-            }
-            return res_env
-        }
+    if initial_raise != word.Undefined {
+        return self.DriveFrames(env, base, base, pc, initial_raise)
     }
-    return self.DriveFrames(env, base, base, pc, initial_raise)
+    return self.RunWithCache(env, base, pc, none)
+}
+
+RayEntry.RunWithCache(&self, env: mut Env, base: u64, pc: u32, cache: ?mut RayFrameCache): word.Value {
+    if f := self.run_env {
+        res_env := f(env, base, pc, cache)
+        if res_env == word.Exc { MaterializePendingError(env) }
+        return res_env
+    }
+    return self.DriveFrames(env, base, base, pc, word.Undefined)
 }
 
 /// Continue a reconstructed inline stack using the ordinary Ray return and exception paths.

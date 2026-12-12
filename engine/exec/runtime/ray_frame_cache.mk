@@ -1,12 +1,11 @@
 // Why: Ray can leave the dispatcher on every native call. Rebuilding a
 // large frame's bytecode on each return makes cost depend on function size.
-// What: A run-local cache of immutable verified instructions and constants.
-// How: Keep four independent buffers, reusing capacity on eviction. Only
-// the original address is published in cx.code. No code-table loan spans
-// a native call, and releasing the run arena also releases every buffer.
+// What: Four copies of immutable verified instructions and constants.
+// How: Ordinary calls own their buffers. Async resumptions share buffers
+// for one drain only, checking the verified image address on each hit.
+// Neither a code-table loan nor a heap reference survives a user call.
 
 import oct_front.lumen
-import runtime
 import std.build
 
 const CodeCacheSlots: int = 4
@@ -24,19 +23,22 @@ CodeEntry.New(a: &Arena): CodeEntry from a {
     return CodeEntry(valid: false, fn_index: 0, code_addr: 0, strict: false, code_len: 0, bytes: List[u8].New(a))
 }
 
-view struct FrameCache {
+/// Code copies local to a call or a single drain, never stored in Env.
+export view struct RayFrameCache {
     entries: [CodeCacheSlots]CodeEntry
     next: int
     recent: int
+    shared: bool
 }
 
-FrameCache.New(a: &Arena): FrameCache from a {
-    return FrameCache(entries: [CodeEntry.New(a), CodeEntry.New(a), CodeEntry.New(a), CodeEntry.New(a)], next: 0, recent: 0)
+/// Shared caches must revalidate an image even in release builds.
+export RayFrameCache.New(a: &Arena, shared: bool): RayFrameCache from a {
+    return RayFrameCache(entries: [CodeEntry.New(a), CodeEntry.New(a), CodeEntry.New(a), CodeEntry.New(a)], next: 0, recent: 0, shared: shared)
 }
 
 /// The caller or most recent native continuation normally hits immediately.
 /// Probe all slots so callers and callees with the same low bits coexist.
-FrameCache.Find(&self, fn_index: u32): ?int {
+RayFrameCache.Find(&self, fn_index: u32): ?int {
     if self.entries[self.recent].valid && self.entries[self.recent].fn_index == fn_index {
         return some(self.recent)
     }
@@ -51,32 +53,27 @@ FrameCache.Find(&self, fn_index: u32): ?int {
 /// A verified function image is immutable while its frame is running.
 /// Recheck the address and frame contract in checking builds. The caller
 /// unwinds on failure, so a partly written slot must never be a cache hit.
-FrameCache.Prepare(mut self, env: &runtime.Env, fp: u64, fn_index: u32): ?int {
+RayFrameCache.Prepare(mut self, env: &Env, fp: u64, fn_index: u32): ?int {
     hit := self.Find(fn_index)
-    if build.Profile == build.ProfileKind.Release && hit.IsSome() {
+    if !self.shared && build.Profile == build.ProfileKind.Release && hit.IsSome() {
         return hit
     }
-    img := runtime.FrameImage(&*env.code, &*env.vs, fp) else {
+    img := FrameImage(&*env.code, &*env.vs, fp) else {
         return none
     }
     addr := img.Ref().Addr() +% Cast[uint](lumen.ImageCodeOffset)
-    if build.Profile != build.ProfileKind.Release {
-        CheckFrame(&*env.s.agent_cx, &*env.vs, &*env.code, fp)
-        if i := hit {
-            if self.entries[i].code_addr == addr {
-                return hit
-            }
-            self.entries[i].valid = false
-        }
+    if i := hit {
+        if self.entries[i].code_addr == addr { return hit }
+        self.entries[i].valid = false
     }
     bytes := img.Bytes()
     info := lumen.ImageFunction(bytes) else {
         return none
     }
-    code := runtime.CodeSectionOf(bytes) else {
+    code := CodeSectionOf(bytes) else {
         return none
     }
-    consts := runtime.RayRt.Consts(bytes)
+    consts := RayRt.Consts(bytes)
     slot := self.next
     self.entries[slot].valid = false
     self.entries[slot].bytes.Clear()
@@ -96,4 +93,29 @@ FrameCache.Prepare(mut self, env: &runtime.Env, fp: u64, fn_index: u32): ?int {
     self.entries[slot].valid = true
     self.next = (slot + 1) % CodeCacheSlots
     return some(slot)
+}
+
+// A cache allocation failure falls back to a normal per-run arena.
+TryFrameArea(a: &Arena): ?Arena {
+    area := a.Sub() else { return none }
+    return some(area)
+}
+
+/// Dispatch receives only byte copies and the verified image address
+/// to publish in the running context. No code-table borrow crosses Ray.
+export view struct RayFrameBytes {
+    export address: uint
+    export strict: bool
+    export code: []u8
+    export consts: []u8
+}
+
+/// Verify and copy a miss before making it available to dispatch.
+export RayFrameCache.Load(mut self, env: &Env, fp: u64, fn_index: u32): ?RayFrameBytes from self {
+    slot := self.Prepare(env, fp, fn_index) else { return none }
+    self.recent = slot
+    entry := &self.entries[slot]
+    bytes := entry.bytes.Items()
+    n := entry.code_len
+    return some(RayFrameBytes(address: entry.code_addr, strict: entry.strict, code: bytes[0..n], consts: bytes[n..]))
 }

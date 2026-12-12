@@ -921,6 +921,15 @@ export DrainJobs(env: mut Env): ScriptError!void {
     }
     ClearKeptObjects(env)
     DrainPendingCleanups(env)
+    // A nested drain owns an independent cache. A throw or termination
+    // releases this drain's copies along with the successful completion.
+    area := if env.jobs.head < env.jobs.jobs.Len() && env.ray.IsSome() && CanQueueAwait(&*env) {
+        TryFrameArea(env.scratch)
+    } else { none }
+    defer {
+        if owned := area { owned.Free() }
+    }
+    var cache: ?RayFrameCache = none
     var none_args: [0]word.Value = []
     for env.jobs.head < env.jobs.jobs.Len() {
         if TermPending(&*env) { fail ScriptTerminated }
@@ -944,7 +953,10 @@ export DrainJobs(env: mut Env): ScriptError!void {
         // still enter through CallFunction. Multi-realm jobs need the native
         // wrapper to select the owning realm, as do debugger call frames.
         if meta.kind == JobKind.AwaitValue {
-            res = DispatchAwait(env, idx)
+            if cache.IsNone() {
+                if a := &area { cache = some(RayFrameCache.New(a, true)) }
+            }
+            res = DispatchAwait(env, idx, mut cache)
             if HeapLost(&*env) { res = word.Term }
         } else if meta.kind == JobKind.Settled {
             res = DispatchSettled(env, idx)

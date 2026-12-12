@@ -24,7 +24,7 @@ export type StepFn = fn(FrameLoop, mut roots.Heap, mut stack.VmStack, &trusted.C
 
 /// Env-powered `$pnone` Ray entry (`ray.RunInEnv`): runs frames from `base` at `pc` with live inline
 /// GlobalCell/Property/Array ICs and inline Ray-to-Ray calls/returns without exiting to `NeedsEnv()`.
-export type RunEnvFn = fn(mut Env, u64, u32): word.Value
+export type RunEnvFn = fn(mut Env, u64, u32, ?mut RayFrameCache): word.Value
 
 /// Ray's entry, the one way the runtime runs a Lumen frame: `ScriptEvaluation`'s script
 /// body, and `Call` and `Construct` reaching a Ray-kind function entry, through `RunIn` (drive.mk), which performs the
