@@ -1,4 +1,4 @@
-// Why: Iterator results, promises and reaction records have fixed layouts.
+// Why: Empty arrays, iterator results, promises and reaction records have fixed layouts.
 // What: Cache their public shape ids for the active realm.
 // How: Drop the ids on realm switches or public collection phase changes.
 // The sweeping phase cannot reuse an id from a previous lookup.
@@ -13,6 +13,7 @@ struct BuiltinShapes {
     realm_id: u32
     subspace: u16
     epoch: u32
+    array: u32
     iter_result: u32
     promise: u32
     promise_locations: PromiseLocations
@@ -21,7 +22,7 @@ struct BuiltinShapes {
 
 const EmptyBuiltinShapes: BuiltinShapes = BuiltinShapes(
     realm_id: realm.InvalidRealmId, subspace: 0, epoch: halo.PublicShapeEpochUncacheable,
-    iter_result: 0, promise: 0, promise_locations: NoPromiseLocations, reaction: 0,
+    array: 0, iter_result: 0, promise: 0, promise_locations: NoPromiseLocations, reaction: 0,
 )
 
 BuiltinShapes.Prepare(mut self, id: u32, subspace: u16, epoch: u32): bool {
@@ -36,6 +37,14 @@ BuiltinShapes.Prepare(mut self, id: u32, subspace: u16, epoch: u32): bool {
         self.subspace = subspace
     }
     return true
+}
+
+EmptyArrayShape(env: mut Env): vm.Error!u32 {
+    cache := env.jobs.builtin_shapes.Prepare(env.realm.Id(), env.realm.Subspace(), env.cycle.PublicShapeEpoch())
+    if cache && env.jobs.builtin_shapes.array != 0 { return env.jobs.builtin_shapes.array }
+    sid := try env.ss.GetOrCreateRootShape(none, ArrayRootKey(&*env))
+    if cache { env.jobs.builtin_shapes.array = sid }
+    return sid
 }
 
 IterResultShape(env: mut Env): vm.Error!u32 {
