@@ -81,6 +81,9 @@ CompactJobs(env: mut Env) {
 }
 
 RememberJobRoots(env: mut Env, index: u32) {
+    // A full remembered list already schedules all three words of every
+    // job for the next nursery scan. The collector resets this on rebuild.
+    if env.trusted_rem.ScansWhole(RangeJobs) { return }
     job := env.jobs.jobs.Items()[Cast[int](index)]
     meta := env.jobs.job_meta.Items()[Cast[int](index)]
     start := index *% JobRootStride

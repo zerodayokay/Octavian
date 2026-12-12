@@ -102,6 +102,71 @@ test "a queued nursery function survives a prefix move and collection at its new
     Assert(WithEnv(sys, MovedJobBody).Must())
 }
 
+// These native callbacks return directly, with no Ray entry poll.
+RequestCollectionAfterCall(env: mut Env, f: word.Value, this: word.Value, args: []word.Value): word.Value {
+    res := Call(env, f, this, args)
+    if word.IsSentinel(res) { return res }
+    env.s.agent_cx.collect_due = 1
+    return word.Undefined
+}
+
+CheckTurnCollections(env: mut Env, ck: mut string.Checks): vm.Error!void {
+    env.call = RequestCollectionAfterCall
+    first := try ReviewFunction(env, TestPromiseLog, &[word.BoxInt32(1)])
+    next := try ReviewFunction(env, TestPromiseLog, &[word.BoxInt32(2)])
+    env.s.nursery.Attach(env.s.c, mut *env.s.agent_cx)
+    try EnqueueJob(env, word.EncodeObjectUnchecked(first))
+    young := try YoungClone(env, next)
+    try EnqueueJob(env, word.EncodeObjectUnchecked(young))
+    before := env.s.nursery.CollectionCount()
+    DrainJobs(env) else { fail vm.RangeError }
+    ck.That(env.s.nursery.CollectionCount() == before +% 2)
+    ck.That(env.out.Len() == 2 && env.out.Items()[0] == 1 && env.out.Items()[1] == 2)
+}
+
+TurnCollectionBody(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
+    _ = fx
+    CheckTurnCollections(env, ck) else { ck.That(false) }
+}
+
+test "microtask boundaries service nursery requests from short native callbacks" (sys: &System) {
+    Assert(WithEnv(sys, TurnCollectionBody).Must())
+}
+
+StopAfterCall(env: mut Env, f: word.Value, this: word.Value, args: []word.Value): word.Value {
+    res := Call(env, f, this, args)
+    if word.IsSentinel(res) { return res }
+    RaiseTermForTest(&*env)
+    return word.Undefined
+}
+
+TurnInterruptBody(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
+    _ = fx
+    env.call = StopAfterCall
+    fn_idx := ReviewFunction(env, TestPromiseLog, &[word.BoxInt32(1)]) else {
+        ck.That(false)
+        return
+    }
+    for _ in 0..2 {
+        EnqueueJob(env, word.EncodeObjectUnchecked(fn_idx)) else {
+            ck.That(false)
+            return
+        }
+    }
+    DrainJobs(env) else err {
+        match err {
+            ScriptTerminated { ck.That(env.out.Len() == 1 && env.jobs.Len() == 1) }
+            _ { ck.That(false) }
+        }
+        return
+    }
+    ck.That(false)
+}
+
+test "a pending termination stops before the next native microtask" (sys: &System) {
+    Assert(WithEnv(sys, TurnInterruptBody).Must())
+}
+
 /// HostPromiseRejectionTracker's default tracks nothing: neither operation leaves a pending value, writes output or
 /// runs anything (06 6.1; the shell's recording tracker is octavian's, AP1a).
 TrackBody(env: mut Env, fx: &Fixture, ck: mut string.Checks) {

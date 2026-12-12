@@ -919,6 +919,7 @@ export DrainJobs(env: mut Env): ScriptError!void {
     DrainPendingCleanups(env)
     var none_args: [0]word.Value = []
     for env.jobs.head < env.jobs.jobs.Len() {
+        if TermPending(&*env) { fail ScriptTerminated }
         idx := env.jobs.head
         meta := env.jobs.job_meta.Items()[idx]
         tok := meta.token
@@ -960,14 +961,22 @@ export DrainJobs(env: mut Env): ScriptError!void {
             }
         }
         env.jobs.executing = outer
+        threw := res == word.Exc
+        terminated := res == word.Term || TermPending(&*env)
         RetireJob(env, idx)
         ClearKeptObjects(env)
-        DrainPendingCleanups(env)
-        if res == word.Exc {
-            fail ScriptThrow(phase: Phase.Runtime)
+        // Short native and compiled handlers need never enter Ray or hit
+        // a loop poll. Service pressure here, with the completed job gone
+        // and every outer and queued job still rooted at its current index.
+        if !threw && !terminated {
+            SafepointIfDue(env)
         }
-        if res == word.Term {
+        DrainPendingCleanups(env)
+        if terminated || HeapLost(&*env) {
             fail ScriptTerminated
+        }
+        if threw {
+            fail ScriptThrow(phase: Phase.Runtime)
         }
     }
     CompactJobs(env)
