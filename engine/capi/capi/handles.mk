@@ -184,7 +184,7 @@ export HandleArea.Close(self, w: mut octavian.Inside) {
     HandleArea(slots, a, checks_enabled, agent_sig, handle_top, next_scope_id, next_gen16, next_serial32, slot_gen16, scopes, check_slots, check_base_cid, globals, view_arena) := self
     for i in 0..CapiGlobalCap {
         if globals[i].active && globals[i].weak && globals[i].weak_pin != 0 {
-            _ = w.UnpinCapiRoot(globals[i].weak_pin)
+            _ = w.ReleasePin(globals[i].weak_pin)
         }
     }
     _ = a
@@ -564,7 +564,7 @@ export HandleArea.FreeGlobal(mut self, w: mut octavian.Inside, g: u64): i32 {
         return StClosed
     }
     if self.globals[idx].weak && self.globals[idx].weak_pin != 0 {
-        _ = w.UnpinCapiRoot(self.globals[idx].weak_pin)
+        _ = w.ReleasePin(self.globals[idx].weak_pin)
     }
     self.globals[idx].active = false
     self.globals[idx].weak = false
@@ -822,17 +822,17 @@ export AgentTables.Cleanup(mut self, w: mut octavian.Inside) {
     for i in 0..self.resolvers.Len() {
         r := self.resolvers[i]
         if r.active {
-            _ = w.UnpinCapiRoot(r.promise_pin)
-            _ = w.UnpinCapiRoot(r.resolve_pin)
-            _ = w.UnpinCapiRoot(r.reject_pin)
+            _ = w.ReleasePin(r.promise_pin)
+            _ = w.ReleasePin(r.resolve_pin)
+            _ = w.ReleasePin(r.reject_pin)
             self.resolvers[i].active = false
         }
     }
     for i in 0..self.modules.Len() {
         m := self.modules[i]
         if m.active {
-            if m.ns_pin != 0 { _ = w.UnpinCapiRoot(m.ns_pin) }
-            if m.promise_pin != 0 { _ = w.UnpinCapiRoot(m.promise_pin) }
+            if m.ns_pin != 0 { _ = w.ReleasePin(m.ns_pin) }
+            if m.promise_pin != 0 { _ = w.ReleasePin(m.promise_pin) }
             self.modules[i].active = false
         }
     }
@@ -842,7 +842,7 @@ export AgentTables.Cleanup(mut self, w: mut octavian.Inside) {
             self.instances[i].finalized = true
             self.instances[i].active = false
             if inst.weak_pin != 0 {
-                _ = w.UnpinCapiRoot(inst.weak_pin)
+                _ = w.ReleasePin(inst.weak_pin)
             }
             for c in self.classes.Items() {
                 if c.class_id == inst.class_id && c.finalize_fn != 0 {

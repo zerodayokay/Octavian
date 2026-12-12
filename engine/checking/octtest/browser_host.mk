@@ -351,21 +351,21 @@ Bw1AndBw4Body(w: mut octavian.Inside, rc: mut BwRunCtx) {
 
     // Pre-tenure parent Node in old space (`AllocOld`) and allocate child Element in nursery.
     parent := w.AllocOldNativeInstance(node_id, 0x1001) else { return }
-    parent_pin := w.PinCapiStrongRoot(parent) else { return }
-    defer { _ = w.UnpinCapiRoot(parent_pin) }
+    parent_pin := w.PinValue(parent) else { return }
+    defer { _ = w.ReleasePin(parent_pin) }
     child := w.AllocNativeInstance(elem_id, 0x1002) else { return }
-    child_pin := w.PinCapiStrongRoot(child) else { return }
-    defer { _ = w.UnpinCapiRoot(child_pin) }
+    child_pin := w.PinValue(child) else { return }
+    defer { _ = w.ReleasePin(child_pin) }
 
     tag_s := w.NewJsString("DIV") else { return }
-    if !w.NativeSetSlot(w.GetCapiStrongRoot(child_pin), 0, word.BoxInt32(42)) { return }
-    if !w.NativeSetSlot(w.GetCapiStrongRoot(child_pin), 1, w.GetCapiStrongRoot(parent_pin)) { return }
-    if !w.NativeSetSlot(w.GetCapiStrongRoot(child_pin), 2, tag_s) { return }
+    if !w.NativeSetSlot(w.PinnedValue(child_pin), 0, word.BoxInt32(42)) { return }
+    if !w.NativeSetSlot(w.PinnedValue(child_pin), 1, w.PinnedValue(parent_pin)) { return }
+    if !w.NativeSetSlot(w.PinnedValue(child_pin), 2, tag_s) { return }
 
     // Force full moving GC (StressEvacuateAll) and verify handles + slots + brand checks survive!
     if !w.TriggerGcKind(2) { return }
-    moved_child := w.GetCapiStrongRoot(child_pin)
-    moved_parent := w.GetCapiStrongRoot(parent_pin)
+    moved_child := w.PinnedValue(child_pin)
+    moved_parent := w.PinnedValue(parent_pin)
 
     // Verify B10 hierarchy brand check: Element is EventTarget, Node, and Element; Node is NOT Element; plain obj fails!
     if !w.NativeIsInstance(moved_child, et_id) { return }
@@ -407,31 +407,31 @@ Bw235Body(w: mut octavian.Inside, rc: mut BwRunCtx) {
     rc.detail = 204
     ga := w.RealmGlobalObject(realm_a) else { return }
     gb := w.RealmGlobalObject(realm_b) else { return }
-    ga_pin := w.PinCapiStrongRoot(ga) else { return }
-    defer { _ = w.UnpinCapiRoot(ga_pin) }
-    gb_pin := w.PinCapiStrongRoot(gb) else { return }
-    defer { _ = w.UnpinCapiRoot(gb_pin) }
+    ga_pin := w.PinValue(ga) else { return }
+    defer { _ = w.ReleasePin(ga_pin) }
+    gb_pin := w.PinValue(gb) else { return }
+    defer { _ = w.ReleasePin(gb_pin) }
 
     // BW2: populate Realm A and delete `SharedArrayBuffer` on non-COI iframe.
     rc.detail = 205
     k_title := w.NewJsString("pageTitle") else { return }
-    k_pin := w.PinCapiStrongRoot(k_title) else { return }
-    defer { _ = w.UnpinCapiRoot(k_pin) }
+    k_pin := w.PinValue(k_title) else { return }
+    defer { _ = w.ReleasePin(k_pin) }
     v_a := w.NewJsString("page-A") else { return }
-    _ = w.ObjSetValue(w.GetCapiStrongRoot(ga_pin), w.GetCapiStrongRoot(k_pin), v_a) else { return }
+    _ = w.ObjSetValue(w.PinnedValue(ga_pin), w.PinnedValue(k_pin), v_a) else { return }
     v_b := w.NewJsString("page-B") else { return }
-    _ = w.ObjSetValue(w.GetCapiStrongRoot(gb_pin), w.GetCapiStrongRoot(k_pin), v_b) else { return }
+    _ = w.ObjSetValue(w.PinnedValue(gb_pin), w.PinnedValue(k_pin), v_b) else { return }
     k_sab := w.NewJsString("SharedArrayBuffer") else { return }
-    _ = w.ObjDeleteValue(w.GetCapiStrongRoot(ga_pin), k_sab) else { return }
+    _ = w.ObjDeleteValue(w.PinnedValue(ga_pin), k_sab) else { return }
 
     // Create WindowProxy targeting Realm A and expose on primary realm.
     rc.detail = 206
-    wp_opt := w.NewWindowProxyValue(w.GetCapiStrongRoot(ga_pin)) else { return }
+    wp_opt := w.NewWindowProxyValue(w.PinnedValue(ga_pin)) else { return }
     wp := wp_opt else { return }
-    wp_pin := w.PinCapiStrongRoot(wp) else { return }
-    defer { _ = w.UnpinCapiRoot(wp_pin) }
-    w.SetGlobal("iframeWin", w.GetCapiStrongRoot(wp_pin)) else { return }
-    w.SetGlobal("savedProxy", w.GetCapiStrongRoot(wp_pin)) else { return }
+    wp_pin := w.PinValue(wp) else { return }
+    defer { _ = w.ReleasePin(wp_pin) }
+    w.SetGlobal("iframeWin", w.PinnedValue(wp_pin)) else { return }
+    w.SetGlobal("savedProxy", w.PinnedValue(wp_pin)) else { return }
 
     // BW2: proxy delegates reads/writes to Realm A; deleted `SharedArrayBuffer` is undefined.
     rc.detail = 207
@@ -440,7 +440,7 @@ Bw235Body(w: mut octavian.Inside, rc: mut BwRunCtx) {
 
     // BW3: navigation swap WindowProxy from Realm A -> Realm B in place; identity preserved!
     rc.detail = 208
-    if !w.SwapWindowProxyTarget(w.GetCapiStrongRoot(wp_pin), w.GetCapiStrongRoot(gb_pin)) { return }
+    if !w.SwapWindowProxyTarget(w.PinnedValue(wp_pin), w.PinnedValue(gb_pin)) { return }
     rc.detail = 209
     // BW5: cross-origin default-deny (`100 != 200`) denies property access while preserving identity.
     r2 := w.Eval("bw3.js", "iframeWin === savedProxy && (function(){ try { void iframeWin.pageTitle; return false; } catch (e) { return true; } })()") else { return }

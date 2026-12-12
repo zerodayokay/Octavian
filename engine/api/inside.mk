@@ -285,6 +285,29 @@ export Inside.DeferredPromiseCount(&self): int {
     return self.env.jobs.DeferredPromiseCount()
 }
 
+/// Keep a value reachable across allocations, calls and collections.
+/// The returned handle belongs to this agent. Release it once when done.
+export Inside.PinValue(mut self, value: word.Value): ?u64 {
+    return runtime.PinJobRootGen(mut self.env, value)
+}
+
+/// Read the current value after a possible move. A stale handle reads
+/// as undefined. The returned word itself is not a permanent root.
+export Inside.PinnedValue(&self, handle: u64): word.Value {
+    return runtime.GetPinnedJobRootGen(&self.env, handle)
+}
+
+/// Update a live root without changing its handle. Reject a stale handle.
+export Inside.ReplacePinnedValue(mut self, handle: u64, value: word.Value): bool {
+    return runtime.SetPinnedJobRootGen(mut self.env, handle, value)
+}
+
+/// Release a strong root or a pinned weak reference. Releasing an
+/// expired generation fails without disturbing a newer occupant.
+export Inside.ReleasePin(mut self, handle: u64): bool {
+    return runtime.UnpinJobRootGen(mut self.env, handle)
+}
+
 /// Returns the number of active strong pinned job-root slots currently held in `JobQueue` (`[B-5]`).
 export Inside.ActivePinnedRootCount(&self): int {
     return self.env.jobs.ActivePinnedRootCount()

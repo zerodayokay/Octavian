@@ -402,20 +402,20 @@ BridgePromiseNewBody(ctx: mut InsideCtx, arg: InsideCallArg): i32 {
     raw_h := ph.RawHandles()
     // Retain pins in ResolverEntry (moved from linear PromiseHandle via RawHandles without unpinning?
     // Wait: PromiseHandle is linear; extract its values by pinning fresh copies and releasing `ph` safely!).
-    p_pin := ctx.w.PinCapiStrongRoot(pval) else {
+    p_pin := ctx.w.PinValue(pval) else {
         ctx.w.ReleasePromise(ph)
         return StOutOfMemory
     }
-    r_val := ctx.w.GetCapiStrongRoot(raw_h.resolve)
-    j_val := ctx.w.GetCapiStrongRoot(raw_h.reject)
-    r_pin := ctx.w.PinCapiStrongRoot(r_val) else {
-        _ = ctx.w.UnpinCapiRoot(p_pin)
+    r_val := ctx.w.PinnedValue(raw_h.resolve)
+    j_val := ctx.w.PinnedValue(raw_h.reject)
+    r_pin := ctx.w.PinValue(r_val) else {
+        _ = ctx.w.ReleasePin(p_pin)
         ctx.w.ReleasePromise(ph)
         return StOutOfMemory
     }
-    j_pin := ctx.w.PinCapiStrongRoot(j_val) else {
-        _ = ctx.w.UnpinCapiRoot(r_pin)
-        _ = ctx.w.UnpinCapiRoot(p_pin)
+    j_pin := ctx.w.PinValue(j_val) else {
+        _ = ctx.w.ReleasePin(r_pin)
+        _ = ctx.w.ReleasePin(p_pin)
         ctx.w.ReleasePromise(ph)
         return StOutOfMemory
     }
@@ -430,17 +430,17 @@ BridgePromiseNewBody(ctx: mut InsideCtx, arg: InsideCallArg): i32 {
         resolve_pin: r_pin,
         reject_pin: j_pin,
     )) else {
-        _ = ctx.w.UnpinCapiRoot(j_pin)
-        _ = ctx.w.UnpinCapiRoot(r_pin)
-        _ = ctx.w.UnpinCapiRoot(p_pin)
+        _ = ctx.w.ReleasePin(j_pin)
+        _ = ctx.w.ReleasePin(r_pin)
+        _ = ctx.w.ReleasePin(p_pin)
         return StOutOfMemory
     }
-    wp := ctx.area.Wrap(mut *ctx.w, ctx.w.GetCapiStrongRoot(p_pin))
+    wp := ctx.area.Wrap(mut *ctx.w, ctx.w.PinnedValue(p_pin))
     if wp.status != StOk {
         ctx.tables.resolvers[idx].active = false
-        _ = ctx.w.UnpinCapiRoot(j_pin)
-        _ = ctx.w.UnpinCapiRoot(r_pin)
-        _ = ctx.w.UnpinCapiRoot(p_pin)
+        _ = ctx.w.ReleasePin(j_pin)
+        _ = ctx.w.ReleasePin(r_pin)
+        _ = ctx.w.ReleasePin(p_pin)
         return wp.status
     }
     res_handle := (u64(gen_v) << 32) | Cast[u64](idx + 1)
@@ -465,11 +465,11 @@ SettleResolverInCtx(ctx: mut InsideCtx, res_handle: u64, val_h: u64, is_reject: 
     if !r.active || r.gen32 != gen_v { return StClosed }
     val := ctx.area.Unwrap(&*ctx.w, val_h) else { return StWrongAgent }
     fn_pin := if is_reject { r.reject_pin } else { r.resolve_pin }
-    settle_fn := ctx.w.GetCapiStrongRoot(fn_pin)
+    settle_fn := ctx.w.PinnedValue(fn_pin)
     ctx.tables.resolvers[idx].active = false
-    _ = ctx.w.UnpinCapiRoot(r.promise_pin)
-    _ = ctx.w.UnpinCapiRoot(r.resolve_pin)
-    _ = ctx.w.UnpinCapiRoot(r.reject_pin)
+    _ = ctx.w.ReleasePin(r.promise_pin)
+    _ = ctx.w.ReleasePin(r.resolve_pin)
+    _ = ctx.w.ReleasePin(r.reject_pin)
     var args: [1]octavian.Value = [val]
     prev_addr := PushCallbackInsideAddr(ctx)
     defer RelU64(&GCallbackInsideAddr, prev_addr)
@@ -720,19 +720,19 @@ BridgeModuleEvaluateBody(ctx: mut InsideCtx, arg: InsideCallArg): i32 {
         ns := ctx.w.EvalModule(m_name, m_src, 0) else err {
             return EvalErrToStatus(ctx, err)
         }
-        ns_pin := ctx.w.PinCapiStrongRoot(ns) else { return StOutOfMemory }
+        ns_pin := ctx.w.PinValue(ns) else { return StOutOfMemory }
         ph := ctx.w.NewPromise() else err {
-            _ = ctx.w.UnpinCapiRoot(ns_pin)
+            _ = ctx.w.ReleasePin(ns_pin)
             return EvalErrToStatus(ctx, err)
         }
         ctx.w.ResolvePromise(&ph, octavian.CapiValueUndefined) else err {
             ctx.w.ReleasePromise(ph)
-            _ = ctx.w.UnpinCapiRoot(ns_pin)
+            _ = ctx.w.ReleasePin(ns_pin)
             return EvalErrToStatus(ctx, err)
         }
-        p_pin := ctx.w.PinCapiStrongRoot(ctx.w.PromiseValue(&ph)) else {
+        p_pin := ctx.w.PinValue(ctx.w.PromiseValue(&ph)) else {
             ctx.w.ReleasePromise(ph)
-            _ = ctx.w.UnpinCapiRoot(ns_pin)
+            _ = ctx.w.ReleasePin(ns_pin)
             return StOutOfMemory
         }
         ctx.w.ReleasePromise(ph)
@@ -741,7 +741,7 @@ BridgeModuleEvaluateBody(ctx: mut InsideCtx, arg: InsideCallArg): i32 {
         ctx.tables.modules[midx].ns_pin = ns_pin
         ctx.tables.modules[midx].promise_pin = p_pin
     }
-    pv := ctx.w.GetCapiStrongRoot(ctx.tables.modules[midx].promise_pin)
+    pv := ctx.w.PinnedValue(ctx.tables.modules[midx].promise_pin)
     wp := ctx.area.Wrap(mut *ctx.w, pv)
     if wp.status != StOk { return wp.status }
     WriteAt[u64](arg.ptr2, 0, wp.out_h)
@@ -760,7 +760,7 @@ BridgeModuleNamespaceBody(ctx: mut InsideCtx, arg: InsideCallArg): i32 {
     midx := FindModuleIdx(arg.ptr_arg)
     if midx < 0 || midx >= ctx.tables.modules.Len() || !ctx.tables.modules[midx].active { return StClosed }
     if ctx.tables.modules[midx].ns_pin == 0 { return StInvalidArgument }
-    ns := ctx.w.GetCapiStrongRoot(ctx.tables.modules[midx].ns_pin)
+    ns := ctx.w.PinnedValue(ctx.tables.modules[midx].ns_pin)
     wn := ctx.area.Wrap(mut *ctx.w, ns)
     if wn.status != StOk { return wn.status }
     WriteAt[u64](arg.ptr2, 0, wn.out_h)
@@ -778,8 +778,8 @@ BridgeModuleFreeBody(ctx: mut InsideCtx, arg: InsideCallArg): i32 {
     midx := FindModuleIdx(arg.ptr_arg)
     if midx < 0 || midx >= ctx.tables.modules.Len() || !ctx.tables.modules[midx].active { return StClosed }
     m := ctx.tables.modules[midx]
-    if m.ns_pin != 0 { _ = ctx.w.UnpinCapiRoot(m.ns_pin) }
-    if m.promise_pin != 0 { _ = ctx.w.UnpinCapiRoot(m.promise_pin) }
+    if m.ns_pin != 0 { _ = ctx.w.ReleasePin(m.ns_pin) }
+    if m.promise_pin != 0 { _ = ctx.w.ReleasePin(m.promise_pin) }
     ctx.tables.modules[midx].active = false
     ctx.tables.modules[midx].ns_pin = 0
     ctx.tables.modules[midx].promise_pin = 0

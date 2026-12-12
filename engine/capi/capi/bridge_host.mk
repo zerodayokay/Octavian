@@ -118,7 +118,7 @@ RunNativeTracePass(ctx: mut InsideCtx) {
                 ctx.tables.instances[idx].active = false
                 if !inst.finalized {
                     ctx.tables.instances[idx].finalized = true
-                    _ = ctx.w.UnpinCapiRoot(inst.weak_pin)
+                    _ = ctx.w.ReleasePin(inst.weak_pin)
                     if cm := FindClassMeta(&*ctx, inst.class_id) {
                         if cm.finalize_fn != 0 {
                             CallClassFinalizeFn(cm.finalize_fn, VoidFromAddr(cm.finalize_ctx), VoidFromAddr(inst.ext_addr))
@@ -315,14 +315,14 @@ AllocNativeInstInCtx(ctx: mut InsideCtx, realm_ptr: *u8, class_id: u32, old_spac
         active: true, finalized: false, gen32: gen_v, class_id: class_id,
         weak_pin: made.weak_pin, ext_addr: ext_addr, ext_len: cm.external_bytes,
     )) else {
-        if made.weak_pin != 0 { _ = ctx.w.UnpinCapiRoot(made.weak_pin) }
+        if made.weak_pin != 0 { _ = ctx.w.ReleasePin(made.weak_pin) }
         return StOutOfMemory
     }
     wo := ctx.area.Wrap(mut *ctx.w, made.obj)
     if wo.status != StOk {
         ctx.tables.instances[inst_idx].active = false
         ctx.tables.instances[inst_idx].finalized = true
-        if made.weak_pin != 0 { _ = ctx.w.UnpinCapiRoot(made.weak_pin) }
+        if made.weak_pin != 0 { _ = ctx.w.ReleasePin(made.weak_pin) }
         return wo.status
     }
     WriteAt[u64](out_val, 0, wo.out_h)

@@ -126,16 +126,22 @@ export PinWriter.Hold(mut self, handle: u64, val: word.Value): ?u64 {
 
 /// Reads a generation-tagged pinned root handle `(gen << 32) | idx`, returning `undefined` on stale/invalid handle (`[B-9]`).
 export GetPinnedJobRootGen(env: &Env, handle: u64): word.Value {
-    slot_gen := Trunc[u32](handle >> 32)
-    idx := Trunc[u32](handle)
-    at := Cast[int](idx)
-    if slot_gen == 0 || at < 0 || at >= env.jobs.pinned_roots.Len() || at >= env.jobs.pinned_active.Len() || at >= env.jobs.pinned_gens.Len() {
-        return word.Undefined
-    }
-    if !env.jobs.pinned_active.Items()[at] || env.jobs.pinned_gens.Items()[at] != slot_gen {
-        return word.Undefined
-    }
+    at := env.jobs.LiveRootSlot(handle) else { return word.Undefined }
     return env.jobs.pinned_roots.Items()[at]
+}
+
+// A generation belongs to a particular occupancy of a slot, not to
+// its numeric index. Reads, writes and releases share this check.
+JobQueue.LiveRootSlot(&self, handle: u64): ?int {
+    generation := Trunc[u32](handle >> 32)
+    at := Cast[int](Trunc[u32](handle))
+    if generation == 0 || at < 0 || at >= self.pinned_roots.Len() || at >= self.pinned_active.Len() || at >= self.pinned_gens.Len() {
+        return none
+    }
+    if !self.pinned_active.Items()[at] || self.pinned_gens.Items()[at] != generation {
+        return none
+    }
+    return some(at)
 }
 
 /// Updates a generation-tagged pinned root handle `(gen << 32) | idx`; returns `false` without mutating on stale handle (`[B-9]`).
@@ -145,15 +151,8 @@ export SetPinnedJobRootGen(env: mut Env, handle: u64, val: word.Value): bool {
 }
 
 PinWriter.UpdateSlot(mut self, handle: u64, v: word.Value): bool {
-    slot_gen := Trunc[u32](handle >> 32)
+    at := self.jobs.LiveRootSlot(handle) else { return false }
     idx := Trunc[u32](handle)
-    at := Cast[int](idx)
-    if slot_gen == 0 || at < 0 || at >= self.jobs.pinned_roots.Len() || at >= self.jobs.pinned_active.Len() || at >= self.jobs.pinned_gens.Len() {
-        return false
-    }
-    if !self.jobs.pinned_active.Items()[at] || self.jobs.pinned_gens.Items()[at] != slot_gen {
-        return false
-    }
     if self.jobs.pinned_roots.Items()[at] == v {
         return true
     }
@@ -173,15 +172,9 @@ export UnpinJobRootGen(env: mut Env, handle: u64): bool {
 
 /// Releases only a live pin with exactly the supplied generation.
 export PinWriter.DropPin(mut self, handle: u64): bool {
-    slot_gen := Trunc[u32](handle >> 32)
+    at := self.jobs.LiveRootSlot(handle) else { return false }
     idx := Trunc[u32](handle)
-    at := Cast[int](idx)
-    if slot_gen == 0 || at < 0 || at >= self.jobs.pinned_roots.Len() || at >= self.jobs.pinned_active.Len() || at >= self.jobs.pinned_gens.Len() {
-        return false
-    }
-    if !self.jobs.pinned_active.Items()[at] || self.jobs.pinned_gens.Items()[at] != slot_gen {
-        return false
-    }
+    slot_gen := Trunc[u32](handle >> 32)
     self.jobs.pinned_roots.ItemsMut()[at] = word.Undefined
     self.jobs.pinned_active.ItemsMut()[at] = false
     self.jobs.pinned_gens.ItemsMut()[at] = BumpPinGen(slot_gen)

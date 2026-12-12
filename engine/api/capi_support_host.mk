@@ -202,26 +202,6 @@ export Inside.ReadWeakRefPin(&self, wr_pin: u64): word.Value {
     return collections.WeakRefTargetOf(&self.env, word.RefIndex(wr_val))
 }
 
-/// Releases a generation-tagged pin created by `PinWeakRefForCapi` or `PinJobRootGen`.
-export Inside.UnpinCapiRoot(mut self, pin: u64): bool {
-    return runtime.UnpinJobRootGen(mut self.env, pin)
-}
-
-/// Pins a strong GC-rooted value in `env.jobs` with a 32-bit generation tag (for C `oct_member`, `oct_module`, etc.).
-export Inside.PinCapiStrongRoot(mut self, val: word.Value): ?u64 {
-    return runtime.PinJobRootGen(mut self.env, val)
-}
-
-/// Reads a strong pinned root created by `PinCapiStrongRoot` (automatically rewritten by moving GC).
-export Inside.GetCapiStrongRoot(&self, pin: u64): word.Value {
-    return runtime.GetPinnedJobRootGen(&self.env, pin)
-}
-
-/// Updates an existing strong pinned root in place (preserving its pin handle).
-export Inside.SetCapiStrongRoot(mut self, pin: u64, val: word.Value): bool {
-    return runtime.SetPinnedJobRootGen(mut self.env, pin, val)
-}
-
 /// Allocates an `[[IsHTMLDDA]]` object in the active realm (`typeof === "undefined"`, `ToBoolean === false`, == null, undefined).
 export Inside.NewHtmlDdaObject(mut self): EvalError!word.Value {
     key := shape.MakeRootShapeKey(
