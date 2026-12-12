@@ -1,135 +1,98 @@
-# Concurrency
+# Realms, agents and clusters
 
-Octavian supports multi-agent JavaScript execution on Mk's M:N work-stealing scheduler while preserving ECMA-262 agent isolation, sequential consistency for `SharedArrayBuffer` / `Atomics`, and deadlock-free internal synchronization.
+Choose a **realm** for another set of globals. Choose an **agent** for an independent execution stack and job queue. Put agents in the same **cluster** when they need to coordinate through shared memory.
 
-## Execution hierarchy: Engine, Cluster, Agent, Realm
+<EngineFigure>
+  <img src="./assets/agents.svg" width="840" height="648" alt="Two agents have separate stacks, job queues and private heaps. A message carries an order from A to B. Views in both agents can point at the same shared backing store.">
+</EngineFigure>
 
-| Concept | Scope | Ownership |
-|---|---|---|
-| **Engine** | One live instance per OS process | Owns OS carrier pool (watchdog, GC marking helpers), VM reservation table, CPU feature set, and cluster registry. |
-| **Cluster** | One agent cluster (analogous to an HTML agent cluster or worker group) | Owns one virtual cage (object cage + data cage), one trusted space, `CodeTable`, public-heap allocator, and cluster-wide `data.Stores` for `SharedArrayBuffer`. |
-| **Agent** | One JS execution thread / event loop scheduled on Mk's M:N runtime | Owns a private nursery, private Immix old space, VM stack, microtask queue, inbox, and active execution stack. |
-| **Realm** | One global environment (`globalThis` + built-in intrinsics) inside an agent | An agent has one primary realm and any number of secondary realms (same-agent iframes or `ShadowRealm`), each with its own intrinsics, shape subspace, and assumption table. |
+## Where state lives
 
-All realms within one agent share its event loop, microtask queue, and private heap. Calling a function from another realm switches the active realm on frame entry and restores it on every return path. Breaking a speculative JIT assumption in one realm invalidates only that realm's dependent code without deoptimizing sibling realms or other agents.
+| Owner | State |
+| --- | --- |
+| Engine | Process-wide reservations, CPU features, cluster registry and watchdog |
+| Cluster | Virtual address ranges for objects and data, trusted code table, shared stores and agent registry |
+| Agent | VM stack, private heap, pending exception, inbox and microtask queue |
+| Realm | Global environment, built-in constructors and prototypes |
 
-## SharedArrayBuffer and Atomics
+A cluster can contain multiple agents. An agent can enter multiple realms. The host starts one live engine in a process with `octavian.Run`. A second realm has its own `Array` constructor, even when its objects live in the same heap. That's why an array created in one realm can fail `instanceof Array` in another. Use `Array.isArray` when the question is whether the value is an array.
 
-`SharedArrayBuffer` exposure is opt-in per cluster (`ClusterOptions.shared_memory = true`; enabled by default in the `octavian` CLI shell).
+## Send an order
 
-### Backing stores
+For a message containing `{ qty: 3 }`, the sender serializes the value. The receiver reads the message and creates an object in its own heap. Editing the receiver's `qty` doesn't change the sender's object. An object reference or root handle from the sender has no meaning in the receiver's private heap.
 
-A `SharedArrayBuffer`'s backing bytes live in a single data-cage block reserved to its maximum byte length (`maxByteLength` for growable buffers), committed up to its current length, and never moved or decommitted while referenced. Every holder increments the backing store's reference count:
+The Mk host can use `Inside.StructuredSerialize` and `Inside.StructuredDeserialize`. The variants ending in `With` accept an explicit serialization context. Keep the record's arena alive through delivery. A record that retains shared backing stores must release those references when it is consumed or discarded. See [the serialization entry points](../engine/api/inside.mk).
 
-- Each `SharedArrayBuffer` JS object in any agent.
-- Each pending `Atomics.waitAsync` waiter entry.
-- Each queued inbox message or serialized record referencing the block.
-- Each in-flight transfer slot.
+A queue can fill, and a target can exit before delivery. Check the result of each post. The [agent session](../engine/api/spawn.mk) tracks queued bytes and exposes room notifications so a host can apply backpressure.
 
-The data-cage range is released only when all holders drop their references.
+## Share a counter
 
-### Tear-free memory model
+With shared memory enabled, agents can have separate wrapper objects for the same bytes. Coordinate access to the bytes with `Atomics`.
 
-ECMA-262 allows concurrent accesses of different element widths to overlap on the same `SharedArrayBuffer` bytes. In Octavian, all shared-memory accesses in the interpreter and builtins route through dedicated tear-free accessors in `oct_heap.shared_mem` (never plain raw reads or mixed-width `Atomic[T]` accesses), and `Glint` / `Helios` emit the matching x86-64 instructions:
-
-| JavaScript operation | Ordering & tear guarantee | x86-64 codegen |
-|---|---|---|
-| `ta[i]` (integer typed arrays) | Unordered, tear-free | Aligned `mov` of element width |
-| `ta[i]` (`Float16/32/64Array`, `BigInt64/BigUint64Array`) | Unordered, may tear (seq-cst BigInt is tear-free) | `mov` / `movss` / `movsd` |
-| `Atomics.load` | Sequentially consistent | `mov` |
-| `Atomics.store` | Sequentially consistent | `xchg` |
-| `Atomics.add`, `sub`, `and`, `or`, `xor` | Sequentially consistent RMW | `lock xadd` / `lock` ALU / `lock cmpxchg` loop |
-| `Atomics.exchange` / `compareExchange` | Sequentially consistent RMW | `xchg` / `lock cmpxchg` |
-
-`Atomics.isLockFree(n)` returns `true` for 1, 2, 4, and 8 bytes on x86-64.
-
-### `Atomics.wait` and `Atomics.waitAsync`
-
-- `Atomics.wait` parks the calling agent in the cluster's waiter table when `[[CanBlock]]` is `true` (throwing `TypeError` on non-blocking agents), while remaining responsive to watchdog deadlines and termination interrupts.
-- `Atomics.waitAsync` returns `{ async: false, value: "not-equal" | "timed-out" }` immediately when no wait is needed, or `{ async: true, value: Promise }` settled on the calling agent's microtask queue upon `Atomics.notify` or deadline expiration.
-
-## Multi-agent concurrency (`octavian:agents`)
-
-When `ClusterOptions.agents_module` is enabled, scripts can import the built-in synthetic `"octavian:agents"` module (intercepted by the engine before host module loaders):
-
+<!-- example: counter.js -->
 ```js
-import { Agent, self, share, isShared, isolated, scope, hardwareConcurrency } from "octavian:agents";
+const bytes = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)
+const first = new Int32Array(bytes)
+const second = new Int32Array(bytes)
+
+print(Atomics.add(first, 0, 3))
+print(Atomics.load(second, 0))
 ```
 
-| Export | Description |
-|---|---|
-| `Agent.spawn(sourceOrUrl, options)` | Spawns a child agent inside the same cluster on Mk's M:N scheduler. Returns an `Agent` handle with `.post(msg, transfer)`, `.call(fnOrName, ...args)`, `.terminate()`, and `.closed`. |
-| `self` | Current agent handle inside a spawned agent, exposing `self.id`, `self.name`, `self.onmessage`, and `self.close()`. |
-| `share(value)` | Publishes an immutable object graph or string into the cluster's public heap so sibling agents can reference it directly without copying bytes. |
-| `isShared(value)` | Returns `true` if `value` resides in the cluster's public heap. |
-| `isolated(fn)` | Validates and recompiles `fn` as a capture-free isolated function that can be passed to `agent.call` or `scope.run` across agents (cached by function body). |
-| `scope(fn, options)` | Creates a structured concurrency worker pool (`s.run(isolatedFn, ...args)`), awaiting all spawned tasks before returning and terminating stragglers cleanly if the scope rejects. |
-| `hardwareConcurrency()` | Returns the number of logical CPU cores available to the cluster. |
+`octavian counter.js` prints `0` and then `3`. `add` returns the old value. The second view reads the new one. This short example uses one agent to demonstrate the storage relationship. A concurrent test also needs a second agent and an explicit synchronization protocol.
 
-### Structured serialization
+The shell enables shared memory. An embedder opts in through `ClusterOptions.shared_memory`. A pending waiter or a message that holds the backing store can keep the bytes alive after one agent drops its wrapper.
 
-Messages sent via `agent.post` or `Inside.StructuredSerialize` use Octavian's structured-clone codec (`engine/exec/serialize`):
+## Start and stop an agent
 
-- Values already published via `share(...)` transfer across agents in the same cluster as lightweight `PublicRef` handles rather than copying strings or object graphs.
-- `ArrayBuffer`s in a transfer list detach in the sender and move ownership to the receiver.
-- `SharedArrayBuffer`s share the underlying data-cage block across agents within the same cluster when permitted by cross-origin isolation settings.
+A host using `Cluster.SpawnAgent` sets limits and blocking behavior with `AgentSpawnOptions`. The call returns a linear `Agent` handle. Use `Agent.Ref` to address it from other work. Wait for the result if you need it and consume the owning handle when finished. The distinction between waiting, requesting termination and releasing ownership is spelled out in [the agent handle API](../engine/api/agent_handle.mk).
 
-### Blocking host calls
+The engine supplies execution and messaging primitives. A browser-style `Worker` constructor and the policy for loading worker scripts belong to the host. For hostile input, read [security boundaries](./security.md) before choosing an isolation model.
 
-Synchronous host functions that perform blocking OS work can be bound with `gen octavian.BindBlocking(Fn)`. Before invoking the worker on Mk's blocking thread pool (`std.runtime.Blocking`), Octavian transitions the calling agent into `Blocked` state so sibling agents continue running without stalling the carrier and concurrent public-heap GC proceeds without waiting on the blocked call.
+## Lock hierarchy
 
-## Experimental `shared struct`, `Atomics.Mutex`, and `Atomics.Condition`
+If you change where a lock is taken, start with the row for the lock you already hold. A nested acquisition must have a strictly higher rank. Release a leaf before taking any other lock. In particular, a waiter bucket protects the queue. Wake the task or resolve its promise **after** dropping the bucket.
 
-Passing `--experimental-structs` (or setting `ClusterOptions.experimental_structs = true`) enables Stage 2 JavaScript shared structs and synchronization primitives:
+The second column matches the `// lock` comments in the source. `oct_lint` checks those names. Reviewers still need to check acquisition order in the calling code.
 
-- `shared struct` declarations create fixed-layout, non-extensible objects allocated in the cluster's public heap whose fields are readable and writable across agents in the same cluster.
-- `Atomics.Mutex` provides mutual exclusion over shared state (`Atomics.Mutex.lock`, `lockIfAvailable`, `unlock`, and scoped unlock tokens). Contended wakeup fairness is selectable via `--mutex-policy=barging` (default barging with 1 ms fairness handoff bound) or `--mutex-policy=fifo` (strict FIFO handoff).
-- `Atomics.Condition` provides condition variables paired with `Atomics.Mutex` (`Atomics.Condition.wait`, `waitFor`, `notify`).
+| Rank | Lock | What it protects |
+|---|---|---|
+| 0 | Claim on a parked agent | Gives one helper exclusive access to scan a parked agent. |
+| 1 | Cluster's code lock | Serializes code indices, tier changes and patching. Installation can reach the next three ranks. |
+| 1.25 | Shared installer users | Counts live users of a cluster's installer. The first and last use can take the process code-space lock. |
+| 1.5 | Code-map range lock | Publishes or rolls back the canonical table of code ranges. |
+| 2 | Process code-space lock | Hands out executable chunks, opens write windows and publishes code maps. Only the code-map area leaf can nest here. |
+| 3 | Index block committer | Protects work registered with `on_index_block`. |
+| 4 | Transition-table stripe | Adds a shape transition. Growth can reach the trusted allocator and the retired table list. |
+| 5 | `ConcurrentTable`'s writer stripe | Copies a growing table and retires its old storage. |
+| 6 | ClusterBlockMeta growth lock | Commits descriptor and chunk tables. May enter the trusted allocator. |
+| 6 | BlockSlab commit lock | Commits a registry block and sets its initial contents. |
+| leaf | Waiter-table | Adds and removes waiting agents in a parking bucket. |
+| leaf | Carrier table | Creates dedicated carriers once and publishes their `Io` values. |
+| leaf | Trusted allocator's cluster lock | Allocates slabs and page runs by size class. |
+| leaf | Shape-id allocator lock | Hands out IDs and commits shape segments. |
+| leaf | Claim table's writer lock | Registers cage and stack ranges and publishes fault sinks. |
+| leaf | Code-map area lock | Reserves and commits space for the process's code-map snapshots. |
+| leaf | Field-feedback run allocator | Allocates the feedback slots for a new shape. |
+| leaf | AgentTraceSink ring lock | Appends and reads trace entries. |
+| leaf | AgentExitTable buffer lock | Reads and writes the bounded exit history. |
+| leaf | SupervisorMailbox buffer lock | Protects the command ring and replies. |
+| leaf | ClusterAuxHost pending-start lock | Hands cluster settings to an agent about to start. |
+| leaf | PublicSyncCatalog buffer lock | Reads and updates the synchronization catalog. |
+| leaf | ChunkWindowAllocator state lock | Assigns disjoint chunk windows and tracks returned windows. |
+| leaf | PublicWorklist queue lock | Reads and writes precommitted marking work. |
+| leaf | ShapeMarkState growth lock | Grows the shape mark bitmap. |
+| leaf | PublicMixedMap bitmap lock | Updates mixed-block bits. |
+| leaf | PublicGC coordinator state lock | Protects collection watermarks, sweep hooks and public heap statistics. |
+| leaf | PublicBlockPool pool_table growth lock | Grows the block pool table. |
+| leaf | PublicBlockPool recycled stack + accept_pop gate lock | Controls when a recycled block can be reused. |
+| leaf | PublicRequestQueue state lock | Queues requests and drains them in batches. |
+| leaf | AgentInbox room-waiter lock | Tracks senders waiting for space. Send notifications after releasing the lock. |
+| leaf | The SampleTarget stack-bounds lock | Copies stack bounds before suspension. |
+| leaf | The SamplerCollector ring lock | Appends and drains profiler samples. Never take it with a target thread suspended. |
+| leaf | data.Stores backing-store lock | Protects data cage commits, slab allocation and backing store accounts. |
+| leaf | MpscQueue ring lock | Protects ring growth, push and pop. |
+| leaf | FsModuleHost path-table lock | Maps a normalized path to its module ID. |
+| leaf | Test262AgentGroup state lock | Protects child IDs, reports and broadcast state in the harness. |
 
-## Lock Hierarchy
-
-Every internal lock in Octavian has an explicit rank. A task may acquire a lock only after any lock of strictly lower rank that it currently holds, and must acquire no lock while holding a `leaf` lock. `oct_lint` enforces that every lock declaration in the engine and shell carries a `// lock <name>` annotation matching a row in this table.
-
-Lock-free structures (agent inboxes, watchdog request queues, registry CAS words, lock-free readers of shape/atom/code tables and code maps, and inline-cache chains) are not locks and are not listed.
-
-| Rank | Lock | Where | Taken under it |
-|---|---|---|---|
-| 0 | The claim on a parked agent (`claimed`, park lock) | The agent's registry slot | A helper's scan, or the pauses of the agent's cycle, which reach the trusted allocator and the cluster's tables: locks of rank 4 or 5, and leaves |
-| 1 | A cluster's code lock | The cluster | The shared installer users lock, the code-map range lock, the process code-space lock, `on_index_block`'s committer and any lock it takes |
-| 1.25 | The shared installer users lock (`LiveSharedCode.users`), an `atomic.Spin` taken under the cluster code lock during initialisation | `oct_jit.rt` | The process code-space lock when the first runtime creates the installer or the last releases it. The code-map range lock is never taken here. |
-| 1.5 | The code-map range lock | `oct_jit.rt` (`CodeInstaller.map`) | The process code-space lock, while growing, merging, publishing or rolling back the canonical range table |
-| 2 | The process code-space lock | `oct_platform.vm` (`CodeSpace.pool`, an `atomic.Spin`) | The code-map area lock (leaf); otherwise none: chunk handout, a batch's write window and the code map's publication are OS calls and stores |
-| 3 | Any lock `on_index_block`'s committer takes | `octavian` | None |
-| 4 | A shape's transition-table stripe, one of 256 `atomic.Spin` | `oct_object.shape` | A replaced table's copy, from the trusted allocator, and the cluster's retired list |
-| 5 | A `ConcurrentTable`'s writer stripe, an `atomic.Spin` | `oct_heap.trusted` | A growing table's copy and the cluster's retired list |
-| 6 | The ClusterBlockMeta growth lock, an `atomic.Spin` | `oct_heap.trusted` | The trusted allocator's cluster lock (`TrustedPool.AllocPages`), descriptor and chunk-side table commits (OS calls and stores) |
-| 6 | The BlockSlab commit lock, an `atomic.Spin` | `oct_heap.trusted` | None: `vm.Reservation.Commit` OS page commit and initial write of a newly committed `RegistryBlock` only (`At` is lock-free via `Acquire`) |
-| leaf | A waiter-table or parking-table bucket, an `atomic.Spin` | `oct_exec.agents` | None: nothing that may allocate in the object cage, collect, run script or park runs under it; `Wake` and promise resolution run after unlock, and `Condition.wait` releases its bucket before the mutex unlock takes one |
-| leaf | The carrier table's `Mutex` | `oct_platform.vm` | Only Mk's `runtime.Dedicated`: the first engine makes the dedicated carriers and writes their `Io` values once, and later engines read them |
-| leaf | The trusted allocator's cluster lock, striped by size class | `oct_heap.trusted` | A slab or a page run |
-| leaf | The shape-id allocator lock, an `atomic.Spin`, taken under a transition stripe (rank 4) when a transition makes a child | `oct_heap.trusted` | None: an id from its owner's segments, and shape table growth and segment table commits (OS calls and stores) |
-| leaf | The claim table's writer lock, an `atomic.Spin` | `oct_platform.fault` | A cage or VM-stack range's registration, a fault sink's opening and closing, and the table's publication |
-| leaf | The code-map area lock, an `atomic.Spin` around the placement state of the process's snapshot ring (`SnapshotRing.area` of `CodeMap`), taken only under the process code-space lock (rank 2), or by `CodeSpace.Release` | `oct_platform.vm` | None: the ring's placement, the area's reservation and commits (OS calls), the snapshot's word stores and its release store |
-| leaf | The field-feedback run allocator, an `atomic.Spin`, taken when a new shape makes a descriptor array (under a transition stripe, rank 4) | `oct_object.shape` | None: the feedback bytes' commits (OS calls and stores) |
-| leaf | The AgentTraceSink ring lock, an `atomic.Spin` | `oct_exec.agents` | None: fixed-size trace ring copy/append only (copies to caller buffer after unlock) |
-| leaf | The AgentExitTable buffer lock, an `atomic.Spin` | `octavian` | None: fixed-size 128-entry exit ring read/write only |
-| leaf | The SupervisorMailbox buffer lock, an `atomic.Spin` | `octavian` | None: fixed-size 64-slot command ring and reply fields only |
-| leaf | The ClusterAuxHost pending-start lock, an `atomic.Spin` | `octavian` | None: per-cluster `ClusterInitCfg` handoff flag only |
-| leaf | The PublicSyncCatalog buffer lock, an `atomic.Spin` | `octavian` | None: fixed-size 64-entry snapshot array read/update only |
-| leaf | The ChunkWindowAllocator state lock, an `atomic.Spin` | `octavian` | None: disjoint 4 MiB chunk window index and 64-slot recycle array only |
-| leaf | The PublicWorklist queue lock, an `atomic.Spin` | `oct_heap.trusted` | None: bounded pre-committed `TrustedTable[u32]` `Get`/`Set` only |
-| leaf | The ShapeMarkState growth lock, an `atomic.Spin` | `oct_heap.halo` | None: `TrustedTable[u32].GrowZeroed` on shape mark bitmap only |
-| leaf | The PublicMixedMap bitmap lock, an `atomic.Spin` | `oct_heap.halo` | None: `TrustedTable` lookup/grow and 64-word per-block bitmap words only |
-| leaf | The PublicGC coordinator state lock, an `atomic.Spin` | `oct_heap.halo` | None: `PublicStats`, trigger watermarks, shape-sweep hook struct, and dynamic orphan-large length only |
-| leaf | The PublicBlockPool pool_table growth lock, an `atomic.Spin` | `oct_heap.halo` | None: `TrustedTable[u32].GrowZeroed` on `pool_table` only |
-| leaf | The PublicBlockPool recycled stack + accept_pop gate lock, an `atomic.Spin` | `oct_heap.halo` | None: `recycled_table`/`recycled_bits` push/pop/drain and quiescent line-mark snapshot only |
-| leaf | The PublicRequestQueue state lock, an `atomic.Spin` | `oct_heap.halo` | None: `TrustedTable[u64]` `req_id` FIFO enqueue and batch drain only |
-| leaf | The AgentInbox room-waiter lock, an `atomic.Spin` | `oct_exec.agents` | None: fixed 64-entry `RoomWaiterBuf` register/drain only (`RoomAvailable` pushes happen after unlock) |
-| leaf | The SampleTarget stack-bounds lock, an `atomic.Spin` | `octavian.profiler` | None: `TaskStackBounds` copy only (never acquired while any target thread is suspended) |
-| leaf | The SamplerCollector ring lock, an `atomic.Spin` | `octavian.profiler` | None: fixed 128-entry `SampleRingState` push/drain only (never acquired while any target thread is suspended) |
-| leaf | The data.Stores backing-store lock, an `atomic.Spin` | `oct_heap.data` | None: `BackingStoreTable`, `SharedRunAlloc`, `SharedSlabs`, `SharedAccounts`, and data-cage commit/decommit only |
-| leaf | The MpscQueue ring lock, an `atomic.Spin` | `oct_platform.mpsc` | None: `MpscRing` buffer push/pop (and process-heap grow on push) only |
-| leaf | The FsModuleHost path-table lock, an `atomic.Spin` | `octavian` | None: normalized path-table lookup/append/clear on process-heap lists only |
-| leaf | The Test262AgentGroup state lock, an `atomic.Spin` | `octavian` | None: child agent id list, report queue, and broadcast descriptor fields on process-heap lists only |
-
-`Atomics.Mutex` is a script-level lock and carries no internal rank: its lock and unlock paths take only a parking-table bucket, and an agent parks only after releasing that bucket.
+A JavaScript `Atomics.Mutex` has no internal rank. Its implementation briefly holds a parking bucket and lets go before the agent parks.

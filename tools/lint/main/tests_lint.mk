@@ -350,7 +350,7 @@ test "rule 12 gen-leaf: a struct its own gen json.Codec line targets passes, any
 }
 
 test "rule 13 lock-table: unmarked, unknown, or stopword lock fails; listed lock and fn param pass" (sys: &System) {
-    agents_md := "### 13.3 Locks (CS18)\n| Rank | Lock | Where | Taken under it | Evidence |\n|---|---|---|---|---|\n| 2 | The process code-space lock | `oct_platform.vm` | None | L-166 |\n| leaf | The carrier table's `Mutex` | `oct_platform.vm` | Only Mk | L-154 |\n"
+    agents_md := "## Lock hierarchy\n| Rank | Lock | Where | Taken under it | Evidence |\n|---|---|---|---|---|\n| 2 | The process code-space lock | `oct_platform.vm` | None | L-166 |\n| leaf | Carrier table | `oct_platform.vm` | Only Mk | L-154 |\n"
     rows := ParseLockTable(sys.arena, agents_md) else { Panic("oom") }
 
     // Unmarked lock field fails.
@@ -364,6 +364,9 @@ test "rule 13 lock-table: unmarked, unknown, or stopword lock fails; listed lock
     sf2 := MakeSrc("oct_platform", "vm", "engine/platform/vm/vm.mk", "vm.mk", false, true, "struct S {\n    mu1: sync.Mutex // lock nonexistent_lock\n    mu2: sync.Mutex // lock lock\n}\n")
     CheckLockTableFile(sys.arena, &sf2, rows.Items(), mut f2).Must()
     Assert(f2.Items().Len() == 2 && f2.Items()[0].rule == "lock-table")
+
+    // A single word inside a registered name can describe several locks.
+    Assert(!LockNameInTable(sys.arena, "code", rows.Items()).Must())
 
     // Listed lock (hyphenated or spaced) and function param `&sync.Mutex` pass.
     var f3 := List[Finding].New(sys.arena)

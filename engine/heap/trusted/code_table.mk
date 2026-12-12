@@ -214,7 +214,7 @@ export linear view struct CodeTable {
     prepared: bool
     fn_states: FnStateTable
     jit_entropy: ?ClusterJitEntropy
-    // lock code
+    // lock cluster's code lock
     code_lock: atomic.Spin[CodeLockState]
 }
 
