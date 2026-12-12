@@ -20,6 +20,7 @@ bind_collection.js
 buffer_ranges.js
 builtin_abrupt.js
 byte_codecs.js
+call_forward.js
 cart.ts
 catch_caller.js
 class_names.js
@@ -93,6 +94,7 @@ object.js
 object_rest.js
 order_pipeline.mts
 ordered_indexes.js
+ordinary_ctor_capacity.js
 packed_append.js
 packed_push.js
 pattern_close.js
