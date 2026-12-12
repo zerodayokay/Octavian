@@ -548,7 +548,7 @@ RunScriptSteps(w: mut octavian.Inside, job: &RunJob): ExitStatus {
     }
     is_mod := job.run.module_mode || job.name.EndsWith(".mjs") || job.name.EndsWith(".mts")
     _ = (if is_mod {
-        w.EvalModuleWithId(job.name, job.src, 1)
+        w.EvalModule(job.name, job.src, 1)
     } else {
         w.Eval(job.name, job.src)
     }) else err {

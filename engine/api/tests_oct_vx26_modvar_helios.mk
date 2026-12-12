@@ -33,7 +33,7 @@ Vx26RunMode(w: mut Inside, p: mut &Probe, mode: rt.TierMode, name: str) {
         return
     }
     p.That(TierSetMode(&w.env, mode))
-    _ = w.EvalModule(name, Vx26ModuleSrc) else {
+    _ = w.EvalModule(name, Vx26ModuleSrc, 0) else {
         p.That(false)
         return
     }

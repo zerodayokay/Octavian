@@ -247,7 +247,7 @@ I6Body(w: mut Inside, p: &Wave0Probe, defs: bool) {
         return
     }
     p.Check(got.ssr_template_lowering && got.ssr_template_defs == defs)
-    _ = w.EvalModule("entry.ts", I6EntrySrc) else {
+    _ = w.EvalModule("entry.ts", I6EntrySrc, 0) else {
         p.Check(false)
         return
     }

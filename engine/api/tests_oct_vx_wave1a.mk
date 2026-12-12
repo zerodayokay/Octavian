@@ -90,7 +90,7 @@ W1aSchemaInsideBody(w: mut Inside, ctx: mut &W1aSchemaCase) {
         export const rBare = route.get<OrderReceipt>("/bare", () => null);
     """
 
-    ns := w.EvalModule("orders.ts", ts_src) else {
+    ns := w.EvalModule("orders.ts", ts_src, 0) else {
         p.Check(false)
         return
     }
@@ -110,7 +110,7 @@ W1aSchemaInsideBody(w: mut Inside, ctx: mut &W1aSchemaCase) {
             schema<Req>();
             globalThis.__w1a_erased_len = sawArgs;
         """
-        _ = w.EvalModule("erased.ts", ts_check) else {
+        _ = w.EvalModule("erased.ts", ts_check, 0) else {
             p.Check(false)
             return
         }
@@ -164,7 +164,7 @@ W1aSchemaInsideBody(w: mut Inside, ctx: mut &W1aSchemaCase) {
         globalThis.__rGet = route.get<OrderReceipt>("/orders/:id", { auth: "read" }, () => null);
         globalThis.__rBare = route.get<OrderReceipt>("/bare", () => null);
     """
-    _ = w.EvalModule("e2e_orders.ts", e2e_src) else {
+    _ = w.EvalModule("e2e_orders.ts", e2e_src, 0) else {
         p.Check(false)
         return
     }
@@ -242,7 +242,7 @@ W1aSchemaInsideBody(w: mut Inside, ctx: mut &W1aSchemaCase) {
         p.Check(false)
         return
     }
-    _ = w.LoadLumaModule("ping.ts", luma_bytes) else {
+    _ = w.LoadLumaModule(luma_bytes, 0) else {
         p.Check(false)
         return
     }
@@ -259,14 +259,14 @@ W1aSchemaInsideBody(w: mut Inside, ctx: mut &W1aSchemaCase) {
 
     // Verify unsupported conditional type fails loudly at compile time inside `EvalModule`!
     var rejected := false
-    _ = w.EvalModule("bad_cond.ts", "function schema(d){return d;} const x = schema<string extends number ? boolean : string>();") else {
+    _ = w.EvalModule("bad_cond.ts", "function schema(d){return d;} const x = schema<string extends number ? boolean : string>();", 0) else {
         rejected = true
     }
     p.Check(rejected)
     _ = w.TakeException()
 
     // B-3 regression: `schema < x >= 0` MUST evaluate as `(schema < x) >= 0` (`true`) without corrupting `schema`!
-    _ = w.EvalModule("cmp_ge.ts", "let schema = 5, x = 10; const r = schema < x >= 0; globalThis.__b3_ok = (r === true && schema === 5);") else {
+    _ = w.EvalModule("cmp_ge.ts", "let schema = 5, x = 10; const r = schema < x >= 0; globalThis.__b3_ok = (r === true && schema === 5);", 0) else {
         p.Check(false)
         return
     }
@@ -499,7 +499,7 @@ W1aModInsideBody(w: mut Inside, ctx: mut &W1aModCase) {
 
     if c.host.use_dyn_hook {
         // 1. Module 501: top-level dynamic import AND exported async function dynamic import -> both MUST pass referrer_id == 501!
-        _ = w.EvalModuleWithId("alpha.mjs", """
+        _ = w.EvalModule("alpha.mjs", """
             const topNs = await import("./dep.js");
             globalThis.__alpha_top = topNs.tag;
             export async function loadLater() {
@@ -526,7 +526,7 @@ W1aModInsideBody(w: mut Inside, ctx: mut &W1aModCase) {
         }
 
         // 2. Module 777: dynamic import -> MUST pass referrer_id == 777!
-        _ = w.EvalModuleWithId("beta.mjs", "const b = await import('./dep.js'); globalThis.__beta = b.tag;", W1aModIdBeta) else {
+        _ = w.EvalModule("beta.mjs", "const b = await import('./dep.js'); globalThis.__beta = b.tag;", W1aModIdBeta) else {
             p.Check(false)
             return
         }
@@ -550,7 +550,7 @@ W1aModInsideBody(w: mut Inside, ctx: mut &W1aModCase) {
         }
 
         // 3b. B-4 regression: anonymous module (`EvalModule`, `mod_id == 0`) MUST pass `referrer_id == 0` (NOT `cm.root_fn`)!
-        _ = w.EvalModule("anon.mjs", "const m = await import('./dep.js'); globalThis.__anon_ok = m.tag;") else {
+        _ = w.EvalModule("anon.mjs", "const m = await import('./dep.js'); globalThis.__anon_ok = m.tag;", 0) else {
             p.Check(false)
             return
         }
@@ -574,7 +574,7 @@ W1aModInsideBody(w: mut Inside, ctx: mut &W1aModCase) {
         p.Check(c.host.dyn_refs[6].Load(atomic.Acquire) == 0)
 
         // 4. Native JSON module: own `"__proto__"` data property, ZERO prototype pollution, and SyntaxError on JS injections!
-        _ = w.EvalModuleWithId("json_check.mjs", """
+        _ = w.EvalModule("json_check.mjs", """
             import cfg from "./proto.json" with { type: "json" };
             globalThis.__json_own_proto = Object.prototype.hasOwnProperty.call(cfg, "__proto__");
             globalThis.__json_proto_val = cfg["__proto__"].polluted === true;
@@ -616,7 +616,7 @@ W1aModInsideBody(w: mut Inside, ctx: mut &W1aModCase) {
     }
 
     // Fallback path (`import_dynamic == none`): `ResolveModuleNamespaceFrom` MUST forward caller `referrer_id == 602` to `resolve_module`!
-    _ = w.EvalModuleWithId("fallback.mjs", "const m = await import('./dep.js'); globalThis.__fb_ok = m.tag;", W1aModIdFallback) else {
+    _ = w.EvalModule("fallback.mjs", "const m = await import('./dep.js'); globalThis.__fb_ok = m.tag;", W1aModIdFallback) else {
         p.Check(false)
         return
     }
@@ -824,7 +824,7 @@ W1aGenHv1InsideBody(w: mut Inside, ctx: mut &W1aGenHv1Case) {
     _ = w.EvalModule("async_repro.mjs", """
         async function foo() { return 42; }
         globalThis.__foo_res = await foo();
-    """) else {
+    """, 0) else {
         p.Check(false)
         return
     }

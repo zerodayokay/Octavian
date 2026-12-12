@@ -107,7 +107,13 @@ export Inside.EnvMut(mut self): mut runtime.Env from self {
 /// Evaluates `src` (named `name`) as a classic script in the agent's current realm (`oct_eval`): its
 /// completion value, or a throw with phase parse (an early error, nothing ran) or runtime (uncaught).
 export Inside.Eval(mut self, name: str, src: str): EvalError!word.Value {
-    return try runtime.ScriptEvaluation(mut self.env, &self.code, self.a, name, src)
+    return runtime.ScriptEvaluation(mut self.env, &self.code, self.a, name, src) else err {
+        match err {
+            runtime.ScriptTerminated { self.env.s.agent_cx.pending = word.Undefined }
+            _ {}
+        }
+        fail err
+    }
 }
 
 /// Runs the agent's microtask queue until it is empty (`oct_microtask_checkpoint`): the jobs in the order

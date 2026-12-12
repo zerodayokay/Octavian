@@ -719,7 +719,7 @@ BridgeModuleEvaluateBody(ctx: mut InsideCtx, arg: InsideCallArg): i32 {
         me := ctx.tables.modules[midx]
         m_name := ctx.tables.TextSpan(me.name_off, me.name_len)
         m_src := ctx.tables.TextSpan(me.src_off, me.src_len)
-        ns := ctx.w.EvalModule(m_name, m_src) else err {
+        ns := ctx.w.EvalModule(m_name, m_src, 0) else err {
             return EvalErrToStatus(ctx, err)
         }
         ns_pin := ctx.w.PinCapiStrongRoot(ns) else { return StOutOfMemory }
@@ -860,7 +860,7 @@ BridgeEvalModuleBody(ctx: mut InsideCtx, arg: InsideCallArg): i32 {
     src_s := str.From(ConstSlice[u8](arg.ptr2, arg.len2)) else { return StInvalidArgument }
     prev_addr := PushCallbackInsideAddr(ctx)
     defer RelU64(&GCallbackInsideAddr, prev_addr)
-    ns := ctx.w.EvalModule(name_s, src_s) else err { return EvalErrToStatus(ctx, err) }
+    ns := ctx.w.EvalModule(name_s, src_s, 0) else err { return EvalErrToStatus(ctx, err) }
     wn := ctx.area.Wrap(mut *ctx.w, ns)
     if wn.status != StOk { return wn.status }
     WriteAt[u64](arg.ptr3, 0, wn.out_h)

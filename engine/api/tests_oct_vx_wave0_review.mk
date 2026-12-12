@@ -911,7 +911,7 @@ BodyTestB6AndB9E2E(w: mut Inside, p_ref: mut &Wave0Probe) {
         return { el, sum: _jsx + _Fragment + _jsxs };
     }
     """
-    ns := w.EvalModule("hyg.tsx", hyg_src) else {
+    ns := w.EvalModule("hyg.tsx", hyg_src, 0) else {
         p.Check(false)
         return
     }

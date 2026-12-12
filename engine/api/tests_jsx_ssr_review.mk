@@ -155,7 +155,7 @@ globalThis.__ssrRevResult = {
   forged: toHtml({ __html: "<script>x</script>" }),
 };
 """
-    _ = w.EvalModule("entry.ts", entry_src) else {
+    _ = w.EvalModule("entry.ts", entry_src, 0) else {
         _ = w.TakeException()
         p.Check(false)
         return

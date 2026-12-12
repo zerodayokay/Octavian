@@ -217,7 +217,7 @@ Vx27iEvalSource(w: mut Inside, name: str, seed: i32): bool {
     if !Vx27iSetSeed(w, "__vx27i_seed", seed) {
         return false
     }
-    _ = w.EvalModule(name, Vx27iModuleSrc) else { return false }
+    _ = w.EvalModule(name, Vx27iModuleSrc, 0) else { return false }
     return true
 }
 
@@ -226,7 +226,7 @@ Vx27iLoadEnvelope(w: mut Inside, luma: []u8, seed: i32): bool {
     if !Vx27iSetSeed(w, "__vx27i_seed", seed) {
         return false
     }
-    _ = w.LoadLumaModule("vx27i_envelope.mjs", luma) else { return false }
+    _ = w.LoadLumaModule(luma, 0) else { return false }
     return true
 }
 
@@ -325,12 +325,12 @@ Vx27uMode(w: mut Inside, p: mut &Probe, mode_idx: int, first: str, second: str) 
     before := Vx27iHeliosFns(&*w)
     s0 := Vx27iSeed(Vx27iUsingSeedBase, mode_idx, Vx27iRoleA, 0)
     p.That(Vx27iSetSeed(w, "__vx27u_seed", s0))
-    _ = w.EvalModule(first, Vx27uModuleSrc) else {
+    _ = w.EvalModule(first, Vx27uModuleSrc, 0) else {
         p.That(false)
         return
     }
     p.That(Vx27iSetSeed(w, "__vx27u_seed", s0 + 1))
-    _ = w.EvalModule(second, Vx27uModuleSrc) else {
+    _ = w.EvalModule(second, Vx27uModuleSrc, 0) else {
         p.That(false)
         return
     }

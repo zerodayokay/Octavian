@@ -197,7 +197,7 @@ globalThis.__ssrResult = {
   forgedEscaped: toHtml({ __html: '<b>x</b>' }) === '[object Object]' && toHtml([{ __html: '<i>' }, '<']) === '[object Object]&lt;',
 };
 """
-    _ = w.EvalModule("entry.ts", entry_src) else {
+    _ = w.EvalModule("entry.ts", entry_src, 0) else {
         p.Check(false)
         return
     }

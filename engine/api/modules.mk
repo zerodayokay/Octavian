@@ -1,5 +1,5 @@
 // Why: embedders need first-class APIs for evaluating ES/TS/JSON modules, dynamic import(), strings, and global/object properties.
-// What: HostModuleHooks, HostModuleStatus, HostModuleKind* constants, and Inside.{SetHostModuleHooks, EvalModule, EvalModuleWithId, ImportModule, DynamicImport, NewJsString, ReadJsString, GetPropertyNamed, GlobalObject, GetGlobal, SetGlobal, SetPropertyNamed}.
+// What: HostModuleHooks, HostModuleStatus, HostModuleKind* constants, and Inside.{SetHostModuleHooks, EvalModule, ImportModule, DynamicImport, NewJsString, ReadJsString, GetPropertyNamed, GlobalObject, GetGlobal, SetGlobal, SetPropertyNamed}.
 // How: delegates module resolution and loading to installed HostModuleHooks and settles dynamic imports via Promises.
 
 import oct_exec.runtime
@@ -62,16 +62,10 @@ export Inside.SetHostModuleHooks(mut self, hooks: ?runtime.HostModuleHooks into 
     self.env.module_hooks = hooks
 }
 
-/// Parses, links, evaluates ES/TypeScript module source `(name, src)` in this agent's realm,
-/// resolving static/dynamic imports and `import.meta` via installed `HostModuleHooks`, and returns
-/// its live `InstanceModuleNamespace` exotic object.
-export Inside.EvalModule(mut self, name: str, src: str): EvalError!word.Value {
-    return try runtime.ModuleEvaluation(mut self.env, &self.code, self.a, name, src)
-}
-
-/// Evaluates an ES/TypeScript module with a pre-assigned host `mod_id` so self-imports resolve to the same live module.
-export Inside.EvalModuleWithId(mut self, name: str, src: str, mod_id: u32): EvalError!word.Value {
-    return try runtime.ModuleEvaluationWithId(mut self.env, &self.code, self.a, name, src, mod_id)
+/// Evaluate an ES/TypeScript module and return its live namespace. Use
+/// 0 for anonymous input or the host's resolved ID for cyclic imports.
+export Inside.EvalModule(mut self, name: str, src: str, mod_id: u32): EvalError!word.Value {
+    return try runtime.ModuleEvaluation(mut self.env, &self.code, self.a, name, src, mod_id)
 }
 
 /// Resolves, loads (JS, TS, JSON), links, populates `import.meta` with canonical `module_id`, evaluates,

@@ -107,7 +107,7 @@ BodyO06Modules(env: mut runtime.Env, sc: &runtime.ScriptCode, a: &Arena, ck: mut
         ensure_can_compile_strings: none,
     ))
     entry_src := "import { count, inc, url } from 'mod:counter'; const before = count; inc(); const after = count; export const result = before + after * 100 + url * 10000 + import.meta.url;"
-    ns := runtime.ModuleEvaluation(env, sc, a, "entry.mjs", entry_src) else {
+    ns := runtime.ModuleEvaluation(env, sc, a, "entry.mjs", entry_src, 0) else {
         ck.That(false)
         return
     }

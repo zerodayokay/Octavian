@@ -3,7 +3,7 @@
 // What: Phase, ScriptThrow, ScriptTerminated, Refusal, ScriptRefused, ScriptError,
 // ScriptCode, SourceKindForName, DefaultCacheBuildId, BytecodeCache,
 // MemoryBytecodeCache, DiskCacheHooks, HostBytecodeCache, ScriptEvaluation,
-// ScriptEvaluationWithCache, ModuleEvaluationWithId, ModuleEvaluation, CompileIsolatedBody.
+// ScriptEvaluationWithCache, ModuleEvaluation, CompileIsolatedBody.
 // How: compiles source via Prism/Lumen under VerifyCap, validates cached images on hit,
 // and dispatches top-level frames through Env.ray.
 
@@ -354,9 +354,20 @@ ScriptParseOptionsIn(a: &Arena, env: &Env): OutOfMemory!prism.ParseOptions from 
 /// through its Ray entry on its VM stack: returns the script's completion value.
 export ScriptEvaluation(env: mut Env, code: &ScriptCode, a: &Arena, name: str, text: str): ScriptError!word.Value {
     sk := SourceKindForName(name)
-    parse_opts := try ScriptParseOptionsIn(a, &*env)
-    fn_index := try ParseAndCompile(env, code, a, name, text, sk.kind, sk.goal, &parse_opts)
+    fn_index := try PrepareScript(env, code, a, name, text, sk.kind, sk.goal)
     return try RunScript(env, fn_index, sk.goal == prism.ParseGoal.ModuleGoal)
+}
+
+// Release all transient compiler state on early errors and before JS can
+// re-enter the host. Only verified code and owned source bytes survive.
+PrepareScript(
+    env: mut Env, code: &ScriptCode, parent: &Arena,
+    name: str, text: str, kind: prism.SourceKind, goal: prism.ParseGoal,
+): ScriptError!u32 {
+    var sc := try parent.Sub()
+    defer sc.Free()
+    opts := try ScriptParseOptionsIn(&sc, &*env)
+    return try ParseAndCompile(env, code, &sc, name, text, kind, goal, &opts)
 }
 
 /// Like `ScriptEvaluation`, backed by `bcache` (`MemoryBytecodeCache` or `HostBytecodeCache` disk hook):
@@ -377,34 +388,42 @@ export ScriptEvaluationWithCache[C: BytecodeCache](
     build_id: &cache.BuildId,
 ): ScriptError!word.Value {
     sk := SourceKindForName(name)
+    fn_index := try PrepareCachedScript(env, code, a, name, text, sk.kind, sk.goal, bcache, build_id)
+    return try RunScript(env, fn_index, sk.goal == prism.ParseGoal.ModuleGoal)
+}
+
+PrepareCachedScript[C: BytecodeCache](
+    env: mut Env, code: &ScriptCode, parent: &Arena, name: str, text: str,
+    kind: prism.SourceKind, goal: prism.ParseGoal, bcache: mut C, build_id: &cache.BuildId,
+): ScriptError!u32 {
+    var sc := try parent.Sub()
+    defer sc.Free()
+    a := &sc
     parse_opts := try ScriptParseOptionsIn(a, &*env)
-    if sk.goal == prism.ParseGoal.ModuleGoal {
+    if goal == prism.ParseGoal.ModuleGoal {
         // Live cross-file TypeScript schema lowering depends on mutable `HostModuleHooks` targets
         // not captured by `cache.KeyOf`; skip `bcache` so imported DTO edits never serve stale schemas.
-        if parse_opts.velox_schema_lowering && sk.kind.IsTypeScript() &&
+        if parse_opts.velox_schema_lowering && kind.IsTypeScript() &&
             env.module_hooks.IsSome() && parse_opts.vx_type_index.IsNone() {
-            fn_index := try ParseAndCompile(env, code, a, name, text, sk.kind, sk.goal, &parse_opts)
-            return try RunScript(env, fn_index, true)
+            return try ParseAndCompile(env, code, a, name, text, kind, goal, &parse_opts)
         }
-        key := cache.KeyOf(text.AsBytes(), sk.kind, sk.goal, &parse_opts, build_id)
+        key := cache.KeyOf(text.AsBytes(), kind, goal, &parse_opts, build_id)
         if cached := try bcache.Get(a, &key) {
             if hit := try TryLoadVerifiedModuleCache(env, code, a, cached, some(&key), build_id, 0) {
-                return try RunScript(env, hit.fn_index, true)
+                return hit.fn_index
             }
             bcache.OnCorrupt(&key)
         }
-        fn_index := try ParseCompileModuleAndCache(env, code, a, name, text, sk.kind, sk.goal, &parse_opts, bcache, &key, build_id)
-        return try RunScript(env, fn_index, true)
+        return try ParseCompileModuleAndCache(env, code, a, name, text, kind, goal, &parse_opts, bcache, &key, build_id)
     }
-    key := cache.KeyOf(text.AsBytes(), sk.kind, sk.goal, &parse_opts, build_id)
+    key := cache.KeyOf(text.AsBytes(), kind, goal, &parse_opts, build_id)
     if cached := try bcache.Get(a, &key) {
         if hit_fn := try TryLoadVerifiedCache(env, code, a, cached, &key, build_id) {
-            return try RunScript(env, hit_fn, false)
+            return hit_fn
         }
         bcache.OnCorrupt(&key)
     }
-    fn_index := try ParseCompileAndCache(env, code, a, name, text, sk.kind, sk.goal, &parse_opts, bcache, &key, build_id)
-    return try RunScript(env, fn_index, false)
+    return try ParseCompileAndCache(env, code, a, name, text, kind, goal, &parse_opts, bcache, &key, build_id)
 }
 
 // Attempts to load and verify a cached `"LUMA"` entry; returns none on any decode/remap/verify failure (SX19).
@@ -602,7 +621,22 @@ CompileModuleIn(
 
 /// Parses, links, evaluates an ES Module source (`name`, `text`) with optional pre-assigned `mod_id` (`0` = anonymous),
 /// and returns its live `InstanceModuleNamespace`.
-export ModuleEvaluationWithId(env: mut Env, code: &ScriptCode, a: &Arena, name: str, text: str, mod_id: u32): ScriptError!word.Value {
+export ModuleEvaluation(env: mut Env, code: &ScriptCode, a: &Arena, name: str, text: str, mod_id: u32): ScriptError!word.Value {
+    res := try PrepareModule(env, code, a, name, text, mod_id)
+    t := ReserveTopWith(env, &[res.ns]) else {
+        fail ScriptThrow(phase: Phase.Runtime)
+    }
+    defer Release(env, t)
+    _ = try RunScript(env, res.fn_index, true)
+    return t.Load(&*env.vs, 0)
+}
+
+// Keep the module's live namespace and published code. Parse trees,
+// atom maps and verifier buffers can go away before any body runs.
+PrepareModule(env: mut Env, code: &ScriptCode, parent: &Arena, name: str, text: str, mod_id: u32): ScriptError!(fn_index: u32, ns: word.Value) {
+    var sc := try parent.Sub()
+    defer sc.Free()
+    a := &sc
     sk := SourceKindForName(name)
     kind := match sk.kind {
         .Tsx | .TsxModule { prism.SourceKind.TsxModule }
@@ -612,18 +646,7 @@ export ModuleEvaluationWithId(env: mut Env, code: &ScriptCode, a: &Arena, name: 
     parse_opts := try ScriptParseOptionsIn(a, &*env)
     unit := try ParseModuleSourceChecked(env, a, name, text, kind, &parse_opts, mod_id)
     map := try InternUnit(env, a, &unit)
-    res := try CompileModuleIn(env, code, a, &unit, &map, text, mod_id)
-    t := ReserveTopWith(env, &[res.ns]) else {
-        fail ScriptThrow(phase: Phase.Runtime)
-    }
-    defer Release(env, t)
-    _ = try RunScript(env, res.fn_index, true)
-    return t.Load(&*env.vs, 0)
-}
-
-/// Parses, links, evaluates an ES Module source (`name`, `text`), and returns its live `InstanceModuleNamespace`.
-export ModuleEvaluation(env: mut Env, code: &ScriptCode, a: &Arena, name: str, text: str): ScriptError!word.Value {
-    return try ModuleEvaluationWithId(env, code, a, name, text, 0)
+    return try CompileModuleIn(env, code, a, &unit, &map, text, mod_id)
 }
 
 // Parses, compiles through `LumaWriter`, verifies, and stores into `bcache` only after LV1-LV15 pass.

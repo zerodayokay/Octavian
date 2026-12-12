@@ -7,7 +7,7 @@ import oct_heap.word
 // `"LUMA"` module bytecode cache execution and `ScriptEvaluationWithCache` module support.
 // Every loaded function is ALWAYS verified via `verify.VerifyAndPublish` (LB7/SX19) before execution.
 
-/// Combined error set returned by `EvalLuma` and `LoadLumaModuleWithId`.
+/// Combined error set returned by `EvalLuma` and `LoadLumaModule`.
 export type LumaScriptError = cache.LumaError | ScriptError
 
 // Attempts to load, verify (LV1-LV15), and link a cached module `"LUMA"` entry.
@@ -150,7 +150,7 @@ export EvalLuma(
 
 /// Verifies, loads, LV1-LV15 verifies, links (with optional `mod_id`), and evaluates a precompiled
 /// module `"LUMA"` envelope, returning its live `InstanceModuleNamespace`.
-export LoadLumaModuleWithId(
+export LoadLumaModule(
     env: mut Env,
     code: &ScriptCode,
     a: &Arena,
@@ -164,7 +164,7 @@ export LoadLumaModuleWithId(
 EvaluateLumaEntry(
     env: mut Env,
     code: &ScriptCode,
-    a: &Arena,
+    parent: &Arena,
     bytes: []u8,
     build_id: &cache.BuildId,
     mod_id: u32,
@@ -172,6 +172,9 @@ EvaluateLumaEntry(
     observe: bool,
     module_only: bool,
 ): LumaScriptError!word.Value {
+    var sc := try parent.Sub()
+    defer sc.Free()
+    a := &sc
     reader := try cache.OpenLuma(bytes, build_id, none)
     if module_only && !reader.IsModule() {
         fail cache.LumaError(kind: cache.LumaErrorKind.WrongKind)

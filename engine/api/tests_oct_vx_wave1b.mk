@@ -383,13 +383,13 @@ W1bInsideBody(w: mut Inside, ctx: mut &W1bCase) {
     p.Check(W1aStrEq(w, c.a, v_fmt, "$42"))
     p.Check(v_meta == word.True)
 
-    // 2. Direct `EvalModuleWithId` (`ModuleEvaluationWithId` path) also resolves live cross-file `import type`!
+    // 2. Direct `EvalModule` (`ModuleEvaluation` path) also resolves live cross-file `import type`!
     eval_src := """
         import type { CreateOrder } from "../dto/index.ts";
         function schema(d) { return d; }
         globalThis.__w1b_eval_b64 = schema<CreateOrder>().__vxsp_b64;
     """
-    _ = w.EvalModuleWithId("routes/direct.ts", eval_src, W1bModRoute) else {
+    _ = w.EvalModule("routes/direct.ts", eval_src, W1bModRoute) else {
         p.Check(false)
         return
     }
@@ -405,7 +405,7 @@ W1bInsideBody(w: mut Inside, ctx: mut &W1bCase) {
         function schema(d) { return d; }
         globalThis.__w1b_anon_b64 = schema<CreateOrder>().__vxsp_b64;
     """
-    _ = w.EvalModule("routes/anon.ts", anon_src) else {
+    _ = w.EvalModule("routes/anon.ts", anon_src, 0) else {
         p.Check(false)
         return
     }
@@ -531,7 +531,7 @@ W1bInsideBody(w: mut Inside, ctx: mut &W1bCase) {
         p.Check(false)
         return
     }
-    _ = w.LoadLumaModule("routes/off.ts", luma_off_route) else {
+    _ = w.LoadLumaModule(luma_off_route, 0) else {
         p.Check(false)
         return
     }
@@ -548,7 +548,7 @@ W1bInsideBody(w: mut Inside, ctx: mut &W1bCase) {
 
     // 4. Adversarial live failures: cross-file cycle, missing export, missing module -> all fail cleanly with JS exception!
     var cyc_rej := false
-    _ = w.EvalModule("bad_cyc.ts", "import type { A } from './cycle_a.ts'; function schema(d){return d;} schema<A>();") else {
+    _ = w.EvalModule("bad_cyc.ts", "import type { A } from './cycle_a.ts'; function schema(d){return d;} schema<A>();", 0) else {
         cyc_rej = true
     }
     p.Check(cyc_rej)
@@ -558,14 +558,14 @@ W1bInsideBody(w: mut Inside, ctx: mut &W1bCase) {
     _ = w.TakeException()
 
     var miss_sym_rej := false
-    _ = w.EvalModule("bad_sym.ts", "import type { Ghost } from '../dto/order.ts'; function schema(d){return d;} schema<Ghost>();") else {
+    _ = w.EvalModule("bad_sym.ts", "import type { Ghost } from '../dto/order.ts'; function schema(d){return d;} schema<Ghost>();", 0) else {
         miss_sym_rej = true
     }
     p.Check(miss_sym_rej)
     _ = w.TakeException()
 
     var miss_mod_rej := false
-    _ = w.EvalModule("bad_mod.ts", "import type { Ghost } from '../dto/missing.ts'; function schema(d){return d;} schema<Ghost>();") else {
+    _ = w.EvalModule("bad_mod.ts", "import type { Ghost } from '../dto/missing.ts'; function schema(d){return d;} schema<Ghost>();", 0) else {
         miss_mod_rej = true
     }
     p.Check(miss_mod_rej)

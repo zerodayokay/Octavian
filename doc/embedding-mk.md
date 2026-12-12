@@ -30,7 +30,7 @@ Octavian enforces structured lifecycles using linear types (`Engine`, `Cluster`)
 Inside an agent callback (`w: mut octavian.Inside`):
 
 - `w.Eval(name, src): EvalError!Value` — compiles and runs a classic JavaScript or TypeScript script.
-- `w.EvalModule(name, src)` / `w.ImportModule(specifier)` / `w.DynamicImport(specifier, options)` — evaluates or imports ES/TS/JSON modules.
+- `w.EvalModule(name, src, mod_id)` / `w.ImportModule(specifier)` / `w.DynamicImport(specifier, options)` — evaluates or imports ES/TS/JSON modules.
 - `w.MicrotaskCheckpoint()` / `w.DrainMicrotasks()` — drains pending Promise reaction jobs and polls external buffer finalizers.
 - `w.TakeException()` and `w.Describe(a, val)` — retrieves and formats a pending JavaScript exception as `ExceptionInfo(error_type, message)`.
 - `w.GlobalObject()`, `w.GetGlobal(name)`, `w.SetGlobal(name, val)`, `w.GetPropertyNamed(obj, name)`, `w.SetPropertyNamed(obj, name, val)` — inspects and defines JS properties safely across moving GC.
@@ -215,7 +215,7 @@ The `octavian.profiler` submodule (`engine/api/profiler`) provides:
 
 | If the host needs to reuse… | Use |
 |---|---|
-| Compiled code before initialization | `CompileToLuma` and `VerifyLuma`. Evaluate scripts with `Inside.EvalLuma` and load modules with `Inside.LoadLumaModule`. |
+| Compiled code before initialization | `CompileToLuma` and `VerifyLuma`. Evaluate scripts with `Inside.EvalLuma` and load modules with `Inside.LoadLumaModule(bytes, mod_id)`. Use `0` for anonymous modules or the same ID returned by the resolver for circular imports. |
 | An application after initialization | `CaptureAppSnapshot` with an initialization script, then prepare the snapshot once and enter it with `Cluster.EnterFromPreparedSnapshotWithHooks`. |
 | A live agent between requests | Inspect `Inside.IdleCommittedBytes`. Call `Inside.TrimIdle` at a quiet point if returning memory is worth the collection and subsequent page commitments. |
 

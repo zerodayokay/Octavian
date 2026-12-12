@@ -310,7 +310,7 @@ ExecuteEvalFullPayload(w: mut Inside, sess: mut SpawnAgentSession, fs_mod: &FsMo
         w.ClearOutput()
     }
     ev := (if is_module {
-        w.EvalModuleWithId(src_name, src, 1)
+        w.EvalModule(src_name, src, 1)
     } else {
         w.Eval(src_name, src)
     }) else err {

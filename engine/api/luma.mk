@@ -119,18 +119,9 @@ export Inside.EvalLuma(mut self, bytes: []u8): LumaEvalError!Value {
     return try runtime.EvalLuma(mut self.env, &self.code, self.a, bytes, &build)
 }
 
-/// Loads, LV1-LV15 verifies, links, and evaluates a precompiled module `"LUMA"` envelope,
-/// returning its live `InstanceModuleNamespace`.
-export Inside.LoadLumaModule(mut self, specifier: str, bytes: []u8): LumaEvalError!Value {
-    _ = specifier
+/// Load and evaluate a verified module envelope. Use 0 for anonymous input
+/// or the host's resolved ID for cyclic imports. Script envelopes are rejected.
+export Inside.LoadLumaModule(mut self, bytes: []u8, mod_id: u32): LumaEvalError!Value {
     build := runtime.DefaultCacheBuildId()
-    return try runtime.LoadLumaModuleWithId(mut self.env, &self.code, self.a, bytes, &build, 0)
-}
-
-/// Loads, LV1-LV15 verifies, links under pre-assigned host `mod_id` (for circular imports), and
-/// evaluates a precompiled module `"LUMA"` envelope, returning its live `InstanceModuleNamespace`.
-export Inside.LoadLumaModuleWithId(mut self, specifier: str, bytes: []u8, mod_id: u32): LumaEvalError!Value {
-    _ = specifier
-    build := runtime.DefaultCacheBuildId()
-    return try runtime.LoadLumaModuleWithId(mut self.env, &self.code, self.a, bytes, &build, mod_id)
+    return try runtime.LoadLumaModule(mut self.env, &self.code, self.a, bytes, &build, mod_id)
 }

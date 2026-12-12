@@ -445,7 +445,7 @@ BodyModulesAndCsp(w: mut Inside, c_ref: mut &O13AsyncCase) {
     // 1. Evaluate an ESM entry importing a `.ts` module, a `.json` module, `import.meta.url`, and dynamic `import`.
     mod_src := "import { getTypedVal } from './math.ts';\nimport cfg from './config.json' with { type: 'json' };\nglobalThis.modRes = getTypedVal() * cfg.factor;\nglobalThis.metaUrl = import.meta.url;\nglobalThis.dynP = import('./dyn.js');\n"
 
-    _ = w.EvalModule("entry.mjs", mod_src) else {
+    _ = w.EvalModule("entry.mjs", mod_src, 0) else {
         p.Check(false)
         return
     }

@@ -939,7 +939,7 @@ BodyTestJsxAndLuma(w: mut Inside, p_ref: mut &Wave0Probe) {
     export const single = <div id="hero">hi</div>;
     export const frag = <><p>one</p><p>two</p></>;
     """
-    ns_tsx := w.EvalModule("hero.tsx", tsx_src) else {
+    ns_tsx := w.EvalModule("hero.tsx", tsx_src, 0) else {
         p.Check(false)
         return
     }
@@ -991,7 +991,7 @@ BodyTestJsxAndLuma(w: mut Inside, p_ref: mut &Wave0Probe) {
     }
     p.Check(mod_hdr.magic == LumaMagic && mod_hdr.is_module && mod_hdr.module_section_bytes > 0)
 
-    luma_ns := w.LoadLumaModule("widget.tsx", mod_luma) else {
+    luma_ns := w.LoadLumaModule(mod_luma, 0) else {
         p.Check(false)
         return
     }
@@ -1052,7 +1052,7 @@ BodyTestJsxAndLuma(w: mut Inside, p_ref: mut &Wave0Probe) {
     p.Check(rej_empty)
 
     var rej_wrong_kind := false
-    _ = w.LoadLumaModule("wrong.js", scr_luma_1) else {
+    _ = w.LoadLumaModule(scr_luma_1, 0) else {
         rej_wrong_kind = true
         word.Undefined
     }
@@ -1074,7 +1074,7 @@ BodyTestJsxAndLuma(w: mut Inside, p_ref: mut &Wave0Probe) {
     corrupt.CopyFrom(mod_luma)
     corrupt[mod_luma.Len() - 1] ^= 0x55
     var rej_cksum := false
-    _ = w.LoadLumaModule("bad.tsx", corrupt[..]) else {
+    _ = w.LoadLumaModule(corrupt[..], 0) else {
         rej_cksum = true
         word.Undefined
     }
