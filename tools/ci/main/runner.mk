@@ -205,10 +205,10 @@ ResolvePinnedMk(sys: &System, root: str): OutOfMemory!?str from sys.arena {
         return none
     }
     ver_out := str.From(res.stdout) else { "" }
-    if !ContainsSub(ver_out, pin.build) {
+    if !ContainsSub(ver_out, pin.NativeBuild()) {
         sys.PrintErr(
             "oct_ci: mk build id mismatch (expected {w}, got {g})\n",
-            (w: pin.build, g: TrimAll(ver_out)),
+            (w: pin.NativeBuild(), g: TrimAll(ver_out)),
         ) else {}
         return none
     }
@@ -420,11 +420,11 @@ RunShellVersionCheck(sys: &System, root: str, oct_exe: str): OutOfMemory!bool {
         return false
     }
     out_s := str.From(res.stdout) else { "" }
-    if !ContainsSub(out_s, pin.commit) || !ContainsSub(out_s, pin.build) {
+    if !ContainsSub(out_s, pin.commit) || !ContainsSub(out_s, pin.NativeBuild()) {
         sys.Print("FAIL\n") else {}
         sys.PrintErr(
             "  [version] octavian --version output '{o}' missing commit {c} or build {b}\n",
-            (o: TrimAll(out_s), c: pin.commit, b: pin.build),
+            (o: TrimAll(out_s), c: pin.commit, b: pin.NativeBuild()),
         ) else {}
         return false
     }

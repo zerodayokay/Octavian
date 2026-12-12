@@ -11,6 +11,11 @@ import std.proc
 struct PinInfo {
     commit: str
     build: str
+    build_linux: str
+}
+
+PinInfo.NativeBuild(&self): str from self {
+    return if Target.os == Os.Linux { self.build_linux } else { self.build }
 }
 
 // CLI options for `oct_ci stamp`.
@@ -148,10 +153,11 @@ HasPrefix(s: str, prefix: str): bool {
     return true
 }
 
-// ParseMkVersion strictly extracts and validates commit (40 hex) and build (16 hex) from MK_VERSION.
+// ParseMkVersion strictly extracts and validates commit (40 hex) and both build IDs (16 hex) from MK_VERSION.
 ParseMkVersion(text: str): StampError!PinInfo from text {
     var commit := ""
     var build := ""
+    var build_linux := ""
     var has_commit := false
     var has_build := false
 
@@ -203,24 +209,27 @@ ParseMkVersion(text: str): StampError!PinInfo from text {
             }
             build = val
             has_build = true
+        } else if key == "build_linux" {
+            if build_linux.Len() != 0 { fail DuplicateBuild }
+            if val.Len() != 16 || !IsHex(val) { fail InvalidBuild }
+            build_linux = val
         }
     }
 
     if !has_commit {
         fail MissingCommit
     }
-    if !has_build {
+    if !has_build || build_linux.Len() == 0 {
         fail MissingBuild
     }
-    return PinInfo(commit: commit, build: build)
+    return PinInfo(commit: commit, build: build, build_linux: build_linux)
 }
 
-// RenderVersionMk renders cmd/octavian/version/version.mk with only MkCommit and MkBuild
-// and no generator marker line.
+// RenderVersionMk renders cmd/octavian/version/version.mk for both supported host toolchains.
 RenderVersionMk(a: &Arena, pin: PinInfo): OutOfMemory!str from a {
     return try a.Fmt(
-        "// Stamped from MK_VERSION by oct_ci stamp. Do not edit by hand.\n\n/// Pinned Mk compiler commit hash from MK_VERSION.\nexport const MkCommit: str = \"{commit}\"\n\n/// Pinned Mk compiler build identifier from MK_VERSION.\nexport const MkBuild: str = \"{build}\"\n",
-        (commit: pin.commit, build: pin.build),
+        "// Stamped from MK_VERSION by oct_ci stamp. Do not edit by hand.\n\n/// Pinned Mk compiler commit hash from MK_VERSION.\nexport const MkCommit: str = \"{commit}\"\n\n/// Pinned Mk executable IDs for native Windows and Linux builds.\nexport const MkBuild: str = if Target.os == Os.Linux {{ \"{linux}\" }} else {{ \"{windows}\" }}\n",
+        (commit: pin.commit, windows: pin.build, linux: pin.build_linux),
     )
 }
 
@@ -358,7 +367,7 @@ export Main(sys: &System) {
         }
         sys.Print(
             "oct_ci stamp: wrote {out} (commit={commit}, build={build})\n",
-            (out: parsed.out_path, commit: pin.commit, build: pin.build),
+            (out: parsed.out_path, commit: pin.commit, build: pin.NativeBuild()),
         ) else {}
         return
     }

@@ -180,7 +180,8 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           mk build -j 4 --release --bin octavian ./cmd/octavian
           mk build -j 4 --release ./engine/capi
-          .\octavian.exe --version
+          $build = ((Select-String '^build: ' MK_VERSION).Line -split ' ')[1]
+          if ((.\octavian.exe --version) -notlike "*build $build)") { throw 'Compiler ID mismatch' }
 
       - name: Check RegExp latency on the release profile
         run: mk test -j 4 --release --strict --run "regex_step_limit aborts" ./engine/api
@@ -282,15 +283,13 @@ jobs:
           build=$(awk '$1 == "build_linux:" {print $2}' MK_VERSION | tr -d '\r')
           [[ "$build" =~ ^[a-f0-9]{16}$ ]]
           grep -F "mk build $build (" "$RUNNER_TEMP/mk-version.txt"
-          # The checked-in stamp is for Windows. Embed the verified Linux compiler ID here.
-          sed -i -E "s/^(export const MkBuild: str = ).*/\1\"$build\"/" cmd/octavian/version/version.mk
-          grep -Fx "export const MkBuild: str = \"$build\"" cmd/octavian/version/version.mk
 
       - name: Build release binary and C11 libraries
         run: |
           mk build -j 4 --release --bin octavian ./cmd/octavian
           mk build -j 4 --release ./engine/capi
-          ./octavian --version
+          build=$(awk '$1 == "build_linux:" {print $2}' MK_VERSION | tr -d '\r')
+          ./octavian --version | grep -F "build $build)"
 
       - name: Check RegExp latency on the release profile
         run: mk test -j 4 --release --strict --run "regex_step_limit aborts" ./engine/api
