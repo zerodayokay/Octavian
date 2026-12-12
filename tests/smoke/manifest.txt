@@ -97,6 +97,7 @@ regexp_history.js
 resized_views.js
 rest_params.js
 sab_atomics.js
+scalar_runs.js
 selfname.js
 set.js
 stack_locations.ts

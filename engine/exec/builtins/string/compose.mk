@@ -274,11 +274,53 @@ ToUint16(d: f64): u16 {
     return Trunc[u16](Cast[u32](m))
 }
 
+// The scratch buffer is bounded independently of the caller's argument
+// limit. Tiny calls stay on the stack and very long ones use the rope builder.
+const MinFlatPoints: u32 = 64
+const MaxFlatPoints: u32 = 64 * 1024
+
+// A run of integer scalar values needs neither user conversions nor
+// surrogate joining. Decline the entire run before any observable action.
+ScalarBytesInto(env: &runtime.Env, fp: u64, argc: u32, bytes: mut []u8): ?int {
+    var n := 0
+    var seq: [ScalarBytes]u8 = [0; ScalarBytes]
+    for i in 0..argc {
+        arg := runtime.Arg(env, fp, i)
+        if !word.IsInt32(arg) {
+            return none
+        }
+        cp := word.UnboxInt32(arg)
+        if cp < 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) {
+            return none
+        }
+        size := EncodeWtf8(Cast[u32](cp), mut seq)
+        (mut bytes[n..n + size]).CopyFrom(seq[..size])
+        n += size
+    }
+    return some(n)
+}
+
+TryFlatPoints(env: mut runtime.Env, fp: u64, argc: u32): ?word.Value {
+    var sc := env.scratch.Sub() else { return none }
+    defer sc.Free()
+    buf := sc.Slice[u8](Cast[int](argc) * ScalarBytes) else { return none }
+    n := ScalarBytesInto(&*env, fp, argc, buf) else { return none }
+    idx := env.s.NewFlatTrustedWtf8(buf[..n]) else err {
+        return some(StrFault(env, err))
+    }
+    return some(StrWord(idx))
+}
+
 // ECMA-262 22.1.2.2 String.fromCodePoint (sec-string.fromcodepoint)
 /// String.fromCodePoint as a native function over the frame at `fp`: its result, or a sentinel with `cx.pending` set.
 export StringFromCodePoint(env: mut runtime.Env, fp: u64): word.Value {
     // The argument count, read before the builder's reservation counts its temporaries in cell 3.
     argc := runtime.ArgCount(&*env, fp)
+    if argc >= MinFlatPoints && argc <= MaxFlatPoints {
+        if flat := TryFlatPoints(env, fp, argc) {
+            return flat
+        }
+    }
     // 1. Let result be the empty String.
     var b := NewBuilder(fp)
     defer b.ReleaseTemps(env)
