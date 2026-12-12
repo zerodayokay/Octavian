@@ -662,7 +662,7 @@ TryAttachRayGetNamed(
             if is_view {
                 want := ViewGetterId(&*jobs, names, atom) else { return }
                 if (found.attrs & shape.AttrAccessor) == 0 ||
-                    !MatchesViewGetter(cells, ss, p_idx, &p_rec, found.slot, want) {
+                    !MatchesIntrinsicGetter(cells, ss, p_idx, &p_rec, found.slot, want) {
                     return
                 }
                 var ent := ic.EmptyPropIcEntry

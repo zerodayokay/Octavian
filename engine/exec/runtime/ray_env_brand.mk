@@ -41,27 +41,7 @@ export struct BrandSlotInfo {
 PrototypeAccessor(
     cells: string.Cells, p_idx: u32, p_rec: &trusted.ShapeRecord, acc_slot: u32, is_store: bool,
 ): ?u32 {
-    loc := shape.ResolveSlot(p_rec, acc_slot)
-    var pair_val := word.Undefined
-    if loc.is_inline {
-        p_size := cell.ObjectCellSize(u32(p_rec.internal_words), u32(p_rec.inline_cap))
-        pair_val = cells.bt.CellLoadValue(cells.c, p_idx, p_size, loc.inline_byte_offset)
-    } else {
-        ov := cells.bt.CellLoadRef32(cells.c, p_idx, cage.ObjectHeaderBytes, cage.OffOverflow)
-        if ov == 0 || !HasValidRayHeader(cells.bt, ov) {
-            return none
-        }
-        ov_cap := cells.bt.CellLoadRef32(cells.c, ov, cell.OverflowHeaderBytes, cell.OffOverflowCap)
-        if loc.overflow_slot_index >= ov_cap {
-            return none
-        }
-        pair_val = cells.bt.CellLoadValue(
-            cells.c,
-            ov,
-            cell.OverflowCellSize(ov_cap),
-            cell.OverflowSlotOffset(loc.overflow_slot_index),
-        )
-    }
+    pair_val := ReadNamedSlot(cells, p_idx, p_rec, acc_slot) else { return none }
     if !word.IsObject(pair_val) {
         return none
     }
@@ -279,4 +259,30 @@ FastBrandSlotSetHit(env: mut Env, obj: u32, e: &ic.PropIcEntry, val: word.Value)
     }
     env.jobs.ray_ic.prop_hits = env.jobs.ray_ic.prop_hits +% 1
     return true
+}
+
+// Read an existing property from a checked non-dictionary shape.
+ReadNamedSlot(cells: string.Cells, p_idx: u32, p_rec: &trusted.ShapeRecord, slot: u32): ?word.Value {
+    loc := shape.ResolveSlot(p_rec, slot)
+    var v := word.Undefined
+    if loc.is_inline {
+        p_size := cell.ObjectCellSize(u32(p_rec.internal_words), u32(p_rec.inline_cap))
+        v = cells.bt.CellLoadValue(cells.c, p_idx, p_size, loc.inline_byte_offset)
+    } else {
+        ov := cells.bt.CellLoadRef32(cells.c, p_idx, cage.ObjectHeaderBytes, cage.OffOverflow)
+        if ov == 0 || !HasValidRayHeader(cells.bt, ov) {
+            return none
+        }
+        ov_cap := cells.bt.CellLoadRef32(cells.c, ov, cell.OverflowHeaderBytes, cell.OffOverflowCap)
+        if loc.overflow_slot_index >= ov_cap {
+            return none
+        }
+        v = cells.bt.CellLoadValue(
+            cells.c,
+            ov,
+            cell.OverflowCellSize(ov_cap),
+            cell.OverflowSlotOffset(loc.overflow_slot_index),
+        )
+    }
+    return some(v)
 }

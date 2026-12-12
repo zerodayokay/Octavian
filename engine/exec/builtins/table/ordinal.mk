@@ -1,4 +1,5 @@
 import oct_object.realm
+import oct_sym = oct_object.symbol
 
 // The native ordinal of a builtin: its index in the generated `install.Natives` (gens.EmitInstaller), which the
 // cluster registers first, so a builtin function object made by `Install` names function entry
@@ -71,6 +72,28 @@ PropertyOrdinal(holder: realm.IntrinsicId, name: str, getter: bool): ?u32 {
                         _ { none }
                     }
                 }
+            }
+        }
+        n = n +% PropNativeCount(row.prop.value)
+    }
+    return none
+}
+
+/// The getter of a symbol-keyed accessor, using the installer's row order.
+export NativeOrdinalOfSymbolGetter(holder: realm.IntrinsicId, symbol: oct_sym.WellKnownId): ?u32 {
+    var n := FunctionIntrinsicCount()
+    for row in Props {
+        if row.holder == holder {
+            match row.prop.key {
+                .Symbol(id) {
+                    if id == symbol {
+                        return match row.prop.value {
+                            .Accessor(get, set: _) { if get.IsSome() { some(n) } else { none } }
+                            _ { none }
+                        }
+                    }
+                }
+                _ {}
             }
         }
         n = n +% PropNativeCount(row.prop.value)

@@ -14,6 +14,7 @@ import oct_object.closure
 import oct_object.realm
 import oct_object.shape
 import oct_object.string
+import oct_sym = oct_object.symbol
 import oct_platform.vm
 import std.simd
 
@@ -398,6 +399,7 @@ export HostFnTable.Get(&self, idx: u32): ?HostFnBinding {
 
 // The installer and fast path share the same generated native numbering.
 // A missing intrinsic must fail the build rather than bind a different function.
+const PromiseSpeciesOrdinal = table.NativeOrdinalOfSymbolGetter(realm.IntrinsicId.Promise, oct_sym.WellKnownId.Species).Must() fuel 4_000_000
 const ViewLengthOrdinal = table.NativeOrdinalOfGetter(realm.IntrinsicId.TypedArrayProto, "length").Must() fuel 4_000_000
 const ViewByteLengthOrdinal = table.NativeOrdinalOfGetter(realm.IntrinsicId.TypedArrayProto, "byteLength").Must() fuel 4_000_000
 const ViewByteOffsetOrdinal = table.NativeOrdinalOfGetter(realm.IntrinsicId.TypedArrayProto, "byteOffset").Must() fuel 4_000_000
@@ -405,6 +407,7 @@ const ViewBufferOrdinal = table.NativeOrdinalOfGetter(realm.IntrinsicId.TypedArr
 
 /// Registers cluster `BrandSlot` native indices and `fast_ok` host metadata onto `jobs`.
 RegisterHostJobMeta(jobs: mut runtime.JobQueue, natives: runtime.NativeTable, host_fns: &HostFnTable) {
+    jobs.promise_species_getter = some(natives.Index(PromiseSpeciesOrdinal))
     jobs.view_getters = some(runtime.ViewGetters(
         length: natives.Index(ViewLengthOrdinal),
         byte_length: natives.Index(ViewByteLengthOrdinal),
