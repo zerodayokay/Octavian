@@ -478,7 +478,7 @@ TierLiveCheckGlintOsr(w: mut Inside, stage: mut int): bool {
 TierLiveCheckGcStress(w: mut Inside, stage: mut int): bool {
     *stage = 1
     // Enable aggressive moving nursery GC + HV1 heap verification across live Glint + OSR frames.
-    w.env.s.agent_cx.stress = halo.StressGcEveryN | halo.StressVerifyHeap
+    SetTestStress(w, halo.StressGcEveryN | halo.StressVerifyHeap)
     col0 := runtime.CollectionCount(&w.env)
     *stage = 2
     res := w.Eval("o11-gc-stress.js",

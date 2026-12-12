@@ -570,10 +570,10 @@ WasmE2eRunRegressions(w: mut Inside, st: mut WasmE2eEntry) {
     AppendUint8ArrayJs(mut s1_out, "__b1Bytes", BuildB1RefImportBytes(st.a))
     s1_out.Extend(E2eWasmB1RegJs.AsBytes()) else {}
     s1_js := str.From(s1_out.Done()[..]) else { "" }
-    w.env.s.agent_cx.stress = halo.StressGcEveryN | halo.StressEvacuateAll | halo.StressVerifyHeap
+    SetTestStress(w, halo.StressGcEveryN | halo.StressEvacuateAll | halo.StressVerifyHeap)
     col0 := runtime.CollectionCount(&w.env)
     r_b1 := w.Eval("w1i-b1.js", s1_js) else err {
-        w.env.s.agent_cx.stress = halo.StressVerifyHeap
+        SetTestStress(w, halo.StressVerifyHeap)
         _ = err
         if w.HeapLost() {
             st.stage = 47
@@ -583,7 +583,7 @@ WasmE2eRunRegressions(w: mut Inside, st: mut WasmE2eEntry) {
         return
     }
     col1 := runtime.CollectionCount(&w.env)
-    w.env.s.agent_cx.stress = halo.StressVerifyHeap
+    SetTestStress(w, halo.StressVerifyHeap)
     if w.TakeException() != word.Undefined {
         st.stage = 44
         return
@@ -815,11 +815,11 @@ WasmE2eEnter(w: mut Inside, st: mut WasmE2eEntry) {
         }
         st.stage = 31
         // Enable aggressive moving nursery GC + evacuate-all + HV1 verification while native Wasm calls back into JS!
-        w.env.s.agent_cx.stress = halo.StressGcEveryN | halo.StressEvacuateAll | halo.StressVerifyHeap
+        SetTestStress(w, halo.StressGcEveryN | halo.StressEvacuateAll | halo.StressVerifyHeap)
         col0 := runtime.CollectionCount(&w.env)
         r2 := w.Eval("w1i-e2e-gc.js", E2eWasmGcCallJs) else { return }
         col1 := runtime.CollectionCount(&w.env)
-        w.env.s.agent_cx.stress = halo.StressVerifyHeap
+        SetTestStress(w, halo.StressVerifyHeap)
         if w.TakeException() != word.Undefined {
             st.stage = 32
             return

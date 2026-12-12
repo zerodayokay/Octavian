@@ -362,17 +362,17 @@ moved && moved.tag === "alive-42" && moved.n === 42 ? 1 : 0;
     *stage = 41
     // Repeat under StressNurseryEverySafepoint to force multiple consecutive nursery evacuations while Helios frame is active!
     saved_stress := w.env.s.agent_cx.stress
-    w.env.s.agent_cx.stress = saved_stress | halo.StressNurseryEverySafepoint | halo.StressVerifyHeap
+    SetTestStress(w, saved_stress | halo.StressNurseryEverySafepoint | halo.StressVerifyHeap)
     w.env.s.agent_cx.collect_due = 1
     spill_res2 := w.Eval("o11-b7.js", """
 var r = heliosSpiller(gcTriggerStress, { tag: "evac-99", n: 99 });
 r && r.tag === "evac-99" && r.n === 99 ? 1 : 0;
 """) else {
-        w.env.s.agent_cx.stress = saved_stress
+        SetTestStress(w, saved_stress)
         w.env.s.agent_cx.collect_due = 0
         return false
     }
-    w.env.s.agent_cx.stress = saved_stress
+    SetTestStress(w, saved_stress)
     w.env.s.agent_cx.collect_due = 0
     *stage = 42
     return spill_res2 == word.BoxInt32(1) && runtime.CollectionCount(&w.env) >= col2 + 5 &&

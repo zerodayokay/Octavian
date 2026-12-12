@@ -202,6 +202,24 @@ test "L-394 request path: gc-every-alloc and gc-every-n request through the clam
     q.n.Attach(&c, mut *q.agent_cx)
     Assert(q.Fill(Cast[int](tuning.GcEveryNAllocations) - 1, 32) && !CollectionDue(&*q.agent_cx))
     Assert(q.Fill(1, 32) && CollectionDue(&*q.agent_cx) && q.n.BlockCount() == 1)
+
+    // Switching off must reopen the current block without losing the request.
+    q.n.SetStress(&c, mut *q.agent_cx, 0)
+    Assert(CollectionDue(&*q.agent_cx) && q.agent_cx.alloc_top < q.agent_cx.alloc_limit)
+    q.agent_cx.collect_due = 0
+    Assert(q.Fill(1, 32) && !CollectionDue(&*q.agent_cx))
+    limit := q.agent_cx.alloc_limit
+    // Switch modes with ample remaining capacity. A raw stress word change
+    // would let the next N allocations bypass the request path altogether.
+    q.n.SetStress(&c, mut *q.agent_cx, StressGcEveryN)
+    Assert(q.agent_cx.alloc_top == q.agent_cx.alloc_limit)
+    Assert(q.Fill(Cast[int](tuning.GcEveryNAllocations) - 1, 32) && !CollectionDue(&*q.agent_cx))
+    Assert(q.Fill(1, 32) && CollectionDue(&*q.agent_cx) && q.n.BlockCount() == 1)
+    q.n.SetStress(&c, mut *q.agent_cx, 0)
+    Assert(q.agent_cx.alloc_limit == limit)
+    q.agent_cx.collect_due = 0
+    q.n.SetStress(&c, mut *q.agent_cx, StressNurseryEverySafepoint)
+    Assert(CollectionDue(&*q.agent_cx))
 }
 
 test "L-394 request path: with no block open the cursors are overwritten unread; then forged cursors are refused, writing nothing (L1-tail P1)" (sys: &System) {

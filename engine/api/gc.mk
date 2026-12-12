@@ -1,5 +1,5 @@
 // Why: entered agents need nursery attachment, post-collection heap verification, and prototype-pin checks.
-// What: NurseryWanted, AttachAgentNursery, and VerifyAgentHeap.
+// What: AttachNursery, AfterCollectCheck and VerifyAgentHeap.
 // How: attaches the moving nursery after realm intrinsics are pre-tenured in old space and walks cells under HV1 checks when enabled.
 
 import oct_exec.runtime
@@ -14,24 +14,9 @@ import oct_object.bigint
 import oct_object.closure
 import oct_object.elements
 
-/// The stress bits that ask for a moving nursery: HV1 after every collection (every octavian_check run) and the modes that
-/// name a nursery collection.
-const NurseryStressBits: u32 = halo.StressVerifyHeap | halo.StressGcEveryAlloc | halo.StressGcEveryN | halo.StressNurseryEverySafepoint | halo.StressPublishAll | halo.StressPrivateIntoPublic
-
-/// True when the run asks for a moving nursery (enabled by default).
-NurseryWanted(stress: u32, blocks: u32): bool {
-    _ = stress
-    _ = blocks
-    return true
-}
-
-/// Attaches the agent's nursery to its frame loop after the realm's installation, so the intrinsics stay in
-/// old space, when the run asks for it (`NurseryWanted`); `blocks` fixes its size (`--nursery=<blocks>`,
-/// NU1), 0 leaving NU1's adaptation.
+/// Attach after realm setup so intrinsics stay in old space. Zero leaves
+/// the nursery adaptive, and an explicit block count fixes its size.
 AttachNursery(env: mut runtime.Env, blocks: u32) {
-    if !NurseryWanted(env.s.agent_cx.stress, blocks) {
-        return
-    }
     if blocks != 0 {
         env.s.nursery.FixCapacity(blocks)
     }

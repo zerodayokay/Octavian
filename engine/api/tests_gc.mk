@@ -95,12 +95,8 @@ test "O03: the verify-heap stress bit alone (every octavian_check run) attaches 
     Assert(RunInsideWith(sys, OptionsWith(halo.StressVerifyHeap, 0), ChurnBody))
 }
 
-test "O03 default-ON moving nursery: NurseryWanted is enabled by default while shipping runs no verifier" (sys: &System) {
+test "O03: the heap verifier is enabled only by the verification flag" (sys: &System) {
     _ = sys
-    Assert(NurseryWanted(0, 0) && NurseryWanted(0, 8))
-    for bit in [halo.StressVerifyHeap, halo.StressGcEveryAlloc, halo.StressGcEveryN, halo.StressNurseryEverySafepoint, halo.StressEvacuateAll] {
-        Assert(NurseryWanted(bit, 0))
-    }
     Assert(AfterCollectCheck(NoChecks.stress).IsNone() && AfterCollectCheck(halo.StressVerifyHeap).IsSome())
 }
 
