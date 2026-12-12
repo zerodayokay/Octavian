@@ -95,4 +95,10 @@ def fetch(root):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
-    fetch(parser.parse_args().root)
+    parser.add_argument("--emit", type=Path, help="also write the five runnable library programs here")
+    args = parser.parse_args()
+    fetch(args.root)
+    if args.emit is not None:
+        args.emit.mkdir(parents=True, exist_ok=True)
+        for name in PROGRAMS:
+            print("wrote", program(args.root, args.emit, name))
