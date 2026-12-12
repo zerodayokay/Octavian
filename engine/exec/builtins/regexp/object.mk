@@ -379,7 +379,7 @@ export RegExpAlloc(env: mut runtime.Env, new_target: word.Value): word.Value {
         // 1. Let obj be ? OrdinaryCreateFromConstructor(newTarget, "%RegExp.prototype%", « [[OriginalSource]],
         // [[OriginalFlags]], [[RegExpMatcher]] »).
         // 10.1.14 GetPrototypeFromConstructor step 3: Let proto be ? Get(constructor, "prototype").
-        proto = runtime.GenericGetNamed(env, new_target, env.names.prototype)
+        proto = runtime.ConstructorPrototype(env, new_target, realm.IntrinsicId.RegExpProto)
         if word.IsSentinel(proto) {
             return proto
         }

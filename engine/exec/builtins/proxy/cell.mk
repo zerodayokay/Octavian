@@ -14,7 +14,7 @@ import oct_object.shape
 import runtime
 
 /// Byte offset of [[ProxyTarget]] in an `InstanceProxy` cell.
-export const OffProxyTarget: u64 = 16
+export const OffProxyTarget: u64 = runtime.OffProxyTarget
 
 /// Byte offset of [[ProxyHandler]] in an `InstanceProxy` cell.
 export const OffProxyHandler: u64 = 24

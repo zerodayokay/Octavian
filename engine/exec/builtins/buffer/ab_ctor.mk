@@ -25,14 +25,6 @@ export ToIndexU64(env: mut runtime.Env, v: word.Value): ?u64 {
     return some(Cast[u64](value.NumberValue(w)))
 }
 
-/// Resolves prototype for `new_target` against `default_ctor` (`word.Undefined` when default).
-export GetProtoFromConstructor(env: mut runtime.Env, new_target: word.Value, default_ctor: realm.IntrinsicId): word.Value {
-    if new_target == env.realm.GetIntrinsic(default_ctor) {
-        return word.Undefined
-    }
-    return runtime.GenericGetNamed(env, new_target, env.names.prototype)
-}
-
 /// Allocates a new object cell of `instance_type` (`internal_words`) with prototype `t[proto_slot]` (or `default_proto`).
 export AllocWithProto(
     env: mut runtime.Env,
@@ -144,7 +136,7 @@ export AllocateArrayBuffer(
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "ArrayBuffer allocation failed: byte length exceeds limit")
     }
     // 3. Let obj be ? OrdinaryCreateFromConstructor(constructor, "%ArrayBuffer.prototype%", slots).
-    proto := GetProtoFromConstructor(env, t.Load(&*env.vs, ctor_slot), realm.IntrinsicId.ArrayBuffer)
+    proto := runtime.IntrinsicConstructorPrototype(env, t.Load(&*env.vs, ctor_slot), realm.IntrinsicId.ArrayBuffer, realm.IntrinsicId.ArrayBufferProto)
     if word.IsSentinel(proto) {
         return proto
     }

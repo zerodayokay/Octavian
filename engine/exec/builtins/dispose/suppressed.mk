@@ -140,7 +140,7 @@ SuppressedErrorIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value 
     // 1. If NewTarget is undefined, let newTarget be the active function object; else let newTarget be NewTarget.
     nt := errors.NewTargetOrCallee(env, fp)
     // 2. Let obj be ? OrdinaryCreateFromConstructor(newTarget, "%SuppressedError.prototype%", « [[ErrorData]] »).
-    if proto := object.PrototypeFrom(env, nt) {
+    if proto := object.PrototypeFrom(env, nt, realm.IntrinsicId.SuppressedErrorProto) {
         if word.IsSentinel(proto) {
             return proto
         }

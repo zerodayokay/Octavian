@@ -176,7 +176,7 @@ export CreateTemporalInstant(
     // 1. Resolve prototype before BigInt/cell allocation.
     t.Store(mut *env.vs, proto_slot, env.realm.GetIntrinsic(realm.IntrinsicId.TemporalInstantProto))
     if !word.IsUndefined(new_target_word) {
-        if custom_proto := object.PrototypeFrom(env, new_target_word) {
+        if custom_proto := object.PrototypeFrom(env, new_target_word, realm.IntrinsicId.TemporalInstantProto) {
             if word.IsSentinel(custom_proto) {
                 return custom_proto
             }
@@ -261,7 +261,7 @@ TemporalRootProtoShapeKey(env: mut runtime.Env, t: &runtime.Temps, proto_slot: u
 ResolvePrototypeIntoSlot(env: mut runtime.Env, t: &runtime.Temps, fallback: realm.IntrinsicId, new_target_word: word.Value, proto_slot: u64): bool {
     t.Store(mut *env.vs, proto_slot, env.realm.GetIntrinsic(fallback))
     if !word.IsUndefined(new_target_word) {
-        if custom_proto := object.PrototypeFrom(env, new_target_word) {
+        if custom_proto := object.PrototypeFrom(env, new_target_word, fallback) {
             if word.IsSentinel(custom_proto) {
                 return false
             }

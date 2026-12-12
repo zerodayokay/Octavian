@@ -509,7 +509,7 @@ CreateDynamicFunctionWithKind(env: mut Env, constructor: word.Value, new_target:
     nt_now := t.Load(&*env.vs, 2)
     ctor_now := t.Load(&*env.vs, 3)
     if word.IsObject(nt_now) && nt_now != ctor_now && word.IsObject(t.Load(&*env.vs, 0)) {
-        proto := GenericGetNamed(env, nt_now, env.names.prototype)
+        proto := DynamicPrototype(env, &t, 2, dyn_kind)
         if word.IsSentinel(proto) {
             return proto
         }

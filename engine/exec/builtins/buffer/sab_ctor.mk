@@ -31,7 +31,7 @@ export AllocateSharedArrayBuffer(
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "SharedArrayBuffer byteLength exceeds maxByteLength")
     }
     // 3. Let obj be ? OrdinaryCreateFromConstructor(constructor, "%SharedArrayBuffer.prototype%", slots).
-    proto := GetProtoFromConstructor(env, t.Load(&*env.vs, ctor_slot), realm.IntrinsicId.SharedArrayBuffer)
+    proto := runtime.IntrinsicConstructorPrototype(env, t.Load(&*env.vs, ctor_slot), realm.IntrinsicId.SharedArrayBuffer, realm.IntrinsicId.SharedArrayBufferProto)
     if word.IsSentinel(proto) {
         return proto
     }

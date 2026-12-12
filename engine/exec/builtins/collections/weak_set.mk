@@ -27,7 +27,7 @@ export WeakSetConstructor(env: mut runtime.Env, fp: u64): word.Value {
     }
     defer runtime.Release(env, t)
     // 2. Let set be ? OrdinaryCreateFromConstructor(NewTarget, "%WeakSet.prototype%", « [[WeakSetData]] »).
-    proto := GetProtoFromConstructor(env, runtime.NewTargetArg(&*env, fp), realm.IntrinsicId.WeakSet)
+    proto := runtime.IntrinsicConstructorPrototype(env, runtime.NewTargetArg(&*env, fp), realm.IntrinsicId.WeakSet, realm.IntrinsicId.WeakSetProto)
     if word.IsSentinel(proto) {
         return proto
     }

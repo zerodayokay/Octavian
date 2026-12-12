@@ -48,19 +48,10 @@ export ObjectCreateIn(env: mut runtime.Env, t: &runtime.Temps, at: u64): word.Va
 
 // ECMA-262 10.1.14 GetPrototypeFromConstructor (sec-getprototypefromconstructor)
 // Steps 3 and 4.
-/// `constructor`'s `prototype` when it is an object (or the sentinel its Get threw), else none: the caller's
-/// intrinsic default (OCTAVIAN: GetFunctionRealm is the current realm until functions carry their own realm).
-export PrototypeFrom(env: mut runtime.Env, constructor: word.Value): ?word.Value {
-    if !word.IsObject(constructor) {
-        return none
-    }
-    // 3. Let proto be ? Get(constructor, "prototype").
-    p := runtime.GenericGetNamed(env, constructor, env.names.prototype)
-    // 4. If proto is not an Object, the realm's intrinsic.
-    if word.IsSentinel(p) || word.IsObject(p) {
-        return some(p)
-    }
-    return none
+/// A custom prototype or sentinel, or none to keep the active realm's default.
+export PrototypeFrom(env: mut runtime.Env, constructor: word.Value, fallback: realm.IntrinsicId): ?word.Value {
+    p := runtime.ConstructorPrototype(env, constructor, fallback)
+    return if word.IsUndefined(p) { none } else { some(p) }
 }
 
 /// A wrapper of primitive `prim` (ToObject's, Table 13) whose prototype is `new_target`'s `prototype` when that is an
@@ -81,7 +72,9 @@ const WrapCells: u64 = 2
 
 /// WrapperFromConstructor's steps over its temporaries `t`.
 WrapperIn(env: mut runtime.Env, t: &runtime.Temps): word.Value {
-    proto := PrototypeFrom(env, t.Load(&*env.vs, WrapProto))
+    prim := t.Load(&*env.vs, WrapPrim)
+    fallback := if word.IsNumber(prim) { realm.IntrinsicId.NumberProto } else if word.IsString(prim) { realm.IntrinsicId.StringProto } else { realm.IntrinsicId.BooleanProto }
+    proto := PrototypeFrom(env, t.Load(&*env.vs, WrapProto), fallback)
     has_proto := proto.IsSome()
     if p := proto {
         if word.IsSentinel(p) {

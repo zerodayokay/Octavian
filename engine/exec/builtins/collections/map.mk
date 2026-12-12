@@ -29,14 +29,6 @@ const MGScratch: u64 = 6
 const MGScratch2: u64 = 7
 const MGRet: u64 = 8
 
-/// Resolves prototype for `NewTarget` against `default_ctor` (ECMA-262 10.1.14 GetPrototypeFromConstructor).
-GetProtoFromConstructor(env: mut runtime.Env, new_target: word.Value, default_ctor: realm.IntrinsicId): word.Value {
-    if new_target == env.realm.GetIntrinsic(default_ctor) {
-        return word.Undefined
-    }
-    return runtime.GenericGetNamed(env, new_target, env.names.prototype)
-}
-
 /// Pushes `[t[MCKey], t[MCVal]]` into `t[MCMap]` via `t[MCAdder]` (24.1.1.2 step 8.e-j).
 AddMapPair(env: mut runtime.Env, t: &runtime.Temps): word.Value {
     item := t.Load(&*env.vs, MCItem)
@@ -221,7 +213,7 @@ export MapConstructor(env: mut runtime.Env, fp: u64): word.Value {
         return word.Exc
     }
     defer runtime.Release(env, t)
-    proto := GetProtoFromConstructor(env, runtime.NewTargetArg(&*env, fp), realm.IntrinsicId.Map)
+    proto := runtime.IntrinsicConstructorPrototype(env, runtime.NewTargetArg(&*env, fp), realm.IntrinsicId.Map, realm.IntrinsicId.MapProto)
     if word.IsSentinel(proto) {
         return proto
     }

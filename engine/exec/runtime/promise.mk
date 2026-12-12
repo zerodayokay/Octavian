@@ -10,6 +10,7 @@ import oct_heap.word
 import oct_object.cell
 import oct_object.closure
 import oct_object.elements
+import oct_object.realm
 import oct_object.shape
 import oct_platform.vm
 
@@ -100,10 +101,9 @@ NewPromiseValue(env: mut Env, proto: word.Value): word.Value {
 /// OrdinaryCreateFromConstructor(NewTarget, "%Promise.prototype%", ...) with NewTarget in temporary `at` of `t`: a new
 /// pending promise whose prototype is NewTarget's `prototype` when that is an object, else the realm's
 /// %Promise.prototype%. The promise, or EXC or TERM (the getter's).
-/// OCT: GetFunctionRealm(NewTarget) is the current realm until functions name their realm (CT12.1).
 export NewPromiseFrom(env: mut Env, t: &Temps, at: u64): word.Value {
     // 10.1.14 GetPrototypeFromConstructor 3. Let proto be ? Get(constructor, "prototype").
-    proto := GenericGetNamed(env, t.Load(&*env.vs, at), env.names.prototype)
+    proto := ConstructorPrototype(env, t.Load(&*env.vs, at), realm.IntrinsicId.PromiseProto)
     if word.IsSentinel(proto) {
         return proto
     }

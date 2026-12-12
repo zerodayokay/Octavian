@@ -51,14 +51,13 @@ StringCreateSteps(env: mut runtime.Env, r: &Rooted, argc: u32): word.Value {
     }
     r.Store(mut *env.vs, CtorS, s)
     // 4. Return StringCreate(s, ? GetPrototypeFromConstructor(NewTarget, "%String.prototype%")).
-    proto := runtime.GenericGetNamed(env, runtime.NewTargetArg(&*env, r.fp), env.names.prototype)
+    proto := runtime.ConstructorPrototype(env, runtime.NewTargetArg(&*env, r.fp), realm.IntrinsicId.StringProto)
     if word.IsSentinel(proto) {
         return proto
     }
     r.Store(mut *env.vs, CtorProto, proto)
     // StringCreate's object is ToObject's String wrapper (%String.prototype%, `length`, [[StringData]]); a
     // constructor whose `prototype` is another Object gives it that prototype.
-    // OCT: GetFunctionRealm uses the current realm when functions do not carry a distinct realm.
     o := runtime.ToObject(env, r.Load(&*env.vs, CtorS))
     if word.IsSentinel(o) {
         return o

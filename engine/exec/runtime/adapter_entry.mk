@@ -112,7 +112,7 @@ export AdapterCallNative(env: mut Env, fp: u64): word.Value {
     f := CalleeArg(&*env, fp)
     if AdpIsFrameNative(&*env, f, idx) {
         native := env.natives.Lookup(idx) else { return InternalIn(env) }
-        res := native(env, fp)
+        res := RunNativeInRealm(env, fp, native)
         if (env.s.agent_cx.flags & cx.FlagIntegrity) != 0 {
             return word.Term
         }
@@ -124,7 +124,7 @@ export AdapterCallNative(env: mut Env, fp: u64): word.Value {
                 return InternalIn(env)
             }
             native := env.natives.Lookup(fn_index) else { return InternalIn(env) }
-            res := native(env, fp)
+            res := RunNativeInRealm(env, fp, native)
             if (env.s.agent_cx.flags & cx.FlagIntegrity) != 0 {
                 return word.Term
             }

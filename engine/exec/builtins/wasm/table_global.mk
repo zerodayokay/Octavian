@@ -3,7 +3,6 @@
 // 100% pure safe Mk (zero unsafe); strict CS38 moving-GC rooting throughout.
 
 import builtins.bigint
-import builtins.buffer
 import builtins.object
 import front_wasm = oct_front.wasm
 import oct_heap.cage
@@ -301,7 +300,7 @@ TableCtorBody(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     }
     t.Store(mut *env.vs, 3, val_norm)
 
-    proto := buffer.GetProtoFromConstructor(env, t.Load(&*env.vs, 0), realm.IntrinsicId.WebAssemblyTable)
+    proto := runtime.IntrinsicConstructorPrototype(env, t.Load(&*env.vs, 0), realm.IntrinsicId.WebAssemblyTable, realm.IntrinsicId.WebAssemblyTableProto)
     if word.IsSentinel(proto) {
         return proto
     }
@@ -597,7 +596,7 @@ GlobalCtorBody(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
         hi = pair.hi
     }
 
-    proto := buffer.GetProtoFromConstructor(env, t.Load(&*env.vs, 0), realm.IntrinsicId.WebAssemblyGlobal)
+    proto := runtime.IntrinsicConstructorPrototype(env, t.Load(&*env.vs, 0), realm.IntrinsicId.WebAssemblyGlobal, realm.IntrinsicId.WebAssemblyGlobalProto)
     if word.IsSentinel(proto) {
         return proto
     }

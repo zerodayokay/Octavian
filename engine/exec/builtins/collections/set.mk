@@ -186,7 +186,7 @@ export SetConstructor(env: mut runtime.Env, fp: u64): word.Value {
         return word.Exc
     }
     defer runtime.Release(env, t)
-    proto := GetProtoFromConstructor(env, runtime.NewTargetArg(&*env, fp), realm.IntrinsicId.Set)
+    proto := runtime.IntrinsicConstructorPrototype(env, runtime.NewTargetArg(&*env, fp), realm.IntrinsicId.Set, realm.IntrinsicId.SetProto)
     if word.IsSentinel(proto) {
         return proto
     }

@@ -39,15 +39,7 @@ NewArrayWithProto(env: mut runtime.Env, len: u64, proto: word.Value): word.Value
 /// The prototype an array made by `new_target` gets: its `prototype` when that is an object, else undefined (the
 /// realm's %Array.prototype%); or a sentinel.
 ArrayProtoFrom(env: mut runtime.Env, new_target: word.Value): word.Value {
-    // %Array%'s own `prototype` is non-writable and non-configurable (23.1.2.5): no Get needed.
-    if new_target == env.realm.GetIntrinsic(realm.IntrinsicId.Array) {
-        return word.Undefined
-    }
-    // 1. Assert: IsCallable(constructor). 2. Let proto be ? Get(constructor, "prototype").
-    proto := runtime.GenericGetNamed(env, new_target, env.names.prototype)
-    // 3. If proto is not an Object: a. Let realm be ? GetFunctionRealm(constructor). b. Set proto to realm's
-    // intrinsic: the current realm's (OCT: GetFunctionRealm uses the current realm until functions record their own).
-    return proto
+    return runtime.IntrinsicConstructorPrototype(env, new_target, realm.IntrinsicId.Array, realm.IntrinsicId.ArrayProto)
 }
 
 // ECMA-262 23.1.1.1 Array (sec-array)

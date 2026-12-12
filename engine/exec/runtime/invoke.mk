@@ -113,6 +113,9 @@ InvokeResolved(env: mut Env, f: word.Value, r: &Resolved, args: []word.Value, ru
             return ThrowIn(env, ErrorKind.TypeError, if construct { "not a constructor" } else { "not a function" })
         }
         Kind.ClassCall {
+            // A class used as a function throws after entering the callee realm.
+            prev := SwitchEnvToCalleeRealm(env, r.target)
+            defer RestoreEnvFromCalleeRealm(env, prev)
             return ThrowIn(env, ErrorKind.TypeError, "class constructor cannot be invoked without 'new'")
         }
         Kind.Ray(fn_index, arity, regs) {
@@ -313,9 +316,8 @@ CalleeRealmAddr(env: mut Env, target: word.Value): uint {
         return env.s.agent_cx.realm
     }
     f_idx := word.RefIndex(target)
-    var h := HeapOf(mut *env.s)
-    rid := closure.FunctionRealmId(&h, f_idx)
-    if rid == 0 || rid == env.realm.Id() {
+    rid := FunctionOwner(&*env, f_idx)
+    if rid == env.realm.Id() {
         return env.s.agent_cx.realm
     }
     if env.realm.HasRealm(rid) {
@@ -334,9 +336,12 @@ SwitchEnvToCalleeRealm(env: mut Env, target: word.Value): ?u32 {
         return none
     }
     f_idx := word.RefIndex(target)
-    var h := HeapOf(mut *env.s)
-    rid := closure.FunctionRealmId(&h, f_idx)
-    if rid == 0 || rid == env.realm.Id() || !env.realm.HasRealm(rid) {
+    rid := FunctionOwner(&*env, f_idx)
+    return SwitchToFunctionRealm(env, rid)
+}
+
+SwitchToFunctionRealm(env: mut Env, rid: u32): ?u32 {
+    if rid == env.realm.Id() || !env.realm.HasRealm(rid) {
         return none
     }
     if env.realm.Subspace() == 0 {
@@ -537,6 +542,9 @@ ConstructRay(env: mut Env, t: &Temps, r: &Resolved, nargs: int, run: ArgRun, fn_
         res := ray.RunIn(env, fp, 0)
         // Read frame's `r0` immediately after pop (no allocation occurred since `Return` popped `fp`).
         bound_this := env.vs.ReadReg(fp, 0)
+        // Return validation runs after the derived constructor context has
+        // been removed. Its TypeError or ReferenceError belongs to the caller.
+        RestoreEnvFromCalleeRealm(env, prev_realm)
         if word.IsSentinel(res) || word.IsObject(res) {
             return res
         }
@@ -759,7 +767,7 @@ CallNative(env: mut Env, f: word.Value, r: &Resolved, args: []word.Value, run: A
     fp := PushCallee(env, f, &rr, args, run, fn_index, 0, 0, 0) else {
         return word.Exc
     }
-    res := native(env, fp)
+    res := RunNativeInRealm(env, fp, native)
     _ = PopFrame(mut *env.s.agent_cx, &*env.vs, fp)
     if HeapLost(&*env) {
         return word.Term
@@ -819,37 +827,15 @@ CallWasm(env: mut Env, f: word.Value, r: &Resolved, args: []word.Value, run: Arg
 }
 
 // ECMA-262 10.1.13 OrdinaryCreateFromConstructor (sec-ordinarycreatefromconstructor)
-/// A new ordinary object whose prototype is `constructor`'s `prototype` when that is an object, else the current
-/// realm's `default_proto` (10.1.14 GetPrototypeFromConstructor): the object, or a sentinel (a getter's throw).
+/// A new ordinary object whose prototype is `constructor`'s `prototype` when that is an object, else the
+/// constructor realm's `default_proto` (10.1.14 GetPrototypeFromConstructor): the object, or a sentinel (a getter's throw).
 export OrdinaryCreateFromConstructor(env: mut Env, constructor: word.Value, default_proto: realm.IntrinsicId): word.Value {
     // 2. Let proto be ? GetPrototypeFromConstructor(constructor, intrinsicDefaultProto).
-    // 10.1.14 3. Let proto be ? Get(constructor, "prototype").
-    init_c := [constructor]
-    tc := ReserveTopWith(env, &init_c) else {
-        return word.Exc
+    proto := ConstructorPrototype(env, constructor, default_proto)
+    if word.IsSentinel(proto) {
+        return proto
     }
-    defer Release(env, tc)
-    var proto := word.Undefined
-    if word.IsObject(tc.Load(&*env.vs, 0)) {
-        proto = GenericGetNamed(env, tc.Load(&*env.vs, 0), env.names.prototype)
-        if word.IsSentinel(proto) {
-            return proto
-        }
-    }
-    // 3. Return OrdinaryObjectCreate(proto, internalSlotsList): 10.1.14 4.a. If proto is not an Object, let realm be
-    // ? GetFunctionRealm(constructor) and set proto to realm's intrinsic.
-    ctor_now := tc.Load(&*env.vs, 0)
-    if !word.IsObject(proto) && word.IsObject(ctor_now) {
-        c_idx := word.RefIndex(ctor_now)
-        if IsFunctionInstanceType(LookShape(&*env, c_idx).instance_type) {
-            ctor_rid := env.s.bt.CellLoadRef32(env.s.c, c_idx, closure.OffHomeObject, closure.OffFunctionRealm)
-            if ctor_rid != 0 && ctor_rid != env.realm.Id() {
-                if intr := env.realm.GetIntrinsicIn(ctor_rid, default_proto) {
-                    proto = intr
-                }
-            }
-        }
-    }
+    // 3. Return OrdinaryObjectCreate(proto, internalSlotsList).
     return NewOrdinaryObject(env, proto, default_proto) else err {
         Fault(env, err)
     }
@@ -914,7 +900,7 @@ export IsCallable(env: mut Env, v: word.Value): bool {
             return false
         }
         size := cell.ObjectCellSize(u32(rec.internal_words), u32(rec.inline_cap))
-        cur = env.s.bt.CellLoadValue(env.s.c, c_idx, size, 16)
+        cur = env.s.bt.CellLoadValue(env.s.c, c_idx, size, OffProxyTarget)
     }
     return false
 }

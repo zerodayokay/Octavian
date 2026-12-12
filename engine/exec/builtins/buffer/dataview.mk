@@ -178,7 +178,7 @@ DataViewCtorBody(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
         view_byte_len = buf_len -% offset
     }
     // 10. Let O be ? OrdinaryCreateFromConstructor(NewTarget, "%DataView.prototype%", ...).
-    proto := GetProtoFromConstructor(env, t.Load(&*env.vs, 0), realm.IntrinsicId.DataView)
+    proto := runtime.IntrinsicConstructorPrototype(env, t.Load(&*env.vs, 0), realm.IntrinsicId.DataView, realm.IntrinsicId.DataViewProto)
     if word.IsSentinel(proto) {
         return proto
     }

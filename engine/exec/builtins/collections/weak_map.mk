@@ -27,7 +27,7 @@ export WeakMapConstructor(env: mut runtime.Env, fp: u64): word.Value {
     }
     defer runtime.Release(env, t)
     // 2. Let map be ? OrdinaryCreateFromConstructor(NewTarget, "%WeakMap.prototype%", « [[WeakMapData]] »).
-    proto := GetProtoFromConstructor(env, runtime.NewTargetArg(&*env, fp), realm.IntrinsicId.WeakMap)
+    proto := runtime.IntrinsicConstructorPrototype(env, runtime.NewTargetArg(&*env, fp), realm.IntrinsicId.WeakMap, realm.IntrinsicId.WeakMapProto)
     if word.IsSentinel(proto) {
         return proto
     }

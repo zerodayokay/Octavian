@@ -133,7 +133,7 @@ export AllocateTypedArray(
 ): word.Value {
     spec := SpecOf(kind)
     // 1. Let proto be ? GetPrototypeFromConstructor(newTarget, defaultProto).
-    proto := buffer.GetProtoFromConstructor(env, t.Load(&*env.vs, nt_slot), spec.ctor_intrinsic)
+    proto := runtime.IntrinsicConstructorPrototype(env, t.Load(&*env.vs, nt_slot), spec.ctor_intrinsic, spec.proto_intrinsic)
     if word.IsSentinel(proto) {
         return proto
     }

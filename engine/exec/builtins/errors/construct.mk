@@ -208,7 +208,7 @@ ConstructError(
     ctor := env.realm.GetIntrinsic(ctor_id)
     fallback_proto := env.realm.GetIntrinsic(fallback)
     if !(word.IsObject(ctor) && nt == ctor && word.IsObject(fallback_proto)) {
-        if p := object.PrototypeFrom(env, nt) {
+        if p := object.PrototypeFrom(env, nt, fallback) {
             if word.IsSentinel(p) {
                 return p
             }

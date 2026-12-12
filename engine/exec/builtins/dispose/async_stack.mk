@@ -26,7 +26,7 @@ export AsyncDisposableStack(env: mut runtime.Env, fp: u64): word.Value {
 
 AsyncDisposableStackIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     // 2. Let asyncDisposableStack be ? OrdinaryCreateFromConstructor(NewTarget, "%AsyncDisposableStack.prototype%", « [[AsyncDisposableState]], [[DisposableResourceStack]] »).
-    if proto := object.PrototypeFrom(env, runtime.NewTargetArg(&*env, fp)) {
+    if proto := object.PrototypeFrom(env, runtime.NewTargetArg(&*env, fp), realm.IntrinsicId.AsyncDisposableStackProto) {
         if word.IsSentinel(proto) {
             return proto
         }
