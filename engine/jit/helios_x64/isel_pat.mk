@@ -239,9 +239,18 @@ IselCanElideUnboxInt32(st: &IselSel): bool {
     return true
 }
 
-// A constant node: loaded into its register when the allocation gave it one (a rematerialized constant held in no
-// register selects nothing; its uses read it as an immediate or load it themselves). Also drops dead 1-point
-// rematerialized O2 defs (`[PointAfter(cur), PointAfter(cur)+1)` with zero moves reading `d.loc`; ).
+IselMoveReads(st: &IselSel, pt: helios_ir.MachPoint, loc: helios_ir.Location): bool {
+    for mv in st.la.MovesAt(pt) {
+        if mv.src.Same(loc) {
+            return true
+        }
+    }
+    return false
+}
+
+// A rematerialized constant needs no load if its uses materialize it themselves.
+// A one-point range may still feed a spill at the definition or a register transfer
+// at its exclusive end. LSRA queues the latter before the following instruction.
 IselConst(st: mut IselSel): layout.CompileError!void {
     d := st.Out()
     if !d.loc.IsReg() && d.loc.kind != helios_ir.LocKind.Slot {
@@ -260,15 +269,9 @@ IselConst(st: mut IselSel): layout.CompileError!void {
                 break
             }
         }
-        if dead_def {
-            var move_reads := false
-            for mv in st.la.MovesAt(pa) {
-                if mv.src.Same(d.loc) {
-                    move_reads = true
-                    break
-                }
-            }
-            if !move_reads {
+        if dead_def && !IselMoveReads(&*st, pa, d.loc) {
+            next := st.cur + 1
+            if int(next) >= st.lf.InstCount() || !IselMoveReads(&*st, helios_ir.PointBefore(next), d.loc) {
                 if rs.Len() == 1 {
                     st.m.dropped[int(d.v)] = true
                 }

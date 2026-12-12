@@ -801,6 +801,13 @@ test "L6-22 fresh spawned agent per test262 request: global isolation, CanBlockI
     Assert(arg.ok.Load(atomic.Relaxed) == 1)
 }
 
+test "O16 JIT regressions: constant push argument survives OSR and a fixed register transfer" (sys: &System) {
+    // On SysV the call reads the constant through a move into the argument register.
+    // Check each element so a bad value cannot be hidden by a later computation.
+    src := "var arr=[];for(var j=0;j<128;j++)arr.push(200);for(var i=0;i<128;i++)if(arr[i]!==200)throw new Error('push at '+i+': '+arr[i]);"
+    Assert(Status(sys, ShippingConfig(), ["--config=helios-o1-forced", "-e", src][..]) == 0)
+}
+
 test "O16 JIT regressions: EnterNative js_depth, CallJs Bound/Proxy, CallRuntime String/BigInt, demotion EnterRay, overflow slot offset, CreateClosure captures" (sys: &System) {
     // Exercises 6 critical JIT/RegExp regressions under both
     // `default` (live tier-up + OSR) and `helios-o1-forced`:

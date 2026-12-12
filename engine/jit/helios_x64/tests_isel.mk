@@ -1,12 +1,13 @@
 // Why: verifies Helios O1 instruction selection patterns, allocation re-pointing, and
 // register/flag preservation across scalar, memory, barrier, and call forms.
-// What: 9 unit tests covering element addressing, selection patterns, stack-map
+// What: Unit tests covering element addressing, selection patterns, stack-map
 // preservation, TypeOf/Float16 handling, checked arithmetic liveness, and shim macros.
 // How: runs MachLift + hand-built allocations through IselRun and verifies both
 // verify_rel invariants and llvm-objdump disassembly.
 
 import helios_ir
 import layout
+import oct_heap.word
 import oct_object.elements
 import oct_platform.cpu
 import masm_x64
@@ -726,6 +727,55 @@ test "isel R6: checked add keeps the old early frame-state register until after 
         Assert(use.vreg == p && use.pos == helios_ir.OperandPos.Early && use.loc.Same(rax))
     }
     Assert(f.Operands(x + 1)[0].vreg == add && f.Operands(x + 1)[0].loc.Same(rax) && f.Operands(x + 1)[1].loc.Same(scratch))
+}
+
+test "isel keeps a constant read by the next SysV call's argument moves" (sys: &System) {
+    a := sys.arena
+    var g := helios_ir.Graph.New(a)
+    b := try g.AddBlock()
+    tagged := helios_ir.Rep.Tagged
+    callee := try g.AddImm(b, helios_ir.Op.Param, tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
+    recv := try g.AddImm(b, helios_ir.Op.Param, tagged, helios_ir.ParamArg0 + 1, helios_ir.NoInputs)
+    value := word.BoxInt32(200)
+    k := try g.AddImm(b, helios_ir.Op.ConstTagged, tagged, value, helios_ir.NoInputs)
+    builtin := helios_ir.MachHostEntryBit | u64(helios_ir.MachHostBuiltinDirect)
+    call := try g.AddImm(b, helios_ir.Op.CallFast, tagged, builtin, &[callee, recv, k])
+    try g.SetFlags(call, helios_ir.CallMayCollect)
+    _ = try g.SetReturn(b, call)
+
+    // Reproduce O1's allocation for arr.push(200). The constant occupies rdx for
+    // one point, then moves to rcx before the receiver takes rdx.
+    lf := try helios_ir.MachLift(&g, &[b], helios_ir.Abi.SysV, a)
+    var alloc := try helios_ir.MachAllocBuild.New(a, &lf)
+    rsi := IselTR(helios_ir.Gpr.Rsi)
+    rax := IselTR(helios_ir.Gpr.Rax)
+    rdx := IselTR(helios_ir.Gpr.Rdx)
+    rcx := IselTR(helios_ir.Gpr.Rcx)
+    try alloc.SetOperandLoc(&lf, 0, 0, rsi)
+    try alloc.SetOperandLoc(&lf, 1, 0, rax)
+    try alloc.SetOperandLoc(&lf, 2, 0, rdx)
+    for i, loc in [rsi, rdx, rcx, rax] {
+        try alloc.SetOperandLoc(&lf, 3, i, loc)
+    }
+    try alloc.SetOperandLoc(&lf, 4, 0, rax)
+    before := helios_ir.PointBefore(3)
+    after := helios_ir.PointAfter(3)
+    try alloc.AddRange(callee, helios_ir.PointAfter(0), after, rsi)
+    try alloc.AddRange(recv, helios_ir.PointAfter(1), before, rax)
+    try alloc.AddRange(recv, before, after, rdx)
+    try alloc.AddRange(k, helios_ir.PointAfter(2), before, rdx)
+    try alloc.AddRange(k, before, after, rcx)
+    try alloc.AddRange(call, after, helios_ir.PointAfter(4), rax)
+    try alloc.AddMove(before, helios_ir.MachMove(src: rdx, dst: rcx, rep: tagged))
+    try alloc.AddMove(before, helios_ir.MachMove(src: rax, dst: rdx, rep: tagged))
+    try alloc.AddStackMap(3, IselTNoSlots)
+    la := try alloc.Finish(a)
+    out := try IselRun(&g, &lf, &la, cpu.FeatureSet.Baseline, a)
+    Assert(IselTOpsAre(&out.func, &[MopX64.Mov64I, MopX64.CallFast, MopX64.Return]))
+    load := IselTFind(&out.func, MopX64.Mov64I)
+    Assert(out.func.InstAt(load).imm == value && out.func.Operands(load)[0].loc.Same(rdx))
+    moves := out.alloc.MovesAt(helios_ir.PointBefore(IselTFind(&out.func, MopX64.CallFast)))
+    Assert(moves.Len() == 2 && moves[0].src.Same(rdx) && moves[0].dst.Same(rcx))
 }
 
 test "isel R10: a shim macro keeps cx-shifted arguments, safepoints and caller-save rules on both ABIs" (sys: &System) {
