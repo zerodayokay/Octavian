@@ -108,4 +108,39 @@ const live = map.values();
 check(drain(live, map, true) === 36, "live cursor");
 map.set(10, 18);
 check(live.next().done, "exhaustion");
+// The backing store may move, change kind or shift while a cursor is
+// live. A prototype getter at a hole must see an already advanced index.
+function scan(items, mutate) {
+    let sum = 0;
+    const iterator = items.values();
+    for (const item of iterator) {
+        sum += typeof item === "object" ? item.n : item;
+        if (mutate && item === 1) {
+            items.shift();
+            check(iterator.next().value === 3, "advanced index");
+            items.push(9);
+            const proto = Object.create(Array.prototype);
+            Object.defineProperty(proto, "3", { get() {
+                check(iterator.next().value === 6, "reentrant index");
+                $262.gc();
+                return 50;
+            }});
+            Object.setPrototypeOf(items, proto);
+            delete items[3];
+        }
+    }
+    return sum;
+}
+const ints = [], refs = [], doubles = [];
+for (let i = 0; i < 64; ++i) {
+    ints.push(i);
+    refs.push({ n: i });
+    doubles.push(i + 0.25);
+}
+for (let i = 0; i < 64; ++i) {
+    check(scan(ints, false) === 2016, "packed int");
+    check(scan(refs, false) === 2016, "packed reference");
+    check(scan(doubles, false) === 2032, "packed double");
+}
+check(scan([1, 2, 3, 4, 5, 6, 7, 8], true) === 79, "array mutation");
 print("iterator exits ok");

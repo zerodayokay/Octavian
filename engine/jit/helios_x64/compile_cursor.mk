@@ -35,6 +35,7 @@ PipeIteratorStep(e: mut masm_x64.Enc, off: i32, slow: masm_x64.Label, done: masm
     r14 := masm_x64.Gpr.R14
     r15 := masm_x64.Gpr.R15
     rbp := masm_x64.Gpr.Rbp
+    array := e.NewLabel()
     is_set := e.NewLabel()
     checked := e.NewLabel()
     on_set := e.NewLabel()
@@ -56,6 +57,8 @@ PipeIteratorStep(e: mut masm_x64.Enc, off: i32, slow: masm_x64.Label, done: masm
     e.TestRR(w64, r11, r11)
     e.JccRelax(masm_x64.Cond.E, slow)
     e.MovRM(w64, r8, masm_x64.Mem.Plus(rbp, off + size))
+    e.AluRI(masm_x64.AluOp.Cmp, w32, r9, Trunc[i32](cell.InstanceGenerator))
+    e.JccRelax(masm_x64.Cond.E, array)
     e.AluRI(masm_x64.AluOp.Cmp, w32, r9, Trunc[i32](cell.InstanceSet))
     e.JccRelax(masm_x64.Cond.E, is_set)
     e.AluRI(masm_x64.AluOp.Cmp, w32, r9, Trunc[i32](cell.InstanceMap))
@@ -121,6 +124,8 @@ PipeIteratorStep(e: mut masm_x64.Enc, off: i32, slow: masm_x64.Label, done: masm
     PipeAdvanceCursor(e, true, slow, done)
     e.Bind(on_set)
     PipeAdvanceCursor(e, false, slow, done)
+    e.Bind(array)
+    PipeArrayCursor(e, slow, done)
 }
 
 // Both cursor stores are bounded scalar counters. No reference or pending

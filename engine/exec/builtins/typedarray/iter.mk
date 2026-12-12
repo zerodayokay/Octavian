@@ -355,3 +355,17 @@ export IteratorToListArray(
         }
     }
 }
+
+// The array iterator family shares its instance type with generators.
+// The discriminator and iteration kind must both match before the native
+// cursor path reads any other field in the iterator cell.
+
+/// Field offsets and the array iterator discriminator for native loops.
+export CursorLayout(): (tag: i32, magic: i32, target: i32, index: i32) {
+    return (
+        tag: Trunc[i32](OffIterTag),
+        magic: Trunc[i32](MagicArrayIter >> 32),
+        target: Trunc[i32](OffIterObject),
+        index: Trunc[i32](OffIterNextIdx),
+    )
+}
