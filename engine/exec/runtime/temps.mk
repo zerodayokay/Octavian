@@ -34,6 +34,12 @@ export Reserve(env: mut Env, fp: u64, arity: u32, n: u64): ?Temps {
         _ = InternalIn(env)
         return none
     }
+    return ReserveOnTop(env, fp, prev, arity, n)
+}
+
+// Both entry points check the native frame once. No stack mutation or
+// safepoint occurs between checking its argument count and extending it.
+ReserveOnTop(env: mut Env, fp: u64, prev: u64, arity: u32, n: u64): ?Temps {
     // The argument cells the caller did not write, then the temporaries: all value words before the scan sees them.
     args := if u64(arity) > prev { u64(arity) } else { prev }
     total := args - prev + n
@@ -71,8 +77,11 @@ export Reserve(env: mut Env, fp: u64, arity: u32, n: u64): ?Temps {
 export ReserveTop(env: mut Env, n: u64): ?Temps {
     top := env.s.agent_cx.lumen_fp
     // An empty VM stack (`vm_sp` 0) has no frame at `lumen_fp`.
-    if env.s.agent_cx.vm_sp != 0 && IsNativeTop(&*env, top, env.vs.ReadFrameCell(top, stack.CellArgc)) {
-        return Reserve(env, top, 0, n)
+    if env.s.agent_cx.vm_sp != 0 {
+        prev := env.vs.ReadFrameCell(top, stack.CellArgc)
+        if IsNativeTop(&*env, top, prev) {
+            return ReserveOnTop(env, top, prev, 0, n)
+        }
     }
     if n > MaxTemps {
         _ = ThrowIn(env, ErrorKind.RangeError, "Maximum call stack size exceeded")

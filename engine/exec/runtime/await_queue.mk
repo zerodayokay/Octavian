@@ -42,7 +42,7 @@ DispatchAwait(env: mut Env, i: int): word.Value {
         if word.IsSentinel(rebuilt) { return rebuilt }
         return CallFunction(env, env.jobs.jobs.Items()[i], word.Undefined, &[])
     }
-    init := [env.jobs.jobs.Items()[i], env.jobs.job_meta.Items()[i].handler]
+    init := [env.jobs.jobs.Items()[i], env.jobs.job_meta.Items()[i].handler, word.Undefined, word.Undefined]
     t := ReserveTopWith(env, &init) else { return word.Exc }
     defer Release(env, t)
     return AsyncResume(env, t, false)

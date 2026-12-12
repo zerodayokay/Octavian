@@ -116,7 +116,7 @@ RunAwaitJob(env: mut Env, job: word.Value, direct: bool): word.Value {
         arg = p.value
     }
     if !IsGeneratorObj(&*env, generator) { return word.Undefined }
-    t := ReserveTopWith(env, &[generator, arg]) else { return word.Exc }
+    t := ReserveTopWith(env, &[generator, arg, word.Undefined, word.Undefined]) else { return word.Exc }
     defer Release(env, t)
     // ReserveTopWith commits VM pages without collecting. Both words
     // are now rooted for the next await, which may reuse this record.

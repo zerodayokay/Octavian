@@ -175,7 +175,20 @@ AsyncGenPeekOrPopInto(env: mut Env, gen_idx: u32, pop: bool, dst: &Temps, dst_ba
     for i in 0..AsyncReqStride {
         dst.Store(mut *env.vs, dst_base +% u64(i), GenField(&q.data, base +% i))
     }
-    if !pop { return true }
+    return !pop || RemoveRequest(env, gen_idx, &q)
+}
+
+// Settlement owns the promise only. Dropping the argument before
+// resolving matters when an inherited then getter runs user code.
+PopRequestPromise(env: mut Env, gen_idx: u32, dst: &Temps, slot: u64): bool {
+    q := ReadRequests(&*env, gen_idx) else { return false }
+    if q.count == 0 { return false }
+    dst.Store(mut *env.vs, slot, GenField(&q.data, q.Base(0) +% AsyncReqOffPromise))
+    return RemoveRequest(env, gen_idx, &q)
+}
+
+RemoveRequest(env: mut Env, gen_idx: u32, q: &RequestQueue): bool {
+    base := q.Base(0)
     // Let a burst's oversized backing store die when the last request
     // leaves. A short queue can be reused even across a full drain.
     if q.count == 1 && q.capacity > InitialRequests {
@@ -185,7 +198,7 @@ AsyncGenPeekOrPopInto(env: mut Env, gen_idx: u32, pop: bool, dst: &Temps, dst_ba
     }
     var h := HeapOf(mut *env.s)
     // Discard references with barriers. Clear the immediate mode with the cursors.
-    if !word.IsUndefined(dst.Load(&*env.vs, dst_base +% u64(AsyncReqOffVal))) &&
+    if !word.IsUndefined(GenField(&q.data, base +% AsyncReqOffVal)) &&
         !h.StoreValue(q.idx, q.size, closure.CaptureListBytes(base +% AsyncReqOffVal), word.Undefined) { return false }
     if !h.StoreValue(q.idx, q.size, closure.CaptureListBytes(base +% AsyncReqOffPromise), word.Undefined) { return false }
     next := if q.count == 1 || q.head +% 1 == q.capacity { u32(0) } else { q.head +% 1 }

@@ -6,35 +6,31 @@ import oct_front.lumen
 import oct_heap.word
 
 AsyncGenResolveHead(env: mut Env, t: &Temps, gen_slot: u64, val_slot: u64, done: bool): word.Value {
-    // Temps: 0..2 hold the removed request across iterator result allocation.
-    rt_t := ReserveTop(env, 3) else {
-        return word.Exc
-    }
-    defer Release(env, rt_t)
-    if !AsyncGenPeekOrPopInto(env, word.RefIndex(t.Load(&*env.vs, gen_slot)), true, &rt_t, 0) {
+    slots := ReserveTop(env, 3) else { return word.Exc }
+    defer Release(env, slots)
+    slots.Store(mut *env.vs, 0, t.Load(&*env.vs, val_slot))
+    return ResolveRequestIn(env, t, gen_slot, &slots, 0, done)
+}
+
+// The three slots contain the value, iterator result, and popped promise.
+// The promise owns the result after settlement. An inherited then getter
+// may enqueue another request or resume the generator before we return.
+ResolveRequestIn(env: mut Env, t: &Temps, gen_slot: u64, slots: &Temps, base: u64, done: bool): word.Value {
+    if !PopRequestPromise(env, TempIndex(&*env, t, gen_slot), slots, base +% 2) {
         return word.Undefined
     }
-    // Only the removed promise is still needed. Use the other two
-    // slots to root the value and its iterator result during allocation.
-    rt_t.Store(mut *env.vs, u64(AsyncReqOffVal), t.Load(&*env.vs, val_slot))
-    ir := CreateIterResultIn(env, &rt_t, u64(AsyncReqOffVal), u64(AsyncReqOffMode), done)
-    if word.IsSentinel(ir) {
-        return ir
-    }
-    p := rt_t.Load(&*env.vs, u64(AsyncReqOffPromise))
-    return ResolvePromise(env, word.RefIndex(p), ir)
+    ir := CreateIterResultIn(env, slots, base, base +% 1, done)
+    if word.IsSentinel(ir) { return ir }
+    return ResolvePromise(env, TempIndex(&*env, slots, base +% 2), ir)
 }
 
 AsyncGenRejectHead(env: mut Env, t: &Temps, gen_slot: u64, err_slot: u64): word.Value {
-    rt_t := ReserveTop(env, 3) else {
-        return word.Exc
-    }
-    defer Release(env, rt_t)
-    if !AsyncGenPeekOrPopInto(env, word.RefIndex(t.Load(&*env.vs, gen_slot)), true, &rt_t, 0) {
+    slot := ReserveTop(env, 1) else { return word.Exc }
+    defer Release(env, slot)
+    if !PopRequestPromise(env, TempIndex(&*env, t, gen_slot), &slot, 0) {
         return word.Undefined
     }
-    p := rt_t.Load(&*env.vs, u64(AsyncReqOffPromise))
-    return RejectPromise(env, word.RefIndex(p), t.Load(&*env.vs, err_slot))
+    return RejectPromise(env, TempIndex(&*env, &slot, 0), t.Load(&*env.vs, err_slot))
 }
 
 // ECMA-262 27.6.1.2-4 %AsyncGeneratorPrototype%.{next, throw, return} (ALWAYS returns a Promise!).
@@ -85,6 +81,11 @@ AsyncGenResumeNext(env: mut Env, gen_w: word.Value): word.Value {
         return word.Exc
     }
     defer Release(env, t)
+    return AsyncGenResumeNextIn(env, t)
+}
+
+// Reload both state and request queue after any call to ResolvePromise.
+AsyncGenResumeNextIn(env: mut Env, t: Temps): word.Value {
     for {
         hdr := GenHeaderOf(&*env, word.RefIndex(t.Load(&*env.vs, 0)))
         var state := GenStateOfHeader(hdr)

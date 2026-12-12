@@ -431,7 +431,7 @@ YieldAt(env: mut Env, fp: u64, x: &Exited, delegated: bool): Resume {
         return Resume(fp: SuspendReturnFp, pc: 0, raise: CreateIterResultObject(env, val_saved, false))
     }
     // Re-root across post-pop allocations (`CreateIterResultObject` / `AsyncGenResolveNext`).
-    init_y2 := [gen_saved, val_saved]
+    init_y2 := [gen_saved, val_saved, word.Undefined, word.Undefined]
     t2 := ReserveTopWith(env, &init_y2) else {
         return Resume(fp: SuspendReturnFp, pc: 0, raise: word.Exc)
     }
@@ -440,10 +440,12 @@ YieldAt(env: mut Env, fp: u64, x: &Exited, delegated: bool): Resume {
     return Resume(fp: SuspendReturnFp, pc: 0, raise: ResolveYield(env, &t2))
 }
 
+// The value and result of the previous request can use the next
+// request's slots. Only the generator survives both operations.
 ResolveYield(env: mut Env, t: &Temps): word.Value {
-    res := AsyncGenResolveHead(env, t, 0, 1, false)
+    res := ResolveRequestIn(env, t, 0, t, 1, false)
     if word.IsSentinel(res) { return res }
-    return AsyncGenResumeNext(env, t.Load(&*env.vs, 0))
+    return AsyncGenResumeNextIn(env, *t)
 }
 
 // `Op.GenResumeMode mode, val`: writes `(resume_mode, resume_val)` from active generator into `(op0, op1)`.
