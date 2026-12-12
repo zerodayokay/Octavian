@@ -112,6 +112,7 @@ sab_atomics.js
 scalar_runs.js
 selfname.js
 set.js
+short_string_ops.js
 stack_locations.ts
 string_methods.js
 string_search.js
