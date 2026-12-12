@@ -36,21 +36,11 @@ export struct BrandSlotInfo {
     export member_off: u32
 }
 
-/// Inspects own accessor slot `acc_slot` on prototype cell `p_idx` (`p_rec`) and returns `BrandSlotInfo` iff
-/// its getter (`!is_store`) or setter (`is_store`) is the cluster's registered non-weak `HostBrandSlotGet`/`Set`.
-export ReadBrandSlotAccessor(
-    cells: string.Cells,
-    ss: &shape.ShapeSpace,
-    jobs: &JobQueue,
-    p_idx: u32,
-    p_rec: &trusted.ShapeRecord,
-    acc_slot: u32,
-    is_store: bool,
-): ?BrandSlotInfo {
-    want_fn := if is_store { jobs.BrandSlotSetFn() } else { jobs.BrandSlotGetFn() }
-    if want_fn == 0 {
-        return none
-    }
+// Read the callable object in the current accessor pair. A shape guard
+// alone cannot detect a replacement getter with unchanged attributes.
+PrototypeAccessor(
+    cells: string.Cells, p_idx: u32, p_rec: &trusted.ShapeRecord, acc_slot: u32, is_store: bool,
+): ?u32 {
     loc := shape.ResolveSlot(p_rec, acc_slot)
     var pair_val := word.Undefined
     if loc.is_inline {
@@ -91,6 +81,25 @@ export ReadBrandSlotAccessor(
     if !HasValidRayHeader(cells.bt, fn_idx) {
         return none
     }
+    return some(fn_idx)
+}
+
+/// Inspects own accessor slot `acc_slot` on prototype cell `p_idx` (`p_rec`) and returns `BrandSlotInfo` iff
+/// its getter (`!is_store`) or setter (`is_store`) is the cluster's registered non-weak `HostBrandSlotGet`/`Set`.
+export ReadBrandSlotAccessor(
+    cells: string.Cells,
+    ss: &shape.ShapeSpace,
+    jobs: &JobQueue,
+    p_idx: u32,
+    p_rec: &trusted.ShapeRecord,
+    acc_slot: u32,
+    is_store: bool,
+): ?BrandSlotInfo {
+    want_fn := if is_store { jobs.BrandSlotSetFn() } else { jobs.BrandSlotGetFn() }
+    if want_fn == 0 {
+        return none
+    }
+    fn_idx := PrototypeAccessor(cells, p_idx, p_rec, acc_slot, is_store) else { return none }
     fn_sid := cells.bt.CellLoadShapeId(cells.c, fn_idx, cage.ObjectHeaderBytes)
     fn_rec := ss.GetShape(fn_sid)
     if !fn_rec.IsValid() ||

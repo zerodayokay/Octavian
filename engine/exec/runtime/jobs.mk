@@ -129,6 +129,8 @@ export view struct JobQueue {
     deferred_promises: List[DeferredPromiseSettle]
     /// Registered `CodeTable` native `fn_index` of `HostBrandSlotGet` (`0` when unset).
     brand_slot_get_fn: u32
+    /// Built-in TypedArray getter function indices in this cluster.
+    export view_getters: ?ViewGetters
     /// Registered `CodeTable` native `fn_index` of `HostBrandSlotSet` (`0` when unset).
     brand_slot_set_fn: u32
     /// Slow-path host invocation counter for `HostBrandSlotGet` / `HostBrandSlotSet`.
@@ -235,6 +237,7 @@ JobQueue.NewCore(a: &Arena, cache: ?mut regex.ProgramCache): JobQueue from a, ca
         next_promise_logical_id: 1,
         deferred_promises: List[DeferredPromiseSettle].New(a),
         brand_slot_get_fn: 0,
+        view_getters: none,
         brand_slot_set_fn: 0,
         brand_slot_slow_calls: 0,
         host_fast: List[HostFastMeta].New(a),

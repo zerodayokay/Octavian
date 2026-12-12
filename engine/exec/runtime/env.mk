@@ -24,6 +24,12 @@ import stdrt = std.runtime
 export struct Names {
     /// The atom `length` (E10, EX5).
     export length: u32
+    /// Interned names of TypedArray metadata accessors.
+    export byte_length: u32
+    /// The byteOffset atom.
+    export byte_offset: u32
+    /// The buffer atom.
+    export buffer: u32
     /// The atom `message` (ECMA-262 20.5.6.1.1 step 3).
     export message: u32
     /// The atom `callee` (ECMA-262 10.4.4.7 step 20).
@@ -72,6 +78,9 @@ export struct Names {
 /// Interns the atoms of Names (T14).
 export InternNames(s: mut string.StrHeap, atoms: &string.AtomTable): string.StrError!Names {
     length := try s.InternBytes(atoms, "length".AsBytes())
+    byte_length := try s.InternBytes(atoms, "byteLength".AsBytes())
+    byte_offset := try s.InternBytes(atoms, "byteOffset".AsBytes())
+    buffer := try s.InternBytes(atoms, "buffer".AsBytes())
     message := try s.InternBytes(atoms, "message".AsBytes())
     callee := try s.InternBytes(atoms, "callee".AsBytes())
     name := try s.InternBytes(atoms, "name".AsBytes())
@@ -89,6 +98,9 @@ export InternNames(s: mut string.StrHeap, atoms: &string.AtomTable): string.StrE
     false_ := try s.InternBytes(atoms, "false".AsBytes())
     return Names(
         length: length,
+        byte_length: byte_length,
+        byte_offset: byte_offset,
+        buffer: buffer,
         message: message,
         callee: callee,
         name: name,

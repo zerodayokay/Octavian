@@ -4,6 +4,7 @@
 
 import oct_exec.builtins.atomics
 import oct_exec.builtins.install
+import oct_exec.builtins.table
 import oct_exec.runtime
 import oct_heap.halo
 import oct_heap.roots
@@ -437,8 +438,21 @@ export HostFnTable.Get(&self, idx: u32): ?HostFnBinding {
     return none
 }
 
+// The installer and fast path share the same generated native numbering.
+// A missing intrinsic must fail the build rather than bind a different function.
+const ViewLengthOrdinal = table.NativeOrdinalOfGetter(realm.IntrinsicId.TypedArrayProto, "length").Must() fuel 4_000_000
+const ViewByteLengthOrdinal = table.NativeOrdinalOfGetter(realm.IntrinsicId.TypedArrayProto, "byteLength").Must() fuel 4_000_000
+const ViewByteOffsetOrdinal = table.NativeOrdinalOfGetter(realm.IntrinsicId.TypedArrayProto, "byteOffset").Must() fuel 4_000_000
+const ViewBufferOrdinal = table.NativeOrdinalOfGetter(realm.IntrinsicId.TypedArrayProto, "buffer").Must() fuel 4_000_000
+
 /// Registers cluster `BrandSlot` native indices and `fast_ok` host metadata onto `jobs`.
 RegisterHostJobMeta(jobs: mut runtime.JobQueue, natives: runtime.NativeTable, host_fns: &HostFnTable) {
+    jobs.view_getters = some(runtime.ViewGetters(
+        length: natives.Index(ViewLengthOrdinal),
+        byte_length: natives.Index(ViewByteLengthOrdinal),
+        byte_offset: natives.Index(ViewByteOffsetOrdinal),
+        buffer: natives.Index(ViewBufferOrdinal),
+    ))
     jobs.SetBrandSlotNatives(
         natives.Index(HostNative(NativeBrandSlotGet)),
         natives.Index(HostNative(NativeBrandSlotSet)),

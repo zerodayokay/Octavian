@@ -48,6 +48,8 @@ export const PropKindStringLength: u8 = 9
 export const PropKindDefineInline: u8 = 10
 /// Property IC entry kind: `InstanceNativeClass` non-weak `BrandSlot` prototype accessor.
 export const PropKindBrandSlot: u8 = 11
+/// Built-in TypedArray getter. The property slot is checked again on each hit.
+export const PropKindViewGetter: u8 = 12
 
 /// Number of 2-way sets in the Megamorphic Property Cache (power of two; 2 ways * 32B = 64B cache line per set).
 export const MegaPropSets: int = 2048
@@ -100,6 +102,7 @@ export struct PropIcEntry {
     export shape_id: u32
     export cell_size: u32
     export byte_off: u32
+    /// Overflow index for data properties or accessor slot for a view getter.
     export overflow_idx: u32
     export target_shape_id: u32
     export win_shape_id: u32
@@ -212,6 +215,7 @@ export align(8) struct MegaPropEntry {
     export writable: bool
     export cell_size: u32
     export byte_off: u32
+    /// Overflow index for data properties or accessor slot for a view getter.
     export overflow_idx: u32
 }
 

@@ -729,6 +729,9 @@ export Installer.RunRealmCtx(ctx: mut realm.RealmInstallCtx, r: mut realm.Realm,
     types := ctx.types
     names := runtime.Names(
         length: ctx.length_atom,
+        byte_length: 0,
+        byte_offset: 0,
+        buffer: 0,
         message: 0,
         callee: 0,
         name: ctx.name_atom,

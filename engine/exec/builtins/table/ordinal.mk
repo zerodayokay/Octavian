@@ -51,13 +51,23 @@ export NativeOrdinalOfIntrinsic(id: realm.IntrinsicId): ?u32 {
 /// The native ordinal of the string-keyed method `name` of intrinsic `holder` (e.g. `%Math%.floor`), or none when the
 /// table has no such method row.
 export NativeOrdinalOfMethod(holder: realm.IntrinsicId, name: str): ?u32 {
+    return PropertyOrdinal(holder, name, false)
+}
+
+/// Return the installed getter ordinal. A setter, when present, follows it.
+export NativeOrdinalOfGetter(holder: realm.IntrinsicId, name: str): ?u32 {
+    return PropertyOrdinal(holder, name, true)
+}
+
+PropertyOrdinal(holder: realm.IntrinsicId, name: str, getter: bool): ?u32 {
     var n := FunctionIntrinsicCount()
     for row in Props {
         if row.holder == holder {
             if key := row.prop.key.NameStr() {
                 if key == name {
                     return match row.prop.value {
-                        .Method(call: _, length: _, polls: _) { some(n) }
+                        .Method(call: _, length: _, polls: _) { if getter { none } else { some(n) } }
+                        .Accessor(get, set: _) { if getter && get.IsSome() { some(n) } else { none } }
                         _ { none }
                     }
                 }
