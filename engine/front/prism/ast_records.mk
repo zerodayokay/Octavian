@@ -534,3 +534,10 @@ export BodyScope.ResolutionOf(&self, node_idx: u32): ?NameResolution {
     }
     return some(self.resolutions[int(ri)])
 }
+
+/// Statement indices in a parsed body's top-level Program.
+export BodyRecord.ProgramItems(&self): []u32 from self {
+    span := int(self.nodes[0].a)
+    len := int(self.extra[span])
+    return self.extra[span + 1..span + 1 + len]
+}

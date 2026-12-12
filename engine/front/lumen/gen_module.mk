@@ -215,7 +215,7 @@ BuildModulePlan(a: &Arena, unit: &prism.ParseUnit, map: &AtomMap, default_prism_
     var default_slot: i32 = -1
     mapped_default := map.ResolveKnown(default_prism_atom, "default")
 
-    stmts := ProgramItems(br)
+    stmts := br.ProgramItems()
     for st in stmts {
         n := br.nodes[int(st)]
         match n.kind {

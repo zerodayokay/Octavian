@@ -36,6 +36,7 @@ enum_error.ts
 eq.js
 error_and_json.js
 error_stack.js
+eval_literals.js
 eval_scopes.js
 expression_boundaries.js
 fib.js

@@ -268,6 +268,9 @@ PerformEvalWithContext(
             _ { InternalIn(env) }
         }
     }
+    if result := EvalLiteral(env, &unit) {
+        return result
+    }
     map := InternUnit(env, &sc, &unit) else {
         return Fault(env, OutOfMemory)
     }
@@ -324,6 +327,14 @@ export ShadowRealmEvalBytes(env: mut Env, code: &ScriptCode, a: &Arena, name: st
     var parse_opts := ScriptParseOptions(&*env)
     parse_opts.strict = false
     unit := try ParseSourceBytesChecked(env, a, name, text, prism.SourceKind.Script, prism.ParseGoal.EvalGoal, &parse_opts)
+    if result := EvalLiteral(env, &unit) {
+        if result == word.Term { fail ScriptTerminated }
+        if result == word.Exc {
+            MaterializePendingError(env)
+            fail ScriptThrow(phase: Phase.Runtime)
+        }
+        return result
+    }
     map := try InternUnit(env, a, &unit)
     is_strict_eval := unit.bodies.Len() > 0 && unit.bodies[0].strict
     if !is_strict_eval {

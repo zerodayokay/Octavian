@@ -26,6 +26,7 @@ FIXTURES = (
     "argument-batches", "uri-payload", "uri-scalars", "object-rest",
     "async-stream", "generator-stream", "router-patterns", "derived-batches",
     "descriptor-batches", "pack-samples", "array-batches", "error-paths", "private-records",
+    "dynamic-literals",
 )
 
 
@@ -148,7 +149,7 @@ if __name__ == "__main__":
     parser.add_argument("baseline", type=Path)
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--pairs", type=int, default=8)
-    parser.add_argument("--config", choices=("default", "ray"), default="default")
+    parser.add_argument("--config", choices=("default", "ray", "glint-first", "helios-o1-forced", "helios-o2-forced"), default="default")
     workloads = parser.add_mutually_exclusive_group()
     workloads.add_argument("--cases", nargs="+", choices=FIXTURES, default=FIXTURES)
     workloads.add_argument("--worker-suite", type=Path, help="use this pinned Test262 checkout")

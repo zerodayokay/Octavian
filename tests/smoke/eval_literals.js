@@ -1,0 +1,34 @@
+// Why: One-off eval must preserve syntax checks and fresh per-realm values.
+// What: Literal results, strict errors, stateful regexes and ordinary eval with side effects.
+// How: Exercise direct, indirect and cross-realm evaluation through a collection.
+// expect-exit: 0
+// expect-args: --nursery=8
+// expect-stdout: evaluated literals ok
+function check(ok, why) { if (!ok) throw Error(why); }
+check(eval("(true)") && !eval("false;") && eval("null") === null, "primitives");
+check(eval("0x2a") === 42 && eval("1e310") === Infinity && Object.is(eval("-0"), -0), "numbers");
+check(eval("0x1_0000n;") === 65536n, "bigint");
+check(eval("'\\uD800'") === "\uD800" && eval("'use strict'") === "use strict", "strings");
+check(eval("/* start */ ('\\u{1F68C}')") === "🚌", "unicode");
+const a = eval("/hi/gi");
+const b = (0, eval)("/hi/gi");
+check(a !== b && a.test("HI") && b.lastIndex === 0, "fresh mutable state");
+const realm = $262.createRealm().global;
+const c = realm.eval("/hi/gi");
+$262.gc();
+check(c instanceof realm.RegExp && !(c instanceof RegExp), "realm");
+check(c.source === "hi" && c.flags === "gi" && a.lastIndex === 2, "survival");
+function strict() {
+    "use strict";
+    try { eval("077"); } catch(e) { return e instanceof SyntaxError; }
+}
+check(strict(), "strict caller");
+for (const src of ["/x/gg", "/[/", "'unfinished", "0x_2"]) {
+    let failed = false;
+    try { eval(src); } catch(e) { failed = e instanceof SyntaxError; }
+    check(failed, src);
+}
+let changed = 0;
+check(eval("changed++; /hi/g;").global && changed === 1, "statement execution");
+check(eval("var sideEffect = 7; 4") === 4 && sideEffect === 7, "declaration");
+print("evaluated literals ok");

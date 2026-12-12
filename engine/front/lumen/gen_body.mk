@@ -52,7 +52,7 @@ FnGen.EmitBody(mut self): GenError!void {
         try self.E1(ops.Op.GenStart, OpReg(self.lay.gen_reg))
         async_frame = some(try self.BeginAsyncBody())
     }
-    stmts := ProgramItems(br)
+    stmts := br.ProgramItems()
     if br.kind == prism.FunctionKind.Script {
         try self.EnterRootScope(prism.ScopeKind.Global)
         // 16.1.7: the globals exist before the functions' values are stored in them.
@@ -126,14 +126,6 @@ FnGen.EmitBody(mut self): GenError!void {
         try self.EndAsyncBody(af)
     }
     try self.FinishHeader()
-}
-
-// The statements of a body's Program node.
-ProgramItems(br: &prism.BodyRecord): []u32 from br {
-    prog := br.nodes[0]
-    span := int(prog.a)
-    cnt := int(br.extra[span])
-    return br.extra[span + 1..span + 1 + cnt]
 }
 
 // A sloppy function can acquire var bindings at run time through direct

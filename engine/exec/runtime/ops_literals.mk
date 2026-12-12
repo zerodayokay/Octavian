@@ -347,16 +347,20 @@ NewRegExpAt(env: mut Env, fp: u64, const_idx: u32): word.Value {
     entry := CopyConstEntryFromFrame(&*env, fp, const_idx, lumen.ConstTag.RegExp, &sc) else {
         return InternalIn(env)
     }
-    flags_mask := (u64(entry.a) & 0xFF) | ReFlagInitialized
-    t := ReserveTop(env, 1) else {
+    // A compiled constant is reusable. Its canonical atom and a one-off
+    // dynamic pattern both feed the same fresh, mutable RegExp allocation.
+    src := env.s.InternBytes(env.atoms, entry.blob) else {
+        return Fault(env, OutOfMemory)
+    }
+    return RegExpFromLiteral(env, src, entry.a)
+}
+
+RegExpFromLiteral(env: mut Env, src: u32, flags: u32): word.Value {
+    flags_mask := (u64(flags) & 0xFF) | ReFlagInitialized
+    t := ReserveTopWith(env, &[word.EncodeStringUnchecked(src)]) else {
         return word.Exc
     }
     defer Release(env, t)
-    // Materialize [[OriginalSource]] string cell (empty pattern stays "", escaped to "(?:)" by .source getter).
-    src_atom := env.s.InternBytes(env.atoms, entry.blob) else {
-        return Fault(env, OutOfMemory)
-    }
-    t.Store(mut *env.vs, 0, word.EncodeStringUnchecked(src_atom))
     last_index_atom := env.s.InternBytes(env.atoms, "lastIndex".AsBytes()) else {
         return Fault(env, OutOfMemory)
     }
