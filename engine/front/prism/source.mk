@@ -335,7 +335,9 @@ export SourceContent(raw: []u8): []u8 from raw {
 }
 
 /// Creates an immutable `Source` record in `a` from raw UTF-8/WTF-8 bytes,
-/// stripping a leading UTF-8 BOM and rejecting inputs >= 4 GiB.
+/// stripping a file's UTF-8 BOM and rejecting inputs >= 4 GiB. The
+/// contents of an eval String are already decoded. Its initial U+FEFF
+/// is whitespace and prevents a following #! from being at offset zero.
 export Source.New(
     a: &Arena,
     name: str into a,
@@ -347,7 +349,7 @@ export Source.New(
         fail SourceTooLarge
     }
     _ = try ValidateSourceLen(Trunc[u64](raw_bytes.Len()))
-    content := SourceContent(raw_bytes)
+    content := if goal == ParseGoal.EvalGoal { raw_bytes } else { SourceContent(raw_bytes) }
     bom_len := Trunc[u32](raw_bytes.Len() - content.Len())
     buf := try a.Slice[u8](content.Len())
     for i in 0..content.Len() {

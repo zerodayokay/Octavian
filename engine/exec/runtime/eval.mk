@@ -251,6 +251,12 @@ PerformEvalWithContext(
     text := CopyJsSource(env, s0, &sc) else {
         return word.Exc
     }
+    // The host has accepted this source. Empty statements need no name
+    // lookup, declaration instantiation or frame, even inside a class.
+    if prism.IsEmptyEval(&sc, text, strict_caller) {
+        SafepointIfDue(env)
+        return if TermPending(&*env) { word.Term } else { word.Undefined }
+    }
     var parse_opts := ScriptParseOptions(&*env)
     parse_opts.strict = strict_caller
     parse_opts.allow_new_target = direct && (flags & lumen.FlagEvalNewTarget) != 0

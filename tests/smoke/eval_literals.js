@@ -14,6 +14,10 @@ for (const src of ["", " ; ;", "/* x */", "// \\n", "//\uD800", ";\n/*x*/;"]) {
     check(eval(src) === undefined && (0, eval)(src) === undefined, "empty eval");
 }
 check(eval("; 42; ; // end") === 42, "preserve completion");
+check(eval("#! /bin/js\n;\n<!-- comment\n;") === undefined, "script trivia");
+check(eval("\uFEFF/* lead */ ;") === undefined && eval("\uFEFF 123") === 123, "BOM is whitespace");
+check(eval(";\n/*\n*/--> comment\n;99") === 99, "Annex B comment boundary");
+check(eval(";/* lead */ /[;]+/.test(';;')") === true, "regexp after empty statement");
 check(eval("1; ; 2;") === 2, "last expression");
 const readers = [];
 for (let i = 0; i < 4; ++i) {
@@ -38,7 +42,8 @@ function strict() {
     try { eval("077"); } catch(e) { return e instanceof SyntaxError; }
 }
 check(strict(), "strict caller");
-for (const src of ["/*", "/x/gg", "/[/", "'unfinished", "0x_2"]) {
+for (const src of ["/*", "; /*", "// closed\n; /*", ";#! invalid", "\uFEFF#! misplaced",
+                   "\uFEFF#! misplaced\n42", "/x/gg", "/[/", "'unfinished", "0x_2"]) {
     let failed = false;
     try { eval(src); } catch(e) { failed = e instanceof SyntaxError; }
     check(failed, src);

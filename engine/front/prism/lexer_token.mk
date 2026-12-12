@@ -2,6 +2,25 @@
 // What: `Lexer.NextToken` and `Lexer.RescanTemplateTail`.
 // How: Handles hashbang comments at offset 0, template-tail rescanning after `}`, optional chaining `?.` decimal lookahead, and `/` disambiguation between division and RegExp literals.
 
+const SemicolonByte: u8 = 0x3B
+
+// ECMA-262 14.4 Empty Statement (sec-empty-statement)
+/// Check an eval String for only trivia and empty statements. Stop
+/// before scanning any expression. A lexical error, including an unfinished
+/// comment, leaves the regular parser responsible for diagnostics.
+export IsEmptyEval(a: &Arena, bytes: []u8, strict: bool): bool {
+    _ = ValidateSourceLen(Cast[u64](bytes.Len())) else { return false }
+    var lex := Lexer.NewBytes(a, bytes, false, strict) else { return false }
+    var goal := LexGoal.HashbangOrRegExp
+    for {
+        _ = lex.SkipTrivia(goal) else { return false }
+        if lex.pos == lex.src.Len() { return true }
+        if lex.src[lex.pos] != SemicolonByte { return false }
+        lex.pos += 1
+        goal = LexGoal.RegExp
+    }
+}
+
 /// Scans and returns the next ECMAScript token under lexical `goal`.
 // ECMA-262 12 Lexical Grammar (sec-ecmascript-language-lexical-grammar)
 export Lexer.NextToken(mut self, goal: LexGoal): LexResultError!Token {
@@ -73,7 +92,7 @@ export Lexer.NextToken(mut self, goal: LexGoal): LexResultError!Token {
         self.pos += 1
         return Token(kind: TokenKind.RBracket, flags: nl_flag, start: start_pos, len: 1, aux: 0)
     }
-    if b == 0x3B {
+    if b == SemicolonByte {
         self.pos += 1
         return Token(kind: TokenKind.Semicolon, flags: nl_flag, start: start_pos, len: 1, aux: 0)
     }
