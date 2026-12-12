@@ -6,7 +6,7 @@ import std.simd
 
 // Portable `"LUMA"` module-level bytecode cache envelope.
 //
-// Script `"LUMA"` (existing, bit-for-bit preserved):
+// Script LUMA header:
 //   0..4   magic "LUMA" (`LumaMagic = 0x414D_554C`)
 //   4..8   version `LumenFormatVersion`
 //   8..40  build_id (32B)
@@ -28,7 +28,7 @@ import std.simd
 //   88..   N normalized CodeRecord images + 4*N image lengths + atom table + module metadata + 32B BLAKE3 trailer
 
 /// Magic tag `"LUMA"` (little-endian u32: `0x414D_554C`).
-export const LumaMagic: u32 = MagicAtoms
+export const LumaMagic: u32 = 0x414D_554C
 
 /// Version word marking a module-level `"LUMA"` envelope carrying serialized `CompiledModule` metadata.
 export const LumaModuleVersion: u32 = (u32(1) << 16) | lumen.LumenFormatVersion
@@ -36,7 +36,7 @@ export const LumaModuleVersion: u32 = (u32(1) << 16) | lumen.LumenFormatVersion
 const OffModSecLen: int = 84
 const ModuleHeaderBytes: int = 88
 
-// Module metadata `flags` bits inside `mod_sec[4..8]` (backward-compatible v1 extension).
+// Module metadata `flags` bits inside `mod_sec[4..8]`.
 const LumaModFlagHasTla: u32 = 1 << 0
 const LumaModFlagHasVxts: u32 = 1 << 1
 const LumaModFlagsValidMask: u32 = LumaModFlagHasTla | LumaModFlagHasVxts
@@ -172,7 +172,7 @@ CheckLumaLayout(bytes: []u8, expected_build: ?&BuildId, expected_key: ?&Key): Lu
     var total := 0
     for i in 0..count {
         n := int(U32At(bytes, lens_at + 4 * i))
-        if n <= 0 || n > images - total {
+        if n < lumen.ImageCodeOffset || n > images - total {
             fail LumaError(kind: LumaErrorKind.CorruptPayload)
         }
         total += n
@@ -700,7 +700,7 @@ DecodeModuleMeta(
 
 /// Seals a module-level `"LUMA"` entry (88B header + normalized images + length table + atom table
 /// + serialized `CompiledModule` metadata + BLAKE3 trailer).
-export AtomEntryWriter[S, L].SealModule(
+export LumaWriter[S].SealModule(
     self,
     cm: &lumen.CompiledModule,
     key: &Key,
@@ -710,14 +710,14 @@ export AtomEntryWriter[S, L].SealModule(
 }
 
 /// Seals a module-level `"LUMA"` entry with an optional embedded `"VXTS"` v1 TypeSummary payload.
-export AtomEntryWriter[S, L].SealModuleWithVxts(
+export LumaWriter[S].SealModuleWithVxts(
     self,
     cm: &lumen.CompiledModule,
     key: &Key,
     build: &BuildId,
     vxts_bytes: []u8,
 ): (entry: ?[]u8, inner: S) from self {
-    AtomEntryWriter(inner, lookup, a, out, lens, ordinals, atoms) := self
+    LumaWriter(inner, lookup, a, out, lens, ordinals, atoms) := self
     root_ordinal := ordinals.Get(&cm.root_fn) else {
         return (entry: none, inner)
     }
@@ -725,7 +725,7 @@ export AtomEntryWriter[S, L].SealModuleWithVxts(
         return (entry: none, inner)
     }
     var ab := atoms
-    mod_sec := EncodeModuleMetaWithVxts(a, cm, lookup, mut ab, vxts_bytes) else {
+    mod_sec := EncodeModuleMetaWithVxts(a, cm, &lookup, mut ab, vxts_bytes) else {
         return (entry: none, inner)
     }
     atom_sec := ab.Encode(a) else {
@@ -766,97 +766,4 @@ export AtomEntryWriter[S, L].SealModuleWithVxts(
     trailer := hash.Blake3(buf[0..body])
     (mut buf[body..]).CopyFrom(&trailer)
     return (entry: some(buf[..]), inner)
-}
-
-/// Loads a portable script `"LUMA"` entry (optionally checking `expected_key`) into `sink` and
-/// re-interns all atoms through `interner`. Creates zero functions on any validation failure (`G1`/`SX19`).
-export LoadWithAtomsAnyKey[S: lumen.RecordSink, I: AtomInterner](
-    a: &Arena,
-    entry: []u8,
-    expected_key: ?&Key,
-    build: &BuildId,
-    sink: mut S,
-    interner: mut I,
-): lumen.LumenError!?u32 {
-    lay := CheckLumaLayout(entry, some(build), expected_key) else {
-        return none
-    }
-    if lay.is_module {
-        return none
-    }
-    remap := try DecodeAtomTable(a, entry[lay.atoms_at..lay.atoms_at + lay.atoms_len], interner) else {
-        return none
-    }
-    var recs := List[lumen.CodeRecord].New(a)
-    var at := lay.hdr_bytes
-    for i in 0..lay.count {
-        n := int(U32At(entry, lay.lens_at + 4 * i))
-        rec := lumen.ReadImage(a, entry[at..at + n]) else err {
-            match err {
-                OutOfMemory { fail OutOfMemory }
-                _ { return none }
-            }
-        }
-        if !CheckRecordOrdinals(&rec, remap.Len(), i) {
-            return none
-        }
-        try recs.Push(rec)
-        at += n
-    }
-    var made := try a.Slice[u32](lay.count)
-    for i in 0..lay.count {
-        ApplyRemap(mut recs.ItemsMut()[i], remap, made[..])
-        made[i] = try sink.Make(&recs.Items()[i])
-    }
-    return some(made[lay.root])
-}
-
-/// Loads a portable module `"LUMA"` entry (optionally checking `expected_key`) into `sink`,
-/// re-interning every atom through `interner` and returning the remapped `CompiledModule`.
-/// Validates every header field, BLAKE3 trailer, atom table, module metadata, and CodeRecord BEFORE
-/// emitting any function into `sink` (`G1`/`SX19`).
-export LoadModuleWithAtoms[S: lumen.RecordSink, I: AtomInterner](
-    a: &Arena,
-    entry: []u8,
-    expected_key: ?&Key,
-    build: &BuildId,
-    sink: mut S,
-    interner: mut I,
-): lumen.LumenError!?lumen.CompiledModule from a {
-    lay := CheckLumaLayout(entry, some(build), expected_key) else {
-        return none
-    }
-    if !lay.is_module {
-        return none
-    }
-    remap := try DecodeAtomTable(a, entry[lay.atoms_at..lay.atoms_at + lay.atoms_len], interner) else {
-        return none
-    }
-    var recs := List[lumen.CodeRecord].New(a)
-    var at := lay.hdr_bytes
-    for i in 0..lay.count {
-        n := int(U32At(entry, lay.lens_at + 4 * i))
-        rec := lumen.ReadImage(a, entry[at..at + n]) else err {
-            match err {
-                OutOfMemory { fail OutOfMemory }
-                _ { return none }
-            }
-        }
-        if !CheckRecordOrdinals(&rec, remap.Len(), i) {
-            return none
-        }
-        try recs.Push(rec)
-        at += n
-    }
-    // Decode module metadata before touching `sink` so any failure leaves `sink` untouched.
-    var cm := try DecodeModuleMeta(a, entry[lay.mod_at..lay.mod_at + lay.mod_len], remap, 0) else {
-        return none
-    }
-    var made := try a.Slice[u32](lay.count)
-    for i in 0..lay.count {
-        ApplyRemap(mut recs.ItemsMut()[i], remap, made[..])
-        made[i] = try sink.Make(&recs.Items()[i])
-    }
-    cm.root_fn = made[lay.root]
-    return some(cm)
 }

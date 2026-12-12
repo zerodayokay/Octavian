@@ -106,9 +106,21 @@ HasExtCI(name: str, ext: str): bool {
     return true
 }
 
+// Compute the fingerprint once at build time. A format bump or intrinsic
+// table resize also invalidates envelopes compiled without a source key.
+const CacheFingerprint: cache.BuildId = BuildFingerprint(EvalArena()) fuel 1_000_000
+
+BuildFingerprint(a: &Arena): cache.BuildId {
+    text := a.Fmt("octavian-luma-{format}-{intrinsics}", (
+        format: lumen.LumenFormatVersion,
+        intrinsics: realm.IntrinsicCount,
+    )).Must()
+    return hash.Blake3(text.AsBytes())
+}
+
 /// Returns the deterministic cache build fingerprint for this Octavian Lumen bytecode format.
 export DefaultCacheBuildId(): cache.BuildId {
-    return hash.Blake3("octavian-lumen-cache-v2-o05b".AsBytes())
+    return CacheFingerprint
 }
 
 /// Abstract bytecode cache store for `ScriptEvaluationWithCache` (zero `Io` below `octavian`, `CS5`).
@@ -349,11 +361,11 @@ export ScriptEvaluation(env: mut Env, code: &ScriptCode, a: &Arena, name: str, t
 
 /// Like `ScriptEvaluation`, backed by `bcache` (`MemoryBytecodeCache` or `HostBytecodeCache` disk hook):
 ///   - Computes `cache.KeyOf(source, kind, goal, opts, build_id)`.
-///   - On hit (classic JS/TS/TSX scripts): loads `"LUMA"` via `cache.LoadWithAtoms` (interning all atoms
+///   - On hit (classic JS/TS/TSX scripts): loads `"LUMA"` via `cache.LoadScript` (interning all atoms
 ///     into `env`'s atom table), verifies every record via `VerifyAndPublish` (never skipping verification,
 ///     LB7/SX19), and executes immediately without parsing or generating.
 ///   - On corrupt/rejected hit: invokes `bcache.OnCorrupt` and falls back transparently to source compilation.
-///   - On miss: parses, compiles via `cache.AtomEntryWriter`, verifies every record, and stores the sealed
+///   - On miss: parses, compiles via `cache.LumaWriter`, verifies every record, and stores the sealed
 ///     `"LUMA"` entry only after verification succeeds.
 export ScriptEvaluationWithCache[C: BytecodeCache](
     env: mut Env,
@@ -411,7 +423,7 @@ TryLoadVerifiedCache(
         caps: List[lumen.CaptureDesc].New(a),
     )
     var interner := EnvAtomInterner(s: mut *env.s, atoms: env.atoms)
-    root_opt := cache.LoadWithAtoms(a, entry, key, build_id, mut sink, mut interner) else err {
+    root_opt := cache.LoadScript(a, entry, some(key), build_id, mut sink, mut interner) else err {
         match err {
             OutOfMemory { fail OutOfMemory }
             _ { return none }
@@ -614,7 +626,7 @@ export ModuleEvaluation(env: mut Env, code: &ScriptCode, a: &Arena, name: str, t
     return try ModuleEvaluationWithId(env, code, a, name, text, 0)
 }
 
-// Parses, compiles through `AtomEntryWriter`, verifies, and stores into `bcache` only after LV1-LV15 pass.
+// Parses, compiles through `LumaWriter`, verifies, and stores into `bcache` only after LV1-LV15 pass.
 ParseCompileAndCache[C: BytecodeCache](
     env: mut Env,
     code: &ScriptCode,
@@ -637,7 +649,7 @@ ParseCompileAndCache[C: BytecodeCache](
         cap_end: List[u32].New(a),
         caps: List[lumen.CaptureDesc].New(a),
     )
-    var writer := try cache.AtomEntryWriter.New(a, inner_sink, &lookup)
+    var writer := try cache.LumaWriter.New(a, inner_sink, lookup)
     fn_index := lumen.GenerateScriptWith(a, &unit, mut writer, &map) else err {
         return match err {
             OutOfMemory { fail OutOfMemory }

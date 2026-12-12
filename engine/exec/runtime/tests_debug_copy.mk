@@ -2,7 +2,7 @@
 // UTF-16 line/col positions accurately, and prevent Break leakage into clean exports.
 // What: unit tests for DebugCopy, ResolveBreakLocation, ClusterDebugState, and exports.
 // How: compiles multi-byte and Wide/ExtraWide bytecode, sets/removes breakpoints, runs
-// FlushAll, and checks ExportCleanImage and BuildCleanCacheEntry.
+// FlushAll, and checks ExportCleanImage and ExportCleanRecords.
 
 import oct_front.lumen
 import oct_front.lumen.cache
@@ -192,7 +192,7 @@ test "debug location resolution maps ASCII and UTF-16 line/col across statement 
     Assert(active[Cast[int](pc3)] == lumen.PrefixExtraWide && active[Cast[int](pc3 + 1)] == ops.OpCode(ops.Op.Break))
 }
 
-test "debug copies block quickening under budget interim, skip flush-all (LB12), and exclude Break from images and LUMN cache (03 2.10)" (sys: &System) {
+test "debug copies block quickening under budget interim, skip flush-all (LB12), and exclude Break from images and LUMA cache (03 2.10)" (sys: &System) {
     var a := try Arena.New(sys.heap)
     defer a.Free()
 
@@ -269,14 +269,25 @@ test "debug copies block quickening under budget interim, skip flush-all (LB12),
     Assert(!cluster.HasQuickenedCopy(fn_b))
     Assert(cluster.StepOf(fn_b) == TierStep.Cold)
 
-    // Clean image export and LUMN cache entry build exclude Op.Break & quickened opcodes even with fn_a debugged.
+    // Clean image export and LUMA cache entry build exclude Op.Break & quickened opcodes even with fn_a debugged.
     clean_img_a := ExportCleanImage(&a, &ct, fn_a).Must()
     Assert(VerifyCleanCode(CodeSectionOf(clean_img_a).Must()))
     parse_opts := prism.ParseOptions.Default()
     key := cache.KeyOf("test".AsBytes(), prism.SourceKind.Script, prism.ParseGoal.ScriptGoal, &parse_opts, &[7; 32])
     var build_id: cache.BuildId = [9; 32]
-    entry := BuildCleanCacheEntry(&a, &ct, &[fn_a, fn_b], fn_b, &key, &build_id).Must()
-    Assert(VerifyCacheEntryClean(&a, entry, &key, &build_id))
+    lookup := cache.MapAtomLookup.New(&a)
+    sink := CleanVerifySink(next_idx: 0, saw_dirty: false)
+    var writer := cache.LumaWriter.New(&a, sink, lookup).Must()
+    root := ExportCleanRecords(&a, &ct, &[fn_a, fn_b], fn_b, mut writer).Must()
+    (entry: sealed, inner) := writer.Seal(root, &key, &build_id)
+    Assert(!inner.saw_dirty)
+    entry := sealed.Must()
+    header := cache.VerifyLumaWithBuild(entry, some(&build_id)).Must()
+    Assert(!header.is_module && header.magic == cache.LumaMagic)
+    var atoms := cache.AtomTableBuilder.New(&a)
+    var loaded := CleanVerifySink(next_idx: 0, saw_dirty: false)
+    loaded_root := cache.LoadScript(&a, entry, some(&key), &build_id, mut loaded, mut atoms).Must().Must()
+    Assert(loaded_root == root && loaded.next_idx == 2 && !loaded.saw_dirty)
 
     _ = ct.FreeImages(&cta)
     ct.ReleaseWithVerifyCap(cap)
@@ -284,4 +295,21 @@ test "debug copies block quickening under budget interim, skip flush-all (LB12),
     Assert(census.leaked_blocks == 0)
     pool.Close()
     Assert(ts.Teardown(mut res_tbl) == 0)
+}
+
+// RecordSink adapter used to verify loaded `LUMA` cache entries contain zero `Op.Break` / quickened opcodes.
+view struct CleanVerifySink {
+    next_idx: u32
+    saw_dirty: bool
+}
+
+impl lumen.RecordSink for CleanVerifySink {
+    Make(mut self, rec: &lumen.CodeRecord): lumen.LumenError!u32 {
+        if !VerifyCleanCode(rec.code.Items()) {
+            self.saw_dirty = true
+        }
+        idx := self.next_idx
+        self.next_idx += 1
+        return idx
+    }
 }

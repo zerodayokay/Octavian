@@ -7,7 +7,7 @@ import std.hash
 import std.simd
 
 // Tests for embedded `"VXTS"` v1 TypeSummary inside `"LUMA"` module envelopes,
-// offline `CompileToLumaWithTypeIndex` round-trip, backward compatibility, cache key invalidation,
+// offline `CompileToLumaWithTypeIndex` round-trip, optional type summaries, cache key invalidation,
 // and G1 panic-free validation of corrupt/truncated/oversized `"VXTS"` frames inside `"LUMA"`.
 
 ResealVxtsLuma(buf: mut []u8) {
@@ -51,12 +51,12 @@ test "LUMA embedded VXTS round-trip, ExtractLumaTypeSummary, CompileToLumaWithTy
     Assert(prism.ValidateVxtsBytes(vxts_order))
     Assert(prism.ValidateVxtsBytes(vxts_barrel))
 
-    // All DTO `"LUMA"` envelopes still pass VerifyLumaWithBuild and LoadModuleWithAtoms + LV1-LV15!
+    // All DTO `"LUMA"` envelopes still pass VerifyLumaWithBuild and LoadModule + LV1-LV15!
     hdr_ord := VerifyLumaWithBuild(luma_order, some(&b)).Must()
     Assert(hdr_ord.is_module && hdr_ord.function_count >= 1)
     var sess := TestSessionAtoms.New(a, 5000)
     var sink_ord := ImagesFrom(a, 100)
-    cm_ord := LoadModuleWithAtoms(a, luma_order, none, &b, mut sink_ord, mut sess).Must().Must()
+    cm_ord := LoadModule(a, luma_order, none, &b, mut sink_ord, mut sess).Must().Must()
     var v := verify.Verifier.New(a)
     lim_ord := verify.Limits(intrinsics: 64, runtime_fns: 0, messages: lumen.MessageCount, module_vars: cm_ord.module_var_count)
     for i in 0..sink_ord.recs.Len() {
@@ -88,7 +88,7 @@ test "LUMA embedded VXTS round-trip, ExtractLumaTypeSummary, CompileToLumaWithTy
     exp_b64 := prism.LowerTsSchemaToVxspBase64(a, inline_equiv, "CreateOrder").Must()
     var sess2 := TestSessionAtoms.New(a, 8000)
     var sink_route := ImagesFrom(a, 300)
-    cm_route := LoadModuleWithAtoms(a, luma_route, none, &b, mut sink_route, mut sess2).Must().Must()
+    cm_route := LoadModule(a, luma_route, none, &b, mut sink_route, mut sess2).Must().Must()
     lim_route := verify.Limits(intrinsics: 64, runtime_fns: 0, messages: lumen.MessageCount, module_vars: cm_route.module_var_count)
     for i in 0..sink_route.recs.Len() {
         verify.Verify(mut v, &sink_route.recs.Items()[i], &lim_route, &sink_route).Must()
@@ -102,7 +102,7 @@ test "LUMA embedded VXTS round-trip, ExtractLumaTypeSummary, CompileToLumaWithTy
     }
     Assert(found_b64)
 
-    // 3. Backward compatibility: `velox_schema_lowering == false` and script envelopes emit NO `"VXTS"`.
+    // 3. `velox_schema_lowering == false` and script envelopes emit NO `"VXTS"`.
     luma_off := CompileToLumaWithSchemaLowering(a, "src/dto/order.ts", order_src, true, jsx, false, &b, 64).Must()
     Assert(ExtractLumaTypeSummary(luma_off).Must().IsNone())
     luma_scr := CompileToLumaWithBuild(a, "s.js", "1 + 2;", false, jsx, &b, 64).Must()
