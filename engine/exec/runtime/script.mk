@@ -82,6 +82,16 @@ export SourceKindForName(name: str): (kind: prism.SourceKind, goal: prism.ParseG
     return (kind: prism.SourceKind.Script, goal: prism.ParseGoal.ScriptGoal)
 }
 
+/// Decodes imported file extensions with the same rules as top-level scripts.
+export ModuleKindForName(name: str): HostModuleKind {
+    if HasExtCI(name, ".json") { return HostModuleKind.Json }
+    return match SourceKindForName(name).kind {
+        .Tsx | .TsxModule { HostModuleKind.Tsx }
+        .TypeScript | .TypeScriptModule { HostModuleKind.Ts }
+        _ { HostModuleKind.Js }
+    }
+}
+
 // ASCII case-insensitive suffix check (`ext` is lowercase ASCII, e.g. `".tsx"`).
 HasExtCI(name: str, ext: str): bool {
     nb := name.AsBytes()

@@ -9,7 +9,7 @@ import oct_heap.word
 import oct_object.closure
 
 /// Reads UTF-8 bytes of JS string `s` into `a` (or returns none on OOM/non-string).
-ReadJsStringUtf8(env: mut Env, a: &Arena, s: word.Value): ?str from a {
+export ReadJsStringUtf8(env: mut Env, a: &Arena, s: word.Value): ?str from a {
     if !word.IsString(s) {
         return none
     }

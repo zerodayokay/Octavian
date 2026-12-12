@@ -62,6 +62,7 @@ module_attributes.js
 module_deadline.mjs
 module_link.js
 module_locations.mjs
+module_urls.mjs
 numeric_input.js
 object.js
 object_rest.js

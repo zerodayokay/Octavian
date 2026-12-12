@@ -99,6 +99,34 @@ def make_module(directory, count):
     return entry
 
 
+def make_graph(directory, count):
+    """Share dependencies through relative aliases and check single evaluation."""
+    folder = Path(directory)
+    routes = folder / "routes"
+    routes.mkdir()
+    entry = folder / "main.mjs"
+    (routes / "common.mjs").write_text(
+        'globalThis.loads = (globalThis.loads || 0) + 1;\n'
+        'export const increment = 1;\n', encoding="utf8")
+    imports = []
+    uses = []
+    for i in range(count):
+        name = f"generated-route-{i:05}.mjs"
+        dep = "./common.mjs" if i % 2 else "../routes/common.mjs"
+        (routes / name).write_text(
+            f'import {{increment}} from "{dep}";\n'
+            'globalThis.loads++;\n'
+            f'export const value = {i} + increment;\n', encoding="utf8")
+        imports.append(f'import {{value as v{i}}} from "./routes/{name}";\n')
+        uses.append(f"sum += v{i};\n")
+    entry.write_text(
+        "".join(imports) + "let sum = 0;\n" + "".join(uses) +
+        f'if (sum !== {count * (count + 1) // 2} || globalThis.loads !== {count + 1}) '
+        'throw new Error("unexpected module graph");\n'
+        'print(globalThis.loads, sum);\n', encoding="utf8")
+    return entry
+
+
 def measure(exe, case, config, requests=None, module=None):
     args = [f"--config={config}"]
     if case.startswith("embed-"):
@@ -155,6 +183,7 @@ if __name__ == "__main__":
     workloads.add_argument("--worker-suite", type=Path, help="use this pinned Test262 checkout")
     workloads.add_argument("--embed", action="store_true", help="compare two tests/bench/embed binaries")
     workloads.add_argument("--module-exports", type=int, help="benchmark a generated ES module of this width")
+    workloads.add_argument("--module-graph", type=int, help="benchmark this many imports with a shared dependency")
     parser.add_argument("--worker-count", type=int, default=32)
     args = parser.parse_args()
     if args.pairs < 2 or args.pairs % 2:
@@ -165,12 +194,14 @@ if __name__ == "__main__":
             parser.error("embedding workloads use the default engine configuration")
         for workload in ("source", "luma", "syntax"):
             print(json.dumps(compare(binaries, f"embed-{workload}", args.pairs, args.config)), flush=True)
-    elif args.module_exports is not None:
-        if not 1 <= args.module_exports <= 100_000:
-            parser.error("choose 1 to 100000 exports")
+    elif args.module_exports is not None or args.module_graph is not None:
+        generator, label, count = ((make_graph, "graph", args.module_graph) if args.module_graph is not None
+                                   else (make_module, "module", args.module_exports))
+        if not 1 <= count <= 100_000:
+            parser.error("choose 1 to 100000 imports or exports")
         with tempfile.TemporaryDirectory() as folder:
-            entry = make_module(folder, args.module_exports)
-            case = f"module-{args.module_exports}"
+            entry = generator(folder, count)
+            case = f"{label}-{count}"
             print(json.dumps(compare(binaries, case, args.pairs, args.config, module=entry)), flush=True)
     elif args.worker_suite:
         if args.worker_count < 1:

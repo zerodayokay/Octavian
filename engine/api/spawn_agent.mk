@@ -358,7 +358,7 @@ RunSpawnedAgentBody(
     jobs.AttachServicePipe(svc_pipe, id.cluster, id.slot, id.signifier, child_name)
     var trem := halo.TrustedRemembered.New(agent_a)
     defer trem.Close()
-    var fs_mod := FsModuleHost.New(sup.heap, "")
+    var fs_mod := FsModuleHost.New(sup.heap)
     defer fs_mod.Close()
 
     code := runtime.ScriptCode(cap: &verify_cap, store: &cta)

@@ -258,7 +258,6 @@ ExecuteEvalFullPayload(w: mut Inside, sess: mut SpawnAgentSession, fs_mod: &FsMo
     src_name := ReadStrBuf(w.a, bytes, mut off) else { "spawn.js" }
     src := ReadStrBuf(w.a, bytes, mut off) else { "" }
     inc_n := Cast[int](ReadU32Buf(bytes, mut off) else { 0 })
-    fs_mod.ResetRoot(src_name)
 
     var o := SpawnEvalOutcome(
         pass: false,
@@ -272,6 +271,11 @@ ExecuteEvalFullPayload(w: mut Inside, sess: mut SpawnAgentSession, fs_mod: &FsMo
         exit_reason: agents.ExitReason.Returned,
     )
 
+    if !fs_mod.ResetRoot(w.a, sess.io, src_name) {
+        o.error_type = "InternalError"
+        o.message = "cannot register module entry"
+        return o
+    }
     if !sess.BeginJob() {
         o.error_type = "Terminated"
         return o
@@ -310,7 +314,7 @@ ExecuteEvalFullPayload(w: mut Inside, sess: mut SpawnAgentSession, fs_mod: &FsMo
         w.ClearOutput()
     }
     ev := (if is_module {
-        w.EvalModule(src_name, src, 1)
+        w.EvalModule(src_name, src, FsEntryId)
     } else {
         w.Eval(src_name, src)
     }) else err {

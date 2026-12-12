@@ -442,8 +442,12 @@ export RunMode(sys: &System, cfg: &BinConfig, parsed: &ParsedArgs, opts: octavia
     if parsed.run.inspect || parsed.run.inspect_brk {
         return RunInspectMode(sys, &parsed.run, cluster, opts, name, src)
     }
-    var fs_mod := octavian.FsModuleHost.New(sys.heap, name)
+    var fs_mod := octavian.FsModuleHost.New(sys.heap)
     defer fs_mod.Close()
+    if !fs_mod.ResetRoot(sys.arena, sys.io, name) {
+        sys.PrintErr("octavian: cannot register module entry '{p}'\n", (p: name)) else {}
+        return ExitStatus.Usage
+    }
     job := RunJob(sys: sys, run: &parsed.run, cluster: cluster, name: name, src: src, gc_count: parsed.gc_count, status: atomic.Atomic[u32].New(StatusIndex(ExitStatus.Ok)))
     arg := RunScriptArg(job: &job, mod_hooks: fs_mod.Hooks())
     octavian.Run[&RunScriptArg](sys.arena, sys.io, opts, &arg, RunScriptBody) else {
@@ -538,9 +542,9 @@ RunScriptSteps(w: mut octavian.Inside, job: &RunJob): ExitStatus {
         }
         job.sys.Print("{t}", (t: text)) else {}
     }
-    is_mod := job.run.module_mode || job.name.EndsWith(".mjs") || job.name.EndsWith(".mts")
+    is_mod := job.run.module_mode || octavian.IsModuleEntry(job.name)
     _ = (if is_mod {
-        w.EvalModule(job.name, job.src, 1)
+        w.EvalModule(job.name, job.src, octavian.FsEntryId)
     } else {
         w.Eval(job.name, job.src)
     }) else err {
