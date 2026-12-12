@@ -9,9 +9,9 @@
 #     `oct_helios_rules --check`, and `tools/workspace/layout.py` drift check.
 #   - test-windows (windows-latest): full workspace `mk test ./...`, `oct_header
 #     check`, `oct_abitest`, `oct_cagetest` (`--self-test` & `--planted-fail`),
-#     `oct_fuzzdrive replay`, `oct_protosim sim`, and the 55/55 smoke suite.
+#     `oct_fuzzdrive replay`, `oct_protosim sim`, and the smoke suite.
 #   - test-linux (ubuntu-24.04): `mk check --all-targets`, core engine and
-#     shell `mk test`, `oct_perimeter`, `oct_fuzzdrive replay`, and the 55/55
+#     shell `mk test`, `oct_perimeter`, `oct_fuzzdrive replay`, and the full
 #     smoke suite.
 #
 # How: runs with a read-only token and no secrets, installing the signed, pinned
@@ -274,6 +274,9 @@ jobs:
             mk test -j 4 --timeout 180s $pkg
           }
 
+      - name: Check RegExp latency on the release profile
+        run: mk test -j 4 --release --strict --run "regex_step_limit aborts" ./engine/api
+
       - name: Verify C11 ABI header and standalone libraries
         run: |
           $ErrorActionPreference = 'Stop'
@@ -313,7 +316,7 @@ jobs:
           .\oct_fuzzdrive.exe replay
           .\oct_protosim.exe sim
 
-      - name: Run 55/55 smoke suite
+      - name: Run smoke suite
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
@@ -505,13 +508,16 @@ jobs:
             mk test -j 4 --timeout 180s "$pkg"
           done
 
+      - name: Check RegExp latency on the release profile
+        run: mk test -j 4 --release --strict --run "regex_step_limit aborts" ./engine/api
+
       - name: Unsafe perimeter and fuzz corpus replay
         run: |
           ./oct_perimeter
           ./oct_fuzzdrive check
           ./oct_fuzzdrive replay
 
-      - name: Run 55/55 smoke suite
+      - name: Run smoke suite
         run: |
           python3 -I -X utf8 - ./octavian <<'PY'
           import pathlib

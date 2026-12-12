@@ -176,7 +176,11 @@ ReviveChildren(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     }
     defer runtime.Release(env, c)
     // a. Let isArray be ? IsArray(value).
-    return if array.IsArray(env, t.Load(&*env.vs, WalkValue)) { ReviveElements(env, fp, t, &c) } else { ReviveEntries(env, fp, t, &c) }
+    is_array := array.IsArrayStatus(env, t.Load(&*env.vs, WalkValue))
+    if word.IsSentinel(is_array) {
+        return is_array
+    }
+    return if is_array == word.True { ReviveElements(env, fp, t, &c) } else { ReviveEntries(env, fp, t, &c) }
 }
 
 /// Step 5.b: the elements of the array value of level `t`, with children's temporaries `c`.

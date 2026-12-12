@@ -589,8 +589,8 @@ LastIndexOfSteps(env: mut runtime.Env, r: &Rooted): word.Value {
 
 // ECMA-262 6.1.4.2 StringLastIndexOf (sec-stringlastindexof)
 /// StringLastIndexOf(S, searchValue, fromIndex) over rooted S and searchValue `r`: the greatest unit index at or before
-/// `from` where searchValue occurs in S, or none. A clean search string's matches are found forward in place, the unit count carried along, so the
-/// scan is O(n) with no unit-to-byte table.
+/// `from` where searchValue occurs in S, or none. Reverse byte search sees the rightmost candidate first
+/// and only converts the winning offset back to UTF-16.
 LastIndexOf(env: mut runtime.Env, r: &Rooted, from: u64): ?u64 {
     // 1. Let len be the length of string. 2. Let searchLen be the length of searchValue.
     ts := TextsOf(env, r) else {
@@ -619,23 +619,28 @@ LastIndexOf(env: mut runtime.Env, r: &Rooted, from: u64): ?u64 {
     needle := cl.SpanBytes(nd.span) else {
         return none
     }
-    var best: ?u64 = none
-    var byte := 0
-    var unit: u64 = 0
-    for {
-        at := string.FindBytes(hay, needle, byte) else {
+    if needle.Len() == 0 || needle.Len() > hay.Len() {
+        return none
+    }
+    var end := hay.Len() - needle.Len() + 1
+    if top < last {
+        boundary := LocateUnit(&hs, hay, top)
+        // LocateUnit advances to the next sequence for a low surrogate. That
+        // next sequence lies above the bound and must be excluded.
+        bound := if boundary.skipped == 0 { boundary.byte + 1 } else { boundary.byte }
+        if bound < end {
+            end = bound
+        }
+    }
+    for end > 0 {
+        at := simd.LastIndexByte(hay[0..end], needle[0]) else {
             break
         }
-        unit = if hs.ascii { Cast[u64](at) } else { unit + UnitsIn(hay, byte, at) }
-        if unit > top {
-            break
+        if needle.Len() == 1 || simd.Equal(hay[at..at + needle.Len()], needle) {
+            return some(if hs.ascii { Cast[u64](at) } else { Cast[u64](simd.Utf16LenBytes(hay[0..at])) })
         }
-        best = some(unit)
-        // Resume after the match's first sequence: one unit, or a pair's two.
-        seq := Cast[int](string.SeqLen(hay[at]))
-        unit += if seq == 4 { 2 } else { 1 }
-        byte = at + seq
+        end = at
     }
     // 5. Return not-found.
-    return best
+    return none
 }

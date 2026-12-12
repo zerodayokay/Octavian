@@ -27,7 +27,8 @@ export Layer(): int {
 /// Byte offset of the backing table / iterator state `ref32` inside an `InstanceMap` or `InstanceSet` cell (word 2 low).
 const OffTableRef: u64 = 16
 
-/// Byte offset of the 32-bit raw auxiliary half inside an `InstanceMap` or `InstanceSet` cell (word 2 high).
+/// Word 2 high is raw. Collections remember their live count at the last
+/// clear here for reuse decisions. Iterators leave it zero.
 const OffAux32: u64 = 20
 
 /// Byte offset of the 64-bit discriminator tag inside an `InstanceMap` or `InstanceSet` cell (word 3 raw).

@@ -127,6 +127,13 @@ SearchBody(env: mut runtime.Env, ck: mut string.Checks) {
     ck.That(NumIs(CallNative(env, NLastIndexOf, m, &[ab]), 7.0))
     ck.That(NumIs(CallNative(env, NLastIndexOf, m, &[ab, word.BoxInt32(6)]), 3.0))
     ck.That(NumIs(CallNative(env, NLastIndexOf, m, &[ab, word.BoxInt32(-5)]), 0.0))
+    // A bound on the low surrogate of 😀 includes its high half but not the next "ab".
+    ck.That(NumIs(CallNative(env, NLastIndexOf, m, &[Str(env, "😀"), word.BoxInt32(6)]), 5.0))
+    ck.That(NumIs(CallNative(env, NLastIndexOf, m, &[Str(env, "a"), word.BoxInt32(6)]), 3.0))
+    ck.That(NumIs(CallNative(env, NLastIndexOf, m, &[Str(env, "😀"), word.BoxInt32(4)]), -1.0))
+    ck.That(NumIs(CallNative(env, NLastIndexOf, Str(env, "aaaa"), &[Str(env, "aa"), word.BoxInt32(1)]), 1.0))
+    ck.That(NumIs(CallNative(env, NLastIndexOf, Str(env, "ababaca"), &[Str(env, "aba")]), 2.0))
+    ck.That(NumIs(CallNative(env, NLastIndexOf, Str(env, "abc"), &[Str(env, "雨雨")]), -1.0))
     // A lone high surrogate matches the first half of the pair at unit 5.
     hi := CallNative(env, NFromCharCode, word.Undefined, &[word.BoxInt32(0xD83D)])
     ck.That(NumIs(CallNative(env, NIndexOf, m, &[hi]), 5.0))

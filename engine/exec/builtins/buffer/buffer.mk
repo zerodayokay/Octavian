@@ -1,3 +1,7 @@
+// Why: ArrayBuffer and DataView operations need checked access to several backing stores.
+// What: Cell metadata, scalar conversions, shared reads and writes, and bulk byte copies.
+// How: Check agent-local byte spans in chunks and route shared data through shared_mem.
+
 // The ArrayBuffer and DataView family of builtins (13-builtins.md section 12; ECMA-262 25.1, 25.3):
 // ArrayBuffer(length, options), ArrayBuffer.isView, ArrayBuffer.prototype.{byteLength, detached,
 // maxByteLength, resizable, resize, slice, transfer, transferToFixedLength}, and DataView with all
@@ -659,38 +663,38 @@ export CopyBufferBytes(env: &runtime.Env, dst_buf: u32, dst_off: u64, src_buf: u
     }
     dst_size := BufferStoreSize(env, dst_store)
     src_size := BufferStoreSize(env, src_store)
-    var i: u64 = 0
-    // Fast word-aligned path when source and destination offsets share alignment modulo 4.
-    if (dst_off & 3) == (src_off & 3) {
-        for i < count && ((dst_off +% i) & 3) != 0 {
-            b := ReadByte(env, src_store, src_size, src_off +% i)
-            if !WriteByte(env, dst_store, dst_size, dst_off +% i, b) {
-                return word.Exc
-            }
-            i = i +% 1
-        }
-        var words: u64 = 0
-        for i +% 4 <= count {
-            if (words & PollMask) == PollMask && runtime.TermPending(env) {
-                return word.Term
-            }
-            w := env.s.bt.CellLoadRef32(env.s.c, src_store, src_size, elements.StoreHeaderBytes +% src_off +% i)
-            if !env.s.bt.CellStoreRef32(env.s.c, dst_store, dst_size, elements.StoreHeaderBytes +% dst_off +% i, w) {
-                return word.Exc
-            }
-            i = i +% 4
-            words = words +% 1
-        }
+    return MoveHeapBytes(env, dst_store, dst_size, dst_off, src_store, src_size, src_off, count)
+}
+
+/// Copy untraced payload bytes in checked chunks. Choose direction across chunks as well
+/// as within each move, so an overlapping set or copyWithin never clobbers unread bytes.
+MoveHeapBytes(
+    env: &runtime.Env,
+    dst: u32,
+    dst_size: u64,
+    dst_off: u64,
+    src: u32,
+    src_size: u64,
+    src_off: u64,
+    count: u64,
+): word.Value {
+    if dst_off > dst_size || count > dst_size -% dst_off || src_off > src_size || count > src_size -% src_off {
+        return word.Exc
     }
-    for i < count {
-        if (i & PollMask) == PollMask && runtime.TermPending(env) {
+    backward := dst == src && dst_off > src_off && dst_off -% src_off < count
+    var done: u64 = 0
+    for done < count {
+        rem := count -% done
+        step := if rem > PollMask { PollMask +% 1 } else { rem }
+        if step > PollMask && runtime.TermPending(env) {
             return word.Term
         }
-        b := ReadByte(env, src_store, src_size, src_off +% i)
-        if !WriteByte(env, dst_store, dst_size, dst_off +% i, b) {
+        off := if backward { rem -% step } else { done }
+        if !env.s.bt.MoveBufferBytes(env.s.c, dst, dst_size, elements.StoreHeaderBytes +% dst_off +% off,
+            src, src_size, elements.StoreHeaderBytes +% src_off +% off, step) {
             return word.Exc
         }
-        i = i +% 1
+        done = done +% step
     }
     return word.True
 }

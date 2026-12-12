@@ -8,12 +8,12 @@
 #     section).
 #   - build-windows (windows-latest): builds `--release` `octavian.exe`,
 #     `octavianjs.dll` (+ `octavianjs.lib`), and `octavianjs_static.lib`,
-#     verifies the 55/55 smoke suite, and packages
+#     verifies the smoke suite, and packages
 #     `octavian-<version>-x86_64-windows.zip` with `octavian.h`, `LICENSE`, and
 #     `CHANGELOG.md`.
 #   - build-linux (ubuntu-24.04): builds `--release` `octavian`,
 #     `liboctavianjs.so` (+ SONAME `liboctavianjs.so.1`), and
-#     `liboctavianjs_static.a`, verifies the 55/55 smoke suite, and packages
+#     `liboctavianjs_static.a`, verifies the smoke suite, and packages
 #     `octavian-<version>-x86_64-linux.tar.gz` with `octavian.h`, `LICENSE`,
 #     and `CHANGELOG.md`.
 #   - checksums: verifies each archive against its builder job's SHA-256 output
@@ -176,7 +176,10 @@ jobs:
           mk build -j 4 --release ./engine/capi
           .\octavian.exe --version
 
-      - name: Verify 55/55 smoke suite on release binary
+      - name: Check RegExp latency on the release profile
+        run: mk test -j 4 --release --strict --run "regex_step_limit aborts" ./engine/api
+
+      - name: Verify smoke suite on release binary
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
@@ -352,7 +355,10 @@ jobs:
           mk build -j 4 --release ./engine/capi
           ./octavian --version
 
-      - name: Verify 55/55 smoke suite on release binary
+      - name: Check RegExp latency on the release profile
+        run: mk test -j 4 --release --strict --run "regex_step_limit aborts" ./engine/api
+
+      - name: Verify smoke suite on release binary
         run: |
           python3 -I -X utf8 - ./octavian <<'PY'
           import pathlib

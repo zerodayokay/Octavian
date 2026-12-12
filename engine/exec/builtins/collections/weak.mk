@@ -49,6 +49,15 @@ export CanBeHeldWeakly(env: &runtime.Env, v: word.Value): bool {
     return symbol.CanBeHeldWeakly(env.s.Cells(), v)
 }
 
+/// Hash an existing weak key without allocating. A missing identity hash on
+/// an object is a definitive miss. The caller checks CanBeHeldWeakly first.
+WeakLookupHash(env: &runtime.Env, k: word.Value): ?u32 {
+    if word.IsObject(k) {
+        return ExistingIdentityHash(env, word.RefIndex(k))
+    }
+    return some(symbol.KeyHash(env.s.Cells(), word.RefIndex(k)))
+}
+
 /// Returns the stable 32-bit identity/key hash of the weakly holdable value in `t[key_slot]`, or `none` on OOM.
 WeakKeyHash(env: mut runtime.Env, t: &runtime.Temps, key_slot: u64): ?u32 {
     k := t.Load(&*env.vs, key_slot)
@@ -390,25 +399,24 @@ WeakGrowTable(env: mut runtime.Env, temps: &runtime.Temps, col_slot: u64, new_ec
 }
 
 /// Looks up `temps[key_slot]` in `temps[col_slot]`, returning `(found, val, ok)`.
-/// Returns `(false, Undefined, true)` with zero allocation when `!CanBeHeldWeakly(key)` or the table is empty.
+/// Lookup never allocates or installs identity hashes.
 WeakFind(env: mut runtime.Env, temps: &runtime.Temps, col_slot: u64, key_slot: u64, stride: u32): (found: bool, val: word.Value, ok: bool) {
-    if !CanBeHeldWeakly(&*env, temps.Load(&*env.vs, key_slot)) {
+    key := temps.Load(&*env.vs, key_slot)
+    if !CanBeHeldWeakly(&*env, key) {
         return (found: false, val: word.Undefined, ok: true)
     }
     tbl0 := WeakTableRef(&*env, word.RefIndex(temps.Load(&*env.vs, col_slot)))
     if tbl0 == 0 {
         return (found: false, val: word.Undefined, ok: true)
     }
-    tv0 := WeakViewTable(&*env, tbl0, stride)
-    if tv0.ecap == 0 || WeakTableLive(&*env, &tv0) == 0 {
+    tv := WeakViewTable(&*env, tbl0, stride)
+    if tv.ecap == 0 || WeakTableLive(&*env, &tv) == 0 {
         return (found: false, val: word.Undefined, ok: true)
     }
-    key_hash := WeakKeyHash(env, temps, key_slot) else {
-        return (found: false, val: word.Undefined, ok: false)
+    key_hash := WeakLookupHash(&*env, key) else {
+        return (found: false, val: word.Undefined, ok: true)
     }
-    tbl_idx := WeakTableRef(&*env, word.RefIndex(temps.Load(&*env.vs, col_slot)))
-    tv := WeakViewTable(&*env, tbl_idx, stride)
-    i := WeakProbeTable(&*env, &tv, temps.Load(&*env.vs, key_slot), key_hash).entry else {
+    i := WeakProbeTable(&*env, &tv, key, key_hash).entry else {
         return (found: false, val: word.Undefined, ok: true)
     }
     val := if stride == WStrideMap { WeakEntryVal(&*env, &tv, i) } else { word.Undefined }
@@ -490,23 +498,22 @@ WeakPut(env: mut runtime.Env, temps: &runtime.Temps, col_slot: u64, key_slot: u6
 
 /// Deletes `temps[key_slot]` from `temps[col_slot]`, returning `some(deleted)` or `none` on fault.
 WeakDelete(env: mut runtime.Env, temps: &runtime.Temps, col_slot: u64, key_slot: u64, stride: u32): ?bool {
-    if !CanBeHeldWeakly(&*env, temps.Load(&*env.vs, key_slot)) {
+    key := temps.Load(&*env.vs, key_slot)
+    if !CanBeHeldWeakly(&*env, key) {
         return some(false)
     }
     tbl0 := WeakTableRef(&*env, word.RefIndex(temps.Load(&*env.vs, col_slot)))
     if tbl0 == 0 {
         return some(false)
     }
-    tv0 := WeakViewTable(&*env, tbl0, stride)
-    if tv0.ecap == 0 || WeakTableLive(&*env, &tv0) == 0 {
+    tv := WeakViewTable(&*env, tbl0, stride)
+    if tv.ecap == 0 || WeakTableLive(&*env, &tv) == 0 {
         return some(false)
     }
-    key_hash := WeakKeyHash(env, temps, key_slot) else {
-        return none
+    key_hash := WeakLookupHash(&*env, key) else {
+        return some(false)
     }
-    tbl_idx := WeakTableRef(&*env, word.RefIndex(temps.Load(&*env.vs, col_slot)))
-    tv := WeakViewTable(&*env, tbl_idx, stride)
-    pr := WeakProbeTable(&*env, &tv, temps.Load(&*env.vs, key_slot), key_hash)
+    pr := WeakProbeTable(&*env, &tv, key, key_hash)
     i := pr.entry else {
         return some(false)
     }

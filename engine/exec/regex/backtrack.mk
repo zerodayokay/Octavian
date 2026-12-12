@@ -166,14 +166,19 @@ Backtracker.Enter(mut self, p: &Program) {
 
 /// Steps the search on until it ends or polls. `b` is the subject's bytes, read again after every poll.
 export Backtracker.Run(mut self, p: &Program, b: []u8): OutOfMemory!Status {
+    return try self.RunUntil(p, b, self.steps +% PollSteps)
+}
+
+// The stop value is computed once per batch, including on resume after a moving collection.
+Backtracker.RunUntil(mut self, p: &Program, b: []u8, stop: u64): OutOfMemory!Status {
     for !self.finished {
         if self.phase != PhaseNone {
             self.ScanStep(p, b)
         } else {
-            try self.Step(p, b)
+            try self.Step(p, b, stop)
         }
         self.steps += 1
-        if !self.finished && self.steps & (PollSteps - 1) == 0 {
+        if !self.finished && self.steps == stop {
             return Status.Poll
         }
     }
@@ -213,7 +218,7 @@ Backtracker.ScanStep(mut self, p: &Program, b: []u8) {
 }
 
 /// Executes the instruction at `pc` (one step): a flat dispatch on its opcode.
-Backtracker.Step(mut self, p: &Program, b: []u8): OutOfMemory!void {
+Backtracker.Step(mut self, p: &Program, b: []u8, stop: u64): OutOfMemory!void {
     ins := p.insts[Cast[int](self.pc)]
     op := ins.op
     if op == OpChar || op == OpSet {
@@ -234,7 +239,7 @@ Backtracker.Step(mut self, p: &Program, b: []u8): OutOfMemory!void {
     } else if op == OpString {
         self.pc = if self.StringHere(p, b, ins) { ins.y } else { FailPc }
     } else if op == OpStar {
-        self.Star(p, b, ins)
+        self.Star(p, b, ins, stop)
         info := Cast[int](ins.x)
         if !self.star_live && self.pc != FailPc && self.star_n > Cast[u64](p.pool[info + StarMin]) {
             possessive := p.pool[info + StarOp] != u32(OpChar) && p.IsPossessiveStarSet(p.pool[info + StarVal], ins.y)
@@ -428,7 +433,7 @@ Backtracker.StringHere(mut self, p: &Program, b: []u8, ins: Inst): bool {
 /// An `OpStar` (greedy, forward): takes units while they match and max allows, one step each; a poll keeps the count
 /// (`star_live`) and the instruction runs on when `Run` is called again. Leaves `pc` at the next instruction, or at
 /// `FailPc` when fewer than min matched.
-Backtracker.Star(mut self, p: &Program, b: []u8, ins: Inst) {
+Backtracker.Star(mut self, p: &Program, b: []u8, ins: Inst, stop: u64) {
     info := Cast[int](ins.x)
     is_char := u32(OpChar) == p.pool[info + StarOp]
     val := p.pool[info + StarVal]
@@ -447,7 +452,7 @@ Backtracker.Star(mut self, p: &Program, b: []u8, ins: Inst) {
         self.loc = r.next
         self.star_n += 1
         self.steps += 1
-        if self.steps & (PollSteps - 1) == 0 {
+        if self.steps == stop {
             // Poll inside the repetition: `Run` returns, and this instruction resumes with the count kept.
             self.star_live = true
             self.steps -= 1

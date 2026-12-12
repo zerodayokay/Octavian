@@ -292,6 +292,9 @@ export StringProtoReplaceAll(env: mut runtime.Env, fp: u64): word.Value {
             return rv
         }
         t.Store(mut *env.vs, SMArg1, rv)
+        if result := TryLiteralReplaceAll(env, &t) {
+            return result
+        }
     }
     // 7-13. Find all match positions using SIMD StringIndexOfWords.
     var search_len: u64 = 0

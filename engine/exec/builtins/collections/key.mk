@@ -73,6 +73,38 @@ NextIdentityHash(env: mut runtime.Env): u32 {
     return h
 }
 
+/// Public objects without an overflow store use their existing stable identity.
+PublicObjectHash(env: &runtime.Env, obj_idx: u32): u32 {
+    h16 := env.s.bt.CellLoadAux16(env.s.c, obj_idx, cage.ObjectHeaderBytes)
+    return hash.MixU32(if h16 != 0 { u32(h16) } else { obj_idx }, env.s.secret)
+}
+
+/// Inserting a private object always installs a non-zero hash in its overflow
+/// store. Without one it cannot be present, even if the object has properties.
+/// A miss must not allocate storage on a key which may outlive the collection.
+ExistingIdentityHash(env: &runtime.Env, obj_idx: u32): ?u32 {
+    ov := env.s.bt.CellLoadRef32(env.s.c, obj_idx, cage.ObjectHeaderBytes, cage.OffOverflow)
+    if ov != 0 {
+        existing := env.s.bt.CellLoadRef32(env.s.c, ov, cell.OverflowHeaderBytes, cell.OffOverflowHash)
+        return if existing != 0 { some(existing) } else { none }
+    }
+    if (env.s.bt.CellLoadGc(env.s.c, obj_idx, cage.ObjectHeaderBytes) & cage.GcPublic) != 0 {
+        return some(PublicObjectHash(env, obj_idx))
+    }
+    return none
+}
+
+/// Distinguish a never-inserted object (no hash, successful miss) from
+/// allocation failure while flattening a string key (no hash, fault pending).
+LookupKeyHash(env: mut runtime.Env, t: &runtime.Temps, key_slot: u64): (key_hash: ?u32, ok: bool) {
+    key := t.Load(&*env.vs, key_slot)
+    if word.IsObject(key) {
+        return (key_hash: ExistingIdentityHash(&*env, word.RefIndex(key)), ok: true)
+    }
+    key_hash := PrepareKey(env, t, key_slot)
+    return (key_hash: key_hash, ok: key_hash.IsSome())
+}
+
 /// Returns the stable 32-bit identity hash of the Object in `obj_slot` of `t`.
 ObjectIdentityHash(env: mut runtime.Env, t: &runtime.Temps, obj_slot: u64): ?u32 {
     obj_idx := word.RefIndex(t.Load(&*env.vs, obj_slot))
@@ -97,8 +129,7 @@ ObjectIdentityHash(env: mut runtime.Env, t: &runtime.Temps, obj_slot: u64): ?u32
         return some(h32)
     }
     if (gc & cage.GcPublic) != 0 {
-        h16 := env.s.bt.CellLoadAux16(env.s.c, obj_idx, cage.ObjectHeaderBytes)
-        return some(if h16 != 0 { hash.MixU32(u32(h16), env.s.secret) } else { hash.MixU32(obj_idx, env.s.secret) })
+        return some(PublicObjectHash(&*env, obj_idx))
     }
     h32 := NextIdentityHash(env)
     var h := runtime.HeapOf(mut *env.s)
