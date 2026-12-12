@@ -185,6 +185,8 @@ export PromiseInternalNative(env: mut Env, fp: u64): word.Value {
         KindAsyncFromSyncReturn { AsyncFromSyncMethodNative(env, fp, true) }
         KindAsyncFromSyncThrow { AsyncFromSyncMethodNative(env, fp, false) }
         KindAsyncFromSyncUnwrap { AsyncFromSyncUnwrapNative(env, fp) }
+        KindAsyncFromSyncClose { AsyncFromSyncCloseNative(env, fp) }
+        KindAsyncIteratorDispose { AsyncIteratorDisposeNative(env, fp) }
         KindAsyncDisposeFulfill { AsyncDisposeContinuationNative(env, fp, false) }
         KindAsyncDisposeReject { AsyncDisposeContinuationNative(env, fp, true) }
         KindGenNext { GenProtoMethodNative(env, fp, lumen.ResumeNext) }

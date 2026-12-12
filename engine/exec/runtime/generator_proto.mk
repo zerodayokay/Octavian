@@ -294,17 +294,27 @@ GetAsyncGeneratorProtos(env: mut Env): word.Value {
         return Fault(env, err)
     }
     t.Store(mut *env.vs, 0, aip)
-    if env.names.async_iterator != 0 {
-        ait_fn := NewPromiseFunction(env, KindReturnThis, 0, 1, &t, 4)
-        if word.IsSentinel(ait_fn) {
-            return ait_fn
+    for method in [
+        (symbol: env.names.async_iterator, kind: KindReturnThis, name: "[Symbol.asyncIterator]"),
+        (symbol: env.names.async_dispose, kind: KindAsyncIteratorDispose, name: "[Symbol.asyncDispose]"),
+    ] {
+        if method.symbol == 0 {
+            continue
         }
-        t.Store(mut *env.vs, 4, ait_fn)
-        aname := EvalAtom(env, "[Symbol.asyncIterator]")
-        if !word.IsSentinel(aname) {
-            _ = SetFunctionNameIn(env, t.Load(&*env.vs, 4), aname, lumen.NamePrefixNone)
+        f := NewPromiseFunction(env, method.kind, 0, 1, &t, 4)
+        if word.IsSentinel(f) {
+            return f
         }
-        r := DefineDataSymProp(env, &t, 0, env.names.async_iterator, t.Load(&*env.vs, 4), shape.AttrWritable | shape.AttrConfigurable)
+        t.Store(mut *env.vs, 4, f)
+        name := EvalAtom(env, method.name)
+        if word.IsSentinel(name) {
+            return name
+        }
+        named := SetFunctionNameIn(env, t.Load(&*env.vs, 4), name, lumen.NamePrefixNone)
+        if word.IsSentinel(named) {
+            return named
+        }
+        r := DefineDataSymProp(env, &t, 0, method.symbol, t.Load(&*env.vs, 4), shape.AttrWritable | shape.AttrConfigurable)
         if word.IsSentinel(r) {
             return r
         }
