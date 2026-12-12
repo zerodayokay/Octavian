@@ -142,7 +142,7 @@ HeliosRecordHasImplicitFrameOp(code: &trusted.CodeTable, rec: &lumen.CodeRecord,
                     ops.Op.GetSuper | ops.Op.SetSuper | ops.Op.GetSuperKeyed | ops.Op.SetSuperKeyed |
                     ops.Op.SuperCall | ops.Op.SuperCallSpread |
                     ops.Op.CallEval | ops.Op.CallEvalSpread |
-                    ops.Op.GetIterator | ops.Op.GetAsyncIterator | ops.Op.IterNext | ops.Op.IterClose | ops.Op.IterCloseQuiet |
+                    ops.Op.GetAsyncIterator |
                     ops.Op.ForInPrepare | ops.Op.ForInNext |
                     ops.Op.SpreadInto | ops.Op.CopyDataProps | ops.Op.AddDisposable | ops.Op.DisposeResources |
                     ops.Op.Yield | ops.Op.YieldResult | ops.Op.CheckIterResult | ops.Op.Await | ops.Op.GenStart | ops.Op.AsyncReturn | ops.Op.AsyncThrow |
@@ -305,7 +305,7 @@ LiveTierState.TierUpAndInstallHelios(
         .Normal | .Arrow | .Method | .Getter | .Setter | .BaseCtor | .DerivedCtor | .FieldInit | .StaticBlock | .Script | .Eval { true }
         _ { false }
     }
-    if !is_sync || record.suspends.Len() != 0 || record.handlers.Len() != 0 ||
+    if !is_sync || record.suspends.Len() != 0 || !HeliosIteratorHandlers(&record) ||
         HeliosRecordHasImplicitFrameOp(&*env.code, &record, 0) {
         fail helios_ir.UnsupportedError()
     }
@@ -395,7 +395,7 @@ LiveTierState.TierUpAndInstallHeliosOsr(
         .Normal | .Arrow | .Method | .Getter | .Setter | .BaseCtor | .DerivedCtor | .FieldInit | .StaticBlock | .Script | .Eval { true }
         _ { false }
     }
-    if !is_sync || record.suspends.Len() != 0 || record.handlers.Len() != 0 ||
+    if !is_sync || record.suspends.Len() != 0 || !HeliosIteratorHandlers(&record) ||
         HeliosRecordHasImplicitFrameOp(&*env.code, &record, 0) {
         fail helios_ir.UnsupportedError()
     }
@@ -914,4 +914,27 @@ LiveTierState.InstallHeliosArtifact(
         _ = code.FreeEntry(range.code_index)
         fail layout.CompileError(kind: layout.CompileErrorKind.Limit)
     }
+}
+
+// The implicit finally block emitted by the synchronous for-of and
+// destructuring lowerings only closes a live iterator and rethrows.
+// More complex user handlers can contain completion switches, eval
+// and suspend edges that are outside the scope of this lowering.
+HeliosIteratorHandlers(rec: &lumen.CodeRecord): bool {
+    code := rec.code.Items()
+    for h in rec.handlers.Items() {
+        if h.kind != lumen.HandlerKind.Finally { return false }
+        pending := lumen.DecodeInstruction(code, h.handler_pc) else { return false }
+        skip := lumen.DecodeInstruction(code, pending.pc +% pending.len) else { return false }
+        close := lumen.DecodeInstruction(code, skip.pc +% skip.len) else { return false }
+        raise := lumen.DecodeInstruction(code, close.pc +% close.len) else { return false }
+        if pending.op != ops.Op.GetPending || skip.op != ops.Op.JmpTrue ||
+            close.op != ops.Op.IterCloseQuiet || raise.op != ops.Op.ReThrow ||
+            skip.pc +% Trunc[u32](skip.operands[1].val) != raise.pc ||
+            skip.operands[0].val != close.operands[0].val + 2 ||
+            pending.operands[1].val != raise.operands[0].val {
+            return false
+        }
+    }
+    return true
 }

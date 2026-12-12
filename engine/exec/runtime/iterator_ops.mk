@@ -304,48 +304,55 @@ IterCloseAt(env: mut Env, fp: u64, x: &Exited, quiet: bool): Resume {
     }
     iter := env.vs.ReadReg(fp, rec)
     env.vs.WriteReg(fp, rec +% 2, word.True)
+    result := CloseIteratorValue(env, iter, quiet)
+    return Resume(fp: fp, pc: if word.IsSentinel(result) { x.ins.pc } else { x.next }, raise: result)
+}
+
+/// Close a live record whose caller has already set its done bit. A quiet
+/// close preserves the outer exception and still propagates termination.
+export CloseIteratorValue(env: mut Env, iter: word.Value, quiet: bool): word.Value {
     if !word.IsObject(iter) {
-        return Resume(fp: fp, pc: x.next, raise: word.Undefined)
+        return word.Undefined
     }
     // Temps: 0=iter, 1=err, 2=ret_fn.
     t := ReserveTopWith(env, &[iter, word.Undefined, word.Undefined]) else {
         if quiet {
             env.s.agent_cx.pending = word.Undefined
-            return Resume(fp: fp, pc: x.next, raise: word.Undefined)
+            return word.Undefined
         }
-        return Resume(fp: fp, pc: x.ins.pc, raise: word.Exc)
+        return word.Exc
     }
     defer Release(env, t)
     if !quiet {
         r := IteratorClose(env, &t, 0, 1, 2, false, word.Undefined)
         if word.IsSentinel(r) {
-            return Resume(fp: fp, pc: x.ins.pc, raise: r)
+            return r
         }
-        return Resume(fp: fp, pc: x.next, raise: word.Undefined)
+        return word.Undefined
     }
     // Quiet close: run .return if present & callable, swallow any JS error (keep only Term).
     ret_atom := env.names.iter_return
     ret_fn := GenericGetNamed(env, t.Load(&*env.vs, 0), ret_atom)
     if word.IsSentinel(ret_fn) {
         if ret_fn == word.Term {
-            return Resume(fp: fp, pc: x.ins.pc, raise: word.Term)
+            return word.Term
         }
         env.s.agent_cx.pending = word.Undefined
-        return Resume(fp: fp, pc: x.next, raise: word.Undefined)
+        return word.Undefined
     }
     if word.IsUndefinedOrNull(ret_fn) {
-        return Resume(fp: fp, pc: x.next, raise: word.Undefined)
+        return word.Undefined
     }
     t.Store(mut *env.vs, 2, ret_fn)
     if !IsCallable(env, t.Load(&*env.vs, 2)) {
-        return Resume(fp: fp, pc: x.next, raise: word.Undefined)
+        return word.Undefined
     }
     inner := Call0(env, t.Load(&*env.vs, 2), t.Load(&*env.vs, 0))
     if inner == word.Term {
-        return Resume(fp: fp, pc: x.ins.pc, raise: word.Term)
+        return word.Term
     }
     if word.IsSentinel(inner) {
         env.s.agent_cx.pending = word.Undefined
     }
-    return Resume(fp: fp, pc: x.next, raise: word.Undefined)
+    return word.Undefined
 }

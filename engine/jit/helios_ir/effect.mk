@@ -61,6 +61,8 @@ export const CallMayRunScript: u8 = 1 << 2
 export const CallMayBreakAssumption: u8 = 1 << 3
 /// Every call flag: the generic `Otherwise` call of 12 5.7, or a call nothing is known of.
 export const CallAll: u8 = CallMayCollect | CallMayThrow | CallMayRunScript | CallMayBreakAssumption
+/// The call's EXC branch enters a local handler before leaving native code.
+export const CallLocalHandler: u8 = 1 << 6
 
 /// Store flag (the flags byte of a `Write` node): the store writes a reference and takes CT6's barrier.
 export const StoreBarrier: u8 = 1 << 0

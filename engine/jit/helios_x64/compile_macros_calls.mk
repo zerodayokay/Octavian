@@ -206,8 +206,7 @@ PipeEmitCallFast(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
     // Unconditionally test `rax` for `word.Exc`/`word.Term` on every `CallFast` leaf so even `may_throw == false`
     // host fast entries never leak raw sentinel bits on rope-flatten OOM, scratch OOM, `EntInternal`, or termination (`B-2`).
     ctx.need_sentinel = true
-    ctx.frame.SentinelTest(mut ctx.code, ctx.sentinel_exit)
-    PipeEmitPostCallDepCheck(ctx, ii)
+    PipeEmitCallResult(ctx, ii)
     ctx.code.enc.Bind(done)
 }
 
@@ -263,8 +262,7 @@ PipeEmitCallStub(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
     ctx.code.enc.Bind(ret_fb)
     ctx.smap_sites.Push(PipeSmapSite(label: ret_fb, inst: ii)) else { fail helios_ir.LimitError() }
     ctx.need_sentinel = true
-    ctx.frame.SentinelTest(mut ctx.code, ctx.sentinel_exit)
-    PipeEmitPostCallDepCheck(ctx, ii)
+    PipeEmitCallResult(ctx, ii)
 }
 
 // a live module-binding read calls `HeliosClusterLdModuleVar(cx, (slot << 32) | resolved_pc)`, which
@@ -286,8 +284,7 @@ PipeEmitLdModuleVar(ctx: mut PipeEmitCtx, ii: u32, mv_slot: u32, resolved_pc: u3
     ctx.code.CallM(masm_x64.Mem.Rip(slot))
     ctx.code.enc.Bind(ret)
     ctx.smap_sites.Push(PipeSmapSite(label: ret, inst: ii)) else { fail helios_ir.LimitError() }
-    ctx.frame.SentinelTest(mut ctx.code, ctx.sentinel_exit)
-    PipeEmitPostCallDepCheck(ctx, ii)
+    PipeEmitCallResult(ctx, ii)
 }
 
 // ---- CallShim (`CallGeneric` & `CallRuntime` argument marshaling + `StackMap`) ----
@@ -419,8 +416,7 @@ PipeEmitCallShim(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
         ctx.code.CallM(masm_x64.Mem.Rip(slot))
         ctx.code.enc.Bind(ret)
         ctx.smap_sites.Push(PipeSmapSite(label: ret, inst: ii)) else { fail helios_ir.LimitError() }
-        ctx.frame.SentinelTest(mut ctx.code, ctx.sentinel_exit)
-        PipeEmitPostCallDepCheck(ctx, ii)
+        PipeEmitCallResult(ctx, ii)
         if fast_gs.IsSome() {
             ctx.code.enc.Bind(done_gen)
         }
@@ -463,8 +459,7 @@ PipeEmitRuntimeCall(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
     ctx.code.CallM(masm_x64.Mem.Rip(slot_rt))
     ctx.code.enc.Bind(ret)
     ctx.smap_sites.Push(PipeSmapSite(label: ret, inst: ii)) else { fail helios_ir.LimitError() }
-    ctx.frame.SentinelTest(mut ctx.code, ctx.sentinel_exit)
-    PipeEmitPostCallDepCheck(ctx, ii)
+    PipeEmitCallResult(ctx, ii)
 }
 
 // ---- CallJs & ConstructJs ----
@@ -513,8 +508,7 @@ PipeEmitCallJs(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
         ctx.code.CallM(masm_x64.Mem.Rip(slot))
         ctx.code.enc.Bind(ret)
         ctx.smap_sites.Push(PipeSmapSite(label: ret, inst: ii)) else { fail helios_ir.LimitError() }
-        ctx.frame.SentinelTest(mut ctx.code, ctx.sentinel_exit)
-        PipeEmitPostCallDepCheck(ctx, ii)
+        PipeEmitCallResult(ctx, ii)
         return
     }
     callee_off := ctx.js_call_off + layout.FrameWordBytes
@@ -558,6 +552,8 @@ PipeEmitCallJs(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
     ctx.code.enc.TestRR(masm_x64.Width.W64, masm_x64.Gpr.Rcx, masm_x64.Gpr.Rcx)
     ctx.code.enc.Jcc(masm_x64.Cond.E, slow_call)
 
+    local := PipeHasHandler(&*ctx, ii)
+    sentinel := if local { ctx.code.enc.NewLabel() } else { ctx.sentinel_exit }
     jc := masm.JsCall(
         callee: masm_x64.Mem.Plus(masm_x64.Gpr.Rbp, Trunc[i32](callee_off)),
         this: masm_x64.Mem.Plus(masm_x64.Gpr.Rbp, Trunc[i32](this_off)),
@@ -566,7 +562,7 @@ PipeEmitCallJs(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
         new_target: none,
         call_pc: call_pc,
         save: masm_x64.Mem.Plus(masm_x64.Gpr.Rbp, Trunc[i32](ctx.js_call_off)),
-        sentinel: ctx.sentinel_exit,
+        sentinel: sentinel,
     )
     site := ctx.frame.CallJs(mut ctx.code, &jc)
     ctx.smap_sites.Push(PipeSmapSite(label: site.ret, inst: ii)) else { fail helios_ir.LimitError() }
@@ -588,7 +584,30 @@ PipeEmitCallJs(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
     ctx.code.CallM(masm_x64.Mem.Rip(slot_c))
     ctx.code.enc.Bind(slow_ret)
     ctx.smap_sites.Push(PipeSmapSite(label: slow_ret, inst: ii)) else { fail helios_ir.LimitError() }
-    ctx.frame.SentinelTest(mut ctx.code, ctx.sentinel_exit)
+    ctx.frame.SentinelTest(mut ctx.code, sentinel)
     ctx.code.enc.Bind(done_call)
     PipeEmitPostCallDepCheck(ctx, ii)
+    if local {
+        ctx.code.enc.Bind(sentinel)
+    }
+}
+
+// A local exception handler needs the register values on the exceptional
+// edge. Let the verified Sentinel/Term branches dispatch that edge instead
+// of jumping straight to the frame epilogue. Dependency invalidation only
+// resumes after a successful call, never with an outstanding exception.
+PipeHasHandler(ctx: &PipeEmitCtx, ii: u32): bool {
+    return (ctx.g.NodeAt(ctx.f.InstAt(ii).node).flags & helios_ir.CallLocalHandler) != 0
+}
+
+PipeEmitCallResult(ctx: mut PipeEmitCtx, ii: u32) {
+    if PipeHasHandler(&*ctx, ii) {
+        after := ctx.code.enc.NewLabel()
+        ctx.frame.SentinelTest(mut ctx.code, after)
+        PipeEmitPostCallDepCheck(ctx, ii)
+        ctx.code.enc.Bind(after)
+    } else {
+        ctx.frame.SentinelTest(mut ctx.code, ctx.sentinel_exit)
+        PipeEmitPostCallDepCheck(ctx, ii)
+    }
 }

@@ -724,7 +724,7 @@ test "V2 CT4.3 AdmitExitWithRemat + ReconstructExitFrameWithRemat + MaterializeE
     env.s.agent_cx.stress = halo.StressNurseryEverySafepoint | halo.StressEvacuateAll | halo.StressVerifyHeap
     var remat := ExitRematBuf.New(a)
     recon := exits.ReconstructExitFrameWithRemat(0, &saved, ExitFrameForm.ArgsOnly,
-        mut *env.s.agent_cx, mut *env.vs, env.ss, mut remat).Must()
+        mut *env.s.agent_cx, mut *env.vs, env.ss, mut remat, string.Cells(c: env.s.c, bt: &*env.s.bt)).Must()
     Assert(recon.fn_index == index && recon.resume_pc == resume_pc && remat.NeedsMaterialize())
     Assert(MaterializeExitRemat(mut env, &remat))
     // Force an actual moving nursery collection + HV1 verify over the reconstructed frame + materialized cyclic graph!

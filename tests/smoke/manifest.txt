@@ -57,6 +57,7 @@ global_roots.js
 indexed_views.js
 iteration_scope.js
 iterator.js
+iterator_exits.js
 iterator_pipeline.js
 iterator_records.js
 json.js

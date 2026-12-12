@@ -97,6 +97,12 @@ HeliosGenericOpIn(env: mut runtime.Env, a: HeliosGenericOpArg): u64 {
         for i in 0..Cast[int](a.nins) {
             args[i] = *RtRef[word.Value](a.stage_ptr +% Cast[uint](i) * 8)
         }
+        match site.Op() {
+            .GetIterator | .IterNext | .IterClose | .IterCloseQuiet | .GetPending {
+                return HeliosIteratorOp(env, site.Op(), ins_pc, args[..Cast[int](a.nins)])
+            }
+            _ {}
+        }
         if hit := runtime.TryGenericHit(env, &site, fn_idx, args[0..Cast[int](a.nins)]) { return hit }
     }
     meta := ops.OpMetaOf(site.Op())
@@ -229,4 +235,37 @@ HeliosGenericOpIn(env: mut runtime.Env, a: HeliosGenericOpArg): u64 {
         env.vs.WriteFrameCell(fp, stack.CellCodeRecord, stack.EncodeLumenCodeCell(fn_idx, true))
     }
     return ret_val
+}
+
+// Iterator bytecodes consume SSA values directly. They need neither
+// frame promotion nor an implicit read from stale Lumen register slots.
+// Rooting starts in the protocol helpers before the first collection.
+HeliosIteratorOp(env: mut runtime.Env, op: ops.Op, pc: u32, args: []word.Value): word.Value {
+    old_pc := env.s.agent_cx.lumen_pc
+    env.s.agent_cx.lumen_pc = pc
+    defer { env.s.agent_cx.lumen_pc = old_pc }
+    match op {
+        .GetIterator {
+            if args.Len() == 1 { return runtime.OpenIteratorPair(env, args[0]) }
+        }
+        .IterNext {
+            if args.Len() == 3 { return runtime.NativeIteratorStep(env, args) }
+        }
+        .IterClose | .IterCloseQuiet {
+            if args.Len() == 2 {
+                if args[1] == word.True { return word.Undefined }
+                return runtime.CloseIteratorValue(env, args[0], op == ops.Op.IterCloseQuiet)
+            }
+        }
+        .GetPending {
+            if args.Len() == 0 {
+                runtime.MaterializePendingError(env)
+                pending := env.s.agent_cx.pending
+                env.s.agent_cx.pending = word.Undefined
+                return pending
+            }
+        }
+        _ {}
+    }
+    return EntInternal(env)
 }

@@ -12,6 +12,7 @@ import oct_heap.halo
 import oct_heap.stack
 import oct_heap.trusted
 import oct_heap.word
+import oct_object.string
 import oct_object.cell
 import oct_object.closure
 import oct_object.elements
@@ -638,7 +639,7 @@ LiveExitIn(env: mut runtime.Env, args: LiveExitShimArgs): u64 {
         base := e.s.agent_cx.lumen_fp
         var local_remat := ExitRematBuf.New(&sc)
         recon := exits.ReconstructExitFrameWithRemat(raw_desc, &saved, exit_form,
-            mut *e.s.agent_cx, mut *e.vs, e.ss, mut local_remat) else {
+            mut *e.s.agent_cx, mut *e.vs, e.ss, mut local_remat, string.Cells(c: e.s.c, bt: &*e.s.bt)) else {
             rt.recon_ok = false
             return LiveHookOut.Ok(v: false)
         }

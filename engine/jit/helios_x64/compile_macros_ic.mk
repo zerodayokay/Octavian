@@ -107,8 +107,7 @@ PipeEmitMegaGetStub(ctx: mut PipeEmitCtx, ii: u32, key_atom: u32): layout.Compil
     ctx.code.enc.Bind(ret)
     ctx.smap_sites.Push(PipeSmapSite(label: ret, inst: ii)) else { fail helios_ir.LimitError() }
     ctx.need_sentinel = true
-    ctx.frame.SentinelTest(mut ctx.code, ctx.sentinel_exit)
-    PipeEmitPostCallDepCheck(ctx, ii)
+    PipeEmitCallResult(ctx, ii)
     ctx.code.enc.Bind(done)
 }
 
@@ -135,8 +134,7 @@ PipeEmitMegaSetStub(ctx: mut PipeEmitCtx, ii: u32, key_atom: u32, strict: bool):
     ctx.code.enc.Bind(ret)
     ctx.smap_sites.Push(PipeSmapSite(label: ret, inst: ii)) else { fail helios_ir.LimitError() }
     ctx.need_sentinel = true
-    ctx.frame.SentinelTest(mut ctx.code, ctx.sentinel_exit)
-    PipeEmitPostCallDepCheck(ctx, ii)
+    PipeEmitCallResult(ctx, ii)
 }
 
 // True when `Rep.Index32` IR node `n` is guaranteed by x86-64 32-bit write zero-extension to already hold zero in bits 32..63.
@@ -623,8 +621,7 @@ PipeEmitWasmDirectCall(ctx: mut PipeEmitCtx, ii: u32, nins: int): layout.Compile
         ctx.code.CallM(masm_x64.Mem.Rip(slot))
         ctx.code.enc.Bind(ret)
         ctx.smap_sites.Push(PipeSmapSite(label: ret, inst: ii)) else { fail helios_ir.LimitError() }
-        ctx.frame.SentinelTest(mut ctx.code, ctx.sentinel_exit)
-        PipeEmitPostCallDepCheck(ctx, ii)
+        PipeEmitCallResult(ctx, ii)
         return
     }
 
@@ -809,8 +806,7 @@ PipeEmitWasmDirectSlow(ctx: mut PipeEmitCtx, w: &PipeWasmDirectSlow): layout.Com
     ctx.code.CallM(masm_x64.Mem.Rip(slot_s))
     ctx.code.enc.Bind(slow_ret)
     ctx.smap_sites.Push(PipeSmapSite(label: slow_ret, inst: w.inst)) else { fail helios_ir.LimitError() }
-    ctx.frame.SentinelTest(mut ctx.code, ctx.sentinel_exit)
-    PipeEmitPostCallDepCheck(ctx, w.inst)
+    PipeEmitCallResult(ctx, w.inst)
     ctx.code.enc.JmpRelax(w.done)
 
     ctx.code.enc.Bind(w.trap_shim)
@@ -825,7 +821,6 @@ PipeEmitWasmDirectSlow(ctx: mut PipeEmitCtx, w: &PipeWasmDirectSlow): layout.Com
     ctx.code.CallM(masm_x64.Mem.Rip(slot_t))
     ctx.code.enc.Bind(trap_ret)
     ctx.smap_sites.Push(PipeSmapSite(label: trap_ret, inst: w.inst)) else { fail helios_ir.LimitError() }
-    ctx.frame.SentinelTest(mut ctx.code, ctx.sentinel_exit)
-    PipeEmitPostCallDepCheck(ctx, w.inst)
+    PipeEmitCallResult(ctx, w.inst)
     ctx.code.enc.JmpRelax(w.done)
 }
