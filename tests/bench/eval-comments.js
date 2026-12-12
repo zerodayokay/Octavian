@@ -3,7 +3,7 @@
 // How: Alternate line and block comments and verify each completion.
 const count = 16384;
 let sum = 0;
-for (let i = 0; i < count; ++i) {
+for (var i = 0; i < count; ++i) {
     const src = (i & 1) ? "// line " + i : "/* line " + i + " */;";
     if (eval(src) !== undefined) throw new Error("unexpected completion at " + i);
     sum += i;

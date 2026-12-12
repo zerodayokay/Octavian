@@ -15,6 +15,13 @@ for (const src of ["", " ; ;", "/* x */", "// \\n", "//\uD800", ";\n/*x*/;"]) {
 }
 check(eval("; 42; ; // end") === 42, "preserve completion");
 check(eval("1; ; 2;") === 2, "last expression");
+const readers = [];
+for (let i = 0; i < 4; ++i) {
+    const comment = "// line " + i;
+    check(eval(comment) === undefined, "per-iteration block");
+    readers.push(eval("() => i"));
+}
+check(readers.map(read => read()).join() === "0,1,2,3", "eval captured each iteration");
 for (const end of ["\n", "\r", "\u2028", "\u2029"]) {
     check(eval("// text" + end + "123") === 123, "line terminator");
 }
