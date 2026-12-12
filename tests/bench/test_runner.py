@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import sys
 import unittest
+import tempfile
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -74,6 +75,14 @@ class PairTests(unittest.TestCase):
         for wrong in (times[:-1], [-1] * n, [0] * n, [1] * peer.WARM_UP + [0] * peer.TIMED):
             with self.assertRaises(ValueError):
                 peer.result(json.dumps(dict(checks=checks, timings=wrong)), True)
+
+    def test_module_hash_includes_dependencies_but_ignores_checkout_path(self):
+        with tempfile.TemporaryDirectory() as first, tempfile.TemporaryDirectory() as second:
+            a, b = (paired.make_graph(folder, 3) for folder in (first, second))
+            h = paired.input_hash("graph-3", a)
+            self.assertEqual(h, paired.input_hash("graph-3", b))
+            (b.parent / "routes/common.mjs").write_bytes(b"export const increment = 2;")
+            self.assertNotEqual(h, paired.input_hash("graph-3", b))
 
     def test_inputs_exist_and_cannot_silently_change(self):
         for name in peer.COLD:

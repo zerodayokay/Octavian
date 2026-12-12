@@ -89,7 +89,7 @@ def make_module(directory, count):
     """Generate a wide namespace in reverse order and read every live export."""
     folder = Path(directory)
     source = "".join(f"export let item{i:05} = {i};\n" for i in reversed(range(count)))
-    (folder / "items.mjs").write_text(source, encoding="utf8")
+    (folder / "items.mjs").write_text(source, encoding="utf8", newline="\n")
     entry = folder / "main.mjs"
     entry.write_text(
         'import * as items from "./items.mjs";\n'
@@ -100,7 +100,7 @@ def make_module(directory, count):
         '    for (let j = 0; j < keys.length; ++j) sum += items[keys[j]];\n'
         '}\n'
         f'if (sum !== {8 * count * (count - 1)}) throw new Error("invalid bindings");\n'
-        'print(keys.length, keys[0], keys[keys.length - 1], sum);\n', encoding="utf8")
+        'print(keys.length, keys[0], keys[keys.length - 1], sum);\n', encoding="utf8", newline="\n")
     return entry
 
 
@@ -112,7 +112,7 @@ def make_graph(directory, count):
     entry = folder / "main.mjs"
     (routes / "common.mjs").write_text(
         'globalThis.loads = (globalThis.loads || 0) + 1;\n'
-        'export const increment = 1;\n', encoding="utf8")
+        'export const increment = 1;\n', encoding="utf8", newline="\n")
     imports = []
     uses = []
     for i in range(count):
@@ -121,14 +121,14 @@ def make_graph(directory, count):
         (routes / name).write_text(
             f'import {{increment}} from "{dep}";\n'
             'globalThis.loads++;\n'
-            f'export const value = {i} + increment;\n', encoding="utf8")
+            f'export const value = {i} + increment;\n', encoding="utf8", newline="\n")
         imports.append(f'import {{value as v{i}}} from "./routes/{name}";\n')
         uses.append(f"sum += v{i};\n")
     entry.write_text(
         "".join(imports) + "let sum = 0;\n" + "".join(uses) +
         f'if (sum !== {count * (count + 1) // 2} || globalThis.loads !== {count + 1}) '
         'throw new Error("unexpected module graph");\n'
-        'print(globalThis.loads, sum);\n', encoding="utf8")
+        'print(globalThis.loads, sum);\n', encoding="utf8", newline="\n")
     return entry
 
 
@@ -203,14 +203,39 @@ def collect(name, exes, count, run, quiet):
                            prime=prime, pairs=pairs, rejected=rejected)
 
 
+def tree_hash(root, paths):
+    """Identify the entire program independently of its checkout directory."""
+    h = hashlib.sha256()
+    for path in sorted(paths, key=lambda path: path.relative_to(root).as_posix()):
+        h.update(path.relative_to(root).as_posix().encode("utf-8") + b"\0")
+        h.update(hashlib.sha256(path.read_bytes()).digest())
+    return h.hexdigest()
+
+
+def input_hash(case, entry=None, requests=None):
+    here = Path(__file__).resolve().parent
+    if case.startswith("embed-"):
+        root = here / "embed"
+        return tree_hash(root, (root / "pkg.mk", root / "main/main.mk"))
+    if requests:
+        jobs = [json.loads(line) for line in requests.splitlines()]
+        paths = [Path(job["path"]) for job in jobs]
+        # Find the test/ directory above built-ins, independently of the drive.
+        root = next(p.parent for p in paths[0].parents if p.name == "test")
+        harness = {root / "harness" / name for job in jobs for name in job["includes"]}
+        return tree_hash(root, [*paths, *harness])
+    if entry and entry.suffix == ".mjs":
+        return tree_hash(entry.parent, entry.parent.rglob("*.mjs"))
+    return hashlib.sha256((entry or here / (case + ".js")).read_bytes()).hexdigest()
+
+
 def compare(binaries, case, pairs, config, requests=None, entry=None, quiet=False):
     started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     hashes = [hashlib.sha256(exe.read_bytes()).hexdigest() for exe in binaries]
     output, records = collect(case, binaries, pairs,
                               lambda exe: measure(exe, case, config, requests, entry), quiet)
     times = records["median_ms"]
-    script = entry or Path(f"tests/bench/{case}.js")
-    digest = hashlib.sha256(script.read_bytes()).hexdigest() if script.is_file() else None
+    digest = input_hash(case, entry, requests)
     return dict(case=case, config=config, stdout=output.decode("utf-8"), start_utc=started, sha256=digest,
                 end_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 binaries=hashes, pre_seconds=Quiet.SECONDS if quiet else None,
