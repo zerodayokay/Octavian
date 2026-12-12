@@ -807,7 +807,8 @@ LiveTierOnHot(ctx: uint, env: mut runtime.Env, fn_idx: u32, ticks: u32, loop_pc:
             }
             // Under HeliosO1Forced / HeliosO2Forced, compile directly to Tier 2 Helios (or Helios OSR for hot loops),
             // falling back cleanly to Tier 1 Glint only if Helios declines the function!
-            if st.tier_mode == TierMode.HeliosO1Forced || st.tier_mode == TierMode.HeliosO2Forced {
+            if (st.tier_mode == TierMode.HeliosO1Forced || st.tier_mode == TierMode.HeliosO2Forced) &&
+                st.hot_fns[hi].helios_failures < LiveMaxCompileFailures {
                 h_mode := if st.tier_mode == TierMode.HeliosO2Forced { helios.PipelineMode.O2 } else { helios.PipelineMode.O1 }
                 tier_tag := if h_mode == helios.PipelineMode.O2 { u8(2) } else { u8(1) }
                 if a.loop_pc != LiveNoLoopPc {
@@ -833,11 +834,11 @@ LiveTierOnHot(ctx: uint, env: mut runtime.Env, fn_idx: u32, ticks: u32, loop_pc:
                     }
                 }
             }
-            // Compile to Tier 1 Glint (plus OSR entry and core icc IC stubs).
-            // A rejected layout cannot fit on retry. For hot callables
-            // give the compact optimizing backend one attempt instead.
+            // An oversized Glint layout cannot fit on retry. Wait for
+            // sustained use before trying Helios. A body that repeatedly
+            // deoptimizes must eventually settle on the interpreter.
             if st.hot_fns[hi].glint_oversize {
-                if st.tier_mode == TierMode.Default {
+                if st.tier_mode == TierMode.Default && st.hot_fns[hi].helios_failures < LiveMaxCompileFailures {
                     if st.hot_fns[hi].ticks < DirectHeliosTicks { return LiveHookOut.Addr(v: 0) }
                     st.TryInstallHeliosEntryFromOsr(e, hi, a.fn_idx, helios.PipelineMode.O1)
                     if st.hot_fns[hi].helios_tier != 0 {

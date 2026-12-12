@@ -753,6 +753,12 @@ LiveExitIn(env: mut runtime.Env, args: LiveExitShimArgs): u64 {
                         rt.hot_fns[hi].helios_failures += 1
                     }
                 } else {
+                    // Without a Glint body there is no refill delay.
+                    // Bound direct recompilations even when a function
+                    // keeps reaching previously unseen branches.
+                    if rt.hot_fns[hi].helios_failures < LiveMaxCompileFailures {
+                        rt.hot_fns[hi].helios_failures += 1
+                    }
                     rt.hot_fns[hi].compiled = false
                 }
             }

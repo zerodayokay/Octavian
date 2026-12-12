@@ -591,3 +591,24 @@ test "O11 SpawnAgent live Tier 1 Glint + OSR + Regex JIT end-to-end" (sys: &Syst
     }
     Assert(out.code == 0)
 }
+
+// Glint cannot fit this many sequential property reads in a code
+// chunk. Replacing a field with a getter invalidates speculative loads.
+// Rebuilding a retired Helios body on every few calls used to produce
+// hundreds of copies in the same agent.
+TierLiveOversize(w: mut Inside, stage: mut int): bool {
+    *stage = 1
+    value := w.Eval("oversized-body.js",
+        "let body = ''; for (let i=0; i<225; ++i) body += 'v=(v+o.key'+(i%6)+')|0;'; const parse=Function('v','o',body+'return v;'); const item={key0:1,key1:2,key2:3,key3:4,key4:5,key5:6}; let total=0; for(let j=0;j<2550;j++){ if(j===2030) Object.defineProperty(item,'key2',{get(){return this.key1+9;}}); total=(total+parse(j,item))|0; } total;") else { return false }
+    *stage = 2
+    if value != word.BoxInt32(5404705) || w.TakeException() != word.Undefined { return false }
+    stats := TierStats(&w.env) else { return false }
+    *stage = 3
+    // Allow room for the outer loops, the getter and separate OSR
+    // entries. The bound must be independent of the number of calls.
+    return stats.helios_fns > 0 && stats.helios_fns < 32
+}
+
+test "oversized hot functions have a bounded recompilation cost" (sys: &System) {
+    Assert(TierLiveRunChild(sys, "--tier-live-oversize", TierLiveOversize))
+}
