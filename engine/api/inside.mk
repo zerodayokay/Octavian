@@ -458,8 +458,7 @@ CopyOutputText(a: &Arena, bytes: []u8): OutOfMemory!str from a {
     buf := try a.Slice[u8](bytes.Len())
     (mut buf[..]).CopyFrom(bytes)
     string.ReplaceLoneSurrogates(mut buf[..])
-    // INVARIANT T9: print writes canonical WTF-8 and ASCII separators.
-    // Replacing the only non-scalar sequences leaves valid UTF-8.
+    // INVARIANT T9: canonical WTF-8 output is valid UTF-8 once each lone surrogate has been replaced.
     return str.From(buf[..]).Must()
 }
 

@@ -129,6 +129,15 @@ EnsureModulePromise(env: mut Env, pin: u64): word.Value {
     return RecordValue(&*env, pin, ModSlotCompletion)
 }
 
+/// Check a named entry module after the last microtask checkpoint.
+/// An embedder with pending I/O can continue driving the event loop.
+export ModulePending(env: mut Env, id: u32): ScriptError!bool {
+    result := ModuleCompletionById(env, id)
+    if result == word.Term { fail ScriptTerminated }
+    if result == word.Exc { fail ScriptThrow(phase: Phase.Runtime) }
+    return word.IsObject(result) && PromiseStateOf(env, word.RefIndex(result)) == PromisePending
+}
+
 ModuleNamespaceCompletion(env: mut Env, ns: word.Value): word.Value {
     if !word.IsObject(ns) || !IsModuleNamespaceObj(&*env, word.RefIndex(ns)) {
         return word.Undefined
@@ -241,7 +250,7 @@ ModuleDependencySettled(env: mut Env, fp: u64, reject: bool): word.Value {
     return ResumeModule(env, fp, fn_idx, reject)
 }
 
-ModulePending(env: &Env, pin: u64): u64 {
+PendingModuleDependencies(env: &Env, pin: u64): u64 {
     return UnboxU64Num(RecordValue(env, pin, ModSlotPending))
 }
 
@@ -261,7 +270,7 @@ ResumeModule(env: mut Env, fp: u64, fn_idx: u32, reject: bool): word.Value {
     if reject {
         return CapReject(env, &t, ModuleCap, Arg(&*env, fp, 0))
     }
-    pending := ModulePending(&*env, pin)
+    pending := PendingModuleDependencies(&*env, pin)
     if pending == 0 {
         return word.Undefined
     }

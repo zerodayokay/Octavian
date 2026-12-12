@@ -1,5 +1,5 @@
 // Why: hosts integrating external event loops need microtask hooks, AsyncContext propagation, and pre-entry hook lifetimes.
-// What: HostEventLoopHooks, EnterHooks, NoEnterHooks, Cluster.EnterWithHooks, and Inside.{SetHostEventLoopHooks, DrainMicrotasks, HasPendingMicrotasks, PendingMicrotaskCount, WakeEventLoop, SnapshotAsyncContext, EnterAsyncContext, LeaveAsyncContext}.
+// What: HostEventLoopHooks, EnterHooks, NoEnterHooks, Cluster.EnterWithHooks, and Inside.{SetHostEventLoopHooks, HasPendingMicrotasks, PendingMicrotaskCount, WakeEventLoop, SnapshotAsyncContext, EnterAsyncContext, LeaveAsyncContext}.
 // How: passes EnterHooks before Cluster.Enter so dyn.SharedRef host handles outlive Inside without borrow conflicts.
 
 import oct_exec.runtime
@@ -108,14 +108,6 @@ export Cluster.EnterWithHooksAndTimeout[C](
 /// Installs or clears `HostEventLoopHooks` on an entered agent.
 export Inside.SetHostEventLoopHooks(mut self, hooks: ?runtime.HostEventLoopHooks into self) {
     self.env.host_event_loop = hooks
-}
-
-/// Explicit microtask checkpoint (`Inside.DrainMicrotasks`): drains all pending microtasks (preserving
-/// snapshotted `AsyncContext` tokens across reactions and honoring any host `drain_microtasks` hook) and polls
-/// external `ArrayBuffer` finalizers.
-export Inside.DrainMicrotasks(mut self): EvalError!void {
-    try runtime.DrainJobs(mut self.env)
-    _ = self.PollBufferFinalizers()
 }
 
 /// Returns `true` when at least one microtask is waiting in the agent's job queue.

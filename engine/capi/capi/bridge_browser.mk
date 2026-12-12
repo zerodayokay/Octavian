@@ -277,7 +277,7 @@ BridgeCleanUpAfterRunningScriptBody(ctx: mut InsideCtx, arg: InsideCallArg): i32
         _ = ctx.w.SwitchRealm(1)
         prev_addr := PushCallbackInsideAddr(ctx)
         defer RelU64(&GCallbackInsideAddr, prev_addr)
-        ctx.w.DrainMicrotasks() else err { return EvalErrToStatus(ctx, err) }
+        ctx.w.MicrotaskCheckpoint() else err { return EvalErrToStatus(ctx, err) }
     }
     return StOk
 }

@@ -530,7 +530,7 @@ BridgeMicrotaskCheckpointBody(ctx: mut InsideCtx, arg: InsideCallArg): i32 {
     _ = arg
     prev_addr := PushCallbackInsideAddr(ctx)
     defer RelU64(&GCallbackInsideAddr, prev_addr)
-    ctx.w.DrainMicrotasks() else err { return EvalErrToStatus(ctx, err) }
+    ctx.w.MicrotaskCheckpoint() else err { return EvalErrToStatus(ctx, err) }
     ctx.area.PollWeakGlobals(mut *ctx.w)
     return StOk
 }

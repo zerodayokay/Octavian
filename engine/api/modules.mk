@@ -56,6 +56,12 @@ export Inside.EvalModule(mut self, name: str, src: str, mod_id: u32): EvalError!
     return try runtime.ModuleEvaluation(mut self.env, &self.code, self.a, name, src, mod_id)
 }
 
+/// Whether evaluation of a module with this host id is waiting on a
+/// top-level await, including one in a transitive dependency.
+export Inside.ModulePending(mut self, mod_id: u32): EvalError!bool {
+    return try runtime.ModulePending(mut self.env, mod_id)
+}
+
 /// Resolves, loads (JS, TS, JSON), links, populates `import.meta` with canonical `module_id`, evaluates,
 /// and caches module `specifier` via installed `HostModuleHooks`, returning its `InstanceModuleNamespace`.
 /// Repeated requests for an evaluated module reuse its namespace or its original exception.

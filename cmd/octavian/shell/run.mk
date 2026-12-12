@@ -535,14 +535,14 @@ RunScriptSteps(w: mut octavian.Inside, job: &RunJob): ExitStatus {
     w.SetScriptArgs(job.run.script_args) else err {
         return ReportFailure(w, job.sys, err)
     }
+    is_mod := job.run.module_mode || octavian.IsModuleEntry(job.name)
     if job.run.dump_bytecode {
-        text := octavian.DumpBytecode(job.sys.arena, job.name, job.src) else {
+        text := w.DumpBytecode(job.sys.arena, job.name, job.src, is_mod) else {
             job.sys.PrintErr("octavian: cannot compile '{p}' for --dump\n", (p: job.name)) else {}
             return ExitStatus.Syntax
         }
         job.sys.Print("{t}", (t: text)) else {}
     }
-    is_mod := job.run.module_mode || octavian.IsModuleEntry(job.name)
     _ = (if is_mod {
         w.EvalModule(job.name, job.src, octavian.FsEntryId)
     } else {
@@ -557,6 +557,15 @@ RunScriptSteps(w: mut octavian.Inside, job: &RunJob): ExitStatus {
         return ReportFailure(w, job.sys, err)
     }
     FlushOutput(w, job.sys)
+    if is_mod {
+        pending := w.ModulePending(octavian.FsEntryId) else err {
+            return ReportFailure(w, job.sys, err)
+        }
+        if pending {
+            job.sys.PrintErr("octavian: top-level await did not settle in '{path}'\n", (path: job.name)) else {}
+            return ExitStatus.Uncaught
+        }
+    }
     return ExitStatus.Ok
 }
 

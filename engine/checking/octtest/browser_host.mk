@@ -542,7 +542,7 @@ Bw8Body(w: mut octavian.Inside, rc: mut BwRunCtx) {
     // release; pairs with acq_rel Swap of async_cur in BwAsyncEnter.
     rc.tel.async_cur.Store(0xDEAD_0002, atomic.Release)
     rc.detail = 804
-    w.DrainMicrotasks() else { return }
+    w.MicrotaskCheckpoint() else { return }
     rc.detail = 805
     p_res := w.GetGlobal("pRes") else { return }
     if p_res != word.BoxInt32(99) { return }

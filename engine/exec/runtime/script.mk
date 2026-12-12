@@ -82,6 +82,15 @@ export SourceKindForName(name: str): (kind: prism.SourceKind, goal: prism.ParseG
     return (kind: prism.SourceKind.Script, goal: prism.ParseGoal.ScriptGoal)
 }
 
+/// Maps a script or module extension onto its explicit ES module parse mode.
+export ModuleSourceKind(kind: prism.SourceKind): prism.SourceKind {
+    return match kind {
+        .Tsx | .TsxModule { prism.SourceKind.TsxModule }
+        .TypeScript | .TypeScriptModule { prism.SourceKind.TypeScriptModule }
+        _ { prism.SourceKind.Module }
+    }
+}
+
 /// Decodes imported file extensions with the same rules as top-level scripts.
 export ModuleKindForName(name: str): HostModuleKind {
     if HasExtCI(name, ".json") { return HostModuleKind.Json }
@@ -197,8 +206,8 @@ ScriptParseOptions(env: &Env): prism.ParseOptions {
     return parse_opts
 }
 
-// Builds `prism.ParseOptions` in `a` (borrowing only `a`), wiring `hash_key`, `experimental_structs`, `jsx`, and `velox_schema_lowering`.
-ScriptParseOptionsIn(a: &Arena, env: &Env): OutOfMemory!prism.ParseOptions from a {
+/// Builds `prism.ParseOptions` in `a` (borrowing only `a`), wiring `hash_key`, `experimental_structs`, `jsx`, and `velox_schema_lowering`.
+export ScriptParseOptionsIn(a: &Arena, env: &Env): OutOfMemory!prism.ParseOptions from a {
     d := prism.ParseOptions.Default()
     return prism.ParseOptions(
         strict: d.strict,
@@ -502,11 +511,7 @@ PrepareModule(env: mut Env, code: &ScriptCode, parent: &Arena, name: str, text: 
     defer sc.Free()
     a := &sc
     sk := SourceKindForName(name)
-    kind := match sk.kind {
-        .Tsx | .TsxModule { prism.SourceKind.TsxModule }
-        .TypeScript | .TypeScriptModule { prism.SourceKind.TypeScriptModule }
-        _ { prism.SourceKind.Module }
-    }
+    kind := ModuleSourceKind(sk.kind)
     parse_opts := try ScriptParseOptionsIn(a, &*env)
     unit := try ParseModuleSourceChecked(env, a, name, text, kind, &parse_opts, mod_id)
     map := try InternUnit(env, a, &unit)

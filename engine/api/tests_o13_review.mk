@@ -356,7 +356,7 @@ BodyReviewB9AndTermDrain(w: mut Inside, p_ref: mut &O13Probe) {
         async_context_leave: none,
     ))
     var got_term := false
-    w.DrainMicrotasks() else err {
+    w.MicrotaskCheckpoint() else err {
         got_term = FailureOf(err) == Failure.Terminated
     }
     p.Check(got_term)

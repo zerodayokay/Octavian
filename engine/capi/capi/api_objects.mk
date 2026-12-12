@@ -174,7 +174,7 @@ export extern oct_promise_reject(agent: *u8, resolver: u64, reason: u64): i32 { 
 /// c-sig: oct_status (oct_agent *agent, oct_value promise, oct_promise_state_t *out_state, oct_value *out_result)
 export extern oct_promise_state(agent: *u8, promise: u64, out_state: *u8, out_result: *u8): i32 { return BridgePromiseState(agent, promise, out_state, out_result) }
 
-/// Performs an explicit microtask checkpoint (`DrainMicrotasks`, `ClearKeptObjects`, finalizer poll).
+/// Performs an explicit microtask checkpoint (`MicrotaskCheckpoint`, `ClearKeptObjects`, finalizer poll).
 /// c-sig: oct_status (oct_agent *agent)
 export extern oct_microtask_checkpoint(agent: *u8): i32 { return BridgeMicrotaskCheckpoint(agent) }
 

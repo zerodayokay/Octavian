@@ -357,7 +357,7 @@ BodyPromisesEventLoopAsyncCtx(w: mut Inside, c_ref: mut &O13AsyncCase) {
     w.ReleasePromise(h1)
 
     c.host.current_ctx.Store(0, atomic.Release)
-    w.DrainMicrotasks() else {
+    w.MicrotaskCheckpoint() else {
         p.Check(false)
         return
     }
@@ -405,7 +405,7 @@ BodyPromisesEventLoopAsyncCtx(w: mut Inside, c_ref: mut &O13AsyncCase) {
         p.Check(false)
         return
     }
-    w.DrainMicrotasks() else {
+    w.MicrotaskCheckpoint() else {
         p.Check(false)
         return
     }
@@ -452,7 +452,7 @@ BodyModulesAndCsp(w: mut Inside, c_ref: mut &O13AsyncCase) {
         p.Check(false)
         return
     }
-    w.DrainMicrotasks() else {
+    w.MicrotaskCheckpoint() else {
         p.Check(false)
         return
     }
