@@ -377,8 +377,8 @@ TypedArrayCtorBody(env: mut runtime.Env, fp: u64, t: &runtime.Temps, kind: Typed
         }
         if !word.IsUndefined(method) {
             t.Store(mut *env.vs, CtorScratch, method)
-            if !SpecOf(kind).is_bigint && DefaultArrayIterator(env, t, CtorScratch) &&
-                DenseNumbers(env, t, CtorSrc).IsSome() {
+            if !SpecOf(kind).is_bigint && array.DefaultArrayIterator(env, t, CtorScratch) &&
+                array.DenseInput(env, t, CtorSrc, true).IsSome() {
                 return InitializeTypedArrayFromElements(env, t, CtorOut, CtorSrc, CtorIter, CtorProto, CtorNext, kind, true)
             }
             status := runtime.GetIteratorFromMethod(env, t, CtorSrc, CtorScratch, CtorIter, CtorNext)
@@ -582,7 +582,7 @@ FromIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
         if !word.IsUndefined(method) {
             t.Store(mut *env.vs, FromScratch, method)
             if mapping || !NumberConstructor(&*env, t.Load(&*env.vs, FromCtor)) ||
-                !DefaultArrayIterator(env, t, FromScratch) || DenseNumbers(env, t, FromSrc).IsNone() {
+                !array.DefaultArrayIterator(env, t, FromScratch) || array.DenseInput(env, t, FromSrc, true).IsNone() {
                 status := runtime.GetIteratorFromMethod(env, t, FromSrc, FromScratch, FromIter, FromNext)
                 if word.IsSentinel(status) {
                     return status

@@ -145,6 +145,19 @@ export struct Growth {
     export keep: u32
 }
 
+/// Plans a contiguous fill that starts within the current window or at its
+/// end. Preserve all prior elements, including holes, across growth because
+/// termination can leave an unmodified suffix. A gap needs sparse placement.
+export PlanFill(sv: &StoreView, start: u32, end: u32, v: word.Value): ?Growth {
+    if !IsLatticeKind(sv.kind) || start > sv.len || start >= end || end > tuning.ElementsMaxStoreCapacity ||
+        sv.start > sv.cap || sv.len > sv.cap -% sv.start || word.IsSentinel(v) || word.IsInternalSpecial(v) {
+        return none
+    }
+    kind := KindOf(JoinStore(sv, CellFor(v)), IsHoley(sv.kind))
+    cap := if end <= sv.cap { sv.cap } else if end < tuning.ElementsMinGrowCap { tuning.ElementsMinGrowCap } else { end }
+    return some(Growth(kind: kind, cap: cap, keep: sv.len))
+}
+
 /// First phase of `SetElement`: stores `v` as element `index` of `obj` and returns none when the store has room (a
 /// kind change that keeps its layout included), else returns the lattice store it must move to, with nothing
 /// changed. A Dictionary store's put and the move to one stay one step (an internal multi-allocation, stopped).

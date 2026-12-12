@@ -241,6 +241,11 @@ FillIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     end := RelativeArg(env, arg2, len, len) else {
         return word.Exc
     }
+    if k < end {
+        if result := FillDense(env, fp, t, k, end) {
+            return result
+        }
+    }
     // 11. Repeat, while k < final: a. Let Pk be ! ToString(𝔽(k)). b. Perform ? Set(O, Pk, value, true). c. k + 1.
     for i in k..end {
         p := Poll(env, i)

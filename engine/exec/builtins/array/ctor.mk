@@ -205,6 +205,11 @@ FromIterableIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps, mapping: bool):
     t.Store(mut *env.vs, TmpA, a)
     // 5.c. Let iteratorRecord be ? GetIteratorFromMethod(items, usingIterator).
     t.Store(mut *env.vs, TmpO, runtime.Arg(&*env, fp, 0))
+    if !mapping && runtime.ThisArg(&*env, fp) == env.realm.GetIntrinsic(realm.IntrinsicId.Array) {
+        if copied := CopyDenseInput(env, t, FromScratch) {
+            return copied
+        }
+    }
     status := runtime.GetIteratorFromMethod(env, t, TmpO, FromScratch, FromIter, FromNext)
     if word.IsSentinel(status) {
         return status

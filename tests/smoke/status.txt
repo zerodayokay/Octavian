@@ -70,6 +70,7 @@ indexed_views pass
 view_properties pass
 byte_codecs pass
 array_append pass
+array_batches pass
 iterator_pipeline pass
 bind_collection pass
 argument_lists pass
