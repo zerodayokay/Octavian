@@ -661,6 +661,11 @@ ConstructCompiled(
     defer RestoreEnvFromCalleeRealm(env, prev_realm)
     // 10.2.2 3.a. Let thisArgument be ? OrdinaryCreateFromConstructor(newTarget, "%Object.prototype%").
     width := ReceiverCapacity(env, fn_index, entry.Arity())
+    if env.jobs.record_ctor.count != 0 && r.levels == 0 {
+        if fresh := CopyRecord(env, &t, nargs, run, width) {
+            return fresh
+        }
+    }
     this := CreateReceiver(env, t.Load(&*env.vs, 2), realm.IntrinsicId.ObjectProto, width)
     if word.IsSentinel(this) {
         return this
@@ -698,6 +703,11 @@ ConstructCompiled(
     }
     if word.IsSentinel(res) || word.IsObject(res) {
         return res
+    }
+    if env.jobs.record_ctor.count != 0 && r.levels == 0 {
+        if guard := LearnRecordShape(&*env, t.Load(&*env.vs, 3), fn_index, width) {
+            env.jobs.record_ctor.guard = guard
+        }
     }
     return t.Load(&*env.vs, 3)
 }

@@ -11,21 +11,21 @@ const WideReceiverSlots: u8 = 8
 const RecordFieldLimit: int = 8
 
 struct FieldCopy {
-    pc: u32
     atom: u32
     param: u32
 }
 
-const EmptyFieldCopy: FieldCopy = FieldCopy(pc: 0, atom: 0, param: 0)
+const EmptyFieldCopy: FieldCopy = FieldCopy(atom: 0, param: 0)
 
 struct RecordConstructor {
     image: uint
     stores: [RecordFieldLimit]FieldCopy
     count: int
+    guard: RecordShape
 }
 
 const NoRecordConstructor: RecordConstructor = RecordConstructor(
-    image: 0, stores: [EmptyFieldCopy; RecordFieldLimit], count: 0,
+    image: 0, stores: [EmptyFieldCopy; RecordFieldLimit], count: 0, guard: NoRecordShape,
 )
 
 // Only admit exact parameter copies followed by a return of undefined.
@@ -58,7 +58,7 @@ RecordConstructor.ReadBody(mut self, bytes: []u8, arity: u32) {
         for i in 0..count {
             if self.stores[i].atom == set.k { return }
         }
-        self.stores[count] = FieldCopy(pc: x.next, atom: set.k, param: src -% 1)
+        self.stores[count] = FieldCopy(atom: set.k, param: src -% 1)
         count += 1
         pc = set.next
     }

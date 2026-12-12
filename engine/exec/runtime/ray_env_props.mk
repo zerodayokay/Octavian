@@ -228,8 +228,12 @@ VerifyAbsentProtoChain(env: &Env, sid: u32, e: &ic.PropIcEntry): bool {
         holder := cells.bt.ReadCell(cells.c, word.RefIndex(p), cage.ObjectHeaderBytes) else { return false }
         return holder.U32(cage.OffShapeId) == e.proto_shapes[0]
     }
-    _ = WalkGuardedProtos(env, sid, n, &e.proto_shapes) else { return false }
-    p := GuardedPrototype(env, e.proto_shapes[n - 1]) else { return false }
+    return ChainEndsAtNull(env, sid, n, &e.proto_shapes)
+}
+
+ChainEndsAtNull(env: &Env, sid: u32, n: int, protos: &[ic.MaxRayProtoHops]u32): bool {
+    _ = WalkGuardedProtos(env, sid, n, protos) else { return false }
+    p := GuardedPrototype(env, protos[n - 1]) else { return false }
     return word.IsNull(p)
 }
 
