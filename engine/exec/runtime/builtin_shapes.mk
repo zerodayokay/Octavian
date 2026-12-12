@@ -48,6 +48,12 @@ EmptyArrayShape(env: mut Env): vm.Error!u32 {
     return sid
 }
 
+BuiltinShapesValid(env: &Env): bool {
+    shapes := &env.jobs.builtin_shapes
+    return shapes.epoch != halo.PublicShapeEpochUncacheable && shapes.epoch == env.cycle.PublicShapeEpoch() &&
+        shapes.realm_id == env.realm.Id() && shapes.subspace == env.realm.Subspace()
+}
+
 IterResultShape(env: mut Env): vm.Error!u32 {
     cache := env.jobs.builtin_shapes.Prepare(env.realm.Id(), env.realm.Subspace(), env.cycle.PublicShapeEpoch())
     if cache && env.jobs.builtin_shapes.iter_result != 0 { return env.jobs.builtin_shapes.iter_result }

@@ -711,16 +711,10 @@ AsyncResume(env: mut Env, t: Temps, is_reject: bool, cache: ?mut RayFrameCache):
 
 // ECMA-262 27.5.1.2-4 %GeneratorPrototype%.{next, throw, return} (`mode`: 0=Next, 1=Throw, 2=Return).
 GenProtoMethodNative(env: mut Env, fp: u64, mode: i32): word.Value {
-    this_v := env.vs.ReadReg(fp, 0)
-    arg := Arg(&*env, fp, 0)
-    hdr := GeneratorHeader(&*env, this_v, GenKindSync) else {
+    t := NativeOperands(&*env, fp)
+    hdr := GeneratorHeader(&*env, t.Load(&*env.vs, 0), GenKindSync) else {
         return ThrowIn(env, ErrorKind.TypeError, "Method Generator.prototype method called on incompatible receiver")
     }
-    init_gp := [this_v, arg]
-    t := ReserveTopWith(env, &init_gp) else {
-        return word.Exc
-    }
-    defer Release(env, t)
     state := GenStateOfHeader(hdr)
     flags := GenFlagsOfHeader(hdr) & ~GenFlagWrapYield
     if state == GenStateExecuting {
@@ -762,26 +756,27 @@ GenProtoMethodNative(env: mut Env, fp: u64, mode: i32): word.Value {
     }
     start := ResumeYieldAt(env, &ray, &frame, &t, mode, 1)
     res := ray.RunIn(env, frame.fp, start)
-    t.Store(mut *env.vs, 1, res)
+    if word.IsSentinel(res) {
+        term := res == word.Term
+        _ = SetGenHeader(env, &t, 0, GenKindSync, GenStateCompleted, flags)
+        DiscardGenExecution(env, &t)
+        return if term { word.Term } else { word.Exc }
+    }
 
     after := GenHeaderOf(&*env, word.RefIndex(t.Load(&*env.vs, 0)))
-    st_after := GenStateOfHeader(after)
-    if word.IsSentinel(t.Load(&*env.vs, 1)) {
-        _ = SetGenHeader(env, &t, 0, GenKindSync, GenStateCompleted, flags)
-        DiscardGenExecution(env, &t)
-        return t.Load(&*env.vs, 1)
-    }
     // A delegated yield returns the actual iterator result, preserving
-    // its identity and any getters. Wrap only a plain yield or completion.
+    // its identity and any getters. A plain yield needs only fresh storage.
     if (GenFlagsOfHeader(after) & GenFlagWrapYield) != 0 {
-        return CreateIterResultIn(env, &t, 1, 0, false)
+        return CreateIterResultObject(env, res, false)
     }
-    if st_after == GenStateExecuting {
-        _ = SetGenHeader(env, &t, 0, GenKindSync, GenStateCompleted, flags)
-        DiscardGenExecution(env, &t)
-        return CreateIterResultIn(env, &t, 1, 0, true)
-    }
-    return t.Load(&*env.vs, 1)
+    if GenStateOfHeader(after) != GenStateExecuting { return res }
+    // The final value must survive clearing the generator's execution
+    // context. Only completion needs its own result roots.
+    result := ReserveTopWith(env, &[res, word.Undefined]) else { return word.Exc }
+    defer Release(env, result)
+    _ = SetGenHeader(env, &t, 0, GenKindSync, GenStateCompleted, flags)
+    DiscardGenExecution(env, &t)
+    return CreateIterResultIn(env, &result, 0, 1, true)
 }
 
 // LV11 requires GenResumeMode as the first instruction after Yield. Copy

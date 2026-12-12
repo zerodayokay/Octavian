@@ -45,9 +45,7 @@ PromiseLocationsFor(env: &Env): PromiseLocations {
 }
 
 PromiseLocationsValid(env: &Env): bool {
-    shapes := &env.jobs.builtin_shapes
-    return shapes.promise != 0 && shapes.epoch == env.cycle.PublicShapeEpoch() &&
-        shapes.realm_id == env.realm.Id() && shapes.subspace == env.realm.Subspace()
+    return env.jobs.builtin_shapes.promise != 0 && BuiltinShapesValid(env)
 }
 
 // A data slot and its descriptor belong to the same checked holder.

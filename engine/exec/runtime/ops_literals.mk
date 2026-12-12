@@ -180,6 +180,15 @@ IsFunctionInstanceType(t: u16): bool {
 // ECMA-262 7.4.17 CreateIteratorResultObject (sec-createiterresultobject)
 /// Creates an ordinary `{ value, done }` iterator result object, or a sentinel.
 export CreateIterResultObject(env: mut Env, val: word.Value, done: bool): word.Value {
+    // A known shape and a non-collecting bump can publish the two own
+    // properties without a temporary frame. Root val before any fallback.
+    sid := env.jobs.builtin_shapes.iter_result
+    if sid != 0 && !word.IsSentinel(val) && !word.IsInternalSpecial(val) && BuiltinShapesValid(&*env) {
+        body := [u64(0), val, word.BoxBool(done)]
+        if fresh := TryFreshObject(env.s.c, &*env.s.bt, mut *env.s.nursery, mut *env.s.agent_cx, sid, &body) {
+            return fresh
+        }
+    }
     t := ReserveTopWith(env, &[val, word.Undefined]) else {
         return word.Exc
     }

@@ -14,12 +14,17 @@ import oct_object.string
 NativeTemps(env: mut Env, fp: u64): word.Value {
     // The argument count is read before the reserve, which raises cell 3 (CT1.1).
     argc := ArgCount(&*env, fp)
+    inputs := NativeOperands(&*env, fp)
     t := Reserve(env, fp, 3, 2) else {
         return word.Exc
     }
     r := NativeTempsBody(env, &t, argc)
     Release(env, t)
     // Release gave cell 3 and `vm_sp` back.
+    if inputs.Load(&*env.vs, 0) != ThisArg(&*env, fp) || inputs.Load(&*env.vs, 1) != Arg(&*env, fp, 0) ||
+        inputs.Load(&*env.vs, u64(argc) +% 1) != word.Undefined {
+        return InternalIn(env)
+    }
     if ArgCount(&*env, fp) != argc || env.s.agent_cx.vm_sp != fp + (stack.CellArgsBase + u64(argc)) * 8 {
         return InternalIn(env)
     }
