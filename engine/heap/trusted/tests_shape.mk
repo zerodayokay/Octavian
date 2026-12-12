@@ -60,7 +60,11 @@ test "shape table: masked ids, free to the invalid shape, growth by block, one-l
 
         // A freed id stops being live at once, but its record stays readable until the epoch; ReleaseRetiredShapes then
         // overwrites its slot with the invalid shape and hands the id out again.
+        st.NoteFreshChild(300)
+        Assert(st.FreshChildCount(300) == 1)
         Assert(st.FreeShape(300))
+        st.NoteFreshChild(300)
+        Assert(st.FreshChildCount(300) == 0)
         Assert(st.RefExact(300).IsNone() && st.Get(300).IsValid() && st.Get(300).prototype == 1)
         Assert(!st.FreeShape(300))
         Assert(st.AllocShape(TestRecord(0)).Must() == 521)
@@ -69,6 +73,7 @@ test "shape table: masked ids, free to the invalid shape, growth by block, one-l
         var reused := TestRecord(0)
         reused.prototype = 7
         Assert(st.AllocShape(reused).Must() == 300)
+        Assert(st.FreshChildCount(300) == 0)
         Assert(st.Get(300).prototype == 7 && st.RefExact(300).IsSome() && st.Ref(300).Transitions() == 0)
 
         // An invalid record is refused.

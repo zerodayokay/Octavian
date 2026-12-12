@@ -445,6 +445,21 @@ S16Body(h: mut elements.ObjectHeap, ck: mut Checks, ss: &shape.ShapeSpace, env: 
         i = i +% 1
     }
     ck.That(made == 2)
+    // S16 skips interning. Repeated additions of even one key must still
+    // reach the dictionary threshold, then stop consuming fresh ids.
+    var last := c
+    for _ in 0..tuning.DictMaxChildren {
+        last = NewObj(h, ck, env)
+        Add(h, ck, ss, env, last, 1, 17)
+    }
+    ck.That(IsDict(&*h, ss, last) && Val(&*h, ss, env, last, 1) == word.BoxInt32(17))
+    before := ss.Table().FreshChildCount(env.root)
+    for _ in 0..tuning.DictMaxChildren {
+        extra := NewObj(h, ck, env)
+        Add(h, ck, ss, env, extra, 1, 3)
+        ck.That(IsDict(&*h, ss, extra) && h.ShapeId(last) == h.ShapeId(extra))
+    }
+    ck.That(before > 0 && ss.Table().FreshChildCount(env.root) == before)
     h.CxMut().stress = 0
     e := NewObj(h, ck, env)
     Add(h, ck, ss, env, e, 1, 1)

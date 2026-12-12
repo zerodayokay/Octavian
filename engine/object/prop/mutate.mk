@@ -50,7 +50,12 @@ export AddProperty[K: KeySource](
     var dictionary := o.IsDictionary()
     // Dictionary triggers: chain length, parent's live child count (65th child), and prototype layout churn (32nd change).
     if !dictionary {
-        children := ss.ChildCount(o.shape_id)
+        var children := ss.ChildCount(o.shape_id)
+        // Fresh S16 transitions skip the lookup table. They still consume
+        // shape ids and must participate in the S18 dictionary threshold.
+        if shape.ShapeStress(h.Cx().stress) {
+            children = children +% ss.Table().FreshChildCount(o.shape_id)
+        }
         proto_changes := if (o.rec.flags & shape.ShapeFlagIsPrototype) != 0 { ss.PrototypeChurnCount(o.shape_id) } else { u32(0) }
         if shape.AddTrigger(&o.rec, children, proto_changes) != shape.DictionaryTrigger.None {
             try ToDictionaryMode[K](h, ss, agent, keys, obj)
