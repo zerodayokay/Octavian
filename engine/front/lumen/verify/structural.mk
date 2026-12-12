@@ -201,7 +201,11 @@ Verifier.CheckPlacement(mut self, rec: &lumen.CodeRecord, ins: &lumen.DecodedIns
             rec.flags & lumen.FlagUsesDynEnv != 0 && rec.flags & lumen.FlagIsolated == 0
         }
         // An isolated function must not perform direct module-env accesses, dynamic import, or super accesses.
-        ops.Op.LdModuleVar | ops.Op.StModuleVar | ops.Op.ImportMeta | ops.Op.DynamicImport | ops.Op.SuperCall | ops.Op.SuperCallSpread {
+        ops.Op.SuperCall | ops.Op.SuperCallSpread {
+            rec.flags & lumen.FlagIsolated == 0 && (rec.kind == lumen.FunctionKind.DerivedCtor || rec.flags & lumen.FlagEvalSuperCall != 0)
+        }
+        ops.Op.BindThis { rec.kind == lumen.FunctionKind.DerivedCtor }
+        ops.Op.LdModuleVar | ops.Op.StModuleVar | ops.Op.ImportMeta | ops.Op.DynamicImport {
             rec.flags & lumen.FlagIsolated == 0
         }
         _ { true }

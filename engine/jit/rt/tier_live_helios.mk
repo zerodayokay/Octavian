@@ -110,7 +110,7 @@ HeliosRecordHasImplicitFrameOp(code: &trusted.CodeTable, fn_index: u32, rec: &lu
                                         cb := child_img.Bytes()
                                         if info := lumen.ImageFunction(cb) {
                                             ncap := lumen.ImageCaptureCount(cb)
-                                            if runtime.ClosureKindSupported(info.kind) && ncap >= 0 && ncap <= Cast[int](closure.MaxInlineCaptures) {
+                                            if runtime.ClosureKindSupported(info.kind) && (lumen.ImageFlags(cb) & lumen.FlagNeedsHomeObject) == 0 && ncap >= 0 && ncap <= Cast[int](closure.MaxInlineCaptures) {
                                                 needs_parent = false
                                                 for j in 0..ncap {
                                                     if d := lumen.ImageCapture(cb, j) {

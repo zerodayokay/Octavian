@@ -170,14 +170,14 @@ InstantiateSloppyEvalVars(env: mut Env, unit: &prism.ParseUnit, map: &lumen.Atom
 }
 
 // Pushes and executes a compiled `FunctionKind.Eval` frame with `eval_this` in r0 and `eval_dynenv` in r1.
-RunEvalFrame(env: mut Env, fn_index: u32, eval_this: word.Value, eval_dynenv: word.Value): word.Value {
+RunEvalFrame(env: mut Env, fn_index: u32, eval_this: word.Value, eval_dynenv: word.Value, callee: word.Value, target: word.Value): word.Value {
     e := env.code.GetFunction(fn_index) else {
         return InternalIn(env)
     }
     ray := env.ray else {
         return InternalIn(env)
     }
-    t := ReserveTopWith(env, &[eval_this, eval_dynenv]) else {
+    t := ReserveTopWith(env, &[eval_this, eval_dynenv, callee, target]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -189,11 +189,11 @@ RunEvalFrame(env: mut Env, fn_index: u32, eval_this: word.Value, eval_dynenv: wo
         fn_index: fn_index,
         arity: e.Arity(),
         regs: e.Regs(),
-        argc: 1,
+        argc: u32(e.Arity()),
         return_state: 0,
-        callee: word.Undefined,
-        new_target: word.Undefined,
-        this: t.Load(&*env.vs, 0),
+        callee: t.Load(&*env.vs, 2),
+        new_target: t.Load(&*env.vs, 3),
+        this: if u32(e.Arity()) == lumen.EvalThisCell { word.Undefined } else { t.Load(&*env.vs, 0) },
         realm: h.Cx().realm,
     )
     if PushFrame(mut h, mut *env.vs, &f) != word.Undefined {
@@ -202,7 +202,10 @@ RunEvalFrame(env: mut Env, fn_index: u32, eval_this: word.Value, eval_dynenv: wo
     }
     // Deliver caller's DynEnv (or undefined) in parameter register 1 (`gen_body.mk:InitDynEnv`).
     env.vs.WriteReg(fp, 1, t.Load(&*env.vs, 1))
-    Prologue(mut *env.vs, fp, e.Arity(), e.Regs(), 1)
+    if u32(e.Arity()) == lumen.EvalThisCell {
+        env.vs.WriteReg(fp, lumen.EvalThisCell, t.Load(&*env.vs, 0))
+    }
+    Prologue(mut *env.vs, fp, e.Arity(), e.Regs(), u32(e.Arity()))
     res := ray.RunIn(env, fp, 0)
     if res == word.Exc {
         MaterializePendingError(env)
@@ -223,11 +226,31 @@ export PerformEvalIn(
     allow_super_prop: bool,
     allow_super_call: bool,
 ): word.Value {
+    var flags: u16 = 0
+    if allow_new_target {
+        flags = flags | lumen.FlagEvalNewTarget
+    }
+    if allow_super_prop {
+        flags = flags | lumen.FlagEvalSuperProperty
+    }
+    if allow_super_call {
+        flags = flags | lumen.FlagEvalSuperCall
+    }
+    return PerformEvalWithContext(env, x, strict_caller, direct, caller_dynenv, caller_this, word.Undefined, word.Undefined, flags)
+}
+
+// ECMA-262 19.2.1.1 PerformEval (sec-performeval)
+// Preserve the entire function environment across the host policy call,
+// compilation and execution. A derived receiver is still a cell here.
+PerformEvalWithContext(
+    env: mut Env, x: word.Value, strict_caller: bool, direct: bool,
+    caller_dynenv: word.Value, caller_this: word.Value, callee: word.Value, target: word.Value, flags: u16,
+): word.Value {
     // 2. If x is not a String, return x.
     if !word.IsString(x) {
         return x
     }
-    t := ReserveTopWith(env, &[x, caller_dynenv, caller_this]) else {
+    t := ReserveTopWith(env, &[x, caller_dynenv, caller_this, callee, target]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -249,9 +272,10 @@ export PerformEvalIn(
     }
     var parse_opts := ScriptParseOptions(&*env)
     parse_opts.strict = strict_caller
-    parse_opts.allow_new_target = direct && allow_new_target
-    parse_opts.allow_super_prop = direct && allow_super_prop
-    parse_opts.allow_super_call = direct && allow_super_call
+    parse_opts.allow_new_target = direct && (flags & lumen.FlagEvalNewTarget) != 0
+    parse_opts.allow_super_prop = direct && (flags & lumen.FlagEvalSuperProperty) != 0
+    parse_opts.allow_super_call = direct && (flags & lumen.FlagEvalSuperCall) != 0
+    parse_opts.in_class_field_init = direct && (flags & lumen.FlagFieldContext) != 0
     unit := ParseSourceBytesChecked(env, &sc, "<eval>", text, prism.SourceKind.Script, prism.ParseGoal.EvalGoal, &parse_opts) else err {
         return match err {
             ScriptThrow(phase: _) { word.Exc }
@@ -287,7 +311,7 @@ export PerformEvalIn(
             return eval_this
         }
     }
-    return RunEvalFrame(env, fn_index, eval_this, eval_dynenv)
+    return RunEvalFrame(env, fn_index, eval_this, eval_dynenv, t.Load(&*env.vs, 3), t.Load(&*env.vs, 4))
 }
 
 // ECMA-262 19.2.1.1 PerformEval (sec-performeval)
@@ -328,7 +352,7 @@ export ShadowRealmEvalBytes(env: mut Env, code: &ScriptCode, a: &Arena, name: st
         MaterializePendingError(env)
         fail ScriptThrow(phase: Phase.Runtime)
     }
-    res := RunEvalFrame(env, fn_index, eval_this, word.Undefined)
+    res := RunEvalFrame(env, fn_index, eval_this, word.Undefined, word.Undefined, word.Undefined)
     if res == word.Term {
         fail ScriptTerminated
     }
@@ -380,19 +404,11 @@ CallEvalAt(env: mut Env, fp: u64, pc: u32, x: &Exited, is_spread: bool): Resume 
     if args.Len() == 0 {
         return FinishCallAt(env, fp, pc, x, word.Undefined)
     }
-    // Check caller function kind for direct eval `new.target` / `super` syntax allowance.
-    var allow_nt := false
-    var allow_sp := false
-    var allow_sc := false
-    if img := FrameImage(&*env.code, &*env.vs, fp) {
-        if info := lumen.ImageFunction(img.Bytes()) {
-            k := info.kind
-            allow_nt = k != lumen.FunctionKind.Script && k != lumen.FunctionKind.Module && k != lumen.FunctionKind.Eval
-            allow_sp = k == lumen.FunctionKind.Method || k == lumen.FunctionKind.Getter || k == lumen.FunctionKind.Setter || k == lumen.FunctionKind.BaseCtor || k == lumen.FunctionKind.DerivedCtor
-            allow_sc = k == lumen.FunctionKind.DerivedCtor
-        }
-    }
-    v := PerformEvalIn(env, args.Items()[0], x.strict, true, t.Load(&*env.vs, 1), env.vs.ReadReg(fp, 0), allow_nt, allow_sp, allow_sc)
+    // Direct eval sees the caller's lexical this, super and new.target.
+    // Neither a nested eval nor an arrow creates a new function environment.
+    ctx := ContextOf(&*env, fp)
+    v := PerformEvalWithContext(env, args.Items()[0], x.strict, true, t.Load(&*env.vs, 1),
+        ReceiverBinding(env, fp, &ctx), LexicalCallee(&*env, fp, &ctx), LexicalNewTarget(env, fp, &ctx), ctx.flags)
     return FinishCallAt(env, fp, pc, x, v)
 }
 

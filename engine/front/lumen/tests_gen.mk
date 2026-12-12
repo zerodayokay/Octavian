@@ -440,7 +440,10 @@ test "each code record is made with its function, entry and state record at one 
 // The throwing opcodes the generator never emits (runtime-call/intrinsic forms, Break, HasKeyed,
 // and GetNamedOpt). Every other throwing opcode — including all O05B generator, async, and module
 // opcodes — must appear in the coverage sources below so the source-position test covers it.
-const NeverEmitted: [5]ops.Op = [
+// SuperCall now binds before running field initializers. BindThis remains
+// a verified standalone operation for old records and runtime tests.
+const NeverEmitted: [6]ops.Op = [
+    ops.Op.BindThis,
     ops.Op.GetNamedOpt, ops.Op.HasKeyed, ops.Op.CallIntrinsic, ops.Op.CallRuntime, ops.Op.Break,
 ]
 

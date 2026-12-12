@@ -357,6 +357,7 @@ struct WellKnownAtoms {
     constructor: u32
     prototype: u32
     this_atom: u32
+    target_atom: u32
     next: u32
     throw_atom: u32
     return_atom: u32
@@ -373,6 +374,7 @@ WellKnownAtoms.Of(t: &prism.AtomTable): WellKnownAtoms {
         constructor: t.Lookup("constructor"),
         prototype: t.Lookup("prototype"),
         this_atom: t.Lookup("this"),
+        target_atom: t.Lookup("new.target"),
         next: t.Lookup("next"),
         throw_atom: t.Lookup("throw"),
         return_atom: t.Lookup("return"),

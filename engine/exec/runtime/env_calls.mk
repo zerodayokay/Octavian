@@ -150,13 +150,19 @@ CreateClosureWithHome(env: mut Env, fp: u64, dest: u32, fn_index: u32, home: wor
     spec := ClosureHeaderOf(&*env, fn_index) else {
         return InternalIn(env)
     }
-    return NewClosure(env, fp, dest, fn_index, home, &spec) else err {
+    var owner := home
+    if spec.lexical_home {
+        ctx := ContextOf(&*env, fp)
+        owner = LexicalCallee(&*env, fp, &ctx)
+    }
+    return NewClosure(env, fp, dest, fn_index, owner, &spec) else err {
         Fault(env, err)
     }
 }
 
 struct ClosureHeader {
     info: lumen.ImageFunctionInfo
+    lexical_home: bool
     t: u16
     n: int
 }
@@ -173,7 +179,9 @@ ClosureHeaderOf(env: &Env, fn_index: u32): ?ClosureHeader {
         return none
     }
     n := lumen.ImageCaptureCount(bytes)
-    return some(ClosureHeader(info: info, t: t, n: n))
+    arrow := info.kind == lumen.FunctionKind.Arrow || info.kind == lumen.FunctionKind.AsyncArrow
+    lexical_home := arrow && (lumen.ImageFlags(bytes) & lumen.FlagNeedsHomeObject) != 0
+    return some(ClosureHeader(info: info, t: t, n: n, lexical_home: lexical_home))
 }
 
 // Reads capture descriptor `j` of verified function `fn_index` (borrows `env.code` briefly).

@@ -67,6 +67,7 @@ FnGen.ChainInto(mut self, node: u32, dst: ?u32, nil: ?LabelId): GenError!Val {
         }
         .KeyedMemberExpr {
             if self.br.nodes[int(n.a)].kind == prism.NodeKind.SuperExpr {
+                try self.CheckSuperReceiver()
                 k := try self.Expr(n.b, none)
                 self.Release(k)
                 v := try self.Dest(dst)
@@ -197,19 +198,7 @@ FnGen.CallSuper(mut self, n: prism.AstNode, dst: ?u32): GenError!Val {
         try self.S2(ops.Op.SuperCall, OpReg(rv.reg), run)
         try self.FreeRun(run)
     }
-    if self.br.kind.IsArrow() {
-        if self.lay.this_cap != NoCap {
-            cap_idx := Trunc[u32](self.lay.this_cap)
-            if int(cap_idx) < self.lay.caps.Len() && self.lay.caps[int(cap_idx)].kind == CaptureKind.Cell {
-                try self.E2(ops.Op.StCell, OpCapture(cap_idx), OpReg(rv.reg))
-            }
-        }
-    } else {
-        try self.E2(ops.Op.BindThis, OpReg(0), OpReg(rv.reg))
-        if self.lay.derived_this_cell != NoReg {
-            try self.E2(ops.Op.StLocalCell, OpReg(self.lay.derived_this_cell), OpReg(rv.reg))
-        }
-    }
+    // SuperCall performs BindThisValue before running field initializers.
     return rv
 }
 
@@ -428,6 +417,7 @@ FnGen.ChainDelete(mut self, node: u32, dst: ?u32): GenError!Val {
     // ECMA-262 13.5.1.2 step 5.c: `delete super.x` and `delete super[k]` always throw ReferenceError
     // after evaluating `k` (ToPropertyKey).
     if self.br.nodes[int(link.a)].kind == prism.NodeKind.SuperExpr {
+        try self.CheckSuperReceiver()
         if link.kind == prism.NodeKind.KeyedMemberExpr {
             k := try self.KeyValue(link.b)
             self.Free(k)
@@ -499,6 +489,7 @@ FnGen.OpenRef(mut self, node: u32, later: ?u32): GenError!Ref {
     match n.kind {
         .MemberExpr {
             if self.br.nodes[int(n.a)].kind == prism.NodeKind.SuperExpr {
+                try self.CheckSuperReceiver()
                 return Ref(kind: RefKind.SuperNamed, obj: no_val, key: no_val, atom: n.b)
             }
             o := try self.RefPart(n.a, later)
@@ -506,6 +497,7 @@ FnGen.OpenRef(mut self, node: u32, later: ?u32): GenError!Ref {
         }
         .KeyedMemberExpr {
             if self.br.nodes[int(n.a)].kind == prism.NodeKind.SuperExpr {
+                try self.CheckSuperReceiver()
                 k := try self.RefKeyPart(n.b, later)
                 return Ref(kind: RefKind.SuperKeyed, obj: no_val, key: k, atom: 0)
             }

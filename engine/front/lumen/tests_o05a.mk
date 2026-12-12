@@ -151,7 +151,8 @@ test "O05A class, extends, super, #private, static block, and fields emit comple
     sink := Compile(a, src).Must()
     Assert(HasOpAny(a, &sink, ops.Op.CreateClass).Must())
     Assert(HasOpAny(a, &sink, ops.Op.SuperCall).Must())
-    Assert(HasOpAny(a, &sink, ops.Op.BindThis).Must())
+    // Rebinding after SuperCall would run fields before this becomes visible.
+    Assert(!HasOpAny(a, &sink, ops.Op.BindThis).Must())
     Assert(HasOpAny(a, &sink, ops.Op.GetSuper).Must())
     Assert(HasOpAny(a, &sink, ops.Op.SetSuper).Must())
     Assert(HasOpAny(a, &sink, ops.Op.GetSuperKeyed).Must())

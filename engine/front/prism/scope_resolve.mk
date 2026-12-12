@@ -381,10 +381,10 @@ PropagateArrowCaptures(bodies: []BodyRecord, modes: mut []BodyModes, owner_this:
     br := &bodies[bi]
     modes[bi].this = ThisMode.Lexical
     modes[bi].args = ArgumentsMode.Lexical
-    need_this := br.uses_this || br.has_direct_eval
+    need_this := br.uses_this || br.has_direct_eval || br.uses_super_prop || br.uses_super_call
     need_args := br.uses_arguments || br.has_direct_eval
-    need_nt := br.uses_new_target
-    need_sup := br.uses_super_prop || br.uses_super_call
+    need_nt := br.uses_new_target || br.uses_super_call || (br.has_direct_eval && br.allow_new_target)
+    need_sup := br.uses_super_prop || br.uses_super_call || (br.has_direct_eval && br.allow_super_prop)
     if !(need_this || need_args || need_nt || need_sup) {
         return
     }
@@ -395,7 +395,7 @@ PropagateArrowCaptures(bodies: []BodyRecord, modes: mut []BodyModes, owner_this:
     if owner < 0 {
         return
     }
-    derived := bodies[int(owner)].kind == FunctionKind.DerivedConstructor
+    derived := bodies[int(owner)].allow_super_call
     var cur := Trunc[i32](bi)
     for cur != owner {
         m := mut modes[int(cur)]

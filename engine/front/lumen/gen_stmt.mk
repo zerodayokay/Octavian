@@ -444,14 +444,9 @@ FnGen.IfStmt(mut self, n: prism.AstNode): GenError!void {
 // to the return label in `ret_reg` (gen_control.mk). In async generators, `return expr` awaits
 // `expr` before unwinding or completing (15.6.5); async functions emit `AsyncReturn`.
 FnGen.ReturnStmt(mut self, n: prism.AstNode): GenError!void {
-    derived_empty := n.a == 0 && self.br.kind == prism.FunctionKind.DerivedConstructor
     is_async := IsAsyncFnKind(self.br.kind)
     is_async_gen := IsAsyncGeneratorKind(self.br.kind)
     if !self.HasUnwinding() {
-        if derived_empty {
-            try self.E1(ops.Op.Return, OpReg(0))
-            return
-        }
         v := if n.a != 0 {
             if is_async_gen { try self.ExprTemp(n.a) } else { try self.Expr(n.a, none) }
         } else {
@@ -466,9 +461,7 @@ FnGen.ReturnStmt(mut self, n: prism.AstNode): GenError!void {
         return
     }
     r := self.lay.ret_reg
-    if derived_empty {
-        try self.Move(r, 0)
-    } else if n.a != 0 {
+    if n.a != 0 {
         _ = try self.Expr(n.a, some(r))
         if is_async_gen {
             try self.EmitAwaitReg(r, r)

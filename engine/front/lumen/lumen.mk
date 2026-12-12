@@ -149,6 +149,20 @@ export const FlagIsolated: u16 = 1 << 9
 /// CodeRecord flag: function is lexically nested inside an ES module and may access module bindings and `import.meta`.
 export const FlagInModule: u16 = 1 << 10
 
+/// A direct eval or lexical SuperCall can read the enclosing new.target.
+export const FlagEvalNewTarget: u16 = 1 << 11
+/// Direct eval can parse a super property here.
+export const FlagEvalSuperProperty: u16 = 1 << 12
+/// The function environment belongs to a derived constructor.
+export const FlagEvalSuperCall: u16 = 1 << 13
+/// A class field initializer or static block forbids arguments, including in eval.
+export const FlagFieldContext: u16 = 1 << 14
+/// The final name slot identifies a derived this cell or an arrow's lexical receiver.
+export const FlagLexicalThis: u16 = 1 << 15
+
+/// Internal parameter after the dynamic environment in a derived constructor's eval.
+export const EvalThisCell: u32 = 2
+
 /// Error raised when decoding an unknown or non-base opcode byte.
 export error BadOpcode
 /// Error raised when two width prefix bytes appear back-to-back.

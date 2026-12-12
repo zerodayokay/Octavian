@@ -259,7 +259,8 @@ BodyBuilder.Freeze(self): BodyRecord from self {
         dup_param_pos, has_strict_param_err, strict_param_err_pos, strict_fn_name_err,
         strict_fn_name_err_pos, declared_param_count, length_count, uses, has_with,
         needs_home_object, nodes, extra, params_node, imports, exports, private_uses,
-        enclosing_class_idx, cover_errs, active_labels, active_label_is_loop, ts_param_props, ..
+        enclosing_class_idx, cover_errs, active_labels, active_label_is_loop, ts_param_props,
+        allow_new_target, allow_super_prop, allow_super_call, forbids_arguments, ..
     ) := self
     // Parse-time state, left to the arena.
     _ = cover_errs
@@ -293,6 +294,10 @@ BodyBuilder.Freeze(self): BodyRecord from self {
         uses_new_target: uses.new_target,
         uses_super_prop: uses.super_prop,
         uses_super_call: uses.super_call,
+        allow_new_target: allow_new_target,
+        allow_super_prop: allow_super_prop,
+        allow_super_call: allow_super_call,
+        forbids_arguments: forbids_arguments,
         has_direct_eval: uses.direct_eval,
         has_sloppy_direct_eval: uses.sloppy_direct_eval,
         has_with: has_with,
@@ -498,6 +503,8 @@ Parser.New(a: &Arena, src: Source, opts: ParseOptions): ParseResultError!Parser 
     )
     eval_atom := try out.atoms.Intern("eval")
     arguments_atom := try out.atoms.Intern("arguments")
+    _ = try out.atoms.Intern("this")
+    _ = try out.atoms.Intern("new.target")
     proto_atom := try out.atoms.Intern("__proto__")
     default_atom := try out.atoms.Intern("default")
     constructor_atom := try out.atoms.Intern("constructor")

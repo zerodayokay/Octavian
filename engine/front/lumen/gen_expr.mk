@@ -189,11 +189,27 @@ FnGen.This(mut self, dst: ?u32): GenError!Val {
         }
         return v
     }
+    if self.lay.derived_this_cell != NoReg {
+        v := try self.Dest(dst)
+        try self.E2(ops.Op.LdLocalCellChecked, OpReg(v.reg), OpReg(self.lay.derived_this_cell))
+        return v
+    }
+    if self.br.kind == prism.FunctionKind.DerivedConstructor {
+        try self.E2(ops.Op.CheckTdz, OpReg(0), try self.AtomK(self.atoms.this_atom))
+    }
     if d := dst {
         try self.Move(d, 0)
         return Val(reg: d, temp: false)
     }
     return Val(reg: 0, temp: false)
+}
+
+// GetThisBinding precedes the evaluation of a computed super key.
+FnGen.CheckSuperReceiver(mut self): GenError!void {
+    if self.br.allow_super_call {
+        v := try self.This(none)
+        self.Release(v)
+    }
 }
 
 // `new.target` (ECMA-262 13.3.12.1): loads frame cell 6 via LdNewTarget, or lexical capture in an arrow.

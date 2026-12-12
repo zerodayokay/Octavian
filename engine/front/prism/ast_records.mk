@@ -122,6 +122,14 @@ export struct BodyRecord {
     export uses_super_prop: bool
     /// True iff `super(...)` appears in this body.
     export uses_super_call: bool
+    /// Direct eval inherits the syntactic context of the enclosing non-arrow.
+    export allow_new_target: bool
+    /// A method or class initializer permits SuperProperty references.
+    export allow_super_prop: bool
+    /// A derived constructor permits SuperCall.
+    export allow_super_call: bool
+    /// Class field initializers and static blocks ban references to arguments.
+    export forbids_arguments: bool
     /// True iff a direct `eval(...)` call appears directly in this body.
     export has_direct_eval: bool
     /// True iff a sloppy direct `eval(...)` call appears directly in this body.

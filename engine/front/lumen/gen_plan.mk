@@ -86,7 +86,7 @@ ComputeLexicalThis(a: &Arena, bodies: []prism.BodyRecord, tree: &BodyTree): OutO
     for b in tree.post {
         bi := int(b)
         br := &bodies[bi]
-        var v := br.uses_this || br.has_direct_eval
+        var v := br.uses_this || br.has_direct_eval || br.uses_super_prop || br.uses_super_call
         for k in int(tree.child_start[bi])..int(tree.child_start[bi + 1]) {
             c := int(tree.child_ids[k])
             if bodies[c].kind.IsArrow() && need[c] {
@@ -277,7 +277,8 @@ BuildLayoutWith(
     // The internal initializer of a computed field receives its already
     // evaluated key as the first argument, available during NamedEvaluation.
     dynamic_field := br.kind == prism.FunctionKind.ClassFieldInit && br.name_atom == prism.NoAtom
-    params := if br.kind == prism.FunctionKind.Eval || dynamic_field { 1 } else { u32(br.declared_param_count) }
+    derived_eval := br.kind == prism.FunctionKind.Eval && br.allow_super_call
+    params := if derived_eval { EvalThisCell } else if br.kind == prism.FunctionKind.Eval || dynamic_field { 1 } else { u32(br.declared_param_count) }
     nd := bs.decls.Len()
     decl_reg := try a.Slice[u32](nd)
     for i in 0..nd {
@@ -313,7 +314,7 @@ BuildLayoutWith(
     want_args_cell := NeedsArgumentsEntry(br, bs, args.reg, args.decl, &caps) || (!br.kind.IsArrow() && args.reg != NoReg && args.decl < 0 && need_args_cell)
     args_cell := if want_args_cell { NextLocal(mut locals, params) } else { NoReg }
     new_target_reg := if !br.kind.IsArrow() && need_nt { NextLocal(mut locals, params) } else { NoReg }
-    derived_this_cell := if bs.this_mode == prism.ThisMode.DerivedCtorCell { NextLocal(mut locals, params) } else { NoReg }
+    derived_this_cell := if derived_eval { EvalThisCell } else if bs.this_mode == prism.ThisMode.DerivedCtorCell { NextLocal(mut locals, params) } else { NoReg }
     dynenv_reg := if bs.uses_dynenv || in_eval_unit { NextLocal(mut locals, params) } else { NoReg }
     hole_reg := if HasTdzCell(bs) { NextLocal(mut locals, params) } else { NoReg }
     need_gen := IsGeneratorKind(br.kind) || IsAsyncFnKind(br.kind)

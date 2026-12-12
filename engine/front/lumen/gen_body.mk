@@ -40,7 +40,7 @@ FnGen.EmitBody(mut self): GenError!void {
     if self.lay.new_target_reg != NoReg {
         try self.E1(ops.Op.LdNewTarget, OpReg(self.lay.new_target_reg))
     }
-    if self.lay.derived_this_cell != NoReg {
+    if self.lay.derived_this_cell != NoReg && br.kind != prism.FunctionKind.Eval {
         try self.E1(ops.Op.LdHole, OpReg(self.lay.hole_reg))
         try self.cb.MarkTdzReg(Trunc[u16](self.lay.hole_reg - self.lay.params - 1))
         try self.E2(ops.Op.NewCell, OpReg(self.lay.derived_this_cell), OpReg(self.lay.hole_reg))
@@ -326,16 +326,15 @@ GlobalDeclKind(kind: prism.DeclKind): u8 {
     }
 }
 
-// The epilogue: a script returns its completion value (16.1.6 ScriptEvaluation), a derived
-// constructor returns `this` (r0, 10.2.2 step 13), async functions/generators emit `AsyncReturn`,
+// The epilogue: a script returns its completion value (16.1.6 ScriptEvaluation).
+// Derived constructors resolve an undefined result after the body exits (10.2.2).
+// Async functions/generators emit `AsyncReturn`,
 // any other function or module returns undefined; a `return` that unwound contexts arrives at
 // `ret_label` with its value in `ret_reg` (gen_control.mk).
 FnGen.EmitEpilogue(mut self): GenError!void {
     ret_op := if IsAsyncFnKind(self.br.kind) { ops.Op.AsyncReturn } else { ops.Op.Return }
     if self.lay.completion_reg != NoReg {
         try self.E1(ops.Op.Return, OpReg(self.lay.completion_reg))
-    } else if self.br.kind == prism.FunctionKind.DerivedConstructor {
-        try self.E1(ops.Op.Return, OpReg(0))
     } else {
         t := try self.Temp()
         try self.E1(ops.Op.LdUndef, OpReg(t))
@@ -373,6 +372,21 @@ FnGen.FinishHeader(mut self): GenError!void {
     }
     if br.needs_home_object || br.uses_super_prop || self.bs.captures_super {
         flags = flags | FlagNeedsHomeObject
+    }
+    if br.allow_new_target && (br.has_direct_eval || br.uses_super_call) {
+        flags = flags | FlagEvalNewTarget
+    }
+    if br.allow_super_prop {
+        flags = flags | FlagEvalSuperProperty
+    }
+    if br.allow_super_call {
+        flags = flags | FlagEvalSuperCall
+    }
+    if br.forbids_arguments {
+        flags = flags | FlagFieldContext
+    }
+    if self.lay.derived_this_cell != NoReg || NeedsLexicalReceiver(br) {
+        flags = flags | FlagLexicalThis
     }
     if br.has_simple_params {
         flags = flags | FlagSimpleParams
@@ -437,9 +451,6 @@ FnGen.AddNames(mut self): GenError!void {
     } else if self.lay.args_reg != NoReg && !args_declared {
         try self.AddName(mut n, self.atoms.arguments, NamePlace.Reg, self.lay.args_reg, false, false)
     }
-    if self.lay.derived_this_cell != NoReg {
-        try self.AddName(mut n, self.atoms.this_atom, NamePlace.Cell, self.lay.derived_this_cell, true, false)
-    }
     caps := self.bs.captures
     for i in 0..caps.Len() {
         if !caps[i].is_synthetic && caps[i].name_atom != prism.NoAtom {
@@ -447,6 +458,26 @@ FnGen.AddNames(mut self): GenError!void {
             try self.AddName(mut n, caps[i].name_atom, NamePlace.Capture, Trunc[u32](i), self.lay.cap_tdz[i], is_const)
         }
     }
+    // Eval and SuperCall obtain these bindings in constant time from the
+    // tail of the name table, without duplicating or reordering captures.
+    if self.lay.derived_this_cell != NoReg {
+        try self.AddName(mut n, self.atoms.this_atom, NamePlace.Cell, self.lay.derived_this_cell, true, false)
+    } else if NeedsLexicalReceiver(self.br) {
+        if self.br.allow_new_target && (self.br.has_direct_eval || self.br.uses_super_call) {
+            if self.lay.new_target_cap == NoCap {
+                fail GenInternal(pos: self.br.start_pos)
+            }
+            try self.AddName(mut n, self.atoms.target_atom, NamePlace.Capture, Trunc[u32](self.lay.new_target_cap), false, true)
+        }
+        if self.lay.this_cap == NoCap {
+            fail GenInternal(pos: self.br.start_pos)
+        }
+        try self.AddName(mut n, self.atoms.this_atom, NamePlace.Capture, Trunc[u32](self.lay.this_cap), self.bs.captures_derived_this, false)
+    }
+}
+
+NeedsLexicalReceiver(br: &prism.BodyRecord): bool {
+    return br.kind.IsArrow() && (br.has_direct_eval || br.uses_super_call || br.uses_super_prop)
 }
 
 // Adds `names` entry `n` for Prism atom `atom` (the agent's, of the unit's AtomMap) and counts it.

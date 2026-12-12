@@ -7,7 +7,6 @@
 import oct_base.bits
 import oct_front.lumen
 import oct_heap.cage
-import oct_heap.stack
 import oct_heap.word
 import oct_object.cell
 import oct_object.closure
@@ -657,8 +656,9 @@ ArrayLenIn(env: mut Env, arr_idx: u32): u32 {
 
 // ECMA-262 13.3.7.1 SuperCall (`Op.SuperCall d, args, f` and `Op.SuperCallSpread d, arr, f`).
 SuperCallAt(env: mut Env, fp: u64, pc: u32, x: &Exited, is_spread: bool): Resume {
-    callee := env.vs.ReadFrameCell(fp, stack.CellCallee)
-    new_target := env.vs.ReadFrameCell(fp, stack.CellNewTarget)
+    ctx := ContextOf(&*env, fp)
+    new_target := LexicalNewTarget(env, fp, &ctx)
+    callee := LexicalCallee(&*env, fp, &ctx)
     if !word.IsObject(callee) {
         return Resume(fp: fp, pc: pc, raise: InternalIn(env))
     }
@@ -720,7 +720,11 @@ SuperCallAt(env: mut Env, fp: u64, pc: u32, x: &Exited, is_spread: bool): Resume
         return Resume(fp: fp, pc: pc, raise: res)
     }
     t.Store(mut *env.vs, 3, res)
-    // 13.3.7.1 step 7: InitializeInstanceElements(result, activeFunction) after super() returns!
+    bound := BindSuperResult(env, fp, &ctx, &t, 3)
+    if word.IsSentinel(bound) {
+        return Resume(fp: fp, pc: pc, raise: bound)
+    }
+    // The new binding is visible to closures called by field initializers.
     if word.IsObject(t.Load(&*env.vs, 3)) {
         init_r := InitializeInstanceElements(env, &t, 3, 0)
         if word.IsSentinel(init_r) {
@@ -732,24 +736,19 @@ SuperCallAt(env: mut Env, fp: u64, pc: u32, x: &Exited, is_spread: bool): Resume
 
 // Resolves `[[HomeObject]].[[Prototype]]` for `super.prop` / `super[key]` (ECMA-262 13.3.7.3).
 SuperBaseObject(env: mut Env, fp: u64): word.Value {
-    this_v := env.vs.ReadReg(fp, 0)
-    if closure.IsTdz(this_v) {
-        return ThrowIn(env, ErrorKind.ReferenceError, "Must call super constructor in derived class before accessing 'this'")
+    ctx := ContextOf(&*env, fp)
+    this_v := ReceiverValue(env, fp, &ctx)
+    if word.IsSentinel(this_v) {
+        return this_v
     }
-    callee := env.vs.ReadFrameCell(fp, stack.CellCallee)
+    callee := LexicalCallee(&*env, fp, &ctx)
     if !word.IsObject(callee) {
         return InternalIn(env)
     }
     var home := ReadHomeObjectIn(&*env, word.RefIndex(callee))
-    if !word.IsObject(home) {
-        // Static initialization blocks and static field initializers have `[[HomeObject]] = C` (`this`).
-        if img := FrameImage(&*env.code, &*env.vs, fp) {
-            if info := lumen.ImageFunction(img.Bytes()) {
-                if info.kind == lumen.FunctionKind.StaticBlock || info.kind == lumen.FunctionKind.FieldInit {
-                    home = env.vs.ReadReg(fp, 0)
-                }
-            }
-        }
+    if !word.IsObject(home) && (ctx.flags & lumen.FlagFieldContext) != 0 {
+        // Static field initializers and blocks use the class itself.
+        home = this_v
     }
     if !word.IsObject(home) {
         return InternalIn(env)
@@ -777,7 +776,7 @@ GetSuperAt(env: mut Env, fp: u64, x: &Exited): word.Value {
     if word.IsSentinel(bv) {
         return bv
     }
-    return GetProperty(env, word.RefIndex(bv), prop.AtomPropertyKey(env.s.Cells(), x.k), env.vs.ReadReg(fp, 0))
+    return GetProperty(env, word.RefIndex(bv), prop.AtomPropertyKey(env.s.Cells(), x.k), SuperReceiver(env, fp))
 }
 
 // `Op.SetSuper k, v, f`
@@ -795,7 +794,7 @@ SetSuperAt(env: mut Env, fp: u64, x: &Exited): word.Value {
         return bv
     }
     t.Store(mut *env.vs, 1, bv)
-    r := SetProperty(env, word.RefIndex(t.Load(&*env.vs, 1)), prop.AtomPropertyKey(env.s.Cells(), x.k), t.Load(&*env.vs, 0), env.vs.ReadReg(fp, 0))
+    r := SetProperty(env, word.RefIndex(t.Load(&*env.vs, 1)), prop.AtomPropertyKey(env.s.Cells(), x.k), t.Load(&*env.vs, 0), SuperReceiver(env, fp))
     if word.IsSentinel(r) {
         return r
     }
@@ -825,7 +824,7 @@ GetSuperKeyedAt(env: mut Env, fp: u64, x: &Exited): word.Value {
     k := KeyOf(env, t.Load(&*env.vs, 0)) else err {
         return Fault(env, err)
     }
-    return GetProperty(env, word.RefIndex(t.Load(&*env.vs, 1)), k, env.vs.ReadReg(fp, 0))
+    return GetProperty(env, word.RefIndex(t.Load(&*env.vs, 1)), k, SuperReceiver(env, fp))
 }
 
 // `Op.SetSuperKeyed key, v, f`
@@ -849,7 +848,7 @@ SetSuperKeyedAt(env: mut Env, fp: u64, x: &Exited): word.Value {
     k := KeyOf(env, t.Load(&*env.vs, 0)) else err {
         return Fault(env, err)
     }
-    r := SetProperty(env, word.RefIndex(t.Load(&*env.vs, 2)), k, t.Load(&*env.vs, 1), env.vs.ReadReg(fp, 0))
+    r := SetProperty(env, word.RefIndex(t.Load(&*env.vs, 2)), k, t.Load(&*env.vs, 1), SuperReceiver(env, fp))
     if word.IsSentinel(r) {
         return r
     }

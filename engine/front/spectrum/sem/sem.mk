@@ -241,13 +241,13 @@ export const FnMaskAsyncFn: FnKindMask = FnAsync | FnAsyncGenerator | FnAsyncArr
 export const FnMaskGenOrAsync: FnKindMask = FnGenerator | FnAsync | FnAsyncGenerator | FnAsyncArrow
 
 /// Function kind mask permitting derived class constructors and arrows inside them (SuperCall, BindThis, LV8).
-export const FnMaskDerivedCtor: FnKindMask = FnDerivedCtor | FnArrow | FnAsyncArrow
+export const FnMaskDerivedCtor: FnKindMask = FnDerivedCtor | FnArrow | FnAsyncArrow | FnEval
 
 /// Function kind mask permitting module bodies only (LdModuleVar, StModuleVar, ImportMeta, LV8).
 export const FnMaskModule: FnKindMask = FnModule
 
 /// Function kind mask permitting functions that may hold a home object (GetSuper, SetSuper, LV8).
-export const FnMaskHomeObject: FnKindMask = FnMethod | FnGetter | FnSetter | FnBaseCtor | FnDerivedCtor | FnArrow | FnAsyncArrow | FnFieldInit | FnStaticBlock | FnGenerator | FnAsync | FnAsyncGenerator
+export const FnMaskHomeObject: FnKindMask = FnMethod | FnGetter | FnSetter | FnBaseCtor | FnDerivedCtor | FnArrow | FnAsyncArrow | FnFieldInit | FnStaticBlock | FnGenerator | FnAsync | FnAsyncGenerator | FnEval
 
 /// Function kind mask permitting non-arrow functions (CoerceThis, LV8).
 export const FnMaskNonArrow: FnKindMask = FnNormal | FnMethod | FnGetter | FnSetter | FnBaseCtor | FnDerivedCtor | FnGenerator | FnAsync | FnAsyncGenerator | FnScript | FnEval

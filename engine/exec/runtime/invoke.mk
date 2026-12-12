@@ -535,7 +535,11 @@ RunDerivedBody(env: mut Env, t: &Temps, r: &Resolved, nargs: int, run: ArgRun, f
     Prologue(mut *env.vs, fp, arity, regs, Trunc[u32](env.vs.ReadFrameCell(fp, stack.CellArgc)))
     res := ray.RunIn(env, fp, 0)
     if word.IsUndefined(res) {
-        bound_this := env.vs.ReadReg(fp, 0)
+        ctx := ContextOf(&*env, fp)
+        bound_this := ReceiverValue(env, fp, &ctx)
+        if word.IsSentinel(bound_this) {
+            return bound_this
+        }
         t.Store(mut *env.vs, 3, bound_this)
     }
     return res
