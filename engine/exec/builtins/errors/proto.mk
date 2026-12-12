@@ -169,7 +169,7 @@ export CaptureStackTrace(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word
     }
     // 2. Capture the call stack, eliding `constructorOpt` and every frame above it when callable.
     var frames: [runtime.MaxStackFrames]runtime.FramePc = [runtime.FramePc(fn_index: 0, pc: 0); runtime.MaxStackFrames]
-    frame_n := CaptureStackFrames(env, fp, 1, true, mut frames)
+    frame_n := CaptureStackFrames(env, fp, mut frames)
     // 3. Format the header from target's `name` and `message`, then append the captured frames.
     t.Store(mut *env.vs, StrThis, runtime.Arg(&*env, fp, 0))
     header := ErrorToString(env, t)

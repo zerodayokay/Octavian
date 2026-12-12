@@ -73,9 +73,9 @@ export struct JsCall {
     export argc: int
     /// `new_target`, or none for `[[Call]]`, which stores `undefined`.
     export new_target: ?Mem
-    /// The register whose value is cell 2, the return state of a generated caller: rbp for both
-    /// tiers; not one of the sequence's scratch registers.
-    export return_state: Gpr
+    /// The calling bytecode instruction for source maps. The native
+    /// frame chain already carries the saved frame pointer.
+    export call_pc: u32
     /// The rbp-based native slot that holds the callee frame's offset across the call, the caller's own (Glint: a
     /// scratch slot; Helios: a spill slot), aligned and above the shadow space.
     export save: Mem
@@ -114,8 +114,8 @@ const BudgetHeaderBytes: int = 64
 /// Emits a default-form JS call at the frame's static depth and the pop and sentinel test after it.
 /// Refused (`BadForm`), with nothing emitted, before the prologue, in a frame of a kind other than Glint or Helios, at
 /// an unaligned static depth or one without room for shadow space below the fixed slots, with a source
-/// that is not unindexed rbx/rbp memory or whose argument run exceeds disp32, an invalid save slot, a
-/// `return_state` among the scratch registers, or an argc out of range. The caller
+/// that is not unindexed rbx/rbp memory or whose argument run exceeds disp32, an invalid save slot,
+/// or an argc out of range. The caller
 /// emits `site.slow` out of line (`EmitJsPushSlow`). O(argc).
 export Frame.CallJs(&self, code: mut masm_x64.Asm, c: &JsCall): JsCallSite {
     slow := JsPushSlow(entry: code.enc.NewLabel(), retry: code.enc.NewLabel(), sentinel: c.sentinel, depth: self.sp_off)
@@ -192,11 +192,6 @@ export Glint.CallJs(mut self, c: &JsCall): Label {
 // The high half of cell 1 with the args-only bit set (bit 33 of the word, bit 1 of its high half).
 const CallArgsOnlyHigh: i32 = Trunc[i32](1 << (layout.LumenArgsOnlyBit - 8 * layout.ValueHighHalf))
 
-// CallJsScratch is true for the sequence's scratch registers, which hold its own values.
-CallJsScratch(r: Gpr): bool {
-    return r == Gpr.Rax || r == Gpr.Rcx || r == Gpr.Rdx || r == Gpr.R8 || r == Gpr.R9 || r == Gpr.R10 || r == Gpr.R11
-}
-
 // CallJsSource is true for a memory operand the sequence may read: rbx- or rbp-based, no index.
 CallJsSource(m: &Mem): bool {
     b := m.base else {
@@ -213,7 +208,7 @@ Frame.CallJsOk(&self, c: &JsCall): bool {
     if self.kind != layout.FrameKindGlint && self.kind != layout.FrameKindHelios {
         return false
     }
-    if c.argc < 0 || c.argc > JsCallMaxArgs || CallJsScratch(c.return_state) {
+    if c.argc < 0 || c.argc > JsCallMaxArgs {
         return false
     }
     if !CallJsSource(&c.callee) || !CallJsSource(&c.this) || !CallJsSource(&c.args) {
@@ -271,7 +266,14 @@ CallJsCells(e: mut masm_x64.Enc, c: &JsCall) {
     e.MovMR(Width.W32, CallCell(layout.LumenCodeRecord), Gpr.Rax)
     e.MovMI(Width.W32, CallCell(layout.LumenCodeRecord + layout.ValueHighHalf), CallArgsOnlyHigh)
     // Cell 2: the return state; cell 3: argc; cell 4: the caller's realm.
-    e.MovMR(Width.W64, CallCell(layout.LumenReturnState), c.return_state)
+    // A qword immediate is sign-extended. Keep the OSR tag clear even
+    // when a large PC has its high bit set.
+    if c.call_pc <= 0x7FFF_FFFF {
+        e.MovMI(Width.W64, CallCell(layout.LumenReturnState), Trunc[i32](c.call_pc))
+    } else {
+        e.MovRI(Width.W32, Gpr.Rcx, Trunc[i32](c.call_pc))
+        e.MovMR(Width.W64, CallCell(layout.LumenReturnState), Gpr.Rcx)
+    }
     e.MovMI(Width.W64, CallCell(layout.LumenArgc), Trunc[i32](c.argc))
     CallJsCopy(e, Mem.Plus(Gpr.R15, Trunc[i32](layout.CxRealm)), layout.LumenCallerRealm)
     // Cells 5 to 7: the callee, new_target, this.

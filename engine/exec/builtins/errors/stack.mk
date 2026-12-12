@@ -14,110 +14,22 @@ import oct_object.closure
 import oct_object.string
 import runtime
 
-/// Walk window so `constructorOpt` below shallow helpers still leaves up to runtime.MaxStackFrames frames.
-const WalkCap: int = 256
-
 /// Native stack reserve for CT1.8 recursion guard inside `Error.prototype.stack` getter.
 const StackReserveBytes: u64 = 16 << 10
 
-const WalkedBytes: u64 = stack.NativeMarkerCells * stack.VmStackCellBytes
-const FixedFrameBytes: u64 = stack.LumenHeaderFixedCells * stack.VmStackCellBytes
-
-/// Captures up to runtime.MaxStackFrames (fn_index, pc) pairs from `env`'s VM stack into `out` and returns the count.
-/// When the optional argument is callable, elides that frame and every frame above it (returning 0
-/// when absent). Otherwise, when `skip_self` is true, skips the active frame at `fp`.
-export CaptureStackFrames(
-    env: mut runtime.Env,
-    fp: u64,
-    opt_arg: u32,
-    skip_self: bool,
-    out: mut [runtime.MaxStackFrames]runtime.FramePc,
-): int {
-    var is_opt_callable := false
-    var opt_fn_index: ?u32 = none
-    if runtime.IsCallable(env, runtime.Arg(&*env, fp, opt_arg)) {
-        is_opt_callable = true
-        opt_w := runtime.Arg(&*env, fp, opt_arg)
-        if word.IsObject(opt_w) && cell.IsFunctionType(object.InstanceTypeOf(env, word.RefIndex(opt_w))) {
-            opt_fn_index = some(FnIndexAt(mut *env.s, &*env.vs, fp, opt_arg))
-        }
+// Extract the optional constructor once, before the unbounded part of
+// the search. No property getter is involved in finding a matching frame.
+CaptureStackFrames(env: mut runtime.Env, fp: u64, out: mut []runtime.FramePc): int {
+    if !runtime.IsCallable(env, runtime.Arg(&*env, fp, 1)) {
+        return runtime.WalkStackBelow(&*env, fp, word.Undefined, none, out)
     }
-    opt := if is_opt_callable { runtime.Arg(&*env, fp, opt_arg) } else { word.Undefined }
-    var raw: [WalkCap]runtime.FramePc = [runtime.FramePc(fn_index: 0, pc: 0); WalkCap]
-    raw_n := runtime.WalkStack(&*env, mut raw)
-    if raw_n == 0 {
-        return 0
+    var idx: ?u32 = none
+    opt := runtime.Arg(&*env, fp, 1)
+    if word.IsObject(opt) && cell.IsFunctionType(object.InstanceTypeOf(env, word.RefIndex(opt))) {
+        idx = some(FnIndexAt(mut *env.s, &*env.vs, fp, 1))
     }
-    var start := 0
-    if is_opt_callable {
-        if hit := FindOptFrameIndex(&*env, opt, opt_fn_index) {
-            start = hit + 1
-        } else {
-            return 0
-        }
-    } else if skip_self && fp < env.vs.CommittedBytes() {
-        self_fn := stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))
-        if raw[0].fn_index == self_fn {
-            start = 1
-        }
-    }
-    if start >= raw_n {
-        return 0
-    }
-    avail := raw_n - start
-    count := if avail > runtime.MaxStackFrames { runtime.MaxStackFrames } else { avail }
-    for i in 0..count {
-        out[i] = raw[start + i]
-    }
-    return count
+    return runtime.WalkStackBelow(&*env, fp, runtime.Arg(&*env, fp, 1), idx, out)
 }
-
-/// Walks `env`'s VM stack with K5 bounds matching `runtime.WalkFrames` and returns the walked frame index matching
-/// callable `opt` (by `CellCallee` object identity when present, else `opt_fn_index` for synthetic callee-less frames).
-FindOptFrameIndex(env: &runtime.Env, opt: word.Value, opt_fn_index: ?u32): ?int {
-    c := &*env.s.agent_cx
-    vs := &*env.vs
-    if c.vm_sp == 0 {
-        return none
-    }
-    skip := env.natives.ScopeIndex()
-    var upper := if c.vm_sp < vs.CommittedBytes() { c.vm_sp } else { vs.CommittedBytes() }
-    var fp := c.lumen_fp
-    var frame_i := 0
-    for frame_i < WalkCap {
-        if fp >= upper || upper - fp < WalkedBytes {
-            break
-        }
-        cell1 := vs.ReadFrameCell(fp, stack.CellCodeRecord)
-        if !stack.IsNativeMarkerCell(cell1) {
-            idx := stack.DecodeFrameFnIndex(cell1)
-            if idx != skip {
-                callee := if upper - fp >= FixedFrameBytes { vs.ReadFrameCell(fp, stack.CellCallee) } else { word.Undefined }
-                if word.IsObject(callee) {
-                    if callee == opt {
-                        return some(frame_i)
-                    }
-                } else if want_idx := opt_fn_index {
-                    if idx == want_idx {
-                        return some(frame_i)
-                    }
-                }
-                frame_i += 1
-            }
-        }
-        if fp == 0 {
-            break
-        }
-        prev := vs.ReadFrameCell(fp, stack.CellCallerVmSp)
-        if prev >= fp {
-            break
-        }
-        upper = fp
-        fp = prev
-    }
-    return none
-}
-
 
 FnIndexAt(s: mut string.StrHeap, vs: &stack.VmStack, fp: u64, arg: u32): u32 {
     var h := runtime.HeapOf(s)

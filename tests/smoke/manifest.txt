@@ -21,6 +21,7 @@ class_storage.js
 closure.js
 collection_storage.js
 compiled_realms.js
+compiled_traces.js
 concat.js
 concat_100k.js
 concat_loop.js

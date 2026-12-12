@@ -104,6 +104,10 @@ export EnterJitOsr(env: mut Env, ray_fp: u64, fn_index: u32, loop_pc: u32, osr_a
     env.vs.WriteFrameCell(osr_fp, stack.CellCallerVmSp, marker)
     env.vs.WriteFrameCell(osr_fp, stack.CellCodeRecord, stack.EncodeLumenCodeCell(fn_index, false))
     env.vs.WriteFrameCell(osr_fp, stack.CellCallerRealm, u64(caller_realm))
+    // The original frame remains a GC root. Debuggers and error stacks
+    // skip it, while deoptimization still sees the original low-word PC.
+    state := env.vs.ReadFrameCell(ray_fp, stack.CellReturnState)
+    env.vs.WriteFrameCell(osr_fp, stack.CellReturnState, state | stack.ReturnOsrCopy)
     env.s.agent_cx.vm_sp = osr_fp +% frame_bytes
     env.s.agent_cx.lumen_fp = osr_fp
     env.s.agent_cx.lumen_pc = loop_pc

@@ -589,7 +589,7 @@ export Glint.EmitGlintCallDirect(
         args: Mem.Plus(Gpr.Rbx, args_cell),
         argc: argc,
         new_target: none,
-        return_state: Gpr.Rbp,
+        call_pc: ops.pc,
         save: save_slot,
         sentinel: ops.sentinel,
     )

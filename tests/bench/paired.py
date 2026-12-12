@@ -25,7 +25,7 @@ FIXTURES = (
     "promise-pump", "codec-base64", "codec-hex", "unicode-blocks", "proxy-calls",
     "argument-batches", "uri-payload", "uri-scalars", "object-rest",
     "async-stream", "generator-stream", "router-patterns", "derived-batches",
-    "descriptor-batches", "pack-samples", "array-batches",
+    "descriptor-batches", "pack-samples", "array-batches", "error-paths", "private-records",
 )
 
 

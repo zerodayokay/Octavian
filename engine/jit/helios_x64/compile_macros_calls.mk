@@ -458,6 +458,13 @@ PipeEmitCallJs(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
     if ins.node == helios_ir.NoNode || int(ins.node) >= ctx.g.NodeCount() {
         fail layout.CompileError.Internal()
     }
+    // Call states resume after the operation. Store the call site in
+    // child frames and publish it to shims which may enter JS or throw.
+    var call_pc: u32 = 0
+    if ins.state != helios_ir.NoFrameState {
+        offset := ctx.g.FrameStateAt(ins.state).offset
+        call_pc = PipeResolveInsPc(&*ctx, 0xFFFF_FFFF, offset) & 0x7FFF_FFFF
+    }
     op := ctx.g.Op(ins.node)
     if op != helios_ir.Op.CallJs && op != helios_ir.Op.ConstructJs {
         fail layout.CompileError.Internal()
@@ -476,6 +483,7 @@ PipeEmitCallJs(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
     }
     ctx.need_sentinel = true
     if op == helios_ir.Op.ConstructJs {
+        ctx.code.enc.MovMI(masm_x64.Width.W32, masm_x64.Mem.Plus(masm_x64.Gpr.R15, Trunc[i32](layout.CxLumenPc)), Trunc[i32](call_pc))
         // `HeliosClusterConstructJs(cx, stage_ptr, argc)` stages `(callee, new_target, args...)` with full exit record + StackMap!
         abi := ctx.opts.abi
         ret := ctx.code.enc.NewLabel()
@@ -540,7 +548,7 @@ PipeEmitCallJs(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
         args: masm_x64.Mem.Plus(masm_x64.Gpr.Rbp, Trunc[i32](args_off)),
         argc: argc,
         new_target: none,
-        return_state: masm_x64.Gpr.Rbp,
+        call_pc: call_pc,
         save: masm_x64.Mem.Plus(masm_x64.Gpr.Rbp, Trunc[i32](ctx.js_call_off)),
         sentinel: ctx.sentinel_exit,
     )
@@ -551,6 +559,7 @@ PipeEmitCallJs(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
 
     // Slow path: route BoundFunction / Proxy / ClassConstructor / Generator / Async / cross-realm / non-callable via `runtime.Call`.
     ctx.code.enc.Bind(slow_call)
+    ctx.code.enc.MovMI(masm_x64.Width.W32, masm_x64.Mem.Plus(masm_x64.Gpr.R15, Trunc[i32](layout.CxLumenPc)), Trunc[i32](call_pc))
     abi := ctx.opts.abi
     slow_ret := ctx.code.enc.NewLabel()
     ctx.code.enc.MovMR(masm_x64.Width.W64, masm_x64.Mem.Plus(masm_x64.Gpr.R15, Trunc[i32](layout.CxExitFp)), masm_x64.Gpr.Rbp)
