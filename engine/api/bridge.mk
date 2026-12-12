@@ -369,8 +369,7 @@ ExecuteEvalFullPayload(w: mut Inside, sess: mut SpawnAgentSession, fs_mod: &FsMo
         }
     }
     if cap_out {
-        out_raw := str.From(w.Output()) else { "" }
-        o.output = w.a.Dup(out_raw) else { "" }
+        o.output = CopyOutputText(w.a, w.Output()) else { "" }
     }
     if is_async {
         comp := w.Test262Completion(w.a) else {
@@ -802,7 +801,7 @@ RunBridgeWorker(w: mut Inside, sess: mut SpawnAgentSession, bridge_slot: int) {
                 _ = WriteStrBuf(alloc, mut rep, "")
             }
         } else if op == BridgeOpOutput {
-            out_s := str.From(w.Output()) else { "" }
+            out_s := w.OutputText(w.a) else { "" }
             _ = WriteStrBuf(alloc, mut rep, out_s)
         } else if op == BridgeOpIsolateStats {
             st := w.IsolatedCacheStats()

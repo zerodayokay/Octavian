@@ -124,8 +124,7 @@ export Inside.Test262Completion(&self, a: &Arena): OutOfMemory!(done: bool, fail
         return (done: false, failure: none)
     }
     if out[0] == Test262Failure {
-        message := str.From(out[1..]) else { "invalid UTF-8 in $DONE failure" }
-        return (done: true, failure: some(try a.Dup(message)))
+        return (done: true, failure: some(try CopyOutputText(a, out[1..])))
     }
     return (done: out[0] == Test262Success, failure: none)
 }

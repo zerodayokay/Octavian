@@ -572,11 +572,13 @@ ReportHeap(w: mut octavian.Inside, job: &RunJob) {
 
 /// Writes what the script's host functions wrote (`print`, octavian's host.mk) to standard output, in order before any
 /// report of its failure, and forgets it.
-// OCT: output holding a lone surrogate (WTF-8 that is not UTF-8) is not written: no `str` holds it.
 export FlushOutput(w: mut octavian.Inside, sys: &System) {
-    out := w.Output()
+    out := w.OutputText(sys.arena) else {
+        sys.PrintErr("octavian: out of memory formatting output\n") else {}
+        return
+    }
     if out.Len() > 0 {
-        sys.Print("{t}", (t: str.From(out) else { "" })) else {}
+        sys.Print("{t}", (t: out)) else {}
     }
     w.ClearOutput()
 }

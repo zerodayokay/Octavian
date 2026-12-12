@@ -68,6 +68,7 @@ object_rest.js
 order_pipeline.mts
 pattern_close.js
 primitive_patterns.js
+print_unicode.js
 private_eval.js
 promise_combinators.js
 promise_jobs.js

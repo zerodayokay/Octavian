@@ -386,7 +386,7 @@ WellFormedInto(env: mut runtime.Env, r: &Rooted, b: mut Builder): word.Value {
         if Cast[u64](n) < left {
             n = WholeSequences(win[0..n])
         }
-        ReplaceSurrogates(mut win[0..n])
+        string.ReplaceLoneSurrogates(mut win[0..n])
         p := b.Push(env, win[0..n])
         if word.IsSentinel(p) {
             return p
@@ -394,9 +394,6 @@ WellFormedInto(env: mut runtime.Env, r: &Rooted, b: mut Builder): word.Value {
         off += Cast[u64](n)
     }
 }
-
-/// U+FFFD REPLACEMENT CHARACTER's UTF-8 bytes.
-const Replacement: [3]u8 = [0xEF, 0xBF, 0xBD]
 
 /// The bytes toWellFormed copies at a time.
 const WindowBytes: int = 2048
@@ -414,19 +411,4 @@ WholeSequences(w: []u8): int {
         }
     }
     return w.Len()
-}
-
-/// Rewrites each lone surrogate of WTF-8 window `w` (whole sequences) as U+FFFD, in place.
-ReplaceSurrogates(w: mut []u8) {
-    var i := 0
-    for i + 2 < w.Len() {
-        if w[i] == 0xED && w[i + 1] >= 0xA0 {
-            w[i] = Replacement[0]
-            w[i + 1] = Replacement[1]
-            w[i + 2] = Replacement[2]
-            i += 3
-        } else {
-            i += 1
-        }
-    }
 }

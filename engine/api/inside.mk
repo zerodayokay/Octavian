@@ -446,6 +446,22 @@ export Inside.Output(&self): []u8 from self {
     return self.env.out.Items()
 }
 
+/// UTF-8 for text hosts. Valid output borrows the buffer directly. If a
+/// lone surrogate occurs, only the display copy substitutes U+FFFD.
+export Inside.OutputText(&self, a: &Arena): OutOfMemory!str from self, a {
+    bytes := self.Output()
+    text := str.From(bytes) else { return try CopyOutputText(a, bytes) }
+    return text
+}
+
+CopyOutputText(a: &Arena, bytes: []u8): OutOfMemory!str from a {
+    buf := try a.Slice[u8](bytes.Len())
+    (mut buf[..]).CopyFrom(bytes)
+    string.ReplaceLoneSurrogates(mut buf[..])
+    // Print writes canonical WTF-8 and ASCII separators.
+    return str.From(buf[..]).Must()
+}
+
 /// Forgets the agent's output once the host has written it.
 export Inside.ClearOutput(mut self) {
     self.env.out.Clear()
@@ -481,20 +497,10 @@ export Inside.PostSerializeStats(&self): (copied_string_bytes: u64, public_refs:
     return (copied_string_bytes: self.env.jobs.PostStringBytesCopied(), public_refs: self.env.jobs.PostPublicRefCount())
 }
 
-// The UTF-8 text of String `v` in `a`; empty for a value that is no String, or whose WTF-8 holds a lone
-// surrogate (T5), which no `str` holds.
-Inside.StringText(mut self, a: &Arena, v: word.Value): OutOfMemory!str from a {
-    if !word.IsString(v) {
-        return ""
-    }
-    flat := try self.env.s.Flatten(word.RefIndex(v))
-    cl := self.env.s.Cells()
-    span := cl.SpanOf(flat) else {
-        return ""
-    }
-    var buf := try a.Slice[u8](Cast[int](span.len))
-    cl.ReadBytes(span.idx, span.size, span.off, mut buf[..])
-    return str.From(buf[..]) else { "" }
+// Do not lose a whole error name or message over one unpaired code unit.
+Inside.StringText(&self, a: &Arena, v: word.Value): OutOfMemory!str from a {
+    if !word.IsString(v) { return "" }
+    return try string.CopyText(word.RefIndex(v), self.env.s.Cells(), a)
 }
 
 /// Sets the optional SharedArrayBuffer reservation cap (bytes) on this agent's primary realm.
