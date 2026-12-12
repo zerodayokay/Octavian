@@ -467,5 +467,5 @@ AsciiUnit(env: mut Env, b: u8): vm.Error!word.Value {
     if halo.NamesNursery(&*env.s.bt, v) {
         env.trusted_rem.Add(RangeAscii, u32(b))
     }
-    return v
+    return env.jobs.ascii_units[Cast[int](b)]
 }

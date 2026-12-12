@@ -50,7 +50,7 @@ CreateCollectionIterator(env: mut runtime.Env, t: &runtime.Temps, col_slot: u64,
     owner := t.Load(&*env.vs, col_slot)
     generation := InitialCursorGeneration(&*env, word.RefIndex(owner), instance_type)
     var init := runtime.HeapOf(mut *env.s)
-    if !init.InitValue(state_idx, state_size, SlotOff(ISlotCol), owner) ||
+    if !init.InitValue(state_idx, state_size, SlotOff(ISlotCol), t.Load(&*env.vs, col_slot)) ||
         !init.InitValue(state_idx, state_size, SlotOff(ISlotHint), 0) ||
         !init.InitValue(state_idx, state_size, SlotOff(ISlotGen), generation) ||
         !init.InitValue(state_idx, state_size, SlotOff(ISlotLastSeq), 0) {
