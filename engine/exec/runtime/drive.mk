@@ -218,9 +218,7 @@ PerformValue(env: mut Env, fp: u64, x: &Exited): word.Value {
         ops.Op.HasKeyed { GenericHasKeyed(env, In(&*env, fp, x, 1), In(&*env, fp, x, 2)) }
         ops.Op.In { GenericHasKeyed(env, In(&*env, fp, x, 2), In(&*env, fp, x, 1)) }
         ops.Op.InstanceOf { InstanceofOperator(env, In(&*env, fp, x, 1), In(&*env, fp, x, 2)) }
-        ops.Op.DefineMethod { DefineMethodAt(env, fp, x) }
-        ops.Op.DefineGetter { DefineAccessorAt(env, fp, x, true) }
-        ops.Op.DefineSetter { DefineAccessorAt(env, fp, x, false) }
+        ops.Op.DefineMethod | ops.Op.DefineGetter | ops.Op.DefineSetter { DefineMethodAt(env, fp, x) }
         ops.Op.NewObject { NewObjectIn(env) }
         ops.Op.NewArray { NewArrayAt(env, fp, x) }
         ops.Op.NewRegExp { NewRegExpAt(env, fp, Trunc[u32](x.ins.operands[1].val)) }

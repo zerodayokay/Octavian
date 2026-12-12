@@ -68,4 +68,25 @@ check(failure instanceof ReferenceError, "heritage TDZ");
 let read;
 const C = class Named extends (read = () => Named, Object) {};
 check(read() === C, "heritage capture");
+function rejects(fn) {
+    let error;
+    try { fn(); } catch (e) { error = e; }
+    check(error instanceof TypeError, "non-configurable property");
+}
+const proto = { toString() { $262.gc(); return "prototype"; } };
+rejects(() => class { static [proto]() {} });
+rejects(() => class { static get [proto]() {} });
+rejects(() => class { static set [proto](x) {} });
+rejects(() => class { static [proto] = 0; });
+let traps = 0;
+class Base {
+    constructor() {
+        return new Proxy({}, { defineProperty() { ++traps; $262.gc(); return false; } });
+    }
+}
+rejects(() => new (class extends Base { [s] = () => 1; })());
+check(traps === 1, "single failed field definition");
+const halves = { get [s]() { return this.x; }, set [s](v) { this.x = v; } };
+halves[s] = 19;
+check(halves[s] === 19, "accessor pair");
 print("class names ok");

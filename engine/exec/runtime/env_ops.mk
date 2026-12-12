@@ -1,6 +1,6 @@
 // Why: global declarations, object-literal accessors, object allocation, and generic
 // arithmetic/comparison operators execute through Env when exiting from Ray.
-// What: internal handlers DeclareGlobalsAt, DefineAccessorAt, NewObjectIn, OperatorAt,
+// What: internal handlers DeclareGlobalsAt, DefineMethodAt, NewObjectIn, OperatorAt,
 // UnaryNumeric, and Not.
 // How: delegates numeric and string operations through ToPrimitive/ToNumeric/ToString
 // while rooting both operands in Temps across calls that may run script or collect.
@@ -141,14 +141,17 @@ GlobalDeclAt(env: &Env, fp: u64, x: &Exited, i: int): ?GlobalDecl {
     return some(GlobalDecl(atom: atom, kind: blob[at + 4]))
 }
 
-// ECMA-262 15.4.5 MethodDefinitionEvaluation's `get` and `set` forms (sec-runtime-semantics-methoddefinitionevaluation)
-// steps 7 and 8: defines the accessor half of the DefineGetter or DefineSetter of `x` (`o, key, fn, flags`), keeping
-// the other half when the property already is an accessor (a descriptor with only [[Get]] or [[Set]], 10.1.6.3).
-DefineAccessorAt(env: mut Env, fp: u64, x: &Exited, getter: bool): word.Value {
-    o := In(&*env, fp, x, 0)
-    if !word.IsObject(o) {
+// ECMA-262 15.4.5 MethodDefinitionEvaluation (sec-runtime-semantics-methoddefinitionevaluation)
+// A method, getter or setter is installed using DefinePropertyOrThrow.
+// In particular a computed static name can collide with the class's
+// non-configurable prototype property.
+DefineMethodAt(env: mut Env, fp: u64, x: &Exited): word.Value {
+    if !word.IsObject(In(&*env, fp, x, 0)) {
         return InternalIn(env)
     }
+    // 1-6. Lumen has already evaluated the key. Both operands stay in
+    // their live frame slots through MakeMethod and key conversion.
+    SetClosureHomeObject(env, In(&*env, fp, x, 2), In(&*env, fp, x, 0))
     key := ToPropertyKey(env, In(&*env, fp, x, 1))
     if word.IsSentinel(key) {
         return key
@@ -156,27 +159,29 @@ DefineAccessorAt(env: mut Env, fp: u64, x: &Exited, getter: bool): word.Value {
     k := KeyOf(env, key) else err {
         return Fault(env, err)
     }
-    o_now := In(&*env, fp, x, 0)
-    f := In(&*env, fp, x, 2)
-    // ECMA-262 15.4.5 MakeMethod: bind [[HomeObject]] on getter/setter closure for `super`.
-    if word.IsObject(f) {
-        SetClosureHomeObject(env, f, o_now)
-    }
     enumerable := (x.ins.operands[3].val & Cast[i64](lumen.DefineEnumerable)) != 0
     shown: u8 = if enumerable { shape.AttrEnumerable } else { 0 }
-    half := if getter { DescGet } else { DescSet }
-    f_live := In(&*env, fp, x, 2)
-    d := PropertyDescriptor(
-        present: half | DescEnumerable | DescConfigurable,
-        attrs: shape.AttrConfigurable | shown,
-        value: word.Undefined,
-        get: if getter { f_live } else { word.Undefined },
-        set: if getter { word.Undefined } else { f_live },
-    )
-    // The object is read again from its register: ToPropertyKey / MakeMethod may have collected.
-    r := DefineOwnProperty(env, word.RefIndex(In(&*env, fp, x, 0)), k, &d)
+    f := In(&*env, fp, x, 2)
+    // 7. A half descriptor preserves the other half of an existing accessor.
+    var desc := DataDescriptor(f, shape.AttrWritable | shape.AttrConfigurable | shown)
+    if x.ins.op != ops.Op.DefineMethod {
+        getter := x.ins.op == ops.Op.DefineGetter
+        half := if getter { DescGet } else { DescSet }
+        desc = PropertyDescriptor(
+            present: half | DescEnumerable | DescConfigurable,
+            attrs: shape.AttrConfigurable | shown,
+            value: word.Undefined,
+            get: if getter { f } else { word.Undefined },
+            set: if getter { word.Undefined } else { f },
+        )
+    }
+    // 8. Propagate an abrupt completion before checking the success flag.
+    r := DefineOwnProperty(env, word.RefIndex(In(&*env, fp, x, 0)), k, &desc)
     if word.IsSentinel(r) {
         return r
+    }
+    if r == word.False {
+        return ThrowIn(env, ErrorKind.TypeError, "Cannot define method on a non-configurable property")
     }
     return word.Undefined
 }

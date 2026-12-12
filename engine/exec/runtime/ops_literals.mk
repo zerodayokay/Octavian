@@ -742,42 +742,6 @@ IsExcludedKey(env: mut Env, t: &Temps, excl_slot: u64, excl_count: int, key_slot
     return false
 }
 
-// ECMA-262 15.4.5 MethodDefinitionEvaluation (`Op.DefineMethod o, key, fn, flags`).
-/// Sets `[[HomeObject]]` on `fn` to `o` and defines `fn` as a writable configurable data property on `o[key]`.
-DefineMethodAt(env: mut Env, fp: u64, x: &Exited): word.Value {
-    o := In(&*env, fp, x, 0)
-    if !word.IsObject(o) {
-        return InternalIn(env)
-    }
-    key := ToPropertyKey(env, In(&*env, fp, x, 1))
-    if word.IsSentinel(key) {
-        return key
-    }
-    init_k := [key]
-    tk := ReserveTopWith(env, &init_k) else {
-        return word.Exc
-    }
-    defer Release(env, tk)
-    SetClosureHomeObject(env, In(&*env, fp, x, 2), In(&*env, fp, x, 0))
-    k := KeyOf(env, tk.Load(&*env.vs, 0)) else err {
-        return Fault(env, err)
-    }
-    enumerable := (x.ins.operands[3].val & Cast[i64](lumen.DefineEnumerable)) != 0
-    shown: u8 = if enumerable { shape.AttrEnumerable } else { 0 }
-    d := PropertyDescriptor(
-        present: DescValue | DescWritable | DescEnumerable | DescConfigurable,
-        attrs: shape.AttrWritable | shape.AttrConfigurable | shown,
-        value: In(&*env, fp, x, 2),
-        get: word.Undefined,
-        set: word.Undefined,
-    )
-    r := DefineOwnProperty(env, word.RefIndex(In(&*env, fp, x, 0)), k, &d)
-    if word.IsSentinel(r) {
-        return r
-    }
-    return word.Undefined
-}
-
 /// Reads all elements of a spread-argument Array `arr_val` into `out` (fast path for dense `InstanceArray`,
 /// falling back to `GenericGetKeyed` if mutated), returning `word.Undefined` or a sentinel.
 export ReadSpreadArgs(env: mut Env, arr_val: word.Value, out: mut List[word.Value]): word.Value {
