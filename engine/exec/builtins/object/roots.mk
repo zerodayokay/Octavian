@@ -2,6 +2,7 @@
 // What: `ValueRoot` (`Push`, `Load`, `Store`, `Pop`), `TopTemps`, `KeyWord`, `KeyOfWord`, and `KeyIn`.
 // How: `ValueRoot` roots onto `Env.root_scope` (with a local fallback when `root_scope` is `none`), and `KeyWord` encodes `PropertyKey` as a `word.Value` so fresh atoms stay rooted in frame temporaries.
 
+import oct_base.bits
 import oct_heap.word
 import oct_object.prop
 import oct_object.value
@@ -73,7 +74,7 @@ export KeyOfWord(env: &runtime.Env, w: word.Value): prop.PropertyKey {
         return prop.AtomPropertyKey(cl, word.RefIndex(w))
     }
     // An index: KeyWord made it a Number in [0, 2^32 - 2] (IndexWord).
-    return prop.PropertyKey.Index(i: Uint32Of(value.NumberValue(w)))
+    return prop.PropertyKey.Index(i: bits.ToUint32(value.NumberValue(w)))
 }
 
 /// The storage key rooted in temporary `at` of `t` (KeyWord).

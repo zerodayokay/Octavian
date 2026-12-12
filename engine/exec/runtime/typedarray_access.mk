@@ -173,136 +173,6 @@ TaWriteU64LE(env: &Env, store_idx: u32, store_size: u64, pos: u64, v: u64): bool
     return TaWriteU32LE(env, store_idx, store_size, pos, lo) && TaWriteU32LE(env, store_idx, store_size, pos +% 4, hi)
 }
 
-TaFloat16ToF64(h: u16): f64 {
-    sign := u64((h >> 15) & 1) << 63
-    exp := u64((h >> 10) & 0x1F)
-    mant := u64(h & 0x3FF)
-    if exp == 0 {
-        if mant == 0 {
-            return f64.FromBits(sign)
-        }
-        var m := mant
-        var e: u64 = 1009
-        for (m & 0x400) == 0 {
-            m = m << 1
-            e = e -% 1
-        }
-        return f64.FromBits(sign | (e << 52) | ((m & 0x3FF) << 42))
-    }
-    if exp == 31 {
-        if mant == 0 {
-            return f64.FromBits(sign | 0x7FF0_0000_0000_0000)
-        }
-        return stdmath.Nan
-    }
-    return f64.FromBits(sign | ((exp +% 1008) << 52) | (mant << 42))
-}
-
-TaF64ToFloat16(x: f64): u16 {
-    b := x.Bits()
-    sign := Trunc[u16]((b >> 48) & 0x8000)
-    exp := Cast[int]((b >> 52) & 0x7FF)
-    mant := b & 0x000F_FFFF_FFFF_FFFF
-    if exp == 0x7FF {
-        if mant != 0 {
-            return 0x7E00
-        }
-        return sign | 0x7C00
-    }
-    if exp == 0 {
-        return sign
-    }
-    unbiased := exp - 1023
-    if unbiased < -25 {
-        return sign
-    }
-    if unbiased > 15 {
-        return sign | 0x7C00
-    }
-    sig53 := (u64(1) << 52) | mant
-    if unbiased >= -14 {
-        half_bit := u64(1) << 41
-        rem := sig53 & ((u64(1) << 42) -% 1)
-        var q := sig53 >> 42
-        if rem > half_bit || (rem == half_bit && (q & 1) != 0) {
-            q = q +% 1
-        }
-        var out_exp := unbiased + 15
-        if q == 2048 {
-            q = 1024
-            out_exp += 1
-        }
-        if out_exp >= 31 {
-            return sign | 0x7C00
-        }
-        return sign | (Trunc[u16](out_exp) << 10) | Trunc[u16](q & 0x3FF)
-    }
-    shift := 28 - unbiased
-    q_sub := sig53 >> shift
-    mask := (u64(1) << shift) -% 1
-    rem_sub := sig53 & mask
-    half_sub := u64(1) << (shift - 1)
-    var rounded := q_sub
-    if rem_sub > half_sub || (rem_sub == half_sub && (rounded & 1) != 0) {
-        rounded = rounded +% 1
-    }
-    return sign | Trunc[u16](rounded)
-}
-
-TaF64ToF32Bits(x: f64): u32 {
-    if stdmath.IsNan(x) {
-        return 0x7FC0_0000
-    }
-    sign_bit := Trunc[u32]((x.Bits() >> 32) & 0x8000_0000)
-    if x == 0.0 {
-        return sign_bit
-    }
-    if stdmath.IsInf(x) || stdmath.Abs(x) >= f64.FromBits(0x47EF_FFFF_F000_0000) {
-        return sign_bit | 0x7F80_0000
-    }
-    return Cast[f32](x).Bits()
-}
-
-// ECMA-262 7.1.9 ToUint32 (sec-touint32) on an already converted f64.
-TaUint32Of(n: f64): u32 {
-    if !stdmath.IsFinite(n) || n == 0.0 {
-        return 0
-    }
-    two_pow_32: f64 = 4294967296.0
-    var m := stdmath.Mod(stdmath.RoundToZero(n), two_pow_32)
-    if m < 0.0 {
-        m = m + two_pow_32
-    }
-    return Cast[u32](m)
-}
-
-// ECMA-262 7.1.8 ToInt32 (sec-toint32) on an already converted f64.
-TaInt32Of(n: f64): i32 {
-    return bits.U32AsI32(TaUint32Of(n))
-}
-
-// ECMA-262 7.1.14 ToUint8Clamp (sec-touint8clamp)
-TaToUint8Clamp(n: f64): u8 {
-    if stdmath.IsNan(n) || n <= 0.0 {
-        return 0
-    }
-    if n >= 255.0 {
-        return 255
-    }
-    f := stdmath.Floor(n)
-    b := Cast[u8](f)
-    if f + 0.5 < n {
-        return b +% 1
-    }
-    if n < f + 0.5 {
-        return b
-    }
-    if (b & 1) != 0 {
-        return b +% 1
-    }
-    return b
-}
-
 TaBufferStoreSize(env: &Env, store_idx: u32): u64 {
     cap := env.s.bt.CellLoadRef32(env.s.c, store_idx, elements.StoreHeaderBytes, elements.OffStoreCapacity)
     return elements.LatticeStoreBytes(elements.KindPackedInt32, cap)
@@ -387,7 +257,7 @@ TaDecodeBits(env: mut Env, inst_type: u16, raw: u64): word.Value {
         cell.InstanceUint16Array { word.BoxInt32(i32(Trunc[u16](raw))) }
         cell.InstanceInt32Array { word.BoxInt32(bits.U32AsI32(Trunc[u32](raw))) }
         cell.InstanceUint32Array { value.FromNumber(f64(Trunc[u32](raw))) }
-        cell.InstanceFloat16Array { word.Box(TaFloat16ToF64(Trunc[u16](raw))) }
+        cell.InstanceFloat16Array { word.Box(bits.Float16ToF64(Trunc[u16](raw))) }
         cell.InstanceFloat32Array { word.Box(f64(f32.FromBits(Trunc[u32](raw)))) }
         cell.InstanceFloat64Array { word.Box(f64.FromBits(raw)) }
         cell.InstanceBigInt64Array { TypedGetBigInt64(env, raw) }
@@ -459,17 +329,16 @@ TypedGetBigUint64(env: mut Env, u: u64): word.Value {
 }
 
 /// Encodes converted `(num_val, bi_bits)` into raw little-endian element bits for `inst_type`.
-TaEncodeBits(inst_type: u16, num_val: f64, bi_bits: u64): u64 {
+export TaEncodeBits(inst_type: u16, num_val: f64, bi_bits: u64): u64 {
+    // Signed and unsigned elements have identical low bits at the same
+    // width. The signed interpretation is applied on load.
     return match inst_type {
-        cell.InstanceInt8Array { u64(Trunc[u8](TaInt32Of(num_val))) }
-        cell.InstanceUint8Array { u64(Trunc[u8](TaUint32Of(num_val))) }
-        cell.InstanceUint8ClampedArray { u64(TaToUint8Clamp(num_val)) }
-        cell.InstanceInt16Array { u64(Trunc[u16](TaInt32Of(num_val))) }
-        cell.InstanceUint16Array { u64(Trunc[u16](TaUint32Of(num_val))) }
-        cell.InstanceInt32Array { u64(bits.I32Bits(TaInt32Of(num_val))) }
-        cell.InstanceUint32Array { u64(TaUint32Of(num_val)) }
-        cell.InstanceFloat16Array { u64(TaF64ToFloat16(num_val)) }
-        cell.InstanceFloat32Array { u64(TaF64ToF32Bits(num_val)) }
+        cell.InstanceInt8Array | cell.InstanceUint8Array { u64(Trunc[u8](bits.ToUint32(num_val))) }
+        cell.InstanceUint8ClampedArray { u64(bits.ToUint8Clamp(num_val)) }
+        cell.InstanceInt16Array | cell.InstanceUint16Array { u64(Trunc[u16](bits.ToUint32(num_val))) }
+        cell.InstanceInt32Array | cell.InstanceUint32Array { u64(bits.ToUint32(num_val)) }
+        cell.InstanceFloat16Array { u64(bits.F64ToFloat16(num_val)) }
+        cell.InstanceFloat32Array { u64(bits.F64ToF32Bits(num_val)) }
         cell.InstanceFloat64Array { num_val.Bits() }
         _ { bi_bits }
     }

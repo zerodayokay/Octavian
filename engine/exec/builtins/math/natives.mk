@@ -1,6 +1,6 @@
 // Why: Expose every ECMAScript `Math` function as a `runtime.NativeFn` wrapper with spec-ordered argument coercion and error propagation.
 // What: All 37 `Math*` native functions (`MathAbs` through `MathTrunc`) plus frame-coercion helpers.
-// How: Coerces arguments via `runtime.ToNumber` or `object.Uint32Of` in spec order, reuses frame cells or `env.scratch` for n-ary inputs, polls interrupts in `MathSumPrecise`, and delegates math to `std.math` or `builtins.math` cores.
+// How: Coerces arguments via `runtime.ToNumber` or `bits.ToUint32` in spec order, reuses frame cells or `env.scratch` for n-ary inputs, polls interrupts in `MathSumPrecise`, and delegates math to `std.math` or `builtins.math` cores.
 
 import oct_base.bits
 import oct_heap.stack

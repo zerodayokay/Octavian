@@ -2,6 +2,7 @@
 // What: `IsNaN`, `IsFinite`, `ParseFloat`, `ParseInt`, `IsNaNNative`, `IsFiniteNative`, `ParseFloatNative`, and `ParseIntNative`.
 // How: Coerces arguments with `object.ToNumber` or `runtime.ToString` while rooting live values across calls that may trigger GC, then delegates parsing to `oct_base.num` over the WTF-8 scalar prefix before any lone surrogate.
 
+import oct_base.bits
 import builtins.object
 import oct_base.num
 import oct_heap.word
@@ -75,7 +76,7 @@ export ParseInt(env: mut runtime.Env, string: word.Value, radix: word.Value): wo
     cl := env.s.Cells()
     b := cl.SpanBytes(span) else { return runtime.InternalIn(env) }
     // 2-5 and 7-16. Trim, the sign, the radix rules and the exact conversion (`oct_base.num`).
-    return value.FromNumber(num.ParseInt(object.ScalarPrefix(b), object.Int32Of(r)))
+    return value.FromNumber(num.ParseInt(object.ScalarPrefix(b), bits.ToInt32(r)))
 }
 
 /// The native of isNaN.

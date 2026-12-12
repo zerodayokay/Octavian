@@ -2,7 +2,6 @@
 // What: HeapViewBytes, SearchHeap and the byte, number and BigInt search kernels.
 // How: Re-witness after fromIndex coercion, borrow only the verified payload and poll between bounded scans.
 
-import builtins.buffer
 import oct_base.bits
 import oct_heap.word
 import oct_object.bigint
@@ -143,7 +142,7 @@ FindNumber(env: &runtime.Env, bytes: []u8, n: f64, spec: &TypedArraySpec, start:
             TypedArrayKind.Int16 { f64(Trunc[i16](raw)) }
             TypedArrayKind.Uint16 | TypedArrayKind.Uint32 { Cast[f64](raw) }
             TypedArrayKind.Int32 { f64(Trunc[i32](raw)) }
-            TypedArrayKind.Float16 { buffer.Float16ToF64(Trunc[u16](raw)) }
+            TypedArrayKind.Float16 { bits.Float16ToF64(Trunc[u16](raw)) }
             TypedArrayKind.Float32 { f64(f32.FromBits(Trunc[u32](raw))) }
             TypedArrayKind.Float64 { f64.FromBits(raw) }
             _ { return SearchMiss(mode) }

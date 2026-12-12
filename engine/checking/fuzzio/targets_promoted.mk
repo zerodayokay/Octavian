@@ -185,7 +185,7 @@ BodyAtomics(hits: mut targets.CovHits, data: []u8) {
         raw := bits.ReadU64LE(data, off) else { break }
         off += 8
         f := f64.FromBits(raw)
-        c := typedarray.ToUint8Clamp(f)
+        c := bits.ToUint8Clamp(f)
         rel := if f != f { 0.0 } else { f }
         ri := typedarray.RelativeIndex(rel, raw & 0xFFFF)
         var a := atomic.Atomic[u64].New(raw)
@@ -607,7 +607,7 @@ export FuzzUriBase64Hex(data: []u8) {
     for k + 8 <= data.Len() {
         raw := bits.ReadU64LE(data, k) else { break }
         f := f64.FromBits(raw)
-        _ = typedarray.ToUint8Clamp(f)
+        _ = bits.ToUint8Clamp(f)
         rel := if f != f { 0.0 } else { f }
         _ = typedarray.RelativeIndex(rel, raw & 0xFFFF_FFFF)
         k += 8

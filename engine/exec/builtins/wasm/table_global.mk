@@ -2,6 +2,7 @@
 // and JS <-> WebAssembly value conversion helpers (`ToWasmValFromJs`, `ToJsFromWasmVal`).
 // 100% pure safe Mk (zero unsafe); strict CS38 moving-GC rooting throughout.
 
+import oct_base.bits
 import builtins.bigint
 import builtins.object
 import front_wasm = oct_front.wasm
@@ -486,7 +487,7 @@ ConvertJsToWasmScalarOrRef(env: mut runtime.Env, t: &runtime.Temps, val_slot: u6
     match vt {
         .I32 {
             n := object.ToNumber(env, v) else { return none }
-            return some((lo: u64(Trunc[u32](object.Int32Of(n))), hi: 0))
+            return some((lo: u64(Trunc[u32](bits.ToInt32(n))), hi: 0))
         }
         .I64 {
             i := bigint.ToBigInt64(env, v) else { return none }

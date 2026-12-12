@@ -4,6 +4,8 @@
 // Any observable iterator, conversion, mapper or custom constructor keeps the complete iterator record.
 
 import builtins.array
+import oct_base.bits
+import oct_heap.trusted
 import oct_heap.word
 import oct_object.elements
 import oct_object.realm
@@ -52,6 +54,10 @@ CopyDenseNumbers(
     if sr.backing_kind != StoreKindHeap {
         return none
     }
+    if sv.kind == elements.KindPackedInt32 || sv.kind == elements.KindPackedDouble {
+        pos := w.byte_offset +% (offset << spec.elem_shift)
+        return PackWindow(&*env, &sv, &sr, &spec, pos)
+    }
     reader := env.s.bt.ReadCell(env.s.c, sv.idx, sv.size) else { return none }
     for i in 0..len {
         if (i & PollMask) == 0 && runtime.TermPending(&*env) {
@@ -67,4 +73,122 @@ CopyDenseNumbers(
         }
     }
     return some(word.Undefined)
+}
+
+// Enough space to cover a cache line several times. A single chunk has at
+// most PollMask + 1 elements, even for a byte view.
+const PackBytes: int = 1024
+const IntSlotShift: u64 = 2
+const DoubleSlotShift: u64 = 3
+
+// The window is a checked part of a different cell from the destination.
+// Packed doubles contain binary64, with NaNs already canonicalized. Int32
+// slots in both signed and unsigned 32-bit views have the same low bits.
+PackWindow(
+    env: &runtime.Env, sv: &elements.StoreView, sr: &StoreRef, spec: &TypedArraySpec, dst: u64,
+): ?word.Value {
+    if sv.idx == sr.store_idx || sr.store_size < elements.StoreHeaderBytes {
+        return none
+    }
+    len := u64(sv.len)
+    cap := sr.store_size -% elements.StoreHeaderBytes
+    if dst > cap || len > ((cap -% dst) >> spec.elem_shift) {
+        return none
+    }
+    ints := sv.kind == elements.KindPackedInt32
+    shift := if ints { IntSlotShift } else { DoubleSlotShift }
+    src := elements.StoreHeaderBytes +% (u64(sv.start) << shift)
+    pos := elements.StoreHeaderBytes +% dst
+    if (ints && (spec.kind == TypedArrayKind.Int32 || spec.kind == TypedArrayKind.Uint32)) ||
+        (!ints && spec.kind == TypedArrayKind.Float64) {
+        bytes := env.s.bt.CellBytes(env.s.c, sv.idx, sv.size, src, len << shift) else { return none }
+        var first: u64 = 0
+        for first < len {
+            if runtime.TermPending(env) {
+                return some(word.Term)
+            }
+            limit := if len -% first > PollMask { first +% PollMask +% 1 } else { len }
+            offset := first << shift
+            if !env.s.bt.WriteBufferBytes(env.s.c, sr.store_idx, sr.store_size, pos +% offset,
+                bytes[Cast[int](offset)..Cast[int](limit << shift)]) {
+                return none
+            }
+            first = limit
+        }
+        return some(word.Undefined)
+    }
+    reader := env.s.bt.ReadCell(env.s.c, sv.idx, sv.size) else { return none }
+    var chunk: [PackBytes]u8 = [0; PackBytes]
+    batch := Cast[u64](PackBytes) >> spec.elem_shift
+    var start: u64 = 0
+    for start < len {
+        if runtime.TermPending(env) {
+            return some(word.Term)
+        }
+        count := if len -% start > batch { batch } else { len -% start }
+        off := src +% (start << shift)
+        used := Cast[int](count << spec.elem_shift)
+        if !PackChunk(&reader, off, shift, spec, count, mut chunk[0..used]) ||
+            !env.s.bt.WriteBufferBytes(env.s.c, sr.store_idx, sr.store_size,
+                pos +% (start << spec.elem_shift), chunk[0..used]) {
+            return none
+        }
+        start = start +% count
+    }
+    return some(word.Undefined)
+}
+
+// Integer destinations share ToUint32 and take its low bytes. Specialize
+// their widths before looping. Clamped and floating-point writes use the
+// same scalar encoders as DataView and element stores.
+PackChunk(
+    src: &trusted.CellReader, off: u64, shift: u64, spec: &TypedArraySpec, count: u64, out: mut []u8,
+): bool {
+    return match spec.kind {
+        TypedArrayKind.Int8 | TypedArrayKind.Uint8 { PackWidth[0](src, off, shift, count, out) }
+        TypedArrayKind.Int16 | TypedArrayKind.Uint16 { PackWidth[1](src, off, shift, count, out) }
+        TypedArrayKind.Int32 | TypedArrayKind.Uint32 { PackWidth[2](src, off, shift, count, out) }
+        _ { PackFloat(src, off, shift, spec, count, out) }
+    }
+}
+
+PackWidth[const LogSize: int](src: &trusted.CellReader, off: u64, shift: u64, count: u64, out: mut []u8): bool {
+    for i in 0..count {
+        at := off +% (i << shift)
+        encoded := if shift == IntSlotShift { src.U32(at) } else { bits.ToUint32(f64.FromBits(src.Value(at))) }
+        pos := Cast[int](i << LogSize)
+        if LogSize == 0 {
+            out[pos] = Trunc[u8](encoded)
+        } else if LogSize == 1 {
+            out[pos] = Trunc[u8](encoded)
+            out[pos + 1] = Trunc[u8](encoded >> BitsPerByte)
+        } else if !bits.WriteU32LE(out, pos, encoded) {
+            return false
+        }
+    }
+    return true
+}
+
+PackFloat(
+    src: &trusted.CellReader, off: u64, shift: u64, spec: &TypedArraySpec, count: u64, out: mut []u8,
+): bool {
+    for i in 0..count {
+        at := off +% (i << shift)
+        n := if shift == IntSlotShift { f64(bits.U32AsI32(src.U32(at))) } else { f64.FromBits(src.Value(at)) }
+        encoded := runtime.TaEncodeBits(spec.instance_type, n, 0)
+        pos := Cast[int](i << spec.elem_shift)
+        if spec.elem_shift == 0 {
+            out[pos] = Trunc[u8](encoded)
+        } else if spec.elem_shift == 1 {
+            out[pos] = Trunc[u8](encoded)
+            out[pos + 1] = Trunc[u8](encoded >> BitsPerByte)
+        } else if spec.elem_shift == 2 {
+            if !bits.WriteU32LE(out, pos, Trunc[u32](encoded)) {
+                return false
+            }
+        } else if !bits.WriteU64LE(out, pos, encoded) {
+            return false
+        }
+    }
+    return true
 }
