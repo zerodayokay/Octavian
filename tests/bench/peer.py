@@ -96,13 +96,15 @@ def run(executable, script, warm):
     return signature, sample
 
 
-def compare(name, exes, count, folder, root):
+def compare(name, exes, count, folder, root, previous=False):
     warm = name in BATCHES
     script = program(name, folder, root)
     output, records = collect(name, exes, count, lambda exe: run(exe, script, warm), True)
     times = records["median_ms"]
+    ratio = "previous_over_current" if previous else "v8_over_octavian"
+    records[ratio] = times[1] / times[0]
     return dict(case=name, mode="warm" if warm else "process", sha256=sha(script),
-                count=BATCHES.get(name), output=output, v8_over_octavian=times[1] / times[0], **records)
+                count=BATCHES.get(name), output=output, **records)
 
 
 def version(exe, *args):
@@ -115,7 +117,8 @@ def version(exe, *args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("octavian", type=Path)
-    parser.add_argument("d8", type=Path)
+    parser.add_argument("peer", type=Path, help="d8 or a previous Octavian shell with --previous")
+    parser.add_argument("--previous", action="store_true", help="use a previous Octavian build as the peer")
     parser.add_argument("--pairs", type=int, default=10)
     parser.add_argument("--corpus", type=Path, help="verified libraries from tests/bench/corpus.py")
     selection = parser.add_mutually_exclusive_group()
@@ -130,15 +133,16 @@ def main():
         parser.error("the peer runner uses Windows CPU and working set counters")
     if not opts.corpus and any(x == "acorn" or x in corpus.PROGRAMS for x in opts.cases):
         parser.error("run tests/bench/corpus.py .tmp/programs and use --corpus .tmp/programs")
-    exes = [opts.octavian.resolve(strict=True), opts.d8.resolve(strict=True)]
-    versions = [version(exes[0], "--version"), version(exes[1], "-e", "print(version())")]
+    exes = [opts.octavian.resolve(strict=True), opts.peer.resolve(strict=True)]
+    other = version(exes[1], "--version") if opts.previous else version(exes[1], "-e", "print(version())")
+    versions = [version(exes[0], "--version"), other]
     meta = dict(versions=versions, binaries=[sha(x) for x in exes], pairs=opts.pairs,
                 pre_seconds=Quiet.SECONDS, limit_pct=Quiet.LIMIT, excluded_batches=WARM_UP,
                 timed_batches=TIMED, start_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
     print(json.dumps(meta), flush=True)
     with tempfile.TemporaryDirectory(prefix="octavian-peer-") as folder:
         for name in opts.cases:
-            row = compare(name, exes, opts.pairs, Path(folder), opts.corpus)
+            row = compare(name, exes, opts.pairs, Path(folder), opts.corpus, opts.previous)
             row["end_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
             print(json.dumps(row, separators=(",", ":")), flush=True)
 

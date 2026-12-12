@@ -30,7 +30,7 @@ def records(path):
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
 
-def check_row(row, meta):
+def check_row(row, meta, previous=False):
     name = row["case"]
     warm = row.get("mode") == "warm"
     limits = meta or row
@@ -61,7 +61,7 @@ def check_row(row, meta):
             samples = [pair["runs"][i][key] for pair in row["pairs"]]
             require(statistics.median(samples) == row["median_" + key][i], name, f"wrong {key} median")
     a, b = row["median_ms"]
-    ratio = row["v8_over_octavian"] if meta else row["ratio"]
+    ratio = row["previous_over_current" if previous else "v8_over_octavian"] if meta else row["ratio"]
     require(math.isclose(ratio, b / a if meta else a / b, rel_tol=1e-12), name, "wrong ratio")
     if warm:
         require(len(row["output"]) == 9 and row["count"] == peer.BATCHES[name], name, "bad work count")
@@ -92,6 +92,14 @@ def check_directory(root, libraries=None, suite=None):
     baseline = next(r["binaries"] for r in releases if not r["case"].startswith("embed-"))
     host = next(r["binaries"] for r in releases if r["case"].startswith("embed-"))
     require(baseline[1] == meta["binaries"][0], "releases", "different candidate shells")
+    prior_meta, prior = records(root / "acorn.jsonl")
+    require(prior_meta["binaries"] == baseline[::-1], "acorn", "wrong candidate or baseline")
+    require(prior["case"] == "acorn" and prior["mode"] == "warm", "acorn", "wrong workload")
+    for k in ("pairs", "pre_seconds", "limit_pct", "excluded_batches", "timed_batches"):
+        require(prior_meta[k] == meta[k], "acorn", f"different {k}")
+    for k in ("sha256", "count", "output"):
+        require(prior[k] == against_v8["acorn"][k], "acorn", f"different {k}")
+    check_row(prior, prior_meta, previous=True)
     with tempfile.TemporaryDirectory() as work:
         for r in comparison + windows:
             check_row(r, meta)
@@ -123,7 +131,7 @@ def check_directory(root, libraries=None, suite=None):
             jobs = paired.worker_input(suite, 32, r["config"])
             require(paired.input_hash(name, requests=jobs) == r["sha256"], name, "different Test262 files")
 
-    for kind, rows in (("V8", comparison), ("windows", windows), ("releases", releases)):
+    for kind, rows in (("V8", comparison), ("windows", windows), ("Acorn history", [prior]), ("releases", releases)):
         pairs = [pair for row in rows for pair in row["pairs"]]
         rejected = sum(len(row["rejected"]) for row in rows)
         waits = sum(len(p["waiting_pct"]) for r in rows for p in [r["prime"], *r["pairs"], *r["rejected"]])
