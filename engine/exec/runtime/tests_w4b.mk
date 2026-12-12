@@ -30,7 +30,7 @@ W4bMakePrepareExited(st_reg: u32, obj_reg: u32): Exited {
     )
     ins.operands[0] = lumen.OpReg(st_reg)
     ins.operands[1] = lumen.OpReg(obj_reg)
-    return Exited(ins: ins, next: 4, k: NoAtom, strict: false)
+    return Exited(ins: PackExit(&ins), next: 4, k: NoAtom, strict: false)
 }
 
 W4bMakeNextExited(dst_reg: u32, st_reg: u32): Exited {
@@ -45,7 +45,7 @@ W4bMakeNextExited(dst_reg: u32, st_reg: u32): Exited {
     ins.operands[0] = lumen.OpReg(dst_reg)
     ins.operands[1] = lumen.OpReg(st_reg)
     ins.operands[2] = lumen.OpJump(100)
-    return Exited(ins: ins, next: 10, k: NoAtom, strict: false)
+    return Exited(ins: PackExit(&ins), next: 10, k: NoAtom, strict: false)
 }
 
 W4bCollectForInKeys(env: mut Env, fp: u64, obj_w: word.Value, a: &Arena): ?List[word.Value] {

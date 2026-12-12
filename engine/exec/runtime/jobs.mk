@@ -25,6 +25,7 @@ import std.dyn
 /// Also holds the agent-private import-cell table (`A10`), primary-realm intrinsics (`A47`),
 /// per-agent `isolated(f)` identity cache (`A11`), cluster agent/module flags, and strong pinned roots (`L6-08`).
 export view struct JobQueue {
+    exits: List[ExitRecord]
     jobs: List[word.Value]
     job_async_ctxs: List[u64]
     head: int
@@ -159,6 +160,7 @@ export JobQueue.NewWithRegexCache(a: &Arena, cache: mut regex.ProgramCache): Job
 
 JobQueue.NewCore(a: &Arena, cache: ?mut regex.ProgramCache): JobQueue from a, cache {
     return JobQueue(
+        exits: List[ExitRecord].New(a),
         jobs: List[word.Value].New(a),
         job_async_ctxs: List[u64].New(a),
         head: 0,

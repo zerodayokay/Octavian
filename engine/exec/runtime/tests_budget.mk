@@ -139,7 +139,7 @@ test "a Loop's poll exit resumes at the loop's header (drive.mk's arm, L-394 (2)
     code := rec.code.Items()
     ins := lumen.DecodeInstruction(code, at).Must()
     Assert(at == 2 && ins.op == ops.Op.Loop)
-    x := Exited(ins: ins, next: at +% ins.len, k: NoAtom, strict: true)
+    x := Exited(ins: PackExit(&ins), next: at +% ins.len, k: NoAtom, strict: true)
     r := LoopPollAt(48, &x)
     Assert(r.fp == 48 && r.pc == 0 && r.raise == word.Undefined)
 }

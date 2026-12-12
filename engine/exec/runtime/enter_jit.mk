@@ -255,7 +255,7 @@ export ExecuteGlintGenericOp(env: mut Env, fp: u64, op_code: u32, pc: u32): word
             if RayEnvOps.FastSetGlobalHit(env, fn_idx, pc, val) {
                 return 0
             }
-            res := PerformEnvExit(env, fp, pc)
+            res := PerformDecoded(env, fp, pc, &x)
             if word.IsSentinel(res.raise) {
                 return res.raise
             }
@@ -383,7 +383,7 @@ export ExecuteGlintGenericOp(env: mut Env, fp: u64, op_code: u32, pc: u32): word
         }
         _ {}
     }
-    res := PerformEnvExit(env, fp, pc)
+    res := PerformDecoded(env, fp, pc, &x)
     if word.IsSentinel(res.raise) {
         return res.raise
     }

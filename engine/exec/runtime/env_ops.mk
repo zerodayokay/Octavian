@@ -195,7 +195,7 @@ DefineMethodAt(env: mut Env, fp: u64, x: &Exited): word.Value {
     k := KeyOf(env, key) else err {
         return Fault(env, err)
     }
-    enumerable := (x.ins.operands[3].val & Cast[i64](lumen.DefineEnumerable)) != 0
+    enumerable := (x.ins.operands[3].val & Cast[u32](lumen.DefineEnumerable)) != 0
     shown: u8 = if enumerable { shape.AttrEnumerable } else { 0 }
     f := In(&*env, fp, x, 2)
     // 7. A half descriptor preserves the other half of an existing accessor.

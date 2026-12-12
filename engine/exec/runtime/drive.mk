@@ -74,11 +74,40 @@ export RayEntry.DriveFrames(&self, env: mut Env, base: u64, fp: u64, pc: u32, in
     }
 }
 
+// The runtime consumes only u32 fields, reinterpreting signed immediates
+// with Trunc[i32]. Keep a copy while a nested call can evict this slot.
+const ExitSlots: int = 128
+const ExitMask: u32 = 127
+
+struct ExitOperand {
+    val: u32
+    count: u32
+}
+
+struct ExitInstr {
+    op: ops.Op
+    pc: u32
+    operands: [5]ExitOperand
+}
+
+struct ExitRecord {
+    address: uint
+    value: Exited
+}
+
+PackExit(ins: &lumen.DecodedInstr): ExitInstr {
+    var args: [5]ExitOperand = [ExitOperand(val: 0, count: 0); 5]
+    for i in 0..Cast[int](ins.operand_count) {
+        args[i] = ExitOperand(val: Trunc[u32](ins.operands[i].val), count: ins.operands[i].count)
+    }
+    return ExitInstr(op: ins.op, pc: ins.pc, operands: args)
+}
+
 /// What an op Ray left needs from its frame's image, read while the image is borrowed and before the environment is:
 /// the instruction, the offset after it, the `a` field of its constant operand (an atom, or a Function constant's
 /// function index; NoAtom without one), and whether the frame's code is strict.
 struct Exited {
-    ins: lumen.DecodedInstr
+    ins: ExitInstr
     next: u32
     k: u32
     strict: bool
@@ -89,6 +118,16 @@ struct Exited {
 Decode(env: mut Env, fp: u64, pc: u32): ?Exited {
     img := FrameImage(&*env.code, &*env.vs, fp) else {
         return none
+    }
+    // A function image is immutable. Retirement clears Verified above and
+    // never recycles the address during this agent's lifetime.
+    address := img.Ref().Addr()
+    slot := Cast[int]((Trunc[u32](address >> 4) ^ pc) & ExitMask)
+    if env.jobs.exits.Len() != 0 {
+        e := &env.jobs.exits.Items()[slot]
+        if e.address == address && e.value.ins.pc == pc {
+            return some(e.value)
+        }
     }
     bytes := img.Bytes()
     ins := lumen.DecodeInstruction(CodeOf(bytes), pc) else {
@@ -108,7 +147,12 @@ Decode(env: mut Env, fp: u64, pc: u32): ?Exited {
             }
         }
     }
-    return some(Exited(ins: ins, next: pc +% ins.len, k: k, strict: info.strict))
+    x := Exited(ins: PackExit(&ins), next: pc +% ins.len, k: k, strict: info.strict)
+    if env.jobs.exits.Len() == 0 {
+        env.jobs.exits.Resize(ExitSlots, ExitRecord(address: 0, value: x)) else { return some(x) }
+    }
+    env.jobs.exits.ItemsMut()[slot] = ExitRecord(address: address, value: x)
+    return some(x)
 }
 
 /// Register operand `i` of `x`'s instruction.
@@ -131,49 +175,53 @@ Perform(env: mut Env, fp: u64, pc: u32): Resume {
     x := Decode(env, fp, pc) else {
         return Resume(fp: fp, pc: pc, raise: InternalIn(env))
     }
+    return PerformDecoded(env, fp, pc, &x)
+}
+
+PerformDecoded(env: mut Env, fp: u64, pc: u32, x: &Exited): Resume {
     match x.ins.op {
-        ops.Op.Call { return CallAt(env, fp, pc, &x, In(&*env, fp, &x, 2), 3, false) }
-        ops.Op.CallUndefThis { return CallAt(env, fp, pc, &x, word.Undefined, 2, false) }
-        ops.Op.CallSpread { return CallSpreadAt(env, fp, pc, &x, false) }
-        ops.Op.CallEval { return CallEvalAt(env, fp, pc, &x, false) }
-        ops.Op.CallEvalSpread { return CallEvalAt(env, fp, pc, &x, true) }
-        ops.Op.New { return CallAt(env, fp, pc, &x, In(&*env, fp, &x, 2), 3, true) }
-        ops.Op.NewSpread { return CallSpreadAt(env, fp, pc, &x, true) }
-        ops.Op.SuperCall { return SuperCallAt(env, fp, pc, &x, false) }
-        ops.Op.SuperCallSpread { return SuperCallAt(env, fp, pc, &x, true) }
-        ops.Op.AddDisposable { return AddDisposableAt(env, fp, &x) }
-        ops.Op.DisposeResources { return DisposeResourcesAt(env, fp, &x) }
-        ops.Op.ModuleBody { return ModuleBodyAt(env, fp, &x) }
-        ops.Op.GenStart { return GenStartAt(env, fp, &x) }
-        ops.Op.Yield { return YieldAt(env, fp, &x, false) }
-        ops.Op.YieldResult { return YieldAt(env, fp, &x, true) }
-        ops.Op.Await { return AwaitAt(env, fp, &x) }
-        ops.Op.GenResumeMode { return GenResumeModeAt(env, fp, &x) }
-        ops.Op.AsyncReturn { return AsyncReturnAt(env, fp, &x) }
-        ops.Op.AsyncThrow { return AsyncThrowAt(env, fp, &x) }
-        ops.Op.WithBaseObject { return WithBaseObjectAt(env, fp, &x) }
-        ops.Op.GetIterator { return GetIteratorAt(env, fp, &x) }
-        ops.Op.GetAsyncIterator { return GetAsyncIteratorAt(env, fp, &x) }
-        ops.Op.IterNext { return IterNextAt(env, fp, &x) }
-        ops.Op.IterClose { return IterCloseAt(env, fp, &x, false) }
-        ops.Op.IterCloseQuiet { return IterCloseAt(env, fp, &x, true) }
-        ops.Op.JmpTrue { return JumpAt(fp, &x, ToBoolean(env, In(&*env, fp, &x, 0)), word.True) }
-        ops.Op.JmpFalse { return JumpAt(fp, &x, ToBoolean(env, In(&*env, fp, &x, 0)), word.False) }
-        ops.Op.JmpNullish { return JumpAt(fp, &x, Nullish(In(&*env, fp, &x, 0)), word.True) }
-        ops.Op.JmpUndef { return JumpAt(fp, &x, Undefinedness(In(&*env, fp, &x, 0)), word.True) }
-        ops.Op.GetPending { return GetPendingAt(env, fp, &x) }
-        ops.Op.ForInNext { return ForInNextAt(env, fp, &x) }
-        ops.Op.SwitchStr { return SwitchStrAt(env, fp, &x) }
+        ops.Op.Call { return CallAt(env, fp, pc, x, In(&*env, fp, x, 2), 3, false) }
+        ops.Op.CallUndefThis { return CallAt(env, fp, pc, x, word.Undefined, 2, false) }
+        ops.Op.CallSpread { return CallSpreadAt(env, fp, pc, x, false) }
+        ops.Op.CallEval { return CallEvalAt(env, fp, pc, x, false) }
+        ops.Op.CallEvalSpread { return CallEvalAt(env, fp, pc, x, true) }
+        ops.Op.New { return CallAt(env, fp, pc, x, In(&*env, fp, x, 2), 3, true) }
+        ops.Op.NewSpread { return CallSpreadAt(env, fp, pc, x, true) }
+        ops.Op.SuperCall { return SuperCallAt(env, fp, pc, x, false) }
+        ops.Op.SuperCallSpread { return SuperCallAt(env, fp, pc, x, true) }
+        ops.Op.AddDisposable { return AddDisposableAt(env, fp, x) }
+        ops.Op.DisposeResources { return DisposeResourcesAt(env, fp, x) }
+        ops.Op.ModuleBody { return ModuleBodyAt(env, fp, x) }
+        ops.Op.GenStart { return GenStartAt(env, fp, x) }
+        ops.Op.Yield { return YieldAt(env, fp, x, false) }
+        ops.Op.YieldResult { return YieldAt(env, fp, x, true) }
+        ops.Op.Await { return AwaitAt(env, fp, x) }
+        ops.Op.GenResumeMode { return GenResumeModeAt(env, fp, x) }
+        ops.Op.AsyncReturn { return AsyncReturnAt(env, fp, x) }
+        ops.Op.AsyncThrow { return AsyncThrowAt(env, fp, x) }
+        ops.Op.WithBaseObject { return WithBaseObjectAt(env, fp, x) }
+        ops.Op.GetIterator { return GetIteratorAt(env, fp, x) }
+        ops.Op.GetAsyncIterator { return GetAsyncIteratorAt(env, fp, x) }
+        ops.Op.IterNext { return IterNextAt(env, fp, x) }
+        ops.Op.IterClose { return IterCloseAt(env, fp, x, false) }
+        ops.Op.IterCloseQuiet { return IterCloseAt(env, fp, x, true) }
+        ops.Op.JmpTrue { return JumpAt(fp, x, ToBoolean(env, In(&*env, fp, x, 0)), word.True) }
+        ops.Op.JmpFalse { return JumpAt(fp, x, ToBoolean(env, In(&*env, fp, x, 0)), word.False) }
+        ops.Op.JmpNullish { return JumpAt(fp, x, Nullish(In(&*env, fp, x, 0)), word.True) }
+        ops.Op.JmpUndef { return JumpAt(fp, x, Undefinedness(In(&*env, fp, x, 0)), word.True) }
+        ops.Op.GetPending { return GetPendingAt(env, fp, x) }
+        ops.Op.ForInNext { return ForInNextAt(env, fp, x) }
+        ops.Op.SwitchStr { return SwitchStrAt(env, fp, x) }
         // C4-ray-polls-hints: a Loop arm's poll exit (budget.mk).
-        ops.Op.Loop { return LoopPollAt(fp, &x) }
+        ops.Op.Loop { return LoopPollAt(fp, x) }
         _ {}
     }
-    v := PerformValue(env, fp, &x)
+    v := PerformValue(env, fp, x)
     if word.IsSentinel(v) {
         return Resume(fp: fp, pc: pc, raise: v)
     }
     if HasDest(x.ins.op) {
-        env.vs.WriteReg(fp, Reg(&x, 0), v)
+        env.vs.WriteReg(fp, Reg(x, 0), v)
     }
     return Resume(fp: fp, pc: x.next, raise: word.Undefined)
 }

@@ -52,7 +52,7 @@ export CreateArgumentsObject(env: mut Env, fp: u64, mapped: bool, param_cells: [
 
 // ECMA-262 10.2.11 FunctionDeclarationInstantiation (sec-functiondeclarationinstantiation), step 22.
 CreateArgsAt(env: mut Env, fp: u64, x: &Exited): word.Value {
-    mode := x.ins.operands[1].val
+    mode := i64(x.ins.operands[1].val)
     run := x.ins.operands[2]
     if mode == i64(lumen.ArgsUnmapped) && run.count == 0 {
         return CreateArgumentsObject(env, fp, false, &NoParamCells)
@@ -60,10 +60,10 @@ CreateArgsAt(env: mut Env, fp: u64, x: &Exited): word.Value {
     e := env.code.GetFunction(stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))) else {
         return InternalIn(env)
     }
-    end := run.val + i64(run.count)
+    end := i64(run.val) + i64(run.count)
     d := x.ins.operands[0].val
     if mode != i64(lumen.ArgsMapped) || x.strict || run.count != u32(e.Arity()) || end > 1 + i64(e.Arity()) + i64(e.Regs()) ||
-        (run.count > 0 && (run.val <= i64(e.Arity()) || (d >= run.val && d < end))) {
+        (run.count > 0 && (run.val <= u32(e.Arity()) || (d >= run.val && i64(d) < end))) {
         return InternalIn(env)
     }
     // 10.4.4.7 step 19.b.ii: an omitted argument has no element or mapping.
