@@ -465,7 +465,7 @@ FormatException(a: &Arena, info: &ExceptionInfo, tail: str): OutOfMemory!str fro
     return try a.Fmt("Uncaught {t}: {m}{s}\n", (t: info.error_type, m: info.message, s: tail))
 }
 
-/// What the agent's host functions wrote since the last ClearOutput (`print`'s lines, host.mk), as WTF-8 bytes.
+/// Standard output since ClearOutput, as WTF-8 bytes. This includes any console log lines.
 export Inside.Output(&self): []u8 from self {
     return self.env.out.Items()
 }
@@ -486,9 +486,10 @@ CopyOutputText(a: &Arena, bytes: []u8): OutOfMemory!str from a {
     return str.From(buf[..]).Must()
 }
 
-/// Forgets the agent's output once the host has written it.
+/// Clear standard output and diagnostics after the host has read both.
 export Inside.ClearOutput(mut self) {
     self.env.out.Clear()
+    self.env.jobs.console_errors.Clear()
 }
 
 /// Reports whether this agent's `[[CanBlock]]` flag is true (`04 11`, `06 2`).

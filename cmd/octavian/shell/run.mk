@@ -552,6 +552,10 @@ DumpTierStats(w: &octavian.Inside, out: &ScriptOutput) {
 
 // The run's steps and their status (`--timeout`/`--deadline` enforced via `Cluster.EnterWithHooksAndTimeout` -> status 4).
 RunScriptSteps(w: mut octavian.Inside, job: &RunJob): ExitStatus {
+    w.InstallConsole() else {
+        job.out.Error("octavian: cannot initialize the console\n")
+        return ExitStatus.CheckFailed
+    }
     w.SetScriptArgs(job.run.script_args) else err {
         return ReportFailure(w, job.out, err)
     }
@@ -610,8 +614,7 @@ ReportHeap(w: mut octavian.Inside, job: &RunJob) {
     }
 }
 
-/// Writes what the script's host functions wrote (`print`, octavian's host.mk) to standard output, in order before any
-/// report of its failure, and forgets it.
+/// Flush both streams before reporting a failed evaluation. Keep order within each stream.
 FlushOutput(w: mut octavian.Inside, dest: &ScriptOutput) {
     out := w.OutputText(dest.arena) else {
         dest.Error("octavian: out of memory formatting output\n")
@@ -619,6 +622,13 @@ FlushOutput(w: mut octavian.Inside, dest: &ScriptOutput) {
     }
     if out.Len() > 0 {
         dest.Write(out, false)
+    }
+    messages := w.DiagnosticText(dest.arena) else {
+        dest.Error("octavian: out of memory formatting diagnostics\n")
+        return
+    }
+    if messages.Len() > 0 {
+        dest.Write(messages, true)
     }
     w.ClearOutput()
 }

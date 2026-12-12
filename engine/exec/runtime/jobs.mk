@@ -30,6 +30,8 @@ export view struct JobQueue {
     head: int
     draining_host: bool
     executing: bool
+    /// Diagnostics collected by the opt-in shell console. No live JS references.
+    export console_errors: List[u8]
     /// Optional host tasks. The host supplies the clock and runs them between checkpoints.
     export timers: List[HostTimer]
     export next_timer_id: u64
@@ -162,6 +164,7 @@ JobQueue.NewCore(a: &Arena, cache: ?mut regex.ProgramCache): JobQueue from a, ca
         head: 0,
         draining_host: false,
         executing: false,
+        console_errors: List[u8].New(a),
         timers: List[HostTimer].New(a),
         next_timer_id: 1,
         dyn_natives: List[DynNativeSlot].New(a),

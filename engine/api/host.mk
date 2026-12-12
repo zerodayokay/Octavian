@@ -21,7 +21,7 @@ import std.simd
 
 /// The host's native functions, registered after the builtins' (enter.mk): function entry
 /// `natives.Index(HostNative(i))` calls HostNatives[i].
-export const HostNatives: [53]runtime.NativeFn = [
+export const HostNatives: [56]runtime.NativeFn = [
     HostPrint,
     HostEvalScript,
     HostGc,
@@ -75,6 +75,9 @@ export const HostNatives: [53]runtime.NativeFn = [
     HostTest262AgentMonotonicNow,
     HostTest262SetTimeout,
     HostTest262ClearTimeout,
+    HostConsoleLog,
+    HostConsoleError,
+    HostConsoleAssert,
 ]
 
 // HostNatives' indexes, offset in the cluster's native table by HostNative.
@@ -89,23 +92,7 @@ const NativeBrandSlotSet: u32 = 38
 // `print(...args)`: the String of each argument (ToString), separated by spaces, then a newline, appended to
 // the agent's output (`Env.out`), which `octavian` writes to standard output after each evaluation.
 HostPrint(env: mut runtime.Env, fp: u64): word.Value {
-    n := runtime.ArgCount(&*env, fp)
-    for i in 0..n {
-        if i > 0 && !Put(env, 0x20) {
-            return runtime.InternalIn(env)
-        }
-        s := runtime.ToString(env, runtime.Arg(&*env, fp, i))
-        if word.IsSentinel(s) {
-            return s
-        }
-        if !PutString(env, s) {
-            return runtime.InternalIn(env)
-        }
-    }
-    if !Put(env, 0x0A) {
-        return runtime.InternalIn(env)
-    }
-    return word.Undefined
+    return WriteLine(env, fp, Stream.Print)
 }
 
 const Test262Success: u8 = 1
@@ -181,34 +168,6 @@ StoreTest262Failure(env: mut runtime.Env, flat: u32): vm.Error!void {
     for b in message {
         try out.Push(b)
     }
-}
-
-// Appends byte `b` to the agent's output; false when memory ran out.
-Put(env: mut runtime.Env, b: u8): bool {
-    env.out.Push(b) else {
-        return false
-    }
-    return true
-}
-
-// Appends String `s`'s WTF-8 bytes to the agent's output; false when memory ran out.
-PutString(env: mut runtime.Env, s: word.Value): bool {
-    flat := env.s.Flatten(word.RefIndex(s)) else {
-        return false
-    }
-    cl := env.s.Cells()
-    span := cl.SpanOf(flat) else {
-        return false
-    }
-    bytes := cl.SpanBytes(span) else {
-        return false
-    }
-    for b in bytes {
-        env.out.Push(b) else {
-            return false
-        }
-    }
-    return true
 }
 
 // `$262.evalScript(source)` (INTERPRETING.md): evaluates `source` as a classic script in the current realm,

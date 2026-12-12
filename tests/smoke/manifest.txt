@@ -25,6 +25,7 @@ compiled_traces.js
 concat.js
 concat_100k.js
 concat_loop.js
+console.js
 const_assign.js
 dataview.js
 delegated_results.js
