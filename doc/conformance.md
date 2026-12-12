@@ -4,7 +4,7 @@ If a program uses `Intl.NumberFormat`, a Node.js built-in or a DOM object, it ne
 
 ## Test262 results
 
-These are Windows x86-64 results for pre-alpha 4 on 12 December 2026. The runner used [Test262 revision 2e58f87d](https://github.com/tc39/test262/tree/2e58f87d8350ad51224617a041c6e041d52f8444) and [Octavian's L8 scope](../tests/test262/scope.txt). One file can produce several test cases, for instance in strict and non-strict mode. **Every failure counts**, including expected failures.
+These are Windows x86-64 results for pre-alpha 4 on 13 December 2026. The runner used [Test262 revision 2e58f87d](https://github.com/tc39/test262/tree/2e58f87d8350ad51224617a041c6e041d52f8444) and [Octavian's L8 scope](../tests/test262/scope.txt). One file can produce several test cases, for instance in strict and non-strict mode. **Every failure counts**, including expected failures.
 
 | Suite, default configuration | Passed | Failed | Skipped | Timeout | Crash |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -37,6 +37,12 @@ We also ran the suite with `intl402/` excluded to compare with the previous rele
 
 The three pre-alpha 4 runs agreed on each of the 98,069 recorded outcomes. A forced policy asks the compiler to optimize eligible functions. A small test may still finish in the interpreter. See [execution tiers](./architecture.md).
 
+Comparing the default runs case by case shows **2,855 failures that now pass**. No passing case moved to a failure or a skip. The Ray comparison also recovers four timeouts.
+
+The 2,855 newly passing cases come from **1,623 files**. A single fix can affect many variants. For example, 500 cases live under `built-ins/Iterator`, including 84 for [`Iterator.zipKeyed`](https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/built-ins/Iterator/zipKeyed/basic-longest.js). Another 169 exercise direct `eval`, 172 cover Temporal and 41 [exercise modules](https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/module-code/ambiguous-export-bindings/error-import-named-as.js).
+
+The [Test262 results archive](./results/test262.zip) contains the four distinct snapshots. The full run is `prealpha4-default.tsv`. The files ending in `-no-intl.tsv` use the reduced scope. The three policies produced byte-for-byte identical `prealpha4-no-intl.tsv` files, so the archive stores one copy. Each line records the path, mode and result separated by ` | `.
+
 ## Reproduce the run
 
 [Build from source](./building.md), then run these commands at the repository root. On Windows, use the `.exe` paths. Keep the Test262 `harness/` directory beside `test/`.
@@ -66,6 +72,14 @@ do
 done
 cmp .tmp/default.tsv .tmp/ray.tsv
 cmp .tmp/default.tsv .tmp/helios-o2-forced.tsv
+```
+
+To compare your run with the published results, extract the archive into a separate directory and compare the files directly.
+
+```sh
+unzip doc/results/test262.zip -d .tmp/published
+cmp .tmp/published/prealpha4-default.tsv .tmp/full.tsv
+cmp .tmp/published/prealpha4-no-intl.tsv .tmp/default.tsv
 ```
 
 ## TypeScript and JSX

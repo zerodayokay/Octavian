@@ -9,4 +9,6 @@ engine/capi/octavian.h linguist-generated
 tests/bench/** linguist-vendored
 tests/smoke/** linguist-vendored
 tests/test262/** linguist-vendored
+doc/results/** linguist-generated
+doc/results/*.zip binary
 tests/corpora/** linguist-vendored
