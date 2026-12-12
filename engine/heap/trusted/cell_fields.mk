@@ -22,37 +22,8 @@ export BlockTable.CheckCellAccess(
     width: u64,
     cell_size: u64,
 ): cage.Hv4Status {
-    if cage_idx == 0 {
+    if !ValidExtent(cage_idx, cell_size, self.obj_usable_size) || !self.LiveStart(cage_idx) {
         return cage.Hv4Status.BadIndex
-    }
-    byte_start := bits.CageOffset(cage_idx)
-    usable := self.obj_usable_size
-    if byte_start < cage.NullRegionSize || byte_start >= usable {
-        return cage.Hv4Status.BadIndex
-    }
-    if cell_size < cage.CellHeaderBytes || (cell_size & 7) != 0 || cell_size > (usable -% byte_start) {
-        return cage.Hv4Status.BadIndex
-    }
-    // The state byte in place, not the 64-byte entry: this runs on every guarded cell access. A block past the
-    // committed descriptors reads free, never as the block its masked index aliases (a nursery block's would skip the
-    // start-bit test and pass an uncommitted cell). A nursery or private old block is the agent's own, so its state
-    // is read once and a private block's start bit comes from this table's side metadata (LoadState and
-    // HasStartBit would read the state again through SharedMetaFor); any other state may be the
-    // cluster's and takes that path.
-    block_idx := cage_idx >> 12
-    local_s := TableLoadState(&self.descs, block_idx)
-    if local_s == BlockStateOldPrivate {
-        if !HasStartBitIn(&self.descs, &self.chunk_sides, cage_idx) {
-            return cage.Hv4Status.BadIndex
-        }
-    } else if local_s != BlockStateNursery {
-        state := self.LoadState(block_idx)
-        if state == BlockStateFree {
-            return cage.Hv4Status.BadIndex
-        }
-        if state != BlockStateNursery && !self.HasStartBit(cage_idx) {
-            return cage.Hv4Status.BadIndex
-        }
     }
     valid_width := width == 1 || width == 2 || width == 4 || width == 8
     if !valid_width || offset > cell_size || width > (cell_size -% offset) {
@@ -64,6 +35,32 @@ export BlockTable.CheckCellAccess(
     return cage.Hv4Status.Ok
 }
 
+// The null guard also excludes index zero. Check both limits before
+// subtracting, including on a partially initialized block table.
+ValidExtent(idx: u32, size: u64, usable: u64): bool {
+    start := bits.CageOffset(idx)
+    return start >= cage.NullRegionSize && start < usable &&
+        size >= cage.CellHeaderBytes && (size & 7) == 0 && size <= usable -% start
+}
+
+// A local nursery or private block belongs to this agent. Other states
+// use the cluster's descriptor and bitmap together when attached. A
+// descriptor beyond committed memory always reads free, never an alias.
+BlockTable.LiveStart(&self, idx: u32): bool {
+    block := idx >> 12
+    local := TableLoadState(&self.descs, block)
+    if local == BlockStateNursery { return true }
+    if local != BlockStateOldPrivate {
+        if cm := self.cluster_pub {
+            state := TableLoadState(&cm.descs, block)
+            return state != BlockStateFree && (state == BlockStateNursery ||
+                HasStartBitIn(&cm.descs, &cm.chunk_sides, idx))
+        }
+        if local == BlockStateFree { return false }
+    }
+    return HasStartBitIn(&self.descs, &self.chunk_sides, idx)
+}
+
 BlockCellFieldAddr(
     bt: &BlockTable,
     c: &cage.Cage,
@@ -72,18 +69,15 @@ BlockCellFieldAddr(
     width: u64,
     cell_size: u64,
 ): ?uint {
-    var st := bt.CheckCellAccess(idx, offset, width, cell_size)
-    if st == cage.Hv4Status.Ok {
-        byte_start := bits.CageOffset(idx)
-        c_usable := c.ObjUsableSize()
-        if byte_start >= c_usable || cell_size > (c_usable -% byte_start) {
-            st = cage.Hv4Status.BadIndex
-        }
-    }
-    if st != cage.Hv4Status.Ok {
+    // All field widths here are constants. Fold alignment and bounds
+    // at the caller, then validate the start once against both limits.
+    usable := if bt.obj_usable_size < c.ObjUsableSize() { bt.obj_usable_size } else { c.ObjUsableSize() }
+    valid_width := width == 1 || width == 2 || width == 4 || width == 8
+    if !valid_width || (offset & (width -% 1)) != 0 || offset > cell_size || width > cell_size -% offset ||
+        !ValidExtent(idx, cell_size, usable) || !bt.LiveStart(idx) {
         if build.Profile != build.ProfileKind.Release {
-            // INVARIANT HV4: every BlockTable-guarded cell access in non-Release builds targets a valid cell start and aligned offset inside a live block.
-            Assert(st == cage.Hv4Status.Ok)
+            // INVARIANT HV4: failed cell accesses indicate invalid engine state.
+            Assert(false)
         }
         return none
     }
