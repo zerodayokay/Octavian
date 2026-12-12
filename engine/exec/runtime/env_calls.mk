@@ -246,7 +246,9 @@ NewClosure(env: mut Env, fp: u64, dest: u32, fn_index: u32, home: word.Value, sp
     k := if t == cell.InstanceClassConstructor { lexical +% 1 } else { lexical }
     ctor := t == cell.InstanceFunction
     has_proto := ctor || t == cell.InstanceGeneratorFunction || t == cell.InstanceAsyncGeneratorFunction
-    slots: u8 = if has_proto { 3 } else { 2 }
+    // Class evaluation installs the mandatory prototype after creating
+    // the closure. Leave a slot next to name and length for that write.
+    slots: u8 = if has_proto || t == cell.InstanceClassConstructor { 3 } else { 2 }
     root := try env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(t, realm.EncodeIntrinsicProto(realm.IntrinsicId.FunctionProto), slots, Trunc[u8](closure.FunctionInternalWords(k)), env.realm.Subspace(), 0))
     var sid := try env.ss.AddDataProperty(root, env.names.length, FnPropAttrs)
     sid = try env.ss.AddDataProperty(sid, env.names.name, FnPropAttrs)
