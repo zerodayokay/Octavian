@@ -1,9 +1,10 @@
 // Why: runtime builtins and Function.prototype.bind need lightweight constructors for
 // built-in and bound exotic function objects.
-// What: NewBuiltinFunction, NewBuiltinFunctionOn, and NewBoundFunction.
+// What: NewBuiltinFunction, NewBuiltinFunctionOn and NewBoundFromFrame.
 // How: interns per-realm builtin shapes with configurable name/length properties and builds
-// bound functions while rooting target, bound this, and args in Temps.
+// bound functions from VM-stack slots that stay traced through proxy traps.
 
+import oct_heap.stack
 import oct_heap.word
 import oct_object.cell
 import oct_object.closure
@@ -78,35 +79,38 @@ export NewBuiltinFunctionOn(
 }
 
 // ECMA-262 10.4.1.3 BoundFunctionCreate (sec-boundfunctioncreate)
-/// A bound function over `target` (a callable object: `bind`'s caller checks IsCallable, 20.2.3.2 step 2) with
-/// [[BoundThis]] `bound_this` and [[BoundArguments]] `args`: the object, or a sentinel (a throw of the target's
-/// [[GetPrototypeOf]], or a storage fault). Its root is interned per subspace with %Function.prototype%, so only a
-/// target with another prototype takes a prototype edge (S3, S11). The target, `bound_this` and the prototype wait in
-/// temporaries until the object side reads them.
-export NewBoundFunction(env: mut Env, target: word.Value, bound_this: word.Value, args: []word.Value): word.Value {
-    if !word.IsObject(target) {
-        return ThrowIn(env, ErrorKind.TypeError, "bind target is not a function")
+/// Bind directly from the calling native frame. Its first argument is bound this,
+/// followed by count arguments. Keep frame offsets, never raw values, while
+/// [[GetPrototypeOf]] can invoke a Proxy trap that collects the nursery.
+export NewBoundFromFrame(env: mut Env, fp: u64, count: u32): word.Value {
+    target := ThisArg(&*env, fp)
+    if !word.IsObject(target) || u64(count) +% 1 > u64(ArgCount(&*env, fp)) {
+        return ThrowIn(env, ErrorKind.TypeError, "Invalid bind frame")
     }
-    t := ReserveTopWith(env, &[target, bound_this, word.Undefined]) else {
+    t := ReserveTopWith(env, &[target, Arg(&*env, fp, 0), word.Undefined]) else {
         return word.Exc
     }
     defer Release(env, t)
+    return BindRooted(env, &t, fp, stack.CellArgsBase +% 1, count)
+}
+
+BindRooted(env: mut Env, t: &Temps, fp: u64, first: u64, count: u32): word.Value {
     // 1. Let proto be ? targetFunction.[[GetPrototypeOf]]().
     proto := GetPrototypeOf(env, word.RefIndex(t.Load(&*env.vs, 0)))
     if word.IsSentinel(proto) {
         return proto
     }
     t.Store(mut *env.vs, 2, proto)
-    return BoundIn(env, &t, args) else err {
+    return BoundIn(env, t, fp, first, count) else err {
         Fault(env, err)
     }
 }
 
 // BoundFunctionCreate's steps 2 to 10 with the target, [[BoundThis]] and the target's prototype (an object or null) in
 // temporaries 0 to 2 of `t`.
-// OCT: exotic.BoundFunctionCreate allocates the bound-arguments store, then the object, holding the target,
-// `[[BoundThis]]` and `args` across both allocations.
-BoundIn(env: mut Env, t: &Temps, args: []word.Value): vm.Error!word.Value {
+// Allocate the shell before the argument store. The shell is rooted while the
+// store is allocated. Fill the latter once, directly from relocated VM cells.
+BoundIn(env: mut Env, t: &Temps, fp: u64, first: u64, count: u32): vm.Error!word.Value {
     // 2-6. internalSlotsList and MakeBasicObject; [[Construct]] when IsConstructor(targetFunction) (step 5): the
     // root's target bit (shape.RootFlags).
     var key := shape.MakeRootShapeKey(cell.InstanceBoundFunction, realm.EncodeIntrinsicProto(realm.IntrinsicId.FunctionProto), 0, 3, env.realm.Subspace(), 0)
@@ -117,12 +121,22 @@ BoundIn(env: mut Env, t: &Temps, args: []word.Value): vm.Error!word.Value {
     rec := env.ss.GetShape(root)
     var h := HeapOf(mut *env.s)
     // 7-10. [[BoundTargetFunction]], [[BoundThis]], [[BoundArguments]] (oct_object.exotic's object side).
-    b := try exotic.BoundFunctionCreate(mut h, root, &rec, t.Load(&*env.vs, 0), t.Load(&*env.vs, 1), args)
+    b := try exotic.BoundFunctionCreate(mut h, root, &rec, t.Load(&*env.vs, 0), t.Load(&*env.vs, 1), &NoArgs)
     b_w := word.EncodeObject(b) else {
         fail vm.RangeError
     }
     b_r := elements.PushWordRoot(env.root_scope, b_w)
     defer b_r.Pop()
+    if count != 0 {
+        store := try elements.NewLatticeStore(mut h, elements.KindPackedAny, count, count, 0)
+        for i in 0..count {
+            arg := env.vs.ReadFrameCell(fp, first +% u64(i))
+            if word.IsSentinel(arg) || word.IsInternalSpecial(arg) || !elements.WriteSlot(mut h, &store, i, arg, true) {
+                fail vm.RangeError
+            }
+        }
+        try exotic.InstallBoundArguments(mut h, word.RefIndex(b_r.Get()), &store)
+    }
     // 6. Set obj.[[Prototype]] to proto, when it is not the root's %Function.prototype%: a prototype edge, made in the
     // shape space, with no cell allocated while `b` is held.
     proto := t.Load(&*env.vs, 2)

@@ -504,16 +504,18 @@ CallRay(env: mut Env, f: word.Value, r: &Resolved, args: []word.Value, run: ArgR
     }
     // [[Construct]] allocates thisArgument before the push: F, the target and newTarget wait in temporaries across it,
     // and thisArgument across the body, read back after Run's pop).
-    // OCT: `args`, a caller's list, is held across the allocation; script's `new` passes its arguments in `run`.
-    t := ReserveTopWith(env, &[f, r.target, r.new_target, word.Undefined]) else {
+    // Reflect.construct and spread calls may supply a native slice. Root that
+    // slice through prototype getters and field initializers just like compiled
+    // construction. Register runs remain in their caller's traced frame.
+    t := ReserveTopWith2(env, &[f, r.target, r.new_target, word.Undefined], args) else {
         return word.Exc
     }
     defer Release(env, t)
-    return ConstructRay(env, &t, r, args, run, fn_index, arity, regs, &ray)
+    return ConstructRay(env, &t, r, args.Len(), run, fn_index, arity, regs, &ray)
 }
 
 // CallRay's [[Construct]] with F, the target, newTarget and thisArgument in temporaries 0 to 3 of `t`.
-ConstructRay(env: mut Env, t: &Temps, r: &Resolved, args: []word.Value, run: ArgRun, fn_index: u32, arity: u16, regs: u16, ray: &RayEntry): word.Value {
+ConstructRay(env: mut Env, t: &Temps, r: &Resolved, nargs: int, run: ArgRun, fn_index: u32, arity: u16, regs: u16, ray: &RayEntry): word.Value {
     var is_derived := false
     if img := env.code.States().Verified(fn_index) {
         if info := lumen.ImageFunction(img.Bytes()) {
@@ -528,8 +530,7 @@ ConstructRay(env: mut Env, t: &Temps, r: &Resolved, args: []word.Value, run: Arg
         rr.target = t.Load(&*env.vs, 1)
         rr.new_target = t.Load(&*env.vs, 2)
         rr.this = closure.TdzSpecial
-        callee_f := t.Load(&*env.vs, 0)
-        fp := PushCallee(env, callee_f, &rr, args, run, fn_index, arity, regs, 0) else {
+        fp := PushCalleeTemps(env, &rr, t, nargs, run, fn_index, arity, regs) else {
             return word.Exc
         }
         Prologue(mut *env.vs, fp, arity, regs, Trunc[u32](env.vs.ReadFrameCell(fp, stack.CellArgc)))
@@ -566,7 +567,7 @@ ConstructRay(env: mut Env, t: &Temps, r: &Resolved, args: []word.Value, run: Arg
     rr.target = t.Load(&*env.vs, 1)
     rr.new_target = t.Load(&*env.vs, 2)
     rr.this = t.Load(&*env.vs, 3)
-    fp := PushCallee(env, t.Load(&*env.vs, 0), &rr, args, run, fn_index, arity, regs, 0) else {
+    fp := PushCalleeTemps(env, &rr, t, nargs, run, fn_index, arity, regs) else {
         return word.Exc
     }
     Prologue(mut *env.vs, fp, arity, regs, Trunc[u32](env.vs.ReadFrameCell(fp, stack.CellArgc)))
@@ -641,7 +642,7 @@ ConstructCompiled(
         if env.code.States().Verified(fn_index).IsNone() {
             return InternalIn(env)
         }
-        fp := PushCalleeTemps(env, t.Load(&*env.vs, 0), &rr, &t, nargs, run, fn_index, cur_e.Arity(), cur_e.Regs()) else {
+        fp := PushCalleeTemps(env, &rr, &t, nargs, run, fn_index, cur_e.Arity(), cur_e.Regs()) else {
             return word.Exc
         }
         Prologue(mut *env.vs, fp, cur_e.Arity(), cur_e.Regs(), Trunc[u32](env.vs.ReadFrameCell(fp, stack.CellArgc)))
@@ -653,21 +654,23 @@ ConstructCompiled(
     return t.Load(&*env.vs, 3)
 }
 
+// Constructor temporaries hold the function, target, new target and receiver first.
+const CtorArgsFirst: u64 = 4
+
 // Writes `t[4..4+nargs]` followed by `run` into callee frame `fp` (reads GC-relocated words straight from `env.vs`).
-WriteArgsFromTemps(vs: mut stack.VmStack, fp: u64, t: &Temps, nargs: int, run: ArgRun) {
+WriteArgsFromTemps(vs: mut stack.VmStack, fp: u64, extra: u64, t: &Temps, nargs: int, run: ArgRun) {
     for i in 0..nargs {
-        vs.WriteFrameCell(fp, stack.CellArgsBase +% Cast[u64](i), t.Load(&*vs, 4 +% Cast[u64](i)))
+        vs.WriteFrameCell(fp, stack.CellArgsBase +% extra +% Cast[u64](i), t.Load(&*vs, CtorArgsFirst +% Cast[u64](i)))
     }
-    at := stack.CellArgsBase +% Cast[u64](nargs)
+    at := stack.CellArgsBase +% extra +% Cast[u64](nargs)
     for j in 0..run.count {
         vs.WriteFrameCell(fp, at +% u64(j), vs.ReadReg(run.fp, run.first +% j))
     }
 }
 
-// Fallback Ray frame push reading rooted `args` from `t[4..4+nargs]` when a constructor demotes to Ray during setup.
-PushCalleeTemps(env: mut Env, f: word.Value, r: &Resolved, t: &Temps, nargs: int, run: ArgRun, fn_index: u32, arity: u16, regs: u16): ?u64 {
-    _ = f
-    argc := Cast[u64](nargs) +% u64(run.count)
+// Push a Ray constructor frame, including any inner-to-outer bound argument prefix.
+PushCalleeTemps(env: mut Env, r: &Resolved, t: &Temps, nargs: int, run: ArgRun, fn_index: u32, arity: u16, regs: u16): ?u64 {
+    argc := r.extra +% Cast[u64](nargs) +% u64(run.count)
     if argc > u64(MaxArgs) {
         _ = ThrowIn(env, ErrorKind.RangeError, "too many arguments")
         return none
@@ -687,7 +690,8 @@ PushCalleeTemps(env: mut Env, f: word.Value, r: &Resolved, t: &Temps, nargs: int
     if word.IsSentinel(PushIn(env, &frame)) {
         return none
     }
-    WriteArgsFromTemps(mut *env.vs, fp, t, nargs, run)
+    WriteBoundArgs(env, t.Load(&*env.vs, 0), r, fp)
+    WriteArgsFromTemps(mut *env.vs, fp, r.extra, t, nargs, run)
     return some(fp)
 }
 
@@ -732,7 +736,7 @@ EnterJitConstruct(
         realm: callee_realm,
     )
     WriteCalleeFrame(mut *env.s.agent_cx, mut *env.vs, fp, bytes, &frame)
-    WriteArgsFromTemps(mut *env.vs, fp, t, nargs, run)
+    WriteArgsFromTemps(mut *env.vs, fp, 0, t, nargs, run)
     res := hooks.Enter(env, Trunc[uint](entry.EntryAddr()), fp)
     env.s.agent_cx.vm_sp = marker
     env.s.agent_cx.lumen_fp = caller_fp

@@ -69,16 +69,22 @@ export Reserve(env: mut Env, fp: u64, arity: u32, n: u64): ?Temps {
 /// its temporaries is checked before anything is written: none with a RangeError pending and nothing pushed when the
 /// depth, MaxTemps or the VM stack refuses them (CT1.7).
 export ReserveTop(env: mut Env, n: u64): ?Temps {
-    fp := env.s.agent_cx.vm_sp
     top := env.s.agent_cx.lumen_fp
     // An empty VM stack (`vm_sp` 0) has no frame at `lumen_fp`.
-    if fp != 0 && IsNativeTop(&*env, top, env.vs.ReadFrameCell(top, stack.CellArgc)) {
+    if env.s.agent_cx.vm_sp != 0 && IsNativeTop(&*env, top, env.vs.ReadFrameCell(top, stack.CellArgc)) {
         return Reserve(env, top, 0, n)
     }
     if n > MaxTemps {
         _ = ThrowIn(env, ErrorKind.RangeError, "Maximum call stack size exceeded")
         return none
     }
+    return PushScope(env, n)
+}
+
+// A synthetic native frame holding a traced list. Callers check their own count
+// bound before entry. PushIn checks depth and stack room before committing it.
+PushScope(env: mut Env, n: u64): ?Temps {
+    fp := env.s.agent_cx.vm_sp
     // The frame's argc cell is its temporaries' count (zero arguments, then `n` temporaries),
     // so PushFrame checks the depth and the room of all 8 + n cells before it writes a cell.
     frame := CallFrame(
@@ -115,11 +121,17 @@ export ReserveTopWith(env: mut Env, init: []word.Value): ?Temps {
     return some(t)
 }
 
-/// ReserveTop for `head.Len() + tail.Len()` temporaries holding `head` then `tail` in order.
+/// Save a call's fixed roots and its ordinary arguments before entering script.
+/// A large argument list gets a checked scope frame of its own. It must fit the
+/// VM stack and the frame argument field, independently of the native scratch cap.
 export ReserveTopWith2(env: mut Env, head: []word.Value, tail: []word.Value): ?Temps {
-    t := ReserveTop(env, Cast[u64](head.Len()) +% Cast[u64](tail.Len())) else {
+    count := Cast[u64](head.Len()) +% Cast[u64](tail.Len())
+    if count > u64(MaxArgs) {
+        _ = ThrowIn(env, ErrorKind.RangeError, "Too many arguments")
         return none
     }
+    slots := if count <= MaxTemps { ReserveTop(env, count) } else { PushScope(env, count) }
+    t := slots else { return none }
     for i in 0..head.Len() {
         t.Store(mut *env.vs, Cast[u64](i), head[i])
     }

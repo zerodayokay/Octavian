@@ -1,6 +1,6 @@
 // Why: Implements `%Function.prototype%` itself and its methods (`apply`, `bind`, `call`, `toString`, `[Symbol.hasInstance]`).
 // What: `MaxStackArgs`, `ApplyNative`, `BindNative`, `ToStringNative`, `HasInstanceNative`, `CallNative`, `FunctionPrototypeNative`.
-// How: Roots `this` and temporary argument stores in `runtime.Temps` across `CreateListFromArrayLike` getters and `BindNative`, checks `NativeFunction` identifier grammar directly on own `.name` slots without invoking getters, and copies argument lists into stack or scratch buffers right before `runtime.Call` or `NewBoundFunction`.
+// How: Roots `this` and temporary argument stores in `runtime.Temps` across `CreateListFromArrayLike` getters and `BindNative`, checks `NativeFunction` identifier grammar directly on own `.name` slots without invoking getters, and copies argument lists into stack or scratch buffers right before `runtime.Call` and binds directly from the scanned frame.
 
 import builtins.object
 import oct_heap.word
@@ -13,7 +13,7 @@ import oct_object.value
 import runtime
 import std.math
 
-/// The most arguments `apply`, `call` and `bind` pass from a stack buffer; a longer list takes a call-scoped scratch arena.
+/// The most arguments `apply` and `call` pass from a stack buffer; a longer list takes a call-scoped scratch arena.
 export const MaxStackArgs: int = 64
 
 /// The longest argument list `apply` builds: a list past it is a RangeError before any element is read, since the VM
@@ -194,7 +194,7 @@ export BindNative(env: mut runtime.Env, fp: u64): word.Value {
 /// bind's steps 3 to 11 over its temporaries `t`, with `n` bound arguments (arguments 1 to n).
 BindIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps, n: int): word.Value {
     // 3. Let F be ? BoundFunctionCreate(Target, thisArg, args).
-    f := NewBound(env, fp, n)
+    f := runtime.NewBoundFromFrame(env, fp, Trunc[u32](Cast[u64](n)))
     if word.IsSentinel(f) {
         return f
     }
@@ -246,27 +246,6 @@ BindIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps, n: int): word.Value {
     }
     // 11. Return F.
     return t.Load(&*env.vs, BindF)
-}
-
-/// BoundFunctionCreate(Target, thisArg, args) over the frame at `fp`: its `n` bound arguments (arguments 1 to n) go
-/// to a Mk buffer just before the call, from a stack buffer or a scratch arena past it.
-// OCT: NewBoundFunction holds `args` across Target's [[GetPrototypeOf]] (a Proxy trap can run script).
-NewBound(env: mut runtime.Env, fp: u64, n: int): word.Value {
-    if n <= MaxStackArgs {
-        var buf: [MaxStackArgs]word.Value = [word.Undefined; MaxStackArgs]
-        CopyArgs(&*env, fp, 1, mut buf[0..n])
-        return runtime.NewBoundFunction(env, runtime.ThisArg(&*env, fp), runtime.Arg(&*env, fp, 0), buf[0..n])
-    }
-    // Use a call-scoped scratch sub-arena so temporary argument slices are released on return.
-    var sc := env.scratch.Sub() else {
-        return runtime.InternalIn(env)
-    }
-    defer sc.Free()
-    var list := sc.Slice[word.Value](n) else {
-        return runtime.InternalIn(env)
-    }
-    CopyArgs(&*env, fp, 1, mut list[..])
-    return runtime.NewBoundFunction(env, runtime.ThisArg(&*env, fp), runtime.Arg(&*env, fp, 0), list[..])
 }
 
 /// Defines function `f`'s own `length` or `name` (`key`) as `v`, configurable only (SetFunctionLength,
