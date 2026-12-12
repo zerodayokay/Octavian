@@ -31,7 +31,7 @@ FIXTURES = (
     "argument-batches", "uri-payload", "uri-scalars", "object-rest",
     "async-stream", "generator-stream", "router-patterns", "derived-batches",
     "descriptor-batches", "pack-samples", "array-batches", "error-paths", "private-records",
-    "dynamic-literals",
+    "dynamic-literals", "eval-comments",
 )
 
 

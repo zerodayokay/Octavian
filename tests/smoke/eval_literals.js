@@ -10,6 +10,14 @@ check(eval("0x2a") === 42 && eval("1e310") === Infinity && Object.is(eval("-0"),
 check(eval("0x1_0000n;") === 65536n, "bigint");
 check(eval("'\\uD800'") === "\uD800" && eval("'use strict'") === "use strict", "strings");
 check(eval("/* start */ ('\\u{1F68C}')") === "🚌", "unicode");
+for (const src of ["", " ; ;", "/* x */", "// \\n", "//\uD800", ";\n/*x*/;"]) {
+    check(eval(src) === undefined && (0, eval)(src) === undefined, "empty eval");
+}
+check(eval("; 42; ; // end") === 42, "preserve completion");
+check(eval("1; ; 2;") === 2, "last expression");
+for (const end of ["\n", "\r", "\u2028", "\u2029"]) {
+    check(eval("// text" + end + "123") === 123, "line terminator");
+}
 const a = eval("/hi/gi");
 const b = (0, eval)("/hi/gi");
 check(a !== b && a.test("HI") && b.lastIndex === 0, "fresh mutable state");
@@ -23,7 +31,7 @@ function strict() {
     try { eval("077"); } catch(e) { return e instanceof SyntaxError; }
 }
 check(strict(), "strict caller");
-for (const src of ["/x/gg", "/[/", "'unfinished", "0x_2"]) {
+for (const src of ["/*", "/x/gg", "/[/", "'unfinished", "0x_2"]) {
     let failed = false;
     try { eval(src); } catch(e) { failed = e instanceof SyntaxError; }
     check(failed, src);

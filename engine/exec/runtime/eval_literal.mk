@@ -1,7 +1,7 @@
-// Why: A standalone literal has no bindings to instantiate and cannot
+// Why: An empty script or literal has no bindings to instantiate and cannot
 // publish a closure. Emitting permanent code for each one-off eval grows
 // the code table, source registry and tiering state without a future use.
-// What: Materialize single literal completions directly from Prism.
+// What: Return empty completions and materialize a single literal directly from Prism.
 // How: The caller already enforced the host code policy and checked all
 // lexical, syntactic and early errors in the caller's context. Keep the
 // interrupt poll and use ordinary realm-specific object construction.
@@ -16,11 +16,21 @@ EvalLiteral(env: mut Env, unit: &prism.ParseUnit): ?word.Value {
         return none
     }
     body := &unit.bodies[0]
-    stmts := body.ProgramItems()
-    if stmts.Len() != 1 { return none }
-    stmt := body.nodes[int(stmts[0])]
-    if stmt.kind != prism.NodeKind.ExprStmt { return none }
-    var node := body.nodes[int(stmt.a)]
+    // Empty statements preserve the last completion. A source made of
+    // comments has no statements at all. Let Prism decide where a line
+    // comment ends, including U+2028 and U+2029.
+    var expression: ?u32 = none
+    for index in body.ProgramItems() {
+        stmt := body.nodes[int(index)]
+        if stmt.kind == prism.NodeKind.EmptyStmt { continue }
+        if stmt.kind != prism.NodeKind.ExprStmt || expression.IsSome() { return none }
+        expression = some(stmt.a)
+    }
+    expr := expression else {
+        SafepointIfDue(env)
+        return some(if TermPending(&*env) { word.Term } else { word.Undefined })
+    }
+    var node := body.nodes[int(expr)]
     for node.kind == prism.NodeKind.ParenExpr {
         node = body.nodes[int(node.a)]
     }
