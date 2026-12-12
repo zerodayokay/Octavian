@@ -389,7 +389,11 @@ export StringProtoLocaleCompare(env: mut runtime.Env, fp: u64): word.Value {
 /// localeCompare's steps 4 and 5 over rooted S and thatValue.
 LocaleCompareSteps(env: mut runtime.Env, r: &Rooted): word.Value {
     // 4-5. An implementation-defined comparison, negative, zero or positive.
-    // OCT: without Intl.Collator, compare in code point order (WTF-8 byte order).
+    // Canonical equivalents must compare equal. Without Intl.Collator,
+    // use code point order over NFC, preserving lone surrogates.
+    if r.S(&*env.vs) == r.Second(&*env.vs) {
+        return word.BoxInt32(0)
+    }
     // Both are flattened (may collect) before either span is taken.
     if !Flatten(env, r.S(&*env.vs)) || !Flatten(env, r.Second(&*env.vs)) {
         return runtime.InternalIn(env)
@@ -407,6 +411,22 @@ LocaleCompareSteps(env: mut runtime.Env, r: &Rooted): word.Value {
     b := cl.SpanBytes(sb) else {
         return runtime.InternalIn(env)
     }
+    if IsAscii(&*env, r.S(&*env.vs)) && IsAscii(&*env, r.Second(&*env.vs)) {
+        return CompareCanonical(a, b)
+    }
+    var sc := env.scratch.Sub() else {
+        return runtime.InternalIn(env)
+    }
+    defer sc.Free()
+    wa := wtf8.Wtf8.From(a) else { return runtime.InternalIn(env) }
+    wb := wtf8.Wtf8.From(b) else { return runtime.InternalIn(env) }
+    left := wtf8.NormalizeWtf8(&sc, wa, text.Form.Nfc) else { return runtime.InternalIn(env) }
+    right := wtf8.NormalizeWtf8(&sc, wb, text.Form.Nfc) else { return runtime.InternalIn(env) }
+    return CompareCanonical(left.AsBytes(), right.AsBytes())
+}
+
+// Lexicographic WTF-8 order is code point order.
+CompareCanonical(a: []u8, b: []u8): word.Value {
     n := if a.Len() < b.Len() { a.Len() } else { b.Len() }
     for i in 0..n {
         if a[i] != b[i] {

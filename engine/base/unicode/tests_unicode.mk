@@ -178,6 +178,11 @@ test "full case mappings, SpecialCasing, Final_Sigma, Turkish, Lithuanian, and W
     Assert(ToLowerFull(a, "Α.Σ").Must() == "α.ς")
     Assert(ToLowerFull(a, "Α.Σ.Α").Must() == "α.σ.α")
 
+    Assert(ToLowerFull(a, "\u{0345}Σ").Must() == "\u{0345}σ")
+    Assert(ToLowerFull(a, "A\u{0345}Σ").Must() == "a\u{0345}ς")
+    Assert(ToLowerFull(a, "AΣ\u{0345}").Must() == "aς\u{0345}")
+    Assert(ToLowerFull(a, "AΣ\u{0345}A").Must() == "aσ\u{0345}a")
+
     // Turkish / Azeri locale rules.
     Assert(ToLowerLocale(a, "I", "tr").Must() == "\u{0131}")
     Assert(ToLowerLocale(a, "I\u{0307}", "tr-TR").Must() == "i")
