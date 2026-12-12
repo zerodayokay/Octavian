@@ -22,7 +22,7 @@ export const KindAsyncFromSyncUnwrap: i32 = 23
 GetIteratorAt(env: mut Env, fp: u64, x: &Exited): Resume {
     rec := Reg(x, 0)
     o := In(&*env, fp, x, 1)
-    t := ReserveTopWith(env, [o, word.Undefined, word.Undefined, word.Undefined][..]) else {
+    t := ReserveTopWith(env, &[o, word.Undefined, word.Undefined, word.Undefined]) else {
         return Resume(fp: fp, pc: x.ins.pc, raise: word.Exc)
     }
     defer Release(env, t)
@@ -41,7 +41,7 @@ GetAsyncIteratorAt(env: mut Env, fp: u64, x: &Exited): Resume {
     rec := Reg(x, 0)
     o := In(&*env, fp, x, 1)
     // Temps: 0=o, 1=method/iter, 2=next, 3=scratch, 4=wrap.
-    t := ReserveTopWith(env, [o, word.Undefined, word.Undefined, word.Undefined, word.Undefined][..]) else {
+    t := ReserveTopWith(env, &[o, word.Undefined, word.Undefined, word.Undefined, word.Undefined]) else {
         return Resume(fp: fp, pc: x.ins.pc, raise: word.Exc)
     }
     defer Release(env, t)
@@ -118,7 +118,7 @@ CreateAsyncFromSyncIterator(env: mut Env, t: &Temps, iter_slot: u64, next_slot: 
     t.Store(mut *env.vs, out_slot, obj)
     // Captures: 0=kind, 1=syncIter, 2=syncNext (packed in consecutive temps at iter_slot, next_slot).
     init_bt := [t.Load(&*env.vs, iter_slot), t.Load(&*env.vs, next_slot), word.Undefined]
-    bt := ReserveTopWith(env, init_bt[..]) else {
+    bt := ReserveTopWith(env, &init_bt) else {
         return word.Exc
     }
     defer Release(env, bt)
@@ -194,7 +194,7 @@ AsyncFromSyncContinuation(env: mut Env, t: &Temps, res_slot: u64, cap_slot: u64)
     // 5. Let valueWrapper be Completion(PromiseResolve(%Promise%, value)).
     // Temps: 0..2 = resolve_cap, 3 = value, 4 = wrapped_promise, 5 = onFulfill, 6 = onReject, 7 = done_bool.
     init_wt := [PromiseConstructorOf(&*env), word.Undefined, word.Undefined, val, word.Undefined, word.Undefined, word.Undefined, word.BoxBool(done)]
-    wt := ReserveTopWith(env, init_wt[..]) else {
+    wt := ReserveTopWith(env, &init_wt) else {
         return word.Exc
     }
     defer Release(env, wt)
@@ -217,7 +217,7 @@ AsyncFromSyncContinuation(env: mut Env, t: &Temps, res_slot: u64, cap_slot: u64)
     wt.Store(mut *env.vs, 6, word.Undefined)
     // 14. Perform PerformPromiseThen(valueWrapper, onFulfilled, onRejected, promiseCapability).
     init_tt := [wt.Load(&*env.vs, 4), wt.Load(&*env.vs, 5), word.Undefined, t.Load(&*env.vs, cap_slot), t.Load(&*env.vs, cap_slot +% 1), t.Load(&*env.vs, cap_slot +% 2)]
-    then_t := ReserveTopWith(env, init_tt[..]) else {
+    then_t := ReserveTopWith(env, &init_tt) else {
         return word.Exc
     }
     defer Release(env, then_t)
@@ -234,7 +234,7 @@ AsyncFromSyncNextNative(env: mut Env, fp: u64): word.Value {
     argc := ArgCount(&*env, fp)
     arg0 := if argc > 0 { Arg(&*env, fp, 0) } else { word.Undefined }
     init_t := [PromiseConstructorOf(&*env), word.Undefined, word.Undefined, PromiseSlot(env, fp, 1), PromiseSlot(env, fp, 2), arg0, word.Undefined]
-    t := ReserveTopWith(env, init_t[..]) else {
+    t := ReserveTopWith(env, &init_t) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -261,7 +261,7 @@ AsyncFromSyncMethodNative(env: mut Env, fp: u64, is_return: bool): word.Value {
     arg0 := if argc > 0 { Arg(&*env, fp, 0) } else { word.Undefined }
     // Temps: 0..2 = cap, 3 = syncIter, 4 = method, 5 = arg0, 6 = res.
     init_t := [PromiseConstructorOf(&*env), word.Undefined, word.Undefined, PromiseSlot(env, fp, 1), word.Undefined, arg0, word.Undefined]
-    t := ReserveTopWith(env, init_t[..]) else {
+    t := ReserveTopWith(env, &init_t) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -305,7 +305,7 @@ AsyncFromSyncMethodNative(env: mut Env, fp: u64, is_return: bool): word.Value {
     var res := word.Undefined
     if argc > 0 {
         args := [t.Load(&*env.vs, 5)]
-        res = CallFunction(env, t.Load(&*env.vs, 4), t.Load(&*env.vs, 3), args[..])
+        res = CallFunction(env, t.Load(&*env.vs, 4), t.Load(&*env.vs, 3), &args)
     } else {
         res = Call0(env, t.Load(&*env.vs, 4), t.Load(&*env.vs, 3))
     }
@@ -347,7 +347,7 @@ IterNextAt(env: mut Env, fp: u64, x: &Exited): Resume {
     }
     // Temps: 0=iter, 1=next, 2=val, 3=scratch.
     init_t := [env.vs.ReadReg(fp, rec), env.vs.ReadReg(fp, rec +% 1), word.Undefined, word.Undefined]
-    t := ReserveTopWith(env, init_t[..]) else {
+    t := ReserveTopWith(env, &init_t) else {
         env.vs.WriteReg(fp, rec +% 2, word.True)
         return Resume(fp: fp, pc: x.ins.pc, raise: word.Exc)
     }
@@ -390,7 +390,7 @@ IterCloseAt(env: mut Env, fp: u64, x: &Exited, quiet: bool): Resume {
         return Resume(fp: fp, pc: x.next, raise: word.Undefined)
     }
     // Temps: 0=iter, 1=err, 2=ret_fn.
-    t := ReserveTopWith(env, [iter, word.Undefined, word.Undefined][..]) else {
+    t := ReserveTopWith(env, &[iter, word.Undefined, word.Undefined]) else {
         if quiet {
             env.s.agent_cx.pending = word.Undefined
             return Resume(fp: fp, pc: x.next, raise: word.Undefined)

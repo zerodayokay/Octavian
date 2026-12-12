@@ -104,7 +104,7 @@ DefineDataProp(env: mut runtime.Env, obj: word.Value, name: str, val: word.Value
     if !word.IsObject(obj) {
         return false
     }
-    t := runtime.ReserveTopWith(env, [obj, val][..]) else { return false }
+    t := runtime.ReserveTopWith(env, &[obj, val]) else { return false }
     defer runtime.Release(env, t)
     atom := InternStr(env, name) else { return false }
     pk := prop.AtomPropertyKey(env.s.Cells(), atom)
@@ -117,7 +117,7 @@ DefineAccessorProp(env: mut runtime.Env, obj: word.Value, name: str, get_fn: wor
     if !word.IsObject(obj) {
         return false
     }
-    t := runtime.ReserveTopWith(env, [obj, get_fn, set_fn][..]) else { return false }
+    t := runtime.ReserveTopWith(env, &[obj, get_fn, set_fn]) else { return false }
     defer runtime.Release(env, t)
     atom := InternStr(env, name) else { return false }
     pk := prop.AtomPropertyKey(env.s.Cells(), atom)
@@ -144,7 +144,7 @@ export CreateAgentTerminatedError(env: mut runtime.Env): word.Value {
     if word.IsSentinel(err_v) {
         return err_v
     }
-    t := runtime.ReserveTopWith(env, [err_v][..]) else { return word.Exc }
+    t := runtime.ReserveTopWith(env, &[err_v]) else { return word.Exc }
     defer runtime.Release(env, t)
     nm := JsStr(env, "AgentTerminatedError")
     if word.IsSentinel(nm) {
@@ -502,7 +502,7 @@ export SerializeForPost(
     out_refs: mut List[u64],
     out_blocks: mut List[u64],
 ): bool {
-    t := runtime.ReserveTopWith(env, [value, transfer_list][..]) else { return false }
+    t := runtime.ReserveTopWith(env, &[value, transfer_list]) else { return false }
     defer runtime.Release(env, t)
     top_v := t.Load(&*env.vs, 0)
     is_top_str := word.IsString(top_v)
@@ -578,7 +578,7 @@ export IsolateFunction(env: mut runtime.Env, f: word.Value): word.Value {
     if !word.IsObject(f) {
         return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "isolated: argument is not a function")
     }
-    t := runtime.ReserveTopWith(env, [f][..]) else { return word.Exc }
+    t := runtime.ReserveTopWith(env, &[f]) else { return word.Exc }
     defer runtime.Release(env, t)
     var oh := runtime.HeapOf(mut *env.s)
     f_idx := word.RefIndex(t.Load(&*env.vs, 0))
@@ -605,7 +605,7 @@ export IsolateFunction(env: mut runtime.Env, f: word.Value): word.Value {
         }
         if has_src {
             src_str := str.From(src_bytes.Items()) else { "" }
-            iso_res := IsolateFunctionFromInfo(env, t.Load(&*env.vs, 0), src_str, body_id, no_imports[..], mut stats)
+            iso_res := IsolateFunctionFromInfo(env, t.Load(&*env.vs, 0), src_str, body_id, &no_imports, mut stats)
             t.Store(mut *env.vs, 0, iso_res)
             if !word.IsSentinel(t.Load(&*env.vs, 0)) && word.IsObject(t.Load(&*env.vs, 0)) {
                 if entry := env.jobs.FnBodyEntryOf(fn_idx) {
@@ -617,7 +617,7 @@ export IsolateFunction(env: mut runtime.Env, f: word.Value): word.Value {
             return t.Load(&*env.vs, 0)
         }
     }
-    return IsolatedWithSource(env, t.Load(&*env.vs, 0), none, none, 0, no_imports[..], mut stats)
+    return IsolatedWithSource(env, t.Load(&*env.vs, 0), none, none, 0, &no_imports, mut stats)
 }
 
 IsolateFunctionFromInfo(

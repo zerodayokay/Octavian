@@ -137,7 +137,7 @@ EntrySlow(g: &helios_ir.Graph, load: helios_ir.NodeId, valid: helios_ir.BlockId,
         g.NodeAt(call).flags != helios_ir.CallMayCollect || g.NodeAt(call).locs.bits != helios_ir.LocSet.Globals().bits {
         return some(EntryFinding(node: call, block: again))
     }
-    if f := EntryEffects(g, again, [call][..]) {
+    if f := EntryEffects(g, again, &[call]) {
         return some(f)
     }
     if !EntryTagBranch(g, again, call, helios_ir.TagKind.Sentinel) {
@@ -161,7 +161,7 @@ EntrySlow(g: &helios_ir.Graph, load: helios_ir.NodeId, valid: helios_ir.BlockId,
         !EntryJoin(g, valid, helios_ir.EntryBlock, result) || !EntryJoin(g, invalid, slow, result) {
         return some(EntryFinding(node: retry, block: result))
     }
-    if f := EntryEffects(g, result, [reload][..]) {
+    if f := EntryEffects(g, result, &[reload]) {
         return some(f)
     }
     return EntryInvalid(g, invalid)

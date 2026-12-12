@@ -188,7 +188,7 @@ RunTest262Jobs(r: &L1Run, sys: &System, out: mut List[JobResult]): OutOfMemory!v
     vt6 := try CheckSkipSummary(a, ray.out, scope_text)
     try out.Push(try Judge(a, "test262 ray, VT6", &ray, vt6.Items()))
     fb := try Test262(r, sys, "ray-fallback", "ray-fallback", t1, false)
-    try out.Push(try Judge(a, "test262 ray-fallback", &fb, NoFindings[..]))
+    try out.Push(try Judge(a, "test262 ray-fallback", &fb, &NoFindings))
     x9 := try CheckX9Parity(a, Snapshot(r, sys, "ray"), Snapshot(r, sys, "ray-fallback"))
     try out.Push(try Judge(a, "X9 test262 ray = ray-fallback", &NoRun, x9.Items()))
     // T1's sample holds a tenth of the moved directories; T2's full run holds them all.
@@ -277,14 +277,14 @@ RunDiffJobs(r: &L1Run, sys: &System, log: mut Text, out: mut List[JobResult]): O
     for config in g2_cfgs.Items() {
         configs := try a.Fmt("ray-fallback,{c}", (c: config))
         tests := [try Bin(r, a, "oct_diff.exe"), "corpus", "--table", table, "--peers", peers, "--configs", configs, "--jobs", jobs, tests_dir]
-        ran := try RunIn(sys, r.bins, tests[..])
+        ran := try RunIn(sys, r.bins, &tests)
         vt8 := try CheckCorpusVerdicts(a, config, files.Items(), ran.out)
         try LogDiff(a, "diff-tests", config, &ran, log)
         try out.Push(try Judge(a, try a.Fmt("diff-tests {c} (G2, VT8)", (c: config)), &ran, vt8.Items()))
         gen_argv := [try Bin(r, a, "oct_diff.exe"), "gen-run", "--seed", seed, "--count", count, "--table", table, "--peers", peers, "--configs", configs, "--jobs", jobs]
-        gran := try RunIn(sys, r.bins, gen_argv[..])
+        gran := try RunIn(sys, r.bins, &gen_argv)
         try LogDiff(a, "diff-gen", config, &gran, log)
-        try out.Push(try Judge(a, try a.Fmt("diff-gen {c} (G2)", (c: config)), &gran, NoFindings[..]))
+        try out.Push(try Judge(a, try a.Fmt("diff-gen {c} (G2)", (c: config)), &gran, &NoFindings))
     }
     // OCT: stub until a diff-test262 exporter exists (17 4.2: test262's tests that print and throw nothing on pass,
     // as plain programs): T2 runs no diff-test262, so G2's T2 check reports it skipped.
@@ -308,15 +308,15 @@ RunFuzzJobs(r: &L1Run, sys: &System, log: mut Text, out: mut List[JobResult]): O
         try AddCiFinding(a, mut findings, "fuzz", "tools/fuzz/targets.txt lists no target")
     }
     for row in rows.Items() {
-        gated := ListContainsStr(G9Targets[..], row.target)
+        gated := ListContainsStr(&G9Targets, row.target)
         if !gated && (r.tier == "T1" || row.due_milestone != r.milestone) {
             continue
         }
         member := try a.Fmt("{r}/{m}", (r: r.root, m: row.member_dir))
         ran := if r.tier == "T1" {
-            try RunIn(sys, r.root, [r.mk, "test", member, "--run", row.test_name][..])
+            try RunIn(sys, r.root, &[r.mk, "test", member, "--run", row.test_name])
         } else {
-            try RunIn(sys, r.root, [r.mk, "test", member, "--fuzz", row.test_name, "--fuzztime", T2FuzzTime, "--timeout", T2FuzzLimit][..])
+            try RunIn(sys, r.root, &[r.mk, "test", member, "--fuzz", row.test_name, "--fuzztime", T2FuzzTime, "--timeout", T2FuzzLimit])
         }
         if gated {
             // OCT: stub until heap-verifier switch exists: no mk test run turns the heap verifier on, so the line says `off` and
@@ -324,7 +324,7 @@ RunFuzzJobs(r: &L1Run, sys: &System, log: mut Text, out: mut List[JobResult]): O
             secs := if r.tier == "T1" { 0 } else { ran.secs }
             try log.Push(try a.Fmt("fuzz | {t} | {tr} | {s} | {f} | off\n", (t: row.target, tr: r.tier, s: secs, f: if ran.code == 0 { 0 } else { 1 })))
         }
-        try out.Push(try Judge(a, try a.Fmt("fuzz {t} {tr}", (t: row.target, tr: r.tier)), &ran, NoFindings[..]))
+        try out.Push(try Judge(a, try a.Fmt("fuzz {t} {tr}", (t: row.target, tr: r.tier)), &ran, &NoFindings))
     }
     if findings.Len() > 0 {
         try out.Push(try Judge(a, "fuzz targets.txt", &NoRun, findings.Items()))
@@ -349,7 +349,7 @@ RunCountsJob(r: &L1Run, sys: &System, out: mut List[JobResult]): OutOfMemory!voi
         if cols.Len() < 5 {
             continue
         }
-        ran := try RunIn(sys, r.root, [try Bin(r, a, "octavian_check.exe"), "--count", try a.Fmt("{r}/{p}", (r: r.root, p: cols[4]))][..])
+        ran := try RunIn(sys, r.root, &[try Bin(r, a, "octavian_check.exe"), "--count", try a.Fmt("{r}/{p}", (r: r.root, p: cols[4]))])
         secs += ran.secs
         if ran.code != 0 {
             last = ran
@@ -377,13 +377,13 @@ RunCoverageJob(r: &L1Run, sys: &System, cov: mut List[str], out: mut List[JobRes
         corpus := try a.Fmt("{s}/cov-corpus-{t}", (s: r.scratch, t: target))
         fs.MakeDirAll(sys.io, corpus) else {}
         argv := [try Bin(r, a, "oct_fuzzdrive.exe"), "run", "--target", target, "--exe", try Bin(r, a, "octavian_fuzz.exe"), "--root", r.root, "--corpus", corpus, "--out", try a.Fmt("{s}/fuzz-out", (s: r.scratch)), "--execs", CoverageExecs, "--seed", seed]
-        ran := try RunIn(sys, r.root, argv[..])
+        ran := try RunIn(sys, r.root, &argv)
         for line in ran.out.Lines() {
             if line.StartsWith(target) {
                 try cov.Push(try DupStr(a, TrimAll(line)))
             }
         }
-        try out.Push(try Judge(a, try a.Fmt("coverage {t}", (t: target)), &ran, NoFindings[..]))
+        try out.Push(try Judge(a, try a.Fmt("coverage {t}", (t: target)), &ran, &NoFindings))
     }
 }
 

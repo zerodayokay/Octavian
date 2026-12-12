@@ -69,7 +69,7 @@ AllocTest262HtmlDda(env: mut runtime.Env): vm.Error!word.Value {
     size := closure.FunctionCellSize(0, u32(rec.inline_cap))
     var h := runtime.HeapOf(mut *env.s)
     var no_caps: [0]word.Value = []
-    f := try closure.NewFunction(mut h, sid, &rec, env.natives.Index(HostNative(NativeIsHtmlDda)), word.Undefined, no_caps[..])
+    f := try closure.NewFunction(mut h, sid, &rec, env.natives.Index(HostNative(NativeIsHtmlDda)), word.Undefined, &no_caps)
     fv := word.EncodeObject(f) else { fail vm.RangeError }
     t_root.Store(mut *env.vs, 0, fv)
     if !h.InitValue(word.RefIndex(t_root.Load(&*env.vs, 0)), size, cell.InlineSlotOffset(words, 0), word.BoxInt32(0)) {
@@ -87,7 +87,7 @@ HostEvalScriptRealm(env: mut runtime.Env, fp: u64): word.Value {
         return runtime.InternalIn(env)
     }
     arg0 := runtime.Arg(&*env, fp, 0)
-    t := runtime.ReserveTopWith(env, [arg0][..]) else {
+    t := runtime.ReserveTopWith(env, &[arg0]) else {
         return runtime.InternalIn(env)
     }
     defer runtime.Release(env, t)
@@ -241,7 +241,7 @@ InstallTest262AgentObj(env: mut runtime.Env, t: &runtime.Temps): vm.Error!void {
     if word.IsSentinel(ag) {
         fail vm.RangeError
     }
-    ta := runtime.ReserveTopWith(env, [ag][..]) else {
+    ta := runtime.ReserveTopWith(env, &[ag]) else {
         fail vm.RangeError
     }
     defer runtime.Release(env, ta)
@@ -263,7 +263,7 @@ InstallTest262Object(env: mut runtime.Env, realm_id: u32): vm.Error!word.Value {
     if word.IsSentinel(host) {
         fail vm.RangeError
     }
-    t := runtime.ReserveTopWith(env, [host, word.Undefined][..]) else {
+    t := runtime.ReserveTopWith(env, &[host, word.Undefined]) else {
         fail vm.RangeError
     }
     defer runtime.Release(env, t)
@@ -271,7 +271,7 @@ InstallTest262Object(env: mut runtime.Env, realm_id: u32): vm.Error!word.Value {
     // `evalScript`: realm-bound captured function so `other.evalScript(...)` always evaluates in `other`'s realm!
     es_atom := try Atom(env, "evalScript")
     var rid_caps: [1]word.Value = [word.BoxInt32(Cast[i32](realm_id))]
-    es_fn := try NewCapturedHostFunction(env, NativeEvalScriptRealm, es_atom, 1, false, rid_caps[..])
+    es_fn := try NewCapturedHostFunction(env, NativeEvalScriptRealm, es_atom, 1, false, &rid_caps)
     t.Store(mut *env.vs, 1, es_fn)
     try DefineOn(env, t.Load(&*env.vs, 0), es_atom, t.Load(&*env.vs, 1))
 
@@ -311,7 +311,7 @@ export Inside.SetScriptArgs(mut self, args: []str): EvalError!void {
     if word.IsSentinel(arr) {
         fail OutOfMemory
     }
-    t := runtime.ReserveTopWith(mut self.env, [arr, word.Undefined][..]) else {
+    t := runtime.ReserveTopWith(mut self.env, &[arr, word.Undefined]) else {
         fail OutOfMemory
     }
     defer runtime.Release(mut self.env, t)

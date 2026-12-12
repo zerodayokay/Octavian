@@ -73,7 +73,7 @@ OctTestEnvOnHeap(input: []u8, a: &Arena, s: mut string.StrHeap, henv: &string.He
         fail vm.Unsupported
     }
     oct_fns := OctTestNatives
-    natives := try runtime.RegisterNatives(mut ct, oct_fns[..])
+    natives := try runtime.RegisterNatives(mut ct, &oct_fns)
     var out := List[u8].New(a)
     var trem := halo.TrustedRemembered.New(a)
     defer trem.Close()
@@ -123,7 +123,7 @@ OctTestEnvOnHeap(input: []u8, a: &Arena, s: mut string.StrHeap, henv: &string.He
     proto_sid := try env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(cell.InstanceOrdinary, realm.ProtoNull, 4, 0, env.realm.Subspace(), 0))
     proto_rec := env.ss.GetShape(proto_sid)
     var h := runtime.HeapOf(mut *env.s)
-    proto_obj := try closure.NewObjectCell(mut h, proto_sid, &proto_rec, elements.KindPackedInt32, closure.NoSlots[..])
+    proto_obj := try closure.NewObjectCell(mut h, proto_sid, &proto_rec, elements.KindPackedInt32, &closure.NoSlots)
     _ = env.realm.SetIntrinsic(realm.IntrinsicId.ObjectProto, word.EncodeObjectUnchecked(proto_obj.idx))
     _ = env.realm.SetIntrinsic(realm.IntrinsicId.FunctionProto, word.EncodeObjectUnchecked(proto_obj.idx))
     _ = env.realm.SetIntrinsic(realm.IntrinsicId.ErrorProto, word.EncodeObjectUnchecked(proto_obj.idx))

@@ -256,7 +256,7 @@ export H7PrePass(env: mut runtime.Env, v: word.Value): word.Value {
         return word.EncodeStringUnchecked(prep)
     }
     if word.IsSymbol(v) {
-        pt := runtime.ReserveTopWith(env, [v][..]) else {
+        pt := runtime.ReserveTopWith(env, &[v]) else {
             return word.Exc
         }
         defer runtime.Release(env, pt)

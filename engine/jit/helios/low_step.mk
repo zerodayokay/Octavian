@@ -97,7 +97,7 @@ LowCmp(st: mut LowState, b: mut Builder, g: mut helios_ir.Graph, ins: &lumen.Dec
     x := try LowNodeOf(st, b, g, ins, s.args[0])
     y := try LowNodeOf(st, b, g, ins, s.args[1])
     pair := if swap { [y, x] } else { [x, y] }
-    LowSet(st, s, try g.Add(b.Block(), op, helios_ir.Rep.Bit, pair[..]))
+    LowSet(st, s, try g.Add(b.Block(), op, helios_ir.Rep.Bit, &pair))
 }
 
 // Lowers value or guard step `s` (03 3.4's families, in its order).
@@ -131,7 +131,7 @@ LowEmitStep(st: mut LowState, b: mut Builder, g: mut helios_ir.Graph, ins: &lume
         .CmpNeB { try LowCmp(st, b, g, ins, s, helios_ir.Op.BitXor, false) }
         .CmpEqB {
             try LowCmp(st, b, g, ins, s, helios_ir.Op.BitXor, false)
-            LowSet(st, s, try g.Add(b.Block(), helios_ir.Op.BitNot, helios_ir.Rep.Bit, [st.vals[int(s.result.id)].node][..]))
+            LowSet(st, s, try g.Add(b.Block(), helios_ir.Op.BitNot, helios_ir.Rep.Bit, &[st.vals[int(s.result.id)].node]))
         }
         .NotBool { try LowPure(st, b, g, ins, s, helios_ir.Op.BitNot, helios_ir.Rep.Bit, 1) }
         .AddF { try LowPure(st, b, g, ins, s, helios_ir.Op.Float64Add, helios_ir.Rep.Float64, 2) }
@@ -145,7 +145,7 @@ LowEmitStep(st: mut LowState, b: mut Builder, g: mut helios_ir.Graph, ins: &lume
             x := try LowNodeOf(st, b, g, ins, s.args[0])
             one := try g.AddImm(b.Block(), helios_ir.Op.ConstFloat64, helios_ir.Rep.Float64, f64.Bits(1.0), helios_ir.NoInputs)
             op := if s.op == sem.StepOp.IncF { helios_ir.Op.Float64Add } else { helios_ir.Op.Float64Sub }
-            LowSet(st, s, try g.Add(b.Block(), op, helios_ir.Rep.Float64, [x, one][..]))
+            LowSet(st, s, try g.Add(b.Block(), op, helios_ir.Rep.Float64, &[x, one]))
         }
         .ToInt32F { try LowPure(st, b, g, ins, s, helios_ir.Op.TruncateFloat64ToInt32, helios_ir.Rep.Int32, 1) }
         .Int32ToF { try LowPure(st, b, g, ins, s, helios_ir.Op.Int32ToFloat64, helios_ir.Rep.Float64, 1) }
@@ -160,9 +160,9 @@ LowEmitValueStep(st: mut LowState, b: mut Builder, g: mut helios_ir.Graph, ins: 
         .BoxInt32 { try LowPure(st, b, g, ins, s, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, 1) }
         .BoxUint32 {
             w := try LowNodeOf(st, b, g, ins, s.args[0])
-            lo := try g.Add(blk, helios_ir.Op.Word64ToInt32, helios_ir.Rep.Int32, [w][..])
-            u := try g.Add(blk, helios_ir.Op.Int32ToUint32, helios_ir.Rep.Uint32, [lo][..])
-            LowSet(st, s, try g.Add(blk, helios_ir.Op.BoxUint32, helios_ir.Rep.Tagged, [u][..]))
+            lo := try g.Add(blk, helios_ir.Op.Word64ToInt32, helios_ir.Rep.Int32, &[w])
+            u := try g.Add(blk, helios_ir.Op.Int32ToUint32, helios_ir.Rep.Uint32, &[lo])
+            LowSet(st, s, try g.Add(blk, helios_ir.Op.BoxUint32, helios_ir.Rep.Tagged, &[u]))
         }
         .BoxDouble { try LowPure(st, b, g, ins, s, helios_ir.Op.BoxFloat64, helios_ir.Rep.Tagged, 1) }
         .BoxBool { try LowPure(st, b, g, ins, s, helios_ir.Op.BoxBit, helios_ir.Rep.Tagged, 1) }
@@ -188,7 +188,7 @@ LowEmitValueStep(st: mut LowState, b: mut Builder, g: mut helios_ir.Graph, ins: 
         .AllocCell { try LowPure(st, b, g, ins, s, helios_ir.Op.AllocCell, helios_ir.Rep.Index32, 1) }
         .AllocArray {
             n := try LowNodeOf(st, b, g, ins, s.args[1])
-            LowSet(st, s, try g.AddImm(blk, helios_ir.Op.AllocArray, helios_ir.Rep.Index32, try LowKonst(&*st, s.args[0]), [n][..]))
+            LowSet(st, s, try g.AddImm(blk, helios_ir.Op.AllocArray, helios_ir.Rep.Index32, try LowKonst(&*st, s.args[0]), &[n]))
         }
         .CallRuntime { try LowEmitCall(st, b, g, ins, s) }
         .CallJs { try LowEmitCall(st, b, g, ins, s) }
@@ -204,7 +204,7 @@ LowWord(g: mut helios_ir.Graph, blk: helios_ir.BlockId, w: u64): layout.CompileE
 // The reference word of a cage index, with tag `tag`.
 LowBoxRef(st: mut LowState, b: mut Builder, g: mut helios_ir.Graph, ins: &lumen.DecodedInstr, s: &sem.Step, tag: helios_ir.TagKind): layout.CompileError!void {
     x := try LowNodeOf(st, b, g, ins, s.args[0])
-    LowSet(st, s, try g.AddImm(b.Block(), helios_ir.Op.BoxIndex, helios_ir.Rep.Tagged, u64(u8(tag)), [x][..]))
+    LowSet(st, s, try g.AddImm(b.Block(), helios_ir.Op.BoxIndex, helios_ir.Rep.Tagged, u64(u8(tag)), &[x]))
 }
 
 // A one-operand read `op` of location set `locs`.
@@ -245,9 +245,9 @@ LowEmitMemory(st: mut LowState, b: mut Builder, g: mut helios_ir.Graph, ins: &lu
         .LoadLength {
             x := try LowNodeOf(st, b, g, ins, s.args[0])
             if s.args[0].ty == sem.SemType.Str {
-                LowSet(st, s, try g.Add(blk, helios_ir.Op.StringLength, helios_ir.Rep.Int32, [x][..]))
+                LowSet(st, s, try g.Add(blk, helios_ir.Op.StringLength, helios_ir.Rep.Int32, &[x]))
             } else {
-                n := try g.AddImm(blk, helios_ir.Op.LoadField, helios_ir.Rep.Int32, elements.OffStoreLength, [x][..])
+                n := try g.AddImm(blk, helios_ir.Op.LoadField, helios_ir.Rep.Int32, elements.OffStoreLength, &[x])
                 try g.SetLocs(n, helios_ir.LocSet.Lengths())
                 LowSet(st, s, n)
             }
@@ -255,8 +255,8 @@ LowEmitMemory(st: mut LowState, b: mut Builder, g: mut helios_ir.Graph, ins: &lu
         .LoadMember {
             obj := try LowNodeOf(st, b, g, ins, s.args[0])
             off := try LowKonst(&*st, s.args[1])
-            addr := try g.Add(blk, helios_ir.Op.DecodeIndex, helios_ir.Rep.Addr, [obj][..])
-            n := try g.AddImm(blk, helios_ir.Op.LoadRaw, helios_ir.Rep.Tagged, off, [addr][..])
+            addr := try g.Add(blk, helios_ir.Op.DecodeIndex, helios_ir.Rep.Addr, &[obj])
+            n := try g.AddImm(blk, helios_ir.Op.LoadRaw, helios_ir.Rep.Tagged, off, &[addr])
             try g.SetLocs(n, helios_ir.LocSet.Field(0, Trunc[u32](off)))
             LowSet(st, s, n)
         }
@@ -273,21 +273,21 @@ LowEmitStore(st: mut LowState, b: mut Builder, g: mut helios_ir.Graph, ins: &lum
     if s.op == sem.StepOp.SetShape {
         // The recorded transition (03 3.7): the new shape id into word 0's low half, not a reference: no barrier.
         id := try g.AddImm(blk, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, k & 0xFFFF_FFFF, helios_ir.NoInputs)
-        n := try g.AddImm(blk, helios_ir.Op.StoreField, helios_ir.Rep.None, cage.OffShapeId, [obj, id][..])
+        n := try g.AddImm(blk, helios_ir.Op.StoreField, helios_ir.Rep.None, cage.OffShapeId, &[obj, id])
         try g.SetLocs(n, helios_ir.LocSet.Field(0, Trunc[u32](cage.OffShapeId)))
         return
     }
     v := try LowNodeOf(st, b, g, ins, s.args[2])
     var n := helios_ir.NoNode
     if s.op == sem.StepOp.StoreMember {
-        addr := try g.Add(blk, helios_ir.Op.DecodeIndex, helios_ir.Rep.Addr, [obj][..])
-        n = try g.AddImm(blk, helios_ir.Op.StoreRaw, helios_ir.Rep.None, k, [addr, v][..])
+        addr := try g.Add(blk, helios_ir.Op.DecodeIndex, helios_ir.Rep.Addr, &[obj])
+        n = try g.AddImm(blk, helios_ir.Op.StoreRaw, helios_ir.Rep.None, k, &[addr, v])
     } else {
         var at := obj
         if s.op == sem.StepOp.StoreOverflow {
             at = try LowLoadField(g, blk, obj, cage.OffOverflow, helios_ir.Rep.Index32)
         }
-        n = try g.AddImm(blk, helios_ir.Op.StoreField, helios_ir.Rep.None, k, [at, v][..])
+        n = try g.AddImm(blk, helios_ir.Op.StoreField, helios_ir.Rep.None, k, &[at, v])
     }
     try g.SetLocs(n, helios_ir.LocSet.Field(0, Trunc[u32](k)))
     try g.SetFlags(n, helios_ir.StoreBarrier)
@@ -323,7 +323,7 @@ LowEmitCall(st: mut LowState, b: mut Builder, g: mut helios_ir.Graph, ins: &lume
     // returns `LowFallbackWord` (sentinel errors already branch in `b.Call`), keeping string concatenation straight-line.
     if s.name != "StringConcat" {
         blk := b.Block()
-        fell := try g.Add(blk, helios_ir.Op.TaggedEq, helios_ir.Rep.Bit, [c, try LowWord(g, blk, LowFallbackWord)][..])
+        fell := try g.Add(blk, helios_ir.Op.TaggedEq, helios_ir.Rep.Bit, &[c, try LowWord(g, blk, LowFallbackWord)])
         generic := try LowGenBlock(st, g)
         cont := try g.AddBlock()
         _ = try g.SetBranch(blk, fell, generic, cont)

@@ -18,37 +18,37 @@ Four(octavian: diff.Observation, p1: diff.Observation, p2: diff.Observation, p3:
 test "17 5.2's table: agree, octavian-mismatch, peer-split" (sys: &System) {
     ok := Obs(diff.Exit.Normal, "1\n2\n", "")
     other := Obs(diff.Exit.Normal, "1\n3\n", "")
-    Assert(CastVote(Four(ok, ok, ok, ok)[..]) == Vote.Agree)
-    Assert(CastVote(Four(other, ok, ok, ok)[..]) == Vote.OctMismatch)
+    Assert(CastVote(&Four(ok, ok, ok, ok)) == Vote.Agree)
+    Assert(CastVote(&Four(other, ok, ok, ok)) == Vote.OctMismatch)
     // The peers split: whatever Octavian does, the program goes to review.
-    Assert(CastVote(Four(ok, ok, other, ok)[..]) == Vote.PeerSplit)
-    Assert(CastVote(Four(other, ok, other, ok)[..]) == Vote.PeerSplit)
+    Assert(CastVote(&Four(ok, ok, other, ok)) == Vote.PeerSplit)
+    Assert(CastVote(&Four(other, ok, other, ok)) == Vote.PeerSplit)
     // Errors are compared by constructor name only, never by message.
     te := Obs(diff.Exit.Uncaught, "", "TypeError")
     var te2 := te
     te2.error_message = b"another message"
     re := Obs(diff.Exit.Uncaught, "", "RangeError")
-    Assert(CastVote(Four(te, te2, te2, te2)[..]) == Vote.Agree)
-    Assert(CastVote(Four(re, te2, te2, te2)[..]) == Vote.OctMismatch)
-    Assert(CastVote(Four(ok, te2, te2, te2)[..]) == Vote.OctMismatch)
+    Assert(CastVote(&Four(te, te2, te2, te2)) == Vote.Agree)
+    Assert(CastVote(&Four(re, te2, te2, te2)) == Vote.OctMismatch)
+    Assert(CastVote(&Four(ok, te2, te2, te2)) == Vote.OctMismatch)
     Assert(VoteName(Vote.OctMismatch) == "octavian-mismatch" && VoteName(Vote.PeerSplit) == "peer-split")
 }
 
 test "a peer at a limit, crashed, unstarted or out of stack gives no verdict, nor does no peer" (sys: &System) {
     ok := Obs(diff.Exit.Normal, "1\n", "")
-    Assert(CastVote([EngineRun(engine: "octavian", run: ok)][..]) == Vote.NoVerdict)
+    Assert(CastVote(&[EngineRun(engine: "octavian", run: ok)]) == Vote.NoVerdict)
     stack := Obs(diff.Exit.Uncaught, "", "RangeError")
     var deep := stack
     deep.error_message = b"Maximum call stack size exceeded"
     for bad in [Obs(diff.Exit.Timeout, "", ""), Obs(diff.Exit.Memory, "", ""), Obs(diff.Exit.Crash, "", ""), Obs(diff.Exit.NoStart, "", ""), deep] {
-        Assert(CastVote(Four(ok, ok, bad, ok)[..]) == Vote.NoVerdict)
+        Assert(CastVote(&Four(ok, ok, bad, ok)) == Vote.NoVerdict)
     }
     // Octavian at its limit against agreeing peers: no verdict either.
-    Assert(CastVote(Four(Obs(diff.Exit.Timeout, "", ""), ok, ok, ok)[..]) == Vote.NoVerdict)
+    Assert(CastVote(&Four(Obs(diff.Exit.Timeout, "", ""), ok, ok, ok)) == Vote.NoVerdict)
     // Octavian that did not start, e.g. a misnamed bin: no verdict.
-    Assert(CastVote(Four(Obs(diff.Exit.NoStart, "", ""), ok, ok, ok)[..]) == Vote.NoVerdict)
+    Assert(CastVote(&Four(Obs(diff.Exit.NoStart, "", ""), ok, ok, ok)) == Vote.NoVerdict)
     // A Octavian crash against agreeing peers is a mismatch to file.
-    Assert(CastVote(Four(Obs(diff.Exit.Crash, "", ""), ok, ok, ok)[..]) == Vote.OctMismatch)
+    Assert(CastVote(&Four(Obs(diff.Exit.Crash, "", ""), ok, ok, ok)) == Vote.OctMismatch)
 }
 
 test "normalize(\"math\") lines agree to 1 ulp, and nothing else is loosened" (sys: &System) {
@@ -69,5 +69,5 @@ test "normalize(\"math\") lines agree to 1 ulp, and nothing else is loosened" (s
     Assert(!OutputsAgree(b"a\nb\n", b"a\n") && OutputsAgree(b"a\nb\n", b"a\nb\n"))
     ok := Obs(diff.Exit.Normal, x, "")
     near := Obs(diff.Exit.Normal, y, "")
-    Assert(CastVote(Four(ok, near, near, ok)[..]) == Vote.Agree)
+    Assert(CastVote(&Four(ok, near, near, ok)) == Vote.Agree)
 }

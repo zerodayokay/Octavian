@@ -5,11 +5,14 @@
 import oct_exec.runtime
 import oct_front.lumen
 import oct_front.prism
-import oct_heap.stack
+import oct_front.spectrum.ops
 import oct_heap.word
 import oct_object.cell
 import oct_platform.native
 import profiler
+
+// Maximum call frames collected during a single debugger stack walk.
+const MaxDebugCallFrames: int = 64
 
 /// Resolves `(fn_index, pc)` to 1-based `(line, col)` using `meta`'s tracked script and `SecPositions`.
 ResolveDebugLineCol(
@@ -97,9 +100,8 @@ export CollectDebugCallFramesMeta(
     a: &Arena,
 ): OutOfMemory!List[DebugCallFrame] from a {
     var out := List[DebugCallFrame].New(a)
-    var raw_frames: [64]runtime.FramePc = [runtime.FramePc(fn_index: 0, pc: 0); 64]
-    n := runtime.WalkStack(env, mut raw_frames[..])
-    var fp := env.s.agent_cx.lumen_fp
+    var raw_frames: [MaxDebugCallFrames]runtime.FrameEntry = [runtime.FrameEntry(fn_index: 0, pc: 0, fp: 0); MaxDebugCallFrames]
+    n := runtime.WalkStackWithFp(env, mut raw_frames)
     for i in 0..n {
         fr := raw_frames[i]
         if fr.pc == runtime.NoPc {
@@ -109,7 +111,7 @@ export CollectDebugCallFramesMeta(
         try out.Push(DebugCallFrame(
             frame_id: Trunc[u32](out.Len()),
             fn_index: fr.fn_index,
-            fp: fp,
+            fp: fr.fp,
             pc: fr.pc,
             script_id: loc.script_id,
             url: loc.url,
@@ -117,12 +119,13 @@ export CollectDebugCallFramesMeta(
             line: loc.line,
             col: loc.col,
         ))
-        if fp > 0 {
-            prev := env.vs.ReadFrameCell(fp, stack.CellCallerVmSp)
-            fp = if prev < fp { prev } else { 0 }
-        }
     }
     return out
+}
+
+/// Returns true iff pause `info` originated from an explicit `debugger;` statement (`Op.Debugger`).
+export IsDebuggerStatementPause(info: &DebugPauseInfo): bool {
+    return info.orig_opcode == ops.OpCode(ops.Op.Debugger)
 }
 
 /// Walks the live VM call stack of `env` (innermost first) and resolves each JS frame into a `DebugCallFrame`.
@@ -150,7 +153,7 @@ export EvalExpressionInEnv(env: mut runtime.Env, a: &Arena, expr: str): EvalErro
     saved_code := env.s.agent_cx.code
     saved_pending := env.s.agent_cx.pending
     env.s.agent_cx.pending = word.Undefined
-    t := runtime.ReserveTopWith(env, [saved_pending][..]) else { fail OutOfMemory }
+    t := runtime.ReserveTopWith(env, &[saved_pending]) else { fail OutOfMemory }
     defer {
         env.s.agent_cx.pending = t.Load(&*env.vs, 0)
         // Release `t` BEFORE restoring `lumen_fp` so `Release` sees `lumen_fp == t.fp` and pops its scope frame.
@@ -162,16 +165,14 @@ export EvalExpressionInEnv(env: mut runtime.Env, a: &Arena, expr: str): EvalErro
     return try runtime.ScriptEvaluation(env, &hs.code, a, "<eval>", expr)
 }
 
-/// Evaluates `expr` on paused call frame `frame_id` (`CDP Debugger.evaluateOnCallFrame`).
+/// Evaluates `expr` on paused call frame `frame_id` (`CDP Debugger.evaluateOnCallFrame`, `O13`, D3`).
 export Inside.EvaluateOnCallFrame(
     mut self,
     dbg: &DebuggerSession,
     frame_id: u32,
     expr: str,
 ): EvalError!word.Value {
-    _ = dbg
-    _ = frame_id
-    return try EvalExpressionInEnv(mut self.env, self.a, expr)
+    return try EvaluateOnCallFrameSplit(mut self.env, &dbg.meta, self.a, frame_id, expr)
 }
 
 struct PreDecodedPropKey {
@@ -201,7 +202,7 @@ export GetPinnedObjectPropertiesInEnv(
     }
     saved_pending := env.s.agent_cx.pending
     env.s.agent_cx.pending = word.Undefined
-    t := runtime.ReserveTopWith(env, [obj, saved_pending][..]) else { fail OutOfMemory }
+    t := runtime.ReserveTopWith(env, &[obj, saved_pending]) else { fail OutOfMemory }
     defer {
         env.s.agent_cx.pending = t.Load(&*env.vs, 1)
         runtime.Release(env, t)
@@ -403,7 +404,7 @@ export Inside.StartCpuProfiler(mut self, dbg: mut DebuggerSession) {
 /// Captures one cooperative stack sample from `env`'s live VM stack into `meta.cpu_samples`.
 export RecordCpuSampleMeta(env: &runtime.Env, meta: mut DebugSessionMeta) {
     var raw_frames: [48]runtime.FramePc = [runtime.FramePc(fn_index: 0, pc: 0); 48]
-    n := runtime.WalkStack(env, mut raw_frames[..])
+    n := runtime.WalkStack(env, mut raw_frames)
     var sample := profiler.RawSample(
         timestamp_ns: native.MonotonicNowNs(),
         is_preemptive: false,

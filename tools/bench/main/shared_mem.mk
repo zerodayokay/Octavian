@@ -114,7 +114,7 @@ TimeSharedMemScript(
     path := TempScript(sys, file_name, src) else {
         return Step.Failed(why: "cannot write temporary shared-mem benchmark script")
     }
-    times := match try TimeStartup(a, sys.io, [octavian, path][..], warmup, runs) {
+    times := match try TimeStartup(a, sys.io, &[octavian, path], warmup, runs) {
         .Times(list) { list }
         .Failed(why) { return Step.Failed(why: why) }
         _ { return Step.Failed(why: "no times") }
@@ -135,7 +135,7 @@ TimeSharedMemScript(
 // `oct_bench run shared-mem`: runs the `10^7`-element `Int32Array` RMW benchmark in `octavian`.
 RunSharedMem(sys: &System, f: &Flags): int {
     a := sys.arena
-    if !f.Only(["octavian", "elems", "warmup", "runs", "out", "mode"][..]) || f.rest.Len() > 0 {
+    if !f.Only(&["octavian", "elems", "warmup", "runs", "out", "mode"]) || f.rest.Len() > 0 {
         return -1
     }
     elems := ElemsFlag(f, "elems", DefaultSharedMemElems) else { return -1 }

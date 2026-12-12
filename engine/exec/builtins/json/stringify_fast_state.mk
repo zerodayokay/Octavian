@@ -14,7 +14,7 @@ import stdrt = std.runtime
 // `&FastReadCtx` (never `mut Env`), so no GC collection or script execution can happen during traversal, eliminating
 // intermediate `EnumerableKeys` arrays, `GenericGetKeyed` calls, `IndexString` atom interning, `Reserve`/`Release`
 // pairs, and repeated HV4 checks (`CellReader.Resize` validates each object cell once). Clean compact plain shapes
-// persist across calls on `env.jobs.json_stringify_cache` , keyed by realm, prototype, public shape epoch,
+// persist across calls on `env.jobs.json_stringify_cache`, keyed by realm, prototype, public shape epoch,
 // and prototype cleanliness, with pre-quoted key slices, `slots_identity`, and `total_key_bytes`.
 
 /// Compact shape-id cache size inside `FastProtos` (shared with slow-path `FastHasNoToJson`).
@@ -177,7 +177,7 @@ CheckProtosClean(env: &runtime.Env, to_json_atom: u32): FastProtos {
     c := env.s.c
     bt := &*env.s.bt
     cl := env.s.Cells()
-    to_json_hash := cl.HashField(to_json_atom)
+    to_json_hash := if to_json_atom != 0 { cl.HashField(to_json_atom) } else { u32(0) }
     subspace := env.realm.Subspace()
     obj_proto_intr := realm.EncodeIntrinsicProto(realm.IntrinsicId.ObjectProto)
     arr_proto_intr := realm.EncodeIntrinsicProto(realm.IntrinsicId.ArrayProto)
@@ -207,7 +207,7 @@ CheckProtosClean(env: &runtime.Env, to_json_atom: u32): FastProtos {
     if (op_rec.flags & (shape.ShapeFlagExoticGet | shape.ShapeFlagDictionary)) != 0 {
         return fp
     }
-    if env.ss.LookupPropertyIn(op_sid, &op_rec, to_json_atom, to_json_hash).IsSome() {
+    if to_json_atom != 0 && env.ss.LookupPropertyIn(op_sid, &op_rec, to_json_atom, to_json_hash).IsSome() {
         return fp
     }
     fp.obj_proto_clean = true
@@ -231,7 +231,7 @@ CheckProtosClean(env: &runtime.Env, to_json_atom: u32): FastProtos {
     if (ap_rec.flags & (shape.ShapeFlagExoticGet | shape.ShapeFlagDictionary)) != 0 {
         return fp
     }
-    if env.ss.LookupPropertyIn(ap_sid, &ap_rec, to_json_atom, to_json_hash).IsSome() {
+    if to_json_atom != 0 && env.ss.LookupPropertyIn(ap_sid, &ap_rec, to_json_atom, to_json_hash).IsSome() {
         return fp
     }
     if !ObjElementFree(env, ap_idx) {
@@ -315,13 +315,13 @@ FastHasNoToJson(env: &runtime.Env, fp: &FastProtos, v: word.Value): bool {
                 return false
             }
         }
-        return rec.prop_count == 0 || env.ss.LookupPropertyIn(sid, &rec, fp.to_json_atom, fp.to_json_hash).IsNone()
+        return rec.prop_count == 0 || fp.to_json_atom == 0 || env.ss.LookupPropertyIn(sid, &rec, fp.to_json_atom, fp.to_json_hash).IsNone()
     }
     if rec.instance_type == cell.InstanceArray {
         if !fp.arr_proto_clean || rec.realm_subspace != fp.subspace || (rec.prototype != fp.arr_proto_intr && rec.prototype != fp.arr_proto_obj) {
             return false
         }
-        return rec.prop_count == 0 || env.ss.LookupPropertyIn(sid, &rec, fp.to_json_atom, fp.to_json_hash).IsNone()
+        return rec.prop_count == 0 || fp.to_json_atom == 0 || env.ss.LookupPropertyIn(sid, &rec, fp.to_json_atom, fp.to_json_hash).IsNone()
     }
     return false
 }

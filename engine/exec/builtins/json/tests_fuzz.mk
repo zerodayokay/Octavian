@@ -116,7 +116,7 @@ ParseHalf(env: mut runtime.Env, j: &JsonFns, data: []u8, ck: mut string.Checks):
     if EndOf(env, text) != End.Value {
         return 0
     }
-    v := runtime.Call(env, j.parse, word.Undefined, [text][..])
+    v := runtime.Call(env, j.parse, word.Undefined, &[text])
     end := EndOf(env, v)
     ck.That(end != End.Other)
     if end != End.Value {
@@ -227,7 +227,7 @@ GapOf(env: mut runtime.Env, g: u8): word.Value {
 /// not undefined, so does its text under `gap`. The value parsed from the compact text, or none when `v`
 /// serializes to nothing or a call ended early (a RangeError or a full heap).
 RoundTrip(env: mut runtime.Env, j: &JsonFns, v: word.Value, gap: word.Value, ck: mut string.Checks): ?word.Value {
-    compact := runtime.Call(env, j.stringify, word.Undefined, [v][..])
+    compact := runtime.Call(env, j.stringify, word.Undefined, &[v])
     if !Done(env, compact, ck) || word.IsUndefined(compact) {
         return none
     }
@@ -236,7 +236,7 @@ RoundTrip(env: mut runtime.Env, j: &JsonFns, v: word.Value, gap: word.Value, ck:
         return none
     }
     if !word.IsUndefined(gap) {
-        pretty := runtime.Call(env, j.stringify, word.Undefined, [v, word.Null, gap][..])
+        pretty := runtime.Call(env, j.stringify, word.Undefined, &[v, word.Null, gap])
         if Done(env, pretty, ck) {
             _ = Reparsed(env, j, pretty, compact, ck)
         }
@@ -247,11 +247,11 @@ RoundTrip(env: mut runtime.Env, j: &JsonFns, v: word.Value, gap: word.Value, ck:
 /// Parses `text` and checks that the parsed value's compact text is `compact`: the parsed value, or none when a call
 /// ended early.
 Reparsed(env: mut runtime.Env, j: &JsonFns, text: word.Value, compact: word.Value, ck: mut string.Checks): ?word.Value {
-    back := runtime.Call(env, j.parse, word.Undefined, [text][..])
+    back := runtime.Call(env, j.parse, word.Undefined, &[text])
     if !Done(env, back, ck) {
         return none
     }
-    again := runtime.Call(env, j.stringify, word.Undefined, [back][..])
+    again := runtime.Call(env, j.stringify, word.Undefined, &[back])
     if !Done(env, again, ck) {
         return none
     }
@@ -283,13 +283,13 @@ ReachBody(env: mut runtime.Env, ck: mut string.Checks) {
     // The gap's bound counts brackets outside strings only.
     ck.That(Nesting("[{\"[\\\"[\":[]}] [".AsBytes()) == 3)
     // Bytes that are not WTF-8 still reach the parser (Latin-1): a quoted 0xFF is a String.
-    ck.That(ParseHalf(env, &j, [u8(0x22), 0xFF, 0x22][..], ck) == 1)
+    ck.That(ParseHalf(env, &j, &[u8(0x22), 0xFF, 0x22], ck) == 1)
     // The generate half: an object of an array (null, true, -0, a String with a lone surrogate) and an `__proto__`
     // member, under gap byte 11 (" ").
     seed := [u8(11), 11, 3, 4, 10, 4, 0, 1, 6, 8, 2, 6, 0x10, 0, 0]
-    ck.That(GenerateHalf(env, &j, seed[..], ck) == 8)
+    ck.That(GenerateHalf(env, &j, &seed, ck) == 8)
     // Top-level undefined serializes to nothing: no round trip.
-    ck.That(GenerateHalf(env, &j, [u8(0), 12][..], ck) == 0)
+    ck.That(GenerateHalf(env, &j, &[u8(0), 12], ck) == 0)
 }
 
 test "L3-76 json fuzz: seeds of both halves reach the round-trip comparison" (sys: &System) {
@@ -301,18 +301,18 @@ GeneratorBody(env: mut runtime.Env, ck: mut string.Checks) {
     // [null, true, -0, NaN, undefined] then {"5": 7, "x": undefined}: an array of five and an object whose undefined
     // member is left out.
     bytes := [u8(10), 5, 0, 1, 6, 7, 0, 12, 11, 2, 0, 5, 3, 135, 3, 1, 0x58, 12]
-    var g := NewGen(env.scratch, bytes[..])
+    var g := NewGen(env.scratch, &bytes)
     arr := g.Value(env, 0)
-    ck.That(!g.failed && IsText(env, CallJ(env, "stringify", [arr.v][..]), "[null,true,0,null,null]".AsBytes()))
+    ck.That(!g.failed && IsText(env, CallJ(env, "stringify", &[arr.v]), "[null,true,0,null,null]".AsBytes()))
     obj := g.Value(env, 0)
-    ck.That(!g.failed && IsText(env, CallJ(env, "stringify", [obj.v][..]), "{\"5\":7}".AsBytes()))
+    ck.That(!g.failed && IsText(env, CallJ(env, "stringify", &[obj.v]), "{\"5\":7}".AsBytes()))
     // The model matches the parsed-back values, and not other values.
-    ck.That(g.Matches(env, arr.node, CallJ(env, "parse", [T(env, "[null,true,0,null,null]")][..]), 0))
-    ck.That(!g.Matches(env, arr.node, CallJ(env, "parse", [T(env, "[null,true,-0,null,null]")][..]), 0))
-    ck.That(!g.Matches(env, arr.node, CallJ(env, "parse", [T(env, "[null,true,0,null]")][..]), 0))
-    ck.That(g.Matches(env, obj.node, CallJ(env, "parse", [T(env, "{\"5\":7}")][..]), 0))
-    ck.That(!g.Matches(env, obj.node, CallJ(env, "parse", [T(env, "{\"5\":\"7\"}")][..]), 0))
-    ck.That(!g.Matches(env, obj.node, CallJ(env, "parse", [T(env, "[7]")][..]), 0))
+    ck.That(g.Matches(env, arr.node, CallJ(env, "parse", &[T(env, "[null,true,0,null,null]")]), 0))
+    ck.That(!g.Matches(env, arr.node, CallJ(env, "parse", &[T(env, "[null,true,-0,null,null]")]), 0))
+    ck.That(!g.Matches(env, arr.node, CallJ(env, "parse", &[T(env, "[null,true,0,null]")]), 0))
+    ck.That(g.Matches(env, obj.node, CallJ(env, "parse", &[T(env, "{\"5\":7}")]), 0))
+    ck.That(!g.Matches(env, obj.node, CallJ(env, "parse", &[T(env, "{\"5\":\"7\"}")]), 0))
+    ck.That(!g.Matches(env, obj.node, CallJ(env, "parse", &[T(env, "[7]")]), 0))
 }
 
 test "L3-76 json fuzz: the generator's values and its model" (sys: &System) {
@@ -324,7 +324,7 @@ test "L3-76 json fuzz: the generator's values and its model" (sys: &System) {
 PlantedBody(env: mut runtime.Env, ck: mut string.Checks) {
     j := JsonFns(parse: Method(env, "parse"), stringify: Method(env, "stringify"))
     var inner := string.Checks.New()
-    o := CallJ(env, "parse", [T(env, "{\"x\":{}}")][..])
+    o := CallJ(env, "parse", &[T(env, "{\"x\":{}}")])
     _ = SetProp(env, Prop(env, o, "x"), "toJSON", Callback(env, 6))
     ck.That(RoundTrip(env, &j, o, word.Undefined, mut inner).IsSome() && inner.AllHeld())
     var planted := string.Checks.New()

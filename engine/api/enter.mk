@@ -2,6 +2,7 @@ import oct_base.hash
 import oct_exec.agents
 import oct_exec.builtins.collections
 import oct_exec.builtins.install
+import oct_exec.builtins.json
 import oct_exec.builtins.proxy
 import oct_exec.ray
 import oct_exec.runtime
@@ -28,7 +29,7 @@ import oct_platform.vm
 import std.atomic
 import stdrt = std.runtime
 
-// Entering a cluster's one agent at L1 (06 section 2; L-109, L-282): the agent's heap over the cluster's cage and
+// Entering a cluster's one agent at L1 (06 section 2;): the agent's heap over the cluster's cage and
 // trusted space, the cluster's shape space on its trusted allocator, the instance-type table with every L1 row, the
 // verifier hooks composed over the object-side checks, and realm 1. Mirrors `string.RunOnHeap` and the runtime
 // tests' environment, which are its test-only forms.
@@ -46,7 +47,7 @@ NewInstanceTypes(): vm.Error!trusted.InstanceTypeTable {
     return types
 }
 
-// VerifyHooks.check_object over a `trusted.VerifyContext` word (L-282, dict Q6): each object-side structure check in
+// VerifyHooks.check_object over a `trusted.VerifyContext` word: each object-side structure check in
 // turn, the first failure's code winning. Each passes a cell that is not its structure.
 // OCT: T9 to T14's string check needs the cluster secret in VerifyContext (heap-access ruling 3); it joins then.
 CheckObject(ctx: uint, idx: u32): u32 {
@@ -69,7 +70,7 @@ CheckObjectMode(ctx: uint, idx: u32, follow: bool): u32 {
     if code2 != cx.CheckPassed {
         return code2
     }
-    // BG1 and BG2 (01 section 9): no leading zero limb, no negative zero, the limb count within the limit (L-409).
+    // BG1 and BG2 (01 section 9): no leading zero limb, no negative zero, the limb count within the limit.
     return trusted.VerifyCheckCell(ctx, idx, bigint.CheckBigIntCell)
 }
 
@@ -78,7 +79,7 @@ ShapeChecksum(ctx: uint, shape_id: u32): u64 {
     return shape.ShapeChecksumHook(trusted.VerifyContextShapes(ctx), shape_id)
 }
 
-/// The verifier hooks a cluster's HV1-lite runs with (L-282): context `ctx` is a live `trusted.VerifyContext`'s word.
+/// The verifier hooks a cluster's HV1-lite runs with: context `ctx` is a live `trusted.VerifyContext`'s word.
 export ClusterVerifyHooks(ctx: uint): cx.VerifyHooks {
     return cx.VerifyHooks(ctx: ctx, shape_checksum: some(ShapeChecksum), check_object: some(CheckObject), check_shape: none)
 }
@@ -93,7 +94,7 @@ export Cluster.Enter[C](mut self, e: &Engine, a: &Arena, seed: ?u64, ctx: mut C,
 }
 
 Cluster.EnterWith[C](mut self, e: &Engine, a: &Arena, seed: ?u64, ext_req: ?&atomic.Atomic[u32], ctx: mut C, body: InsideBody[C]): EnterError!trusted.LeakCensus {
-    // The agent's block (CT1, L-352): its Cx after the poke record, reached through the block's views. Unpublished:
+    // The agent's block (CT1): its Cx after the poke record, reached through the block's views. Unpublished:
     // the cluster's one agent at L1 has no registry slot another task could poke it through (06 section 2).
     var blk := try trusted.AgentBlock.NewUnpublished()
     defer {
@@ -144,6 +145,12 @@ struct EnterClusterCfg {
     tier_mode: TierMode
     features: cpu.FeatureSet
     spectre_index_mask: bool
+    jsx: OwnedJsxOptions
+    velox_schema_lowering: bool
+    nursery_blocks: u32
+    regex_limit: u64
+    freeze_intrinsics: bool
+    replay_hooks: ?ClusterReplayHooks
 }
 
 Cluster.EnterWithBlock[C](
@@ -170,6 +177,21 @@ Cluster.EnterWithBlockAndHooks[C](
     ctx: mut C,
     body: InsideBody[C],
 ): EnterError!trusted.LeakCensus {
+    return try self.EnterWithBlockAndReplay(e, a, secret, ext_req, hooks, none, blk, ctx, body)
+}
+
+Cluster.EnterWithBlockAndReplay[C](
+    mut self,
+    e: &Engine,
+    a: &Arena,
+    secret: hash.Secret,
+    ext_req: ?&atomic.Atomic[u32],
+    hooks: EnterHooks,
+    replay: ?runtime.ReplayHooks,
+    blk: mut trusted.AgentBlock,
+    ctx: mut C,
+    body: InsideBody[C],
+): EnterError!trusted.LeakCensus {
     cfg := EnterClusterCfg(
         c_id: self.c_id,
         backstop: self.backstop,
@@ -186,10 +208,16 @@ Cluster.EnterWithBlockAndHooks[C](
         tier_mode: self.tier_mode,
         features: self.features,
         spectre_index_mask: self.spectre_index_mask,
+        jsx: self.jsx,
+        velox_schema_lowering: self.velox_schema_lowering,
+        nursery_blocks: self.nursery_blocks,
+        regex_limit: self.regex_limit,
+        freeze_intrinsics: self.freeze_intrinsics,
+        replay_hooks: self.replay_hooks,
     )
     if c := &self.cage_val.inner {
         if ts := mut self.trusted_space {
-            return try EnterWithSpace(c, ts, &*e.reservations, mut self.code_table, &self.verify_cap, &self.gc_requests, &self.host_fns, cfg, e, a, secret, ext_req, hooks, blk, ctx, body)
+            return try EnterWithSpace(c, ts, &*e.reservations, mut self.code_table, &self.verify_cap, &self.gc_requests, &self.host_fns, cfg, e, a, secret, ext_req, hooks, replay, blk, ctx, body)
         }
     }
     var local_tbl := vm.ReservationTable.New(a)
@@ -200,7 +228,7 @@ Cluster.EnterWithBlockAndHooks[C](
     defer {
         _ = local_ts.Teardown(mut local_tbl)
     }
-    return try EnterWithSpace(&local_c, mut local_ts, &local_tbl, mut self.code_table, &self.verify_cap, &self.gc_requests, &self.host_fns, cfg, e, a, secret, ext_req, hooks, blk, ctx, body)
+    return try EnterWithSpace(&local_c, mut local_ts, &local_tbl, mut self.code_table, &self.verify_cap, &self.gc_requests, &self.host_fns, cfg, e, a, secret, ext_req, hooks, replay, blk, ctx, body)
 }
 
 EnterWithSpace[C](
@@ -217,6 +245,7 @@ EnterWithSpace[C](
     secret: hash.Secret,
     ext_req: ?&atomic.Atomic[u32],
     hooks: EnterHooks,
+    replay: ?runtime.ReplayHooks,
     blk: mut trusted.AgentBlock,
     ctx: mut C,
     body: InsideBody[C],
@@ -225,6 +254,7 @@ EnterWithSpace[C](
     var pool := trusted.TrustedPool.New(ts, tbl)
     defer pool.Close()
     var bt := try trusted.BlockTable.NewDefault()
+    bt.SetObjUsableSize(c.ObjUsableSize())
     defer bt.Release(&pool)
     var chunks := halo.ChunkPool.New(a, c)
     defer chunks.Close()
@@ -237,10 +267,10 @@ EnterWithSpace[C](
     var views := blk.Split()
     pk := views.AgentPoke()
     agent_cx := views.CxMut()
-    // No nursery block is open: the first allocation's slow path takes one through the agent's nursery (L-394).
+    // No nursery block is open: the first allocation's slow path takes one through the agent's nursery.
     agent_cx.cage_base = c.ObjBase()
     agent_cx.agent_id = InsideAgent
-    // L-394 (7): the run's stress word, from the checks slot's record that only the checking roots fill (L-111).
+    // (7): the run's stress word, from the checks slot's record that only the checking roots fill.
     agent_cx.stress = e.Options().checks.stress
     // The agent's one nursery (NU1), which both heap views hold (StrHeap, ObjectHeap); its blocks go back to the pool
     // at the agent's end.
@@ -266,7 +296,7 @@ EnterWithSpace[C](
     var vs := try stack.VmStack.New(stack.DefaultVmStackReserveBytes, stack.DefaultVmStackInitCommitBytes)
     defer vs.Release()
     vs.Own(cfg.c_id, InsideAgent)
-    // The views pair the Cx and the token by construction, so the start is refused only for a forged pair (L-390).
+    // The views pair the Cx and the token by construction, so the start is refused only for a forged pair.
     if !runtime.StartAgentLimits(mut *agent_cx, pk, &vs) {
         fail vm.Unsupported
     }
@@ -357,7 +387,7 @@ EnterWithSpace[C](
     names.search = wk.Get(symbol.WellKnownId.Search)
     names.split = wk.Get(symbol.WellKnownId.Split)
     names.unscopables = wk.Get(symbol.WellKnownId.Unscopables)
-    // The cluster's native functions (L-293), one consecutive table: the builtins' (install.Natives), then the
+    // The cluster's native functions, one consecutive table: the builtins' (install.Natives), then the
     // host's (host.mk), whose indexes HostNative offsets.
     // OCT: registered at the agent's entry, which is once per cluster at L1 (integrate-shell Q3).
     var fns := List[runtime.NativeFn].New(a)
@@ -380,12 +410,24 @@ EnterWithSpace[C](
     var ih := InstallHeap(s: mut s, ss: &ss, atoms: &atoms, names: &names, well_known: &wk, natives: natives, types: &types, subspace: r1.Subspace())
     try install.Install(mut ih, &ss, &types, mut r1)
     var out := List[u8].New(a)
-    var jobs := runtime.JobQueue.New(a)
+    var ext_alloc_backing := trusted.AgentTrustedAlloc.New(&pool, trusted.UnlimitedTrustedBytes)
+    defer {
+        _ = ext_alloc_backing.Release()
+    }
+    ext_alloc := ext_alloc_backing.AsAlloc()
+    var regex_cache := runtime.NewRegexProgramCache(a, &ext_alloc)
+    defer regex_cache.Close()
+    var jobs := runtime.JobQueue.NewWithRegexCache(a, mut regex_cache)
+    jobs.SetDefaultBufferHost(hooks.buffer_host)
     jobs.SetCanBlock(true)
     jobs.SetAgentsModule(cfg.agents_module)
     jobs.SetExperimentalStructs(cfg.experimental_structs)
     jobs.SetProposals(cfg.proposals)
+    jobs.SetJsxOptions(cfg.jsx.ToJsxOptions())
+    jobs.SetVeloxSchemaLowering(cfg.velox_schema_lowering)
+    jobs.SetRegexStepLimit(cfg.regex_limit)
     jobs.SetNativeBase(HostNativeBase())
+    RegisterHostJobMeta(mut jobs, natives, host_fns)
     jobs.SetOctAgentsBuilder(some(agents.BuildOctAgentsNamespace))
     var trem := halo.TrustedRemembered.New(a)
     defer trem.Close()
@@ -430,14 +472,22 @@ EnterWithSpace[C](
         a: a,
         hv: VerifyView(c: c, types: &types, sums: &sums),
         classes: NativeClassRegistry.New(a),
-        ext_buffers: ExternalBufferTable.NewWithHost(a, hooks.buffer_host),
+        ext_buffers: ExternalBufferTable.NewWithHostAndAlloc(a, hooks.buffer_host, &ext_alloc, &ext_alloc_backing),
+        replay_hooks: replay,
+        cluster_replay_hooks: cfg.replay_hooks,
     )
+    onerr w.Close()
     try InstallHost(mut w.env)
     try InstallClusterHostBindings(mut w.env, host_fns)
     w.env.jobs.cleanup_fr = some(collections.CleanupFinalizationRegistryJob)
-    AttachNursery(mut w.env, e.Options().nursery_blocks)
-    RunWithLiveTier(mut w, pk, cfg.lockdown, cfg.tier_mode, cfg.features, cfg.c_id, secret.k0, cfg.spectre_index_mask, ctx, body)
-    w.ext_buffers.FinalizeAll()
+    w.env.jobs.json_parse_utf8 = some(json.ParseJsonUtf8)
+    eff_nursery := if cfg.nursery_blocks > 0 { cfg.nursery_blocks } else { e.Options().nursery_blocks }
+    AttachNursery(mut w.env, eff_nursery)
+    if cfg.freeze_intrinsics {
+        _ = w.FreezeIntrinsics()
+    }
+    RunWithLiveTier(mut w, pk, cfg.lockdown, cfg.tier_mode, cfg.features, cfg.c_id, secret.k0, cfg.spectre_index_mask, some(&e.reg_host.jit_code), ctx, body)
+    w.Close()
     _ = code_table.FreeImages(&cta)
     kept := ss.Release()
     return cta.Release().Excluding(kept)

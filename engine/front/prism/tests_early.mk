@@ -182,19 +182,19 @@ test "early errors: F8 deterministic canonical error ranking across phases and o
     d_syn_early := ParseDiagnostic(phase: ErrorPhase.Syntax, kind: ParseErrorKind.StrictOctalInDirective, pos: 12, len: 1)
 
     diags_no_syn: [4]ParseDiagnostic = [d_mod, d_res, d_body_late, d_body_early]
-    w1 := SelectCanonicalError(diags_no_syn[..]).Must()
+    w1 := SelectCanonicalError(&diags_no_syn).Must()
     Assert(w1.phase == ErrorPhase.BodyAnalysis)
     Assert(w1.pos == 20)
     Assert(w1.kind == ParseErrorKind.DuplicateLexicalBinding)
 
     diags_with_syn: [6]ParseDiagnostic = [d_mod, d_res, d_body_late, d_body_early, d_syn_late, d_syn_early]
-    w2 := SelectCanonicalError(diags_with_syn[..]).Must()
+    w2 := SelectCanonicalError(&diags_with_syn).Must()
     Assert(w2.phase == ErrorPhase.Syntax)
     Assert(w2.pos == 12)
     Assert(w2.kind == ParseErrorKind.StrictOctalInDirective)
 
     diags_res_mod: [2]ParseDiagnostic = [d_mod, d_res]
-    w3 := SelectCanonicalError(diags_res_mod[..]).Must()
+    w3 := SelectCanonicalError(&diags_res_mod).Must()
     Assert(w3.phase == ErrorPhase.Resolution)
     Assert(w3.kind == ParseErrorKind.UndeclaredPrivateName)
 

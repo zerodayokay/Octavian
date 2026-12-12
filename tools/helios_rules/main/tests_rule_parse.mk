@@ -309,28 +309,28 @@ test "L7-04 J31: a rule with neither a proved line nor a fuzz-only line is refus
     a := sys.arena
     f := RuleParse(a, RuleTestSrc(a, RuleTestRules).Must()).Must()
     all := RuleFuzzOnly(a, "add-zero | r\nmul-pow2 | r\nneg-neg | r\n").Must()
-    Assert(!RuleTestUnlisted(a, &f, all.Items(), RuleTestNone[..]))
+    Assert(!RuleTestUnlisted(a, &f, all.Items(), &RuleTestNone))
     two := RuleFuzzOnly(a, "add-zero | r\nneg-neg | r\n").Must()
-    _ = RuleCheckListed(a, &f, two.Items(), RuleTestNone[..]) else e {
+    _ = RuleCheckListed(a, &f, two.Items(), &RuleTestNone) else e {
         match e {
             RuleError(line, code) { Assert(code == RuleErrorCode.Unlisted && line == 9) }
             OutOfMemory { Assert(false) }
         }
     }
-    Assert(RuleTestUnlisted(a, &f, two.Items(), RuleTestNone[..]))
+    Assert(RuleTestUnlisted(a, &f, two.Items(), &RuleTestNone))
     // A proved line with the rule's hash lists it; one with another hash does not.
     h := RuleHash(a, &f, &f.rules[1]).Must()
     good := [h]
-    Assert(!RuleTestUnlisted(a, &f, two.Items(), good[..]))
+    Assert(!RuleTestUnlisted(a, &f, two.Items(), &good))
     bad := ["00"]
-    Assert(RuleTestUnlisted(a, &f, two.Items(), bad[..]))
+    Assert(RuleTestUnlisted(a, &f, two.Items(), &bad))
     // A rule edited after its hash was proved is refused under the old hash (a layout-only edit keeps the hash: the
     // normalized-text test).
     edited := RuleParse(a, RuleTestSrc(a, "(rule add-zero (Int32Add x (ConstInt32 0)) x)\n(rule mul-pow2 5 (Int32Mul x (ConstInt32 c)) (if (is_pow2 c)) (Int32Shl x (ConstInt32 (add (log2 c) 1))))\n(rule neg-neg (Int32Neg (Int32Neg x)) x)").Must()).Must()
-    Assert(RuleTestUnlisted(a, &edited, two.Items(), good[..]))
+    Assert(RuleTestUnlisted(a, &edited, two.Items(), &good))
     // A fuzz-only line naming no rule is stale.
     stale := RuleFuzzOnly(a, "add-zero | r\nmul-pow2 | r\nneg-neg | r\ngone | r\n").Must()
-    Assert(RuleTestUnlisted(a, &f, stale.Items(), RuleTestNone[..]))
+    Assert(RuleTestUnlisted(a, &f, stale.Items(), &RuleTestNone))
 }
 
 test "L7-04 review: decl names reject non-ident bytes, depth limits reject Const/Rhs/Vars > 255, and CRLF layout keeps RuleHash" (sys: &System) {

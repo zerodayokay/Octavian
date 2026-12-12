@@ -51,7 +51,7 @@ LoptUpCase(extra: str): LoptUnrollCase {
 
 // The shaped graph of case `k`.
 LoptUnrollGraph(a: &Arena, k: LoptUnrollCase): layout.CompileError!helios_ir.Graph from a {
-    var g := try LoptParse(a, LoptUnrollText, ["START", "COND", "STEP", "EXTRA"][..], [k.start, k.cond, k.step, k.extra][..])
+    var g := try LoptParse(a, LoptUnrollText, &["START", "COND", "STEP", "EXTRA"], &[k.start, k.cond, k.step, k.extra])
     try LoopTestShape(mut g, a)
     return g
 }
@@ -67,7 +67,7 @@ LoptRunUnroll(a: &Arena, g: mut helios_ir.Graph, budget: int): layout.CompileErr
 LoptRunMN(a: &Arena, g: &helios_ir.Graph, m: i32, n: i32): layout.CompileError!Outcome from a {
     inputs := HtInputs(HtW(m), HtW(n))
     var model := try Model.New(a, 13, 6000)
-    return try Run(a, g, inputs[..], mut model)
+    return try Run(a, g, &inputs, mut model)
 }
 
 // True when `g1` and `g2` agree for every trip count of `ns` and every exit iteration of `ms` (-1: none).
@@ -97,7 +97,7 @@ test "L7-11 unrolling by 4: trip counts 0, 1, 3, 4, 5 and more, exits at every r
     Assert(RngCount(&g, helios_ir.Op.Guard) == 5)
     ns := [i32(0), 1, 3, 4, 5, 7, 8, 9, 10, 13, -1, -2147483648, 2147483647]
     ms := [i32(-1), 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12]
-    Assert(try LoptSameMN(a, &before, &g, ns[..], ms[..]))
+    Assert(try LoptSameMN(a, &before, &g, &ns, &ms))
     // With n = 10, iterations 0 to 7 run in the unrolled loop (two passes of four) and 8, 9 in the remainder: the
     // exit at iteration m is copy m % 4's guard, or the remainder's, and reports i = m and s = 0 + 1 + ... (m-1)^2.
     var nodes: [10]helios_ir.NodeId = [helios_ir.NoNode; 10]
@@ -136,7 +136,7 @@ test "L7-11 unrolling by 2 for a larger body; i <= n and the countdown unroll to
         var g := try LoptUnrollGraph(a, cases[i])
         p := try LoptRunUnroll(a, mut g, DefaultStepBudget)
         Assert(p.Unrolled() == 1 && p.Factors()[0] == want[i] && (try LoopTestSsa(&g, a)))
-        Assert(try LoptSameMN(a, &before, &g, ns[..], ms[..]))
+        Assert(try LoptSameMN(a, &before, &g, &ns, &ms))
     }
 }
 
@@ -193,7 +193,7 @@ test "L7-11 unrolling stepped with budget 1 equals unstepped; the five passes in
     Assert((try PrintGraph(a, &r1)) == (try PrintGraph(a, &r2)) && (try LoopTestSsa(&r1, a)))
     ns := [i32(0), 1, 3, 4, 5, 9, 2147483647]
     ms := [i32(-1), 0, 1, 2, 3, 4, 8]
-    Assert(try LoptSameMN(a, &before, &r1, ns[..], ms[..]))
+    Assert(try LoptSameMN(a, &before, &r1, &ns, &ms))
 }
 
 // `for (i = s; COND; i += STEP) c++; return c` with s argument 0 and n argument 1, the header's branch BRANCH: the
@@ -252,9 +252,9 @@ test "L7-11 unrolling: the f-iterations-remain test is exact at int32's ends, fo
     for c in cases {
         olds := ["COND", "STEP", "BRANCH"]
         news := [c.cond, c.step, c.branch]
-        var before := try LoptParse(a, LoptEdgeText, olds[..], news[..])
+        var before := try LoptParse(a, LoptEdgeText, &olds, &news)
         try LoopTestShape(mut before, a)
-        var g := try LoptParse(a, LoptEdgeText, olds[..], news[..])
+        var g := try LoptParse(a, LoptEdgeText, &olds, &news)
         try LoopTestShape(mut g, a)
         p := try LoptRunUnroll(a, mut g, DefaultStepBudget)
         Assert(p.Unrolled() == 1 && p.Factors()[0] == 4 && (try LoopTestSsa(&g, a)))
@@ -287,15 +287,15 @@ test "L7-11 unrolling: a header check runs once more into the remainder; a heade
     k := LoptUpCase("// no extra node")
     olds := ["START", "COND", "STEP", "EXTRA"]
     news := [k.start, k.cond, k.step, k.extra]
-    var before := try LoptParse(a, check, olds[..], news[..])
+    var before := try LoptParse(a, check, &olds, &news)
     try LoopTestShape(mut before, a)
-    var g := try LoptParse(a, check, olds[..], news[..])
+    var g := try LoptParse(a, check, &olds, &news)
     try LoopTestShape(mut g, a)
     Assert(RngCount(&g, helios_ir.Op.Guard) == 2 && (try LoptRunUnroll(a, mut g, DefaultStepBudget)).Unrolled() == 1)
-    Assert(try LoptSameMN(a, &before, &g, ns[..], ms[..]))
+    Assert(try LoptSameMN(a, &before, &g, &ns, &ms))
     // A store in the header would run twice on the way into the remainder loop.
     store := try LoptUnrollText.Replace(a, "v8 = COND", "v50 = StoreGlobal:- v0 #0x1 {0x100000000000000}\n      v8 = COND")
-    var w := try LoptParse(a, store, olds[..], news[..])
+    var w := try LoptParse(a, store, &olds, &news)
     try LoopTestShape(mut w, a)
     Assert((try LoptRunUnroll(a, mut w, DefaultStepBudget)).Unrolled() == 0)
     // A body that leaves the loop at i = m: two exits, so no single counted test.
@@ -358,7 +358,7 @@ test "L7-11 unrolling a loop with its Poll: each copy keeps a poll whose frame s
     }
     ns := [i32(0), 1, 3, 4, 5, 9, 10]
     ms := [i32(-1), 0, 1, 2, 3, 4, 8]
-    Assert(try LoptSameMN(a, &before, &g, ns[..], ms[..]))
+    Assert(try LoptSameMN(a, &before, &g, &ns, &ms))
 }
 
 test "L7-11 unrolling: step Int32Min countdown stays exact in LoptRemainTest" (sys: &System) {
@@ -368,9 +368,9 @@ test "L7-11 unrolling: step Int32Min countdown stays exact in LoptRemainTest" (s
     olds := ["COND", "STEP", "BRANCH"]
     for step_hex in ["0x80000000", "0xc0000000"] {
         news := ["Int32Lt:B v3, v7", step_hex, "Branch v8 -> b2, b3"]
-        var before := try LoptParse(a, LoptEdgeText, olds[..], news[..])
+        var before := try LoptParse(a, LoptEdgeText, &olds, &news)
         try LoopTestShape(mut before, a)
-        var g := try LoptParse(a, LoptEdgeText, olds[..], news[..])
+        var g := try LoptParse(a, LoptEdgeText, &olds, &news)
         try LoopTestShape(mut g, a)
         p := try LoptRunUnroll(a, mut g, DefaultStepBudget)
         Assert(p.Unrolled() == 1 && (try LoopTestSsa(&g, a)))
@@ -403,7 +403,7 @@ LoptBuildBadChunkGraph(a: &Arena): layout.CompileError!helios_ir.Graph from a {
     b5 := try bad.AddBlock()
     b6 := try bad.AddBlock()
     p_n := try bad.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
-    n_i := try bad.Add(b0, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, [p_n][..])
+    n_i := try bad.Add(b0, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, &[p_n])
     c0 := try bad.AddImm(b0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 0, helios_ir.NoInputs)
     c1 := try bad.AddImm(b0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 1, helios_ir.NoInputs)
     kneg := try bad.AddImm(b0, helios_ir.Op.ConstWord64, helios_ir.Rep.Word64, 0xFFFF_FFFF_8000_0000, helios_ir.NoInputs)
@@ -411,33 +411,33 @@ LoptBuildBadChunkGraph(a: &Arena): layout.CompileError!helios_ir.Graph from a {
 
     oi := try bad.AddPhi(b1, helios_ir.Rep.Int32)
     oc := try bad.AddPhi(b1, helios_ir.Rep.Int32)
-    ocond := try bad.Add(b1, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, [oi, n_i][..])
+    ocond := try bad.Add(b1, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, &[oi, n_i])
     _ = try bad.SetBranch(b1, ocond, b2, b5)
 
     // Inner preheader `b2`: computes `bound = oi + (-2147483648)` via Word64Add (NOT TryStripMine!)
-    oi64 := try bad.Add(b2, helios_ir.Op.Int32ToWord64, helios_ir.Rep.Word64, [oi][..])
-    sum64 := try bad.Add(b2, helios_ir.Op.Word64Add, helios_ir.Rep.Word64, [oi64, kneg][..])
-    bnd := try bad.Add(b2, helios_ir.Op.Word64ToInt32, helios_ir.Rep.Int32, [sum64][..])
+    oi64 := try bad.Add(b2, helios_ir.Op.Int32ToWord64, helios_ir.Rep.Word64, &[oi])
+    sum64 := try bad.Add(b2, helios_ir.Op.Word64Add, helios_ir.Rep.Word64, &[oi64, kneg])
+    bnd := try bad.Add(b2, helios_ir.Op.Word64ToInt32, helios_ir.Rep.Int32, &[sum64])
     _ = try bad.SetJump(b2, b3)
 
     // Inner header `b3`
     ii := try bad.AddPhi(b3, helios_ir.Rep.Int32)
     ic := try bad.AddPhi(b3, helios_ir.Rep.Int32)
-    icond := try bad.Add(b3, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, [ii, bnd][..])
+    icond := try bad.Add(b3, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, &[ii, bnd])
     _ = try bad.SetBranch(b3, icond, b4, b6)
 
-    ii_next := try bad.Add(b4, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, [ii, c1][..])
-    ic_next := try bad.Add(b4, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, [ic, c1][..])
+    ii_next := try bad.Add(b4, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, &[ii, c1])
+    ic_next := try bad.Add(b4, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, &[ic, c1])
     _ = try bad.SetJump(b4, b3)
-    try bad.SetInputs(ii, [oi, ii_next][..])
-    try bad.SetInputs(ic, [oc, ic_next][..])
+    try bad.SetInputs(ii, &[oi, ii_next])
+    try bad.SetInputs(ic, &[oc, ic_next])
 
-    oi_next := try bad.Add(b6, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, [oi, c1][..])
+    oi_next := try bad.Add(b6, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, &[oi, c1])
     _ = try bad.SetJump(b6, b1)
-    try bad.SetInputs(oi, [c0, oi_next][..])
-    try bad.SetInputs(oc, [c0, ic][..])
+    try bad.SetInputs(oi, &[c0, oi_next])
+    try bad.SetInputs(oc, &[c0, ic])
 
-    ret_v := try bad.Add(b5, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [oc][..])
+    ret_v := try bad.Add(b5, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[oc])
     _ = try bad.SetReturn(b5, ret_v)
     return bad
 }
@@ -505,8 +505,8 @@ test "V1 review [B5]: LoptIsNonNegChunkBound rejects arbitrary Word64Add bounds 
         inputs := HtInputs(HtW(0), HtW(n))
         var m1 := try Model.New(a, 13, 50_000)
         var m2 := try Model.New(a, 13, 50_000)
-        r1 := try Run(a, &sm_orig, inputs[..], mut m1)
-        r2 := try Run(a, &sm, inputs[..], mut m2)
+        r1 := try Run(a, &sm_orig, &inputs, mut m1)
+        r2 := try Run(a, &sm, &inputs, mut m2)
         Assert(r1.kind == OutcomeKind.Returned && RngSame(&r1, &r2))
     }
 }

@@ -155,7 +155,7 @@ AllocCollectionCell(env: mut runtime.Env, temps: &runtime.Temps, out_slot: u64, 
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else {
         _ = runtime.InternalIn(env)
         return false
     }

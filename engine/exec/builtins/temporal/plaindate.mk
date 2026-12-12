@@ -24,7 +24,7 @@ RequireRootedPlainDate(env: mut runtime.Env, t: &runtime.Temps, slot: u64): ?(da
 
 FormatPlainDateWord(env: mut runtime.Env, d: ISODate, cal_mode: TemporalCalendarName): word.Value {
     var buf: [36]u8 = [0; 36]
-    n := FormatPlainDateISO(mut buf[..], d, cal_mode)
+    n := FormatPlainDateISO(mut buf, d, cal_mode)
     return string.NewString(env, buf[0..n])
 }
 
@@ -127,8 +127,8 @@ export TemporalPlainDateProtoMonthGet(env: mut runtime.Env, fp: u64): word.Value
 export TemporalPlainDateProtoMonthCodeGet(env: mut runtime.Env, fp: u64): word.Value {
     d := RequireTemporalPlainDate(env, runtime.ThisArg(&*env, fp)) else { return word.Exc }
     var buf: [3]u8 = [0; 3]
-    _ = FormatMonthCode(mut buf[..], d.date.month)
-    return string.NewString(env, buf[..])
+    _ = FormatMonthCode(mut buf, d.date.month)
+    return string.NewString(env, &buf)
 }
 
 // Temporal 3.3.9 get Temporal.PlainDate.prototype.day

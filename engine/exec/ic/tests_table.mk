@@ -26,7 +26,7 @@ TryAppend(t: &StubTable, head: &atomic.Atomic[u32], case_id: u16, op_count: u8, 
 AppendOne(t: &StubTable, head: &atomic.Atomic[u32], case_id: u16, p0: u64, max_len: u32): i64 {
     ops: [2]u8 = [7, 0]
     ps: [1]u64 = [p0]
-    return TryAppend(t, head, case_id, 1, ops[..], ps[..], max_len)
+    return TryAppend(t, head, case_id, 1, &ops, &ps, max_len)
 }
 
 /// The number of records on `t`'s retired list.
@@ -103,7 +103,7 @@ test "IC side tables: an append publishes the record at the head, linked to the 
     head := atomic.Atomic[u32].New(GenericStub)
     ops: [5]u8 = [1, 0x80, 2, 3, 4]
     ps: [3]u64 = [0x1234, 16, 0xFFFF_FFFF_FFFF_FFFF]
-    first := TryAppend(&t, &head, 9, 2, ops[..], ps[..], 4)
+    first := TryAppend(&t, &head, 9, 2, &ops, &ps, 4)
     Assert(first == i64(FirstStub))
     second := AppendOne(&t, &head, 10, 77, 4)
     Assert(second == i64(FirstStub + 1))
@@ -156,12 +156,12 @@ test "IC side tables: a stub past 03 3.7's limits or with a reserved case id is 
     ops: [1]u8 = [0]
     six: [6]u64 = [1, 2, 3, 4, 5, 6]
     five: [5]u64 = [1, 2, 3, 4, 5]
-    Assert(TryAppend(&t, &head, 1, 33, ops[..], five[..], 4) == GotBadStub)
-    Assert(TryAppend(&t, &head, 1, 1, ops[..], six[..], 4) == GotBadStub)
-    Assert(TryAppend(&t, &head, CaseMegamorphic, 1, ops[..], five[..], 4) == GotBadStub)
-    Assert(TryAppend(&t, &head, CaseGeneric, 1, ops[..], five[..], 4) == GotBadStub)
+    Assert(TryAppend(&t, &head, 1, 33, &ops, &five, 4) == GotBadStub)
+    Assert(TryAppend(&t, &head, 1, 1, &ops, &six, 4) == GotBadStub)
+    Assert(TryAppend(&t, &head, CaseMegamorphic, 1, &ops, &five, 4) == GotBadStub)
+    Assert(TryAppend(&t, &head, CaseGeneric, 1, &ops, &five, 4) == GotBadStub)
     Assert(LoadHead(&head) == GenericStub)
-    Assert(TryAppend(&t, &head, 1, 32, ops[..], five[..], 4) == i64(FirstStub))
+    Assert(TryAppend(&t, &head, 1, 32, &ops, &five, 4) == i64(FirstStub))
     Assert(t.Record(FirstStub).Param(4) == 5)
     _ = t.Release()
 }
@@ -174,8 +174,8 @@ test "IC side tables: a full op pool fails the append, retires the taken record 
     head := atomic.Atomic[u32].New(GenericStub)
     ops: [3]u8 = [1, 2, 3]
     ps: [1]u64 = [9]
-    Assert(TryAppend(&t, &head, 1, 1, ops[..], ps[..], 4) == i64(FirstStub))
-    Assert(TryAppend(&t, &head, 2, 1, ops[..], ps[..], 4) == GotOutOfMemory)
+    Assert(TryAppend(&t, &head, 1, 1, &ops, &ps, 4) == i64(FirstStub))
+    Assert(TryAppend(&t, &head, 2, 1, &ops, &ps, 4) == GotOutOfMemory)
     Assert(LoadHead(&head) == FirstStub)
     Assert(t.RetiredCount() == 1 && IsRetired(&t, FirstStub + 1))
     Assert(t.Release() == 1)

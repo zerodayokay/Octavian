@@ -468,6 +468,8 @@ export view struct ParseUnit {
     export diagnostics: []ParseDiagnostic
     /// Canonical early error, if any.
     export canonical_error: ?ParseDiagnostic
+    /// Optional serialized `"VXTS"` v1 portable TypeScript type summary.
+    export vx_type_summary: []u8
 }
 
 /// The id of the scope that `opener` (`ScopeOpener`) opens, or `none`: a binary search over the

@@ -38,7 +38,7 @@ export RunFirstHeliosWitness(env: mut runtime.Env, alloc: &Alloc, index: u32, at
     }
     callee_final := FirstGlintCallee(env, atom, index) else { return false }
     var no_args: [0]word.Value = []
-    return runtime.Call(env, callee_final, word.Undefined, no_args[..]) == word.BoxInt32(36) &&
+    return runtime.Call(env, callee_final, word.Undefined, &no_args) == word.BoxInt32(36) &&
         env.s.agent_cx.pending == word.Undefined && vm.CodeRegionCount() == 0 && !halo.Flagged(&*env.s.agent_cx)
 }
 
@@ -142,7 +142,7 @@ FirstHeliosExecuteCalls(env: mut runtime.Env, run: mut FirstHeliosScope, atom: u
     callee0 := FirstGlintCallee(env, atom, function) else { return (ok: false, quiescent: true) }
     callee0_idx := word.RefIndex(callee0)
     var no_args: [0]word.Value = []
-    r1_ok := runtime.Call(env, callee0, word.Undefined, no_args[..]) == word.BoxInt32(36)
+    r1_ok := runtime.Call(env, callee0, word.Undefined, &no_args) == word.BoxInt32(36)
     if !FirstGlintWitnessAtBase(&*env) {
         return (ok: false, quiescent: false)
     }
@@ -180,7 +180,7 @@ FirstHeliosExecuteCalls(env: mut runtime.Env, run: mut FirstHeliosScope, atom: u
     }
 
     // Call #2: VALID fast path (Validate must NOT run again).
-    r2_ok := runtime.Call(env, callee1, word.Undefined, no_args[..]) == word.BoxInt32(36)
+    r2_ok := runtime.Call(env, callee1, word.Undefined, &no_args) == word.BoxInt32(36)
     if !FirstGlintWitnessAtBase(&*env) {
         return (ok: false, quiescent: false)
     }
@@ -201,7 +201,7 @@ FirstHeliosExecuteCalls(env: mut runtime.Env, run: mut FirstHeliosScope, atom: u
     // relaxed; synchronous setup before Call #3 on this single active task.
     run.phase.Store(FirstHeliosBroken, atomic.Relaxed)
     callee2 := FirstGlintCallee(env, atom, function) else { return (ok: false, quiescent: true) }
-    r3_ok := runtime.Call(env, callee2, word.Undefined, no_args[..]) == word.BoxInt32(36)
+    r3_ok := runtime.Call(env, callee2, word.Undefined, &no_args) == word.BoxInt32(36)
     if !FirstGlintWitnessAtBase(&*env) {
         return (ok: false, quiescent: false)
     }

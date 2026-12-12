@@ -16,6 +16,11 @@ import oct_object.exotic
 import oct_object.realm
 import oct_object.shape
 
+// Generators, Async Functions, and Async Generators runtime execution (ECMA-262 27.5, 27.6, 27.7; O06 Step 6).
+// Uses `cell.InstanceGenerator` (3 fixed words: `+16` raw magic/kind/state/flags, `+24` FieldKindValue `undefined`,
+// `+32` FieldKindRef32Lo `state_cl` CaptureList cage index + `+36` raw `0`) so all live frame registers & promises
+// stay 100% GC-traced and HV1 V7-clean under moving nursery and evacuating GC.
+
 /// Distinct high-32 magic for real Generator / AsyncFunction / AsyncGenerator cells (vs ShadowRealm & InternalReg).
 const MagicGeneratorHigh: u64 = 0x4F43_474E_0000_0000
 const MagicGeneratorMask: u64 = 0xFFFF_FFFF_0000_0000
@@ -33,9 +38,18 @@ const GenStateAwaitingReturn: u32 = 4
 const GenFlagInitialReturned: u32 = 1
 
 const OffGenHeader: u64 = 16
-const OffGenState: u64 = 24
-const OffGenRefLo: u64 = 32
+const OffGenUnusedVal: u64 = 24
+const OffGenStateRef: u64 = 32
+const OffGenStateHiPad: u64 = 36
 const GenCellBytes: u64 = 40
+
+// Flat 5-element stride per queued request inside `AsyncGenerator`'s internal JS Array (zero internal cells in `Place.Element`).
+const AsyncReqStride: u32 = 5
+const AsyncReqOffMode: u32 = 0
+const AsyncReqOffVal: u32 = 1
+const AsyncReqOffPromise: u32 = 2
+const AsyncReqOffResolve: u32 = 3
+const AsyncReqOffReject: u32 = 4
 
 // Fixed 16-slot state CaptureList indices.
 const GenStateLen: u32 = 16
@@ -94,11 +108,11 @@ SetGenHeader(env: mut Env, t: &Temps, gen_slot: u64, kind: u32, state: u32, flag
 }
 
 GenStateListIdx(env: &Env, gen_idx: u32): ?u32 {
-    v := env.s.bt.CellLoadValue(env.s.c, gen_idx, GenCellBytes, OffGenState)
-    if !word.IsObject(v) {
+    st := env.s.bt.CellLoadRef32(env.s.c, gen_idx, GenCellBytes, OffGenStateRef)
+    if st == 0 {
         return none
     }
-    return some(word.RefIndex(v))
+    return some(st)
 }
 
 GenSlotGet(env: &Env, gen_idx: u32, slot: u32): word.Value {
@@ -111,21 +125,21 @@ GenSlotGet(env: &Env, gen_idx: u32, slot: u32): word.Value {
 // Writes a non-GC raw/immediate word (`Undefined`, boxed i32/f64) into `t[gen_slot]`'s state CaptureList.
 GenSlotSetRaw(env: mut Env, t: &Temps, gen_slot: u64, slot: u32, raw_w: u64): bool {
     var h := HeapOf(mut *env.s)
-    st_w := h.LoadValue(word.RefIndex(t.Load(&*env.vs, gen_slot)), GenCellBytes, OffGenState)
-    if !word.IsObject(st_w) {
+    st := h.LoadU32(word.RefIndex(t.Load(&*env.vs, gen_slot)), GenCellBytes, OffGenStateRef)
+    if st == 0 {
         return false
     }
-    return h.StoreValue(word.RefIndex(st_w), closure.CaptureListBytes(GenStateLen), closure.OffCaptureListWords +% (u64(slot) << 3), raw_w)
+    return h.StoreValue(st, closure.CaptureListBytes(GenStateLen), closure.OffCaptureListWords +% (u64(slot) << 3), raw_w)
 }
 
 // Writes rooted `t[val_slot]` into `t[gen_slot]`'s state CaptureList (100% moving-GC safe).
 GenSlotSetFrom(env: mut Env, t: &Temps, gen_slot: u64, slot: u32, val_slot: u64): bool {
     var h := HeapOf(mut *env.s)
-    st_w := h.LoadValue(word.RefIndex(t.Load(&*env.vs, gen_slot)), GenCellBytes, OffGenState)
-    if !word.IsObject(st_w) {
+    st := h.LoadU32(word.RefIndex(t.Load(&*env.vs, gen_slot)), GenCellBytes, OffGenStateRef)
+    if st == 0 {
         return false
     }
-    return h.StoreValue(word.RefIndex(st_w), closure.CaptureListBytes(GenStateLen), closure.OffCaptureListWords +% (u64(slot) << 3), t.Load(&*env.vs, val_slot))
+    return h.StoreValue(st, closure.CaptureListBytes(GenStateLen), closure.OffCaptureListWords +% (u64(slot) << 3), t.Load(&*env.vs, val_slot))
 }
 
 // Releases a `Temps` reservation and immediately pops generator frame `fp` with zero allocations/collections.
@@ -165,13 +179,13 @@ UnboxU64Num(v: word.Value): u64 {
 
 // Allocates a fresh `InstanceGenerator` cell with a 16-slot `state_cl` CaptureList and optional prototype `proto_w`.
 AllocGeneratorObj(env: mut Env, kind: u32, proto_w: word.Value): word.Value {
-    t := ReserveTopWith(env, [proto_w, word.Undefined, word.Undefined][..]) else {
+    t := ReserveTopWith(env, &[proto_w, word.Undefined, word.Undefined]) else {
         return word.Exc
     }
     defer Release(env, t)
     var init_state: [16]word.Value = [word.Undefined; 16]
     var h1 := HeapOf(mut *env.s)
-    st_idx := closure.NewCaptureList(mut h1, init_state[..]) else err {
+    st_idx := closure.NewCaptureList(mut h1, &init_state) else err {
         return Fault(env, err)
     }
     t.Store(mut *env.vs, 1, word.EncodeObjectUnchecked(st_idx))
@@ -182,12 +196,13 @@ AllocGeneratorObj(env: mut Env, kind: u32, proto_w: word.Value): word.Value {
     }
     rec := env.ss.GetShape(sid)
     var h2 := HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h2, sid, &rec, elements.KindPackedAny, closure.NoSlots[..]) else err {
+    o := closure.NewObjectCell(mut h2, sid, &rec, elements.KindPackedAny, &closure.NoSlots) else err {
         return Fault(env, err)
     }
     if !h2.StoreRaw64(o.idx, o.size, OffGenHeader, PackGenHeader(kind, GenStateExecuting, 0)) ||
-        !h2.InitValue(o.idx, o.size, OffGenState, t.Load(&*env.vs, 1)) ||
-        !h2.StoreRaw64(o.idx, o.size, OffGenRefLo, 0) {
+        !h2.InitValue(o.idx, o.size, OffGenUnusedVal, word.Undefined) ||
+        !h2.StoreRaw32(o.idx, o.size, OffGenStateHiPad, 0) ||
+        !h2.InitRef32(o.idx, o.size, OffGenStateRef, word.RefIndex(t.Load(&*env.vs, 1))) {
         return InternalIn(env)
     }
     t.Store(mut *env.vs, 2, word.EncodeObjectUnchecked(o.idx))
@@ -284,20 +299,17 @@ SaveFrameIntoGen(env: mut Env, fp: u64, t: &Temps, gen_slot: u64, resume_pc: u32
         }
         i = i +% 1
     }
-    // Store saved_idx and frame `this` directly via `h1` (zero allocations since `NewCaptureList`).
-    st_w := h1.LoadValue(word.RefIndex(t.Load(&*env.vs, gen_slot)), GenCellBytes, OffGenState)
-    if !word.IsObject(st_w) {
+    // Store saved_idx immediately via `h1` (zero allocations since `NewCaptureList`), then set remaining state slots via rooted `t[gen_slot]`.
+    st_bytes := closure.CaptureListBytes(GenStateLen)
+    if !h1.StoreValue(h1.LoadU32(word.RefIndex(t.Load(&*env.vs, gen_slot)), GenCellBytes, OffGenStateRef), st_bytes, closure.OffCaptureListWords +% (u64(GenSlotSavedRegs) << 3), word.EncodeObjectUnchecked(saved_idx)) {
         return InternalIn(env)
     }
-    st := word.RefIndex(st_w)
-    st_bytes := closure.CaptureListBytes(GenStateLen)
-    _ = h1.StoreValue(st, st_bytes, closure.OffCaptureListWords +% (u64(GenSlotSavedRegs) << 3), word.EncodeObjectUnchecked(saved_idx))
-    _ = h1.StoreValue(st, st_bytes, closure.OffCaptureListWords +% (u64(GenSlotThis) << 3), env.vs.ReadReg(fp, 0))
-    _ = h1.StoreValue(st, st_bytes, closure.OffCaptureListWords +% (u64(GenSlotFnIndex) << 3), BoxU64Num(u64(fn_idx)))
-    _ = h1.StoreValue(st, st_bytes, closure.OffCaptureListWords +% (u64(GenSlotResumePc) << 3), BoxU64Num(u64(resume_pc)))
-    _ = h1.StoreValue(st, st_bytes, closure.OffCaptureListWords +% (u64(GenSlotSuspendPc) << 3), BoxU64Num(u64(suspend_pc)))
-    _ = h1.StoreValue(st, st_bytes, closure.OffCaptureListWords +% (u64(GenSlotDestReg) << 3), word.BoxInt32(Trunc[i32](dest_reg)))
-    _ = h1.StoreValue(st, st_bytes, closure.OffCaptureListWords +% (u64(GenSlotActiveFp) << 3), word.Undefined)
+    _ = GenSlotSetRaw(env, t, gen_slot, GenSlotThis, env.vs.ReadReg(fp, 0))
+    _ = GenSlotSetRaw(env, t, gen_slot, GenSlotFnIndex, BoxU64Num(u64(fn_idx)))
+    _ = GenSlotSetRaw(env, t, gen_slot, GenSlotResumePc, BoxU64Num(u64(resume_pc)))
+    _ = GenSlotSetRaw(env, t, gen_slot, GenSlotSuspendPc, BoxU64Num(u64(suspend_pc)))
+    _ = GenSlotSetRaw(env, t, gen_slot, GenSlotDestReg, word.BoxInt32(Trunc[i32](dest_reg)))
+    _ = GenSlotSetRaw(env, t, gen_slot, GenSlotActiveFp, word.Undefined)
     return word.Undefined
 }
 
@@ -394,7 +406,7 @@ GenStartAt(env: mut Env, fp: u64, x: &Exited): Resume {
         _ { GenKindAsyncFn }
     }
     // Temps: 0=callee, 1=nt, 2=proto_or_cap_p, 3=cap_res, 4=cap_rej, 5=gen_obj.
-    t := ReserveTopWith(env, [callee, nt, word.Undefined, word.Undefined, word.Undefined, word.Undefined][..]) else {
+    t := ReserveTopWith(env, &[callee, nt, word.Undefined, word.Undefined, word.Undefined, word.Undefined]) else {
         return Resume(fp: fp, pc: x.ins.pc, raise: word.Exc)
     }
     defer Release(env, t)
@@ -434,7 +446,7 @@ GenStartAt(env: mut Env, fp: u64, x: &Exited): Resume {
             t.Store(mut *env.vs, 3, qarr)
             var hq := HeapOf(mut *env.s)
             var qpair: [2]word.Value = [t.Load(&*env.vs, 3), word.BoxInt32(0)]
-            qcl := closure.NewCaptureList(mut hq, qpair[..]) else err {
+            qcl := closure.NewCaptureList(mut hq, &qpair) else err {
                 return Resume(fp: fp, pc: x.ins.pc, raise: Fault(env, err))
             }
             t.Store(mut *env.vs, 3, word.EncodeObjectUnchecked(qcl))
@@ -473,7 +485,7 @@ YieldAt(env: mut Env, fp: u64, x: &Exited): Resume {
         return Resume(fp: fp, pc: x.ins.pc, raise: InternalIn(env))
     }
     init_y := [gen_w, In(&*env, fp, x, 1)]
-    t := ReserveTopWith(env, init_y[..]) else {
+    t := ReserveTopWith(env, &init_y) else {
         return Resume(fp: fp, pc: x.ins.pc, raise: word.Exc)
     }
 
@@ -500,7 +512,7 @@ YieldAt(env: mut Env, fp: u64, x: &Exited): Resume {
     }
     // Re-root across post-pop allocations (`CreateIterResultObject` / `AsyncGenResolveNext`).
     init_y2 := [gen_saved, val_saved]
-    t2 := ReserveTopWith(env, init_y2[..]) else {
+    t2 := ReserveTopWith(env, &init_y2) else {
         return Resume(fp: SuspendReturnFp, pc: 0, raise: word.Exc)
     }
     defer Release(env, t2)
@@ -543,7 +555,7 @@ AwaitAt(env: mut Env, fp: u64, x: &Exited): Resume {
         // Lazily allocate an AsyncFn state object for top-level `await` in an ES Module frame.
         // Temps: 0=awaited, 1=cap_p, 2=cap_r, 3=cap_j, 4=g, 5=scratch.
         init_ti := [In(&*env, fp, x, 1), PromiseConstructorOf(&*env), word.Undefined, word.Undefined, word.Undefined, word.Undefined]
-        t_init := ReserveTopWith(env, init_ti[..]) else {
+        t_init := ReserveTopWith(env, &init_ti) else {
             return Resume(fp: fp, pc: x.ins.pc, raise: word.Exc)
         }
         defer Release(env, t_init)
@@ -569,7 +581,7 @@ AwaitAt(env: mut Env, fp: u64, x: &Exited): Resume {
     }
 
     init_aw := [gen_w, In(&*env, fp, x, 1)]
-    t := ReserveTopWith(env, init_aw[..]) else {
+    t := ReserveTopWith(env, &init_aw) else {
         return Resume(fp: fp, pc: x.ins.pc, raise: word.Exc)
     }
     sv := SaveFrameIntoGen(env, fp, &t, 0, x.next, x.ins.pc, dest_reg)
@@ -598,7 +610,7 @@ AwaitAt(env: mut Env, fp: u64, x: &Exited): Resume {
     // Re-root on caller's stack across PromiseResolve + PerformPromiseThen.
     // Temps: 0=gen, 1=p_ctor/promise, 2=cap_r, 3=cap_j, 4=awaited_val, 5=on_fulfill, 6=on_reject, 7=u0, 8=u1, 9=u2.
     init_t2 := [gen_saved, PromiseConstructorOf(&*env), word.Undefined, word.Undefined, val_saved, word.Undefined, word.Undefined, word.Undefined, word.Undefined, word.Undefined]
-    t2 := ReserveTopWith(env, init_t2[..]) else {
+    t2 := ReserveTopWith(env, &init_t2) else {
         return Resume(fp: SuspendReturnFp, pc: 0, raise: word.Exc)
     }
     defer Release(env, t2)
@@ -652,7 +664,7 @@ AsyncFinishAt(env: mut Env, fp: u64, x: &Exited, is_throw: bool): Resume {
         return Resume(fp: fp, pc: x.ins.pc, raise: InternalIn(env))
     }
     init_af0 := [gen_w, In(&*env, fp, x, 0)]
-    t0 := ReserveTopWith(env, init_af0[..]) else {
+    t0 := ReserveTopWith(env, &init_af0) else {
         return Resume(fp: fp, pc: x.ins.pc, raise: word.Exc)
     }
     hdr := GenHeaderOf(&*env, word.RefIndex(t0.Load(&*env.vs, 0)))
@@ -667,7 +679,7 @@ AsyncFinishAt(env: mut Env, fp: u64, x: &Exited, is_throw: bool): Resume {
     ReleaseAndPopGenFrame(mut *env.s.agent_cx, mut *env.vs, t0, fp)
 
     init_af := [gen_saved, val_saved]
-    t := ReserveTopWith(env, init_af[..]) else {
+    t := ReserveTopWith(env, &init_af) else {
         return Resume(fp: SuspendReturnFp, pc: 0, raise: word.Exc)
     }
     defer Release(env, t)
@@ -719,7 +731,7 @@ AsyncResumeNative(env: mut Env, fp: u64, is_reject: bool): word.Value {
         return word.Undefined
     }
     init_ar := [gen_w, arg]
-    t := ReserveTopWith(env, init_ar[..]) else {
+    t := ReserveTopWith(env, &init_ar) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -788,7 +800,7 @@ GenProtoMethodNative(env: mut Env, fp: u64, mode: i32): word.Value {
         return ThrowIn(env, ErrorKind.TypeError, "Method Generator.prototype method called on incompatible receiver")
     }
     init_gp := [this_v, arg]
-    t := ReserveTopWith(env, init_gp[..]) else {
+    t := ReserveTopWith(env, &init_gp) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -855,24 +867,39 @@ GenProtoMethodNative(env: mut Env, fp: u64, mode: i32): word.Value {
 
 // --- AsyncGenerator Request Queue & Resume Pump (ECMA-262 27.6.3) ---
 
-// Appends a 5-slot request `[mode_i32, val, promise, resolve, reject]` onto `gen`'s queue.
-AsyncGenEnqueue(env: mut Env, t: &Temps, gen_slot: u64, mode: i32, val_slot: u64, cap_base: u64): word.Value {
+const AsyncGenMaxQueueSlots: u32 = 5_000_000
+
+AsyncGenRollbackQueue(env: mut Env, rt_t: &Temps) {
     var h := HeapOf(mut *env.s)
-    var req_items: [5]word.Value = [
-        word.BoxInt32(mode),
-        t.Load(&*env.vs, val_slot),
-        t.Load(&*env.vs, cap_base),
-        t.Load(&*env.vs, cap_base +% 1),
-        t.Load(&*env.vs, cap_base +% 2),
-    ]
-    req_cl := closure.NewCaptureList(mut h, req_items[..]) else err {
+    arr_idx := word.RefIndex(rt_t.Load(&*env.vs, 0))
+    base_len := Trunc[u32](UnboxU64Num(rt_t.Load(&*env.vs, 1)))
+    _ = exotic.ArraySetLength(mut h, arr_idx, base_len, none, true, 0) else {}
+}
+
+AsyncGenAppendSlot(env: mut Env, rt_t: &Temps, src_t: &Temps, src_slot: u64): word.Value {
+    var h := HeapOf(mut *env.s)
+    arr_idx := word.RefIndex(rt_t.Load(&*env.vs, 0))
+    _ = exotic.ArraySetIndex(mut h, arr_idx, elements.ArrayLength(&h, arr_idx), src_t.Load(&*env.vs, src_slot), true) else err {
+        AsyncGenRollbackQueue(env, rt_t)
         return Fault(env, err)
     }
-    init_rt := [word.EncodeObjectUnchecked(req_cl), word.Undefined]
-    rt_t := ReserveTopWith(env, init_rt[..]) else {
-        return word.Exc
+    return word.Undefined
+}
+
+AsyncGenAppendI32(env: mut Env, rt_t: &Temps, n: i32): word.Value {
+    var h := HeapOf(mut *env.s)
+    arr_idx := word.RefIndex(rt_t.Load(&*env.vs, 0))
+    _ = exotic.ArraySetIndex(mut h, arr_idx, elements.ArrayLength(&h, arr_idx), word.BoxInt32(n), true) else err {
+        AsyncGenRollbackQueue(env, rt_t)
+        return Fault(env, err)
     }
-    defer Release(env, rt_t)
+    return word.Undefined
+}
+
+// Appends a 5-element request `[mode_i32, val, promise, resolve, reject]` flat onto `gen`'s queue array
+// (zero internal `CaptureList` cells inside JS Array `Place.Element`, HV1 V7-clean).
+// Rolls back `qarr.length` to `base_len` on any write failure so `qarr.length % 5 == 0` is strictly preserved (B-5).
+AsyncGenEnqueue(env: mut Env, t: &Temps, gen_slot: u64, mode: i32, val_slot: u64, cap_base: u64): word.Value {
     qcl_w := GenSlotGet(&*env, word.RefIndex(t.Load(&*env.vs, gen_slot)), GenSlotAsyncQueue)
     if !word.IsObject(qcl_w) {
         return InternalIn(env)
@@ -881,80 +908,116 @@ AsyncGenEnqueue(env: mut Env, t: &Temps, gen_slot: u64, mode: i32, val_slot: u64
     if !word.IsObject(qarr_w) {
         return InternalIn(env)
     }
-    rt_t.Store(mut *env.vs, 1, qarr_w)
-    qa := rt_t.Load(&*env.vs, 1)
-    qlen := ArrayLenIn(env, word.RefIndex(qa))
-    var h2 := HeapOf(mut *env.s)
-    _ = exotic.ArraySetIndex(mut h2, word.RefIndex(rt_t.Load(&*env.vs, 1)), qlen, rt_t.Load(&*env.vs, 0), true) else err {
-        return Fault(env, err)
+    // Temps: 0=qarr, 1=boxed base_len for rollback.
+    init_rt := [qarr_w, word.Undefined]
+    rt_t := ReserveTopWith(env, &init_rt) else {
+        return word.Exc
     }
-    return word.Undefined
+    defer Release(env, rt_t)
+    var h_init := HeapOf(mut *env.s)
+    base_len := elements.ArrayLength(&h_init, word.RefIndex(rt_t.Load(&*env.vs, 0)))
+    if base_len > AsyncGenMaxQueueSlots -% AsyncReqStride {
+        return Fault(env, OutOfMemory)
+    }
+    rt_t.Store(mut *env.vs, 1, BoxU64Num(u64(base_len)))
+    r0 := AsyncGenAppendI32(env, &rt_t, mode)
+    if word.IsSentinel(r0) { return r0 }
+    r1 := AsyncGenAppendSlot(env, &rt_t, t, val_slot)
+    if word.IsSentinel(r1) { return r1 }
+    r2 := AsyncGenAppendSlot(env, &rt_t, t, cap_base)
+    if word.IsSentinel(r2) { return r2 }
+    r3 := AsyncGenAppendSlot(env, &rt_t, t, cap_base +% 1)
+    if word.IsSentinel(r3) { return r3 }
+    return AsyncGenAppendSlot(env, &rt_t, t, cap_base +% 2)
 }
 
-// Peeks head request (or `word.Undefined` when queue is empty); if `pop` is true, advances `head` and clears slot.
-AsyncGenPeekOrPop(env: mut Env, gen_idx: u32, pop: bool): word.Value {
+// Advances queue head by `AsyncReqStride`, or resets `head = 0` and truncates `qarr` to length `0` when drained (B-5).
+AsyncGenAdvanceOrCompactHead(env: mut Env, pt: &Temps) {
+    var h := HeapOf(mut *env.s)
+    qlen := elements.ArrayLength(&h, word.RefIndex(pt.Load(&*env.vs, 1)))
+    cur_head := Cast[u32](word.UnboxInt32(pt.Load(&*env.vs, 2)))
+    next_head := cur_head +% AsyncReqStride
+    if next_head < qlen {
+        _ = h.StoreValue(word.RefIndex(pt.Load(&*env.vs, 0)), closure.CaptureListBytes(2), closure.OffCaptureListWords +% 8, word.BoxInt32(Cast[i32](next_head)))
+        return
+    }
+    _ = h.StoreValue(word.RefIndex(pt.Load(&*env.vs, 0)), closure.CaptureListBytes(2), closure.OffCaptureListWords +% 8, word.BoxInt32(0))
+    _ = exotic.ArraySetLength(mut h, word.RefIndex(pt.Load(&*env.vs, 1)), 0, none, true, 0) else {}
+}
+
+// Peeks head 5-slot request into `dst[dst_base..dst_base+5]` (returns false if empty); if `pop` is true, clears slots and advances/compacts queue.
+AsyncGenPeekOrPopInto(env: mut Env, gen_idx: u32, pop: bool, dst: &Temps, dst_base: u64): bool {
     qcl_w := GenSlotGet(&*env, gen_idx, GenSlotAsyncQueue)
     if !word.IsObject(qcl_w) {
-        return word.Undefined
+        return false
     }
     qcl_idx := word.RefIndex(qcl_w)
     qarr_w := CaptureListAtIn(&*env, qcl_idx, 2, 0)
     hi_w := CaptureListAtIn(&*env, qcl_idx, 2, 1)
     head_i := word.UnboxInt32(hi_w)
     if !word.IsObject(qarr_w) || head_i < 0 {
-        return word.Undefined
+        return false
     }
-    init_pk := [qcl_w, qarr_w, word.Undefined]
-    pt := ReserveTopWith(env, init_pk[..]) else {
-        return word.Undefined
+    // Temps: 0=qcl, 1=qarr, 2=boxed head_i (kept rooted so CS38 sees zero raw ints across mut Env/Heap calls).
+    init_pk := [qcl_w, qarr_w, hi_w]
+    pt := ReserveTopWith(env, &init_pk) else {
+        return false
     }
     defer Release(env, pt)
-    head := Cast[u32](head_i)
-    qlen := ArrayLenIn(env, word.RefIndex(pt.Load(&*env.vs, 1)))
-    if head >= qlen {
-        return word.Undefined
+    if Cast[u32](word.UnboxInt32(pt.Load(&*env.vs, 2))) +% AsyncReqStride > ArrayLenIn(env, word.RefIndex(pt.Load(&*env.vs, 1))) {
+        return false
     }
-    req := ReadArrayElemIn(env, word.RefIndex(pt.Load(&*env.vs, 1)), head)
-    pt.Store(mut *env.vs, 2, req)
+    var k: u32 = 0
+    for k < AsyncReqStride {
+        idx := Cast[u32](word.UnboxInt32(pt.Load(&*env.vs, 2))) +% k
+        v := ReadArrayElemIn(env, word.RefIndex(pt.Load(&*env.vs, 1)), idx)
+        dst.Store(mut *env.vs, dst_base +% u64(k), v)
+        k = k +% 1
+    }
     if pop {
-        var h := HeapOf(mut *env.s)
-        _ = exotic.ArraySetIndex(mut h, word.RefIndex(pt.Load(&*env.vs, 1)), head, word.Undefined, false) else {
-            false
+        var j: u32 = 0
+        for j < AsyncReqStride {
+            var h := HeapOf(mut *env.s)
+            idx := Cast[u32](word.UnboxInt32(pt.Load(&*env.vs, 2))) +% j
+            _ = exotic.ArraySetIndex(mut h, word.RefIndex(pt.Load(&*env.vs, 1)), idx, word.Undefined, false) else {
+                false
+            }
+            j = j +% 1
         }
-        _ = h.StoreValue(word.RefIndex(pt.Load(&*env.vs, 0)), closure.CaptureListBytes(2), closure.OffCaptureListWords +% 8, word.BoxInt32(head_i + 1))
+        AsyncGenAdvanceOrCompactHead(env, &pt)
     }
-    return pt.Load(&*env.vs, 2)
+    return true
 }
 
 AsyncGenResolveHead(env: mut Env, t: &Temps, gen_slot: u64, val_slot: u64, done: bool): word.Value {
-    req := AsyncGenPeekOrPop(env, word.RefIndex(t.Load(&*env.vs, gen_slot)), true)
-    if !word.IsObject(req) {
-        return word.Undefined
-    }
-    init_rh := [req, word.Undefined]
-    rt_t := ReserveTopWith(env, init_rh[..]) else {
+    // Temps: 0..4 = popped request [mode, val, promise, resolve, reject], 5 = iter_result.
+    rt_t := ReserveTop(env, 6) else {
         return word.Exc
     }
     defer Release(env, rt_t)
+    if !AsyncGenPeekOrPopInto(env, word.RefIndex(t.Load(&*env.vs, gen_slot)), true, &rt_t, 0) {
+        return word.Undefined
+    }
     ir := CreateIterResultObject(env, t.Load(&*env.vs, val_slot), done)
     if word.IsSentinel(ir) {
         return ir
     }
-    rt_t.Store(mut *env.vs, 1, ir)
-    ridx := word.RefIndex(rt_t.Load(&*env.vs, 0))
-    p := CaptureListAtIn(&*env, ridx, 5, 2)
-    res_fn := CaptureListAtIn(&*env, ridx, 5, 3)
-    return SettleCapability(env, p, res_fn, false, rt_t.Load(&*env.vs, 1))
+    rt_t.Store(mut *env.vs, 5, ir)
+    p := rt_t.Load(&*env.vs, u64(AsyncReqOffPromise))
+    res_fn := rt_t.Load(&*env.vs, u64(AsyncReqOffResolve))
+    return SettleCapability(env, p, res_fn, false, rt_t.Load(&*env.vs, 5))
 }
 
 AsyncGenRejectHead(env: mut Env, t: &Temps, gen_slot: u64, err_slot: u64): word.Value {
-    req := AsyncGenPeekOrPop(env, word.RefIndex(t.Load(&*env.vs, gen_slot)), true)
-    if !word.IsObject(req) {
+    rt_t := ReserveTop(env, 5) else {
+        return word.Exc
+    }
+    defer Release(env, rt_t)
+    if !AsyncGenPeekOrPopInto(env, word.RefIndex(t.Load(&*env.vs, gen_slot)), true, &rt_t, 0) {
         return word.Undefined
     }
-    ridx := word.RefIndex(req)
-    p := CaptureListAtIn(&*env, ridx, 5, 2)
-    rej_fn := CaptureListAtIn(&*env, ridx, 5, 4)
+    p := rt_t.Load(&*env.vs, u64(AsyncReqOffPromise))
+    rej_fn := rt_t.Load(&*env.vs, u64(AsyncReqOffReject))
     return SettleCapability(env, p, rej_fn, true, t.Load(&*env.vs, err_slot))
 }
 
@@ -964,7 +1027,7 @@ AsyncGenProtoMethodNative(env: mut Env, fp: u64, mode: i32): word.Value {
     arg := Arg(&*env, fp, 0)
     // Temps: 0=this, 1=arg, 2=cap_p, 3=cap_res, 4=cap_rej.
     init_agp := [this_v, arg, PromiseConstructorOf(&*env), word.Undefined, word.Undefined]
-    t := ReserveTopWith(env, init_agp[..]) else {
+    t := ReserveTopWith(env, &init_agp) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -999,8 +1062,9 @@ AsyncGenProtoMethodNative(env: mut Env, fp: u64, mode: i32): word.Value {
 
 // ECMA-262 27.6.3.6 AsyncGeneratorResumeNext: drains queued requests one at a time.
 AsyncGenResumeNext(env: mut Env, gen_w: word.Value): word.Value {
-    init_rn := [gen_w, word.Undefined, word.Undefined]
-    t := ReserveTopWith(env, init_rn[..]) else {
+    // Temps: 0=gen, 1=unused, 2=val, 3..7=peeked request [mode, val, promise, resolve, reject].
+    init_rn := [gen_w, word.Undefined, word.Undefined, word.Undefined, word.Undefined, word.Undefined, word.Undefined, word.Undefined]
+    t := ReserveTopWith(env, &init_rn) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -1011,24 +1075,18 @@ AsyncGenResumeNext(env: mut Env, gen_w: word.Value): word.Value {
         if state == GenStateExecuting || state == GenStateAwaitingReturn {
             return word.Undefined
         }
-        req := AsyncGenPeekOrPop(env, word.RefIndex(t.Load(&*env.vs, 0)), false)
-        if !word.IsObject(req) {
+        if !AsyncGenPeekOrPopInto(env, word.RefIndex(t.Load(&*env.vs, 0)), false, &t, 3) {
             return word.Undefined
         }
-        t.Store(mut *env.vs, 1, req)
-        ridx := word.RefIndex(t.Load(&*env.vs, 1))
-        mode_w := CaptureListAtIn(&*env, ridx, 5, 0)
-        mode := word.UnboxInt32(mode_w)
-        val := CaptureListAtIn(&*env, ridx, 5, 1)
-        t.Store(mut *env.vs, 2, val)
+        t.Store(mut *env.vs, 2, t.Load(&*env.vs, 3 +% u64(AsyncReqOffVal)))
 
-        if state == GenStateSuspendedStart && mode != lumen.ResumeNext {
+        if state == GenStateSuspendedStart && word.UnboxInt32(t.Load(&*env.vs, 3 +% u64(AsyncReqOffMode))) != lumen.ResumeNext {
             _ = SetGenHeader(env, &t, 0, GenKindAsyncGen, GenStateCompleted, flags)
             _ = GenSlotSetRaw(env, &t, 0, GenSlotSavedRegs, word.Undefined)
             state = GenStateCompleted
         }
         if state == GenStateCompleted {
-            if mode == lumen.ResumeNext {
+            if word.UnboxInt32(t.Load(&*env.vs, 3 +% u64(AsyncReqOffMode))) == lumen.ResumeNext {
                 t.Store(mut *env.vs, 2, word.Undefined)
                 r := AsyncGenResolveHead(env, &t, 0, 2, true)
                 if word.IsSentinel(r) {
@@ -1036,7 +1094,7 @@ AsyncGenResumeNext(env: mut Env, gen_w: word.Value): word.Value {
                 }
                 continue
             }
-            if mode == lumen.ResumeThrow {
+            if word.UnboxInt32(t.Load(&*env.vs, 3 +% u64(AsyncReqOffMode))) == lumen.ResumeThrow {
                 r := AsyncGenRejectHead(env, &t, 0, 2)
                 if word.IsSentinel(r) {
                     return r
@@ -1048,7 +1106,7 @@ AsyncGenResumeNext(env: mut Env, gen_w: word.Value): word.Value {
         }
 
         // SuspendedStart (with Next) or SuspendedYield (with any mode): resume generator body!
-        _ = GenSlotSetRaw(env, &t, 0, GenSlotResumeMode, word.BoxInt32(mode))
+        _ = GenSlotSetRaw(env, &t, 0, GenSlotResumeMode, t.Load(&*env.vs, 3 +% u64(AsyncReqOffMode)))
         _ = GenSlotSetFrom(env, &t, 0, GenSlotResumeVal, 2)
         _ = SetGenHeader(env, &t, 0, GenKindAsyncGen, GenStateExecuting, flags)
 
@@ -1081,7 +1139,7 @@ AsyncGenAwaitReturn(env: mut Env, t: &Temps, gen_slot: u64, val_slot: u64): word
     _ = SetGenHeader(env, t, gen_slot, GenKindAsyncGen, GenStateAwaitingReturn, flags)
     // Temps: 0=gen, 1=p_ctor/promise, 2=on_f, 3=on_r, 4=val, 5=u0, 6=u1, 7=u2.
     init_at := [t.Load(&*env.vs, gen_slot), PromiseConstructorOf(&*env), word.Undefined, word.Undefined, t.Load(&*env.vs, val_slot), word.Undefined, word.Undefined, word.Undefined]
-    at := ReserveTopWith(env, init_at[..]) else {
+    at := ReserveTopWith(env, &init_at) else {
         return word.Exc
     }
     defer Release(env, at)
@@ -1122,7 +1180,7 @@ AsyncGenAwaitReturnSettleNative(env: mut Env, fp: u64, is_reject: bool): word.Va
         return word.Undefined
     }
     init_as := [gen_w, arg]
-    t := ReserveTopWith(env, init_as[..]) else {
+    t := ReserveTopWith(env, &init_as) else {
         return word.Exc
     }
     defer Release(env, t)

@@ -113,7 +113,7 @@ EnvOnHeap(input: []u8, a: &Arena, s: mut string.StrHeap, henv: &string.HeapEnv, 
         fail vm.Unsupported
     }
     fns := TestNatives
-    natives := try RegisterNatives(mut ct, fns[..])
+    natives := try RegisterNatives(mut ct, &fns)
     // The test Lumen function follows the natives: TestRayIndex (tests_calls.mk).
     test_fn := PublishTestFn(mut ct, &cap, &ss_store, a) else { 0 }
     run.ck.That(test_fn == TestRayIndex)
@@ -200,7 +200,7 @@ NewPlain(env: mut Env, proto: u64): string.HeapError!u32 {
     sid := try PlainRoot(env, proto)
     rec := env.ss.GetShape(sid)
     var h := HeapOf(mut *env.s)
-    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..])
+    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots)
     return o.idx
 }
 

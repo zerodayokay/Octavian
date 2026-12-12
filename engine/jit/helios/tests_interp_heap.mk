@@ -20,7 +20,7 @@ HtStartBlock(a: &Arena): layout.CompileError!HtOneBlock from a {
     b := try g.AddBlock()
     p0 := try HtArg(mut g, b, 0)
     p1 := try HtArg(mut g, b, 1)
-    obj := try g.Add(b, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [p0][..])
+    obj := try g.Add(b, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, &[p0])
     return HtOneBlock(g: g, b: b, obj: obj, val: p1)
 }
 
@@ -37,19 +37,19 @@ HtFinish(a: &Arena, t: mut HtOneBlock, v: helios_ir.NodeId, seed: u64): layout.C
     _ = try t.g.SetReturn(t.b, v)
     var m := try Model.New(a, seed, 1000)
     ins := HtInputs(HtObj(9), HtW(5))
-    return try Run(a, &t.g, ins[..], mut m)
+    return try Run(a, &t.g, &ins, mut m)
 }
 
 // Stores p1 to a field of p0, makes a call writing `call_locs` (none when `with_call` is false), and reloads it.
 HtFieldThroughCall(a: &Arena, with_call: bool, call_locs: helios_ir.LocSet, seed: u64): layout.CompileError!Outcome from a {
     var t := try HtStartBlock(a)
     field := helios_ir.LocSet.Field(1, 16)
-    st := try t.g.AddImm(t.b, helios_ir.Op.StoreField, helios_ir.Rep.None, 16, [t.obj, t.val][..])
+    st := try t.g.AddImm(t.b, helios_ir.Op.StoreField, helios_ir.Rep.None, 16, &[t.obj, t.val])
     try t.g.SetLocs(st, field)
     if with_call {
-        _ = try HtAddCall(mut t.g, t.b, helios_ir.Op.CallRuntime, call_locs, [t.val][..])
+        _ = try HtAddCall(mut t.g, t.b, helios_ir.Op.CallRuntime, call_locs, &[t.val])
     }
-    ld := try t.g.AddImm(t.b, helios_ir.Op.LoadField, helios_ir.Rep.Tagged, 16, [t.obj][..])
+    ld := try t.g.AddImm(t.b, helios_ir.Op.LoadField, helios_ir.Rep.Tagged, 16, &[t.obj])
     try t.g.SetLocs(ld, field)
     return try HtFinish(a, mut t, ld, seed)
 }
@@ -83,7 +83,7 @@ test "L7-31 interpreter: every call op returns the model's value for its ordinal
     for i, op in ops {
         var t := try HtStartBlock(&arena)
         p0 := t.g.Input(t.obj, 0)
-        c := try HtAddCall(mut t.g, t.b, op, helios_ir.LocSet.Unknown(), [p0, p0, t.val][..])
+        c := try HtAddCall(mut t.g, t.b, op, helios_ir.LocSet.Unknown(), &[p0, p0, t.val])
         o := try HtFinish(&arena, mut t, c, 7)
         Assert(o.kind == OutcomeKind.Returned)
         first[i] = o.value
@@ -95,11 +95,11 @@ test "L7-31 interpreter: every call op returns the model's value for its ordinal
     // Poll writes its set like a call: a field reloaded after it is unconstrained.
     var t := try HtStartBlock(&arena)
     field := helios_ir.LocSet.Field(1, 16)
-    st := try t.g.AddImm(t.b, helios_ir.Op.StoreField, helios_ir.Rep.None, 16, [t.obj, t.val][..])
+    st := try t.g.AddImm(t.b, helios_ir.Op.StoreField, helios_ir.Rep.None, 16, &[t.obj, t.val])
     try t.g.SetLocs(st, field)
     poll := try t.g.Add(t.b, helios_ir.Op.Poll, helios_ir.Rep.None, helios_ir.NoInputs)
     try t.g.SetLocs(poll, field)
-    ld := try t.g.AddImm(t.b, helios_ir.Op.LoadField, helios_ir.Rep.Tagged, 16, [t.obj][..])
+    ld := try t.g.AddImm(t.b, helios_ir.Op.LoadField, helios_ir.Rep.Tagged, 16, &[t.obj])
     try t.g.SetLocs(ld, field)
     o := try HtFinish(&arena, mut t, ld, 7)
     Assert(o.kind == OutcomeKind.Returned && o.value != HtW(5))
@@ -110,7 +110,7 @@ test "L7-31 interpreter: every call op returns the model's value for its ordinal
 HtStoreLoad(a: &Arena, store: helios_ir.Op, load: helios_ir.Op, imm: u64, locs: helios_ir.LocSet): layout.CompileError!Outcome from a {
     var t := try HtStartBlock(a)
     b := t.b
-    i := try t.g.Add(b, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, [t.val][..])
+    i := try t.g.Add(b, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, &[t.val])
     var sins: [3]helios_ir.NodeId = [t.val, t.val, t.val]
     var lins: [2]helios_ir.NodeId = [t.obj, t.obj]
     var ns := 1
@@ -121,14 +121,14 @@ HtStoreLoad(a: &Arena, store: helios_ir.Op, load: helios_ir.Op, imm: u64, locs: 
         ns = 3
         nl = 2
     } else if store == helios_ir.Op.StoreTypedArray {
-        w := try t.g.Add(b, helios_ir.Op.Index32ToWord64, helios_ir.Rep.Word64, [t.obj][..])
-        iw := try t.g.Add(b, helios_ir.Op.Int32ToWord64, helios_ir.Rep.Word64, [i][..])
+        w := try t.g.Add(b, helios_ir.Op.Index32ToWord64, helios_ir.Rep.Word64, &[t.obj])
+        iw := try t.g.Add(b, helios_ir.Op.Int32ToWord64, helios_ir.Rep.Word64, &[i])
         sins = [w, iw, t.val]
         lins = [w, iw]
         ns = 3
         nl = 2
     } else if store == helios_ir.Op.StoreRaw {
-        addr := try t.g.Add(b, helios_ir.Op.DecodeIndex, helios_ir.Rep.Addr, [t.obj][..])
+        addr := try t.g.Add(b, helios_ir.Op.DecodeIndex, helios_ir.Rep.Addr, &[t.obj])
         sins = [addr, t.val, t.val]
         lins = [addr, addr]
         ns = 2
@@ -160,15 +160,15 @@ test "L7-31 interpreter: a NaN stored to typed-array memory is canonical (J6); a
     defer arena.Free()
     var t := try HtStartBlock(&arena)
     b := t.b
-    w := try t.g.Add(b, helios_ir.Op.Index32ToWord64, helios_ir.Rep.Word64, [t.obj][..])
+    w := try t.g.Add(b, helios_ir.Op.Index32ToWord64, helios_ir.Rep.Word64, &[t.obj])
     // A NaN with a payload, stored as a double, reloads as the canonical NaN.
     nan := try t.g.AddImm(b, helios_ir.Op.ConstFloat64, helios_ir.Rep.Float64, 0x7FF8_0000_0000_1234, helios_ir.NoInputs)
-    st := try t.g.AddImm(b, helios_ir.Op.StoreTypedArray, helios_ir.Rep.None, 21, [w, w, nan][..])
+    st := try t.g.AddImm(b, helios_ir.Op.StoreTypedArray, helios_ir.Rep.None, 21, &[w, w, nan])
     try t.g.SetLocs(st, helios_ir.LocSet.Elements(21))
-    ld := try t.g.AddImm(b, helios_ir.Op.LoadTypedArray, helios_ir.Rep.Word64, 21, [w, w][..])
+    ld := try t.g.AddImm(b, helios_ir.Op.LoadTypedArray, helios_ir.Rep.Word64, 21, &[w, w])
     try t.g.SetLocs(ld, helios_ir.LocSet.Elements(21))
     same := try t.g.Add(b, helios_ir.Op.Word64Eq, helios_ir.Rep.Bit, [ld, try t.g.AddImm(b, helios_ir.Op.ConstWord64, helios_ir.Rep.Word64, word.CanonicalNaN, helios_ir.NoInputs)][..])
-    r := try t.g.Add(b, helios_ir.Op.BoxBit, helios_ir.Rep.Tagged, [same][..])
+    r := try t.g.Add(b, helios_ir.Op.BoxBit, helios_ir.Rep.Tagged, &[same])
     o := try HtFinish(&arena, mut t, r, 7)
     Assert(o.kind == OutcomeKind.Returned && o.value == word.True)
     // An Atomic node, whatever its set says, is a seq-cst write of every typed-array class: a typed
@@ -176,16 +176,16 @@ test "L7-31 interpreter: a NaN stored to typed-array memory is canonical (J6); a
     // unconstrained and the same under one seed.
     for with_atomic in [false, true] {
         var u := try HtStartBlock(&arena)
-        uw := try u.g.Add(u.b, helios_ir.Op.Index32ToWord64, helios_ir.Rep.Word64, [u.obj][..])
+        uw := try u.g.Add(u.b, helios_ir.Op.Index32ToWord64, helios_ir.Rep.Word64, &[u.obj])
         five := try u.g.AddImm(u.b, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 5, helios_ir.NoInputs)
-        st2 := try u.g.AddImm(u.b, helios_ir.Op.StoreTypedArray, helios_ir.Rep.None, 17, [uw, uw, five][..])
+        st2 := try u.g.AddImm(u.b, helios_ir.Op.StoreTypedArray, helios_ir.Rep.None, 17, &[uw, uw, five])
         try u.g.SetLocs(st2, helios_ir.LocSet.Elements(17))
         if with_atomic {
             one := try u.g.AddImm(u.b, helios_ir.Op.ConstWord64, helios_ir.Rep.Word64, 1, helios_ir.NoInputs)
-            at := try u.g.AddImm(u.b, helios_ir.Op.Atomic, helios_ir.Rep.Word64, 0, [uw, uw, one][..])
+            at := try u.g.AddImm(u.b, helios_ir.Op.Atomic, helios_ir.Rep.Word64, 0, &[uw, uw, one])
             try u.g.SetLocs(at, helios_ir.LocSet.Empty())
         }
-        ld2 := try u.g.AddImm(u.b, helios_ir.Op.LoadTypedArray, helios_ir.Rep.Tagged, 17, [uw, uw][..])
+        ld2 := try u.g.AddImm(u.b, helios_ir.Op.LoadTypedArray, helios_ir.Rep.Tagged, 17, &[uw, uw])
         try u.g.SetLocs(ld2, helios_ir.LocSet.Elements(17))
         q := try HtFinish(&arena, mut u, ld2, 7)
         Assert(q.kind == OutcomeKind.Returned && (q.value == HtW(5)) == !with_atomic)
@@ -198,31 +198,31 @@ test "L7-31 interpreter: strings are immutable across calls; intrinsics and OSR 
     var t := try HtStartBlock(&arena)
     b := t.b
     i := try t.g.AddImm(b, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 2, helios_ir.NoInputs)
-    len1 := try t.g.Add(b, helios_ir.Op.StringLength, helios_ir.Rep.Int32, [t.obj][..])
+    len1 := try t.g.Add(b, helios_ir.Op.StringLength, helios_ir.Rep.Int32, &[t.obj])
     try t.g.SetLocs(len1, helios_ir.LocSet.Empty())
-    cu1 := try t.g.Add(b, helios_ir.Op.StringCodeUnit, helios_ir.Rep.Int32, [t.obj, i][..])
+    cu1 := try t.g.Add(b, helios_ir.Op.StringCodeUnit, helios_ir.Rep.Int32, &[t.obj, i])
     try t.g.SetLocs(cu1, helios_ir.LocSet.Empty())
     _ = try HtAddCall(mut t.g, b, helios_ir.Op.CallRuntime, helios_ir.LocSet.Unknown(), helios_ir.NoInputs)
-    len2 := try t.g.Add(b, helios_ir.Op.StringLength, helios_ir.Rep.Int32, [t.obj][..])
+    len2 := try t.g.Add(b, helios_ir.Op.StringLength, helios_ir.Rep.Int32, &[t.obj])
     try t.g.SetLocs(len2, helios_ir.LocSet.Empty())
-    cu2 := try t.g.Add(b, helios_ir.Op.StringCodeUnit, helios_ir.Rep.Int32, [t.obj, i][..])
+    cu2 := try t.g.Add(b, helios_ir.Op.StringCodeUnit, helios_ir.Rep.Int32, &[t.obj, i])
     try t.g.SetLocs(cu2, helios_ir.LocSet.Empty())
-    same := try t.g.Add(b, helios_ir.Op.BitAnd, helios_ir.Rep.Bit, [try t.g.Add(b, helios_ir.Op.Int32Eq, helios_ir.Rep.Bit, [len1, len2][..]), try t.g.Add(b, helios_ir.Op.Int32Eq, helios_ir.Rep.Bit, [cu1, cu2][..])][..])
-    r := try t.g.Add(b, helios_ir.Op.BoxBit, helios_ir.Rep.Tagged, [same][..])
+    same := try t.g.Add(b, helios_ir.Op.BitAnd, helios_ir.Rep.Bit, [try t.g.Add(b, helios_ir.Op.Int32Eq, helios_ir.Rep.Bit, &[len1, len2]), try t.g.Add(b, helios_ir.Op.Int32Eq, helios_ir.Rep.Bit, &[cu1, cu2])][..])
+    r := try t.g.Add(b, helios_ir.Op.BoxBit, helios_ir.Rep.Tagged, &[same])
     o := try HtFinish(&arena, mut t, r, 7)
     Assert(o.kind == OutcomeKind.Returned && o.value == word.True)
     // An intrinsic and an OSR cell read what the model holds for them.
     var u := try HtStartBlock(&arena)
     intr := try u.g.AddImm(u.b, helios_ir.Op.LoadIntrinsic, helios_ir.Rep.Tagged, 4, helios_ir.NoInputs)
     osr := try u.g.AddImm(u.b, helios_ir.Op.OsrValue, helios_ir.Rep.Tagged, 6, helios_ir.NoInputs)
-    eq := try u.g.Add(u.b, helios_ir.Op.TaggedEq, helios_ir.Rep.Bit, [intr, osr][..])
-    rr := try u.g.Add(u.b, helios_ir.Op.BoxBit, helios_ir.Rep.Tagged, [eq][..])
+    eq := try u.g.Add(u.b, helios_ir.Op.TaggedEq, helios_ir.Rep.Bit, &[intr, osr])
+    rr := try u.g.Add(u.b, helios_ir.Op.BoxBit, helios_ir.Rep.Tagged, &[eq])
     _ = try u.g.SetReturn(u.b, rr)
     var m := try Model.New(&arena, 7, 100)
     try m.Write(ModelClass.Global, 4, 1, helios_ir.LocSet.Empty(), HtW(42))
     try m.Write(ModelClass.Frame, 6, 0, helios_ir.LocSet.Empty(), HtW(42))
     ins := HtInputs(HtObj(9), HtW(5))
-    o2 := try Run(&arena, &u.g, ins[..], mut m)
+    o2 := try Run(&arena, &u.g, &ins, mut m)
     Assert(o2.kind == OutcomeKind.Returned && o2.value == word.True)
 }
 
@@ -232,12 +232,12 @@ test "HI1 interpreter: AllocObject initializes the shape word read by CheckShape
     for shape in [u32(17), 18] {
         var t := try HtStartBlock(&arena)
         obj := try t.g.AddImm(t.b, helios_ir.Op.AllocObject, helios_ir.Rep.Index32, 17, helios_ir.NoInputs)
-        ids := try t.g.AddExtra([shape][..])
-        check := try t.g.AddImm(t.b, helios_ir.Op.CheckShape, helios_ir.Rep.None, ids, [obj][..])
+        ids := try t.g.AddExtra(&[shape])
+        check := try t.g.AddImm(t.b, helios_ir.Op.CheckShape, helios_ir.Rep.None, ids, &[obj])
         try t.g.SetCheckKind(check, helios_ir.CheckKind.Shape)
         try t.g.SetFrameState(check, try HtState(mut t.g, 0, t.val))
-        loaded := try t.g.AddImm(t.b, helios_ir.Op.LoadField, helios_ir.Rep.Int32, 0, [obj][..])
-        boxed := try t.g.Add(t.b, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [loaded][..])
+        loaded := try t.g.AddImm(t.b, helios_ir.Op.LoadField, helios_ir.Rep.Int32, 0, &[obj])
+        boxed := try t.g.Add(t.b, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[loaded])
         o := try HtFinish(&arena, mut t, boxed, 7)
         if shape == 17 {
             Assert(o.kind == OutcomeKind.Returned && o.value == HtW(17))
@@ -252,11 +252,11 @@ test "HI1 interpreter: a pinned Refine between a field store and load leaves the
     defer arena.Free()
     var t := try HtStartBlock(&arena)
     field := helios_ir.LocSet.Field(1, 16)
-    st := try t.g.AddImm(t.b, helios_ir.Op.StoreField, helios_ir.Rep.None, 16, [t.obj, t.val][..])
+    st := try t.g.AddImm(t.b, helios_ir.Op.StoreField, helios_ir.Rep.None, 16, &[t.obj, t.val])
     try t.g.SetLocs(st, field)
-    r := try t.g.AddImm(t.b, helios_ir.Op.Refine, helios_ir.Rep.Tagged, u64(u8(helios_ir.CmpCode.Le)), [t.val, t.val][..])
+    r := try t.g.AddImm(t.b, helios_ir.Op.Refine, helios_ir.Rep.Tagged, u64(u8(helios_ir.CmpCode.Le)), &[t.val, t.val])
     Assert(t.g.NodeAt(r).effect == helios_ir.Effect.Pure && t.g.NodeAt(r).locs.IsEmpty())
-    ld := try t.g.AddImm(t.b, helios_ir.Op.LoadField, helios_ir.Rep.Tagged, 16, [t.obj][..])
+    ld := try t.g.AddImm(t.b, helios_ir.Op.LoadField, helios_ir.Rep.Tagged, 16, &[t.obj])
     try t.g.SetLocs(ld, field)
     _ = try t.g.SetReturn(t.b, ld)
     var dce := try DeadNodes.New(&arena, &t.g)
@@ -264,7 +264,7 @@ test "HI1 interpreter: a pinned Refine between a field store and load leaves the
     for i in 0..2 {
         var m := try Model.New(&arena, 7, 100)
         ins := HtInputs(HtObj(9), HtW(5))
-        result := try Run(&arena, &t.g, ins[..], mut m)
+        result := try Run(&arena, &t.g, &ins, mut m)
         Assert(result.kind == OutcomeKind.Returned && result.value == HtW(5))
         if i == 0 {
             _ = try RunStepped(mut dce, mut t.g, 1 << 20)
@@ -280,19 +280,19 @@ test "L7-31 interpreter: allocations give fresh indexes; ToBoolean and typeof fo
     b := t.b
     i := try t.g.AddImm(b, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 3, helios_ir.NoInputs)
     o1 := try t.g.AddImm(b, helios_ir.Op.AllocObject, helios_ir.Rep.Index32, 5, helios_ir.NoInputs)
-    o2 := try t.g.AddImm(b, helios_ir.Op.AllocArray, helios_ir.Rep.Index32, 0, [i][..])
-    o3 := try t.g.Add(b, helios_ir.Op.AllocCell, helios_ir.Rep.Index32, [t.val][..])
-    o4 := try t.g.Add(b, helios_ir.Op.AllocArguments, helios_ir.Rep.Index32, [t.val, t.val][..])
+    o2 := try t.g.AddImm(b, helios_ir.Op.AllocArray, helios_ir.Rep.Index32, 0, &[i])
+    o3 := try t.g.Add(b, helios_ir.Op.AllocCell, helios_ir.Rep.Index32, &[t.val])
+    o4 := try t.g.Add(b, helios_ir.Op.AllocArguments, helios_ir.Rep.Index32, &[t.val, t.val])
     // All four differ from each other and from the parameter's index 9.
-    var diff := try t.g.Add(b, helios_ir.Op.Uint32Eq, helios_ir.Rep.Bit, [t.obj, t.obj][..])
+    var diff := try t.g.Add(b, helios_ir.Op.Uint32Eq, helios_ir.Rep.Bit, &[t.obj, t.obj])
     nodes := [o1, o2, o3, o4, t.obj]
     for x in 0..5 {
         for y in x + 1..5 {
-            ne := try t.g.Add(b, helios_ir.Op.BitNot, helios_ir.Rep.Bit, [try t.g.Add(b, helios_ir.Op.Uint32Eq, helios_ir.Rep.Bit, [nodes[x], nodes[y]][..])][..])
-            diff = try t.g.Add(b, helios_ir.Op.BitAnd, helios_ir.Rep.Bit, [diff, ne][..])
+            ne := try t.g.Add(b, helios_ir.Op.BitNot, helios_ir.Rep.Bit, [try t.g.Add(b, helios_ir.Op.Uint32Eq, helios_ir.Rep.Bit, &[nodes[x], nodes[y]])][..])
+            diff = try t.g.Add(b, helios_ir.Op.BitAnd, helios_ir.Rep.Bit, &[diff, ne])
         }
     }
-    r := try t.g.Add(b, helios_ir.Op.BoxBit, helios_ir.Rep.Tagged, [diff][..])
+    r := try t.g.Add(b, helios_ir.Op.BoxBit, helios_ir.Rep.Tagged, &[diff])
     o := try HtFinish(&arena, mut t, r, 7)
     Assert(o.kind == OutcomeKind.Returned && o.value == word.True)
     // ToBoolean: 0, -0 and NaN are false; 5 and an object are true. typeof undefined is string 1 of the model.
@@ -301,16 +301,16 @@ test "L7-31 interpreter: allocations give fresh indexes; ToBoolean and typeof fo
     for k in 0..6 {
         var u := try HtStartBlock(&arena)
         p := u.g.Input(u.obj, 0)
-        tb := try u.g.Add(u.b, helios_ir.Op.ToBoolean, helios_ir.Rep.Bit, [p][..])
-        bx := try u.g.Add(u.b, helios_ir.Op.BoxBit, helios_ir.Rep.Tagged, [tb][..])
+        tb := try u.g.Add(u.b, helios_ir.Op.ToBoolean, helios_ir.Rep.Bit, &[p])
+        bx := try u.g.Add(u.b, helios_ir.Op.BoxBit, helios_ir.Rep.Tagged, &[tb])
         _ = try u.g.SetReturn(u.b, bx)
         var m := try Model.New(&arena, 7, 100)
         ins := HtInputs(words[k], HtW(0))
-        res := try Run(&arena, &u.g, ins[..], mut m)
+        res := try Run(&arena, &u.g, &ins, mut m)
         Assert(res.value == want[k])
     }
     var v := try HtStartBlock(&arena)
-    ty := try v.g.Add(v.b, helios_ir.Op.TypeOf, helios_ir.Rep.Tagged, [v.val][..])
+    ty := try v.g.Add(v.b, helios_ir.Op.TypeOf, helios_ir.Rep.Tagged, &[v.val])
     tres := try HtFinish(&arena, mut v, ty, 7)
     // p1 is W(5), a number: string 4 of the model's typeof strings.
     Assert(tres.value == (u64(word.TagString) << 48) | 4)

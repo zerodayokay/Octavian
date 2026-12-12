@@ -80,15 +80,15 @@ LsraGenGraph(g: mut helios_ir.Graph, a: &Arena, nodes: int, seed: u64, flow: int
     s.cur = try g.AddBlock()
     p0 := try s.Add(g, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
     p1 := try s.Add(g, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0 + 1, helios_ir.NoInputs)
-    x := try s.Add(g, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, 0, [p0][..])
-    y := try s.Add(g, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, 0, [p1][..])
+    x := try s.Add(g, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, 0, &[p0])
+    y := try s.Add(g, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, 0, &[p1])
     s.one = try s.Add(g, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 1, helios_ir.NoInputs)
     s.refs.Push(p0) else { fail LsraOom() }
     s.refs.Push(p1) else { fail LsraOom() }
     s.ints.Push(x) else { fail LsraOom() }
     s.ints.Push(y) else { fail LsraOom() }
     s.ints.Push(s.one) else { fail LsraOom() }
-    f := try s.Add(g, helios_ir.Op.Int32ToFloat64, helios_ir.Rep.Float64, 0, [x][..])
+    f := try s.Add(g, helios_ir.Op.Int32ToFloat64, helios_ir.Rep.Float64, 0, &[x])
     s.floats.Push(f) else { fail LsraOom() }
     for s.made < nodes {
         try s.Step(g, 0)
@@ -106,7 +106,7 @@ LsraGen.Step(mut self, g: mut helios_ir.Graph, depth: int): layout.CompileError!
     }
     if r < 7 {
         ops := [helios_ir.Op.Int32Add, helios_ir.Op.Int32Sub, helios_ir.Op.Int32Mul, helios_ir.Op.Int32Xor]
-        v := try self.Add(g, ops[self.Rand(4)], helios_ir.Rep.Int32, 0, [self.Int(), self.Int()][..])
+        v := try self.Add(g, ops[self.Rand(4)], helios_ir.Rep.Int32, 0, &[self.Int(), self.Int()])
         self.ints.Push(v) else { fail LsraOom() }
     } else if r < 9 {
         ops := [helios_ir.Op.Int32Shl, helios_ir.Op.Int32Div, helios_ir.Op.Int32Mod]
@@ -114,23 +114,23 @@ LsraGen.Step(mut self, g: mut helios_ir.Graph, depth: int): layout.CompileError!
         self.ints.Push(v) else { fail LsraOom() }
     } else if r < 12 {
         v := if self.Rand(2) == 0 {
-            try self.Add(g, helios_ir.Op.Int32ToFloat64, helios_ir.Rep.Float64, 0, [self.Int()][..])
+            try self.Add(g, helios_ir.Op.Int32ToFloat64, helios_ir.Rep.Float64, 0, &[self.Int()])
         } else {
-            try self.Add(g, helios_ir.Op.Float64Mul, helios_ir.Rep.Float64, 0, [self.Float(), self.Float()][..])
+            try self.Add(g, helios_ir.Op.Float64Mul, helios_ir.Rep.Float64, 0, &[self.Float(), self.Float()])
         }
         self.floats.Push(v) else { fail LsraOom() }
     } else if r < 15 {
         try self.Call(g)
     } else if r < 16 {
         x := try self.Add(g, helios_ir.Op.AllocObject, helios_ir.Rep.Index32, 7, helios_ir.NoInputs)
-        b := try self.Add(g, helios_ir.Op.BoxIndex, helios_ir.Rep.Tagged, u64(u8(helios_ir.TagKind.Object)), [x][..])
+        b := try self.Add(g, helios_ir.Op.BoxIndex, helios_ir.Rep.Tagged, u64(u8(helios_ir.TagKind.Object)), &[x])
         self.refs.Push(b) else { fail LsraOom() }
     } else if r < 19 && depth < 3 && self.Rand(self.flow) == 0 {
         try self.Diamond(g, depth)
     } else if r < 21 && depth < 3 && self.Rand(self.flow) == 0 {
         try self.Loop(g, depth)
     } else {
-        v := try self.Add(g, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, 0, [self.Int(), self.one][..])
+        v := try self.Add(g, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, 0, &[self.Int(), self.one])
         self.ints.Push(v) else { fail LsraOom() }
     }
 }
@@ -141,23 +141,23 @@ LsraGen.DivOrShift(mut self, g: mut helios_ir.Graph, op: helios_ir.Op): layout.C
     lhs := self.Int()
     var rhs := self.Int()
     if lhs == rhs && op != helios_ir.Op.Int32Shl {
-        rhs = try self.Add(g, helios_ir.Op.Copy, helios_ir.Rep.Int32, 0, [rhs][..])
+        rhs = try self.Add(g, helios_ir.Op.Copy, helios_ir.Rep.Int32, 0, &[rhs])
     }
-    return try self.Add(g, op, helios_ir.Rep.Int32, 0, [lhs, rhs][..])
+    return try self.Add(g, op, helios_ir.Rep.Int32, 0, &[lhs, rhs])
 }
 
 // A check with a frame state (an instruction that may exit, its frame state's values early uses): a tag check on a
 // reference, an overflow-checked add or a checked division.
 LsraGen.Check(mut self, g: mut helios_ir.Graph): layout.CompileError!void {
-    fs := try g.InternFrameState(0, Trunc[u32](self.made), helios_ir.NoFrameState, helios_ir.NoReg, [self.Ref(), self.Ref(), self.Ref(), self.Ref(), self.Int(), self.Float()][..])
+    fs := try g.InternFrameState(0, Trunc[u32](self.made), helios_ir.NoFrameState, helios_ir.NoReg, &[self.Ref(), self.Ref(), self.Ref(), self.Ref(), self.Int(), self.Float()])
     kind := self.Rand(3)
     var c := helios_ir.NoNode
     if kind == 0 {
-        c = try self.Add(g, helios_ir.Op.CheckTag, helios_ir.Rep.None, u64(u8(helios_ir.TagKind.Int32)), [self.Ref()][..])
+        c = try self.Add(g, helios_ir.Op.CheckTag, helios_ir.Rep.None, u64(u8(helios_ir.TagKind.Int32)), &[self.Ref()])
         try g.SetCheckKind(c, helios_ir.CheckKind.Int32)
     } else {
         c = if kind == 1 {
-            try self.Add(g, helios_ir.Op.Int32AddChecked, helios_ir.Rep.Int32, 0, [self.Int(), self.Int()][..])
+            try self.Add(g, helios_ir.Op.Int32AddChecked, helios_ir.Rep.Int32, 0, &[self.Int(), self.Int()])
         } else {
             try self.DivOrShift(g, helios_ir.Op.Int32DivChecked)
         }
@@ -169,17 +169,17 @@ LsraGen.Check(mut self, g: mut helios_ir.Graph): layout.CompileError!void {
 
 // A runtime call (collecting or not) or a JS call on pool values, with a frame state naming pool values.
 LsraGen.Call(mut self, g: mut helios_ir.Graph): layout.CompileError!void {
-    t := try self.Add(g, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, 0, [self.Int()][..])
-    fs := try g.InternFrameState(0, Trunc[u32](self.made), helios_ir.NoFrameState, helios_ir.NoReg, [self.Ref(), self.Ref(), self.Ref(), self.Ref(), self.Int(), self.Float(), t][..])
+    t := try self.Add(g, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, 0, &[self.Int()])
+    fs := try g.InternFrameState(0, Trunc[u32](self.made), helios_ir.NoFrameState, helios_ir.NoReg, &[self.Ref(), self.Ref(), self.Ref(), self.Ref(), self.Int(), self.Float(), t])
     kind := self.Rand(3)
     var c := helios_ir.NoNode
     if kind == 2 {
-        c = try self.Add(g, helios_ir.Op.CallJs, helios_ir.Rep.Tagged, 0, [self.Ref(), self.Ref(), t][..])
+        c = try self.Add(g, helios_ir.Op.CallJs, helios_ir.Rep.Tagged, 0, &[self.Ref(), self.Ref(), t])
         try g.SetFlags(c, helios_ir.CallAll)
     } else {
         arg := self.Ref()
-        boxed := try self.Add(g, helios_ir.Op.BoxFloat64, helios_ir.Rep.Tagged, 0, [self.Float()][..])
-        c = try self.Add(g, helios_ir.Op.CallRuntime, helios_ir.Rep.Tagged, 3, [t, arg, boxed][..])
+        boxed := try self.Add(g, helios_ir.Op.BoxFloat64, helios_ir.Rep.Tagged, 0, &[self.Float()])
+        c = try self.Add(g, helios_ir.Op.CallRuntime, helios_ir.Rep.Tagged, 3, &[t, arg, boxed])
         try g.SetFlags(c, if kind == 0 { helios_ir.CallMayCollect } else { 0 })
     }
     try g.SetFrameState(c, fs)
@@ -189,7 +189,7 @@ LsraGen.Call(mut self, g: mut helios_ir.Graph): layout.CompileError!void {
 // A diamond on a compare: two arms of a few steps (the second sometimes empty: a critical edge into the join), joined
 // by a phi; the arms' values leave the pools at the join.
 LsraGen.Diamond(mut self, g: mut helios_ir.Graph, depth: int): layout.CompileError!void {
-    c := try self.Add(g, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, 0, [self.Int(), self.Int()][..])
+    c := try self.Add(g, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, 0, &[self.Int(), self.Int()])
     head := self.cur
     t := try g.AddBlock()
     j := try g.AddBlock()
@@ -228,7 +228,7 @@ LsraGen.Loop(mut self, g: mut helios_ir.Graph, depth: int): layout.CompileError!
     init := self.Int()
     // Keep boundary inputs from exhausting the interpreter at different points after inserting edge jumps.
     mask := try self.Add(g, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 3, helios_ir.NoInputs)
-    bound := try self.Add(g, helios_ir.Op.Int32And, helios_ir.Rep.Int32, 0, [limit, mask][..])
+    bound := try self.Add(g, helios_ir.Op.Int32And, helios_ir.Rep.Int32, 0, &[limit, mask])
     zero := try self.Add(g, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 0, helios_ir.NoInputs)
     pre := self.cur
     h := try g.AddBlock()
@@ -239,7 +239,7 @@ LsraGen.Loop(mut self, g: mut helios_ir.Graph, depth: int): layout.CompileError!
     acc := try g.AddPhi(h, helios_ir.Rep.Int32)
     self.made += 2
     self.cur = h
-    c := try self.Add(g, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, 0, [i, bound][..])
+    c := try self.Add(g, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, 0, &[i, bound])
     _ = try g.SetBranch(h, c, body, exit)
     keep := [self.ints.Len(), self.floats.Len(), self.refs.Len()]
     self.ints.Push(i) else { fail LsraOom() }
@@ -248,14 +248,14 @@ LsraGen.Loop(mut self, g: mut helios_ir.Graph, depth: int): layout.CompileError!
     for _ in 0..1 + self.Rand(6) {
         try self.Step(g, depth + 1)
     }
-    acc2 := try self.Add(g, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, 0, [acc, self.Int()][..])
-    i2 := try self.Add(g, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, 0, [i, self.one][..])
-    fs := try g.InternFrameState(0, Trunc[u32](self.made), helios_ir.NoFrameState, helios_ir.NoReg, [self.Ref(), self.Ref(), self.Ref(), self.Ref(), acc2][..])
+    acc2 := try self.Add(g, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, 0, &[acc, self.Int()])
+    i2 := try self.Add(g, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, 0, &[i, self.one])
+    fs := try g.InternFrameState(0, Trunc[u32](self.made), helios_ir.NoFrameState, helios_ir.NoReg, &[self.Ref(), self.Ref(), self.Ref(), self.Ref(), acc2])
     poll := try self.Add(g, helios_ir.Op.Poll, helios_ir.Rep.None, 0, helios_ir.NoInputs)
     try g.SetFrameState(poll, fs)
     _ = try g.SetJump(self.cur, h)
-    try g.SetInputs(i, [zero, i2][..])
-    try g.SetInputs(acc, [init, acc2][..])
+    try g.SetInputs(i, &[zero, i2])
+    try g.SetInputs(acc, &[init, acc2])
     self.ints.Truncate(keep[0])
     self.floats.Truncate(keep[1])
     self.refs.Truncate(keep[2])
@@ -335,23 +335,23 @@ test "L5-11 linear scan: the crossing facts answer every run of instructions lik
 LsraDeferredArms(g: mut helios_ir.Graph, depth: int): layout.CompileError!helios_ir.NodeId {
     var b := try g.AddBlock()
     p := try g.AddImm(b, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
-    x := try g.Add(b, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, [p][..])
+    x := try g.Add(b, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, &[p])
     one := try g.AddImm(b, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 1, helios_ir.NoInputs)
-    cond := try g.Add(b, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, [x, one][..])
+    cond := try g.Add(b, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, &[x, one])
     var first := helios_ir.NoNode
     for _ in 0..depth {
-        v := try g.Add(b, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, [x, one][..])
+        v := try g.Add(b, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, &[x, one])
         if first == helios_ir.NoNode {
             first = v
         }
         arm := try g.AddBlock()
         rest := try g.AddBlock()
         _ = try g.SetBranch(b, cond, arm, rest)
-        boxed := try g.Add(arm, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [v][..])
+        boxed := try g.Add(arm, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[v])
         _ = try g.SetReturn(arm, boxed)
         b = rest
     }
-    last := try g.Add(b, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [x][..])
+    last := try g.Add(b, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[x])
     _ = try g.SetReturn(b, last)
     return first
 }

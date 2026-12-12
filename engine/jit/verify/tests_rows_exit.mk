@@ -61,24 +61,24 @@ ExitRecipeBuild(a: &Arena, seed: ExitRecipeSeed): layout.CompileError!?RecipeFin
     argc := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Word64, helios_ir.ParamArgc, helios_ir.NoInputs)
     inline_argc := try g.AddImm(b0, helios_ir.Op.ConstWord64, helios_ir.Rep.Word64, 2, helios_ir.NoInputs)
     seven := try g.AddImm(b0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 7, helios_ir.NoInputs)
-    var i := try g.Add(b0, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, [p][..])
+    var i := try g.Add(b0, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, &[p])
     if seed == ExitRecipeSeed.AddrValue {
-        x := try g.Add(b0, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [p][..])
-        i = try g.Add(b0, helios_ir.Op.DecodeIndex, helios_ir.Rep.Addr, [x][..])
+        x := try g.Add(b0, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, &[p])
+        i = try g.Add(b0, helios_ir.Op.DecodeIndex, helios_ir.Rep.Addr, &[x])
     }
     if seed == ExitRecipeSeed.RawWord {
         i = inline_argc
     } else if seed == ExitRecipeSeed.UnknownIndex {
-        i = try g.Add(b0, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [p][..])
+        i = try g.Add(b0, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, &[p])
     } else if seed == ExitRecipeSeed.TaggedConstWrong {
         i = try g.AddImm(b0, helios_ir.Op.ConstTagged, helios_ir.Rep.Tagged, word.Null, helios_ir.NoInputs)
     }
-    d := try g.Add(b0, helios_ir.Op.UnboxFloat64, helios_ir.Rep.Float64, [p][..])
-    ro := try g.AddImm(b0, helios_ir.Op.RematObject, helios_ir.Rep.Tagged, 9, [p][..])
-    outer := try g.InternFrameState(0, 1, helios_ir.NoFrameState, helios_ir.NoReg, [p, argc, p, p, seven][..])
-    inner := try g.InternFrameState(1, 3, outer, helios_ir.NoReg, [p, inline_argc, p, p, i, d, helios_ir.NoNode, if seed == ExitRecipeSeed.RematOfPlain { p } else { ro }][..])
-    c := try g.Add(b0, helios_ir.Op.TagTest, helios_ir.Rep.Bit, [p][..])
-    guard := try g.Add(b0, helios_ir.Op.Guard, helios_ir.Rep.None, [c][..])
+    d := try g.Add(b0, helios_ir.Op.UnboxFloat64, helios_ir.Rep.Float64, &[p])
+    ro := try g.AddImm(b0, helios_ir.Op.RematObject, helios_ir.Rep.Tagged, 9, &[p])
+    outer := try g.InternFrameState(0, 1, helios_ir.NoFrameState, helios_ir.NoReg, &[p, argc, p, p, seven])
+    inner := try g.InternFrameState(1, 3, outer, helios_ir.NoReg, &[p, inline_argc, p, p, i, d, helios_ir.NoNode, if seed == ExitRecipeSeed.RematOfPlain { p } else { ro }])
+    c := try g.Add(b0, helios_ir.Op.TagTest, helios_ir.Rep.Bit, &[p])
+    guard := try g.Add(b0, helios_ir.Op.Guard, helios_ir.Rep.None, &[c])
     try g.SetCheckKind(guard, helios_ir.CheckKind.Int32)
     try g.SetFrameState(guard, inner)
     _ = try g.SetReturn(b0, p)
@@ -109,14 +109,14 @@ ExitRecipeBuild(a: &Arena, seed: ExitRecipeSeed): layout.CompileError!?RecipeFin
     for k, l in locs {
         try b.SetOperandLoc(&f, gi, k, l)
     }
-    _ = try b.AddRematObj(if seed == ExitRecipeSeed.RematWrongShape { 8 } else { 9 }, [ExitRecipeSlot()][..])
+    _ = try b.AddRematObj(if seed == ExitRecipeSeed.RematWrongShape { 8 } else { 9 }, &[ExitRecipeSlot()])
     var recipes := ExitRecipeList(seed)
     n := if seed == ExitRecipeSeed.Short { 12 } else { 13 }
     if seed != ExitRecipeSeed.Missing {
         try b.AddExit(gi, inner, 2, recipes[0..n])
     }
     if seed == ExitRecipeSeed.UnflaggedExit {
-        try b.AddExit(ti, inner, 2, recipes[..])
+        try b.AddExit(ti, inner, 2, &recipes)
     }
     alloc := try b.Finish(a)
     return try CheckRecipeForms(&g, &f, &alloc, a)
@@ -223,33 +223,33 @@ ExitCallBuild(g: mut helios_ir.Graph, seed: ExitCallSeed): layout.CompileError!h
     b3 := try g.AddBlock()
     b4 := try g.AddBlock()
     p := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
-    c := try g.Add(b0, if seed == ExitCallSeed.NonScriptNoState { helios_ir.Op.CallRuntime } else { helios_ir.Op.CallJs }, helios_ir.Rep.Tagged, [p, p][..])
+    c := try g.Add(b0, if seed == ExitCallSeed.NonScriptNoState { helios_ir.Op.CallRuntime } else { helios_ir.Op.CallJs }, helios_ir.Rep.Tagged, &[p, p])
     try g.SetFlags(c, helios_ir.CallMayThrow | helios_ir.CallMayCollect | if seed == ExitCallSeed.NonScriptNoState { 0 } else { helios_ir.CallMayRunScript })
     if seed != ExitCallSeed.NoState && seed != ExitCallSeed.NonScriptNoState {
-        fs := try g.InternFrameState(0, 5, helios_ir.NoFrameState, if seed == ExitCallSeed.BadPending { 0 } else { 1 }, [p, p, p, p, helios_ir.NoNode][..])
+        fs := try g.InternFrameState(0, 5, helios_ir.NoFrameState, if seed == ExitCallSeed.BadPending { 0 } else { 1 }, &[p, p, p, p, helios_ir.NoNode])
         try g.SetFrameState(c, fs)
     }
     if seed == ExitCallSeed.StoreAfter {
-        _ = try g.AddImm(b0, helios_ir.Op.StoreGlobal, helios_ir.Rep.None, 0, [p][..])
+        _ = try g.AddImm(b0, helios_ir.Op.StoreGlobal, helios_ir.Rep.None, 0, &[p])
     }
-    s := try g.AddImm(b0, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Sentinel)), [if seed == ExitCallSeed.TestsOther { p } else { c }][..])
+    s := try g.AddImm(b0, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Sentinel)), &[if seed == ExitCallSeed.TestsOther { p } else { c }])
     _ = try g.SetBranch(b0, s, b1, b2)
     if seed == ExitCallSeed.EffectBeforeTerm {
-        _ = try g.AddImm(b1, helios_ir.Op.StoreGlobal, helios_ir.Rep.None, 0, [p][..])
+        _ = try g.AddImm(b1, helios_ir.Op.StoreGlobal, helios_ir.Rep.None, 0, &[p])
     }
-    t := try g.AddImm(b1, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Term)), [c][..])
+    t := try g.AddImm(b1, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Term)), &[c])
     _ = try g.SetBranch(b1, t, b3, b4)
     var term_at := b3
     if seed == ExitCallSeed.TermViaJump || seed == ExitCallSeed.TermViaWork {
         b5 := try g.AddBlock()
         if seed == ExitCallSeed.TermViaWork {
-            _ = try g.AddImm(b3, helios_ir.Op.StoreGlobal, helios_ir.Rep.None, 0, [p][..])
+            _ = try g.AddImm(b3, helios_ir.Op.StoreGlobal, helios_ir.Rep.None, 0, &[p])
         }
         _ = try g.SetJump(b3, b5)
         term_at = b5
     }
     if seed == ExitCallSeed.EffectOnTerm {
-        _ = try g.AddImm(term_at, helios_ir.Op.StoreGlobal, helios_ir.Rep.None, 0, [p][..])
+        _ = try g.AddImm(term_at, helios_ir.Op.StoreGlobal, helios_ir.Rep.None, 0, &[p])
     }
     _ = try g.SetReturnSentinel(term_at, if seed == ExitCallSeed.TermToExc { helios_ir.SentinelExc } else { helios_ir.SentinelTerm })
     _ = try g.SetReturnSentinel(b4, helios_ir.SentinelExc)
@@ -296,13 +296,13 @@ ExitAssumeCheck(a: &Arena, no_state: bool, store_flagged: bool, has_deps: bool):
     var g := helios_ir.Graph.New(a)
     b0 := try g.AddBlock()
     p := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
-    c := try g.AddImm(b0, helios_ir.Op.CallRuntime, helios_ir.Rep.Tagged, 3, [p][..])
+    c := try g.AddImm(b0, helios_ir.Op.CallRuntime, helios_ir.Rep.Tagged, 3, &[p])
     try g.SetFlags(c, helios_ir.CallMayBreakAssumption | helios_ir.CallMayCollect)
     if !no_state {
-        fs := try g.InternFrameState(0, 2, helios_ir.NoFrameState, 1, [p, p, p, p, helios_ir.NoNode][..])
+        fs := try g.InternFrameState(0, 2, helios_ir.NoFrameState, 1, &[p, p, p, p, helios_ir.NoNode])
         try g.SetFrameState(c, fs)
     }
-    st := try g.AddImm(b0, helios_ir.Op.StoreGlobal, helios_ir.Rep.None, 0, [p][..])
+    st := try g.AddImm(b0, helios_ir.Op.StoreGlobal, helios_ir.Rep.None, 0, &[p])
     if store_flagged {
         try g.SetFlags(st, helios_ir.CallMayBreakAssumption)
     }

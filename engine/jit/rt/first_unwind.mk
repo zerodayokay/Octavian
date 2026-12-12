@@ -106,7 +106,7 @@ FirstUnwindRecord(region_bytes: u32, at: u32, start: u32, end: u32, info: &Unwin
     template_at := at + Trunc[u32](UnwRuntimeFunctionBytes)
     row := BuildUnwindFunction(region_bytes, start, end, template_at, info) else { return none }
     var out: [FirstUnwindPrefixBytes]u8 = [0; FirstUnwindPrefixBytes]
-    (mut out[0..UnwRuntimeFunctionBytes]).CopyFrom(row[..])
+    (mut out[0..UnwRuntimeFunctionBytes]).CopyFrom(&row)
     (mut out[UnwRuntimeFunctionBytes..UnwRuntimeFunctionBytes + template.Len()]).CopyFrom(template)
     return some(out)
 }

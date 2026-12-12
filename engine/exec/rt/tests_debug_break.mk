@@ -14,9 +14,9 @@ test "ResolveDebugBreak isolates per-agent breakpoints, passes side-table quicke
     var cb := lumen.CodeBuilder.New(&a, lumen.FunctionKind.Normal, 0)
     cb.SetFlags(lumen.FlagStrict)
     cb.SetRegisters(2, 2)
-    _ = try cb.Emit(ops.Op.LdInt, [lumen.OpReg(1), lumen.OpImm(7)][..])
-    _ = try cb.Emit(ops.Op.LdInt, [lumen.OpReg(2), lumen.OpImm(-300)][..])
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(1)][..])
+    _ = try cb.Emit(ops.Op.LdInt, &[lumen.OpReg(1), lumen.OpImm(7)])
+    _ = try cb.Emit(ops.Op.LdInt, &[lumen.OpReg(2), lumen.OpImm(-300)])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(1)])
     rec := try cb.Build()
     base := rec.code.Items()
     pc0: u32 = 0

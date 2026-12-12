@@ -1,3 +1,4 @@
+import oct_heap.cx
 // Why: JS exceptions thrown by runtime operations need real Error objects with the
 // current realm's %NativeError.prototype% and own `message` property.
 // What: MaterializePendingError, NewError, ThrowIn, and ThrowNamed.
@@ -75,7 +76,7 @@ export NewError(env: mut Env, kind: ErrorKind, message: []u8): vm.Error!?word.Va
     // 3.b. Perform CreateNonEnumerableDataPropertyOrThrow(O, "message", msg): slot 0 of the shape, set at creation.
     var h := HeapOf(mut *env.s)
     slots := [word.EncodeStringUnchecked(msg)]
-    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, slots[..])
+    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &slots)
     if !h.StoreRaw64(o.idx, o.size, OffErrorData, 0) || !h.InitValue(o.idx, o.size, OffErrorValue, word.Undefined) {
         fail vm.RangeError
     }
@@ -91,9 +92,15 @@ export ThrowIn(env: mut Env, kind: ErrorKind, message: str): word.Value {
 
 /// ThrowIn with a message of WTF-8 bytes (T5), such as one built around a name (ThrowNamed).
 ThrowBytes(env: mut Env, kind: ErrorKind, message: []u8): word.Value {
+    if (env.s.agent_cx.flags & cx.FlagIntegrity) != 0 {
+        return word.Term
+    }
     var pending := PlaceholderError(kind)
     if made := NewError(env, kind, message) else { none } {
         pending = made
+    }
+    if (env.s.agent_cx.flags & cx.FlagIntegrity) != 0 {
+        return word.Term
     }
     env.s.agent_cx.pending = pending
     return word.Exc

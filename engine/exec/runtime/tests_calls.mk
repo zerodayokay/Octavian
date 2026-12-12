@@ -55,7 +55,7 @@ NativeLast(env: mut Env, fp: u64): word.Value {
 
 /// Native 6: returns an unmapped arguments object of its own frame.
 NativeUnmapped(env: mut Env, fp: u64): word.Value {
-    return CreateArgumentsObject(env, fp, false, NoCells[..])
+    return CreateArgumentsObject(env, fp, false, &NoCells)
 }
 
 /// Native 7: returns a mapped arguments object of its own frame whose index 0 maps a fresh cell holding 77.
@@ -65,7 +65,7 @@ NativeMapped(env: mut Env, fp: u64): word.Value {
         return word.Exc
     }
     cells := [c]
-    return CreateArgumentsObject(env, fp, true, cells[..])
+    return CreateArgumentsObject(env, fp, true, &cells)
 }
 
 const NoCells: [0]u32 = []
@@ -102,10 +102,10 @@ PublishTestFn(ct: mut trusted.CodeTable, cap: &trusted.VerifyCap, cta: &trusted.
     var cb := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 2)
     cb.SetFlags(lumen.FlagStrict)
     cb.SetRegisters(1, 1)
-    _ = cb.Emit(ops.Op.LdInt, [lumen.OpReg(3), lumen.OpImm(1)][..]) else {
+    _ = cb.Emit(ops.Op.LdInt, &[lumen.OpReg(3), lumen.OpImm(1)]) else {
         return none
     }
-    _ = cb.Emit(ops.Op.Return, [lumen.OpReg(3)][..]) else {
+    _ = cb.Emit(ops.Op.Return, &[lumen.OpReg(3)]) else {
         return none
     }
     rec := cb.Build() else {
@@ -217,21 +217,21 @@ CallNatives(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
     ck.That(word.IsObject(f_this) && word.IsObject(f_nt))
     three := [word.BoxInt32(10), word.BoxInt32(20), word.BoxInt32(30)]
     // A builtin gets `this` and its arguments in its frame, and the frame is popped after it.
-    ck.That(Call(env, f_this, word.BoxInt32(7), three[..]) == word.BoxInt32(7) && SameTop(env, top))
-    ck.That(Call(env, f_argc, word.Undefined, three[..]) == word.BoxInt32(3) && SameTop(env, top))
-    ck.That(Call(env, f_first, word.Undefined, three[..]) == word.BoxInt32(10))
+    ck.That(Call(env, f_this, word.BoxInt32(7), &three) == word.BoxInt32(7) && SameTop(env, top))
+    ck.That(Call(env, f_argc, word.Undefined, &three) == word.BoxInt32(3) && SameTop(env, top))
+    ck.That(Call(env, f_first, word.Undefined, &three) == word.BoxInt32(10))
     ck.That(Call0(env, f_first, word.Undefined) == word.Undefined && SameTop(env, top))
     // A throw comes back as EXC with its Error pending, the frame popped.
-    ck.That(ThrewTypeError(env, Call(env, f_throw, word.Undefined, three[..])) && SameTop(env, top))
+    ck.That(ThrewTypeError(env, Call(env, f_throw, word.Undefined, &three)) && SameTop(env, top))
     // [[Construct]] passes new_target; a method has no [[Construct]] and a non-object no [[Call]] (TypeError).
-    ck.That(Construct(env, f_nt, three[..], f_nt) == f_nt && SameTop(env, top))
-    ck.That(ThrewTypeError(env, Construct(env, f_first, three[..], f_first)) && SameTop(env, top))
-    ck.That(ThrewTypeError(env, Call(env, word.BoxInt32(1), word.Undefined, three[..])))
+    ck.That(Construct(env, f_nt, &three, f_nt) == f_nt && SameTop(env, top))
+    ck.That(ThrewTypeError(env, Construct(env, f_first, &three, f_first)) && SameTop(env, top))
+    ck.That(ThrewTypeError(env, Call(env, word.BoxInt32(1), word.Undefined, &three)))
     plain := NewObj(env) else {
         ck.That(false)
         return
     }
-    ck.That(ThrewTypeError(env, Call(env, word.EncodeObjectUnchecked(plain), word.Undefined, three[..])))
+    ck.That(ThrewTypeError(env, Call(env, word.EncodeObjectUnchecked(plain), word.Undefined, &three)))
     ck.That(IsCallable(env, f_first) && !IsConstructor(env, f_first) && IsConstructor(env, f_nt))
     ck.That(!IsCallable(env, word.EncodeObjectUnchecked(plain)) && !IsCallable(env, word.Undefined))
 }
@@ -252,19 +252,19 @@ CallRayKind(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
     one := [word.BoxInt32(5)]
     three := [word.BoxInt32(1), word.BoxInt32(2), word.BoxInt32(3)]
     // Call reaches the Ray entry with the frame pushed and its prologue run, and the frame comes back popped.
-    ck.That(Call(env, g, word.BoxInt32(9), one[..]) == word.BoxInt32(5) && SameTop(env, top))
-    ck.That(Call(env, g, word.BoxInt32(9), three[..]) == word.BoxInt32(1) && SameTop(env, top))
+    ck.That(Call(env, g, word.BoxInt32(9), &one) == word.BoxInt32(5) && SameTop(env, top))
+    ck.That(Call(env, g, word.BoxInt32(9), &three) == word.BoxInt32(1) && SameTop(env, top))
     ck.That(Call0(env, g, word.BoxInt32(9)) == word.BoxInt32(9) && SameTop(env, top))
     // Construct makes `this` from new_target's `prototype` (none here: %Object.prototype%) and, the body returning
     // no object, answers it.
     // Here the body (TestRay) answers its first argument, a Number, so [[Construct]] answers `this` (10.2.2 step 10)
     // read back from the popped frame; with no argument it answers `this`, an Object, which is answered as it is.
-    o := Construct(env, g, one[..], g)
+    o := Construct(env, g, &one, g)
     ck.That(word.IsObject(o) && SameTop(env, top))
     if word.IsObject(o) {
         ck.That(GetPrototypeOf(env, word.RefIndex(o)) == env.realm.GetIntrinsic(realm.IntrinsicId.ObjectProto))
     }
-    o2 := Construct(env, g, NoArgs[..], g)
+    o2 := Construct(env, g, &NoArgs, g)
     ck.That(word.IsObject(o2) && o2 != o && SameTop(env, top))
     // With no Ray entry the call is an internal error, and nothing stays pushed.
     env.ray = none
@@ -295,36 +295,36 @@ CallBound(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
     two := [word.BoxInt32(12), word.BoxInt32(13)]
     call_args := [word.BoxInt32(14)]
     // b1 = f.bind(9, 11); b2 = b1.bind(10, 12, 13): b2(14) calls f with this 9 and (11, 12, 13, 14).
-    b1 := NewBoundFunction(env, f_argc, word.BoxInt32(9), one[..])
-    b2 := NewBoundFunction(env, b1, word.BoxInt32(10), two[..])
-    ck.That(Call(env, b2, word.Undefined, call_args[..]) == word.BoxInt32(4) && SameTop(env, top))
-    t1 := NewBoundFunction(env, f_this, word.BoxInt32(9), one[..])
-    t2 := NewBoundFunction(env, t1, word.BoxInt32(10), two[..])
-    ck.That(Call(env, t2, word.Undefined, call_args[..]) == word.BoxInt32(9))
-    l1 := NewBoundFunction(env, f_last, word.Undefined, one[..])
-    l2 := NewBoundFunction(env, l1, word.Undefined, two[..])
+    b1 := NewBoundFunction(env, f_argc, word.BoxInt32(9), &one)
+    b2 := NewBoundFunction(env, b1, word.BoxInt32(10), &two)
+    ck.That(Call(env, b2, word.Undefined, &call_args) == word.BoxInt32(4) && SameTop(env, top))
+    t1 := NewBoundFunction(env, f_this, word.BoxInt32(9), &one)
+    t2 := NewBoundFunction(env, t1, word.BoxInt32(10), &two)
+    ck.That(Call(env, t2, word.Undefined, &call_args) == word.BoxInt32(9))
+    l1 := NewBoundFunction(env, f_last, word.Undefined, &one)
+    l2 := NewBoundFunction(env, l1, word.Undefined, &two)
     ck.That(Call0(env, l2, word.Undefined) == word.BoxInt32(13))
     first := Builtin(env, 2, false)
-    p1 := NewBoundFunction(env, first, word.Undefined, one[..])
-    p2 := NewBoundFunction(env, p1, word.Undefined, two[..])
+    p1 := NewBoundFunction(env, first, word.Undefined, &one)
+    p2 := NewBoundFunction(env, p1, word.Undefined, &two)
     ck.That(Call0(env, p2, word.Undefined) == word.BoxInt32(11))
     // [[Construct]] through a bound constructor: new_target that is the bound function becomes its target.
-    n1 := NewBoundFunction(env, f_nt, word.Undefined, NoArgs[..])
+    n1 := NewBoundFunction(env, f_nt, word.Undefined, &NoArgs)
     ck.That(IsConstructor(env, n1) && !IsConstructor(env, b1))
-    ck.That(Construct(env, n1, NoArgs[..], n1) == f_nt && SameTop(env, top))
-    ck.That(Construct(env, n1, NoArgs[..], f_this) == f_this)
-    ck.That(ThrewTypeError(env, Construct(env, b1, NoArgs[..], b1)))
+    ck.That(Construct(env, n1, &NoArgs, n1) == f_nt && SameTop(env, top))
+    ck.That(Construct(env, n1, &NoArgs, f_this) == f_this)
+    ck.That(ThrewTypeError(env, Construct(env, b1, &NoArgs, b1)))
     // EX2's 100,000-deep bind: the chain is walked in a loop, not by recursion, and the target gets every argument.
     var b := f_argc
     for _ in 0..100_000 {
-        b = NewBoundFunction(env, b, word.Undefined, NoArgs[..])
+        b = NewBoundFunction(env, b, word.Undefined, &NoArgs)
         if !word.IsObject(b) {
             ck.That(false)
             return
         }
     }
-    deep := NewBoundFunction(env, b, word.Undefined, two[..])
-    ck.That(Call(env, deep, word.Undefined, call_args[..]) == word.BoxInt32(3) && SameTop(env, top))
+    deep := NewBoundFunction(env, b, word.Undefined, &two)
+    ck.That(Call(env, deep, word.Undefined, &call_args) == word.BoxInt32(3) && SameTop(env, top))
 }
 
 test "L1-65: calls through bound functions (EX2), their arguments and this, and a 100,000-deep bind" (sys: &System) {
@@ -371,7 +371,7 @@ ArgsObjects(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
     ma := Builtin(env, 7, false)
     three := [word.BoxInt32(10), word.BoxInt32(20), word.BoxInt32(30)]
     // An unmapped object: `length` is argc and each index its argument, read from the frame (EX4).
-    u := Call(env, un, word.Undefined, three[..])
+    u := Call(env, un, word.Undefined, &three)
     ck.That(word.IsObject(u) && SameTop(env, top))
     if !word.IsObject(u) {
         return
@@ -380,7 +380,7 @@ ArgsObjects(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
     ck.That(GenericGetKeyed(env, u, word.BoxInt32(0)) == word.BoxInt32(10))
     ck.That(GenericGetKeyed(env, u, word.BoxInt32(2)) == word.BoxInt32(30))
     // A mapped object: index 0 reads the parameter's cell, index 1 the argument; `callee` is the function.
-    m := Call(env, ma, word.Undefined, three[..])
+    m := Call(env, ma, word.Undefined, &three)
     ck.That(word.IsObject(m) && SameTop(env, top))
     if !word.IsObject(m) {
         return
@@ -393,7 +393,7 @@ ArgsObjects(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
     for i in 0..70 {
         many[i] = word.BoxInt32(Cast[i32](i))
     }
-    big := Call(env, un, word.Undefined, many[..])
+    big := Call(env, un, word.Undefined, &many)
     ck.That(word.IsObject(big) && GenericGetKeyed(env, big, word.BoxInt32(69)) == word.BoxInt32(69))
     ck.That(GenericGetNamed(env, big, env.names.length) == word.BoxInt32(70))
 }
@@ -454,12 +454,12 @@ Instanceof(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
     ck.That(InstanceofOperator(env, inst, ctor) == word.True && InstanceofOperator(env, word.EncodeObjectUnchecked(plain), ctor) == word.False)
     ck.That(InstanceofOperator(env, word.BoxInt32(1), ctor) == word.False)
     // Through a bound function: its target's answer (OrdinaryHasInstance step 2).
-    b := NewBoundFunction(env, ctor, word.Undefined, NoArgs[..])
+    b := NewBoundFunction(env, ctor, word.Undefined, &NoArgs)
     ck.That(InstanceofOperator(env, inst, b) == word.True)
     // Through a 100,000-deep bind chain: a loop, no native recursion.
     var deep := b
     for _ in 0..100_000 {
-        deep = NewBoundFunction(env, deep, word.Undefined, NoArgs[..])
+        deep = NewBoundFunction(env, deep, word.Undefined, &NoArgs)
     }
     ck.That(InstanceofOperator(env, inst, deep) == word.True)
     // A target that is no object, or not callable, or whose `prototype` is no object: TypeError.

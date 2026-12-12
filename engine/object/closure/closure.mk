@@ -122,7 +122,7 @@ export NewFunction(
     }
     home_r := elements.PushWordRoot(h.root_scope, home)
     defer home_r.Pop()
-    o := try NewObjectCell(h, shape_id, rec, elements.KindPackedAny, NoSlots[..])
+    o := try NewObjectCell(h, shape_id, rec, elements.KindPackedAny, &NoSlots)
     if !h.StoreRaw64(o.idx, o.size, OffFunctionIndex, u64(fn_index)) || !h.StoreRaw64(o.idx, o.size, OffCaptureCount, u64(k)) {
         fail vm.RangeError
     }

@@ -414,6 +414,7 @@ export Cluster.SpawnEvalFull(
         use_eval: false,
         bridge_slot: bslot,
         eval_mode: SpawnModeEvalFull,
+        snap_id: 0,
     )
     id := mb.SendSpawnAndWait(e.Io(), sreq) else {
         pipe.Reset(alloc)
@@ -864,6 +865,7 @@ export Cluster.RunAgentWith[C](
         use_eval: false,
         bridge_slot: bslot,
         eval_mode: SpawnModeBridge,
+        snap_id: 0,
     )
     id := mb.SendSpawnAndWait(e.Io(), sreq) else { fail Unsupported }
     ag := Agent(id: id, marker: Cell.New(0))

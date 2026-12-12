@@ -9,7 +9,7 @@ test "SX1: planted unsafe_modules change and missing member fail, matching passe
     // Planted extra unsafe module in oct_heap fails SX1.
     var f_bad := List[PerimeterFinding].New(sys.arena)
     bad_actual := ["cage", "trusted", "stack", "shared_mem", "halo"]
-    CheckSX1AndSX2(sys.arena, expected.Items(), "oct_heap", bad_actual[..], mut f_bad).Must()
+    CheckSX1AndSX2(sys.arena, expected.Items(), "oct_heap", &bad_actual, mut f_bad).Must()
     Assert(f_bad.Items().Len() == 1 && f_bad.Items()[0].rule == "SX1")
 
     // Missing member (even with empty unsafe_modules) fails SX1.
@@ -21,7 +21,7 @@ test "SX1: planted unsafe_modules change and missing member fail, matching passe
     // Exact match for oct_shell.hook passes.
     var f_ok := List[PerimeterFinding].New(sys.arena)
     ok_actual := ["hook"]
-    CheckSX1AndSX2(sys.arena, expected.Items(), "oct_shell", ok_actual[..], mut f_ok).Must()
+    CheckSX1AndSX2(sys.arena, expected.Items(), "oct_shell", &ok_actual, mut f_ok).Must()
     Assert(f_ok.Items().Len() == 0)
 }
 
@@ -31,7 +31,7 @@ test "SX2: planted unsafe module in oct_jit outside rt fails" (sys: &System) {
 
     var f_bad := List[PerimeterFinding].New(sys.arena)
     bad_jit := ["rt", "masm"]
-    CheckSX1AndSX2(sys.arena, expected.Items(), "oct_jit", bad_jit[..], mut f_bad).Must()
+    CheckSX1AndSX2(sys.arena, expected.Items(), "oct_jit", &bad_jit, mut f_bad).Must()
     // Triggers both SX2 (masm forbidden in oct_jit) and SX1 (mismatch with modules.txt).
     Assert(f_bad.Items().Len() == 2)
     Assert(f_bad.Items()[0].rule == "SX2")
@@ -71,13 +71,13 @@ test "SX5: planted rise and stale entry fail, within limit passes" (sys: &System
     // 2 > 0 fails SX5 (and oct_jit.rt missing from sizes triggers stale entry).
     var f_bad := List[PerimeterFinding].New(sys.arena)
     bad_sizes := [ModuleSize(key: "oct_heap.cage", nbnc_lines: 4, unsafe_blocks: 2), ModuleSize(key: "oct_jit.rt", nbnc_lines: 10, unsafe_blocks: 1)]
-    CheckSX5(sys.arena, limits.Items(), bad_sizes[..], mut f_bad).Must()
+    CheckSX5(sys.arena, limits.Items(), &bad_sizes, mut f_bad).Must()
     Assert(f_bad.Items().Len() == 1 && f_bad.Items()[0].rule == "SX5")
 
     // Exact coverage within limits passes SX5.
     var f_ok := List[PerimeterFinding].New(sys.arena)
     ok_sizes := [ModuleSize(key: "oct_heap.cage", nbnc_lines: 4, unsafe_blocks: 0), ModuleSize(key: "oct_jit.rt", nbnc_lines: 10, unsafe_blocks: 1)]
-    CheckSX5(sys.arena, limits.Items(), ok_sizes[..], mut f_ok).Must()
+    CheckSX5(sys.arena, limits.Items(), &ok_sizes, mut f_ok).Must()
     Assert(f_ok.Items().Len() == 0)
 }
 
@@ -90,7 +90,7 @@ test "owners.txt: missing module, bad role, and non-perimeter role on perimeter 
     mdirs := ["engine/heap"]
     mods := ["engine/heap/cage", "engine/heap/halo"]
     pdirs := ["engine/heap/cage"]
-    CheckOwnersCoverage(sys.arena, owners.Items(), mdirs[..], mods[..], pdirs[..], mut f_cov).Must()
+    CheckOwnersCoverage(sys.arena, owners.Items(), &mdirs, &mods, &pdirs, mut f_cov).Must()
     // 1) cage has role `heap` instead of `perimeter`, 2) halo missing from owners.txt.
     Assert(f_cov.Items().Len() == 2 && f_cov.Items()[0].rule == "OWNERS")
 }

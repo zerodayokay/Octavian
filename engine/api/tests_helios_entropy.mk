@@ -105,7 +105,7 @@ CheckHeliosEntropyArtifact(owner: &rt.ActiveHeliosRealmDep, a: &Arena, function:
     disp := bits.ReadU32LE(storage, rip - 4) else { return false }
     mask := bits.ReadU64LE(storage, rip + int(Trunc[i32](disp))) else { return false }
     var input: [8]u8 = [76, 72, 70, 1, 0, 0, 0, 0]
-    return bits.WriteU32LE(mut input[..], 4, index) && mask == hash.Sip13Bytes64(input[..], secret)
+    return bits.WriteU32LE(mut input, 4, index) && mask == hash.Sip13Bytes64(&input, secret)
 }
 
 view struct HeliosEntropyCase {

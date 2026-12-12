@@ -45,26 +45,26 @@ test "K1..K7 class catalog, parser, and 17-testing.md 2.2 config table" (sys: &S
 
 test "oct_cagetest CLI parser accepts valid flags and rejects malformed options (G1)" {
     empty: [0]str = []
-    d := ParseCageArgs(empty[..]).Must()
+    d := ParseCageArgs(&empty).Must()
     Assert(d.tier == "T2" && d.all_configs && d.rate == 10 && !d.planted_fail && !d.self_test)
 
     a1 := ["--root", ".", "--bins", "bin", "--tier", "T1", "--config", "lockdown", "--class", "K4", "--rate", "25", "--seed", "77", "--verbose"]
-    p1 := ParseCageArgs(a1[..]).Must()
+    p1 := ParseCageArgs(&a1).Must()
     Assert(p1.root == "." && p1.bins == "bin" && p1.tier == "T1" && p1.config == "lockdown")
     Assert(p1.class_filter.Must() == CageClass.K4 && p1.rate == 25 && p1.seed == 77 && p1.verbose)
 
     a2 := ["--tier=T1", "--all-configs", "--class=k7", "--rate=0", "--seed=99", "--self-test"]
-    p2 := ParseCageArgs(a2[..]).Must()
+    p2 := ParseCageArgs(&a2).Must()
     Assert(p2.tier == "T1" && p2.all_configs && p2.class_filter.Must() == CageClass.K7 && p2.rate == 0 && p2.self_test)
 
     a3 := ["--planted-fail", "--config=ray"]
-    p3 := ParseCageArgs(a3[..]).Must()
+    p3 := ParseCageArgs(&a3).Must()
     Assert(p3.planted_fail && p3.config == "ray")
 
     for bad in ["--tier=T9", "--config=no-such-cfg", "--class=K9", "--rate=abc", "--rate=1000001", "--seed=bad", "--root=", "--bins=", "--bogus"] {
         arr := [bad]
         var rejected := false
-        _ = ParseCageArgs(arr[..]) else {
+        _ = ParseCageArgs(&arr) else {
             rejected = true
         }
         Assert(rejected)
@@ -85,21 +85,21 @@ test "SX32 canary, trusted-region hashes, EvaluateCageRun, and planted outside-c
     allow_none: [2]bool = [false, false]
 
     // Clean run passes.
-    ok := EvaluateCageRun(a, "ray", "K1", 0, 0, false, "", lo[..], hi[..], 1234, before[..], after_clean[..], allow_none[..]).Must()
+    ok := EvaluateCageRun(a, "ray", "K1", 0, 0, false, "", lo[..], hi[..], 1234, &before, &after_clean, &allow_none).Must()
     Assert(ok.ok)
 
     // Exit 1 fails when allow_js_exception is false, passes only when allow_js_exception is true.
-    e1_strict := EvaluateCageRun(a, "default", "K1", 1, 0, false, "Uncaught Error", lo[..], hi[..], 1234, before[..], after_clean[..], allow_none[..]).Must()
+    e1_strict := EvaluateCageRun(a, "default", "K1", 1, 0, false, "Uncaught Error", lo[..], hi[..], 1234, &before, &after_clean, &allow_none).Must()
     Assert(!e1_strict.ok)
-    e1_fb := EvaluateCageRun(a, "ray-fallback", "K1", 1, 0, true, "Uncaught InternalError", lo[..], hi[..], 1234, before[..], after_clean[..], allow_none[..]).Must()
+    e1_fb := EvaluateCageRun(a, "ray-fallback", "K1", 1, 0, true, "Uncaught InternalError", lo[..], hi[..], 1234, &before, &after_clean, &allow_none).Must()
     Assert(e1_fb.ok)
 
     // Exit 70, 71, 101, or unexpected exit fails SX32 even when allow_js_exception is true.
-    e70 := EvaluateCageRun(a, "ray", "K1", 70, 0, false, "HV1 fail", lo[..], hi[..], 1234, before[..], after_clean[..], allow_none[..]).Must()
+    e70 := EvaluateCageRun(a, "ray", "K1", 70, 0, false, "HV1 fail", lo[..], hi[..], 1234, &before, &after_clean, &allow_none).Must()
     Assert(!e70.ok && ContainsSub(e70.finding, "exit 70"))
-    e71 := EvaluateCageRun(a, "lockdown", "K2", 71, 0, true, "fault", lo[..], hi[..], 1234, before[..], after_clean[..], allow_none[..]).Must()
+    e71 := EvaluateCageRun(a, "lockdown", "K2", 71, 0, true, "fault", lo[..], hi[..], 1234, &before, &after_clean, &allow_none).Must()
     Assert(!e71.ok && ContainsSub(e71.finding, "exit 71"))
-    e101 := EvaluateCageRun(a, "default", "K7", 101, 0, true, "panic", lo[..], hi[..], 1234, before[..], after_clean[..], allow_none[..]).Must()
+    e101 := EvaluateCageRun(a, "default", "K7", 101, 0, true, "panic", lo[..], hi[..], 1234, &before, &after_clean, &allow_none).Must()
     Assert(!e101.ok && ContainsSub(e101.finding, "exit 101"))
 
     // Every configuration fails on planted outside-cage writes (canary + trusted space).
@@ -131,7 +131,7 @@ test "EvaluateCorruptedChildRun enforces real child telemetry, non-zero writes, 
 
 test "oct_cagetest --self-test refuses fake-pass when octavian_check.exe is absent, and passes real child runs when present (O15B)" (sys: &System) {
     // Must reject bogus flags with exit 2.
-    Assert(RunCageTestCli(sys, ["--bogus-flag"][..]).Must() == 2)
+    Assert(RunCageTestCli(sys, &["--bogus-flag"]).Must() == 2)
 
     // Must NOT fake-pass when --bins points to a directory without octavian_check.exe.
     tmp_root := fs.TempDir(sys.arena, sys.io).Must()
@@ -139,7 +139,7 @@ test "oct_cagetest --self-test refuses fake-pass when octavian_check.exe is abse
     fs.RemoveAll(sys.io, empty_dir) else {}
     fs.MakeDirAll(sys.io, empty_dir).Must()
     defer { fs.RemoveAll(sys.io, empty_dir) else {} }
-    Assert(RunCageTestCli(sys, ["--self-test", "--bins", empty_dir][..]).Must() == 1)
+    Assert(RunCageTestCli(sys, &["--self-test", "--bins", empty_dir]).Must() == 1)
 
     // When octavian_check.exe is built in workspace root, verify REAL in-child --self-test & --planted-fail across all 6 tiers.
     raw_root := ResolveRoot(sys.arena, sys.io, "").Must()
@@ -148,18 +148,18 @@ test "oct_cagetest --self-test refuses fake-pass when octavian_check.exe is abse
     if !FileExists(sys.io, chk) {
         return
     }
-    Assert(RunCageTestCli(sys, ["--self-test", "--root", root, "--bins", root][..]).Must() == 0)
+    Assert(RunCageTestCli(sys, &["--self-test", "--root", root, "--bins", root]).Must() == 0)
     for cfg in CoreSixTiers {
         flag := sys.arena.Fmt("--config={c}", (c: cfg)).Must()
-        Assert(RunCageTestCli(sys, ["--planted-fail", "--root", root, "--bins", root, flag][..]).Must() == 1)
+        Assert(RunCageTestCli(sys, &["--planted-fail", "--root", root, "--bins", root, flag]).Must() == 1)
     }
 
     // Also verify real subprocess execution of RunCageTestCli when invoked as a child test-helper.
     if sys.args.Len() > 2 && sys.args[2] == "child-planted-fail" {
-        code := RunCageTestCli(sys, ["--planted-fail", "--root", root, "--bins", root, "--config=default"][..]).Must()
+        code := RunCageTestCli(sys, &["--planted-fail", "--root", root, "--bins", root, "--config=default"]).Must()
         proc.Exit(code)
     }
-    res := proc.Run(sys.arena, sys.io, [sys.args[0], sys.args[1], "child-planted-fail"][..], b"", 16384).Must()
+    res := proc.Run(sys.arena, sys.io, &[sys.args[0], sys.args[1], "child-planted-fail"], b"", 16384).Must()
     Assert(res.code != 0)
     err_s := str.From(res.stderr) else { "" }
     Assert(ContainsSub(err_s, "write outside cage detected"))
@@ -175,12 +175,12 @@ test "oct_cagetest runs K1..K7 across every available 17 2.2 configuration again
         // full end-to-end child execution is verified by running `oct_cagetest.exe` directly and via `oct_ci`.
         return
     }
-    code_t1 := RunCageTestCli(sys, ["--root", root, "--bins", root, "--tier", "T1"][..]).Must()
+    code_t1 := RunCageTestCli(sys, &["--root", root, "--bins", root, "--tier", "T1"]).Must()
     Assert(code_t1 == 0)
-    code_fo := RunCageTestCli(sys, ["--root", root, "--bins", root, "--tier", "T1", "--config", "flags-on"][..]).Must()
+    code_fo := RunCageTestCli(sys, &["--root", root, "--bins", root, "--tier", "T1", "--config", "flags-on"]).Must()
     Assert(code_fo == 0)
-    code_t6 := RunCageTestCli(sys, ["--root", root, "--bins", root, "--tier", "T1", "--config", "ray-t6"][..]).Must()
+    code_t6 := RunCageTestCli(sys, &["--root", root, "--bins", root, "--tier", "T1", "--config", "ray-t6"]).Must()
     Assert(code_t6 == 0)
-    code_single := RunCageTestCli(sys, ["--root", root, "--bins", root, "--tier", "T1", "--config", "lockdown", "--class", "K4"][..]).Must()
+    code_single := RunCageTestCli(sys, &["--root", root, "--bins", root, "--tier", "T1", "--config", "lockdown", "--class", "K4"]).Must()
     Assert(code_single == 0)
 }

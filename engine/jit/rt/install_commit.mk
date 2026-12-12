@@ -25,14 +25,14 @@ export ClusterCode.PlacePreparedGlint(mut self, inst: &CodeInstaller, table: &tr
     }
     objs := [obj]
     empty: [0]trusted.CodeObjectReservation = []
-    self.Prepare(table, objs[..], empty[..], r.Index()) else { fail layout.CompileError.Internal() }
+    self.Prepare(table, &objs, &empty, r.Index()) else { fail layout.CompileError.Internal() }
     var g := inst.space.Lock()
     defer g.Unlock()
     if !g.FreshPages() {
         fail layout.CompileError.Internal()
     }
-    try self.LayoutBatch(inst, mut g, table, objs[..], empty[..])
-    p := try self.WritePreparedGlint(mut g, objs[..], r, function)
+    try self.LayoutBatch(inst, mut g, table, &objs, &empty)
+    p := try self.WritePreparedGlint(mut g, &objs, r, function)
     self.st.batch.open = true
     return PreparedGlintInstall(cluster: mut *self, installer: inst, placement: p, fn_index: function)
 }
@@ -104,8 +104,8 @@ ClusterCode.CommitPreparedGlint(mut self, inst: &CodeInstaller, p: &trusted.Prep
         fail layout.CompileError.CodeSpace()
     }
     add := [item]
-    t.Merge(add[..])
-    onerr t.Unmerge(add[..])
+    t.Merge(&add)
+    onerr t.Unmerge(&add)
     snap := vm.CodeMapSnapshot.Of(t.All()) else { fail layout.CompileError.Internal() }
     var g := inst.space.Lock()
     defer g.Unlock()

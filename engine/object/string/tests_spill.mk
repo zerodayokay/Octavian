@@ -47,7 +47,7 @@ FillStringNursery(h: mut StrHeap): HeapError!void {
     var fill: [8168]u8 = [0; 8168]
     cap := Cast[int](h.nursery.OverflowCapBlocks())
     for h.nursery.BlockCount() < cap {
-        _ = try h.NewFlat(fill[..])
+        _ = try h.NewFlat(&fill)
     }
     for h.agent_cx.alloc_limit -% h.agent_cx.alloc_top >= Trunc[uint](FixedCellBytes) {
         _ = try h.NewFlat(fill[0..0])
@@ -61,8 +61,8 @@ StringSpillBody(input: []u8, a: &Arena, h: mut StrHeap, env: &HeapEnv, ck: mut C
     h.nursery.Attach(h.c, mut *h.agent_cx)
     var left_text: [96]u8 = [0x61; 96]
     var right_text: [96]u8 = [0x62; 96]
-    left := try h.NewFlat(left_text[..])
-    right := try h.NewFlat(right_text[..])
+    left := try h.NewFlat(&left_text)
+    right := try h.NewFlat(&right_text)
     try FillStringNursery(mut *h)
     top := h.agent_cx.alloc_top
     live_blocks := h.nursery.BlockCount()
@@ -82,11 +82,11 @@ StringSpillBody(input: []u8, a: &Arena, h: mut StrHeap, env: &HeapEnv, ck: mut C
         wtf8[i * 2] = 0xC3
         wtf8[i * 2 + 1] = 0xA9
     }
-    indexed := try h.NewFlat(wtf8[..])
+    indexed := try h.NewFlat(&wtf8)
     old_crumbs := h.Crumbs(indexed)
     ck.That(old_crumbs != 0 && h.bt.LoadState(old_crumbs >> 12) == trusted.BlockStateOldPrivate)
     // Leave this flat's index unwritten until after collection.
-    long := try h.NewFlat(wtf8[..])
+    long := try h.NewFlat(&wtf8)
     cl := h.Cells()
     ck.That(cl.Form(rope) == FormRope && cl.Depth(rope) == 1 && cl.Ref(rope) == left && cl.Word3(rope) == right)
     ck.That(cl.Form(slice) == FormSlice && cl.Ref(slice) == left && cl.Word3(slice) == 5 && cl.Word3Hi(slice) == 5)
@@ -116,8 +116,8 @@ StringSpillBody(input: []u8, a: &Arena, h: mut StrHeap, env: &HeapEnv, ck: mut C
     }
     cl2 := h.Cells()
     ck.That(cl2.Ref(rope) != left && cl2.Word3(rope) != right && cl2.Ref(rope) == cl2.Ref(slice))
-    ck.That(try HoldsBytes(mut *h, h.Cells().Ref(rope), left_text[..]))
-    ck.That(try HoldsBytes(mut *h, h.Cells().Word3(rope), right_text[..]))
+    ck.That(try HoldsBytes(mut *h, h.Cells().Ref(rope), &left_text))
+    ck.That(try HoldsBytes(mut *h, h.Cells().Word3(rope), &right_text))
     ck.That(try HoldsBytes(mut *h, slice, left_text[5..85]))
 
     // The in-place old-to-thin rewrite and lazy breadcrumb publication both install new young edges.

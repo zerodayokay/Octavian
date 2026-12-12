@@ -221,7 +221,7 @@ FuzzRules(data: []u8) {
         nvec += 1
     }
     var fired := false
-    found := RulesCheck(&arena, RulesMatch, RulesRules[..], RulesTerms[..], ri, consts[..], vec[0..nvec * RulesMaxVars], mut fired) else {
+    found := RulesCheck(&arena, RulesMatch, &RulesRules, &RulesTerms, ri, &consts, vec[0..nvec * RulesMaxVars], mut fired) else {
         // INVARIANT rules-fuzz-limit: a rule instance is a dozen ids and its rewrites stay far below RulesMaxIds in RulesHeapBytes, so running out is a finding (a rule set that grows without bound), never a skipped input
         Panic("rules: an instance passed the e-graph's limit or the fixed heap")
     }

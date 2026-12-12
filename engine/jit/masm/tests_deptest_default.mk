@@ -135,7 +135,7 @@ test "HX20 default J44: exact sentinel and detour encodings (llvm-objdump)" (sys
     Assert(HasBytes(bytes, b.detour_jump, b"\xE9"))
     cmp := try CallListing(sys, bytes, after, after + 4)
     if lines := cmp {
-        Assert(SameListing(sys, lines.Items(), ["cmp\trax, -0x2"][..]))
+        Assert(SameListing(sys, lines.Items(), &["cmp\trax, -0x2"]))
     }
     // Skip only the sentinel compare and JAE, then check both dependent loads and the renewed compare.
     got := try CallListing(sys, bytes, after + 10, b.detour)
@@ -147,11 +147,11 @@ test "HX20 default J44: exact sentinel and detour encodings (llvm-objdump)" (sys
             try a.Fmt("mov\trax, {m}", (m: try CallQword(a, "rax", layout.RealmDepsBase))),
             "cmp\tbyte ptr [rax + 0x9], 0x1",
         ]
-        Assert(SameListing(sys, lines.Items()[..3], want[..]))
+        Assert(SameListing(sys, lines.Items()[..3], &want))
     }
     detour := try CallListing(sys, bytes, b.detour, b.detour_jump)
     if lines := detour {
-        Assert(SameListing(sys, lines.Items(), ["dec\tdword ptr [r15 + 0x20]", "lea\trsp, [rbp]", "pop\trbp"][..]))
+        Assert(SameListing(sys, lines.Items(), &["dec\tdword ptr [r15 + 0x20]", "lea\trsp, [rbp]", "pop\trbp"]))
     }
 }
 

@@ -11,7 +11,7 @@ I128ToBig(a: &Arena, x: I128): OutOfMemory!big.Int from a {
     }
     mag := ToSignMag(x)
     var words: [2]u64 = [mag.lo, mag.hi]
-    tmp := big.FromWords(words[..], mag.neg)
+    tmp := big.FromWords(&words, mag.neg)
     return try tmp.Clone(a)
 }
 
@@ -357,7 +357,7 @@ CheckUnaryAndSmallAgainstBig(a: &Arena, x: I128, s: i64, u: u64): OutOfMemory!bo
 
     // MulU64
     var u_words: [1]u64 = [u]
-    bu := big.FromWords(u_words[..], false)
+    bu := big.FromWords(&u_words, false)
     b_mulu := try bx.Mul(a, &bu)
     if exp := BigToI128Opt(&b_mulu) {
         v := x.MulU64(u) else { return false }
@@ -711,7 +711,7 @@ test "I128 BI9 boundary matrix against std.big.Int" (sys: &System) {
     ]
 
     for i in 0..26 {
-        Assert(try RunBoundaryRow(a, vals[i], vals[..], small_i64s[..]))
+        Assert(try RunBoundaryRow(a, vals[i], &vals, &small_i64s))
     }
 }
 

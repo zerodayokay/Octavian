@@ -88,7 +88,7 @@ InstBatch.New(a: &Alloc): OutOfMemory!InstBatch from a {
     var staging := HeapList[u8].New(a)
     zero: [64]u8 = [0; 64]
     for _ in 0..vm.CodeChunkBytes / 64 {
-        staging.Extend(a, zero[..]) else {
+        staging.Extend(a, &zero) else {
             staging.Free(a)
             fail OutOfMemory
         }

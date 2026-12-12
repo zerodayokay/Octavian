@@ -13,12 +13,13 @@ import oct_object.elements
 import oct_object.shape
 import oct_platform.vm
 
-// Promise cell layout (one raw word, two value words, no inline slots):
+// Promise objects and their settling (13 15; ECMA-262 27.5.1, 27.5.6). A promise is a cell of instance type Promise
+// (O10 43; cell.mk's row: one raw word, one value word, one ref32 pair, no inline slots):
 // - word 0 (raw): [[PromiseState]] in bits 0-1 (PromisePending, PromiseFulfilled, PromiseRejected) and
 //   [[PromiseIsHandled]] in bit 2;
-// - word 1: [[PromiseResult]] once settled; while pending, the first reaction record of its one reaction list;
-// - word 2: while pending, the last reaction record (appends are O(1)); from settling until its reactions are
-//   triggered, the records still to trigger; `undefined` after.
+// - word 1 (value): [[PromiseResult]] once settled, `undefined` while pending (always a legal JS Value, HV1 V7);
+// - word 2 (ref32 pair): low 32 bits = head reaction `CaptureList` index (`0` when empty; drained by
+//   `TriggerPromiseReactions` on settle), high 32 bits = tail reaction `CaptureList` index while pending (`0` after settle).
 // The specification's [[PromiseFulfillReactions]] and [[PromiseRejectReactions]] always grow together (one entry each
 // per PerformPromiseThen), so one list of records that each hold both handlers keeps their order, and the job picks
 // the handler of the promise's state (promise_jobs.mk). Promises are made only by NewPromiseCell, so every promise
@@ -37,7 +38,8 @@ const PromiseHandledBit: u32 = 4
 
 const OffPromiseState: u64 = cage.ObjectHeaderBytes
 const OffPromiseResult: u64 = cage.ObjectHeaderBytes +% 8
-const OffPromiseLast: u64 = cage.ObjectHeaderBytes +% 16
+const OffPromiseHeadRef: u64 = cage.ObjectHeaderBytes +% 16
+const OffPromiseTailRef: u64 = cage.ObjectHeaderBytes +% 20
 
 /// A promise cell's internal words (cell.mk's Promise row).
 const PromiseWords: u32 = 3
@@ -72,12 +74,14 @@ NewPromiseWithPrototype(env: mut Env, key: u64, owner: u32): vm.Error!u32 {
     sid := try env.ss.GetOrCreateRootShape(env.agent, shape.MakeRootShapeKey(cell.InstancePromise, key, 0, Trunc[u8](PromiseWords), env.realm.Subspace(), owner))
     rec := env.ss.GetShape(sid)
     var h := HeapOf(mut *env.s)
-    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..])
+    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots)
     // 4. [[PromiseState]] pending. 5-6. Both reaction lists empty. 7. [[PromiseIsHandled]] false.
     if !h.StoreRaw64(o.idx, o.size, OffPromiseState, u64(PromisePending)) {
         fail vm.RangeError
     }
-    if !h.InitValue(o.idx, o.size, OffPromiseResult, word.Undefined) || !h.InitValue(o.idx, o.size, OffPromiseLast, word.Undefined) {
+    if !h.InitValue(o.idx, o.size, OffPromiseResult, word.Undefined) ||
+        !h.InitRef32(o.idx, o.size, OffPromiseHeadRef, 0) ||
+        !h.InitRef32(o.idx, o.size, OffPromiseTailRef, 0) {
         fail vm.RangeError
     }
     return o.idx
@@ -165,9 +169,13 @@ AppendReaction(env: mut Env, p: u32, r: word.Value): bool {
 // AppendReaction over the heap view `h`, for record `ri`.
 AppendReactionIn(h: mut elements.ObjectHeap, p: u32, ri: u32): bool {
     size := PromiseCellBytes()
-    last := h.LoadValue(p, size, OffPromiseLast)
-    linked := if last == word.Undefined { h.StoreValue(p, size, OffPromiseResult, word.EncodeObjectUnchecked(ri)) } else { h.StoreValue(word.RefIndex(last), ReactionBytes(), CaptureOff(ReactionLink), word.EncodeObjectUnchecked(ri)) }
-    return linked && h.StoreValue(p, size, OffPromiseLast, word.EncodeObjectUnchecked(ri))
+    tail := h.LoadU32(p, size, OffPromiseTailRef)
+    linked := if tail == 0 {
+        h.StoreRef32(p, size, OffPromiseHeadRef, ri)
+    } else {
+        h.StoreValue(tail, ReactionBytes(), CaptureOff(ReactionLink), word.EncodeObjectUnchecked(ri))
+    }
+    return linked && h.StoreRef32(p, size, OffPromiseTailRef, ri)
 }
 
 /// The cage index of the object in temporary `i` of `t`, read again at each use so that no index is held across a
@@ -176,9 +184,9 @@ TempIndex(env: &Env, t: &Temps, i: u64): u32 {
     return word.RefIndex(t.Load(&*env.vs, i))
 }
 
-// Settles pending promise `p` with `state` and `result` (27.5.1.4 and 27.5.1.7, steps 2 to 6): the reaction list
-// moves to word 2, where TriggerPromiseReactions takes it, as the result replaces it in word 1. One statement makes
-// the heap view and reads `result`.
+// Settles pending promise `p` with `state` and `result` (27.5.1.4 and 27.5.1.7, steps 2 to 6): head reactions stay
+// in OffPromiseHeadRef for TriggerPromiseReactions to drain, OffPromiseTailRef clears to 0, and OffPromiseResult
+// takes the settled JS result.
 Settle(env: mut Env, p: u32, state: u32, result: word.Value): bool {
     return SettleIn(mut HeapOf(mut *env.s), p, state, result)
 }
@@ -186,8 +194,7 @@ Settle(env: mut Env, p: u32, state: u32, result: word.Value): bool {
 // Settle over the heap view `h`.
 SettleIn(h: mut elements.ObjectHeap, p: u32, state: u32, result: word.Value): bool {
     size := PromiseCellBytes()
-    reactions := h.LoadValue(p, size, OffPromiseResult)
-    if !h.StoreValue(p, size, OffPromiseLast, reactions) || !h.StoreValue(p, size, OffPromiseResult, result) {
+    if !h.StoreRef32(p, size, OffPromiseTailRef, 0) || !h.StoreValue(p, size, OffPromiseResult, result) {
         return false
     }
     handled := h.LoadU32(p, size, OffPromiseState) & PromiseHandledBit
@@ -218,7 +225,7 @@ RejectPromise(env: mut Env, p: u32, reason: word.Value): word.Value {
 
 SettlePromise(env: mut Env, p: u32, state: u32, result: word.Value): word.Value {
     // The hot path has no jobs. Its host callback, if any, is the last use of the promise.
-    if PromiseWord(&*env, p, OffPromiseResult) == word.Undefined {
+    if env.s.bt.CellLoadRef32(env.s.c, p, PromiseCellBytes(), OffPromiseHeadRef) == 0 {
         if !Settle(env, p, state, result) {
             return InternalIn(env)
         }
@@ -226,7 +233,7 @@ SettlePromise(env: mut Env, p: u32, state: u32, result: word.Value): word.Value 
         return word.Undefined
     }
     pw := word.EncodeObjectUnchecked(p)
-    t := ReserveTopWith(env, [pw, result][..]) else {
+    t := ReserveTopWith(env, &[pw, result]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -270,17 +277,17 @@ TriggerPromiseReactions(env: mut Env, t: &Temps): word.Value {
     }
 }
 
-// The next reaction record still to trigger of settled promise `p`, unlinked from word 2 and turned into its job
-// (ArmReaction), or undefined when none is left.
+// The next reaction record still to trigger of settled promise `p`, unlinked from OffPromiseHeadRef and turned into
+// its job (ArmReaction), or undefined when none is left.
 TakeReaction(env: mut Env, p: u32): vm.Error!word.Value {
     var h := HeapOf(mut *env.s)
-    r := h.LoadValue(p, PromiseCellBytes(), OffPromiseLast)
-    if r == word.Undefined {
+    ri := h.LoadU32(p, PromiseCellBytes(), OffPromiseHeadRef)
+    if ri == 0 {
         return word.Undefined
     }
-    ri := word.RefIndex(r)
     next := h.LoadValue(ri, ReactionBytes(), CaptureOff(ReactionLink))
-    if !h.StoreValue(p, PromiseCellBytes(), OffPromiseLast, next) || !ArmReaction(mut h, ri, p) {
+    next_ref := if word.IsObject(next) { word.RefIndex(next) } else { u32(0) }
+    if !h.StoreRef32(p, PromiseCellBytes(), OffPromiseHeadRef, next_ref) || !ArmReaction(mut h, ri, p) {
         fail vm.RangeError
     }
     return word.EncodeObjectUnchecked(ri)
@@ -302,7 +309,7 @@ ResolvePromise(env: mut Env, p: u32, resolution: word.Value): word.Value {
     }
     // Steps 9 to 16 run script (Get may call a getter): the promise, the resolution and `then` go in temporaries.
     pw := word.EncodeObjectUnchecked(p)
-    t := ReserveTopWith(env, [pw, resolution, word.Undefined][..]) else {
+    t := ReserveTopWith(env, &[pw, resolution, word.Undefined]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -358,7 +365,7 @@ export TakePending(env: mut Env): word.Value {
 // made (an allocation), and its index is read again after.
 RejectSelf(env: mut Env, p: u32): word.Value {
     pw := word.EncodeObjectUnchecked(p)
-    t := ReserveTopWith(env, [pw][..]) else {
+    t := ReserveTopWith(env, &[pw]) else {
         return word.Exc
     }
     defer Release(env, t)

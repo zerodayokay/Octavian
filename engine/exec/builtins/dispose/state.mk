@@ -119,7 +119,7 @@ export CreateStackInstance(
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else {
         return runtime.InternalIn(env)
     }
     if !h.StoreRaw64(o.idx, o.size, OffStackTag, EncodeStackTag(magic, StatePending)) || !h.InitValue(o.idx, o.size, OffStackList, word.Undefined) || !h.StoreRaw32(o.idx, o.size, OffStackRef, 0) || !h.StoreRaw32(o.idx, o.size, OffStackAux32, 0) {

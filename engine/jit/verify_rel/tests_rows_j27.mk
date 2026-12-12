@@ -64,7 +64,7 @@ ExitJ27Build(a: &Arena, seed: ExitJ27Seed): layout.CompileError!?J27Finding {
     o := helios_ir.TagKind.Object
     field := if seed == ExitJ27Seed.FieldPinned { helios_ir.Recipe(tag: helios_ir.RecipeTag.RegI32, reg: u8(helios_ir.Gpr.R15), kind: o, at: 0) } else { helios_ir.Recipe.Constant(0) }
     base_field := helios_ir.Recipe.Constant(0)
-    _ = try b.AddRematObj(7, [base_field][..])
+    _ = try b.AddRematObj(7, &[base_field])
     b.SetFrameSlots(2)
     last := ExitJ27Last(seed)
     recipes := [
@@ -73,7 +73,7 @@ ExitJ27Build(a: &Arena, seed: ExitJ27Seed): layout.CompileError!?J27Finding {
         helios_ir.Recipe(tag: helios_ir.RecipeTag.Xmm, reg: 3, kind: o, at: 0), helios_ir.Recipe(tag: helios_ir.RecipeTag.SlotI32, reg: 0, kind: o, at: -5),
         if last.IsWellFormed() && last.tag != helios_ir.RecipeTag.Remat { last } else { helios_ir.Recipe.RematOf(0) },
     ]
-    try b.AddExit(0, 0, 1, recipes[..])
+    try b.AddExit(0, 0, 1, &recipes)
     alloc := try b.Finish(a)
     // The current allocator rejects malformed operands and unresolved object ids before CheckJ27 can see them.
     if !field.IsWellFormed() {

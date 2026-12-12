@@ -42,7 +42,7 @@ FrameArg(env: &Env, fp: u64, arity: u16, regs: u16, i: u32): word.Value {
 /// (%ThrowTypeError%, step 8) require installed realm intrinsics and well-known symbol keys.
 export CreateArgumentsObject(env: mut Env, fp: u64, mapped: bool, param_cells: []u32): word.Value {
     var buf: [ArgsChunk]word.Value = [word.Undefined; ArgsChunk]
-    return ArgsIn(env, fp, mapped, param_cells, mut buf[..]) else err {
+    return ArgsIn(env, fp, mapped, param_cells, mut buf) else err {
         Fault(env, err)
     }
 }
@@ -52,7 +52,7 @@ CreateArgsAt(env: mut Env, fp: u64, x: &Exited): word.Value {
     mode := x.ins.operands[1].val
     run := x.ins.operands[2]
     if mode == i64(lumen.ArgsUnmapped) && run.count == 0 {
-        return CreateArgumentsObject(env, fp, false, NoParamCells[..])
+        return CreateArgumentsObject(env, fp, false, &NoParamCells)
     }
     e := env.code.GetFunction(stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))) else {
         return InternalIn(env)
@@ -70,7 +70,7 @@ CreateArgsAt(env: mut Env, fp: u64, x: &Exited): word.Value {
     if n <= ArgsChunk {
         var cells: [ArgsChunk]u32 = [0; ArgsChunk]
         var buf: [ArgsChunk]word.Value = [word.Undefined; ArgsChunk]
-        return MappedArgsIn(env, fp, start, mut cells[..n], mut buf[..])
+        return MappedArgsIn(env, fp, start, mut cells[..n], mut buf)
     }
     // Uses a sub-arena because the scratch arena has no mark and release.
     var scratch := env.scratch.Sub() else {
@@ -168,10 +168,10 @@ ArgsIn(env: mut Env, fp: u64, mapped: bool, param_cells: []u32, buf: mut []word.
     var obj: u32 = 0
     if mapped {
         m_slots := [word.BoxInt32(Cast[i32](argc)), env.vs.ReadFrameCell(fp, stack.CellCallee)]
-        obj = try exotic.CreateMappedArguments(mut h, sid, &rec, buf[..Cast[int](first)], param_cells, m_slots[..])
+        obj = try exotic.CreateMappedArguments(mut h, sid, &rec, buf[..Cast[int](first)], param_cells, &m_slots)
     } else {
         u_slots := [word.BoxInt32(Cast[i32](argc))]
-        obj = try exotic.CreateUnmappedArguments(mut h, sid, &rec, buf[..Cast[int](first)], u_slots[..])
+        obj = try exotic.CreateUnmappedArguments(mut h, sid, &rec, buf[..Cast[int](first)], &u_slots)
     }
     o := word.EncodeObject(obj) else {
         fail vm.RangeError
@@ -181,8 +181,8 @@ ArgsIn(env: mut Env, fp: u64, mapped: bool, param_cells: []u32, buf: mut []word.
         return o
     }
     // The arguments past the buffer, each an own data property in order, the object in a temporary across each
-    // define's allocation; `argc` was read before the reservation, which raises a native frame's cell 3.
-    held := ReserveTopWith(env, [o][..]) else {
+    // define's allocation); `argc` was read before the reservation, which raises a native frame's cell 3.
+    held := ReserveTopWith(env, &[o]) else {
         return word.Exc
     }
     defer Release(env, held)

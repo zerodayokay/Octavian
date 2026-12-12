@@ -130,7 +130,7 @@ LoptOverflow.Visit(&self, g: mut helios_ir.Graph, n: helios_ir.NodeId, b: helios
             return false
         }
         plain := if sub { helios_ir.Op.Int32Sub } else { helios_ir.Op.Int32Add }
-        v := try g.InsertBefore(n, plain, helios_ir.Rep.Int32, [g.Input(n, 0), g.Input(n, 1)][..])
+        v := try g.InsertBefore(n, plain, helios_ir.Rep.Int32, &[g.Input(n, 0), g.Input(n, 1)])
         try g.ReplaceUses(n, v)
         try g.Remove(n)
         return true
@@ -139,7 +139,7 @@ LoptOverflow.Visit(&self, g: mut helios_ir.Graph, n: helios_ir.NodeId, b: helios
         if g.RepOf(n) != helios_ir.Rep.Int32 || !self.ProvesMul(&*g, n, b) {
             return false
         }
-        v := try g.InsertBefore(n, helios_ir.Op.Int32Mul, helios_ir.Rep.Int32, [g.Input(n, 0), g.Input(n, 1)][..])
+        v := try g.InsertBefore(n, helios_ir.Op.Int32Mul, helios_ir.Rep.Int32, &[g.Input(n, 0), g.Input(n, 1)])
         try g.ReplaceUses(n, v)
         try g.Remove(n)
         return true

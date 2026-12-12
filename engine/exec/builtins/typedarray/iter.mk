@@ -83,7 +83,7 @@ export CreateArrayIterator(env: mut runtime.Env, t: &runtime.Temps, target_slot:
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindNone, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindNone, &closure.NoSlots) else {
         return runtime.InternalIn(env)
     }
     if !h.StoreRaw64(o.idx, o.size, OffIterTag, MagicArrayIter | u64(kind)) || !h.StoreRaw32(o.idx, o.size, OffIterRefLo, 0) || !h.StoreRaw32(o.idx, o.size, OffIterNextIdx, 0) {

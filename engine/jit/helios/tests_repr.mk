@@ -46,7 +46,7 @@ ReprRunPlain(a: &Arena, g: mut helios_ir.Graph, budget: int): layout.CompileErro
 ReprRun(a: &Arena, g: &helios_ir.Graph, x: u64, y: u64): layout.CompileError!Outcome from a {
     var m := try Model.New(a, 7, 10000)
     ins: [6]u64 = [word.Undefined, word.Undefined, 2, word.Undefined, x, y]
-    return try Run(a, g, ins[..], mut m)
+    return try Run(a, g, &ins, mut m)
 }
 
 // The number value word `w` holds, when it is a number.
@@ -482,9 +482,9 @@ test "HI1 representation: a mixed Number phi keeps its encoding through a Copy" 
     defer arena.Free()
     var g := try ReprParse(&arena, ReprPhiNum)
     phi := g.FirstPhi(3)
-    x := try g.Add(3, helios_ir.Op.Copy, helios_ir.Rep.Tagged, [phi][..])
-    t := try g.AddImm(3, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Int32)), [x][..])
-    val := try g.Add(3, helios_ir.Op.BoxBit, helios_ir.Rep.Tagged, [t][..])
+    x := try g.Add(3, helios_ir.Op.Copy, helios_ir.Rep.Tagged, &[phi])
+    t := try g.AddImm(3, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Int32)), &[x])
+    val := try g.Add(3, helios_ir.Op.BoxBit, helios_ir.Rep.Tagged, &[t])
     _ = try g.SetReturn(3, val)
     _ = try ReprRunPlain(&arena, mut g, DefaultStepBudget)
     Assert(g.RepOf(g.FirstPhi(3)) == helios_ir.Rep.Tagged)

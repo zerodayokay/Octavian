@@ -36,8 +36,8 @@ test "L5-10 constant folding: folded values, J6's canonical NaN, the guard gone,
     var arena := try Arena.New(sys.heap)
     defer arena.Free()
     a := &arena
-    // The NaN of 0/0, and its negation, fold to canonical FFF8_0000_0000_0000 (two unboxed constants and the boxed one).
-    folded := try LinTCheck(a, LinTFoldGraph, [LinTPass.Fold][..], LinTNoCells)
+    // J6: the NaN of 0/0, and its negation, fold to FFF8_0000_0000_0000 (two unboxed constants and the boxed one).
+    folded := try LinTCheck(a, LinTFoldGraph, &[LinTPass.Fold], LinTNoCells)
     ftext := try PrintGraph(a, &folded)
     var nans := 0
     for i in 0..folded.NodeCount() {
@@ -48,7 +48,7 @@ test "L5-10 constant folding: folded values, J6's canonical NaN, the guard gone,
         }
     }
     Assert(nans == 2 && ftext.Has("ConstTagged:T #0xfff8000000000000"))
-    g := try LinTCheck(a, LinTFoldGraph, [LinTPass.Fold, LinTPass.Copy][..], LinTNoCells)
+    g := try LinTCheck(a, LinTFoldGraph, &[LinTPass.Fold, LinTPass.Copy], LinTNoCells)
     text := try PrintGraph(a, &g)
     // 2^31 - 1 + 1 wraps to -2^31, and 1 * -2^31 fits, so the checked multiply is a constant with no exit.
     Assert(LinTCount(&g, helios_ir.Op.Int32MulChecked) == 0 && text.Has("ConstInt32:I32 #0x80000000"))
@@ -76,10 +76,10 @@ test "L5-10 constant folding: a checked op whose check fails stays and exits" (s
           Return v4
         fs0 = 0 4 - - [v0, v0, v0, v0, v0]
         """
-    g := try LinTCheck(a, src, [LinTPass.Fold][..], LinTNoCells)
+    g := try LinTCheck(a, src, &[LinTPass.Fold], LinTNoCells)
     // The overflowing add and the failing bounds check (5 < 5 is false) are kept: every run exits at the add.
     Assert(LinTCount(&g, helios_ir.Op.Int32AddChecked) == 1 && LinTCount(&g, helios_ir.Op.CheckBounds) == 1)
-    o := try HtRunOn(a, &g, [HtW(1), HtW(2)][..])
+    o := try HtRunOn(a, &g, &[HtW(1), HtW(2)])
     Assert(o.kind == OutcomeKind.Exited && o.check == helios_ir.CheckKind.NoOverflow)
 }
 
@@ -112,12 +112,12 @@ test "L5-10 constant folding: a guard on 1 and an unsigned-passing bounds check 
         fs2 = 0 6 - - [v0, v0, v0, v0, v1]
         fs3 = 0 7 - - [v0, v0, v0, v0, v1]
         """
-    g := try LinTCheck(a, src, [LinTPass.Fold][..], LinTNoCells)
+    g := try LinTCheck(a, src, &[LinTPass.Fold], LinTNoCells)
     // 4 < 5 and the guard on 1 go; -1 is 0xFFFF_FFFF unsigned, not below 5, and a guard on 0 always exits.
     Assert(LinTCount(&g, helios_ir.Op.CheckBounds) == 1 && LinTCount(&g, helios_ir.Op.Guard) == 1)
-    o1 := try HtRunOn(a, &g, [HtW(1), HtW(2)][..])
+    o1 := try HtRunOn(a, &g, &[HtW(1), HtW(2)])
     Assert(o1.kind == OutcomeKind.Exited && o1.check == helios_ir.CheckKind.Bounds)
-    o2 := try HtRunOn(a, &g, [HtW(1), word.Undefined][..])
+    o2 := try HtRunOn(a, &g, &[HtW(1), word.Undefined])
     Assert(o2.kind == OutcomeKind.Exited && o2.check == helios_ir.CheckKind.Hoist)
 }
 
@@ -136,11 +136,11 @@ LinTCheckedGraph(a: &Arena, op: helios_ir.Op, x: u32, y: u32): layout.CompileErr
     cx := try g.AddImm(b, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, u64(x), helios_ir.NoInputs)
     cy := try g.AddImm(b, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, u64(y), helios_ir.NoInputs)
     pair := [cx, cy]
-    ins := if op == helios_ir.Op.Int32NegChecked { pair[0..1] } else { pair[..] }
+    ins := if op == helios_ir.Op.Int32NegChecked { pair[0..1] } else { &pair }
     n := try g.Add(b, op, helios_ir.Rep.Int32, ins)
     try g.SetCheckKind(n, helios_ir.CheckKind.NoOverflow)
     try g.SetFrameState(n, fs)
-    boxed := try g.Add(b, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [n][..])
+    boxed := try g.Add(b, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[n])
     _ = try g.SetReturn(b, boxed)
     return g
 }
@@ -159,9 +159,9 @@ test "L5-10 constant folding: a checked op loses its exit exactly when its check
                 var whole := try LinTCheckedGraph(a, op, x, y)
                 _ = try LinTRun(a, mut stepped, LinTPass.Fold, 1)
                 _ = try LinTRun(a, mut whole, LinTPass.Fold, 1 << 30)
-                Assert(try LinTSameBuilt(a, &before, &stepped, &whole, [HtW(0)][..]))
+                Assert(try LinTSameBuilt(a, &before, &stepped, &whole, &[HtW(0)]))
                 // The op is gone exactly when the original returns, that is, when its check holds.
-                o := try HtRunOn(a, &before, [HtW(0), HtW(0)][..])
+                o := try HtRunOn(a, &before, &[HtW(0), HtW(0)])
                 Assert((LinTCount(&stepped, op) == 0) == (o.kind == OutcomeKind.Returned))
             }
         }
@@ -181,7 +181,7 @@ test "L5-10 constant folding: a reference constant is never folded into a raw wo
           v4 = StoreField:- v3, v2 #0x10 {0x1}
           Return v0
         """
-    g := try LinTCheck(a, src, [LinTPass.Fold, LinTPass.Copy][..], LinTNoCells)
+    g := try LinTCheck(a, src, &[LinTPass.Fold, LinTPass.Copy], LinTNoCells)
     // The cage index stays a `ConstIndex32`, which the lowering lists in `const_refs`; no `ConstWord64` holds it.
     Assert(LinTCount(&g, helios_ir.Op.Index32ToWord64) == 1 && LinTCount(&g, helios_ir.Op.ConstIndex32) == 1)
     Assert(LinTCount(&g, helios_ir.Op.ConstWord64) == 0)
@@ -199,7 +199,7 @@ test "L5-10 constant folding: a select on a constant goes at once, and a second 
           v3 = Select:T v2, v0, v1
           Return v3
         """
-    var g := try LinTCheck(a, src, [LinTPass.Fold][..], LinTNoCells)
+    var g := try LinTCheck(a, src, &[LinTPass.Fold], LinTNoCells)
     // A 0 picks the second operand; the select is removed, not left forwarded for dead-node removal.
     sel := Trunc[u32](3)
     Assert(g.Op(sel) == helios_ir.Op.Select && g.IsDead(sel))
@@ -220,9 +220,9 @@ LinTLoopCopyGraph(a: &Arena): layout.CompileError!helios_ir.Graph from a {
     p0 := try HtArg(mut g, b0, 0)
     _ = try g.SetJump(b0, b1)
     phi := try g.AddPhi(b1, helios_ir.Rep.Tagged)
-    undef := try g.AddImm(b1, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Undefined)), [phi][..])
+    undef := try g.AddImm(b1, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Undefined)), &[phi])
     _ = try g.SetBranch(b1, undef, b2, b3)
-    cp := try g.Add(b2, helios_ir.Op.Copy, helios_ir.Rep.Tagged, [p0][..])
+    cp := try g.Add(b2, helios_ir.Op.Copy, helios_ir.Rep.Tagged, &[p0])
     _ = try g.SetJump(b2, b1)
     try g.SetInput(phi, 0, p0)
     try g.SetInput(phi, 1, cp)
@@ -240,7 +240,7 @@ test "L5-10 copy propagation: a phi seen before the copy it names forwards once 
     _ = try LinTRun(a, mut stepped, LinTPass.Copy, 1)
     _ = try LinTRun(a, mut whole, LinTPass.Copy, 1 << 30)
     vals := LinTBoundary()
-    Assert(try LinTSameBuilt(a, &before, &stepped, &whole, vals[..]))
+    Assert(try LinTSameBuilt(a, &before, &stepped, &whole, &vals))
     // The phi is Phi(p0, Copy(p0)): trivial once the copy forwards, though the forward walk met the phi first.
     Assert(LinTCount(&stepped, helios_ir.Op.Phi) == 0 && LinTCount(&stepped, helios_ir.Op.Copy) == 0)
 }
@@ -275,7 +275,7 @@ test "L5-10 branch folding: constant branches and switches jump, dead blocks go,
     var arena := try Arena.New(sys.heap)
     defer arena.Free()
     a := &arena
-    g := try LinTCheck(a, LinTBranchGraph, [LinTPass.Fold, LinTPass.Branch, LinTPass.Copy][..], LinTNoCells)
+    g := try LinTCheck(a, LinTBranchGraph, &[LinTPass.Fold, LinTPass.Branch, LinTPass.Copy], LinTNoCells)
     Assert(LinTCount(&g, helios_ir.Op.Branch) == 0 && LinTCount(&g, helios_ir.Op.Switch) == 0)
     // b2 (and its self-loop) and b3 are unreachable and removed; the phi of b5 has one operand left and forwards.
     var dead := 0
@@ -286,7 +286,7 @@ test "L5-10 branch folding: constant branches and switches jump, dead blocks go,
     }
     Assert(dead == 2 && LinTCount(&g, helios_ir.Op.Phi) == 0)
     // 3 < 5 takes b1, key 6 takes b4: the function returns 3.
-    o := try HtRunOn(a, &g, [HtW(9), HtW(0)][..])
+    o := try HtRunOn(a, &g, &[HtW(9), HtW(0)])
     Assert(o.kind == OutcomeKind.Returned && o.value == HtW(3))
 }
 
@@ -304,10 +304,10 @@ test "L5-10 branch folding: both edges to one block keep the taken edge's phi op
           v3 = Phi:T v0, v1
           Return v3
         """
-    g := try LinTCheck(a, src, [LinTPass.Branch][..], LinTNoCells)
+    g := try LinTCheck(a, src, &[LinTPass.Branch], LinTNoCells)
     // A 0 takes successor 1, whose operand is the second parameter.
     Assert(g.Preds(1).Len() == 1)
-    o := try HtRunOn(a, &g, [HtW(1), HtW(2)][..])
+    o := try HtRunOn(a, &g, &[HtW(1), HtW(2)])
     Assert(o.kind == OutcomeKind.Returned && o.value == HtW(2))
 }
 
@@ -336,7 +336,7 @@ test "L5-10 copy propagation: copies and trivial phis forward, and dead nodes go
     var arena := try Arena.New(sys.heap)
     defer arena.Free()
     a := &arena
-    var g := try LinTCheck(a, LinTCopyGraph, [LinTPass.Copy][..], LinTNoCells)
+    var g := try LinTCheck(a, LinTCopyGraph, &[LinTPass.Copy], LinTNoCells)
     Assert(LinTCount(&g, helios_ir.Op.Copy) == 0 && LinTCount(&g, helios_ir.Op.Phi) == 0)
     // The store and the return now name the parameter.
     st := LinTFirst(&g, helios_ir.Op.StoreField)
@@ -352,8 +352,8 @@ test "L5-10 the O1 family in order: fold, branch, copy, eliminate, on one graph"
     defer arena.Free()
     a := &arena
     all := [LinTPass.Fold, LinTPass.Branch, LinTPass.Copy, LinTPass.ElimBlock, LinTPass.Fold, LinTPass.Copy]
-    g := try LinTCheck(a, LinTBranchGraph, all[..], LinTNoCells)
+    g := try LinTCheck(a, LinTBranchGraph, &all, LinTNoCells)
     Assert(LinTCount(&g, helios_ir.Op.Branch) == 0)
-    o := try HtRunOn(a, &g, [word.Undefined, HtW(0)][..])
+    o := try HtRunOn(a, &g, &[word.Undefined, HtW(0)])
     Assert(o.kind == OutcomeKind.Returned && o.value == HtW(3))
 }

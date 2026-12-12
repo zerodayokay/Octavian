@@ -113,6 +113,7 @@ SampleSnapshot(a: &Arena): OutOfMemory!SnapshotData from a {
         relocs: relocs[..],
         intrinsics: intrinsics[..],
         globals: globals[..],
+        code_bundle: blob[0..0],
     )
 }
 

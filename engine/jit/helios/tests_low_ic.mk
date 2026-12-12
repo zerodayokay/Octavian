@@ -19,17 +19,17 @@ LowRecordIc(s: mut sem.Sem) {
     _ = s.Slot(sem.SlotKind.KeyedProp)
     c := s.IcCase("own-slot", sem.FbMono)
     obj := s.GuardObject(c, o)
-    shape := s.Param(c, s.Attach(c, sem.AttachOp.ShapeOf, [obj][..]))
-    off := s.Param(c, s.Attach(c, sem.AttachOp.SlotOffset, [obj][..]))
+    shape := s.Param(c, s.Attach(c, sem.AttachOp.ShapeOf, &[obj]))
+    off := s.Param(c, s.Attach(c, sem.AttachOp.SlotOffset, &[obj]))
     _ = s.GuardShape(c, obj, shape)
     s.Return(c, s.LoadSlot(c, obj, off))
     cb := s.IcCase("brand-slot", sem.FbMono)
     bobj := s.GuardObject(cb, o)
     bshape := s.LoadShape(cb, bobj)
-    lo := s.Param(cb, s.Attach(cb, sem.AttachOp.ShapeOf, [bobj][..]))
-    hi := s.Param(cb, s.Attach(cb, sem.AttachOp.ShapeOf, [bobj][..]))
-    cell := s.Param(cb, s.Attach(cb, sem.AttachOp.ShapeOf, [bobj][..]))
-    moff := s.Param(cb, s.Attach(cb, sem.AttachOp.SlotOffset, [bobj][..]))
+    lo := s.Param(cb, s.Attach(cb, sem.AttachOp.ShapeOf, &[bobj]))
+    hi := s.Param(cb, s.Attach(cb, sem.AttachOp.ShapeOf, &[bobj]))
+    cell := s.Param(cb, s.Attach(cb, sem.AttachOp.ShapeOf, &[bobj]))
+    moff := s.Param(cb, s.Attach(cb, sem.AttachOp.SlotOffset, &[bobj]))
     _ = s.GuardBrandRange(cb, bshape, lo, hi)
     s.GuardValid(cb, sem.RealmSel.OfShape, cell)
     s.Return(cb, s.LoadMember(cb, bobj, moff))
@@ -94,14 +94,14 @@ LowRunObj(a: &Arena, g: &helios_ir.Graph, obj: u32, shape: u64, off: u64, v: u64
     try m.Write(ModelClass.Header, u64(obj), HeaderShape, any, shape)
     try m.Write(ModelClass.Field, u64(obj), off, any, v)
     ins := [word.Undefined, word.Undefined, 2, word.Undefined, word.EncodeObjectUnchecked(obj), word.BoxInt32(0)]
-    return try Run(a, g, ins[..], mut m)
+    return try Run(a, g, &ins, mut m)
 }
 
 // Runs `g` on receiver word `recv`.
 LowRunRecv(a: &Arena, g: &helios_ir.Graph, recv: u64): layout.CompileError!Outcome from a {
     var m := try Model.New(a, 7, 10000)
     ins := [word.Undefined, word.Undefined, 2, word.Undefined, recv, word.BoxInt32(0)]
-    return try Run(a, g, ins[..], mut m)
+    return try Run(a, g, &ins, mut m)
 }
 
 // The live `LoadField`s of byte offset `off`.
@@ -242,7 +242,7 @@ LowRunBrand(a: &Arena, g: &helios_ir.Graph, brand: u64, v: u64): layout.CompileE
     try m.Write(ModelClass.Header, 9, HeaderBrand, any, brand)
     try m.Write(ModelClass.Raw, InterpCageBase +% 9 * 8 +% 24, 0, any, v)
     ins := [word.Undefined, word.Undefined, 2, word.Undefined, word.EncodeObjectUnchecked(9), word.BoxInt32(0)]
-    return try Run(a, g, ins[..], mut m)
+    return try Run(a, g, &ins, mut m)
 }
 
 test "L5-07 IC chains: a BrandSlot store stub is CheckBrandRange and the barriered inline member store, no call (06 B11)" (sys: &System) {
@@ -258,10 +258,10 @@ test "L5-07 IC chains: a BrandSlot store stub is CheckBrandRange and the barrier
     c := s.IcCase("brand-slot-set", sem.FbMono)
     obj := s.GuardObject(c, o)
     shape := s.LoadShape(c, obj)
-    lo := s.Param(c, s.Attach(c, sem.AttachOp.ShapeOf, [obj][..]))
-    hi := s.Param(c, s.Attach(c, sem.AttachOp.ShapeOf, [obj][..]))
-    cell := s.Param(c, s.Attach(c, sem.AttachOp.ShapeOf, [obj][..]))
-    off := s.Param(c, s.Attach(c, sem.AttachOp.SlotOffset, [obj][..]))
+    lo := s.Param(c, s.Attach(c, sem.AttachOp.ShapeOf, &[obj]))
+    hi := s.Param(c, s.Attach(c, sem.AttachOp.ShapeOf, &[obj]))
+    cell := s.Param(c, s.Attach(c, sem.AttachOp.ShapeOf, &[obj]))
+    off := s.Param(c, s.Attach(c, sem.AttachOp.SlotOffset, &[obj]))
     _ = s.GuardBrandRange(c, shape, lo, hi)
     s.GuardValid(c, sem.RealmSel.OfShape, cell)
     s.Return(c, s.StoreMember(c, obj, off, v))
@@ -276,8 +276,8 @@ test "L5-07 IC chains: a BrandSlot store stub is CheckBrandRange and the barrier
     var cb := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 3)
     cb.SetRegisters(0, 0)
     s0 := cb.AllocSlot(sem.SlotKind.KeyedProp) else { fail layout.CompileError.Internal() }
-    _ = cb.Emit(ops.Op.SetKeyed, [lumen.OpReg(1), lumen.OpReg(2), lumen.OpReg(3), lumen.OpSlot(s0)][..]) else { fail layout.CompileError.Internal() }
-    _ = cb.Emit(ops.Op.Return, [lumen.OpReg(3)][..]) else { fail layout.CompileError.Internal() }
+    _ = cb.Emit(ops.Op.SetKeyed, &[lumen.OpReg(1), lumen.OpReg(2), lumen.OpReg(3), lumen.OpSlot(s0)]) else { fail layout.CompileError.Internal() }
+    _ = cb.Emit(ops.Op.Return, &[lumen.OpReg(3)]) else { fail layout.CompileError.Internal() }
     rec := cb.Build() else { fail layout.CompileError.Internal() }
     profs := try LowProfile(a, sem.FbMono, 0)
     profs[0].ic_head = 2
@@ -293,12 +293,12 @@ test "L5-07 IC chains: a BrandSlot store stub is CheckBrandRange and the barrier
     any := helios_ir.LocSet.Unknown()
     try m.Write(ModelClass.Header, 9, HeaderBrand, any, 44)
     ins := [word.Undefined, word.Undefined, 3, word.Undefined, word.EncodeObjectUnchecked(9), word.BoxInt32(1), word.BoxInt32(42)]
-    out := try Run(a, &g, ins[..], mut m)
+    out := try Run(a, &g, &ins, mut m)
     Assert(out.kind == OutcomeKind.Returned && out.value == word.BoxInt32(42))
     Assert(m.Read(ModelClass.Raw, InterpCageBase +% 9 * 8 +% 24, 0, helios_ir.LocSet.Empty()) == word.BoxInt32(42))
     var m2 := try Model.New(a, 7, 10000)
     try m2.Write(ModelClass.Header, 9, HeaderBrand, any, 48)
-    out2 := try Run(a, &g, ins[..], mut m2)
+    out2 := try Run(a, &g, &ins, mut m2)
     Assert(out2.kind == OutcomeKind.Exited && out2.check == helios_ir.CheckKind.BrandRange)
 }
 
@@ -306,8 +306,8 @@ test "L5-07 IC chains: a BrandSlot store stub is CheckBrandRange and the barrier
 LowEmitCallSite(cb: mut lumen.CodeBuilder): lumen.LumenError!void {
     cb.SetRegisters(3, 3)
     s0 := try cb.AllocSlot(sem.SlotKind.Call)
-    _ = try cb.Emit(ops.Op.Call, [lumen.OpReg(3), lumen.OpReg(1), lumen.OpReg(2), lumen.OpRegRun(4, 2), lumen.OpSlot(s0)][..])
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(3)][..])
+    _ = try cb.Emit(ops.Op.Call, &[lumen.OpReg(3), lumen.OpReg(1), lumen.OpReg(2), lumen.OpRegRun(4, 2), lumen.OpSlot(s0)])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(3)])
 }
 
 // Builds the call with a site whose feedback names function 77, a host `Add` of fast entry 5, arity `arity`,
@@ -322,7 +322,7 @@ LowBuildHost(a: &Arena, arity: u8, flags: u8, values: bool, g: mut helios_ir.Gra
     var s := sem.Sem.New(a)
     var src := try LowFakeOf(a, LowRowsOf(ops.Op.Add, &s, LowNoIcKind))
     src.host_target = 77
-    src.host = some(LowHostFast(entry: 5, arity: arity, flags: flags, values: values))
+    src.host = some(LowHostFast(entry: 5, arity: arity, flags: flags, values: values, arg_guards: 0))
     _ = try LowBuild(a, &rec, profs[..], src, BuildNoCell, g, DefaultStepBudget)
 }
 
@@ -384,8 +384,8 @@ test "L5-07 IC chains: a store stub is a Write StoreField with the barrier and i
     _ = s.Slot(sem.SlotKind.KeyedProp)
     c := s.IcCase("own-slot-set", sem.FbMono)
     obj := s.GuardObject(c, o)
-    shape := s.Param(c, s.Attach(c, sem.AttachOp.ShapeOf, [obj][..]))
-    off := s.Param(c, s.Attach(c, sem.AttachOp.SlotOffset, [obj][..]))
+    shape := s.Param(c, s.Attach(c, sem.AttachOp.ShapeOf, &[obj]))
+    off := s.Param(c, s.Attach(c, sem.AttachOp.SlotOffset, &[obj]))
     _ = s.GuardShape(c, obj, shape)
     s.Return(c, s.StoreSlot(c, obj, off, v))
     s.Otherwise("GenericSetKeyed")
@@ -399,8 +399,8 @@ test "L5-07 IC chains: a store stub is a Write StoreField with the barrier and i
     var cb := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 3)
     cb.SetRegisters(0, 0)
     s0 := cb.AllocSlot(sem.SlotKind.KeyedProp) else { fail layout.CompileError.Internal() }
-    _ = cb.Emit(ops.Op.SetKeyed, [lumen.OpReg(1), lumen.OpReg(2), lumen.OpReg(3), lumen.OpSlot(s0)][..]) else { fail layout.CompileError.Internal() }
-    _ = cb.Emit(ops.Op.Return, [lumen.OpReg(3)][..]) else { fail layout.CompileError.Internal() }
+    _ = cb.Emit(ops.Op.SetKeyed, &[lumen.OpReg(1), lumen.OpReg(2), lumen.OpReg(3), lumen.OpSlot(s0)]) else { fail layout.CompileError.Internal() }
+    _ = cb.Emit(ops.Op.Return, &[lumen.OpReg(3)]) else { fail layout.CompileError.Internal() }
     rec := cb.Build() else { fail layout.CompileError.Internal() }
     profs := try LowProfile(a, sem.FbMono, 0)
     profs[0].ic_head = 2
@@ -414,7 +414,7 @@ test "L5-07 IC chains: a store stub is a Write StoreField with the barrier and i
     var m := try Model.New(a, 7, 10000)
     try m.Write(ModelClass.Header, 9, HeaderShape, helios_ir.LocSet.Unknown(), 300)
     ins := [word.Undefined, word.Undefined, 3, word.Undefined, word.EncodeObjectUnchecked(9), word.BoxInt32(1), word.BoxInt32(42)]
-    out := try Run(a, &g, ins[..], mut m)
+    out := try Run(a, &g, &ins, mut m)
     Assert(out.kind == OutcomeKind.Returned && out.value == word.BoxInt32(42))
     Assert(m.Read(ModelClass.Field, 9, 40, helios_ir.LocSet.Empty()) == word.BoxInt32(42))
 }

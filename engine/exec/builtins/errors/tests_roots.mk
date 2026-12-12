@@ -70,12 +70,12 @@ ToStringMoves(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     o := object.NewObj(env) else { word.Undefined }
     msg := Mover(env, foo, bar)
     ck.That(SetProp(env, o, "name", foo) && SetProp(env, o, "message", msg))
-    r := object.CallNative(env, 1, o, object.NoValues[..])
+    r := object.CallNative(env, 1, o, &object.NoValues)
     ck.That(Moved(env, msg) && object.IsStr(env, r, "Bar: m"))
 }
 
 test "L-367: Error.prototype.toString reads its name from its temporaries after a root rewrite" (sys: &System) {
-    Assert(try object.WithEnv(sys, RootNatives[..], ToStringMoves))
+    Assert(try object.WithEnv(sys, &RootNatives, ToStringMoves))
 }
 
 /// The Error constructor keeps the error it made while the message converts: the error moves to a plain object
@@ -84,13 +84,13 @@ ConstructMoves(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     _ = a
     to := object.NewObj(env) else { word.Undefined }
     msg := Mover(env, word.Undefined, to)
-    e := object.CallNative(env, 0, word.Undefined, [msg][..])
+    e := object.CallNative(env, 0, word.Undefined, &[msg])
     ck.That(Moved(env, msg) && e == to)
     ck.That(object.IsStr(env, Prop(env, to, "message"), "m"))
 }
 
 test "L-367: the Error constructor reads its error from its temporaries after a root rewrite" (sys: &System) {
-    Assert(try object.WithEnv(sys, RootNatives[..], ConstructMoves))
+    Assert(try object.WithEnv(sys, &RootNatives, ConstructMoves))
 }
 
 /// Error.prototype.stack getter keeps its Error object and name String while the message converts: the name moves
@@ -99,20 +99,20 @@ StackGetterMoves(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     _ = a
     foo := object.Str(env, "Foo") else { word.Undefined }
     bar := object.Str(env, "Bar") else { word.Undefined }
-    e := object.CallNative(env, 0, word.Undefined, object.NoValues[..])
-    t := runtime.ReserveTopWith(env, [e, foo, bar][..]) else {
+    e := object.CallNative(env, 0, word.Undefined, &object.NoValues)
+    t := runtime.ReserveTopWith(env, &[e, foo, bar]) else {
         ck.That(false)
         return
     }
     defer runtime.Release(env, t)
     msg := Mover(env, t.Load(&*env.vs, 1), t.Load(&*env.vs, 2))
     ck.That(SetProp(env, t.Load(&*env.vs, 0), "name", t.Load(&*env.vs, 1)) && SetProp(env, t.Load(&*env.vs, 0), "message", msg))
-    r := object.CallNative(env, 3, t.Load(&*env.vs, 0), object.NoValues[..])
+    r := object.CallNative(env, 3, t.Load(&*env.vs, 0), &object.NoValues)
     ck.That(Moved(env, msg) && object.IsStr(env, r, "Bar: m"))
 }
 
 test "L-367: Error.prototype.stack getter reads its error and name from temporaries after a root rewrite" (sys: &System) {
-    Assert(try object.WithEnv(sys, RootNatives[..], StackGetterMoves))
+    Assert(try object.WithEnv(sys, &RootNatives, StackGetterMoves))
 }
 
 /// Error.captureStackTrace keeps its target and name String while message converts: the name moves from "Foo" to
@@ -122,17 +122,17 @@ CaptureStackMoves(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     foo := object.Str(env, "Foo") else { word.Undefined }
     bar := object.Str(env, "Bar") else { word.Undefined }
     o := object.NewObj(env) else { word.Undefined }
-    t := runtime.ReserveTopWith(env, [o, foo, bar][..]) else {
+    t := runtime.ReserveTopWith(env, &[o, foo, bar]) else {
         ck.That(false)
         return
     }
     defer runtime.Release(env, t)
     msg := Mover(env, t.Load(&*env.vs, 1), t.Load(&*env.vs, 2))
     ck.That(SetProp(env, t.Load(&*env.vs, 0), "name", t.Load(&*env.vs, 1)) && SetProp(env, t.Load(&*env.vs, 0), "message", msg))
-    res := object.CallNative(env, 4, word.Undefined, [t.Load(&*env.vs, 0)][..])
+    res := object.CallNative(env, 4, word.Undefined, &[t.Load(&*env.vs, 0)])
     ck.That(res == word.Undefined && Moved(env, msg) && object.IsStr(env, Prop(env, t.Load(&*env.vs, 0), "stack"), "Bar: m"))
 }
 
 test "L-367: Error.captureStackTrace reads its target and name from temporaries after a root rewrite" (sys: &System) {
-    Assert(try object.WithEnv(sys, RootNatives[..], CaptureStackMoves))
+    Assert(try object.WithEnv(sys, &RootNatives, CaptureStackMoves))
 }

@@ -129,12 +129,12 @@ ByteRarity(b: u8): u8 {
     if b == 0x2E || b == 0x2D || b == 0x5F || b == 0x2C {
         return 4
     }
-    // Structured punctuation (`/`, `:`, `;`, `?`, `=`, `&`, `+`, , `[`, `]`, `"`, `'`).
+    // Structured punctuation (`/`, `:`, `;`, `?`, `=`, `&`, `+`,, `[`, `]`, `"`, `'`).
     if b == 0x2F || b == 0x3A || b == 0x3B || b == 0x3F || b == 0x3D || b == 0x26 || b == 0x2B ||
         b == 0x28 || b == 0x29 || b == 0x5B || b == 0x5D || b == 0x22 || b == 0x27 {
         return 5
     }
-    // Rare symbols (`@`, `#`, `$`, `%`, `^`, `*`, `~`, ` , `{`, `}`, `|`, `\`, `<`, `>`, `!`, control chars).
+    // Rare symbols (`@`, `#`, `$`, `%`, `^`, `*`, `~`, `, `{`, `}`, `|`, `\`, `<`, `>`, `!`, control chars).
     return 6
 }
 
@@ -406,8 +406,8 @@ TryAnchorLeadClass(p: &Program): ?PrefilterPlan {
     }
     var pre_saves: [4]u32 = [0; 4]
     var post_saves: [4]u32 = [0; 4]
-    pre_r := CollectSavePath(p, p.start, star_pc, mut pre_saves[..])
-    post_r := CollectSavePath(p, ins.y, next_pc, mut post_saves[..])
+    pre_r := CollectSavePath(p, p.start, star_pc, mut pre_saves)
+    post_r := CollectSavePath(p, ins.y, next_pc, mut post_saves)
     can_direct := pre_r.ok && post_r.ok && Cast[int](anchor_after) < p.insts.Len()
     var plan := EmptyPrefilterPlan()
     plan.kind = PrefilterKind.AnchorLeadClass
@@ -875,40 +875,40 @@ TryAnchorLit(p: &Program, first: (lo: u64, hi: u64, ok: bool)): ?PrefilterPlan {
         }
         ins := p.insts[Cast[int](cur.pc)]
         if ins.op == OpSave {
-            if ins.y <= cur.pc || !InsertDagNode(mut nodes[..], mut count, ins.y, cur.min_len, cur.max_len) {
+            if ins.y <= cur.pc || !InsertDagNode(mut nodes, mut count, ins.y, cur.min_len, cur.max_len) {
                 return none
             }
         } else if ins.op == OpJmp {
-            if ins.x <= cur.pc || !InsertDagNode(mut nodes[..], mut count, ins.x, cur.min_len, cur.max_len) {
+            if ins.x <= cur.pc || !InsertDagNode(mut nodes, mut count, ins.x, cur.min_len, cur.max_len) {
                 return none
             }
         } else if ins.op == OpSplit {
             if ins.x <= cur.pc || ins.y <= cur.pc {
                 return none
             }
-            if !InsertDagNode(mut nodes[..], mut count, ins.x, cur.min_len, cur.max_len) ||
-                !InsertDagNode(mut nodes[..], mut count, ins.y, cur.min_len, cur.max_len) {
+            if !InsertDagNode(mut nodes, mut count, ins.x, cur.min_len, cur.max_len) ||
+                !InsertDagNode(mut nodes, mut count, ins.y, cur.min_len, cur.max_len) {
                 return none
             }
         } else if ins.op == OpChar {
             if ins.x >= 128 || ins.y <= cur.pc {
                 return none
             }
-            if !InsertDagNode(mut nodes[..], mut count, ins.y, cur.min_len +% 1, cur.max_len +% 1) {
+            if !InsertDagNode(mut nodes, mut count, ins.y, cur.min_len +% 1, cur.max_len +% 1) {
                 return none
             }
         } else if ins.op == OpString {
             if !IsPureAsciiLit(p, ins.x, ins.z) || ins.y <= cur.pc {
                 return none
             }
-            if !InsertDagNode(mut nodes[..], mut count, ins.y, cur.min_len +% ins.z, cur.max_len +% ins.z) {
+            if !InsertDagNode(mut nodes, mut count, ins.y, cur.min_len +% ins.z, cur.max_len +% ins.z) {
                 return none
             }
         } else if ins.op == OpSet {
             if Cast[int](ins.x) >= p.sets.Len() || p.sets[Cast[int](ins.x)].len != 0 || ins.y <= cur.pc {
                 return none
             }
-            if !InsertDagNode(mut nodes[..], mut count, ins.y, cur.min_len +% 1, cur.max_len +% 1) {
+            if !InsertDagNode(mut nodes, mut count, ins.y, cur.min_len +% 1, cur.max_len +% 1) {
                 return none
             }
         } else if ins.op == OpStar {
@@ -935,7 +935,7 @@ TryAnchorLit(p: &Program, first: (lo: u64, hi: u64, ok: bool)): ?PrefilterPlan {
             } else {
                 return none
             }
-            if !InsertDagNode(mut nodes[..], mut count, ins.y, cur.min_len +% min_cnt, cur.max_len +% max_cnt) {
+            if !InsertDagNode(mut nodes, mut count, ins.y, cur.min_len +% min_cnt, cur.max_len +% max_cnt) {
                 return none
             }
         } else {

@@ -133,7 +133,7 @@ InternalizeIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     }
     // 6. Return ? Call(reviver, holder, « name, value, context »).
     args := [t.Load(&*env.vs, WalkName), t.Load(&*env.vs, WalkValue), t.Load(&*env.vs, WalkContext)]
-    return runtime.Call(env, runtime.Arg(&*env, fp, 1), t.Load(&*env.vs, WalkHolder), args[..])
+    return runtime.Call(env, runtime.Arg(&*env, fp, 1), t.Load(&*env.vs, WalkHolder), &args)
 }
 
 /// 25.5.2.4 steps 3 and 4 over level `t`: when the parse record still matches the value, a primitive's source text
@@ -321,7 +321,7 @@ NewRawJson(env: mut runtime.Env, t: &runtime.Temps): word.Value {
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else {
         return runtime.InternalIn(env)
     }
     t.Store(mut *env.vs, RawObject, word.EncodeObjectUnchecked(o.idx))

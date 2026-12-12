@@ -160,9 +160,9 @@ test "O12A review [B-1]: TypedArray requires guarded SAB data-cage base and reje
     cb.SetRegisters(6, 6)
     sl0 := try cb.AllocSlot(sem.SlotKind.KeyedProp)
     sl1 := try cb.AllocSlot(sem.SlotKind.KeyedProp)
-    get_idx := try cb.Emit(ops.Op.GetKeyed, [lumen.OpReg(4), lumen.OpReg(1), lumen.OpReg(2), lumen.OpSlot(sl0)][..])
-    set_idx := try cb.Emit(ops.Op.SetKeyed, [lumen.OpReg(1), lumen.OpReg(2), lumen.OpReg(3), lumen.OpSlot(sl1)][..])
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(4)][..])
+    get_idx := try cb.Emit(ops.Op.GetKeyed, &[lumen.OpReg(4), lumen.OpReg(1), lumen.OpReg(2), lumen.OpSlot(sl0)])
+    set_idx := try cb.Emit(ops.Op.SetKeyed, &[lumen.OpReg(1), lumen.OpReg(2), lumen.OpReg(3), lumen.OpSlot(sl1)])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(4)])
     rec := try cb.Build()
     get_pc := try V12aInstrPc(&rec, get_idx)
     set_pc := try V12aInstrPc(&rec, set_idx)
@@ -194,7 +194,7 @@ test "O12A review [B-1]: TypedArray requires guarded SAB data-cage base and reje
         helios.LowDataBufferSite(fn_index: 61, pc: set_pc, info: helios.LowDataBufferInfo(buf_shape_id: ord_sh, store_idx: 2, data_offset: 1024)),
     ]
     var src_bad := src_unshared
-    src_bad.data_buffer_sites = bad_db[..]
+    src_bad.data_buffer_sites = &bad_db
     var g_bad := helios_ir.Graph.New(a)
     _ = try helios.HeliosO1BuildRun(a, mut g_bad, &input, helios.LowClusterLive.New(src_bad), &callees, cells, helios_ir.Abi.Win64, helios.PipelineLimits.O1(), 61, 0, helios.DefaultStepBudget)
     Assert(RfCount(&g_bad, helios_ir.Op.LoadTypedArray) == 0 && RfCount(&g_bad, helios_ir.Op.StoreTypedArray) == 0)
@@ -205,7 +205,7 @@ test "O12A review [B-1]: TypedArray requires guarded SAB data-cage base and reje
         helios.LowDataBufferSite(fn_index: 61, pc: set_pc, info: helios.LowDataBufferInfo(buf_shape_id: sab_sh, store_idx: 9, data_offset: 8192)),
     ]
     var src_ok := src_unshared
-    src_ok.data_buffer_sites = good_db[..]
+    src_ok.data_buffer_sites = &good_db
     var g_raw := helios_ir.Graph.New(a)
     p_raw := try RfBuildInline(a, mut g_raw, &input, src_ok, &callees, cells, 61, false, vm.CompactDataMask)
     Assert((try CheckBuildEager(&g_raw, p_raw.Marks(), a)).IsNone())
@@ -226,7 +226,7 @@ test "O12A review [B-1]: TypedArray requires guarded SAB data-cage base and reje
     var src_c := helios.LowClusterSource.Empty()
     src_c.shapes = some(&ss)
     src_c.ray_ic = some(&ric_c)
-    src_c.data_buffer_sites = clamped_db[..]
+    src_c.data_buffer_sites = &clamped_db
     var g_c := helios_ir.Graph.New(a)
     _ = try helios.HeliosO1BuildRun(a, mut g_c, &input, helios.LowClusterLive.New(src_c), &callees, cells, helios_ir.Abi.Win64, helios.PipelineLimits.O1(), 62, 0, helios.DefaultStepBudget)
     Assert(RfCount(&g_c, helios_ir.Op.LoadTypedArray) == 1 && RfCount(&g_c, helios_ir.Op.StoreTypedArray) == 0 && RfCount(&g_c, helios_ir.Op.CallGeneric) == 1)
@@ -234,8 +234,8 @@ test "O12A review [B-1]: TypedArray requires guarded SAB data-cage base and reje
     // 1e: Atomics.add on TypedArray with non-SAB buf_shape_id stays CallGeneric.
     var acb := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 3)
     acb.SetRegisters(5, 5)
-    at_idx := try acb.Emit(ops.Op.CallIntrinsic, [lumen.OpReg(4), lumen.OpIntrinsic(builtins.AtomicsIntrinsicId(builtins.AtomicsOp.Add)), lumen.OpRegRun(1, 3)][..])
-    _ = try acb.Emit(ops.Op.Return, [lumen.OpReg(4)][..])
+    at_idx := try acb.Emit(ops.Op.CallIntrinsic, &[lumen.OpReg(4), lumen.OpIntrinsic(builtins.AtomicsIntrinsicId(builtins.AtomicsOp.Add)), lumen.OpRegRun(1, 3)])
+    _ = try acb.Emit(ops.Op.Return, &[lumen.OpReg(4)])
     arec := try acb.Build()
     at_pc := try V12aInstrPc(&arec, at_idx)
     bad_at: [1]helios.LowAtomicsSite = [
@@ -243,7 +243,7 @@ test "O12A review [B-1]: TypedArray requires guarded SAB data-cage base and reje
     ]
     var src_at := helios.LowClusterSource.Empty()
     src_at.shapes = some(&ss)
-    src_at.atomics_sites = bad_at[..]
+    src_at.atomics_sites = &bad_at
     ain := helios.CompileInput(rec: &arec, profiles: RfEmptyProfs)
     var g_at := helios_ir.Graph.New(a)
     _ = try helios.HeliosO1BuildRun(a, mut g_at, &ain, helios.LowClusterLive.New(src_at), &callees, cells, helios_ir.Abi.Win64, helios.PipelineLimits.O1(), 63, 0, helios.DefaultStepBudget)
@@ -268,7 +268,7 @@ test "O12A review [B-2] & [B-3]: SharedStruct Atomics guards field key (J5/J24) 
     defer { _ = ss.Release() }
 
     sh_keys: [1]u32 = [300]
-    ss_sh := try ss.CreateSharedStructShape(0xCC01, word.Null, sh_keys[..], shape.AttrWritable)
+    ss_sh := try ss.CreateSharedStructShape(0xCC01, word.Null, &sh_keys, shape.AttrWritable)
     ss_off0 := Trunc[u32](exotic.SharedStructFieldOffset(0))
     u32_sh := try ss.GetOrCreateRootShape(none, V12aMakeRoot(cell.InstanceUint32Array, 0))
     sab_sh := try ss.GetOrCreateRootShape(none, V12aMakeRoot(cell.InstanceSharedArrayBuffer, 0))
@@ -276,8 +276,8 @@ test "O12A review [B-2] & [B-3]: SharedStruct Atomics guards field key (J5/J24) 
     // Atomics.load(sharedStruct, key)
     var cb := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 2)
     cb.SetRegisters(4, 4)
-    ld_idx := try cb.Emit(ops.Op.CallIntrinsic, [lumen.OpReg(3), lumen.OpIntrinsic(builtins.AtomicsIntrinsicId(builtins.AtomicsOp.Load)), lumen.OpRegRun(1, 2)][..])
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(3)][..])
+    ld_idx := try cb.Emit(ops.Op.CallIntrinsic, &[lumen.OpReg(3), lumen.OpIntrinsic(builtins.AtomicsIntrinsicId(builtins.AtomicsOp.Load)), lumen.OpRegRun(1, 2)])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(3)])
     rec := try cb.Build()
     ld_pc := try V12aInstrPc(&rec, ld_idx)
     in_ss := helios.CompileInput(rec: &rec, profiles: RfEmptyProfs)
@@ -290,7 +290,7 @@ test "O12A review [B-2] & [B-3]: SharedStruct Atomics guards field key (J5/J24) 
     ]
     var src0 := helios.LowClusterSource.Empty()
     src0.shapes = some(&ss)
-    src0.atomics_sites = at_zero[..]
+    src0.atomics_sites = &at_zero
     var g0 := helios_ir.Graph.New(a)
     _ = try helios.HeliosO1BuildRun(a, mut g0, &in_ss, helios.LowClusterLive.New(src0), &callees, cells, helios_ir.Abi.Win64, helios.PipelineLimits.O1(), 64, 0, helios.DefaultStepBudget)
     Assert(RfCount(&g0, helios_ir.Op.Atomic) == 0 && RfCount(&g0, helios_ir.Op.CallGeneric) == 1)
@@ -301,7 +301,7 @@ test "O12A review [B-2] & [B-3]: SharedStruct Atomics guards field key (J5/J24) 
     ]
     var src_ok := helios.LowClusterSource.Empty()
     src_ok.shapes = some(&ss)
-    src_ok.atomics_sites = at_ok[..]
+    src_ok.atomics_sites = &at_ok
     var g_raw := helios_ir.Graph.New(a)
     p_raw := try RfBuildInline(a, mut g_raw, &in_ss, src_ok, &callees, cells, 64, false, vm.CompactDataMask)
     Assert((try CheckBuildEager(&g_raw, p_raw.Marks(), a)).IsNone())
@@ -313,8 +313,8 @@ test "O12A review [B-2] & [B-3]: SharedStruct Atomics guards field key (J5/J24) 
     // Atomics.store(u32_arr, idx, val) returns guarded val directly (no BoxUint32 on Op.Atomic result).
     var scb := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 3)
     scb.SetRegisters(5, 5)
-    st_idx := try scb.Emit(ops.Op.CallIntrinsic, [lumen.OpReg(4), lumen.OpIntrinsic(builtins.AtomicsIntrinsicId(builtins.AtomicsOp.Store)), lumen.OpRegRun(1, 3)][..])
-    _ = try scb.Emit(ops.Op.Return, [lumen.OpReg(4)][..])
+    st_idx := try scb.Emit(ops.Op.CallIntrinsic, &[lumen.OpReg(4), lumen.OpIntrinsic(builtins.AtomicsIntrinsicId(builtins.AtomicsOp.Store)), lumen.OpRegRun(1, 3)])
+    _ = try scb.Emit(ops.Op.Return, &[lumen.OpReg(4)])
     srec := try scb.Build()
     st_pc := try V12aInstrPc(&srec, st_idx)
     at_st: [1]helios.LowAtomicsSite = [
@@ -322,7 +322,7 @@ test "O12A review [B-2] & [B-3]: SharedStruct Atomics guards field key (J5/J24) 
     ]
     var src_st := helios.LowClusterSource.Empty()
     src_st.shapes = some(&ss)
-    src_st.atomics_sites = at_st[..]
+    src_st.atomics_sites = &at_st
     sin := helios.CompileInput(rec: &srec, profiles: RfEmptyProfs)
     var g_st := helios_ir.Graph.New(a)
     _ = try helios.HeliosO1BuildRun(a, mut g_st, &sin, helios.LowClusterLive.New(src_st), &callees, cells, helios_ir.Abi.Win64, helios.PipelineLimits.O1(), 65, 0, helios.DefaultStepBudget)
@@ -362,9 +362,9 @@ test "O12A review [B-4]: DenseArray guards non-null elements store and restricts
     cb.SetRegisters(5, 5)
     sl0 := try cb.AllocSlot(sem.SlotKind.KeyedProp)
     sl1 := try cb.AllocSlot(sem.SlotKind.KeyedProp)
-    get_idx := try cb.Emit(ops.Op.GetKeyed, [lumen.OpReg(4), lumen.OpReg(1), lumen.OpReg(2), lumen.OpSlot(sl0)][..])
-    set_idx := try cb.Emit(ops.Op.SetKeyed, [lumen.OpReg(1), lumen.OpReg(2), lumen.OpReg(3), lumen.OpSlot(sl1)][..])
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(4)][..])
+    get_idx := try cb.Emit(ops.Op.GetKeyed, &[lumen.OpReg(4), lumen.OpReg(1), lumen.OpReg(2), lumen.OpSlot(sl0)])
+    set_idx := try cb.Emit(ops.Op.SetKeyed, &[lumen.OpReg(1), lumen.OpReg(2), lumen.OpReg(3), lumen.OpSlot(sl1)])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(4)])
     rec := try cb.Build()
     get_pc := try V12aInstrPc(&rec, get_idx)
     set_pc := try V12aInstrPc(&rec, set_idx)
@@ -469,7 +469,7 @@ test "O12A review [B-5]: AddInline VC2/VC3 + slot-before-shape order, Function l
     fn_s0 := try ss.GetOrCreateRootShape(none, V12aMakeRoot(shape.InstanceFunction, 2))
     fn_s1 := try ss.AddDataProperty(fn_s0, 201, shape.AttrDefaultData)
     sh_keys: [1]u32 = [300]
-    ss_sh := try ss.CreateSharedStructShape(0xDD01, word.Null, sh_keys[..], shape.AttrWritable)
+    ss_sh := try ss.CreateSharedStructShape(0xDD01, word.Null, &sh_keys, shape.AttrWritable)
     sa_sh := try ss.GetOrCreateSharedArrayShape(word.Null)
     off0 := Trunc[u32](cell.InlineSlotOffset(0, 0))
 
@@ -483,8 +483,8 @@ test "O12A review [B-5]: AddInline VC2/VC3 + slot-before-shape order, Function l
     cb.SetRegisters(4, 4)
     sl0 := try cb.AllocSlot(sem.SlotKind.Prop)
     k_x := try cb.consts.AddAtom(200, "x")
-    set_idx := try cb.Emit(ops.Op.SetNamed, [lumen.OpReg(1), lumen.OpConst(k_x), lumen.OpReg(2), lumen.OpSlot(sl0)][..])
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(2)][..])
+    set_idx := try cb.Emit(ops.Op.SetNamed, &[lumen.OpReg(1), lumen.OpConst(k_x), lumen.OpReg(2), lumen.OpSlot(sl0)])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(2)])
     rec := try cb.Build()
     set_pc := try V12aInstrPc(&rec, set_idx)
     var ric := ic.RayIcCache.New(a)
@@ -522,7 +522,7 @@ test "O12A review [B-5]: AddInline VC2/VC3 + slot-before-shape order, Function l
     // Invalidated VC -> CallGeneric
     dead_pcs: [1]helios.LowProtoCell = [helios.LowProtoCell(shape_id: s0, key_atom: 200, validity_cell: vc_dead)]
     var src_dead := src_no_vc
-    src_dead.proto_cells = dead_pcs[..]
+    src_dead.proto_cells = &dead_pcs
     var g_dead := helios_ir.Graph.New(a)
     _ = try helios.HeliosO1BuildRun(a, mut g_dead, &in_add, helios.LowClusterLive.New(src_dead), &callees, live_cells, helios_ir.Abi.Win64, helios.PipelineLimits.O1(), 69, 0, helios.DefaultStepBudget)
     Assert(RfCount(&g_dead, helios_ir.Op.StoreField) == 0 && RfCount(&g_dead, helios_ir.Op.CallGeneric) == 1)
@@ -530,7 +530,7 @@ test "O12A review [B-5]: AddInline VC2/VC3 + slot-before-shape order, Function l
     // Live VC -> StoreField(off0) strictly BEFORE StoreField(OffShapeId) + VC recorded in Deps().
     live_pcs: [1]helios.LowProtoCell = [helios.LowProtoCell(shape_id: s0, key_atom: 200, validity_cell: vc_live)]
     var src_live := src_no_vc
-    src_live.proto_cells = live_pcs[..]
+    src_live.proto_cells = &live_pcs
     var g_live := helios_ir.Graph.New(a)
     p_live := try helios.HeliosO1BuildRun(a, mut g_live, &in_add, helios.LowClusterLive.New(src_live), &callees, live_cells, helios_ir.Abi.Win64, helios.PipelineLimits.O1(), 69, 0, helios.DefaultStepBudget)
     Assert(RfCount(&g_live, helios_ir.Op.CallGeneric) == 0)
@@ -550,8 +550,8 @@ test "O12A review [B-5]: AddInline VC2/VC3 + slot-before-shape order, Function l
     fcb.SetRegisters(3, 3)
     fsl := try fcb.AllocSlot(sem.SlotKind.Prop)
     k_p := try fcb.consts.AddAtom(201, "prototype")
-    fget_idx := try fcb.Emit(ops.Op.GetNamed, [lumen.OpReg(2), lumen.OpReg(1), lumen.OpConst(k_p), lumen.OpSlot(fsl)][..])
-    _ = try fcb.Emit(ops.Op.Return, [lumen.OpReg(2)][..])
+    fget_idx := try fcb.Emit(ops.Op.GetNamed, &[lumen.OpReg(2), lumen.OpReg(1), lumen.OpConst(k_p), lumen.OpSlot(fsl)])
+    _ = try fcb.Emit(ops.Op.Return, &[lumen.OpReg(2)])
     frec := try fcb.Build()
     fget_pc := try V12aInstrPc(&frec, fget_idx)
     var fric := ic.RayIcCache.New(a)
@@ -608,8 +608,8 @@ test "O12A review [B-6] & [B-7]: SetGlobal requires live VC7 ConstantType + type
     cb_mut.SetRegisters(3, 3)
     sl_m := try cb_mut.AllocSlot(sem.SlotKind.Prop)
     k_m := try cb_mut.consts.AddAtom(700, "GMUT")
-    _ = try cb_mut.Emit(ops.Op.SetGlobal, [lumen.OpConst(k_m), lumen.OpReg(1), lumen.OpSlot(sl_m)][..])
-    _ = try cb_mut.Emit(ops.Op.Return, [lumen.OpReg(1)][..])
+    _ = try cb_mut.Emit(ops.Op.SetGlobal, &[lumen.OpConst(k_m), lumen.OpReg(1), lumen.OpSlot(sl_m)])
+    _ = try cb_mut.Emit(ops.Op.Return, &[lumen.OpReg(1)])
     rec_mut := try cb_mut.Build()
     var profs := a.Slice[helios.SiteProfile](1) else { fail layout.CompileError.Internal() }
     profs[0] = helios.BuildEmptyProfile()
@@ -627,8 +627,8 @@ test "O12A review [B-6] & [B-7]: SetGlobal requires live VC7 ConstantType + type
     cb_ct.SetRegisters(3, 3)
     sl_ct := try cb_ct.AllocSlot(sem.SlotKind.Prop)
     k_ct := try cb_ct.consts.AddAtom(701, "GCT")
-    _ = try cb_ct.Emit(ops.Op.SetGlobal, [lumen.OpConst(k_ct), lumen.OpReg(1), lumen.OpSlot(sl_ct)][..])
-    _ = try cb_ct.Emit(ops.Op.Return, [lumen.OpReg(1)][..])
+    _ = try cb_ct.Emit(ops.Op.SetGlobal, &[lumen.OpConst(k_ct), lumen.OpReg(1), lumen.OpSlot(sl_ct)])
+    _ = try cb_ct.Emit(ops.Op.Return, &[lumen.OpReg(1)])
     rec_ct := try cb_ct.Build()
     in_ct := helios.CompileInput(rec: &rec_ct, profiles: profs[..])
     var g_ct := helios_ir.Graph.New(a)
@@ -648,8 +648,8 @@ test "O12A review [B-6] & [B-7]: SetGlobal requires live VC7 ConstantType + type
     cb_br.SetRegisters(3, 3)
     sl_br := try cb_br.AllocSlot(sem.SlotKind.Prop)
     k_br := try cb_br.consts.AddAtom(800, "tag")
-    br_idx := try cb_br.Emit(ops.Op.GetNamed, [lumen.OpReg(2), lumen.OpReg(1), lumen.OpConst(k_br), lumen.OpSlot(sl_br)][..])
-    _ = try cb_br.Emit(ops.Op.Return, [lumen.OpReg(2)][..])
+    br_idx := try cb_br.Emit(ops.Op.GetNamed, &[lumen.OpReg(2), lumen.OpReg(1), lumen.OpConst(k_br), lumen.OpSlot(sl_br)])
+    _ = try cb_br.Emit(ops.Op.Return, &[lumen.OpReg(2)])
     rec_br := try cb_br.Build()
     br_pc := try V12aInstrPc(&rec_br, br_idx)
     in_br := helios.CompileInput(rec: &rec_br, profiles: profs[..])
@@ -665,7 +665,7 @@ test "O12A review [B-6] & [B-7]: SetGlobal requires live VC7 ConstantType + type
     ] {
         bs: [1]helios.LowBrandSite = [helios.LowBrandSite(fn_index: 73, pc: br_pc, accessor: bad_acc)]
         var src_b := helios.LowClusterSource.Empty()
-        src_b.brand_sites = bs[..]
+        src_b.brand_sites = &bs
         var g_b := helios_ir.Graph.New(a)
         _ = try helios.HeliosO1BuildRun(a, mut g_b, &in_br, helios.LowClusterLive.New(src_b), &callees, cells_br, helios_ir.Abi.Win64, helios.PipelineLimits.O1(), 73, 0, helios.DefaultStepBudget)
         Assert(RfCount(&g_b, helios_ir.Op.CheckBrandRange) == 0 && RfCount(&g_b, helios_ir.Op.CallGeneric) == 1)
@@ -675,7 +675,7 @@ test "O12A review [B-6] & [B-7]: SetGlobal requires live VC7 ConstantType + type
         helios.LowBrandSite(fn_index: 73, pc: br_pc, accessor: helios.LowBrandAccessor(brand_lo: 1, brand_hi: 4, member_off: 32, is_store: false, shape_id: brand_sh, validity_cell: vc_br_live)),
     ]
     var src_bg := helios.LowClusterSource.Empty()
-    src_bg.brand_sites = good_bs[..]
+    src_bg.brand_sites = &good_bs
     var g_bg := helios_ir.Graph.New(a)
     p_bg := try helios.HeliosO1BuildRun(a, mut g_bg, &in_br, helios.LowClusterLive.New(src_bg), &callees, cells_br, helios_ir.Abi.Win64, helios.PipelineLimits.O1(), 73, 0, helios.DefaultStepBudget)
     Assert(RfCount(&g_bg, helios_ir.Op.CheckShape) == 1 && RfCount(&g_bg, helios_ir.Op.CheckBrandRange) == 1 && RfCount(&g_bg, helios_ir.Op.CallGeneric) == 0)
@@ -694,8 +694,8 @@ test "O12A review [B-8] & [B-9]: NewArrayFromRun Spectre J24 ordering and Index3
     var cb := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 2)
     cb.SetRegisters(4, 4)
     sl0 := try cb.AllocSlot(sem.SlotKind.Alloc)
-    _ = try cb.Emit(ops.Op.NewArrayFromRun, [lumen.OpReg(3), lumen.OpRegRun(1, 2), lumen.OpSlot(sl0)][..])
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(3)][..])
+    _ = try cb.Emit(ops.Op.NewArrayFromRun, &[lumen.OpReg(3), lumen.OpRegRun(1, 2), lumen.OpSlot(sl0)])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(3)])
     rec := try cb.Build()
     var profs := a.Slice[helios.SiteProfile](1) else { fail layout.CompileError.Internal() }
     profs[0] = helios.BuildEmptyProfile()
@@ -712,7 +712,7 @@ test "O12A review [B-8] & [B-9]: NewArrayFromRun Spectre J24 ordering and Index3
     try VerifySsa(&g_raw, a)
 
     var g_sp := helios_ir.Graph.New(a)
-    p_sp := try helios.HeliosO2BuildRunWithOptions(a, mut g_sp, &in_arr, helios.LowClusterLive.New(src_empty), &callees, cells, helios.PipelineNoPeaLayout(unused: 0), helios_ir.Abi.Win64, helios.PipelineLimits.O2(), 74, 0, helios.PipelineOptions(spectre_index_mask: true), helios.DefaultStepBudget)
+    p_sp := try helios.HeliosO2BuildRunWithOptions(a, mut g_sp, &in_arr, helios.LowClusterLive.New(src_empty), &callees, cells, helios.PipelineNoPeaLayout(unused: 0), helios_ir.Abi.Win64, helios.PipelineLimits.O2(), 74, 0, helios.PipelineOptions.Default().WithSpectreIndexMask(true), helios.DefaultStepBudget)
     try V12aVerifyCore(a, &g_sp, try p_sp.Func(), try p_sp.Alloc(), false, true, p_sp.BceProofs())
 
     // 6b ( positive): Loop with Poll + SharedStruct Atomics.load passes O1 & O2 + VerifySharedMemPostAlloc.
@@ -727,7 +727,7 @@ test "O12A review [B-8] & [B-9]: NewArrayFromRun Spectre J24 ordering and Index3
     ss := try shape.ShapeSpace.New(&pool, &talloc, 4096, 64, cx.NoChecksHooks)
     defer { _ = ss.Release() }
     sh_keys: [1]u32 = [300]
-    ss_sh := try ss.CreateSharedStructShape(0xEE01, word.Null, sh_keys[..], shape.AttrWritable)
+    ss_sh := try ss.CreateSharedStructShape(0xEE01, word.Null, &sh_keys, shape.AttrWritable)
     ss_off0 := Trunc[u32](exotic.SharedStructFieldOffset(0))
 
     var lcb := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 3)
@@ -737,16 +737,16 @@ test "O12A review [B-8] & [B-9]: NewArrayFromRun Spectre J24 ordering and Index3
     lsl_lp := try lcb.AllocSlot(sem.SlotKind.Loop)
     lbl_hd := try lcb.NewLabel()
     lbl_ex := try lcb.NewLabel()
-    _ = try lcb.Emit(ops.Op.LdInt, [lumen.OpReg(4), lumen.OpImm(0)][..])
-    _ = try lcb.Emit(ops.Op.LdInt, [lumen.OpReg(5), lumen.OpImm(0)][..])
+    _ = try lcb.Emit(ops.Op.LdInt, &[lumen.OpReg(4), lumen.OpImm(0)])
+    _ = try lcb.Emit(ops.Op.LdInt, &[lumen.OpReg(5), lumen.OpImm(0)])
     try lcb.BindLabel(lbl_hd)
-    _ = try lcb.Emit(ops.Op.Lt, [lumen.OpReg(6), lumen.OpReg(4), lumen.OpReg(3), lumen.OpSlot(lsl_lt)][..])
+    _ = try lcb.Emit(ops.Op.Lt, &[lumen.OpReg(6), lumen.OpReg(4), lumen.OpReg(3), lumen.OpSlot(lsl_lt)])
     _ = try lcb.EmitCondJump(ops.Op.JmpFalse, 6, lbl_ex)
-    lat_idx := try lcb.Emit(ops.Op.CallIntrinsic, [lumen.OpReg(5), lumen.OpIntrinsic(builtins.AtomicsIntrinsicId(builtins.AtomicsOp.Load)), lumen.OpRegRun(1, 2)][..])
-    _ = try lcb.Emit(ops.Op.AddImm, [lumen.OpReg(4), lumen.OpReg(4), lumen.OpImm(1), lumen.OpSlot(lsl_inc)][..])
+    lat_idx := try lcb.Emit(ops.Op.CallIntrinsic, &[lumen.OpReg(5), lumen.OpIntrinsic(builtins.AtomicsIntrinsicId(builtins.AtomicsOp.Load)), lumen.OpRegRun(1, 2)])
+    _ = try lcb.Emit(ops.Op.AddImm, &[lumen.OpReg(4), lumen.OpReg(4), lumen.OpImm(1), lumen.OpSlot(lsl_inc)])
     _ = try lcb.EmitLoop(lbl_hd, lsl_lp)
     try lcb.BindLabel(lbl_ex)
-    _ = try lcb.Emit(ops.Op.Return, [lumen.OpReg(5)][..])
+    _ = try lcb.Emit(ops.Op.Return, &[lumen.OpReg(5)])
     lrec := try lcb.Build()
     lat_pc := try V12aInstrPc(&lrec, lat_idx)
     lat_sites: [1]helios.LowAtomicsSite = [
@@ -754,7 +754,7 @@ test "O12A review [B-8] & [B-9]: NewArrayFromRun Spectre J24 ordering and Index3
     ]
     var lsrc := helios.LowClusterSource.Empty()
     lsrc.shapes = some(&ss)
-    lsrc.atomics_sites = lat_sites[..]
+    lsrc.atomics_sites = &lat_sites
     var lprofs := a.Slice[helios.SiteProfile](3) else { fail layout.CompileError.Internal() }
     for i in 0..3 {
         lprofs[i] = helios.BuildEmptyProfile()
@@ -769,12 +769,12 @@ test "O12A review [B-8] & [B-9]: NewArrayFromRun Spectre J24 ordering and Index3
     var g_neg := helios_ir.Graph.New(a)
     b0 := try g_neg.AddBlock()
     p0 := try g_neg.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, 0, helios_ir.NoInputs)
-    obj := try g_neg.Add(b0, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [p0][..])
-    w_raw := try g_neg.Add(b0, helios_ir.Op.Index32ToWord64, helios_ir.Rep.Word64, [obj][..])
-    w_base := try g_neg.AddImm(b0, helios_ir.Op.CageMask, helios_ir.Rep.Word64, 0xFFFF_FFFF, [w_raw][..])
+    obj := try g_neg.Add(b0, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, &[p0])
+    w_raw := try g_neg.Add(b0, helios_ir.Op.Index32ToWord64, helios_ir.Rep.Word64, &[obj])
+    w_base := try g_neg.AddImm(b0, helios_ir.Op.CageMask, helios_ir.Rep.Word64, 0xFFFF_FFFF, &[w_raw])
     _ = try g_neg.Add(b0, helios_ir.Op.Poll, helios_ir.Rep.None, helios_ir.NoInputs)
     koff := try g_neg.AddImm(b0, helios_ir.Op.ConstWord64, helios_ir.Rep.Word64, u64(ss_off0), helios_ir.NoInputs)
-    at := try g_neg.AddImm(b0, helios_ir.Op.Atomic, helios_ir.Rep.Tagged, builtins.PackAtomicImm(builtins.AtomicsOp.Load, builtins.SharedStructAtomicKind, false), [w_base, koff][..])
+    at := try g_neg.AddImm(b0, helios_ir.Op.Atomic, helios_ir.Rep.Tagged, builtins.PackAtomicImm(builtins.AtomicsOp.Load, builtins.SharedStructAtomicKind, false), &[w_base, koff])
     try g_neg.SetFlags(at, helios_ir.LoadSharedMem)
     _ = try g_neg.SetReturn(b0, at)
     f_poll := try CheckSharedLoadA36(&g_neg, a)
@@ -789,12 +789,12 @@ test "O12A review [B-8] & [B-9]: NewArrayFromRun Spectre J24 ordering and Index3
     xb0 := try g_xb.AddBlock()
     xb1 := try g_xb.AddBlock()
     xp0 := try g_xb.AddImm(xb0, helios_ir.Op.Param, helios_ir.Rep.Tagged, 0, helios_ir.NoInputs)
-    xobj := try g_xb.Add(xb0, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [xp0][..])
-    xw := try g_xb.Add(xb0, helios_ir.Op.Index32ToWord64, helios_ir.Rep.Word64, [xobj][..])
+    xobj := try g_xb.Add(xb0, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, &[xp0])
+    xw := try g_xb.Add(xb0, helios_ir.Op.Index32ToWord64, helios_ir.Rep.Word64, &[xobj])
     _ = try g_xb.SetJump(xb0, xb1)
-    xbase := try g_xb.AddImm(xb1, helios_ir.Op.CageMask, helios_ir.Rep.Word64, 0xFFFF_FFFF, [xw][..])
+    xbase := try g_xb.AddImm(xb1, helios_ir.Op.CageMask, helios_ir.Rep.Word64, 0xFFFF_FFFF, &[xw])
     xkoff := try g_xb.AddImm(xb1, helios_ir.Op.ConstWord64, helios_ir.Rep.Word64, u64(ss_off0), helios_ir.NoInputs)
-    xat := try g_xb.AddImm(xb1, helios_ir.Op.Atomic, helios_ir.Rep.Tagged, builtins.PackAtomicImm(builtins.AtomicsOp.Load, builtins.SharedStructAtomicKind, false), [xbase, xkoff][..])
+    xat := try g_xb.AddImm(xb1, helios_ir.Op.Atomic, helios_ir.Rep.Tagged, builtins.PackAtomicImm(builtins.AtomicsOp.Load, builtins.SharedStructAtomicKind, false), &[xbase, xkoff])
     try g_xb.SetFlags(xat, helios_ir.LoadSharedMem)
     _ = try g_xb.SetReturn(xb1, xat)
     f_xb := try CheckSharedLoadA36(&g_xb, a)
@@ -831,17 +831,17 @@ test "O12A review [N-Promote 1 & 2]: BuildCallee propagates DataCageMask, reject
     var ccb := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 2)
     ccb.SetRegisters(4, 4)
     csl := try ccb.AllocSlot(sem.SlotKind.KeyedProp)
-    cget_idx := try ccb.Emit(ops.Op.GetKeyed, [lumen.OpReg(3), lumen.OpReg(1), lumen.OpReg(2), lumen.OpSlot(csl)][..])
-    _ = try ccb.Emit(ops.Op.Return, [lumen.OpReg(3)][..])
+    cget_idx := try ccb.Emit(ops.Op.GetKeyed, &[lumen.OpReg(3), lumen.OpReg(1), lumen.OpReg(2), lumen.OpSlot(csl)])
+    _ = try ccb.Emit(ops.Op.Return, &[lumen.OpReg(3)])
     crec := try ccb.Build()
     cget_pc := try V12aInstrPc(&crec, cget_idx)
 
     var rcb := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 3)
     rcb.SetRegisters(5, 5)
     rsl := try rcb.AllocSlot(sem.SlotKind.Call)
-    _ = try rcb.Emit(ops.Op.Mov, [lumen.OpReg(4), lumen.OpReg(2)][..])
-    _ = try rcb.Emit(ops.Op.CallUndefThis, [lumen.OpReg(4), lumen.OpReg(1), lumen.OpRegRun(2, 2), lumen.OpSlot(rsl)][..])
-    _ = try rcb.Emit(ops.Op.Return, [lumen.OpReg(4)][..])
+    _ = try rcb.Emit(ops.Op.Mov, &[lumen.OpReg(4), lumen.OpReg(2)])
+    _ = try rcb.Emit(ops.Op.CallUndefThis, &[lumen.OpReg(4), lumen.OpReg(1), lumen.OpRegRun(2, 2), lumen.OpSlot(rsl)])
+    _ = try rcb.Emit(ops.Op.Return, &[lumen.OpReg(4)])
     rrec := try rcb.Build()
 
     var cprofs := a.Slice[helios.SiteProfile](1) else { fail layout.CompileError.Internal() }
@@ -860,7 +860,7 @@ test "O12A review [N-Promote 1 & 2]: BuildCallee propagates DataCageMask, reject
     var src := helios.LowClusterSource.Empty()
     src.shapes = some(&ss)
     src.ray_ic = some(&ric)
-    src.data_buffer_sites = db_sites[..]
+    src.data_buffer_sites = &db_sites
 
     var callees := V12aCallees.Empty()
     callees.ids[0] = 80
@@ -891,6 +891,32 @@ test "O12A review [N-Promote 1 & 2]: BuildCallee propagates DataCageMask, reject
         }
     }
     Assert(saw_browser_mask && !saw_wrong_mask)
+
+    // 7e: HeliosO2BuildRunWithOptions threads `PipelineOptions.WithDataCageMask(vm.MicroDataMask)`
+    // through both outer builder and inlined callee (`Op.CageMask.imm == vm.MicroDataMask`, never `CompactDataMask`).
+    var g_micro := helios_ir.Graph.New(a)
+    _ = try helios.HeliosO2BuildRunWithOptions(
+        a, mut g_micro, &rin, helios.LowClusterLive.New(src), &callees, cells,
+        helios.PipelineNoPeaLayout(unused: 0), helios_ir.Abi.Win64, helios.PipelineLimits.O2(), 79, 0,
+        helios.PipelineOptions.Default().WithDataCageMask(vm.MicroDataMask), helios.DefaultStepBudget,
+    )
+    var saw_micro_mask := false
+    var saw_bad_micro := false
+    for bidx in 0..g_micro.BlockCount() {
+        var nid := g_micro.BlockAt(Trunc[u32](bidx)).first
+        for nid != helios_ir.NoNode {
+            nd := g_micro.NodeAt(nid)
+            if nd.op == helios_ir.Op.CageMask {
+                if nd.imm == vm.MicroDataMask {
+                    saw_micro_mask = true
+                } else {
+                    saw_bad_micro = true
+                }
+            }
+            nid = nd.next
+        }
+    }
+    Assert(saw_micro_mask && !saw_bad_micro)
 
     // 7b : VerifiedFunctionShape rejects InstanceOrdinary and accepts InstanceFunction.
     Assert(helios.VerifiedFunctionShape(&ss, ord_sh).Raw() == 0)

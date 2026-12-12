@@ -58,14 +58,14 @@ export I128ToBigIntWord(env: mut runtime.Env, v: num.I128): word.Value {
     mag := v.Abs() else {
         // Only possible for I128Min (`-2^127`), handled explicitly cleanly.
         limbs_min: [2]u64 = [0, 0x8000_0000_0000_0000]
-        return bigint.NewBigIntWord(env, true, limbs_min[..])
+        return bigint.NewBigIntWord(env, true, &limbs_min)
     }
     if mag.hi == 0 {
         limbs1: [1]u64 = [mag.lo]
-        return bigint.NewBigIntWord(env, neg, limbs1[..])
+        return bigint.NewBigIntWord(env, neg, &limbs1)
     }
     limbs2: [2]u64 = [mag.lo, Trunc[u64](mag.hi)]
-    return bigint.NewBigIntWord(env, neg, limbs2[..])
+    return bigint.NewBigIntWord(env, neg, &limbs2)
 }
 
 /// Decodes a JS `BigInt` word (`word.IsBigInt(v) == true`) to exact `num.I128`, or `none` if out of `I128` range.
@@ -201,7 +201,7 @@ export CreateTemporalInstant(
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else {
         return runtime.InternalIn(env)
     }
     rooted_bi := t.Load(&*env.vs, bi_slot)
@@ -404,7 +404,7 @@ export CreateTemporalPlainTime(
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else {
         return runtime.InternalIn(env)
     }
     sub_ns := tr.millisecond * 1_000_000 + tr.microsecond * 1_000 + tr.nanosecond
@@ -559,7 +559,7 @@ export CreateTemporalPlainDate(
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else {
         return runtime.InternalIn(env)
     }
     rooted_cal := t.Load(&*env.vs, aux_slot)
@@ -790,7 +790,7 @@ export CreateTemporalPlainDateTime(
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else {
         return runtime.InternalIn(env)
     }
     rooted_cal := t.Load(&*env.vs, aux_slot)
@@ -1081,7 +1081,7 @@ export CreateTemporalDuration(
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else {
         return runtime.InternalIn(env)
     }
     if !h.StoreRaw64(o.idx, o.size, OffInstantTag, MagicTemporalDuration) || !h.InitValue(o.idx, o.size, OffInstantNsVal, word.Undefined) || !h.StoreRaw32(o.idx, o.size, OffInstantRef, 0) || !h.StoreRaw32(o.idx, o.size, OffInstantAux32, 0) {
@@ -1377,7 +1377,7 @@ export CreateTemporalPlainYearMonth(
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else {
         return runtime.InternalIn(env)
     }
     rooted_cal := t.Load(&*env.vs, aux_slot)
@@ -1507,7 +1507,7 @@ export CreateTemporalPlainMonthDay(
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else {
         return runtime.InternalIn(env)
     }
     rooted_cal := t.Load(&*env.vs, aux_slot)
@@ -1647,7 +1647,7 @@ export RequireTemporalZonedDateTime(env: mut runtime.Env, this: word.Value): ?(e
 export TimeZoneStringWord(env: mut runtime.Env, tz: &TimeZoneInfo): word.Value {
     if tz.is_offset {
         buf := FormatOffsetTimeZoneIdentifier(tz.offset_ns)
-        return string.NewString(env, buf[..])
+        return string.NewString(env, &buf)
     }
     return string.NewString(env, TimeZoneName(tz).AsBytes())
 }
@@ -1655,7 +1655,7 @@ export TimeZoneStringWord(env: mut runtime.Env, tz: &TimeZoneInfo): word.Value {
 AllocZdtShell(env: mut runtime.Env, t: &runtime.Temps, sid: u32, proto_slot: u64, bi_slot: u64): bool {
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else {
         return false
     }
     rooted_bi := t.Load(&*env.vs, bi_slot)

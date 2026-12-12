@@ -494,7 +494,7 @@ RunAdoptClosure(env: mut runtime.Env, fp: u64): word.Value {
     t.Store(mut *env.vs, 2, runtime.CalleeArg(&*env, fp))
     t.Store(mut *env.vs, 0, CalleeCaptureSlot(env, &t, 2, 1))
     t.Store(mut *env.vs, 1, CalleeCaptureSlot(env, &t, 2, 2))
-    return runtime.Call(env, t.Load(&*env.vs, 1), word.Undefined, [t.Load(&*env.vs, 0)][..])
+    return runtime.Call(env, t.Load(&*env.vs, 1), word.Undefined, &[t.Load(&*env.vs, 0)])
 }
 
 /// Executes `GetDisposeMethod` (`~async-dispose~` fallback to `%Symbol.dispose%`) closure: calls `syncMethod` with

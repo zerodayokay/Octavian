@@ -95,11 +95,11 @@ test "masm_x64 L-420 R3: a refused switch emits no bounds check or jump table" (
     for reg in [Gpr.Rsp, Gpr.Rbp, Gpr.R14, Gpr.R15] {
         var code := Asm.NewGuardedFrame(a, cpu.FeatureSet.Baseline)
         target := code.enc.NewLabel()
-        _ = code.enc.Switch(Gpr.Rax, reg, Gpr.Rdx, [target][..], target)
+        _ = code.enc.Switch(Gpr.Rax, reg, Gpr.Rdx, &[target], target)
         Assert(Obeys(&code.enc, true) && code.enc.sites.tables.Len() == 0)
         code = Asm.NewGuardedFrame(a, cpu.FeatureSet.Baseline)
         fallback := code.enc.NewLabel()
-        _ = code.enc.Switch(Gpr.Rax, Gpr.Rcx, reg, [fallback][..], fallback)
+        _ = code.enc.Switch(Gpr.Rax, Gpr.Rcx, reg, &[fallback], fallback)
         Assert(Obeys(&code.enc, true) && code.enc.sites.tables.Len() == 0)
     }
 }

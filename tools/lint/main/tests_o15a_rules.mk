@@ -124,7 +124,7 @@ test "O15A fuzz-surfaces: accepts pure fn([]u8) fuzz entry and rejects Io/fs/Mus
             "test \"good\" {\n    testing.Fuzz(FuzzGood)\n}\n"),
     ]
     var f_ok := List[Finding].New(a)
-    try CheckFuzzEntryFn(a, "oct_base", "coll", "FuzzGood", "engine/base/coll/tests_coll.mk", 2, good_files[..], mut f_ok)
+    try CheckFuzzEntryFn(a, "oct_base", "coll", "FuzzGood", "engine/base/coll/tests_coll.mk", 2, &good_files, mut f_ok)
     Assert(f_ok.Len() == 0)
 
     bad_files := [
@@ -132,6 +132,6 @@ test "O15A fuzz-surfaces: accepts pure fn([]u8) fuzz entry and rejects Io/fs/Mus
             "export FuzzBad(io: Io, data: []u8) {\n    _ = fs.ReadText(a, io, \"x\").Must()\n}\n"),
     ]
     var f_bad := List[Finding].New(a)
-    try CheckFuzzEntryFn(a, "oct_base", "coll", "FuzzBad", "engine/base/coll/tests_coll.mk", 2, bad_files[..], mut f_bad)
+    try CheckFuzzEntryFn(a, "oct_base", "coll", "FuzzBad", "engine/base/coll/tests_coll.mk", 2, &bad_files, mut f_bad)
     Assert(f_bad.Len() >= 3)
 }

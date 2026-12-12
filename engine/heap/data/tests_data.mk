@@ -529,7 +529,7 @@ test "XM3 accounting per agent, host-reported memory and host buffers (XM6)" (sy
     Assert(st.Detach(&c, &rt, a) && st.AccountOf(1).committed == 0)
     // A host's bytes outside the data cage are copied in (XM6).
     bytes: [5]u8 = [1, 2, 3, 4, 5]
-    h := st.AdoptHostBytes(&c, &rt, 2, bytes[..]) else {
+    h := st.AdoptHostBytes(&c, &rt, 2, &bytes) else {
         Assert(false)
         return
     }
@@ -759,13 +759,13 @@ test "C9 data bulk: memmove overlap, fill, repeat, copy in and out, ranges past 
     Assert(!c.DataRepeat(base, 3, 4) && !c.DataRepeat(base, 8, 0xFFFF_FFFF_FFFF_FFFF))
     // Copy in and out of Mk memory.
     src: [4]u8 = [9, 8, 7, 6]
-    Assert(c.DataCopyIn(base +% 20000, src[..]))
+    Assert(c.DataCopyIn(base +% 20000, &src))
     var dst: [4]u8 = [0; 4]
-    Assert(c.DataCopyOut(mut dst[..], base +% 20000))
+    Assert(c.DataCopyOut(mut dst, base +% 20000))
     Assert(dst[0] == 9 && dst[3] == 6)
     // A range that leaves the usable data cage is refused and touches nothing.
     usable := c.DataUsableSize()
-    Assert(!c.DataCopy(usable -% 8, base, 16) && !c.DataFill(usable -% 1, 0, 2) && !c.DataCopyIn(usable -% 2, src[..]))
+    Assert(!c.DataCopy(usable -% 8, base, 16) && !c.DataFill(usable -% 1, 0, 2) && !c.DataCopyIn(usable -% 2, &src))
     Assert(c.DataFill(base, 0, 0))
 }
 

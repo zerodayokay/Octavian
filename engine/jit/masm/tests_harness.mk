@@ -83,7 +83,7 @@ McSource(a: &Arena, want: []str): OutOfMemory![]u8 from a {
 // -1 when no llvm-mc exists (the caller skips, or fails where OCT_REQUIRE_LLVM_OBJDUMP=1).
 McWalk(sys: &System, code: []u8, want: []str): OutOfMemory!int {
     a := sys.arena
-    out := masm_x64.RunLlvm(sys, "llvm-mc", masm_x64.McFlags[..], try McSource(a, want))
+    out := masm_x64.RunLlvm(sys, "llvm-mc", &masm_x64.McFlags, try McSource(a, want))
     if !out.found {
         return -1
     }

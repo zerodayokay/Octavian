@@ -43,14 +43,15 @@ export const UsersCountMask: u64 = 0x7FFF_FFFF_FFFF_FFFF
 const BlockClaiming: u64 = 1
 
 /// The poke record: `native_limit` (u64, +0) and `interrupt` (u32, +8).
-/// +8), immediately before the agent's Cx. Every access to both words is atomic at that width (cx-poke-split C4).
+/// The last word (+12) records a consumed TERM for shared polls on the agent's own task.
+/// All three words are accessed atomically. The Cx still starts at +16 (cx-poke-split C4).
 /// The fields are private and it has no methods outside this module: a poker reaches it only through `AgentGate.Poke`,
 /// the agent through its `Agent` or its `AgentPoke` (K3). It is not Share (`ns`, zero-size, no offset moves), so no
 /// reference to it crosses to another task (enforced by compile-fail test `agentblk_send_poke`).
 export view struct Poke {
     native_limit: atomic.Atomic[u64]
     interrupt: atomic.Atomic[u32]
-    reserved: u32
+    term_taken: atomic.Atomic[u32]
     ns: [0]*u8
 }
 
@@ -398,7 +399,7 @@ InitBlock(base: u64) {
     RawWrite[Poke](base, Poke(
         native_limit: atomic.Atomic[u64].New(0),
         interrupt: atomic.Atomic[u32].New(0),
-        reserved: 0,
+        term_taken: atomic.Atomic[u32].New(0),
         ns: [],
     ))
     RawWrite[cx.Cx](base +% BlockCxOffset, cx.NewCx())
@@ -608,10 +609,17 @@ export Agent.Pending(&self): bool {
     return self.p.Has(PokeAllBits)
 }
 
+/// Bit 0 is TERM. Once consumed it is never deferred.
+export const TermInterruptMask: u32 = 1 << 0
+
 /// CT11.7's take, counted by `poke-count`: restores `native_limit` from the Cx's `stack_limit`, then exchanges
 /// `interrupt` with 0, returning the bits taken.
 export Agent.Take[S: sync.Sync](&self, s: mut S): u32 {
     taken := TakeWords(mut *s, self.p, self.c.stack_limit)
+    if (taken & TermInterruptMask) != 0 {
+        // relaxed; this task alone takes interrupts and polls the consumed bit.
+        self.p.term_taken.Store(1, atomic.Relaxed)
+    }
     self.sh.Handle(taken)
     return taken
 }
@@ -654,22 +662,26 @@ SlabWriteAt[T](addr: u64, val: T) {
     RawWrite[T](addr, val)
 }
 
+/// Linear virtual-memory reservation state guarded by `BlockSlab.commit_lock`.
+linear struct SlabCommitState {
+    res: ?vm.Reservation
+}
+
 /// Demand-committed, address-stable virtual-memory slab of non-linear `T` blocks.
-/// Reserves `max_blocks` page-rounded strides up front and commits blocks one stride at a time under `commit_lock`.
-/// Readers bound block indices with an `Acquire` load of `committed_blocks`.
+/// Reserves `max_blocks` page-rounded strides lazily (or up front via `New`) and commits blocks one stride at a time
+/// under `commit_lock`. Readers bound block indices with an `Acquire` load of `committed_blocks`.
 export linear view struct BlockSlab[T] {
-    res: vm.Reservation
-    base: u64
+    base: atomic.Atomic[u64]
     stride: u64
+    reserve_bytes: u64
     max_blocks: u32
     committed_blocks: atomic.Atomic[u32]
     // lock BlockSlab commit lock
-    commit_lock: atomic.Spin[u32]
+    commit_lock: atomic.Spin[SlabCommitState]
     marker: [0]&T
 }
 
-/// Reserves `max_blocks` strides of `T` and commits and initializes block `0`.
-export BlockSlab[T].New(max_blocks: u32, init0: T): vm.Error!BlockSlab[T] {
+SlabLayout[T](max_blocks: u32): vm.Error!(stride: u64, reserve_bytes: u64) {
     elem_bytes := Cast[u64](SizeOf[T]())
     elem_align := Cast[u64](AlignOf[T]())
     if max_blocks == 0 || elem_bytes == 0 || elem_align == 0 || elem_align > vm.PageBytes {
@@ -687,20 +699,41 @@ export BlockSlab[T].New(max_blocks: u32, init0: T): vm.Error!BlockSlab[T] {
     if reserve_bytes == 0 || reserve_bytes > 0x7FFF_FFFF_FFFF_FFFF {
         fail vm.RangeError
     }
-    res := try vm.Reservation.ReserveRegion(reserve_bytes)
-    res.Commit(0, stride) else err {
+    return (stride: stride, reserve_bytes: reserve_bytes)
+}
+
+/// Constructs a lazy `BlockSlab[T]` with `0` OS syscalls and `0` committed memory.
+/// Virtual space for `max_blocks` strides is reserved on the first `CommitNext` / `CommitFirst`.
+export BlockSlab[T].NewLazy(max_blocks: u32): vm.Error!BlockSlab[T] {
+    lay := try SlabLayout[T](max_blocks)
+    return BlockSlab[T](
+        base: atomic.Atomic[u64].New(0),
+        stride: lay.stride,
+        reserve_bytes: lay.reserve_bytes,
+        max_blocks: max_blocks,
+        committed_blocks: atomic.Atomic[u32].New(0),
+        commit_lock: atomic.Spin[SlabCommitState].New(SlabCommitState(res: none)),
+        marker: [],
+    )
+}
+
+/// Reserves `max_blocks` strides of `T` and commits and initializes block `0`.
+export BlockSlab[T].New(max_blocks: u32, init0: T): vm.Error!BlockSlab[T] {
+    lay := try SlabLayout[T](max_blocks)
+    res := try vm.Reservation.ReserveRegion(lay.reserve_bytes)
+    res.Commit(0, lay.stride) else err {
         res.Release()
         fail err
     }
     base := res.Base()
     SlabWriteAt[T](base, init0)
     var slab := BlockSlab[T](
-        res: res,
-        base: base,
-        stride: stride,
+        base: atomic.Atomic[u64].New(base),
+        stride: lay.stride,
+        reserve_bytes: lay.reserve_bytes,
         max_blocks: max_blocks,
         committed_blocks: atomic.Atomic[u32].New(1),
-        commit_lock: atomic.Spin[u32].New(0),
+        commit_lock: atomic.Spin[SlabCommitState].New(SlabCommitState(res: some(res))),
         marker: [],
     )
     // release; pairs with Acquire loads in BlockSlab.At and CommittedBlocks
@@ -710,7 +743,7 @@ export BlockSlab[T].New(max_blocks: u32, init0: T): vm.Error!BlockSlab[T] {
 
 /// Returns the number of committed blocks currently visible (`Acquire`).
 export BlockSlab[T].CommittedBlocks(&self): u32 {
-    // acquire; pairs with Release stores in BlockSlab.New and CommitNext
+    // acquire; pairs with Release stores in BlockSlab.New and CommitOne
     return self.committed_blocks.Load(atomic.Acquire)
 }
 
@@ -719,22 +752,41 @@ export BlockSlab[T].MaxBlocks(&self): u32 {
     return self.max_blocks
 }
 
-/// Commits and initializes the next uncommitted block using `make_val()` under `commit_lock`.
-/// Returns `(committed: true, blocks: new_count)` or `(committed: false, blocks: MaxBlocks())` when full.
-export BlockSlab[T].CommitNext(&self, make_val: fn(): T): vm.Error!(committed: bool, blocks: u32) {
+BlockSlab[T].CommitOne(&self, limit: u32, make_val: fn(): T): vm.Error!(committed: bool, blocks: u32) {
     var g := self.commit_lock.Lock()
     // relaxed; serialized by commit_lock
     cur := self.committed_blocks.Load(atomic.Relaxed)
-    if cur >= self.max_blocks {
+    eff_limit := if limit < self.max_blocks { limit } else { self.max_blocks }
+    if cur >= eff_limit {
         g.Unlock()
         return (committed: false, blocks: cur)
     }
-    off := u64(cur) *% self.stride
-    self.res.Commit(off, self.stride) else err {
-        g.Unlock()
-        fail err
+    if g.Ref().res.IsNone() {
+        res := vm.Reservation.ReserveRegion(self.reserve_bytes) else err {
+            g.Unlock()
+            fail err
+        }
+        // release; pairs with Acquire loads in BlockSlab.At before committed_blocks Release store
+        self.base.Store(res.Base(), atomic.Release)
+        var fresh: ?vm.Reservation = some(res)
+        Swap(mut g.Mut().res, mut fresh)
+        if prev := fresh {
+            prev.Release()
+        }
     }
-    SlabWriteAt[T](self.base +% off, make_val())
+    off := u64(cur) *% self.stride
+    if r := &g.Ref().res {
+        r.Commit(off, self.stride) else err {
+            g.Unlock()
+            fail err
+        }
+    } else {
+        g.Unlock()
+        fail vm.RangeError
+    }
+    // relaxed; serialized by commit_lock after res installation
+    base := self.base.Load(atomic.Relaxed)
+    SlabWriteAt[T](base +% off, make_val())
     next := cur +% 1
     // release; pairs with Acquire loads in BlockSlab.At and CommittedBlocks
     self.committed_blocks.Store(next, atomic.Release)
@@ -742,20 +794,42 @@ export BlockSlab[T].CommitNext(&self, make_val: fn(): T): vm.Error!(committed: b
     return (committed: true, blocks: next)
 }
 
+/// Commits and initializes the next uncommitted block using `make_val()` under `commit_lock`.
+/// Lazily reserves virtual space on the first commit when constructed via `NewLazy`.
+/// Returns `(committed: true, blocks: new_count)` or `(committed: false, blocks: MaxBlocks())` when full.
+export BlockSlab[T].CommitNext(&self, make_val: fn(): T): vm.Error!(committed: bool, blocks: u32) {
+    return try self.CommitOne(self.max_blocks, make_val)
+}
+
+/// Ensures block `0` is reserved, committed, and initialized under `commit_lock` without committing later blocks.
+/// Returns `(committed: true, blocks: 1)` if this call committed block `0`, or `(committed: false, blocks: cur)` if already committed.
+export BlockSlab[T].CommitFirst(&self, make_val: fn(): T): vm.Error!(committed: bool, blocks: u32) {
+    // acquire; pairs with Release stores in BlockSlab.New and CommitOne
+    cur := self.committed_blocks.Load(atomic.Acquire)
+    if cur > 0 {
+        return (committed: false, blocks: cur)
+    }
+    return try self.CommitOne(1, make_val)
+}
+
 /// Returns an immutable reference to committed block `blk_idx` (`Acquire` bounded), or `none` if uncommitted.
 export BlockSlab[T].At(&self, blk_idx: u32): ?&T from self {
-    // acquire; pairs with Release stores in BlockSlab.New and CommitNext
+    // acquire; pairs with Release stores in BlockSlab.New and CommitOne
     cur := self.committed_blocks.Load(atomic.Acquire)
     if blk_idx >= cur {
         return none
     }
-    addr := self.base +% (u64(blk_idx) *% self.stride)
+    // relaxed; ordered by the Acquire load of committed_blocks above
+    base := self.base.Load(atomic.Relaxed)
+    addr := base +% (u64(blk_idx) *% self.stride)
     return some(RawRef[BlockSlab[T], T](self, addr))
 }
 
-/// Releases all committed and reserved virtual memory of this slab.
+/// Releases all committed and reserved virtual memory of this slab (no-op if never reserved).
 export BlockSlab[T].Release(self) {
-    BlockSlab(res, base: _, stride: _, max_blocks: _, committed_blocks: _, commit_lock, marker: _) := self
-    _ = commit_lock
-    res.Release()
+    BlockSlab(base: _, stride: _, reserve_bytes: _, max_blocks: _, committed_blocks: _, commit_lock, marker: _) := self
+    SlabCommitState(res) := commit_lock.Into()
+    if r := res {
+        r.Release()
+    }
 }

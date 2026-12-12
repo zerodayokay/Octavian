@@ -312,7 +312,7 @@ test "L-412: relocation rewrites a non-writable cell without changing its VC7 me
     moved := word.EncodeObjectUnchecked(22)
     made := try gt.Define(700, old, shape.AttrEnumerable, 91, mut at)
     vc := [made.cell.validity_cell]
-    Assert(try at.ValidateCode(mut deps, 30, 1, vc[..]))
+    Assert(try at.ValidateCode(mut deps, 30, 1, &vc))
     Assert(gt.ValueAt(made.slot) == old && gt.RewriteValue(made.slot, moved))
     cell := gt.ReadAt(made.slot).Must()
     Assert(cell.val == moved && cell.key == made.cell.key && cell.attrs == made.cell.attrs && !cell.deleted)

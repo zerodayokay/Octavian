@@ -72,10 +72,10 @@ test "oct_ci gates reads its log and fails on a finding" (sys: &System) {
     tmp := fs.TempDir(sys.arena, sys.io).Must()
     path := sys.arena.Fmt("{t}/oct_ci_gates_test.log", (t: tmp)).Must()
     fs.WriteAll(sys.io, path, GoodT1Log.AsBytes()).Must()
-    Assert(RunGatesLog(sys, ["--log", path, "--tier", "T1"][..]).Must())
+    Assert(RunGatesLog(sys, &["--log", path, "--tier", "T1"]).Must())
     fs.WriteAll(sys.io, path, Planted(sys.arena, GoodT1Log, "verifier | heap | 907", "verifier | heap | 0").AsBytes()).Must()
-    Assert(!RunGatesLog(sys, ["--log", path][..]).Must())
-    Assert(!RunGatesLog(sys, ["--tier", "T1"][..]).Must())
+    Assert(!RunGatesLog(sys, &["--log", path]).Must())
+    Assert(!RunGatesLog(sys, &["--tier", "T1"]).Must())
     fs.Remove(sys.io, path) else {}
 }
 

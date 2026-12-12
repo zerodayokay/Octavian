@@ -32,7 +32,7 @@ test "source 4 GiB rejection returns SourceTooLarge without panicking" {
 test "source strips leading BOM and preserves positions (F3)" (sys: &System) {
     a := sys.arena
     raw: [10]u8 = [0xEF, 0xBB, 0xBF, 0x6C, 0x65, 0x74, 0x20, 0x78, 0x3B, 0x0A]
-    src := try Source.New(a, "bom.js", raw[..], SourceKind.Script, ParseGoal.ScriptGoal)
+    src := try Source.New(a, "bom.js", &raw, SourceKind.Script, ParseGoal.ScriptGoal)
     Assert(src.bom_len == 3)
     Assert(src.Len() == 7)
     Assert(src.bytes[0] == 0x6C) // 'l' at byte 0
@@ -103,7 +103,7 @@ test "UTF-16 to WTF-8 conversion preserves unpaired surrogates and pairs valid s
     a := sys.arena
     // 'A', paired surrogate U+1F600 (D83D DE00), lone lead (D800), 'x', lone trail (DC00)
     units: [6]u16 = [0x0041, 0xD83D, 0xDE00, 0xD800, 0x0078, 0xDC00]
-    src := try Source.FromUtf16(a, "utf16.js", units[..], SourceKind.Script, ParseGoal.ScriptGoal)
+    src := try Source.FromUtf16(a, "utf16.js", &units, SourceKind.Script, ParseGoal.ScriptGoal)
     // Bytes: 'A'(1) + 😀(4) + D800(3) + 'x'(1) + DC00(3) = 12 bytes
     Assert(src.Len() == 12)
     lt := try LineTable.FromBytes(a, src.bytes)

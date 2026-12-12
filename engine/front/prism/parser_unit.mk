@@ -4,6 +4,32 @@
 
 /// Parses `src` with full ECMA-262 grammar, static early errors, and scope/closure analysis.
 export ParseSource(a: &Arena, src: Source into a, opts: ParseOptions): ParseResultError!ParseUnit from a, src {
+    if idx := opts.vx_type_index {
+        var adapter := VxIndexResolver(index: idx)
+        return try ParseSourceInternal(a, src, opts, mut adapter, false)
+    }
+    var no_res := VxNoTypeResolver(unused: 0)
+    return try ParseSourceInternal(a, src, opts, mut no_res, false)
+}
+
+/// Like `ParseSource`, resolving cross-file `import type` references inside `schema<T>()` and
+/// `route.*<Req, Res>(...)` lazily through `resolver`.
+export ParseSourceWithTypeResolver[R: VxTypeResolver](
+    a: &Arena,
+    src: Source into a,
+    opts: ParseOptions,
+    resolver: mut R,
+): ParseResultError!ParseUnit from a, src {
+    return try ParseSourceInternal(a, src, opts, resolver, false)
+}
+
+ParseSourceInternal[R: VxTypeResolver](
+    a: &Arena,
+    src: Source into a,
+    opts: ParseOptions,
+    resolver: mut R,
+    skip_schema_lowering: bool,
+): ParseResultError!ParseUnit from a, src {
     var p := try Parser.New(a, src, opts)
     is_mod := p.CurBody().is_module
 
@@ -17,15 +43,35 @@ export ParseSource(a: &Arena, src: Source into a, opts: ParseOptions): ParseResu
     if is_mod {
         try p.CheckModuleEarlyErrors()
     }
+    if !skip_schema_lowering && p.vx_pending_schemas.Len() > 0 {
+        try p.LowerPendingVxSchemasWith(resolver)
+    }
+    var vx_summary: []u8 = &VxEmptyBytesArr
+    if p.ts && p.opts.velox_schema_lowering && is_mod {
+        vx_summary = try BuildVxTypeSummary(
+            a,
+            p.src.bytes,
+            p.vx_type_decls.Items(),
+            p.vx_type_imports.Items(),
+            p.vx_type_reexports.Items(),
+        )
+    }
 
     // The parser's tables become the unit's where they are, with no copy.
     line_table := try p.lex.SnapshotLineTable(a)
     guard := p.guard
-    var Parser(lex, out, bodies: builders, classes: metas, class_decls, scratch, const_enums, ..) := p
+    var Parser(lex, out, bodies: builders, classes: metas, class_decls, scratch, jsx_auto_refs, jsx_ssr_templates, jsx_ssr_tpl_refs, const_enums, vx_type_decls, vx_type_imports, vx_type_reexports, vx_pending_schemas, ..) := p
     // Parse-time state, left to the arena.
     _ = lex
     _ = scratch
+    _ = jsx_auto_refs
+    _ = jsx_ssr_templates
+    _ = jsx_ssr_tpl_refs
     _ = const_enums
+    _ = vx_type_decls
+    _ = vx_type_imports
+    _ = vx_type_reexports
+    _ = vx_pending_schemas
     bodies := try FreezeBodies(a, mut builders)
     classes := try FreezeClasses(a, &metas, mut class_decls)
     ParseOutput(atoms, lits, diags: diag_list) := out
@@ -41,5 +87,6 @@ export ParseSource(a: &Arena, src: Source into a, opts: ParseOptions): ParseResu
         scopes: scopes,
         diagnostics: diags,
         canonical_error: SelectCanonicalError(diags),
+        vx_type_summary: vx_summary,
     )
 }

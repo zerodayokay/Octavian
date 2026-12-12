@@ -1,4 +1,5 @@
 import helios
+import helios_ir
 import helios_x64
 import layout
 import oct_exec.builtins.regexp
@@ -22,7 +23,7 @@ import stdmath = std.math
 import std.raw
 import std.simd
 
-// J13: each table row binds its body to one concrete scalar-only C signature. Cx is always first (L-424).
+// J13: each table row binds its body to one concrete scalar-only C signature. Cx is always first.
 type EntShimOne = fn(uint): u64
 type EntShimTwo = fn(uint, u64): u64
 type EntShimThree = fn(uint, u32, u32): u64
@@ -62,14 +63,14 @@ export BuildShimTable(): layout.CompileError![masm.ShimCount]u64 {
 }
 
 // Shared audited read-only reference decoder for live runtime structures (entry records, hooks blocks,
-// overlay slots, stack save words; `L-570`). Callers establish non-zero, alignment, and lifetime invariants.
+// overlay slots, stack save words;). Callers establish non-zero, alignment, and lifetime invariants.
 RtRef[T](addr: uint): &T {
     unsafe "invariant: addr is a nonzero AlignOf[T]()-aligned address of an initialized live T (entry record, HooksBlock, Cx, TierBudgetTable overlay slot, function word, or live task stack save slot); established by: caller non-zero, alignment, and activation/stack bounds checks" {
         return &*raw.FromAddr[T](addr)
     }
 }
 
-// P-REVPUN (L0-17, L-318): the fixed signature at each table row identifies an ordinary Mk function value.
+// P-REVPUN (L0-17): the fixed signature at each table row identifies an ordinary Mk function value.
 EntBodyAddr[F](f: &F): u64 {
     if SizeOf[F]() != SizeOf[uint]() {
         return 0
@@ -102,7 +103,7 @@ struct EntBarrierArgs {
 }
 
 // Single audited mutable raw-address callback decoder for live synchronous JIT activations and scoped
-// TierHooks/LiveTierState owners (`L-424`, `L-570`). Callers establish non-zero, alignment, exclusivity,
+// TierHooks/LiveTierState owners. Callers establish non-zero, alignment, exclusivity,
 // and lifetime invariants before calling.
 RtWithMut[T, A](addr: uint, arg: A, body: fn(mut T, A)) {
     unsafe "invariant: addr is a nonzero AlignOf[T]()-aligned address of an initialized live T with exclusive mutable access for the synchronous duration of body; established by: caller validation (active CT2 entry record, matching env.tier.ctx witness scope, or LiveTierState state_lock)" {
@@ -117,7 +118,7 @@ view struct EntMutCall[A] {
     body: fn(mut runtime.Env, uint, &A): u64
 }
 
-// Live JIT shim activation decoder routing through shared `RtWithMut` (`L-424`, `L-570`).
+// Live JIT shim activation decoder routing through shared `RtWithMut`.
 EntWithEnv[A](env_addr: uint, cx_addr: uint, arg: &A, body: fn(mut runtime.Env, uint, &A): u64): u64 {
     if env_addr == 0 || (env_addr & 7) != 0 {
         return word.Exc
@@ -147,7 +148,11 @@ EntDispatchEnv[A: Plain](cx_addr: uint, arg: A, body: fn(mut runtime.Env, A): u6
     return EntWithEnv[EntWrapArg[A]](env_addr, cx_addr, &w, fn(env: mut runtime.Env, unused_cx: uint, wa: &EntWrapArg[A]): u64 {
         _ = unused_cx
         f := wa.body
-        return f(env, wa.arg)
+        res := f(env, wa.arg)
+        if halo.Flagged(&*env.s.agent_cx) && word.IsSentinel(res) {
+            return word.Term
+        }
+        return res
     })
 }
 
@@ -159,6 +164,9 @@ EntInterrupt(cx_addr: uint): u64 {
 }
 
 EntInterruptIn(env: mut runtime.Env): u64 {
+    if halo.Flagged(&*env.s.agent_cx) {
+        return word.Term
+    }
     hooks_addr := env.s.agent_cx.hooks
     if hooks_addr == 0 {
         return EntInternal(env)
@@ -511,31 +519,36 @@ HeliosLeafRegExpDirect(cx_addr: uint, callee: u64, this_val: u64, arg0: u64): u6
         // `TryHeliosRegExpDirectWords` is strictly non-collecting, so `c.callee`/`c.this_val`/`c.arg0` stay
         // valid and fall back cleanly to full `runtime.Call` (handles GC, Proxies, overwritten functions, etc.).
         arg0_fb: [1]word.Value = [c.arg0]
-        *c.out = runtime.Call(env, c.callee, c.this_val, arg0_fb[..])
+        *c.out = runtime.Call(env, c.callee, c.this_val, &arg0_fb)
     })
     return out
 }
 
-HeliosLeafHostFastIn(env: mut runtime.Env, unused_cx: uint, a: &HeliosHostFastArg): u64 {
-    _ = unused_cx
-    if a.args_ptr == 0 || (a.args_ptr & 7) != 0 || a.argc < 2 || a.argc > 258 {
+const HeliosHostFastFixedInputs: int = 2
+const HeliosHostFastWordBytes: uint = Cast[uint](layout.FrameWordBytes)
+const HeliosHostFastMaxArgs: int = Cast[int](runtime.HostFastMaxGuardedArgs)
+const HeliosHostFastMaxStageCount: u32 = u32(masm.JsCallMaxArgs) +% u32(HeliosHostFastFixedInputs)
+
+HeliosLeafHostFastIn(env: mut runtime.Env, a: &HeliosHostFastArg): u64 {
+    if a.args_ptr == 0 || (a.args_ptr & (HeliosHostFastWordBytes -% 1)) != 0 ||
+        a.argc < u32(HeliosHostFastFixedInputs) || a.argc > HeliosHostFastMaxStageCount {
         return EntInternal(env)
     }
-    if a.host_idx == helios.LowHostRegExpDirect && a.argc == 3 {
+    if a.host_idx == helios.LowHostRegExpDirect && a.argc == u32(HeliosHostFastFixedInputs + 1) {
         if fast := TryHeliosRegExpDirect(env, a.args_ptr) {
             return fast
         }
         // Fallback re-reads from the Helios call-stage slot (CS38 clean) and uses full `runtime.Call`
         // so overwritten JS functions, Proxies, BoundFunctions, and non-callables preserve exact spec semantics.
         callee_fb := *RtRef[word.Value](a.args_ptr)
-        this_fb := *RtRef[word.Value](a.args_ptr +% 8)
-        arg0_fb: [1]word.Value = [*RtRef[word.Value](a.args_ptr +% 16)]
-        return runtime.Call(env, callee_fb, this_fb, arg0_fb[..])
+        this_fb := *RtRef[word.Value](a.args_ptr +% HeliosHostFastWordBytes)
+        arg0_fb: [1]word.Value = [*RtRef[word.Value](a.args_ptr +% (HeliosHostFastWordBytes *% 2))]
+        return runtime.Call(env, callee_fb, this_fb, &arg0_fb)
     }
-    if (a.host_idx & helios.LowHostProtoBit) != 0 && a.argc == 2 {
+    if (a.host_idx & helios.LowHostProtoBit) != 0 && a.argc == u32(HeliosHostFastFixedInputs) {
         ic_slot := a.host_idx & helios.LowHostProtoSlotMask
         recv := *RtRef[word.Value](a.args_ptr)
-        key_atom := Trunc[u32](*RtRef[word.Value](a.args_ptr +% 8))
+        key_atom := Trunc[u32](*RtRef[word.Value](a.args_ptr +% HeliosHostFastWordBytes))
         sites := env.jobs.ray_ic.props.Items()
         slot_i := Cast[int](ic_slot)
         if slot_i >= 0 && slot_i < sites.Len() {
@@ -550,32 +563,30 @@ HeliosLeafHostFastIn(env: mut runtime.Env, unused_cx: uint, a: &HeliosHostFastAr
         recv_fb := *RtRef[word.Value](a.args_ptr)
         return runtime.GenericGetKeyed(env, recv_fb, word.EncodeStringUnchecked(key_atom))
     }
-    callee := *RtRef[word.Value](a.args_ptr)
-    this_val := *RtRef[word.Value](a.args_ptr +% 8)
-    nargs := Cast[int](a.argc) - 2
-    if nargs <= 16 {
-        var small_args: [16]word.Value = [0; 16]
-        for i in 0..nargs {
-            small_args[i] = *RtRef[word.Value](a.args_ptr +% Cast[uint]((i + 2) * 8))
-        }
-        return runtime.CallFunction(env, callee, this_val, small_args[0..nargs])
+    this_val := *RtRef[word.Value](a.args_ptr +% HeliosHostFastWordBytes)
+    nargs := Cast[int](a.argc) - HeliosHostFastFixedInputs
+    // Direct zero-`VmStack` dispatch for registered `fast_ok` host functions.
+    // Fail closed via `EntInternal` on any table/arity mismatch — never fall through to collecting `runtime.CallFunction`
+    // because non-collecting `fast_ok` call sites carry no `StackMap` (`B-2`).
+    meta := env.jobs.HostFastAt(a.host_idx) else {
+        return EntInternal(env)
     }
-    var sc := env.scratch.Sub() else { return EntInternal(env) }
-    defer sc.Free()
-    var args := sc.Slice[word.Value](nargs) else { return EntInternal(env) }
+    if nargs != Cast[int](meta.arity) || nargs > HeliosHostFastMaxArgs {
+        return EntInternal(env)
+    }
+    var fast_args: [HeliosHostFastMaxArgs]word.Value = [0; HeliosHostFastMaxArgs]
     for i in 0..nargs {
-        args[i] = *RtRef[word.Value](a.args_ptr +% Cast[uint]((i + 2) * 8))
+        fast_args[i] = *RtRef[word.Value](a.args_ptr +% (Cast[uint](i + HeliosHostFastFixedInputs) *% HeliosHostFastWordBytes))
     }
-    return runtime.CallFunction(env, callee, this_val, args[..])
+    env.jobs.host_fast_calls = env.jobs.host_fast_calls +% 1
+    return meta.fast_fn(env, this_val, fast_args[0..nargs])
 }
 
 HeliosLeafHostFast(cx_addr: uint, host_idx: u32, args_ptr: uint, argc: u32): u64 {
-    env_addr := EntEnvAddr(cx_addr)
-    if env_addr == 0 || (env_addr & 7) != 0 {
-        return word.Exc
-    }
     arg := HeliosHostFastArg(host_idx: host_idx, args_ptr: args_ptr, argc: argc)
-    return EntWithEnv[HeliosHostFastArg](env_addr, cx_addr, &arg, HeliosLeafHostFastIn)
+    return EntDispatchEnv[HeliosHostFastArg](cx_addr, arg, fn(env: mut runtime.Env, a: HeliosHostFastArg): u64 {
+        return HeliosLeafHostFastIn(env, &a)
+    })
 }
 
 struct HeliosConstructArg {
@@ -695,12 +706,26 @@ HeliosLeafWasmDirect(cx_addr: uint, arg1: uint, argc: u32): u64 {
 
 struct HeliosStoreGlobalArg {
     slot: u32
+    is_scope: bool
     val: u64
 }
 
 HeliosLeafStoreGlobalRef(cx_addr: uint, slot: u64, val: u64): u64 {
-    arg := HeliosStoreGlobalArg(slot: Trunc[u32](slot), val: val)
+    is_scope := (slot & helios_ir.GlobalScopeSlotBit) != 0
+    raw_slot := Trunc[u32](slot & ~helios_ir.GlobalScopeSlotBit)
+    arg := HeliosStoreGlobalArg(slot: raw_slot, is_scope: is_scope, val: val)
     return EntDispatchEnv[HeliosStoreGlobalArg](cx_addr, arg, fn(env: mut runtime.Env, a: HeliosStoreGlobalArg): u64 {
+        if a.is_scope {
+            if (env.s.agent_cx.barrier_state & barrier.BarrierStateMarkingMask) != 0 {
+                old_val := env.realm.GlobalObject().ScriptScope().ValueAt(a.slot)
+                barrier.SatbLogValue(env.s.c, mut *env.s.bt, mut *env.s.bctx, mut *env.s.agent_cx, old_val)
+            }
+            _ = env.realm.GlobalObjectMut().ScriptScopeMut().RewriteValue(a.slot, a.val)
+            if halo.NamesNursery(&*env.s.bt, a.val) {
+                env.trusted_rem.Add(runtime.RangeScriptScope, a.slot)
+            }
+            return 0
+        }
         if (env.s.agent_cx.barrier_state & barrier.BarrierStateMarkingMask) != 0 {
             old_val := env.realm.GlobalObject().Dict().ValueAt(a.slot)
             barrier.SatbLogValue(env.s.c, mut *env.s.bt, mut *env.s.bctx, mut *env.s.agent_cx, old_val)
@@ -798,155 +823,186 @@ HeliosLeafGenericOp(cx_addr: uint, packed: u64, stage_ptr: uint, nins: u32): u64
         stage_ptr: stage_ptr,
         nins: nins,
     )
-    return EntDispatchEnv[HeliosGenericOpArg](cx_addr, arg, fn(env: mut runtime.Env, a: HeliosGenericOpArg): u64 {
+    return EntDispatchEnv[HeliosGenericOpArg](cx_addr, arg, HeliosGenericOpIn)
+}
+
+// `HeliosClusterLdModuleVar(cx, (slot << 32) | resolved_pc)`: an initialized live module binding's
+// value straight from the native module-record cache; a miss or TDZ hole runs the generic op at
+// `resolved_pc` exactly as `HeliosLeafGenericOp` would, which owns every throw.
+HeliosLeafLdModuleVar(cx_addr: uint, packed: u64): u64 {
+    return EntDispatchEnv[u64](cx_addr, packed, fn(env: mut runtime.Env, p: u64): u64 {
         fp := env.s.agent_cx.lumen_fp
-        if fp == 0 || (a.nins > 0 && (a.stage_ptr == 0 || (a.stage_ptr & 7) != 0)) || a.nins > 256 {
+        if fp != 0 {
+            fn_idx := stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))
+            if v := runtime.TryLoadModuleVarFast(env, fn_idx, Trunc[u32](p >> 32)) {
+                return v
+            }
+        }
+        return HeliosGenericOpIn(env, HeliosGenericOpArg(
+            op_code: u32(ops.OpCode(ops.Op.LdModuleVar)),
+            fs_off: Trunc[u32](p & 0xFFFF_FFFF),
+            stage_ptr: 0,
+            nins: 0,
+        ))
+    })
+}
+
+// The generic Spectrum op behind `HeliosLeafGenericOp`, run on the dispatched `env`.
+HeliosGenericOpIn(env: mut runtime.Env, a: HeliosGenericOpArg): u64 {
+    fp := env.s.agent_cx.lumen_fp
+    if fp == 0 || (a.nins > 0 && (a.stage_ptr == 0 || (a.stage_ptr & 7) != 0)) || a.nins > 256 {
+        return EntInternal(env)
+    }
+    code_cell := env.vs.ReadFrameCell(fp, stack.CellCodeRecord)
+    fn_idx := stack.DecodeFrameFnIndex(code_cell)
+    was_args_only := stack.IsArgsOnlyCell(code_cell)
+    fn_entry := env.code.GetFunction(fn_idx) else { return EntInternal(env) }
+    arity := fn_entry.Arity()
+    regs := fn_entry.Regs()
+    argc := env.vs.ReadFrameCell(fp, stack.CellArgc)
+    img := env.code.States().Verified(fn_idx) else { return EntInternal(env) }
+    bc := runtime.CodeOf(img.Bytes())
+    hit := DecodeGenericOpTarget(bc, a.op_code, a.fs_off) else { return EntInternal(env) }
+    ins_pc := hit.pc
+    dec := hit.dec
+    if dec.op == ops.Op.LdModuleVar && a.nins == 0 {
+        // a live module binding read returns its value directly (no re-decode, staging or frame
+        // promotion); a miss or TDZ hole takes the generic path below, which owns the throw.
+        if v := runtime.TryLoadModuleVarFast(env, fn_idx, Trunc[u32](dec.operands[1].val)) {
+            return v
+        }
+    }
+    meta := ops.OpMetaOf(dec.op)
+    // Small fast staging buffer (avoids 3.3 KB stack zeroing and `env.scratch.Sub()` OS alloc/free on 99.9% of calls).
+    var small_regs: [8]u32 = [0; 8]
+    var small_vals: [8]word.Value = [word.Undefined; 8]
+    var sc_opt: ?Arena = if a.nins > 8 {
+        some(env.scratch.Sub() else { return EntInternal(env) })
+    } else {
+        none
+    }
+    defer {
+        if sc_v := sc_opt {
+            sc_v.Free()
+        }
+    }
+    var stage_regs: mut []u32 = if sc_ref := &sc_opt {
+        sc_ref.Slice[u32](Cast[int](a.nins)) else { return EntInternal(env) }
+    } else {
+        mut small_regs
+    }
+    var stage_vals: mut []word.Value = if sc_ref := &sc_opt {
+        sc_ref.Slice[word.Value](Cast[int](a.nins)) else { return EntInternal(env) }
+    } else {
+        mut small_vals
+    }
+    var arg_k: u32 = 0
+    var has_dest := false
+    var dest_reg: u32 = 0
+    for i in 0..int(dec.operand_count) {
+        opr := dec.operands[i]
+        match meta.operands[i] {
+            .Reg {
+                if (meta.write_mask & (u8(1) << Trunc[u8](i))) == 0 {
+                    if arg_k >= a.nins {
+                        return EntInternal(env)
+                    }
+                    stage_regs[Cast[int](arg_k)] = Trunc[u32](opr.val)
+                    stage_vals[Cast[int](arg_k)] = *RtRef[word.Value](a.stage_ptr +% Cast[uint](arg_k) * 8)
+                    arg_k += 1
+                } else if !has_dest {
+                    has_dest = true
+                    dest_reg = Trunc[u32](opr.val)
+                }
+            }
+            .RegRun {
+                var r := Trunc[u32](opr.val)
+                end_r := r +% opr.count
+                for r < end_r {
+                    if arg_k >= a.nins {
+                        return EntInternal(env)
+                    }
+                    stage_regs[Cast[int](arg_k)] = r
+                    stage_vals[Cast[int](arg_k)] = *RtRef[word.Value](a.stage_ptr +% Cast[uint](arg_k) * 8)
+                    arg_k += 1
+                    r = r +% 1
+                }
+            }
+            _ {}
+        }
+    }
+    // If `fp` is an `args_only` Helios frame (CT1.1 / J43), promote it to a full traced Lumen frame for the duration
+    // of `ExecuteGlintGenericOp` so `WalkRoots` visits & relocates all staged registers across GC!
+    var saved_regs: [32]u32 = [0; 32]
+    var saved_pins: [32]u32 = [0; 32]
+    var saved_n := 0
+    if was_args_only {
+        full_bytes := stack.LumenFrameBytes(arity, regs, argc)
+        if fp +% full_bytes > env.s.agent_cx.vm_sp {
             return EntInternal(env)
         }
-        code_cell := env.vs.ReadFrameCell(fp, stack.CellCodeRecord)
-        fn_idx := stack.DecodeFrameFnIndex(code_cell)
-        was_args_only := stack.IsArgsOnlyCell(code_cell)
-        fn_entry := env.code.GetFunction(fn_idx) else { return EntInternal(env) }
-        arity := fn_entry.Arity()
-        regs := fn_entry.Regs()
-        argc := env.vs.ReadFrameCell(fp, stack.CellArgc)
-        img := env.code.States().Verified(fn_idx) else { return EntInternal(env) }
-        bc := runtime.CodeOf(img.Bytes())
-        hit := DecodeGenericOpTarget(bc, a.op_code, a.fs_off) else { return EntInternal(env) }
-        ins_pc := hit.pc
-        dec := hit.dec
-        meta := ops.OpMetaOf(dec.op)
-        // Small fast staging buffer (avoids 3.3 KB stack zeroing and `env.scratch.Sub()` OS alloc/free on 99.9% of calls).
-        var small_regs: [8]u32 = [0; 8]
-        var small_vals: [8]word.Value = [word.Undefined; 8]
-        var sc_opt: ?Arena = if a.nins > 8 {
-            some(env.scratch.Sub() else { return EntInternal(env) })
-        } else {
-            none
-        }
-        defer {
-            if sc_v := sc_opt {
-                sc_v.Free()
-            }
-        }
-        var stage_regs: mut []u32 = if sc_ref := &sc_opt {
-            sc_ref.Slice[u32](Cast[int](a.nins)) else { return EntInternal(env) }
-        } else {
-            mut small_regs[..]
-        }
-        var stage_vals: mut []word.Value = if sc_ref := &sc_opt {
-            sc_ref.Slice[word.Value](Cast[int](a.nins)) else { return EntInternal(env) }
-        } else {
-            mut small_vals[..]
-        }
-        var arg_k: u32 = 0
-        var has_dest := false
-        var dest_reg: u32 = 0
-        for i in 0..int(dec.operand_count) {
-            opr := dec.operands[i]
-            match meta.operands[i] {
-                .Reg {
-                    if (meta.write_mask & (u8(1) << Trunc[u8](i))) == 0 {
-                        if arg_k >= a.nins {
-                            return EntInternal(env)
-                        }
-                        stage_regs[Cast[int](arg_k)] = Trunc[u32](opr.val)
-                        stage_vals[Cast[int](arg_k)] = *RtRef[word.Value](a.stage_ptr +% Cast[uint](arg_k) * 8)
-                        arg_k += 1
-                    } else if !has_dest {
-                        has_dest = true
-                        dest_reg = Trunc[u32](opr.val)
+        live_args := if argc < u64(arity) { argc } else { u64(arity) }
+        // Preserve any original `this` (`r0`) or declared-argument (`r1..r_{live_args}`) cells overwritten below.
+        var check_n := Cast[int](arg_k)
+        for k in 0..(check_n + (if has_dest { 1 } else { 0 })) {
+            r := if k < check_n { stage_regs[k] } else { dest_reg }
+            if u64(r) <= live_args {
+                var dup := false
+                for si in 0..saved_n {
+                    if saved_regs[si] == r {
+                        dup = true
+                        break
                     }
                 }
-                .RegRun {
-                    var r := Trunc[u32](opr.val)
-                    end_r := r +% opr.count
-                    for r < end_r {
-                        if arg_k >= a.nins {
-                            return EntInternal(env)
+                if !dup {
+                    if saved_n >= 32 {
+                        for ui in 0..saved_n {
+                            runtime.UnpinJobRoot(env, saved_pins[ui])
                         }
-                        stage_regs[Cast[int](arg_k)] = r
-                        stage_vals[Cast[int](arg_k)] = *RtRef[word.Value](a.stage_ptr +% Cast[uint](arg_k) * 8)
-                        arg_k += 1
-                        r = r +% 1
+                        return EntInternal(env)
                     }
-                }
-                _ {}
-            }
-        }
-        // If `fp` is an `args_only` Helios frame (CT1.1 / J43), promote it to a full traced Lumen frame for the duration
-        // of `ExecuteGlintGenericOp` so `WalkRoots` visits & relocates all staged registers across GC!
-        var saved_regs: [32]u32 = [0; 32]
-        var saved_pins: [32]u32 = [0; 32]
-        var saved_n := 0
-        if was_args_only {
-            full_bytes := stack.LumenFrameBytes(arity, regs, argc)
-            if fp +% full_bytes > env.s.agent_cx.vm_sp {
-                return EntInternal(env)
-            }
-            live_args := if argc < u64(arity) { argc } else { u64(arity) }
-            // Preserve any original `this` (`r0`) or declared-argument (`r1..r_{live_args}`) cells overwritten below.
-            var check_n := Cast[int](arg_k)
-            for k in 0..(check_n + (if has_dest { 1 } else { 0 })) {
-                r := if k < check_n { stage_regs[k] } else { dest_reg }
-                if u64(r) <= live_args {
-                    var dup := false
-                    for si in 0..saved_n {
-                        if saved_regs[si] == r {
-                            dup = true
-                            break
+                    pin := runtime.PinJobRoot(env, env.vs.ReadReg(fp, r)) else {
+                        for ui in 0..saved_n {
+                            runtime.UnpinJobRoot(env, saved_pins[ui])
                         }
+                        return EntInternal(env)
                     }
-                    if !dup {
-                        if saved_n >= 32 {
-                            for ui in 0..saved_n {
-                                runtime.UnpinJobRoot(env, saved_pins[ui])
-                            }
-                            return EntInternal(env)
-                        }
-                        pin := runtime.PinJobRoot(env, env.vs.ReadReg(fp, r)) else {
-                            for ui in 0..saved_n {
-                                runtime.UnpinJobRoot(env, saved_pins[ui])
-                            }
-                            return EntInternal(env)
-                        }
-                        saved_regs[saved_n] = r
-                        saved_pins[saved_n] = pin
-                        saved_n += 1
-                    }
+                    saved_regs[saved_n] = r
+                    saved_pins[saved_n] = pin
+                    saved_n += 1
                 }
             }
-            runtime.Prologue(mut *env.vs, fp, arity, regs, Trunc[u32](argc))
         }
-        for k in 0..Cast[int](arg_k) {
-            env.vs.WriteReg(fp, stage_regs[k], stage_vals[k])
+        runtime.Prologue(mut *env.vs, fp, arity, regs, Trunc[u32](argc))
+    }
+    for k in 0..Cast[int](arg_k) {
+        env.vs.WriteReg(fp, stage_regs[k], stage_vals[k])
+    }
+    res := runtime.ExecuteGlintGenericOp(env, fp, u32(ops.OpCode(dec.op)), ins_pc)
+    ret_val := if word.IsSentinel(res) {
+        res
+    } else if has_dest {
+        env.vs.ReadReg(fp, dest_reg)
+    } else {
+        word.Undefined
+    }
+    if was_args_only {
+        for si in 0..saved_n {
+            env.vs.WriteReg(fp, saved_regs[si], runtime.GetPinnedJobRoot(&*env, saved_pins[si]))
+            runtime.UnpinJobRoot(env, saved_pins[si])
         }
-        res := runtime.ExecuteGlintGenericOp(env, fp, u32(ops.OpCode(dec.op)), ins_pc)
-        ret_val := if word.IsSentinel(res) {
-            res
-        } else if has_dest {
-            env.vs.ReadReg(fp, dest_reg)
-        } else {
-            word.Undefined
-        }
-        if was_args_only {
-            for si in 0..saved_n {
-                env.vs.WriteReg(fp, saved_regs[si], runtime.GetPinnedJobRoot(&*env, saved_pins[si]))
-                runtime.UnpinJobRoot(env, saved_pins[si])
+        if regs > 0 {
+            a64 := u64(arity)
+            r64 := u64(regs)
+            var ov := a64
+            for ov < argc {
+                env.vs.WriteFrameCell(fp, stack.CellArgsBase +% ov, env.vs.ReadFrameCell(fp, stack.CellArgsBase +% r64 +% ov))
+                ov = ov +% 1
             }
-            if regs > 0 {
-                a64 := u64(arity)
-                r64 := u64(regs)
-                var ov := a64
-                for ov < argc {
-                    env.vs.WriteFrameCell(fp, stack.CellArgsBase +% ov, env.vs.ReadFrameCell(fp, stack.CellArgsBase +% r64 +% ov))
-                    ov = ov +% 1
-                }
-            }
-            env.vs.WriteFrameCell(fp, stack.CellCodeRecord, stack.EncodeLumenCodeCell(fn_idx, true))
         }
-        return ret_val
-    })
+        env.vs.WriteFrameCell(fp, stack.CellCodeRecord, stack.EncodeLumenCodeCell(fn_idx, true))
+    }
+    return ret_val
 }
 
 HeliosClusterHelperAddr(id: u32): u64 {
@@ -1006,7 +1062,41 @@ HeliosClusterHelperAddr(id: u32): u64 {
         f: HeliosLeafConstructFn = HeliosLeafWasmDirect
         return EntBodyAddr(&f)
     }
-    return 0
+    if id == helios_x64.HeliosClusterCreateClosure {
+        f: HeliosLeafHostFn = HeliosLeafCreateClosure
+        return EntBodyAddr(&f)
+    }
+    if id == helios_x64.HeliosClusterLdModuleVar {
+        f: HeliosLeafCxOne = HeliosLeafLdModuleVar
+        return EntBodyAddr(&f)
+    }
+    return HeliosBuiltinLeafAddr(id)
+}
+
+struct HeliosCreateClosureArg {
+    child_fn_index: u32
+    caps_ptr: uint
+    ncap: u32
+}
+
+// Direct C-ABI leaf for `HeliosClusterCreateClosure(cx, child_fn_index, caps_ptr, ncap)`:
+// copies staged inline capture words and delegates to CS38-rooted `runtime.CreateClosureWithCaptures`.
+HeliosLeafCreateClosure(cx_addr: uint, child_fn_index: u32, caps_ptr: uint, ncap: u32): u64 {
+    arg := HeliosCreateClosureArg(child_fn_index: child_fn_index, caps_ptr: caps_ptr, ncap: ncap)
+    return EntDispatchEnv[HeliosCreateClosureArg](cx_addr, arg, fn(env: mut runtime.Env, a: HeliosCreateClosureArg): u64 {
+        if a.ncap > closure.MaxInlineCaptures {
+            return EntInternal(env)
+        }
+        if a.ncap > 0 && (a.caps_ptr == 0 || (a.caps_ptr & 7) != 0) {
+            return EntInternal(env)
+        }
+        var caps: [closure.MaxInlineCaptures]word.Value = [word.Undefined; closure.MaxInlineCaptures]
+        n := Cast[int](a.ncap)
+        for i in 0..n {
+            caps[i] = *RtRef[word.Value](a.caps_ptr +% Cast[uint](i * layout.FrameWordBytes))
+        }
+        return runtime.CreateClosureWithCaptures(env, a.child_fn_index, caps[0..n])
+    })
 }
 
 type HeliosLeafMegaSetFn = fn(uint, u64, u64, u64): u64
@@ -1033,7 +1123,7 @@ HeliosLeafCallRuntime(cx_addr: uint, a: u64, b: u64, rt_idx: u32): u64 {
             var b_idx := Trunc[u32](r.b)
             if env.s.agent_cx.collect_due != 0 || env.cycle.FullRequested() {
                 roots_buf: [2]word.Value = [word.EncodeStringUnchecked(a_idx), word.EncodeStringUnchecked(b_idx)]
-                t := runtime.ReserveTopWith(env, roots_buf[..]) else {
+                t := runtime.ReserveTopWith(env, &roots_buf) else {
                     return word.Exc
                 }
                 defer runtime.Release(env, t)
@@ -1106,6 +1196,9 @@ EntGenericOp(cx_addr: uint, op: u32, pc: u32): u64 {
 }
 
 EntInternal(env: mut runtime.Env): u64 {
+    if halo.Flagged(&*env.s.agent_cx) {
+        return word.Term
+    }
     env.s.agent_cx.pending = runtime.PlaceholderError(runtime.ErrorKind.Internal)
     return word.Exc
 }

@@ -92,7 +92,7 @@ ShareHeapBody(data: []u8, a: &Arena, str_heap: mut string.StrHeap, henv: &string
         return
     }
     no_fns: [0]runtime.NativeFn = []
-    natives := try runtime.RegisterNatives(mut ct, no_fns[..])
+    natives := try runtime.RegisterNatives(mut ct, &no_fns)
     var out := List[u8].New(a)
     defer {
         _ = out.Done()
@@ -155,7 +155,7 @@ FuzzInstallIntrinsics(env: mut runtime.Env): bool {
     op_sid := env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(cell.InstanceOrdinary, realm.ProtoNull, 0, 0, 0, 0)) else { return false }
     op_rec := env.ss.GetShape(op_sid)
     var h := runtime.HeapOf(mut *env.s)
-    op := closure.NewObjectCell(mut h, op_sid, &op_rec, elements.KindPackedInt32, closure.NoSlots[..]) else { return false }
+    op := closure.NewObjectCell(mut h, op_sid, &op_rec, elements.KindPackedInt32, &closure.NoSlots) else { return false }
     _ = env.realm.SetIntrinsic(realm.IntrinsicId.ObjectProto, word.EncodeObjectUnchecked(op.idx))
     env.trusted_rem.Add(runtime.RangeIntrinsics, realm.IntrinsicIndex(realm.IntrinsicId.ObjectProto))
 
@@ -179,7 +179,7 @@ FuzzNewPlainObj(env: mut runtime.Env, subspace: u16, proto: u64): word.Value {
     sid := env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(cell.InstanceOrdinary, proto, 4, 0, subspace, 0)) else { return word.Exc }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else { return word.Exc }
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else { return word.Exc }
     return word.EncodeObject(o.idx) else { word.Exc }
 }
 
@@ -192,7 +192,7 @@ FuzzNewPlainArr(env: mut runtime.Env): word.Value {
 }
 
 FuzzSetProp(env: mut runtime.Env, obj: word.Value, key_name: str, val: word.Value): bool {
-    t := runtime.ReserveTopWith(env, [obj, val][..]) else { return false }
+    t := runtime.ReserveTopWith(env, &[obj, val]) else { return false }
     defer runtime.Release(env, t)
     atom := env.s.InternBytes(env.atoms, key_name.AsBytes()) else { return false }
     pk := prop.PropertyKey.Named(k: prop.PropKey(word: word.EncodeStringUnchecked(atom), hash: env.s.Cells().CachedInfo(atom, env.s.Cells().Flags(atom)).Key(ShareFuzzSecret), private_cell: false))
@@ -201,7 +201,7 @@ FuzzSetProp(env: mut runtime.Env, obj: word.Value, key_name: str, val: word.Valu
 }
 
 FuzzSetElem(env: mut runtime.Env, arr: word.Value, i: u32, val: word.Value): bool {
-    t := runtime.ReserveTopWith(env, [arr, val][..]) else { return false }
+    t := runtime.ReserveTopWith(env, &[arr, val]) else { return false }
     defer runtime.Release(env, t)
     res := runtime.DefineOwnProperty(env, word.RefIndex(t.Load(&*env.vs, 0)), prop.PropertyKey.Index(i: i), &runtime.DataDescriptor(t.Load(&*env.vs, 1), shape.AttrDefaultData))
     return !word.IsSentinel(res)
@@ -251,9 +251,9 @@ FuzzPlantUnshareable(env: mut runtime.Env, t: &runtime.Temps, target_slot: u32, 
         bad_sid := env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(cell.InstanceFunction, realm.EncodeIntrinsicProto(realm.IntrinsicId.ObjectProto), 0, Trunc[u8](closure.FunctionInternalWords(0)), 0, 0)) else { return false }
         rec := env.ss.GetShape(bad_sid)
         var h := runtime.HeapOf(mut *env.s)
-        fn_idx := closure.NewFunction(mut h, bad_sid, &rec, 0, word.Undefined, closure.NoSlots[..]) else { return false }
+        fn_idx := closure.NewFunction(mut h, bad_sid, &rec, 0, word.Undefined, &closure.NoSlots) else { return false }
         fn_w := word.EncodeObject(fn_idx) else { return false }
-        t2 := runtime.ReserveTopWith(env, [fn_w][..]) else { return false }
+        t2 := runtime.ReserveTopWith(env, &[fn_w]) else { return false }
         defer runtime.Release(env, t2)
         atom := env.s.InternBytes(env.atoms, "bad_get".AsBytes()) else { return false }
         t_cur := runtime.ItemIn(env, t, 0, target_slot)
@@ -266,7 +266,7 @@ FuzzPlantUnshareable(env: mut runtime.Env, t: &runtime.Temps, target_slot: u32, 
         bad_sid := env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(cell.InstanceFunction, realm.EncodeIntrinsicProto(realm.IntrinsicId.ObjectProto), 0, Trunc[u8](closure.FunctionInternalWords(0)), 0, 0)) else { return false }
         rec := env.ss.GetShape(bad_sid)
         var h := runtime.HeapOf(mut *env.s)
-        fn_idx := closure.NewFunction(mut h, bad_sid, &rec, 0, word.Undefined, closure.NoSlots[..]) else { return false }
+        fn_idx := closure.NewFunction(mut h, bad_sid, &rec, 0, word.Undefined, &closure.NoSlots) else { return false }
         fn_w := word.EncodeObject(fn_idx) else { return false }
         return FuzzSetProp(env, runtime.ItemIn(env, t, 0, target_slot), "bad_fn", fn_w)
     }
@@ -275,7 +275,7 @@ FuzzPlantUnshareable(env: mut runtime.Env, t: &runtime.Temps, target_slot: u32, 
         psid := env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(cell.InstanceProxy, realm.ProtoNull, 0, 2, 0, 0)) else { return false }
         prec := env.ss.GetShape(psid)
         var h := runtime.HeapOf(mut *env.s)
-        pcell := closure.NewObjectCell(mut h, psid, &prec, elements.KindPackedInt32, closure.NoSlots[..]) else { return false }
+        pcell := closure.NewObjectCell(mut h, psid, &prec, elements.KindPackedInt32, &closure.NoSlots) else { return false }
         pw := word.EncodeObject(pcell.idx) else { return false }
         return FuzzSetProp(env, runtime.ItemIn(env, t, 0, target_slot), "bad_proxy", pw)
     }
@@ -292,7 +292,7 @@ FuzzPlantUnshareable(env: mut runtime.Env, t: &runtime.Temps, target_slot: u32, 
     if word.IsSentinel(proto_obj) {
         return false
     }
-    t2 := runtime.ReserveTopWith(env, [proto_obj][..]) else { return false }
+    t2 := runtime.ReserveTopWith(env, &[proto_obj]) else { return false }
     defer runtime.Release(env, t2)
     child_obj := FuzzNewPlainObj(env, 0, realm.EncodeObjectProto(word.RefIndex(t2.Load(&*env.vs, 0))))
     if word.IsSentinel(child_obj) {
@@ -365,7 +365,7 @@ FuzzShareBody(env: mut runtime.Env, a: &Arena, hasher: &cell.AgentHashGen, data:
             _ = FuzzSetProp(env, runtime.ItemIn(env, &t, 0, i), "txt", word.EncodeStringUnchecked(rp))
         } else if tag == 2 {
             var h := runtime.HeapOf(mut *env.s)
-            bi := oct_object_bigint.NewBigInt(mut h, false, [u64(i +% 1)][..]) else { continue }
+            bi := oct_object_bigint.NewBigInt(mut h, false, &[u64(i +% 1)]) else { continue }
             _ = FuzzSetProp(env, runtime.ItemIn(env, &t, 0, i), "bi", word.EncodeBigIntUnchecked(bi))
         }
         if is_arr {

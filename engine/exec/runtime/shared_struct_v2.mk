@@ -115,7 +115,7 @@ CreateSharedStructV2(
     super_ctor := if sup_reg != 0xFFFF { env.vs.ReadReg(fp, u32(sup_reg)) } else { word.Undefined }
 
     // Temps: 0=super_ctor/result, 1=init_arr (rooted), 2=scratch_val.
-    t := ReserveTopWith(env, [super_ctor, word.Undefined, word.Undefined][..]) else {
+    t := ReserveTopWith(env, &[super_ctor, word.Undefined, word.Undefined]) else {
         return word.Exc
     }
     defer Release(env, t)

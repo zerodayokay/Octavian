@@ -785,7 +785,7 @@ test "L8-04 HW1/HW3/G1 regression: >32KiB large cells, !include_public zero unsi
     sbuf1[64] = 0xA9
     str_split := try n.AllocCell(&c, &tbl, &pool, mut bt, mut chunks, mut agent_cx, 96, s_str, 1, 0, none)
     _ = bt.CellStoreValue(&c, str_split, 96, 16, 70)
-    Assert(bt.CellWriteBytes(&c, str_split, 96, 24, sbuf1[..]))
+    Assert(bt.CellWriteBytes(&c, str_split, 96, 24, &sbuf1))
 
     var sbuf2: [70]u8 = [0x62; 70]
     sbuf2[61] = 0xE2
@@ -793,7 +793,7 @@ test "L8-04 HW1/HW3/G1 regression: >32KiB large cells, !include_public zero unsi
     sbuf2[63] = 0xAC
     str_exact := try n.AllocCell(&c, &tbl, &pool, mut bt, mut chunks, mut agent_cx, 96, s_str, 1, 0, none)
     _ = bt.CellStoreValue(&c, str_exact, 96, 16, 70)
-    Assert(bt.CellWriteBytes(&c, str_exact, 96, 24, sbuf2[..]))
+    Assert(bt.CellWriteBytes(&c, str_exact, 96, 24, &sbuf2))
 
     var src := MultiRootSource(
         handles: List[word.Value].New(sys.arena),

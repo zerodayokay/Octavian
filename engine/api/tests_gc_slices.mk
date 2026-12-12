@@ -17,14 +17,14 @@ SeedSliceGraph(w: mut Inside): bool {
     var bytes: [6000]u8 = [120; 6000]
     for i in 0..480 {
         bytes[0] = 65 + Cast[u8](i % 26)
-        idx := w.env.s.NewFlat(bytes[..]) else { return false }
+        idx := w.env.s.NewFlat(&bytes) else { return false }
         v := word.EncodeStringUnchecked(idx)
         arr := w.env.realm.GetGlobalBinding(key).val
         if word.IsSentinel(runtime.GenericSetKeyed(mut w.env, arr, word.BoxInt32(Cast[i32](i)), v, true)) {
             return false
         }
         for _ in 0..2 {
-            _ = w.env.s.NewFlat(bytes[..]) else { return false }
+            _ = w.env.s.NewFlat(&bytes) else { return false }
         }
     }
     return true
@@ -62,7 +62,7 @@ ObserveEvacuation(env: mut runtime.Env) {
         return
     }
     var bytes: [8]u8 = [0; 8]
-    _ = bits.WriteU64LE(mut bytes[..], 0, st.moved_bytes)
+    _ = bits.WriteU64LE(mut bytes, 0, st.moved_bytes)
     for b in bytes {
         env.out.Push(b) else {
             env.s.agent_cx.flags = env.s.agent_cx.flags | cx.FlagIntegrity

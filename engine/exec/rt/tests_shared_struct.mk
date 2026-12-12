@@ -133,7 +133,7 @@ RtEnvOnHeap(input: []u8, a: &Arena, s: mut string.StrHeap, henv: &string.HeapEnv
 EncodeStructBlob(a: &Arena, name_atom: u32, has_super: bool, field_atoms: []u32, ck: mut string.Checks): List[u8] from a {
     var buf := List[u8].New(a)
     var u4: [4]u8 = [0; 4]
-    _ = bits.WriteU32LE(mut u4[..], 0, name_atom)
+    _ = bits.WriteU32LE(mut u4, 0, name_atom)
     for b in u4 {
         buf.Push(b) else {
             ck.That(false)
@@ -149,7 +149,7 @@ EncodeStructBlob(a: &Arena, name_atom: u32, has_super: bool, field_atoms: []u32,
             ck.That(false)
             return buf
         }
-        _ = bits.WriteU32LE(mut u4[..], 0, fa)
+        _ = bits.WriteU32LE(mut u4, 0, fa)
         for b in u4 {
             buf.Push(b) else {
                 ck.That(false)
@@ -195,11 +195,11 @@ BodyRtSharedStructAndArray(env: mut runtime.Env, a: &Arena, ck: mut string.Check
         ck.That(false)
         return
     }
-    ck.That(IsFallback(Rt.GenericCreateSharedStruct(mut h, mut *env.vs, 0, 0, no_code[..])))
-    ck.That(IsFallback(Rt.GenericNewSharedStruct(mut h, mut *env.vs, 0, 0, no_code[..])))
+    ck.That(IsFallback(Rt.GenericCreateSharedStruct(mut h, mut *env.vs, 0, 0, &no_code)))
+    ck.That(IsFallback(Rt.GenericNewSharedStruct(mut h, mut *env.vs, 0, 0, &no_code)))
 
     temps_init: [6]word.Value = [word.Undefined; 6]
-    t := runtime.ReserveTopWith(env, temps_init[..]) else {
+    t := runtime.ReserveTopWith(env, &temps_init) else {
         ck.That(false)
         return
     }
@@ -230,7 +230,7 @@ BodyRtSharedStructAndArray(env: mut runtime.Env, a: &Arena, ck: mut string.Check
         return
     }
     point_fields: [2]u32 = [x_atom, y_atom]
-    var blob_point := EncodeStructBlob(a, point_atom, false, point_fields[..], ck)
+    var blob_point := EncodeStructBlob(a, point_atom, false, &point_fields, ck)
     defer { _ = blob_point.Done() }
 
     // 2. ExperimentalStructs gate: disabled throws TypeError; enabled creates constructor & cluster-interns shape.
@@ -262,7 +262,7 @@ BodyRtSharedStructAndArray(env: mut runtime.Env, a: &Arena, ck: mut string.Check
         return
     }
     p3d_fields: [1]u32 = [z_atom]
-    var blob_p3d := EncodeStructBlob(a, point3d_atom, true, p3d_fields[..], ck)
+    var blob_p3d := EncodeStructBlob(a, point3d_atom, true, &p3d_fields, ck)
     defer { _ = blob_p3d.Done() }
     ctor3d := CreateSharedStructIn(env, t.Load(&*env.vs, 0), blob_p3d.Items(), 0x102)
     t.Store(mut *env.vs, 2, ctor3d)
@@ -270,13 +270,13 @@ BodyRtSharedStructAndArray(env: mut runtime.Env, a: &Arena, ck: mut string.Check
     ck.That(IsExcKind(&*env, CreateSharedStructIn(env, word.BoxInt32(5), blob_p3d.Items(), 0x103), runtime.ErrorKind.TypeError))
 
     dup_fields: [1]u32 = [x_atom]
-    var blob_dup := EncodeStructBlob(a, point3d_atom, true, dup_fields[..], ck)
+    var blob_dup := EncodeStructBlob(a, point3d_atom, true, &dup_fields, ck)
     defer { _ = blob_dup.Done() }
     ck.That(IsExcKind(&*env, CreateSharedStructIn(env, t.Load(&*env.vs, 0), blob_dup.Items(), 0x104), runtime.ErrorKind.SyntaxError))
 
     // 3. NewSharedStructIn + SharedGetNamed / SharedSetNamed / SharedGetKeyed / SharedSetKeyed.
     no_args: [0]word.Value = []
-    inst := NewSharedStructIn(env, t.Load(&*env.vs, 2), no_args[..])
+    inst := NewSharedStructIn(env, t.Load(&*env.vs, 2), &no_args)
     t.Store(mut *env.vs, 3, inst)
     ck.That(atomics.IsSharedStructOrArray(&*env, t.Load(&*env.vs, 3)))
     ck.That((env.s.bt.CellLoadGc(env.s.c, word.RefIndex(t.Load(&*env.vs, 3)), cage.CellHeaderBytes) & cage.GcPublic) != 0)
@@ -320,18 +320,18 @@ BodyRtSharedStructAndArray(env: mut runtime.Env, a: &Arena, ck: mut string.Check
     }
     ctor_rec := env.ss.GetShape(ctor_sid)
     var oh := runtime.HeapOf(mut *env.s)
-    sa_ctor_idx := closure.NewFunction(mut oh, ctor_sid, &ctor_rec, env.natives.Index(1), word.Undefined, closure.NoSlots[..]) else {
+    sa_ctor_idx := closure.NewFunction(mut oh, ctor_sid, &ctor_rec, env.natives.Index(1), word.Undefined, &closure.NoSlots) else {
         ck.That(false)
         return
     }
     t.Store(mut *env.vs, 5, word.EncodeObjectUnchecked(sa_ctor_idx))
     len_arg: [1]word.Value = [word.BoxInt32(2)]
-    ck.That(IsExcKind(&*env, runtime.Call(env, t.Load(&*env.vs, 5), word.Undefined, len_arg[..]), runtime.ErrorKind.TypeError))
-    built_sa := runtime.Construct(env, t.Load(&*env.vs, 5), len_arg[..], t.Load(&*env.vs, 5))
+    ck.That(IsExcKind(&*env, runtime.Call(env, t.Load(&*env.vs, 5), word.Undefined, &len_arg), runtime.ErrorKind.TypeError))
+    built_sa := runtime.Construct(env, t.Load(&*env.vs, 5), &len_arg, t.Load(&*env.vs, 5))
     ck.That(atomics.IsSharedStructOrArray(&*env, built_sa))
     ck.That(SharedGetNamed(env, built_sa, env.names.length) == word.BoxInt32(2))
     bad_len: [1]word.Value = [word.BoxInt32(-1)]
-    ck.That(IsExcKind(&*env, runtime.Construct(env, t.Load(&*env.vs, 5), bad_len[..], t.Load(&*env.vs, 5)), runtime.ErrorKind.RangeError))
+    ck.That(IsExcKind(&*env, runtime.Construct(env, t.Load(&*env.vs, 5), &bad_len, t.Load(&*env.vs, 5)), runtime.ErrorKind.RangeError))
     ck.That(true)
 }
 
@@ -357,7 +357,7 @@ impl lumen.RecordSink for RtCaptureSink {
 BodyRtConstImageAndEdgeCases(env: mut runtime.Env, a: &Arena, ck: mut string.Checks): void {
     env.jobs.SetExperimentalStructs(true)
     temps_init: [6]word.Value = [word.Undefined; 6]
-    t := runtime.ReserveTopWith(env, temps_init[..]) else {
+    t := runtime.ReserveTopWith(env, &temps_init) else {
         ck.That(false)
         return
     }
@@ -388,8 +388,8 @@ BodyRtConstImageAndEdgeCases(env: mut runtime.Env, a: &Arena, ck: mut string.Che
     empty_u32: [0]u32 = []
     map := lumen.AtomMap(
         ids: ids[..],
-        strings: empty_u32[..],
-        quasis: empty_u32[..],
+        strings: &empty_u32,
+        quasis: &empty_u32,
         length: env.names.length,
         prototype: env.names.prototype,
         done: lumen.ImageNoAtom,
@@ -422,7 +422,7 @@ BodyRtConstImageAndEdgeCases(env: mut runtime.Env, a: &Arena, ck: mut string.Che
     ck.That(ObjectIsNameEq(env, compiled_ctor, "CompiledPt"))
 
     no_args: [0]word.Value = []
-    pt := NewSharedStructIn(env, t.Load(&*env.vs, 0), no_args[..])
+    pt := NewSharedStructIn(env, t.Load(&*env.vs, 0), &no_args)
     t.Store(mut *env.vs, 1, pt)
     ck.That(atomics.IsSharedStructOrArray(&*env, t.Load(&*env.vs, 1)))
     px_atom := env.s.InternBytes(env.atoms, "px".AsBytes()) else {
@@ -456,15 +456,15 @@ BodyRtConstImageAndEdgeCases(env: mut runtime.Env, a: &Arena, ck: mut string.Che
     ck.That(IsExcKind(&*env, CreateSharedStructFromConst(env, img_bad, ki, word.Undefined, 0x3303), runtime.ErrorKind.Internal))
     _ = runtime.TakePending(env)
     empty_bytes: [0]u8 = []
-    ck.That(IsExcKind(&*env, CreateSharedStructFromConst(env, empty_bytes[..], 0, word.Undefined, 0x3304), runtime.ErrorKind.Internal))
+    ck.That(IsExcKind(&*env, CreateSharedStructFromConst(env, &empty_bytes, 0, word.Undefined, 0x3304), runtime.ErrorKind.Internal))
     _ = runtime.TakePending(env)
 
     // 3. 0-field SharedStruct, >MaxInlineCap refusal, numeric-named field "0", and missing numeric read not interning atoms.
-    empty_blob := EncodeStructBlob(a, 0, false, empty_u32[..], ck)
+    empty_blob := EncodeStructBlob(a, 0, false, &empty_u32, ck)
     defer { _ = empty_blob.Done() }
     empty_ctor := CreateSharedStructIn(env, word.Undefined, empty_blob.Items(), 0x3305)
     t.Store(mut *env.vs, 2, empty_ctor)
-    empty_inst := NewSharedStructIn(env, t.Load(&*env.vs, 2), no_args[..])
+    empty_inst := NewSharedStructIn(env, t.Load(&*env.vs, 2), &no_args)
     t.Store(mut *env.vs, 3, empty_inst)
     ck.That(SharedGetKeyed(env, t.Load(&*env.vs, 3), word.BoxInt32(0)) == word.Undefined)
     ck.That(IsExcKind(&*env, SharedSetKeyed(env, t.Load(&*env.vs, 3), word.BoxInt32(0), word.BoxInt32(1), true), runtime.ErrorKind.TypeError))
@@ -498,11 +498,11 @@ BodyRtConstImageAndEdgeCases(env: mut runtime.Env, a: &Arena, ck: mut string.Che
         return
     }
     num_fields: [1]u32 = [k0_atom]
-    num_blob := EncodeStructBlob(a, 0, false, num_fields[..], ck)
+    num_blob := EncodeStructBlob(a, 0, false, &num_fields, ck)
     defer { _ = num_blob.Done() }
     num_ctor := CreateSharedStructIn(env, word.Undefined, num_blob.Items(), 0x3307)
     t.Store(mut *env.vs, 4, num_ctor)
-    num_inst := NewSharedStructIn(env, t.Load(&*env.vs, 4), no_args[..])
+    num_inst := NewSharedStructIn(env, t.Load(&*env.vs, 4), &no_args)
     t.Store(mut *env.vs, 4, num_inst)
     ck.That(SharedSetKeyed(env, t.Load(&*env.vs, 4), word.BoxInt32(0), word.BoxInt32(88), true) == word.BoxInt32(88))
     ck.That(SharedGetNamed(env, t.Load(&*env.vs, 4), k0_atom) == word.BoxInt32(88))
@@ -529,7 +529,7 @@ BodyRtConstImageAndEdgeCases(env: mut runtime.Env, a: &Arena, ck: mut string.Che
     _ = runtime.TakePending(env)
     ck.That(IsExcKind(&*env, NewSharedArrayIn(env, exotic.MaxSharedArrayLength +% 1), runtime.ErrorKind.RangeError))
     _ = runtime.TakePending(env)
-    ck.That(IsExcKind(&*env, NewSharedStructIn(env, word.BoxInt32(42), no_args[..]), runtime.ErrorKind.TypeError))
+    ck.That(IsExcKind(&*env, NewSharedStructIn(env, word.BoxInt32(42), &no_args), runtime.ErrorKind.TypeError))
     _ = runtime.TakePending(env)
 }
 

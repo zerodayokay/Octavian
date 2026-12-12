@@ -201,7 +201,7 @@ test "L2-07 OS10 and 17 7.1: evacuate-all moves every movable old cell, remember
     // A Ray frame with two arguments and a large store, filled once the nodes exist (PlaceExtras).
     ray := try ct.AllocRayFunction(0, 0)
     no_args: [4]word.Value = [word.Undefined, word.Undefined, word.Undefined, word.Undefined]
-    fp := PushFrame(mut vs, mut agent_cx, ray, 2, false, no_args[..])
+    fp := PushFrame(mut vs, mut agent_cx, ray, 2, false, &no_args)
     lstore := NewLargeStore(mut lg, &c, &tbl, &pool, mut bt, mut chunks, &agent_cx)
     Assert(lstore != 0)
     src.words[7] = Obj(lstore)
@@ -369,7 +369,7 @@ test "L2-07 OS9 and OS10: a budgeted cycle evacuates in slices while the mutator
     reg_shape := kit.ShapeFor(RegBytes)
     ray := try ct.AllocRayFunction(0, 0)
     no_args: [4]word.Value = [word.Undefined, word.Undefined, word.Undefined, word.Undefined]
-    fp := PushFrame(mut vs, mut agent_cx, ray, 2, false, no_args[..])
+    fp := PushFrame(mut vs, mut agent_cx, ray, 2, false, &no_args)
     lstore := NewLargeStore(mut lg, &c, &tbl, &pool, mut bt, mut chunks, &agent_cx)
     Assert(lstore != 0)
     src.words[7] = Obj(lstore)

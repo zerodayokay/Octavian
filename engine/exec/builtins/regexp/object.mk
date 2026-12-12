@@ -391,7 +391,7 @@ export RegExpAlloc(env: mut runtime.Env, new_target: word.Value): word.Value {
 /// `%RegExp.prototype%`, else with object `proto` as its `[[Prototype]]`.
 AllocRegExpWithProto(env: mut runtime.Env, proto: word.Value): word.Value {
     // Root `proto` across InternBytes("lastIndex"), which takes `mut *env.s`.
-    t := runtime.ReserveTopWith(env, [proto][..]) else {
+    t := runtime.ReserveTopWith(env, &[proto]) else {
         return word.Exc
     }
     defer runtime.Release(env, t)
@@ -420,7 +420,7 @@ AllocRegExpIn(env: mut runtime.Env, proto: word.Value, last_index_atom: u32): vm
     sid := try env.ss.Transition(env.agent, root, trusted.ShapeEdge(kind: shape.EdgeAddData, attrs: shape.AttrWritable, key: u64(last_index_atom)), owner != 0)
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..])
+    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots)
     if !h.InitValue(o.idx, o.size, OffOriginalSource, word.Undefined) || !h.StoreRaw64(o.idx, o.size, OffFlags, 0) || !h.StoreRaw64(o.idx, o.size, OffReserved, 0) {
         fail vm.RangeError
     }
@@ -443,7 +443,7 @@ export EscapeRegExpPattern(env: mut runtime.Env, src: word.Value): word.Value {
     if env.s.Cells().Units(word.RefIndex(src)) == 0 {
         return object.AtomString(env, "(?:)")
     }
-    t := runtime.ReserveTopWith(env, [src][..]) else {
+    t := runtime.ReserveTopWith(env, &[src]) else {
         return word.Exc
     }
     defer runtime.Release(env, t)

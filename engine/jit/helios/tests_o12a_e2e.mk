@@ -74,6 +74,7 @@ O12aMakeRoot(instance_type: u16, inline_cap: u8): shape.RootShapeKey {
         target_callable: false,
         target_constructs: false,
         html_dda: false,
+        immutable_proto: false,
     )
 }
 
@@ -111,18 +112,18 @@ test "O12A e2e kernel 1: arith-int counted loop, bitwise, SwitchInt, and Float64
     lbl_loop := try cb.NewLabel()
     lbl_exit := try cb.NewLabel()
 
-    _ = try cb.Emit(ops.Op.LdInt, [lumen.OpReg(2), lumen.OpImm(0)][..])
-    _ = try cb.Emit(ops.Op.LdInt, [lumen.OpReg(3), lumen.OpImm(0)][..])
+    _ = try cb.Emit(ops.Op.LdInt, &[lumen.OpReg(2), lumen.OpImm(0)])
+    _ = try cb.Emit(ops.Op.LdInt, &[lumen.OpReg(3), lumen.OpImm(0)])
     try cb.BindLabel(lbl_loop)
-    _ = try cb.Emit(ops.Op.Lt, [lumen.OpReg(4), lumen.OpReg(3), lumen.OpReg(1), lumen.OpSlot(sl_lt)][..])
+    _ = try cb.Emit(ops.Op.Lt, &[lumen.OpReg(4), lumen.OpReg(3), lumen.OpReg(1), lumen.OpSlot(sl_lt)])
     _ = try cb.EmitCondJump(ops.Op.JmpFalse, 4, lbl_exit)
-    _ = try cb.Emit(ops.Op.Add, [lumen.OpReg(2), lumen.OpReg(2), lumen.OpReg(3), lumen.OpSlot(sl_add)][..])
-    _ = try cb.Emit(ops.Op.LdInt, [lumen.OpReg(4), lumen.OpImm(0xFFFF)][..])
-    _ = try cb.Emit(ops.Op.BitAnd, [lumen.OpReg(2), lumen.OpReg(2), lumen.OpReg(4), lumen.OpSlot(sl_and)][..])
-    _ = try cb.Emit(ops.Op.AddImm, [lumen.OpReg(3), lumen.OpReg(3), lumen.OpImm(1), lumen.OpSlot(sl_inc)][..])
+    _ = try cb.Emit(ops.Op.Add, &[lumen.OpReg(2), lumen.OpReg(2), lumen.OpReg(3), lumen.OpSlot(sl_add)])
+    _ = try cb.Emit(ops.Op.LdInt, &[lumen.OpReg(4), lumen.OpImm(0xFFFF)])
+    _ = try cb.Emit(ops.Op.BitAnd, &[lumen.OpReg(2), lumen.OpReg(2), lumen.OpReg(4), lumen.OpSlot(sl_and)])
+    _ = try cb.Emit(ops.Op.AddImm, &[lumen.OpReg(3), lumen.OpReg(3), lumen.OpImm(1), lumen.OpSlot(sl_inc)])
     _ = try cb.EmitLoop(lbl_loop, sl_lp)
     try cb.BindLabel(lbl_exit)
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(2)][..])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(2)])
     rec := try cb.Build()
 
     var profs := a.Slice[SiteProfile](5) else { fail layout.CompileError.Internal() }
@@ -151,9 +152,9 @@ test "O12A e2e kernel 1: arith-int counted loop, bitwise, SwitchInt, and Float64
         want := (n * (n - 1)) / 2
         in1 := HtInputs(word.BoxInt32(n), word.Undefined)
         var m1 := try Model.New(a, 13, 6000)
-        o1 := try Run(a, &g1, in1[..], mut m1)
+        o1 := try Run(a, &g1, &in1, mut m1)
         var m2 := try Model.New(a, 13, 6000)
-        o2 := try Run(a, &g2, in1[..], mut m2)
+        o2 := try Run(a, &g2, &in1, mut m2)
         Assert(o1.kind == OutcomeKind.Returned && o1.value == word.BoxInt32(want))
         Assert(o2.kind == OutcomeKind.Returned && o2.value == word.BoxInt32(want))
     }
@@ -169,17 +170,17 @@ test "O12A e2e kernel 1: arith-int counted loop, bitwise, SwitchInt, and Float64
         lumen.PendingSwitchCase(is_str: false, int_key: 0, str_atom: 0, target_label: l_c0),
         lumen.PendingSwitchCase(is_str: false, int_key: 1, str_atom: 0, target_label: l_c1),
     ]
-    k_sw := try swb.EmitSwitchTable(l_def, sw_cases_decl[..])
-    _ = try swb.Emit(ops.Op.SwitchInt, [lumen.OpReg(1), lumen.OpConst(k_sw)][..])
+    k_sw := try swb.EmitSwitchTable(l_def, &sw_cases_decl)
+    _ = try swb.Emit(ops.Op.SwitchInt, &[lumen.OpReg(1), lumen.OpConst(k_sw)])
     try swb.BindLabel(l_c0)
-    _ = try swb.Emit(ops.Op.LdInt, [lumen.OpReg(2), lumen.OpImm(10)][..])
-    _ = try swb.Emit(ops.Op.Return, [lumen.OpReg(2)][..])
+    _ = try swb.Emit(ops.Op.LdInt, &[lumen.OpReg(2), lumen.OpImm(10)])
+    _ = try swb.Emit(ops.Op.Return, &[lumen.OpReg(2)])
     try swb.BindLabel(l_c1)
-    _ = try swb.Emit(ops.Op.LdInt, [lumen.OpReg(2), lumen.OpImm(20)][..])
-    _ = try swb.Emit(ops.Op.Return, [lumen.OpReg(2)][..])
+    _ = try swb.Emit(ops.Op.LdInt, &[lumen.OpReg(2), lumen.OpImm(20)])
+    _ = try swb.Emit(ops.Op.Return, &[lumen.OpReg(2)])
     try swb.BindLabel(l_def)
-    _ = try swb.Emit(ops.Op.LdInt, [lumen.OpReg(2), lumen.OpImm(99)][..])
-    _ = try swb.Emit(ops.Op.Return, [lumen.OpReg(2)][..])
+    _ = try swb.Emit(ops.Op.LdInt, &[lumen.OpReg(2), lumen.OpImm(99)])
+    _ = try swb.Emit(ops.Op.Return, &[lumen.OpReg(2)])
     sw_rec := try swb.Build()
     sw_in := CompileInput(rec: &sw_rec, profiles: O12aEmptyProfiles)
     var gsw := helios_ir.Graph.New(a)
@@ -195,7 +196,7 @@ test "O12A e2e kernel 1: arith-int counted loop, bitwise, SwitchInt, and Float64
     for tc in sw_checks {
         inp := HtInputs(tc[0], word.Undefined)
         var m := try Model.New(a, 13, 6000)
-        o := try Run(a, &gsw, inp[..], mut m)
+        o := try Run(a, &gsw, &inp, mut m)
         Assert(o.kind == OutcomeKind.Returned && o.value == tc[1])
     }
 
@@ -205,9 +206,9 @@ test "O12A e2e kernel 1: arith-int counted loop, bitwise, SwitchInt, and Float64
     fb.SetRegisters(4, 4)
     fsl0 := try fb.AllocSlot(sem.SlotKind.Arith)
     fsl1 := try fb.AllocSlot(sem.SlotKind.Arith)
-    _ = try fb.Emit(ops.Op.Add, [lumen.OpReg(3), lumen.OpReg(1), lumen.OpReg(2), lumen.OpSlot(fsl0)][..])
-    _ = try fb.Emit(ops.Op.Mul, [lumen.OpReg(3), lumen.OpReg(3), lumen.OpReg(1), lumen.OpSlot(fsl1)][..])
-    _ = try fb.Emit(ops.Op.Return, [lumen.OpReg(3)][..])
+    _ = try fb.Emit(ops.Op.Add, &[lumen.OpReg(3), lumen.OpReg(1), lumen.OpReg(2), lumen.OpSlot(fsl0)])
+    _ = try fb.Emit(ops.Op.Mul, &[lumen.OpReg(3), lumen.OpReg(3), lumen.OpReg(1), lumen.OpSlot(fsl1)])
+    _ = try fb.Emit(ops.Op.Return, &[lumen.OpReg(3)])
     frec := try fb.Build()
     var fprofs := a.Slice[SiteProfile](2) else { fail layout.CompileError.Internal() }
     fprofs[0] = BuildEmptyProfile()
@@ -221,7 +222,7 @@ test "O12A e2e kernel 1: arith-int counted loop, bitwise, SwitchInt, and Float64
     Assert(BldCount(&gf, helios_ir.Op.Float64Add) >= 1 && BldCount(&gf, helios_ir.Op.Float64Mul) >= 1 && BldCount(&gf, helios_ir.Op.CallGeneric) == 0)
     finp := HtInputs(word.Box(1.5), word.Box(2.5))
     var mf := try Model.New(a, 13, 6000)
-    of := try Run(a, &gf, finp[..], mut mf)
+    of := try Run(a, &gf, &finp, mut mf)
     Assert(of.kind == OutcomeKind.Returned && of.value == word.Box(6.0))
 }
 
@@ -235,22 +236,22 @@ test "O12A e2e kernel 2: mono inlining, 3-target polymorphic shape-guarded inlin
     var c1 := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 1)
     c1.SetRegisters(2, 2)
     s1 := try c1.AllocSlot(sem.SlotKind.Arith)
-    _ = try c1.Emit(ops.Op.AddImm, [lumen.OpReg(1), lumen.OpReg(0), lumen.OpImm(1), lumen.OpSlot(s1)][..])
-    _ = try c1.Emit(ops.Op.Return, [lumen.OpReg(1)][..])
+    _ = try c1.Emit(ops.Op.AddImm, &[lumen.OpReg(1), lumen.OpReg(0), lumen.OpImm(1), lumen.OpSlot(s1)])
+    _ = try c1.Emit(ops.Op.Return, &[lumen.OpReg(1)])
     r1 := try c1.Build()
 
     var c2 := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 1)
     c2.SetRegisters(2, 2)
     s2 := try c2.AllocSlot(sem.SlotKind.Arith)
-    _ = try c2.Emit(ops.Op.AddImm, [lumen.OpReg(1), lumen.OpReg(0), lumen.OpImm(2), lumen.OpSlot(s2)][..])
-    _ = try c2.Emit(ops.Op.Return, [lumen.OpReg(1)][..])
+    _ = try c2.Emit(ops.Op.AddImm, &[lumen.OpReg(1), lumen.OpReg(0), lumen.OpImm(2), lumen.OpSlot(s2)])
+    _ = try c2.Emit(ops.Op.Return, &[lumen.OpReg(1)])
     r2 := try c2.Build()
 
     var c3 := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 1)
     c3.SetRegisters(2, 2)
     s3 := try c3.AllocSlot(sem.SlotKind.Arith)
-    _ = try c3.Emit(ops.Op.AddImm, [lumen.OpReg(1), lumen.OpReg(0), lumen.OpImm(3), lumen.OpSlot(s3)][..])
-    _ = try c3.Emit(ops.Op.Return, [lumen.OpReg(1)][..])
+    _ = try c3.Emit(ops.Op.AddImm, &[lumen.OpReg(1), lumen.OpReg(0), lumen.OpImm(3), lumen.OpSlot(s3)])
+    _ = try c3.Emit(ops.Op.Return, &[lumen.OpReg(1)])
     r3 := try c3.Build()
 
     var cprofs := a.Slice[SiteProfile](1) else { fail layout.CompileError.Internal() }
@@ -261,8 +262,8 @@ test "O12A e2e kernel 2: mono inlining, 3-target polymorphic shape-guarded inlin
     var caller := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 2)
     caller.SetRegisters(3, 3)
     csl := try caller.AllocSlot(sem.SlotKind.Call)
-    _ = try caller.Emit(ops.Op.CallUndefThis, [lumen.OpReg(2), lumen.OpReg(0), lumen.OpRegRun(1, 1), lumen.OpSlot(csl)][..])
-    _ = try caller.Emit(ops.Op.Return, [lumen.OpReg(2)][..])
+    _ = try caller.Emit(ops.Op.CallUndefThis, &[lumen.OpReg(2), lumen.OpReg(0), lumen.OpRegRun(1, 1), lumen.OpSlot(csl)])
+    _ = try caller.Emit(ops.Op.Return, &[lumen.OpReg(2)])
     caller_rec := try caller.Build()
 
     // 2a. 3-target polymorphic inlining (O2): distinct targets 10, 11, 12 with real InstanceFunction shape!
@@ -307,7 +308,7 @@ test "O12A e2e kernel 2: mono inlining, 3-target polymorphic shape-guarded inlin
     mono_profs[0].targets[0] = 99
     var jf_src := LowClusterSource.Empty()
     jf_entries: [1]LowJsFastEntry = [LowJsFastEntry(target: 99, desc: LowJsFast(code_index: 7, arity: 1))]
-    jf_src.js_fast = jf_entries[..]
+    jf_src.js_fast = &jf_entries
     no_callees := O12aCallees.Empty()
     jf_in := CompileInput(rec: &caller_rec, profiles: mono_profs[..])
     var gjf := helios_ir.Graph.New(a)
@@ -327,17 +328,17 @@ test "O12A e2e kernel 2: mono inlining, 3-target polymorphic shape-guarded inlin
     f4 := try fib_b.AllocSlot(sem.SlotKind.Call)
     f5 := try fib_b.AllocSlot(sem.SlotKind.Arith)
     lbl_rec := try fib_b.NewLabel()
-    _ = try fib_b.Emit(ops.Op.LdInt, [lumen.OpReg(2), lumen.OpImm(2)][..])
-    _ = try fib_b.Emit(ops.Op.Lt, [lumen.OpReg(3), lumen.OpReg(0), lumen.OpReg(2), lumen.OpSlot(f0)][..])
+    _ = try fib_b.Emit(ops.Op.LdInt, &[lumen.OpReg(2), lumen.OpImm(2)])
+    _ = try fib_b.Emit(ops.Op.Lt, &[lumen.OpReg(3), lumen.OpReg(0), lumen.OpReg(2), lumen.OpSlot(f0)])
     _ = try fib_b.EmitCondJump(ops.Op.JmpFalse, 3, lbl_rec)
-    _ = try fib_b.Emit(ops.Op.Return, [lumen.OpReg(0)][..])
+    _ = try fib_b.Emit(ops.Op.Return, &[lumen.OpReg(0)])
     try fib_b.BindLabel(lbl_rec)
-    _ = try fib_b.Emit(ops.Op.SubImm, [lumen.OpReg(3), lumen.OpReg(0), lumen.OpImm(1), lumen.OpSlot(f1)][..])
-    _ = try fib_b.Emit(ops.Op.CallUndefThis, [lumen.OpReg(4), lumen.OpReg(1), lumen.OpRegRun(3, 1), lumen.OpSlot(f2)][..])
-    _ = try fib_b.Emit(ops.Op.SubImm, [lumen.OpReg(3), lumen.OpReg(0), lumen.OpImm(2), lumen.OpSlot(f3)][..])
-    _ = try fib_b.Emit(ops.Op.CallUndefThis, [lumen.OpReg(5), lumen.OpReg(1), lumen.OpRegRun(3, 1), lumen.OpSlot(f4)][..])
-    _ = try fib_b.Emit(ops.Op.Add, [lumen.OpReg(4), lumen.OpReg(4), lumen.OpReg(5), lumen.OpSlot(f5)][..])
-    _ = try fib_b.Emit(ops.Op.Return, [lumen.OpReg(4)][..])
+    _ = try fib_b.Emit(ops.Op.SubImm, &[lumen.OpReg(3), lumen.OpReg(0), lumen.OpImm(1), lumen.OpSlot(f1)])
+    _ = try fib_b.Emit(ops.Op.CallUndefThis, &[lumen.OpReg(4), lumen.OpReg(1), lumen.OpRegRun(3, 1), lumen.OpSlot(f2)])
+    _ = try fib_b.Emit(ops.Op.SubImm, &[lumen.OpReg(3), lumen.OpReg(0), lumen.OpImm(2), lumen.OpSlot(f3)])
+    _ = try fib_b.Emit(ops.Op.CallUndefThis, &[lumen.OpReg(5), lumen.OpReg(1), lumen.OpRegRun(3, 1), lumen.OpSlot(f4)])
+    _ = try fib_b.Emit(ops.Op.Add, &[lumen.OpReg(4), lumen.OpReg(4), lumen.OpReg(5), lumen.OpSlot(f5)])
+    _ = try fib_b.Emit(ops.Op.Return, &[lumen.OpReg(4)])
     fib_rec := try fib_b.Build()
 
     var fib_profs := a.Slice[SiteProfile](6) else { fail layout.CompileError.Internal() }
@@ -392,18 +393,18 @@ test "O12A e2e kernel 3: dense array loop lowers via RayIcCache through O1 and O
     lbl_loop := try cb.NewLabel()
     lbl_exit := try cb.NewLabel()
 
-    _ = try cb.Emit(ops.Op.LdInt, [lumen.OpReg(2), lumen.OpImm(0)][..])
-    _ = try cb.Emit(ops.Op.LdInt, [lumen.OpReg(3), lumen.OpImm(0)][..])
+    _ = try cb.Emit(ops.Op.LdInt, &[lumen.OpReg(2), lumen.OpImm(0)])
+    _ = try cb.Emit(ops.Op.LdInt, &[lumen.OpReg(3), lumen.OpImm(0)])
     try cb.BindLabel(lbl_loop)
-    _ = try cb.Emit(ops.Op.Lt, [lumen.OpReg(4), lumen.OpReg(3), lumen.OpReg(1), lumen.OpSlot(sl_lt)][..])
+    _ = try cb.Emit(ops.Op.Lt, &[lumen.OpReg(4), lumen.OpReg(3), lumen.OpReg(1), lumen.OpSlot(sl_lt)])
     _ = try cb.EmitCondJump(ops.Op.JmpFalse, 4, lbl_exit)
-    get_idx := try cb.Emit(ops.Op.GetKeyed, [lumen.OpReg(5), lumen.OpReg(0), lumen.OpReg(3), lumen.OpSlot(sl_get)][..])
-    set_idx := try cb.Emit(ops.Op.SetKeyed, [lumen.OpReg(0), lumen.OpReg(3), lumen.OpReg(5), lumen.OpSlot(sl_set)][..])
-    _ = try cb.Emit(ops.Op.Add, [lumen.OpReg(2), lumen.OpReg(2), lumen.OpReg(5), lumen.OpSlot(sl_add)][..])
-    _ = try cb.Emit(ops.Op.AddImm, [lumen.OpReg(3), lumen.OpReg(3), lumen.OpImm(1), lumen.OpSlot(sl_inc)][..])
+    get_idx := try cb.Emit(ops.Op.GetKeyed, &[lumen.OpReg(5), lumen.OpReg(0), lumen.OpReg(3), lumen.OpSlot(sl_get)])
+    set_idx := try cb.Emit(ops.Op.SetKeyed, &[lumen.OpReg(0), lumen.OpReg(3), lumen.OpReg(5), lumen.OpSlot(sl_set)])
+    _ = try cb.Emit(ops.Op.Add, &[lumen.OpReg(2), lumen.OpReg(2), lumen.OpReg(5), lumen.OpSlot(sl_add)])
+    _ = try cb.Emit(ops.Op.AddImm, &[lumen.OpReg(3), lumen.OpReg(3), lumen.OpImm(1), lumen.OpSlot(sl_inc)])
     _ = try cb.EmitLoop(lbl_loop, sl_lp)
     try cb.BindLabel(lbl_exit)
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(2)][..])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(2)])
     rec := try cb.Build()
 
     get_pc := try O12aInstrPc(&rec, get_idx)
@@ -425,7 +426,7 @@ test "O12A e2e kernel 3: dense array loop lowers via RayIcCache through O1 and O
     cells := PipelineNoCells(unused: 0)
 
     for spectre in [false, true] {
-        opts := PipelineOptions(spectre_index_mask: spectre)
+        opts := PipelineOptions.Default().WithSpectreIndexMask(spectre)
         var g1 := helios_ir.Graph.New(a)
         p1 := try HeliosO1BuildRunWithOptions(a, mut g1, &input, LowClusterLive.New(src), &callees, cells, helios_ir.Abi.Win64, PipelineLimits.O1(), 5, 0, opts, DefaultStepBudget)
         Assert(p1.IsDone())
@@ -489,14 +490,14 @@ test "O12A e2e kernel 4: 4-shape poly properties, GetNamedOpt, BrandSlot, and Gl
     k_gconst := try cb.consts.AddAtom(500, "G_CONST")
     k_gmut := try cb.consts.AddAtom(501, "G_MUT")
 
-    poly_idx := try cb.Emit(ops.Op.GetNamed, [lumen.OpReg(2), lumen.OpReg(0), lumen.OpConst(k_x), lumen.OpSlot(sl0)][..])
-    opt_idx := try cb.Emit(ops.Op.GetNamedOpt, [lumen.OpReg(3), lumen.OpReg(0), lumen.OpConst(k_x), lumen.OpSlot(sl1)][..])
-    bget_idx := try cb.Emit(ops.Op.GetNamed, [lumen.OpReg(4), lumen.OpReg(1), lumen.OpConst(k_x), lumen.OpSlot(sl2)][..])
-    bset_idx := try cb.Emit(ops.Op.SetNamed, [lumen.OpReg(1), lumen.OpConst(k_x), lumen.OpReg(2), lumen.OpSlot(sl3)][..])
-    _ = try cb.Emit(ops.Op.GetGlobal, [lumen.OpReg(5), lumen.OpConst(k_gconst), lumen.OpSlot(sl4)][..])
-    _ = try cb.Emit(ops.Op.TypeOfGlobal, [lumen.OpReg(6), lumen.OpConst(k_gconst), lumen.OpSlot(sl5)][..])
-    _ = try cb.Emit(ops.Op.SetGlobal, [lumen.OpConst(k_gmut), lumen.OpReg(5), lumen.OpSlot(sl6)][..])
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(5)][..])
+    poly_idx := try cb.Emit(ops.Op.GetNamed, &[lumen.OpReg(2), lumen.OpReg(0), lumen.OpConst(k_x), lumen.OpSlot(sl0)])
+    opt_idx := try cb.Emit(ops.Op.GetNamedOpt, &[lumen.OpReg(3), lumen.OpReg(0), lumen.OpConst(k_x), lumen.OpSlot(sl1)])
+    bget_idx := try cb.Emit(ops.Op.GetNamed, &[lumen.OpReg(4), lumen.OpReg(1), lumen.OpConst(k_x), lumen.OpSlot(sl2)])
+    bset_idx := try cb.Emit(ops.Op.SetNamed, &[lumen.OpReg(1), lumen.OpConst(k_x), lumen.OpReg(2), lumen.OpSlot(sl3)])
+    _ = try cb.Emit(ops.Op.GetGlobal, &[lumen.OpReg(5), lumen.OpConst(k_gconst), lumen.OpSlot(sl4)])
+    _ = try cb.Emit(ops.Op.TypeOfGlobal, &[lumen.OpReg(6), lumen.OpConst(k_gconst), lumen.OpSlot(sl5)])
+    _ = try cb.Emit(ops.Op.SetGlobal, &[lumen.OpConst(k_gmut), lumen.OpReg(5), lumen.OpSlot(sl6)])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(5)])
     rec := try cb.Build()
 
     poly_pc := try O12aInstrPc(&rec, poly_idx)
@@ -524,7 +525,7 @@ test "O12A e2e kernel 4: 4-shape poly properties, GetNamedOpt, BrandSlot, and Gl
     var src := O12aSrcWithShapes(&ss)
     src.ray_ic = some(&ric)
     src.global_dict = some(&gdict)
-    src.brand_sites = brand_sites[..]
+    src.brand_sites = &brand_sites
 
     var profs := a.Slice[SiteProfile](7) else { fail layout.CompileError.Internal() }
     for i in 0..7 {
@@ -591,10 +592,10 @@ test "O12A e2e kernel 5: NewObject + SetNamed(AddInline) + GetNamed is scalar-re
     sl2 := try cb.AllocSlot(sem.SlotKind.Prop)
     k_bp := try cb.consts.AddObjectBlueprint(s0, 0, O12aEmptyBytes)
     k_x := try cb.consts.AddAtom(200, "x")
-    _ = try cb.Emit(ops.Op.NewObject, [lumen.OpReg(2), lumen.OpConst(k_bp), lumen.OpSlot(sl0)][..])
-    set_idx := try cb.Emit(ops.Op.SetNamed, [lumen.OpReg(2), lumen.OpConst(k_x), lumen.OpReg(1), lumen.OpSlot(sl1)][..])
-    get_idx := try cb.Emit(ops.Op.GetNamed, [lumen.OpReg(3), lumen.OpReg(2), lumen.OpConst(k_x), lumen.OpSlot(sl2)][..])
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(3)][..])
+    _ = try cb.Emit(ops.Op.NewObject, &[lumen.OpReg(2), lumen.OpConst(k_bp), lumen.OpSlot(sl0)])
+    set_idx := try cb.Emit(ops.Op.SetNamed, &[lumen.OpReg(2), lumen.OpConst(k_x), lumen.OpReg(1), lumen.OpSlot(sl1)])
+    get_idx := try cb.Emit(ops.Op.GetNamed, &[lumen.OpReg(3), lumen.OpReg(2), lumen.OpConst(k_x), lumen.OpSlot(sl2)])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(3)])
     rec := try cb.Build()
 
     set_pc := try O12aInstrPc(&rec, set_idx)
@@ -618,7 +619,7 @@ test "O12A e2e kernel 5: NewObject + SetNamed(AddInline) + GetNamed is scalar-re
 
     var src := O12aSrcWithShapes(&ss)
     src.ray_ic = some(&ric)
-    src.proto_cells = pcells[..]
+    src.proto_cells = &pcells
     var profs := a.Slice[SiteProfile](3) else { fail layout.CompileError.Internal() }
     for i in 0..3 {
         profs[i] = BuildEmptyProfile()
@@ -664,7 +665,7 @@ test "O12A e2e kernel 5: NewObject + SetNamed(AddInline) + GetNamed is scalar-re
 
     inp := HtInputs(word.BoxInt32(777), word.Undefined)
     var m := try Model.New(a, 13, 6000)
-    out := try Run(a, &g2, inp[..], mut m)
+    out := try Run(a, &g2, &inp, mut m)
     Assert(out.kind == OutcomeKind.Returned && out.value == word.BoxInt32(777))
 
     // Sub-test 5b: `o = {}; o.x = arg0; y = arg0 + 1; return o.x + y`: `o` is live across the `AddImm` deopt exit,
@@ -678,12 +679,12 @@ test "O12A e2e kernel 5: NewObject + SetNamed(AddInline) + GetNamed is scalar-re
     rsl4 := try cb2.AllocSlot(sem.SlotKind.Arith)
     rk_bp := try cb2.consts.AddObjectBlueprint(s0, 0, O12aEmptyBytes)
     rk_x := try cb2.consts.AddAtom(200, "x")
-    _ = try cb2.Emit(ops.Op.NewObject, [lumen.OpReg(2), lumen.OpConst(rk_bp), lumen.OpSlot(rsl0)][..])
-    rset_idx := try cb2.Emit(ops.Op.SetNamed, [lumen.OpReg(2), lumen.OpConst(rk_x), lumen.OpReg(1), lumen.OpSlot(rsl1)][..])
-    _ = try cb2.Emit(ops.Op.AddImm, [lumen.OpReg(3), lumen.OpReg(1), lumen.OpImm(1), lumen.OpSlot(rsl2)][..])
-    rget_idx := try cb2.Emit(ops.Op.GetNamed, [lumen.OpReg(4), lumen.OpReg(2), lumen.OpConst(rk_x), lumen.OpSlot(rsl3)][..])
-    _ = try cb2.Emit(ops.Op.Add, [lumen.OpReg(4), lumen.OpReg(4), lumen.OpReg(3), lumen.OpSlot(rsl4)][..])
-    _ = try cb2.Emit(ops.Op.Return, [lumen.OpReg(4)][..])
+    _ = try cb2.Emit(ops.Op.NewObject, &[lumen.OpReg(2), lumen.OpConst(rk_bp), lumen.OpSlot(rsl0)])
+    rset_idx := try cb2.Emit(ops.Op.SetNamed, &[lumen.OpReg(2), lumen.OpConst(rk_x), lumen.OpReg(1), lumen.OpSlot(rsl1)])
+    _ = try cb2.Emit(ops.Op.AddImm, &[lumen.OpReg(3), lumen.OpReg(1), lumen.OpImm(1), lumen.OpSlot(rsl2)])
+    rget_idx := try cb2.Emit(ops.Op.GetNamed, &[lumen.OpReg(4), lumen.OpReg(2), lumen.OpConst(rk_x), lumen.OpSlot(rsl3)])
+    _ = try cb2.Emit(ops.Op.Add, &[lumen.OpReg(4), lumen.OpReg(4), lumen.OpReg(3), lumen.OpSlot(rsl4)])
+    _ = try cb2.Emit(ops.Op.Return, &[lumen.OpReg(4)])
     rec2 := try cb2.Build()
     rset_pc := try O12aInstrPc(&rec2, rset_idx)
     rget_pc := try O12aInstrPc(&rec2, rget_idx)
@@ -692,7 +693,7 @@ test "O12A e2e kernel 5: NewObject + SetNamed(AddInline) + GetNamed is scalar-re
     ric2.AttachPropEntry(ric2.PropSlot(18, rget_pc), 18, rget_pc, 200, 0, get_ent)
     var src2 := O12aSrcWithShapes(&ss)
     src2.ray_ic = some(&ric2)
-    src2.proto_cells = pcells[..]
+    src2.proto_cells = &pcells
     var rprofs := a.Slice[SiteProfile](5) else { fail layout.CompileError.Internal() }
     for i in 0..5 {
         rprofs[i] = BuildEmptyProfile()
@@ -707,7 +708,7 @@ test "O12A e2e kernel 5: NewObject + SetNamed(AddInline) + GetNamed is scalar-re
     Assert(BldCount(&g2b, helios_ir.Op.LoadField) == 0 && BldCount(&g2b, helios_ir.Op.StoreField) == 0)
     inp2 := HtInputs(word.BoxInt32(20), word.Undefined)
     var m2 := try Model.New(a, 13, 6000)
-    out2 := try Run(a, &g2b, inp2[..], mut m2)
+    out2 := try Run(a, &g2b, &inp2, mut m2)
     Assert(out2.kind == OutcomeKind.Returned && out2.value == word.BoxInt32(41))
 }
 
@@ -736,10 +737,10 @@ test "O12A e2e kernel 6: TypedArray loop and O2 SIMD VecLoad/VecAdd/VecStore/Vec
     sl0 := try cb.AllocSlot(sem.SlotKind.KeyedProp)
     sl1 := try cb.AllocSlot(sem.SlotKind.Arith)
     sl2 := try cb.AllocSlot(sem.SlotKind.KeyedProp)
-    get_idx := try cb.Emit(ops.Op.GetKeyed, [lumen.OpReg(2), lumen.OpReg(0), lumen.OpReg(1), lumen.OpSlot(sl0)][..])
-    _ = try cb.Emit(ops.Op.AddImm, [lumen.OpReg(3), lumen.OpReg(2), lumen.OpImm(1), lumen.OpSlot(sl1)][..])
-    set_idx := try cb.Emit(ops.Op.SetKeyed, [lumen.OpReg(0), lumen.OpReg(1), lumen.OpReg(3), lumen.OpSlot(sl2)][..])
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(2)][..])
+    get_idx := try cb.Emit(ops.Op.GetKeyed, &[lumen.OpReg(2), lumen.OpReg(0), lumen.OpReg(1), lumen.OpSlot(sl0)])
+    _ = try cb.Emit(ops.Op.AddImm, &[lumen.OpReg(3), lumen.OpReg(2), lumen.OpImm(1), lumen.OpSlot(sl1)])
+    set_idx := try cb.Emit(ops.Op.SetKeyed, &[lumen.OpReg(0), lumen.OpReg(1), lumen.OpReg(3), lumen.OpSlot(sl2)])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(2)])
     rec := try cb.Build()
 
     get_pc := try O12aInstrPc(&rec, get_idx)
@@ -756,7 +757,7 @@ test "O12A e2e kernel 6: TypedArray loop and O2 SIMD VecLoad/VecAdd/VecStore/Vec
     ]
     var src := O12aSrcWithShapes(&ss)
     src.ray_ic = some(&ric)
-    src.data_buffer_sites = db_sites[..]
+    src.data_buffer_sites = &db_sites
     var profs := a.Slice[SiteProfile](3) else { fail layout.CompileError.Internal() }
     for i in 0..3 {
         profs[i] = BuildEmptyProfile()
@@ -767,7 +768,7 @@ test "O12A e2e kernel 6: TypedArray loop and O2 SIMD VecLoad/VecAdd/VecStore/Vec
     cells := PipelineNoCells(unused: 0)
 
     for spectre in [false, true] {
-        opts := PipelineOptions(spectre_index_mask: spectre)
+        opts := PipelineOptions.Default().WithSpectreIndexMask(spectre)
         var g1 := helios_ir.Graph.New(a)
         p1 := try HeliosO1BuildRunWithOptions(a, mut g1, &input, LowClusterLive.New(src), &callees, cells, helios_ir.Abi.Win64, PipelineLimits.O1(), 9, 0, opts, DefaultStepBudget)
         Assert(p1.IsDone())
@@ -786,38 +787,38 @@ test "O12A e2e kernel 6: TypedArray loop and O2 SIMD VecLoad/VecAdd/VecStore/Vec
     b2 := try gv.AddBlock()
     b3 := try gv.AddBlock()
     raw_base := try gv.AddImm(b0, helios_ir.Op.ConstWord64, helios_ir.Rep.Word64, 0, helios_ir.NoInputs)
-    base := try gv.AddImm(b0, helios_ir.Op.CageMask, helios_ir.Rep.Word64, vm.CompactDataMask, [raw_base][..])
+    base := try gv.AddImm(b0, helios_ir.Op.CageMask, helios_ir.Rep.Word64, vm.CompactDataMask, &[raw_base])
     len_w := try gv.AddImm(b0, helios_ir.Op.ConstWord64, helios_ir.Rep.Word64, 16, helios_ir.NoInputs)
     k0 := try gv.AddImm(b0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 0, helios_ir.NoInputs)
     k4 := try gv.AddImm(b0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 4, helios_ir.NoInputs)
     k16 := try gv.AddImm(b0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 16, helios_ir.NoInputs)
     k1 := try gv.AddImm(b0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 1, helios_ir.NoInputs)
-    one_v := try gv.AddImm(b0, helios_ir.Op.VecSplat, helios_ir.Rep.Vec, u64(u8(helios_ir.Lanes.I32x4)), [k1][..])
+    one_v := try gv.AddImm(b0, helios_ir.Op.VecSplat, helios_ir.Rep.Vec, u64(u8(helios_ir.Lanes.I32x4)), &[k1])
     _ = try gv.SetJump(b0, b1)
 
     iv := try gv.AddPhi(b1, helios_ir.Rep.Int32)
     acc := try gv.AddPhi(b1, helios_ir.Rep.Int32)
-    cond := try gv.Add(b1, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, [iv, k16][..])
+    cond := try gv.Add(b1, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, &[iv, k16])
     _ = try gv.SetBranch(b1, cond, b2, b3)
 
-    iv_u := try gv.Add(b2, helios_ir.Op.Int32ToUint32, helios_ir.Rep.Uint32, [iv][..])
-    iv_raw := try gv.Add(b2, helios_ir.Op.Uint32ToWord64, helios_ir.Rep.Word64, [iv_u][..])
-    iv_w := try gv.Add(b2, helios_ir.Op.IndexClamp, helios_ir.Rep.Word64, [iv_raw, len_w][..])
-    vld := try gv.AddImm(b2, helios_ir.Op.VecLoad, helios_ir.Rep.Vec, u64(u8(helios_ir.Lanes.I32x4)), [base, iv_w][..])
+    iv_u := try gv.Add(b2, helios_ir.Op.Int32ToUint32, helios_ir.Rep.Uint32, &[iv])
+    iv_raw := try gv.Add(b2, helios_ir.Op.Uint32ToWord64, helios_ir.Rep.Word64, &[iv_u])
+    iv_w := try gv.Add(b2, helios_ir.Op.IndexClamp, helios_ir.Rep.Word64, &[iv_raw, len_w])
+    vld := try gv.AddImm(b2, helios_ir.Op.VecLoad, helios_ir.Rep.Vec, u64(u8(helios_ir.Lanes.I32x4)), &[base, iv_w])
     try gv.SetLocs(vld, helios_ir.LocSet.TypedArrays())
-    vadd := try gv.AddImm(b2, helios_ir.Op.VecAdd, helios_ir.Rep.Vec, u64(u8(helios_ir.Lanes.I32x4)), [vld, one_v][..])
-    vst := try gv.AddImm(b2, helios_ir.Op.VecStore, helios_ir.Rep.None, u64(u8(helios_ir.Lanes.I32x4)), [base, iv_w, vadd][..])
+    vadd := try gv.AddImm(b2, helios_ir.Op.VecAdd, helios_ir.Rep.Vec, u64(u8(helios_ir.Lanes.I32x4)), &[vld, one_v])
+    vst := try gv.AddImm(b2, helios_ir.Op.VecStore, helios_ir.Rep.None, u64(u8(helios_ir.Lanes.I32x4)), &[base, iv_w, vadd])
     try gv.SetLocs(vst, helios_ir.LocSet.TypedArrays())
-    red := try gv.AddImm(b2, helios_ir.Op.VecReduceAdd, helios_ir.Rep.Int32, u64(u8(helios_ir.Lanes.I32x4)), [vadd][..])
-    acc_next := try gv.Add(b2, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, [acc, red][..])
-    iv_next := try gv.Add(b2, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, [iv, k4][..])
+    red := try gv.AddImm(b2, helios_ir.Op.VecReduceAdd, helios_ir.Rep.Int32, u64(u8(helios_ir.Lanes.I32x4)), &[vadd])
+    acc_next := try gv.Add(b2, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, &[acc, red])
+    iv_next := try gv.Add(b2, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, &[iv, k4])
     _ = try gv.SetJump(b2, b1)
     try gv.SetInput(iv, 0, k0)
     try gv.SetInput(iv, 1, iv_next)
     try gv.SetInput(acc, 0, k0)
     try gv.SetInput(acc, 1, acc_next)
 
-    ret_v := try gv.Add(b3, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [acc][..])
+    ret_v := try gv.Add(b3, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[acc])
     _ = try gv.SetReturn(b3, ret_v)
 
     ledger := ReprLedger.Empty()
@@ -846,7 +847,7 @@ test "O12A e2e kernel 7: Atomics, SharedStruct, and SharedArray lower with A13/A
     ta_sh := try ss.GetOrCreateRootShape(none, O12aMakeRoot(cell.InstanceInt32Array, 0))
     sab_sh := try ss.GetOrCreateRootShape(none, O12aMakeRoot(cell.InstanceSharedArrayBuffer, 0))
     sh_keys: [2]u32 = [300, 301]
-    ss_sh := try ss.CreateSharedStructShape(0xAA01, word.Null, sh_keys[..], shape.AttrWritable)
+    ss_sh := try ss.CreateSharedStructShape(0xAA01, word.Null, &sh_keys, shape.AttrWritable)
     sa_sh := try ss.GetOrCreateSharedArrayShape(word.Null)
     ss_off0 := Trunc[u32](exotic.SharedStructFieldOffset(0))
 
@@ -857,19 +858,19 @@ test "O12A e2e kernel 7: Atomics, SharedStruct, and SharedArray lower with A13/A
     sl2 := try cb.AllocSlot(sem.SlotKind.KeyedProp)
     sl3 := try cb.AllocSlot(sem.SlotKind.KeyedProp)
     k_f0 := try cb.consts.AddAtom(300, "f0")
-    _ = try cb.Emit(ops.Op.Mov, [lumen.OpReg(8), lumen.OpReg(0)][..])
-    _ = try cb.Emit(ops.Op.Mov, [lumen.OpReg(9), lumen.OpReg(3)][..])
-    _ = try cb.Emit(ops.Op.Mov, [lumen.OpReg(10), lumen.OpReg(4)][..])
-    _ = try cb.Emit(ops.Op.CallIntrinsic, [lumen.OpReg(5), lumen.OpIntrinsic(builtins.AtomicsIntrinsicId(builtins.AtomicsOp.IsLockFree)), lumen.OpRegRun(9, 1)][..])
-    add_idx := try cb.Emit(ops.Op.CallIntrinsic, [lumen.OpReg(5), lumen.OpIntrinsic(builtins.AtomicsIntrinsicId(builtins.AtomicsOp.Add)), lumen.OpRegRun(8, 3)][..])
-    _ = try cb.Emit(ops.Op.Mov, [lumen.OpReg(8), lumen.OpReg(1)][..])
-    _ = try cb.Emit(ops.Op.Mov, [lumen.OpReg(11), lumen.OpReg(4)][..])
-    cas_idx := try cb.Emit(ops.Op.CallIntrinsic, [lumen.OpReg(5), lumen.OpIntrinsic(builtins.AtomicsIntrinsicId(builtins.AtomicsOp.CompareExchange)), lumen.OpRegRun(8, 4)][..])
-    ss_set_idx := try cb.Emit(ops.Op.SetNamed, [lumen.OpReg(1), lumen.OpConst(k_f0), lumen.OpReg(4), lumen.OpSlot(sl0)][..])
-    ss_get_idx := try cb.Emit(ops.Op.GetNamed, [lumen.OpReg(6), lumen.OpReg(1), lumen.OpConst(k_f0), lumen.OpSlot(sl1)][..])
-    sa_set_idx := try cb.Emit(ops.Op.SetKeyed, [lumen.OpReg(2), lumen.OpReg(3), lumen.OpReg(4), lumen.OpSlot(sl2)][..])
-    sa_get_idx := try cb.Emit(ops.Op.GetKeyed, [lumen.OpReg(7), lumen.OpReg(2), lumen.OpReg(3), lumen.OpSlot(sl3)][..])
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(7)][..])
+    _ = try cb.Emit(ops.Op.Mov, &[lumen.OpReg(8), lumen.OpReg(0)])
+    _ = try cb.Emit(ops.Op.Mov, &[lumen.OpReg(9), lumen.OpReg(3)])
+    _ = try cb.Emit(ops.Op.Mov, &[lumen.OpReg(10), lumen.OpReg(4)])
+    _ = try cb.Emit(ops.Op.CallIntrinsic, &[lumen.OpReg(5), lumen.OpIntrinsic(builtins.AtomicsIntrinsicId(builtins.AtomicsOp.IsLockFree)), lumen.OpRegRun(9, 1)])
+    add_idx := try cb.Emit(ops.Op.CallIntrinsic, &[lumen.OpReg(5), lumen.OpIntrinsic(builtins.AtomicsIntrinsicId(builtins.AtomicsOp.Add)), lumen.OpRegRun(8, 3)])
+    _ = try cb.Emit(ops.Op.Mov, &[lumen.OpReg(8), lumen.OpReg(1)])
+    _ = try cb.Emit(ops.Op.Mov, &[lumen.OpReg(11), lumen.OpReg(4)])
+    cas_idx := try cb.Emit(ops.Op.CallIntrinsic, &[lumen.OpReg(5), lumen.OpIntrinsic(builtins.AtomicsIntrinsicId(builtins.AtomicsOp.CompareExchange)), lumen.OpRegRun(8, 4)])
+    ss_set_idx := try cb.Emit(ops.Op.SetNamed, &[lumen.OpReg(1), lumen.OpConst(k_f0), lumen.OpReg(4), lumen.OpSlot(sl0)])
+    ss_get_idx := try cb.Emit(ops.Op.GetNamed, &[lumen.OpReg(6), lumen.OpReg(1), lumen.OpConst(k_f0), lumen.OpSlot(sl1)])
+    sa_set_idx := try cb.Emit(ops.Op.SetKeyed, &[lumen.OpReg(2), lumen.OpReg(3), lumen.OpReg(4), lumen.OpSlot(sl2)])
+    sa_get_idx := try cb.Emit(ops.Op.GetKeyed, &[lumen.OpReg(7), lumen.OpReg(2), lumen.OpReg(3), lumen.OpSlot(sl3)])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(7)])
     rec := try cb.Build()
 
     add_pc := try O12aInstrPc(&rec, add_idx)
@@ -896,7 +897,7 @@ test "O12A e2e kernel 7: Atomics, SharedStruct, and SharedArray lower with A13/A
     ]
     var src := O12aSrcWithShapes(&ss)
     src.ray_ic = some(&ric)
-    src.atomics_sites = at_sites[..]
+    src.atomics_sites = &at_sites
 
     var profs := a.Slice[SiteProfile](4) else { fail layout.CompileError.Internal() }
     for i in 0..4 {
@@ -908,7 +909,7 @@ test "O12A e2e kernel 7: Atomics, SharedStruct, and SharedArray lower with A13/A
     cells := PipelineNoCells(unused: 0)
 
     for spectre in [false, true] {
-        opts := PipelineOptions(spectre_index_mask: spectre)
+        opts := PipelineOptions.Default().WithSpectreIndexMask(spectre)
         var g1 := helios_ir.Graph.New(a)
         p1 := try HeliosO1BuildRunWithOptions(a, mut g1, &input, LowClusterLive.New(src), &callees, cells, helios_ir.Abi.Win64, PipelineLimits.O1(), 10, 0, opts, DefaultStepBudget)
         Assert(p1.IsDone())
@@ -938,23 +939,23 @@ test "O12A e2e kernel 8: closures, cells, TDZ, LdConst public atom, NewArrayFrom
     k_num := try cb.consts.AddFloat(3.5)
     k_arr := try cb.consts.AddArrayBlueprint(u32(elements.KindPackedAny), 4, O12aEmptyBytes)
 
-    _ = try cb.Emit(ops.Op.LdConst, [lumen.OpReg(2), lumen.OpConst(k_str)][..])
-    _ = try cb.Emit(ops.Op.LdConst, [lumen.OpReg(3), lumen.OpConst(k_num)][..])
-    _ = try cb.Emit(ops.Op.LdNewTarget, [lumen.OpReg(4)][..])
-    _ = try cb.Emit(ops.Op.NewCell, [lumen.OpReg(5), lumen.OpReg(3)][..])
-    _ = try cb.Emit(ops.Op.StLocalCellChecked, [lumen.OpReg(5), lumen.OpReg(2)][..])
-    _ = try cb.Emit(ops.Op.LdLocalCellChecked, [lumen.OpReg(6), lumen.OpReg(5)][..])
-    _ = try cb.Emit(ops.Op.LdCapture, [lumen.OpReg(7), lumen.OpCapture(0)][..])
-    _ = try cb.Emit(ops.Op.CheckTdz, [lumen.OpReg(6), lumen.OpConst(k_str)][..])
-    _ = try cb.Emit(ops.Op.NewArray, [lumen.OpReg(3), lumen.OpConst(k_arr), lumen.OpSlot(sl0)][..])
-    _ = try cb.Emit(ops.Op.NewArrayFromRun, [lumen.OpReg(4), lumen.OpRegRun(2, 2), lumen.OpSlot(sl1)][..])
-    _ = try cb.Emit(ops.Op.New, [lumen.OpReg(2), lumen.OpReg(0), lumen.OpReg(1), lumen.OpRegRun(3, 2), lumen.OpSlot(sl2)][..])
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(2)][..])
+    _ = try cb.Emit(ops.Op.LdConst, &[lumen.OpReg(2), lumen.OpConst(k_str)])
+    _ = try cb.Emit(ops.Op.LdConst, &[lumen.OpReg(3), lumen.OpConst(k_num)])
+    _ = try cb.Emit(ops.Op.LdNewTarget, &[lumen.OpReg(4)])
+    _ = try cb.Emit(ops.Op.NewCell, &[lumen.OpReg(5), lumen.OpReg(3)])
+    _ = try cb.Emit(ops.Op.StLocalCellChecked, &[lumen.OpReg(5), lumen.OpReg(2)])
+    _ = try cb.Emit(ops.Op.LdLocalCellChecked, &[lumen.OpReg(6), lumen.OpReg(5)])
+    _ = try cb.Emit(ops.Op.LdCapture, &[lumen.OpReg(7), lumen.OpCapture(0)])
+    _ = try cb.Emit(ops.Op.CheckTdz, &[lumen.OpReg(6), lumen.OpConst(k_str)])
+    _ = try cb.Emit(ops.Op.NewArray, &[lumen.OpReg(3), lumen.OpConst(k_arr), lumen.OpSlot(sl0)])
+    _ = try cb.Emit(ops.Op.NewArrayFromRun, &[lumen.OpReg(4), lumen.OpRegRun(2, 2), lumen.OpSlot(sl1)])
+    _ = try cb.Emit(ops.Op.New, &[lumen.OpReg(2), lumen.OpReg(0), lumen.OpReg(1), lumen.OpRegRun(3, 2), lumen.OpSlot(sl2)])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(2)])
     rec := try cb.Build()
 
     atoms: [1]LowPublicAtom = [LowPublicAtom(atom_id: 42, public_index: 0x1234)]
     var src := LowClusterSource.Empty()
-    src.public_atoms = atoms[..]
+    src.public_atoms = &atoms
     var profs := a.Slice[SiteProfile](3) else { fail layout.CompileError.Internal() }
     for i in 0..3 {
         profs[i] = BuildEmptyProfile()
@@ -965,7 +966,7 @@ test "O12A e2e kernel 8: closures, cells, TDZ, LdConst public atom, NewArrayFrom
     cells := PipelineNoCells(unused: 0)
 
     for spectre in [false, true] {
-        opts := PipelineOptions(spectre_index_mask: spectre)
+        opts := PipelineOptions.Default().WithSpectreIndexMask(spectre)
         var g1 := helios_ir.Graph.New(a)
         p1 := try HeliosO1BuildRunWithOptions(a, mut g1, &input, LowClusterLive.New(src), &callees, cells, helios_ir.Abi.Win64, PipelineLimits.O1(), 11, 0, opts, DefaultStepBudget)
         Assert(p1.IsDone())

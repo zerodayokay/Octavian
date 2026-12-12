@@ -142,7 +142,7 @@ L615MakeOrdinary(
         s.secret,
     )
     rec := ss.GetShape(shape_id)
-    o := try closure.NewObjectCell(mut h, shape_id, &rec, elements.KindPackedInt32, closure.NoSlots[..])
+    o := try closure.NewObjectCell(mut h, shape_id, &rec, elements.KindPackedInt32, &closure.NoSlots)
     return word.EncodeObject(o.idx) else { fail vm.RangeError }
 }
 
@@ -218,18 +218,18 @@ L615BuildA22GuardGraph(a: &Arena, g: mut helios_ir.Graph, arity: u16, regs: u16)
     th := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamThis, helios_ir.NoInputs)
     recv1 := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
     recv2 := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0 + 1, helios_ir.NoInputs)
-    fs0 := try L615MakeFrameState(a, g, b0, arity, regs, [p0, argc, nt, th, recv1, recv2][..])
+    fs0 := try L615MakeFrameState(a, g, b0, arity, regs, &[p0, argc, nt, th, recv1, recv2])
 
-    r1_idx := try g.Add(b0, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [recv1][..])
-    s1 := try g.AddExtra([L615BaseAgentShapeId][..])
-    c1 := try g.AddImm(b0, helios_ir.Op.CheckShape, helios_ir.Rep.None, s1, [r1_idx][..])
+    r1_idx := try g.Add(b0, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, &[recv1])
+    s1 := try g.AddExtra(&[L615BaseAgentShapeId])
+    c1 := try g.AddImm(b0, helios_ir.Op.CheckShape, helios_ir.Rep.None, s1, &[r1_idx])
     try g.SetCheckKind(c1, helios_ir.CheckKind.Shape)
     try g.SetFrameState(c1, fs0)
     try g.SetSite(c1, 0, 0)
 
-    r2_idx := try g.Add(b0, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [recv2][..])
-    s2 := try g.AddExtra([L615BaseAgentShapeId][..])
-    c2 := try g.AddImm(b0, helios_ir.Op.CheckShape, helios_ir.Rep.None, s2, [r2_idx][..])
+    r2_idx := try g.Add(b0, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, &[recv2])
+    s2 := try g.AddExtra(&[L615BaseAgentShapeId])
+    c2 := try g.AddImm(b0, helios_ir.Op.CheckShape, helios_ir.Rep.None, s2, &[r2_idx])
     try g.SetCheckKind(c2, helios_ir.CheckKind.Shape)
     try g.SetFrameState(c2, fs0)
     try g.SetSite(c2, 0, 3)
@@ -244,11 +244,11 @@ L615BuildConstGraph(a: &Arena, g: mut helios_ir.Graph, arity: u16, regs: u16, re
     argc := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Word64, helios_ir.ParamArgc, helios_ir.NoInputs)
     nt := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamNewTarget, helios_ir.NoInputs)
     th := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamThis, helios_ir.NoInputs)
-    fs0 := try L615MakeFrameState(a, g, b0, arity, regs, [p0, argc, nt, th][..])
-    arg_i32 := try g.Add(b0, helios_ir.Op.Word64ToInt32, helios_ir.Rep.Int32, [argc][..])
+    fs0 := try L615MakeFrameState(a, g, b0, arity, regs, &[p0, argc, nt, th])
+    arg_i32 := try g.Add(b0, helios_ir.Op.Word64ToInt32, helios_ir.Rep.Int32, &[argc])
     zero := try g.AddImm(b0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 0, helios_ir.NoInputs)
-    cond := try g.Add(b0, helios_ir.Op.Int32Le, helios_ir.Rep.Bit, [zero, arg_i32][..])
-    chk := try g.Add(b0, helios_ir.Op.Guard, helios_ir.Rep.None, [cond][..])
+    cond := try g.Add(b0, helios_ir.Op.Int32Le, helios_ir.Rep.Bit, &[zero, arg_i32])
+    chk := try g.Add(b0, helios_ir.Op.Guard, helios_ir.Rep.None, &[cond])
     try g.SetCheckKind(chk, helios_ir.CheckKind.Int32)
     try g.SetFrameState(chk, fs0)
     try g.SetSite(chk, 0, 0)
@@ -276,15 +276,15 @@ L615BuildCallJsTrampoline(a: &Arena, g: mut helios_ir.Graph, arity: u16, regs: u
     th := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamThis, helios_ir.NoInputs)
     callee := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
     arg0 := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0 + 1, helios_ir.NoInputs)
-    fs0 := try L615MakeFrameState(a, g, b0, arity, regs, [p0, argc, nt, th, callee, arg0][..])
-    arg_i32 := try g.Add(b0, helios_ir.Op.Word64ToInt32, helios_ir.Rep.Int32, [argc][..])
+    fs0 := try L615MakeFrameState(a, g, b0, arity, regs, &[p0, argc, nt, th, callee, arg0])
+    arg_i32 := try g.Add(b0, helios_ir.Op.Word64ToInt32, helios_ir.Rep.Int32, &[argc])
     zero := try g.AddImm(b0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 0, helios_ir.NoInputs)
-    cond := try g.Add(b0, helios_ir.Op.Int32Le, helios_ir.Rep.Bit, [zero, arg_i32][..])
-    chk := try g.Add(b0, helios_ir.Op.Guard, helios_ir.Rep.None, [cond][..])
+    cond := try g.Add(b0, helios_ir.Op.Int32Le, helios_ir.Rep.Bit, &[zero, arg_i32])
+    chk := try g.Add(b0, helios_ir.Op.Guard, helios_ir.Rep.None, &[cond])
     try g.SetCheckKind(chk, helios_ir.CheckKind.Int32)
     try g.SetFrameState(chk, fs0)
     try g.SetSite(chk, 0, 0)
-    res := try g.Add(b0, helios_ir.Op.CallJs, helios_ir.Rep.Tagged, [callee, th, arg0][..])
+    res := try g.Add(b0, helios_ir.Op.CallJs, helios_ir.Rep.Tagged, &[callee, th, arg0])
     try g.SetFrameState(res, fs0)
     _ = try g.SetReturn(b0, res)
 }
@@ -297,10 +297,10 @@ L615BuildS12GraphFor(a: &Arena, g: mut helios_ir.Graph, arity: u16, regs: u16, f
     nt := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamNewTarget, helios_ir.NoInputs)
     th := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamThis, helios_ir.NoInputs)
     recv := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
-    fs0 := try L615MakeFrameState(a, g, b0, arity, regs, [p0, argc, nt, th, recv][..])
-    r_idx := try g.Add(b0, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [recv][..])
-    s1 := try g.AddExtra([expected_shape][..])
-    chk := try g.AddImm(b0, helios_ir.Op.CheckShape, helios_ir.Rep.None, s1, [r_idx][..])
+    fs0 := try L615MakeFrameState(a, g, b0, arity, regs, &[p0, argc, nt, th, recv])
+    r_idx := try g.Add(b0, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, &[recv])
+    s1 := try g.AddExtra(&[expected_shape])
+    chk := try g.AddImm(b0, helios_ir.Op.CheckShape, helios_ir.Rep.None, s1, &[r_idx])
     try g.SetCheckKind(chk, helios_ir.CheckKind.Shape)
     try g.SetFrameState(chk, fs0)
     try g.SetSite(chk, 0, 0)
@@ -347,7 +347,7 @@ L615S12BuilderFor(idx: int): LiveGraphBuildFn {
 }
 
 test "L6-15 A-22 runtime: Helios O1 CheckShape exit compares rec.owner and suppresses only foreign agent-local shapes" (sys: &System) {
-    if Target.os != Os.Windows || Target.arch != Arch.X64 || !vm.QuerySupported() {
+    if !IsJsJitSupported() || !vm.QuerySupported() {
         return
     }
     a := sys.arena
@@ -464,7 +464,7 @@ test "L6-15 A-22 runtime: Helios O1 CheckShape exit compares rec.owner and suppr
     var env_scratch := try a.Sub()
     defer env_scratch.Free()
     fns: [0]runtime.NativeFn = []
-    natives := try runtime.RegisterNatives(mut table, fns[..])
+    natives := try runtime.RegisterNatives(mut table, &fns)
     var out := List[u8].New(a)
     var jobs := runtime.JobQueue.New(a)
     var rem := halo.TrustedRemembered.New(a)
@@ -505,24 +505,24 @@ test "L6-15 A-22 runtime: Helios O1 CheckShape exit compares rec.owner and suppr
     Assert(overlay_addr != 0)
 
     // 1. Both shapes match own_shape -> fast path returns 42, zero exits, zero ledger bits.
-    got1 := L615EnterJitAddr(mut env, fn_idx, fn_entry.Arity(), fn_entry.Regs(), fn_closure, word.Undefined, [obj_own, obj_own][..], overlay_addr)
+    got1 := L615EnterJitAddr(mut env, fn_idx, fn_entry.Arity(), fn_entry.Regs(), fn_closure, word.Undefined, &[obj_own, obj_own], overlay_addr)
     Assert(got1 == word.BoxInt32(42))
     Assert(LiveTierLedgerWord(&env, fn_idx, 0) == 0)
     Assert(LiveTierLedgerWord(&env, fn_idx, 3) == 0)
 
-    // 2. Site 1 fails on foreign agent-local shape (owner 2 != 1): suppresses ledger record.
-    got2 := L615EnterJitAddr(mut env, fn_idx, fn_entry.Arity(), fn_entry.Regs(), fn_closure, word.Undefined, [obj_foreign, obj_own][..], overlay_addr)
+    // 2. Site 1 fails on foreign agent-local shape (owner 2 != 1): A-22 suppresses ledger record!
+    got2 := L615EnterJitAddr(mut env, fn_idx, fn_entry.Arity(), fn_entry.Regs(), fn_closure, word.Undefined, &[obj_foreign, obj_own], overlay_addr)
     Assert(got2 == word.BoxInt32(99))
     Assert(LiveTierStatsOf(&env).Must().exit_calls == 1 && LiveTierStatsOf(&env).Must().resume_calls == 1)
     Assert(LiveTierLedgerWord(&env, fn_idx, 0) == 0 && LiveTierLedgerWord(&env, fn_idx, 3) == 0)
 
     // 3. Site 1 passes; Site 2 fails on own_shape2 (owner 1 == 1): records CheckKind.Shape at site (fn_idx, 3), site 1 still 0.
-    Assert(L615EnterJitAddr(mut env, fn_idx, fn_entry.Arity(), fn_entry.Regs(), fn_closure, word.Undefined, [obj_own, obj_own2][..], overlay_addr) == word.BoxInt32(99))
+    Assert(L615EnterJitAddr(mut env, fn_idx, fn_entry.Arity(), fn_entry.Regs(), fn_closure, word.Undefined, &[obj_own, obj_own2], overlay_addr) == word.BoxInt32(99))
     shape_bit := u32(1) << u32(helios_ir.CheckKind.Shape)
     Assert(LiveTierLedgerWord(&env, fn_idx, 0) == 0 && LiveTierLedgerWord(&env, fn_idx, 3) == shape_bit)
 
     // 4. Site 1 fails on cluster shape (owner 0): not agent-local, so records CheckKind.Shape at site (fn_idx, 0).
-    Assert(L615EnterJitAddr(mut env, fn_idx, fn_entry.Arity(), fn_entry.Regs(), fn_closure, word.Undefined, [obj_cluster, obj_own][..], overlay_addr) == word.BoxInt32(99))
+    Assert(L615EnterJitAddr(mut env, fn_idx, fn_entry.Arity(), fn_entry.Regs(), fn_closure, word.Undefined, &[obj_cluster, obj_own], overlay_addr) == word.BoxInt32(99))
     Assert(LiveTierLedgerWord(&env, fn_idx, 0) == shape_bit && LiveTierLedgerWord(&env, fn_idx, 3) == shape_bit)
 
     // 5. Corrupted cage ObjShapeId (0xDEAD_BEEF >= committed ShapeTable) + attached nursery on_exit GC + after_collect lock-freedom.
@@ -539,7 +539,7 @@ test "L6-15 A-22 runtime: Helios O1 CheckShape exit compares rec.owner and suppr
     var small_shape_tbl := try vm.TrustedTable[L615ShapeSlot].New(64, 64, L615FreeShapeSlot)
     defer small_shape_tbl.Release()
     env.s.agent_cx.shape_table = Trunc[uint](small_shape_tbl.EntryAddr(0))
-    Assert(L615EnterJitAddr(mut env, fn_idx, fn_entry.Arity(), fn_entry.Regs(), fn_closure, word.Undefined, [obj_corrupt, obj_own][..], overlay_addr) == word.BoxInt32(99))
+    Assert(L615EnterJitAddr(mut env, fn_idx, fn_entry.Arity(), fn_entry.Regs(), fn_closure, word.Undefined, &[obj_corrupt, obj_own], overlay_addr) == word.BoxInt32(99))
     stats_corrupt := LiveTierStatsOf(&env).Must()
     Assert(stats_corrupt.exit_calls == 4 && stats_corrupt.resume_calls == 4 &&
         stats_corrupt.gc_collections == 1 && stats_corrupt.collect_ok && stats_corrupt.recon_ok &&
@@ -550,7 +550,7 @@ test "L6-15 A-22 runtime: Helios O1 CheckShape exit compares rec.owner and suppr
 }
 
 test "L6-15 CallJs L-248 overlay isolation and live CodeGC retire/free on clear or agent exit" (sys: &System) {
-    if Target.os != Os.Windows || Target.arch != Arch.X64 || !vm.QuerySupported() {
+    if !IsJsJitSupported() || !vm.QuerySupported() {
         return
     }
     a := sys.arena
@@ -682,7 +682,7 @@ test "L6-15 CallJs L-248 overlay isolation and live CodeGC retire/free on clear 
     var env_sc2 := try a.Sub()
     defer env_sc2.Free()
     fns: [0]runtime.NativeFn = []
-    natives := try runtime.RegisterNatives(mut table, fns[..])
+    natives := try runtime.RegisterNatives(mut table, &fns)
     var out1 := List[u8].New(a)
     var out2 := List[u8].New(a)
     var jobs1 := runtime.JobQueue.New(a)
@@ -764,45 +764,45 @@ test "L6-15 CallJs L-248 overlay isolation and live CodeGC retire/free on clear 
             AgentOverlayRead(&*env2.s.agent_cx, env2.pk, fn_a) == 0)
 
         // CallJs sees agent 1's overlay (101) without leaking to sibling agent 2 (cluster fallback 200).
-        Assert(runtime.Call(mut env1, call_cl1, word.Undefined, [a_cl1, word.Undefined][..]) == word.BoxInt32(101))
-        Assert(runtime.Call(mut env2, call_cl2, word.Undefined, [a_cl2, word.Undefined][..]) == word.BoxInt32(200))
+        Assert(runtime.Call(mut env1, call_cl1, word.Undefined, &[a_cl1, word.Undefined]) == word.BoxInt32(101))
+        Assert(runtime.Call(mut env2, call_cl2, word.Undefined, &[a_cl2, word.Undefined]) == word.BoxInt32(200))
 
         // Agent 2 installs agent-owned Helios O1 (202) for fn_b while cluster fn_b remains CodeKindRay.
         _ = LiveTierUpAgentHeliosGraph(mut env2, fn_b, helios.PipelineMode.O1, L615BuildConst202, 0).Must()
         Assert(env2.code.GetFunction(fn_b).Must().Kind() == trusted.CodeKindRay)
-        Assert(runtime.Call(mut env2, call_cl2, word.Undefined, [b_cl2, word.Undefined][..]) == word.BoxInt32(202))
+        Assert(runtime.Call(mut env2, call_cl2, word.Undefined, &[b_cl2, word.Undefined]) == word.BoxInt32(202))
 
         // Code GC while both overlays live: nothing reclaimed.
         empty_u32: [0]u32 = []
-        Assert(LiveTierCollectCodeGc(mut env1, empty_u32[..]) == 0)
+        Assert(LiveTierCollectCodeGc(mut env1, &empty_u32) == 0)
 
         // Clear agent 1's overlay for fn_a -> retires code_a1 and immediately falls back to cluster entry (200).
         Assert(LiveTierClearAgentOverlay(mut env1, fn_a))
         Assert(AgentOverlayRead(&*env1.s.agent_cx, env1.pk, fn_a) == 0)
-        Assert(runtime.Call(mut env1, call_cl1, word.Undefined, [a_cl1, word.Undefined][..]) == word.BoxInt32(200))
+        Assert(runtime.Call(mut env1, call_cl1, word.Undefined, &[a_cl1, word.Undefined]) == word.BoxInt32(200))
 
         // Only agent 1 passed safepoint -> code_a1 not reclaimed until agent 2 also passes safepoint and stack frame exits.
         Assert(LiveTierSafepoint(mut env1))
-        Assert(LiveTierCollectCodeGc(mut env1, empty_u32[..]) == 0)
+        Assert(LiveTierCollectCodeGc(mut env1, &empty_u32) == 0)
         Assert(LiveTierSafepoint(mut env2))
-        Assert(LiveTierCollectCodeGc(mut env1, [code_a1][..]) == 0)
-        Assert(LiveTierCollectCodeGc(mut env1, empty_u32[..]) == 1)
+        Assert(LiveTierCollectCodeGc(mut env1, &[code_a1]) == 0)
+        Assert(LiveTierCollectCodeGc(mut env1, &empty_u32) == 1)
 
         // Direct AgentOverlayWrite(..., 0) clearing (bypassing LiveTierClearAgentOverlay) must still be observed
         // by LiveTierCollectCodeGc scanning live agents' actual cx.tier_budget overlay words.
         code_b1 := LiveTierUpAgentHeliosGraph(mut env1, fn_b, helios.PipelineMode.O1, L615BuildConst101, 0).Must()
         Assert(code_b1 != 0 && AgentOverlayRead(&*env1.s.agent_cx, env1.pk, fn_b) != 0)
-        Assert(LiveTierCollectCodeGc(mut env1, empty_u32[..]) == 0)
+        Assert(LiveTierCollectCodeGc(mut env1, &empty_u32) == 0)
         Assert(AgentOverlayWrite(&*env1.s.agent_cx, env1.pk, fn_b, 0))
         // First CollectCodeGc detects missing overlay word in cx.tier_budget and retires code_b1 (pre-epoch: 0 freed).
-        Assert(LiveTierCollectCodeGc(mut env1, empty_u32[..]) == 0)
+        Assert(LiveTierCollectCodeGc(mut env1, &empty_u32) == 0)
         Assert(LiveTierSafepoint(mut env1) && LiveTierSafepoint(mut env2))
-        Assert(LiveTierCollectCodeGc(mut env1, empty_u32[..]) == 1)
+        Assert(LiveTierCollectCodeGc(mut env1, &empty_u32) == 1)
 
         // Clean exit of agent 2 retires code_b2; after remaining agent passes safepoint it reclaims cleanly.
         Assert(LiveTierUnregisterAgent(mut env2) == 1)
         Assert(LiveTierSafepoint(mut env1))
-        Assert(LiveTierCollectCodeGc(mut env1, empty_u32[..]) == 1)
+        Assert(LiveTierCollectCodeGc(mut env1, &empty_u32) == 1)
     }
 }
 
@@ -890,7 +890,7 @@ L615S12Worker(io: Io, heap: &Heap, shared_cfg: &L615S12Shared, worker_idx: int) 
         var env_scratch := a.Sub() else { return }
         defer env_scratch.Free()
         fns: [0]runtime.NativeFn = []
-        natives := runtime.RegisterNatives(code, fns[..]) else { return }
+        natives := runtime.RegisterNatives(code, &fns) else { return }
         var nursery := halo.Nursery.New(&a, agent_id)
         var s := string.StrHeap(
             c: shared_cfg.c, tbl: tbl, pool: shared_cfg.pool, bt: mut *bt, chunks: mut w_chunks, agent_cx: mut *agent_cx,
@@ -930,7 +930,7 @@ L615S12Worker(io: Io, heap: &Heap, shared_cfg: &L615S12Shared, worker_idx: int) 
         expected_ret := word.BoxInt32(42 + Trunc[i32](fn_idx))
         var all_ok := true
         for _ in 0..8 {
-            got := runtime.Call(mut env, tramp_cl, word.Undefined, [target_cl, obj][..])
+            got := runtime.Call(mut env, tramp_cl, word.Undefined, &[target_cl, obj])
             if got != expected_ret {
                 all_ok = false
                 break
@@ -951,7 +951,7 @@ L615S12Worker(io: Io, heap: &Heap, shared_cfg: &L615S12Shared, worker_idx: int) 
 }
 
 test "L6-15 S12 8-agent: 8 concurrent agents reach Helios O1 via CallJs overlay with empty cluster ledger" (sys: &System) {
-    if Target.os != Os.Windows || Target.arch != Arch.X64 || !vm.QuerySupported() {
+    if !IsJsJitSupported() || !vm.QuerySupported() {
         return
     }
     a := sys.arena
@@ -1064,7 +1064,7 @@ test "L6-15 S12 8-agent: 8 concurrent agents reach Helios O1 via CallJs overlay 
     var env_sc_h := try a.Sub()
     defer env_sc_h.Free()
     fns: [0]runtime.NativeFn = []
-    natives_h := try runtime.RegisterNatives(mut table, fns[..])
+    natives_h := try runtime.RegisterNatives(mut table, &fns)
     var out_h := List[u8].New(a)
     var jobs_h := runtime.JobQueue.New(a)
     var rem_h := halo.TrustedRemembered.New(a)
@@ -1132,7 +1132,7 @@ test "L6-15 S12 8-agent: 8 concurrent agents reach Helios O1 via CallJs overlay 
     // Relaxed: scope join synchronizes worker writes before this load.
     Assert(ok_count.Load(atomic.Relaxed) == 8)
     empty_u32: [0]u32 = []
-    Assert(LiveTierCollectCodeGc(mut host_env, empty_u32[..]) == 8)
+    Assert(LiveTierCollectCodeGc(mut host_env, &empty_u32) == 8)
     for k in 0..8 {
         Assert(host_env.code.GetFunction(fn_indices[k]).Must().Kind() == trusted.CodeKindRay)
         Assert(LiveTierLedgerWord(&host_env, fn_indices[k], 0) == 0)

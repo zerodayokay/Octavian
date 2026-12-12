@@ -135,8 +135,8 @@ test "review P1: cycles of every length through registers, slots and both, gener
     var out := List[helios_ir.MachMove].New(&arena)
     rax := helios_ir.Location.InGpr(helios_ir.Gpr.Rax)
     for p in [helios_ir.Gpr.Rsp, helios_ir.Gpr.Rbp, helios_ir.Gpr.R14, helios_ir.Gpr.R15] {
-        Assert(PmoveRefused(mut r, [PmoveMv(helios_ir.Location.InGpr(p), rax, helios_ir.Rep.Tagged)][..], mut out))
-        Assert(PmoveRefused(mut r, [PmoveMv(rax, helios_ir.Location.InGpr(p), helios_ir.Rep.Tagged)][..], mut out))
+        Assert(PmoveRefused(mut r, &[PmoveMv(helios_ir.Location.InGpr(p), rax, helios_ir.Rep.Tagged)], mut out))
+        Assert(PmoveRefused(mut r, &[PmoveMv(rax, helios_ir.Location.InGpr(p), helios_ir.Rep.Tagged)], mut out))
     }
 }
 

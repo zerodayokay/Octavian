@@ -141,7 +141,7 @@ ContractsBody(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
         }
         ck.That(clk.LocalOffsetSec(1_700_000_000) == 14400)
         var tz_buf: [32]u8 = [0; 32]
-        n := clk.WriteLocalTzId(mut tz_buf[..])
+        n := clk.WriteLocalTzId(mut tz_buf)
         ck.That(n == 7 && tz_buf[0] == b'E' && tz_buf[6] == b'C')
     } else {
         ck.That(false)

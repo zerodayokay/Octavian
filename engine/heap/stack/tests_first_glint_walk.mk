@@ -221,7 +221,7 @@ test "first Glint walk bounds the route-3 record and caller Env before the shim 
 GlintTestPublish(cs: &vm.CodeSpace, ranges: [2]vm.CodeRange): bool {
     var g := cs.Lock()
     defer g.Unlock()
-    snap := vm.CodeMapSnapshot.Of(ranges[..]) else { return false }
+    snap := vm.CodeMapSnapshot.Of(&ranges) else { return false }
     _ = g.Publish(&snap) else { return false }
     return true
 }

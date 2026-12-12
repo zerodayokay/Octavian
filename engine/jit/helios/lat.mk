@@ -522,7 +522,7 @@ LatPass.Transfer(&self, g: &helios_ir.Graph, n: helios_ir.NodeId): LatVal {
         .BoxBit { LatKinds(LatBoolean) }
         .BoxIndex { LatMeetKinds(self.InputVal(g, n, 0), LatTagKinds(Trunc[u8](nd.imm))) }
         .UnboxIndex { LatKinds(LatReference) }
-        .AllocObject { LatShapes([Trunc[u32](nd.imm)][..]) }
+        .AllocObject { LatShapes(&[Trunc[u32](nd.imm)]) }
         .AllocArray | .AllocArguments { LatKinds(LatObject) }
         .TypeOf { LatKinds(LatString) }
         .Phi { self.PhiVal(g, n) }

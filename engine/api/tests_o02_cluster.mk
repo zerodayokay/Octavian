@@ -3,6 +3,7 @@
 // How: tracks live shape segments, store blocks, feedback runs, and reservations before, during, and after repeated cluster workloads.
 
 import oct_exec.agents
+import oct_heap.cage
 import oct_heap.trusted
 import oct_platform.vm
 import std.atomic
@@ -78,7 +79,7 @@ BodyO02WarmCluster1000Reqs(e: mut Engine, sc: &Scope, st: &O02LeakDiag into sc) 
     req := SpawnEvalRequest(
         source_name: "o02_warm.js",
         source: WarmClusterShapeScript,
-        includes: empty_inc[..],
+        includes: &empty_inc,
         is_async: false,
         is_module: false,
         capture_output: false,
@@ -239,7 +240,7 @@ BodyO02BridgeNoHang(e: mut Engine, sc: &Scope, st: &O02BridgeHangDiag into sc) {
     spin_req := SpawnEvalRequest(
         source_name: "spin.js",
         source: "for (;;) {}",
-        includes: empty_inc[..],
+        includes: &empty_inc,
         is_async: false,
         is_module: false,
         capture_output: false,
@@ -279,7 +280,7 @@ BodyO02BridgeNoHang(e: mut Engine, sc: &Scope, st: &O02BridgeHangDiag into sc) {
     ok_req := SpawnEvalRequest(
         source_name: "ok_after.js",
         source: "if (2 + 2 !== 4) throw new Error('math');",
-        includes: empty_inc[..],
+        includes: &empty_inc,
         is_async: false,
         is_module: false,
         capture_output: false,
@@ -314,7 +315,7 @@ test "O02 ChunkWindowAllocator recycles more than 64 chunk windows dynamically" 
     defer cm.Release()
 
     first: u32 = 2
-    var alloc := ChunkWindowAllocator.New(sys.heap, first)
+    var alloc := ChunkWindowAllocator.New(sys.heap, first, cage.TotalUsableChunks)
     defer alloc.Close()
 
     var acquired: [80]u32 = [0; 80]

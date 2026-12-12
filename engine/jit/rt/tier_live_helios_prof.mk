@@ -1,6 +1,5 @@
 // Live Helios profile hydration, public-atom collection, and fast-SetGlobal / O(1) ins_pc metadata (`O12B`).
 
-import front_wasm = oct_front.wasm
 import helios
 import helios_ir
 import helios_x64
@@ -13,7 +12,6 @@ import oct_front.spectrum.sem
 import oct_heap.cage
 import oct_heap.trusted
 import oct_heap.word
-import oct_object.cell
 import oct_object.closure
 import oct_object.elements
 import oct_object.prop
@@ -21,9 +19,7 @@ import oct_object.protector
 import oct_object.realm
 import oct_object.shape
 import oct_object.string
-import std.raw
 import tier
-import wasm_jit = wasm
 
 AppendPublicAtomsFrom(out: mut List[helios.LowPublicAtom], cl: &string.Cells, rec: &lumen.CodeRecord) {
     for ci in 0..rec.consts.Len() {
@@ -407,6 +403,7 @@ BuildLiveLowSource(a: &Arena, env: &runtime.Env, proto_cells: []helios.LowProtoC
     src.script_scope = some(env.realm.GlobalObject().ScriptScope())
     src.public_atoms = pub_atoms
     src.proto_cells = proto_cells
+    src.native_base = env.natives.Index(0)
     return src
 }
 
@@ -423,231 +420,16 @@ ResolveLiveWasmExportFnIndex(env: &runtime.Env): u32 {
     return env.s.bt.CellLoadRef32(env.s.c, c_idx, closure.OffHomeObject, closure.OffFunctionIndex)
 }
 
-// Resolves canonical unmodified realm shapes for Exported Wasm Functions and `WebAssembly.Instance` objects (`W1L`).
-ResolveWasmFastShapes(env: &runtime.Env): (wasm_sid: u32, inst_sid: u32) {
-    sub := env.realm.Subspace()
-    w_root := env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(
-        cell.InstanceMethodFunction,
-        realm.EncodeIntrinsicProto(realm.IntrinsicId.FunctionProto),
-        2,
-        Trunc[u8](closure.FunctionInternalWords(2)),
-        sub,
-        0,
-    )) else { return (wasm_sid: 0, inst_sid: 0) }
-    w_len := env.ss.AddDataProperty(w_root, env.names.length, shape.AttrConfigurable) else {
-        return (wasm_sid: 0, inst_sid: 0)
-    }
-    w_sid := env.ss.AddDataProperty(w_len, env.names.name, shape.AttrConfigurable) else {
-        return (wasm_sid: 0, inst_sid: 0)
-    }
-    i_sid := env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(
-        cell.InstanceWasmInstance,
-        realm.EncodeIntrinsicProto(realm.IntrinsicId.WebAssemblyInstanceProto),
-        0,
-        2,
-        sub,
-        0,
-    )) else { return (wasm_sid: 0, inst_sid: 0) }
-    return (wasm_sid: w_sid, inst_sid: i_sid)
-}
-
-WasmValTypeToPipeTag(vt: front_wasm.ValType): ?u8 {
-    return match vt {
-        .I32 { some(helios_x64.PipeWasmValI32) }
-        .F32 { some(helios_x64.PipeWasmValF32) }
-        .F64 { some(helios_x64.PipeWasmValF64) }
-        _ { none }
-    }
-}
-
-PushWasmHostFastTarget(out: mut List[helios.LowHostFastEntry], target: u32) {
-    if target == 0 {
-        return
-    }
-    for e in out.Items() {
-        if e.target == target {
-            return
-        }
-    }
-    out.Push(helios.LowHostFastEntry(
-        target: target,
-        desc: helios.LowHostFast(
-            entry: helios.LowHostWasmDirect,
-            arity: 4,
-            values: true,
-            flags: helios_ir.CallMayCollect | helios_ir.CallMayThrow | helios_ir.CallMayRunScript,
-        ),
-    )) else {}
-}
-
-// Hydrates monomorphic Wasm Exported Function and `CodeKindFnWasm` call targets onto `prof_buf` (and inlined
-// callees) and builds verified inline `PipeWasmCallFast` hints for pure-scalar `0..4`-arg Wasm sites (`W1L`).
-LiveTierState.PopulateWasmCallHints(
-    &self,
-    a: &Arena,
-    env: &runtime.Env,
-    fn_index: u32,
-    rec: &lumen.CodeRecord,
-    prof_buf: mut []helios.SiteProfile,
-    callees: mut LiveCallees,
-): (host_fast: []helios.LowHostFastEntry, wasm_calls: []helios_x64.PipeWasmCallFast) from a {
-    var host_list := List[helios.LowHostFastEntry].New(a)
-    var call_list := List[helios_x64.PipeWasmCallFast].New(a)
-    if env.WasmHooks().IsNone() {
-        return (host_fast: host_list.Done()[..], wasm_calls: call_list.Done()[..])
-    }
-    wasm_ctor_fn := ResolveLiveWasmExportFnIndex(env)
-    PushWasmHostFastTarget(mut host_list, wasm_ctor_fn)
-
-    // Pass A: hydrate `HarvestCallSamples` (Glint `ic_table` + Ray `hot.calls`) for `fn_index` and inlined callees.
-    sites := self.HarvestCallSamples(a, fn_index, rec)
-    for site in &sites {
-        if site.megamorphic || site.ntargets != 1 || (site.slot & WasmCallSiteTagBit) != 0 ||
-            int(site.slot) >= prof_buf.Len() {
-            continue
-        }
-        tgt := site.targets[0]
-        is_export := wasm_ctor_fn != 0 && tgt == wasm_ctor_fn
-        is_wasm_fn := if fe := env.code.GetFunction(tgt) { fe.Kind() == trusted.CodeKindFnWasm } else { false }
-        if (is_export || is_wasm_fn) && prof_buf[int(site.slot)].ntargets == 0 {
-            prof_buf[int(site.slot)].ntargets = 1
-            prof_buf[int(site.slot)].targets[0] = tgt
-            PushWasmHostFastTarget(mut host_list, tgt)
-        }
-    }
-    for ci in 0..callees.targets.Len() {
-        t_idx := callees.targets[ci].index
-        t_sites := self.HarvestCallSamples(a, t_idx, &callees.targets[ci].rec)
-        for site in &t_sites {
-            if site.megamorphic || site.ntargets != 1 || (site.slot & WasmCallSiteTagBit) != 0 ||
-                int(site.slot) >= callees.targets[ci].profiles.Len() {
-                continue
-            }
-            tgt := site.targets[0]
-            is_export := wasm_ctor_fn != 0 && tgt == wasm_ctor_fn
-            is_wasm_fn := if fe := env.code.GetFunction(tgt) { fe.Kind() == trusted.CodeKindFnWasm } else { false }
-            if (is_export || is_wasm_fn) && callees.targets[ci].profiles[int(site.slot)].ntargets == 0 {
-                callees.targets[ci].profiles[int(site.slot)].ntargets = 1
-                callees.targets[ci].profiles[int(site.slot)].targets[0] = tgt
-                PushWasmHostFastTarget(mut host_list, tgt)
-            }
-        }
-    }
-
-    // Pass B: inspect `WasmCallSiteTagBit | call_pc` samples recorded by `JsExecWasmExportNative` for `fn_index`.
-    shapes := ResolveWasmFastShapes(env)
-    code_bytes := rec.code.Items()
-    for hot in &self.hot_fns {
-        if hot.fn_index != fn_index {
-            continue
-        }
-        for s in &hot.calls {
-            if (s.slot & WasmCallSiteTagBit) == 0 {
-                continue
-            }
-            call_pc := s.slot & ~WasmCallSiteTagBit
-            ins := lumen.DecodeInstruction(code_bytes, call_pc) else { continue }
-            if ins.op != ops.Op.Call && ins.op != ops.Op.CallUndefThis {
-                continue
-            }
-            want_ops := if ins.op == ops.Op.Call { 5 } else { 4 }
-            if int(ins.operand_count) != want_ops {
-                continue
-            }
-            run_i := if ins.op == ops.Op.Call { 3 } else { 2 }
-            if ins.operands[run_i + 1].kind != sem.OperandKind.Slot {
-                continue
-            }
-            fb_slot := int(ins.operands[run_i + 1].val)
-            if fb_slot < 0 || fb_slot >= prof_buf.Len() {
-                continue
-            }
-            if prof_buf[fb_slot].ntargets == 0 && wasm_ctor_fn != 0 {
-                prof_buf[fb_slot].ntargets = 1
-                prof_buf[fb_slot].targets[0] = wasm_ctor_fn
-            }
-            // Build inline direct-call hint only for monomorphic, pure-scalar, <= 4-arg Wasm calls.
-            if s.megamorphic || s.ntargets != 1 || shapes.wasm_sid == 0 || shapes.inst_sid == 0 {
-                continue
-            }
-            argc := ins.operands[run_i].count
-            if argc > 4 {
-                continue
-            }
-            inst_id := s.targets[0]
-            w_func_idx := s.targets[1]
-            inst_addr := self.FindWasmInstAddr(inst_id)
-            if inst_addr == 0 {
-                continue
-            }
-            inst_ro := RtRef[NativeWasmInst](inst_addr)
-            if !inst_ro.is_pure_fast || Cast[int](w_func_idx) >= inst_ro.func_table.Len() {
-                continue
-            }
-            mref := self.FindWasmModuleRef(inst_ro.module_handle) else { continue }
-            type_idx := mref.mod.FuncTypeIdxOf(w_func_idx) else { continue }
-            ft := &mref.mod.types[Cast[int](type_idx)]
-            if !wasm_jit.IsFastJsWrapperEligible(ft) || Cast[u32](ft.params.Len()) > argc {
-                continue
-            }
-            var ptypes: [4]u8 = [0; 4]
-            var sig_ok := true
-            for pi in 0..ft.params.Len() {
-                if tag := WasmValTypeToPipeTag(ft.params[pi]) {
-                    ptypes[pi] = tag
-                } else {
-                    sig_ok = false
-                    break
-                }
-            }
-            var rtype: u8 = helios_x64.PipeWasmValVoid
-            if sig_ok && ft.results.Len() == 1 {
-                if rtag := WasmValTypeToPipeTag(ft.results[0]) {
-                    rtype = rtag
-                } else {
-                    sig_ok = false
-                }
-            } else if ft.results.Len() > 1 {
-                sig_ok = false
-            }
-            if !sig_ok {
-                continue
-            }
-            call_list.Push(helios_x64.PipeWasmCallFast(
-                ins_pc: call_pc,
-                next_pc: call_pc +% ins.len,
-                target_inst_id: inst_id,
-                target_func_idx: w_func_idx,
-                wasm_fn_index: wasm_ctor_fn,
-                wasm_shape_id: shapes.wasm_sid,
-                inst_shape_id: shapes.inst_sid,
-                inst_addr: u64(inst_addr),
-                func_slot_addr: u64(raw.Addr(raw.Of(&inst_ro.func_table[Cast[int](w_func_idx)]))),
-                dropped_addr: u64(raw.Addr(raw.Of(&mref.dropped))),
-                native_calls_addr: u64(raw.Addr(raw.Of(&self.wasm.native_calls))),
-                fast_calls_addr: u64(raw.Addr(raw.Of(&self.wasm.fast_wrapper_calls))),
-                off_stack_limit: wasm_jit.OffVmStackLimit,
-                off_trap_code: wasm_jit.OffVmTrapCode,
-                param_count: Trunc[u8](ft.params.Len()),
-                param_types: ptypes,
-                ret_type: rtype,
-            )) else { break }
-        }
-        break
-    }
-    return (host_fast: host_list.Done()[..], wasm_calls: call_list.Done()[..])
-}
-
 // Collects non-configurable, writable, non-accessor `Mutable` `SetGlobal` sites for Helios inline fast-path emission
-// plus `(op_code, ins_pc, next_pc)` entries (`slot: 0xFFFF_FFFF`) so `HeliosLeafGenericOp` decodes in O(1) (`[B-11]`, `O12B`).
-CollectMutableGlobalSets(a: &Arena, env: &runtime.Env, rec: &lumen.CodeRecord): []helios_x64.PipeGlobalSetFast from a {
+// plus `(op_code, ins_pc, next_pc)` entries (`slot: 0xFFFF_FFFF`) so `HeliosLeafGenericOp` decodes in O(1) (`[B-11]`, `O12B`),
+// and each `LdModuleVar`'s binding slot so Helios reads it through `HeliosLeafLdModuleVar`, or as a
+// constant when it is an initialized module-owned `const` primitive.
+CollectMutableGlobalSets(a: &Arena, env: &runtime.Env, fn_index: u32, rec: &lumen.CodeRecord): []helios_x64.PipeGlobalSetFast from a {
     var out := List[helios_x64.PipeGlobalSetFast].New(a)
     realm_addr := u64(env.s.agent_cx.realm)
     if realm_addr == 0 {
         return out.Done()[..]
     }
-    gd := env.realm.GlobalObject().Dict()
-    sc := env.realm.GlobalObject().ScriptScope()
     set_op := u32(ops.OpCode(ops.Op.SetGlobal))
     code_bytes := rec.code.Items()
     var pc: u32 = 0
@@ -661,28 +443,66 @@ CollectMutableGlobalSets(a: &Arena, env: &runtime.Env, rec: &lumen.CodeRecord): 
                 if ent := rec.consts.Get(Trunc[u32](ci)) {
                     if ent.tag == lumen.ConstTag.Atom && ent.u32_a != 0 {
                         key_atom := ent.u32_a
-                        if sc.Lookup(key_atom).IsNone() {
-                            if found := gd.Lookup(key_atom) {
-                                c := found.cell
-                                non_cfg := (c.attrs & shape.AttrConfigurable) == 0
-                                writable := (c.attrs & shape.AttrWritable) != 0
-                                accessor := (c.attrs & shape.AttrAccessor) != 0
-                                if c.state == protector.GlobalCellState.Mutable && non_cfg && writable && !accessor && !c.deleted {
-                                    out.Push(helios_x64.PipeGlobalSetFast(
-                                        op_code: set_op,
-                                        ins_pc: pc,
-                                        next_pc: next_pc,
-                                        slot: found.slot,
-                                        key_atom: key_atom,
-                                        realm_addr: realm_addr,
-                                    )) else { break }
-                                    pushed = true
-                                }
+                        if found := env.realm.GlobalObject().ScriptScope().Lookup(key_atom) {
+                            c := found.cell
+                            writable := (c.attrs & shape.AttrWritable) != 0
+                            accessor := (c.attrs & shape.AttrAccessor) != 0
+                            if c.state == protector.GlobalCellState.Mutable && writable && !accessor && !c.deleted {
+                                out.Push(helios_x64.PipeGlobalSetFast(
+                                    op_code: set_op,
+                                    ins_pc: pc,
+                                    next_pc: next_pc,
+                                    slot: Trunc[u32](helios_ir.GlobalScopeSlotBit) | found.slot,
+                                    key_atom: key_atom,
+                                    realm_addr: realm_addr,
+                                    has_fold: false,
+                                    fold: 0,
+                                )) else { break }
+                                pushed = true
+                            }
+                        } else if found := env.realm.GlobalObject().Dict().Lookup(key_atom) {
+                            c := found.cell
+                            non_cfg := (c.attrs & shape.AttrConfigurable) == 0
+                            writable := (c.attrs & shape.AttrWritable) != 0
+                            accessor := (c.attrs & shape.AttrAccessor) != 0
+                            if c.state == protector.GlobalCellState.Mutable && non_cfg && writable && !accessor && !c.deleted {
+                                out.Push(helios_x64.PipeGlobalSetFast(
+                                    op_code: set_op,
+                                    ins_pc: pc,
+                                    next_pc: next_pc,
+                                    slot: found.slot,
+                                    key_atom: key_atom,
+                                    realm_addr: realm_addr,
+                                    has_fold: false,
+                                    fold: 0,
+                                )) else { break }
+                                pushed = true
                             }
                         }
                     }
                 }
             }
+        }
+        if ins.op == ops.Op.LdModuleVar && ins.operand_count == 2 && ins.operands[1].val >= 0 &&
+            ins.operands[1].val < i64(0xFFFF_FFFF) {
+            mv_slot := Trunc[u32](ins.operands[1].val)
+            var has_fold := false
+            var fold_w: u64 = 0
+            if fv := runtime.ModuleVarConstPrimitive(env, fn_index, mv_slot) {
+                has_fold = true
+                fold_w = fv
+            }
+            out.Push(helios_x64.PipeGlobalSetFast(
+                op_code: u32(ops.OpCode(ins.op)),
+                ins_pc: pc,
+                next_pc: next_pc,
+                slot: mv_slot,
+                key_atom: 0,
+                realm_addr: 0,
+                has_fold: has_fold,
+                fold: fold_w,
+            )) else { break }
+            pushed = true
         }
         if !pushed {
             out.Push(helios_x64.PipeGlobalSetFast(
@@ -692,6 +512,8 @@ CollectMutableGlobalSets(a: &Arena, env: &runtime.Env, rec: &lumen.CodeRecord): 
                 slot: 0xFFFF_FFFF,
                 key_atom: 0,
                 realm_addr: 0,
+                has_fold: false,
+                fold: 0,
             )) else { break }
         }
         if ins.len == 0 {

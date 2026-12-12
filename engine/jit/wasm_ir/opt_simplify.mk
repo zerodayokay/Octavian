@@ -12,15 +12,15 @@ ReduceI32DivRemU(f: mut Func, id: InstId, x: ValId, d: u32, is_rem: bool): WasmI
         dc := f.insts[Cast[int](dc_id)].result
         if !is_rem {
             args: [2]ValId = [x, dc]
-            try RewriteInstInPlace(f, id, IrOp.I32GeU, InstFlagPure, args[..], 0, 0)
+            try RewriteInstInPlace(f, id, IrOp.I32GeU, InstFlagPure, &args, 0, 0)
         } else {
             cmp_args: [2]ValId = [x, dc]
-            cmp_id := try f.InsertInstBefore(id, IrOp.I32GeU, IrType.I32, cmp_args[..], 0, 0)
+            cmp_id := try f.InsertInstBefore(id, IrOp.I32GeU, IrType.I32, &cmp_args, 0, 0)
             cmp := f.insts[Cast[int](cmp_id)].result
-            sub_id := try f.InsertInstBefore(id, IrOp.I32Sub, IrType.I32, cmp_args[..], 0, 0)
+            sub_id := try f.InsertInstBefore(id, IrOp.I32Sub, IrType.I32, &cmp_args, 0, 0)
             sub := f.insts[Cast[int](sub_id)].result
             sel_args: [3]ValId = [cmp, sub, x]
-            try RewriteInstInPlace(f, id, IrOp.Select, InstFlagPure, sel_args[..], 0, 0)
+            try RewriteInstInPlace(f, id, IrOp.Select, InstFlagPure, &sel_args, 0, 0)
         }
         return
     }
@@ -34,10 +34,10 @@ ReduceI32DivRemU(f: mut Func, id: InstId, x: ValId, d: u32, is_rem: bool): WasmI
     if !mg.add_flag {
         mul_args: [2]ValId = [x, mc]
         if mg.shift == 0 && !is_rem {
-            try RewriteInstInPlace(f, id, IrOp.I32MulHiU, InstFlagPure, mul_args[..], 0, 0)
+            try RewriteInstInPlace(f, id, IrOp.I32MulHiU, InstFlagPure, &mul_args, 0, 0)
             return
         }
-        hi_id := try f.InsertInstBefore(id, IrOp.I32MulHiU, IrType.I32, mul_args[..], 0, 0)
+        hi_id := try f.InsertInstBefore(id, IrOp.I32MulHiU, IrType.I32, &mul_args, 0, 0)
         hi := f.insts[Cast[int](hi_id)].result
         if mg.shift == 0 {
             q_val = hi
@@ -46,44 +46,44 @@ ReduceI32DivRemU(f: mut Func, id: InstId, x: ValId, d: u32, is_rem: bool): WasmI
             shc := f.insts[Cast[int](shc_id)].result
             sh_args: [2]ValId = [hi, shc]
             if !is_rem {
-                try RewriteInstInPlace(f, id, IrOp.I32ShrU, InstFlagPure, sh_args[..], 0, 0)
+                try RewriteInstInPlace(f, id, IrOp.I32ShrU, InstFlagPure, &sh_args, 0, 0)
                 return
             }
-            q_id := try f.InsertInstBefore(id, IrOp.I32ShrU, IrType.I32, sh_args[..], 0, 0)
+            q_id := try f.InsertInstBefore(id, IrOp.I32ShrU, IrType.I32, &sh_args, 0, 0)
             q_val = f.insts[Cast[int](q_id)].result
         }
     } else {
         // `t = mulhu(x, magic); q = (((x - t) >> 1) + t) >> (shift - 1)`.
         mul_args: [2]ValId = [x, mc]
-        t_id := try f.InsertInstBefore(id, IrOp.I32MulHiU, IrType.I32, mul_args[..], 0, 0)
+        t_id := try f.InsertInstBefore(id, IrOp.I32MulHiU, IrType.I32, &mul_args, 0, 0)
         t := f.insts[Cast[int](t_id)].result
         sub_args: [2]ValId = [x, t]
-        sub_id := try f.InsertInstBefore(id, IrOp.I32Sub, IrType.I32, sub_args[..], 0, 0)
+        sub_id := try f.InsertInstBefore(id, IrOp.I32Sub, IrType.I32, &sub_args, 0, 0)
         sub := f.insts[Cast[int](sub_id)].result
         one_id := try f.InsertInstBefore(id, IrOp.ConstI32, IrType.I32, NoVals, 1, 0)
         one := f.insts[Cast[int](one_id)].result
         half_args: [2]ValId = [sub, one]
-        half_id := try f.InsertInstBefore(id, IrOp.I32ShrU, IrType.I32, half_args[..], 0, 0)
+        half_id := try f.InsertInstBefore(id, IrOp.I32ShrU, IrType.I32, &half_args, 0, 0)
         half := f.insts[Cast[int](half_id)].result
         sum_args: [2]ValId = [half, t]
         if mg.shift <= 1 {
             if !is_rem {
-                try RewriteInstInPlace(f, id, IrOp.I32Add, InstFlagPure, sum_args[..], 0, 0)
+                try RewriteInstInPlace(f, id, IrOp.I32Add, InstFlagPure, &sum_args, 0, 0)
                 return
             }
-            q_id := try f.InsertInstBefore(id, IrOp.I32Add, IrType.I32, sum_args[..], 0, 0)
+            q_id := try f.InsertInstBefore(id, IrOp.I32Add, IrType.I32, &sum_args, 0, 0)
             q_val = f.insts[Cast[int](q_id)].result
         } else {
-            sum_id := try f.InsertInstBefore(id, IrOp.I32Add, IrType.I32, sum_args[..], 0, 0)
+            sum_id := try f.InsertInstBefore(id, IrOp.I32Add, IrType.I32, &sum_args, 0, 0)
             sum := f.insts[Cast[int](sum_id)].result
             shc_id := try f.InsertInstBefore(id, IrOp.ConstI32, IrType.I32, NoVals, u64(mg.shift - 1), 0)
             shc := f.insts[Cast[int](shc_id)].result
             sh_args: [2]ValId = [sum, shc]
             if !is_rem {
-                try RewriteInstInPlace(f, id, IrOp.I32ShrU, InstFlagPure, sh_args[..], 0, 0)
+                try RewriteInstInPlace(f, id, IrOp.I32ShrU, InstFlagPure, &sh_args, 0, 0)
                 return
             }
-            q_id := try f.InsertInstBefore(id, IrOp.I32ShrU, IrType.I32, sh_args[..], 0, 0)
+            q_id := try f.InsertInstBefore(id, IrOp.I32ShrU, IrType.I32, &sh_args, 0, 0)
             q_val = f.insts[Cast[int](q_id)].result
         }
     }
@@ -92,10 +92,10 @@ ReduceI32DivRemU(f: mut Func, id: InstId, x: ValId, d: u32, is_rem: bool): WasmI
     dc_id := try f.InsertInstBefore(id, IrOp.ConstI32, IrType.I32, NoVals, u64(d), 0)
     dc := f.insts[Cast[int](dc_id)].result
     qd_args: [2]ValId = [q_val, dc]
-    qd_id := try f.InsertInstBefore(id, IrOp.I32Mul, IrType.I32, qd_args[..], 0, 0)
+    qd_id := try f.InsertInstBefore(id, IrOp.I32Mul, IrType.I32, &qd_args, 0, 0)
     qd := f.insts[Cast[int](qd_id)].result
     rem_args: [2]ValId = [x, qd]
-    try RewriteInstInPlace(f, id, IrOp.I32Sub, InstFlagPure, rem_args[..], 0, 0)
+    try RewriteInstInPlace(f, id, IrOp.I32Sub, InstFlagPure, &rem_args, 0, 0)
 }
 
 // Attempts algebraic simplification, reassociation, strength reduction, and address-mode folding on `id`.
@@ -144,7 +144,7 @@ TrySimplifyInst(f: mut Func, id: InstId, opts: OptOptions): WasmIrError!bool {
             if d_inst.op == IrOp.I32Eqz && d_inst.args_len == 1 {
                 inner := f.args_pool[Cast[int](d_inst.args_off)]
                 na: [3]ValId = [inner, a2, a1]
-                try RewriteInstInPlace(f, id, IrOp.Select, InstFlagPure, na[..], 0, 0)
+                try RewriteInstInPlace(f, id, IrOp.Select, InstFlagPure, &na, 0, 0)
                 return true
             }
             // `Select(I32Eq(x, 0), t, f) -> Select(x, f, t)` and `Select(I32Ne(x, 0), t, f) -> Select(x, t, f)`.
@@ -164,7 +164,7 @@ TrySimplifyInst(f: mut Func, id: InstId, opts: OptOptions): WasmIrError!bool {
                 }
                 if inner != NoVal {
                     na: [3]ValId = if d_inst.op == IrOp.I32Eq { [inner, a2, a1] } else { [inner, a1, a2] }
-                    try RewriteInstInPlace(f, id, IrOp.Select, InstFlagPure, na[..], 0, 0)
+                    try RewriteInstInPlace(f, id, IrOp.Select, InstFlagPure, &na, 0, 0)
                     return true
                 }
             }
@@ -184,7 +184,7 @@ TrySimplifyInst(f: mut Func, id: InstId, opts: OptOptions): WasmIrError!bool {
                     ca0 := f.args_pool[doff]
                     ca1 := f.args_pool[doff + 1]
                     new_args: [2]ValId = [ca0, ca1]
-                    try RewriteInstInPlace(f, id, inv_op, InstFlagPure, new_args[..], 0, 0)
+                    try RewriteInstInPlace(f, id, inv_op, InstFlagPure, &new_args, 0, 0)
                     return true
                 }
             }
@@ -239,7 +239,7 @@ TrySimplifyInst(f: mut Func, id: InstId, opts: OptOptions): WasmIrError!bool {
                         nc_id := try f.InsertInstBefore(id, IrOp.ConstI32, IrType.I32, NoVals, u64(sum), 0)
                         nc_v := f.insts[Cast[int](nc_id)].result
                         na: [2]ValId = [base_x, nc_v]
-                        try RewriteInstInPlace(f, id, IrOp.I32Add, InstFlagPure, na[..], 0, 0)
+                        try RewriteInstInPlace(f, id, IrOp.I32Add, InstFlagPure, &na, 0, 0)
                         return true
                     }
                 }
@@ -253,7 +253,7 @@ TrySimplifyInst(f: mut Func, id: InstId, opts: OptOptions): WasmIrError!bool {
             }
             // Canonicalize constant to RHS for GVN & reassociation.
             na: [2]ValId = [a1, a0]
-            try RewriteInstInPlace(f, id, IrOp.I32Add, InstFlagPure, na[..], 0, 0)
+            try RewriteInstInPlace(f, id, IrOp.I32Add, InstFlagPure, &na, 0, 0)
             return true
         }
         // Strength reduction: `base + (idx << k)` -> `I32LeaScale(base, idx, scale=1<<k)` for `k in 1..3`.
@@ -269,7 +269,7 @@ TrySimplifyInst(f: mut Func, id: InstId, opts: OptOptions): WasmIrError!bool {
                         sh := k & 31
                         if sh >= 1 && sh <= 3 {
                             na: [2]ValId = [a0, idx_v]
-                            try RewriteInstInPlace(f, id, IrOp.I32LeaScale, InstFlagPure, na[..], 0, u32(1) << sh)
+                            try RewriteInstInPlace(f, id, IrOp.I32LeaScale, InstFlagPure, &na, 0, u32(1) << sh)
                             return true
                         }
                     }
@@ -303,7 +303,7 @@ TrySimplifyInst(f: mut Func, id: InstId, opts: OptOptions): WasmIrError!bool {
                             }
                             nc_id := try f.InsertInstBefore(id, IrOp.ConstI32, IrType.I32, NoVals, u64(tot), 0)
                             na: [2]ValId = [base_x, f.insts[Cast[int](nc_id)].result]
-                            try RewriteInstInPlace(f, id, IrOp.I32Sub, InstFlagPure, na[..], 0, 0)
+                            try RewriteInstInPlace(f, id, IrOp.I32Sub, InstFlagPure, &na, 0, 0)
                             return true
                         }
                         diff := c0 -% c1
@@ -314,7 +314,7 @@ TrySimplifyInst(f: mut Func, id: InstId, opts: OptOptions): WasmIrError!bool {
                         }
                         nc_id := try f.InsertInstBefore(id, IrOp.ConstI32, IrType.I32, NoVals, u64(diff), 0)
                         na: [2]ValId = [base_x, f.insts[Cast[int](nc_id)].result]
-                        try RewriteInstInPlace(f, id, IrOp.I32Add, InstFlagPure, na[..], 0, 0)
+                        try RewriteInstInPlace(f, id, IrOp.I32Add, InstFlagPure, &na, 0, 0)
                         return true
                     }
                 }
@@ -330,7 +330,7 @@ TrySimplifyInst(f: mut Func, id: InstId, opts: OptOptions): WasmIrError!bool {
                 f.RemoveInst(id)
                 return true }
             na: [2]ValId = [a1, a0]
-            try RewriteInstInPlace(f, id, IrOp.I32Mul, InstFlagPure, na[..], 0, 0)
+            try RewriteInstInPlace(f, id, IrOp.I32Mul, InstFlagPure, &na, 0, 0)
             return true
         }
         if c1 := TryConstI32(&*f, a1) {
@@ -345,13 +345,13 @@ TrySimplifyInst(f: mut Func, id: InstId, opts: OptOptions): WasmIrError!bool {
                     sh := Trunc[u32](math.TrailingZeros32(c1))
                     sc_id := try f.InsertInstBefore(id, IrOp.ConstI32, IrType.I32, NoVals, u64(sh), 0)
                     na: [2]ValId = [a0, f.insts[Cast[int](sc_id)].result]
-                    try RewriteInstInPlace(f, id, IrOp.I32Shl, InstFlagPure, na[..], 0, 0)
+                    try RewriteInstInPlace(f, id, IrOp.I32Shl, InstFlagPure, &na, 0, 0)
                     return true
                 }
                 // `x * 3/5/9 -> I32LeaScale(x, x, scale = 2/4/8, addend = 0)`.
                 if c1 == 3 || c1 == 5 || c1 == 9 {
                     na: [2]ValId = [a0, a0]
-                    try RewriteInstInPlace(f, id, IrOp.I32LeaScale, InstFlagPure, na[..], 0, c1 - 1)
+                    try RewriteInstInPlace(f, id, IrOp.I32LeaScale, InstFlagPure, &na, 0, c1 - 1)
                     return true
                 }
             }
@@ -368,7 +368,7 @@ TrySimplifyInst(f: mut Func, id: InstId, opts: OptOptions): WasmIrError!bool {
                     sh := Trunc[u32](math.TrailingZeros32(d))
                     sc_id := try f.InsertInstBefore(id, IrOp.ConstI32, IrType.I32, NoVals, u64(sh), 0)
                     na: [2]ValId = [a0, f.insts[Cast[int](sc_id)].result]
-                    try RewriteInstInPlace(f, id, IrOp.I32ShrU, InstFlagPure, na[..], 0, 0)
+                    try RewriteInstInPlace(f, id, IrOp.I32ShrU, InstFlagPure, &na, 0, 0)
                     return true
                 }
                 try ReduceI32DivRemU(f, id, a0, d, false)
@@ -385,7 +385,7 @@ TrySimplifyInst(f: mut Func, id: InstId, opts: OptOptions): WasmIrError!bool {
                 if (d & (d -% 1)) == 0 {
                     mc_id := try f.InsertInstBefore(id, IrOp.ConstI32, IrType.I32, NoVals, u64(d - 1), 0)
                     na: [2]ValId = [a0, f.insts[Cast[int](mc_id)].result]
-                    try RewriteInstInPlace(f, id, IrOp.I32And, InstFlagPure, na[..], 0, 0)
+                    try RewriteInstInPlace(f, id, IrOp.I32And, InstFlagPure, &na, 0, 0)
                     return true
                 }
                 try ReduceI32DivRemU(f, id, a0, d, true)
@@ -428,7 +428,7 @@ TrySimplifyInst(f: mut Func, id: InstId, opts: OptOptions): WasmIrError!bool {
                 return true }
             if TryConstI32(&*f, a1).IsNone() {
                 na: [2]ValId = [a1, a0]
-                try RewriteInstInPlace(f, id, IrOp.I32And, InstFlagPure, na[..], 0, 0)
+                try RewriteInstInPlace(f, id, IrOp.I32And, InstFlagPure, &na, 0, 0)
                 return true
             }
         }
@@ -458,7 +458,7 @@ TrySimplifyInst(f: mut Func, id: InstId, opts: OptOptions): WasmIrError!bool {
                 return true }
             if TryConstI32(&*f, a1).IsNone() {
                 na: [2]ValId = [a1, a0]
-                try RewriteInstInPlace(f, id, IrOp.I32Or, InstFlagPure, na[..], 0, 0)
+                try RewriteInstInPlace(f, id, IrOp.I32Or, InstFlagPure, &na, 0, 0)
                 return true
             }
         }
@@ -483,7 +483,7 @@ TrySimplifyInst(f: mut Func, id: InstId, opts: OptOptions): WasmIrError!bool {
                 return true }
             if TryConstI32(&*f, a1).IsNone() {
                 na: [2]ValId = [a1, a0]
-                try RewriteInstInPlace(f, id, IrOp.I32Xor, InstFlagPure, na[..], 0, 0)
+                try RewriteInstInPlace(f, id, IrOp.I32Xor, InstFlagPure, &na, 0, 0)
                 return true
             }
         }
@@ -535,7 +535,7 @@ TrySimplifyInst(f: mut Func, id: InstId, opts: OptOptions): WasmIrError!bool {
                         nc_id := try f.InsertInstBefore(id, IrOp.ConstI64, IrType.I64, NoVals, sum, 0)
                         nc_v := f.insts[Cast[int](nc_id)].result
                         na: [2]ValId = [base_x, nc_v]
-                        try RewriteInstInPlace(f, id, IrOp.I64Add, InstFlagPure, na[..], 0, 0)
+                        try RewriteInstInPlace(f, id, IrOp.I64Add, InstFlagPure, &na, 0, 0)
                         return true
                     }
                 }
@@ -546,7 +546,7 @@ TrySimplifyInst(f: mut Func, id: InstId, opts: OptOptions): WasmIrError!bool {
                 f.RemoveInst(id)
                 return true }
             na: [2]ValId = [a1, a0]
-            try RewriteInstInPlace(f, id, IrOp.I64Add, InstFlagPure, na[..], 0, 0)
+            try RewriteInstInPlace(f, id, IrOp.I64Add, InstFlagPure, &na, 0, 0)
             return true
         }
         return false
@@ -575,7 +575,7 @@ TrySimplifyInst(f: mut Func, id: InstId, opts: OptOptions): WasmIrError!bool {
                             }
                             nc_id := try f.InsertInstBefore(id, IrOp.ConstI64, IrType.I64, NoVals, tot, 0)
                             na: [2]ValId = [base_x, f.insts[Cast[int](nc_id)].result]
-                            try RewriteInstInPlace(f, id, IrOp.I64Sub, InstFlagPure, na[..], 0, 0)
+                            try RewriteInstInPlace(f, id, IrOp.I64Sub, InstFlagPure, &na, 0, 0)
                             return true
                         }
                         diff := c0 -% c1
@@ -586,7 +586,7 @@ TrySimplifyInst(f: mut Func, id: InstId, opts: OptOptions): WasmIrError!bool {
                         }
                         nc_id := try f.InsertInstBefore(id, IrOp.ConstI64, IrType.I64, NoVals, diff, 0)
                         na: [2]ValId = [base_x, f.insts[Cast[int](nc_id)].result]
-                        try RewriteInstInPlace(f, id, IrOp.I64Add, InstFlagPure, na[..], 0, 0)
+                        try RewriteInstInPlace(f, id, IrOp.I64Add, InstFlagPure, &na, 0, 0)
                         return true
                     }
                 }
@@ -602,7 +602,7 @@ TrySimplifyInst(f: mut Func, id: InstId, opts: OptOptions): WasmIrError!bool {
                 f.RemoveInst(id)
                 return true }
             na: [2]ValId = [a1, a0]
-            try RewriteInstInPlace(f, id, IrOp.I64Mul, InstFlagPure, na[..], 0, 0)
+            try RewriteInstInPlace(f, id, IrOp.I64Mul, InstFlagPure, &na, 0, 0)
             return true
         }
         if c1 := TryConstI64(&*f, a1) {
@@ -616,12 +616,12 @@ TrySimplifyInst(f: mut Func, id: InstId, opts: OptOptions): WasmIrError!bool {
                     sh := Trunc[u64](math.TrailingZeros64(c1))
                     sc_id := try f.InsertInstBefore(id, IrOp.ConstI64, IrType.I64, NoVals, sh, 0)
                     na: [2]ValId = [a0, f.insts[Cast[int](sc_id)].result]
-                    try RewriteInstInPlace(f, id, IrOp.I64Shl, InstFlagPure, na[..], 0, 0)
+                    try RewriteInstInPlace(f, id, IrOp.I64Shl, InstFlagPure, &na, 0, 0)
                     return true
                 }
                 if c1 == 3 || c1 == 5 || c1 == 9 {
                     na: [2]ValId = [a0, a0]
-                    try RewriteInstInPlace(f, id, IrOp.I64LeaScale, InstFlagPure, na[..], 0, Trunc[u32](c1 - 1))
+                    try RewriteInstInPlace(f, id, IrOp.I64LeaScale, InstFlagPure, &na, 0, Trunc[u32](c1 - 1))
                     return true
                 }
             }
@@ -637,7 +637,7 @@ TrySimplifyInst(f: mut Func, id: InstId, opts: OptOptions): WasmIrError!bool {
                 sh := Trunc[u64](math.TrailingZeros64(d))
                 sc_id := try f.InsertInstBefore(id, IrOp.ConstI64, IrType.I64, NoVals, sh, 0)
                 na: [2]ValId = [a0, f.insts[Cast[int](sc_id)].result]
-                try RewriteInstInPlace(f, id, IrOp.I64ShrU, InstFlagPure, na[..], 0, 0)
+                try RewriteInstInPlace(f, id, IrOp.I64ShrU, InstFlagPure, &na, 0, 0)
                 return true
             }
         }
@@ -650,7 +650,7 @@ TrySimplifyInst(f: mut Func, id: InstId, opts: OptOptions): WasmIrError!bool {
             if d > 1 && opts.enable_strength_red && (d & (d -% 1)) == 0 {
                 mc_id := try f.InsertInstBefore(id, IrOp.ConstI64, IrType.I64, NoVals, d - 1, 0)
                 na: [2]ValId = [a0, f.insts[Cast[int](mc_id)].result]
-                try RewriteInstInPlace(f, id, IrOp.I64And, InstFlagPure, na[..], 0, 0)
+                try RewriteInstInPlace(f, id, IrOp.I64And, InstFlagPure, &na, 0, 0)
                 return true
             }
         }
@@ -675,7 +675,7 @@ TrySimplifyInst(f: mut Func, id: InstId, opts: OptOptions): WasmIrError!bool {
                 return true }
             if TryConstI64(&*f, a1).IsNone() {
                 na: [2]ValId = [a1, a0]
-                try RewriteInstInPlace(f, id, IrOp.I64And, InstFlagPure, na[..], 0, 0)
+                try RewriteInstInPlace(f, id, IrOp.I64And, InstFlagPure, &na, 0, 0)
                 return true
             }
         }
@@ -705,7 +705,7 @@ TrySimplifyInst(f: mut Func, id: InstId, opts: OptOptions): WasmIrError!bool {
                 return true }
             if TryConstI64(&*f, a1).IsNone() {
                 na: [2]ValId = [a1, a0]
-                try RewriteInstInPlace(f, id, IrOp.I64Or, InstFlagPure, na[..], 0, 0)
+                try RewriteInstInPlace(f, id, IrOp.I64Or, InstFlagPure, &na, 0, 0)
                 return true
             }
         }
@@ -730,7 +730,7 @@ TrySimplifyInst(f: mut Func, id: InstId, opts: OptOptions): WasmIrError!bool {
                 return true }
             if TryConstI64(&*f, a1).IsNone() {
                 na: [2]ValId = [a1, a0]
-                try RewriteInstInPlace(f, id, IrOp.I64Xor, InstFlagPure, na[..], 0, 0)
+                try RewriteInstInPlace(f, id, IrOp.I64Xor, InstFlagPure, &na, 0, 0)
                 return true
             }
         }
@@ -801,7 +801,7 @@ TryFoldBitNotToAndn(f: mut Func, id: InstId, a0: ValId, a1: ValId, is_i64: bool)
         }
         if base_x != NoVal {
             na: [2]ValId = [base_x, ov]
-            try RewriteInstInPlace(f, id, andn_op, InstFlagPure, na[..], 0, 0)
+            try RewriteInstInPlace(f, id, andn_op, InstFlagPure, &na, 0, 0)
             return true
         }
     }
@@ -845,7 +845,7 @@ TryFoldShiftPairToRotr32(f: mut Func, id: InstId, a0: ValId, a1: ValId): WasmIrE
         return false
     }
     na: [2]ValId = [rx, rc]
-    try RewriteInstInPlace(f, id, IrOp.I32Rotr, InstFlagPure, na[..], 0, 0)
+    try RewriteInstInPlace(f, id, IrOp.I32Rotr, InstFlagPure, &na, 0, 0)
     return true
 }
 
@@ -886,7 +886,7 @@ TryFoldShiftPairToRotr64(f: mut Func, id: InstId, a0: ValId, a1: ValId): WasmIrE
         return false
     }
     na: [2]ValId = [rx, rc]
-    try RewriteInstInPlace(f, id, IrOp.I64Rotr, InstFlagPure, na[..], 0, 0)
+    try RewriteInstInPlace(f, id, IrOp.I64Rotr, InstFlagPure, &na, 0, 0)
     return true
 }
 
@@ -926,10 +926,10 @@ TryFoldMemAddr(
                 new_off := cur_off + u64(c)
                 if is_store {
                     na: [3]ValId = [mem_base, base_idx, store_val]
-                    try RewriteInstInPlace(f, id, cur_op, cur_flags, na[..], new_off, cur_imm2)
+                    try RewriteInstInPlace(f, id, cur_op, cur_flags, &na, new_off, cur_imm2)
                 } else {
                     na: [2]ValId = [mem_base, base_idx]
-                    try RewriteInstInPlace(f, id, cur_op, cur_flags, na[..], new_off, cur_imm2)
+                    try RewriteInstInPlace(f, id, cur_op, cur_flags, &na, new_off, cur_imm2)
                 }
                 return true
             }
@@ -949,10 +949,10 @@ TryFoldMemAddr(
                     new_imm2 := PackIndexedImm2(mem_idx, align, sh, indexed_kind)
                     if is_store {
                         na: [3]ValId = [mem_base, base_idx, store_val]
-                        try RewriteInstInPlace(f, id, IrOp.StoreIndexed, cur_flags, na[..], cur_off, new_imm2)
+                        try RewriteInstInPlace(f, id, IrOp.StoreIndexed, cur_flags, &na, cur_off, new_imm2)
                     } else {
                         na: [2]ValId = [mem_base, base_idx]
-                        try RewriteInstInPlace(f, id, IrOp.LoadIndexed, cur_flags, na[..], cur_off, new_imm2)
+                        try RewriteInstInPlace(f, id, IrOp.LoadIndexed, cur_flags, &na, cur_off, new_imm2)
                     }
                     return true
                 }

@@ -49,26 +49,26 @@ test "L5-07 J5 row: constants of J5's kinds pass; a reference word, a stray NaN 
     a := &arena
     refs: [1]u32 = [7]
     // The kinds J5 admits: int32 and double words, specials, raw words, a listed public cage index.
-    Assert(!(try LowConstFires(a, helios_ir.Op.ConstTagged, helios_ir.Rep.Tagged, word.BoxInt32(-5), refs[..])))
-    Assert(!(try LowConstFires(a, helios_ir.Op.ConstTagged, helios_ir.Rep.Tagged, word.Box(2.5), refs[..])))
-    Assert(!(try LowConstFires(a, helios_ir.Op.ConstTagged, helios_ir.Rep.Tagged, word.CanonicalNaN, refs[..])))
-    Assert(!(try LowConstFires(a, helios_ir.Op.ConstTagged, helios_ir.Rep.Tagged, word.Hole, refs[..])))
-    Assert(!(try LowConstFires(a, helios_ir.Op.ConstWord64, helios_ir.Rep.Word64, 0xDEAD_BEEF, refs[..])))
-    Assert(!(try LowConstFires(a, helios_ir.Op.ConstFloat64, helios_ir.Rep.Float64, word.CanonicalNaN, refs[..])))
-    // The positive canonical NaN produced by constant folding, and the Fallback word a runtime call's
-    // result is compared with.
-    Assert(!(try LowConstFires(a, helios_ir.Op.ConstFloat64, helios_ir.Rep.Float64, word.CanonicalPosNaN, refs[..])))
-    Assert(!(try LowConstFires(a, helios_ir.Op.ConstTagged, helios_ir.Rep.Tagged, helios.LowFallbackWord, refs[..])))
-    Assert(!(try LowConstFires(a, helios_ir.Op.ConstIndex32, helios_ir.Rep.Index32, 7, refs[..])))
+    Assert(!(try LowConstFires(a, helios_ir.Op.ConstTagged, helios_ir.Rep.Tagged, word.BoxInt32(-5), &refs)))
+    Assert(!(try LowConstFires(a, helios_ir.Op.ConstTagged, helios_ir.Rep.Tagged, word.Box(2.5), &refs)))
+    Assert(!(try LowConstFires(a, helios_ir.Op.ConstTagged, helios_ir.Rep.Tagged, word.CanonicalNaN, &refs)))
+    Assert(!(try LowConstFires(a, helios_ir.Op.ConstTagged, helios_ir.Rep.Tagged, word.Hole, &refs)))
+    Assert(!(try LowConstFires(a, helios_ir.Op.ConstWord64, helios_ir.Rep.Word64, 0xDEAD_BEEF, &refs)))
+    Assert(!(try LowConstFires(a, helios_ir.Op.ConstFloat64, helios_ir.Rep.Float64, word.CanonicalNaN, &refs)))
+    // V1's other canonical NaN, which the constant folder makes (review R7), and the Fallback word a runtime call's
+    // result is compared with (review R1).
+    Assert(!(try LowConstFires(a, helios_ir.Op.ConstFloat64, helios_ir.Rep.Float64, word.CanonicalPosNaN, &refs)))
+    Assert(!(try LowConstFires(a, helios_ir.Op.ConstTagged, helios_ir.Rep.Tagged, helios.LowFallbackWord, &refs)))
+    Assert(!(try LowConstFires(a, helios_ir.Op.ConstIndex32, helios_ir.Rep.Index32, 7, &refs)))
     // Seeded violations: an object reference word, a sentinel, a non-canonical NaN (as a tagged and a raw double),
     // a cage index not listed, a listed index whose cell is private.
-    Assert(try LowConstFires(a, helios_ir.Op.ConstTagged, helios_ir.Rep.Tagged, word.EncodeObjectUnchecked(7), refs[..]))
-    Assert(try LowConstFires(a, helios_ir.Op.ConstTagged, helios_ir.Rep.Tagged, word.Exc, refs[..]))
-    Assert(try LowConstFires(a, helios_ir.Op.ConstTagged, helios_ir.Rep.Tagged, 0x7FF0_0000_0000_0001, refs[..]))
-    Assert(try LowConstFires(a, helios_ir.Op.ConstFloat64, helios_ir.Rep.Float64, 0x7FF8_0000_0000_0001, refs[..]))
-    Assert(try LowConstFires(a, helios_ir.Op.ConstIndex32, helios_ir.Rep.Index32, 8, refs[..]))
+    Assert(try LowConstFires(a, helios_ir.Op.ConstTagged, helios_ir.Rep.Tagged, word.EncodeObjectUnchecked(7), &refs))
+    Assert(try LowConstFires(a, helios_ir.Op.ConstTagged, helios_ir.Rep.Tagged, word.Exc, &refs))
+    Assert(try LowConstFires(a, helios_ir.Op.ConstTagged, helios_ir.Rep.Tagged, 0x7FF0_0000_0000_0001, &refs))
+    Assert(try LowConstFires(a, helios_ir.Op.ConstFloat64, helios_ir.Rep.Float64, 0x7FF8_0000_0000_0001, &refs))
+    Assert(try LowConstFires(a, helios_ir.Op.ConstIndex32, helios_ir.Rep.Index32, 8, &refs))
     private: [1]u32 = [9]
-    Assert(try LowConstFires(a, helios_ir.Op.ConstIndex32, helios_ir.Rep.Index32, 9, private[..]))
+    Assert(try LowConstFires(a, helios_ir.Op.ConstIndex32, helios_ir.Rep.Index32, 9, &private))
 }
 
 test "L5-07 J5 row: the Fallback word is only ever compared; returned, or named by a frame state, it fails" (sys: &System) {
@@ -82,7 +82,7 @@ test "L5-07 J5 row: the Fallback word is only ever compared; returned, or named 
     b := try g.AddBlock()
     fb := try g.AddImm(b, helios_ir.Op.ConstTagged, helios_ir.Rep.Tagged, helios.LowFallbackWord, helios_ir.NoInputs)
     u := try g.AddImm(b, helios_ir.Op.ConstTagged, helios_ir.Rep.Tagged, word.Undefined, helios_ir.NoInputs)
-    _ = try g.Add(b, helios_ir.Op.TaggedEq, helios_ir.Rep.Bit, [u, fb][..])
+    _ = try g.Add(b, helios_ir.Op.TaggedEq, helios_ir.Rep.Bit, &[u, fb])
     r := try g.SetReturn(b, u)
     Assert(CheckLowConsts(&g, no_refs[0..0], &pub).IsNone())
     // Seeded: the word returned as the function's value.
@@ -93,7 +93,7 @@ test "L5-07 J5 row: the Fallback word is only ever compared; returned, or named 
     try g.SetInput(r, 0, u)
     // The four header values, then register 1.
     vals := [u, u, u, u, fb]
-    _ = try g.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, vals[..])
+    _ = try g.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, &vals)
     f2 := CheckLowConsts(&g, no_refs[0..0], &pub) else { fail layout.CompileError.Internal() }
     Assert(f2.row == LowRow.Consts && f2.node == fb)
 }
@@ -119,12 +119,16 @@ impl helios.LowSource for LowHostSrc {
         return false
     }
 
+    NativeBase(&self): u32 {
+        return helios.LowNoOrdinal
+    }
+
     HostFast(&self, target: u32): ?helios.LowHostFast {
-        return if target == 77 { some(helios.LowHostFast(entry: 5, arity: 2, flags: self.flags, values: true)) } else { none }
+        return if target == 77 { some(helios.LowHostFast(entry: 5, arity: 2, flags: self.flags, values: true, arg_guards: 0)) } else { none }
     }
 
     HostEntry(&self, entry: u32): ?helios.LowHostFast {
-        return if entry == 5 { some(helios.LowHostFast(entry: 5, arity: 2, flags: self.flags, values: true)) } else { none }
+        return if entry == 5 { some(helios.LowHostFast(entry: 5, arity: 2, flags: self.flags, values: true, arg_guards: 0)) } else { none }
     }
 
     RayPropSite(&self, fn_index: u32, pc: u32, key_atom: u32): ?ic.PropIcSite {
@@ -190,10 +194,26 @@ impl helios.LowSource for LowHostSrc {
         return false
     }
 
+    IsArrayBufferShape(&self, shape_id: u32): bool {
+        _ = shape_id
+        return false
+    }
+
+    ClosureDesc(&self, child_fn_index: u32): ?helios.LowClosureDesc from self {
+        _ = child_fn_index
+        return none
+    }
+
     AddInlineProtoCell(&self, shape_id: u32, key_atom: u32): u32 {
         _ = shape_id
         _ = key_atom
         return helios.BuildNoCell
+    }
+
+    WasmInlineSite(&self, fn_index: u32, pc: u32): ?helios.LowWasmInlineBody {
+        _ = fn_index
+        _ = pc
+        return none
     }
 }
 
@@ -232,7 +252,7 @@ LowRecordAdd(s: mut sem.Sem) {
     xb := s.GuardBigInt(cb, x)
     yb := s.GuardBigInt(cb, y)
     args := [xb, yb]
-    s.Return(cb, s.CallRuntime(cb, "BigIntAdd", args[..]))
+    s.Return(cb, s.CallRuntime(cb, "BigIntAdd", &args))
     s.Otherwise("GenericAdd")
 }
 
@@ -242,9 +262,9 @@ LowEmitAddCall(a: &Arena, cb: mut lumen.CodeBuilder, types: u32): layout.Compile
     cb.SetRegisters(3, 3)
     s0 := cb.AllocSlot(sem.SlotKind.Arith) else { fail layout.CompileError.Internal() }
     s1 := cb.AllocSlot(sem.SlotKind.Call) else { fail layout.CompileError.Internal() }
-    _ = cb.Emit(ops.Op.Add, [lumen.OpReg(3), lumen.OpReg(1), lumen.OpReg(2), lumen.OpSlot(s0)][..]) else { fail layout.CompileError.Internal() }
-    _ = cb.Emit(ops.Op.Call, [lumen.OpReg(4), lumen.OpReg(1), lumen.OpReg(2), lumen.OpRegRun(3, 2), lumen.OpSlot(s1)][..]) else { fail layout.CompileError.Internal() }
-    _ = cb.Emit(ops.Op.Return, [lumen.OpReg(4)][..]) else { fail layout.CompileError.Internal() }
+    _ = cb.Emit(ops.Op.Add, &[lumen.OpReg(3), lumen.OpReg(1), lumen.OpReg(2), lumen.OpSlot(s0)]) else { fail layout.CompileError.Internal() }
+    _ = cb.Emit(ops.Op.Call, &[lumen.OpReg(4), lumen.OpReg(1), lumen.OpReg(2), lumen.OpRegRun(3, 2), lumen.OpSlot(s1)]) else { fail layout.CompileError.Internal() }
+    _ = cb.Emit(ops.Op.Return, &[lumen.OpReg(4)]) else { fail layout.CompileError.Internal() }
     var p := a.Slice[helios.SiteProfile](2) else { fail layout.CompileError.Internal() }
     p[0] = helios.BuildEmptyProfile()
     p[0].types = types
@@ -329,16 +349,16 @@ LowRecordIc(s: mut sem.Sem) {
     _ = s.Slot(sem.SlotKind.KeyedProp)
     c := s.IcCase("own-slot", sem.FbMono)
     obj := s.GuardObject(c, o)
-    shape := s.Param(c, s.Attach(c, sem.AttachOp.ShapeOf, [obj][..]))
-    off := s.Param(c, s.Attach(c, sem.AttachOp.SlotOffset, [obj][..]))
+    shape := s.Param(c, s.Attach(c, sem.AttachOp.ShapeOf, &[obj]))
+    off := s.Param(c, s.Attach(c, sem.AttachOp.SlotOffset, &[obj]))
     _ = s.GuardShape(c, obj, shape)
     s.Return(c, s.LoadSlot(c, obj, off))
     cb := s.IcCase("brand-slot", sem.FbMono)
     bobj := s.GuardObject(cb, o)
     bshape := s.LoadShape(cb, bobj)
-    lo := s.Param(cb, s.Attach(cb, sem.AttachOp.ShapeOf, [bobj][..]))
-    hi := s.Param(cb, s.Attach(cb, sem.AttachOp.ShapeOf, [bobj][..]))
-    moff := s.Param(cb, s.Attach(cb, sem.AttachOp.SlotOffset, [bobj][..]))
+    lo := s.Param(cb, s.Attach(cb, sem.AttachOp.ShapeOf, &[bobj]))
+    hi := s.Param(cb, s.Attach(cb, sem.AttachOp.ShapeOf, &[bobj]))
+    moff := s.Param(cb, s.Attach(cb, sem.AttachOp.SlotOffset, &[bobj]))
     _ = s.GuardBrandRange(cb, bshape, lo, hi)
     s.Return(cb, s.LoadMember(cb, bobj, moff))
     s.Otherwise("GenericGetKeyed")
@@ -376,8 +396,8 @@ test "L5-07 rows: a transpiled chain (three shape stubs behind one receiver test
         var cb := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 2)
         cb.SetRegisters(1, 1)
         s0 := cb.AllocSlot(sem.SlotKind.KeyedProp) else { fail layout.CompileError.Internal() }
-        _ = cb.Emit(ops.Op.GetKeyed, [lumen.OpReg(3), lumen.OpReg(1), lumen.OpReg(2), lumen.OpSlot(s0)][..]) else { fail layout.CompileError.Internal() }
-        _ = cb.Emit(ops.Op.Return, [lumen.OpReg(3)][..]) else { fail layout.CompileError.Internal() }
+        _ = cb.Emit(ops.Op.GetKeyed, &[lumen.OpReg(3), lumen.OpReg(1), lumen.OpReg(2), lumen.OpSlot(s0)]) else { fail layout.CompileError.Internal() }
+        _ = cb.Emit(ops.Op.Return, &[lumen.OpReg(3)]) else { fail layout.CompileError.Internal() }
         rec := cb.Build() else { fail layout.CompileError.Internal() }
         var profs := a.Slice[helios.SiteProfile](1) else { fail layout.CompileError.Internal() }
         profs[0] = helios.BuildEmptyProfile()
@@ -420,9 +440,9 @@ test "L5-07 rows: a lowered conditional jump passes the SSA rows, CT4.1, J23 and
     cb.SetRegisters(0, 0)
     l := cb.NewLabel() else { fail layout.CompileError.Internal() }
     _ = cb.EmitCondJump(ops.Op.JmpTrue, 1, l) else { fail layout.CompileError.Internal() }
-    _ = cb.Emit(ops.Op.Return, [lumen.OpReg(2)][..]) else { fail layout.CompileError.Internal() }
+    _ = cb.Emit(ops.Op.Return, &[lumen.OpReg(2)]) else { fail layout.CompileError.Internal() }
     cb.BindLabel(l) else { fail layout.CompileError.Internal() }
-    _ = cb.Emit(ops.Op.Return, [lumen.OpReg(1)][..]) else { fail layout.CompileError.Internal() }
+    _ = cb.Emit(ops.Op.Return, &[lumen.OpReg(1)]) else { fail layout.CompileError.Internal() }
     rec := cb.Build() else { fail layout.CompileError.Internal() }
     var profs := a.Slice[helios.SiteProfile](0) else { fail layout.CompileError.Internal() }
     var g := helios_ir.Graph.New(a)

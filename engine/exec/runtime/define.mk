@@ -1,3 +1,4 @@
+import oct_heap.cage
 // Why: ECMA-262 [[DefineOwnProperty]] must validate and apply descriptor updates across
 // fast shape slots, dictionary properties, elements, arrays, strings, and arguments.
 // What: DefineOwnProperty.
@@ -286,7 +287,7 @@ DefineNamed(env: mut Env, o: &ObjView, k: prop.PropKey, desc: &PropertyDescripto
         if o.rec.instance_type == cell.InstanceFunction && k.word == AtomWord(env.names.prototype) && IsLazyPrototype(env.s.Cells(), o.obj, &o.rec) {
             if !desc.Has(DescValue) || (cur.attrs & shape.AttrWritable) == 0 {
                 init: [4]word.Value = [word.EncodeObjectUnchecked(o.obj), desc.value, desc.get, desc.set]
-                temps := ReserveTopWith(env, init[..]) else {
+                temps := ReserveTopWith(env, &init) else {
                     fail OutOfMemory
                 }
                 defer Release(env, temps)
@@ -320,8 +321,14 @@ DefineNamed(env: mut Env, o: &ObjView, k: prop.PropKey, desc: &PropertyDescripto
         }
     }
     if (o.rec.flags & shape.ShapeFlagIsPrototype) != 0 {
-        if h2.ShapeId(o.obj) != o.shape_id || (o.rec.flags & shape.ShapeFlagDictionary) != 0 {
+        if h2.ShapeId(o.obj) != o.shape_id || (o.rec.flags & shape.ShapeFlagDictionary) != 0 || (p.attrs & shape.AttrAccessor) != 0 {
             _ = env.realm.InvalidateProtoChain(1)
+        }
+    } else if (p.attrs & shape.AttrAccessor) != 0 {
+        if hdr := h2.PrototypeHeader(o.obj) {
+            if (hdr.gc & (cage.GcPinned | cage.GcPublic)) != 0 {
+                _ = env.realm.InvalidateProtoChain(1)
+            }
         }
     }
     return word.True
@@ -466,7 +473,7 @@ DefineArrayLength(env: mut Env, o: &ObjView, desc: &PropertyDescriptor): vm.Erro
     // ? ToNumber(Desc.[[Value]]). 5. If SameValueZero(newLen, numberLen) is false, throw a RangeError exception.
     n := LengthNumber(desc.value) else {
         init_arr := [word.EncodeObjectUnchecked(o.obj), desc.value]
-        t := ReserveTopWith(env, init_arr[..]) else {
+        t := ReserveTopWith(env, &init_arr) else {
             return word.Exc
         }
         defer Release(env, t)

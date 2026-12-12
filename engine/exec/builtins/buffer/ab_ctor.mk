@@ -63,7 +63,7 @@ export AllocWithProto(
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else {
         _ = runtime.InternalIn(env)
         return false
     }
@@ -71,15 +71,24 @@ export AllocWithProto(
     return true
 }
 
-/// Zero-initializes slots `0..len_words` of fresh `LayoutInt32Store` `sv`.
+/// Bytes of zeros `ZeroStoreWords` copies per checked bulk write.
+const ZeroFillChunkBytes: int = 4096
+/// The zero source of `ZeroStoreWords` (read-only data).
+const ZeroFillChunk: [ZeroFillChunkBytes]u8 = [0; ZeroFillChunkBytes]
+
+/// Zero-initializes slots `0..len_words` of fresh `LayoutInt32Store` `sv` (unpublished, AL1) with one HV4-checked
+/// `CellWriteBytes` copy per `ZeroFillChunkBytes` chunk instead of one checked store per word.
 ZeroStoreWords(env: &runtime.Env, sv: &elements.StoreView, len_words: u32): bool {
-    var wi: u32 = 0
-    for wi < len_words {
-        off := elements.StoreHeaderBytes +% (u64(wi) << 2)
-        if !env.s.bt.CellStoreRef32(env.s.c, sv.idx, sv.size, off, 0) {
+    total := u64(len_words) << 2
+    chunk := Cast[u64](ZeroFillChunkBytes)
+    var off: u64 = 0
+    for off < total {
+        n := if total -% off < chunk { total -% off } else { chunk }
+        at := elements.StoreHeaderBytes +% off
+        if !env.s.bt.CellWriteBytes(env.s.c, sv.idx, sv.size, at, ZeroFillChunk[0..Cast[int](n)]) {
             return false
         }
-        wi = wi +% 1
+        off = off +% n
     }
     return true
 }
@@ -91,7 +100,7 @@ export GetArrayBufferMaxByteLengthOption(env: mut runtime.Env, options: word.Val
     if !word.IsObject(options) {
         return some((has: false, max: 0))
     }
-    t := runtime.ReserveTopWith(env, [options][..]) else {
+    t := runtime.ReserveTopWith(env, &[options]) else {
         return none
     }
     defer runtime.Release(env, t)
@@ -141,7 +150,7 @@ export AllocateArrayBuffer(
     }
     t.Store(mut *env.vs, proto_slot, proto)
     if !AllocWithProto(env, t, out_slot, proto_slot, cell.InstanceArrayBuffer, 2, realm.IntrinsicId.ArrayBufferProto) {
-        return word.Exc
+        return runtime.FailSentinel(&*env)
     }
     // 4-8. Initialize [[ArrayBufferByteLength]], [[ArrayBufferMaxByteLength]], OffBufferExt = 0, and zeroed [[ArrayBufferData]].
     meta := PackBufferMeta(byte_len, effective_max, false, has_max)
@@ -153,13 +162,13 @@ export AllocateArrayBuffer(
         cap_words := BufferStoreWords(effective_max)
         len_words := BufferStoreWords(byte_len)
         sv := AllocBufferStore(env, cap_words, len_words) else {
-            return word.Exc
+            return runtime.FailSentinel(&*env)
         }
         if !ZeroStoreWords(&*env, &sv, len_words) {
             return runtime.InternalIn(env)
         }
         if !LinkBufferStore(env, t, out_slot, &sv) {
-            return word.Exc
+            return runtime.FailSentinel(&*env)
         }
     }
     // 9. Return obj.
@@ -167,9 +176,34 @@ export AllocateArrayBuffer(
 }
 
 /// Allocates the `LayoutInt32Store` backing cell of `cap_words` capacity and `len_words` initial length.
+/// Under a hard Halo `memory_limit`, runs a synchronous full GC and retries once before terminating cleanly.
 AllocBufferStore(env: mut runtime.Env, cap_words: u32, len_words: u32): ?elements.StoreView {
+    env.s.chunks.SetSyncRetryArmed(true)
     var h := runtime.HeapOf(mut *env.s)
     sv := elements.NewLatticeStore(mut h, elements.KindPackedInt32, cap_words, len_words, 0) else err {
+        env.s.chunks.SetSyncRetryArmed(false)
+        if !env.s.chunks.OomTriggered() && env.s.chunks.GcRetryRequested() {
+            runtime.ForceFullGcForMemoryLimit(env)
+            var h2 := runtime.HeapOf(mut *env.s)
+            sv_retry := elements.NewLatticeStore(mut h2, elements.KindPackedInt32, cap_words, len_words, 0) else err2 {
+                if runtime.HeapLost(&*env) {
+                    return none
+                }
+                match err2 {
+                    vm.RangeError {
+                        _ = runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "ArrayBuffer allocation failed")
+                    }
+                    _ {
+                        _ = runtime.InternalIn(env)
+                    }
+                }
+                return none
+            }
+            return some(sv_retry)
+        }
+        if runtime.HeapLost(&*env) {
+            return none
+        }
         match err {
             vm.RangeError {
                 _ = runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "ArrayBuffer allocation failed")
@@ -180,6 +214,7 @@ AllocBufferStore(env: mut runtime.Env, cap_words: u32, len_words: u32): ?element
         }
         return none
     }
+    env.s.chunks.SetSyncRetryArmed(false)
     return some(sv)
 }
 

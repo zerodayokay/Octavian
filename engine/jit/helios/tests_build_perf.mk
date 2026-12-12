@@ -26,28 +26,28 @@ BldEmitBig(cb: mut lumen.CodeBuilder, n: int): lumen.LumenError!void {
     t1 := try cb.NewLabel()
     h := try cb.NewLabel()
     try cb.AddHandler(t0, t1, h, lumen.HandlerKind.Catch)
-    _ = try cb.Emit(ops.Op.LdInt, [lumen.OpReg(2), lumen.OpImm(0)][..])
+    _ = try cb.Emit(ops.Op.LdInt, &[lumen.OpReg(2), lumen.OpImm(0)])
     try cb.BindLabel(l1)
-    _ = try cb.Emit(ops.Op.Lt, [lumen.OpReg(3), lumen.OpReg(2), lumen.OpReg(1), lumen.OpSlot(c)][..])
+    _ = try cb.Emit(ops.Op.Lt, &[lumen.OpReg(3), lumen.OpReg(2), lumen.OpReg(1), lumen.OpSlot(c)])
     _ = try cb.EmitCondJump(ops.Op.JmpFalse, 3, x1)
-    _ = try cb.Emit(ops.Op.LdInt, [lumen.OpReg(4), lumen.OpImm(0)][..])
+    _ = try cb.Emit(ops.Op.LdInt, &[lumen.OpReg(4), lumen.OpImm(0)])
     try cb.BindLabel(l2)
-    _ = try cb.Emit(ops.Op.Lt, [lumen.OpReg(3), lumen.OpReg(4), lumen.OpReg(1), lumen.OpSlot(c)][..])
+    _ = try cb.Emit(ops.Op.Lt, &[lumen.OpReg(3), lumen.OpReg(4), lumen.OpReg(1), lumen.OpSlot(c)])
     _ = try cb.EmitCondJump(ops.Op.JmpFalse, 3, x2)
     try cb.BindLabel(t0)
     for _ in 0..n {
-        _ = try cb.Emit(ops.Op.AddImm, [lumen.OpReg(5), lumen.OpReg(5), lumen.OpImm(1), lumen.OpSlot(s)][..])
+        _ = try cb.Emit(ops.Op.AddImm, &[lumen.OpReg(5), lumen.OpReg(5), lumen.OpImm(1), lumen.OpSlot(s)])
     }
     try cb.BindLabel(t1)
-    _ = try cb.Emit(ops.Op.AddImm, [lumen.OpReg(4), lumen.OpReg(4), lumen.OpImm(1), lumen.OpSlot(s)][..])
+    _ = try cb.Emit(ops.Op.AddImm, &[lumen.OpReg(4), lumen.OpReg(4), lumen.OpImm(1), lumen.OpSlot(s)])
     _ = try cb.EmitLoop(l2, l)
     try cb.BindLabel(x2)
-    _ = try cb.Emit(ops.Op.AddImm, [lumen.OpReg(2), lumen.OpReg(2), lumen.OpImm(1), lumen.OpSlot(s)][..])
+    _ = try cb.Emit(ops.Op.AddImm, &[lumen.OpReg(2), lumen.OpReg(2), lumen.OpImm(1), lumen.OpSlot(s)])
     _ = try cb.EmitLoop(l1, l)
     try cb.BindLabel(x1)
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(2)][..])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(2)])
     try cb.BindLabel(h)
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(5)][..])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(5)])
 }
 
 test "L5-04 cost: on 1,000 bytecodes, one frame state per bytecode at most and liveness in loop depth + 2 sweeps" (sys: &System) {
@@ -85,7 +85,7 @@ const BldBenchBuffer: int = 1024 * 1024
 BldBenchBuild(n: int) {
     var buf: [BldBenchBuffer]u8 = [0; BldBenchBuffer]
     for _ in 0..n {
-        f := mem.Fixed.New(mut buf[..])
+        f := mem.Fixed.New(mut buf)
         var a := Arena.NewIn(f.Alloc()) else { return }
         built := BldBenchOnce(&a)
         // INVARIANT BB1: the buffer holds one build; a failed build would time less than it claims.

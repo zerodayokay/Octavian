@@ -173,8 +173,8 @@ RelocateFirstHeliosBundle(a: &Arena, bundle: &FirstHeliosBundle, artifact: &heli
         fail layout.CompileError.Verify()
     }
     var helios_maps: [FirstHeliosMapWords]u32 = [0; FirstHeliosMapWords]
-    (mut helios_maps[..]).CopyFrom(map_words)
-    smaps := stack.StackMaps.Of(helios_maps[..])
+    (mut helios_maps).CopyFrom(map_words)
+    smaps := stack.StackMaps.Of(&helios_maps)
     if smaps.Count() != 4 {
         fail layout.CompileError.Verify()
     }
@@ -256,10 +256,10 @@ RelocateFirstHeliosBundle(a: &Arena, bundle: &FirstHeliosBundle, artifact: &heli
 
     ray_bytes := mut staging[prefix..prefix + adp.ray.end]
     ray_bytes.CopyFrom(a_img.code[..adp.ray.end])
-    try masm_x64.Relocate(ray_bytes, ray_start, a_img.relocs[..5], ray_targets[..], &reach)
+    try masm_x64.Relocate(ray_bytes, ray_start, a_img.relocs[..5], &ray_targets, &reach)
     ray_desc := masm.Descriptor(layout.FrameKindStub, bundle.ray_slot.Index()) else { fail layout.CompileError.Verify() }
     if InstReadU32(ray_bytes[int(a_img.relocs[0].at)..]) != ray_desc ||
-        !FirstGlintRelocated(ray_bytes[..], ray_start, a_img.relocs[..5], ray_targets[..]) {
+        !FirstGlintRelocated(ray_bytes[..], ray_start, a_img.relocs[..5], &ray_targets) {
         fail layout.CompileError.Verify()
     }
     (mut staging[page + prefix..page + prefix + adp.entry_end - adp.entry_start]).CopyFrom(a_img.code[adp.entry_start..adp.entry_end])
@@ -271,9 +271,9 @@ RelocateFirstHeliosBundle(a: &Arena, bundle: &FirstHeliosBundle, artifact: &heli
         adp.ray.end, adp.ray.primary, adp.ray.cold) else { fail layout.CompileError.Verify() }
     entry_unwind := FirstUnwindEntry(region_len, Trunc[u32](entry_start -% region),
         adp.entry_end - adp.entry_start, adp.entry) else { fail layout.CompileError.Verify() }
-    (mut staging[..prefix]).CopyFrom(ray_unwind.prefix[..])
-    (mut staging[page..page + prefix]).CopyFrom(entry_unwind.prefix[..])
-    (mut staging[2 * page..2 * page + prefix]).CopyFrom(helios_unwind.prefix[..])
+    (mut staging[..prefix]).CopyFrom(&ray_unwind.prefix)
+    (mut staging[page..page + prefix]).CopyFrom(&entry_unwind.prefix)
+    (mut staging[2 * page..2 * page + prefix]).CopyFrom(&helios_unwind.prefix)
     // Scan the entire sealed Helios page (unwind prefix, instructions, alignment pad, and blinded pool) for cleartext leaks.
     if artifact.HasClearConstant(staging[2 * page..3 * page]) {
         fail layout.CompileError.Verify()
@@ -281,10 +281,10 @@ RelocateFirstHeliosBundle(a: &Arena, bundle: &FirstHeliosBundle, artifact: &heli
     rows := mut staging[page - FirstUnwindRowsBytes..page]
     n := UnwRuntimeFunctionBytes
     (mut rows[..n]).CopyFrom(ray_unwind.prefix[..n])
-    (mut rows[n..2 * n]).CopyFrom(ray_cold[..])
+    (mut rows[n..2 * n]).CopyFrom(&ray_cold)
     (mut rows[2 * n..3 * n]).CopyFrom(entry_unwind.prefix[..n])
     (mut rows[3 * n..4 * n]).CopyFrom(helios_unwind.prefix[..n])
-    (mut rows[4 * n..]).CopyFrom(helios_cold[..])
+    (mut rows[4 * n..]).CopyFrom(&helios_cold)
 
     return FirstHeliosRelocatedInfo(
         bytes_len: bytes_len,
@@ -453,8 +453,8 @@ FirstHeliosBundlePlacement.Publish(&self, a: &Arena): layout.CompileError!(code:
     }
     rows_off := page - FirstUnwindRowsBytes
     reservations := [&b.ray_slot, &b.entry_slot, b.owner.target.Input().Reservation()]
-    t.Merge(ranges[..])
-    onerr t.Unmerge(ranges[..])
+    t.Merge(&ranges)
+    onerr t.Unmerge(&ranges)
     snap := vm.CodeMapSnapshot.Of(t.All()) else { fail layout.CompileError.Internal() }
     g.RegisterUnwind(chunk, rows_off, FirstUnwindRowsBytes) else err {
         fail match err {

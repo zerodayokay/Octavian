@@ -71,7 +71,7 @@ RulesTestOwnFires(heap: &Heap, matcher: EgraphMatcher, rules: []RulesRule, fires
             var sub := Arena.New(heap) else { fail EgLimit() }
             defer sub.Free()
             var applied := false
-            if !try RulesOwnFires(&sub, matcher, &tab, ri, consts[..], mut applied) {
+            if !try RulesOwnFires(&sub, matcher, &tab, ri, &consts, mut applied) {
                 return ri
             }
             ran[ri] = ran[ri] || applied
@@ -83,24 +83,24 @@ RulesTestOwnFires(heap: &Heap, matcher: EgraphMatcher, rules: []RulesRule, fires
 /// The reference matcher without the last rule of ir.rules (`mul-pow2`): a matcher with one rule dead.
 RulesRefMatchButLast(eg: mut Egraph, n: EgraphId): layout.CompileError!void {
     last := RulesRules.Len() - 1
-    try RulesRefMatchIn(eg, n, RulesRules[0..last], RulesFires[0..last], RulesTerms[..], RulesExprs[..])
+    try RulesRefMatchIn(eg, n, RulesRules[0..last], RulesFires[0..last], &RulesTerms, &RulesExprs)
 }
 
 test "L7-04 matcher: every rule fires on its own left side whenever its conditions hold" (sys: &System) {
     var ran := sys.arena.Slice[bool](RulesRules.Len()) else { Panic("no arena") }
-    Assert((try RulesTestOwnFires(sys.heap, RulesMatch, RulesRules[..], RulesFires[..], RulesTerms[..], RulesExprs[..], ran)) == -1)
+    Assert((try RulesTestOwnFires(sys.heap, RulesMatch, &RulesRules, &RulesFires, &RulesTerms, &RulesExprs, ran)) == -1)
     for x in ran {
         Assert(x)
     }
     // The reference passes its own check, and a dead rule fails it: mul-pow2 missing is caught (on c = 2, which no
     // other rule rewrites) ...
-    Assert((try RulesTestOwnFires(sys.heap, RulesRefMatch, RulesRules[..], RulesFires[..], RulesTerms[..], RulesExprs[..], ran)) == -1)
+    Assert((try RulesTestOwnFires(sys.heap, RulesRefMatch, &RulesRules, &RulesFires, &RulesTerms, &RulesExprs, ran)) == -1)
     last := RulesRules.Len() - 1
     Assert(RulesRules[last].name == "mul-pow2")
-    Assert((try RulesTestOwnFires(sys.heap, RulesRefMatchButLast, RulesRules[..], RulesFires[..], RulesTerms[..], RulesExprs[..], ran)) == last)
+    Assert((try RulesTestOwnFires(sys.heap, RulesRefMatchButLast, &RulesRules, &RulesFires, &RulesTerms, &RulesExprs, ran)) == last)
     // ... which the sweep's firing check misses: mul-zero and mul-one rewrite mul-pow2's left side for c = 0 and 1.
     var fired := sys.arena.Slice[bool](RulesRules.Len()) else { Panic("no arena") }
-    Assert((try RulesTestSweep(sys.heap, RulesRefMatchButLast, RulesRules[..], RulesTerms[..], fired)).IsNone())
+    Assert((try RulesTestSweep(sys.heap, RulesRefMatchButLast, &RulesRules, &RulesTerms, fired)).IsNone())
     Assert(fired[last])
 }
 
@@ -255,7 +255,7 @@ RulesMakeOnceRef(eg: mut Egraph, op: helios_ir.Op, rep: helios_ir.Rep, imm: u64,
     n := Trunc[u32](before)
     eg.frames[EgraphMaxDepth - 1] = EgFrame(node: n, value: n, count: 0)
     eg.depth = EgraphMaxDepth
-    completed := try RulesRefMatchTracked(eg, n, RulesRules[..], RulesFires[..], RulesTerms[..], RulesExprs[..])
+    completed := try RulesRefMatchTracked(eg, n, &RulesRules, &RulesFires, &RulesTerms, &RulesExprs)
     eg.depth = 0
     eg.nodes[int(n)].result = eg.frames[EgraphMaxDepth - 1].value
     return some((id: n, stopped: !completed))

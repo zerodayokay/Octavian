@@ -24,8 +24,8 @@ WasmBuf.Bytes(mut self, xs: []u8) {
 }
 
 WasmBuf.Header(mut self) {
-    self.Bytes(wasm.WasmMagic[..])
-    self.Bytes(wasm.WasmVersion1[..])
+    self.Bytes(&wasm.WasmMagic)
+    self.Bytes(&wasm.WasmVersion1)
 }
 
 WasmBuf.U32(mut self, val: u32) {
@@ -277,7 +277,7 @@ test "wasm_ir builds and verifies arithmetic, conversions, and saturating truncs
     params: [2]u8 = [0x7F, 0x7F]
     results: [1]u8 = [0x7F]
     no_locs: [1]u8 = [0x00]
-    bytes := BuildTestModule(a, params[..], results[..], no_locs[..], code.out.Items(), false, false, false)
+    bytes := BuildTestModule(a, &params, &results, &no_locs, code.out.Items(), false, false, false)
 
     var m := wasm.ValidateModule(alloc, bytes).Must()
     defer m.Free(alloc)
@@ -334,7 +334,7 @@ test "wasm_ir minimal SSA loop creates params ONLY for modified locals" (sys: &S
     params: [2]u8 = [0x7F, 0x7F]
     results: [1]u8 = [0x7F]
     locs: [3]u8 = [0x01, 0x03, 0x7F]
-    bytes := BuildTestModule(a, params[..], results[..], locs[..], code.out.Items(), false, false, false)
+    bytes := BuildTestModule(a, &params, &results, &locs, code.out.Items(), false, false, false)
 
     var m := wasm.ValidateModule(alloc, bytes).Must()
     defer m.Free(alloc)
@@ -408,7 +408,7 @@ test "wasm_ir multi-value block, if/else, if-without-else, and dead tail skippin
     params: [1]u8 = [0x7F]
     results: [1]u8 = [0x7F]
     no_locs: [1]u8 = [0x00]
-    bytes := BuildTestModule(a, params[..], results[..], no_locs[..], code.out.Items(), false, false, false)
+    bytes := BuildTestModule(a, &params, &results, &no_locs, code.out.Items(), false, false, false)
 
     var m := wasm.ValidateModule(alloc, bytes).Must()
     defer m.Free(alloc)
@@ -461,7 +461,7 @@ test "wasm_ir br_table with multiple blocks and FuncRoot return target" (sys: &S
     params: [1]u8 = [0x7F]
     results: [1]u8 = [0x7F]
     no_locs: [1]u8 = [0x00]
-    bytes := BuildTestModule(a, params[..], results[..], no_locs[..], code.out.Items(), false, false, false)
+    bytes := BuildTestModule(a, &params, &results, &no_locs, code.out.Items(), false, false, false)
 
     var m := wasm.ValidateModule(alloc, bytes).Must()
     defer m.Free(alloc)
@@ -506,7 +506,7 @@ test "wasm_ir memory guarded vs explicit bounds, globals, and tables" (sys: &Sys
     params: [1]u8 = [0x7F]
     results: [1]u8 = [0x7F]
     no_locs: [1]u8 = [0x00]
-    bytes := BuildTestModule(a, params[..], results[..], no_locs[..], code.out.Items(), true, true, true)
+    bytes := BuildTestModule(a, &params, &results, &no_locs, code.out.Items(), true, true, true)
 
     var m := wasm.ValidateModule(alloc, bytes).Must()
     defer m.Free(alloc)
@@ -713,7 +713,7 @@ test "wasm_ir builds and verifies full SIMD128 instruction families" (sys: &Syst
     params: [1]u8 = [0x7F]
     results: [1]u8 = [0x7F]
     locs: [3]u8 = [0x01, 0x01, 0x7B] // 1 local of v128
-    bytes := BuildTestModule(a, params[..], results[..], locs[..], code.out.Items(), true, false, false)
+    bytes := BuildTestModule(a, &params, &results, &locs, code.out.Items(), true, false, false)
 
     var m := wasm.ValidateModule(alloc, bytes).Must()
     defer m.Free(alloc)
@@ -747,7 +747,7 @@ test "wasm_ir verifier rejects malformed IR and BuildFunc is G1 panic-free" (sys
     no_params: [0]u8 = []
     results: [1]u8 = [0x7F]
     no_locs: [1]u8 = [0x00]
-    bytes := BuildTestModule(a, no_params[..], results[..], no_locs[..], code.out.Items(), false, false, false)
+    bytes := BuildTestModule(a, &no_params, &results, &no_locs, code.out.Items(), false, false, false)
     var m := wasm.ValidateModule(alloc, bytes).Must()
     defer m.Free(alloc)
 
@@ -787,11 +787,11 @@ test "wasm_ir verifier rejects malformed IR and BuildFunc is G1 panic-free" (sys
     def_id := bad2.AppendInst(b_then, IrOp.ConstI32, IrType.I32, NoVals, 7, 0).Must()
     def_v := bad2.insts[Cast[int](def_id)].result
     rv1: [1]ValId = [def_v]
-    r1 := bad2.PushArgs(rv1[..]).Must()
+    r1 := bad2.PushArgs(&rv1).Must()
     bad2.blocks[Cast[int](b_then)].term = Term.Return(vals_off: r1.off, vals_len: r1.len)
     // Illegal: `b_else` returns `def_v` defined in sibling `b_then`!
     rv2: [1]ValId = [def_v]
-    r2 := bad2.PushArgs(rv2[..]).Must()
+    r2 := bad2.PushArgs(&rv2).Must()
     bad2.blocks[Cast[int](b_else)].term = Term.Return(vals_off: r2.off, vals_len: r2.len)
     ComputeCfg(a, mut bad2).Must()
     var v2_err := false
@@ -809,10 +809,10 @@ test "wasm_ir verifier rejects malformed IR and BuildFunc is G1 panic-free" (sys
     c32_id := bad3.AppendInst(EntryBlock, IrOp.ConstI32, IrType.I32, NoVals, 2, 0).Must()
     c32 := bad3.insts[Cast[int](c32_id)].result
     add_args: [2]ValId = [c64, c32]
-    add_id := bad3.AppendInst(EntryBlock, IrOp.I32Add, IrType.I32, add_args[..], 0, 0).Must()
+    add_id := bad3.AppendInst(EntryBlock, IrOp.I32Add, IrType.I32, &add_args, 0, 0).Must()
     add_v := bad3.insts[Cast[int](add_id)].result
     rv3: [1]ValId = [add_v]
-    r3 := bad3.PushArgs(rv3[..]).Must()
+    r3 := bad3.PushArgs(&rv3).Must()
     bad3.blocks[0].term = Term.Return(vals_off: r3.off, vals_len: r3.len)
     ComputeCfg(a, mut bad3).Must()
     var v3_err := false

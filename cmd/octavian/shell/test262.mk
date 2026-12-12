@@ -48,7 +48,7 @@ export ParseRequest(a: &Arena, line: str): ?Request from a {
         return none
     }
     defer pa.Free()
-    v := json.Parse(&pa, line) else {
+    v := json.ParseDom(&pa, line) else {
         return none
     }
     idv := v.Get("id") else {
@@ -171,8 +171,8 @@ export ParseRequest(a: &Arena, line: str): ?Request from a {
 }
 
 // Parses optional JSON `"proposals"` (null, comma-separated string, or string array) and validates every name
-// against `FlagProposalNames`.
-ParseRequestProposals(a: &Arena, v: &json.Value): ?str from a {
+// against `FlagProposalNames` (`L8-30`).
+ParseRequestProposals(a: &Arena, v: &json.DomValue): ?str from a {
     return match v {
         .Null { some("") }
         _ {
@@ -224,8 +224,8 @@ export EffectiveRequestProposals(run: &RunArgs, req: &Request): str from run, re
     return run.proposals
 }
 
-/// Returns effective `ClusterOptions` for a `--test262` request.
-export EffectiveRequestClusterOptions(base: octavian.ClusterOptions, run: &RunArgs, req: &Request): octavian.ClusterOptions {
+/// Returns effective `ClusterOptions` for a `--test262` request (`L8-30`, `O16`).
+export EffectiveRequestClusterOptions(base: octavian.ClusterOptions, run: &RunArgs, req: &Request): octavian.ClusterOptions from base {
     var opts := base
     if req.configuration == "lockdown" {
         opts.lockdown = true
@@ -334,7 +334,11 @@ SameClusterOptions(a: &octavian.ClusterOptions, b: &octavian.ClusterOptions): bo
         a.shared_memory == b.shared_memory &&
         a.backstop == b.backstop &&
         a.agents_module == b.agents_module &&
-        a.spectre_index_mask == b.spectre_index_mask
+        a.spectre_index_mask == b.spectre_index_mask &&
+        a.jsx.mode == b.jsx.mode &&
+        a.jsx.factory == b.jsx.factory &&
+        a.jsx.fragment_factory == b.jsx.fragment_factory &&
+        a.jsx.import_source == b.jsx.import_source
 }
 
 /// Closes `cl_opt` if present.
@@ -475,7 +479,7 @@ ExecuteTest262Request(
     warm_cl: ?octavian.Cluster,
     ws: mut WorkerSessionState,
     out: mut Outcome,
-): ?octavian.Cluster from job, warm_cl {
+): ?octavian.Cluster from job, warm_cl *job into ws {
     return ExecuteTest262RequestIn(mut *e, job.sys.arena, a, job, req, warm_cl, mut *ws, mut *out)
 }
 
@@ -489,7 +493,7 @@ ExecuteTest262RequestIn(
     warm_cl: ?octavian.Cluster,
     ws: mut WorkerSessionState,
     out: mut Outcome,
-): ?octavian.Cluster from cl_a, warm_cl {
+): ?octavian.Cluster from cl_a, warm_cl *job into ws {
     body := fs.ReadText(a, job.sys.io, req.path) else {
         *out = Failed("", "Unsupported", "cannot read the test file")
         return warm_cl

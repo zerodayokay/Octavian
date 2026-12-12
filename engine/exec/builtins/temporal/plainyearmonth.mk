@@ -23,7 +23,7 @@ RequireRootedPlainYearMonth(env: mut runtime.Env, t: &runtime.Temps, slot: u64):
 
 FormatPlainYearMonthWord(env: mut runtime.Env, d: ISODate, cal_mode: TemporalCalendarName): word.Value {
     var buf: [40]u8 = [0; 40]
-    n := FormatPlainYearMonthISO(mut buf[..], d, cal_mode)
+    n := FormatPlainYearMonthISO(mut buf, d, cal_mode)
     return string.NewString(env, buf[0..n])
 }
 
@@ -127,8 +127,8 @@ export TemporalPlainYearMonthProtoMonthGet(env: mut runtime.Env, fp: u64): word.
 export TemporalPlainYearMonthProtoMonthCodeGet(env: mut runtime.Env, fp: u64): word.Value {
     ym := RequireTemporalPlainYearMonth(env, runtime.ThisArg(&*env, fp)) else { return word.Exc }
     var buf: [3]u8 = [0; 3]
-    _ = FormatMonthCode(mut buf[..], ym.date.month)
-    return string.NewString(env, buf[..])
+    _ = FormatMonthCode(mut buf, ym.date.month)
+    return string.NewString(env, &buf)
 }
 /// Returns `365` or `366`.
 export TemporalPlainYearMonthProtoDaysInYearGet(env: mut runtime.Env, fp: u64): word.Value {

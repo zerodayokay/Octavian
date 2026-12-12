@@ -114,6 +114,8 @@ export linear mut view struct Cluster {
     atomics_hooks: cx.AtomicsHooks
     // Optional multi-agent cluster supervisor started via `ClusterDispatcher` on root scope.
     sup_started: bool
+    // Freezes `RegisterHostFunction` once any snapshot has been installed via `InstallSnapshot` (`B-8`).
+    snap_installed: bool
     // H9 / BR2 (d) visibility backstop (on if opts.backstop || lockdown || StressPrivateIntoPublic).
     backstop: bool
     // Synthetic `"octavian:agents"` module exposure (`04 6`).
@@ -133,6 +135,16 @@ export linear mut view struct Cluster {
     // Saved Cage preset sizes for spawning `ClusterSupervisor`.
     image_region_size: u64
     trusted_space_size: u64
+    // Runtime JSX transform options.
+    jsx: OwnedJsxOptions
+    // Opt-in Phase-A Velox `schema<T>()` / `route.*<Req, Res>` lowering.
+    velox_schema_lowering: bool
+    // Optional per-cluster fixed nursery block capacity (0 = inherit Engine.Options / adaptive).
+    nursery_blocks: u32
+    // Freezes core primordial prototypes and constructors at realm startup.
+    freeze_intrinsics: bool
+    // Optional cluster-wide deterministic replay event-log & barrier hooks.
+    replay_hooks: ?ClusterReplayHooks
 }
 
 /// Returns this cluster's identifier.
@@ -170,9 +182,9 @@ export Cluster.GetMutexPolicy(&self): MutexPolicy {
     return self.mutex_policy
 }
 
-/// Registers a bound host function on this cluster before spawning or entering agents.
+/// Registers a bound host function on this cluster before spawning, entering, or installing snapshots (`06` section 3, `B6`, `O13`, `B-8`).
 export Cluster.RegisterHostFunction(mut self, binding: HostFnBinding): bool {
-    if self.sup_started {
+    if self.sup_started || self.snap_installed {
         return false
     }
     return self.host_fns.Push(binding)
@@ -236,6 +248,21 @@ export Cluster.RegexStepLimit(&self): u64 {
     return self.regex_limit
 }
 
+/// Returns the cluster-configured fixed nursery block capacity (0 = inherit engine default / adaptive).
+export Cluster.NurseryBlocks(&self): u32 {
+    return self.nursery_blocks
+}
+
+/// Reports whether this cluster freezes core primordial intrinsics at realm startup.
+export Cluster.FreezeIntrinsics(&self): bool {
+    return self.freeze_intrinsics
+}
+
+/// Returns the optional cluster-wide deterministic replay hook bundle.
+export Cluster.ReplayHooks(&self): ?ClusterReplayHooks {
+    return self.replay_hooks
+}
+
 /// Requests a full old-space collection at the next safepoint of an entered attached agent.
 /// Safe to call before `Cluster.Enter` or on an unattached run (ignored harmlessly when unattached or integrity-flagged).
 export Cluster.RequestFullCollection(&self) {
@@ -282,6 +309,7 @@ export Cluster.Close(self, e: mut Engine) {
         shared_memory,
         atomics_hooks,
         sup_started,
+        snap_installed: _,
         backstop: _,
         agents_module: _,
         experimental_structs: _,
@@ -292,6 +320,11 @@ export Cluster.Close(self, e: mut Engine) {
         host_fns,
         image_region_size: _,
         trusted_space_size: _,
+        jsx: _,
+        velox_schema_lowering: _,
+        nursery_blocks: _,
+        freeze_intrinsics: _,
+        replay_hooks: _,
     ) := self
     host_fns.Close()
     _ = gc_requests
@@ -473,7 +506,7 @@ Engine.NewClusterWithTable(mut self, a: &Arena, opts: ClusterOptions, prepared: 
     if (opts.image_region_size & (cage.ChunkSize -% 1)) != 0 {
         fail vm.Misaligned
     }
-    if opts.image_region_size > (cage.UsableCageSize -% cage.NullRegionSize -% cage.ChunkSize) {
+    if opts.image_region_size > (cage.ObjUsableSizeForPreset(opts.preset) -% cage.NullRegionSize -% cage.ChunkSize) {
         fail vm.RangeError
     }
     if opts.trusted_space_size == 0 || (opts.trusted_space_size & (vm.GranuleAlign -% 1)) != 0 || (opts.trusted_space_size >> 12) > 0xFFFF_FFFF {
@@ -520,6 +553,7 @@ Engine.NewClusterWithTable(mut self, a: &Arena, opts: ClusterOptions, prepared: 
             shared_memory: opts.shared_memory,
             atomics_hooks: DefaultAtomicsHooks(),
             sup_started: false,
+            snap_installed: false,
             backstop: backstop,
             agents_module: opts.agents_module,
             experimental_structs: opts.experimental_structs,
@@ -530,6 +564,11 @@ Engine.NewClusterWithTable(mut self, a: &Arena, opts: ClusterOptions, prepared: 
             host_fns: HostFnTable.New(),
             image_region_size: opts.image_region_size,
             trusted_space_size: opts.trusted_space_size,
+            jsx: OwnedJsxOptions.From(opts.jsx),
+            velox_schema_lowering: opts.velox_schema_lowering,
+            nursery_blocks: opts.nursery_blocks,
+            freeze_intrinsics: opts.freeze_intrinsics,
+            replay_hooks: opts.replay_hooks,
         )
     }
 
@@ -592,6 +631,7 @@ Engine.NewClusterWithTable(mut self, a: &Arena, opts: ClusterOptions, prepared: 
         shared_memory: opts.shared_memory,
         atomics_hooks: DefaultAtomicsHooks(),
         sup_started: false,
+        snap_installed: false,
         backstop: backstop,
         agents_module: opts.agents_module,
         experimental_structs: opts.experimental_structs,
@@ -602,14 +642,19 @@ Engine.NewClusterWithTable(mut self, a: &Arena, opts: ClusterOptions, prepared: 
         host_fns: HostFnTable.New(),
         image_region_size: opts.image_region_size,
         trusted_space_size: opts.trusted_space_size,
+        jsx: OwnedJsxOptions.From(opts.jsx),
+        velox_schema_lowering: opts.velox_schema_lowering,
+        nursery_blocks: opts.nursery_blocks,
+        freeze_intrinsics: opts.freeze_intrinsics,
+        replay_hooks: opts.replay_hooks,
     )
 }
 
 DrawClusterJitSeed(io: Io): ?hash.Secret {
     var bytes: [16]u8 = [0; 16]
-    defer crypto.Wipe(mut bytes[..])
-    crypto.RandomNative(io, mut bytes[..]) else { return none }
-    return hash.Secret.FromBytes(bytes[..])
+    defer crypto.Wipe(mut bytes)
+    crypto.RandomNative(io, mut bytes) else { return none }
+    return hash.Secret.FromBytes(&bytes)
 }
 
 Engine.Close(self) {
@@ -695,7 +740,12 @@ RunInternal[S](
     capi_watch := CapiWatchSlot.New()
     var reservations := vm.ReservationTable.New(a)
     var aux_host := ClusterAuxHost.New(h_opt)
-    var reg_host := ClusterRegistryHost.New(a, h_opt, &aux_host) else {
+    inbox_slots := if options.cluster_inbox_slots == 0 {
+        agents.DefaultClusterInboxSlots
+    } else {
+        Cast[int](options.cluster_inbox_slots)
+    }
+    var reg_host := ClusterRegistryHost.New(h_opt, &aux_host, inbox_slots) else {
         aux_host.Close()
         reservations.Close()
         fail Unsupported

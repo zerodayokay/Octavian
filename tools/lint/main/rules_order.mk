@@ -21,7 +21,7 @@ const OrderlessRaw: [3]str = ["raw.Atomic[", "raw.Fence(", "raw.FenceOrd("]
 // IsAtomicOpName returns true if `name` (or `name` without a trailing `32`) is in AtomicOpNames.
 IsAtomicOpName(name: str): bool {
     base := if HasSuffix(name, "32") { name[0..name.Len() - 2] } else { name }
-    return ListHas(AtomicOpNames[..], base)
+    return ListHas(&AtomicOpNames, base)
 }
 
 // OrderAt returns the index into OrderConsts of the `atomic.<Order>` token starting at `pos`, or -1.

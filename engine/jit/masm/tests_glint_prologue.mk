@@ -263,7 +263,7 @@ test "masm Glint 4.3 emits btr memory, cld and rep stosq in LLVM's encodings" (s
     e.RepStosq()
     try e.Finish()
     want := ["btr qword ptr [rbx + 8], 33", "cld", "rep stosq"]
-    Assert(try McSame(sys, e.Bytes(), want[..]))
+    Assert(try McSame(sys, e.Bytes(), &want))
     lines := try Disasm(sys, e.Bytes())
     if actual := lines {
         Assert(actual.Len() == 3)

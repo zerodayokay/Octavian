@@ -23,6 +23,39 @@ export const HostModuleKindJson: u8 = runtime.HostModuleKindJson
 /// Module payload kind: host-provided synthetic module.
 export const HostModuleKindSynthetic: u8 = runtime.HostModuleKindSynthetic
 
+/// Module payload kind: TSX (TypeScript + JSX) module.
+export const HostModuleKindTsx: u8 = runtime.HostModuleKindTsx
+
+/// Module payload kind: precompiled `"LUMA"` module bytecode cache envelope.
+export const HostModuleKindLuma: u8 = runtime.HostModuleKindLuma
+
+/// Updates this agent's runtime JSX transform options for `.tsx`/`.jsx` sources.
+export Inside.SetJsxOptions(mut self, opts: JsxOptions) {
+    self.env.jobs.SetJsxOptions(opts)
+}
+
+/// Returns a copy of this agent's runtime JSX transform options allocated in `a`.
+export Inside.JsxOptions(&self, a: &Arena): OutOfMemory!JsxOptions from a {
+    return try self.env.jobs.JsxOptionsIn(a)
+}
+
+/// Enables or disables opt-in Phase-A Velox `schema<T>()` / `route.*<Req, Res>` lowering.
+export Inside.SetVeloxSchemaLowering(mut self, enabled: bool) {
+    self.env.jobs.SetVeloxSchemaLowering(enabled)
+}
+
+/// Sizes this agent's Ray Property IC table before any code runs: `sites` is a
+/// power of two from `ic.MinPropIcCap` to `ic.PropIcCap` (the default). False, changing
+/// nothing, once the table exists or for any other count.
+export Inside.SetPropIcCapacity(mut self, sites: int): bool {
+    return self.env.jobs.ray_ic.SetPropCapacity(sites)
+}
+
+/// Reports whether Phase-A Velox schema lowering is active on this agent.
+export Inside.VeloxSchemaLowering(&self): bool {
+    return self.env.jobs.VeloxSchemaLowering()
+}
+
 /// Installs or clears `HostModuleHooks` (`resolve_module`, `load_module`, `init_import_meta`,
 /// `import_dynamic`, `ensure_can_compile_strings`) on this agent.
 export Inside.SetHostModuleHooks(mut self, hooks: ?runtime.HostModuleHooks into self) {
@@ -57,9 +90,9 @@ export Inside.ImportModule(mut self, specifier: str): EvalError!word.Value {
 /// Performs dynamic `import(specifier, options)` returning a JS Promise settled with the module namespace or error.
 export Inside.DynamicImport(mut self, specifier: str, options: word.Value): EvalError!word.Value {
     spec_w := try self.NewJsString(specifier)
-    t := runtime.ReserveTopWith(mut self.env, [spec_w, options][..]) else { fail OutOfMemory }
+    t := runtime.ReserveTopWith(mut self.env, &[spec_w, options]) else { fail OutOfMemory }
     defer runtime.Release(mut self.env, t)
-    res := runtime.PerformDynamicImportAt(mut self.env, t.Load(&*self.env.vs, 0), t.Load(&*self.env.vs, 1), 0)
+    res := runtime.PerformDynamicImportFrom(mut self.env, 0, t.Load(&*self.env.vs, 0), t.Load(&*self.env.vs, 1), 0)
     if res == word.Exc {
         fail runtime.ScriptThrow(phase: Phase.Runtime)
     }
@@ -98,7 +131,7 @@ export Inside.ReadJsString(mut self, a: &Arena, val: word.Value): OutOfMemory!?s
 
 /// Reads named property `name` from JS object `obj` (`Get(obj, name)`), useful for reading module exports and JS objects.
 export Inside.GetPropertyNamed(mut self, obj: word.Value, name: str): EvalError!word.Value {
-    t := runtime.ReserveTopWith(mut self.env, [obj][..]) else { fail OutOfMemory }
+    t := runtime.ReserveTopWith(mut self.env, &[obj]) else { fail OutOfMemory }
     defer runtime.Release(mut self.env, t)
     atom := self.env.s.InternBytes(self.env.atoms, name.AsBytes()) else { fail OutOfMemory }
     res := runtime.GenericGetNamed(mut self.env, t.Load(&*self.env.vs, 0), atom)
@@ -124,7 +157,7 @@ export Inside.GetGlobal(mut self, name: str): EvalError!word.Value {
 
 /// Defines or updates global binding `name = val` on the active realm's global object (moving-GC safe).
 export Inside.SetGlobal(mut self, name: str, val: word.Value): EvalError!void {
-    t := runtime.ReserveTopWith(mut self.env, [val][..]) else { fail OutOfMemory }
+    t := runtime.ReserveTopWith(mut self.env, &[val]) else { fail OutOfMemory }
     defer runtime.Release(mut self.env, t)
     g := runtime.EnsureGlobalObject(mut self.env)
     try self.SetPropertyNamed(g, name, t.Load(&*self.env.vs, 0))
@@ -132,7 +165,7 @@ export Inside.SetGlobal(mut self, name: str, val: word.Value): EvalError!void {
 
 /// Defines or sets named property `name` to `val` on JS object `obj`.
 export Inside.SetPropertyNamed(mut self, obj: word.Value, name: str, val: word.Value): EvalError!void {
-    t := runtime.ReserveTopWith(mut self.env, [obj, val][..]) else { fail OutOfMemory }
+    t := runtime.ReserveTopWith(mut self.env, &[obj, val]) else { fail OutOfMemory }
     defer runtime.Release(mut self.env, t)
     atom := self.env.s.InternBytes(self.env.atoms, name.AsBytes()) else { fail OutOfMemory }
     res := runtime.GenericDefineNamed(mut self.env, t.Load(&*self.env.vs, 0), atom, t.Load(&*self.env.vs, 1))

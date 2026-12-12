@@ -1,4 +1,4 @@
-// C-ABI runtime helper shims for compiled native WebAssembly code (`WasmHelperTable`, `plan/W1.md`, `L-677`).
+// C-ABI runtime helper shims for compiled native WebAssembly code (`WasmHelperTable`, `plan/W1.md`).
 // Every helper is a plain safe Mk function (standard C calling convention, 0 `extern`, 0 new `unsafe`),
 // addressed via `EntBodyAddr` and routed through `RtRef` / `RtWithMut` (`shim.mk`).
 
@@ -716,7 +716,7 @@ WasmHelperTierUp(ctx_addr: uint, def_func_idx: u64) {
             RtWithMut[trusted.CodeTable, WasmTierUpInstallArg](r.code_table_addr, iarg, fn(tbl: mut trusted.CodeTable, arg: WasmTierUpInstallArg) {
                 WasmTierUpInstallArg(st: st_m, comp: c, fidx: fi, pc_out: po) := arg
                 var empty_smap: [0]u32 = []
-                obj := st_m.InstallWasmCodeObject(tbl, c, empty_smap[..], fi, "oct:wasm:tier2") else {
+                obj := st_m.InstallWasmCodeObject(tbl, c, &empty_smap, fi, "oct:wasm:tier2") else {
                     return
                 }
                 *po = obj.range.start

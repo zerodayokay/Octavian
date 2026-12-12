@@ -192,7 +192,7 @@ test "L8-18 ETW disabled provider keeps EventWrite count 0 across Glint and Rege
     r := ct.ReservePreparedCodeObject(trusted.CodeKindGlintFn).Must()
     var enc_g := masm_x64.Enc.New(a)
     InstTestPreparedObject(mut enc_g, &r).Must()
-    obj := InstTestReservedObject(&enc_g, r.Index(), empty_t[..])
+    obj := InstTestReservedObject(&enc_g, r.Index(), &empty_t)
     var inst := CodeInstaller.NewFresh(sys.heap.Alloc(), 1).Must()
     inst.SetEtwSink(some(EtwCaptureSink), log_ptr)
     var cc := ClusterCode.New(sys.heap.Alloc(), 88).Must()
@@ -223,7 +223,7 @@ test "L8-18 ETW disabled provider keeps EventWrite count 0 across Glint and Rege
     var inst_rx := CodeInstaller.New(sys.heap.Alloc(), 1).Must()
     inst_rx.SetEtwSink(some(EtwCaptureSink), log_rx_ptr)
     var cc_rx := ClusterCode.New(sys.heap.Alloc(), 88).Must()
-    rx_placed := TierInstallRegex(mut cc_rx, &inst_rx, mut ct_rx, &rx_bin, empty_t[..]).Must()
+    rx_placed := TierInstallRegex(mut cc_rx, &inst_rx, mut ct_rx, &rx_bin, &empty_t).Must()
 
     rx_idx := EtwFindEvent(&log_rx, EtwMethodEventKind.Load, rx_placed.code_index).Must()
     rx_ev := &log_rx.events[rx_idx]
@@ -325,7 +325,7 @@ test "L8-18 ETW LiveTierRuntime emits named Helios and Regex load before executi
     var env_scratch := a.Sub().Must()
     defer env_scratch.Free()
     fns: [0]runtime.NativeFn = []
-    natives := runtime.RegisterNatives(mut table, fns[..]).Must()
+    natives := runtime.RegisterNatives(mut table, &fns).Must()
     var out := List[u8].New(a)
     var jobs := runtime.JobQueue.New(a)
     var rem := halo.TrustedRemembered.New(a)
@@ -366,7 +366,7 @@ test "L8-18 ETW LiveTierRuntime emits named Helios and Regex load before executi
     )
 
     var p_empty: [0]helios.SiteProfile = []
-    code_idx := LiveTierUpHelios(mut env, fn_idx, helios.PipelineMode.O1, p_empty[..], 0).Must()
+    code_idx := LiveTierUpHelios(mut env, fn_idx, helios.PipelineMode.O1, &p_empty, 0).Must()
 
     // Load event must already exist and match CodeTable BEFORE fold36's first instruction runs.
     h_load_i := EtwFindEvent(&log, EtwMethodEventKind.Load, code_idx).Must()
@@ -388,7 +388,7 @@ test "L8-18 ETW LiveTierRuntime emits named Helios and Regex load before executi
 
     // Execute Helios function after load event was observed.
     empty_args: [0]word.Value = []
-    got := L615EnterJitAddr(mut env, fn_idx, fn_entry.Arity(), fn_entry.Regs(), fn_closure, word.Undefined, empty_args[..], h_co.EntryAddr())
+    got := L615EnterJitAddr(mut env, fn_idx, fn_entry.Arity(), fn_entry.Regs(), fn_closure, word.Undefined, &empty_args, h_co.EntryAddr())
     Assert(got == word.BoxInt32(36))
 
     // Retire Helios code object -> emits matching Unload event once.
@@ -460,7 +460,7 @@ test "L8-18 ETW EtwEnableCallback toggles real OS EventWrite emission and disabl
     var enc1 := masm_x64.Enc.New(a)
     InstTestPreparedObject(mut enc1, &r1).Must()
     empty_t: [0]u64 = []
-    staged1 := cc.PlacePreparedGlint(&inst, &ct, &r1, fn_idx, InstTestReservedObject(&enc1, r1.Index(), empty_t[..])).Must()
+    staged1 := cc.PlacePreparedGlint(&inst, &ct, &r1, fn_idx, InstTestReservedObject(&enc1, r1.Index(), &empty_t)).Must()
     Assert(staged1.Commit().IsNone())
 
     if Target.os == Os.Windows {
@@ -482,7 +482,7 @@ test "L8-18 ETW EtwEnableCallback toggles real OS EventWrite emission and disabl
     r2 := ct.ReservePreparedCodeObject(trusted.CodeKindGlintFn).Must()
     var enc2 := masm_x64.Enc.New(a)
     InstTestPreparedObject(mut enc2, &r2).Must()
-    staged2 := cc.PlacePreparedGlint(&inst, &ct, &r2, fn_idx2, InstTestReservedObject(&enc2, r2.Index(), empty_t[..])).Must()
+    staged2 := cc.PlacePreparedGlint(&inst, &ct, &r2, fn_idx2, InstTestReservedObject(&enc2, r2.Index(), &empty_t)).Must()
     Assert(staged2.Commit().IsNone())
     Assert(EtwEventWriteCount() == writes1)
 

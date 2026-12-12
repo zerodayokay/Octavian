@@ -39,7 +39,7 @@ export ProxyHasProperty(env: mut runtime.Env, proxy: word.Value, key: prop.Prope
         word.Undefined,
         word.Undefined,
     ]
-    t := runtime.ReserveTopWith(env, init[..]) else {
+    t := runtime.ReserveTopWith(env, &init) else {
         return word.Exc
     }
     defer runtime.Release(env, t)
@@ -70,7 +70,7 @@ ProxyHasPropertyIn(env: mut runtime.Env, t: &runtime.Temps): word.Value {
         }
         t.Store(mut *env.vs, HpKeyJs, key_js)
         // 8. Let booleanTrapResult be ToBoolean(? Call(trap, handler, « target, P »)).
-        raw := DispatchCall(env, t.Load(&*env.vs, HpTrap), t.Load(&*env.vs, HpHandler), [t.Load(&*env.vs, HpTarget), t.Load(&*env.vs, HpKeyJs)][..])
+        raw := DispatchCall(env, t.Load(&*env.vs, HpTrap), t.Load(&*env.vs, HpHandler), &[t.Load(&*env.vs, HpTarget), t.Load(&*env.vs, HpKeyJs)])
         if word.IsSentinel(raw) {
             return raw
         }
@@ -132,7 +132,7 @@ export ProxyGet(env: mut runtime.Env, proxy: word.Value, key: prop.PropertyKey, 
         word.Undefined,
         word.Undefined,
     ]
-    t := runtime.ReserveTopWith(env, init[..]) else {
+    t := runtime.ReserveTopWith(env, &init) else {
         return word.Exc
     }
     defer runtime.Release(env, t)
@@ -163,7 +163,7 @@ ProxyGetIn(env: mut runtime.Env, t: &runtime.Temps): word.Value {
         }
         t.Store(mut *env.vs, GetKeyJs, key_js)
         // 8. Let trapResult be ? Call(trap, handler, « target, P, Receiver »).
-        res := DispatchCall(env, t.Load(&*env.vs, GetTrap), t.Load(&*env.vs, GetHandler), [t.Load(&*env.vs, GetTarget), t.Load(&*env.vs, GetKeyJs), t.Load(&*env.vs, GetReceiver)][..])
+        res := DispatchCall(env, t.Load(&*env.vs, GetTrap), t.Load(&*env.vs, GetHandler), &[t.Load(&*env.vs, GetTarget), t.Load(&*env.vs, GetKeyJs), t.Load(&*env.vs, GetReceiver)])
         if word.IsSentinel(res) {
             return res
         }
@@ -228,7 +228,7 @@ export ProxySet(env: mut runtime.Env, proxy: word.Value, key: prop.PropertyKey, 
         word.Undefined,
         word.Undefined,
     ]
-    t := runtime.ReserveTopWith(env, init[..]) else {
+    t := runtime.ReserveTopWith(env, &init) else {
         return word.Exc
     }
     defer runtime.Release(env, t)
@@ -259,7 +259,7 @@ ProxySetIn(env: mut runtime.Env, t: &runtime.Temps): word.Value {
         }
         t.Store(mut *env.vs, SetKeyJs, key_js)
         // 8. Let booleanTrapResult be ToBoolean(? Call(trap, handler, « target, P, V, Receiver »)).
-        raw := DispatchCall(env, t.Load(&*env.vs, SetTrap), t.Load(&*env.vs, SetHandler), [t.Load(&*env.vs, SetTarget), t.Load(&*env.vs, SetKeyJs), t.Load(&*env.vs, SetVal), t.Load(&*env.vs, SetReceiver)][..])
+        raw := DispatchCall(env, t.Load(&*env.vs, SetTrap), t.Load(&*env.vs, SetHandler), &[t.Load(&*env.vs, SetTarget), t.Load(&*env.vs, SetKeyJs), t.Load(&*env.vs, SetVal), t.Load(&*env.vs, SetReceiver)])
         if word.IsSentinel(raw) {
             return raw
         }
@@ -321,7 +321,7 @@ export ProxyDelete(env: mut runtime.Env, proxy: word.Value, key: prop.PropertyKe
         word.Undefined,
         word.Undefined,
     ]
-    t := runtime.ReserveTopWith(env, init[..]) else {
+    t := runtime.ReserveTopWith(env, &init) else {
         return word.Exc
     }
     defer runtime.Release(env, t)
@@ -352,7 +352,7 @@ ProxyDeleteIn(env: mut runtime.Env, t: &runtime.Temps): word.Value {
         }
         t.Store(mut *env.vs, DelKeyJs, key_js)
         // 8. Let booleanTrapResult be ToBoolean(? Call(trap, handler, « target, P »)).
-        raw := DispatchCall(env, t.Load(&*env.vs, DelTrap), t.Load(&*env.vs, DelHandler), [t.Load(&*env.vs, DelTarget), t.Load(&*env.vs, DelKeyJs)][..])
+        raw := DispatchCall(env, t.Load(&*env.vs, DelTrap), t.Load(&*env.vs, DelHandler), &[t.Load(&*env.vs, DelTarget), t.Load(&*env.vs, DelKeyJs)])
         if word.IsSentinel(raw) {
             return raw
         }
@@ -417,7 +417,7 @@ export ProxyOwnPropertyKeys(env: mut runtime.Env, proxy: word.Value): word.Value
         word.Undefined,
         word.Undefined,
     ]
-    t := runtime.ReserveTopWith(env, init[..]) else {
+    t := runtime.ReserveTopWith(env, &init) else {
         return word.Exc
     }
     defer runtime.Release(env, t)
@@ -485,7 +485,7 @@ ProxyOwnPropertyKeysIn(env: mut runtime.Env, t: &runtime.Temps): word.Value {
             return t.Load(&*env.vs, OkTrapList)
         }
         // 7. Let trapResultArray be ? Call(trap, handler, « target »).
-        raw := DispatchCall(env, t.Load(&*env.vs, OkTrap), t.Load(&*env.vs, OkHandler), [t.Load(&*env.vs, OkTarget)][..])
+        raw := DispatchCall(env, t.Load(&*env.vs, OkTrap), t.Load(&*env.vs, OkHandler), &[t.Load(&*env.vs, OkTarget)])
         if word.IsSentinel(raw) {
             return raw
         }
@@ -634,7 +634,7 @@ export ProxyCall(env: mut runtime.Env, proxy: word.Value, this: word.Value, args
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Maximum call stack size exceeded")
     }
     init := [proxy, this, word.Undefined, word.Undefined, word.Undefined, word.Undefined]
-    t := runtime.ReserveTopWith(env, init[..]) else {
+    t := runtime.ReserveTopWith(env, &init) else {
         return word.Exc
     }
     defer runtime.Release(env, t)
@@ -649,7 +649,7 @@ export ProxyCall(env: mut runtime.Env, proxy: word.Value, this: word.Value, args
 export ProxyCallWithArray(env: mut runtime.Env, proxy: word.Value, this: word.Value, caller_t: &runtime.Temps, arr_slot: u64): word.Value {
     arr := caller_t.Load(&*env.vs, arr_slot)
     init := [proxy, this, word.Undefined, word.Undefined, word.Undefined, arr]
-    t := runtime.ReserveTopWith(env, init[..]) else {
+    t := runtime.ReserveTopWith(env, &init) else {
         return word.Exc
     }
     defer runtime.Release(env, t)
@@ -699,7 +699,7 @@ ProxyCallArrayIn(env: mut runtime.Env, t: &runtime.Temps): word.Value {
             }
             k = k +% 1
         }
-        return DispatchCall(env, t.Load(&*env.vs, CallTrap), t.Load(&*env.vs, CallHandler), [t.Load(&*env.vs, CallTarget), t.Load(&*env.vs, CallThis), t.Load(&*env.vs, CallProxy)][..])
+        return DispatchCall(env, t.Load(&*env.vs, CallTrap), t.Load(&*env.vs, CallHandler), &[t.Load(&*env.vs, CallTarget), t.Load(&*env.vs, CallThis), t.Load(&*env.vs, CallProxy)])
     }
 }
 
@@ -719,7 +719,7 @@ export ProxyConstruct(env: mut runtime.Env, proxy: word.Value, args: []word.Valu
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Maximum call stack size exceeded")
     }
     init := [proxy, new_target, word.Undefined, word.Undefined, word.Undefined, word.Undefined]
-    t := runtime.ReserveTopWith(env, init[..]) else {
+    t := runtime.ReserveTopWith(env, &init) else {
         return word.Exc
     }
     defer runtime.Release(env, t)
@@ -734,7 +734,7 @@ export ProxyConstruct(env: mut runtime.Env, proxy: word.Value, args: []word.Valu
 export ProxyConstructWithArray(env: mut runtime.Env, proxy: word.Value, caller_t: &runtime.Temps, arr_slot: u64, new_target: word.Value): word.Value {
     arr := caller_t.Load(&*env.vs, arr_slot)
     init := [proxy, new_target, word.Undefined, word.Undefined, word.Undefined, arr]
-    t := runtime.ReserveTopWith(env, init[..]) else {
+    t := runtime.ReserveTopWith(env, &init) else {
         return word.Exc
     }
     defer runtime.Release(env, t)
@@ -784,7 +784,7 @@ ProxyConstructArrayIn(env: mut runtime.Env, t: &runtime.Temps): word.Value {
             k = k +% 1
         }
         // 8. Let newObj be ? Call(trap, handler, « target, argArray, newTarget »).
-        new_obj := DispatchCall(env, t.Load(&*env.vs, CtorTrap), t.Load(&*env.vs, CtorHandler), [t.Load(&*env.vs, CtorTarget), t.Load(&*env.vs, CtorProxy), t.Load(&*env.vs, CtorNewTarget)][..])
+        new_obj := DispatchCall(env, t.Load(&*env.vs, CtorTrap), t.Load(&*env.vs, CtorHandler), &[t.Load(&*env.vs, CtorTarget), t.Load(&*env.vs, CtorProxy), t.Load(&*env.vs, CtorNewTarget)])
         if word.IsSentinel(new_obj) {
             return new_obj
         }

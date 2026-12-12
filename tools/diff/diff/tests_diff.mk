@@ -80,7 +80,7 @@ test "observing a run: exit statuses by kind, CRLF, the hash line, the error lin
 
     // Output that is not UTF-8 is kept as bytes.
     raw: [2]u8 = [0xFF, 0xA]
-    bin := Observe(a, Kind.Octavian, Ended.Code(code: 0), raw[..], b"").Must()
+    bin := Observe(a, Kind.Octavian, Ended.Code(code: 0), &raw, b"").Must()
     Assert(bin.output.Len() == 2 && bin.output[0] == 0xFF)
 }
 

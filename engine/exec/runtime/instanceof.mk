@@ -15,7 +15,7 @@ import oct_object.prop
 /// starts this operator again on its target: a loop, so a deep bind chain costs no native stack. V and target wait in
 /// temporaries 0 and 1 across the getters and calls that may run script.
 export InstanceofOperator(env: mut Env, v: word.Value, target0: word.Value): word.Value {
-    t := ReserveTopWith(env, [v, target0][..]) else {
+    t := ReserveTopWith(env, &[v, target0]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -69,7 +69,7 @@ HasInstanceMethod(env: mut Env, t: &Temps): word.Value {
     }
     // 3.a. Return ToBoolean(? Call(instOfHandler, target, « V »)).
     args := [t.Load(&*env.vs, 0)]
-    r := Call(env, h_r.Get(), t.Load(&*env.vs, 1), args[..])
+    r := Call(env, h_r.Get(), t.Load(&*env.vs, 1), &args)
     if word.IsSentinel(r) {
         return r
     }
@@ -89,7 +89,7 @@ export OrdinaryHasInstance(env: mut Env, c: word.Value, o: word.Value): word.Val
         return word.False
     }
     pair := [o_r.Get(), c_r.Get()]
-    t := ReserveTopWith(env, pair[..]) else {
+    t := ReserveTopWith(env, &pair) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -119,7 +119,7 @@ HasInstanceRooted(env: mut Env, t: &Temps): word.Value {
     }
     // 6. Repeat: a. Set O to ? O.[[GetPrototypeOf]](). b. If O is null, return false. c. If SameValue(P, O) is
     // true, return true. Root P across [[GetPrototypeOf]] (which may invoke a Proxy trap).
-    pt := ReserveTopWith(env, [p][..]) else {
+    pt := ReserveTopWith(env, &[p]) else {
         return word.Exc
     }
     defer Release(env, pt)

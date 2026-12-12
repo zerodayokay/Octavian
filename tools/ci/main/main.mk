@@ -219,7 +219,7 @@ ParseMkVersion(text: str): StampError!PinInfo from text {
 // and no generator marker line.
 RenderVersionMk(a: &Arena, pin: PinInfo): OutOfMemory!str from a {
     return try a.Fmt(
-        "// Stamped from MK_VERSION by oct_ci stamp (L-213, L-310). Do not edit by hand.\n\n/// Pinned Mk compiler commit hash from MK_VERSION.\nexport const MkCommit: str = \"{commit}\"\n\n/// Pinned Mk compiler build identifier from MK_VERSION.\nexport const MkBuild: str = \"{build}\"\n",
+        "// Stamped from MK_VERSION by oct_ci stamp. Do not edit by hand.\n\n/// Pinned Mk compiler commit hash from MK_VERSION.\nexport const MkCommit: str = \"{commit}\"\n\n/// Pinned Mk compiler build identifier from MK_VERSION.\nexport const MkBuild: str = \"{build}\"\n",
         (commit: pin.commit, build: pin.build),
     )
 }

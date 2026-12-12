@@ -142,6 +142,8 @@ export BlockingCallResult.Free(self) {
 export type BlockingWorkFn = fn(BlockingCallArgs): BlockingCallResult
 /// Re-exported `runtime.Env` for `gen octavian.BindBlocking(...)` wrappers.
 export type BlockingNativeEnv = exec_rt.Env
+/// Re-exported zero-`VmStack` fast host trampoline.
+export type HostFastFn = exec_rt.HostFastFn
 
 /// Descriptor emitted for a bound Mk host function.
 export struct HostFnDesc {
@@ -154,14 +156,21 @@ export struct HostFnDesc {
     export blocking: bool
 }
 
-/// Registered host function entry pairing its descriptor metadata, JS slow native wrapper, and optional blocking worker.
+/// Registered host function entry pairing its descriptor metadata, JS slow native wrapper, optional direct
+/// Helios fast-call trampoline, and optional blocking worker.
 /// Fixed-width inline name bytes keep `HostFnBinding` plain `Send + Share` with zero external loans.
 export struct HostFnBinding {
     export name_bytes: [64]u8
     export name_len: u8
     export arity: u32
     export blocking: bool
+    export may_throw: bool
+    export may_collect: bool
+    export may_run_script: bool
+    export fast_ok: bool
+    export arg_guards: u64
     export slow: exec_rt.NativeFn
+    export fast_call: ?HostFastFn
     export blocking_work: ?BlockingWorkFn
 }
 
@@ -191,39 +200,71 @@ export MakeBlockingHostFnBinding(desc: HostFnDesc, slow: exec_rt.NativeFn, work:
         name_len: Trunc[u8](n),
         arity: desc.arity,
         blocking: desc.blocking,
+        may_throw: desc.may_throw,
+        may_collect: desc.may_collect,
+        may_run_script: desc.may_run_script,
+        fast_ok: false,
+        arg_guards: 0,
         slow: slow,
+        fast_call: none,
         blocking_work: some(work),
     )
 }
 
-/// Constructs a plain `HostFnBinding` for a synchronous host function (`blocking: false`, `blocking_work: none`).
-export MakeSyncHostFnBindingRaw(desc: HostFnDesc, slow: exec_rt.NativeFn): HostFnBinding {
+/// Synchronous host function binding pairing its descriptor (`fast_ok`, `may_throw`, `may_collect`,
+/// `may_run_script`), its JS slow native entry, and optional Helios fast-call metadata (`06 B6`, `O13`).
+export struct SyncHostFnBinding {
+    export desc: HostFnDesc
+    export slow: exec_rt.NativeFn
+    export has_fast: bool
+    export arg_guards: u64
+    export fast_call: ?HostFastFn
+}
+
+/// Converts `self` to a `HostFnBinding` suitable for `Cluster.RegisterHostFunction` or `Inside.DefineHostFunction`.
+export SyncHostFnBinding.ToBinding(&self): HostFnBinding {
+    return MakeSyncHostFnBindingFast(self.desc, self.slow, self.fast_call, self.arg_guards)
+}
+
+/// Constructs a plain `HostFnBinding` for a synchronous host function carrying an optional direct Helios fast-call
+/// trampoline and per-argument tag guard mask.
+export MakeSyncHostFnBindingFast(
+    desc: HostFnDesc,
+    slow: exec_rt.NativeFn,
+    fast_call: ?HostFastFn,
+    arg_guards: u64,
+): HostFnBinding {
     var name_bytes: [64]u8 = [0; 64]
     nb := desc.name.AsBytes()
     n := if nb.Len() > 64 { 64 } else { nb.Len() }
     for i in 0..n {
         name_bytes[i] = nb[i]
     }
+    has_fast_call := if fc := fast_call {
+        _ = fc
+        true
+    } else {
+        false
+    }
     return HostFnBinding(
         name_bytes: name_bytes,
         name_len: Trunc[u8](n),
         arity: desc.arity,
         blocking: false,
+        may_throw: desc.may_throw,
+        may_collect: desc.may_collect,
+        may_run_script: desc.may_run_script,
+        fast_ok: desc.fast_ok || has_fast_call,
+        arg_guards: arg_guards,
         slow: slow,
+        fast_call: fast_call,
         blocking_work: none,
     )
 }
 
-/// Synchronous host function binding pairing its descriptor, JS slow native entry, and fast-entry flag.
-export struct SyncHostFnBinding {
-    export desc: HostFnDesc
-    export slow: exec_rt.NativeFn
-    export has_fast: bool
-}
-
-/// Converts `self` to a `HostFnBinding` suitable for `Cluster.RegisterHostFunction` or `Inside.DefineHostFunction`.
-export SyncHostFnBinding.ToBinding(&self): HostFnBinding {
-    return MakeSyncHostFnBindingRaw(self.desc, self.slow)
+/// Constructs a plain `HostFnBinding` for a synchronous host function (`blocking: false`, `blocking_work: none`).
+export MakeSyncHostFnBindingRaw(desc: HostFnDesc, slow: exec_rt.NativeFn): HostFnBinding {
+    return MakeSyncHostFnBindingFast(desc, slow, none, 0)
 }
 
 /// Optional GC safepoint callback invoked while parked in `AgentState.Blocked`.

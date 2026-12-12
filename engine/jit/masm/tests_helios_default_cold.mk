@@ -234,13 +234,13 @@ test "HX20 default cold J16 and J17: shared prefix and depth guard touch precede
         limit := try CallListing(sys, b.code, b.limit, b.limit + 23)
         if lines := limit {
             want := ["sub\trsp, 0x38", homes[0], homes[1], homes[2], homes[3], homes[4]]
-            Assert(SameListing(sys, lines.Items(), want[..]))
+            Assert(SameListing(sys, lines.Items(), &want))
         }
         depth := try CallListing(sys, b.code, b.depth, b.depth + 30)
         if lines := depth {
             want := ["dec\tdword ptr [r15 + 0x20]", "test\tdword ptr [rsp], eax", "sub\trsp, 0x20",
                 homes[0], homes[1], homes[2], homes[3], homes[4]]
-            Assert(SameListing(sys, lines.Items(), want[..]))
+            Assert(SameListing(sys, lines.Items(), &want))
         }
     }
     // The prospective subtraction underflows at this emulator address. Do not run the large-frame probe, but

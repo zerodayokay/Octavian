@@ -33,7 +33,7 @@ RunInsideWith(sys: &System, opts: Options, body: InsideBody[&Probe]): bool {
 
 // An engine whose agents run under `stress` with a nursery of `blocks` (0: NU1's adaptation, and no `--nursery`).
 OptionsWith(stress: u32, blocks: u32): Options {
-    return Options(simulated: false, checks: ChecksRecord(slot: 0, stress: stress), coverage: 0, nursery_blocks: blocks)
+    return Options(simulated: false, checks: ChecksRecord(slot: 0, stress: stress), coverage: 0, nursery_blocks: blocks, cluster_inbox_slots: 0)
 }
 
 // An engine whose agents run under `stress` with HV1 after every collection, and a nursery fixed at 8 blocks.
@@ -1035,7 +1035,7 @@ B5DirectCollectAndPublishBody(w: mut Inside, p: mut &Probe) {
             return
         }
         var no_refs: [0]halo.PublishRefSlot = []
-        _ = runtime.RunPublishStep3(&sc2, mut w.env, mut ents, no_refs[..]) else { pub_ok = false }
+        _ = runtime.RunPublishStep3(&sc2, mut w.env, mut ents, &no_refs) else { pub_ok = false }
     }
     moved_pgo := w.env.global_object
     w.env.global_object = saved_go2

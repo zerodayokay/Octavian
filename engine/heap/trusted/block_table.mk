@@ -6,9 +6,14 @@ import cage
 import oct_base.bits
 import oct_platform.vm
 import std.atomic
-import std.build
 import std.mem
-import word
+
+// Immix block metadata in trusted space (02-heap.md IM1 to IM3; 07 SX8): the block geometry, the 64-byte `BlockDesc`
+// and its IM2 state machine, and the two trusted tables behind them, descriptors by block and side-metadata runs by
+// 4 MiB chunk, held per agent (`BlockTable`) and, for `Public`, `Mixed` and `Image` blocks, cluster-wide
+// (`ClusterBlockMeta`). A write that gives a block a shared state, or takes one away, mirrors into the cluster table
+// under its growth lock. The side bitmaps and line marks are read and written in `block_side_meta.mk`; HV4's cell
+// check and the per-field cell accesses are in `cell_fields.mk`.
 
 /// Maximum number of 32 KiB Immix blocks in the 32 GiB usable object cage (2^20 blocks, IM1, IM3).
 export const DefaultMaxBlocks: u32 = 1_048_576
@@ -198,8 +203,9 @@ export IsValidBlockTransition(from_state: u8, to_state: u8): bool {
 }
 
 struct ChunkSideMeta {
-    run: PageRun
+    // First, so LocalBlockSideBase reads this word alone: it is all a cell check needs of the entry.
     bitmaps_base: u64
+    run: PageRun
 }
 
 const EmptyChunkSideMeta: ChunkSideMeta = ChunkSideMeta(
@@ -302,12 +308,13 @@ export linear view struct BlockTable {
     descs: vm.TrustedTable[BlockDesc]
     chunk_sides: vm.TrustedTable[ChunkSideMeta]
     cluster_pub: ?&ClusterBlockMeta
+    obj_usable_size: u64
 }
 
 /// Reserves and initializes a BlockTable with power-of-two `max_blocks` and `init_blocks` (IM3, SX8).
 export BlockTable.New(max_blocks: u32, init_blocks: u32): vm.Error!BlockTable {
     (descs, chunk_sides) := try CreateBlockTablePair(max_blocks, init_blocks)
-    return BlockTable(descs: descs, chunk_sides: chunk_sides, cluster_pub: none)
+    return BlockTable(descs: descs, chunk_sides: chunk_sides, cluster_pub: none, obj_usable_size: cage.UsableCageSize)
 }
 
 /// Reserves and initializes a BlockTable with full 2^20 block capacity (32 GiB object cage, IM3).
@@ -322,12 +329,24 @@ export BlockTable.NewWithCluster(
     cm: &ClusterBlockMeta,
 ): vm.Error!BlockTable from cm {
     (descs, chunk_sides) := try CreateBlockTablePair(max_blocks, init_blocks)
-    return BlockTable(descs: descs, chunk_sides: chunk_sides, cluster_pub: some(cm))
+    return BlockTable(descs: descs, chunk_sides: chunk_sides, cluster_pub: some(cm), obj_usable_size: cage.UsableCageSize)
 }
 
 /// Reserves and initializes a full-capacity `BlockTable` attached to cluster-shared `cm`.
 export BlockTable.NewDefaultWithCluster(cm: &ClusterBlockMeta): vm.Error!BlockTable from cm {
     return try BlockTable.NewWithCluster(DefaultMaxBlocks, DefaultInitBlocks, cm)
+}
+
+/// Binds this `BlockTable`'s HV4 usable object-cage bound to `usable_bytes` (e.g. `c.ObjUsableSize()`, `[B-1]`).
+export BlockTable.SetObjUsableSize(mut self, usable_bytes: u64) {
+    if usable_bytes > cage.NullRegionSize && usable_bytes <= cage.UsableCageSize {
+        self.obj_usable_size = usable_bytes
+    }
+}
+
+/// Returns this `BlockTable`'s active HV4 usable object-cage bound in bytes.
+export BlockTable.ObjUsableSize(&self): u64 {
+    return self.obj_usable_size
 }
 
 /// Returns the currently published power-of-two committed descriptor count across local and cluster metadata.
@@ -347,6 +366,65 @@ export BlockTable.MaxLen(&self): u32 {
     return self.descs.MaxLen()
 }
 
+/// The first block at or after `b` and below `end` whose 4 MiB chunk has side metadata in this agent's table or the
+/// cluster's, else `end`: what a loop over the committed descriptors visits. `EnsureChunkMetaIn` sets a chunk's side
+/// metadata before any block of the chunk is placed (`AcquireBlock`, the large chunks, `MirrorDescriptor`), so every
+/// block of a chunk without it reads Free in both tables, and the loop steps past the whole chunk without reading its
+/// 128 descriptors. The descriptor pages of chunks no agent placed a block in (the image region below the first agent
+/// chunk, other agents' chunks) then stay untouched, where a full walk made each of them resident in every agent's
+/// table at its first old-generation cycle. Reads only the chunk side tables' first words.
+export BlockTable.NextPlacedBlock(&self, b: u32, end: u32): u32 {
+    var cur := b
+    for cur < end {
+        chunk := cur >> 7
+        if ChunkHasSideMeta(&self.chunk_sides, chunk) {
+            return cur
+        }
+        if cm := self.cluster_pub {
+            if ChunkHasSideMeta(&cm.chunk_sides, chunk) {
+                return cur
+            }
+        }
+        cur = (chunk +% 1) *% BlocksPerChunk
+    }
+    return end
+}
+
+/// The first block at or after `b` and below `end` whose 4 MiB chunk has side metadata in this agent's own table, else
+/// `end`: what a loop over the agent's own blocks (old private, its mixed, its nursery) visits. Every block an agent
+/// places comes from its own chunk pool, which sets the chunk's side metadata in this table first (`AcquireBlock`,
+/// `AcquireWholeChunks`), so a chunk without it holds none of the agent's blocks. Unlike `NextPlacedBlock`, chunks that
+/// only the cluster table knows (the image region, other agents' chunks, the public pool's) are stepped over, so their
+/// descriptor pages in this table and in the cluster's stay untouched by the agent's old-generation cycle.
+export BlockTable.NextOwnBlock(&self, b: u32, end: u32): u32 {
+    var cur := b
+    for cur < end {
+        chunk := cur >> 7
+        if ChunkHasSideMeta(&self.chunk_sides, chunk) {
+            return cur
+        }
+        cur = (chunk +% 1) *% BlocksPerChunk
+    }
+    return end
+}
+
+/// Whether the 4 MiB chunk of block `b` has side metadata in this agent's own table: true for every block the agent
+/// placed (`NextOwnBlock`'s premise, which HV1's walk checks for each nursery and old-private block).
+export BlockTable.OwnChunkHasSideMeta(&self, b: u32): bool {
+    return ChunkHasSideMeta(&self.chunk_sides, b >> 7)
+}
+
+/// Whether chunk `chunk_idx` has side metadata in `chunk_sides`: its entry's first word, as `LocalBlockSideBase`
+/// reads it; false past the committed entries.
+ChunkHasSideMeta(chunk_sides: &vm.TrustedTable[ChunkSideMeta], chunk_idx: u32): bool {
+    entry := chunk_sides.ExactEntryAddr(chunk_idx) else {
+        return false
+    }
+    // relaxed; the entry's first word, read as LocalBlockSideBase reads it: EnsureChunkMetaIn sets it
+    // before any block of the chunk is placed (IM3a)
+    return RawAtomicU64(entry).Load(atomic.Relaxed) != 0
+}
+
 EnsureChunkMetaIn(
     descs: &vm.TrustedTable[BlockDesc],
     chunk_sides: &vm.TrustedTable[ChunkSideMeta],
@@ -357,11 +435,14 @@ EnsureChunkMetaIn(
         fail vm.RangeError
     }
     needed_blocks := (chunk_idx +% 1) *% BlocksPerChunk
+    // grow without writing entries, so the descriptors of chunks below an agent's first one (and past its
+    // last) stay untouched pages instead of resident ones; a never-written entry reads Free through TableGetDesc,
+    // and the side table's free entry is all zero bytes.
     for descs.CommittedLen() < needed_blocks {
-        _ = try descs.Grow(FreeBlockDesc)
+        _ = try descs.GrowZeroed()
     }
     for chunk_sides.CommittedLen() <= chunk_idx {
-        _ = try chunk_sides.Grow(EmptyChunkSideMeta)
+        _ = try chunk_sides.GrowZeroed()
     }
     existing := chunk_sides.Get(chunk_idx)
     if existing.bitmaps_base != 0 {
@@ -372,270 +453,6 @@ EnsureChunkMetaIn(
     total_words := (u64(ChunkSideMetaPages) *% PageSize) >> 3
     RawZeroU64Words(base, total_words)
     _ = chunk_sides.Set(chunk_idx, ChunkSideMeta(run: run, bitmaps_base: base))
-}
-
-LocalBlockSideBase(
-    descs: &vm.TrustedTable[BlockDesc],
-    chunk_sides: &vm.TrustedTable[ChunkSideMeta],
-    block_idx: u32,
-): u64 {
-    if block_idx >= descs.CommittedLen() {
-        return 0
-    }
-    chunk_idx := block_idx >> 7
-    if chunk_idx >= chunk_sides.CommittedLen() {
-        return 0
-    }
-    cs := chunk_sides.Get(chunk_idx)
-    if cs.bitmaps_base == 0 {
-        return 0
-    }
-    in_chunk := u64(block_idx & (BlocksPerChunk -% 1))
-    return cs.bitmaps_base +% (in_chunk *% BlockSideMetaBytes)
-}
-
-const OffSideMarkBitmap: u64 = 128
-const OffSideStartBitmap: u64 = 640
-
-LoadBitmapWordIn(
-    descs: &vm.TrustedTable[BlockDesc],
-    chunk_sides: &vm.TrustedTable[ChunkSideMeta],
-    block_idx: u32,
-    bitmap_off: u64,
-    w: u32,
-): u64 {
-    base := LocalBlockSideBase(descs, chunk_sides, block_idx)
-    if base == 0 || w >= BitmapWordsPerBlock {
-        return 0
-    }
-    addr := base +% bitmap_off +% (u64(w) *% 8)
-    // acquire; pairs with release FetchOr in OrBitmapWordIn and MarkGranuleAtomicIn across agents/collector (IM3, IM4)
-    return RawAtomicU64(addr).Load(atomic.Acquire)
-}
-
-OrBitmapWordIn(
-    descs: &vm.TrustedTable[BlockDesc],
-    chunk_sides: &vm.TrustedTable[ChunkSideMeta],
-    block_idx: u32,
-    bitmap_off: u64,
-    w: u32,
-    mask: u64,
-): bool {
-    base := LocalBlockSideBase(descs, chunk_sides, block_idx)
-    if base == 0 || w >= BitmapWordsPerBlock {
-        return false
-    }
-    addr := base +% bitmap_off +% (u64(w) *% 8)
-    // release; pairs with the acquire in LoadBitmapWordIn
-    _ = RawAtomicU64(addr).FetchOr(mask, atomic.Release)
-    return true
-}
-
-HasStartBitIn(
-    descs: &vm.TrustedTable[BlockDesc],
-    chunk_sides: &vm.TrustedTable[ChunkSideMeta],
-    cage_idx: u32,
-): bool {
-    if cage_idx < Trunc[u32](cage.NullRegionSize >> 3) {
-        return false
-    }
-    block_idx := cage_idx >> 12
-    gran := cage_idx & (GranulesPerBlock -% 1)
-    word_idx := u32(gran >> 6)
-    bit_mask := u64(1) << (gran & 63)
-    return (LoadBitmapWordIn(descs, chunk_sides, block_idx, OffSideStartBitmap, word_idx) & bit_mask) != 0
-}
-
-StartBitsWordIn(
-    descs: &vm.TrustedTable[BlockDesc],
-    chunk_sides: &vm.TrustedTable[ChunkSideMeta],
-    block_idx: u32,
-    w: u32,
-): u64 {
-    return LoadBitmapWordIn(descs, chunk_sides, block_idx, OffSideStartBitmap, w)
-}
-
-OrStartBitsWordIn(
-    descs: &vm.TrustedTable[BlockDesc],
-    chunk_sides: &vm.TrustedTable[ChunkSideMeta],
-    block_idx: u32,
-    w: u32,
-    mask: u64,
-): bool {
-    return OrBitmapWordIn(descs, chunk_sides, block_idx, OffSideStartBitmap, w, mask)
-}
-
-MarkBitsWordIn(
-    descs: &vm.TrustedTable[BlockDesc],
-    chunk_sides: &vm.TrustedTable[ChunkSideMeta],
-    block_idx: u32,
-    w: u32,
-): u64 {
-    return LoadBitmapWordIn(descs, chunk_sides, block_idx, OffSideMarkBitmap, w)
-}
-
-OrMarkBitsWordIn(
-    descs: &vm.TrustedTable[BlockDesc],
-    chunk_sides: &vm.TrustedTable[ChunkSideMeta],
-    block_idx: u32,
-    w: u32,
-    mask: u64,
-): bool {
-    return OrBitmapWordIn(descs, chunk_sides, block_idx, OffSideMarkBitmap, w, mask)
-}
-
-ClearStartBitIn(
-    descs: &vm.TrustedTable[BlockDesc],
-    chunk_sides: &vm.TrustedTable[ChunkSideMeta],
-    cage_idx: u32,
-): bool {
-    if cage_idx < Trunc[u32](cage.NullRegionSize >> 3) {
-        return false
-    }
-    block_idx := cage_idx >> 12
-    base := LocalBlockSideBase(descs, chunk_sides, block_idx)
-    if base == 0 {
-        return false
-    }
-    gran := cage_idx & (GranulesPerBlock -% 1)
-    word_idx := u64(gran >> 6)
-    clear_mask := 0xFFFF_FFFF_FFFF_FFFF ^ (u64(1) << (gran & 63))
-    addr := base +% 640 +% (word_idx *% 8)
-    // relaxed; clears start bit on sweep (IM4)
-    _ = RawAtomicU64(addr).FetchAnd(clear_mask, atomic.Relaxed)
-    return true
-}
-
-ClearLineStartBitsIn(
-    descs: &vm.TrustedTable[BlockDesc],
-    chunk_sides: &vm.TrustedTable[ChunkSideMeta],
-    block_idx: u32,
-    line_idx: u32,
-): bool {
-    if line_idx >= LinesPerBlock {
-        return false
-    }
-    base := LocalBlockSideBase(descs, chunk_sides, block_idx)
-    if base == 0 {
-        return false
-    }
-    // 32 granules per line -> half of one 64-bit word (even line = low 32 bits, odd line = high 32 bits).
-    word_idx := u64(line_idx >> 1)
-    hi_mask: u64 = 0xFFFF_FFFF_0000_0000
-    lo_mask: u64 = 0x0000_0000_FFFF_FFFF
-    clear_mask := if (line_idx & 1) == 0 { hi_mask } else { lo_mask }
-    addr := base +% 640 +% (word_idx *% 8)
-    // relaxed; sweeper clears start bits on reclaimed line (IM4)
-    _ = RawAtomicU64(addr).FetchAnd(clear_mask, atomic.Relaxed)
-    return true
-}
-
-ClearBitmapIn(
-    descs: &vm.TrustedTable[BlockDesc],
-    chunk_sides: &vm.TrustedTable[ChunkSideMeta],
-    block_idx: u32,
-    bitmap_off: u64,
-): bool {
-    if bitmap_off != OffSideMarkBitmap && bitmap_off != OffSideStartBitmap {
-        return false
-    }
-    base := LocalBlockSideBase(descs, chunk_sides, block_idx)
-    if base == 0 {
-        return false
-    }
-    RawZeroAtomicU64Words(base +% bitmap_off, Cast[int](BitmapWordsPerBlock))
-    return true
-}
-
-ClearAllStartBitsIn(
-    descs: &vm.TrustedTable[BlockDesc],
-    chunk_sides: &vm.TrustedTable[ChunkSideMeta],
-    block_idx: u32,
-): bool {
-    return ClearBitmapIn(descs, chunk_sides, block_idx, OffSideStartBitmap)
-}
-
-MarkGranuleAtomicIn(
-    descs: &vm.TrustedTable[BlockDesc],
-    chunk_sides: &vm.TrustedTable[ChunkSideMeta],
-    cage_idx: u32,
-): (ok: bool, newly_marked: bool) {
-    if cage_idx < Trunc[u32](cage.NullRegionSize >> 3) {
-        return (ok: false, newly_marked: false)
-    }
-    block_idx := cage_idx >> 12
-    base := LocalBlockSideBase(descs, chunk_sides, block_idx)
-    if base == 0 {
-        return (ok: false, newly_marked: false)
-    }
-    gran := cage_idx & (GranulesPerBlock -% 1)
-    word_idx := u64(gran >> 6)
-    bit_mask := u64(1) << (gran & 63)
-    addr := base +% 128 +% (word_idx *% 8)
-    // acq_rel; pairs with concurrent markers and final-pause drain checks (IM3, OS2)
-    old := RawAtomicU64(addr).FetchOr(bit_mask, atomic.AcqRel)
-    return (ok: true, newly_marked: (old & bit_mask) == 0)
-}
-
-HasMarkBitIn(
-    descs: &vm.TrustedTable[BlockDesc],
-    chunk_sides: &vm.TrustedTable[ChunkSideMeta],
-    cage_idx: u32,
-): bool {
-    if cage_idx < Trunc[u32](cage.NullRegionSize >> 3) {
-        return false
-    }
-    block_idx := cage_idx >> 12
-    gran := cage_idx & (GranulesPerBlock -% 1)
-    word_idx := u32(gran >> 6)
-    bit_mask := u64(1) << (gran & 63)
-    return (LoadBitmapWordIn(descs, chunk_sides, block_idx, OffSideMarkBitmap, word_idx) & bit_mask) != 0
-}
-
-ClearMarkBitmapIn(
-    descs: &vm.TrustedTable[BlockDesc],
-    chunk_sides: &vm.TrustedTable[ChunkSideMeta],
-    block_idx: u32,
-): bool {
-    return ClearBitmapIn(descs, chunk_sides, block_idx, OffSideMarkBitmap)
-}
-
-SetLineMarkIn(
-    descs: &vm.TrustedTable[BlockDesc],
-    chunk_sides: &vm.TrustedTable[ChunkSideMeta],
-    block_idx: u32,
-    line_idx: u32,
-    epoch: u8,
-): bool {
-    if line_idx >= LinesPerBlock {
-        return false
-    }
-    base := LocalBlockSideBase(descs, chunk_sides, block_idx)
-    if base == 0 {
-        return false
-    }
-    addr := base +% u64(line_idx)
-    // relaxed; single byte store for line-mark epoch (IM3, IM5)
-    RawAtomicU8(addr).Store(epoch, atomic.Relaxed)
-    return true
-}
-
-GetLineMarkIn(
-    descs: &vm.TrustedTable[BlockDesc],
-    chunk_sides: &vm.TrustedTable[ChunkSideMeta],
-    block_idx: u32,
-    line_idx: u32,
-): u8 {
-    if line_idx >= LinesPerBlock {
-        return 0
-    }
-    base := LocalBlockSideBase(descs, chunk_sides, block_idx)
-    if base == 0 {
-        return 0
-    }
-    addr := base +% u64(line_idx)
-    // relaxed; single byte load for line-mark epoch (IM3, IM6)
-    return RawAtomicU8(addr).Load(atomic.Relaxed)
 }
 
 ClusterBlockMeta.MirrorDescriptor(
@@ -750,14 +567,14 @@ export BlockTable.EnsureChunkMeta(mut self, pool: &TrustedPool, chunk_idx: u32):
 export BlockTable.GetDesc(&self, block_idx: u32): BlockDesc {
     local_s := TableLoadState(&self.descs, block_idx)
     if local_s == BlockStateNursery || local_s == BlockStateOldPrivate {
-        return self.descs.Get(block_idx)
+        return TableGetDesc(&self.descs, block_idx)
     }
     if cm := self.cluster_pub {
         if block_idx < cm.descs.CommittedLen() {
             return TableReadDescAtomic(&cm.descs, block_idx)
         }
     }
-    return self.descs.Get(block_idx)
+    return TableGetDesc(&self.descs, block_idx)
 }
 
 /// Reads the 64-byte descriptor for the block containing `cage_idx` (`cage_idx >> 12`).
@@ -802,17 +619,17 @@ export BlockTable.TryTransitionState(
         if block_idx >= local_committed {
             return false
         }
-        cur = self.descs.Get(block_idx)
+        cur = TableGetDesc(&self.descs, block_idx)
     } else if cm := self.cluster_pub {
         if block_idx < cm.descs.CommittedLen() {
             cur = TableReadDescAtomic(&cm.descs, block_idx)
         } else if block_idx < local_committed {
-            cur = self.descs.Get(block_idx)
+            cur = TableGetDesc(&self.descs, block_idx)
         } else {
             return false
         }
     } else {
-        cur = self.descs.Get(block_idx)
+        cur = TableGetDesc(&self.descs, block_idx)
     }
     if !IsValidBlockTransition(cur.state, new_state) {
         return false
@@ -872,7 +689,8 @@ export BlockTable.SetFreeLines(mut self, block_idx: u32, free_lines: u16): bool 
             }
             cm_ok := cm.SetFreeLinesLocked(block_idx, free_lines)
             if local_s != BlockStateFree {
-                var cur := self.descs.Get(block_idx)
+                var cur := FreeBlockDesc
+                cur = TableGetDesc(&self.descs, block_idx)
                 cur.free_lines = free_lines
                 _ = self.descs.Set(block_idx, cur)
             }
@@ -882,7 +700,8 @@ export BlockTable.SetFreeLines(mut self, block_idx: u32, free_lines: u16): bool 
     if block_idx >= self.descs.CommittedLen() {
         return false
     }
-    var cur := self.descs.Get(block_idx)
+    var cur := FreeBlockDesc
+    cur = TableGetDesc(&self.descs, block_idx)
     cur.free_lines = free_lines
     return self.descs.Set(block_idx, cur)
 }
@@ -897,7 +716,8 @@ export BlockTable.SetSweepEpoch(mut self, block_idx: u32, epoch: u8): bool {
             }
             cm_ok := cm.SetSweepEpochLocked(block_idx, epoch)
             if local_s != BlockStateFree {
-                var cur := self.descs.Get(block_idx)
+                var cur := FreeBlockDesc
+                cur = TableGetDesc(&self.descs, block_idx)
                 cur.sweep_epoch = epoch
                 _ = self.descs.Set(block_idx, cur)
             }
@@ -907,519 +727,15 @@ export BlockTable.SetSweepEpoch(mut self, block_idx: u32, epoch: u8): bool {
     if block_idx >= self.descs.CommittedLen() {
         return false
     }
-    var cur := self.descs.Get(block_idx)
+    var cur := FreeBlockDesc
+    cur = TableGetDesc(&self.descs, block_idx)
     cur.sweep_epoch = epoch
     return self.descs.Set(block_idx, cur)
 }
 
-BlockTable.BlockSideBase(&self, block_idx: u32): u64 {
-    if cm := self.SharedMetaFor(block_idx) {
-        return LocalBlockSideBase(&cm.descs, &cm.chunk_sides, block_idx)
-    }
-    return LocalBlockSideBase(&self.descs, &self.chunk_sides, block_idx)
-}
-
-/// Returns true iff `cage_idx` has its object-start bit set in its block's IM4 start bitmap.
-export BlockTable.HasStartBit(&self, cage_idx: u32): bool {
-    if cage_idx < Trunc[u32](cage.NullRegionSize >> 3) {
-        return false
-    }
-    if cm := self.SharedMetaFor(cage_idx >> 12) {
-        return HasStartBitIn(&cm.descs, &cm.chunk_sides, cage_idx)
-    }
-    return HasStartBitIn(&self.descs, &self.chunk_sides, cage_idx)
-}
-
-/// Returns word `w` (0..63) of `block_idx`'s IM4 start bitmap, whose bit `i` is granule `64 * w + i` of the block; 0
-/// when the block's side metadata is not committed. A walk reads 64 starts per call and skips empty words (HV1).
-export BlockTable.StartBitsWord(&self, block_idx: u32, w: u32): u64 {
-    if cm := self.SharedMetaFor(block_idx) {
-        return StartBitsWordIn(&cm.descs, &cm.chunk_sides, block_idx, w)
-    }
-    return StartBitsWordIn(&self.descs, &self.chunk_sides, block_idx, w)
-}
-
-/// Sets the IM4 object-start bit for `cage_idx` (must be called on cell placement in old/mixed/public/image blocks).
-export BlockTable.SetStartBit(&self, cage_idx: u32): bool {
-    if cage_idx < Trunc[u32](cage.NullRegionSize >> 3) {
-        return false
-    }
-    block_idx := cage_idx >> 12
-    gran := cage_idx & (GranulesPerBlock -% 1)
-    word_idx := u32(gran >> 6)
-    bit_mask := u64(1) << (gran & 63)
-    if cm := self.SharedMetaFor(block_idx) {
-        ok := OrStartBitsWordIn(&cm.descs, &cm.chunk_sides, block_idx, word_idx, bit_mask)
-        if TableLoadState(&self.descs, block_idx) != BlockStateFree {
-            _ = OrStartBitsWordIn(&self.descs, &self.chunk_sides, block_idx, word_idx, bit_mask)
-        }
-        return ok
-    }
-    return OrStartBitsWordIn(&self.descs, &self.chunk_sides, block_idx, word_idx, bit_mask)
-}
-
-/// Clears the IM4 object-start bit for `cage_idx`.
-export BlockTable.ClearStartBit(&self, cage_idx: u32): bool {
-    if cage_idx < Trunc[u32](cage.NullRegionSize >> 3) {
-        return false
-    }
-    block_idx := cage_idx >> 12
-    if cm := self.SharedMetaFor(block_idx) {
-        ok := ClearStartBitIn(&cm.descs, &cm.chunk_sides, cage_idx)
-        if TableLoadState(&self.descs, block_idx) != BlockStateFree {
-            _ = ClearStartBitIn(&self.descs, &self.chunk_sides, cage_idx)
-        }
-        return ok
-    }
-    return ClearStartBitIn(&self.descs, &self.chunk_sides, cage_idx)
-}
-
-/// Clears all 32 start bits belonging to line `line_idx` (0..127) in `block_idx` (IM4 sweep).
-export BlockTable.ClearLineStartBits(&self, block_idx: u32, line_idx: u32): bool {
-    if cm := self.SharedMetaFor(block_idx) {
-        ok := ClearLineStartBitsIn(&cm.descs, &cm.chunk_sides, block_idx, line_idx)
-        if TableLoadState(&self.descs, block_idx) != BlockStateFree {
-            _ = ClearLineStartBitsIn(&self.descs, &self.chunk_sides, block_idx, line_idx)
-        }
-        return ok
-    }
-    return ClearLineStartBitsIn(&self.descs, &self.chunk_sides, block_idx, line_idx)
-}
-
-/// Clears all 512 bytes of `block_idx`'s IM4 object-start bitmap.
-export BlockTable.ClearAllStartBits(&self, block_idx: u32): bool {
-    if cm := self.SharedMetaFor(block_idx) {
-        ok := ClearAllStartBitsIn(&cm.descs, &cm.chunk_sides, block_idx)
-        if TableLoadState(&self.descs, block_idx) != BlockStateFree {
-            _ = ClearAllStartBitsIn(&self.descs, &self.chunk_sides, block_idx)
-        }
-        return ok
-    }
-    return ClearAllStartBitsIn(&self.descs, &self.chunk_sides, block_idx)
-}
-
-/// Atomically sets the mark bit for `cage_idx` in its block's 512-byte mark bitmap (IM3).
-/// Returns `(ok: true, newly_marked: true)` if this call transitioned the bit from 0 to 1.
-export BlockTable.MarkGranuleAtomic(&self, cage_idx: u32): (ok: bool, newly_marked: bool) {
-    if cage_idx < Trunc[u32](cage.NullRegionSize >> 3) {
-        return (ok: false, newly_marked: false)
-    }
-    block_idx := cage_idx >> 12
-    if cm := self.SharedMetaFor(block_idx) {
-        res := MarkGranuleAtomicIn(&cm.descs, &cm.chunk_sides, cage_idx)
-        if TableLoadState(&self.descs, block_idx) != BlockStateFree {
-            _ = MarkGranuleAtomicIn(&self.descs, &self.chunk_sides, cage_idx)
-        }
-        return res
-    }
-    return MarkGranuleAtomicIn(&self.descs, &self.chunk_sides, cage_idx)
-}
-
-/// Returns true iff `cage_idx`'s mark bit is set in its block's mark bitmap (IM3).
-export BlockTable.HasMarkBit(&self, cage_idx: u32): bool {
-    if cage_idx < Trunc[u32](cage.NullRegionSize >> 3) {
-        return false
-    }
-    if cm := self.SharedMetaFor(cage_idx >> 12) {
-        return HasMarkBitIn(&cm.descs, &cm.chunk_sides, cage_idx)
-    }
-    return HasMarkBitIn(&self.descs, &self.chunk_sides, cage_idx)
-}
-
-/// Clears all 512 bytes of `block_idx`'s mark bitmap at the start of a collection cycle (IM3).
-export BlockTable.ClearMarkBitmap(&self, block_idx: u32): bool {
-    if cm := self.SharedMetaFor(block_idx) {
-        ok := ClearMarkBitmapIn(&cm.descs, &cm.chunk_sides, block_idx)
-        if TableLoadState(&self.descs, block_idx) != BlockStateFree {
-            _ = ClearMarkBitmapIn(&self.descs, &self.chunk_sides, block_idx)
-        }
-        return ok
-    }
-    return ClearMarkBitmapIn(&self.descs, &self.chunk_sides, block_idx)
-}
-
-/// Stores `epoch` into line-mark byte `line_idx` (0..127) of `block_idx` (IM3, IM5).
-export BlockTable.SetLineMark(&self, block_idx: u32, line_idx: u32, epoch: u8): bool {
-    if cm := self.SharedMetaFor(block_idx) {
-        ok := SetLineMarkIn(&cm.descs, &cm.chunk_sides, block_idx, line_idx, epoch)
-        if TableLoadState(&self.descs, block_idx) != BlockStateFree {
-            _ = SetLineMarkIn(&self.descs, &self.chunk_sides, block_idx, line_idx, epoch)
-        }
-        return ok
-    }
-    return SetLineMarkIn(&self.descs, &self.chunk_sides, block_idx, line_idx, epoch)
-}
-
-/// Marks all Immix lines overlapped by a cell at `cage_idx` of `cell_size` bytes with `epoch` (IM5, OS7).
-/// Cells <= 256 bytes mark only their first line per Immix conservative line marking (IM5).
-export BlockTable.MarkCellLines(&self, cage_idx: u32, cell_size: u64, epoch: u8): bool {
-    if cage_idx < Trunc[u32](cage.NullRegionSize >> 3) || cell_size < cage.CellHeaderBytes {
-        return false
-    }
-    block_idx := cage_idx >> 12
-    gran := cage_idx & (GranulesPerBlock -% 1)
-    first_line := gran >> 5
-    if cell_size <= LineBytes {
-        return self.SetLineMark(block_idx, first_line, epoch)
-    }
-    end_gran := u64(gran) +% ((cell_size +% 7) >> 3) -% 1
-    var last_line_u64 := end_gran >> 5
-    if last_line_u64 >= u64(LinesPerBlock) {
-        last_line_u64 = u64(LinesPerBlock -% 1)
-    }
-    var line := first_line
-    for u64(line) <= last_line_u64 {
-        if !self.SetLineMark(block_idx, line, epoch) {
-            return false
-        }
-        line = line +% 1
-    }
-    return true
-}
-
-/// Reads the line-mark epoch byte for `line_idx` (0..127) in `block_idx` (IM3, IM6).
-export BlockTable.GetLineMark(&self, block_idx: u32, line_idx: u32): u8 {
-    if cm := self.SharedMetaFor(block_idx) {
-        return GetLineMarkIn(&cm.descs, &cm.chunk_sides, block_idx, line_idx)
-    }
-    return GetLineMarkIn(&self.descs, &self.chunk_sides, block_idx, line_idx)
-}
-
-/// Validates a cell access against `BlockTable` (a committed non-Free block descriptor, IM4 object-start bit for
-/// old/mixed/public/image blocks, usable cage bounds, field alignment, and cell_size bounds; HV4, C8, CS20).
-export BlockTable.CheckCellAccess(
-    &self,
-    cage_idx: u32,
-    offset: u64,
-    width: u64,
-    cell_size: u64,
-): cage.Hv4Status {
-    if cage_idx == 0 {
-        return cage.Hv4Status.BadIndex
-    }
-    byte_start := bits.CageOffset(cage_idx)
-    if byte_start < cage.NullRegionSize || byte_start >= cage.UsableCageSize {
-        return cage.Hv4Status.BadIndex
-    }
-    if cell_size < cage.CellHeaderBytes || (cell_size & 7) != 0 || cell_size > (cage.UsableCageSize -% byte_start) {
-        return cage.Hv4Status.BadIndex
-    }
-    // The state byte in place, not the 64-byte entry: this runs on every guarded cell access. A block past the
-    // committed descriptors reads free, never as the block its masked index aliases (a nursery block's would skip the
-    // start-bit test and pass an uncommitted cell).
-    state := self.LoadState(cage_idx >> 12)
-    if state == BlockStateFree {
-        return cage.Hv4Status.BadIndex
-    }
-    if state != BlockStateNursery && !self.HasStartBit(cage_idx) {
-        return cage.Hv4Status.BadIndex
-    }
-    valid_width := width == 1 || width == 2 || width == 4 || width == 8
-    if !valid_width || offset > cell_size || width > (cell_size -% offset) {
-        return cage.Hv4Status.BadOffset
-    }
-    if (offset & (width -% 1)) != 0 {
-        return cage.Hv4Status.BadAlignment
-    }
-    return cage.Hv4Status.Ok
-}
-
-BlockCellFieldAddr(
-    bt: &BlockTable,
-    c: &cage.Cage,
-    idx: u32,
-    offset: u64,
-    width: u64,
-    cell_size: u64,
-): ?uint {
-    st := bt.CheckCellAccess(idx, offset, width, cell_size)
-    if st != cage.Hv4Status.Ok {
-        if build.Profile != build.ProfileKind.Release {
-            // INVARIANT HV4: every BlockTable-guarded cell access in non-Release builds targets a valid cell start and aligned offset inside a live block.
-            Assert(st == cage.Hv4Status.Ok)
-        }
-        return none
-    }
-    return some(Trunc[uint](c.DecodeOffset(idx, offset)))
-}
-
-InitWord0At(addr: uint, shape_id: u32, aux8: u8, gc: u8, aux16: u16) {
-    base := u64(addr)
-    RawWrite[u32](base +% cage.OffShapeId, shape_id)
-    RawWrite[u8](base +% cage.OffAux8, aux8)
-    RawWrite[u8](base +% cage.OffGc, gc)
-    RawWrite[u16](base +% cage.OffAux16, aux16)
-}
-
-InitWord1At(addr: uint, elements: u32, overflow: u32) {
-    base := u64(addr)
-    RawWrite[u32](base, elements)
-    RawWrite[u32](base +% 4, overflow)
-}
-
-/// Initializes words 0 and optionally 1 of a fresh unpublished cell BEFORE setting its IM4 start bit, so
-/// concurrent `StartBitsWord` (`Acquire`) + `SetStartBit` (`Release`) readers never observe a zero header.
-export BlockTable.PlaceCellWords(
-    &self,
-    c: &cage.Cage,
-    idx: u32,
-    cell_size: u64,
-    shape_id: u32,
-    aux8: u8,
-    gc: u8,
-    aux16: u16,
-    write_word1: bool,
-    elements: u32,
-    overflow: u32,
-): bool {
-    if idx == 0 {
-        return false
-    }
-    byte_start := bits.CageOffset(idx)
-    if byte_start < cage.NullRegionSize || byte_start >= cage.UsableCageSize {
-        return false
-    }
-    need := if write_word1 { cage.ObjectHeaderBytes } else { cage.CellHeaderBytes }
-    if cell_size < need || (cell_size & 7) != 0 || cell_size > (cage.UsableCageSize -% byte_start) {
-        return false
-    }
-    if self.LoadState(idx >> 12) == BlockStateFree {
-        return false
-    }
-    addr := Trunc[uint](c.DecodeOffset(idx, 0))
-    InitWord0At(addr, shape_id, aux8, gc, aux16)
-    if write_word1 {
-        InitWord1At(addr +% Trunc[uint](cage.CellHeaderBytes), elements, overflow)
-    }
-    return true
-}
-
-/// Initializes word 0 of a newly placed cell in any live block (old, pinned, public, large, or nursery)
-/// at exact field widths without touching word 0 with an 8-byte store (O2, AL4, AL6, HV4).
-export BlockTable.CellInitWord0(
-    &self,
-    c: &cage.Cage,
-    idx: u32,
-    cell_size: u64,
-    shape_id: u32,
-    aux8: u8,
-    gc: u8,
-    aux16: u16,
-): bool {
-    addr := BlockCellFieldAddr(self, c, idx, cage.OffShapeId, cage.CellHeaderBytes, cell_size) else {
-        return false
-    }
-    InitWord0At(addr, shape_id, aux8, gc, aux16)
-    return true
-}
-
-/// Initializes word 1 (elements at +8, overflow at +12) at 4-byte widths in any live block.
-export BlockTable.CellInitWord1(
-    &self,
-    c: &cage.Cage,
-    idx: u32,
-    cell_size: u64,
-    elements: u32,
-    overflow: u32,
-): bool {
-    addr := BlockCellFieldAddr(self, c, idx, cage.OffElements, 8, cell_size) else {
-        return false
-    }
-    InitWord1At(addr, elements, overflow)
-    return true
-}
-
-LoadAtomicU32Relaxed(addr: uint): u32 {
-    // relaxed; concurrent-marker-safe 4-byte cell load
-    return RawAtomicU32(u64(addr)).Load(atomic.Relaxed)
-}
-
-StoreAtomicU32(addr: uint, val: u32, release: bool) {
-    p := RawAtomicU32(u64(addr))
-    if release {
-        // release; pairs with acquire loads in markers/readers (O2, OS5)
-        p.Store(val, atomic.Release)
-    } else {
-        // relaxed; concurrent-marker-safe 4-byte ref32 store
-        p.Store(val, atomic.Relaxed)
-    }
-}
-
-/// Reads word 0 shape_id (bytes 0..3) with a 4-byte relaxed atomic load in any live block (O2, HV4).
-export BlockTable.CellLoadShapeId(&self, c: &cage.Cage, idx: u32, cell_size: u64): u32 {
-    addr := BlockCellFieldAddr(self, c, idx, cage.OffShapeId, 4, cell_size) else {
-        return 0
-    }
-    return LoadAtomicU32Relaxed(addr)
-}
-
-/// Writes word 0 shape_id (bytes 0..3) with a 4-byte release atomic store in any live block (O2, OS5, HV4).
-export BlockTable.CellStoreShapeId(&self, c: &cage.Cage, idx: u32, cell_size: u64, shape_id: u32): bool {
-    addr := BlockCellFieldAddr(self, c, idx, cage.OffShapeId, 4, cell_size) else {
-        return false
-    }
-    StoreAtomicU32(addr, shape_id, true)
-    return true
-}
-
-/// Reads word 0 gc byte (byte 5) with a 1-byte acquire atomic load in any live block (O2, O3, HV4).
-export BlockTable.CellLoadGc(&self, c: &cage.Cage, idx: u32, cell_size: u64): u8 {
-    addr := BlockCellFieldAddr(self, c, idx, cage.OffGc, 1, cell_size) else {
-        return 0
-    }
-    // acquire; pairs with release FetchOr on gc byte (O2, O3, O6)
-    return RawAtomicU8(u64(addr)).Load(atomic.Acquire)
-}
-
-/// Sets bits in word 0 gc byte (byte 5) via 1-byte relaxed atomic fetch-or in any live block (O2, O3, HV4).
-export BlockTable.CellFetchOrGc(&self, c: &cage.Cage, idx: u32, cell_size: u64, flag_bits: u8): u8 {
-    addr := BlockCellFieldAddr(self, c, idx, cage.OffGc, 1, cell_size) else {
-        return 0
-    }
-    // relaxed; 1-byte atomic bit set on gc byte (O2, O3)
-    return RawAtomicU8(u64(addr)).FetchOr(flag_bits, atomic.Relaxed)
-}
-
-/// Clears bits in word 0 gc byte (byte 5) via 1-byte relaxed atomic fetch-and in any live block (O2, O3, HV4).
-export BlockTable.CellFetchAndGc(&self, c: &cage.Cage, idx: u32, cell_size: u64, mask: u8): u8 {
-    addr := BlockCellFieldAddr(self, c, idx, cage.OffGc, 1, cell_size) else {
-        return 0
-    }
-    // relaxed; 1-byte atomic bit clear on gc byte (O2, O3)
-    return RawAtomicU8(u64(addr)).FetchAnd(mask, atomic.Relaxed)
-}
-
-/// Reads a 4-byte ref32 field at `field_off >= 8` with a relaxed atomic load in any live block.
-export BlockTable.CellLoadRef32(&self, c: &cage.Cage, idx: u32, cell_size: u64, field_off: u64): u32 {
-    if field_off < cage.CellHeaderBytes {
-        return 0
-    }
-    addr := BlockCellFieldAddr(self, c, idx, field_off, 4, cell_size) else {
-        return 0
-    }
-    return LoadAtomicU32Relaxed(addr)
-}
-
-/// Writes a 4-byte ref32 field at `field_off >= 8` with a relaxed atomic store in any live block.
-export BlockTable.CellStoreRef32(
-    &self,
-    c: &cage.Cage,
-    idx: u32,
-    cell_size: u64,
-    field_off: u64,
-    ref_idx: u32,
-): bool {
-    if field_off < cage.CellHeaderBytes {
-        return false
-    }
-    addr := BlockCellFieldAddr(self, c, idx, field_off, 4, cell_size) else {
-        return false
-    }
-    StoreAtomicU32(addr, ref_idx, false)
-    return true
-}
-
-/// Compare-and-swaps word 0's `hash16` (bytes 6..7) at 2-byte width in any live block: O5's once-only publication
-/// of an identity hash's low 16 bits from 0 (O2, HV4). A field that already differs from `expected` is only loaded:
-/// no locked write to a line other agents read, and none at all to a read-only image page, where even a
-/// failing compare-and-swap writes and so faults.
-export BlockTable.CellCasAux16(&self, c: &cage.Cage, idx: u32, cell_size: u64, expected: u16, desired: u16): (ok: bool, value: u16) {
-    addr := BlockCellFieldAddr(self, c, idx, cage.OffAux16, 2, cell_size) else {
-        return (ok: false, value: 0)
-    }
-    p := RawAtomicU16(u64(addr))
-    // relaxed; hash16 is a cache of the full hash, which the overflow word or the pinned-hash table orders (O5)
-    cur := p.Load(atomic.Relaxed)
-    if cur != expected {
-        return (ok: false, value: cur)
-    }
-    // relaxed/relaxed; as above
-    res := p.CompareExchange(expected, desired, atomic.Relaxed, atomic.Relaxed)
-    return (ok: res.ok, value: res.value)
-}
-
-/// Atomically compares-and-swaps a 4-byte u32 field at `field_off >= 8` in any live block.
-export BlockTable.CellCasU32(
-    &self,
-    c: &cage.Cage,
-    idx: u32,
-    cell_size: u64,
-    field_off: u64,
-    expected: u32,
-    desired: u32,
-): (ok: bool, value: u32) {
-    if field_off < cage.CellHeaderBytes {
-        return (ok: false, value: 0)
-    }
-    addr := BlockCellFieldAddr(self, c, idx, field_off, 4, cell_size) else {
-        return (ok: false, value: 0)
-    }
-    // acq_rel/acquire; pairs with a racing CellCasU32 on the same word (a loser's acquire reads the
-    // winner's hash, cell.PinnedObjectIdentityHash); one-time 4-byte CAS for O5 overflow identity hash
-    // publication
-    res := RawAtomicU32(u64(addr)).CompareExchange(expected, desired, atomic.AcqRel, atomic.Acquire)
-    return (ok: res.ok, value: res.value)
-}
-
-/// Initializes an 8-byte Value word at `field_off >= 8` with a plain store before publication (BR4, AL1, V5). Offset 8
-/// is the first internal word of a layout without word 1 (O9); an object's word 1 is two `ref32` fields that no caller
-/// may pass here, since only the caller knows the layout.
-export BlockTable.CellInitValue(
-    &self,
-    c: &cage.Cage,
-    idx: u32,
-    cell_size: u64,
-    field_off: u64,
-    val: word.Value,
-): bool {
-    if field_off < cage.CellHeaderBytes {
-        return false
-    }
-    addr := BlockCellFieldAddr(self, c, idx, field_off, 8, cell_size) else {
-        return false
-    }
-    RawWrite[u64](u64(addr), val)
-    return true
-}
-
-/// Reads an 8-byte Value word at `field_off >= 8` with a relaxed atomic load in any live block (V5, OS5, HV4).
-/// Offset 8 is the first internal word of a layout without word 1 (O9); an object's word 1 is two `ref32` fields and
-/// is never read through this 8-byte load.
-export BlockTable.CellLoadValue(&self, c: &cage.Cage, idx: u32, cell_size: u64, field_off: u64): word.Value {
-    if field_off < cage.CellHeaderBytes {
-        return word.Undefined
-    }
-    addr := BlockCellFieldAddr(self, c, idx, field_off, 8, cell_size) else {
-        return word.Undefined
-    }
-    // relaxed; tear-free 8-byte value load safe under concurrent marking (V5, OS5)
-    return RawAtomicU64(u64(addr)).Load(atomic.Relaxed)
-}
-
-/// Writes an 8-byte Value word at `field_off >= 8` with a relaxed atomic store in any live block (V5, OS5, HV4), with
-/// `CellInitValue`'s caveat: offset 8 only for a layout without word 1.
-export BlockTable.CellStoreValue(
-    &self,
-    c: &cage.Cage,
-    idx: u32,
-    cell_size: u64,
-    field_off: u64,
-    val: word.Value,
-): bool {
-    if field_off < cage.CellHeaderBytes {
-        return false
-    }
-    addr := BlockCellFieldAddr(self, c, idx, field_off, 8, cell_size) else {
-        return false
-    }
-    // relaxed; tear-free 8-byte value store safe under concurrent marking (V5, OS5)
-    RawAtomicU64(u64(addr)).Store(val, atomic.Relaxed)
-    return true
-}
-
 /// Releases all committed chunk side-metadata PageRuns back to `pool` and releases both TrustedTables.
 export BlockTable.Release(self, pool: &TrustedPool) {
-    BlockTable(descs, chunk_sides, cluster_pub) := self
+    BlockTable(descs, chunk_sides, cluster_pub, obj_usable_size: _) := self
     _ = cluster_pub
     ReleaseBlockTablePair(pool, descs, chunk_sides)
 }

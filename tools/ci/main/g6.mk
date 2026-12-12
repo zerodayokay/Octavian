@@ -107,11 +107,11 @@ RunG6Command(sys: &System, args: []str): OutOfMemory!bool {
 
     // 2. Run oct_cagetest.exe --self-test and --planted-fail negative verification.
     st_argv := [cagetest_exe, "--root", abs_root, "--self-test"]
-    if !(try RunStep(sys, "oct_cagetest --self-test", st_argv[..])) {
+    if !(try RunStep(sys, "oct_cagetest --self-test", &st_argv)) {
         return false
     }
     pf_argv := [cagetest_exe, "--planted-fail", "--config=ray"]
-    pf_res := proc.Run(a, sys.io, pf_argv[..], b"", 16384) else {
+    pf_res := proc.Run(a, sys.io, &pf_argv, b"", 16384) else {
         sys.PrintErr("[ci] oct_cagetest --planted-fail: spawn error\n") else {}
         return false
     }

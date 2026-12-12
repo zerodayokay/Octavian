@@ -42,7 +42,7 @@ WindowProxyBody(env: mut Env, ck: mut Checks) {
         return
     }
     win_rec1 := env.ss.GetShape(win_sid1)
-    win1_cell := closure.NewObjectCell(mut *env.h, win_sid1, &win_rec1, elements.KindNone, closure.NoSlots[..]) else {
+    win1_cell := closure.NewObjectCell(mut *env.h, win_sid1, &win_rec1, elements.KindNone, &closure.NoSlots) else {
         ck.That(false)
         return
     }
@@ -53,7 +53,7 @@ WindowProxyBody(env: mut Env, ck: mut Checks) {
         return
     }
     win_rec2 := env.ss.GetShape(win_sid2)
-    win2_cell := closure.NewObjectCell(mut *env.h, win_sid2, &win_rec2, elements.KindNone, closure.NoSlots[..]) else {
+    win2_cell := closure.NewObjectCell(mut *env.h, win_sid2, &win_rec2, elements.KindNone, &closure.NoSlots) else {
         ck.That(false)
         return
     }
@@ -219,8 +219,8 @@ AllocTwoWinsInNursery(
     win_rec: &trusted.ShapeRecord,
 ): vm.Error!(w1: u32, w2: u32) {
     var h := elements.ObjectHeap.New(c, tbl, pool, bt, chunks, old, nursery, large, bctx, agent_cx, TestSecret)
-    w1 := try closure.NewObjectCell(mut h, win_sid, win_rec, elements.KindNone, closure.NoSlots[..])
-    w2 := try closure.NewObjectCell(mut h, win_sid, win_rec, elements.KindNone, closure.NoSlots[..])
+    w1 := try closure.NewObjectCell(mut h, win_sid, win_rec, elements.KindNone, &closure.NoSlots)
+    w2 := try closure.NewObjectCell(mut h, win_sid, win_rec, elements.KindNone, &closure.NoSlots)
     return (w1: w1.idx, w2: w2.idx)
 }
 

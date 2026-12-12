@@ -41,6 +41,7 @@ TierLiveChildOptions(): Options {
         checks: ChecksRecord(slot: 0, stress: halo.StressVerifyHeap),
         coverage: 0,
         nursery_blocks: 8,
+        cluster_inbox_slots: 0,
     )
 }
 
@@ -109,11 +110,11 @@ TierLiveCheckMulti(w: mut Inside, stage: mut int): bool {
     var p_empty: [0]helios.SiteProfile = []
 
     *stage = 4
-    idx1 := TierUpJsFn(mut w.env, fn1, helios.PipelineMode.O1, p_empty[..], c_obj) else { return false }
+    idx1 := TierUpJsFn(mut w.env, fn1, helios.PipelineMode.O1, &p_empty, c_obj) else { return false }
     *stage = 5
-    idx2 := TierUpJsFn(mut w.env, fn2, helios.PipelineMode.O2, p_empty[..], c_arr) else { return false }
+    idx2 := TierUpJsFn(mut w.env, fn2, helios.PipelineMode.O2, &p_empty, c_arr) else { return false }
     *stage = 6
-    idx3 := TierUpJsFn(mut w.env, fn3, helios.PipelineMode.O2, p_empty[..], c_fun) else { return false }
+    idx3 := TierUpJsFn(mut w.env, fn3, helios.PipelineMode.O2, &p_empty, c_fun) else { return false }
     *stage = 7
     if idx1 == idx2 || idx2 == idx3 || idx1 == idx3 || vm.CodeRegionCount() != 1 {
         return false
@@ -191,8 +192,8 @@ TierLiveBuildGuardGraph(a: &Arena, g: mut helios_ir.Graph, arity: u16, regs: u16
     }
     fs0 := try g.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, values[..])
     c_exp := try g.AddImm(b0, helios_ir.Op.ConstTagged, helios_ir.Rep.Tagged, word.BoxInt32(expect), helios_ir.NoInputs)
-    eq := try g.Add(b0, helios_ir.Op.TaggedEq, helios_ir.Rep.Bit, [arg0, c_exp][..])
-    chk := try g.Add(b0, helios_ir.Op.Guard, helios_ir.Rep.None, [eq][..])
+    eq := try g.Add(b0, helios_ir.Op.TaggedEq, helios_ir.Rep.Bit, &[arg0, c_exp])
+    chk := try g.Add(b0, helios_ir.Op.Guard, helios_ir.Rep.None, &[eq])
     try g.SetCheckKind(chk, helios_ir.CheckKind.Int32)
     try g.SetFrameState(chk, fs0)
     try g.SetSite(chk, 0, 0)
@@ -352,7 +353,7 @@ TierLiveCheckRegex(w: mut Inside, stage: mut int): bool {
 }
 
 TierLiveRunChild(sys: &System, mode: str, body: TierLiveChildBody): bool {
-    if Target.os != Os.Windows || Target.arch != Arch.X64 {
+    if !rt.IsJsJitSupported() {
         return true
     }
     if sys.args.Len() == 3 && sys.args[2] == mode {
@@ -360,7 +361,7 @@ TierLiveRunChild(sys: &System, mode: str, body: TierLiveChildBody): bool {
         Run(sys.arena, sys.io, TierLiveChildOptions(), mut st, TierLiveChildRoot) else { proc.Exit(2) }
         proc.Exit(st.status)
     }
-    out := proc.Run(sys.arena, sys.io, [sys.args[0], sys.args[1], mode][..], b"", 1 << 20) else {
+    out := proc.Run(sys.arena, sys.io, &[sys.args[0], sys.args[1], mode], b"", 1 << 20) else {
         return false
     }
     if out.code != 0 {
@@ -387,7 +388,7 @@ TierLiveLockdownBody(w: mut Inside, ok: mut bool) {
     fn_idx := FindGlobalJsFn(mut w.env, "fLock") else { return }
     var p_empty: [0]helios.SiteProfile = []
     var helios_refused := false
-    _ = TierUpJsFn(mut w.env, fn_idx, helios.PipelineMode.O1, p_empty[..], 0) else {
+    _ = TierUpJsFn(mut w.env, fn_idx, helios.PipelineMode.O1, &p_empty, 0) else {
         helios_refused = true
         u32(0)
     }
@@ -562,7 +563,7 @@ test "O11 live Regex JIT direct WTF-8 exec with interpreter fallback on backrefs
 }
 
 test "O11 SpawnAgent live Tier 1 Glint + OSR + Regex JIT end-to-end" (sys: &System) {
-    if Target.os != Os.Windows || Target.arch != Arch.X64 {
+    if !rt.IsJsJitSupported() {
         return
     }
     if sys.args.Len() == 3 && sys.args[2] == "tier-live-spawn-child" {
@@ -570,7 +571,7 @@ test "O11 SpawnAgent live Tier 1 Glint + OSR + Regex JIT end-to-end" (sys: &Syst
         RunWithHeap[&TierLiveSpawnState](sys.arena, sys.heap, sys.io, TierLiveChildOptions(), &st, TierLiveSpawnRoot) else { proc.Exit(2) }
         proc.Exit(Cast[int](st.code.Load(atomic.Acquire)))
     }
-    out := proc.Run(sys.arena, sys.io, [sys.args[0], sys.args[1], "tier-live-spawn-child"][..], b"", 1 << 20) else {
+    out := proc.Run(sys.arena, sys.io, &[sys.args[0], sys.args[1], "tier-live-spawn-child"], b"", 1 << 20) else {
         Assert(false)
         return
     }

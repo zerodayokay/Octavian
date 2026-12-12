@@ -15,6 +15,13 @@ export struct FramePc {
     export pc: u32
 }
 
+/// One walked frame with its exact VM stack frame pointer (`fp`), used by debugger stack inspection (`O13`).
+export struct FrameEntry {
+    export fn_index: u32
+    export pc: u32
+    export fp: u64
+}
+
 /// The pc of a frame that runs no bytecode.
 export const NoPc: u32 = 0xFFFF_FFFF
 
@@ -68,6 +75,51 @@ export WalkFrames(c: &cx.Cx, vs: &stack.VmStack, skip: u32, out: mut []FramePc):
 /// WalkFrames over `env`'s agent, the runtime scope frame passed over.
 export WalkStack(env: &Env, out: mut []FramePc): int {
     return WalkFrames(&*env.s.agent_cx, &*env.vs, ScopeFrameIndex(env), out)
+}
+
+/// Like `WalkFrames`, also recording each yielded frame's exact VM stack base `fp` (`O13`).
+export WalkFramesWithFp(c: &cx.Cx, vs: &stack.VmStack, skip: u32, out: mut []FrameEntry): int {
+    if c.vm_sp == 0 {
+        return 0
+    }
+    var upper := if c.vm_sp < vs.CommittedBytes() { c.vm_sp } else { vs.CommittedBytes() }
+    var fp := c.lumen_fp
+    var pc := c.lumen_pc
+    var n: int = 0
+    for n < out.Len() {
+        if fp >= upper || upper - fp < WalkedBytes {
+            break
+        }
+        cell1 := vs.ReadFrameCell(fp, stack.CellCodeRecord)
+        if !stack.IsNativeMarkerCell(cell1) {
+            here := pc
+            pc = Trunc[u32](vs.ReadFrameCell(fp, stack.CellReturnState))
+            idx := stack.DecodeFrameFnIndex(cell1)
+            if idx != skip {
+                out[n] = FrameEntry(
+                    fn_index: idx,
+                    pc: if stack.IsArgsOnlyCell(cell1) { NoPc } else { here },
+                    fp: fp,
+                )
+                n += 1
+            }
+        }
+        if fp == 0 {
+            break
+        }
+        prev := vs.ReadFrameCell(fp, stack.CellCallerVmSp)
+        if prev >= fp {
+            break
+        }
+        upper = fp
+        fp = prev
+    }
+    return n
+}
+
+/// WalkFramesWithFp over `env`'s agent, skipping the runtime scope frame (`O13`).
+export WalkStackWithFp(env: &Env, out: mut []FrameEntry): int {
+    return WalkFramesWithFp(&*env.s.agent_cx, &*env.vs, ScopeFrameIndex(env), out)
 }
 
 // The function index of the runtime scope frame, which is no call of a function, so a walk skips it.

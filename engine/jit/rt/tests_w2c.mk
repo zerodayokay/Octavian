@@ -75,6 +75,10 @@ impl helios.LowSource for W2cGlobalSrc {
         return true
     }
 
+    NativeBase(&self): u32 {
+        return helios.LowNoOrdinal
+    }
+
     HostFast(&self, target: u32): ?helios.LowHostFast {
         _ = target
         return none
@@ -173,10 +177,26 @@ impl helios.LowSource for W2cGlobalSrc {
         return false
     }
 
+    IsArrayBufferShape(&self, shape_id: u32): bool {
+        _ = shape_id
+        return false
+    }
+
+    ClosureDesc(&self, child_fn_index: u32): ?helios.LowClosureDesc from self {
+        _ = child_fn_index
+        return none
+    }
+
     AddInlineProtoCell(&self, shape_id: u32, key_atom: u32): u32 {
         _ = shape_id
         _ = key_atom
         return helios.BuildNoCell
+    }
+
+    WasmInlineSite(&self, fn_index: u32, pc: u32): ?helios.LowWasmInlineBody {
+        _ = fn_index
+        _ = pc
+        return none
     }
 }
 
@@ -222,14 +242,14 @@ test "W2C: LowEmitGetGlobal skips constant-folding and VC7 dep for self-mutated 
     sl1 := try cb.AllocSlot(sem.SlotKind.Prop)
     sl2 := try cb.AllocSlot(sem.SlotKind.Prop)
     // r0 = GetGlobal(mutated); r1 = GetGlobal(const); SetGlobal(mutated, r1); return r0
-    _ = try cb.Emit(ops.Op.GetGlobal, [lumen.OpReg(0), lumen.OpConst(k_mut), lumen.OpSlot(sl0)][..])
-    _ = try cb.Emit(ops.Op.GetGlobal, [lumen.OpReg(1), lumen.OpConst(k_cst), lumen.OpSlot(sl1)][..])
-    _ = try cb.Emit(ops.Op.SetGlobal, [lumen.OpConst(k_mut), lumen.OpReg(1), lumen.OpSlot(sl2)][..])
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(0)][..])
+    _ = try cb.Emit(ops.Op.GetGlobal, &[lumen.OpReg(0), lumen.OpConst(k_mut), lumen.OpSlot(sl0)])
+    _ = try cb.Emit(ops.Op.GetGlobal, &[lumen.OpReg(1), lumen.OpConst(k_cst), lumen.OpSlot(sl1)])
+    _ = try cb.Emit(ops.Op.SetGlobal, &[lumen.OpConst(k_mut), lumen.OpReg(1), lumen.OpSlot(sl2)])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(0)])
     rec := try cb.Build()
 
     var profs: [3]helios.SiteProfile = [W2cProfile(sem.FbAny), W2cProfile(sem.FbAny), W2cProfile(sem.FbAny)]
-    input := helios.CompileInput(rec: &rec, profiles: profs[..])
+    input := helios.CompileInput(rec: &rec, profiles: &profs)
     src := W2cGlobalSrc(stub: helios.LowStubSource(unused: 0), mutated_atom: 101, const_atom: 102, mutated_cell: 77, const_cell: 88)
     cells := W2cAllValidCells(unused: 0)
     callees := W2cNoCallees(unused: 0)
@@ -275,12 +295,12 @@ test "W2C: LowEmitStrictEq emits inline tagged equality for FbAny and compiles c
     var cb := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 2)
     cb.SetRegisters(0, 4)
     sl := try cb.AllocSlot(sem.SlotKind.Compare)
-    _ = try cb.Emit(ops.Op.StrictEq, [lumen.OpReg(3), lumen.OpReg(1), lumen.OpReg(2), lumen.OpSlot(sl)][..])
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(3)][..])
+    _ = try cb.Emit(ops.Op.StrictEq, &[lumen.OpReg(3), lumen.OpReg(1), lumen.OpReg(2), lumen.OpSlot(sl)])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(3)])
     rec := try cb.Build()
 
     var prof_any: [1]helios.SiteProfile = [W2cProfile(sem.FbAny)]
-    input_any := helios.CompileInput(rec: &rec, profiles: prof_any[..])
+    input_any := helios.CompileInput(rec: &rec, profiles: &prof_any)
     src := helios.LowStubSource(unused: 0)
     cells := W2cAllValidCells(unused: 0)
     callees := W2cNoCallees(unused: 0)
@@ -326,11 +346,11 @@ test "W2C: optimized PipeEmitStringConcatFast compiles cleanly through Helios x8
     var cb := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 2)
     cb.SetRegisters(0, 4)
     sl := try cb.AllocSlot(sem.SlotKind.Arith)
-    _ = try cb.Emit(ops.Op.Add, [lumen.OpReg(3), lumen.OpReg(1), lumen.OpReg(2), lumen.OpSlot(sl)][..])
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(3)][..])
+    _ = try cb.Emit(ops.Op.Add, &[lumen.OpReg(3), lumen.OpReg(1), lumen.OpReg(2), lumen.OpSlot(sl)])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(3)])
     rec := try cb.Build()
     var prof_str: [1]helios.SiteProfile = [W2cProfile(sem.FbString)]
-    input := helios.CompileInput(rec: &rec, profiles: prof_str[..])
+    input := helios.CompileInput(rec: &rec, profiles: &prof_str)
     src := helios.LowStubSource(unused: 0)
     cells := W2cAllValidCells(unused: 0)
     opts := helios_x64.CompilePipelineOptions.Default(helios.PipelineMode.O1, helios_ir.Abi.Win64, 9)
@@ -340,7 +360,7 @@ test "W2C: optimized PipeEmitStringConcatFast compiles cleanly through Helios x8
 
 test "W2C: LiveRxStackTinyCap == 16 handles URL regex without overflow and BumpRxJitRuns counts accurately" (sys: &System) {
     Assert(LiveRxStackTinyCap == 16)
-    if Target.os != Os.Windows || Target.arch != Arch.X64 {
+    if !IsJsJitSupported() {
         return
     }
     a := sys.arena
@@ -388,7 +408,7 @@ test "W2C: LiveRxStackTinyCap == 16 handles URL regex without overflow and BumpR
     subj := "visit https://example.com:8080/a/b/c today"
     var caps: [9]u32 = [0; 9]
     flags := ExecFlagSubjectAscii | ExecFlagReturnCodeHint
-    st0 := hooks.ExecRegex(mut tbl, pat.AsBytes(), flags, subj.AsBytes(), 0, false, 0, false, 0, mut caps[..])
+    st0 := hooks.ExecRegex(mut tbl, pat.AsBytes(), flags, subj.AsBytes(), 0, false, 0, false, 0, mut caps)
     Assert(st0 == 0 && caps[0] == 6 && caps[1] == 36 && caps[8] != 0)
 
     hint := caps[8]
@@ -468,7 +488,7 @@ W2cEnterOsrFrame(
 }
 
 test "W2C B1: RetireDepInvalidOsrLocked restores CodeKindFnGlint before Glint OSR so LiveTierEnter succeeds without InternalError" (sys: &System) {
-    if Target.os != Os.Windows || Target.arch != Arch.X64 || !vm.QuerySupported() {
+    if !IsJsJitSupported() || !vm.QuerySupported() {
         return
     }
     a := sys.arena
@@ -557,7 +577,7 @@ test "W2C B1: RetireDepInvalidOsrLocked restores CodeKindFnGlint before Glint OS
     var env_scratch := try a.Sub()
     defer env_scratch.Free()
     fns: [0]runtime.NativeFn = []
-    natives := try runtime.RegisterNatives(mut table, fns[..])
+    natives := try runtime.RegisterNatives(mut table, &fns)
     var out := List[u8].New(a)
     var jobs := runtime.JobQueue.New(a)
     var rem := halo.TrustedRemembered.New(a)
@@ -603,7 +623,7 @@ test "W2C B1: RetireDepInvalidOsrLocked restores CodeKindFnGlint before Glint OS
     Assert(env.code.GetFunction(fn_idx).Must().Kind() == trusted.CodeKindFnHeliosO2)
 
     dep_cell := env.realm.EnsureProtoChainCell().Must()
-    Assert(try env.realm.ValidateCode(hosr_ent.code_index, [dep_cell][..]))
+    Assert(try env.realm.ValidateCode(hosr_ent.code_index, &[dep_cell]))
     Assert(env.realm.InvalidateAssumption(dep_cell, 1))
     Assert(env.realm.ReadCodeDep(hosr_ent.code_index) == protector.DepInvalid)
 
@@ -632,8 +652,8 @@ test "W2C B1: RetireDepInvalidOsrLocked restores CodeKindFnGlint before Glint OS
     Assert(st.IsCodeRetiredLockFree(glint_code))
 
     dep_cell2 := env.realm.EnsureProtoChainCell().Must()
-    Assert(try env.realm.ValidateCode(hosr2_ent.code_index, [dep_cell2][..]))
-    Assert(try env.realm.ValidateCode(cur_h.CodeIndex(), [dep_cell2][..]))
+    Assert(try env.realm.ValidateCode(hosr2_ent.code_index, &[dep_cell2]))
+    Assert(try env.realm.ValidateCode(cur_h.CodeIndex(), &[dep_cell2]))
     Assert(env.realm.InvalidateAssumption(dep_cell2, 2))
     Assert(env.realm.ReadCodeDep(hosr2_ent.code_index) == protector.DepInvalid)
     Assert(env.realm.ReadCodeDep(cur_h.CodeIndex()) == protector.DepInvalid)
@@ -645,7 +665,7 @@ test "W2C B1: RetireDepInvalidOsrLocked restores CodeKindFnGlint before Glint OS
 }
 
 test "W2C B2: DepInvalid OSR returns word.Fallback with no Glint and never clobbers newer valid Helios OSR" (sys: &System) {
-    if Target.os != Os.Windows || Target.arch != Arch.X64 || !vm.QuerySupported() {
+    if !IsJsJitSupported() || !vm.QuerySupported() {
         return
     }
     a := sys.arena
@@ -734,7 +754,7 @@ test "W2C B2: DepInvalid OSR returns word.Fallback with no Glint and never clobb
     var env_scratch := try a.Sub()
     defer env_scratch.Free()
     fns: [0]runtime.NativeFn = []
-    natives := try runtime.RegisterNatives(mut table, fns[..])
+    natives := try runtime.RegisterNatives(mut table, &fns)
     var out := List[u8].New(a)
     var jobs := runtime.JobQueue.New(a)
     var rem := halo.TrustedRemembered.New(a)
@@ -771,7 +791,7 @@ test "W2C B2: DepInvalid OSR returns word.Fallback with no Glint and never clobb
 
     // Mark hosr1 DepInvalid.
     dep_cell := env.realm.EnsureProtoChainCell().Must()
-    Assert(try env.realm.ValidateCode(hosr1.code_index, [dep_cell][..]))
+    Assert(try env.realm.ValidateCode(hosr1.code_index, &[dep_cell]))
     Assert(env.realm.InvalidateAssumption(dep_cell, 1))
     Assert(env.realm.ReadCodeDep(hosr1.code_index) == protector.DepInvalid)
 

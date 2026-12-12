@@ -112,7 +112,7 @@ const ExitFuzzSeed: [152]u8 = [
 test "L5-13 exitdesc: the corpus seed of every descriptor form decodes, and no cut or one-byte change panics" (sys: &System) {
     _ = sys
     seed := ExitFuzzSeed
-    t := ExitTable.Open(seed[..]) else {
+    t := ExitTable.Open(&seed) else {
         Assert(false)
         return
     }
@@ -148,9 +148,9 @@ test "L5-13 exitdesc: the corpus seed of every descriptor form decodes, and no c
     for k in 0..152 {
         old := buf[k]
         buf[k] = 0xFF
-        ExitFuzzDesc(buf[..])
+        ExitFuzzDesc(&buf)
         buf[k] = old +% 1
-        ExitFuzzDesc(buf[..])
+        ExitFuzzDesc(&buf)
         buf[k] = old
     }
 }

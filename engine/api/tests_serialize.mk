@@ -7,7 +7,7 @@ import oct_heap.cage
 import oct_heap.word
 
 SetGlobal(w: mut Inside, name: str, val: word.Value): bool {
-    t := runtime.ReserveTopWith(mut w.env, [val][..]) else {
+    t := runtime.ReserveTopWith(mut w.env, &[val]) else {
         return false
     }
     defer runtime.Release(mut w.env, t)

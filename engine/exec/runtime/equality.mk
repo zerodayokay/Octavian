@@ -79,7 +79,7 @@ TypeOf(w: word.Value): LangType {
 /// primitive's conversion holds no cell of the other across an allocation.
 export IsLooselyEqual(env: mut Env, x0: word.Value, y0: word.Value): word.Value {
     if word.IsObject(x0) || word.IsObject(y0) || word.IsBigInt(x0) || word.IsBigInt(y0) {
-        t := ReserveTopWith(env, [x0, y0][..]) else {
+        t := ReserveTopWith(env, &[x0, y0]) else {
             return word.Exc
         }
         defer Release(env, t)
@@ -206,7 +206,7 @@ export IsLessThan(env: mut Env, x: word.Value, y: word.Value, left_first: bool):
         // 1-2. ToPrimitive of a primitive is the primitive.
         return LessPrimitives(env, x, y)
     }
-    t := ReserveTopWith(env, [x, y][..]) else {
+    t := ReserveTopWith(env, &[x, y]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -241,7 +241,7 @@ LessPrimitives(env: mut Env, px: word.Value, py: word.Value): word.Value {
     // 4.a. If px is a BigInt and py is a String: let ny be StringToBigInt(py); if undefined return undefined; else BigInt::lessThan(px, ny).
     if word.IsBigInt(px) && word.IsString(py) {
         init_bs := [px, py]
-        t := ReserveTopWith(env, init_bs[..]) else {
+        t := ReserveTopWith(env, &init_bs) else {
             return word.Exc
         }
         defer Release(env, t)
@@ -256,7 +256,7 @@ LessPrimitives(env: mut Env, px: word.Value, py: word.Value): word.Value {
     // 4.b. If px is a String and py is a BigInt: let nx be StringToBigInt(px); if undefined return undefined; else BigInt::lessThan(nx, py).
     if word.IsString(px) && word.IsBigInt(py) {
         init_sb := [py, px]
-        t := ReserveTopWith(env, init_sb[..]) else {
+        t := ReserveTopWith(env, &init_sb) else {
             return word.Exc
         }
         defer Release(env, t)
@@ -270,7 +270,7 @@ LessPrimitives(env: mut Env, px: word.Value, py: word.Value): word.Value {
     }
     // 4.c. NOTE: px and py are primitive, so these ToNumeric calls run no script. Root both across ToNumeric.
     init_p := [px, py, word.Undefined]
-    tp := ReserveTopWith(env, init_p[..]) else {
+    tp := ReserveTopWith(env, &init_p) else {
         return word.Exc
     }
     defer Release(env, tp)
@@ -319,7 +319,7 @@ StringLess(env: mut Env, px: word.Value, py: word.Value): word.Value {
     if cl.SpanOf(word.RefIndex(px)).IsSome() && cl.SpanOf(word.RefIndex(py)).IsSome() {
         return FlatLess(&*env, word.RefIndex(px), word.RefIndex(py))
     }
-    t := ReserveTopWith(env, [px, py][..]) else {
+    t := ReserveTopWith(env, &[px, py]) else {
         return word.Exc
     }
     defer Release(env, t)

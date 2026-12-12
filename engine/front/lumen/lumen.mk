@@ -21,8 +21,9 @@ export Layer(): int {
     return 1 + bits.Layer() + trusted.Layer() + realm.Layer() + value.Layer() + ops.Layer() + sem.Layer()
 }
 
-/// Binary encoding format version for a serialized Lumen CodeRecord.
-export const LumenFormatVersion: u32 = 2
+/// Binary encoding format version for a serialized Lumen CodeRecord (03-execution.md 2.1, 2.9). Version 3 adds
+/// ConstBindingFlag to the `names` place byte.
+export const LumenFormatVersion: u32 = 3
 
 /// Maximum base opcode byte in Lumen (0x00..0xBF).
 export const BaseOpcodeMax: u8 = 0xBF

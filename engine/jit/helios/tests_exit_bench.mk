@@ -120,7 +120,7 @@ ExitBenchBuild(a: &Arena): layout.CompileError!ExitBench from a {
         for k in 0..nguards + (if pc % 8 == 7 { 1 } else { 0 }) {
             lazy := k == nguards
             fs := try ExitBenchState(mut g, mut vals, mut out, p, argc, inline_argc, pc, lazy)
-            n := try g.Add(b0, if lazy { helios_ir.Op.CallJs } else { helios_ir.Op.Guard }, helios_ir.Rep.Tagged, [p][..])
+            n := try g.Add(b0, if lazy { helios_ir.Op.CallJs } else { helios_ir.Op.Guard }, helios_ir.Rep.Tagged, &[p])
             try g.SetFrameState(n, fs)
             if !lazy {
                 try g.SetCheckKind(n, kinds[k])
@@ -220,7 +220,7 @@ ExitBenchEncodeOnce(t: &ExitBench, buf: mut []u8): bool {
 ExitBenchEncode(n: int) {
     var fbuf: [ExitBenchFixtureBuffer]u8 = [0; ExitBenchFixtureBuffer]
     var ebuf: [ExitBenchEncodeBuffer]u8 = [0; ExitBenchEncodeBuffer]
-    ff := mem.Fixed.New(mut fbuf[..])
+    ff := mem.Fixed.New(mut fbuf)
     var fa := Arena.NewIn(ff.Alloc()) else { return }
     defer fa.Free()
     t := ExitBenchBuild(&fa) else {
@@ -229,7 +229,7 @@ ExitBenchEncode(n: int) {
         return
     }
     for _ in 0..n {
-        ok := ExitBenchEncodeOnce(&t, mut ebuf[..])
+        ok := ExitBenchEncodeOnce(&t, mut ebuf)
         // INVARIANT EXB1: the encoder buffer holds one encoding of every exit; less would time less than it claims.
         Assert(ok)
     }
@@ -257,7 +257,7 @@ ExitBenchWalk(tab: &ExitTable): int {
 
 ExitBenchDecode(n: int) {
     var fbuf: [ExitBenchFixtureBuffer]u8 = [0; ExitBenchFixtureBuffer]
-    ff := mem.Fixed.New(mut fbuf[..])
+    ff := mem.Fixed.New(mut fbuf)
     var fa := Arena.NewIn(ff.Alloc()) else { return }
     defer fa.Free()
     t := ExitBenchBuild(&fa) else {

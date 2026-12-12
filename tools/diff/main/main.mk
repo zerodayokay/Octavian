@@ -247,7 +247,7 @@ WorkDir(sys: &System, opts: &Options): ?str from sys, opts {
 // directory or the random bits cannot be had.
 ScratchDir(a: &Arena, io: Io, prefix: str): ?str from a {
     var tag: [8]u8 = [0; 8]
-    io.Random(mut tag[..]) else {
+    io.Random(mut tag) else {
         return none
     }
     var x: u64 = 0

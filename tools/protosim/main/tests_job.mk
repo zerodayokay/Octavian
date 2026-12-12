@@ -21,9 +21,9 @@ test "the job passes clean runs and fails a planted failing model, a violation, 
     pass: [2]Outcome = [Outcome.Pass, Outcome.Pass]
     planted: [2]Outcome = [Outcome.Pass, GenmcOutcome(42, PlantedGenmcFailure)]
     errored: [1]Outcome = [Outcome.Error]
-    Assert(JobStatus(pass[..], 0) == 0)
-    Assert(JobStatus(planted[..], 0) == 1)
-    Assert(JobStatus(errored[..], 0) == 1)
+    Assert(JobStatus(&pass, 0) == 0)
+    Assert(JobStatus(&planted, 0) == 1)
+    Assert(JobStatus(&errored, 0) == 1)
 }
 
 test "the job fails a protocol due by the milestone with no model, and not one due later" (sys: &System) {
@@ -31,17 +31,17 @@ test "the job fails a protocol due by the milestone with no model, and not one d
     defer a.Free()
     full := ParseModels(&a, GoodTable).Must()
     Assert(full.Len() == 5 && full.Items()[0].checker == Checker.Tlc && full.Items()[0].due == 3)
-    Assert(Missing(&a, full.Items(), DueProtocols[..], 3).Must().Len() == 0)
+    Assert(Missing(&a, full.Items(), &DueProtocols, 3).Must().Len() == 0)
     // Drop one required row: the job reports it missing and fails even when remaining models pass.
     short := ParseModels(&a, "OS2 phases | tlc | OS2Phases.tla | L3\n").Must()
-    missing := Missing(&a, short.Items(), DueProtocols[..], 3).Must()
+    missing := Missing(&a, short.Items(), &DueProtocols, 3).Must()
     Assert(missing.Len() == 4 && DueProtocols[missing.Items()[0]].protocol == "NU5 claim")
     pass: [1]Outcome = [Outcome.Pass]
-    Assert(JobStatus(pass[..], missing.Len()) == 1)
+    Assert(JobStatus(&pass, missing.Len()) == 1)
     // A protocol due at milestone 6 is not reported missing at milestone 3.
     later: [1]Due = [Due(protocol: "PC1 to PC4", milestone: 6)]
-    Assert(Missing(&a, short.Items(), later[..], 3).Must().Len() == 0)
-    Assert(Missing(&a, short.Items(), later[..], 6).Must().Len() == 1)
+    Assert(Missing(&a, short.Items(), &later, 3).Must().Len() == 0)
+    Assert(Missing(&a, short.Items(), &later, 6).Must().Len() == 1)
 }
 
 test "a malformed row is refused: three columns, an unknown checker, a bad milestone" (sys: &System) {

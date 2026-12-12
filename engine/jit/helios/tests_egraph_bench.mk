@@ -19,9 +19,9 @@ EgBenchBuild(a: &Arena): int {
     var v := eg.MakeLeaf(0, helios_ir.Op.Param, ri) else { return 0 }
     for i in 0..EgBenchLen {
         c := eg.Make(helios_ir.Op.ConstInt32, ri, u64(Cast[u32](i + 2)), EgraphNoArgs) else { return 0 }
-        s := eg.Make(helios_ir.Op.Int32Add, ri, 0, [v, c][..]) else { return 0 }
-        _ = eg.Make(helios_ir.Op.Int32Add, ri, 0, [c, v][..]) else { return 0 }
-        v = eg.Make(helios_ir.Op.Int32Mul, ri, 0, [s, one][..]) else { return 0 }
+        s := eg.Make(helios_ir.Op.Int32Add, ri, 0, &[v, c]) else { return 0 }
+        _ = eg.Make(helios_ir.Op.Int32Add, ri, 0, &[c, v]) else { return 0 }
+        v = eg.Make(helios_ir.Op.Int32Mul, ri, 0, &[s, one]) else { return 0 }
     }
     return eg.Count()
 }
@@ -30,7 +30,7 @@ EgBenchCreate(n: int) {
     // Zeroed once: the repetitions reuse it, so the timing is the e-graph's, not the fill's.
     var buf: [EgBenchBuffer]u8 = [0; EgBenchBuffer]
     for _ in 0..n {
-        f := mem.Fixed.New(mut buf[..])
+        f := mem.Fixed.New(mut buf)
         var a := Arena.NewIn(f.Alloc()) else { return }
         made := EgBenchBuild(&a)
         // INVARIANT EGB1: per step a constant, an add, a multiply and its union; plus `one` and the param.

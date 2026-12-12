@@ -270,11 +270,11 @@ test "W2B PEA: preserves packed total_words bits 32..39 on AllocObject.imm" (sys
     // Pack total_words = 2 into bits 32..39 alongside shape id 100 (0x64).
     packed_imm: u64 = (u64(2) << 32) | 0x64
     obj := try g.AddImm(b0, helios_ir.Op.AllocObject, helios_ir.Rep.Index32, packed_imm, helios_ir.NoInputs)
-    st0 := try g.AddImm(b0, helios_ir.Op.StoreField, helios_ir.Rep.None, 16, [obj, p0][..])
+    st0 := try g.AddImm(b0, helios_ir.Op.StoreField, helios_ir.Rep.None, 16, &[obj, p0])
     try g.SetLocs(st0, PeaTField)
-    st1 := try g.AddImm(b0, helios_ir.Op.StoreField, helios_ir.Rep.None, 24, [obj, p0][..])
+    st1 := try g.AddImm(b0, helios_ir.Op.StoreField, helios_ir.Rep.None, 24, &[obj, p0])
     try g.SetLocs(st1, PeaTField)
-    box := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.BoxIndex, helios_ir.Rep.Tagged, u64(u8(helios_ir.TagKind.Object)), [obj][..])
+    box := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.BoxIndex, helios_ir.Rep.Tagged, u64(u8(helios_ir.TagKind.Object)), &[obj])
     _ = try g.SetReturn(b0, box)
     fake := PeaTFake(unused: 0)
     _ = try PeaRun(a, mut g, &fake, 1000)
@@ -323,8 +323,8 @@ test "W2B lowering: 4-shape PropKindOwnInline lowers to single-block LoadPropPol
     cb.SetRegisters(3, 3)
     k_x := try cb.consts.AddAtom(atom_x, "x")
     sl_get := try cb.AllocSlot(sem.SlotKind.Prop)
-    get_idx := try cb.Emit(ops.Op.GetNamed, [lumen.OpReg(2), lumen.OpReg(0), lumen.OpConst(k_x), lumen.OpSlot(sl_get)][..])
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(2)][..])
+    get_idx := try cb.Emit(ops.Op.GetNamed, &[lumen.OpReg(2), lumen.OpReg(0), lumen.OpConst(k_x), lumen.OpSlot(sl_get)])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(2)])
     rec := try cb.Build()
     pc_get := try O12aInstrPc(&rec, get_idx)
 
@@ -346,7 +346,7 @@ test "W2B lowering: 4-shape PropKindOwnInline lowers to single-block LoadPropPol
 
     var profs := [BuildEmptyProfile()]
     profs[0].types = sem.FbInt32
-    input := CompileInput(rec: &rec, profiles: profs[..])
+    input := CompileInput(rec: &rec, profiles: &profs)
     cells := LiveValidityCells(realm_cells: none, cluster_cells: none)
     callees := O12aCallees.Empty()
 
@@ -368,11 +368,11 @@ test "W2B lowering: 4-shape PropKindOwnInline lowers to single-block LoadPropPol
     try m.Write(ModelClass.Header, u64(o_idx), HeaderShape, helios_ir.LocSet.Unknown(), u64(s1))
     try m.Write(ModelClass.Field, u64(o_idx), 32, helios_ir.LocSet.Unknown(), word.BoxInt32(77))
     ins_hit := [word.Undefined, word.Undefined, 1, PeaTObj(o_idx), PeaTObj(o_idx)]
-    out_hit := try Run(a, &gp, ins_hit[..], mut m)
+    out_hit := try Run(a, &gp, &ins_hit, mut m)
     Assert(out_hit.kind == OutcomeKind.Returned && out_hit.value == word.BoxInt32(77))
 
     try m.Write(ModelClass.Header, u64(o_idx), HeaderShape, helios_ir.LocSet.Unknown(), u64(9999))
-    out_miss := try Run(a, &gp, ins_hit[..], mut m)
+    out_miss := try Run(a, &gp, &ins_hit, mut m)
     Assert(out_miss.kind == OutcomeKind.Exited && out_miss.check == helios_ir.CheckKind.Shape)
 
     // 2. Megamorphic GetNamed: attach a 5th shape so site transitions to megamorphic.
@@ -399,7 +399,7 @@ test "W2B lowering: 4-shape PropKindOwnInline lowers to single-block LoadPropPol
     var gm_b := helios_ir.Graph.New(a)
     _ = try HeliosO1BuildRunWithOptions(
         a, mut gm_b, &input, LowClusterLive.New(src_mega), &callees, cells,
-        helios_ir.Abi.Win64, PipelineLimits.O1(), 0, 0, PipelineOptions(spectre_index_mask: true), DefaultStepBudget,
+        helios_ir.Abi.Win64, PipelineLimits.O1(), 0, 0, PipelineOptions.Default().WithSpectreIndexMask(true), DefaultStepBudget,
     )
     Assert(PeaTCount(&gm_b, helios_ir.Op.LoadPropMega) == 0)
     Assert(PeaTCount(&gm_b, helios_ir.Op.CallStub) == 1)

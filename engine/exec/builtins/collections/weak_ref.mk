@@ -545,7 +545,7 @@ export SweepFinalizationRegistry(env: mut runtime.Env, fr_val: word.Value, is_al
     if !word.IsObject(fr_val) {
         return 0
     }
-    t := runtime.ReserveTopWith(env, [fr_val][..]) else {
+    t := runtime.ReserveTopWith(env, &[fr_val]) else {
         return 0
     }
     defer runtime.Release(env, t)
@@ -598,7 +598,7 @@ export CleanupFinalizationRegistry(env: mut runtime.Env, fr_val: word.Value, cal
     if !word.IsObject(fr_val) {
         return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "CleanupFinalizationRegistry called on non-object")
     }
-    t := runtime.ReserveTopWith(env, [fr_val, callback_opt, word.Undefined][..]) else {
+    t := runtime.ReserveTopWith(env, &[fr_val, callback_opt, word.Undefined]) else {
         return word.Exc
     }
     defer runtime.Release(env, t)
@@ -659,7 +659,7 @@ CleanupFinalizationRegistryIn(env: mut runtime.Env, t: &runtime.Temps, fr_slot: 
             }
             return word.Undefined
         }
-        res := runtime.Call(env, t.Load(&*env.vs, cb_slot), word.Undefined, [t.Load(&*env.vs, held_slot)][..])
+        res := runtime.Call(env, t.Load(&*env.vs, cb_slot), word.Undefined, &[t.Load(&*env.vs, held_slot)])
         if word.IsSentinel(res) {
             return res
         }
@@ -674,7 +674,7 @@ export CleanupFinalizationRegistryJob(env: mut runtime.Env, fr_val: word.Value):
     if !word.IsObject(fr_val) {
         return word.Undefined
     }
-    t := runtime.ReserveTopWith(env, [fr_val][..]) else {
+    t := runtime.ReserveTopWith(env, &[fr_val]) else {
         return word.Exc
     }
     defer runtime.Release(env, t)

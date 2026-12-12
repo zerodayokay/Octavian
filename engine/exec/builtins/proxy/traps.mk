@@ -202,7 +202,7 @@ export DispatchOwnPropertyKeys(env: mut runtime.Env, obj: word.Value): word.Valu
     if IsProxy(&*env, obj) {
         return ProxyOwnPropertyKeys(env, obj)
     }
-    t := runtime.ReserveTopWith(env, [obj, word.Undefined][..]) else {
+    t := runtime.ReserveTopWith(env, &[obj, word.Undefined]) else {
         return word.Exc
     }
     defer runtime.Release(env, t)
@@ -243,7 +243,7 @@ const GpCells: u64 = 5
 /// Implements Proxy `[[GetPrototypeOf]]` with invariant enforcement.
 export ProxyGetPrototypeOf(env: mut runtime.Env, proxy: word.Value): word.Value {
     init := [proxy, word.Undefined, word.Undefined, word.Undefined, word.Undefined]
-    t := runtime.ReserveTopWith(env, init[..]) else {
+    t := runtime.ReserveTopWith(env, &init) else {
         return word.Exc
     }
     defer runtime.Release(env, t)
@@ -269,7 +269,7 @@ ProxyGetPrototypeOfIn(env: mut runtime.Env, t: &runtime.Temps): word.Value {
             return runtime.GetPrototypeOf(env, word.RefIndex(t.Load(&*env.vs, GpTarget)))
         }
         // 7. Let handlerProto be ? Call(trap, handler, « target »).
-        hp := DispatchCall(env, t.Load(&*env.vs, GpTrap), t.Load(&*env.vs, GpHandler), [t.Load(&*env.vs, GpTarget)][..])
+        hp := DispatchCall(env, t.Load(&*env.vs, GpTrap), t.Load(&*env.vs, GpHandler), &[t.Load(&*env.vs, GpTarget)])
         if word.IsSentinel(hp) {
             return hp
         }
@@ -316,7 +316,7 @@ const SpCells: u64 = 5
 /// Implements Proxy `[[SetPrototypeOf]]` with invariant enforcement.
 export ProxySetPrototypeOf(env: mut runtime.Env, proxy: word.Value, v: word.Value): word.Value {
     init := [proxy, v, word.Undefined, word.Undefined, word.Undefined]
-    t := runtime.ReserveTopWith(env, init[..]) else {
+    t := runtime.ReserveTopWith(env, &init) else {
         return word.Exc
     }
     defer runtime.Release(env, t)
@@ -342,7 +342,7 @@ ProxySetPrototypeOfIn(env: mut runtime.Env, t: &runtime.Temps): word.Value {
             return runtime.SetPrototypeOf(env, word.RefIndex(t.Load(&*env.vs, SpTarget)), t.Load(&*env.vs, SpProto))
         }
         // 7. Let booleanTrapResult be ToBoolean(? Call(trap, handler, « target, V »)).
-        raw := DispatchCall(env, t.Load(&*env.vs, SpTrap), t.Load(&*env.vs, SpHandler), [t.Load(&*env.vs, SpTarget), t.Load(&*env.vs, SpProto)][..])
+        raw := DispatchCall(env, t.Load(&*env.vs, SpTrap), t.Load(&*env.vs, SpHandler), &[t.Load(&*env.vs, SpTarget), t.Load(&*env.vs, SpProto)])
         if word.IsSentinel(raw) {
             return raw
         }
@@ -387,7 +387,7 @@ const IeCells: u64 = 4
 /// Implements Proxy `[[IsExtensible]]` with invariant enforcement.
 export ProxyIsExtensible(env: mut runtime.Env, proxy: word.Value): word.Value {
     init := [proxy, word.Undefined, word.Undefined, word.Undefined]
-    t := runtime.ReserveTopWith(env, init[..]) else {
+    t := runtime.ReserveTopWith(env, &init) else {
         return word.Exc
     }
     defer runtime.Release(env, t)
@@ -413,7 +413,7 @@ ProxyIsExtensibleIn(env: mut runtime.Env, t: &runtime.Temps): word.Value {
             return runtime.IsExtensible(env, word.RefIndex(t.Load(&*env.vs, IeTarget)))
         }
         // 7. Let booleanTrapResult be ToBoolean(? Call(trap, handler, « target »)).
-        raw := DispatchCall(env, t.Load(&*env.vs, IeTrap), t.Load(&*env.vs, IeHandler), [t.Load(&*env.vs, IeTarget)][..])
+        raw := DispatchCall(env, t.Load(&*env.vs, IeTrap), t.Load(&*env.vs, IeHandler), &[t.Load(&*env.vs, IeTarget)])
         if word.IsSentinel(raw) {
             return raw
         }
@@ -446,7 +446,7 @@ const PeCells: u64 = 4
 /// Implements Proxy `[[PreventExtensions]]` with invariant enforcement.
 export ProxyPreventExtensions(env: mut runtime.Env, proxy: word.Value): word.Value {
     init := [proxy, word.Undefined, word.Undefined, word.Undefined]
-    t := runtime.ReserveTopWith(env, init[..]) else {
+    t := runtime.ReserveTopWith(env, &init) else {
         return word.Exc
     }
     defer runtime.Release(env, t)
@@ -472,7 +472,7 @@ ProxyPreventExtensionsIn(env: mut runtime.Env, t: &runtime.Temps): word.Value {
             return runtime.PreventExtensions(env, word.RefIndex(t.Load(&*env.vs, PeTarget)))
         }
         // 7. Let booleanTrapResult be ToBoolean(? Call(trap, handler, « target »)).
-        raw := DispatchCall(env, t.Load(&*env.vs, PeTrap), t.Load(&*env.vs, PeHandler), [t.Load(&*env.vs, PeTarget)][..])
+        raw := DispatchCall(env, t.Load(&*env.vs, PeTrap), t.Load(&*env.vs, PeHandler), &[t.Load(&*env.vs, PeTarget)])
         if word.IsSentinel(raw) {
             return raw
         }
@@ -535,7 +535,7 @@ export ProxyGetOwnProperty(
         word.Undefined,
         word.Undefined,
     ]
-    t := runtime.ReserveTopWith(env, init[..]) else {
+    t := runtime.ReserveTopWith(env, &init) else {
         return OwnPropResult(outcome: OwnPropOutcome.Threw, meta: EmptyDescMeta)
     }
     defer runtime.Release(env, t)
@@ -572,7 +572,7 @@ ProxyGetOwnPropertyIn(env: mut runtime.Env, t: &runtime.Temps): OwnPropResult {
         }
         t.Store(mut *env.vs, GoKeyJs, key_js)
         // 8. Let trapResultObj be ? Call(trap, handler, « target, P »).
-        trap_res := DispatchCall(env, t.Load(&*env.vs, GoTrap), t.Load(&*env.vs, GoHandler), [t.Load(&*env.vs, GoTarget), t.Load(&*env.vs, GoKeyJs)][..])
+        trap_res := DispatchCall(env, t.Load(&*env.vs, GoTrap), t.Load(&*env.vs, GoHandler), &[t.Load(&*env.vs, GoTarget), t.Load(&*env.vs, GoKeyJs)])
         if word.IsSentinel(trap_res) {
             return OwnPropResult(outcome: OwnPropOutcome.Threw, meta: EmptyDescMeta)
         }
@@ -691,7 +691,7 @@ export ProxyDefineOwnProperty(
         word.Undefined,
         word.Undefined,
     ]
-    t := runtime.ReserveTopWith(env, init[..]) else {
+    t := runtime.ReserveTopWith(env, &init) else {
         return word.Exc
     }
     defer runtime.Release(env, t)
@@ -729,7 +729,7 @@ ProxyDefineOwnPropertyIn(env: mut runtime.Env, t: &runtime.Temps, desc_meta: &ru
         }
         t.Store(mut *env.vs, DpKeyJs, key_js)
         // 9. Let booleanTrapResult be ToBoolean(? Call(trap, handler, « target, P, descObj »)).
-        raw := DispatchCall(env, t.Load(&*env.vs, DpTrap), t.Load(&*env.vs, DpHandler), [t.Load(&*env.vs, DpTarget), t.Load(&*env.vs, DpKeyJs), t.Load(&*env.vs, DpDescBlock +% object.BlockObj)][..])
+        raw := DispatchCall(env, t.Load(&*env.vs, DpTrap), t.Load(&*env.vs, DpHandler), &[t.Load(&*env.vs, DpTarget), t.Load(&*env.vs, DpKeyJs), t.Load(&*env.vs, DpDescBlock +% object.BlockObj)])
         if word.IsSentinel(raw) {
             return raw
         }

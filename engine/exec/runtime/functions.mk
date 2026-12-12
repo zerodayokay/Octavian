@@ -24,7 +24,19 @@ const FnPropAttrs: u8 = shape.AttrConfigurable
 /// [[Construct]]). Its shape is interned per realm subspace (S9), so making one allocates its cell and nothing else.
 export NewBuiltinFunction(env: mut Env, fn_index: u32, name: u32, length: u32, constructor: bool): vm.Error!word.Value {
     var h := HeapOf(mut *env.s)
-    return try NewBuiltinFunctionOn(mut h, env.ss, env.realm.Subspace(), &env.names, fn_index, name, length, constructor)
+    fw := try NewBuiltinFunctionOn(mut h, env.ss, env.realm.Subspace(), &env.names, fn_index, name, length, constructor)
+    fw_r := elements.PushWordRoot(env.root_scope, fw)
+    defer fw_r.Pop()
+    if word.IsObject(fw_r.Get()) {
+        f := word.RefIndex(fw_r.Get())
+        sid := h.ShapeId(f)
+        rec := env.ss.GetShape(sid)
+        size := closure.FunctionCellSize(0, u32(rec.inline_cap))
+        if !closure.InitFunctionRealm(mut h, f, size, 0, env.realm.Id()) {
+            fail vm.RangeError
+        }
+    }
+    return fw_r.Get()
 }
 
 /// NewBuiltinFunction over the heap view `h`, the shape space `ss` and the realm subspace `subspace` alone, for the
@@ -50,7 +62,7 @@ export NewBuiltinFunctionOn(
     with_length := try ss.AddDataProperty(root, names.length, FnPropAttrs)
     sid := try ss.AddDataProperty(with_length, names.name, FnPropAttrs)
     rec := ss.GetShape(sid)
-    f := try closure.NewFunction(h, sid, &rec, fn_index, word.Undefined, closure.NoSlots[..])
+    f := try closure.NewFunction(h, sid, &rec, fn_index, word.Undefined, &closure.NoSlots)
     words := u32(rec.internal_words)
     size := closure.FunctionCellSize(0, u32(rec.inline_cap))
     if !h.InitValue(f, size, cell.InlineSlotOffset(words, 0), word.BoxInt32(Cast[i32](length))) {
@@ -75,7 +87,7 @@ export NewBoundFunction(env: mut Env, target: word.Value, bound_this: word.Value
     if !word.IsObject(target) {
         return ThrowIn(env, ErrorKind.TypeError, "bind target is not a function")
     }
-    t := ReserveTopWith(env, [target, bound_this, word.Undefined][..]) else {
+    t := ReserveTopWith(env, &[target, bound_this, word.Undefined]) else {
         return word.Exc
     }
     defer Release(env, t)

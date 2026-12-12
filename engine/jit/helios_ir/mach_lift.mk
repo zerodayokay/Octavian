@@ -127,14 +127,42 @@ MachLiftEdges(f: mut MachFunc, g: &Graph, b: BlockId, mb: []u32, args: mut List[
     }
 }
 
-// Synthetic `CallFast` immediate for direct Helios O2 `RegExp.prototype.{exec,test}` shim dispatch .
-// Matches `helios.LowHostEntryBit | helios.LowHostRegExpDirect` without importing `helios`.
-const MachHostRegExpDirectImm: u64 = (u64(1) << 63) | 0x5258_0001
+// The host fast entry ids the Mach lift recognises are owned here, below `helios`, which aliases them
+// (`helios.LowHostEntryBit`, `helios.LowHostRegExpDirect`, `helios.LowHostBuiltinDirect`), so both layers name one
+// value.
 
-// True when `n` is a 3-input (`callee`, `this`, `arg0`) direct RegExp host fast call lowered to a C-ABI shim.
+/// The bit of a `CallFast` immediate that marks a host fast entry (06 B1), the rest being its host-table index.
+export const MachHostEntryBit: u64 = u64(1) << 63
+
+/// Synthetic host-fast entry id for direct Helios O2 `RegExp.prototype.{exec,test}` dispatch (`W2C`).
+export const MachHostRegExpDirect: u32 = 0x5258_0001
+
+/// Synthetic host-fast entry id of the direct builtin leaf: outside the host-function table's index
+/// range and clear of `helios.LowHostProtoBit` and `helios.LowHostCreateClosureBit`, so no bit test claims it before
+/// the equality tests every dispatcher makes first.
+export const MachHostBuiltinDirect: u32 = 0x1B00_0001
+
+/// Synthetic host-fast entry id of the direct `String(int32)` leaf: a `String` site whose callee a
+/// `CheckFunction` guard already pinned, with an Int32 argument, so the leaf neither checks the callee nor runs
+/// script. Clear of the same bits as `MachHostBuiltinDirect`.
+export const MachHostInt32String: u32 = 0x1B00_0002
+
+// Synthetic `CallFast` immediate for direct Helios O2 `RegExp.prototype.{exec,test}` shim dispatch (`W3B`).
+const MachHostRegExpDirectImm: u64 = MachHostEntryBit | u64(MachHostRegExpDirect)
+
+// Synthetic `CallFast` immediate for the direct Helios O2 builtin shim.
+const MachHostBuiltinDirectImm: u64 = MachHostEntryBit | u64(MachHostBuiltinDirect)
+
+// Synthetic `CallFast` immediate for the direct `String(int32)` leaf.
+const MachHostInt32StringImm: u64 = MachHostEntryBit | u64(MachHostInt32String)
+
+// True when `n` is a 3-input (`callee`, `this`, `arg0`) direct host fast call lowered to a C-ABI shim: the RegExp
+// leaf (`W3B`), the builtin leaf or the `String(int32)` leaf.
 MachIsRegExpDirectFastCall(g: &Graph, n: NodeId): bool {
     nd := g.NodeAt(n)
-    return nd.op == Op.CallFast && nd.imm == MachHostRegExpDirectImm && g.InputCount(n) == 3
+    return nd.op == Op.CallFast &&
+        (nd.imm == MachHostRegExpDirectImm || nd.imm == MachHostBuiltinDirectImm || nd.imm == MachHostInt32StringImm) &&
+        g.InputCount(n) == 3
 }
 
 // The flags and clobbers of node `n`'s lifted instruction.
@@ -265,7 +293,7 @@ MachLiftNode(f: mut MachFunc, g: &Graph, n: NodeId): layout.CompileError!void {
         for k in 0..int(st.nvalues) {
             d := g.FrameStateValue(rfs, k)
             if d != NoNode && int(d) < g.NodeCount() && !g.IsDead(d) && (g.Op(d) == Op.RematObject || g.Op(d) == Op.RematArguments) {
-                try MachAddRematFields(f, g, d, pos, mut remat_seen[..], mut n_remat_seen)
+                try MachAddRematFields(f, g, d, pos, mut remat_seen, mut n_remat_seen)
             }
         }
         rfs = st.parent

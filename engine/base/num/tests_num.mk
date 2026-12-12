@@ -512,3 +512,26 @@ test "num ToFixed ToExponential ToPrecision boundaries" (sys: &System) {
     }
     Assert(tp_hi)
 }
+
+/// 2^53 - 1, the largest integer the integral fast path formats.
+const IntFastMax: i64 = 9007199254740991
+
+test "num OCT-VX-27 integral fast path writes exactly the integer's decimal digits below 2^53" (sys: &System) {
+    // Signs, zeros and the 2^53 boundary on both sides (2^53 itself takes the shortest-digits path).
+    Assert(IntoIs(0.0, "0") && IntoIs(-0.0, "0") && IntoIs(1.0, "1") && IntoIs(-1.0, "-1") && IntoIs(10.0, "10"))
+    Assert(IntoIs(100.0, "100") && IntoIs(-2147483648.0, "-2147483648") && IntoIs(2147483648.0, "2147483648"))
+    Assert(IntoIs(9007199254740991.0, "9007199254740991") && IntoIs(-9007199254740991.0, "-9007199254740991"))
+    Assert(IntoIs(9007199254740992.0, "9007199254740992") && IntoIs(9007199254740994.0, "9007199254740994"))
+    // Non-integral values next to integers keep their fraction (the largest half-integer, and 2^52 + 0.5).
+    Assert(IntoIs(4503599627370495.5, "4503599627370495.5") && IntoIs(-0.5, "-0.5") && IntoIs(2.5, "2.5"))
+    // 20,000 integers of every magnitude below 2^53 against the integer formatter, an independent path.
+    var s: u64 = 0x2545_F491_4F6C_DD1D
+    for k in 0..20_000 {
+        s = s *% 6364136223846793005 +% 1442695040888963407
+        // Spread the magnitudes: shift by 0..53 bits so small and large integers are both common.
+        mag := Cast[i64]((s >> 11) >> (s % 54)) % (IntFastMax + 1)
+        v := if (k & 1) == 0 { mag } else { -mag }
+        want := sys.arena.Fmt("{v}", (v: v)).Must()
+        Assert(IntoIs(Cast[f64](v), if v == 0 { "0" } else { want }))
+    }
+}

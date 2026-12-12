@@ -226,15 +226,15 @@ BodyMutexCondBuiltins(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut str
 
     // 1. With experimental_structs false, constructors throw TypeError.
     env.jobs.SetExperimentalStructs(false)
-    ck.That(ThrewType(env, runtime.Construct(env, t.Load(&*env.vs, 0), NoArgs[..], t.Load(&*env.vs, 0))))
-    ck.That(ThrewType(env, runtime.Construct(env, t.Load(&*env.vs, 1), NoArgs[..], t.Load(&*env.vs, 1))))
+    ck.That(ThrewType(env, runtime.Construct(env, t.Load(&*env.vs, 0), &NoArgs, t.Load(&*env.vs, 0))))
+    ck.That(ThrewType(env, runtime.Construct(env, t.Load(&*env.vs, 1), &NoArgs, t.Load(&*env.vs, 1))))
 
     // 2. Enable experimental_structs: construct Mutex and Condition (require `new`).
     env.jobs.SetExperimentalStructs(true)
-    ck.That(ThrewType(env, runtime.CallFunction(env, t.Load(&*env.vs, 0), word.Undefined, NoArgs[..])))
-    ck.That(ThrewType(env, runtime.CallFunction(env, t.Load(&*env.vs, 1), word.Undefined, NoArgs[..])))
-    m_val := runtime.Construct(env, t.Load(&*env.vs, 0), NoArgs[..], t.Load(&*env.vs, 0))
-    c_val := runtime.Construct(env, t.Load(&*env.vs, 1), NoArgs[..], t.Load(&*env.vs, 1))
+    ck.That(ThrewType(env, runtime.CallFunction(env, t.Load(&*env.vs, 0), word.Undefined, &NoArgs)))
+    ck.That(ThrewType(env, runtime.CallFunction(env, t.Load(&*env.vs, 1), word.Undefined, &NoArgs)))
+    m_val := runtime.Construct(env, t.Load(&*env.vs, 0), &NoArgs, t.Load(&*env.vs, 0))
+    c_val := runtime.Construct(env, t.Load(&*env.vs, 1), &NoArgs, t.Load(&*env.vs, 1))
     ck.That(word.IsObject(m_val) && word.IsObject(c_val))
     t.Store(mut *env.vs, 2, m_val)
     t.Store(mut *env.vs, 3, c_val)
@@ -244,34 +244,34 @@ BodyMutexCondBuiltins(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut str
     try_fn := Prop(env, t.Load(&*env.vs, 0), "lockIfAvailable")
     unlock_fn := Prop(env, t.Load(&*env.vs, 0), "unlock")
     t.Store(mut *env.vs, 4, lock_fn)
-    tok := runtime.CallFunction(env, t.Load(&*env.vs, 4), t.Load(&*env.vs, 0), [t.Load(&*env.vs, 2)][..])
+    tok := runtime.CallFunction(env, t.Load(&*env.vs, 4), t.Load(&*env.vs, 0), &[t.Load(&*env.vs, 2)])
     ck.That(word.IsObject(tok))
     t.Store(mut *env.vs, 5, tok)
     midx := word.RefIndex(t.Load(&*env.vs, 2))
     ck.That((env.s.c.LoadAlignedWordSeqCst(midx, exotic.MutexCellSize, exotic.OffSharedLockWord).val & 1) == 1)
 
     // Non-blocking tryLock fails immediately (`undefined`) while locked.
-    ck.That(runtime.CallFunction(env, try_fn, t.Load(&*env.vs, 0), [t.Load(&*env.vs, 2)][..]) == word.Undefined)
+    ck.That(runtime.CallFunction(env, try_fn, t.Load(&*env.vs, 0), &[t.Load(&*env.vs, 2)]) == word.Undefined)
 
     // Token.unlock() releases lock and double unlock() is a clean no-op.
     tok_unlock := Prop(env, t.Load(&*env.vs, 5), "unlock")
-    ck.That(runtime.CallFunction(env, tok_unlock, t.Load(&*env.vs, 5), NoArgs[..]) == word.Undefined)
+    ck.That(runtime.CallFunction(env, tok_unlock, t.Load(&*env.vs, 5), &NoArgs) == word.Undefined)
     ck.That(env.s.c.LoadAlignedWordSeqCst(midx, exotic.MutexCellSize, exotic.OffSharedLockWord).val == 0)
-    ck.That(runtime.CallFunction(env, tok_unlock, t.Load(&*env.vs, 5), NoArgs[..]) == word.Undefined)
+    ck.That(runtime.CallFunction(env, tok_unlock, t.Load(&*env.vs, 5), &NoArgs) == word.Undefined)
     // Mutex.unlock on unheld mutex throws TypeError.
-    ck.That(ThrewType(env, runtime.CallFunction(env, unlock_fn, t.Load(&*env.vs, 0), [t.Load(&*env.vs, 2)][..])))
+    ck.That(ThrewType(env, runtime.CallFunction(env, unlock_fn, t.Load(&*env.vs, 0), &[t.Load(&*env.vs, 2)])))
 
     // Acquire via lockIfAvailable and dispose via [Symbol.dispose]().
-    tok2 := runtime.CallFunction(env, try_fn, t.Load(&*env.vs, 0), [t.Load(&*env.vs, 2), word.BoxInt32(0)][..])
+    tok2 := runtime.CallFunction(env, try_fn, t.Load(&*env.vs, 0), &[t.Load(&*env.vs, 2), word.BoxInt32(0)])
     ck.That(word.IsObject(tok2))
     t.Store(mut *env.vs, 5, tok2)
     disp_key := prop.PropertyKey.Named(k: prop.SymbolPropertyKey(env.s.Cells(), env.names.dispose))
     disp_fn := runtime.GetProperty(env, word.RefIndex(t.Load(&*env.vs, 5)), disp_key, t.Load(&*env.vs, 5))
-    ck.That(runtime.CallFunction(env, disp_fn, t.Load(&*env.vs, 5), NoArgs[..]) == word.Undefined)
+    ck.That(runtime.CallFunction(env, disp_fn, t.Load(&*env.vs, 5), &NoArgs) == word.Undefined)
     ck.That(env.s.c.LoadAlignedWordSeqCst(midx, exotic.MutexCellSize, exotic.OffSharedLockWord).val == 0)
 
-    // 4. [[CanBlock]] == false throws TypeError cleanly without mutating lock/condition words.
-    tok3 := runtime.CallFunction(env, t.Load(&*env.vs, 4), t.Load(&*env.vs, 0), [t.Load(&*env.vs, 2)][..])
+    // 4. A15: [[CanBlock]] == false throws TypeError cleanly without mutating lock/condition words.
+    tok3 := runtime.CallFunction(env, t.Load(&*env.vs, 4), t.Load(&*env.vs, 0), &[t.Load(&*env.vs, 2)])
     t.Store(mut *env.vs, 5, tok3)
     lw_before := env.s.c.LoadAlignedWordSeqCst(midx, exotic.MutexCellSize, exotic.OffSharedLockWord).val
     cidx := word.RefIndex(t.Load(&*env.vs, 3))
@@ -279,27 +279,27 @@ BodyMutexCondBuiltins(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut str
     env.jobs.SetCanBlock(false)
     wait_fn := Prop(env, t.Load(&*env.vs, 1), "wait")
     wait_for_fn := Prop(env, t.Load(&*env.vs, 1), "waitFor")
-    ck.That(ThrewType(env, runtime.CallFunction(env, t.Load(&*env.vs, 4), t.Load(&*env.vs, 0), [t.Load(&*env.vs, 2)][..])))
-    ck.That(ThrewType(env, runtime.CallFunction(env, try_fn, t.Load(&*env.vs, 0), [t.Load(&*env.vs, 2), word.BoxInt32(5)][..])))
-    ck.That(ThrewType(env, runtime.CallFunction(env, wait_fn, t.Load(&*env.vs, 1), [t.Load(&*env.vs, 3), t.Load(&*env.vs, 5)][..])))
-    ck.That(ThrewType(env, runtime.CallFunction(env, wait_for_fn, t.Load(&*env.vs, 1), [t.Load(&*env.vs, 3), t.Load(&*env.vs, 5), t.Load(&*env.vs, 4)][..])))
-    // lockIfAvailable(m) / lockIfAvailable(m, 0) does NOT throw TypeError even with [[CanBlock]] == false.
-    ck.That(runtime.CallFunction(env, try_fn, t.Load(&*env.vs, 0), [t.Load(&*env.vs, 2), word.BoxInt32(0)][..]) == word.Undefined)
+    ck.That(ThrewType(env, runtime.CallFunction(env, t.Load(&*env.vs, 4), t.Load(&*env.vs, 0), &[t.Load(&*env.vs, 2)])))
+    ck.That(ThrewType(env, runtime.CallFunction(env, try_fn, t.Load(&*env.vs, 0), &[t.Load(&*env.vs, 2), word.BoxInt32(5)])))
+    ck.That(ThrewType(env, runtime.CallFunction(env, wait_fn, t.Load(&*env.vs, 1), &[t.Load(&*env.vs, 3), t.Load(&*env.vs, 5)])))
+    ck.That(ThrewType(env, runtime.CallFunction(env, wait_for_fn, t.Load(&*env.vs, 1), &[t.Load(&*env.vs, 3), t.Load(&*env.vs, 5), t.Load(&*env.vs, 4)])))
+    // lockIfAvailable(m) / lockIfAvailable(m, 0) does NOT throw A15 even with [[CanBlock]] == false.
+    ck.That(runtime.CallFunction(env, try_fn, t.Load(&*env.vs, 0), &[t.Load(&*env.vs, 2), word.BoxInt32(0)]) == word.Undefined)
     ck.That(env.s.c.LoadAlignedWordSeqCst(midx, exotic.MutexCellSize, exotic.OffSharedLockWord).val == lw_before)
     ck.That(env.s.c.LoadAlignedWordSeqCst(cidx, exotic.ConditionCellSize, exotic.OffConditionSeq).val == seq_before)
     env.jobs.SetCanBlock(true)
-    _ = runtime.CallFunction(env, unlock_fn, t.Load(&*env.vs, 0), [t.Load(&*env.vs, 2)][..])
+    _ = runtime.CallFunction(env, unlock_fn, t.Load(&*env.vs, 0), &[t.Load(&*env.vs, 2)])
     // tok3 was invalidated by direct Atomics.Mutex.unlock(m):
     // 1) Re-locking produces tok_new; tok3.unlock() MUST throw TypeError and NOT steal tok_new's lock.
     // 2) While tok_new is held, Condition.wait(c, stale_tok3) MUST refuse stale_tok3 with TypeError.
-    ck.That(ThrewType(env, runtime.CallFunction(env, wait_fn, t.Load(&*env.vs, 1), [t.Load(&*env.vs, 3), t.Load(&*env.vs, 5)][..])))
-    tok_new := runtime.CallFunction(env, t.Load(&*env.vs, 4), t.Load(&*env.vs, 0), [t.Load(&*env.vs, 2)][..])
+    ck.That(ThrewType(env, runtime.CallFunction(env, wait_fn, t.Load(&*env.vs, 1), &[t.Load(&*env.vs, 3), t.Load(&*env.vs, 5)])))
+    tok_new := runtime.CallFunction(env, t.Load(&*env.vs, 4), t.Load(&*env.vs, 0), &[t.Load(&*env.vs, 2)])
     ck.That(word.IsObject(tok_new))
     t.Store(mut *env.vs, 6, tok_new)
-    ck.That(ThrewType(env, runtime.CallFunction(env, wait_fn, t.Load(&*env.vs, 1), [t.Load(&*env.vs, 3), t.Load(&*env.vs, 5)][..])))
-    ck.That(ThrewType(env, runtime.CallFunction(env, tok_unlock, t.Load(&*env.vs, 5), NoArgs[..])))
+    ck.That(ThrewType(env, runtime.CallFunction(env, wait_fn, t.Load(&*env.vs, 1), &[t.Load(&*env.vs, 3), t.Load(&*env.vs, 5)])))
+    ck.That(ThrewType(env, runtime.CallFunction(env, tok_unlock, t.Load(&*env.vs, 5), &NoArgs)))
     ck.That((env.s.c.LoadAlignedWordSeqCst(midx, exotic.MutexCellSize, exotic.OffSharedLockWord).val & 1) == 1)
-    ck.That(runtime.CallFunction(env, tok_unlock, t.Load(&*env.vs, 6), NoArgs[..]) == word.Undefined)
+    ck.That(runtime.CallFunction(env, tok_unlock, t.Load(&*env.vs, 6), &NoArgs) == word.Undefined)
     ck.That(env.s.c.LoadAlignedWordSeqCst(midx, exotic.MutexCellSize, exotic.OffSharedLockWord).val == 0)
 
     // 5. Mutex and Condition instances are accepted in SharedStruct & SharedArray fields.
@@ -308,10 +308,10 @@ BodyMutexCondBuiltins(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut str
     sa := NewSharedArrayIn(env, 2)
     ck.That(word.IsObject(sa))
     t.Store(mut *env.vs, 4, sa)
-    ck.That(CallAtomics(env, "store", [t.Load(&*env.vs, 4), word.BoxInt32(0), t.Load(&*env.vs, 2)][..]) == t.Load(&*env.vs, 2))
-    ck.That(CallAtomics(env, "store", [t.Load(&*env.vs, 4), word.BoxInt32(1), t.Load(&*env.vs, 3)][..]) == t.Load(&*env.vs, 3))
-    ck.That(CallAtomics(env, "load", [t.Load(&*env.vs, 4), word.BoxInt32(0)][..]) == t.Load(&*env.vs, 2))
-    ck.That(CallAtomics(env, "load", [t.Load(&*env.vs, 4), word.BoxInt32(1)][..]) == t.Load(&*env.vs, 3))
+    ck.That(CallAtomics(env, "store", &[t.Load(&*env.vs, 4), word.BoxInt32(0), t.Load(&*env.vs, 2)]) == t.Load(&*env.vs, 2))
+    ck.That(CallAtomics(env, "store", &[t.Load(&*env.vs, 4), word.BoxInt32(1), t.Load(&*env.vs, 3)]) == t.Load(&*env.vs, 3))
+    ck.That(CallAtomics(env, "load", &[t.Load(&*env.vs, 4), word.BoxInt32(0)]) == t.Load(&*env.vs, 2))
+    ck.That(CallAtomics(env, "load", &[t.Load(&*env.vs, 4), word.BoxInt32(1)]) == t.Load(&*env.vs, 3))
 
     // 6. Custom AtomicsHooks dispatch for Mutex & Condition slots.
     prev_pin := env.realm.AtomicsHooks().unlock_token_proto_pin
@@ -338,14 +338,14 @@ BodyMutexCondBuiltins(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut str
         park_ack_idx: 0,
         park_ack_pin: 0,
     ))
-    tok4 := runtime.CallFunction(env, Prop(env, t.Load(&*env.vs, 0), "lock"), t.Load(&*env.vs, 0), [t.Load(&*env.vs, 2)][..])
+    tok4 := runtime.CallFunction(env, Prop(env, t.Load(&*env.vs, 0), "lock"), t.Load(&*env.vs, 0), &[t.Load(&*env.vs, 2)])
     ck.That(word.IsObject(tok4))
     t.Store(mut *env.vs, 5, tok4)
-    ck.That(runtime.CallFunction(env, try_fn, t.Load(&*env.vs, 0), [t.Load(&*env.vs, 2), word.BoxInt32(1)][..]) == word.Undefined)
-    ck.That(runtime.CallFunction(env, wait_fn, t.Load(&*env.vs, 1), [t.Load(&*env.vs, 3), t.Load(&*env.vs, 5), word.BoxInt32(5)][..]) == word.True)
+    ck.That(runtime.CallFunction(env, try_fn, t.Load(&*env.vs, 0), &[t.Load(&*env.vs, 2), word.BoxInt32(1)]) == word.Undefined)
+    ck.That(runtime.CallFunction(env, wait_fn, t.Load(&*env.vs, 1), &[t.Load(&*env.vs, 3), t.Load(&*env.vs, 5), word.BoxInt32(5)]) == word.True)
     notify_fn := Prop(env, t.Load(&*env.vs, 1), "notify")
-    ck.That(runtime.CallFunction(env, notify_fn, t.Load(&*env.vs, 1), [t.Load(&*env.vs, 3), word.BoxInt32(4)][..]) == word.BoxInt32(3))
-    ck.That(runtime.CallFunction(env, unlock_fn, t.Load(&*env.vs, 0), [t.Load(&*env.vs, 5)][..]) == word.Undefined)
+    ck.That(runtime.CallFunction(env, notify_fn, t.Load(&*env.vs, 1), &[t.Load(&*env.vs, 3), word.BoxInt32(4)]) == word.BoxInt32(3))
+    ck.That(runtime.CallFunction(env, unlock_fn, t.Load(&*env.vs, 0), &[t.Load(&*env.vs, 5)]) == word.Undefined)
 }
 
 test "L6-12 Atomics.Mutex and Atomics.Condition builtins, A13, A15, UnlockToken, and hooks" (sys: &System) {

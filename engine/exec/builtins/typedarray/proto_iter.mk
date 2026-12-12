@@ -40,7 +40,7 @@ WalkIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps, mode: WalkMode): word.V
             return kv
         }
         args: [3]word.Value = [kv, LenWord(k), t.Load(&*env.vs, 0)]
-        r := runtime.Call(env, runtime.Arg(&*env, fp, 0), runtime.Arg(&*env, fp, 1), args[..])
+        r := runtime.Call(env, runtime.Arg(&*env, fp, 0), runtime.Arg(&*env, fp, 1), &args)
         if word.IsSentinel(r) {
             return r
         }
@@ -105,7 +105,7 @@ FindIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps, reverse: bool, return_i
         }
         t.Store(mut *env.vs, 1, kv)
         args: [3]word.Value = [t.Load(&*env.vs, 1), LenWord(k), t.Load(&*env.vs, 0)]
-        r := runtime.Call(env, runtime.Arg(&*env, fp, 0), runtime.Arg(&*env, fp, 1), args[..])
+        r := runtime.Call(env, runtime.Arg(&*env, fp, 0), runtime.Arg(&*env, fp, 1), &args)
         if word.IsSentinel(r) {
             return r
         }
@@ -151,7 +151,7 @@ MapIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     }
     // 5. Let A be ? TypedArraySpeciesCreate(O, « 𝔽(len) »).
     args: [1]word.Value = [LenWord(len)]
-    sp := TypedArraySpeciesCreate(env, t, 0, 1, 2, 3, kind, args[..])
+    sp := TypedArraySpeciesCreate(env, t, 0, 1, 2, 3, kind, &args)
     if word.IsSentinel(sp) {
         return sp
     }
@@ -166,7 +166,7 @@ MapIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
             return kv
         }
         c_args: [3]word.Value = [kv, LenWord(k), t.Load(&*env.vs, 0)]
-        mapped := runtime.Call(env, runtime.Arg(&*env, fp, 0), runtime.Arg(&*env, fp, 1), c_args[..])
+        mapped := runtime.Call(env, runtime.Arg(&*env, fp, 0), runtime.Arg(&*env, fp, 1), &c_args)
         if word.IsSentinel(mapped) {
             return mapped
         }
@@ -208,7 +208,7 @@ FilterIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
         }
         t.Store(mut *env.vs, 2, kv)
         c_args: [3]word.Value = [t.Load(&*env.vs, 2), LenWord(k), t.Load(&*env.vs, 0)]
-        selected := runtime.Call(env, runtime.Arg(&*env, fp, 0), runtime.Arg(&*env, fp, 1), c_args[..])
+        selected := runtime.Call(env, runtime.Arg(&*env, fp, 0), runtime.Arg(&*env, fp, 1), &c_args)
         if word.IsSentinel(selected) {
             return selected
         }
@@ -220,7 +220,7 @@ FilterIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
         }
     }
     args: [1]word.Value = [LenWord(captured)]
-    sp := TypedArraySpeciesCreate(env, t, 0, 2, 3, 4, kind, args[..])
+    sp := TypedArraySpeciesCreate(env, t, 0, 2, 3, 4, kind, &args)
     if word.IsSentinel(sp) {
         return sp
     }
@@ -284,7 +284,7 @@ ReduceIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps, right: bool, has_init
             return kv
         }
         args: [4]word.Value = [t.Load(&*env.vs, 1), kv, LenWord(k), t.Load(&*env.vs, 0)]
-        acc := runtime.Call(env, runtime.Arg(&*env, fp, 0), word.Undefined, args[..])
+        acc := runtime.Call(env, runtime.Arg(&*env, fp, 0), word.Undefined, &args)
         if word.IsSentinel(acc) {
             return acc
         }

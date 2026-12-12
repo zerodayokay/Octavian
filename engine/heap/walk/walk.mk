@@ -17,7 +17,8 @@ export Layer(): int {
 export enum Fault {
     /// Nothing found.
     None
-    /// A block descriptor's state or owner breaks IM2 (an owned state with no owner, or an owner on a shared one).
+    /// A block descriptor's state or owner breaks IM2 (an owned state with no owner, or an owner on a shared one), or a
+    /// nursery or old-private block lies in a chunk with no side metadata in the agent's own table (IM3a).
     BlockState
     /// A block descriptor's flags do not fit its state (IM3: `large` on a non-large state, overflow or pinned-only
     /// on a block that is neither old-private nor mixed, any role flag on a nursery or free block).
@@ -302,7 +303,8 @@ Walker.WalkBlocks(mut self) {
 /// The flags that give a block a role; the `dirty`, `rescan` and evacuation-candidate flags are the collector's.
 const RoleFlags: u8 = trusted.BlockFlagLarge | trusted.BlockFlagOverflow | trusted.BlockFlagPinnedOnly
 
-/// IM2's owner rule and IM3's flag rules for one live block; false when the walk must skip the block's cells.
+/// IM2's owner rule, IM3's flag rules and IM3a's placement rule for one live block; false when the walk must skip the
+/// block's cells.
 Walker.CheckBlockDesc(mut self, b: u32, d: &BlockMeta): bool {
     if !trusted.IsValidBlockState(d.state) {
         self.report.Add(Fault.BlockState, b, 0)
@@ -310,6 +312,11 @@ Walker.CheckBlockDesc(mut self, b: u32, d: &BlockMeta): bool {
     }
     owned := d.state == trusted.BlockStateNursery || d.state == trusted.BlockStateOldPrivate || d.state == trusted.BlockStateMixed
     if owned != (d.owner != 0) {
+        self.report.Add(Fault.BlockState, b, 0)
+    }
+    // IM3a: an agent places its nursery and old-private blocks only in chunks with side metadata in its own table;
+    // the collector's own-block loops (`BlockTable.NextOwnBlock`) step over every other chunk.
+    if (d.state == trusted.BlockStateNursery || d.state == trusted.BlockStateOldPrivate) && !self.v.bt.OwnChunkHasSideMeta(b) {
         self.report.Add(Fault.BlockState, b, 0)
     }
     role := d.flags & RoleFlags

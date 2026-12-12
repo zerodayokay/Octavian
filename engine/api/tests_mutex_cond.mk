@@ -39,7 +39,7 @@ struct McPolicyParams {
 }
 
 McSetGlobal(w: mut Inside, name: str, val: word.Value): bool {
-    t := runtime.ReserveTopWith(mut w.env, [val][..]) else {
+    t := runtime.ReserveTopWith(mut w.env, &[val]) else {
         return false
     }
     defer runtime.Release(mut w.env, t)
@@ -224,7 +224,7 @@ test "L6-12 ClusterOptions mutex_policy default and experimental_structs gating 
 
 SetupSharedCondBox(w: mut Inside, sess: mut SpawnAgentSession, arg: u64) {
     _ = arg
-    box_idx := McMakeSharedStruct(w, 0x4D43_0001, ["mtx", "cv", "stage", "woke0", "woke1", "woke2", "ready"][..])
+    box_idx := McMakeSharedStruct(w, 0x4D43_0001, &["mtx", "cv", "stage", "woke0", "woke1", "woke2", "ready"])
     if box_idx == 0 || !McSetGlobal(w, "box", word.EncodeObjectUnchecked(box_idx)) {
         sess.SetResult(word.BoxInt32(-1))
         return
@@ -570,7 +570,7 @@ test "L6-12 A13 SharedStruct storing Atomics.Mutex and Atomics.Condition + Condi
 
 SetupCounterBox(w: mut Inside, sess: mut SpawnAgentSession, arg: u64) {
     _ = arg
-    box_idx := McMakeSharedStruct(w, 0x4D43_0002, ["mtx", "count"][..])
+    box_idx := McMakeSharedStruct(w, 0x4D43_0002, &["mtx", "count"])
     if box_idx == 0 || !McSetGlobal(w, "box", word.EncodeObjectUnchecked(box_idx)) {
         sess.SetResult(word.BoxInt32(-1))
         return
@@ -603,7 +603,13 @@ HostNowMsBinding(): HostFnBinding {
         name_len: Trunc[u8](nb.Len()),
         arity: 0,
         blocking: false,
+        may_throw: false,
+        may_collect: false,
+        may_run_script: false,
+        fast_ok: false,
+        arg_guards: 0,
         slow: HostNowMsSlow,
+        fast_call: none,
         blocking_work: none,
     )
 }
@@ -1172,7 +1178,7 @@ test "L6-12 A15 non-blocking agent TypeError and AES Q16 terminated holder sets 
 
 SetupBlockedRaceBox(w: mut Inside, sess: mut SpawnAgentSession, arg: u64) {
     _ = arg
-    box_idx := McMakeSharedStruct(w, 0x4D43_0007, ["mtx", "mtx2", "cond", "stage", "ready"][..])
+    box_idx := McMakeSharedStruct(w, 0x4D43_0007, &["mtx", "mtx2", "cond", "stage", "ready"])
     if box_idx == 0 || !McSetGlobal(w, "box", word.EncodeObjectUnchecked(box_idx)) {
         sess.SetResult(word.BoxInt32(-1))
         return

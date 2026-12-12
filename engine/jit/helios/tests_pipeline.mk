@@ -45,14 +45,14 @@ impl BuildLowering for PipeTestLowering {
                 if rg.outcome == SpecOutcome.Generic {
                     return try BldLowerGeneric(b, g, ins)
                 }
-                ux := try g.Add(b.Block(), helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, [v][..])
+                ux := try g.Add(b.Block(), helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, &[v])
                 k := try g.AddImm(b.Block(), helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, Trunc[u64](ins.operands[2].val) & 0xFFFF_FFFF, helios_ir.NoInputs)
                 sa := Speculation(kind: helios_ir.CheckKind.NoOverflow, op: helios_ir.Op.Int32AddChecked, ins: [ux, k], nins: 2, imm: 0, cell: Assumption(cluster: false, cell: BuildNoCell))
                 ra := try b.Speculate(g, cells, &sa)
                 if ra.outcome != SpecOutcome.Guarded {
                     return try BldLowerGeneric(b, g, ins)
                 }
-                boxed := try g.Add(b.Block(), helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [ra.node][..])
+                boxed := try g.Add(b.Block(), helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[ra.node])
                 try b.SetReg(int(ins.operands[0].val), boxed)
                 return helios_ir.NoNode
             }
@@ -76,30 +76,30 @@ PipeBuildArithBranch(a: &Arena): layout.CompileError!helios_ir.Graph from a {
     nt := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamNewTarget, helios_ir.NoInputs)
     th := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamThis, helios_ir.NoInputs)
     arg0 := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
-    fs0 := try g.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, [p0, argc, nt, th, arg0][..])
-    chk := try g.AddImm(b0, helios_ir.Op.CheckTag, helios_ir.Rep.None, u64(u8(helios_ir.TagKind.Int32)), [arg0][..])
+    fs0 := try g.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, &[p0, argc, nt, th, arg0])
+    chk := try g.AddImm(b0, helios_ir.Op.CheckTag, helios_ir.Rep.None, u64(u8(helios_ir.TagKind.Int32)), &[arg0])
     try g.SetCheckKind(chk, helios_ir.CheckKind.Int32)
     try g.SetFrameState(chk, fs0)
-    x := try g.Add(b0, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, [arg0][..])
+    x := try g.Add(b0, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, &[arg0])
     c1 := try g.AddImm(b0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 1, helios_ir.NoInputs)
-    add_chk := try g.Add(b0, helios_ir.Op.Int32AddChecked, helios_ir.Rep.Int32, [x, c1][..])
+    add_chk := try g.Add(b0, helios_ir.Op.Int32AddChecked, helios_ir.Rep.Int32, &[x, c1])
     try g.SetCheckKind(add_chk, helios_ir.CheckKind.NoOverflow)
     try g.SetFrameState(add_chk, fs0)
     c0 := try g.AddImm(b0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 0, helios_ir.NoInputs)
-    cond := try g.Add(b0, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, [c0, x][..])
+    cond := try g.Add(b0, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, &[c0, x])
     _ = try g.SetBranch(b0, cond, b1, b2)
 
-    m1 := try g.Add(b1, helios_ir.Op.Int32Mul, helios_ir.Rep.Int32, [add_chk, c1][..])
+    m1 := try g.Add(b1, helios_ir.Op.Int32Mul, helios_ir.Rep.Int32, &[add_chk, c1])
     _ = try g.SetJump(b1, b3)
 
     c10 := try g.AddImm(b2, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 10, helios_ir.NoInputs)
-    a2 := try g.Add(b2, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, [add_chk, c10][..])
+    a2 := try g.Add(b2, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, &[add_chk, c10])
     _ = try g.SetJump(b2, b3)
 
     phi := try g.AddPhi(b3, helios_ir.Rep.Int32)
     try g.SetInput(phi, 0, m1)
     try g.SetInput(phi, 1, a2)
-    res := try g.Add(b3, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [phi][..])
+    res := try g.Add(b3, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[phi])
     _ = try g.SetReturn(b3, res)
     return g
 }
@@ -118,15 +118,15 @@ PipeBuildLoopCall(a: &Arena): layout.CompileError!helios_ir.Graph from a {
     th := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamThis, helios_ir.NoInputs)
     arg0 := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
     c0 := try g.AddImm(b0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 0, helios_ir.NoInputs)
-    fs0 := try g.InternFrameState(0, 4, helios_ir.NoFrameState, helios_ir.NoReg, [p0, argc, nt, th, arg0][..])
-    chk := try g.AddImm(b0, helios_ir.Op.CheckTag, helios_ir.Rep.None, u64(u8(helios_ir.TagKind.Int32)), [arg0][..])
+    fs0 := try g.InternFrameState(0, 4, helios_ir.NoFrameState, helios_ir.NoReg, &[p0, argc, nt, th, arg0])
+    chk := try g.AddImm(b0, helios_ir.Op.CheckTag, helios_ir.Rep.None, u64(u8(helios_ir.TagKind.Int32)), &[arg0])
     try g.SetCheckKind(chk, helios_ir.CheckKind.Int32)
     try g.SetFrameState(chk, fs0)
-    lim := try g.Add(b0, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, [arg0][..])
+    lim := try g.Add(b0, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, &[arg0])
     c1 := try g.AddImm(b0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 1, helios_ir.NoInputs)
     clim := try g.AddImm(b0, helios_ir.Op.ConstUint32, helios_ir.Rep.Uint32, 8, helios_ir.NoInputs)
     cidx := try g.AddImm(b0, helios_ir.Op.ConstIndex32, helios_ir.Rep.Index32, 4, helios_ir.NoInputs)
-    cb_lim := try g.Add(b0, helios_ir.Op.CheckBounds, helios_ir.Rep.None, [lim, clim][..])
+    cb_lim := try g.Add(b0, helios_ir.Op.CheckBounds, helios_ir.Rep.None, &[lim, clim])
     try g.SetCheckKind(cb_lim, helios_ir.CheckKind.Bounds)
     try g.SetFrameState(cb_lim, fs0)
     _ = try g.SetJump(b0, b1)
@@ -135,16 +135,16 @@ PipeBuildLoopCall(a: &Arena): layout.CompileError!helios_ir.Graph from a {
     acc := try g.AddPhi(b1, helios_ir.Rep.Int32)
     poll := try g.Add(b1, helios_ir.Op.Poll, helios_ir.Rep.None, helios_ir.NoInputs)
     try g.SetFrameState(poll, fs0)
-    cond := try g.Add(b1, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, [iv, lim][..])
+    cond := try g.Add(b1, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, &[iv, lim])
     _ = try g.SetBranch(b1, cond, b2, b3)
 
-    cb := try g.Add(b2, helios_ir.Op.CheckBounds, helios_ir.Rep.None, [iv, clim][..])
+    cb := try g.Add(b2, helios_ir.Op.CheckBounds, helios_ir.Rep.None, &[iv, clim])
     try g.SetCheckKind(cb, helios_ir.CheckKind.Bounds)
     try g.SetFrameState(cb, fs0)
-    ld := try g.AddImm(b2, helios_ir.Op.LoadElement, helios_ir.Rep.Int32, 0, [cidx, iv][..])
-    _ = try g.AddImm(b2, helios_ir.Op.CallRuntime, helios_ir.Rep.Tagged, 1, [arg0][..])
-    next_acc := try g.Add(b2, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, [acc, ld][..])
-    next_iv := try g.Add(b2, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, [iv, c1][..])
+    ld := try g.AddImm(b2, helios_ir.Op.LoadElement, helios_ir.Rep.Int32, 0, &[cidx, iv])
+    _ = try g.AddImm(b2, helios_ir.Op.CallRuntime, helios_ir.Rep.Tagged, 1, &[arg0])
+    next_acc := try g.Add(b2, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, &[acc, ld])
+    next_iv := try g.Add(b2, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, &[iv, c1])
     _ = try g.SetJump(b2, b1)
 
     try g.SetInput(iv, 0, c0)
@@ -152,7 +152,7 @@ PipeBuildLoopCall(a: &Arena): layout.CompileError!helios_ir.Graph from a {
     try g.SetInput(acc, 0, c0)
     try g.SetInput(acc, 1, next_acc)
 
-    res := try g.Add(b3, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [acc][..])
+    res := try g.Add(b3, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[acc])
     _ = try g.SetReturn(b3, res)
     return g
 }
@@ -172,14 +172,14 @@ PipeBuildSwitch(a: &Arena): layout.CompileError!helios_ir.Graph from a {
     nt := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamNewTarget, helios_ir.NoInputs)
     th := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamThis, helios_ir.NoInputs)
     arg0 := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
-    fs0 := try g.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, [p0, argc, nt, th, arg0][..])
-    chk := try g.AddImm(b0, helios_ir.Op.CheckTag, helios_ir.Rep.None, u64(u8(helios_ir.TagKind.Int32)), [arg0][..])
+    fs0 := try g.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, &[p0, argc, nt, th, arg0])
+    chk := try g.AddImm(b0, helios_ir.Op.CheckTag, helios_ir.Rep.None, u64(u8(helios_ir.TagKind.Int32)), &[arg0])
     try g.SetCheckKind(chk, helios_ir.CheckKind.Int32)
     try g.SetFrameState(chk, fs0)
-    x := try g.Add(b0, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, [arg0][..])
+    x := try g.Add(b0, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, &[arg0])
     cases := [u32(0), u32(1), u32(2)]
     targets := [b1, b2, b3]
-    _ = try g.SetSwitch(b0, x, cases[..], targets[..], b4)
+    _ = try g.SetSwitch(b0, x, &cases, &targets, b4)
 
     v1 := try g.AddImm(b1, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 100, helios_ir.NoInputs)
     _ = try g.SetJump(b1, b5)
@@ -187,7 +187,7 @@ PipeBuildSwitch(a: &Arena): layout.CompileError!helios_ir.Graph from a {
     _ = try g.SetJump(b2, b5)
     v3 := try g.AddImm(b3, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 300, helios_ir.NoInputs)
     _ = try g.SetJump(b3, b5)
-    v4 := try g.Add(b4, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, [x, x][..])
+    v4 := try g.Add(b4, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, &[x, x])
     _ = try g.SetJump(b4, b5)
 
     phi := try g.AddPhi(b5, helios_ir.Rep.Int32)
@@ -195,7 +195,7 @@ PipeBuildSwitch(a: &Arena): layout.CompileError!helios_ir.Graph from a {
     try g.SetInput(phi, 1, v2)
     try g.SetInput(phi, 2, v3)
     try g.SetInput(phi, 3, v4)
-    res := try g.Add(b5, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [phi][..])
+    res := try g.Add(b5, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[phi])
     _ = try g.SetReturn(b5, res)
     return g
 }
@@ -211,26 +211,26 @@ PipeBuildNestedLoop(a: &Arena): layout.CompileError!helios_ir.Graph from a {
     b5 := try g.AddBlock()
 
     p := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
-    n := try g.Add(b0, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, [p][..])
+    n := try g.Add(b0, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, &[p])
     c0 := try g.AddImm(b0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 0, helios_ir.NoInputs)
     c1 := try g.AddImm(b0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 1, helios_ir.NoInputs)
     _ = try g.SetJump(b0, b1)
 
     i := try g.AddPhi(b1, helios_ir.Rep.Int32)
     acc := try g.AddPhi(b1, helios_ir.Rep.Int32)
-    lt1 := try g.Add(b1, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, [i, n][..])
+    lt1 := try g.Add(b1, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, &[i, n])
     _ = try g.SetBranch(b1, lt1, b2, b5)
 
     j := try g.AddPhi(b2, helios_ir.Rep.Int32)
     jacc := try g.AddPhi(b2, helios_ir.Rep.Int32)
-    lt2 := try g.Add(b2, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, [j, n][..])
+    lt2 := try g.Add(b2, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, &[j, n])
     _ = try g.SetBranch(b2, lt2, b3, b4)
 
-    next_jacc := try g.Add(b3, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, [jacc, j][..])
-    next_j := try g.Add(b3, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, [j, c1][..])
+    next_jacc := try g.Add(b3, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, &[jacc, j])
+    next_j := try g.Add(b3, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, &[j, c1])
     _ = try g.SetJump(b3, b2)
 
-    next_i := try g.Add(b4, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, [i, c1][..])
+    next_i := try g.Add(b4, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, &[i, c1])
     _ = try g.SetJump(b4, b1)
 
     try g.SetInput(i, 0, c0)
@@ -242,7 +242,7 @@ PipeBuildNestedLoop(a: &Arena): layout.CompileError!helios_ir.Graph from a {
     try g.SetInput(jacc, 0, acc)
     try g.SetInput(jacc, 1, next_jacc)
 
-    res := try g.Add(b5, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [acc][..])
+    res := try g.Add(b5, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[acc])
     _ = try g.SetReturn(b5, res)
     return g
 }
@@ -445,7 +445,7 @@ test "Pipeline VerifyRel: malformed graphs and post-alloc violations fail cleanl
     var bad_ab := try helios_ir.MachAllocBuild.New(a, &bad_f)
     try bad_ab.SetOperandLoc(&bad_f, 0, 0, helios_ir.Location.InSlot(-10))
     bad_rec := helios_ir.Recipe.FromLocation(helios_ir.Location.InSlot(-10), helios_ir.Rep.Tagged, helios_ir.TagKind.Int32).Must()
-    _ = try bad_ab.AddExit(0, 0, 1, [bad_rec][..])
+    _ = try bad_ab.AddExit(0, 0, 1, &[bad_rec])
     bad_al := try bad_ab.Finish(a)
     match VerifyRel(a, &g_ok, &bad_f, &bad_al) {
         ok(_) { Assert(false) }
@@ -460,8 +460,8 @@ test "Pipeline bytecode build: HeliosO1BuildPipeline and HeliosO2BuildPipeline w
     var cb_callee := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 1)
     cb_callee.SetRegisters(2, 2)
     sc := try cb_callee.AllocSlot(sem.SlotKind.Arith)
-    _ = try cb_callee.Emit(ops.Op.AddImm, [lumen.OpReg(2), lumen.OpReg(1), lumen.OpImm(1), lumen.OpSlot(sc)][..])
-    _ = try cb_callee.Emit(ops.Op.Return, [lumen.OpReg(2)][..])
+    _ = try cb_callee.Emit(ops.Op.AddImm, &[lumen.OpReg(2), lumen.OpReg(1), lumen.OpImm(1), lumen.OpSlot(sc)])
+    _ = try cb_callee.Emit(ops.Op.Return, &[lumen.OpReg(2)])
     rec_callee := try cb_callee.Build()
     var prof_c := [BuildEmptyProfile()]
     prof_c[0].types = sem.FbInt32
@@ -470,15 +470,15 @@ test "Pipeline bytecode build: HeliosO1BuildPipeline and HeliosO2BuildPipeline w
     var cb_caller := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 0)
     cb_caller.SetRegisters(2, 2)
     s0 := try cb_caller.AllocSlot(sem.SlotKind.Arith)
-    _ = try cb_caller.Emit(ops.Op.LdInt, [lumen.OpReg(1), lumen.OpImm(17)][..])
-    _ = try cb_caller.Emit(ops.Op.AddImm, [lumen.OpReg(1), lumen.OpReg(1), lumen.OpImm(19), lumen.OpSlot(s0)][..])
-    _ = try cb_caller.Emit(ops.Op.Return, [lumen.OpReg(1)][..])
+    _ = try cb_caller.Emit(ops.Op.LdInt, &[lumen.OpReg(1), lumen.OpImm(17)])
+    _ = try cb_caller.Emit(ops.Op.AddImm, &[lumen.OpReg(1), lumen.OpReg(1), lumen.OpImm(19), lumen.OpSlot(s0)])
+    _ = try cb_caller.Emit(ops.Op.Return, &[lumen.OpReg(1)])
     rec_caller := try cb_caller.Build()
     var prof_r := [BuildEmptyProfile()]
     prof_r[0].types = sem.FbInt32
 
-    input := CompileInput(rec: &rec_caller, profiles: prof_r[..])
-    callees := PipeTestCallees(rec: &rec_callee, profs: prof_c[..])
+    input := CompileInput(rec: &rec_caller, profiles: &prof_r)
+    callees := PipeTestCallees(rec: &rec_callee, profs: &prof_c)
     cells := PipelineNoCells(unused: 0)
     low := PipeTestLowering(unused: 0)
 
@@ -555,8 +555,8 @@ test "Pipeline regression: Refine rep-mismatch, O2 Refine stripping + parity, ef
     rb0 := try g_ref_bad.AddBlock()
     rp0 := try g_ref_bad.AddImm(rb0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
     rc0 := try g_ref_bad.AddImm(rb0, helios_ir.Op.ConstTagged, helios_ir.Rep.Tagged, word.BoxInt32(0), helios_ir.NoInputs)
-    rbad := try g_ref_bad.AddImm(rb0, helios_ir.Op.Refine, helios_ir.Rep.Int32, u64(u8(helios_ir.CmpCode.Lt)), [rp0, rc0][..])
-    rbd := try g_ref_bad.Add(rb0, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [rbad][..])
+    rbad := try g_ref_bad.AddImm(rb0, helios_ir.Op.Refine, helios_ir.Rep.Int32, u64(u8(helios_ir.CmpCode.Lt)), &[rp0, rc0])
+    rbd := try g_ref_bad.Add(rb0, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[rbad])
     _ = try g_ref_bad.SetReturn(rb0, rbd)
     match HeliosO2Run(a, mut g_ref_bad, helios_ir.Abi.Win64, PipelineLimits.O2(), &empty, 1) {
         ok(_) { Assert(false) }
@@ -587,8 +587,8 @@ test "Pipeline regression: Refine rep-mismatch, O2 Refine stripping + parity, ef
     ipidx := try g_idx.AddImm(ib0, helios_ir.Op.Param, helios_ir.Rep.Index32, helios_ir.ParamArg0, helios_ir.NoInputs)
     ic0 := try g_idx.AddImm(ib0, helios_ir.Op.Param, helios_ir.Rep.Int32, helios_ir.ParamArg0 + 1, helios_ir.NoInputs)
     ic1 := try g_idx.AddImm(ib0, helios_ir.Op.ConstUint32, helios_ir.Rep.Uint32, 8, helios_ir.NoInputs)
-    ifs := try g_idx.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, [icl, iargc, intg, ith, ipidx][..])
-    icb := try g_idx.Add(ib0, helios_ir.Op.CheckBounds, helios_ir.Rep.None, [ic0, ic1][..])
+    ifs := try g_idx.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, &[icl, iargc, intg, ith, ipidx])
+    icb := try g_idx.Add(ib0, helios_ir.Op.CheckBounds, helios_ir.Rep.None, &[ic0, ic1])
     try g_idx.SetCheckKind(icb, helios_ir.CheckKind.Bounds)
     try g_idx.SetFrameState(icb, ifs)
     irv := try g_idx.AddImm(ib0, helios_ir.Op.ConstTagged, helios_ir.Rep.Tagged, word.Undefined, helios_ir.NoInputs)
@@ -606,10 +606,10 @@ test "Pipeline regression: Refine rep-mismatch, O2 Refine stripping + parity, ef
     ant := try g_big_argc.AddImm(ab0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamNewTarget, helios_ir.NoInputs)
     ath := try g_big_argc.AddImm(ab0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamThis, helios_ir.NoInputs)
     ap0 := try g_big_argc.AddImm(ab0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
-    ac0 := try g_big_argc.Add(ab0, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, [ap0][..])
+    ac0 := try g_big_argc.Add(ab0, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, &[ap0])
     ac1 := try g_big_argc.AddImm(ab0, helios_ir.Op.ConstUint32, helios_ir.Rep.Uint32, 8, helios_ir.NoInputs)
-    afs := try g_big_argc.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, [acl, abig, ant, ath, ap0][..])
-    acb := try g_big_argc.Add(ab0, helios_ir.Op.CheckBounds, helios_ir.Rep.None, [ac0, ac1][..])
+    afs := try g_big_argc.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, &[acl, abig, ant, ath, ap0])
+    acb := try g_big_argc.Add(ab0, helios_ir.Op.CheckBounds, helios_ir.Rep.None, &[ac0, ac1])
     try g_big_argc.SetCheckKind(acb, helios_ir.CheckKind.Bounds)
     try g_big_argc.SetFrameState(acb, afs)
     arv := try g_big_argc.AddImm(ab0, helios_ir.Op.ConstTagged, helios_ir.Rep.Tagged, word.Undefined, helios_ir.NoInputs)

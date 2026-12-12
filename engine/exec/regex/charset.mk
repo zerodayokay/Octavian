@@ -54,12 +54,12 @@ AddTableTo(out: mut List[Range], table: []Range, negate: bool, max: u32): OutOfM
 /// 4 `\w`, 5 `\W`), the odd ones its complement.
 EscapeTable(kind: u32): []Range {
     if kind < 2 {
-        return (&DigitRanges)[..]
+        return &DigitRanges
     }
     if kind < 4 {
-        return (&SpaceRanges)[..]
+        return &SpaceRanges
     }
-    return (&WordRanges)[..]
+    return &WordRanges
 }
 
 /// Adds `.` to `out`: every unit, or every unit but the line terminators without `s`.
@@ -68,7 +68,7 @@ AddDotTo(out: mut List[Range], dot_all: bool, max: u32): OutOfMemory!void {
         try out.Push(Range(lo: 0, hi: max))
         return
     }
-    try AddTableTo(out, (&LineRanges)[..], true, max)
+    try AddTableTo(out, &LineRanges, true, max)
 }
 
 RangeLess(a: &Range, b: &Range): bool {

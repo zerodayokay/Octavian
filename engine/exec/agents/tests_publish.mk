@@ -273,7 +273,7 @@ NewTestPlain(env: mut runtime.Env, proto: u64): string.HeapError!u32 {
     sid := try env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(cell.InstanceOrdinary, proto, 4, 0, env.realm.Subspace(), 0))
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..])
+    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots)
     return o.idx
 }
 
@@ -330,7 +330,7 @@ MakeKey(env: mut runtime.Env, name: str): prop.PropertyKey {
 }
 
 SetNamedData(env: mut runtime.Env, obj: word.Value, key_name: str, val: word.Value): bool {
-    t := runtime.ReserveTopWith(env, [obj, val][..]) else { return false }
+    t := runtime.ReserveTopWith(env, &[obj, val]) else { return false }
     defer runtime.Release(env, t)
     pk := MakeKey(env, key_name)
     res := runtime.DefineOwnProperty(env, word.RefIndex(t.Load(&*env.vs, 0)), pk, &runtime.DataDescriptor(t.Load(&*env.vs, 1), shape.AttrDefaultData))
@@ -338,10 +338,10 @@ SetNamedData(env: mut runtime.Env, obj: word.Value, key_name: str, val: word.Val
 }
 
 SetNamedAccessor(env: mut runtime.Env, obj: word.Value, key_name: str): bool {
-    t := runtime.ReserveTopWith(env, [obj][..]) else { return false }
+    t := runtime.ReserveTopWith(env, &[obj]) else { return false }
     defer runtime.Release(env, t)
     getter := MakeJsonParseFn(env)
-    t2 := runtime.ReserveTopWith(env, [getter][..]) else { return false }
+    t2 := runtime.ReserveTopWith(env, &[getter]) else { return false }
     defer runtime.Release(env, t2)
     pk := MakeKey(env, key_name)
     res := runtime.DefineOwnProperty(env, word.RefIndex(t.Load(&*env.vs, 0)), pk, &runtime.AccessorDescriptor(t2.Load(&*env.vs, 0), word.Undefined, shape.AttrConfigurable | shape.AttrEnumerable))
@@ -443,7 +443,7 @@ PreventExtHelper(env: mut runtime.Env, obj_idx: u32) {
 
 NewTestSab(env: mut runtime.Env, sid: u32, rec: &trusted.ShapeRecord): word.Value {
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, rec, elements.KindPackedInt32, &closure.NoSlots) else {
         return word.Exc
     }
     _ = h.Blocks().CellStoreValue(h.Cage(), o.idx, o.size, cage.ObjectHeaderBytes, 0)
@@ -749,7 +749,7 @@ MakeJsonParseFn(env: mut runtime.Env): word.Value {
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
     // Index 1 in `builtins_json.Natives` is `JsonParse`.
-    f := closure.NewFunction(mut h, sid, &rec, env.natives.Index(1), word.Undefined, closure.NoSlots[..]) else {
+    f := closure.NewFunction(mut h, sid, &rec, env.natives.Index(1), word.Undefined, &closure.NoSlots) else {
         return word.Exc
     }
     return word.EncodeObjectUnchecked(f)
@@ -815,7 +815,7 @@ TestMillionKeysFragmentationBody(
         }
         t.Store(mut *env.vs, 1, word.EncodeStringUnchecked(s_in))
         args := [t.Load(&*env.vs, 1)]
-        parsed := runtime.Call(env, t.Load(&*env.vs, 3), word.Undefined, args[..])
+        parsed := runtime.Call(env, t.Load(&*env.vs, 3), word.Undefined, &args)
         ck.That(!word.IsSentinel(parsed))
         if (batch & 31) == 31 {
             runtime.Safepoint(env)
@@ -869,7 +869,7 @@ test "L6-05 02-16: 10^6 distinct keys interned via JSON.parse with < 15% old-spa
 // =========================================================================
 
 SetPrivSymbolData(env: mut runtime.Env, obj: word.Value, sym: u32, val: word.Value): bool {
-    t := runtime.ReserveTopWith(env, [obj, word.EncodeSymbolUnchecked(sym), val][..]) else { return false }
+    t := runtime.ReserveTopWith(env, &[obj, word.EncodeSymbolUnchecked(sym), val]) else { return false }
     defer runtime.Release(env, t)
     s_idx := word.RefIndex(t.Load(&*env.vs, 1))
     pk := prop.PropertyKey.Named(k: prop.PropKey(word: t.Load(&*env.vs, 1), hash: symbol.KeyHash(env.s.Cells(), s_idx), private_cell: true))
@@ -878,10 +878,10 @@ SetPrivSymbolData(env: mut runtime.Env, obj: word.Value, sym: u32, val: word.Val
 }
 
 SetIndexAccessor(env: mut runtime.Env, obj: word.Value, idx: u32): bool {
-    t := runtime.ReserveTopWith(env, [obj][..]) else { return false }
+    t := runtime.ReserveTopWith(env, &[obj]) else { return false }
     defer runtime.Release(env, t)
     getter := MakeJsonParseFn(env)
-    t2 := runtime.ReserveTopWith(env, [getter][..]) else { return false }
+    t2 := runtime.ReserveTopWith(env, &[getter]) else { return false }
     defer runtime.Release(env, t2)
     res := runtime.DefineOwnProperty(env, word.RefIndex(t.Load(&*env.vs, 0)), prop.PropertyKey.Index(i: idx), &runtime.AccessorDescriptor(t2.Load(&*env.vs, 0), word.Undefined, shape.AttrConfigurable | shape.AttrEnumerable))
     return !word.IsSentinel(res)

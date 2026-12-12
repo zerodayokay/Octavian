@@ -33,7 +33,7 @@ export ArrayCreate(h: mut elements.ObjectHeap, shape_id: u32, rec: &trusted.Shap
     // E4: no store yet, so the first stored value picks the cell type; a nonzero length is all holes (E8, E10), so
     // the kind is holey, as `elements.SetArrayLength` makes a lengthened array.
     kind := if length == 0 { elements.KindPackedInt32 } else { elements.KindHoleyInt32 }
-    o := try closure.NewObjectCell(h, shape_id, rec, kind, closure.NoSlots[..])
+    o := try closure.NewObjectCell(h, shape_id, rec, kind, &closure.NoSlots)
     // 7. Perform ! OrdinaryDefineOwnProperty(A, "length", { [[Value]]: length, [[Writable]]: true, [[Enumerable]]:
     // false, [[Configurable]]: false }): the internal word (E10), its attributes the shape's.
     if !h.InitValue(o.idx, o.size, elements.OffArrayLength, word.BoxInt32(0)) {

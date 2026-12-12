@@ -17,17 +17,17 @@ import oct_object.protector
 OsrSuspEmitGen(cb: mut lumen.CodeBuilder): lumen.LumenError!void {
     cb.SetRegisters(3, 3)
     s := try cb.AllocSlot(sem.SlotKind.Arith)
-    _ = try cb.Emit(ops.Op.LdInt, [lumen.OpReg(4), lumen.OpImm(7)][..])
-    y0 := try cb.Emit(ops.Op.Yield, [lumen.OpReg(3), lumen.OpReg(4), lumen.OpIndex(0)][..])
-    _ = try cb.Emit(ops.Op.GenResumeMode, [lumen.OpReg(2), lumen.OpReg(3)][..])
-    _ = try cb.Emit(ops.Op.AddImm, [lumen.OpReg(4), lumen.OpReg(4), lumen.OpImm(1), lumen.OpSlot(s)][..])
-    y1 := try cb.Emit(ops.Op.Yield, [lumen.OpReg(3), lumen.OpReg(4), lumen.OpIndex(1)][..])
-    _ = try cb.Emit(ops.Op.GenResumeMode, [lumen.OpReg(2), lumen.OpReg(3)][..])
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(3)][..])
+    _ = try cb.Emit(ops.Op.LdInt, &[lumen.OpReg(4), lumen.OpImm(7)])
+    y0 := try cb.Emit(ops.Op.Yield, &[lumen.OpReg(3), lumen.OpReg(4), lumen.OpIndex(0)])
+    _ = try cb.Emit(ops.Op.GenResumeMode, &[lumen.OpReg(2), lumen.OpReg(3)])
+    _ = try cb.Emit(ops.Op.AddImm, &[lumen.OpReg(4), lumen.OpReg(4), lumen.OpImm(1), lumen.OpSlot(s)])
+    y1 := try cb.Emit(ops.Op.Yield, &[lumen.OpReg(3), lumen.OpReg(4), lumen.OpIndex(1)])
+    _ = try cb.Emit(ops.Op.GenResumeMode, &[lumen.OpReg(2), lumen.OpReg(3)])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(3)])
     live0: [1]u16 = [2]
     no_locals: [0]u16 = []
-    _ = try cb.AddSuspend(y0, live0[..])
-    _ = try cb.AddSuspend(y1, no_locals[..])
+    _ = try cb.AddSuspend(y0, &live0)
+    _ = try cb.AddSuspend(y1, &no_locals)
 }
 
 // The generator object the tests pass.
@@ -71,7 +71,7 @@ OsrSuspBarriers(g: &helios_ir.Graph): int {
 // Runs resume graph `g` at point `index` over `m`.
 OsrSuspRun(a: &Arena, g: &helios_ir.Graph, m: mut Model, index: u64): layout.CompileError!Outcome from a {
     inputs: [2]u64 = [OsrFp, index]
-    return try Run(a, g, inputs[..], m)
+    return try Run(a, g, &inputs, m)
 }
 
 test "L5-16 suspension: the saved cells go to the generator object in Lumen layout and the yielded value returns" (sys: &System) {
@@ -96,7 +96,7 @@ test "L5-16 suspension: the saved cells go to the generator object in Lumen layo
     var m := try Model.New(&arena, 7, 20000)
     // The `Param` slots: closure, new_target, argc, this, the argument (the generator object), one past A.
     ins: [6]u64 = [HtObj(5), word.Null, 1, HtW(3), HtObj(OsrSuspGen), word.Undefined]
-    o := try Run(&arena, &g, ins[..], mut m)
+    o := try Run(&arena, &g, &ins, mut m)
     Assert(o.kind == OutcomeKind.Returned && o.value == HtW(7))
     e := helios_ir.LocSet.Empty()
     // Frame order: callee, new_target, this, the argument, the saved local.
@@ -233,14 +233,14 @@ OsrSuspBodyRefused(a: &Arena, rec: &lumen.CodeRecord, profs: []SiteProfile, gen_
 OsrSuspEmitOne(cb: mut lumen.CodeBuilder, start: bool, op: ops.Op): lumen.LumenError!void {
     cb.SetRegisters(3, 3)
     if start {
-        _ = try cb.Emit(ops.Op.GenStart, [lumen.OpReg(3)][..])
+        _ = try cb.Emit(ops.Op.GenStart, &[lumen.OpReg(3)])
     }
-    _ = try cb.Emit(ops.Op.LdInt, [lumen.OpReg(4), lumen.OpImm(7)][..])
-    y := try cb.Emit(op, [lumen.OpReg(3), lumen.OpReg(4), lumen.OpIndex(0)][..])
-    _ = try cb.Emit(ops.Op.GenResumeMode, [lumen.OpReg(2), lumen.OpReg(3)][..])
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(3)][..])
+    _ = try cb.Emit(ops.Op.LdInt, &[lumen.OpReg(4), lumen.OpImm(7)])
+    y := try cb.Emit(op, &[lumen.OpReg(3), lumen.OpReg(4), lumen.OpIndex(0)])
+    _ = try cb.Emit(ops.Op.GenResumeMode, &[lumen.OpReg(2), lumen.OpReg(3)])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(3)])
     live: [2]u16 = [1, 2]
-    _ = try cb.AddSuspend(y, live[..])
+    _ = try cb.AddSuspend(y, &live)
 }
 
 test "L5-16 suspension: an Await, a generator's GenStart in its body and a lost generator object are refused" (sys: &System) {
@@ -268,8 +268,8 @@ test "L5-16 suspension: an Await, a generator's GenStart in its body and a lost 
     // An async function's `GenStart` continues directly into its body.
     var cs := lumen.CodeBuilder.New(&arena, lumen.FunctionKind.Async, 1)
     cs.SetRegisters(1, 1)
-    _ = try cs.Emit(ops.Op.GenStart, [lumen.OpReg(2)][..])
-    _ = try cs.Emit(ops.Op.Return, [lumen.OpReg(1)][..])
+    _ = try cs.Emit(ops.Op.GenStart, &[lumen.OpReg(2)])
+    _ = try cs.Emit(ops.Op.Return, &[lumen.OpReg(1)])
     recs := try cs.Build()
     Assert(!OsrSuspBodyRefused(&arena, &recs, profs[..], 1, unsupported))
     // The generator object in a local a point does not save: after a resume it is `undefined`, so the
@@ -290,7 +290,7 @@ test "L5-16 suspension: an Await, a generator's GenStart in its body and a lost 
     recm := try cm.Build()
     Assert(OsrSuspBodyRefused(&arena, &recm, profs[..], 2, unsupported))
     var cw := lumen.CodeBuilder.New(&arena, lumen.FunctionKind.Generator, 1)
-    _ = try cw.Emit(ops.Op.LdInt, [lumen.OpReg(1), lumen.OpImm(0)][..])
+    _ = try cw.Emit(ops.Op.LdInt, &[lumen.OpReg(1), lumen.OpImm(0)])
     try OsrSuspEmitOne(mut cw, false, ops.Op.Yield)
     recw := try cw.Build()
     Assert(OsrSuspBodyRefused(&arena, &recw, profs[..], 1, unsupported))
@@ -302,14 +302,14 @@ test "L5-16 suspension: a suspend-table row that names another instruction is re
     // `Yield ..., 1` at the first point and `Yield ..., 0` at the second: each operand names the other's row.
     var cb := lumen.CodeBuilder.New(&arena, lumen.FunctionKind.Generator, 1)
     cb.SetRegisters(3, 3)
-    y0 := try cb.Emit(ops.Op.Yield, [lumen.OpReg(3), lumen.OpReg(4), lumen.OpIndex(1)][..])
-    _ = try cb.Emit(ops.Op.GenResumeMode, [lumen.OpReg(2), lumen.OpReg(3)][..])
-    y1 := try cb.Emit(ops.Op.Yield, [lumen.OpReg(3), lumen.OpReg(4), lumen.OpIndex(0)][..])
-    _ = try cb.Emit(ops.Op.GenResumeMode, [lumen.OpReg(2), lumen.OpReg(3)][..])
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(3)][..])
+    y0 := try cb.Emit(ops.Op.Yield, &[lumen.OpReg(3), lumen.OpReg(4), lumen.OpIndex(1)])
+    _ = try cb.Emit(ops.Op.GenResumeMode, &[lumen.OpReg(2), lumen.OpReg(3)])
+    y1 := try cb.Emit(ops.Op.Yield, &[lumen.OpReg(3), lumen.OpReg(4), lumen.OpIndex(0)])
+    _ = try cb.Emit(ops.Op.GenResumeMode, &[lumen.OpReg(2), lumen.OpReg(3)])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(3)])
     live: [1]u16 = [2]
-    _ = try cb.AddSuspend(y0, live[..])
-    _ = try cb.AddSuspend(y1, live[..])
+    _ = try cb.AddSuspend(y0, &live)
+    _ = try cb.AddSuspend(y1, &live)
     rec := try cb.Build()
     profs := try BldProfiles(&arena, 1, true)
     internal := layout.CompileErrorKind.Internal
@@ -324,13 +324,13 @@ test "L5-16 resume entry: a backedge reaches the yield with current SSA values, 
     arith := try cb.AllocSlot(sem.SlotKind.Arith)
     loop_slot := try cb.AllocSlot(sem.SlotKind.Loop)
     head := try cb.NewLabel()
-    _ = try cb.Emit(ops.Op.LdInt, [lumen.OpReg(4), lumen.OpImm(7)][..])
+    _ = try cb.Emit(ops.Op.LdInt, &[lumen.OpReg(4), lumen.OpImm(7)])
     try cb.BindLabel(head)
-    y := try cb.Emit(ops.Op.Yield, [lumen.OpReg(3), lumen.OpReg(4), lumen.OpIndex(0)][..])
-    _ = try cb.Emit(ops.Op.GenResumeMode, [lumen.OpReg(2), lumen.OpReg(3)][..])
-    _ = try cb.Emit(ops.Op.AddImm, [lumen.OpReg(4), lumen.OpReg(4), lumen.OpImm(1), lumen.OpSlot(arith)][..])
+    y := try cb.Emit(ops.Op.Yield, &[lumen.OpReg(3), lumen.OpReg(4), lumen.OpIndex(0)])
+    _ = try cb.Emit(ops.Op.GenResumeMode, &[lumen.OpReg(2), lumen.OpReg(3)])
+    _ = try cb.Emit(ops.Op.AddImm, &[lumen.OpReg(4), lumen.OpReg(4), lumen.OpImm(1), lumen.OpSlot(arith)])
     _ = try cb.EmitLoop(head, loop_slot)
-    _ = try cb.AddSuspend(y, [u16(2)][..])
+    _ = try cb.AddSuspend(y, &[u16(2)])
     rec := try cb.Build()
     profs := try BldProfiles(&arena, 2, true)
     var g := helios_ir.Graph.New(&arena)
@@ -348,14 +348,14 @@ test "L5-16 resume entry: an ordinary edge cannot read resume mode and a cold ro
     cb.SetRegisters(3, 3)
     mode := try cb.NewLabel()
     _ = try cb.EmitJump(mode)
-    y := try cb.Emit(ops.Op.Yield, [lumen.OpReg(3), lumen.OpReg(4), lumen.OpIndex(0)][..])
+    y := try cb.Emit(ops.Op.Yield, &[lumen.OpReg(3), lumen.OpReg(4), lumen.OpIndex(0)])
     try cb.BindLabel(mode)
-    _ = try cb.Emit(ops.Op.GenResumeMode, [lumen.OpReg(2), lumen.OpReg(3)][..])
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(3)][..])
-    _ = try cb.AddSuspend(y, [u16(2)][..])
+    _ = try cb.Emit(ops.Op.GenResumeMode, &[lumen.OpReg(2), lumen.OpReg(3)])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(3)])
+    _ = try cb.AddSuspend(y, &[u16(2)])
     var rec := try cb.Build()
     profs: [0]SiteProfile = []
-    Assert(OsrSuspRefused(&arena, &rec, profs[..], 1, layout.CompileErrorKind.Unsupported))
+    Assert(OsrSuspRefused(&arena, &rec, &profs, 1, layout.CompileErrorKind.Unsupported))
     rec.suspends.ItemsMut()[0].resume_pc = 0
-    Assert(OsrSuspRefused(&arena, &rec, profs[..], 1, layout.CompileErrorKind.Internal))
+    Assert(OsrSuspRefused(&arena, &rec, &profs, 1, layout.CompileErrorKind.Internal))
 }

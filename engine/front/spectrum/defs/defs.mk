@@ -43,7 +43,7 @@ export BinArithWithBigInt(
     ba := s.GuardBigInt(c_big, a)
     bb := s.GuardBigInt(c_big, b)
     b_args := [ba, bb]
-    s.Return(c_big, s.CallRuntime(c_big, big_rt, b_args[..]))
+    s.Return(c_big, s.CallRuntime(c_big, big_rt, &b_args))
 
     s.Otherwise(fallback)
 }
@@ -77,7 +77,7 @@ export BinBitwise(
         ba := s.GuardBigInt(c_big, a)
         bb := s.GuardBigInt(c_big, b)
         b_args := [ba, bb]
-        s.Return(c_big, s.CallRuntime(c_big, big_rt, b_args[..]))
+        s.Return(c_big, s.CallRuntime(c_big, big_rt, &b_args))
     }
 
     s.Otherwise(fallback)
@@ -111,13 +111,13 @@ export BinCompare(
     sa := s.GuardString(c_str, a)
     sb := s.GuardString(c_str, b)
     s_args := [sa, sb]
-    s.Return(c_str, s.CallRuntime(c_str, "StringCompare", s_args[..]))
+    s.Return(c_str, s.CallRuntime(c_str, "StringCompare", &s_args))
 
     c_big := s.Case("bigint", sem.FbBigInt)
     ba := s.GuardBigInt(c_big, a)
     bb := s.GuardBigInt(c_big, b)
     b_args := [ba, bb]
-    s.Return(c_big, s.CallRuntime(c_big, "BigIntCompare", b_args[..]))
+    s.Return(c_big, s.CallRuntime(c_big, "BigIntCompare", &b_args))
 
     s.Otherwise(fallback)
 }

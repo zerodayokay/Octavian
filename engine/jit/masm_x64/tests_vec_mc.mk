@@ -108,7 +108,7 @@ Harness.McCheck(&self, sys: &System): OutOfMemory!int {
     a := sys.arena
     intent := try self.Intent(a)
     src := try a.Fmt(".intel_syntax noprefix\n{w}", (w: intent))
-    out := RunLlvm(sys, "llvm-mc", McFlags[..], src.AsBytes())
+    out := RunLlvm(sys, "llvm-mc", &McFlags, src.AsBytes())
     if !out.found {
         return -1
     }

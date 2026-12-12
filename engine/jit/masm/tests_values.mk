@@ -148,7 +148,7 @@ test "masm V4: each tag test falls through exactly on its kind, on the emulator"
         try Fin(mut g)
         code := Code(&g)
         for w in Words {
-            c := Run(code, [(r: Gpr.R9, v: w)][..])
+            c := Run(code, &[(r: Gpr.R9, v: w)])
             want := if Trunc[u32](w >> 32) == hi { Halt.Trap } else { Halt.End }
             Assert(c.halt == want)
         }
@@ -166,7 +166,7 @@ test "masm V4: each tag test falls through exactly on its kind, on the emulator"
         try Fin(mut g)
         code := Code(&g)
         for w in Words {
-            c := Run(code, [(r: Gpr.Rax, v: w)][..])
+            c := Run(code, &[(r: Gpr.Rax, v: w)])
             want := if w < limits[i] { Halt.Trap } else { Halt.End }
             Assert(c.halt == want)
         }
@@ -195,7 +195,7 @@ test "masm V1: unbox takes its tag test first; Int32 box and unbox round-trip, z
     try Fin(mut g)
     code := Code(&g)
     for w in Words {
-        c := Run(code, [(r: Gpr.Rax, v: w)][..])
+        c := Run(code, &[(r: Gpr.Rax, v: w)])
         if Trunc[u32](w >> 32) == word.HiInt32 {
             Assert(c.halt == Halt.Trap)
             Assert(Reg(&c, Gpr.Rdx) == (w & 0xFFFF_FFFF))
@@ -212,7 +212,7 @@ test "masm V1: unbox takes its tag test first; Int32 box and unbox round-trip, z
     try Fin(mut g)
     code2 := Code(&g)
     tagged: word.Value = 0xFFF9_0000_8000_0001
-    c := Run(code2, [(r: Gpr.Rax, v: tagged)][..])
+    c := Run(code2, &[(r: Gpr.Rax, v: tagged)])
     Assert(c.halt == Halt.Trap && Reg(&c, Gpr.Rax) == 0x8000_0001)
     // A double unboxes to its own bits; a tagged word takes the miss branch and is never moved.
     g = Glint.New(a)
@@ -222,7 +222,7 @@ test "masm V1: unbox takes its tag test first; Int32 box and unbox round-trip, z
     try Fin(mut g)
     code3 := Code(&g)
     for w in Words {
-        d := Run(code3, [(r: Gpr.Rax, v: w)][..])
+        d := Run(code3, &[(r: Gpr.Rax, v: w)])
         if w < word.DoubleLimit {
             Assert(d.halt == Halt.Trap && Reg(&d, Gpr.Rdx) == w)
         } else {
@@ -263,13 +263,13 @@ test "masm J6: boxing an unsafe double turns every NaN into V1's canonical NaN a
             // The oracle is IEEE 754's: a NaN is the one double unequal to itself.
             x := f64.FromBits(w)
             Assert(x != x)
-            c := Run(code, [(r: s[0], v: w)][..])
+            c := Run(code, &[(r: s[0], v: w)])
             Assert(c.halt == Halt.End && Reg(&c, s[0]) == word.CanonicalNaN)
         }
         for w in NotNaNs {
             x := f64.FromBits(w)
             Assert(x == x)
-            c := Run(code, [(r: s[0], v: w)][..])
+            c := Run(code, &[(r: s[0], v: w)])
             Assert(c.halt == Halt.End && Reg(&c, s[0]) == w)
         }
     }

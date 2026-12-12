@@ -1,4 +1,4 @@
-// Per-agent zero-heap-reference Inline Cache tables for Tier 0 Ray (, `X14`, moving-GC safe).
+// Per-agent zero-heap-reference Inline Cache tables for Tier 0 Ray (`X14`, moving-GC safe).
 // Every field stores only non-moving trusted-space IDs (shape IDs, realm IDs, atom IDs, slot offsets,
 // proto versions, element kinds) — NEVER heap `word.Value` or cage object indices — so moving nursery GC
 // never needs to scan or fix up these tables.
@@ -7,9 +7,12 @@
 export const GlobalIcCap: int = 2048
 const GlobalIcMask: u32 = 2047
 
-/// Direct-mapped Property IC table size (power of two).
+/// Direct-mapped Property IC table size (power of two): the default and the largest an
+/// embedder may ask for (`RayIcCache.SetPropCapacity`).
 export const PropIcCap: int = 16384
-const PropIcMask: u32 = 16383
+
+/// Smallest Property IC table an embedder may ask for.
+export const MinPropIcCap: int = 256
 
 /// Direct-mapped Keyed-Element IC table size (power of two).
 export const KeyedIcCap: int = 1024
@@ -43,6 +46,8 @@ export const PropKindAbsent: u8 = 8
 export const PropKindStringLength: u8 = 9
 /// Property IC entry kind: inline data-property addition transition (`DefineNamed`, ignores prototypes).
 export const PropKindDefineInline: u8 = 10
+/// Property IC entry kind: `InstanceNativeClass` non-weak `BrandSlot` prototype accessor.
+export const PropKindBrandSlot: u8 = 11
 
 /// Number of 2-way sets in the Megamorphic Property Cache (power of two; 2 ways * 32B = 64B cache line per set).
 export const MegaPropSets: int = 2048
@@ -103,6 +108,10 @@ export struct PropIcEntry {
     export proto_intrinsic: u16
     export proto_version: u64
     export proto_shapes: [MaxRayProtoHops]u32
+    /// Inclusive lower bound of native `BrandSlot` DFS class id range (`PropKindBrandSlot`).
+    export brand_min: u32
+    /// Inclusive upper bound of native `BrandSlot` DFS class id range (`PropKindBrandSlot`).
+    export brand_max: u32
 }
 
 /// Default empty `PropIcEntry` initializer .
@@ -122,6 +131,8 @@ export const EmptyPropIcEntry: PropIcEntry = PropIcEntry(
     proto_intrinsic: 0,
     proto_version: 0,
     proto_shapes: [0; MaxRayProtoHops],
+    brand_min: 0,
+    brand_max: 0,
 )
 
 /// Monomorphic + 4-shape polymorphic Ray property IC site .
@@ -162,6 +173,11 @@ export const EmptyKeyedIcEntry: KeyedIcEntry = KeyedIcEntry(
     writable: false,
 )
 
+/// Sentinel `ta_byte_off` marking a polymorphic/ineligible TypedArray buffer feedback site.
+export const KeyedIcNoByteOff: u32 = 0xFFFF_FFFF
+/// Maximum TypedArray `byteOffset` recorded on `KeyedIcSite` for unshared `ArrayBuffer` lowering (`<= 1 GiB - 1`).
+export const KeyedIcMaxByteOff: u64 = 0x3FFF_FFFF
+
 /// Monomorphic + 4-shape polymorphic Ray dense-element IC site .
 export struct KeyedIcSite {
     export fn_index: u32
@@ -169,6 +185,10 @@ export struct KeyedIcSite {
     export count: u8
     export megamorphic: bool
     export entries: [RayIcPolyMax]KeyedIcEntry
+    /// Observed backing `ArrayBuffer` shape id for monomorphic unshared TypedArray sites (`0` = none/poly).
+    export buf_shape_id: u32
+    /// Observed `OffTaByteOffset` for monomorphic unshared TypedArray sites (`0xFFFF_FFFF` = polymorphic/invalid).
+    export ta_byte_off: u32
 }
 
 /// Default empty `KeyedIcSite` initializer .
@@ -178,6 +198,8 @@ export const EmptyKeyedIcSite: KeyedIcSite = KeyedIcSite(
     count: 0,
     megamorphic: false,
     entries: [EmptyKeyedIcEntry; RayIcPolyMax],
+    buf_shape_id: 0,
+    ta_byte_off: 0,
 )
 
 /// One 32-byte entry in the 2-way set-associative zero-heap-ref Megamorphic Property Cache .
@@ -239,6 +261,9 @@ export view struct RayIcCache {
     export inline_returns: u64
     export last_alloc_site: u32
     export has_last_alloc: bool
+    /// Sites the Property IC table gets when first probed: a power of two from
+    /// `MinPropIcCap` to `PropIcCap`. Every reader masks with the table's own length.
+    export prop_cap: int
 }
 
 /// Creates an empty, zero-allocation `RayIcCache` bound to arena `a`.
@@ -259,7 +284,21 @@ export RayIcCache.New(a: &Arena): RayIcCache from a {
         inline_returns: 0,
         last_alloc_site: 0,
         has_last_alloc: false,
+        prop_cap: PropIcCap,
     )
+}
+
+/// Sizes the Property IC table before its first probe: `cap` sites, a power of
+/// two from `MinPropIcCap` to `PropIcCap`. Returns false, changing nothing, once the table exists
+/// (JIT code may hold its slot indices) or for any other `cap`. The default `PropIcCap` table
+/// (~300 B a site, ~4.7 MiB) is zero-filled whole on first use; an app with a few hundred
+/// property sites can ask for a table a sixteenth of that.
+export RayIcCache.SetPropCapacity(mut self, cap: int): bool {
+    if self.props.Len() != 0 || cap < MinPropIcCap || cap > PropIcCap || (cap & (cap - 1)) != 0 {
+        return false
+    }
+    self.prop_cap = cap
+    return true
 }
 
 /// Fibonacci hash mapping `(fn_index, pc)` to a direct-mapped IC table slot.
@@ -281,11 +320,11 @@ export RayIcCache.GlobalSlot(mut self, fn_index: u32, pc: u32): int {
 /// Ensures the Property IC table is allocated and returns the slot index for `(fn_index, pc)`, or `-1` on OOM.
 export RayIcCache.PropSlot(mut self, fn_index: u32, pc: u32): int {
     if self.props.Len() == 0 {
-        self.props.Resize(PropIcCap, EmptyPropIcSite) else {
+        self.props.Resize(self.prop_cap, EmptyPropIcSite) else {
             return -1
         }
     }
-    return SiteSlot(fn_index, pc, PropIcMask)
+    return SiteSlot(fn_index, pc, Trunc[u32](self.props.Len() - 1))
 }
 
 /// Ensures the Keyed-Element IC table is allocated and returns the slot index for `(fn_index, pc)`, or `-1` on OOM.
@@ -398,12 +437,59 @@ export RayIcCache.AttachKeyedEntry(
     }
     if n >= RayIcPolyMax {
         site.megamorphic = true
+        site.buf_shape_id = 0
+        site.ta_byte_off = KeyedIcNoByteOff
         sites[slot] = site
         return
     }
     site.entries[n] = entry
     site.count = site.count +% 1
+    if site.count > 1 {
+        site.buf_shape_id = 0
+        site.ta_byte_off = KeyedIcNoByteOff
+    }
     sites[slot] = site
+}
+
+/// Records monomorphic unshared `ArrayBuffer` backing feedback (`buf_shape_id`, `ta_byte_off`) on `KeyedIcSite`
+///. Mismatched shapes or byte offsets poison the site to `(0, KeyedIcNoByteOff)` so polymorphic sites
+/// stay generic without deopt loops.
+export RayIcCache.AttachTypedArrayBuffer(
+    mut self,
+    slot: int,
+    fn_index: u32,
+    pc: u32,
+    buf_shape_id: u32,
+    ta_byte_off: u32,
+) {
+    if slot < 0 || slot >= self.keyed.Len() {
+        return
+    }
+    sites := self.keyed.ItemsMut()
+    var site := sites[slot]
+    if site.fn_index != fn_index || site.pc != pc || site.megamorphic || site.count != 1 {
+        return
+    }
+    if site.ta_byte_off == KeyedIcNoByteOff {
+        return
+    }
+    if buf_shape_id == 0 || ta_byte_off == KeyedIcNoByteOff {
+        site.buf_shape_id = 0
+        site.ta_byte_off = KeyedIcNoByteOff
+        sites[slot] = site
+        return
+    }
+    if site.buf_shape_id == 0 {
+        site.buf_shape_id = buf_shape_id
+        site.ta_byte_off = ta_byte_off
+        sites[slot] = site
+        return
+    }
+    if site.buf_shape_id != buf_shape_id || site.ta_byte_off != ta_byte_off {
+        site.buf_shape_id = 0
+        site.ta_byte_off = KeyedIcNoByteOff
+        sites[slot] = site
+    }
 }
 
 /// Ensures the 2-way Megamorphic Property Cache backing slice is allocated (`MegaPropCap` entries).

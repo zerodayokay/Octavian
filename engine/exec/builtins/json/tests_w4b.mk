@@ -66,10 +66,10 @@ W4bJsonReuseBody(env: mut runtime.Env, ck: mut string.Checks) {
     }
     s20k_w := word.EncodeStringUnchecked(s20k)
     for rep in 0..10 {
-        parsed := CallJ(env, "parse", [s20k_w][..])
+        parsed := CallJ(env, "parse", &[s20k_w])
         ck.That(parsed != word.Exc && word.IsObject(parsed))
         if rep == 0 || rep == 9 {
-            ck.That(IsText(env, CallJ(env, "stringify", [parsed][..]), buf20k.Items()))
+            ck.That(IsText(env, CallJ(env, "stringify", &[parsed]), buf20k.Items()))
         }
     }
     ck.That(env.jobs.json_parse_cache.pools_reserved)
@@ -85,10 +85,10 @@ W4bJsonReuseBody(env: mut runtime.Env, ck: mut string.Checks) {
         ck.That(false)
         return
     }
-    parsed_big := CallJ(env, "parse", [word.EncodeStringUnchecked(s_big)][..])
+    parsed_big := CallJ(env, "parse", &[word.EncodeStringUnchecked(s_big)])
     ck.That(parsed_big != word.Exc && word.IsObject(parsed_big))
     ck.That(env.jobs.json_parse_cache.active_parses == 0)
-    ck.That(IsText(env, CallJ(env, "stringify", [parsed_big][..]), buf_big.Items()))
+    ck.That(IsText(env, CallJ(env, "stringify", &[parsed_big]), buf_big.Items()))
 }
 
 W4bJsonReentrantBody(env: mut runtime.Env, ck: mut string.Checks) {
@@ -110,16 +110,16 @@ W4bJsonReentrantBody(env: mut runtime.Env, ck: mut string.Checks) {
         return
     }
     rev_cb := Callback(env, 1)
-    v1 := CallJ(env, "parse", [word.EncodeStringUnchecked(outer_s), rev_cb][..])
+    v1 := CallJ(env, "parse", &[word.EncodeStringUnchecked(outer_s), rev_cb])
     ck.That(v1 != word.Exc && word.IsObject(v1))
     ck.That(env.jobs.json_parse_cache.active_parses == 0)
 
     // Simulate active outer `JSON.parse` re-entering `JSON.parse` from a reviver.
     env.jobs.json_parse_cache.active_parses = 1
-    v2 := CallJ(env, "parse", [word.EncodeStringUnchecked(outer_s)][..])
+    v2 := CallJ(env, "parse", &[word.EncodeStringUnchecked(outer_s)])
     ck.That(v2 != word.Exc && word.IsObject(v2))
     ck.That(env.jobs.json_parse_cache.active_parses == 1)
-    ck.That(IsText(env, CallJ(env, "stringify", [v2][..]), outer_buf.Items()))
+    ck.That(IsText(env, CallJ(env, "stringify", &[v2]), outer_buf.Items()))
     env.jobs.json_parse_cache.active_parses = 0
 }
 

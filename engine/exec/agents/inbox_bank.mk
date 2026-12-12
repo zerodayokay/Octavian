@@ -5,6 +5,7 @@
 import oct_heap.cage
 import oct_heap.halo
 import oct_heap.trusted
+import oct_platform.mpsc
 import std.atomic
 
 /// Deterministic pseudo-random pause delay injected under `StressAgentsA24` between reading an agent handle,
@@ -29,6 +30,23 @@ export const DefaultClusterInboxSlots: int = 2048
 
 /// Capacity of the lock-free in-flight `PublicRef` root table tracked per cluster.
 const InFlightPubCap: int = 16384
+
+/// In-flight pin slots per inbox slot: the default bank's `InFlightPubCap` pins over its `DefaultClusterInboxSlots`.
+const PubPinsPerInboxSlot: int = InFlightPubCap / DefaultClusterInboxSlots
+
+/// Fewest pin slots a non-empty bank keeps: one whole probe window of `PinPublicCell`.
+const MinPubPins: int = 16
+
+/// The pin-table size of a bank of `capacity` inbox slots: proportional to the capacity, at most
+/// `InFlightPubCap`, and a power of two, since `PinPublicCell` masks its probe position with it.
+PubPinCapFor(capacity: int): int {
+    want := capacity * PubPinsPerInboxSlot
+    var n := MinPubPins
+    for n < want && n < InFlightPubCap {
+        n = n * 2
+    }
+    return n
+}
 
 /// Per-cluster lock-free inbox bank holding pre-allocated `AgentInbox`es, `AgentMemoryAccount`s,
 /// `ClusterInboxAccounting`, `PublicRef` in-flight roots, and `agents-a24` poison/delay tracking.
@@ -117,7 +135,7 @@ export AgentInboxBank.New(h: &Heap, capacity: int): OutOfMemory!AgentInboxBank {
         }
     }
     if capacity > 0 {
-        for _ in 0..InFlightPubCap {
+        for _ in 0..PubPinCapFor(capacity) {
             pub_pins.Push(alloc, atomic.Atomic[u64].New(0)) else err {
                 for item := inboxes.Pop() {
                     item.Close()
@@ -244,11 +262,18 @@ export AgentInboxBank.PrepareOccupant(&self, slot_idx: u32, sig: u64, queue_limi
 }
 
 /// Atomically pins cluster-public cell index `idx` as an active in-flight root for `PublicGC` (`SZ8`, `A27`).
-export AgentInboxBank.PinPublicCell(&self, idx: u32) {
+/// Fails closed: returns false, pinning nothing, when the pin table has no slot left for `idx`, so a
+/// caller never queues a `PublicRef` that `MarkInFlightPublic` would not root. A null-region index needs no pin.
+export AgentInboxBank.PinPublicCell(&self, idx: u32): bool {
     pins := self.pub_pins.Items()
     n := pins.Len()
-    if n == 0 || idx < Trunc[u32](cage.NullRegionSize >> 3) {
-        return
+    if idx < Trunc[u32](cage.NullRegionSize >> 3) {
+        return true
+    }
+    if n == 0 {
+        // relaxed; a diagnostic count of refused pins, never read for rooting
+        _ = self.pub_overflow.FetchAdd(1, atomic.Relaxed)
+        return false
     }
     idx_u64 := u64(idx)
     start := Cast[int]((idx_u64 *% 2654435761) & Cast[u64](n - 1))
@@ -270,7 +295,7 @@ export AgentInboxBank.PinPublicCell(&self, idx: u32) {
             // acq_rel/acquire; pairs with MarkInFlightPublic and UnpinPublicCell
             cas := pins[pos].CompareExchange(v, next, atomic.AcqRel, atomic.Acquire)
             if cas.ok {
-                return
+                return true
             }
         }
     }
@@ -284,7 +309,7 @@ export AgentInboxBank.PinPublicCell(&self, idx: u32) {
                 // acq_rel/acquire; pairs with MarkInFlightPublic and UnpinPublicCell
                 cas := pins[pos].CompareExchange(0, (u64(1) << 32) | idx_u64, atomic.AcqRel, atomic.Acquire)
                 if cas.ok {
-                    return
+                    return true
                 }
                 continue
             }
@@ -295,7 +320,7 @@ export AgentInboxBank.PinPublicCell(&self, idx: u32) {
                     // acq_rel/acquire; pairs with MarkInFlightPublic and UnpinPublicCell
                     cas := pins[pos].CompareExchange(v, next, atomic.AcqRel, atomic.Acquire)
                     if cas.ok {
-                        return
+                        return true
                     }
                     continue
                 }
@@ -303,8 +328,9 @@ export AgentInboxBank.PinPublicCell(&self, idx: u32) {
             break
         }
     }
-    // acq_rel; pairs with Acquire check in MarkInFlightPublic
-    _ = self.pub_overflow.FetchAdd(1, atomic.AcqRel)
+    // relaxed; a diagnostic count of refused pins, never read for rooting
+    _ = self.pub_overflow.FetchAdd(1, atomic.Relaxed)
+    return false
 }
 
 /// Atomically decrements one in-flight `PublicGC` root pin for cluster-public cell index `idx` (`SZ8`, `A27`).
@@ -338,11 +364,17 @@ export AgentInboxBank.UnpinPublicCell(&self, idx: u32) {
     }
 }
 
-/// Pins every `PublicRef` in `refs` as an active in-flight root for `PublicGC` (`SZ8`, `A27`).
-export AgentInboxBank.PinPublicRefs(&self, refs: []PublicRef) {
-    for pr in refs {
-        self.PinPublicCell(pr.Index())
+/// Pins every `PublicRef` in `refs` as an active in-flight root for `PublicGC` (`SZ8`, `A27`), all or none
+///: when the pin table refuses one, unpins exactly the pins this call took and returns false. Pins are
+/// counted per cell, so the rollback leaves every other in-flight record's pins, shared cells included, as they were.
+export AgentInboxBank.PinPublicRefs(&self, refs: []PublicRef): bool {
+    for i in 0..refs.Len() {
+        if !self.PinPublicCell(refs[i].Index()) {
+            self.UnpinPublicRefs(refs[..i])
+            return false
+        }
     }
+    return true
 }
 
 /// Unpins every `PublicRef` in `refs` once removed from waiting queues or dropped (`SZ8`, `A27`).
@@ -513,8 +545,20 @@ export AgentInboxBank.PushRecord(
         self.accounting.AddInbox(msg_bytes)
     }
 
-    for pr in rec.PublicRefs() {
-        self.PinPublicCell(pr.Index())
+    // [B-2]: a record whose refs the pin table cannot all root is refused, never queued with an unrooted
+    // `PublicRef`; `OutOfMemory`, not `WouldBlock`, since a full pin table sends no `"room"` signal to wait for.
+    if !self.PinPublicRefs(rec.PublicRefs()) {
+        if msg_bytes > 0 {
+            _ = SatSubU64(&inbox.in_queued_bytes, msg_bytes)
+            self.accounting.DropInbox(msg_bytes)
+            if charged_sender {
+                if sa := self.AccountAt(sender_id.slot) {
+                    sa.ReleaseOutbound(sender_id.signifier, msg_bytes)
+                }
+            }
+        }
+        rec.Free(alloc)
+        return InboxPushStatus.OutOfMemory
     }
 
     // acq_rel; pairs with Pop/Drain SatSubU64 and PendingCount Acquire loads
@@ -675,4 +719,60 @@ export AgentInboxBank.DrainOnTeardownWithCalls(&self, reg_opt: ?&AgentRegistry, 
 /// Drains and frees all unmoved inbox records on teardown without `Call` replies.
 export AgentInboxBank.DrainOnTeardown(&self, slot_idx: u32) {
     self.DrainOnTeardownWithCalls(none, NewAgentId(0, slot_idx, 0))
+}
+
+/// FIFO queue holding `InboxRecord`s temporarily deferred by a replay `before_deliver` barrier.
+/// Allocates zero heap memory until the first deferred record is pushed.
+export linear mut view struct DeferredInboxQueue {
+    q: mpsc.Queue[InboxRecord]
+    len: atomic.Atomic[u32]
+}
+
+/// Creates an empty `DeferredInboxQueue` backed by process heap `h`.
+export DeferredInboxQueue.New(h: &Heap): OutOfMemory!DeferredInboxQueue {
+    q := try mpsc.Queue[InboxRecord].New(h)
+    return DeferredInboxQueue(q: q, len: atomic.Atomic[u32].New(0))
+}
+
+/// Hard cap on simultaneously deferred replay `InboxRecord`s per agent.
+export const MaxDeferredReplayInbox: int = 4096
+
+/// Enqueues a deferred `InboxRecord` at the FIFO tail.
+/// Fails with `OutOfMemory` (caller retains `rec`) when `MaxDeferredReplayInbox` is reached or heap OOM occurs.
+export DeferredInboxQueue.Push(&self, rec: InboxRecord): OutOfMemory!void {
+    if self.Len() >= MaxDeferredReplayInbox {
+        fail OutOfMemory
+    }
+    try self.q.Push(rec)
+    // acq_rel; pairs with Len Acquire loads and Pop FetchSub
+    _ = self.len.FetchAdd(1, atomic.AcqRel)
+}
+
+/// Pops the oldest deferred `InboxRecord` in FIFO order.
+export DeferredInboxQueue.Pop(&self): ?InboxRecord {
+    match self.q.Pop() {
+        .Item(val: rec) {
+            // acq_rel; pairs with Len Acquire loads and Push FetchAdd
+            _ = self.len.FetchSub(1, atomic.AcqRel)
+            return some(rec)
+        }
+        .InProgress {
+            return none
+        }
+        .Empty {
+            return none
+        }
+    }
+}
+
+/// Returns the number of deferred `InboxRecord`s currently queued.
+export DeferredInboxQueue.Len(&self): int {
+    // acquire; pairs with Push/Pop AcqRel len updates
+    return int(self.len.Load(atomic.Acquire))
+}
+
+/// Releases an empty `DeferredInboxQueue`. Caller must drain all records first.
+export DeferredInboxQueue.CloseEmpty(self) {
+    DeferredInboxQueue(q, len: _) := self
+    q.Close()
 }

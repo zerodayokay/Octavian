@@ -30,7 +30,7 @@ SystemUTCEpochNanosecondsIn(env: &runtime.Env): ?num.I128 {
 /// a fixed-offset zone if the OS label is non-IANA, or `"UTC"` when no clock hook is attached).
 SystemTimeZoneInfoIn(env: &runtime.Env): TimeZoneInfo {
     var buf: [64]u8 = [0; 64]
-    n := date.WriteSystemTimeZoneIdIn(env, mut buf[..])
+    n := date.WriteSystemTimeZoneIdIn(env, mut buf)
     if n > 0 {
         if tz := MakeNamedTimeZoneInfo(buf[0..n]) {
             return tz

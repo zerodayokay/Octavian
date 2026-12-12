@@ -87,7 +87,7 @@ test "no-timing-asserts: an entry without a reason or not naming a module is a f
 PinFindings(sys: &System, text: str into sys, spec: bool): int {
     var f := List[Finding].New(sys.arena)
     if spec {
-        CheckPinFile(sys.arena, "tools/x.version", text, SpecPinKeys[..], mut f).Must()
+        CheckPinFile(sys.arena, "tools/x.version", text, &SpecPinKeys, mut f).Must()
     } else {
         CheckPinFile(sys.arena, "tools/x.version", text, SpecPinKeys[0..0], mut f).Must()
     }
@@ -126,12 +126,12 @@ const VersionsSample: str = "# UCD pins\nucd_version: 17.0.0\n\nucd/UnicodeData.
 
 test "data-pins: every data file is listed in data/VERSIONS.txt, which names a version or commit" (sys: &System) {
     listed := ["ucd/UnicodeData.txt", "ucd/Scripts.txt"]
-    Assert(DataFindings(sys, listed[..], some(VersionsSample)) == 0)
+    Assert(DataFindings(sys, &listed, some(VersionsSample)) == 0)
     Assert(DataFindings(sys, listed[0..0], none) == 0)
     unlisted := ["ucd/UnicodeData.txt", "ucd/Blocks.txt"]
-    Assert(DataFindings(sys, unlisted[..], some(VersionsSample)) == 1)
-    Assert(DataFindings(sys, listed[..], none) == 1)
-    Assert(DataFindings(sys, listed[..], some("ucd/UnicodeData.txt | 2e1efc1d\nucd/Scripts.txt | 9f5e50d3\n")) == 1)
+    Assert(DataFindings(sys, &unlisted, some(VersionsSample)) == 1)
+    Assert(DataFindings(sys, &listed, none) == 1)
+    Assert(DataFindings(sys, &listed, some("ucd/UnicodeData.txt | 2e1efc1d\nucd/Scripts.txt | 9f5e50d3\n")) == 1)
 }
 
 test "data-pins: the walk collects data files and VERSIONS.txt, and a data module's .mk files are not data" (sys: &System) {

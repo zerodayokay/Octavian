@@ -198,27 +198,27 @@ test "Run: a Lumen function made with L1-45's builder runs in one agent; cx.code
     // Moves and constants: LdConst r1, 2.5; Mov r2, r1; Return r2.
     var mv := Fn(&a, 2)
     k := mv.consts.AddFloat(2.5).Must()
-    _ = mv.Emit(ops.Op.LdConst, [lumen.OpReg(1), lumen.OpConst(k)][..]).Must()
-    _ = mv.Emit(ops.Op.Mov, [lumen.OpReg(2), lumen.OpReg(1)][..]).Must()
-    _ = mv.Emit(ops.Op.Return, [lumen.OpReg(2)][..]).Must()
+    _ = mv.Emit(ops.Op.LdConst, &[lumen.OpReg(1), lumen.OpConst(k)]).Must()
+    _ = mv.Emit(ops.Op.Mov, &[lumen.OpReg(2), lumen.OpReg(1)]).Must()
+    _ = mv.Emit(ops.Op.Return, &[lumen.OpReg(2)]).Must()
     moves := Publish(mut ct, &cap, &cta, &a, mut mv).Must()
 
     // Throw r1 after LdInt r1, 7.
     var th := Fn(&a, 1)
-    _ = th.Emit(ops.Op.LdInt, [lumen.OpReg(1), lumen.OpImm(7)][..]).Must()
-    _ = th.Emit(ops.Op.Throw, [lumen.OpReg(1)][..]).Must()
+    _ = th.Emit(ops.Op.LdInt, &[lumen.OpReg(1), lumen.OpImm(7)]).Must()
+    _ = th.Emit(ops.Op.Throw, &[lumen.OpReg(1)]).Must()
     thrower := Publish(mut ct, &cap, &cta, &a, mut th).Must()
 
     // A callee returning 42, and a caller whose Call at pc 0 receives it into r1, then returns r1; neither touches
     // CodeReg.
     var ce := Fn(&a, 3)
-    _ = ce.Emit(ops.Op.LdInt, [lumen.OpReg(1), lumen.OpImm(42)][..]).Must()
-    _ = ce.Emit(ops.Op.Return, [lumen.OpReg(1)][..]).Must()
+    _ = ce.Emit(ops.Op.LdInt, &[lumen.OpReg(1), lumen.OpImm(42)]).Must()
+    _ = ce.Emit(ops.Op.Return, &[lumen.OpReg(1)]).Must()
     callee := Publish(mut ct, &cap, &cta, &a, mut ce).Must()
     var cr := Fn(&a, 3)
     slot := cr.AllocSlot(sem.SlotKind.Call).Must()
-    _ = cr.Emit(ops.Op.Call, [lumen.OpReg(1), lumen.OpReg(2), lumen.OpReg(0), lumen.OpRegRun(3, 0), lumen.OpSlot(slot)][..]).Must()
-    _ = cr.Emit(ops.Op.Return, [lumen.OpReg(1)][..]).Must()
+    _ = cr.Emit(ops.Op.Call, &[lumen.OpReg(1), lumen.OpReg(2), lumen.OpReg(0), lumen.OpRegRun(3, 0), lumen.OpSlot(slot)]).Must()
+    _ = cr.Emit(ops.Op.Return, &[lumen.OpReg(1)]).Must()
     caller := Publish(mut ct, &cap, &cta, &a, mut cr).Must()
 
     // The jumps function (JHead's layout): a Wide forward Jmp, a forward JmpTrue and a backward Loop; it returns 2.
@@ -229,21 +229,21 @@ test "Run: a Lumen function made with L1-45's builder runs in one agent; cx.code
     _ = jf.EmitJump(head).Must()
     var no_ops: [0]lumen.Operand = []
     for _ in 0..150 {
-        _ = jf.Emit(ops.Op.Nop, no_ops[..]).Must()
+        _ = jf.Emit(ops.Op.Nop, &no_ops).Must()
     }
     jf.BindLabel(head).Must()
-    _ = jf.Emit(ops.Op.LdInt, [lumen.OpReg(1), lumen.OpImm(2)][..]).Must()
-    _ = jf.Emit(ops.Op.LdTrue, [lumen.OpReg(2)][..]).Must()
+    _ = jf.Emit(ops.Op.LdInt, &[lumen.OpReg(1), lumen.OpImm(2)]).Must()
+    _ = jf.Emit(ops.Op.LdTrue, &[lumen.OpReg(2)]).Must()
     _ = jf.EmitCondJump(ops.Op.JmpTrue, 2, out).Must()
     _ = jf.EmitLoop(head, loop_slot).Must()
     jf.BindLabel(out).Must()
-    _ = jf.Emit(ops.Op.Return, [lumen.OpReg(1)][..]).Must()
+    _ = jf.Emit(ops.Op.Return, &[lumen.OpReg(1)]).Must()
     jumps := Publish(mut ct, &cap, &cta, &a, mut jf).Must()
 
     // An unverified function: Run refuses it and still pops its frame.
     var uv := Fn(&a, 1)
-    _ = uv.Emit(ops.Op.LdInt, [lumen.OpReg(1), lumen.OpImm(1)][..]).Must()
-    _ = uv.Emit(ops.Op.Return, [lumen.OpReg(1)][..]).Must()
+    _ = uv.Emit(ops.Op.LdInt, &[lumen.OpReg(1), lumen.OpImm(1)]).Must()
+    _ = uv.Emit(ops.Op.Return, &[lumen.OpReg(1)]).Must()
     uv_rec := uv.Build().Must()
     unverified := lumen.MakeFunction(mut ct, &cta, &a, &uv_rec).Must()
 

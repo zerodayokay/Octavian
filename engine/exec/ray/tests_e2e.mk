@@ -50,7 +50,7 @@ InstallRayTestIntrinsics(env: mut runtime.Env): string.HeapError!bool {
     op_sid := try env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(cell.InstanceOrdinary, realm.ProtoNull, 4, 0, env.realm.Subspace(), 0))
     op_rec := env.ss.GetShape(op_sid)
     var h := runtime.HeapOf(mut *env.s)
-    op := try closure.NewObjectCell(mut h, op_sid, &op_rec, elements.KindPackedInt32, closure.NoSlots[..])
+    op := try closure.NewObjectCell(mut h, op_sid, &op_rec, elements.KindPackedInt32, &closure.NoSlots)
     if !env.realm.SetIntrinsic(realm.IntrinsicId.ObjectProto, word.EncodeObjectUnchecked(op.idx)) {
         return false
     }
@@ -58,7 +58,7 @@ InstallRayTestIntrinsics(env: mut runtime.Env): string.HeapError!bool {
     proto_rec := env.ss.GetShape(proto_sid)
     for id in [realm.IntrinsicId.FunctionProto, realm.IntrinsicId.StringProto, realm.IntrinsicId.NumberProto, realm.IntrinsicId.BooleanProto, realm.IntrinsicId.SymbolProto, realm.IntrinsicId.BigIntProto, realm.IntrinsicId.TypeErrorProto, realm.IntrinsicId.RangeErrorProto, realm.IntrinsicId.ReferenceErrorProto, realm.IntrinsicId.SyntaxErrorProto, realm.IntrinsicId.UriErrorProto, realm.IntrinsicId.EvalErrorProto] {
         var h2 := runtime.HeapOf(mut *env.s)
-        o := try closure.NewObjectCell(mut h2, proto_sid, &proto_rec, elements.KindPackedInt32, closure.NoSlots[..])
+        o := try closure.NewObjectCell(mut h2, proto_sid, &proto_rec, elements.KindPackedInt32, &closure.NoSlots)
         if !env.realm.SetIntrinsic(id, word.EncodeObjectUnchecked(o.idx)) {
             return false
         }
@@ -101,7 +101,7 @@ RayJsEnvOnHeap(input: []u8, a: &Arena, s: mut string.StrHeap, henv: &string.Heap
         fail vm.Unsupported
     }
     fns := [rt.SharedArrayConstructor]
-    natives := try runtime.RegisterNatives(mut ct, fns[..])
+    natives := try runtime.RegisterNatives(mut ct, &fns)
     var out := List[u8].New(a)
     var trem := halo.TrustedRemembered.New(a)
     defer trem.Close()

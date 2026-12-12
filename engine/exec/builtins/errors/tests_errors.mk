@@ -65,11 +65,11 @@ ConstructBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     }
     ck.That(Put(env, options, "cause", word.BoxInt32(42)))
     // Error(message, options) called: newTarget is the active function, whose `prototype` is absent, so %Error.prototype%.
-    e := object.CallNative(env, 0, word.Undefined, [msg, options][..])
+    e := object.CallNative(env, 0, word.Undefined, &[msg, options])
     ck.That(word.IsObject(e) && runtime.GetPrototypeOf(env, word.RefIndex(e)) == env.realm.GetIntrinsic(realm.IntrinsicId.ErrorProto))
     ck.That(object.IsStr(env, OwnHidden(env, e, "message", HiddenAttrs), "boom") && OwnHidden(env, e, "cause", HiddenAttrs) == word.BoxInt32(42))
     // No message and no options: neither property exists.
-    bare := object.CallNative(env, 1, word.Undefined, object.NoValues[..])
+    bare := object.CallNative(env, 1, word.Undefined, &object.NoValues)
     ck.That(runtime.GetPrototypeOf(env, word.RefIndex(bare)) == env.realm.GetIntrinsic(realm.IntrinsicId.TypeErrorProto))
     ck.That(OwnHidden(env, bare, "message", HiddenAttrs) == word.Exc && OwnHidden(env, bare, "cause", HiddenAttrs) == word.Exc)
     // new URIError with a newTarget whose `prototype` is an object: that object is the prototype.
@@ -82,19 +82,19 @@ ConstructBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
         return
     }
     ck.That(Put(env, nt, "prototype", custom))
-    u := runtime.Construct(env, nt, [msg][..], nt)
+    u := runtime.Construct(env, nt, &[msg], nt)
     ck.That(word.IsObject(u) && runtime.GetPrototypeOf(env, word.RefIndex(u)) == custom)
     // Error.isError: true for each made error, false for a plain object and a primitive.
-    ck.That(object.CallNative(env, 5, word.Undefined, [u][..]) == word.True && object.CallNative(env, 5, word.Undefined, [custom][..]) == word.False)
-    ck.That(object.CallNative(env, 5, word.Undefined, [word.BoxInt32(1)][..]) == word.False)
+    ck.That(object.CallNative(env, 5, word.Undefined, &[u]) == word.True && object.CallNative(env, 5, word.Undefined, &[custom]) == word.False)
+    ck.That(object.CallNative(env, 5, word.Undefined, &[word.BoxInt32(1)]) == word.False)
     // ThrowNative makes a URIError of the realm.
     ck.That(object.ThrewOf(env, ThrowNative(env, realm.IntrinsicId.UriErrorProto, "bad"), realm.IntrinsicId.UriErrorProto))
     // A message whose conversion throws (an object with no toString or valueOf) propagates the TypeError.
-    ck.That(object.ThrewOf(env, object.CallNative(env, 8, word.Undefined, [custom][..]), realm.IntrinsicId.TypeErrorProto))
+    ck.That(object.ThrewOf(env, object.CallNative(env, 8, word.Undefined, &[custom]), realm.IntrinsicId.TypeErrorProto))
 }
 
 test "L1-71 Error and the NativeErrors: prototypes from newTarget, message, cause (ECMA-262 20.5.1.1, 20.5.6.1.1, 20.5.9.1)" (sys: &System) {
-    Assert(try object.WithEnv(sys, Natives[..], ConstructBody))
+    Assert(try object.WithEnv(sys, &Natives, ConstructBody))
 }
 
 ToStringBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
@@ -104,44 +104,44 @@ ToStringBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
         return
     }
     // name and message absent: "Error".
-    ck.That(object.IsStr(env, object.CallNative(env, 4, o, object.NoValues[..]), "Error"))
+    ck.That(object.IsStr(env, object.CallNative(env, 4, o, &object.NoValues), "Error"))
     m := object.Str(env, "m") else {
         ck.That(false)
         return
     }
     ck.That(Put(env, o, "message", m))
-    ck.That(object.IsStr(env, object.CallNative(env, 4, o, object.NoValues[..]), "Error: m"))
+    ck.That(object.IsStr(env, object.CallNative(env, 4, o, &object.NoValues), "Error: m"))
     empty := object.Str(env, "") else {
         ck.That(false)
         return
     }
     ck.That(Put(env, o, "name", empty))
-    ck.That(object.IsStr(env, object.CallNative(env, 4, o, object.NoValues[..]), "m"))
+    ck.That(object.IsStr(env, object.CallNative(env, 4, o, &object.NoValues), "m"))
     // A non-object this is a TypeError.
-    ck.That(object.ThrewOf(env, object.CallNative(env, 4, word.BoxInt32(1), object.NoValues[..]), realm.IntrinsicId.TypeErrorProto))
+    ck.That(object.ThrewOf(env, object.CallNative(env, 4, word.BoxInt32(1), &object.NoValues), realm.IntrinsicId.TypeErrorProto))
     // captureStackTrace: a TypeError on a primitive; on an object, a hidden `stack` String.
-    ck.That(object.ThrewOf(env, object.CallNative(env, 6, word.Undefined, [word.Null][..]), realm.IntrinsicId.TypeErrorProto))
-    ck.That(object.CallNative(env, 6, word.Undefined, [o][..]) == word.Undefined && object.IsStr(env, OwnHidden(env, o, "stack", HiddenAttrs), "m"))
+    ck.That(object.ThrewOf(env, object.CallNative(env, 6, word.Undefined, &[word.Null]), realm.IntrinsicId.TypeErrorProto))
+    ck.That(object.CallNative(env, 6, word.Undefined, &[o]) == word.Undefined && object.IsStr(env, OwnHidden(env, o, "stack", HiddenAttrs), "m"))
 }
 
 test "L1-71 Error.prototype.toString and Error.captureStackTrace (ECMA-262 20.5.3.4; L-329)" (sys: &System) {
-    Assert(try object.WithEnv(sys, Natives[..], ToStringBody))
+    Assert(try object.WithEnv(sys, &Natives, ToStringBody))
 }
 
 AggregateBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     _ = a
-    list := object.CreateArrayFromList(env, [word.BoxInt32(1), word.True][..])
-    agg := object.CallNative(env, 3, word.Undefined, [list][..])
+    list := object.CreateArrayFromList(env, &[word.BoxInt32(1), word.True])
+    agg := object.CallNative(env, 3, word.Undefined, &[list])
     ck.That(word.IsObject(agg) && runtime.GetPrototypeOf(env, word.RefIndex(agg)) == env.realm.GetIntrinsic(realm.IntrinsicId.AggregateErrorProto))
     errs := OwnHidden(env, agg, "errors", HiddenAttrs)
     ck.That(word.IsObject(errs) && errs != list)
     ck.That(runtime.GenericGetKeyed(env, errs, word.BoxInt32(1)) == word.True && runtime.GenericGetNamed(env, errs, env.names.length) == word.BoxInt32(2))
     // A value that is not iterable is a TypeError.
-    ck.That(object.ThrewOf(env, object.CallNative(env, 3, word.Undefined, [word.BoxInt32(5)][..]), realm.IntrinsicId.TypeErrorProto))
+    ck.That(object.ThrewOf(env, object.CallNative(env, 3, word.Undefined, &[word.BoxInt32(5)]), realm.IntrinsicId.TypeErrorProto))
 }
 
 test "L1-71 AggregateError collects its errors into a fresh Array (ECMA-262 20.5.7.1)" (sys: &System) {
-    Assert(try object.WithEnv(sys, Natives[..], AggregateBody))
+    Assert(try object.WithEnv(sys, &Natives, AggregateBody))
 }
 
 // L3-40 tests: Error.prototype.stack lazy accessor, nested JS/native/anonymous frames, 64-frame cap,
@@ -175,7 +175,7 @@ GcGetterNative(env: mut runtime.Env, fp: u64): word.Value {
 /// Native 8: calls Error.captureStackTrace(arg0, arg1) from inside a native frame so <native> appears when omitted/kept.
 NativeHostCapture(env: mut runtime.Env, fp: u64): word.Value {
     f := object.NativeFunction(env, 3, false) else { return word.Exc }
-    return runtime.Call(env, f, word.Undefined, [runtime.Arg(&*env, fp, 0), runtime.Arg(&*env, fp, 1)][..])
+    return runtime.Call(env, f, word.Undefined, &[runtime.Arg(&*env, fp, 0), runtime.Arg(&*env, fp, 1)])
 }
 
 const StackNatives: [9]runtime.NativeFn = [
@@ -243,7 +243,7 @@ StackEnvOnHeap(input: []u8, a: &Arena, s: mut string.StrHeap, henv: &string.Heap
         fail vm.Unsupported
     }
     fns := StackNatives
-    natives := try runtime.RegisterNatives(mut ct, fns[..])
+    natives := try runtime.RegisterNatives(mut ct, &fns)
     var out := List[u8].New(a)
     var trem := halo.TrustedRemembered.New(a)
     defer trem.Close()
@@ -334,7 +334,7 @@ NewPlainProto(env: mut runtime.Env, proto: u64): vm.Error!u32 {
     sid := try env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(cell.InstanceOrdinary, proto, 4, 0, env.realm.Subspace(), 0))
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    return (try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..])).idx
+    return (try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots)).idx
 }
 
 struct CompiledBody {
@@ -510,7 +510,7 @@ MakeJsClosure(env: mut runtime.Env, fn_index: u32): word.Value {
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    f := closure.NewFunction(mut h, sid, &rec, fn_index, word.Undefined, closure.NoSlots[..]) else {
+    f := closure.NewFunction(mut h, sid, &rec, fn_index, word.Undefined, &closure.NoSlots) else {
         return word.Undefined
     }
     return word.EncodeObjectUnchecked(f)
@@ -605,21 +605,21 @@ StackAccessorBody(
     _ = cap
     _ = store
     // Getter & setter refuse non-objects with TypeError.
-    ck.That(object.ThrewOf(env, object.CallNative(env, 4, word.BoxInt32(7), object.NoValues[..]), realm.IntrinsicId.TypeErrorProto))
-    ck.That(object.ThrewOf(env, object.CallNative(env, 4, word.Undefined, object.NoValues[..]), realm.IntrinsicId.TypeErrorProto))
-    ck.That(object.ThrewOf(env, object.CallNative(env, 5, word.Null, [word.Undefined][..]), realm.IntrinsicId.TypeErrorProto))
+    ck.That(object.ThrewOf(env, object.CallNative(env, 4, word.BoxInt32(7), &object.NoValues), realm.IntrinsicId.TypeErrorProto))
+    ck.That(object.ThrewOf(env, object.CallNative(env, 4, word.Undefined, &object.NoValues), realm.IntrinsicId.TypeErrorProto))
+    ck.That(object.ThrewOf(env, object.CallNative(env, 5, word.Null, &[word.Undefined]), realm.IntrinsicId.TypeErrorProto))
     // Non-Error object returns undefined from getter.
     plain := object.NewObj(env) else {
         ck.That(false)
         return
     }
-    ck.That(object.CallNative(env, 4, plain, object.NoValues[..]) == word.Undefined)
+    ck.That(object.CallNative(env, 4, plain, &object.NoValues) == word.Undefined)
 
     // Lazy formatting and caching: counting getter on `message` is NOT invoked at construction,
     // invoked ONCE on first stack read, and NOT invoked on second stack read.
-    e := object.CallNative(env, 0, word.Undefined, object.NoValues[..])
+    e := object.CallNative(env, 0, word.Undefined, &object.NoValues)
     ck.That(word.IsObject(e))
-    t := runtime.ReserveTopWith(env, [e][..]) else {
+    t := runtime.ReserveTopWith(env, &[e]) else {
         ck.That(false)
         return
     }
@@ -636,7 +636,7 @@ StackAccessorBody(
     }
     ck.That(runtime.GenericGetNamed(env, getter, atom_cnt) == word.Undefined)
     // First stack read -> calls getter once.
-    s1 := object.CallNative(env, 4, t.Load(&*env.vs, 0), object.NoValues[..])
+    s1 := object.CallNative(env, 4, t.Load(&*env.vs, 0), &object.NoValues)
     ck.That(object.IsStr(env, s1, "Error: boom"))
     ck.That(runtime.GenericGetNamed(env, getter, atom_cnt) == word.BoxInt32(1))
     // Mutating name after first read does not invalidate cached stack string.
@@ -645,7 +645,7 @@ StackAccessorBody(
         return
     }
     ck.That(Put(env, t.Load(&*env.vs, 0), "name", custom))
-    s2 := object.CallNative(env, 4, t.Load(&*env.vs, 0), object.NoValues[..])
+    s2 := object.CallNative(env, 4, t.Load(&*env.vs, 0), &object.NoValues)
     ck.That(object.IsStr(env, s2, "Error: boom"))
     ck.That(runtime.GenericGetNamed(env, getter, atom_cnt) == word.BoxInt32(1))
 
@@ -654,7 +654,7 @@ StackAccessorBody(
         ck.That(false)
         return
     }
-    ck.That(object.CallNative(env, 5, t.Load(&*env.vs, 0), [val][..]) == word.Undefined)
+    ck.That(object.CallNative(env, 5, t.Load(&*env.vs, 0), &[val]) == word.Undefined)
     ck.That(object.IsStr(env, OwnHidden(env, t.Load(&*env.vs, 0), "stack", shape.AttrDefaultData), "overridden"))
     // Non-extensible object refuses setter with TypeError.
     sealed := object.NewObj(env) else {
@@ -662,7 +662,7 @@ StackAccessorBody(
         return
     }
     _ = runtime.PreventExtensions(env, word.RefIndex(sealed))
-    ck.That(object.ThrewOf(env, object.CallNative(env, 5, sealed, [val][..]), realm.IntrinsicId.TypeErrorProto))
+    ck.That(object.ThrewOf(env, object.CallNative(env, 5, sealed, &[val]), realm.IntrinsicId.TypeErrorProto))
     _ = a
 }
 
@@ -730,7 +730,7 @@ NestedFramesBody(
         ck.That(false)
         return
     }
-    err_obj := object.CallNative(env, 0, word.Undefined, [msg][..])
+    err_obj := object.CallNative(env, 0, word.Undefined, &[msg])
     ck.That(word.IsObject(err_obj))
 
     // Also test anonymous + native + synthetic image-less Ray frame on top.
@@ -753,7 +753,7 @@ NestedFramesBody(
         ck.That(false)
         return
     }
-    _ = object.CallNative(env, 8, word.Undefined, [host_target][..])
+    _ = object.CallNative(env, 8, word.Undefined, &[host_target])
 
     PopJsFrame(env, fp5, anon_b.pc)
     PopJsFrame(env, fp4, inner_b.pc)
@@ -763,7 +763,7 @@ NestedFramesBody(
     PopJsFrame(env, fp0, saved_pc)
 
     // Verify err_obj.stack matches exact V8-shape formatting with source positions from inner..script.
-    t := runtime.ReserveTopWith(env, [err_obj, host_target][..]) else {
+    t := runtime.ReserveTopWith(env, &[err_obj, host_target]) else {
         ck.That(false)
         return
     }
@@ -774,7 +774,7 @@ NestedFramesBody(
         return
     }
     ck.That(Put(env, t.Load(&*env.vs, 0), "name", custom_name))
-    stack_w := object.CallNative(env, 4, t.Load(&*env.vs, 0), object.NoValues[..])
+    stack_w := object.CallNative(env, 4, t.Load(&*env.vs, 0), &object.NoValues)
     want_err := a.Fmt(
         "MyErr: nested\n    at inner (<anonymous>@{p3})\n    at middle (<anonymous>@{p2})\n    at outer (<anonymous>@{p1})\n    at <script> (<anonymous>@{p0})",
         (p3: inner_b.source_pos, p2: middle_b.source_pos, p1: outer_b.source_pos, p0: script_b.source_pos),
@@ -804,13 +804,13 @@ NestedFramesBody(
             return
         }
     }
-    deep_err := object.CallNative(env, 0, word.Undefined, [msg][..])
+    deep_err := object.CallNative(env, 0, word.Undefined, &[msg])
     var rev := 80
     for rev > 0 {
         rev -= 1
         PopJsFrame(env, deep_fps[rev], 0)
     }
-    deep_stack_w := object.CallNative(env, 4, deep_err, object.NoValues[..])
+    deep_stack_w := object.CallNative(env, 4, deep_err, &object.NoValues)
     deep_str := StrOf(env, a, deep_stack_w)
     ck.That(CountSubstring(deep_str, "\n    at ") == MaxStackFrames)
 }
@@ -854,8 +854,8 @@ CaptureStackTraceBody(
     }
 
     // Non-object target refusal.
-    ck.That(object.ThrewOf(env, object.CallNative(env, 3, word.Undefined, [word.Undefined][..]), realm.IntrinsicId.TypeErrorProto))
-    ck.That(object.ThrewOf(env, object.CallNative(env, 3, word.Undefined, [word.BoxInt32(99)][..]), realm.IntrinsicId.TypeErrorProto))
+    ck.That(object.ThrewOf(env, object.CallNative(env, 3, word.Undefined, &[word.Undefined]), realm.IntrinsicId.TypeErrorProto))
+    ck.That(object.ThrewOf(env, object.CallNative(env, 3, word.Undefined, &[word.BoxInt32(99)]), realm.IntrinsicId.TypeErrorProto))
 
     saved_pc := env.s.agent_cx.lumen_pc
     fp0 := PushJsFrame(env, &script_b, word.Undefined, script_b.pc) else {
@@ -883,14 +883,14 @@ CaptureStackTraceBody(
         ck.That(false)
         return
     }
-    ck.That(object.CallNative(env, 3, word.Undefined, [o_all][..]) == word.Undefined)
+    ck.That(object.CallNative(env, 3, word.Undefined, &[o_all]) == word.Undefined)
 
     // Case B: constructorOpt = middle_fn -> omits inner & middle, keeps outer & <script>.
     o_opt := object.NewObj(env) else {
         ck.That(false)
         return
     }
-    ck.That(object.CallNative(env, 3, word.Undefined, [o_opt, middle_fn][..]) == word.Undefined)
+    ck.That(object.CallNative(env, 3, word.Undefined, &[o_opt, middle_fn]) == word.Undefined)
 
     // Case C: constructorOpt = another closure sharing middle's fn_index -> NOT on stack -> 0 frames!
     middle_twin := MakeJsClosure(env, middle_b.fn_index)
@@ -898,7 +898,7 @@ CaptureStackTraceBody(
         ck.That(false)
         return
     }
-    ck.That(object.CallNative(env, 3, word.Undefined, [o_twin, middle_twin][..]) == word.Undefined)
+    ck.That(object.CallNative(env, 3, word.Undefined, &[o_twin, middle_twin]) == word.Undefined)
 
     // Case D: constructorOpt = unrelated function -> NOT on stack -> 0 frames!
     other_fn := MakeJsClosure(env, other_b.fn_index)
@@ -906,7 +906,7 @@ CaptureStackTraceBody(
         ck.That(false)
         return
     }
-    ck.That(object.CallNative(env, 3, word.Undefined, [o_other, other_fn][..]) == word.Undefined)
+    ck.That(object.CallNative(env, 3, word.Undefined, &[o_other, other_fn]) == word.Undefined)
 
     // Case E: non-callable constructorOpt ({}) -> keeps all frames below captureStackTrace.
     non_call := object.NewObj(env) else {
@@ -917,7 +917,7 @@ CaptureStackTraceBody(
         ck.That(false)
         return
     }
-    ck.That(object.CallNative(env, 3, word.Undefined, [o_noncall, non_call][..]) == word.Undefined)
+    ck.That(object.CallNative(env, 3, word.Undefined, &[o_noncall, non_call]) == word.Undefined)
 
     // Case F: constructorOpt = native trampoline on the stack -> omits native trampoline & inner, keeps middle..script?
     // Actually call NativeHostCapture (index 8) passing host_fn as constructorOpt -> omits NativeHostCapture and everything above,
@@ -930,7 +930,7 @@ CaptureStackTraceBody(
         ck.That(false)
         return
     }
-    ck.That(runtime.Call(env, host_fn, word.Undefined, [o_native_opt, host_fn][..]) == word.Undefined)
+    ck.That(runtime.Call(env, host_fn, word.Undefined, &[o_native_opt, host_fn]) == word.Undefined)
 
     // Case G: non-extensible target throws TypeError.
     sealed := object.NewObj(env) else {
@@ -938,7 +938,7 @@ CaptureStackTraceBody(
         return
     }
     _ = runtime.PreventExtensions(env, word.RefIndex(sealed))
-    ck.That(object.ThrewOf(env, object.CallNative(env, 3, word.Undefined, [sealed][..]), realm.IntrinsicId.TypeErrorProto))
+    ck.That(object.ThrewOf(env, object.CallNative(env, 3, word.Undefined, &[sealed]), realm.IntrinsicId.TypeErrorProto))
 
     PopJsFrame(env, fp3, middle_b.pc)
     PopJsFrame(env, fp2, outer_b.pc)
@@ -1010,9 +1010,9 @@ MovingGcBody(
     }
 
     // Construct an Error inside nursery while nested frames are active, then attach a GC-triggering getter.
-    e_raw := object.CallNative(env, 0, word.Undefined, object.NoValues[..])
+    e_raw := object.CallNative(env, 0, word.Undefined, &object.NoValues)
     ck.That(word.IsObject(e_raw))
-    t := runtime.ReserveTopWith(env, [e_raw][..]) else {
+    t := runtime.ReserveTopWith(env, &[e_raw]) else {
         ck.That(false)
         return
     }
@@ -1030,7 +1030,7 @@ MovingGcBody(
 
     // Read .stack: GcGetterNative triggers Safepoint collection mid-ErrorToString, moving e, frames array, and name!
     before_gc := env.s.nursery.CollectionCount()
-    stack_w := object.CallNative(env, 4, t.Load(&*env.vs, 0), object.NoValues[..])
+    stack_w := object.CallNative(env, 4, t.Load(&*env.vs, 0), &object.NoValues)
     ck.That(env.s.nursery.CollectionCount() > before_gc)
     want := a.Fmt(
         "NurseryErr: GcMsg\n    at beta (<anonymous>@{p1})\n    at alpha (<anonymous>@{p0})",
@@ -1055,7 +1055,7 @@ MovingGcBody(
     ck.That(DefineGetterProp(env, t.Load(&*env.vs, 0), "message", gc_getter2))
     before_gc2 := env.s.nursery.CollectionCount()
     beta_live := env.vs.ReadFrameCell(fp1, stack.CellCallee)
-    ck.That(object.CallNative(env, 3, word.Undefined, [t.Load(&*env.vs, 0), beta_live][..]) == word.Undefined)
+    ck.That(object.CallNative(env, 3, word.Undefined, &[t.Load(&*env.vs, 0), beta_live]) == word.Undefined)
     ck.That(env.s.nursery.CollectionCount() > before_gc2)
     want_cap := a.Fmt("Error: GcMsg\n    at alpha (<anonymous>@{p0})", (p0: alpha_b.source_pos)) else {
         ck.That(false)
@@ -1105,5 +1105,5 @@ WasmStackFrameBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
 }
 
 test "W1D Error stack FormatFrame formats CodeKindFnWasm as wasm-function[N]" (sys: &System) {
-    Assert(try object.WithEnv(sys, Natives[..], WasmStackFrameBody))
+    Assert(try object.WithEnv(sys, &Natives, WasmStackFrameBody))
 }

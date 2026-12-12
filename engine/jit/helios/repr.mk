@@ -403,8 +403,8 @@ ReprGuardMinusZero(g: mut helios_ir.Graph, n: helios_ir.NodeId, pred: helios_ir.
         rhs = try ReprAfter(g, n, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, helios_ir.NoInputs)
         at = rhs
     }
-    c := try ReprAfter(g, at, pred, helios_ir.Rep.Bit, [g.Input(n, 0), rhs][..])
-    guard := try ReprAfter(g, c, helios_ir.Op.Guard, helios_ir.Rep.None, [c][..])
+    c := try ReprAfter(g, at, pred, helios_ir.Rep.Bit, &[g.Input(n, 0), rhs])
+    guard := try ReprAfter(g, c, helios_ir.Op.Guard, helios_ir.Rep.None, &[c])
     try g.SetCheckKind(guard, helios_ir.CheckKind.NotMinusZero)
     try g.SetFrameState(guard, g.NodeAt(n).frame_state)
     if g.NodeAt(n).site != helios_ir.NoSite {

@@ -82,7 +82,7 @@ export StringProtoSymbolIterator(env: mut runtime.Env, fp: u64): word.Value {
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindNone, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindNone, &closure.NoSlots) else {
         return runtime.InternalIn(env)
     }
     if !h.StoreRaw64(o.idx, o.size, OffStrIterTag, MagicStringIter) || !h.StoreRaw32(o.idx, o.size, OffStrIterRefLo, 0) || !h.StoreRaw32(o.idx, o.size, OffStrIterNextIdx, 0) {

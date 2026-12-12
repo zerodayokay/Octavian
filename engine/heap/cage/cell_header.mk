@@ -142,18 +142,19 @@ export AssertHv4(
 /// (`[NullRegionSize, UsableCageSize)`) without u64 wraparound and that offset is aligned to power-of-two width in
 /// all build profiles (including Release).
 CellFieldAddr(c: &Cage, index: u32, offset: u64, width: u64): ?uint {
+    usable := c.ObjUsableSize()
     if width == 0 || (width & (width -% 1)) != 0 || (offset & (width -% 1)) != 0 {
         return none
     }
-    if offset >= UsableCageSize || width > (UsableCageSize -% offset) {
+    if offset >= usable || width > (usable -% offset) {
         return none
     }
     index_off := u64(index) << bits.GranuleShift
-    if index_off < NullRegionSize || index_off >= UsableCageSize || offset >= (UsableCageSize -% index_off) {
+    if index_off < NullRegionSize || index_off >= usable || offset >= (usable -% index_off) {
         return none
     }
     byte_off := index_off +% offset
-    if (byte_off & (width -% 1)) != 0 || width > (UsableCageSize -% byte_off) {
+    if (byte_off & (width -% 1)) != 0 || width > (usable -% byte_off) {
         return none
     }
     return some(Trunc[uint](c.ObjBase() +% byte_off))
@@ -459,9 +460,10 @@ export Cage.InitValueSlot(
     return true
 }
 
-// Checks that an 8-byte aligned word access lies inside `[ObjectHeaderBytes, cell_size]` on an 8-byte aligned cell size.
-CheckAlignedWordRange(cell_size: u64, field_offset: u64): bool {
-    if field_offset < ObjectHeaderBytes || (field_offset & 7) != 0 || cell_size < ObjectHeaderBytes || cell_size > UsableCageSize || (cell_size & 7) != 0 {
+// Checks that an 8-byte aligned word access lies inside `[ObjectHeaderBytes, cell_size]` on an 8-byte aligned cell size
+// bounded by the cage's usable object region (`usable_size`, `[B-1]`).
+CheckAlignedWordRange(usable_size: u64, cell_size: u64, field_offset: u64): bool {
+    if field_offset < ObjectHeaderBytes || (field_offset & 7) != 0 || cell_size < ObjectHeaderBytes || cell_size > usable_size || (cell_size & 7) != 0 {
         return false
     }
     return field_offset <= cell_size && 8 <= (cell_size -% field_offset)
@@ -533,7 +535,7 @@ export Cage.LoadAlignedWordRelaxed(
     cell_size: u64,
     field_offset: u64,
 ): (ok: bool, val: word.Value) {
-    if !CheckAlignedWordRange(cell_size, field_offset) {
+    if !CheckAlignedWordRange(self.ObjUsableSize(), cell_size, field_offset) {
         return (ok: false, val: word.Undefined)
     }
     p := self.FieldAtomic64(index, field_offset) else {
@@ -554,7 +556,7 @@ export Cage.StoreAlignedWordRelaxed(
     field_offset: u64,
     val: word.Value,
 ): bool {
-    if !CheckAlignedWordRange(cell_size, field_offset) {
+    if !CheckAlignedWordRange(self.ObjUsableSize(), cell_size, field_offset) {
         return false
     }
     p := self.FieldAtomic64(index, field_offset) else {
@@ -573,7 +575,7 @@ export Cage.LoadAlignedWordSeqCst(
     cell_size: u64,
     field_offset: u64,
 ): (ok: bool, val: word.Value) {
-    if !CheckAlignedWordRange(cell_size, field_offset) {
+    if !CheckAlignedWordRange(self.ObjUsableSize(), cell_size, field_offset) {
         return (ok: false, val: word.Undefined)
     }
     p := self.FieldAtomic64(index, field_offset) else {
@@ -593,7 +595,7 @@ export Cage.StoreAlignedWordSeqCst(
     field_offset: u64,
     val: word.Value,
 ): bool {
-    if !CheckAlignedWordRange(cell_size, field_offset) {
+    if !CheckAlignedWordRange(self.ObjUsableSize(), cell_size, field_offset) {
         return false
     }
     p := self.FieldAtomic64(index, field_offset) else {
@@ -613,7 +615,7 @@ export Cage.ExchangeAlignedWordSeqCst(
     field_offset: u64,
     val: word.Value,
 ): (ok: bool, prev: word.Value) {
-    if !CheckAlignedWordRange(cell_size, field_offset) {
+    if !CheckAlignedWordRange(self.ObjUsableSize(), cell_size, field_offset) {
         return (ok: false, prev: word.Undefined)
     }
     p := self.FieldAtomic64(index, field_offset) else {
@@ -634,7 +636,7 @@ export Cage.CompareExchangeAlignedWordSeqCst(
     expected: word.Value,
     desired: word.Value,
 ): (ok: bool, swapped: bool, prev: word.Value) {
-    if !CheckAlignedWordRange(cell_size, field_offset) {
+    if !CheckAlignedWordRange(self.ObjUsableSize(), cell_size, field_offset) {
         return (ok: false, swapped: false, prev: word.Undefined)
     }
     p := self.FieldAtomic64(index, field_offset) else {

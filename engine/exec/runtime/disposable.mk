@@ -17,7 +17,7 @@ export const KindAsyncDisposeReject: i32 = 25
 
 // Creates a SuppressedError(error, suppressed, "An error was suppressed during disposal") object.
 MakeSuppressedErrorIn(env: mut Env, new_err: word.Value, suppressed: word.Value): word.Value {
-    t := ReserveTopWith(env, [new_err, suppressed, word.Undefined][..]) else {
+    t := ReserveTopWith(env, &[new_err, suppressed, word.Undefined]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -27,7 +27,7 @@ MakeSuppressedErrorIn(env: mut Env, new_err: word.Value, suppressed: word.Value)
         }
         ctor_now := env.realm.GetIntrinsic(realm.IntrinsicId.SuppressedError)
         args := [t.Load(&*env.vs, 0), t.Load(&*env.vs, 1), word.EncodeStringUnchecked(msg_atom)]
-        e := Construct(env, ctor_now, args[..], ctor_now)
+        e := Construct(env, ctor_now, &args, ctor_now)
         if !word.IsSentinel(e) {
             return e
         }
@@ -79,7 +79,7 @@ AddDisposableAt(env: mut Env, fp: u64, x: &Exited): Resume {
         return Resume(fp: fp, pc: x.ins.pc, raise: ThrowIn(env, ErrorKind.TypeError, "Disposable resource must be an object"))
     }
     // 3. GetDisposeMethod(V, hint).
-    t := ReserveTopWith(env, [v, word.Undefined][..]) else {
+    t := ReserveTopWith(env, &[v, word.Undefined]) else {
         return Resume(fp: fp, pc: x.ins.pc, raise: word.Exc)
     }
     defer Release(env, t)
@@ -117,7 +117,7 @@ AddDisposableAt(env: mut Env, fp: u64, x: &Exited): Resume {
 // Lazily initializes `stack_reg` as a JS Array and pushes `[v, method, hint]` `CaptureList`.
 PushDisposableRecord(env: mut Env, fp: u64, stack_reg: u32, v: word.Value, method: word.Value, hint: i32): word.Value {
     cur := env.vs.ReadReg(fp, stack_reg)
-    t := ReserveTopWith(env, [cur, v, method, word.Undefined][..]) else {
+    t := ReserveTopWith(env, &[cur, v, method, word.Undefined]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -131,7 +131,7 @@ PushDisposableRecord(env: mut Env, fp: u64, stack_reg: u32, v: word.Value, metho
     }
     var h := HeapOf(mut *env.s)
     var rec: [3]word.Value = [t.Load(&*env.vs, 1), t.Load(&*env.vs, 2), word.BoxInt32(hint)]
-    cl := closure.NewCaptureList(mut h, rec[..]) else err {
+    cl := closure.NewCaptureList(mut h, &rec) else err {
         return Fault(env, err)
     }
     t.Store(mut *env.vs, 3, word.EncodeObjectUnchecked(cl))
@@ -158,7 +158,7 @@ DisposeResourcesAt(env: mut Env, fp: u64, x: &Exited): Resume {
     has_err := kind_w == throw_w
 
     // Temps: 0=stack, 1=err_val, 2=entry, 3=v, 4=method, 5..7=cap.
-    t := ReserveTopWith(env, [stack_val, val_w, word.Undefined, word.Undefined, word.Undefined, word.Undefined, word.Undefined, word.Undefined][..]) else {
+    t := ReserveTopWith(env, &[stack_val, val_w, word.Undefined, word.Undefined, word.Undefined, word.Undefined, word.Undefined, word.Undefined]) else {
         return Resume(fp: fp, pc: x.ins.pc, raise: word.Exc)
     }
     defer Release(env, t)
@@ -307,7 +307,7 @@ AsyncDisposeAdvance(
                 word.Undefined,
                 word.Undefined,
             ]
-            ct := ReserveTopWith(env, init_ct[..]) else {
+            ct := ReserveTopWith(env, &init_ct) else {
                 return word.Exc
             }
             defer Release(env, ct)
@@ -342,7 +342,7 @@ AsyncDisposeAdvance(
             }
             ct.Store(mut *env.vs, 13, on_rej)
             init_tt := [ct.Load(&*env.vs, 11), ct.Load(&*env.vs, 12), ct.Load(&*env.vs, 13), word.Undefined, word.Undefined, word.Undefined]
-            then_t := ReserveTopWith(env, init_tt[..]) else {
+            then_t := ReserveTopWith(env, &init_tt) else {
                 return word.Exc
             }
             defer Release(env, then_t)
@@ -370,7 +370,7 @@ AsyncDisposeContinuationNative(env: mut Env, fp: u64, rejected: bool): word.Valu
         PromiseSlot(env, fp, 7),
         Arg(&*env, fp, 0),
     ]
-    t := ReserveTopWith(env, init_adc[..]) else {
+    t := ReserveTopWith(env, &init_adc) else {
         return word.Exc
     }
     defer Release(env, t)

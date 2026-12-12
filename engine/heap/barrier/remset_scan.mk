@@ -42,6 +42,10 @@ export BarrierContext.ScanRemembered[V: RootVisitor](
     blocks := bt.CommittedLen()
     var b: u32 = 0
     for b < blocks {
+        b = bt.NextPlacedBlock(b, blocks)
+        if b >= blocks {
+            break
+        }
         if (bt.LoadStateFlags(b).flags & trusted.BlockFlagDirty) != 0 {
             visited = visited +% self.ScanDirtyBlock(c, bt, b, mut *visit)
             _ = bt.FetchAndFlags(b, 0xFF ^ trusted.BlockFlagDirty)

@@ -65,10 +65,10 @@ impl helios.BuildLowering for TpPlainLowering {
         }
         if ins.op == ops.Op.AddImm {
             v := try b.Reg(int(ins.operands[1].val))
-            ux := try g.Add(blk, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, [v][..])
+            ux := try g.Add(blk, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, &[v])
             k := try g.AddImm(blk, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, Trunc[u64](ins.operands[2].val) & 0xFFFF_FFFF, helios_ir.NoInputs)
-            sum := try g.Add(blk, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, [ux, k][..])
-            bx := try g.Add(blk, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [sum][..])
+            sum := try g.Add(blk, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, &[ux, k])
+            bx := try g.Add(blk, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[sum])
             try b.SetReg(int(ins.operands[0].val), bx)
             return helios_ir.NoNode
         }
@@ -77,11 +77,11 @@ impl helios.BuildLowering for TpPlainLowering {
 }
 
 TpIcOp1(op: sem.StepOp, dst: u8, a0: icc.StubOpArg): icc.StubOp {
-    return icc.MakeStubOp(op, dst, [a0][..])
+    return icc.MakeStubOp(op, dst, &[a0])
 }
 
 TpIcOp2(op: sem.StepOp, dst: u8, a0: icc.StubOpArg, a1: icc.StubOpArg): icc.StubOp {
-    return icc.MakeStubOp(op, dst, [a0, a1][..])
+    return icc.MakeStubOp(op, dst, &[a0, a1])
 }
 
 TpReadLe32(bs: []u8): i32 {
@@ -201,9 +201,9 @@ test "TierPipeline Helios O1/O2 CompileBytecodePipeline, EnterDefault Keep exits
     var cb_fold := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 0)
     cb_fold.SetRegisters(2, 2)
     sf := cb_fold.AllocSlot(sem.SlotKind.Arith).Must()
-    _ = cb_fold.Emit(ops.Op.LdInt, [lumen.OpReg(1), lumen.OpImm(17)][..]).Must()
-    _ = cb_fold.Emit(ops.Op.AddImm, [lumen.OpReg(1), lumen.OpReg(1), lumen.OpImm(19), lumen.OpSlot(sf)][..]).Must()
-    _ = cb_fold.Emit(ops.Op.Return, [lumen.OpReg(1)][..]).Must()
+    _ = cb_fold.Emit(ops.Op.LdInt, &[lumen.OpReg(1), lumen.OpImm(17)]).Must()
+    _ = cb_fold.Emit(ops.Op.AddImm, &[lumen.OpReg(1), lumen.OpReg(1), lumen.OpImm(19), lumen.OpSlot(sf)]).Must()
+    _ = cb_fold.Emit(ops.Op.Return, &[lumen.OpReg(1)]).Must()
     rec_fold := cb_fold.Build().Must()
     fn_fold := lumen.MakeFunction(mut ct, &alloc, a, &rec_fold).Must()
 
@@ -211,8 +211,8 @@ test "TierPipeline Helios O1/O2 CompileBytecodePipeline, EnterDefault Keep exits
     var cb_exit := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 1)
     cb_exit.SetRegisters(2, 2)
     se := cb_exit.AllocSlot(sem.SlotKind.Arith).Must()
-    _ = cb_exit.Emit(ops.Op.AddImm, [lumen.OpReg(2), lumen.OpReg(1), lumen.OpImm(1), lumen.OpSlot(se)][..]).Must()
-    _ = cb_exit.Emit(ops.Op.Return, [lumen.OpReg(2)][..]).Must()
+    _ = cb_exit.Emit(ops.Op.AddImm, &[lumen.OpReg(2), lumen.OpReg(1), lumen.OpImm(1), lumen.OpSlot(se)]).Must()
+    _ = cb_exit.Emit(ops.Op.Return, &[lumen.OpReg(2)]).Must()
     rec_exit := cb_exit.Build().Must()
     fn_exit := lumen.MakeFunction(mut ct, &alloc, a, &rec_exit).Must()
 
@@ -233,7 +233,7 @@ test "TierPipeline Helios O1/O2 CompileBytecodePipeline, EnterDefault Keep exits
 
     // Unverified function fails cleanly with Verify without panicking.
     bad_job := TierHeliosJob.Default(fn_unverified, helios.PipelineMode.O2)
-    match TierUpHeliosBytecode(a, &ct, &bad_job, prof_gen[..], src, cells, 0) {
+    match TierUpHeliosBytecode(a, &ct, &bad_job, &prof_gen, src, cells, 0) {
         ok(_) { Assert(false) }
         err(e) { Assert(e.kind == layout.CompileErrorKind.Verify) }
     }
@@ -254,7 +254,7 @@ test "TierPipeline Helios O1/O2 CompileBytecodePipeline, EnterDefault Keep exits
 
     var inst := CodeInstaller.New(sys.heap.Alloc(), 2).Must()
     shims := ShimBodyTable()
-    inst.SetShims(shims[..]).Must()
+    inst.SetShims(&shims).Must()
     var cluster := ClusterCode.New(sys.heap.Alloc(), 51).Must()
     cluster.SetSharedStubs(BuildAdapterStubs(a).Must()).Must()
 
@@ -269,8 +269,8 @@ test "TierPipeline Helios O1/O2 CompileBytecodePipeline, EnterDefault Keep exits
             job_fast.step_budget = helios.DefaultStepBudget
 
             // First compile with budget=1 and verify surviving EnterDefault FsArgc=Keep exit!
-            res_step := TierUpHeliosBytecode(a, &ct, &job_step, prof_gen[..], src, cells, 0).Must()
-            res_fast := TierUpHeliosBytecode(a, &ct, &job_fast, prof_gen[..], src, cells, 0).Must()
+            res_step := TierUpHeliosBytecode(a, &ct, &job_step, &prof_gen, src, cells, 0).Must()
+            res_fast := TierUpHeliosBytecode(a, &ct, &job_fast, &prof_gen, src, cells, 0).Must()
             Assert(res_step.artifact.pipeline_work == res_fast.artifact.pipeline_work)
             Assert(TpBytesEqual(res_step.artifact.bytes, res_fast.artifact.bytes))
             TpVerifyHeliosArtifact(sys, a, &res_step.artifact, true).Must()
@@ -280,7 +280,7 @@ test "TierPipeline Helios O1/O2 CompileBytecodePipeline, EnterDefault Keep exits
     // Mismatched request/job fails cleanly and marks TierState failure; tight work_limit abandons with Limit.
     wrong_req := tier.TierCompileRequest(function_index: fn_fold)
     var ok_job_o2 := TierHeliosJob.Default(fn_exit, helios.PipelineMode.O2)
-    match TierRunHeliosJob(a, &ct, &wrong_req, &state_exit, &ok_job_o2, prof_gen[..], src, cells, 0) {
+    match TierRunHeliosJob(a, &ct, &wrong_req, &state_exit, &ok_job_o2, &prof_gen, src, cells, 0) {
         ok(_) { Assert(false) }
         err(e) { Assert(e.kind == layout.CompileErrorKind.Internal) }
     }
@@ -295,7 +295,7 @@ test "TierPipeline Helios O1/O2 CompileBytecodePipeline, EnterDefault Keep exits
 
     var tight_job := ok_job_o2
     tight_job.limits.work_limit = 2
-    match TierRunHeliosJob(a, &ct, &req2, &state_exit, &tight_job, prof_gen[..], src, cells, 0) {
+    match TierRunHeliosJob(a, &ct, &req2, &state_exit, &tight_job, &prof_gen, src, cells, 0) {
         ok(_) { Assert(false) }
         err(e) { Assert(e.kind == layout.CompileErrorKind.Limit) }
     }
@@ -303,7 +303,7 @@ test "TierPipeline Helios O1/O2 CompileBytecodePipeline, EnterDefault Keep exits
 
     // Successful TierUpHeliosBytecode + TierInstallHelios publishes CodeKindFnHeliosO2 in CodeTable & CodeMap
     // and patches the sealed Imm32CodeObject prologue descriptor to match placed.code_index.
-    res_o2 := TierUpHeliosBytecode(a, &ct, &ok_job_o2, prof_gen[..], src, cells, 0).Must()
+    res_o2 := TierUpHeliosBytecode(a, &ct, &ok_job_o2, &prof_gen, src, cells, 0).Must()
     placed := TierInstallHelios(mut cluster, &inst, mut ct, &res_o2).Must()
     Assert(placed.failed.IsNone() && placed.start != 0 && placed.length == Trunc[u32](res_o2.artifact.code_len))
     want_desc := u64(placed.code_index | (layout.FrameKindHelios << layout.DescriptorKindShift))
@@ -315,10 +315,10 @@ test "TierPipeline Helios O1/O2 CompileBytecodePipeline, EnterDefault Keep exits
 
     // Folded O1/O2 compile + stepped TierHeliosStepJob budget=1 & Limit abandonment.
     fold_job := TierHeliosJob.Default(fn_fold, helios.PipelineMode.O1)
-    res_fold := TierUpHeliosBytecode(a, &ct, &fold_job, prof_int[..], src, cells, 0).Must()
+    res_fold := TierUpHeliosBytecode(a, &ct, &fold_job, &prof_int, src, cells, 0).Must()
     TpVerifyHeliosArtifact(sys, a, &res_fold.artifact, false).Must()
 
-    fold_input := helios.CompileInput(rec: &rec_fold, profiles: prof_int[..])
+    fold_input := helios.CompileInput(rec: &rec_fold, profiles: &prof_int)
     callees := TpNoCallees(unused: 0)
     low := TpPlainLowering(unused: 0)
     for mode in [helios.PipelineMode.O1, helios.PipelineMode.O2] {
@@ -371,7 +371,7 @@ test "TierPipeline icc TemplateCache, CompileStub, RelocateTemplate, LinkStubCha
         TpIcOp2(sem.StepOp.LoadSlot, 2, icc.RegArg(0), icc.ParamArg(1)),
         TpIcOp1(sem.StepOp.ReturnVal, icc.NoStubReg, icc.RegArg(2)),
     ]
-    wire_get := icc.EncodeStubOps(a, ops_get[..]).Must()
+    wire_get := icc.EncodeStubOps(a, &ops_get).Must()
 
     ops_str := [
         TpIcOp1(sem.StepOp.GuardString, 0, icc.OperandArg(0)),
@@ -379,16 +379,16 @@ test "TierPipeline icc TemplateCache, CompileStub, RelocateTemplate, LinkStubCha
         TpIcOp1(sem.StepOp.BoxInt32, 2, icc.RegArg(1)),
         TpIcOp1(sem.StepOp.ReturnVal, icc.NoStubReg, icc.RegArg(2)),
     ]
-    wire_str := icc.EncodeStubOps(a, ops_str[..]).Must()
+    wire_str := icc.EncodeStubOps(a, &ops_str).Must()
 
     no_args: [0]icc.StubOpArg = []
     ops_bool := [
         TpIcOp1(sem.StepOp.GuardBool, 0, icc.OperandArg(0)),
         TpIcOp1(sem.StepOp.GuardTrue, icc.NoStubReg, icc.RegArg(0)),
-        icc.MakeStubOp(sem.StepOp.Null, 1, no_args[..]),
+        icc.MakeStubOp(sem.StepOp.Null, 1, &no_args),
         TpIcOp1(sem.StepOp.ReturnVal, icc.NoStubReg, icc.RegArg(1)),
     ]
-    wire_bool := icc.EncodeStubOps(a, ops_bool[..]).Must()
+    wire_bool := icc.EncodeStubOps(a, &ops_bool).Must()
 
     var pool := List[u8].New(a)
     off_get := Trunc[u32](pool.Len())
@@ -461,7 +461,7 @@ test "TierPipeline icc TemplateCache, CompileStub, RelocateTemplate, LinkStubCha
         s2 := t2.miss_site.Must()
         offsets: [3]u32 = [off0, off1, off2]
         sites: [3]u32 = [s0, s1, s2]
-        cache.LinkChain(cb, base, offsets[..], sites[..], fallback_addr).Must()
+        cache.LinkChain(cb, base, &offsets, &sites, fallback_addr).Must()
 
         want0 := masm_x64.Rel32(base + u64(off0 + s0), base + u64(off1)).Must()
         want1 := masm_x64.Rel32(base + u64(off1 + s1), base + u64(off2)).Must()
@@ -498,12 +498,12 @@ test "TierPipeline icc TemplateCache, CompileStub, RelocateTemplate, LinkStubCha
     var ct := trusted.CodeTable.New(16, 16).Must()
     var inst := CodeInstaller.New(sys.heap.Alloc(), 1).Must()
     shims := ShimBodyTable()
-    inst.SetShims(shims[..]).Must()
+    inst.SetShims(&shims).Must()
     var cluster := ClusterCode.New(sys.heap.Alloc(), 52).Must()
     cluster.SetSharedStubs(BuildAdapterStubs(a).Must()).Must()
     empty_tables: [0]u64 = []
-    objs := [TierIcInstallObject(&tmpl, empty_tables[..])]
-    cluster.Install(&inst, mut ct, objs[..]).Must()
+    objs := [TierIcInstallObject(&tmpl, &empty_tables)]
+    cluster.Install(&inst, mut ct, &objs).Must()
     placed := cluster.Placed()[0]
     Assert(placed.failed.IsNone() && placed.start != 0)
     Assert(ct.GetCodeObject(placed.code_index).Must().Kind() == trusted.CodeKindIcStub)
@@ -547,12 +547,12 @@ test "TierPipeline rx Compile, SX15 key check, StackFull/TERM/Budget hooks, G1 r
         slots: 2,
         regs: 0,
         start: 0,
-        insts: no_insts[..],
-        sets: no_sets[..],
-        ranges: no_ranges[..],
-        bytes: no_bytes[..],
-        pool: no_pool[..],
-        analysis: regex.Analysis(anchored_start: false, prefix: no_bytes[..], required: none),
+        insts: &no_insts,
+        sets: &no_sets,
+        ranges: &no_ranges,
+        bytes: &no_bytes,
+        pool: &no_pool,
+        analysis: regex.Analysis(anchored_start: false, prefix: &no_bytes, required: none),
     )
     match CompileRegexProgram(a, &bad_prog, &cfg_host) {
         ok(_) { Assert(false) }
@@ -584,8 +584,8 @@ test "TierPipeline rx Compile, SX15 key check, StackFull/TERM/Budget hooks, G1 r
     var inst := CodeInstaller.New(sys.heap.Alloc(), 1).Must()
     var cluster := ClusterCode.New(sys.heap.Alloc(), 53).Must()
     empty_tables: [0]u64 = []
-    objs := [TierRxInstallObject(&rx_bin, empty_tables[..])]
-    cluster.Install(&inst, mut ct, objs[..]).Must()
+    objs := [TierRxInstallObject(&rx_bin, &empty_tables)]
+    cluster.Install(&inst, mut ct, &objs).Must()
     placed := cluster.Placed()[0]
     Assert(placed.failed.IsNone() && placed.start != 0)
     Assert(ct.GetCodeObject(placed.code_index).Must().Kind() == trusted.CodeKindRegex)
@@ -673,8 +673,8 @@ test "TierPipeline Helios install rollback, reservations, pool-CodeMap separatio
     var cb := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 1)
     cb.SetRegisters(2, 2)
     sf := cb.AllocSlot(sem.SlotKind.Arith).Must()
-    _ = cb.Emit(ops.Op.AddImm, [lumen.OpReg(2), lumen.OpReg(1), lumen.OpImm(1), lumen.OpSlot(sf)][..]).Must()
-    _ = cb.Emit(ops.Op.Return, [lumen.OpReg(2)][..]).Must()
+    _ = cb.Emit(ops.Op.AddImm, &[lumen.OpReg(2), lumen.OpReg(1), lumen.OpImm(1), lumen.OpSlot(sf)]).Must()
+    _ = cb.Emit(ops.Op.Return, &[lumen.OpReg(2)]).Must()
     rec := cb.Build().Must()
     fn_js := lumen.MakeFunction(mut ct, &alloc, a, &rec).Must()
     fn_js2 := lumen.MakeFunction(mut ct, &alloc, a, &rec).Must()
@@ -694,31 +694,31 @@ test "TierPipeline Helios install rollback, reservations, pool-CodeMap separatio
 
     // 1. TierUpHeliosBytecode input guards: huge code_index, step_budget <= 0, alias index, native target.
     ok_job := TierHeliosJob.Default(fn_js, helios.PipelineMode.O2)
-    Assert(match TierUpHeliosBytecode(a, &ct, &ok_job, prof_gen[..], src, cells, trusted.CodeIndexMask + 1) {
+    Assert(match TierUpHeliosBytecode(a, &ct, &ok_job, &prof_gen, src, cells, trusted.CodeIndexMask + 1) {
         ok(_) { false }
         err(e) { e.kind == layout.CompileErrorKind.Internal }
     })
     var bad_step_job := ok_job
     bad_step_job.step_budget = 0
-    Assert(match TierUpHeliosBytecode(a, &ct, &bad_step_job, prof_gen[..], src, cells, 0) {
+    Assert(match TierUpHeliosBytecode(a, &ct, &bad_step_job, &prof_gen, src, cells, 0) {
         ok(_) { false }
         err(e) { e.kind == layout.CompileErrorKind.Internal }
     })
     var alias_job := ok_job
     alias_job.function_index = fn_js + ct.CommittedLen()
-    Assert(match TierUpHeliosBytecode(a, &ct, &alias_job, prof_gen[..], src, cells, 0) {
+    Assert(match TierUpHeliosBytecode(a, &ct, &alias_job, &prof_gen, src, cells, 0) {
         ok(_) { false }
         err(e) { e.kind == layout.CompileErrorKind.Verify }
     })
     var native_job := ok_job
     native_job.function_index = fn_native
-    Assert(match TierUpHeliosBytecode(a, &ct, &native_job, prof_gen[..], src, cells, 0) {
+    Assert(match TierUpHeliosBytecode(a, &ct, &native_job, &prof_gen, src, cells, 0) {
         ok(_) { false }
         err(e) { e.kind == layout.CompileErrorKind.Verify }
     })
 
     // 2. Build a real Helios artifact with a trailing constant-pool extent (`bytes.Len() > code_len`) to test pool separation.
-    var pool_res := TierUpHeliosBytecode(a, &ct, &ok_job, prof_gen[..], src, cells, 0).Must()
+    var pool_res := TierUpHeliosBytecode(a, &ct, &ok_job, &prof_gen, src, cells, 0).Must()
     orig_code_len := pool_res.artifact.code_len
     Assert(orig_code_len > 0 && pool_res.artifact.bytes.Len() >= orig_code_len)
     var with_pool := List[u8].New(a)
@@ -733,7 +733,7 @@ test "TierPipeline Helios install rollback, reservations, pool-CodeMap separatio
 
     var inst := CodeInstaller.New(sys.heap.Alloc(), 1).Must()
     shims := ShimBodyTable()
-    inst.SetShims(shims[..]).Must()
+    inst.SetShims(&shims).Must()
     var cluster := ClusterCode.New(sys.heap.Alloc(), 61).Must()
     cluster.SetSharedStubs(BuildAdapterStubs(a).Must()).Must()
 
@@ -776,13 +776,13 @@ test "TierPipeline Helios install rollback, reservations, pool-CodeMap separatio
     // 5. TierInstallHeliosReserved enforces reservation match and cancels reservation cleanly on refusal / CodeSpaceFull.
     ok_job2 := TierHeliosJob.Default(fn_js2, helios.PipelineMode.O2)
     resv := ct.ReserveCodeObject(trusted.CodeKindHeliosFn).Must()
-    res_bad_idx := TierUpHeliosBytecode(a, &ct, &ok_job2, prof_gen[..], src, cells, resv.Index() + 1).Must()
+    res_bad_idx := TierUpHeliosBytecode(a, &ct, &ok_job2, &prof_gen, src, cells, resv.Index() + 1).Must()
     Assert(match TierInstallHeliosReserved(mut cluster, &inst, mut ct, resv, &res_bad_idx) {
         ok(_) { false }
         err(e) { e.kind == layout.CompileErrorKind.Internal }
     })
     Assert(ct.HasCodeObjectReservation(resv, trusted.CodeKindHeliosFn))
-    res_good_idx := TierUpHeliosBytecode(a, &ct, &ok_job2, prof_gen[..], src, cells, resv.Index()).Must()
+    res_good_idx := TierUpHeliosBytecode(a, &ct, &ok_job2, &prof_gen, src, cells, resv.Index()).Must()
     placed_resv := TierInstallHeliosReserved(mut cluster, &inst, mut ct, resv, &res_good_idx).Must()
     Assert(placed_resv.code_index == resv.Index())
     Assert(InstTestLeAt(placed_resv.start + 5, 4) == u64(resv.Index() | (layout.FrameKindHelios << layout.DescriptorKindShift)))
@@ -794,9 +794,9 @@ test "TierPipeline Helios install rollback, reservations, pool-CodeMap separatio
     // CodeSpaceFull rollback leaves reservation canceled and records/CodeMap clean.
     ok_job3 := TierHeliosJob.Default(fn_js3, helios.PipelineMode.O2)
     resv_full := ct.ReserveCodeObject(trusted.CodeKindHeliosFn).Must()
-    res_full := TierUpHeliosBytecode(a, &ct, &ok_job3, prof_gen[..], src, cells, resv_full.Index()).Must()
+    res_full := TierUpHeliosBytecode(a, &ct, &ok_job3, &prof_gen, src, cells, resv_full.Index()).Must()
     var full_inst := CodeInstaller.New(sys.heap.Alloc(), 1).Must()
-    full_inst.SetShims(shims[..]).Must()
+    full_inst.SetShims(&shims).Must()
     var full_cluster := ClusterCode.New(sys.heap.Alloc(), 62).Must()
     var g_space := full_inst.Space().Lock()
     for _ in 1..vm.CodeRegionBytes / vm.CodeChunkBytes {
@@ -826,16 +826,16 @@ test "TierPipeline icc cache-poisoning prevention on failing CompileRecord" (sys
     ops_bool := [
         TpIcOp1(sem.StepOp.GuardBool, 0, icc.OperandArg(0)),
         TpIcOp1(sem.StepOp.GuardTrue, icc.NoStubReg, icc.RegArg(0)),
-        icc.MakeStubOp(sem.StepOp.Null, 1, no_args[..]),
+        icc.MakeStubOp(sem.StepOp.Null, 1, &no_args),
         TpIcOp1(sem.StepOp.ReturnVal, icc.NoStubReg, icc.RegArg(1)),
     ]
-    wire_bool := icc.EncodeStubOps(a, ops_bool[..]).Must()
+    wire_bool := icc.EncodeStubOps(a, &ops_bool).Must()
     // Malformed op sequence (missing ReturnVal / wrong RegTy) that passes DecodeStubOps but fails ValidateOpSequence inside CompileStubWithTargets.
     ops_no_ret := [
         TpIcOp1(sem.StepOp.GuardBool, 0, icc.OperandArg(0)),
         TpIcOp1(sem.StepOp.ReturnVal, icc.NoStubReg, icc.RegArg(0)),
     ]
-    wire_no_ret := icc.EncodeStubOps(a, ops_no_ret[..]).Must()
+    wire_no_ret := icc.EncodeStubOps(a, &ops_no_ret).Must()
 
     var pool := List[u8].New(a)
     off_bool := Trunc[u32](pool.Len())
@@ -894,7 +894,7 @@ test "TierPipeline rx TierInstallRegex pool exclusion, StackFull cap refusal, TE
     var inst := CodeInstaller.New(sys.heap.Alloc(), 1).Must()
     var cluster := ClusterCode.New(sys.heap.Alloc(), 63).Must()
     empty_tables: [0]u64 = []
-    placed := TierInstallRegex(mut cluster, &inst, mut ct, &rx_bin, empty_tables[..]).Must()
+    placed := TierInstallRegex(mut cluster, &inst, mut ct, &rx_bin, &empty_tables).Must()
     Assert(placed.code_index >= 2 && placed.length == Trunc[u32](orig_rx_code_len))
     desc_off: u64 = if rx_bin.ibt { 9 } else { 5 }
     Assert(InstTestLeAt(placed.start + desc_off, 4) == u64(placed.code_index | (layout.FrameKindRegex << layout.DescriptorKindShift)))
@@ -907,7 +907,7 @@ test "TierPipeline rx TierInstallRegex pool exclusion, StackFull cap refusal, TE
     before_recs := cluster.Records().Len()
     before_alloc := ct.AllocatedCount()
     rx_bin.code_len = orig_rx_bytes_len + 4
-    Assert(match TierInstallRegex(mut cluster, &inst, mut ct, &rx_bin, empty_tables[..]) {
+    Assert(match TierInstallRegex(mut cluster, &inst, mut ct, &rx_bin, &empty_tables) {
         ok(_) { false }
         err(e) { e.kind == layout.CompileErrorKind.Verify }
     })
@@ -988,7 +988,7 @@ test "L8-06 rt: TierIcCache.NewWithOptions and TierUpHeliosBytecodeWithSpectre p
         TpIcOp2(sem.StepOp.LoadElem, 3, icc.RegArg(2), icc.RegArg(1)),
         TpIcOp1(sem.StepOp.ReturnVal, icc.NoStubReg, icc.RegArg(3)),
     ]
-    wire := icc.EncodeStubOps(a, elem_ops[..]).Must()
+    wire := icc.EncodeStubOps(a, &elem_ops).Must()
     var pool := List[u8].New(a)
     off := Trunc[u32](pool.Len())
     pool.Extend(wire.Items()).Must()
@@ -1016,7 +1016,7 @@ test "L8-06 rt: TierIcCache.NewWithOptions and TierUpHeliosBytecodeWithSpectre p
     (table, cap) := trusted.CodeTable.NewWithVerifyCap(16, 16).Must()
     var ct := table
     var cb := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 1)
-    _ = cb.Emit(ops.Op.Return, [lumen.OpReg(1)][..]).Must()
+    _ = cb.Emit(ops.Op.Return, &[lumen.OpReg(1)]).Must()
     lrec := cb.Build().Must()
     fn_js := lumen.MakeFunction(mut ct, &alloc, a, &lrec).Must()
     var verifier := verify.Verifier.New(a)
@@ -1027,8 +1027,8 @@ test "L8-06 rt: TierIcCache.NewWithOptions and TierUpHeliosBytecodeWithSpectre p
     cells := helios.PipelineNoCells(unused: 0)
     src := helios.LowStubSource(unused: 0)
     job := TierHeliosJob.Default(fn_js, helios.PipelineMode.O2)
-    h_off := TierUpHeliosBytecodeWithSpectre(a, &ct, &job, prof_gen[..], src, cells, 0, false).Must()
-    h_on := TierUpHeliosBytecodeWithSpectre(a, &ct, &job, prof_gen[..], src, cells, 0, true).Must()
+    h_off := TierUpHeliosBytecodeWithSpectre(a, &ct, &job, &prof_gen, src, cells, 0, false).Must()
+    h_on := TierUpHeliosBytecodeWithSpectre(a, &ct, &job, &prof_gen, src, cells, 0, true).Must()
     Assert(h_off.artifact.code_len > 0 && h_on.artifact.code_len == h_off.artifact.code_len)
     Assert(ct.FreeImages(&alloc) == 1)
     ct.ReleaseWithVerifyCap(cap)

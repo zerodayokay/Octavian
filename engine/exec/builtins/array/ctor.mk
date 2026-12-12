@@ -139,7 +139,7 @@ NewFromThisCtor(env: mut runtime.Env, fp: u64, len: u64): word.Value {
     if IsConstructor(env, c) && runtime.ThisArg(&*env, fp) != env.realm.GetIntrinsic(realm.IntrinsicId.Array) {
         args := [Num(len)]
         ctor := runtime.ThisArg(&*env, fp)
-        return runtime.Construct(env, ctor, args[..], ctor)
+        return runtime.Construct(env, ctor, &args, ctor)
     }
     return NewArray(env, len)
 }
@@ -151,7 +151,7 @@ NewFromThisCtorEmpty(env: mut runtime.Env, fp: u64): word.Value {
     if IsConstructor(env, c) && runtime.ThisArg(&*env, fp) != env.realm.GetIntrinsic(realm.IntrinsicId.Array) {
         ctor := runtime.ThisArg(&*env, fp)
         var empty: [0]word.Value = []
-        return runtime.Construct(env, ctor, empty[..], ctor)
+        return runtime.Construct(env, ctor, &empty, ctor)
     }
     return NewArray(env, 0)
 }
@@ -255,7 +255,7 @@ FromIterableIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps, mapping: bool):
         // 5.e.v. If mapping is true, call mapper(next, k) and close iterator on abrupt completion.
         if mapping {
             args := [t.Load(&*env.vs, FromVal), Num(k)]
-            mv := runtime.Call(env, runtime.Arg(&*env, fp, 1), runtime.Arg(&*env, fp, 2), args[..])
+            mv := runtime.Call(env, runtime.Arg(&*env, fp, 1), runtime.Arg(&*env, fp, 2), &args)
             if word.IsSentinel(mv) {
                 return runtime.IfAbruptCloseIterator(env, t, FromIter, FromScratch, FromRet, mv)
             }
@@ -324,7 +324,7 @@ FromIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
         // c. If mapping is true, let mappedValue be ? Call(mapper, thisArg, « kValue, 𝔽(k) »).
         if !word.IsUndefined(runtime.Arg(&*env, fp, 1)) {
             args := [v, Num(k)]
-            v = runtime.Call(env, runtime.Arg(&*env, fp, 1), runtime.Arg(&*env, fp, 2), args[..])
+            v = runtime.Call(env, runtime.Arg(&*env, fp, 1), runtime.Arg(&*env, fp, 2), &args)
             if word.IsSentinel(v) {
                 return v
             }

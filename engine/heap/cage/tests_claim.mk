@@ -78,7 +78,7 @@ test "SX28, SX29: a corrupted index decoding into the cage's null region ends th
         NullRegionChild(sys)
         return
     }
-    out := proc.Run(sys.arena, sys.io, [sys.args[0], sys.args[1], "null-region"][..], b"", 1 << 20) else {
+    out := proc.Run(sys.arena, sys.io, &[sys.args[0], sys.args[1], "null-region"], b"", 1 << 20) else {
         Assert(false)
         return
     }
@@ -99,7 +99,7 @@ test "SX28, SX29: a corrupted index decoding into the cage's null region ends th
         d := Trunc[u8]((addr >> (Cast[u64](15 - i) * 4)) & 0xF)
         hex[i] = if d < 10 { 48 + d } else { 87 + d }
     }
-    Assert(ClaimContains(out.stderr, sys.arena.Fmt("addr=0x{h} ", (h: str.From(hex[..]).Must())).Must()))
+    Assert(ClaimContains(out.stderr, sys.arena.Fmt("addr=0x{h} ", (h: str.From(&hex).Must())).Must()))
     Assert(ClaimContains(out.stderr, " region=cage-object cluster=4242 agent=none\n"))
     Assert(!ClaimContains(out.stdout, "after fault"))
 }

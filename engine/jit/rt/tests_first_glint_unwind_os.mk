@@ -33,7 +33,7 @@ FirstGlintProbeChain(primary: [12]u8, info: &UnwindInfo): UnwindInfo {
     // Link the primary row so the backward rejoin remains within one logical procedure.
     var chain := UnwindInfo.Begin(0, info.bytes[3])
     chain.bytes[0] |= 4 << 3 // UNW_FLAG_CHAININFO.
-    (mut chain.bytes[UnwHeaderBytes..UnwHeaderBytes + UnwRuntimeFunctionBytes]).CopyFrom(primary[..])
+    (mut chain.bytes[UnwHeaderBytes..UnwHeaderBytes + UnwRuntimeFunctionBytes]).CopyFrom(&primary)
     chain.used += UnwRuntimeFunctionBytes
     return chain
 }
@@ -92,7 +92,7 @@ test "L-450 Win64 unwind probe artifact" (sys: &System) {
     ray_info := BuildFrameUnwind(ray.primary).Must()
     entry_info := BuildEntryUnwind(shared.entry).Must()
     var ray_row: [12]u8 = [0; 12]
-    (mut ray_row[..]).CopyFrom(plan.prefix[0][0..UnwRuntimeFunctionBytes])
+    (mut ray_row).CopyFrom(plan.prefix[0][0..UnwRuntimeFunctionBytes])
     ray_chain := FirstGlintProbeChain(ray_row, &ray_info)
     ray_secondary := BuildUnwindFunction(page, shared_start + Trunc[u32](ray.cold.limit_start),
         shared_start + Trunc[u32](ray.end), Trunc[u32](FirstGlintProbeRayCold), &ray_chain).Must()
@@ -119,7 +119,7 @@ test "L-450 Win64 unwind probe artifact" (sys: &System) {
         }
     }
     reach := masm_x64.Reach(chunk: 0, chunk_len: u64(page), far: false)
-    masm_x64.Relocate(bytes, u64(start), code.relocs, values[..], &reach).Must()
+    masm_x64.Relocate(bytes, u64(start), code.relocs, &values, &reach).Must()
     var shared_bytes := a.Slice[u8](shared.image.code.Len()).Must()
     shared_bytes.CopyFrom(shared.image.code)
     var shared_values := a.Slice[u64](shared.image.relocs.Len()).Must()
@@ -151,13 +151,13 @@ test "L-450 Win64 unwind probe artifact" (sys: &System) {
             (p0: glint_pcs[0], p1: glint_pcs[1], p2: glint_pcs[2], p3: glint_pcs[3])) else {}
         pcs := ray.shim_return_pcs
         sys.Print("GLINT-RAY-RETURNS {p0} {p1} {p2} {p3}\n", (p0: pcs[0], p1: pcs[1], p2: pcs[2], p3: pcs[3])) else {}
-        FirstGlintProbeHex(sys, "PRIMARY-ROW", primary[..])
-        FirstGlintProbeHex(sys, "SECONDARY-ROW", secondary[..])
+        FirstGlintProbeHex(sys, "PRIMARY-ROW", &primary)
+        FirstGlintProbeHex(sys, "SECONDARY-ROW", &secondary)
         FirstGlintProbeHex(sys, "PRIMARY-INFO", info.Bytes())
         FirstGlintProbeHex(sys, "SECONDARY-INFO", chain.Bytes())
         FirstGlintProbeHex(sys, "CODE", bytes[..])
         FirstGlintProbeHex(sys, "RAY-PREFIX", plan.prefix[0][0..UnwRuntimeFunctionBytes + ray_info.Bytes().Len()])
-        FirstGlintProbeHex(sys, "RAY-COLD-ROW", ray_secondary[..])
+        FirstGlintProbeHex(sys, "RAY-COLD-ROW", &ray_secondary)
         FirstGlintProbeHex(sys, "RAY-COLD-INFO", ray_chain.Bytes())
         FirstGlintProbeHex(sys, "ENTRY-PREFIX", plan.prefix[1][0..UnwRuntimeFunctionBytes + entry_info.Bytes().Len()])
         FirstGlintProbeHex(sys, "SHARED-CODE", shared_bytes[..])

@@ -93,7 +93,7 @@ export Nursery.Request(
             agent_cx.collect_due = 1
         }
     }
-    if idx := BumpChecked(mut *agent_cx, size_bytes) {
+    if idx := BumpCheckedBounded(mut *agent_cx, size_bytes, c.ObjUsableSize()) {
         self.FinishSlowPathSample(c, mut *agent_cx, bumped, size_bytes, 0, idx)
         self.Clamp(mut *agent_cx)
         return some(idx)
@@ -115,7 +115,7 @@ export Nursery.Request(
         self.Clamp(mut *agent_cx)
         fail err
     }
-    idx := Bumped(mut *agent_cx, size_bytes) else err {
+    idx := BumpedBounded(mut *agent_cx, size_bytes, c.ObjUsableSize()) else err {
         self.RecoverSampleCursor(c, mut *agent_cx, bumped)
         self.Clamp(mut *agent_cx)
         fail err
@@ -148,8 +148,8 @@ Nursery.TakeBlock(
 }
 
 /// The bump in a block just opened, which fits since a small or medium cell is at most a block.
-Bumped(agent_cx: mut cx.Cx, size_bytes: u64): AllocError!u32 {
-    idx := BumpChecked(mut *agent_cx, size_bytes) else {
+BumpedBounded(agent_cx: mut cx.Cx, size_bytes: u64, usable_size: u64): AllocError!u32 {
+    idx := BumpCheckedBounded(mut *agent_cx, size_bytes, usable_size) else {
         fail OutOfMemory
     }
     return idx

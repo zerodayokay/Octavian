@@ -30,7 +30,7 @@ view struct State {
 Reduce[O: Oracle](a: &Arena, h: &Heap, io: Io, o: mut O, program: []u8, target: []u8, max_runs: int): OracleError!Reduced from a, target {
     var scratch := try Arena.New(h)
     defer scratch.Free()
-    var st := State(best: try Join(a, [program][..]), target: target, rejected: Map[u64, bool].New(a), runs: 0, max_runs: max_runs)
+    var st := State(best: try Join(a, &[program]), target: target, rejected: Map[u64, bool].New(a), runs: 0, max_runs: max_runs)
     for st.runs < st.max_runs {
         var progress := try StatementPass(a, h, io, mut st, o)
         for pass in [Pass.Elements, Pass.Operands, Pass.Unwrap, Pass.Literals] {
@@ -183,7 +183,7 @@ Apply(a: &Arena, text: []u8, e: Edit): OutOfMemory![]u8 from a {
         .Zero { b"0" }
         .Empty { b"\"\"" }
     }
-    return try Join(a, [text[..e.start], lit, text[e.keep_lo..e.keep_hi], text[e.end..]][..])
+    return try Join(a, &[text[..e.start], lit, text[e.keep_lo..e.keep_hi], text[e.end..]])
 }
 
 // Join is parts one after another, in a: one allocation and one block
@@ -244,7 +244,7 @@ Accept[O: Oracle](a: &Arena into st, scratch: &Arena, io: Io, st: mut State, o: 
         try st.rejected.Set(h, true)
         return false
     }
-    st.best = try Join(a, [cand][..])
+    st.best = try Join(a, &[cand])
     return true
 }
 

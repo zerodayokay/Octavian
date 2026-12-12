@@ -55,7 +55,7 @@ export AllocTypedArrayCell(
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, spec.elements_kind, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, spec.elements_kind, &closure.NoSlots) else {
         _ = runtime.InternalIn(env)
         return false
     }
@@ -140,7 +140,7 @@ export AllocateTypedArray(
     t.Store(mut *env.vs, proto_slot, proto)
     // 2-5. Create TypedArray cell.
     if !AllocTypedArrayCell(env, t, out_slot, proto_slot, kind) {
-        return word.Exc
+        return runtime.FailSentinel(&*env)
     }
     // 6-7. If length is present, AllocateTypedArrayBuffer.
     if len := length {
@@ -601,7 +601,7 @@ FromIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
             }
             len := u64(array.ArrayLen(env, word.RefIndex(t.Load(&*env.vs, FromList))))
             args := [LenWord(len)]
-            if word.IsSentinel(TypedArrayCreateFromConstructor(env, t, FromCtor, FromOut, args[..])) {
+            if word.IsSentinel(TypedArrayCreateFromConstructor(env, t, FromCtor, FromOut, &args)) {
                 return word.Exc
             }
             for k in 0..len {
@@ -615,7 +615,7 @@ FromIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
                 }
                 if mapping {
                     m_args := [t.Load(&*env.vs, FromVal), LenWord(k)]
-                    t.Store(mut *env.vs, FromVal, runtime.Call(env, runtime.Arg(&*env, fp, 1), runtime.Arg(&*env, fp, 2), m_args[..]))
+                    t.Store(mut *env.vs, FromVal, runtime.Call(env, runtime.Arg(&*env, fp, 1), runtime.Arg(&*env, fp, 2), &m_args))
                     if word.IsSentinel(t.Load(&*env.vs, FromVal)) {
                         return t.Load(&*env.vs, FromVal)
                     }
@@ -646,7 +646,7 @@ FromIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
         }
     }
     args := [LenWord(len)]
-    if word.IsSentinel(TypedArrayCreateFromConstructor(env, t, FromCtor, FromOut, args[..])) {
+    if word.IsSentinel(TypedArrayCreateFromConstructor(env, t, FromCtor, FromOut, &args)) {
         return word.Exc
     }
     for k in 0..len {
@@ -664,7 +664,7 @@ FromIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
         }
         if mapping {
             m_args := [t.Load(&*env.vs, FromVal), LenWord(k)]
-            t.Store(mut *env.vs, FromVal, runtime.Call(env, runtime.Arg(&*env, fp, 1), runtime.Arg(&*env, fp, 2), m_args[..]))
+            t.Store(mut *env.vs, FromVal, runtime.Call(env, runtime.Arg(&*env, fp, 1), runtime.Arg(&*env, fp, 2), &m_args))
             if word.IsSentinel(t.Load(&*env.vs, FromVal)) {
                 return t.Load(&*env.vs, FromVal)
             }
@@ -691,7 +691,7 @@ OfIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps, argc: u32): word.Value {
     len := u64(argc)
     args := [LenWord(len)]
     // 4. Let newObj be ? TypedArrayCreateFromConstructor(C, « 𝔽(len) »).
-    if word.IsSentinel(TypedArrayCreateFromConstructor(env, t, 0, 1, args[..])) {
+    if word.IsSentinel(TypedArrayCreateFromConstructor(env, t, 0, 1, &args)) {
         return word.Exc
     }
     // 5-6. Set each item into newObj[k].

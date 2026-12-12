@@ -175,7 +175,7 @@ Parser.ParseTsImportEquals(mut self, start_pos: u32, wrap_export: bool): ParseRe
         req_atom := try self.out.atoms.Intern("require")
         callee := try self.TsIdentNode(req_atom, rtok.start)
         arg := try self.CurBodyMut().AddNode(AstNode(kind: NodeKind.LiteralStr, flags: 0, pos: rtok.start, a: spec_lit, b: 0))
-        rhs = try self.TsCallNode(callee, [arg][..], rtok.start)
+        rhs = try self.TsCallNode(callee, &[arg], rtok.start)
     } else {
         first_tok := try self.Advance(LexGoal.Div)
         first_atom := try self.CookContextIdentAtom(first_tok, false, false)
@@ -248,7 +248,7 @@ Parser.BuildTsIifeContainer(
     empty_obj := try self.TsEmptyObjNode(pos)
     init_assign := try self.TsAssignNode(target_write, empty_obj, pos)
     arg := try self.TsLogicalOrNode(target_read, init_assign, pos)
-    call := try self.TsCallNode(fn_expr, [arg][..], pos)
+    call := try self.TsCallNode(fn_expr, &[arg], pos)
     return try self.TsSingleDeclNode(false, name_atom, call, pos)
 }
 

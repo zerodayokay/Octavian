@@ -42,7 +42,7 @@ test "layout: a public's address and the calls to it; a missing name reads as in
     Assert(CountCallsTo(insns.Items(), 0x140003000) == 0)
     p := WalkPath(a, insns.Items(), 0x140001000, 0, 0x140001000, 0x140001035).Must()
     uses := [SymbolUse(name: "mk.std.rt.PanicAt", present: true, calls: 1), SymbolUse(name: "GenericAdd", present: false, calls: 0)]
-    txt := FormatLayout(a, 0x140001000, &p, uses[..]).Must()
+    txt := FormatLayout(a, 0x140001000, &p, &uses).Must()
     Assert(txt.Has("fast_path_insns: 5\n"))
     Assert(txt.Has("fast_path_span_bytes: 38\n"))
     Assert(txt.Has("taken_branches: 1\n"))

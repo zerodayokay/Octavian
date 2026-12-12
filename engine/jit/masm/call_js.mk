@@ -151,8 +151,9 @@ export Frame.CallJs(&self, code: mut masm_x64.Asm, c: &JsCall): JsCallSite {
     return site
 }
 
-/// Emits the frame-push slow path s of a `CallJs` out of line: the
-/// `FramePush` shim with the needed `vm_sp` (in rdx at the branch) as argument 1, its sentinel test, and the jump
+/// Emits the frame-push slow path s of a `CallJs` out of line (3.8 row 3, L1-61's runtime function): the
+/// `FramePush` shim with the needed `vm_sp` (in rdx at the branch) as argument 1 under the frame's ABI (SysV moves
+/// it to rsi), its sentinel test, and the jump
 /// back to the sequence's start, which reloads every source. O(1).
 export Frame.EmitJsPushSlow(&self, code: mut masm_x64.Asm, s: &JsPushSlow) {
     _ = self.EmitJsPushSlowRet(code, s)
@@ -166,8 +167,16 @@ export Frame.EmitJsPushSlowRet(&self, code: mut masm_x64.Asm, s: &JsPushSlow): L
         return code.enc.NewLabel()
     }
     code.enc.Bind(s.entry)
+    // Argument 1 is the needed vm_sp, in rdx at the branch: Win64's argument 1 already, SysV's moves to rsi.
+    a1 := self.ShimArg(1) else {
+        code.enc.Refuse(Fault.BadForm)
+        return code.enc.NewLabel()
+    }
+    if a1 != Gpr.Rdx {
+        code.enc.MovRR(Width.W64, a1, Gpr.Rdx)
+    }
     lumen := if self.kind == layout.FrameKindGlint { some(Trunc[i32](layout.GlintLumenOffset)) } else { none }
-    ret := CallShimSeq(code, s.depth, ShimId.FramePush, ShimId.FramePush.Effects(), lumen, some(s.sentinel))
+    ret := CallShimSeq(code, self.abi, s.depth, ShimId.FramePush, ShimId.FramePush.Effects(), lumen, some(s.sentinel))
     code.enc.Jmp(s.retry)
     return ret
 }

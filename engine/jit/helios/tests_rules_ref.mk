@@ -282,7 +282,7 @@ RulesRefLevels(eg: mut Egraph, n: EgraphId, tab: &RulesTable): layout.CompileErr
 
 /// The reference matcher of ir.rules, an `EgraphMatcher`.
 RulesRefMatch(eg: mut Egraph, n: EgraphId): layout.CompileError!void {
-    try RulesRefMatchIn(eg, n, RulesRules[..], RulesFires[..], RulesTerms[..], RulesExprs[..])
+    try RulesRefMatchIn(eg, n, &RulesRules, &RulesFires, &RulesTerms, &RulesExprs)
 }
 
 // Tries rule `ri` on node `n`; false once `n` takes no more rewrites.

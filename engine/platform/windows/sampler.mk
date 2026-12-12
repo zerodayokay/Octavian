@@ -355,7 +355,7 @@ export GetSampleThreadContext(handle: u64): ThreadContextSnap {
     }
     empty_bounds := TaskStackBounds.Empty()
     var empty_dst: [0]u8 = []
-    return WinSampleCaptureOp(handle, false, &empty_bounds, mut empty_dst[..]).ctx
+    return WinSampleCaptureOp(handle, false, &empty_bounds, mut empty_dst).ctx
 }
 
 /// Atomically performs the suspended sample capture:

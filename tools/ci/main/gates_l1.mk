@@ -129,7 +129,7 @@ CheckG2Configs(a: &Arena into findings, recs: []List[str], tier: str, configs: [
 
 /// G2 (07 G2; 17 4.1): every L1 configuration ran every corpus of `tier` against `ray-fallback`, and none mismatched.
 CheckG2(a: &Arena into findings, recs: []List[str], tier: str, findings: mut List[CiFinding]): OutOfMemory!void {
-    try CheckG2Configs(a, recs, tier, G2Configs[..], findings)
+    try CheckG2Configs(a, recs, tier, &G2Configs, findings)
 }
 
 /// G3 (07 G3; 14 G3): each L1 verifier's enabled-check counter is above 0 in the run.

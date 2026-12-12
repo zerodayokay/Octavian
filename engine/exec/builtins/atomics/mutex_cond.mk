@@ -207,7 +207,7 @@ export CreateUnlockTokenWithSeq(env: mut runtime.Env, t: &runtime.Temps, mutex_s
     }
     rec := env.ss.GetShape(sid)
     var h2 := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h2, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h2, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else {
         return runtime.InternalIn(env)
     }
     mval := t.Load(&*env.vs, mutex_slot)
@@ -712,7 +712,7 @@ CondWaitForIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
         if runtime.TermPending(&*env) {
             return word.Term
         }
-        res := runtime.CallFunction(env, t.Load(&*env.vs, WfPred), word.Undefined, no_args[..])
+        res := runtime.CallFunction(env, t.Load(&*env.vs, WfPred), word.Undefined, &no_args)
         if word.IsSentinel(res) {
             return res
         }
@@ -748,7 +748,7 @@ CondWaitForIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
         }
         if !notified {
             // Re-check predicate once after timeout before returning false.
-            res2 := runtime.CallFunction(env, t.Load(&*env.vs, WfPred), word.Undefined, no_args[..])
+            res2 := runtime.CallFunction(env, t.Load(&*env.vs, WfPred), word.Undefined, &no_args)
             if word.IsSentinel(res2) {
                 return res2
             }
@@ -858,7 +858,7 @@ export InstallMutexAndCondition(
         return
     }
     // Slots: 0=atomics, 1=ctor, 2=proto, 3=tmp
-    t := runtime.ReserveTopWith(env, [atomics_obj, word.Undefined, word.Undefined, word.Undefined][..]) else {
+    t := runtime.ReserveTopWith(env, &[atomics_obj, word.Undefined, word.Undefined, word.Undefined]) else {
         fail OutOfMemory
     }
     defer runtime.Release(env, t)

@@ -80,7 +80,7 @@ InterpEnvOnHeap(input: []u8, a: &Arena, s: mut string.StrHeap, henv: &string.Hea
         fail vm.Unsupported
     }
     var no_fns: [0]runtime.NativeFn = []
-    natives := try runtime.RegisterNatives(mut ct, no_fns[..])
+    natives := try runtime.RegisterNatives(mut ct, &no_fns)
     var out := List[u8].New(a)
     var trem := halo.TrustedRemembered.New(a)
     defer trem.Close()
@@ -136,7 +136,7 @@ NewPlainObj(env: mut runtime.Env, proto: u64): string.HeapError!u32 {
     sid := try env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(cell.InstanceOrdinary, proto, 4, 0, env.realm.Subspace(), 0))
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..])
+    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots)
     return o.idx
 }
 
@@ -190,13 +190,13 @@ test "icinterp InterpretSite handles empty, megamorphic, valid hit, miss, and X7
         get_ops: [2]word.Value = [obj, sx]
 
         // Empty site -> Miss.
-        r0 := InterpretSite(env, &tbl_get, &head, get_ops[..])
+        r0 := InterpretSite(env, &tbl_get, &head, &get_ops)
         ck.That(r0.status == InterpretStatus.Miss && r0.hops == 0)
 
         // Attach GetNamed stub and interpret it.
         att := attach.AttachGetNamed(a, &*env, &tbl_get, &head, obj, ax)
         ck.That(att.kind == attach.AttachOutcomeKind.Attached)
-        r1 := InterpretSite(env, &tbl_get, &head, get_ops[..])
+        r1 := InterpretSite(env, &tbl_get, &head, &get_ops)
         ck.That(r1.status == InterpretStatus.Hit && r1.value == word.BoxInt32(77) && r1.stub_index == att.stub_index && r1.hops == 1)
 
         // X7 verification passes for GetNamed, fails for SetNamed or out-of-range case_id.
@@ -210,12 +210,12 @@ test "icinterp InterpretSite handles empty, megamorphic, valid hit, miss, and X7
 
         // Different shape misses without panicking.
         miss_ops: [2]word.Value = [other, sx]
-        r2 := InterpretSite(env, &tbl_get, &head, miss_ops[..])
+        r2 := InterpretSite(env, &tbl_get, &head, &miss_ops)
         ck.That(r2.status == InterpretStatus.Miss && r2.hops == 1)
 
         // Megamorphic head reports Megamorphic.
         _ = tbl_get.Replace(&head, ic.LoadHead(&head), ic.MegamorphicStub)
-        r3 := InterpretSite(env, &tbl_get, &head, get_ops[..])
+        r3 := InterpretSite(env, &tbl_get, &head, &get_ops)
         ck.That(r3.status == InterpretStatus.Megamorphic)
     }).Must()
     Assert(ok)

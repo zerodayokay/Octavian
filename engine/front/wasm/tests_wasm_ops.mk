@@ -320,13 +320,13 @@ test "control/global/memory/start/element negative and boundary checks" (sys: &S
     // 1. Duplicate else rejected
     dup_else: [7]u8 = [OpI32Const, 0x01, OpIf, 0x40, OpElse, OpElse, OpEnd]
     var c_de := BinBuf.New(a)
-    c_de.Bytes(dup_else[..])
+    c_de.Bytes(&dup_else)
     c_de.B(OpEnd)
-    Assert(IsValidateError(ExpectInvalid(alloc, BuildSingleFuncModule(a, p_none[..], p_none[..], loc0[..], c_de.out.Items()))))
+    Assert(IsValidateError(ExpectInvalid(alloc, BuildSingleFuncModule(a, &p_none, &p_none, &loc0, c_de.out.Items()))))
 
     // 2. Trailing byte after function's closing end rejected
     trail_end: [2]u8 = [OpEnd, OpNop]
-    Assert(IsDecodeError(ExpectInvalid(alloc, BuildSingleFuncModule(a, p_none[..], p_none[..], loc0[..], trail_end[..]))))
+    Assert(IsDecodeError(ExpectInvalid(alloc, BuildSingleFuncModule(a, &p_none, &p_none, &loc0, &trail_end))))
 
     // 3. memory.size with non-zero reserved byte (0x01) rejected in Core 2.0
     var bad_ms := BinBuf.New(a)

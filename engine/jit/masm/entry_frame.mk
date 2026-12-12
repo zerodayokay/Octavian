@@ -12,7 +12,8 @@ export struct EntryUnwind {
     export stack_bytes: int
     /// Offset just after the instruction subtracting the fixed allocation.
     export allocation: int
-    /// Ends of the eight GPR saves, in layout order rbx, rbp, rdi, rsi, r12 through r15.
+    /// Ends of the GPR saves, in layout order rbx, rbp, rdi, rsi, r12 through r15. Zero for a register the
+    /// ABI does not save (rdi and rsi under SysV, whose record holds only rbx, rbp and r12 through r15).
     export gpr: [8]int
     /// Ends of the ten XMM saves, in layout order xmm6 through xmm15.
     export xmm: [10]int
@@ -30,6 +31,12 @@ export Frame.EntryRoute(code: mut masm_x64.Asm, win64: bool) {
 /// Emits the Win64 entry route and returns the operation offsets for its unwind record.
 export Frame.EntryRouteWin64Unwind(code: mut masm_x64.Asm): EntryUnwind {
     return EntryRouteUnwind(code, true, true)
+}
+
+/// Emits the SysV entry route and returns the operation offsets for its `.eh_frame` FDE.
+/// SysV has no callee-saved XMM, so the one route serves both the full (Helios) and GPR-only (Glint) slots.
+export Frame.EntryRouteSysVUnwind(code: mut masm_x64.Asm): EntryUnwind {
+    return EntryRouteUnwind(code, false, false)
 }
 
 /// Emits the lightweight GPR-only Win64 entry route for targets that do not clobber `xmm6..xmm15` (such as Glint),
@@ -135,13 +142,14 @@ EntryGprs(e: mut masm_x64.Enc, win64: bool, base: int, restore: bool, start: int
             EntryGpr(e, base + layout.EntryWin64R15, Gpr.R15, restore) - start,
         ]
     }
-    _ = EntryGpr(e, base + layout.EntrySysVRbx, Gpr.Rbx, restore)
-    _ = EntryGpr(e, base + layout.EntrySysVRbp, Gpr.Rbp, restore)
-    _ = EntryGpr(e, base + layout.EntrySysVR12, Gpr.R12, restore)
-    _ = EntryGpr(e, base + layout.EntrySysVR13, Gpr.R13, restore)
-    _ = EntryGpr(e, base + layout.EntrySysVR14, Gpr.R14, restore)
-    _ = EntryGpr(e, base + layout.EntrySysVR15, Gpr.R15, restore)
-    return [0; 8]
+    rbx := EntryGpr(e, base + layout.EntrySysVRbx, Gpr.Rbx, restore) - start
+    rbp := EntryGpr(e, base + layout.EntrySysVRbp, Gpr.Rbp, restore) - start
+    r12 := EntryGpr(e, base + layout.EntrySysVR12, Gpr.R12, restore) - start
+    r13 := EntryGpr(e, base + layout.EntrySysVR13, Gpr.R13, restore) - start
+    r14 := EntryGpr(e, base + layout.EntrySysVR14, Gpr.R14, restore) - start
+    r15 := EntryGpr(e, base + layout.EntrySysVR15, Gpr.R15, restore) - start
+    // rdi and rsi are caller-saved under SysV and have no record slot.
+    return [rbx, rbp, 0, 0, r12, r13, r14, r15]
 }
 
 EntryGpr(e: mut masm_x64.Enc, offset: int, r: Gpr, restore: bool): int {

@@ -27,7 +27,7 @@ test "HX20 default J44: closure map binds the final Validate and three prologue 
     var build := try SmapBuild.New(a)
     for pc in pcs {
         Assert(pc > 0 && pc < bytes.Len())
-        try build.Add(a, Trunc[u32](pc), empty[..])
+        try build.Add(a, Trunc[u32](pc), &empty)
     }
     Assert(build.Count() == 4 && build.MapCount() == 1)
     words := try build.Finish(a)
@@ -51,7 +51,7 @@ test "HX20 default J44: closure map binds the final Validate and three prologue 
                 Assert(calls < 4 && r.arg == ids[calls].Slot())
                 pc := r.at + 4
                 Assert(int(pc) == pcs[calls] && bytes[int(pc) - 6] == 0xFF && bytes[int(pc) - 5] == 0x15)
-                Assert(IselTHas(&maps, pc, [i64(layout.HeliosClosure)][..], [true][..]))
+                Assert(IselTHas(&maps, pc, &[i64(layout.HeliosClosure)], &[true]))
                 Assert(maps.Lookup(pc - 1).IsNone() && maps.Lookup(pc + 1).IsNone())
                 calls += 1
             }

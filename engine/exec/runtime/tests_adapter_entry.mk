@@ -49,17 +49,17 @@ AdpRuntimeTest(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
         return
     }
     one := [word.BoxInt32(45)]
-    ck.That(Call(env, g, word.Null, one[..]) == one[0] && SameTop(env, top))
+    ck.That(Call(env, g, word.Null, &one) == one[0] && SameTop(env, top))
     // Test-only table values. Ray still dispatches by kind after the address changes.
     ck.That(env.code.PatchAdapters(0x1000, 0x2000) > 0)
-    ck.That(Call(env, g, word.Null, one[..]) == one[0] && SameTop(env, top))
+    ck.That(Call(env, g, word.Null, &one) == one[0] && SameTop(env, top))
 
     env.ray = some(RayEntry(step: AdpRayTerminal, frame: NoFrameLoop, run_env: none))
     // A prologue poll can observe a tier install after the caller selected EnterRay.
     ck.That(env.code.UpdateFunctionTier(TestRayIndex, trusted.CodeKindFnGlint, 0x3000, 0))
     env.s.agent_cx.lumen_pc = 9
     for v in [one[0], word.True, word.False] {
-        fp := AdpPushTest(env, g, TestRayIndex, 2, 1, [v][..])
+        fp := AdpPushTest(env, g, TestRayIndex, 2, 1, &[v])
         out := AdapterRunRay(env, fp)
         want := if v == word.True { word.Exc } else if v == word.False { word.Term } else { v }
         ck.That(out == want && SameTop(env, top))
@@ -70,7 +70,7 @@ AdpRuntimeTest(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
 
     for i in [u32(0), 2, 3] {
         builtin := Builtin(env, i, false)
-        fp := AdpPushTest(env, builtin, env.natives.Index(i), 0, 0, one[..])
+        fp := AdpPushTest(env, builtin, env.natives.Index(i), 0, 0, &one)
         pushed := TopOf(env)
         res := AdapterCallNative(env, fp)
         ck.That(if i == 3 { ThrewTypeError(env, res) } else { res == if i == 0 { word.Null } else { one[0] } })
@@ -81,7 +81,7 @@ AdpRuntimeTest(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
 
     // Missing Ray is an exception and releases the depth count owned by the Ray adapter.
     env.ray = none
-    fp := AdpPushTest(env, g, TestRayIndex, 2, 1, one[..])
+    fp := AdpPushTest(env, g, TestRayIndex, 2, 1, &one)
     ck.That(AdapterRunRay(env, fp) == word.Exc && IsInternal(env.s.agent_cx.pending) && SameTop(env, top))
 }
 
@@ -100,27 +100,27 @@ AdpRefusalTest(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
     env.s.agent_cx.lumen_fp = marker
     under := TopOf(env)
     one := [word.BoxInt32(45)]
-    fp := AdpPushTest(env, g, TestRayIndex, 2, 1, one[..])
+    fp := AdpPushTest(env, g, TestRayIndex, 2, 1, &one)
     ck.That(AdapterRunRay(env, fp) == one[0] && SameTop(env, under))
     ck.That(env.s.agent_cx.lumen_fp == marker && env.vs.ReadFrameCell(marker, stack.CellReturnState) == record_addr)
 
     // A native callback can enter ordinary Ray while its generated caller's frame remains args-only.
     builtin := Builtin(env, 10, false) // NativeTemps calls its second argument.
     env.ray = some(RayEntry(step: AdpRayTerminal, frame: NoFrameLoop, run_env: none))
-    nested := AdpPushTest(env, builtin, env.natives.Index(10), 0, 0, [one[0], g][..])
+    nested := AdpPushTest(env, builtin, env.natives.Index(10), 0, 0, &[one[0], g])
     pushed := TopOf(env)
     ck.That(AdapterCallNative(env, nested) == one[0] && SameTop(env, pushed) && env.s.agent_cx.lumen_fp == nested)
     ck.That(stack.IsArgsOnlyCell(env.vs.ReadFrameCell(nested, stack.CellCodeRecord)))
     _ = PopFrame(mut *env.s.agent_cx, &*env.vs, nested)
     ck.That(SameTop(env, under) && env.s.agent_cx.lumen_fp == marker)
 
-    fp2 := AdpPushTest(env, g, TestRayIndex, 2, 1, one[..])
+    fp2 := AdpPushTest(env, g, TestRayIndex, 2, 1, &one)
     // The Lumen layout is sound but its reservation is short. Ray's refusal releases its own frame and depth.
     env.s.agent_cx.vm_sp -= stack.VmStackCellBytes
     ck.That(AdapterRunRay(env, fp2) == word.Exc && IsInternal(env.s.agent_cx.pending) && SameTop(env, under))
     ck.That(env.s.agent_cx.lumen_fp == marker)
 
-    fp3 := AdpPushTest(env, g, TestRayIndex, 2, 1, one[..])
+    fp3 := AdpPushTest(env, g, TestRayIndex, 2, 1, &one)
     env.vs.WriteFrameCell(fp3, stack.CellCodeRecord, stack.FrameTagNativeMarker | stack.FrameTagArgsOnly)
     end := env.s.agent_cx.vm_sp
     ck.That(AdapterRunRay(env, fp3) == word.Exc && IsInternal(env.s.agent_cx.pending))
@@ -129,7 +129,7 @@ AdpRefusalTest(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
     // Generated callers restore the VM top after the adapter returns, including when the header is refused.
     env.s.agent_cx.vm_sp = under.sp
     env.s.agent_cx.lumen_fp = marker
-    fp4 := AdpPushTest(env, builtin, env.natives.Index(1), 0, 0, one[..])
+    fp4 := AdpPushTest(env, builtin, env.natives.Index(1), 0, 0, &one)
     live := TopOf(env)
     ck.That(AdapterCallNative(env, fp4) == word.Exc && IsInternal(env.s.agent_cx.pending) && SameTop(env, live))
     env.vs.WriteFrameCell(fp4, stack.CellCodeRecord, stack.EncodeLumenCodeCell(env.natives.Index(10), true))

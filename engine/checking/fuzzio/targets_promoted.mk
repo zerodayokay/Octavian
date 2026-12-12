@@ -133,12 +133,12 @@ BodySweeper(hits: mut targets.CovHits, data: []u8) {
 BodyJson(hits: mut targets.CovHits, data: []u8) {
     hits.Hit(0x1020)
     var scratch: [65536]u8 = [0; 65536]
-    fh := mem.FixedHeap.New(mut scratch[..])
+    fh := mem.FixedHeap.New(mut scratch)
     var a := Arena.NewIn(fh.Alloc()) else { return }
     defer a.Free()
     match str.From(data) {
         ok(js_str) {
-            match json.Parse(&a, js_str) {
+            match json.ParseDom(&a, js_str) {
                 ok(val) {
                     hits.Hit(0x1021)
                     match val {
@@ -222,7 +222,7 @@ BodyIc(hits: mut targets.CovHits, data: []u8) {
         op_count := ops_buf[2] & 3
         params[0] = u64(ops_buf[4]) | (u64(ops_buf[5]) << 8)
         params[1] = u64(ops_buf[6]) | (u64(ops_buf[7]) << 8)
-        match tbl.Append(&head, case_id, op_count, ops_buf[0..int(op_count)], params[..], 4) {
+        match tbl.Append(&head, case_id, op_count, ops_buf[0..int(op_count)], &params, 4) {
             ok(idx) {
                 hits.Hit(0x1051)
                 rec := tbl.Record(idx)
@@ -236,7 +236,7 @@ BodyIc(hits: mut targets.CovHits, data: []u8) {
 BodyLumenImage(hits: mut targets.CovHits, data: []u8) {
     hits.Hit(0x1060)
     var scratch: [65536]u8 = [0; 65536]
-    fh := mem.FixedHeap.New(mut scratch[..])
+    fh := mem.FixedHeap.New(mut scratch)
     var a := Arena.NewIn(fh.Alloc()) else { return }
     defer a.Free()
     if info := lumen.ImageFunction(data) {
@@ -313,7 +313,7 @@ BodyFold(hits: mut targets.CovHits, data: []u8) {
 /// Never panics on arbitrary truncated, corrupted, cyclic, or oversized bytes (G1).
 export FuzzHeapImage(data: []u8) {
     var scratch: [131072]u8 = [0; 131072]
-    fh := mem.FixedHeap.New(mut scratch[..])
+    fh := mem.FixedHeap.New(mut scratch)
     var a := Arena.NewIn(fh.Alloc()) else { return }
     defer a.Free()
 
@@ -346,7 +346,7 @@ BodyHeapImage(hits: mut targets.CovHits, data: []u8) {
 /// and TypeScript modes plus all lexical goals (`Div`, `RegExp`, `TemplateTail`, `HashbangOrRegExp`).
 export FuzzPrismLex(data: []u8) {
     var scratch: [65536]u8 = [0; 65536]
-    fh := mem.FixedHeap.New(mut scratch[..])
+    fh := mem.FixedHeap.New(mut scratch)
     var a := Arena.NewIn(fh.Alloc()) else { return }
     defer a.Free()
 
@@ -396,7 +396,7 @@ export FuzzLumenDecode(data: []u8) {
         steps += 1
     }
     var scratch: [65536]u8 = [0; 65536]
-    fh := mem.FixedHeap.New(mut scratch[..])
+    fh := mem.FixedHeap.New(mut scratch)
     var a := Arena.NewIn(fh.Alloc()) else { return }
     defer a.Free()
     _ = lumen.ImageFunction(data)
@@ -449,7 +449,7 @@ BodyTemporal(hits: mut targets.CovHits, data: []u8) {
 /// `ToUpperWtf8Bytes`), codepoint canonicalization, ID_Start/ID_Continue, and property lookup tables.
 export FuzzUnicodeCase(data: []u8) {
     var scratch: [65536]u8 = [0; 65536]
-    fh := mem.FixedHeap.New(mut scratch[..])
+    fh := mem.FixedHeap.New(mut scratch)
     var a := Arena.NewIn(fh.Alloc()) else { return }
     defer a.Free()
 
@@ -518,7 +518,7 @@ export FuzzReprlWire(data: []u8) {
     _ = HashScriptBytes(data)
 
     var scratch: [65536]u8 = [0; 65536]
-    fh := mem.FixedHeap.New(mut scratch[..])
+    fh := mem.FixedHeap.New(mut scratch)
     var a := Arena.NewIn(fh.Alloc()) else { return }
     defer a.Free()
 
@@ -624,7 +624,7 @@ BodyUriBase64(hits: mut targets.CovHits, data: []u8) {
 /// `prism.ts.ModifierOf`, `AffectsRunTime`, and `JsxOptions`.
 export FuzzTsTokens(data: []u8) {
     var scratch: [65536]u8 = [0; 65536]
-    fh := mem.FixedHeap.New(mut scratch[..])
+    fh := mem.FixedHeap.New(mut scratch)
     var a := Arena.NewIn(fh.Alloc()) else { return }
     defer a.Free()
 
@@ -667,7 +667,7 @@ BodyTsTokens(hits: mut targets.CovHits, data: []u8) {
 /// `MinInstructionWidth`, `FunctionKindFromU8`/`FunctionKindBit`, and `ReadImage`/`WriteImage` (G1 panic-free).
 export FuzzRayBytecode(data: []u8) {
     var scratch: [65536]u8 = [0; 65536]
-    fh := mem.FixedHeap.New(mut scratch[..])
+    fh := mem.FixedHeap.New(mut scratch)
     var a := Arena.NewIn(fh.Alloc()) else { return }
     defer a.Free()
 

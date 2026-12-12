@@ -150,7 +150,7 @@ DivideCells(h: mut elements.ObjectHeap, scratch: &Arena, x: u32, y: u32, rem: bo
     if lx < ly {
         // |x| < |y|: the quotient is 0 and the remainder is x.
         if !rem {
-            return try NewBigInt(h, false, NoLimbs[..])
+            return try NewBigInt(h, false, &NoLimbs)
         }
         xs := try f.Slice[u64](lx)
         try LoadOperand(&cl, x, nx, xs)

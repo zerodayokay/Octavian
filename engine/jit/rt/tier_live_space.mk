@@ -9,6 +9,11 @@ import oct_platform.vm
 import masm_x64
 import std.atomic
 
+// The stub pages that carry one Linux `.eh_frame` table each: the four ready pages (Ray adapter, entry route, native
+// adapter, GPR entry route) and the two per-region stub pages (Ray and native adapters).
+const LiveReadyStubPages: int = 4
+const LiveRegionStubPages: int = 2
+
 LiveTierState.EnsureReady(mut self, table: mut trusted.CodeTable): layout.CompileError!void {
     if self.closed {
         fail layout.CompileError.Internal()
@@ -19,9 +24,10 @@ LiveTierState.EnsureReady(mut self, table: mut trusted.CodeTable): layout.Compil
     try self.InitReady(table)
 }
 
-// Writes fresh code into `chunk` at `page_off` through lock-free `CodeSpace.SplitChunk` ->
-// `CodeChunkSlice.WriteFreshCode` -> `CodeChunkSlice.Finish()`, then registers Win64 unwind ONLY AFTER
-// `Finish()` and BEFORE `CodeMap` publication.
+// Writes fresh code into `chunk` at `page_off` through `O10`'s lock-free `CodeSpace.SplitChunk` ->
+// `CodeChunkSlice.WriteFreshCode` -> `CodeChunkSlice.Finish()`, then registers the OS unwind data (Win64
+// `.pdata` rows or a Linux `.eh_frame` table) ONLY AFTER `Finish()` and BEFORE `CodeMap` publication
+// (`O10` [B-1]/[B-2]).
 LiveTierState.WriteChunkLockFree(
     &self,
     chunk: vm.Chunk,
@@ -33,7 +39,7 @@ LiveTierState.WriteChunkLockFree(
     unwind_bytes: int,
 ): layout.CompileError!void {
     sp := self.Space() else { fail layout.CompileError.Internal() }
-    var slice := sp.inst.space.SplitChunk(chunk) else err {
+    var slice := sp.Inst().space.SplitChunk(chunk) else err {
         fail InstSpaceError(err)
     }
     _ = slice.WriteFreshCode(page_off, staging, lead, code_len) else err {
@@ -42,14 +48,10 @@ LiveTierState.WriteChunkLockFree(
     }
     slice.Finish()
     if unwind_bytes > 0 {
-        var g := sp.inst.space.Lock()
+        var g := sp.Inst().space.Lock()
         g.RegisterUnwind(chunk, page_off + unwind_off, unwind_bytes) else err {
             g.Unlock()
-            fail match err {
-                vm.Unsupported { layout.CompileError(kind: layout.CompileErrorKind.Unsupported) }
-                vm.RangeError | vm.Misaligned { layout.CompileError.Verify() }
-                _ { layout.CompileError.Internal() }
-            }
+            fail UnwRegisterError(err)
         }
         g.Unlock()
     }
@@ -80,7 +82,7 @@ LiveTierState.RegionNativeStart(&self, region_base: u64): u64 {
 }
 
 LiveTierState.InitReady(mut self, table: mut trusted.CodeTable): layout.CompileError!void {
-    if Target.os != Os.Windows || Target.arch != Arch.X64 {
+    if !IsJsJitSupported() {
         fail helios_ir.UnsupportedError()
     }
     try ReserveOptSpace(mut self.spaces, self.alloc)
@@ -101,18 +103,24 @@ LiveTierState.InitReady(mut self, table: mut trusted.CodeTable): layout.CompileE
     }
     _ = self.region_stubs.Pop()
 
-    shims := try BuildLiveTierShimTable()
-    var inst := CodeInstaller.NewFresh(self.alloc, vm.MaxCodeRegions) else err {
-        fail InstSpaceError(err)
-    }
-    onerr inst.Release()
-    try inst.SetShims(shims[..])
+    // install through the process's shared installer when the engine named one, else an own installer.
+    var hold := try LiveInstHold.Acquire(self.shared_code)
+    onerr hold.Release()
+    ir := hold.Inst()
     var cc := ClusterCode.New(self.alloc, self.cfg.cluster_id) else {
         fail layout.CompileError(kind: layout.CompileErrorKind.Limit)
     }
-    onerr cc.Release()
+    // [B-1]: a setup through the shared installer that fails after `TakeFreshBundleChunk` or `PublishRanges`
+    // withdraws its ranges from the shared code map and gives back its chunks holding no unwind rows before the
+    // context goes, instead of leaving siblings a published range into a released context.
+    onerr {
+        if hold.Shared() {
+            hold.Inst().WithdrawClusterCode(&cc)
+        }
+        cc.Release()
+    }
 
-    live_adp := try StageLiveAdapterStubs(self.a)
+    live_adp := try StageLiveAdapterStubs(self.a, HostJsAbi())
     adp := &live_adp.first
     page := Cast[int](vm.PageBytes)
     staging := self.a.Slice[u8](4 * page) else {
@@ -142,10 +150,12 @@ LiveTierState.InitReady(mut self, table: mut trusted.CodeTable): layout.CompileE
     //   page 1: EntryRoute (full Win64 XMM, for Helios)
     //   page 2: EnterNative (for Glint CallJs -> builtins)
     //   page 3: EntryRouteGprOnly (lightweight GPR-only, omitting 320B XMM save/restore for Glint & OSR)
+    // On Linux each page's prefix holds its own `.eh_frame` table in place of the Win64 template and rows, and
+    // pages 1 and 3 hold the one SysV route.
     cc.st.chunks.Reserve(self.alloc, 1) else {
         fail layout.CompileError(kind: layout.CompileErrorKind.Limit)
     }
-    chunk := try cc.TakeFreshBundleChunk(&inst)
+    chunk := try cc.TakeFreshBundleChunk(ir)
     prefix := FirstUnwindPrefixBytes
     base := chunk.Base()
     region := chunk.RegionChunk().Base()
@@ -165,7 +175,7 @@ LiveTierState.InitReady(mut self, table: mut trusted.CodeTable): layout.CompileE
     ray_bytes := mut staging[prefix..prefix + adp.ray.end]
     ray_bytes.CopyFrom(a_img.code[..adp.ray.end])
     reach := masm_x64.Reach(chunk: region, chunk_len: Trunc[u64](vm.CodeRegionBytes), far: false)
-    try masm_x64.Relocate(ray_bytes, ray_start, a_img.relocs[..5], ray_targets[..], &reach)
+    try masm_x64.Relocate(ray_bytes, ray_start, a_img.relocs[..5], &ray_targets, &reach)
 
     var native_targets: [5]u64 = [0; 5]
     native_targets[0] = u64(native_resv.Index())
@@ -175,46 +185,38 @@ LiveTierState.InitReady(mut self, table: mut trusted.CodeTable): layout.CompileE
     native_len := live_adp.native.end
     native_bytes := mut staging[2 * page + prefix..2 * page + prefix + native_len]
     native_bytes.CopyFrom(live_adp.native_bytes)
-    try masm_x64.Relocate(native_bytes, native_start, live_adp.native_relocs[..5], native_targets[..], &reach)
+    try masm_x64.Relocate(native_bytes, native_start, live_adp.native_relocs[..5], &native_targets, &reach)
 
     entry_len := adp.entry_end - adp.entry_start
     (mut staging[page + prefix..page + prefix + entry_len]).CopyFrom(a_img.code[adp.entry_start..adp.entry_end])
     gpr_len := live_adp.gpr_entry_bytes.Len()
     (mut staging[3 * page + prefix..3 * page + prefix + gpr_len]).CopyFrom(live_adp.gpr_entry_bytes)
 
-    (frame: ray_unwind, row: ray_cold) := FirstUnwindChainedFrame(region_len, Trunc[u32](ray_start -% region),
-        adp.ray.end, adp.ray.primary, adp.ray.cold) else {
-        fail layout.CompileError.Verify()
-    }
-    entry_unwind := FirstUnwindEntry(region_len, Trunc[u32](entry_start -% region),
-        entry_len, adp.entry) else {
-        fail layout.CompileError.Verify()
-    }
-    (frame: native_unwind, row: native_cold) := FirstUnwindChainedFrame(region_len, Trunc[u32](native_start -% region),
-        native_len, live_adp.native.primary, live_adp.native.cold) else {
-        fail layout.CompileError.Verify()
-    }
-    gpr_unwind := FirstUnwindEntryGprOnly(region_len, Trunc[u32](gpr_start -% region),
-        gpr_len, live_adp.gpr_entry) else {
-        fail layout.CompileError.Verify()
-    }
-
-    (mut staging[..prefix]).CopyFrom(ray_unwind.prefix[..])
-    (mut staging[page..page + prefix]).CopyFrom(entry_unwind.prefix[..])
-    (mut staging[2 * page..2 * page + prefix]).CopyFrom(native_unwind.prefix[..])
-    (mut staging[3 * page..3 * page + prefix]).CopyFrom(gpr_unwind.prefix[..])
-
     n := UnwRuntimeFunctionBytes
     rows_at := page - 6 * n
-    (mut staging[rows_at..rows_at + n]).CopyFrom(ray_unwind.prefix[..n])
-    (mut staging[rows_at + n..rows_at + 2 * n]).CopyFrom(ray_cold[..])
-    (mut staging[rows_at + 2 * n..rows_at + 3 * n]).CopyFrom(entry_unwind.prefix[..n])
-    (mut staging[rows_at + 3 * n..rows_at + 4 * n]).CopyFrom(native_unwind.prefix[..n])
-    (mut staging[rows_at + 4 * n..rows_at + 5 * n]).CopyFrom(native_cold[..])
-    (mut staging[rows_at + 5 * n..rows_at + 6 * n]).CopyFrom(gpr_unwind.prefix[..n])
+    var eh_lens: [LiveReadyStubPages]int = [0; LiveReadyStubPages]
+    if Target.os == Os.Windows {
+        try StageReadyWin64Unwind(staging, region_len, region, &live_adp, rows_at, ray_start, entry_start,
+            native_start, gpr_start)
+    } else {
+        eh_lens[0] = EhWriteFrameTable(mut staging[..prefix], ray_start, adp.ray.end, adp.ray.primary) else {
+            fail layout.CompileError.Verify()
+        }
+        eh_lens[1] = EhWriteEntryTable(mut staging[page..page + prefix], entry_start, entry_len, adp.entry) else {
+            fail layout.CompileError.Verify()
+        }
+        eh_lens[2] = EhWriteFrameTable(mut staging[2 * page..2 * page + prefix], native_start, native_len,
+            live_adp.native.primary) else {
+            fail layout.CompileError.Verify()
+        }
+        eh_lens[3] = EhWriteEntryTable(mut staging[3 * page..3 * page + prefix], gpr_start, gpr_len,
+            live_adp.gpr_entry) else {
+            fail layout.CompileError.Verify()
+        }
+    }
 
-    // Emit via lock-free SplitChunk -> WriteFreshCode -> Finish -> RegisterUnwind.
-    var slice := inst.space.SplitChunk(chunk) else err {
+    // O10 [B-1]/[B-2]: emit via lock-free SplitChunk -> WriteFreshCode -> Finish -> RegisterUnwind.
+    var slice := ir.space.SplitChunk(chunk) else err {
         fail InstSpaceError(err)
     }
     _ = slice.WriteFreshCode(0, staging[..page], prefix, adp.ray.end) else err {
@@ -235,13 +237,18 @@ LiveTierState.InitReady(mut self, table: mut trusted.CodeTable): layout.CompileE
     }
     slice.Finish()
 
-    var g := inst.space.Lock()
-    g.RegisterUnwind(chunk, rows_at, 6 * n) else err {
-        g.Unlock()
-        fail match err {
-            vm.Unsupported { layout.CompileError(kind: layout.CompileErrorKind.Unsupported) }
-            vm.RangeError | vm.Misaligned { layout.CompileError.Verify() }
-            _ { layout.CompileError.Internal() }
+    var g := ir.space.Lock()
+    if Target.os == Os.Windows {
+        g.RegisterUnwind(chunk, rows_at, 6 * n) else err {
+            g.Unlock()
+            fail UnwRegisterError(err)
+        }
+    } else {
+        for k in 0..eh_lens.Len() {
+            g.RegisterUnwind(chunk, k * page, eh_lens[k]) else err {
+                g.Unlock()
+                fail UnwRegisterError(err)
+            }
         }
     }
     g.Unlock()
@@ -270,7 +277,7 @@ LiveTierState.InitReady(mut self, table: mut trusted.CodeTable): layout.CompileE
     self.native_range = vm.CodeRange(start: native_start, end: native_start +% Trunc[u64](native_len), code_index: native_resv.Index(), cluster_id: self.cfg.cluster_id)
     self.entry_gpr_range = vm.CodeRange(start: gpr_start, end: gpr_start +% Trunc[u64](gpr_len), code_index: gpr_resv.Index(), cluster_id: self.cfg.cluster_id)
     ranges := [self.ray_range, self.entry_range, self.native_range, self.entry_gpr_range]
-    inst.PublishRanges(ranges[..]) else err {
+    ir.PublishRanges(&ranges) else err {
         _ = table.FreeEntry(ray_resv.Index())
         _ = table.FreeEntry(native_resv.Index())
         _ = table.FreeEntry(entry_resv.Index())
@@ -289,12 +296,10 @@ LiveTierState.InitReady(mut self, table: mut trusted.CodeTable): layout.CompileE
         fail layout.CompileError(kind: layout.CompileErrorKind.Limit)
     }
 
-    var opt_sp: ?LiveCodeSpace = some(LiveCodeSpace(inst: inst, cc: cc))
+    var opt_sp: ?LiveCodeSpace = some(LiveCodeSpace(hold: hold, cc: cc))
     self.spaces.Push(self.alloc, opt_sp) else {
         if s2 := opt_sp {
-            LiveCodeSpace(inst: i2, cc: c2) := s2
-            c2.Release()
-            i2.Release()
+            s2.Discard()
         }
         fail layout.CompileError(kind: layout.CompileErrorKind.Limit)
     }
@@ -317,6 +322,55 @@ LiveTierState.InitReady(mut self, table: mut trusted.CodeTable): layout.CompileE
     EtwEmitMethodEvent(self.etw_sink, self.etw_ctx, EtwMethodEventKind.Load, self.entry_gpr_range.start, Trunc[u32](self.entry_gpr_range.end -% self.entry_gpr_range.start), self.entry_gpr_range.code_index, 0, trusted.CodeKindEntryStub, "oct:jit:EntryRouteGprOnly")
 }
 
+// Stages the Win64 templates of the four ready pages and their six `.pdata` rows at `rows_at` in page 0.
+StageReadyWin64Unwind(
+    staging: mut []u8,
+    region_len: u32,
+    region: u64,
+    live_adp: &LiveAdapterStubs,
+    rows_at: int,
+    ray_start: u64,
+    entry_start: u64,
+    native_start: u64,
+    gpr_start: u64,
+): layout.CompileError!void {
+    adp := &live_adp.first
+    page := Cast[int](vm.PageBytes)
+    prefix := FirstUnwindPrefixBytes
+    entry_len := adp.entry_end - adp.entry_start
+    native_len := live_adp.native.end
+    gpr_len := live_adp.gpr_entry_bytes.Len()
+    (frame: ray_unwind, row: ray_cold) := FirstUnwindChainedFrame(region_len, Trunc[u32](ray_start -% region),
+        adp.ray.end, adp.ray.primary, adp.ray.cold) else {
+        fail layout.CompileError.Verify()
+    }
+    entry_unwind := FirstUnwindEntry(region_len, Trunc[u32](entry_start -% region),
+        entry_len, adp.entry) else {
+        fail layout.CompileError.Verify()
+    }
+    (frame: native_unwind, row: native_cold) := FirstUnwindChainedFrame(region_len, Trunc[u32](native_start -% region),
+        native_len, live_adp.native.primary, live_adp.native.cold) else {
+        fail layout.CompileError.Verify()
+    }
+    gpr_unwind := FirstUnwindEntryGprOnly(region_len, Trunc[u32](gpr_start -% region),
+        gpr_len, live_adp.gpr_entry) else {
+        fail layout.CompileError.Verify()
+    }
+
+    (mut staging[..prefix]).CopyFrom(&ray_unwind.prefix)
+    (mut staging[page..page + prefix]).CopyFrom(&entry_unwind.prefix)
+    (mut staging[2 * page..2 * page + prefix]).CopyFrom(&native_unwind.prefix)
+    (mut staging[3 * page..3 * page + prefix]).CopyFrom(&gpr_unwind.prefix)
+
+    n := UnwRuntimeFunctionBytes
+    (mut staging[rows_at..rows_at + n]).CopyFrom(ray_unwind.prefix[..n])
+    (mut staging[rows_at + n..rows_at + 2 * n]).CopyFrom(&ray_cold)
+    (mut staging[rows_at + 2 * n..rows_at + 3 * n]).CopyFrom(entry_unwind.prefix[..n])
+    (mut staging[rows_at + 3 * n..rows_at + 4 * n]).CopyFrom(native_unwind.prefix[..n])
+    (mut staging[rows_at + 4 * n..rows_at + 5 * n]).CopyFrom(&native_cold)
+    (mut staging[rows_at + 5 * n..rows_at + 6 * n]).CopyFrom(gpr_unwind.prefix[..n])
+}
+
 // Installs local EnterRay + EnterNative copies in a freshly allocated secondary CodeRegion so rel32 SharedStub
 // calls stay within ±2 GiB across multi-region code installations.
 LiveTierState.InstallRegionStubs(mut self, table: mut trusted.CodeTable, chunk: vm.Chunk): layout.CompileError!int {
@@ -324,7 +378,7 @@ LiveTierState.InstallRegionStubs(mut self, table: mut trusted.CodeTable, chunk: 
     if self.RegionRayStart(region) != 0 {
         return 0
     }
-    live_adp := try StageLiveAdapterStubs(self.a)
+    live_adp := try StageLiveAdapterStubs(self.a, HostJsAbi())
     adp := &live_adp.first
     page := Cast[int](vm.PageBytes)
     staging := self.a.Slice[u8](2 * page) else {
@@ -352,7 +406,7 @@ LiveTierState.InstallRegionStubs(mut self, table: mut trusted.CodeTable, chunk: 
     reach := masm_x64.Reach(chunk: region, chunk_len: Trunc[u64](vm.CodeRegionBytes), far: false)
     ray_bytes := mut staging[prefix..prefix + adp.ray.end]
     ray_bytes.CopyFrom(a_img.code[..adp.ray.end])
-    try masm_x64.Relocate(ray_bytes, ray_start, a_img.relocs[..5], ray_targets[..], &reach)
+    try masm_x64.Relocate(ray_bytes, ray_start, a_img.relocs[..5], &ray_targets, &reach)
     var native_targets: [5]u64 = [0; 5]
     native_targets[0] = u64(native_resv.Index())
     for i in 1..native_targets.Len() {
@@ -361,25 +415,36 @@ LiveTierState.InstallRegionStubs(mut self, table: mut trusted.CodeTable, chunk: 
     native_len := live_adp.native.end
     native_bytes := mut staging[page + prefix..page + prefix + native_len]
     native_bytes.CopyFrom(live_adp.native_bytes)
-    try masm_x64.Relocate(native_bytes, native_start, live_adp.native_relocs[..5], native_targets[..], &reach)
+    try masm_x64.Relocate(native_bytes, native_start, live_adp.native_relocs[..5], &native_targets, &reach)
 
-    (frame: ray_uw, row: ray_cold) := FirstUnwindChainedFrame(region_len, Trunc[u32](ray_start -% region), adp.ray.end, adp.ray.primary, adp.ray.cold) else {
-        fail layout.CompileError.Verify()
-    }
-    (frame: nat_uw, row: nat_cold) := FirstUnwindChainedFrame(region_len, Trunc[u32](native_start -% region), native_len, live_adp.native.primary, live_adp.native.cold) else {
-        fail layout.CompileError.Verify()
-    }
-    (mut staging[..prefix]).CopyFrom(ray_uw.prefix[..])
-    (mut staging[page..page + prefix]).CopyFrom(nat_uw.prefix[..])
     n := UnwRuntimeFunctionBytes
     rows_at := page - 4 * n
-    (mut staging[rows_at..rows_at + n]).CopyFrom(ray_uw.prefix[..n])
-    (mut staging[rows_at + n..rows_at + 2 * n]).CopyFrom(ray_cold[..])
-    (mut staging[rows_at + 2 * n..rows_at + 3 * n]).CopyFrom(nat_uw.prefix[..n])
-    (mut staging[rows_at + 3 * n..rows_at + 4 * n]).CopyFrom(nat_cold[..])
+    var eh_lens: [LiveRegionStubPages]int = [0; LiveRegionStubPages]
+    if Target.os == Os.Windows {
+        (frame: ray_uw, row: ray_cold) := FirstUnwindChainedFrame(region_len, Trunc[u32](ray_start -% region), adp.ray.end, adp.ray.primary, adp.ray.cold) else {
+            fail layout.CompileError.Verify()
+        }
+        (frame: nat_uw, row: nat_cold) := FirstUnwindChainedFrame(region_len, Trunc[u32](native_start -% region), native_len, live_adp.native.primary, live_adp.native.cold) else {
+            fail layout.CompileError.Verify()
+        }
+        (mut staging[..prefix]).CopyFrom(&ray_uw.prefix)
+        (mut staging[page..page + prefix]).CopyFrom(&nat_uw.prefix)
+        (mut staging[rows_at..rows_at + n]).CopyFrom(ray_uw.prefix[..n])
+        (mut staging[rows_at + n..rows_at + 2 * n]).CopyFrom(&ray_cold)
+        (mut staging[rows_at + 2 * n..rows_at + 3 * n]).CopyFrom(nat_uw.prefix[..n])
+        (mut staging[rows_at + 3 * n..rows_at + 4 * n]).CopyFrom(&nat_cold)
+    } else {
+        eh_lens[0] = EhWriteFrameTable(mut staging[..prefix], ray_start, adp.ray.end, adp.ray.primary) else {
+            fail layout.CompileError.Verify()
+        }
+        eh_lens[1] = EhWriteFrameTable(mut staging[page..page + prefix], native_start, native_len,
+            live_adp.native.primary) else {
+            fail layout.CompileError.Verify()
+        }
+    }
 
     sp := self.Space() else { fail layout.CompileError.Internal() }
-    var slice := sp.inst.space.SplitChunk(chunk) else err { fail InstSpaceError(err) }
+    var slice := sp.Inst().space.SplitChunk(chunk) else err { fail InstSpaceError(err) }
     _ = slice.WriteFreshCode(0, staging[..page], prefix, adp.ray.end) else err {
         slice.Finish()
         fail InstSpaceError(err)
@@ -389,10 +454,19 @@ LiveTierState.InstallRegionStubs(mut self, table: mut trusted.CodeTable, chunk: 
         fail InstSpaceError(err)
     }
     slice.Finish()
-    var g := sp.inst.space.Lock()
-    g.RegisterUnwind(chunk, rows_at, 4 * n) else {
-        g.Unlock()
-        fail layout.CompileError.Internal()
+    var g := sp.Inst().space.Lock()
+    if Target.os == Os.Windows {
+        g.RegisterUnwind(chunk, rows_at, 4 * n) else {
+            g.Unlock()
+            fail layout.CompileError.Internal()
+        }
+    } else {
+        for k in 0..eh_lens.Len() {
+            g.RegisterUnwind(chunk, k * page, eh_lens[k]) else {
+                g.Unlock()
+                fail layout.CompileError.Internal()
+            }
+        }
     }
     g.Unlock()
 
@@ -404,7 +478,7 @@ LiveTierState.InstallRegionStubs(mut self, table: mut trusted.CodeTable, chunk: 
     native_range := vm.CodeRange(start: native_start, end: native_start +% Trunc[u64](native_len), code_index: native_resv.Index(), cluster_id: self.cfg.cluster_id)
     ranges := [ray_range, native_range]
     sp2 := self.Space() else { fail layout.CompileError.Internal() }
-    try sp2.inst.PublishRanges(ranges[..])
+    try sp2.Inst().PublishRanges(&ranges)
     self.region_stubs.Push(LiveRegionStubs(region_base: region, ray_range: ray_range, native_range: native_range)) else {}
     self.owned_codes.Push(ray_resv.Index()) else {}
     self.owned_codes.Push(native_resv.Index()) else {}
@@ -429,7 +503,7 @@ LiveTierState.AllocPages(mut self, table: mut trusted.CodeTable, pages: int): la
     sp.cc.st.chunks.Reserve(alloc, 1) else {
         fail layout.CompileError(kind: layout.CompileErrorKind.Limit)
     }
-    chunk := try sp.cc.TakeFreshBundleChunk(&sp.inst)
+    chunk := try sp.cc.TakeFreshBundleChunk(sp.hold.Inst())
     region := chunk.RegionChunk().Base()
     var used_pages := 0
     if self.RegionRayStart(region) == 0 {
@@ -441,7 +515,7 @@ LiveTierState.AllocPages(mut self, table: mut trusted.CodeTable, pages: int): la
             sp2.cc.st.chunks.Reserve(alloc, 1) else {
                 fail layout.CompileError(kind: layout.CompileErrorKind.Limit)
             }
-            chunk2 := try sp2.cc.TakeFreshBundleChunk(&sp2.inst)
+            chunk2 := try sp2.cc.TakeFreshBundleChunk(sp2.hold.Inst())
             self.cur_chunk = some(chunk2)
             self.next_page = pages
             return (chunk: chunk2, page_off: 0)

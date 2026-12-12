@@ -31,9 +31,9 @@ test "O11 [B-2]/[B-4]: EmitGlintCallDirect checks CxShapeTable before closure re
     var b := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 4)
     slot := b.AllocSlot(sem.SlotKind.Call).Must()
     args := [lumen.OpReg(0), lumen.OpReg(1), lumen.OpRegRun(2, 1), lumen.OpSlot(slot)]
-    _ = b.Emit(ops.Op.CallUndefThis, args[..]).Must()
+    _ = b.Emit(ops.Op.CallUndefThis, &args).Must()
     ret := [lumen.OpReg(0)]
-    _ = b.Emit(ops.Op.Return, ret[..]).Must()
+    _ = b.Emit(ops.Op.Return, &ret).Must()
     record := b.Build().Must()
 
     compiled := CompileGlint(a, &record, &input, DrvNoEmitter, some(DefaultGlintCallLookup)).Must()

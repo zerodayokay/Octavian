@@ -1,12 +1,8 @@
-# The Mk this tree builds with (plan/00-plan.md section 4.5; L-101, L-102, L-322). Change it only in a repin change.
-# build_linux: no Linux mk is built from this commit yet; build with GOOS=linux when running the WSL Linux leg.
-commit: 84c7eaf7397e426f4c0c2b9046c6b21def4a1257
-branch: dogfood/octavian (V:\Mk-wt\octavian-dogfood, cut from V:\Mk mklang-main @ 39935cf55 + MKH-987 crypto.RandomNative + O04 std.atomic.SharedBytes + O12B --pgo-gen support-pack symbol fix; Mk 0.9.0+)
-version: mk 0.9.0 commit 84c7eaf7397e426f4c0c2b9046c6b21def4a1257
-build: 2eb32da2595a6cce
-build_linux: none
-go: go1.27.4 windows/amd64
-llvm: 21.1.8 (C:\Users\k3nig\AppData\Local\Programs\LLVM\bin, MK_LLVM)
-path: .toolchain/mk-84c7eaf7/bin/mk.exe
-date: 2026-12-05
-rebuild: git -C V:\Mk-wt\octavian-dogfood archive -o <scratch tar> 84c7eaf7397e426f4c0c2b9046c6b21def4a1257; extract the tar to <scratch dir>; then in it with GOOS=windows, GOARCH=amd64, CGO_ENABLED=0: go build -p 2 -ldflags "-X mk/internal/driver.commit=84c7eaf7397e426f4c0c2b9046c6b21def4a1257" -o .toolchain\mk-84c7eaf7\bin\mk.exe ./cmd/mk
+# Compiler used for this release. Build IDs are the first 16 hex digits of the executable SHA-256.
+release: 0.10.0
+commit: 004c3ed9259786c984e1d46c2b7da63312ed74da
+version: mk 0.10.0 commit 004c3ed92597
+build: e6ad1087b532b595
+build_linux: eca5bc178434d4f7
+path: .toolchain/mk-004c3ed9/bin/mk.exe
+source: https://github.com/zerodayokay/Mk-Lang/releases/tag/v0.10.0

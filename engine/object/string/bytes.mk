@@ -1,3 +1,4 @@
+import oct_heap.cage
 // Why: string algorithms need bounds-checked, block-safe byte reads, writes, copies, and substring searches that never read past a block boundary.
 // What: ChunkBytes, Cells.Bytes, Cells.SpanBytes, Cells.ReadBytes, Cells.WriteBytes, Cells.CopyBytes, FindBytes, and Cells.BytesEqual.
 // How: validates spans against BlockTable.CellBytes and delegates chunked byte scanning to std.simd without raw pointer arithmetic.
@@ -24,6 +25,23 @@ ChunkLen(left: u64): int {
 /// cell or the range leaves it.
 export Cells.Bytes(self, idx: u32, size: u64, off: u64, len: u64): ?[]u8 from self {
     return self.bt.CellBytes(self.c, idx, size, off, len)
+}
+
+/// The bytes of flat string `idx` when it carries the exact valid-UTF-8 flag (T4), in place, through one HV4 check of
+/// its cell; none for any other form or a
+/// string without the flag, which take `Resolve` and `SpanIn`.
+export Cells.FlatUtf8Bytes(self, idx: u32): ?[]u8 from self {
+    r := self.bt.ReadCell(self.c, idx, FixedCellBytes) else {
+        return none
+    }
+    if r.U32(cage.OffShapeId) != FormFlat || (r.U8(cage.OffAux8) & FlagUtf8) == 0 {
+        return none
+    }
+    n := u64(r.U32(OffByteLen))
+    full := r.Resize(FlatCellSize(n)) else {
+        return none
+    }
+    return self.bt.ReaderBytes(&full, OffData, n)
 }
 
 /// The bytes of span `s`, in place; none when HV4 refuses its cell.

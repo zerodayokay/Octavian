@@ -70,6 +70,16 @@ export NativeTable.Index(&self, i: u32): u32 {
     return self.base +% i
 }
 
+/// The native ordinal `i` of function entry `fn_index` (`Index(i) == fn_index`), or none when it is not one of the
+/// table's natives.
+export NativeTable.OrdinalOf(&self, fn_index: u32): ?u32 {
+    i := fn_index -% self.base
+    if fn_index >= self.base && Cast[int](i) < self.fns.Len() {
+        return some(i)
+    }
+    return none
+}
+
 /// The function index of the runtime scope frame's entry: a frame naming it is no call of a function, so a
 /// stack-trace or debugger walker skips it.
 export NativeTable.ScopeIndex(&self): u32 {

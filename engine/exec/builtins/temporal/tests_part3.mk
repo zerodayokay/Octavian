@@ -204,7 +204,7 @@ P3EnvOnHeap(input: []u8, a: &Arena, s: mut objstr.StrHeap, henv: &objstr.HeapEnv
         fail vm.Unsupported
     }
     fns := P3TestNatives
-    natives := try runtime.RegisterNatives(mut ct, fns[..])
+    natives := try runtime.RegisterNatives(mut ct, &fns)
     var out := List[u8].New(a)
     var trem := halo.TrustedRemembered.New(a)
     defer trem.Close()
@@ -361,34 +361,34 @@ test "temporal: PlainYearMonth, PlainMonthDay, ZonedDateTime runtime, zoned Dura
 
         // 1. PlainYearMonth construct, from, arithmetic, and extreme limit.
         var ym_args: [2]word.Value = [word.BoxInt32(2024), word.BoxInt32(2)]
-        ym := P2CallConstruct(env, P3FnPymCtor, ym_args[..])
+        ym := P2CallConstruct(env, P3FnPymCtor, &ym_args)
         Assert(IsTemporalPlainYearMonth(env, ym))
         t.Store(mut *env.vs, 0, ym)
 
         t.Store(mut *env.vs, 1, string.NewString(env, "-271821-04".AsBytes()))
         var min_ym_args: [1]word.Value = [t.Load(&*env.vs, 1)]
-        min_ym := P2CallFn(env, P3FnPymFrom, 1, false, word.Undefined, min_ym_args[..])
+        min_ym := P2CallFn(env, P3FnPymFrom, 1, false, word.Undefined, &min_ym_args)
         Assert(IsTemporalPlainYearMonth(env, min_ym))
         t.Store(mut *env.vs, 1, min_ym)
 
         // 2. PlainMonthDay construct & from("--02-29").
         t.Store(mut *env.vs, 2, string.NewString(env, "--02-29".AsBytes()))
         var md_from_args: [1]word.Value = [t.Load(&*env.vs, 2)]
-        md := P2CallFn(env, P3FnPmdFrom, 1, false, word.Undefined, md_from_args[..])
+        md := P2CallFn(env, P3FnPmdFrom, 1, false, word.Undefined, &md_from_args)
         Assert(IsTemporalPlainMonthDay(env, md))
         t.Store(mut *env.vs, 2, md)
 
         // 3. ZonedDateTime from string across DST day.
         t.Store(mut *env.vs, 3, string.NewString(env, "2024-03-10T01:30:00-05:00[America/New_York]".AsBytes()))
         var zdt_from_args: [1]word.Value = [t.Load(&*env.vs, 3)]
-        zdt := P2CallFn(env, P3FnZdtFrom, 1, false, word.Undefined, zdt_from_args[..])
+        zdt := P2CallFn(env, P3FnZdtFrom, 1, false, word.Undefined, &zdt_from_args)
         Assert(IsTemporalZonedDateTime(env, zdt))
         t.Store(mut *env.vs, 3, zdt)
 
         // 4. Date(1700000000123).toTemporalInstant()
-        d := P2CallConstruct(env, P3FnDateCtor, [word.Box(1_700_000_000_123.0)][..])
+        d := P2CallConstruct(env, P3FnDateCtor, &[word.Box(1_700_000_000_123.0)])
         Assert(word.IsObject(d))
-        d_inst := P2CallFn(env, P3FnDateToTemporalInstant, 0, false, d, P2NoArgs[..])
+        d_inst := P2CallFn(env, P3FnDateToTemporalInstant, 0, false, d, &P2NoArgs)
         Assert(IsTemporalInstant(env, d_inst))
         t.Store(mut *env.vs, 4, d_inst)
 
@@ -397,57 +397,57 @@ test "temporal: PlainYearMonth, PlainMonthDay, ZonedDateTime runtime, zoned Dura
         runtime.Safepoint(env)
 
         // Verify PlainYearMonth survived GC cleanly.
-        Assert(word.UnboxInt32(P2CallFn(env, P3FnPymGetYear, 0, false, t.Load(&*env.vs, 0), P2NoArgs[..])) == 2024)
-        Assert(word.UnboxInt32(P2CallFn(env, P3FnPymGetDaysInMonth, 0, false, t.Load(&*env.vs, 0), P2NoArgs[..])) == 29)
-        Assert(P2CallFn(env, P3FnPymGetInLeap, 0, false, t.Load(&*env.vs, 0), P2NoArgs[..]) == word.True)
-        Assert(P2StrEq(env, P2CallFn(env, P3FnPymToString, 0, false, t.Load(&*env.vs, 1), P2NoArgs[..]), "-271821-04"))
+        Assert(word.UnboxInt32(P2CallFn(env, P3FnPymGetYear, 0, false, t.Load(&*env.vs, 0), &P2NoArgs)) == 2024)
+        Assert(word.UnboxInt32(P2CallFn(env, P3FnPymGetDaysInMonth, 0, false, t.Load(&*env.vs, 0), &P2NoArgs)) == 29)
+        Assert(P2CallFn(env, P3FnPymGetInLeap, 0, false, t.Load(&*env.vs, 0), &P2NoArgs) == word.True)
+        Assert(P2StrEq(env, P2CallFn(env, P3FnPymToString, 0, false, t.Load(&*env.vs, 1), &P2NoArgs), "-271821-04"))
         t.Store(mut *env.vs, 5, string.NewString(env, "P1M".AsBytes()))
-        ym2 := P2CallFn(env, P3FnPymAdd, 1, false, t.Load(&*env.vs, 0), [t.Load(&*env.vs, 5)][..])
-        Assert(P2StrEq(env, P2CallFn(env, P3FnPymToString, 0, false, ym2, P2NoArgs[..]), "2024-03"))
-        Assert(P2ExpectThrows(env, P2CallFn(env, P3FnPymValueOf, 0, false, t.Load(&*env.vs, 0), P2NoArgs[..]), realm.IntrinsicId.TypeErrorProto))
+        ym2 := P2CallFn(env, P3FnPymAdd, 1, false, t.Load(&*env.vs, 0), &[t.Load(&*env.vs, 5)])
+        Assert(P2StrEq(env, P2CallFn(env, P3FnPymToString, 0, false, ym2, &P2NoArgs), "2024-03"))
+        Assert(P2ExpectThrows(env, P2CallFn(env, P3FnPymValueOf, 0, false, t.Load(&*env.vs, 0), &P2NoArgs), realm.IntrinsicId.TypeErrorProto))
 
         // Verify PlainMonthDay survived GC cleanly and toPlainDate constrains 02-29 on 2023.
-        Assert(P2StrEq(env, P2CallFn(env, P3FnPmdGetMonthCode, 0, false, t.Load(&*env.vs, 2), P2NoArgs[..]), "M02"))
-        Assert(word.UnboxInt32(P2CallFn(env, P3FnPmdGetDay, 0, false, t.Load(&*env.vs, 2), P2NoArgs[..])) == 29)
+        Assert(P2StrEq(env, P2CallFn(env, P3FnPmdGetMonthCode, 0, false, t.Load(&*env.vs, 2), &P2NoArgs), "M02"))
+        Assert(word.UnboxInt32(P2CallFn(env, P3FnPmdGetDay, 0, false, t.Load(&*env.vs, 2), &P2NoArgs)) == 29)
         bag := P2MakeProto(env, some(realm.IntrinsicId.ObjectProto))
         t.Store(mut *env.vs, 5, bag)
         P2SetNamed(env, t.Load(&*env.vs, 5), "year", word.BoxInt32(2023))
-        pd_from_md := P2CallFn(env, P3FnPmdToPd, 1, false, t.Load(&*env.vs, 2), [t.Load(&*env.vs, 5)][..])
+        pd_from_md := P2CallFn(env, P3FnPmdToPd, 1, false, t.Load(&*env.vs, 2), &[t.Load(&*env.vs, 5)])
         Assert(IsTemporalPlainDate(env, pd_from_md))
-        Assert(P2ExpectThrows(env, P2CallFn(env, P3FnPmdValueOf, 0, false, t.Load(&*env.vs, 2), P2NoArgs[..]), realm.IntrinsicId.TypeErrorProto))
+        Assert(P2ExpectThrows(env, P2CallFn(env, P3FnPmdValueOf, 0, false, t.Load(&*env.vs, 2), &P2NoArgs), realm.IntrinsicId.TypeErrorProto))
 
         // Verify ZonedDateTime survived GC cleanly, DST hoursInDay == 23, add("PT2H") crosses DST!
-        Assert(P2StrEq(env, P2CallFn(env, P3FnZdtGetTimeZoneId, 0, false, t.Load(&*env.vs, 3), P2NoArgs[..]), "America/New_York"))
-        Assert(P2StrEq(env, P2CallFn(env, P3FnZdtGetOffset, 0, false, t.Load(&*env.vs, 3), P2NoArgs[..]), "-05:00"))
-        hid := P2CallFn(env, P3FnZdtGetHoursInDay, 0, false, t.Load(&*env.vs, 3), P2NoArgs[..])
+        Assert(P2StrEq(env, P2CallFn(env, P3FnZdtGetTimeZoneId, 0, false, t.Load(&*env.vs, 3), &P2NoArgs), "America/New_York"))
+        Assert(P2StrEq(env, P2CallFn(env, P3FnZdtGetOffset, 0, false, t.Load(&*env.vs, 3), &P2NoArgs), "-05:00"))
+        hid := P2CallFn(env, P3FnZdtGetHoursInDay, 0, false, t.Load(&*env.vs, 3), &P2NoArgs)
         Assert(word.UnboxInt32(hid) == 23)
         t.Store(mut *env.vs, 5, string.NewString(env, "PT2H".AsBytes()))
-        zdt2 := P2CallFn(env, P3FnZdtAdd, 1, false, t.Load(&*env.vs, 3), [t.Load(&*env.vs, 5)][..])
+        zdt2 := P2CallFn(env, P3FnZdtAdd, 1, false, t.Load(&*env.vs, 3), &[t.Load(&*env.vs, 5)])
         t.Store(mut *env.vs, 5, zdt2)
-        Assert(P2StrEq(env, P2CallFn(env, P3FnZdtToString, 0, false, t.Load(&*env.vs, 5), P2NoArgs[..]), "2024-03-10T04:30:00-04:00[America/New_York]"))
-        Assert(P2ExpectThrows(env, P2CallFn(env, P3FnZdtValueOf, 0, false, t.Load(&*env.vs, 3), P2NoArgs[..]), realm.IntrinsicId.TypeErrorProto))
+        Assert(P2StrEq(env, P2CallFn(env, P3FnZdtToString, 0, false, t.Load(&*env.vs, 5), &P2NoArgs), "2024-03-10T04:30:00-04:00[America/New_York]"))
+        Assert(P2ExpectThrows(env, P2CallFn(env, P3FnZdtValueOf, 0, false, t.Load(&*env.vs, 3), &P2NoArgs), realm.IntrinsicId.TypeErrorProto))
 
         // Verify ZonedDateTime startOfDay, toInstant, and Date.prototype.toTemporalInstant BigInt survival!
-        sod := P2CallFn(env, P3FnZdtStartOfDay, 0, false, t.Load(&*env.vs, 3), P2NoArgs[..])
-        Assert(word.UnboxInt32(P2CallFn(env, P3FnZdtGetHour, 0, false, sod, P2NoArgs[..])) == 0)
-        z_inst := P2CallFn(env, P3FnZdtToInstant, 0, false, t.Load(&*env.vs, 3), P2NoArgs[..])
+        sod := P2CallFn(env, P3FnZdtStartOfDay, 0, false, t.Load(&*env.vs, 3), &P2NoArgs)
+        Assert(word.UnboxInt32(P2CallFn(env, P3FnZdtGetHour, 0, false, sod, &P2NoArgs)) == 0)
+        z_inst := P2CallFn(env, P3FnZdtToInstant, 0, false, t.Load(&*env.vs, 3), &P2NoArgs)
         Assert(IsTemporalInstant(env, z_inst))
 
-        ep_bi := P2CallFn(env, P3FnInstantGetEpNs, 0, false, t.Load(&*env.vs, 4), P2NoArgs[..])
+        ep_bi := P2CallFn(env, P3FnInstantGetEpNs, 0, false, t.Load(&*env.vs, 4), &P2NoArgs)
         ep_ns := BigIntWordToI128(&*env, ep_bi).Must()
         Assert(ep_ns.Eq(&num.I128.FromI64(1_700_000_000_123_000_000)))
 
         // Duration.total("days", { relativeTo: zdt }) on PT23H -> 1!
-        dur := P2CallConstruct(env, P3FnDurCtor, [
+        dur := P2CallConstruct(env, P3FnDurCtor, &[
             word.BoxInt32(0), word.BoxInt32(0), word.BoxInt32(0), word.BoxInt32(0),
             word.BoxInt32(23),
-        ][..])
+        ])
         t.Store(mut *env.vs, 4, dur)
         tot_opts := P2MakeProto(env, some(realm.IntrinsicId.ObjectProto))
         t.Store(mut *env.vs, 5, tot_opts)
         P2SetNamed(env, t.Load(&*env.vs, 5), "unit", string.NewString(env, "days".AsBytes()))
         P2SetNamed(env, t.Load(&*env.vs, 5), "relativeTo", t.Load(&*env.vs, 3))
-        tot_v := P2CallFn(env, P3FnDurTotal, 1, false, t.Load(&*env.vs, 4), [t.Load(&*env.vs, 5)][..])
+        tot_v := P2CallFn(env, P3FnDurTotal, 1, false, t.Load(&*env.vs, 4), &[t.Load(&*env.vs, 5)])
         Assert(word.UnboxInt32(tot_v) == 1)
         ck.That(true)
     })

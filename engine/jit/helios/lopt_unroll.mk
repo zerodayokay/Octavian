@@ -120,7 +120,7 @@ struct LoptUnrollPlan {
     preheader: helios_ir.BlockId
     // True when `bound` is guaranteed >= -2^31 + (factor - 1) * step (so `bound - span` never underflows i32).
     bound_nonneg: bool
-    // True when intermediate unrolled copies drop redundant cloned `Op.Poll` nodes (keeping 1 latch `Poll`; ).
+    // True when intermediate unrolled copies drop redundant cloned `Op.Poll` nodes (keeping 1 latch `Poll`).
     drop_inner_polls: bool
     cmp: helios_ir.CmpCode
     // The header's successor that stays in the loop.
@@ -247,7 +247,7 @@ LoptUnroll.AddRemainder(mut self, g: mut helios_ir.Graph, h: helios_ir.BlockId, 
 }
 
 // Step 2: one doubling of the loop headed by `h`: a copy C after the body, C's header test folded.
-// When `drop_inner_polls` holds , drops cloned intermediate `Op.Poll` nodes from the earlier half so only
+// When `drop_inner_polls` holds, drops cloned intermediate `Op.Poll` nodes from the earlier half so only
 // the final latch `Poll` runs once per unrolled iteration.
 LoptUnroll.Double(mut self, g: mut helios_ir.Graph, h: helios_ir.BlockId, stay: u32, drop_inner_polls: bool): layout.CompileError!void {
     try self.Refresh(&*g)
@@ -288,13 +288,13 @@ LoptRemainTest(g: mut helios_ir.Graph, h: helios_ir.BlockId, plan: LoptUnrollPla
         if limit >= -2147483648 && limit <= 2147483647 {
             kl := try LoptConstBefore(g, t, helios_ir.Rep.Int32, limit)
             var cond := match plan.cmp {
-                .Lt { try g.InsertBefore(t, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, [plan.phi, kl][..]) }
-                .Le { try g.InsertBefore(t, helios_ir.Op.Int32Le, helios_ir.Rep.Bit, [plan.phi, kl][..]) }
-                .Gt { try g.InsertBefore(t, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, [kl, plan.phi][..]) }
-                _ { try g.InsertBefore(t, helios_ir.Op.Int32Le, helios_ir.Rep.Bit, [kl, plan.phi][..]) }
+                .Lt { try g.InsertBefore(t, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, &[plan.phi, kl]) }
+                .Le { try g.InsertBefore(t, helios_ir.Op.Int32Le, helios_ir.Rep.Bit, &[plan.phi, kl]) }
+                .Gt { try g.InsertBefore(t, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, &[kl, plan.phi]) }
+                _ { try g.InsertBefore(t, helios_ir.Op.Int32Le, helios_ir.Rep.Bit, &[kl, plan.phi]) }
             }
             if plan.stay == 1 {
-                cond = try g.InsertBefore(t, helios_ir.Op.BitNot, helios_ir.Rep.Bit, [cond][..])
+                cond = try g.InsertBefore(t, helios_ir.Op.BitNot, helios_ir.Rep.Bit, &[cond])
             }
             try g.SetInput(t, 0, cond)
             return
@@ -305,10 +305,10 @@ LoptRemainTest(g: mut helios_ir.Graph, h: helios_ir.BlockId, plan: LoptUnrollPla
         plan.preheader != helios_ir.NoBlock && !g.BlockAt(plan.preheader).dead && g.Terminator(plan.preheader) != helios_ir.NoNode {
         pt := g.Terminator(plan.preheader)
         ks := try LoptConstBefore(g, pt, helios_ir.Rep.Int32, span)
-        limit := try g.InsertBefore(pt, helios_ir.Op.Int32Sub, helios_ir.Rep.Int32, [plan.bound, ks][..])
-        var cond := try g.InsertBefore(t, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, [plan.phi, limit][..])
+        limit := try g.InsertBefore(pt, helios_ir.Op.Int32Sub, helios_ir.Rep.Int32, &[plan.bound, ks])
+        var cond := try g.InsertBefore(t, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, &[plan.phi, limit])
         if plan.stay == 1 {
-            cond = try g.InsertBefore(t, helios_ir.Op.BitNot, helios_ir.Rep.Bit, [cond][..])
+            cond = try g.InsertBefore(t, helios_ir.Op.BitNot, helios_ir.Rep.Bit, &[cond])
         }
         try g.SetInput(t, 0, cond)
         return
@@ -317,20 +317,20 @@ LoptRemainTest(g: mut helios_ir.Graph, h: helios_ir.BlockId, plan: LoptUnrollPla
     // |(f - 1) c| < 2^33: the factor is at most 4 and c an int32.
     ahead := try LoptConstBefore(g, t, w, span)
     bias := try LoptConstBefore(g, t, w, -9223372036854775807 - 1)
-    i := try g.InsertBefore(t, helios_ir.Op.Int32ToWord64, w, [plan.phi][..])
-    last := try g.InsertBefore(t, helios_ir.Op.Word64Add, w, [i, ahead][..])
-    n := try g.InsertBefore(t, helios_ir.Op.Int32ToWord64, w, [plan.bound][..])
-    ls := try g.InsertBefore(t, helios_ir.Op.Word64Xor, w, [last, bias][..])
-    ns := try g.InsertBefore(t, helios_ir.Op.Word64Xor, w, [n, bias][..])
+    i := try g.InsertBefore(t, helios_ir.Op.Int32ToWord64, w, &[plan.phi])
+    last := try g.InsertBefore(t, helios_ir.Op.Word64Add, w, &[i, ahead])
+    n := try g.InsertBefore(t, helios_ir.Op.Int32ToWord64, w, &[plan.bound])
+    ls := try g.InsertBefore(t, helios_ir.Op.Word64Xor, w, &[last, bias])
+    ns := try g.InsertBefore(t, helios_ir.Op.Word64Xor, w, &[n, bias])
     // Signed order on the biased words is unsigned order.
     var cond := match plan.cmp {
-        .Lt { try g.InsertBefore(t, helios_ir.Op.Word64Lt, helios_ir.Rep.Bit, [ls, ns][..]) }
-        .Le { try g.InsertBefore(t, helios_ir.Op.Word64Le, helios_ir.Rep.Bit, [ls, ns][..]) }
-        .Gt { try g.InsertBefore(t, helios_ir.Op.Word64Lt, helios_ir.Rep.Bit, [ns, ls][..]) }
-        _ { try g.InsertBefore(t, helios_ir.Op.Word64Le, helios_ir.Rep.Bit, [ns, ls][..]) }
+        .Lt { try g.InsertBefore(t, helios_ir.Op.Word64Lt, helios_ir.Rep.Bit, &[ls, ns]) }
+        .Le { try g.InsertBefore(t, helios_ir.Op.Word64Le, helios_ir.Rep.Bit, &[ls, ns]) }
+        .Gt { try g.InsertBefore(t, helios_ir.Op.Word64Lt, helios_ir.Rep.Bit, &[ns, ls]) }
+        _ { try g.InsertBefore(t, helios_ir.Op.Word64Le, helios_ir.Rep.Bit, &[ns, ls]) }
     }
     if plan.stay == 1 {
-        cond = try g.InsertBefore(t, helios_ir.Op.BitNot, helios_ir.Rep.Bit, [cond][..])
+        cond = try g.InsertBefore(t, helios_ir.Op.BitNot, helios_ir.Rep.Bit, &[cond])
     }
     try g.SetInput(t, 0, cond)
 }

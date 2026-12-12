@@ -151,7 +151,7 @@ impl SteppedPass for LoptGlobalSink {
 const SinkDetachedWalkCap: int = 8
 
 // True when `v` is a non-phi, non-zero-input-pure-const node placed in outer header `h`, or a detached node whose
-// pure operand DAG reaches one (bounded walk <= 8, fail-closed on non-pure or depth overflow; ).
+// pure operand DAG reaches one (bounded walk <= 8, fail-closed on non-pure or depth overflow).
 // The inner chunk loop (`ih <-> body`) does not re-execute `h`, so any body operand or latch value referencing such a
 // header computation would read a stale value across inner iterations .
 SinkUsesHeaderNode(g: &helios_ir.Graph, h: helios_ir.BlockId, v: helios_ir.NodeId): bool {
@@ -343,9 +343,9 @@ SinkMaterialize(g: mut helios_ir.Graph, tree: &LoopTree, l: LoopId, blk: helios_
         .PhiDirect { ip_phis[int(spec.ref)] }
         .PhiBoxed {
             if spec.box_op == helios_ir.Op.BoxIndex {
-                try g.AddImm(blk, spec.box_op, helios_ir.Rep.Tagged, spec.box_imm, [ip_phis[int(spec.ref)]][..])
+                try g.AddImm(blk, spec.box_op, helios_ir.Rep.Tagged, spec.box_imm, &[ip_phis[int(spec.ref)]])
             } else {
-                try g.Add(blk, spec.box_op, helios_ir.Rep.Tagged, [ip_phis[int(spec.ref)]][..])
+                try g.Add(blk, spec.box_op, helios_ir.Rep.Tagged, &[ip_phis[int(spec.ref)]])
             }
         }
     }
@@ -1066,36 +1066,36 @@ LoptGlobalSink.TryStripMine(mut self, g: mut helios_ir.Graph, l: LoopId): layout
     try LoptFillEdge(g, h, exit.to, self.scratch.Items())
 
     // `chunk_prep`: compute overflow-proof `chunk_end = iv + min_u64(bound - iv, GlobalSinkStride)`.
-    iv64 := try g.Add(chunk_prep, helios_ir.Op.Int32ToWord64, helios_ir.Rep.Word64, [iv.phi][..])
-    b64 := try g.Add(chunk_prep, helios_ir.Op.Int32ToWord64, helios_ir.Rep.Word64, [iv.bound][..])
-    rem := try g.Add(chunk_prep, helios_ir.Op.Word64Sub, helios_ir.Rep.Word64, [b64, iv64][..])
+    iv64 := try g.Add(chunk_prep, helios_ir.Op.Int32ToWord64, helios_ir.Rep.Word64, &[iv.phi])
+    b64 := try g.Add(chunk_prep, helios_ir.Op.Int32ToWord64, helios_ir.Rep.Word64, &[iv.bound])
+    rem := try g.Add(chunk_prep, helios_ir.Op.Word64Sub, helios_ir.Rep.Word64, &[b64, iv64])
     kspan := try g.AddImm(chunk_prep, helios_ir.Op.ConstWord64, helios_ir.Rep.Word64, GlobalSinkStride, helios_ir.NoInputs)
-    lt_span := try g.Add(chunk_prep, helios_ir.Op.Word64Lt, helios_ir.Rep.Bit, [rem, kspan][..])
-    take := try g.Add(chunk_prep, helios_ir.Op.Select, helios_ir.Rep.Word64, [lt_span, rem, kspan][..])
-    end64 := try g.Add(chunk_prep, helios_ir.Op.Word64Add, helios_ir.Rep.Word64, [iv64, take][..])
-    chunk_end := try g.Add(chunk_prep, helios_ir.Op.Word64ToInt32, helios_ir.Rep.Int32, [end64][..])
+    lt_span := try g.Add(chunk_prep, helios_ir.Op.Word64Lt, helios_ir.Rep.Bit, &[rem, kspan])
+    take := try g.Add(chunk_prep, helios_ir.Op.Select, helios_ir.Rep.Word64, &[lt_span, rem, kspan])
+    end64 := try g.Add(chunk_prep, helios_ir.Op.Word64Add, helios_ir.Rep.Word64, &[iv64, take])
+    chunk_end := try g.Add(chunk_prep, helios_ir.Op.Word64ToInt32, helios_ir.Rep.Int32, &[end64])
 
     // If promoting a `CaptureCellValue`, load + tag-check + unbox + hoist chunk overflow guard in `chunk_prep`.
     var n_outer := helios_ir.NoNode
     if cell.valid {
         prep_fs := try SinkRebuildFrameState(g, tree, l, poll_fs, latch_vals.Items(), h_phis.Items(), chunk_prep, mut self.scratch)
-        n_tagged := try g.AddImm(chunk_prep, helios_ir.Op.LoadField, helios_ir.Rep.Tagged, u64(layout.CaptureCellValue), [cell.cell_idx][..])
+        n_tagged := try g.AddImm(chunk_prep, helios_ir.Op.LoadField, helios_ir.Rep.Tagged, u64(layout.CaptureCellValue), &[cell.cell_idx])
         try g.SetLocs(n_tagged, helios_ir.LocSet.Field(0, Trunc[u32](layout.CaptureCellValue)))
-        tag_chk := try g.AddImm(chunk_prep, helios_ir.Op.CheckTag, helios_ir.Rep.None, u64(u8(helios_ir.TagKind.Int32)), [n_tagged][..])
+        tag_chk := try g.AddImm(chunk_prep, helios_ir.Op.CheckTag, helios_ir.Rep.None, u64(u8(helios_ir.TagKind.Int32)), &[n_tagged])
         try g.SetCheckKind(tag_chk, helios_ir.CheckKind.Hoist)
         try g.SetFrameState(tag_chk, prep_fs)
         if tag_has_site {
             try g.SetSite(tag_chk, tag_site_code, tag_site_off)
         }
-        n_outer = try g.Add(chunk_prep, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, [n_tagged][..])
+        n_outer = try g.Add(chunk_prep, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, &[n_tagged])
         if cell.ov_guard != helios_ir.NoNode {
             // Exact signed 32-bit overflow proof for `step == +1`: `1 <= take32 <= 1024`, so
             // `n_outer <= INT32_MAX - take32` guarantees `n_outer + t` stays in `Int32` for all `1 <= t <= take32`.
-            take32 := try g.Add(chunk_prep, helios_ir.Op.Word64ToInt32, helios_ir.Rep.Int32, [take][..])
+            take32 := try g.Add(chunk_prep, helios_ir.Op.Word64ToInt32, helios_ir.Rep.Int32, &[take])
             max_i32 := try g.AddImm(chunk_prep, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 0x7FFF_FFFF, helios_ir.NoInputs)
-            ov_lim := try g.Add(chunk_prep, helios_ir.Op.Int32Sub, helios_ir.Rep.Int32, [max_i32, take32][..])
-            ov_ok := try g.Add(chunk_prep, helios_ir.Op.Int32Le, helios_ir.Rep.Bit, [n_outer, ov_lim][..])
-            ov_gd := try g.Add(chunk_prep, helios_ir.Op.Guard, helios_ir.Rep.None, [ov_ok][..])
+            ov_lim := try g.Add(chunk_prep, helios_ir.Op.Int32Sub, helios_ir.Rep.Int32, &[max_i32, take32])
+            ov_ok := try g.Add(chunk_prep, helios_ir.Op.Int32Le, helios_ir.Rep.Bit, &[n_outer, ov_lim])
+            ov_gd := try g.Add(chunk_prep, helios_ir.Op.Guard, helios_ir.Rep.None, &[ov_ok])
             try g.SetCheckKind(ov_gd, helios_ir.CheckKind.Hoist)
             try g.SetFrameState(ov_gd, prep_fs)
             if ov_has_site {
@@ -1116,7 +1116,7 @@ LoptGlobalSink.TryStripMine(mut self, g: mut helios_ir.Graph, l: LoopId): layout
     if cell.valid {
         ip_cell_phi = try g.AddPhi(ih, helios_ir.Rep.Int32)
     }
-    icond := try g.Add(ih, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, [ip_phis[iv_phi_pos], chunk_end][..])
+    icond := try g.Add(ih, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, &[ip_phis[iv_phi_pos], chunk_end])
     _ = try g.SetBranch(ih, icond, b0, outer_latch)
 
     // `outer_latch`: emit sunk `StoreGlobal`s, sunk `CaptureCellValue` `StoreField` with `StoreBarrier`, and rebuild
@@ -1131,13 +1131,13 @@ LoptGlobalSink.TryStripMine(mut self, g: mut helios_ir.Graph, l: LoopId): layout
     for si in 0..stores.Len() {
         sd := stores[si]
         sv := try SinkMaterialize(g, tree, l, outer_latch, sd.val, store_ip_phis.Items())
-        st := try g.AddImm(outer_latch, helios_ir.Op.StoreGlobal, helios_ir.Rep.None, sd.slot, [sv][..])
+        st := try g.AddImm(outer_latch, helios_ir.Op.StoreGlobal, helios_ir.Rep.None, sd.slot, &[sv])
         try g.SetFlags(st, sd.flags)
         try g.SetLocs(st, helios_ir.LocSet.Globals())
     }
     if cell.valid {
-        cell_box := try g.Add(outer_latch, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [ip_cell_phi][..])
-        cell_st := try g.AddImm(outer_latch, helios_ir.Op.StoreField, helios_ir.Rep.None, u64(layout.CaptureCellValue), [cell.cell_idx, cell_box][..])
+        cell_box := try g.Add(outer_latch, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[ip_cell_phi])
+        cell_st := try g.AddImm(outer_latch, helios_ir.Op.StoreField, helios_ir.Rep.None, u64(layout.CaptureCellValue), &[cell.cell_idx, cell_box])
         try g.SetFlags(cell_st, helios_ir.StoreBarrier)
         try g.SetLocs(cell_st, helios_ir.LocSet.Field(0, Trunc[u32](layout.CaptureCellValue)))
     }
@@ -1164,7 +1164,7 @@ LoptGlobalSink.TryStripMine(mut self, g: mut helios_ir.Graph, l: LoopId): layout
     if cell.valid {
         try g.ReplaceUses(cell.unbox_node, ip_cell_phi)
         if cell.ov_is_checked {
-            new_add := try g.InsertBefore(cell.add_node, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, [ip_cell_phi, cell.one_node][..])
+            new_add := try g.InsertBefore(cell.add_node, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, &[ip_cell_phi, cell.one_node])
             try g.ReplaceUses(cell.add_node, new_add)
             for m in 0..latch_vals.Len() {
                 if latch_vals[m] == cell.add_node {

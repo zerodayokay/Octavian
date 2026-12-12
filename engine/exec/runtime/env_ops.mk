@@ -272,7 +272,7 @@ Less(r: word.Value, negate: bool): word.Value {
 // only those keep both operands in temporaries across it.
 AddValues(env: mut Env, lval: word.Value, rval: word.Value): word.Value {
     if word.IsObject(lval) || word.IsObject(rval) || MixedConcat(lval, rval) {
-        t := ReserveTopWith(env, [lval, rval][..]) else {
+        t := ReserveTopWith(env, &[lval, rval]) else {
             return word.Exc
         }
         defer Release(env, t)
@@ -334,7 +334,7 @@ Concat(env: mut Env, ls: word.Value, rs: word.Value): word.Value {
 // then Number::* (6.1.6.1) or BigInt::* (6.1.6.2). Roots both operands whenever either may allocate or hold a heap ref.
 Arith(env: mut Env, op: ops.Op, a: word.Value, b: word.Value): word.Value {
     if word.IsReference(a) || word.IsReference(b) {
-        t := ReserveTopWith(env, [a, b][..]) else {
+        t := ReserveTopWith(env, &[a, b]) else {
             return word.Exc
         }
         defer Release(env, t)

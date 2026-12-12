@@ -84,7 +84,7 @@ ApplyListMoves(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
         return
     }
     m := NewMover(env, x1, x2, word.BoxInt32(7))
-    list := object.CreateArrayFromList(env, [x1][..])
+    list := object.CreateArrayFromList(env, &[x1])
     one := prop.NumberPropertyKey(mut *env.s, env.atoms, 1.0) else {
         ck.That(false)
         return
@@ -95,12 +95,12 @@ ApplyListMoves(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
         return
     }
     // First.apply(undefined, list) returns the list's element 0 as apply passed it.
-    r := object.CallNative(env, NApply, first, [word.Undefined, list][..])
+    r := object.CallNative(env, NApply, first, &[word.Undefined, list])
     ck.That(Moved(env, m) && r == x2)
 }
 
 test "L-367: Function.prototype.apply keeps its argument list in temporaries across a root rewrite" (sys: &System) {
-    Assert(try object.WithEnv(sys, RootNatives[..], ApplyListMoves))
+    Assert(try object.WithEnv(sys, &RootNatives, ApplyListMoves))
 }
 
 /// bind: the target's `length` getter moves the target to another function whose `name` is "two"; bind then reads
@@ -128,14 +128,14 @@ BindTargetMoves(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     ck.That(object.DefinePropertyOrThrow(env, word.RefIndex(t2), name_key, &runtime.DataDescriptor(two, shape.AttrConfigurable)))
     m := NewMover(env, t1, t2, word.BoxInt32(3))
     ck.That(DefineGetter(env, t1, prop.AtomPropertyKey(env.s.Cells(), env.names.length), m))
-    bound := object.CallNative(env, NBind, t1, [word.Undefined, word.BoxInt32(1)][..])
+    bound := object.CallNative(env, NBind, t1, &[word.Undefined, word.BoxInt32(1)])
     ck.That(Moved(env, m) && word.IsObject(bound))
     ck.That(object.IsStr(env, runtime.GenericGetNamed(env, bound, env.names.name), "bound two"))
     // length 3 - 1 bound argument; the bound function calls its target with the bound argument first.
     ck.That(runtime.GenericGetNamed(env, bound, env.names.length) == word.BoxInt32(2))
-    ck.That(runtime.Call(env, bound, word.Undefined, object.NoValues[..]) == word.BoxInt32(1))
+    ck.That(runtime.Call(env, bound, word.Undefined, &object.NoValues) == word.BoxInt32(1))
 }
 
 test "L-367: Function.prototype.bind reads its target from its frame after a root rewrite" (sys: &System) {
-    Assert(try object.WithEnv(sys, RootNatives[..], BindTargetMoves))
+    Assert(try object.WithEnv(sys, &RootNatives, BindTargetMoves))
 }

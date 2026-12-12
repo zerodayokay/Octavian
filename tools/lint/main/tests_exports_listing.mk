@@ -103,7 +103,7 @@ test "exports from a listing: the same findings and raw perimeter exports as eac
     // Raw-pointer findings on halo.Leak and Word, missing doc on NoDoc, and RawAddr tracked as a raw perimeter export.
     Assert(per_item.findings.Len() == 3 && per_item.raw_perim_exports.Len() == 1)
 
-    listed := ListedOnly(sys, &layout, files[..], HeapListing)
+    listed := ListedOnly(sys, &layout, &files, HeapListing)
     Assert(SameFindings(&per_item, &listed))
 }
 
@@ -130,7 +130,7 @@ test "exports from a listing: a doc line past the answer's 800 bytes is cut, as 
     CheckExportSigJson(a, q, answer, mut per_item).Must()
     Assert(per_item.findings.Len() == 1 && per_item.findings[0].message.Has("CS40"))
 
-    listed := ListedOnly(sys, &layout, files[..], listing)
+    listed := ListedOnly(sys, &layout, &files, listing)
     Assert(SameFindings(&per_item, &listed))
 }
 
@@ -140,7 +140,7 @@ test "exports from a listing: a generic receiver uses the listed name and keeps 
     text := "/// Returns the pointer.\nexport Table[K, V].Get(&self): *u8 { Panic(\"x\") }\n"
     file := MakeSrc("oct_heap", "halo", "engine/heap/halo/table.mk", "table.mk", false, true, text)
     listing := "{\"version\":1,\"query\":\"sig\",\"member\":\"oct_heap\",\"complete\":true,\"functions\":[{\"name\":\"Table.Get\",\"file\":\"halo/table.mk\",\"sig\":\"export Table.Get(&self): *u8\",\"exported\":true,\"doc\":[\"/// Returns the pointer.\"]}],\"items\":[]}"
-    out := ListedOnly(sys, &layout, [file][..], listing)
+    out := ListedOnly(sys, &layout, &[file], listing)
     Assert(out.findings.Len() == 0 && out.raw_perim_exports.Len() == 1)
     Assert(out.raw_perim_exports[0].item == "Table[K, V].Get")
 }

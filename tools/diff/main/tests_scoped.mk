@@ -28,8 +28,8 @@ test "500 scoped programs of seed 1 run to their end in qjs" (sys: &System) {
 test "oct_diff takes --grammar only for generated programs" (sys: &System) {
     a := sys.arena
     args := ["oct_diff", "gen", "--seed", "3", "--grammar", "scoped"]
-    Assert(ParseArgs(a, args[..]).Must().grammar == jsgen.Grammar.Scoped)
-    Assert(ParseArgs(a, ["oct_diff", "gen-run", "--seed", "3"][..]).Must().grammar == jsgen.Grammar.Main)
-    Assert(ParseArgs(a, ["oct_diff", "gen", "--seed", "3", "--grammar", "classes"][..]).IsNone())
-    Assert(ParseArgs(a, ["oct_diff", "run", "--grammar", "scoped", "x.js"][..]).IsNone())
+    Assert(ParseArgs(a, &args).Must().grammar == jsgen.Grammar.Scoped)
+    Assert(ParseArgs(a, &["oct_diff", "gen-run", "--seed", "3"]).Must().grammar == jsgen.Grammar.Main)
+    Assert(ParseArgs(a, &["oct_diff", "gen", "--seed", "3", "--grammar", "classes"]).IsNone())
+    Assert(ParseArgs(a, &["oct_diff", "run", "--grammar", "scoped", "x.js"]).IsNone())
 }

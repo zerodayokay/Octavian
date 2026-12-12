@@ -527,7 +527,7 @@ SymbolKeysBody(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
     sw1 := word.EncodeSymbolUnchecked(s1)
     sw2 := word.EncodeSymbolUnchecked(s2)
     ck.That(idx.Len() == 2 && idx.Items()[0] == 0 && idx.Items()[1] == 7)
-    ck.That(ListIs(&names, [KeyWord(kb), KeyWord(ka), sw1, sw2][..]))
+    ck.That(ListIs(&names, &[KeyWord(kb), KeyWord(ka), sw1, sw2]))
     // Dictionary mode (a delete other than the last), then one more string: still strings before symbols.
     ck.That(DeleteProperty(env, o, kb) == word.True && DefData(env, o, kc, word.True, shape.AttrDefaultData))
     ck.That((env.ss.GetShape(ShapeOf(env, o)).flags & shape.ShapeFlagDictionary) != 0)
@@ -536,7 +536,7 @@ SymbolKeysBody(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
     OwnPropertyKeys(env, o, mut idx2, mut names2) else {
         ck.That(false)
     }
-    ck.That(idx2.Len() == 2 && ListIs(&names2, [KeyWord(ka), KeyWord(kc), sw1, sw2][..]))
+    ck.That(idx2.Len() == 2 && ListIs(&names2, &[KeyWord(ka), KeyWord(kc), sw1, sw2]))
 }
 
 test "L1-64 [[OwnPropertyKeys]]: indexes, then strings, then symbols, each in its order, fast and in dictionary mode" (sys: &System) {

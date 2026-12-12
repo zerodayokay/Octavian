@@ -103,7 +103,7 @@ test "L7-11 load motion: an invariant field load moves to the preheader, its obj
     for n in [i32(0), 1, 5] {
         inputs := HtInputs(word.Undefined, HtW(n))
         var m := try Model.New(a, 13, 6000)
-        o := try Run(a, &g, inputs[..], mut m)
+        o := try Run(a, &g, &inputs, mut m)
         Assert(o.kind == OutcomeKind.Exited && o.check == helios_ir.CheckKind.Hoist && o.frames[0].offset == 2)
     }
 }
@@ -211,7 +211,7 @@ const LoptGuardText: str = """
 
 // The guard-test graph with GUARDS, LOAD and FLOAT replaced.
 LoptGuardGraph(a: &Arena, guards: str, load: str, float: str): layout.CompileError!helios_ir.Graph from a {
-    return try LoptParse(a, LoptGuardText, ["GUARDS", "LOAD", "FLOAT"][..], [guards, load, float][..])
+    return try LoptParse(a, LoptGuardText, &["GUARDS", "LOAD", "FLOAT"], &[guards, load, float])
 }
 
 // The position of node `n` in its block's list.
@@ -281,11 +281,11 @@ test "L7-11 load motion: a branch on the load's object keeps it in the loop; an 
     defer arena.Free()
     a := &arena
     // Moved, LoadField(UnboxIndex(o)) would read the cage at o's low bits before the test that o is an object.
-    var tag := try LoptParse(a, LoptBranchText, ["TEST"][..], ["TagTest:B v0 #0x6"][..])
+    var tag := try LoptParse(a, LoptBranchText, &["TEST"], &["TagTest:B v0 #0x6"])
     Assert((try LoptRunLicm(a, mut tag, DefaultStepBudget)).Moved() == 0 && LoptBlockOf(&tag, helios_ir.Op.LoadField) == 3)
     // A branch on i alone says nothing about o.
-    before := try LoptParse(a, LoptBranchText, ["TEST"][..], ["Int32Ne:B v7, v3"][..])
-    var free := try LoptParse(a, LoptBranchText, ["TEST"][..], ["Int32Ne:B v7, v3"][..])
+    before := try LoptParse(a, LoptBranchText, &["TEST"], &["Int32Ne:B v7, v3"])
+    var free := try LoptParse(a, LoptBranchText, &["TEST"], &["Int32Ne:B v7, v3"])
     Assert((try LoptRunLicm(a, mut free, DefaultStepBudget)).Moved() == 1 && LoptBlockOf(&free, helios_ir.Op.LoadField) == 0)
     Assert(try LoptSameOn(a, &before, &free, HtObj(9)))
 }
@@ -325,7 +325,7 @@ test "L7-11 load motion: a guard five pure levels below the load's index moves w
     one := RngFind(&deep, helios_ir.Op.ConstInt32, 1)
     var x := deep.Input(ld, 1)
     for _ in 0..40 {
-        x = try deep.Add(helios_ir.NoBlock, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, [x, one][..])
+        x = try deep.Add(helios_ir.NoBlock, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, &[x, one])
     }
     try deep.SetInput(ld, 1, x)
     Assert((try LoptRunLicm(a, mut deep, DefaultStepBudget)).Moved() == 0)
@@ -349,7 +349,7 @@ test "L7-11 load motion: branches over ToBoolean, TypeOf, and LoadField keep dep
     var arena := try Arena.New(sys.heap)
     defer arena.Free()
     a := &arena
-    var tb := try LoptParse(a, LoptBranchText, ["TEST"][..], ["ToBoolean:B v0"][..])
+    var tb := try LoptParse(a, LoptBranchText, &["TEST"], &["ToBoolean:B v0"])
     Assert((try LoptRunLicm(a, mut tb, DefaultStepBudget)).Moved() == 0 && LoptBlockOf(&tb, helios_ir.Op.LoadField) == 3)
 
     ty_text := try LoptBranchText.Replace(a, "v40 = TEST", "v41 = TypeOf:T v0\n      v42 = ConstTagged:T #0xfffc000000000001\n      v40 = TaggedEq:B v41, v42")
@@ -366,7 +366,7 @@ test "L7-11 load motion: cross-width integer constants relate bounds checks to t
     defer arena.Free()
     a := &arena
     body := "v50 = ConstUint32:U32\n      v51 = Int32ToUint32:U32 v7\n      v52 = CheckBounds:- v50, v51 !Bounds @fs0"
-    var ta := try LoptParse(a, LoptTypedText, ["BODY"][..], [body][..])
+    var ta := try LoptParse(a, LoptTypedText, &["BODY"], &[body])
     Assert((try LoptRunLicm(a, mut ta, DefaultStepBudget)).Moved() == 0 && LoptBlockOf(&ta, helios_ir.Op.LoadTypedArray) == 2)
 
     guards := "v80 = ConstUint32:U32\n      v81 = Int32ToUint32:U32 v7\n      v31 = CheckBounds:- v80, v81 !Bounds @fs0"
@@ -408,7 +408,7 @@ test "L7-11 load motion (01 E6/E7): safepoint keeps OffAux8, partial OffElements
 
     // 4. CheckElementsKind stays if any other LoadElement remains in the loop across Poll.
     pre_text := try LoptGuardText.Replace(a, "v5 = ConstInt32:I32 #0x1", "v5 = ConstInt32:I32 #0x1\n      v50 = LoadField:X v1 #0x8 {0x2}")
-    shared_text := try LoptParse(a, pre_text, ["GUARDS", "LOAD", "FLOAT"][..], ["v51 = CheckElementsKind:- v1 #0x4 !ElementsKind @fs0\n      v52 = LoadElement:T v50, v7 #0x4 {0x1000000000}", "LoadElement:T v50, v4 #0x4 {0x1000000000}", "// none"][..])
+    shared_text := try LoptParse(a, pre_text, &["GUARDS", "LOAD", "FLOAT"], &["v51 = CheckElementsKind:- v1 #0x4 !ElementsKind @fs0\n      v52 = LoadElement:T v50, v7 #0x4 {0x1000000000}", "LoadElement:T v50, v4 #0x4 {0x1000000000}", "// none"])
     var shared := shared_text
     ps := try LoptRunLicm(a, mut shared, DefaultStepBudget)
     Assert(ps.Hoisted() == 0 && LoptBlockOf(&shared, helios_ir.Op.CheckElementsKind) == 2)
@@ -432,7 +432,7 @@ test "L7-11 load motion: zero-operand LoadGlobal and LoadIntrinsic obey checks a
     Assert((try LoptRunLicm(a, mut fn_chk, DefaultStepBudget)).Moved() == 0 && LoptBlockOf(&fn_chk, helios_ir.Op.LoadIntrinsic) == 2)
 
     br_text := try LoptBranchText.Replace(a, "v11 = LoadField:T v1 #0x18 {0x1}", "v11 = LoadGlobal:T #0x2 {0x100000000000000}")
-    var br := try LoptParse(a, br_text, ["TEST"][..], ["Int32Ne:B v7, v3"][..])
+    var br := try LoptParse(a, br_text, &["TEST"], &["Int32Ne:B v7, v3"])
     Assert((try LoptRunLicm(a, mut br, DefaultStepBudget)).Moved() == 0 && LoptBlockOf(&br, helios_ir.Op.LoadGlobal) == 3)
 
     // Without checks or in-body branches, a pure intrinsic load still moves out of a counted loop.
@@ -459,15 +459,15 @@ test "V1 review [B4]/[B6]: nested user zero-trip inner loop never hoists body ch
     p_a := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
     p_n := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0 + 1, helios_ir.NoInputs)
     p_m := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0 + 2, helios_ir.NoInputs)
-    obj := try g.Add(b0, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [p_a][..])
-    n_i := try g.Add(b0, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, [p_n][..])
-    m_i := try g.Add(b0, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, [p_m][..])
+    obj := try g.Add(b0, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, &[p_a])
+    n_i := try g.Add(b0, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, &[p_n])
+    m_i := try g.Add(b0, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, &[p_m])
     c0 := try g.AddImm(b0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 0, helios_ir.NoInputs)
     c1 := try g.AddImm(b0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 1, helios_ir.NoInputs)
     _ = try g.SetJump(b0, b1)
 
     phi_i := try g.AddPhi(b1, helios_ir.Rep.Int32)
-    cond_i := try g.Add(b1, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, [phi_i, n_i][..])
+    cond_i := try g.Add(b1, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, &[phi_i, n_i])
     _ = try g.SetBranch(b1, cond_i, b2, b5)
 
     // Inner preheader `b2`
@@ -475,27 +475,27 @@ test "V1 review [B4]/[B6]: nested user zero-trip inner loop never hoists body ch
 
     // Inner header `b3`
     phi_j := try g.AddPhi(b3, helios_ir.Rep.Int32)
-    cond_j := try g.Add(b3, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, [phi_j, m_i][..])
+    cond_j := try g.Add(b3, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, &[phi_j, m_i])
     _ = try g.SetBranch(b3, cond_j, b4, b6)
 
     // Inner body `b4` (no Poll, CheckShape with inside-body PC 42!)
-    fs_body := try g.InternFrameState(0, 42, helios_ir.NoFrameState, helios_ir.NoReg, [p_a, p_a, p_a, p_a][..])
-    sh_ex := try g.AddExtra([u32(7)][..])
-    chk := try g.AddImm(b4, helios_ir.Op.CheckShape, helios_ir.Rep.None, sh_ex, [obj][..])
+    fs_body := try g.InternFrameState(0, 42, helios_ir.NoFrameState, helios_ir.NoReg, &[p_a, p_a, p_a, p_a])
+    sh_ex := try g.AddExtra(&[u32(7)])
+    chk := try g.AddImm(b4, helios_ir.Op.CheckShape, helios_ir.Rep.None, sh_ex, &[obj])
     try g.SetCheckKind(chk, helios_ir.CheckKind.Shape)
     try g.SetFrameState(chk, fs_body)
-    j_next := try g.Add(b4, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, [phi_j, c1][..])
+    j_next := try g.Add(b4, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, &[phi_j, c1])
     _ = try g.SetJump(b4, b3)
-    try g.SetInputs(phi_j, [c0, j_next][..])
+    try g.SetInputs(phi_j, &[c0, j_next])
 
     // Outer latch `b6` (holds Poll at outer header PC 10)
-    fs_outer := try g.InternFrameState(0, 10, helios_ir.NoFrameState, helios_ir.NoReg, [p_a, p_a, p_a, p_a][..])
-    i_next := try g.Add(b6, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, [phi_i, c1][..])
+    fs_outer := try g.InternFrameState(0, 10, helios_ir.NoFrameState, helios_ir.NoReg, &[p_a, p_a, p_a, p_a])
+    i_next := try g.Add(b6, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, &[phi_i, c1])
     poll := try g.Add(b6, helios_ir.Op.Poll, helios_ir.Rep.None, helios_ir.NoInputs)
     try g.SetFlags(poll, helios_ir.CallMayCollect)
     try g.SetFrameState(poll, fs_outer)
     _ = try g.SetJump(b6, b1)
-    try g.SetInputs(phi_i, [c0, i_next][..])
+    try g.SetInputs(phi_i, &[c0, i_next])
 
     _ = try g.SetReturn(b5, p_a)
 
@@ -505,9 +505,9 @@ test "V1 review [B4]/[B6]: nested user zero-trip inner loop never hoists body ch
     // [B6]: Safepoint loop with `elems = LoadField:X(v1, OffElements)`, `CheckElementsKind`, `OffStoreLength`,
     // and an unrelated remaining `LoadElement(v50_other, v7)` across `Poll`: `CheckElementsKind` MUST stay in loop!
     pre_b6 := try LoptGuardText.Replace(a, "v5 = ConstInt32:I32 #0x1", "v5 = ConstInt32:I32 #0x1\n      v49 = LoadField:X v1 #0x8 {0x2}")
-    b6_g := try LoptParse(a, pre_b6, ["GUARDS", "LOAD", "FLOAT"][..],
-        ["v50 = LoadField:X v1 #0x8 {0x2}\n      v51 = CheckElementsKind:- v1 #0x4 !ElementsKind @fs0\n      v52 = LoadElement:T v49, v7 #0x4 {0x1000000000}",
-            "LoadField:I32 v50 #0x10 {0x4000000000000000}", "// none"][..])
+    b6_g := try LoptParse(a, pre_b6, &["GUARDS", "LOAD", "FLOAT"],
+        &["v50 = LoadField:X v1 #0x8 {0x2}\n      v51 = CheckElementsKind:- v1 #0x4 !ElementsKind @fs0\n      v52 = LoadElement:T v49, v7 #0x4 {0x1000000000}",
+            "LoadField:I32 v50 #0x10 {0x4000000000000000}", "// none"])
     var gb6 := b6_g
     pb6 := try LoptRunLicm(a, mut gb6, DefaultStepBudget)
     Assert(pb6.Hoisted() == 0 && LoptBlockOf(&gb6, helios_ir.Op.CheckElementsKind) == 2)

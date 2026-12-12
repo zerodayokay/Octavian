@@ -53,7 +53,7 @@ AddMapPair(env: mut runtime.Env, t: &runtime.Temps): word.Value {
         return v
     }
     t.Store(mut *env.vs, MCVal, v)
-    return runtime.Call(env, t.Load(&*env.vs, MCAdder), t.Load(&*env.vs, MCMap), [t.Load(&*env.vs, MCKey), t.Load(&*env.vs, MCVal)][..])
+    return runtime.Call(env, t.Load(&*env.vs, MCAdder), t.Load(&*env.vs, MCMap), &[t.Load(&*env.vs, MCKey), t.Load(&*env.vs, MCVal)])
 }
 
 // ECMA-262 24.1.1.2 AddEntriesFromIterable (sec-add-entries-from-iterable)
@@ -129,7 +129,7 @@ AddEntriesFromIterable(env: mut runtime.Env, t: &runtime.Temps): word.Value {
                 tbl := ViewTable(&*env, TableRefOf(&*env, src_idx), StrideMap)
                 t.Store(mut *env.vs, MCKey, EntryKey(&*env, &tbl, entry_idx))
                 t.Store(mut *env.vs, MCVal, EntryVal(&*env, &tbl, entry_idx))
-                res := runtime.Call(env, t.Load(&*env.vs, MCAdder), t.Load(&*env.vs, MCMap), [t.Load(&*env.vs, MCKey), t.Load(&*env.vs, MCVal)][..])
+                res := runtime.Call(env, t.Load(&*env.vs, MCAdder), t.Load(&*env.vs, MCMap), &[t.Load(&*env.vs, MCKey), t.Load(&*env.vs, MCVal)])
                 if word.IsSentinel(res) {
                     return res
                 }
@@ -325,7 +325,7 @@ export MapGroupBy(env: mut runtime.Env, fp: u64): word.Value {
             if step == runtime.IterStep.Done {
                 return t.Load(&*env.vs, MGMap)
             }
-            k := runtime.Call(env, t.Load(&*env.vs, MGCb), word.Undefined, [t.Load(&*env.vs, MGItem), GroupIndexWord(i)][..])
+            k := runtime.Call(env, t.Load(&*env.vs, MGCb), word.Undefined, &[t.Load(&*env.vs, MGItem), GroupIndexWord(i)])
             if word.IsSentinel(k) {
                 return runtime.IfAbruptCloseIterator(env, &t, MGItems, MGScratch2, MGRet, k)
             }
@@ -362,7 +362,7 @@ export MapGroupBy(env: mut runtime.Env, fp: u64): word.Value {
                     return elem
                 }
                 t.Store(mut *env.vs, MGItem, elem)
-                k := runtime.Call(env, t.Load(&*env.vs, MGCb), word.Undefined, [t.Load(&*env.vs, MGItem), GroupIndexWord(i)][..])
+                k := runtime.Call(env, t.Load(&*env.vs, MGCb), word.Undefined, &[t.Load(&*env.vs, MGItem), GroupIndexWord(i)])
                 if word.IsSentinel(k) {
                     return k
                 }
@@ -393,7 +393,7 @@ export MapGroupBy(env: mut runtime.Env, fp: u64): word.Value {
                 if !runtime.SetItemIn(env, &t, MGItem, 0, t.Load(&*env.vs, MGKey)) || !runtime.SetItemIn(env, &t, MGItem, 1, t.Load(&*env.vs, MGScratch)) {
                     return word.Exc
                 }
-                k := runtime.Call(env, t.Load(&*env.vs, MGCb), word.Undefined, [t.Load(&*env.vs, MGItem), GroupIndexWord(i)][..])
+                k := runtime.Call(env, t.Load(&*env.vs, MGCb), word.Undefined, &[t.Load(&*env.vs, MGItem), GroupIndexWord(i)])
                 if word.IsSentinel(k) {
                     return k
                 }
@@ -417,7 +417,7 @@ export MapGroupBy(env: mut runtime.Env, fp: u64): word.Value {
                 }
                 tbl := ViewTable(&*env, TableRefOf(&*env, src_idx), StrideSet)
                 t.Store(mut *env.vs, MGItem, EntryKey(&*env, &tbl, entry_idx))
-                k := runtime.Call(env, t.Load(&*env.vs, MGCb), word.Undefined, [t.Load(&*env.vs, MGItem), GroupIndexWord(i)][..])
+                k := runtime.Call(env, t.Load(&*env.vs, MGCb), word.Undefined, &[t.Load(&*env.vs, MGItem), GroupIndexWord(i)])
                 if word.IsSentinel(k) {
                     return k
                 }
@@ -442,7 +442,7 @@ export MapGroupBy(env: mut runtime.Env, fp: u64): word.Value {
                 if step == IterStep.Done {
                     return t.Load(&*env.vs, MGMap)
                 }
-                k := runtime.Call(env, t.Load(&*env.vs, MGCb), word.Undefined, [t.Load(&*env.vs, MGItem), GroupIndexWord(i)][..])
+                k := runtime.Call(env, t.Load(&*env.vs, MGCb), word.Undefined, &[t.Load(&*env.vs, MGItem), GroupIndexWord(i)])
                 if word.IsSentinel(k) {
                     return k
                 }
@@ -474,7 +474,7 @@ export MapGroupBy(env: mut runtime.Env, fp: u64): word.Value {
                 if step == IterStep.Done {
                     return t.Load(&*env.vs, MGMap)
                 }
-                k := runtime.Call(env, t.Load(&*env.vs, MGCb), word.Undefined, [t.Load(&*env.vs, MGItem), GroupIndexWord(i)][..])
+                k := runtime.Call(env, t.Load(&*env.vs, MGCb), word.Undefined, &[t.Load(&*env.vs, MGItem), GroupIndexWord(i)])
                 if k == word.Term {
                     return word.Term
                 }
@@ -570,7 +570,7 @@ export MapProtoForEach(env: mut runtime.Env, fp: u64): word.Value {
         tv := ViewTable(&*env, TableRefOf(&*env, col_idx), StrideMap)
         t.Store(mut *env.vs, 3, EntryKey(&*env, &tv, entry_idx))
         t.Store(mut *env.vs, 4, EntryVal(&*env, &tv, entry_idx))
-        res := runtime.Call(env, t.Load(&*env.vs, 1), t.Load(&*env.vs, 2), [t.Load(&*env.vs, 4), t.Load(&*env.vs, 3), t.Load(&*env.vs, 0)][..])
+        res := runtime.Call(env, t.Load(&*env.vs, 1), t.Load(&*env.vs, 2), &[t.Load(&*env.vs, 4), t.Load(&*env.vs, 3), t.Load(&*env.vs, 0)])
         if word.IsSentinel(res) {
             return res
         }
@@ -640,7 +640,7 @@ export MapProtoGetOrInsertComputed(env: mut runtime.Env, fp: u64): word.Value {
     if found.found {
         return found.val
     }
-    val := runtime.Call(env, t.Load(&*env.vs, 2), word.Undefined, [t.Load(&*env.vs, 1)][..])
+    val := runtime.Call(env, t.Load(&*env.vs, 2), word.Undefined, &[t.Load(&*env.vs, 1)])
     if word.IsSentinel(val) {
         return val
     }

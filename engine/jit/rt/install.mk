@@ -270,7 +270,7 @@ export ClusterCode.MaxObjectBytes(&self): int {
 /// granules. A held code space, an open batch or a context that cannot grow fails the call with `Internal`.
 export ClusterCode.Place(mut self, inst: &CodeInstaller, table: &trusted.CodeTable, objs: []InstallObject): layout.CompileError!void {
     empty: [0]trusted.CodeObjectReservation = []
-    try self.PlaceBatch(inst, table, objs, empty[..])
+    try self.PlaceBatch(inst, table, objs, &empty)
 }
 
 /// Stages Glint objects with the reservations used to compile them, in object order. A refused object leaves its

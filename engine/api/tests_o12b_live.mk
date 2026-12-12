@@ -368,7 +368,7 @@ warmDrive(warmAdd,12000,false);
     callee := FindGlobalJsFn(mut w.env, "warmAdd") else { return false }
     before := TierStats(&w.env) else { return false }
     *stage = 2
-    _ = rt.LiveTierUpHelios(mut w.env, caller, helios.PipelineMode.O2, empty[..], protector.InvalidCellId) else { return false }
+    _ = rt.LiveTierUpHelios(mut w.env, caller, helios.PipelineMode.O2, &empty, protector.InvalidCellId) else { return false }
     installed := TierStats(&w.env) else { return false }
     if installed.inlined_calls <= before.inlined_calls { return false }
     *stage = 3
@@ -673,7 +673,7 @@ v2DriveCap(v2Counter, 4000, false);
     caller := FindGlobalJsFn(mut w.env, "v2DriveCap") else { return false }
     before := TierStats(&w.env) else { return false }
     *stage = 2
-    _ = rt.LiveTierUpHelios(mut w.env, caller, helios.PipelineMode.O2, empty[..], protector.InvalidCellId) else { return false }
+    _ = rt.LiveTierUpHelios(mut w.env, caller, helios.PipelineMode.O2, &empty, protector.InvalidCellId) else { return false }
     installed := TierStats(&w.env) else { return false }
     if installed.inlined_calls <= before.inlined_calls {
         return false

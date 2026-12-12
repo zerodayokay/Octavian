@@ -34,7 +34,7 @@ impl Oracle for FakeOracle {
 test "reduction keeps the outcome class and the differing fields, and only those" (sys: &System) {
     a := sys.arena
     need := ["var keep = 1;", "print(keep);"]
-    var o := FakeOracle(need: need[..], extra: "throw")
+    var o := FakeOracle(need: &need, extra: "throw")
     program := b"var a = 1;\nvar keep = 1;\nif (a) { var b = 2; throw b; }\nfor (var i = 0; i < 2; i++) { a += i; }\nprint(keep);\nprint(a);\n"
     target := o.Verdict(a, sys.io, program[..]).Must()
     Assert(simd.Equal(target, b"mismatch exit,output"))
@@ -45,7 +45,7 @@ test "reduction keeps the outcome class and the differing fields, and only those
     Assert(text.Has("var keep = 1;") && text.Has("print(keep);") && text.Has("throw"))
     Assert(!text.Has("print(a)") && !text.Has("for ("))
     Assert(Lines(r.program) <= 4)
-    var p := FakeOracle(need: need[..], extra: "never")
+    var p := FakeOracle(need: &need, extra: "never")
     plain := p.Verdict(a, sys.io, program[..]).Must()
     s := Reduce(a, sys.heap, sys.io, mut p, program[..], plain, 1000).Must()
     Assert(str.From(s.program).Must() == "var keep = 1;\nprint(keep);\n")
@@ -71,8 +71,8 @@ impl Oracle for PlantedOracle {
         }
         plain := [self.qjs, "--script", self.path]
         wrapped := [self.qjs, "-I", self.wrong, "--script", self.path]
-        x := try RunQjs(a, io, plain[..])
-        y := try RunQjs(a, io, wrapped[..])
+        x := try RunQjs(a, io, &plain)
+        y := try RunQjs(a, io, &wrapped)
         exit := x.code != y.code
         output := !simd.Equal(x.stdout, y.stdout)
         return if exit && output { b"mismatch exit,output" } else if exit { b"mismatch exit" } else if output { b"mismatch output" } else { b"agree" }
@@ -181,18 +181,18 @@ test "the command oracle's verdict is the exit status, then the output without c
     work := TestDir(sys, "command")
     defer fs.RemoveAll(sys.io, work) else {}
     argv := [QjsPath(sys), "--script"]
-    var o := CommandOracle(argv: argv[..], path: a.Fmt("{w}/candidate.js", (w: work)).Must(), budget: time.Millis(10000))
+    var o := CommandOracle(argv: &argv, path: a.Fmt("{w}/candidate.js", (w: work)).Must(), budget: time.Millis(10000))
     Assert(simd.Equal(o.Verdict(a, sys.io, b"print('hi', 1 + 1);\n").Must(), b"exit 0\nhi 2\n"))
     Assert(simd.Equal(o.Verdict(a, sys.io, b"print(1); throw 0;\n").Must(), b"exit 1\n1\n"))
     none_argv := ["./no-such-oracle.exe"]
-    var missing := CommandOracle(argv: none_argv[..], path: o.path, budget: time.Millis(10000))
+    var missing := CommandOracle(argv: &none_argv, path: o.path, budget: time.Millis(10000))
     match missing.Verdict(a, sys.io, b"1;\n") {
         ok(_) { Assert(false) }
         err(_) {}
     }
     // A command past its budget gives no verdict, which oct_reduce refuses
     // to reduce: every candidate that kept it would cost the whole budget.
-    var slow := CommandOracle(argv: argv[..], path: o.path, budget: time.Millis(300))
+    var slow := CommandOracle(argv: &argv, path: o.path, budget: time.Millis(300))
     stuck := slow.Verdict(a, sys.io, b"for (;;) {}\n").Must()
     Assert(simd.Equal(stuck, b"timeout") && NoVerdict(stuck))
     Assert(NoVerdict(b"too-large") && !NoVerdict(b"exit 1\n"))
@@ -211,7 +211,7 @@ test "a reduction through the command oracle keeps the exit status and the outpu
     work := TestDir(sys, "command_reduce")
     defer fs.RemoveAll(sys.io, work) else {}
     argv := [QjsPath(sys), "--script"]
-    var o := CommandOracle(argv: argv[..], path: a.Fmt("{w}/candidate.js", (w: work)).Must(), budget: time.Millis(10000))
+    var o := CommandOracle(argv: &argv, path: a.Fmt("{w}/candidate.js", (w: work)).Must(), budget: time.Millis(10000))
     program := b"var a = 1;\nvar b = a + 2;\nfunction f(x) { return x * b; }\nif (a) { a = f(2); }\nprint(\"x\");\nnull.g;\nvar c = 4;\n"
     target := o.Verdict(a, sys.io, program[..]).Must()
     Assert(simd.Equal(target, b"exit 1\nx\n"))
@@ -221,12 +221,12 @@ test "a reduction through the command oracle keeps the exit status and the outpu
 
 test "the command line: input, options and the oracle after --" {
     args := ["oct_reduce", "--out", "o", "--max-runs", "7", "p.js", "--", "oct_diff", "run"]
-    o := ParseArgs(args[..]).Must()
+    o := ParseArgs(&args).Must()
     Assert(o.input == "p.js" && o.out == "o" && o.max_runs == 7 && o.oracle.Len() == 2 && o.oracle[0] == "oct_diff")
-    // A reduced program lands in `tests/corpus/diff-tests` unless `--out` specifies another directory.
-    Assert(ParseArgs(["oct_reduce", "p.js", "--", "x"][..]).Must().out == "tests/corpus/diff-tests")
-    Assert(ParseArgs(["oct_reduce", "p.js"][..]).IsNone())
-    Assert(ParseArgs(["oct_reduce", "--", "x"][..]).IsNone())
-    Assert(ParseArgs(["oct_reduce", "--max-runs", "0", "p.js", "--", "x"][..]).IsNone())
+    // A reduced program lands in diff-tests unless --out says otherwise (17 4.4).
+    Assert(ParseArgs(&["oct_reduce", "p.js", "--", "x"]).Must().out == "tests/corpus/diff-tests")
+    Assert(ParseArgs(&["oct_reduce", "p.js"]).IsNone())
+    Assert(ParseArgs(&["oct_reduce", "--", "x"]).IsNone())
+    Assert(ParseArgs(&["oct_reduce", "--max-runs", "0", "p.js", "--", "x"]).IsNone())
     Assert(BaseName("a/b\\c.js") == "c.js" && Lines(b"a\nb") == 2 && Lines(b"a\n") == 1)
 }

@@ -69,7 +69,7 @@ CbWeakComputed(env: mut runtime.Env, fp: u64): word.Value {
     target := Prop(env, t.Load(&*env.vs, 1), "target")
     if !word.IsUndefined(target) {
         t.Store(mut *env.vs, 2, target)
-        _ = runtime.Call(env, WeakMethod(env, "WeakMap", "set"), t.Load(&*env.vs, 2), [t.Load(&*env.vs, 0), word.BoxInt32(111)][..])
+        _ = runtime.Call(env, WeakMethod(env, "WeakMap", "set"), t.Load(&*env.vs, 2), &[t.Load(&*env.vs, 0), word.BoxInt32(111)])
     }
     from := Prop(env, t.Load(&*env.vs, 1), "from")
     if !word.IsUndefined(from) {
@@ -101,7 +101,7 @@ CbWeakFrCleanup(env: mut runtime.Env, fp: u64): word.Value {
     reg := Prop(env, t.Load(&*env.vs, 1), "reg")
     if !word.IsUndefined(extra) && !word.IsUndefined(reg) {
         _ = SetProp(env, t.Load(&*env.vs, 1), "re_reg_target", word.Undefined)
-        _ = runtime.Call(env, WeakMethod(env, "FinalizationRegistry", "register"), reg, [extra, word.BoxInt32(888)][..])
+        _ = runtime.Call(env, WeakMethod(env, "FinalizationRegistry", "register"), reg, &[extra, word.BoxInt32(888)])
     }
     return word.Undefined
 }
@@ -378,7 +378,7 @@ MakeWeakIter(env: mut runtime.Env, items: []word.Value): word.Value {
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else {
         return word.Undefined
     }
     _ = h.StoreRaw32(o.idx, o.size, OffTableRef, 0)
@@ -434,7 +434,7 @@ BodyWeakCanBeHeld(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.
     _ = a
     _ = sys
     o := Obj(env)
-    arr := ArrOf(env, None[..])
+    arr := ArrOf(env, &None)
     fn_obj := WeakCallback(env, 0)
     ck.That(CanBeHeldWeakly(&*env, o))
     ck.That(CanBeHeldWeakly(&*env, arr))
@@ -452,7 +452,7 @@ BodyWeakCanBeHeld(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.
     ck.That(!CanBeHeldWeakly(&*env, word.CanonicalNaN))
     ck.That(!CanBeHeldWeakly(&*env, S(env, "abc")))
     var h := runtime.HeapOf(mut *env.s)
-    bi := bigint.NewBigInt(mut h, false, [u64(99)][..]) else {
+    bi := bigint.NewBigInt(mut h, false, &[u64(99)]) else {
         ck.That(false)
         return
     }
@@ -467,16 +467,16 @@ BodyWeakMap(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.Checks
     _ = a
     _ = sys
     // Calling without `new` throws TypeError.
-    ck.That(ThrewType(env, runtime.Call(env, WeakMethod(env, "WeakMap", "WeakMap"), word.Undefined, None[..])))
+    ck.That(ThrewType(env, runtime.Call(env, WeakMethod(env, "WeakMap", "WeakMap"), word.Undefined, &None)))
     // Empty / null / undefined iterables succeed; invalid iterable throws TypeError.
-    ck.That(word.IsObject(NewWeakMap(env, None[..])))
-    ck.That(word.IsObject(NewWeakMap(env, [word.Null][..])))
-    ck.That(word.IsObject(NewWeakMap(env, [word.Undefined][..])))
-    ck.That(ThrewType(env, NewWeakMap(env, [word.BoxInt32(42)][..])))
+    ck.That(word.IsObject(NewWeakMap(env, &None)))
+    ck.That(word.IsObject(NewWeakMap(env, &[word.Null])))
+    ck.That(word.IsObject(NewWeakMap(env, &[word.Undefined])))
+    ck.That(ThrewType(env, NewWeakMap(env, &[word.BoxInt32(42)])))
 
     // [Symbol.toStringTag] == "WeakMap" (on prototype, inherited by instances).
     tag_key := prop.PropertyKey.Named(k: prop.SymbolPropertyKey(env.s.Cells(), syms.wk_tag))
-    wm0 := NewWeakMap(env, None[..])
+    wm0 := NewWeakMap(env, &None)
     ck.That(SameValueZero(&*env, runtime.GenericGetKeyed(env, wm0, word.EncodeSymbolUnchecked(syms.wk_tag)), S(env, "WeakMap")))
     proto_tag := runtime.GetOwnProperty(env, word.RefIndex(env.realm.GetIntrinsic(realm.IntrinsicId.WeakMapProto)), tag_key) else { none }
     ck.That(proto_tag.IsSome())
@@ -488,71 +488,71 @@ BodyWeakMap(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.Checks
     // Object and unregistered Symbol keys; registered Symbol & primitives rejected on set/upsert, false/undefined on get/has/delete.
     k1 := Obj(env)
     k2 := Obj(env)
-    wm := NewWeakMap(env, [ArrOf(env, [Pair(env, k1, word.BoxInt32(10)), Pair(env, syms.unreg1, word.BoxInt32(20))][..])][..])
-    ck.That(CallWeakMap(env, "has", wm, [k1][..]) == word.True)
-    ck.That(CallWeakMap(env, "get", wm, [k1][..]) == word.BoxInt32(10))
-    ck.That(CallWeakMap(env, "has", wm, [syms.unreg1][..]) == word.True)
-    ck.That(CallWeakMap(env, "get", wm, [syms.unreg1][..]) == word.BoxInt32(20))
-    ck.That(CallWeakMap(env, "has", wm, [k2][..]) == word.False)
-    ck.That(word.IsUndefined(CallWeakMap(env, "get", wm, [k2][..])))
-    ck.That(CallWeakMap(env, "has", wm, [syms.reg1][..]) == word.False)
-    ck.That(CallWeakMap(env, "has", wm, [word.BoxInt32(1)][..]) == word.False)
-    ck.That(word.IsUndefined(CallWeakMap(env, "get", wm, [syms.reg1][..])))
-    ck.That(word.IsUndefined(CallWeakMap(env, "get", wm, [S(env, "k")][..])))
-    ck.That(CallWeakMap(env, "delete", wm, [syms.reg1][..]) == word.False)
-    ck.That(CallWeakMap(env, "delete", wm, [word.Null][..]) == word.False)
+    wm := NewWeakMap(env, &[ArrOf(env, &[Pair(env, k1, word.BoxInt32(10)), Pair(env, syms.unreg1, word.BoxInt32(20))])])
+    ck.That(CallWeakMap(env, "has", wm, &[k1]) == word.True)
+    ck.That(CallWeakMap(env, "get", wm, &[k1]) == word.BoxInt32(10))
+    ck.That(CallWeakMap(env, "has", wm, &[syms.unreg1]) == word.True)
+    ck.That(CallWeakMap(env, "get", wm, &[syms.unreg1]) == word.BoxInt32(20))
+    ck.That(CallWeakMap(env, "has", wm, &[k2]) == word.False)
+    ck.That(word.IsUndefined(CallWeakMap(env, "get", wm, &[k2])))
+    ck.That(CallWeakMap(env, "has", wm, &[syms.reg1]) == word.False)
+    ck.That(CallWeakMap(env, "has", wm, &[word.BoxInt32(1)]) == word.False)
+    ck.That(word.IsUndefined(CallWeakMap(env, "get", wm, &[syms.reg1])))
+    ck.That(word.IsUndefined(CallWeakMap(env, "get", wm, &[S(env, "k")])))
+    ck.That(CallWeakMap(env, "delete", wm, &[syms.reg1]) == word.False)
+    ck.That(CallWeakMap(env, "delete", wm, &[word.Null]) == word.False)
 
     // set returns `this`; overwrites existing; rejects primitives and registered Symbols.
-    ck.That(CallWeakMap(env, "set", wm, [k1, word.BoxInt32(15)][..]) == wm)
-    ck.That(CallWeakMap(env, "get", wm, [k1][..]) == word.BoxInt32(15))
-    ck.That(CallWeakMap(env, "set", wm, [syms.unreg2, word.Undefined][..]) == wm)
-    ck.That(ThrewType(env, CallWeakMap(env, "set", wm, [syms.reg1, word.BoxInt32(1)][..])))
-    ck.That(ThrewType(env, CallWeakMap(env, "set", wm, [word.BoxInt32(5), word.BoxInt32(1)][..])))
-    ck.That(ThrewType(env, CallWeakMap(env, "set", wm, [S(env, "x"), word.BoxInt32(1)][..])))
+    ck.That(CallWeakMap(env, "set", wm, &[k1, word.BoxInt32(15)]) == wm)
+    ck.That(CallWeakMap(env, "get", wm, &[k1]) == word.BoxInt32(15))
+    ck.That(CallWeakMap(env, "set", wm, &[syms.unreg2, word.Undefined]) == wm)
+    ck.That(ThrewType(env, CallWeakMap(env, "set", wm, &[syms.reg1, word.BoxInt32(1)])))
+    ck.That(ThrewType(env, CallWeakMap(env, "set", wm, &[word.BoxInt32(5), word.BoxInt32(1)])))
+    ck.That(ThrewType(env, CallWeakMap(env, "set", wm, &[S(env, "x"), word.BoxInt32(1)])))
 
     // getOrInsert & getOrInsertComputed:
     // Stored undefined is preserved (not overwritten, callback not invoked).
-    ck.That(word.IsUndefined(CallWeakMap(env, "getOrInsert", wm, [syms.unreg2, word.BoxInt32(99)][..])))
-    ck.That(word.IsUndefined(CallWeakMap(env, "getOrInsertComputed", wm, [syms.unreg2, WeakCallback(env, 0)][..])))
+    ck.That(word.IsUndefined(CallWeakMap(env, "getOrInsert", wm, &[syms.unreg2, word.BoxInt32(99)])))
+    ck.That(word.IsUndefined(CallWeakMap(env, "getOrInsertComputed", wm, &[syms.unreg2, WeakCallback(env, 0)])))
     // Absent key inserts default or computed value.
-    ck.That(CallWeakMap(env, "getOrInsert", wm, [k2, word.BoxInt32(77)][..]) == word.BoxInt32(77))
-    ck.That(CallWeakMap(env, "get", wm, [k2][..]) == word.BoxInt32(77))
+    ck.That(CallWeakMap(env, "getOrInsert", wm, &[k2, word.BoxInt32(77)]) == word.BoxInt32(77))
+    ck.That(CallWeakMap(env, "get", wm, &[k2]) == word.BoxInt32(77))
     k3 := Obj(env)
     cb := WeakCallback(env, 1)
     _ = SetProp(env, cb, "target", wm)
-    ck.That(CallWeakMap(env, "getOrInsertComputed", wm, [k3, cb][..]) == word.BoxInt32(222))
-    ck.That(CallWeakMap(env, "get", wm, [k3][..]) == word.BoxInt32(222))
+    ck.That(CallWeakMap(env, "getOrInsertComputed", wm, &[k3, cb]) == word.BoxInt32(222))
+    ck.That(CallWeakMap(env, "get", wm, &[k3]) == word.BoxInt32(222))
     // Invalid key / non-callable callback / throwing callback.
-    ck.That(ThrewType(env, CallWeakMap(env, "getOrInsert", wm, [syms.reg1, word.BoxInt32(1)][..])))
-    ck.That(ThrewType(env, CallWeakMap(env, "getOrInsertComputed", wm, [syms.reg1, word.Undefined][..])))
-    ck.That(ThrewType(env, CallWeakMap(env, "getOrInsertComputed", wm, [Obj(env), word.BoxInt32(1)][..])))
+    ck.That(ThrewType(env, CallWeakMap(env, "getOrInsert", wm, &[syms.reg1, word.BoxInt32(1)])))
+    ck.That(ThrewType(env, CallWeakMap(env, "getOrInsertComputed", wm, &[syms.reg1, word.Undefined])))
+    ck.That(ThrewType(env, CallWeakMap(env, "getOrInsertComputed", wm, &[Obj(env), word.BoxInt32(1)])))
     k4 := Obj(env)
-    ck.That(ThrewType(env, CallWeakMap(env, "getOrInsertComputed", wm, [k4, WeakCallback(env, 0)][..])))
-    ck.That(CallWeakMap(env, "has", wm, [k4][..]) == word.False)
+    ck.That(ThrewType(env, CallWeakMap(env, "getOrInsertComputed", wm, &[k4, WeakCallback(env, 0)])))
+    ck.That(CallWeakMap(env, "has", wm, &[k4]) == word.False)
 
     // Delete + re-insert + growth + compaction over 40 keys.
-    ck.That(CallWeakMap(env, "delete", wm, [k1][..]) == word.True)
-    ck.That(CallWeakMap(env, "delete", wm, [k1][..]) == word.False)
-    ck.That(CallWeakMap(env, "has", wm, [k1][..]) == word.False)
-    arr_keys := ArrOf(env, None[..])
+    ck.That(CallWeakMap(env, "delete", wm, &[k1]) == word.True)
+    ck.That(CallWeakMap(env, "delete", wm, &[k1]) == word.False)
+    ck.That(CallWeakMap(env, "has", wm, &[k1]) == word.False)
+    arr_keys := ArrOf(env, &None)
     var h := runtime.HeapOf(mut *env.s)
     _ = h
     for i in 0..40 {
         ko := Obj(env)
         _ = SetProp(env, arr_keys, "last", ko)
-        _ = CallWeakMap(env, "set", wm, [ko, word.BoxInt32(Trunc[i32](Cast[u64](i)))][..])
-        ck.That(CallWeakMap(env, "get", wm, [ko][..]) == word.BoxInt32(Trunc[i32](Cast[u64](i))))
+        _ = CallWeakMap(env, "set", wm, &[ko, word.BoxInt32(Trunc[i32](Cast[u64](i)))])
+        ck.That(CallWeakMap(env, "get", wm, &[ko]) == word.BoxInt32(Trunc[i32](Cast[u64](i))))
     }
     // Check iterator closing when WeakMap constructor fails on primitive key mid-iteration.
-    bad_it := MakeWeakIter(env, [Pair(env, Obj(env), word.BoxInt32(1)), Pair(env, word.BoxInt32(9), word.BoxInt32(2))][..])
-    ck.That(ThrewType(env, NewWeakMap(env, [bad_it][..])))
+    bad_it := MakeWeakIter(env, &[Pair(env, Obj(env), word.BoxInt32(1)), Pair(env, word.BoxInt32(9), word.BoxInt32(2))])
+    ck.That(ThrewType(env, NewWeakMap(env, &[bad_it])))
     ck.That(Prop(env, bad_it, "_closed") == word.True)
 
     // Incompatible receiver throws TypeError.
-    ck.That(ThrewType(env, CallWeakMap(env, "get", Obj(env), [k2][..])))
-    ck.That(ThrewType(env, CallWeakMap(env, "set", Obj(env), [k2, word.BoxInt32(1)][..])))
-    ck.That(ThrewType(env, CallWeakMap(env, "has", Obj(env), [k2][..])))
-    ck.That(ThrewType(env, CallWeakMap(env, "delete", Obj(env), [k2][..])))
+    ck.That(ThrewType(env, CallWeakMap(env, "get", Obj(env), &[k2])))
+    ck.That(ThrewType(env, CallWeakMap(env, "set", Obj(env), &[k2, word.BoxInt32(1)])))
+    ck.That(ThrewType(env, CallWeakMap(env, "has", Obj(env), &[k2])))
+    ck.That(ThrewType(env, CallWeakMap(env, "delete", Obj(env), &[k2])))
 
     // Subclass new.target inherits custom prototype.
     sub_proto := Obj(env)
@@ -561,7 +561,7 @@ BodyWeakMap(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.Checks
         return
     }
     ck.That(SetProp(env, sub_ctor, "prototype", sub_proto))
-    sub_wm := runtime.Construct(env, env.realm.GetIntrinsic(realm.IntrinsicId.WeakMap), None[..], sub_ctor)
+    sub_wm := runtime.Construct(env, env.realm.GetIntrinsic(realm.IntrinsicId.WeakMap), &None, sub_ctor)
     ck.That(word.IsObject(sub_wm) && runtime.GetPrototypeOf(env, word.RefIndex(sub_wm)) == sub_proto)
 }
 
@@ -572,8 +572,8 @@ test "WeakMap: constructor, get/has/set/delete/getOrInsert/getOrInsertComputed, 
 BodyWeakSet(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.Checks, syms: &WeakTestSyms) {
     _ = a
     _ = sys
-    ck.That(ThrewType(env, runtime.Call(env, WeakMethod(env, "WeakSet", "WeakSet"), word.Undefined, None[..])))
-    ck.That(ThrewType(env, NewWeakSet(env, [ArrOf(env, [word.BoxInt32(1)][..])][..])))
+    ck.That(ThrewType(env, runtime.Call(env, WeakMethod(env, "WeakSet", "WeakSet"), word.Undefined, &None)))
+    ck.That(ThrewType(env, NewWeakSet(env, &[ArrOf(env, &[word.BoxInt32(1)])])))
 
     // [Symbol.toStringTag] == "WeakSet".
     tag_key := prop.PropertyKey.Named(k: prop.SymbolPropertyKey(env.s.Cells(), syms.wk_tag))
@@ -586,39 +586,39 @@ BodyWeakSet(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.Checks
 
     o1 := Obj(env)
     o2 := Obj(env)
-    ws := NewWeakSet(env, [ArrOf(env, [o1, syms.unreg1][..])][..])
-    ck.That(CallWeakSet(env, "has", ws, [o1][..]) == word.True)
-    ck.That(CallWeakSet(env, "has", ws, [syms.unreg1][..]) == word.True)
-    ck.That(CallWeakSet(env, "has", ws, [o2][..]) == word.False)
-    ck.That(CallWeakSet(env, "has", ws, [syms.reg1][..]) == word.False)
-    ck.That(CallWeakSet(env, "has", ws, [word.BoxInt32(42)][..]) == word.False)
+    ws := NewWeakSet(env, &[ArrOf(env, &[o1, syms.unreg1])])
+    ck.That(CallWeakSet(env, "has", ws, &[o1]) == word.True)
+    ck.That(CallWeakSet(env, "has", ws, &[syms.unreg1]) == word.True)
+    ck.That(CallWeakSet(env, "has", ws, &[o2]) == word.False)
+    ck.That(CallWeakSet(env, "has", ws, &[syms.reg1]) == word.False)
+    ck.That(CallWeakSet(env, "has", ws, &[word.BoxInt32(42)]) == word.False)
 
-    ck.That(CallWeakSet(env, "add", ws, [o2][..]) == ws)
-    ck.That(CallWeakSet(env, "has", ws, [o2][..]) == word.True)
-    ck.That(ThrewType(env, CallWeakSet(env, "add", ws, [syms.reg1][..])))
-    ck.That(ThrewType(env, CallWeakSet(env, "add", ws, [word.BoxInt32(7)][..])))
+    ck.That(CallWeakSet(env, "add", ws, &[o2]) == ws)
+    ck.That(CallWeakSet(env, "has", ws, &[o2]) == word.True)
+    ck.That(ThrewType(env, CallWeakSet(env, "add", ws, &[syms.reg1])))
+    ck.That(ThrewType(env, CallWeakSet(env, "add", ws, &[word.BoxInt32(7)])))
 
-    ck.That(CallWeakSet(env, "delete", ws, [o1][..]) == word.True)
-    ck.That(CallWeakSet(env, "delete", ws, [o1][..]) == word.False)
-    ck.That(CallWeakSet(env, "has", ws, [o1][..]) == word.False)
-    ck.That(CallWeakSet(env, "delete", ws, [syms.reg1][..]) == word.False)
+    ck.That(CallWeakSet(env, "delete", ws, &[o1]) == word.True)
+    ck.That(CallWeakSet(env, "delete", ws, &[o1]) == word.False)
+    ck.That(CallWeakSet(env, "has", ws, &[o1]) == word.False)
+    ck.That(CallWeakSet(env, "delete", ws, &[syms.reg1]) == word.False)
 
     // Growth & compaction across 32 objects.
     for _ in 0..32 {
         x := Obj(env)
-        ck.That(CallWeakSet(env, "add", ws, [x][..]) == ws)
-        ck.That(CallWeakSet(env, "has", ws, [x][..]) == word.True)
+        ck.That(CallWeakSet(env, "add", ws, &[x]) == ws)
+        ck.That(CallWeakSet(env, "has", ws, &[x]) == word.True)
     }
 
     // IteratorClose when constructor fails mid-iteration.
-    bad_it := MakeWeakIter(env, [Obj(env), syms.reg1][..])
-    ck.That(ThrewType(env, NewWeakSet(env, [bad_it][..])))
+    bad_it := MakeWeakIter(env, &[Obj(env), syms.reg1])
+    ck.That(ThrewType(env, NewWeakSet(env, &[bad_it])))
     ck.That(Prop(env, bad_it, "_closed") == word.True)
 
     // Incompatible receiver throws TypeError.
-    ck.That(ThrewType(env, CallWeakSet(env, "add", Obj(env), [o2][..])))
-    ck.That(ThrewType(env, CallWeakSet(env, "has", Obj(env), [o2][..])))
-    ck.That(ThrewType(env, CallWeakSet(env, "delete", Obj(env), [o2][..])))
+    ck.That(ThrewType(env, CallWeakSet(env, "add", Obj(env), &[o2])))
+    ck.That(ThrewType(env, CallWeakSet(env, "has", Obj(env), &[o2])))
+    ck.That(ThrewType(env, CallWeakSet(env, "delete", Obj(env), &[o2])))
 }
 
 test "WeakSet: constructor, add/has/delete, symbols, iterator close, growth" (sys: &System) {
@@ -628,10 +628,10 @@ test "WeakSet: constructor, add/has/delete, symbols, iterator close, growth" (sy
 BodyWeakRef(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.Checks, syms: &WeakTestSyms) {
     _ = a
     _ = sys
-    ck.That(ThrewType(env, runtime.Call(env, WeakMethod(env, "WeakRef", "WeakRef"), word.Undefined, [Obj(env)][..])))
-    ck.That(ThrewType(env, NewWeakRef(env, [word.Undefined][..])))
-    ck.That(ThrewType(env, NewWeakRef(env, [word.BoxInt32(1)][..])))
-    ck.That(ThrewType(env, NewWeakRef(env, [syms.reg1][..])))
+    ck.That(ThrewType(env, runtime.Call(env, WeakMethod(env, "WeakRef", "WeakRef"), word.Undefined, &[Obj(env)])))
+    ck.That(ThrewType(env, NewWeakRef(env, &[word.Undefined])))
+    ck.That(ThrewType(env, NewWeakRef(env, &[word.BoxInt32(1)])))
+    ck.That(ThrewType(env, NewWeakRef(env, &[syms.reg1])))
 
     // [Symbol.toStringTag] == "WeakRef".
     tag_key := prop.PropertyKey.Named(k: prop.SymbolPropertyKey(env.s.Cells(), syms.wk_tag))
@@ -643,19 +643,19 @@ BodyWeakRef(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.Checks
     }
 
     target := Obj(env)
-    wr_obj := NewWeakRef(env, [target][..])
-    wr_sym := NewWeakRef(env, [syms.unreg1][..])
-    ck.That(CallWeakRef(env, "deref", wr_obj, None[..]) == target)
-    ck.That(CallWeakRef(env, "deref", wr_sym, None[..]) == syms.unreg1)
-    ck.That(ThrewType(env, CallWeakRef(env, "deref", Obj(env), None[..])))
+    wr_obj := NewWeakRef(env, &[target])
+    wr_sym := NewWeakRef(env, &[syms.unreg1])
+    ck.That(CallWeakRef(env, "deref", wr_obj, &None) == target)
+    ck.That(CallWeakRef(env, "deref", wr_sym, &None) == syms.unreg1)
+    ck.That(ThrewType(env, CallWeakRef(env, "deref", Obj(env), &None)))
 
     // SweepWeakRefs seam: `AliveOnlyObjects` keeps `wr_obj` alive and clears `wr_sym`; `AliveNever` clears `wr_obj`.
     refs := [word.RefIndex(wr_obj), word.RefIndex(wr_sym)]
-    ck.That(SweepWeakRefs(env, refs[..], AliveOnlyObjects) == 1)
-    ck.That(CallWeakRef(env, "deref", wr_obj, None[..]) == target)
-    ck.That(word.IsUndefined(CallWeakRef(env, "deref", wr_sym, None[..])))
-    ck.That(SweepWeakRefs(env, refs[..], AliveNever) == 1)
-    ck.That(word.IsUndefined(CallWeakRef(env, "deref", wr_obj, None[..])))
+    ck.That(SweepWeakRefs(env, &refs, AliveOnlyObjects) == 1)
+    ck.That(CallWeakRef(env, "deref", wr_obj, &None) == target)
+    ck.That(word.IsUndefined(CallWeakRef(env, "deref", wr_sym, &None)))
+    ck.That(SweepWeakRefs(env, &refs, AliveNever) == 1)
+    ck.That(word.IsUndefined(CallWeakRef(env, "deref", wr_obj, &None)))
 }
 
 test "WeakRef: constructor, deref, CanBeHeldWeakly, SweepWeakRefs/ClearDeadTarget seam" (sys: &System) {
@@ -665,9 +665,9 @@ test "WeakRef: constructor, deref, CanBeHeldWeakly, SweepWeakRefs/ClearDeadTarge
 BodyFinalizationRegistry(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.Checks, syms: &WeakTestSyms) {
     _ = a
     _ = sys
-    ck.That(ThrewType(env, runtime.Call(env, WeakMethod(env, "FinalizationRegistry", "FinalizationRegistry"), word.Undefined, [WeakCallback(env, 2)][..])))
-    ck.That(ThrewType(env, NewFr(env, [word.Undefined][..])))
-    ck.That(ThrewType(env, NewFr(env, [word.BoxInt32(7)][..])))
+    ck.That(ThrewType(env, runtime.Call(env, WeakMethod(env, "FinalizationRegistry", "FinalizationRegistry"), word.Undefined, &[WeakCallback(env, 2)])))
+    ck.That(ThrewType(env, NewFr(env, &[word.Undefined])))
+    ck.That(ThrewType(env, NewFr(env, &[word.BoxInt32(7)])))
 
     // [Symbol.toStringTag] == "FinalizationRegistry".
     tag_key := prop.PropertyKey.Named(k: prop.SymbolPropertyKey(env.s.Cells(), syms.wk_tag))
@@ -678,10 +678,10 @@ BodyFinalizationRegistry(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut 
         ck.That(d.attrs == shape.AttrConfigurable)
     }
 
-    out := ArrOf(env, None[..])
+    out := ArrOf(env, &None)
     cb := WeakCallback(env, 2)
     _ = SetProp(env, cb, "out", out)
-    fr := NewFr(env, [cb][..])
+    fr := NewFr(env, &[cb])
     _ = SetProp(env, cb, "reg", fr)
 
     t1 := Obj(env)
@@ -690,34 +690,34 @@ BodyFinalizationRegistry(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut 
     tok2 := syms.unreg2
 
     // Invalid register/unregister arguments throw TypeError.
-    ck.That(ThrewType(env, CallFr(env, "register", fr, [word.BoxInt32(1), word.BoxInt32(2)][..])))
-    ck.That(ThrewType(env, CallFr(env, "register", fr, [syms.reg1, word.BoxInt32(2)][..])))
-    ck.That(ThrewType(env, CallFr(env, "register", fr, [t1, t1][..])))
-    ck.That(ThrewType(env, CallFr(env, "register", fr, [syms.unreg1, syms.unreg1][..])))
-    ck.That(ThrewType(env, CallFr(env, "register", fr, [t1, word.BoxInt32(1), word.BoxInt32(5)][..])))
-    ck.That(ThrewType(env, CallFr(env, "register", fr, [t1, word.BoxInt32(1), syms.reg1][..])))
-    ck.That(ThrewType(env, CallFr(env, "unregister", fr, [word.Undefined][..])))
-    ck.That(ThrewType(env, CallFr(env, "unregister", fr, [syms.reg1][..])))
+    ck.That(ThrewType(env, CallFr(env, "register", fr, &[word.BoxInt32(1), word.BoxInt32(2)])))
+    ck.That(ThrewType(env, CallFr(env, "register", fr, &[syms.reg1, word.BoxInt32(2)])))
+    ck.That(ThrewType(env, CallFr(env, "register", fr, &[t1, t1])))
+    ck.That(ThrewType(env, CallFr(env, "register", fr, &[syms.unreg1, syms.unreg1])))
+    ck.That(ThrewType(env, CallFr(env, "register", fr, &[t1, word.BoxInt32(1), word.BoxInt32(5)])))
+    ck.That(ThrewType(env, CallFr(env, "register", fr, &[t1, word.BoxInt32(1), syms.reg1])))
+    ck.That(ThrewType(env, CallFr(env, "unregister", fr, &[word.Undefined])))
+    ck.That(ThrewType(env, CallFr(env, "unregister", fr, &[syms.reg1])))
 
     // Duplicate unregister tokens + symbol token + no token.
-    ck.That(word.IsUndefined(CallFr(env, "register", fr, [t1, word.BoxInt32(10), tok1][..])))
-    ck.That(word.IsUndefined(CallFr(env, "register", fr, [t2, word.BoxInt32(20), tok1][..])))
-    ck.That(word.IsUndefined(CallFr(env, "register", fr, [syms.unreg1, word.BoxInt32(30), tok2][..])))
-    ck.That(word.IsUndefined(CallFr(env, "register", fr, [t1, word.BoxInt32(40)][..])))
+    ck.That(word.IsUndefined(CallFr(env, "register", fr, &[t1, word.BoxInt32(10), tok1])))
+    ck.That(word.IsUndefined(CallFr(env, "register", fr, &[t2, word.BoxInt32(20), tok1])))
+    ck.That(word.IsUndefined(CallFr(env, "register", fr, &[syms.unreg1, word.BoxInt32(30), tok2])))
+    ck.That(word.IsUndefined(CallFr(env, "register", fr, &[t1, word.BoxInt32(40)])))
     ck.That(FrActiveCount(&*env, word.RefIndex(fr)) == 4)
 
     // Unregistering tok1 removes both entries sharing tok1 and returns true; second call returns false.
-    ck.That(CallFr(env, "unregister", fr, [tok1][..]) == word.True)
-    ck.That(CallFr(env, "unregister", fr, [tok1][..]) == word.False)
+    ck.That(CallFr(env, "unregister", fr, &[tok1]) == word.True)
+    ck.That(CallFr(env, "unregister", fr, &[tok1]) == word.False)
     ck.That(FrActiveCount(&*env, word.RefIndex(fr)) == 2)
 
     // Grow & compact across >16 registrations.
     tok_bulk := Obj(env)
     for k in 0..16 {
-        _ = CallFr(env, "register", fr, [Obj(env), word.BoxInt32(Trunc[i32](Cast[u64](k))), tok_bulk][..])
+        _ = CallFr(env, "register", fr, &[Obj(env), word.BoxInt32(Trunc[i32](Cast[u64](k))), tok_bulk])
     }
     ck.That(FrActiveCount(&*env, word.RefIndex(fr)) == 18)
-    ck.That(CallFr(env, "unregister", fr, [tok_bulk][..]) == word.True)
+    ck.That(CallFr(env, "unregister", fr, &[tok_bulk]) == word.True)
     ck.That(FrActiveCount(&*env, word.RefIndex(fr)) == 2)
 
     // Sweep marks unregistered Symbol cell as pending while keeping Object cell live.
@@ -734,8 +734,8 @@ BodyFinalizationRegistry(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut 
     ck.That(FrActiveCount(&*env, word.RefIndex(fr)) == 2)
 
     // Callback exception: popped cell is consumed, remaining pending cell stays queued for next cleanup.
-    _ = CallFr(env, "register", fr, [Obj(env), word.BoxInt32(999)][..])
-    _ = CallFr(env, "register", fr, [Obj(env), word.BoxInt32(555)][..])
+    _ = CallFr(env, "register", fr, &[Obj(env), word.BoxInt32(999)])
+    _ = CallFr(env, "register", fr, &[Obj(env), word.BoxInt32(555)])
     ck.That(SweepFinalizationRegistry(env, fr, AliveNever) == 4)
     ck.That(FrPendingCount(&*env, word.RefIndex(fr)) == 4)
     ck.That(ThrewType(env, CleanupFinalizationRegistry(env, fr, word.Undefined)))
@@ -755,17 +755,17 @@ test "Weak FinalizationRegistry: register/unregister/duplicate tokens, sweep, cl
 BodyWeakGcAndVerify(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.Checks, syms: &WeakTestSyms) {
     _ = sys
     // Part 1: RewriteRoots during WeakMap.prototype.getOrInsertComputed moves receiver WeakMap.
-    wm_from := NewWeakMap(env, None[..])
-    wm_to := NewWeakMap(env, None[..])
+    wm_from := NewWeakMap(env, &None)
+    wm_to := NewWeakMap(env, &None)
     rk := Obj(env)
     cb_move := WeakCallback(env, 1)
     _ = SetProp(env, cb_move, "from", wm_from)
     _ = SetProp(env, cb_move, "to", wm_to)
-    ck.That(CallWeakMap(env, "getOrInsertComputed", wm_from, [rk, cb_move][..]) == word.BoxInt32(222))
+    ck.That(CallWeakMap(env, "getOrInsertComputed", wm_from, &[rk, cb_move]) == word.BoxInt32(222))
     moved := Prop(env, cb_move, "moved")
     ck.That(word.IsInt32(moved) && word.UnboxInt32(moved) > 0)
-    ck.That(CallWeakMap(env, "get", wm_to, [rk][..]) == word.BoxInt32(222))
-    ck.That(CallWeakMap(env, "has", wm_from, [rk][..]) == word.False)
+    ck.That(CallWeakMap(env, "get", wm_to, &[rk]) == word.BoxInt32(222))
+    ck.That(CallWeakMap(env, "has", wm_from, &[rk]) == word.False)
 
     // Part 2: Real Halo nursery evacuation (2 rounds -> promote to old space) + heap walk + CheckRemembered + CheckElementsCell.
     env.s.nursery.Attach(env.s.c, mut *env.s.agent_cx)
@@ -775,23 +775,23 @@ BodyWeakGcAndVerify(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut strin
     }
     defer runtime.Release(env, t)
     // Slots: 0 wm, 1 ws, 2 wr, 3 fr, 4 obj_key, 5 obj_val, 6 tok, 7 out, 8 cb.
-    t.Store(mut *env.vs, 0, NewWeakMap(env, None[..]))
-    t.Store(mut *env.vs, 1, NewWeakSet(env, None[..]))
+    t.Store(mut *env.vs, 0, NewWeakMap(env, &None))
+    t.Store(mut *env.vs, 1, NewWeakSet(env, &None))
     t.Store(mut *env.vs, 4, Obj(env))
     t.Store(mut *env.vs, 5, Obj(env))
     t.Store(mut *env.vs, 6, Obj(env))
-    t.Store(mut *env.vs, 2, NewWeakRef(env, [t.Load(&*env.vs, 4)][..]))
-    t.Store(mut *env.vs, 7, ArrOf(env, None[..]))
+    t.Store(mut *env.vs, 2, NewWeakRef(env, &[t.Load(&*env.vs, 4)]))
+    t.Store(mut *env.vs, 7, ArrOf(env, &None))
     t.Store(mut *env.vs, 8, WeakCallback(env, 2))
     _ = SetProp(env, t.Load(&*env.vs, 8), "out", t.Load(&*env.vs, 7))
-    t.Store(mut *env.vs, 3, NewFr(env, [t.Load(&*env.vs, 8)][..]))
+    t.Store(mut *env.vs, 3, NewFr(env, &[t.Load(&*env.vs, 8)]))
 
-    _ = CallWeakMap(env, "set", t.Load(&*env.vs, 0), [t.Load(&*env.vs, 4), t.Load(&*env.vs, 5)][..])
-    _ = CallWeakMap(env, "set", t.Load(&*env.vs, 0), [syms.unreg1, word.BoxInt32(99)][..])
-    _ = CallWeakSet(env, "add", t.Load(&*env.vs, 1), [t.Load(&*env.vs, 4)][..])
-    _ = CallWeakSet(env, "add", t.Load(&*env.vs, 1), [syms.unreg1][..])
-    _ = CallFr(env, "register", t.Load(&*env.vs, 3), [t.Load(&*env.vs, 4), word.BoxInt32(123), t.Load(&*env.vs, 6)][..])
-    _ = CallFr(env, "register", t.Load(&*env.vs, 3), [syms.unreg1, word.BoxInt32(456)][..])
+    _ = CallWeakMap(env, "set", t.Load(&*env.vs, 0), &[t.Load(&*env.vs, 4), t.Load(&*env.vs, 5)])
+    _ = CallWeakMap(env, "set", t.Load(&*env.vs, 0), &[syms.unreg1, word.BoxInt32(99)])
+    _ = CallWeakSet(env, "add", t.Load(&*env.vs, 1), &[t.Load(&*env.vs, 4)])
+    _ = CallWeakSet(env, "add", t.Load(&*env.vs, 1), &[syms.unreg1])
+    _ = CallFr(env, "register", t.Load(&*env.vs, 3), &[t.Load(&*env.vs, 4), word.BoxInt32(123), t.Load(&*env.vs, 6)])
+    _ = CallFr(env, "register", t.Load(&*env.vs, 3), &[syms.unreg1, word.BoxInt32(456)])
 
     old_wm := word.RefIndex(t.Load(&*env.vs, 0))
     old_ws := word.RefIndex(t.Load(&*env.vs, 1))
@@ -803,7 +803,7 @@ BodyWeakGcAndVerify(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut strin
         env.s.agent_cx.collect_due = 1
         runtime.Safepoint(env)
         ck.That(env.s.nursery.CollectionCount() == Trunc[u32](Cast[u64](round)))
-        CheckWeakHeap(env, a, [t.Load(&*env.vs, 0), t.Load(&*env.vs, 1), t.Load(&*env.vs, 2), t.Load(&*env.vs, 3)][..], ck)
+        CheckWeakHeap(env, a, &[t.Load(&*env.vs, 0), t.Load(&*env.vs, 1), t.Load(&*env.vs, 2), t.Load(&*env.vs, 3)], ck)
     }
 
     // All nursery cells moved and promoted to old space.
@@ -814,21 +814,21 @@ BodyWeakGcAndVerify(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut strin
     ck.That(word.RefIndex(t.Load(&*env.vs, 4)) != old_key)
 
     // Post-evacuation lookups, deref, sweep, and cleanup remain sound.
-    ck.That(CallWeakMap(env, "get", t.Load(&*env.vs, 0), [t.Load(&*env.vs, 4)][..]) == t.Load(&*env.vs, 5))
-    ck.That(CallWeakMap(env, "get", t.Load(&*env.vs, 0), [syms.unreg1][..]) == word.BoxInt32(99))
-    ck.That(CallWeakSet(env, "has", t.Load(&*env.vs, 1), [t.Load(&*env.vs, 4)][..]) == word.True)
-    ck.That(CallWeakSet(env, "has", t.Load(&*env.vs, 1), [syms.unreg1][..]) == word.True)
-    ck.That(CallWeakRef(env, "deref", t.Load(&*env.vs, 2), None[..]) == t.Load(&*env.vs, 4))
+    ck.That(CallWeakMap(env, "get", t.Load(&*env.vs, 0), &[t.Load(&*env.vs, 4)]) == t.Load(&*env.vs, 5))
+    ck.That(CallWeakMap(env, "get", t.Load(&*env.vs, 0), &[syms.unreg1]) == word.BoxInt32(99))
+    ck.That(CallWeakSet(env, "has", t.Load(&*env.vs, 1), &[t.Load(&*env.vs, 4)]) == word.True)
+    ck.That(CallWeakSet(env, "has", t.Load(&*env.vs, 1), &[syms.unreg1]) == word.True)
+    ck.That(CallWeakRef(env, "deref", t.Load(&*env.vs, 2), &None) == t.Load(&*env.vs, 4))
 
     // Mutate promoted old-space weak collections with newly allocated young objects, then collect again (exercises remembered set!).
     t.Store(mut *env.vs, 5, Obj(env))
-    _ = CallWeakMap(env, "set", t.Load(&*env.vs, 0), [t.Load(&*env.vs, 5), word.BoxInt32(777)][..])
-    _ = CallWeakSet(env, "add", t.Load(&*env.vs, 1), [t.Load(&*env.vs, 5)][..])
+    _ = CallWeakMap(env, "set", t.Load(&*env.vs, 0), &[t.Load(&*env.vs, 5), word.BoxInt32(777)])
+    _ = CallWeakSet(env, "add", t.Load(&*env.vs, 1), &[t.Load(&*env.vs, 5)])
     env.s.agent_cx.collect_due = 1
     runtime.Safepoint(env)
-    CheckWeakHeap(env, a, [t.Load(&*env.vs, 0), t.Load(&*env.vs, 1), t.Load(&*env.vs, 2), t.Load(&*env.vs, 3)][..], ck)
-    ck.That(CallWeakMap(env, "get", t.Load(&*env.vs, 0), [t.Load(&*env.vs, 5)][..]) == word.BoxInt32(777))
-    ck.That(CallWeakSet(env, "has", t.Load(&*env.vs, 1), [t.Load(&*env.vs, 5)][..]) == word.True)
+    CheckWeakHeap(env, a, &[t.Load(&*env.vs, 0), t.Load(&*env.vs, 1), t.Load(&*env.vs, 2), t.Load(&*env.vs, 3)], ck)
+    ck.That(CallWeakMap(env, "get", t.Load(&*env.vs, 0), &[t.Load(&*env.vs, 5)]) == word.BoxInt32(777))
+    ck.That(CallWeakSet(env, "has", t.Load(&*env.vs, 1), &[t.Load(&*env.vs, 5)]) == word.True)
 
     // SweepWeakTable + SweepFinalizationRegistry + CleanupFinalizationRegistry + CheckWeakHeap.
     ck.That(SweepWeakTable(env, t.Load(&*env.vs, 0), WStrideMap, AliveOnlyObjects) == 1)
@@ -838,8 +838,8 @@ BodyWeakGcAndVerify(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut strin
     ck.That(SweepFinalizationRegistry(env, t.Load(&*env.vs, 3), AliveOnlyObjects) == 1)
     ck.That(word.IsUndefined(CleanupFinalizationRegistry(env, t.Load(&*env.vs, 3), word.Undefined)))
     ck.That(TestArrAt(env, t.Load(&*env.vs, 7), 0) == word.BoxInt32(456))
-    ck.That(CallFr(env, "unregister", t.Load(&*env.vs, 3), [t.Load(&*env.vs, 6)][..]) == word.True)
-    CheckWeakHeap(env, a, [t.Load(&*env.vs, 0), t.Load(&*env.vs, 1), t.Load(&*env.vs, 2), t.Load(&*env.vs, 3)][..], ck)
+    ck.That(CallFr(env, "unregister", t.Load(&*env.vs, 3), &[t.Load(&*env.vs, 6)]) == word.True)
+    CheckWeakHeap(env, a, &[t.Load(&*env.vs, 0), t.Load(&*env.vs, 1), t.Load(&*env.vs, 2), t.Load(&*env.vs, 3)], ck)
 }
 
 test "Weak GC: RewriteRoots, Halo nursery evacuation, remembered set, HV1 Walk & CheckElementsCell" (sys: &System) {

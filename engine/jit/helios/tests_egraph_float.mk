@@ -118,12 +118,12 @@ test "L7-03 e-graph: the test rules keep the Outcome of their Float64 and Word64
     for i, b in EgTestFloatEdges {
         floats[i] = word.Box(f64.FromBits(b))
     }
-    Assert(try EgTestDiffering(&arena, EgTestFloatShapes, EgTestMatch, floats[..]) == 0)
+    Assert(try EgTestDiffering(&arena, EgTestFloatShapes, EgTestMatch, &floats) == 0)
     var ints: [5]u64 = [0; 5]
     for i, x in EgTestInt32Edges {
         ints[i] = word.BoxInt32(x)
     }
-    Assert(try EgTestDiffering(&arena, EgTestWordShapes, EgTestMatch, ints[..]) == 0)
+    Assert(try EgTestDiffering(&arena, EgTestWordShapes, EgTestMatch, &ints) == 0)
 }
 
 test "L7-03 e-graph: a wrong float rule changes the Outcome at -0 and NaN, so the Outcome tests can see one" (sys: &System) {
@@ -133,7 +133,7 @@ test "L7-03 e-graph: a wrong float rule changes the Outcome at -0 and NaN, so th
     for i, b in EgTestFloatEdges {
         floats[i] = word.Box(f64.FromBits(b))
     }
-    differ := try EgTestDiffering(&arena, EgTestFloatShapes, EgTestRulesAndWrongFloat, floats[..])
+    differ := try EgTestDiffering(&arena, EgTestFloatShapes, EgTestRulesAndWrongFloat, &floats)
     // -0 (x + 0 is +0), the NaN and both infinities (x - x is NaN) differ; +0, +-1 and the finite edges agree.
     Assert(differ == 0b0001_1110)
 }

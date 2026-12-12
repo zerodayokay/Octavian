@@ -77,7 +77,7 @@ BodyRuntimeSharedStructGlue(env: mut Env, fx: &Fixture, ck: mut string.Checks): 
     // 2. Enable experimental_structs and test CreateSharedStructFromConst + NewSharedStructIn + Call/Construct.
     env.jobs.SetExperimentalStructs(true)
     temps_init: [6]word.Value = [word.Undefined; 6]
-    t := ReserveTopWith(env, temps_init[..]) else {
+    t := ReserveTopWith(env, &temps_init) else {
         ck.That(false)
         return
     }
@@ -119,11 +119,11 @@ BodyRuntimeSharedStructGlue(env: mut Env, fx: &Fixture, ck: mut string.Checks): 
 
     // Calling SharedStruct constructor WITHOUT `new` throws TypeError (never delegates to native index 0!).
     no_args: [0]word.Value = []
-    ck.That(IsSharedRuntimeExcKind(&*env, Call(env, t.Load(&*env.vs, 0), word.Undefined, no_args[..]), ErrorKind.TypeError))
+    ck.That(IsSharedRuntimeExcKind(&*env, Call(env, t.Load(&*env.vs, 0), word.Undefined, &no_args), ErrorKind.TypeError))
     _ = TakePending(env)
 
     // Calling via Construct (simulating `const C = Box; new C()`) constructs a public SharedStruct instance!
-    inst := Construct(env, t.Load(&*env.vs, 0), no_args[..], t.Load(&*env.vs, 0))
+    inst := Construct(env, t.Load(&*env.vs, 0), &no_args, t.Load(&*env.vs, 0))
     t.Store(mut *env.vs, 1, inst)
     ck.That(IsSharedStructOrArray(&*env, t.Load(&*env.vs, 1)))
     ck.That((env.s.bt.CellLoadGc(env.s.c, word.RefIndex(t.Load(&*env.vs, 1)), cage.CellHeaderBytes) & cage.GcPublic) != 0)
@@ -422,7 +422,7 @@ BodyPerformSharedStructOps(env: mut Env, fx: &Fixture, ck: mut string.Checks): v
     ck.That(IsSharedStructOrArray(&local_env, inst_val))
 
     // Verify field access on the newly created instance via GenericSetNamed / GenericGetNamed + TypeError on object store.
-    t := ReserveTopWith(mut local_env, [inst_val][..]) else {
+    t := ReserveTopWith(mut local_env, &[inst_val]) else {
         ck.That(false)
         return
     }
@@ -449,7 +449,7 @@ BodySharedStructAdversarial(env: mut Env, fx: &Fixture, ck: mut string.Checks): 
     env.jobs.SetExperimentalStructs(true)
 
     temps_init: [7]word.Value = [word.Undefined; 7]
-    t := ReserveTopWith(env, temps_init[..]) else {
+    t := ReserveTopWith(env, &temps_init) else {
         ck.That(false)
         return
     }
@@ -500,7 +500,7 @@ BodySharedStructAdversarial(env: mut Env, fx: &Fixture, ck: mut string.Checks): 
     }
     ctor_rec := env.ss.GetShape(ctor_root)
     spoof_caps: [2]word.Value = [word.BoxInt32(SharedStructCtorTag), value.FromNumber(f64(sid))]
-    spoof_js := closure.NewFunction(mut HeapOf(mut *env.s), ctor_root, &ctor_rec, env.natives.ScopeIndex() + 1, word.Undefined, spoof_caps[..]) else {
+    spoof_js := closure.NewFunction(mut HeapOf(mut *env.s), ctor_root, &ctor_rec, env.natives.ScopeIndex() + 1, word.Undefined, &spoof_caps) else {
         ck.That(false)
         return
     }
@@ -509,7 +509,7 @@ BodySharedStructAdversarial(env: mut Env, fx: &Fixture, ck: mut string.Checks): 
 
     // Spoof B: closure with `ScopeIndex()` capturing `[SharedStructCtorTag, CanonicalNaN]`.
     nan_caps: [2]word.Value = [word.BoxInt32(SharedStructCtorTag), word.CanonicalNaN]
-    spoof_nan := closure.NewFunction(mut HeapOf(mut *env.s), ctor_root, &ctor_rec, env.natives.ScopeIndex(), word.Undefined, nan_caps[..]) else {
+    spoof_nan := closure.NewFunction(mut HeapOf(mut *env.s), ctor_root, &ctor_rec, env.natives.ScopeIndex(), word.Undefined, &nan_caps) else {
         ck.That(false)
         return
     }
@@ -518,7 +518,7 @@ BodySharedStructAdversarial(env: mut Env, fx: &Fixture, ck: mut string.Checks): 
 
     // Spoof C: closure with `ScopeIndex()` capturing fractional shape id (`sid + 0.5`).
     frac_caps: [2]word.Value = [word.BoxInt32(SharedStructCtorTag), value.FromNumber(f64(sid) + 0.5)]
-    spoof_frac := closure.NewFunction(mut HeapOf(mut *env.s), ctor_root, &ctor_rec, env.natives.ScopeIndex(), word.Undefined, frac_caps[..]) else {
+    spoof_frac := closure.NewFunction(mut HeapOf(mut *env.s), ctor_root, &ctor_rec, env.natives.ScopeIndex(), word.Undefined, &frac_caps) else {
         ck.That(false)
         return
     }
@@ -531,7 +531,7 @@ BodySharedStructAdversarial(env: mut Env, fx: &Fixture, ck: mut string.Checks): 
         return
     }
     noconst_rec := env.ss.GetShape(noconst_root)
-    spoof_noconst := closure.NewFunction(mut HeapOf(mut *env.s), noconst_root, &noconst_rec, env.natives.ScopeIndex(), word.Undefined, spoof_caps[..]) else {
+    spoof_noconst := closure.NewFunction(mut HeapOf(mut *env.s), noconst_root, &noconst_rec, env.natives.ScopeIndex(), word.Undefined, &spoof_caps) else {
         ck.That(false)
         return
     }
@@ -539,7 +539,7 @@ BodySharedStructAdversarial(env: mut Env, fx: &Fixture, ck: mut string.Checks): 
     ck.That(SharedStructShapeOfCtor(&*env, t.Load(&*env.vs, 4)).IsNone())
 
     no_args: [0]word.Value = []
-    ck.That(IsSharedRuntimeExcKind(&*env, NewSharedStructIn(env, t.Load(&*env.vs, 1), no_args[..]), ErrorKind.TypeError))
+    ck.That(IsSharedRuntimeExcKind(&*env, NewSharedStructIn(env, t.Load(&*env.vs, 1), &no_args), ErrorKind.TypeError))
     _ = TakePending(env)
 
     // 2. Public-atom validation rejects 0 and non-atom flat strings, accepts interned public atoms.
@@ -557,7 +557,7 @@ BodySharedStructAdversarial(env: mut Env, fx: &Fixture, ck: mut string.Checks): 
     ck.That(IsPublicAtom(&*env, a_atom))
 
     // 3. Instantiate SharedStruct + SharedArray and test SetProperty receiver forwarding and proto walk.
-    ss_val := NewSharedStructIn(env, t.Load(&*env.vs, 0), no_args[..])
+    ss_val := NewSharedStructIn(env, t.Load(&*env.vs, 0), &no_args)
     t.Store(mut *env.vs, 5, ss_val)
     ck.That(IsSharedStructOrArray(&*env, t.Load(&*env.vs, 5)))
     ss_idx := word.RefIndex(t.Load(&*env.vs, 5))

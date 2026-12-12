@@ -79,10 +79,10 @@ test "C9 data access at the last usable bytes: elements, and bulk ranges that en
 
     // Copies in and out of Mk slices: the slice's own length is the count; crossing the end is refused, untouched.
     src: [8]u8 = [1, 2, 3, 4, 5, 6, 7, 8]
-    Assert(!c.DataCopyIn(usable -% 4, src[..]) && c.DataLoad8(usable -% 4) == 8)
-    Assert(c.DataCopyIn(usable -% 8, src[..]) && c.DataLoad8(usable -% 8) == 1 && c.DataLoad8(usable -% 1) == 8)
+    Assert(!c.DataCopyIn(usable -% 4, &src) && c.DataLoad8(usable -% 4) == 8)
+    Assert(c.DataCopyIn(usable -% 8, &src) && c.DataLoad8(usable -% 8) == 1 && c.DataLoad8(usable -% 1) == 8)
     var out: [16]u8 = [0; 16]
-    Assert(!c.DataCopyOut(mut out[..], usable -% 8) && out[0] == 0)
+    Assert(!c.DataCopyOut(mut out, usable -% 8) && out[0] == 0)
     Assert(c.DataCopyOut(mut out[0..8], usable -% 8) && out[0] == 1 && out[7] == 8 && out[8] == 0)
 
     // DataRepeat: 7 elements of 4 bytes ending at the last byte, each checked; 8 cross the end and write nothing.

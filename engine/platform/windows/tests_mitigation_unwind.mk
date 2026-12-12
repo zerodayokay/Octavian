@@ -62,7 +62,7 @@ MitigationTryUnwind(base: uint, pc: uint, rsp: uint, rbp: uint, steps: int, call
     var data: uint = 0
     var frame: uint = 0
     unsafe "invariant: the context has a 16-aligned 1248-byte span in buf; caller-supplied registers and the live function table point to the RW code and stack fixtures built by the witness; established by: the checked lookup and the explicit synthetic PCs/spans below" {
-        c := raw.FromAddr[u8]((raw.Addr(raw.DataMut(mut buf[..])) +% 15) & ~Trunc[uint](15))
+        c := raw.FromAddr[u8]((raw.Addr(raw.DataMut(mut buf)) +% 15) & ~Trunc[uint](15))
         sp := raw.PtrCast[u8, uint](raw.Offset(c, MitigationContextRsp))
         bp := raw.PtrCast[u8, uint](raw.Offset(c, MitigationContextRbp))
         ip := raw.PtrCast[u8, uint](raw.Offset(c, MitigationContextRip))

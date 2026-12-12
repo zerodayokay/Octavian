@@ -3,6 +3,8 @@
 // How: Stores interleaved entries (`[key, (val,) meta, seq]`) and bucket indices in `InstanceInternalOverflow` with 48-bit monotonic `seq` numbers and `compact_gen` counters so cursors resume in O(1) amortized (O(log n) binary search after compaction) across mutations; implemented directly over overflow cells because `TableStore` views borrow `ObjectHeap`/`Arena`.
 
 import oct_base.coll
+import oct_heap.cage
+import oct_heap.trusted
 import oct_heap.word
 import oct_object.cell
 import oct_object.closure
@@ -175,7 +177,7 @@ NewCollectionCell(env: mut runtime.Env, t: &runtime.Temps, out_slot: u64, proto_
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else {
         _ = runtime.InternalIn(env)
         return false
     }
@@ -700,4 +702,114 @@ TableNextLive(env: &runtime.Env, col_idx: u32, stride: u32, cur: mut TableCursor
     }
     cur.hint_idx = used
     return none
+}
+
+// Validates a restored/untrusted backing table cell BEFORE any read/write (`B-2`, G1 panic-free).
+ValidateCollectionTable(env: &runtime.Env, tbl_idx: u32, stride: u32): ?TableView {
+    if tbl_idx == 0 {
+        return none
+    }
+    if env.s.bt.CheckCellAccess(tbl_idx, 0, 8, cell.OverflowHeaderBytes) != cage.Hv4Status.Ok {
+        return none
+    }
+    st := env.s.bt.LoadState(tbl_idx >> 12)
+    if st == trusted.BlockStateFree || st == trusted.BlockStatePublic || st == trusted.BlockStateImage {
+        return none
+    }
+    if env.s.bt.CellLoadShapeId(env.s.c, tbl_idx, cell.OverflowHeaderBytes) != cell.InternalShapeOverflowStore {
+        return none
+    }
+    slots := env.s.bt.CellLoadRef32(env.s.c, tbl_idx, cell.OverflowHeaderBytes, cell.OffOverflowCap)
+    if slots < TSlotBuckets {
+        return none
+    }
+    denom := 2 +% stride
+    cap := (slots -% TSlotBuckets) / denom
+    if cap == 0 || cap > MaxTableEntries || (cap & (cap -% 1)) != 0 {
+        return none
+    }
+    if TableSlots(cap, stride) > slots {
+        return none
+    }
+    tbytes := TableBytes(slots)
+    if env.s.bt.CheckCellAccess(tbl_idx, 0, 8, tbytes) != cage.Hv4Status.Ok {
+        return none
+    }
+    return some(TableView(idx: tbl_idx, cap: cap, stride: stride, size: tbytes))
+}
+
+/// Rehashes a snapshot-restored `Map` (`is_map == true`) or `Set` (`is_map == false`) backing table
+/// in place under `env`'s fresh hash secret (`IMG3`,, `B-2`).
+/// Validates backing cell ownership, layout, power-of-two capacity, and slot bounds before mutating.
+export RehashCollectionTable(env: mut runtime.Env, col_idx: u32, is_map: bool): vm.Error!void {
+    if env.s.bt.CheckCellAccess(col_idx, OffTableRef, 4, CollectionCellBytes) != cage.Hv4Status.Ok {
+        fail vm.RangeError
+    }
+    stride := if is_map { StrideMap } else { StrideSet }
+    tbl_idx0 := TableRefOf(&*env, col_idx)
+    if tbl_idx0 == 0 {
+        return
+    }
+    tv0 := ValidateCollectionTable(&*env, tbl_idx0, stride) else {
+        fail vm.RangeError
+    }
+    used := TableUsed(&*env, &tv0)
+    t := runtime.ReserveTop(env, 2) else {
+        fail OutOfMemory
+    }
+    defer runtime.Release(env, t)
+    t.Store(mut *env.vs, 0, word.EncodeObjectUnchecked(col_idx))
+    t.Store(mut *env.vs, 1, word.Undefined)
+
+    // Clear all bucket slots to EmptyBucket before re-inserting live entries under fresh hashes.
+    bucket_count := tv0.cap *% 2
+    var bi: u32 = 0
+    for bi < bucket_count {
+        if !SetTableRaw64(&*env, &tv0, TSlotBuckets +% bi, u64(coll.EmptyBucket)) {
+            fail vm.RangeError
+        }
+        bi = bi +% 1
+    }
+
+    mask := bucket_count -% 1
+    meta_off: u32 = if is_map { 2 } else { 1 }
+    var i: u32 = 0
+    for i < used {
+        cur_col := word.RefIndex(t.Load(&*env.vs, 0))
+        cur_tbl := TableRefOf(&*env, cur_col)
+        if cur_tbl == 0 {
+            return
+        }
+        tv := ValidateCollectionTable(&*env, cur_tbl, stride) else {
+            fail vm.RangeError
+        }
+        meta := EntryMeta(&*env, &tv, i)
+        if (meta & TLiveBit) != 0 {
+            t.Store(mut *env.vs, 1, EntryKey(&*env, &tv, i))
+            kh := PrepareKey(env, &t, 1) else {
+                fail OutOfMemory
+            }
+            cur_col2 := word.RefIndex(t.Load(&*env.vs, 0))
+            cur_tbl2 := TableRefOf(&*env, cur_col2)
+            tv2 := ValidateCollectionTable(&*env, cur_tbl2, stride) else {
+                fail vm.RangeError
+            }
+            eslot := EntrySlot(tv2.cap, stride, i)
+            if !SetTableRaw64(&*env, &tv2, eslot +% meta_off, MetaOf(kh)) {
+                fail vm.RangeError
+            }
+            var b := kh & mask
+            for _ in 0..Cast[int](bucket_count) {
+                cur_b := Trunc[u32](TableSlot(&*env, &tv2, TSlotBuckets +% b))
+                if cur_b == coll.EmptyBucket {
+                    if !SetTableRaw64(&*env, &tv2, TSlotBuckets +% b, u64(i)) {
+                        fail vm.RangeError
+                    }
+                    break
+                }
+                b = (b +% 1) & mask
+            }
+        }
+        i = i +% 1
+    }
 }

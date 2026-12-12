@@ -44,7 +44,7 @@ test "SX29: a corrupted VM-stack offset in the uncommitted reservation ends the 
         vs.Release()
         proc.Exit(0)
     }
-    out := proc.Run(sys.arena, sys.io, [sys.args[0], sys.args[1], "vm-stack"][..], b"", 1 << 20) else {
+    out := proc.Run(sys.arena, sys.io, &[sys.args[0], sys.args[1], "vm-stack"], b"", 1 << 20) else {
         Assert(false)
         return
     }

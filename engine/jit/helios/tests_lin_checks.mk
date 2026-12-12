@@ -19,8 +19,8 @@ test "L5-10 literal tag proof rejects mismatches, malformed words and unmodeled 
     Assert(!LinConstProves(&g, bad, u64(u8(helios_ir.TagKind.Double))))
 
     for offset, tag in [helios_ir.TagKind.Int32, helios_ir.TagKind.Number, helios_ir.TagKind.Double] {
-        fs := try g.InternFrameState(0, Trunc[u32](offset), helios_ir.NoFrameState, helios_ir.NoReg, [i, i, i, i][..])
-        n := try g.AddImm(b, helios_ir.Op.CheckTag, helios_ir.Rep.None, u64(u8(tag)), [i][..])
+        fs := try g.InternFrameState(0, Trunc[u32](offset), helios_ir.NoFrameState, helios_ir.NoReg, &[i, i, i, i])
+        n := try g.AddImm(b, helios_ir.Op.CheckTag, helios_ir.Rep.None, u64(u8(tag)), &[i])
         try g.SetCheckKind(n, if tag == helios_ir.TagKind.Int32 { helios_ir.CheckKind.Int32 } else { helios_ir.CheckKind.Number })
         try g.SetFrameState(n, fs)
     }
@@ -100,13 +100,13 @@ test "L7-06 redundant-check removal: a dominated check of the same key goes, one
     vals := [HtObj(9), HtW(0), HtW(9), word.Hole, HtW(1), word.Undefined]
     for p in [LinTPass.ElimBlock, LinTPass.ElimExtended] {
         before := LinTParse(a, LinTKeyedChecks)
-        g := try LinTCheck(a, LinTKeyedChecks, [p][..], cells[..])
-        Assert(try LinTSameFor(a, &before, &g, vals[..], cells[..]))
+        g := try LinTCheck(a, LinTKeyedChecks, &[p], &cells)
+        Assert(try LinTSameFor(a, &before, &g, &vals, &cells))
         Assert(LinTCount(&g, helios_ir.Op.CheckBounds) == 2 && LinTCount(&g, helios_ir.Op.CheckNotHole) == 1)
         Assert(LinTCount(&g, helios_ir.Op.CheckFunction) == 2 && LinTCount(&g, helios_ir.Op.CheckSameRealm) == 1)
         Assert(LinTCount(&g, helios_ir.Op.CheckBrandRange) == 2 && LinTCount(&g, helios_ir.Op.Guard) == 2)
         // Brand 150 is outside [160, 200]: the narrower check stays and exits.
-        o := try LinTRunWith(a, &g, HtObj(9), HtW(0), cells[..])
+        o := try LinTRunWith(a, &g, HtObj(9), HtW(0), &cells)
         Assert(o.kind == OutcomeKind.Exited && o.check == helios_ir.CheckKind.BrandRange)
     }
 }
@@ -164,13 +164,13 @@ test "L7-06 redundant-check removal: an elements-kind fact ends at word 0's kind
     a := &arena
     cells := LinTKind3()
     for p in [LinTPass.ElimBlock, LinTPass.ElimExtended] {
-        g := try LinTCheck(a, LinTKindChecks, [p][..], cells[..])
+        g := try LinTCheck(a, LinTKindChecks, &[p], &cells)
         // v4 and v13 go; v3, v7, v10, v12 and v14 stay.
         Assert(LinTCount(&g, helios_ir.Op.CheckElementsKind) == 5)
-        other := try LinTCheck(a, LinTKindOther, [p][..], cells[..])
+        other := try LinTCheck(a, LinTKindOther, &[p], &cells)
         Assert(LinTCount(&other, helios_ir.Op.CheckElementsKind) == 2)
         // Kind 3 passes the first check and exits at the second.
-        o := try LinTRunWith(a, &other, HtObj(9), HtW(0), cells[..])
+        o := try LinTRunWith(a, &other, HtObj(9), HtW(0), &cells)
         Assert(o.kind == OutcomeKind.Exited && o.frames.Len() == 1 && o.frames[0].offset == 5)
     }
 }
@@ -216,7 +216,7 @@ test "L7-06 redundant-check removal: an allocation ends the kind facts and the l
         LinTCell(class: ModelClass.Header, a: 9, b: HeaderDetached, value: 0),
     ]
     for p in [LinTPass.ElimBlock, LinTPass.ElimExtended] {
-        g := try LinTCheck(a, LinTAllocChecks, [p][..], cells[..])
+        g := try LinTCheck(a, LinTAllocChecks, &[p], &cells)
         // v9 and v12 stay; v10, v11 and v13 go.
         Assert(LinTCount(&g, helios_ir.Op.CheckElementsKind) == 2 && LinTCount(&g, helios_ir.Op.CheckShape) == 1)
         Assert(LinTCount(&g, helios_ir.Op.CheckNotDetached) == 1 && LinTCount(&g, helios_ir.Op.LoadField) == 3)
@@ -253,7 +253,7 @@ test "L7-06 redundant-check removal: an attachment fact ends at a buffer-state w
     // Typed array 9 is attached until a call may detach it.
     cells := [LinTCell(class: ModelClass.Header, a: 9, b: HeaderDetached, value: 0)]
     for p in [LinTPass.ElimBlock, LinTPass.ElimExtended] {
-        g := try LinTCheck(a, LinTAttachedChecks, [p][..], cells[..])
+        g := try LinTCheck(a, LinTAttachedChecks, &[p], &cells)
         // v4 and v7 go; v3, v6 and v9 stay.
         Assert(LinTCount(&g, helios_ir.Op.CheckNotDetached) == 3)
     }

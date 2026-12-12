@@ -288,7 +288,7 @@ PeaVBuildTwice(a: &Arena, loop: bool): layout.CompileError!PeaVTwice from a {
     if loop {
         b2 := try g.AddBlock()
         b3 := try g.AddBlock()
-        c := try g.Add(helios_ir.NoBlock, helios_ir.Op.TagTest, helios_ir.Rep.Bit, [p][..])
+        c := try g.Add(helios_ir.NoBlock, helios_ir.Op.TagTest, helios_ir.Rep.Bit, &[p])
         _ = try g.SetBranch(b1, c, b2, b3)
         second = try g.AddImm(b2, helios_ir.Op.AllocObject, helios_ir.Rep.Index32, 102, helios_ir.NoInputs)
         _ = try g.SetJump(b2, b1)
@@ -318,19 +318,19 @@ test "L7-07 verify: J33 finds an object materialized twice on a path, in straigh
     born0 := [helios_ir.EntryBlock]
     for loop in [false, true] {
         t := try PeaVBuildTwice(a, loop)
-        virt := try PeaVMap(a, &t.g, [t.first, t.second][..])
-        f := try PeaCheckVirtual(&t.g, virt, born0[..], a) else { Panic("J33 missed a second materialization") }
+        virt := try PeaVMap(a, &t.g, &[t.first, t.second])
+        f := try PeaCheckVirtual(&t.g, virt, &born0, a) else { Panic("J33 missed a second materialization") }
         Assert(f.row == PeaRow.Once && f.node == t.second && f.virt == 0)
         // Each alone is no finding.
-        Assert((try PeaCheckVirtual(&t.g, try PeaVMap(a, &t.g, [t.first][..]), born0[..], a)).IsNone())
-        Assert((try PeaCheckVirtual(&t.g, try PeaVMap(a, &t.g, [t.second][..]), born0[..], a)).IsNone() != loop)
+        Assert((try PeaCheckVirtual(&t.g, try PeaVMap(a, &t.g, &[t.first]), &born0, a)).IsNone())
+        Assert((try PeaCheckVirtual(&t.g, try PeaVMap(a, &t.g, &[t.second]), &born0, a)).IsNone() != loop)
     }
     // An object born in the loop body is a new object each iteration: materializing it there each time is right.
     t := try PeaVBuildTwice(a, true)
     born2 := [t.body]
-    Assert((try PeaCheckVirtual(&t.g, try PeaVMap(a, &t.g, [t.second][..]), born2[..], a)).IsNone())
+    Assert((try PeaCheckVirtual(&t.g, try PeaVMap(a, &t.g, &[t.second]), &born2, a)).IsNone())
     var failed := false
-    PeaVerify(&t.g, try PeaVMap(a, &t.g, [t.first, t.second][..]), born0[..], 40, a) else { failed = true }
+    PeaVerify(&t.g, try PeaVMap(a, &t.g, &[t.first, t.second]), &born0, 40, a) else { failed = true }
     Assert(failed)
 }
 
@@ -342,17 +342,17 @@ test "L7-08 verify: J33 finds a recipe of an object a path already materialized"
     b0 := try g.AddBlock()
     p := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
     m := try g.AddImm(b0, helios_ir.Op.AllocObject, helios_ir.Rep.Index32, 102, helios_ir.NoInputs)
-    r := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.RematObject, helios_ir.Rep.Tagged, 102, [p][..])
-    fs := try g.InternFrameState(0, 2, helios_ir.NoFrameState, helios_ir.NoReg, [p, p, p, p, r][..])
-    c := try g.Add(helios_ir.NoBlock, helios_ir.Op.TagTest, helios_ir.Rep.Bit, [p][..])
-    guard := try g.Add(b0, helios_ir.Op.Guard, helios_ir.Rep.None, [c][..])
+    r := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.RematObject, helios_ir.Rep.Tagged, 102, &[p])
+    fs := try g.InternFrameState(0, 2, helios_ir.NoFrameState, helios_ir.NoReg, &[p, p, p, p, r])
+    c := try g.Add(helios_ir.NoBlock, helios_ir.Op.TagTest, helios_ir.Rep.Bit, &[p])
+    guard := try g.Add(b0, helios_ir.Op.Guard, helios_ir.Rep.None, &[c])
     try g.SetFrameState(guard, fs)
     _ = try g.SetReturn(b0, p)
     born := [helios_ir.EntryBlock]
     // The recipe after the materialization is the finding; the recipe alone (no materialization) is not.
-    f := try PeaCheckVirtual(&g, try PeaVMap(a, &g, [m, r][..]), born[..], a) else { Panic("J33 missed a recipe after materialization") }
+    f := try PeaCheckVirtual(&g, try PeaVMap(a, &g, &[m, r]), &born, a) else { Panic("J33 missed a recipe after materialization") }
     Assert(f.row == PeaRow.AfterMaterialized && f.node == guard && f.block == b0)
-    Assert((try PeaCheckVirtual(&g, try PeaVMap(a, &g, [r][..]), born[..], a)).IsNone())
+    Assert((try PeaCheckVirtual(&g, try PeaVMap(a, &g, &[r]), &born, a)).IsNone())
 }
 
 test "L7-08 verify: BR4's row finds an initializing store a safepoint separates from its allocation" (sys: &System) {
@@ -365,10 +365,10 @@ test "L7-08 verify: BR4's row finds an initializing store a safepoint separates 
         p := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
         m := try g.AddImm(b0, helios_ir.Op.AllocObject, helios_ir.Rep.Index32, 102, helios_ir.NoInputs)
         if with_call {
-            call := try g.AddImm(b0, helios_ir.Op.CallRuntime, helios_ir.Rep.Tagged, 3, [p][..])
+            call := try g.AddImm(b0, helios_ir.Op.CallRuntime, helios_ir.Rep.Tagged, 3, &[p])
             try g.SetFlags(call, helios_ir.CallMayCollect)
         }
-        st := try g.AddImm(b0, helios_ir.Op.StoreField, helios_ir.Rep.None, 16, [m, p][..])
+        st := try g.AddImm(b0, helios_ir.Op.StoreField, helios_ir.Rep.None, 16, &[m, p])
         try g.SetFlags(st, helios_ir.StoreInit)
         _ = try g.SetReturn(b0, p)
         found := PeaCheckInitStores(&g, 40)
@@ -390,8 +390,8 @@ test "L3 HI2 J24: only the marked materialization and its own stores are exempt 
     proof := pass.Materializations()
     marks := [helios.BuildMark(code: 0, pc: 2, first_node: 1, first_block: 0)]
     Assert((try FirstFinding(&g, a)).IsNone())
-    Assert((try CheckBuildEager(&g, marks[..], a)).IsSome())
-    Assert((try CheckPeaEager(&g, marks[..], proof, 40, a)).IsNone())
+    Assert((try CheckBuildEager(&g, &marks, a)).IsSome())
+    Assert((try CheckPeaEager(&g, &marks, proof, 40, a)).IsNone())
     guard := BldFirstOp(&g, helios_ir.Op.Guard)
     store := BldFirstOp(&g, helios_ir.Op.StoreField)
     m := g.Input(store, 0)
@@ -402,29 +402,29 @@ test "L3 HI2 J24: only the marked materialization and its own stores are exempt 
     }
     Assert(g.Op(other) == helios_ir.Op.AllocObject && m != other && proof[int(store)] == m)
     try g.SetInput(store, 0, other)
-    Assert((try CheckPeaEager(&g, marks[..], proof, 40, a)).IsSome())
+    Assert((try CheckPeaEager(&g, &marks, proof, 40, a)).IsSome())
     try g.SetInput(store, 0, m)
 
     // Id order is unchanged by moving a node: a store before its owner is not an initializer.
     after := g.Next(store)
     try g.Unlink(store)
     try g.PlaceBefore(store, m)
-    Assert(BldIs(try CheckPeaEager(&g, marks[..], proof, 40, a), BuildRow.Eager))
+    Assert(BldIs(try CheckPeaEager(&g, &marks, proof, 40, a), BuildRow.Eager))
     try g.Unlink(store)
     try g.PlaceBefore(store, after)
-    Assert((try CheckPeaEager(&g, marks[..], proof, 40, a)).IsNone())
+    Assert((try CheckPeaEager(&g, &marks, proof, 40, a)).IsNone())
 
     // A proof naming a node outside the graph is not an exemption.
     var forged := a.Slice[helios_ir.NodeId](proof.Len()) else { Panic("proof scratch") }
     forged.CopyFrom(proof)
     forged[int(store)] = Trunc[u32](g.NodeCount())
-    Assert(BldIs(try CheckPeaEager(&g, marks[..], forged[..], 40, a), BuildRow.Eager))
+    Assert(BldIs(try CheckPeaEager(&g, &marks, forged[..], 40, a), BuildRow.Eager))
 
     p := g.Input(g.Terminator(0), 0)
     for op in [helios_ir.Op.StoreGlobal, helios_ir.Op.CallRuntime, helios_ir.Op.AllocObject] {
         args := [p]
-        n := try g.InsertBefore(guard, op, if op == helios_ir.Op.AllocObject { helios_ir.Rep.Index32 } else if op == helios_ir.Op.CallRuntime { helios_ir.Rep.Tagged } else { helios_ir.Rep.None }, if op == helios_ir.Op.AllocObject { helios_ir.NoInputs } else { args[..] })
-        Assert((try CheckPeaEager(&g, marks[..], proof, 40, a)).IsSome())
+        n := try g.InsertBefore(guard, op, if op == helios_ir.Op.AllocObject { helios_ir.Rep.Index32 } else if op == helios_ir.Op.CallRuntime { helios_ir.Rep.Tagged } else { helios_ir.Rep.None }, if op == helios_ir.Op.AllocObject { helios_ir.NoInputs } else { &args })
+        Assert((try CheckPeaEager(&g, &marks, proof, 40, a)).IsSome())
         try g.Remove(n)
     }
 }
@@ -436,24 +436,24 @@ test "L3 HI2 J33: one exit chain cannot name two distinct recipes for one virtua
     var g := helios_ir.Graph.New(a)
     b := try g.AddBlock()
     p := try g.AddImm(b, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
-    r := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.RematObject, helios_ir.Rep.Tagged, 102, [p][..])
-    rival := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.RematObject, helios_ir.Rep.Tagged, 102, [p][..])
-    outer := try g.InternFrameState(0, 1, helios_ir.NoFrameState, helios_ir.NoReg, [p, p, p, p, r][..])
-    c := try g.Add(helios_ir.NoBlock, helios_ir.Op.TagTest, helios_ir.Rep.Bit, [p][..])
-    guard := try g.Add(b, helios_ir.Op.Guard, helios_ir.Rep.None, [c][..])
+    r := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.RematObject, helios_ir.Rep.Tagged, 102, &[p])
+    rival := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.RematObject, helios_ir.Rep.Tagged, 102, &[p])
+    outer := try g.InternFrameState(0, 1, helios_ir.NoFrameState, helios_ir.NoReg, &[p, p, p, p, r])
+    c := try g.Add(helios_ir.NoBlock, helios_ir.Op.TagTest, helios_ir.Rep.Bit, &[p])
+    guard := try g.Add(b, helios_ir.Op.Guard, helios_ir.Rep.None, &[c])
     _ = try g.SetReturn(b, p)
     born := [b]
-    virt := try PeaVMap(a, &g, [r, rival][..])
-    shared := try g.InternFrameState(1, 2, outer, helios_ir.NoReg, [p, p, p, p, r][..])
+    virt := try PeaVMap(a, &g, &[r, rival])
+    shared := try g.InternFrameState(1, 2, outer, helios_ir.NoReg, &[p, p, p, p, r])
     try g.SetFrameState(guard, shared)
-    Assert((try PeaCheckVirtual(&g, virt, born[..], a)).IsNone())
-    duplicate := try g.InternFrameState(1, 2, outer, helios_ir.NoReg, [p, p, p, p, rival][..])
+    Assert((try PeaCheckVirtual(&g, virt, &born, a)).IsNone())
+    duplicate := try g.InternFrameState(1, 2, outer, helios_ir.NoReg, &[p, p, p, p, rival])
     try g.SetFrameState(guard, duplicate)
-    f := try PeaCheckVirtual(&g, virt, born[..], a) else { Panic("duplicate recipes were accepted") }
+    f := try PeaCheckVirtual(&g, virt, &born, a) else { Panic("duplicate recipes were accepted") }
     Assert(f.row == PeaRow.DuplicateRecipe && f.node == guard)
     invalid := [helios_ir.NoBlock]
     var refused := false
-    _ = PeaCheckVirtual(&g, virt, invalid[..], a) else e {
+    _ = PeaCheckVirtual(&g, virt, &invalid, a) else e {
         Assert(e.kind == layout.CompileErrorKind.Verify)
         refused = true
     }

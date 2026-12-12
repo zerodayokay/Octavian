@@ -5,8 +5,11 @@
 import std.runtime
 import prism.ts
 
-/// Parser configuration options.
-export struct ParseOptions {
+// The Prism parser (03 1.3, L1-35): options, the per-body builder, the parser
+// state, token helpers and identifier cooking. The grammar lives in the other parser_*.mk files.
+
+/// Parser configuration options (`CT1.8`, `EB S6`).
+export plain view struct ParseOptions {
     /// Force strict mode from the start (automatically true for Module goal).
     export strict: bool
     /// `cx.stack_limit` of the task running the parse, or 0 on a standalone parse
@@ -29,6 +32,12 @@ export struct ParseOptions {
     export experimental_structs: bool
     /// Runtime JSX transform options for `.tsx` sources.
     export jsx: ts.JsxOptions
+    /// Opt-in Phase-A/B Velox `schema<T>()` and `route.*<Req, Res>` `"VXSP"` v1 lowering.
+    export velox_schema_lowering: bool
+    /// Optional offline cross-file `"VXTS"` TypeSummary index for resolving `import type` inside `schema<T>()`.
+    export vx_type_index: ?&VxTypeSummaryIndex
+    /// Optional canonical module identifier of the unit being parsed for relative `import type` resolution.
+    export vx_module_id: str
 }
 
 /// Returns default `ParseOptions`: a parse task's check with a 64 KiB reserve
@@ -45,6 +54,9 @@ export ParseOptions.Default(): ParseOptions {
         in_class_field_init: false,
         experimental_structs: false,
         jsx: ts.JsxOptions.Default(),
+        velox_schema_lowering: false,
+        vx_type_index: none,
+        vx_module_id: "",
     )
 }
 
@@ -167,6 +179,8 @@ struct BodyBuilder {
     active_label_is_loop: List[bool]
     ts_param_props: List[TsParamProp]
     saved_const_enums: int
+    // The deferred JSX reference lists' lengths when this body began, restored if it is dropped (`B-2`).
+    saved_jsx: JsxDeferredMark
 }
 
 BodyBuilder.New(
@@ -232,6 +246,7 @@ BodyBuilder.New(
         active_label_is_loop: List[bool].New(a),
         ts_param_props: List[TsParamProp].New(a),
         saved_const_enums: 0,
+        saved_jsx: JsxDeferredMark.Empty(),
     )
 }
 
@@ -387,6 +402,12 @@ ParseOutput.New(a: &Arena, hash_key: HashKey): OutOfMemory!ParseOutput from a {
     )
 }
 
+struct JsxAutoRef {
+    body_idx: int
+    node_idx: u32
+    kind: u8
+}
+
 // Recursive-descent parser state across a `Source`.
 struct Parser {
     a: &Arena
@@ -422,6 +443,14 @@ struct Parser {
     // TypeScript mode: types are parsed and erased; `tsx` also enables JSX.
     ts: bool
     tsx: bool
+    // Tracks which automatic-runtime helpers were emitted anywhere in this unit.
+    jsx_auto_used_jsx: bool
+    jsx_auto_used_jsxs: bool
+    jsx_auto_used_fragment: bool
+    jsx_auto_used_ssr_tpl: bool
+    jsx_auto_refs: List[JsxAutoRef]
+    jsx_ssr_templates: List[JsxSsrTemplate]
+    jsx_ssr_tpl_refs: List[JsxSsrTplRef]
     // Where the first TypeScript-only parameter syntax (`a?`, `a: T`) of the parenthesized
     // list being parsed is, NoTsCover if none: the list must then be an arrow's parameters.
     ts_cover_pos: u32
@@ -429,6 +458,11 @@ struct Parser {
     ts_in_cond_true: bool
     // In-scope `const enum` members for compile-time inlining.
     const_enums: List[ConstEnumEntry]
+    // Opt-in Velox type declarations, imports, re-exports, and deferred schema lowering entries.
+    vx_type_decls: List[VxTypeDeclSpan]
+    vx_type_imports: List[VxTypeImport]
+    vx_type_reexports: List[VxTypeReExport]
+    vx_pending_schemas: List[VxPendingSchema]
 }
 
 // No TypeScript-only parameter syntax in the list being parsed.
@@ -455,7 +489,12 @@ Parser.New(a: &Arena, src: Source, opts: ParseOptions): ParseResultError!Parser 
             factory: try a.Dup(opts.jsx.factory),
             fragment_factory: try a.Dup(opts.jsx.fragment_factory),
             import_source: try a.Dup(opts.jsx.import_source),
+            ssr_template_lowering: opts.jsx.ssr_template_lowering,
+            ssr_template_defs: opts.jsx.ssr_template_defs,
         ),
+        velox_schema_lowering: opts.velox_schema_lowering,
+        vx_type_index: none,
+        vx_module_id: try a.Dup(opts.vx_module_id),
     )
     eval_atom := try out.atoms.Intern("eval")
     arguments_atom := try out.atoms.Intern("arguments")
@@ -507,9 +546,20 @@ Parser.New(a: &Arena, src: Source, opts: ParseOptions): ParseResultError!Parser 
         let_atom: let_atom,
         ts: src.kind.IsTypeScript(),
         tsx: src.kind == SourceKind.Tsx || src.kind == SourceKind.TsxModule,
+        jsx_auto_used_jsx: false,
+        jsx_auto_used_jsxs: false,
+        jsx_auto_used_fragment: false,
+        jsx_auto_used_ssr_tpl: false,
+        jsx_auto_refs: List[JsxAutoRef].New(a),
+        jsx_ssr_templates: List[JsxSsrTemplate].New(a),
+        jsx_ssr_tpl_refs: List[JsxSsrTplRef].New(a),
         ts_cover_pos: NoTsCover,
         ts_in_cond_true: false,
         const_enums: List[ConstEnumEntry].New(a),
+        vx_type_decls: List[VxTypeDeclSpan].New(a),
+        vx_type_imports: List[VxTypeImport].New(a),
+        vx_type_reexports: List[VxTypeReExport].New(a),
+        vx_pending_schemas: List[VxPendingSchema].New(a),
     )
 }
 

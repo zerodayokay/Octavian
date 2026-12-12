@@ -242,12 +242,12 @@ AnalyzeBarrierIr(a: &Arena, ir_files: []str): OutOfMemory!BarrierIrReport from a
     var br4_init_clean := true
     if body := br4_def {
         found_br4 = true
-        br4_calls_barrier = ContainsAnyCall(body, barrier_calls[..])
+        br4_calls_barrier = ContainsAnyCall(body, &barrier_calls)
         init_names := ["InitValueNoBarrier"]
-        br4_calls_init = ContainsAnyCall(body, init_names[..])
+        br4_calls_init = ContainsAnyCall(body, &init_names)
         if br4_calls_init {
             if id := init_def {
-                if ContainsAnyCall(id, barrier_calls[..]) {
+                if ContainsAnyCall(id, &barrier_calls) {
                     br4_init_clean = false
                 }
             }
@@ -261,9 +261,9 @@ AnalyzeBarrierIr(a: &Arena, ir_files: []str): OutOfMemory!BarrierIrReport from a
     if body := br1_def {
         found_br1 = true
         wb_names := ["WriteBarrierValue"]
-        if !ContainsAnyCall(body, wb_names[..]) {
+        if !ContainsAnyCall(body, &wb_names) {
             br1_inlined = true
-            br1_calls_slow = ContainsAnyCall(body, slow_calls[..])
+            br1_calls_slow = ContainsAnyCall(body, &slow_calls)
         } else {
             if wbd := wb_def {
                 if FindSub(wbd, "alwaysinline", 0) >= 0 {
@@ -404,7 +404,7 @@ RunBarrierIrCheck(sys: &System, abs_mk: str, abs_root: str): OutOfMemory!bool {
 
     out_exe := try JoinPath(sys.arena, out_dir, "barrier_ir_probe.exe")
     cmd := [abs_mk, "build", "--release", "--emit-ll", ir_dir, "-o", out_exe, pkg_dir]
-    if !(try RunStepInDir(sys, "barrier-ir: mk build --release --emit-ll", out_dir, cmd[..])) {
+    if !(try RunStepInDir(sys, "barrier-ir: mk build --release --emit-ll", out_dir, &cmd)) {
         return false
     }
 

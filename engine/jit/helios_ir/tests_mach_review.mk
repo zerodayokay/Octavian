@@ -57,7 +57,7 @@ test "review J27: a recipe naming what no exit reads is ill-formed, and no alloc
     var refused_obj := false
     _ = b.AddRematObj(1, bad[2..3]) else { refused_obj = true }
     Assert(refused_exit && refused_obj)
-    try b.AddExit(0, NoFrameState, 1, [Recipe.RematOf(4)][..])
+    try b.AddExit(0, NoFrameState, 1, &[Recipe.RematOf(4)])
     Assert(MachTestFinishFails(&b, &arena))
 }
 
@@ -146,11 +146,11 @@ test "review L1-L3: the lift keeps a divisor out of rax and rdx, a shift's def o
     var g := Graph.New(&arena)
     b0 := try g.AddBlock()
     p := try g.AddImm(b0, Op.Param, Rep.Tagged, ParamArg0, NoInputs)
-    x := try g.Add(b0, Op.UnboxInt32, Rep.Int32, [p][..])
-    y := try g.Add(b0, Op.UnboxInt32, Rep.Int32, [p][..])
-    q := try g.Add(b0, Op.Int32Mod, Rep.Int32, [x, y][..])
-    s := try g.Add(b0, Op.Int32Sar, Rep.Int32, [q, y][..])
-    cell := try g.Add(b0, Op.AllocCell, Rep.Index32, [p][..])
+    x := try g.Add(b0, Op.UnboxInt32, Rep.Int32, &[p])
+    y := try g.Add(b0, Op.UnboxInt32, Rep.Int32, &[p])
+    q := try g.Add(b0, Op.Int32Mod, Rep.Int32, &[x, y])
+    s := try g.Add(b0, Op.Int32Sar, Rep.Int32, &[q, y])
+    cell := try g.Add(b0, Op.AllocCell, Rep.Index32, &[p])
     _ = try g.SetReturn(b0, p)
     // The divisor: late, in a register; the dividend fixed in rax, the remainder's def in rdx.
     mod := try MachReviewLiftOps(&g, q, &arena)
@@ -171,9 +171,9 @@ test "review L4: a shim argument that is no general-class word is refused (J13)"
     var g := Graph.New(&arena)
     b0 := try g.AddBlock()
     d := try g.AddImm(b0, Op.ConstFloat64, Rep.Float64, 0, NoInputs)
-    call := try g.AddImm(b0, Op.CallRuntime, Rep.Tagged, 3, [d][..])
+    call := try g.AddImm(b0, Op.CallRuntime, Rep.Tagged, 3, &[d])
     _ = try g.SetReturn(b0, call)
     var refused := false
-    _ = MachLift(&g, [b0][..], Abi.Win64, &arena) else { refused = true }
+    _ = MachLift(&g, &[b0], Abi.Win64, &arena) else { refused = true }
     Assert(refused)
 }

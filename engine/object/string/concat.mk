@@ -113,10 +113,10 @@ StrHeap.ConcatRopeMeta(mut self, ma: StrMeta, mb: StrMeta, units: u64, bytes: u6
     placed := try self.AllocPrivate(FixedCellBytes, FormRope, flags, depth)
     if !placed.old {
         var pack: [24]u8 = [0; 24]
-        WriteLeU32(mut pack[..], 0, Trunc[u32](units))
-        WriteLeU32(mut pack[..], 8, Trunc[u32](bytes))
-        WriteLeU32(mut pack[..], 12, ma.idx)
-        WriteLeU32(mut pack[..], 16, mb.idx)
+        WriteLeU32(mut pack, 0, Trunc[u32](units))
+        WriteLeU32(mut pack, 8, Trunc[u32](bytes))
+        WriteLeU32(mut pack, 12, ma.idx)
+        WriteLeU32(mut pack, 16, mb.idx)
         _ = self.bt.CellWriteBytes(self.c, placed.idx, FixedCellBytes, OffUnits, pack[0..24])
         return placed.idx
     }
@@ -150,8 +150,8 @@ StrHeap.ConcatFlatMeta(mut self, ma: StrMeta, mb: StrMeta, units: u64, bytes: u6
                         size := FlatCellSize(bytes)
                         body_len := Cast[int](size -% 8)
                         var pack: [56]u8 = [0; 56]
-                        WriteLeU32(mut pack[..], 0, Trunc[u32](units))
-                        WriteLeU32(mut pack[..], 8, Trunc[u32](bytes))
+                        WriteLeU32(mut pack, 0, Trunc[u32](units))
+                        WriteLeU32(mut pack, 8, Trunc[u32](bytes))
                         na := ba.Len()
                         nb := bb.Len()
                         (mut pack[16..16 + na]).CopyFrom(ba)

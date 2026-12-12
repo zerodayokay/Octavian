@@ -18,9 +18,9 @@ BldEmitPending(cb: mut lumen.CodeBuilder): lumen.LumenError!void {
     cb.SetRegisters(2, 2)
     s0 := try cb.AllocSlot(sem.SlotKind.Arith)
     s1 := try cb.AllocSlot(sem.SlotKind.Arith)
-    _ = try cb.Emit(ops.Op.AddImm, [lumen.OpReg(1), lumen.OpReg(1), lumen.OpImm(1), lumen.OpSlot(s0)][..])
-    _ = try cb.Emit(ops.Op.AddImm, [lumen.OpReg(3), lumen.OpReg(1), lumen.OpImm(2), lumen.OpSlot(s1)][..])
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(3)][..])
+    _ = try cb.Emit(ops.Op.AddImm, &[lumen.OpReg(1), lumen.OpReg(1), lumen.OpImm(1), lumen.OpSlot(s0)])
+    _ = try cb.Emit(ops.Op.AddImm, &[lumen.OpReg(3), lumen.OpReg(1), lumen.OpImm(2), lumen.OpSlot(s1)])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(3)])
 }
 
 // The live call node whose frame state names `pending`, or `NoNode`.

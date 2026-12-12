@@ -16,14 +16,14 @@ import oct_front.spectrum.sem
 import oct_heap.cage
 import oct_heap.word
 import oct_object.cell
-import oct_object.closure
 import oct_object.elements
 import oct_object.protector
 import oct_object.realm
 import oct_object.string
 
-/// Synthetic host-fast entry id for direct Helios O2 `RegExp.prototype.{exec,test}` dispatch (`W2C`).
-export const LowHostRegExpDirect: u32 = 0x5258_0001
+/// Synthetic host-fast entry id for direct Helios O2 `RegExp.prototype.{exec,test}` dispatch (`W2C`); owned by
+/// `helios_ir`, whose Mach lift recognises it below this layer.
+export const LowHostRegExpDirect: u32 = helios_ir.MachHostRegExpDirect
 /// Synthetic host-fast entry id for direct Helios O2 WebAssembly Exported Function dispatch (`W1L`).
 export const LowHostWasmDirect: u32 = 0x5741_534D
 /// High-bit tag in `CallFast` host-fast entry id marking direct user-prototype `GetNamed` dispatch (`W4B`).
@@ -115,6 +115,7 @@ LowSpecialOp[S: LowSource, V: ValidityCells](st: mut LowState, src: &S, b: mut B
         ops.Op.NewObject { try LowEmitNewObject(src, b, g, ins) }
         ops.Op.NewArray { try LowEmitNewArray(b, g, ins) }
         ops.Op.NewArrayFromRun { try LowEmitNewArrayFromRun(b, g, cells, ins) }
+        ops.Op.CreateClosure { try LowEmitCreateClosure(st, src, b, g, ins) }
         ops.Op.LdNewTarget { try LowEmitLdNewTarget(b, ins) }
         ops.Op.NewCell { try LowEmitNewCell(b, g, ins) }
         ops.Op.LdLocalCell { try LowEmitLdLocalCell(b, g, ins, false) }
@@ -161,11 +162,11 @@ LowEmitToPropertyKey(st: mut LowState, b: mut Builder, g: mut helios_ir.Graph, i
         }
     }
     blk := b.Block()
-    t_num := try g.AddImm(blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Number)), [src_v][..])
-    t_str := try g.AddImm(blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.String)), [src_v][..])
-    t_sym := try g.AddImm(blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Symbol)), [src_v][..])
-    or1 := try g.Add(blk, helios_ir.Op.BitOr, helios_ir.Rep.Bit, [t_num, t_str][..])
-    ok := try g.Add(blk, helios_ir.Op.BitOr, helios_ir.Rep.Bit, [or1, t_sym][..])
+    t_num := try g.AddImm(blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Number)), &[src_v])
+    t_str := try g.AddImm(blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.String)), &[src_v])
+    t_sym := try g.AddImm(blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Symbol)), &[src_v])
+    or1 := try g.Add(blk, helios_ir.Op.BitOr, helios_ir.Rep.Bit, &[t_num, t_str])
+    ok := try g.Add(blk, helios_ir.Op.BitOr, helios_ir.Rep.Bit, &[or1, t_sym])
     fast_blk := try g.AddBlock()
     slow_blk := try g.AddBlock()
     _ = try g.SetBranch(blk, ok, fast_blk, slow_blk)
@@ -202,11 +203,11 @@ LowIsStrictEqIdentityNode(g: &helios_ir.Graph, n: helios_ir.NodeId): bool {
 
 // Emits `BoxBit(invert ? !TaggedEq(a, rhs) : TaggedEq(a, rhs))` in `blk`.
 LowEmitTaggedStrictBit(g: mut helios_ir.Graph, blk: helios_ir.BlockId, a: helios_ir.NodeId, rhs: helios_ir.NodeId, invert: bool): layout.CompileError!helios_ir.NodeId {
-    var bit := try g.Add(blk, helios_ir.Op.TaggedEq, helios_ir.Rep.Bit, [a, rhs][..])
+    var bit := try g.Add(blk, helios_ir.Op.TaggedEq, helios_ir.Rep.Bit, &[a, rhs])
     if invert {
-        bit = try g.Add(blk, helios_ir.Op.BitNot, helios_ir.Rep.Bit, [bit][..])
+        bit = try g.Add(blk, helios_ir.Op.BitNot, helios_ir.Rep.Bit, &[bit])
     }
-    return try g.Add(blk, helios_ir.Op.BoxBit, helios_ir.Rep.Tagged, [bit][..])
+    return try g.Add(blk, helios_ir.Op.BoxBit, helios_ir.Rep.Tagged, &[bit])
 }
 
 // Lowers `StrictEq` / `StrictNe` (ECMA-262 7.2.15):
@@ -234,11 +235,11 @@ LowEmitStrictEq(st: mut LowState, b: mut Builder, g: mut helios_ir.Graph, ins: &
         return false
     }
     blk := b.Block()
-    a_num := try g.AddImm(blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Number)), [a][..])
-    a_str := try g.AddImm(blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.String)), [a][..])
-    a_big := try g.AddImm(blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.BigInt)), [a][..])
-    a_ns := try g.Add(blk, helios_ir.Op.BitOr, helios_ir.Rep.Bit, [a_num, a_str][..])
-    a_val := try g.Add(blk, helios_ir.Op.BitOr, helios_ir.Rep.Bit, [a_ns, a_big][..])
+    a_num := try g.AddImm(blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Number)), &[a])
+    a_str := try g.AddImm(blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.String)), &[a])
+    a_big := try g.AddImm(blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.BigInt)), &[a])
+    a_ns := try g.Add(blk, helios_ir.Op.BitOr, helios_ir.Rep.Bit, &[a_num, a_str])
+    a_val := try g.Add(blk, helios_ir.Op.BitOr, helios_ir.Rep.Bit, &[a_ns, a_big])
 
     val_a_blk := try g.AddBlock()
     fast_a_blk := try g.AddBlock()
@@ -251,11 +252,11 @@ LowEmitStrictEq(st: mut LowState, b: mut Builder, g: mut helios_ir.Graph, ins: &
     try LowAddPred(st, fast_a_blk, fast_a_res)
 
     // `a` is Number / String / BigInt: if `rhs` is Object / Symbol / Boolean / Null / Undefined, types differ -> constant.
-    b_num := try g.AddImm(val_a_blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Number)), [rhs][..])
-    b_str := try g.AddImm(val_a_blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.String)), [rhs][..])
-    b_big := try g.AddImm(val_a_blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.BigInt)), [rhs][..])
-    b_ns := try g.Add(val_a_blk, helios_ir.Op.BitOr, helios_ir.Rep.Bit, [b_num, b_str][..])
-    b_val := try g.Add(val_a_blk, helios_ir.Op.BitOr, helios_ir.Rep.Bit, [b_ns, b_big][..])
+    b_num := try g.AddImm(val_a_blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Number)), &[rhs])
+    b_str := try g.AddImm(val_a_blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.String)), &[rhs])
+    b_big := try g.AddImm(val_a_blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.BigInt)), &[rhs])
+    b_ns := try g.Add(val_a_blk, helios_ir.Op.BitOr, helios_ir.Rep.Bit, &[b_num, b_str])
+    b_val := try g.Add(val_a_blk, helios_ir.Op.BitOr, helios_ir.Rep.Bit, &[b_ns, b_big])
 
     both_val_blk := try g.AddBlock()
     diff_blk := try g.AddBlock()
@@ -265,25 +266,25 @@ LowEmitStrictEq(st: mut LowState, b: mut Builder, g: mut helios_ir.Graph, ins: &
     try LowAddPred(st, diff_blk, diff_res)
 
     // Both operands are Number / String / BigInt: handle `Int32 === Int32` and identical non-Double bits inline.
-    a_i32 := try g.AddImm(both_val_blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Int32)), [a][..])
-    b_i32 := try g.AddImm(both_val_blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Int32)), [rhs][..])
-    both_i32 := try g.Add(both_val_blk, helios_ir.Op.BitAnd, helios_ir.Rep.Bit, [a_i32, b_i32][..])
-    eq_bits := try g.Add(both_val_blk, helios_ir.Op.TaggedEq, helios_ir.Rep.Bit, [a, rhs][..])
-    a_dbl := try g.AddImm(both_val_blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Double)), [a][..])
-    not_dbl := try g.Add(both_val_blk, helios_ir.Op.BitNot, helios_ir.Rep.Bit, [a_dbl][..])
-    same_non_dbl := try g.Add(both_val_blk, helios_ir.Op.BitAnd, helios_ir.Rep.Bit, [eq_bits, not_dbl][..])
-    fast_val := try g.Add(both_val_blk, helios_ir.Op.BitOr, helios_ir.Rep.Bit, [both_i32, same_non_dbl][..])
+    a_i32 := try g.AddImm(both_val_blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Int32)), &[a])
+    b_i32 := try g.AddImm(both_val_blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Int32)), &[rhs])
+    both_i32 := try g.Add(both_val_blk, helios_ir.Op.BitAnd, helios_ir.Rep.Bit, &[a_i32, b_i32])
+    eq_bits := try g.Add(both_val_blk, helios_ir.Op.TaggedEq, helios_ir.Rep.Bit, &[a, rhs])
+    a_dbl := try g.AddImm(both_val_blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Double)), &[a])
+    not_dbl := try g.Add(both_val_blk, helios_ir.Op.BitNot, helios_ir.Rep.Bit, &[a_dbl])
+    same_non_dbl := try g.Add(both_val_blk, helios_ir.Op.BitAnd, helios_ir.Rep.Bit, &[eq_bits, not_dbl])
+    fast_val := try g.Add(both_val_blk, helios_ir.Op.BitOr, helios_ir.Rep.Bit, &[both_i32, same_non_dbl])
 
     fast_val_blk := try g.AddBlock()
     slow_blk := try g.AddBlock()
     _ = try g.SetBranch(both_val_blk, fast_val, fast_val_blk, slow_blk)
 
     fast_val_bit := if invert {
-        try g.Add(fast_val_blk, helios_ir.Op.BitNot, helios_ir.Rep.Bit, [eq_bits][..])
+        try g.Add(fast_val_blk, helios_ir.Op.BitNot, helios_ir.Rep.Bit, &[eq_bits])
     } else {
         eq_bits
     }
-    fast_val_res := try g.Add(fast_val_blk, helios_ir.Op.BoxBit, helios_ir.Rep.Tagged, [fast_val_bit][..])
+    fast_val_res := try g.Add(fast_val_blk, helios_ir.Op.BoxBit, helios_ir.Rep.Tagged, &[fast_val_bit])
     try LowAddPred(st, fast_val_blk, fast_val_res)
 
     b.SetBlock(slow_blk)
@@ -328,7 +329,7 @@ LowEmitLdConst[S: LowSource](src: &S, b: mut Builder, g: mut helios_ir.Graph, in
             pub_idx := src.PublicAtom(ent.u32_a) else { return false }
             try b.AddConstRef(pub_idx)
             idx_n := try g.AddImm(blk, helios_ir.Op.ConstIndex32, helios_ir.Rep.Index32, u64(pub_idx), helios_ir.NoInputs)
-            str_n := try g.AddImm(blk, helios_ir.Op.BoxIndex, helios_ir.Rep.Tagged, u64(u8(helios_ir.TagKind.String)), [idx_n][..])
+            str_n := try g.AddImm(blk, helios_ir.Op.BoxIndex, helios_ir.Rep.Tagged, u64(u8(helios_ir.TagKind.String)), &[idx_n])
             try b.SetReg(dest, str_n)
             return true
         }
@@ -383,6 +384,7 @@ LowEmitGetGlobal[S: LowSource, V: ValidityCells](src: &S, b: mut Builder, g: mut
     if info.state == protector.GlobalCellState.Uninitialized {
         return false
     }
+    slot_imm := helios_ir.GlobalSlotImm(info.slot, info.is_scope) else { return false }
     dest := int(ins.operands[0].val)
     blk := b.Block()
     var val := helios_ir.NoNode
@@ -392,20 +394,36 @@ LowEmitGetGlobal[S: LowSource, V: ValidityCells](src: &S, b: mut Builder, g: mut
     if info.state == protector.GlobalCellState.Constant && !mutated_here && has_valid_dep && LowIsJ5Primitive(info.const_val) {
         try b.AddDep(Assumption(cluster: false, cell: info.validity_cell))
         val = try LowWord(g, blk, info.const_val)
-    } else if !info.is_scope && (info.non_configurable || has_valid_dep) {
+    } else if info.is_scope {
+        // Script-scope lexical bindings (`const`/`let` in `RealmRecord.scope_base`, `01 EX8`):
+        // permanent/non-deletable cells with an explicit TDZ guard (`val != word.Uninitialized`) so uninitialized
+        // accesses deopt cleanly to Ray and initialized bindings hoist via `LoptLicm` / `LoptGlobalPromo`.
+        if b.SiteHolds(helios_ir.CheckKind.NotHole) {
+            return false
+        }
+        if has_valid_dep && !mutated_here {
+            try b.AddDep(Assumption(cluster: false, cell: info.validity_cell))
+        }
+        val = try g.AddImm(blk, helios_ir.Op.LoadGlobal, helios_ir.Rep.Tagged, slot_imm, helios_ir.NoInputs)
+        try g.SetLocs(val, helios_ir.LocSet.Globals())
+        uninit_w := try LowWord(g, blk, word.Uninitialized)
+        is_uninit := try g.Add(blk, helios_ir.Op.TaggedEq, helios_ir.Rep.Bit, &[val, uninit_w])
+        is_init := try g.Add(blk, helios_ir.Op.BitNot, helios_ir.Rep.Bit, &[is_uninit])
+        try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.NotHole, helios_ir.Op.Guard, is_init, 0)
+    } else if info.non_configurable || has_valid_dep {
         // Non-configurable `global_dict` data slots cannot be deleted, turned into accessors, or shadowed
         // by lexical bindings (ECMA-262 19.2.1.3). When this function itself mutates the global via `SetGlobal`,
         // omit the `Constant`/`ConstantType` VC7 dep so mutating it does not invalidate the compiled code.
         if has_valid_dep && !(info.non_configurable && mutated_here) {
             try b.AddDep(Assumption(cluster: false, cell: info.validity_cell))
         }
-        val = try g.AddImm(blk, helios_ir.Op.LoadGlobal, helios_ir.Rep.Tagged, u64(info.slot), helios_ir.NoInputs)
+        val = try g.AddImm(blk, helios_ir.Op.LoadGlobal, helios_ir.Rep.Tagged, slot_imm, helios_ir.NoInputs)
         try g.SetLocs(val, helios_ir.LocSet.Globals())
     } else {
         return false
     }
     if ins.op == ops.Op.TypeOfGlobal {
-        ty := try g.Add(blk, helios_ir.Op.TypeOf, helios_ir.Rep.Tagged, [val][..])
+        ty := try g.Add(blk, helios_ir.Op.TypeOf, helios_ir.Rep.Tagged, &[val])
         try g.SetLocs(ty, helios_ir.LocSet.Unknown())
         try b.SetReg(dest, ty)
         return true
@@ -441,7 +459,7 @@ LowEmitSetGlobal[S: LowSource, V: ValidityCells](src: &S, b: mut Builder, g: mut
     }
     key_atom := LowGlobalKeyAtom(&*b, ins.operands[0].val) else { return false }
     info := src.GlobalInfo(b.FnIndex(), b.Pc(), key_atom) else { return false }
-    if info.is_scope || info.state != protector.GlobalCellState.ConstantType || !info.writable || !info.non_configurable {
+    if info.state != protector.GlobalCellState.ConstantType || !info.writable || !info.non_configurable {
         return false
     }
     if info.validity_cell == protector.InvalidCellId || !cells.Holds(Assumption(cluster: false, cell: info.validity_cell)) {
@@ -454,15 +472,16 @@ LowEmitSetGlobal[S: LowSource, V: ValidityCells](src: &S, b: mut Builder, g: mut
     if info.value_kind == protector.GlobalValueKind.Object && (info.shape_id == 0 || b.SiteHolds(helios_ir.CheckKind.Shape)) {
         return false
     }
+    slot_imm := helios_ir.GlobalSlotImm(info.slot, info.is_scope) else { return false }
     v := try b.Reg(int(ins.operands[1].val))
     try b.AddDep(Assumption(cluster: false, cell: info.validity_cell))
     try LowEmitCheck1(b, g, cells, kg.chk, helios_ir.Op.CheckTag, v, u64(u8(kg.tag)))
     if info.value_kind == protector.GlobalValueKind.Object {
-        obj := try g.Add(b.Block(), helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [v][..])
-        sh_extra := try g.AddExtra([info.shape_id][..])
+        obj := try g.Add(b.Block(), helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, &[v])
+        sh_extra := try g.AddExtra(&[info.shape_id])
         try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.Shape, helios_ir.Op.CheckShape, obj, sh_extra)
     }
-    n := try g.AddImm(b.Block(), helios_ir.Op.StoreGlobal, helios_ir.Rep.None, u64(info.slot), [v][..])
+    n := try g.AddImm(b.Block(), helios_ir.Op.StoreGlobal, helios_ir.Rep.None, slot_imm, &[v])
     try g.SetLocs(n, helios_ir.LocSet.Globals())
     try g.SetFlags(n, helios_ir.StoreBarrier)
     return true
@@ -587,9 +606,9 @@ LowEmitStringCharCodeAtCall[V: ValidityCells](
 ): layout.CompileError!bool {
     try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.Function, helios_ir.Op.CheckFunction, callee, u64(fn_index))
     blk := b.Block()
-    t_str := try g.AddImm(blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.String)), [this_n][..])
-    t_i32 := try g.AddImm(blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Int32)), [idx_v][..])
-    fast_tags := try g.Add(blk, helios_ir.Op.BitAnd, helios_ir.Rep.Bit, [t_str, t_i32][..])
+    t_str := try g.AddImm(blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.String)), &[this_n])
+    t_i32 := try g.AddImm(blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Int32)), &[idx_v])
+    fast_tags := try g.Add(blk, helios_ir.Op.BitAnd, helios_ir.Rep.Bit, &[t_str, t_i32])
 
     fast_blk := try g.AddBlock()
     slow_blk := try g.AddBlock()
@@ -598,13 +617,13 @@ LowEmitStringCharCodeAtCall[V: ValidityCells](
     st.preds.Clear()
     st.dest = dest
 
-    s_idx := try g.Add(fast_blk, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [this_n][..])
-    idx_i := try g.Add(fast_blk, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, [idx_v][..])
-    slen := try g.Add(fast_blk, helios_ir.Op.StringLength, helios_ir.Rep.Int32, [s_idx][..])
+    s_idx := try g.Add(fast_blk, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, &[this_n])
+    idx_i := try g.Add(fast_blk, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, &[idx_v])
+    slen := try g.Add(fast_blk, helios_ir.Op.StringLength, helios_ir.Rep.Int32, &[s_idx])
     try g.SetLocs(slen, helios_ir.LocSet.Empty())
-    idx_u := try g.Add(fast_blk, helios_ir.Op.Int32ToUint32, helios_ir.Rep.Uint32, [idx_i][..])
-    len_u := try g.Add(fast_blk, helios_ir.Op.Int32ToUint32, helios_ir.Rep.Uint32, [slen][..])
-    inb := try g.Add(fast_blk, helios_ir.Op.Uint32Lt, helios_ir.Rep.Bit, [idx_u, len_u][..])
+    idx_u := try g.Add(fast_blk, helios_ir.Op.Int32ToUint32, helios_ir.Rep.Uint32, &[idx_i])
+    len_u := try g.Add(fast_blk, helios_ir.Op.Int32ToUint32, helios_ir.Rep.Uint32, &[slen])
+    inb := try g.Add(fast_blk, helios_ir.Op.Uint32Lt, helios_ir.Rep.Bit, &[idx_u, len_u])
 
     inb_blk := try g.AddBlock()
     oob_blk := try g.AddBlock()
@@ -613,24 +632,24 @@ LowEmitStringCharCodeAtCall[V: ValidityCells](
     nan_w := try LowWord(g, oob_blk, word.CanonicalNaN)
     try LowAddPred(st, oob_blk, nan_w)
 
-    aux_w := try g.AddImm(inb_blk, helios_ir.Op.LoadField, helios_ir.Rep.Int32, cage.OffAux8, [s_idx][..])
+    aux_w := try g.AddImm(inb_blk, helios_ir.Op.LoadField, helios_ir.Rep.Int32, cage.OffAux8, &[s_idx])
     try g.SetLocs(aux_w, helios_ir.LocSet.Empty())
     k_asc := try g.AddImm(inb_blk, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, u64(string.FlagAscii), helios_ir.NoInputs)
-    asc_bits := try g.Add(inb_blk, helios_ir.Op.Int32And, helios_ir.Rep.Int32, [aux_w, k_asc][..])
+    asc_bits := try g.Add(inb_blk, helios_ir.Op.Int32And, helios_ir.Rep.Int32, &[aux_w, k_asc])
     k_zero := try g.AddImm(inb_blk, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 0, helios_ir.NoInputs)
-    is_asc := try g.Add(inb_blk, helios_ir.Op.Int32Ne, helios_ir.Rep.Bit, [asc_bits, k_zero][..])
+    is_asc := try g.Add(inb_blk, helios_ir.Op.Int32Ne, helios_ir.Rep.Bit, &[asc_bits, k_zero])
 
     ascii_blk := try g.AddBlock()
     _ = try g.SetBranch(inb_blk, is_asc, ascii_blk, slow_blk)
 
     var use_idx := idx_i
     if b.SpectreMask() {
-        len_w64 := try g.Add(ascii_blk, helios_ir.Op.Uint32ToWord64, helios_ir.Rep.Word64, [len_u][..])
+        len_w64 := try g.Add(ascii_blk, helios_ir.Op.Uint32ToWord64, helios_ir.Rep.Word64, &[len_u])
         use_idx = try LowEmitCapMaskHere(g, ascii_blk, idx_i, len_w64)
     }
-    cu := try g.Add(ascii_blk, helios_ir.Op.StringCodeUnit, helios_ir.Rep.Int32, [s_idx, use_idx][..])
+    cu := try g.Add(ascii_blk, helios_ir.Op.StringCodeUnit, helios_ir.Rep.Int32, &[s_idx, use_idx])
     try g.SetLocs(cu, helios_ir.LocSet.Empty())
-    boxed := try g.Add(ascii_blk, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [cu][..])
+    boxed := try g.Add(ascii_blk, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[cu])
     try LowAddPred(st, ascii_blk, boxed)
 
     b.SetBlock(slow_blk)
@@ -647,14 +666,11 @@ LowEmitStringCharCodeAtCall[V: ValidityCells](
 }
 
 // `Call d, fn, this, args, f` (`has_this == true`) and `CallUndefThis d, fn, args, f` (`has_this == false`):
-// 1. Bound host `fast_ok` call (`LowHostCall` / `CallFast` with `LowHostEntryBit`, 06 B1/B3);
-// 2. Direct `%RegExp.prototype%.{exec,test}` 1-arg method call (`LowHostRegExpDirect`, `W2C`);
+// 1. Direct `%String.prototype%.charCodeAt` / `%RegExp.prototype%.{exec,test}` 1-arg method calls;
+// 2. Bound host `fast_ok` calls (`CallFast` with `LowHostEntryBit`, `CheckFunction`/`CheckSameRealm`/per-arg `arg_guards`, 06 B1/B3) and Wasm direct (`W1L`);
 // 3. Monomorphic non-inlined JS fast entry (`JsFastTarget` -> `CheckFunction` + `CheckSameRealm` + `CallFast`, 12 5.6);
 // 4. Direct `Op.CallJs` with `callee`, `this` (or `undefined`), and exact argument run (CT2 route 1).
 LowEmitCallOp[S: LowSource, V: ValidityCells](st: mut LowState, src: &S, b: mut Builder, g: mut helios_ir.Graph, cells: &V, ins: &lumen.DecodedInstr, has_this: bool): layout.CompileError!bool {
-    if has_this && try LowHostCall(st, src, b, g, ins) {
-        return true
-    }
     want_ops := if has_this { 5 } else { 4 }
     if int(ins.operand_count) != want_ops {
         return false
@@ -684,13 +700,11 @@ LowEmitCallOp[S: LowSource, V: ValidityCells](st: mut LowState, src: &S, b: mut 
     // `EnterNative`, and `AdapterCallNative` when `callee` is unmodified intrinsic `exec`/`test`, falling back
     // cleanly to `runtime.Call` on any mismatch or nursery full.
     if has_this && run.count == 1 && LowCalleeFromRegExpProto(&*g, callee) {
-        st.args.Clear()
-        st.args.Push(callee) else { fail LowOom() }
-        st.args.Push(this_n) else { fail LowOom() }
-        st.args.Push(try b.Reg(int(run.val))) else { fail LowOom() }
-        flags := helios_ir.CallMayCollect | helios_ir.CallMayThrow | helios_ir.CallMayRunScript
-        c := try b.Call(g, helios_ir.Op.CallFast, LowHostEntryBit | u64(LowHostRegExpDirect), st.args.Items(), flags, dest)
-        try b.SetReg(int(dest), c)
+        return try LowEmitDirectShimCall(st, b, g, LowHostRegExpDirect, callee, this_n, try b.Reg(int(run.val)), dest)
+    }
+
+    // Builtin call intrinsics: `Math.floor`, `Array.prototype.push`, `String`.
+    if try LowEmitBuiltinCall(st, b, g, cells, src.NativeBase(), &prof, callee, this_n, &run, dest, has_this) {
         return true
     }
 
@@ -702,6 +716,11 @@ LowEmitCallOp[S: LowSource, V: ValidityCells](st: mut LowState, src: &S, b: mut 
     if prof.ntargets == 1 {
         if h := src.HostFast(prof.targets[0]) {
             if h.entry == LowHostWasmDirect {
+                if wbody := src.WasmInlineSite(b.FnIndex(), b.Pc()) {
+                    if try LowEmitWasmInline(b, g, cells, callee, &run, &wbody, dest) {
+                        return true
+                    }
+                }
                 if run.count <= 4 {
                     st.args.Clear()
                     st.args.Push(callee) else { fail LowOom() }
@@ -715,20 +734,51 @@ LowEmitCallOp[S: LowSource, V: ValidityCells](st: mut LowState, src: &S, b: mut 
                     return true
                 }
             } else {
-                if !has_this && h.values && run.count == u32(h.arity) &&
+                if h.values && run.count == u32(h.arity) &&
                     (h.flags & (helios_ir.CallMayCollect | helios_ir.CallMayRunScript)) == 0 &&
                     !b.SiteHolds(helios_ir.CheckKind.Function) && !b.SiteHolds(helios_ir.CheckKind.SameRealm) {
-                    try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.Function, helios_ir.Op.CheckFunction, callee, u64(prof.targets[0]))
-                    try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.SameRealm, helios_ir.Op.CheckSameRealm, callee, 0)
-                    st.args.Clear()
-                    st.args.Push(callee) else { fail LowOom() }
-                    st.args.Push(this_n) else { fail LowOom() }
-                    for r in int(run.val)..int(run.val) + int(run.count) {
-                        st.args.Push(try b.Reg(r)) else { fail LowOom() }
+                    var need_num := false
+                    var need_str := false
+                    var guards_ok := true
+                    if h.arg_guards != 0 {
+                        if run.count > LowHostMaxGuardedArgs {
+                            guards_ok = false
+                        } else {
+                            for ai in 0..Cast[int](run.count) {
+                                gkind := Trunc[u8]((h.arg_guards >> (Trunc[u64](ai) *% LowHostArgGuardBits)) & LowHostArgGuardMask)
+                                if gkind == LowHostArgNumber {
+                                    need_num = true
+                                } else if gkind == LowHostArgString {
+                                    need_str = true
+                                } else if gkind != LowHostArgAny {
+                                    guards_ok = false
+                                }
+                            }
+                        }
                     }
-                    c := try b.Call(g, helios_ir.Op.CallFast, LowHostEntryBit | u64(h.entry), st.args.Items(), h.flags, dest)
-                    try b.SetReg(int(dest), c)
-                    return true
+                    if guards_ok && (!need_num || !b.SiteHolds(helios_ir.CheckKind.Number)) &&
+                        (!need_str || !b.SiteHolds(helios_ir.CheckKind.String)) {
+                        try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.Function, helios_ir.Op.CheckFunction, callee, u64(prof.targets[0]))
+                        try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.SameRealm, helios_ir.Op.CheckSameRealm, callee, 0)
+                        st.args.Clear()
+                        st.args.Push(callee) else { fail LowOom() }
+                        st.args.Push(this_n) else { fail LowOom() }
+                        for ai in 0..Cast[int](run.count) {
+                            av := try b.Reg(int(run.val) + ai)
+                            if h.arg_guards != 0 {
+                                gkind := Trunc[u8]((h.arg_guards >> (Trunc[u64](ai) *% LowHostArgGuardBits)) & LowHostArgGuardMask)
+                                if gkind == LowHostArgNumber {
+                                    try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.Number, helios_ir.Op.CheckTag, av, u64(u8(helios_ir.TagKind.Number)))
+                                } else if gkind == LowHostArgString {
+                                    try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.String, helios_ir.Op.CheckTag, av, u64(u8(helios_ir.TagKind.String)))
+                                }
+                            }
+                            st.args.Push(av) else { fail LowOom() }
+                        }
+                        c := try b.Call(g, helios_ir.Op.CallFast, LowHostEntryBit | u64(h.entry), st.args.Items(), h.flags, dest)
+                        try b.SetReg(int(dest), c)
+                        return true
+                    }
                 }
                 return false
             }
@@ -810,7 +860,7 @@ LowEmitNewObject[S: LowSource](src: &S, b: mut Builder, g: mut helios_ir.Graph, 
     sh := src.ObjectBoilerplateShape(bp_shape) else { return false }
     blk := b.Block()
     obj := try g.AddImm(blk, helios_ir.Op.AllocObject, helios_ir.Rep.Index32, u64(sh), helios_ir.NoInputs)
-    boxed := try g.AddImm(blk, helios_ir.Op.BoxIndex, helios_ir.Rep.Tagged, u64(u8(helios_ir.TagKind.Object)), [obj][..])
+    boxed := try g.AddImm(blk, helios_ir.Op.BoxIndex, helios_ir.Rep.Tagged, u64(u8(helios_ir.TagKind.Object)), &[obj])
     try b.SetReg(int(ins.operands[0].val), boxed)
     return true
 }
@@ -826,8 +876,8 @@ LowEmitNewArray(b: mut Builder, g: mut helios_ir.Graph, ins: &lumen.DecodedInstr
     }
     blk := b.Block()
     len_n := try g.AddImm(blk, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, u64(ent.u32_b), helios_ir.NoInputs)
-    arr := try g.AddImm(blk, helios_ir.Op.AllocArray, helios_ir.Rep.Index32, u64(ent.u32_a), [len_n][..])
-    boxed := try g.AddImm(blk, helios_ir.Op.BoxIndex, helios_ir.Rep.Tagged, u64(u8(helios_ir.TagKind.Object)), [arr][..])
+    arr := try g.AddImm(blk, helios_ir.Op.AllocArray, helios_ir.Rep.Index32, u64(ent.u32_a), &[len_n])
+    boxed := try g.AddImm(blk, helios_ir.Op.BoxIndex, helios_ir.Rep.Tagged, u64(u8(helios_ir.TagKind.Object)), &[arr])
     try b.SetReg(int(ins.operands[0].val), boxed)
     return true
 }
@@ -909,7 +959,7 @@ LowEmitNewArrayFromRun[V: ValidityCells](b: mut Builder, g: mut helios_ir.Graph,
     }
     blk := b.Block()
     len_n := try g.AddImm(blk, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, u64(run.count), helios_ir.NoInputs)
-    arr := try g.AddImm(blk, helios_ir.Op.AllocArray, helios_ir.Rep.Index32, u64(elem_kind), [len_n][..])
+    arr := try g.AddImm(blk, helios_ir.Op.AllocArray, helios_ir.Rep.Index32, u64(elem_kind), &[len_n])
     if run.count > 0 {
         elems := try LowLoadField(g, blk, arr, cage.OffElements, helios_ir.Rep.Index32)
         len_w := try g.AddImm(blk, helios_ir.Op.ConstWord64, helios_ir.Rep.Word64, u64(run.count), helios_ir.NoInputs)
@@ -933,158 +983,14 @@ LowEmitNewArrayFromRun[V: ValidityCells](b: mut Builder, g: mut helios_ir.Graph,
                 idx_i := try g.AddImm(blk, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, Trunc[u64](i), helios_ir.NoInputs)
                 try LowMaskElemIdx(&*b, g, blk, idx_i, len_w)
             }
-            st_n := try g.AddImm(blk, helios_ir.Op.StoreElement, helios_ir.Rep.None, u64(elem_kind), [elems, masked, store_v][..])
+            st_n := try g.AddImm(blk, helios_ir.Op.StoreElement, helios_ir.Rep.None, u64(elem_kind), &[elems, masked, store_v])
             try g.SetLocs(st_n, locs)
             if needs_barrier {
                 try g.SetFlags(st_n, helios_ir.StoreBarrier)
             }
         }
     }
-    boxed := try g.AddImm(blk, helios_ir.Op.BoxIndex, helios_ir.Rep.Tagged, u64(u8(helios_ir.TagKind.Object)), [arr][..])
+    boxed := try g.AddImm(blk, helios_ir.Op.BoxIndex, helios_ir.Rep.Tagged, u64(u8(helios_ir.TagKind.Object)), &[arr])
     try b.SetReg(int(ins.operands[0].val), boxed)
-    return true
-}
-
-// ---- Closures, Capture Cells, Local Cells & TDZ ----
-
-// Emits a branch-to-eager-exit TDZ hole guard (`TagTest(Hole)` -> `Exit(NotHole, eager)` on hole, else continue),
-// avoiding `CallGeneric` so checked cell ops work inside inlined frames as well (`CL3`, `J24`).
-LowEmitHoleGuard(b: mut Builder, g: mut helios_ir.Graph, val: helios_ir.NodeId): layout.CompileError!void {
-    blk := b.Block()
-    is_hole := try g.AddImm(blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Hole)), [val][..])
-    hole_blk := try g.AddBlock()
-    ok_blk := try g.AddBlock()
-    _ = try g.SetBranch(blk, is_hole, hole_blk, ok_blk)
-    fs := try b.EagerState(g)
-    _ = try g.SetExit(hole_blk, helios_ir.CheckKind.NotHole, fs)
-    b.SetBlock(ok_blk)
-}
-
-// `LdNewTarget d`: reads the frame's `new_target` header node (`ParamNewTarget` or inlined `undefined`).
-LowEmitLdNewTarget(b: mut Builder, ins: &lumen.DecodedInstr): layout.CompileError!bool {
-    if ins.operand_count != 1 || b.new_target == helios_ir.NoNode {
-        return false
-    }
-    try b.SetReg(int(ins.operands[0].val), b.new_target)
-    return true
-}
-
-// `NewCell d, s`: allocates a heap capture cell initialized with `s` (`Op.AllocCell` + `BoxIndex(Object)`).
-LowEmitNewCell(b: mut Builder, g: mut helios_ir.Graph, ins: &lumen.DecodedInstr): layout.CompileError!bool {
-    if ins.operand_count != 2 {
-        return false
-    }
-    init_v := try b.Reg(int(ins.operands[1].val))
-    blk := b.Block()
-    cell := try g.Add(blk, helios_ir.Op.AllocCell, helios_ir.Rep.Index32, [init_v][..])
-    boxed := try g.AddImm(blk, helios_ir.Op.BoxIndex, helios_ir.Rep.Tagged, u64(u8(helios_ir.TagKind.Object)), [cell][..])
-    try b.SetReg(int(ins.operands[0].val), boxed)
-    return true
-}
-
-// `LdLocalCell d, c` and `LdLocalCellChecked d, c`: reads `layout.CaptureCellValue` from local cell register `c`.
-LowEmitLdLocalCell(b: mut Builder, g: mut helios_ir.Graph, ins: &lumen.DecodedInstr, checked: bool): layout.CompileError!bool {
-    if ins.operand_count != 2 {
-        return false
-    }
-    cell_w := try b.Reg(int(ins.operands[1].val))
-    blk := b.Block()
-    cell_idx := try g.Add(blk, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [cell_w][..])
-    val := try LowLoadField(g, blk, cell_idx, u64(layout.CaptureCellValue), helios_ir.Rep.Tagged)
-    if checked {
-        try LowEmitHoleGuard(b, g, val)
-    }
-    try b.SetReg(int(ins.operands[0].val), val)
-    return true
-}
-
-// `StLocalCell c, v` and `StLocalCellChecked c, v`: writes `layout.CaptureCellValue` with `StoreBarrier` (TDZ-checked before write when `checked`).
-LowEmitStLocalCell(b: mut Builder, g: mut helios_ir.Graph, ins: &lumen.DecodedInstr, checked: bool): layout.CompileError!bool {
-    if ins.operand_count != 2 {
-        return false
-    }
-    cell_w := try b.Reg(int(ins.operands[0].val))
-    val := try b.Reg(int(ins.operands[1].val))
-    blk := b.Block()
-    cell_idx := try g.Add(blk, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [cell_w][..])
-    if checked {
-        cur := try LowLoadField(g, blk, cell_idx, u64(layout.CaptureCellValue), helios_ir.Rep.Tagged)
-        try LowEmitHoleGuard(b, g, cur)
-    }
-    sblk := b.Block()
-    n := try g.AddImm(sblk, helios_ir.Op.StoreField, helios_ir.Rep.None, u64(layout.CaptureCellValue), [cell_idx, val][..])
-    try g.SetLocs(n, helios_ir.LocSet.Field(0, Trunc[u32](layout.CaptureCellValue)))
-    try g.SetFlags(n, helios_ir.StoreBarrier)
-    return true
-}
-
-// `CheckTdz s, k`: guards that register `s` is not the TDZ hole sentinel.
-LowEmitCheckTdz(b: mut Builder, g: mut helios_ir.Graph, ins: &lumen.DecodedInstr): layout.CompileError!bool {
-    if ins.operand_count != 2 {
-        return false
-    }
-    val := try b.Reg(int(ins.operands[0].val))
-    try LowEmitHoleGuard(b, g, val)
-    return true
-}
-
-// `LdCapture d, n`: reads immutable by-value capture slot `n` directly from `b.callee` (`closure.CaptureOffset`).
-LowEmitLdCapture(b: mut Builder, g: mut helios_ir.Graph, ins: &lumen.DecodedInstr): layout.CompileError!bool {
-    if ins.operand_count != 2 || b.callee == helios_ir.NoNode || ins.operands[1].val < 0 {
-        return false
-    }
-    cap_idx := Trunc[u32](ins.operands[1].val)
-    off := closure.CaptureOffset(cap_idx)
-    blk := b.Block()
-    cls_idx := try g.Add(blk, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [b.callee][..])
-    val := try g.AddImm(blk, helios_ir.Op.LoadField, helios_ir.Rep.Tagged, off, [cls_idx][..])
-    // Value capture slots are written once at CreateClosure and immutable thereafter.
-    try g.SetLocs(val, helios_ir.LocSet.Empty())
-    try b.SetReg(int(ins.operands[0].val), val)
-    return true
-}
-
-// `LdCell d, n` and `LdCellChecked d, n`: loads capture cell reference from `b.callee`, then reads `CaptureCellValue`.
-LowEmitLdCell(b: mut Builder, g: mut helios_ir.Graph, ins: &lumen.DecodedInstr, checked: bool): layout.CompileError!bool {
-    if ins.operand_count != 2 || b.callee == helios_ir.NoNode || ins.operands[1].val < 0 {
-        return false
-    }
-    cap_idx := Trunc[u32](ins.operands[1].val)
-    off := closure.CaptureOffset(cap_idx)
-    blk := b.Block()
-    cls_idx := try g.Add(blk, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [b.callee][..])
-    cell_w := try g.AddImm(blk, helios_ir.Op.LoadField, helios_ir.Rep.Tagged, off, [cls_idx][..])
-    try g.SetLocs(cell_w, helios_ir.LocSet.Empty())
-    cell_idx := try g.Add(blk, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [cell_w][..])
-    val := try LowLoadField(g, blk, cell_idx, u64(layout.CaptureCellValue), helios_ir.Rep.Tagged)
-    if checked {
-        try LowEmitHoleGuard(b, g, val)
-    }
-    try b.SetReg(int(ins.operands[0].val), val)
-    return true
-}
-
-// `StCell n, v` and `StCellChecked n, v`: loads capture cell reference from `b.callee`, TDZ-checks if `checked`, and
-// writes `CaptureCellValue` with `StoreBarrier`.
-LowEmitStCell(b: mut Builder, g: mut helios_ir.Graph, ins: &lumen.DecodedInstr, checked: bool): layout.CompileError!bool {
-    if ins.operand_count != 2 || b.callee == helios_ir.NoNode || ins.operands[0].val < 0 {
-        return false
-    }
-    cap_idx := Trunc[u32](ins.operands[0].val)
-    off := closure.CaptureOffset(cap_idx)
-    val := try b.Reg(int(ins.operands[1].val))
-    blk := b.Block()
-    cls_idx := try g.Add(blk, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [b.callee][..])
-    cell_w := try g.AddImm(blk, helios_ir.Op.LoadField, helios_ir.Rep.Tagged, off, [cls_idx][..])
-    try g.SetLocs(cell_w, helios_ir.LocSet.Empty())
-    cell_idx := try g.Add(blk, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [cell_w][..])
-    if checked {
-        cur := try LowLoadField(g, blk, cell_idx, u64(layout.CaptureCellValue), helios_ir.Rep.Tagged)
-        try LowEmitHoleGuard(b, g, cur)
-    }
-    sblk := b.Block()
-    n := try g.AddImm(sblk, helios_ir.Op.StoreField, helios_ir.Rep.None, u64(layout.CaptureCellValue), [cell_idx, val][..])
-    try g.SetLocs(n, helios_ir.LocSet.Field(0, Trunc[u32](layout.CaptureCellValue)))
-    try g.SetFlags(n, helios_ir.StoreBarrier)
     return true
 }

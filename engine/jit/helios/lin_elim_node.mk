@@ -366,7 +366,7 @@ LinRedundancy.FoldStringConcatLength(mut self, g: mut helios_ir.Graph, n: helios
         }
     }
     if la == helios_ir.NoNode {
-        la = try g.InsertBefore(call, helios_ir.Op.StringLength, helios_ir.Rep.Int32, [a_idx][..])
+        la = try g.InsertBefore(call, helios_ir.Op.StringLength, helios_ir.Rep.Int32, &[a_idx])
         try g.SetLocs(la, empty)
         self.mem.PutLoad(helios_ir.Op.StringLength, 0, a_idx, helios_ir.NoNode, la, empty)
     }
@@ -377,11 +377,11 @@ LinRedundancy.FoldStringConcatLength(mut self, g: mut helios_ir.Graph, n: helios
         }
     }
     if lb == helios_ir.NoNode {
-        lb = try g.InsertBefore(call, helios_ir.Op.StringLength, helios_ir.Rep.Int32, [b_idx][..])
+        lb = try g.InsertBefore(call, helios_ir.Op.StringLength, helios_ir.Rep.Int32, &[b_idx])
         try g.SetLocs(lb, empty)
         self.mem.PutLoad(helios_ir.Op.StringLength, 0, b_idx, helios_ir.NoNode, lb, empty)
     }
-    sum := try g.InsertBefore(n, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, [la, lb][..])
+    sum := try g.InsertBefore(n, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, &[la, lb])
     self.mem.PutLoad(helios_ir.Op.StringLength, 0, raw_in, helios_ir.NoNode, sum, empty)
     try LinDrop(g, n, sum)
     return true
@@ -479,7 +479,7 @@ LinRedundancy.Write(mut self, g: &helios_ir.Graph, n: helios_ir.NodeId) {
     }
 }
 
-// Calls kill aliasing loads and typed-array loads (04 14.7, ). A poll is also a safepoint even if its write
+// Calls kill aliasing loads and typed-array loads (04 14.7). A poll is also a safepoint even if its write
 // set becomes empty : collection may still change header bytes and narrow an array's elements kind.
 LinRedundancy.Call(mut self, g: &helios_ir.Graph, n: helios_ir.NodeId) {
     locs := g.NodeAt(n).locs

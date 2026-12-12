@@ -62,8 +62,8 @@ test "W3A Unreached IC: LowRayKeyed & LowRayProp emit Unreached exit once, then 
     var cb_k := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 2)
     cb_k.SetRegisters(4, 4)
     sl_k := try cb_k.AllocSlot(sem.SlotKind.KeyedProp)
-    _ = try cb_k.Emit(ops.Op.GetKeyed, [lumen.OpReg(3), lumen.OpReg(0), lumen.OpReg(1), lumen.OpSlot(sl_k)][..])
-    _ = try cb_k.Emit(ops.Op.Return, [lumen.OpReg(3)][..])
+    _ = try cb_k.Emit(ops.Op.GetKeyed, &[lumen.OpReg(3), lumen.OpReg(0), lumen.OpReg(1), lumen.OpSlot(sl_k)])
+    _ = try cb_k.Emit(ops.Op.Return, &[lumen.OpReg(3)])
     rec_k := try cb_k.Build()
 
     var ric := ic.RayIcCache.New(a)
@@ -74,7 +74,7 @@ test "W3A Unreached IC: LowRayKeyed & LowRayProp emit Unreached exit once, then 
 
     var prof_unreached := [BuildEmptyProfile()]
     prof_unreached[0].types = sem.FbNone
-    in_k1 := CompileInput(rec: &rec_k, profiles: prof_unreached[..])
+    in_k1 := CompileInput(rec: &rec_k, profiles: &prof_unreached)
     var gk1 := helios_ir.Graph.New(a)
     out_k1 := try HeliosO1BuildRunWithOptions(
         a, mut gk1, &in_k1, LowClusterLive.New(src), &callees, cells,
@@ -97,7 +97,7 @@ test "W3A Unreached IC: LowRayKeyed & LowRayProp emit Unreached exit once, then 
     var prof_held := [BuildEmptyProfile()]
     prof_held[0].types = sem.FbNone
     prof_held[0].ledger = u32(1) << u32(u8(helios_ir.CheckKind.Unreached))
-    in_k2 := CompileInput(rec: &rec_k, profiles: prof_held[..])
+    in_k2 := CompileInput(rec: &rec_k, profiles: &prof_held)
     var gk2 := helios_ir.Graph.New(a)
     out_k2 := try HeliosO1BuildRunWithOptions(
         a, mut gk2, &in_k2, LowClusterLive.New(src), &callees, cells,
@@ -112,11 +112,11 @@ test "W3A Unreached IC: LowRayKeyed & LowRayProp emit Unreached exit once, then 
     cb_p.SetRegisters(3, 3)
     k_x := try cb_p.consts.AddAtom(201, "x")
     sl_p := try cb_p.AllocSlot(sem.SlotKind.Prop)
-    _ = try cb_p.Emit(ops.Op.GetNamed, [lumen.OpReg(2), lumen.OpReg(0), lumen.OpConst(k_x), lumen.OpSlot(sl_p)][..])
-    _ = try cb_p.Emit(ops.Op.Return, [lumen.OpReg(2)][..])
+    _ = try cb_p.Emit(ops.Op.GetNamed, &[lumen.OpReg(2), lumen.OpReg(0), lumen.OpConst(k_x), lumen.OpSlot(sl_p)])
+    _ = try cb_p.Emit(ops.Op.Return, &[lumen.OpReg(2)])
     rec_p := try cb_p.Build()
 
-    in_p1 := CompileInput(rec: &rec_p, profiles: prof_unreached[..])
+    in_p1 := CompileInput(rec: &rec_p, profiles: &prof_unreached)
     var gp1 := helios_ir.Graph.New(a)
     out_p1 := try HeliosO1BuildRunWithOptions(
         a, mut gp1, &in_p1, LowClusterLive.New(src), &callees, cells,
@@ -133,7 +133,7 @@ test "W3A Unreached IC: LowRayKeyed & LowRayProp emit Unreached exit once, then 
     }
     Assert(saw_unreached_p)
 
-    in_p2 := CompileInput(rec: &rec_p, profiles: prof_held[..])
+    in_p2 := CompileInput(rec: &rec_p, profiles: &prof_held)
     var gp2 := helios_ir.Graph.New(a)
     out_p2 := try HeliosO1BuildRunWithOptions(
         a, mut gp2, &in_p2, LowClusterLive.New(src), &callees, cells,
@@ -168,14 +168,14 @@ test "W3A NewArrayFromRun: specializes all-Object -> PackedRef32, all-Int32 -> P
     var cb_i := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 0)
     cb_i.SetRegisters(4, 4)
     sl_ai := try cb_i.AllocSlot(sem.SlotKind.Alloc)
-    _ = try cb_i.Emit(ops.Op.LdInt, [lumen.OpReg(1), lumen.OpImm(1)][..])
-    _ = try cb_i.Emit(ops.Op.LdInt, [lumen.OpReg(2), lumen.OpImm(2)][..])
-    _ = try cb_i.Emit(ops.Op.NewArrayFromRun, [lumen.OpReg(3), lumen.OpRegRun(1, 2), lumen.OpSlot(sl_ai)][..])
-    _ = try cb_i.Emit(ops.Op.Return, [lumen.OpReg(3)][..])
+    _ = try cb_i.Emit(ops.Op.LdInt, &[lumen.OpReg(1), lumen.OpImm(1)])
+    _ = try cb_i.Emit(ops.Op.LdInt, &[lumen.OpReg(2), lumen.OpImm(2)])
+    _ = try cb_i.Emit(ops.Op.NewArrayFromRun, &[lumen.OpReg(3), lumen.OpRegRun(1, 2), lumen.OpSlot(sl_ai)])
+    _ = try cb_i.Emit(ops.Op.Return, &[lumen.OpReg(3)])
     rec_i := try cb_i.Build()
     var profs_1 := [BuildEmptyProfile()]
     profs_1[0].types = sem.FbAny
-    in_i := CompileInput(rec: &rec_i, profiles: profs_1[..])
+    in_i := CompileInput(rec: &rec_i, profiles: &profs_1)
     var gi := helios_ir.Graph.New(a)
     out_i := try HeliosO1BuildRunWithOptions(
         a, mut gi, &in_i, LowClusterLive.New(src), &callees, cells,
@@ -206,16 +206,16 @@ test "W3A NewArrayFromRun: specializes all-Object -> PackedRef32, all-Int32 -> P
     sl_o1 := try cb_o.AllocSlot(sem.SlotKind.Alloc)
     sl_o2 := try cb_o.AllocSlot(sem.SlotKind.Alloc)
     sl_ao := try cb_o.AllocSlot(sem.SlotKind.Alloc)
-    _ = try cb_o.Emit(ops.Op.NewArrayFromRun, [lumen.OpReg(1), lumen.OpRegRun(0, 0), lumen.OpSlot(sl_o1)][..])
-    _ = try cb_o.Emit(ops.Op.NewArrayFromRun, [lumen.OpReg(2), lumen.OpRegRun(0, 0), lumen.OpSlot(sl_o2)][..])
-    _ = try cb_o.Emit(ops.Op.NewArrayFromRun, [lumen.OpReg(3), lumen.OpRegRun(1, 2), lumen.OpSlot(sl_ao)][..])
-    _ = try cb_o.Emit(ops.Op.Return, [lumen.OpReg(3)][..])
+    _ = try cb_o.Emit(ops.Op.NewArrayFromRun, &[lumen.OpReg(1), lumen.OpRegRun(0, 0), lumen.OpSlot(sl_o1)])
+    _ = try cb_o.Emit(ops.Op.NewArrayFromRun, &[lumen.OpReg(2), lumen.OpRegRun(0, 0), lumen.OpSlot(sl_o2)])
+    _ = try cb_o.Emit(ops.Op.NewArrayFromRun, &[lumen.OpReg(3), lumen.OpRegRun(1, 2), lumen.OpSlot(sl_ao)])
+    _ = try cb_o.Emit(ops.Op.Return, &[lumen.OpReg(3)])
     rec_o := try cb_o.Build()
     var profs_3 := [BuildEmptyProfile(), BuildEmptyProfile(), BuildEmptyProfile()]
     profs_3[0].types = sem.FbAny
     profs_3[1].types = sem.FbAny
     profs_3[2].types = sem.FbAny
-    in_o := CompileInput(rec: &rec_o, profiles: profs_3[..])
+    in_o := CompileInput(rec: &rec_o, profiles: &profs_3)
     var go_g := helios_ir.Graph.New(a)
     out_o := try HeliosO1BuildRunWithOptions(
         a, mut go_g, &in_o, LowClusterLive.New(src), &callees, cells,
@@ -246,15 +246,15 @@ test "W3A NewArrayFromRun: specializes all-Object -> PackedRef32, all-Int32 -> P
     cb_m.SetRegisters(4, 4)
     sl_m1 := try cb_m.AllocSlot(sem.SlotKind.Alloc)
     sl_am := try cb_m.AllocSlot(sem.SlotKind.Alloc)
-    _ = try cb_m.Emit(ops.Op.LdInt, [lumen.OpReg(1), lumen.OpImm(1)][..])
-    _ = try cb_m.Emit(ops.Op.NewArrayFromRun, [lumen.OpReg(2), lumen.OpRegRun(0, 0), lumen.OpSlot(sl_m1)][..])
-    _ = try cb_m.Emit(ops.Op.NewArrayFromRun, [lumen.OpReg(3), lumen.OpRegRun(1, 2), lumen.OpSlot(sl_am)][..])
-    _ = try cb_m.Emit(ops.Op.Return, [lumen.OpReg(3)][..])
+    _ = try cb_m.Emit(ops.Op.LdInt, &[lumen.OpReg(1), lumen.OpImm(1)])
+    _ = try cb_m.Emit(ops.Op.NewArrayFromRun, &[lumen.OpReg(2), lumen.OpRegRun(0, 0), lumen.OpSlot(sl_m1)])
+    _ = try cb_m.Emit(ops.Op.NewArrayFromRun, &[lumen.OpReg(3), lumen.OpRegRun(1, 2), lumen.OpSlot(sl_am)])
+    _ = try cb_m.Emit(ops.Op.Return, &[lumen.OpReg(3)])
     rec_m := try cb_m.Build()
     var profs_2 := [BuildEmptyProfile(), BuildEmptyProfile()]
     profs_2[0].types = sem.FbAny
     profs_2[1].types = sem.FbAny
-    in_m := CompileInput(rec: &rec_m, profiles: profs_2[..])
+    in_m := CompileInput(rec: &rec_m, profiles: &profs_2)
     var gm := helios_ir.Graph.New(a)
     out_m := try HeliosO1BuildRunWithOptions(
         a, mut gm, &in_m, LowClusterLive.New(src), &callees, cells,
@@ -298,28 +298,28 @@ test "W3A LoptGlobalSink: accepts detached BoxIndex in FrameState and unused inv
     phi_i := try g.AddPhi(b1, helios_ir.Rep.Int32)
     phi_s := try g.AddPhi(b1, helios_ir.Rep.Int32)
     phi_unused := try g.AddPhi(b1, helios_ir.Rep.Tagged)
-    cond := try g.Add(b1, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, [phi_i, cn][..])
+    cond := try g.Add(b1, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, &[phi_i, cn])
     _ = try g.SetBranch(b1, cond, b2, b3)
 
     // Detached pure `BoxIndex` over an in-body `LoadElement` referenced by an in-body guard's FrameState.
-    elem := try g.AddImm(b2, helios_ir.Op.LoadElement, helios_ir.Rep.Index32, u64(elements.KindPackedRef32), [p_elems, phi_i][..])
+    elem := try g.AddImm(b2, helios_ir.Op.LoadElement, helios_ir.Rep.Index32, u64(elements.KindPackedRef32), &[p_elems, phi_i])
     try g.SetLocs(elem, helios_ir.LocSet.Elements(elements.KindPackedRef32))
-    box_elem := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.BoxIndex, helios_ir.Rep.Tagged, u64(u8(helios_ir.TagKind.Object)), [elem][..])
-    fs_body := try g.InternFrameState(0, 10, helios_ir.NoFrameState, helios_ir.NoReg, [p0, p_argc, p0, p0, phi_i, phi_s, box_elem][..])
-    chk := try g.AddImm(b2, helios_ir.Op.CheckShape, helios_ir.Rep.None, try g.AddExtra([u32(101)][..]), [elem][..])
+    box_elem := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.BoxIndex, helios_ir.Rep.Tagged, u64(u8(helios_ir.TagKind.Object)), &[elem])
+    fs_body := try g.InternFrameState(0, 10, helios_ir.NoFrameState, helios_ir.NoReg, &[p0, p_argc, p0, p0, phi_i, phi_s, box_elem])
+    chk := try g.AddImm(b2, helios_ir.Op.CheckShape, helios_ir.Rep.None, try g.AddExtra(&[u32(101)]), &[elem])
     try g.SetCheckKind(chk, helios_ir.CheckKind.Shape)
     try g.SetFrameState(chk, fs_body)
-    s_next := try g.Add(b2, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, [phi_s, phi_i][..])
-    i_next := try g.Add(b2, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, [phi_i, c1][..])
-    fs_poll := try g.InternFrameState(0, 20, helios_ir.NoFrameState, helios_ir.NoReg, [p0, p_argc, p0, p0, i_next, s_next][..])
+    s_next := try g.Add(b2, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, &[phi_s, phi_i])
+    i_next := try g.Add(b2, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, &[phi_i, c1])
+    fs_poll := try g.InternFrameState(0, 20, helios_ir.NoFrameState, helios_ir.NoReg, &[p0, p_argc, p0, p0, i_next, s_next])
     poll := try g.Add(b2, helios_ir.Op.Poll, helios_ir.Rep.None, helios_ir.NoInputs)
     try g.SetFrameState(poll, fs_poll)
     _ = try g.SetJump(b2, b1)
-    try g.SetInputs(phi_i, [c0, i_next][..])
-    try g.SetInputs(phi_s, [c0, s_next][..])
-    try g.SetInputs(phi_unused, [ct0, ct1][..])
+    try g.SetInputs(phi_i, &[c0, i_next])
+    try g.SetInputs(phi_s, &[c0, s_next])
+    try g.SetInputs(phi_unused, &[ct0, ct1])
 
-    ret := try g.Add(b3, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [phi_s][..])
+    ret := try g.Add(b3, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[phi_s])
     _ = try g.SetReturn(b3, ret)
 
     var p := try LoptGlobalSink.New(a, &g)
@@ -346,15 +346,15 @@ test "W3A LoptGlobalSink: accepts detached BoxIndex in FrameState and unused inv
     _ = try g_bad.SetJump(bb0, bb1)
     bphi_i := try g_bad.AddPhi(bb1, helios_ir.Rep.Int32)
     bphi_inv := try g_bad.AddPhi(bb1, helios_ir.Rep.Tagged)
-    bcond := try g_bad.Add(bb1, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, [bphi_i, bcn][..])
+    bcond := try g_bad.Add(bb1, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, &[bphi_i, bcn])
     _ = try g_bad.SetBranch(bb1, bcond, bb2, bb3)
-    bi_next := try g_bad.Add(bb2, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, [bphi_i, bc1][..])
-    bfs_poll := try g_bad.InternFrameState(0, 20, helios_ir.NoFrameState, helios_ir.NoReg, [bp0, bp_argc, bp0, bp0, bi_next, bct1][..])
+    bi_next := try g_bad.Add(bb2, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, &[bphi_i, bc1])
+    bfs_poll := try g_bad.InternFrameState(0, 20, helios_ir.NoFrameState, helios_ir.NoReg, &[bp0, bp_argc, bp0, bp0, bi_next, bct1])
     bpoll := try g_bad.Add(bb2, helios_ir.Op.Poll, helios_ir.Rep.None, helios_ir.NoInputs)
     try g_bad.SetFrameState(bpoll, bfs_poll)
     _ = try g_bad.SetJump(bb2, bb1)
-    try g_bad.SetInputs(bphi_i, [bc0, bi_next][..])
-    try g_bad.SetInputs(bphi_inv, [bct0, bct1][..])
+    try g_bad.SetInputs(bphi_i, &[bc0, bi_next])
+    try g_bad.SetInputs(bphi_inv, &[bct0, bct1])
     _ = try g_bad.SetReturn(bb3, bphi_inv)
 
     // Note: `bct1` is invariant and matches `bphi_inv`'s latch value, so `bphi_inv` is referenced as `Invariant`,
@@ -373,16 +373,16 @@ test "W3A LoptGlobalSink: accepts detached BoxIndex in FrameState and unused inv
     _ = try g_dup.SetJump(db0, db1)
     dphi_i := try g_dup.AddPhi(db1, helios_ir.Rep.Int32)
     dphi_j := try g_dup.AddPhi(db1, helios_ir.Rep.Int32)
-    dcond := try g_dup.Add(db1, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, [dphi_i, dcn][..])
+    dcond := try g_dup.Add(db1, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, &[dphi_i, dcn])
     _ = try g_dup.SetBranch(db1, dcond, db2, db3)
-    di_next := try g_dup.Add(db2, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, [dphi_i, dc1][..])
-    dfs_poll := try g_dup.InternFrameState(0, 20, helios_ir.NoFrameState, helios_ir.NoReg, [dp0, dp_argc, dp0, dp0, di_next, dphi_j][..])
+    di_next := try g_dup.Add(db2, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, &[dphi_i, dc1])
+    dfs_poll := try g_dup.InternFrameState(0, 20, helios_ir.NoFrameState, helios_ir.NoReg, &[dp0, dp_argc, dp0, dp0, di_next, dphi_j])
     dpoll := try g_dup.Add(db2, helios_ir.Op.Poll, helios_ir.Rep.None, helios_ir.NoInputs)
     try g_dup.SetFrameState(dpoll, dfs_poll)
     _ = try g_dup.SetJump(db2, db1)
-    try g_dup.SetInputs(dphi_i, [dc0, di_next][..])
-    try g_dup.SetInputs(dphi_j, [dc1, di_next][..])
-    dret := try g_dup.Add(db3, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [dphi_j][..])
+    try g_dup.SetInputs(dphi_i, &[dc0, di_next])
+    try g_dup.SetInputs(dphi_j, &[dc1, di_next])
+    dret := try g_dup.Add(db3, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[dphi_j])
     _ = try g_dup.SetReturn(db3, dret)
     var p_dup := try LoptGlobalSink.New(a, &g_dup)
     _ = try RunStepped(mut p_dup, mut g_dup, DefaultStepBudget)
@@ -411,16 +411,16 @@ test "W3A LoptLicm: IndexClamp hoisting (respects preserve_spectre) & loop-recur
         _ = try g.SetJump(b0, b1)
         phi_i := try g.AddPhi(b1, helios_ir.Rep.Int32)
         phi_s := try g.AddPhi(b1, helios_ir.Rep.Int32)
-        cond := try g.Add(b1, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, [phi_i, cn][..])
+        cond := try g.Add(b1, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, &[phi_i, cn])
         _ = try g.SetBranch(b1, cond, b2, b3)
-        clmp := try g.Add(b2, helios_ir.Op.IndexClamp, helios_ir.Rep.Word64, [idx_w, len_w][..])
-        ci := try g.Add(b2, helios_ir.Op.Word64ToInt32, helios_ir.Rep.Int32, [clmp][..])
-        s_next := try g.Add(b2, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, [phi_s, ci][..])
-        i_next := try g.Add(b2, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, [phi_i, c1][..])
+        clmp := try g.Add(b2, helios_ir.Op.IndexClamp, helios_ir.Rep.Word64, &[idx_w, len_w])
+        ci := try g.Add(b2, helios_ir.Op.Word64ToInt32, helios_ir.Rep.Int32, &[clmp])
+        s_next := try g.Add(b2, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, &[phi_s, ci])
+        i_next := try g.Add(b2, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, &[phi_i, c1])
         _ = try g.SetJump(b2, b1)
-        try g.SetInputs(phi_i, [c0, i_next][..])
-        try g.SetInputs(phi_s, [c0, s_next][..])
-        ret := try g.Add(b3, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [phi_s][..])
+        try g.SetInputs(phi_i, &[c0, i_next])
+        try g.SetInputs(phi_s, &[c0, s_next])
+        ret := try g.Add(b3, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[phi_s])
         _ = try g.SetReturn(b3, ret)
         _ = p0
 
@@ -478,7 +478,7 @@ test "W3A LoptLicm: IndexClamp hoisting (respects preserve_spectre) & loop-recur
     Assert(g_opt.Op(g_opt.Input(rhs, 0)) == helios_ir.Op.Int32Mul)
     Assert(g_opt.Op(g_opt.Input(rhs, 1)) == helios_ir.Op.Int32Sar)
     // Bit-exact interpreter parity across boundary & wrapping trip counts.
-    Assert(try LoptSameMN(a, &g_orig, &g_opt, [i32(0), i32(1), i32(7), i32(64), i32(500)][..], [i32(-1)][..]))
+    Assert(try LoptSameMN(a, &g_orig, &g_opt, &[i32(0), i32(1), i32(7), i32(64), i32(500)], &[i32(-1)]))
 }
 
 test "W3A LoptOverflow: eliminates proven Int32MulChecked & MulFits/MulNotMinusZero guards, keeps unsafe ones" (sys: &System) {
@@ -601,26 +601,26 @@ test "W3A LoptUnroll: 4x unrolls StringConcat loops and drops intermediate clone
     p_s := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
     p_n := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0 + 1, helios_ir.NoInputs)
     p_argc := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Word64, helios_ir.ParamArgc, helios_ir.NoInputs)
-    n_i := try g.Add(b0, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, [p_n][..])
+    n_i := try g.Add(b0, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, &[p_n])
     c0 := try g.AddImm(b0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 0, helios_ir.NoInputs)
     c1 := try g.AddImm(b0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 1, helios_ir.NoInputs)
     _ = try g.SetJump(b0, b1)
 
     phi_i := try g.AddPhi(b1, helios_ir.Rep.Int32)
     phi_s := try g.AddPhi(b1, helios_ir.Rep.Tagged)
-    cond := try g.Add(b1, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, [phi_i, n_i][..])
+    cond := try g.Add(b1, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, &[phi_i, n_i])
     _ = try g.SetBranch(b1, cond, b2, b3)
 
-    fs0 := try g.InternFrameState(0, 10, helios_ir.NoFrameState, helios_ir.NoReg, [p_s, p_argc, p_s, p_s, phi_i, phi_s][..])
-    cat := try g.AddImm(b2, helios_ir.Op.CallRuntime, helios_ir.Rep.Tagged, sc_imm, [phi_s, p_s][..])
+    fs0 := try g.InternFrameState(0, 10, helios_ir.NoFrameState, helios_ir.NoReg, &[p_s, p_argc, p_s, p_s, phi_i, phi_s])
+    cat := try g.AddImm(b2, helios_ir.Op.CallRuntime, helios_ir.Rep.Tagged, sc_imm, &[phi_s, p_s])
     try g.SetFrameState(cat, fs0)
-    i_next := try g.Add(b2, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, [phi_i, c1][..])
-    fs_poll := try g.InternFrameState(0, 20, helios_ir.NoFrameState, helios_ir.NoReg, [p_s, p_argc, p_s, p_s, i_next, cat][..])
+    i_next := try g.Add(b2, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, &[phi_i, c1])
+    fs_poll := try g.InternFrameState(0, 20, helios_ir.NoFrameState, helios_ir.NoReg, &[p_s, p_argc, p_s, p_s, i_next, cat])
     poll := try g.Add(b2, helios_ir.Op.Poll, helios_ir.Rep.None, helios_ir.NoInputs)
     try g.SetFrameState(poll, fs_poll)
     _ = try g.SetJump(b2, b1)
-    try g.SetInputs(phi_i, [c0, i_next][..])
-    try g.SetInputs(phi_s, [p_s, cat][..])
+    try g.SetInputs(phi_i, &[c0, i_next])
+    try g.SetInputs(phi_s, &[p_s, cat])
     _ = try g.SetReturn(b3, phi_s)
 
     try LoopTestShape(mut g, a)

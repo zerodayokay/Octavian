@@ -357,9 +357,9 @@ O2FuseCheckedArith(a: &Arena, g: mut helios_ir.Graph): layout.CompileError!void 
             }
             // Fuse `(n, guard, arith)` into `chk_op` at `guard`'s position.
             chk := if is_unary {
-                try g.InsertBefore(guard, chk_op, helios_ir.Rep.Int32, [in0][..])
+                try g.InsertBefore(guard, chk_op, helios_ir.Rep.Int32, &[in0])
             } else {
-                try g.InsertBefore(guard, chk_op, helios_ir.Rep.Int32, [in0, in1][..])
+                try g.InsertBefore(guard, chk_op, helios_ir.Rep.Int32, &[in0, in1])
             }
             gnd := *g.NodeAt(guard)
             try g.SetCheckKind(chk, gnd.check)
@@ -859,6 +859,7 @@ export HeliosO2BuildPipeline[L, C, V, P].NewWithOptions(a: &Arena, g: mut helios
     pipe := try HeliosO2PipelineWith[P].StartWithOptions(a, abi, limits, pea_layout, options)
     var b := Builder.New(a, CompileInput(rec: input.rec, profiles: input.profiles), BuildFrame.Outer())
     b.SetSpectreMask(options.spectre_index_mask)
+    b.SetDataCageMask(options.EffectiveDataCageMask())
     try b.EnterDefault(g)
     inl := InlinePass[L, C, V].New(a, b, inner, callees, cells, InlineLimitsO2(), fn_index, start_pc)
     return HeliosO2BuildPipeline[L, C, V, P](
@@ -890,6 +891,7 @@ export HeliosO2BuildPipeline[L, C, V, P].NewOsrWithOptions(a: &Arena, g: mut hel
     var b := Builder.New(a, CompileInput(rec: input.rec, profiles: input.profiles), BuildFrame.Outer())
     b.SetFnIndex(fn_index)
     b.SetSpectreMask(options.spectre_index_mask)
+    b.SetDataCageMask(options.EffectiveDataCageMask())
     try b.Enter(b0)
     callee := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamClosure, helios_ir.NoInputs)
     nt := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamNewTarget, helios_ir.NoInputs)

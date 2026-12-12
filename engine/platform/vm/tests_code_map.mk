@@ -33,7 +33,7 @@ SameRange(got: ?CodeRange, want: CodeRange): bool {
 
 test "code map: a lookup of every pc of every range and of one past each end (CT8.7)" {
     rs := SyntheticRanges()
-    snap := CodeMapSnapshot.Of(rs[..]) else {
+    snap := CodeMapSnapshot.Of(&rs) else {
         Assert(false)
         return
     }
@@ -46,7 +46,7 @@ test "code map: a lookup of every pc of every range and of one past each end (CT
             pc += 1
         }
         // One past the end: the next range when it starts there, else no code object.
-        next := StartingAt(rs[..], r.end)
+        next := StartingAt(&rs, r.end)
         if next >= 0 {
             Assert(SameRange(snap.Lookup(r.end), rs[next]))
         } else {
@@ -63,7 +63,7 @@ test "code map: a lookup of every pc of every range and of one past each end (CT
 
 test "code map: an empty snapshot finds nothing, and unsorted, overlapping or empty ranges are refused" {
     var none_ranges: [0]CodeRange = []
-    empty := CodeMapSnapshot.Of(none_ranges[..]) else {
+    empty := CodeMapSnapshot.Of(&none_ranges) else {
         Assert(false)
         return
     }
@@ -73,12 +73,12 @@ test "code map: an empty snapshot finds nothing, and unsorted, overlapping or em
         CodeRange(start: 0x1000, end: 0x1041, code_index: 1, cluster_id: 1),
         CodeRange(start: 0x1040, end: 0x1080, code_index: 2, cluster_id: 1),
     ]
-    Assert(CodeMapSnapshot.Of(overlap[..]).IsNone())
+    Assert(CodeMapSnapshot.Of(&overlap).IsNone())
     unsorted := [
         CodeRange(start: 0x2000, end: 0x2010, code_index: 1, cluster_id: 1),
         CodeRange(start: 0x1000, end: 0x1010, code_index: 2, cluster_id: 1),
     ]
-    Assert(CodeMapSnapshot.Of(unsorted[..]).IsNone())
+    Assert(CodeMapSnapshot.Of(&unsorted).IsNone())
     zero := [CodeRange(start: 0x1000, end: 0x1000, code_index: 1, cluster_id: 1)]
-    Assert(CodeMapSnapshot.Of(zero[..]).IsNone())
+    Assert(CodeMapSnapshot.Of(&zero).IsNone())
 }

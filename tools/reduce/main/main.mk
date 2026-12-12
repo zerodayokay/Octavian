@@ -179,13 +179,13 @@ WorkDir(sys: &System, opts: &Options): ?str from sys, opts {
 // none when it cannot.
 ScratchDir(a: &Arena, io: Io, prefix: str): ?str from a {
     var tag: [8]u8 = [0; 8]
-    io.Random(mut tag[..]) else {
+    io.Random(mut tag) else {
         return none
     }
     tmp := fs.TempDir(a, io) else {
         return none
     }
-    dir := a.Fmt("{t}/{p}_{x:016x}", (t: tmp, p: prefix, x: Hash(tag[..]))) else {
+    dir := a.Fmt("{t}/{p}_{x:016x}", (t: tmp, p: prefix, x: Hash(&tag))) else {
         return none
     }
     fs.MakeDirAll(io, dir) else {

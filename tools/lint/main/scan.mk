@@ -691,7 +691,7 @@ RunMemberQuery(
     findings: mut List[Finding],
 ): OutOfMemory!?str from a {
     args := [mk_exe, "query", query, "--member", m.name, "--root", root, "--json"]
-    res := proc.Run(a, io, args[..], b"", 16_777_216) else {
+    res := proc.Run(a, io, &args, b"", 16_777_216) else {
         msg := try a.Fmt("failed to run mk query {q} --member {n}", (q: query, n: m.name))
         try AddFinding(a, findings, rule, m.dir, 1, msg)
         return none

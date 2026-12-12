@@ -16,18 +16,18 @@ A36BuildGraph(a: &Arena, typed_array: bool, g: mut helios_ir.Graph): layout.Comp
     ld := if typed_array {
         base := try g.AddImm(b0, helios_ir.Op.ConstWord64, helios_ir.Rep.Word64, 0, helios_ir.NoInputs)
         idx := try g.AddImm(b0, helios_ir.Op.ConstWord64, helios_ir.Rep.Word64, 0, helios_ir.NoInputs)
-        n := try g.AddImm(b0, helios_ir.Op.LoadTypedArray, helios_ir.Rep.Int32, 0x0C, [base, idx][..])
+        n := try g.AddImm(b0, helios_ir.Op.LoadTypedArray, helios_ir.Rep.Int32, 0x0C, &[base, idx])
         try g.SetLocs(n, helios_ir.LocSet.TypedArrays())
         n
     } else {
-        obj := try g.Add(b0, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [p0][..])
-        n := try g.AddImm(b0, helios_ir.Op.LoadField, helios_ir.Rep.Tagged, 32, [obj][..])
+        obj := try g.Add(b0, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, &[p0])
+        n := try g.AddImm(b0, helios_ir.Op.LoadField, helios_ir.Rep.Tagged, 32, &[obj])
         try g.SetLocs(n, helios_ir.LocSet.Field(0, 32).Union(helios_ir.LocSet.TypedArrays()))
         try g.SetFlags(n, helios_ir.LoadSharedMem)
         n
     }
     ret_v := if typed_array {
-        try g.Add(b0, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [ld][..])
+        try g.Add(b0, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[ld])
     } else {
         ld
     }

@@ -87,12 +87,12 @@ ExitTestBuild(a: &Arena): layout.CompileError!ExitTest from a {
     var nodes: [6]helios_ir.NodeId = [helios_ir.NoNode; 6]
     kinds := [helios_ir.CheckKind.Int32, helios_ir.CheckKind.Int32, helios_ir.CheckKind.Shape]
     for k in 0..3 {
-        nodes[k] = try g.Add(b0, helios_ir.Op.Guard, helios_ir.Rep.None, [p][..])
+        nodes[k] = try g.Add(b0, helios_ir.Op.Guard, helios_ir.Rep.None, &[p])
         try g.SetCheckKind(nodes[k], kinds[k])
         try g.SetFrameState(nodes[k], fs1)
     }
     try g.SetSite(nodes[2], 1, 3)
-    nodes[3] = try g.Add(b0, helios_ir.Op.CallJs, helios_ir.Rep.Tagged, [p, p][..])
+    nodes[3] = try g.Add(b0, helios_ir.Op.CallJs, helios_ir.Rep.Tagged, &[p, p])
     try g.SetFrameState(nodes[3], fs2)
     nodes[4] = try g.Add(b0, helios_ir.Op.Poll, helios_ir.Rep.None, helios_ir.NoInputs)
     try g.SetFrameState(nodes[4], fs3)
@@ -117,20 +117,20 @@ ExitTestBuild(a: &Arena): layout.CompileError!ExitTest from a {
     var b := try helios_ir.MachAllocBuild.New(a, &f)
     b.SetFrameSlots(5)
     try b.SetOperandLoc(&f, 3, 0, helios_ir.Location.InGpr(helios_ir.Gpr.Rax))
-    _ = try b.AddRematObj(100, [helios_ir.Recipe.RematOf(1), helios_ir.Recipe.Constant(1)][..])
-    _ = try b.AddRematObj(101, [helios_ir.Recipe.RematOf(0), ExitTG(helios_ir.RecipeTag.Reg, helios_ir.Gpr.R12)][..])
-    _ = try b.AddRematObj(102, [ExitTP(helios_ir.RecipeTag.Undefined)][..])
+    _ = try b.AddRematObj(100, &[helios_ir.Recipe.RematOf(1), helios_ir.Recipe.Constant(1)])
+    _ = try b.AddRematObj(101, &[helios_ir.Recipe.RematOf(0), ExitTG(helios_ir.RecipeTag.Reg, helios_ir.Gpr.R12)])
+    _ = try b.AddRematObj(102, &[ExitTP(helios_ir.RecipeTag.Undefined)])
     ra := ExitTestRecipesA(false)
     rc := ExitTestRecipesA(true)
     rd := ExitTestRecipesD()
     rf := ExitTestRecipesF()
     keep := [ExitTP(helios_ir.RecipeTag.Keep); 6]
-    try b.AddExit(0, fs1, 2, ra[..])
-    try b.AddExit(1, fs1, 2, ra[..])
-    try b.AddExit(2, fs1, 2, rc[..])
-    try b.AddExit(3, fs2, 1, rd[..])
-    try b.AddExit(4, fs3, 1, keep[..])
-    try b.AddExit(5, fs4, 1, rf[..])
+    try b.AddExit(0, fs1, 2, &ra)
+    try b.AddExit(1, fs1, 2, &ra)
+    try b.AddExit(2, fs1, 2, &rc)
+    try b.AddExit(3, fs2, 1, &rd)
+    try b.AddExit(4, fs3, 1, &keep)
+    try b.AddExit(5, fs4, 1, &rf)
     alloc := try b.Finish(a)
     return ExitTest(g: g, f: f, alloc: alloc)
 }
@@ -189,7 +189,7 @@ test "L5-13 exits: encode and decode round trip over producible tags, shared and
     Assert(ExitKindIs(&da, helios_ir.CheckKind.Int32) && da.site.code == 1 && da.site.offset == 4 && da.nframes == 2)
     Assert(!da.has_result && da.nobjects == 0)
     ra := ExitTestRecipesA(false)
-    Assert(ExitTestDecodesTo(&t, &da, two[..], ra[..], none_map[..], mut seen))
+    Assert(ExitTestDecodesTo(&t, &da, &two, &ra, &none_map, mut seen))
     // C: the Shape guard at its own site, a delta against A that lists the one differing recipe.
     dci := int(enc.DescriptorOf(2))
     dc := t.Descriptor(dci) else {
@@ -203,7 +203,7 @@ test "L5-13 exits: encode and decode round trip over producible tags, shared and
     }
     Assert((enc.Bytes()[int(off)] & ExitFlagBase) != 0)
     rc := ExitTestRecipesA(true)
-    Assert(ExitTestDecodesTo(&t, &dc, two[..], rc[..], none_map[..], mut seen))
+    Assert(ExitTestDecodesTo(&t, &dc, &two, &rc, &none_map, mut seen))
     // D: the lazy exit, no ledger kind, the result in rax for pending register 1.
     dd := t.Descriptor(int(enc.DescriptorOf(3))) else {
         Assert(false)
@@ -214,7 +214,7 @@ test "L5-13 exits: encode and decode round trip over producible tags, shared and
     seen[int(u8(dd.result.tag))] = true
     one_d := [[u32(0), 12, 1, 3]]
     rd := ExitTestRecipesD()
-    Assert(ExitTestDecodesTo(&t, &dd, one_d[..], rd[..], none_map[..], mut seen))
+    Assert(ExitTestDecodesTo(&t, &dd, &one_d, &rd, &none_map, mut seen))
     // E: the poll's exit records nothing.
     de := t.Descriptor(int(enc.DescriptorOf(4))) else {
         Assert(false)
@@ -222,7 +222,7 @@ test "L5-13 exits: encode and decode round trip over producible tags, shared and
     }
     keep := [ExitTP(helios_ir.RecipeTag.Keep); 6]
     one_e := [[u32(0), 2, helios_ir.NoReg, 2]]
-    Assert(de.kind == ExitNoKind && ExitTestDecodesTo(&t, &de, one_e[..], keep[..], none_map[..], mut seen))
+    Assert(de.kind == ExitNoKind && ExitTestDecodesTo(&t, &de, &one_e, &keep, &none_map, mut seen))
     // F: two objects (the third is unreachable and left out), naming each other.
     df := t.Descriptor(int(enc.DescriptorOf(5))) else {
         Assert(false)
@@ -232,7 +232,7 @@ test "L5-13 exits: encode and decode round trip over producible tags, shared and
     one_f := [[u32(0), 20, helios_ir.NoReg, 3]]
     rf := ExitTestRecipesF()
     remap := [u32(0), 1, 2]
-    Assert(ExitTestDecodesTo(&t, &df, one_f[..], rf[..], remap[..], mut seen))
+    Assert(ExitTestDecodesTo(&t, &df, &one_f, &rf, &remap, mut seen))
     var oc := t.Objects(&df)
     o0 := oc.Next() else {
         Assert(false)
@@ -334,8 +334,8 @@ test "L5-13 exits: the decoder refuses malformed streams" (sys: &System) {
     var arena := try Arena.New(sys.heap)
     defer arena.Free()
     // Too short for the count, or for its offset table.
-    Assert(ExitTable.Open([u8(1), 0, 0][..]).IsNone())
-    Assert(ExitTable.Open([u8(1), 0, 0, 0][..]).IsNone())
+    Assert(ExitTable.Open(&[u8(1), 0, 0]).IsNone())
+    Assert(ExitTable.Open(&[u8(1), 0, 0, 0]).IsNone())
     // d0: a full one-frame descriptor of no registers; d1: a delta on d0; d2: a delta on d1 (a delta base); d3: a
     // delta on itself; d4: a recipe tag past the last; d5: `Reg rsp` (pinned); d6: `Xmm 16`; d7: a `Remat` with no
     // object table.
@@ -352,7 +352,7 @@ test "L5-13 exits: the decoder refuses malformed streams" (sys: &System) {
         0, n, 0, 0, 1, 0, 0, 0, 0, 0, 15, 0, 17, 0,
     ]
     starts := [0, 13, 24, 33, 42, 55, 69, 83]
-    bytes := try ExitTestStream(&arena, body[..], starts[..])
+    bytes := try ExitTestStream(&arena, &body, &starts)
     t := ExitTable.Open(bytes) else {
         Assert(false)
         return
@@ -383,7 +383,7 @@ test "L5-13 exits: the decoder refuses malformed streams" (sys: &System) {
     }
     Assert(t.Descriptor(8).IsNone() && t.Descriptor(-1).IsNone())
     // Every truncation of d0's stream fails to decode d0 (its last byte is the stream's last).
-    one := try ExitTestStream(&arena, full[..], [0][..])
+    one := try ExitTestStream(&arena, &full, &[0])
     for cut in 0..one.Len() {
         if x := ExitTable.Open(one[0..cut]) {
             Assert(x.Descriptor(0).IsNone())
@@ -476,7 +476,7 @@ test "L5-13 exits: forty generated exits over two frame shapes decode to their o
         lazy[k] = k % 5 == 4
         states[k] = if k % 2 == 0 { if lazy[k] { one_lazy } else { one } } else { if lazy[k] { inner_lazy } else { inner } }
         fs := states[k]
-        n := try g.Add(b0, if lazy[k] { helios_ir.Op.CallJs } else { helios_ir.Op.Guard }, helios_ir.Rep.Tagged, [p][..])
+        n := try g.Add(b0, if lazy[k] { helios_ir.Op.CallJs } else { helios_ir.Op.Guard }, helios_ir.Rep.Tagged, &[p])
         try g.SetFrameState(n, fs)
         try g.SetCheckKind(n, helios_ir.CheckKind.Bounds)
         flags := if lazy[k] { helios_ir.InstLazyExit } else { helios_ir.InstExit }

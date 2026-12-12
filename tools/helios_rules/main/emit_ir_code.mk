@@ -155,7 +155,7 @@ RuleGen.Rhs(mut self, vi: u32, x: u32): OutOfMemory!str from self.a {
             try args.Push(e)
         }
     }
-    list := if args.Len() == 0 { "EgraphNoArgs" } else { try a.Fmt("[{s}][..]", (s: args.Str())) }
+    list := if args.Len() == 0 { "EgraphNoArgs" } else { try a.Fmt("&[{s}]", (s: args.Str())) }
     name := try a.Fmt("t{k}", (k: self.temps))
     self.temps += 1
     try self.out.Line(try a.Fmt("{t} := try eg.Make(helios_ir.Op.{o}, helios_ir.Rep.{r}, {i}, {l})", (t: name, o: f.Name(d.name), r: d.result.Rep(), i: imm, l: list)))

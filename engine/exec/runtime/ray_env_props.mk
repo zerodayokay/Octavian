@@ -92,7 +92,7 @@ export IsRaySiteSlackReplacement(env: &Env, fn_index: u32, pc: u32, failing_shap
     if sites.Len() == 0 {
         return false
     }
-    slot := InlineSlot(fn_index, pc, u32(ic.PropIcCap - 1))
+    slot := InlineSlot(fn_index, pc, Trunc[u32](sites.Len() - 1))
     site := sites[slot]
     if site.fn_index != fn_index || site.pc != pc || site.realm_id != env.realm.Id() || site.megamorphic {
         return false
@@ -268,7 +268,7 @@ export RayEnvOps.FastGetNamedHit(
     if sites.Len() == 0 {
         return none
     }
-    slot := InlineSlot(fn_index, pc, u32(ic.PropIcCap - 1))
+    slot := InlineSlot(fn_index, pc, Trunc[u32](sites.Len() - 1))
     site := sites[slot]
     if site.fn_index != fn_index || site.pc != pc || site.realm_id != env.realm.Id() {
         return none
@@ -361,6 +361,9 @@ export RayEnvOps.FastGetNamedHit(
             }
             env.jobs.ray_ic.prop_hits = env.jobs.ray_ic.prop_hits +% 1
             return some(val)
+        }
+        if e.kind == ic.PropKindBrandSlot {
+            return FastBrandSlotGetHit(env, obj, &e)
         }
         if e.kind == ic.PropKindSharedStruct {
             r := cells.c.LoadAlignedWordRelaxed(obj, u64(e.cell_size), u64(e.byte_off))
@@ -609,6 +612,10 @@ TryAttachRayGetNamed(
         }
         if found := ss.LookupOwn(p_sid, &p_rec, k.Index(), k.hash).found {
             if (found.attrs & shape.AttrAccessor) != 0 {
+                TryAttachBrandSlotProto(
+                    cells, ss, r, jobs, slot, fn_index, pc, atom, rid,
+                    sid, &rec, p_idx, &p_rec, found.slot, hop, proto_shapes, false,
+                )
                 return
             }
             if chain_cell := r.EnsureProtoChainCell() {
@@ -681,7 +688,7 @@ export RayEnvOps.FastSetNamedHit(
     if sites.Len() == 0 {
         return false
     }
-    slot := InlineSlot(fn_index, pc, u32(ic.PropIcCap - 1))
+    slot := InlineSlot(fn_index, pc, Trunc[u32](sites.Len() - 1))
     site := sites[slot]
     if site.fn_index != fn_index || site.pc != pc || site.realm_id != env.realm.Id() {
         return false
@@ -754,6 +761,9 @@ export RayEnvOps.FastSetNamedHit(
             ObserveSlackProps(mut *env.jobs, trec.prop_count)
             env.jobs.ray_ic.prop_hits = env.jobs.ray_ic.prop_hits +% 1
             return true
+        }
+        if e.kind == ic.PropKindBrandSlot && e.writable {
+            return FastBrandSlotSetHit(env, obj, &e, val)
         }
         if e.kind == ic.PropKindWindowProxy && e.writable {
             win_val := cells.bt.CellLoadValue(cells.c, obj, exotic.WindowProxyCellSize, exotic.OffWindowProxyTarget)
@@ -922,8 +932,11 @@ TryAttachRaySetNamed(env: mut Env, fn_index: u32, pc: u32, obj_val: word.Value, 
         }
     }
 
-    // Case B: Overwriting an existing writable own data property (inline or overflow).
+    // Case B: Overwriting an existing writable own data property (inline or overflow), or a `BrandSlot` prototype setter.
     found := env.ss.LookupOwn(after_sid, &after_rec, k.Index(), k.hash).found else {
+        if before_sid == after_sid && after_rec.instance_type == cell.InstanceNativeClass {
+            TryAttachRaySetBrandSlot(env, slot, fn_index, pc, atom, rid, after_sid, &after_rec, k.Index(), k.hash)
+        }
         return
     }
     if (found.attrs & shape.AttrAccessor) != 0 || (found.attrs & shape.AttrWritable) == 0 {
@@ -1002,7 +1015,7 @@ export RayEnvOps.FastDefineNamedHit(env: mut Env, fn_index: u32, pc: u32, obj_va
     if sites.Len() == 0 {
         return false
     }
-    site := sites[InlineSlot(fn_index, pc, u32(ic.PropIcCap - 1))]
+    site := sites[InlineSlot(fn_index, pc, Trunc[u32](sites.Len() - 1))]
     if site.count == 0 || site.megamorphic || site.fn_index != fn_index || site.pc != pc || site.realm_id != env.realm.Id() {
         return false
     }

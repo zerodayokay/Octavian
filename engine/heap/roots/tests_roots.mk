@@ -178,7 +178,7 @@ test "roots SplitAt and ChunksMut disjoint mutable slice splits" {
     ]
 
     // SplitAt produces two disjoint mutable halves that can be written simultaneously.
-    if sp := SplitValuesAt(mut data[..], 2) {
+    if sp := SplitValuesAt(mut data, 2) {
         sp.left[0] = word.BoxInt32(10)
         sp.right[0] = word.BoxInt32(30)
         Assert(sp.left.Len() == 2 && sp.right.Len() == 4)
@@ -186,12 +186,12 @@ test "roots SplitAt and ChunksMut disjoint mutable slice splits" {
         Assert(false)
     }
     Assert(data[0] == word.BoxInt32(10) && data[2] == word.BoxInt32(30))
-    Assert(SplitValuesAt(mut data[..], -1).IsNone())
-    Assert(SplitValuesAt(mut data[..], 7).IsNone())
+    Assert(SplitValuesAt(mut data, -1).IsNone())
+    Assert(SplitValuesAt(mut data, 7).IsNone())
 
     // ChunksMut yields disjoint mutable chunks of size 2.
-    Assert(ValueChunksMut(mut data[..], 0).IsNone())
-    var it := ValueChunksMut(mut data[..], 2) else {
+    Assert(ValueChunksMut(mut data, 0).IsNone())
+    var it := ValueChunksMut(mut data, 2) else {
         Assert(false)
         return
     }

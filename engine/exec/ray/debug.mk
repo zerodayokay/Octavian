@@ -4,6 +4,7 @@
 
 import oct_front.lumen
 import oct_front.spectrum.ops
+import oct_heap.cx
 import oct_heap.roots
 import oct_heap.stack
 import oct_heap.trusted
@@ -327,6 +328,9 @@ DebugEntryPoll[H: DebugPauseHandler](
     pc: u32,
 ): word.Value {
     if PollDebug(cluster, agent, vs, ct, fp, pc, handler) == DebugAction.Abort {
+        return word.Term
+    }
+    if (h.Cx().flags & cx.FlagIntegrity) != 0 {
         return word.Term
     }
     if stdrt.Unlikely(h.AgentPoke().Pending()) {
@@ -759,7 +763,7 @@ StepWithDebugCore[H: DebugPauseHandler](
             after_return = true
             continue
         }
-        term := res == word.Term
+        term := res == word.Term || (h.Cx().flags & cx.FlagIntegrity) != 0
         ret = none
         after_return = false
         if rt.IsFallback(res) {

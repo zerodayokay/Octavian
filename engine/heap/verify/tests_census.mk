@@ -167,14 +167,14 @@ test "L2-02 RT1: the VM stack census, native temporaries included (CT1.1, L-367)
     // A Ray frame (callee, new.target, this, two arguments), then a native-kind frame whose cell 3 counts its one
     // argument and its three reserved temporaries: args-only for life.
     ray_cells: [5]word.Value = [rx, word.Undefined, word.Undefined, word.BoxInt32(4), ry]
-    _ = PushFrame(mut vs, mut agent_cx, ray, 2, false, ray_cells[..])
+    _ = PushFrame(mut vs, mut agent_cx, ray, 2, false, &ray_cells)
     native_cells: [7]word.Value = [word.Undefined, word.Undefined, word.Undefined, word.BoxInt32(1), ry, rx, word.Null]
-    nfp := PushFrame(mut vs, mut agent_cx, native, 4, true, native_cells[..])
+    nfp := PushFrame(mut vs, mut agent_cx, native, 4, true, &native_cells)
     agent_cx.pending = rx
 
     var src := TestSource(words: [word.Undefined; 12], rewrites: 0)
     got := try Count(&c, &bt, mut agent_cx, mut vs, &ct, mut src, &rem, halo.ScanScope.Nursery)
-    var want := Expect(halo.RootKind.VmStack, native_cells[..])
+    var want := Expect(halo.RootKind.VmStack, &native_cells)
     for w in ray_cells {
         CountWord(mut want, halo.RootKind.VmStack, w)
     }

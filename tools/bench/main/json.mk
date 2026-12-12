@@ -157,7 +157,7 @@ TempScript(sys: &System, name: str, src: str): ?str from sys {
 /// medians per pass and the 3% verdict, labelled provisional unless MK_TIMING=1.
 RunJson(sys: &System, f: &Flags): int {
     a := sys.arena
-    if !f.Only(["octavian", "corpus", "passes", "runs", "mk"][..]) || f.rest.Len() > 0 {
+    if !f.Only(&["octavian", "corpus", "passes", "runs", "mk"]) || f.rest.Len() > 0 {
         return -1
     }
     passes := CountFlag(f, "passes", 20) else { return -1 }
@@ -210,7 +210,7 @@ ParseLeg(sys: &System, octavian: str, corpus: str, passes: int, runs: int): OutO
     }
     var medians: [2]f64 = [0.0; 2]
     for i, path in [full, empty] {
-        times := match try TimeStartup(a, sys.io, [octavian, path][..], 1, runs) {
+        times := match try TimeStartup(a, sys.io, &[octavian, path], 1, runs) {
             .Times(list) { list }
             .Failed(why) { return Step.Failed(why: why) }
             _ { return Step.Failed(why: "no times") }
@@ -225,7 +225,7 @@ ParseLeg(sys: &System, octavian: str, corpus: str, passes: int, runs: int): OutO
 /// file is this output).
 WriteCorpus(sys: &System, f: &Flags): int {
     a := sys.arena
-    if !f.Only(["out"][..]) || f.rest.Len() > 0 {
+    if !f.Only(&["out"]) || f.rest.Len() > 0 {
         return -1
     }
     out := f.Get("out", CorpusPath)

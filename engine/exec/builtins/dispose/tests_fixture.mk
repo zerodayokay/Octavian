@@ -213,7 +213,7 @@ FnReentrantDispose(env: mut runtime.Env, fp: u64): word.Value {
         _ = runtime.SetItemIn(env, &t, 1, n, tag)
     }
     stk := Prop(env, t.Load(&*env.vs, 0), "_stack")
-    return CallMethod(env, stk, "dispose", NoArgs[..])
+    return CallMethod(env, stk, "dispose", &NoArgs)
 }
 
 /// Reentrantly calls `stack.use({})` inside a disposer (expected to throw ReferenceError).
@@ -225,13 +225,13 @@ FnReentrantUse(env: mut runtime.Env, fp: u64): word.Value {
     t.Store(mut *env.vs, 0, runtime.CalleeArg(&*env, fp))
     stk := Prop(env, t.Load(&*env.vs, 0), "_stack")
     empty := Obj(env)
-    return CallMethod(env, stk, "use", [empty][..])
+    return CallMethod(env, stk, "use", &[empty])
 }
 
 /// Calls `stack.move()` inside a disposer (expected to throw ReferenceError).
 FnMoveAndThrow(env: mut runtime.Env, fp: u64): word.Value {
     stk := Prop(env, runtime.CalleeArg(&*env, fp), "_stack")
-    return CallMethod(env, stk, "move", NoArgs[..])
+    return CallMethod(env, stk, "move", &NoArgs)
 }
 
 /// Rewrites `callee._from -> callee._to` via `runtime.RewriteRoots` once and returns `callee._ret` (or String).
@@ -416,7 +416,7 @@ MakeProtoCell(env: mut runtime.Env, proto_id: ?realm.IntrinsicId, itype: u16): w
         }
         return word.EncodeObjectUnchecked(ap)
     }
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else {
         return word.Undefined
     }
     return word.EncodeObjectUnchecked(o.idx)
@@ -651,7 +651,7 @@ SetProp(env: mut runtime.Env, o: word.Value, name: str, v: word.Value): bool {
 
 /// Calls method `name` on `recv` with `args`.
 CallMethod(env: mut runtime.Env, recv: word.Value, name: str, args: []word.Value): word.Value {
-    t := runtime.ReserveTopWith(env, [recv][..]) else {
+    t := runtime.ReserveTopWith(env, &[recv]) else {
         return word.Exc
     }
     defer runtime.Release(env, t)
@@ -667,7 +667,7 @@ CallMethod(env: mut runtime.Env, recv: word.Value, name: str, args: []word.Value
 
 /// Calls symbol-keyed method `sym` on `recv`.
 CallSymbolMethod(env: mut runtime.Env, recv: word.Value, sym: word.Value, args: []word.Value): word.Value {
-    t := runtime.ReserveTopWith(env, [recv, sym][..]) else {
+    t := runtime.ReserveTopWith(env, &[recv, sym]) else {
         return word.Exc
     }
     defer runtime.Release(env, t)
@@ -728,7 +728,7 @@ IsText(env: mut runtime.Env, w: word.Value, want: str): bool {
 
 /// Helper to create a disposable object with `[Symbol.dispose]` or `[Symbol.asyncDispose]` callback.
 MakeDisposable(env: mut runtime.Env, is_async: bool, cb: word.Value): word.Value {
-    t := runtime.ReserveTopWith(env, [cb][..]) else {
+    t := runtime.ReserveTopWith(env, &[cb]) else {
         return word.Exc
     }
     defer runtime.Release(env, t)

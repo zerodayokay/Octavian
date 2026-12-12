@@ -235,7 +235,7 @@ test "L5-06 verify: the representation pass's output passes every SSA row, J6's 
     defer arena.Free()
     empty := helios.ReprLedger.Empty()
     sites: [1]helios.BuildSiteLedger = [helios.BuildSiteLedger(code: 0, offset: 0, bits: u32(1) << u32(u8(helios_ir.CheckKind.NoOverflow)))]
-    ledger := try helios.ReprLedger.New(sites[..])
+    ledger := try helios.ReprLedger.New(&sites)
     for text in LatGraphs {
         for which in 0..2 {
             var g := try LatParse(&arena, text)

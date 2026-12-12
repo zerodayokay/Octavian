@@ -883,7 +883,7 @@ test "O03: DiscoverNurseryWeakObjects handles empty freshly-opened block boundar
     // Refill directly to create an empty open block (`alloc_top == open_block_start < alloc_limit`).
     try n.Refill(&c, &tbl, &pool, mut bt, mut chunks, mut agent_cx, none)
     Assert(n.BlockCount() == 2 && n.OpenBlock() != b0)
-    Assert(NurseryOpenBoundary(&agent_cx).open_top == n.OpenBlock() *% trusted.GranulesPerBlock)
+    Assert(NurseryOpenBoundary(&agent_cx, c.ObjUsableSize()).open_top == n.OpenBlock() *% trusted.GranulesPerBlock)
 
     var src := WeakHaloSource(roots: List[word.Value].New(sys.arena))
     try src.roots.Push(word.EncodeObjectUnchecked(wr))

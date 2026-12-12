@@ -24,7 +24,7 @@ RequireRootedPlainDateTime(env: mut runtime.Env, t: &runtime.Temps, slot: u64): 
 
 FormatPlainDateTimeWord(env: mut runtime.Env, dt: ISODateTime, precision: FractionalPrecision, cal_mode: TemporalCalendarName): word.Value {
     var buf: [64]u8 = [0; 64]
-    n := FormatPlainDateTimeISO(mut buf[..], dt, precision, cal_mode)
+    n := FormatPlainDateTimeISO(mut buf, dt, precision, cal_mode)
     return string.NewString(env, buf[0..n])
 }
 
@@ -132,8 +132,8 @@ export TemporalPlainDateTimeProtoMonthGet(env: mut runtime.Env, fp: u64): word.V
 export TemporalPlainDateTimeProtoMonthCodeGet(env: mut runtime.Env, fp: u64): word.Value {
     pdt := RequireTemporalPlainDateTime(env, runtime.ThisArg(&*env, fp)) else { return word.Exc }
     var buf: [3]u8 = [0; 3]
-    _ = FormatMonthCode(mut buf[..], pdt.dt.date.month)
-    return string.NewString(env, buf[..])
+    _ = FormatMonthCode(mut buf, pdt.dt.date.month)
+    return string.NewString(env, &buf)
 }
 /// Returns ISO day `1..31`.
 export TemporalPlainDateTimeProtoDayGet(env: mut runtime.Env, fp: u64): word.Value {

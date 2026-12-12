@@ -91,11 +91,11 @@ TempsRoute(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
     obj := word.EncodeObjectUnchecked(o)
     // Fewer, as many and more arguments than the 3 the native declares to Reserve.
     two := [obj, f_argc]
-    ck.That(Call(env, f_temps, word.Undefined, two[..]) == obj && SameTop(env, top))
+    ck.That(Call(env, f_temps, word.Undefined, &two) == obj && SameTop(env, top))
     three := [obj, f_argc, word.BoxInt32(3)]
-    ck.That(Call(env, f_temps, word.Undefined, three[..]) == obj && SameTop(env, top))
+    ck.That(Call(env, f_temps, word.Undefined, &three) == obj && SameTop(env, top))
     five := [obj, f_argc, word.BoxInt32(3), word.BoxInt32(4), word.BoxInt32(5)]
-    ck.That(Call(env, f_temps, word.Undefined, five[..]) == obj && SameTop(env, top))
+    ck.That(Call(env, f_temps, word.Undefined, &five) == obj && SameTop(env, top))
     // Past MaxTemps: a RangeError, nothing reserved.
     r := Call0(env, Builtin(env, 11, false), word.Undefined)
     p := env.s.agent_cx.pending

@@ -40,7 +40,7 @@ export StringCreate(h: mut elements.ObjectHeap, shape_id: u32, rec: &trusted.Sha
     length := [word.BoxInt32(Trunc[i32](StringUnits(&*h, s_r.Get())))]
     // 1-6. Let S be MakeBasicObject with [[StringData]] and the String exotic internal methods, [[Prototype]] the
     // shape's; no elements store until an extra index is defined.
-    o := try closure.NewObjectCell(h, shape_id, rec, elements.KindStringWrapper, length[..])
+    o := try closure.NewObjectCell(h, shape_id, rec, elements.KindStringWrapper, &length)
     // 2. Set S.[[StringData]] to value.
     if !h.InitValue(o.idx, o.size, OffStringData, s_r.Get()) {
         fail vm.RangeError

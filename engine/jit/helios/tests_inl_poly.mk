@@ -11,8 +11,8 @@ import oct_front.spectrum.sem
 InlEmitAddK(cb: mut lumen.CodeBuilder, k: i32): lumen.LumenError!void {
     cb.SetRegisters(1, 1)
     s := try cb.AllocSlot(sem.SlotKind.Arith)
-    _ = try cb.Emit(ops.Op.AddImm, [lumen.OpReg(2), lumen.OpReg(1), lumen.OpImm(k), lumen.OpSlot(s)][..])
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(2)][..])
+    _ = try cb.Emit(ops.Op.AddImm, &[lumen.OpReg(2), lumen.OpReg(1), lumen.OpImm(k), lumen.OpSlot(s)])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(2)])
 }
 
 test "HI1 inlining: polymorphic feedback cannot emit a raw closure field load" (sys: &System) {
@@ -32,9 +32,9 @@ test "HI1 inlining: polymorphic feedback cannot emit a raw closure field load" (
         InlTestFn(index: 7, rec: &f7, profiles: profs[..], has_feedback: true, rest: false, no_debug: BuildNoCell),
         InlTestFn(index: 8, rec: &f8, profiles: profs[..], has_feedback: true, rest: false, no_debug: BuildNoCell),
     ]
-    table := InlTestTable(fns: fns[..])
+    table := InlTestTable(fns: &fns)
     cprofs := try InlTestProfiles(&arena, 1)
-    cprofs[0] = InlTestCallProfile([u32(7), u32(8)][..])
+    cprofs[0] = InlTestCallProfile(&[u32(7), u32(8)])
     var g := helios_ir.Graph.New(&arena)
     p := try InlBuild(&arena, &caller, cprofs[..], &table, InlineLimitsO2(), BuildNoCell, BuildNoCell, mut g, DefaultStepBudget)
     Assert(p.Frames().Len() == 0 && BldCount(&g, helios_ir.Op.CallGeneric) == 1)

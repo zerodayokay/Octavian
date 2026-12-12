@@ -103,7 +103,7 @@ export ValidateAtomicAccessOnIntegerTypedArray(
     request_index: word.Value,
 ): ?u64 {
     // 1-2. Let taRecord be ? ValidateIntegerTypedArray(ta, false). Return ? ValidateAtomicAccess(taRecord, requestIndex).
-    t := runtime.ReserveTopWith(env, [ta, request_index][..]) else {
+    t := runtime.ReserveTopWith(env, &[ta, request_index]) else {
         return none
     }
     defer runtime.Release(env, t)

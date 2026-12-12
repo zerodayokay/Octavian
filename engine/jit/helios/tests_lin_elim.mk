@@ -40,7 +40,7 @@ test "L5-10 check elimination: a check dominated by an identical or implying one
     defer arena.Free()
     a := &arena
     for p in [LinTPass.ElimBlock, LinTPass.ElimExtended] {
-        g := try LinTCheck(a, LinTValueChecks, [p][..], LinTNoCells)
+        g := try LinTCheck(a, LinTValueChecks, &[p], LinTNoCells)
         // v2, v6 and v10 stay: v10's twin v6 is on one arm only.
         Assert(LinTCount(&g, helios_ir.Op.CheckTag) == 3)
     }
@@ -67,7 +67,7 @@ test "L5-10 check elimination: a dominated identical checked op is replaced, ope
           Return v11
         fs0 = 0 4 - - [v0, v0, v0, v0, v1]
         """
-    g := try LinTCheck(a, src, [LinTPass.ElimBlock][..], LinTNoCells)
+    g := try LinTCheck(a, src, &[LinTPass.ElimBlock], LinTNoCells)
     // The commuted add goes; the two subtractions differ and stay.
     Assert(LinTCount(&g, helios_ir.Op.Int32AddChecked) == 1 && LinTCount(&g, helios_ir.Op.Int32SubChecked) == 2)
 }
@@ -109,12 +109,12 @@ test "L7-06 redundant-check removal: memory checks across calls and merges, in b
     defer arena.Free()
     a := &arena
     cells := LinTShape5()
-    block := try LinTCheck(a, LinTShapeChecks, [LinTPass.ElimBlock][..], cells[..])
+    block := try LinTCheck(a, LinTShapeChecks, &[LinTPass.ElimBlock], &cells)
     Assert(LinTCount(&block, helios_ir.Op.CheckShape) == 4)
-    ext := try LinTCheck(a, LinTShapeChecks, [LinTPass.ElimExtended][..], cells[..])
+    ext := try LinTCheck(a, LinTShapeChecks, &[LinTPass.ElimExtended], &cells)
     Assert(LinTCount(&ext, helios_ir.Op.CheckShape) == 3)
     // The kept ones are the first, the one after the call, and the merge's.
-    o := try HtRunOn(a, &ext, [HtObj(9), HtW(1)][..])
+    o := try HtRunOn(a, &ext, &[HtObj(9), HtW(1)])
     Assert(o.kind == OutcomeKind.Exited && o.check == helios_ir.CheckKind.Shape)
 }
 
@@ -137,11 +137,11 @@ test "L7-06 redundant-check removal: a Check(Shape(s)) after the code's own stor
         """
     for p in [LinTPass.ElimBlock, LinTPass.ElimExtended] {
         before := LinTParse(a, src)
-        after := try LinTApply(a, src, [p][..])
+        after := try LinTApply(a, src, &[p])
         // The store of 5 at the shape offset proves the first check; a store into word 0 (the kind byte) ends it.
         Assert(LinTCount(&after, helios_ir.Op.CheckShape) == 1)
         // The model maps CheckShape and StoreField at offset 0 onto the same shape-id cell.
-        Assert(try LinTSameFor(a, &before, &after, [HtObj(9)][..], LinTNoCells))
+        Assert(try LinTSameFor(a, &before, &after, &[HtObj(9)], LinTNoCells))
     }
 }
 
@@ -179,7 +179,7 @@ test "L7-06 load forwarding: within an alias class, ended by an overlapping writ
     defer arena.Free()
     a := &arena
     for p in [LinTPass.ElimBlock, LinTPass.ElimExtended] {
-        g := try LinTCheck(a, LinTFieldLoads, [p][..], LinTNoCells)
+        g := try LinTCheck(a, LinTFieldLoads, &[p], LinTNoCells)
         // v5, v7 and v11 go; v4, v9 and v13 stay.
         Assert(LinTCount(&g, helios_ir.Op.LoadField) == 3)
     }
@@ -222,7 +222,7 @@ test "L7-06 load forwarding: elements and globals, a double into elements kept (
     defer arena.Free()
     a := &arena
     for p in [LinTPass.ElimBlock, LinTPass.ElimExtended] {
-        g := try LinTCheck(a, LinTElementLoads, [p][..], LinTNoCells)
+        g := try LinTCheck(a, LinTElementLoads, &[p], LinTNoCells)
         // v5 (the stored v1), v9 (the load v8) and v11 (the stored global) go; v8, v13 and v14 stay.
         Assert(LinTCount(&g, helios_ir.Op.LoadElement) == 2 && LinTCount(&g, helios_ir.Op.LoadGlobal) == 1)
     }
@@ -261,7 +261,7 @@ test "L7-06 L-275: a typed-array load is not forwarded across an Atomics node or
     defer arena.Free()
     a := &arena
     for p in [LinTPass.ElimBlock, LinTPass.ElimExtended] {
-        g := try LinTCheck(a, LinTTypedLoads, [p][..], LinTNoCells)
+        g := try LinTCheck(a, LinTTypedLoads, &[p], LinTNoCells)
         // Only v7 goes. The model does not clobber memory at an `Atomic` or at a call that writes no typed class,
         // so the Outcome alone cannot show the rule: the count does.
         Assert(LinTCount(&g, helios_ir.Op.LoadTypedArray) == 4)
@@ -293,7 +293,7 @@ test "L7-06 load forwarding: a typed-array store of another element kind ends a 
         """
     for p in [LinTPass.ElimBlock, LinTPass.ElimExtended] {
         // The model keys typed-array memory by (data, index) whatever the view's kind, so a forward shows here.
-        g := try LinTCheck(a, src, [p][..], LinTNoCells)
+        g := try LinTCheck(a, src, &[p], LinTNoCells)
         Assert(LinTCount(&g, helios_ir.Op.LoadTypedArray) == 2)
     }
 }
@@ -325,8 +325,8 @@ test "L7-06 load forwarding: O1 forwards within a block, O2 along single-predece
     var arena := try Arena.New(sys.heap)
     defer arena.Free()
     a := &arena
-    block := try LinTCheck(a, LinTScopedLoads, [LinTPass.ElimBlock][..], LinTNoCells)
+    block := try LinTCheck(a, LinTScopedLoads, &[LinTPass.ElimBlock], LinTNoCells)
     Assert(LinTCount(&block, helios_ir.Op.LoadField) == 3)
-    ext := try LinTCheck(a, LinTScopedLoads, [LinTPass.ElimExtended][..], LinTNoCells)
+    ext := try LinTCheck(a, LinTScopedLoads, &[LinTPass.ElimExtended], LinTNoCells)
     Assert(LinTCount(&ext, helios_ir.Op.LoadField) == 2)
 }

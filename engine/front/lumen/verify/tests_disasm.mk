@@ -255,11 +255,11 @@ test "disassembler: a code array that does not decode is an error, never a panic
     a := sys.arena
     var cb := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 0)
     cb.SetRegisters(1, 1)
-    _ = cb.Emit(ops.Op.Return, [lumen.OpReg(1)][..]).Must()
+    _ = cb.Emit(ops.Op.Return, &[lumen.OpReg(1)]).Must()
     rec := cb.Build().Must()
     Assert(Disassemble(a, &rec).Must() == "0: Return s=r1\n")
     // A double prefix, an opcode no row names, and a truncated operand.
-    Assert(FailsOn(a, [lumen.PrefixWide, lumen.PrefixWide][..]).Must())
-    Assert(FailsOn(a, [Trunc[u8](rows.RowCount)][..]).Must())
-    Assert(FailsOn(a, [ops.OpCode(ops.Op.Return)][..]).Must())
+    Assert(FailsOn(a, &[lumen.PrefixWide, lumen.PrefixWide]).Must())
+    Assert(FailsOn(a, &[Trunc[u8](rows.RowCount)]).Must())
+    Assert(FailsOn(a, &[ops.OpCode(ops.Op.Return)]).Must())
 }

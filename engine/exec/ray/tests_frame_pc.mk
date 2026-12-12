@@ -44,7 +44,7 @@ Env3.Walk(mut self, h: &roots.Heap, vs: &stack.VmStack) {
         return
     }
     i := self.n
-    self.counts[i] = runtime.WalkFrames(h.Cx(), vs, runtime.NoSkip, mut self.walks[i][..])
+    self.counts[i] = runtime.WalkFrames(h.Cx(), vs, runtime.NoSkip, mut self.walks[i])
     self.n = i + 1
 }
 
@@ -168,23 +168,23 @@ Lay(ct: mut trusted.CodeTable, cap: &trusted.VerifyCap, cta: &trusted.ClusterTru
         // INVARIANT TEST-tests_frame_pc: the builder takes these fixed operands, so the emit and its slot succeed.
         call_slot := cb.AllocSlot(sem.SlotKind.Call).Must()
         // INVARIANT TEST-tests_frame_pc: the builder takes these fixed operands, so the emit and its slot succeed.
-        _ = cb.Emit(ops.Op.LdInt, [lumen.OpReg(2), lumen.OpImm(Cast[i32](callee))][..]).Must()
+        _ = cb.Emit(ops.Op.LdInt, &[lumen.OpReg(2), lumen.OpImm(Cast[i32](callee))]).Must()
         // INVARIANT TEST-tests_frame_pc: the builder takes these fixed operands, so the emit and its slot succeed.
-        _ = cb.Emit(ops.Op.Call, [lumen.OpReg(1), lumen.OpReg(2), lumen.OpReg(0), lumen.OpRegRun(3, 0), lumen.OpSlot(call_slot)][..]).Must()
+        _ = cb.Emit(ops.Op.Call, &[lumen.OpReg(1), lumen.OpReg(2), lumen.OpReg(0), lumen.OpRegRun(3, 0), lumen.OpSlot(call_slot)]).Must()
         at = lumen.InstructionSize(ops.Op.LdInt, lumen.OperandWidth.Narrow) + lumen.InstructionSize(ops.Op.Call, lumen.OperandWidth.Narrow)
     }
     var no_ops: [0]lumen.Operand = []
     for _ in 0..pad {
         // INVARIANT TEST-tests_frame_pc: the builder takes these fixed operands, so the emit and its slot succeed.
-        _ = cb.Emit(ops.Op.Nop, no_ops[..]).Must()
+        _ = cb.Emit(ops.Op.Nop, &no_ops).Must()
     }
     at += pad
     // INVARIANT TEST-tests_frame_pc: the builder takes these fixed operands, so the emit and its slot succeed.
     slot := cb.AllocSlot(sem.SlotKind.KeyedProp).Must()
     // INVARIANT TEST-tests_frame_pc: the builder takes these fixed operands, so the emit and its slot succeed.
-    _ = cb.Emit(ops.Op.GetKeyed, [lumen.OpReg(1), lumen.OpReg(2), lumen.OpReg(2), lumen.OpSlot(slot)][..]).Must()
+    _ = cb.Emit(ops.Op.GetKeyed, &[lumen.OpReg(1), lumen.OpReg(2), lumen.OpReg(2), lumen.OpSlot(slot)]).Must()
     // INVARIANT TEST-tests_frame_pc: the builder takes these fixed operands, so the emit and its slot succeed.
-    _ = cb.Emit(ops.Op.Return, [lumen.OpReg(1)][..]).Must()
+    _ = cb.Emit(ops.Op.Return, &[lumen.OpReg(1)]).Must()
     idx := Publish(ct, cap, cta, a, mut cb) else {
         return none
     }
@@ -252,23 +252,23 @@ test "RQ1: the chain A -> getter G -> V throwing, a resumption, a builtin walkin
     // The task chain: [V, G, A] at V's throw, [G, A] after V's abort, [A] after G's.
     base := Push(mut h, mut vs, &ct, fa.idx, 0).Must()
     Assert(Drive(mut t, mut h, mut vs, &ct, base, 0) == word.Exc)
-    Assert(t.WalkWas(0, [At(v.idx, v.at), At(g.idx, g.at), At(fa.idx, fa.at)][..]))
-    Assert(t.WalkWas(1, [At(g.idx, g.at), At(fa.idx, fa.at)][..]))
-    Assert(t.WalkWas(2, [At(fa.idx, fa.at)][..]))
+    Assert(t.WalkWas(0, &[At(v.idx, v.at), At(g.idx, g.at), At(fa.idx, fa.at)]))
+    Assert(t.WalkWas(1, &[At(g.idx, g.at), At(fa.idx, fa.at)]))
+    Assert(t.WalkWas(2, &[At(fa.idx, fa.at)]))
     Assert(v.at != hh.at && g.at != hh.at && fa.at != hh.at)
 
     // A resumption: Run entered at Gen's pc 12 from Mk below R at 30; the walk gives [Gen@12, R@30].
     base2 := Push(mut h, mut vs, &ct, r.idx, 0).Must()
     Assert(Drive(mut t, mut h, mut vs, &ct, base2, 0) == word.Exc)
-    Assert(t.WalkWas(3, [At(resumed.idx, 12), At(r.idx, 30)][..]))
-    Assert(t.WalkWas(4, [At(r.idx, 30)][..]))
+    Assert(t.WalkWas(3, &[At(resumed.idx, 12), At(r.idx, 30)]))
+    Assert(t.WalkWas(4, &[At(r.idx, 30)]))
 
     // A builtin walking while Ray's B called it: the builtin with no pc, then B at its call's pc.
     t.n = 0
     h.CxMut().lumen_pc = 999
     base3 := Push(mut h, mut vs, &ct, b.idx, 0).Must()
     Assert(Drive(mut t, mut h, mut vs, &ct, base3, 0) == word.Undefined)
-    Assert(t.WalkWas(0, [At(nat, runtime.NoPc), At(b.idx, 9)][..]))
+    Assert(t.WalkWas(0, &[At(nat, runtime.NoPc), At(b.idx, 9)]))
     // Run's base exit gave back the lumen_pc B's push found (the frame below B's pc).
     Assert(h.Cx().lumen_pc == 999)
 

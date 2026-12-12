@@ -14,7 +14,7 @@ test "ucd argument parsing accepts --root, --data, --out, --check and rejects in
     Assert(!d.show_help)
 
     a1 := ["--root", "ws", "--data", "d/ucd", "--out", "o/tables.mk", "--check"]
-    p1 := ParseUcdArgs(a1[..]).Must()
+    p1 := ParseUcdArgs(&a1).Must()
     Assert(p1.root == "ws")
     Assert(p1.data_dir == "d/ucd")
     Assert(p1.out_path == "o/tables.mk")
@@ -22,7 +22,7 @@ test "ucd argument parsing accepts --root, --data, --out, --check and rejects in
     Assert(!p1.show_help)
 
     a2 := ["--root=ws2", "--data=d2", "--out=o2.mk", "-h"]
-    p2 := ParseUcdArgs(a2[..]).Must()
+    p2 := ParseUcdArgs(&a2).Must()
     Assert(p2.root == "ws2")
     Assert(p2.data_dir == "d2")
     Assert(p2.out_path == "o2.mk")
@@ -32,7 +32,7 @@ test "ucd argument parsing accepts --root, --data, --out, --check and rejects in
     for b in bad {
         arr := [b]
         var rejected := false
-        _ = ParseUcdArgs(arr[..]) else { rejected = true }
+        _ = ParseUcdArgs(&arr) else { rejected = true }
         Assert(rejected)
     }
 }

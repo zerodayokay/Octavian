@@ -271,49 +271,49 @@ test "the engines compile each kind of property to its table (13 9.3)" (sys: &Sy
     Assert(SetIs(&gx, FirstSet(&gx), unicode.ScriptExtensionRanges(Known(unicode.LookupScript("Greek")))))
     al := try CompileText(a, "[\\p{Alphabetic}]", "u")
     Assert(SetIs(&al, FirstSet(&al), unicode.BinaryPropertyRanges(Known(unicode.LookupBinaryProperty("Alphabetic")))))
-    Assert(try Bt(a, "\\p{Lu}+", "u", "ab\u{c9}CD\u{3c3}", [2, 5][..]))
-    Assert(try Bt(a, "\\P{L}", "u", "ab1", [2, 3][..]))
-    Assert(try Bt(a, "[^\\p{N}\\s]+", "u", "\u{661} x2", [2, 3][..]))
-    Assert(try Bt(a, "\\p{Script=Han}", "u", "a\u{4e2d}", [1, 2][..]))
-    Assert(try Bt(a, "\\p{scx=Hira}", "u", "a\u{30fc}", [1, 2][..]))
+    Assert(try Bt(a, "\\p{Lu}+", "u", "ab\u{c9}CD\u{3c3}", &[2, 5]))
+    Assert(try Bt(a, "\\P{L}", "u", "ab1", &[2, 3]))
+    Assert(try Bt(a, "[^\\p{N}\\s]+", "u", "\u{661} x2", &[2, 3]))
+    Assert(try Bt(a, "\\p{Script=Han}", "u", "a\u{4e2d}", &[1, 2]))
+    Assert(try Bt(a, "\\p{scx=Hira}", "u", "a\u{30fc}", &[1, 2]))
 }
 
 test "Canonicalize: simple case folding with u, the uppercase mapping without (22.2.2.7.3)" (sys: &System) {
     a := sys.arena
     // C (common) folds, both ways and in classes.
-    Assert(try Bt(a, "\u{e9}", "i", "\u{c9}", [0, 1][..]))
-    Assert(try Bt(a, "[\u{c0}-\u{c5}]", "iu", "\u{e3}", [0, 1][..]))
+    Assert(try Bt(a, "\u{e9}", "i", "\u{c9}", &[0, 1]))
+    Assert(try Bt(a, "[\u{c0}-\u{c5}]", "iu", "\u{e3}", &[0, 1]))
     // S (simple) folds hold with `u`: U+1E9E folds to U+00DF; without `u` neither's uppercase is the other.
-    Assert(try Bt(a, "\u{df}", "iu", "\u{1e9e}", [0, 1][..]))
-    Assert(try Bt(a, "\u{df}", "i", "\u{1e9e}", Miss[..]))
+    Assert(try Bt(a, "\u{df}", "iu", "\u{1e9e}", &[0, 1]))
+    Assert(try Bt(a, "\u{df}", "i", "\u{1e9e}", &Miss))
     // F (full) folds are not taken: U+00DF never matches "ss".
-    Assert(try Bt(a, "\u{df}", "iu", "ss", Miss[..]))
+    Assert(try Bt(a, "\u{df}", "iu", "ss", &Miss))
     // T (Turkic) folds are not taken.
-    Assert(try Bt(a, "i", "iu", "\u{130}", Miss[..]))
-    Assert(try Bt(a, "I", "iu", "\u{131}", Miss[..]))
+    Assert(try Bt(a, "i", "iu", "\u{130}", &Miss))
+    Assert(try Bt(a, "I", "iu", "\u{131}", &Miss))
     // U+017F and U+212A fold to ASCII with `u`; without it no non-ASCII unit canonicalizes to an ASCII one.
-    Assert(try Bt(a, "s", "iu", "\u{17f}", [0, 1][..]))
-    Assert(try Bt(a, "[a-z]", "iu", "\u{212a}", [0, 1][..]))
-    Assert(try Bt(a, "s", "i", "\u{17f}", Miss[..]))
-    Assert(try Bt(a, "k", "i", "\u{212a}", Miss[..]))
+    Assert(try Bt(a, "s", "iu", "\u{17f}", &[0, 1]))
+    Assert(try Bt(a, "[a-z]", "iu", "\u{212a}", &[0, 1]))
+    Assert(try Bt(a, "s", "i", "\u{17f}", &Miss))
+    Assert(try Bt(a, "k", "i", "\u{212a}", &Miss))
     // A one-to-many uppercase mapping leaves the unit alone without `u`: U+1F80's is U+1F08 U+0399.
-    Assert(try Bt(a, "\u{1f80}", "i", "\u{1f88}", Miss[..]))
-    Assert(try Bt(a, "\u{1f80}", "iu", "\u{1f88}", [0, 1][..]))
+    Assert(try Bt(a, "\u{1f80}", "i", "\u{1f88}", &Miss))
+    Assert(try Bt(a, "\u{1f80}", "iu", "\u{1f88}", &[0, 1]))
     // Titlecase and final sigma.
-    Assert(try Bt(a, "\u{1c5}", "i", "\u{1c4}\u{1c6}", [0, 1][..]))
-    Assert(try Bt(a, "\u{1c5}+", "iu", "\u{1c4}\u{1c6}", [0, 2][..]))
-    Assert(try Bt(a, "\u{3c3}", "i", "\u{3c2}", [0, 1][..]))
-    Assert(try Bt(a, "\u{3a3}", "iu", "\u{3c2}", [0, 1][..]))
+    Assert(try Bt(a, "\u{1c5}", "i", "\u{1c4}\u{1c6}", &[0, 1]))
+    Assert(try Bt(a, "\u{1c5}+", "iu", "\u{1c4}\u{1c6}", &[0, 2]))
+    Assert(try Bt(a, "\u{3c3}", "i", "\u{3c2}", &[0, 1]))
+    Assert(try Bt(a, "\u{3a3}", "iu", "\u{3c2}", &[0, 1]))
     // Negated classes invert after the closure; `\P` without `v` complements before it.
-    Assert(try Bt(a, "[^k]", "iu", "\u{212a}", Miss[..]))
-    Assert(try Bt(a, "\\P{Ll}", "iu", "a", [0, 1][..]))
-    Assert(try Bt(a, "\\P{Ll}", "iv", "aA", Miss[..]))
+    Assert(try Bt(a, "[^k]", "iu", "\u{212a}", &Miss))
+    Assert(try Bt(a, "\\P{Ll}", "iu", "a", &[0, 1]))
+    Assert(try Bt(a, "\\P{Ll}", "iv", "aA", &Miss))
     // `\w` and `\b` with `i` beside `u` take U+017F and U+212A.
-    Assert(try Bt(a, "\\w", "iu", "\u{17f}", [0, 1][..]))
-    Assert(try Bt(a, "\\W", "iu", "\u{17f}", Miss[..]))
-    Assert(try Bt(a, "\\w", "u", "\u{17f}", Miss[..]))
-    Assert(try Bt(a, "a\\b", "iu", "a\u{212a}", Miss[..]))
-    Assert(try Bt(a, "a\\b", "u", "a\u{212a}", [0, 1][..]))
+    Assert(try Bt(a, "\\w", "iu", "\u{17f}", &[0, 1]))
+    Assert(try Bt(a, "\\W", "iu", "\u{17f}", &Miss))
+    Assert(try Bt(a, "\\w", "u", "\u{17f}", &Miss))
+    Assert(try Bt(a, "a\\b", "iu", "a\u{212a}", &Miss))
+    Assert(try Bt(a, "a\\b", "u", "a\u{212a}", &[0, 1]))
 }
 
 test "Canonicalize is idempotent, and the extra word characters are U+017F and U+212A (22.2.2.9.4)" (sys: &System) {
@@ -341,32 +341,32 @@ test "Canonicalize is idempotent, and the extra word characters are U+017F and U
 
 test "the v flag's set operations, nesting and complements (22.2.2.9)" (sys: &System) {
     a := sys.arena
-    Assert(try Bt(a, "[\\p{L}--[a-z]]+", "v", "ab\u{e9}C1", [2, 4][..]))
-    Assert(try Bt(a, "[\\p{ASCII}&&\\p{L}]+", "v", "1ab\u{e9}", [1, 3][..]))
-    Assert(try Bt(a, "[[a-z]--[aeiou]]+", "v", "aehllo", [2, 5][..]))
-    Assert(try Bt(a, "[[a-z]&&[^aeiou]&&[^h]]", "v", "ahm", [2, 3][..]))
-    Assert(try Bt(a, "[^[a-z]--[x]]", "v", "abx", [2, 3][..]))
-    Assert(try Bt(a, "[\\d\\q{}]", "v", "a", [0, 0][..]))
-    Assert(try Bt(a, "[]", "v", "a", Miss[..]))
-    Assert(try Bt(a, "[^]", "v", "\n", [0, 1][..]))
+    Assert(try Bt(a, "[\\p{L}--[a-z]]+", "v", "ab\u{e9}C1", &[2, 4]))
+    Assert(try Bt(a, "[\\p{ASCII}&&\\p{L}]+", "v", "1ab\u{e9}", &[1, 3]))
+    Assert(try Bt(a, "[[a-z]--[aeiou]]+", "v", "aehllo", &[2, 5]))
+    Assert(try Bt(a, "[[a-z]&&[^aeiou]&&[^h]]", "v", "ahm", &[2, 3]))
+    Assert(try Bt(a, "[^[a-z]--[x]]", "v", "abx", &[2, 3]))
+    Assert(try Bt(a, "[\\d\\q{}]", "v", "a", &[0, 0]))
+    Assert(try Bt(a, "[]", "v", "a", &Miss))
+    Assert(try Bt(a, "[^]", "v", "\n", &[0, 1]))
     // With `i` the operands fold first and complements are within the code points that fold to themselves.
-    Assert(try Bt(a, "[^a]", "iv", "A", Miss[..]))
-    Assert(try Bt(a, "[\\p{Lu}--[A-Z]]", "iv", "aZ\u{e9}", [2, 3][..]))
-    Assert(try Bt(a, "[\\w&&[^\\d]]+", "iv", "1\u{17f}K", [1, 3][..]))
+    Assert(try Bt(a, "[^a]", "iv", "A", &Miss))
+    Assert(try Bt(a, "[\\p{Lu}--[A-Z]]", "iv", "aZ\u{e9}", &[2, 3]))
+    Assert(try Bt(a, "[\\w&&[^\\d]]+", "iv", "1\u{17f}K", &[1, 3]))
 }
 
 test "the v flag's strings: longest first, then singles, then the empty string (22.2.2.7)" (sys: &System) {
     a := sys.arena
-    Assert(try Bt(a, "[\\q{abc|ab}d]", "v", "abcx", [0, 3][..]))
-    Assert(try Bt(a, "[\\q{abc|ab}d]", "v", "abx", [0, 2][..]))
-    Assert(try Bt(a, "[\\q{abc|ab}d]", "v", "dab", [0, 1][..]))
-    Assert(try Bt(a, "[\\q{abc|ab}--\\q{abc}]", "v", "abc", [0, 2][..]))
-    Assert(try Bt(a, "[\\q{ab|cd}&&\\q{cd|ef}]", "v", "abcd", [2, 4][..]))
-    Assert(try Bt(a, "[\\q{ab|cd}&&\\q{cd|ef}]", "v", "ab", Miss[..]))
-    Assert(try Bt(a, "[\\q{AB|x}]+", "iv", "abXab", [0, 5][..]))
-    Assert(try Bt(a, "(?<=[\\q{ab|b}])c", "v", "abc", [2, 3][..]))
+    Assert(try Bt(a, "[\\q{abc|ab}d]", "v", "abcx", &[0, 3]))
+    Assert(try Bt(a, "[\\q{abc|ab}d]", "v", "abx", &[0, 2]))
+    Assert(try Bt(a, "[\\q{abc|ab}d]", "v", "dab", &[0, 1]))
+    Assert(try Bt(a, "[\\q{abc|ab}--\\q{abc}]", "v", "abc", &[0, 2]))
+    Assert(try Bt(a, "[\\q{ab|cd}&&\\q{cd|ef}]", "v", "abcd", &[2, 4]))
+    Assert(try Bt(a, "[\\q{ab|cd}&&\\q{cd|ef}]", "v", "ab", &Miss))
+    Assert(try Bt(a, "[\\q{AB|x}]+", "iv", "abXab", &[0, 5]))
+    Assert(try Bt(a, "(?<=[\\q{ab|b}])c", "v", "abc", &[2, 3]))
     // Properties of strings: an RGI emoji ZWJ sequence is one element; a lone emoji is one too.
-    Assert(try Bt(a, "^\\p{RGI_Emoji}$", "v", "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}", [0, 8][..]))
-    Assert(try Bt(a, "\\p{RGI_Emoji}", "v", "x\u{1f600}", [1, 3][..]))
-    Assert(try Bt(a, "[\\p{Emoji_Keycap_Sequence}--\\q{1\u{fe0f}\u{20e3}}]", "v", "1\u{fe0f}\u{20e3}#\u{fe0f}\u{20e3}", [3, 6][..]))
+    Assert(try Bt(a, "^\\p{RGI_Emoji}$", "v", "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}", &[0, 8]))
+    Assert(try Bt(a, "\\p{RGI_Emoji}", "v", "x\u{1f600}", &[1, 3]))
+    Assert(try Bt(a, "[\\p{Emoji_Keycap_Sequence}--\\q{1\u{fe0f}\u{20e3}}]", "v", "1\u{fe0f}\u{20e3}#\u{fe0f}\u{20e3}", &[3, 6]))
 }

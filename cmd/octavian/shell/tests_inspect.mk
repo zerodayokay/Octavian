@@ -127,7 +127,7 @@ RunLiveInspectClient(io: Io, h: &Heap, bound_port: &Chan[int], res: &LiveInspect
         return
     }
     list_body := str.From(list_rep.body) else { return }
-    list_doc := json.Parse(&a, list_body) else { return }
+    list_doc := json.ParseDom(&a, list_body) else { return }
     _ = list_doc
     if !StrContains(list_body, "/octavian-1") || !StrContains(list_body, "C:\\\\Users\\\\dev\\\\ws_app.js") {
         return
@@ -200,8 +200,8 @@ RunLiveInspectClient(io: Io, h: &Heap, bound_port: &Chan[int], res: &LiveInspect
         return
     }
 
-    // Verify response JSON parses cleanly via std.json.Parse.
-    _ = json.Parse(&a, ev2) else { return }
+    // Verify response JSON parses cleanly via std.json.ParseDom.
+    _ = json.ParseDom(&a, ev2) else { return }
 
     // Resume to completion.
     ws.Send(io, websocket.Kind.Text, "{\"id\":7,\"method\":\"Debugger.resume\"}".AsBytes()) else { return }

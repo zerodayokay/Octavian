@@ -255,7 +255,7 @@ impl stack.HeliosRootVisitor for FirstHeliosNativeSlotCheck {
 }
 
 FirstHeliosLiveFrames(code: &trusted.CodeTable, pub: &FirstHeliosPublished): ?stack.LiveHeliosFrames from code {
-    roots := stack.StageHeliosDefaultRoots(code, pub.ranges[2], pub.helios_maps[..]) else {
+    roots := stack.StageHeliosDefaultRoots(code, pub.ranges[2], &pub.helios_maps) else {
         return none
     }
     return some(stack.LiveHeliosFrames(
@@ -295,7 +295,7 @@ FirstHeliosCollectAtValidate(env: mut runtime.Env, pub: &FirstHeliosPublished): 
         stack_bytes: pub.stack_bytes,
         function: pub.function,
     )
-    stats := runtime.CollectNurseryWithLiveHelios(&sc, env, &spec, pub.helios_maps[..]) else {
+    stats := runtime.CollectNurseryWithLiveHelios(&sc, env, &spec, &pub.helios_maps) else {
         return false
     }
     return !halo.Flagged(&*env.s.agent_cx) && stats.unsized == 0

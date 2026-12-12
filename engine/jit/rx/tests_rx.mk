@@ -139,7 +139,7 @@ test "rx JR2a: Win64 and SysV prologues, epilogues, IBT, and SIMD prefilters dis
     var reloc_buf := try a.Slice[u8](w64.bytes.Len())
     reloc_buf.CopyFrom(w64.bytes)
     reach := masm_x64.Reach(chunk: 0x1000_0000, chunk_len: 0x1_0000, far: false)
-    try masm_x64.Relocate(mut reloc_buf[..], 0x1000_0000, w64.relocs, [u64(42)][..], &reach)
+    try masm_x64.Relocate(mut reloc_buf[..], 0x1000_0000, w64.relocs, &[u64(42)], &reach)
     at := Cast[int](w64.relocs[0].at)
     reloc_word := u32(reloc_buf[at]) | (u32(reloc_buf[at + 1]) << 8) | (u32(reloc_buf[at + 2]) << 16) | (u32(reloc_buf[at + 3]) << 24)
     Assert(reloc_word == ((5 << 28) | 42))
@@ -199,7 +199,7 @@ AssertRefused(a: &Arena, p: &regex.Program, opts: RxOptions, want: layout.Compil
         CompiledRegex(
             bytes: b"",
             code_len: 0,
-            relocs: empty_relocs[..],
+            relocs: &empty_relocs,
             abi: opts.abi,
             features: opts.features,
             ibt: false,
@@ -248,7 +248,7 @@ test "rx JR2a: clean refusal without panic (G1) on unsupported, oversized, and m
     }
     big_set := [regex.Set(ascii_lo: 0, ascii_hi: 0, start: 0, len: MaxSetRanges + 1)]
     var p_big_set := try CompileProg(a, "a", "", false)
-    p_big_set.sets = big_set[..]
+    p_big_set.sets = &big_set
     p_big_set.ranges = big_ranges[..]
     try AssertRefused(a, &p_big_set, opts, layout.CompileErrorKind.Limit)
 
@@ -260,7 +260,7 @@ test "rx JR2a: clean refusal without panic (G1) on unsupported, oversized, and m
 
     empty_insts: [0]regex.Inst = []
     var p_empty := try CompileProg(a, "a", "", false)
-    p_empty.insts = empty_insts[..]
+    p_empty.insts = &empty_insts
     try AssertRefused(a, &p_empty, opts, layout.CompileErrorKind.Internal)
 
     var p_bad_start := try CompileProg(a, "a", "", false)
@@ -273,37 +273,37 @@ test "rx JR2a: clean refusal without panic (G1) on unsupported, oversized, and m
 
     bad_jmp := [regex.Inst(op: regex.OpJmp, x: 99, y: 0, z: 0)]
     var p_bad_jmp := try CompileProg(a, "a", "", false)
-    p_bad_jmp.insts = bad_jmp[..]
+    p_bad_jmp.insts = &bad_jmp
     p_bad_jmp.start = 0
     try AssertRefused(a, &p_bad_jmp, opts, layout.CompileErrorKind.Internal)
 
     bad_set_op := [regex.Inst(op: regex.OpSet, x: 99, y: 0, z: 0)]
     var p_bad_set := try CompileProg(a, "a", "", false)
-    p_bad_set.insts = bad_set_op[..]
+    p_bad_set.insts = &bad_set_op
     p_bad_set.start = 0
     try AssertRefused(a, &p_bad_set, opts, layout.CompileErrorKind.Internal)
 
     bad_reset := [regex.Inst(op: regex.OpReset, x: 2, y: 0, z: 0)]
     var p_bad_reset := try CompileProg(a, "a", "", false)
-    p_bad_reset.insts = bad_reset[..]
+    p_bad_reset.insts = &bad_reset
     p_bad_reset.start = 0
     try AssertRefused(a, &p_bad_reset, opts, layout.CompileErrorKind.Internal)
 
     bad_str := [regex.Inst(op: regex.OpString, x: 100, y: 0, z: 10)]
     var p_bad_str := try CompileProg(a, "a", "", false)
-    p_bad_str.insts = bad_str[..]
+    p_bad_str.insts = &bad_str
     p_bad_str.start = 0
     try AssertRefused(a, &p_bad_str, opts, layout.CompileErrorKind.Internal)
 
     bad_op := [regex.Inst(op: 250, x: 0, y: 0, z: 0)]
     var p_bad_op := try CompileProg(a, "a", "", false)
-    p_bad_op.insts = bad_op[..]
+    p_bad_op.insts = &bad_op
     p_bad_op.start = 0
     try AssertRefused(a, &p_bad_op, opts, layout.CompileErrorKind.Unsupported)
 
     bad_assert := [regex.Inst(op: regex.OpAssert, x: 99, y: 0, z: 0)]
     var p_bad_assert := try CompileProg(a, "a", "", false)
-    p_bad_assert.insts = bad_assert[..]
+    p_bad_assert.insts = &bad_assert
     p_bad_assert.start = 0
     try AssertRefused(a, &p_bad_assert, opts, layout.CompileErrorKind.Unsupported)
 }
@@ -517,7 +517,7 @@ HasU32Le(haystack: []u8, v: u32): bool {
         Trunc[u8](v >> 16),
         Trunc[u8](v >> 24),
     ]
-    return HasRawBytes(haystack, b[..])
+    return HasRawBytes(haystack, &b)
 }
 
 BytesEqualSlice(x: []u8, y: []u8): bool {
@@ -596,31 +596,31 @@ test "rx JR2a: RxCpu negative guards catch ForbiddenCall, DirtyYmm, MissingEndbr
 
     // 1. Direct call (`0xE8 rel32`) -> ForbiddenCall.
     call_rel: [6]u8 = [0xE8, 0, 0, 0, 0, 0xC3]
-    var c1 := try RxCpu.New(a, call_rel[..], b"", AddrInputA, mut bt[..], mut vals[..], mut poll[..])
+    var c1 := try RxCpu.New(a, &call_rel, b"", AddrInputA, mut bt[..], mut vals[..], mut poll[..])
     c1.Run(100)
     Assert(c1.halt == RxHalt.ForbiddenCall)
 
     // 2. Indirect call (`call rax`) -> ForbiddenCall.
     call_ind: [3]u8 = [0xFF, 0xD0, 0xC3]
-    var c2 := try RxCpu.New(a, call_ind[..], b"", AddrInputA, mut bt[..], mut vals[..], mut poll[..])
+    var c2 := try RxCpu.New(a, &call_ind, b"", AddrInputA, mut bt[..], mut vals[..], mut poll[..])
     c2.Run(100)
     Assert(c2.halt == RxHalt.ForbiddenCall)
 
     // 3. 256-bit VEX (`vpbroadcastd ymm0, xmm0`) without vzeroupper before ret -> DirtyYmm.
     dirty_ret: [6]u8 = [0xC4, 0xE2, 0x7D, 0x58, 0xC0, 0xC3]
-    var c3 := try RxCpu.New(a, dirty_ret[..], b"", AddrInputA, mut bt[..], mut vals[..], mut poll[..])
+    var c3 := try RxCpu.New(a, &dirty_ret, b"", AddrInputA, mut bt[..], mut vals[..], mut poll[..])
     c3.Run(100)
     Assert(c3.halt == RxHalt.DirtyYmm)
 
     // 4. 256-bit VEX followed by SSE legacy (`pcmpeqb xmm0, xmm0`) without vzeroupper -> DirtyYmm.
     dirty_sse: [10]u8 = [0xC4, 0xE2, 0x7D, 0x58, 0xC0, 0x66, 0x0F, 0x74, 0xC0, 0xC3]
-    var c4 := try RxCpu.New(a, dirty_sse[..], b"", AddrInputA, mut bt[..], mut vals[..], mut poll[..])
+    var c4 := try RxCpu.New(a, &dirty_sse, b"", AddrInputA, mut bt[..], mut vals[..], mut poll[..])
     c4.Run(100)
     Assert(c4.halt == RxHalt.DirtyYmm)
 
     // 5. Missing endbr64 on entry when `require_ibt == true` -> MissingEndbr.
     no_ibt_entry: [1]u8 = [0xC3]
-    var c5 := try RxCpu.New(a, no_ibt_entry[..], b"", AddrInputA, mut bt[..], mut vals[..], mut poll[..])
+    var c5 := try RxCpu.New(a, &no_ibt_entry, b"", AddrInputA, mut bt[..], mut vals[..], mut poll[..])
     c5.require_ibt = true
     c5.Run(100)
     Assert(c5.halt == RxHalt.MissingEndbr)
@@ -635,20 +635,20 @@ test "rx JR2a: RxCpu negative guards catch ForbiddenCall, DirtyYmm, MissingEndbr
         0xFF, 0xE1,
         0x90, 0xC3,
     ]
-    var c6 := try RxCpu.New(a, no_ibt_jmp[..], b"", AddrInputA, mut bt[..], mut vals[..], mut poll[..])
+    var c6 := try RxCpu.New(a, &no_ibt_jmp, b"", AddrInputA, mut bt[..], mut vals[..], mut poll[..])
     c6.require_ibt = true
     c6.Run(100)
     Assert(c6.halt == RxHalt.MissingEndbr)
 
     // 7. Unaligned `movdqa xmm0, [rsp]` (`rsp` starts `8 mod 16`) -> BadAlign.
     bad_align: [6]u8 = [0x66, 0x0F, 0x6F, 0x04, 0x24, 0xC3]
-    var c7 := try RxCpu.New(a, bad_align[..], b"", AddrInputA, mut bt[..], mut vals[..], mut poll[..])
+    var c7 := try RxCpu.New(a, &bad_align, b"", AddrInputA, mut bt[..], mut vals[..], mut poll[..])
     c7.Run(100)
     Assert(c7.halt == RxHalt.BadAlign)
 
     // 8. Out-of-bounds subject read `mov al, [r12]` with empty subject -> BadMem.
     oob_read: [5]u8 = [0x41, 0x8A, 0x04, 0x24, 0xC3]
-    var c8 := try RxCpu.New(a, oob_read[..], b"", AddrInputA, mut bt[..], mut vals[..], mut poll[..])
+    var c8 := try RxCpu.New(a, &oob_read, b"", AddrInputA, mut bt[..], mut vals[..], mut poll[..])
     c8.r[12] = AddrInputA
     c8.Run(100)
     Assert(c8.halt == RxHalt.BadMem)
@@ -661,15 +661,15 @@ test "rx JR2a: G1 ConvertCaptures OOB start_pos, ValidateProgram edge refusals, 
     // 1. ConvertCaptures with out-of-range `from_pos.byte` and all NoLoc captures does not panic.
     var vals_u64 := [regex.NoLoc, regex.NoLoc]
     var out_caps := [u32(0), u32(0)]
-    try ConvertCaptures(a, b"abc", string.Pos(byte: 99, odd: false), 99, false, vals_u64[..], mut out_caps[..])
+    try ConvertCaptures(a, b"abc", string.Pos(byte: 99, odd: false), 99, false, &vals_u64, mut out_caps)
     Assert(out_caps[0] == regex.NoPos && out_caps[1] == regex.NoPos)
 
     // 2. Unsorted / overlapping Set ranges refuse cleanly with Internal.
     bad_ranges := [regex.Range(lo: 0x200, hi: 0x205), regex.Range(lo: 0x205, hi: 0x210)]
     bad_set := [regex.Set(ascii_lo: 0, ascii_hi: 0, start: 0, len: 2)]
     var p_overlap := try CompileProg(a, "a", "", false)
-    p_overlap.sets = bad_set[..]
-    p_overlap.ranges = bad_ranges[..]
+    p_overlap.sets = &bad_set
+    p_overlap.ranges = &bad_ranges
     try AssertRefused(a, &p_overlap, opts, layout.CompileErrorKind.Internal)
 
     // 3. Oversized bytes buffer (> MaxJitBytes) refuses cleanly with Limit.
@@ -681,15 +681,15 @@ test "rx JR2a: G1 ConvertCaptures OOB start_pos, ValidateProgram edge refusals, 
     // 4. Malformed OpBackref (OOB pool / invalid capture slot) refuses cleanly with Internal.
     bad_br_pool := [regex.Inst(op: regex.OpBackref, x: 5, y: 0, z: 4)]
     var p_bad_br := try CompileProg(a, "a", "", false)
-    p_bad_br.insts = bad_br_pool[..]
+    p_bad_br.insts = &bad_br_pool
     p_bad_br.start = 0
     try AssertRefused(a, &p_bad_br, opts, layout.CompileErrorKind.Internal)
 
     bad_br_slot := [regex.Inst(op: regex.OpBackref, x: 0, y: 1, z: 4), regex.Inst(op: regex.OpMatch, x: 0, y: 0, z: 0)]
     br_pool := [u32(9)]
     var p_bad_slot := try CompileProg(a, "a", "", false)
-    p_bad_slot.insts = bad_br_slot[..]
-    p_bad_slot.pool = br_pool[..]
+    p_bad_slot.insts = &bad_br_slot
+    p_bad_slot.pool = &br_pool
     p_bad_slot.start = 0
     try AssertRefused(a, &p_bad_slot, opts, layout.CompileErrorKind.Internal)
 

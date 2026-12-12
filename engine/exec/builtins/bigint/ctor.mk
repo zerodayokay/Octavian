@@ -82,17 +82,17 @@ AsNBits(env: mut runtime.Env, bits: u64, bi: word.Value, signed: bool): word.Val
             mod := (0 -% m) & top_mask
             if signed && ((mod >> sign_bit_pos) & 1) != 0 {
                 mag: [1]u64 = [m]
-                return NewBigIntWord(env, true, mag[..])
+                return NewBigIntWord(env, true, &mag)
             }
             mag: [1]u64 = [mod]
-            return NewBigIntWord(env, false, mag[..])
+            return NewBigIntWord(env, false, &mag)
         }
         if signed && ((m >> sign_bit_pos) & 1) != 0 {
             neg_mag: [1]u64 = [(0 -% m) & top_mask]
-            return NewBigIntWord(env, true, neg_mag[..])
+            return NewBigIntWord(env, true, &neg_mag)
         }
         mag: [1]u64 = [m]
-        return NewBigIntWord(env, false, mag[..])
+        return NewBigIntWord(env, false, &mag)
     }
     // Use a call-scoped scratch sub-arena so temporary limb buffers are released on return.
     var sc := env.scratch.Sub() else {

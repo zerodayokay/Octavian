@@ -52,8 +52,8 @@ AddTsxErr(out: mut List[ConfCase], name: str, source: str): OutOfMemory!void {
 AppendBuiltinCorpus(a: &Arena, out: mut List[ConfCase]): OutOfMemory!void {
     _ = a
     classic := ts.JsxOptions.Default()
-    auto_jsx := ts.JsxOptions(mode: ts.JsxMode.Automatic, factory: "React.createElement", fragment_factory: "React.Fragment", import_source: "react")
-    custom_jsx := ts.JsxOptions(mode: ts.JsxMode.Classic, factory: "h", fragment_factory: "Frag", import_source: "preact")
+    auto_jsx := ts.JsxOptions(mode: ts.JsxMode.Automatic, factory: "React.createElement", fragment_factory: "React.Fragment", import_source: "react", ssr_template_lowering: false, ssr_template_defs: false)
+    custom_jsx := ts.JsxOptions(mode: ts.JsxMode.Classic, factory: "h", fragment_factory: "Frag", import_source: "preact", ssr_template_lowering: false, ssr_template_defs: false)
 
     // --- 1. TypeScript erasure & type grammar ---
     try AddTsOk(out, "ts/erasure-bindings", "let x: number = 1;\nconst y: readonly string[] = ['a'];\nvar d!: Map<string, number>;")

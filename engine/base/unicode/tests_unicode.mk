@@ -81,8 +81,8 @@ test "unicode layer and version pin" {
 }
 
 test "ID_Start and ID_Continue boundaries include ZWNJ and ZWJ" {
-    Assert(CheckRangeBoundaries(IdStartRanges[..], IsIdStart))
-    Assert(CheckRangeBoundaries(IdContinueRanges[..], IsIdContinue))
+    Assert(CheckRangeBoundaries(&IdStartRanges, IsIdStart))
+    Assert(CheckRangeBoundaries(&IdContinueRanges, IsIdContinue))
 
     // ECMA-262 12.7: ZWNJ (U+200C) and ZWJ (U+200D) are in ID_Continue, not ID_Start.
     Assert(!IsIdStart(0x200C))
@@ -103,41 +103,41 @@ test "ID_Start and ID_Continue boundaries include ZWNJ and ZWJ" {
 }
 
 test "CCC tables test every range boundary" {
-    Assert(CheckRangeBoundaries(CccNonZeroRanges[..], fn(cp: u32): bool {
+    Assert(CheckRangeBoundaries(&CccNonZeroRanges, fn(cp: u32): bool {
         return !IsCombiningZero(cp)
     }))
-    Assert(CheckRangeBoundaries(Ccc230Ranges[..], IsCombiningAbove))
+    Assert(CheckRangeBoundaries(&Ccc230Ranges, IsCombiningAbove))
 }
 
 test "General_Category, Script, Script_Extensions, Binary, and Basic_Emoji test every range boundary" {
-    Assert(CheckPooledRangeBoundaries(GcRangeStarts[..], GcRangeLens[..], GcRangePool[..], InGeneralCategory))
-    Assert(CheckPooledRangeBoundaries(ScriptRangeStarts[..], ScriptRangeLens[..], ScriptRangePool[..], InScript))
-    Assert(CheckPooledRangeBoundaries(ScxRangeStarts[..], ScxRangeLens[..], ScxRangePool[..], InScriptExtension))
-    Assert(CheckPooledRangeBoundaries(BinPropRangeStarts[..], BinPropRangeLens[..], BinPropRangePool[..], HasBinaryProperty))
-    Assert(CheckRangeBoundaries(BasicEmojiRanges[..], fn(cp: u32): bool {
-        return HasStringProperty(0, [cp][..])
+    Assert(CheckPooledRangeBoundaries(&GcRangeStarts, &GcRangeLens, &GcRangePool, InGeneralCategory))
+    Assert(CheckPooledRangeBoundaries(&ScriptRangeStarts, &ScriptRangeLens, &ScriptRangePool, InScript))
+    Assert(CheckPooledRangeBoundaries(&ScxRangeStarts, &ScxRangeLens, &ScxRangePool, InScriptExtension))
+    Assert(CheckPooledRangeBoundaries(&BinPropRangeStarts, &BinPropRangeLens, &BinPropRangePool, HasBinaryProperty))
+    Assert(CheckRangeBoundaries(&BasicEmojiRanges, fn(cp: u32): bool {
+        return HasStringProperty(0, &[cp])
     }))
 }
 
 test "case mapping and folding key tables lookup every entry and neighboring gaps" {
     for i in 0..LowerMapKeys.Len() {
         cp := LowerMapKeys[i]
-        Assert(LookupPackedMap(LowerMapKeys[..], LowerMapVals[..], cp) == LowerMapVals[i])
+        Assert(LookupPackedMap(&LowerMapKeys, &LowerMapVals, cp) == LowerMapVals[i])
         if cp > 0 && (i == 0 || LowerMapKeys[i - 1] < cp - 1) {
-            Assert(LookupPackedMap(LowerMapKeys[..], LowerMapVals[..], cp - 1) == 0)
+            Assert(LookupPackedMap(&LowerMapKeys, &LowerMapVals, cp - 1) == 0)
         }
         if i + 1 == LowerMapKeys.Len() || LowerMapKeys[i + 1] > cp + 1 {
-            Assert(LookupPackedMap(LowerMapKeys[..], LowerMapVals[..], cp + 1) == 0)
+            Assert(LookupPackedMap(&LowerMapKeys, &LowerMapVals, cp + 1) == 0)
         }
     }
     for i in 0..UpperMapKeys.Len() {
         cp := UpperMapKeys[i]
-        Assert(LookupPackedMap(UpperMapKeys[..], UpperMapVals[..], cp) == UpperMapVals[i])
+        Assert(LookupPackedMap(&UpperMapKeys, &UpperMapVals, cp) == UpperMapVals[i])
         if cp > 0 && (i == 0 || UpperMapKeys[i - 1] < cp - 1) {
-            Assert(LookupPackedMap(UpperMapKeys[..], UpperMapVals[..], cp - 1) == 0)
+            Assert(LookupPackedMap(&UpperMapKeys, &UpperMapVals, cp - 1) == 0)
         }
         if i + 1 == UpperMapKeys.Len() || UpperMapKeys[i + 1] > cp + 1 {
-            Assert(LookupPackedMap(UpperMapKeys[..], UpperMapVals[..], cp + 1) == 0)
+            Assert(LookupPackedMap(&UpperMapKeys, &UpperMapVals, cp + 1) == 0)
         }
     }
     for i in 0..SimpleUpperKeys.Len() {
@@ -249,13 +249,13 @@ test "RegExp Unicode property aliases and properties of strings" {
     p_be := LookupLoneProperty("Basic_Emoji").Must()
     Assert(IsStringProperty(p_be))
     Assert(HasPropertyCodePoint(p_be, 0x231A))
-    Assert(HasStringProperty(p_be.id, [u32(0x00A9), u32(0xFE0F)][..]))
+    Assert(HasStringProperty(p_be.id, &[u32(0x00A9), u32(0xFE0F)]))
     p_keycap := LookupLoneProperty("Emoji_Keycap_Sequence").Must()
-    Assert(HasStringProperty(p_keycap.id, [u32(0x0023), u32(0xFE0F), u32(0x20E3)][..]))
+    Assert(HasStringProperty(p_keycap.id, &[u32(0x0023), u32(0xFE0F), u32(0x20E3)]))
     p_rgi := LookupLoneProperty("RGI_Emoji").Must()
-    Assert(HasStringProperty(p_rgi.id, [u32(0x00A9), u32(0xFE0F)][..]))
-    Assert(HasStringProperty(p_rgi.id, [u32(0x0023), u32(0xFE0F), u32(0x20E3)][..]))
-    Assert(HasStringProperty(p_rgi.id, [u32(0x1F1FA), u32(0x1F1F8)][..])) // US flag
+    Assert(HasStringProperty(p_rgi.id, &[u32(0x00A9), u32(0xFE0F)]))
+    Assert(HasStringProperty(p_rgi.id, &[u32(0x0023), u32(0xFE0F), u32(0x20E3)]))
+    Assert(HasStringProperty(p_rgi.id, &[u32(0x1F1FA), u32(0x1F1F8)])) // US flag
     Assert(StringPropertySeqCount(p_rgi.id) > 2000)
     Assert(StringPropertySeqAt(p_rgi.id, 0).Len() >= 2)
 }

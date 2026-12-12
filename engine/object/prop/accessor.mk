@@ -17,11 +17,11 @@ import oct_platform.vm
 /// An accessor pair's size (PR2): word 0, the getter, the setter.
 export const AccessorPairBytes: u64 = 24
 
-/// The getter's word in a pair (no word 1).
-const OffGetter: u64 = 8
+/// The getter's word in a pair (no word 1: O9).
+export const OffGetter: u64 = 8
 
 /// The setter's word in a pair.
-const OffSetter: u64 = 16
+export const OffSetter: u64 = 16
 
 /// A new accessor pair of `getter` and `setter` (each a function object or `undefined`), as the word an accessor's
 /// slot holds. Allocates, so a safepoint.

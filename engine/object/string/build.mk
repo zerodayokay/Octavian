@@ -1,5 +1,7 @@
 import std.build
 import tuning
+import std.simd
+import oct_heap.trusted
 
 /// Where a string's bytes lie once it is flat: a flat cell (a slice's parent for a slice), the cell's size, the
 /// offset of the first byte and the byte length.
@@ -128,6 +130,29 @@ PackLeU64Tail(b: []u8, from: int, len: int): u64 {
     return w
 }
 
+/// Makes a private flat string of host bytes `b` that must be valid UTF-8: an all-ASCII run takes one
+/// SIMD test and the trusted ASCII store; otherwise one strict UTF-8 validation (surrogate forms refused) and one
+/// UTF-16 length count replace `NewFlat`'s WTF-8 validation plus summary. `InvalidWtf8` when `b` is not valid UTF-8
+/// (T9), `StringTooLong` past the limit before anything is allocated (T10).
+export StrHeap.NewFlatUtf8(mut self, b: []u8): StrError!u32 {
+    if simd.IsAscii(b) {
+        return try self.NewFlatTrustedAscii(b)
+    }
+    if !simd.ValidUtf8(b) {
+        fail InvalidWtf8
+    }
+    units := Cast[u64](simd.Utf16LenBytes(b))
+    if units > tuning.StringMaxUnits {
+        fail StringTooLong
+    }
+    n := Cast[u64](b.Len())
+    idx := try self.AllocFlat(n, units, FlagUtf8)
+    cl := self.Cells()
+    cl.WriteBytes(idx, FlatCellSize(n), OffData, b)
+    cl.CheckCreated(idx)
+    return idx
+}
+
 /// Makes a private flat string of pure ASCII bytes `b` (all bytes < 0x80), skipping redundant `Valid` and `Summarize`
 /// passes while enforcing T10's length limit and asserting T9 in non-Release builds.
 export StrHeap.NewFlatTrustedAscii(mut self, b: []u8): StrError!u32 {
@@ -184,8 +209,8 @@ export StrHeap.NewFlatTrustedAscii(mut self, b: []u8): StrError!u32 {
     // Fallback for non-open-nursery / spilled cells (<= 8 bytes, fixed 32-byte cell): 24-byte stack pack, 1 HV4 check.
     if blen <= 8 {
         var pack: [24]u8 = [0; 24]
-        WriteLeU32(mut pack[..], 0, n32)
-        WriteLeU32(mut pack[..], 8, n32)
+        WriteLeU32(mut pack, 0, n32)
+        WriteLeU32(mut pack, 8, n32)
         for i in 0..blen {
             pack[16 + i] = b[i]
         }
@@ -197,8 +222,8 @@ export StrHeap.NewFlatTrustedAscii(mut self, b: []u8): StrError!u32 {
     // checked `CellWriteBytes` call (1 HV4 check instead of 6).
     if blen <= 40 {
         var pack: [56]u8 = [0; 56]
-        WriteLeU32(mut pack[..], 0, n32)
-        WriteLeU32(mut pack[..], 8, n32)
+        WriteLeU32(mut pack, 0, n32)
+        WriteLeU32(mut pack, 8, n32)
         if blen > 0 {
             (mut pack[16..16 + blen]).CopyFrom(b)
         }
@@ -208,13 +233,78 @@ export StrHeap.NewFlatTrustedAscii(mut self, b: []u8): StrError!u32 {
         return idx
     }
     var hdr: [16]u8 = [0; 16]
-    WriteLeU32(mut hdr[..], 0, n32)
-    WriteLeU32(mut hdr[..], 8, n32)
+    WriteLeU32(mut hdr, 0, n32)
+    WriteLeU32(mut hdr, 8, n32)
     _ = cl.bt.CellWriteBytes(cl.c, idx, size, 8, hdr[0..16])
     if (n & 7) != 0 {
         cl.ZeroTail(idx, size)
     }
     cl.WriteBytes(idx, size, OffData, b)
+    cl.CheckCreated(idx)
+    return idx
+}
+
+/// The most bytes `NewFlatAsciiWords` takes: two packed words.
+export const AsciiWordsMaxBytes: int = 16
+const AsciiWordBytes: int = 8
+/// The high bit of every byte of a word: set in some byte when the word holds a non-ASCII byte.
+const AsciiHighBits: u64 = 0x8080_8080_8080_8080
+/// The flat cell of more than 8 bytes and at most `AsciiWordsMaxBytes`: two data words.
+const AsciiWordsTwoCellBytes: u64 = 40
+const BitsPerByte: u64 = 8
+/// The first byte the spill path's one checked write covers: word 1, after word 0 (`OffUnits`).
+const PackFrom: u64 = OffUnits
+/// The spill path's buffer: words 1 to 4 of the larger cell.
+const PackBytes: int = 32
+
+// True when `w` holds no byte past its first `n` (0 <= n <= 8).
+ZeroPast(w: u64, n: int): bool {
+    if n >= AsciiWordBytes {
+        return true
+    }
+    return (w >> (Cast[u64](n) * BitsPerByte)) == 0
+}
+
+/// Makes a private flat string of the `n` ASCII bytes packed little-endian in `lo` (bytes 0..8) and `hi` (bytes 8..16),
+/// `1 <= n <= AsciiWordsMaxBytes`, every byte past `n` zero (a formatted integer's digits,
+/// `oct_base.num.DecimalWords`, stored as words with no byte buffer). T9 and the zero padding are the caller's
+/// guarantee, asserted in non-Release builds; T10 cannot fail at 16 bytes. `StringTooLong` when `n` is out of range.
+export StrHeap.NewFlatAsciiWords(mut self, lo: u64, hi: u64, n: int): StrError!u32 {
+    if n < 1 || n > AsciiWordsMaxBytes {
+        fail StringTooLong
+    }
+    two := n > AsciiWordBytes
+    if build.Profile != build.ProfileKind.Release {
+        // INVARIANT T9: the caller passes ASCII bytes with zero padding past `n`.
+        Assert(((lo | hi) & AsciiHighBits) == 0 && ZeroPast(lo, n) && (if two { ZeroPast(hi, n - AsciiWordBytes) } else { hi == 0 }))
+    }
+    n32 := Trunc[u32](n)
+    size := if two { AsciiWordsTwoCellBytes } else { FixedCellBytes }
+    placed := try self.AllocPrivate(size, FormFlat, FlagAscii | FlagUtf8, 0)
+    idx := placed.idx
+    open := self.nursery.OpenBlock()
+    if !placed.old && open != 0 && idx / trusted.GranulesPerBlock == open {
+        bounds := self.nursery.OpenBounds(&*self.agent_cx)
+        c := self.c
+        if c.InitWord1(bounds, idx, size, n32, 0) &&
+            c.InitValueSlot(bounds, idx, size, OffByteLen, u64(n32)) &&
+            c.InitValueSlot(bounds, idx, size, OffData, lo) &&
+            (!two || c.InitValueSlot(bounds, idx, size, OffData +% u64(AsciiWordBytes), hi)) {
+            self.Cells().CheckCreated(idx)
+            return idx
+        }
+    }
+    // A spilled or old cell: words 1 to the last in one checked write (one HV4 check).
+    var pack: [PackBytes]u8 = [0; PackBytes]
+    WriteLeU32(mut pack, Cast[int](OffUnits - PackFrom), n32)
+    WriteLeU32(mut pack, Cast[int](OffByteLen - PackFrom), n32)
+    data := Cast[int](OffData - PackFrom)
+    for i in 0..AsciiWordBytes {
+        pack[data + i] = Trunc[u8](lo >> (Cast[u64](i) * BitsPerByte))
+        pack[data + AsciiWordBytes + i] = Trunc[u8](hi >> (Cast[u64](i) * BitsPerByte))
+    }
+    cl := self.Cells()
+    _ = cl.bt.CellWriteBytes(cl.c, idx, size, PackFrom, pack[0..Cast[int](size -% PackFrom)])
     cl.CheckCreated(idx)
     return idx
 }

@@ -65,7 +65,7 @@ Mapped(env: mut runtime.Env, fp: u64): word.Value {
         return word.Exc
     }
     cells := [c]
-    return runtime.CreateArgumentsObject(env, fp, true, cells[..])
+    return runtime.CreateArgumentsObject(env, fp, true, &cells)
 }
 
 /// `o.name = v` through the generic define.
@@ -113,50 +113,50 @@ DescriptorBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     }
     // defineProperty with { value: 5, enumerable: true }: writable and configurable default to false.
     ck.That(Put(env, attrs, "value", word.BoxInt32(5)) && Put(env, attrs, "enumerable", word.True))
-    ck.That(Static(env, NDefineProperty, [o, x, attrs][..]) == o)
-    d := Static(env, NGetOwnPropertyDescriptor, [o, x][..])
+    ck.That(Static(env, NDefineProperty, &[o, x, attrs]) == o)
+    d := Static(env, NGetOwnPropertyDescriptor, &[o, x])
     ck.That(GetOf(env, d, "value") == word.BoxInt32(5) && GetOf(env, d, "writable") == word.False)
     ck.That(GetOf(env, d, "enumerable") == word.True && GetOf(env, d, "configurable") == word.False)
-    ck.That(GetOf(env, d, "get") == word.Undefined && word.IsUndefined(Static(env, NGetOwnPropertyDescriptor, [o, word.BoxInt32(9)][..])))
+    ck.That(GetOf(env, d, "get") == word.Undefined && word.IsUndefined(Static(env, NGetOwnPropertyDescriptor, &[o, word.BoxInt32(9)])))
     // Redefining a non-configurable property's value throws; so does a descriptor with both a getter and a value.
     ck.That(Put(env, attrs, "value", word.BoxInt32(6)))
-    ck.That(ThrewOf(env, Static(env, NDefineProperty, [o, x, attrs][..]), realm.IntrinsicId.TypeErrorProto))
+    ck.That(ThrewOf(env, Static(env, NDefineProperty, &[o, x, attrs]), realm.IntrinsicId.TypeErrorProto))
     getter := NativeFunction(env, 1, false) else {
         ck.That(false)
         return
     }
     ck.That(Put(env, attrs, "get", getter))
-    ck.That(ThrewOf(env, Static(env, NDefineProperty, [o, word.BoxInt32(0), attrs][..]), realm.IntrinsicId.TypeErrorProto))
+    ck.That(ThrewOf(env, Static(env, NDefineProperty, &[o, word.BoxInt32(0), attrs]), realm.IntrinsicId.TypeErrorProto))
     // A getter that is not callable, and a primitive target, throw.
     acc := NewObj(env) else {
         ck.That(false)
         return
     }
-    ck.That(Put(env, acc, "get", word.BoxInt32(1)) && ThrewOf(env, Static(env, NDefineProperty, [o, word.BoxInt32(1), acc][..]), realm.IntrinsicId.TypeErrorProto))
-    ck.That(ThrewOf(env, Static(env, NDefineProperty, [word.BoxInt32(1), x, attrs][..]), realm.IntrinsicId.TypeErrorProto))
+    ck.That(Put(env, acc, "get", word.BoxInt32(1)) && ThrewOf(env, Static(env, NDefineProperty, &[o, word.BoxInt32(1), acc]), realm.IntrinsicId.TypeErrorProto))
+    ck.That(ThrewOf(env, Static(env, NDefineProperty, &[word.BoxInt32(1), x, attrs]), realm.IntrinsicId.TypeErrorProto))
     // An accessor: its descriptor object has get and set, and a read calls the getter.
     ck.That(Put(env, acc, "get", getter) && Put(env, acc, "configurable", word.True))
     y := Str(env, "y") else {
         ck.That(false)
         return
     }
-    ck.That(Static(env, NDefineProperty, [o, y, acc][..]) == o && GetOf(env, o, "y") == word.BoxInt32(7))
-    dy := Static(env, NGetOwnPropertyDescriptor, [o, y][..])
+    ck.That(Static(env, NDefineProperty, &[o, y, acc]) == o && GetOf(env, o, "y") == word.BoxInt32(7))
+    dy := Static(env, NGetOwnPropertyDescriptor, &[o, y])
     ck.That(GetOf(env, dy, "get") == getter && GetOf(env, dy, "set") == word.Undefined && word.IsUndefined(GetOf(env, dy, "value")))
     // __lookupGetter__ finds it through a child; __defineGetter__ defines an enumerable, configurable one.
-    child := Static(env, NCreate, [o, word.Undefined][..])
-    ck.That(CallNative(env, NLookupGetter, child, [y][..]) == getter && CallNative(env, NLookupSetter, child, [y][..]) == word.Undefined)
+    child := Static(env, NCreate, &[o, word.Undefined])
+    ck.That(CallNative(env, NLookupGetter, child, &[y]) == getter && CallNative(env, NLookupSetter, child, &[y]) == word.Undefined)
     z := Str(env, "z") else {
         ck.That(false)
         return
     }
-    ck.That(CallNative(env, NDefineGetter, child, [z, getter][..]) == word.Undefined && GetOf(env, child, "z") == word.BoxInt32(7))
-    ck.That(CallNative(env, NPropertyIsEnumerable, child, [z][..]) == word.True && CallNative(env, NPropertyIsEnumerable, child, [y][..]) == word.False)
-    ck.That(ThrewOf(env, CallNative(env, NDefineSetter, child, [z, word.BoxInt32(3)][..]), realm.IntrinsicId.TypeErrorProto))
+    ck.That(CallNative(env, NDefineGetter, child, &[z, getter]) == word.Undefined && GetOf(env, child, "z") == word.BoxInt32(7))
+    ck.That(CallNative(env, NPropertyIsEnumerable, child, &[z]) == word.True && CallNative(env, NPropertyIsEnumerable, child, &[y]) == word.False)
+    ck.That(ThrewOf(env, CallNative(env, NDefineSetter, child, &[z, word.BoxInt32(3)]), realm.IntrinsicId.TypeErrorProto))
 }
 
 test "L1-71 Object.defineProperty, getOwnPropertyDescriptor and the legacy accessors (ECMA-262 6.2.6, 20.1.2.4, 20.1.3.9)" (sys: &System) {
-    Assert(try WithEnv(sys, Natives[..], DescriptorBody))
+    Assert(try WithEnv(sys, &Natives, DescriptorBody))
 }
 
 KeysBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
@@ -176,30 +176,30 @@ KeysBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
         ck.That(false)
         return
     }
-    ck.That(Put(env, hidden, "value", word.Null) && Static(env, NDefineProperty, [o, h, hidden][..]) == o)
-    ck.That(StrsAre(env, Static(env, NKeys, [o][..]), ["0", "2", "b", "a"][..]))
-    ck.That(StrsAre(env, Static(env, NGetOwnPropertyNames, [o][..]), ["0", "2", "b", "a", "h"][..]))
-    vals := Static(env, NValues, [o][..])
+    ck.That(Put(env, hidden, "value", word.Null) && Static(env, NDefineProperty, &[o, h, hidden]) == o)
+    ck.That(StrsAre(env, Static(env, NKeys, &[o]), &["0", "2", "b", "a"]))
+    ck.That(StrsAre(env, Static(env, NGetOwnPropertyNames, &[o]), &["0", "2", "b", "a", "h"]))
+    vals := Static(env, NValues, &[o])
     ck.That(runtime.GenericGetKeyed(env, vals, word.BoxInt32(0)) == word.BoxInt32(4) && runtime.GenericGetKeyed(env, vals, word.BoxInt32(3)) == word.BoxInt32(2))
-    ents := Static(env, NEntries, [o][..])
+    ents := Static(env, NEntries, &[o])
     e2 := runtime.GenericGetKeyed(env, ents, word.BoxInt32(2))
     ck.That(IsStr(env, runtime.GenericGetKeyed(env, e2, word.BoxInt32(0)), "b") && runtime.GenericGetKeyed(env, e2, word.BoxInt32(1)) == word.BoxInt32(1))
-    ck.That(runtime.GenericGetNamed(env, Static(env, NGetOwnPropertySymbols, [o][..]), env.names.length) == word.BoxInt32(0))
+    ck.That(runtime.GenericGetNamed(env, Static(env, NGetOwnPropertySymbols, &[o]), env.names.length) == word.BoxInt32(0))
     // Object.keys of a primitive String: its indexes; of null, a TypeError.
     s := Str(env, "hi") else {
         ck.That(false)
         return
     }
-    ck.That(StrsAre(env, Static(env, NKeys, [s][..]), ["0", "1"][..]))
-    ck.That(ThrewOf(env, Static(env, NKeys, [word.Null][..]), realm.IntrinsicId.TypeErrorProto))
+    ck.That(StrsAre(env, Static(env, NKeys, &[s]), &["0", "1"]))
+    ck.That(ThrewOf(env, Static(env, NKeys, &[word.Null]), realm.IntrinsicId.TypeErrorProto))
     // assign copies the enumerable own properties, skipping null sources; getOwnPropertyDescriptors has every key.
     t := NewObj(env) else {
         ck.That(false)
         return
     }
-    ck.That(Static(env, NAssign, [t, word.Null, o][..]) == t && GetOf(env, t, "a") == word.BoxInt32(2))
+    ck.That(Static(env, NAssign, &[t, word.Null, o]) == t && GetOf(env, t, "a") == word.BoxInt32(2))
     ck.That(word.IsUndefined(GetOf(env, t, "h")) && runtime.GenericGetKeyed(env, t, word.BoxInt32(2)) == word.BoxInt32(3))
-    ds := Static(env, NGetOwnPropertyDescriptors, [o][..])
+    ds := Static(env, NGetOwnPropertyDescriptors, &[o])
     ck.That(GetOf(env, GetOf(env, ds, "h"), "enumerable") == word.False && GetOf(env, GetOf(env, ds, "b"), "value") == word.BoxInt32(1))
     // defineProperties reads every descriptor first; create(proto, props) defines them on the new object.
     props := NewObj(env) else {
@@ -207,14 +207,14 @@ KeysBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
         return
     }
     ck.That(Put(env, props, "q", hidden))
-    c := Static(env, NCreate, [word.Null, props][..])
+    c := Static(env, NCreate, &[word.Null, props])
     ck.That(word.IsObject(c) && runtime.GetPrototypeOf(env, word.RefIndex(c)) == word.Null && GetOf(env, c, "q") == word.Null)
-    ck.That(ThrewOf(env, Static(env, NCreate, [word.BoxInt32(1), word.Undefined][..]), realm.IntrinsicId.TypeErrorProto))
-    ck.That(ThrewOf(env, Static(env, NDefineProperties, [c, word.Undefined][..]), realm.IntrinsicId.TypeErrorProto))
+    ck.That(ThrewOf(env, Static(env, NCreate, &[word.BoxInt32(1), word.Undefined]), realm.IntrinsicId.TypeErrorProto))
+    ck.That(ThrewOf(env, Static(env, NDefineProperties, &[c, word.Undefined]), realm.IntrinsicId.TypeErrorProto))
 }
 
 test "L1-71 Object.keys, values, entries, getOwnPropertyNames/Symbols/Descriptors, assign, create, defineProperties (ECMA-262 20.1.2)" (sys: &System) {
-    Assert(try WithEnv(sys, Natives[..], KeysBody))
+    Assert(try WithEnv(sys, &Natives, KeysBody))
 }
 
 IntegrityBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
@@ -223,9 +223,9 @@ IntegrityBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
         return
     }
     ck.That(Put(env, o, "p", word.BoxInt32(1)))
-    ck.That(Static(env, NIsFrozen, [o][..]) == word.False && IsExtensible(env, o) == word.True)
-    ck.That(Static(env, NSeal, [o][..]) == o && Static(env, NIsSealed, [o][..]) == word.True && Static(env, NIsFrozen, [o][..]) == word.False)
-    ck.That(Static(env, NFreeze, [o][..]) == o && Static(env, NIsFrozen, [o][..]) == word.True && IsExtensible(env, o) == word.False)
+    ck.That(Static(env, NIsFrozen, &[o]) == word.False && IsExtensible(env, o) == word.True)
+    ck.That(Static(env, NSeal, &[o]) == o && Static(env, NIsSealed, &[o]) == word.True && Static(env, NIsFrozen, &[o]) == word.False)
+    ck.That(Static(env, NFreeze, &[o]) == o && Static(env, NIsFrozen, &[o]) == word.True && IsExtensible(env, o) == word.False)
     p := Str(env, "p") else {
         ck.That(false)
         return
@@ -244,25 +244,25 @@ IntegrityBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
         ck.That(false)
         return
     }
-    ck.That(Put(env, fixed, "value", word.True) && Static(env, NDefineProperty, [m, p, fixed][..]) == m)
-    ck.That(Static(env, NIsFrozen, [m][..]) == word.False && Static(env, NPreventExtensions, [m][..]) == m)
-    ck.That(Static(env, NIsFrozen, [m][..]) == word.True && Static(env, NIsSealed, [m][..]) == word.True)
+    ck.That(Put(env, fixed, "value", word.True) && Static(env, NDefineProperty, &[m, p, fixed]) == m)
+    ck.That(Static(env, NIsFrozen, &[m]) == word.False && Static(env, NPreventExtensions, &[m]) == m)
+    ck.That(Static(env, NIsFrozen, &[m]) == word.True && Static(env, NIsSealed, &[m]) == word.True)
     // Primitives: freeze returns them, isFrozen is true, isExtensible false.
-    ck.That(Static(env, NFreeze, [word.BoxInt32(3)][..]) == word.BoxInt32(3) && Static(env, NIsFrozen, [word.True][..]) == word.True && IsExtensible(env, word.True) == word.False)
+    ck.That(Static(env, NFreeze, &[word.BoxInt32(3)]) == word.BoxInt32(3) && Static(env, NIsFrozen, &[word.True]) == word.True && IsExtensible(env, word.True) == word.False)
     // A frozen mapped arguments object no longer follows its parameter's cell.
     ma := NativeFunction(env, 3, false) else {
         ck.That(false)
         return
     }
-    args := runtime.Call(env, ma, word.Undefined, [word.BoxInt32(1)][..])
+    args := runtime.Call(env, ma, word.Undefined, &[word.BoxInt32(1)])
     ck.That(runtime.GenericGetKeyed(env, args, word.BoxInt32(0)) == word.BoxInt32(77))
-    ck.That(Static(env, NFreeze, [args][..]) == args && runtime.GenericGetKeyed(env, args, word.BoxInt32(0)) == word.BoxInt32(77))
+    ck.That(Static(env, NFreeze, &[args]) == args && runtime.GenericGetKeyed(env, args, word.BoxInt32(0)) == word.BoxInt32(77))
     var h := runtime.HeapOf(mut *env.s)
     ck.That(exotic.MappedCell(&h, word.RefIndex(args), 0) == 0)
 }
 
 test "L1-71 Object.freeze, seal, preventExtensions and their tests, mapped arguments unmapped by a freeze (ECMA-262 7.3.15, 7.3.16)" (sys: &System) {
-    Assert(try WithEnv(sys, Natives[..], IntegrityBody))
+    Assert(try WithEnv(sys, &Natives, IntegrityBody))
 }
 
 ProtoBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
@@ -273,15 +273,15 @@ ProtoBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
         return
     }
     // getPrototypeOf, setPrototypeOf, __proto__, isPrototypeOf.
-    ck.That(GetPrototypeOf(env, o) == op && ProtoGetter(env, o) == op && CallNative(env, NIsPrototypeOf, op, [o][..]) == word.True)
+    ck.That(GetPrototypeOf(env, o) == op && ProtoGetter(env, o) == op && CallNative(env, NIsPrototypeOf, op, &[o]) == word.True)
     n := OrdinaryObjectCreate(env, word.Null)
-    ck.That(Static(env, NSetPrototypeOf, [o, n][..]) == o && GetPrototypeOf(env, o) == n && CallNative(env, NIsPrototypeOf, op, [o][..]) == word.False)
-    ck.That(CallNative(env, NProtoSetter, o, [op][..]) == word.Undefined && GetPrototypeOf(env, o) == op)
-    ck.That(ThrewOf(env, Static(env, NSetPrototypeOf, [o, word.BoxInt32(1)][..]), realm.IntrinsicId.TypeErrorProto))
-    ck.That(ThrewOf(env, Static(env, NSetPrototypeOf, [word.Undefined, n][..]), realm.IntrinsicId.TypeErrorProto) && Static(env, NSetPrototypeOf, [word.True, n][..]) == word.True)
+    ck.That(Static(env, NSetPrototypeOf, &[o, n]) == o && GetPrototypeOf(env, o) == n && CallNative(env, NIsPrototypeOf, op, &[o]) == word.False)
+    ck.That(CallNative(env, NProtoSetter, o, &[op]) == word.Undefined && GetPrototypeOf(env, o) == op)
+    ck.That(ThrewOf(env, Static(env, NSetPrototypeOf, &[o, word.BoxInt32(1)]), realm.IntrinsicId.TypeErrorProto))
+    ck.That(ThrewOf(env, Static(env, NSetPrototypeOf, &[word.Undefined, n]), realm.IntrinsicId.TypeErrorProto) && Static(env, NSetPrototypeOf, &[word.True, n]) == word.True)
     // A cycle is refused with a TypeError.
-    ck.That(ThrewOf(env, Static(env, NSetPrototypeOf, [n, o][..]), realm.IntrinsicId.TypeErrorProto) == false)
-    ck.That(ThrewOf(env, Static(env, NSetPrototypeOf, [o, n][..]), realm.IntrinsicId.TypeErrorProto))
+    ck.That(ThrewOf(env, Static(env, NSetPrototypeOf, &[n, o]), realm.IntrinsicId.TypeErrorProto) == false)
+    ck.That(ThrewOf(env, Static(env, NSetPrototypeOf, &[o, n]), realm.IntrinsicId.TypeErrorProto))
     // Object.is and hasOwn.
     nan := word.Box(0.0 / 0.0)
     ck.That(Is(env, nan, nan) == word.True && Is(env, word.BoxInt32(0), word.Box(-0.0)) == word.False)
@@ -293,31 +293,31 @@ ProtoBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
         ck.That(false)
         return
     }
-    ck.That(Is(env, s1, s2) == word.True && Static(env, NHasOwn, [s1, word.BoxInt32(3)][..]) == word.True && Static(env, NHasOwn, [s1, word.BoxInt32(4)][..]) == word.False)
-    ck.That(CallNative(env, NHasOwnProperty, o, [s1][..]) == word.False && ThrewOf(env, Static(env, NHasOwn, [word.Null, s1][..]), realm.IntrinsicId.TypeErrorProto))
+    ck.That(Is(env, s1, s2) == word.True && Static(env, NHasOwn, &[s1, word.BoxInt32(3)]) == word.True && Static(env, NHasOwn, &[s1, word.BoxInt32(4)]) == word.False)
+    ck.That(CallNative(env, NHasOwnProperty, o, &[s1]) == word.False && ThrewOf(env, Static(env, NHasOwn, &[word.Null, s1]), realm.IntrinsicId.TypeErrorProto))
     // Object.prototype.toString's builtinTag, through Call.
-    arr := CreateArrayFromList(env, NoValues[..])
-    ck.That(IsStr(env, CallNative(env, 4, arr, NoValues[..]), "[object Array]") && IsStr(env, CallNative(env, 4, word.Null, NoValues[..]), "[object Null]"))
-    ck.That(IsStr(env, CallNative(env, 4, word.BoxInt32(1), NoValues[..]), "[object Number]") && IsStr(env, CallNative(env, 4, o, NoValues[..]), "[object Object]"))
+    arr := CreateArrayFromList(env, &NoValues)
+    ck.That(IsStr(env, CallNative(env, 4, arr, &NoValues), "[object Array]") && IsStr(env, CallNative(env, 4, word.Null, &NoValues), "[object Null]"))
+    ck.That(IsStr(env, CallNative(env, 4, word.BoxInt32(1), &NoValues), "[object Number]") && IsStr(env, CallNative(env, 4, o, &NoValues), "[object Object]"))
     // The Object constructor: a new object for undefined, a wrapper for a primitive, the object itself for an object.
-    made := CallNative(env, 0, word.Undefined, NoValues[..])
-    ck.That(word.IsObject(made) && GetPrototypeOf(env, made) == op && CallNative(env, 0, word.Undefined, [o][..]) == o)
-    ck.That(IsStr(env, ObjectToString(env, CallNative(env, 0, word.Undefined, [s1][..])), "[object String]"))
+    made := CallNative(env, 0, word.Undefined, &NoValues)
+    ck.That(word.IsObject(made) && GetPrototypeOf(env, made) == op && CallNative(env, 0, word.Undefined, &[o]) == o)
+    ck.That(IsStr(env, ObjectToString(env, CallNative(env, 0, word.Undefined, &[s1])), "[object String]"))
     // fromEntries and groupBy over Arrays.
-    e1 := CreateArrayFromList(env, [s1, word.BoxInt32(1)][..])
-    fe := Static(env, NFromEntries, [CreateArrayFromList(env, [e1][..])][..])
-    ck.That(GetOf(env, fe, "same") == word.BoxInt32(1) && ThrewOf(env, Static(env, NFromEntries, [CreateArrayFromList(env, [word.BoxInt32(1)][..])][..]), realm.IntrinsicId.TypeErrorProto))
+    e1 := CreateArrayFromList(env, &[s1, word.BoxInt32(1)])
+    fe := Static(env, NFromEntries, &[CreateArrayFromList(env, &[e1])])
+    ck.That(GetOf(env, fe, "same") == word.BoxInt32(1) && ThrewOf(env, Static(env, NFromEntries, &[CreateArrayFromList(env, &[word.BoxInt32(1)])]), realm.IntrinsicId.TypeErrorProto))
     parity := NativeFunction(env, 2, false) else {
         ck.That(false)
         return
     }
-    items := CreateArrayFromList(env, [word.BoxInt32(1), word.BoxInt32(2), word.BoxInt32(3)][..])
-    g := Static(env, NGroupBy, [items, parity][..])
+    items := CreateArrayFromList(env, &[word.BoxInt32(1), word.BoxInt32(2), word.BoxInt32(3)])
+    g := Static(env, NGroupBy, &[items, parity])
     odd := runtime.GenericGetKeyed(env, g, word.BoxInt32(1))
     ck.That(runtime.GetPrototypeOf(env, word.RefIndex(g)) == word.Null && runtime.GenericGetNamed(env, odd, env.names.length) == word.BoxInt32(2))
-    ck.That(runtime.GenericGetKeyed(env, odd, word.BoxInt32(1)) == word.BoxInt32(3) && ThrewOf(env, Static(env, NGroupBy, [items, word.Null][..]), realm.IntrinsicId.TypeErrorProto))
+    ck.That(runtime.GenericGetKeyed(env, odd, word.BoxInt32(1)) == word.BoxInt32(3) && ThrewOf(env, Static(env, NGroupBy, &[items, word.Null]), realm.IntrinsicId.TypeErrorProto))
 }
 
 test "L1-71 prototypes, Object.is, hasOwn, the Object constructor, toString tags, fromEntries and groupBy (ECMA-262 20.1)" (sys: &System) {
-    Assert(try WithEnv(sys, Natives[..], ProtoBody))
+    Assert(try WithEnv(sys, &Natives, ProtoBody))
 }

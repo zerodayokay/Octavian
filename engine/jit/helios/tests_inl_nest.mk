@@ -15,12 +15,12 @@ InlEmitCallArg(cb: mut lumen.CodeBuilder, a: u32, k: i32): lumen.LumenError!void
     cb.SetRegisters(1, 1)
     d := a + 1
     s0 := try cb.AllocSlot(sem.SlotKind.Call)
-    _ = try cb.Emit(ops.Op.CallUndefThis, [lumen.OpReg(d), lumen.OpReg(1), lumen.OpRegRun(2, a - 1), lumen.OpSlot(s0)][..])
+    _ = try cb.Emit(ops.Op.CallUndefThis, &[lumen.OpReg(d), lumen.OpReg(1), lumen.OpRegRun(2, a - 1), lumen.OpSlot(s0)])
     if k != 0 {
         s1 := try cb.AllocSlot(sem.SlotKind.Arith)
-        _ = try cb.Emit(ops.Op.AddImm, [lumen.OpReg(d), lumen.OpReg(d), lumen.OpImm(k), lumen.OpSlot(s1)][..])
+        _ = try cb.Emit(ops.Op.AddImm, &[lumen.OpReg(d), lumen.OpReg(d), lumen.OpImm(k), lumen.OpSlot(s1)])
     }
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(d)][..])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(d)])
 }
 
 // A model with closures 5 (function `f`) and 6 (function `h`) in the model's realm.
@@ -45,15 +45,15 @@ test "L5-08 inlining: a callee inlined in an inlined callee chains both frames a
     try InlEmitAddK(mut hcb, 100)
     h := try hcb.Build()
     cprofs := try InlTestProfiles(&arena, 1)
-    cprofs[0] = InlTestCallProfile([u32(7)][..])
+    cprofs[0] = InlTestCallProfile(&[u32(7)])
     fprofs := try InlTestProfiles(&arena, 2)
-    fprofs[0] = InlTestCallProfile([u32(8)][..])
+    fprofs[0] = InlTestCallProfile(&[u32(8)])
     hprofs := try InlTestProfiles(&arena, 1)
     fns := [
         InlTestFn(index: 7, rec: &f, profiles: fprofs[..], has_feedback: true, rest: false, no_debug: BuildNoCell),
         InlTestFn(index: 8, rec: &h, profiles: hprofs[..], has_feedback: true, rest: false, no_debug: BuildNoCell),
     ]
-    table := InlTestTable(fns: fns[..])
+    table := InlTestTable(fns: &fns)
     var g := helios_ir.Graph.New(&arena)
     p := try InlBuild(&arena, &caller, cprofs[..], &table, InlineLimitsO1(), BuildNoCell, BuildNoCell, mut g, DefaultStepBudget)
     frames := p.Frames()
@@ -62,13 +62,13 @@ test "L5-08 inlining: a callee inlined in an inlined callee chains both frames a
     hw := word.EncodeObjectUnchecked(6)
     inputs := [word.EncodeObjectUnchecked(9), word.Undefined, 3, word.Undefined, InlClosure(), hw, word.BoxInt32(41)]
     var m := try InlModel2(&arena, 7, 8)
-    o := try Run(&arena, &g, inputs[..], mut m)
+    o := try Run(&arena, &g, &inputs, mut m)
     Assert(o.kind == OutcomeKind.Returned && o.value == word.BoxInt32(142))
     // An exit in h: three frames, innermost first, each caller resumed after its call with its result pending.
     var m2 := try InlModel2(&arena, 7, 8)
     var bad := inputs
     bad[6] = word.Box(0.5)
-    x := try Run(&arena, &g, bad[..], mut m2)
+    x := try Run(&arena, &g, &bad, mut m2)
     Assert(x.kind == OutcomeKind.Exited && x.check == helios_ir.CheckKind.Int32 && x.frames.Len() == 3)
     Assert(x.frames[0].code == 2 && x.frames[0].pending == helios_ir.NoReg && x.frames[0].values[BuildFsSlot(1)] == word.Box(0.5))
     Assert(x.frames[1].code == 1 && x.frames[1].pending == 3 && x.frames[2].code == 0 && x.frames[2].pending == 4)
@@ -84,9 +84,9 @@ test "L5-08 inlining: a function inlines itself once, and its copy keeps the rec
     try InlEmitCallArg(mut fcb, 2, 0)
     f := try fcb.Build()
     fprofs := try InlTestProfiles(&arena, 1)
-    fprofs[0] = InlTestCallProfile([u32(7)][..])
+    fprofs[0] = InlTestCallProfile(&[u32(7)])
     fns := [InlTestFn(index: 7, rec: &f, profiles: fprofs[..], has_feedback: true, rest: false, no_debug: BuildNoCell)]
-    table := InlTestTable(fns: fns[..])
+    table := InlTestTable(fns: &fns)
     var g := helios_ir.Graph.New(&arena)
     var b := Builder.New(&arena, CompileInput(rec: &f, profiles: fprofs[..]), BuildFrame.Outer())
     try b.EnterDefault(mut g)
@@ -103,8 +103,8 @@ test "L5-08 inlining: a function inlines itself once, and its copy keeps the rec
 InlEmitArgs(cb: mut lumen.CodeBuilder): lumen.LumenError!void {
     cb.SetRegisters(1, 1)
     cb.SetFlags(lumen.FlagArgsUnmapped)
-    _ = try cb.Emit(ops.Op.CreateArgs, [lumen.OpReg(2), lumen.OpImm(lumen.ArgsUnmapped), lumen.OpRegRun(2, 0)][..])
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(2)][..])
+    _ = try cb.Emit(ops.Op.CreateArgs, &[lumen.OpReg(2), lumen.OpImm(lumen.ArgsUnmapped), lumen.OpRegRun(2, 0)])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(2)])
 }
 
 test "L5-08 inlining: a callee reading arguments gets an arguments object node of the arguments passed" (sys: &System) {
@@ -117,10 +117,10 @@ test "L5-08 inlining: a callee reading arguments gets an arguments object node o
     try InlEmitArgs(mut gcb)
     callee := try gcb.Build()
     cprofs := try InlTestProfiles(&arena, 1)
-    cprofs[0] = InlTestCallProfile([u32(7)][..])
+    cprofs[0] = InlTestCallProfile(&[u32(7)])
     gprofs := try InlTestProfiles(&arena, 0)
     fns := [InlTestFn(index: 7, rec: &callee, profiles: gprofs[..], has_feedback: true, rest: false, no_debug: BuildNoCell)]
-    table := InlTestTable(fns: fns[..])
+    table := InlTestTable(fns: &fns)
     var g := helios_ir.Graph.New(&arena)
     p := try InlBuild(&arena, &caller, cprofs[..], &table, InlineLimitsO1(), BuildNoCell, BuildNoCell, mut g, DefaultStepBudget)
     Assert(p.Frames().Len() == 1 && BldCount(&g, helios_ir.Op.CallGeneric) == 0)
@@ -130,7 +130,7 @@ test "L5-08 inlining: a callee reading arguments gets an arguments object node o
     ret := BldFirst(&g, helios_ir.Op.Return)
     Assert(g.Op(g.Input(ret, 0)) == helios_ir.Op.BoxIndex && g.Input(g.Input(ret, 0), 0) == n)
     var m := try InlModel(&arena, 7, 7)
-    o := try Run(&arena, &g, [word.EncodeObjectUnchecked(9), word.Undefined, 3, word.Undefined, InlClosure(), word.BoxInt32(1)][..], mut m)
+    o := try Run(&arena, &g, &[word.EncodeObjectUnchecked(9), word.Undefined, 3, word.Undefined, InlClosure(), word.BoxInt32(1)], mut m)
     Assert(o.kind == OutcomeKind.Returned && word.IsObject(o.value))
 }
 
@@ -138,8 +138,8 @@ test "L5-08 inlining: a callee reading arguments gets an arguments object node o
 InlEmitArgsUnflagged(cb: mut lumen.CodeBuilder, mode: i32): lumen.LumenError!void {
     cb.SetRegisters(1, 2)
     cells := lumen.OpRegRun(3, if mode == lumen.ArgsMapped { 1 } else { 0 })
-    _ = try cb.Emit(ops.Op.CreateArgs, [lumen.OpReg(2), lumen.OpImm(mode), cells][..])
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(2)][..])
+    _ = try cb.Emit(ops.Op.CreateArgs, &[lumen.OpReg(2), lumen.OpImm(mode), cells])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(2)])
 }
 
 /// A sloppy callee reading `this`, A = 1, R = 1: `CoerceThis; LdUndef r2; Return r2` (CoerceThis's fallback
@@ -148,26 +148,26 @@ InlEmitCoerceThis(cb: mut lumen.CodeBuilder): lumen.LumenError!void {
     cb.SetRegisters(1, 1)
     cb.SetFlags(lumen.FlagUsesThis)
     var no_ops: [0]lumen.Operand = []
-    _ = try cb.Emit(ops.Op.CoerceThis, no_ops[..])
-    _ = try cb.Emit(ops.Op.LdUndef, [lumen.OpReg(2)][..])
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(2)][..])
+    _ = try cb.Emit(ops.Op.CoerceThis, &no_ops)
+    _ = try cb.Emit(ops.Op.LdUndef, &[lumen.OpReg(2)])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(2)])
 }
 
 /// A callee returning its own closure, A = 1, R = 1: `LdCallee r2; Return r2`.
 InlEmitLdCallee(cb: mut lumen.CodeBuilder): lumen.LumenError!void {
     cb.SetRegisters(1, 1)
-    _ = try cb.Emit(ops.Op.LdCallee, [lumen.OpReg(2)][..])
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(2)][..])
+    _ = try cb.Emit(ops.Op.LdCallee, &[lumen.OpReg(2)])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(2)])
 }
 
 // Builds `caller` with its call site's target, function 7, `callee` (no feedback slots), inlined under O1's limits
 // into `g`; fails as the build does.
 InlBuildOne(a: &Arena, caller: &lumen.CodeRecord, callee: &lumen.CodeRecord, g: mut helios_ir.Graph): layout.CompileError!int {
     cprofs := try InlTestProfiles(a, 1)
-    cprofs[0] = InlTestCallProfile([u32(7)][..])
+    cprofs[0] = InlTestCallProfile(&[u32(7)])
     gprofs := try InlTestProfiles(a, 0)
     fns := [InlTestFn(index: 7, rec: callee, profiles: gprofs[..], has_feedback: true, rest: false, no_debug: BuildNoCell)]
-    table := InlTestTable(fns: fns[..])
+    table := InlTestTable(fns: &fns)
     p := try InlBuild(a, caller, cprofs[..], &table, InlineLimitsO1(), BuildNoCell, BuildNoCell, g, DefaultStepBudget)
     return p.Frames().Len()
 }
@@ -219,7 +219,7 @@ test "L5-08 inlining: an op reading its own frame's cells is lowered from the in
     var g := helios_ir.Graph.New(&arena)
     Assert((try InlBuildOne(&arena, &caller, &ld, mut g)) == 1)
     var m := try InlModel(&arena, 7, 7)
-    o := try Run(&arena, &g, [word.EncodeObjectUnchecked(9), word.Undefined, 3, word.Undefined, InlClosure(), word.BoxInt32(1)][..], mut m)
+    o := try Run(&arena, &g, &[word.EncodeObjectUnchecked(9), word.Undefined, 3, word.Undefined, InlClosure(), word.BoxInt32(1)], mut m)
     Assert(o.kind == OutcomeKind.Returned && o.value == InlClosure())
     // CoerceThis, which the test lowering leaves to the generic call: its fallback would rewrite the outermost
     // frame's `this`, so the build fails.

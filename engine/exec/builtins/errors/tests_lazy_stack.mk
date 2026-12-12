@@ -110,7 +110,7 @@ FastPathInlineBody(
         ck.That(false)
         return
     }
-    e1 := runtime.Construct(env, err_ctor, [msg1][..], err_ctor)
+    e1 := runtime.Construct(env, err_ctor, &[msg1], err_ctor)
     ck.That(word.IsObject(e1))
     d1 := ReadErrorState(env, e1)
     ck.That(IsInlineErrorState(d1.state) && word.IsUndefined(d1.val))
@@ -118,7 +118,7 @@ FastPathInlineBody(
     ck.That(object.IsStr(env, OwnHidden(env, e1, "message", HiddenAttrs), "fast-1"))
 
     // 2. Single frame with undefined message: no own `message` property, inline packed.
-    e_empty := runtime.Construct(env, err_ctor, object.NoValues[..], err_ctor)
+    e_empty := runtime.Construct(env, err_ctor, &object.NoValues, err_ctor)
     ck.That(word.IsObject(e_empty))
     d_empty := ReadErrorState(env, e_empty)
     ck.That(IsInlineErrorState(d_empty.state) && word.IsUndefined(d_empty.val))
@@ -134,7 +134,7 @@ FastPathInlineBody(
         ck.That(false)
         return
     }
-    e2 := runtime.Construct(env, err_ctor, [msg2][..], err_ctor)
+    e2 := runtime.Construct(env, err_ctor, &[msg2], err_ctor)
     ck.That(word.IsObject(e2))
     d2 := ReadErrorState(env, e2)
     ck.That(IsInlineErrorState(d2.state) && word.IsInt32(d2.val))
@@ -149,7 +149,7 @@ FastPathInlineBody(
         ck.That(false)
         return
     }
-    e3 := runtime.Construct(env, err_ctor, [msg3][..], err_ctor)
+    e3 := runtime.Construct(env, err_ctor, &[msg3], err_ctor)
     ck.That(word.IsObject(e3))
     d3 := ReadErrorState(env, e3)
     ck.That(d3.state == ErrorStateCaptured && word.IsObject(d3.val))
@@ -160,7 +160,7 @@ FastPathInlineBody(
     PopJsFrame(env, fp0, saved_pc)
 
     // Root e1, e2, e3, e_empty and force moving nursery GC BEFORE formatting .stack!
-    t := runtime.ReserveTopWith(env, [e1, e2, e3, e_empty][..]) else {
+    t := runtime.ReserveTopWith(env, &[e1, e2, e3, e_empty]) else {
         ck.That(false)
         return
     }
@@ -168,7 +168,7 @@ FastPathInlineBody(
     env.s.agent_cx.collect_due = 1
     runtime.Safepoint(env)
 
-    s1 := object.CallNative(env, 4, t.Load(&*env.vs, 0), object.NoValues[..])
+    s1 := object.CallNative(env, 4, t.Load(&*env.vs, 0), &object.NoValues)
     want1 := a.Fmt("Error: fast-1\n    at <script> (<anonymous>@{p0})", (p0: script_b.source_pos)) else {
         ck.That(false)
         return
@@ -177,9 +177,9 @@ FastPathInlineBody(
     // Second read hits ErrorStateFormatted cache.
     d1_after := ReadErrorState(env, t.Load(&*env.vs, 0))
     ck.That(d1_after.state == ErrorStateFormatted && word.IsString(d1_after.val))
-    ck.That(object.CallNative(env, 4, t.Load(&*env.vs, 0), object.NoValues[..]) == d1_after.val)
+    ck.That(object.CallNative(env, 4, t.Load(&*env.vs, 0), &object.NoValues) == d1_after.val)
 
-    s2 := object.CallNative(env, 4, t.Load(&*env.vs, 1), object.NoValues[..])
+    s2 := object.CallNative(env, 4, t.Load(&*env.vs, 1), &object.NoValues)
     want2 := a.Fmt(
         "Error: fast-2\n    at a (<anonymous>@{p1})\n    at <script> (<anonymous>@{p0})",
         (p1: a_b.source_pos, p0: script_b.source_pos),
@@ -189,7 +189,7 @@ FastPathInlineBody(
     }
     ck.That(object.IsStr(env, s2, want2))
 
-    s3 := object.CallNative(env, 4, t.Load(&*env.vs, 2), object.NoValues[..])
+    s3 := object.CallNative(env, 4, t.Load(&*env.vs, 2), &object.NoValues)
     want3 := a.Fmt(
         "Error: deep-3\n    at b (<anonymous>@{p2})\n    at a (<anonymous>@{p1})\n    at <script> (<anonymous>@{p0})",
         (p2: b_b.source_pos, p1: a_b.source_pos, p0: script_b.source_pos),
@@ -199,7 +199,7 @@ FastPathInlineBody(
     }
     ck.That(object.IsStr(env, s3, want3))
 
-    s_empty := object.CallNative(env, 4, t.Load(&*env.vs, 3), object.NoValues[..])
+    s_empty := object.CallNative(env, 4, t.Load(&*env.vs, 3), &object.NoValues)
     want_empty := a.Fmt("Error\n    at <script> (<anonymous>@{p0})", (p0: script_b.source_pos)) else {
         ck.That(false)
         return

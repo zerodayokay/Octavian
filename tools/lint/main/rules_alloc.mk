@@ -31,7 +31,7 @@ CheckCustomAllocFile(a: &Arena into findings, sf: &SourceFile, findings: mut Lis
         code := StripLineComment(LineAt(text, pos, end))
         pos = end + 1
         ln += 1
-        try ReportQualified(a, sf, ln, code, mem_q, MemAllocBuilders[..], "custom-alloc", AllocWhat, AllocFix, findings)
-        try ReportQualified(a, sf, ln, code, core_q, CoreAllocBuilders[..], "custom-alloc", AllocWhat, AllocFix, findings)
+        try ReportQualified(a, sf, ln, code, mem_q, &MemAllocBuilders, "custom-alloc", AllocWhat, AllocFix, findings)
+        try ReportQualified(a, sf, ln, code, core_q, &CoreAllocBuilders, "custom-alloc", AllocWhat, AllocFix, findings)
     }
 }

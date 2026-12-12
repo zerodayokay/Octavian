@@ -89,7 +89,7 @@ export IteratorNext(env: mut Env, t: &Temps, iter_slot: u64, next_slot: u64, has
     } else {
         // 2. Else, a. Let result be ? Call(iteratorRecord.[[NextMethod]], iteratorRecord.[[Iterator]], « value »).
         args := [t.Load(&*env.vs, value_slot)]
-        result = CallFunction(env, t.Load(&*env.vs, next_slot), t.Load(&*env.vs, iter_slot), args[..])
+        result = CallFunction(env, t.Load(&*env.vs, next_slot), t.Load(&*env.vs, iter_slot), &args)
     }
     // 3. If result is not an Object, throw a TypeError exception.
     if word.IsSentinel(result) {

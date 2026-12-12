@@ -114,12 +114,12 @@ test "temporal: BalanceTime, BalanceISODate, BalanceISODateTime, FormatTemporalI
     Assert(bdt.time.hour == 2 && bdt.time.minute == 2 && bdt.time.second == 1)
 
     var buf: [64]u8 = [0; 64]
-    n_min := FormatTemporalInstantISO(mut buf[..], MinEpochNs, none, FractionalPrecision.Auto).Must()
+    n_min := FormatTemporalInstantISO(mut buf, MinEpochNs, none, FractionalPrecision.Auto).Must()
     Assert(BytesEq(buf[0..n_min], b"-271821-04-20T00:00:00Z"))
 
-    n_max := FormatTemporalInstantISO(mut buf[..], MaxEpochNs, none, FractionalPrecision.Digits3).Must()
+    n_max := FormatTemporalInstantISO(mut buf, MaxEpochNs, none, FractionalPrecision.Digits3).Must()
     Assert(BytesEq(buf[0..n_max], b"+275760-09-13T00:00:00.000Z"))
 
-    n_off := FormatTemporalInstantISO(mut buf[..], num.I128Zero, some(-18_000 * NsPerSecond), FractionalPrecision.Minute).Must()
+    n_off := FormatTemporalInstantISO(mut buf, num.I128Zero, some(-18_000 * NsPerSecond), FractionalPrecision.Minute).Must()
     Assert(BytesEq(buf[0..n_off], b"1969-12-31T19:00-05:00"))
 }

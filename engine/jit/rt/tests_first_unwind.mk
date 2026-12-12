@@ -51,7 +51,7 @@ test "L-450 Win64 unwind prefixes describe only the emitted primary frame and st
         vm.CodeRange(start: base + u64(js_start), end: base + u64(js_start) + Trunc[u64](js_primary), code_index: 7, cluster_id: 1),
         vm.CodeRange(start: base + u64(entry_start), end: base + u64(entry_start) + Trunc[u64](entry_len), code_index: 8, cluster_id: 1),
     ]
-    snapshot := vm.CodeMapSnapshot.Of(ranges[..]) else {
+    snapshot := vm.CodeMapSnapshot.Of(&ranges) else {
         Assert(false)
         return
     }

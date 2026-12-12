@@ -17,8 +17,8 @@ test "L6-09 A10 verify: accepts FlagIsolated with ImportCell and rejects direct 
     cb.SetRegisters(0, 1)
     cidx := cb.consts.AddImportCell(7, 2, 11).Must()
     cap := cb.AddCapture(lumen.CaptureKind.ImportCell, lumen.CaptureSrc.ImportCell, cidx).Must()
-    _ = cb.Emit(ops.Op.LdCellChecked, [lumen.OpReg(1), lumen.OpCapture(u32(cap))][..]).Must()
-    _ = cb.Emit(ops.Op.Return, [lumen.OpReg(1)][..]).Must()
+    _ = cb.Emit(ops.Op.LdCellChecked, &[lumen.OpReg(1), lumen.OpCapture(u32(cap))]).Must()
+    _ = cb.Emit(ops.Op.Return, &[lumen.OpReg(1)]).Must()
     rec := cb.Build().Must()
     var v := Verifier.New(sys.arena)
     Verify(mut v, &rec, &TestLimits, &Alone).Must()
@@ -27,8 +27,8 @@ test "L6-09 A10 verify: accepts FlagIsolated with ImportCell and rejects direct 
     var cb_mod := lumen.CodeBuilder.New(sys.arena, lumen.FunctionKind.Normal, 0)
     cb_mod.SetFlags(lumen.FlagIsolated | lumen.FlagStrict)
     cb_mod.SetRegisters(0, 1)
-    _ = cb_mod.Emit(ops.Op.LdModuleVar, [lumen.OpReg(1), lumen.OpIndex(0)][..]).Must()
-    _ = cb_mod.Emit(ops.Op.Return, [lumen.OpReg(1)][..]).Must()
+    _ = cb_mod.Emit(ops.Op.LdModuleVar, &[lumen.OpReg(1), lumen.OpIndex(0)]).Must()
+    _ = cb_mod.Emit(ops.Op.Return, &[lumen.OpReg(1)]).Must()
     rec_mod := cb_mod.Build().Must()
     match Verify(mut v, &rec_mod, &TestLimits, &Alone) {
         ok(_) { Assert(false) }
@@ -39,8 +39,8 @@ test "L6-09 A10 verify: accepts FlagIsolated with ImportCell and rejects direct 
     var cb_mod2 := lumen.CodeBuilder.New(sys.arena, lumen.FunctionKind.Module, 0)
     cb_mod2.SetFlags(lumen.FlagIsolated | lumen.FlagStrict)
     cb_mod2.SetRegisters(0, 1)
-    _ = cb_mod2.Emit(ops.Op.LdModuleVar, [lumen.OpReg(1), lumen.OpIndex(0)][..]).Must()
-    _ = cb_mod2.Emit(ops.Op.Return, [lumen.OpReg(1)][..]).Must()
+    _ = cb_mod2.Emit(ops.Op.LdModuleVar, &[lumen.OpReg(1), lumen.OpIndex(0)]).Must()
+    _ = cb_mod2.Emit(ops.Op.Return, &[lumen.OpReg(1)]).Must()
     rec_mod2 := cb_mod2.Build().Must()
     match Verify(mut v, &rec_mod2, &TestLimits, &Alone) {
         ok(_) { Assert(false) }
@@ -53,8 +53,8 @@ test "L6-09 A10 verify: accepts FlagIsolated with ImportCell and rejects direct 
     cb_noniso.SetRegisters(0, 1)
     cidx2 := cb_noniso.consts.AddImportCell(1, 0, 5).Must()
     cap2 := cb_noniso.AddCapture(lumen.CaptureKind.ImportCell, lumen.CaptureSrc.ImportCell, cidx2).Must()
-    _ = cb_noniso.Emit(ops.Op.LdCellChecked, [lumen.OpReg(1), lumen.OpCapture(u32(cap2))][..]).Must()
-    _ = cb_noniso.Emit(ops.Op.Return, [lumen.OpReg(1)][..]).Must()
+    _ = cb_noniso.Emit(ops.Op.LdCellChecked, &[lumen.OpReg(1), lumen.OpCapture(u32(cap2))]).Must()
+    _ = cb_noniso.Emit(ops.Op.Return, &[lumen.OpReg(1)]).Must()
     rec_noniso := cb_noniso.Build().Must()
     match Verify(mut v, &rec_noniso, &TestLimits, &Alone) {
         ok(_) { Assert(false) }
@@ -66,8 +66,8 @@ test "L6-09 A10 verify: accepts FlagIsolated with ImportCell and rejects direct 
     cb_bad.SetFlags(lumen.FlagIsolated | lumen.FlagStrict)
     cb_bad.SetRegisters(0, 1)
     cap3 := cb_bad.AddCapture(lumen.CaptureKind.ImportCell, lumen.CaptureSrc.ImportCell, 99).Must()
-    _ = cb_bad.Emit(ops.Op.LdCellChecked, [lumen.OpReg(1), lumen.OpCapture(u32(cap3))][..]).Must()
-    _ = cb_bad.Emit(ops.Op.Return, [lumen.OpReg(1)][..]).Must()
+    _ = cb_bad.Emit(ops.Op.LdCellChecked, &[lumen.OpReg(1), lumen.OpCapture(u32(cap3))]).Must()
+    _ = cb_bad.Emit(ops.Op.Return, &[lumen.OpReg(1)]).Must()
     rec_bad := cb_bad.Build().Must()
     match Verify(mut v, &rec_bad, &TestLimits, &Alone) {
         ok(_) { Assert(false) }
@@ -102,7 +102,7 @@ test "L6-09 A10 lumen GenerateIsolatedWith compiles ImportCell and verifies clea
     map := lumen.IdentityAtoms(ids[..])
     imports := [lumen.ImportBindingMapEntry(local_atom: x_atom, module_id: 42, export_index: 3)]
     var sink := MemSink(a: sys.arena, recs: List[lumen.CodeRecord].New(sys.arena))
-    fn_idx := lumen.GenerateIsolatedWith(sys.arena, &unit, 1, mut sink, &map, imports[..]).Must()
+    fn_idx := lumen.GenerateIsolatedWith(sys.arena, &unit, 1, mut sink, &map, &imports).Must()
     rec := &sink.recs.Items()[int(fn_idx)]
     Assert((rec.flags & lumen.FlagIsolated) != 0)
     Assert(rec.captures.Len() == 1)

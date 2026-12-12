@@ -137,14 +137,26 @@ export StrHeap.Cells(&self): Cells from self {
 /// Allocates a private string cell and initializes word 0. Large cells take AL6's path. A failed small or medium
 /// bump requests collection only when attached (AL3). Once the attached nursery reaches its cap, AL4 places the cell.
 StrHeap.AllocPrivate(mut self, size: u64, form: u32, flags: u8, depth: u16): OutOfMemory!(idx: u32, old: bool) {
+    if halo.Flagged(&*self.agent_cx) {
+        fail OutOfMemory
+    }
     if size > halo.MediumMaxBytes {
         idx := self.large.AllocLarge(self.c, self.tbl, self.pool, mut *self.bt, mut *self.chunks, &*self.agent_cx, size, form, flags, false, none) else {
+            if self.chunks.OomTriggered() {
+                self.agent_cx.flags = self.agent_cx.flags | cx.FlagIntegrity
+            }
             fail OutOfMemory
         }
         return (idx: idx, old: true)
     }
+    // A cell the bump places lies in the open block, whose bounds the cursor gives.
+    var in_open := true
     idx := halo.BumpAlloc(mut *self.agent_cx, size) else {
+        in_open = false
         got := self.nursery.Request(self.c, self.tbl, self.pool, mut *self.bt, mut *self.chunks, mut *self.agent_cx, size, self.nursery.Attached()) else {
+            if self.chunks.OomTriggered() {
+                self.agent_cx.flags = self.agent_cx.flags | cx.FlagIntegrity
+            }
             fail OutOfMemory
         }
         young := got else {
@@ -152,7 +164,12 @@ StrHeap.AllocPrivate(mut self, size: u64, form: u32, flags: u8, depth: u16): Out
         }
         young
     }
-    if !self.nursery.InitPlacement(self.c, &*self.bt, idx, size, form, flags, 0, depth) {
+    placed := if in_open {
+        self.nursery.InitPlacementOpen(self.c, &*self.agent_cx, idx, size, form, flags, 0, depth)
+    } else {
+        self.nursery.InitPlacement(self.c, &*self.bt, idx, size, form, flags, 0, depth)
+    }
+    if !placed {
         self.agent_cx.flags = self.agent_cx.flags | cx.FlagIntegrity
         fail OutOfMemory
     }
@@ -162,6 +179,9 @@ StrHeap.AllocPrivate(mut self, size: u64, form: u32, flags: u8, depth: u16): Out
 /// Places a spill in the agent's old allocator with AL4's barrier bit and allocation-black marks.
 StrHeap.Spill(mut self, size: u64, form: u32, flags: u8, depth: u16): OutOfMemory!(idx: u32, old: bool) {
     idx := self.old.AllocOld(self.c, self.tbl, self.pool, mut *self.bt, mut *self.chunks, &*self.agent_cx, size, form, flags, none) else {
+        if self.chunks.OomTriggered() {
+            self.agent_cx.flags = self.agent_cx.flags | cx.FlagIntegrity
+        }
         fail OutOfMemory
     }
     if depth != 0 && !self.bt.CellCasAux16(self.c, idx, size, 0, depth).ok {

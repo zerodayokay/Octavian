@@ -516,11 +516,11 @@ export CrashMapOpen(path: str, size: u64): CrashMapResult {
         return CrashMapResult(ok: false, addr: 0, size: 0, file_handle: 0, map_handle: 0, os_err: ErrInvalidParam)
     }
     var wide: [1024]u16 = [0; 1024]
-    if !EncodeUtf16Nul(path, mut wide[..]) {
+    if !EncodeUtf16Nul(path, mut wide) {
         return CrashMapResult(ok: false, addr: 0, size: 0, file_handle: 0, map_handle: 0, os_err: ErrPathTooLong)
     }
     empty := CrashMapResult(ok: false, addr: 0, size: 0, file_handle: 0, map_handle: 0, os_err: 0)
-    return WinCrashMapOp(true, wide[..], size, empty)
+    return WinCrashMapOp(true, &wide, size, empty)
 }
 
 /// Unmaps and closes a crash-record file mapping opened by CrashMapOpen.
@@ -529,7 +529,7 @@ export CrashMapClose(m: CrashMapResult): bool {
         return false
     }
     empty: [0]u16 = []
-    return WinCrashMapOp(false, empty[..], 0, m).ok
+    return WinCrashMapOp(false, &empty, 0, m).ok
 }
 
 /// Returns a monotonic timestamp in nanoseconds without needing an Io.

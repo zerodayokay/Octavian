@@ -13,7 +13,7 @@ import runtime
 // slots + SIMD `QuoteString` + direct `i32` formatting + `NewFlatTrustedAscii`/`NewFlatTrustedWtf8`), falling back
 // cleanly to the full specification steps below for replacers, PropertyLists, Proxies, getters, `toJSON`, wrappers,
 // BigInts, callables, custom prototypes, or dictionary objects.
-// Rooting (13 1.2, ): slow-path serialization values live in temporaries of JSON.stringify's frame ([[Stack]],
+// Rooting (13 1.2): slow-path serialization values live in temporaries of JSON.stringify's frame ([[Stack]],
 // [[Gap]], [[PropertyList]], and wrapper in one run, and each slow nesting level's key list, key, value, and toJSON
 // in a run of its own). The output `JsonBuf` lives off the GC heap in a dedicated scratch sub-arena (`out_sc`), so it
 // grows in place and never requires VM-stack chunk rooting.
@@ -253,8 +253,11 @@ Stringify(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     return StringifySlow(env, fp, t, has_replacer, has_list, mut out, protos, 0)
 }
 
-/// Full specification path of `JSON.stringify` (steps 1, 9-12) using `JsonBuf`.
-StringifySlow(
+/// Full specification path of `JSON.stringify` (steps 1, 9-12) serializing into `out: mut JsonBuf`.
+/// Returns `word.True` when serialized into `out`, `word.Undefined` when omitted, or `word.Exc`/`word.Term`.
+/// When `val_from_arg0` is true, the top-level value is read from `runtime.Arg(fp, 0)`; otherwise it is loaded
+/// from `t[RecordHolder]` (which is unused when `!has_replacer`), keeping the value GC-rooted across `NewArray`.
+StringifySlowInto(
     env: mut runtime.Env,
     fp: u64,
     t: &runtime.Temps,
@@ -263,6 +266,7 @@ StringifySlow(
     out: mut JsonBuf,
     protos: FastProtos,
     initial_bails: u32,
+    val_from_arg0: bool,
 ): word.Value {
     stack := array.NewArray(env, 0)
     if word.IsSentinel(stack) {
@@ -299,13 +303,32 @@ StringifySlow(
         return word.Exc
     }
     defer runtime.Release(env, lt)
+    top_val := if val_from_arg0 { runtime.Arg(&*env, fp, 0) } else { t.Load(&*env.vs, RecordHolder) }
     lt.Store(mut *env.vs, SerKey, word.EncodeStringUnchecked(env.names.empty))
-    lt.Store(mut *env.vs, SerValue, runtime.Arg(&*env, fp, 0))
-    return Top(env, mut s, &lt)
+    lt.Store(mut *env.vs, SerValue, top_val)
+    return TopInto(env, mut s, &lt)
 }
 
-/// SerializeJSONProperty(state, "", wrapper) over the top level's temporaries `lt`, then the output's String.
-Top(env: mut runtime.Env, s: mut State, lt: &runtime.Temps): word.Value {
+/// Full specification path of `JSON.stringify` (steps 1, 9-12) finishing `out` as a JS String.
+StringifySlow(
+    env: mut runtime.Env,
+    fp: u64,
+    t: &runtime.Temps,
+    has_replacer: bool,
+    has_list: bool,
+    out: mut JsonBuf,
+    protos: FastProtos,
+    initial_bails: u32,
+): word.Value {
+    r := StringifySlowInto(env, fp, t, has_replacer, has_list, out, protos, initial_bails, true)
+    if r != word.True {
+        return r
+    }
+    return out.Finish(env)
+}
+
+/// SerializeJSONProperty(state, "", wrapper) over the top level's temporaries `lt`, leaving UTF-8 bytes in `s.out`.
+TopInto(env: mut runtime.Env, s: mut State, lt: &runtime.Temps): word.Value {
     v := Resolve(env, s, lt)
     if word.IsSentinel(v) {
         return v
@@ -318,7 +341,7 @@ Top(env: mut runtime.Env, s: mut State, lt: &runtime.Temps): word.Value {
         return w
     }
     env.jobs.json_stringify_cache.RecordOutLen(s.out.Len())
-    return s.out.Finish(env)
+    return word.True
 }
 
 /// PropertyList's temporaries: the list, and the item being added.
@@ -453,7 +476,7 @@ Resolve(env: mut runtime.Env, s: mut State, lt: &runtime.Temps): word.Value {
         lt.Store(mut *env.vs, SerFn, to_json)
         if array.IsCallable(env, lt.Load(&*env.vs, SerFn)) {
             args := [lt.Load(&*env.vs, SerKey)]
-            called := runtime.Call(env, lt.Load(&*env.vs, SerFn), lt.Load(&*env.vs, SerValue), args[..])
+            called := runtime.Call(env, lt.Load(&*env.vs, SerFn), lt.Load(&*env.vs, SerValue), &args)
             s.protos_dirty = true
             if word.IsSentinel(called) {
                 return called
@@ -466,7 +489,7 @@ Resolve(env: mut runtime.Env, s: mut State, lt: &runtime.Temps): word.Value {
     if s.replacer {
         holder := s.Holder(env)
         args := [lt.Load(&*env.vs, SerKey), lt.Load(&*env.vs, SerValue)]
-        replaced := runtime.Call(env, runtime.Arg(&*env, s.fp, 1), holder, args[..])
+        replaced := runtime.Call(env, runtime.Arg(&*env, s.fp, 1), holder, &args)
         s.protos_dirty = true
         if word.IsSentinel(replaced) {
             return replaced

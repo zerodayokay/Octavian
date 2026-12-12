@@ -47,7 +47,7 @@ RowsTAlloc(a: &Arena, lf: &helios_ir.MachFunc, locs: []helios_ir.Location, map: 
 // `g` (one block) lifted, allocated by `locs` and `map`, and selected.
 RowsTSelect(a: &Arena, g: &helios_ir.Graph, locs: []helios_ir.Location, map: []helios_ir.MachMapSlot): layout.CompileError!helios_x64.IselOut from a {
     order := [helios_ir.BlockId(0)]
-    lf := try helios_ir.MachLift(g, order[..], helios_ir.Abi.Win64, a)
+    lf := try helios_ir.MachLift(g, &order, helios_ir.Abi.Win64, a)
     la := try RowsTAlloc(a, &lf, locs, map)
     return try helios_x64.IselRun(g, &lf, &la, cpu.FeatureSet.Baseline, a)
 }
@@ -84,9 +84,9 @@ RowsTSafepoints(a: &Arena, addr: bool): layout.CompileError!helios_x64.IselOut f
     p := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
     o := try g.AddImm(b0, helios_ir.Op.AllocObject, helios_ir.Rep.Index32, 7, helios_ir.NoInputs)
     if addr {
-        d := try g.Add(b0, helios_ir.Op.DecodeIndex, helios_ir.Rep.Addr, [o][..])
+        d := try g.Add(b0, helios_ir.Op.DecodeIndex, helios_ir.Rep.Addr, &[o])
         o2 := try g.AddImm(b0, helios_ir.Op.AllocObject, helios_ir.Rep.Index32, 7, helios_ir.NoInputs)
-        r := try g.AddImm(b0, helios_ir.Op.LoadRaw, helios_ir.Rep.Word64, 8, [d][..])
+        r := try g.AddImm(b0, helios_ir.Op.LoadRaw, helios_ir.Rep.Word64, 8, &[d])
         _ = try g.SetReturn(b0, r)
         var locs := try RowsTLocs(a, &g)
         locs[int(p)] = helios_ir.Location.InSlot(-4)
@@ -94,13 +94,13 @@ RowsTSafepoints(a: &Arena, addr: bool): layout.CompileError!helios_x64.IselOut f
         locs[int(d)] = helios_ir.Location.InSlot(-5)
         locs[int(o2)] = RowsTR(helios_ir.Gpr.Rax)
         locs[int(r)] = RowsTR(helios_ir.Gpr.Rax)
-        return try RowsTSelect(a, &g, locs[..], [helios_ir.MachMapSlot(slot: -4, index: false)][..])
+        return try RowsTSelect(a, &g, locs[..], &[helios_ir.MachMapSlot(slot: -4, index: false)])
     }
     _ = try g.SetReturn(b0, p)
     var locs := try RowsTLocs(a, &g)
     locs[int(p)] = helios_ir.Location.InSlot(-4)
     locs[int(o)] = RowsTR(helios_ir.Gpr.Rax)
-    return try RowsTSelect(a, &g, locs[..], [helios_ir.MachMapSlot(slot: -4, index: false)][..])
+    return try RowsTSelect(a, &g, locs[..], &[helios_ir.MachMapSlot(slot: -4, index: false)])
 }
 
 // The table of `out`'s one safepoint at pc 0x20, built from its map with `extra` added.
@@ -128,40 +128,40 @@ test "rows_sp CT3.2, CT3.3, J26: the selected form and its table pass; each seed
     out := try RowsTSafepoints(a, false)
     words := try RowsTTable(a, &out, RowsTNoSlots)
     pcs := [u32(0x20)]
-    Assert((try SpFirstFinding(&out.func, &out.alloc, words, pcs[..], a)).IsNone())
+    Assert((try SpFirstFinding(&out.func, &out.alloc, words, &pcs, a)).IsNone())
     // CT3.3: the slot recorded as a cage index where the allocation holds a tagged word.
     al := RowsTFind(&out.func, helios_x64.MopX64.AllocInline)
     var bad := try helios_x64.SmapBuild.New(a)
-    try bad.Add(a, 0x20, [helios_ir.MachMapSlot(slot: -4, index: true)][..])
+    try bad.Add(a, 0x20, &[helios_ir.MachMapSlot(slot: -4, index: true)])
     flipped := try bad.Finish(a)
-    x1 := SpCheckTable(&out.func, &out.alloc, flipped, pcs[..])
+    x1 := SpCheckTable(&out.func, &out.alloc, flipped, &pcs)
     Assert(x1.IsSome())
     if x := x1 {
         Assert(x.row == SpRow.Ct33Bit && x.inst == al)
     }
     // CT3.2: a map with no closure slot (written by hand: the builder always adds it).
     noclosure := [u32(1), 0x20, 3, 1, RowsTWord(-32, true)]
-    x2 := SpCheckTable(&out.func, &out.alloc, noclosure[..], pcs[..])
+    x2 := SpCheckTable(&out.func, &out.alloc, &noclosure, &pcs)
     Assert(x2.IsSome())
     if x := x2 {
         Assert(x.row == SpRow.Ct32Closure)
     }
     // CT3.2: a slot that is not a native-frame slot below the fixed ones (the descriptor word, [rbp-8]).
-    extra := try RowsTTable(a, &out, [helios_ir.MachMapSlot(slot: -1, index: false)][..])
-    x3 := SpCheckTable(&out.func, &out.alloc, extra, pcs[..])
+    extra := try RowsTTable(a, &out, &[helios_ir.MachMapSlot(slot: -1, index: false)])
+    x3 := SpCheckTable(&out.func, &out.alloc, extra, &pcs)
     Assert(x3.IsSome())
     if x := x3 {
         Assert(x.row == SpRow.Ct32Slot && x.slot == -8)
     }
     // CT3.2: the safepoint's return pc has no record.
-    x4 := SpCheckTable(&out.func, &out.alloc, words, [u32(0x24)][..])
+    x4 := SpCheckTable(&out.func, &out.alloc, words, &[u32(0x24)])
     Assert(x4.IsSome())
     if x := x4 {
         Assert(x.row == SpRow.Ct32Missing)
     }
     // CT3.2: pcs out of order break the reader's binary search.
     unsorted := [u32(2), 0x30, 0x20, 5, 5, 1, RowsTWord(-24, true)]
-    x5 := SpCheckTable(&out.func, &out.alloc, unsorted[..], pcs[..])
+    x5 := SpCheckTable(&out.func, &out.alloc, &unsorted, &pcs)
     Assert(x5.IsSome())
     if x := x5 {
         Assert(x.row == SpRow.Ct32Order)
@@ -169,7 +169,7 @@ test "rows_sp CT3.2, CT3.3, J26: the selected form and its table pass; each seed
     // Even an allocation with no live references needs a map for the closure at its safepoint.
     var missing := try helios_ir.MachAllocBuild.New(a, &out.func)
     no_map := try missing.Finish(a)
-    x6 := SpCheckTable(&out.func, &no_map, [u32(0)][..], pcs[0..0])
+    x6 := SpCheckTable(&out.func, &no_map, &[u32(0)], pcs[0..0])
     if x := x6 {
         Assert(x.row == SpRow.Ct32Missing && x.inst == al)
     } else {
@@ -177,19 +177,19 @@ test "rows_sp CT3.2, CT3.3, J26: the selected form and its table pass; each seed
     }
     // A malformed table cannot trace one slot twice or use a header word as its map index.
     duplicate := [u32(1), 0x20, 3, 3, RowsTWord(-32, true), RowsTWord(-32, true), RowsTWord(-24, true)]
-    Assert(SpCheckTable(&out.func, &out.alloc, duplicate[..], pcs[..]).IsSome())
+    Assert(SpCheckTable(&out.func, &out.alloc, &duplicate, &pcs).IsSome())
     header := [u32(1), 0x20, 1, 0]
-    Assert(SpCheckTable(&out.func, &out.alloc, header[..], pcs[..]).IsSome())
-    Assert(SpCheckTable(&out.func, &out.alloc, [u32(0)][..], pcs[..]).IsSome())
+    Assert(SpCheckTable(&out.func, &out.alloc, &header, &pcs).IsSome())
+    Assert(SpCheckTable(&out.func, &out.alloc, &[u32(0)], &pcs).IsSome())
     // A second claimed pc is not a match, even with the first record present.
-    Assert(SpCheckTable(&out.func, &out.alloc, words, [u32(0x20), 0x20][..]).IsSome())
+    Assert(SpCheckTable(&out.func, &out.alloc, words, &[u32(0x20), 0x20]).IsSome())
 }
 
 test "rows_sp J26 and CT3.3: a decoded address across a safepoint is found in the selected form" (sys: &System) {
     a := sys.arena
     out := try RowsTSafepoints(a, true)
     words := try RowsTTable(a, &out, RowsTNoSlots)
-    x := try SpFirstFinding(&out.func, &out.alloc, words, [u32(0x20)][..], a)
+    x := try SpFirstFinding(&out.func, &out.alloc, words, &[u32(0x20)], a)
     Assert(x.IsSome())
     if y := x {
         Assert(y.row == SpRow.J26)
@@ -218,7 +218,7 @@ RowsTStore(a: &Arena, g: mut helios_ir.Graph, flags: u8, pre: int): layout.Compi
         call = try g.AddImm(b0, helios_ir.Op.CallRuntime, helios_ir.Rep.Tagged, 9, helios_ir.NoInputs)
         try g.SetFlags(call, helios_ir.CallMayCollect)
     }
-    st := try g.AddImm(b0, helios_ir.Op.StoreField, helios_ir.Rep.None, 24, [obj, v][..])
+    st := try g.AddImm(b0, helios_ir.Op.StoreField, helios_ir.Rep.None, 24, &[obj, v])
     try g.SetFlags(st, flags)
     _ = try g.SetReturn(b0, v)
     var locs := try RowsTLocs(a, &*g)
@@ -240,7 +240,7 @@ RowsTElemStore(a: &Arena, g: mut helios_ir.Graph, flags: u8): layout.CompileErro
     s := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Index32, helios_ir.ParamArg0, helios_ir.NoInputs)
     i := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Int32, helios_ir.ParamArg0 + 1, helios_ir.NoInputs)
     v := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0 + 2, helios_ir.NoInputs)
-    st := try g.AddImm(b0, helios_ir.Op.StoreElement, helios_ir.Rep.None, u64(elements.KindPackedAny), [s, i, v][..])
+    st := try g.AddImm(b0, helios_ir.Op.StoreElement, helios_ir.Rep.None, u64(elements.KindPackedAny), &[s, i, v])
     try g.SetFlags(st, flags)
     _ = try g.SetReturn(b0, v)
     var locs := try RowsTLocs(a, &*g)
@@ -330,14 +330,14 @@ RowsTElement(a: &Arena, g: mut helios_ir.Graph, mask: int): layout.CompileError!
     var m := helios_ir.NoNode
     var idx := raw
     if mask == 1 {
-        m = try g.AddImm(b0, helios_ir.Op.CageMask, helios_ir.Rep.Word64, 0xFFFF, [i][..])
+        m = try g.AddImm(b0, helios_ir.Op.CageMask, helios_ir.Rep.Word64, 0xFFFF, &[i])
     } else if mask == 2 {
-        m = try g.Add(b0, helios_ir.Op.IndexClamp, helios_ir.Rep.Word64, [i, n][..])
+        m = try g.Add(b0, helios_ir.Op.IndexClamp, helios_ir.Rep.Word64, &[i, n])
     }
     if m != helios_ir.NoNode {
-        idx = try g.Add(b0, helios_ir.Op.Word64ToInt32, helios_ir.Rep.Int32, [m][..])
+        idx = try g.Add(b0, helios_ir.Op.Word64ToInt32, helios_ir.Rep.Int32, &[m])
     }
-    el := try g.AddImm(b0, helios_ir.Op.LoadElement, helios_ir.Rep.Tagged, u64(elements.KindPackedAny), [s, idx][..])
+    el := try g.AddImm(b0, helios_ir.Op.LoadElement, helios_ir.Rep.Tagged, u64(elements.KindPackedAny), &[s, idx])
     _ = try g.SetReturn(b0, el)
     var locs := try RowsTLocs(a, &*g)
     locs[int(s)] = RowsTR(helios_ir.Gpr.Rsi)
@@ -418,10 +418,10 @@ test "rows_mmask J35 checks the offset through lea into a folded memory compare"
         base := try g.AddImm(b, helios_ir.Op.Param, helios_ir.Rep.Addr, helios_ir.ParamArg0, helios_ir.NoInputs)
         off := try g.AddImm(b, helios_ir.Op.Param, helios_ir.Rep.Word64, helios_ir.ParamArg0 + 1, helios_ir.NoInputs)
         want := try g.AddImm(b, helios_ir.Op.Param, helios_ir.Rep.Word64, helios_ir.ParamArg0 + 2, helios_ir.NoInputs)
-        idx := if masked { try g.AddImm(b, helios_ir.Op.CageMask, helios_ir.Rep.Word64, 0xFFFF, [off][..]) } else { off }
-        addr := try g.Add(b, helios_ir.Op.AddrAdd, helios_ir.Rep.Addr, [base, idx][..])
-        got := try g.AddImm(b, helios_ir.Op.LoadRaw, helios_ir.Rep.Word64, 0, [addr][..])
-        eq := try g.Add(b, helios_ir.Op.Word64Eq, helios_ir.Rep.Bit, [got, want][..])
+        idx := if masked { try g.AddImm(b, helios_ir.Op.CageMask, helios_ir.Rep.Word64, 0xFFFF, &[off]) } else { off }
+        addr := try g.Add(b, helios_ir.Op.AddrAdd, helios_ir.Rep.Addr, &[base, idx])
+        got := try g.AddImm(b, helios_ir.Op.LoadRaw, helios_ir.Rep.Word64, 0, &[addr])
+        eq := try g.Add(b, helios_ir.Op.Word64Eq, helios_ir.Rep.Bit, &[got, want])
         _ = try g.SetReturn(b, eq)
         var locs := try RowsTLocs(a, &g)
         locs[int(base)] = RowsTR(helios_ir.Gpr.Rsi)
@@ -451,13 +451,13 @@ test "rows_barrier CT6.1 refuses a raw reference store even if its mark is missi
     b := try g.AddBlock()
     addr := try g.AddImm(b, helios_ir.Op.Param, helios_ir.Rep.Addr, helios_ir.ParamArg0, helios_ir.NoInputs)
     ref := try g.AddImm(b, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0 + 1, helios_ir.NoInputs)
-    st := try g.AddImm(b, helios_ir.Op.StoreRaw, helios_ir.Rep.None, 0, [addr, ref][..])
+    st := try g.AddImm(b, helios_ir.Op.StoreRaw, helios_ir.Rep.None, 0, &[addr, ref])
     _ = try g.SetReturn(b, ref)
     locs := [RowsTR(helios_ir.Gpr.Rsi), RowsTR(helios_ir.Gpr.Rax), helios_ir.Location.None(), helios_ir.Location.None()]
     for flags in [u8(0), helios_ir.StoreInit, helios_ir.StoreBarrier] {
         try g.SetFlags(st, flags)
         var refused := false
-        _ = RowsTSelect(a, &g, locs[..], RowsTNoSlots) else { refused = true }
+        _ = RowsTSelect(a, &g, &locs, RowsTNoSlots) else { refused = true }
         Assert(refused)
     }
 }

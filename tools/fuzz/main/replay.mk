@@ -164,7 +164,7 @@ ReplayCommand(sys: &System, args: []str): bool {
         var g := drive.Guide.New(a, cfg, seeds.Items(), empty_dict.Items()) else { return false }
         flag := a.Fmt("--fuzz-target={t}", (t: row.target)) else { return false }
         argv := [exe, flag]
-        drive.RunChild(a, sys.io, argv[..], mut g, seeds.Len(), time.Millis(i64(o.timeout_ms))) else {
+        drive.RunChild(a, sys.io, &argv, mut g, seeds.Len(), time.Millis(i64(o.timeout_ms))) else {
             sys.PrintErr("oct_fuzzdrive replay: failed to start '{e} {f}'\n", (e: exe, f: flag)) else {}
             return false
         }

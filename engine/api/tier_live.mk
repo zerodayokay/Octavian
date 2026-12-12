@@ -30,7 +30,7 @@ export NewLiveTierRuntime(
     return rt.LiveTierRuntime.New(a, a.Alloc(), pk, cfg)
 }
 
-/// Runs a `Cluster.EnterWith` body with live `TierHooks` and `WasmHooks` installed unless `lockdown` is true (`L4-01`, `L-677`),
+/// Runs a `Cluster.EnterWith` body with live `TierHooks` and `WasmHooks` installed unless `lockdown` is true (`L4-01`),
 /// then tears down any installed native code, hardware trap sites, OS unwind registrations, and code objects cleanly before exit.
 export RunWithLiveTier[C](
     w: mut Inside,
@@ -41,6 +41,7 @@ export RunWithLiveTier[C](
     cluster_id: u32,
     blinding_seed: u64,
     spectre_index_mask: bool,
+    shared_code: ?&rt.LiveSharedCode,
     ctx: mut C,
     body: InsideBody[C],
 ) {
@@ -51,6 +52,10 @@ export RunWithLiveTier[C](
         return
     }
     var tier_rt := NewLiveTierRuntime(w.a, pk, features, cluster_id, blinding_seed, spectre_index_mask)
+    // one process-wide installer, so this agent and every other live one can JIT.
+    if sc := shared_code {
+        tier_rt.ShareCode(sc)
+    }
     tier_rt.SetTierMode(tier_mode)
     var budget := rt.LiveAgentBudget.New(pk, &*w.env.code)
     _ = budget.Attach(mut *w.env.s.agent_cx, mut *w.env.code)

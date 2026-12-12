@@ -61,7 +61,7 @@ export Construct(env: mut Env, f: word.Value, args: []word.Value, new_target: wo
 
 /// Calls `f` with no arguments (a getter, `valueOf`, `toString`).
 export Call0(env: mut Env, f: word.Value, this: word.Value): word.Value {
-    return Invoke(env, f, this, word.Undefined, NoArgs[..], NoRun, false)
+    return Invoke(env, f, this, word.Undefined, &NoArgs, NoRun, false)
 }
 
 /// What a bound chain resolves to: the target past every bound function, the `this` and `new_target` the target is
@@ -155,10 +155,10 @@ Resolve(env: mut Env, f: word.Value, this: word.Value, new_target: word.Value, c
         match r.kind {
             Kind.Bound {}
             Kind.Compiled(fn_index, entry) {
-                // Keep bound-function chains and no-tier environments on Ray. For `[[Construct]]`, enter compiled
-                // Tier 2 Helios (`O1`/`O2`) directly (`W4B`), while keeping Tier 1 Glint constructors on Ray where
-                // `$pnone` inline `FastSetNamedHit` avoids Glint's `GenericOp` property-init overhead (3.4x faster).
-                if r.levels != 0 || env.tier.IsNone() || (construct && entry.Kind() == trusted.CodeKindFnGlint) {
+                // Keep bound-function chains, stepping agents (`InterruptStepBit`), and no-tier environments on Ray.
+                // For `[[Construct]]`, enter compiled Tier 2 Helios (`O1`/`O2`) directly (`W4B`), while keeping Tier 1
+                // Glint constructors on Ray where `$pnone` inline `FastSetNamedHit` avoids Glint's `GenericOp` overhead.
+                if r.levels != 0 || env.tier.IsNone() || env.pk.Has(InterruptStepBit) || (construct && entry.Kind() == trusted.CodeKindFnGlint) {
                     r.kind = Kind.Ray(fn_index: fn_index, arity: entry.Arity(), regs: entry.Regs())
                 }
                 return r
@@ -185,7 +185,7 @@ Resolve(env: mut Env, f: word.Value, this: word.Value, new_target: word.Value, c
 /// Attempts to resolve `f` as a `Kind.Ray` function and push its frame args+prologue onto `env.vs`,
 /// returning `some(fp)` for `StepWithDebug` / `RunInWithDebug`, or `none` if `f` is non-Ray or push fails (`L8-15`).
 export TryPushRayCall(env: mut Env, f: word.Value, this: word.Value, args: []word.Value): ?u64 {
-    t := ReserveTopWith(env, [f, this][..]) else {
+    t := ReserveTopWith(env, &[f, this]) else {
         return none
     }
     defer Release(env, t)
@@ -480,7 +480,7 @@ CallProxy(env: mut Env, f: word.Value, r: &Resolved, args: []word.Value, run: Ar
 
 // ECMA-262 10.2.1 [[Call]] and 10.2.2 [[Construct]] of an ECMAScript function object (sec-ecmascript-function-
 // objects-call-thisargument-argumentslist, sec-ecmascript-function-objects-construct-argumentslist-newtarget), Ray's
-// side: the frame is pushed, the prologue run and the body run through Ray's entry (03 4.1.2 step 3, L-227).
+// side: the frame is pushed, the prologue run and the body run through Ray's entry (03 4.1.2 step 3).
 CallRay(env: mut Env, f: word.Value, r: &Resolved, args: []word.Value, run: ArgRun, fn_index: u32, arity: u16, regs: u16, construct: bool): word.Value {
     // 03 4.1.2 step 3: a body whose code pointer is null is built and verified first.
     // OCT: stub until L1-41's build function lands: a function with no verified code is an internal error.
@@ -503,9 +503,9 @@ CallRay(env: mut Env, f: word.Value, r: &Resolved, args: []word.Value, run: ArgR
         return ray.RunIn(env, fp, 0)
     }
     // [[Construct]] allocates thisArgument before the push: F, the target and newTarget wait in temporaries across it,
-    // and thisArgument across the body, read back after Run's pop (L-384 (1)).
+    // and thisArgument across the body, read back after Run's pop).
     // OCT: `args`, a caller's list, is held across the allocation; script's `new` passes its arguments in `run`.
-    t := ReserveTopWith(env, [f, r.target, r.new_target, word.Undefined][..]) else {
+    t := ReserveTopWith(env, &[f, r.target, r.new_target, word.Undefined]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -596,7 +596,7 @@ ConstructCompiled(
     fn_index: u32,
     entry: trusted.CodeTableEntry,
 ): word.Value {
-    t := ReserveTopWith2(env, [f, r.target, r.new_target, word.Undefined][..], args) else {
+    t := ReserveTopWith2(env, &[f, r.target, r.new_target, word.Undefined], args) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -757,6 +757,9 @@ CallNative(env: mut Env, f: word.Value, r: &Resolved, args: []word.Value, run: A
     }
     res := native(env, fp)
     _ = PopFrame(mut *env.s.agent_cx, &*env.vs, fp)
+    if HeapLost(&*env) {
+        return word.Term
+    }
     return res
 }
 
@@ -789,7 +792,7 @@ WasmInstanceIdOf(env: &Env, target: word.Value): u32 {
     return 0
 }
 
-// Invokes a compiled `CodeKindFnWasm` function through the CS41 `env.WasmHooks()` seam (W1D, L-677).
+// Invokes a compiled `CodeKindFnWasm` function through the CS41 `env.WasmHooks()` seam (W1D).
 // Matches `CallNative` frame protocol: `PushCallee` atomically roots all bound args, `args`, and `run` on
 // `env.vs` before any safepoint, and preserves `InternalIn(env)` with untouched `env.vs` when no hooks are installed.
 CallWasm(env: mut Env, f: word.Value, r: &Resolved, args: []word.Value, run: ArgRun, fn_index: u32, construct: bool): word.Value {
@@ -818,7 +821,7 @@ export OrdinaryCreateFromConstructor(env: mut Env, constructor: word.Value, defa
     // 2. Let proto be ? GetPrototypeFromConstructor(constructor, intrinsicDefaultProto).
     // 10.1.14 3. Let proto be ? Get(constructor, "prototype").
     init_c := [constructor]
-    tc := ReserveTopWith(env, init_c[..]) else {
+    tc := ReserveTopWith(env, &init_c) else {
         return word.Exc
     }
     defer Release(env, tc)
@@ -854,7 +857,7 @@ NewOrdinaryObjectWithNull(env: mut Env, proto: word.Value, fallback: realm.Intri
         var h := HeapOf(mut *env.s)
         sid := try env.ss.GetOrCreateRootShape(env.agent, shape.MakeRootShapeKey(cell.InstanceOrdinary, realm.ProtoNull, 4, 0, env.realm.Subspace(), 0))
         rec := env.ss.GetShape(sid)
-        o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..])
+        o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots)
         return word.EncodeObject(o.idx) else {
             fail vm.RangeError
         }
@@ -878,14 +881,17 @@ NewOrdinaryObject(env: mut Env, proto: word.Value, fallback: realm.IntrinsicId):
     }
     sid := try env.ss.GetOrCreateRootShape(env.agent, shape.MakeRootShapeKey(cell.InstanceOrdinary, key, 4, 0, env.realm.Subspace(), owner))
     rec := env.ss.GetShape(sid)
-    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..])
+    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots)
     return word.EncodeObject(o.idx) else {
         fail vm.RangeError
     }
 }
 
-/// Fails an operation the engine cannot complete in this environment: EXC with a real Error object pending (G1).
+/// Fails an operation the engine cannot complete in this environment: TERM on hard OOM/integrity loss, else EXC (G1).
 export InternalIn(env: mut Env): word.Value {
+    if HeapLost(&*env) {
+        return word.Term
+    }
     return ThrowIn(env, ErrorKind.Internal, "Internal error")
 }
 

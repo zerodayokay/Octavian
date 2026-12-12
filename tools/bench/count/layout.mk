@@ -179,18 +179,18 @@ export Layout(a: &Arena, sys: &System, exe_path: str, pdb_path: str, start: u64,
     s_flag := try a.Fmt("--start-address={h}", (h: try FormatHexU64(a, start)))
     e_flag := try a.Fmt("--stop-address={h}", (h: try FormatHexU64(a, stop)))
     d_args := ["-d", s_flag, e_flag, exe_path]
-    disasm := (try RunLlvmTool(a, sys, "llvm-objdump", d_args[..])) else { return none }
+    disasm := (try RunLlvmTool(a, sys, "llvm-objdump", &d_args)) else { return none }
     insns := try ParseObjdumpDisasm(a, disasm)
     path := try WalkPath(a, insns.Items(), entry, head, start, stop)
     var uses := List[SymbolUse].New(a)
     if syms.Len() > 0 {
         p_args := ["-p", exe_path]
-        p_out := (try RunLlvmTool(a, sys, "llvm-objdump", p_args[..])) else { return none }
+        p_out := (try RunLlvmTool(a, sys, "llvm-objdump", &p_args)) else { return none }
         base := (try ParseImageBase(a, p_out)) else { return none }
         pub_args := ["dump", "-publics", pdb_path]
-        pubs := (try RunLlvmTool(a, sys, "llvm-pdbutil", pub_args[..])) else { return none }
+        pubs := (try RunLlvmTool(a, sys, "llvm-pdbutil", &pub_args)) else { return none }
         sec_args := ["dump", "-section-headers", pdb_path]
-        secs := (try RunLlvmTool(a, sys, "llvm-pdbutil", sec_args[..])) else { return none }
+        secs := (try RunLlvmTool(a, sys, "llvm-pdbutil", &sec_args)) else { return none }
         for name in syms {
             var use := SymbolUse(name: try DupStr(a, name), present: false, calls: 0)
             if at := try ParsePdbPublic(a, pubs, name) {

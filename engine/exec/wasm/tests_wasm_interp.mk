@@ -35,8 +35,8 @@ WasmBin.Bytes(mut self, xs: []u8) {
 }
 
 WasmBin.Header(mut self) {
-    self.Bytes(front_wasm.WasmMagic[..])
-    self.Bytes(front_wasm.WasmVersion1[..])
+    self.Bytes(&front_wasm.WasmMagic)
+    self.Bytes(&front_wasm.WasmVersion1)
 }
 
 WasmBin.U32(mut self, val: u32) {
@@ -150,7 +150,7 @@ RunSingleOk(sys: &System, bytes: []u8, args: []WasmVal, ck: mut string.Checks): 
         return none
     }
     var no_imp: [0]WasmImportVal = []
-    inst_id := store.Instantiate(alloc, mod_id, no_imp[..]) else {
+    inst_id := store.Instantiate(alloc, mod_id, &no_imp) else {
         ck.That(false)
         return none
     }
@@ -173,7 +173,7 @@ RunSingleTrapIs(sys: &System, bytes: []u8, args: []WasmVal, want: WasmTrap): boo
         return false
     }
     var no_imp: [0]WasmImportVal = []
-    inst_id := store.Instantiate(alloc, mod_id, no_imp[..]) else err {
+    inst_id := store.Instantiate(alloc, mod_id, &no_imp) else err {
         return match err {
             WasmTrapError(trap) { trap == want }
             _ { false }
@@ -210,63 +210,63 @@ BodyCoreIntOps(sys: &System, ck: mut string.Checks) {
     defer a.Free()
 
     // i32.div_s: -7 / 2 == -3; INT_MIN / -1 traps IntOverflow; x / 0 traps IntDivByZero.
-    m_divs := BuildExportedFunc(&a, TI32x2[..], TI32[..], NoBytes[..], [u8(0x20), 0x00, 0x20, 0x01, 0x6D][..], false)
-    if v := RunSingleOk(sys, m_divs, [WasmVal.I32(-7), WasmVal.I32(2)][..], mut *ck) {
+    m_divs := BuildExportedFunc(&a, &TI32x2, &TI32, &NoBytes, &[u8(0x20), 0x00, 0x20, 0x01, 0x6D], false)
+    if v := RunSingleOk(sys, m_divs, &[WasmVal.I32(-7), WasmVal.I32(2)], mut *ck) {
         ck.That(v.AsI32() == -3)
     }
-    ck.That(RunSingleTrapIs(sys, m_divs, [WasmVal.I32(-2147483648), WasmVal.I32(-1)][..], WasmTrap.IntOverflow))
-    ck.That(RunSingleTrapIs(sys, m_divs, [WasmVal.I32(5), WasmVal.I32(0)][..], WasmTrap.IntDivByZero))
+    ck.That(RunSingleTrapIs(sys, m_divs, &[WasmVal.I32(-2147483648), WasmVal.I32(-1)], WasmTrap.IntOverflow))
+    ck.That(RunSingleTrapIs(sys, m_divs, &[WasmVal.I32(5), WasmVal.I32(0)], WasmTrap.IntDivByZero))
 
     // i32.rem_s: INT_MIN % -1 == 0 (no trap!), -7 % 2 == -1, % 0 traps IntDivByZero.
-    m_rems := BuildExportedFunc(&a, TI32x2[..], TI32[..], NoBytes[..], [u8(0x20), 0x00, 0x20, 0x01, 0x6F][..], false)
-    if v := RunSingleOk(sys, m_rems, [WasmVal.I32(-2147483648), WasmVal.I32(-1)][..], mut *ck) {
+    m_rems := BuildExportedFunc(&a, &TI32x2, &TI32, &NoBytes, &[u8(0x20), 0x00, 0x20, 0x01, 0x6F], false)
+    if v := RunSingleOk(sys, m_rems, &[WasmVal.I32(-2147483648), WasmVal.I32(-1)], mut *ck) {
         ck.That(v.AsI32() == 0)
     }
-    if v := RunSingleOk(sys, m_rems, [WasmVal.I32(-7), WasmVal.I32(2)][..], mut *ck) {
+    if v := RunSingleOk(sys, m_rems, &[WasmVal.I32(-7), WasmVal.I32(2)], mut *ck) {
         ck.That(v.AsI32() == -1)
     }
-    ck.That(RunSingleTrapIs(sys, m_rems, [WasmVal.I32(1), WasmVal.I32(0)][..], WasmTrap.IntDivByZero))
+    ck.That(RunSingleTrapIs(sys, m_rems, &[WasmVal.I32(1), WasmVal.I32(0)], WasmTrap.IntDivByZero))
 
     // i64.div_s & rem_s edge cases.
     i64_min := I64MinVal
-    m_div64 := BuildExportedFunc(&a, TI64x2[..], TI64[..], NoBytes[..], [u8(0x20), 0x00, 0x20, 0x01, 0x7F][..], false)
-    if v := RunSingleOk(sys, m_div64, [WasmVal.I64(-100), WasmVal.I64(7)][..], mut *ck) {
+    m_div64 := BuildExportedFunc(&a, &TI64x2, &TI64, &NoBytes, &[u8(0x20), 0x00, 0x20, 0x01, 0x7F], false)
+    if v := RunSingleOk(sys, m_div64, &[WasmVal.I64(-100), WasmVal.I64(7)], mut *ck) {
         ck.That(v.AsI64() == -14)
     }
-    ck.That(RunSingleTrapIs(sys, m_div64, [WasmVal.I64(i64_min), WasmVal.I64(-1)][..], WasmTrap.IntOverflow))
-    m_rem64 := BuildExportedFunc(&a, TI64x2[..], TI64[..], NoBytes[..], [u8(0x20), 0x00, 0x20, 0x01, 0x81][..], false)
-    if v := RunSingleOk(sys, m_rem64, [WasmVal.I64(i64_min), WasmVal.I64(-1)][..], mut *ck) {
+    ck.That(RunSingleTrapIs(sys, m_div64, &[WasmVal.I64(i64_min), WasmVal.I64(-1)], WasmTrap.IntOverflow))
+    m_rem64 := BuildExportedFunc(&a, &TI64x2, &TI64, &NoBytes, &[u8(0x20), 0x00, 0x20, 0x01, 0x81], false)
+    if v := RunSingleOk(sys, m_rem64, &[WasmVal.I64(i64_min), WasmVal.I64(-1)], mut *ck) {
         ck.That(v.AsI64() == 0)
     }
 
     // i32.clz, ctz, popcnt (including 0), rotl, shift masking (shift by 33 == shift by 1).
     m_bits := BuildExportedFunc(
         &a,
-        TI32[..],
-        TI32[..],
-        NoBytes[..],
-        [u8(0x20), 0x00, 0x67, 0x20, 0x00, 0x68, 0x41, 0xE4, 0x00, 0x6C, 0x6A, 0x20, 0x00, 0x69, 0x41, 0x90, 0xCE, 0x00, 0x6C, 0x6A][..],
+        &TI32,
+        &TI32,
+        &NoBytes,
+        &[u8(0x20), 0x00, 0x67, 0x20, 0x00, 0x68, 0x41, 0xE4, 0x00, 0x6C, 0x6A, 0x20, 0x00, 0x69, 0x41, 0x90, 0xCE, 0x00, 0x6C, 0x6A],
         false,
     )
-    if v := RunSingleOk(sys, m_bits, [WasmVal.I32(0)][..], mut *ck) {
+    if v := RunSingleOk(sys, m_bits, &[WasmVal.I32(0)], mut *ck) {
         ck.That(v.AsI32() == 32 + 3200)
     }
-    if v := RunSingleOk(sys, m_bits, [WasmVal.I32(0x0000_00F0)][..], mut *ck) {
+    if v := RunSingleOk(sys, m_bits, &[WasmVal.I32(0x0000_00F0)], mut *ck) {
         ck.That(v.AsI32() == 24 + 400 + 40000)
     }
 
-    m_rotl := BuildExportedFunc(&a, TI32x2[..], TI32[..], NoBytes[..], [u8(0x20), 0x00, 0x20, 0x01, 0x77][..], false)
-    if v := RunSingleOk(sys, m_rotl, [WasmVal.I32(Trunc[i32](u32(0x8000_0001))), WasmVal.I32(33)][..], mut *ck) {
+    m_rotl := BuildExportedFunc(&a, &TI32x2, &TI32, &NoBytes, &[u8(0x20), 0x00, 0x20, 0x01, 0x77], false)
+    if v := RunSingleOk(sys, m_rotl, &[WasmVal.I32(Trunc[i32](u32(0x8000_0001))), WasmVal.I32(33)], mut *ck) {
         ck.That(v.AsU32() == 0x0000_0003)
     }
 
     // Sign-extension ops: i32.extend8_s(0x1280) == -128, i64.extend32_s(0x8000_0000) == -2147483648.
-    m_ext8 := BuildExportedFunc(&a, TI32[..], TI32[..], NoBytes[..], [u8(0x20), 0x00, 0xC0][..], false)
-    if v := RunSingleOk(sys, m_ext8, [WasmVal.I32(0x1280)][..], mut *ck) {
+    m_ext8 := BuildExportedFunc(&a, &TI32, &TI32, &NoBytes, &[u8(0x20), 0x00, 0xC0], false)
+    if v := RunSingleOk(sys, m_ext8, &[WasmVal.I32(0x1280)], mut *ck) {
         ck.That(v.AsI32() == -128)
     }
-    m_ext32 := BuildExportedFunc(&a, TI64[..], TI64[..], NoBytes[..], [u8(0x20), 0x00, 0xC4][..], false)
-    if v := RunSingleOk(sys, m_ext32, [WasmVal.I64(Trunc[i64](u64(0x0000_0000_8000_0000)))][..], mut *ck) {
+    m_ext32 := BuildExportedFunc(&a, &TI64, &TI64, &NoBytes, &[u8(0x20), 0x00, 0xC4], false)
+    if v := RunSingleOk(sys, m_ext32, &[WasmVal.I64(Trunc[i64](u64(0x0000_0000_8000_0000)))], mut *ck) {
         ck.That(v.AsI64() == -2147483648)
     }
 }
@@ -283,59 +283,59 @@ BodyCoreFloatOps(sys: &System, ck: mut string.Checks) {
     neg_zero := WasmVal.F64Bits(0x8000_0000_0000_0000)
     pos_zero := WasmVal.F64Bits(0x0000_0000_0000_0000)
     qnan := WasmVal.F64Bits(0x7FF8_0000_0000_0001)
-    m_min := BuildExportedFunc(&a, TF64x2[..], TF64[..], NoBytes[..], [u8(0x20), 0x00, 0x20, 0x01, 0xA4][..], false)
-    if v := RunSingleOk(sys, m_min, [neg_zero, pos_zero][..], mut *ck) {
+    m_min := BuildExportedFunc(&a, &TF64x2, &TF64, &NoBytes, &[u8(0x20), 0x00, 0x20, 0x01, 0xA4], false)
+    if v := RunSingleOk(sys, m_min, &[neg_zero, pos_zero], mut *ck) {
         ck.That(v.lo == 0x8000_0000_0000_0000)
     }
-    if v := RunSingleOk(sys, m_min, [pos_zero, neg_zero][..], mut *ck) {
+    if v := RunSingleOk(sys, m_min, &[pos_zero, neg_zero], mut *ck) {
         ck.That(v.lo == 0x8000_0000_0000_0000)
     }
-    if v := RunSingleOk(sys, m_min, [qnan, WasmVal.F64(1.0)][..], mut *ck) {
+    if v := RunSingleOk(sys, m_min, &[qnan, WasmVal.F64(1.0)], mut *ck) {
         ck.That(v.lo == CanonNanF64Bits)
     }
-    m_max := BuildExportedFunc(&a, TF64x2[..], TF64[..], NoBytes[..], [u8(0x20), 0x00, 0x20, 0x01, 0xA5][..], false)
-    if v := RunSingleOk(sys, m_max, [neg_zero, pos_zero][..], mut *ck) {
+    m_max := BuildExportedFunc(&a, &TF64x2, &TF64, &NoBytes, &[u8(0x20), 0x00, 0x20, 0x01, 0xA5], false)
+    if v := RunSingleOk(sys, m_max, &[neg_zero, pos_zero], mut *ck) {
         ck.That(v.lo == 0)
     }
 
     // f64.nearest ties-to-even: 2.5 -> 2.0, 3.5 -> 4.0, -0.5 -> -0.0.
-    m_near := BuildExportedFunc(&a, TF64[..], TF64[..], NoBytes[..], [u8(0x20), 0x00, 0x9E][..], false)
-    if v := RunSingleOk(sys, m_near, [WasmVal.F64(2.5)][..], mut *ck) {
+    m_near := BuildExportedFunc(&a, &TF64, &TF64, &NoBytes, &[u8(0x20), 0x00, 0x9E], false)
+    if v := RunSingleOk(sys, m_near, &[WasmVal.F64(2.5)], mut *ck) {
         ck.That(v.AsF64() == 2.0)
     }
-    if v := RunSingleOk(sys, m_near, [WasmVal.F64(3.5)][..], mut *ck) {
+    if v := RunSingleOk(sys, m_near, &[WasmVal.F64(3.5)], mut *ck) {
         ck.That(v.AsF64() == 4.0)
     }
-    if v := RunSingleOk(sys, m_near, [WasmVal.F64(-0.5)][..], mut *ck) {
+    if v := RunSingleOk(sys, m_near, &[WasmVal.F64(-0.5)], mut *ck) {
         ck.That(v.lo == 0x8000_0000_0000_0000)
     }
 
     // f64.abs preserves NaN payload while clearing sign bit.
-    m_abs := BuildExportedFunc(&a, TF64[..], TF64[..], NoBytes[..], [u8(0x20), 0x00, 0x99][..], false)
-    if v := RunSingleOk(sys, m_abs, [WasmVal.F64Bits(0xFFF8_1234_5678_9ABC)][..], mut *ck) {
+    m_abs := BuildExportedFunc(&a, &TF64, &TF64, &NoBytes, &[u8(0x20), 0x00, 0x99], false)
+    if v := RunSingleOk(sys, m_abs, &[WasmVal.F64Bits(0xFFF8_1234_5678_9ABC)], mut *ck) {
         ck.That(v.lo == 0x7FF8_1234_5678_9ABC)
     }
 
     // Trapping i64.trunc_f64_s boundaries: -2^63 ok, +2^63 traps IntOverflow, NaN traps InvalidConversion.
-    m_tr64s := BuildExportedFunc(&a, TF64[..], TI64[..], NoBytes[..], [u8(0x20), 0x00, 0xB0][..], false)
-    if v := RunSingleOk(sys, m_tr64s, [WasmVal.F64(-9223372036854775808.0)][..], mut *ck) {
+    m_tr64s := BuildExportedFunc(&a, &TF64, &TI64, &NoBytes, &[u8(0x20), 0x00, 0xB0], false)
+    if v := RunSingleOk(sys, m_tr64s, &[WasmVal.F64(-9223372036854775808.0)], mut *ck) {
         ck.That(v.lo == 0x8000_0000_0000_0000)
     }
-    if v := RunSingleOk(sys, m_tr64s, [WasmVal.F64(9223372036854774784.0)][..], mut *ck) {
+    if v := RunSingleOk(sys, m_tr64s, &[WasmVal.F64(9223372036854774784.0)], mut *ck) {
         ck.That(v.AsI64() == 9223372036854774784)
     }
-    ck.That(RunSingleTrapIs(sys, m_tr64s, [WasmVal.F64(9223372036854775808.0)][..], WasmTrap.IntOverflow))
-    ck.That(RunSingleTrapIs(sys, m_tr64s, [qnan][..], WasmTrap.InvalidConversion))
+    ck.That(RunSingleTrapIs(sys, m_tr64s, &[WasmVal.F64(9223372036854775808.0)], WasmTrap.IntOverflow))
+    ck.That(RunSingleTrapIs(sys, m_tr64s, &[qnan], WasmTrap.InvalidConversion))
 
     // Saturating i32.trunc_sat_f64_u (0xFC 3): NaN -> 0, -5.0 -> 0, 1e20 -> 0xFFFF_FFFF.
-    m_sat := BuildExportedFunc(&a, TF64[..], TI32[..], NoBytes[..], [u8(0x20), 0x00, 0xFC, 0x03][..], false)
-    if v := RunSingleOk(sys, m_sat, [qnan][..], mut *ck) {
+    m_sat := BuildExportedFunc(&a, &TF64, &TI32, &NoBytes, &[u8(0x20), 0x00, 0xFC, 0x03], false)
+    if v := RunSingleOk(sys, m_sat, &[qnan], mut *ck) {
         ck.That(v.AsU32() == 0)
     }
-    if v := RunSingleOk(sys, m_sat, [WasmVal.F64(-5.0)][..], mut *ck) {
+    if v := RunSingleOk(sys, m_sat, &[WasmVal.F64(-5.0)], mut *ck) {
         ck.That(v.AsU32() == 0)
     }
-    if v := RunSingleOk(sys, m_sat, [WasmVal.F64(1.0e20)][..], mut *ck) {
+    if v := RunSingleOk(sys, m_sat, &[WasmVal.F64(1.0e20)], mut *ck) {
         ck.That(v.AsU32() == 0xFFFF_FFFF)
     }
 }
@@ -354,35 +354,35 @@ BodyCoreControlAndTailCalls(sys: &System, ck: mut string.Checks) {
 
     var ts := WasmBin.New(&a)
     ts.U32(4)
-    ts.Bytes([u8(0x60), 2, 0x7F, 0x7F, 2, 0x7F, 0x7F][..]) // type 0: (i32, i32) -> (i32, i32)
-    ts.Bytes([u8(0x60), 1, 0x7F, 1, 0x7F][..])             // type 1: (i32) -> (i32)
-    ts.Bytes([u8(0x60), 2, 0x7F, 0x7F, 1, 0x7F][..])       // type 2: (i32, i32) -> (i32)
-    ts.Bytes([u8(0x60), 0, 0][..])                         // type 3: () -> ()
+    ts.Bytes(&[u8(0x60), 2, 0x7F, 0x7F, 2, 0x7F, 0x7F]) // type 0: (i32, i32) -> (i32, i32)
+    ts.Bytes(&[u8(0x60), 1, 0x7F, 1, 0x7F])             // type 1: (i32) -> (i32)
+    ts.Bytes(&[u8(0x60), 2, 0x7F, 0x7F, 1, 0x7F])       // type 2: (i32, i32) -> (i32)
+    ts.Bytes(&[u8(0x60), 0, 0])                         // type 3: () -> ()
     m.Section(1, ts.Done())
 
     var fs := WasmBin.New(&a)
     fs.U32(4)
-    fs.Bytes([u8(0), 1, 2, 3][..])
+    fs.Bytes(&[u8(0), 1, 2, 3])
     m.Section(3, fs.Done())
 
     var es := WasmBin.New(&a)
     es.U32(4)
     es.Name("swap")
-    es.Bytes([u8(0x00), 0][..])
+    es.Bytes(&[u8(0x00), 0])
     es.Name("brt")
-    es.Bytes([u8(0x00), 1][..])
+    es.Bytes(&[u8(0x00), 1])
     es.Name("tail_sum")
-    es.Bytes([u8(0x00), 2][..])
+    es.Bytes(&[u8(0x00), 2])
     es.Name("blow")
-    es.Bytes([u8(0x00), 3][..])
+    es.Bytes(&[u8(0x00), 3])
     m.Section(7, es.Done())
 
     var cs := WasmBin.New(&a)
     cs.U32(4)
     // Func 0: multi-value block returning (b, a)
-    cs.FuncBody(NoBytes[..], [u8(0x20), 0x00, 0x20, 0x01, 0x02, 0x00, 0x1A, 0x1A, 0x20, 0x01, 0x20, 0x00, 0x0C, 0x00, 0x0B][..])
+    cs.FuncBody(&NoBytes, &[u8(0x20), 0x00, 0x20, 0x01, 0x02, 0x00, 0x1A, 0x1A, 0x20, 0x01, 0x20, 0x00, 0x0C, 0x00, 0x0B])
     // Func 1: br_table 0->10, 1->20, default->99
-    cs.FuncBody(NoBytes[..], [
+    cs.FuncBody(&NoBytes, &[
         u8(0x02), 0x7F,
         0x02, 0x40,
         0x02, 0x40,
@@ -396,9 +396,9 @@ BodyCoreControlAndTailCalls(sys: &System, ck: mut string.Checks) {
         0x0B,
         0x41, 0xE3, 0x00,
         0x0B,
-    ][..])
+    ])
     // Func 2: tail_sum(n, acc): if n == 0 return acc; return_call 2 (n - 1, acc + n)
-    cs.FuncBody(NoBytes[..], [
+    cs.FuncBody(&NoBytes, &[
         u8(0x20), 0x00, 0x45,
         0x04, 0x40,
         0x20, 0x01, 0x0F,
@@ -406,9 +406,9 @@ BodyCoreControlAndTailCalls(sys: &System, ck: mut string.Checks) {
         0x20, 0x00, 0x41, 0x01, 0x6B,
         0x20, 0x01, 0x20, 0x00, 0x6A,
         0x12, 0x02,
-    ][..])
+    ])
     // Func 3: blow(): call 3
-    cs.FuncBody(NoBytes[..], [u8(0x10), 0x03][..])
+    cs.FuncBody(&NoBytes, &[u8(0x10), 0x03])
     m.Section(10, cs.Done())
 
     alloc := sys.heap.Alloc()
@@ -419,31 +419,31 @@ BodyCoreControlAndTailCalls(sys: &System, ck: mut string.Checks) {
         return
     }
     var no_imp: [0]WasmImportVal = []
-    inst_id := store.Instantiate(alloc, mod_id, no_imp[..]) else {
+    inst_id := store.Instantiate(alloc, mod_id, &no_imp) else {
         ck.That(false)
         return
     }
 
-    var sw := store.CallExport(alloc, inst_id, "swap", [WasmVal.I32(11), WasmVal.I32(22)][..]) else {
+    var sw := store.CallExport(alloc, inst_id, "swap", &[WasmVal.I32(11), WasmVal.I32(22)]) else {
         ck.That(false)
         return
     }
     ck.That(sw.Len() == 2 && sw[0].AsI32() == 22 && sw[1].AsI32() == 11)
     sw.Free(alloc)
 
-    var b0 := store.CallExport(alloc, inst_id, "brt", [WasmVal.I32(0)][..]) else {
+    var b0 := store.CallExport(alloc, inst_id, "brt", &[WasmVal.I32(0)]) else {
         ck.That(false)
         return
     }
     ck.That(b0.Len() == 1 && b0[0].AsI32() == 10)
     b0.Free(alloc)
-    var b1 := store.CallExport(alloc, inst_id, "brt", [WasmVal.I32(1)][..]) else {
+    var b1 := store.CallExport(alloc, inst_id, "brt", &[WasmVal.I32(1)]) else {
         ck.That(false)
         return
     }
     ck.That(b1.Len() == 1 && b1[0].AsI32() == 20)
     b1.Free(alloc)
-    var b5 := store.CallExport(alloc, inst_id, "brt", [WasmVal.I32(5)][..]) else {
+    var b5 := store.CallExport(alloc, inst_id, "brt", &[WasmVal.I32(5)]) else {
         ck.That(false)
         return
     }
@@ -451,7 +451,7 @@ BodyCoreControlAndTailCalls(sys: &System, ck: mut string.Checks) {
     b5.Free(alloc)
 
     // Deep tail recursion: 5000 iterations (> MaxCallDepth = 1024), sum(1..5000) = 12_502_500.
-    var ts_res := store.CallExport(alloc, inst_id, "tail_sum", [WasmVal.I32(5000), WasmVal.I32(0)][..]) else {
+    var ts_res := store.CallExport(alloc, inst_id, "tail_sum", &[WasmVal.I32(5000), WasmVal.I32(0)]) else {
         ck.That(false)
         return
     }
@@ -459,7 +459,7 @@ BodyCoreControlAndTailCalls(sys: &System, ck: mut string.Checks) {
     ts_res.Free(alloc)
 
     var no_args: [0]WasmVal = []
-    ck.That(ExpectTrap(mut store, alloc, inst_id, "blow", no_args[..], WasmTrap.CallStackExhausted))
+    ck.That(ExpectTrap(mut store, alloc, inst_id, "blow", &no_args, WasmTrap.CallStackExhausted))
 }
 
 // ---- Test 4: Linear Memory, 64-bit OOB, Bulk Memory, DataDrop, and Guarded WasmLinearRegion ----
@@ -476,9 +476,9 @@ BodyCoreMemoryAndBulk(sys: &System, ck: mut string.Checks) {
 
     var ts := WasmBin.New(&a)
     ts.U32(3)
-    ts.Bytes([u8(0x60), 1, 0x7F, 1, 0x7F][..])
-    ts.Bytes([u8(0x60), 0, 1, 0x7F][..])
-    ts.Bytes([u8(0x60), 0, 0][..])
+    ts.Bytes(&[u8(0x60), 1, 0x7F, 1, 0x7F])
+    ts.Bytes(&[u8(0x60), 0, 1, 0x7F])
+    ts.Bytes(&[u8(0x60), 0, 0])
     m.Section(1, ts.Done())
 
     var ims := WasmBin.New(&a)
@@ -493,23 +493,23 @@ BodyCoreMemoryAndBulk(sys: &System, ck: mut string.Checks) {
 
     var fs := WasmBin.New(&a)
     fs.U32(6)
-    fs.Bytes([u8(0), 0, 0, 2, 2, 1][..])
+    fs.Bytes(&[u8(0), 0, 0, 2, 2, 1])
     m.Section(3, fs.Done())
 
     var es := WasmBin.New(&a)
     es.U32(6)
     es.Name("ld32")
-    es.Bytes([u8(0x00), 0][..])
+    es.Bytes(&[u8(0x00), 0])
     es.Name("oob64")
-    es.Bytes([u8(0x00), 1][..])
+    es.Bytes(&[u8(0x00), 1])
     es.Name("grow")
-    es.Bytes([u8(0x00), 2][..])
+    es.Bytes(&[u8(0x00), 2])
     es.Name("bulk")
-    es.Bytes([u8(0x00), 3][..])
+    es.Bytes(&[u8(0x00), 3])
     es.Name("reinit_dropped")
-    es.Bytes([u8(0x00), 4][..])
+    es.Bytes(&[u8(0x00), 4])
     es.Name("size")
-    es.Bytes([u8(0x00), 5][..])
+    es.Bytes(&[u8(0x00), 5])
     m.Section(7, es.Done())
 
     var dc := WasmBin.New(&a)
@@ -518,24 +518,24 @@ BodyCoreMemoryAndBulk(sys: &System, ck: mut string.Checks) {
 
     var cs := WasmBin.New(&a)
     cs.U32(6)
-    cs.FuncBody(NoBytes[..], [u8(0x20), 0x00, 0x28, 0x00, 0x00][..])
-    cs.FuncBody(NoBytes[..], [u8(0x20), 0x00, 0x28, 0x00, 0x01][..])
-    cs.FuncBody(NoBytes[..], [u8(0x20), 0x00, 0x40, 0x00][..])
-    cs.FuncBody(NoBytes[..], [
+    cs.FuncBody(&NoBytes, &[u8(0x20), 0x00, 0x28, 0x00, 0x00])
+    cs.FuncBody(&NoBytes, &[u8(0x20), 0x00, 0x28, 0x00, 0x01])
+    cs.FuncBody(&NoBytes, &[u8(0x20), 0x00, 0x40, 0x00])
+    cs.FuncBody(&NoBytes, &[
         u8(0x41), 0xE4, 0x00, 0x41, 0xDA, 0x00, 0x41, 0x08, 0xFC, 0x0B, 0x00,
         0x41, 0xE6, 0x00, 0x41, 0xE4, 0x00, 0x41, 0x06, 0xFC, 0x0A, 0x00, 0x00,
         0x41, 0xC8, 0x01, 0x41, 0x00, 0x41, 0x04, 0xFC, 0x08, 0x01, 0x00,
         0xFC, 0x09, 0x01,
         0x41, 0xC8, 0x01, 0x41, 0x00, 0x41, 0x00, 0xFC, 0x08, 0x01, 0x00,
-    ][..])
-    cs.FuncBody(NoBytes[..], [u8(0x41), 0xC8, 0x01, 0x41, 0x00, 0x41, 0x01, 0xFC, 0x08, 0x01, 0x00][..])
-    cs.FuncBody(NoBytes[..], [u8(0x3F), 0x00][..])
+    ])
+    cs.FuncBody(&NoBytes, &[u8(0x41), 0xC8, 0x01, 0x41, 0x00, 0x41, 0x01, 0xFC, 0x08, 0x01, 0x00])
+    cs.FuncBody(&NoBytes, &[u8(0x3F), 0x00])
     m.Section(10, cs.Done())
 
     var ds := WasmBin.New(&a)
     ds.U32(2)
     ds.B(0x00)
-    ds.Bytes([u8(0x41), 16, 0x0B][..])
+    ds.Bytes(&[u8(0x41), 16, 0x0B])
     ds.U32(4)
     ds.Bytes("ABCD".AsBytes())
     ds.B(0x01)
@@ -554,54 +554,54 @@ BodyCoreMemoryAndBulk(sys: &System, ck: mut string.Checks) {
         ck.That(false)
         return
     }
-    inst_id := store.Instantiate(alloc, mod_id, [WasmImportVal(kind: WasmExternalKind.Memory, addr: mem_addr)][..]) else {
+    inst_id := store.Instantiate(alloc, mod_id, &[WasmImportVal(kind: WasmExternalKind.Memory, addr: mem_addr)]) else {
         ck.That(false)
         return
     }
 
-    var r0 := store.CallExport(alloc, inst_id, "ld32", [WasmVal.I32(16)][..]) else {
+    var r0 := store.CallExport(alloc, inst_id, "ld32", &[WasmVal.I32(16)]) else {
         ck.That(false)
         return
     }
     ck.That(r0[0].AsU32() == 0x4443_4241)
     r0.Free(alloc)
 
-    ck.That(ExpectTrap(mut store, alloc, inst_id, "oob64", [WasmVal.I32(-1)][..], WasmTrap.OutOfBoundsMemory))
+    ck.That(ExpectTrap(mut store, alloc, inst_id, "oob64", &[WasmVal.I32(-1)], WasmTrap.OutOfBoundsMemory))
 
     var no_args: [0]WasmVal = []
-    var rbulk := store.CallExport(alloc, inst_id, "bulk", no_args[..]) else {
+    var rbulk := store.CallExport(alloc, inst_id, "bulk", &no_args) else {
         ck.That(false)
         return
     }
     rbulk.Free(alloc)
-    var r1 := store.CallExport(alloc, inst_id, "ld32", [WasmVal.I32(104)][..]) else {
+    var r1 := store.CallExport(alloc, inst_id, "ld32", &[WasmVal.I32(104)]) else {
         ck.That(false)
         return
     }
     ck.That(r1[0].AsU32() == 0x5A5A_5A5A)
     r1.Free(alloc)
-    var r2 := store.CallExport(alloc, inst_id, "ld32", [WasmVal.I32(200)][..]) else {
+    var r2 := store.CallExport(alloc, inst_id, "ld32", &[WasmVal.I32(200)]) else {
         ck.That(false)
         return
     }
     ck.That(r2[0].AsU32() == 0x5A59_5857)
     r2.Free(alloc)
 
-    ck.That(ExpectTrap(mut store, alloc, inst_id, "reinit_dropped", no_args[..], WasmTrap.OutOfBoundsMemory))
+    ck.That(ExpectTrap(mut store, alloc, inst_id, "reinit_dropped", &no_args, WasmTrap.OutOfBoundsMemory))
 
-    var rg1 := store.CallExport(alloc, inst_id, "grow", [WasmVal.I32(2)][..]) else {
+    var rg1 := store.CallExport(alloc, inst_id, "grow", &[WasmVal.I32(2)]) else {
         ck.That(false)
         return
     }
     ck.That(rg1[0].AsI32() == 1)
     rg1.Free(alloc)
-    var rsz := store.CallExport(alloc, inst_id, "size", no_args[..]) else {
+    var rsz := store.CallExport(alloc, inst_id, "size", &no_args) else {
         ck.That(false)
         return
     }
     ck.That(rsz[0].AsI32() == 3)
     rsz.Free(alloc)
-    var rg2 := store.CallExport(alloc, inst_id, "grow", [WasmVal.I32(1)][..]) else {
+    var rg2 := store.CallExport(alloc, inst_id, "grow", &[WasmVal.I32(1)]) else {
         ck.That(false)
         return
     }
@@ -634,48 +634,48 @@ BodyCoreTablesGlobalsAndHost(sys: &System, ck: mut string.Checks) {
 
     var ts := WasmBin.New(&a)
     ts.U32(4)
-    ts.Bytes([u8(0x60), 2, 0x7F, 0x7F, 1, 0x7F][..])
-    ts.Bytes([u8(0x60), 1, 0x7F, 1, 0x7F][..])
-    ts.Bytes([u8(0x60), 0, 0][..])
-    ts.Bytes([u8(0x60), 0, 1, 0x7F][..])
+    ts.Bytes(&[u8(0x60), 2, 0x7F, 0x7F, 1, 0x7F])
+    ts.Bytes(&[u8(0x60), 1, 0x7F, 1, 0x7F])
+    ts.Bytes(&[u8(0x60), 0, 0])
+    ts.Bytes(&[u8(0x60), 0, 1, 0x7F])
     m.Section(1, ts.Done())
 
     var ims := WasmBin.New(&a)
     ims.U32(2)
     ims.Name("h")
     ims.Name("add")
-    ims.Bytes([u8(0x00), 0][..])
+    ims.Bytes(&[u8(0x00), 0])
     ims.Name("h")
     ims.Name("base")
-    ims.Bytes([u8(0x03), 0x7F, 0x00][..])
+    ims.Bytes(&[u8(0x03), 0x7F, 0x00])
     m.Section(2, ims.Done())
 
     var fs := WasmBin.New(&a)
     fs.U32(6)
-    fs.Bytes([u8(1), 0, 0, 2, 3, 3][..])
+    fs.Bytes(&[u8(1), 0, 0, 2, 3, 3])
     m.Section(3, fs.Done())
 
     var tbls := WasmBin.New(&a)
     tbls.U32(1)
-    tbls.Bytes([u8(0x70), 0x01, 4, 8][..])
+    tbls.Bytes(&[u8(0x70), 0x01, 4, 8])
     m.Section(4, tbls.Done())
 
     // Global 1: mut i32 = global.get 0 + 10 (extended-const)
     var gs := WasmBin.New(&a)
     gs.U32(1)
-    gs.Bytes([u8(0x7F), 0x01, 0x23, 0x00, 0x41, 10, 0x6A, 0x0B][..])
+    gs.Bytes(&[u8(0x7F), 0x01, 0x23, 0x00, 0x41, 10, 0x6A, 0x0B])
     m.Section(6, gs.Done())
 
     var es := WasmBin.New(&a)
     es.U32(4)
     es.Name("call_host")
-    es.Bytes([u8(0x00), 2][..])
+    es.Bytes(&[u8(0x00), 2])
     es.Name("call_tbl")
-    es.Bytes([u8(0x00), 3][..])
+    es.Bytes(&[u8(0x00), 3])
     es.Name("get_g1")
-    es.Bytes([u8(0x00), 5][..])
+    es.Bytes(&[u8(0x00), 5])
     es.Name("tbl_ops")
-    es.Bytes([u8(0x00), 6][..])
+    es.Bytes(&[u8(0x00), 6])
     m.Section(7, es.Done())
 
     var st := WasmBin.New(&a)
@@ -685,7 +685,7 @@ BodyCoreTablesGlobalsAndHost(sys: &System, ck: mut string.Checks) {
     var els := WasmBin.New(&a)
     els.U32(1)
     els.B(0x00)
-    els.Bytes([u8(0x41), 1, 0x0B][..])
+    els.Bytes(&[u8(0x41), 1, 0x0B])
     els.U32(2)
     els.U32(1)
     els.U32(2)
@@ -693,25 +693,25 @@ BodyCoreTablesGlobalsAndHost(sys: &System, ck: mut string.Checks) {
 
     var cs := WasmBin.New(&a)
     cs.U32(6)
-    cs.FuncBody(NoBytes[..], [u8(0x20), 0x00, 0x41, 0x02, 0x6C][..])
-    cs.FuncBody(NoBytes[..], [u8(0x20), 0x00, 0x20, 0x01, 0x10, 0x00][..])
-    cs.FuncBody(NoBytes[..], [u8(0x20), 0x01, 0x20, 0x00, 0x11, 0x01, 0x00][..])
-    cs.FuncBody(NoBytes[..], [u8(0x23), 0x01, 0x41, 0x05, 0x6A, 0x24, 0x01][..])
-    cs.FuncBody(NoBytes[..], [u8(0x23), 0x01][..])
-    cs.FuncBody(NoBytes[..], [
+    cs.FuncBody(&NoBytes, &[u8(0x20), 0x00, 0x41, 0x02, 0x6C])
+    cs.FuncBody(&NoBytes, &[u8(0x20), 0x00, 0x20, 0x01, 0x10, 0x00])
+    cs.FuncBody(&NoBytes, &[u8(0x20), 0x01, 0x20, 0x00, 0x11, 0x01, 0x00])
+    cs.FuncBody(&NoBytes, &[u8(0x23), 0x01, 0x41, 0x05, 0x6A, 0x24, 0x01])
+    cs.FuncBody(&NoBytes, &[u8(0x23), 0x01])
+    cs.FuncBody(&NoBytes, &[
         u8(0xD0), 0x70, 0x41, 0x02, 0xFC, 0x0F, 0x00, 0x1A,
         0x41, 0x04, 0xD2, 0x01, 0x26, 0x00,
         0xFC, 0x10, 0x00,
         0x41, 0x05, 0x25, 0x00, 0xD1, 0x41, 0xE4, 0x00, 0x6C, 0x6A,
         0x41, 0x04, 0x25, 0x00, 0xD1, 0x41, 0xE8, 0x07, 0x6C, 0x6A,
-    ][..])
+    ])
     m.Section(10, cs.Done())
 
     alloc := sys.heap.Alloc()
     var store := WasmStore.New(alloc)
     defer store.Free(alloc)
 
-    host_addr := store.AddHostFunc(alloc, [front_wasm.ValType.I32, front_wasm.ValType.I32][..], [front_wasm.ValType.I32][..], HostAddCallback, 100) else {
+    host_addr := store.AddHostFunc(alloc, &[front_wasm.ValType.I32, front_wasm.ValType.I32], &[front_wasm.ValType.I32], HostAddCallback, 100) else {
         ck.That(false)
         return
     }
@@ -723,44 +723,44 @@ BodyCoreTablesGlobalsAndHost(sys: &System, ck: mut string.Checks) {
         ck.That(false)
         return
     }
-    inst_id := store.Instantiate(alloc, mod_id, [WasmImportVal(kind: WasmExternalKind.Func, addr: host_addr), WasmImportVal(kind: WasmExternalKind.Global, addr: g0_addr)][..]) else {
+    inst_id := store.Instantiate(alloc, mod_id, &[WasmImportVal(kind: WasmExternalKind.Func, addr: host_addr), WasmImportVal(kind: WasmExternalKind.Global, addr: g0_addr)]) else {
         ck.That(false)
         return
     }
 
     var no_args: [0]WasmVal = []
-    var g1 := store.CallExport(alloc, inst_id, "get_g1", no_args[..]) else {
+    var g1 := store.CallExport(alloc, inst_id, "get_g1", &no_args) else {
         ck.That(false)
         return
     }
     ck.That(g1[0].AsI32() == 45)
     g1.Free(alloc)
 
-    var ch := store.CallExport(alloc, inst_id, "call_host", [WasmVal.I32(7), WasmVal.I32(8)][..]) else {
+    var ch := store.CallExport(alloc, inst_id, "call_host", &[WasmVal.I32(7), WasmVal.I32(8)]) else {
         ck.That(false)
         return
     }
     ck.That(ch[0].AsI32() == 115)
     ch.Free(alloc)
-    ck.That(ExpectTrap(mut store, alloc, inst_id, "call_host", [WasmVal.I32(666), WasmVal.I32(0)][..], WasmTrap.Unreachable))
+    ck.That(ExpectTrap(mut store, alloc, inst_id, "call_host", &[WasmVal.I32(666), WasmVal.I32(0)], WasmTrap.Unreachable))
 
-    var ci := store.CallExport(alloc, inst_id, "call_tbl", [WasmVal.I32(1), WasmVal.I32(21)][..]) else {
+    var ci := store.CallExport(alloc, inst_id, "call_tbl", &[WasmVal.I32(1), WasmVal.I32(21)]) else {
         ck.That(false)
         return
     }
     ck.That(ci[0].AsI32() == 42)
     ci.Free(alloc)
-    ck.That(ExpectTrap(mut store, alloc, inst_id, "call_tbl", [WasmVal.I32(0), WasmVal.I32(1)][..], WasmTrap.IndirectCallNull))
-    ck.That(ExpectTrap(mut store, alloc, inst_id, "call_tbl", [WasmVal.I32(2), WasmVal.I32(1)][..], WasmTrap.IndirectCallTypeMismatch))
-    ck.That(ExpectTrap(mut store, alloc, inst_id, "call_tbl", [WasmVal.I32(99), WasmVal.I32(1)][..], WasmTrap.OutOfBoundsTable))
+    ck.That(ExpectTrap(mut store, alloc, inst_id, "call_tbl", &[WasmVal.I32(0), WasmVal.I32(1)], WasmTrap.IndirectCallNull))
+    ck.That(ExpectTrap(mut store, alloc, inst_id, "call_tbl", &[WasmVal.I32(2), WasmVal.I32(1)], WasmTrap.IndirectCallTypeMismatch))
+    ck.That(ExpectTrap(mut store, alloc, inst_id, "call_tbl", &[WasmVal.I32(99), WasmVal.I32(1)], WasmTrap.OutOfBoundsTable))
 
-    var to := store.CallExport(alloc, inst_id, "tbl_ops", no_args[..]) else {
+    var to := store.CallExport(alloc, inst_id, "tbl_ops", &no_args) else {
         ck.That(false)
         return
     }
     ck.That(to[0].AsI32() == 106)
     to.Free(alloc)
-    var ci4 := store.CallExport(alloc, inst_id, "call_tbl", [WasmVal.I32(4), WasmVal.I32(15)][..]) else {
+    var ci4 := store.CallExport(alloc, inst_id, "call_tbl", &[WasmVal.I32(4), WasmVal.I32(15)]) else {
         ck.That(false)
         return
     }

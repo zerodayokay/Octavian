@@ -654,6 +654,7 @@ export ExecuteWithArgs(sys: &System, cfg: BinConfig, args: []str): ExitStatus {
         checks: octavian.ChecksRecord(slot: cfg.checks_slot, stress: parsed.stress | cfg.check_stress),
         coverage: cfg.coverage_slot,
         nursery_blocks: parsed.run.nursery_blocks,
+        cluster_inbox_slots: 0,
     )
     if parsed.run.test262 || parsed.run.script.Len() > 0 || parsed.run.has_eval {
         return RunMode(sys, &cfg, &parsed, opts)

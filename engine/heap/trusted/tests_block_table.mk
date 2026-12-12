@@ -40,6 +40,10 @@ test "VH B12 BlockDesc SizeOf 64 bytes and IM3 field widths and offsets" {
     Assert(FreeBlockDesc.pinned_count == 0)
 }
 
+test "ChunkSideMeta keeps bitmaps_base first, the one word LocalBlockSideBase reads" {
+    Assert(mem.OffsetOf[ChunkSideMeta]("bitmaps_base") == 0)
+}
+
 test "IM2 block state transitions and BlockTable TrustedTable masking and bitmaps" (sys: &System) {
     // Valid IM2 transitions.
     Assert(IsValidBlockTransition(BlockStateFree, BlockStateNursery))

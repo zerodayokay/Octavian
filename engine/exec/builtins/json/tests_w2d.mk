@@ -13,51 +13,51 @@ import runtime
 PersistentCacheBody(env: mut runtime.Env, ck: mut string.Checks) {
     // 1. Warm parse + stringify across repeated calls with identical 6-field schema (AllocFastObj16).
     sample := "[{\"id\":1,\"tag\":\"alpha\",\"ok\":true,\"n\":42,\"nil\":null,\"s8\":\"12345678\"},{\"id\":2,\"tag\":\"beta\",\"ok\":false,\"n\":-7,\"nil\":null,\"s8\":\"abcdefgh\"}]"
-    v1 := CallJ(env, "parse", [T(env, sample)][..])
+    v1 := CallJ(env, "parse", &[T(env, sample)])
     ck.That(array.IsArray(env, v1) && env.jobs.json_parse_cache.initialized)
     ck.That(env.jobs.json_parse_cache.key_bytes.Len() > 0 && env.jobs.json_parse_cache.tpl_bytes.Len() > 0)
     key_bytes_after_1 := env.jobs.json_parse_cache.key_bytes.Len()
     tpl_bytes_after_1 := env.jobs.json_parse_cache.tpl_bytes.Len()
 
     // Second call with identical schema hits persistent key_cache & ShapeTemplate without re-growing pools.
-    v2 := CallJ(env, "parse", [T(env, sample)][..])
+    v2 := CallJ(env, "parse", &[T(env, sample)])
     ck.That(env.jobs.json_parse_cache.key_bytes.Len() == key_bytes_after_1)
     ck.That(env.jobs.json_parse_cache.tpl_bytes.Len() == tpl_bytes_after_1)
 
     // Stringify call 1 populates persistent compact CleanShapeMeta + EMA output length.
-    s1 := CallJ(env, "stringify", [v1][..])
+    s1 := CallJ(env, "stringify", &[v1])
     ck.That(IsText(env, s1, sample.AsBytes()))
     ck.That(env.jobs.json_stringify_cache.initialized && env.jobs.json_stringify_cache.clean_bytes.Len() > 0)
     ck.That(env.jobs.json_stringify_cache.ema_out_len > 0)
     clean_bytes_after_1 := env.jobs.json_stringify_cache.clean_bytes.Len()
 
     // Stringify call 2 reuses the cached compact shape with zero new clean_bytes appended.
-    s2 := CallJ(env, "stringify", [v2][..])
+    s2 := CallJ(env, "stringify", &[v2])
     ck.That(IsText(env, s2, sample.AsBytes()))
     ck.That(env.jobs.json_stringify_cache.clean_bytes.Len() == clean_bytes_after_1)
 
     // Pretty-printed stringify (has_gap = true) must not corrupt the persistent compact cache.
-    pretty := CallJ(env, "stringify", [v2, word.Undefined, word.BoxInt32(2)][..])
+    pretty := CallJ(env, "stringify", &[v2, word.Undefined, word.BoxInt32(2)])
     ck.That(word.IsString(pretty) && env.jobs.json_stringify_cache.clean_bytes.Len() == clean_bytes_after_1)
-    s3 := CallJ(env, "stringify", [v2][..])
+    s3 := CallJ(env, "stringify", &[v2])
     ck.That(IsText(env, s3, sample.AsBytes()))
 
     // 2. Test AllocFastObj64 (>16 properties) direct open-nursery writer + round-trip.
     obj20 := "{\"p0\":0,\"p1\":1,\"p2\":2,\"p3\":3,\"p4\":4,\"p5\":5,\"p6\":6,\"p7\":7,\"p8\":8,\"p9\":9,\"p10\":10,\"p11\":11,\"p12\":12,\"p13\":13,\"p14\":14,\"p15\":15,\"p16\":16,\"p17\":17,\"p18\":\"eighteen\",\"p19\":true}"
-    o20 := CallJ(env, "parse", [T(env, obj20)][..])
-    ck.That(IsText(env, CallJ(env, "stringify", [o20][..]), obj20.AsBytes()))
+    o20 := CallJ(env, "parse", &[T(env, obj20)])
+    ck.That(IsText(env, CallJ(env, "stringify", &[o20]), obj20.AsBytes()))
 
     // 3. Object-level Ensure headroom transition: long string (>16B) + double + nested object + trailing fields.
     mixed := "{\"long\":\"abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ\",\"dbl\":1.25,\"sub\":{\"k\":9},\"i\":7,\"s\":\"ok\",\"f\":false}"
-    om := CallJ(env, "parse", [T(env, mixed)][..])
-    ck.That(IsText(env, CallJ(env, "stringify", [om][..]), mixed.AsBytes()))
+    om := CallJ(env, "parse", &[T(env, mixed)])
+    ck.That(IsText(env, CallJ(env, "stringify", &[om]), mixed.AsBytes()))
     // Run a second time so `om` hits cached CleanShapeMeta (`FastSerializeCleanCompactInline`).
-    ck.That(IsText(env, CallJ(env, "stringify", [om][..]), mixed.AsBytes()))
+    ck.That(IsText(env, CallJ(env, "stringify", &[om]), mixed.AsBytes()))
 
     // 4. CRITICAL SOUNDNESS: mutating Object.prototype.toJSON MUST invalidate ordinary cached shapes immediately,
     // while null-prototype objects remain unaffected!
-    plain := CallJ(env, "parse", [T(env, "{\"a\":1,\"b\":\"ok\"}")][..])
-    ck.That(IsText(env, CallJ(env, "stringify", [plain][..]), "{\"a\":1,\"b\":\"ok\"}".AsBytes()))
+    plain := CallJ(env, "parse", &[T(env, "{\"a\":1,\"b\":\"ok\"}")])
+    ck.That(IsText(env, CallJ(env, "stringify", &[plain]), "{\"a\":1,\"b\":\"ok\"}".AsBytes()))
 
     null_obj := NullProtoObject(env)
     k_atom := array.Atom(env, "k") else {
@@ -65,7 +65,7 @@ PersistentCacheBody(env: mut runtime.Env, ck: mut string.Checks) {
         return
     }
     _ = runtime.GenericDefineNamed(env, null_obj, k_atom, word.BoxInt32(7))
-    ck.That(IsText(env, CallJ(env, "stringify", [null_obj][..]), "{\"k\":7}".AsBytes()))
+    ck.That(IsText(env, CallJ(env, "stringify", &[null_obj]), "{\"k\":7}".AsBytes()))
 
     // Install Object.prototype.toJSON = CbToJson (returns "X").
     to_json_atom := array.Atom(env, "toJSON") else {
@@ -75,9 +75,9 @@ PersistentCacheBody(env: mut runtime.Env, ck: mut string.Checks) {
     obj_proto := env.realm.GetIntrinsic(realm.IntrinsicId.ObjectProto)
     _ = runtime.GenericDefineNamed(env, obj_proto, to_json_atom, Callback(env, 3))
     // Must NOT hit stale CleanShapeMeta for ordinary `plain` — must invoke Object.prototype.toJSON -> "\"X\""!
-    ck.That(IsText(env, CallJ(env, "stringify", [plain][..]), "\"X\"".AsBytes()))
+    ck.That(IsText(env, CallJ(env, "stringify", &[plain]), "\"X\"".AsBytes()))
     // Null-prototype object has no Object.prototype in its chain -> still serializes as `{"k":7}`!
-    ck.That(IsText(env, CallJ(env, "stringify", [null_obj][..]), "{\"k\":7}".AsBytes()))
+    ck.That(IsText(env, CallJ(env, "stringify", &[null_obj]), "{\"k\":7}".AsBytes()))
 }
 
 test "W2D JSON persistent caches, prototype.toJSON invalidation, and AllocFastObj16/64" (sys: &System) {
@@ -102,8 +102,8 @@ SwarAndAsciiBody(env: mut runtime.Env, ck: mut string.Checks) {
         ck.That(env.s.Cells().Units(s) == Trunc[u32](Cast[u64](n)))
         ck.That((env.s.Cells().Flags(s) & (string.FlagAscii | string.FlagUtf8)) == (string.FlagAscii | string.FlagUtf8))
         // Round-trip through QuoteStringFast + JSON.parse.
-        q := CallJ(env, "stringify", [sv][..])
-        back := CallJ(env, "parse", [q][..])
+        q := CallJ(env, "stringify", &[sv])
+        back := CallJ(env, "parse", &[q])
         ck.That(IsText(env, back, src[0..n]))
     }
 
@@ -121,10 +121,10 @@ SwarAndAsciiBody(env: mut runtime.Env, ck: mut string.Checks) {
                     return
                 }
                 sv := word.EncodeStringUnchecked(s)
-                q := CallJ(env, "stringify", [sv][..])
+                q := CallJ(env, "stringify", &[sv])
                 ck.That(word.IsString(q))
                 // Must round-trip back to the exact original bytes through JSON.parse!
-                back := CallJ(env, "parse", [q][..])
+                back := CallJ(env, "parse", &[q])
                 ck.That(IsText(env, back, buf[0..len]))
                 // Clean bytes (0x20, 0x21, 0x23, 0x5B, 0x5D, 0x7F) must not expand beyond `len + 2`.
                 qlen := env.s.Cells().ByteLen(word.RefIndex(q))
@@ -143,7 +143,7 @@ SwarAndAsciiBody(env: mut runtime.Env, ck: mut string.Checks) {
         ck.That(false)
         return
     }
-    ck.That(IsText(env, CallJ(env, "stringify", [word.EncodeStringUnchecked(empty_s)][..]), "\"\"".AsBytes()))
+    ck.That(IsText(env, CallJ(env, "stringify", &[word.EncodeStringUnchecked(empty_s)]), "\"\"".AsBytes()))
     _ = value.NumberValue(word.BoxInt32(0))
 }
 
@@ -202,8 +202,8 @@ B1ObjectGetterBody(env: mut runtime.Env, ck: mut string.Checks) {
         return
     }
     // 1. Warm `JsonStringifyCache` with the ordinary shape `{x: 42}`.
-    inner := CallJ(env, "parse", [T(env, "{\"x\":42}")][..])
-    ck.That(IsText(env, CallJ(env, "stringify", [inner][..]), "{\"x\":42}".AsBytes()))
+    inner := CallJ(env, "parse", &[T(env, "{\"x\":42}")])
+    ck.That(IsText(env, CallJ(env, "stringify", &[inner]), "{\"x\":42}".AsBytes()))
 
     // 2. Build null-proto wrapper `b = Object.create(null); b.inner = inner`.
     b_obj := NullProtoObject(env)
@@ -213,8 +213,8 @@ B1ObjectGetterBody(env: mut runtime.Env, ck: mut string.Checks) {
     }
     _ = runtime.GenericDefineNamed(env, b_obj, inner_atom, inner)
 
-    // 3. Build outer object `{ get a { Object.prototype.toJSON = => "HIJACKED"; return 1; }, b: b_obj }`.
-    outer := CallJ(env, "parse", [T(env, "{}")][..])
+    // 3. Build outer object `{ get a() { Object.prototype.toJSON = => "HIJACKED"; return 1; }, b: b_obj }`.
+    outer := CallJ(env, "parse", &[T(env, "{}")])
     a_atom := array.Atom(env, "a") else {
         ck.That(false)
         return
@@ -228,7 +228,7 @@ B1ObjectGetterBody(env: mut runtime.Env, ck: mut string.Checks) {
     _ = runtime.GenericDefineNamed(env, outer, b_atom, b_obj)
 
     // 4. `a`'s getter mutates `Object.prototype.toJSON`; `b` (null-proto) must still serialize `b.inner` via `toJSON`!
-    got := CallJ(env, "stringify", [outer][..])
+    got := CallJ(env, "stringify", &[outer])
     ck.That(IsText(env, got, "{\"a\":1,\"b\":{\"inner\":\"HIJACKED\"}}".AsBytes()))
 }
 
@@ -245,8 +245,8 @@ B1ArrayGetterBody(env: mut runtime.Env, ck: mut string.Checks) {
         return
     }
     // 1. Warm `JsonStringifyCache` with the ordinary shape `{x: 42}`.
-    elem1 := CallJ(env, "parse", [T(env, "{\"x\":42}")][..])
-    ck.That(IsText(env, CallJ(env, "stringify", [elem1][..]), "{\"x\":42}".AsBytes()))
+    elem1 := CallJ(env, "parse", &[T(env, "{\"x\":42}")])
+    ck.That(IsText(env, CallJ(env, "stringify", &[elem1]), "{\"x\":42}".AsBytes()))
 
     // 2. Build array `[<getter at 0 mutating Object.prototype.toJSON>, elem1]`.
     arr := array.NewArray(env, 0)
@@ -255,7 +255,7 @@ B1ArrayGetterBody(env: mut runtime.Env, ck: mut string.Checks) {
     _ = runtime.DefineOwnProperty(env, word.RefIndex(arr), prop.PropertyKey.Index(i: 0), &acc)
 
     // 3. Index 0 getter mutates `Object.prototype.toJSON`; index 1 must serialize via `toJSON` -> `[1,"HIJACKED"]`!
-    got := CallJ(env, "stringify", [arr][..])
+    got := CallJ(env, "stringify", &[arr])
     ck.That(IsText(env, got, "[1,\"HIJACKED\"]".AsBytes()))
 }
 
@@ -267,8 +267,8 @@ test "W2D B1: array index-0 getter mutating Object.prototype.toJSON invalidates 
 /// reuse throughout `PubPhaseSweeping` (and on `PublicShapeEpochUncacheable`), then resume cleanly after sweep ends.
 B2CacheSweepBody(env: mut runtime.Env, ck: mut string.Checks) {
     sample := "{\"k1\":1,\"k2\":\"v\"}"
-    v1 := CallJ(env, "parse", [T(env, sample)][..])
-    ck.That(IsText(env, CallJ(env, "stringify", [v1][..]), sample.AsBytes()))
+    v1 := CallJ(env, "parse", &[T(env, sample)])
+    ck.That(IsText(env, CallJ(env, "stringify", &[v1]), sample.AsBytes()))
     ck.That(env.jobs.json_parse_cache.tpl_bytes.Len() > 0 && env.jobs.json_stringify_cache.clean_bytes.Len() > 0)
 
     rid := env.realm.Id()

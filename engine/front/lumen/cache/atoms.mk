@@ -11,8 +11,14 @@ import prism
 import std.hash
 import std.simd
 
+// Atom table encoding and remapping for `LUMA` bytecode cache entries ensures cached bytecode never retains stale agent/cluster-specific atom IDs across
+// sessions. Every atom reference across a CodeRecord (`name_atom`, `names`, `ConstTag.Atom`,
+// `GlobalDecls`, `ScopeDesc`, `ClassBlueprint`, `StructBlueprint`, `SwitchTable` `SwitchStr`, and
+// `ImportCell`) is normalized to dense cache ordinals `0..M-1` on store and re-interned into the
+// target agent's atom table on load.
+
 /// Magic tag `"LUMA"` (little-endian u32) for bytecode cache entries carrying a portable Atom Table.
-const MagicAtoms: u32 = 0x414D_554C
+export const MagicAtoms: u32 = 0x414D_554C
 const OffAtomSecLen: int = 80
 const AtomHeaderBytes: int = 84
 
@@ -83,6 +89,24 @@ export MapAtomLookup.FromUnit(a: &Arena, unit: &prism.ParseUnit, map: &lumen.Ato
     if map.length != lumen.ImageNoAtom && map.length != 0 {
         try lk.Put(map.length, "length".AsBytes())
     }
+    if map.prototype != lumen.ImageNoAtom && map.prototype != 0 {
+        try lk.Put(map.prototype, "prototype".AsBytes())
+    }
+    if map.done != lumen.ImageNoAtom && map.done != 0 {
+        try lk.Put(map.done, "done".AsBytes())
+    }
+    if map.value != lumen.ImageNoAtom && map.value != 0 {
+        try lk.Put(map.value, "value".AsBytes())
+    }
+    if map.throw_atom != lumen.ImageNoAtom && map.throw_atom != 0 {
+        try lk.Put(map.throw_atom, "throw".AsBytes())
+    }
+    if map.return_atom != lumen.ImageNoAtom && map.return_atom != 0 {
+        try lk.Put(map.return_atom, "return".AsBytes())
+    }
+    if map.default_atom != lumen.ImageNoAtom && map.default_atom != 0 {
+        try lk.Put(map.default_atom, "default".AsBytes())
+    }
     return lk
 }
 
@@ -95,8 +119,8 @@ impl AtomLookup for MapAtomLookup {
     }
 }
 
-// Accumulates deduplicated WTF-8 atom strings into dense cache ordinals `0..M-1`.
-view struct AtomTableBuilder {
+/// Accumulates deduplicated WTF-8 atom strings into dense cache ordinals `0..M-1`.
+export view struct AtomTableBuilder {
     a: &Arena
     atoms: List[[]u8]
     // Fast cache: writer atom ID -> cache ordinal.
@@ -106,7 +130,8 @@ view struct AtomTableBuilder {
     next: List[i32]
 }
 
-AtomTableBuilder.New(a: &Arena): AtomTableBuilder from a {
+/// Creates an empty `AtomTableBuilder` backed by arena `a`.
+export AtomTableBuilder.New(a: &Arena): AtomTableBuilder from a {
     return AtomTableBuilder(
         a: a,
         atoms: List[[]u8].New(a),
@@ -126,8 +151,8 @@ HashBytes64(b: []u8): u64 {
     return h
 }
 
-// Interns `bytes` into the cache atom table, returning its dense ordinal `0..M-1`.
-AtomTableBuilder.InternBytes(mut self, bytes: []u8): OutOfMemory!u32 {
+/// Interns `bytes` into the cache atom table, returning its dense ordinal `0..M-1`.
+export AtomTableBuilder.InternBytes(mut self, bytes: []u8): OutOfMemory!u32 {
     h := HashBytes64(bytes)
     if head := self.buckets.Get(&h) {
         var cur := Trunc[i32](*head)
@@ -150,8 +175,8 @@ AtomTableBuilder.InternBytes(mut self, bytes: []u8): OutOfMemory!u32 {
     return ord
 }
 
-// Maps writer `atom` via `lookup` into a dense cache ordinal, preserving `ImageNoAtom`.
-AtomTableBuilder.MapAtom[L: AtomLookup](mut self, lookup: &L, atom: u32): OutOfMemory!u32 {
+/// Maps writer `atom` via `lookup` into a dense cache ordinal, preserving `ImageNoAtom`.
+export AtomTableBuilder.MapAtom[L: AtomLookup](mut self, lookup: &L, atom: u32): OutOfMemory!u32 {
     if atom == lumen.ImageNoAtom {
         return lumen.ImageNoAtom
     }
@@ -166,8 +191,8 @@ AtomTableBuilder.MapAtom[L: AtomLookup](mut self, lookup: &L, atom: u32): OutOfM
     return ord
 }
 
-// Serializes the atom table: `u32 count`, then per atom `u32 len` + `len` WTF-8 bytes.
-AtomTableBuilder.Encode(&self, a: &Arena): OutOfMemory![]u8 from a {
+/// Serializes the atom table: `u32 count`, then per atom `u32 len` + `len` WTF-8 bytes.
+export AtomTableBuilder.Encode(&self, a: &Arena): OutOfMemory![]u8 from a {
     var total := 4
     for s in self.atoms.Items() {
         total += 4 + s.Len()
@@ -186,9 +211,9 @@ AtomTableBuilder.Encode(&self, a: &Arena): OutOfMemory![]u8 from a {
     return out[..]
 }
 
-// Normalizes all atom IDs and Function/ClassBlueprint function indices in `rec` (on a cloned copy)
-// to cache ordinals before writing its image into a `LUMA` cache entry.
-NormalizeRecord[L: AtomLookup](
+/// Normalizes all atom IDs and Function/ClassBlueprint function indices in `rec` (on a cloned copy)
+/// to cache ordinals before writing its image into a `LUMA` cache entry or app snapshot.
+export NormalizeRecord[L: AtomLookup](
     a: &Arena,
     rec: &lumen.CodeRecord,
     lookup: &L,
@@ -341,9 +366,9 @@ NormalizeRecord[L: AtomLookup](
     return copy
 }
 
-// Decodes a `LUMA` atom table section and interns every entry into `interner`, returning the
-// `ordinal -> target_atom_id` slice, or none when the section is malformed or truncated.
-DecodeAtomTable[I: AtomInterner](a: &Arena, sec: []u8, interner: mut I): OutOfMemory!?[]u32 from a {
+/// Decodes a `LUMA` atom table section and interns every entry into `interner`, returning the
+/// `ordinal -> target_atom_id` slice, or none when the section is malformed or truncated (G1).
+export DecodeAtomTable[I: AtomInterner](a: &Arena, sec: []u8, interner: mut I): OutOfMemory!?[]u32 from a {
     if sec.Len() < 4 {
         return none
     }
@@ -362,7 +387,12 @@ DecodeAtomTable[I: AtomInterner](a: &Arena, sec: []u8, interner: mut I): OutOfMe
         if n < 0 || n > sec.Len() - pos {
             return none
         }
-        remap[i] = try interner.Intern(sec[pos..pos + n])
+        ab := sec[pos..pos + n]
+        // B-6: reject malformed WTF-8 as corrupt payload (`none`), never letting interners misclassify it as OOM.
+        if !simd.ValidWtf8(ab) {
+            return none
+        }
+        remap[i] = try interner.Intern(ab)
         pos += n
     }
     if pos != sec.Len() {
@@ -371,8 +401,8 @@ DecodeAtomTable[I: AtomInterner](a: &Arena, sec: []u8, interner: mut I): OutOfMe
     return some(remap[..])
 }
 
-// Maps a cache atom ordinal `ord` into `remap`, keeping `ImageNoAtom` (returns none if out of bounds).
-RemapOrdinal(ord: u32, remap: []u32): ?u32 {
+/// Maps a cache atom ordinal `ord` into `remap`, keeping `ImageNoAtom` (returns none if out of bounds).
+export RemapOrdinal(ord: u32, remap: []u32): ?u32 {
     if ord == lumen.ImageNoAtom {
         return some(lumen.ImageNoAtom)
     }
@@ -382,9 +412,9 @@ RemapOrdinal(ord: u32, remap: []u32): ?u32 {
     return some(remap[int(ord)])
 }
 
-// Validates all atom ordinals and ClassBlueprint function ordinals in `rec` BEFORE making any
-// functions in the sink so a malformed entry leaves the code table untouched.
-CheckRecordOrdinals(rec: &lumen.CodeRecord, atom_count: int, cur_idx: int): bool {
+/// Validates all atom ordinals and ClassBlueprint function ordinals in `rec` BEFORE making any
+/// functions in the sink (so a hostile entry leaves the code table untouched, G1/SX19).
+export CheckRecordOrdinals(rec: &lumen.CodeRecord, atom_count: int, cur_idx: int): bool {
     if rec.name_atom != lumen.ImageNoAtom && int(rec.name_atom) >= atom_count {
         return false
     }
@@ -519,9 +549,9 @@ CheckRecordOrdinals(rec: &lumen.CodeRecord, atom_count: int, cur_idx: int): bool
     return true
 }
 
-// Rewrites all validated atom ordinals and Function/ClassBlueprint function ordinals in `rec` to
-// target agent atom IDs `remap` and target code-table function indices `made`.
-ApplyRemap(rec: mut lumen.CodeRecord, remap: []u32, made: []u32) {
+/// Rewrites all validated atom ordinals and Function/ClassBlueprint function ordinals in `rec` to
+/// target agent atom IDs `remap` and target code-table function indices `made`.
+export ApplyRemap(rec: mut lumen.CodeRecord, remap: []u32, made: []u32) {
     if v := RemapOrdinal(rec.name_atom, remap) {
         rec.name_atom = v
     }
@@ -699,12 +729,12 @@ export AtomEntryWriter[S, L].Seal(self, root: u32, key: &Key, build: &BuildId): 
     }
     _ = bits.WriteU32LE(bytes, OffMagic, MagicAtoms)
     _ = bits.WriteU32LE(bytes, OffVersion, lumen.LumenFormatVersion)
-    (mut bytes[OffBuild..OffBuild + 32]).CopyFrom(build[..])
-    (mut bytes[OffKey..OffKey + 32]).CopyFrom(key[..])
+    (mut bytes[OffBuild..OffBuild + 32]).CopyFrom(build)
+    (mut bytes[OffKey..OffKey + 32]).CopyFrom(key)
     _ = bits.WriteU32LE(bytes, OffCount, Trunc[u32](lens.Len()))
     _ = bits.WriteU32LE(bytes, OffRoot, *root_ordinal)
     _ = bits.WriteU32LE(bytes, OffAtomSecLen, Trunc[u32](atom_sec.Len()))
     trailer := hash.Blake3(bytes[0..body])
-    (mut bytes[body..]).CopyFrom(trailer[..])
+    (mut bytes[body..]).CopyFrom(&trailer)
     return (entry: some(entry.Done()[..]), inner)
 }

@@ -60,7 +60,7 @@ Gen.Num(mut self, depth: int): OutOfMemory!void {
         return
     }
     d := depth - 1
-    match self.rng.Pick(NumWeights[..]) {
+    match self.rng.Pick(&NumWeights) {
         0 { try self.Raw(NumLits[self.rng.Below(NumLits.Len())]) }
         1 { try self.Leaf(Ty.Num) }
         2 {
@@ -188,7 +188,7 @@ Gen.Str(mut self, depth: int): OutOfMemory!void {
         return
     }
     d := depth - 1
-    match self.rng.Pick(StrWeights[..]) {
+    match self.rng.Pick(&StrWeights) {
         0 { try self.Raw(StrLits[self.rng.Below(StrLits.Len())]) }
         1 { try self.Leaf(Ty.Str) }
         2 { try self.Pair(Ty.Str, " + ", Ty.Str, d) }
@@ -272,7 +272,7 @@ Gen.Bool(mut self, depth: int): OutOfMemory!void {
         return
     }
     d := depth - 1
-    match self.rng.Pick(BoolWeights[..]) {
+    match self.rng.Pick(&BoolWeights) {
         0 { try self.Raw(if self.rng.Chance(50) { "true" } else { "false" }) }
         1 { try self.Leaf(Ty.Bool) }
         2 { try self.Pair(Ty.Num, CmpOps[self.rng.Below(CmpOps.Len())], Ty.Num, d) }
@@ -301,7 +301,7 @@ Gen.Arr(mut self, depth: int): OutOfMemory!void {
         return
     }
     d := depth - 1
-    match self.rng.Pick(ArrWeights[..]) {
+    match self.rng.Pick(&ArrWeights) {
         0 { try self.ArrLit(d) }
         1 { try self.Leaf(Ty.Arr) }
         2 {
@@ -353,7 +353,7 @@ Gen.Obj(mut self, depth: int): OutOfMemory!void {
         return
     }
     d := depth - 1
-    match self.rng.Pick(ObjWeights[..]) {
+    match self.rng.Pick(&ObjWeights) {
         0 { try self.ObjLit(d) }
         1 { try self.Leaf(Ty.Obj) }
         _ { try self.Call1("Object.assign({}, ", Ty.Obj, d) }

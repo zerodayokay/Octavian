@@ -111,14 +111,14 @@ Glint.CallGenericAt(mut self, depth: int, op: u16, pc: u32, sentinel: Label): La
         self.Refuse(Fault.BadForm)
         return self.NewLabel()
     }
-    a1 := ShimArg(1) else {
+    a1 := self.ShimArg(1) else {
         return self.NewLabel()
     }
-    a2 := ShimArg(2) else {
+    a2 := self.ShimArg(2) else {
         return self.NewLabel()
     }
     self.code.enc.MovRI(Width.W32, a1, i32(op))
     self.code.enc.MovRI(Width.W32, a2, Trunc[i32](pc))
     id := ShimId.GenericOp
-    return CallShimSeq(mut self.code, depth, id, id.Effects(), some(Trunc[i32](layout.GlintLumenOffset)), some(sentinel))
+    return CallShimSeq(mut self.code, self.frame.abi, depth, id, id.Effects(), some(Trunc[i32](layout.GlintLumenOffset)), some(sentinel))
 }

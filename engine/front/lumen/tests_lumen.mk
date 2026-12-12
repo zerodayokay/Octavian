@@ -33,34 +33,34 @@ test "instruction encode and decode round-trip across narrow wide and extra-wide
     nop_ops := [OpImm(0)]
     _ = nop_ops
     var empty_ops: [0]Operand = []
-    w_nop := EncodeInstruction(ops.Op.Nop, empty_ops[..], mut buf).Must()
+    w_nop := EncodeInstruction(ops.Op.Nop, &empty_ops, mut buf).Must()
     Assert(w_nop == OperandWidth.Narrow)
     Assert(buf.Len() == 1)
 
     ld_min8 := [OpReg(1), OpImm(-128)]
-    w1 := EncodeInstruction(ops.Op.LdInt, ld_min8[..], mut buf).Must()
+    w1 := EncodeInstruction(ops.Op.LdInt, &ld_min8, mut buf).Must()
     Assert(w1 == OperandWidth.Narrow)
 
     ld_max8 := [OpReg(255), OpImm(127)]
-    w2 := EncodeInstruction(ops.Op.LdInt, ld_max8[..], mut buf).Must()
+    w2 := EncodeInstruction(ops.Op.LdInt, &ld_max8, mut buf).Must()
     Assert(w2 == OperandWidth.Narrow)
 
     // 2. Wide via Imm = -129 and RegRun = (300, 5)
     ld_wide := [OpReg(2), OpImm(-129)]
-    w3 := EncodeInstruction(ops.Op.LdInt, ld_wide[..], mut buf).Must()
+    w3 := EncodeInstruction(ops.Op.LdInt, &ld_wide, mut buf).Must()
     Assert(w3 == OperandWidth.Wide)
 
     call_wide := [OpReg(10), OpReg(11), OpReg(12), OpRegRun(300, 5), OpSlot(2)]
-    w4 := EncodeInstruction(ops.Op.Call, call_wide[..], mut buf).Must()
+    w4 := EncodeInstruction(ops.Op.Call, &call_wide, mut buf).Must()
     Assert(w4 == OperandWidth.Wide)
 
     // 3. ExtraWide via RegRun count > 65535 and negative i32 min Imm
     ld_xw := [OpReg(3), OpImm(-2_147_483_648)]
-    w5 := EncodeInstruction(ops.Op.LdInt, ld_xw[..], mut buf).Must()
+    w5 := EncodeInstruction(ops.Op.LdInt, &ld_xw, mut buf).Must()
     Assert(w5 == OperandWidth.ExtraWide)
 
     call_xw := [OpReg(70_000), OpReg(1), OpReg(2), OpRegRun(3, 65_536), OpSlot(99)]
-    w6 := EncodeInstruction(ops.Op.Call, call_xw[..], mut buf).Must()
+    w6 := EncodeInstruction(ops.Op.Call, &call_xw, mut buf).Must()
     Assert(w6 == OperandWidth.ExtraWide)
 
     // Decode sequentially and verify every field and byte length.
@@ -110,32 +110,32 @@ test "instruction encode and decode round-trip across narrow wide and extra-wide
 test "DecodeInstruction rejects double prefixes, unknown opcodes, and truncated inputs without panic" {
     bad_double1 := [PrefixWide, PrefixWide, ops.OpCode(ops.Op.Nop)]
     var e1 := false
-    _ = DecodeInstruction(bad_double1[..], 0) else { e1 = true }
+    _ = DecodeInstruction(&bad_double1, 0) else { e1 = true }
     Assert(e1)
 
     bad_double2 := [PrefixExtraWide, PrefixWide, ops.OpCode(ops.Op.Nop)]
     var e2 := false
-    _ = DecodeInstruction(bad_double2[..], 0) else { e2 = true }
+    _ = DecodeInstruction(&bad_double2, 0) else { e2 = true }
     Assert(e2)
 
     bad_op := [u8(0xC0)]
     var e3 := false
-    _ = DecodeInstruction(bad_op[..], 0) else { e3 = true }
+    _ = DecodeInstruction(&bad_op, 0) else { e3 = true }
     Assert(e3)
 
     trailing_prefix := [PrefixWide]
     var e4 := false
-    _ = DecodeInstruction(trailing_prefix[..], 0) else { e4 = true }
+    _ = DecodeInstruction(&trailing_prefix, 0) else { e4 = true }
     Assert(e4)
 
     trunc_wide := [PrefixWide, ops.OpCode(ops.Op.LdInt), 1, 0, 2]
     var e5 := false
-    _ = DecodeInstruction(trunc_wide[..], 0) else { e5 = true }
+    _ = DecodeInstruction(&trunc_wide, 0) else { e5 = true }
     Assert(e5)
 
     var empty: [0]u8 = []
     var e6 := false
-    _ = DecodeInstruction(empty[..], 0) else { e6 = true }
+    _ = DecodeInstruction(&empty, 0) else { e6 = true }
     Assert(e6)
 }
 
@@ -222,15 +222,15 @@ test "multi-pass jump relaxation cascades narrow to wide and converges monotonic
     _ = cb.EmitJump(inner_target).Must()
     var empty_ops: [0]Operand = []
     for _ in 0..123 {
-        _ = cb.Emit(ops.Op.Nop, empty_ops[..]).Must()
+        _ = cb.Emit(ops.Op.Nop, &empty_ops).Must()
     }
     cb.BindLabel(outer_target).Must()
     for _ in 0..3 {
-        _ = cb.Emit(ops.Op.Nop, empty_ops[..]).Must()
+        _ = cb.Emit(ops.Op.Nop, &empty_ops).Must()
     }
     cb.BindLabel(inner_target).Must()
     ret_ops := [OpReg(0)]
-    _ = cb.Emit(ops.Op.Return, ret_ops[..]).Must()
+    _ = cb.Emit(ops.Op.Return, &ret_ops).Must()
 
     rec := cb.Build().Must()
     bytes := rec.code.Items()
@@ -263,12 +263,12 @@ test "backward Loop and forward branches widen to ExtraWide cleanly and terminat
     cb.BindLabel(loop_hdr).Must()
     var empty_ops: [0]Operand = []
     for _ in 0..33_000 {
-        _ = cb.Emit(ops.Op.Nop, empty_ops[..]).Must()
+        _ = cb.Emit(ops.Op.Nop, &empty_ops).Must()
     }
     _ = cb.EmitLoop(loop_hdr, slot).Must()
     cb.BindLabel(exit_lbl).Must()
     ret_ops := [OpReg(1)]
-    _ = cb.Emit(ops.Op.Return, ret_ops[..]).Must()
+    _ = cb.Emit(ops.Op.Return, &ret_ops).Must()
 
     rec := cb.Build().Must()
     bytes := rec.code.Items()
@@ -316,37 +316,37 @@ test "CodeRecord round-trip preserves handlers, suspends, captures, TDZ, names, 
     sw_cases := [
         PendingSwitchCase(is_str: false, int_key: 1, str_atom: 0, target_label: sw_c1),
     ]
-    k_sw := cb.EmitSwitchTable(sw_def, sw_cases[..]).Must()
+    k_sw := cb.EmitSwitchTable(sw_def, &sw_cases).Must()
 
     // Emit 140 instructions with source map marks to exercise 3 checkpoint blocks (0, 64, 128).
     cb.BindLabel(try_start).Must()
     cb.MarkSource(100, true).Must()
     ld_ops := [OpReg(3), OpConst(k_dbl)]
-    _ = cb.Emit(ops.Op.LdConst, ld_ops[..]).Must()
+    _ = cb.Emit(ops.Op.LdConst, &ld_ops).Must()
 
     for i in 1..135 {
         src_p := if i == 70 { u32(50) } else { 100 + Trunc[u32](i * 2) }
         cb.MarkSource(src_p, (i % 5) == 0).Must()
         var nop_empty: [0]Operand = []
-        _ = cb.Emit(ops.Op.Nop, nop_empty[..]).Must()
+        _ = cb.Emit(ops.Op.Nop, &nop_empty).Must()
     }
 
     // Suspend point at Yield
     cb.MarkSource(400, true).Must()
-    yield_idx := cb.Emit(ops.Op.Yield, [OpReg(3), OpReg(4), OpIndex(0)][..]).Must()
+    yield_idx := cb.Emit(ops.Op.Yield, &[OpReg(3), OpReg(4), OpIndex(0)]).Must()
     live_regs := [u16(1), u16(4)]
-    _ = cb.AddSuspend(yield_idx, live_regs[..]).Must()
-    _ = cb.Emit(ops.Op.GenResumeMode, [OpReg(3), OpReg(4)][..]).Must()
-    _ = cb.Emit(ops.Op.SwitchInt, [OpReg(3), OpConst(k_sw)][..]).Must()
+    _ = cb.AddSuspend(yield_idx, &live_regs).Must()
+    _ = cb.Emit(ops.Op.GenResumeMode, &[OpReg(3), OpReg(4)]).Must()
+    _ = cb.Emit(ops.Op.SwitchInt, &[OpReg(3), OpConst(k_sw)]).Must()
 
     cb.BindLabel(try_end).Must()
     cb.BindLabel(sw_c1).Must()
     cb.BindLabel(sw_def).Must()
-    _ = cb.Emit(ops.Op.Return, [OpReg(3)][..]).Must()
+    _ = cb.Emit(ops.Op.Return, &[OpReg(3)]).Must()
 
     cb.BindLabel(catch_lbl).Must()
-    _ = cb.Emit(ops.Op.GetPending, [OpReg(4), OpReg(5)][..]).Must()
-    _ = cb.Emit(ops.Op.ReThrow, [OpReg(5)][..]).Must()
+    _ = cb.Emit(ops.Op.GetPending, &[OpReg(4), OpReg(5)]).Must()
+    _ = cb.Emit(ops.Op.ReThrow, &[OpReg(5)]).Must()
 
     rec := cb.Build().Must()
     encoded := rec.Encode(sys.arena).Must()
@@ -425,8 +425,8 @@ test "CodeBuilder and DecodeCodeRecord reject malformed inputs without panic" (s
     Assert(fail5)
 
     var valid_cb := CodeBuilder.New(sys.arena, FunctionKind.Script, 0)
-    _ = valid_cb.Emit(ops.Op.LdUndef, [OpReg(1)][..]).Must()
-    _ = valid_cb.Emit(ops.Op.Return, [OpReg(1)][..]).Must()
+    _ = valid_cb.Emit(ops.Op.LdUndef, &[OpReg(1)]).Must()
+    _ = valid_cb.Emit(ops.Op.Return, &[OpReg(1)]).Must()
     valid_rec := valid_cb.Build().Must()
     valid_bytes := valid_rec.Encode(sys.arena).Must()
     // Truncate at every prefix length
@@ -487,15 +487,15 @@ test "all 159 spectrum.ops.Op shapes encode, decode, and validate operand errors
     // Reject wrong operand count, wrong kind, narrower width than required, and out-of-range scalars.
     var tmp := List[u8].New(sys.arena)
     var err_cnt := false
-    _ = EncodeInstruction(ops.Op.LdInt, [OpReg(1)][..], mut tmp) else { err_cnt = true }
+    _ = EncodeInstruction(ops.Op.LdInt, &[OpReg(1)], mut tmp) else { err_cnt = true }
     Assert(err_cnt)
 
     var err_kind := false
-    _ = EncodeInstruction(ops.Op.LdInt, [OpReg(1), OpReg(2)][..], mut tmp) else { err_kind = true }
+    _ = EncodeInstruction(ops.Op.LdInt, &[OpReg(1), OpReg(2)], mut tmp) else { err_kind = true }
     Assert(err_kind)
 
     var err_narrow := false
-    _ = EncodeInstructionWithWidth(ops.Op.LdInt, [OpReg(1), OpImm(128)][..], OperandWidth.Narrow, mut tmp) else { err_narrow = true }
+    _ = EncodeInstructionWithWidth(ops.Op.LdInt, &[OpReg(1), OpImm(128)], OperandWidth.Narrow, mut tmp) else { err_narrow = true }
     Assert(err_narrow)
 
     var err_range := false
@@ -515,10 +515,10 @@ test "jump relaxation exact signed i8/i16 boundaries, backward Loop widening, an
     _ = cb_fwd127.EmitJump(t127).Must()
     var empty_ops: [0]Operand = []
     for _ in 0..125 {
-        _ = cb_fwd127.Emit(ops.Op.Nop, empty_ops[..]).Must()
+        _ = cb_fwd127.Emit(ops.Op.Nop, &empty_ops).Must()
     }
     cb_fwd127.BindLabel(t127).Must()
-    _ = cb_fwd127.Emit(ops.Op.Return, [OpReg(0)][..]).Must()
+    _ = cb_fwd127.Emit(ops.Op.Return, &[OpReg(0)]).Must()
     rec127 := cb_fwd127.Build().Must()
     d127 := DecodeInstruction(rec127.code.Items(), 0).Must()
     Assert(d127.width == OperandWidth.Narrow && d127.operands[0].val == 127)
@@ -528,10 +528,10 @@ test "jump relaxation exact signed i8/i16 boundaries, backward Loop widening, an
     t128 := cb_fwd128.NewLabel().Must()
     _ = cb_fwd128.EmitJump(t128).Must()
     for _ in 0..126 {
-        _ = cb_fwd128.Emit(ops.Op.Nop, empty_ops[..]).Must()
+        _ = cb_fwd128.Emit(ops.Op.Nop, &empty_ops).Must()
     }
     cb_fwd128.BindLabel(t128).Must()
-    _ = cb_fwd128.Emit(ops.Op.Return, [OpReg(0)][..]).Must()
+    _ = cb_fwd128.Emit(ops.Op.Return, &[OpReg(0)]).Must()
     rec128 := cb_fwd128.Build().Must()
     d128 := DecodeInstruction(rec128.code.Items(), 0).Must()
     Assert(d128.width == OperandWidth.Wide && d128.operands[0].val == 130)
@@ -555,23 +555,23 @@ test "jump relaxation exact signed i8/i16 boundaries, backward Loop widening, an
     // Place 126 Nops so initially loop_pc = 0 + 2 + 126 = 128 (rel = -128, fits Narrow!),
     // then inner Jmp widens (+2 bytes), pushing loop_pc to 130 (rel = -130, MUST widen Loop to Wide!).
     for _ in 0..126 {
-        _ = cb.Emit(ops.Op.Nop, empty_ops[..]).Must()
+        _ = cb.Emit(ops.Op.Nop, &empty_ops).Must()
     }
     cb.BindLabel(inner_tgt).Must()
     cb.MarkSource(55, true).Must()
-    y_idx := cb.Emit(ops.Op.Yield, [OpReg(1), OpReg(2), OpIndex(0)][..]).Must()
-    _ = cb.AddSuspend(y_idx, [u16(1)][..]).Must()
-    _ = cb.Emit(ops.Op.GenResumeMode, [OpReg(1), OpReg(2)][..]).Must()
+    y_idx := cb.Emit(ops.Op.Yield, &[OpReg(1), OpReg(2), OpIndex(0)]).Must()
+    _ = cb.AddSuspend(y_idx, &[u16(1)]).Must()
+    _ = cb.Emit(ops.Op.GenResumeMode, &[OpReg(1), OpReg(2)]).Must()
     _ = cb.EmitLoop(hdr, loop_slot).Must()
     cb.BindLabel(try_end).Must()
     cb.BindLabel(sw_def).Must()
-    k_sw := cb.EmitSwitchTable(sw_def, [PendingSwitchCase(is_str: false, int_key: 7, str_atom: 0, target_label: catch_lbl)][..]).Must()
-    _ = cb.Emit(ops.Op.SwitchInt, [OpReg(1), OpConst(k_sw)][..]).Must()
-    _ = cb.Emit(ops.Op.Return, [OpReg(1)][..]).Must()
+    k_sw := cb.EmitSwitchTable(sw_def, &[PendingSwitchCase(is_str: false, int_key: 7, str_atom: 0, target_label: catch_lbl)]).Must()
+    _ = cb.Emit(ops.Op.SwitchInt, &[OpReg(1), OpConst(k_sw)]).Must()
+    _ = cb.Emit(ops.Op.Return, &[OpReg(1)]).Must()
     cb.BindLabel(catch_lbl).Must()
     cb.MarkSource(99, true).Must()
-    _ = cb.Emit(ops.Op.GetPending, [OpReg(2), OpReg(3)][..]).Must()
-    _ = cb.Emit(ops.Op.ReThrow, [OpReg(3)][..]).Must()
+    _ = cb.Emit(ops.Op.GetPending, &[OpReg(2), OpReg(3)]).Must()
+    _ = cb.Emit(ops.Op.ReThrow, &[OpReg(3)]).Must()
     cb.AddHandler(try_start, try_end, catch_lbl, HandlerKind.Catch).Must()
 
     rec := cb.Build().Must()
@@ -601,13 +601,13 @@ test "DecodeConstPool and DecodeSourceMap reject crafted overflow/wraparound/bad
     bad_cnt := [u8(0x01), 0x42, 0x0F, 0x00, 0x00, 0x00, 0x00, 0x00]
     var p0 := 0
     var e_cnt := false
-    _ = DecodeConstPool(sys.arena, bad_cnt[..], mut p0) else { e_cnt = true }
+    _ = DecodeConstPool(sys.arena, &bad_cnt, mut p0) else { e_cnt = true }
     Assert(e_cnt)
 
     huge_blob := [u8(0x00), 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF]
     var p1 := 0
     var e_blob := false
-    _ = DecodeConstPool(sys.arena, huge_blob[..], mut p1) else { e_blob = true }
+    _ = DecodeConstPool(sys.arena, &huge_blob, mut p1) else { e_blob = true }
     Assert(e_blob)
 
     // 1 entry with invalid tag 99 (8 + 29 = 37 bytes)
@@ -616,7 +616,7 @@ test "DecodeConstPool and DecodeSourceMap reject crafted overflow/wraparound/bad
     bad_tag[8] = 99
     var p2 := 0
     var e_tag := false
-    _ = DecodeConstPool(sys.arena, bad_tag[..], mut p2) else { e_tag = true }
+    _ = DecodeConstPool(sys.arena, &bad_tag, mut p2) else { e_tag = true }
     Assert(e_tag)
 
     // 1 entry with valid tag 0 (Double) but blob_off=5, blob_len=1 while total blob_len=2
@@ -628,7 +628,7 @@ test "DecodeConstPool and DecodeSourceMap reject crafted overflow/wraparound/bad
     bad_boff[8 + 25] = 1
     var p3 := 0
     var e_boff := false
-    _ = DecodeConstPool(sys.arena, bad_boff[..], mut p3) else { e_boff = true }
+    _ = DecodeConstPool(sys.arena, &bad_boff, mut p3) else { e_boff = true }
     Assert(e_boff)
 
     // 2. SourceMap: crafted u64::MAX pc_delta wraparound after pc=100 must fail BadSourceMap!

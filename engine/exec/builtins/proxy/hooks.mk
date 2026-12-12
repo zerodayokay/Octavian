@@ -11,7 +11,7 @@ import runtime
 
 ProxyGetOwnPropertyHookAdapter(env: mut runtime.Env, proxy: word.Value, key: prop.PropertyKey): runtime.ProxyOwnProp {
     init := [word.Undefined, word.Undefined, word.Undefined, word.Undefined, proxy]
-    t := runtime.ReserveTopWith(env, init[..]) else {
+    t := runtime.ReserveTopWith(env, &init) else {
         return runtime.ProxyOwnProp(
             outcome: runtime.ProxyOwnOutcome.Exc,
             desc: runtime.PropertyDescriptor(present: 0, attrs: 0, value: word.Undefined, get: word.Undefined, set: word.Undefined),
@@ -43,7 +43,7 @@ ProxyDefineOwnPropertyHookAdapter(
     desc: &runtime.PropertyDescriptor,
 ): word.Value {
     init := [word.Undefined, desc.value, desc.get, desc.set, proxy]
-    t := runtime.ReserveTopWith(env, init[..]) else {
+    t := runtime.ReserveTopWith(env, &init) else {
         return word.Exc
     }
     defer runtime.Release(env, t)

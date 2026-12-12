@@ -15,6 +15,6 @@ test "linux native sampler stubs are safe no-ops" {
     Assert(!CloseSampleThread(1))
     b := CaptureTaskStackBounds()
     var dst: [64]u8 = [0; 64]
-    snap := SampleSuspendedThread(1, &b, mut dst[..])
+    snap := SampleSuspendedThread(1, &b, mut dst)
     Assert(!snap.ok && snap.stack_copied == 0 && snap.os_err == 38)
 }

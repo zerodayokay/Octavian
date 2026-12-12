@@ -242,3 +242,49 @@ test "O08 WaiterTable dynamic HeapList spill (> 64 waiters on one address) + FIF
     }
     Assert(wt.TotalEntries() == 0)
 }
+
+test "AgentRegistry.NewLazy starts uncommitted and lazily commits Block 0 on first SpawnSlot" {
+    // Untouched lazy registry closes cleanly with zero committed blocks.
+    var unused := try AgentRegistry.NewLazy(5, 65536)
+    Assert(unused.MaxCapacity() == 65536)
+    Assert(unused.CommittedBlocks() == 0)
+    Assert(unused.Capacity() == 0)
+    Assert(unused.Slot(0).IsNone())
+    Assert(unused.Generation(0).IsNone())
+    Assert(unused.LookupLive(NewAgentId(5, 0, 1)).IsNone())
+    Assert(unused.SweepReaped(1) == 0)
+    unused.ResetForCluster(8)
+    Assert(unused.CommittedBlocks() == 0 && unused.Capacity() == 0)
+    unused.Close()
+
+    // Active lazy registry stays uncommitted across ResetForCluster / reads / sweeps until first SpawnSlot.
+    var reg := try AgentRegistry.NewLazy(7, 65536)
+    defer reg.Close()
+    reg.ResetForCluster(9)
+    Assert(reg.CommittedBlocks() == 0 && reg.Capacity() == 0)
+    Assert(reg.Slot(0).IsNone() && reg.SweepReaped(1) == 0)
+    Assert(reg.CommittedBlocks() == 0 && reg.Capacity() == 0)
+
+    // First SpawnSlot lazily commits Block 0 (32 slots) with the reassigned cluster_id.
+    c0 := reg.SpawnSlot(true, false).Must()
+    id0 := reg.IdOf(&c0)
+    Assert(id0.cluster == 9 && id0.slot == 0)
+    Assert(reg.CommittedBlocks() == 1 && reg.Capacity() == 32)
+    Assert(reg.Slot(0).IsSome() && reg.Slot(31).IsSome() && reg.Slot(32).IsNone())
+    var blk0 := trusted.AgentBlock.New(c0)
+    _ = blk0.Free()
+
+    // Remaining 31 slots in Block 0 succeed; 33rd returns none without auto-committing Block 1.
+    for _ in 1..32 {
+        c := reg.SpawnSlot(true, false).Must()
+        var b := trusted.AgentBlock.New(c)
+        _ = b.Free()
+    }
+    Assert(reg.CommittedBlocks() == 1)
+    if extra := reg.SpawnSlot(true, false) {
+        var b := trusted.AgentBlock.New(extra)
+        _ = b.Free()
+        Assert(false)
+    }
+    Assert(reg.CommittedBlocks() == 1)
+}

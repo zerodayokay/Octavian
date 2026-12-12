@@ -394,7 +394,9 @@ RunSelfInline(
                     id = nxt
                     continue
                 }
-                if f.LiveInstCount() + c_insts > total_cap {
+                if f.LiveInstCount() + c_insts > total_cap ||
+                    c_insts > f.max_insts || Cast[u32](f.insts.Len()) > f.max_insts -% c_insts ||
+                    c_blks +% 1 > f.max_blocks || Cast[u32](f.blocks.Len()) > f.max_blocks -% (c_blks +% 1) {
                     id = nxt
                     continue
                 }
@@ -493,7 +495,9 @@ export RunInline(
                     id = nxt
                     continue
                 }
-                if f.LiveInstCount() + c_insts > opts.max_func_insts {
+                if f.LiveInstCount() + c_insts > opts.max_func_insts ||
+                    c_insts > f.max_insts || Cast[u32](f.insts.Len()) > f.max_insts -% c_insts ||
+                    c_blks +% 1 > f.max_blocks || Cast[u32](f.blocks.Len()) > f.max_blocks -% (c_blks +% 1) {
                     id = nxt
                     continue
                 }

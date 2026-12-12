@@ -191,9 +191,22 @@ NamePlaceFromU8(b: u8): ?NamePlace {
 /// so it is read with LdCellChecked.
 export const TdzCapableFlag: u8 = 0x80
 
+/// The flag of an encoded name's place byte: the binding is immutable (`const`, `using`, `await using`,
+/// an import), so a debugger evaluating code in its frame binds it as `const` and never writes it back
+/// (`CDP Debugger.evaluateOnCallFrame`, D3`, review `B-3`). Since Lumen format version 3.
+export const ConstBindingFlag: u8 = 0x40
+
+/// Every flag an encoded name's place byte may carry beside its `NamePlaceToU8` value.
+export const NamePlaceFlagMask: u8 = TdzCapableFlag | ConstBindingFlag
+
 // TdzCapableFlag when `on`, else 0.
 TdzFlagIf(on: bool): u8 {
     return if on { TdzCapableFlag } else { 0 }
+}
+
+// ConstBindingFlag when `on`, else 0.
+ConstFlagIf(on: bool): u8 {
+    return if on { ConstBindingFlag } else { 0 }
 }
 
 // Whether bit `i` of bitmap `bm` is set; false past its end.
@@ -528,6 +541,8 @@ export view struct CodeRecord {
     export tdz_captures: List[u8]
     /// One bit per `names` entry: its binding has a TDZ (TdzCapableFlag).
     export tdz_names: List[u8]
+    /// One bit per `names` entry: its binding is immutable (ConstBindingFlag; D3`).
+    export const_names: List[u8]
     /// Decoded source position entries covering throwing, calling, and breakpoint pcs.
     export positions: List[SourceMapEntry]
     /// Checkpointed varint-encoded source position table.
@@ -554,6 +569,11 @@ export CodeRecord.IsTdzCapture(&self, i: int): bool {
 /// Whether `names` entry `i`'s binding has a TDZ.
 export CodeRecord.IsTdzName(&self, i: int): bool {
     return BitmapHas(self.tdz_names.Items(), i)
+}
+
+/// Whether `names` entry `i`'s binding is immutable (`const`, `using`, an import; D3`).
+export CodeRecord.IsConstName(&self, i: int): bool {
+    return BitmapHas(self.const_names.Items(), i)
 }
 
 // Serializes a sem.SlotKind to canonical u8 tag.
@@ -682,7 +702,7 @@ export CodeRecord.Encode(&self, a: &Arena): LumenError!List[u8] from a {
     for i in 0..self.names.Len() {
         nm := self.names.Items()[i]
         try PushU32LE(mut out, nm.atom)
-        try out.Push(NamePlaceToU8(nm.place) | TdzFlagIf(self.IsTdzName(i)))
+        try out.Push(NamePlaceToU8(nm.place) | TdzFlagIf(self.IsTdzName(i)) | ConstFlagIf(self.IsConstName(i)))
         try PushU32LE(mut out, nm.index)
     }
 
@@ -853,13 +873,17 @@ export DecodeCodeRecord(a: &Arena, data: []u8): LumenError!CodeRecord from a {
     }
     var names := List[NameSlot].New(a)
     var tdz_names := try NewBitmap(a, name_cnt)
+    var const_names := try NewBitmap(a, name_cnt)
     for i in 0..name_cnt {
         at := bits.ReadU32LE(data, pos) else { fail TruncatedInstruction }
         ix := bits.ReadU32LE(data, pos + 5) else { fail TruncatedInstruction }
         if data[pos + 4] & TdzCapableFlag != 0 {
             SetBit(tdz_names.ItemsMut(), i)
         }
-        np := NamePlaceFromU8(data[pos + 4] & ~TdzCapableFlag) else { fail BadRecordTable }
+        if data[pos + 4] & ConstBindingFlag != 0 {
+            SetBit(const_names.ItemsMut(), i)
+        }
+        np := NamePlaceFromU8(data[pos + 4] & ~NamePlaceFlagMask) else { fail BadRecordTable }
         pos += 9
         try names.Push(NameSlot(atom: at, place: np, index: ix))
     }
@@ -888,6 +912,7 @@ export DecodeCodeRecord(a: &Arena, data: []u8): LumenError!CodeRecord from a {
         tdz_bitmap: tdz_bitmap,
         tdz_captures: tdz_captures,
         tdz_names: tdz_names,
+        const_names: const_names,
         positions: positions,
         positions_encoded: positions_encoded,
         names: names,

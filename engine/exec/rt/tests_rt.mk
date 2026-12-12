@@ -21,7 +21,7 @@ test "Rt stubs in their forms: Fallback for the L0 spike's, an internal error fo
     // running frame is read in oct_exec.ray's tests, through Run.
     no_code: [0]u8 = []
     one_byte: [1]u8 = [0x00]
-    Assert(Rt.ReadCodeByte(one_byte[..], 0) == 0x00 && Rt.ReadCodeByte(one_byte[..], 1) == 0xFF && Rt.ReadCodeByte(no_code[..], 0) == 0xFF)
+    Assert(Rt.ReadCodeByte(&one_byte, 0) == 0x00 && Rt.ReadCodeByte(&one_byte, 1) == 0xFF && Rt.ReadCodeByte(&no_code, 0) == 0xFF)
     var blk := trusted.AgentBlock.NewUnpublished().Must()
     defer {
         _ = blk.Free()
@@ -32,25 +32,25 @@ test "Rt stubs in their forms: Fallback for the L0 spike's, an internal error fo
     var h := roots.Heap.Of(mut c)
     u := word.Undefined
     var vs := stack.VmStack.New(stack.DefaultVmStackReserveBytes, stack.DefaultVmStackInitCommitBytes).Must()
-    // Stub helpers keep returning Fallback: value-form fallbacks take each input in its Ray form; one
-    // that may run script takes the frame form (`oct_front.spectrum` generator forms).
-    Assert(IsFallback(Rt.GenericAdd(mut h, mut vs, 0, 0, no_code[..])))
+    // L0 spike stubs keep returning Fallback: value-form fallbacks take each input in its Ray form (03 3.1); one
+    // that may run script takes the frame form (the MayRunScript ruling; oct_front.spectrum/gens' forms.mk).
+    Assert(IsFallback(Rt.GenericAdd(mut h, mut vs, 0, 0, &no_code)))
     Assert(IsFallback(Rt.GenericTypeOf(mut h, u)))
-    Assert(IsFallback(Rt.GenericGetNamed(mut h, mut vs, 0, 0, no_code[..])))
-    Assert(IsFallback(Rt.GenericDeleteKeyed(mut h, mut vs, 0, 0, no_code[..])))
+    Assert(IsFallback(Rt.GenericGetNamed(mut h, mut vs, 0, 0, &no_code)))
+    Assert(IsFallback(Rt.GenericDeleteKeyed(mut h, mut vs, 0, 0, &no_code)))
     // A frame-form fallback that needs the environment leaves the loop with Fallback alone: the loop reports its
     // offset (ray.Step's `thrown`), so nothing is written to the VM stack.
-    Assert(IsFallback(Rt.GenericCall(mut h, mut vs, 0, 9, no_code[..])))
-    Assert(IsFallback(Rt.GenericGetGlobal(mut h, mut vs, 0, 11, no_code[..])))
+    Assert(IsFallback(Rt.GenericCall(mut h, mut vs, 0, 9, &no_code)))
+    Assert(IsFallback(Rt.GenericGetGlobal(mut h, mut vs, 0, 11, &no_code)))
 
     // LdHole writes the TDZ special; CheckTdz passes a value and leaves for the environment on the hole.
     Assert(Rt.GenericLdHole(mut h) == word.Hole)
     Assert(Rt.GenericCheckTdz(mut h, word.BoxInt32(1), 0) == word.Undefined && IsFallback(Rt.GenericCheckTdz(mut h, word.Hole, 0)))
     // Corrupt-frame Jmp fails as an internal error: EXC with Internal pending.
-    Assert(IsFallback(Rt.GenericCallSpread(mut h, mut vs, 0, 0, no_code[..])))
-    Assert(IsFallback(Rt.GenericYield(mut h, mut vs, 0, 0, no_code[..])))
-    Assert(IsFallback(Rt.GenericDynamicImport(mut h, mut vs, 0, 0, no_code[..])))
-    for w in [Rt.GenericJmp(mut h, mut vs, 0, 0, no_code[..]), Rt.GenericJmp(mut h, mut vs, 0, 0, one_byte[..])] {
+    Assert(IsFallback(Rt.GenericCallSpread(mut h, mut vs, 0, 0, &no_code)))
+    Assert(IsFallback(Rt.GenericYield(mut h, mut vs, 0, 0, &no_code)))
+    Assert(IsFallback(Rt.GenericDynamicImport(mut h, mut vs, 0, 0, &no_code)))
+    for w in [Rt.GenericJmp(mut h, mut vs, 0, 0, &no_code), Rt.GenericJmp(mut h, mut vs, 0, 0, &one_byte)] {
         Assert(w == word.Exc)
         Assert(runtime.PlaceholderKind(h.Cx().pending).Must() == runtime.ErrorKind.Internal)
     }
@@ -86,11 +86,11 @@ test "Loop's fallback answers the loop header, as the case's back-edge does, and
     nop := ops.OpCode(ops.Op.Nop)
     loop := ops.OpCode(ops.Op.Loop)
     code: [6]u8 = [nop, nop, nop, loop, 0xFD, 0x00]
-    Assert(Rt.GenericLoop(mut h, mut vs, 0, 3, code[..]) == 0)
+    Assert(Rt.GenericLoop(mut h, mut vs, 0, 3, &code) == 0)
     // An offset past the code, or no Loop at `pc`, is an internal error (a corrupt frame only).
     past: [3]u8 = [loop, 0x05, 0x00]
-    Assert(Rt.GenericLoop(mut h, mut vs, 0, 0, past[..]) == word.Exc)
-    Assert(Rt.GenericLoop(mut h, mut vs, 0, 0, code[..]) == word.Exc)
+    Assert(Rt.GenericLoop(mut h, mut vs, 0, 0, &past) == word.Exc)
+    Assert(Rt.GenericLoop(mut h, mut vs, 0, 0, &code) == word.Exc)
     Assert(runtime.PlaceholderKind(h.Cx().pending).Must() == runtime.ErrorKind.Internal)
     vs.Release()
 }

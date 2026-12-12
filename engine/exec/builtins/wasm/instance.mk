@@ -147,7 +147,7 @@ AllocExportedWasmFunc(
     rec := env.ss.GetShape(sid)
     caps: [2]word.Value = [t.Load(&*env.vs, inst_slot), word.BoxInt32(Trunc[i32](func_idx))]
     var h := runtime.HeapOf(mut *env.s)
-    f := closure.NewFunction(mut h, sid, &rec, native_fn_idx, word.Undefined, caps[..]) else {
+    f := closure.NewFunction(mut h, sid, &rec, native_fn_idx, word.Undefined, &caps) else {
         _ = runtime.InternalIn(env)
         return none
     }
@@ -517,7 +517,7 @@ InstantiateModuleObj(
     }
     ex_rec := env.ss.GetShape(ex_sid)
     var h_ex := runtime.HeapOf(mut *env.s)
-    ex_o := closure.NewObjectCell(mut h_ex, ex_sid, &ex_rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    ex_o := closure.NewObjectCell(mut h_ex, ex_sid, &ex_rec, elements.KindPackedInt32, &closure.NoSlots) else {
         return runtime.InternalIn(env)
     }
     t.Store(mut *env.vs, 10, word.EncodeObjectUnchecked(ex_o.idx))
@@ -542,7 +542,7 @@ InstantiateModuleObj(
     if start_idx := m.start_func {
         var empty_args: [0]wasm.WasmVal = []
         var empty_res: [0]wasm.WasmVal = []
-        if trap := CallWasmExportDirect(env, &t, 9, 0, start_idx, empty_args[..], mut empty_res[..], 0) {
+        if trap := CallWasmExportDirect(env, &t, 9, 0, start_idx, &empty_args, mut empty_res, 0) {
             return ThrowWasmTrap(env, trap)
         }
     }

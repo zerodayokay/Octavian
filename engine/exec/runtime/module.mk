@@ -6,6 +6,7 @@
 // specifier, and phase information through HostModuleHooks and module_eval.mk.
 
 import oct_heap.word
+import oct_object.closure
 
 /// Reads UTF-8 bytes of JS string `s` into `a` (or returns none on OOM/non-string).
 ReadJsStringUtf8(env: mut Env, a: &Arena, s: word.Value): ?str from a {
@@ -49,7 +50,7 @@ export ResolveModuleNamespaceFrom(env: mut Env, referrer_id: u32, specifier: str
         if word.IsSentinel(ns) {
             return ns
         }
-        t := ReserveTopWith(env, [ns][..]) else {
+        t := ReserveTopWith(env, &[ns]) else {
             return word.Exc
         }
         defer Release(env, t)
@@ -97,7 +98,7 @@ export ResolveModuleNamespaceFrom(env: mut Env, referrer_id: u32, specifier: str
 /// thrown error; returns the resolved namespace object when `promise_word` is `undefined`.
 export LoadImportedModule(env: mut Env, specifier_word: word.Value, promise_word: word.Value): word.Value {
     // Slots: 0=specifier, 1=promise, 2=resolved_ns_or_err
-    t := ReserveTopWith(env, [specifier_word, promise_word, word.Undefined][..]) else {
+    t := ReserveTopWith(env, &[specifier_word, promise_word, word.Undefined]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -155,13 +156,29 @@ export LoadImportedModule(env: mut Env, specifier_word: word.Value, promise_word
     return word.Undefined
 }
 
-/// ECMA-262 13.3.10.1 EvaluateImportCall (`import(specifier, options)`).
-export PerformDynamicImportAt(env: mut Env, spec_word: word.Value, opts_word: word.Value, phase: u32): word.Value {
+/// ECMA-262 13.3.10.1 EvaluateImportCall (`import(specifier, options)`) from active VM frame `fp`.
+/// Resolves caller `referrer_id` from `fp`'s module record (`0` ONLY for non-module script / `eval` / `new Function` frames).
+export PerformDynamicImportAt(env: mut Env, fp: u64, spec_word: word.Value, opts_word: word.Value, phase: u32): word.Value {
+    // Root `spec_word` and `opts_word` across `FindFrameModuleRec` (`InternalRegGetBytes` may allocate; CS38).
+    t := ReserveTopWith(env, &[spec_word, opts_word]) else {
+        return word.Exc
+    }
+    defer Release(env, t)
+    var ref_mod_id: u32 = 0
+    if mod_rec := FindFrameModuleRec(env, fp) {
+        mod_id_w := CaptureListAtIn(&*env, word.RefIndex(mod_rec), ModRecLen, ModSlotId)
+        ref_mod_id = Trunc[u32](UnboxU64Num(mod_id_w))
+    }
+    return PerformDynamicImportFrom(env, ref_mod_id, t.Load(&*env.vs, 0), t.Load(&*env.vs, 1), phase)
+}
+
+/// ECMA-262 13.3.10.1 EvaluateImportCall (`import(specifier, options)`) with explicit caller `referrer_id` (`0` = root/script).
+export PerformDynamicImportFrom(env: mut Env, referrer_id: u32, spec_word: word.Value, opts_word: word.Value, phase: u32): word.Value {
     _ = phase
-    // 0. If host installed `env.module_hooks.import_dynamic`, delegate directly (returning its Promise or sentinel).
+    // 0. If host installed `env.module_hooks.import_dynamic`, delegate directly with real `referrer_id`.
     if mh := env.module_hooks {
         if imp_fn := mh.import_dynamic {
-            res := imp_fn(mh.host, mh.ctx, env, 0, spec_word, opts_word)
+            res := imp_fn(mh.host, mh.ctx, env, referrer_id, spec_word, opts_word)
             if res == word.Exc {
                 MaterializePendingError(env)
             }
@@ -169,7 +186,7 @@ export PerformDynamicImportAt(env: mut Env, spec_word: word.Value, opts_word: wo
         }
     }
     // 1. Reserve temporaries: 0=PromiseCtor/[[Promise]], 1=[[Resolve]], 2=[[Reject]], 3=specifier
-    t := ReserveTopWith(env, [word.Undefined, word.Undefined, word.Undefined, spec_word][..]) else {
+    t := ReserveTopWith(env, &[word.Undefined, word.Undefined, word.Undefined, spec_word]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -210,7 +227,7 @@ export PerformDynamicImportAt(env: mut Env, spec_word: word.Value, opts_word: wo
         return t.Load(&*env.vs, 0)
     }
     // 5. Perform HostLoadImportedModule(referrer, specifierString, ~empty~, promiseCapability).
-    ns := ResolveModuleNamespace(env, spec_str)
+    ns := ResolveModuleNamespaceFrom(env, referrer_id, spec_str)
     if ns == word.Term {
         return word.Term
     }
@@ -228,4 +245,51 @@ export PerformDynamicImportAt(env: mut Env, spec_word: word.Value, opts_word: wo
     }
     // 6. Return promiseCapability.[[Promise]].
     return t.Load(&*env.vs, 0)
+}
+
+// ECMA-262 16.2.1.11 ParseJSONModule: parses `json_bytes` natively (creating own `"__proto__"` data
+// properties without mutating `[[Prototype]]`, rejecting non-JSON JS payloads with `SyntaxError`), wraps the parsed
+// value in a live `closure.Cell` exported as `"default"` on a non-extensible `InstanceModuleNamespace`, and caches
+// under `"__modid_<mod_id>"` when `mod_id != 0`.
+LoadAndEvalJsonHostModule(env: mut Env, sc: &Arena, json_bytes: []u8, mod_id: u32): word.Value {
+    parse_fn := env.jobs.json_parse_utf8 else {
+        return ThrowIn(env, ErrorKind.TypeError, "Native JSON module parser hook is not installed")
+    }
+    val := parse_fn(env, json_bytes)
+    if word.IsSentinel(val) {
+        return val
+    }
+    // Temps: 0=parsed_val, 1=binding_cell, 2=entries_cl, 3=ns_obj.
+    t := ReserveTopWith(env, &[val, word.Undefined, word.Undefined, word.Undefined]) else {
+        return word.Exc
+    }
+    defer Release(env, t)
+    var hc := HeapOf(mut *env.s)
+    c := closure.NewCell(mut hc, t.Load(&*env.vs, 0)) else err {
+        return Fault(env, err)
+    }
+    t.Store(mut *env.vs, 1, closure.CellCapture(c))
+    def_atom := env.s.InternBytes(env.atoms, "default".AsBytes()) else {
+        return Fault(env, OutOfMemory)
+    }
+    var he := HeapOf(mut *env.s)
+    var entries_init: [2]word.Value = [word.EncodeStringUnchecked(def_atom), t.Load(&*env.vs, 1)]
+    entries_cl := closure.NewCaptureList(mut he, &entries_init) else err {
+        return Fault(env, err)
+    }
+    t.Store(mut *env.vs, 2, word.EncodeObjectUnchecked(entries_cl))
+    ns := AllocModuleNamespace(env, mod_id, &t, 2)
+    if word.IsSentinel(ns) {
+        return ns
+    }
+    t.Store(mut *env.vs, 3, ns)
+    if mod_id != 0 {
+        if key := RealmCacheKey(sc, "__modid_", mod_id) {
+            r := InternalRegSetBytes(env, key, t.Load(&*env.vs, 3))
+            if word.IsSentinel(r) {
+                return r
+            }
+        }
+    }
+    return t.Load(&*env.vs, 3)
 }

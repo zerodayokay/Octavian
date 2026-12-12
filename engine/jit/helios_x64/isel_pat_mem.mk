@@ -1,5 +1,5 @@
-// Helios O1's selection patterns for addresses, memory, allocation, calls, guards and terminators (engine docs
-// 5.13, 3.8, 5.9; 11 CT6; 02 BR4; J35). Calls, allocations, polls, exits and returns are macro instructions (HX20
+// Helios O1's selection patterns for addresses, memory, allocation, calls, guards and terminators.
+// Calls, allocations, polls, exits and returns are macro instructions (HX20
 // expands them, 3.8, 5.9, 5.13): selection copies the lifted instruction's operands to them at their locations, with
 // its flags, clobbers and frame state, so the call sequences and their constraints are exactly what linear scan
 // allocated around.
@@ -12,6 +12,7 @@
 // fast path uses `r11` and its slow path is a call that preserves every allocatable register (status: HX20's
 // requirement), so no scratch temporary is live across it.
 
+import helios
 import helios_ir
 import layout
 import oct_object.elements
@@ -488,14 +489,23 @@ const TypedKindBigInt64: u64 = 22
 const TypedKindBigUint64: u64 = 23
 
 // Validates `kind` and `rep` for a typed-array access; Float16 (19) and unknown kinds fail closed (`IselUnsupported`).
+// Supports both data-cage (`SharedArrayBuffer`) and unshared object-cage (`TypedKindObjCageBit`) immediates.
 IselTypedKindValid(kind: u64, rep: helios_ir.Rep): layout.CompileError!void {
-    if kind == TypedKindFloat32 || kind == TypedKindFloat64 {
+    if (kind & helios.TypedKindObjCageBit) != 0 {
+        if (kind >> helios.TypedKindOffsetShift) > helios.TypedMaxUnsharedByteOffset {
+            fail IselUnsupported()
+        }
+    } else if kind > helios.TypedKindRawMask {
+        fail IselUnsupported()
+    }
+    raw_kind := kind & helios.TypedKindRawMask
+    if raw_kind == TypedKindFloat32 || raw_kind == TypedKindFloat64 {
         return
     }
     if IselIsXmm(rep) {
         fail IselUnsupported()
     }
-    match kind {
+    match raw_kind {
         TypedKindInt8 | TypedKindUint8 | TypedKindUint8Clamped |
             TypedKindInt16 | TypedKindUint16 | TypedKindInt32 | TypedKindUint32 |
             TypedKindBigInt64 | TypedKindBigUint64 {}

@@ -113,8 +113,8 @@ test "every child function is named by exactly one CreateClosure site of its par
 test "CodeBuilder never records a source position at code_len (LV15)" (sys: &System) {
     var cb := CodeBuilder.New(sys.arena, FunctionKind.Normal, 0)
     cb.SetRegisters(0, 1)
-    _ = cb.Emit(ops.Op.LdUndef, [OpReg(1)][..]).Must()
-    _ = cb.Emit(ops.Op.Return, [OpReg(1)][..]).Must()
+    _ = cb.Emit(ops.Op.LdUndef, &[OpReg(1)]).Must()
+    _ = cb.Emit(ops.Op.Return, &[OpReg(1)]).Must()
     cb.MarkSource(7, true).Must()
     var rejected := false
     match cb.Build() {
@@ -152,6 +152,36 @@ test "names and capture descriptors carry the TDZ-capable bit, through the encod
     }
     // The captured let cell is read checked; the var cell unchecked.
     Assert((try HasOp(&arrow, ops.Op.LdCellChecked)) && (try HasOp(&arrow, ops.Op.LdCell)))
+}
+
+test "names carry the immutable-binding bit for const and its captures, through the encoding and the image (OCT-VX-11 D3)" (sys: &System) {
+    a := sys.arena
+    src := "function f() { let x = 1; var y = 2; const z = 3; g = () => x + y + z; x = 2; y = 3; return z }"
+    unit := prism.ParseScript(a, "t.js", src, prism.ParseOptions.Default()).Must()
+    var sink := KeepSink(a: a, recs: List[List[u8]].New(a))
+    _ = GenerateScript(a, &unit, mut sink).Must()
+    arrow := try RecordOf(a, &sink, 1)
+    f := try RecordOf(a, &sink, 2)
+    f_bytes := WriteImage(a, &f).Must()
+    arrow_bytes := WriteImage(a, &arrow).Must()
+    f_img := ReadImage(a, f_bytes).Must()
+    arrow_img := ReadImage(a, arrow_bytes).Must()
+    for rec in [&f, &f_img, &arrow, &arrow_img] {
+        x := NameIndex(rec, &unit.atoms, "x")
+        y := NameIndex(rec, &unit.atoms, "y")
+        z := NameIndex(rec, &unit.atoms, "z")
+        Assert(x >= 0 && y >= 0 && z >= 0)
+        Assert(!rec.IsConstName(x) && !rec.IsConstName(y) && rec.IsConstName(z))
+    }
+    // The in-place image reader agrees on every name's immutable bit and refuses out-of-range indexes.
+    for i in 0..f.names.Len() {
+        Assert(ImageNameIsConst(f_bytes, i) == f.IsConstName(i))
+    }
+    for i in 0..arrow.names.Len() {
+        Assert(ImageNameIsConst(arrow_bytes, i) == arrow.IsConstName(i))
+    }
+    Assert(!ImageNameIsConst(f_bytes, f.names.Len()) && !ImageNameIsConst(f_bytes, -1))
+    Assert(!ImageNameIsConst(arrow_bytes, arrow.names.Len()) && !ImageNameIsConst(arrow_bytes, -1))
 }
 
 // The index of the `names` entry of `name` in `rec`, or -1.

@@ -18,7 +18,7 @@ import stdrt = std.runtime
 // nursery sizing (`L2-23`) all run at this same safepoint.
 
 /// The agent's root holders that oct_exec.runtime reaches (RT1), as the collector's one `RootSource`, one range per
-/// holder ( (3), , ): primary realm intrinsics/globals/script scope, microtask queue, agent-local
+/// holder ( (3), ): primary realm intrinsics/globals/script scope, microtask queue, agent-local
 /// shape prototypes, WK5 KeptObjects, import cells, primary intrinsics, isolated cache keys, agent-pinned roots,
 /// all secondary peer realms' intrinsics/globals/script scopes, `Env.global_object`, and `Env.root_scope` shadow stack.
 export view struct AgentRoots {
@@ -99,7 +99,7 @@ export AgentRoots.OfFull(
     )
 }
 
-/// Builds a complete `AgentRoots` covering `global_obj`, `rs_buf` (`Env.root_scope`), and `native_buf` (live native Helios stack roots; ).
+/// Builds a complete `AgentRoots` covering `global_obj`, `rs_buf` (`Env.root_scope`), and `native_buf` (live native Helios stack roots).
 export AgentRoots.OfFullWithNative(
     r: mut realm.Realm,
     jobs: mut JobQueue,
@@ -603,9 +603,9 @@ export NotifyMemoryPressure(env: &Env) {
     }
 }
 
-/// Takes the cheap nursery check first, then checks OS1 (old + private large) and any in-flight old work on attached agents.
+/// Takes the cheap nursery check first, then checks hard-limit GC pressure and OS1/in-flight old work on attached agents.
 SafepointDue(env: &Env): bool {
-    return halo.CollectionDue(&*env.s.agent_cx) || (OldSpaceEnabled(env) && barrier.MayCollect(&*env.s.agent_cx) &&
+    return halo.CollectionDue(&*env.s.agent_cx) || env.s.chunks.GcRetryRequested() || (OldSpaceEnabled(env) && barrier.MayCollect(&*env.s.agent_cx) &&
         (env.cycle.FullRequested() || env.cycle.Phase() != halo.PhaseIdle || env.cycle.DueWithLarge(&*env.s.old, some(&*env.s.large), env.s.agent_cx.stress)))
 }
 
@@ -676,7 +676,7 @@ RunPublishStep3Inner(
 }
 
 /// Runs H7 `PublishStep3` over `env` with full root coverage (`Env.root_scope`, `Env.global_object`, live native
-/// Helios frames, and all peer realms), aborting before collection on OOM/broken native chain and writing back relocated roots (`B-5`, ).
+/// Helios frames, and all peer realms), aborting before collection on OOM/broken native chain and writing back relocated roots (`B-5`).
 export RunPublishStep3(
     sc: &Arena,
     env: mut Env,
@@ -734,7 +734,7 @@ CollectNurseryInner(sc: &Arena, env: mut Env, rs_buf: mut List[u64], native_buf:
 
 /// Runs a moving nursery collection over `env` with full root coverage (`Env.root_scope`, `Env.global_object`,
 /// live native Helios frames across `cx.entry_top`, and all peer realms), aborting before collection on snapshot failure
-/// and writing back relocated roots (`B-5`, ).
+/// and writing back relocated roots (`B-5`).
 export CollectNursery(sc: &Arena, env: mut Env): halo.CannotCollect!halo.CollectStats {
     var rs_buf := List[u64].New(sc)
     defer {
@@ -852,6 +852,16 @@ RunSafepointCollect(sc: &Arena, env: mut Env, rs_buf: mut List[u64], native_buf:
         large: mut *env.s.large,
     )
     var r := halo.NurseryRoots[AgentRoots](vs: mut *env.vs, code_table: &*env.code, source: mut src, trusted_rem: mut *env.trusted_rem)
+    if p.chunks.TakeGcRetryRequest() {
+        if old_enabled {
+            _ = env.s.nursery.FullCollection(sc, mut p, mut r)
+        } else {
+            _ = env.s.nursery.Collect(sc, mut p, mut r) else {}
+        }
+        _ = p.large.ReleaseUnused(p.c, p.tbl, mut *p.bt, none)
+        p.chunks.NoteGcCompleted(p.large.LivePageBytes())
+        return
+    }
     if old_enabled && (p.cycle.FullRequested() || phase_before == halo.PhaseEvacuating) {
         _ = env.s.nursery.OldSpaceAtSafepoint(sc, mut p, mut r)
     } else if old_enabled && phase_before == halo.PhaseIdle && p.cycle.DueWithLarge(&*p.old, some(&*p.large), p.agent_cx.stress) {
@@ -863,9 +873,18 @@ RunSafepointCollect(sc: &Arena, env: mut Env, rs_buf: mut List[u64], native_buf:
             _ = env.s.nursery.DriveOldSpace(sc, mut p, mut r)
         }
     }
+    if p.chunks.MemoryLimit() != 0 {
+        p.chunks.SetLargeBytes(p.large.LivePageBytes())
+    }
 }
 
-/// The frame loop's collection safepoint ( (2), (6), ). The nursery, OS1, OS11, secondary realms,
+/// Forces a synchronous full collection + large free-run release before hard `memory_limit` OOM.
+export ForceFullGcForMemoryLimit(env: mut Env) {
+    env.s.chunks.RequestGcRetry()
+    Safepoint(env)
+}
+
+/// The frame loop's collection safepoint ( (2), (6)). The nursery, OS1, OS11, secondary realms,
 /// `Env.global_object`, `Env.root_scope`, and live native Helios stack roots share the agent's roots.
 export Safepoint(env: mut Env) {
     if !env.pk.Pairs(&*env.s.agent_cx) {

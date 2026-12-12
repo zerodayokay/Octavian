@@ -12,9 +12,9 @@ test "helios_ir a fresh call is conservative: every call flag, so a safepoint; a
     var g := Graph.New(&arena)
     b := try g.AddBlock()
     p := try g.AddImm(b, Op.Param, Rep.Tagged, ParamArg0, NoInputs)
-    call := try g.Add(b, Op.CallRuntime, Rep.Tagged, [p][..])
+    call := try g.Add(b, Op.CallRuntime, Rep.Tagged, &[p])
     poll := try g.Add(b, Op.Poll, Rep.None, NoInputs)
-    load := try g.Add(b, Op.LoadField, Rep.Tagged, [try g.Add(b, Op.UnboxIndex, Rep.Index32, [p][..])][..])
+    load := try g.Add(b, Op.LoadField, Rep.Tagged, [try g.Add(b, Op.UnboxIndex, Rep.Index32, &[p])][..])
     Assert(g.NodeAt(call).flags == CallAll && g.IsSafepoint(call) && g.IsSafepoint(poll))
     Assert(g.NodeAt(load).locs.IsUnknown() && g.NodeAt(load).flags == 0 && g.NodeAt(p).locs.IsEmpty())
     Assert(DefaultFlags(Op.CallJs) == CallAll && DefaultFlags(Op.StoreField) == 0)
@@ -34,24 +34,24 @@ test "helios_ir mutators refuse an operand or frame-state id that is not this gr
     // Each refusal is Internal (a wrong id), never Limit; `Verify` stands for "it succeeded".
     no := layout.CompileErrorKind.Verify
     internal := layout.CompileErrorKind.Internal
-    k1 := match g.Add(b, Op.Int32Neg, Rep.Int32, [bad][..]) {
+    k1 := match g.Add(b, Op.Int32Neg, Rep.Int32, &[bad]) {
         ok(_) { no }
         err(e) { e.kind }
     }
-    y := try g.Add(b, Op.Int32Neg, Rep.Int32, [x][..])
+    y := try g.Add(b, Op.Int32Neg, Rep.Int32, &[x])
     k2 := match g.SetInput(y, 0, bad) {
         ok(_) { no }
         err(e) { e.kind }
     }
-    k3 := match g.SetInputs(y, [x, bad][..]) {
+    k3 := match g.SetInputs(y, &[x, bad]) {
         ok(_) { no }
         err(e) { e.kind }
     }
-    k4 := match g.InternFrameState(0, 0, NoFrameState, NoReg, [x, x, x, bad][..]) {
+    k4 := match g.InternFrameState(0, 0, NoFrameState, NoReg, &[x, x, x, bad]) {
         ok(_) { no }
         err(e) { e.kind }
     }
-    fs := try g.InternFrameState(0, 0, NoFrameState, NoReg, [x, x, x, x][..])
+    fs := try g.InternFrameState(0, 0, NoFrameState, NoReg, &[x, x, x, x])
     k5 := match g.SetFrameStateValue(fs, 0, bad) {
         ok(_) { no }
         err(e) { e.kind }
@@ -72,7 +72,7 @@ test "helios_ir ReplaceUses on a node already forwarded leaves its target's uses
     a := try g.AddImm(b, Op.ConstInt32, Rep.Int32, 1, NoInputs)
     t := try g.AddImm(b, Op.ConstInt32, Rep.Int32, 2, NoInputs)
     c := try g.AddImm(b, Op.ConstInt32, Rep.Int32, 3, NoInputs)
-    user := try g.Add(b, Op.Int32Neg, Rep.Int32, [a][..])
+    user := try g.Add(b, Op.Int32Neg, Rep.Int32, &[a])
     try g.ReplaceUses(a, t)
     Assert(g.Input(user, 0) == t)
     // a has no uses left: moving "its" uses again must not take t's.
@@ -86,9 +86,9 @@ test "helios_ir SetOp gives the node a fresh payload of its new op" (sys: &Syste
     var g := Graph.New(&arena)
     b := try g.AddBlock()
     p := try g.AddImm(b, Op.Param, Rep.Tagged, ParamArg0, NoInputs)
-    x := try g.Add(b, Op.UnboxInt32, Rep.Int32, [p][..])
-    fs := try g.InternFrameState(0, 0, NoFrameState, NoReg, [p, p, p, p][..])
-    chk := try g.Add(b, Op.Int32AddChecked, Rep.Int32, [x, x][..])
+    x := try g.Add(b, Op.UnboxInt32, Rep.Int32, &[p])
+    fs := try g.InternFrameState(0, 0, NoFrameState, NoReg, &[p, p, p, p])
+    chk := try g.Add(b, Op.Int32AddChecked, Rep.Int32, &[x, x])
     try g.SetCheckKind(chk, CheckKind.NoOverflow)
     try g.SetFrameState(chk, fs)
     try g.SetSite(chk, 0, 7)
@@ -103,8 +103,8 @@ test "helios_ir SetOp gives the node a fresh payload of its new op" (sys: &Syste
     Assert(g.NodeAt(x).flags == CallAll && g.NodeAt(x).locs.IsUnknown())
     // No node becomes or stops being a phi in place: a phi's run has phi capacity (an exact run of 1 or 3 operands
     // made a phi would grow over the next node's operands).
-    one := try g.Add(b, Op.Int32Neg, Rep.Int32, [x][..])
-    next := try g.Add(b, Op.Int32Add, Rep.Int32, [x, x][..])
+    one := try g.Add(b, Op.Int32Neg, Rep.Int32, &[x])
+    next := try g.Add(b, Op.Int32Add, Rep.Int32, &[x, x])
     to_phi := match g.SetOp(one, Op.Phi) {
         ok(_) { false }
         err(_) { true }
@@ -116,7 +116,7 @@ test "helios_ir SetOp gives the node a fresh payload of its new op" (sys: &Syste
     }
     Assert(to_phi && from_phi && g.Op(one) == Op.Int32Neg && g.Input(next, 0) == x && g.Input(next, 1) == x)
     // A check that stays a check keeps its frame state.
-    g2 := try g.Add(b, Op.CheckTag, Rep.None, [p][..])
+    g2 := try g.Add(b, Op.CheckTag, Rep.None, &[p])
     try g.SetFrameState(g2, fs)
     try g.SetOp(g2, Op.CheckNotHole)
     Assert(g.NodeAt(g2).frame_state == fs)
@@ -131,11 +131,11 @@ test "helios_ir PlaceBefore and InsertBefore keep phis and other nodes on their 
     _ = try g.SetJump(b0, b1)
     phi := try g.AddPhi(b1, Rep.Int32)
     k := try g.AddImm(b1, Op.ConstInt32, Rep.Int32, 1, NoInputs)
-    f1 := match g.InsertBefore(phi, Op.Int32Neg, Rep.Int32, [k][..]) {
+    f1 := match g.InsertBefore(phi, Op.Int32Neg, Rep.Int32, &[k]) {
         ok(_) { false }
         err(_) { true }
     }
-    lone := try g.Make(Op.Phi, Rep.Int32, [k][..])
+    lone := try g.Make(Op.Phi, Rep.Int32, &[k])
     f2 := match g.PlaceBefore(lone, k) {
         ok(_) { false }
         err(_) { true }
@@ -145,7 +145,7 @@ test "helios_ir PlaceBefore and InsertBefore keep phis and other nodes on their 
     try g.PlaceBefore(lone, phi)
     Assert(g.FirstPhi(b1) == lone && g.Next(lone) == phi)
     _ = try g.SetReturnSentinel(b1, SentinelExc)
-    q := try g.Make(Op.Phi, Rep.Int32, [k][..])
+    q := try g.Make(Op.Phi, Rep.Int32, &[k])
     try g.PlaceBefore(q, g.Terminator(b1))
     Assert(g.BlockAt(b1).last_phi == q && g.First(b1) == k)
 }
@@ -180,8 +180,8 @@ test "helios_ir phis grow in place as edges arrive: O(phis x edges) operand slot
     k := try g.AddImm(b, Op.ConstInt32, Rep.Int32, 7, NoInputs)
     ph := try g.Make(Op.Phi, Rep.Int32, NoInputs)
     try g.Place(ph, b)
-    try g.SetInputs(ph, [k, k, k][..])
-    after := try g.Add(b, Op.Int32Add, Rep.Int32, [k, k][..])
+    try g.SetInputs(ph, &[k, k, k])
+    after := try g.Add(b, Op.Int32Add, Rep.Int32, &[k, k])
     for _ in 0..5 {
         p := try g.AddBlock()
         _ = try g.SetJump(p, b)
@@ -199,4 +199,13 @@ test "helios_ir location classes: header words, shared element stores and typed 
     Assert(!LocSet.Elements(17).MayAlias(LocSet.Elements(4)))
     // A header word is one class in every family's code.
     Assert(LocSet.Field(0, 0).MayAlias(LocSet.Field(0, 0)))
+}
+
+test "helios_ir GlobalSlotImm tags scope slots and refuses a slot colliding with GlobalScopeSlotBit (NB-9)" (sys: &System) {
+    _ = sys
+    max_ok := Trunc[u32](GlobalScopeSlotBit - 1)
+    Assert(GlobalSlotImm(7, false).Must() == 7 && GlobalSlotImm(7, true).Must() == GlobalScopeSlotBit | 7)
+    Assert(GlobalSlotImm(max_ok, true).Must() == GlobalScopeSlotBit | u64(max_ok))
+    Assert(GlobalSlotImm(Trunc[u32](GlobalScopeSlotBit), false).IsNone())
+    Assert(GlobalSlotImm(Trunc[u32](GlobalScopeSlotBit) | 3, true).IsNone())
 }

@@ -29,7 +29,7 @@ export linear view struct Nursery {
     blocks: List[u32]
     /// NU1: the blocks the nursery may hold before `Alloc` collects.
     capacity: u32
-    /// NU1: a size the shell fixed (`--nursery=<blocks>`, ), which the adaptation leaves alone.
+    /// NU1: a size the shell fixed (`--nursery=<blocks>`), which the adaptation leaves alone.
     fixed: bool
     /// HV2's `gc-every-n`: allocations since the last forced collection.
     since_forced: u32
@@ -262,7 +262,7 @@ export Nursery.AllocCell(
     if size_bytes < cage.CellHeaderBytes || (size_bytes & 7) != 0 || size_bytes > MediumMaxBytes {
         fail InvalidSize
     }
-    if idx := BumpChecked(mut *agent_cx, size_bytes) {
+    if idx := BumpCheckedBounded(mut *agent_cx, size_bytes, c.ObjUsableSize()) {
         // The fresh cell lies in the open block: its bounds come from the cursor, with no block-table read (AL1).
         if !c.InitWord0(self.OpenBounds(&*agent_cx), idx, size_bytes, shape_id, aux8, gc, 0) {
             fail OutOfMemory
@@ -277,6 +277,26 @@ export Nursery.AllocCell(
 /// The caller has checked the size and initializes the rest before the next safepoint (AL1).
 export Nursery.InitPlacement(mut self, c: &cage.Cage, bt: &trusted.BlockTable, idx: u32, size_bytes: u64, shape_id: u32, aux8: u8, gc: u8, aux16: u16): bool {
     if !bt.CellInitWord0(c, idx, size_bytes, shape_id, aux8, gc, aux16) {
+        return false
+    }
+    self.n_allocated = self.n_allocated +% size_bytes
+    return true
+}
+
+/// `InitPlacement` for a cell the bump (`BumpAlloc`) just placed in the open block: its HV4 bounds come from the cursor,
+/// with no block-table read, as `AllocCell`'s fast path takes them (AL1).
+export Nursery.InitPlacementOpen(
+    mut self,
+    c: &cage.Cage,
+    agent_cx: &cx.Cx,
+    idx: u32,
+    size_bytes: u64,
+    shape_id: u32,
+    aux8: u8,
+    gc: u8,
+    aux16: u16,
+): bool {
+    if !c.InitWord0(self.OpenBounds(agent_cx), idx, size_bytes, shape_id, aux8, gc, aux16) {
         return false
     }
     self.n_allocated = self.n_allocated +% size_bytes
@@ -303,13 +323,13 @@ Nursery.AllocCellSlow(
         bumped := self.FastPathBumped(c, &*agent_cx)
         self.sampling.has_cursor = false
         self.RestoreCursorLimit(c, mut *agent_cx)
-        var got_opt := BumpChecked(mut *agent_cx, size_bytes)
+        var got_opt := BumpCheckedBounded(mut *agent_cx, size_bytes, c.ObjUsableSize())
         if got_opt.IsNone() {
             self.Refill(c, tbl, pool, mut *bt, mut *chunks, mut *agent_cx, hook) else err {
                 self.RecoverSampleCursor(c, mut *agent_cx, bumped)
                 fail err
             }
-            got_opt = BumpChecked(mut *agent_cx, size_bytes)
+            got_opt = BumpCheckedBounded(mut *agent_cx, size_bytes, c.ObjUsableSize())
         }
         fresh := got_opt else {
             self.RecoverSampleCursor(c, mut *agent_cx, bumped)
@@ -324,7 +344,7 @@ Nursery.AllocCellSlow(
         return fresh
     }
     try self.Refill(c, tbl, pool, mut *bt, mut *chunks, mut *agent_cx, hook)
-    fresh := BumpChecked(mut *agent_cx, size_bytes) else {
+    fresh := BumpCheckedBounded(mut *agent_cx, size_bytes, c.ObjUsableSize()) else {
         fail OutOfMemory
     }
     if !c.InitWord0(self.OpenBounds(&*agent_cx), fresh, size_bytes, shape_id, aux8, gc, 0) {
@@ -355,6 +375,9 @@ Nursery.Refill(
         fail OutOfMemory
     }
     blk := chunks.AcquireBlock(c, tbl, pool, mut *bt, trusted.BlockStateNursery, self.owner, 0, hook) else {
+        if chunks.OomTriggered() {
+            agent_cx.flags = agent_cx.flags | cx.FlagIntegrity
+        }
         fail OutOfMemory
     }
     self.blocks.Push(blk) else {
@@ -362,6 +385,9 @@ Nursery.Refill(
         fail OutOfMemory
     }
     OpenCursorBlock(c, mut *agent_cx, blk)
+    if chunks.GcRetryRequested() {
+        agent_cx.collect_due = 1
+    }
     self.open = blk
 }
 

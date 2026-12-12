@@ -24,7 +24,7 @@ RequireRootedDuration(env: mut runtime.Env, t: &runtime.Temps, slot: u64): ?Dura
 
 FormatDurationWord(env: mut runtime.Env, d: &DurationRecord, precision: FractionalPrecision): word.Value {
     var buf: [256]u8 = [0; 256]
-    n := FormatTemporalDurationISO(mut buf[..], d, precision) else {
+    n := FormatTemporalDurationISO(mut buf, d, precision) else {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Duration outside formattable range")
     }
     return string.NewString(env, buf[0..n])

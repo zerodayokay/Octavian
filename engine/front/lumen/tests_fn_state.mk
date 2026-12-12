@@ -16,8 +16,8 @@ Returning(a: &Arena, params: u16, regs: u16, value: i32): LumenError!CodeBuilder
     cb.SetFlags(FlagStrict)
     cb.SetRegisters(0, regs)
     r := u32(params) + 1
-    _ = try cb.Emit(ops.Op.LdInt, [OpReg(r), OpImm(value)][..])
-    _ = try cb.Emit(ops.Op.Return, [OpReg(r)][..])
+    _ = try cb.Emit(ops.Op.LdInt, &[OpReg(r), OpImm(value)])
+    _ = try cb.Emit(ops.Op.Return, &[OpReg(r)])
     return cb
 }
 

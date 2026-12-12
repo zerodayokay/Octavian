@@ -66,7 +66,7 @@ export GenerateScoped(a: &Arena, seed: u64, index: int): OutOfMemory!str from a 
 /// ScopedItem appends one F9 or F13 form; `with` and eval's forms only
 /// in sloppy code.
 Gen.ScopedItem(mut self, strict: bool): OutOfMemory!void {
-    k := if strict { self.rng.Pick(StrictWeights[..]) } else { self.rng.Pick(ScopedWeights[..]) }
+    k := if strict { self.rng.Pick(&StrictWeights) } else { self.rng.Pick(&ScopedWeights) }
     match k {
         0 { try self.F9(F9Shape.Switch) }
         1 { try self.F9(F9Shape.Labelled) }
@@ -122,9 +122,9 @@ Gen.F9(mut self, shape: F9Shape): OutOfMemory!void {
         place[b * Phases + 3] = after + self.rng.Below(segs - after)
     }
     match shape {
-        .Switch { try self.F9Switch(list, segs, ids[..nb], kinds[..nb], place[..]) }
-        .Labelled { try self.F9Labelled(list, segs, ids[..nb], kinds[..nb], place[..]) }
-        .Loop { try self.F9Loop(list, segs, ids[..nb], kinds[..nb], place[..]) }
+        .Switch { try self.F9Switch(list, segs, ids[..nb], kinds[..nb], &place) }
+        .Labelled { try self.F9Labelled(list, segs, ids[..nb], kinds[..nb], &place) }
+        .Loop { try self.F9Loop(list, segs, ids[..nb], kinds[..nb], &place) }
     }
     try self.Raw("} catch (e) { __mix(e.name); }\n")
     try self.CallAll(list)

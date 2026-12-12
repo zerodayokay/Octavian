@@ -189,6 +189,9 @@ view struct FnLayout {
     // read with LdCellChecked and the record marks it TDZ-capable.
     caps: []CaptureDesc
     cap_tdz: []bool
+    // Per Prism capture (`bs.captures` order), whether its binding is immutable (`const`, `using`, an import),
+    // so the `names` entry is marked ConstBindingFlag for the debugger.
+    cap_const: []bool
     // The first register of the cell area: the bound cells' registers are cell_base and up, above
     // every plain binding's, so a register holds a cell in every scope or in none (the verifier's
     // static cell typing); per cell register (from cell_base), whether any binding it holds
@@ -299,6 +302,7 @@ BuildLayoutWith(
         }
     }
     caps := try BuildCaptures(a, br, bs, parent, need_this, isolated_root, in_eval_unit, class_plans, bi)
+    cap_const := try CaptureConstPlan(a, bs, parent, isolated_root, br.start_pos)
     // Hidden registers above the bound ones: `arguments` and its cell, `new.target`, derived `this` cell,
     // `dynenv`, owned class private-name registers, the hole carrier, return value and completion value.
     var locals := tops.plain + tops.cells
@@ -348,6 +352,7 @@ BuildLayoutWith(
         decl_index: decl_index,
         caps: caps.descs,
         cap_tdz: caps.tdz,
+        cap_const: cap_const,
         cell_base: cell_base,
         cell_tdz: cell_tdz[..],
         this_cap: caps.this_cap,
@@ -770,6 +775,42 @@ SourceHasTdz(p: ParentRef, ce: prism.CaptureEntry, pos: u32): GenInternal!bool {
             pl.cap_tdz[int(ce.src_index)]
         }
     }
+}
+
+// Whether a declaration of kind `k` makes an immutable binding: `const`, `using`, `await using`, an import, or a named
+// function expression's own name (15.2.5 step 3). OCT: the debugger's frame evaluation (the only reader of the flag)
+// declares each such binding `const`, so assigning a sloppy function-expression name there throws instead of being
+// ignored; either way the binding is never written.
+IsImmutableDeclKind(k: prism.DeclKind): bool {
+    return k == prism.DeclKind.Const || k == prism.DeclKind.Using || k == prism.DeclKind.AwaitUsing ||
+        k == prism.DeclKind.Import || k == prism.DeclKind.FunctionName
+}
+
+// Per Prism capture of `bs` (in `bs.captures` order), whether its binding is immutable: the parent's own
+// declaration, or the parent capture it forwards. An isolated root's captures copy immutable
+// outer values (`04 4`), so each is immutable. Synthetic captures are not names and stay false.
+CaptureConstPlan(a: &Arena, bs: &prism.BodyScope, parent: ?ParentRef, isolated_root: bool, pos: u32): GenError![]bool from a {
+    out := try a.Slice[bool](bs.captures.Len())
+    for i in 0..bs.captures.Len() {
+        ce := bs.captures[i]
+        out[i] = false
+        if ce.is_synthetic {
+            continue
+        }
+        if isolated_root {
+            out[i] = true
+            continue
+        }
+        if p := parent {
+            pl := p.layout
+            out[i] = match ce.src_kind {
+                .ParentRegister { IsImmutableDeclKind(p.bs.decls[try OrdinalDecl(pl.reg_decl, ce.src_index, pos)].kind) }
+                .ParentCell { IsImmutableDeclKind(p.bs.decls[try OrdinalDecl(pl.cell_decl, ce.src_index, pos)].kind) }
+                .ParentCapture { int(ce.src_index) < pl.cap_const.Len() && pl.cap_const[int(ce.src_index)] }
+            }
+        }
+    }
+    return out[..]
 }
 
 // A value capture of the parent's register `reg`, or of its capture `cap` when it has no register.

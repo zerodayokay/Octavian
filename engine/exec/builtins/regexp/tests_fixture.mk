@@ -217,7 +217,7 @@ EnvOnHeap(input: []u8, a: &Arena, s: mut string.StrHeap, henv: &string.HeapEnv, 
         fail vm.Unsupported
     }
     fns := TestNatives
-    natives := try runtime.RegisterNatives(mut ct, fns[..])
+    natives := try runtime.RegisterNatives(mut ct, &fns)
     var out := List[u8].New(a)
     var trem := halo.TrustedRemembered.New(a)
     defer trem.Close()
@@ -324,7 +324,7 @@ MakeOrd(env: mut runtime.Env, proto_key: u64): vm.Error!word.Value {
     root := try env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(cell.InstanceOrdinary, proto_key, 24, 0, env.realm.Subspace(), 0))
     rec := env.ss.GetShape(root)
     var h := runtime.HeapOf(mut *env.s)
-    o := try closure.NewObjectCell(mut h, root, &rec, elements.KindPackedInt32, closure.NoSlots[..])
+    o := try closure.NewObjectCell(mut h, root, &rec, elements.KindPackedInt32, &closure.NoSlots)
     return word.EncodeObjectUnchecked(o.idx)
 }
 
@@ -351,7 +351,7 @@ NativeObject(env: mut runtime.Env, i: u32, ctor: bool): ?word.Value {
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    f := closure.NewFunction(mut h, sid, &rec, env.natives.Index(i), word.Undefined, closure.NoSlots[..]) else {
+    f := closure.NewFunction(mut h, sid, &rec, env.natives.Index(i), word.Undefined, &closure.NoSlots) else {
         return none
     }
     return word.EncodeObject(f)

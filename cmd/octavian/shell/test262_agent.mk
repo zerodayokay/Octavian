@@ -23,7 +23,7 @@ O16RunOneReq(
     ws: mut WorkerSessionState,
     out: mut Outcome,
 ): ?octavian.Cluster from sys, job, warm_cl
-    *sys into out
+    *sys into out, *job into ws
 {
     quoted := JsonOrNull(sys.arena, path) else {
         *out = Failed("", "InternalError", "json")

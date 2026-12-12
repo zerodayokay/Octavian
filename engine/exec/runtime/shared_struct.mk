@@ -171,7 +171,7 @@ export CreateSharedStructIn(
     }
     has_super := blob[4] != 0
 
-    t := ReserveTopWith(env, [super_ctor][..]) else {
+    t := ReserveTopWith(env, &[super_ctor]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -256,7 +256,7 @@ export CreateSharedStructIn(
     rec := env.ss.GetShape(ctor_sid)
     captures: [2]word.Value = [word.BoxInt32(SharedStructCtorTag), value.FromNumber(f64(shape_id))]
     var h := HeapOf(mut *env.s)
-    f := closure.NewFunction(mut h, ctor_sid, &rec, env.natives.ScopeIndex(), word.Undefined, captures[..]) else err {
+    f := closure.NewFunction(mut h, ctor_sid, &rec, env.natives.ScopeIndex(), word.Undefined, &captures) else err {
         return Fault(env, err)
     }
     t.Store(mut *env.vs, 0, word.EncodeObjectUnchecked(f))
@@ -359,7 +359,7 @@ export NewSharedStructIn(env: mut Env, ctor_val: word.Value, args: []word.Value)
         return ThrowIn(env, ErrorKind.TypeError, "target is not a shared struct constructor")
     }
     rec := env.ss.GetShape(shape_id)
-    t := ReserveTopWith(env, [ctor_val, word.Undefined][..]) else {
+    t := ReserveTopWith(env, &[ctor_val, word.Undefined]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -392,7 +392,7 @@ NewSharedStructAt(env: mut Env, fp: u64, x: &Exited): word.Value {
     count := Cast[int](o.count)
     if count <= 0 {
         no_args: [0]word.Value = []
-        return NewSharedStructIn(env, ctor_val, no_args[..])
+        return NewSharedStructIn(env, ctor_val, &no_args)
     }
     first := Trunc[u32](o.val)
     if count <= 16 {
@@ -495,7 +495,7 @@ PushStringPublishEntries(
 
 // Publishes a non-public String, BigInt, or Symbol cell into public space (`04 3.2`, `02 H5/H7`, `A9`).
 PublishPrimitiveRef(env: mut Env, val: word.Value): ?word.Value {
-    t := ReserveTopWith(env, [val][..]) else {
+    t := ReserveTopWith(env, &[val]) else {
         return none
     }
     defer Release(env, t)
@@ -898,7 +898,7 @@ export SharedGetNamed(env: &Env, base: word.Value, atom: u32): word.Value {
 
 /// Named property write on `SharedStruct` / `SharedArray` (`A13` + `04 3.2` + `A12` + `A9`).
 export SharedSetNamed(env: mut Env, base: word.Value, atom: u32, v: word.Value, strict: bool): word.Value {
-    t := ReserveTopWith(env, [base, v][..]) else {
+    t := ReserveTopWith(env, &[base, v]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -908,7 +908,7 @@ export SharedSetNamed(env: mut Env, base: word.Value, atom: u32, v: word.Value, 
 
 /// Keyed property read on `SharedStruct` / `SharedArray` (`A12`, `A9`).
 export SharedGetKeyed(env: mut Env, base: word.Value, key: word.Value): word.Value {
-    t := ReserveTopWith(env, [base, key][..]) else {
+    t := ReserveTopWith(env, &[base, key]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -922,7 +922,7 @@ export SharedGetKeyed(env: mut Env, base: word.Value, key: word.Value): word.Val
 
 /// Keyed property write on `SharedStruct` / `SharedArray` (`A13` + `04 3.2` + `A12` + `A9`).
 export SharedSetKeyed(env: mut Env, base: word.Value, key: word.Value, v: word.Value, strict: bool): word.Value {
-    t := ReserveTopWith(env, [base, v, key][..]) else {
+    t := ReserveTopWith(env, &[base, v, key]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -961,7 +961,7 @@ SharedGetOwnProperty(env: &Env, obj: u32, key: prop.PropertyKey): ?elements.Prop
 /// `[[Set]]` / `StoreOwn` helper for `SharedStruct` / `SharedArray` (`access.mk`), returning `True`, `False`, or `Exc`.
 SharedSetKey(env: mut Env, obj: u32, key: prop.PropertyKey, v: word.Value): word.Value {
     obj_val := word.EncodeObjectUnchecked(obj)
-    t := ReserveTopWith(env, [obj_val, v][..]) else {
+    t := ReserveTopWith(env, &[obj_val, v]) else {
         return word.Exc
     }
     defer Release(env, t)

@@ -42,9 +42,9 @@ EgTestDeep(eg: mut Egraph, n: EgraphId): layout.CompileError!void {
         return
     }
     km1 := try eg.Make(helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, eg.Imm(k) - 1, EgraphNoArgs)
-    inner := try eg.Make(helios_ir.Op.Int32Sub, helios_ir.Rep.Int32, 0, [eg.Arg(n, 0), km1][..])
+    inner := try eg.Make(helios_ir.Op.Int32Sub, helios_ir.Rep.Int32, 0, &[eg.Arg(n, 0), km1])
     m1 := try eg.Make(helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 0xFFFF_FFFF, EgraphNoArgs)
-    rhs := try eg.Make(helios_ir.Op.Int32Add, helios_ir.Rep.Int32, 0, [inner, m1][..])
+    rhs := try eg.Make(helios_ir.Op.Int32Add, helios_ir.Rep.Int32, 0, &[inner, m1])
     _ = try eg.Rewrite(n, rhs)
 }
 
@@ -91,7 +91,7 @@ test "L7-03 e-graph limit: at most 8 rewrites per node" (sys: &System) {
     var eg := try Egraph.WithLimit(&arena, 0, 256, EgTestFloodLeaves)
     a := try eg.Make(helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 1, EgraphNoArgs)
     b := try eg.Make(helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 2, EgraphNoArgs)
-    x := try eg.Make(helios_ir.Op.Int32Xor, helios_ir.Rep.Int32, 0, [a, b][..])
+    x := try eg.Make(helios_ir.Op.Int32Xor, helios_ir.Rep.Int32, 0, &[a, b])
     // Two constants, the node and its eight pairs of leaf and union. Leaves are not e-nodes.
     Assert(eg.IsUnion(x) && EgTestClassNodes(&eg, x) == 1)
     Assert(eg.Count() == 3 + 2 * EgraphMaxRewrites)
@@ -102,7 +102,7 @@ test "L7-03 e-graph limit: a union cannot grow a class beyond the L-422 target" 
     defer arena.Free()
     var eg := try Egraph.WithLimit(&arena, 0, 256, EgTestFlood)
     k := try eg.Make(helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 1, EgraphNoArgs)
-    x := try eg.Make(helios_ir.Op.Int32Xor, helios_ir.Rep.Int32, 0, [k, k][..])
+    x := try eg.Make(helios_ir.Op.Int32Xor, helios_ir.Rep.Int32, 0, &[k, k])
     Assert(EgTestClassNodes(&eg, x) == EgraphMaxClassNodes)
     // The failed union did not change the new node's class or allow the loop to try the next rewrite.
     next := try eg.Make(helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 1004, EgraphNoArgs)
@@ -115,7 +115,7 @@ test "L7-03 e-graph limit: right sides are rewritten to depth 5" (sys: &System) 
     var eg := try Egraph.WithLimit(&arena, 0, 256, EgTestDeep)
     x := try eg.MakeLeaf(0, helios_ir.Op.Param, helios_ir.Rep.Int32)
     k := try eg.Make(helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 100, EgraphNoArgs)
-    _ = try eg.Make(helios_ir.Op.Int32Sub, helios_ir.Rep.Int32, 0, [x, k][..])
+    _ = try eg.Make(helios_ir.Op.Int32Sub, helios_ir.Rep.Int32, 0, &[x, k])
     // Depth 0 made x - 100; depths 1 to 5 made x - 99 to x - 95; x - 95, made at depth 5, was not rewritten.
     for j in 95..101 {
         Assert(EgTestHas(&eg, helios_ir.Op.Int32Sub, u64(Cast[u32](j))))
@@ -142,7 +142,7 @@ test "L7-03 e-graph limit: four ids per IR node, a CompileError past it" (sys: &
     // A rewrite past the limit fails too: the flood's constants run out of ids.
     var small := try Egraph.WithLimit(&arena, 0, 6, EgTestFlood)
     c := try small.Make(helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 1, EgraphNoArgs)
-    _ = small.Make(helios_ir.Op.Int32Xor, helios_ir.Rep.Int32, 0, [c, c][..]) else e {
+    _ = small.Make(helios_ir.Op.Int32Xor, helios_ir.Rep.Int32, 0, &[c, c]) else e {
         Assert(e.kind == layout.CompileErrorKind.Limit && small.Count() == 6)
         return
     }

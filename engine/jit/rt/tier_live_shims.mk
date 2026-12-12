@@ -63,6 +63,10 @@ struct LiveTierCheckArg {
 }
 
 const LiveMaxHeliosExits: u32 = 3
+/// Free (uncounted) `SlackTracker`-settle Helios retirements allowed per function before further settle exits count
+/// as Helios failures: a settle is meant to be one-time, so a repeat means recompiled code keeps baking
+/// the pre-slack shape and would otherwise recompile without bound.
+const LiveMaxSlackRetires: u8 = 2
 
 // Resolves a Glint `Op.Loop` backedge PC (`loop_ins_pc`) to its actual loop header bytecode PC .
 LiveResolveLoopHeaderPc(code: &trusted.CodeTable, fn_index: u32, loop_ins_pc: u32): u32 {
@@ -84,7 +88,7 @@ struct LiveDepRetireArg {
 }
 
 // Retires a specific `DepInvalid` cluster-wide Helios OSR entry (`stale_code_index`) for `fn_index` immediately
-// under `state_lock` (, `B1`, `B2`):
+// under `state_lock` (`B1`, `B2`):
 // - If `stale_code_index` is already retired, returns `0` without clearing or retiring newer entries.
 // - Retires only cluster `rt.fns[fi]` entries whose `code_index == stale_code_index` or `ReadCodeDep == DepInvalid`.
 // - Only clears/replaces the OSR slot if it still names `stale_code_index`.
@@ -163,7 +167,7 @@ RetireDepInvalidOsrLocked(e: mut runtime.Env, rt: mut LiveTierState, fn_index: u
     return restored_glint
 }
 
-// TierCheck shim called when a Glint invocation or backedge budget reaches negative (`12-jit.md` 8.1, , ).
+// TierCheck shim called when a Glint invocation or backedge budget reaches negative (`12-jit.md` 8.1, ).
 // Refills the budget entry, runs GC safepoint if due, notifies `TierHooks.OnBudget`, promotes hot Glint functions
 // to Tier 2 Helios O1/O2, and upgrades hot Glint OSR loops directly into Helios O2 OSR !
 LiveShimTierCheck(cx_addr: uint, fn_index: u32, pc: u32): u64 {
@@ -227,7 +231,7 @@ LiveShimTierCheck(cx_addr: uint, fn_index: u32, pc: u32): u64 {
                     return LiveHookOut.Addr(v: 0)
                 }
                 empty_p: [0]helios.SiteProfile = []
-                _ = st.TierUpAndInstallHelios(e, ta.fn_index, h_mode, empty_p[..], protector.InvalidCellId) else {
+                _ = st.TierUpAndInstallHelios(e, ta.fn_index, h_mode, &empty_p, protector.InvalidCellId) else {
                     st.hot_fns[hi].helios_failures += 1
                     return LiveHookOut.Addr(v: 0)
                 }
@@ -238,7 +242,7 @@ LiveShimTierCheck(cx_addr: uint, fn_index: u32, pc: u32): u64 {
             .Addr(v) { v }
             _ { uint(0) }
         }
-        if osr_addr == 0 || header_pc == masm.TierCheckInvocationPc || Target.os != Os.Windows || Target.arch != Arch.X64 {
+        if osr_addr == 0 || header_pc == masm.TierCheckInvocationPc || !IsJsJitSupported() {
             return 0
         }
         if env.s.agent_cx.lumen_fp >= env.s.agent_cx.vm_sp ||
@@ -275,7 +279,7 @@ LiveShimAllocSlow(cx_addr: uint, kind: u32, arg1: u32, arg2: u64): u64 {
                 return EntInternal(env)
             }
             var h := runtime.HeapOf(mut *env.s)
-            o := closure.NewObjectCell(mut h, a.arg1, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else err {
+            o := closure.NewObjectCell(mut h, a.arg1, &rec, elements.KindPackedInt32, &closure.NoSlots) else err {
                 return runtime.Fault(env, err)
             }
             return u64(o.idx)
@@ -303,7 +307,7 @@ LiveShimAllocSlow(cx_addr: uint, kind: u32, arg1: u32, arg2: u64): u64 {
                 // : root `arr` on `VmStack` across `elements.NewLatticeStore` so moving nursery GC updates `arr`
                 // and CS38 sees zero raw value words held across collecting calls.
                 arr_w := word.EncodeObjectUnchecked(arr)
-                t := runtime.ReserveTopWith(env, [arr_w][..]) else {
+                t := runtime.ReserveTopWith(env, &[arr_w]) else {
                     return EntInternal(env)
                 }
                 defer runtime.Release(env, t)
@@ -343,7 +347,7 @@ LiveShimAllocSlow(cx_addr: uint, kind: u32, arg1: u32, arg2: u64): u64 {
         }
         if a.kind == helios_x64.HeliosAllocKindArguments {
             empty_cells: [0]u32 = []
-            w := runtime.CreateArgumentsObject(env, env.s.agent_cx.lumen_fp, false, empty_cells[..])
+            w := runtime.CreateArgumentsObject(env, env.s.agent_cx.lumen_fp, false, &empty_cells)
             if word.IsSentinel(w) {
                 return w
             }
@@ -423,9 +427,12 @@ LiveCollectNursery(env: mut runtime.Env): bool {
 LiveShimCallNative(cx_addr: uint, fp: u64): u64 {
     return EntDispatchEnv[u64](cx_addr, fp, fn(env: mut runtime.Env, frame_fp: u64): u64 {
         res := runtime.AdapterCallNative(env, frame_fp)
-        // Service immediate full-GC / nursery requests triggered by natives like `$262.gc` (matching Ray's post-call safepoint).
-        if !word.IsSentinel(res) && (env.cycle.FullRequested() || env.s.agent_cx.collect_due != 0) {
-            t := runtime.ReserveTopWith(env, [res][..]) else {
+        if halo.Flagged(&*env.s.agent_cx) {
+            return word.Term
+        }
+        // Service immediate full-GC / nursery requests triggered by natives like `$262.gc()` or soft memory_limit pressure.
+        if !word.IsSentinel(res) && (env.cycle.FullRequested() || env.s.agent_cx.collect_due != 0 || env.s.chunks.GcRetryRequested()) {
+            t := runtime.ReserveTopWith(env, &[res]) else {
                 return EntInternal(env)
             }
             defer runtime.Release(env, t)
@@ -460,6 +467,9 @@ LiveInterruptIn(env: mut runtime.Env, cx_addr: u64): u64 {
         return EntInternal(env)
     }
     runtime.SafepointIfDue(env)
+    if halo.Flagged(&*env.s.agent_cx) {
+        return word.Term
+    }
     if !env.pk.Pending() {
         return 0
     }
@@ -546,10 +556,10 @@ LiveValidateIn(env: mut runtime.Env, cx_addr: u64): u64 {
                 _ = env.realm.ValidateCode(code_index, dep_list.Items()) else { return EntInternal(env) }
             } else if dep_cell != protector.InvalidCellId {
                 cells := [dep_cell]
-                _ = env.realm.ValidateCode(code_index, cells[..]) else { return EntInternal(env) }
+                _ = env.realm.ValidateCode(code_index, &cells) else { return EntInternal(env) }
             } else {
                 empty_c: [0]u32 = []
-                _ = env.realm.ValidateCode(code_index, empty_c[..]) else { return EntInternal(env) }
+                _ = env.realm.ValidateCode(code_index, &empty_c) else { return EntInternal(env) }
             }
             return u64(0)
         }
@@ -613,7 +623,7 @@ LiveExitIn(env: mut runtime.Env, args: LiveExitShimArgs): u64 {
             rt.recon_ok = false
             return LiveHookOut.Ok(v: false)
         }
-        saved := ExitSavedWords(closure: closure_word, spill: spill[..], save: save[..])
+        saved := ExitSavedWords(closure: closure_word, spill: spill[..], save: &save)
         suppress_ledger := (a.desc_index & helios_x64.ExitSuppressLedgerFlag) != 0
         has_shape := (a.desc_index & helios_x64.ExitShapeSavedFlag) != 0
         raw_desc := a.desc_index & ~(helios_x64.ExitSuppressLedgerFlag | helios_x64.ExitShapeSavedFlag)
@@ -687,7 +697,7 @@ LiveExitIn(env: mut runtime.Env, args: LiveExitShimArgs): u64 {
                 _ = rt.ledger.Record(site.fn_index, site.offset, u8(site.kind))
             }
         }
-        // , , , : track per-code-object exits and retire/demote after `LiveMaxHeliosExits`, or
+        //, ,, : track per-code-object exits and retire/demote after `LiveMaxHeliosExits`, or
         // immediately on a one-time `SlackTracker` settle, `CheckKind.Unreached` cold-IC exit, or `DepInvalid` code
         // object, so the next tier-up recompiles cleanly with populated IC feedback.
         rt.fns[idx].exit_count +%= 1
@@ -726,11 +736,19 @@ LiveExitIn(env: mut runtime.Env, args: LiveExitShimArgs): u64 {
                 }
             }
             if hi := rt.FindOrAddHot(f_fn) {
+                // a repeating settle exit stops being free once the per-function budget is spent.
+                var free_retire := is_unreached || is_dep_invalid
+                if is_slack_settle {
+                    if rt.hot_fns[hi].slack_retires < LiveMaxSlackRetires {
+                        rt.hot_fns[hi].slack_retires += 1
+                        free_retire = true
+                    }
+                }
                 rt.hot_fns[hi].helios_tier = 0
                 rt.hot_fns[hi].glint_refills = 0
                 rt.hot_fns[hi].helios_entry_failed = false
                 if restored_glint || rt.fns[idx].is_osr {
-                    if !is_slack_settle && !is_unreached && !is_dep_invalid && rt.hot_fns[hi].helios_failures < LiveMaxCompileFailures {
+                    if !free_retire && rt.hot_fns[hi].helios_failures < LiveMaxCompileFailures {
                         rt.hot_fns[hi].helios_failures += 1
                     }
                 } else {
@@ -861,7 +879,7 @@ LiveResumeIn(env: mut runtime.Env, cx_addr: u64): u64 {
 
 StageLiveExitRecords(a: &Arena, scratch: &Arena, table: &trusted.CodeTable,
     f: &LiveHeliosFn): layout.CompileError!ExitRecords from a, table {
-    var mf := helios_ir.MachFunc.New(scratch, helios_ir.Abi.Win64)
+    var mf := helios_ir.MachFunc.New(scratch, DefaultHeliosAbi())
     try mf.Finish(scratch)
     var build := try helios_ir.MachAllocBuild.New(scratch, &mf)
     build.SetFrameSlots(f.spill_words)

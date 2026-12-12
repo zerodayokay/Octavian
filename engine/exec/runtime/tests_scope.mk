@@ -149,7 +149,7 @@ ScopeUnderNative(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
     _ = fx
     top := TopOf(env)
     two := [word.BoxInt32(1), word.BoxInt32(2)]
-    ck.That(Call(env, Builtin(env, 13, false), word.Undefined, two[..]) == word.True && SameTop(env, top))
+    ck.That(Call(env, Builtin(env, 13, false), word.Undefined, &two) == word.True && SameTop(env, top))
     ck.That(top.sp == 0)
     t := ReserveTop(env, 1) else {
         ck.That(false)

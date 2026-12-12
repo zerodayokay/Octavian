@@ -278,7 +278,7 @@ export CompileBrandSlotInlineGet(
         Trunc[u8]((mo >> 16) & 0xFF),
         Trunc[u8]((mo >> 24) & 0xFF),
     ]
-    h := HashTemplateKey(abi, ic.StubKindGet, tag_bytes[..])
+    h := HashTemplateKey(abi, ic.StubKindGet, &tag_bytes)
     return try FinishStubTemplate(a, mut enc, abi, ic.StubKindGet, 1, some(miss_idx), none, false, h)
 }
 
@@ -351,6 +351,6 @@ export CompileBrandSlotInlineSet(
         Trunc[u8]((mo >> 16) & 0xFF),
         Trunc[u8]((mo >> 24) & 0xFF),
     ]
-    h := HashTemplateKey(abi, ic.StubKindSet, tag_bytes[..])
+    h := HashTemplateKey(abi, ic.StubKindSet, &tag_bytes)
     return try FinishStubTemplate(a, mut enc, abi, ic.StubKindSet, 1, some(miss_idx), none, false, h)
 }

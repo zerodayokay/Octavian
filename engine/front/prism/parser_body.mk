@@ -28,6 +28,7 @@ Parser.BeginBody(mut self, kind: FunctionKind, head_start: u32, strict: bool): O
     new_id := Trunc[u32](self.bodies.Len())
     var nb := try ChildBodyBuilder(self.a, self.CurBody(), new_id, kind, head_start, strict)
     nb.saved_const_enums = self.const_enums.Len()
+    nb.saved_jsx = self.MarkJsxDeferred()
     try self.OpenBody(nb)
     return new_id
 }
@@ -144,6 +145,15 @@ Parser.ParseBodyStatements(mut self, is_root: bool, allow_import_export: bool, h
     }
     if self.ts && self.CurBody().ts_param_props.Len() > 0 {
         try self.InjectTsParamProps(mark)
+    }
+    if is_root && self.tsx && self.opts.jsx.IsAutomatic() {
+        var ssr_def_atom := NoAtom
+        if self.CurBody().is_module {
+            ssr_def_atom = try self.InjectJsxAutoImport(mark)
+        }
+        if self.jsx_ssr_templates.Len() > 0 {
+            try self.InjectJsxSsrTemplates(mark, ssr_def_atom)
+        }
     }
     return try self.ScratchToCountedExtra(mark)
 }

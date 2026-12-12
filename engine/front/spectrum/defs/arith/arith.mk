@@ -38,13 +38,13 @@ export Add(s: mut sem.Sem) {
     l := s.GuardString(c_str, a)
     r := s.GuardString(c_str, b)
     s_args := [l, r]
-    s.Return(c_str, s.CallRuntime(c_str, "StringConcat", s_args[..]))
+    s.Return(c_str, s.CallRuntime(c_str, "StringConcat", &s_args))
 
     c_big := s.Case("bigint", sem.FbBigInt)
     ba := s.GuardBigInt(c_big, a)
     bb := s.GuardBigInt(c_big, b)
     b_args := [ba, bb]
-    s.Return(c_big, s.CallRuntime(c_big, "BigIntAdd", b_args[..]))
+    s.Return(c_big, s.CallRuntime(c_big, "BigIntAdd", &b_args))
 
     s.Otherwise("GenericAdd")
 }
@@ -85,7 +85,7 @@ export Exp(s: mut sem.Sem) {
     ba := s.GuardBigInt(c_big, a)
     bb := s.GuardBigInt(c_big, b)
     b_args := [ba, bb]
-    s.Return(c_big, s.CallRuntime(c_big, "BigIntExp", b_args[..]))
+    s.Return(c_big, s.CallRuntime(c_big, "BigIntExp", &b_args))
 
     s.Otherwise("GenericExp")
 }
@@ -137,7 +137,7 @@ export Neg(s: mut sem.Sem) {
     c_big := s.Case("bigint", sem.FbBigInt)
     ba := s.GuardBigInt(c_big, a)
     b_args := [ba]
-    s.Return(c_big, s.CallRuntime(c_big, "BigIntNeg", b_args[..]))
+    s.Return(c_big, s.CallRuntime(c_big, "BigIntNeg", &b_args))
 
     s.Otherwise("GenericNeg")
 }
@@ -159,7 +159,7 @@ export BitNot(s: mut sem.Sem) {
     c_big := s.Case("bigint", sem.FbBigInt)
     ba := s.GuardBigInt(c_big, a)
     b_args := [ba]
-    s.Return(c_big, s.CallRuntime(c_big, "BigIntBitNot", b_args[..]))
+    s.Return(c_big, s.CallRuntime(c_big, "BigIntBitNot", &b_args))
 
     s.Otherwise("GenericBitNot")
 }
@@ -181,7 +181,7 @@ export Inc(s: mut sem.Sem) {
     c_big := s.Case("bigint", sem.FbBigInt)
     ba := s.GuardBigInt(c_big, a)
     b_args := [ba]
-    s.Return(c_big, s.CallRuntime(c_big, "BigIntInc", b_args[..]))
+    s.Return(c_big, s.CallRuntime(c_big, "BigIntInc", &b_args))
 
     s.Otherwise("GenericInc")
 }
@@ -203,7 +203,7 @@ export Dec(s: mut sem.Sem) {
     c_big := s.Case("bigint", sem.FbBigInt)
     ba := s.GuardBigInt(c_big, a)
     b_args := [ba]
-    s.Return(c_big, s.CallRuntime(c_big, "BigIntDec", b_args[..]))
+    s.Return(c_big, s.CallRuntime(c_big, "BigIntDec", &b_args))
 
     s.Otherwise("GenericDec")
 }
@@ -299,7 +299,7 @@ export TypeOf(s: mut sem.Sem) {
 
     c_tag := s.Case("typeof-tag", sem.FbNone)
     args := [a]
-    s.Return(c_tag, s.ValueStep(c_tag, sem.StepOp.TypeOfVal, args[..]))
+    s.Return(c_tag, s.ValueStep(c_tag, sem.StepOp.TypeOfVal, &args))
 
     s.Otherwise("GenericTypeOf")
 }

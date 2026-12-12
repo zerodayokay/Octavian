@@ -326,7 +326,7 @@ test "BR3's drain classifies, marks once, pushes, and falls back to rescan when 
     var public := BoundedWorklist.New(&a, 2)
 
     // No public cycle: the public entry is dropped; old_a is pushed once; old_c finds the worklist full.
-    d := DrainSatb(mut s, &heap, entries[..], false, mut private, mut public)
+    d := DrainSatb(mut s, &heap, &entries, false, mut private, mut public)
     Assert(d.Pushed() == 2 && d.Rescanned() == 1 && d.Dropped() == 4)
     Assert(private.Items()[0] == old_a && private.Items()[1] == old_b && public.Items().Len() == 0)
     Assert(bt.HasMarkBit(old_c) && (bt.LoadStateFlags(Old2Block).flags & trusted.BlockFlagRescan) != 0)
@@ -334,7 +334,7 @@ test "BR3's drain classifies, marks once, pushes, and falls back to rescan when 
 
     // During a public cycle the public entry goes to the public worklist; marked cells are not pushed again.
     private.Clear()
-    d2 := DrainSatb(mut s, &heap, entries[..], true, mut private, mut public)
+    d2 := DrainSatb(mut s, &heap, &entries, true, mut private, mut public)
     Assert(d2.Pushed() == 1 && public.Items().Len() == 1 && public.Items()[0] == pub && private.Items().Len() == 0)
 
     bt.Release(&pool)

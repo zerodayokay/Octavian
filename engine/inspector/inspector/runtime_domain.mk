@@ -63,7 +63,7 @@ CdpProtocol.HandleRuntimeMethod[S: CdpSink](
     env: mut octavian.NativeEnv,
     req_id: i64,
     method: str,
-    params: ?&json.Value,
+    params: ?&json.DomValue,
     sink: mut S,
 ) {
     if method == "Runtime.enable" {
@@ -118,7 +118,7 @@ CdpProtocol.HandleRuntimeEvaluate[S: CdpSink](
     a: &Arena,
     env: mut octavian.NativeEnv,
     req_id: i64,
-    params: ?&json.Value,
+    params: ?&json.DomValue,
     sink: mut S,
 ) {
     p := params else {
@@ -158,7 +158,7 @@ CdpProtocol.HandleRuntimeGetProperties[S: CdpSink](
     a: &Arena,
     env: mut octavian.NativeEnv,
     req_id: i64,
-    params: ?&json.Value,
+    params: ?&json.DomValue,
     sink: mut S,
 ) {
     p := params else {

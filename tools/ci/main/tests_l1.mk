@@ -115,10 +115,10 @@ test "G2 and X9 over oct_diff's runs: the summary becomes the gate log, and a mi
 test "VT8: every diff-tests program still agrees; a planted mismatch or a missing program fails" (sys: &System) {
     a := sys.arena
     files := ["a.js", "b.js"]
-    Assert(CheckCorpusVerdicts(a, "ray", files[..], DiffOut(a, "ray", "agree")).Must().Len() == 0)
-    Assert(ContainsSub(Said(a, CheckCorpusVerdicts(a, "ray", files[..], DiffOut(a, "ray", "mismatch")).Must()), "VT8: b.js: mismatch in ray, recorded agree"))
+    Assert(CheckCorpusVerdicts(a, "ray", &files, DiffOut(a, "ray", "agree")).Must().Len() == 0)
+    Assert(ContainsSub(Said(a, CheckCorpusVerdicts(a, "ray", &files, DiffOut(a, "ray", "mismatch")).Must()), "VT8: b.js: mismatch in ray, recorded agree"))
     more := ["a.js", "b.js", "c.js", "ab.js"]
-    said := Said(a, CheckCorpusVerdicts(a, "ray-t4", more[..], DiffOut(a, "ray-t4", "agree")).Must())
+    said := Said(a, CheckCorpusVerdicts(a, "ray-t4", &more, DiffOut(a, "ray-t4", "agree")).Must())
     Assert(ContainsSub(said, "VT8: c.js: no verdict in ray-t4") && ContainsSub(said, "VT8: ab.js: no verdict"))
 }
 
@@ -152,11 +152,11 @@ test "T2: a planted failed job writes its BUG line to tests/bugs.txt, once, nami
     path := a.Fmt("{r}/tests/bugs.txt", (r: root)).Must()
     fs.WriteAll(sys.io, path, b"# Open bugs\n").Must()
     jobs := [JobResult(name: "fuzz bytecode T2", ok: false, secs: 600, detail: "exit 1: panic"), JobResult(name: "counts (PF5)", ok: true, secs: 1, detail: "")]
-    Assert(FileT2Bugs(sys, root, "L1", "2026-11-25", jobs[..]).Must())
+    Assert(FileT2Bugs(sys, root, "L1", "2026-11-25", &jobs).Must())
     after := fs.ReadText(a, sys.io, path).Must()
     Assert(after == "# Open bugs\nBUG-1 | 2026-11-25 | L1 T2 job fuzz bytecode T2 failed: exit 1: panic. | coordinator\n")
     Assert(ParseKnownBugs(a, after).Must().Items()[0] == "BUG-1")
-    Assert(FileT2Bugs(sys, root, "L1", "2026-11-26", jobs[..]).Must())
+    Assert(FileT2Bugs(sys, root, "L1", "2026-11-26", &jobs).Must())
     Assert(fs.ReadText(a, sys.io, path).Must() == after)
 }
 
@@ -164,7 +164,7 @@ test "the nightly report lists each job, its result and the coverage lines" (sys
     a := sys.arena
     jobs := [JobResult(name: "test262 ray, VT6", ok: true, secs: 100, detail: ""), JobResult(name: "gates G2 G3 G9", ok: false, secs: 0, detail: "G3: verifier heap: no counter | x")]
     cov := ["parse\tguided\tseed=20261125\texecs=100000\tcoverage=40\tkept=41\tfindings=0"]
-    md := FormatReport(a, "T2", "L1", "2026-11-25", jobs[..], cov[..]).Must()
+    md := FormatReport(a, "T2", "L1", "2026-11-25", &jobs, &cov).Must()
     Assert(ContainsSub(md, "# oct_ci T2 report, L1, 2026-11-25\n\n2 jobs, 1 failed, 100 s."))
     Assert(ContainsSub(md, "| gates G2 G3 G9 | FAIL | 0 | G3: verifier heap: no counter   x |"))
     Assert(ContainsSub(md, "coverage=40"))
@@ -172,15 +172,15 @@ test "the nightly report lists each job, its result and the coverage lines" (sys
 
 test "oct_ci l1 and t2 parse their options; a bad tier, milestone or job count is a usage error" (sys: &System) {
     args := ["--tier", "T2", "--bins", "b", "--jobs", "4", "--today", "2026-11-25"]
-    o := ParseL1Args(args[..], "T1").Must()
+    o := ParseL1Args(&args, "T1").Must()
     Assert(o.tier == "T2" && o.bins == "b" && o.jobs == 4 && o.milestone == "L1" && o.today == "2026-11-25")
     none_given: [0]str = []
-    Assert(ParseL1Args(none_given[..], "T2").Must().tier == "T2")
-    Assert(ParseL1Args(["--tier", "T3"][..], "T1").IsNone())
-    Assert(ParseL1Args(["--milestone", "L0"][..], "T1").IsNone())
-    Assert(ParseL1Args(["--jobs", "0"][..], "T1").IsNone())
-    Assert(ParseL1Args(["--nope", "x"][..], "T1").IsNone())
-    Assert(ParseL1Args(["--bins"][..], "T1").IsNone())
+    Assert(ParseL1Args(&none_given, "T2").Must().tier == "T2")
+    Assert(ParseL1Args(&["--tier", "T3"], "T1").IsNone())
+    Assert(ParseL1Args(&["--milestone", "L0"], "T1").IsNone())
+    Assert(ParseL1Args(&["--jobs", "0"], "T1").IsNone())
+    Assert(ParseL1Args(&["--nope", "x"], "T1").IsNone())
+    Assert(ParseL1Args(&["--bins"], "T1").IsNone())
     Assert(SeedOf(sys.arena, "2026-11-25").Must() == "20261125")
 }
 

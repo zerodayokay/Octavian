@@ -201,7 +201,7 @@ export ShadowRealmEvaluateNative(env: mut runtime.Env, fp: u64): word.Value {
     }
     // PerformShadowRealmEval step 2: HostEnsureCanCompileStrings(callerRealm, « », sourceText, false).
     no_params: [0]word.Value = []
-    allowed := runtime.HostEnsureCanCompileStrings(env, no_params[..], source_text, false)
+    allowed := runtime.HostEnsureCanCompileStrings(env, &no_params, source_text, false)
     if word.IsSentinel(allowed) {
         return allowed
     }
@@ -290,7 +290,7 @@ export ShadowRealmImportValueWith(
     // Root: 0 = promiseCtor / promiseCapability.[[Promise]], 1 = resolve, 2 = reject,
     //       3 = specifierString, 4 = exportNameString, 5 = namespace / wrapped export,
     //       6 = callee, 7 = this_val.
-    t := runtime.ReserveTopWith(env, [word.Undefined, word.Undefined, word.Undefined, specifier, export_name, word.Undefined, callee, this_val][..]) else {
+    t := runtime.ReserveTopWith(env, &[word.Undefined, word.Undefined, word.Undefined, specifier, export_name, word.Undefined, callee, this_val]) else {
         return word.Exc
     }
     defer runtime.Release(env, t)

@@ -40,7 +40,7 @@ export NewPromiseCapability(env: mut Env, t: &Temps, at: u64, exposed: bool): wo
     }
     t.Store(mut *env.vs, at +% 1, executor)
     // 6. Let promise be ? Construct(C, « executor »).
-    promise := Construct(env, t.Load(&*env.vs, at), [t.Load(&*env.vs, at +% 1)][..], t.Load(&*env.vs, at))
+    promise := Construct(env, t.Load(&*env.vs, at), &[t.Load(&*env.vs, at +% 1)], t.Load(&*env.vs, at))
     if word.IsSentinel(promise) {
         return promise
     }
@@ -173,7 +173,7 @@ export PromiseSpeciesConstructor(env: mut Env, t: &Temps, at: u64): word.Value {
     if !word.IsObject(c) {
         return ThrowIn(env, ErrorKind.TypeError, "object.constructor is not an object")
     }
-    st := ReserveTopWith(env, [c][..]) else {
+    st := ReserveTopWith(env, &[c]) else {
         return word.Exc
     }
     defer Release(env, st)

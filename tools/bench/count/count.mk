@@ -851,15 +851,15 @@ export DefaultPdbPath(a: &Arena, exe_path: str): OutOfMemory!str from a {
 /// CountFunction resolves `fn_name` in `pdb_path` + `exe_path`, disassembles its range, and returns the CountReport.
 export CountFunction(a: &Arena, sys: &System, exe_path: str, pdb_path: str, fn_name: str): OutOfMemory!?CountReport from a {
     p_args := ["-p", exe_path]
-    p_out := (try RunLlvmTool(a, sys, "llvm-objdump", p_args[..])) else { return none }
+    p_out := (try RunLlvmTool(a, sys, "llvm-objdump", &p_args)) else { return none }
     img_base := (try ParseImageBase(a, p_out)) else { return none }
 
     sym_args := ["dump", "-symbols", pdb_path]
-    sym_out := (try RunLlvmTool(a, sys, "llvm-pdbutil", sym_args[..])) else { return none }
+    sym_out := (try RunLlvmTool(a, sys, "llvm-pdbutil", &sym_args)) else { return none }
     psym := (try ParsePdbProcRange(a, sym_out, fn_name)) else { return none }
 
     sec_args := ["dump", "-section-headers", pdb_path]
-    sec_out := (try RunLlvmTool(a, sys, "llvm-pdbutil", sec_args[..])) else { return none }
+    sec_out := (try RunLlvmTool(a, sys, "llvm-pdbutil", &sec_args)) else { return none }
     sec_va := (try ParseSectionVA(a, sec_out, psym.seg)) else { return none }
 
     start_addr := img_base +% sec_va +% psym.off
@@ -874,7 +874,7 @@ export CountRange(a: &Arena, sys: &System, exe_path: str, label: str, start_addr
     s_flag := try a.Fmt("--start-address={h}", (h: s_hex))
     e_flag := try a.Fmt("--stop-address={h}", (h: e_hex))
     d_args := ["-d", s_flag, e_flag, exe_path]
-    disasm := (try RunLlvmTool(a, sys, "llvm-objdump", d_args[..])) else { return none }
+    disasm := (try RunLlvmTool(a, sys, "llvm-objdump", &d_args)) else { return none }
     insns := try ParseObjdumpDisasm(a, disasm)
     return some(try AnalyzeDisasm(a, label, start_addr, stop_addr, insns.Items()))
 }

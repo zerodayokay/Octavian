@@ -148,7 +148,7 @@ test "o2_w1m_b2_andn_non_bmi1_self_alias_and_b_alias" (sys: &System) {
     c32.U32(0)
     c32.B(wasm.OpI32And)
     c32.B(wasm.OpEnd)
-    m32_bytes := BuildTestModule(a, p1[..], r1[..], no_loc.out.Items(), c32.out.Items(), false)
+    m32_bytes := BuildTestModule(a, &p1, &r1, no_loc.out.Items(), c32.out.Items(), false)
     m32 := ValidateTestMod(alloc, m32_bytes)
     defer m32.Free(alloc)
     f32_opt := wasm_ir.BuildAndOptimizeO2(a, &m32, 0, wasm_ir.BuildOptions.Default(true), wasm_ir.OptOptions.Default()).Must()
@@ -179,7 +179,7 @@ test "o2_w1m_b2_andn_non_bmi1_self_alias_and_b_alias" (sys: &System) {
     c64_opt.B(wasm.OpEnd)
     p1_64: [1]u8 = [0x7E]
     r1_64: [1]u8 = [0x7E]
-    m64_bytes := BuildTestModule(a, p1_64[..], r1_64[..], no_loc.out.Items(), c64_opt.out.Items(), false)
+    m64_bytes := BuildTestModule(a, &p1_64, &r1_64, no_loc.out.Items(), c64_opt.out.Items(), false)
     m64 := ValidateTestMod(alloc, m64_bytes)
     defer m64.Free(alloc)
     f64_opt := wasm_ir.BuildAndOptimizeO2(a, &m64, 0, wasm_ir.BuildOptions.Default(true), wasm_ir.OptOptions.Default()).Must()
@@ -212,15 +212,15 @@ test "o2_w1m_b2_andn_non_bmi1_self_alias_and_b_alias" (sys: &System) {
     p0_32 := f_self32.AddBlockParam(wasm_ir.EntryBlock, wasm_ir.IrType.I32).Must()
     // `I32Clz(p0)` has no 2-address copy hint -> allocates slot 0 (`Rax`), matching return hint `Rax` on `rv32`!
     clz_args32: [1]wasm_ir.ValId = [p0_32]
-    x_id32 := f_self32.AllocInst(wasm_ir.EntryBlock, wasm_ir.IrOp.I32Clz, wasm_ir.IrType.I32, wasm_ir.InstFlagPure, clz_args32[..], 0, 0, no_extra[..]).Must()
+    x_id32 := f_self32.AllocInst(wasm_ir.EntryBlock, wasm_ir.IrOp.I32Clz, wasm_ir.IrType.I32, wasm_ir.InstFlagPure, &clz_args32, 0, 0, &no_extra).Must()
     f_self32.LinkInstEnd(wasm_ir.EntryBlock, x_id32)
     xv32 := f_self32.insts[Cast[int](x_id32)].result
     andn_args32: [2]wasm_ir.ValId = [xv32, xv32]
-    an_id32 := f_self32.AllocInst(wasm_ir.EntryBlock, wasm_ir.IrOp.I32Andn, wasm_ir.IrType.I32, wasm_ir.InstFlagPure, andn_args32[..], 0, 0, no_extra[..]).Must()
+    an_id32 := f_self32.AllocInst(wasm_ir.EntryBlock, wasm_ir.IrOp.I32Andn, wasm_ir.IrType.I32, wasm_ir.InstFlagPure, &andn_args32, 0, 0, &no_extra).Must()
     f_self32.LinkInstEnd(wasm_ir.EntryBlock, an_id32)
     rv32 := f_self32.insts[Cast[int](an_id32)].result
     ret32_arr: [1]wasm_ir.ValId = [rv32]
-    r32a := f_self32.PushArgs(ret32_arr[..]).Must()
+    r32a := f_self32.PushArgs(&ret32_arr).Must()
     f_self32.blocks[0].term = wasm_ir.Term.Return(vals_off: r32a.off, vals_len: r32a.len)
     wasm_ir.ComputeCfg(a, mut f_self32).Must()
     wasm_ir.VerifyFunc(&f_self32).Must()
@@ -231,8 +231,8 @@ test "o2_w1m_b2_andn_non_bmi1_self_alias_and_b_alias" (sys: &System) {
     for fi in 0..2 {
         out32 := CompileHeliosO2FromIr(a, &m32, &f_self32, 0, O2TestOpts(non_bmi[fi], TargetOs.Windows, true)).Must()
         c := out32.code[0..Cast[int](out32.code_len)]
-        Assert(!W1mHasByteSeq(c, xor_eax_neg1[..]))
-        Assert(W1mHasByteSeq(c, xor_eax_eax[..]))
+        Assert(!W1mHasByteSeq(c, &xor_eax_neg1))
+        Assert(W1mHasByteSeq(c, &xor_eax_eax))
     }
 
     var f_self64 := wasm_ir.Func.New(a, 0, 0, 0, wasm_ir.BuildOptions.Default(true)).Must()
@@ -240,15 +240,15 @@ test "o2_w1m_b2_andn_non_bmi1_self_alias_and_b_alias" (sys: &System) {
     f_self64.result_types.Push(wasm_ir.IrType.I64).Must()
     p0_64 := f_self64.AddBlockParam(wasm_ir.EntryBlock, wasm_ir.IrType.I64).Must()
     clz_args64: [1]wasm_ir.ValId = [p0_64]
-    x_id64 := f_self64.AllocInst(wasm_ir.EntryBlock, wasm_ir.IrOp.I64Clz, wasm_ir.IrType.I64, wasm_ir.InstFlagPure, clz_args64[..], 0, 0, no_extra[..]).Must()
+    x_id64 := f_self64.AllocInst(wasm_ir.EntryBlock, wasm_ir.IrOp.I64Clz, wasm_ir.IrType.I64, wasm_ir.InstFlagPure, &clz_args64, 0, 0, &no_extra).Must()
     f_self64.LinkInstEnd(wasm_ir.EntryBlock, x_id64)
     xv64 := f_self64.insts[Cast[int](x_id64)].result
     andn_args64: [2]wasm_ir.ValId = [xv64, xv64]
-    an_id64 := f_self64.AllocInst(wasm_ir.EntryBlock, wasm_ir.IrOp.I64Andn, wasm_ir.IrType.I64, wasm_ir.InstFlagPure, andn_args64[..], 0, 0, no_extra[..]).Must()
+    an_id64 := f_self64.AllocInst(wasm_ir.EntryBlock, wasm_ir.IrOp.I64Andn, wasm_ir.IrType.I64, wasm_ir.InstFlagPure, &andn_args64, 0, 0, &no_extra).Must()
     f_self64.LinkInstEnd(wasm_ir.EntryBlock, an_id64)
     rv64 := f_self64.insts[Cast[int](an_id64)].result
     ret64_arr: [1]wasm_ir.ValId = [rv64]
-    r64a := f_self64.PushArgs(ret64_arr[..]).Must()
+    r64a := f_self64.PushArgs(&ret64_arr).Must()
     f_self64.blocks[0].term = wasm_ir.Term.Return(vals_off: r64a.off, vals_len: r64a.len)
     wasm_ir.ComputeCfg(a, mut f_self64).Must()
     wasm_ir.VerifyFunc(&f_self64).Must()
@@ -259,8 +259,8 @@ test "o2_w1m_b2_andn_non_bmi1_self_alias_and_b_alias" (sys: &System) {
     for fi in 0..2 {
         out64 := CompileHeliosO2FromIr(a, &m64, &f_self64, 0, O2TestOpts(non_bmi[fi], TargetOs.Windows, true)).Must()
         c := out64.code[0..Cast[int](out64.code_len)]
-        Assert(!W1mHasByteSeq(c, xor_rax_neg1[..]))
-        Assert(W1mHasByteSeq(c, xor_eax_eax[..]))
+        Assert(!W1mHasByteSeq(c, &xor_rax_neg1))
+        Assert(W1mHasByteSeq(c, &xor_eax_eax))
     }
 
     // 3. `I32Andn(a, b)` with `a != b` and `dst == b` (`Rax`) under `Baseline` and `V2`:
@@ -270,7 +270,7 @@ test "o2_w1m_b2_andn_non_bmi1_self_alias_and_b_alias" (sys: &System) {
     c_ab.U32(0)
     c_ab.B(wasm.OpEnd)
     p2: [2]u8 = [0x7F, 0x7F]
-    mab_bytes := BuildTestModule(a, p2[..], r1[..], no_loc.out.Items(), c_ab.out.Items(), false)
+    mab_bytes := BuildTestModule(a, &p2, &r1, no_loc.out.Items(), c_ab.out.Items(), false)
     mab := ValidateTestMod(alloc, mab_bytes)
     defer mab.Free(alloc)
 
@@ -281,15 +281,15 @@ test "o2_w1m_b2_andn_non_bmi1_self_alias_and_b_alias" (sys: &System) {
     pa := f_ab.AddBlockParam(wasm_ir.EntryBlock, wasm_ir.IrType.I32).Must()
     pb := f_ab.AddBlockParam(wasm_ir.EntryBlock, wasm_ir.IrType.I32).Must()
     clz_b_args: [1]wasm_ir.ValId = [pb]
-    b_id := f_ab.AllocInst(wasm_ir.EntryBlock, wasm_ir.IrOp.I32Clz, wasm_ir.IrType.I32, wasm_ir.InstFlagPure, clz_b_args[..], 0, 0, no_extra[..]).Must()
+    b_id := f_ab.AllocInst(wasm_ir.EntryBlock, wasm_ir.IrOp.I32Clz, wasm_ir.IrType.I32, wasm_ir.InstFlagPure, &clz_b_args, 0, 0, &no_extra).Must()
     f_ab.LinkInstEnd(wasm_ir.EntryBlock, b_id)
     bv := f_ab.insts[Cast[int](b_id)].result
     ab_args: [2]wasm_ir.ValId = [pa, bv]
-    an_ab := f_ab.AllocInst(wasm_ir.EntryBlock, wasm_ir.IrOp.I32Andn, wasm_ir.IrType.I32, wasm_ir.InstFlagPure, ab_args[..], 0, 0, no_extra[..]).Must()
+    an_ab := f_ab.AllocInst(wasm_ir.EntryBlock, wasm_ir.IrOp.I32Andn, wasm_ir.IrType.I32, wasm_ir.InstFlagPure, &ab_args, 0, 0, &no_extra).Must()
     f_ab.LinkInstEnd(wasm_ir.EntryBlock, an_ab)
     rv_ab := f_ab.insts[Cast[int](an_ab)].result
     ret_ab_arr: [1]wasm_ir.ValId = [rv_ab]
-    raba := f_ab.PushArgs(ret_ab_arr[..]).Must()
+    raba := f_ab.PushArgs(&ret_ab_arr).Must()
     f_ab.blocks[0].term = wasm_ir.Term.Return(vals_off: raba.off, vals_len: raba.len)
     wasm_ir.ComputeCfg(a, mut f_ab).Must()
     wasm_ir.VerifyFunc(&f_ab).Must()
@@ -300,6 +300,6 @@ test "o2_w1m_b2_andn_non_bmi1_self_alias_and_b_alias" (sys: &System) {
     for fi in 0..2 {
         out_ab := CompileHeliosO2FromIr(a, &mab, &f_ab, 0, O2TestOpts(non_bmi[fi], TargetOs.Windows, true)).Must()
         c := out_ab.code[0..Cast[int](out_ab.code_len)]
-        Assert(!W1mHasByteSeq(c, xor_eax_neg1[..]))
+        Assert(!W1mHasByteSeq(c, &xor_eax_neg1))
     }
 }

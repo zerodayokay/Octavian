@@ -34,13 +34,13 @@ export NewBigIntWord(env: mut runtime.Env, negative: bool, mag: []u64): word.Val
 
 /// The BigInt value word for `0n`.
 export ZeroBigInt(env: mut runtime.Env): word.Value {
-    return NewBigIntWord(env, false, ZeroLimbs[..])
+    return NewBigIntWord(env, false, &ZeroLimbs)
 }
 
 /// The BigInt value word for `1n`.
 export OneBigInt(env: mut runtime.Env): word.Value {
     one: [1]u64 = [1]
-    return NewBigIntWord(env, false, one[..])
+    return NewBigIntWord(env, false, &one)
 }
 
 /// The BigInt value word for signed 64-bit integer `n`.
@@ -50,10 +50,10 @@ export FromInt64(env: mut runtime.Env, n: i64): word.Value {
     }
     if n < 0 {
         mag: [1]u64 = [0 -% Trunc[u64](n)]
-        return NewBigIntWord(env, true, mag[..])
+        return NewBigIntWord(env, true, &mag)
     }
     mag: [1]u64 = [Trunc[u64](n)]
-    return NewBigIntWord(env, false, mag[..])
+    return NewBigIntWord(env, false, &mag)
 }
 
 /// The BigInt value word for unsigned 64-bit integer `n`.
@@ -62,5 +62,5 @@ export FromUint64(env: mut runtime.Env, n: u64): word.Value {
         return ZeroBigInt(env)
     }
     mag: [1]u64 = [n]
-    return NewBigIntWord(env, false, mag[..])
+    return NewBigIntWord(env, false, &mag)
 }

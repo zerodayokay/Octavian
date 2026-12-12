@@ -70,7 +70,7 @@ RngRule(g: &helios_ir.Graph, r: []Interval, n: helios_ir.NodeId, bound: Interval
         .Int32ToWord64 | .Uint32ToWord64 | .Index32ToWord64 | .BitToInt32 { RngIn(g, r, n, 0) }
         .IndexClamp { RngClamp(RngIn(g, r, n, 0), RngIn(g, r, n, 1)) }
         .CageMask { RngAnd(RngIn(g, r, n, 0), Interval.Const(Trunc[i64](imm)), bound) }
-        .LoadField { RngLengthLoad(nd.locs, bound) }
+        .LoadField { RngLengthLoad(nd.locs, nd.rep, bound) }
         .StringLength { Interval.Of(0, RangeInt32Max) }
         _ { bound }
     }
@@ -271,11 +271,16 @@ RngClamp(a: Interval, b: Interval): Interval {
 }
 
 // A field load: a length when its location set is the lengths' or the buffer state's class (see the file comment).
-RngLengthLoad(locs: helios_ir.LocSet, bound: Interval): Interval {
+// `Rep.Word64` loads from `BufferState()` (such as `OffBufferMeta` with bit 63 `FlagBufferResizable` or `OffTaLength`
+// with `-1` `AutoLength`) keep the full representation bound (`NB-1`).
+RngLengthLoad(locs: helios_ir.LocSet, rep: helios_ir.Rep, bound: Interval): Interval {
     if locs.bits == helios_ir.LocSet.Lengths().bits {
         return Interval.Uint32()
     }
     if locs.bits == helios_ir.LocSet.BufferState().bits {
+        if rep == helios_ir.Rep.Word64 {
+            return bound
+        }
         return Interval.Of(0, bound.hi)
     }
     return bound

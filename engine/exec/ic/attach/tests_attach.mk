@@ -81,7 +81,7 @@ AttachEnvOnHeap(input: []u8, a: &Arena, s: mut string.StrHeap, henv: &string.Hea
         fail vm.Unsupported
     }
     var no_fns: [0]runtime.NativeFn = []
-    natives := try runtime.RegisterNatives(mut ct, no_fns[..])
+    natives := try runtime.RegisterNatives(mut ct, &no_fns)
     var out := List[u8].New(a)
     var trem := halo.TrustedRemembered.New(a)
     defer trem.Close()
@@ -137,7 +137,7 @@ NewPlainObj(env: mut runtime.Env, proto: u64): string.HeapError!u32 {
     sid := try env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(cell.InstanceOrdinary, proto, 4, 0, env.realm.Subspace(), 0))
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..])
+    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots)
     return o.idx
 }
 
@@ -146,7 +146,7 @@ NewArrayObj(env: mut runtime.Env): string.HeapError!u32 {
     sid := try env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(shape.InstanceArray, proto, 4, 1, env.realm.Subspace(), 0))
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..])
+    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots)
     return o.idx
 }
 
@@ -240,7 +240,7 @@ test "AttachGetNamed, AttachSetNamed, AttachHasKeyed attach, verify X7, and matc
         rec_get := tbl_get.Record(res_get.stub_index)
         ck.That(VerifyIcStubInTableX7(a, ops.Op.GetNamed, &tbl_get, &rec_get))
         get_ops: [2]word.Value = [obj, sx]
-        ck.That((RunIcChain(env, &tbl_get, &head_get, get_ops[..]) else { word.Undefined }) == word.BoxInt32(42))
+        ck.That((RunIcChain(env, &tbl_get, &head_get, &get_ops) else { word.Undefined }) == word.BoxInt32(42))
 
         // Attach SetNamed own-inline-slot-set, verify X7, store 99, and confirm GenericGetNamed sees 99.
         res_set := AttachSetNamed(a, &*env, &tbl_set, &head_set, obj, ax)
@@ -248,16 +248,16 @@ test "AttachGetNamed, AttachSetNamed, AttachHasKeyed attach, verify X7, and matc
         rec_set := tbl_set.Record(res_set.stub_index)
         ck.That(VerifyIcStubInTableX7(a, ops.Op.SetNamed, &tbl_set, &rec_set))
         set_ops: [3]word.Value = [obj, sx, word.BoxInt32(99)]
-        ck.That((RunIcChain(env, &tbl_set, &head_set, set_ops[..]) else { word.Undefined }) == word.BoxInt32(99))
+        ck.That((RunIcChain(env, &tbl_set, &head_set, &set_ops) else { word.Undefined }) == word.BoxInt32(99))
         ck.That(runtime.GenericGetNamed(env, obj, ax) == word.BoxInt32(99))
-        ck.That((RunIcChain(env, &tbl_get, &head_get, get_ops[..]) else { word.Undefined }) == word.BoxInt32(99))
+        ck.That((RunIcChain(env, &tbl_get, &head_get, &get_ops) else { word.Undefined }) == word.BoxInt32(99))
 
         // Attach HasKeyed own-has-keyed, verify X7, and confirm True matches GenericHasKeyed.
         res_has := AttachHasKeyed(a, env, &tbl_has, &head_has, obj, sx)
         ck.That(res_has.kind == AttachOutcomeKind.Attached && res_has.case_id == 0)
         rec_has := tbl_has.Record(res_has.stub_index)
         ck.That(VerifyIcStubInTableX7(a, ops.Op.HasKeyed, &tbl_has, &rec_has))
-        ck.That((RunIcChain(env, &tbl_has, &head_has, get_ops[..]) else { word.Undefined }) == word.True)
+        ck.That((RunIcChain(env, &tbl_has, &head_has, &get_ops) else { word.Undefined }) == word.True)
         ck.That(runtime.GenericHasKeyed(env, obj, sx) == word.True)
 
         // Shape mismatch misses cleanly to none.
@@ -272,7 +272,7 @@ test "AttachGetNamed, AttachSetNamed, AttachHasKeyed attach, verify X7, and matc
         }
         _ = runtime.GenericSetNamed(env, other, ay, word.BoxInt32(7), true)
         miss_ops: [2]word.Value = [other, sx]
-        ck.That(RunIcChain(env, &tbl_get, &head_get, miss_ops[..]).IsNone())
+        ck.That(RunIcChain(env, &tbl_get, &head_get, &miss_ops).IsNone())
 
         // Non-object and read-only own property refuse attach cleanly.
         ck.That(AttachGetNamed(a, &*env, &tbl_get, &head_get, word.BoxInt32(1), ax).kind == AttachOutcomeKind.Refused)
@@ -328,21 +328,21 @@ test "AttachGetKeyed and AttachSetKeyed handle dense elements, bounds checks, an
         rec_g := tbl_get.Record(rg.stub_index)
         ck.That(VerifyIcStubInTableX7(a, ops.Op.GetKeyed, &tbl_get, &rec_g))
         g_ops: [2]word.Value = [arr, word.BoxInt32(1)]
-        ck.That((RunIcChain(env, &tbl_get, &head_get, g_ops[..]) else { word.Undefined }) == word.BoxInt32(20))
+        ck.That((RunIcChain(env, &tbl_get, &head_get, &g_ops) else { word.Undefined }) == word.BoxInt32(20))
 
         rs := AttachSetKeyed(a, &*env, &tbl_set, &head_set, arr, word.BoxInt32(1))
         ck.That(rs.kind == AttachOutcomeKind.Attached && rs.case_id == 0)
         rec_s := tbl_set.Record(rs.stub_index)
         ck.That(VerifyIcStubInTableX7(a, ops.Op.SetKeyed, &tbl_set, &rec_s))
         s_ops: [3]word.Value = [arr, word.BoxInt32(1), word.BoxInt32(77)]
-        ck.That((RunIcChain(env, &tbl_set, &head_set, s_ops[..]) else { word.Undefined }) == word.BoxInt32(77))
+        ck.That((RunIcChain(env, &tbl_set, &head_set, &s_ops) else { word.Undefined }) == word.BoxInt32(77))
         ck.That(runtime.GenericGetKeyed(env, arr, word.BoxInt32(1)) == word.BoxInt32(77))
 
         // Out-of-bounds index and negative index miss cleanly without panicking (G1).
         oob_ops: [2]word.Value = [arr, word.BoxInt32(5)]
         neg_ops: [2]word.Value = [arr, word.BoxInt32(-1)]
-        ck.That(RunIcChain(env, &tbl_get, &head_get, oob_ops[..]).IsNone())
-        ck.That(RunIcChain(env, &tbl_get, &head_get, neg_ops[..]).IsNone())
+        ck.That(RunIcChain(env, &tbl_get, &head_get, &oob_ops).IsNone())
+        ck.That(RunIcChain(env, &tbl_get, &head_get, &neg_ops).IsNone())
         ck.That(AttachGetKeyed(a, &*env, &tbl_get, &head_get, arr, word.BoxInt32(-1)).kind == AttachOutcomeKind.Refused)
 
         // Polymorphic chain limit (4 stubs) transitions the 5th shape to MegamorphicStub (CT7.3).
@@ -376,7 +376,7 @@ test "AttachGetKeyed and AttachSetKeyed handle dense elements, bounds checks, an
         ck.That(tbl_get.Record(ic.LoadHead(&poly_head)).chain_len == Trunc[u8](MaxChainStubs))
         // Executing chain hits the 4th attached shape.
         hit_last: [2]word.Value = [last_obj, sx]
-        ck.That((RunIcChain(env, &tbl_get, &poly_head, hit_last[..]) else { word.Undefined }) == word.BoxInt32(103))
+        ck.That((RunIcChain(env, &tbl_get, &poly_head, &hit_last) else { word.Undefined }) == word.BoxInt32(103))
 
         // 5th distinct shape pushes site to megamorphic.
         p5_idx := NewPlainObj(env, realm.EncodeIntrinsicProto(realm.IntrinsicId.ObjectProto)) else {
@@ -392,7 +392,7 @@ test "AttachGetKeyed and AttachSetKeyed handle dense elements, bounds checks, an
         _ = runtime.GenericSetNamed(env, p5, ax, word.BoxInt32(105), true)
         mega := AttachGetNamed(a, &*env, &tbl_get, &poly_head, p5, ax)
         ck.That(mega.kind == AttachOutcomeKind.Megamorphic && ic.LoadHead(&poly_head) == ic.MegamorphicStub)
-        ck.That(RunIcChain(env, &tbl_get, &poly_head, hit_last[..]).IsNone())
+        ck.That(RunIcChain(env, &tbl_get, &poly_head, &hit_last).IsNone())
 
         // Full StubTable leaves the site generic (TableFull, IC1 Q3).
         var tiny := ic.StubTable.New(ic.StubKindGet, 4, 8) else {
@@ -417,12 +417,12 @@ test "AttachGetKeyed and AttachSetKeyed handle dense elements, bounds checks, an
         }
         bad_head := atomic.Atomic[u32].New(ic.GenericStub)
         bad_ps: [0]u64 = []
-        _ = bad_tbl.Append(&bad_head, 0, 1, bad_ops[..], bad_ps[..], 4) else {
+        _ = bad_tbl.Append(&bad_head, 0, 1, &bad_ops, &bad_ps, 4) else {
             FailCk(ck)
             return
         }
         bad_rec := bad_tbl.Record(ic.LoadHead(&bad_head))
-        ck.That(ExecIcStub(env, &bad_tbl, &bad_rec, g_ops[..]).IsNone())
+        ck.That(ExecIcStub(env, &bad_tbl, &bad_rec, &g_ops).IsNone())
         ck.That(!VerifyIcStubInTableX7(a, ops.Op.GetNamed, &bad_tbl, &bad_rec))
     }).Must()
     Assert(ok)
@@ -447,7 +447,7 @@ NewPlainObjInSubspace(env: mut runtime.Env, subspace: u16, proto: u64): string.H
     sid := try env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(cell.InstanceOrdinary, proto, 4, 0, subspace, 0))
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..])
+    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots)
     return o.idx
 }
 
@@ -466,7 +466,7 @@ test "L6-28: SharedStruct and SharedArray IC exclusions, shared-struct-get attac
             return
         }
         keys: [2]u32 = [ax, aref]
-        ss_sid := env.ss.CreateSharedStructShape(0x4C36_2801, word.Null, keys[..], shape.AttrWritable | shape.AttrEnumerable) else {
+        ss_sid := env.ss.CreateSharedStructShape(0x4C36_2801, word.Null, &keys, shape.AttrWritable | shape.AttrEnumerable) else {
             FailCk(ck)
             return
         }
@@ -550,13 +550,13 @@ test "L6-28: SharedStruct and SharedArray IC exclusions, shared-struct-get attac
         rec_x := tbl_get.Record(ag_x.stub_index)
         ck.That(VerifyIcStubInTableX7(a, ops.Op.GetNamed, &tbl_get, &rec_x))
         ops_x: [2]word.Value = [ss_val, word.EncodeStringUnchecked(ax)]
-        ck.That((RunIcChain(env, &tbl_get, &head_get, ops_x[..]) else { word.Undefined }) == word.BoxInt32(42))
+        ck.That((RunIcChain(env, &tbl_get, &head_get, &ops_x) else { word.Undefined }) == word.BoxInt32(42))
 
         head_ref := atomic.Atomic[u32].New(ic.GenericStub)
         ag_ref := AttachGetNamed(a, &*env, &tbl_get, &head_ref, ss_val, aref)
         ck.That(ag_ref.kind == AttachOutcomeKind.Attached && ag_ref.case_id == 2)
         ops_ref: [2]word.Value = [ss_val, word.EncodeStringUnchecked(aref)]
-        ck.That((RunIcChain(env, &tbl_get, &head_ref, ops_ref[..]) else { word.Undefined }) == pub_str)
+        ck.That((RunIcChain(env, &tbl_get, &head_ref, &ops_ref) else { word.Undefined }) == pub_str)
     }).Must()
     Assert(ok)
 }
@@ -669,10 +669,10 @@ test "L8-27 EX9 PR4: WindowProxy forwarding stubs forward across target swap and
 
         g_ops: [2]word.Value = [wp, sx]
         s_ops: [3]word.Value = [wp, sx, word.BoxInt32(111)]
-        ck.That((RunIcChain(env, &tbl_get, &head_get, g_ops[..]) else { word.Undefined }) == word.BoxInt32(11))
-        ck.That((RunIcChain(env, &tbl_set, &head_set, s_ops[..]) else { word.Undefined }) == word.BoxInt32(111))
+        ck.That((RunIcChain(env, &tbl_get, &head_get, &g_ops) else { word.Undefined }) == word.BoxInt32(11))
+        ck.That((RunIcChain(env, &tbl_set, &head_set, &s_ops) else { word.Undefined }) == word.BoxInt32(111))
         ck.That(runtime.GenericGetNamed(env, win1, ax) == word.BoxInt32(111))
-        ck.That((RunIcChain(env, &tbl_has, &head_has, g_ops[..]) else { word.Undefined }) == word.True)
+        ck.That((RunIcChain(env, &tbl_has, &head_has, &g_ops) else { word.Undefined }) == word.True)
         Assert(ck.AllHeld())
 
         // 2. EX9 + BW3: swap WindowProxy target to win1b (same shape in subspace 0) without clearing cached stubs.
@@ -681,12 +681,12 @@ test "L8-27 EX9 PR4: WindowProxy forwarding stubs forward across target swap and
             FailCk(ck)
             return
         }
-        ck.That((RunIcChain(env, &tbl_get, &head_get, g_ops[..]) else { word.Undefined }) == word.BoxInt32(22))
+        ck.That((RunIcChain(env, &tbl_get, &head_get, &g_ops) else { word.Undefined }) == word.BoxInt32(22))
         s_ops2: [3]word.Value = [wp, sx, word.BoxInt32(222)]
-        ck.That((RunIcChain(env, &tbl_set, &head_set, s_ops2[..]) else { word.Undefined }) == word.BoxInt32(222))
+        ck.That((RunIcChain(env, &tbl_set, &head_set, &s_ops2) else { word.Undefined }) == word.BoxInt32(222))
         ck.That(runtime.GenericGetNamed(env, win1b, ax) == word.BoxInt32(222))
         ck.That(runtime.GenericGetNamed(env, win1, ax) == word.BoxInt32(111))
-        ck.That((RunIcChain(env, &tbl_has, &head_has, g_ops[..]) else { word.Undefined }) == word.True)
+        ck.That((RunIcChain(env, &tbl_has, &head_has, &g_ops) else { word.Undefined }) == word.True)
         Assert(ck.AllHeld())
 
         // 3. BW5: swap to win2 in secondary realm rid2 (initially same-origin origin_key == 0), attach poly forwarding
@@ -708,23 +708,23 @@ test "L8-27 EX9 PR4: WindowProxy forwarding stubs forward across target swap and
         Assert(ck.AllHeld())
 
         env.realm.SetAccessCheckHook(some(AttachTestAccessCheck), 0xDEAD)
-        ck.That((RunIcChain(env, &tbl_get, &head_get, g_ops[..]) else { word.Undefined }) == word.BoxInt32(33))
+        ck.That((RunIcChain(env, &tbl_get, &head_get, &g_ops) else { word.Undefined }) == word.BoxInt32(33))
         s_ops3: [3]word.Value = [wp, sx, word.BoxInt32(333)]
-        ck.That((RunIcChain(env, &tbl_set, &head_set, s_ops3[..]) else { word.Undefined }) == word.BoxInt32(333))
+        ck.That((RunIcChain(env, &tbl_set, &head_set, &s_ops3) else { word.Undefined }) == word.BoxInt32(333))
         _ = env.realm.SwitchActiveRealm(rid2).Must()
         ck.That(runtime.GenericGetNamed(env, win2, ax) == word.BoxInt32(333))
         _ = env.realm.SwitchActiveRealm(1).Must()
-        ck.That((RunIcChain(env, &tbl_has, &head_has, g_ops[..]) else { word.Undefined }) == word.True)
+        ck.That((RunIcChain(env, &tbl_has, &head_has, &g_ops) else { word.Undefined }) == word.True)
         Assert(ck.AllHeld())
 
         ck.That(env.realm.SetOriginKeyIn(rid2, 77))
-        ck.That(RunIcChain(env, &tbl_get, &head_get, g_ops[..]).IsNone())
+        ck.That(RunIcChain(env, &tbl_get, &head_get, &g_ops).IsNone())
         s_ops_deny: [3]word.Value = [wp, sx, word.BoxInt32(444)]
-        ck.That(RunIcChain(env, &tbl_set, &head_set, s_ops_deny[..]).IsNone())
+        ck.That(RunIcChain(env, &tbl_set, &head_set, &s_ops_deny).IsNone())
         _ = env.realm.SwitchActiveRealm(rid2).Must()
         ck.That(runtime.GenericGetNamed(env, win2, ax) == word.BoxInt32(333))
         _ = env.realm.SwitchActiveRealm(1).Must()
-        ck.That(RunIcChain(env, &tbl_has, &head_has, g_ops[..]).IsNone())
+        ck.That(RunIcChain(env, &tbl_has, &head_has, &g_ops).IsNone())
         Assert(ck.AllHeld())
 
         // Cross-origin attach is also refused while the access-check hook returns false.
@@ -735,12 +735,12 @@ test "L8-27 EX9 PR4: WindowProxy forwarding stubs forward across target swap and
 
         // Allowing hook permits the cached PR4 forwarding stubs to succeed cross-origin.
         env.realm.SetAccessCheckHook(some(AttachTestAccessCheck), 0xA110)
-        ck.That((RunIcChain(env, &tbl_get, &head_get, g_ops[..]) else { word.Undefined }) == word.BoxInt32(333))
-        ck.That((RunIcChain(env, &tbl_set, &head_set, s_ops_deny[..]) else { word.Undefined }) == word.BoxInt32(444))
+        ck.That((RunIcChain(env, &tbl_get, &head_get, &g_ops) else { word.Undefined }) == word.BoxInt32(333))
+        ck.That((RunIcChain(env, &tbl_set, &head_set, &s_ops_deny) else { word.Undefined }) == word.BoxInt32(444))
         _ = env.realm.SwitchActiveRealm(rid2).Must()
         ck.That(runtime.GenericGetNamed(env, win2, ax) == word.BoxInt32(444))
         _ = env.realm.SwitchActiveRealm(1).Must()
-        ck.That((RunIcChain(env, &tbl_has, &head_has, g_ops[..]) else { word.Undefined }) == word.True)
+        ck.That((RunIcChain(env, &tbl_has, &head_has, &g_ops) else { word.Undefined }) == word.True)
     }).Must()
     Assert(ok)
 }
@@ -862,13 +862,13 @@ test "PR4 G1: WindowProxy IC attach and execution fuzz loop runs with zero panic
                 _ = AttachHasKeyed(a, env, &tbl_has, &head_has, recv, key_val)
             } else if action == 6 {
                 g_ops: [2]word.Value = [recv, key_val]
-                _ = RunIcChain(env, &tbl_get, &head_get, g_ops[..])
+                _ = RunIcChain(env, &tbl_get, &head_get, &g_ops)
             } else if action == 7 {
                 s_ops: [3]word.Value = [recv, key_val, word.BoxInt32(Trunc[i32](step))]
-                _ = RunIcChain(env, &tbl_set, &head_set, s_ops[..])
+                _ = RunIcChain(env, &tbl_set, &head_set, &s_ops)
             } else if action == 8 {
                 h_ops: [2]word.Value = [recv, key_val]
-                _ = RunIcChain(env, &tbl_has, &head_has, h_ops[..])
+                _ = RunIcChain(env, &tbl_has, &head_has, &h_ops)
             } else {
                 _ = AttachGetKeyed(a, &*env, &tbl_get, &head_get, recv, word.BoxInt32(0))
                 _ = AttachSetKeyed(a, &*env, &tbl_set, &head_set, recv, word.BoxInt32(0))
@@ -897,7 +897,7 @@ AllocWpInEnv(env: mut runtime.Env, wp_sid: u32, wp_rec: &trusted.ShapeRecord): ?
 
 AllocGlobalCellInEnv(env: mut runtime.Env, g_sid: u32, g_rec: &trusted.ShapeRecord): ?u32 {
     var h := runtime.HeapOf(mut *env.s)
-    c := closure.NewObjectCell(mut h, g_sid, g_rec, elements.KindNone, closure.NoSlots[..]) else {
+    c := closure.NewObjectCell(mut h, g_sid, g_rec, elements.KindNone, &closure.NoSlots) else {
         return none
     }
     return some(c.idx)
@@ -969,7 +969,7 @@ test "L8-27 & L6-28 review: ExecIcStub G1 wraparound/null-idx/exotic guards and 
         sa_val := word.EncodeObjectUnchecked(sa_idx)
 
         keys: [1]u32 = [ax]
-        ss_sid := env.ss.CreateSharedStructShape(0x4C36_2899, word.Null, keys[..], shape.AttrWritable | shape.AttrEnumerable) else {
+        ss_sid := env.ss.CreateSharedStructShape(0x4C36_2899, word.Null, &keys, shape.AttrWritable | shape.AttrEnumerable) else {
             FailCk(ck)
             return
         }
@@ -1011,11 +1011,11 @@ test "L8-27 & L6-28 review: ExecIcStub G1 wraparound/null-idx/exotic guards and 
         ag_sec := AttachGetNamed(a, &*env, &tbl_get, &head_sec, wp, ax)
         ck.That(ag_sec.kind == AttachOutcomeKind.Attached && ag_sec.case_id == 3)
         g_ops: [2]word.Value = [wp, sx]
-        ck.That((RunIcChain(env, &tbl_get, &head_sec, g_ops[..]) else { word.Undefined }) == word.BoxInt32(55))
+        ck.That((RunIcChain(env, &tbl_get, &head_sec, &g_ops) else { word.Undefined }) == word.BoxInt32(55))
         // Changing rid2 origin_key causes immediate miss on cached stub via denying hook.
         env.realm.SetAccessCheckHook(some(AttachTestAccessCheck), 0xDEAD)
         env.realm.SetOriginKey(99)
-        ck.That(RunIcChain(env, &tbl_get, &head_sec, g_ops[..]).IsNone())
+        ck.That(RunIcChain(env, &tbl_get, &head_sec, &g_ops).IsNone())
         _ = env.realm.SwitchActiveRealm(1).Must()
 
         // ExecStoreSlotRaw G1 wraparound, unaligned, NullRegion, zero, and WindowProxy rejection.
@@ -1042,44 +1042,44 @@ test "L8-27 & L6-28 review: ExecIcStub G1 wraparound/null-idx/exotic guards and 
         ]
         head_bad_off := atomic.Atomic[u32].New(ic.GenericStub)
         p_wrap: [1]u64 = [0xFFFF_FFFF_FFFF_FFF8]
-        idx_wrap := tbl_get.Append(&head_bad_off, 0, 3, wire_slot_ret[..], p_wrap[..], 4).Must()
+        idx_wrap := tbl_get.Append(&head_bad_off, 0, 3, &wire_slot_ret, &p_wrap, 4).Must()
         rec_wrap := tbl_get.Record(idx_wrap)
         ops_win: [2]word.Value = [win, sx]
-        ck.That(ExecIcStub(env, &tbl_get, &rec_wrap, ops_win[..]).IsNone())
+        ck.That(ExecIcStub(env, &tbl_get, &rec_wrap, &ops_win).IsNone())
 
         p_unalign: [1]u64 = [17]
         head_unalign := atomic.Atomic[u32].New(ic.GenericStub)
-        idx_unalign := tbl_get.Append(&head_unalign, 0, 3, wire_slot_ret[..], p_unalign[..], 4).Must()
+        idx_unalign := tbl_get.Append(&head_unalign, 0, 3, &wire_slot_ret, &p_unalign, 4).Must()
         rec_unalign := tbl_get.Record(idx_unalign)
-        ck.That(ExecIcStub(env, &tbl_get, &rec_unalign, ops_win[..]).IsNone())
+        ck.That(ExecIcStub(env, &tbl_get, &rec_unalign, &ops_win).IsNone())
 
         // 2. LoadSlot on SharedArray (off=40) and WindowProxy (bad off=24) must return none.
         p_sa: [1]u64 = [exotic.OffSharedArrayElements]
         head_sa := atomic.Atomic[u32].New(ic.GenericStub)
-        idx_sa := tbl_get.Append(&head_sa, 0, 3, wire_slot_ret[..], p_sa[..], 4).Must()
+        idx_sa := tbl_get.Append(&head_sa, 0, 3, &wire_slot_ret, &p_sa, 4).Must()
         rec_sa := tbl_get.Record(idx_sa)
         ops_sa: [2]word.Value = [sa_val, sx]
-        ck.That(ExecIcStub(env, &tbl_get, &rec_sa, ops_sa[..]).IsNone())
+        ck.That(ExecIcStub(env, &tbl_get, &rec_sa, &ops_sa).IsNone())
 
         p_wp_bad: [1]u64 = [24]
         head_wp_bad := atomic.Atomic[u32].New(ic.GenericStub)
-        idx_wp_bad := tbl_get.Append(&head_wp_bad, 0, 3, wire_slot_ret[..], p_wp_bad[..], 4).Must()
+        idx_wp_bad := tbl_get.Append(&head_wp_bad, 0, 3, &wire_slot_ret, &p_wp_bad, 4).Must()
         rec_wp_bad := tbl_get.Record(idx_wp_bad)
-        ck.That(ExecIcStub(env, &tbl_get, &rec_wp_bad, g_ops[..]).IsNone())
+        ck.That(ExecIcStub(env, &tbl_get, &rec_wp_bad, &g_ops).IsNone())
 
         // 3. GuardObject(forged obj idx 0) and GuardString(forged str idx 0) must return none.
         ops_obj0: [2]word.Value = [word.Value(u64(word.HiObject) << 32), sx]
-        ck.That(ExecIcStub(env, &tbl_get, &rec_wrap, ops_obj0[..]).IsNone())
+        ck.That(ExecIcStub(env, &tbl_get, &rec_wrap, &ops_obj0).IsNone())
 
         wire_str: [8]u8 = [
             op_guard_str, 0, 1, WireTagOperand | 0,
             op_ret, NoStubReg, 1, WireTagOperand | 0,
         ]
         head_str := atomic.Atomic[u32].New(ic.GenericStub)
-        idx_str := tbl_get.Append(&head_str, 0, 2, wire_str[..], p_wrap[0..0], 4).Must()
+        idx_str := tbl_get.Append(&head_str, 0, 2, &wire_str, p_wrap[0..0], 4).Must()
         rec_str := tbl_get.Record(idx_str)
         ops_str0: [2]word.Value = [word.Value(u64(word.HiString) << 32), sx]
-        ck.That(ExecIcStub(env, &tbl_get, &rec_str, ops_str0[..]).IsNone())
+        ck.That(ExecIcStub(env, &tbl_get, &rec_str, &ops_str0).IsNone())
 
         // 4. GuardShape / LoadShape / LoadElems on forged Int32 index 1 (NullRegion) must return none (no HV4 panic).
         op_guard_i32 := StepOpToWireByte(sem.StepOp.GuardInt32).Must()
@@ -1090,10 +1090,10 @@ test "L8-27 & L6-28 review: ExecIcStub G1 wraparound/null-idx/exotic guards and 
         ]
         head_gsh := atomic.Atomic[u32].New(ic.GenericStub)
         p_sid: [1]u64 = [u64(wp_sid)]
-        idx_gsh := tbl_get.Append(&head_gsh, 0, 3, wire_gsh[..], p_sid[..], 4).Must()
+        idx_gsh := tbl_get.Append(&head_gsh, 0, 3, &wire_gsh, &p_sid, 4).Must()
         rec_gsh := tbl_get.Record(idx_gsh)
         ops_i1: [2]word.Value = [word.BoxInt32(1), sx]
-        ck.That(ExecIcStub(env, &tbl_get, &rec_gsh, ops_i1[..]).IsNone())
+        ck.That(ExecIcStub(env, &tbl_get, &rec_gsh, &ops_i1).IsNone())
 
         wire_lsh: [12]u8 = [
             op_guard_i32, 0, 1, WireTagOperand | 0,
@@ -1101,9 +1101,9 @@ test "L8-27 & L6-28 review: ExecIcStub G1 wraparound/null-idx/exotic guards and 
             op_ret, NoStubReg, 1, WireTagReg | 1,
         ]
         head_lsh := atomic.Atomic[u32].New(ic.GenericStub)
-        idx_lsh := tbl_get.Append(&head_lsh, 0, 3, wire_lsh[..], p_sid[0..0], 4).Must()
+        idx_lsh := tbl_get.Append(&head_lsh, 0, 3, &wire_lsh, p_sid[0..0], 4).Must()
         rec_lsh := tbl_get.Record(idx_lsh)
-        ck.That(ExecIcStub(env, &tbl_get, &rec_lsh, ops_i1[..]).IsNone())
+        ck.That(ExecIcStub(env, &tbl_get, &rec_lsh, &ops_i1).IsNone())
 
         wire_lel: [12]u8 = [
             op_guard_obj, 0, 1, WireTagOperand | 0,
@@ -1111,9 +1111,9 @@ test "L8-27 & L6-28 review: ExecIcStub G1 wraparound/null-idx/exotic guards and 
             op_ret, NoStubReg, 1, WireTagReg | 1,
         ]
         head_lel := atomic.Atomic[u32].New(ic.GenericStub)
-        idx_lel := tbl_get.Append(&head_lel, 0, 3, wire_lel[..], p_sid[0..0], 4).Must()
+        idx_lel := tbl_get.Append(&head_lel, 0, 3, &wire_lel, p_sid[0..0], 4).Must()
         rec_lel := tbl_get.Record(idx_lel)
-        ck.That(ExecIcStub(env, &tbl_get, &rec_lel, ops_sa[..]).IsNone())
+        ck.That(ExecIcStub(env, &tbl_get, &rec_lel, &ops_sa).IsNone())
     }).Must()
     Assert(ok)
 }

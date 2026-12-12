@@ -40,7 +40,7 @@ test "L1-25: the exotic layouts agree with the instance-type table" (sys: &Syste
 /// past it; ArraySetLength shortens, stops at a non-configurable element, and reports when `length` becomes read-only;
 /// a length past 2^31 - 1 is an exact Double.
 ArrayBody(env: mut Env, ck: mut Checks) {
-    sid := Shape(&*env, cell.InstanceArray, 1, 0, NoAttrs[..]) else {
+    sid := Shape(&*env, cell.InstanceArray, 1, 0, &NoAttrs) else {
         ck.That(false)
         return
     }
@@ -111,7 +111,7 @@ test "L1-25 EX1: array length semantics over the elements kinds" (sys: &System) 
 /// array makes it holey (E5); truncating a holey Double array under sealed flags stops one past its highest element
 /// (ArraySetLength step 18.b, S10), and without them clears the tail.
 ArrayEdgesBody(env: mut Env, ck: mut Checks) {
-    sid := Shape(&*env, cell.InstanceArray, 1, 0, NoAttrs[..]) else {
+    sid := Shape(&*env, cell.InstanceArray, 1, 0, &NoAttrs) else {
         ck.That(false)
         return
     }
@@ -190,37 +190,37 @@ test "L1-25 EX1: holey kinds, the 2^32 - 1 bounds, and truncation of a sealed ho
 /// EX2: a bound function's target, `this` and arguments read back; no arguments is an empty view; a non-object target
 /// or a wrong instance type is refused.
 BoundBody(env: mut Env, ck: mut Checks) {
-    tsid := Shape(&*env, cell.InstanceFunction, 3, 0, NoAttrs[..]) else {
+    tsid := Shape(&*env, cell.InstanceFunction, 3, 0, &NoAttrs) else {
         ck.That(false)
         return
     }
     trec := env.ss.GetShape(tsid)
-    target := closure.NewFunction(mut *env.h, tsid, &trec, 77, word.Undefined, NoWords[..]) else {
+    target := closure.NewFunction(mut *env.h, tsid, &trec, 77, word.Undefined, &NoWords) else {
         ck.That(false)
         return
     }
     tw := word.EncodeObjectUnchecked(target)
-    sid := Shape(&*env, cell.InstanceBoundFunction, 3, 2, [u8(0), shape.AttrConfigurable][..]) else {
+    sid := Shape(&*env, cell.InstanceBoundFunction, 3, 2, &[u8(0), shape.AttrConfigurable]) else {
         ck.That(false)
         return
     }
     rec := env.ss.GetShape(sid)
-    f := BoundFunctionCreate(mut *env.h, sid, &rec, tw, word.Null, [word.BoxInt32(1), word.Box(2.5), tw][..]) else {
+    f := BoundFunctionCreate(mut *env.h, sid, &rec, tw, word.Null, &[word.BoxInt32(1), word.Box(2.5), tw]) else {
         ck.That(false)
         return
     }
     ck.That(BoundTarget(&*env.h, f) == tw && BoundThis(&*env.h, f) == word.Null)
     sv := BoundArguments(&*env.h, f)
     ck.That(sv.len == 3 && (elements.ReadSlot(&*env.h, &sv, 1) else { 0 }) == word.Box(2.5) && (elements.ReadSlot(&*env.h, &sv, 2) else { 0 }) == tw)
-    g := BoundFunctionCreate(mut *env.h, sid, &rec, word.EncodeObjectUnchecked(f), word.Undefined, NoWords[..]) else {
+    g := BoundFunctionCreate(mut *env.h, sid, &rec, word.EncodeObjectUnchecked(f), word.Undefined, &NoWords) else {
         ck.That(false)
         return
     }
     ck.That(BoundArguments(&*env.h, g).len == 0 && BoundTarget(&*env.h, g) == word.EncodeObjectUnchecked(f))
-    ck.That((BoundFunctionCreate(mut *env.h, sid, &rec, word.BoxInt32(1), word.Null, NoWords[..]) else { 0 }) == 0)
-    ck.That((BoundFunctionCreate(mut *env.h, tsid, &trec, tw, word.Null, NoWords[..]) else { 0 }) == 0)
+    ck.That((BoundFunctionCreate(mut *env.h, sid, &rec, word.BoxInt32(1), word.Null, &NoWords) else { 0 }) == 0)
+    ck.That((BoundFunctionCreate(mut *env.h, tsid, &trec, tw, word.Null, &NoWords) else { 0 }) == 0)
     // V7: a special 4 to 7 is no JavaScript `this`.
-    ck.That((BoundFunctionCreate(mut *env.h, sid, &rec, tw, word.Hole, NoWords[..]) else { 0 }) == 0)
+    ck.That((BoundFunctionCreate(mut *env.h, sid, &rec, tw, word.Hole, &NoWords) else { 0 }) == 0)
 }
 
 test "L1-25 EX2: bound function layout" (sys: &System) {
@@ -232,7 +232,7 @@ test "L1-25 EX2: bound function layout" (sys: &System) {
 /// 10.4.4.7).
 ArgsShape(env: &Env, t: u16, words: u32): ?u32 {
     na := shape.AttrWritable | shape.AttrConfigurable
-    return Shape(env, t, words, 3, [na, na, na][..])
+    return Shape(env, t, words, 3, &[na, na, na])
 }
 
 /// EX4 unmapped: an ordinary object with an Any store; its properties fill the shape's slots.
@@ -243,7 +243,7 @@ UnmappedBody(env: mut Env, ck: mut Checks) {
     }
     rec := env.ss.GetShape(sid)
     args := [word.BoxInt32(1), word.True, word.Null]
-    u := CreateUnmappedArguments(mut *env.h, sid, &rec, args[..], [word.BoxInt32(3), word.Undefined, word.Undefined][..]) else {
+    u := CreateUnmappedArguments(mut *env.h, sid, &rec, &args, &[word.BoxInt32(3), word.Undefined, word.Undefined]) else {
         ck.That(false)
         return
     }
@@ -251,13 +251,13 @@ UnmappedBody(env: mut Env, ck: mut Checks) {
     ck.That(MappedCell(&*env.h, u, 0) == 0)
     size := cell.ObjectCellSize(UnmappedInternalWords, 3)
     ck.That(env.h.LoadValue(u, size, cell.InlineSlotOffset(UnmappedInternalWords, 0)) == word.BoxInt32(3))
-    e := CreateUnmappedArguments(mut *env.h, sid, &rec, NoWords[..], NoWords[..]) else {
+    e := CreateUnmappedArguments(mut *env.h, sid, &rec, &NoWords, &NoWords) else {
         ck.That(false)
         return
     }
     ck.That(elements.GetElement(&*env.h, e, 0).IsNone())
     // An internal special never reaches an element (V7), and the shape must be the unmapped type's.
-    ck.That((CreateUnmappedArguments(mut *env.h, sid, &rec, [word.Hole][..], NoWords[..]) else { 0 }) == 0)
+    ck.That((CreateUnmappedArguments(mut *env.h, sid, &rec, &[word.Hole], &NoWords) else { 0 }) == 0)
     // An unmapped object is ordinary (10.4.4.6): its first element gives the empty one an Int32 store, which the
     // exotic store functions never read as an Any store, and they write neither object (O4: a lattice kind keeps a
     // lattice store).
@@ -299,7 +299,7 @@ MappedBody(env: mut Env, ck: mut Checks) {
     a1 := closure.NewCell(mut *env.h, word.BoxInt32(11)) else { 0 }
     b := closure.NewCell(mut *env.h, word.BoxInt32(12)) else { 0 }
     args := [word.BoxInt32(10), word.BoxInt32(11), word.BoxInt32(12), word.BoxInt32(13)]
-    m := CreateMappedArguments(mut *env.h, sid, &rec, args[..], [u32(0), a1, b][..], [word.BoxInt32(4), word.Undefined, word.Undefined][..]) else {
+    m := CreateMappedArguments(mut *env.h, sid, &rec, &args, &[u32(0), a1, b], &[word.BoxInt32(4), word.Undefined, word.Undefined]) else {
         ck.That(false)
         return
     }
@@ -351,7 +351,7 @@ MappedBody(env: mut Env, ck: mut Checks) {
     }
     ck.That(keys.Len() == 4 && keys.Items()[0] == 0 && keys.Items()[1] == 1 && keys.Items()[2] == 3 && keys.Items()[3] == 9)
     // An accessor define breaks the mapping (7.a).
-    m2 := CreateMappedArguments(mut *env.h, sid, &rec, args[0..2], [a1][..], NoWords[..]) else {
+    m2 := CreateMappedArguments(mut *env.h, sid, &rec, args[0..2], &[a1], &NoWords) else {
         ck.That(false)
         return
     }
@@ -361,10 +361,10 @@ MappedBody(env: mut Env, ck: mut Checks) {
     }
     ck.That(MappedCell(&*env.h, m2, 0) == 0)
     // More mapped parameters than arguments, or a mapped entry that is no cell, are refused.
-    ck.That((CreateMappedArguments(mut *env.h, sid, &rec, args[0..1], [a1, b][..], NoWords[..]) else { 0 }) == 0)
-    ck.That((CreateMappedArguments(mut *env.h, sid, &rec, args[0..1], [m][..], NoWords[..]) else { 0 }) == 0)
+    ck.That((CreateMappedArguments(mut *env.h, sid, &rec, args[0..1], &[a1, b], &NoWords) else { 0 }) == 0)
+    ck.That((CreateMappedArguments(mut *env.h, sid, &rec, args[0..1], &[m], &NoWords) else { 0 }) == 0)
     // No formals: nothing is mapped, so no map is allocated (word 0), and the elements are the store's.
-    m0 := CreateMappedArguments(mut *env.h, sid, &rec, args[..], NoCells[..], NoWords[..]) else {
+    m0 := CreateMappedArguments(mut *env.h, sid, &rec, &args, &NoCells, &NoWords) else {
         ck.That(false)
         return
     }
@@ -384,7 +384,7 @@ UnmapAllBody(env: mut Env, ck: mut Checks) {
     rec := env.ss.GetShape(sid)
     a := closure.NewCell(mut *env.h, word.BoxInt32(1)) else { 0 }
     b := closure.NewCell(mut *env.h, word.BoxInt32(2)) else { 0 }
-    m := CreateMappedArguments(mut *env.h, sid, &rec, [word.BoxInt32(1), word.BoxInt32(2)][..], [a, b][..], NoWords[..]) else {
+    m := CreateMappedArguments(mut *env.h, sid, &rec, &[word.BoxInt32(1), word.BoxInt32(2)], &[a, b], &NoWords) else {
         ck.That(false)
         return
     }
@@ -413,7 +413,7 @@ UnmapAllBody(env: mut Env, ck: mut Checks) {
     ck.That(Get(&*env, m, 0) == word.BoxInt32(21))
     // The same over an Any store, written in place: the element takes the cell's value, then stops following it.
     c := closure.NewCell(mut *env.h, word.BoxInt32(7)) else { 0 }
-    any := CreateMappedArguments(mut *env.h, sid, &rec, [word.BoxInt32(7), word.True][..], [c][..], NoWords[..]) else {
+    any := CreateMappedArguments(mut *env.h, sid, &rec, &[word.BoxInt32(7), word.True], &[c], &NoWords) else {
         ck.That(false)
         return
     }
@@ -443,7 +443,7 @@ test "L1-25 EX4: mapped arguments share the parameter cells (Q-R25's cell run)" 
 /// EX5: [[StringData]] and `length`; string indices are own and refuse a define and a delete; other indices live in
 /// the Dictionary store and list after the string's, ascending.
 StringBody(env: mut Env, ck: mut Checks) {
-    sid := Shape(&*env, cell.InstanceStringWrapper, 1, 1, [u8(0)][..]) else {
+    sid := Shape(&*env, cell.InstanceStringWrapper, 1, 1, &[u8(0)]) else {
         ck.That(false)
         return
     }

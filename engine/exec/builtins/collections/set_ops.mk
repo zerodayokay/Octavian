@@ -105,7 +105,7 @@ export SetProtoIntersection(env: mut runtime.Env, fp: u64): word.Value {
             }
             tbl := ViewTable(&*env, TableRefOf(&*env, col_idx), StrideSet)
             t.Store(mut *env.vs, SOVal, EntryKey(&*env, &tbl, entry_idx))
-            has_res := runtime.Call(env, t.Load(&*env.vs, SOHas), t.Load(&*env.vs, SOOther), [t.Load(&*env.vs, SOVal)][..])
+            has_res := runtime.Call(env, t.Load(&*env.vs, SOHas), t.Load(&*env.vs, SOOther), &[t.Load(&*env.vs, SOVal)])
             if word.IsSentinel(has_res) {
                 return has_res
             }
@@ -179,7 +179,7 @@ export SetProtoDifference(env: mut runtime.Env, fp: u64): word.Value {
             }
             tbl := ViewTable(&*env, TableRefOf(&*env, res_idx), StrideSet)
             t.Store(mut *env.vs, SOVal, EntryKey(&*env, &tbl, entry_idx))
-            has_res := runtime.Call(env, t.Load(&*env.vs, SOHas), t.Load(&*env.vs, SOOther), [t.Load(&*env.vs, SOVal)][..])
+            has_res := runtime.Call(env, t.Load(&*env.vs, SOHas), t.Load(&*env.vs, SOOther), &[t.Load(&*env.vs, SOVal)])
             if word.IsSentinel(has_res) {
                 return has_res
             }
@@ -299,7 +299,7 @@ export SetProtoIsSubsetOf(env: mut runtime.Env, fp: u64): word.Value {
         }
         tbl := ViewTable(&*env, TableRefOf(&*env, col_idx), StrideSet)
         t.Store(mut *env.vs, SOVal, EntryKey(&*env, &tbl, entry_idx))
-        has_res := runtime.Call(env, t.Load(&*env.vs, SOHas), t.Load(&*env.vs, SOOther), [t.Load(&*env.vs, SOVal)][..])
+        has_res := runtime.Call(env, t.Load(&*env.vs, SOHas), t.Load(&*env.vs, SOOther), &[t.Load(&*env.vs, SOVal)])
         if word.IsSentinel(has_res) {
             return has_res
         }
@@ -380,7 +380,7 @@ export SetProtoIsDisjointFrom(env: mut runtime.Env, fp: u64): word.Value {
             }
             tbl := ViewTable(&*env, TableRefOf(&*env, col_idx), StrideSet)
             t.Store(mut *env.vs, SOVal, EntryKey(&*env, &tbl, entry_idx))
-            has_res := runtime.Call(env, t.Load(&*env.vs, SOHas), t.Load(&*env.vs, SOOther), [t.Load(&*env.vs, SOVal)][..])
+            has_res := runtime.Call(env, t.Load(&*env.vs, SOHas), t.Load(&*env.vs, SOOther), &[t.Load(&*env.vs, SOVal)])
             if word.IsSentinel(has_res) {
                 return has_res
             }

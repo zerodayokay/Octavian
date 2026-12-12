@@ -3,6 +3,7 @@ import oct_base.sync
 import oct_exec.agents
 import oct_exec.builtins.collections
 import oct_exec.builtins.install
+import oct_exec.builtins.json
 import oct_exec.builtins.proxy
 import oct_exec.ray
 import oct_exec.runtime
@@ -88,6 +89,7 @@ RunSpawnedAgentBody(
     use_eval: bool,
     bridge_slot: int,
     eval_mode: u32,
+    snap_id: u32,
     svc_pipe: &runtime.SvcPipe into agent_a,
     blk_pipe: &agents.BlockingPipe,
     out_incoming: mut List[runtime.IncomingCallMeta],
@@ -102,6 +104,7 @@ RunSpawnedAgentBody(
     var bt := trusted.BlockTable.NewDefaultWithCluster(sup.pub_meta) else {
         return EmptyOutcome(agents.ExitReason.Memory, true, 1001)
     }
+    bt.SetObjUsableSize(sup.cage_val.ObjUsableSize())
     defer bt.Release(sup.pool)
 
     var chunks := halo.ChunkPool.NewRange(agent_a, sup.cage_val, start_chunk, start_chunk +% SpawnChunksPerAgent)
@@ -138,7 +141,10 @@ RunSpawnedAgentBody(
     defer {
         _ = talloc.Release()
     }
-    secret := SeedOrDefaultU64(opts.seed, sup.boot_secret)
+    // `StrHeap`, cluster-shared `sup.atoms`, shapes, and `AgentObjectState` MUST use
+    // cluster-shared `sup.boot_secret`; `opts.seed` seeds ONLY per-agent PRNG (`Math.random`).
+    secret := sup.boot_secret
+    rng_secret := SeedOrDefaultU64(opts.seed, sup.boot_secret)
     var state := halo.AgentObjectState.New(&talloc, ts_base, secret.k0, u64(owner_id), mut *agent_cx) else {
         return EmptyOutcome(agents.ExitReason.Memory, true, 1004)
     }
@@ -216,7 +222,10 @@ RunSpawnedAgentBody(
     }
     (table, cap: verify_cap) := ct_pair
     var code_table := table
-    defer code_table.ReleaseWithVerifyCap(verify_cap)
+    defer {
+        _ = code_table.FreeImages(&cta)
+        code_table.ReleaseWithVerifyCap(verify_cap)
+    }
 
     var fns := List[runtime.NativeFn].New(agent_a)
     for f in install.Natives {
@@ -253,18 +262,33 @@ RunSpawnedAgentBody(
         secret: secret,
     )
     var names := sup.names
-    var ih := InstallHeap(
-        s: mut s,
-        ss: sup.ss,
-        atoms: sup.atoms,
-        names: &names,
-        well_known: &sup.well_known,
-        natives: natives,
-        types: sup.types,
-        subspace: r1.Subspace(),
-    )
-    install.Install(mut ih, sup.ss, sup.types, mut r1) else {
-        return EmptyOutcome(agents.ExitReason.Memory, true, 1014)
+    var restored_app_opt: ?RestoredAppState = none
+    var snap_has_host_fns := false
+    if snap_id != 0 {
+        res := RestoreSpawnedAgentSnapshot(agent_a, sup, snap_id, mut s, &agent_shapes, owner_id, &hash_gen, mut pinned_syms, mut code_table, &verify_cap, &cta, natives.Index(0), mut r1) else err {
+            reason := match err {
+                OutOfMemory { agents.ExitReason.Memory }
+                _ { agents.ExitReason.Host }
+            }
+            return EmptyOutcome(reason, true, 1014)
+        }
+        SpawnedSnapRestoreOut(ra, has_host_fns) := res
+        restored_app_opt = some(ra)
+        snap_has_host_fns = has_host_fns
+    } else {
+        var ih := InstallHeap(
+            s: mut s,
+            ss: sup.ss,
+            atoms: sup.atoms,
+            names: &names,
+            well_known: &sup.well_known,
+            natives: natives,
+            types: sup.types,
+            subspace: r1.Subspace(),
+        )
+        install.Install(mut ih, sup.ss, sup.types, mut r1) else {
+            return EmptyOutcome(agents.ExitReason.Memory, true, 1014)
+        }
     }
 
     var out := List[u8].New(agent_a)
@@ -307,12 +331,24 @@ RunSpawnedAgentBody(
         }
     }
 
-    var jobs := runtime.JobQueue.New(agent_a)
+    var ext_alloc_backing := trusted.AgentTrustedAlloc.New(sup.pool, trusted.UnlimitedTrustedBytes)
+    defer {
+        _ = ext_alloc_backing.Release()
+    }
+    ext_alloc := ext_alloc_backing.AsAlloc()
+    var regex_cache := runtime.NewRegexProgramCache(agent_a, sup.heap.Alloc())
+    defer regex_cache.Close()
+    var jobs := runtime.JobQueue.NewWithRegexCache(agent_a, mut regex_cache)
     jobs.SetCanBlock(opts.can_block)
     jobs.SetAgentsModule(sup.agents_module)
     jobs.SetExperimentalStructs(sup.experimental_structs)
     jobs.SetProposals(sup.proposals)
+    jobs.SetJsxOptions(sup.jsx.ToJsxOptions())
+    jobs.SetVeloxSchemaLowering(sup.velox_schema_lowering)
+    eff_regex_limit := if opts.regex_step_limit > 0 { opts.regex_step_limit } else { sup.regex_limit }
+    jobs.SetRegexStepLimit(eff_regex_limit)
     jobs.SetNativeBase(HostNativeBase())
+    RegisterHostJobMeta(mut jobs, natives, sup.host_fns)
     jobs.SetOctAgentsBuilder(some(agents.BuildOctAgentsNamespace))
     jobs.AttachServicePipe(svc_pipe, id.cluster, id.slot, id.signifier, child_name)
     var trem := halo.TrustedRemembered.New(agent_a)
@@ -350,7 +386,7 @@ RunSpawnedAgentBody(
             symbol_reg: some(sup.sym_reg),
             hash_gen: some(&hash_gen),
             pinned_syms: some(mut pinned_syms),
-            random_state: runtime.RandomState.Seed(secret, owner_id, 1),
+            random_state: runtime.RandomState.Seed(rng_secret, if opts.seed.IsSome() { u32(1) } else { owner_id }, 1),
             global_object: word.Undefined,
             root_scope: some(&root_scope),
             interrupt_hooks: sup.interrupt_hooks,
@@ -361,19 +397,38 @@ RunSpawnedAgentBody(
         a: agent_a,
         hv: VerifyView(c: sup.cage_val, types: sup.types, sums: &sums),
         classes: NativeClassRegistry.New(agent_a),
-        ext_buffers: ExternalBufferTable.New(agent_a),
+        ext_buffers: ExternalBufferTable.NewWithHostAndAlloc(agent_a, none, &ext_alloc, &ext_alloc_backing),
+        replay_hooks: none,
+        cluster_replay_hooks: sup.replay_hooks,
     )
-    InstallHost(mut w.env) else {
-        return EmptyOutcome(agents.ExitReason.Memory, true, 1015)
-    }
-    InstallClusterHostBindings(mut w.env, sup.host_fns) else {
-        return EmptyOutcome(agents.ExitReason.Memory, true, 1015)
-    }
-    if opts.memory_limit > 0 {
-        w.SetSabBudgetLimit(some(opts.memory_limit))
+    defer w.Close()
+    if ra := &restored_app_opt {
+        FinishAppSnapshotRestore(mut w, agent_a, &*ra) else {
+            return EmptyOutcome(agents.ExitReason.Memory, true, 1015)
+        }
+        if !snap_has_host_fns && sup.host_fns.Len() > 0 {
+            InstallClusterHostBindings(mut w.env, sup.host_fns) else {
+                return EmptyOutcome(agents.ExitReason.Memory, true, 1015)
+            }
+        }
+    } else {
+        InstallHost(mut w.env) else {
+            return EmptyOutcome(agents.ExitReason.Memory, true, 1015)
+        }
+        InstallClusterHostBindings(mut w.env, sup.host_fns) else {
+            return EmptyOutcome(agents.ExitReason.Memory, true, 1015)
+        }
     }
     w.env.jobs.cleanup_fr = some(collections.CleanupFinalizationRegistryJob)
-    AttachNursery(mut w.env, Trunc[u32](opts.nursery_blocks))
+    w.env.jobs.json_parse_utf8 = some(json.ParseJsonUtf8)
+    eff_nursery := if opts.nursery_blocks > 0 { Trunc[u32](opts.nursery_blocks) } else { sup.nursery_blocks }
+    AttachNursery(mut w.env, eff_nursery)
+    if sup.freeze_intrinsics {
+        _ = w.FreezeIntrinsics()
+    }
+    if opts.memory_limit > 0 {
+        w.SetHaloMemoryLimit(opts.memory_limit)
+    }
 
     // PC5: join cluster public collector, copy marking flag, and count as reported if joining mid-cycle.
     var pub_s := sync.EngineSync.New()
@@ -384,6 +439,25 @@ RunSpawnedAgentBody(
         // acq_rel; pairs with the acquire in RunPublicCollectorCoordinator
         _ = sup.pub_wake.FetchAdd(1, atomic.AcqRel)
         sup.pub_wake.Wake(true)
+    }
+
+    deferred_inbox := agents.DeferredInboxQueue.New(sup.heap) else {
+        var pub_l := sync.EngineSync.New()
+        sup.pub_gc.SlotLeave(mut pub_l, id.slot)
+        return EmptyOutcome(agents.ExitReason.Memory, true, 1015)
+    }
+    defer {
+        for drec := deferred_inbox.Pop() {
+            if ib := sup.inboxes {
+                ib.UnpinRecordPublicRefs(&drec)
+                b := drec.accounted_bytes
+                drec.Release(sup.heap)
+                ib.CompleteConsumed(id.slot, b)
+            } else {
+                drec.Release(sup.heap)
+            }
+        }
+        deferred_inbox.CloseEmpty()
     }
 
     var sess := SpawnAgentSession(
@@ -404,6 +478,8 @@ RunSpawnedAgentBody(
         on_record_ctx: 0,
         received_count: 0,
         room_signals: 0,
+        replay_hooks: none,
+        deferred_inbox: &deferred_inbox,
     )
 
     if !slot.SetStartingToIdle() {
@@ -424,6 +500,7 @@ RunSpawnedAgentBody(
         rt.LiveAgentBudget.Empty()
     }
     if tr := mut opt_tier_rt {
+        tr.ShareCode(&sup.reg_host.jit_code)
         tr.SetTierMode(sup.tier_mode)
         _ = agent_budget.Attach(mut *w.env.s.agent_cx, mut *w.env.code)
         w.env.tier = some(tr.Hooks())
@@ -503,7 +580,7 @@ RunSpawnedAgentBody(
             sess.terminated = true
         }
 
-        // Idle `keepAlive` loop until terminated (`04 12.3`, `12.4`, `A4` Idle leg, `L-345`).
+        // Idle `keepAlive` loop until terminated (`04 12.3`, `12.4`, `A4` Idle leg).
         hooks := agents.SchedulerHooks.Default()
         for !sess.terminated && !AgentTermObserved(mut w) && !w.HeapLost() {
             if w.env.pk.Has(agents.InterruptTermBit) {
@@ -597,7 +674,7 @@ RunSpawnedAgentBody(
         DrainHeldMutexesForTeardown(mut w.env, out_held_mutexes, out_park_list)
         svc_pipe.RequestClose()
     }
-    w.ext_buffers.FinalizeAll()
+    w.FinalizeExternalBuffers()
     w.env.SetWasmHooks(none)
     w.env.tier = none
     agent_budget.Close(mut *w.env.s.agent_cx, mut *w.env.code)
@@ -650,7 +727,7 @@ RunSpawnedAgentBody(
 
     // 04 17 step 9 + A46: HV1 heap verification in checking mode (`StressVerifyHeap` or `verify_hv1`).
     var hv1_ok := true
-    if w.HeapLost() {
+    if w.HeapLost() && !w.env.s.chunks.OomTriggered() {
         hv1_ok = false
     } else if opts.verify_hv1 || (sup.checks.stress & halo.StressVerifyHeap) != 0 {
         hv1_ok = VerifySpawnedAgentHv1(&w, agent_a, sup.pub_pool)
@@ -712,7 +789,7 @@ RunSpawnedAgentInner(
     agent_scope: &Scope,
     blk_pipe: &agents.BlockingPipe,
 ): SpawnedAgentRunOut {
-    SupervisorSpawnReq(req_id: _, opts, arg, body, eval_off, eval_len, use_eval, bridge_slot, eval_mode) := req
+    SupervisorSpawnReq(req_id: _, opts, arg, body, eval_off, eval_len, use_eval, bridge_slot, eval_mode, snap_id) := req
     var blk := trusted.AgentBlock.New(claim)
     defer {
         _ = blk.Free()
@@ -818,6 +895,7 @@ RunSpawnedAgentInner(
         use_eval,
         bridge_slot,
         eval_mode,
+        snap_id,
         svc_pipe,
         blk_pipe,
         mut pending_in,
@@ -838,12 +916,12 @@ RunSpawnedAgentInner(
     }
     var term_pay: [1]u8 = [agents.CallReplyTerminated]
     for ic in pending_in.Items() {
-        SendReplyToCaller(sup, id, agents.NewAgentId(ic.caller_cluster, ic.caller_slot, ic.caller_sig), ic.call_id, term_pay[..])
+        SendReplyToCaller(sup, id, agents.NewAgentId(ic.caller_cluster, ic.caller_slot, ic.caller_sig), ic.call_id, &term_pay)
     }
     // 04 17 step 4: remove every entry this agent has in `WaiterTable` and `ParkingTable` (`L3-46`, `A41`, `L6-12`).
     _ = sup.waiters.RemoveAgentEntries(id.signifier, mut bucket_list)
     _ = sup.parking.RemoveAgentEntries(id.signifier, mut park_bucket_list)
-    // 04 17 step 5: release every held `Atomics.Mutex` to its next waiter (`L-133`, `AES Q16`).
+    // 04 17 step 5: release every held `Atomics.Mutex` to its next waiter.
     released_locks := agents.ReleaseHeldMutexesOnTeardown(
         sup.parking,
         sup.cage_val,
@@ -894,7 +972,7 @@ SignalBridgePipeClose(sup: &ClusterSupervisorShared, req: &SupervisorSpawnReq) {
     }
 }
 
-// Runs one spawned agent inside `agents_scope` (child of `Engine.RootScope()`, `L-109`),
+// Runs one spawned agent inside `agents_scope` (child of `Engine.RootScope()`),
 // matching `Cluster.Enter` initialization and running `04-agents.md 17` teardown (`A4`, `A41`, `A46`).
 RunSpawnedAgent(io: Io, sup: &ClusterSupervisorShared, claim: trusted.SpawnClaim, req: SupervisorSpawnReq, ts_base: u64) {
     id := sup.reg.IdOf(&claim)

@@ -29,7 +29,7 @@ const NWithResolvers: u32 = 6
 
 /// `Promise(f)` called, not constructed: 27.5.3.1 step 1's TypeError.
 CallBody(env: mut runtime.Env, ck: mut string.Checks) {
-    ck.That(Threw(&*env, CallNative(env, NCtor, word.Undefined, [word.Undefined][..])))
+    ck.That(Threw(&*env, CallNative(env, NCtor, word.Undefined, &[word.Undefined])))
 }
 
 test "L3-38 Promise without new throws a TypeError (27.5.3.1 step 1)" (sys: &System) {
@@ -40,13 +40,13 @@ test "L3-38 Promise without new throws a TypeError (27.5.3.1 step 1)" (sys: &Sys
 /// no constructor: each step 2's TypeError (27.5.5.4, 27.5.5.3, 27.5.4.7, 27.5.4.8; 27.5.1.5 step 1 for reject and
 /// withResolvers).
 ThisBody(env: mut runtime.Env, ck: mut string.Checks) {
-    ck.That(Threw(&*env, CallNative(env, NThen, word.BoxInt32(1), [word.Undefined, word.Undefined][..])))
-    ck.That(Threw(&*env, CallNative(env, NThen, word.Undefined, [word.Undefined, word.Undefined][..])))
-    ck.That(Threw(&*env, CallNative(env, NFinally, word.BoxInt32(2), [word.Undefined][..])))
-    ck.That(Threw(&*env, CallNative(env, NResolve, word.Undefined, [word.BoxInt32(3)][..])))
-    ck.That(Threw(&*env, CallNative(env, NTry, word.True, [word.Undefined][..])))
-    ck.That(Threw(&*env, CallNative(env, NReject, word.Undefined, [word.BoxInt32(4)][..])))
-    ck.That(Threw(&*env, CallNative(env, NWithResolvers, word.Null, NoArgs[..])))
+    ck.That(Threw(&*env, CallNative(env, NThen, word.BoxInt32(1), &[word.Undefined, word.Undefined])))
+    ck.That(Threw(&*env, CallNative(env, NThen, word.Undefined, &[word.Undefined, word.Undefined])))
+    ck.That(Threw(&*env, CallNative(env, NFinally, word.BoxInt32(2), &[word.Undefined])))
+    ck.That(Threw(&*env, CallNative(env, NResolve, word.Undefined, &[word.BoxInt32(3)])))
+    ck.That(Threw(&*env, CallNative(env, NTry, word.True, &[word.Undefined])))
+    ck.That(Threw(&*env, CallNative(env, NReject, word.Undefined, &[word.BoxInt32(4)])))
+    ck.That(Threw(&*env, CallNative(env, NWithResolvers, word.Null, &NoArgs)))
 }
 
 const NoArgs: [0]word.Value = []
@@ -106,7 +106,7 @@ CombNextFn(env: mut runtime.Env, fp: u64): word.Value {
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else {
         return word.Exc
     }
     t.Store(mut *env.vs, 2, word.EncodeObjectUnchecked(o.idx))
@@ -170,7 +170,7 @@ CombRetFn(env: mut runtime.Env, fp: u64): word.Value {
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else {
         return word.Exc
     }
     return word.EncodeObjectUnchecked(o.idx)
@@ -206,7 +206,7 @@ CombBuiltin(env: mut runtime.Env, i: u32, ctor: bool): word.Value {
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    f := closure.NewFunction(mut h, sid, &rec, env.natives.Index(i), word.Undefined, closure.NoSlots[..]) else {
+    f := closure.NewFunction(mut h, sid, &rec, env.natives.Index(i), word.Undefined, &closure.NoSlots) else {
         return word.Undefined
     }
     return word.EncodeObjectUnchecked(f)
@@ -218,7 +218,7 @@ MakePlainObj(env: mut runtime.Env, proto_id: realm.IntrinsicId): word.Value {
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else {
         return word.Undefined
     }
     return word.EncodeObjectUnchecked(o.idx)
@@ -251,7 +251,7 @@ RunWithCombEnv(env: mut runtime.Env, ck: mut string.Checks, body: fn(mut runtime
         return
     }
     fns := CombNatives
-    natives := runtime.RegisterNatives(mut *env.code, fns[..]) else {
+    natives := runtime.RegisterNatives(mut *env.code, &fns) else {
         ck.That(false)
         return
     }
@@ -307,7 +307,7 @@ SetupCombEnv(env: mut runtime.Env): bool {
     }
     rec_op := env.ss.GetShape(sid_op)
     var h := runtime.HeapOf(mut *env.s)
-    o_op := closure.NewObjectCell(mut h, sid_op, &rec_op, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    o_op := closure.NewObjectCell(mut h, sid_op, &rec_op, elements.KindPackedInt32, &closure.NoSlots) else {
         return false
     }
     if !env.realm.SetIntrinsic(realm.IntrinsicId.ObjectProto, word.EncodeObjectUnchecked(o_op.idx)) {
@@ -426,12 +426,12 @@ MakeIterable(env: mut runtime.Env, items: []word.Value, next_throws: bool, retur
 
 ResolvedPromise(env: mut runtime.Env, val: word.Value): word.Value {
     ctor := env.realm.GetIntrinsic(realm.IntrinsicId.Promise)
-    return CallNative(env, CombResolve, ctor, [val][..])
+    return CallNative(env, CombResolve, ctor, &[val])
 }
 
 RejectedPromise(env: mut runtime.Env, reason: word.Value): word.Value {
     ctor := env.realm.GetIntrinsic(realm.IntrinsicId.Promise)
-    return CallNative(env, CombReject, ctor, [reason][..])
+    return CallNative(env, CombReject, ctor, &[reason])
 }
 
 CombinatorsSuccessBody(env: mut runtime.Env, ck: mut string.Checks) {
@@ -449,7 +449,7 @@ CombinatorsSuccessBody(env: mut runtime.Env, ck: mut string.Checks) {
         return
     }
     t.Store(mut *env.vs, 1, empty_it.iterable)
-    p_all0 := CallNative(env, CombAll, t.Load(&*env.vs, 0), [t.Load(&*env.vs, 1)][..])
+    p_all0 := CallNative(env, CombAll, t.Load(&*env.vs, 0), &[t.Load(&*env.vs, 1)])
     ck.That(runtime.PromiseStateOf(env, word.RefIndex(p_all0)) == runtime.PromiseFulfilled)
     ck.That(HeapLen(env, runtime.PromiseResultOf(env, word.RefIndex(p_all0))) == 0)
 
@@ -458,7 +458,7 @@ CombinatorsSuccessBody(env: mut runtime.Env, ck: mut string.Checks) {
         return
     }
     t.Store(mut *env.vs, 1, empty_it2.iterable)
-    p_as0 := CallNative(env, CombAllSettled, t.Load(&*env.vs, 0), [t.Load(&*env.vs, 1)][..])
+    p_as0 := CallNative(env, CombAllSettled, t.Load(&*env.vs, 0), &[t.Load(&*env.vs, 1)])
     ck.That(runtime.PromiseStateOf(env, word.RefIndex(p_as0)) == runtime.PromiseFulfilled)
     ck.That(HeapLen(env, runtime.PromiseResultOf(env, word.RefIndex(p_as0))) == 0)
 
@@ -467,7 +467,7 @@ CombinatorsSuccessBody(env: mut runtime.Env, ck: mut string.Checks) {
         return
     }
     t.Store(mut *env.vs, 1, empty_it3.iterable)
-    p_any0 := CallNative(env, CombAny, t.Load(&*env.vs, 0), [t.Load(&*env.vs, 1)][..])
+    p_any0 := CallNative(env, CombAny, t.Load(&*env.vs, 0), &[t.Load(&*env.vs, 1)])
     ck.That(runtime.PromiseStateOf(env, word.RefIndex(p_any0)) == runtime.PromiseRejected)
     a_errors := env.s.InternBytes(env.atoms, "errors".AsBytes()) else {
         ck.That(false)
@@ -481,18 +481,18 @@ CombinatorsSuccessBody(env: mut runtime.Env, ck: mut string.Checks) {
         return
     }
     t.Store(mut *env.vs, 1, empty_it4.iterable)
-    p_race0 := CallNative(env, CombRace, t.Load(&*env.vs, 0), [t.Load(&*env.vs, 1)][..])
+    p_race0 := CallNative(env, CombRace, t.Load(&*env.vs, 0), &[t.Load(&*env.vs, 1)])
     ck.That(runtime.PromiseStateOf(env, word.RefIndex(p_race0)) == runtime.PromisePending)
 
     // 2. Promise.all([10, Promise.resolve(20), 30]) -> [10, 20, 30]
     t.Store(mut *env.vs, 2, ResolvedPromise(env, word.BoxInt32(20)))
     all_items := [word.BoxInt32(10), t.Load(&*env.vs, 2), word.BoxInt32(30)]
-    all_it := MakeIterable(env, all_items[..], false, false) else {
+    all_it := MakeIterable(env, &all_items, false, false) else {
         ck.That(false)
         return
     }
     t.Store(mut *env.vs, 1, all_it.iterable)
-    p_all := CallNative(env, CombAll, t.Load(&*env.vs, 0), [t.Load(&*env.vs, 1)][..])
+    p_all := CallNative(env, CombAll, t.Load(&*env.vs, 0), &[t.Load(&*env.vs, 1)])
     t.Store(mut *env.vs, 3, p_all)
     runtime.DrainJobs(env) else {
         ck.That(false)
@@ -508,12 +508,12 @@ CombinatorsSuccessBody(env: mut runtime.Env, ck: mut string.Checks) {
     // 3. Promise.all rejects on first rejected promise
     t.Store(mut *env.vs, 2, RejectedPromise(env, word.BoxInt32(99)))
     all_rej_items := [word.BoxInt32(1), t.Load(&*env.vs, 2), word.BoxInt32(3)]
-    all_rej_it := MakeIterable(env, all_rej_items[..], false, false) else {
+    all_rej_it := MakeIterable(env, &all_rej_items, false, false) else {
         ck.That(false)
         return
     }
     t.Store(mut *env.vs, 1, all_rej_it.iterable)
-    p_all_r := CallNative(env, CombAll, t.Load(&*env.vs, 0), [t.Load(&*env.vs, 1)][..])
+    p_all_r := CallNative(env, CombAll, t.Load(&*env.vs, 0), &[t.Load(&*env.vs, 1)])
     t.Store(mut *env.vs, 3, p_all_r)
     runtime.DrainJobs(env) else {
         ck.That(false)
@@ -525,12 +525,12 @@ CombinatorsSuccessBody(env: mut runtime.Env, ck: mut string.Checks) {
     // 4. Promise.allSettled([1, Promise.reject(2)])
     t.Store(mut *env.vs, 2, RejectedPromise(env, word.BoxInt32(2)))
     as_items := [word.BoxInt32(1), t.Load(&*env.vs, 2)]
-    as_it := MakeIterable(env, as_items[..], false, false) else {
+    as_it := MakeIterable(env, &as_items, false, false) else {
         ck.That(false)
         return
     }
     t.Store(mut *env.vs, 1, as_it.iterable)
-    p_as := CallNative(env, CombAllSettled, t.Load(&*env.vs, 0), [t.Load(&*env.vs, 1)][..])
+    p_as := CallNative(env, CombAllSettled, t.Load(&*env.vs, 0), &[t.Load(&*env.vs, 1)])
     t.Store(mut *env.vs, 3, p_as)
     runtime.DrainJobs(env) else {
         ck.That(false)
@@ -555,12 +555,12 @@ CombinatorsSuccessBody(env: mut runtime.Env, ck: mut string.Checks) {
     t.Store(mut *env.vs, 2, RejectedPromise(env, word.BoxInt32(11)))
     t.Store(mut *env.vs, 4, ResolvedPromise(env, word.BoxInt32(22)))
     any_ok_items := [t.Load(&*env.vs, 2), t.Load(&*env.vs, 4)]
-    any_ok_it := MakeIterable(env, any_ok_items[..], false, false) else {
+    any_ok_it := MakeIterable(env, &any_ok_items, false, false) else {
         ck.That(false)
         return
     }
     t.Store(mut *env.vs, 1, any_ok_it.iterable)
-    p_any_ok := CallNative(env, CombAny, t.Load(&*env.vs, 0), [t.Load(&*env.vs, 1)][..])
+    p_any_ok := CallNative(env, CombAny, t.Load(&*env.vs, 0), &[t.Load(&*env.vs, 1)])
     t.Store(mut *env.vs, 3, p_any_ok)
     runtime.DrainJobs(env) else {
         ck.That(false)
@@ -572,12 +572,12 @@ CombinatorsSuccessBody(env: mut runtime.Env, ck: mut string.Checks) {
     t.Store(mut *env.vs, 2, RejectedPromise(env, word.BoxInt32(31)))
     t.Store(mut *env.vs, 4, RejectedPromise(env, word.BoxInt32(32)))
     any_rej_items := [t.Load(&*env.vs, 2), t.Load(&*env.vs, 4)]
-    any_rej_it := MakeIterable(env, any_rej_items[..], false, false) else {
+    any_rej_it := MakeIterable(env, &any_rej_items, false, false) else {
         ck.That(false)
         return
     }
     t.Store(mut *env.vs, 1, any_rej_it.iterable)
-    p_any_r := CallNative(env, CombAny, t.Load(&*env.vs, 0), [t.Load(&*env.vs, 1)][..])
+    p_any_r := CallNative(env, CombAny, t.Load(&*env.vs, 0), &[t.Load(&*env.vs, 1)])
     t.Store(mut *env.vs, 3, p_any_r)
     runtime.DrainJobs(env) else {
         ck.That(false)
@@ -592,12 +592,12 @@ CombinatorsSuccessBody(env: mut runtime.Env, ck: mut string.Checks) {
     t.Store(mut *env.vs, 2, ResolvedPromise(env, word.BoxInt32(77)))
     t.Store(mut *env.vs, 4, RejectedPromise(env, word.BoxInt32(88)))
     race_items := [t.Load(&*env.vs, 2), t.Load(&*env.vs, 4)]
-    race_it := MakeIterable(env, race_items[..], false, false) else {
+    race_it := MakeIterable(env, &race_items, false, false) else {
         ck.That(false)
         return
     }
     t.Store(mut *env.vs, 1, race_it.iterable)
-    p_race := CallNative(env, CombRace, t.Load(&*env.vs, 0), [t.Load(&*env.vs, 1)][..])
+    p_race := CallNative(env, CombRace, t.Load(&*env.vs, 0), &[t.Load(&*env.vs, 1)])
     t.Store(mut *env.vs, 3, p_race)
     runtime.DrainJobs(env) else {
         ck.That(false)
@@ -625,17 +625,17 @@ CombinatorsAbruptBody(env: mut runtime.Env, ck: mut string.Checks) {
     t.Store(mut *env.vs, 0, ctor)
 
     // 1. Non-iterable rejects returned promise (does not throw synchronously)
-    p_non_it := CallNative(env, CombAll, t.Load(&*env.vs, 0), [word.BoxInt32(123)][..])
+    p_non_it := CallNative(env, CombAll, t.Load(&*env.vs, 0), &[word.BoxInt32(123)])
     ck.That(word.IsObject(p_non_it) && runtime.PromiseStateOf(env, word.RefIndex(p_non_it)) == runtime.PromiseRejected)
 
     // 2. Iterator .next() throwing rejects without calling .return()
-    it_nt := MakeIterable(env, [word.BoxInt32(1)][..], true, false) else {
+    it_nt := MakeIterable(env, &[word.BoxInt32(1)], true, false) else {
         ck.That(false)
         return
     }
     t.Store(mut *env.vs, 1, it_nt.iterable)
     t.Store(mut *env.vs, 2, it_nt.iter)
-    p_nt := CallNative(env, CombAll, t.Load(&*env.vs, 0), [t.Load(&*env.vs, 1)][..])
+    p_nt := CallNative(env, CombAll, t.Load(&*env.vs, 0), &[t.Load(&*env.vs, 1)])
     ck.That(word.IsObject(p_nt) && runtime.PromiseStateOf(env, word.RefIndex(p_nt)) == runtime.PromiseRejected)
     a_closed := env.s.InternBytes(env.atoms, "closed".AsBytes()) else {
         ck.That(false)
@@ -649,13 +649,13 @@ CombinatorsAbruptBody(env: mut runtime.Env, ck: mut string.Checks) {
         return
     }
     _ = runtime.GenericDefineNamed(env, t.Load(&*env.vs, 0), a_res, CombBuiltin(env, CombThrowResolve, false))
-    it_rt := MakeIterable(env, [word.BoxInt32(5)][..], false, true) else {
+    it_rt := MakeIterable(env, &[word.BoxInt32(5)], false, true) else {
         ck.That(false)
         return
     }
     t.Store(mut *env.vs, 1, it_rt.iterable)
     t.Store(mut *env.vs, 2, it_rt.iter)
-    p_rt := CallNative(env, CombRace, t.Load(&*env.vs, 0), [t.Load(&*env.vs, 1)][..])
+    p_rt := CallNative(env, CombRace, t.Load(&*env.vs, 0), &[t.Load(&*env.vs, 1)])
     ck.That(word.IsObject(p_rt) && runtime.PromiseStateOf(env, word.RefIndex(p_rt)) == runtime.PromiseRejected)
     ck.That(runtime.GenericGetNamed(env, t.Load(&*env.vs, 2), a_closed) == word.True)
     // Verify original TypeError from CombThrowResolve was preserved (prototype is TypeErrorProto, not RangeErrorProto!)
@@ -767,13 +767,13 @@ CombAllKeyedProxyErrorsBody(env: mut runtime.Env, ck: mut string.Checks) {
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    po := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    po := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else {
         ck.That(false)
         return
     }
     _ = h.InitValue(po.idx, po.size, 16, ctor)
     _ = h.InitValue(po.idx, po.size, 24, ctor)
-    t := runtime.ReserveTopWith(env, [ctor, word.EncodeObjectUnchecked(po.idx)][..]) else {
+    t := runtime.ReserveTopWith(env, &[ctor, word.EncodeObjectUnchecked(po.idx)]) else {
         ck.That(false)
         return
     }
@@ -795,7 +795,7 @@ CombAllKeyedProxyErrorsBody(env: mut runtime.Env, ck: mut string.Checks) {
         call: KeyedStubCall,
         construct: KeyedStubCtor,
     ))
-    p_ok_err := CallNative(env, CombAllKeyed, t.Load(&*env.vs, 0), [t.Load(&*env.vs, 1)][..])
+    p_ok_err := CallNative(env, CombAllKeyed, t.Load(&*env.vs, 0), &[t.Load(&*env.vs, 1)])
     ck.That(word.IsObject(p_ok_err) && runtime.PromiseStateOf(env, word.RefIndex(p_ok_err)) == runtime.PromiseRejected)
     r1 := runtime.PromiseResultOf(env, word.RefIndex(p_ok_err))
     ck.That(word.IsObject(r1) && runtime.GetPrototypeOf(env, word.RefIndex(r1)) == env.realm.GetIntrinsic(realm.IntrinsicId.TypeErrorProto))
@@ -806,7 +806,7 @@ CombAllKeyedProxyErrorsBody(env: mut runtime.Env, ck: mut string.Checks) {
         hooks.own_property_keys = KeyedProxyOwnKeysList
         env.proxy = some(hooks)
     }
-    p_gop_err := CallNative(env, CombAllKeyed, t.Load(&*env.vs, 0), [t.Load(&*env.vs, 1)][..])
+    p_gop_err := CallNative(env, CombAllKeyed, t.Load(&*env.vs, 0), &[t.Load(&*env.vs, 1)])
     ck.That(word.IsObject(p_gop_err) && runtime.PromiseStateOf(env, word.RefIndex(p_gop_err)) == runtime.PromiseRejected)
     r2 := runtime.PromiseResultOf(env, word.RefIndex(p_gop_err))
     ck.That(word.IsObject(r2) && runtime.GetPrototypeOf(env, word.RefIndex(r2)) == env.realm.GetIntrinsic(realm.IntrinsicId.TypeErrorProto))
@@ -817,7 +817,7 @@ CombAllKeyedProxyErrorsBody(env: mut runtime.Env, ck: mut string.Checks) {
         hooks.get_own_property = KeyedProxyGetOwnTerm
         env.proxy = some(hooks)
     }
-    ck.That(CallNative(env, CombAllKeyed, t.Load(&*env.vs, 0), [t.Load(&*env.vs, 1)][..]) == word.Term)
+    ck.That(CallNative(env, CombAllKeyed, t.Load(&*env.vs, 0), &[t.Load(&*env.vs, 1)]) == word.Term)
 }
 
 RunCombAllKeyedProxyErrors(env: mut runtime.Env, ck: mut string.Checks) {

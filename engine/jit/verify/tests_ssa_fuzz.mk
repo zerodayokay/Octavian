@@ -59,7 +59,7 @@ SsaFuzzGraph(g: mut helios_ir.Graph, r: mut SsaRand): layout.CompileError!void {
         if r.Next(3) == 0 {
             vals := [SsaAnyNode(&*g, r), SsaAnyNode(&*g, r), SsaAnyNode(&*g, r), SsaAnyNode(&*g, r), SsaAnyNode(&*g, r)]
             parent := if g.FrameStateCount() > 0 && r.Next(2) == 0 { Trunc[u32](r.Next(g.FrameStateCount())) } else { helios_ir.NoFrameState }
-            fs := try g.InternFrameState(0, Trunc[u32](r.Next(9)), parent, Trunc[u32](r.Next(3)), vals[..])
+            fs := try g.InternFrameState(0, Trunc[u32](r.Next(9)), parent, Trunc[u32](r.Next(3)), &vals)
             try g.SetFrameState(n, fs)
         }
         if r.Next(4) == 0 {
@@ -74,7 +74,7 @@ SsaFuzzGraph(g: mut helios_ir.Graph, r: mut SsaRand): layout.CompileError!void {
             0 { _ = try g.SetJump(b, t) }
             1 { _ = try g.SetBranch(b, SsaAnyNode(&*g, r), t, u) }
             2 { _ = try g.SetReturn(b, SsaAnyNode(&*g, r)) }
-            3 { _ = try g.SetSwitch(b, SsaAnyNode(&*g, r), [u32(1)][..], [t][..], u) }
+            3 { _ = try g.SetSwitch(b, SsaAnyNode(&*g, r), &[u32(1)], &[t], u) }
             4 { _ = try g.SetReturnSentinel(b, helios_ir.SentinelExc) }
             _ {}
         }

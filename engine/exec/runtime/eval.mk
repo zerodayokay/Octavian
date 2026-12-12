@@ -83,7 +83,7 @@ InstantiateSloppyEvalVars(env: mut Env, unit: &prism.ParseUnit, map: &lumen.Atom
         }
     }
     if word.IsObject(target_tbl) {
-        t := ReserveTopWith(env, [target_tbl][..]) else {
+        t := ReserveTopWith(env, &[target_tbl]) else {
             return word.Exc
         }
         defer Release(env, t)
@@ -121,7 +121,7 @@ InstantiateSloppyEvalVars(env: mut Env, unit: &prism.ParseUnit, map: &lumen.Atom
     if word.IsSentinel(g_obj) {
         return g_obj
     }
-    gt := ReserveTopWith(env, [g_obj][..]) else {
+    gt := ReserveTopWith(env, &[g_obj]) else {
         return word.Exc
     }
     defer Release(env, gt)
@@ -166,7 +166,7 @@ RunEvalFrame(env: mut Env, fn_index: u32, eval_this: word.Value, eval_dynenv: wo
     ray := env.ray else {
         return InternalIn(env)
     }
-    t := ReserveTopWith(env, [eval_this, eval_dynenv][..]) else {
+    t := ReserveTopWith(env, &[eval_this, eval_dynenv]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -216,12 +216,12 @@ export PerformEvalIn(
     if !word.IsString(x) {
         return x
     }
-    t := ReserveTopWith(env, [x, caller_dynenv, caller_this][..]) else {
+    t := ReserveTopWith(env, &[x, caller_dynenv, caller_this]) else {
         return word.Exc
     }
     defer Release(env, t)
     // 5. Perform ? HostEnsureCanCompileStrings(evalRealm, « », x, direct).
-    allowed := HostEnsureCanCompileStrings(env, NoArgs[..], t.Load(&*env.vs, 0), direct)
+    allowed := HostEnsureCanCompileStrings(env, &NoArgs, t.Load(&*env.vs, 0), direct)
     if word.IsSentinel(allowed) {
         return allowed
     }
@@ -335,7 +335,7 @@ CallEvalAt(env: mut Env, fp: u64, pc: u32, x: &Exited, is_spread: bool): Resume 
         _ = args.Done()
     }
     init_ev := [In(&*env, fp, x, 1), In(&*env, fp, x, 2)]
-    t := ReserveTopWith(env, init_ev[..]) else {
+    t := ReserveTopWith(env, &init_ev) else {
         return Resume(fp: fp, pc: pc, raise: word.Exc)
     }
     defer Release(env, t)
@@ -436,7 +436,7 @@ CreateDynamicFunctionWithKind(env: mut Env, constructor: word.Value, new_target:
     }
     t.Store(mut *env.vs, 1, b)
     // 10. HostEnsureCanCompileStrings.
-    allowed := HostEnsureCanCompileStrings(env, NoArgs[..], t.Load(&*env.vs, 1), false)
+    allowed := HostEnsureCanCompileStrings(env, &NoArgs, t.Load(&*env.vs, 1), false)
     if word.IsSentinel(allowed) {
         return allowed
     }
@@ -568,7 +568,7 @@ FunctionSourceIn(env: mut Env, t: &Temps, n: u64): word.Value {
         return b
     }
     t.Store(mut *env.vs, FnSrcBody, b)
-    allowed := HostEnsureCanCompileStrings(env, NoArgs[..], b, false)
+    allowed := HostEnsureCanCompileStrings(env, &NoArgs, b, false)
     if word.IsSentinel(allowed) {
         return allowed
     }

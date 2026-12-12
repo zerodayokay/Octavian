@@ -367,6 +367,7 @@ HandleTest262SvcRequest(
             use_eval: false,
             bridge_slot: bslot,
             eval_mode: SpawnModeTest262Worker,
+            snap_id: 0,
         )
         child_id := sup.mb.SendSpawnAndWait(io, sreq) else {
             var g_rb := grp.state.Lock()
@@ -742,7 +743,7 @@ SvcTransactTest262(
 
 HostTest262AgentStart(env: mut runtime.Env, fp: u64): word.Value {
     arg0 := runtime.Arg(&*env, fp, 0)
-    t := runtime.ReserveTopWith(env, [arg0][..]) else {
+    t := runtime.ReserveTopWith(env, &[arg0]) else {
         return runtime.InternalIn(env)
     }
     defer runtime.Release(env, t)
@@ -778,7 +779,7 @@ HostTest262AgentBroadcast(env: mut runtime.Env, fp: u64): word.Value {
     if !buffer.IsSharedArrayBufferObj(&*env, sab_v) {
         return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "$262.agent.broadcast expects a SharedArrayBuffer")
     }
-    t := runtime.ReserveTopWith(env, [sab_v, extra_v][..]) else {
+    t := runtime.ReserveTopWith(env, &[sab_v, extra_v]) else {
         return runtime.InternalIn(env)
     }
     defer runtime.Release(env, t)
@@ -808,7 +809,7 @@ HostTest262AgentBroadcast(env: mut runtime.Env, fp: u64): word.Value {
     var sc := env.scratch.Sub() else { return runtime.InternalIn(env) }
     defer sc.Free()
     var no_b: [0]u8 = []
-    rep := SvcTransactTest262(env, &sc, runtime.SvcOpTest262Broadcast, store_idx.raw, store_gen, u64(vk), vb, no_b[..])
+    rep := SvcTransactTest262(env, &sc, runtime.SvcOpTest262Broadcast, store_idx.raw, store_gen, u64(vk), vb, &no_b)
     if !rep.ok && runtime.TermPending(&*env) {
         return word.Term
     }
@@ -820,7 +821,7 @@ HostTest262AgentReceiveBroadcast(env: mut runtime.Env, fp: u64): word.Value {
     if !word.IsObject(cb) {
         return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "$262.agent.receiveBroadcast expects a function")
     }
-    t := runtime.ReserveTopWith(env, [cb, word.Undefined, word.Undefined, word.Undefined][..]) else {
+    t := runtime.ReserveTopWith(env, &[cb, word.Undefined, word.Undefined, word.Undefined]) else {
         return runtime.InternalIn(env)
     }
     defer runtime.Release(env, t)
@@ -830,7 +831,7 @@ HostTest262AgentReceiveBroadcast(env: mut runtime.Env, fp: u64): word.Value {
     var sc := env.scratch.Sub() else { return runtime.InternalIn(env) }
     defer sc.Free()
     var no_b: [0]u8 = []
-    rep := SvcTransactTest262(env, &sc, runtime.SvcOpTest262RecvBroadcast, 0, 0, 0, 0, no_b[..])
+    rep := SvcTransactTest262(env, &sc, runtime.SvcOpTest262RecvBroadcast, 0, 0, 0, 0, &no_b)
     if !rep.ok || rep.status != runtime.SvcStatusOk {
         if runtime.TermPending(&*env) {
             return word.Term
@@ -863,7 +864,7 @@ HostTest262AgentReceiveBroadcast(env: mut runtime.Env, fp: u64): word.Value {
     }
     t.Store(mut *env.vs, 3, val_w)
     var args: [2]word.Value = [t.Load(&*env.vs, 1), t.Load(&*env.vs, 3)]
-    res := runtime.Call(env, t.Load(&*env.vs, 0), word.Undefined, args[..])
+    res := runtime.Call(env, t.Load(&*env.vs, 0), word.Undefined, &args)
     if word.IsSentinel(res) {
         return res
     }
@@ -872,7 +873,7 @@ HostTest262AgentReceiveBroadcast(env: mut runtime.Env, fp: u64): word.Value {
 
 HostTest262AgentReport(env: mut runtime.Env, fp: u64): word.Value {
     arg0 := runtime.Arg(&*env, fp, 0)
-    t := runtime.ReserveTopWith(env, [arg0][..]) else {
+    t := runtime.ReserveTopWith(env, &[arg0]) else {
         return runtime.InternalIn(env)
     }
     defer runtime.Release(env, t)
@@ -901,7 +902,7 @@ HostTest262AgentGetReport(env: mut runtime.Env, fp: u64): word.Value {
     var sc := env.scratch.Sub() else { return runtime.InternalIn(env) }
     defer sc.Free()
     var no_b: [0]u8 = []
-    rep := SvcTransactTest262(env, &sc, runtime.SvcOpTest262GetReport, 0, 0, 0, 0, no_b[..])
+    rep := SvcTransactTest262(env, &sc, runtime.SvcOpTest262GetReport, 0, 0, 0, 0, &no_b)
     if !rep.ok || !rep.flag {
         return word.Null
     }
@@ -917,7 +918,7 @@ HostTest262AgentLeaving(env: mut runtime.Env, fp: u64): word.Value {
     var sc := env.scratch.Sub() else { return runtime.InternalIn(env) }
     defer sc.Free()
     var no_b: [0]u8 = []
-    _ = SvcTransactTest262(env, &sc, runtime.SvcOpTest262Leaving, 0, 0, 0, 0, no_b[..])
+    _ = SvcTransactTest262(env, &sc, runtime.SvcOpTest262Leaving, 0, 0, 0, 0, &no_b)
     return word.Undefined
 }
 
@@ -946,7 +947,7 @@ HostTest262AgentSleep(env: mut runtime.Env, fp: u64): word.Value {
         var sc := env.scratch.Sub() else { return runtime.InternalIn(env) }
         defer sc.Free()
         var no_b: [0]u8 = []
-        _ = SvcTransactTest262(env, &sc, runtime.SvcOpTest262Sleep, 0, 0, ms, 0, no_b[..])
+        _ = SvcTransactTest262(env, &sc, runtime.SvcOpTest262Sleep, 0, 0, ms, 0, &no_b)
         if runtime.TermPending(&*env) {
             return word.Term
         }

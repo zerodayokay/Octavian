@@ -212,7 +212,7 @@ export SelectClassifier(): ClassifyBlockFn {
     choices: [1]simd.Choice[ClassifyBlockFn] = [
         simd.Choice[ClassifyBlockFn](needs: simd.CpuFeatures.Of("avx2"), f: ClassifyBlock32),
     ]
-    return simd.Dispatch[ClassifyBlockFn](choices[..], ClassifyBlock16)
+    return simd.Dispatch[ClassifyBlockFn](&choices, ClassifyBlock16)
 }
 
 // Scalar reference byte classification (reference oracle).
@@ -417,5 +417,5 @@ export SelectScanner(): ScanNextFn {
     choices: [1]simd.Choice[ScanNextFn] = [
         simd.Choice[ScanNextFn](needs: simd.CpuFeatures.Of("avx2"), f: ScanNext32),
     ]
-    return simd.Dispatch[ScanNextFn](choices[..], ScanNext16)
+    return simd.Dispatch[ScanNextFn](&choices, ScanNext16)
 }

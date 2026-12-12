@@ -239,6 +239,7 @@ export HeliosO1BuildPipeline[L, C, V].NewWithOptions(a: &Arena, g: mut helios_ir
     pipe := try HeliosO1Pipeline.StartWithOptions(a, abi, limits, options)
     var b := Builder.New(a, CompileInput(rec: input.rec, profiles: input.profiles), BuildFrame.Outer())
     b.SetSpectreMask(options.spectre_index_mask)
+    b.SetDataCageMask(options.EffectiveDataCageMask())
     try b.EnterDefault(g)
     inl := InlinePass[L, C, V].New(a, b, inner, callees, cells, InlineLimitsO1(), fn_index, start_pc)
     return HeliosO1BuildPipeline[L, C, V](

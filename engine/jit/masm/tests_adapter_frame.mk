@@ -36,7 +36,7 @@ test "J45 adapter returns its result and assigns depth ownership exactly once" (
     depth := CallAt(CallCx, layout.CxJsDepth)
     for shim in [ShimId.RunRay, ShimId.CallNative] {
         var code := masm_x64.Asm.New(sys.arena)
-        ret := Frame.EmitEntryAdapter(mut code, shim)
+        ret := Frame.EmitEntryAdapter(mut code, shim, ShimAbi.Win64)
         try code.enc.Finish()
         pc := code.enc.LabelOffset(ret).Must()
         Assert(AdpShimReturn(&code, shim).Must() == pc)
@@ -64,7 +64,7 @@ test "J45 adapter prologue slow paths retain alignment and leave uncounted frame
     depth := CallAt(CallCx, layout.CxJsDepth)
     for shim in [ShimId.RunRay, ShimId.CallNative] {
         var code := masm_x64.Asm.New(sys.arena)
-        ret := Frame.EmitEntryAdapter(mut code, shim)
+        ret := Frame.EmitEntryAdapter(mut code, shim, ShimAbi.Win64)
         try code.enc.Finish()
         body := code.enc.LabelOffset(ret).Must()
         for limit in [ShimId.Interrupt, ShimId.StackRangeError, ShimId.DepthRangeError] {
@@ -94,7 +94,7 @@ test "J45 adapter prologue slow paths retain alignment and leave uncounted frame
 test "L-450 EnterRay tracked PCs agree with the emulated stack state for each reachable shim" (sys: &System) {
     var code := masm_x64.Asm.New(sys.arena)
     code.enc.Ret()
-    sites := Frame.EmitEnterRayWithUnwind(mut code)
+    sites := Frame.EmitEnterRayWithUnwind(mut code, ShimAbi.Win64)
     Assert(sites.Resolve(&code).IsNone())
     try code.enc.Finish()
     ray := sites.Resolve(&code).Must()

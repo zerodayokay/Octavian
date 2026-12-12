@@ -47,7 +47,7 @@ test "masm L4-25 Helios fold: LLVM and RIP-relative reconstruction" (sys: &Syste
                     "xor\trax, qword ptr [rip + 0x1a]",
                     "ret",
                 ]
-                Assert(try CallChecked(sys, bytes, 0, end, lines[..]))
+                Assert(try CallChecked(sys, bytes, 0, end, &lines))
             }
         }
     }
@@ -98,7 +98,7 @@ test "masm L4-25 Helios fold: a clear word can first appear in the relocated poo
     var bytes := try sys.arena.Slice[u8](e.Bytes().Len())
     bytes.CopyFrom(e.Bytes())
     reach := masm_x64.Reach(chunk: 0, chunk_len: 4096, far: false)
-    try masm_x64.Relocate(bytes, 0, relocs, [value][..], &reach)
+    try masm_x64.Relocate(bytes, 0, relocs, &[value], &reach)
     Assert(!HasScriptConstant(bytes[..e.CodeLen()], value, Width.W64))
     Assert(HasScriptConstant(bytes[..], value, Width.W64))
     Assert(HasScriptConstant(bytes[..], value, Width.W32))

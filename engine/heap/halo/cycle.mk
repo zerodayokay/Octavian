@@ -6,14 +6,14 @@ import oct_platform.vm
 import std.atomic
 import trusted
 
-// An agent's old-space cycle (02-heap.md OS1, OS2, OS7, OS13, NU6, IM3, IM5, IM6; BR3; , ). The phases
+// An agent's old-space cycle (02-heap.md OS1, OS2, OS7, OS13, NU6, IM3, IM5, IM6; BR3; ). The phases
 // are `CyclePhases` (phases.mk); this file holds the cycle's state and the agent's steps of it:
 //
 // 1. The start pause (`Nursery.StartMarking`): a nursery collection that promotes every survivor (NU6), the next mark
 // epoch, the agent's mark bitmaps, live counts and rescan flags cleared, the roots' old referents marked and
 // pushed, then the phase and `cx.barrier_state` set to marking (CT6.5). From here old cells are placed black (OS7,
 // the allocators' branch on `barrier_state`) and the barrier logs overwritten references (BR1).
-// 2. Marking (`MarkStep`): the attached agent assists at frame-loop safepoints (OS13 rule 1, ) and
+// 2. Marking (`MarkStep`): the attached agent assists at frame-loop safepoints (OS13 rule 1) and
 // drains its SATB buffers there and at the start of every pause that moves cells (BR3).
 // 3. The final pause (`FinishMarking`), when an assist empties the worklist: the SATB buffers and the worklist
 // drained, the `rescan` blocks traced again, all synchronously (OS13 rule 2, retry count 0), then marking off and
@@ -31,7 +31,7 @@ import trusted
 // L2-10's limits row owns the large-object budget.
 
 /// HV2's `marking-always`: old-space marking is kept running, a new cycle starting at the first slow path after the
-/// last one's sweep, so the barrier's SATB branch is on (bit 14 of oct_checking.stress's table, ).
+/// last one's sweep, so the barrier's SATB branch is on (bit 14 of oct_checking.stress's table).
 export const StressMarkingAlways: u32 = 1 << 14
 
 /// OS13 rule 1's assist cap (a target): cells per attached safepoint or per standalone slow path.
@@ -55,7 +55,7 @@ const LargeSweepInlineMaxBlocks: int = 64
 export const OldTriggerMinBytes: u64 = 1 << 20
 
 /// Large-object trigger floor (8 MiB): an old-space cycle starts once private large bytes allocated since the last
-/// final pause exceed both half the surviving private large bytes and this floor (AL6, OS8, ).
+/// final pause exceed both half the surviving private large bytes and this floor (AL6, OS8).
 export const LargeTriggerMinBytes: u64 = 8 * 1024 * 1024
 
 /// OS13 rule 2: the final pause's returns to marking before it waits for the helpers (4, a target).
@@ -85,7 +85,7 @@ export struct MarkStats {
 const NoStats: MarkStats = MarkStats(traced: 0, refused: 0, unsized: 0, rescanned: 0, satb_pushed: 0, freed_blocks: 0, recycled_blocks: 0, decommitted_blocks: 0, freed_large: 0)
 
 /// An agent's old-space cycle state (OS2): the phase words, the epoch of the latest marking, the marker's worklist in
-/// trusted space , the drain's scratch, the blocks left to sweep, the free pool's idle blocks (OS12), and OS1's
+/// trusted space, the drain's scratch, the blocks left to sweep, the free pool's idle blocks (OS12), and OS1's
 /// two numbers.
 export linear view struct OldCycle {
     owner: u32
@@ -511,6 +511,10 @@ ResetMarkState(bt: &trusted.BlockTable, owner: u32) {
     blocks := bt.CommittedLen()
     var b: u32 = 0
     for b < blocks {
+        b = bt.NextOwnBlock(b, blocks)
+        if b >= blocks {
+            break
+        }
         sf := bt.LoadStateFlags(b)
         if IsAgentOld(bt, b, sf.state, owner) {
             _ = bt.ClearMarkBitmap(b)

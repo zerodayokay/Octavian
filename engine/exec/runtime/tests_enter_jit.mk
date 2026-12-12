@@ -45,14 +45,14 @@ RjePreparedCall(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
     args := [word.BoxInt32(12), word.BoxInt32(23), word.BoxInt32(31)]
     for kind in [trusted.CodeKindFnHeliosO1, trusted.CodeKindFnHeliosO2, trusted.CodeKindFnGlint] {
         ck.That(env.code.UpdateFunctionTier(TestRayIndex, kind, RjeFixtureAddr, 0))
-        ck.That(Call(env, f, word.Null, args[..]) == args[0])
+        ck.That(Call(env, f, word.Null, &args) == args[0])
         ck.That(SameTop(env, top) && env.s.agent_cx.lumen_pc == 17)
     }
 
     // This run cannot fit in the reservation. The check must fail before a marker becomes visible.
     env.vs.WriteFrameCell(0, stack.CellCodeRecord, word.Undefined)
     run := ArgRun(fp: 0, first: 0, count: MaxArgs)
-    ck.That(Invoke(env, f, word.Null, word.Undefined, NoArgs[..], run, false) == word.Exc)
+    ck.That(Invoke(env, f, word.Null, word.Undefined, &NoArgs, run, false) == word.Exc)
     pending := env.s.agent_cx.pending
     ck.That(word.IsObject(pending) && GetPrototypeOf(env, word.RefIndex(pending)) ==
         env.realm.GetIntrinsic(realm.IntrinsicId.RangeErrorProto))
@@ -60,7 +60,7 @@ RjePreparedCall(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
     ck.That(env.vs.ReadFrameCell(0, stack.CellCodeRecord) == word.Undefined)
 
     ck.That(env.code.UpdateFunctionTier(TestRayIndex, trusted.CodeKindFnWasm, RjeFixtureAddr, 0))
-    ck.That(Call(env, f, word.Null, args[..]) == word.Exc && IsInternal(env.s.agent_cx.pending))
+    ck.That(Call(env, f, word.Null, &args) == word.Exc && IsInternal(env.s.agent_cx.pending))
     ck.That(SameTop(env, top) && env.vs.ReadFrameCell(0, stack.CellCodeRecord) == word.Undefined)
 }
 

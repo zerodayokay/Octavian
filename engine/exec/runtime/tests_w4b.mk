@@ -160,7 +160,7 @@ W4bForInCacheBody(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
     }
     null_rec := env.ss.GetShape(null_root)
     var h0 := HeapOf(mut *env.s)
-    null_o := closure.NewObjectCell(mut h0, null_root, &null_rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    null_o := closure.NewObjectCell(mut h0, null_root, &null_rec, elements.KindPackedInt32, &closure.NoSlots) else {
         ck.That(false)
         return
     }

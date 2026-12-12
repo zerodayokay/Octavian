@@ -40,7 +40,7 @@ export ReadOwnKeys(env: mut runtime.Env, a: &Arena, obj: u32): ?OwnKeys from a {
         if word.IsSentinel(arr) {
             return none
         }
-        t := runtime.ReserveTopWith(env, [arr][..]) else {
+        t := runtime.ReserveTopWith(env, &[arr]) else {
             return none
         }
         defer runtime.Release(env, t)

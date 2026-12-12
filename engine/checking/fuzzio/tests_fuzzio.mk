@@ -9,17 +9,17 @@ test "fuzzio layer witness, sentinel, and REPRL protocol framing" {
     Assert(ShmSize == 0x200000)
 
     helo := EncodeHelo()
-    Assert(VerifyHelo(helo[..]))
+    Assert(VerifyHelo(&helo))
     Assert(!VerifyHelo(b"HELL"))
     Assert(!VerifyHelo(b"HE"))
 
     cmd := EncodeExecCommand(0x1234_5678_9ABC)
-    Assert(DecodeExecCommand(cmd[..]).Must() == 0x1234_5678_9ABC)
+    Assert(DecodeExecCommand(&cmd).Must() == 0x1234_5678_9ABC)
     Assert(DecodeExecCommand(b"nope").IsNone())
     Assert(DecodeExecCommand(b"noop12345678").IsNone())
 
     st := EncodeStatus(0x1234_0007)
-    Assert(DecodeStatus(st[..]).Must() == 7)
+    Assert(DecodeStatus(&st).Must() == 7)
     Assert(DecodeStatus(b"12").IsNone())
 }
 

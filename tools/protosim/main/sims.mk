@@ -101,7 +101,7 @@ RunReport(sys: &System, args: &Args): int {
     rows := LoadTable(sys, args.root) else { return 2 }
     outcomes := RunModels(sys, args.root, rows.Items()) else { return 2 }
     due := DueProtocols
-    lines := BuildReport(a, due[..], args.milestone, sims.Items(), rows.Items(), outcomes.Items()) else {
+    lines := BuildReport(a, &due, args.milestone, sims.Items(), rows.Items(), outcomes.Items()) else {
         return 2
     }
     pins := ReadPins(sys, args.root)

@@ -744,7 +744,7 @@ export WasmStore.Instantiate(mut self, alloc: &Alloc into self, module_id: u32, 
     if start_idx := m.start_func {
         start_addr := self.rt.instances[Cast[int](inst_id -% 1)].func_addrs[Cast[int](start_idx)]
         var empty_args: [0]WasmVal = []
-        var res := try self.CallFunc(alloc, start_addr, empty_args[..])
+        var res := try self.CallFunc(alloc, start_addr, &empty_args)
         res.Free(alloc)
     }
 

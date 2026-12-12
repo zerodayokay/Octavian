@@ -197,7 +197,7 @@ NewFirstHeliosDeoptInstaller(a: &Alloc): layout.CompileError!CodeInstaller from 
     shims := try BuildFirstHeliosDeoptShimTable()
     var inst := CodeInstaller.NewFresh(a, 1) else err { fail InstSpaceError(err) }
     onerr inst.Release()
-    try inst.SetShims(shims[..])
+    try inst.SetShims(&shims)
     return inst
 }
 
@@ -236,7 +236,7 @@ FirstHeliosDeoptDispatchIn(env: mut runtime.Env, cx_addr: uint, shim: &FirstHeli
 }
 
 FirstHeliosDeoptLiveFrames(code: &trusted.CodeTable, pub: &FirstHeliosDeoptPublished): ?stack.LiveHeliosFrames from code {
-    roots := stack.StageHeliosDefaultRoots(code, pub.ranges[2], pub.helios_maps[..]) else {
+    roots := stack.StageHeliosDefaultRoots(code, pub.ranges[2], &pub.helios_maps) else {
         return none
     }
     return some(stack.LiveHeliosFrames(
@@ -447,7 +447,7 @@ FirstHeliosDeoptAdmitAndReconstruct(env: mut runtime.Env, run: mut FirstHeliosDe
     defer sc.Free()
     exits := DeoptStageExitRecords(&sc, &sc, &*env.code, &run.installed.published.exit_plan) else { return false }
     empty_spill: [0]u64 = []
-    saved := ExitSavedWords(closure: closure_word, spill: empty_spill[..], save: save[..])
+    saved := ExitSavedWords(closure: closure_word, spill: &empty_spill, save: &save)
     recon := exits.ReconstructExitFrame(desc_index, &saved, ExitFrameForm.ArgsOnly,
         mut *env.s.agent_cx, mut *env.vs) else { return false }
     if recon.fn_index != run.function || recon.resume_pc != run.installed.published.exit_plan.slow_pc {
@@ -596,7 +596,7 @@ export RunFirstHeliosDeoptWitness(env: mut runtime.Env, alloc: &Alloc, index: u3
         return false
     }
     callee_final := FirstGlintCallee(env, atom, index) else { return false }
-    return runtime.Call(env, callee_final, word.Undefined, [word.BoxInt32(DeoptGuardTarget)][..]) == word.BoxInt32(DeoptFoldResult) &&
+    return runtime.Call(env, callee_final, word.Undefined, &[word.BoxInt32(DeoptGuardTarget)]) == word.BoxInt32(DeoptFoldResult) &&
         env.s.agent_cx.pending == word.Undefined && vm.CodeRegionCount() == 0 && !halo.Flagged(&*env.s.agent_cx)
 }
 
@@ -691,7 +691,7 @@ FirstHeliosDeoptInstallAndRun(env: mut runtime.Env, alloc: &Alloc, index: u32, a
 
     // Call #1: UNVALIDATED -> Validate -> guard-pass (17 -> 36).
     if callee1 := FirstGlintCallee(env, atom, function) {
-        r1_ok := runtime.Call(env, callee1, word.Undefined, [word.BoxInt32(DeoptGuardTarget)][..]) == word.BoxInt32(DeoptFoldResult)
+        r1_ok := runtime.Call(env, callee1, word.Undefined, &[word.BoxInt32(DeoptGuardTarget)]) == word.BoxInt32(DeoptFoldResult)
         if !FirstGlintWitnessAtBase(&*env) {
             quiescent = false
         } else {
@@ -699,7 +699,7 @@ FirstHeliosDeoptInstallAndRun(env: mut runtime.Env, alloc: &Alloc, index: u32, a
             if FirstHeliosDeoptCheckCall1(&run, &*env, helios_idx, collections_before, r1_ok) {
                 // Call #2: VALID fast path -> guard-pass (17 -> 36, Validate must NOT run again).
                 if callee2 := FirstGlintCallee(env, atom, function) {
-                    r2_ok := runtime.Call(env, callee2, word.Undefined, [word.BoxInt32(DeoptGuardTarget)][..]) == word.BoxInt32(DeoptFoldResult)
+                    r2_ok := runtime.Call(env, callee2, word.Undefined, &[word.BoxInt32(DeoptGuardTarget)]) == word.BoxInt32(DeoptFoldResult)
                     if !FirstGlintWitnessAtBase(&*env) {
                         quiescent = false
                     } else {
@@ -711,7 +711,7 @@ FirstHeliosDeoptInstallAndRun(env: mut runtime.Env, alloc: &Alloc, index: u32, a
                             if callee3 := FirstGlintCallee(env, atom, function) {
                                 arg_b := env.realm.GetGlobalBinding(deopt_arg_atom)
                                 if arg_b.status == exotic.GlobalReadStatus.Ok && word.IsObject(arg_b.val) {
-                                    r3 := runtime.Call(env, callee3, word.Undefined, [arg_b.val][..])
+                                    r3 := runtime.Call(env, callee3, word.Undefined, &[arg_b.val])
                                     if !FirstGlintWitnessAtBase(&*env) {
                                         quiescent = false
                                     } else {
@@ -722,7 +722,7 @@ FirstHeliosDeoptInstallAndRun(env: mut runtime.Env, alloc: &Alloc, index: u32, a
                                             // relaxed; single active task.
                                             run.phase.Store(DeoptPhaseBroken, atomic.Relaxed)
                                             if callee4 := FirstGlintCallee(env, atom, function) {
-                                                r4_ok := runtime.Call(env, callee4, word.Undefined, [word.BoxInt32(DeoptGuardTarget)][..]) == word.BoxInt32(DeoptFoldResult)
+                                                r4_ok := runtime.Call(env, callee4, word.Undefined, &[word.BoxInt32(DeoptGuardTarget)]) == word.BoxInt32(DeoptFoldResult)
                                                 if !FirstGlintWitnessAtBase(&*env) {
                                                     quiescent = false
                                                 } else {

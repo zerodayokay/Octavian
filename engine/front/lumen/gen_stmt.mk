@@ -211,7 +211,7 @@ FnGen.ArmStmt(mut self, stmt: u32, kind: prism.ScopeKind): GenError!void {
     parent := self.cur_scope
     sid := try self.OpenScope(prism.ScopeOpener(stmt, true), kind, parent)
     var one: [1]u32 = [stmt]
-    save := try self.EnterScope(sid, one[..])
+    save := try self.EnterScope(sid, &one)
     try self.Stmt(stmt)
     try self.CloseScope(parent, save)
 }

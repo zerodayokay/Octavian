@@ -109,11 +109,11 @@ AllocFastObj16(env: mut runtime.Env, vt: &runtime.Temps, vbuf: []word.Value, vba
             } else {
                 vbuf[vb + Cast[int](i)]
             }
-            WriteLeU64(mut pack[..], 8 + Cast[int](i) * 8, w)
+            WriteLeU64(mut pack, 8 + Cast[int](i) * 8, w)
             i = i +% 1
         }
         for i < inline_cap {
-            WriteLeU64(mut pack[..], 8 + Cast[int](i) * 8, word.Undefined)
+            WriteLeU64(mut pack, 8 + Cast[int](i) * 8, word.Undefined)
             i = i +% 1
         }
         body_len := 8 + Cast[int](inline_cap) * 8
@@ -201,11 +201,11 @@ AllocFastObj64(env: mut runtime.Env, vt: &runtime.Temps, vbuf: []word.Value, vba
             } else {
                 vbuf[vb + Cast[int](i)]
             }
-            WriteLeU64(mut pack[..], 8 + Cast[int](i) * 8, w)
+            WriteLeU64(mut pack, 8 + Cast[int](i) * 8, w)
             i = i +% 1
         }
         for i < inline_cap {
-            WriteLeU64(mut pack[..], 8 + Cast[int](i) * 8, word.Undefined)
+            WriteLeU64(mut pack, 8 + Cast[int](i) * 8, word.Undefined)
             i = i +% 1
         }
         body_len := 8 + Cast[int](inline_cap) * 8
@@ -323,7 +323,7 @@ Parser.MaterializeArray(
             } else {
                 self.val_buf[vb + Cast[int](i)]
             }
-            PackLatticeElem(mut pack[..], kind, Cast[int](i), v)
+            PackLatticeElem(mut pack, kind, Cast[int](i), v)
             i = i +% 1
         }
         stride := if kind == elements.KindPackedRef32 || kind == elements.KindPackedInt32 { 4 } else { 8 }
@@ -434,7 +434,7 @@ Parser.MaterializeChunkedArray(
                 elem := ReadLatticeSlotFast(&csr, ckind, ccap, cstart +% j) else {
                     return runtime.InternalIn(env)
                 }
-                PackLatticeElem(mut pack[..], kind, Cast[int](j), elem)
+                PackLatticeElem(mut pack, kind, Cast[int](j), elem)
                 if need_barrier {
                     ref_idx := if kind == elements.KindPackedRef32 {
                         Trunc[u32](elem)
@@ -476,7 +476,7 @@ Parser.MaterializeChunkedArray(
                 } else {
                     self.val_buf[tb + Cast[int](j)]
                 }
-                PackLatticeElem(mut pack[..], kind, Cast[int](j), elem)
+                PackLatticeElem(mut pack, kind, Cast[int](j), elem)
                 if need_barrier {
                     ref_idx := if kind == elements.KindPackedRef32 {
                         Trunc[u32](elem)

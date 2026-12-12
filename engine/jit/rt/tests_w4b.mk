@@ -31,12 +31,12 @@ W4bMakeNativeMethodObj(env: mut runtime.Env, fn_index: u32): word.Value {
     ) else { return word.Undefined }
     rec := env.ss.GetShape(root)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewFunction(mut h, root, &rec, fn_index, word.Undefined, closure.NoSlots[..]) else { return word.Undefined }
+    o := closure.NewFunction(mut h, root, &rec, fn_index, word.Undefined, &closure.NoSlots) else { return word.Undefined }
     return word.EncodeObjectUnchecked(o)
 }
 
 test "W4B: Realm caches RegExp exec/test fn_index and .test()-before-.exec() populates cached_sid cleanly" (sys: &System) {
-    if Target.os != Os.Windows || Target.arch != Arch.X64 {
+    if !IsJsJitSupported() {
         return
     }
     a := sys.arena
@@ -117,7 +117,7 @@ test "W4B: Realm caches RegExp exec/test fn_index and .test()-before-.exec() pop
         regexp.RegExpProtoExec,
         regexp.RegExpProtoTest,
     ]
-    natives := try runtime.RegisterNatives(mut code_tbl, fns[..])
+    natives := try runtime.RegisterNatives(mut code_tbl, &fns)
     var out := List[u8].New(a)
     var jobs := runtime.JobQueue.New(a)
     var rem := halo.TrustedRemembered.New(a)
@@ -146,12 +146,12 @@ test "W4B: Realm caches RegExp exec/test fn_index and .test()-before-.exec() pop
     obj_root := try env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(cell.InstanceOrdinary, realm.ProtoNull, 4, 0, env.realm.Subspace(), 0))
     obj_rec := env.ss.GetShape(obj_root)
     var h0 := runtime.HeapOf(mut *env.s)
-    obj_proto := try closure.NewObjectCell(mut h0, obj_root, &obj_rec, elements.KindPackedInt32, closure.NoSlots[..])
-    arr_proto := try closure.NewObjectCell(mut h0, obj_root, &obj_rec, elements.KindPackedInt32, closure.NoSlots[..])
-    fn_proto := try closure.NewObjectCell(mut h0, obj_root, &obj_rec, elements.KindPackedInt32, closure.NoSlots[..])
-    re_proto := try closure.NewObjectCell(mut h0, obj_root, &obj_rec, elements.KindPackedInt32, closure.NoSlots[..])
-    err_proto := try closure.NewObjectCell(mut h0, obj_root, &obj_rec, elements.KindPackedInt32, closure.NoSlots[..])
-    te_proto := try closure.NewObjectCell(mut h0, obj_root, &obj_rec, elements.KindPackedInt32, closure.NoSlots[..])
+    obj_proto := try closure.NewObjectCell(mut h0, obj_root, &obj_rec, elements.KindPackedInt32, &closure.NoSlots)
+    arr_proto := try closure.NewObjectCell(mut h0, obj_root, &obj_rec, elements.KindPackedInt32, &closure.NoSlots)
+    fn_proto := try closure.NewObjectCell(mut h0, obj_root, &obj_rec, elements.KindPackedInt32, &closure.NoSlots)
+    re_proto := try closure.NewObjectCell(mut h0, obj_root, &obj_rec, elements.KindPackedInt32, &closure.NoSlots)
+    err_proto := try closure.NewObjectCell(mut h0, obj_root, &obj_rec, elements.KindPackedInt32, &closure.NoSlots)
+    te_proto := try closure.NewObjectCell(mut h0, obj_root, &obj_rec, elements.KindPackedInt32, &closure.NoSlots)
     _ = env.realm.SetIntrinsic(realm.IntrinsicId.ObjectProto, word.EncodeObjectUnchecked(obj_proto.idx))
     _ = env.realm.SetIntrinsic(realm.IntrinsicId.ArrayProto, word.EncodeObjectUnchecked(arr_proto.idx))
     _ = env.realm.SetIntrinsic(realm.IntrinsicId.FunctionProto, word.EncodeObjectUnchecked(fn_proto.idx))
@@ -180,13 +180,13 @@ test "W4B: Realm caches RegExp exec/test fn_index and .test()-before-.exec() pop
     subj := env.s.NewFlatTrustedAscii("alpha=123".AsBytes()).Must()
     miss_subj := env.s.NewFlatTrustedAscii("no match here".AsBytes()).Must()
     roots_arr: [5]word.Value = [exec_fn_obj, test_fn_obj, re, word.EncodeStringUnchecked(subj), word.EncodeStringUnchecked(miss_subj)]
-    rt_roots := runtime.ReserveTopWith(mut env, roots_arr[..]).Must()
+    rt_roots := runtime.ReserveTopWith(mut env, &roots_arr).Must()
     defer runtime.Release(mut env, rt_roots)
 
     // Warm via `.test("no match here")` FIRST: populates `MetaValid | MetaHasRxCode` + `RegExpTestFnIndex`
     // while leaving MatchArray `cached_sid == 0`!
     miss_args: [1]word.Value = [rt_roots.Load(&*env.vs, 4)]
-    t_miss := runtime.Call(mut env, rt_roots.Load(&*env.vs, 1), rt_roots.Load(&*env.vs, 2), miss_args[..])
+    t_miss := runtime.Call(mut env, rt_roots.Load(&*env.vs, 1), rt_roots.Load(&*env.vs, 2), &miss_args)
     Assert(t_miss == word.False)
     Assert(env.realm.RegExpTestFnIndex() == natives.Index(2))
 
@@ -199,7 +199,7 @@ test "W4B: Realm caches RegExp exec/test fn_index and .test()-before-.exec() pop
 
     // One fallback `runtime.Call(exec)` populates both `env.realm.RegExpExecFnIndex` and `cached_sid`.
     exec_args: [1]word.Value = [rt_roots.Load(&*env.vs, 3)]
-    m0 := runtime.Call(mut env, rt_roots.Load(&*env.vs, 0), rt_roots.Load(&*env.vs, 2), exec_args[..])
+    m0 := runtime.Call(mut env, rt_roots.Load(&*env.vs, 0), rt_roots.Load(&*env.vs, 2), &exec_args)
     Assert(W3bStrEquals(&env, W3bGetElem(mut env, m0, 1), "alpha"))
     Assert(env.realm.RegExpExecFnIndex() == natives.Index(1))
 

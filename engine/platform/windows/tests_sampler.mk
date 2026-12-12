@@ -78,7 +78,7 @@ test "windows native CurrentThreadIdTeb matches GetCurrentThreadId and sampler g
     Assert(!ResumeSampleThread(0).ok)
     Assert(!CloseSampleThread(0))
     var scratch: [64]u8 = [0; 64]
-    Assert(!SampleSuspendedThread(0, &bounds, mut scratch[..]).ok)
+    Assert(!SampleSuspendedThread(0, &bounds, mut scratch).ok)
 }
 
 test "windows native OpenThread SuspendThread GetThreadContext ResumeThread CloseHandle on foreign thread" {
@@ -145,7 +145,7 @@ test "windows native SampleSuspendedThread copies live stack slice and context o
         h := OpenSampleThread(tid)
         Assert(h.ok && h.handle != 0)
         var stack_buf: [4096]u8 = [0; 4096]
-        snap := SampleSuspendedThread(h.handle, &b, mut stack_buf[..])
+        snap := SampleSuspendedThread(h.handle, &b, mut stack_buf)
         closed := CloseSampleThread(h.handle)
         sh.stop.Store(1, atomic.Release)
 

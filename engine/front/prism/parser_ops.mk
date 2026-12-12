@@ -591,19 +591,23 @@ Parser.ParseImportCallArgs(mut self, pos: u32, phase_flag: u16): ParseResultErro
 Parser.ParseMemberCallSuffixes(mut self, init_base: u32, allow_calls: bool, in_opt_chain: bool): ParseResultError!u32 {
     var base := init_base
     var opt_active := in_opt_chain
+    var vx_cap := EmptyVxCapturedTypeArgs
     for {
         pos := self.CurBody().nodes.Items()[int(base)].pos
         match self.cur.kind {
             .Dot {
+                vx_cap = EmptyVxCapturedTypeArgs
                 try self.FlushSubtreeCoverErrors(base)
                 _ = try self.Advance(LexGoal.Div)
                 base = try self.ParseMemberName(base, 0, pos)
             }
             .LBracket {
+                vx_cap = EmptyVxCapturedTypeArgs
                 try self.FlushSubtreeCoverErrors(base)
                 base = try self.ParseKeyedMember(base, 0, pos)
             }
             .QuestionDot {
+                vx_cap = EmptyVxCapturedTypeArgs
                 if !allow_calls {
                     fail ParseError(kind: ParseErrorKind.InvalidOptionalChain, pos: self.cur.start, phase: ErrorPhase.Syntax)
                 }
@@ -619,26 +623,49 @@ Parser.ParseMemberCallSuffixes(mut self, init_base: u32, allow_calls: bool, in_o
                 }
                 // A callee stays an expression (`{a = 1}()` reports its cover error).
                 try self.FlushSubtreeCoverErrors(base)
-                r := try self.ParseCallSuffix(base, opt_active)
-                if r.is_arrow {
-                    return r.node
+                if vx_cap.kind != VxCallTargetKind.None {
+                    saved_cap := vx_cap
+                    vx_cap = EmptyVxCapturedTypeArgs
+                    r := try self.ApplyVxSchemaCallRewrite(base, opt_active, saved_cap)
+                    base = r.node
+                } else {
+                    r := try self.ParseCallSuffix(base, opt_active)
+                    if r.is_arrow {
+                        return r.node
+                    }
+                    base = r.node
                 }
-                base = r.node
             }
             .Bang {
                 // TypeScript's non-null assertion `x!`, on the operand's line: erased.
                 if !self.ts || self.cur.HasNewlineBefore() {
                     return base
                 }
+                vx_cap = EmptyVxCapturedTypeArgs
                 _ = try self.Advance(LexGoal.Div)
             }
             .Lt {
-                // TypeScript's type arguments `f<T>(x)`, `f<T>`: erased, or a comparison.
-                if !self.ts || !self.TsTryTypeArgsInExpr() {
+                // TypeScript's type arguments `f<T>(x)`, `f<T>`: erased, or lowered when `velox_schema_lowering` matches `schema<T>` / `route.*<Req, Res>`.
+                if !self.ts {
+                    return base
+                }
+                if self.opts.velox_schema_lowering && allow_calls {
+                    tkind := self.ClassifyVxCallTarget(base)
+                    if tkind != VxCallTargetKind.None {
+                        cap_res := self.TsTryCaptureVxTypeArgs(tkind)
+                        if !cap_res.matched {
+                            return base
+                        }
+                        vx_cap = cap_res.captured
+                        continue
+                    }
+                }
+                if !self.TsTryTypeArgsInExpr() {
                     return base
                 }
             }
             .TemplateNoSub | .TemplateHead {
+                vx_cap = EmptyVxCapturedTypeArgs
                 // 13.3.1: a tagged template may not follow an optional chain.
                 if opt_active {
                     fail ParseError(kind: ParseErrorKind.InvalidOptionalChain, pos: self.cur.start, phase: ErrorPhase.Syntax)

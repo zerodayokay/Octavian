@@ -58,7 +58,7 @@ LoptFacts.Build(a: &Arena, g: &helios_ir.Graph): layout.CompileError!LoptFacts f
 // What a loop's nodes may do to memory (12 6.6, 6.9; 04 14.7; 01 E6/E7; per-slot global aliasing).
 struct LoptEffects {
     // Non-`StoreGlobal` write/call classes (plus every typed-array view class when it holds an `Atomic`,
-    // `StoreTypedArray`, `VecStore` or any `Call`; 04 14.7, , ). Global slot writes live in `global_writes`.
+    // `StoreTypedArray`, `VecStore` or any `Call`; 04 14.7, ). Global slot writes live in `global_writes`.
     writes: helios_ir.LocSet
     // Exact global slots written by `StoreGlobal`, or `all = true` if any other write/call may alias `Globals`.
     global_writes: helios_ir.GlobalSlotSet
@@ -677,7 +677,7 @@ LoptStripMinedEntryState(g: mut helios_ir.Graph, tree: &LoopTree, l: LoopId, ent
                 try LoptEnsureConstsBefore(g, tree, l, in_ev, pt)
                 bop := g.Op(v)
                 bimm := g.NodeAt(v).imm
-                bn := try g.InsertBefore(pt, bop, helios_ir.Rep.Tagged, [in_ev][..])
+                bn := try g.InsertBefore(pt, bop, helios_ir.Rep.Tagged, &[in_ev])
                 if bop == helios_ir.Op.BoxIndex {
                     try g.SetImm(bn, bimm)
                 }

@@ -129,6 +129,12 @@ export const HostModuleKindJson: u8 = 2
 /// Module payload kind: host-provided synthetic module (`HostModuleHooks.load_module`).
 export const HostModuleKindSynthetic: u8 = 3
 
+/// Module payload kind: TypeScript + JSX (`.tsx`/`.mtsx`/`.jsx`) module.
+export const HostModuleKindTsx: u8 = 4
+
+/// Module payload kind: precompiled `"LUMA"` module bytecode cache envelope.
+export const HostModuleKindLuma: u8 = 5
+
 /// Host ES module resolution, loading, `import.meta`, dynamic `import()`, and CSP hooks.
 export plain view struct HostModuleHooks {
     /// Type-erased shared host state (`none` for pure C ABI or test hooks).
@@ -145,4 +151,141 @@ export plain view struct HostModuleHooks {
     export import_dynamic: ?fn(?dyn.SharedRef, u64, mut Env, u32, word.Value, word.Value): word.Value
     /// Enforces CSP `HostEnsureCanCompileStrings` (`ECMA-262 19.2.1.2`); returns `Ok` to allow or `Throw` to reject.
     export ensure_can_compile_strings: ?fn(?dyn.SharedRef, u64, mut Env, word.Value, bool): HostModuleStatus
+}
+
+/// FNV-1a 64-bit offset basis for deterministic replay payload hashing.
+const ReplayFnvOffset: u64 = 14695981039346656037
+
+/// FNV-1a 64-bit prime for deterministic replay payload hashing.
+const ReplayFnvPrime: u64 = 1099511628211
+
+/// Domain tag mixed into replay hash for rejected Promise settlements.
+const ReplayRejectTag: u64 = 0x5245_4A45_4354_0001
+
+/// Domain tag mixed into replay hash for fulfilled Promise settlements.
+const ReplayResolveTag: u64 = 0x5245_534F_4C56_0001
+
+/// Byte count of a 64-bit word mixed into FNV-1a replay hashing.
+const ReplayU64Bytes: int = 8
+
+/// Deterministic replay event kind recorded/verified across JS-visible async delivery boundaries.
+export enum ReplayEventKind: u8 {
+    /// An `AgentInbox` message was delivered to a JS agent.
+    InboxDeliver
+    /// A runtime timer fired into an agent's task queue or host timer boundary.
+    TimerFire
+    /// A host `PromiseHandle` resolved or rejected into JS microtasks.
+    PromiseSettle
+}
+
+/// One deterministic replay event emitted at a JS-visible async delivery boundary.
+export struct ReplayEvent {
+    export seq: u64
+    export agent_id: u32
+    export kind: ReplayEventKind
+    export logical_id: u64
+    export payload_hash: u64
+}
+
+/// Replay barrier decision returned by `before_deliver`.
+export enum ReplayDecision: u8 {
+    /// Deliver immediately now and record via `on_event` if installed.
+    Proceed
+    /// Hold in the deferral queue until an earlier recorded event delivers first.
+    Defer
+    /// Drop this event cleanly without delivering it to JS.
+    Abort
+}
+
+/// `Send + Share` cluster-wide deterministic replay hook bundle installed via `ClusterOptions.replay_hooks`.
+/// Zero overhead when `none`. Safe across spawned agent tasks.
+export struct ClusterReplayHooks {
+    export ctx: u64
+    /// Record-mode callback invoked when an event delivers in JS-visible order.
+    export on_event: ?fn(u64, ReplayEvent): void
+    /// Replay-mode barrier invoked BEFORE delivery; returns `Proceed`, `Defer`, or `Abort`.
+    export before_deliver: ?fn(u64, ReplayEvent): ReplayDecision
+}
+
+/// Evaluates `before_deliver` on `ClusterReplayHooks`, defaulting to `ReplayDecision.Proceed` when unset.
+export ClusterReplayHooks.BeforeDeliver(&self, ev: ReplayEvent): ReplayDecision {
+    if f := self.before_deliver {
+        return f(self.ctx, ev)
+    }
+    return ReplayDecision.Proceed
+}
+
+/// Invokes `on_event` on `ClusterReplayHooks` if installed.
+export ClusterReplayHooks.OnEvent(&self, ev: ReplayEvent) {
+    if f := self.on_event {
+        f(self.ctx, ev)
+    }
+}
+
+/// Per-agent deterministic replay hook bundle supporting safe `dyn.SharedRef` host state.
+export plain view struct ReplayHooks {
+    export host: ?dyn.SharedRef
+    export ctx: u64
+    /// Record-mode callback invoked when an event delivers in JS-visible order.
+    export on_event: ?fn(?dyn.SharedRef, u64, ReplayEvent): void
+    /// Replay-mode barrier invoked BEFORE delivery; returns `Proceed`, `Defer`, or `Abort`.
+    export before_deliver: ?fn(?dyn.SharedRef, u64, ReplayEvent): ReplayDecision
+}
+
+/// Empty `ReplayHooks`.
+export const NoReplayHooks: ReplayHooks = ReplayHooks(
+    host: none,
+    ctx: 0,
+    on_event: none,
+    before_deliver: none,
+)
+
+/// Evaluates `before_deliver` on `ReplayHooks`, defaulting to `ReplayDecision.Proceed` when unset.
+export ReplayHooks.BeforeDeliver(&self, ev: ReplayEvent): ReplayDecision {
+    if f := self.before_deliver {
+        return f(self.host, self.ctx, ev)
+    }
+    return ReplayDecision.Proceed
+}
+
+/// Invokes `on_event` on `ReplayHooks` if installed.
+export ReplayHooks.OnEvent(&self, ev: ReplayEvent) {
+    if f := self.on_event {
+        f(self.host, self.ctx, ev)
+    }
+}
+
+/// Computes a deterministic 64-bit FNV-1a hash of `bytes` for replay payload logging.
+export HashReplayBytes(bytes: []u8): u64 {
+    var h := ReplayFnvOffset
+    for b in bytes {
+        h = (h ^ u64(b)) *% ReplayFnvPrime
+    }
+    return h
+}
+
+/// Deterministically mixes `seed` and `val` into a 64-bit FNV-1a replay hash.
+export HashReplayU64(seed: u64, val: u64): u64 {
+    var h := if seed == 0 { ReplayFnvOffset } else { seed }
+    var x := val
+    for _ in 0..ReplayU64Bytes {
+        h = (h ^ (x & 0xFF)) *% ReplayFnvPrime
+        x = x >> 8
+    }
+    return h
+}
+
+/// Computes a deterministic replay payload hash for a JS settlement value (`word.Value`) and outcome flag.
+export HashReplayValue(env: &Env, v: word.Value, is_reject: bool): u64 {
+    seed := if is_reject { ReplayRejectTag } else { ReplayResolveTag }
+    if word.IsString(v) {
+        cl := env.s.Cells()
+        res := cl.Resolve(word.RefIndex(v))
+        if span := cl.SpanIn(res) {
+            if bytes := cl.SpanBytes(span) {
+                return HashReplayU64(seed, HashReplayBytes(bytes))
+            }
+        }
+    }
+    return HashReplayU64(seed, u64(v))
 }

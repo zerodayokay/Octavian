@@ -12,13 +12,17 @@ import masm_x64
 // Above the fifth scalar is a private scratch word for an overwritten index across a pre-full flush.
 const BarOldIndexSlot: int = ShimShadowBytes + layout.FrameWordBytes
 
-/// The Win64 area needed at rsp: shadow space, the fifth scalar, and scratch for the SATB retry.
+/// The area needed at rsp: shadow space, the fifth scalar (Win64; SysV passes it in r8 and leaves the word
+/// unused), and scratch for the SATB retry. The layout is the same under both ABIs.
 export const BarrierOutgoingBytes: int = BarOldIndexSlot + layout.FrameWordBytes
 
-// r11 is reserved for the emitter. Only these Win64 volatile registers may carry live values.
-const BarGprs: [6]Gpr = [Gpr.Rax, Gpr.Rcx, Gpr.Rdx, Gpr.R8, Gpr.R9, Gpr.R10]
+// r11 is reserved for the emitter. Only the frame ABI's volatile registers among these may carry live values:
+// Win64 rax, rcx, rdx, r8, r9, r10; SysV adds rsi and rdi, which it does not preserve. rax stays first (its save
+// slot, when present, is the first one).
+const BarGprs: [8]Gpr = [Gpr.Rax, Gpr.Rcx, Gpr.Rdx, Gpr.Rsi, Gpr.Rdi, Gpr.R8, Gpr.R9, Gpr.R10]
 const BarXmms: [6]Xmm = [Xmm.X0, Xmm.X1, Xmm.X2, Xmm.X3, Xmm.X4, Xmm.X5]
 const BarGprMask: u16 = 0x0707
+const BarSysVGprMask: u16 = 0x07C7
 const BarXmmMask: u8 = 0x3F
 const BarXmmBytes: int = 16
 
@@ -33,7 +37,8 @@ export struct BarrierStore {
     export bytes: u64
     export disp: i32
     export ref32: bool
-    /// Hardware-numbered masks of live Win64 volatile registers. obj and value are preserved automatically.
+    /// Hardware-numbered masks of live volatile registers of the frame's ABI (SysV may name rsi and rdi). obj and
+    /// value are preserved automatically.
     /// Vector saves cover XMM values. The caller keeps live YMM upper halves outside this operation.
     export live_gprs: u16
     export live_xmms: u8
@@ -42,10 +47,15 @@ export struct BarrierStore {
     export satb_unavailable: Label
 }
 
-/// The minimum outgoing area for this store including its live-register saves.
+/// The minimum outgoing area for this store including its live-register saves under Win64.
 export BarrierStore.RequiredOutgoingBytes(&self): int {
+    return self.RequiredOutgoingBytesFor(ShimAbi.Win64)
+}
+
+/// The minimum outgoing area for this store including its live-register saves under `abi`. O(1).
+export BarrierStore.RequiredOutgoingBytesFor(&self, abi: ShimAbi): int {
     var bytes := BarrierOutgoingBytes
-    live := self.BarLiveGprs()
+    live := self.BarLiveGprs() & BarGprMaskFor(abi)
     for r in BarGprs {
         if (live & BarGprBit(r)) != 0 {
             bytes += layout.FrameWordBytes
@@ -59,8 +69,9 @@ export BarrierStore.RequiredOutgoingBytes(&self): int {
     return bytes
 }
 
-/// Barrier hot path, with deferred labels for the caller to place out of line via EmitBarrierSlow.
-/// Clobbers r11, flags and any dead Win64 volatile registers used on slow paths. There is no safepoint.
+/// CT6.2 hot path, with deferred labels for the caller to place out of line via EmitBarrierSlow.
+/// Clobbers r11, flags and any dead volatile registers of the frame's ABI used on slow paths. There is no
+/// safepoint (CT6.3).
 export struct BarrierSlowPath {
     mark: Label
     incoming: Label
@@ -81,7 +92,7 @@ export Frame.StoreWithBarrier(&self, code: mut masm_x64.Asm, args: &BarrierStore
     bytes := if args.ref32 { layout.ValueHighHalf } else { layout.FrameWordBytes }
     if !self.BarArea(args, s.depth) ||
         !Writable(args.obj) || args.obj == Gpr.R11 || !Writable(args.value) || args.value == Gpr.R11 ||
-        (args.live_gprs & ~BarGprMask) != 0 || (args.live_xmms & ~BarXmmMask) != 0 ||
+        (args.live_gprs & ~BarGprMaskFor(self.abi)) != 0 || (args.live_xmms & ~BarXmmMask) != 0 ||
         args.disp < Trunc[i32](layout.CellHeaderBytes) || args.disp % Trunc[i32](bytes) != 0 ||
         Trunc[u64](args.disp) + Cast[u64](bytes) > args.bytes || args.bytes % cage.GranuleBytes != 0 {
         code.enc.Refuse(Fault.BadForm)
@@ -169,12 +180,17 @@ export Glint.EmitBarrierSlow(mut self, s: &BarrierSlowPath) {
 
 Frame.BarArea(&self, args: &BarrierStore, depth: int): bool {
     return self.CallBodyReady(depth) &&
-        args.outgoing_bytes >= args.RequiredOutgoingBytes() &&
+        args.outgoing_bytes >= args.RequiredOutgoingBytesFor(self.abi) &&
         args.outgoing_bytes <= depth + self.CallFixedBottom()
 }
 
 BarGprBit(r: Gpr): u16 {
     return 1 << u16(u8(r))
+}
+
+// BarGprMaskFor is the set of volatile registers a live value may occupy across the slow call under `abi`.
+BarGprMaskFor(abi: ShimAbi): u16 {
+    return if abi == ShimAbi.Win64 { BarGprMask } else { BarSysVGprMask }
 }
 
 BarXmmBit(x: Xmm): u8 {
@@ -238,9 +254,9 @@ BarSaveRax(e: mut masm_x64.Enc, args: &BarrierStore, restore: bool) {
     }
 }
 
-BarSaveLive(e: mut masm_x64.Enc, args: &BarrierStore, restore: bool) {
+BarSaveLive(e: mut masm_x64.Enc, abi: ShimAbi, args: &BarrierStore, restore: bool) {
     var off := BarrierOutgoingBytes
-    live := args.BarLiveGprs()
+    live := args.BarLiveGprs() & BarGprMaskFor(abi)
     for r in BarGprs {
         if (live & BarGprBit(r)) != 0 {
             BarSaveGpr(mut *e, r, off, restore)
@@ -266,29 +282,49 @@ BarSaveLive(e: mut masm_x64.Enc, args: &BarrierStore, restore: bool) {
     }
 }
 
+// Frame.BarCall calls `BarrierSlow(cx, obj, bytes, val, off_flags)` under the frame's ABI: Win64 rdx, r8, r9 and
+// `[rsp + 32]`; SysV rsi, rdx, rcx and r8. The value moves through r11 first whenever an argument register written
+// before it could hold it.
 Frame.BarCall(&self, code: mut masm_x64.Asm, args: &BarrierStore, flush: bool) {
-    BarSaveLive(mut code.enc, args, false)
+    BarSaveLive(mut code.enc, self.abi, args, false)
     var flags := args.disp
     if args.ref32 {
         flags |= Trunc[i32](barrier.BarrierFlagRef32)
     }
-    var val := args.value
-    if !flush && val == Gpr.Rdx && args.obj != Gpr.Rdx {
-        code.enc.MovRR(Width.W32, Gpr.R11, val)
-        val = Gpr.R11
-    }
-    code.enc.MovRR(Width.W32, Gpr.Rdx, args.obj)
     if flush {
         flags |= Trunc[i32](barrier.BarrierFlagFlush)
-        code.enc.AluRR(AluOp.Xor, Width.W32, Gpr.R9, Gpr.R9)
-    } else {
-        code.enc.MovRR(Width.W32, Gpr.R9, val)
     }
-    code.enc.MovMI(Width.W64, Mem.Plus(Gpr.Rsp, Trunc[i32](ShimShadowBytes)), flags)
-    code.enc.MovImm64(Gpr.R8, Trunc[i64](args.bytes))
+    if self.abi == ShimAbi.Win64 {
+        var val := args.value
+        if !flush && val == Gpr.Rdx && args.obj != Gpr.Rdx {
+            code.enc.MovRR(Width.W32, Gpr.R11, val)
+            val = Gpr.R11
+        }
+        code.enc.MovRR(Width.W32, Gpr.Rdx, args.obj)
+        if flush {
+            code.enc.AluRR(AluOp.Xor, Width.W32, Gpr.R9, Gpr.R9)
+        } else {
+            code.enc.MovRR(Width.W32, Gpr.R9, val)
+        }
+        code.enc.MovMI(Width.W64, Mem.Plus(Gpr.Rsp, Trunc[i32](ShimShadowBytes)), flags)
+        code.enc.MovImm64(Gpr.R8, Trunc[i64](args.bytes))
+    } else {
+        // obj and val may sit in any argument register: park val in r11, then fill rsi, rcx, rdx and r8.
+        if !flush {
+            code.enc.MovRR(Width.W32, Gpr.R11, args.value)
+        }
+        code.enc.MovRR(Width.W32, Gpr.Rsi, args.obj)
+        if flush {
+            code.enc.AluRR(AluOp.Xor, Width.W32, Gpr.Rcx, Gpr.Rcx)
+        } else {
+            code.enc.MovRR(Width.W32, Gpr.Rcx, Gpr.R11)
+        }
+        code.enc.MovImm64(Gpr.Rdx, Trunc[i64](args.bytes))
+        code.enc.MovRI(Width.W64, Gpr.R8, flags)
+    }
     if code.enc.Features() == cpu.FeatureSet.V3 {
         code.enc.Vzeroupper()
     }
     _ = self.CallShim(code, ShimId.BarrierSlow, none)
-    BarSaveLive(mut code.enc, args, true)
+    BarSaveLive(mut code.enc, self.abi, args, true)
 }

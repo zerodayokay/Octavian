@@ -153,15 +153,15 @@ test "O07A diff oracle: WTF-8 lone surrogates and global empty-match stepping vs
         pat := pat_flags[0]
         fl := pat_flags[1]
         ora_re := ecmaregex.Compile(&sc, pat, fl).Must()
-        w_in := wtf8.Wtf8.From(lone_hi[..]).Must()
+        w_in := wtf8.Wtf8.From(&lone_hi).Must()
         ora_m := ora_re.ExecWtf8(&sc, w_in, 0).Must()
 
         flags := regexp.ParseFlags(fl).Must()
         parsed := regexp.ParseBytesWithFlags(&sc, pat.AsBytes(), flags).Must()
         prog := CompileWithSource(&sc, &parsed, pat.AsBytes()).Must()
         var runner := Runner.New(&sc, &prog).Must()
-        var host := DiffHost(bytes: lone_hi[..])
-        got := runner.Exec(&prog, mut host, LocateUnitPos(lone_hi[..], 0), 0, false, 0).Must()
+        var host := DiffHost(bytes: &lone_hi)
+        got := runner.Exec(&prog, mut host, LocateUnitPos(&lone_hi, 0), 0, false, 0).Must()
         if om := &ora_m {
             Assert(got)
             caps := runner.Captures()
@@ -224,8 +224,9 @@ test "O07A diff oracle: WTF-8 lone surrogates and global empty-match stepping vs
 
 test "O07A regex: ProgramCache LRU hit/miss/eviction and regex_step_limit enforcement" (sys: &System) {
     a := sys.arena
-    // 1. ProgramCache LRU hit, miss, and eviction
-    var cache := ProgramCache.New(a, 2)
+    // 1. ProgramCache LRU hit, miss, eviction, and byte-bounded heap reclamation
+    var cache := ProgramCache.NewWithAlloc(a, sys.heap.Alloc(), 2, DefaultCacheMaxBytes)
+    defer cache.Close()
     f_none := regexp.ParseFlags("").Must()
     f_i := regexp.ParseFlags("i").Must()
     p1 := cache.GetOrCompile("([a-z]+)".AsBytes(), f_none).Must()
@@ -237,11 +238,12 @@ test "O07A regex: ProgramCache LRU hit/miss/eviction and regex_step_limit enforc
     _ = cache.GetOrCompile("([a-z]+)".AsBytes(), f_none).Must()
     Assert(cache.Hits() == 2)
     _ = cache.GetOrCompile("(?<num>\\d+)".AsBytes(), f_none).Must()
-    Assert(cache.Misses() == 3 && cache.Len() == 2)
+    Assert(cache.Misses() == 3 && cache.Len() == 2 && cache.Evictions() == 1)
     _ = cache.GetOrCompile("([a-z]+)".AsBytes(), f_none).Must()
     Assert(cache.Hits() == 3)
     p3 := cache.GetOrCompile("(?<num>\\d+)".AsBytes(), f_none).Must()
-    Assert(p3.named_groups.Len() == 1 && p3.named_groups[0].name == "num" && cache.Hits() == 4)
+    Assert(p3.NamedCount() == 1 && p3.NamedGroupAt(0).name == "num" && cache.Hits() == 4)
+    Assert(cache.ResidentBytes() > 0 && cache.ResidentBytes() <= DefaultCacheMaxBytes)
 
     // 2. regex_step_limit enforcement on backtracking pattern (`^(a+)+$` avoids required-byte prefilter)
     cat_parsed := regexp.ParseBytesWithFlags(a, "^(a+)+$".AsBytes(), f_none).Must()

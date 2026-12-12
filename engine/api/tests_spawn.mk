@@ -3,6 +3,7 @@
 // How: spawns up to 148 agents sequentially and 48+ simultaneously while checking exit records and registry slot reuse.
 
 import oct_exec.agents
+import oct_exec.runtime
 import oct_heap.halo
 import oct_heap.trusted
 import oct_heap.word
@@ -252,8 +253,8 @@ test "L6-06 A1: 4 agents on MK_CARRIERS=2 migrate only at job boundaries and for
     args_arr := [sys.args[0], sys.args[1], "a1-child"]
     env_arr := ["MK_CARRIERS=2"]
     var cmd := proc.DefaultCommand
-    cmd.args = args_arr[..]
-    cmd.env = proc.Env.Extend(vars: env_arr[..])
+    cmd.args = &args_arr
+    cmd.env = proc.Env.Extend(vars: &env_arr)
     cmd.stdin = proc.Stdio.Null
     cmd.stdout = proc.Stdio.Inherit
     cmd.stderr = proc.Stdio.Inherit
@@ -562,6 +563,52 @@ test "L6-06 A4: terminate 1 of 16 agents while Starting, Idle, and Running while
     Assert(st.ok.Load(atomic.Acquire) == 1)
 }
 
+// The interpreter can consume TERM between two host polls. Drive that exact
+// order without relying on a scheduler race or a timeout to detect failure.
+A4TakenWorker(w: mut Inside, sess: mut SpawnAgentSession, arg: u64) {
+    _ = arg
+    if !sess.BeginJob() {
+        return
+    }
+    runtime.RaiseTermForTest(&w.env)
+    ag := trusted.LendAgent(mut *w.env.s.agent_cx, w.env.pk) else {
+        return
+    }
+    Assert(agents.HandleAtPoll(0, ag) == word.Term)
+    Assert(!runtime.TermPending(&w.env))
+    Assert(sess.PollShared(&*w))
+    Assert(!sess.terminated)
+    Assert(sess.Poll(&*w) && sess.terminated)
+    Assert(!sess.EndJob(&*w))
+    sess.SetResult(word.BoxInt32(42))
+}
+
+BodyA4Taken(e: mut Engine, sc: &Scope, st: &A4TestState into sc) {
+    _ = sc
+    var c := e.NewCluster(st.a, ClusterOptions.Default()) else {
+        return
+    }
+    child := c.SpawnAgent(&*e, AgentSpawnOptions.Default(), 0, A4TakenWorker) else {
+        c.Close(e)
+        return
+    }
+    var no_exit: ?AgentExitEntry = none
+    result := child.Wait(&*e, e.Io()) else { no_exit }
+    child.Close()
+    c.Close(e)
+    if ex := result {
+        if ex.exit.reason == agents.ExitReason.Terminated && OptI32Eq(DecodeIntWord(ex.result_word), 42) {
+            st.ok.Store(1, atomic.Release)
+        }
+    }
+}
+
+test "L6-06 host polls observe TERM already taken by a JavaScript poll" (sys: &System) {
+    var st := A4TestState(a: sys.arena, ok: atomic.Atomic[u32].New(0), code: atomic.Atomic[u32].New(0), stage: atomic.Atomic[u32].New(0))
+    try RunWithHeap[&A4TestState](sys.arena, sys.heap, sys.io, Options.Default(), &st, BodyA4Taken)
+    Assert(st.ok.Load(atomic.Acquire) == 1)
+}
+
 // ---------------------------------------------------------------------------
 // A41: WaiterTable entries are removed at step 4 teardown.
 // ---------------------------------------------------------------------------
@@ -722,6 +769,7 @@ test "L6-06 A46: HV1 verification passes at teardown for every spawned agent" (s
         checks: ChecksRecord(slot: 0, stress: halo.StressVerifyHeap),
         coverage: 0,
         nursery_blocks: 0,
+        cluster_inbox_slots: 0,
     )
     try RunWithHeap[&A46TestState](sys.arena, sys.heap, sys.io, opts, &st, BodyA46)
     Assert(st.ok.Load(atomic.Acquire) == 1)

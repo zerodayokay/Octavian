@@ -35,7 +35,7 @@ test "masm J6 XMM box uses the canonical NaN pool operand and preserves other IE
         "ucomisd\txmm1, xmm1",
         try a.Fmt("cmovp\trax, qword ptr [rip + {d}]", (d: try HexStr(a, i64(pool - end)))),
     ]
-    Assert(try CallChecked(sys, code, 0, end, want[..]))
+    Assert(try CallChecked(sys, code, 0, end, &want))
     for bits in NaNs {
         Assert(BarBoxModel(bits, nan) == word.CanonicalNaN)
     }
@@ -57,7 +57,7 @@ test "masm J6 XMM box uses the canonical NaN pool operand and preserves other IE
             if vex { "vucomisd\txmm9, xmm9" } else { "ucomisd\txmm9, xmm9" },
             try a.Fmt("cmovp\tr13, qword ptr [rip + {d}]", (d: try HexStr(a, i64(off - final)))),
         ]
-        Assert(try CallChecked(sys, asm_code.enc.Bytes(), 0, final, high[..]))
+        Assert(try CallChecked(sys, asm_code.enc.Bytes(), 0, final, &high))
     }
 
     g = Glint.New(a)

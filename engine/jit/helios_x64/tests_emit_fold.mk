@@ -44,7 +44,7 @@ EmitTestSelect(a: &Arena, seed: EmitTestCase, kbits: u64): layout.CompileError!I
     jump := if seed == EmitTestCase.Condition { MopX64.Jcc } else { MopX64.Jmp }
     _ = try f.AddInst(u16(jump), 0, helios_ir.InstTerminator, none_regs)
     args: [0]helios_ir.Vreg = []
-    _ = try f.AddSucc(if seed == EmitTestCase.WrongTarget { 0 } else { 1 }, args[..])
+    _ = try f.AddSucc(if seed == EmitTestCase.WrongTarget { 0 } else { 1 }, &args)
     _ = try f.StartBlock(1)
     if seed != EmitTestCase.Remat {
         op := match seed {
@@ -85,7 +85,7 @@ EmitTestSelect(a: &Arena, seed: EmitTestCase, kbits: u64): layout.CompileError!I
     }
     if seed == EmitTestCase.StackMap {
         slots: [0]helios_ir.MachMapSlot = []
-        try al.AddStackMap(1, slots[..])
+        try al.AddStackMap(1, &slots)
     }
     if seed == EmitTestCase.Spill {
         al.SetFrameSlots(1)
@@ -129,7 +129,7 @@ test "HX20 staged emission: selected jump and tagged return with J16 frame and n
             "mov\trax, -0x1", "lea\trsp, [rbp]", "pop\trbp", "ret",
             "mov\trax, -0x1", "dec\tdword ptr [r15 + 0x20]", "lea\trsp, [rbp]", "pop\trbp", "ret",
         ]
-        Assert(IselTDisasmMatches(sys, bs, want[..]))
+        Assert(IselTDisasmMatches(sys, bs, &want))
     }
 }
 

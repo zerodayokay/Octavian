@@ -108,7 +108,7 @@ FinishHeliosUnwindWitness(a: &Arena, place: HeliosUnwindLayout, index: u32, ends
     row := BuildUnwindFunction(place.region_bytes, place.code_at, split, place.primary_at, &primary) else { fail layout.CompileError.Verify() }
     var chain := UnwindInfo.Begin(0, primary.bytes[3])
     chain.bytes[0] |= 4 << 3 // UNW_FLAG_CHAININFO. The primary describes the fixed allocation and frame register.
-    (mut chain.bytes[UnwHeaderBytes..UnwHeaderBytes + UnwRuntimeFunctionBytes]).CopyFrom(row[..])
+    (mut chain.bytes[UnwHeaderBytes..UnwHeaderBytes + UnwRuntimeFunctionBytes]).CopyFrom(&row)
     chain.used += UnwRuntimeFunctionBytes
     secondary := BuildUnwindFunction(place.region_bytes, split, end, place.cold_at, &chain) else { fail layout.CompileError.Verify() }
     // Both templates must be outside all code and outside each other, even across the primary/cold split.

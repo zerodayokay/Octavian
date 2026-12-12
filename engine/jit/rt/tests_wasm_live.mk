@@ -1,6 +1,6 @@
 // Live native x86-64 WebAssembly execution, hardware 10 GiB guard-page trap-table, explicit-bounds + memory.grow,
 // automatic Liftoff -> Tier-2 tier-up, differential parity (`WasmInterp` Tier 0 == `Glint-Wasm` native),
-// and W1A `N1` stack-map validation tests (`plan/W1.md`, `L-677`).
+// and W1A `N1` stack-map validation tests.
 
 import exec_wasm = oct_exec.wasm
 import front_wasm = oct_front.wasm
@@ -44,8 +44,8 @@ WTestBin.Ops(mut self, xs: []int) {
 }
 
 WTestBin.Header(mut self) {
-    self.Bytes(front_wasm.WasmMagic[..])
-    self.Bytes(front_wasm.WasmVersion1[..])
+    self.Bytes(&front_wasm.WasmMagic)
+    self.Bytes(&front_wasm.WasmVersion1)
 }
 
 WTestBin.U32(mut self, val: u32) {
@@ -155,14 +155,14 @@ BuildDiffModule(a: &Arena): []u8 from a {
     // Type section (7 types)
     var ts := WTestBin.New(a)
     ts.U32(7)
-    ts.FuncType([0x7F, 0x7F][..], [0x7F][..])
-    ts.FuncType([0x7F][..], [0x7F][..])
-    ts.FuncType([0x7F, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F][..], [0x7F, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F][..])
-    ts.FuncType([0x7C, 0x7C][..], [0x7C][..])
-    ts.FuncType([0x7F, 0x7F, 0x7F][..], [0x7F][..])
-    ts.FuncType([0x7E, 0x7E][..], [0x7E][..])
+    ts.FuncType(&[0x7F, 0x7F], &[0x7F])
+    ts.FuncType(&[0x7F], &[0x7F])
+    ts.FuncType(&[0x7F, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F], &[0x7F, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F])
+    ts.FuncType(&[0x7C, 0x7C], &[0x7C])
+    ts.FuncType(&[0x7F, 0x7F, 0x7F], &[0x7F])
+    ts.FuncType(&[0x7E, 0x7E], &[0x7E])
     var no_p: [0]int = []
-    ts.FuncType(no_p[..], [0x7F][..])
+    ts.FuncType(&no_p, &[0x7F])
     m.Sec(1, ts.Done())
 
     // Import section: 1 function import "env"."add_host" : type 0.
@@ -176,17 +176,17 @@ BuildDiffModule(a: &Arena): []u8 from a {
 
     // Function section: 12 defined functions (func indices 1..12).
     var fns := WTestBin.New(a)
-    fns.Ops([12, 0, 1, 1, 0, 2, 3, 0, 4, 0, 0, 5, 1][..])
+    fns.Ops(&[12, 0, 1, 1, 0, 2, 3, 0, 4, 0, 0, 5, 1])
     m.Sec(3, fns.Done())
 
     // Table section: 1 funcref table of size 4 (slot 0 = arith, slot 1 = sub2, slot 2 = fib [wrong sig], slot 3 = null).
     var tbls := WTestBin.New(a)
-    tbls.Ops([1, 0x70, 0x01, 4, 8][..])
+    tbls.Ops(&[1, 0x70, 0x01, 4, 8])
     m.Sec(4, tbls.Done())
 
     // Memory section: 1 memory (1..4 pages) for SIMD v128 load/store.
     var mems := WTestBin.New(a)
-    mems.Ops([1, 0x01, 1, 4][..])
+    mems.Ops(&[1, 0x01, 1, 4])
     m.Sec(5, mems.Done())
 
     // Export section:
@@ -207,7 +207,7 @@ BuildDiffModule(a: &Arena): []u8 from a {
 
     // Element section: table 0 offset 0 -> [1 (arith), 10 (sub2), 2 (fib)].
     var el := WTestBin.New(a)
-    el.Ops([1, 0, 0x41, 0, 0x0B, 3, 1, 10, 2][..])
+    el.Ops(&[1, 0, 0x41, 0, 0x0B, 3, 1, 10, 2])
     m.Sec(9, el.Done())
 
     // Code section (12 bodies):
@@ -216,7 +216,7 @@ BuildDiffModule(a: &Arena): []u8 from a {
 
     // 1: arith(a, b) = ((a * 3 + b) - (a / b)) + popcnt(a) + clz(b) + rotl(a, 5)
     var b1 := WTestBin.New(a)
-    b1.Ops([
+    b1.Ops(&[
         0x20, 0, 0x41, 3, 0x6C,
         0x20, 1, 0x6A,
         0x20, 0, 0x20, 1, 0x6D,
@@ -224,12 +224,12 @@ BuildDiffModule(a: &Arena): []u8 from a {
         0x20, 0, 0x69, 0x6A,
         0x20, 1, 0x67, 0x6A,
         0x20, 0, 0x41, 5, 0x77, 0x6A,
-    ][..])
-    cs.FuncBody([0x00][..], b1.Done())
+    ])
+    cs.FuncBody(&[0x00], b1.Done())
 
     // 2: fib(n): locals (1: a=0, 2: b=1, 3: tmp)
     var b2 := WTestBin.New(a)
-    b2.Ops([
+    b2.Ops(&[
         0x41, 1, 0x21, 2,
         0x02, 0x40,
         0x03, 0x40,
@@ -241,12 +241,12 @@ BuildDiffModule(a: &Arena): []u8 from a {
         0x0C, 0,
         0x0B, 0x0B,
         0x20, 1,
-    ][..])
-    cs.FuncBody([0x01, 0x03, 0x7F][..], b2.Done())
+    ])
+    cs.FuncBody(&[0x01, 0x03, 0x7F], b2.Done())
 
     // 3: br_tab(x): 0->10, 1->20, default->99
     var b3 := WTestBin.New(a)
-    b3.Ops([
+    b3.Ops(&[
         0x02, 0x40,
         0x02, 0x40,
         0x02, 0x40,
@@ -255,14 +255,14 @@ BuildDiffModule(a: &Arena): []u8 from a {
         0x0B, 0x41, 10, 0x0F,
         0x0B, 0x41, 20, 0x0F,
         0x0B,
-    ][..])
+    ])
     b3.B(0x41)
     b3.I32(99)
-    cs.FuncBody([0x00][..], b3.Done())
+    cs.FuncBody(&[0x00], b3.Done())
 
     // 4: tail_sum(n, acc): if n == 0 return acc else return_call tail_sum(n-1, acc+n)
     var b4 := WTestBin.New(a)
-    b4.Ops([
+    b4.Ops(&[
         0x20, 0, 0x45,
         0x04, 0x7F,
         0x20, 1,
@@ -271,70 +271,70 @@ BuildDiffModule(a: &Arena): []u8 from a {
         0x20, 1, 0x20, 0, 0x6A,
         0x12, 4,
         0x0B,
-    ][..])
-    cs.FuncBody([0x00][..], b4.Done())
+    ])
+    cs.FuncBody(&[0x00], b4.Done())
 
     // 5: overflow_mv(p0..p7) -> (p0+p7, p1+p6, p2+p5, p3+p4, p6*2, p7*3)
     var b5 := WTestBin.New(a)
-    b5.Ops([
+    b5.Ops(&[
         0x20, 0, 0x20, 7, 0x6A,
         0x20, 1, 0x20, 6, 0x6A,
         0x20, 2, 0x20, 5, 0x6A,
         0x20, 3, 0x20, 4, 0x6A,
         0x20, 6, 0x41, 2, 0x6C,
         0x20, 7, 0x41, 3, 0x6C,
-    ][..])
-    cs.FuncBody([0x00][..], b5.Done())
+    ])
+    cs.FuncBody(&[0x00], b5.Done())
 
     // 6: f64_ops(x, y) = f64.nearest(f64.max(x + y, x * y))
     var b6 := WTestBin.New(a)
-    b6.Ops([
+    b6.Ops(&[
         0x20, 0, 0x20, 1, 0xA0,
         0x20, 0, 0x20, 1, 0xA2,
         0xA5, 0x9E,
-    ][..])
-    cs.FuncBody([0x00][..], b6.Done())
+    ])
+    cs.FuncBody(&[0x00], b6.Done())
 
     // 7: simd_add(a, b): splat a & b as i32x4, i32x4.add, store to mem[0], load back, extract lane 2.
     var b7 := WTestBin.New(a)
-    b7.Ops([0x41, 0][..])
-    b7.Ops([0x20, 0, 0xFD, 17][..])
-    b7.Ops([0x20, 1, 0xFD, 17][..])
+    b7.Ops(&[0x41, 0])
+    b7.Ops(&[0x20, 0, 0xFD, 17])
+    b7.Ops(&[0x20, 1, 0xFD, 17])
     b7.B(0xFD)
     b7.U32(174)
-    b7.Ops([0xFD, 11, 0, 0][..])
-    b7.Ops([0x41, 0, 0xFD, 0, 0, 0][..])
-    b7.Ops([0xFD, 27, 2][..])
-    cs.FuncBody([0x00][..], b7.Done())
+    b7.Ops(&[0xFD, 11, 0, 0])
+    b7.Ops(&[0x41, 0, 0xFD, 0, 0, 0])
+    b7.Ops(&[0xFD, 27, 2])
+    cs.FuncBody(&[0x00], b7.Done())
 
     // 8: call_ind(a, b, idx): call_indirect type 0 table 0
     var b8 := WTestBin.New(a)
-    b8.Ops([0x20, 0, 0x20, 1, 0x20, 2, 0x11, 0, 0][..])
-    cs.FuncBody([0x00][..], b8.Done())
+    b8.Ops(&[0x20, 0, 0x20, 1, 0x20, 2, 0x11, 0, 0])
+    cs.FuncBody(&[0x00], b8.Done())
 
     // 9: call_imp(a, b): call 0 (host add_host) + 100
     var b9 := WTestBin.New(a)
-    b9.Ops([0x20, 0, 0x20, 1, 0x10, 0][..])
+    b9.Ops(&[0x20, 0, 0x20, 1, 0x10, 0])
     b9.B(0x41)
     b9.I32(100)
     b9.B(0x6A)
-    cs.FuncBody([0x00][..], b9.Done())
+    cs.FuncBody(&[0x00], b9.Done())
 
     // 10: sub2(a, b) = a - b
     var b10 := WTestBin.New(a)
-    b10.Ops([0x20, 0, 0x20, 1, 0x6B][..])
-    cs.FuncBody([0x00][..], b10.Done())
+    b10.Ops(&[0x20, 0, 0x20, 1, 0x6B])
+    cs.FuncBody(&[0x00], b10.Done())
 
     // 11: i64_mul_add(a, b) = (a * b) + 7
     var b11 := WTestBin.New(a)
-    b11.Ops([0x20, 0, 0x20, 1, 0x7E, 0x42, 7, 0x7C][..])
-    cs.FuncBody([0x00][..], b11.Done())
+    b11.Ops(&[0x20, 0, 0x20, 1, 0x7E, 0x42, 7, 0x7C])
+    cs.FuncBody(&[0x00], b11.Done())
 
     // 12: sieve(n): loops k = 2..n summing (k /u 3) + (k %u 5) + (k /u 7) + (k %u 10) for odd/non-mults
     //     plus variable trial-division prime count (exercises Helios O2 magic-multiply div_u/rem_u + loops).
     //     locals: 0=n, 1=k, 2=d, 3=acc, 4=is_prime
     var b12 := WTestBin.New(a)
-    b12.Ops([
+    b12.Ops(&[
         0x41, 2, 0x21, 1,
         0x02, 0x40,
         0x03, 0x40,
@@ -366,8 +366,8 @@ BuildDiffModule(a: &Arena): []u8 from a {
         0x0C, 0,
         0x0B, 0x0B,
         0x20, 3,
-    ][..])
-    cs.FuncBody([0x01, 0x04, 0x7F][..], b12.Done())
+    ])
+    cs.FuncBody(&[0x01, 0x04, 0x7F], b12.Done())
 
     m.Sec(10, cs.Done())
     return m.Done()
@@ -375,11 +375,11 @@ BuildDiffModule(a: &Arena): []u8 from a {
 
 // Module 2: Linear Memory + Grow + Bulk Fill/Copy + Tier-Up test module.
 //   0: export "load32" (i32) -> i32
-//   1: export "store32" (i32, i32) -> ()
+//   1: export "store32" (i32, i32) ->
 //   2: export "grow" (i32) -> i32
-//   3: export "size" () -> i32
-//   4: export "fill" (i32, i32, i32) -> ()
-//   5: export "copy" (i32, i32, i32) -> ()
+//   3: export "size" -> i32
+//   4: export "fill" (i32, i32, i32) ->
+//   5: export "copy" (i32, i32, i32) ->
 //   6: export "hot_inc" (i32) -> i32
 BuildMemTierModule(a: &Arena): []u8 from a {
     var m := WTestBin.New(a)
@@ -388,19 +388,19 @@ BuildMemTierModule(a: &Arena): []u8 from a {
     var ts := WTestBin.New(a)
     ts.U32(4)
     var no_p: [0]int = []
-    ts.FuncType([0x7F][..], [0x7F][..])
-    ts.FuncType([0x7F, 0x7F][..], no_p[..])
-    ts.FuncType(no_p[..], [0x7F][..])
-    ts.FuncType([0x7F, 0x7F, 0x7F][..], no_p[..])
+    ts.FuncType(&[0x7F], &[0x7F])
+    ts.FuncType(&[0x7F, 0x7F], &no_p)
+    ts.FuncType(&no_p, &[0x7F])
+    ts.FuncType(&[0x7F, 0x7F, 0x7F], &no_p)
     m.Sec(1, ts.Done())
 
     var fns := WTestBin.New(a)
-    fns.Ops([7, 0, 1, 0, 2, 3, 3, 0][..])
+    fns.Ops(&[7, 0, 1, 0, 2, 3, 3, 0])
     m.Sec(3, fns.Done())
 
     // Memory: initial 1 page, max 4 pages.
     var mems := WTestBin.New(a)
-    mems.Ops([1, 0x01, 1, 4][..])
+    mems.Ops(&[1, 0x01, 1, 4])
     m.Sec(5, mems.Done())
 
     var exps := WTestBin.New(a)
@@ -418,19 +418,19 @@ BuildMemTierModule(a: &Arena): []u8 from a {
     cs.U32(7)
 
     // 0: load32(addr) -> i32.load align=2 off=0
-    cs.FuncBodyOps([0x00][..], [0x20, 0, 0x28, 2, 0][..])
+    cs.FuncBodyOps(&[0x00], &[0x20, 0, 0x28, 2, 0])
     // 1: store32(addr, val)
-    cs.FuncBodyOps([0x00][..], [0x20, 0, 0x20, 1, 0x36, 2, 0][..])
+    cs.FuncBodyOps(&[0x00], &[0x20, 0, 0x20, 1, 0x36, 2, 0])
     // 2: grow(delta) -> memory.grow 0
-    cs.FuncBodyOps([0x00][..], [0x20, 0, 0x40, 0][..])
+    cs.FuncBodyOps(&[0x00], &[0x20, 0, 0x40, 0])
     // 3: size() -> memory.size 0
-    cs.FuncBodyOps([0x00][..], [0x3F, 0][..])
+    cs.FuncBodyOps(&[0x00], &[0x3F, 0])
     // 4: fill(dst, val, len) -> memory.fill 0
-    cs.FuncBodyOps([0x00][..], [0x20, 0, 0x20, 1, 0x20, 2, 0xFC, 11, 0][..])
+    cs.FuncBodyOps(&[0x00], &[0x20, 0, 0x20, 1, 0x20, 2, 0xFC, 11, 0])
     // 5: copy(dst, src, len) -> memory.copy 0 0
-    cs.FuncBodyOps([0x00][..], [0x20, 0, 0x20, 1, 0x20, 2, 0xFC, 10, 0, 0][..])
+    cs.FuncBodyOps(&[0x00], &[0x20, 0, 0x20, 1, 0x20, 2, 0xFC, 10, 0, 0])
     // 6: hot_inc(x) = x + 7
-    cs.FuncBodyOps([0x00][..], [0x20, 0, 0x41, 7, 0x6A][..])
+    cs.FuncBodyOps(&[0x00], &[0x20, 0, 0x41, 7, 0x6A])
 
     m.Sec(10, cs.Done())
     return m.Done()
@@ -476,7 +476,7 @@ RunWasmSubprocess(sys: &System, mode: str, body: fn(&System): int): bool {
         code := body(sys)
         proc.Exit(code)
     }
-    out := proc.Run(sys.arena, sys.io, [sys.args[0], sys.args[1], mode][..], b"", 1 << 20) else {
+    out := proc.Run(sys.arena, sys.io, &[sys.args[0], sys.args[1], mode], b"", 1 << 20) else {
         return false
     }
     if out.code != 0 {
@@ -531,52 +531,52 @@ RunDiffSuite(
     ii: u32,
 ): int {
     // 1. Arithmetic & bitops + div-by-zero trap parity
-    if !CheckParity(a, rt, tbl, ni, store, ii, "arith", [exec_wasm.WasmVal.I32(42), exec_wasm.WasmVal.I32(5)][..], 1) { return 10 }
-    if !CheckParity(a, rt, tbl, ni, store, ii, "arith", [exec_wasm.WasmVal.I32(-123), exec_wasm.WasmVal.I32(7)][..], 1) { return 11 }
-    if !CheckParity(a, rt, tbl, ni, store, ii, "arith", [exec_wasm.WasmVal.I32(10), exec_wasm.WasmVal.I32(0)][..], 1) { return 12 }
+    if !CheckParity(a, rt, tbl, ni, store, ii, "arith", &[exec_wasm.WasmVal.I32(42), exec_wasm.WasmVal.I32(5)], 1) { return 10 }
+    if !CheckParity(a, rt, tbl, ni, store, ii, "arith", &[exec_wasm.WasmVal.I32(-123), exec_wasm.WasmVal.I32(7)], 1) { return 11 }
+    if !CheckParity(a, rt, tbl, ni, store, ii, "arith", &[exec_wasm.WasmVal.I32(10), exec_wasm.WasmVal.I32(0)], 1) { return 12 }
 
     // 2. Loops (`fib(20) == 6765`) & `sieve(200)` (magic-multiply div_u/rem_u + nested loops)
-    if !CheckParity(a, rt, tbl, ni, store, ii, "fib", [exec_wasm.WasmVal.I32(20)][..], 1) { return 13 }
-    if !CheckParity(a, rt, tbl, ni, store, ii, "sieve", [exec_wasm.WasmVal.I32(200)][..], 1) { return 28 }
+    if !CheckParity(a, rt, tbl, ni, store, ii, "fib", &[exec_wasm.WasmVal.I32(20)], 1) { return 13 }
+    if !CheckParity(a, rt, tbl, ni, store, ii, "sieve", &[exec_wasm.WasmVal.I32(200)], 1) { return 28 }
 
     // 3. `br_table`
     for k in 0..5 {
-        if !CheckParity(a, rt, tbl, ni, store, ii, "br_tab", [exec_wasm.WasmVal.I32(Trunc[i32](k))][..], 1) { return 14 }
+        if !CheckParity(a, rt, tbl, ni, store, ii, "br_tab", &[exec_wasm.WasmVal.I32(Trunc[i32](k))], 1) { return 14 }
     }
 
     // 4. O(1)-stack tail call (`tail_sum(20000, 0) == 200010000`)
-    if !CheckParity(a, rt, tbl, ni, store, ii, "tail_sum", [exec_wasm.WasmVal.I32(20000), exec_wasm.WasmVal.I32(0)][..], 1) { return 15 }
+    if !CheckParity(a, rt, tbl, ni, store, ii, "tail_sum", &[exec_wasm.WasmVal.I32(20000), exec_wasm.WasmVal.I32(0)], 1) { return 15 }
 
     // 5. Multi-value overflow params (8 params) + overflow returns (6 results)
     ovf_args := [
         exec_wasm.WasmVal.I32(1), exec_wasm.WasmVal.I32(2), exec_wasm.WasmVal.I32(3), exec_wasm.WasmVal.I32(4),
         exec_wasm.WasmVal.I32(5), exec_wasm.WasmVal.I32(6), exec_wasm.WasmVal.I32(7), exec_wasm.WasmVal.I32(8),
     ]
-    if !CheckParity(a, rt, tbl, ni, store, ii, "overflow_mv", ovf_args[..], 6) { return 16 }
+    if !CheckParity(a, rt, tbl, ni, store, ii, "overflow_mv", &ovf_args, 6) { return 16 }
 
     // 6. Floating point `f64_ops`
-    if !CheckParity(a, rt, tbl, ni, store, ii, "f64_ops", [exec_wasm.WasmVal.F64(3.5), exec_wasm.WasmVal.F64(2.25)][..], 1) { return 17 }
+    if !CheckParity(a, rt, tbl, ni, store, ii, "f64_ops", &[exec_wasm.WasmVal.F64(3.5), exec_wasm.WasmVal.F64(2.25)], 1) { return 17 }
 
     // 7. SIMD128 `i32x4.add` + `v128.store`/`v128.load`
-    if !CheckParity(a, rt, tbl, ni, store, ii, "simd_add", [exec_wasm.WasmVal.I32(100), exec_wasm.WasmVal.I32(234)][..], 1) { return 18 }
+    if !CheckParity(a, rt, tbl, ni, store, ii, "simd_add", &[exec_wasm.WasmVal.I32(100), exec_wasm.WasmVal.I32(234)], 1) { return 18 }
 
     // 8. `call_indirect` (valid slot 0, valid slot 1, sig mismatch slot 2, null slot 3, OOB slot 9)
-    if !CheckParity(a, rt, tbl, ni, store, ii, "call_ind", [exec_wasm.WasmVal.I32(15), exec_wasm.WasmVal.I32(4), exec_wasm.WasmVal.I32(0)][..], 1) { return 19 }
-    if !CheckParity(a, rt, tbl, ni, store, ii, "call_ind", [exec_wasm.WasmVal.I32(15), exec_wasm.WasmVal.I32(4), exec_wasm.WasmVal.I32(1)][..], 1) { return 20 }
+    if !CheckParity(a, rt, tbl, ni, store, ii, "call_ind", &[exec_wasm.WasmVal.I32(15), exec_wasm.WasmVal.I32(4), exec_wasm.WasmVal.I32(0)], 1) { return 19 }
+    if !CheckParity(a, rt, tbl, ni, store, ii, "call_ind", &[exec_wasm.WasmVal.I32(15), exec_wasm.WasmVal.I32(4), exec_wasm.WasmVal.I32(1)], 1) { return 20 }
     ci_idx := rt.FindWasmExportFunc(ni, "call_ind") else { return 20 }
     var r1: [1]wasm_jit.WasmArgSlot = [wasm_jit.WasmArgSlot(lo: 0, hi: 0)]
-    t_sig := rt.CallWasmNative(tbl, ni, ci_idx, [wasm_jit.WasmArgSlot(lo: 1, hi: 0), wasm_jit.WasmArgSlot(lo: 2, hi: 0), wasm_jit.WasmArgSlot(lo: 2, hi: 0)][..], mut r1[..])
+    t_sig := rt.CallWasmNative(tbl, ni, ci_idx, &[wasm_jit.WasmArgSlot(lo: 1, hi: 0), wasm_jit.WasmArgSlot(lo: 2, hi: 0), wasm_jit.WasmArgSlot(lo: 2, hi: 0)], mut r1)
     if t_sig != wasm_jit.TrapIndirectCallTypeMismatch { return 21 }
-    t_null := rt.CallWasmNative(tbl, ni, ci_idx, [wasm_jit.WasmArgSlot(lo: 1, hi: 0), wasm_jit.WasmArgSlot(lo: 2, hi: 0), wasm_jit.WasmArgSlot(lo: 3, hi: 0)][..], mut r1[..])
+    t_null := rt.CallWasmNative(tbl, ni, ci_idx, &[wasm_jit.WasmArgSlot(lo: 1, hi: 0), wasm_jit.WasmArgSlot(lo: 2, hi: 0), wasm_jit.WasmArgSlot(lo: 3, hi: 0)], mut r1)
     if t_null != wasm_jit.TrapIndirectCallNull { return 22 }
-    t_oob := rt.CallWasmNative(tbl, ni, ci_idx, [wasm_jit.WasmArgSlot(lo: 1, hi: 0), wasm_jit.WasmArgSlot(lo: 2, hi: 0), wasm_jit.WasmArgSlot(lo: 9, hi: 0)][..], mut r1[..])
+    t_oob := rt.CallWasmNative(tbl, ni, ci_idx, &[wasm_jit.WasmArgSlot(lo: 1, hi: 0), wasm_jit.WasmArgSlot(lo: 2, hi: 0), wasm_jit.WasmArgSlot(lo: 9, hi: 0)], mut r1)
     if t_oob != wasm_jit.TrapTableOutOfBounds { return 23 }
 
     // 9. Imported host function call via `EmitWasmImportBridge`
-    if !CheckParity(a, rt, tbl, ni, store, ii, "call_imp", [exec_wasm.WasmVal.I32(7), exec_wasm.WasmVal.I32(9)][..], 1) { return 24 }
+    if !CheckParity(a, rt, tbl, ni, store, ii, "call_imp", &[exec_wasm.WasmVal.I32(7), exec_wasm.WasmVal.I32(9)], 1) { return 24 }
 
     // 10. 64-bit `i64_mul_add`
-    if !CheckParity(a, rt, tbl, ni, store, ii, "i64_mul_add", [exec_wasm.WasmVal.I64(1_000_000), exec_wasm.WasmVal.I64(2_000_000)][..], 1) { return 25 }
+    if !CheckParity(a, rt, tbl, ni, store, ii, "i64_mul_add", &[exec_wasm.WasmVal.I64(1_000_000), exec_wasm.WasmVal.I64(2_000_000)], 1) { return 25 }
     return 0
 }
 
@@ -606,9 +606,9 @@ ChildDiffParity(sys: &System): int {
     im := store.AddModule(alloc, bytes) else { return CloseAnd(rt, mut tbl, 5) }
     p_ty := [front_wasm.ValType.I32, front_wasm.ValType.I32]
     r_ty := [front_wasm.ValType.I32]
-    h_addr := store.AddHostFunc(alloc, p_ty[..], r_ty[..], WasmTestInterpHost, 0) else { return CloseAnd(rt, mut tbl, 6) }
+    h_addr := store.AddHostFunc(alloc, &p_ty, &r_ty, WasmTestInterpHost, 0) else { return CloseAnd(rt, mut tbl, 6) }
     imp_list := [exec_wasm.WasmImportVal(kind: exec_wasm.WasmExternalKind.Func, addr: h_addr)]
-    ii := store.Instantiate(alloc, im, imp_list[..]) else { return CloseAnd(rt, mut tbl, 7) }
+    ii := store.Instantiate(alloc, im, &imp_list) else { return CloseAnd(rt, mut tbl, 7) }
 
     // Pass 1: Pure Tier 1 `Glint-Wasm` Liftoff == Tier 0 `WasmInterp`
     rc1 := RunDiffSuite(a, mut rt, mut tbl, ni, mut store, ii)
@@ -686,28 +686,28 @@ ChildGuardPageTrap(sys: &System): int {
     var res: [1]wasm_jit.WasmArgSlot = [wasm_jit.WasmArgSlot(lo: 0, hi: 0)]
 
     // ---- Tier 1 Liftoff guarded 10 GiB hardware trap verification ----
-    t1 := rt.CallWasmNative(mut tbl, ni, fn_store, [wasm_jit.WasmArgSlot(lo: 65532, hi: 0), wasm_jit.WasmArgSlot(lo: 0x1234_5678, hi: 0)][..], mut no_res[..])
+    t1 := rt.CallWasmNative(mut tbl, ni, fn_store, &[wasm_jit.WasmArgSlot(lo: 65532, hi: 0), wasm_jit.WasmArgSlot(lo: 0x1234_5678, hi: 0)], mut no_res)
     if t1 != wasm_jit.TrapNone { return CloseAnd(rt, mut tbl, 6) }
-    t2 := rt.CallWasmNative(mut tbl, ni, fn_load, [wasm_jit.WasmArgSlot(lo: 65532, hi: 0)][..], mut res[..])
+    t2 := rt.CallWasmNative(mut tbl, ni, fn_load, &[wasm_jit.WasmArgSlot(lo: 65532, hi: 0)], mut res)
     if t2 != wasm_jit.TrapNone || res[0].lo != 0x1234_5678 { return CloseAnd(rt, mut tbl, 7) }
 
     // OOB hardware guard-page trap at offset 65536 (first uncommitted byte of 10 GiB guard region)!
-    t_oob := rt.CallWasmNative(mut tbl, ni, fn_load, [wasm_jit.WasmArgSlot(lo: 65536, hi: 0)][..], mut res[..])
+    t_oob := rt.CallWasmNative(mut tbl, ni, fn_load, &[wasm_jit.WasmArgSlot(lo: 65536, hi: 0)], mut res)
     if t_oob != wasm_jit.TrapOutOfBounds { return CloseAnd(rt, mut tbl, 8) }
 
     // OOB hardware guard-page store at offset 1_000_000 -> redirects to `TrapOutOfBounds` cleanly!
-    t_oob_st := rt.CallWasmNative(mut tbl, ni, fn_store, [wasm_jit.WasmArgSlot(lo: 1_000_000, hi: 0), wasm_jit.WasmArgSlot(lo: 99, hi: 0)][..], mut no_res[..])
+    t_oob_st := rt.CallWasmNative(mut tbl, ni, fn_store, &[wasm_jit.WasmArgSlot(lo: 1_000_000, hi: 0), wasm_jit.WasmArgSlot(lo: 99, hi: 0)], mut no_res)
     if t_oob_st != wasm_jit.TrapOutOfBounds { return CloseAnd(rt, mut tbl, 9) }
 
     // Engine & linear memory stay 100% healthy after recovering from Tier 1 hardware guard-page traps!
-    t3 := rt.CallWasmNative(mut tbl, ni, fn_load, [wasm_jit.WasmArgSlot(lo: 65532, hi: 0)][..], mut res[..])
+    t3 := rt.CallWasmNative(mut tbl, ni, fn_load, &[wasm_jit.WasmArgSlot(lo: 65532, hi: 0)], mut res)
     if t3 != wasm_jit.TrapNone || res[0].lo != 0x1234_5678 { return CloseAnd(rt, mut tbl, 10) }
 
     // ---- Promote both `load32` and `store32` to Tier 2 `Helios-Wasm O2` & verify 10 GiB hardware traps! ----
     for _ in 0..4 {
-        ts := rt.CallWasmNative(mut tbl, ni, fn_store, [wasm_jit.WasmArgSlot(lo: 65532, hi: 0), wasm_jit.WasmArgSlot(lo: 0x2468_ACE0, hi: 0)][..], mut no_res[..])
+        ts := rt.CallWasmNative(mut tbl, ni, fn_store, &[wasm_jit.WasmArgSlot(lo: 65532, hi: 0), wasm_jit.WasmArgSlot(lo: 0x2468_ACE0, hi: 0)], mut no_res)
         if ts != wasm_jit.TrapNone { return CloseAnd(rt, mut tbl, 12) }
-        tl := rt.CallWasmNative(mut tbl, ni, fn_load, [wasm_jit.WasmArgSlot(lo: 65532, hi: 0)][..], mut res[..])
+        tl := rt.CallWasmNative(mut tbl, ni, fn_load, &[wasm_jit.WasmArgSlot(lo: 65532, hi: 0)], mut res)
         if tl != wasm_jit.TrapNone || res[0].lo != 0x2468_ACE0 { return CloseAnd(rt, mut tbl, 13) }
     }
     if rt.WasmStats().tier_up_count < 2 ||
@@ -716,11 +716,11 @@ ChildGuardPageTrap(sys: &System): int {
         return CloseAnd(rt, mut tbl, 14)
     }
     // Tier 2 Helios O2 OOB hardware guard-page load & store traps + recovery!
-    t2_oob := rt.CallWasmNative(mut tbl, ni, fn_load, [wasm_jit.WasmArgSlot(lo: 65536, hi: 0)][..], mut res[..])
+    t2_oob := rt.CallWasmNative(mut tbl, ni, fn_load, &[wasm_jit.WasmArgSlot(lo: 65536, hi: 0)], mut res)
     if t2_oob != wasm_jit.TrapOutOfBounds { return CloseAnd(rt, mut tbl, 15) }
-    t2_oob_st := rt.CallWasmNative(mut tbl, ni, fn_store, [wasm_jit.WasmArgSlot(lo: 1_000_000, hi: 0), wasm_jit.WasmArgSlot(lo: 77, hi: 0)][..], mut no_res[..])
+    t2_oob_st := rt.CallWasmNative(mut tbl, ni, fn_store, &[wasm_jit.WasmArgSlot(lo: 1_000_000, hi: 0), wasm_jit.WasmArgSlot(lo: 77, hi: 0)], mut no_res)
     if t2_oob_st != wasm_jit.TrapOutOfBounds { return CloseAnd(rt, mut tbl, 16) }
-    t2_ok := rt.CallWasmNative(mut tbl, ni, fn_load, [wasm_jit.WasmArgSlot(lo: 65532, hi: 0)][..], mut res[..])
+    t2_ok := rt.CallWasmNative(mut tbl, ni, fn_load, &[wasm_jit.WasmArgSlot(lo: 65532, hi: 0)], mut res)
     if t2_ok != wasm_jit.TrapNone || res[0].lo != 0x2468_ACE0 { return CloseAnd(rt, mut tbl, 17) }
 
     rt.CloseStandalone(mut tbl)
@@ -754,29 +754,29 @@ ChildCompactGrow(sys: &System): int {
     var res: [1]wasm_jit.WasmArgSlot = [wasm_jit.WasmArgSlot(lo: 0, hi: 0)]
 
     // Before grow: offset 65536 traps with explicit-bounds `TrapOutOfBounds`.
-    t_oob := rt.CallWasmNative(mut tbl, ni, fn_load, [wasm_jit.WasmArgSlot(lo: 65536, hi: 0)][..], mut res[..])
+    t_oob := rt.CallWasmNative(mut tbl, ni, fn_load, &[wasm_jit.WasmArgSlot(lo: 65536, hi: 0)], mut res)
     if t_oob != wasm_jit.TrapOutOfBounds { return CloseAnd(rt, mut tbl, 5) }
 
     // `memory.grow(1)` -> returns old size 1; `memory.size()` -> 2.
-    t_grow := rt.CallWasmNative(mut tbl, ni, fn_grow, [wasm_jit.WasmArgSlot(lo: 1, hi: 0)][..], mut res[..])
+    t_grow := rt.CallWasmNative(mut tbl, ni, fn_grow, &[wasm_jit.WasmArgSlot(lo: 1, hi: 0)], mut res)
     if t_grow != wasm_jit.TrapNone || res[0].lo != 1 { return CloseAnd(rt, mut tbl, 6) }
     var no_a: [0]wasm_jit.WasmArgSlot = []
-    t_sz := rt.CallWasmNative(mut tbl, ni, fn_size, no_a[..], mut res[..])
+    t_sz := rt.CallWasmNative(mut tbl, ni, fn_size, &no_a, mut res)
     if t_sz != wasm_jit.TrapNone || res[0].lo != 2 { return CloseAnd(rt, mut tbl, 7) }
 
     // After grow: store + load at offset 65536 now succeeds!
-    t_st := rt.CallWasmNative(mut tbl, ni, fn_store, [wasm_jit.WasmArgSlot(lo: 65536, hi: 0), wasm_jit.WasmArgSlot(lo: 0xDEAD_BEEF, hi: 0)][..], mut no_res[..])
+    t_st := rt.CallWasmNative(mut tbl, ni, fn_store, &[wasm_jit.WasmArgSlot(lo: 65536, hi: 0), wasm_jit.WasmArgSlot(lo: 0xDEAD_BEEF, hi: 0)], mut no_res)
     if t_st != wasm_jit.TrapNone { return CloseAnd(rt, mut tbl, 8) }
-    t_ld := rt.CallWasmNative(mut tbl, ni, fn_load, [wasm_jit.WasmArgSlot(lo: 65536, hi: 0)][..], mut res[..])
+    t_ld := rt.CallWasmNative(mut tbl, ni, fn_load, &[wasm_jit.WasmArgSlot(lo: 65536, hi: 0)], mut res)
     if t_ld != wasm_jit.TrapNone || res[0].lo != 0xDEAD_BEEF { return CloseAnd(rt, mut tbl, 9) }
 
     // Bulk `memory.fill` + `memory.copy` verification via `WasmInstMemRead`.
-    t_fill := rt.CallWasmNative(mut tbl, ni, fn_fill, [wasm_jit.WasmArgSlot(lo: 16, hi: 0), wasm_jit.WasmArgSlot(lo: 0xAB, hi: 0), wasm_jit.WasmArgSlot(lo: 8, hi: 0)][..], mut no_res[..])
+    t_fill := rt.CallWasmNative(mut tbl, ni, fn_fill, &[wasm_jit.WasmArgSlot(lo: 16, hi: 0), wasm_jit.WasmArgSlot(lo: 0xAB, hi: 0), wasm_jit.WasmArgSlot(lo: 8, hi: 0)], mut no_res)
     if t_fill != wasm_jit.TrapNone { return CloseAnd(rt, mut tbl, 10) }
-    t_cp := rt.CallWasmNative(mut tbl, ni, fn_copy, [wasm_jit.WasmArgSlot(lo: 65600, hi: 0), wasm_jit.WasmArgSlot(lo: 16, hi: 0), wasm_jit.WasmArgSlot(lo: 8, hi: 0)][..], mut no_res[..])
+    t_cp := rt.CallWasmNative(mut tbl, ni, fn_copy, &[wasm_jit.WasmArgSlot(lo: 65600, hi: 0), wasm_jit.WasmArgSlot(lo: 16, hi: 0), wasm_jit.WasmArgSlot(lo: 8, hi: 0)], mut no_res)
     if t_cp != wasm_jit.TrapNone { return CloseAnd(rt, mut tbl, 11) }
     var check_b: [8]u8 = [0; 8]
-    if !rt.WasmInstMemRead(ni, 65600, mut check_b[..]) { return CloseAnd(rt, mut tbl, 12) }
+    if !rt.WasmInstMemRead(ni, 65600, mut check_b) { return CloseAnd(rt, mut tbl, 12) }
     for b in check_b {
         if b != 0xAB { return CloseAnd(rt, mut tbl, 13) }
     }
@@ -807,7 +807,7 @@ ChildAutoTierUp(sys: &System): int {
 
     var res: [1]wasm_jit.WasmArgSlot = [wasm_jit.WasmArgSlot(lo: 0, hi: 0)]
     for i in 0..12 {
-        tr := rt.CallWasmNative(mut tbl, ni, fn_hot, [wasm_jit.WasmArgSlot(lo: Cast[u64](i), hi: 0)][..], mut res[..])
+        tr := rt.CallWasmNative(mut tbl, ni, fn_hot, &[wasm_jit.WasmArgSlot(lo: Cast[u64](i), hi: 0)], mut res)
         if tr != wasm_jit.TrapNone || res[0].lo != Cast[u64](i + 7) {
             return CloseAnd(rt, mut tbl, 6)
         }
@@ -820,7 +820,7 @@ ChildAutoTierUp(sys: &System): int {
     }
     // Verify post-tier-up Tier 2 code executes cleanly without re-triggering tier-up.
     for i in 100..110 {
-        tr := rt.CallWasmNative(mut tbl, ni, fn_hot, [wasm_jit.WasmArgSlot(lo: Cast[u64](i), hi: 0)][..], mut res[..])
+        tr := rt.CallWasmNative(mut tbl, ni, fn_hot, &[wasm_jit.WasmArgSlot(lo: Cast[u64](i), hi: 0)], mut res)
         if tr != wasm_jit.TrapNone || res[0].lo != Cast[u64](i + 7) {
             return CloseAnd(rt, mut tbl, 8)
         }
@@ -852,7 +852,7 @@ ChildStackMapAndHooksMem(sys: &System): int {
     bad_smap: [1]u32 = [0xFFFF_FFFF]
     var rejected := false
     if s := rt.StateMut() {
-        _ = s.InstallWasmCodeObject(mut tbl, &compiled, bad_smap[..], 6, "oct:wasm:badmap") else err {
+        _ = s.InstallWasmCodeObject(mut tbl, &compiled, &bad_smap, 6, "oct:wasm:badmap") else err {
             rejected = err.kind == layout.CompileErrorKind.Verify
         }
     }
@@ -865,24 +865,24 @@ ChildStackMapAndHooksMem(sys: &System): int {
     mid := hooks.AllocMem(1, 3)
     if mid == 0 || hooks.MemByteLen(mid) != 65_536 { return CloseAnd(rt, mut tbl, 6) }
     payload: [4]u8 = [0xCA, 0xFE, 0xBA, 0xBE]
-    if !hooks.MemWrite(mid, 1024, payload[..]) { return CloseAnd(rt, mut tbl, 7) }
+    if !hooks.MemWrite(mid, 1024, &payload) { return CloseAnd(rt, mut tbl, 7) }
     var got: [4]u8 = [0; 4]
-    if !hooks.MemRead(mid, 1024, mut got[..]) { return CloseAnd(rt, mut tbl, 8) }
+    if !hooks.MemRead(mid, 1024, mut got) { return CloseAnd(rt, mut tbl, 8) }
     for i in 0..4 {
         if got[i] != payload[i] { return CloseAnd(rt, mut tbl, 9) }
     }
     // OOB write/read rejected safely without touching guard page.
-    if hooks.MemWrite(mid, 65536, payload[..]) || hooks.MemRead(mid, 65536, mut got[..]) {
+    if hooks.MemWrite(mid, 65536, &payload) || hooks.MemRead(mid, 65536, mut got) {
         return CloseAnd(rt, mut tbl, 10)
     }
     // In-place grow preserves bytes, extends byte length, and respects max_pages cap.
     if hooks.GrowMem(mid, 1) != 1 || hooks.MemByteLen(mid) != 131_072 {
         return CloseAnd(rt, mut tbl, 12)
     }
-    if !hooks.MemRead(mid, 1024, mut got[..]) || got[0] != 0xCA || got[3] != 0xBE {
+    if !hooks.MemRead(mid, 1024, mut got) || got[0] != 0xCA || got[3] != 0xBE {
         return CloseAnd(rt, mut tbl, 13)
     }
-    if !hooks.MemWrite(mid, 65536, payload[..]) || !hooks.MemRead(mid, 65536, mut got[..]) || got[1] != 0xFE {
+    if !hooks.MemWrite(mid, 65536, &payload) || !hooks.MemRead(mid, 65536, mut got) || got[1] != 0xFE {
         return CloseAnd(rt, mut tbl, 14)
     }
     if hooks.GrowMem(mid, 2) != -1 || hooks.MemByteLen(mid) != 131_072 {
@@ -974,10 +974,10 @@ test "W1L: Helios direct Wasm CallFast cluster entry, Win64 inline hint, and Sys
             }
             c := try g.AddImm(blk, helios_ir.Op.CallFast, helios_ir.Rep.Tagged, call_imm, params.Items())
             try g.SetFlags(c, want_flags)
-            _ = try g.SetTerminator(blk, helios_ir.Op.Return, [c][..], no_blocks[..])
+            _ = try g.SetTerminator(blk, helios_ir.Op.Return, &[c], &no_blocks)
 
             order: [1]u32 = [blk]
-            mf := try helios_ir.MachLift(&g, order[..], abi, a)
+            mf := try helios_ir.MachLift(&g, &order, abi, a)
             var found := 0
             for ii in 0..mf.InstCount() {
                 ins := mf.InstAt(Trunc[u32](ii))
@@ -1016,12 +1016,12 @@ test "W1L: Helios direct Wasm CallFast cluster entry, Win64 inline hint, and Sys
     q2 := try gi1.AddImm(bi1, helios_ir.Op.Param, helios_ir.Rep.Tagged, 2, helios_ir.NoInputs)
     q3 := try gi1.AddImm(bi1, helios_ir.Op.Param, helios_ir.Rep.Tagged, 3, helios_ir.NoInputs)
     a1 := try gi1.AddImm(bi1, helios_ir.Op.ConstWord64, helios_ir.Rep.Word64, 2, helios_ir.NoInputs)
-    fs1 := try gi1.InternFrameState(0, 24, helios_ir.NoFrameState, helios_ir.NoReg, [q0, a1, helios_ir.NoNode, q1][..])
-    ci1 := try gi1.AddImm(bi1, helios_ir.Op.CallFast, helios_ir.Rep.Tagged, call_imm, [q0, q1, q2, q3][..])
+    fs1 := try gi1.InternFrameState(0, 24, helios_ir.NoFrameState, helios_ir.NoReg, &[q0, a1, helios_ir.NoNode, q1])
+    ci1 := try gi1.AddImm(bi1, helios_ir.Op.CallFast, helios_ir.Rep.Tagged, call_imm, &[q0, q1, q2, q3])
     try gi1.SetFlags(ci1, want_flags)
     try gi1.SetFrameState(ci1, fs1)
-    _ = try gi1.SetTerminator(bi1, helios_ir.Op.Return, [ci1][..], no_blocks[..])
-    art_shim := try helios_x64.CompileGraphPipelineWithWasm(a, mut gi1, &empty_ledger_w, opts_w, no_hints[..])
+    _ = try gi1.SetTerminator(bi1, helios_ir.Op.Return, &[ci1], &no_blocks)
+    art_shim := try helios_x64.CompileGraphPipelineWithWasm(a, mut gi1, &empty_ledger_w, opts_w, &no_hints)
 
     var gi2 := helios_ir.Graph.New(a)
     bi2 := try gi2.AddBlock()
@@ -1030,11 +1030,11 @@ test "W1L: Helios direct Wasm CallFast cluster entry, Win64 inline hint, and Sys
     p2 := try gi2.AddImm(bi2, helios_ir.Op.Param, helios_ir.Rep.Tagged, 2, helios_ir.NoInputs)
     p3 := try gi2.AddImm(bi2, helios_ir.Op.Param, helios_ir.Rep.Tagged, 3, helios_ir.NoInputs)
     a2 := try gi2.AddImm(bi2, helios_ir.Op.ConstWord64, helios_ir.Rep.Word64, 2, helios_ir.NoInputs)
-    fs2 := try gi2.InternFrameState(0, 24, helios_ir.NoFrameState, helios_ir.NoReg, [p0, a2, helios_ir.NoNode, p1][..])
-    ci2 := try gi2.AddImm(bi2, helios_ir.Op.CallFast, helios_ir.Rep.Tagged, call_imm, [p0, p1, p2, p3][..])
+    fs2 := try gi2.InternFrameState(0, 24, helios_ir.NoFrameState, helios_ir.NoReg, &[p0, a2, helios_ir.NoNode, p1])
+    ci2 := try gi2.AddImm(bi2, helios_ir.Op.CallFast, helios_ir.Rep.Tagged, call_imm, &[p0, p1, p2, p3])
     try gi2.SetFlags(ci2, want_flags)
     try gi2.SetFrameState(ci2, fs2)
-    _ = try gi2.SetTerminator(bi2, helios_ir.Op.Return, [ci2][..], no_blocks[..])
+    _ = try gi2.SetTerminator(bi2, helios_ir.Op.Return, &[ci2], &no_blocks)
     hints: [1]helios_x64.PipeWasmCallFast = [helios_x64.PipeWasmCallFast(
         ins_pc: 16,
         next_pc: 24,
@@ -1054,7 +1054,7 @@ test "W1L: Helios direct Wasm CallFast cluster entry, Win64 inline hint, and Sys
         param_types: [helios_x64.PipeWasmValI32, helios_x64.PipeWasmValI32, 0, 0],
         ret_type: helios_x64.PipeWasmValI32,
     )]
-    art_inline := try helios_x64.CompileGraphPipelineWithWasm(a, mut gi2, &empty_ledger_w, opts_w, hints[..])
+    art_inline := try helios_x64.CompileGraphPipelineWithWasm(a, mut gi2, &empty_ledger_w, opts_w, &hints)
     Assert(art_inline.code_len > art_shim.code_len)
     var inline_relocs := 0
     for r in art_inline.relocs {

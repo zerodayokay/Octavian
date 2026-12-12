@@ -292,7 +292,7 @@ export struct Objdump {
 RunObjdump(sys: &System, path: str, addrs: bool): Objdump from sys {
     with := ["-d", "-M", "intel", "--no-show-raw-insn", path]
     without := ["-d", "-M", "intel", "--no-show-raw-insn", "--no-leading-addr", path]
-    return RunLlvm(sys, "llvm-objdump", if addrs { with[..] } else { without[..] }, b"")
+    return RunLlvm(sys, "llvm-objdump", if addrs { &with } else { &without }, b"")
 }
 
 // The most flags RunLlvm passes.

@@ -9,7 +9,7 @@ PeaHi2Bench(n: int) {
     var buf: [256 * 1024]u8 = [0; 256 * 1024]
     fake := PeaTFake(unused: 0)
     for _ in 0..n {
-        fixed := mem.Fixed.New(mut buf[..])
+        fixed := mem.Fixed.New(mut buf)
         // INVARIANT HI2-BENCH: only a benchmark calls this and its fixed graph fits the buffer.
         var a := Arena.NewIn(fixed.Alloc()) else { Panic("benchmark arena does not fit") }
         defer a.Free()

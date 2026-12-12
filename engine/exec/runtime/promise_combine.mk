@@ -104,7 +104,7 @@ export CombinatorElement(env: mut Env, form: Combinator, t: &Temps, index: i32):
         return InternalIn(env)
     }
     // d. Let nextPromise be ? Call(promiseResolve, constructor, « next »).
-    np := CallFunction(env, t.Load(&*env.vs, CombResolveFn), t.Load(&*env.vs, CombC), [t.Load(&*env.vs, CombNext)][..])
+    np := CallFunction(env, t.Load(&*env.vs, CombResolveFn), t.Load(&*env.vs, CombC), &[t.Load(&*env.vs, CombNext)])
     if word.IsSentinel(np) {
         return np
     }
@@ -148,7 +148,7 @@ export CombinatorEnd(env: mut Env, t: &Temps, form: Combinator, keyed: bool): wo
 /// with the capability's [[Resolve]] and [[Reject]]. Undefined, or a sentinel.
 export RaceElement(env: mut Env, t: &Temps): word.Value {
     // b. Let nextPromise be ? Call(promiseResolve, constructor, « next »).
-    np := CallFunction(env, t.Load(&*env.vs, CombResolveFn), t.Load(&*env.vs, CombC), [t.Load(&*env.vs, CombNext)][..])
+    np := CallFunction(env, t.Load(&*env.vs, CombResolveFn), t.Load(&*env.vs, CombC), &[t.Load(&*env.vs, CombNext)])
     if word.IsSentinel(np) {
         return np
     }
@@ -169,5 +169,5 @@ export InvokeThen(env: mut Env, t: &Temps, v: u64, args: u64): word.Value {
         return f
     }
     // 2. Return ? Call(func, V, argumentsList).
-    return CallFunction(env, f, t.Load(&*env.vs, v), [t.Load(&*env.vs, args), t.Load(&*env.vs, args +% 1)][..])
+    return CallFunction(env, f, t.Load(&*env.vs, v), &[t.Load(&*env.vs, args), t.Load(&*env.vs, args +% 1)])
 }

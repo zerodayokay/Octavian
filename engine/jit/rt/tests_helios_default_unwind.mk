@@ -74,7 +74,7 @@ test "HX20 Win64 default unwind probe artifact" (sys: &System) {
         Assert(InstReadU32(unwind.rows[1][0..4]) == split && InstReadU32(unwind.rows[1][4..8]) == HeliosOsCode + Trunc[u32](n))
         Assert(InstReadU32(unwind.rows[1][8..12]) == HeliosOsCold)
         Assert(UnwTestEqual(unwind.cold.Bytes()[0..4], b"\x21\x00\x00\x05"))
-        Assert(UnwTestEqual(unwind.cold.Bytes()[4..], unwind.rows[0][..]))
+        Assert(UnwTestEqual(unwind.cold.Bytes()[4..], &unwind.rows[0]))
         Assert(UnwTestEqual(bytes[0..5], b"\x55\x48\x89\xE5\x68"))
         Assert(InstReadU32(bytes[5..9]) == (Trunc[u32](layout.FrameKindHelios) << Trunc[u32](layout.DescriptorKindShift) | object_index))
         Assert(UnwTestEqual(bytes[cold.limit_start..cold.limit_allocated], b"\x48\x83\xEC\x38"))
@@ -124,8 +124,8 @@ test "HX20 Win64 default unwind probe artifact" (sys: &System) {
             if fold {
                 try sys.Print("HELIOS-FOLD {index} {value:x}\n", (index: object_index, value: word.BoxInt32(36)))
             }
-            try HeliosOsHex(sys, "PRIMARY-ROW", unwind.rows[0][..])
-            try HeliosOsHex(sys, "COLD-ROW", unwind.rows[1][..])
+            try HeliosOsHex(sys, "PRIMARY-ROW", &unwind.rows[0])
+            try HeliosOsHex(sys, "COLD-ROW", &unwind.rows[1])
             try HeliosOsHex(sys, "PRIMARY-INFO", unwind.primary.Bytes())
             try HeliosOsHex(sys, "COLD-INFO", unwind.cold.Bytes())
             try HeliosOsHex(sys, "CODE", bytes)

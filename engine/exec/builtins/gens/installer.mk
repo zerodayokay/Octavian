@@ -247,8 +247,13 @@ MakeIntrinsic[H: IntrinsicHeap](
     if p := row.proto {
         proto = realm.EncodeIntrinsicProto(p)
     }
-    // An intrinsic has no captures, so its internal words are its type's fixed words.
-    var sid := try ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(t, proto, Trunc[u8](prefix + hi - lo), desc.fixed_internal_words, r.Subspace(), 0))
+    // An intrinsic has no captures, so its internal words are its type's fixed words (CL1, S9).
+    var root_key := shape.MakeRootShapeKey(t, proto, Trunc[u8](prefix + hi - lo), desc.fixed_internal_words, r.Subspace(), 0)
+    // ECMA-262 10.4.7: %Object.prototype% is an immutable prototype exotic object.
+    if row.id == realm.IntrinsicId.ObjectProto {
+        root_key = root_key.WithImmutableProto()
+    }
+    var sid := try ss.GetOrCreateRootShape(none, root_key)
     if prefix > 0 {
         fn_attrs := if row.id == realm.IntrinsicId.ThrowTypeError { table.AttrFixed } else { FnPropAttrs }
         sid = try AddDataProp(h, ss, sid, table.PropKey.Name(name: "length"), fn_attrs)
@@ -537,7 +542,7 @@ MakeWord[H: IntrinsicHeap](h: mut H, ss: &shape.ShapeSpace, r: &realm.Realm, pro
                 sid = try AddDataProp(h, ss, sid, table.PropKey.Name(name: name), shape.AttrDefaultData)
             }
             rec := ss.GetShape(sid)
-            obj := h.NewObject(sid, &rec, NoInternalWords[..]) else {
+            obj := h.NewObject(sid, &rec, &NoInternalWords) else {
                 fail OutOfMemory
             }
             for i in 0..names.Len() {
@@ -641,7 +646,7 @@ impl IntrinsicHeap for SecondaryInstallHeap {
         }
         var h := runtime.HeapOf(mut *self.ctx.s)
         kind := if cell.IsFunctionType(rec.instance_type) { elements.KindPackedAny } else { elements.KindPackedInt32 }
-        o := closure.NewObjectCell(mut h, shape_id, rec, kind, closure.NoSlots[..]) else {
+        o := closure.NewObjectCell(mut h, shape_id, rec, kind, &closure.NoSlots) else {
             return none
         }
         desc := self.ctx.types.Get(rec.instance_type)

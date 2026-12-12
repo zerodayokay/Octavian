@@ -141,22 +141,42 @@ AllocWasmMemory(
     var store_id: u32 = 0
     var mode_flag: u32 = MemFlagDataStore
 
+    var charged_bytes: u64 = 0
+    var charged_realm := false
+
     if shared {
+        if !runtime.TryReserveExternalMemory(env, max_bytes) {
+            return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "WebAssembly.Memory allocation exceeds agent memory limit")
+        }
         s_flags := trusted.StoreFlagShared | trusted.StoreFlagResizable
         sidx := env.realm.AllocateSharedStore(env.s.c, env.s.tbl, init_bytes, max_bytes, s_flags) else {
             return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "WebAssembly.Memory allocation failed")
         }
+        runtime.ChargeExternalMemory(env, max_bytes, false)
+        charged_bytes = max_bytes
         store_id = sidx.raw
     } else {
         var guarded_id: u32 = 0
         if hooks := env.WasmHooks() {
+            if !runtime.TryReserveExternalMemory(env, init_bytes) {
+                return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "WebAssembly.Memory allocation exceeds agent memory limit")
+            }
             guarded_id = hooks.AllocMem(initial, eff_max_pages)
         }
         if guarded_id != 0 {
             mode_flag = MemFlagGuardedExternal
             store_id = guarded_id
+            runtime.ChargeExternalMemory(env, init_bytes, true)
+            charged_bytes = init_bytes
+            charged_realm = true
         } else {
-            cap_bytes := InitialDataStoreCap(init_bytes, max_bytes, has_max)
+            var cap_bytes := InitialDataStoreCap(init_bytes, max_bytes, has_max)
+            if cap_bytes > init_bytes && !runtime.TryReserveExternalMemory(env, cap_bytes) {
+                cap_bytes = init_bytes
+            }
+            if !runtime.TryReserveExternalMemory(env, cap_bytes) {
+                return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "WebAssembly.Memory allocation exceeds agent memory limit")
+            }
             sidx := env.realm.AllocateSharedStore(env.s.c, env.s.tbl, init_bytes, cap_bytes, trusted.StoreFlagResizable) else err {
                 match err {
                     _ {
@@ -170,12 +190,19 @@ AllocWasmMemory(
                     }
                 }
             }
+            if mode_flag != MemFlagHeapFallback {
+                runtime.ChargeExternalMemory(env, cap_bytes, false)
+                charged_bytes = cap_bytes
+            }
             store_id = sidx.raw
         }
     }
 
     if !buffer.AllocWithProto(env, t, out_slot, proto_slot, cell.InstanceWasmMemory, 2, realm.IntrinsicId.WebAssemblyMemoryProto) {
-        return word.Exc
+        if charged_bytes > 0 {
+            runtime.ReleaseExternalMemory(env, charged_bytes, charged_realm)
+        }
+        return runtime.FailSentinel(&*env)
     }
     // Initialize metadata store (`LayoutInt32Store` of 4 u32 words).
     var h := runtime.HeapOf(mut *env.s)
@@ -365,7 +392,12 @@ GrowWasmMemoryObj(env: mut runtime.Env, t: &runtime.Temps, mem_slot: u64, delta:
     old_bytes := u64(old_pages) << 16
 
     if (flags & MemFlagGuardedExternal) != 0 {
-        mem_id := ReadMemMetaU32(&*env, mem_idx, MemMetaStoreId)
+        delta_bytes := u64(delta) << 16
+        if delta_bytes > 0 && !runtime.TryReserveExternalMemory(env, delta_bytes) {
+            return none
+        }
+        mem_idx_g := word.RefIndex(t.Load(&*env.vs, mem_slot))
+        mem_id := ReadMemMetaU32(&*env, mem_idx_g, MemMetaStoreId)
         hooks := env.WasmHooks() else {
             return none
         }
@@ -373,9 +405,13 @@ GrowWasmMemoryObj(env: mut runtime.Env, t: &runtime.Temps, mem_slot: u64, delta:
         if old_res < 0 {
             return none
         }
+        if delta_bytes > 0 {
+            runtime.ChargeExternalMemory(env, delta_bytes, true)
+        }
         old_u32 := Trunc[u32](old_res)
-        _ = WriteMemMetaU32(&*env, mem_idx, MemMetaPages, old_u32 +% delta)
-        cached := WasmMemCachedBuf(&*env, mem_idx)
+        mem_idx_post := word.RefIndex(t.Load(&*env.vs, mem_slot))
+        _ = WriteMemMetaU32(&*env, mem_idx_post, MemMetaPages, old_u32 +% delta)
+        cached := WasmMemCachedBuf(&*env, mem_idx_post)
         if word.IsObject(cached) {
             buffer.DetachWasmArrayBuffer(env, cached)
         }
@@ -402,27 +438,40 @@ GrowWasmMemoryObj(env: mut runtime.Env, t: &runtime.Temps, mem_slot: u64, delta:
                 if next_cap > max_bytes {
                     next_cap = max_bytes
                 }
+                if next_cap > new_bytes && !runtime.TryReserveExternalMemory(env, next_cap) {
+                    next_cap = new_bytes
+                }
+                if !runtime.TryReserveExternalMemory(env, next_cap) {
+                    return none
+                }
+                mem_idx_r := word.RefIndex(t.Load(&*env.vs, mem_slot))
+                store_idx_r := WasmMemStoreId(&*env, mem_idx_r)
+                var chosen_cap := next_cap
                 new_store := env.realm.AllocateSharedStore(env.s.c, env.s.tbl, new_bytes, next_cap, trusted.StoreFlagResizable) else {
+                    chosen_cap = new_bytes
                     env.realm.AllocateSharedStore(env.s.c, env.s.tbl, new_bytes, new_bytes, trusted.StoreFlagResizable) else {
                         return none
                     }
                 }
+                runtime.ChargeExternalMemory(env, chosen_cap, false)
                 if old_bytes > 0 {
-                    old_sv := env.realm.SharedStoreView(store_idx)
+                    old_sv := env.realm.SharedStoreView(store_idx_r)
                     new_sv := env.realm.SharedStoreView(new_store)
                     if !env.s.c.DataCopy(new_sv.offset, old_sv.offset, old_bytes) {
                         return none
                     }
                 }
                 if stores := env.realm.SharedStores() {
-                    _ = stores.Detach(env.s.c, env.s.tbl, store_idx)
+                    _ = stores.Detach(env.s.c, env.s.tbl, store_idx_r)
                 }
-                _ = WriteMemMetaU32(&*env, mem_idx, MemMetaStoreId, new_store.raw)
-                _ = env.s.bt.CellStoreValue(env.s.c, mem_idx, WasmMemoryCellBytes, cell.OffWasmHandle, u64(new_store.raw))
+                mem_idx_post := word.RefIndex(t.Load(&*env.vs, mem_slot))
+                _ = WriteMemMetaU32(&*env, mem_idx_post, MemMetaStoreId, new_store.raw)
+                _ = env.s.bt.CellStoreValue(env.s.c, mem_idx_post, WasmMemoryCellBytes, cell.OffWasmHandle, u64(new_store.raw))
             }
         }
-        _ = WriteMemMetaU32(&*env, mem_idx, MemMetaPages, new_pages)
-        cached := WasmMemCachedBuf(&*env, mem_idx)
+        mem_idx_fin := word.RefIndex(t.Load(&*env.vs, mem_slot))
+        _ = WriteMemMetaU32(&*env, mem_idx_fin, MemMetaPages, new_pages)
+        cached := WasmMemCachedBuf(&*env, mem_idx_fin)
         if !is_shared && word.IsObject(cached) {
             buffer.DetachWasmArrayBuffer(env, cached)
         }
@@ -501,7 +550,7 @@ WasmMemLoadU8(env: &runtime.Env, mem_idx: u32, addr: u64): ?u8 {
             return none
         }
         var b: [1]u8 = [0]
-        if !hooks.MemRead(ReadMemMetaU32(env, mem_idx, MemMetaStoreId), addr, mut b[..]) {
+        if !hooks.MemRead(ReadMemMetaU32(env, mem_idx, MemMetaStoreId), addr, mut b) {
             return none
         }
         return some(b[0])
@@ -534,7 +583,7 @@ WasmMemLoadU16(env: &runtime.Env, mem_idx: u32, addr: u64): ?u16 {
             return none
         }
         var b: [2]u8 = [0; 2]
-        if !hooks.MemRead(ReadMemMetaU32(env, mem_idx, MemMetaStoreId), addr, mut b[..]) {
+        if !hooks.MemRead(ReadMemMetaU32(env, mem_idx, MemMetaStoreId), addr, mut b) {
             return none
         }
         return some(u16(b[0]) | (u16(b[1]) << 8))
@@ -569,7 +618,7 @@ WasmMemLoadU32(env: &runtime.Env, mem_idx: u32, addr: u64): ?u32 {
             return none
         }
         var b: [4]u8 = [0; 4]
-        if !hooks.MemRead(ReadMemMetaU32(env, mem_idx, MemMetaStoreId), addr, mut b[..]) {
+        if !hooks.MemRead(ReadMemMetaU32(env, mem_idx, MemMetaStoreId), addr, mut b) {
             return none
         }
         return some(u32(b[0]) | (u32(b[1]) << 8) | (u32(b[2]) << 16) | (u32(b[3]) << 24))
@@ -602,7 +651,7 @@ WasmMemLoadU64(env: &runtime.Env, mem_idx: u32, addr: u64): ?u64 {
             return none
         }
         var b: [8]u8 = [0; 8]
-        if !hooks.MemRead(ReadMemMetaU32(env, mem_idx, MemMetaStoreId), addr, mut b[..]) {
+        if !hooks.MemRead(ReadMemMetaU32(env, mem_idx, MemMetaStoreId), addr, mut b) {
             return none
         }
         var out: u64 = 0
@@ -639,7 +688,7 @@ WasmMemStoreU8(env: &runtime.Env, mem_idx: u32, addr: u64, v: u8): bool {
             return false
         }
         src: [1]u8 = [v]
-        return hooks.MemWrite(ReadMemMetaU32(env, mem_idx, MemMetaStoreId), addr, src[..])
+        return hooks.MemWrite(ReadMemMetaU32(env, mem_idx, MemMetaStoreId), addr, &src)
     }
     if (flags & MemFlagDataStore) != 0 {
         sv := env.realm.SharedStoreView(WasmMemStoreId(env, mem_idx))
@@ -671,7 +720,7 @@ WasmMemStoreU16(env: &runtime.Env, mem_idx: u32, addr: u64, v: u16): bool {
             return false
         }
         src: [2]u8 = [Trunc[u8](v & 0xFF), Trunc[u8]((v >> 8) & 0xFF)]
-        return hooks.MemWrite(ReadMemMetaU32(env, mem_idx, MemMetaStoreId), addr, src[..])
+        return hooks.MemWrite(ReadMemMetaU32(env, mem_idx, MemMetaStoreId), addr, &src)
     }
     if (flags & MemFlagDataStore) != 0 {
         sv := env.realm.SharedStoreView(WasmMemStoreId(env, mem_idx))
@@ -709,7 +758,7 @@ WasmMemStoreU32(env: &runtime.Env, mem_idx: u32, addr: u64, v: u32): bool {
             Trunc[u8]((v >> 16) & 0xFF),
             Trunc[u8]((v >> 24) & 0xFF),
         ]
-        return hooks.MemWrite(ReadMemMetaU32(env, mem_idx, MemMetaStoreId), addr, src[..])
+        return hooks.MemWrite(ReadMemMetaU32(env, mem_idx, MemMetaStoreId), addr, &src)
     }
     if (flags & MemFlagDataStore) != 0 {
         sv := env.realm.SharedStoreView(WasmMemStoreId(env, mem_idx))
@@ -744,7 +793,7 @@ WasmMemStoreU64(env: &runtime.Env, mem_idx: u32, addr: u64, v: u64): bool {
         for k in 0..8 {
             src[k] = Trunc[u8]((v >> (Cast[u64](k) << 3)) & 0xFF)
         }
-        return hooks.MemWrite(ReadMemMetaU32(env, mem_idx, MemMetaStoreId), addr, src[..])
+        return hooks.MemWrite(ReadMemMetaU32(env, mem_idx, MemMetaStoreId), addr, &src)
     }
     if (flags & MemFlagDataStore) != 0 {
         sv := env.realm.SharedStoreView(WasmMemStoreId(env, mem_idx))

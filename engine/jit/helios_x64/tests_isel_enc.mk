@@ -49,31 +49,31 @@ IselTSample(a: &Arena, info: &MopInfo): layout.CompileError!List[helios_ir.Locat
     match info.shape {
         .None {}
         .D {
-            try IselTPush(mut w, [d][..])
+            try IselTPush(mut w, &[d])
         }
         .U {
-            try IselTPush(mut w, [u][..])
+            try IselTPush(mut w, &[u])
         }
         .DU {
-            try IselTPush(mut w, [d, u][..])
+            try IselTPush(mut w, &[d, u])
         }
         .DUU {
-            try IselTPush(mut w, [d, u, u2][..])
+            try IselTPush(mut w, &[d, u, u2])
         }
         .UU {
-            try IselTPush(mut w, [u, u2][..])
+            try IselTPush(mut w, &[u, u2])
         }
         .DA {
-            try IselTPush(mut w, [d, base][..])
+            try IselTPush(mut w, &[d, base])
         }
         .UA {
-            try IselTPush(mut w, [u, base][..])
+            try IselTPush(mut w, &[u, base])
         }
         .DX {
-            try IselTPush(mut w, [d, IselTG(helios_ir.Gpr.R10)][..])
+            try IselTPush(mut w, &[d, IselTG(helios_ir.Gpr.R10)])
         }
         .UX {
-            try IselTPush(mut w, [u, IselTG(helios_ir.Gpr.R10)][..])
+            try IselTPush(mut w, &[u, IselTG(helios_ir.Gpr.R10)])
         }
         .Var {
             try IselTPush(mut w, try IselTVar(a, info.op, d, u, u2, base))
@@ -99,29 +99,29 @@ IselTVar(a: &Arena, op: MopX64, d: helios_ir.Location, u: helios_ir.Location, u2
     var w := List[helios_ir.Location].New(a)
     match op {
         .Mul64Wide | .Imul64Wide {
-            try IselTPush(mut w, [rax, u, rdx, rax][..])
+            try IselTPush(mut w, &[rax, u, rdx, rax])
         }
         .Cdq | .Cqo {
-            try IselTPush(mut w, [rax, rdx][..])
+            try IselTPush(mut w, &[rax, rdx])
         }
         .Idiv32 | .Div32 | .Idiv64 | .Div64 {
-            try IselTPush(mut w, [rax, rdx, u, rax, rdx][..])
+            try IselTPush(mut w, &[rax, rdx, u, rax, rdx])
         }
         .Cmp32M | .Cmp64M {
-            try IselTPush(mut w, [u, base][..])
+            try IselTPush(mut w, &[u, base])
         }
         .Xchg32 | .Xchg64 | .LockXadd32 | .LockXadd64 {
-            try IselTPush(mut w, [d, u, base][..])
+            try IselTPush(mut w, &[d, u, base])
         }
         .LockCmpxchg32 | .LockCmpxchg64 {
-            try IselTPush(mut w, [rax, rax, u, base][..])
+            try IselTPush(mut w, &[rax, rax, u, base])
         }
         .Pblendvb | .VPblendvb {
-            try IselTPush(mut w, [d, u, u2, IselTX(0)][..])
+            try IselTPush(mut w, &[d, u, u2, IselTX(0)])
         }
         _ {
             // The shifts by cl: def, value, count in rcx.
-            try IselTPush(mut w, [d, u, IselTG(helios_ir.Gpr.Rcx)][..])
+            try IselTPush(mut w, &[d, u, IselTG(helios_ir.Gpr.Rcx)])
         }
     }
     return w.Done()[..]
@@ -208,7 +208,7 @@ test "isel_enc rematerializes high-bit constants and preserves sign-extended imm
         "mov\teax, 0xffffffff", "mov\tr11d, 0xffffffff", "mov\tqword ptr [rbp - 0x20], r11",
         "movabs\tr11, -0x4010000000000000", "movq\txmm1, r11",
     ]
-    Assert(IselTDisasmMatches(sys, e.Bytes(), want[..]))
+    Assert(IselTDisasmMatches(sys, e.Bytes(), &want))
 }
 
 test "isel_enc R6: the resolver's moves encode: a swap of two spilled values goes through xmm15 while r11 holds the cycle" (sys: &System) {
@@ -219,14 +219,14 @@ test "isel_enc R6: the resolver's moves encode: a swap of two spilled values goe
     swap := [IselTMove(s4, s5, helios_ir.Rep.Tagged), IselTMove(s5, s4, helios_ir.Rep.Tagged)]
     var r := helios.PmoveResolver.New(a)
     var seq := List[helios_ir.MachMove].New(a)
-    try r.Resolve(swap[..], mut seq)
+    try r.Resolve(&swap, mut seq)
     var e := masm_x64.Enc.New(a)
     for m in seq.Items() {
         try IselEncMove(mut e, &f, m)
     }
     Assert(e.Failure() == masm_x64.Fault.None)
     want := ["mov\tr11, qword ptr [rbp - 0x28]", "movsd\txmm15, qword ptr [rbp - 0x20]", "movsd\tqword ptr [rbp - 0x28], xmm15", "mov\tqword ptr [rbp - 0x20], r11"]
-    Assert(IselTDisasmMatches(sys, e.Bytes(), want[..]))
+    Assert(IselTDisasmMatches(sys, e.Bytes(), &want))
 }
 
 test "isel_enc R6: no operand or move names a pinned register, and a vector move is refused (O2's), never a panic" (sys: &System) {
@@ -287,7 +287,7 @@ test "isel_enc R6: an int32-to-double conversion zeroes its destination first (n
         }
     }
     want := ["xorps\txmm1, xmm1", "cvtsi2sd\txmm1, ecx", "vxorps\txmm1, xmm1, xmm1", "vcvtsi2sd\txmm1, xmm1, ecx"]
-    Assert(IselTDisasmMatches(sys, code.Items(), want[..]))
+    Assert(IselTDisasmMatches(sys, code.Items(), &want))
 }
 
 test "isel_enc rejects a prep copy over an atomic address and a non-RAX cmpxchg, before emitting" (sys: &System) {

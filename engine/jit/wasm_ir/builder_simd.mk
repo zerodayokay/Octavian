@@ -81,7 +81,7 @@ Builder.LowerSimdOp(mut self, m: &wasm.WasmModule, r: mut wasm.BinaryReader): Wa
                 IrOp.SimdStore,
                 IrType.Void,
                 DefaultFlags(IrOp.SimdStore) | guard_flag,
-                args[..],
+                &args,
                 u64(ma.mem_offset),
                 imm2,
             )
@@ -101,7 +101,7 @@ Builder.LowerSimdOp(mut self, m: &wasm.WasmModule, r: mut wasm.BinaryReader): Wa
             ir_op,
             IrType.V128,
             DefaultFlags(ir_op) | guard_flag,
-            args[..],
+            &args,
             u64(ma.mem_offset),
             imm2,
         )
@@ -128,7 +128,7 @@ Builder.LowerSimdOp(mut self, m: &wasm.WasmModule, r: mut wasm.BinaryReader): Wa
         v1 := try self.PopVal()
         v0 := try self.PopVal()
         args: [2]ValId = [v0, v1]
-        id := try self.f.AppendInst(self.cur_blk, IrOp.SimdShuffle, IrType.V128, args[..], u64(cid), sub)
+        id := try self.f.AppendInst(self.cur_blk, IrOp.SimdShuffle, IrType.V128, &args, u64(cid), sub)
         try self.PushInstResult(id)
         return
     }
@@ -136,7 +136,7 @@ Builder.LowerSimdOp(mut self, m: &wasm.WasmModule, r: mut wasm.BinaryReader): Wa
         v1 := try self.PopVal()
         v0 := try self.PopVal()
         args: [2]ValId = [v0, v1]
-        id := try self.f.AppendInst(self.cur_blk, IrOp.SimdBinary, IrType.V128, args[..], u64(sub), 0)
+        id := try self.f.AppendInst(self.cur_blk, IrOp.SimdBinary, IrType.V128, &args, u64(sub), 0)
         try self.PushInstResult(id)
         return
     }
@@ -145,7 +145,7 @@ Builder.LowerSimdOp(mut self, m: &wasm.WasmModule, r: mut wasm.BinaryReader): Wa
     if sub >= wasm.SimdI8x16Splat && sub <= wasm.SimdF64x2Splat {
         x := try self.PopVal()
         args: [1]ValId = [x]
-        id := try self.f.AppendInst(self.cur_blk, IrOp.SimdSplat, IrType.V128, args[..], u64(sub), 0)
+        id := try self.f.AppendInst(self.cur_blk, IrOp.SimdSplat, IrType.V128, &args, u64(sub), 0)
         try self.PushInstResult(id)
         return
     }
@@ -171,7 +171,7 @@ Builder.LowerSimdOp(mut self, m: &wasm.WasmModule, r: mut wasm.BinaryReader): Wa
             scalar := try self.PopVal()
             vec := try self.PopVal()
             args: [2]ValId = [vec, scalar]
-            id := try self.f.AppendInst(self.cur_blk, IrOp.SimdReplaceLane, IrType.V128, args[..], u64(sub), u32(lane))
+            id := try self.f.AppendInst(self.cur_blk, IrOp.SimdReplaceLane, IrType.V128, &args, u64(sub), u32(lane))
             try self.PushInstResult(id)
         } else {
             out_ty := match sub {
@@ -182,7 +182,7 @@ Builder.LowerSimdOp(mut self, m: &wasm.WasmModule, r: mut wasm.BinaryReader): Wa
             }
             vec := try self.PopVal()
             args: [1]ValId = [vec]
-            id := try self.f.AppendInst(self.cur_blk, IrOp.SimdExtractLane, out_ty, args[..], u64(sub), u32(lane))
+            id := try self.f.AppendInst(self.cur_blk, IrOp.SimdExtractLane, out_ty, &args, u64(sub), u32(lane))
             try self.PushInstResult(id)
         }
         return
@@ -193,7 +193,7 @@ Builder.LowerSimdOp(mut self, m: &wasm.WasmModule, r: mut wasm.BinaryReader): Wa
         v1 := try self.PopVal()
         v0 := try self.PopVal()
         args: [2]ValId = [v0, v1]
-        id := try self.f.AppendInst(self.cur_blk, IrOp.SimdBinary, IrType.V128, args[..], u64(sub), 0)
+        id := try self.f.AppendInst(self.cur_blk, IrOp.SimdBinary, IrType.V128, &args, u64(sub), 0)
         try self.PushInstResult(id)
         return
     }
@@ -202,7 +202,7 @@ Builder.LowerSimdOp(mut self, m: &wasm.WasmModule, r: mut wasm.BinaryReader): Wa
     if sub == wasm.SimdV128Not {
         v0 := try self.PopVal()
         args: [1]ValId = [v0]
-        id := try self.f.AppendInst(self.cur_blk, IrOp.SimdUnary, IrType.V128, args[..], u64(sub), 0)
+        id := try self.f.AppendInst(self.cur_blk, IrOp.SimdUnary, IrType.V128, &args, u64(sub), 0)
         try self.PushInstResult(id)
         return
     }
@@ -210,7 +210,7 @@ Builder.LowerSimdOp(mut self, m: &wasm.WasmModule, r: mut wasm.BinaryReader): Wa
         v1 := try self.PopVal()
         v0 := try self.PopVal()
         args: [2]ValId = [v0, v1]
-        id := try self.f.AppendInst(self.cur_blk, IrOp.SimdBinary, IrType.V128, args[..], u64(sub), 0)
+        id := try self.f.AppendInst(self.cur_blk, IrOp.SimdBinary, IrType.V128, &args, u64(sub), 0)
         try self.PushInstResult(id)
         return
     }
@@ -219,14 +219,14 @@ Builder.LowerSimdOp(mut self, m: &wasm.WasmModule, r: mut wasm.BinaryReader): Wa
         v2 := try self.PopVal()
         v1 := try self.PopVal()
         args: [3]ValId = [v1, v2, c]
-        id := try self.f.AppendInst(self.cur_blk, IrOp.SimdTernary, IrType.V128, args[..], u64(sub), 0)
+        id := try self.f.AppendInst(self.cur_blk, IrOp.SimdTernary, IrType.V128, &args, u64(sub), 0)
         try self.PushInstResult(id)
         return
     }
     if sub == wasm.SimdV128AnyTrue {
         v0 := try self.PopVal()
         args: [1]ValId = [v0]
-        id := try self.f.AppendInst(self.cur_blk, IrOp.SimdTest, IrType.I32, args[..], u64(sub), 0)
+        id := try self.f.AppendInst(self.cur_blk, IrOp.SimdTest, IrType.I32, &args, u64(sub), 0)
         try self.PushInstResult(id)
         return
     }
@@ -257,7 +257,7 @@ Builder.LowerSimdOp(mut self, m: &wasm.WasmModule, r: mut wasm.BinaryReader): Wa
                 IrOp.SimdLoadLane,
                 IrType.V128,
                 DefaultFlags(IrOp.SimdLoadLane) | guard_flag,
-                args[..],
+                &args,
                 u64(ma.mem_offset),
                 imm2,
             )
@@ -268,7 +268,7 @@ Builder.LowerSimdOp(mut self, m: &wasm.WasmModule, r: mut wasm.BinaryReader): Wa
                 IrOp.SimdStoreLane,
                 IrType.Void,
                 DefaultFlags(IrOp.SimdStoreLane) | guard_flag,
-                args[..],
+                &args,
                 u64(ma.mem_offset),
                 imm2,
             )
@@ -283,7 +283,7 @@ Builder.LowerSimdOp(mut self, m: &wasm.WasmModule, r: mut wasm.BinaryReader): Wa
         sub == wasm.SimdI64x2AllTrue || sub == wasm.SimdI64x2Bitmask {
         v0 := try self.PopVal()
         args: [1]ValId = [v0]
-        id := try self.f.AppendInst(self.cur_blk, IrOp.SimdTest, IrType.I32, args[..], u64(sub), 0)
+        id := try self.f.AppendInst(self.cur_blk, IrOp.SimdTest, IrType.I32, &args, u64(sub), 0)
         try self.PushInstResult(id)
         return
     }
@@ -296,7 +296,7 @@ Builder.LowerSimdOp(mut self, m: &wasm.WasmModule, r: mut wasm.BinaryReader): Wa
         sh := try self.PopVal()
         vec := try self.PopVal()
         args: [2]ValId = [vec, sh]
-        id := try self.f.AppendInst(self.cur_blk, IrOp.SimdShift, IrType.V128, args[..], u64(sub), 0)
+        id := try self.f.AppendInst(self.cur_blk, IrOp.SimdShift, IrType.V128, &args, u64(sub), 0)
         try self.PushInstResult(id)
         return
     }
@@ -305,7 +305,7 @@ Builder.LowerSimdOp(mut self, m: &wasm.WasmModule, r: mut wasm.BinaryReader): Wa
     if IsSimdUnarySub(sub) {
         v0 := try self.PopVal()
         args: [1]ValId = [v0]
-        id := try self.f.AppendInst(self.cur_blk, IrOp.SimdUnary, IrType.V128, args[..], u64(sub), 0)
+        id := try self.f.AppendInst(self.cur_blk, IrOp.SimdUnary, IrType.V128, &args, u64(sub), 0)
         try self.PushInstResult(id)
         return
     }
@@ -314,6 +314,6 @@ Builder.LowerSimdOp(mut self, m: &wasm.WasmModule, r: mut wasm.BinaryReader): Wa
     v1 := try self.PopVal()
     v0 := try self.PopVal()
     args: [2]ValId = [v0, v1]
-    id := try self.f.AppendInst(self.cur_blk, IrOp.SimdBinary, IrType.V128, args[..], u64(sub), 0)
+    id := try self.f.AppendInst(self.cur_blk, IrOp.SimdBinary, IrType.V128, &args, u64(sub), 0)
     try self.PushInstResult(id)
 }

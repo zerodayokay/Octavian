@@ -129,7 +129,7 @@ export VerifyDebugCopy(v: mut Verifier, base: &lumen.CodeRecord, copy_code: []u8
 /// Convenience wrapper for LV16 quickened copies (no `Break` sites permitted).
 export VerifyQuickenedCopy(v: mut Verifier, base: &lumen.CodeRecord, copy_code: []u8): VerifyError!void {
     empty: [0]BreakSite = []
-    try VerifyCodeCopy(v, base, copy_code, empty[..], true)
+    try VerifyCodeCopy(v, base, copy_code, &empty, true)
 }
 
 // Finds the BreakSite at instruction start `pc`, if any.

@@ -11,7 +11,7 @@ HtCallGraph(a: &Arena, flags: u8): layout.CompileError!helios_ir.Graph from a {
     var g := helios_ir.Graph.New(a)
     b := try g.AddBlock()
     p := try HtArg(mut g, b, 0)
-    c := try g.Add(b, helios_ir.Op.CallRuntime, helios_ir.Rep.Tagged, [p][..])
+    c := try g.Add(b, helios_ir.Op.CallRuntime, helios_ir.Rep.Tagged, &[p])
     try g.SetFlags(c, flags)
     _ = try g.SetReturn(b, c)
     return g
@@ -28,11 +28,11 @@ test "L7-31 model: a call that may throw returns EXC or TERM on some seeds, and 
     for seed in 0..64 {
         ins := HtInputs(HtW(1), HtW(0))
         var m1 := try Model.New(&arena, Cast[u64](seed), 100)
-        o := try Run(&arena, &may, ins[..], mut m1)
+        o := try Run(&arena, &may, &ins, mut m1)
         exc += if o.value == word.Exc { 1 } else { 0 }
         term += if o.value == word.Term { 1 } else { 0 }
         var m2 := try Model.New(&arena, Cast[u64](seed), 100)
-        q := try Run(&arena, &cannot, ins[..], mut m2)
+        q := try Run(&arena, &cannot, &ins, mut m2)
         Assert(!word.IsSentinel(q.value))
         // The results spread over value kinds, so a test reaches the paths that branch on the result's type.
         kinds[0] += if word.IsInt32(q.value) { 1 } else { 0 }
@@ -53,10 +53,10 @@ test "L7-31 model: a call's exceptional edge runs on some seeds, and a forced re
     b3 := try g.AddBlock()
     b4 := try g.AddBlock()
     p := try HtArg(mut g, b0, 0)
-    c := try g.Add(b0, helios_ir.Op.CallJs, helios_ir.Rep.Tagged, [p, p][..])
-    s := try g.AddImm(b0, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Sentinel)), [c][..])
+    c := try g.Add(b0, helios_ir.Op.CallJs, helios_ir.Rep.Tagged, &[p, p])
+    s := try g.AddImm(b0, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Sentinel)), &[c])
     _ = try g.SetBranch(b0, s, b1, b2)
-    t := try g.AddImm(b1, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Term)), [c][..])
+    t := try g.AddImm(b1, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Term)), &[c])
     _ = try g.SetBranch(b1, t, b3, b4)
     _ = try g.SetReturn(b2, c)
     _ = try g.SetReturnSentinel(b3, helios_ir.SentinelTerm)
@@ -65,7 +65,7 @@ test "L7-31 model: a call's exceptional edge runs on some seeds, and a forced re
     for seed in 0..64 {
         var m := try Model.New(&arena, Cast[u64](seed), 100)
         ins := HtInputs(HtW(1), HtW(0))
-        o := try Run(&arena, &g, ins[..], mut m)
+        o := try Run(&arena, &g, &ins, mut m)
         if o.kind == OutcomeKind.Returned {
             seen[0] = true
         } else if o.kind == OutcomeKind.Sentinel {
@@ -77,7 +77,7 @@ test "L7-31 model: a call's exceptional edge runs on some seeds, and a forced re
     var m := try Model.New(&arena, 7, 100)
     try m.ForceCall(1, word.Term)
     ins := HtInputs(HtW(1), HtW(0))
-    o := try Run(&arena, &g, ins[..], mut m)
+    o := try Run(&arena, &g, &ins, mut m)
     Assert(o.kind == OutcomeKind.Sentinel && o.value == helios_ir.SentinelTerm)
 }
 
@@ -91,14 +91,14 @@ test "L7-31 model: any call writes typed-array memory, whatever its set says (L-
         i := try t.g.AddImm(b, helios_ir.Op.ConstWord64, helios_ir.Rep.Word64, 0, helios_ir.NoInputs)
         five := try t.g.AddImm(b, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 5, helios_ir.NoInputs)
         typed := helios_ir.LocSet.Elements(17)
-        st := try t.g.AddImm(b, helios_ir.Op.StoreTypedArray, helios_ir.Rep.None, 17, [base, i, five][..])
+        st := try t.g.AddImm(b, helios_ir.Op.StoreTypedArray, helios_ir.Rep.None, 17, &[base, i, five])
         try t.g.SetLocs(st, typed)
         if with_call {
             // The call's summary names only the globals: it still counts as writing every typed-array class.
             c := try HtAddCall(mut t.g, b, helios_ir.Op.CallRuntime, helios_ir.LocSet.Globals(), helios_ir.NoInputs)
             try t.g.SetFlags(c, helios_ir.CallMayCollect)
         }
-        ld := try t.g.AddImm(b, helios_ir.Op.LoadTypedArray, helios_ir.Rep.Tagged, 17, [base, i][..])
+        ld := try t.g.AddImm(b, helios_ir.Op.LoadTypedArray, helios_ir.Rep.Tagged, 17, &[base, i])
         try t.g.SetLocs(ld, typed)
         o := try HtFinish(&arena, mut t, ld, 7)
         Assert(o.kind == OutcomeKind.Returned && (o.value == HtW(5)) == !with_call)
@@ -112,9 +112,9 @@ HtWord0(a: &Arena, offset: u64, value: u64, chk: helios_ir.Op, imm: u64, ids: []
     var t := try HtStartBlock(a)
     b := t.b
     v := try t.g.AddImm(b, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, value, helios_ir.NoInputs)
-    st := try t.g.AddImm(b, helios_ir.Op.StoreField, helios_ir.Rep.None, offset, [t.obj, v][..])
+    st := try t.g.AddImm(b, helios_ir.Op.StoreField, helios_ir.Rep.None, offset, &[t.obj, v])
     try t.g.SetLocs(st, helios_ir.LocSet.Field(0, Trunc[u32](offset)))
-    c := try t.g.Add(b, chk, helios_ir.Rep.None, [t.obj][..])
+    c := try t.g.Add(b, chk, helios_ir.Rep.None, &[t.obj])
     try t.g.SetImm(c, if ids.Len() > 0 { try t.g.AddExtra(ids) } else { imm })
     try t.g.SetCheckKind(c, helios_ir.CheckKind.Shape)
     try t.g.SetFrameState(c, try HtState(mut t.g, 0, t.val))
@@ -123,7 +123,7 @@ HtWord0(a: &Arena, offset: u64, value: u64, chk: helios_ir.Op, imm: u64, ids: []
     try m.Write(ModelClass.Header, 9, HeaderShape, helios_ir.LocSet.Empty(), 11)
     try m.Write(ModelClass.Header, 9, HeaderKind, helios_ir.LocSet.Empty(), 2)
     ins := HtInputs(HtObj(9), HtW(5))
-    return try Run(a, &t.g, ins[..], mut m)
+    return try Run(a, &t.g, &ins, mut m)
 }
 
 test "L7-31 model: the shape id and kind byte are word 0's fields, which the code's own stores change" (sys: &System) {
@@ -131,20 +131,20 @@ test "L7-31 model: the shape id and kind byte are word 0's fields, which the cod
     defer arena.Free()
     a := &arena
     // SetShape is a StoreField at byte 0: a check of the new shape passes, one of the old shape exits.
-    Assert((try HtWord0(a, 0, 12, helios_ir.Op.CheckShape, 0, [u32(12)][..])).kind == OutcomeKind.Returned)
-    Assert((try HtWord0(a, 0, 12, helios_ir.Op.CheckShape, 0, [u32(11)][..])).kind == OutcomeKind.Exited)
+    Assert((try HtWord0(a, 0, 12, helios_ir.Op.CheckShape, 0, &[u32(12)])).kind == OutcomeKind.Returned)
+    Assert((try HtWord0(a, 0, 12, helios_ir.Op.CheckShape, 0, &[u32(11)])).kind == OutcomeKind.Exited)
     // A kind transition is a store of the kind byte at byte 4.
     Assert((try HtWord0(a, 4, 3, helios_ir.Op.CheckElementsKind, 3, NoIds)).kind == OutcomeKind.Returned)
     Assert((try HtWord0(a, 4, 3, helios_ir.Op.CheckElementsKind, 2, NoIds)).kind == OutcomeKind.Exited)
     // LoadShape is a LoadField at byte 0: it reads the header word a test preset.
     var t := try HtStartBlock(a)
-    ld := try t.g.AddImm(t.b, helios_ir.Op.LoadField, helios_ir.Rep.Int32, 0, [t.obj][..])
-    boxed := try t.g.Add(t.b, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [ld][..])
+    ld := try t.g.AddImm(t.b, helios_ir.Op.LoadField, helios_ir.Rep.Int32, 0, &[t.obj])
+    boxed := try t.g.Add(t.b, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[ld])
     _ = try t.g.SetReturn(t.b, boxed)
     var m := try Model.New(a, 7, 100)
     try m.Write(ModelClass.Header, 9, HeaderShape, helios_ir.LocSet.Empty(), 11)
     ins := HtInputs(HtObj(9), HtW(5))
-    Assert((try Run(a, &t.g, ins[..], mut m)).value == HtW(11))
+    Assert((try Run(a, &t.g, &ins, mut m)).value == HtW(11))
 }
 
 const NoIds: []u32 = []
@@ -156,8 +156,8 @@ test "L7-31 model: a closure's function index and realm survive any call (they a
     p0 := t.g.Input(t.obj, 0)
     _ = try HtAddCall(mut t.g, t.b, helios_ir.Op.CallRuntime, helios_ir.LocSet.Unknown(), helios_ir.NoInputs)
     fs := try HtState(mut t.g, 0, t.val)
-    f := try t.g.AddImm(t.b, helios_ir.Op.CheckFunction, helios_ir.Rep.None, 77, [p0][..])
-    r := try t.g.Add(t.b, helios_ir.Op.CheckSameRealm, helios_ir.Rep.None, [p0][..])
+    f := try t.g.AddImm(t.b, helios_ir.Op.CheckFunction, helios_ir.Rep.None, 77, &[p0])
+    r := try t.g.Add(t.b, helios_ir.Op.CheckSameRealm, helios_ir.Rep.None, &[p0])
     try t.g.SetFrameState(f, fs)
     try t.g.SetFrameState(r, fs)
     _ = try t.g.SetReturn(t.b, t.val)
@@ -165,7 +165,7 @@ test "L7-31 model: a closure's function index and realm survive any call (they a
     try m.Write(ModelClass.Header, 9, HeaderFunction, helios_ir.LocSet.Empty(), 77)
     try m.Write(ModelClass.Header, 9, HeaderRealm, helios_ir.LocSet.Empty(), ModelRealm)
     ins := HtInputs(HtObj(9), HtW(5))
-    o := try Run(&arena, &t.g, ins[..], mut m)
+    o := try Run(&arena, &t.g, &ins, mut m)
     Assert(o.kind == OutcomeKind.Returned)
 }
 
@@ -175,20 +175,20 @@ HtExitWith(a: &Arena, which: int): layout.CompileError!Outcome from a {
     var g := helios_ir.Graph.New(a)
     b := try g.AddBlock()
     p := try HtArg(mut g, b, 0)
-    x := try g.Add(b, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, [p][..])
+    x := try g.Add(b, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, &[p])
     v: helios_ir.NodeId = match which {
-        0 { try g.Add(b, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [x][..]) }
+        0 { try g.Add(b, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[x]) }
         1 { x }
         2 { try g.AddImm(b, helios_ir.Op.ConstFloat64, helios_ir.Rep.Float64, 0x7FF8_0000_0000_1234, helios_ir.NoInputs) }
         _ { try g.AddImm(b, helios_ir.Op.ConstTagged, helios_ir.Rep.Tagged, word.CanonicalNaN, helios_ir.NoInputs) }
     }
-    fs := try g.InternFrameState(0, 2, helios_ir.NoFrameState, helios_ir.NoReg, [p, p, p, p, v][..])
+    fs := try g.InternFrameState(0, 2, helios_ir.NoFrameState, helios_ir.NoReg, &[p, p, p, p, v])
     no := try g.AddImm(b, helios_ir.Op.ConstBit, helios_ir.Rep.Bit, 0, helios_ir.NoInputs)
-    guard := try g.Add(b, helios_ir.Op.Guard, helios_ir.Rep.None, [no][..])
+    guard := try g.Add(b, helios_ir.Op.Guard, helios_ir.Rep.None, &[no])
     try g.SetCheckKind(guard, helios_ir.CheckKind.Int32)
     try g.SetFrameState(guard, fs)
     _ = try g.SetReturn(b, p)
-    return try HtRunOn(a, &g, [HtW(-3), HtW(0)][..])
+    return try HtRunOn(a, &g, &[HtW(-3), HtW(0)])
 }
 
 test "L7-31 model: an exit's values are the words its recipes write, whatever representation holds them" (sys: &System) {
@@ -217,14 +217,14 @@ HtTypedCase(a: &Arena, sk: u64, si: u64, vrep: helios_ir.Rep, bits: u64, lk: u64
         _ { helios_ir.Op.ConstWord64 }
     }
     v := try t.g.AddImm(b, vop, vrep, bits, helios_ir.NoInputs)
-    st := try t.g.AddImm(b, helios_ir.Op.StoreTypedArray, helios_ir.Rep.None, sk, [base, sidx, v][..])
+    st := try t.g.AddImm(b, helios_ir.Op.StoreTypedArray, helios_ir.Rep.None, sk, &[base, sidx, v])
     try t.g.SetLocs(st, helios_ir.LocSet.TypedArrays())
-    ld := try t.g.AddImm(b, helios_ir.Op.LoadTypedArray, lrep, lk, [base, lidx][..])
+    ld := try t.g.AddImm(b, helios_ir.Op.LoadTypedArray, lrep, lk, &[base, lidx])
     try t.g.SetLocs(ld, helios_ir.LocSet.TypedArrays())
     var r := ld
     if lrep == helios_ir.Rep.Word64 {
         w := try t.g.AddImm(b, helios_ir.Op.ConstWord64, helios_ir.Rep.Word64, want, helios_ir.NoInputs)
-        r = try t.g.Add(b, helios_ir.Op.BoxBit, helios_ir.Rep.Tagged, [try t.g.Add(b, helios_ir.Op.Word64Eq, helios_ir.Rep.Bit, [ld, w][..])][..])
+        r = try t.g.Add(b, helios_ir.Op.BoxBit, helios_ir.Rep.Tagged, [try t.g.Add(b, helios_ir.Op.Word64Eq, helios_ir.Rep.Bit, &[ld, w])][..])
     }
     return try HtFinish(a, mut t, r, 7)
 }

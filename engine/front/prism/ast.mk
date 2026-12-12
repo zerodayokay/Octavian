@@ -114,6 +114,14 @@ export enum ParseErrorKind {
     IllegalLineTerminator
     /// Unsupported TypeScript run-time form (`enum`, `namespace`, parameter property, `import x =`, `export =`, or JSX).
     TsRuntimeForm
+    /// Unsupported TypeScript type-level construct in Velox `schema<T>()` / `route.*<Req, Res>` lowering.
+    VeloxSchemaUnsupportedType
+    /// Unresolved type identifier in Velox Phase-A single-unit schema lowering.
+    VeloxSchemaUnresolvedType
+    /// Non-discriminated or invalid union in Velox schema lowering.
+    VeloxSchemaInvalidUnion
+    /// Invalid type-argument arity on `schema<T>()` or `route.*<Req, Res>`.
+    VeloxSchemaInvalidArgs
 }
 
 /// Returns true iff `kind` maps to a JavaScript `RangeError`.
@@ -194,6 +202,10 @@ export ParseErrorKind.Message(self): str {
         .InvalidForInOfHead { "Invalid left-hand side in for-in/for-of loop" }
         .IllegalLineTerminator { "Illegal newline after token" }
         .TsRuntimeForm { "TypeScript enum, namespace, parameter property, import or export assignment, or JSX: not supported yet" }
+        .VeloxSchemaUnsupportedType { "Unsupported TypeScript type construct in Velox schema lowering" }
+        .VeloxSchemaUnresolvedType { "Unresolved TypeScript type in Velox schema lowering" }
+        .VeloxSchemaInvalidUnion { "Union type has no unique string-literal discriminator in Velox schema lowering" }
+        .VeloxSchemaInvalidArgs { "Invalid type arguments for Velox schema/route lowering" }
     }
 }
 
@@ -416,7 +428,7 @@ export enum NodeKind {
     IdentRef
     /// Private identifier `#name`: `a` = atom id (without `#`).
     PrivateIdentRef
-    /// Array literal `[a, , ...b]`: `a` = extra span `(start, count)` of elements.
+    /// Array literal `[a,, ...b]`: `a` = extra span `(start, count)` of elements.
     ArrayExpr
     /// Elision `,` in array literal or array pattern.
     Elision
@@ -472,7 +484,7 @@ export enum NodeKind {
     YieldExpr
     /// Binding identifier in declarations/patterns/params: `a` = atom id, `b` = binding id (assigned by scope).
     BindingIdent
-    /// Array destructuring pattern `[a, , ...rest]`: `a` = extra span `(start, count)`.
+    /// Array destructuring pattern `[a,, ...rest]`: `a` = extra span `(start, count)`.
     ArrayPattern
     /// Object destructuring pattern `{ a, b: c = 1, ...rest }`: `a` = extra span `(start, count)` of `PropertyPattern`.
     ObjectPattern
@@ -760,6 +772,14 @@ export LiteralTable.AddString(mut self, lit: StringLit into self): OutOfMemory!u
     idx := Trunc[u32](self.strings.Len())
     try self.strings.Push(lit)
     return idx
+}
+
+/// Replaces the `StringLit` at `idx` in place (used by deferred Velox schema lowering).
+export LiteralTable.SetString(mut self, idx: u32, lit: StringLit into self) {
+    at := int(idx)
+    if at >= 0 && at < self.strings.Len() {
+        self.strings.ItemsMut()[at] = lit
+    }
 }
 
 /// Appends a `TemplateQuasiLit` and returns its index.

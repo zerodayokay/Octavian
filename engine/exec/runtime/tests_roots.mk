@@ -222,7 +222,7 @@ GrowMoves(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
         return
     }
     top := TopOf(env)
-    t := ReserveTopWith(env, [o, v][..]) else {
+    t := ReserveTopWith(env, &[o, v]) else {
         ck.That(false)
         return
     }
@@ -264,7 +264,7 @@ ElementGrowMoves(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
         return
     }
     top := TopOf(env)
-    t := ReserveTopWith(env, [o, v][..]) else {
+    t := ReserveTopWith(env, &[o, v]) else {
         ck.That(false)
         return
     }

@@ -75,7 +75,7 @@ export StringProtoMatch(env: mut runtime.Env, fp: u64): word.Value {
         if !word.IsUndefined(matcher) {
             t.Store(mut *env.vs, SMMeth, matcher)
             c_args: [1]word.Value = [t.Load(&*env.vs, SMStr)]
-            return runtime.Call(env, t.Load(&*env.vs, SMMeth), t.Load(&*env.vs, SMArg0), c_args[..])
+            return runtime.Call(env, t.Load(&*env.vs, SMMeth), t.Load(&*env.vs, SMArg0), &c_args)
         }
     }
     // 3. Let S be ? ToString(O). 4. Let rx be ? RegExpCreate(regexp, undefined).
@@ -99,7 +99,7 @@ export StringProtoMatch(env: mut runtime.Env, fp: u64): word.Value {
     }
     t.Store(mut *env.vs, SMMeth, m_fn)
     m_args: [1]word.Value = [t.Load(&*env.vs, SMStr)]
-    return runtime.Call(env, t.Load(&*env.vs, SMMeth), t.Load(&*env.vs, SMWork), m_args[..])
+    return runtime.Call(env, t.Load(&*env.vs, SMMeth), t.Load(&*env.vs, SMWork), &m_args)
 }
 
 // ECMA-262 22.1.3.14 String.prototype.matchAll (sec-string.prototype.matchall)
@@ -127,7 +127,7 @@ export StringProtoMatchAll(env: mut runtime.Env, fp: u64): word.Value {
         if !word.IsUndefined(matcher) {
             t.Store(mut *env.vs, SMMeth, matcher)
             c_args: [1]word.Value = [t.Load(&*env.vs, SMStr)]
-            return runtime.Call(env, t.Load(&*env.vs, SMMeth), t.Load(&*env.vs, SMArg0), c_args[..])
+            return runtime.Call(env, t.Load(&*env.vs, SMMeth), t.Load(&*env.vs, SMArg0), &c_args)
         }
     }
     // 3. Let S be ? ToString(O). 4. Let rx be ? RegExpCreate(regexp, "g").
@@ -156,7 +156,7 @@ export StringProtoMatchAll(env: mut runtime.Env, fp: u64): word.Value {
     }
     t.Store(mut *env.vs, SMMeth, m_fn)
     m_args: [1]word.Value = [t.Load(&*env.vs, SMStr)]
-    return runtime.Call(env, t.Load(&*env.vs, SMMeth), t.Load(&*env.vs, SMWork), m_args[..])
+    return runtime.Call(env, t.Load(&*env.vs, SMMeth), t.Load(&*env.vs, SMWork), &m_args)
 }
 
 // ECMA-262 22.1.3.19 String.prototype.replace (sec-string.prototype.replace)
@@ -181,7 +181,7 @@ export StringProtoReplace(env: mut runtime.Env, fp: u64): word.Value {
         if !word.IsUndefined(replacer) {
             t.Store(mut *env.vs, SMMeth, replacer)
             c_args: [2]word.Value = [t.Load(&*env.vs, SMStr), t.Load(&*env.vs, SMArg1)]
-            return runtime.Call(env, t.Load(&*env.vs, SMMeth), t.Load(&*env.vs, SMArg0), c_args[..])
+            return runtime.Call(env, t.Load(&*env.vs, SMMeth), t.Load(&*env.vs, SMArg0), &c_args)
         }
     }
     // 3-6. ToString(O), ToString(searchValue), functionalReplace / ToString(replaceValue).
@@ -212,7 +212,7 @@ export StringProtoReplace(env: mut runtime.Env, fp: u64): word.Value {
     var replacement := word.Undefined
     if functional {
         c_args: [3]word.Value = [t.Load(&*env.vs, SMArg0), value.FromNumber(Cast[f64](pos)), t.Load(&*env.vs, SMStr)]
-        call_r := runtime.Call(env, t.Load(&*env.vs, SMArg1), word.Undefined, c_args[..])
+        call_r := runtime.Call(env, t.Load(&*env.vs, SMArg1), word.Undefined, &c_args)
         if word.IsSentinel(call_r) {
             return call_r
         }
@@ -270,7 +270,7 @@ export StringProtoReplaceAll(env: mut runtime.Env, fp: u64): word.Value {
         if !word.IsUndefined(replacer) {
             t.Store(mut *env.vs, SMMeth, replacer)
             c_args: [2]word.Value = [t.Load(&*env.vs, SMStr), t.Load(&*env.vs, SMArg1)]
-            return runtime.Call(env, t.Load(&*env.vs, SMMeth), t.Load(&*env.vs, SMArg0), c_args[..])
+            return runtime.Call(env, t.Load(&*env.vs, SMMeth), t.Load(&*env.vs, SMArg0), &c_args)
         }
     }
     // 3-6. ToString(O), ToString(searchValue), functionalReplace / ToString(replaceValue).
@@ -329,7 +329,7 @@ export StringProtoReplaceAll(env: mut runtime.Env, fp: u64): word.Value {
         var rep := word.Undefined
         if functional {
             c_args: [3]word.Value = [t.Load(&*env.vs, SMArg0), value.FromNumber(Cast[f64](p)), t.Load(&*env.vs, SMStr)]
-            call_r := runtime.Call(env, t.Load(&*env.vs, SMArg1), word.Undefined, c_args[..])
+            call_r := runtime.Call(env, t.Load(&*env.vs, SMArg1), word.Undefined, &c_args)
             if word.IsSentinel(call_r) {
                 return call_r
             }
@@ -378,7 +378,7 @@ export StringProtoSearch(env: mut runtime.Env, fp: u64): word.Value {
         if !word.IsUndefined(searcher) {
             t.Store(mut *env.vs, SMMeth, searcher)
             c_args: [1]word.Value = [t.Load(&*env.vs, SMStr)]
-            return runtime.Call(env, t.Load(&*env.vs, SMMeth), t.Load(&*env.vs, SMArg0), c_args[..])
+            return runtime.Call(env, t.Load(&*env.vs, SMMeth), t.Load(&*env.vs, SMArg0), &c_args)
         }
     }
     // 3. Let string be ? ToString(O). 4. Let rx be ? RegExpCreate(regexp, undefined).
@@ -402,7 +402,7 @@ export StringProtoSearch(env: mut runtime.Env, fp: u64): word.Value {
     }
     t.Store(mut *env.vs, SMMeth, s_fn)
     s_args: [1]word.Value = [t.Load(&*env.vs, SMStr)]
-    return runtime.Call(env, t.Load(&*env.vs, SMMeth), t.Load(&*env.vs, SMWork), s_args[..])
+    return runtime.Call(env, t.Load(&*env.vs, SMMeth), t.Load(&*env.vs, SMWork), &s_args)
 }
 
 // ECMA-262 22.1.3.23 String.prototype.split (sec-string.prototype.split)
@@ -427,7 +427,7 @@ export StringProtoSplit(env: mut runtime.Env, fp: u64): word.Value {
         if !word.IsUndefined(splitter) {
             t.Store(mut *env.vs, SMMeth, splitter)
             c_args: [2]word.Value = [t.Load(&*env.vs, SMStr), t.Load(&*env.vs, SMArg1)]
-            return runtime.Call(env, t.Load(&*env.vs, SMMeth), t.Load(&*env.vs, SMArg0), c_args[..])
+            return runtime.Call(env, t.Load(&*env.vs, SMMeth), t.Load(&*env.vs, SMArg0), &c_args)
         }
     }
     // 3. Let S be ? ToString(O).

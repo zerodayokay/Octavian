@@ -21,7 +21,7 @@ test "--count's lines: bytecodes is the opcodes' sum, every opcode and slow path
     table[OpSlot(ops.Op.Add)] = 3
     table[OpSlot(ops.Op.Mov)] = 2
     table[Cast[int](runtime.CovCall)] = 1
-    text := CountLines(a, table[..]).Must()
+    text := CountLines(a, &table).Must()
     Assert(text.StartsWith("count | bytecodes | 5\n"))
     Assert(text.Has("count | op Add | 3\n") && text.Has("count | op Mov | 2\n") && text.Has("count | op Return | 0\n"))
     Assert(text.Has("count | slow Call | 1\n") && text.Has("count | slow GetNamed | 0\n"))
@@ -31,7 +31,7 @@ test "--count's lines: bytecodes is the opcodes' sum, every opcode and slow path
     }
     Assert(lines == 1 + ops.OpCount + SlowNames.Len())
     // The same table prints the same text.
-    Assert(CountLines(a, table[..]).Must() == text)
+    Assert(CountLines(a, &table).Must() == text)
     // A short table prints nothing.
     Assert(CountLines(a, table[0..3]).Must().Len() == 0)
 }
@@ -47,11 +47,11 @@ test "--dump=cases lists the cases taken, by op and case index, and no case not 
     var table: [CountSlots]u64 = [0; CountSlots]
     table[2 * add + 1] = 4
     table[0] = 1
-    text := CaseLines(a, table[..], bases[..], Trunc[u32](2 * ops.OpCount)).Must()
+    text := CaseLines(a, &table, &bases, Trunc[u32](2 * ops.OpCount)).Must()
     first := ops.OpName(ops.AllOps[0])
     Assert(text == a.Fmt("case | {f} 0 | 1\ncase | Add 1 | 4\n", (f: first)).Must())
     // An id table of the wrong length prints nothing.
-    Assert(CaseLines(a, table[..], bases[0..3], 6).Must().Len() == 0)
+    Assert(CaseLines(a, &table, bases[0..3], 6).Must().Len() == 0)
 }
 
 test "RayCounting executes live JS loops, functions, properties, switch, and try/catch with deterministic non-zero histograms (O15B)" (sys: &System) {

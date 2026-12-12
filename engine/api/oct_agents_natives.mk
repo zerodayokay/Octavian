@@ -124,7 +124,7 @@ SvcTransactRaw(
     extra: []u8,
 ): SvcReply {
     var no_u64: [0]u64 = []
-    return SvcTransactParts(env, op, target, u0, u1, u2, flag, bytes, extra, no_u64[..], no_u64[..])
+    return SvcTransactParts(env, op, target, u0, u1, u2, flag, bytes, extra, &no_u64, &no_u64)
 }
 
 /// Sends a fire-and-forget request carrying `bytes`, `refs`, and `blocks` over `env.jobs.ServicePipe`.
@@ -247,7 +247,7 @@ HostOctAgentsSpawn(env: mut runtime.Env, fp: u64): word.Value {
     src_v := runtime.Arg(&*env, fp, 0)
     opts_v := if argc >= 2 { runtime.Arg(&*env, fp, 1) } else { word.Undefined }
 
-    var t := runtime.ReserveTopWith(env, [src_v, opts_v, word.Undefined, word.Undefined, word.Undefined, word.Undefined][..]) else {
+    var t := runtime.ReserveTopWith(env, &[src_v, opts_v, word.Undefined, word.Undefined, word.Undefined, word.Undefined]) else {
         return word.Exc
     }
     defer runtime.Release(env, t)
@@ -353,7 +353,7 @@ HostOctAgentsPost(env: mut runtime.Env, fp: u64): word.Value {
     argc := runtime.ArgCount(&*env, fp)
     val := if argc >= 1 { runtime.Arg(&*env, fp, 0) } else { word.Undefined }
     tr := if argc >= 2 { runtime.Arg(&*env, fp, 1) } else { word.Undefined }
-    t := runtime.ReserveTopWith(env, [val, tr][..]) else {
+    t := runtime.ReserveTopWith(env, &[val, tr]) else {
         return word.Exc
     }
     defer runtime.Release(env, t)
@@ -363,7 +363,7 @@ HostOctAgentsPost(env: mut runtime.Env, fp: u64): word.Value {
     }
 
     var no_b: [0]u8 = []
-    pre := SvcTransactRaw(env, runtime.SvcOpPostPreflight, target, 0, 0, 0, false, no_b[..], no_b[..])
+    pre := SvcTransactRaw(env, runtime.SvcOpPostPreflight, target, 0, 0, 0, false, &no_b, &no_b)
     if !pre.ok || pre.status == runtime.SvcStatusClosed {
         return agents.ThrowAgentTerminatedError(env)
     }
@@ -392,7 +392,7 @@ HostOctAgentsPost(env: mut runtime.Env, fp: u64): word.Value {
         }
         return word.Exc
     }
-    rep := SvcTransactParts(env, runtime.SvcOpPost, target, 0, 0, 0, false, pay.Items(), no_b[..], refs.Items(), blocks.Items())
+    rep := SvcTransactParts(env, runtime.SvcOpPost, target, 0, 0, 0, false, pay.Items(), &no_b, refs.Items(), blocks.Items())
     if !rep.ok {
         agents.ReleasePackedBlockSharedRefs(env, blocks.Items())
         return agents.ThrowAgentTerminatedError(env)
@@ -493,17 +493,17 @@ HostOctAgentsCall(env: mut runtime.Env, fp: u64): word.Value {
     ))
 
     var empty_extra: [0]u8 = []
-    rep := SvcTransactParts(env, runtime.SvcOpCall, target, call_id, 0, 0, false, pay.Items(), empty_extra[..], refs.Items(), blocks.Items())
+    rep := SvcTransactParts(env, runtime.SvcOpCall, target, call_id, 0, 0, false, pay.Items(), &empty_extra, refs.Items(), blocks.Items())
     if !rep.ok {
         agents.ReleasePackedBlockSharedRefs(env, blocks.Items())
         var term_b: [1]u8 = [agents.CallReplyTerminated]
-        _ = agents.SettleOutgoingCallReply(env, call_id, term_b[..])
+        _ = agents.SettleOutgoingCallReply(env, call_id, &term_b)
         return t.Load(&*env.vs, 1)
     }
     if rep.status != runtime.SvcStatusOk {
         agents.ReleasePackedBlockSharedRefs(env, blocks.Items())
         var fail_b: [1]u8 = [if rep.status == runtime.SvcStatusClosed { agents.CallReplyTerminated } else { agents.CallReplyErr }]
-        _ = agents.SettleOutgoingCallReply(env, call_id, fail_b[..])
+        _ = agents.SettleOutgoingCallReply(env, call_id, &fail_b)
     }
     return t.Load(&*env.vs, 1)
 }
@@ -542,7 +542,7 @@ HostOctAgentsTerminate(env: mut runtime.Env, fp: u64): word.Value {
         active: true,
     ))
     var empty_b: [0]u8 = []
-    rep := SvcTransactRaw(env, runtime.SvcOpTerminate, target, call_id, 0, 0, false, empty_b[..], empty_b[..])
+    rep := SvcTransactRaw(env, runtime.SvcOpTerminate, target, call_id, 0, 0, false, &empty_b, &empty_b)
     if !rep.ok {
         agents.SettleAgentExitReply(env, call_id, false, 0, false)
     }
@@ -583,7 +583,7 @@ HostOctAgentsClosedGet(env: mut runtime.Env, fp: u64): word.Value {
         return t.Load(&*env.vs, 0)
     }
     var empty_b: [0]u8 = []
-    rep := SvcTransactRaw(env, runtime.SvcOpAwaitExit, target, call_id, 0, 0, false, empty_b[..], empty_b[..])
+    rep := SvcTransactRaw(env, runtime.SvcOpAwaitExit, target, call_id, 0, 0, false, &empty_b, &empty_b)
     if !rep.ok {
         agents.SettleAgentExitReply(env, call_id, true, agents.ExitReasonCode(agents.ExitReason.Terminated), false)
     }
@@ -606,7 +606,7 @@ HostOctAgentsSelfOnmessageGet(env: mut runtime.Env, fp: u64): word.Value {
 
 HostOctAgentsSelfOnmessageSet(env: mut runtime.Env, fp: u64): word.Value {
     val := if runtime.ArgCount(&*env, fp) >= 1 { runtime.Arg(&*env, fp, 0) } else { word.Null }
-    t := runtime.ReserveTopWith(env, [val][..]) else { return word.Exc }
+    t := runtime.ReserveTopWith(env, &[val]) else { return word.Exc }
     defer runtime.Release(env, t)
     if runtime.IsCallable(env, t.Load(&*env.vs, 0)) {
         if pin := env.jobs.OnmessagePin() {
@@ -756,14 +756,14 @@ HostOctAgentsScopeRun(env: mut runtime.Env, fp: u64): word.Value {
         Cast[u64](sc_conc),
         false,
         pay.Items(),
-        empty_extra[..],
+        &empty_extra,
         refs.Items(),
         blocks.Items(),
     )
     if !rep.ok || rep.status != runtime.SvcStatusOk {
         agents.ReleasePackedBlockSharedRefs(env, blocks.Items())
         var fail_b: [1]u8 = [if !rep.ok || rep.status == runtime.SvcStatusClosed { agents.CallReplyTerminated } else { agents.CallReplyErr }]
-        _ = agents.SettleOutgoingCallReply(env, call_id, fail_b[..])
+        _ = agents.SettleOutgoingCallReply(env, call_id, &fail_b)
     }
     return t.Load(&*env.vs, 1)
 }
@@ -776,7 +776,7 @@ SendAsyncCallReply(env: mut runtime.Env, fp: u64, is_ok: bool): word.Value {
         return word.Undefined
     }
     val := if runtime.ArgCount(&*env, fp) >= 1 { runtime.Arg(&*env, fp, 0) } else { word.Undefined }
-    t := runtime.ReserveTopWith(env, [val][..]) else { return word.Undefined }
+    t := runtime.ReserveTopWith(env, &[val]) else { return word.Undefined }
     defer runtime.Release(env, t)
 
     var sc := env.scratch.Sub() else {

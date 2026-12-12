@@ -547,7 +547,7 @@ test "L8-04 HW2 regression: SweepMixedPublicCellsWithIds prunes swept GcPublic c
     var ag := ag_blk.Split()
     var hp := roots.Heap.Of(mut ag)
     entries: [1]PublishEntry = [PublishEntry(idx: pub_dead, size_bytes: 256, is_string: false, is_slice: false, slice_parent: 0)]
-    committed := CommitPublishBitsInCycle(&hp, &c, mut bt, mut cycle.pub_starts, entries[..], false, some(&pub_gc), 0)
+    committed := CommitPublishBitsInCycle(&hp, &c, mut bt, mut cycle.pub_starts, &entries, false, some(&pub_gc), 0)
     Assert(committed == 1 && bt.LoadState(pub_dead >> 12) == trusted.BlockStateMixed)
 
     cycle.WalkIdsMut().Attach()

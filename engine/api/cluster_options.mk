@@ -9,10 +9,13 @@ import oct_exec.builtins.install
 import oct_exec.ic.attach
 import oct_exec.ray
 import oct_exec.ray_gen
+import oct_exec.runtime
 import oct_exec.serialize
 import oct_front.lumen.cache
+import oct_front.prism.ts
 import oct_heap.cage
 import oct_heap.cx
+import oct_heap.halo
 import oct_heap.roots
 import oct_heap.trace
 import oct_heap.trusted
@@ -91,6 +94,105 @@ export type TierMode = rt.TierMode
 /// Re-exported live JIT tier statistics snapshot.
 export type LiveTierStats = rt.LiveTierStats
 
+/// Re-exported JSX transform mode (`Classic` or `Automatic`).
+export type JsxMode = ts.JsxMode
+
+/// Re-exported runtime JSX transform options (`mode`, `factory`, `fragment_factory`, `import_source`).
+export type JsxOptions = ts.JsxOptions
+
+/// Re-exported deterministic replay event kind (`InboxDeliver`, `TimerFire`, `PromiseSettle`).
+export type ReplayEventKind = runtime.ReplayEventKind
+
+/// Re-exported deterministic replay event record (`(seq, agent_id, kind, logical_id, payload_hash)`).
+export type ReplayEvent = runtime.ReplayEvent
+
+/// Re-exported deterministic replay delivery barrier decision (`Proceed`, `Defer`, `Abort`).
+export type ReplayDecision = runtime.ReplayDecision
+
+/// Re-exported `Send + Share` cluster-wide deterministic replay hook bundle.
+export type ClusterReplayHooks = runtime.ClusterReplayHooks
+
+/// Re-exported per-agent deterministic replay hook bundle supporting `dyn.SharedRef` host state.
+export type ReplayHooks = runtime.ReplayHooks
+
+/// Empty `ReplayHooks` constant.
+export const NoReplayHooks: ReplayHooks = runtime.NoReplayHooks
+
+/// Maximum inline byte length for owned JSX factory/import-source strings stored on a `Cluster`.
+const MaxOwnedJsxStrLen: int = 128
+
+/// Owned, `Send + Share` copy of `JsxOptions` stored on `Cluster` / `EnterClusterCfg` / `ClusterSupervisorShared`.
+struct OwnedJsxOptions {
+    mode: JsxMode
+    factory_buf: [128]u8
+    factory_len: u8
+    fragment_buf: [128]u8
+    fragment_len: u8
+    import_buf: [128]u8
+    import_len: u8
+    ssr_template_lowering: bool
+    ssr_template_defs: bool
+}
+
+const EmptyOwnedJsxOptions: OwnedJsxOptions = OwnedJsxOptions(
+    mode: JsxMode.Classic,
+    factory_buf: [0; 128],
+    factory_len: 0,
+    fragment_buf: [0; 128],
+    fragment_len: 0,
+    import_buf: [0; 128],
+    import_len: 0,
+    ssr_template_lowering: false,
+    ssr_template_defs: false,
+)
+
+CopyOwnedJsxStr(s: str, dst: mut []u8): u8 {
+    b := s.AsBytes()
+    n := if b.Len() > MaxOwnedJsxStrLen { MaxOwnedJsxStrLen } else { b.Len() }
+    for i in 0..n {
+        dst[i] = b[i]
+    }
+    return Trunc[u8](Cast[u64](n))
+}
+
+OwnedJsxOptions.From(opts: JsxOptions): OwnedJsxOptions {
+    var out := EmptyOwnedJsxOptions
+    out.mode = opts.mode
+    out.factory_len = CopyOwnedJsxStr(opts.factory, mut out.factory_buf)
+    out.fragment_len = CopyOwnedJsxStr(opts.fragment_factory, mut out.fragment_buf)
+    out.import_len = CopyOwnedJsxStr(opts.import_source, mut out.import_buf)
+    out.ssr_template_lowering = opts.ssr_template_lowering
+    out.ssr_template_defs = opts.ssr_template_defs
+    return out
+}
+
+OwnedJsxOptions.ToJsxOptions(&self): JsxOptions from self {
+    def := JsxOptions.Default()
+    fac := if self.factory_len > 0 {
+        str.From(self.factory_buf[0..int(self.factory_len)]) else { def.factory }
+    } else {
+        def.factory
+    }
+    frag := if self.fragment_len > 0 {
+        str.From(self.fragment_buf[0..int(self.fragment_len)]) else { def.fragment_factory }
+    } else {
+        def.fragment_factory
+    }
+    imp := if self.import_len > 0 {
+        str.From(self.import_buf[0..int(self.import_len)]) else { def.import_source }
+    } else {
+        def.import_source
+    }
+    return JsxOptions(
+        mode: self.mode,
+        factory: fac,
+        fragment_factory: frag,
+        import_source: imp,
+        ssr_template_lowering: self.ssr_template_lowering,
+        ssr_template_defs: self.ssr_template_defs,
+    )
+}
+
 /// Plain weak native-class field cleared to undefined when its referent dies.
 export struct WeakMember[T] {
     /// Raw 64-bit value word stored in the native class cell.
@@ -128,6 +230,9 @@ export struct Options {
     /// Each agent's nursery fixed at this many 32 KiB blocks (`--nursery=<blocks>`, 8 to 512); 0 leaves NU1's
     /// adapted size.
     export nursery_blocks: u32
+    /// Agents one cluster can hold live with an inbox (`04 A24`): every cluster slot of the engine pre-builds an inbox
+    /// bank (and its in-flight `PublicRef` pin table) this large; 0 means `agents.DefaultClusterInboxSlots`.
+    export cluster_inbox_slots: u32
 }
 
 /// Checking configuration installed by checking roots: the opaque checks slot in HooksBlock.checks
@@ -143,9 +248,18 @@ export struct ChecksRecord {
 /// The shipping bin's checks record: no slot, no stress.
 export const NoChecks: ChecksRecord = ChecksRecord(slot: 0, stress: 0)
 
-/// Returns default shipping Options (non-simulated, no checks record, zero coverage slot, NU1's adapted nursery).
+/// `ChecksRecord.stress` bits an embedder's own tests may set (17 7.1): every allocation sets
+/// `collect_due` (`Nursery.Request`, the path of the string, element-store and regexp-result heaps), so a moving
+/// collection runs at the next safepoint, not inside the allocation. A native that holds a heap word across a
+/// safepoint then reads a stale one at once.
+export const StressGcEveryAlloc: u32 = halo.StressGcEveryAlloc
+/// A full heap verification after every collection (17 7.1).
+export const StressVerifyHeap: u32 = halo.StressVerifyHeap
+
+/// Returns default shipping Options (non-simulated, no checks record, zero coverage slot, NU1's adapted nursery, the
+/// default cluster inbox capacity).
 export Options.Default(): Options {
-    return Options(simulated: false, checks: NoChecks, coverage: 0, nursery_blocks: 0)
+    return Options(simulated: false, checks: NoChecks, coverage: 0, nursery_blocks: 0, cluster_inbox_slots: 0)
 }
 
 /// Per-cluster creation options.
@@ -186,6 +300,16 @@ export struct ClusterOptions {
     export mutex_policy: MutexPolicy
     /// Live JIT tiering policy (`Default`, `RayOnly`, `GlintFirst`, `HeliosO1Forced`, `HeliosO2Forced`).
     export tier_mode: TierMode
+    /// Runtime JSX transform configuration for `.tsx`/`.jsx` sources.
+    export jsx: JsxOptions
+    /// Opt-in Phase-A Velox single-unit `schema<T>()` and `route.*<Req, Res>` `"VXSP"` v1 lowering.
+    export velox_schema_lowering: bool
+    /// Optional fixed nursery block capacity (32 KiB blocks, 0 = inherit `Options.nursery_blocks` / adaptive).
+    export nursery_blocks: u32
+    /// Freezes core primordial prototypes and constructors at realm startup against prototype pollution (default `false`).
+    export freeze_intrinsics: bool
+    /// Optional cluster-wide deterministic replay event-log & barrier hooks (zero overhead when `none`).
+    export replay_hooks: ?ClusterReplayHooks
 }
 
 /// Contended wakeup scheduling policy for `Atomics.Mutex`.
@@ -307,6 +431,11 @@ export ClusterOptions.Default(): ClusterOptions {
         spectre_index_mask: false,
         mutex_policy: MutexPolicy.Barging,
         tier_mode: TierMode.Default,
+        jsx: JsxOptions.Default(),
+        velox_schema_lowering: false,
+        nursery_blocks: 0,
+        freeze_intrinsics: false,
+        replay_hooks: none,
     )
 }
 

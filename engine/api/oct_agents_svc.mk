@@ -115,7 +115,7 @@ RunAgentSvcLoop(
                             if queued_scope.Items()[qi].scope_id == abort_scope {
                                 rem := queued_scope.Items()[qi]
                                 var term_rep: [1]u8 = [agents.CallReplyTerminated]
-                                SendReplyToCaller(sup, self_id, self_id, rem.call_id, term_rep[..])
+                                SendReplyToCaller(sup, self_id, self_id, rem.call_id, &term_rep)
                                 UnpinWordsInBank(sup, rslab.Get(rem.refs_slot))
                                 slab.FreeSlot(rem.payload_slot)
                                 rslab.FreeSlot(rem.refs_slot)
@@ -349,7 +349,12 @@ QueueWaitingCall(
         rslab.FreeSlot(rs)
         return false
     }
-    PinWordsInBank(sup, ref_words)
+    if !PinWordsInBank(sup, ref_words) {
+        slab.FreeSlot(ps)
+        rslab.FreeSlot(rs)
+        bslab.FreeSlot(bs)
+        return false
+    }
     waiting_calls.Push(SvcWaitingCall(
         target: target,
         sender: sender,
@@ -391,7 +396,12 @@ QueueScopeTask(
         rslab.FreeSlot(rs)
         return false
     }
-    PinWordsInBank(sup, ref_words)
+    if !PinWordsInBank(sup, ref_words) {
+        slab.FreeSlot(ps)
+        rslab.FreeSlot(rs)
+        bslab.FreeSlot(bs)
+        return false
+    }
     queued_scope.Push(SvcQueuedScopeTask(
         scope_id: scope_id,
         call_id: call_id,
@@ -445,7 +455,7 @@ DispatchScopeTaskToWorker(
                 workers[i].scope_id = 0
                 workers[i].call_id = 0
                 var err_rep: [1]u8 = [agents.CallReplyErr]
-                SendReplyToCaller(sup, workers[i].id, self_id, call_id, err_rep[..])
+                SendReplyToCaller(sup, workers[i].id, self_id, call_id, &err_rep)
                 return true
             }
             // Worker closed/OOM: clear slot and fall through to try spawning replacement.
@@ -480,6 +490,7 @@ DispatchScopeTaskToWorker(
             use_eval: false,
             bridge_slot: -1,
             eval_mode: SpawnModeDefault,
+            snap_id: 0,
         )
         if wid := sup.mb.SendSpawnAndWait(io, sreq) {
             _ = pool_workers.Push(SvcPoolWorker(
@@ -498,11 +509,11 @@ DispatchScopeTaskToWorker(
                     return true
                 }
                 var err_rep: [1]u8 = [agents.CallReplyErr]
-                SendReplyToCaller(sup, wid, self_id, call_id, err_rep[..])
+                SendReplyToCaller(sup, wid, self_id, call_id, &err_rep)
                 return true
             }
             var term_rep: [1]u8 = [agents.CallReplyTerminated]
-            SendReplyToCaller(sup, wid, self_id, call_id, term_rep[..])
+            SendReplyToCaller(sup, wid, self_id, call_id, &term_rep)
             return true
         }
     }
@@ -571,6 +582,7 @@ HandleSvcRequest(
             use_eval: false,
             bridge_slot: bslot,
             eval_mode: SpawnModeChildScript,
+            snap_id: 0,
         )
         child_id := sup.mb.SendSpawnAndWait(io, sreq) else {
             sup.mb.ReleaseBridgeSlot(bslot)
@@ -678,7 +690,7 @@ HandleSvcRequest(
                 }
                 if st == agents.InboxPushStatus.Closed || st == agents.InboxPushStatus.OutOfMemory {
                     var term_rep: [1]u8 = [agents.CallReplyTerminated]
-                    SendReplyToCaller(sup, cur.target, self_id, cur.call_id, term_rep[..])
+                    SendReplyToCaller(sup, cur.target, self_id, cur.call_id, &term_rep)
                 }
                 UnpinWordsInBank(sup, rw)
                 slab.FreeSlot(cur.payload_slot)
@@ -724,7 +736,7 @@ HandleSvcRequest(
         ) {
             if !QueueScopeTask(sup, slab, rslab, bslab, queued_scope, scope_id, call_id, concurrency, req.bytes.Items(), req.refs.Items(), req.blocks.Items()) {
                 var err_rep: [1]u8 = [agents.CallReplyErr]
-                SendReplyToCaller(sup, self_id, self_id, call_id, err_rep[..])
+                SendReplyToCaller(sup, self_id, self_id, call_id, &err_rep)
             }
         }
         var rep := runtime.SvcPacket.Empty(sup.heap, req.op)
@@ -786,7 +798,7 @@ HandleSvcRequest(
                     rslab.FreeSlot(next.refs_slot)
                     bslab.FreeSlot(next.blocks_slot)
                     var err_rep: [1]u8 = [agents.CallReplyErr]
-                    SendReplyToCaller(sup, self_id, self_id, next.call_id, err_rep[..])
+                    SendReplyToCaller(sup, self_id, self_id, next.call_id, &err_rep)
                 }
             }
         }
@@ -805,7 +817,7 @@ HandleSvcRequest(
                     wc := waiting_calls.Items()[ci]
                     if wc.call_id == pw.call_id && wc.target.slot == pw.id.slot && wc.target.signifier == pw.id.signifier {
                         var term_rep: [1]u8 = [agents.CallReplyTerminated]
-                        SendReplyToCaller(sup, pw.id, self_id, wc.call_id, term_rep[..])
+                        SendReplyToCaller(sup, pw.id, self_id, wc.call_id, &term_rep)
                         UnpinWordsInBank(sup, rslab.Get(wc.refs_slot))
                         slab.FreeSlot(wc.payload_slot)
                         rslab.FreeSlot(wc.refs_slot)
@@ -823,7 +835,7 @@ HandleSvcRequest(
                     TerminateSlotImmediate(sup.reg, pw.id)
                 } else {
                     var term_rep: [1]u8 = [agents.CallReplyTerminated]
-                    SendReplyToCaller(sup, pw.id, self_id, pw.call_id, term_rep[..])
+                    SendReplyToCaller(sup, pw.id, self_id, pw.call_id, &term_rep)
                 }
                 last := pool_workers.Len() - 1
                 if wi != last {

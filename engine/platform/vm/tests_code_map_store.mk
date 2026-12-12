@@ -64,7 +64,7 @@ test "code map: every pc of a published snapshot and one past each end, before a
     // Nothing is published before the first publication.
     Assert(CodeMapLookup(0x1000).IsNone())
     rs := SyntheticRanges()
-    snap := CodeMapSnapshot.Of(rs[..]) else {
+    snap := CodeMapSnapshot.Of(&rs) else {
         cs.Release()
         Assert(false)
         return
@@ -81,7 +81,7 @@ test "code map: every pc of a published snapshot and one past each end, before a
             Assert(SameRange(CodeMapLookup(pc), r))
             pc += 1
         }
-        next := StartingAt(rs[..], r.end)
+        next := StartingAt(&rs, r.end)
         if next >= 0 {
             Assert(SameRange(CodeMapLookup(r.end), rs[next]))
         } else {
@@ -92,7 +92,7 @@ test "code map: every pc of a published snapshot and one past each end, before a
 
     // A second publication replaces the first whole.
     two := [CodeRange(start: 0x5000, end: 0x5010, code_index: 4, cluster_id: 9)]
-    snap2 := CodeMapSnapshot.Of(two[..]) else {
+    snap2 := CodeMapSnapshot.Of(&two) else {
         cs.Release()
         Assert(false)
         return
@@ -144,7 +144,7 @@ test "code map: cancel keeps the current snapshot and returns room to prepare th
     }
     h := ring.Head()
     FillRanges(mut rs, 64, 0x2000, 2)
-    snap := CodeMapSnapshot.Of(rs[..]).Must()
+    snap := CodeMapSnapshot.Of(&rs).Must()
 
     pending := ring.Prepare(&snap).Must()
     start := pending.start
@@ -158,7 +158,7 @@ test "code map: cancel keeps the current snapshot and returns room to prepare th
     next := replacement.Finish()
     Assert(next.pos == start && ring.Head() == start + 1 && HoldsFilled(&ring, ring.Head(), 64, 0x2000, 2))
     Assert(ring.Lookup(0x1000).IsNone())
-    extra := ring.Prepare(&CodeMapSnapshot.Of(rs[..]).Must()) else err {
+    extra := ring.Prepare(&CodeMapSnapshot.Of(&rs).Must()) else err {
         Assert(IsFull(err) && ring.Head() == start + 1 && HoldsFilled(&ring, ring.Head(), 64, 0x2000, 2))
         return
     }
@@ -176,7 +176,7 @@ test "code map: the ring refuses a snapshot it has no room for until older ones 
     var published := 0
     for k in 0..100 {
         FillRanges(mut rs, 64, 0x10_0000, Trunc[u32](k))
-        snap := CodeMapSnapshot.Of(rs[..]) else {
+        snap := CodeMapSnapshot.Of(&rs) else {
             Assert(false)
             break
         }
@@ -219,7 +219,7 @@ test "code map: a snapshot larger than the ring is CodeSpaceFull, and the map is
     var rs: [64]CodeRange = [CodeRange(start: 0, end: 1, code_index: 0, cluster_id: 0); 64]
     Assert(PublishFilled(&ring, mut rs, 0x1000, 1).IsSome())
     tiny := SnapshotRing.New(1024)
-    snap := CodeMapSnapshot.Of(rs[..]) else {
+    snap := CodeMapSnapshot.Of(&rs) else {
         tiny.Release()
         ring.Release()
         Assert(false)
@@ -386,7 +386,7 @@ test "code map: a stale reader refuses bytes overwritten by a canceled preparati
     for k in 0..100 {
         FillRanges(mut rs, 64, 0x20_0000, Trunc[u32](2 + k))
         current := ring.Head()
-        pending := ring.Prepare(&CodeMapSnapshot.Of(rs[..]).Must()) else {
+        pending := ring.Prepare(&CodeMapSnapshot.Of(&rs).Must()) else {
             break
         }
         if pending.start % 65536 == first.pos % 65536 {

@@ -54,12 +54,12 @@ CheckEntry(entry: []u8, key: &Key, build: &BuildId): ?Shape {
     if U32At(entry, OffMagic) != Magic || U32At(entry, OffVersion) != lumen.LumenFormatVersion {
         return none
     }
-    if !simd.Equal(entry[OffBuild..OffBuild + 32], build[..]) || !simd.Equal(entry[OffKey..OffKey + 32], key[..]) {
+    if !simd.Equal(entry[OffBuild..OffBuild + 32], build) || !simd.Equal(entry[OffKey..OffKey + 32], key) {
         return none
     }
     body := entry.Len() - TrailerBytes
     sum := hash.Blake3(entry[0..body])
-    if !simd.Equal(sum[..], entry[body..]) {
+    if !simd.Equal(&sum, entry[body..]) {
         return none
     }
     count := int(U32At(entry, OffCount))
@@ -167,12 +167,12 @@ CheckAtomEntry(entry: []u8, key: &Key, build: &BuildId): ?AtomShape {
     if U32At(entry, OffMagic) != MagicAtoms || U32At(entry, OffVersion) != lumen.LumenFormatVersion {
         return none
     }
-    if !simd.Equal(entry[OffBuild..OffBuild + 32], build[..]) || !simd.Equal(entry[OffKey..OffKey + 32], key[..]) {
+    if !simd.Equal(entry[OffBuild..OffBuild + 32], build) || !simd.Equal(entry[OffKey..OffKey + 32], key) {
         return none
     }
     body := entry.Len() - TrailerBytes
     sum := hash.Blake3(entry[0..body])
-    if !simd.Equal(sum[..], entry[body..]) {
+    if !simd.Equal(&sum, entry[body..]) {
         return none
     }
     count := int(U32At(entry, OffCount))

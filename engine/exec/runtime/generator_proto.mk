@@ -133,6 +133,36 @@ RealmCacheKey(sc: &Arena, prefix: str, rid: u32): ?[]u8 from sc {
     return some(s.AsBytes())
 }
 
+// Looks up a pinned `CaptureList` cached in `InternalRegistry` under `key` (HV1-clean: boxed pin index in `Place.Slot`).
+GetPinnedProtoCache(env: mut Env, key: []u8): word.Value {
+    v := InternalRegGetBytes(env, key)
+    if word.IsSentinel(v) {
+        return v
+    }
+    if word.IsInt32(v) {
+        raw := word.UnboxInt32(v)
+        if raw >= 0 {
+            cl := GetPinnedJobRoot(&*env, Trunc[u32](raw))
+            if word.IsObject(cl) {
+                return cl
+            }
+        }
+    }
+    return word.Undefined
+}
+
+// Pins the `CaptureList` currently in `t[slot]` into `env.jobs` and stores its boxed pin index in `InternalRegistry`.
+SetPinnedProtoCache(env: mut Env, key: []u8, t: &Temps, slot: u64): word.Value {
+    pin := PinJobRoot(env, t.Load(&*env.vs, slot)) else {
+        return Fault(env, OutOfMemory)
+    }
+    sr := InternalRegSetBytes(env, key, word.BoxInt32(Cast[i32](pin)))
+    if word.IsSentinel(sr) {
+        return sr
+    }
+    return t.Load(&*env.vs, slot)
+}
+
 // Returns the cached 3-slot CaptureList `[%GeneratorPrototype%, %GeneratorFunction.prototype%, %GeneratorFunction%]`
 // for the current realm, creating it lazily on first use.
 GetGeneratorProtos(env: mut Env): word.Value {
@@ -143,7 +173,7 @@ GetGeneratorProtos(env: mut Env): word.Value {
     key := RealmCacheKey(&sc, "__gen_p_", env.realm.Id()) else {
         return Fault(env, OutOfMemory)
     }
-    cached := InternalRegGetBytes(env, key)
+    cached := GetPinnedProtoCache(env, key)
     if word.IsSentinel(cached) || word.IsObject(cached) {
         return cached
     }
@@ -226,17 +256,19 @@ GetGeneratorProtos(env: mut Env): word.Value {
     _ = DefineDataAtomProp(env, &t, 2, env.names.prototype, t.Load(&*env.vs, 1), 0)
     _ = DefineDataAtomProp(env, &t, 1, env.names.constructor, t.Load(&*env.vs, 2), shape.AttrConfigurable)
 
+    if env.realm.IntrinsicsFrozen() {
+        _ = FreezeObjectWord(env, t.Load(&*env.vs, 0))
+        _ = FreezeObjectWord(env, t.Load(&*env.vs, 1))
+        _ = FreezeObjectWord(env, t.Load(&*env.vs, 2))
+    }
+
     var h := HeapOf(mut *env.s)
     var items: [3]word.Value = [t.Load(&*env.vs, 0), t.Load(&*env.vs, 1), t.Load(&*env.vs, 2)]
-    cl := closure.NewCaptureList(mut h, items[..]) else err {
+    cl := closure.NewCaptureList(mut h, &items) else err {
         return Fault(env, err)
     }
     t.Store(mut *env.vs, 3, word.EncodeObjectUnchecked(cl))
-    sr := InternalRegSetBytes(env, key, t.Load(&*env.vs, 3))
-    if word.IsSentinel(sr) {
-        return sr
-    }
-    return t.Load(&*env.vs, 3)
+    return SetPinnedProtoCache(env, key, &t, 3)
 }
 
 // Returns the cached 4-slot CaptureList
@@ -249,7 +281,7 @@ GetAsyncGeneratorProtos(env: mut Env): word.Value {
     key := RealmCacheKey(&sc, "__agen_p_", env.realm.Id()) else {
         return Fault(env, OutOfMemory)
     }
-    cached := InternalRegGetBytes(env, key)
+    cached := GetPinnedProtoCache(env, key)
     if word.IsSentinel(cached) || word.IsObject(cached) {
         return cached
     }
@@ -329,17 +361,20 @@ GetAsyncGeneratorProtos(env: mut Env): word.Value {
     _ = DefineDataAtomProp(env, &t, 3, env.names.prototype, t.Load(&*env.vs, 2), 0)
     _ = DefineDataAtomProp(env, &t, 2, env.names.constructor, t.Load(&*env.vs, 3), shape.AttrConfigurable)
 
+    if env.realm.IntrinsicsFrozen() {
+        _ = FreezeObjectWord(env, t.Load(&*env.vs, 0))
+        _ = FreezeObjectWord(env, t.Load(&*env.vs, 1))
+        _ = FreezeObjectWord(env, t.Load(&*env.vs, 2))
+        _ = FreezeObjectWord(env, t.Load(&*env.vs, 3))
+    }
+
     var h := HeapOf(mut *env.s)
     var items: [4]word.Value = [t.Load(&*env.vs, 0), t.Load(&*env.vs, 1), t.Load(&*env.vs, 2), t.Load(&*env.vs, 3)]
-    cl := closure.NewCaptureList(mut h, items[..]) else err {
+    cl := closure.NewCaptureList(mut h, &items) else err {
         return Fault(env, err)
     }
     t.Store(mut *env.vs, 4, word.EncodeObjectUnchecked(cl))
-    sr := InternalRegSetBytes(env, key, t.Load(&*env.vs, 4))
-    if word.IsSentinel(sr) {
-        return sr
-    }
-    return t.Load(&*env.vs, 4)
+    return SetPinnedProtoCache(env, key, &t, 4)
 }
 
 // Returns the cached 2-slot CaptureList `[%AsyncFunction.prototype%, %AsyncFunction%]` for the current realm.
@@ -351,7 +386,7 @@ GetAsyncFunctionProtos(env: mut Env): word.Value {
     key := RealmCacheKey(&sc, "__afn_p_", env.realm.Id()) else {
         return Fault(env, OutOfMemory)
     }
-    cached := InternalRegGetBytes(env, key)
+    cached := GetPinnedProtoCache(env, key)
     if word.IsSentinel(cached) || word.IsObject(cached) {
         return cached
     }
@@ -386,17 +421,18 @@ GetAsyncFunctionProtos(env: mut Env): word.Value {
     _ = DefineDataAtomProp(env, &t, 1, env.names.prototype, t.Load(&*env.vs, 0), 0)
     _ = DefineDataAtomProp(env, &t, 0, env.names.constructor, t.Load(&*env.vs, 1), shape.AttrConfigurable)
 
+    if env.realm.IntrinsicsFrozen() {
+        _ = FreezeObjectWord(env, t.Load(&*env.vs, 0))
+        _ = FreezeObjectWord(env, t.Load(&*env.vs, 1))
+    }
+
     var h := HeapOf(mut *env.s)
     var items: [2]word.Value = [t.Load(&*env.vs, 0), t.Load(&*env.vs, 1)]
-    cl := closure.NewCaptureList(mut h, items[..]) else err {
+    cl := closure.NewCaptureList(mut h, &items) else err {
         return Fault(env, err)
     }
     t.Store(mut *env.vs, 2, word.EncodeObjectUnchecked(cl))
-    sr := InternalRegSetBytes(env, key, t.Load(&*env.vs, 2))
-    if word.IsSentinel(sr) {
-        return sr
-    }
-    return t.Load(&*env.vs, 2)
+    return SetPinnedProtoCache(env, key, &t, 2)
 }
 
 // Returns `%GeneratorPrototype%` (`is_async == false`) or `%AsyncGeneratorPrototype%` (`is_async == true`).
@@ -419,7 +455,7 @@ GetGenInstanceProto(env: mut Env, is_async: bool): word.Value {
 // `InstanceAsyncFunction`, `InstanceGeneratorFunction`, or `InstanceAsyncGeneratorFunction` closure.
 SetupSpecialFunctionClosure(env: mut Env, fw: word.Value, inst_type: u16, size: u64, words: u32): word.Value {
     init_sp := [fw, word.Undefined]
-    t := ReserveTopWith(env, init_sp[..]) else {
+    t := ReserveTopWith(env, &init_sp) else {
         return word.Exc
     }
     defer Release(env, t)

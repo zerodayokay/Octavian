@@ -34,7 +34,7 @@ impl helios.BuildLowering for BldGuardHook {
         if ins.op == ops.Op.AddImm {
             v := try b.Reg(int(ins.operands[1].val))
             if self.call_first {
-                _ = try b.Call(g, helios_ir.Op.CallGeneric, 0, [v][..], helios_ir.CallAll, helios_ir.NoReg)
+                _ = try b.Call(g, helios_ir.Op.CallGeneric, 0, &[v], helios_ir.CallAll, helios_ir.NoReg)
             }
             s := helios.SpecGuard(helios_ir.CheckKind.Int32, helios_ir.Op.CheckTag, v, u64(u8(helios_ir.TagKind.Int32)))
             _ = try b.Speculate(g, cells, &s)
@@ -76,16 +76,16 @@ BldEmitLoopTry(cb: mut lumen.CodeBuilder): lumen.LumenError!void {
     head := try cb.NewLabel()
     try cb.AddHandler(t0, t1, h, lumen.HandlerKind.Catch)
     try cb.BindLabel(t0)
-    _ = try cb.Emit(ops.Op.LdInt, [lumen.OpReg(2), lumen.OpImm(0)][..])
+    _ = try cb.Emit(ops.Op.LdInt, &[lumen.OpReg(2), lumen.OpImm(0)])
     try cb.BindLabel(head)
-    _ = try cb.Emit(ops.Op.Lt, [lumen.OpReg(3), lumen.OpReg(2), lumen.OpReg(1), lumen.OpSlot(s0)][..])
+    _ = try cb.Emit(ops.Op.Lt, &[lumen.OpReg(3), lumen.OpReg(2), lumen.OpReg(1), lumen.OpSlot(s0)])
     _ = try cb.EmitCondJump(ops.Op.JmpFalse, 3, t1)
-    _ = try cb.Emit(ops.Op.AddImm, [lumen.OpReg(2), lumen.OpReg(2), lumen.OpImm(1), lumen.OpSlot(s1)][..])
+    _ = try cb.Emit(ops.Op.AddImm, &[lumen.OpReg(2), lumen.OpReg(2), lumen.OpImm(1), lumen.OpSlot(s1)])
     _ = try cb.EmitLoop(head, s2)
     try cb.BindLabel(t1)
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(2)][..])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(2)])
     try cb.BindLabel(h)
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(2)][..])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(2)])
 }
 
 // The first live node of op `op`, or `NoNode`.
@@ -175,16 +175,16 @@ test "L5-04 CT4.1 row: a throw's call resumes at the throw, so the row holds bef
     cb.SetRegisters(1, 1)
     l := try cb.NewLabel()
     _ = try cb.EmitCondJump(ops.Op.JmpTrue, 1, l)
-    _ = try cb.Emit(ops.Op.Throw, [lumen.OpReg(1)][..])
+    _ = try cb.Emit(ops.Op.Throw, &[lumen.OpReg(1)])
     try cb.BindLabel(l)
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(2)][..])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(2)])
     mid := try cb.Build()
     // JmpTrue is 3 bytes.
     Assert(try BldThrowClean(&arena, &mid, 3))
     // `Throw r1` alone: after it is the code's end.
     var cb2 := lumen.CodeBuilder.New(&arena, lumen.FunctionKind.Normal, 1)
     cb2.SetRegisters(0, 0)
-    _ = try cb2.Emit(ops.Op.Throw, [lumen.OpReg(1)][..])
+    _ = try cb2.Emit(ops.Op.Throw, &[lumen.OpReg(1)])
     last := try cb2.Build()
     Assert(try BldThrowClean(&arena, &last, 0))
 }
@@ -282,7 +282,7 @@ test "L5-05 J24 row: an effect before an eager check in its bytecode is found, i
     p := try BldBuildWith(&arena, &rec, profs[..], BldGuardHook(call_first: false), mut g)
     chk := BldFirstOp(&g, helios_ir.Op.CheckTag)
     v := g.Input(chk, 0)
-    _ = try g.InsertBefore(chk, helios_ir.Op.StoreGlobal, helios_ir.Rep.None, [v][..])
+    _ = try g.InsertBefore(chk, helios_ir.Op.StoreGlobal, helios_ir.Rep.None, &[v])
     Assert(BldIs(try CheckBuildEager(&g, p.Builder().Marks(), &arena), BuildRow.Eager))
     // Seed 2: the bytecode's call comes first, so the check sits in the call's continuation block.
     var g2 := helios_ir.Graph.New(&arena)

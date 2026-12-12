@@ -210,9 +210,9 @@ WriteU64Le(dst: mut []u8, off: int, v: u64) {
 
 MixHashWord(secret: hash.Secret, acc: u64, v: u64): u64 {
     var buf: [16]u8 = [0; 16]
-    WriteU64Le(mut buf[..], 0, acc)
-    WriteU64Le(mut buf[..], 8, v)
-    return HashTrustedBytes(secret, buf[..])
+    WriteU64Le(mut buf, 0, acc)
+    WriteU64Le(mut buf, 8, v)
+    return HashTrustedBytes(secret, &buf)
 }
 
 /// Collects all currently published valid `ShapeId`s so subsequent `HashCageTrustedState` calls verify
@@ -246,14 +246,14 @@ export HashCageTrustedState(
 ): [3]u64 {
     c := env.s.c
     var geom: [56]u8 = [0; 56]
-    WriteU64Le(mut geom[..], 0, c.ObjBase())
-    WriteU64Le(mut geom[..], 8, c.DataBase())
-    WriteU64Le(mut geom[..], 16, c.DataMask())
-    WriteU64Le(mut geom[..], 24, c.DataUsableSize())
-    WriteU64Le(mut geom[..], 32, c.DataTotalSize())
-    WriteU64Le(mut geom[..], 40, c.ImageRegionStart())
-    WriteU64Le(mut geom[..], 48, c.ImageRegionSize())
-    h_geom := HashTrustedBytes(secret, geom[..])
+    WriteU64Le(mut geom, 0, c.ObjBase())
+    WriteU64Le(mut geom, 8, c.DataBase())
+    WriteU64Le(mut geom, 16, c.DataMask())
+    WriteU64Le(mut geom, 24, c.DataUsableSize())
+    WriteU64Le(mut geom, 32, c.DataTotalSize())
+    WriteU64Le(mut geom, 40, c.ImageRegionStart())
+    WriteU64Le(mut geom, 48, c.ImageRegionSize())
+    h_geom := HashTrustedBytes(secret, &geom)
 
     var h_shapes: u64 = 0x5348_4150_4553_0001
     stbl := env.ss.Table()
@@ -756,7 +756,7 @@ CorruptRunInside(w: mut octavian.Inside, st_ptr: mut &CorruptRunState) {
         st.exit_code.Store(Trunc[u32](ExitSx32Violation), atomic.Relaxed)
         return
     }
-    if tbl_bad := VerifyTrustedHashes(trusted_before[..], trusted_after[..], allowed[..]) {
+    if tbl_bad := VerifyTrustedHashes(trusted_before[..], trusted_after[..], &allowed) {
         st.sys.PrintErr(
             "SX32 [{t}/{c}]: unauthorized trusted-table/code mutation at region index {i}\n",
             (t: tier_name, c: cls_label, i: tbl_bad),
@@ -818,6 +818,7 @@ export RunCorruptScript(
         checks: octavian.ChecksRecord(slot: checks_slot, stress: opts.stress | check_stress),
         coverage: 0,
         nursery_blocks: opts.nursery_blocks,
+        cluster_inbox_slots: 0,
     )
     st := CorruptRunState(
         sys: sys,

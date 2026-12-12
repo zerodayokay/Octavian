@@ -42,7 +42,7 @@ test "L2-01: octavian's first cluster adds the fault filter; a fault in its cage
         }
         proc.Exit(7)
     }
-    out := proc.Run(sys.arena, sys.io, [sys.args[0], sys.args[1], "cluster-fault"][..], b"", 1 << 20) else {
+    out := proc.Run(sys.arena, sys.io, &[sys.args[0], sys.args[1], "cluster-fault"], b"", 1 << 20) else {
         Assert(false)
         return
     }
@@ -112,7 +112,7 @@ test "L2-21: an engine under Options.simulated makes no marking carrier and runs
     }
     defer world.Free()
     st := NewMarkingSeen()
-    Run[&MarkingSeen](sys.arena, world.Io(), Options(simulated: true, checks: NoChecks, coverage: 0, nursery_blocks: 0), &st, BodyMarking) else {
+    Run[&MarkingSeen](sys.arena, world.Io(), Options(simulated: true, checks: NoChecks, coverage: 0, nursery_blocks: 0, cluster_inbox_slots: 0), &st, BodyMarking) else {
         Assert(false)
         return
     }

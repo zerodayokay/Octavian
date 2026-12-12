@@ -29,7 +29,7 @@ CallAt(env: mut Env, fp: u64, pc: u32, x: &Exited, this: word.Value, run_i: int,
     RayRt.Cov(&*env.s.agent_cx, if construct { CovConstruct } else { CovCall })
     if construct {
         // EvaluateNew 7. Return ? Construct(constructor, argList), the operand `nt` being newTarget.
-        return FinishCallAt(env, fp, pc, x, Invoke(env, f, word.Undefined, this, NoArgs[..], run, true))
+        return FinishCallAt(env, fp, pc, x, Invoke(env, f, word.Undefined, this, &NoArgs, run, true))
     }
     var v := word.Undefined
     // EvaluateCall 4-6: IsCallable is Resolve's classification; Call(func, thisValue, argList).
@@ -46,17 +46,30 @@ CallAt(env: mut Env, fp: u64, pc: u32, x: &Exited, this: word.Value, run_i: int,
                 }
                 return Resume(fp: fp, pc: pc, raise: word.Exc)
             }
-            v = InvokeResolved(env, In(&*env, fp, x, 1), &r, NoArgs[..], run, false)
+            v = InvokeResolved(env, In(&*env, fp, x, 1), &r, &NoArgs, run, false)
         }
         Kind.Compiled(fn_index, entry) {
+            // While debugger stepping is armed (`InterruptStepBit`), bypass `EnterJit` straight into Ray so
+            // `StepWithDebugCore` floods and pauses at statement 0 of compiled callees.
+            if env.pk.Has(InterruptStepBit) {
+                if CanEnterRayDirect(&*env, r.target) {
+                    if callee := EnterRay(env, In(&*env, fp, x, 1), &r, run, fn_index, entry.Arity(), entry.Regs(), pc) {
+                        return Resume(fp: callee, pc: 0, raise: word.Undefined)
+                    }
+                    return Resume(fp: fp, pc: pc, raise: word.Exc)
+                }
+                var ray_r := r
+                ray_r.kind = Kind.Ray(fn_index: fn_index, arity: entry.Arity(), regs: entry.Regs())
+                return FinishCallAt(env, fp, pc, x, InvokeResolved(env, In(&*env, fp, x, 1), &ray_r, &NoArgs, run, false))
+            }
             // Ray's call bytecode bypasses Invoke and its native stack check.
             if word.IsSentinel(StackIn(env)) {
                 return Resume(fp: fp, pc: pc, raise: word.Exc)
             }
-            return FinishCallAt(env, fp, pc, x, EnterJit(env, &r, NoArgs[..], run, fn_index, entry))
+            return FinishCallAt(env, fp, pc, x, EnterJit(env, &r, &NoArgs, run, fn_index, entry))
         }
         _ {
-            v = InvokeResolved(env, In(&*env, fp, x, 1), &r, NoArgs[..], run, false)
+            v = InvokeResolved(env, In(&*env, fp, x, 1), &r, &NoArgs, run, false)
         }
     }
     return FinishCallAt(env, fp, pc, x, v)
@@ -81,7 +94,7 @@ EnterRay(env: mut Env, f: word.Value, r: &Resolved, run: ArgRun, fn_index: u32, 
         _ = InternalIn(env)
         return none
     }
-    callee := PushCallee(env, f, r, NoArgs[..], run, fn_index, arity, regs, u64(call_pc)) else {
+    callee := PushCallee(env, f, r, &NoArgs, run, fn_index, arity, regs, u64(call_pc)) else {
         return none
     }
     Prologue(mut *env.vs, callee, arity, regs, Trunc[u32](env.vs.ReadFrameCell(callee, stack.CellArgc)))
@@ -248,7 +261,7 @@ NewClosure(env: mut Env, fp: u64, dest: u32, fn_index: u32, home: word.Value, sp
     }
     rec := env.ss.GetShape(sid)
     init_cl := [home, word.Undefined]
-    tcl := ReserveTopWith(env, init_cl[..]) else {
+    tcl := ReserveTopWith(env, &init_cl) else {
         fail OutOfMemory
     }
     defer Release(env, tcl)
@@ -293,11 +306,7 @@ NewClosure(env: mut Env, fp: u64, dest: u32, fn_index: u32, home: word.Value, sp
     }
     if !ctor {
         if t == cell.InstanceAsyncFunction || t == cell.InstanceGeneratorFunction || t == cell.InstanceAsyncGeneratorFunction {
-            res := SetupSpecialFunctionClosure(env, fw, t, size, words)
-            if word.IsSentinel(res) {
-                fail vm.RangeError
-            }
-            return res
+            return SetupSpecialFunctionClosure(env, fw, t, size, words)
         }
         return fw
     }
@@ -306,6 +315,76 @@ NewClosure(env: mut Env, fp: u64, dest: u32, fn_index: u32, home: word.Value, sp
     // lives in the unused high 32 bits of raw `OffFunctionIndex` (`OffFunctionFlags`), preserving exact slot order
     // (`length`, `name`, `prototype`) and attributes (`AttrWritable`).
     _ = dest
+    if !h.StoreRaw64(f, size, closure.OffFunctionIndex, u64(fn_index) | LazyProtoFlagMask) {
+        fail vm.RangeError
+    }
+    return fw
+}
+
+/// True when `kind` maps to a supported closure instance type for `CreateClosureWithCaptures`.
+export ClosureKindSupported(kind: lumen.FunctionKind): bool {
+    return !ClosureType(kind).IsNone()
+}
+
+/// Creates a closure for verified function `fn_index` from explicit inline capture words,
+/// bypassing Lumen parent-frame register reads so Helios can promote `Op.CreateClosure` natively with full CS38 rooting.
+export CreateClosureWithCaptures(env: mut Env, fn_index: u32, caps: []word.Value): word.Value {
+    spec := ClosureHeaderOf(&*env, fn_index) else {
+        return InternalIn(env)
+    }
+    if spec.n != caps.Len() || spec.n > Cast[int](closure.MaxInlineCaptures) {
+        return InternalIn(env)
+    }
+    return NewClosureWithCaptures(env, fn_index, &spec, caps) else err {
+        Fault(env, err)
+    }
+}
+
+NewClosureWithCaptures(env: mut Env, fn_index: u32, spec: &ClosureHeader, caps: []word.Value): vm.Error!word.Value {
+    // Pin all capture words on `env.vs` before any heap/shape allocation (`CS38` moving-GC soundness).
+    tcl := ReserveTopWith(env, caps) else {
+        fail OutOfMemory
+    }
+    defer Release(env, tcl)
+    k: u32 = Trunc[u32](Cast[u64](spec.n))
+    t := spec.t
+    ctor := t == cell.InstanceFunction
+    has_proto := ctor || t == cell.InstanceGeneratorFunction || t == cell.InstanceAsyncGeneratorFunction
+    slots: u8 = if has_proto { 3 } else { 2 }
+    root := try env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(t, realm.EncodeIntrinsicProto(realm.IntrinsicId.FunctionProto), slots, Trunc[u8](closure.FunctionInternalWords(k)), env.realm.Subspace(), 0))
+    var sid := try env.ss.AddDataProperty(root, env.names.length, FnPropAttrs)
+    sid = try env.ss.AddDataProperty(sid, env.names.name, FnPropAttrs)
+    if has_proto {
+        sid = try env.ss.AddDataProperty(sid, env.names.prototype, shape.AttrWritable)
+    }
+    rec := env.ss.GetShape(sid)
+    var h := HeapOf(mut *env.s)
+    no_caps: [closure.MaxInlineCaptures]word.Value = [word.Undefined; closure.MaxInlineCaptures]
+    f := try closure.NewFunction(mut h, sid, &rec, fn_index, word.Undefined, no_caps[..Cast[int](k)])
+    size := closure.FunctionCellSize(k, u32(rec.inline_cap))
+    words := u32(rec.internal_words)
+    if !closure.InitFunctionRealm(mut h, f, size, k, env.realm.Id()) {
+        fail vm.RangeError
+    }
+    name := if spec.info.name_atom == NoAtom || spec.info.name_atom == 0 { env.names.empty } else { spec.info.name_atom }
+    if !h.InitValue(f, size, cell.InlineSlotOffset(words, 0), word.BoxInt32(i32(spec.info.length))) || !h.InitValue(f, size, cell.InlineSlotOffset(words, 1), AtomWord(name)) {
+        fail vm.RangeError
+    }
+    for j in 0..spec.n {
+        v := tcl.Load(&*env.vs, Cast[u64](j))
+        if !closure.InitCapture(mut h, f, size, Trunc[u32](Cast[u64](j)), v) {
+            fail vm.RangeError
+        }
+    }
+    fw := word.EncodeObject(f) else {
+        fail vm.RangeError
+    }
+    if !ctor {
+        if t == cell.InstanceAsyncFunction || t == cell.InstanceGeneratorFunction || t == cell.InstanceAsyncGeneratorFunction {
+            return SetupSpecialFunctionClosure(env, fw, t, size, words)
+        }
+        return fw
+    }
     if !h.StoreRaw64(f, size, closure.OffFunctionIndex, u64(fn_index) | LazyProtoFlagMask) {
         fail vm.RangeError
     }

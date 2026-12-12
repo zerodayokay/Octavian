@@ -90,9 +90,9 @@ RangeRefine.RefineValue(mut self, g: mut helios_ir.Graph, s: helios_ir.BlockId, 
     }
     var r: helios_ir.NodeId = helios_ir.NoNode
     if anchor == helios_ir.NoNode {
-        r = try g.Add(s, helios_ir.Op.Refine, g.RepOf(x), [x, y][..])
+        r = try g.Add(s, helios_ir.Op.Refine, g.RepOf(x), &[x, y])
     } else {
-        r = try g.InsertBefore(anchor, helios_ir.Op.Refine, g.RepOf(x), [x, y][..])
+        r = try g.InsertBefore(anchor, helios_ir.Op.Refine, g.RepOf(x), &[x, y])
     }
     try g.SetImm(r, u64(u8(code)))
     for int(r) - self.indexed > self.origin.Len() {

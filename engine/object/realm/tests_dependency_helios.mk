@@ -38,7 +38,7 @@ test "L-505 InstalledRealmNoDebug transfers custody without borrows, validates, 
     mode := "l505-realm-installed-nodebug"
     if sys.args.Len() != 3 || sys.args[2] != mode {
         Assert(sys.args.Len() >= 2)
-        out := try proc.Run(sys.arena, sys.io, [sys.args[0], sys.args[1], mode][..], b"", 1 << 20)
+        out := try proc.Run(sys.arena, sys.io, &[sys.args[0], sys.args[1], mode], b"", 1 << 20)
         if out.code != 0 {
             err_msg := str.From(out.stderr) else { "" }
             sys.Print("child exit {code}: {err_msg}\n", (code: out.code, err_msg)) else {}
@@ -89,9 +89,9 @@ test "L-505 InstalledRealmNoDebug transfers custody without borrows, validates, 
     ray_slot := pending.ReserveAuxSlot(trusted.CodeKindSharedStubs).Must()
     entry_slot := pending.ReserveAuxSlot(trusted.CodeKindEntryStub).Must()
     helios_idx := pending.Input().Reservation().Index()
-    w0 := g.WriteFreshCode(chunk, 0, buf[..], 96, 128).Must()
-    w1 := g.WriteFreshCode(chunk, page, buf[..], 96, 64).Must()
-    w2 := g.WriteFreshCode(chunk, 2 * page, buf[..], 96, 160).Must()
+    w0 := g.WriteFreshCode(chunk, 0, &buf, 96, 128).Must()
+    w1 := g.WriteFreshCode(chunk, page, &buf, 96, 64).Must()
+    w2 := g.WriteFreshCode(chunk, 2 * page, &buf, 96, 160).Must()
     (chunk: _, start: s0, end: e0) := w0.Extent()
     (chunk: _, start: s1, end: e1) := w1.Extent()
     (chunk: _, start: s2, end: _) := w2.Extent()
@@ -100,7 +100,7 @@ test "L-505 InstalledRealmNoDebug transfers custody without borrows, validates, 
         vm.CodeRange(start: s1, end: e1, code_index: entry_slot.Index(), cluster_id: 1),
         vm.CodeRange(start: s2, end: s2 + 96, code_index: helios_idx, cluster_id: 1),
     ]
-    snap := vm.CodeMapSnapshot.Of(ranges[..]).Must()
+    snap := vm.CodeMapSnapshot.Of(&ranges).Must()
     // Pre-extract reservation index/finish via pending before releasing it.
     published := RealmTestInstallHelios(&pending, mut g, &snap, &ray_slot, &entry_slot, &[w0, w1, w2], fn_idx, img, 1).Must()
     g.Unlock()
@@ -150,9 +150,9 @@ test "L-505 InstalledRealmNoDebug transfers custody without borrows, validates, 
     r2 := p2.ReserveAuxSlot(trusted.CodeKindSharedStubs).Must()
     e2_slot := p2.ReserveAuxSlot(trusted.CodeKindEntryStub).Must()
     h2_idx := p2.Input().Reservation().Index()
-    pw0 := g2.WriteFreshCode(chunk2, 0, buf[..], 96, 128).Must()
-    pw1 := g2.WriteFreshCode(chunk2, page, buf[..], 96, 64).Must()
-    pw2 := g2.WriteFreshCode(chunk2, 2 * page, buf[..], 96, 160).Must()
+    pw0 := g2.WriteFreshCode(chunk2, 0, &buf, 96, 128).Must()
+    pw1 := g2.WriteFreshCode(chunk2, page, &buf, 96, 64).Must()
+    pw2 := g2.WriteFreshCode(chunk2, 2 * page, &buf, 96, 160).Must()
     (chunk: _, start: ps0, end: pe0) := pw0.Extent()
     (chunk: _, start: ps1, end: pe1) := pw1.Extent()
     (chunk: _, start: ps2, end: _) := pw2.Extent()
@@ -161,7 +161,7 @@ test "L-505 InstalledRealmNoDebug transfers custody without borrows, validates, 
         vm.CodeRange(start: ps1, end: pe1, code_index: e2_slot.Index(), cluster_id: 1),
         vm.CodeRange(start: ps2, end: ps2 + 96, code_index: h2_idx, cluster_id: 1),
     ]
-    snap2 := vm.CodeMapSnapshot.Of(ranges2[..]).Must()
+    snap2 := vm.CodeMapSnapshot.Of(&ranges2).Must()
     pub2 := RealmTestInstallHelios(&p2, mut g2, &snap2, &r2, &e2_slot, &[pw0, pw1, pw2], fn_idx, img, 1).Must()
     g2.Unlock()
     inst2 := p2.TakeInstalled(cell2)
@@ -178,9 +178,9 @@ test "L-505 InstalledRealmNoDebug transfers custody without borrows, validates, 
     r3 := p3.ReserveAuxSlot(trusted.CodeKindSharedStubs).Must()
     e3_slot := p3.ReserveAuxSlot(trusted.CodeKindEntryStub).Must()
     h3_idx := p3.Input().Reservation().Index()
-    q0 := g3.WriteFreshCode(chunk3, 0, buf[..], 96, 128).Must()
-    q1 := g3.WriteFreshCode(chunk3, page, buf[..], 96, 64).Must()
-    q2 := g3.WriteFreshCode(chunk3, 2 * page, buf[..], 96, 160).Must()
+    q0 := g3.WriteFreshCode(chunk3, 0, &buf, 96, 128).Must()
+    q1 := g3.WriteFreshCode(chunk3, page, &buf, 96, 64).Must()
+    q2 := g3.WriteFreshCode(chunk3, 2 * page, &buf, 96, 160).Must()
     (chunk: _, start: qs0, end: qe0) := q0.Extent()
     (chunk: _, start: qs1, end: qe1) := q1.Extent()
     (chunk: _, start: qs2, end: _) := q2.Extent()
@@ -189,7 +189,7 @@ test "L-505 InstalledRealmNoDebug transfers custody without borrows, validates, 
         vm.CodeRange(start: qs1, end: qe1, code_index: e3_slot.Index(), cluster_id: 1),
         vm.CodeRange(start: qs2, end: qs2 + 96, code_index: h3_idx, cluster_id: 1),
     ]
-    snap3 := vm.CodeMapSnapshot.Of(ranges3[..]).Must()
+    snap3 := vm.CodeMapSnapshot.Of(&ranges3).Must()
     pub3 := RealmTestInstallHelios(&p3, mut g3, &snap3, &r3, &e3_slot, &[q0, q1, q2], fn_idx, img, 1).Must()
     g3.Unlock()
     var inst3 := p3.TakeInstalled(cell3)
@@ -212,9 +212,9 @@ test "L-505 InstalledRealmNoDebug transfers custody without borrows, validates, 
     reg_cell := AllocInstalledNoDebugCell(&a).Must()
     r4 := reg_p.ReserveAuxSlot(trusted.CodeKindSharedStubs).Must()
     e4_slot := reg_p.ReserveAuxSlot(trusted.CodeKindEntryStub).Must()
-    z0 := g4.WriteFreshCode(chunk4, 0, buf[..], 96, 128).Must()
-    z1 := g4.WriteFreshCode(chunk4, page, buf[..], 96, 64).Must()
-    z2 := g4.WriteFreshCode(chunk4, 2 * page, buf[..], 96, 160).Must()
+    z0 := g4.WriteFreshCode(chunk4, 0, &buf, 96, 128).Must()
+    z1 := g4.WriteFreshCode(chunk4, page, &buf, 96, 64).Must()
+    z2 := g4.WriteFreshCode(chunk4, 2 * page, &buf, 96, 160).Must()
     (chunk: _, start: zs0, end: ze0) := z0.Extent()
     (chunk: _, start: zs1, end: ze1) := z1.Extent()
     (chunk: _, start: zs2, end: _) := z2.Extent()
@@ -223,7 +223,7 @@ test "L-505 InstalledRealmNoDebug transfers custody without borrows, validates, 
         vm.CodeRange(start: zs1, end: ze1, code_index: e4_slot.Index(), cluster_id: 1),
         vm.CodeRange(start: zs2, end: zs2 + 96, code_index: reg_idx, cluster_id: 1),
     ]
-    snap4 := vm.CodeMapSnapshot.Of(ranges4[..]).Must()
+    snap4 := vm.CodeMapSnapshot.Of(&ranges4).Must()
     pub4 := RealmTestInstallHelios(&reg_p, mut g4, &snap4, &r4, &e4_slot, &[z0, z1, z2], fn_idx2, img2, 1).Must()
     g4.Unlock()
     var broken_inst := reg_p.TakeInstalled(reg_cell)

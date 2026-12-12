@@ -35,26 +35,26 @@ test "RT1a: SwitchCompletion rethrows a throw completion; the switches fail clea
     // A throw completion (oct_front.lumen's CompletionThrow, 1): `val` becomes the pending exception, then EXC.
     vs.WriteReg(0, 1, word.BoxInt32(1))
     vs.WriteReg(0, 2, word.BoxInt32(9))
-    Assert(Rt.GenericSwitchCompletion(mut h, mut vs, 0, 0, code[..]) == word.Exc && h.Cx().pending == word.BoxInt32(9))
+    Assert(Rt.GenericSwitchCompletion(mut h, mut vs, 0, 0, &code) == word.Exc && h.Cx().pending == word.BoxInt32(9))
     // Any other kind reads the table, which a Heap with no code table cannot reach: an internal error.
     vs.WriteReg(0, 1, word.BoxInt32(0))
-    Assert(Rt.GenericSwitchCompletion(mut h, mut vs, 0, 0, code[..]) == word.Exc)
+    Assert(Rt.GenericSwitchCompletion(mut h, mut vs, 0, 0, &code) == word.Exc)
     Assert(runtime.PlaceholderKind(h.Cx().pending).Must() == runtime.ErrorKind.Internal)
     // A kind that is no int32 only a corrupt frame holds.
     vs.WriteReg(0, 1, word.Undefined)
     h.CxMut().pending = word.Undefined
-    Assert(Rt.GenericSwitchCompletion(mut h, mut vs, 0, 0, code[..]) == word.Exc && runtime.PlaceholderKind(h.Cx().pending).IsSome())
+    Assert(Rt.GenericSwitchCompletion(mut h, mut vs, 0, 0, &code) == word.Exc && runtime.PlaceholderKind(h.Cx().pending).IsSome())
     // Each switch refuses an instruction of another op at `pc`.
     si := ops.OpCode(ops.Op.SwitchInt)
     ss := ops.OpCode(ops.Op.SwitchStr)
     int_code: [3]u8 = [si, 1, 0]
     str_code: [3]u8 = [ss, 1, 0]
-    Assert(Rt.GenericSwitchInt(mut h, mut vs, 0, 0, str_code[..]) == word.Exc)
-    Assert(Rt.GenericSwitchStr(mut h, mut vs, 0, 0, int_code[..]) == word.Exc)
-    Assert(Rt.GenericSwitchCompletion(mut h, mut vs, 0, 0, int_code[..]) == word.Exc)
+    Assert(Rt.GenericSwitchInt(mut h, mut vs, 0, 0, &str_code) == word.Exc)
+    Assert(Rt.GenericSwitchStr(mut h, mut vs, 0, 0, &int_code) == word.Exc)
+    Assert(Rt.GenericSwitchCompletion(mut h, mut vs, 0, 0, &int_code) == word.Exc)
     // With no code table, no table: an internal error, never a jump.
-    Assert(Rt.GenericSwitchInt(mut h, mut vs, 0, 0, int_code[..]) == word.Exc)
-    Assert(Rt.GenericSwitchStr(mut h, mut vs, 0, 0, str_code[..]) == word.Exc)
+    Assert(Rt.GenericSwitchInt(mut h, mut vs, 0, 0, &int_code) == word.Exc)
+    Assert(Rt.GenericSwitchStr(mut h, mut vs, 0, 0, &str_code) == word.Exc)
     vs.Release()
 }
 
@@ -72,18 +72,18 @@ test "RT1a: BindThis binds an unbound this and leaves a bound one to the environ
     code: [3]u8 = [bt, 0, 1]
     vs.WriteReg(0, 0, closure.TdzSpecial)
     vs.WriteReg(0, 1, word.BoxInt32(7))
-    Assert(Rt.GenericBindThis(mut h, mut vs, 0, 0, code[..]) == 3 && vs.ReadReg(0, 0) == word.BoxInt32(7))
+    Assert(Rt.GenericBindThis(mut h, mut vs, 0, 0, &code) == 3 && vs.ReadReg(0, 0) == word.BoxInt32(7))
     // Bound already: the ReferenceError is the environment's (NeedsEnv), and `this` keeps its value.
     vs.WriteReg(0, 1, word.BoxInt32(8))
-    Assert(IsFallback(Rt.GenericBindThis(mut h, mut vs, 0, 0, code[..])) && vs.ReadReg(0, 0) == word.BoxInt32(7))
+    Assert(IsFallback(Rt.GenericBindThis(mut h, mut vs, 0, 0, &code)) && vs.ReadReg(0, 0) == word.BoxInt32(7))
     // Another op at `pc` is a corrupt frame.
-    Assert(Rt.GenericBindThis(mut h, mut vs, 0, 0, no_code[..]) == word.Exc)
+    Assert(Rt.GenericBindThis(mut h, mut vs, 0, 0, &no_code) == word.Exc)
     // Debugger (14.16.1 step 2): no debugging facility, so the next pc; another op at `pc` is a corrupt frame.
     dbg: [2]u8 = [ops.OpCode(ops.Op.Nop), ops.OpCode(ops.Op.Debugger)]
-    Assert(Rt.GenericDebugger(mut h, mut vs, 0, 1, dbg[..]) == 2)
-    Assert(Rt.GenericDebugger(mut h, mut vs, 0, 0, dbg[..]) == word.Exc)
+    Assert(Rt.GenericDebugger(mut h, mut vs, 0, 1, &dbg) == 2)
+    Assert(Rt.GenericDebugger(mut h, mut vs, 0, 0, &dbg) == word.Exc)
     // CreateRest allocates and the throws make an Error: each leaves for the environment.
-    for w in [Rt.GenericCreateRest(mut h, mut vs, 0, 0, no_code[..]), Rt.GenericThrowConstAssign(mut h, mut vs, 0, 0, no_code[..]), Rt.GenericThrowTypeError(mut h, mut vs, 0, 0, no_code[..]), Rt.GenericThrowReferenceError(mut h, mut vs, 0, 0, no_code[..])] {
+    for w in [Rt.GenericCreateRest(mut h, mut vs, 0, 0, &no_code), Rt.GenericThrowConstAssign(mut h, mut vs, 0, 0, &no_code), Rt.GenericThrowTypeError(mut h, mut vs, 0, 0, &no_code), Rt.GenericThrowReferenceError(mut h, mut vs, 0, 0, &no_code)] {
         Assert(IsFallback(w))
     }
     vs.Release()

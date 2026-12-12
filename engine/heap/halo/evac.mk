@@ -185,13 +185,14 @@ OldCycle.SelectCandidates(mut self, bt: &trusted.BlockTable, stress: u32) {
     }
 }
 
-/// Reserves the slot list's capacity once; false when the arena cannot (the cycle then evacuates nothing).
+/// Reserves the slot list's capacity once; false when the arena cannot (the cycle then evacuates nothing). Capacity
+/// only: no element is written, so the 2 MiB of a full budget's records stay untouched pages until records fill them,
+/// and an agent whose cycles record few slots keeps a few resident pages instead of all 2 MiB for its lifetime.
 EvacSlots.Reserve(mut self): bool {
     if self.cap == 0 {
-        self.list.Resize(DefaultEvacSlots, 0) else {
+        self.list.Reserve(DefaultEvacSlots) else {
             return false
         }
-        self.list.Clear()
         self.cap = DefaultEvacSlots
     }
     return true
@@ -202,6 +203,10 @@ OldCycle.SelectAll(mut self, bt: &trusted.BlockTable) {
     blocks := bt.CommittedLen()
     var b: u32 = 0
     for b < blocks {
+        b = bt.NextOwnBlock(b, blocks)
+        if b >= blocks {
+            break
+        }
         if MovableBlock(bt, b, self.owner) {
             if bt.GetDesc(b).pinned_count == 0 {
                 self.AddCandidate(bt, b)
@@ -223,6 +228,10 @@ OldCycle.SelectByLive(mut self, bt: &trusted.BlockTable) {
     blocks := bt.CommittedLen()
     var b: u32 = 0
     for b < blocks {
+        b = bt.NextOwnBlock(b, blocks)
+        if b >= blocks {
+            break
+        }
         if MovableBlock(bt, b, self.owner) {
             desc := bt.GetDesc(b)
             live := u64(desc.live_bytes)
@@ -249,6 +258,10 @@ OldCycle.SelectByLive(mut self, bt: &trusted.BlockTable) {
     }
     b = 0
     for b < blocks {
+        b = bt.NextOwnBlock(b, blocks)
+        if b >= blocks {
+            break
+        }
         if MovableBlock(bt, b, self.owner) {
             desc := bt.GetDesc(b)
             live := u64(desc.live_bytes)

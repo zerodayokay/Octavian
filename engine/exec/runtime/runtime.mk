@@ -26,6 +26,25 @@ export Layer(): int {
     return 1 + ic.Layer() + lumen.Layer() + verify.Layer() + prism.Layer() + bigint.Layer() + closure.Layer() + elements.Layer() + exotic.Layer() + prop.Layer() + realm.Layer() + symbol.Layer() + tuning.Layer()
 }
 
+/// How many builtin natives a tier's call sampling can name (`TierHooks.sampled_natives`).
+export const SampledNativeCount: int = 3
+
+/// An unused `TierHooks.sampled_natives` entry (no native has this ordinal).
+export const NoSampledNative: u32 = 0xFFFF_FFFF
+
+/// `TierHooks.sampled_natives` naming no builtin.
+export const NoSampledNatives: [SampledNativeCount]u32 = [NoSampledNative; SampledNativeCount]
+
+/// True when native `ordinal` (`NativeTable.OrdinalOf`) is one of `hooks`' sampled builtin natives.
+export TierHooks.SamplesNative(&self, ordinal: u32): bool {
+    for n in self.sampled_natives {
+        if n == ordinal && n != NoSampledNative {
+            return true
+        }
+    }
+    return false
+}
+
 /// Compiler/tier hook table reached from oct_exec without importing oct_jit.
 /// Filled by octavian at cluster creation; defaults to safe no-op stubs.
 export struct TierHooks {
@@ -49,8 +68,14 @@ export struct TierHooks {
     /// Evaluates hotness & triggers live Glint/Helios tier-up when a Ray invocation or Loop backedge reaches budget.
     /// Returns the compiled OSR entry address when `loop_pc != 0xFFFF_FFFF` and OSR is ready, else 0.
     export on_hot_fn: fn(uint, mut Env, u32, u32, u32): uint
-    /// Sampled caller, feedback slot and same-realm JavaScript target, all scalar indices.
+    /// Samples one call: the caller's function index, its feedback slot and the same-realm target's function index.
+    /// The target is a JavaScript function, a bound `fast_ok` host function, or a builtin `sampled_natives` names
+    ///; calls to other natives are not sampled.
     export sample_call_fn: ?fn(uint, u32, u32, u32): void
+    /// Native ordinals (indexes in the cluster's `NativeTable`) of the builtins whose call sites `sample_call_fn` also
+    /// samples, as it samples bound `fast_ok` host functions, because the optimizing tier lowers their calls by name
+    ///; `NoSampledNative` in unused entries.
+    export sampled_natives: [SampledNativeCount]u32
     /// Runs one step of a background compile worker loop.
     export worker_step_fn: fn(uint): bool
     /// Snapshots live native Helios stack-map GC roots across `cx.entry_top` into `out` before moving GC.
@@ -177,6 +202,7 @@ export TierHooks.Default(): TierHooks {
         run_regex_fn: NoOpRunRegex,
         exec_regex_fn: NoOpExecRegex,
         sample_call_fn: none,
+        sampled_natives: NoSampledNatives,
         on_hot_fn: NoOpOnHot,
         worker_step_fn: NoOpWorkerStep,
         snapshot_native_roots_fn: NoOpSnapshotNativeRoots,

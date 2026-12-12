@@ -101,7 +101,7 @@ test "L6-12 MutexPolicy Barging vs Fifo and 1 ms fairness handoff generic over s
         atomic.Atomic[u64].New(0),
         atomic.Atomic[u64].New(0),
     ]
-    var sim := CountedCellAccess(words: lock_arr[..])
+    var sim := CountedCellAccess(words: &lock_arr)
     var target := MockRegTarget(reg: &reg)
     var sy := CountedSync.New()
     var sy_c := CountedSync.New()
@@ -183,7 +183,7 @@ test "L6-12 A14b lockIfAvailable timeout vs unlocker grant and parked-bit cleanu
     _ = sl1.SetStartingToIdle()
 
     var lock_arr: [2]atomic.Atomic[u64] = [atomic.Atomic[u64].New(0), atomic.Atomic[u64].New(0)]
-    var sim := CountedCellAccess(words: lock_arr[..])
+    var sim := CountedCellAccess(words: &lock_arr)
     var target := MockRegTarget(reg: &reg)
     var sy := CountedSync.New()
     var sy_c := CountedSync.New()
@@ -239,7 +239,7 @@ test "L6-12 Condition notify wakes up to count waiters in FIFO order and bumps s
     _ = sl2.SetStartingToIdle()
 
     var words: [2]atomic.Atomic[u64] = [atomic.Atomic[u64].New(0), atomic.Atomic[u64].New(0)]
-    var sim := CountedCellAccess(words: words[..])
+    var sim := CountedCellAccess(words: &words)
     var target := MockRegTarget(reg: &reg)
     var sy := CountedSync.New()
     var sy_c := CountedSync.New()
@@ -424,7 +424,7 @@ test "L6-12 Mutex and Condition hash collision keeps enqueued_at fairness and du
         atomic.Atomic[u64].New(0),
         atomic.Atomic[u64].New(0),
     ]
-    var sim := CountedCellAccess(words: lock_arr[..])
+    var sim := CountedCellAccess(words: &lock_arr)
     var target := MockRegTarget(reg: &reg)
     var sy := CountedSync.New()
     var sy_c := CountedSync.New()
@@ -474,7 +474,7 @@ test "L6-12 Mutex and Condition hash collision keeps enqueued_at fairness and du
     Assert(parking.RemoveAgentEntries(id3.signifier, mut shared_list) == 2)
     Assert(waiters.TotalEntries() == 0 && parking.TotalEntries() == 0)
 
-    // Verify overflow past inline BucketCap (`64`) spills cleanly into dynamic `HeapList`
+    // Verify overflow past inline BucketCap (`8`) spills cleanly into dynamic `HeapList` (`O08`)
     // and wakes/unlinks back to 0 cleanly on unlock and teardown.
     var cap_lists := List[AgentBucketList].New(&a)
     var k: int = 0

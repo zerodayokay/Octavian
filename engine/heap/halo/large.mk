@@ -4,7 +4,7 @@ import cx
 import oct_platform.vm
 import trusted
 
-/// Bounded committed free-run cache budget for `LargeAllocator` (10 MiB, ): retains recently freed private
+/// Bounded committed free-run cache budget for `LargeAllocator` (10 MiB): retains recently freed private
 /// large page runs committed in-place (cleanly covering one `8 MiB` `LargeTriggerMinBytes` wave plus overshoot
 /// and previous-cycle survivor) to eliminate repeated `Decommit`/`Commit` syscalls and OS zero-fill faults.
 export const LargeCommittedCacheMaxBytes: u64 = 10 * 1024 * 1024
@@ -68,6 +68,8 @@ export linear view struct LargeAllocator {
     l_private_allocated: u64
     /// Live private large-object bytes currently tracked in `active`.
     l_live_bytes: u64
+    /// Live private large-object page-rounded committed bytes tracked in `active`.
+    l_live_page_bytes: u64
     /// H9 / BR2 (d): when true, public large cells carry `GcBarrier` so private stores trigger integrity checks.
     backstop: bool
     /// WK7 hold: true while `OldCycle` is in `PhaseWk7Wait` so new private large allocs stay alive until sweep.
@@ -111,6 +113,7 @@ export LargeAllocator.New(a: &Arena, owner_id: u32, sweep_epoch: u8): LargeAlloc
         l_committed_free_bytes: 0,
         l_private_allocated: 0,
         l_live_bytes: 0,
+        l_live_page_bytes: 0,
         backstop: false,
         marking_hold: false,
     )
@@ -172,6 +175,11 @@ export LargeAllocator.PrivateAllocatedBytes(&self): u64 {
 /// Returns currently live private large-object bytes tracked by this allocator.
 export LargeAllocator.LiveBytes(&self): u64 {
     return self.l_live_bytes
+}
+
+/// Returns currently live private large-object page-rounded committed bytes.
+export LargeAllocator.LivePageBytes(&self): u64 {
+    return self.l_live_page_bytes
 }
 
 /// Returns total number of free page runs across all 11 power-of-two bins.
@@ -319,6 +327,12 @@ export LargeAllocator.AllocLarge(
     if req_pages_u64 == 0 || req_pages_u64 > 0x0010_0000 {
         fail InvalidSize
     }
+    if !is_public {
+        chunks.SetLargeBytes(self.l_live_page_bytes)
+        if !chunks.CheckPrivateBudget(req_pages_u64 *% LargePageBytes) {
+            fail OutOfMemory
+        }
+    }
     span := try self.TakeSpan(c, tbl, pool, mut *bt, mut *chunks, Trunc[u32](req_pages_u64), is_public, hook)
     if span.need_commit {
         c.CommitObjectRange(tbl, u64(span.CageIdx()) << 3, u64(span.pages) *% LargePageBytes) else {
@@ -361,13 +375,15 @@ export LargeAllocator.AllocLarge(
     }
     if !is_public {
         self.l_live_bytes = self.l_live_bytes +% size_bytes
+        self.l_live_page_bytes = self.l_live_page_bytes +% (u64(span.pages) *% LargePageBytes)
+        chunks.SetLargeBytes(self.l_live_page_bytes)
     }
     return cage_idx
 }
 
 /// Finds the pages for `req_pages`: the best free run of a chunk of the same kind (coalescing cached committed
 /// private runs before opening a fresh chunk if needed), else a fresh chunk whose rest becomes a free run, else,
-/// above one chunk, whole fresh chunks (AL6, ).
+/// above one chunk, whole fresh chunks (AL6).
 LargeAllocator.TakeSpan(
     mut self,
     c: &cage.Cage,
@@ -800,6 +816,12 @@ LargeAllocator.FreeRecord(
         } else {
             self.l_live_bytes = 0
         }
+        page_bytes := u64(rec.page_count) *% LargePageBytes
+        if self.l_live_page_bytes >= page_bytes {
+            self.l_live_page_bytes = self.l_live_page_bytes -% page_bytes
+        } else {
+            self.l_live_page_bytes = 0
+        }
     }
     cage_idx := rec.cage_idx
     ClearLargeStart(mut *bt, cage_idx)
@@ -847,6 +869,7 @@ export LargeAllocator.Close(self) {
         l_committed_free_bytes,
         l_private_allocated,
         l_live_bytes,
+        l_live_page_bytes,
         backstop,
         marking_hold,
     ) := self
@@ -857,6 +880,7 @@ export LargeAllocator.Close(self) {
     _ = l_committed_free_bytes
     _ = l_private_allocated
     _ = l_live_bytes
+    _ = l_live_page_bytes
     _ = backstop
     _ = marking_hold
     _ = bin0.Done()

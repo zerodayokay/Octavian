@@ -426,6 +426,7 @@ EngineThreadEntry(io: Io) {
             checks: octavian.ChecksRecord(slot: Trunc[uint](AcqU64(&GStartChecksSlot)), stress: AcqU32(&GStartStress)),
             coverage: 0,
             nursery_blocks: AcqU32(&GStartNurseryBlocks),
+            cluster_inbox_slots: 0,
         ),
         checks_enabled: AcqU32(&GStartChecksEnabled) != 0,
     )

@@ -217,7 +217,7 @@ P2EnvOnHeap(input: []u8, a: &Arena, s: mut objstr.StrHeap, henv: &objstr.HeapEnv
         fail vm.Unsupported
     }
     fns := P2TestNatives
-    natives := try runtime.RegisterNatives(mut ct, fns[..])
+    natives := try runtime.RegisterNatives(mut ct, &fns)
     var out := List[u8].New(a)
     var trem := halo.TrustedRemembered.New(a)
     defer trem.Close()
@@ -276,7 +276,7 @@ P2MakeProto(env: mut runtime.Env, proto_id: ?realm.IntrinsicId): word.Value {
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else {
         return word.Undefined
     }
     return word.EncodeObjectUnchecked(o.idx)
@@ -462,7 +462,7 @@ test "temporal: Duration runtime lifecycle, Instant.until, and GC survival" (sys
             word.BoxInt32(0),
             word.BoxInt32(123),
         ]
-        dur := P2CallConstruct(env, P2FnDurCtor, ctor_args[..])
+        dur := P2CallConstruct(env, P2FnDurCtor, &ctor_args)
         Assert(IsTemporalDuration(env, dur))
         t.Store(mut *env.vs, 0, dur)
 
@@ -470,29 +470,29 @@ test "temporal: Duration runtime lifecycle, Instant.until, and GC survival" (sys
         env.s.agent_cx.collect_due = 1
         runtime.Safepoint(env)
 
-        secs := P2CallFn(env, P2FnDurGetSeconds, 0, false, t.Load(&*env.vs, 0), P2NoArgs[..])
+        secs := P2CallFn(env, P2FnDurGetSeconds, 0, false, t.Load(&*env.vs, 0), &P2NoArgs)
         Assert(word.IsDouble(secs) && word.UnboxDouble(secs) == 5_000_000_000.0)
-        sign_v := P2CallFn(env, P2FnDurGetSign, 0, false, t.Load(&*env.vs, 0), P2NoArgs[..])
+        sign_v := P2CallFn(env, P2FnDurGetSign, 0, false, t.Load(&*env.vs, 0), &P2NoArgs)
         Assert(word.IsInt32(sign_v) && word.UnboxInt32(sign_v) == 1)
 
         // Instant.prototype.until / since returns real Temporal.Duration!
         t.Store(mut *env.vs, 1, CreateTemporalInstant(env, &t, num.I128.FromI64(1_000_000_000_000), word.Undefined, 2, 3))
         t.Store(mut *env.vs, 2, CreateTemporalInstant(env, &t, num.I128.FromI64(1_003_500_000_000), word.Undefined, 3, 3))
         var diff_args: [1]word.Value = [t.Load(&*env.vs, 2)]
-        inst_dur := P2CallFn(env, P2FnInstantUntil, 1, false, t.Load(&*env.vs, 1), diff_args[..])
+        inst_dur := P2CallFn(env, P2FnInstantUntil, 1, false, t.Load(&*env.vs, 1), &diff_args)
         Assert(IsTemporalDuration(env, inst_dur))
         t.Store(mut *env.vs, 2, inst_dur)
-        Assert(P2StrEq(env, P2CallFn(env, P2FnDurToString, 0, false, t.Load(&*env.vs, 2), P2NoArgs[..]), "PT3.5S"))
+        Assert(P2StrEq(env, P2CallFn(env, P2FnDurToString, 0, false, t.Load(&*env.vs, 2), &P2NoArgs), "PT3.5S"))
 
         // Duration.prototype.with({ seconds: 4 }) -> "PT4.5S".
         t.Store(mut *env.vs, 1, P2MakeProto(env, some(realm.IntrinsicId.ObjectProto)))
         P2SetNamed(env, t.Load(&*env.vs, 1), "seconds", word.BoxInt32(4))
         var with_args: [1]word.Value = [t.Load(&*env.vs, 1)]
-        dur2 := P2CallFn(env, P2FnDurWith, 1, false, t.Load(&*env.vs, 2), with_args[..])
-        Assert(P2StrEq(env, P2CallFn(env, P2FnDurToString, 0, false, dur2, P2NoArgs[..]), "PT4.5S"))
+        dur2 := P2CallFn(env, P2FnDurWith, 1, false, t.Load(&*env.vs, 2), &with_args)
+        Assert(P2StrEq(env, P2CallFn(env, P2FnDurToString, 0, false, dur2, &P2NoArgs), "PT4.5S"))
 
         // Duration.prototype.valueOf throws TypeError.
-        Assert(P2ExpectThrows(env, P2CallFn(env, P2FnDurValueOf, 0, false, t.Load(&*env.vs, 0), P2NoArgs[..]), realm.IntrinsicId.TypeErrorProto))
+        Assert(P2ExpectThrows(env, P2CallFn(env, P2FnDurValueOf, 0, false, t.Load(&*env.vs, 0), &P2NoArgs), realm.IntrinsicId.TypeErrorProto))
         ck.That(true)
     })
     Assert(ok)
@@ -512,7 +512,7 @@ test "temporal: PlainTime, PlainDate, PlainDateTime runtime lifecycle and GC sur
         pt_str := string.NewString(env, "23:45:12.123456789".AsBytes())
         t.Store(mut *env.vs, 0, pt_str)
         var pt_from_args: [1]word.Value = [t.Load(&*env.vs, 0)]
-        pt := P2CallFn(env, P2FnPtFrom, 1, false, word.Undefined, pt_from_args[..])
+        pt := P2CallFn(env, P2FnPtFrom, 1, false, word.Undefined, &pt_from_args)
         Assert(IsTemporalPlainTime(env, pt))
         t.Store(mut *env.vs, 0, pt)
 
@@ -520,13 +520,13 @@ test "temporal: PlainTime, PlainDate, PlainDateTime runtime lifecycle and GC sur
         pd_str := string.NewString(env, "2024-02-29".AsBytes())
         t.Store(mut *env.vs, 1, pd_str)
         var pd_from_args: [1]word.Value = [t.Load(&*env.vs, 1)]
-        pd := P2CallFn(env, P2FnPdFrom, 1, false, word.Undefined, pd_from_args[..])
+        pd := P2CallFn(env, P2FnPdFrom, 1, false, word.Undefined, &pd_from_args)
         Assert(IsTemporalPlainDate(env, pd))
         t.Store(mut *env.vs, 1, pd)
 
         // PlainDateTime
         var pdt_args: [1]word.Value = [t.Load(&*env.vs, 0)]
-        pdt := P2CallFn(env, P2FnPdToPdt, 1, false, t.Load(&*env.vs, 1), pdt_args[..])
+        pdt := P2CallFn(env, P2FnPdToPdt, 1, false, t.Load(&*env.vs, 1), &pdt_args)
         Assert(IsTemporalPlainDateTime(env, pdt))
         t.Store(mut *env.vs, 2, pdt)
 
@@ -535,29 +535,29 @@ test "temporal: PlainTime, PlainDate, PlainDateTime runtime lifecycle and GC sur
         runtime.Safepoint(env)
 
         // Verify getters & operations survive GC cleanly.
-        Assert(P2StrEq(env, P2CallFn(env, P2FnPtToString, 0, false, t.Load(&*env.vs, 0), P2NoArgs[..]), "23:45:12.123456789"))
-        Assert(P2StrEq(env, P2CallFn(env, P2FnPdGetCal, 0, false, t.Load(&*env.vs, 1), P2NoArgs[..]), "iso8601"))
-        Assert(word.IsUndefined(P2CallFn(env, P2FnPdGetEra, 0, false, t.Load(&*env.vs, 1), P2NoArgs[..])))
-        Assert(P2StrEq(env, P2CallFn(env, P2FnPdGetMonthCode, 0, false, t.Load(&*env.vs, 1), P2NoArgs[..]), "M02"))
-        Assert(P2CallFn(env, P2FnPdGetInLeap, 0, false, t.Load(&*env.vs, 1), P2NoArgs[..]) == word.True)
-        Assert(P2StrEq(env, P2CallFn(env, P2FnPdtToString, 0, false, t.Load(&*env.vs, 2), P2NoArgs[..]), "2024-02-29T23:45:12.123456789"))
+        Assert(P2StrEq(env, P2CallFn(env, P2FnPtToString, 0, false, t.Load(&*env.vs, 0), &P2NoArgs), "23:45:12.123456789"))
+        Assert(P2StrEq(env, P2CallFn(env, P2FnPdGetCal, 0, false, t.Load(&*env.vs, 1), &P2NoArgs), "iso8601"))
+        Assert(word.IsUndefined(P2CallFn(env, P2FnPdGetEra, 0, false, t.Load(&*env.vs, 1), &P2NoArgs)))
+        Assert(P2StrEq(env, P2CallFn(env, P2FnPdGetMonthCode, 0, false, t.Load(&*env.vs, 1), &P2NoArgs), "M02"))
+        Assert(P2CallFn(env, P2FnPdGetInLeap, 0, false, t.Load(&*env.vs, 1), &P2NoArgs) == word.True)
+        Assert(P2StrEq(env, P2CallFn(env, P2FnPdtToString, 0, false, t.Load(&*env.vs, 2), &P2NoArgs), "2024-02-29T23:45:12.123456789"))
 
         // Reject unknown calendar with RangeError.
         t.Store(mut *env.vs, 3, string.NewString(env, "gregory".AsBytes()))
         var bad_cal_args: [1]word.Value = [t.Load(&*env.vs, 3)]
-        Assert(P2ExpectThrows(env, P2CallFn(env, P2FnPdWithCal, 1, false, t.Load(&*env.vs, 1), bad_cal_args[..]), realm.IntrinsicId.RangeErrorProto))
+        Assert(P2ExpectThrows(env, P2CallFn(env, P2FnPdWithCal, 1, false, t.Load(&*env.vs, 1), &bad_cal_args), realm.IntrinsicId.RangeErrorProto))
 
         // PlainDate.add("P1Y") -> 2025-02-28 (constrain).
         t.Store(mut *env.vs, 3, string.NewString(env, "P1Y".AsBytes()))
         var add_args: [1]word.Value = [t.Load(&*env.vs, 3)]
-        pd2 := P2CallFn(env, P2FnPdAdd, 1, false, t.Load(&*env.vs, 1), add_args[..])
+        pd2 := P2CallFn(env, P2FnPdAdd, 1, false, t.Load(&*env.vs, 1), &add_args)
         t.Store(mut *env.vs, 3, pd2)
-        Assert(P2StrEq(env, P2CallFn(env, P2FnPdToString, 0, false, t.Load(&*env.vs, 3), P2NoArgs[..]), "2025-02-28"))
+        Assert(P2StrEq(env, P2CallFn(env, P2FnPdToString, 0, false, t.Load(&*env.vs, 3), &P2NoArgs), "2025-02-28"))
 
         // valueOf throws TypeError on all three.
-        Assert(P2ExpectThrows(env, P2CallFn(env, P2FnPtValueOf, 0, false, t.Load(&*env.vs, 0), P2NoArgs[..]), realm.IntrinsicId.TypeErrorProto))
-        Assert(P2ExpectThrows(env, P2CallFn(env, P2FnPdValueOf, 0, false, t.Load(&*env.vs, 1), P2NoArgs[..]), realm.IntrinsicId.TypeErrorProto))
-        Assert(P2ExpectThrows(env, P2CallFn(env, P2FnPdtValueOf, 0, false, t.Load(&*env.vs, 2), P2NoArgs[..]), realm.IntrinsicId.TypeErrorProto))
+        Assert(P2ExpectThrows(env, P2CallFn(env, P2FnPtValueOf, 0, false, t.Load(&*env.vs, 0), &P2NoArgs), realm.IntrinsicId.TypeErrorProto))
+        Assert(P2ExpectThrows(env, P2CallFn(env, P2FnPdValueOf, 0, false, t.Load(&*env.vs, 1), &P2NoArgs), realm.IntrinsicId.TypeErrorProto))
+        Assert(P2ExpectThrows(env, P2CallFn(env, P2FnPdtValueOf, 0, false, t.Load(&*env.vs, 2), &P2NoArgs), realm.IntrinsicId.TypeErrorProto))
         ck.That(true)
     })
     Assert(ok)

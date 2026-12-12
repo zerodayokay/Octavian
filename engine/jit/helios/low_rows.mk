@@ -4,6 +4,7 @@
 
 import helios_gen
 import oct_exec.ic
+import oct_front.lumen
 import oct_front.spectrum.defs.builtins
 import oct_front.spectrum.ops
 import oct_front.spectrum.sem
@@ -123,10 +124,37 @@ LowMaxId(top: int, id: u16): int {
     return if int(id) > top { int(id) } else { top }
 }
 
-/// A host function's `fast_ok` descriptor as the lowering reads it: the index of its fast entry in
+/// 4-bit per-argument guard nibble in `LowHostFast.arg_guards`: no tag guard required (`JsValue` / `bool`).
+export const LowHostArgAny: u8 = 0
+/// 4-bit per-argument guard nibble in `LowHostFast.arg_guards`: requires `CheckTag(Number)` before `CallFast`.
+export const LowHostArgNumber: u8 = 1
+/// 4-bit per-argument guard nibble in `LowHostFast.arg_guards`: requires `CheckTag(String)` before `CallFast`.
+export const LowHostArgString: u8 = 2
+/// Bit width of each per-argument guard nibble in `LowHostFast.arg_guards`.
+export const LowHostArgGuardBits: u64 = 4
+/// Bitmask for one 4-bit per-argument guard nibble in `LowHostFast.arg_guards`.
+export const LowHostArgGuardMask: u64 = 0xF
+/// Maximum number of arguments encoded in `LowHostFast.arg_guards` (16 nibbles in `u64`).
+export const LowHostMaxGuardedArgs: u32 = 16
+/// High-bit tag in `CallFast` host-fast entry id marking direct `Op.CreateClosure` promotion.
+/// Low 29 bits (`LowHostCreateClosureFnMask`) hold the verified child `fn_index`.
+export const LowHostCreateClosureBit: u32 = 0x2000_0000
+/// Bitmask extracting the verified child `fn_index` from a `LowHostCreateClosureBit` host-fast entry id.
+export const LowHostCreateClosureFnMask: u32 = 0x1FFF_FFFF
+/// Flag bit in `LoadTypedArray`/`StoreTypedArray` immediate indicating an unshared object-cage `ArrayBuffer`.
+/// When set, bits `0..7` carry `elements.KindTyped*`, bit `8` is `TypedKindObjCageBit`, and bits `16..45` carry `byteOffset`.
+export const TypedKindObjCageBit: u64 = 1 << 8
+/// Mask extracting the raw `elements.KindTyped*` value from a `LoadTypedArray`/`StoreTypedArray` immediate.
+export const TypedKindRawMask: u64 = 0xFF
+/// Bit shift packing the guarded TypedArray `byteOffset` into an unshared `LoadTypedArray`/`StoreTypedArray` immediate.
+export const TypedKindOffsetShift: u64 = 16
+/// Maximum guarded TypedArray `byteOffset` encodable in `TypedKindObjCageBit` signed x64 displacement (`<= 1 GiB - 1`).
+export const TypedMaxUnsharedByteOffset: u64 = 0x3FFF_FFFF
+
+/// A host function's `fast_ok` descriptor as the lowering reads it (06 B1, B3): the index of its fast entry in
 /// the cluster's host-function table, its arity, the call flags its descriptor declares (`helios_ir.CallMay*`: may
-/// throw (`Throw!T`, B4); a `fast_ok` function may neither collect nor run script), and whether the entry's
-/// parameters and result are value words.
+/// throw (`Throw!T`, B4); a `fast_ok` function may neither collect nor run script), whether the entry's parameters and
+/// result are value words, and optional packed 4-bit per-argument tag guard nibbles (`LowHostArg*`).
 export struct LowHostFast {
     /// The fast entry's index in the host-function table.
     export entry: u32
@@ -137,6 +165,8 @@ export struct LowHostFast {
     /// True when every parameter and the result are `octavian.Value` (value words, passed as they are); false when one is
     /// a scalar the entry takes unboxed or a `Ref[T]` it takes as a brand-guarded raw index.
     export values: bool
+    /// Packed 4-bit per-argument guard nibbles (`LowHostArg*`) for JS args `0..min(arity, 16) - 1`.
+    export arg_guards: u64
 }
 
 /// Coarse shape classification read from `ShapeSpace` during Helios lowering (`O12A`).
@@ -241,6 +271,14 @@ export struct LowAtomicsInfo {
     export result_unused: bool
 }
 
+/// Verified child closure capture metadata supplied to Helios `Op.CreateClosure` lowering.
+export plain view struct LowClosureDesc {
+    /// Verified child function index in the cluster's code table.
+    export child_fn_index: u32
+    /// Capture descriptors from the child's verified Lumen image (inline captures only, `<= MaxInlineCaptures`).
+    export captures: []lumen.CaptureDesc
+}
+
 /// What a compile reads beside the code record and the feedback. `LowClusterSource` (`low_cluster.mk`) reads the live
 /// cluster/agent tables (`StubTable`, `RayIcCache`, `ShapeSpace`, `GlobalCellTable`); tests fake it; `LowStubSource`
 /// supplies generated rows without live cluster tables.
@@ -255,6 +293,10 @@ export interface LowSource {
     Exotic(&self, shape: u32): bool
     /// The `fast_ok` descriptor of the host function call feedback names by `target`, or none.
     HostFast(&self, target: u32): ?LowHostFast
+    /// The function index of the cluster's native 0 (`runtime.NativeTable.Index(0)`), from which the builtin call
+    /// intrinsics know their builtins, or `LowNoOrdinal` when no native table is connected (they stay
+    /// off).
+    NativeBase(&self): u32
     /// The descriptor of host fast entry `entry`, or none.
     HostEntry(&self, entry: u32): ?LowHostFast
     /// Live Ray `PropIcSite` feedback for `(fn_index, pc, key_atom)` in the compiling realm, or none.
@@ -279,9 +321,15 @@ export interface LowSource {
     DataBufferFeedback(&self, fn_index: u32, pc: u32): ?LowDataBufferInfo
     /// True iff `shape_id` is a valid `InstanceSharedArrayBuffer` shape in `ShapeSpace`.
     IsSharedArrayBufferShape(&self, shape_id: u32): bool
+    /// True iff `shape_id` is a valid unshared `InstanceArrayBuffer` shape in `ShapeSpace`.
+    IsArrayBufferShape(&self, shape_id: u32): bool
+    /// Verified inline-capture metadata for child closure `child_fn_index`, or none.
+    ClosureDesc(&self, child_fn_index: u32): ?LowClosureDesc from self
     /// Live realm VC2/VC3 prototype-chain validity cell guarding `PropKindAddInline` on `(shape_id, key_atom)`.
     /// or `BuildNoCell` when absent.
     AddInlineProtoCell(&self, shape_id: u32, key_atom: u32): u32
+    /// Tiny pure Wasm-IR leaf body eligible for inline Helios IR lowering at `(fn_index, pc)`, or none.
+    WasmInlineSite(&self, fn_index: u32, pc: u32): ?LowWasmInlineBody
 }
 
 /// Generated rows without cluster tables: every chain empty, every shape exotic (so nothing is shape-checked),
@@ -302,6 +350,10 @@ impl LowSource for LowStubSource {
 
     Exotic(&self, shape: u32): bool {
         return true
+    }
+
+    NativeBase(&self): u32 {
+        return LowNoOrdinal
     }
 
     HostFast(&self, target: u32): ?LowHostFast {
@@ -375,10 +427,26 @@ impl LowSource for LowStubSource {
         return false
     }
 
+    IsArrayBufferShape(&self, shape_id: u32): bool {
+        _ = shape_id
+        return false
+    }
+
+    ClosureDesc(&self, child_fn_index: u32): ?LowClosureDesc from self {
+        _ = child_fn_index
+        return none
+    }
+
     AddInlineProtoCell(&self, shape_id: u32, key_atom: u32): u32 {
         _ = shape_id
         _ = key_atom
         return BuildNoCell
+    }
+
+    WasmInlineSite(&self, fn_index: u32, pc: u32): ?LowWasmInlineBody {
+        _ = fn_index
+        _ = pc
+        return none
     }
 }
 

@@ -1,5 +1,5 @@
 // Standalone native WebAssembly instantiation, execution, and public `LiveTierRuntime` Wasm API
-// (`InstantiateWasmNative`, `CallWasmNative`, `CompileWasmNative`, `WasmHooks`, `WasmStats`; `plan/W1.md`, `L-677`).
+// (`InstantiateWasmNative`, `CallWasmNative`, `CompileWasmNative`, `WasmHooks`, `WasmStats`; `plan/W1.md`).
 // 100% pure safe Mk (zero unsafe).
 
 import exec_wasm = oct_exec.wasm
@@ -240,7 +240,7 @@ LiveTierState.InstantiateWasmStandalone(
     if start_idx := m.start_func {
         var empty_a: [0]wasm_jit.WasmArgSlot = []
         var empty_r: [0]wasm_jit.WasmArgSlot = []
-        trap := self.CallWasmStandalone(table, inst_id, start_idx, empty_a[..], mut empty_r[..])
+        trap := self.CallWasmStandalone(table, inst_id, start_idx, &empty_a, mut empty_r)
         if trap != wasm_jit.TrapNone {
             return none
         }
@@ -533,7 +533,7 @@ LiveWasmDropModule(ctx: uint, handle: u32) {
 
 // ---- Public `LiveTierRuntime` WebAssembly API ----
 
-/// Builds the live `runtime.WasmHooks` table bound to this pinned `LiveTierRuntime` (`plan/W1.md`, `CS41`).
+/// Builds the live `runtime.WasmHooks` table bound to this pinned `LiveTierRuntime`.
 export LiveTierRuntime.WasmHooks(mut self): runtime.WasmHooks {
     s := self.State() else { return runtime.WasmHooks.Default() }
     if s.closed || s.magic != LiveTierMagic || s.self_addr == 0 || s.self_addr != raw.Addr(raw.Of(s)) {
@@ -563,6 +563,7 @@ export LiveTierRuntime.WasmStats(&self): LiveWasmStats {
             fast_wrapper_calls: 0,
             trap_sites_registered: 0,
             guarded_memories: 0,
+            inlined_sites: 0,
         )
     }
     return s.WasmStats()

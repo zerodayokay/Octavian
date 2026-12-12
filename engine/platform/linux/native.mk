@@ -292,18 +292,18 @@ LinuxQueryProcMaps(addr: u64): ?ProcMapsEntry {
     var found: ?ProcMapsEntry = none
     var done := false
     unsafe "invariant: path is a NUL-terminated local byte array, buf is a live 4096-byte stack buffer, and fd opened via SysOpen is always closed before return; established by: local declarations and close on exit" {
-        var ores := linux.Syscall(SysOpen, raw.Addr(raw.Data(path[..])), ORdOnly | OCloExec, 0, 0, 0, 0)
+        var ores := linux.Syscall(SysOpen, raw.Addr(raw.Data(&path)), ORdOnly | OCloExec, 0, 0, 0, 0)
         for ores.errno == ErrIntr {
-            ores = linux.Syscall(SysOpen, raw.Addr(raw.Data(path[..])), ORdOnly | OCloExec, 0, 0, 0, 0)
+            ores = linux.Syscall(SysOpen, raw.Addr(raw.Data(&path)), ORdOnly | OCloExec, 0, 0, 0, 0)
         }
         if ores.errno != 0 {
             return none
         }
         fd := ores.r
         for !done {
-            var rres := linux.Syscall(SysRead, fd, raw.Addr(raw.DataMut(mut buf[..])), Trunc[uint](buf.Len()), 0, 0, 0)
+            var rres := linux.Syscall(SysRead, fd, raw.Addr(raw.DataMut(mut buf)), Trunc[uint](buf.Len()), 0, 0, 0)
             for rres.errno == ErrIntr {
-                rres = linux.Syscall(SysRead, fd, raw.Addr(raw.DataMut(mut buf[..])), Trunc[uint](buf.Len()), 0, 0, 0)
+                rres = linux.Syscall(SysRead, fd, raw.Addr(raw.DataMut(mut buf)), Trunc[uint](buf.Len()), 0, 0, 0)
             }
             if rres.errno != 0 || rres.r == 0 {
                 break
@@ -592,11 +592,11 @@ export CrashMapOpen(path: str, size: u64): CrashMapResult {
         return CrashMapResult(ok: false, addr: 0, size: 0, file_handle: 0, map_handle: 0, os_err: 22)
     }
     var cpath: [4096]u8 = [0; 4096]
-    if !CopyCPath(path, mut cpath[..]) {
+    if !CopyCPath(path, mut cpath) {
         return CrashMapResult(ok: false, addr: 0, size: 0, file_handle: 0, map_handle: 0, os_err: 36)
     }
     empty := CrashMapResult(ok: false, addr: 0, size: 0, file_handle: 0, map_handle: 0, os_err: 0)
-    return LinuxCrashMapOp(true, cpath[..], size, empty)
+    return LinuxCrashMapOp(true, &cpath, size, empty)
 }
 
 /// Unmaps and closes a crash-record file mapping opened by CrashMapOpen.
@@ -605,7 +605,7 @@ export CrashMapClose(m: CrashMapResult): bool {
         return false
     }
     empty: [0]u8 = []
-    return LinuxCrashMapOp(false, empty[..], 0, m).ok
+    return LinuxCrashMapOp(false, &empty, 0, m).ok
 }
 
 /// Returns a monotonic timestamp in nanoseconds without needing an Io.
@@ -614,7 +614,7 @@ export MonotonicNowNs(): u64 {
     var ts: [2]i64 = [0; 2]
     var err: int = 0
     unsafe "invariant: ts is a local 16-byte struct timespec buffer passed to clock_gettime(CLOCK_MONOTONIC); established by: local declaration above" {
-        res := linux.Syscall(SysClockGettime, ClockMonotonic, raw.Addr(raw.DataMut(mut ts[..])), 0, 0, 0, 0)
+        res := linux.Syscall(SysClockGettime, ClockMonotonic, raw.Addr(raw.DataMut(mut ts)), 0, 0, 0, 0)
         err = res.errno
     }
     if err != 0 || ts[0] < 0 || ts[1] < 0 {

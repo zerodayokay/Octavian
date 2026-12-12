@@ -84,8 +84,8 @@ CheckNoTimingFile(a: &Arena into findings, sf: &SourceFile, allowed: []str, find
         ln += 1
         top.Enter(code)
         if top.in_test {
-            try ReportQualified(a, sf, ln, code, time_q, StdTimeClocks[..], "no-timing-asserts", ClockWhat, ClockFix, findings)
-            try ReportQualified(a, sf, ln, code, "", NativeClocks[..], "no-timing-asserts", ClockWhat, ClockFix, findings)
+            try ReportQualified(a, sf, ln, code, time_q, &StdTimeClocks, "no-timing-asserts", ClockWhat, ClockFix, findings)
+            try ReportQualified(a, sf, ln, code, "", &NativeClocks, "no-timing-asserts", ClockWhat, ClockFix, findings)
         }
         top.Leave(code)
     }

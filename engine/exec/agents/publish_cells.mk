@@ -383,7 +383,7 @@ export VerifyPublicClosureWith(env: mut runtime.Env, a: &Arena, root: word.Value
     if !word.IsReference(root) {
         return true
     }
-    t := runtime.ReserveTopWith(env, [root][..]) else {
+    t := runtime.ReserveTopWith(env, &[root]) else {
         return false
     }
     defer runtime.Release(env, t)
@@ -601,7 +601,7 @@ export ShareValueWithStats(
         stats.visited_cells = 1
         return x
     }
-    pt := runtime.ReserveTopWith(env, [x][..]) else {
+    pt := runtime.ReserveTopWith(env, &[x]) else {
         return word.Exc
     }
     defer runtime.Release(env, pt)
@@ -618,7 +618,7 @@ export ShareValueWithAllocFault(
     fault: mut ShareAllocFault,
     stats: mut ShareStats,
 ): word.Value {
-    pt := runtime.ReserveTopWith(env, [x][..]) else {
+    pt := runtime.ReserveTopWith(env, &[x]) else {
         return word.Exc
     }
     defer runtime.Release(env, pt)
@@ -645,7 +645,7 @@ export PublishIsolatedCell(env: mut runtime.Env, f_iso: word.Value): word.Value 
     if !word.IsObject(f_iso) {
         return runtime.InternalIn(env)
     }
-    t := runtime.ReserveTopWith(env, [f_iso][..]) else {
+    t := runtime.ReserveTopWith(env, &[f_iso]) else {
         return word.Exc
     }
     defer runtime.Release(env, t)
@@ -668,7 +668,7 @@ export PublishIsolatedCell(env: mut runtime.Env, f_iso: word.Value): word.Value 
         _ = entries.Done()
     }
     no_slots: [0]halo.PublishRefSlot = []
-    _ = RunShareStep3(env, &sc, mut entries, no_slots[..]) else {
+    _ = RunShareStep3(env, &sc, mut entries, &no_slots) else {
         return runtime.InternalIn(env)
     }
     for e in entries.Items() {
@@ -687,7 +687,7 @@ export PublishIsolatedCell(env: mut runtime.Env, f_iso: word.Value): word.Value 
     }
     pub_gc := env.cycle.pub_gc
     no_plans: [0]FreezePlan = []
-    _ = SharePass2WithOptions(&hp, env.s.c, mut *env.s.bt, mut env.cycle.pub_starts, no_plans[..], entries.Items(), backstop, pub_gc, pub_cycle)
+    _ = SharePass2WithOptions(&hp, env.s.c, mut *env.s.bt, mut env.cycle.pub_starts, &no_plans, entries.Items(), backstop, pub_gc, pub_cycle)
     if (env.s.agent_cx.flags & cx.FlagChecking) != 0 && !VerifyPublicClosure(env, t.Load(&*env.vs, 0)) {
         return runtime.InternalIn(env)
     }
@@ -713,7 +713,7 @@ ShareValueImpl(
         return x
     }
 
-    t := runtime.ReserveTopWith(env, [x, word.Undefined, word.Undefined, word.Undefined][..]) else {
+    t := runtime.ReserveTopWith(env, &[x, word.Undefined, word.Undefined, word.Undefined]) else {
         return word.Exc
     }
     defer runtime.Release(env, t)

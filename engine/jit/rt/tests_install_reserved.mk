@@ -76,7 +76,7 @@ InstTestRejectPreparedSnapshot(p: &PreparedGlintInstall, item: vm.CodeRange): bo
     var g := p.installer.Space().Lock()
     defer g.Unlock()
     items := [item]
-    snap := vm.CodeMapSnapshot.Of(items[..]) else { return false }
+    snap := vm.CodeMapSnapshot.Of(&items) else { return false }
     w.CommitFresh(mut g, &snap) else err {
         return match err {
             vm.RangeError { true }
@@ -119,7 +119,7 @@ test "CT8.8 prepared Glint composes the exact table, fresh placement and snapsho
     var e := masm_x64.Enc.New(sys.arena)
     InstTestPreparedObject(mut e, &r).Must()
     tables: [0]u64 = []
-    var obj := InstTestReservedObject(&e, r.Index(), tables[..])
+    var obj := InstTestReservedObject(&e, r.Index(), &tables)
     obj.lead_granules = 1
     Assert(InstTestPreparedPlaceRefused(mut cc, &inst, &ct, &foreign, f, obj))
     alias := f + ct.CommittedLen()
@@ -127,7 +127,7 @@ test "CT8.8 prepared Glint composes the exact table, fresh placement and snapsho
     var copies := ClusterCode.New(a, InstTestCluster + 1).Must()
     defer copies.Release()
     offsets := [u32(0)]
-    copies.SetSharedStubs(SharedStubsImage(code: obj.code, relocs: obj.relocs, stubs: offsets[..])).Must()
+    copies.SetSharedStubs(SharedStubsImage(code: obj.code, relocs: obj.relocs, stubs: &offsets)).Must()
     Assert(InstTestPreparedPlaceRefused(mut copies, &inst, &ct, &r, f, obj))
     Assert(vm.CodeRegionCount() == 0 && other.CancelPreparedCodeObjectReservation(&foreign))
 
@@ -184,7 +184,7 @@ test "CT8.8 prepared Glint composes the exact table, fresh placement and snapsho
     canceled := ct.ReservePreparedCodeObject(trusted.CodeKindGlintFn).Must()
     var ce := masm_x64.Enc.New(sys.arena)
     InstTestPreparedObject(mut ce, &canceled).Must()
-    cobj := InstTestReservedObject(&ce, canceled.Index(), tables[..])
+    cobj := InstTestReservedObject(&ce, canceled.Index(), &tables)
     pending := cc.PlacePreparedGlint(&inst, &ct, &canceled, spare, cobj).Must()
     gap := pending.Placed().start
     pending.Cancel()
@@ -195,7 +195,7 @@ test "CT8.8 prepared Glint composes the exact table, fresh placement and snapsho
     refused := ct.ReservePreparedCodeObject(trusted.CodeKindGlintFn).Must()
     var re := masm_x64.Enc.New(sys.arena)
     InstTestPreparedObject(mut re, &refused).Must()
-    robj := InstTestReservedObject(&re, refused.Index(), tables[..])
+    robj := InstTestReservedObject(&re, refused.Index(), &tables)
     last := cc.PlacePreparedGlint(&inst, &ct, &refused, spare, robj).Must()
     next := last.Placed().start
     Assert(next == gap + vm.PageBytes)
@@ -226,7 +226,7 @@ test "CT8.8 prepared Glint external cancellation and region-init hold both refus
         r := ct.ReservePreparedCodeObject(trusted.CodeKindGlintFn).Must()
         var e := masm_x64.Enc.New(sys.arena)
         InstTestPreparedObject(mut e, &r).Must()
-        obj := InstTestReservedObject(&e, r.Index(), tables[..])
+        obj := InstTestReservedObject(&e, r.Index(), &tables)
         p := cc.PlacePreparedGlint(&inst, &ct, &r, f, obj).Must()
         pc := p.Placed().start
         if attempt == 0 {
@@ -272,35 +272,35 @@ test "CT8.8 stages first Glint with its reserved descriptor, rejects aliases and
     e.Ret()
     e.Finish().Must()
     tables: [0]u64 = []
-    o := InstTestReservedObject(&e, i, tables[..])
+    o := InstTestReservedObject(&e, i, &tables)
     var numeric_alias := o
     numeric_alias.code_index = i + ct.CommittedLen()
     var wrong_reloc := o
     relocs := [masm_x64.Reloc(kind: masm_x64.RelocKind.Imm32CodeObject, at: 5, arg: i + 1, aux: 0)]
-    wrong_reloc.relocs = relocs[..]
+    wrong_reloc.relocs = &relocs
     var recompiled := masm_x64.Enc.New(sys.arena)
     InstTestEmitDescriptor(mut recompiled, i + 1)
     recompiled.Ret()
     recompiled.Finish().Must()
-    wrong_bytes := InstTestReservedObject(&recompiled, i, tables[..])
+    wrong_bytes := InstTestReservedObject(&recompiled, i, &tables)
     objs := [o, numeric_alias, wrong_reloc, wrong_bytes, o, o]
     rs := [foreign, r, r, r, r, r]
-    Assert(InstTestKind(cc.PlaceReserved(&inst, &ct, objs[..], rs[0..1])) == layout.CompileErrorKind.Internal)
+    Assert(InstTestKind(cc.PlaceReserved(&inst, &ct, &objs, rs[0..1])) == layout.CompileErrorKind.Internal)
     cc.Place(&inst, &ct, objs[0..1]).Must()
     Assert(cc.Placed()[0].failed.IsSome() && vm.CodeRegionCount() == 0)
     cc.Commit(&inst, mut ct).Must()
 
     var overlap := o
     overlap_sites := [o.relocs[0], masm_x64.Reloc(kind: masm_x64.RelocKind.Imm32Function, at: 5, arg: 0, aux: 0)]
-    overlap.relocs = overlap_sites[..]
+    overlap.relocs = &overlap_sites
     var duplicate := o
     duplicate_sites := [o.relocs[0], o.relocs[0]]
-    duplicate.relocs = duplicate_sites[..]
+    duplicate.relocs = &duplicate_sites
     var with_aux := o
     aux_sites := [masm_x64.Reloc(kind: masm_x64.RelocKind.Imm32CodeObject, at: 5, arg: i, aux: 1)]
-    with_aux.relocs = aux_sites[..]
+    with_aux.relocs = &aux_sites
     malformed := [overlap, duplicate, with_aux]
-    cc.PlaceReserved(&inst, &ct, malformed[..], rs[3..6]).Must()
+    cc.PlaceReserved(&inst, &ct, &malformed, rs[3..6]).Must()
     for p in cc.Placed() {
         Assert(p.failed.IsSome() && p.start == 0 && p.code_index == InstallNoIndex)
     }
@@ -313,12 +313,12 @@ test "CT8.8 stages first Glint with its reserved descriptor, rejects aliases and
     InstTestEmitDescriptor(mut e_with_site, i)
     e_with_site.PushImm32(masm_x64.RelocKind.Imm32CodeObject, Trunc[i32](i))
     e_with_site.Finish().Must()
-    var changed := InstTestReservedObject(&e_with_site, i, tables[..])
+    var changed := InstTestReservedObject(&e_with_site, i, &tables)
     sites := [changed.relocs[0], changed.relocs[1],
         masm_x64.Reloc(kind: masm_x64.RelocKind.Imm32Function, at: changed.relocs[1].at, arg: i + 1, aux: 0)]
-    changed.relocs = sites[..]
+    changed.relocs = &sites
     changed_objs := [changed]
-    cc.PlaceReserved(&inst, &ct, changed_objs[..], rs[4..5]).Must()
+    cc.PlaceReserved(&inst, &ct, &changed_objs, rs[4..5]).Must()
     Assert(cc.Placed()[0].failed.IsSome() && cc.Placed()[0].start == 0)
     cc.Commit(&inst, mut ct).Must()
     Assert(ct.HasCodeObjectReservation(r, trusted.CodeKindGlintFn))
@@ -330,7 +330,7 @@ test "CT8.8 stages first Glint with its reserved descriptor, rejects aliases and
     Assert(ct.HasCodeObjectReservation(r, trusted.CodeKindGlintFn) &&
         other.HasCodeObjectReservation(foreign, trusted.CodeKindGlintFn) && vm.CodeMapLookup(before).IsNone())
 
-    cc.PlaceReserved(&inst, &ct, objs[..], rs[..]).Must()
+    cc.PlaceReserved(&inst, &ct, &objs, &rs).Must()
     p := cc.Placed()[4]
     Assert(p.failed.IsNone() && p.code_index == i && p.start != 0)
     for k in [0, 1, 2, 3, 5] {
@@ -368,9 +368,9 @@ test "CT8.8 cancellation after placement prevents all entry writes and returns t
     InstTestEmitDescriptor(mut e2, second.Index())
     e2.Finish().Must()
     tables: [0]u64 = []
-    objs := [InstTestReservedObject(&e1, first.Index(), tables[..]), InstTestReservedObject(&e2, second.Index(), tables[..])]
+    objs := [InstTestReservedObject(&e1, first.Index(), &tables), InstTestReservedObject(&e2, second.Index(), &tables)]
     rs := [first, second]
-    cc.PlaceReserved(&inst, &ct, objs[..], rs[..]).Must()
+    cc.PlaceReserved(&inst, &ct, &objs, &rs).Must()
     start := cc.Placed()[0].start
     end := cc.Placed()[1].start
     Assert(start != 0 && end > start && ct.CancelCodeObjectReservation(second))
@@ -379,7 +379,7 @@ test "CT8.8 cancellation after placement prevents all entry writes and returns t
     Assert(!ct.HasCodeObjectReservation(second, trusted.CodeKindGlintFn))
     Assert(ct.GetCodeObject(first.Index()).IsNone() && ct.GetCodeObject(second.Index()).IsNone())
     Assert(cc.Records().Len() == 0 && vm.CodeMapLookup(start).IsNone() && vm.CodeMapLookup(end).IsNone())
-    cc.PlaceReserved(&inst, &ct, objs[..], rs[..]).Must()
+    cc.PlaceReserved(&inst, &ct, &objs, &rs).Must()
     Assert(cc.Placed()[0].start == start && cc.Placed()[1].failed.IsSome())
     cc.Commit(&inst, mut ct).Must()
     Assert(ct.GetCodeObject(first.Index()).Must().EntryAddr() == start && vm.CodeMapLookup(start).Must().code_index == first.Index())
@@ -402,16 +402,16 @@ test "CT8.8 checked map refusal discards written indices and preserves the prior
     InstTestEmitDescriptor(mut e2, second.Index())
     e2.Finish().Must()
     tables: [0]u64 = []
-    objs := [InstTestReservedObject(&e1, first.Index(), tables[..]), InstTestReservedObject(&e2, second.Index(), tables[..])]
+    objs := [InstTestReservedObject(&e1, first.Index(), &tables), InstTestReservedObject(&e2, second.Index(), &tables)]
     rs := [first, second]
-    cc.PlaceReserved(&inst, &ct, objs[..], rs[..]).Must()
+    cc.PlaceReserved(&inst, &ct, &objs, &rs).Must()
     start := cc.Placed()[0].start
     conflict := cc.Placed()[1].start
     Assert(start != 0 && conflict > start)
     Assert(ct.GetCodeObject(first.Index()).IsNone() && ct.GetCodeObject(second.Index()).IsNone())
     // Force the checked snapshot to reject an overlap after the batch has staged both entries and records.
     conflicting := [vm.CodeRange(start: conflict, end: conflict + 1, code_index: 2, cluster_id: InstTestCluster)]
-    inst.PublishRanges(conflicting[..]).Must()
+    inst.PublishRanges(&conflicting).Must()
     Assert(InstTestKind(cc.Commit(&inst, mut ct)) == layout.CompileErrorKind.Internal)
     for r in rs {
         Assert(!ct.HasCodeObjectReservation(r, trusted.CodeKindGlintFn) && ct.GetCodeObject(r.Index()).IsNone())
@@ -428,9 +428,9 @@ test "CT8.8 checked map refusal discards written indices and preserves the prior
     var e3 := masm_x64.Enc.New(sys.arena)
     InstTestEmitDescriptor(mut e3, fresh.Index())
     e3.Finish().Must()
-    retry := [InstTestReservedObject(&e3, fresh.Index(), tables[..])]
+    retry := [InstTestReservedObject(&e3, fresh.Index(), &tables)]
     retry_rs := [fresh]
-    cc.PlaceReserved(&inst, &ct, retry[..], retry_rs[..]).Must()
+    cc.PlaceReserved(&inst, &ct, &retry, &retry_rs).Must()
     Assert(cc.Placed()[0].start == start)
     cc.Commit(&inst, mut ct).Must()
     Assert(vm.CodeMapLookup(start).Must().code_index == fresh.Index() && vm.CodeMapLookup(conflict).Must().code_index == 2)

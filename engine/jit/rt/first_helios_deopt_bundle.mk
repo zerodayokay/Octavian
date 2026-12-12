@@ -147,12 +147,12 @@ DeoptEncodeAndVerifyExit(a: &Arena, sc: &Arena, table: &trusted.CodeTable, fn_in
     enc := try helios.ExitEncode(g, f, alloc, sc)
     raw_bytes := enc.Bytes()
     consts := [helios_ir.MachConst(rep: helios_ir.Rep.Word64, bits: 1)]
-    // Pre-validate exit metadata staging right now; drop the CodeTable borrow immediately after.
-    _ = try StageExitRecords(sc, sc, table, [fn_index][..], raw_bytes, consts[..], alloc)
+    // Pre-validate JR1a staging right now; drop the CodeTable borrow immediately after.
+    _ = try StageExitRecords(sc, sc, table, &[fn_index], raw_bytes, &consts, alloc)
     var owned_bytes := a.Slice[u8](raw_bytes.Len()) else { fail layout.CompileError(kind: layout.CompileErrorKind.Limit) }
     owned_bytes.CopyFrom(raw_bytes)
     var owned_consts := a.Slice[helios_ir.MachConst](consts.Len()) else { fail layout.CompileError(kind: layout.CompileErrorKind.Limit) }
-    owned_consts.CopyFrom(consts[..])
+    owned_consts.CopyFrom(&consts)
     return (bytes: owned_bytes[..], consts: owned_consts[..], spill_words: alloc.FrameSlots())
 }
 
@@ -171,7 +171,7 @@ StageFirstHeliosDeoptExitPlan(a: &Arena, scratch: &Arena, table: &trusted.CodeTa
     values[helios_ir.FsArgc] = p_argc
     values[helios_ir.FsRegs] = p_x
     fs := try g.InternFrameState(0, shape.slow_pc, helios_ir.NoFrameState, helios_ir.NoReg, values[..])
-    guard := try g.Add(b0, helios_ir.Op.Guard, helios_ir.Rep.None, [p_x][..])
+    guard := try g.Add(b0, helios_ir.Op.Guard, helios_ir.Rep.None, &[p_x])
     try g.SetCheckKind(guard, helios_ir.CheckKind.Int32)
     try g.SetFrameState(guard, fs)
     try g.SetSite(guard, 0, shape.guard_pc)
@@ -217,7 +217,7 @@ DeoptStageExitRecords(a: &Arena, scratch: &Arena, table: &trusted.CodeTable,
     var build := try helios_ir.MachAllocBuild.New(scratch, &f)
     build.SetFrameSlots(plan.spill_words)
     alloc := try build.Finish(scratch)
-    return try StageExitRecords(a, scratch, table, [plan.fn_index][..], plan.bytes, plan.constants, &alloc)
+    return try StageExitRecords(a, scratch, table, &[plan.fn_index], plan.bytes, plan.constants, &alloc)
 }
 
 DeoptMasmGpr(r: helios_ir.Gpr): masm_x64.Gpr {
@@ -233,7 +233,7 @@ DeoptMaskKey(seed: hash.Secret, index: u32, salt: u8, clear_val: word.Value): u6
     for i in 0..4 {
         input[4 + i] = Trunc[u8](index >> Trunc[u32](8 * i))
     }
-    var k := hash.Sip13Bytes64(input[..], seed)
+    var k := hash.Sip13Bytes64(&input, seed)
     if k == 0 || k == clear_val {
         k ^= 0x9E37_79B9_7F4A_7C15
     }
@@ -354,14 +354,14 @@ StageFirstHeliosDeoptNative(a: &Arena, index: u32, seed: hash.Secret): layout.Co
     no_spills: [0]helios_ir.MachMapSlot = []
     var smap := try helios_x64.SmapBuild.New(a)
     for pc in [validate_off, ends.returns[0], ends.returns[1], ends.returns[2]] {
-        try smap.Add(a, Trunc[u32](pc), no_spills[..])
+        try smap.Add(a, Trunc[u32](pc), &no_spills)
     }
     map_words := try smap.Finish(a)
     if map_words.Len() != FirstHeliosMapWords {
         fail layout.CompileError.Verify()
     }
     var maps: [FirstHeliosMapWords]u32 = [0; FirstHeliosMapWords]
-    (mut maps[..]).CopyFrom(map_words)
+    (mut maps).CopyFrom(map_words)
     native := FirstHeliosDeoptNative(
         code: code,
         frame: frame.Win64Unwind(),
@@ -532,7 +532,7 @@ RelocateFirstHeliosDeoptBundle(bundle: &FirstHeliosDeoptBundle, region: u64, bas
         native.cold_unwind.depth_leave + 6 != bytes_len || storage_len <= bytes_len || storage_len > page - prefix {
         fail layout.CompileError.Verify()
     }
-    smaps := stack.StackMaps.Of(native.maps[..])
+    smaps := stack.StackMaps.Of(&native.maps)
     if smaps.Count() != 4 {
         fail layout.CompileError.Verify()
     }
@@ -605,17 +605,17 @@ RelocateFirstHeliosDeoptBundle(bundle: &FirstHeliosDeoptBundle, region: u64, bas
     }
     helios_dst := mut staging[2 * page + prefix..2 * page + prefix + storage_len]
     helios_dst.CopyFrom(storage)
-    try masm_x64.Relocate(helios_dst, helios_start, relocs, targets[..], &reach)
+    try masm_x64.Relocate(helios_dst, helios_start, relocs, &targets, &reach)
     if !FirstHeliosDeoptRelocatedMatches(helios_dst[..bytes_len], native, helios_start, stubs, ray_start, helios_index) {
         fail layout.CompileError.Verify()
     }
 
     ray_bytes := mut staging[prefix..prefix + adp.ray.end]
     ray_bytes.CopyFrom(a_img.code[..adp.ray.end])
-    try masm_x64.Relocate(ray_bytes, ray_start, a_img.relocs[..5], ray_targets[..], &reach)
+    try masm_x64.Relocate(ray_bytes, ray_start, a_img.relocs[..5], &ray_targets, &reach)
     ray_desc := masm.Descriptor(layout.FrameKindStub, bundle.ray_slot.Index()) else { fail layout.CompileError.Verify() }
     if InstReadU32(ray_bytes[int(a_img.relocs[0].at)..]) != ray_desc ||
-        !FirstGlintRelocated(ray_bytes[..], ray_start, a_img.relocs[..5], ray_targets[..]) {
+        !FirstGlintRelocated(ray_bytes[..], ray_start, a_img.relocs[..5], &ray_targets) {
         fail layout.CompileError.Verify()
     }
     (mut staging[page + prefix..page + prefix + adp.entry_end - adp.entry_start]).CopyFrom(a_img.code[adp.entry_start..adp.entry_end])
@@ -627,9 +627,9 @@ RelocateFirstHeliosDeoptBundle(bundle: &FirstHeliosDeoptBundle, region: u64, bas
         adp.ray.end, adp.ray.primary, adp.ray.cold) else { fail layout.CompileError.Verify() }
     entry_unwind := FirstUnwindEntry(region_len, Trunc[u32](entry_start -% region),
         adp.entry_end - adp.entry_start, adp.entry) else { fail layout.CompileError.Verify() }
-    (mut staging[..prefix]).CopyFrom(ray_unwind.prefix[..])
-    (mut staging[page..page + prefix]).CopyFrom(entry_unwind.prefix[..])
-    (mut staging[2 * page..2 * page + prefix]).CopyFrom(helios_unwind.prefix[..])
+    (mut staging[..prefix]).CopyFrom(&ray_unwind.prefix)
+    (mut staging[page..page + prefix]).CopyFrom(&entry_unwind.prefix)
+    (mut staging[2 * page..2 * page + prefix]).CopyFrom(&helios_unwind.prefix)
     // Scan the entire sealed Helios page to ensure both script constants are blinded.
     page2 := staging[2 * page..3 * page]
     if masm.HasScriptConstant(page2, word.BoxInt32(DeoptFoldResult), masm.Width.W64) ||
@@ -639,10 +639,10 @@ RelocateFirstHeliosDeoptBundle(bundle: &FirstHeliosDeoptBundle, region: u64, bas
     rows := mut staging[page - FirstUnwindRowsBytes..page]
     n := UnwRuntimeFunctionBytes
     (mut rows[..n]).CopyFrom(ray_unwind.prefix[..n])
-    (mut rows[n..2 * n]).CopyFrom(ray_cold[..])
+    (mut rows[n..2 * n]).CopyFrom(&ray_cold)
     (mut rows[2 * n..3 * n]).CopyFrom(entry_unwind.prefix[..n])
     (mut rows[3 * n..4 * n]).CopyFrom(helios_unwind.prefix[..n])
-    (mut rows[4 * n..]).CopyFrom(helios_cold[..])
+    (mut rows[4 * n..]).CopyFrom(&helios_cold)
 
     return FirstHeliosDeoptRelocatedInfo(
         bytes_len: bytes_len,
@@ -798,8 +798,8 @@ FirstHeliosDeoptPlacement.Publish(&self, a: &Arena): layout.CompileError!(code: 
     }
     rows_off := page - FirstUnwindRowsBytes
     reservations := [&b.ray_slot, &b.entry_slot, b.owner.target.Input().Reservation()]
-    t.Merge(ranges[..])
-    onerr t.Unmerge(ranges[..])
+    t.Merge(&ranges)
+    onerr t.Unmerge(&ranges)
     snap := vm.CodeMapSnapshot.Of(t.All()) else { fail layout.CompileError.Internal() }
     g.RegisterUnwind(chunk, rows_off, FirstUnwindRowsBytes) else err {
         fail match err {

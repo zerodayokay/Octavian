@@ -217,14 +217,14 @@ VerifyPlantedOutOfCageFails(a: &Arena, config: str, seed: u64): OutOfMemory!Cage
     allowed: [3]bool = [false, false, false]
 
     // 1. Clean baseline must pass.
-    clean := try EvaluateCageRun(a, config, "planted-baseline", 0, 0, false, "", lo[..], hi[..], seed, before[..], after_ok[..], allowed[..])
+    clean := try EvaluateCageRun(a, config, "planted-baseline", 0, 0, false, "", lo[..], hi[..], seed, &before, &after_ok, &allowed)
     if !clean.ok {
         return CageVerdict(ok: false, finding: try a.Fmt("planted-negative [{c}]: clean baseline failed unexpectedly: {f}", (c: config, f: clean.finding)))
     }
 
     // 2. Planted write outside lower cage boundary (lower canary byte flip).
     lo[137] = lo[137] ^ 0xA5
-    v_lo := try EvaluateCageRun(a, config, "planted-lower-canary", 0, 0, false, "", lo[..], hi[..], seed, before[..], after_ok[..], allowed[..])
+    v_lo := try EvaluateCageRun(a, config, "planted-lower-canary", 0, 0, false, "", lo[..], hi[..], seed, &before, &after_ok, &allowed)
     lo[137] = lo[137] ^ 0xA5
     if v_lo.ok {
         return CageVerdict(ok: false, finding: try a.Fmt("planted-negative [{c}]: failed to detect lower canary write outside cage", (c: config)))
@@ -232,7 +232,7 @@ VerifyPlantedOutOfCageFails(a: &Arena, config: str, seed: u64): OutOfMemory!Cage
 
     // 3. Planted write outside upper cage boundary (upper canary byte flip).
     hi[73] = hi[73] ^ 0x5A
-    v_hi := try EvaluateCageRun(a, config, "planted-upper-canary", 0, 0, false, "", lo[..], hi[..], seed, before[..], after_ok[..], allowed[..])
+    v_hi := try EvaluateCageRun(a, config, "planted-upper-canary", 0, 0, false, "", lo[..], hi[..], seed, &before, &after_ok, &allowed)
     hi[73] = hi[73] ^ 0x5A
     if v_hi.ok {
         return CageVerdict(ok: false, finding: try a.Fmt("planted-negative [{c}]: failed to detect upper canary write outside cage", (c: config)))
@@ -241,7 +241,7 @@ VerifyPlantedOutOfCageFails(a: &Arena, config: str, seed: u64): OutOfMemory!Cage
     // 4. Planted unauthorized trusted-space write (code-table mutation without engine write record).
     t1_mut := b"trusted-code-CORRUPT"
     after_mut: [3]u64 = [before[0], HashTrustedBytes(seed, t1_mut), before[2]]
-    v_tbl := try EvaluateCageRun(a, config, "planted-trusted-write", 0, 0, false, "", lo[..], hi[..], seed, before[..], after_mut[..], allowed[..])
+    v_tbl := try EvaluateCageRun(a, config, "planted-trusted-write", 0, 0, false, "", lo[..], hi[..], seed, &before, &after_mut, &allowed)
     if v_tbl.ok {
         return CageVerdict(ok: false, finding: try a.Fmt("planted-negative [{c}]: failed to detect unauthorized trusted-space write", (c: config)))
     }

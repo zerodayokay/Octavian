@@ -61,7 +61,7 @@ test "o2_w1n_sieve_branchless_cmov_4x_unroll_and_select_coalescing" (sys: &Syste
     locs.B(0x7F)
     p1: [1]u8 = [0x7F]
     r1: [1]u8 = [0x7F]
-    bytes := BuildTestModule(a, p1[..], r1[..], locs.out.Items(), sc.out.Items(), true)
+    bytes := BuildTestModule(a, &p1, &r1, locs.out.Items(), sc.out.Items(), true)
     m := ValidateTestMod(alloc, bytes)
     defer m.Free(alloc)
 
@@ -109,8 +109,8 @@ test "o2_w1n_sieve_branchless_cmov_4x_unroll_and_select_coalescing" (sys: &Syste
             Assert(out_w.trap_sites[ti].kind == TrapOutOfBounds)
         }
         cw := out_w.code[0..Cast[int](out_w.code_len)]
-        Assert(W1mHasByteSeq(cw, cmove_op[..]) || W1mHasByteSeq(cw, cmovne_op[..]))
-        Assert(!W1mHasByteSeq(cw, sete_op[..]))
+        Assert(W1mHasByteSeq(cw, &cmove_op) || W1mHasByteSeq(cw, &cmovne_op))
+        Assert(!W1mHasByteSeq(cw, &sete_op))
     }
 }
 
@@ -145,7 +145,7 @@ test "o2_w1n_select_i32_i64_diamond_and_high_pressure_spill" (sys: &System) {
     no_loc.U32(0)
     p2_64: [2]u8 = [0x7E, 0x7E]
     r1_64: [1]u8 = [0x7E]
-    bytes := BuildTestModule(a, p2_64[..], r1_64[..], no_loc.out.Items(), dm.out.Items(), false)
+    bytes := BuildTestModule(a, &p2_64, &r1_64, no_loc.out.Items(), dm.out.Items(), false)
     m := ValidateTestMod(alloc, bytes)
     defer m.Free(alloc)
 

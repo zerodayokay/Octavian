@@ -161,23 +161,23 @@ test "wasm_mem: exact-boundary OOB refusal, unaligned typed load/store, CopyWith
     // CopyFromSlice / CopyToSlice / Fill / overlapping CopyWithin (both directions).
     Assert(mem.CopyFromSlice(100, b"0123456789"))
     var out: [10]u8 = [0; 10]
-    Assert(mem.CopyToSlice(100, mut out[..]))
+    Assert(mem.CopyToSlice(100, mut out))
     Assert(out[0] == 48 && out[9] == 57)
 
     // Overlapping forward shift: dst > src ("0123456789" at 100 -> copy 8 bytes to 102 -> "0101234567").
     Assert(mem.CopyWithin(102, 100, 8))
-    Assert(mem.CopyToSlice(100, mut out[..]))
+    Assert(mem.CopyToSlice(100, mut out))
     Assert(out[0] == 48 && out[1] == 49 && out[2] == 48 && out[3] == 49 && out[9] == 55)
 
     // Overlapping backward shift: dst < src.
     Assert(mem.CopyWithin(100, 102, 8))
-    Assert(mem.CopyToSlice(100, mut out[..]))
+    Assert(mem.CopyToSlice(100, mut out))
     Assert(out[0] == 48 && out[1] == 49 && out[7] == 55)
 
     // Zero-length ops at exact end succeed; past end fail (Wasm Core 2.0 bulk-memory semantics).
     empty: [0]u8 = []
-    Assert(mem.CopyFromSlice(n, empty[..]))
-    Assert(!mem.CopyFromSlice(n +% 1, empty[..]))
+    Assert(mem.CopyFromSlice(n, &empty))
+    Assert(!mem.CopyFromSlice(n +% 1, &empty))
     Assert(mem.CopyWithin(n, n, 0))
     Assert(!mem.CopyWithin(n +% 1, 0, 0))
     Assert(!mem.CopyWithin(0, n +% 1, 0))

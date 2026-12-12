@@ -89,7 +89,7 @@ HostDiskGet(host: ?dyn.SharedRef, ctx: u64, a: &Arena, key: &cache.Key): OutOfMe
         return none
     }
     st := sr.Get[TestHostDiskStore]()
-    if st.has && simd.Equal(st.key[..], key[..]) {
+    if st.has && simd.Equal(&st.key, key) {
         dup := try a.Slice[u8](st.bytes.Len())
         (mut dup[..]).CopyFrom(st.bytes)
         return some(dup[..])
@@ -132,7 +132,7 @@ RunScriptO05BChecks(input: []u8, a: &Arena, s: mut string.StrHeap, henv: &string
         fail vm.Unsupported
     }
     fns := TestNatives
-    natives := try RegisterNatives(mut ct, fns[..])
+    natives := try RegisterNatives(mut ct, &fns)
     var out := List[u8].New(a)
     var trem := halo.TrustedRemembered.New(a)
     defer trem.Close()

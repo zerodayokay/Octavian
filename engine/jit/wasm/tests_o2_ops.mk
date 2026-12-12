@@ -23,9 +23,9 @@ test "o2_ctrl_br_table_multival_overflow_tail_and_w1f_contracts" (sys: &System) 
     t0_r: [7]u8 = [0x7F, 0x7E, 0x7F, 0x7E, 0x7F, 0x7D, 0x7B]
     tsec.B(0x60)
     tsec.U32(10)
-    tsec.Bytes(t0_p[..])
+    tsec.Bytes(&t0_p)
     tsec.U32(7)
-    tsec.Bytes(t0_r[..])
+    tsec.Bytes(&t0_r)
     // Type 1: `(i32) -> (i32)`
     tsec.B(0x60)
     tsec.U32(1)
@@ -276,7 +276,7 @@ test "o2_ctrl_br_table_multival_overflow_tail_and_w1f_contracts" (sys: &System) 
     dsec.U32(1)
     dsec.U32(4)
     d_bytes: [4]u8 = [1, 2, 3, 4]
-    dsec.Bytes(d_bytes[..])
+    dsec.Bytes(&d_bytes)
     mbin.Sec(wasm.SecData, dsec.out.Items())
 
     m := ValidateTestMod(alloc, mbin.Done())
@@ -543,7 +543,7 @@ test "o2_all_scalar_int_fp_and_trunc_sat_ops_all_tiers" (sys: &System) {
     locs.U32(0)
     ps: [8]u8 = [0x7F, 0x7F, 0x7E, 0x7E, 0x7D, 0x7D, 0x7C, 0x7C]
     rs: [4]u8 = [0x7F, 0x7E, 0x7D, 0x7C]
-    bytes := BuildTestModule(a, ps[..], rs[..], locs.out.Items(), c.out.Items(), false)
+    bytes := BuildTestModule(a, &ps, &rs, locs.out.Items(), c.out.Items(), false)
     m := ValidateTestMod(alloc, bytes)
     defer m.Free(alloc)
 
@@ -801,7 +801,7 @@ test "o2_w1j_imm_folded_rotate_fold_and_zext32_addressing" (sys: &System) {
     mix_locs.B(0x7F)
     p1: [1]u8 = [0x7F]
     r1: [1]u8 = [0x7F]
-    mix_bytes := BuildTestModule(a, p1[..], r1[..], mix_locs.out.Items(), mix.out.Items(), false)
+    mix_bytes := BuildTestModule(a, &p1, &r1, mix_locs.out.Items(), mix.out.Items(), false)
     mix_m := ValidateTestMod(alloc, mix_bytes)
     defer mix_m.Free(alloc)
 
@@ -866,7 +866,7 @@ test "o2_w1j_imm_folded_rotate_fold_and_zext32_addressing" (sys: &System) {
     sum_locs.U32(1)
     sum_locs.U32(2)
     sum_locs.B(0x7F)
-    sum_bytes := BuildTestModule(a, p1[..], r1[..], sum_locs.out.Items(), sum.out.Items(), true)
+    sum_bytes := BuildTestModule(a, &p1, &r1, sum_locs.out.Items(), sum.out.Items(), true)
     sum_m := ValidateTestMod(alloc, sum_bytes)
     defer sum_m.Free(alloc)
 

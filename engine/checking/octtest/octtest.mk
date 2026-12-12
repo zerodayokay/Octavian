@@ -246,7 +246,7 @@ export NativeTestGc(env: mut runtime.Env, fp: u64): word.Value {
         arg := runtime.Arg(&*env, fp, 0)
         if !word.IsUndefined(arg) {
             var buf: [64]u8 = [0; 64]
-            name := ReadShortStringArg(env, arg, mut buf[..]) else {
+            name := ReadShortStringArg(env, arg, mut buf) else {
                 return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "octavian.test.gc: expected collection kind string")
             }
             kind = ParseGcKind(name) else {
@@ -313,7 +313,7 @@ export NativeTestTierOf(env: mut runtime.Env, fp: u64): word.Value {
 export NativeTestStress(env: mut runtime.Env, fp: u64): word.Value {
     arg0 := runtime.Arg(&*env, fp, 0)
     var buf: [64]u8 = [0; 64]
-    name := ReadShortStringArg(env, arg0, mut buf[..]) else {
+    name := ReadShortStringArg(env, arg0, mut buf) else {
         return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "octavian.test.stress: expected hook name string")
     }
     if runtime.Arg(&*env, fp, 1) == word.True {
@@ -369,7 +369,7 @@ export InstallOctTestWith(env: mut runtime.Env, natives: runtime.NativeTable, of
     if word.IsSentinel(oct_obj) {
         fail vm.RangeError
     }
-    t := runtime.ReserveTopWith(env, [oct_obj, word.Undefined][..]) else {
+    t := runtime.ReserveTopWith(env, &[oct_obj, word.Undefined]) else {
         fail vm.RangeError
     }
     defer runtime.Release(env, t)
@@ -428,6 +428,7 @@ export DefaultCheckOptions(extra_stress: u32, nursery_blocks: u32): octavian.Opt
         checks: octavian.ChecksRecord(slot: hooks.checks_slot, stress: hooks.stress_mask | extra_stress),
         coverage: 0,
         nursery_blocks: nursery_blocks,
+        cluster_inbox_slots: 0,
     )
 }
 

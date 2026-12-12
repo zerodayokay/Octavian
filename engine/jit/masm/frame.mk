@@ -124,6 +124,8 @@ export struct Frame {
     // This activation was entered with rbx pointing at a caller-owned args-only Lumen frame.
     helios_default: bool
     osr: bool
+    // The C calling convention of every shim call this frame emits (CT2 route 2): Win64 unless the tier set it.
+    abi: ShimAbi
     unwind: FrameUnwind
     // How far rsp sits below the lowest address the code has touched: `AdjustSp` refuses to take it past a page.
     unprobed: int
@@ -138,7 +140,7 @@ export struct Frame {
 /// before its prologue. A kind that names no frame is refused by `Prologue`. O(1).
 export Frame.New(kind: u32): Frame {
     unset := masm_x64.Label(id: 0)
-    return Frame(kind: kind, sp_off: 0, frame_size: 0, helios_default: false, osr: false,
+    return Frame(kind: kind, sp_off: 0, frame_size: 0, helios_default: false, osr: false, abi: ShimAbi.Win64,
         unwind: FrameUnwind(stack_bytes: 0, push_rbp: 0, set_rbp: 0, descriptor: 0, allocation: 0),
         unprobed: 0, limit_label: unset, resume_label: unset, depth_label: unset, exit_label: unset)
 }
@@ -148,6 +150,21 @@ export Frame.NewHeliosOsr(): Frame {
     var f := Frame.New(layout.FrameKindHelios)
     f.osr = true
     return f
+}
+
+/// Sets the C calling convention of this frame's shim calls (CT2 route 2); `oct_jit.rt` passes the host's. O(1).
+export Frame.SetAbi(mut self, abi: ShimAbi) {
+    self.abi = abi
+}
+
+/// The C calling convention of this frame's shim calls. O(1).
+export Frame.Abi(&self): ShimAbi {
+    return self.abi
+}
+
+/// Argument register i of this frame's shim calls (`ShimArgFor` under the frame's ABI). O(1).
+export Frame.ShimArg(&self, i: int): ?Gpr {
+    return ShimArgFor(self.abi, i)
 }
 
 // Writable is true for a register a value macro may write: not rsp and none of the pinned rbx, rbp, r14 and r15.
@@ -489,7 +506,7 @@ Frame.LimitSlow(&self, code: mut masm_x64.Asm, track: bool): LimitSites {
     depth := layout.FrameWordBytes + reserve
     code.enc.AluMI(AluOp.Cmp, Width.W64, Mem.Plus(Gpr.R15, Trunc[i32](layout.CxNativeLimit)), -1)
     code.enc.Jcc(Cond.Ne, real)
-    interrupt_return := ShimCall(code, depth, ShimId.Interrupt, some(leave))
+    interrupt_return := self.ShimCall(code, depth, ShimId.Interrupt, some(leave))
     if js {
         code.enc.AluRI(AluOp.Cmp, Width.W64, Gpr.Rax, InterruptStep)
         code.enc.Jcc(Cond.E, step)
@@ -507,7 +524,7 @@ Frame.LimitSlow(&self, code: mut masm_x64.Asm, track: bool): LimitSites {
     restored := ColdSite(mut code.enc, track)
     code.enc.Jmp(self.resume_label)
     code.enc.Bind(range)
-    range_return := ShimCall(code, depth, ShimId.StackRangeError, none)
+    range_return := self.ShimCall(code, depth, ShimId.StackRangeError, none)
     code.enc.Bind(leave)
     ShortTail(mut code.enc)
     if js {
@@ -547,7 +564,7 @@ Frame.DepthSlow(&self, code: mut masm_x64.Asm, track: bool): DepthSites {
         HeliosDefaultHomes(mut code.enc)
     }
     // The branch reaches here at the prologue's depth, before any body adjustment to sp_off.
-    leave := ShimCall(code, layout.FrameWordBytes + self.frame_size + ShimShadowBytes, ShimId.DepthRangeError, none)
+    leave := self.ShimCall(code, layout.FrameWordBytes + self.frame_size + ShimShadowBytes, ShimId.DepthRangeError, none)
     ShortTail(mut code.enc)
     return DepthSites(allocated: allocated, leave: leave)
 }
@@ -555,8 +572,8 @@ Frame.DepthSlow(&self, code: mut masm_x64.Asm, track: bool): DepthSites {
 // ShimCall is a prologue slow path's shim call at static depth `depth`: the exit record (rbp to exit_fp,
 // the return pc to exit_pc) and no lumen_fp store, since the caller already stored cx.lumen_fp at the push;
 // then `call [rip + ShimSlot(id)]` and, with a target, the sentinel test.
-ShimCall(code: mut masm_x64.Asm, depth: int, id: ShimId, sentinel: ?Label): Label {
-    return CallShimSeq(code, depth, id, id.Effects(), none, sentinel)
+Frame.ShimCall(&self, code: mut masm_x64.Asm, depth: int, id: ShimId, sentinel: ?Label): Label {
+    return CallShimSeq(code, self.abi, depth, id, id.Effects(), none, sentinel)
 }
 
 // CallTearDown removes the native frame without returning: `lea rsp, [rbp + 0]; pop rbp`.

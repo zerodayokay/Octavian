@@ -66,9 +66,9 @@ test "corrupt PRNG determinism, rate injection, canary checks, and trusted hash 
     after_dirty: [2]u64 = [HashTrustedBytes(CorruptTestSecret, t0), HashTrustedBytes(CorruptTestSecret, t1_mut)]
     allow_none: [2]bool = [false, false]
     allow_one: [2]bool = [false, true]
-    Assert(VerifyTrustedHashes(before[..], after_clean[..], allow_none[..]).IsNone())
-    Assert(VerifyTrustedHashes(before[..], after_dirty[..], allow_none[..]).Must() == 1)
-    Assert(VerifyTrustedHashes(before[..], after_dirty[..], allow_one[..]).IsNone())
+    Assert(VerifyTrustedHashes(&before, &after_clean, &allow_none).IsNone())
+    Assert(VerifyTrustedHashes(&before, &after_dirty, &allow_none).Must() == 1)
+    Assert(VerifyTrustedHashes(&before, &after_dirty, &allow_one).IsNone())
 }
 
 struct CorruptHeapState {
@@ -101,7 +101,7 @@ CorruptHeapBody(input: []u8, a: &Arena, s: mut string.StrHeap, henv: &string.Hea
         mut *s.agent_cx,
         CorruptTestSecret,
     )
-    obj := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..])
+    obj := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots)
     cell_size := cell.ObjectCellSize(u32(rec.internal_words), u32(rec.inline_cap))
 
     var log := CorruptLog.New(a)

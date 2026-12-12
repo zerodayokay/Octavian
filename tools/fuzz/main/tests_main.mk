@@ -22,13 +22,13 @@ test "oct_fuzzdrive CLI parsing and registry validation pass on workspace" (sys:
     empty_args := ["unused"]
     Assert(ParseRootArg(empty_args[0..0]).Must() == ".")
     r_args := ["--root", "alt"]
-    Assert(ParseRootArg(r_args[..]).Must() == "alt")
+    Assert(ParseRootArg(&r_args).Must() == "alt")
     eq_args := ["--root=alt2"]
-    Assert(ParseRootArg(eq_args[..]).Must() == "alt2")
+    Assert(ParseRootArg(&eq_args).Must() == "alt2")
 
     bad_args := ["--bogus"]
     var bad_cli := false
-    _ = ParseRootArg(bad_args[..]) else { bad_cli = true }
+    _ = ParseRootArg(&bad_args) else { bad_cli = true }
     Assert(bad_cli)
 
     root := FindRoot(sys.io).Must()
@@ -47,10 +47,10 @@ test "oct_fuzzdrive CLI parsing and registry validation pass on workspace" (sys:
 
     // Replay CLI argument parsing & error handling (G1).
     rp_args := ["--root", root, "--target=cdp", "--timeout-ms=3000"]
-    rp := ParseReplayArgs(rp_args[..]).Must()
+    rp := ParseReplayArgs(&rp_args).Must()
     Assert(rp.root == root && rp.target_filter == "cdp" && rp.timeout_ms == 3000)
     bad_rp_args := ["--bogus"]
     var bad_rp := false
-    _ = ParseReplayArgs(bad_rp_args[..]) else { bad_rp = true }
+    _ = ParseReplayArgs(&bad_rp_args) else { bad_rp = true }
     Assert(bad_rp)
 }

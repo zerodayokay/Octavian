@@ -769,8 +769,8 @@ EmitBecomeEnv(g: mut Gen, ar: &Arena, lg: &LoopGen, env_ty: Code, sh: &Shape, ar
         wide_names[k] = wn
     }
 
-    n_entries := TableEntries(narrow_names[..], &at, bad, prefix, true)
-    w_entries := TableEntries(wide_names[..], &at, bad, prefix, false)
+    n_entries := TableEntries(&narrow_names, &at, bad, prefix, true)
+    w_entries := TableEntries(&wide_names, &at, bad, prefix, false)
     eops := lg.env_ops
     loop_code := ops.OpCode(ops.Op.Loop)
     wide_loop := g.Ident("E4WideLoop")

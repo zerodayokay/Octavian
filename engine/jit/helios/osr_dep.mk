@@ -38,9 +38,9 @@ OsrLoadDep(g: mut helios_ir.Graph, b: helios_ir.BlockId): layout.CompileError!he
 
 // The `Bit` that byte `d` equals `state`, at the end of block `b`.
 OsrDepIs(g: mut helios_ir.Graph, b: helios_ir.BlockId, d: helios_ir.NodeId, state: u8): layout.CompileError!helios_ir.NodeId {
-    x := try g.Add(b, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, [d][..])
+    x := try g.Add(b, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, &[d])
     k := try g.AddImm(b, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, u64(state), helios_ir.NoInputs)
-    return try g.Add(b, helios_ir.Op.Int32Eq, helios_ir.Rep.Bit, [x, k][..])
+    return try g.Add(b, helios_ir.Op.Int32Eq, helios_ir.Rep.Bit, &[x, k])
 }
 
 /// Ends block `from` with the dependency test: VALID branches to the returned `valid` block; UNVALIDATED to an
@@ -68,9 +68,9 @@ export OsrBuildDepTest(g: mut helios_ir.Graph, from: helios_ir.BlockId, fs: heli
     try g.SetFlags(c, helios_ir.CallMayCollect)
     try g.SetLocs(c, helios_ir.LocSet.Globals())
     try g.SetFrameState(c, fs)
-    s := try g.AddImm(again, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Sentinel)), [c][..])
+    s := try g.AddImm(again, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Sentinel)), &[c])
     _ = try g.SetBranch(again, s, sentinel, result)
-    t := try g.AddImm(sentinel, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Term)), [c][..])
+    t := try g.AddImm(sentinel, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Term)), &[c])
     _ = try g.SetBranch(sentinel, t, term, exc)
     _ = try g.SetReturnSentinel(term, helios_ir.SentinelTerm)
     _ = try g.SetReturnSentinel(exc, helios_ir.SentinelExc)
@@ -118,7 +118,7 @@ export OsrDepBranchLoad(g: &helios_ir.Graph, term: helios_ir.NodeId, valid: bool
 /// cell, `argc` included (status: open item O3).
 export OsrInPlaceState(g: mut helios_ir.Graph, code: u32, offset: u32): layout.CompileError!helios_ir.FrameStateId {
     empty: [helios_ir.FsRegs]helios_ir.NodeId = [helios_ir.NoNode; helios_ir.FsRegs]
-    return try g.InternFrameState(code, offset, helios_ir.NoFrameState, helios_ir.NoReg, empty[..])
+    return try g.InternFrameState(code, offset, helios_ir.NoFrameState, helios_ir.NoReg, &empty)
 }
 
 /// True when `fs` is an in-place state (`OsrInPlaceState`): its exit keeps every cell.

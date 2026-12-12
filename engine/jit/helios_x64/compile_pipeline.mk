@@ -12,10 +12,11 @@ import masm_x64
 import oct_heap.word
 import oct_object.protector
 import oct_platform.cpu
+import oct_platform.vm
 import verify_rel
 
 /// Bit 31 set in the exit shim's descriptor argument when a `Shape` guard's A-22 exit-stub check already found
-/// the failing shape is agent-local to a different agent and must record nothing in the site's ledger (12 5.9, L-201).
+/// the failing shape is agent-local to a different agent and must record nothing in the site's ledger (12 5.9).
 export const ExitSuppressLedgerBit: u8 = 31
 
 /// Mask form of `ExitSuppressLedgerBit` (`0x8000_0000`).
@@ -74,6 +75,10 @@ export struct PipeGlobalSetFast {
     export slot: u32
     export key_atom: u32
     export realm_addr: u64
+    // an `LdModuleVar` of an initialized module-owned `const` binding holding a non-reference primitive
+    // reads `fold` (that value word) as a constant instead of calling `HeliosClusterLdModuleVar`.
+    export has_fold: bool
+    export fold: u64
 }
 
 const PipeNoGlobalSets: [0]PipeGlobalSetFast = []
@@ -101,18 +106,26 @@ export struct PipeWasmCallFast {
 
 const PipeNoWasmCalls: [0]PipeWasmCallFast = []
 
-/// Extended compilation options adding Spectre bounds-check index masking (`07 12.2`, `L8-06`).
+/// Extended compilation options adding Spectre bounds-check index masking (`07 12.2`, `L8-06`)
+/// and per-cluster data-cage offset masking (`02 C9`, `[B-1]`).
 export struct CompilePipelineSpectreOptions {
     export base: CompilePipelineOptions
     export spectre_index_mask: bool
+    export data_cage_mask: u64
 }
 
-/// Default Spectre compilation options (`spectre_index_mask: false`).
+/// Default Spectre & data-cage compilation options (`spectre_index_mask: false`, `data_cage_mask: vm.CompactDataMask`).
 export CompilePipelineSpectreOptions.Default(mode: helios.PipelineMode, abi: helios_ir.Abi, code_index: u32): CompilePipelineSpectreOptions {
     return CompilePipelineSpectreOptions(
         base: CompilePipelineOptions.Default(mode, abi, code_index),
         spectre_index_mask: false,
+        data_cage_mask: vm.CompactDataMask,
     )
+}
+
+/// Returns the effective non-zero data-cage mask (`vm.CompactDataMask` when unset; `[B-1]`).
+export CompilePipelineSpectreOptions.EffectiveDataCageMask(&self): u64 {
+    return if self.data_cage_mask != 0 { self.data_cage_mask } else { vm.CompactDataMask }
 }
 
 /// Compiled x86-64 machine artifact produced by `CompileGraphPipeline` or `CompileBytecodePipeline`.
@@ -249,7 +262,7 @@ view struct PipeEmitCtx {
 
 // Emits selected machine code, macros, exit snippets, poll/barrier/alloc/call slow paths, and stack-map table.
 CompileEmitIsel(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFunc, al: &helios_ir.MachAlloc, opts: CompilePipelineOptions): layout.CompileError!PipeEncoded from a {
-    return try CompileEmitIselWithRealm(a, g, f, al, opts, PipeNoGlobalSets[..], 0)
+    return try CompileEmitIselWithRealm(a, g, f, al, opts, &PipeNoGlobalSets, 0)
 }
 
 CompileEmitIselWithGlobals(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFunc, al: &helios_ir.MachAlloc, opts: CompilePipelineOptions, global_sets: []PipeGlobalSetFast): layout.CompileError!PipeEncoded from a {
@@ -257,7 +270,7 @@ CompileEmitIselWithGlobals(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFun
 }
 
 CompileEmitIselWithRealm(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFunc, al: &helios_ir.MachAlloc, opts: CompilePipelineOptions, global_sets: []PipeGlobalSetFast, const_realm_id: u32): layout.CompileError!PipeEncoded from a {
-    return try CompileEmitIselWithWasm(a, g, f, al, opts, global_sets, const_realm_id, PipeNoWasmCalls[..])
+    return try CompileEmitIselWithWasm(a, g, f, al, opts, global_sets, const_realm_id, &PipeNoWasmCalls)
 }
 
 CompileEmitIselWithWasm(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFunc, al: &helios_ir.MachAlloc, opts: CompilePipelineOptions, global_sets: []PipeGlobalSetFast, const_realm_id: u32, wasm_calls: []PipeWasmCallFast): layout.CompileError!PipeEncoded from a {
@@ -272,15 +285,13 @@ CompileEmitIselWithWasm(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFunc, 
     eff_realm_id := if const_realm_id != 0 && (!opts.default_entry || opts.dep_entry) { const_realm_id } else { u32(0) }
     mega_table_guarded := eff_realm_id != 0 && opts.default_entry && opts.dep_entry && scan.uses_const_realm
 
-    has_exit_save := exits.Count() > 0 && opts.default_entry && opts.abi == helios_ir.Abi.Win64
+    has_exit_save := exits.Count() > 0 && opts.default_entry
     save_off := if has_exit_save { layout.HeliosClosure - int(al.FrameSlots()) * layout.FrameWordBytes - helios.ExitSaveAreaBytes } else { 0 }
-    if scan.has_call_js && opts.abi != helios_ir.Abi.Win64 {
-        fail helios_ir.UnsupportedError()
-    }
     js_call_off := layout.HeliosClosure - int(al.FrameSlots()) * layout.FrameWordBytes - (if has_exit_save { helios.ExitSaveAreaBytes } else { 0 }) - scan.js_call_words * layout.FrameWordBytes
 
     var code := masm.HeliosFrameCode(a, opts.features)
     var frame := if opts.osr_entry { masm.Frame.NewHeliosOsr() } else { masm.Frame.New(layout.FrameKindHelios) }
+    frame.SetAbi(PipeShimAbi(opts.abi))
     frame_size := PipeFrameSize(al, has_exit_save, scan.js_call_words, scan.needs_aux || lazy.needs_aux, scan.uses_ymm)
     dep_slow := code.enc.NewLabel()
     dep_homes := code.enc.NewLabel()
@@ -603,7 +614,7 @@ CompileEmitIselWithWasm(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFunc, 
         ctx.code.enc.AluMSite(masm_x64.RelocKind.Imm32CodeObject, masm_x64.AluOp.Cmp, masm_x64.Width.W8, masm_x64.Gpr.Rax, Trunc[i32](opts.code_index), i32(protector.DepUnvalidated))
         ctx.code.enc.JccRelax(masm_x64.Cond.Ne, dep_detour)
         ctx.frame.LoadHeliosDefaultHomes(mut ctx.code)
-        validate_ret = ctx.frame.CallShim(mut ctx.code, masm.ShimId.Validate, none)
+        validate_ret = try PipeEmitShimCall(opts.abi, &ctx.frame, mut ctx.code, masm.ShimId.Validate, none)
         ctx.frame.SentinelTest(mut ctx.code, ctx.frame.Exit())
         ctx.frame.DependencyTest(mut ctx.code, opts.code_index, masm_x64.Gpr.Rax, dep_detour)
         ctx.code.enc.JmpRelax(dep_homes)
@@ -1376,8 +1387,9 @@ PipeEmitExitTails(ctx: mut PipeEmitCtx): layout.CompileError!(exit_ret: masm_x64
         if ctx.uses_ymm {
             ctx.code.enc.Vzeroupper()
         }
-        ctx.code.enc.Lea(w64, masm_x64.Gpr.Rdx, masm_x64.Mem.Plus(rbp, Trunc[i32](ctx.save_off)))
-        ctx.code.enc.MovRR(w32, masm_x64.Gpr.R8, masm_x64.Gpr.R11)
+        // Exit(cx, save_area, r11 descriptor): r11 is never an argument register, so the order is free.
+        ctx.code.enc.Lea(w64, PipeAbiArgReg(ctx.opts.abi, 1), masm_x64.Mem.Plus(rbp, Trunc[i32](ctx.save_off)))
+        ctx.code.enc.MovRR(w32, PipeAbiArgReg(ctx.opts.abi, 2), masm_x64.Gpr.R11)
         exit_ret = try PipeEmitShimCall(ctx.opts.abi, &ctx.frame, mut ctx.code, masm.ShimId.Exit, none)
         ctx.code.enc.TestRR(w64, masm_x64.Gpr.Rax, masm_x64.Gpr.Rax)
         ctx.code.enc.JccRelax(masm_x64.Cond.Ne, ctx.frame.Exit())
@@ -1424,26 +1436,26 @@ PipeFinalizeEncoded(
     var validate_off := 0
     if opts.default_entry && opts.dep_entry {
         validate_off = ctx.code.enc.LabelOffset(validate_ret) else { fail layout.CompileError.Internal() }
-        try smap.Add(a, Trunc[u32](validate_off), empty_slots[..])
+        try smap.Add(a, Trunc[u32](validate_off), &empty_slots)
     }
     if opts.default_entry {
         for pc in cold_returns {
-            try smap.Add(a, Trunc[u32](pc), empty_slots[..])
+            try smap.Add(a, Trunc[u32](pc), &empty_slots)
         }
     }
     for s in ctx.smap_sites.Items() {
         pc := ctx.code.enc.LabelOffset(s.label) else { fail layout.CompileError.Internal() }
-        slots := if ctx.al.HasStackMap(s.inst) { ctx.al.StackMap(s.inst) } else { empty_slots[..] }
+        slots := if ctx.al.HasStackMap(s.inst) { ctx.al.StackMap(s.inst) } else { &empty_slots }
         try smap.Add(a, Trunc[u32](pc), slots)
     }
     var exit_off := 0
     var resume_off := 0
     if any_exit {
         exit_off = ctx.code.enc.LabelOffset(exit_ret) else { fail layout.CompileError.Internal() }
-        try smap.Add(a, Trunc[u32](exit_off), empty_slots[..])
+        try smap.Add(a, Trunc[u32](exit_off), &empty_slots)
         if has_resume_ret {
             resume_off = ctx.code.enc.LabelOffset(resume_ret) else { fail layout.CompileError.Internal() }
-            try smap.Add(a, Trunc[u32](resume_off), empty_slots[..])
+            try smap.Add(a, Trunc[u32](resume_off), &empty_slots)
         }
     }
     smap_words := try smap.Finish(a)

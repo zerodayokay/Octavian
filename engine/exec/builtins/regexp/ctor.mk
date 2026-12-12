@@ -118,7 +118,7 @@ ConstructIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
 // ECMA-262 22.2.3.1 RegExpCreate (sec-regexpcreate)
 /// Creates and initializes a RegExp object with `%RegExp.prototype%` from pattern `P` and flags `F`.
 export RegExpCreate(env: mut runtime.Env, pattern: word.Value, flags: word.Value): word.Value {
-    t := runtime.ReserveTopWith(env, [word.Undefined, pattern, flags][..]) else {
+    t := runtime.ReserveTopWith(env, &[word.Undefined, pattern, flags]) else {
         return word.Exc
     }
     defer runtime.Release(env, t)

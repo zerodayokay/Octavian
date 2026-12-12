@@ -116,28 +116,28 @@ SkelSplitNodeWithPreserve(g: mut helios_ir.Graph, n: helios_ir.NodeId, preserve_
     // 2. Checks whose test is pure.
     match op {
         .CheckTag {
-            t := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.TagTest, helios_ir.Rep.Bit, g.NodeAt(n).imm, [g.Input(n, 0)][..])
+            t := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.TagTest, helios_ir.Rep.Bit, g.NodeAt(n).imm, &[g.Input(n, 0)])
             try SkelGuard(g, n, t)
             try g.Remove(n)
             return
         }
         .CheckBounds {
             if preserve_spectre {
-                u := try g.InsertBefore(n, helios_ir.Op.Int32ToUint32, helios_ir.Rep.Uint32, [g.Input(n, 0)][..])
-                lt := try g.InsertBefore(n, helios_ir.Op.Uint32Lt, helios_ir.Rep.Bit, [u, g.Input(n, 1)][..])
+                u := try g.InsertBefore(n, helios_ir.Op.Int32ToUint32, helios_ir.Rep.Uint32, &[g.Input(n, 0)])
+                lt := try g.InsertBefore(n, helios_ir.Op.Uint32Lt, helios_ir.Rep.Bit, &[u, g.Input(n, 1)])
                 try SkelGuard(g, n, lt)
                 try g.Remove(n)
                 return
             }
-            u := try g.Add(helios_ir.NoBlock, helios_ir.Op.Int32ToUint32, helios_ir.Rep.Uint32, [g.Input(n, 0)][..])
-            lt := try g.Add(helios_ir.NoBlock, helios_ir.Op.Uint32Lt, helios_ir.Rep.Bit, [u, g.Input(n, 1)][..])
+            u := try g.Add(helios_ir.NoBlock, helios_ir.Op.Int32ToUint32, helios_ir.Rep.Uint32, &[g.Input(n, 0)])
+            lt := try g.Add(helios_ir.NoBlock, helios_ir.Op.Uint32Lt, helios_ir.Rep.Bit, &[u, g.Input(n, 1)])
             try SkelGuard(g, n, lt)
             try g.Remove(n)
             return
         }
         .CheckNotHole {
-            hole := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Hole)), [g.Input(n, 0)][..])
-            present := try g.Add(helios_ir.NoBlock, helios_ir.Op.BitNot, helios_ir.Rep.Bit, [hole][..])
+            hole := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Hole)), &[g.Input(n, 0)])
+            present := try g.Add(helios_ir.NoBlock, helios_ir.Op.BitNot, helios_ir.Rep.Bit, &[hole])
             try SkelGuard(g, n, present)
             try g.Remove(n)
             return
@@ -159,7 +159,7 @@ SkelSplitNodeWithPreserve(g: mut helios_ir.Graph, n: helios_ir.NodeId, preserve_
 // Puts a `Guard` on `cond` just before check `n`, with `n`'s check kind, frame state and site.
 SkelGuard(g: mut helios_ir.Graph, n: helios_ir.NodeId, cond: helios_ir.NodeId): layout.CompileError!void {
     nd := *g.NodeAt(n)
-    guard := try g.InsertBefore(n, helios_ir.Op.Guard, helios_ir.Rep.None, [cond][..])
+    guard := try g.InsertBefore(n, helios_ir.Op.Guard, helios_ir.Rep.None, &[cond])
     try g.SetCheckKind(guard, nd.check)
     try g.SetFrameState(guard, nd.frame_state)
     if nd.site != helios_ir.NoSite {

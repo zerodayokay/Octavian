@@ -5,11 +5,12 @@
 import layout
 import masm_x64
 
-/// Emits a Win64 adapter with the shared JS prologue and an args-only Lumen frame.
-/// The returned label is the shim's return pc. The installer must bind this and both prologue slow paths to empty
-/// native stack maps before generated entry. The descriptor index is a per-copy relocation.
-export Frame.EmitEntryAdapter(code: mut masm_x64.Asm, shim: ShimId): Label {
+/// Emits an adapter with the shared JS prologue and an args-only Lumen frame (12 §3.8–3.9), calling its shim under
+/// `abi`. The returned label is the shim's return pc. The installer must bind this and both prologue slow paths to
+/// empty native stack maps before generated entry. The descriptor index is a per-copy relocation.
+export Frame.EmitEntryAdapter(code: mut masm_x64.Asm, shim: ShimId, abi: ShimAbi): Label {
     var frame := Frame.New(layout.FrameKindStub)
+    frame.SetAbi(abi)
     ret := frame.EmitAdapterBody(code, shim)
     if code.enc.Failure() == Fault.None {
         _ = frame.ColdTail(code, false)
@@ -28,9 +29,13 @@ Frame.EmitAdapterBody(mut self, code: mut masm_x64.Asm, shim: ShimId): Label {
         return code.enc.NewLabel()
     }
     // The generated caller published this offset at the args-only push. Slow paths can clobber volatile registers.
-    code.enc.MovRM(Width.W64, Gpr.Rdx, Mem.Plus(Gpr.R15, Trunc[i32](layout.CxLumenFp)))
+    a1 := self.ShimArg(1) else {
+        code.enc.Refuse(Fault.BadForm)
+        return code.enc.NewLabel()
+    }
+    code.enc.MovRM(Width.W64, a1, Mem.Plus(Gpr.R15, Trunc[i32](layout.CxLumenFp)))
     // Value, EXC and TERM propagate unchanged. Each result takes the same tail and its sole depth owner.
-    ret := CallShimSeq(code, self.SpOffset(), shim, shim.Effects(), none, none)
+    ret := CallShimSeq(code, self.abi, self.SpOffset(), shim, shim.Effects(), none, none)
     code.enc.Bind(self.Exit())
     if shim == ShimId.RunRay {
         ShortTail(mut code.enc)
@@ -64,20 +69,23 @@ export struct EnterRaySites {
     body_return: Label
 }
 
-/// Emits EnterRay with the same code forms as EmitEntryAdapter and labels its cold stack transitions.
-export Frame.EmitEnterRayWithUnwind(code: mut masm_x64.Asm): EnterRaySites {
+/// Emits EnterRay with the same code forms as EmitEntryAdapter under `abi` and labels its cold stack transitions.
+export Frame.EmitEnterRayWithUnwind(code: mut masm_x64.Asm, abi: ShimAbi): EnterRaySites {
     start := ColdSite(mut code.enc, true)
     var frame := Frame.New(layout.FrameKindStub)
+    frame.SetAbi(abi)
     body_return := frame.EmitAdapterBody(code, ShimId.RunRay)
     cold := frame.ColdTail(code, true)
     end := ColdSite(mut code.enc, true)
     return EnterRaySites(start: start, end: end, frame: frame, cold: cold, body_return: body_return)
 }
 
-/// Emits EnterNative with `Epilogue` (`dec [r15 + CxJsDepth]`) and labels its cold stack transitions.
-export Frame.EmitEnterNativeWithUnwind(code: mut masm_x64.Asm): EnterRaySites {
+/// Emits EnterNative under `abi` with `Epilogue` (`dec [r15 + CxJsDepth]`) and labels its cold stack transitions
+/// (`O16`).
+export Frame.EmitEnterNativeWithUnwind(code: mut masm_x64.Asm, abi: ShimAbi): EnterRaySites {
     start := ColdSite(mut code.enc, true)
     var frame := Frame.New(layout.FrameKindStub)
+    frame.SetAbi(abi)
     body_return := frame.EmitAdapterBody(code, ShimId.CallNative)
     cold := frame.ColdTail(code, true)
     end := ColdSite(mut code.enc, true)

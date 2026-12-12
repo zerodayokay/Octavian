@@ -166,7 +166,7 @@ InterpMachine.ExecMemory(mut self, a: &Arena, g: &helios_ir.Graph, m: mut Model,
             try m.Write(ModelClass.Element, ops[0] & 0xFFFF_FFFF, ops[1] & 0xFFFF_FFFF, locs, ops[2])
         }
         .LoadTypedArray {
-            match m.LoadTyped(nd.imm, ops[0], ops[1], g.RepOf(n), locs) {
+            match m.LoadTyped(nd.imm & TypedKindRawMask, ops[0], ops[1], g.RepOf(n), locs) {
                 .Value(v: x) {
                     v = x
                 }
@@ -180,7 +180,7 @@ InterpMachine.ExecMemory(mut self, a: &Arena, g: &helios_ir.Graph, m: mut Model,
         }
         .StoreTypedArray {
             // The element's conversion and J6's canonical NaN are the model's (interp_typed.mk).
-            match try m.StoreTyped(nd.imm, ops[0], ops[1], g.RepOf(g.Input(n, 2)), ops[2], locs) {
+            match try m.StoreTyped(nd.imm & TypedKindRawMask, ops[0], ops[1], g.RepOf(g.Input(n, 2)), ops[2], locs) {
                 .Value(v: _) {}
                 .Unsupported {
                     return InterpStep.Halt(o: InterpEnded(OutcomeKind.Unsupported, n, ""))
@@ -292,7 +292,7 @@ InterpMachine.ExecAlloc(mut self, a: &Arena, g: &helios_ir.Graph, m: mut Model, 
     return InterpStep.Next
 }
 
-// A call (12 6.6, ): it writes every class of its location set (and every typed-array class) and returns an
+// A call (12 6.6): it writes every class of its location set (and every typed-array class) and returns an
 // unconstrained value: the one a test forced for it, else `InterpCallValue` of the model's mix.
 InterpMachine.ExecCall(mut self, a: &Arena, g: &helios_ir.Graph, m: mut Model, n: helios_ir.NodeId): InterpStep from a {
     nd := g.NodeAt(n)

@@ -648,18 +648,22 @@ export linear view struct AgentRegistry {
     committed_count: atomic.Atomic[u32]
 }
 
+ClampRegistryCapacity(capacity: int): int {
+    if capacity <= 0 {
+        return 1
+    }
+    if capacity > RegistryMaxSlots {
+        return RegistryMaxSlots
+    }
+    return capacity
+}
+
 /// Creates a cluster registry with capacity up to `capacity` (capped at `RegistryMaxSlots = 65,536`).
 /// Commits only the initial block (up to `RegistryBlockSlots = 32` slots) up front; later blocks are committed on demand
 /// via `CommitNextBlock` before publishing `committed_count`.
 export AgentRegistry.New(a: &Arena, cluster_id: u32, capacity: int): OutOfMemory!AgentRegistry {
     _ = a
-    max_cap := if capacity <= 0 {
-        1
-    } else if capacity > RegistryMaxSlots {
-        RegistryMaxSlots
-    } else {
-        capacity
-    }
+    max_cap := ClampRegistryCapacity(capacity)
     num_blocks := (max_cap + RegistryBlockSlots - 1) / RegistryBlockSlots
     first_slots := if max_cap < RegistryBlockSlots { max_cap } else { RegistryBlockSlots }
     slab := trusted.BlockSlab[RegistryBlock].New(Trunc[u32](num_blocks), MakeRegistryBlock()) else {
@@ -672,6 +676,25 @@ export AgentRegistry.New(a: &Arena, cluster_id: u32, capacity: int): OutOfMemory
         slab: slab,
         committed_blocks: atomic.Atomic[u32].New(1),
         committed_count: atomic.Atomic[u32].New(Trunc[u32](first_slots)),
+    )
+}
+
+/// Creates a lazy cluster registry with capacity up to `capacity` (capped at `RegistryMaxSlots = 65,536`)
+/// with `0` OS syscalls and `0` committed memory.
+/// Block `0` is reserved and committed on the first `SpawnSlot` or `CommitNextBlock` call.
+export AgentRegistry.NewLazy(cluster_id: u32, capacity: int): OutOfMemory!AgentRegistry {
+    max_cap := ClampRegistryCapacity(capacity)
+    num_blocks := (max_cap + RegistryBlockSlots - 1) / RegistryBlockSlots
+    slab := trusted.BlockSlab[RegistryBlock].NewLazy(Trunc[u32](num_blocks)) else {
+        fail OutOfMemory
+    }
+    return AgentRegistry(
+        cluster_id: atomic.Atomic[u32].New(cluster_id),
+        max_slots: Trunc[u32](max_cap),
+        max_blocks: num_blocks,
+        slab: slab,
+        committed_blocks: atomic.Atomic[u32].New(0),
+        committed_count: atomic.Atomic[u32].New(0),
     )
 }
 
@@ -769,10 +792,33 @@ export AgentRegistry.ResetForCluster(&self, cluster_id: u32) {
     }
 }
 
-/// Claims the next free committed slot in the registry for a new agent: the claim carries the
+AgentRegistry.EnsureFirstBlock(&self): OutOfMemory!void {
+    // acquire; pairs with Release stores in EnsureFirstBlock and CommitNextBlock
+    if self.committed_count.Load(atomic.Acquire) > 0 {
+        return
+    }
+    res := self.slab.CommitFirst(MakeRegistryBlock) else {
+        fail OutOfMemory
+    }
+    if res.blocks > 0 {
+        first_raw := res.blocks *% Trunc[u32](RegistryBlockSlots)
+        first_count := if first_raw > self.max_slots { self.max_slots } else { first_raw }
+        PublishMonotonicMax(&self.committed_blocks, res.blocks)
+        PublishMonotonicMax(&self.committed_count, first_count)
+    }
+}
+
+/// Claims the next free committed slot in the registry for a new agent (04-agents.md 11.1): the claim carries the
 /// agent's block, already published under its signifier (`IdOf` names it); none if every committed slot is taken.
+/// When constructed lazily (`NewLazy`), commits block `0` on the first spawn without committing later blocks.
 export AgentRegistry.SpawnSlot(&self, can_block: bool, is_pool: bool): ?trusted.SpawnClaim from self {
-    cap := Cast[int](self.Capacity())
+    var cap := Cast[int](self.Capacity())
+    if cap == 0 {
+        self.EnsureFirstBlock() else {
+            return none
+        }
+        cap = Cast[int](self.Capacity())
+    }
     for i in 0..cap {
         blk_idx := i / RegistryBlockSlots
         local_idx := i % RegistryBlockSlots

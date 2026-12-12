@@ -1,4 +1,4 @@
-// Comprehensive end-to-end tests for the WebAssembly JavaScript API (`oct_exec.builtins/wasm`, W1E, L-677):
+// Comprehensive end-to-end tests for the WebAssembly JavaScript API (`oct_exec.builtins/wasm`, W1E):
 // `WebAssembly.validate`, `compile`, `instantiate`, `compileStreaming`, `instantiateStreaming`,
 // `WebAssembly.{Module,Instance,Memory,Table,Global}`, JS<->Wasm calls, imports, re-entrancy, traps,
 // i64 BigInt, multi-value, funcref/externref, v128 boundary rejection, DataStore detach-on-grow,
@@ -62,11 +62,18 @@ JsCbResponseArrayBuffer(env: mut runtime.Env, fp: u64): word.Value {
     if !word.IsObject(th) {
         return word.Undefined
     }
-    t := runtime.ReserveTopWith(env, [th][..]) else {
+    t := runtime.ReserveTopWith(env, &[th]) else {
         return word.Exc
     }
     defer runtime.Release(env, t)
     return GetNamedProp(env, &t, 0, "buf")
+}
+
+// Callback 2 (`headersGet`): the exact `application/wasm` Content-Type of a streaming test Response.
+JsCbHeadersGet(env: mut runtime.Env, fp: u64): word.Value {
+    _ = fp
+    ct := env.s.InternBytes(env.atoms, "application/wasm".AsBytes()) else { return runtime.InternalIn(env) }
+    return word.EncodeStringUnchecked(ct)
 }
 
 const ApiNatives: [28]runtime.NativeFn = [
@@ -126,7 +133,7 @@ const NGlobValOf: u32 = 22
 const NJsAdd: u32 = 26
 const NJsRespAb: u32 = 27
 
-const ExtraNatives: [10]runtime.NativeFn = [
+const ExtraNatives: [12]runtime.NativeFn = [
     buffer.ArrayBufferConstructor,     // 28
     buffer.ArrayBufferProtoByteLength, // 29
     buffer.ArrayBufferProtoDetached,   // 30
@@ -137,6 +144,8 @@ const ExtraNatives: [10]runtime.NativeFn = [
     promise.PromiseConstructor,        // 35
     builtins_bigint.BigIntNative,      // 36
     errors.TypeErrorNative,            // 37
+    runtime.PromiseInternalNative,     // 38
+    JsCbHeadersGet,                    // 39
 ]
 
 const NAbCtor: u32 = 28
@@ -148,6 +157,8 @@ const NDvGetI32: u32 = 33
 const NDvSetI32: u32 = 34
 const NPromiseCtor: u32 = 35
 const NBigIntCtor: u32 = 36
+const NPromiseInternal: u32 = 38
+const NJsHdrGet: u32 = 39
 
 WithApiEnv(sys: &System, body: ApiBody): string.HeapError!bool {
     var a := try Arena.New(sys.heap)
@@ -183,14 +194,14 @@ ApiEnvOnHeap(input: []u8, a: &Arena, s: mut string.StrHeap, henv: &string.HeapEn
     if !runtime.StartAgentLimits(mut *s.agent_cx, henv.pk, &vs) {
         fail vm.Unsupported
     }
-    var all_fns: [38]runtime.NativeFn = [WebAssemblyValidate; 38]
+    var all_fns: [40]runtime.NativeFn = [WebAssemblyValidate; 40]
     for i in 0..28 {
         all_fns[i] = ApiNatives[i]
     }
-    for i in 0..10 {
+    for i in 0..12 {
         all_fns[28 + i] = ExtraNatives[i]
     }
-    natives := try runtime.RegisterNatives(mut ct, all_fns[..])
+    natives := try runtime.RegisterNatives(mut ct, &all_fns)
     var out := List[u8].New(a)
     var trem := halo.TrustedRemembered.New(a)
     defer trem.Close()
@@ -245,7 +256,7 @@ ApiEnvOnHeap(input: []u8, a: &Arena, s: mut string.StrHeap, henv: &string.HeapEn
     }
     op_rec := env.ss.GetShape(op_sid)
     var h_op := runtime.HeapOf(mut *env.s)
-    op_cell := closure.NewObjectCell(mut h_op, op_sid, &op_rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    op_cell := closure.NewObjectCell(mut h_op, op_sid, &op_rec, elements.KindPackedInt32, &closure.NoSlots) else {
         run.ck.That(false)
         return
     }
@@ -299,6 +310,12 @@ ApiEnvOnHeap(input: []u8, a: &Arena, s: mut string.StrHeap, henv: &string.HeapEn
         _ = DefineDataProp(mut env, &pt, 0, "prototype", 1, shape.AttrWritable)
         runtime.Release(mut env, pt)
     }
+
+    pi_fn := object.NativeFunction(mut env, NPromiseInternal, false) else {
+        run.ck.That(false)
+        return
+    }
+    run.ck.That(env.realm.SetIntrinsic(realm.IntrinsicId.PromiseInternal, pi_fn))
 
     run.body(mut env, a, mut run.ck)
 }
@@ -370,10 +387,10 @@ PromiseResultOf(env: &runtime.Env, p: word.Value): word.Value {
 // Minimal valid Wasm module bytes: magic + version 1.
 const MinimalWasm: [8]u8 = [0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]
 
-// Module with 1 import ("env"."f" func ()->()), 1 export ("g" func ()->i32 = 42), and 1 custom section ("note" = "hi").
+// Module with 1 import ("env"."f" func->()), 1 export ("g" func->i32 = 42), and 1 custom section ("note" = "hi").
 const InspectWasm: [57]u8 = [
     0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
-    // Type section (2 types: ()->(), ()->i32)
+    // Type section (2 types:->(),->i32)
     0x01, 0x08, 0x02, 0x60, 0x00, 0x00, 0x60, 0x00, 0x01, 0x7F,
     // Import section: "env"."f" func type 0
     0x02, 0x09, 0x01, 0x03, 0x65, 0x6E, 0x76, 0x01, 0x66, 0x00, 0x00,
@@ -398,42 +415,42 @@ BodyApiValidateAndModule(env: mut runtime.Env, a: &Arena, ck: mut string.Checks)
     defer runtime.Release(env, t)
 
     // validate(validBuf) == true, validate(badBuf) == false, validate(123) throws TypeError.
-    vb := MakeBufFromBytes(env, InspectWasm[..]) else {
+    vb := MakeBufFromBytes(env, &InspectWasm) else {
         ck.That(false)
         return
     }
     t.Store(mut *env.vs, 0, vb)
-    ck.That(object.CallNative(env, NValidate, word.Undefined, [t.Load(&*env.vs, 0)][..]) == word.True)
+    ck.That(object.CallNative(env, NValidate, word.Undefined, &[t.Load(&*env.vs, 0)]) == word.True)
 
     // DataView subview covering bytes 0..8 (MinimalWasm) is valid; bytes 1..8 is invalid.
-    dv_ok := NewNative(env, NDvCtor, [t.Load(&*env.vs, 0), word.BoxInt32(0), word.BoxInt32(8)][..])
+    dv_ok := NewNative(env, NDvCtor, &[t.Load(&*env.vs, 0), word.BoxInt32(0), word.BoxInt32(8)])
     t.Store(mut *env.vs, 1, dv_ok)
-    ck.That(object.CallNative(env, NValidate, word.Undefined, [t.Load(&*env.vs, 1)][..]) == word.True)
-    dv_bad := NewNative(env, NDvCtor, [t.Load(&*env.vs, 0), word.BoxInt32(1), word.BoxInt32(7)][..])
+    ck.That(object.CallNative(env, NValidate, word.Undefined, &[t.Load(&*env.vs, 1)]) == word.True)
+    dv_bad := NewNative(env, NDvCtor, &[t.Load(&*env.vs, 0), word.BoxInt32(1), word.BoxInt32(7)])
     t.Store(mut *env.vs, 2, dv_bad)
-    ck.That(object.CallNative(env, NValidate, word.Undefined, [t.Load(&*env.vs, 2)][..]) == word.False)
-    ck.That(object.CallNative(env, NValidate, word.Undefined, [word.BoxInt32(7)][..]) == word.Exc)
+    ck.That(object.CallNative(env, NValidate, word.Undefined, &[t.Load(&*env.vs, 2)]) == word.False)
+    ck.That(object.CallNative(env, NValidate, word.Undefined, &[word.BoxInt32(7)]) == word.Exc)
     ck.That(TakeExcHasProto(env, realm.IntrinsicId.TypeErrorProto))
 
     // new WebAssembly.Module(invalid) throws WebAssembly.CompileError; calling without new throws TypeError.
-    ck.That(NewNative(env, NModCtor, [t.Load(&*env.vs, 2)][..]) == word.Exc)
+    ck.That(NewNative(env, NModCtor, &[t.Load(&*env.vs, 2)]) == word.Exc)
     ck.That(TakeExcHasProto(env, realm.IntrinsicId.WebAssemblyCompileErrorProto))
-    ck.That(object.CallNative(env, NModCtor, word.Undefined, [t.Load(&*env.vs, 0)][..]) == word.Exc)
+    ck.That(object.CallNative(env, NModCtor, word.Undefined, &[t.Load(&*env.vs, 0)]) == word.Exc)
     ck.That(TakeExcHasProto(env, realm.IntrinsicId.TypeErrorProto))
 
     // Valid Module + exports + imports + customSections.
-    mod_w := NewNative(env, NModCtor, [t.Load(&*env.vs, 0)][..])
+    mod_w := NewNative(env, NModCtor, &[t.Load(&*env.vs, 0)])
     ck.That(IsWasmModuleObj(&*env, mod_w))
     t.Store(mut *env.vs, 3, mod_w)
 
-    ex_arr := object.CallNative(env, NModExports, word.Undefined, [t.Load(&*env.vs, 3)][..])
+    ex_arr := object.CallNative(env, NModExports, word.Undefined, &[t.Load(&*env.vs, 3)])
     t.Store(mut *env.vs, 4, ex_arr)
     ex0 := runtime.GetProperty(env, word.RefIndex(t.Load(&*env.vs, 4)), prop.PropertyKey.Index(i: 0), t.Load(&*env.vs, 4))
     t.Store(mut *env.vs, 5, ex0)
     ck.That(object.IsStr(env, GetNamedProp(env, &t, 5, "name"), "g"))
     ck.That(object.IsStr(env, GetNamedProp(env, &t, 5, "kind"), "function"))
 
-    im_arr := object.CallNative(env, NModImports, word.Undefined, [t.Load(&*env.vs, 3)][..])
+    im_arr := object.CallNative(env, NModImports, word.Undefined, &[t.Load(&*env.vs, 3)])
     t.Store(mut *env.vs, 4, im_arr)
     im0 := runtime.GetProperty(env, word.RefIndex(t.Load(&*env.vs, 4)), prop.PropertyKey.Index(i: 0), t.Load(&*env.vs, 4))
     t.Store(mut *env.vs, 5, im0)
@@ -445,7 +462,7 @@ BodyApiValidateAndModule(env: mut runtime.Env, a: &Arena, ck: mut string.Checks)
         ck.That(false)
         return
     }
-    cs_arr := object.CallNative(env, NModCustom, word.Undefined, [t.Load(&*env.vs, 3), note_s][..])
+    cs_arr := object.CallNative(env, NModCustom, word.Undefined, &[t.Load(&*env.vs, 3), note_s])
     t.Store(mut *env.vs, 4, cs_arr)
     cs0 := runtime.GetProperty(env, word.RefIndex(t.Load(&*env.vs, 4)), prop.PropertyKey.Index(i: 0), t.Load(&*env.vs, 4))
     ck.That(buffer.IsArrayBufferObj(&*env, cs0))
@@ -470,39 +487,39 @@ BodyApiMemory(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     t.Store(mut *env.vs, 0, desc)
     ck.That(SetObjProp(env, 0, &t, "initial", word.BoxInt32(1), 5))
     ck.That(SetObjProp(env, 0, &t, "maximum", word.BoxInt32(3), 5))
-    mem := NewNative(env, NMemCtor, [t.Load(&*env.vs, 0)][..])
+    mem := NewNative(env, NMemCtor, &[t.Load(&*env.vs, 0)])
     ck.That(IsWasmMemoryObj(&*env, mem))
     t.Store(mut *env.vs, 1, mem)
 
     // .buffer identity cached, byteLength == 65536, transfer() throws TypeError.
-    b1 := object.CallNative(env, NMemBuf, t.Load(&*env.vs, 1), object.NoValues[..])
+    b1 := object.CallNative(env, NMemBuf, t.Load(&*env.vs, 1), &object.NoValues)
     t.Store(mut *env.vs, 2, b1)
     ck.That(buffer.IsArrayBufferObj(&*env, t.Load(&*env.vs, 2)))
-    ck.That(object.CallNative(env, NMemBuf, t.Load(&*env.vs, 1), object.NoValues[..]) == t.Load(&*env.vs, 2))
-    ck.That(object.CallNative(env, NAbByteLen, t.Load(&*env.vs, 2), object.NoValues[..]) == word.BoxInt32(65536))
-    ck.That(object.CallNative(env, NAbTransfer, t.Load(&*env.vs, 2), object.NoValues[..]) == word.Exc)
+    ck.That(object.CallNative(env, NMemBuf, t.Load(&*env.vs, 1), &object.NoValues) == t.Load(&*env.vs, 2))
+    ck.That(object.CallNative(env, NAbByteLen, t.Load(&*env.vs, 2), &object.NoValues) == word.BoxInt32(65536))
+    ck.That(object.CallNative(env, NAbTransfer, t.Load(&*env.vs, 2), &object.NoValues) == word.Exc)
     ck.That(TakeExcHasProto(env, realm.IntrinsicId.TypeErrorProto))
 
     // Write 0x13572468 via DataView at offset 16.
-    dv := NewNative(env, NDvCtor, [t.Load(&*env.vs, 2)][..])
+    dv := NewNative(env, NDvCtor, &[t.Load(&*env.vs, 2)])
     t.Store(mut *env.vs, 3, dv)
-    ck.That(object.CallNative(env, NDvSetI32, t.Load(&*env.vs, 3), [word.BoxInt32(16), word.BoxInt32(0x1357_2468), word.True][..]) == word.Undefined)
+    ck.That(object.CallNative(env, NDvSetI32, t.Load(&*env.vs, 3), &[word.BoxInt32(16), word.BoxInt32(0x1357_2468), word.True]) == word.Undefined)
 
     // grow(1) returns 1, detaches old buffer, preserves written data in new 128 KiB buffer!
-    old_p := object.CallNative(env, NMemGrow, t.Load(&*env.vs, 1), [word.BoxInt32(1)][..])
+    old_p := object.CallNative(env, NMemGrow, t.Load(&*env.vs, 1), &[word.BoxInt32(1)])
     ck.That(old_p == word.BoxInt32(1))
-    ck.That(object.CallNative(env, NAbDetached, t.Load(&*env.vs, 2), object.NoValues[..]) == word.True)
-    b2 := object.CallNative(env, NMemBuf, t.Load(&*env.vs, 1), object.NoValues[..])
+    ck.That(object.CallNative(env, NAbDetached, t.Load(&*env.vs, 2), &object.NoValues) == word.True)
+    b2 := object.CallNative(env, NMemBuf, t.Load(&*env.vs, 1), &object.NoValues)
     t.Store(mut *env.vs, 4, b2)
     ck.That(b2 != t.Load(&*env.vs, 2))
-    ck.That(object.CallNative(env, NAbByteLen, t.Load(&*env.vs, 4), object.NoValues[..]) == word.BoxInt32(131072))
-    dv2 := NewNative(env, NDvCtor, [t.Load(&*env.vs, 4)][..])
-    ck.That(object.CallNative(env, NDvGetI32, dv2, [word.BoxInt32(16), word.True][..]) == word.BoxInt32(0x1357_2468))
+    ck.That(object.CallNative(env, NAbByteLen, t.Load(&*env.vs, 4), &object.NoValues) == word.BoxInt32(131072))
+    dv2 := NewNative(env, NDvCtor, &[t.Load(&*env.vs, 4)])
+    ck.That(object.CallNative(env, NDvGetI32, dv2, &[word.BoxInt32(16), word.True]) == word.BoxInt32(0x1357_2468))
 
     // grow(2) past max 3 throws RangeError, leaving b2 attached.
-    ck.That(object.CallNative(env, NMemGrow, t.Load(&*env.vs, 1), [word.BoxInt32(2)][..]) == word.Exc)
+    ck.That(object.CallNative(env, NMemGrow, t.Load(&*env.vs, 1), &[word.BoxInt32(2)]) == word.Exc)
     ck.That(TakeExcHasProto(env, realm.IntrinsicId.RangeErrorProto))
-    ck.That(object.CallNative(env, NAbDetached, t.Load(&*env.vs, 4), object.NoValues[..]) == word.False)
+    ck.That(object.CallNative(env, NAbDetached, t.Load(&*env.vs, 4), &object.NoValues) == word.False)
 
     // Shared memory requires maximum; with maximum creates SharedArrayBuffer and grows without detaching.
     sdesc := object.NewObj(env) else {
@@ -512,15 +529,15 @@ BodyApiMemory(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     t.Store(mut *env.vs, 0, sdesc)
     ck.That(SetObjProp(env, 0, &t, "initial", word.BoxInt32(1), 5))
     ck.That(SetObjProp(env, 0, &t, "shared", word.True, 5))
-    ck.That(NewNative(env, NMemCtor, [t.Load(&*env.vs, 0)][..]) == word.Exc)
+    ck.That(NewNative(env, NMemCtor, &[t.Load(&*env.vs, 0)]) == word.Exc)
     ck.That(TakeExcHasProto(env, realm.IntrinsicId.TypeErrorProto))
     ck.That(SetObjProp(env, 0, &t, "maximum", word.BoxInt32(2), 5))
-    smem := NewNative(env, NMemCtor, [t.Load(&*env.vs, 0)][..])
+    smem := NewNative(env, NMemCtor, &[t.Load(&*env.vs, 0)])
     ck.That(IsWasmMemoryObj(&*env, smem))
     t.Store(mut *env.vs, 1, smem)
-    sb := object.CallNative(env, NMemBuf, t.Load(&*env.vs, 1), object.NoValues[..])
+    sb := object.CallNative(env, NMemBuf, t.Load(&*env.vs, 1), &object.NoValues)
     ck.That(buffer.IsSharedArrayBufferObj(&*env, sb))
-    ck.That(object.CallNative(env, NMemGrow, t.Load(&*env.vs, 1), [word.BoxInt32(1)][..]) == word.BoxInt32(1))
+    ck.That(object.CallNative(env, NMemGrow, t.Load(&*env.vs, 1), &[word.BoxInt32(1)]) == word.BoxInt32(1))
 }
 
 // ---- Test 3: WebAssembly.Table & WebAssembly.Global ----
@@ -551,17 +568,17 @@ BodyApiTableAndGlobal(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
         return
     }
     t.Store(mut *env.vs, 1, obj1)
-    tbl := NewNative(env, NTblCtor, [t.Load(&*env.vs, 0), t.Load(&*env.vs, 1)][..])
+    tbl := NewNative(env, NTblCtor, &[t.Load(&*env.vs, 0), t.Load(&*env.vs, 1)])
     ck.That(IsWasmTableObj(&*env, tbl))
     t.Store(mut *env.vs, 2, tbl)
-    ck.That(object.CallNative(env, NTblLen, t.Load(&*env.vs, 2), object.NoValues[..]) == word.BoxInt32(2))
-    ck.That(object.CallNative(env, NTblGet, t.Load(&*env.vs, 2), [word.BoxInt32(0)][..]) == t.Load(&*env.vs, 1))
-    ck.That(object.CallNative(env, NTblSet, t.Load(&*env.vs, 2), [word.BoxInt32(1), word.BoxInt32(77)][..]) == word.Undefined)
-    ck.That(object.CallNative(env, NTblGet, t.Load(&*env.vs, 2), [word.BoxInt32(1)][..]) == word.BoxInt32(77))
-    ck.That(object.CallNative(env, NTblGrow, t.Load(&*env.vs, 2), [word.BoxInt32(2), word.BoxInt32(99)][..]) == word.BoxInt32(2))
-    ck.That(object.CallNative(env, NTblLen, t.Load(&*env.vs, 2), object.NoValues[..]) == word.BoxInt32(4))
-    ck.That(object.CallNative(env, NTblGet, t.Load(&*env.vs, 2), [word.BoxInt32(3)][..]) == word.BoxInt32(99))
-    ck.That(object.CallNative(env, NTblGrow, t.Load(&*env.vs, 2), [word.BoxInt32(1)][..]) == word.Exc)
+    ck.That(object.CallNative(env, NTblLen, t.Load(&*env.vs, 2), &object.NoValues) == word.BoxInt32(2))
+    ck.That(object.CallNative(env, NTblGet, t.Load(&*env.vs, 2), &[word.BoxInt32(0)]) == t.Load(&*env.vs, 1))
+    ck.That(object.CallNative(env, NTblSet, t.Load(&*env.vs, 2), &[word.BoxInt32(1), word.BoxInt32(77)]) == word.Undefined)
+    ck.That(object.CallNative(env, NTblGet, t.Load(&*env.vs, 2), &[word.BoxInt32(1)]) == word.BoxInt32(77))
+    ck.That(object.CallNative(env, NTblGrow, t.Load(&*env.vs, 2), &[word.BoxInt32(2), word.BoxInt32(99)]) == word.BoxInt32(2))
+    ck.That(object.CallNative(env, NTblLen, t.Load(&*env.vs, 2), &object.NoValues) == word.BoxInt32(4))
+    ck.That(object.CallNative(env, NTblGet, t.Load(&*env.vs, 2), &[word.BoxInt32(3)]) == word.BoxInt32(99))
+    ck.That(object.CallNative(env, NTblGrow, t.Load(&*env.vs, 2), &[word.BoxInt32(1)]) == word.Exc)
     ck.That(TakeExcHasProto(env, realm.IntrinsicId.RangeErrorProto))
 
     // anyfunc Table rejects plain JS function with TypeError.
@@ -570,14 +587,14 @@ BodyApiTableAndGlobal(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
         return
     }
     ck.That(SetObjProp(env, 0, &t, "element", af_s, 5))
-    ftbl := NewNative(env, NTblCtor, [t.Load(&*env.vs, 0)][..])
+    ftbl := NewNative(env, NTblCtor, &[t.Load(&*env.vs, 0)])
     t.Store(mut *env.vs, 2, ftbl)
-    ck.That(object.CallNative(env, NTblGet, t.Load(&*env.vs, 2), [word.BoxInt32(0)][..]) == word.Null)
+    ck.That(object.CallNative(env, NTblGet, t.Load(&*env.vs, 2), &[word.BoxInt32(0)]) == word.Null)
     js_fn := object.NativeFunction(env, NJsAdd, false) else {
         ck.That(false)
         return
     }
-    ck.That(object.CallNative(env, NTblSet, t.Load(&*env.vs, 2), [word.BoxInt32(0), js_fn][..]) == word.Exc)
+    ck.That(object.CallNative(env, NTblSet, t.Load(&*env.vs, 2), &[word.BoxInt32(0), js_fn]) == word.Exc)
     ck.That(TakeExcHasProto(env, realm.IntrinsicId.TypeErrorProto))
 
     // Mutable i64 Global (BigInt conversion, value getter/setter, valueOf, immutable TypeError).
@@ -592,16 +609,16 @@ BodyApiTableAndGlobal(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     }
     ck.That(SetObjProp(env, 0, &t, "value", i64_s, 5))
     ck.That(SetObjProp(env, 0, &t, "mutable", word.True, 5))
-    bi123 := object.CallNative(env, NBigIntCtor, word.Undefined, [word.BoxInt32(123)][..])
+    bi123 := object.CallNative(env, NBigIntCtor, word.Undefined, &[word.BoxInt32(123)])
     t.Store(mut *env.vs, 3, bi123)
-    glob := NewNative(env, NGlobCtor, [t.Load(&*env.vs, 0), t.Load(&*env.vs, 3)][..])
+    glob := NewNative(env, NGlobCtor, &[t.Load(&*env.vs, 0), t.Load(&*env.vs, 3)])
     ck.That(IsWasmGlobalObj(&*env, glob))
     t.Store(mut *env.vs, 4, glob)
-    gv := object.CallNative(env, NGlobGet, t.Load(&*env.vs, 4), object.NoValues[..])
+    gv := object.CallNative(env, NGlobGet, t.Load(&*env.vs, 4), &object.NoValues)
     ck.That(word.IsBigInt(gv) && (builtins_bigint.ToBigInt64(env, gv) else { i64(0) }) == 123)
-    bi999 := object.CallNative(env, NBigIntCtor, word.Undefined, [word.BoxInt32(999)][..])
-    ck.That(object.CallNative(env, NGlobSet, t.Load(&*env.vs, 4), [bi999][..]) == word.Undefined)
-    gv2 := object.CallNative(env, NGlobValOf, t.Load(&*env.vs, 4), object.NoValues[..])
+    bi999 := object.CallNative(env, NBigIntCtor, word.Undefined, &[word.BoxInt32(999)])
+    ck.That(object.CallNative(env, NGlobSet, t.Load(&*env.vs, 4), &[bi999]) == word.Undefined)
+    gv2 := object.CallNative(env, NGlobValOf, t.Load(&*env.vs, 4), &object.NoValues)
     ck.That(word.IsBigInt(gv2) && (builtins_bigint.ToBigInt64(env, gv2) else { i64(0) }) == 999)
 
     // Immutable i32 global rejects .value = 5 with TypeError.
@@ -611,10 +628,10 @@ BodyApiTableAndGlobal(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     }
     ck.That(SetObjProp(env, 0, &t, "value", i32_s, 5))
     ck.That(SetObjProp(env, 0, &t, "mutable", word.False, 5))
-    iglob := NewNative(env, NGlobCtor, [t.Load(&*env.vs, 0), word.BoxInt32(7)][..])
+    iglob := NewNative(env, NGlobCtor, &[t.Load(&*env.vs, 0), word.BoxInt32(7)])
     t.Store(mut *env.vs, 4, iglob)
-    ck.That(object.CallNative(env, NGlobGet, t.Load(&*env.vs, 4), object.NoValues[..]) == word.BoxInt32(7))
-    ck.That(object.CallNative(env, NGlobSet, t.Load(&*env.vs, 4), [word.BoxInt32(8)][..]) == word.Exc)
+    ck.That(object.CallNative(env, NGlobGet, t.Load(&*env.vs, 4), &object.NoValues) == word.BoxInt32(7))
+    ck.That(object.CallNative(env, NGlobSet, t.Load(&*env.vs, 4), &[word.BoxInt32(8)]) == word.Exc)
     ck.That(TakeExcHasProto(env, realm.IntrinsicId.TypeErrorProto))
 }
 
@@ -628,12 +645,12 @@ BodyApiTableAndGlobal(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
 //  - "add64" (func 2: (i64,i64)->i64)
 //  - "swap" (func 3: (i32,i32)->(i32,i32))
 //  - "growAndWrite" (func 4: (i32)->i32: stores at 0, grows memory by 1, bumps global +1, returns old pages)
-//  - "divZero" (func 5: ()->i32: 1 / 0 -> RuntimeError)
+//  - "divZero" (func 5:->i32: 1 / 0 -> RuntimeError)
 //  - "simdId" (func 6: (v128)->v128 -> TypeError from JS)
 BuildFullJsInteropModule(a: &Arena): []u8 from a {
     var out := List[u8].New(a)
-    out.Extend(front_wasm.WasmMagic[..]) else {}
-    out.Extend(front_wasm.WasmVersion1[..]) else {}
+    out.Extend(&front_wasm.WasmMagic) else {}
+    out.Extend(&front_wasm.WasmVersion1) else {}
 
     // Section 1 (Type): 6 types (34 payload bytes + 2 header bytes = 36)
     types_sec: [36]u8 = [
@@ -645,7 +662,7 @@ BuildFullJsInteropModule(a: &Arena): []u8 from a {
         0x60, 0, 1, 0x7F,
         0x60, 1, 0x7B, 1, 0x7B,
     ]
-    out.Extend(types_sec[..]) else {}
+    out.Extend(&types_sec) else {}
 
     // Section 2 (Import): 3 imports ("env"."jsAdd", "env"."mem", "env"."g") (34 payload bytes + 2 = 36)
     imp_sec: [36]u8 = [
@@ -654,11 +671,11 @@ BuildFullJsInteropModule(a: &Arena): []u8 from a {
         0x03, 0x65, 0x6E, 0x76, 0x03, 0x6D, 0x65, 0x6D, 0x02, 0x01, 0x01, 0x03,
         0x03, 0x65, 0x6E, 0x76, 0x01, 0x67, 0x03, 0x7F, 0x01,
     ]
-    out.Extend(imp_sec[..]) else {}
+    out.Extend(&imp_sec) else {}
 
     // Section 3 (Function): 6 defined funcs (indices 1..6) -> types [0, 1, 2, 3, 4, 5]
     fn_sec: [9]u8 = [0x03, 7, 6, 0, 1, 2, 3, 4, 5]
-    out.Extend(fn_sec[..]) else {}
+    out.Extend(&fn_sec) else {}
 
     // Section 7 (Export): 7 exports (67 payload bytes + 2 = 69)
     ex_sec: [69]u8 = [
@@ -671,7 +688,7 @@ BuildFullJsInteropModule(a: &Arena): []u8 from a {
         7, 0x64, 0x69, 0x76, 0x5A, 0x65, 0x72, 0x6F, 0x00, 5,                                // "divZero" -> func 5
         6, 0x73, 0x69, 0x6D, 0x64, 0x49, 0x64, 0x00, 6,                                      // "simdId" -> func 6
     ]
-    out.Extend(ex_sec[..]) else {}
+    out.Extend(&ex_sec) else {}
 
     // Section 10 (Code): 6 bodies (59 payload bytes + 2 = 61)
     code_sec: [61]u8 = [
@@ -689,7 +706,7 @@ BuildFullJsInteropModule(a: &Arena): []u8 from a {
         // func 6 (simdId): 4 bytes
         4, 0, 0x20, 0, 0x0B,
     ]
-    out.Extend(code_sec[..]) else {}
+    out.Extend(&code_sec) else {}
     return out.Done()[..]
 }
 
@@ -707,12 +724,12 @@ BodyApiInstanceAndGc(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
         return
     }
     t.Store(mut *env.vs, 7, mb)
-    mod_w := NewNative(env, NModCtor, [t.Load(&*env.vs, 7)][..])
+    mod_w := NewNative(env, NModCtor, &[t.Load(&*env.vs, 7)])
     ck.That(IsWasmModuleObj(&*env, mod_w))
     t.Store(mut *env.vs, 0, mod_w)
 
     // Missing importObject throws TypeError.
-    ck.That(NewNative(env, NInstCtor, [t.Load(&*env.vs, 0)][..]) == word.Exc)
+    ck.That(NewNative(env, NInstCtor, &[t.Load(&*env.vs, 0)]) == word.Exc)
     ck.That(TakeExcHasProto(env, realm.IntrinsicId.TypeErrorProto))
 
     // Allocate Memory(1, 3) and mutable i32 Global(10).
@@ -723,9 +740,9 @@ BodyApiInstanceAndGc(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     t.Store(mut *env.vs, 7, md)
     ck.That(SetObjProp(env, 7, &t, "initial", word.BoxInt32(1), 8))
     ck.That(SetObjProp(env, 7, &t, "maximum", word.BoxInt32(3), 8))
-    mem := NewNative(env, NMemCtor, [t.Load(&*env.vs, 7)][..])
+    mem := NewNative(env, NMemCtor, &[t.Load(&*env.vs, 7)])
     t.Store(mut *env.vs, 1, mem)
-    ob := object.CallNative(env, NMemBuf, t.Load(&*env.vs, 1), object.NoValues[..])
+    ob := object.CallNative(env, NMemBuf, t.Load(&*env.vs, 1), &object.NoValues)
     t.Store(mut *env.vs, 6, ob)
 
     gd := object.NewObj(env) else {
@@ -739,7 +756,7 @@ BodyApiInstanceAndGc(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     }
     ck.That(SetObjProp(env, 7, &t, "value", i32_s, 8))
     ck.That(SetObjProp(env, 7, &t, "mutable", word.True, 8))
-    glob := NewNative(env, NGlobCtor, [t.Load(&*env.vs, 7), word.BoxInt32(10)][..])
+    glob := NewNative(env, NGlobCtor, &[t.Load(&*env.vs, 7), word.BoxInt32(10)])
     t.Store(mut *env.vs, 2, glob)
 
     // Build importObject = { env: { jsAdd, mem, g } }.
@@ -763,12 +780,12 @@ BodyApiInstanceAndGc(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     ck.That(SetObjProp(env, 3, &t, "env", t.Load(&*env.vs, 7), 8))
 
     // Instantiate!
-    inst := NewNative(env, NInstCtor, [t.Load(&*env.vs, 0), t.Load(&*env.vs, 3)][..])
+    inst := NewNative(env, NInstCtor, &[t.Load(&*env.vs, 0), t.Load(&*env.vs, 3)])
     ck.That(IsWasmInstanceObj(&*env, inst))
     t.Store(mut *env.vs, 4, inst)
 
     // .exports is a frozen null-prototype object.
-    ex := object.CallNative(env, NInstExports, t.Load(&*env.vs, 4), object.NoValues[..])
+    ex := object.CallNative(env, NInstExports, t.Load(&*env.vs, 4), &object.NoValues)
     ck.That(word.IsObject(ex))
     t.Store(mut *env.vs, 5, ex)
     ck.That(runtime.GetPrototypeOf(env, word.RefIndex(t.Load(&*env.vs, 5))) == word.Null)
@@ -777,32 +794,32 @@ BodyApiInstanceAndGc(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     reexp := GetNamedProp(env, &t, 5, "reexp")
     ck.That(IsWasmExportedFunc(&*env, reexp))
     t.Store(mut *env.vs, 7, reexp)
-    ck.That(runtime.Call(env, t.Load(&*env.vs, 7), word.Undefined, [word.BoxInt32(3), word.BoxInt32(4)][..]) == word.BoxInt32(1007))
+    ck.That(runtime.Call(env, t.Load(&*env.vs, 7), word.Undefined, &[word.BoxInt32(3), word.BoxInt32(4)]) == word.BoxInt32(1007))
 
     // 2. Wasm -> JS import call + JS exception propagation intact (RangeError).
     call_js := GetNamedProp(env, &t, 5, "callJs")
     t.Store(mut *env.vs, 7, call_js)
-    ck.That(runtime.Call(env, t.Load(&*env.vs, 7), word.Undefined, [word.BoxInt32(5), word.BoxInt32(6)][..]) == word.BoxInt32(1011))
-    ck.That(runtime.Call(env, t.Load(&*env.vs, 7), word.Undefined, [word.BoxInt32(999), word.BoxInt32(0)][..]) == word.Exc)
+    ck.That(runtime.Call(env, t.Load(&*env.vs, 7), word.Undefined, &[word.BoxInt32(5), word.BoxInt32(6)]) == word.BoxInt32(1011))
+    ck.That(runtime.Call(env, t.Load(&*env.vs, 7), word.Undefined, &[word.BoxInt32(999), word.BoxInt32(0)]) == word.Exc)
     ck.That(TakeExcHasProto(env, realm.IntrinsicId.RangeErrorProto))
     // Exported Wasm function is NOT a constructor!
-    ck.That(runtime.Construct(env, t.Load(&*env.vs, 7), object.NoValues[..], t.Load(&*env.vs, 7)) == word.Exc)
+    ck.That(runtime.Construct(env, t.Load(&*env.vs, 7), &object.NoValues, t.Load(&*env.vs, 7)) == word.Exc)
     ck.That(TakeExcHasProto(env, realm.IntrinsicId.TypeErrorProto))
 
     // 3. i64 BigInt export call.
     add64 := GetNamedProp(env, &t, 5, "add64")
     t.Store(mut *env.vs, 7, add64)
-    b1 := object.CallNative(env, NBigIntCtor, word.Undefined, [word.BoxInt32(100)][..])
+    b1 := object.CallNative(env, NBigIntCtor, word.Undefined, &[word.BoxInt32(100)])
     t.Store(mut *env.vs, 8, b1)
-    b2 := object.CallNative(env, NBigIntCtor, word.Undefined, [word.BoxInt32(250)][..])
+    b2 := object.CallNative(env, NBigIntCtor, word.Undefined, &[word.BoxInt32(250)])
     t.Store(mut *env.vs, 9, b2)
-    r64 := runtime.Call(env, t.Load(&*env.vs, 7), word.Undefined, [t.Load(&*env.vs, 8), t.Load(&*env.vs, 9)][..])
+    r64 := runtime.Call(env, t.Load(&*env.vs, 7), word.Undefined, &[t.Load(&*env.vs, 8), t.Load(&*env.vs, 9)])
     ck.That(word.IsBigInt(r64) && (builtins_bigint.ToBigInt64(env, r64) else { i64(0) }) == 350)
 
     // 4. Multi-value export returns JS Array [b, a].
     swap := GetNamedProp(env, &t, 5, "swap")
     t.Store(mut *env.vs, 7, swap)
-    sw := runtime.Call(env, t.Load(&*env.vs, 7), word.Undefined, [word.BoxInt32(11), word.BoxInt32(22)][..])
+    sw := runtime.Call(env, t.Load(&*env.vs, 7), word.Undefined, &[word.BoxInt32(11), word.BoxInt32(22)])
     ck.That(word.IsObject(sw))
     t.Store(mut *env.vs, 8, sw)
     ck.That(runtime.GetProperty(env, word.RefIndex(t.Load(&*env.vs, 8)), prop.PropertyKey.Index(i: 0), t.Load(&*env.vs, 8)) == word.BoxInt32(22))
@@ -811,23 +828,23 @@ BodyApiInstanceAndGc(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     // 5. Wasm memory.store + memory.grow detaches old JS .buffer + updates global visible to JS!
     gw := GetNamedProp(env, &t, 5, "growAndWrite")
     t.Store(mut *env.vs, 7, gw)
-    ck.That(runtime.Call(env, t.Load(&*env.vs, 7), word.Undefined, [word.BoxInt32(0x1122_3344)][..]) == word.BoxInt32(1))
-    ck.That(object.CallNative(env, NAbDetached, t.Load(&*env.vs, 6), object.NoValues[..]) == word.True)
-    nb := object.CallNative(env, NMemBuf, t.Load(&*env.vs, 1), object.NoValues[..])
+    ck.That(runtime.Call(env, t.Load(&*env.vs, 7), word.Undefined, &[word.BoxInt32(0x1122_3344)]) == word.BoxInt32(1))
+    ck.That(object.CallNative(env, NAbDetached, t.Load(&*env.vs, 6), &object.NoValues) == word.True)
+    nb := object.CallNative(env, NMemBuf, t.Load(&*env.vs, 1), &object.NoValues)
     t.Store(mut *env.vs, 8, nb)
-    ck.That(object.CallNative(env, NAbByteLen, t.Load(&*env.vs, 8), object.NoValues[..]) == word.BoxInt32(131072))
-    dv := NewNative(env, NDvCtor, [t.Load(&*env.vs, 8)][..])
-    ck.That(object.CallNative(env, NDvGetI32, dv, [word.BoxInt32(0), word.True][..]) == word.BoxInt32(0x1122_3344))
-    ck.That(object.CallNative(env, NGlobGet, t.Load(&*env.vs, 2), object.NoValues[..]) == word.BoxInt32(11))
+    ck.That(object.CallNative(env, NAbByteLen, t.Load(&*env.vs, 8), &object.NoValues) == word.BoxInt32(131072))
+    dv := NewNative(env, NDvCtor, &[t.Load(&*env.vs, 8)])
+    ck.That(object.CallNative(env, NDvGetI32, dv, &[word.BoxInt32(0), word.True]) == word.BoxInt32(0x1122_3344))
+    ck.That(object.CallNative(env, NGlobGet, t.Load(&*env.vs, 2), &object.NoValues) == word.BoxInt32(11))
 
     // 6. Trap throws WebAssembly.RuntimeError; v128 boundary throws TypeError.
     dz := GetNamedProp(env, &t, 5, "divZero")
     t.Store(mut *env.vs, 7, dz)
-    ck.That(runtime.Call(env, t.Load(&*env.vs, 7), word.Undefined, object.NoValues[..]) == word.Exc)
+    ck.That(runtime.Call(env, t.Load(&*env.vs, 7), word.Undefined, &object.NoValues) == word.Exc)
     ck.That(TakeExcHasProto(env, realm.IntrinsicId.WebAssemblyRuntimeErrorProto))
     sid := GetNamedProp(env, &t, 5, "simdId")
     t.Store(mut *env.vs, 7, sid)
-    ck.That(runtime.Call(env, t.Load(&*env.vs, 7), word.Undefined, [word.BoxInt32(0)][..]) == word.Exc)
+    ck.That(runtime.Call(env, t.Load(&*env.vs, 7), word.Undefined, &[word.BoxInt32(0)]) == word.Exc)
     ck.That(TakeExcHasProto(env, realm.IntrinsicId.TypeErrorProto))
 
     // 7. Real Halo moving nursery GC + HV1 heap walk across all live InstanceWasm* cells!
@@ -845,7 +862,7 @@ BodyApiInstanceAndGc(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     // Live instance & exports still work cleanly after moving GC!
     call_js2 := GetNamedProp(env, &t, 5, "callJs")
     t.Store(mut *env.vs, 7, call_js2)
-    ck.That(runtime.Call(env, t.Load(&*env.vs, 7), word.Undefined, [word.BoxInt32(20), word.BoxInt32(30)][..]) == word.BoxInt32(1050))
+    ck.That(runtime.Call(env, t.Load(&*env.vs, 7), word.Undefined, &[word.BoxInt32(20), word.BoxInt32(30)]) == word.BoxInt32(1050))
 }
 
 // ---- Test 5: Async WebAssembly.compile, instantiate, compileStreaming, instantiateStreaming ----
@@ -866,44 +883,44 @@ BodyApiPromises(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
         0x07, 0x07, 0x01, 0x03, 0x64, 0x62, 0x6C, 0x00, 0x00,
         0x0A, 0x09, 0x01, 0x07, 0x00, 0x20, 0x00, 0x41, 0x02, 0x6C, 0x0B,
     ]
-    vb := MakeBufFromBytes(env, dbl_bytes[..]) else {
+    vb := MakeBufFromBytes(env, &dbl_bytes) else {
         ck.That(false)
         return
     }
     t.Store(mut *env.vs, 0, vb)
 
     // WebAssembly.compile(valid) -> fulfilled Promise<Module>.
-    p1 := object.CallNative(env, NCompile, word.Undefined, [t.Load(&*env.vs, 0)][..])
+    p1 := object.CallNative(env, NCompile, word.Undefined, &[t.Load(&*env.vs, 0)])
     ck.That(PromiseStateOf(&*env, p1) == runtime.PromiseFulfilled)
     m1 := PromiseResultOf(&*env, p1)
     ck.That(IsWasmModuleObj(&*env, m1))
     t.Store(mut *env.vs, 1, m1)
 
     // WebAssembly.compile(invalid) -> rejected Promise<CompileError> (never throws synchronously!).
-    bad_b := MakeBufFromBytes(env, [u8(0xDE), 0xAD][..]) else {
+    bad_b := MakeBufFromBytes(env, &[u8(0xDE), 0xAD]) else {
         ck.That(false)
         return
     }
-    p2 := object.CallNative(env, NCompile, word.Undefined, [bad_b][..])
+    p2 := object.CallNative(env, NCompile, word.Undefined, &[bad_b])
     ck.That(PromiseStateOf(&*env, p2) == runtime.PromiseRejected)
     rej2 := PromiseResultOf(&*env, p2)
     ck.That(word.IsObject(rej2) && runtime.GetPrototypeOf(env, word.RefIndex(rej2)) == env.realm.GetIntrinsic(realm.IntrinsicId.WebAssemblyCompileErrorProto))
 
     // WebAssembly.instantiate(bytes) -> fulfilled Promise<{module, instance}>.
-    p3 := object.CallNative(env, NInstantiate, word.Undefined, [t.Load(&*env.vs, 0)][..])
+    p3 := object.CallNative(env, NInstantiate, word.Undefined, &[t.Load(&*env.vs, 0)])
     ck.That(PromiseStateOf(&*env, p3) == runtime.PromiseFulfilled)
     res3 := PromiseResultOf(&*env, p3)
     t.Store(mut *env.vs, 2, res3)
     ck.That(IsWasmModuleObj(&*env, GetNamedProp(env, &t, 2, "module")))
     inst3 := GetNamedProp(env, &t, 2, "instance")
     ck.That(IsWasmInstanceObj(&*env, inst3))
-    ex3 := object.CallNative(env, NInstExports, inst3, object.NoValues[..])
+    ex3 := object.CallNative(env, NInstExports, inst3, &object.NoValues)
     t.Store(mut *env.vs, 3, ex3)
     dbl_fn := GetNamedProp(env, &t, 3, "dbl")
-    ck.That(runtime.Call(env, dbl_fn, word.Undefined, [word.BoxInt32(21)][..]) == word.BoxInt32(42))
+    ck.That(runtime.Call(env, dbl_fn, word.Undefined, &[word.BoxInt32(21)]) == word.BoxInt32(42))
 
     // WebAssembly.instantiate(Module) -> fulfilled Promise<Instance>.
-    p4 := object.CallNative(env, NInstantiate, word.Undefined, [t.Load(&*env.vs, 1)][..])
+    p4 := object.CallNative(env, NInstantiate, word.Undefined, &[t.Load(&*env.vs, 1)])
     ck.That(PromiseStateOf(&*env, p4) == runtime.PromiseFulfilled)
     ck.That(IsWasmInstanceObj(&*env, PromiseResultOf(&*env, p4)))
 
@@ -919,12 +936,42 @@ BodyApiPromises(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
         return
     }
     ck.That(SetObjProp(env, 4, &t, "arrayBuffer", ab_fn, 5))
-    p5 := object.CallNative(env, NCompileStream, word.Undefined, [t.Load(&*env.vs, 4)][..])
-    ck.That(PromiseStateOf(&*env, p5) == runtime.PromiseFulfilled && IsWasmModuleObj(&*env, PromiseResultOf(&*env, p5)))
-    p6 := object.CallNative(env, NInstantiateStream, word.Undefined, [t.Load(&*env.vs, 4)][..])
-    ck.That(PromiseStateOf(&*env, p6) == runtime.PromiseFulfilled)
-    p7 := object.CallNative(env, NCompileStream, word.Undefined, [word.BoxInt32(5)][..])
-    ck.That(PromiseStateOf(&*env, p7) == runtime.PromiseRejected)
+    hg_fn := object.NativeFunction(env, NJsHdrGet, false) else {
+        ck.That(false)
+        return
+    }
+    ck.That(SetObjProp(env, 4, &t, "get", hg_fn, 5) && SetObjProp(env, 4, &t, "headers", t.Load(&*env.vs, 4), 5))
+    p5 := object.CallNative(env, NCompileStream, word.Undefined, &[t.Load(&*env.vs, 4)])
+    t.Store(mut *env.vs, 5, p5)
+    runtime.DrainJobs(env) else {
+        ck.That(false)
+        return
+    }
+    p5_now := t.Load(&*env.vs, 5)
+    ck.That(PromiseStateOf(&*env, p5_now) == runtime.PromiseFulfilled && IsWasmModuleObj(&*env, PromiseResultOf(&*env, p5_now)))
+    p6 := object.CallNative(env, NInstantiateStream, word.Undefined, &[t.Load(&*env.vs, 4)])
+    t.Store(mut *env.vs, 5, p6)
+    runtime.DrainJobs(env) else {
+        ck.That(false)
+        return
+    }
+    ck.That(PromiseStateOf(&*env, t.Load(&*env.vs, 5)) == runtime.PromiseFulfilled)
+    // Without a `headers` object the Response fails closed with a rejection (WebAssembly Web API Content-Type check).
+    ck.That(SetObjProp(env, 4, &t, "headers", word.Undefined, 5))
+    p8 := object.CallNative(env, NCompileStream, word.Undefined, &[t.Load(&*env.vs, 4)])
+    t.Store(mut *env.vs, 5, p8)
+    runtime.DrainJobs(env) else {
+        ck.That(false)
+        return
+    }
+    ck.That(PromiseStateOf(&*env, t.Load(&*env.vs, 5)) == runtime.PromiseRejected)
+    p7 := object.CallNative(env, NCompileStream, word.Undefined, &[word.BoxInt32(5)])
+    t.Store(mut *env.vs, 5, p7)
+    runtime.DrainJobs(env) else {
+        ck.That(false)
+        return
+    }
+    ck.That(PromiseStateOf(&*env, t.Load(&*env.vs, 5)) == runtime.PromiseRejected)
 }
 
 test "W1E JS API validate, Module, exports, imports, customSections, CompileError" (sys: &System) {

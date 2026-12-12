@@ -22,7 +22,7 @@ StartWalk(env: mut runtime.Env, fp: u64, t: &runtime.Temps): ?u64 {
 /// Call(callbackfn, thisArg, « kValue, 𝔽(k), O »), the callback and thisArg the frame's arguments 0 and 1.
 CallWalker(env: mut runtime.Env, fp: u64, t: &runtime.Temps, v: word.Value, k: u64): word.Value {
     args := [v, Num(k), t.Load(&*env.vs, TmpO)]
-    return runtime.Call(env, runtime.Arg(&*env, fp, 0), runtime.Arg(&*env, fp, 1), args[..])
+    return runtime.Call(env, runtime.Arg(&*env, fp, 0), runtime.Arg(&*env, fp, 1), &args)
 }
 
 /// How a walk treats each callback result.
@@ -263,7 +263,7 @@ ReduceIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps, right: bool, has_init
             return v
         }
         args := [t.Load(&*env.vs, TmpV), v, Num(k), t.Load(&*env.vs, TmpO)]
-        acc := runtime.Call(env, runtime.Arg(&*env, fp, 0), word.Undefined, args[..])
+        acc := runtime.Call(env, runtime.Arg(&*env, fp, 0), word.Undefined, &args)
         if word.IsSentinel(acc) {
             return acc
         }

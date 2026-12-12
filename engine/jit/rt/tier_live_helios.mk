@@ -8,6 +8,7 @@ import oct_front.lumen
 import oct_front.spectrum.ops
 import oct_heap.cx
 import oct_heap.trusted
+import oct_object.closure
 import oct_object.protector
 import oct_object.realm
 import oct_platform.vm
@@ -57,7 +58,7 @@ LiveTierState.TryInstallHeliosEntryFromOsr(mut self, e: mut runtime.Env, hi: int
     }
     empty_p: [0]helios.SiteProfile = []
     var entry_ok := true
-    _ = self.TierUpAndInstallHelios(e, fn_index, h_mode, empty_p[..], protector.InvalidCellId) else {
+    _ = self.TierUpAndInstallHelios(e, fn_index, h_mode, &empty_p, protector.InvalidCellId) else {
         entry_ok = false
     }
     if entry_ok {
@@ -82,10 +83,16 @@ impl helios.ValidityCells for LiveRealmValidityCells {
 }
 
 // Returns true when `rec` (at or after `start_pc`) contains an opcode that implicitly reads or writes
-// parent-frame Lumen registers outside its decoded operand list (`O16`: e.g. `CreateClosure` capturing
-// `ParentReg`/`ParentCell`, `CreateClass`, `GetSuper*`/`SetSuper*`, `CallEval*`, multi-reg iterator/for-in/
-// disposable/copy-data-props ops). Such functions stay on Glint (which maintains a full Lumen frame).
-HeliosRecordHasImplicitFrameOp(code: &trusted.CodeTable, rec: &lumen.CodeRecord, start_pc: u32): bool {
+// parent-frame Lumen registers outside its decoded operand list (`O16`: e.g. overflow/import `CreateClosure`,
+// `CreateClass`, `GetSuper*`/`SetSuper*`, `CallEval*`, multi-reg iterator/for-in/disposable/copy-data-props ops).
+// Inline-capture `CreateClosure` (`ncap <= MaxInlineCaptures`, no `ImportCell`) is promoted natively.
+HeliosRecordHasImplicitFrameOp(code: &trusted.CodeTable, fn_index: u32, rec: &lumen.CodeRecord, start_pc: u32): bool {
+    parent_inline_ok := if pimg := code.States().Verified(fn_index) {
+        pncap := lumen.ImageCaptureCount(pimg.Bytes())
+        pncap >= 0 && pncap <= Cast[int](closure.MaxInlineCaptures)
+    } else {
+        false
+    }
     code_bytes := rec.code.Items()
     var pc: u32 = 0
     for Cast[int](pc) < code_bytes.Len() {
@@ -98,20 +105,33 @@ HeliosRecordHasImplicitFrameOp(code: &trusted.CodeTable, rec: &lumen.CodeRecord,
                         ci := ins.operands[1].val
                         if ci >= 0 && ci < i64(rec.consts.Len()) {
                             if ent := rec.consts.Get(Trunc[u32](ci)) {
-                                if ent.tag == lumen.ConstTag.Function {
+                                if ent.tag == lumen.ConstTag.Function && (ent.u32_a & ~helios.LowHostCreateClosureFnMask) == 0 {
                                     if child_img := code.States().Verified(ent.u32_a) {
                                         cb := child_img.Bytes()
-                                        ncap := lumen.ImageCaptureCount(cb)
-                                        needs_parent = false
-                                        for j in 0..ncap {
-                                            if d := lumen.ImageCapture(cb, j) {
-                                                if d.src_kind == lumen.CaptureSrc.ParentReg || d.src_kind == lumen.CaptureSrc.ParentCell {
-                                                    needs_parent = true
-                                                    break
+                                        if info := lumen.ImageFunction(cb) {
+                                            ncap := lumen.ImageCaptureCount(cb)
+                                            if runtime.ClosureKindSupported(info.kind) && ncap >= 0 && ncap <= Cast[int](closure.MaxInlineCaptures) {
+                                                needs_parent = false
+                                                for j in 0..ncap {
+                                                    if d := lumen.ImageCapture(cb, j) {
+                                                        match d.src_kind {
+                                                            .ParentReg | .ParentCell {}
+                                                            .ParentCapture {
+                                                                if !parent_inline_ok {
+                                                                    needs_parent = true
+                                                                    break
+                                                                }
+                                                            }
+                                                            _ {
+                                                                needs_parent = true
+                                                                break
+                                                            }
+                                                        }
+                                                    } else {
+                                                        needs_parent = true
+                                                        break
+                                                    }
                                                 }
-                                            } else {
-                                                needs_parent = true
-                                                break
                                             }
                                         }
                                     }
@@ -147,7 +167,7 @@ HeliosRecordHasImplicitFrameOp(code: &trusted.CodeTable, rec: &lumen.CodeRecord,
 LiveTierState.LivePipelineOptions(&self, mode: helios.PipelineMode, code_index: u32, owner_agent: u32): helios_x64.CompilePipelineOptions {
     return helios_x64.CompilePipelineOptions(
         mode: mode,
-        abi: helios_ir.Abi.Win64,
+        abi: DefaultHeliosAbi(),
         features: self.cfg.features,
         code_index: code_index,
         owner_agent: owner_agent,
@@ -263,7 +283,7 @@ LiveTierState.TierUpAndInstallHelios(
     profiles: []helios.SiteProfile,
     dep_cell: u32,
 ): layout.CompileError!u32 {
-    if Target.os != Os.Windows || Target.arch != Arch.X64 || self.closed || self.IsDebugDisabled(fn_index) {
+    if !IsJsJitSupported() || self.closed || self.IsDebugDisabled(fn_index) {
         fail helios_ir.UnsupportedError()
     }
     try self.EnsureReady(mut *env.code)
@@ -273,19 +293,23 @@ LiveTierState.TierUpAndInstallHelios(
     env.s.agent_cx.code_table = Trunc[uint](env.code.TableBase())
     env.s.agent_cx.shape_table = Trunc[uint](env.ss.Table().TableBase())
     SyncMegaPropTable(mut *env.s.agent_cx, mut env.jobs.ray_ic)
-    (img: img_ref, profs: prof_buf) := try PrepareHeliosProfiles(self.a, &*env, &self.ledger, fn_index, profiles)
+    // compile inputs, IR and the artifact live in one scratch arena freed after
+    // install, so the tier state's lifetime arena keeps only what the installed code needs.
+    var sc := self.a.Sub() else { fail layout.CompileError.Internal() }
+    defer sc.Free()
+    (img: img_ref, profs: prof_buf) := try PrepareHeliosProfiles(&sc, &*env, &self.ledger, fn_index, profiles)
     resv := env.code.ReserveCodeObject(trusted.CodeKindHeliosFn) else {
         fail layout.CompileError.Internal()
     }
     onerr { _ = env.code.CancelCodeObjectReservation(resv) }
 
-    record := try ReadVerifiedHeliosRecord(self.a, &*env.code, fn_index)
+    record := try ReadVerifiedHeliosRecord(&sc, &*env.code, fn_index)
     is_sync := match record.kind {
         .Normal | .Arrow | .Method | .Getter | .Setter | .BaseCtor | .DerivedCtor | .FieldInit | .StaticBlock | .Script | .Eval { true }
         _ { false }
     }
     if !is_sync || record.suspends.Len() != 0 || record.handlers.Len() != 0 ||
-        HeliosRecordHasImplicitFrameOp(&*env.code, &record, 0) {
+        HeliosRecordHasImplicitFrameOp(&*env.code, fn_index, &record, 0) {
         fail helios_ir.UnsupportedError()
     }
     var fn_name_buf: [64]u8 = [0; 64]
@@ -295,25 +319,35 @@ LiveTierState.TierUpAndInstallHelios(
     } else {
         fn_name_len = EtwCopyNameBuf(mut fn_name_buf, "oct:helios")
     }
-    var callees := try self.InlineInputs(self.a, &*env, fn_index, &record, prof_buf)
-    wasm_hints := self.PopulateWasmCallHints(self.a, &*env, fn_index, &record, prof_buf, mut callees)
+    var callees := try self.InlineInputs(&sc, &*env, fn_index, &record, prof_buf)
+    wasm_hints := self.PopulateWasmCallHints(&sc, &*env, fn_index, &record, prof_buf, mut callees)
+    host_fast := self.PopulateHostFastHints(&sc, &*env, fn_index, &record, prof_buf, mut callees, wasm_hints.host_fast)
     input := helios.CompileInput(rec: &record, profiles: prof_buf[..])
     opts := helios_x64.CompilePipelineSpectreOptions(
         base: self.LivePipelineOptions(mode, resv.Index(), 0),
         spectre_index_mask: self.cfg.spectre_index_mask,
+        data_cage_mask: env.s.c.DataMask(),
     )
-    proto_cells := CollectAddInlineProtoCells(self.a, env, fn_index, &record, &callees)
-    saved_keyed := PrepareHeliosNewArrayKeyedHints(self.a, env, fn_index, &record, false)
+    self.last_helios_data_cage_mask = opts.EffectiveDataCageMask()
+    proto_cells := CollectAddInlineProtoCells(&sc, env, fn_index, &record, &callees)
+    brand_sites := CollectLiveBrandSites(&sc, env, fn_index, &record, &callees)
+    closures := CollectLiveClosures(&sc, &*env, &record, &callees)
+    data_buffer_sites := CollectLiveDataBufferSites(&sc, &*env, fn_index, &record, &callees)
+    saved_keyed := PrepareHeliosNewArrayKeyedHints(&sc, env, fn_index, &record, false)
     compile_realm_id := if env.realm.Id() != realm.InvalidRealmId { env.realm.Id() } else { u32(0) }
     art := if true {
-        var src := BuildLiveLowSource(self.a, &*env, proto_cells, &record, &callees)
-        src.host_fast = wasm_hints.host_fast
+        var src := BuildLiveLowSource(&sc, &*env, proto_cells, &record, &callees)
+        src.host_fast = host_fast
+        src.brand_sites = brand_sites
+        src.closures = closures
+        src.data_buffer_sites = data_buffer_sites
+        src.wasm_inlines = wasm_hints.wasm_inlines
         cells := LiveRealmValidityCells(rlm: &*env.realm)
-        gsets := CollectMutableGlobalSets(self.a, &*env, &record)
+        gsets := CollectMutableGlobalSets(&sc, &*env, fn_index, &record)
         if LiveEnablePea {
             pea := helios.ShapePeaLayout(shapes: env.ss)
             helios_x64.CompileInlineBytecodePipelineWithWasm(
-                self.a, &input, helios.LowClusterLive.New(src), &callees, cells, pea, some(env.ss), fn_index, 0, opts, gsets, compile_realm_id, wasm_hints.wasm_calls,
+                &sc, &input, helios.LowClusterLive.New(src), &callees, cells, pea, some(env.ss), fn_index, 0, opts, gsets, compile_realm_id, wasm_hints.wasm_calls,
             ) else err {
                 RestoreHeliosKeyedHints(env, saved_keyed)
                 fail err
@@ -321,7 +355,7 @@ LiveTierState.TierUpAndInstallHelios(
         } else {
             pea := helios.PipelineNoPeaLayout(unused: 0)
             helios_x64.CompileInlineBytecodePipelineWithWasm(
-                self.a, &input, helios.LowClusterLive.New(src), &callees, cells, pea, some(env.ss), fn_index, 0, opts, gsets, compile_realm_id, wasm_hints.wasm_calls,
+                &sc, &input, helios.LowClusterLive.New(src), &callees, cells, pea, some(env.ss), fn_index, 0, opts, gsets, compile_realm_id, wasm_hints.wasm_calls,
             ) else err {
                 RestoreHeliosKeyedHints(env, saved_keyed)
                 fail err
@@ -344,7 +378,7 @@ LiveTierState.TierUpAndInstallHeliosOsr(
     loop_pc: u32,
     mode: helios.PipelineMode,
 ): layout.CompileError!u64 {
-    if Target.os != Os.Windows || Target.arch != Arch.X64 || self.closed || env.code.IsPrepared() || self.IsDebugDisabled(fn_index) {
+    if !IsJsJitSupported() || self.closed || env.code.IsPrepared() || self.IsDebugDisabled(fn_index) {
         fail helios_ir.UnsupportedError()
     }
     try self.EnsureReady(mut *env.code)
@@ -355,14 +389,17 @@ LiveTierState.TierUpAndInstallHeliosOsr(
     env.s.agent_cx.shape_table = Trunc[uint](env.ss.Table().TableBase())
     SyncMegaPropTable(mut *env.s.agent_cx, mut env.jobs.ray_ic)
     empty_p: [0]helios.SiteProfile = []
-    (img: img_ref, profs: prof_buf) := try PrepareHeliosProfiles(self.a, &*env, &self.ledger, fn_index, empty_p[..])
-    record := try ReadVerifiedHeliosRecord(self.a, &*env.code, fn_index)
+    // per-compile scratch, as in TierUpAndInstallHelios.
+    var sc := self.a.Sub() else { fail layout.CompileError.Internal() }
+    defer sc.Free()
+    (img: img_ref, profs: prof_buf) := try PrepareHeliosProfiles(&sc, &*env, &self.ledger, fn_index, &empty_p)
+    record := try ReadVerifiedHeliosRecord(&sc, &*env.code, fn_index)
     is_sync := match record.kind {
         .Normal | .Arrow | .Method | .Getter | .Setter | .BaseCtor | .DerivedCtor | .FieldInit | .StaticBlock | .Script | .Eval { true }
         _ { false }
     }
     if !is_sync || record.suspends.Len() != 0 || record.handlers.Len() != 0 ||
-        HeliosRecordHasImplicitFrameOp(&*env.code, &record, 0) {
+        HeliosRecordHasImplicitFrameOp(&*env.code, fn_index, &record, 0) {
         fail helios_ir.UnsupportedError()
     }
     resv := env.code.ReserveCodeObject(trusted.CodeKindHeliosFn) else {
@@ -377,32 +414,42 @@ LiveTierState.TierUpAndInstallHeliosOsr(
     } else {
         fn_name_len = EtwCopyNameBuf(mut fn_name_buf, "oct:helios:osr")
     }
-    var callees := try self.InlineInputs(self.a, &*env, fn_index, &record, prof_buf)
-    wasm_hints := self.PopulateWasmCallHints(self.a, &*env, fn_index, &record, prof_buf, mut callees)
+    var callees := try self.InlineInputs(&sc, &*env, fn_index, &record, prof_buf)
+    wasm_hints := self.PopulateWasmCallHints(&sc, &*env, fn_index, &record, prof_buf, mut callees)
+    host_fast := self.PopulateHostFastHints(&sc, &*env, fn_index, &record, prof_buf, mut callees, wasm_hints.host_fast)
     input := helios.CompileInput(rec: &record, profiles: prof_buf[..])
     var opts := helios_x64.CompilePipelineSpectreOptions(
         base: self.LivePipelineOptions(mode, resv.Index(), 0),
         spectre_index_mask: self.cfg.spectre_index_mask,
+        data_cage_mask: env.s.c.DataMask(),
     )
-    proto_cells := CollectAddInlineProtoCells(self.a, env, fn_index, &record, &callees)
-    saved_keyed := PrepareHeliosNewArrayKeyedHints(self.a, env, fn_index, &record, true)
+    self.last_helios_data_cage_mask = opts.EffectiveDataCageMask()
+    proto_cells := CollectAddInlineProtoCells(&sc, env, fn_index, &record, &callees)
+    brand_sites := CollectLiveBrandSites(&sc, env, fn_index, &record, &callees)
+    closures := CollectLiveClosures(&sc, &*env, &record, &callees)
+    data_buffer_sites := CollectLiveDataBufferSites(&sc, &*env, fn_index, &record, &callees)
+    saved_keyed := PrepareHeliosNewArrayKeyedHints(&sc, env, fn_index, &record, true)
     compile_realm_id := if env.realm.Id() != realm.InvalidRealmId { env.realm.Id() } else { u32(0) }
     opts.base.osr_entry = true
     art := if true {
-        var src := BuildLiveLowSource(self.a, &*env, proto_cells, &record, &callees)
-        src.host_fast = wasm_hints.host_fast
+        var src := BuildLiveLowSource(&sc, &*env, proto_cells, &record, &callees)
+        src.host_fast = host_fast
+        src.brand_sites = brand_sites
+        src.closures = closures
+        src.data_buffer_sites = data_buffer_sites
+        src.wasm_inlines = wasm_hints.wasm_inlines
         cells := LiveRealmValidityCells(rlm: &*env.realm)
-        gsets := CollectMutableGlobalSets(self.a, &*env, &record)
+        gsets := CollectMutableGlobalSets(&sc, &*env, fn_index, &record)
         if LiveEnablePea {
             pea := helios.ShapePeaLayout(shapes: env.ss)
             if mode == helios.PipelineMode.O2 {
-                helios_x64.CompileInlineBytecodePipelineWithWasm(self.a, &input, helios.LowClusterLive.New(src),
+                helios_x64.CompileInlineBytecodePipelineWithWasm(&sc, &input, helios.LowClusterLive.New(src),
                     &callees, cells, pea, some(env.ss), fn_index, loop_pc, opts, gsets, compile_realm_id, wasm_hints.wasm_calls) else err {
                     RestoreHeliosKeyedHints(env, saved_keyed)
                     fail err
                 }
             } else {
-                helios_x64.CompileOsrBytecodePipelineWithWasm(self.a, &input, src, cells, pea, some(env.ss), fn_index, loop_pc, opts, gsets, compile_realm_id, wasm_hints.wasm_calls) else err {
+                helios_x64.CompileOsrBytecodePipelineWithWasm(&sc, &input, src, cells, pea, some(env.ss), fn_index, loop_pc, opts, gsets, compile_realm_id, wasm_hints.wasm_calls) else err {
                     RestoreHeliosKeyedHints(env, saved_keyed)
                     fail err
                 }
@@ -410,13 +457,13 @@ LiveTierState.TierUpAndInstallHeliosOsr(
         } else {
             pea := helios.PipelineNoPeaLayout(unused: 0)
             if mode == helios.PipelineMode.O2 {
-                helios_x64.CompileInlineBytecodePipelineWithWasm(self.a, &input, helios.LowClusterLive.New(src),
+                helios_x64.CompileInlineBytecodePipelineWithWasm(&sc, &input, helios.LowClusterLive.New(src),
                     &callees, cells, pea, some(env.ss), fn_index, loop_pc, opts, gsets, compile_realm_id, wasm_hints.wasm_calls) else err {
                     RestoreHeliosKeyedHints(env, saved_keyed)
                     fail err
                 }
             } else {
-                helios_x64.CompileOsrBytecodePipelineWithWasm(self.a, &input, src, cells, pea, some(env.ss), fn_index, loop_pc, opts, gsets, compile_realm_id, wasm_hints.wasm_calls) else err {
+                helios_x64.CompileOsrBytecodePipelineWithWasm(&sc, &input, src, cells, pea, some(env.ss), fn_index, loop_pc, opts, gsets, compile_realm_id, wasm_hints.wasm_calls) else err {
                     RestoreHeliosKeyedHints(env, saved_keyed)
                     fail err
                 }
@@ -456,7 +503,7 @@ LiveTierState.TierUpAndInstallHeliosGraph(
     dep_cell: u32,
     force_agent_owned: bool,
 ): layout.CompileError!u32 {
-    if Target.os != Os.Windows || Target.arch != Arch.X64 || self.closed || self.IsDebugDisabled(fn_index) {
+    if !IsJsJitSupported() || self.closed || self.IsDebugDisabled(fn_index) {
         fail helios_ir.UnsupportedError()
     }
     try self.EnsureReady(mut *env.code)
@@ -488,7 +535,9 @@ LiveTierState.TierUpAndInstallHeliosGraph(
     opts := helios_x64.CompilePipelineSpectreOptions(
         base: self.LivePipelineOptions(mode, resv.Index(), owner_agent),
         spectre_index_mask: self.cfg.spectre_index_mask,
+        data_cage_mask: env.s.c.DataMask(),
     )
+    self.last_helios_data_cage_mask = opts.EffectiveDataCageMask()
     env.s.agent_cx.code_table = Trunc[uint](env.code.TableBase())
     env.s.agent_cx.shape_table = Trunc[uint](env.ss.Table().TableBase())
     SyncMegaPropTable(mut *env.s.agent_cx, mut env.jobs.ray_ic)
@@ -659,15 +708,28 @@ LiveTierState.InstallHeliosArtifact(
     reach := masm_x64.Reach(chunk: region, chunk_len: Trunc[u64](vm.CodeRegionBytes), far: false)
     try masm_x64.Relocate(mut staging[prefix..prefix + art.bytes.Len()], helios_start, art.relocs, targets[..], &reach)
 
-    (frame: uw_frame, row: uw_cold) := FirstUnwindChainedFrame(region_len, Trunc[u32](helios_start -% region),
-        art.code_len, art.frame_unwind, cold) else {
-        fail layout.CompileError.Verify()
-    }
-    (mut staging[..prefix]).CopyFrom(uw_frame.prefix[..])
     n := UnwRuntimeFunctionBytes
     rows_at := win_len - rows_bytes
-    (mut staging[rows_at..rows_at + n]).CopyFrom(uw_frame.prefix[..n])
-    (mut staging[rows_at + n..win_len]).CopyFrom(uw_cold[..])
+    var unwind_at := rows_at
+    var unwind_len := rows_bytes
+    if Target.os == Os.Windows {
+        (frame: uw_frame, row: uw_cold) := FirstUnwindChainedFrame(region_len, Trunc[u32](helios_start -% region),
+            art.code_len, art.frame_unwind, cold) else {
+            fail layout.CompileError.Verify()
+        }
+        (mut staging[..prefix]).CopyFrom(&uw_frame.prefix)
+        (mut staging[rows_at..rows_at + n]).CopyFrom(uw_frame.prefix[..n])
+        (mut staging[rows_at + n..win_len]).CopyFrom(&uw_cold)
+    } else {
+        // Linux `.eh_frame`: one rbp-based FDE covers the frame and its rbp-keeping cold tail.
+        if art.code_len <= cold.limit_start {
+            fail layout.CompileError.Verify()
+        }
+        unwind_len = EhWriteFrameTable(mut staging[..prefix], helios_start, art.code_len, art.frame_unwind) else {
+            fail layout.CompileError.Verify()
+        }
+        unwind_at = 0
+    }
 
     range := vm.CodeRange(
         start: helios_start,
@@ -739,10 +801,7 @@ LiveTierState.InstallHeliosArtifact(
     }
     _ = self.fns.Pop()
 
-    if Target.os != Os.Windows {
-        fail layout.CompileError(kind: layout.CompileErrorKind.Unsupported)
-    }
-    try self.WriteChunkLockFree(chunk, page_off, staging[..], prefix, art.bytes.Len(), rows_at, 2 * UnwRuntimeFunctionBytes)
+    try self.WriteChunkLockFree(chunk, page_off, staging[..], prefix, art.bytes.Len(), unwind_at, unwind_len)
 
     rlm.EnsureCodeDepCommitted(range.code_index) else {
         fail layout.CompileError.Internal()
@@ -756,7 +815,7 @@ LiveTierState.InstallHeliosArtifact(
         _ = code.FreeEntry(range.code_index)
         fail layout.CompileError.Internal()
     }
-    sp_p.inst.PublishRanges(ranges[..]) else err {
+    sp_p.Inst().PublishRanges(&ranges) else err {
         _ = code.FreeEntry(range.code_index)
         fail err
     }

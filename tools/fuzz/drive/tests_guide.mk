@@ -58,10 +58,10 @@ test "findings are deduplicated by signature and kind" (sys: &System) {
     var no_seeds := List[CorpusSeed].New(sys.arena)
     var g := Guide.New(sys.arena, GuideConfig(seed: 7, max_len: 16, guided: true), no_seeds.Items(), no_dict.Items()).Must()
     no_ids: [0]u32 = []
-    g.Record(b"a" [..], ExecKind.Crash, "panic: x at a.mk:1:1", no_ids[..]).Must()
-    g.Record(b"b" [..], ExecKind.Crash, "panic: x at a.mk:1:1", no_ids[..]).Must()
-    g.Record(b"c" [..], ExecKind.Hang, "panic: x at a.mk:1:1", no_ids[..]).Must()
-    g.Record(b"d" [..], ExecKind.Crash, "panic: y at a.mk:2:1", no_ids[..]).Must()
+    g.Record(b"a" [..], ExecKind.Crash, "panic: x at a.mk:1:1", &no_ids).Must()
+    g.Record(b"b" [..], ExecKind.Crash, "panic: x at a.mk:1:1", &no_ids).Must()
+    g.Record(b"c" [..], ExecKind.Hang, "panic: x at a.mk:1:1", &no_ids).Must()
+    g.Record(b"d" [..], ExecKind.Crash, "panic: y at a.mk:2:1", &no_ids).Must()
     Assert(g.findings.Len() == 3 && g.findings[0].hits == 2 && g.findings[0].input[0] == 0x61)
     Assert(g.execs == 4)
 }

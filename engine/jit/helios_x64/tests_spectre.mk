@@ -51,13 +51,13 @@ BuildX64ElementsGraph(a: &Arena, masked: bool, cap: u32): layout.CompileError!he
     nt := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamNewTarget, helios_ir.NoInputs)
     th := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamThis, helios_ir.NoInputs)
     store_t := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
-    store_p := try g.Add(b0, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [store_t][..])
+    store_p := try g.Add(b0, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, &[store_t])
     idx_t := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0 + 1, helios_ir.NoInputs)
-    idx_i := try g.Add(b0, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, [idx_t][..])
+    idx_i := try g.Add(b0, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, &[idx_t])
     lim := try g.AddImm(b0, helios_ir.Op.ConstUint32, helios_ir.Rep.Uint32, u64(cap), helios_ir.NoInputs)
-    fs0 := try g.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, [p0, argc, nt, th, idx_t][..])
+    fs0 := try g.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, &[p0, argc, nt, th, idx_t])
 
-    cb := try g.Add(b0, helios_ir.Op.CheckBounds, helios_ir.Rep.None, [idx_i, lim][..])
+    cb := try g.Add(b0, helios_ir.Op.CheckBounds, helios_ir.Rep.None, &[idx_i, lim])
     try g.SetFrameState(cb, fs0)
 
     var access_idx := idx_i
@@ -65,10 +65,10 @@ BuildX64ElementsGraph(a: &Arena, masked: bool, cap: u32): layout.CompileError!he
         k := try g.AddImm(
             b0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, u64(helios.SpectreCapacityMask(cap)), helios_ir.NoInputs,
         )
-        access_idx = try g.Add(b0, helios_ir.Op.Int32And, helios_ir.Rep.Int32, [idx_i, k][..])
+        access_idx = try g.Add(b0, helios_ir.Op.Int32And, helios_ir.Rep.Int32, &[idx_i, k])
     }
-    el := try g.AddImm(b0, helios_ir.Op.LoadElement, helios_ir.Rep.Float64, u64(elements.KindHoleyDouble), [store_p, access_idx][..])
-    _ = try g.AddImm(b0, helios_ir.Op.StoreElement, helios_ir.Rep.None, u64(elements.KindHoleyDouble), [store_p, access_idx, el][..])
+    el := try g.AddImm(b0, helios_ir.Op.LoadElement, helios_ir.Rep.Float64, u64(elements.KindHoleyDouble), &[store_p, access_idx])
+    _ = try g.AddImm(b0, helios_ir.Op.StoreElement, helios_ir.Rep.None, u64(elements.KindHoleyDouble), &[store_p, access_idx, el])
     _ = try g.SetReturn(b0, idx_t)
     return g
 }
@@ -86,23 +86,23 @@ BuildX64TypedArrayGraph(
     base_raw := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Word64, helios_ir.ParamArg0, helios_ir.NoInputs)
     zero_w := try g.AddImm(b0, helios_ir.Op.ConstWord64, helios_ir.Rep.Word64, 0, helios_ir.NoInputs)
     // Materialize `base` into a GPR (ParamArg0 on Win64 starts in a stack slot).
-    base := try g.Add(b0, helios_ir.Op.Word64Add, helios_ir.Rep.Word64, [base_raw, zero_w][..])
+    base := try g.Add(b0, helios_ir.Op.Word64Add, helios_ir.Rep.Word64, &[base_raw, zero_w])
     idx_t := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0 + 1, helios_ir.NoInputs)
     cap_raw := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Word64, helios_ir.ParamArg0 + 2, helios_ir.NoInputs)
-    cap_p := try g.Add(b0, helios_ir.Op.Word64Add, helios_ir.Rep.Word64, [cap_raw, zero_w][..])
+    cap_p := try g.Add(b0, helios_ir.Op.Word64Add, helios_ir.Rep.Word64, &[cap_raw, zero_w])
 
     idx_i := if ci := const_idx {
         try g.AddImm(b0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, Trunc[u64](ci), helios_ir.NoInputs)
     } else {
-        try g.Add(b0, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, [idx_t][..])
+        try g.Add(b0, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, &[idx_t])
     }
     lim := try g.AddImm(b0, helios_ir.Op.ConstUint32, helios_ir.Rep.Uint32, u64(cap), helios_ir.NoInputs)
-    fs0 := try g.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, [p0, argc, nt, th, idx_t][..])
+    fs0 := try g.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, &[p0, argc, nt, th, idx_t])
 
-    cb := try g.Add(b0, helios_ir.Op.CheckBounds, helios_ir.Rep.None, [idx_i, lim][..])
+    cb := try g.Add(b0, helios_ir.Op.CheckBounds, helios_ir.Rep.None, &[idx_i, lim])
     try g.SetFrameState(cb, fs0)
 
-    idx_w := try g.Add(b0, helios_ir.Op.Int32ToWord64, helios_ir.Rep.Word64, [idx_i][..])
+    idx_w := try g.Add(b0, helios_ir.Op.Int32ToWord64, helios_ir.Rep.Word64, &[idx_i])
     ret := try g.SetReturn(b0, idx_t)
     var use_idx := idx_w
     if masked {
@@ -114,21 +114,21 @@ BuildX64TypedArrayGraph(
                 u64(helios.SpectreCapacityMask(cap)), helios_ir.NoInputs,
             )
             try g.PlaceBefore(km, ret)
-            use_idx = try g.InsertBefore(ret, helios_ir.Op.Word64And, helios_ir.Rep.Word64, [idx_w, km][..])
+            use_idx = try g.InsertBefore(ret, helios_ir.Op.Word64And, helios_ir.Rep.Word64, &[idx_w, km])
         }
     }
 
     if is_float {
-        ld := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.LoadTypedArray, helios_ir.Rep.Float64, kind, [base, use_idx][..])
+        ld := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.LoadTypedArray, helios_ir.Rep.Float64, kind, &[base, use_idx])
         try g.PlaceBefore(ld, ret)
-        st := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.StoreTypedArray, helios_ir.Rep.None, kind, [base, use_idx, ld][..])
+        st := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.StoreTypedArray, helios_ir.Rep.None, kind, &[base, use_idx, ld])
         try g.PlaceBefore(st, ret)
     } else {
-        ld := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.LoadTypedArray, helios_ir.Rep.Word64, kind, [base, use_idx][..])
+        ld := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.LoadTypedArray, helios_ir.Rep.Word64, kind, &[base, use_idx])
         try g.PlaceBefore(ld, ret)
-        st := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.StoreTypedArray, helios_ir.Rep.None, kind, [base, use_idx, ld][..])
+        st := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.StoreTypedArray, helios_ir.Rep.None, kind, &[base, use_idx, ld])
         try g.PlaceBefore(st, ret)
-        call := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.CallRuntime, helios_ir.Rep.Tagged, 1, [idx_t, ld][..])
+        call := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.CallRuntime, helios_ir.Rep.Tagged, 1, &[idx_t, ld])
         try g.SetFrameState(call, fs0)
         try g.PlaceBefore(call, ret)
         try g.SetInput(ret, 0, call)
@@ -146,24 +146,24 @@ BuildParityTypedArrayGraph(a: &Arena, kind: u64, cap: u32): layout.CompileError!
     th := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamThis, helios_ir.NoInputs)
     base := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Word64, helios_ir.ParamArg0, helios_ir.NoInputs)
     idx_t := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0 + 1, helios_ir.NoInputs)
-    idx_i := try g.Add(b0, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, [idx_t][..])
+    idx_i := try g.Add(b0, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, &[idx_t])
     lim := try g.AddImm(b0, helios_ir.Op.ConstUint32, helios_ir.Rep.Uint32, u64(cap), helios_ir.NoInputs)
-    fs0 := try g.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, [p0, argc, nt, th, idx_t][..])
+    fs0 := try g.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, &[p0, argc, nt, th, idx_t])
 
-    cb := try g.Add(b0, helios_ir.Op.CheckBounds, helios_ir.Rep.None, [idx_i, lim][..])
+    cb := try g.Add(b0, helios_ir.Op.CheckBounds, helios_ir.Rep.None, &[idx_i, lim])
     try g.SetFrameState(cb, fs0)
 
-    idx_w := try g.Add(b0, helios_ir.Op.Int32ToWord64, helios_ir.Rep.Word64, [idx_i][..])
+    idx_w := try g.Add(b0, helios_ir.Op.Int32ToWord64, helios_ir.Rep.Word64, &[idx_i])
     ret := try g.SetReturn(b0, idx_t)
     use_idx := try helios.HeliosEmitSpectreConstMask(mut g, ret, idx_w, cap)
     wval := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.ConstWord64, helios_ir.Rep.Word64, 7, helios_ir.NoInputs)
     try g.PlaceBefore(wval, ret)
-    st := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.StoreTypedArray, helios_ir.Rep.None, kind, [base, use_idx, wval][..])
+    st := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.StoreTypedArray, helios_ir.Rep.None, kind, &[base, use_idx, wval])
     try g.PlaceBefore(st, ret)
-    ld := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.LoadTypedArray, helios_ir.Rep.Word64, kind, [base, use_idx][..])
+    ld := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.LoadTypedArray, helios_ir.Rep.Word64, kind, &[base, use_idx])
     try g.PlaceBefore(ld, ret)
-    i32v := try g.InsertBefore(ret, helios_ir.Op.Word64ToInt32, helios_ir.Rep.Int32, [ld][..])
-    bx := try g.InsertBefore(ret, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [i32v][..])
+    i32v := try g.InsertBefore(ret, helios_ir.Op.Word64ToInt32, helios_ir.Rep.Int32, &[ld])
+    bx := try g.InsertBefore(ret, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[i32v])
     try g.SetInput(ret, 0, bx)
     return g
 }
@@ -187,6 +187,7 @@ test "L8-06 helios_x64: flag false vs true on elements in O1 and O2 with llvm-ob
         opts_on := CompilePipelineSpectreOptions(
             base: CompilePipelineOptions.Default(mode, helios_ir.Abi.Win64, 1),
             spectre_index_mask: true,
+            data_cage_mask: 0,
         )
         art_on := try CompileGraphPipelineWithSpectre(a, mut g_on, &ledger, opts_on)
         if lines_on := try X64Disasm(sys, &art_on) {
@@ -216,6 +217,7 @@ test "L8-06 helios_x64: typed-array widths 1/2/4/8 lowering and Spectre mask dis
         opts := CompilePipelineSpectreOptions(
             base: CompilePipelineOptions.Default(mode, helios_ir.Abi.Win64, 2),
             spectre_index_mask: true,
+            data_cage_mask: 0,
         )
         for c in cases {
             var g := try BuildX64TypedArrayGraph(a, c.kind, c.is_float, none, false, true, 5)
@@ -239,6 +241,7 @@ test "L8-06 helios_x64: typed-array widths 1/2/4/8 lowering and Spectre mask dis
     opts_f16 := CompilePipelineSpectreOptions(
         base: CompilePipelineOptions.Default(helios.PipelineMode.O1, helios_ir.Abi.Win64, 2),
         spectre_index_mask: true,
+        data_cage_mask: 0,
     )
     match CompileGraphPipelineWithSpectre(a, mut g_f16, &ledger, opts_f16) {
         ok(_) { Assert(false) }
@@ -263,6 +266,7 @@ test "L8-06 helios_x64: O2 Fold/Egraph/LICM/Strength/DCE never fold away or hois
     opts_on := CompilePipelineSpectreOptions(
         base: CompilePipelineOptions.Default(helios.PipelineMode.O2, helios_ir.Abi.Win64, 3),
         spectre_index_mask: true,
+        data_cage_mask: 0,
     )
     art_on := try CompileGraphPipelineWithSpectre(a, mut g_on, &ledger, opts_on)
     if lines_on := try X64Disasm(sys, &art_on) {
@@ -285,24 +289,24 @@ test "L8-06 helios_x64: O2 Fold/Egraph/LICM/Strength/DCE never fold away or hois
     c1 := try g_loop.AddImm(b0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 1, helios_ir.NoInputs)
     clim := try g_loop.AddImm(b0, helios_ir.Op.ConstUint32, helios_ir.Rep.Uint32, 5, helios_ir.NoInputs)
     cmask := try g_loop.AddImm(b0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 7, helios_ir.NoInputs)
-    un := try g_loop.Add(b0, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, [p1][..])
-    fs0 := try g_loop.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, [p0, argc, nt, th, p1][..])
+    un := try g_loop.Add(b0, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, &[p1])
+    fs0 := try g_loop.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, &[p0, argc, nt, th, p1])
     _ = try g_loop.SetJump(b0, b1)
 
     iv := try g_loop.AddPhi(b1, helios_ir.Rep.Int32)
     acc := try g_loop.AddPhi(b1, helios_ir.Rep.Tagged)
     poll := try g_loop.Add(b1, helios_ir.Op.Poll, helios_ir.Rep.None, helios_ir.NoInputs)
     try g_loop.SetFrameState(poll, fs0)
-    cond := try g_loop.Add(b1, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, [iv, un][..])
+    cond := try g_loop.Add(b1, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, &[iv, un])
     _ = try g_loop.SetBranch(b1, cond, b2, b3)
 
-    cb := try g_loop.Add(b2, helios_ir.Op.CheckBounds, helios_ir.Rep.None, [iv, clim][..])
+    cb := try g_loop.Add(b2, helios_ir.Op.CheckBounds, helios_ir.Rep.None, &[iv, clim])
     try g_loop.SetFrameState(cb, fs0)
-    masked := try g_loop.Add(b2, helios_ir.Op.Int32And, helios_ir.Rep.Int32, [iv, cmask][..])
-    el := try g_loop.AddImm(b2, helios_ir.Op.LoadElement, helios_ir.Rep.Tagged, u64(elements.KindHoleyAny), [store_p, masked][..])
-    call := try g_loop.AddImm(b2, helios_ir.Op.CallRuntime, helios_ir.Rep.Tagged, 1, [acc, el][..])
+    masked := try g_loop.Add(b2, helios_ir.Op.Int32And, helios_ir.Rep.Int32, &[iv, cmask])
+    el := try g_loop.AddImm(b2, helios_ir.Op.LoadElement, helios_ir.Rep.Tagged, u64(elements.KindHoleyAny), &[store_p, masked])
+    call := try g_loop.AddImm(b2, helios_ir.Op.CallRuntime, helios_ir.Rep.Tagged, 1, &[acc, el])
     try g_loop.SetFrameState(call, fs0)
-    next_iv := try g_loop.Add(b2, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, [iv, c1][..])
+    next_iv := try g_loop.Add(b2, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, &[iv, c1])
     _ = try g_loop.SetJump(b2, b1)
     try g_loop.SetInput(iv, 0, c0)
     try g_loop.SetInput(iv, 1, next_iv)
@@ -331,11 +335,11 @@ test "L8-06 helios_x64: Glint/Helios-O1/Helios-O2 semantics and parity across ca
 
         p_o1 := try helios.HeliosO1RunWithOptions(
             a, mut g_o1, helios_ir.Abi.Win64, helios.PipelineLimits.O1(),
-            &ledger, helios.PipelineOptions(spectre_index_mask: true), helios.DefaultStepBudget,
+            &ledger, helios.PipelineOptions.Default().WithSpectreIndexMask(true), helios.DefaultStepBudget,
         )
         p_o2 := try helios.HeliosO2RunWithOptions(
             a, mut g_o2, helios_ir.Abi.Win64, helios.PipelineLimits.O2(),
-            &ledger, helios.PipelineOptions(spectre_index_mask: true), helios.DefaultStepBudget,
+            &ledger, helios.PipelineOptions.Default().WithSpectreIndexMask(true), helios.DefaultStepBudget,
         )
         Assert(p_o1.IsDone() && p_o2.IsDone())
 
@@ -345,9 +349,9 @@ test "L8-06 helios_x64: Glint/Helios-O1/Helios-O2 semantics and parity across ca
             var m_ref := try helios.Model.New(a, 1, 64)
             var m_o1 := try helios.Model.New(a, 1, 64)
             var m_o2 := try helios.Model.New(a, 1, 64)
-            o_ref := try helios.Run(a, &g_ref, inputs[..], mut m_ref)
-            o_o1 := try helios.Run(a, &g_o1, inputs[..], mut m_o1)
-            o_o2 := try helios.Run(a, &g_o2, inputs[..], mut m_o2)
+            o_ref := try helios.Run(a, &g_ref, &inputs, mut m_ref)
+            o_o1 := try helios.Run(a, &g_o1, &inputs, mut m_o1)
+            o_o2 := try helios.Run(a, &g_o2, &inputs, mut m_o2)
             Assert(o_ref.Same(&o_o1) && o_ref.Same(&o_o2))
             Assert(m_ref.SameState(&m_o1) && m_ref.SameState(&m_o2))
             if idx < 0 || Trunc[u32](idx) >= cap {
@@ -365,6 +369,7 @@ test "L8-06 helios_x64: O2 preserves Spectre masks across Egraph rules (0, 0xFFF
     opts_on := CompilePipelineSpectreOptions(
         base: CompilePipelineOptions.Default(helios.PipelineMode.O2, helios_ir.Abi.Win64, 4),
         spectre_index_mask: true,
+        data_cage_mask: 0,
     )
 
     // 1. Egraph `and-zero` (mask = 0 for cap = 1) and `and-ones` (mask = 0xFFFF_FFFF for cap = 0x8000_0001) must survive O2.
@@ -377,20 +382,20 @@ test "L8-06 helios_x64: O2 preserves Spectre masks across Egraph rules (0, 0xFFF
         th := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamThis, helios_ir.NoInputs)
         base_raw := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Word64, helios_ir.ParamArg0, helios_ir.NoInputs)
         zero_w := try g.AddImm(b0, helios_ir.Op.ConstWord64, helios_ir.Rep.Word64, 0, helios_ir.NoInputs)
-        base := try g.Add(b0, helios_ir.Op.Word64Add, helios_ir.Rep.Word64, [base_raw, zero_w][..])
+        base := try g.Add(b0, helios_ir.Op.Word64Add, helios_ir.Rep.Word64, &[base_raw, zero_w])
         idx_t := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0 + 1, helios_ir.NoInputs)
-        idx_i := try g.Add(b0, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, [idx_t][..])
+        idx_i := try g.Add(b0, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, &[idx_t])
         lim := try g.AddImm(b0, helios_ir.Op.ConstUint32, helios_ir.Rep.Uint32, u64(cap), helios_ir.NoInputs)
-        fs0 := try g.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, [p0, argc, nt, th, idx_t][..])
-        cb := try g.Add(b0, helios_ir.Op.CheckBounds, helios_ir.Rep.None, [idx_i, lim][..])
+        fs0 := try g.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, &[p0, argc, nt, th, idx_t])
+        cb := try g.Add(b0, helios_ir.Op.CheckBounds, helios_ir.Rep.None, &[idx_i, lim])
         try g.SetFrameState(cb, fs0)
         // Use unsigned Uint32ToWord64 extension after Int32And(idx_i, mask) to avoid bit-31 sign extension when mask == 0xFFFF_FFFF.
         cm := try g.AddImm(b0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, u64(helios.SpectreCapacityMask(cap)), helios_ir.NoInputs)
-        mi := try g.Add(b0, helios_ir.Op.Int32And, helios_ir.Rep.Int32, [idx_i, cm][..])
-        mu := try g.Add(b0, helios_ir.Op.Int32ToUint32, helios_ir.Rep.Uint32, [mi][..])
-        mw := try g.Add(b0, helios_ir.Op.Uint32ToWord64, helios_ir.Rep.Word64, [mu][..])
-        ld := try g.AddImm(b0, helios_ir.Op.LoadTypedArray, helios_ir.Rep.Word64, 18, [base, mw][..])
-        _ = try g.AddImm(b0, helios_ir.Op.StoreTypedArray, helios_ir.Rep.None, 18, [base, mw, ld][..])
+        mi := try g.Add(b0, helios_ir.Op.Int32And, helios_ir.Rep.Int32, &[idx_i, cm])
+        mu := try g.Add(b0, helios_ir.Op.Int32ToUint32, helios_ir.Rep.Uint32, &[mi])
+        mw := try g.Add(b0, helios_ir.Op.Uint32ToWord64, helios_ir.Rep.Word64, &[mu])
+        ld := try g.AddImm(b0, helios_ir.Op.LoadTypedArray, helios_ir.Rep.Word64, 18, &[base, mw])
+        _ = try g.AddImm(b0, helios_ir.Op.StoreTypedArray, helios_ir.Rep.None, 18, &[base, mw, ld])
         _ = try g.SetReturn(b0, idx_t)
         art := try CompileGraphPipelineWithSpectre(a, mut g, &ledger, opts_on)
         Assert(art.code_len > 0)
@@ -407,11 +412,11 @@ test "L8-06 helios_x64: O2 preserves Spectre masks across Egraph rules (0, 0xFFF
     c2 := try g_el_k.AddImm(bk0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 2, helios_ir.NoInputs)
     climk := try g_el_k.AddImm(bk0, helios_ir.Op.ConstUint32, helios_ir.Rep.Uint32, 5, helios_ir.NoInputs)
     cm7 := try g_el_k.AddImm(bk0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 7, helios_ir.NoInputs)
-    fsk := try g_el_k.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, [pk0, argck, ntk, thk][..])
-    cbk := try g_el_k.Add(bk0, helios_ir.Op.CheckBounds, helios_ir.Rep.None, [c2, climk][..])
+    fsk := try g_el_k.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, &[pk0, argck, ntk, thk])
+    cbk := try g_el_k.Add(bk0, helios_ir.Op.CheckBounds, helios_ir.Rep.None, &[c2, climk])
     try g_el_k.SetFrameState(cbk, fsk)
-    mk := try g_el_k.Add(bk0, helios_ir.Op.Int32And, helios_ir.Rep.Int32, [c2, cm7][..])
-    elk := try g_el_k.AddImm(bk0, helios_ir.Op.LoadElement, helios_ir.Rep.Tagged, u64(elements.KindHoleyAny), [st_p, mk][..])
+    mk := try g_el_k.Add(bk0, helios_ir.Op.Int32And, helios_ir.Rep.Int32, &[c2, cm7])
+    elk := try g_el_k.AddImm(bk0, helios_ir.Op.LoadElement, helios_ir.Rep.Tagged, u64(elements.KindHoleyAny), &[st_p, mk])
     _ = try g_el_k.SetReturn(bk0, elk)
     art_k := try CompileGraphPipelineWithSpectre(a, mut g_el_k, &ledger, opts_on)
     Assert(art_k.code_len > 0)
@@ -434,23 +439,23 @@ test "L8-06 helios_x64: O2 preserves Spectre masks across Egraph rules (0, 0xFFF
     c5 := try g_unroll.AddImm(bu0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 5, helios_ir.NoInputs)
     clim_u := try g_unroll.AddImm(bu0, helios_ir.Op.ConstUint32, helios_ir.Rep.Uint32, 5, helios_ir.NoInputs)
     cm_u := try g_unroll.AddImm(bu0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 7, helios_ir.NoInputs)
-    fsu := try g_unroll.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, [pu0, argcu, ntu, thu][..])
+    fsu := try g_unroll.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, &[pu0, argcu, ntu, thu])
     _ = try g_unroll.SetJump(bu0, bu1)
 
     iv := try g_unroll.AddPhi(bu1, helios_ir.Rep.Int32)
     acc := try g_unroll.AddPhi(bu1, helios_ir.Rep.Float64)
     poll := try g_unroll.Add(bu1, helios_ir.Op.Poll, helios_ir.Rep.None, helios_ir.NoInputs)
     try g_unroll.SetFrameState(poll, fsu)
-    cond := try g_unroll.Add(bu1, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, [iv, c5][..])
+    cond := try g_unroll.Add(bu1, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, &[iv, c5])
     _ = try g_unroll.SetBranch(bu1, cond, bu2, bu3)
 
-    cbu := try g_unroll.Add(bu2, helios_ir.Op.CheckBounds, helios_ir.Rep.None, [iv, clim_u][..])
+    cbu := try g_unroll.Add(bu2, helios_ir.Op.CheckBounds, helios_ir.Rep.None, &[iv, clim_u])
     try g_unroll.SetFrameState(cbu, fsu)
-    mu_iv := try g_unroll.Add(bu2, helios_ir.Op.Int32And, helios_ir.Rep.Int32, [iv, cm_u][..])
-    elu := try g_unroll.AddImm(bu2, helios_ir.Op.LoadElement, helios_ir.Rep.Float64, u64(elements.KindHoleyDouble), [st_u, mu_iv][..])
-    next_acc := try g_unroll.Add(bu2, helios_ir.Op.Float64Add, helios_ir.Rep.Float64, [acc, elu][..])
-    _ = try g_unroll.AddImm(bu2, helios_ir.Op.StoreElement, helios_ir.Rep.None, u64(elements.KindHoleyDouble), [st_u, mu_iv, next_acc][..])
-    next_iv := try g_unroll.Add(bu2, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, [iv, c1][..])
+    mu_iv := try g_unroll.Add(bu2, helios_ir.Op.Int32And, helios_ir.Rep.Int32, &[iv, cm_u])
+    elu := try g_unroll.AddImm(bu2, helios_ir.Op.LoadElement, helios_ir.Rep.Float64, u64(elements.KindHoleyDouble), &[st_u, mu_iv])
+    next_acc := try g_unroll.Add(bu2, helios_ir.Op.Float64Add, helios_ir.Rep.Float64, &[acc, elu])
+    _ = try g_unroll.AddImm(bu2, helios_ir.Op.StoreElement, helios_ir.Rep.None, u64(elements.KindHoleyDouble), &[st_u, mu_iv, next_acc])
+    next_iv := try g_unroll.Add(bu2, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, &[iv, c1])
     _ = try g_unroll.SetJump(bu2, bu1)
     try g_unroll.SetInput(iv, 0, c0)
     try g_unroll.SetInput(iv, 1, next_iv)

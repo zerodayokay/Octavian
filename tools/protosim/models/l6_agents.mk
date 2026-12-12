@@ -63,8 +63,8 @@ impl verify.Protocol for A14MutexRace {
         other := 1 - t
         st := self.pc[t]
         if st == 0 {
-            // Fast-path acquire: CAS 0 -> LockBitLocked.
-            cas := agents.SimCasLockWord(mut *s, self.lock_word[..], 0, 0, agents.LockBitLocked)
+            // Fast-path acquire: CAS 0 -> LockBitLocked (04 14.3).
+            cas := agents.SimCasLockWord(mut *s, &self.lock_word, 0, 0, agents.LockBitLocked)
             if cas.ok {
                 self.in_cs = self.in_cs +% 1
                 if self.in_cs > self.max_in_cs {
@@ -86,7 +86,7 @@ impl verify.Protocol for A14MutexRace {
                 return false
             }
             want := cur | agents.LockBitParked
-            cas := agents.SimCasLockWord(mut *s, self.lock_word[..], 0, cur, want)
+            cas := agents.SimCasLockWord(mut *s, &self.lock_word, 0, cur, want)
             if cas.ok {
                 self.parked[t] = true
                 self.pc[t] = 2
@@ -98,7 +98,7 @@ impl verify.Protocol for A14MutexRace {
         if st == 2 {
             // Parked waiting for unlocker wake (re-checks lock word only once unparked).
             if self.parked[t] {
-                _ = agents.SimLoadLockWord(mut *s, self.lock_word[..], 0)
+                _ = agents.SimLoadLockWord(mut *s, &self.lock_word, 0)
                 if self.pc[other] == 5 {
                     // Other task already exited without waking this parked waiter: lost wake!
                     self.wakes_missed = self.wakes_missed +% 1
@@ -115,18 +115,18 @@ impl verify.Protocol for A14MutexRace {
             self.in_cs = self.in_cs -% 1
             if self.broken {
                 // Planted fault: unconditional Store(0) drops LockBitParked without waking the parked waiter.
-                agents.SimStoreLockWord(mut *s, self.lock_word[..], 0, 0)
+                agents.SimStoreLockWord(mut *s, &self.lock_word, 0, 0)
                 self.pc[t] = 5
                 return true
             }
-            self.observed[t] = agents.SimLoadLockWord(mut *s, self.lock_word[..], 0)
+            self.observed[t] = agents.SimLoadLockWord(mut *s, &self.lock_word, 0)
             self.pc[t] = 4
             return false
         }
         if st == 4 {
             // Unlock CAS: clear LockBit (and ParkedBit if waking the parked peer).
             cur := self.observed[t]
-            cas := agents.SimCasLockWord(mut *s, self.lock_word[..], 0, cur, 0)
+            cas := agents.SimCasLockWord(mut *s, &self.lock_word, 0, cur, 0)
             if !cas.ok {
                 self.observed[t] = cas.prev
                 return false

@@ -823,12 +823,12 @@ export IsAliveInOldCycle(c: &cage.Cage, bt: &trusted.BlockTable, owner: u32, w: 
 /// Computes the open nursery block boundary from `agent_cx.{alloc_top, alloc_limit, cage_base}`.
 /// Properly distinguishes an empty newly-opened block (`alloc_top == block_start && alloc_top < alloc_limit`,
 /// where `limit = open_top == base`) from a completely filled block (`alloc_top == alloc_limit`).
-NurseryOpenBoundary(agent_cx: &cx.Cx): (has_open: bool, open_block: u32, open_top: u32) {
+NurseryOpenBoundary(agent_cx: &cx.Cx, usable_size: u64): (has_open: bool, open_block: u32, open_top: u32) {
     if agent_cx.alloc_top == 0 || agent_cx.cage_base == 0 {
         return (has_open: false, open_block: 0, open_top: 0)
     }
     off := u64(agent_cx.alloc_top) -% agent_cx.cage_base
-    if off < cage.NullRegionSize || off > cage.UsableCageSize {
+    if off < cage.NullRegionSize || off > usable_size {
         return (has_open: false, open_block: 0, open_top: 0)
     }
     open_top := Trunc[u32](off >> 3)
@@ -841,10 +841,14 @@ NurseryOpenBoundary(agent_cx: &cx.Cx): (has_open: bool, open_block: u32, open_to
 /// Scans any live nursery blocks belonging to `owner` at `FinishMarking` so weak objects allocated in the nursery
 /// during concurrent marking (after StartMarking's promoting collection) are included in WK2/WK3/WK6.
 DiscoverNurseryWeakObjects(c: &cage.Cage, bt: &trusted.BlockTable, layouts: Layouts, agent_cx: &cx.Cx, owner: u32, m: mut Marker) {
-    ob := NurseryOpenBoundary(agent_cx)
+    ob := NurseryOpenBoundary(agent_cx, c.ObjUsableSize())
     blocks := bt.CommittedLen()
     var b: u32 = 0
     for b < blocks {
+        b = bt.NextOwnBlock(b, blocks)
+        if b >= blocks {
+            break
+        }
         sf := bt.LoadStateFlags(b)
         if sf.state == trusted.BlockStateNursery && bt.GetDesc(b).owner == owner {
             base := b *% trusted.GranulesPerBlock

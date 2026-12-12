@@ -84,12 +84,22 @@ DictFill(h: mut ObjectHeap, t: &TableView, index: u32, p: Property): vm.Error!vo
 }
 
 /// Converts object `obj`'s lattice store `sv` into a Dictionary store holding its elements with default attributes
-/// (E9; E5: any lattice kind widens to Dictionary). Allocates, so a safepoint (E7). Returns the new store's view.
+/// (E9; E5: any lattice kind widens to Dictionary), sized for the elements present, not the length: a mostly-holes
+/// store becomes a small table. Allocates, so a safepoint (E7). Returns the new store's view.
 export ToDictionary(h: mut ObjectHeap, obj: u32, sv: &StoreView): vm.Error!StoreView {
     if sv.kind == KindDictionary {
         return *sv
     }
-    t := try NewDictStore(h, obj, sv.len, sv.len)
+    var live: u32 = 0
+    var j: u32 = 0
+    for j < sv.len {
+        if v := ReadSlot(&*h, sv, SlotOf(sv, j)) {
+            _ = v
+            live = live +% 1
+        }
+        j = j +% 1
+    }
+    t := try NewDictStore(h, obj, live, sv.len)
     var i: u32 = 0
     for i < sv.len {
         if v := ReadSlot(&*h, sv, SlotOf(sv, i)) {

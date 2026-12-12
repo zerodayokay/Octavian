@@ -131,7 +131,7 @@ export EnsureGlobalObject(env: mut Env): word.Value {
     sid := env.realm.GlobalShapeId()
     rec := env.ss.GetShape(sid)
     var h := HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else err {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else err {
         return Fault(env, err)
     }
     if !h.StoreRaw64(o.idx, o.size, OffGlobalRealmId, u64(rid)) {
@@ -206,7 +206,7 @@ GlobalOwnNamed(env: mut Env, obj_idx: u32, k: prop.PropKey): ?elements.Property 
 /// Defines or updates an own String-keyed property in `global_dict` of an `InstanceGlobalObject` cell.
 GlobalDefineStringProp(env: mut Env, obj_idx: u32, atom: u32, val: word.Value, attrs: u8): vm.Error!bool {
     init_vals := [word.EncodeObjectUnchecked(obj_idx), val]
-    t := ReserveTopWith(env, init_vals[..]) else {
+    t := ReserveTopWith(env, &init_vals) else {
         fail OutOfMemory
     }
     defer Release(env, t)
@@ -320,12 +320,12 @@ GlobalLookup(env: mut Env, atom: u32): vm.Error!?word.Value {
                         return some(word.Undefined)
                     }
                     init_g := [getter]
-                    tg := ReserveTopWith(env, init_g[..]) else {
+                    tg := ReserveTopWith(env, &init_g) else {
                         fail OutOfMemory
                     }
                     defer Release(env, tg)
                     recv := GlobalObjectOf(env)
-                    return some(CallFunction(env, tg.Load(&*env.vs, 0), recv, NoArgs[..]))
+                    return some(CallFunction(env, tg.Load(&*env.vs, 0), recv, &NoArgs))
                 }
             }
         }
@@ -407,7 +407,7 @@ CellShapeOf(env: &Env, v: word.Value): u32 {
 }
 
 SetGlobalIn(env: mut Env, atom: u32, v: word.Value, strict: bool): vm.Error!word.Value {
-    t := ReserveTopWith(env, [v][..]) else {
+    t := ReserveTopWith(env, &[v]) else {
         fail OutOfMemory
     }
     defer Release(env, t)
@@ -454,13 +454,13 @@ SetGlobalRooted(env: mut Env, t: &Temps, atom: u32, strict: bool): vm.Error!word
                 return t.Load(&*env.vs, 0)
             }
             init_s := [setter]
-            ts := ReserveTopWith(env, init_s[..]) else {
+            ts := ReserveTopWith(env, &init_s) else {
                 fail OutOfMemory
             }
             defer Release(env, ts)
             recv := GlobalObjectOf(env)
             args := [t.Load(&*env.vs, 0)]
-            r := CallFunction(env, ts.Load(&*env.vs, 0), recv, args[..])
+            r := CallFunction(env, ts.Load(&*env.vs, 0), recv, &args)
             if word.IsSentinel(r) {
                 return r
             }

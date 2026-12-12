@@ -274,8 +274,8 @@ OneOpFunction(a: &Arena, op: ops.Op, ka: int, kb: int): lumen.LumenError!lumen.C
     try EmitLattice(mut cb, 1, ka)
     try EmitLattice(mut cb, 2, kb)
     slot := try cb.AllocSlot(ops.OpMetaOf(op).slot_kind)
-    _ = try cb.Emit(op, [lumen.OpReg(3), lumen.OpReg(1), lumen.OpReg(2), lumen.OpSlot(slot)][..])
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(3)][..])
+    _ = try cb.Emit(op, &[lumen.OpReg(3), lumen.OpReg(1), lumen.OpReg(2), lumen.OpSlot(slot)])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(3)])
     return cb
 }
 
@@ -306,14 +306,14 @@ EmitLattice(cb: mut lumen.CodeBuilder, r: u32, k: int): lumen.LumenError!void {
 }
 
 EmitInt(cb: mut lumen.CodeBuilder, r: u32, v: i32): lumen.LumenError!void {
-    _ = try cb.Emit(ops.Op.LdInt, [lumen.OpReg(r), lumen.OpImm(v)][..])
+    _ = try cb.Emit(ops.Op.LdInt, &[lumen.OpReg(r), lumen.OpImm(v)])
 }
 
 EmitFloat(cb: mut lumen.CodeBuilder, r: u32, v: f64): lumen.LumenError!void {
     k := try cb.consts.AddFloat(v)
-    _ = try cb.Emit(ops.Op.LdConst, [lumen.OpReg(r), lumen.OpConst(k)][..])
+    _ = try cb.Emit(ops.Op.LdConst, &[lumen.OpReg(r), lumen.OpConst(k)])
 }
 
 EmitNone(cb: mut lumen.CodeBuilder, op: ops.Op, r: u32): lumen.LumenError!void {
-    _ = try cb.Emit(op, [lumen.OpReg(r)][..])
+    _ = try cb.Emit(op, &[lumen.OpReg(r)])
 }

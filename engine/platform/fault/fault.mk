@@ -201,7 +201,7 @@ export WriteCrashU32(offset: u64, v: u32): bool {
         Trunc[u8]((v >> 16) & 0xFF),
         Trunc[u8]((v >> 24) & 0xFF),
     ]
-    CopyIntoCrash(acc.base, offset, buf[..], 4)
+    CopyIntoCrash(acc.base, offset, &buf, 4)
     return true
 }
 
@@ -224,7 +224,7 @@ export WriteCrashU64(offset: u64, v: u64): bool {
         Trunc[u8]((v >> 48) & 0xFF),
         Trunc[u8]((v >> 56) & 0xFF),
     ]
-    CopyIntoCrash(acc.base, offset, buf[..], 8)
+    CopyIntoCrash(acc.base, offset, &buf, 8)
     return true
 }
 
@@ -275,7 +275,7 @@ export ReadCrashU32(offset: u64): ?u32 {
         return none
     }
     var buf: [4]u8 = [0; 4]
-    CopyFromCrash(mut buf[..], acc.base, offset, 4)
+    CopyFromCrash(mut buf, acc.base, offset, 4)
     v := u32(buf[0]) | (u32(buf[1]) << 8) | (u32(buf[2]) << 16) | (u32(buf[3]) << 24)
     return some(v)
 }
@@ -290,7 +290,7 @@ export ReadCrashU64(offset: u64): ?u64 {
         return none
     }
     var buf: [8]u8 = [0; 8]
-    CopyFromCrash(mut buf[..], acc.base, offset, 8)
+    CopyFromCrash(mut buf, acc.base, offset, 8)
     v := u64(buf[0]) | (u64(buf[1]) << 8) | (u64(buf[2]) << 16) | (u64(buf[3]) << 24) | (u64(buf[4]) << 32) | (u64(buf[5]) << 40) | (u64(buf[6]) << 48) | (u64(buf[7]) << 56)
     return some(v)
 }

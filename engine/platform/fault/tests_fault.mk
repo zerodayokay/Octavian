@@ -21,7 +21,7 @@ CrashReaderWorker(io: Io, st: &CrashRaceState) {
         _ = ReadCrashU64(0)
         _ = WriteCrashU32(8, 0x1234_5678)
         var tmp: [8]u8 = [0; 8]
-        _ = ReadCrashBytes(0, mut tmp[..])
+        _ = ReadCrashBytes(0, mut tmp)
         // release; pairs with acquire wait before test teardown
         _ = st.ops.FetchAdd(1, atomic.Release)
         spin = spin +% 1
@@ -42,7 +42,7 @@ test "fault crash record unmapped operations are safe no-ops" {
     Assert(ReadCrashU32(0).IsNone())
     Assert(ReadCrashU64(0).IsNone())
     var dst: [8]u8 = [0; 8]
-    Assert(ReadCrashBytes(0, mut dst[..]) == 0)
+    Assert(ReadCrashBytes(0, mut dst) == 0)
     Assert(!CloseCrashRecord())
 }
 
@@ -79,11 +79,11 @@ test "fault OpenCrashRecord bounded read/write and CloseCrashRecord persist to f
     Assert(ReadCrashU64(0).Must() == 0x1122_3344_5566_7788)
     Assert(ReadCrashU32(8).Must() == 0xAABB_CCDD)
     var got: [5]u8 = [0; 5]
-    Assert(ReadCrashBytes(12, mut got[..]) == 5)
+    Assert(ReadCrashBytes(12, mut got) == 5)
     Assert(got[0] == 104 && got[4] == 111)
 
     Assert(ZeroCrashRange(12, 5))
-    Assert(ReadCrashBytes(12, mut got[..]) == 5)
+    Assert(ReadCrashBytes(12, mut got) == 5)
     Assert(got[0] == 0 && got[4] == 0)
 
     Assert(CloseCrashRecord())

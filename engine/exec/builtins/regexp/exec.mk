@@ -111,7 +111,7 @@ export TryPrepDirectRegExp(
     if !word.IsObject(re_word) || !word.IsString(subj_word) {
         return fb
     }
-    if env.s.agent_cx.collect_due != 0 || env.cycle.FullRequested() || env.pk.Pending() {
+    if env.s.agent_cx.collect_due != 0 || env.cycle.FullRequested() || env.pk.Pending() || env.jobs.RegexStepLimit() != 0 {
         return fb
     }
     if bool_only && !HasUnmodifiedRegExpExecForFn(env, callee_fn_idx) {
@@ -491,6 +491,7 @@ RunFastExecWithBuf(
     subj_bytes := cl0.SpanBytes(cx.subj_span) else {
         return none
     }
+    limit := env.jobs.RegexStepLimit()
     has_code_hint := (cx.reserved & MetaHasRxCode) != 0
     hit_flag := if cx.has_req_hit { ExecFlagHasReqHit } else { u32(0) }
     if cx.has_req_hit {
@@ -502,14 +503,14 @@ RunFastExecWithBuf(
         exec_flags := Trunc[u32](cx.mask & ExecFlagsMask8) | hit_flag | (if cx.subj_ascii { ExecFlagSubjectAscii } else { u32(0) }) | ExecFlagHasCodeHint | (nregs << 11) | (code_idx << 15)
         status = tier_hooks.ExecRegex(
             mut *env.code,
-            EmptyPatBytes[..],
+            &EmptyPatBytes,
             exec_flags,
             subj_bytes,
             cx.from.byte,
             cx.from.odd,
             cx.last_index,
             cx.sticky,
-            0,
+            limit,
             mut caps_buf[0..cx.nslots],
         )
         if status == 2 {
@@ -542,7 +543,7 @@ RunFastExecWithBuf(
             cx.from.odd,
             cx.last_index,
             cx.sticky,
-            0,
+            limit,
             mut caps_buf[0..cx.nslots + 1],
         )
         hint_out = caps_buf[cx.nslots]
@@ -560,6 +561,16 @@ RunFastExecWithBuf(
     }
     if status == 3 {
         return some(word.Term)
+    }
+    if status == 4 {
+        var msg_sc := env.scratch.Sub() else {
+            return some(runtime.InternalIn(env))
+        }
+        defer msg_sc.Free()
+        msg := regex.StepLimitMessage(&msg_sc, limit) else {
+            return some(runtime.InternalIn(env))
+        }
+        return some(runtime.ThrowIn(env, runtime.ErrorKind.RangeError, msg))
     }
     if status != 0 {
         return none
@@ -659,13 +670,13 @@ RunFastExecWithBuf(
 /// Out-of-line small stack capture buffer wrapper so `TryFastExecProtoCore`'s miss fast path has zero stack array init.
 RunFastExecSmall(env: mut runtime.Env, fp: u64, cx: &FastExecCtx): ?word.Value {
     var small_caps: [SmallStackCapsLen]u32 = [0; SmallStackCapsLen]
-    return RunFastExecWithBuf(env, fp, cx, mut small_caps[..])
+    return RunFastExecWithBuf(env, fp, cx, mut small_caps)
 }
 
 /// Out-of-line medium stack capture buffer wrapper (`4..14` capture groups).
 RunFastExecLarge(env: mut runtime.Env, fp: u64, cx: &FastExecCtx): ?word.Value {
     var jit_caps: [StackCapsLen]u32 = [0; StackCapsLen]
-    return RunFastExecWithBuf(env, fp, cx, mut jit_caps[..])
+    return RunFastExecWithBuf(env, fp, cx, mut jit_caps)
 }
 
 /// Zero-`Reserve` fast path for `RegExp.prototype.exec` (and `RegExp.prototype.test` when `bool_only == true`)
@@ -786,7 +797,7 @@ TryFastExecProtoCore(env: mut runtime.Env, fp: u64, bool_only: bool): ?word.Valu
     // Reject a short subject missing a required byte before invoking native code, and forward hit offset into `jit/rx` .
     var has_req_hit := false
     var req_hit_byte: u32 = 0
-    if (reserved & MetaHasRequired) != 0 && !from.odd && !env.pk.Pending() &&
+    if (reserved & MetaHasRequired) != 0 && !from.odd && !env.pk.Pending() && env.jobs.RegexStepLimit() == 0 &&
         subj_bytes.Len() - Cast[int](from.byte) <= regex.ScanWindow {
         req_b := Trunc[u8]((reserved >> 8) & 0xFF)
         if hit := simd.IndexByte(subj_bytes[Cast[int](from.byte)..], req_b) {
@@ -876,7 +887,7 @@ RunFastExecDirectBump(
         exec_flags := Trunc[u32](cx.mask & ExecFlagsMask8) | hit_flag | (if cx.subj_ascii { ExecFlagSubjectAscii } else { u32(0) }) | ExecFlagHasCodeHint | (nregs << 11) | (code_idx << 15)
         status = tier_hooks.ExecRegex(
             code,
-            EmptyPatBytes[..],
+            &EmptyPatBytes,
             exec_flags,
             subj_bytes,
             from.byte,
@@ -1076,7 +1087,7 @@ RunFastExecDirectSmall(
         from,
         hit_flag,
         req_hit_byte,
-        mut small_caps[..],
+        mut small_caps,
     )
     if out.kind == 1 {
         return some(out.val)
@@ -1084,7 +1095,7 @@ RunFastExecDirectSmall(
     if out.kind != 2 {
         return none
     }
-    return FinishFastExecDirectRefill(rc, ss, realm_subspace, empty_str_idx, subj_word, cx, small_caps[..], out)
+    return FinishFastExecDirectRefill(rc, ss, realm_subspace, empty_str_idx, subj_word, cx, &small_caps, out)
 }
 
 RunFastExecDirectLarge(
@@ -1143,7 +1154,7 @@ RunFastExecDirectLarge(
         from,
         hit_flag,
         req_hit_byte,
-        mut jit_caps[..],
+        mut jit_caps,
     )
     if out.kind == 1 {
         return some(out.val)
@@ -1151,7 +1162,7 @@ RunFastExecDirectLarge(
     if out.kind != 2 {
         return none
     }
-    return FinishFastExecDirectRefill(rc, ss, realm_subspace, empty_str_idx, subj_word, cx, jit_caps[..], out)
+    return FinishFastExecDirectRefill(rc, ss, realm_subspace, empty_str_idx, subj_word, cx, &jit_caps, out)
 }
 
 /// Zero-frame, zero-GC-collection fast entry for Helios O2 direct `RegExp.prototype.{exec,test}` dispatch .
@@ -1168,7 +1179,7 @@ export TryFastExecDirect(
     if !word.IsObject(re_word) || !word.IsString(subj_word) {
         return none
     }
-    if env.s.agent_cx.collect_due != 0 || env.cycle.FullRequested() || env.pk.Pending() {
+    if env.s.agent_cx.collect_due != 0 || env.cycle.FullRequested() || env.pk.Pending() || env.jobs.RegexStepLimit() != 0 {
         return none
     }
     if bool_only && !HasUnmodifiedRegExpExecForFn(&*env, callee_fn_idx) {
@@ -1362,7 +1373,7 @@ export RegExpProtoExec(env: mut runtime.Env, fp: u64): word.Value {
         t.Store(mut *env.vs, ExecS, s)
     }
     // 4. Return ? RegExpBuiltinExec(R, S).
-    return BuiltinExecIn(env, &t, 0)
+    return BuiltinExecIn(env, &t, env.jobs.RegexStepLimit())
 }
 
 // ECMA-262 22.2.6.16 RegExp.prototype.test (sec-regexp.prototype.test)
@@ -1421,7 +1432,7 @@ export RegExpExec(env: mut runtime.Env, t: &runtime.Temps, r_slot: u64, s_slot: 
     if word.IsSentinel(exec_fn) {
         return exec_fn
     }
-    exec_t := runtime.ReserveTopWith(env, [exec_fn][..]) else {
+    exec_t := runtime.ReserveTopWith(env, &[exec_fn]) else {
         return word.Exc
     }
     defer runtime.Release(env, exec_t)
@@ -1429,7 +1440,7 @@ export RegExpExec(env: mut runtime.Env, t: &runtime.Temps, r_slot: u64, s_slot: 
     if runtime.IsCallable(env, exec_t.Load(&*env.vs, 0)) {
         // a. Let result be ? Call(exec, R, « S »).
         args := [t.Load(&*env.vs, s_slot)]
-        result := runtime.Call(env, exec_t.Load(&*env.vs, 0), t.Load(&*env.vs, r_slot), args[..])
+        result := runtime.Call(env, exec_t.Load(&*env.vs, 0), t.Load(&*env.vs, r_slot), &args)
         if word.IsSentinel(result) {
             return result
         }
@@ -1460,7 +1471,7 @@ export AdvanceStringIndex(env: mut runtime.Env, s: word.Value, index: u64, unico
     if index +% 1 >= length {
         return some(index +% 1)
     }
-    t := runtime.ReserveTopWith(env, [s][..]) else {
+    t := runtime.ReserveTopWith(env, &[s]) else {
         return none
     }
     defer runtime.Release(env, t)
@@ -1500,15 +1511,15 @@ const ExecPair: u64 = 6
 const ExecCells: u64 = 7
 
 // ECMA-262 22.2.7.2 RegExpBuiltinExec (sec-regexpbuiltinexec)
-/// Executes RegExp `r` against String `s` with no step limit (limit 0).
+/// Executes RegExp `r` against String `s` enforcing the agent's configured `regex_step_limit` (`0` = unlimited).
 export RegExpBuiltinExec(env: mut runtime.Env, r: word.Value, s: word.Value): word.Value {
-    return RegExpBuiltinExecWithLimit(env, r, s, 0)
+    return RegExpBuiltinExecWithLimit(env, r, s, env.jobs.RegexStepLimit())
 }
 
 /// Executes RegExp `r` against String `s` enforcing `limit` steps (`0` disables the step limit, throwing a
 /// `RangeError` naming the limit if exceeded).
 export RegExpBuiltinExecWithLimit(env: mut runtime.Env, r: word.Value, s: word.Value, limit: u64): word.Value {
-    et := runtime.ReserveTopWith(env, [r, s, word.Undefined, word.Undefined, word.Undefined, word.Undefined, word.Undefined][..]) else {
+    et := runtime.ReserveTopWith(env, &[r, s, word.Undefined, word.Undefined, word.Undefined, word.Undefined, word.Undefined]) else {
         return word.Exc
     }
     defer runtime.Release(env, et)
@@ -1763,7 +1774,7 @@ BuiltinExecIn(env: mut runtime.Env, et: &runtime.Temps, limit: u64): word.Value 
                         }
                     }
                     if !has_named {
-                        return BuildMatchResult(env, et, capture_count, NoNamedGroups[..], cached_sid, jit_caps[0..nslots], match_start, last_index, snap_override, flags.has_indices)
+                        return BuildMatchResult(env, et, capture_count, &NoNamedGroups, cached_sid, jit_caps[0..nslots], match_start, last_index, snap_override, flags.has_indices)
                     }
                     return FinishJitNamedMatch(env, et, flags, cached_sid, jit_caps[0..nslots], match_start, last_index, snap_override)
                 }
@@ -1844,25 +1855,18 @@ BuiltinExecSlow(
         return NotARegExp(env)
     }
     src_val := env.s.bt.CellLoadValue(env.s.c, info.idx, info.size, OffOriginalSource)
-    src_bytes := ReadStringBytesHeap(&*env.s, src_val) else {
-        return runtime.InternalIn(env)
-    }
-    parsed := regexp.ParseBytesWithFlags(&sc, src_bytes, flags) else err {
-        return match err {
-            OutOfMemory { runtime.InternalIn(env) }
-            regexp.RegexParseError(kind: k) { ThrowRegexSyntaxError(env, k) }
+    var out := RunCachedSlowMatch(&sc, &*env.s, &*env.vs, env.pk, mut *env.jobs, et, src_val, flags, from, last_index, sticky, limit, env.tier.IsSome())
+    if out.status == SlowCacheStatus.TryJitLarge {
+        nslots := Cast[int](2 * (out.capture_count + 1))
+        var jit_caps := sc.Slice[u32](nslots) else {
+            return runtime.InternalIn(env)
         }
-    }
-
-    // Try JIT for >15 capture group patterns before compiling for interpreter.
-    nslots := Cast[int](2 * (parsed.capture_count + 1))
-    var jit_caps := sc.Slice[u32](nslots) else {
-        return runtime.InternalIn(env)
-    }
-    var used_jit := false
-    var matched := false
-    if nslots > StackCapsLen {
+        var used_jit := false
+        var matched_jit := false
         if tier_hooks := env.tier {
+            src_bytes := ReadStringBytesHeap(&*env.s, src_val) else {
+                return runtime.InternalIn(env)
+            }
             subj_bytes := ReadStringBytesHeap(&*env.s, et.Load(&*env.vs, ExecS)) else {
                 return runtime.InternalIn(env)
             }
@@ -1881,10 +1885,10 @@ BuiltinExecSlow(
             )
             if status == 0 {
                 used_jit = true
-                matched = true
+                matched_jit = true
             } else if status == 1 {
                 used_jit = true
-                matched = false
+                matched_jit = false
             } else if status == 3 {
                 return word.Term
             } else if status == 4 {
@@ -1894,10 +1898,48 @@ BuiltinExecSlow(
                 return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, msg)
             }
         }
+        if used_jit {
+            if !matched_jit {
+                if global || sticky {
+                    set := StoreLastIndex(env, et, 0)
+                    if word.IsSentinel(set) {
+                        return set
+                    }
+                }
+                return word.Null
+            }
+            raw_start := u64(jit_caps[0])
+            e := u64(jit_caps[1])
+            snap_override := full_unicode && from.odd && raw_start < last_index
+            match_start := if snap_override { last_index } else { raw_start }
+            if global || sticky {
+                set := StoreLastIndex(env, et, e)
+                if word.IsSentinel(set) {
+                    return set
+                }
+            }
+            return BuildMatchResult(env, et, out.capture_count, out.named_groups, cached_sid, jit_caps[..], match_start, last_index, snap_override, flags.has_indices)
+        }
+        out = RunCachedSlowMatch(&sc, &*env.s, &*env.vs, env.pk, mut *env.jobs, et, src_val, flags, from, last_index, sticky, limit, false)
     }
 
-    if used_jit {
-        if !matched {
+    match out.status {
+        .Oom { return runtime.InternalIn(env) }
+        .TooLarge { return runtime.ThrowIn(env, runtime.ErrorKind.SyntaxError, "Invalid regular expression: regular expression too large") }
+        .ParseError {
+            if k := out.parse_err {
+                return ThrowRegexSyntaxError(env, k)
+            }
+            return runtime.InternalIn(env)
+        }
+        .Interrupted { return word.Term }
+        .StepLimit {
+            msg := regex.StepLimitMessage(&sc, out.step_limit) else {
+                return runtime.InternalIn(env)
+            }
+            return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, msg)
+        }
+        .NoMatch {
             if global || sticky {
                 set := StoreLastIndex(env, et, 0)
                 if word.IsSentinel(set) {
@@ -1906,61 +1948,10 @@ BuiltinExecSlow(
             }
             return word.Null
         }
-        raw_start := u64(jit_caps[0])
-        e := u64(jit_caps[1])
-        snap_override := full_unicode && from.odd && raw_start < last_index
-        match_start := if snap_override { last_index } else { raw_start }
-        if global || sticky {
-            set := StoreLastIndex(env, et, e)
-            if word.IsSentinel(set) {
-                return set
-            }
-        }
-        return BuildMatchResult(env, et, parsed.capture_count, parsed.named_groups, cached_sid, jit_caps[..], match_start, last_index, snap_override, flags.has_indices)
+        .Matched | .TryJitLarge {}
     }
 
-    prog := regex.CompileWithSource(&sc, &parsed, src_bytes) else err {
-        return match err {
-            OutOfMemory { runtime.InternalIn(env) }
-            regex.TooLarge { runtime.ThrowIn(env, runtime.ErrorKind.SyntaxError, "Invalid regular expression: regular expression too large") }
-        }
-    }
-    var runner := regex.Runner.New(&sc, &prog) else {
-        return runtime.InternalIn(env)
-    }
-    var host := RegExpHost(
-        c: env.s.c,
-        bt: &*env.s.bt,
-        vs: &*env.vs,
-        cx: &*env.s.agent_cx,
-        pk: env.pk,
-        t: *et,
-        s_slot: ExecS,
-    )
-    matched = runner.Exec(&prog, mut host, from, last_index, sticky, limit) else err {
-        return match err {
-            regex.Interrupted { word.Term }
-            regex.StepLimit(limit: lim) {
-                msg := regex.StepLimitMessage(&sc, lim) else {
-                    return runtime.InternalIn(env)
-                }
-                runtime.ThrowIn(env, runtime.ErrorKind.RangeError, msg)
-            }
-            OutOfMemory { runtime.InternalIn(env) }
-        }
-    }
-
-    if !matched {
-        if global || sticky {
-            set := StoreLastIndex(env, et, 0)
-            if word.IsSentinel(set) {
-                return set
-            }
-        }
-        return word.Null
-    }
-
-    caps := runner.Captures()
+    caps := out.caps
     raw_start := u64(caps[0])
     e := u64(caps[1])
     snap_override := full_unicode && from.odd && raw_start < last_index
@@ -1972,10 +1963,10 @@ BuiltinExecSlow(
             return set
         }
     }
-    return BuildMatchResult(env, et, parsed.capture_count, parsed.named_groups, cached_sid, caps, match_start, last_index, snap_override, flags.has_indices)
+    return BuildMatchResult(env, et, out.capture_count, out.named_groups, cached_sid, caps, match_start, last_index, snap_override, flags.has_indices)
 }
 
-/// Reads bytes of flattened String `s` directly from `StrHeap` (keeping `*env.code` disjointly borrowable; ).
+/// Reads bytes of flattened String `s` directly from `StrHeap` (keeping `*env.code` disjointly borrowable).
 ReadStringBytesHeap(s_heap: &string.StrHeap, s: word.Value): ?[]u8 from s_heap {
     if !word.IsString(s) {
         return some("".AsBytes())

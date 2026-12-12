@@ -131,13 +131,13 @@ JumpOver(a: &Arena, nops: int): lumen.LumenError!lumen.CodeBuilder from a {
     _ = try cb.EmitJump(over)
     var no_ops: [0]lumen.Operand = []
     for _ in 0..nops {
-        _ = try cb.Emit(ops.Op.Nop, no_ops[..])
+        _ = try cb.Emit(ops.Op.Nop, &no_ops)
     }
-    _ = try cb.Emit(ops.Op.LdInt, [lumen.OpReg(1), lumen.OpImm(1)][..])
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(1)][..])
+    _ = try cb.Emit(ops.Op.LdInt, &[lumen.OpReg(1), lumen.OpImm(1)])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(1)])
     try cb.BindLabel(over)
-    _ = try cb.Emit(ops.Op.LdInt, [lumen.OpReg(1), lumen.OpImm(2)][..])
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(1)][..])
+    _ = try cb.Emit(ops.Op.LdInt, &[lumen.OpReg(1), lumen.OpImm(2)])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(1)])
     return cb
 }
 
@@ -159,21 +159,21 @@ MakeFixtures(ct: mut trusted.CodeTable, cap: &trusted.VerifyCap, cta: &trusted.C
     // Moves, constants and Return: LdConst r1, 1.25; LdInt r2, -7; Mov r3, r1; LdTrue r4; Mov r4, r3; Return r4.
     var mv := Fn(a)
     k := try mv.consts.AddFloat(1.25)
-    _ = try mv.Emit(ops.Op.LdConst, [lumen.OpReg(1), lumen.OpConst(k)][..])
-    _ = try mv.Emit(ops.Op.LdInt, [lumen.OpReg(2), lumen.OpImm(-7)][..])
-    _ = try mv.Emit(ops.Op.Mov, [lumen.OpReg(3), lumen.OpReg(1)][..])
-    _ = try mv.Emit(ops.Op.LdTrue, [lumen.OpReg(4)][..])
-    _ = try mv.Emit(ops.Op.Mov, [lumen.OpReg(4), lumen.OpReg(3)][..])
-    _ = try mv.Emit(ops.Op.Return, [lumen.OpReg(4)][..])
+    _ = try mv.Emit(ops.Op.LdConst, &[lumen.OpReg(1), lumen.OpConst(k)])
+    _ = try mv.Emit(ops.Op.LdInt, &[lumen.OpReg(2), lumen.OpImm(-7)])
+    _ = try mv.Emit(ops.Op.Mov, &[lumen.OpReg(3), lumen.OpReg(1)])
+    _ = try mv.Emit(ops.Op.LdTrue, &[lumen.OpReg(4)])
+    _ = try mv.Emit(ops.Op.Mov, &[lumen.OpReg(4), lumen.OpReg(3)])
+    _ = try mv.Emit(ops.Op.Return, &[lumen.OpReg(4)])
     moves := try Publish(ct, cap, cta, a, mut mv)
 
     // An int32 Add whose inline case answers 42 while its fallback uses the stub.
     var ad := Fn(a)
     slot := try ad.AllocSlot(sem.SlotKind.Arith)
-    _ = try ad.Emit(ops.Op.LdInt, [lumen.OpReg(1), lumen.OpImm(19)][..])
-    _ = try ad.Emit(ops.Op.LdInt, [lumen.OpReg(2), lumen.OpImm(23)][..])
-    _ = try ad.Emit(ops.Op.Add, [lumen.OpReg(3), lumen.OpReg(1), lumen.OpReg(2), lumen.OpSlot(slot)][..])
-    _ = try ad.Emit(ops.Op.Return, [lumen.OpReg(3)][..])
+    _ = try ad.Emit(ops.Op.LdInt, &[lumen.OpReg(1), lumen.OpImm(19)])
+    _ = try ad.Emit(ops.Op.LdInt, &[lumen.OpReg(2), lumen.OpImm(23)])
+    _ = try ad.Emit(ops.Op.Add, &[lumen.OpReg(3), lumen.OpReg(1), lumen.OpReg(2), lumen.OpSlot(slot)])
+    _ = try ad.Emit(ops.Op.Return, &[lumen.OpReg(3)])
     add := try Publish(ct, cap, cta, a, mut ad)
 
     // A forward Jmp over a Return: Jmp L; LdInt r1, 1; Return r1; L: LdInt r1, 2; Return r1. The fallback-only arm
@@ -194,12 +194,12 @@ MakeFixtures(ct: mut trusted.CodeTable, cap: &trusted.VerifyCap, cta: &trusted.C
     t_end := try tc.NewLabel()
     t_handler := try tc.NewLabel()
     try tc.BindLabel(t_start)
-    _ = try tc.Emit(ops.Op.LdInt, [lumen.OpReg(1), lumen.OpImm(SelfThrown)][..])
-    _ = try tc.Emit(ops.Op.Throw, [lumen.OpReg(1)][..])
+    _ = try tc.Emit(ops.Op.LdInt, &[lumen.OpReg(1), lumen.OpImm(SelfThrown)])
+    _ = try tc.Emit(ops.Op.Throw, &[lumen.OpReg(1)])
     try tc.BindLabel(t_end)
     try tc.BindLabel(t_handler)
-    _ = try tc.Emit(ops.Op.GetPending, [lumen.OpReg(2), lumen.OpReg(3)][..])
-    _ = try tc.Emit(ops.Op.Return, [lumen.OpReg(3)][..])
+    _ = try tc.Emit(ops.Op.GetPending, &[lumen.OpReg(2), lumen.OpReg(3)])
+    _ = try tc.Emit(ops.Op.Return, &[lumen.OpReg(3)])
     try tc.AddHandler(t_start, t_end, t_handler, lumen.HandlerKind.Catch)
     self_catch := try Publish(ct, cap, cta, a, mut tc)
     return Fixtures(moves: moves, add: add, jump: jump, wide_jump: wide_jump, self_catch: self_catch)

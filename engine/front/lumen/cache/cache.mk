@@ -67,18 +67,28 @@ const ConstTagAt: int = 28
 /// the source. The source is hashed once, as it streams, with no copy. O(source length).
 export KeyOf(source: []u8, kind: prism.SourceKind, goal: prism.ParseGoal, opts: &prism.ParseOptions, build: &BuildId): Key {
     var pre: [40]u8 = [0; 40]
-    _ = bits.WriteU32LE(mut pre[..], 0, lumen.LumenFormatVersion)
-    _ = bits.WriteU32LE(mut pre[..], 4, OptionBits(kind, goal, opts))
-    (mut pre[8..40]).CopyFrom(build[..])
+    _ = bits.WriteU32LE(mut pre, 0, lumen.LumenFormatVersion)
+    _ = bits.WriteU32LE(mut pre, 4, OptionBits(kind, goal, opts))
+    (mut pre[8..40]).CopyFrom(build)
     var st := hash.Blake3State.New()
-    st.Bytes(pre[..])
+    st.Bytes(&pre)
     if kind == prism.SourceKind.Tsx || kind == prism.SourceKind.TsxModule {
         st.Bytes(opts.jsx.factory.AsBytes())
-        st.Bytes([u8(0)][..])
+        st.Bytes(&[u8(0)])
         st.Bytes(opts.jsx.fragment_factory.AsBytes())
-        st.Bytes([u8(0)][..])
+        st.Bytes(&[u8(0)])
         st.Bytes(opts.jsx.import_source.AsBytes())
-        st.Bytes([u8(0)][..])
+        st.Bytes(&[u8(0)])
+    }
+    if opts.velox_schema_lowering {
+        if idx := opts.vx_type_index {
+            fp := idx.Fingerprint()
+            st.Bytes(&fp)
+            var mod_len: [4]u8 = [0; 4]
+            _ = bits.WriteU32LE(mut mod_len, 0, Trunc[u32](Cast[u64](opts.vx_module_id.Len())))
+            st.Bytes(&mod_len)
+            st.Bytes(opts.vx_module_id.AsBytes())
+        }
     }
     st.Bytes(source)
     return st.Sum()
@@ -90,7 +100,7 @@ export KeyOf(source: []u8, kind: prism.SourceKind, goal: prism.ParseGoal, opts: 
 // order (prism AtomTable.Intern). The options are taken apart whole, so a new parse option fails to compile here
 // until it is put in the key or named as changing no output.
 OptionBits(kind: prism.SourceKind, goal: prism.ParseGoal, opts: &prism.ParseOptions): u32 {
-    prism.ParseOptions(strict, stack_limit: _, stack_reserve: _, hash_key: _, allow_new_target, allow_super_prop, allow_super_call, in_class_field_init, experimental_structs, jsx) := *opts
+    prism.ParseOptions(strict, stack_limit: _, stack_reserve: _, hash_key: _, allow_new_target, allow_super_prop, allow_super_call, in_class_field_init, experimental_structs, jsx, velox_schema_lowering, vx_type_index, vx_module_id: _) := *opts
     k: u32 = match kind {
         prism.SourceKind.Script { 0 }
         prism.SourceKind.Module { 1 }
@@ -105,7 +115,7 @@ OptionBits(kind: prism.SourceKind, goal: prism.ParseGoal, opts: &prism.ParseOpti
         prism.ParseGoal.EvalGoal { 2 }
         prism.ParseGoal.FunctionGoal { 3 }
     }
-    return k | (g << 3) | Bit(strict, 5) | Bit(allow_new_target, 6) | Bit(allow_super_prop, 7) | Bit(allow_super_call, 8) | Bit(in_class_field_init, 9) | Bit(experimental_structs, 10) | Bit(jsx.IsAutomatic(), 11)
+    return k | (g << 3) | Bit(strict, 5) | Bit(allow_new_target, 6) | Bit(allow_super_prop, 7) | Bit(allow_super_call, 8) | Bit(in_class_field_init, 9) | Bit(experimental_structs, 10) | Bit(jsx.IsAutomatic(), 11) | Bit(velox_schema_lowering, 12) | Bit(vx_type_index.IsSome(), 13) | Bit(jsx.ssr_template_lowering, 14) | Bit(jsx.ssr_template_defs, 15)
 }
 
 // Bit `n` if `on`.
@@ -191,12 +201,12 @@ export EntryWriter[S].Seal(self, root: u32, key: &Key, build: &BuildId): (entry:
     }
     _ = bits.WriteU32LE(bytes, OffMagic, Magic)
     _ = bits.WriteU32LE(bytes, OffVersion, lumen.LumenFormatVersion)
-    (mut bytes[OffBuild..OffBuild + 32]).CopyFrom(build[..])
-    (mut bytes[OffKey..OffKey + 32]).CopyFrom(key[..])
+    (mut bytes[OffBuild..OffBuild + 32]).CopyFrom(build)
+    (mut bytes[OffKey..OffKey + 32]).CopyFrom(key)
     _ = bits.WriteU32LE(bytes, OffCount, Trunc[u32](lens.Len()))
     _ = bits.WriteU32LE(bytes, OffRoot, *root_ordinal)
     trailer := hash.Blake3(bytes[0..body])
-    (mut bytes[body..]).CopyFrom(trailer[..])
+    (mut bytes[body..]).CopyFrom(&trailer)
     return (entry: some(entry.Done()[..]), inner)
 }
 

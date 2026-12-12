@@ -63,29 +63,29 @@ test "watchdog turn: each passed deadline fires once, SOFT then TERM, and the ne
     wd := WatchdogScope.New(true)
 
     // Idle: nothing armed, so no timeout (16.2's rule: no periodic wake).
-    Assert(wd.Turn(watched[..], 10).IsNone())
+    Assert(wd.Turn(&watched, 10).IsNone())
     Assert(watched[0].ArmDeadlines(200, 100))
-    Assert(wd.Turn(watched[..], 50).Must() == 100)
+    Assert(wd.Turn(&watched, 50).Must() == 100)
     Assert(counts.RaisedOf(SoftIndex) == 0)
     // The soft deadline raises SOFT once (A43), the hard one TERM, and nothing is left to wake for.
-    Assert(wd.Turn(watched[..], 100).Must() == 200)
+    Assert(wd.Turn(&watched, 100).Must() == 200)
     Assert(counts.RaisedOf(SoftIndex) == 1 && counts.RaisedOf(TermIndex) == 0)
-    Assert(wd.Turn(watched[..], 150).Must() == 200)
+    Assert(wd.Turn(&watched, 150).Must() == 200)
     Assert(counts.RaisedOf(SoftIndex) == 1)
-    Assert(wd.Turn(watched[..], 200).IsNone())
+    Assert(wd.Turn(&watched, 200).IsNone())
     Assert(counts.RaisedOf(TermIndex) == 1)
-    Assert(wd.Turn(watched[..], 300).IsNone())
+    Assert(wd.Turn(&watched, 300).IsNone())
     Assert(counts.RaisedOf(SoftIndex) == 1 && counts.RaisedOf(TermIndex) == 1)
     Assert(wd.Ticks() == 6)
     // A host's re-arm is the next wake.
     Assert(watched[0].ArmDeadlines(0, 400))
-    Assert(wd.Turn(watched[..], 300).Must() == 400)
+    Assert(wd.Turn(&watched, 300).Must() == 400)
     // The agent's poll takes TERM first and ends it; every bit raised is handled once (CT11.7's counts).
     Assert(loop.Poll() == agents.JobStatus.Term)
     Assert(counts.HandledOf(TermIndex) == 1 && counts.HandledOf(SoftIndex) == 1)
     // An ended agent's slot refuses the watchdog: nothing fires and nothing is armed.
     slot.CloseUsers()
-    Assert(wd.Turn(watched[..], 500).IsNone() && counts.RaisedOf(SoftIndex) == 1)
+    Assert(wd.Turn(&watched, 500).IsNone() && counts.RaisedOf(SoftIndex) == 1)
     Assert(!watched[0].ArmDeadlines(600, 0))
 }
 
@@ -111,7 +111,7 @@ SpinJob(loop: mut agents.AgentLoop, arg: u64): agents.JobStatus {
 // The watchdog's task in the test: its loop over the one watched agent until the test stops it.
 WatchdogTask(wd: &WatchdogScope, sender: agents.InboxSender, hooks: agents.SchedulerHooks) {
     watched := [sender]
-    wd.Run(watched[..], &hooks)
+    wd.Run(&watched, &hooks)
 }
 
 test "watchdog: a spinning job that swallows SOFT is still ended at the hard deadline, once each (A43, CT11.5, CT11.7)" (sys: &System) {

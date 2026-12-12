@@ -38,7 +38,7 @@ test "G1 static tables reject missing testing.Fuzz or missing stack audit row (A
         "test \"coll\" {\n    testing.Fuzz(FuzzColl)\n}\n",
     ]
     var f_conv_ok := List[CiFinding].New(sys.arena)
-    CheckModuleFuzzConvention(sys.arena, &row, good_names[..], good_texts[..], mut f_conv_ok).Must()
+    CheckModuleFuzzConvention(sys.arena, &row, &good_names, &good_texts, mut f_conv_ok).Must()
     Assert(f_conv_ok.Len() == 0)
 
     missing_test_texts := [
@@ -46,7 +46,7 @@ test "G1 static tables reject missing testing.Fuzz or missing stack audit row (A
         "test \"other\" {\n    Assert(true)\n}\n",
     ]
     var f_conv_bad := List[CiFinding].New(sys.arena)
-    CheckModuleFuzzConvention(sys.arena, &row, good_names[..], missing_test_texts[..], mut f_conv_bad).Must()
+    CheckModuleFuzzConvention(sys.arena, &row, &good_names, &missing_test_texts, mut f_conv_bad).Must()
     Assert(f_conv_bad.Len() == 1)
     Assert(ContainsSub(f_conv_bad[0].detail, "testing.Fuzz(FuzzColl)"))
 
@@ -55,7 +55,7 @@ test "G1 static tables reject missing testing.Fuzz or missing stack audit row (A
         "test \"coll\" {\n    testing.Fuzz(FuzzColl)\n}\n",
     ]
     var f_conv_nofn := List[CiFinding].New(sys.arena)
-    CheckModuleFuzzConvention(sys.arena, &row, good_names[..], missing_fn_texts[..], mut f_conv_nofn).Must()
+    CheckModuleFuzzConvention(sys.arena, &row, &good_names, &missing_fn_texts, mut f_conv_nofn).Must()
     Assert(f_conv_nofn.Len() == 1)
     Assert(ContainsSub(f_conv_nofn[0].detail, "FuzzColl"))
 
@@ -65,7 +65,7 @@ test "G1 static tables reject missing testing.Fuzz or missing stack audit row (A
         "test \"coll\" { testing.Fuzz(FuzzColl) }\n",
     ]
     var f_conv_multi := List[CiFinding].New(sys.arena)
-    CheckModuleFuzzConvention(sys.arena, &row, good_names[..], multiline_texts[..], mut f_conv_multi).Must()
+    CheckModuleFuzzConvention(sys.arena, &row, &good_names, &multiline_texts, mut f_conv_multi).Must()
     Assert(f_conv_multi.Len() == 0)
 }
 

@@ -144,10 +144,10 @@ impl verify.Protocol for DrainRace {
 
     Step(mut self, s: mut verify.SimSync, task: u32): bool {
         if task == 0 {
-            return self.drain_a.Step(mut *s, &self.heap, EntriesA[..], mut self.a_private, mut self.a_public)
+            return self.drain_a.Step(mut *s, &self.heap, &EntriesA, mut self.a_private, mut self.a_public)
         }
         if task == 1 {
-            return self.drain_b.Step(mut *s, &self.heap, EntriesB[..], mut self.b_private, mut self.b_public)
+            return self.drain_b.Step(mut *s, &self.heap, &EntriesB, mut self.b_private, mut self.b_public)
         }
         cell := MarkerCells[Cast[int](self.marker_pc)]
         self.marker_pc = self.marker_pc +% 1

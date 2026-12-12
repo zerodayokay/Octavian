@@ -5,35 +5,20 @@
 import oct_base.sync
 import oct_exec.agents
 import oct_exec.agents.watchdog
+import oct_jit.rt
 import std.atomic
 
-/// Auxiliary `Share` per-cluster tables living in `octavian.Run` (`exits`, `mailboxes`, `start_gates`, dispatcher handoffs).
-/// Heap-backed dynamic queues keep `ClusterAuxHost` tiny on task stacks (fixes `--backend=native` stack limit).
-linear mut view struct ClusterAuxHost {
+/// One 8-cluster slice of `ClusterAuxHost` (`8 * 8 = 64 = MaxEngineClusters`).
+linear mut view struct ClusterAuxBank8 {
     cluster_ids: [8]atomic.Atomic[u32]
     exits: [8]AgentExitTable
     mailboxes: [8]SupervisorMailbox
-    start_gates: [16]atomic.Atomic[u32]
     // lock ClusterAuxHost pending-start lock
     start_reqs: [8]atomic.Spin[PendingStartSlot]
-    dispatch_seq: atomic.Atomic[u32]
-    dispatch_stop: atomic.Atomic[u32]
-    reap_seq: atomic.Atomic[u32]
-    reap_stop: atomic.Atomic[u32]
-    sup_live_reservations: atomic.Atomic[i64]
 }
 
-ClosePipes(pipes: HeapList[BridgePipe], alloc: &Alloc) {
-    var pm := pipes
-    for {
-        p := pm.Pop() else { break }
-        p.Close()
-    }
-    pm.FreeEmpty(alloc)
-}
-
-ClusterAuxHost.New(h_opt: ?&agents.ProcessHeap): ClusterAuxHost {
-    return ClusterAuxHost(
+ClusterAuxBank8.New(h_opt: ?&agents.ProcessHeap): ClusterAuxBank8 {
+    return ClusterAuxBank8(
         cluster_ids: [
             atomic.Atomic[u32].New(0), atomic.Atomic[u32].New(0), atomic.Atomic[u32].New(0), atomic.Atomic[u32].New(0),
             atomic.Atomic[u32].New(0), atomic.Atomic[u32].New(0), atomic.Atomic[u32].New(0), atomic.Atomic[u32].New(0),
@@ -46,37 +31,15 @@ ClusterAuxHost.New(h_opt: ?&agents.ProcessHeap): ClusterAuxHost {
             SupervisorMailbox.New(h_opt), SupervisorMailbox.New(h_opt), SupervisorMailbox.New(h_opt), SupervisorMailbox.New(h_opt),
             SupervisorMailbox.New(h_opt), SupervisorMailbox.New(h_opt), SupervisorMailbox.New(h_opt), SupervisorMailbox.New(h_opt),
         ],
-        start_gates: [
-            atomic.Atomic[u32].New(0), atomic.Atomic[u32].New(0), atomic.Atomic[u32].New(0), atomic.Atomic[u32].New(0),
-            atomic.Atomic[u32].New(0), atomic.Atomic[u32].New(0), atomic.Atomic[u32].New(0), atomic.Atomic[u32].New(0),
-            atomic.Atomic[u32].New(0), atomic.Atomic[u32].New(0), atomic.Atomic[u32].New(0), atomic.Atomic[u32].New(0),
-            atomic.Atomic[u32].New(0), atomic.Atomic[u32].New(0), atomic.Atomic[u32].New(0), atomic.Atomic[u32].New(0),
-        ],
         start_reqs: [
             NewEmptyPendingStartSpin(h_opt), NewEmptyPendingStartSpin(h_opt), NewEmptyPendingStartSpin(h_opt), NewEmptyPendingStartSpin(h_opt),
             NewEmptyPendingStartSpin(h_opt), NewEmptyPendingStartSpin(h_opt), NewEmptyPendingStartSpin(h_opt), NewEmptyPendingStartSpin(h_opt),
         ],
-        dispatch_seq: atomic.Atomic[u32].New(0),
-        dispatch_stop: atomic.Atomic[u32].New(0),
-        reap_seq: atomic.Atomic[u32].New(0),
-        reap_stop: atomic.Atomic[u32].New(0),
-        sup_live_reservations: atomic.Atomic[i64].New(0),
     )
 }
 
-ClusterAuxHost.Close(self) {
-    ClusterAuxHost(
-        cluster_ids: _,
-        exits,
-        mailboxes,
-        start_gates: _,
-        start_reqs,
-        dispatch_seq: _,
-        dispatch_stop: _,
-        reap_seq: _,
-        reap_stop: _,
-        sup_live_reservations: _,
-    ) := self
+ClusterAuxBank8.Close(self) {
+    ClusterAuxBank8(cluster_ids: _, exits, mailboxes, start_reqs) := self
     [e0, e1, e2, e3, e4, e5, e6, e7] := exits
     e0.Close()
     e1.Close()
@@ -106,28 +69,94 @@ ClusterAuxHost.Close(self) {
     FreePendingStartSpin(s7)
 }
 
+/// Auxiliary `Share` per-cluster tables living in `octavian.Run` (`exits`, `mailboxes`, `start_gates`, dispatcher handoffs).
+/// Eight banks of 8 (`MaxEngineClusters = 64`) with heap-backed queues (`O08`).
+linear mut view struct ClusterAuxHost {
+    banks: [8]ClusterAuxBank8
+    start_gates: [16]atomic.Atomic[u32]
+    dispatch_seq: atomic.Atomic[u32]
+    dispatch_stop: atomic.Atomic[u32]
+    reap_seq: atomic.Atomic[u32]
+    reap_stop: atomic.Atomic[u32]
+    sup_live_reservations: atomic.Atomic[i64]
+}
+
+ClosePipes(pipes: HeapList[BridgePipe], alloc: &Alloc) {
+    var pm := pipes
+    for {
+        p := pm.Pop() else { break }
+        p.Close()
+    }
+    pm.FreeEmpty(alloc)
+}
+
+ClusterAuxHost.New(h_opt: ?&agents.ProcessHeap): ClusterAuxHost {
+    return ClusterAuxHost(
+        banks: [
+            ClusterAuxBank8.New(h_opt), ClusterAuxBank8.New(h_opt), ClusterAuxBank8.New(h_opt), ClusterAuxBank8.New(h_opt),
+            ClusterAuxBank8.New(h_opt), ClusterAuxBank8.New(h_opt), ClusterAuxBank8.New(h_opt), ClusterAuxBank8.New(h_opt),
+        ],
+        start_gates: [
+            atomic.Atomic[u32].New(0), atomic.Atomic[u32].New(0), atomic.Atomic[u32].New(0), atomic.Atomic[u32].New(0),
+            atomic.Atomic[u32].New(0), atomic.Atomic[u32].New(0), atomic.Atomic[u32].New(0), atomic.Atomic[u32].New(0),
+            atomic.Atomic[u32].New(0), atomic.Atomic[u32].New(0), atomic.Atomic[u32].New(0), atomic.Atomic[u32].New(0),
+            atomic.Atomic[u32].New(0), atomic.Atomic[u32].New(0), atomic.Atomic[u32].New(0), atomic.Atomic[u32].New(0),
+        ],
+        dispatch_seq: atomic.Atomic[u32].New(0),
+        dispatch_stop: atomic.Atomic[u32].New(0),
+        reap_seq: atomic.Atomic[u32].New(0),
+        reap_stop: atomic.Atomic[u32].New(0),
+        sup_live_reservations: atomic.Atomic[i64].New(0),
+    )
+}
+
+ClusterAuxHost.Close(self) {
+    ClusterAuxHost(
+        banks,
+        start_gates: _,
+        dispatch_seq: _,
+        dispatch_stop: _,
+        reap_seq: _,
+        reap_stop: _,
+        sup_live_reservations: _,
+    ) := self
+    [b0, b1, b2, b3, b4, b5, b6, b7] := banks
+    b0.Close()
+    b1.Close()
+    b2.Close()
+    b3.Close()
+    b4.Close()
+    b5.Close()
+    b6.Close()
+    b7.Close()
+}
+
 ClusterAuxHost.InstallAt(&self, idx: int, cluster_id: u32) {
-    self.exits[idx].Reset()
-    self.mailboxes[idx].Reset()
-    var g := self.start_reqs[idx].Lock()
+    bk := idx >> 3
+    off := idx & 7
+    self.banks[bk].exits[off].Reset()
+    self.banks[bk].mailboxes[off].Reset()
+    var g := self.banks[bk].start_reqs[off].Lock()
     if p := mut g.Mut().hs {
         p.cfg.Clear()
         p.host_fns.Clear()
     }
     g.Unlock()
     // release; pairs with Acquire load in SlotIndexOf
-    self.cluster_ids[idx].Store(cluster_id, atomic.Release)
+    self.banks[bk].cluster_ids[off].Store(cluster_id, atomic.Release)
 }
 
 ClusterAuxHost.RemoveAt(&self, idx: int) {
-    var g := self.start_reqs[idx].Lock()
+    bk := idx >> 3
+    off := idx & 7
+    var g := self.banks[bk].start_reqs[off].Lock()
     if p := mut g.Mut().hs {
         p.cfg.Clear()
         p.host_fns.Clear()
     }
     g.Unlock()
     // release; pairs with Acquire load in SlotIndexOf
-    self.cluster_ids[idx].Store(0, atomic.Release)
+    self.banks[bk].cluster_ids[off].Store(0, atomic.Release)
 }
 
 ClusterAuxHost.RequestSupervisorStart(&self, cluster_id: u32, cfg: ClusterInitCfg, host_fns: &HostFnTable): bool {
@@ -135,7 +164,7 @@ ClusterAuxHost.RequestSupervisorStart(&self, cluster_id: u32, cfg: ClusterInitCf
     if idx < 0 {
         return false
     }
-    var sg := self.start_reqs[idx].Lock()
+    var sg := self.banks[idx >> 3].start_reqs[idx & 7].Lock()
     var ok := false
     if p := mut sg.Mut().hs {
         p.cfg.Clear()
@@ -178,7 +207,7 @@ linear struct PendingStartReq {
 }
 
 ClusterAuxHost.PollPendingStart(&self, idx: int): ?PendingStartReq {
-    var sg := self.start_reqs[idx].Lock()
+    var sg := self.banks[idx >> 3].start_reqs[idx & 7].Lock()
     if p := mut sg.Mut().hs {
         if cfg := p.cfg.Pop() {
             var tbl := HostFnTable.New()
@@ -238,7 +267,7 @@ ClusterAuxHost.SupLiveReservations(&self): int {
 ClusterAuxHost.SlotIndexOf(&self, cluster_id: u32): int {
     for i in 0..MaxEngineClusters {
         // acquire; pairs with Release stores in InstallAt and RemoveAt
-        if self.cluster_ids[i].Load(atomic.Acquire) == cluster_id {
+        if self.banks[i >> 3].cluster_ids[i & 7].Load(atomic.Acquire) == cluster_id {
             return i
         }
     }
@@ -250,7 +279,7 @@ ClusterAuxHost.ExitsOf(&self, cluster_id: u32): ?&AgentExitTable from self {
     if idx < 0 {
         return none
     }
-    return some(&self.exits[idx])
+    return some(&self.banks[idx >> 3].exits[idx & 7])
 }
 
 ClusterAuxHost.MailboxOf(&self, cluster_id: u32): ?&SupervisorMailbox from self {
@@ -258,7 +287,7 @@ ClusterAuxHost.MailboxOf(&self, cluster_id: u32): ?&SupervisorMailbox from self 
     if idx < 0 {
         return none
     }
-    return some(&self.mailboxes[idx])
+    return some(&self.banks[idx >> 3].mailboxes[idx & 7])
 }
 
 ClusterAuxHost.AllocStartGate(&self): ?int {
@@ -286,18 +315,93 @@ ClusterAuxHost.FreeStartGate(&self, gate_id: int) {
     }
 }
 
+/// One 8-cluster slice of `ClusterRegistryHost` (`8 * 8 = 64 = MaxEngineClusters`).
+linear mut view struct ClusterRegistryBank8 {
+    slots: [8]ClusterRegistrySlot
+}
+
+ClusterRegistryBank8.New(h_opt: ?&agents.ProcessHeap, inbox_slots: int): OutOfMemory!ClusterRegistryBank8 {
+    var s0 := try NewClusterSlot(h_opt, inbox_slots)
+    var s1 := NewClusterSlot(h_opt, inbox_slots) else err {
+        s0.Close()
+        fail err
+    }
+    var s2 := NewClusterSlot(h_opt, inbox_slots) else err {
+        s1.Close()
+        s0.Close()
+        fail err
+    }
+    var s3 := NewClusterSlot(h_opt, inbox_slots) else err {
+        s2.Close()
+        s1.Close()
+        s0.Close()
+        fail err
+    }
+    var s4 := NewClusterSlot(h_opt, inbox_slots) else err {
+        s3.Close()
+        s2.Close()
+        s1.Close()
+        s0.Close()
+        fail err
+    }
+    var s5 := NewClusterSlot(h_opt, inbox_slots) else err {
+        s4.Close()
+        s3.Close()
+        s2.Close()
+        s1.Close()
+        s0.Close()
+        fail err
+    }
+    var s6 := NewClusterSlot(h_opt, inbox_slots) else err {
+        s5.Close()
+        s4.Close()
+        s3.Close()
+        s2.Close()
+        s1.Close()
+        s0.Close()
+        fail err
+    }
+    var s7 := NewClusterSlot(h_opt, inbox_slots) else err {
+        s6.Close()
+        s5.Close()
+        s4.Close()
+        s3.Close()
+        s2.Close()
+        s1.Close()
+        s0.Close()
+        fail err
+    }
+    return ClusterRegistryBank8(slots: [s0, s1, s2, s3, s4, s5, s6, s7])
+}
+
+ClusterRegistryBank8.Close(self) {
+    ClusterRegistryBank8(slots) := self
+    [s0, s1, s2, s3, s4, s5, s6, s7] := slots
+    s0.Close()
+    s1.Close()
+    s2.Close()
+    s3.Close()
+    s4.Close()
+    s5.Close()
+    s6.Close()
+    s7.Close()
+}
+
 /// Process-wide (per-Engine) pre-allocated cluster registry table living in `octavian.Run` outside `wd_scope`.
 /// Lets `AgentRef.Terminate`, `Agent.Wait`, and `RunWatchdog` reach cluster slots without locking or globals.
 linear mut view struct ClusterRegistryHost {
-    slots: [8]ClusterRegistrySlot
+    banks: [8]ClusterRegistryBank8
     aux: &ClusterAuxHost
     bank: ?BridgePipeBank
+    // The process's one JIT code installer, shared by every agent's live tier runtime: the engine is a
+    // process singleton (`vm.TryAcquireEngine`), and this host outlives every cluster and agent it registers.
+    jit_code: rt.LiveSharedCode
 }
 
-NewClusterSlot(a: &Arena, h_opt: ?&agents.ProcessHeap): OutOfMemory!ClusterRegistrySlot from a, h_opt {
-    reg_val := try agents.AgentRegistry.New(a, 0, DefaultClusterMaxAgentSlots)
+NewClusterSlot(h_opt: ?&agents.ProcessHeap, inbox_slots: int): OutOfMemory!ClusterRegistrySlot {
+    reg_val := try agents.AgentRegistry.NewLazy(0, DefaultClusterMaxAgentSlots)
     if h := h_opt {
-        ib := agents.AgentInboxBank.New(h, agents.DefaultClusterInboxSlots) else err {
+        ib := agents.AgentInboxBank.New(h, inbox_slots) else err {
             reg_val.Close()
             fail err
         }
@@ -316,67 +420,67 @@ NewClusterSlot(a: &Arena, h_opt: ?&agents.ProcessHeap): OutOfMemory!ClusterRegis
     )
 }
 
-ClusterRegistryHost.New(a: &Arena, h_opt: ?&agents.ProcessHeap, aux: &ClusterAuxHost): OutOfMemory!ClusterRegistryHost from a, h_opt, aux {
-    var s0 := try NewClusterSlot(a, h_opt)
-    var s1 := NewClusterSlot(a, h_opt) else err {
-        s0.Close()
+ClusterRegistryHost.New(h_opt: ?&agents.ProcessHeap, aux: &ClusterAuxHost, inbox_slots: int): OutOfMemory!ClusterRegistryHost {
+    var b0 := try ClusterRegistryBank8.New(h_opt, inbox_slots)
+    var b1 := ClusterRegistryBank8.New(h_opt, inbox_slots) else err {
+        b0.Close()
         fail err
     }
-    var s2 := NewClusterSlot(a, h_opt) else err {
-        s1.Close()
-        s0.Close()
+    var b2 := ClusterRegistryBank8.New(h_opt, inbox_slots) else err {
+        b1.Close()
+        b0.Close()
         fail err
     }
-    var s3 := NewClusterSlot(a, h_opt) else err {
-        s2.Close()
-        s1.Close()
-        s0.Close()
+    var b3 := ClusterRegistryBank8.New(h_opt, inbox_slots) else err {
+        b2.Close()
+        b1.Close()
+        b0.Close()
         fail err
     }
-    var s4 := NewClusterSlot(a, h_opt) else err {
-        s3.Close()
-        s2.Close()
-        s1.Close()
-        s0.Close()
+    var b4 := ClusterRegistryBank8.New(h_opt, inbox_slots) else err {
+        b3.Close()
+        b2.Close()
+        b1.Close()
+        b0.Close()
         fail err
     }
-    var s5 := NewClusterSlot(a, h_opt) else err {
-        s4.Close()
-        s3.Close()
-        s2.Close()
-        s1.Close()
-        s0.Close()
+    var b5 := ClusterRegistryBank8.New(h_opt, inbox_slots) else err {
+        b4.Close()
+        b3.Close()
+        b2.Close()
+        b1.Close()
+        b0.Close()
         fail err
     }
-    var s6 := NewClusterSlot(a, h_opt) else err {
-        s5.Close()
-        s4.Close()
-        s3.Close()
-        s2.Close()
-        s1.Close()
-        s0.Close()
+    var b6 := ClusterRegistryBank8.New(h_opt, inbox_slots) else err {
+        b5.Close()
+        b4.Close()
+        b3.Close()
+        b2.Close()
+        b1.Close()
+        b0.Close()
         fail err
     }
-    var s7 := NewClusterSlot(a, h_opt) else err {
-        s6.Close()
-        s5.Close()
-        s4.Close()
-        s3.Close()
-        s2.Close()
-        s1.Close()
-        s0.Close()
+    var b7 := ClusterRegistryBank8.New(h_opt, inbox_slots) else err {
+        b6.Close()
+        b5.Close()
+        b4.Close()
+        b3.Close()
+        b2.Close()
+        b1.Close()
+        b0.Close()
         fail err
     }
     bank := if h := h_opt {
         b := BridgePipeBank.New(h) else err {
-            s7.Close()
-            s6.Close()
-            s5.Close()
-            s4.Close()
-            s3.Close()
-            s2.Close()
-            s1.Close()
-            s0.Close()
+            b7.Close()
+            b6.Close()
+            b5.Close()
+            b4.Close()
+            b3.Close()
+            b2.Close()
+            b1.Close()
+            b0.Close()
             fail err
         }
         some(b)
@@ -384,23 +488,25 @@ ClusterRegistryHost.New(a: &Arena, h_opt: ?&agents.ProcessHeap, aux: &ClusterAux
         none
     }
     return ClusterRegistryHost(
-        slots: [s0, s1, s2, s3, s4, s5, s6, s7],
+        banks: [b0, b1, b2, b3, b4, b5, b6, b7],
         aux: aux,
         bank: bank,
+        jit_code: rt.LiveSharedCode.New(),
     )
 }
 
 ClusterRegistryHost.Close(self) {
-    ClusterRegistryHost(slots, aux: _, bank) := self
-    [s0, s1, s2, s3, s4, s5, s6, s7] := slots
-    s0.Close()
-    s1.Close()
-    s2.Close()
-    s3.Close()
-    s4.Close()
-    s5.Close()
-    s6.Close()
-    s7.Close()
+    ClusterRegistryHost(banks, aux: _, bank, jit_code) := self
+    jit_code.Close()
+    [b0, b1, b2, b3, b4, b5, b6, b7] := banks
+    b0.Close()
+    b1.Close()
+    b2.Close()
+    b3.Close()
+    b4.Close()
+    b5.Close()
+    b6.Close()
+    b7.Close()
     if b := bank {
         b.Close()
     }
@@ -411,13 +517,14 @@ ClusterRegistryHost.Install(&self, cluster_id: u32): bool {
         return false
     }
     for i in 0..MaxEngineClusters {
+        sl := &self.banks[i >> 3].slots[i & 7]
         // acq_rel/acquire; pairs with the release store in ClusterRegistryHost.Remove
-        res := self.slots[i].cluster_id.CompareExchange(0, ClusterSlotPending, atomic.AcqRel, atomic.Acquire)
+        res := sl.cluster_id.CompareExchange(0, ClusterSlotPending, atomic.AcqRel, atomic.Acquire)
         if res.ok {
-            self.slots[i].reg.ResetForCluster(cluster_id)
+            sl.reg.ResetForCluster(cluster_id)
             self.aux.InstallAt(i, cluster_id)
             // release; pairs with the acquire load in ClusterRegistryHost.RegistryOf and ClusterRegistryHost.SweepAllReaped
-            self.slots[i].cluster_id.Store(cluster_id, atomic.Release)
+            sl.cluster_id.Store(cluster_id, atomic.Release)
             return true
         }
     }
@@ -429,20 +536,21 @@ ClusterRegistryHost.Remove(&self, cluster_id: u32) {
         return
     }
     for i in 0..MaxEngineClusters {
+        sl := &self.banks[i >> 3].slots[i & 7]
         // acq_rel/acquire; pairs with the release store in ClusterRegistryHost.Install
-        res := self.slots[i].cluster_id.CompareExchange(cluster_id, ClusterSlotPending, atomic.AcqRel, atomic.Acquire)
+        res := sl.cluster_id.CompareExchange(cluster_id, ClusterSlotPending, atomic.AcqRel, atomic.Acquire)
         if res.ok {
             self.aux.RemoveAt(i)
             for {
                 // acquire; pairs with the acq_rel fetch-sub in ClusterRegistryHost.SweepAllReaped
-                if self.slots[i].sweeping.Load(atomic.Acquire) == 0 {
+                if sl.sweeping.Load(atomic.Acquire) == 0 {
                     break
                 }
                 atomic.Pause()
             }
-            self.slots[i].reg.ResetForCluster(0)
+            sl.reg.ResetForCluster(0)
             // release; pairs with the acq_rel CAS in ClusterRegistryHost.Install
-            self.slots[i].cluster_id.Store(0, atomic.Release)
+            sl.cluster_id.Store(0, atomic.Release)
             return
         }
     }
@@ -453,9 +561,10 @@ ClusterRegistryHost.RegistryOf(&self, cluster_id: u32): ?&agents.AgentRegistry f
         return none
     }
     for i in 0..MaxEngineClusters {
+        sl := &self.banks[i >> 3].slots[i & 7]
         // acquire; pairs with Release stores in Install and Remove
-        if self.slots[i].cluster_id.Load(atomic.Acquire) == cluster_id {
-            return some(&self.slots[i].reg)
+        if sl.cluster_id.Load(atomic.Acquire) == cluster_id {
+            return some(&sl.reg)
         }
     }
     return none
@@ -466,9 +575,10 @@ ClusterRegistryHost.InboxesOf(&self, cluster_id: u32): ?&agents.AgentInboxBank f
         return none
     }
     for i in 0..MaxEngineClusters {
+        sl := &self.banks[i >> 3].slots[i & 7]
         // acquire; pairs with Release stores in Install and Remove
-        if self.slots[i].cluster_id.Load(atomic.Acquire) == cluster_id {
-            if ib := &self.slots[i].inboxes {
+        if sl.cluster_id.Load(atomic.Acquire) == cluster_id {
+            if ib := &sl.inboxes {
                 return some(&*ib)
             }
             return none
@@ -478,7 +588,7 @@ ClusterRegistryHost.InboxesOf(&self, cluster_id: u32): ?&agents.AgentInboxBank f
 }
 
 ClusterRegistryHost.SlotInboxesAt(&self, idx: int): ?&agents.AgentInboxBank from self {
-    if ib := &self.slots[idx].inboxes {
+    if ib := &self.banks[idx >> 3].slots[idx & 7].inboxes {
         return some(&*ib)
     }
     return none
@@ -493,15 +603,15 @@ ClusterRegistryHost.RequestSupervisorStart(&self, cluster_id: u32, cfg: ClusterI
 }
 
 ClusterRegistryHost.SlotRegistryAt(&self, idx: int): &agents.AgentRegistry from self {
-    return &self.slots[idx].reg
+    return &self.banks[idx >> 3].slots[idx & 7].reg
 }
 
 ClusterRegistryHost.ExitsAt(&self, idx: int): &AgentExitTable from self {
-    return &self.aux.exits[idx]
+    return &self.aux.banks[idx >> 3].exits[idx & 7]
 }
 
 ClusterRegistryHost.MailboxAt(&self, idx: int): &SupervisorMailbox from self {
-    return &self.aux.mailboxes[idx]
+    return &self.aux.banks[idx >> 3].mailboxes[idx & 7]
 }
 
 ClusterRegistryHost.MailboxOf(&self, cluster_id: u32): ?&SupervisorMailbox from self {
@@ -597,18 +707,19 @@ ClusterRegistryHost.SupLiveReservations(&self): int {
 
 ClusterRegistryHost.HasReapedSlots(&self): bool {
     for i in 0..MaxEngineClusters {
+        sl := &self.banks[i >> 3].slots[i & 7]
         // acquire; pairs with the release stores in ClusterRegistryHost.Install and ClusterRegistryHost.Remove
-        cid := self.slots[i].cluster_id.Load(atomic.Acquire)
+        cid := sl.cluster_id.Load(atomic.Acquire)
         if cid != 0 && cid < ClusterSlotPending {
             // acq_rel; pairs with the acquire load in ClusterRegistryHost.Remove
-            _ = self.slots[i].sweeping.FetchAdd(1, atomic.AcqRel)
+            _ = sl.sweeping.FetchAdd(1, atomic.AcqRel)
             var found := false
             // acquire; pairs with the acq_rel CAS in ClusterRegistryHost.Remove
-            if self.slots[i].cluster_id.Load(atomic.Acquire) == cid {
-                found = RegistryHasReaped(&self.slots[i].reg)
+            if sl.cluster_id.Load(atomic.Acquire) == cid {
+                found = RegistryHasReaped(&sl.reg)
             }
             // acq_rel; pairs with the acquire load in ClusterRegistryHost.Remove
-            _ = self.slots[i].sweeping.FetchSub(1, atomic.AcqRel)
+            _ = sl.sweeping.FetchSub(1, atomic.AcqRel)
             if found {
                 return true
             }
@@ -620,17 +731,18 @@ ClusterRegistryHost.HasReapedSlots(&self): bool {
 ClusterRegistryHost.SweepAllReaped(&self, epoch: u64): u32 {
     var total: u32 = 0
     for i in 0..MaxEngineClusters {
+        sl := &self.banks[i >> 3].slots[i & 7]
         // acquire; pairs with the release stores in ClusterRegistryHost.Install and ClusterRegistryHost.Remove
-        cid := self.slots[i].cluster_id.Load(atomic.Acquire)
+        cid := sl.cluster_id.Load(atomic.Acquire)
         if cid != 0 && cid < ClusterSlotPending {
             // acq_rel; pairs with the acquire load in ClusterRegistryHost.Remove
-            _ = self.slots[i].sweeping.FetchAdd(1, atomic.AcqRel)
+            _ = sl.sweeping.FetchAdd(1, atomic.AcqRel)
             // acquire; pairs with the acq_rel CAS in ClusterRegistryHost.Remove
-            if self.slots[i].cluster_id.Load(atomic.Acquire) == cid {
-                total = total +% self.slots[i].reg.SweepReaped(epoch)
+            if sl.cluster_id.Load(atomic.Acquire) == cid {
+                total = total +% sl.reg.SweepReaped(epoch)
             }
             // acq_rel; pairs with the acquire load in ClusterRegistryHost.Remove
-            _ = self.slots[i].sweeping.FetchSub(1, atomic.AcqRel)
+            _ = sl.sweeping.FetchSub(1, atomic.AcqRel)
         }
     }
     return total
@@ -698,17 +810,18 @@ ScanRegistryWatchdog(reg: &agents.AgentRegistry, now_ns: u64): ?u64 {
 ClusterRegistryHost.WatchdogScanTurn(&self, now_ns: u64): ?u64 {
     var next: ?u64 = none
     for i in 0..MaxEngineClusters {
+        sl := &self.banks[i >> 3].slots[i & 7]
         // acquire; pairs with the release stores in ClusterRegistryHost.Install and ClusterRegistryHost.Remove
-        cid := self.slots[i].cluster_id.Load(atomic.Acquire)
+        cid := sl.cluster_id.Load(atomic.Acquire)
         if cid != 0 && cid < ClusterSlotPending {
             // acq_rel; pairs with the acquire load in ClusterRegistryHost.Remove
-            _ = self.slots[i].sweeping.FetchAdd(1, atomic.AcqRel)
+            _ = sl.sweeping.FetchAdd(1, atomic.AcqRel)
             // acquire; pairs with the acq_rel CAS in ClusterRegistryHost.Remove
-            if self.slots[i].cluster_id.Load(atomic.Acquire) == cid {
-                next = agents.EarlierNs(next, ScanRegistryWatchdog(&self.slots[i].reg, now_ns))
+            if sl.cluster_id.Load(atomic.Acquire) == cid {
+                next = agents.EarlierNs(next, ScanRegistryWatchdog(&sl.reg, now_ns))
             }
             // acq_rel; pairs with the acquire load in ClusterRegistryHost.Remove
-            _ = self.slots[i].sweeping.FetchSub(1, atomic.AcqRel)
+            _ = sl.sweeping.FetchSub(1, atomic.AcqRel)
         }
     }
     return next

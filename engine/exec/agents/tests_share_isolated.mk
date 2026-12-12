@@ -256,7 +256,7 @@ MakeMillionGraphArr(env: mut runtime.Env, len: u32, sid_arr: u32): word.Value {
         return word.EncodeObjectUnchecked(arr)
     }
     ar_w := word.EncodeObjectUnchecked(arr)
-    ta := runtime.ReserveTopWith(env, [ar_w][..]) else { return word.Exc }
+    ta := runtime.ReserveTopWith(env, &[ar_w]) else { return word.Exc }
     defer runtime.Release(env, ta)
     var h2 := runtime.HeapOf(mut *env.s)
     sv := elements.NewLatticeStore(mut h2, elements.KindPackedAny, len, len, 0) else { return word.Exc }
@@ -388,8 +388,8 @@ BuildDummyNonIsoClosureFnIdx(
     cb.SetFlags(lumen.FlagStrict)
     cb.SetRegisters(0, 2)
     _ = cb.AddCapture(lumen.CaptureKind.Cell, lumen.CaptureSrc.ParentCell, 0) else { return none }
-    _ = cb.Emit(ops.Op.LdCell, [lumen.OpReg(1), lumen.OpCapture(0)][..]) else { return none }
-    _ = cb.Emit(ops.Op.Return, [lumen.OpReg(1)][..]) else { return none }
+    _ = cb.Emit(ops.Op.LdCell, &[lumen.OpReg(1), lumen.OpCapture(0)]) else { return none }
+    _ = cb.Emit(ops.Op.Return, &[lumen.OpReg(1)]) else { return none }
     rec := cb.Build() else { return none }
     idx := lumen.MakeFunction(ct, cta, a, &rec) else { return none }
     var v := lumen_verify.Verifier.New(a)
@@ -398,13 +398,13 @@ BuildDummyNonIsoClosureFnIdx(
 }
 
 MakePrivateCaptureFn(env: mut runtime.Env, fn_idx: u32, cap_cell: word.Value): word.Value {
-    t := runtime.ReserveTopWith(env, [cap_cell][..]) else { return word.Exc }
+    t := runtime.ReserveTopWith(env, &[cap_cell]) else { return word.Exc }
     defer runtime.Release(env, t)
     iw := closure.FunctionInternalWords(1)
     sid := env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(cell.InstanceFunction, realm.EncodeIntrinsicProto(realm.IntrinsicId.FunctionProto), 2, Trunc[u8](iw), 0, 0)) else { return word.Exc }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    f_idx := closure.NewFunction(mut h, sid, &rec, fn_idx, word.Undefined, [t.Load(&*env.vs, 0)][..]) else { return word.Exc }
+    f_idx := closure.NewFunction(mut h, sid, &rec, fn_idx, word.Undefined, &[t.Load(&*env.vs, 0)]) else { return word.Exc }
     return word.EncodeObjectUnchecked(f_idx)
 }
 
@@ -459,7 +459,7 @@ TestIsolatedApiBody(
     var ct := table
     defer ct.ReleaseWithVerifyCap(cap)
     no_fns: [0]runtime.NativeFn = []
-    natives := runtime.RegisterNatives(mut ct, no_fns[..]) else {
+    natives := runtime.RegisterNatives(mut ct, &no_fns) else {
         ck.That(false)
         return
     }
@@ -534,7 +534,7 @@ TestIsolatedApiBody(
     }
     body_mut: u32 = 2
     var st_mut := IsolatedStats(already_isolated: false, cache_hit: false, recompiled: false, capture_count: 0)
-    res_mut := IsolatedWithSource(mut iso_env, t.Load(&*iso_env.vs, 1), some(&sc), some(&unit_mut), body_mut, no_imports[..], mut st_mut)
+    res_mut := IsolatedWithSource(mut iso_env, t.Load(&*iso_env.vs, 1), some(&sc), some(&unit_mut), body_mut, &no_imports, mut st_mut)
     ck.That(res_mut == word.Exc)
     var err_buf := List[u8].New(a)
     defer {
@@ -555,7 +555,7 @@ TestIsolatedApiBody(
     }
     body_const: u32 = 2
     var st_prop := IsolatedStats(already_isolated: false, cache_hit: false, recompiled: false, capture_count: 0)
-    res_prop := IsolatedWithSource(mut iso_env, t.Load(&*iso_env.vs, 2), some(&sc), some(&unit_const), body_const, no_imports[..], mut st_prop)
+    res_prop := IsolatedWithSource(mut iso_env, t.Load(&*iso_env.vs, 2), some(&sc), some(&unit_const), body_const, &no_imports, mut st_prop)
     ck.That(res_prop == word.Exc)
     err_buf.Clear()
     ck.That(ErrorMsgString(mut iso_env, iso_env.s.agent_cx.pending, mut err_buf))
@@ -570,7 +570,7 @@ TestIsolatedApiBody(
     fn_tdz := MakePrivateCaptureFn(mut iso_env, raw_fn_idx, word.EncodeObjectUnchecked(tdz_cell))
     t.Store(mut *iso_env.vs, 2, fn_tdz)
     var st_tdz := IsolatedStats(already_isolated: false, cache_hit: false, recompiled: false, capture_count: 0)
-    res_tdz := IsolatedWithSource(mut iso_env, t.Load(&*iso_env.vs, 2), some(&sc), some(&unit_const), body_const, no_imports[..], mut st_tdz)
+    res_tdz := IsolatedWithSource(mut iso_env, t.Load(&*iso_env.vs, 2), some(&sc), some(&unit_const), body_const, &no_imports, mut st_tdz)
     ck.That(res_tdz == word.Exc)
     err_buf.Clear()
     ck.That(ErrorMsgString(mut iso_env, iso_env.s.agent_cx.pending, mut err_buf))
@@ -581,7 +581,7 @@ TestIsolatedApiBody(
     //    shares `{ v: 7 }`, replaces `prototype` with frozen shared `{}`, passes `VerifyPublicClosure` (`A10`),
     //    and second call hits agent cache (`A11` cache_hit == true).
     var st_ok := IsolatedStats(already_isolated: false, cache_hit: false, recompiled: false, capture_count: 0)
-    pub_fn := IsolatedWithSource(mut iso_env, t.Load(&*iso_env.vs, 1), some(&sc), some(&unit_const), body_const, no_imports[..], mut st_ok)
+    pub_fn := IsolatedWithSource(mut iso_env, t.Load(&*iso_env.vs, 1), some(&sc), some(&unit_const), body_const, &no_imports, mut st_ok)
     ck.That(!word.IsSentinel(pub_fn) && word.IsObject(pub_fn))
     ck.That(st_ok.recompiled && !st_ok.cache_hit && st_ok.capture_count == 1)
     ck.That(IsShared(&iso_env, pub_fn) && VerifyPublicClosure(mut iso_env, pub_fn))
@@ -599,12 +599,12 @@ TestIsolatedApiBody(
 
     // Second call on original `fn_ok` hits cache (`A11`), returns identical word.
     var st_hit := IsolatedStats(already_isolated: false, cache_hit: false, recompiled: false, capture_count: 0)
-    pub_fn2 := IsolatedWithSource(mut iso_env, t.Load(&*iso_env.vs, 1), some(&sc), some(&unit_const), body_const, no_imports[..], mut st_hit)
+    pub_fn2 := IsolatedWithSource(mut iso_env, t.Load(&*iso_env.vs, 1), some(&sc), some(&unit_const), body_const, &no_imports, mut st_hit)
     ck.That(st_hit.cache_hit && pub_fn2 == t.Load(&*iso_env.vs, 3))
 
     // Calling `Isolated` on the already-public isolated function hits `already_isolated` O(1) fast path.
     var st_pub := IsolatedStats(already_isolated: false, cache_hit: false, recompiled: false, capture_count: 0)
-    pub_fn3 := IsolatedWithSource(mut iso_env, t.Load(&*iso_env.vs, 3), none, none, 0, no_imports[..], mut st_pub)
+    pub_fn3 := IsolatedWithSource(mut iso_env, t.Load(&*iso_env.vs, 3), none, none, 0, &no_imports, mut st_pub)
     ck.That(st_pub.already_isolated && pub_fn3 == t.Load(&*iso_env.vs, 3))
 }
 
@@ -644,7 +644,7 @@ H7RelayTask(r_args: &H7RelayArgs) {
             r_args.bank.CompleteConsumed(r_args.id_mid.slot, acct)
             no_bytes: [0]u8 = []
             no_blks: [0]TransferredBlock = []
-            fwd := InboxRecord.WithParts(r_args.heap, InboxRecordKind.Data, r_args.id_mid, no_bytes[..], [fwd_ref][..], no_blks[..], 64) else {
+            fwd := InboxRecord.WithParts(r_args.heap, InboxRecordKind.Data, r_args.id_mid, &no_bytes, &[fwd_ref], &no_blks, 64) else {
                 return
             }
             if r_args.bank.PushRecord(r_args.reg, r_args.id2, fwd, false) == InboxPushStatus.Ok {
@@ -758,7 +758,7 @@ Agent2VerifyH7(
         return false
     }
     no_fns: [0]runtime.NativeFn = []
-    natives2 := runtime.RegisterNatives(mut ct2, no_fns[..]) else {
+    natives2 := runtime.RegisterNatives(mut ct2, &no_fns) else {
         _ = nur2.Release(c, tbl, mut *bt, mut *chunks, mut *cx2, none)
         return false
     }
@@ -834,7 +834,7 @@ Agent2VerifyH7(
     }
 
     var ok := false
-    t := runtime.ReserveTopWith(mut env2, [got_val][..]) else {
+    t := runtime.ReserveTopWith(mut env2, &[got_val]) else {
         _ = nur2.Release(c, tbl, mut *bt, mut *chunks, mut *cx2, none)
         return false
     }
@@ -948,7 +948,7 @@ Agent1PublishToInbox(
         return none
     }
     no_fns: [0]runtime.NativeFn = []
-    natives1 := runtime.RegisterNatives(mut ct1, no_fns[..]) else {
+    natives1 := runtime.RegisterNatives(mut ct1, &no_fns) else {
         _ = nur1.Release(c, tbl, mut *bt, mut *chunks, mut *cx1, none)
         return none
     }
@@ -981,7 +981,7 @@ Agent1PublishToInbox(
     if rp == 0 {
         setup_ok = false
     }
-    bi := oct_object_bigint.NewBigInt(mut runtime.HeapOf(mut *env1.s), false, [u64(987654321)][..]) else { 0 }
+    bi := oct_object_bigint.NewBigInt(mut runtime.HeapOf(mut *env1.s), false, &[u64(987654321)]) else { 0 }
     if bi == 0 {
         setup_ok = false
     } else {
@@ -1019,7 +1019,7 @@ Agent1PublishToInbox(
 
     no_bytes: [0]u8 = []
     no_blks: [0]TransferredBlock = []
-    rec_msg := InboxRecord.WithParts(heap, InboxRecordKind.Data, id1, no_bytes[..], [published_ref][..], no_blks[..], 64) else {
+    rec_msg := InboxRecord.WithParts(heap, InboxRecordKind.Data, id1, &no_bytes, &[published_ref], &no_blks, 64) else {
         return none
     }
     if bank.PushRecord(reg, id_mid, rec_msg, false) != InboxPushStatus.Ok {

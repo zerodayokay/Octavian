@@ -1,4 +1,4 @@
-// End-to-end JS <-> Native x86-64 WebAssembly tests through `octavian` (`plan/W1.md`, `L-677`):
+// End-to-end JS <-> Native x86-64 WebAssembly tests through `octavian`:
 //   1. Live native `WebAssembly.Module`/`Instance`, fast JS wrapper, BigInt `i64`, multi-value Array returns,
 //      moving Halo nursery GC (`StressGcEveryN | StressVerifyHeap`) inside an imported JS callback while a
 //      native Wasm frame is live, JS exception propagation, `WebAssembly.RuntimeError` traps, `memory.grow`
@@ -96,7 +96,7 @@ E2eWasmBin.Done(self): []u8 from self {
 // Encodes the shared E2E Wasm module exercised from real JS:
 //   Imports:
 //     0: env.gc_add (i32, i32) -> i32
-//     1: env.boom () -> ()
+//     1: env.boom ->
 //   Memory 0 (1..4 pages, exported "mem")
 //   Global 0 (mut i32 = 41, exported "glob")
 //   Defined funcs:
@@ -110,25 +110,25 @@ E2eWasmBin.Done(self): []u8 from self {
 //     9: inc_glob(): glob += 10; return glob
 BuildE2eWasmBytes(a: &Arena): []u8 from a {
     var m := E2eWasmBin.New(a)
-    m.Bytes(wasm.WasmMagic[..])
-    m.Bytes(wasm.WasmVersion1[..])
+    m.Bytes(&wasm.WasmMagic)
+    m.Bytes(&wasm.WasmVersion1)
 
     // Types:
     //   0: (i32, i32) -> i32
-    //   1: () -> ()
+    //   1: ->
     //   2: (i64, i64) -> i64
     //   3: (i32, i32) -> (i32, i32)
     //   4: (i32) -> i32
-    //   5: () -> i32
+    //   5: -> i32
     var no_p: [0]int = []
     var ts := E2eWasmBin.New(a)
     ts.U32(6)
-    ts.FuncType([0x7F, 0x7F][..], [0x7F][..])
-    ts.FuncType(no_p[..], no_p[..])
-    ts.FuncType([0x7E, 0x7E][..], [0x7E][..])
-    ts.FuncType([0x7F, 0x7F][..], [0x7F, 0x7F][..])
-    ts.FuncType([0x7F][..], [0x7F][..])
-    ts.FuncType(no_p[..], [0x7F][..])
+    ts.FuncType(&[0x7F, 0x7F], &[0x7F])
+    ts.FuncType(&no_p, &no_p)
+    ts.FuncType(&[0x7E, 0x7E], &[0x7E])
+    ts.FuncType(&[0x7F, 0x7F], &[0x7F, 0x7F])
+    ts.FuncType(&[0x7F], &[0x7F])
+    ts.FuncType(&no_p, &[0x7F])
     m.Sec(1, ts.Done())
 
     // Imports: env.gc_add (type 0), env.boom (type 1)
@@ -146,17 +146,17 @@ BuildE2eWasmBytes(a: &Arena): []u8 from a {
 
     // Functions (9 defined: indices 2..10)
     var fns := E2eWasmBin.New(a)
-    fns.Ops([9, 0, 2, 3, 0, 1, 0, 4, 5, 4][..])
+    fns.Ops(&[9, 0, 2, 3, 0, 1, 0, 4, 5, 4])
     m.Sec(3, fns.Done())
 
     // Memory 0: min 1, max 4
     var mems := E2eWasmBin.New(a)
-    mems.Ops([1, 0x01, 1, 4][..])
+    mems.Ops(&[1, 0x01, 1, 4])
     m.Sec(5, mems.Done())
 
     // Global 0: mut i32 = 41
     var globs := E2eWasmBin.New(a)
-    globs.Ops([1, 0x7F, 0x01, 0x41, 41, 0x0B][..])
+    globs.Ops(&[1, 0x7F, 0x01, 0x41, 41, 0x0B])
     m.Sec(6, globs.Done())
 
     // Exports
@@ -180,49 +180,49 @@ BuildE2eWasmBytes(a: &Arena): []u8 from a {
     cs.U32(9)
 
     // 2: add(a, b) = a + b
-    cs.FuncBodyOps([0x00][..], [0x20, 0, 0x20, 1, 0x6A][..])
+    cs.FuncBodyOps(&[0x00], &[0x20, 0, 0x20, 1, 0x6A])
 
     // 3: add64(a, b) = a + b
-    cs.FuncBodyOps([0x00][..], [0x20, 0, 0x20, 1, 0x7C][..])
+    cs.FuncBodyOps(&[0x00], &[0x20, 0, 0x20, 1, 0x7C])
 
     // 4: pair(a, b) = (a + b, a - b)
-    cs.FuncBodyOps([0x00][..], [0x20, 0, 0x20, 1, 0x6A, 0x20, 0, 0x20, 1, 0x6B][..])
+    cs.FuncBodyOps(&[0x00], &[0x20, 0, 0x20, 1, 0x6A, 0x20, 0, 0x20, 1, 0x6B])
 
     // 5: call_gc(a, b):
     //   i32.store (0, a)
     //   global.set 0 (i32.add (global.get 0, 1))
     //   local.set 2 (call 0 (a, b))
     //   return i32.load(0) + global.get 0 + local.get 2
-    cs.FuncBodyOps([0x01, 0x01, 0x7F][..], [
+    cs.FuncBodyOps(&[0x01, 0x01, 0x7F], &[
         0x41, 0, 0x20, 0, 0x36, 2, 0,
         0x23, 0, 0x41, 1, 0x6A, 0x24, 0,
         0x20, 0, 0x20, 1, 0x10, 0, 0x21, 2,
         0x41, 0, 0x28, 2, 0,
         0x23, 0, 0x6A,
         0x20, 2, 0x6A,
-    ][..])
+    ])
 
     // 6: call_boom(): call 1
-    cs.FuncBodyOps([0x00][..], [0x10, 1][..])
+    cs.FuncBodyOps(&[0x00], &[0x10, 1])
 
     // 7: trap_div(a, b): i32.div_s(a, b)
-    cs.FuncBodyOps([0x00][..], [0x20, 0, 0x20, 1, 0x6D][..])
+    cs.FuncBodyOps(&[0x00], &[0x20, 0, 0x20, 1, 0x6D])
 
     // 8: grow_and_write(v):
     //   drop(memory.grow(1))
     //   i32.store (65536 [0x80,0x80,0x04], v)
     //   memory.size
-    cs.FuncBodyOps([0x00][..], [
+    cs.FuncBodyOps(&[0x00], &[
         0x41, 1, 0x40, 0, 0x1A,
         0x41, 0x80, 0x80, 0x04, 0x20, 0, 0x36, 2, 0,
         0x3F, 0,
-    ][..])
+    ])
 
     // 9: inc_glob(): global.set 0 (global.get 0 + 10); global.get 0
-    cs.FuncBodyOps([0x00][..], [0x23, 0, 0x41, 10, 0x6A, 0x24, 0, 0x23, 0][..])
+    cs.FuncBodyOps(&[0x00], &[0x23, 0, 0x41, 10, 0x6A, 0x24, 0, 0x23, 0])
 
     // 10: read_glob_plus(x): global.get 0 + x (exercises B3 post-valueOf global resync)
-    cs.FuncBodyOps([0x00][..], [0x23, 0, 0x20, 0, 0x6A][..])
+    cs.FuncBodyOps(&[0x00], &[0x23, 0, 0x20, 0, 0x6A])
 
     m.Sec(10, cs.Done())
     return m.Done()
@@ -231,12 +231,12 @@ BuildE2eWasmBytes(a: &Arena): []u8 from a {
 // B1 regression module: externref table + mutable externref global + multi-value `(i32) -> (i32, externref)` import.
 BuildB1RefImportBytes(a: &Arena): []u8 from a {
     var m := E2eWasmBin.New(a)
-    m.Bytes(wasm.WasmMagic[..])
-    m.Bytes(wasm.WasmVersion1[..])
+    m.Bytes(&wasm.WasmMagic)
+    m.Bytes(&wasm.WasmVersion1)
 
     var ts := E2eWasmBin.New(a)
     ts.U32(1)
-    ts.FuncType([0x7F][..], [0x7F, 0x6F][..])
+    ts.FuncType(&[0x7F], &[0x7F, 0x6F])
     m.Sec(1, ts.Done())
 
     var imps := E2eWasmBin.New(a)
@@ -248,15 +248,15 @@ BuildB1RefImportBytes(a: &Arena): []u8 from a {
     m.Sec(2, imps.Done())
 
     var fns := E2eWasmBin.New(a)
-    fns.Ops([1, 0][..])
+    fns.Ops(&[1, 0])
     m.Sec(3, fns.Done())
 
     var tbls := E2eWasmBin.New(a)
-    tbls.Ops([1, 0x6F, 0x01, 2, 2][..])
+    tbls.Ops(&[1, 0x6F, 0x01, 2, 2])
     m.Sec(4, tbls.Done())
 
     var globs := E2eWasmBin.New(a)
-    globs.Ops([1, 0x6F, 0x01, 0xD0, 0x6F, 0x0B][..])
+    globs.Ops(&[1, 0x6F, 0x01, 0xD0, 0x6F, 0x0B])
     m.Sec(6, globs.Done())
 
     var exps := E2eWasmBin.New(a)
@@ -268,7 +268,7 @@ BuildB1RefImportBytes(a: &Arena): []u8 from a {
 
     var cs := E2eWasmBin.New(a)
     cs.U32(1)
-    cs.FuncBodyOps([0x00][..], [0x20, 0, 0x10, 0][..])
+    cs.FuncBodyOps(&[0x00], &[0x20, 0, 0x10, 0])
     m.Sec(10, cs.Done())
     return m.Done()
 }
@@ -276,24 +276,24 @@ BuildB1RefImportBytes(a: &Arena): []u8 from a {
 // B2 regression callee (`instB`): own linear memory (mem[0]=700) + own mutable global (gB=50) + export `bumpB(x)`.
 BuildB2CalleeBytes(a: &Arena): []u8 from a {
     var m := E2eWasmBin.New(a)
-    m.Bytes(wasm.WasmMagic[..])
-    m.Bytes(wasm.WasmVersion1[..])
+    m.Bytes(&wasm.WasmMagic)
+    m.Bytes(&wasm.WasmVersion1)
 
     var ts := E2eWasmBin.New(a)
     ts.U32(1)
-    ts.FuncType([0x7F][..], [0x7F][..])
+    ts.FuncType(&[0x7F], &[0x7F])
     m.Sec(1, ts.Done())
 
     var fns := E2eWasmBin.New(a)
-    fns.Ops([1, 0][..])
+    fns.Ops(&[1, 0])
     m.Sec(3, fns.Done())
 
     var mems := E2eWasmBin.New(a)
-    mems.Ops([1, 0x01, 1, 2][..])
+    mems.Ops(&[1, 0x01, 1, 2])
     m.Sec(5, mems.Done())
 
     var globs := E2eWasmBin.New(a)
-    globs.Ops([1, 0x7F, 0x01, 0x41, 50, 0x0B][..])
+    globs.Ops(&[1, 0x7F, 0x01, 0x41, 50, 0x0B])
     m.Sec(6, globs.Done())
 
     var exps := E2eWasmBin.New(a)
@@ -305,16 +305,16 @@ BuildB2CalleeBytes(a: &Arena): []u8 from a {
 
     var cs := E2eWasmBin.New(a)
     cs.U32(1)
-    cs.FuncBodyOps([0x00][..], [
+    cs.FuncBodyOps(&[0x00], &[
         0x41, 0, 0x41, 0, 0x28, 2, 0, 0x20, 0, 0x6A, 0x36, 2, 0,
         0x23, 0, 0x20, 0, 0x6A, 0x24, 0,
         0x41, 0, 0x28, 2, 0, 0x23, 0, 0x6A,
-    ][..])
+    ])
     m.Sec(10, cs.Done())
 
     // Active data segment: mem[0..4] = 700 (0x000002BC)
     var ds := E2eWasmBin.New(a)
-    ds.Ops([1, 0, 0x41, 0, 0x0B, 4, 0xBC, 0x02, 0x00, 0x00][..])
+    ds.Ops(&[1, 0, 0x41, 0, 0x0B, 4, 0xBC, 0x02, 0x00, 0x00])
     m.Sec(11, ds.Done())
     return m.Done()
 }
@@ -322,24 +322,24 @@ BuildB2CalleeBytes(a: &Arena): []u8 from a {
 // B2 regression caller (`instA`): imports shared `WebAssembly.Table` as table 0 and calls via `call_indirect`.
 BuildB2CallerBytes(a: &Arena): []u8 from a {
     var m := E2eWasmBin.New(a)
-    m.Bytes(wasm.WasmMagic[..])
-    m.Bytes(wasm.WasmVersion1[..])
+    m.Bytes(&wasm.WasmMagic)
+    m.Bytes(&wasm.WasmVersion1)
 
     var ts := E2eWasmBin.New(a)
     ts.U32(2)
-    ts.FuncType([0x7F][..], [0x7F][..])
-    ts.FuncType([0x7F, 0x7F][..], [0x7F][..])
+    ts.FuncType(&[0x7F], &[0x7F])
+    ts.FuncType(&[0x7F, 0x7F], &[0x7F])
     m.Sec(1, ts.Done())
 
     var imps := E2eWasmBin.New(a)
     imps.U32(1)
     imps.Name("env")
     imps.Name("tbl")
-    imps.Ops([0x01, 0x70, 0x00, 2][..])
+    imps.Ops(&[0x01, 0x70, 0x00, 2])
     m.Sec(2, imps.Done())
 
     var fns := E2eWasmBin.New(a)
-    fns.Ops([1, 1][..])
+    fns.Ops(&[1, 1])
     m.Sec(3, fns.Done())
 
     var exps := E2eWasmBin.New(a)
@@ -349,7 +349,7 @@ BuildB2CallerBytes(a: &Arena): []u8 from a {
 
     var cs := E2eWasmBin.New(a)
     cs.U32(1)
-    cs.FuncBodyOps([0x00][..], [0x20, 1, 0x20, 0, 0x11, 0, 0][..])
+    cs.FuncBodyOps(&[0x00], &[0x20, 1, 0x20, 0, 0x11, 0, 0])
     m.Sec(10, cs.Done())
     return m.Done()
 }
@@ -399,16 +399,16 @@ const E2eWasmB3RegJs: str = "var __b3Mod = new WebAssembly.Module(__wasmBytes); 
 // W1K module 1: imports `env.mem` `(memory 1)` and exports `load32`, `store32`, `size`, `grow`, `fill`, `copy`.
 BuildW1kImportMemBytes(a: &Arena): []u8 from a {
     var m := E2eWasmBin.New(a)
-    m.Bytes(wasm.WasmMagic[..])
-    m.Bytes(wasm.WasmVersion1[..])
+    m.Bytes(&wasm.WasmMagic)
+    m.Bytes(&wasm.WasmVersion1)
 
     var no_p: [0]int = []
     var ts := E2eWasmBin.New(a)
     ts.U32(4)
-    ts.FuncType([0x7F][..], [0x7F][..])
-    ts.FuncType([0x7F, 0x7F][..], no_p[..])
-    ts.FuncType(no_p[..], [0x7F][..])
-    ts.FuncType([0x7F, 0x7F, 0x7F][..], no_p[..])
+    ts.FuncType(&[0x7F], &[0x7F])
+    ts.FuncType(&[0x7F, 0x7F], &no_p)
+    ts.FuncType(&no_p, &[0x7F])
+    ts.FuncType(&[0x7F, 0x7F, 0x7F], &no_p)
     m.Sec(1, ts.Done())
 
     // Import env.mem : memory min=1 (no max, compatible with both unshared 1..4 and shared 1..2).
@@ -416,12 +416,12 @@ BuildW1kImportMemBytes(a: &Arena): []u8 from a {
     imps.U32(1)
     imps.Name("env")
     imps.Name("mem")
-    imps.Ops([0x02, 0x00, 1][..])
+    imps.Ops(&[0x02, 0x00, 1])
     m.Sec(2, imps.Done())
 
     // 6 defined funcs: load32(0), store32(1), size(2), grow(3), fill(4), copy(5)
     var fns := E2eWasmBin.New(a)
-    fns.Ops([6, 0, 1, 2, 0, 3, 3][..])
+    fns.Ops(&[6, 0, 1, 2, 0, 3, 3])
     m.Sec(3, fns.Done())
 
     var exps := E2eWasmBin.New(a)
@@ -436,12 +436,12 @@ BuildW1kImportMemBytes(a: &Arena): []u8 from a {
 
     var cs := E2eWasmBin.New(a)
     cs.U32(6)
-    cs.FuncBodyOps([0x00][..], [0x20, 0, 0x28, 2, 0][..])
-    cs.FuncBodyOps([0x00][..], [0x20, 0, 0x20, 1, 0x36, 2, 0][..])
-    cs.FuncBodyOps([0x00][..], [0x3F, 0][..])
-    cs.FuncBodyOps([0x00][..], [0x20, 0, 0x40, 0][..])
-    cs.FuncBodyOps([0x00][..], [0x20, 0, 0x20, 1, 0x20, 2, 0xFC, 11, 0][..])
-    cs.FuncBodyOps([0x00][..], [0x20, 0, 0x20, 1, 0x20, 2, 0xFC, 10, 0, 0][..])
+    cs.FuncBodyOps(&[0x00], &[0x20, 0, 0x28, 2, 0])
+    cs.FuncBodyOps(&[0x00], &[0x20, 0, 0x20, 1, 0x36, 2, 0])
+    cs.FuncBodyOps(&[0x00], &[0x3F, 0])
+    cs.FuncBodyOps(&[0x00], &[0x20, 0, 0x40, 0])
+    cs.FuncBodyOps(&[0x00], &[0x20, 0, 0x20, 1, 0x20, 2, 0xFC, 11, 0])
+    cs.FuncBodyOps(&[0x00], &[0x20, 0, 0x20, 1, 0x20, 2, 0xFC, 10, 0, 0])
     m.Sec(10, cs.Done())
     return m.Done()
 }
@@ -449,16 +449,16 @@ BuildW1kImportMemBytes(a: &Arena): []u8 from a {
 // W1K module 2: pure compute module (0 memories, 0 tables, 0 globals, 0 imports) exporting `add(a, b)` & `div_s(a, b)`.
 BuildW1kPureAddBytes(a: &Arena): []u8 from a {
     var m := E2eWasmBin.New(a)
-    m.Bytes(wasm.WasmMagic[..])
-    m.Bytes(wasm.WasmVersion1[..])
+    m.Bytes(&wasm.WasmMagic)
+    m.Bytes(&wasm.WasmVersion1)
 
     var ts := E2eWasmBin.New(a)
     ts.U32(1)
-    ts.FuncType([0x7F, 0x7F][..], [0x7F][..])
+    ts.FuncType(&[0x7F, 0x7F], &[0x7F])
     m.Sec(1, ts.Done())
 
     var fns := E2eWasmBin.New(a)
-    fns.Ops([2, 0, 0][..])
+    fns.Ops(&[2, 0, 0])
     m.Sec(3, fns.Done())
 
     var exps := E2eWasmBin.New(a)
@@ -469,8 +469,8 @@ BuildW1kPureAddBytes(a: &Arena): []u8 from a {
 
     var cs := E2eWasmBin.New(a)
     cs.U32(2)
-    cs.FuncBodyOps([0x00][..], [0x20, 0, 0x20, 1, 0x6A][..])
-    cs.FuncBodyOps([0x00][..], [0x20, 0, 0x20, 1, 0x6D][..])
+    cs.FuncBodyOps(&[0x00], &[0x20, 0, 0x20, 1, 0x6A])
+    cs.FuncBodyOps(&[0x00], &[0x20, 0, 0x20, 1, 0x6D])
     m.Sec(10, cs.Done())
     return m.Done()
 }
@@ -484,24 +484,24 @@ const E2eW1kPureSetupJs: str = "var __pMod = new WebAssembly.Module(__w1kPureByt
 // Pure-scalar Wasm module covering 0..4 args (`i32`/`f32`/`f64`), void return, and `div_s` trap (`W1L`).
 BuildW1lMultiArityBytes(a: &Arena): []u8 from a {
     var m := E2eWasmBin.New(a)
-    m.Bytes(wasm.WasmMagic[..])
-    m.Bytes(wasm.WasmVersion1[..])
+    m.Bytes(&wasm.WasmMagic)
+    m.Bytes(&wasm.WasmVersion1)
 
     var ts := E2eWasmBin.New(a)
     ts.U32(7)
     var no_p: [0]int = []
     var no_r: [0]int = []
-    ts.FuncType(no_p[..], [0x7F][..])                     // 0: () -> i32
-    ts.FuncType([0x7F][..], [0x7F][..])                   // 1: (i32) -> i32
-    ts.FuncType([0x7F, 0x7F][..], [0x7F][..])             // 2: (i32, i32) -> i32
-    ts.FuncType([0x7F, 0x7C, 0x7F][..], [0x7C][..])       // 3: (i32, f64, i32) -> f64
-    ts.FuncType([0x7F, 0x7F, 0x7F, 0x7F][..], [0x7F][..]) // 4: (i32, i32, i32, i32) -> i32
-    ts.FuncType([0x7D, 0x7D][..], [0x7D][..])             // 5: (f32, f32) -> f32
-    ts.FuncType(no_p[..], no_r[..])                       // 6: () -> ()
+    ts.FuncType(&no_p, &[0x7F])                     // 0: () -> i32
+    ts.FuncType(&[0x7F], &[0x7F])                   // 1: (i32) -> i32
+    ts.FuncType(&[0x7F, 0x7F], &[0x7F])             // 2: (i32, i32) -> i32
+    ts.FuncType(&[0x7F, 0x7C, 0x7F], &[0x7C])       // 3: (i32, f64, i32) -> f64
+    ts.FuncType(&[0x7F, 0x7F, 0x7F, 0x7F], &[0x7F]) // 4: (i32, i32, i32, i32) -> i32
+    ts.FuncType(&[0x7D, 0x7D], &[0x7D])             // 5: (f32, f32) -> f32
+    ts.FuncType(&no_p, &no_r)                       // 6: () -> ()
     m.Sec(1, ts.Done())
 
     var fns := E2eWasmBin.New(a)
-    fns.Ops([8, 0, 1, 2, 3, 4, 5, 6, 2][..])
+    fns.Ops(&[8, 0, 1, 2, 3, 4, 5, 6, 2])
     m.Sec(3, fns.Done())
 
     var exps := E2eWasmBin.New(a)
@@ -518,14 +518,14 @@ BuildW1lMultiArityBytes(a: &Arena): []u8 from a {
 
     var cs := E2eWasmBin.New(a)
     cs.U32(8)
-    cs.FuncBodyOps([0x00][..], [0x41, 42][..])
-    cs.FuncBodyOps([0x00][..], [0x20, 0, 0x41, 1, 0x6A][..])
-    cs.FuncBodyOps([0x00][..], [0x20, 0, 0x20, 1, 0x6A][..])
-    cs.FuncBodyOps([0x00][..], [0x20, 0, 0xB7, 0x20, 1, 0xA0, 0x20, 2, 0xB7, 0xA0][..])
-    cs.FuncBodyOps([0x00][..], [0x20, 0, 0x20, 1, 0x6A, 0x20, 2, 0x6A, 0x20, 3, 0x6A][..])
-    cs.FuncBodyOps([0x00][..], [0x20, 0, 0x20, 1, 0x92][..])
-    cs.FuncBodyOps([0x00][..], no_p[..])
-    cs.FuncBodyOps([0x00][..], [0x20, 0, 0x20, 1, 0x6D][..])
+    cs.FuncBodyOps(&[0x00], &[0x41, 42])
+    cs.FuncBodyOps(&[0x00], &[0x20, 0, 0x41, 1, 0x6A])
+    cs.FuncBodyOps(&[0x00], &[0x20, 0, 0x20, 1, 0x6A])
+    cs.FuncBodyOps(&[0x00], &[0x20, 0, 0xB7, 0x20, 1, 0xA0, 0x20, 2, 0xB7, 0xA0])
+    cs.FuncBodyOps(&[0x00], &[0x20, 0, 0x20, 1, 0x6A, 0x20, 2, 0x6A, 0x20, 3, 0x6A])
+    cs.FuncBodyOps(&[0x00], &[0x20, 0, 0x20, 1, 0x92])
+    cs.FuncBodyOps(&[0x00], &no_p)
+    cs.FuncBodyOps(&[0x00], &[0x20, 0, 0x20, 1, 0x6D])
     m.Sec(10, cs.Done())
     return m.Done()
 }
@@ -642,13 +642,13 @@ WasmE2eRunW1k(w: mut Inside, st: mut WasmE2eEntry) {
     if !word.IsObject(g_load) || w.TakeException() != word.Undefined {
         return
     }
-    gt := runtime.ReserveTopWith(mut w.env, [g_load][..]) else { return }
+    gt := runtime.ReserveTopWith(mut w.env, &[g_load]) else { return }
     defer runtime.Release(mut w.env, gt)
     top_s0 := w.env.s.nursery.OpenTop(&*w.env.s.agent_cx)
     blk_s0 := w.env.s.nursery.OpenBlock()
     col_s0 := runtime.CollectionCount(&w.env)
     for _ in 0..1000 {
-        lv := runtime.Call(mut w.env, gt.Load(&*w.env.vs, 0), word.Undefined, [word.BoxInt32(0)][..])
+        lv := runtime.Call(mut w.env, gt.Load(&*w.env.vs, 0), word.Undefined, &[word.BoxInt32(0)])
         if lv != word.BoxInt32(0x1234_5678) {
             return
         }
@@ -689,14 +689,14 @@ WasmE2eRunW1k(w: mut Inside, st: mut WasmE2eEntry) {
     if rt.LiveWasmLookupFastTarget(&w.env, p_add, 3).IsSome() {
         return
     }
-    pt := runtime.ReserveTopWith(mut w.env, [p_add][..]) else { return }
+    pt := runtime.ReserveTopWith(mut w.env, &[p_add]) else { return }
     defer runtime.Release(mut w.env, pt)
     top_p0 := w.env.s.nursery.OpenTop(&*w.env.s.agent_cx)
     blk_p0 := w.env.s.nursery.OpenBlock()
     col_p0 := runtime.CollectionCount(&w.env)
     var acc: i32 = 0
     for i in 0..10_000 {
-        rv := runtime.Call(mut w.env, pt.Load(&*w.env.vs, 0), word.Undefined, [word.BoxInt32(Trunc[i32](i)), word.BoxInt32(7)][..])
+        rv := runtime.Call(mut w.env, pt.Load(&*w.env.vs, 0), word.Undefined, &[word.BoxInt32(Trunc[i32](i)), word.BoxInt32(7)])
         if !word.IsInt32(rv) {
             st.stage = 68
             return
@@ -736,7 +736,7 @@ WasmE2eRunW1l(w: mut Inside, st: mut WasmE2eEntry) {
     if !word.IsObject(fn_hot) || !word.IsObject(ex_obj) || w.TakeException() != word.Undefined {
         return
     }
-    rt_top := runtime.ReserveTopWith(mut w.env, [fn_hot, ex_obj][..]) else { return }
+    rt_top := runtime.ReserveTopWith(mut w.env, &[fn_hot, ex_obj]) else { return }
     defer runtime.Release(mut w.env, rt_top)
 
     // One more warm call to guarantee function-entry Helios JS O2 is installed before measuring 0-alloc steady state.
@@ -764,13 +764,14 @@ WasmE2eRunW1l(w: mut Inside, st: mut WasmE2eEntry) {
     }
     ts1 := w.TierStats() else { return }
     ws1 := w.WasmStats() else { return }
-    if Target.os == Os.Windows && Target.arch == Arch.X64 {
+    if rt.IsJsJitSupported() {
         if ts1.helios_fns < 1 || ts1.helios_entries <= ts0.helios_entries {
             st.stage = 86
             return
         }
     }
-    if ws1.fast_wrapper_calls < ws0.fast_wrapper_calls +% 100_000 || ws1.tier_up_count < 1 {
+    inlined_all := ws1.inlined_sites >= 1 && ws1.native_calls == ws0.native_calls
+    if (!inlined_all && ws1.fast_wrapper_calls < ws0.fast_wrapper_calls +% 100_000) || ws1.tier_up_count < 1 {
         st.stage = 87
         return
     }
@@ -909,7 +910,7 @@ RunWasmE2eSubprocess(sys: &System, mode: str, kind: WasmE2eKind): bool {
         }
         proc.Exit(st.status)
     }
-    out := proc.Run(sys.arena, sys.io, [sys.args[0], sys.args[1], mode][..], b"", 1 << 20) else {
+    out := proc.Run(sys.arena, sys.io, &[sys.args[0], sys.args[1], mode], b"", 1 << 20) else {
         return false
     }
     if out.code != 0 {

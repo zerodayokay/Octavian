@@ -62,7 +62,7 @@ test "L-505 PrepareFreshHelios enforces strict prefix, identity, ownership and o
     mode := "l505-trusted-first-helios-code"
     if sys.args.Len() != 3 || sys.args[2] != mode {
         Assert(sys.args.Len() >= 2)
-        out := try proc.Run(sys.arena, sys.io, [sys.args[0], sys.args[1], mode][..], b"", 1 << 20)
+        out := try proc.Run(sys.arena, sys.io, &[sys.args[0], sys.args[1], mode], b"", 1 << 20)
         if out.code != 0 {
             err_msg := str.From(out.stderr) else { "" }
             sys.Print("child exit {code}: {err_msg}\n", (code: out.code, err_msg)) else {}
@@ -103,17 +103,17 @@ test "L-505 PrepareFreshHelios enforces strict prefix, identity, ownership and o
     foreign_cs := vm.CodeSpace.NewFresh(1).Must()
     var fg := foreign_cs.Lock()
     fchunk := fg.NewChunk().Must().chunk
-    fw2 := fg.WriteFreshCode(fchunk, 2 * page, buf[..], 96, 160).Must()
+    fw2 := fg.WriteFreshCode(fchunk, 2 * page, &buf, 96, 160).Must()
     fg.Unlock()
     foreign_cs.Release()
 
     cs := vm.CodeSpace.NewFresh(1).Must()
     var g := cs.Lock()
     chunk := g.NewChunk().Must().chunk
-    w0 := g.WriteFreshCode(chunk, 0, buf[..], 96, 128).Must()
-    w1 := g.WriteFreshCode(chunk, page, buf[..], 96, 64).Must()
+    w0 := g.WriteFreshCode(chunk, 0, &buf, 96, 128).Must()
+    w1 := g.WriteFreshCode(chunk, page, &buf, 96, 64).Must()
     // Helios write seals 160 bytes (96 instructions + 64 padding/blinded pool).
-    w2 := g.WriteFreshCode(chunk, 2 * page, buf[..], 96, 160).Must()
+    w2 := g.WriteFreshCode(chunk, 2 * page, &buf, 96, 160).Must()
 
     (chunk: _, start: s0, end: e0) := w0.Extent()
     (chunk: _, start: s1, end: e1) := w1.Extent()
@@ -126,7 +126,7 @@ test "L-505 PrepareFreshHelios enforces strict prefix, identity, ownership and o
         vm.CodeRange(start: s1, end: e1, code_index: entry_slot.Index(), cluster_id: 41),
         vm.CodeRange(start: s2, end: helios_instr_end, code_index: helios_slot.Index(), cluster_id: 41),
     ]
-    good_snap := vm.CodeMapSnapshot.Of(good_ranges[..]).Must()
+    good_snap := vm.CodeMapSnapshot.Of(&good_ranges).Must()
     good_res := [&ray_slot, &entry_slot, &helios_slot]
     writes := [w0, w1, w2]
 
@@ -158,14 +158,14 @@ test "L-505 PrepareFreshHelios enforces strict prefix, identity, ownership and o
         good_ranges[1],
         vm.CodeRange(start: s2, end: e2, code_index: helios_slot.Index(), cluster_id: 41),
     ]
-    full_end_snap := vm.CodeMapSnapshot.Of(full_end_ranges[..]).Must()
+    full_end_snap := vm.CodeMapSnapshot.Of(&full_end_ranges).Must()
     Assert(TestHeliosCodePrepareRefuses(&ct, mut g, &full_end_snap, &good_res, &writes, fn_idx, img, 41))
     over_end_ranges := [
         good_ranges[0],
         good_ranges[1],
         vm.CodeRange(start: s2, end: e2 + 8, code_index: helios_slot.Index(), cluster_id: 41),
     ]
-    over_end_snap := vm.CodeMapSnapshot.Of(over_end_ranges[..]).Must()
+    over_end_snap := vm.CodeMapSnapshot.Of(&over_end_ranges).Must()
     Assert(TestHeliosCodePrepareRefuses(&ct, mut g, &over_end_snap, &good_res, &writes, fn_idx, img, 41))
     // Non-matching start for Helios (or non-matching end for entry) must be rejected.
     shifted_start_ranges := [
@@ -173,14 +173,14 @@ test "L-505 PrepareFreshHelios enforces strict prefix, identity, ownership and o
         good_ranges[1],
         vm.CodeRange(start: s2 + 1, end: helios_instr_end, code_index: helios_slot.Index(), cluster_id: 41),
     ]
-    shifted_start_snap := vm.CodeMapSnapshot.Of(shifted_start_ranges[..]).Must()
+    shifted_start_snap := vm.CodeMapSnapshot.Of(&shifted_start_ranges).Must()
     Assert(TestHeliosCodePrepareRefuses(&ct, mut g, &shifted_start_snap, &good_res, &writes, fn_idx, img, 41))
     short_entry_ranges := [
         good_ranges[0],
         vm.CodeRange(start: s1, end: e1 - 1, code_index: entry_slot.Index(), cluster_id: 41),
         good_ranges[2],
     ]
-    short_entry_snap := vm.CodeMapSnapshot.Of(short_entry_ranges[..]).Must()
+    short_entry_snap := vm.CodeMapSnapshot.Of(&short_entry_ranges).Must()
     Assert(TestHeliosCodePrepareRefuses(&ct, mut g, &short_entry_snap, &good_res, &writes, fn_idx, img, 41))
     // Sealed pool/padding tail [mapped.end, end) must not overlap any range in snap.
     pool_overlap_ranges := [
@@ -189,7 +189,7 @@ test "L-505 PrepareFreshHelios enforces strict prefix, identity, ownership and o
         good_ranges[2],
         vm.CodeRange(start: helios_instr_end, end: helios_instr_end + 16, code_index: 99, cluster_id: 41),
     ]
-    pool_overlap_snap := vm.CodeMapSnapshot.Of(pool_overlap_ranges[..]).Must()
+    pool_overlap_snap := vm.CodeMapSnapshot.Of(&pool_overlap_ranges).Must()
     Assert(TestHeliosCodePrepareRefuses(&ct, mut g, &pool_overlap_snap, &good_res, &writes, fn_idx, img, 41))
     tail_overlap_ranges := [
         good_ranges[0],
@@ -197,7 +197,7 @@ test "L-505 PrepareFreshHelios enforces strict prefix, identity, ownership and o
         good_ranges[2],
         vm.CodeRange(start: e2 - 1, end: e2 + 16, code_index: 99, cluster_id: 41),
     ]
-    tail_overlap_snap := vm.CodeMapSnapshot.Of(tail_overlap_ranges[..]).Must()
+    tail_overlap_snap := vm.CodeMapSnapshot.Of(&tail_overlap_ranges).Must()
     Assert(TestHeliosCodePrepareRefuses(&ct, mut g, &tail_overlap_snap, &good_res, &writes, fn_idx, img, 41))
 
     // Cancel path leaves table, selectors, and map completely untouched.

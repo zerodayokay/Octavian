@@ -83,7 +83,7 @@ export CodeChunkSlice.Commit(mut self, offset: int, len: int): CodeSpaceError!vo
         fail Misaligned
     }
     empty: [0]u8 = []
-    try CodeSliceOp(mut self.slice, SliceOpKind.Commit, offset, len, 0, empty[..], mut self.write_fault)
+    try CodeSliceOp(mut self.slice, SliceOpKind.Commit, offset, len, 0, &empty, mut self.write_fault)
 }
 
 /// Decommits whole-page sub-range `[offset, offset + len)` inside this leased chunk without holding the global lock.
@@ -103,7 +103,7 @@ export CodeChunkSlice.Decommit(mut self, offset: int, len: int): CodeSpaceError!
         fail Misaligned
     }
     empty: [0]u8 = []
-    try CodeSliceOp(mut self.slice, SliceOpKind.Decommit, offset, len, 0, empty[..], mut self.write_fault)
+    try CodeSliceOp(mut self.slice, SliceOpKind.Decommit, offset, len, 0, &empty, mut self.write_fault)
 }
 
 /// Ends the chunk lease: calls `CodeSlice.Done()` to release page claims in `std.vm`, then folds any newly sealed
@@ -259,7 +259,7 @@ EndRegion(slot: ?stdvm.CodeRegion): bool {
     had := !slot.IsNone()
     empty: [0]u8 = []
     var ignored: ?i64 = none
-    _ = CodeVmOp(raw.Null[stdvm.CodeRegion](), raw.Null[stdvm.CodeSlice](), slot, none, RegionOpKind.ReleaseOnly, 0, 0, 0, empty[..], mut ignored)
+    _ = CodeVmOp(raw.Null[stdvm.CodeRegion](), raw.Null[stdvm.CodeSlice](), slot, none, RegionOpKind.ReleaseOnly, 0, 0, 0, &empty, mut ignored)
     if had {
         // release; pairs with the acquire in CodeRegionCount
         _ = CodeRegionsLive.FetchSub(1, atomic.Release)
@@ -271,7 +271,7 @@ EndRegion(slot: ?stdvm.CodeRegion): bool {
 EndCodeSlice(sl: stdvm.CodeSlice) {
     empty: [0]u8 = []
     var ignored: ?i64 = none
-    _ = CodeVmOp(raw.Null[stdvm.CodeRegion](), raw.Null[stdvm.CodeSlice](), none, some(sl), RegionOpKind.ReleaseOnly, 0, 0, 0, empty[..], mut ignored)
+    _ = CodeVmOp(raw.Null[stdvm.CodeRegion](), raw.Null[stdvm.CodeSlice](), none, some(sl), RegionOpKind.ReleaseOnly, 0, 0, 0, &empty, mut ignored)
 }
 
 CodeRegionMutOp(

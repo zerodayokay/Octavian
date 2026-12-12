@@ -313,13 +313,13 @@ FnMapThrowOn2(env: mut runtime.Env, fp: u64): word.Value {
 /// Mapper calling `callee._helper.next()` reentrantly (must throw TypeError "Generator is already executing").
 FnMapReentrantNext(env: mut runtime.Env, fp: u64): word.Value {
     helper := Prop(env, runtime.CalleeArg(&*env, fp), "_helper")
-    return CallMethod(env, helper, "next", NoArgs[..])
+    return CallMethod(env, helper, "next", &NoArgs)
 }
 
 /// Mapper calling `callee._helper.return()` reentrantly.
 FnMapReentrantReturn(env: mut runtime.Env, fp: u64): word.Value {
     helper := Prop(env, runtime.CalleeArg(&*env, fp), "_helper")
-    return CallMethod(env, helper, "return", NoArgs[..])
+    return CallMethod(env, helper, "return", &NoArgs)
 }
 
 /// Mapper `(x) => x + 1` that forces a nursery GC (`Safepoint`) on every call.
@@ -377,7 +377,7 @@ FnPredThrowOn2(env: mut runtime.Env, fp: u64): word.Value {
 /// `flatMap` mapper `(x) => [x, x * 10]`.
 FnFlatMapPair(env: mut runtime.Env, fp: u64): word.Value {
     x := word.UnboxInt32(runtime.Arg(&*env, fp, 0))
-    return ArrOf(env, [word.BoxInt32(x), word.BoxInt32(x *% 10)][..])
+    return ArrOf(env, &[word.BoxInt32(x), word.BoxInt32(x *% 10)])
 }
 
 /// `flatMap` mapper creating a fresh range iterator `[x, x+1]` and recording it in `callee._inners` array.
@@ -588,7 +588,7 @@ MakeProtoCell(env: mut runtime.Env, proto_id: ?realm.IntrinsicId, itype: u16): w
         }
         return word.EncodeObjectUnchecked(ap)
     }
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else {
         return word.Undefined
     }
     return word.EncodeObjectUnchecked(o.idx)
@@ -786,7 +786,7 @@ SetProp(env: mut runtime.Env, o: word.Value, name: str, v: word.Value): bool {
 
 /// Calls method `name` on `recv` with `args`.
 CallMethod(env: mut runtime.Env, recv: word.Value, name: str, args: []word.Value): word.Value {
-    t := runtime.ReserveTopWith(env, [recv][..]) else {
+    t := runtime.ReserveTopWith(env, &[recv]) else {
         return word.Exc
     }
     defer runtime.Release(env, t)
@@ -800,7 +800,7 @@ CallMethod(env: mut runtime.Env, recv: word.Value, name: str, args: []word.Value
 /// Calls `Iterator.from(arg)`.
 CallIteratorFrom(env: mut runtime.Env, arg: word.Value): word.Value {
     ctor := IteratorConstructorObject(env)
-    return CallMethod(env, ctor, "from", [arg][..])
+    return CallMethod(env, ctor, "from", &[arg])
 }
 
 /// Creates a custom range iterator `[start, end)` with `_closed = false`, `_nextCalls = 0`, `_returnCalls = 0`.

@@ -155,7 +155,7 @@ export BuildAgentObject(
     if word.IsSentinel(obj) {
         return obj
     }
-    t := runtime.ReserveTopWith(env, [obj, word.Undefined, word.Undefined][..]) else { return word.Exc }
+    t := runtime.ReserveTopWith(env, &[obj, word.Undefined, word.Undefined]) else { return word.Exc }
     defer runtime.Release(env, t)
 
     // Store target identity in non-enumerable, non-writable properties.
@@ -212,7 +212,7 @@ export ExtractAgentTarget(env: mut runtime.Env, obj: word.Value): ?AgentId {
         return none
     }
     // Slots: 0=obj, 1=vc, 2=vs_, 3=vlo, 4=vhi
-    t := runtime.ReserveTopWith(env, [obj, word.Undefined, word.Undefined, word.Undefined, word.Undefined][..]) else { return none }
+    t := runtime.ReserveTopWith(env, &[obj, word.Undefined, word.Undefined, word.Undefined, word.Undefined]) else { return none }
     defer runtime.Release(env, t)
 
     ac := InternStr(env, "__oct_cluster") else { return none }
@@ -264,7 +264,7 @@ export BuildOctAgentsNamespace(env: mut runtime.Env): word.Value {
         return ns
     }
     // Temporaries: 0=ns, 1=Agent, 2=self_obj, 3=tmp_get, 4=tmp_set
-    t := runtime.ReserveTopWith(env, [ns, word.Undefined, word.Undefined, word.Undefined, word.Undefined][..]) else { return word.Exc }
+    t := runtime.ReserveTopWith(env, &[ns, word.Undefined, word.Undefined, word.Undefined, word.Undefined]) else { return word.Exc }
     defer runtime.Release(env, t)
 
     // 1. `Agent` object (`Agent.spawn(...)`).
@@ -345,7 +345,7 @@ export ExposeSelfGlobal(env: mut runtime.Env): bool {
     if !word.IsObject(self_val) {
         return false
     }
-    t := runtime.ReserveTopWith(env, [self_val][..]) else { return false }
+    t := runtime.ReserveTopWith(env, &[self_val]) else { return false }
     defer runtime.Release(env, t)
     atom := InternStr(env, "self") else { return false }
     young := halo.NamesNursery(&*env.s.bt, t.Load(&*env.vs, 0))
@@ -363,7 +363,7 @@ export ExposeSelfGlobal(env: mut runtime.Env): bool {
 export DeliverDataToSelf(env: mut runtime.Env, bytes: []u8): void {
     pin := env.jobs.OnmessagePin() else { return }
     handler := runtime.GetPinnedJobRoot(&*env, pin)
-    t := runtime.ReserveTopWith(env, [handler, word.Undefined, word.Undefined][..]) else { return }
+    t := runtime.ReserveTopWith(env, &[handler, word.Undefined, word.Undefined]) else { return }
     defer runtime.Release(env, t)
     if !runtime.IsCallable(env, t.Load(&*env.vs, 0)) {
         return
@@ -386,7 +386,7 @@ export DeliverDataToSelf(env: mut runtime.Env, bytes: []u8): void {
 
     self_this := if spin := env.jobs.SelfObjPin() { runtime.GetPinnedJobRoot(&*env, spin) } else { word.Undefined }
     var args: [1]word.Value = [t.Load(&*env.vs, 2)]
-    res := runtime.CallFunction(env, t.Load(&*env.vs, 0), self_this, args[..])
+    res := runtime.CallFunction(env, t.Load(&*env.vs, 0), self_this, &args)
     if res == word.Exc {
         _ = runtime.TakePending(env)
     }

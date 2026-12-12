@@ -522,7 +522,7 @@ export Func.AppendInst(
     imm2: u32,
 ): WasmIrError!InstId {
     empty_types: [0]IrType = []
-    id := try self.AllocInst(b, op, ty, DefaultFlags(op), args, imm, imm2, empty_types[..])
+    id := try self.AllocInst(b, op, ty, DefaultFlags(op), args, imm, imm2, &empty_types)
     self.LinkInstEnd(b, id)
     return id
 }
@@ -539,7 +539,7 @@ export Func.AppendInstFlags(
     imm2: u32,
 ): WasmIrError!InstId {
     empty_types: [0]IrType = []
-    id := try self.AllocInst(b, op, ty, flags, args, imm, imm2, empty_types[..])
+    id := try self.AllocInst(b, op, ty, flags, args, imm, imm2, &empty_types)
     self.LinkInstEnd(b, id)
     return id
 }
@@ -556,7 +556,7 @@ export Func.InsertInstBefore(
 ): WasmIrError!InstId {
     b := self.insts[Cast[int](before_id)].block
     empty_types: [0]IrType = []
-    id := try self.AllocInst(b, op, ty, DefaultFlags(op), args, imm, imm2, empty_types[..])
+    id := try self.AllocInst(b, op, ty, DefaultFlags(op), args, imm, imm2, &empty_types)
     self.LinkInstBefore(before_id, id)
     return id
 }

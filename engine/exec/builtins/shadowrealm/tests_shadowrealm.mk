@@ -124,7 +124,7 @@ FnCallFirstWith41(env: mut runtime.Env, fp: u64): word.Value {
     t.Store(mut *env.vs, 1, runtime.Arg(&*env, fp, 0))
     _ = SetProp(env, t.Load(&*env.vs, 0), "_outerRealm", word.BoxInt32(Cast[i32](env.realm.Id())))
     args: [1]word.Value = [word.BoxInt32(41)]
-    res := runtime.Call(env, t.Load(&*env.vs, 1), word.Undefined, args[..])
+    res := runtime.Call(env, t.Load(&*env.vs, 1), word.Undefined, &args)
     if word.IsSentinel(res) {
         return res
     }
@@ -335,7 +335,7 @@ InstallRealmIntrinsics(
     // ObjectProto -> FunctionProto -> ErrorProtos -> ShadowRealmProto -> PromiseProto.
     obj_sid := try ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(cell.InstanceOrdinary, realm.ProtoNull, shape.MaxInlineCap, 0, sub, 0))
     obj_rec := ss.GetShape(obj_sid)
-    obj_proto_c := closure.NewObjectCell(mut h, obj_sid, &obj_rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    obj_proto_c := closure.NewObjectCell(mut h, obj_sid, &obj_rec, elements.KindPackedInt32, &closure.NoSlots) else {
         fail OutOfMemory
     }
     obj_proto := word.EncodeObjectUnchecked(obj_proto_c.idx)
@@ -344,12 +344,12 @@ InstallRealmIntrinsics(
     proto_sid := try ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(cell.InstanceOrdinary, realm.EncodeIntrinsicProto(realm.IntrinsicId.ObjectProto), 4, 0, sub, 0))
     proto_rec := ss.GetShape(proto_sid)
 
-    fn_proto_c := closure.NewObjectCell(mut h, proto_sid, &proto_rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    fn_proto_c := closure.NewObjectCell(mut h, proto_sid, &proto_rec, elements.KindPackedInt32, &closure.NoSlots) else {
         fail OutOfMemory
     }
     _ = r.SetIntrinsic(realm.IntrinsicId.FunctionProto, word.EncodeObjectUnchecked(fn_proto_c.idx))
 
-    err_proto_c := closure.NewObjectCell(mut h, proto_sid, &proto_rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    err_proto_c := closure.NewObjectCell(mut h, proto_sid, &proto_rec, elements.KindPackedInt32, &closure.NoSlots) else {
         fail OutOfMemory
     }
     _ = r.SetIntrinsic(realm.IntrinsicId.ErrorProto, word.EncodeObjectUnchecked(err_proto_c.idx))
@@ -357,27 +357,27 @@ InstallRealmIntrinsics(
     err_sub_sid := try ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(cell.InstanceOrdinary, realm.EncodeIntrinsicProto(realm.IntrinsicId.ErrorProto), 4, 0, sub, 0))
     err_sub_rec := ss.GetShape(err_sub_sid)
 
-    typerr_c := closure.NewObjectCell(mut h, err_sub_sid, &err_sub_rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    typerr_c := closure.NewObjectCell(mut h, err_sub_sid, &err_sub_rec, elements.KindPackedInt32, &closure.NoSlots) else {
         fail OutOfMemory
     }
     _ = r.SetIntrinsic(realm.IntrinsicId.TypeErrorProto, word.EncodeObjectUnchecked(typerr_c.idx))
 
-    synerr_c := closure.NewObjectCell(mut h, err_sub_sid, &err_sub_rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    synerr_c := closure.NewObjectCell(mut h, err_sub_sid, &err_sub_rec, elements.KindPackedInt32, &closure.NoSlots) else {
         fail OutOfMemory
     }
     _ = r.SetIntrinsic(realm.IntrinsicId.SyntaxErrorProto, word.EncodeObjectUnchecked(synerr_c.idx))
 
-    rngerr_c := closure.NewObjectCell(mut h, err_sub_sid, &err_sub_rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    rngerr_c := closure.NewObjectCell(mut h, err_sub_sid, &err_sub_rec, elements.KindPackedInt32, &closure.NoSlots) else {
         fail OutOfMemory
     }
     _ = r.SetIntrinsic(realm.IntrinsicId.RangeErrorProto, word.EncodeObjectUnchecked(rngerr_c.idx))
 
-    sr_proto_c := closure.NewObjectCell(mut h, proto_sid, &proto_rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    sr_proto_c := closure.NewObjectCell(mut h, proto_sid, &proto_rec, elements.KindPackedInt32, &closure.NoSlots) else {
         fail OutOfMemory
     }
     _ = r.SetIntrinsic(realm.IntrinsicId.ShadowRealmProto, word.EncodeObjectUnchecked(sr_proto_c.idx))
 
-    pr_proto_c := closure.NewObjectCell(mut h, proto_sid, &proto_rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    pr_proto_c := closure.NewObjectCell(mut h, proto_sid, &proto_rec, elements.KindPackedInt32, &closure.NoSlots) else {
         fail OutOfMemory
     }
     _ = r.SetIntrinsic(realm.IntrinsicId.PromiseProto, word.EncodeObjectUnchecked(pr_proto_c.idx))
@@ -443,7 +443,7 @@ EnvOnHeap(input: []u8, a: &Arena, s: mut string.StrHeap, henv: &string.HeapEnv, 
         fail vm.Unsupported
     }
     fns := TestNatives
-    natives := try runtime.RegisterNatives(mut ct, fns[..])
+    natives := try runtime.RegisterNatives(mut ct, &fns)
     var out := List[u8].New(a)
     var trem := halo.TrustedRemembered.New(a)
     defer trem.Close()
@@ -567,13 +567,13 @@ IsText(env: mut runtime.Env, w: word.Value, want: str): bool {
 
 MakeShadowRealm(env: mut runtime.Env): word.Value {
     ctor := env.realm.GetIntrinsic(realm.IntrinsicId.ShadowRealm)
-    return runtime.Construct(env, ctor, NoArgs[..], ctor)
+    return runtime.Construct(env, ctor, &NoArgs, ctor)
 }
 
 EvalShadowRealm(env: mut runtime.Env, sr: word.Value, src: word.Value): word.Value {
     ev := MakeNativeFn(env, IdxShadowRealmEvaluate, "evaluate", 1, false)
     args: [1]word.Value = [src]
-    return runtime.Call(env, ev, sr, args[..])
+    return runtime.Call(env, ev, sr, &args)
 }
 
 CheckIsWrapped(env: mut runtime.Env, wf: word.Value): bool {
@@ -625,13 +625,13 @@ test "L8-26: ShadowRealm constructor requires new, installs secondary realm, and
         ctor := MakeNativeFn(env, IdxShadowRealmCtor, "ShadowRealm", 0, true)
 
         // Step 1: calling ShadowRealm() without new throws caller TypeError.
-        no_new := runtime.Call(env, ctor, word.Undefined, NoArgs[..])
+        no_new := runtime.Call(env, ctor, word.Undefined, &NoArgs)
         Assert(ThrewKindIn(env, no_new, caller_id, realm.IntrinsicId.TypeErrorProto))
         Assert(env.realm.Id() == caller_id)
 
         // Successful new ShadowRealm() with host hook allowing and inspecting secondary realm.
         env.realm.SetHostShadowRealmHook(some(HookRecordAllow), 1)
-        sr := runtime.Construct(env, ctor, NoArgs[..], ctor)
+        sr := runtime.Construct(env, ctor, &NoArgs, ctor)
         Assert(word.IsObject(sr))
         Assert(env.realm.Id() == caller_id)
         Assert(env.realm.SecondaryRealmCount() == 1)
@@ -641,14 +641,14 @@ test "L8-26: ShadowRealm constructor requires new, installs secondary realm, and
 
         // HostInitializeShadowRealm returning HostShadowRealmThrowTypeError throws caller TypeError & restores realm.
         env.realm.SetHostShadowRealmHook(some(HookRejectTypeError), 0)
-        rej := runtime.Construct(env, ctor, NoArgs[..], ctor)
+        rej := runtime.Construct(env, ctor, &NoArgs, ctor)
         Assert(ThrewKindIn(env, rej, caller_id, realm.IntrinsicId.TypeErrorProto))
         Assert(env.realm.Id() == caller_id)
 
         // Exec-level init throw maps to caller TypeError & clears pending.
         env.realm.SetHostShadowRealmHook(none, 0)
         ex_ctor := MakeNativeFn(env, IdxFnExecInitThrowCtor, "ExecInitThrowCtor", 0, true)
-        ex := runtime.Construct(env, ex_ctor, NoArgs[..], ex_ctor)
+        ex := runtime.Construct(env, ex_ctor, &NoArgs, ex_ctor)
         Assert(ThrewKindIn(env, ex, caller_id, realm.IntrinsicId.TypeErrorProto))
         Assert(env.realm.Id() == caller_id)
     })
@@ -696,7 +696,7 @@ test "L8-26: WrappedFunction forwards primitives & callables, preserves name/len
 
         var bh := runtime.HeapOf(mut *env.s)
         mag: [1]u64 = [9_000_000_000]
-        bi_idx := bigint.NewBigInt(mut bh, true, mag[..]) else { u32(0) }
+        bi_idx := bigint.NewBigInt(mut bh, true, &mag) else { u32(0) }
         bi_val := word.EncodeBigIntUnchecked(bi_idx)
         Assert(GetWrappedValue(env, caller_id, bi_val) == bi_val)
 
@@ -724,12 +724,12 @@ test "L8-26: WrappedFunction forwards primitives & callables, preserves name/len
         Assert(WrappedTargetId(env, wf) == sec_id)
         Assert(IsText(env, Prop(env, wf, "name"), "innerEcho"))
         Assert(word.IsInt32(Prop(env, wf, "length")) && word.UnboxInt32(Prop(env, wf, "length")) == 3)
-        Assert(ThrewKindIn(env, runtime.Construct(env, wf, NoArgs[..], wf), caller_id, realm.IntrinsicId.TypeErrorProto))
+        Assert(ThrewKindIn(env, runtime.Construct(env, wf, &NoArgs, wf), caller_id, realm.IntrinsicId.TypeErrorProto))
 
         // Call wf(10): executes in sec_id and returns 11 to caller_id.
         args10: [1]word.Value = [word.BoxInt32(10)]
         dummy_this := Obj(env)
-        r10 := runtime.Call(env, wf, dummy_this, args10[..])
+        r10 := runtime.Call(env, wf, dummy_this, &args10)
         Assert(word.IsInt32(r10) && word.UnboxInt32(r10) == 11)
         Assert(word.UnboxInt32(Prop(env, t.Load(&*env.vs, 2), "_lastRealm")) == Cast[i32](sec_id))
         Assert(env.realm.Id() == caller_id)
@@ -739,19 +739,19 @@ test "L8-26: WrappedFunction forwards primitives & callables, preserves name/len
         fn_this := MakeNativeFn(env, IdxFnCheckThisUndefined, "checkThis", 0, false)
         RestoreEnvRealm(env, caller_id)
         wf_this := GetWrappedValue(env, caller_id, fn_this)
-        Assert(runtime.Call(env, wf_this, Obj(env), NoArgs[..]) == word.True)
+        Assert(runtime.Call(env, wf_this, Obj(env), &NoArgs) == word.True)
 
         // Non-primitive / non-callable arg throws callerRealm TypeError BEFORE entering target.
         _ = SetProp(env, t.Load(&*env.vs, 2), "_lastRealm", word.BoxInt32(-1))
         bad_arg: [1]word.Value = [Obj(env)]
-        Assert(ThrewKindIn(env, runtime.Call(env, wf, word.Undefined, bad_arg[..]), caller_id, realm.IntrinsicId.TypeErrorProto))
+        Assert(ThrewKindIn(env, runtime.Call(env, wf, word.Undefined, &bad_arg), caller_id, realm.IntrinsicId.TypeErrorProto))
         Assert(word.UnboxInt32(Prop(env, t.Load(&*env.vs, 2), "_lastRealm")) == -1)
 
         // Nested cross-realm callback: caller calls wf_cb(caller_echo) -> target calls wrapped(41) -> caller computes 42 -> target returns 142.
         caller_echo := MakeNativeFn(env, IdxFnEchoAndRealm, "callerEcho", 1, false)
         wf_cb := GetWrappedValue(env, caller_id, t.Load(&*env.vs, 3))
         cb_args: [1]word.Value = [caller_echo]
-        cb_res := runtime.Call(env, wf_cb, word.Undefined, cb_args[..])
+        cb_res := runtime.Call(env, wf_cb, word.Undefined, &cb_args)
         Assert(word.IsInt32(cb_res) && word.UnboxInt32(cb_res) == 142)
         Assert(word.UnboxInt32(Prop(env, t.Load(&*env.vs, 3), "_outerRealm")) == Cast[i32](sec_id))
         Assert(word.UnboxInt32(Prop(env, caller_echo, "_lastRealm")) == Cast[i32](caller_id))
@@ -759,18 +759,18 @@ test "L8-26: WrappedFunction forwards primitives & callables, preserves name/len
 
         // Target returning plain object throws callerRealm TypeError and restores realm.
         wf_ret_obj := GetWrappedValue(env, caller_id, t.Load(&*env.vs, 4))
-        Assert(ThrewKindIn(env, runtime.Call(env, wf_ret_obj, word.Undefined, NoArgs[..]), caller_id, realm.IntrinsicId.TypeErrorProto))
+        Assert(ThrewKindIn(env, runtime.Call(env, wf_ret_obj, word.Undefined, &NoArgs), caller_id, realm.IntrinsicId.TypeErrorProto))
         Assert(env.realm.Id() == caller_id)
 
         // Target throwing RangeError in sec_id throws fresh TypeError from caller_id (NOT RangeError).
         wf_throw := GetWrappedValue(env, caller_id, t.Load(&*env.vs, 5))
-        Assert(ThrewKindIn(env, runtime.Call(env, wf_throw, word.Undefined, NoArgs[..]), caller_id, realm.IntrinsicId.TypeErrorProto))
+        Assert(ThrewKindIn(env, runtime.Call(env, wf_throw, word.Undefined, &NoArgs), caller_id, realm.IntrinsicId.TypeErrorProto))
         Assert(env.realm.Id() == caller_id)
 
         // Nested throw propagation: sec_id calls caller callback that throws string -> wrapped twice as TypeError, realm restored!
         caller_throw := MakeNativeFn(env, IdxFnThrowString, "callerThrow", 0, false)
         nest_args: [1]word.Value = [caller_throw]
-        Assert(ThrewKindIn(env, runtime.Call(env, wf_cb, word.Undefined, nest_args[..]), caller_id, realm.IntrinsicId.TypeErrorProto))
+        Assert(ThrewKindIn(env, runtime.Call(env, wf_cb, word.Undefined, &nest_args), caller_id, realm.IntrinsicId.TypeErrorProto))
         Assert(env.realm.Id() == caller_id)
 
         // Target TERM propagates word.Term cleanly and restores caller realm.
@@ -778,7 +778,7 @@ test "L8-26: WrappedFunction forwards primitives & callables, preserves name/len
         fn_term := MakeNativeFn(env, IdxFnRaiseTerm, "termFn", 0, false)
         RestoreEnvRealm(env, caller_id)
         wf_term := GetWrappedValue(env, caller_id, fn_term)
-        Assert(runtime.Call(env, wf_term, word.Undefined, NoArgs[..]) == word.Term && runtime.TermPending(&*env))
+        Assert(runtime.Call(env, wf_term, word.Undefined, &NoArgs) == word.Term && runtime.TermPending(&*env))
         Assert(env.realm.Id() == caller_id)
     })
     Assert(ok)
@@ -819,7 +819,7 @@ test "L8-26: WrappedFunctionCopyNameAndLength getter errors & revoked Proxy GetF
         t.Store(mut *env.vs, 2, pair)
         px := Prop(env, t.Load(&*env.vs, 2), "proxy")
         rv := Prop(env, t.Load(&*env.vs, 2), "revoke")
-        _ = runtime.Call(env, rv, word.Undefined, NoArgs[..])
+        _ = runtime.Call(env, rv, word.Undefined, &NoArgs)
         Assert(ThrewKindIn(env, GetWrappedValue(env, caller_id, px), caller_id, realm.IntrinsicId.TypeErrorProto))
     })
     Assert(ok)
@@ -835,7 +835,7 @@ test "L8-26: ShadowRealm.prototype.evaluate handles syntax errors, runtime throw
         _ = s_arg
         caller_id := env.realm.Id()
         sr := MakeShadowRealm(env)
-        t := runtime.ReserveTopWith(env, [sr][..]) else {
+        t := runtime.ReserveTopWith(env, &[sr]) else {
             Assert(false)
             return
         }
@@ -931,7 +931,7 @@ test "L8-26: ShadowRealm.prototype.importValue validation, wrapping, and unconfi
         spec_str := object.Str(env, "mod/fn") else { word.Undefined }
         t.Store(mut *env.vs, 2, spec_str)
         bad_exp: [2]word.Value = [t.Load(&*env.vs, 2), word.BoxInt32(123)]
-        Assert(ThrewKindIn(env, runtime.Call(env, t.Load(&*env.vs, 1), t.Load(&*env.vs, 0), bad_exp[..]), caller_id, realm.IntrinsicId.TypeErrorProto))
+        Assert(ThrewKindIn(env, runtime.Call(env, t.Load(&*env.vs, 1), t.Load(&*env.vs, 0), &bad_exp), caller_id, realm.IntrinsicId.TypeErrorProto))
 
         // Synchronous error when ToString(specifier) throws (e.g. Symbol).
         var pinned := halo.PinnedSymbolAllocator.New(a, TestAgent, 1)
@@ -941,11 +941,11 @@ test "L8-26: ShadowRealm.prototype.importValue validation, wrapping, and unconfi
         sym := word.EncodeSymbolUnchecked(symbol.NewSymbol(mut *env.s, mut pinned, &hasher, word.EncodeStringUnchecked(desc_atom)) else { u32(0) })
         exp_ok := object.Str(env, "fn") else { word.Undefined }
         bad_spec: [2]word.Value = [sym, exp_ok]
-        Assert(ThrewKindIn(env, runtime.Call(env, t.Load(&*env.vs, 1), t.Load(&*env.vs, 0), bad_spec[..]), caller_id, realm.IntrinsicId.TypeErrorProto))
+        Assert(ThrewKindIn(env, runtime.Call(env, t.Load(&*env.vs, 1), t.Load(&*env.vs, 0), &bad_spec), caller_id, realm.IntrinsicId.TypeErrorProto))
 
         // Default ShadowRealmImportValueNative without module loader returns Promise rejected with caller TypeError.
         good_args: [2]word.Value = [t.Load(&*env.vs, 2), exp_ok]
-        p_unconf := runtime.Call(env, t.Load(&*env.vs, 1), t.Load(&*env.vs, 0), good_args[..])
+        p_unconf := runtime.Call(env, t.Load(&*env.vs, 1), t.Load(&*env.vs, 0), &good_args)
         Assert(word.IsObject(p_unconf))
         st_unconf := PromiseStateVal(env, p_unconf)
         Assert(st_unconf.state == 2 && word.IsObject(st_unconf.val) && runtime.GetPrototypeOf(env, word.RefIndex(st_unconf.val)) == env.realm.GetIntrinsic(realm.IntrinsicId.TypeErrorProto))
@@ -955,36 +955,36 @@ test "L8-26: ShadowRealm.prototype.importValue validation, wrapping, and unconfi
         t.Store(mut *env.vs, 1, iv_mock)
         exp_ans := object.Str(env, "answer") else { word.Undefined }
         args_ans: [2]word.Value = [t.Load(&*env.vs, 2), exp_ans]
-        p_ans := runtime.Call(env, t.Load(&*env.vs, 1), t.Load(&*env.vs, 0), args_ans[..])
+        p_ans := runtime.Call(env, t.Load(&*env.vs, 1), t.Load(&*env.vs, 0), &args_ans)
         Assert(word.IsObject(p_ans))
         st_ans := PromiseStateVal(env, p_ans)
         Assert(st_ans.state == 1 && word.IsInt32(st_ans.val) && word.UnboxInt32(st_ans.val) == 77)
 
         args_fn: [2]word.Value = [t.Load(&*env.vs, 2), object.Str(env, "fn") else { word.Undefined }]
-        p_fn := runtime.Call(env, t.Load(&*env.vs, 1), t.Load(&*env.vs, 0), args_fn[..])
+        p_fn := runtime.Call(env, t.Load(&*env.vs, 1), t.Load(&*env.vs, 0), &args_fn)
         Assert(word.IsObject(p_fn))
         st_fn := PromiseStateVal(env, p_fn)
         Assert(st_fn.state == 1 && CheckIsWrapped(env, st_fn.val) && WrappedTargetId(env, st_fn.val) == sec_id)
         t.Store(mut *env.vs, 3, st_fn.val)
         cargs: [1]word.Value = [word.BoxInt32(20)]
-        cres := runtime.Call(env, t.Load(&*env.vs, 3), word.Undefined, cargs[..])
+        cres := runtime.Call(env, t.Load(&*env.vs, 3), word.Undefined, &cargs)
         Assert(word.IsInt32(cres) && word.UnboxInt32(cres) == 21)
 
         // Non-callable object export & missing export & failed module each reject Promise with caller TypeError.
         args_bad: [2]word.Value = [t.Load(&*env.vs, 2), object.Str(env, "badObj") else { word.Undefined }]
-        p_bad := runtime.Call(env, t.Load(&*env.vs, 1), t.Load(&*env.vs, 0), args_bad[..])
+        p_bad := runtime.Call(env, t.Load(&*env.vs, 1), t.Load(&*env.vs, 0), &args_bad)
         Assert(word.IsObject(p_bad))
         st_bad := PromiseStateVal(env, p_bad)
         Assert(st_bad.state == 2 && runtime.GetPrototypeOf(env, word.RefIndex(st_bad.val)) == env.realm.GetIntrinsic(realm.IntrinsicId.TypeErrorProto))
 
         args_miss: [2]word.Value = [t.Load(&*env.vs, 2), object.Str(env, "missing") else { word.Undefined }]
-        p_miss := runtime.Call(env, t.Load(&*env.vs, 1), t.Load(&*env.vs, 0), args_miss[..])
+        p_miss := runtime.Call(env, t.Load(&*env.vs, 1), t.Load(&*env.vs, 0), &args_miss)
         Assert(word.IsObject(p_miss))
         st_miss := PromiseStateVal(env, p_miss)
         Assert(st_miss.state == 2 && runtime.GetPrototypeOf(env, word.RefIndex(st_miss.val)) == env.realm.GetIntrinsic(realm.IntrinsicId.TypeErrorProto))
 
         args_fail: [2]word.Value = [object.Str(env, "mod/fail") else { word.Undefined }, exp_ans]
-        p_fail := runtime.Call(env, t.Load(&*env.vs, 1), t.Load(&*env.vs, 0), args_fail[..])
+        p_fail := runtime.Call(env, t.Load(&*env.vs, 1), t.Load(&*env.vs, 0), &args_fail)
         Assert(word.IsObject(p_fail))
         st_fail := PromiseStateVal(env, p_fail)
         Assert(st_fail.state == 2 && runtime.GetPrototypeOf(env, word.RefIndex(st_fail.val)) == env.realm.GetIntrinsic(realm.IntrinsicId.TypeErrorProto))
@@ -1000,7 +1000,7 @@ test "L8-26: ShadowRealm and WrappedFunction survive Halo nursery GC during cros
         caller_id := env.realm.Id()
         sr := MakeShadowRealm(env)
         sec_id := RequireShadowRealmId(env, sr, caller_id) else { realm.InvalidRealmId }
-        t := runtime.ReserveTopWith(env, [sr][..]) else {
+        t := runtime.ReserveTopWith(env, &[sr]) else {
             Assert(false)
             return
         }
@@ -1012,7 +1012,7 @@ test "L8-26: ShadowRealm and WrappedFunction survive Halo nursery GC during cros
         wf := GetWrappedValue(env, caller_id, gc_target)
         Assert(CheckIsWrapped(env, wf))
 
-        t_wf := runtime.ReserveTopWith(env, [wf][..]) else {
+        t_wf := runtime.ReserveTopWith(env, &[wf]) else {
             Assert(false)
             return
         }
@@ -1020,12 +1020,12 @@ test "L8-26: ShadowRealm and WrappedFunction survive Halo nursery GC during cros
 
         // Trigger Safepoint while inside sec_id via WrappedFunction.[[Call]], then re-invoke after GC!
         gargs: [1]word.Value = [word.BoxInt32(35)]
-        r1 := runtime.Call(env, t_wf.Load(&*env.vs, 0), word.Undefined, gargs[..])
+        r1 := runtime.Call(env, t_wf.Load(&*env.vs, 0), word.Undefined, &gargs)
         Assert(word.IsInt32(r1) && word.UnboxInt32(r1) == 42)
         Assert(env.realm.Id() == caller_id)
 
         // Reload wf from root stack after GC and call again.
-        r2 := runtime.Call(env, t_wf.Load(&*env.vs, 0), word.Undefined, gargs[..])
+        r2 := runtime.Call(env, t_wf.Load(&*env.vs, 0), word.Undefined, &gargs)
         Assert(word.IsInt32(r2) && word.UnboxInt32(r2) == 42)
         Assert((RequireShadowRealmId(env, t.Load(&*env.vs, 0), caller_id) else { realm.InvalidRealmId }) == sec_id)
     })

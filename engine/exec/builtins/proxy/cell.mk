@@ -50,7 +50,7 @@ export ProxyHandler(h: &elements.ObjectHeap, ss: &shape.ShapeSpace, p: u32): wor
 /// Returns true iff `v` is callable (ECMA-262 7.2.3 IsCallable), checking Proxy target chains
 /// when `shape.RootShapeKey` has not yet recorded non-constructor callability.
 export IsCallableValue(env: mut runtime.Env, v: word.Value): bool {
-    t := runtime.ReserveTopWith(env, [v][..]) else {
+    t := runtime.ReserveTopWith(env, &[v]) else {
         return false
     }
     defer runtime.Release(env, t)
@@ -125,7 +125,7 @@ export ProxyCreate(env: mut runtime.Env, target: word.Value, handler: word.Value
     if !word.IsObject(handler) {
         return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Cannot create proxy with a non-object as handler")
     }
-    t := runtime.ReserveTopWith(env, [target, handler][..]) else {
+    t := runtime.ReserveTopWith(env, &[target, handler]) else {
         return word.Exc
     }
     defer runtime.Release(env, t)
@@ -157,8 +157,8 @@ export ProxyCreateIn(env: mut runtime.Env, t: &runtime.Temps, target_slot: u64, 
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    // Allocate cell first; reload target/handler from `t` after allocation so GC cannot leave stale locals.
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else err {
+    // Allocate cell first; read target/handler from `t` after allocation.
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else err {
         _ = err
         return runtime.InternalIn(env)
     }
@@ -203,7 +203,7 @@ export ProxyRevokeNative(env: mut runtime.Env, fp: u64): word.Value {
     if word.IsNull(p) {
         return word.Undefined
     }
-    t := runtime.ReserveTopWith(env, [p][..]) else {
+    t := runtime.ReserveTopWith(env, &[p]) else {
         return word.Exc
     }
     defer runtime.Release(env, t)
@@ -295,7 +295,7 @@ ProxyRevocableIn(env: mut runtime.Env, t: &runtime.Temps, rev_idx_opt: ?u32): wo
 
 /// Creates a revocable `{ proxy, revoke }` object over `target` and `handler` using revocation native `revoke_fn_idx`.
 export CreateRevocableProxy(env: mut runtime.Env, target: word.Value, handler: word.Value, revoke_fn_idx: u32): word.Value {
-    t := runtime.ReserveTopWith(env, [target, handler, word.Undefined][..]) else {
+    t := runtime.ReserveTopWith(env, &[target, handler, word.Undefined]) else {
         return word.Exc
     }
     defer runtime.Release(env, t)
@@ -350,7 +350,7 @@ NewRevocationFunction(env: mut runtime.Env, fn_idx: u32, t: &runtime.Temps, prox
     rec := env.ss.GetShape(sid)
     undef := [word.Undefined]
     var h := runtime.HeapOf(mut *env.s)
-    f := closure.NewFunction(mut h, sid, &rec, fn_idx, word.Undefined, undef[..]) else err {
+    f := closure.NewFunction(mut h, sid, &rec, fn_idx, word.Undefined, &undef) else err {
         _ = err
         return runtime.InternalIn(env)
     }

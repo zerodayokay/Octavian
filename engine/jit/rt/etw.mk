@@ -180,7 +180,7 @@ EtwEmitWithDefaultName(
         return
     }
     var buf: [64]u8 = [0; 64]
-    n := EtwFormatDefaultName(mut buf[..], code_kind, code_index, fn_index, has_fn)
+    n := EtwFormatDefaultName(mut buf, code_kind, code_index, fn_index, has_fn)
     name := str.From(buf[0..n]) else { "oct:jit" }
     EtwEmitMethodEvent(sink, sink_ctx, kind, code_addr, code_size, code_index, fn_index, code_kind, name)
 }
@@ -281,13 +281,13 @@ EtwResolveImageFnNameBuf(cl: &string.Cells, img_bytes: []u8, fn_index: u32, dst:
             return EtwCopyNameBuf(dst, fb)
         }
     }
-    var n := EtwAppendAscii(mut dst[..], 0, "<anonymous>#fn_")
-    n = EtwAppendDecU32(mut dst[..], n, fn_index)
+    var n := EtwAppendAscii(dst, 0, "<anonymous>#fn_")
+    n = EtwAppendDecU32(dst, n, fn_index)
     return Trunc[u8](n)
 }
 
 EtwFormatRxNameBuf(pat_id: u32, dst: mut [64]u8): u8 {
-    var n := EtwAppendAscii(mut dst[..], 0, "oct:regex#")
-    n = EtwAppendDecU32(mut dst[..], n, pat_id)
+    var n := EtwAppendAscii(dst, 0, "oct:regex#")
+    n = EtwAppendDecU32(dst, n, pat_id)
     return Trunc[u8](n)
 }

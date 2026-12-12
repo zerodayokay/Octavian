@@ -39,7 +39,7 @@ TestExecOctAgentsBody(
     // 2. `CreateAgentTerminatedError` creates Error object with `.name === "AgentTerminatedError"`.
     err_v := CreateAgentTerminatedError(env)
     ck.That(word.IsObject(err_v))
-    t := runtime.ReserveTopWith(env, [err_v][..]) else {
+    t := runtime.ReserveTopWith(env, &[err_v]) else {
         ck.That(false)
         return
     }

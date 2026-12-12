@@ -105,6 +105,12 @@ export struct JsxOptions {
     export fragment_factory: str
     /// Automatic runtime import source (default `"react"`).
     export import_source: str
+    /// Opt-in compile-time zero-VNode static-template SSR lowering.
+    export ssr_template_lowering: bool
+    /// With `ssr_template_lowering`, wrap each hoisted chunk array in the import source's `ssrTplDef`
+    /// (`const __ssr_t0 = __ssrTplDef(Object.freeze([...]))`, I6), so the runtime prepares each template
+    /// once per module evaluation; `false` (the default) keeps the plain frozen array, which `ssrTpl` must accept.
+    export ssr_template_defs: bool
 }
 
 /// Returns default JSX options: Classic mode with `React.createElement` and `React.Fragment`.
@@ -114,6 +120,8 @@ export JsxOptions.Default(): JsxOptions {
         factory: "React.createElement",
         fragment_factory: "React.Fragment",
         import_source: "react",
+        ssr_template_lowering: false,
+        ssr_template_defs: false,
     )
 }
 

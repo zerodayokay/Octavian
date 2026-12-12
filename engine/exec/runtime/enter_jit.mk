@@ -147,6 +147,14 @@ export ExecuteGlintGenericOp(env: mut Env, fp: u64, op_code: u32, pc: u32): word
             env.vs.WriteReg(fp, Reg(&x, 0), env.vs.ReadFrameCell(fp, stack.CellCallee))
             return 0
         }
+        ops.Op.LdModuleVar {
+            // initialized live module binding read without `PerformEnvExit`; misses/TDZ fall through.
+            fn_idx := stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))
+            if mv := TryLoadModuleVarFast(env, fn_idx, Trunc[u32](x.ins.operands[1].val)) {
+                env.vs.WriteReg(fp, Reg(&x, 0), mv)
+                return 0
+            }
+        }
         ops.Op.LdNewTarget {
             env.vs.WriteReg(fp, Reg(&x, 0), env.vs.ReadFrameCell(fp, stack.CellNewTarget))
             return 0

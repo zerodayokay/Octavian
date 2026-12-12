@@ -35,7 +35,7 @@ test "O02 PromotePinned registers promoted nursery block in old.all_blocks so Re
 
     // Two pinned cells in the same nursery block must register the block in old.all_blocks exactly once.
     pinned: [2]u32 = [idx1, idx2]
-    Assert(PromotePinned(mut bt, mut old, &c, owner, pinned[..]))
+    Assert(PromotePinned(mut bt, mut old, &c, owner, &pinned))
     Assert(bt.LoadState(blk) == trusted.BlockStateOldPrivate)
     Assert(old.BlockCount() == 1)
 

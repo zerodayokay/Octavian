@@ -28,7 +28,7 @@ FinallyFunction(env: mut Env, fp: u64, catch: bool): word.Value {
 // FinallyFunction's steps over its temporaries `t` (FinCells).
 FinallyIn(env: mut Env, fp: u64, t: &Temps, catch: bool): word.Value {
     // i. Let result be ? Call(onFinally, undefined).
-    result := CallFunction(env, PromiseSlot(env, fp, 1), word.Undefined, NoArgs[..])
+    result := CallFunction(env, PromiseSlot(env, fp, 1), word.Undefined, &NoArgs)
     if word.IsSentinel(result) {
         return result
     }
@@ -56,5 +56,5 @@ FinallyIn(env: mut Env, fp: u64, t: &Temps, catch: bool): word.Value {
     if word.IsSentinel(f) {
         return f
     }
-    return CallFunction(env, f, t.Load(&*env.vs, 5), [t.Load(&*env.vs, 4)][..])
+    return CallFunction(env, f, t.Load(&*env.vs, 5), &[t.Load(&*env.vs, 4)])
 }

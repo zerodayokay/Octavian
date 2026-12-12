@@ -54,7 +54,7 @@ ExtTestMemWrite(ctx: uint, mem_id: u32, offset: u64, src: []u8): bool {
 
 /// Allocates a TypedArray cell of `inst_type` viewing `ab_w` starting at `byte_offset` with `elem_len` elements.
 MakeWasmTestTa(env: mut runtime.Env, inst_type: u16, ab_w: word.Value, byte_offset: u64, elem_len: u64): ?word.Value {
-    t := runtime.ReserveTopWith(env, [ab_w][..]) else {
+    t := runtime.ReserveTopWith(env, &[ab_w]) else {
         return none
     }
     defer runtime.Release(env, t)
@@ -64,7 +64,7 @@ MakeWasmTestTa(env: mut runtime.Env, inst_type: u16, ab_w: word.Value, byte_offs
     rec := env.ss.GetShape(sid)
     ek := elements.KindTypedFirst +% Trunc[u8](inst_type -% cell.InstanceInt8Array)
     var h := runtime.HeapOf(mut *env.s)
-    ta := closure.NewObjectCell(mut h, sid, &rec, ek, closure.NoSlots[..]) else {
+    ta := closure.NewObjectCell(mut h, sid, &rec, ek, &closure.NoSlots) else {
         return none
     }
     if !h.InitValue(ta.idx, ta.size, cage.ObjectHeaderBytes, t.Load(&*env.vs, 0)) {
@@ -104,10 +104,10 @@ BodyWasmDataStoreBacking(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut 
     ck.That(IsDataStoreBuffer(&*env, ab_idx) && HasFixedDetachKey(&*env, ab_idx) && IsWasmOwnedBuffer(&*env, ab_idx))
     ck.That(BufferDataStoreIdx(&*env, ab_idx).raw == store_idx.raw)
     ck.That(BufferStoreIdx(&*env, ab_idx) == 0)
-    ck.That(CallAb(env, "get byteLength", t.Load(&*env.vs, 0), None[..]) == word.BoxInt32(64))
-    ck.That(CallAb(env, "get maxByteLength", t.Load(&*env.vs, 0), None[..]) == word.BoxInt32(64))
-    ck.That(CallAb(env, "get detached", t.Load(&*env.vs, 0), None[..]) == word.False)
-    ck.That(CallAb(env, "get resizable", t.Load(&*env.vs, 0), None[..]) == word.False)
+    ck.That(CallAb(env, "get byteLength", t.Load(&*env.vs, 0), &None) == word.BoxInt32(64))
+    ck.That(CallAb(env, "get maxByteLength", t.Load(&*env.vs, 0), &None) == word.BoxInt32(64))
+    ck.That(CallAb(env, "get detached", t.Load(&*env.vs, 0), &None) == word.False)
+    ck.That(CallAb(env, "get resizable", t.Load(&*env.vs, 0), &None) == word.False)
 
     // 2. Read/write via Uint8Array, Int32Array, Float64Array (runtime TypedArray element paths) and DataView.
     u8_ta := MakeWasmTestTa(env, cell.InstanceUint8Array, t.Load(&*env.vs, 0), 0, 64) else {
@@ -125,7 +125,7 @@ BodyWasmDataStoreBacking(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut 
         return
     }
     t.Store(mut *env.vs, 3, f64_ta)
-    dv := NewDv(env, [t.Load(&*env.vs, 0)][..])
+    dv := NewDv(env, &[t.Load(&*env.vs, 0)])
     t.Store(mut *env.vs, 4, dv)
 
     // Write via Int32Array & Float64Array, read back through Uint8Array, DataView, and raw DataCage.
@@ -133,33 +133,33 @@ BodyWasmDataStoreBacking(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut 
     ck.That(runtime.TypedArraySetElement(env, word.RefIndex(t.Load(&*env.vs, 3)), cell.InstanceFloat64Array, 0.0, word.Box(-12.75)) == word.True)
     ck.That(runtime.TypedArrayGetElement(env, word.RefIndex(t.Load(&*env.vs, 1)), cell.InstanceUint8Array, 0.0) == word.BoxInt32(0x44))
     ck.That(runtime.TypedArrayGetElement(env, word.RefIndex(t.Load(&*env.vs, 1)), cell.InstanceUint8Array, 3.0) == word.BoxInt32(0x11))
-    ck.That(CallDv(env, "getInt32", t.Load(&*env.vs, 4), [word.BoxInt32(0), word.True][..]) == word.BoxInt32(0x1122_3344))
-    ck.That(CallDv(env, "getInt32", t.Load(&*env.vs, 4), [word.BoxInt32(0), word.False][..]) == word.BoxInt32(0x4433_2211))
-    ck.That(CallDv(env, "getFloat64", t.Load(&*env.vs, 4), [word.BoxInt32(8), word.True][..]) == word.Box(-12.75))
+    ck.That(CallDv(env, "getInt32", t.Load(&*env.vs, 4), &[word.BoxInt32(0), word.True]) == word.BoxInt32(0x1122_3344))
+    ck.That(CallDv(env, "getInt32", t.Load(&*env.vs, 4), &[word.BoxInt32(0), word.False]) == word.BoxInt32(0x4433_2211))
+    ck.That(CallDv(env, "getFloat64", t.Load(&*env.vs, 4), &[word.BoxInt32(8), word.True]) == word.Box(-12.75))
 
     // Write through DataView and read back through TypedArray.
-    _ = CallDv(env, "setInt32", t.Load(&*env.vs, 4), [word.BoxInt32(4), word.BoxInt32(-98765), word.True][..])
+    _ = CallDv(env, "setInt32", t.Load(&*env.vs, 4), &[word.BoxInt32(4), word.BoxInt32(-98765), word.True])
     ck.That(runtime.TypedArrayGetElement(env, word.RefIndex(t.Load(&*env.vs, 2)), cell.InstanceInt32Array, 1.0) == word.BoxInt32(-98765))
 
     // 3. ArrayBuffer.prototype.slice copies bytes cleanly into a standard heap-backed ArrayBuffer.
-    sl := CallAb(env, "slice", t.Load(&*env.vs, 0), [word.BoxInt32(0), word.BoxInt32(16)][..])
+    sl := CallAb(env, "slice", t.Load(&*env.vs, 0), &[word.BoxInt32(0), word.BoxInt32(16)])
     ck.That(IsArrayBufferObj(&*env, sl))
     t.Store(mut *env.vs, 5, sl)
-    sl_dv := NewDv(env, [t.Load(&*env.vs, 5)][..])
-    ck.That(CallDv(env, "getInt32", sl_dv, [word.BoxInt32(0), word.True][..]) == word.BoxInt32(0x1122_3344))
-    ck.That(CallDv(env, "getFloat64", sl_dv, [word.BoxInt32(8), word.True][..]) == word.Box(-12.75))
+    sl_dv := NewDv(env, &[t.Load(&*env.vs, 5)])
+    ck.That(CallDv(env, "getInt32", sl_dv, &[word.BoxInt32(0), word.True]) == word.BoxInt32(0x1122_3344))
+    ck.That(CallDv(env, "getFloat64", sl_dv, &[word.BoxInt32(8), word.True]) == word.Box(-12.75))
 
     // 4. Overlapping MoveArrayBufferBytes preserves bytes inside DataStore.
     ck.That(MoveArrayBufferBytes(&*env, word.RefIndex(t.Load(&*env.vs, 0)), 20, 0, 8) == word.True)
-    ck.That(CallDv(env, "getInt32", t.Load(&*env.vs, 4), [word.BoxInt32(20), word.True][..]) == word.BoxInt32(0x1122_3344))
-    ck.That(CallDv(env, "getInt32", t.Load(&*env.vs, 4), [word.BoxInt32(24), word.True][..]) == word.BoxInt32(-98765))
+    ck.That(CallDv(env, "getInt32", t.Load(&*env.vs, 4), &[word.BoxInt32(20), word.True]) == word.BoxInt32(0x1122_3344))
+    ck.That(CallDv(env, "getInt32", t.Load(&*env.vs, 4), &[word.BoxInt32(24), word.True]) == word.BoxInt32(-98765))
 
     // 5. transfer() and transferToFixedLength() throw TypeError when fixed_detach_key is set; buffer stays attached.
-    ck.That(ThrewType(env, CallAb(env, "transfer", t.Load(&*env.vs, 0), None[..])))
-    ck.That(ThrewType(env, CallAb(env, "transferToFixedLength", t.Load(&*env.vs, 0), None[..])))
+    ck.That(ThrewType(env, CallAb(env, "transfer", t.Load(&*env.vs, 0), &None)))
+    ck.That(ThrewType(env, CallAb(env, "transferToFixedLength", t.Load(&*env.vs, 0), &None)))
     ck.That(!DetachArrayBuffer(env, word.RefIndex(t.Load(&*env.vs, 0))))
-    ck.That(CallAb(env, "get detached", t.Load(&*env.vs, 0), None[..]) == word.False)
-    ck.That(CallAb(env, "get byteLength", t.Load(&*env.vs, 0), None[..]) == word.BoxInt32(64))
+    ck.That(CallAb(env, "get detached", t.Load(&*env.vs, 0), &None) == word.False)
+    ck.That(CallAb(env, "get byteLength", t.Load(&*env.vs, 0), &None) == word.BoxInt32(64))
 
     // 6. Halo moving nursery GC + HV1 walk verifies 32-byte InstanceArrayBuffer cells cleanly.
     env.s.nursery.Attach(env.s.c, mut *env.s.agent_cx)
@@ -175,9 +175,9 @@ BodyWasmDataStoreBacking(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut 
 
     // 7. DetachWasmArrayBuffer immediately detaches ab and all views WITHOUT freeing/decommitting DataCage pages.
     DetachWasmArrayBuffer(env, t.Load(&*env.vs, 0))
-    ck.That(CallAb(env, "get detached", t.Load(&*env.vs, 0), None[..]) == word.True)
-    ck.That(CallAb(env, "get byteLength", t.Load(&*env.vs, 0), None[..]) == word.BoxInt32(0))
-    ck.That(ThrewType(env, CallDv(env, "get byteLength", t.Load(&*env.vs, 4), None[..])))
+    ck.That(CallAb(env, "get detached", t.Load(&*env.vs, 0), &None) == word.True)
+    ck.That(CallAb(env, "get byteLength", t.Load(&*env.vs, 0), &None) == word.BoxInt32(0))
+    ck.That(ThrewType(env, CallDv(env, "get byteLength", t.Load(&*env.vs, 4), &None)))
     ck.That(runtime.TypedArrayGetElement(env, word.RefIndex(t.Load(&*env.vs, 2)), cell.InstanceInt32Array, 0.0) == word.Undefined)
 
     // Underlying data.Stores bytes remain intact and committed!
@@ -185,9 +185,9 @@ BodyWasmDataStoreBacking(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut 
     ck.That(sv.byte_len == 64 && env.s.c.DataLoad32(sv.offset) == 0x1122_3344)
     ab2 := NewDataStoreArrayBuffer(env, store_idx, 64, 64, true, true)
     t.Store(mut *env.vs, 5, ab2)
-    dv2 := NewDv(env, [t.Load(&*env.vs, 5)][..])
-    ck.That(CallDv(env, "getInt32", dv2, [word.BoxInt32(0), word.True][..]) == word.BoxInt32(0x1122_3344))
-    ck.That(CallDv(env, "getFloat64", dv2, [word.BoxInt32(8), word.True][..]) == word.Box(-12.75))
+    dv2 := NewDv(env, &[t.Load(&*env.vs, 5)])
+    ck.That(CallDv(env, "getInt32", dv2, &[word.BoxInt32(0), word.True]) == word.BoxInt32(0x1122_3344))
+    ck.That(CallDv(env, "getFloat64", dv2, &[word.BoxInt32(8), word.True]) == word.Box(-12.75))
 }
 
 BodyWasmExternalMemBacking(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.Checks) {
@@ -212,15 +212,15 @@ BodyWasmExternalMemBacking(env: mut runtime.Env, a: &Arena, sys: &System, ck: mu
     ab_idx := word.RefIndex(t.Load(&*env.vs, 0))
     ck.That(IsExternalMemBuffer(&*env, ab_idx) && HasFixedDetachKey(&*env, ab_idx) && IsWasmOwnedBuffer(&*env, ab_idx))
     ck.That(BufferExternalMemId(&*env, ab_idx) == TestExtMemId)
-    ck.That(CallAb(env, "get byteLength", t.Load(&*env.vs, 0), None[..]) == word.BoxInt32(128))
+    ck.That(CallAb(env, "get byteLength", t.Load(&*env.vs, 0), &None) == word.BoxInt32(128))
 
     // DataView & TypedArray reads delegate cleanly through WasmHooks.MemRead.
-    dv := NewDv(env, [t.Load(&*env.vs, 0)][..])
+    dv := NewDv(env, &[t.Load(&*env.vs, 0)])
     t.Store(mut *env.vs, 1, dv)
     b0 := ExtTestByte(TestExtMemCtx, TestExtMemId, 0)
     b1 := ExtTestByte(TestExtMemCtx, TestExtMemId, 1)
-    ck.That(CallDv(env, "getUint8", t.Load(&*env.vs, 1), [word.BoxInt32(0)][..]) == word.BoxInt32(i32(b0)))
-    ck.That(CallDv(env, "getUint16", t.Load(&*env.vs, 1), [word.BoxInt32(0), word.True][..]) == word.BoxInt32(i32(u16(b0) | (u16(b1) << 8))))
+    ck.That(CallDv(env, "getUint8", t.Load(&*env.vs, 1), &[word.BoxInt32(0)]) == word.BoxInt32(i32(b0)))
+    ck.That(CallDv(env, "getUint16", t.Load(&*env.vs, 1), &[word.BoxInt32(0), word.True]) == word.BoxInt32(i32(u16(b0) | (u16(b1) << 8))))
     u8_ta := MakeWasmTestTa(env, cell.InstanceUint8Array, t.Load(&*env.vs, 0), 0, 128) else {
         ck.That(false)
         return
@@ -229,19 +229,19 @@ BodyWasmExternalMemBacking(env: mut runtime.Env, a: &Arena, sys: &System, ck: mu
     ck.That(runtime.TypedArrayGetElement(env, word.RefIndex(t.Load(&*env.vs, 2)), cell.InstanceUint8Array, 5.0) == word.BoxInt32(i32(ExtTestByte(TestExtMemCtx, TestExtMemId, 5))))
 
     // Write delegates through WasmHooks.MemWrite (validated for LE 0x12345678 at offset 16).
-    ck.That(CallDv(env, "setInt32", t.Load(&*env.vs, 1), [word.BoxInt32(16), word.BoxInt32(0x1234_5678), word.True][..]) == word.Undefined)
+    ck.That(CallDv(env, "setInt32", t.Load(&*env.vs, 1), &[word.BoxInt32(16), word.BoxInt32(0x1234_5678), word.True]) == word.Undefined)
 
     // slice() copies from ExternalMem into a normal ArrayBuffer; transfer() throws TypeError.
-    sl := CallAb(env, "slice", t.Load(&*env.vs, 0), [word.BoxInt32(4), word.BoxInt32(8)][..])
+    sl := CallAb(env, "slice", t.Load(&*env.vs, 0), &[word.BoxInt32(4), word.BoxInt32(8)])
     t.Store(mut *env.vs, 3, sl)
-    sl_dv := NewDv(env, [t.Load(&*env.vs, 3)][..])
-    ck.That(CallDv(env, "getUint8", sl_dv, [word.BoxInt32(0)][..]) == word.BoxInt32(i32(ExtTestByte(TestExtMemCtx, TestExtMemId, 4))))
-    ck.That(ThrewType(env, CallAb(env, "transfer", t.Load(&*env.vs, 0), None[..])))
+    sl_dv := NewDv(env, &[t.Load(&*env.vs, 3)])
+    ck.That(CallDv(env, "getUint8", sl_dv, &[word.BoxInt32(0)]) == word.BoxInt32(i32(ExtTestByte(TestExtMemCtx, TestExtMemId, 4))))
+    ck.That(ThrewType(env, CallAb(env, "transfer", t.Load(&*env.vs, 0), &None)))
 
     // DetachWasmArrayBuffer detaches cleanly.
     DetachWasmArrayBuffer(env, t.Load(&*env.vs, 0))
-    ck.That(CallAb(env, "get detached", t.Load(&*env.vs, 0), None[..]) == word.True)
-    ck.That(CallAb(env, "get byteLength", t.Load(&*env.vs, 0), None[..]) == word.BoxInt32(0))
+    ck.That(CallAb(env, "get detached", t.Load(&*env.vs, 0), &None) == word.True)
+    ck.That(CallAb(env, "get byteLength", t.Load(&*env.vs, 0), &None) == word.BoxInt32(0))
 
     // 2 GiB+ page-scaled external Wasm memory metadata encodes and decodes exact byte lengths.
     big := NewExternalWasmArrayBuffer(env, 9, 0x8000_0000, 0xC000_0000)

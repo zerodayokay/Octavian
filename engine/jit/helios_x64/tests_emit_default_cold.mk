@@ -31,7 +31,7 @@ test "HX20 default cold CT3.2: each finalized shim return PC has exactly the tag
     for label in returns {
         pc := code.enc.LabelOffset(label).Must()
         Assert(pc > 0 && pc < code.enc.CodeLen())
-        try b.Add(a, Trunc[u32](pc), empty[..])
+        try b.Add(a, Trunc[u32](pc), &empty)
     }
     Assert(b.Count() == 3 && b.MapCount() == 1)
     words := try b.Finish(a)
@@ -47,7 +47,7 @@ test "HX20 default cold CT3.2: each finalized shim return PC has exactly the tag
         pc := r.at + 4
         bytes := code.enc.Bytes()
         Assert(bytes[int(pc) - 6] == 0xFF && bytes[int(pc) - 5] == 0x15)
-        Assert(IselTHas(&t, pc, [i64(layout.HeliosClosure)][..], [true][..]))
+        Assert(IselTHas(&t, pc, &[i64(layout.HeliosClosure)], &[true]))
         Assert(t.Lookup(pc - 1).IsNone() && t.Lookup(pc + 1).IsNone())
         calls += 1
     }

@@ -2,6 +2,38 @@
 
 All notable user-facing changes to Octavian are documented here.
 
+## 0.5.0
+
+Octavian 0.5 brings the optimizing JIT to Linux x86-64 and gives embedders a shorter path from incoming bytes to running JavaScript. Compile a module once, restore an initialized application for each worker, and write a response directly into the host’s buffer.
+
+### Start from a running application
+
+- Capture an initialized application with `CaptureAppSnapshot`. Restore it with host hooks, or start agents from the same snapshot. Restored agents get their own live state.
+- Cache compiled modules as `LUMA` bytecode. `VerifyLuma` checks the envelope before use. `LoadLumaModuleWithId` lets a host assign IDs ahead of time for circular imports.
+- Use `Cluster.EnterWithHooksAndTimeout` to install host callbacks and set an execution deadline in the same call.
+
+### Run hot code on Linux and Windows
+
+Glint and Helios now support the Linux x86-64 System V calling convention, including on-stack replacement, regular expression code and unwind metadata. Runtimes can share the engine’s code installer. New fast paths cover eligible host calls, integer-to-string conversion, native object access and small WebAssembly calls.
+
+### Move less data across the host boundary
+
+- `Inside.ParseJsonUtf8` accepts a byte slice. `Inside.StringifyJsonUtf8To` appends to a caller-owned buffer and preserves getters, `toJSON` and JavaScript exceptions.
+- Host-backed ArrayBuffers support read and write callbacks. Cleanup detaches surviving buffers before reusing external slots. Fresh buffers are zeroed in chunks.
+- `Inside.IdleCommittedBytes` reports reclaimable memory. `Inside.TrimIdle` gives free pages back to the operating system between requests.
+
+### Stop workers reliably
+
+A worker can receive a termination request while it is running JavaScript. Both `Poll` and `PollShared` now see that request even if the JavaScript engine handled the interrupt first. This fixes a race that could leave `Agent.Wait` blocked.
+
+### Debug and build
+
+Inspect paused frames, evaluate expressions against captured locals and step into optimized calls. TypeScript tooling gains cross-module type summaries and support for lowering eligible static JSX into shared templates.
+
+**Upgrading** — Use [Mk 0.10.0](https://github.com/zerodayokay/Mk-Lang/releases/tag/v0.10.0) for source builds. If you construct `Options` explicitly, set `cluster_inbox_slots: 0` to keep the default, or start from `Options.Default()`. Rebuild bytecode and snapshots with the new engine. Earlier benchmark tables still identify the versions they measured.
+
+[Embedding guide](https://github.com/zerodayokay/Octavian/blob/v0.5.0/doc/embedding-mk.md) · [All changes since 0.4.0](https://github.com/zerodayokay/Octavian/compare/v0.4.0...v0.5.0)
+
 ## 0.4.0
 
 ### High-performance WebAssembly Core 2.0 + SIMD128 runtime (100% Mk, 0 C, +0 `unsafe`)

@@ -123,7 +123,7 @@ export Inside.NewWindowProxyValue(mut self, target_window: word.Value): EvalErro
     if !word.IsObject(target_window) {
         return none
     }
-    t := runtime.ReserveTopWith(mut self.env, [target_window][..]) else { fail OutOfMemory }
+    t := runtime.ReserveTopWith(mut self.env, &[target_window]) else { fail OutOfMemory }
     defer runtime.Release(mut self.env, t)
     key := exotic.WindowProxyShapeKey(
         realm.EncodeIntrinsicProto(realm.IntrinsicId.ObjectProto),
@@ -135,7 +135,7 @@ export Inside.NewWindowProxyValue(mut self, target_window: word.Value): EvalErro
     var h := runtime.HeapOf(mut *self.env.s)
     wp_idx := exotic.WindowProxyAlloc(mut h, sid, &rec) else { fail OutOfMemory }
     wp_val := word.EncodeObjectUnchecked(wp_idx)
-    t_wp := runtime.ReserveTopWith(mut self.env, [wp_val][..]) else { fail OutOfMemory }
+    t_wp := runtime.ReserveTopWith(mut self.env, &[wp_val]) else { fail OutOfMemory }
     defer runtime.Release(mut self.env, t_wp)
     var h2 := runtime.HeapOf(mut *self.env.s)
     exotic.WindowProxySwapTarget(mut h2, self.env.ss, word.RefIndex(t_wp.Load(&*self.env.vs, 0)), t.Load(&*self.env.vs, 0)) else {
@@ -149,7 +149,7 @@ export Inside.SwapWindowProxyTarget(mut self, proxy: word.Value, new_window: wor
     if !word.IsObject(proxy) || !word.IsObject(new_window) {
         return false
     }
-    t := runtime.ReserveTopWith(mut self.env, [proxy, new_window][..]) else { return false }
+    t := runtime.ReserveTopWith(mut self.env, &[proxy, new_window]) else { return false }
     defer runtime.Release(mut self.env, t)
     var h := runtime.HeapOf(mut *self.env.s)
     exotic.WindowProxySwapTarget(mut h, self.env.ss, word.RefIndex(t.Load(&*self.env.vs, 0)), t.Load(&*self.env.vs, 1)) else {
@@ -161,14 +161,14 @@ export Inside.SwapWindowProxyTarget(mut self, proxy: word.Value, new_window: wor
 /// Returns `true` when the agent's JS execution context stack has no live JS frames.
 export Inside.VmStackEmpty(&self): bool {
     var frames: [1]runtime.FramePc = [runtime.FramePc(fn_index: 0, pc: runtime.NoPc)]
-    return runtime.WalkStack(&self.env, mut frames[..]) == 0
+    return runtime.WalkStack(&self.env, mut frames) == 0
 }
 
 /// Walks VM frames innermost-first stopping at the FIRST ECMAScript (non-native) frame.
 /// Cost is strictly O(host, builtin frames above the innermost script frame), never O(total stack depth)!
 export Inside.WalkToIncumbentScript(&self): (found: bool, visited: u32, fn_index: u32, pc: u32) {
     var frames: [64]runtime.FramePc = [runtime.FramePc(fn_index: 0, pc: runtime.NoPc); 64]
-    n := runtime.WalkStack(&self.env, mut frames[..])
+    n := runtime.WalkStack(&self.env, mut frames)
     var visited: u32 = 0
     for i in 0..n {
         visited = visited +% 1
@@ -185,7 +185,7 @@ export Inside.PinWeakRefForCapi(mut self, target: word.Value): ?u64 {
     if !word.IsObject(target) {
         return none
     }
-    t := runtime.ReserveTopWith(mut self.env, [target, word.Undefined][..]) else { return none }
+    t := runtime.ReserveTopWith(mut self.env, &[target, word.Undefined]) else { return none }
     defer runtime.Release(mut self.env, t)
     if !AllocTrackingWeakRef(mut self.env, &t, 0, 1) {
         return none
@@ -235,7 +235,7 @@ export Inside.NewHtmlDdaObject(mut self): EvalError!word.Value {
     sid := self.env.ss.GetOrCreateRootShape(self.env.agent, key) else { fail OutOfMemory }
     rec := self.env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *self.env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else { fail OutOfMemory }
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else { fail OutOfMemory }
     return word.EncodeObjectUnchecked(o.idx)
 }
 
@@ -432,7 +432,7 @@ export Inside.NewCapiHostFunction(
     dyn_id := self.env.jobs.RegisterDynamicNative(cb) else { fail OutOfMemory }
     atom := Atom(mut self.env, name) else { fail OutOfMemory }
     var caps: [1]word.Value = [word.BoxInt32(Cast[i32](dyn_id))]
-    f := NewCapturedHostFunction(mut self.env, NativeDynamicHost, atom, arity, constructor, caps[..]) else {
+    f := NewCapturedHostFunction(mut self.env, NativeDynamicHost, atom, arity, constructor, &caps) else {
         fail OutOfMemory
     }
     return (val: f, dyn_id: dyn_id)
@@ -586,7 +586,7 @@ export Inside.AllocNativeInstanceWithWeakPin(
     } else {
         self.AllocNativeInstance(class_id, ext_handle) else { fail OutOfMemory }
     }
-    t := runtime.ReserveTopWith(mut self.env, [raw_obj, word.Undefined][..]) else { fail OutOfMemory }
+    t := runtime.ReserveTopWith(mut self.env, &[raw_obj, word.Undefined]) else { fail OutOfMemory }
     defer runtime.Release(mut self.env, t)
     var wpin: u64 = 0
     if AllocTrackingWeakRef(mut self.env, &t, 0, 1) {
@@ -687,7 +687,7 @@ export Inside.GetNativeMemberBagSlot(mut self, inst_obj: word.Value, bag_slot: u
 /// Writes `val` into C `oct_member` index `elem_idx` inside the native instance's GC-traced hidden null-prototype
 /// bag object. Moving-GC CS38 safe, zero strong root leak, zero cycle immortality.
 export Inside.SetNativeMemberBagSlot(mut self, inst_obj: word.Value, bag_slot: u32, elem_idx: u32, val: word.Value): bool {
-    t := runtime.ReserveTopWith(mut self.env, [inst_obj, val, word.Undefined][..]) else { return false }
+    t := runtime.ReserveTopWith(mut self.env, &[inst_obj, val, word.Undefined]) else { return false }
     defer runtime.Release(mut self.env, t)
     bag := self.NativeGetSlot(t.Load(&*self.env.vs, 0), bag_slot) else { return false }
     if !word.IsObject(bag) {

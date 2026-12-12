@@ -44,7 +44,7 @@ export ApplyNative(env: mut runtime.Env, fp: u64): word.Value {
         return word.Exc
     }
     if n == 0 {
-        return CallWith(env, fp, object.NoValues[..])
+        return CallWith(env, fp, &object.NoValues)
     }
     if Cast[u64](n) > runtime.MaxTemps {
         return ApplyStored(env, fp, n)
@@ -101,7 +101,7 @@ ApplyStored(env: mut runtime.Env, fp: u64, n: int): word.Value {
 
 /// ApplyStored's steps over its one temporary `t`, the store.
 ApplyStoredIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps, n: int): word.Value {
-    store := object.CreateArrayFromList(env, object.NoValues[..])
+    store := object.CreateArrayFromList(env, &object.NoValues)
     if word.IsSentinel(store) {
         return store
     }

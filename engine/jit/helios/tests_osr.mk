@@ -35,17 +35,17 @@ impl BuildLowering for OsrHook {
                 return helios_ir.NoNode
             }
             ops.Op.Lt {
-                x := try g.Add(blk, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, [try b.Reg(int(ins.operands[1].val))][..])
-                y := try g.Add(blk, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, [try b.Reg(int(ins.operands[2].val))][..])
-                c := try g.Add(blk, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, [x, y][..])
-                try b.SetReg(int(ins.operands[0].val), try g.Add(blk, helios_ir.Op.BoxBit, helios_ir.Rep.Tagged, [c][..]))
+                x := try g.Add(blk, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, &[try b.Reg(int(ins.operands[1].val))])
+                y := try g.Add(blk, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, &[try b.Reg(int(ins.operands[2].val))])
+                c := try g.Add(blk, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, &[x, y])
+                try b.SetReg(int(ins.operands[0].val), try g.Add(blk, helios_ir.Op.BoxBit, helios_ir.Rep.Tagged, &[c]))
                 return helios_ir.NoNode
             }
             ops.Op.AddImm {
-                x := try g.Add(blk, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, [try b.Reg(int(ins.operands[1].val))][..])
+                x := try g.Add(blk, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, &[try b.Reg(int(ins.operands[1].val))])
                 k := try g.AddImm(blk, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, u64(Trunc[u32](ins.operands[2].val)), helios_ir.NoInputs)
-                s := try g.Add(blk, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, [x, k][..])
-                try b.SetReg(int(ins.operands[0].val), try g.Add(blk, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [s][..]))
+                s := try g.Add(blk, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, &[x, k])
+                try b.SetReg(int(ins.operands[0].val), try g.Add(blk, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[s]))
                 return helios_ir.NoNode
             }
             _ {
@@ -105,7 +105,7 @@ OsrModelValidation(g: mut helios_ir.Graph, call: helios_ir.NodeId, state: u8): l
     }
     val := try g.InsertBefore(reload, helios_ir.Op.ConstTagged, helios_ir.Rep.Tagged, helios_ir.NoInputs)
     try g.SetImm(val, u64(state))
-    st := try g.InsertBefore(reload, helios_ir.Op.StoreGlobal, helios_ir.Rep.None, [val][..])
+    st := try g.InsertBefore(reload, helios_ir.Op.StoreGlobal, helios_ir.Rep.None, &[val])
     try g.SetImm(st, OsrDepCell)
     try g.SetLocs(st, helios_ir.LocSet.Globals())
 }
@@ -113,7 +113,7 @@ OsrModelValidation(g: mut helios_ir.Graph, call: helios_ir.NodeId, state: u8): l
 // Runs OSR graph `g` over `m`.
 OsrRun(a: &Arena, g: &helios_ir.Graph, m: mut Model): layout.CompileError!Outcome from a {
     inputs: [1]u64 = [OsrFp]
-    return try Run(a, g, inputs[..], m)
+    return try Run(a, g, &inputs, m)
 }
 
 // The immediates of block `b`'s nodes of op `op`, in list order, into `out`.
@@ -249,7 +249,7 @@ test "L5-15 OSR entry: guards at L exit with L's state; a ledger-held kind and a
     profs := try BldProfiles(&arena, 3, true)
     guards: [1]OsrGuard = [OsrInt32Guard(2, 300)]
     var g := helios_ir.Graph.New(&arena)
-    p := try OsrBuild(&arena, &rec, profs[..], guards[..], BuildNoCell, mut g, DefaultStepBudget)
+    p := try OsrBuild(&arena, &rec, profs[..], &guards, BuildNoCell, mut g, DefaultStepBudget)
     e := p.EntryBlock()
     chk := BldFirst(&g, helios_ir.Op.CheckTag)
     Assert(chk != helios_ir.NoNode && g.NodeAt(chk).block == e)
@@ -276,11 +276,11 @@ test "L5-15 OSR entry: guards at L exit with L's state; a ledger-held kind and a
     var held := try BldProfiles(&arena, 3, true)
     held[0].ledger = BuildLedgerBit(helios_ir.CheckKind.Int32)
     var g2 := helios_ir.Graph.New(&arena)
-    _ = try OsrBuild(&arena, &rec, held[..], guards[..], BuildNoCell, mut g2, DefaultStepBudget)
+    _ = try OsrBuild(&arena, &rec, held[..], &guards, BuildNoCell, mut g2, DefaultStepBudget)
     Assert(BldCount(&g2, helios_ir.Op.CheckTag) == 0)
     // A held cell proves it: no guard, the cell recorded in `deps`.
     var g3 := helios_ir.Graph.New(&arena)
-    p3 := try OsrBuild(&arena, &rec, profs[..], guards[..], 300, mut g3, DefaultStepBudget)
+    p3 := try OsrBuild(&arena, &rec, profs[..], &guards, 300, mut g3, DefaultStepBudget)
     Assert(BldCount(&g3, helios_ir.Op.CheckTag) == 0 && p3.Builder().Deps().Len() == 1 && p3.Builder().Deps()[0].cell == 300)
 }
 
@@ -300,7 +300,7 @@ test "L5-15 OSR graph runs to the normal graph's Outcome from a model frame (17 
     for n in bounds {
         var mn := try OsrModel(&arena, protector.DepValid, n, HtW(0), HtObj(9))
         ins := HtInputs(n, word.Undefined)
-        on := try Run(&arena, &normal, ins[..], mut mn)
+        on := try Run(&arena, &normal, &ins, mut mn)
         // OSR at the first arrival at L (i = 0), with junk in the dead registers.
         var mo := try OsrModel(&arena, protector.DepValid, n, HtW(0), HtObj(9))
         oo := try OsrRun(&arena, &g, mut mo)
@@ -309,7 +309,7 @@ test "L5-15 OSR graph runs to the normal graph's Outcome from a model frame (17 
     // OSR mid-loop (i = 3 of a bound of 7) ends as the normal run does.
     var mn := try OsrModel(&arena, protector.DepValid, HtW(7), HtW(0), HtObj(9))
     ins := HtInputs(HtW(7), word.Undefined)
-    on := try Run(&arena, &normal, ins[..], mut mn)
+    on := try Run(&arena, &normal, &ins, mut mn)
     var mo := try OsrModel(&arena, protector.DepValid, HtW(7), HtW(3), HtObj(9))
     oo := try OsrRun(&arena, &g, mut mo)
     Assert(on.kind == OutcomeKind.Returned && on.Same(&oo))
@@ -325,15 +325,15 @@ test "L5-15 OSR build: stepped with budget 1 equals unstepped (12 8.3)" (sys: &S
     guards: [1]OsrGuard = [OsrInt32Guard(2, BuildNoCell)]
     var g1 := helios_ir.Graph.New(&arena)
     var g2 := helios_ir.Graph.New(&arena)
-    _ = try OsrBuild(&arena, &rec, profs[..], guards[..], BuildNoCell, mut g1, 1)
-    _ = try OsrBuild(&arena, &rec, profs[..], guards[..], BuildNoCell, mut g2, DefaultStepBudget)
+    _ = try OsrBuild(&arena, &rec, profs[..], &guards, BuildNoCell, mut g1, 1)
+    _ = try OsrBuild(&arena, &rec, profs[..], &guards, BuildNoCell, mut g2, DefaultStepBudget)
     t1 := try PrintGraph(&arena, &g1)
     t2 := try PrintGraph(&arena, &g2)
     Assert(t1 == t2)
     // A guard on a register dead at L, and an offset that is no loop header, fail cleanly without panicking.
     bad: [1]OsrGuard = [OsrInt32Guard(3, BuildNoCell)]
     var g3 := helios_ir.Graph.New(&arena)
-    Assert(OsrRefused(&arena, &rec, profs[..], bad[..], OsrHeader, mut g3))
+    Assert(OsrRefused(&arena, &rec, profs[..], &bad, OsrHeader, mut g3))
     var g4 := helios_ir.Graph.New(&arena)
     Assert(OsrRefused(&arena, &rec, profs[..], OsrNoGuards, 0, mut g4))
     // A guard op that is no check of one tagged value: a call, a two-operand check, a value-producing check, a check
@@ -343,7 +343,7 @@ test "L5-15 OSR build: stepped with budget 1 equals unstepped (12 8.3)" (sys: &S
         var one: [1]OsrGuard = [OsrInt32Guard(2, BuildNoCell)]
         one[0].op = op
         var gx := helios_ir.Graph.New(&arena)
-        Assert(OsrRefused(&arena, &rec, profs[..], one[..], OsrHeader, mut gx))
+        Assert(OsrRefused(&arena, &rec, profs[..], &one, OsrHeader, mut gx))
     }
 }
 

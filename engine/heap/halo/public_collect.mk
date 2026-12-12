@@ -288,6 +288,10 @@ PublicGC.PreparePublicBlockStates(&self, bt: &trusted.BlockTable) {
     blocks := bt.CommittedLen()
     var b: u32 = 0
     for b < blocks {
+        b = bt.NextPlacedBlock(b, blocks)
+        if b >= blocks {
+            break
+        }
         sf := bt.LoadStateFlags(b)
         if sf.state == trusted.BlockStatePublic {
             _ = bt.ClearMarkBitmap(b)
@@ -307,6 +311,10 @@ PublicGC.SeedPinnedAtomsAndSymbols(&self, c: &cage.Cage, bt: &trusted.BlockTable
     blocks := bt.CommittedLen()
     var b: u32 = 0
     for b < blocks {
+        b = bt.NextPlacedBlock(b, blocks)
+        if b >= blocks {
+            break
+        }
         sf := bt.LoadStateFlags(b)
         if sf.state == trusted.BlockStatePublic && (sf.flags & trusted.BlockFlagLarge) == 0 {
             base := b *% trusted.GranulesPerBlock
@@ -515,6 +523,10 @@ export PublicGC.RescanPublicBlocks(&self, c: &cage.Cage, bt: &trusted.BlockTable
         blocks := bt.CommittedLen()
         var b: u32 = 0
         for b < blocks {
+            b = bt.NextPlacedBlock(b, blocks)
+            if b >= blocks {
+                break
+            }
             sf := bt.LoadStateFlags(b)
             if (sf.flags & trusted.BlockFlagRescan) != 0 && (sf.state == trusted.BlockStatePublic || sf.state == trusted.BlockStateMixed) {
                 _ = bt.FetchAndFlags(b, 0xFF ^ trusted.BlockFlagRescan)
@@ -560,6 +572,10 @@ export PublicGC.HasPublicRescan(&self, bt: &trusted.BlockTable): bool {
     blocks := bt.CommittedLen()
     var b: u32 = 0
     for b < blocks {
+        b = bt.NextPlacedBlock(b, blocks)
+        if b >= blocks {
+            break
+        }
         sf := bt.LoadStateFlags(b)
         if (sf.flags & trusted.BlockFlagRescan) != 0 && (sf.state == trusted.BlockStatePublic || sf.state == trusted.BlockStateMixed) {
             return true
@@ -612,6 +628,10 @@ NextClearedMixedPublicCell(
         it.b = it.b +% 1
         it.w = 0
         for it.b < it.blocks {
+            it.b = bt.NextPlacedBlock(it.b, it.blocks)
+            if it.b >= it.blocks {
+                break
+            }
             sf := bt.LoadStateFlags(it.b)
             if sf.state == trusted.BlockStateMixed && bt.GetDesc(it.b).owner == owner {
                 it.base = it.b *% trusted.GranulesPerBlock
@@ -628,6 +648,10 @@ StartMixedSweepIter(bt: &trusted.BlockTable, pub_starts: &PublicStarts, owner: u
     blocks := bt.CommittedLen()
     var b: u32 = 0
     for b < blocks {
+        b = bt.NextPlacedBlock(b, blocks)
+        if b >= blocks {
+            break
+        }
         sf := bt.LoadStateFlags(b)
         if sf.state == trusted.BlockStateMixed && bt.GetDesc(b).owner == owner {
             return MixedSweepIter(
@@ -811,6 +835,10 @@ export PublicGC.SweepPublicSpace(
     blocks := bt.CommittedLen()
     var b: u32 = 0
     for b < blocks {
+        b = bt.NextPlacedBlock(b, blocks)
+        if b >= blocks {
+            break
+        }
         sf := bt.LoadStateFlags(b)
         if sf.state != trusted.BlockStatePublic || (sf.flags & trusted.BlockFlagLarge) != 0 || self.pub_pool.IsOpenBlock(b) {
             b = b +% 1
@@ -877,7 +905,7 @@ export PublicGC.SweepPublicSpace(
             }
             w = w +% 1
         }
-        ls := SweepLineMap(marks[..], epoch)
+        ls := SweepLineMap(&marks, epoch)
         cls := ls.Class()
         if !keep_block && cls == BlockSweep.Free && bt.GetDesc(b).pinned_count == 0 {
             if chunks.ReleaseBlock(c, tbl, mut *bt, b, false, none) {

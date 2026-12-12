@@ -38,19 +38,19 @@ InlEmitTryCaller(cb: mut lumen.CodeBuilder): lumen.LumenError!void {
     h := try cb.NewLabel()
     try cb.AddHandler(t0, t1, h, lumen.HandlerKind.Catch)
     try cb.BindLabel(t0)
-    _ = try cb.Emit(ops.Op.CallUndefThis, [lumen.OpReg(3), lumen.OpReg(1), lumen.OpRegRun(2, 1), lumen.OpSlot(s)][..])
+    _ = try cb.Emit(ops.Op.CallUndefThis, &[lumen.OpReg(3), lumen.OpReg(1), lumen.OpRegRun(2, 1), lumen.OpSlot(s)])
     try cb.BindLabel(t1)
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(3)][..])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(3)])
     try cb.BindLabel(h)
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(2)][..])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(2)])
 }
 
 /// The callee, A = 1, R = 1: `AddImm r2, r1, 1, f0; Return r2` (a guard and a may-throw call under the hook).
 InlEmitCallee(cb: mut lumen.CodeBuilder): lumen.LumenError!void {
     cb.SetRegisters(1, 1)
     s := try cb.AllocSlot(sem.SlotKind.Arith)
-    _ = try cb.Emit(ops.Op.AddImm, [lumen.OpReg(2), lumen.OpReg(1), lumen.OpImm(1), lumen.OpSlot(s)][..])
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(2)][..])
+    _ = try cb.Emit(ops.Op.AddImm, &[lumen.OpReg(2), lumen.OpReg(1), lumen.OpImm(1), lumen.OpSlot(s)])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(2)])
 }
 
 // Builds the caller with its call site's targets inlined into `g`, under `limits`.

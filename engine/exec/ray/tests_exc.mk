@@ -48,8 +48,8 @@ SelfCatch(a: &Arena): lumen.LumenError!lumen.CodeBuilder from a {
     var cb := Fn(a, 3)
     t := try NewTry(mut cb)
     try cb.BindLabel(t.start)
-    _ = try cb.Emit(ops.Op.LdInt, [lumen.OpReg(1), lumen.OpImm(Thrown)][..])
-    _ = try cb.Emit(ops.Op.Throw, [lumen.OpReg(1)][..])
+    _ = try cb.Emit(ops.Op.LdInt, &[lumen.OpReg(1), lumen.OpImm(Thrown)])
+    _ = try cb.Emit(ops.Op.Throw, &[lumen.OpReg(1)])
     try cb.BindLabel(t.end)
     try EmitHandler(mut cb, t.handler)
     try cb.AddHandler(t.start, t.end, t.handler, lumen.HandlerKind.Catch)
@@ -70,14 +70,14 @@ NewTry(cb: mut lumen.CodeBuilder): lumen.LumenError!TryLabels {
 // Call r1 at offset 0, the call instruction a callee's cell 2 names.
 EmitCall(cb: mut lumen.CodeBuilder): lumen.LumenError!void {
     slot := try cb.AllocSlot(sem.SlotKind.Call)
-    _ = try cb.Emit(ops.Op.Call, [lumen.OpReg(1), lumen.OpReg(2), lumen.OpReg(0), lumen.OpRegRun(3, 0), lumen.OpSlot(slot)][..])
+    _ = try cb.Emit(ops.Op.Call, &[lumen.OpReg(1), lumen.OpReg(2), lumen.OpReg(0), lumen.OpRegRun(3, 0), lumen.OpSlot(slot)])
 }
 
 // A handler: GetPending r2, r3; Return r3.
 EmitHandler(cb: mut lumen.CodeBuilder, at: lumen.LabelId): lumen.LumenError!void {
     try cb.BindLabel(at)
-    _ = try cb.Emit(ops.Op.GetPending, [lumen.OpReg(2), lumen.OpReg(3)][..])
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(3)][..])
+    _ = try cb.Emit(ops.Op.GetPending, &[lumen.OpReg(2), lumen.OpReg(3)])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(3)])
 }
 
 // A caller whose Call at 0 lies inside one `try` of `kind` when `covered`, else before it:
@@ -92,9 +92,9 @@ OneTry(a: &Arena, kind: lumen.HandlerKind, covered: bool): lumen.LumenError!lume
     if !covered {
         try cb.BindLabel(t.start)
     }
-    _ = try cb.Emit(ops.Op.LdInt, [lumen.OpReg(1), lumen.OpImm(1)][..])
+    _ = try cb.Emit(ops.Op.LdInt, &[lumen.OpReg(1), lumen.OpImm(1)])
     try cb.BindLabel(t.end)
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(1)][..])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(1)])
     try EmitHandler(mut cb, t.handler)
     try cb.AddHandler(t.start, t.end, t.handler, kind)
     return cb
@@ -111,9 +111,9 @@ Nested(a: &Arena): lumen.LumenError!lumen.CodeBuilder from a {
     try cb.BindLabel(inner.start)
     try EmitCall(mut cb)
     try cb.BindLabel(inner.end)
-    _ = try cb.Emit(ops.Op.LdInt, [lumen.OpReg(1), lumen.OpImm(1)][..])
+    _ = try cb.Emit(ops.Op.LdInt, &[lumen.OpReg(1), lumen.OpImm(1)])
     try cb.BindLabel(outer.end)
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(1)][..])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(1)])
     try EmitHandler(mut cb, inner.handler)
     try EmitHandler(mut cb, outer.handler)
     try cb.AddHandler(inner.start, inner.end, inner.handler, lumen.HandlerKind.Catch)
@@ -155,17 +155,17 @@ test "Ray's table walk: EXC resumes the innermost catch or finally around the ca
 
     // The thrower: LdInt r1, 7; Throw r1. The terminated function: LdNull r1; Return r1 (ExcProbe ends it with TERM).
     var th := Fn(&a, 1)
-    _ = th.Emit(ops.Op.LdInt, [lumen.OpReg(1), lumen.OpImm(Thrown)][..]).Must()
-    _ = th.Emit(ops.Op.Throw, [lumen.OpReg(1)][..]).Must()
+    _ = th.Emit(ops.Op.LdInt, &[lumen.OpReg(1), lumen.OpImm(Thrown)]).Must()
+    _ = th.Emit(ops.Op.Throw, &[lumen.OpReg(1)]).Must()
     thrower := Publish(mut ct, &cap, &cta, &a, mut th).Must()
     var tm := Fn(&a, 1)
-    _ = tm.Emit(ops.Op.LdNull, [lumen.OpReg(1)][..]).Must()
-    _ = tm.Emit(ops.Op.Return, [lumen.OpReg(1)][..]).Must()
+    _ = tm.Emit(ops.Op.LdNull, &[lumen.OpReg(1)]).Must()
+    _ = tm.Emit(ops.Op.Return, &[lumen.OpReg(1)]).Must()
     terminated := Publish(mut ct, &cap, &cta, &a, mut tm).Must()
     // A caller with no `try`: Call; Return r1.
     var pl := Fn(&a, 3)
     EmitCall(mut pl).Must()
-    _ = pl.Emit(ops.Op.Return, [lumen.OpReg(1)][..]).Must()
+    _ = pl.Emit(ops.Op.Return, &[lumen.OpReg(1)]).Must()
     plain := Publish(mut ct, &cap, &cta, &a, mut pl).Must()
     var ca := OneTry(&a, lumen.HandlerKind.Catch, true).Must()
     catcher := Publish(mut ct, &cap, &cta, &a, mut ca).Must()
@@ -177,14 +177,14 @@ test "Ray's table walk: EXC resumes the innermost catch or finally around the ca
     nested := Publish(mut ct, &cap, &cta, &a, mut ne).Must()
     // A function with no verified code, which only a corrupt frame names: returning into it is an internal error.
     var uv := Fn(&a, 1)
-    _ = uv.Emit(ops.Op.LdInt, [lumen.OpReg(1), lumen.OpImm(1)][..]).Must()
-    _ = uv.Emit(ops.Op.Return, [lumen.OpReg(1)][..]).Must()
+    _ = uv.Emit(ops.Op.LdInt, &[lumen.OpReg(1), lumen.OpImm(1)]).Must()
+    _ = uv.Emit(ops.Op.Return, &[lumen.OpReg(1)]).Must()
     uv_rec := uv.Build().Must()
     unverified := lumen.MakeFunction(mut ct, &cta, &a, &uv_rec).Must()
     // A callee that returns: LdInt r1, 42; Return r1.
     var rv := Fn(&a, 1)
-    _ = rv.Emit(ops.Op.LdInt, [lumen.OpReg(1), lumen.OpImm(42)][..]).Must()
-    _ = rv.Emit(ops.Op.Return, [lumen.OpReg(1)][..]).Must()
+    _ = rv.Emit(ops.Op.LdInt, &[lumen.OpReg(1), lumen.OpImm(42)]).Must()
+    _ = rv.Emit(ops.Op.Return, &[lumen.OpReg(1)]).Must()
     returner := Publish(mut ct, &cap, &cta, &a, mut rv).Must()
     var sc := SelfCatch(&a).Must()
     self_catch := Publish(mut ct, &cap, &cta, &a, mut sc).Must()

@@ -64,17 +64,32 @@ SplitMix(x: u64): u64 {
     return z ^ (z >> 31)
 }
 
-/// One agent's inside world ('s inside face): what a host function, the shell's run mode and the test262
+/// One agent's inside world (06 section 1's inside face): what a host function, the shell's run mode and the test262
 /// worker reach scripts through. Only the task that entered the agent holds it.
 /// The environment owns the agent's VM stack, the cluster's code table and Ray's entry (runtime.Env); `code` is what
-/// a compile needs beside the table.
-export view struct Inside {
+/// a compile needs beside the table. Linear so `Inside.Close` releases every adopted external buffer on teardown.
+export linear view struct Inside {
     env: runtime.Env
     code: runtime.ScriptCode
     a: &Arena
     hv: VerifyView
     classes: NativeClassRegistry
     ext_buffers: ExternalBufferTable
+    replay_hooks: ?runtime.ReplayHooks
+    cluster_replay_hooks: ?runtime.ClusterReplayHooks
+}
+
+/// Consumes `Inside`, unpinning any deferred replay Promise roots (`[B-5]`) and finalizing/freeing all remaining
+/// adopted external `ArrayBuffer` backing stores.
+Inside.Close(self) {
+    Inside(env: e, code: _, a: _, hv: _, classes: _, ext_buffers: eb, replay_hooks: _, cluster_replay_hooks: _) := self
+    var e_v := e
+    for e_v.jobs.DeferredPromiseCount() > 0 {
+        removed := e_v.jobs.RemoveDeferredPromise(0)
+        _ = runtime.UnpinJobRootGen(mut e_v, removed.fn_pin)
+        _ = runtime.UnpinJobRootGen(mut e_v, removed.val_pin)
+    }
+    eb.Close(mut *e_v.jobs)
 }
 
 // What HV1-lite reads besides the agent's heap (HV1): the cage, the instance-type table and S1's side table.
@@ -163,9 +178,130 @@ export Inside.PrototypePinnedBlocks(&self): u32 {
 }
 
 /// True when the agent's heap failed a check: the checking bins' verifier after a collection, or a collection that
-/// found the heap broken (the agent's integrity flag, HV1, BR2 (d)).
+/// found the heap broken (the agent's integrity flag, 02 HV1, BR2 (d)), or hard Halo `memory_limit` OOM.
 export Inside.HeapLost(&self): bool {
     return (self.env.s.agent_cx.flags & cx.FlagIntegrity) != 0
+}
+
+/// Arms a hard coupled private Halo + Data-Cage/Wasm byte limit (`0` = unlimited,, `[B-6]`).
+export Inside.SetHaloMemoryLimit(mut self, limit_bytes: u64) {
+    self.env.s.chunks.SetMemoryLimit(limit_bytes, self.env.s.large.LivePageBytes())
+    self.env.s.chunks.SetExternalReservedBytes(self.env.realm.SabReserved())
+    self.env.realm.SetSabBudgetLimit(if limit_bytes > 0 { some(limit_bytes) } else { none })
+}
+
+/// Returns total combined budgeted bytes (`HaloCommittedSinceBaseline + ExternalReserved`; `[B-6]`).
+export Inside.TotalBudgetedBytes(&self): u64 {
+    return self.env.s.chunks.TotalBudgetedBytes()
+}
+
+/// Returns the active hard private Halo byte limit (`0` = unlimited).
+export Inside.HaloMemoryLimit(&self): u64 {
+    return self.env.s.chunks.MemoryLimit()
+}
+
+/// Returns private Halo bytes committed since `SetHaloMemoryLimit` was armed.
+export Inside.HaloCommittedBytes(&self): u64 {
+    return self.env.s.chunks.CommittedSinceBaseline()
+}
+
+/// True iff this agent hit its hard Halo `memory_limit`.
+export Inside.HaloOomTriggered(&self): bool {
+    return self.env.s.chunks.OomTriggered()
+}
+
+/// Returns this agent's current nursery block capacity (32 KiB blocks).
+export Inside.NurseryCapacityBlocks(&self): u32 {
+    return self.env.s.nursery.CapacityBlocks()
+}
+
+/// Reports whether this agent's nursery capacity is fixed rather than adaptive.
+export Inside.NurseryFixed(&self): bool {
+    return self.env.s.nursery.IsFixed()
+}
+
+/// Freezes core primordial prototypes, constructors, and global namespaces in O(1) per object.
+export Inside.FreezeIntrinsics(mut self): bool {
+    return runtime.FreezeIntrinsics(mut self.env)
+}
+
+/// Returns this agent's active RegExp step limit (`0` = unlimited).
+export Inside.RegexStepLimit(&self): u64 {
+    return self.env.jobs.RegexStepLimit()
+}
+
+/// Updates this agent's active RegExp step limit (`0` = unlimited).
+export Inside.SetRegexStepLimit(mut self, limit: u64) {
+    self.env.jobs.SetRegexStepLimit(limit)
+}
+
+/// Returns cumulative cache hits on this agent's per-agent `regex.ProgramCache`.
+export Inside.RegexCacheHits(&self): u64 {
+    return self.env.jobs.RegexCacheHits()
+}
+
+/// Returns cumulative cache misses on this agent's per-agent `regex.ProgramCache`.
+export Inside.RegexCacheMisses(&self): u64 {
+    return self.env.jobs.RegexCacheMisses()
+}
+
+/// Returns cumulative LRU/byte-budget evictions on this agent's `regex.ProgramCache` (`[B-3]`).
+export Inside.RegexCacheEvictions(&self): u64 {
+    return self.env.jobs.RegexCacheEvictions()
+}
+
+/// Returns current resident bytes held by this agent's `regex.ProgramCache` (`[B-3]`).
+export Inside.RegexCacheResidentBytes(&self): u64 {
+    return self.env.jobs.RegexCacheResidentBytes()
+}
+
+/// Installs or clears per-agent deterministic replay hooks (`dyn.SharedRef`-backed host state).
+/// When clearing all replay hooks, aborts and unpins any still-deferred `PromiseHandle` settlements (`[B-5]`).
+export Inside.SetReplayHooks(mut self, hooks: ?runtime.ReplayHooks into self) {
+    self.replay_hooks = hooks
+    if !self.HasReplayHooks() && self.env.jobs.DeferredPromiseCount() > 0 {
+        _ = self.AbortDeferredReplay()
+    }
+}
+
+/// Installs or clears cluster-style stateless deterministic replay hooks on this `Inside` handle.
+/// When clearing all replay hooks, aborts and unpins any still-deferred `PromiseHandle` settlements (`[B-5]`).
+export Inside.SetClusterReplayHooks(mut self, hooks: ?runtime.ClusterReplayHooks) {
+    self.cluster_replay_hooks = hooks
+    if !self.HasReplayHooks() && self.env.jobs.DeferredPromiseCount() > 0 {
+        _ = self.AbortDeferredReplay()
+    }
+}
+
+/// Returns the number of deferred `PromiseHandle` settlements currently held by a replay barrier.
+export Inside.DeferredPromiseCount(&self): int {
+    return self.env.jobs.DeferredPromiseCount()
+}
+
+/// Returns the number of active strong pinned job-root slots currently held in `JobQueue` (`[B-5]`).
+export Inside.ActivePinnedRootCount(&self): int {
+    return self.env.jobs.ActivePinnedRootCount()
+}
+
+/// Records and/or gates a host-driven `TimerFire` event through installed replay hooks.
+/// Zero overhead (returns `ReplayDecision.Proceed` immediately) when no replay hook is installed.
+export Inside.NotifyTimerFire(mut self, timer_id: u64, payload_hash: u64): runtime.ReplayDecision {
+    if !self.HasReplayHooks() {
+        return runtime.ReplayDecision.Proceed
+    }
+    var ev := runtime.ReplayEvent(
+        seq: 0,
+        agent_id: self.env.s.agent_cx.agent_id,
+        kind: runtime.ReplayEventKind.TimerFire,
+        logical_id: timer_id,
+        payload_hash: payload_hash,
+    )
+    dec := self.ReplayBeforeDeliver(ev)
+    if dec == runtime.ReplayDecision.Proceed {
+        ev.seq = self.env.jobs.NextReplaySeq()
+        self.ReplayOnEvent(ev)
+    }
+    return dec
 }
 
 /// Asks for a full old-space collection at this agent's next safepoint.
@@ -192,7 +328,7 @@ export struct ExceptionInfo {
 // OCT: an internal error placeholder (runtime.PlaceholderError) is described as an `InternalError`.
 export Inside.Describe(mut self, a: &Arena, v: word.Value): OutOfMemory!ExceptionInfo from a {
     saved := self.env.s.agent_cx.pending
-    t := runtime.ReserveTopWith(mut self.env, [saved, v][..]) else {
+    t := runtime.ReserveTopWith(mut self.env, &[saved, v]) else {
         self.env.s.agent_cx.pending = saved
         fail OutOfMemory
     }

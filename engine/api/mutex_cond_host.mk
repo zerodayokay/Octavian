@@ -1072,7 +1072,7 @@ HostCondWaitForIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value 
         if runtime.TermPending(&*env) {
             return word.Term
         }
-        res := runtime.CallFunction(env, t.Load(&*env.vs, HWfPred), word.Undefined, no_args[..])
+        res := runtime.CallFunction(env, t.Load(&*env.vs, HWfPred), word.Undefined, &no_args)
         if word.IsSentinel(res) {
             return res
         }
@@ -1107,7 +1107,7 @@ HostCondWaitForIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value 
             HostCondKind.TypeErr { return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Atomics.Condition.waitFor failed") }
         }
         if !wres.notified && t.Load(&*env.vs, HWfHasDl) == word.True {
-            res2 := runtime.CallFunction(env, t.Load(&*env.vs, HWfPred), word.Undefined, no_args[..])
+            res2 := runtime.CallFunction(env, t.Load(&*env.vs, HWfPred), word.Undefined, &no_args)
             if word.IsSentinel(res2) {
                 return res2
             }

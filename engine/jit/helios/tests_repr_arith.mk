@@ -33,17 +33,17 @@ struct ReprArith {
 ReprOperands(g: mut helios_ir.Graph, b: helios_ir.BlockId, fop: bool): layout.CompileError![5]u32 {
     a := try g.AddImm(b, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
     c := try g.AddImm(b, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0 + 1, helios_ir.NoInputs)
-    fs := try g.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, [a, a, a, a, a, c][..])
+    fs := try g.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, &[a, a, a, a, a, c])
     tag := u64(u8(helios_ir.TagKind.Int32))
     for p in [a, c] {
-        chk := try g.AddImm(b, helios_ir.Op.CheckTag, helios_ir.Rep.None, tag, [p][..])
+        chk := try g.AddImm(b, helios_ir.Op.CheckTag, helios_ir.Rep.None, tag, &[p])
         try g.SetCheckKind(chk, helios_ir.CheckKind.Int32)
         try g.SetFrameState(chk, fs)
     }
     op := if fop { helios_ir.Op.UnboxFloat64 } else { helios_ir.Op.UnboxInt32 }
     rep := if fop { helios_ir.Rep.Float64 } else { helios_ir.Rep.Int32 }
-    x := try g.Add(b, op, rep, [a][..])
-    y := try g.Add(b, op, rep, [c][..])
+    x := try g.Add(b, op, rep, &[a])
+    y := try g.Add(b, op, rep, &[c])
     return [a, c, x, y, fs]
 }
 
@@ -62,42 +62,42 @@ ReprBuildArith(g: mut helios_ir.Graph, op: helios_ir.Op, k: ?i32, use: ReprUse):
     var v := r
     var outer := helios_ir.NoNode
     if use == ReprUse.Chain {
-        outer = try g.Add(b, helios_ir.Op.Int32AddChecked, helios_ir.Rep.Int32, [r, o[3]][..])
+        outer = try g.Add(b, helios_ir.Op.Int32AddChecked, helios_ir.Rep.Int32, &[r, o[3]])
         try g.SetCheckKind(outer, helios_ir.CheckKind.NoOverflow)
         try g.SetFrameState(outer, o[4])
         v = outer
     }
     zero := try g.AddImm(b, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 0, helios_ir.NoInputs)
     if use == ReprUse.TruncDirect || use == ReprUse.Chain {
-        or := try g.Add(b, helios_ir.Op.Int32Or, helios_ir.Rep.Int32, [v, zero][..])
-        _ = try g.SetReturn(b, try g.Add(b, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [or][..]))
+        or := try g.Add(b, helios_ir.Op.Int32Or, helios_ir.Rep.Int32, &[v, zero])
+        _ = try g.SetReturn(b, try g.Add(b, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[or]))
         return ReprArith(r: r, outer: outer)
     }
     if use == ReprUse.Compare {
-        lt := try g.Add(b, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, [v, zero][..])
-        _ = try g.SetReturn(b, try g.Add(b, helios_ir.Op.BoxBit, helios_ir.Rep.Tagged, [lt][..]))
+        lt := try g.Add(b, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, &[v, zero])
+        _ = try g.SetReturn(b, try g.Add(b, helios_ir.Op.BoxBit, helios_ir.Rep.Tagged, &[lt]))
         return ReprArith(r: r, outer: outer)
     }
-    t := try g.Add(b, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [v][..])
+    t := try g.Add(b, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[v])
     if use == ReprUse.Return {
         _ = try g.SetReturn(b, t)
         return ReprArith(r: r, outer: outer)
     }
     // The next bytecode, `t | 0`: its tag check (which the lattice proves), the unbox and the or.
-    fs1 := try g.InternFrameState(0, 6, helios_ir.NoFrameState, helios_ir.NoReg, [o[0], o[0], o[0], o[0], t][..])
-    chk := try g.AddImm(b, helios_ir.Op.CheckTag, helios_ir.Rep.None, u64(u8(helios_ir.TagKind.Int32)), [t][..])
+    fs1 := try g.InternFrameState(0, 6, helios_ir.NoFrameState, helios_ir.NoReg, &[o[0], o[0], o[0], o[0], t])
+    chk := try g.AddImm(b, helios_ir.Op.CheckTag, helios_ir.Rep.None, u64(u8(helios_ir.TagKind.Int32)), &[t])
     try g.SetCheckKind(chk, helios_ir.CheckKind.Int32)
     try g.SetFrameState(chk, fs1)
-    u := try g.Add(b, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, [t][..])
-    or := try g.Add(b, helios_ir.Op.Int32Or, helios_ir.Rep.Int32, [u, zero][..])
+    u := try g.Add(b, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, &[t])
+    or := try g.Add(b, helios_ir.Op.Int32Or, helios_ir.Rep.Int32, &[u, zero])
     if use == ReprUse.Observed {
         // A later exit (a guard the pass cannot prove) whose frame state names t.
         one := try g.AddImm(b, helios_ir.Op.ConstBit, helios_ir.Rep.Bit, 1, helios_ir.NoInputs)
-        guard := try g.Add(b, helios_ir.Op.Guard, helios_ir.Rep.None, [one][..])
+        guard := try g.Add(b, helios_ir.Op.Guard, helios_ir.Rep.None, &[one])
         try g.SetCheckKind(guard, helios_ir.CheckKind.Hoist)
         try g.SetFrameState(guard, fs1)
     }
-    _ = try g.SetReturn(b, try g.Add(b, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [or][..]))
+    _ = try g.SetReturn(b, try g.Add(b, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[or]))
     return ReprArith(r: r, outer: outer)
 }
 
@@ -113,20 +113,20 @@ ReprBuildRef(g: mut helios_ir.Graph, fop: helios_ir.Op, k: ?i32, use: ReprUse): 
     ins: [2]helios_ir.NodeId = [o[2], rhs]
     var s := try g.Add(b, fop, helios_ir.Rep.Float64, ins[0..int(helios_ir.Info(fop).fixed)])
     if use == ReprUse.Chain {
-        s = try g.Add(b, helios_ir.Op.Float64Add, helios_ir.Rep.Float64, [s, o[3]][..])
+        s = try g.Add(b, helios_ir.Op.Float64Add, helios_ir.Rep.Float64, &[s, o[3]])
     }
     if use == ReprUse.Return {
-        _ = try g.SetReturn(b, try g.Add(b, helios_ir.Op.BoxFloat64, helios_ir.Rep.Tagged, [s][..]))
+        _ = try g.SetReturn(b, try g.Add(b, helios_ir.Op.BoxFloat64, helios_ir.Rep.Tagged, &[s]))
         return
     }
     if use == ReprUse.Compare {
         zero := try g.AddImm(b, helios_ir.Op.ConstFloat64, helios_ir.Rep.Float64, 0, helios_ir.NoInputs)
-        lt := try g.Add(b, helios_ir.Op.Float64Lt, helios_ir.Rep.Bit, [s, zero][..])
-        _ = try g.SetReturn(b, try g.Add(b, helios_ir.Op.BoxBit, helios_ir.Rep.Tagged, [lt][..]))
+        lt := try g.Add(b, helios_ir.Op.Float64Lt, helios_ir.Rep.Bit, &[s, zero])
+        _ = try g.SetReturn(b, try g.Add(b, helios_ir.Op.BoxBit, helios_ir.Rep.Tagged, &[lt]))
         return
     }
-    i := try g.Add(b, helios_ir.Op.TruncateFloat64ToInt32, helios_ir.Rep.Int32, [s][..])
-    _ = try g.SetReturn(b, try g.Add(b, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [i][..]))
+    i := try g.Add(b, helios_ir.Op.TruncateFloat64ToInt32, helios_ir.Rep.Int32, &[s])
+    _ = try g.SetReturn(b, try g.Add(b, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[i]))
 }
 
 // One arithmetic case: `before` and `after` built alike, the passes run on `after` with `ledger`, and both run on
@@ -219,21 +219,21 @@ test "V1 repr: >2^53 mul chain keeps inner check; positive-const mul skips NotMi
     var g := helios_ir.Graph.New(&arena)
     b := try g.AddBlock()
     p0 := try g.AddImm(b, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
-    fs0 := try g.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, [p0, p0, p0, p0, p0][..])
-    ct := try g.AddImm(b, helios_ir.Op.CheckTag, helios_ir.Rep.None, u64(u8(helios_ir.TagKind.Int32)), [p0][..])
+    fs0 := try g.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, &[p0, p0, p0, p0, p0])
+    ct := try g.AddImm(b, helios_ir.Op.CheckTag, helios_ir.Rep.None, u64(u8(helios_ir.TagKind.Int32)), &[p0])
     try g.SetCheckKind(ct, helios_ir.CheckKind.Int32)
     try g.SetFrameState(ct, fs0)
-    a := try g.Add(b, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, [p0][..])
+    a := try g.Add(b, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, &[p0])
     k := try g.AddImm(b, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 2097151, helios_ir.NoInputs)
-    m1 := try g.Add(b, helios_ir.Op.Int32MulChecked, helios_ir.Rep.Int32, [a, k][..])
+    m1 := try g.Add(b, helios_ir.Op.Int32MulChecked, helios_ir.Rep.Int32, &[a, k])
     try g.SetCheckKind(m1, helios_ir.CheckKind.NoOverflow)
     try g.SetFrameState(m1, fs0)
-    m2 := try g.Add(b, helios_ir.Op.Int32MulChecked, helios_ir.Rep.Int32, [m1, k][..])
+    m2 := try g.Add(b, helios_ir.Op.Int32MulChecked, helios_ir.Rep.Int32, &[m1, k])
     try g.SetCheckKind(m2, helios_ir.CheckKind.NoOverflow)
     try g.SetFrameState(m2, fs0)
     z := try g.AddImm(b, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 0, helios_ir.NoInputs)
-    or0 := try g.Add(b, helios_ir.Op.Int32Or, helios_ir.Rep.Int32, [m2, z][..])
-    bx := try g.Add(b, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [or0][..])
+    or0 := try g.Add(b, helios_ir.Op.Int32Or, helios_ir.Rep.Int32, &[m2, z])
+    bx := try g.Add(b, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[or0])
     _ = try g.SetReturn(b, bx)
     _ = try ReprRunPlain(&arena, mut g, 1 << 30)
     Assert(g.Op(m1) == helios_ir.Op.Int32MulChecked)
@@ -248,24 +248,24 @@ test "V1 repr: >2^53 mul chain keeps inner check; positive-const mul skips NotMi
     var g3 := helios_ir.Graph.New(&arena)
     b3 := try g3.AddBlock()
     p3 := try g3.AddImm(b3, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
-    fs3 := try g3.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, [p3, p3, p3, p3][..])
-    chk3 := try g3.AddImm(b3, helios_ir.Op.CheckTag, helios_ir.Rep.None, u64(u8(helios_ir.TagKind.Int32)), [p3][..])
+    fs3 := try g3.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, &[p3, p3, p3, p3])
+    chk3 := try g3.AddImm(b3, helios_ir.Op.CheckTag, helios_ir.Rep.None, u64(u8(helios_ir.TagKind.Int32)), &[p3])
     try g3.SetCheckKind(chk3, helios_ir.CheckKind.Int32)
     try g3.SetFrameState(chk3, fs3)
-    a3 := try g3.Add(b3, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, [p3][..])
+    a3 := try g3.Add(b3, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, &[p3])
     k3 := try g3.AddImm(b3, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 2097151, helios_ir.NoInputs)
-    x1 := try g3.Add(b3, helios_ir.Op.Int32MulChecked, helios_ir.Rep.Int32, [a3, k3][..])
+    x1 := try g3.Add(b3, helios_ir.Op.Int32MulChecked, helios_ir.Rep.Int32, &[a3, k3])
     try g3.SetCheckKind(x1, helios_ir.CheckKind.NoOverflow)
     try g3.SetFrameState(x1, fs3)
-    x2 := try g3.Add(b3, helios_ir.Op.Int32MulChecked, helios_ir.Rep.Int32, [x1, k3][..])
+    x2 := try g3.Add(b3, helios_ir.Op.Int32MulChecked, helios_ir.Rep.Int32, &[x1, k3])
     try g3.SetCheckKind(x2, helios_ir.CheckKind.NoOverflow)
     try g3.SetFrameState(x2, fs3)
-    x3 := try g3.Add(b3, helios_ir.Op.Int32MulChecked, helios_ir.Rep.Int32, [x2, k3][..])
+    x3 := try g3.Add(b3, helios_ir.Op.Int32MulChecked, helios_ir.Rep.Int32, &[x2, k3])
     try g3.SetCheckKind(x3, helios_ir.CheckKind.NoOverflow)
     try g3.SetFrameState(x3, fs3)
     z3 := try g3.AddImm(b3, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 0, helios_ir.NoInputs)
-    or3 := try g3.Add(b3, helios_ir.Op.Int32Or, helios_ir.Rep.Int32, [x3, z3][..])
-    bx3 := try g3.Add(b3, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [or3][..])
+    or3 := try g3.Add(b3, helios_ir.Op.Int32Or, helios_ir.Rep.Int32, &[x3, z3])
+    bx3 := try g3.Add(b3, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[or3])
     _ = try g3.SetReturn(b3, bx3)
     _ = try ReprRunPlain(&arena, mut g3, 1 << 30)
     Assert(g3.Op(x1) == helios_ir.Op.Int32MulChecked)
@@ -379,7 +379,7 @@ test "L5-06 repr: the ledger's NoOverflow makes int32 arithmetic Float64, with i
     var arena := try Arena.New(sys.heap)
     defer arena.Free()
     sites := ReprLedgerAt(helios_ir.CheckKind.NoOverflow)
-    ledger := try ReprLedger.New(sites[..])
+    ledger := try ReprLedger.New(&sites)
     for use in [ReprUse.Return, ReprUse.TruncDirect, ReprUse.Compare] {
         var g := helios_ir.Graph.New(&arena)
         c := try ReprArithCase(&arena, mut g, helios_ir.Op.Int32AddChecked, helios_ir.Op.Float64Add, none, use, &ledger)
@@ -400,7 +400,7 @@ test "L5-06 repr: the ledger's NoOverflow makes int32 arithmetic Float64, with i
     Assert(g.IsDead(Trunc[u32](c[1])) && ReprCount(&g, helios_ir.Op.Float64Add) == 2)
     // The ledger's NotMinusZero at a * or neg site makes it Float64 too.
     msites := ReprLedgerAt(helios_ir.CheckKind.NotMinusZero)
-    mledger := try ReprLedger.New(msites[..])
+    mledger := try ReprLedger.New(&msites)
     for pair in [[helios_ir.Op.Int32MulChecked, helios_ir.Op.Float64Mul], [helios_ir.Op.Int32NegChecked, helios_ir.Op.Float64Neg]] {
         var m := helios_ir.Graph.New(&arena)
         _ = try ReprBuildArith(mut m, pair[0], none, ReprUse.Return)
@@ -420,26 +420,26 @@ ReprBuildTwice(g: mut helios_ir.Graph, fop: bool): layout.CompileError!void {
     o := try ReprOperands(g, b, fop)
     var t := helios_ir.NoNode
     if fop {
-        s := try g.Add(b, helios_ir.Op.Float64Add, helios_ir.Rep.Float64, [o[2], o[2]][..])
-        t = try g.Add(b, helios_ir.Op.TruncateFloat64ToInt32, helios_ir.Rep.Int32, [s][..])
+        s := try g.Add(b, helios_ir.Op.Float64Add, helios_ir.Rep.Float64, &[o[2], o[2]])
+        t = try g.Add(b, helios_ir.Op.TruncateFloat64ToInt32, helios_ir.Rep.Int32, &[s])
     } else {
-        t = try g.Add(b, helios_ir.Op.Int32AddChecked, helios_ir.Rep.Int32, [o[2], o[2]][..])
+        t = try g.Add(b, helios_ir.Op.Int32AddChecked, helios_ir.Rep.Int32, &[o[2], o[2]])
         try g.SetCheckKind(t, helios_ir.CheckKind.NoOverflow)
         try g.SetFrameState(t, o[4])
     }
     zero := try g.AddImm(b, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 0, helios_ir.NoInputs)
     one := try g.AddImm(b, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 1, helios_ir.NoInputs)
-    or := try g.Add(b, helios_ir.Op.Int32Or, helios_ir.Rep.Int32, [t, zero][..])
-    xor := try g.Add(b, helios_ir.Op.Int32Xor, helios_ir.Rep.Int32, [t, one][..])
-    sum := try g.Add(b, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, [or, xor][..])
-    _ = try g.SetReturn(b, try g.Add(b, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [sum][..]))
+    or := try g.Add(b, helios_ir.Op.Int32Or, helios_ir.Rep.Int32, &[t, zero])
+    xor := try g.Add(b, helios_ir.Op.Int32Xor, helios_ir.Rep.Int32, &[t, one])
+    sum := try g.Add(b, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, &[or, xor])
+    _ = try g.SetReturn(b, try g.Add(b, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[sum]))
 }
 
 test "L5-06 repr: a ledger node's truncating users share one truncation; `x + x` takes one conversion" (sys: &System) {
     var arena := try Arena.New(sys.heap)
     defer arena.Free()
     sites := ReprLedgerAt(helios_ir.CheckKind.NoOverflow)
-    ledger := try ReprLedger.New(sites[..])
+    ledger := try ReprLedger.New(&sites)
     var before := helios_ir.Graph.New(&arena)
     try ReprBuildTwice(mut before, false)
     var g := helios_ir.Graph.New(&arena)
@@ -461,39 +461,39 @@ ReprBuildPair(g: mut helios_ir.Graph, user: helios_ir.Op, fop: bool): layout.Com
     o := try ReprOperands(g, b, fop)
     cmp := user == helios_ir.Op.Int32Lt
     if fop {
-        s := try g.Add(b, helios_ir.Op.Float64Add, helios_ir.Rep.Float64, [o[2], o[3]][..])
-        d := try g.Add(b, helios_ir.Op.Float64Sub, helios_ir.Rep.Float64, [o[2], o[3]][..])
+        s := try g.Add(b, helios_ir.Op.Float64Add, helios_ir.Rep.Float64, &[o[2], o[3]])
+        d := try g.Add(b, helios_ir.Op.Float64Sub, helios_ir.Rep.Float64, &[o[2], o[3]])
         if cmp {
-            lt := try g.Add(b, helios_ir.Op.Float64Lt, helios_ir.Rep.Bit, [s, d][..])
-            _ = try g.SetReturn(b, try g.Add(b, helios_ir.Op.BoxBit, helios_ir.Rep.Tagged, [lt][..]))
+            lt := try g.Add(b, helios_ir.Op.Float64Lt, helios_ir.Rep.Bit, &[s, d])
+            _ = try g.SetReturn(b, try g.Add(b, helios_ir.Op.BoxBit, helios_ir.Rep.Tagged, &[lt]))
             return
         }
-        t := try g.Add(b, helios_ir.Op.Float64Add, helios_ir.Rep.Float64, [s, d][..])
-        _ = try g.SetReturn(b, try g.Add(b, helios_ir.Op.BoxFloat64, helios_ir.Rep.Tagged, [t][..]))
+        t := try g.Add(b, helios_ir.Op.Float64Add, helios_ir.Rep.Float64, &[s, d])
+        _ = try g.SetReturn(b, try g.Add(b, helios_ir.Op.BoxFloat64, helios_ir.Rep.Tagged, &[t]))
         return
     }
     var r: [2]helios_ir.NodeId = [helios_ir.NoNode, helios_ir.NoNode]
     for i, op in [helios_ir.Op.Int32AddChecked, helios_ir.Op.Int32SubChecked] {
-        r[i] = try g.Add(b, op, helios_ir.Rep.Int32, [o[2], o[3]][..])
+        r[i] = try g.Add(b, op, helios_ir.Rep.Int32, &[o[2], o[3]])
         try g.SetCheckKind(r[i], helios_ir.CheckKind.NoOverflow)
         try g.SetFrameState(r[i], o[4])
     }
     if cmp {
-        lt := try g.Add(b, user, helios_ir.Rep.Bit, [r[0], r[1]][..])
-        _ = try g.SetReturn(b, try g.Add(b, helios_ir.Op.BoxBit, helios_ir.Rep.Tagged, [lt][..]))
+        lt := try g.Add(b, user, helios_ir.Rep.Bit, &[r[0], r[1]])
+        _ = try g.SetReturn(b, try g.Add(b, helios_ir.Op.BoxBit, helios_ir.Rep.Tagged, &[lt]))
         return
     }
-    u := try g.Add(b, user, helios_ir.Rep.Int32, [r[0], r[1]][..])
+    u := try g.Add(b, user, helios_ir.Rep.Int32, &[r[0], r[1]])
     try g.SetCheckKind(u, helios_ir.CheckKind.NoOverflow)
     try g.SetFrameState(u, o[4])
-    _ = try g.SetReturn(b, try g.Add(b, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [u][..]))
+    _ = try g.SetReturn(b, try g.Add(b, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[u]))
 }
 
 test "L5-06 repr: a compare or a checked add over two ledger nodes reads both doubles, never a removed node" (sys: &System) {
     var arena := try Arena.New(sys.heap)
     defer arena.Free()
     sites := ReprLedgerAt(helios_ir.CheckKind.NoOverflow)
-    ledger := try ReprLedger.New(sites[..])
+    ledger := try ReprLedger.New(&sites)
     for user in [helios_ir.Op.Int32Lt, helios_ir.Op.Int32AddChecked] {
         var before := helios_ir.Graph.New(&arena)
         try ReprBuildPair(mut before, user, false)
@@ -576,14 +576,14 @@ test "L5-06 repr: a user that needs the exact int32 of a ledger Float64 node aba
     var arena := try Arena.New(sys.heap)
     defer arena.Free()
     sites := ReprLedgerAt(helios_ir.CheckKind.NoOverflow)
-    ledger := try ReprLedger.New(sites[..])
+    ledger := try ReprLedger.New(&sites)
     var g := helios_ir.Graph.New(&arena)
     b := try g.AddBlock()
     o := try ReprOperands(mut g, b, false)
-    r := try g.Add(b, helios_ir.Op.Int32AddChecked, helios_ir.Rep.Int32, [o[2], o[3]][..])
+    r := try g.Add(b, helios_ir.Op.Int32AddChecked, helios_ir.Rep.Int32, &[o[2], o[3]])
     try g.SetFrameState(r, o[4])
     len := try g.AddImm(b, helios_ir.Op.ConstUint32, helios_ir.Rep.Uint32, 8, helios_ir.NoInputs)
-    bounds := try g.Add(b, helios_ir.Op.CheckBounds, helios_ir.Rep.None, [r, len][..])
+    bounds := try g.Add(b, helios_ir.Op.CheckBounds, helios_ir.Rep.None, &[r, len])
     try g.SetFrameState(bounds, o[4])
     _ = try g.SetReturn(b, o[0])
     var f := try ReprFloatPass.New(&arena, &g, &ledger)
@@ -594,7 +594,7 @@ test "L5-06 repr: a user that needs the exact int32 of a ledger Float64 node aba
     Assert(failed)
     // An unsorted ledger is refused.
     bad: [2]BuildSiteLedger = [BuildSiteLedger(code: 0, offset: 4, bits: 1), BuildSiteLedger(code: 0, offset: 2, bits: 1)]
-    refused := match ReprLedger.New(bad[..]) {
+    refused := match ReprLedger.New(&bad) {
         ok(_) { false }
         err(_) { true }
     }
@@ -605,7 +605,7 @@ test "L5-06 repr: the ledger rewrite and the arithmetic rows stepped with budget
     var arena := try Arena.New(sys.heap)
     defer arena.Free()
     sites := ReprLedgerAt(helios_ir.CheckKind.NoOverflow)
-    ledger := try ReprLedger.New(sites[..])
+    ledger := try ReprLedger.New(&sites)
     empty := ReprLedger.Empty()
     for use in [ReprUse.Truncate, ReprUse.Return, ReprUse.Compare, ReprUse.Chain] {
         for l in [&ledger, &empty] {
@@ -630,14 +630,14 @@ test "L5-06 repr: the ledger rewrite and the arithmetic rows stepped with budget
 ReprBuildStore(g: mut helios_ir.Graph, kind: u64): layout.CompileError!helios_ir.NodeId {
     b := try g.AddBlock()
     o := try ReprOperands(g, b, false)
-    r := try g.Add(b, helios_ir.Op.Int32AddChecked, helios_ir.Rep.Int32, [o[2], o[3]][..])
+    r := try g.Add(b, helios_ir.Op.Int32AddChecked, helios_ir.Rep.Int32, &[o[2], o[3]])
     try g.SetCheckKind(r, helios_ir.CheckKind.NoOverflow)
     try g.SetFrameState(r, o[4])
     data := try g.AddImm(b, helios_ir.Op.ConstWord64, helios_ir.Rep.Word64, 0, helios_ir.NoInputs)
-    _ = try g.AddImm(b, helios_ir.Op.StoreTypedArray, helios_ir.Rep.None, kind, [data, data, r][..])
+    _ = try g.AddImm(b, helios_ir.Op.StoreTypedArray, helios_ir.Rep.None, kind, &[data, data, r])
     zero := try g.AddImm(b, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 0, helios_ir.NoInputs)
-    or := try g.Add(b, helios_ir.Op.Int32Or, helios_ir.Rep.Int32, [r, zero][..])
-    _ = try g.SetReturn(b, try g.Add(b, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [or][..]))
+    or := try g.Add(b, helios_ir.Op.Int32Or, helios_ir.Rep.Int32, &[r, zero])
+    _ = try g.SetReturn(b, try g.Add(b, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[or]))
     return r
 }
 
@@ -694,8 +694,8 @@ test "HI1 representation: a sentinel check can exit and observe a value also use
     r := try ReprBuildArith(mut g, helios_ir.Op.Int32AddChecked, none, ReprUse.Truncate)
     b := g.NodeAt(r.r).block
     boxed := ReprFind(&g, helios_ir.Op.BoxInt32)
-    fs := try g.InternFrameState(0, 10, helios_ir.NoFrameState, helios_ir.NoReg, [boxed, boxed, boxed, boxed, boxed][..])
-    chk := try g.AddImm(b, helios_ir.Op.CheckTag, helios_ir.Rep.None, u64(u8(helios_ir.TagKind.Sentinel)), [boxed][..])
+    fs := try g.InternFrameState(0, 10, helios_ir.NoFrameState, helios_ir.NoReg, &[boxed, boxed, boxed, boxed, boxed])
+    chk := try g.AddImm(b, helios_ir.Op.CheckTag, helios_ir.Rep.None, u64(u8(helios_ir.TagKind.Sentinel)), &[boxed])
     try g.SetFrameState(chk, fs)
     empty := ReprLedger.Empty()
     _ = try ReprRunPasses(&arena, mut g, &empty, DefaultStepBudget)

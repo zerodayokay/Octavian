@@ -120,7 +120,7 @@ impl gens.IntrinsicHeap for TestHeap {
         }
         rec := self.ss.GetShape(sid)
         words: [3]word.Value = [u64(self.NativeIndex(native)), 0, word.Undefined]
-        obj := self.NewObject(sid, &rec, words[..]) else {
+        obj := self.NewObject(sid, &rec, &words) else {
             return none
         }
         name_word := word.EncodeString(TestAtomBytes(name)) else {

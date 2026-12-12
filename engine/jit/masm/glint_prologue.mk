@@ -125,9 +125,21 @@ export Glint.EmitGlintPrologueSlow(mut self, paths: &GlintProloguePaths, params:
     }
 
     self.Bind(paths.tier)
-    // Recover the function index from the byte offset held in the first explicit argument.
+    // Recover the function index from the budget byte offset in rdx. Under SysV rdx is argument 2, so the index
+    // moves to argument 1 (rsi) before the pc overwrites rdx; under Win64 rdx is argument 1 already.
+    a1 := self.ShimArg(1) else {
+        self.Refuse(Fault.BadForm)
+        return
+    }
+    a2 := self.ShimArg(2) else {
+        self.Refuse(Fault.BadForm)
+        return
+    }
     self.code.enc.ShiftRI(masm_x64.ShiftOp.Shr, Width.W64, Gpr.Rdx, Trunc[u8](layout.BudgetEntryShift))
-    self.code.enc.MovRI(Width.W32, Gpr.R8, Trunc[i32](TierCheckInvocationPc))
+    if a1 != Gpr.Rdx {
+        self.code.enc.MovRR(Width.W64, a1, Gpr.Rdx)
+    }
+    self.code.enc.MovRI(Width.W32, a2, Trunc[i32](TierCheckInvocationPc))
     // The frame and depth increment are complete. A sentinel uses the same balanced epilogue as Return.
     _ = self.CallShim(ShimId.TierCheck, some(self.Exit()))
     self.Jmp(paths.body)

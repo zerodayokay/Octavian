@@ -85,7 +85,7 @@ test "REPRL StreamReprlTransport roundtrip works cross-platform" (sys: &System) 
 
     var r := Reader.Of(wire.Items())
     var sink: [64]u8 = [0; 64]
-    var out := text.Capped.New(mut sink[..])
+    var out := text.Capped.New(mut sink)
     var w := out.Writer()
     var tr := StreamReprlTransport.New(r, w)
     var sess := ReprlSession.New(a, 4, 8, 256, 256, 512).Must()
@@ -113,14 +113,15 @@ test "FuzzHeapImage handles valid encoded OCTI snapshot and corrupted variants w
         global_proto_raw: 0,
         global_proto_ref: image.NullNodeRef,
         global_extensible: true,
-        blob: empty_blob[..],
-        atoms: empty_atoms[..],
-        symbols: empty_syms[..],
-        shapes: empty_shapes[..],
-        cells: empty_cells[..],
-        relocs: empty_relocs[..],
-        intrinsics: empty_intr[..],
-        globals: empty_glob[..],
+        blob: &empty_blob,
+        atoms: &empty_atoms,
+        symbols: &empty_syms,
+        shapes: &empty_shapes,
+        cells: &empty_cells,
+        relocs: &empty_relocs,
+        intrinsics: &empty_intr,
+        globals: &empty_glob,
+        code_bundle: &empty_blob,
     )
     enc := image.EncodeSnapshot(a, &snap).Must()
     FuzzHeapImage(enc)

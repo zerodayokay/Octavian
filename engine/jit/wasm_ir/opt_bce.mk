@@ -443,7 +443,7 @@ RunLoopIvBce(a: &Arena, f: mut Func, mem0_min_bytes: u64): WasmIrError!bool {
                                             c_id := try f.AppendInst(ph, IrOp.ConstI32, IrType.I32, NoVals, u64(max_idx_val), 0)
                                             c_v := f.insts[Cast[int](c_id)].result
                                             chk_args: [2]ValId = [c_v, mem_sz]
-                                            _ = try f.AppendInst(ph, IrOp.BoundsCheck, IrType.Void, chk_args[..], end_off, 0)
+                                            _ = try f.AppendInst(ph, IrOp.BoundsCheck, IrType.Void, &chk_args, end_off, 0)
                                             EliminateBoundsCheck(f, id)
                                             changed = true
                                         }

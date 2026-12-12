@@ -28,12 +28,14 @@ export enum Prot {
     ReadWrite
 }
 
-/// Cluster virtual-memory reservation preset.
+/// Cluster virtual-memory reservation preset (02-heap.md C10; L-326).
 export enum ClusterPreset {
     /// Default: 65 GiB Object Cage + 64 GiB + 64 KiB Data Cage, both on std.vm.Region (zero raw OS syscalls).
     Compact
     /// Opt-in: 65 GiB Object Cage on std.vm.Region + 1 TiB + 64 KiB Data Cage + up to 16 x 10 GiB Wasm guards via native backend.
     BrowserSite
+    /// Multi-tenant compact preset: 4 GiB Object Cage (2 GiB usable + 2 GiB guard) + 4 GiB + 64 KiB Data Cage via std.vm.Region.
+    Micro
 }
 
 /// OS reservation granularity in bytes (64 KiB).
@@ -71,6 +73,24 @@ export const BrowserDataMask: u64 = 1_099_511_627_775
 
 /// Total data-cage reservation size under ClusterPreset.BrowserSite (1 TiB + 64 KiB tail guard).
 export const BrowserDataTotalBytes: u64 = 1_099_511_693_312
+
+/// Usable object-cage size under ClusterPreset.Micro (2 GiB = 512 x 4 MiB chunks).
+export const MicroObjUsableBytes: u64 = 2_147_483_648
+
+/// High guard size of the object cage under ClusterPreset.Micro (2 GiB).
+export const MicroObjGuardBytes: u64 = 2_147_483_648
+
+/// Total object-cage reservation size under ClusterPreset.Micro (4 GiB: 2 GiB usable + 2 GiB high guard).
+export const MicroObjTotalBytes: u64 = 4_294_967_296
+
+/// Usable data-cage size under ClusterPreset.Micro (4 GiB = 2^32).
+export const MicroDataUsableBytes: u64 = 4_294_967_296
+
+/// Data-cage offset mask under ClusterPreset.Micro (2^32 - 1).
+export const MicroDataMask: u64 = 4_294_967_295
+
+/// Total data-cage reservation size under ClusterPreset.Micro (4 GiB + 64 KiB tail guard).
+export const MicroDataTotalBytes: u64 = 4_295_032_832
 
 /// Wasm guard memory reservation size under ClusterPreset.BrowserSite (10 GiB).
 export const WasmGuardBytes: u64 = 10_737_418_240

@@ -148,7 +148,7 @@ export EvaluateWorkerResponseLine(a: &Arena, job: &TestJob, line: str): (outcome
     line_copy := a.Dup(line) else {
         return (outcome: RunOutcome.Crash, message: "out of memory", ms: 0, protocol_ok: false)
     }
-    doc := json.Parse(a, line_copy) else e {
+    doc := json.ParseDom(a, line_copy) else e {
         _ = e
         return (outcome: RunOutcome.Crash, message: "malformed worker JSON response", ms: 0, protocol_ok: false)
     }
@@ -344,7 +344,7 @@ ReadLineWithTimeout(a: &Arena, io: Io, r: &proc.PipeReader, pending: mut List[u8
                 return (line: line_s, timed_out: false, eof: false, err: false)
             }
 
-            n := r.Read(io, mut tmp[..]) else e {
+            n := r.Read(io, mut tmp) else e {
                 _ = e
                 if s.Expired() {
                     return (line: "", timed_out: true, eof: false, err: false)

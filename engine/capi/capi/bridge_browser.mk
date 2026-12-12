@@ -460,7 +460,7 @@ BridgeImageCaptureBody(ctx: mut InsideCtx, arg: InsideCallArg): i32 {
         Trunc[u8](arg.u64_arg), 0, 0, 0,
         16, 0, 0, 0, // header bytes = 16
     ]
-    return CallWriterFn(arg.u64_arg2, arg.ptr_arg, SliceDataPtr(hdr[..]), 16)
+    return CallWriterFn(arg.u64_arg2, arg.ptr_arg, SliceDataPtr(&hdr), 16)
 }
 
 BridgeImageCapture(agent_ptr: *u8, flags: u32, writer: *u8, ctx_ptr: *u8): i32 {
@@ -520,7 +520,7 @@ DispatchCdpInCtx(ctx: mut InsideCtx, sidx: int, msg_bytes: []u8): i32 {
 
 HandleForeignInspectorDispatch(ctx: mut InsideCtx, sidx_u64: u64): i32 {
     var local_buf: [MaxInspBufBytes]u8 = [0; MaxInspBufBytes]
-    n := LoadInspMsg(mut local_buf[..])
+    n := LoadInspMsg(mut local_buf)
     if n <= 0 || n > MaxInspBufBytes { return StInvalidArgument }
     return DispatchCdpInCtx(ctx, Cast[int](sidx_u64), local_buf[0..n])
 }

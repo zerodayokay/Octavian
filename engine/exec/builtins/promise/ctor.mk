@@ -44,14 +44,14 @@ ConstructIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     }
     // 9. Let completion be Completion(Call(executor, undefined, « resolvingFunctions.[[Resolve]],
     // resolvingFunctions.[[Reject]] »)).
-    res := runtime.Call(env, runtime.Arg(&*env, fp, 0), word.Undefined, [t.Load(&*env.vs, 1), t.Load(&*env.vs, 2)][..])
+    res := runtime.Call(env, runtime.Arg(&*env, fp, 0), word.Undefined, &[t.Load(&*env.vs, 1), t.Load(&*env.vs, 2)])
     if res == word.Term {
         return res
     }
     if res == word.Exc {
         // 10. If completion is an abrupt completion, then a. Perform ? Call(resolvingFunctions.[[Reject]], undefined,
         // « completion.[[Value]] »).
-        rejected := runtime.Call(env, t.Load(&*env.vs, 2), word.Undefined, [runtime.TakePending(env)][..])
+        rejected := runtime.Call(env, t.Load(&*env.vs, 2), word.Undefined, &[runtime.TakePending(env)])
         if word.IsSentinel(rejected) {
             return rejected
         }

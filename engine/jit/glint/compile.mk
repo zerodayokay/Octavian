@@ -73,11 +73,13 @@ export view struct GlintCode {
 export struct GlintCompileOptions {
     /// Emit `pow2_ceil(cap) - 1` index masking after elements and typed-array bounds checks (default false).
     export spectre_index_mask: bool
+    /// C ABI of the shim calls the code makes: the live tier passes its host's.
+    export abi: masm.ShimAbi
 }
 
-/// Default Glint compiler options (`spectre_index_mask: false`).
+/// Default Glint compiler options (`spectre_index_mask: false`, Win64 shims as the witnesses use).
 export GlintCompileOptions.Default(): GlintCompileOptions {
-    return GlintCompileOptions(spectre_index_mask: false)
+    return GlintCompileOptions(spectre_index_mask: false, abi: masm.ShimAbi.Win64)
 }
 
 /// Opcodes owned by the driver and its default JS call lowering.
@@ -172,6 +174,7 @@ DrvCompileGlint(
 
     g := a.Put(masm.Glint.NewFor(a, input.features)) else { fail DrvLimit() }
     g.SetSpectreIndexMask(options.spectre_index_mask)
+    g.SetAbi(options.abi)
     if record_constants {
         g.RecordGlintScriptConstants()
     }

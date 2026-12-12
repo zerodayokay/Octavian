@@ -6,5 +6,5 @@
 RunHeliosRulesCheck(sys: &System, dev_dir: str, abs_root: str): OutOfMemory!bool {
     exe := try JoinPath(sys.arena, dev_dir, "oct_helios_rules.exe")
     argv := [exe, "--check", "--root", abs_root]
-    return try RunStep(sys, "oct_helios_rules --check (12 6.4 matcher up to date, J31)", argv[..])
+    return try RunStep(sys, "oct_helios_rules --check (12 6.4 matcher up to date, J31)", &argv)
 }

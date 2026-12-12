@@ -45,7 +45,7 @@ const EgTestLoop: str = """
 EgTestRunWords(a: &Arena, g: &helios_ir.Graph, x: u64, y: u64): layout.CompileError!Outcome from a {
     var m := try Model.New(a, 7, 10000)
     ins: [6]u64 = [word.Undefined, word.Undefined, 2, word.Undefined, x, y]
-    return try Run(a, g, ins[..], mut m)
+    return try Run(a, g, &ins, mut m)
 }
 
 // Runs `g` on int32 arguments `x` and `y` with a fresh model.

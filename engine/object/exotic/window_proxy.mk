@@ -58,7 +58,7 @@ export WindowProxyAlloc(
     if !IsValidWindowProxyShape(rec) {
         fail vm.RangeError
     }
-    o := try closure.NewObjectCell(h, shape_id, rec, elements.KindNone, closure.NoSlots[..])
+    o := try closure.NewObjectCell(h, shape_id, rec, elements.KindNone, &closure.NoSlots)
     if o.size != WindowProxyCellSize || !h.InitValue(o.idx, o.size, OffWindowProxyTarget, word.Null) {
         fail vm.RangeError
     }

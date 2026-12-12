@@ -176,14 +176,14 @@ test "TSX JSX transform: classic, automatic, fragments, attributes, entities, sp
     Assert(CountNodes(&c, 0, NodeKind.SpreadExpr) == 1)
 
     // Classic fragment `<>...</>` and custom factory (`h` / `Frag`).
-    custom := ts.JsxOptions(mode: ts.JsxMode.Classic, factory: "h", fragment_factory: "Frag", import_source: "preact")
+    custom := ts.JsxOptions(mode: ts.JsxMode.Classic, factory: "h", fragment_factory: "Frag", import_source: "preact", ssr_template_lowering: false, ssr_template_defs: false)
     f := ParseTsxWith(a, "const x = <><span>1</span><span>2</span></>;", custom).Must()
     Assert(CountNodes(&f, 0, NodeKind.CallExpr) == 3)
     Assert(f.atoms.Lookup("h") != NoAtom)
     Assert(f.atoms.Lookup("Frag") != NoAtom)
 
     // Automatic mode: `_jsx` (0/1 child), `_jsxs` (2+ children), `_Fragment`, `key` lifted to 3rd arg.
-    auto_opts := ts.JsxOptions(mode: ts.JsxMode.Automatic, factory: "React.createElement", fragment_factory: "React.Fragment", import_source: "react")
+    auto_opts := ts.JsxOptions(mode: ts.JsxMode.Automatic, factory: "React.createElement", fragment_factory: "React.Fragment", import_source: "react", ssr_template_lowering: false, ssr_template_defs: false)
     au := ParseTsxWith(a, "const el = <><Card key='k1' title='hi'><p>one</p><p>two</p></Card></>;", auto_opts).Must()
     Assert(au.atoms.Lookup("_jsx") != NoAtom)
     Assert(au.atoms.Lookup("_jsxs") != NoAtom)
@@ -206,4 +206,79 @@ test "TSX JSX transform: classic, automatic, fragments, attributes, entities, sp
 
     // Generic arrow `<T,>` and `<T extends U>` still work in `.tsx`.
     Assert(ParseTsx(a, "const id = <T,>(x: T): T => x; const id2 = <T extends object>(x: T) => x;").IsSome())
+}
+
+test "TSX module automatic JSX injects synthetic jsx-runtime imports from custom import_source" (sys: &System) {
+    a := sys.arena
+    vx_jsx := ts.JsxOptions(
+        mode: ts.JsxMode.Automatic,
+        factory: "React.createElement",
+        fragment_factory: "React.Fragment",
+        import_source: "velox",
+        ssr_template_lowering: false,
+        ssr_template_defs: false,
+    )
+
+    // Single-child JSX only uses `_jsx` -> injects `import { jsx as _jsx } from "velox/jsx-runtime"`.
+    s1 := Source.FromStr(a, "page.tsx", "export const el = <div>hi</div>;", SourceKind.TsxModule, ParseGoal.ModuleGoal).Must()
+    var o1 := ParseOptions.Default()
+    o1.jsx = vx_jsx
+    u1 := ParseSource(a, s1, o1).Must()
+    Assert(u1.canonical_error.IsNone() && u1.diagnostics.Len() == 0)
+    Assert(u1.bodies[0].imports.Len() == 1)
+    imp1 := u1.bodies[0].imports[0]
+    Assert(u1.atoms.Name(imp1.import_atom) == "jsx")
+    Assert(u1.atoms.Name(imp1.local_atom) == "_jsx")
+    Assert(CountNodes(&u1, 0, NodeKind.ImportDecl) == 1)
+    var saw_vx_rt := false
+    for sl in u1.lits.strings.Items() {
+        if (str.From(sl.cooked) else { "" }) == "velox/jsx-runtime" {
+            saw_vx_rt = true
+        }
+    }
+    Assert(saw_vx_rt)
+
+    // Multi-child + Fragment injects all three: `jsx as _jsx`, `jsxs as _jsxs`, `Fragment as _Fragment`.
+    s2 := Source.FromStr(a, "frag.tsx", "export const f = <><p>a</p><p>b</p></>;", SourceKind.TsxModule, ParseGoal.ModuleGoal).Must()
+    u2 := ParseSource(a, s2, o1).Must()
+    Assert(u2.canonical_error.IsNone() && u2.diagnostics.Len() == 0)
+    Assert(u2.bodies[0].imports.Len() == 3)
+    var saw_jsx := false
+    var saw_jsxs := false
+    var saw_frag := false
+    for im in u2.bodies[0].imports {
+        nm := u2.atoms.Name(im.import_atom)
+        ln := u2.atoms.Name(im.local_atom)
+        if nm == "jsx" && ln == "_jsx" { saw_jsx = true }
+        if nm == "jsxs" && ln == "_jsxs" { saw_jsxs = true }
+        if nm == "Fragment" && ln == "_Fragment" { saw_frag = true }
+    }
+    Assert(saw_jsx && saw_jsxs && saw_frag)
+
+    // Existing manual `_jsx` import is not duplicated.
+    s3 := Source.FromStr(a, "dup.tsx", "import { jsx as _jsx } from 'custom'; export const x = <span/>;", SourceKind.TsxModule, ParseGoal.ModuleGoal).Must()
+    u3 := ParseSource(a, s3, o1).Must()
+    Assert(u3.canonical_error.IsNone() && u3.diagnostics.Len() == 0)
+    Assert(u3.bodies[0].imports.Len() == 2)
+    Assert(u3.atoms.Name(u3.bodies[0].imports[1].local_atom) == "_jsx$1")
+
+    // B-9: User bindings named `_jsx`, `_jsx$1`, `_jsxs`, `_Fragment` (before or AFTER JSX, top-level or nested)
+    // must NEVER collide with synthesized automatic JSX runtime imports!
+    s4 := Source.FromStr(a, "hygiene.tsx", "const _jsx = 1; const _jsx$1 = 2; export function V() { const el = <><p>{_jsx}</p><p>{_jsx$1}</p></>; const _Fragment = 3; return [el, _Fragment]; } const _jsxs = 4;", SourceKind.TsxModule, ParseGoal.ModuleGoal).Must()
+    u4 := ParseSource(a, s4, o1).Must()
+    Assert(u4.canonical_error.IsNone() && u4.diagnostics.Len() == 0)
+    Assert(u4.bodies[0].imports.Len() == 3)
+    var got_jsx_loc: str = ""
+    var got_jsxs_loc: str = ""
+    var got_frag_loc: str = ""
+    for im in u4.bodies[0].imports {
+        nm := u4.atoms.Name(im.import_atom)
+        ln := u4.atoms.Name(im.local_atom)
+        if nm == "jsx" { got_jsx_loc = ln }
+        if nm == "jsxs" { got_jsxs_loc = ln }
+        if nm == "Fragment" { got_frag_loc = ln }
+    }
+    Assert(got_jsx_loc == "_jsx$2")
+    Assert(got_jsxs_loc == "_jsxs$1")
+    Assert(got_frag_loc == "_Fragment$1")
 }

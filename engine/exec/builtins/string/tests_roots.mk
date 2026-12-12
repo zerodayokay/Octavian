@@ -73,7 +73,7 @@ PadMoves(env: mut runtime.Env, ck: mut string.Checks) {
     s2 := Str(env, "xyz")
     this := WithMover(env, "toString", word.Undefined, word.Undefined, s1)
     len := WithMover(env, "valueOf", s1, s2, word.BoxInt32(5))
-    r := CallNative(env, NPadEnd, this, [len, Str(env, "-")][..])
+    r := CallNative(env, NPadEnd, this, &[len, Str(env, "-")])
     ck.That(Moved(env, len) && StrIs(env, r, "xyz--"))
 }
 
@@ -88,7 +88,7 @@ IndexOfMoves(env: mut runtime.Env, ck: mut string.Checks) {
     s2 := Str(env, "world")
     this := WithMover(env, "toString", word.Undefined, word.Undefined, s1)
     pos := WithMover(env, "valueOf", s1, s2, word.BoxInt32(0))
-    r := CallNative(env, NIndexOf, this, [Str(env, "l"), pos][..])
+    r := CallNative(env, NIndexOf, this, &[Str(env, "l"), pos])
     ck.That(Moved(env, pos) && r == word.BoxInt32(3))
 }
 
@@ -108,7 +108,7 @@ BuilderSubtreeMoves(env: mut runtime.Env, ck: mut string.Checks) {
     template := Obj(env)
     SetProp(env, template, "raw", raw)
     sub := WithMover(env, "toString", p1, Str(env, "QQ"), Str(env, "-"))
-    r := CallNative(env, NRaw, word.Undefined, [template, sub][..])
+    r := CallNative(env, NRaw, word.Undefined, &[template, sub])
     ck.That(Moved(env, sub) && StrIs(env, r, "QQ-cd"))
 }
 

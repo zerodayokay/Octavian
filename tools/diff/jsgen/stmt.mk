@@ -38,7 +38,7 @@ Gen.Block(mut self, nest: int, min: int): OutOfMemory!void {
 Gen.Stmt(mut self, nest: int): OutOfMemory!void {
     self.stmts_left -= 1
     simple := nest >= MaxNest || self.stmts_left <= 0
-    var form := self.rng.Pick(StmtWeights[..])
+    var form := self.rng.Pick(&StmtWeights)
     if simple && form >= 3 && form <= 8 {
         form = 2
     }
@@ -60,7 +60,7 @@ Gen.Stmt(mut self, nest: int): OutOfMemory!void {
 
 // Decl declares a binding of a random type with var, let or const.
 Gen.Decl(mut self): OutOfMemory!void {
-    ty := DeclTypes[self.rng.Pick(DeclWeights[..])]
+    ty := DeclTypes[self.rng.Pick(&DeclWeights)]
     kind := self.rng.Below(3)
     try self.Line(["var ", "let ", "const "][kind])
     id := self.Fresh()
@@ -87,7 +87,7 @@ Gen.Stored(mut self, ty: Ty): OutOfMemory!void {
 
 // Assign stores into a mutable binding, or adds to a number.
 Gen.Assign(mut self): OutOfMemory!void {
-    ty := DeclTypes[self.rng.Pick(DeclWeights[..])]
+    ty := DeclTypes[self.rng.Pick(&DeclWeights)]
     v := self.Find(ty, true) else {
         try self.Decl()
         return
@@ -107,7 +107,7 @@ Gen.Assign(mut self): OutOfMemory!void {
 // MixStmt mixes a value of a random type into the checksum.
 Gen.MixStmt(mut self): OutOfMemory!void {
     try self.Line("__mix(")
-    try self.Expr(DeclTypes[self.rng.Pick(DeclWeights[..])], 3)
+    try self.Expr(DeclTypes[self.rng.Pick(&DeclWeights)], 3)
     try self.Raw(");\n")
 }
 

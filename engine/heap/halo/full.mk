@@ -104,6 +104,8 @@ export Nursery.FinishCycle[S: RootSource](mut self, a: &Arena, p: mut NurseryPar
 /// evac.mk), every block swept. False when the start pause could not run (a no-collect window, CT6.3, or a nursery
 /// its collection could not empty), which the next safepoint retries. Called at the safepoint.
 export Nursery.FullCollection[S: RootSource](mut self, a: &Arena, p: mut NurseryParts, r: mut NurseryRoots[S]): bool {
+    p.chunks.BeginGcReserve()
+    defer p.chunks.EndGcReserve()
     self.FinishCycle(a, mut *p, mut *r)
     if !barrier.MayCollect(&*p.agent_cx) || p.cycle.phases.Current() != PhaseIdle {
         return false

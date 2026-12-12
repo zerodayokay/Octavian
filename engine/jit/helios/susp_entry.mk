@@ -45,7 +45,7 @@ OsrSuspEntry(a: &Arena, g: mut helios_ir.Graph, rec: &lumen.CodeRecord, code: u3
     var key := helios_ir.NoNode
     if n > 1 {
         p := try g.AddImm(entry, helios_ir.Op.Param, helios_ir.Rep.Word64, SuspParamIndex, helios_ir.NoInputs)
-        key = try g.Add(entry, helios_ir.Op.Word64ToInt32, helios_ir.Rep.Int32, [p][..])
+        key = try g.Add(entry, helios_ir.Op.Word64ToInt32, helios_ir.Rep.Int32, &[p])
     }
     // The header, shared by every arm: argc, callee, new_target, in cell order.
     argc := try OsrLoad(g, dep.valid, stack.CellArgc)
@@ -106,7 +106,15 @@ export view struct SuspResumeBuild[L: BuildLowering, V: ValidityCells] {
 /// The resume entry of `input`'s generator into the empty graph `g`, every bytecode but the suspensions lowered by
 /// `lower`, the generator object in register `gen_reg`.
 export SuspResumeBuild[L, V].New(a: &Arena, g: mut helios_ir.Graph, input: CompileInput, lower: L, cells: V, gen_reg: u32): layout.CompileError!SuspResumeBuild[L, V] from a, input, lower, cells {
+    return try SuspResumeBuild[L, V].NewWithDataCageMask(a, g, input, lower, cells, gen_reg, 0)
+}
+
+/// Like `SuspResumeBuild.New`, configuring `Builder.SetDataCageMask` when `data_cage_mask != 0`.
+export SuspResumeBuild[L, V].NewWithDataCageMask(a: &Arena, g: mut helios_ir.Graph, input: CompileInput, lower: L, cells: V, gen_reg: u32, data_cage_mask: u64): layout.CompileError!SuspResumeBuild[L, V] from a, input, lower, cells {
     var b := Builder.New(a, CompileInput(rec: input.rec, profiles: input.profiles), BuildFrame.Outer())
+    if data_cage_mask != 0 {
+        b.SetDataCageMask(data_cage_mask)
+    }
     e := try OsrSuspEntry(a, g, input.rec, b.Frame().code, gen_reg)
     // The cursor of the code before the first suspension: a block the entry cannot reach.
     dead := try g.AddBlock()

@@ -631,45 +631,7 @@ export Inside.StringLength(&self, v: word.Value): ?u64 {
 
 /// Returns a UTF-8 view of string `v` (`Borrowed` on flat valid UTF-8, `Copied` in `copy_arena` otherwise).
 export Inside.StringViewBytes(&self, v: word.Value, copy_arena: &Arena): OutOfMemory!?CapiStrView from self, copy_arena {
-    if !word.IsString(v) {
-        return none
-    }
-    cl := self.env.s.Cells()
-    s := cl.Resolve(word.RefIndex(v))
-    utf8 := (cl.Flags(s.idx) & string.FlagUtf8) != 0
-    if utf8 {
-        if span := cl.SpanIn(s) {
-            if b := cl.SpanBytes(span) {
-                if IsValidStrictUtf8(b) {
-                    return some(CapiStrView.Borrowed(bytes: b))
-                }
-            }
-        }
-    }
-    n := Cast[int](cl.ByteLen(s.idx))
-    out := try copy_arena.Slice[u8](n)
-    var at := 0
-    var leaves := string.NewLeaves(s.idx)
-    for {
-        span := leaves.Next(cl) else {
-            break
-        }
-        k := Cast[int](span.len)
-        cl.ReadBytes(span.idx, span.size, span.off, mut out[at..at + k])
-        at += k
-    }
-    var i := 0
-    for i + 2 < at {
-        if out[i] == 0xED && out[i + 1] >= 0xA0 {
-            out[i] = 0xEF
-            out[i + 1] = 0xBF
-            out[i + 2] = 0xBD
-            i += 3
-        } else {
-            i += 1
-        }
-    }
-    return some(CapiStrView.Copied(bytes: out[0..at]))
+    return try NativeStringViewBytesInEnv(&self.env, v, copy_arena)
 }
 
 /// Copies up to `dst.Len` UTF-16 code units of `v` into `dst` and returns total UTF-16 units.
@@ -737,14 +699,14 @@ export Inside.NewErrorValue(mut self, kind: u32, msg: []u8): EvalError!word.Valu
         if !word.IsObject(ctor) {
             fail OutOfMemory
         }
-        t := runtime.ReserveTopWith(mut self.env, [ctor, word.Undefined, word.Undefined][..]) else { fail OutOfMemory }
+        t := runtime.ReserveTopWith(mut self.env, &[ctor, word.Undefined, word.Undefined]) else { fail OutOfMemory }
         defer runtime.Release(mut self.env, t)
         arr := try self.NewArrayValue(0)
         t.Store(mut *self.env.vs, 1, arr)
         msg_s := try self.NewStringUtf8(msg)
         t.Store(mut *self.env.vs, 2, msg_s)
         var args: [2]word.Value = [t.Load(&*self.env.vs, 1), t.Load(&*self.env.vs, 2)]
-        return try self.ConstructValue(t.Load(&*self.env.vs, 0), args[..], t.Load(&*self.env.vs, 0))
+        return try self.ConstructValue(t.Load(&*self.env.vs, 0), &args, t.Load(&*self.env.vs, 0))
     }
     ek := match kind {
         1 { runtime.ErrorKind.EvalError }
@@ -802,7 +764,7 @@ export Inside.LooseEqualsBool(mut self, a: word.Value, b: word.Value): EvalError
 
 /// Creates a new unique JS Symbol with optional description (`word.Undefined` for no description).
 export Inside.NewSymbolValue(mut self, desc: word.Value): EvalError!word.Value {
-    t := runtime.ReserveTopWith(mut self.env, [desc][..]) else { fail OutOfMemory }
+    t := runtime.ReserveTopWith(mut self.env, &[desc]) else { fail OutOfMemory }
     defer runtime.Release(mut self.env, t)
     var d_str: word.Value = word.Undefined
     if !word.IsUndefined(t.Load(&*self.env.vs, 0)) {

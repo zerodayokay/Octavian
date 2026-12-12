@@ -24,6 +24,7 @@ Parser.ParseImportDecl(mut self): ParseResultError!u32 {
     }
     var clause := ImportClause(def_atom: NoAtom, ns_atom: NoAtom, flags: 0, specs: List[u32].New(self.a))
     var spec_lit_idx: u32 = 0
+    vx_imp_start := self.vx_type_imports.Len()
     if self.cur.kind == TokenKind.String {
         // `import "mod"`
         spec_lit_idx = try self.ParseModuleSpecifierLit()
@@ -34,6 +35,15 @@ Parser.ParseImportDecl(mut self): ParseResultError!u32 {
         }
         _ = try self.Advance(LexGoal.Div)
         spec_lit_idx = try self.ParseModuleSpecifierLit()
+        if self.ts && self.opts.velox_schema_lowering && self.vx_type_imports.Len() > vx_imp_start {
+            if sp := try self.VxLitStrDup(spec_lit_idx) {
+                for i in vx_imp_start..self.vx_type_imports.Len() {
+                    self.vx_type_imports.ItemsMut()[i].specifier = sp
+                }
+            } else {
+                self.vx_type_imports.Truncate(vx_imp_start)
+            }
+        }
     }
     var attr_list := List[u32].New(self.a)
     var flags := clause.flags
@@ -63,6 +73,16 @@ Parser.ParseImportClause(mut self, clause: mut ImportClause): ParseResultError!v
         btok := try self.Advance(LexGoal.Div)
         clause.def_atom = try self.CookContextIdentAtom(btok, true, false)
         try self.PushImportEntry(clause.def_atom, self.default_atom, false, true, btok.start)
+        if self.ts && self.opts.velox_schema_lowering {
+            def_str := try self.a.Dup(self.out.atoms.Name(clause.def_atom))
+            try self.vx_type_imports.Push(VxTypeImport(
+                local_name: def_str,
+                imported_name: "default",
+                specifier: "",
+                is_namespace: false,
+                pos: btok.start,
+            ))
+        }
         if self.cur.kind != TokenKind.Comma {
             return
         }
@@ -123,6 +143,16 @@ Parser.ParseNamespaceImport(mut self): ParseResultError!u32 {
     ntok := try self.Advance(LexGoal.Div)
     atom := try self.CookContextIdentAtom(ntok, true, false)
     try self.PushImportEntry(atom, NoAtom, true, false, ntok.start)
+    if self.ts && self.opts.velox_schema_lowering {
+        ns_str := try self.a.Dup(self.out.atoms.Name(atom))
+        try self.vx_type_imports.Push(VxTypeImport(
+            local_name: ns_str,
+            imported_name: "",
+            specifier: "",
+            is_namespace: true,
+            pos: ntok.start,
+        ))
+    }
     return atom
 }
 
@@ -130,12 +160,29 @@ Parser.ParseNamespaceImport(mut self): ParseResultError!u32 {
 Parser.ParseNamedImports(mut self, specs: mut List[u32]): ParseResultError!void {
     _ = try self.Advance(LexGoal.Div) // '{'
     for self.cur.kind != TokenKind.RBrace && self.cur.kind != TokenKind.Eof {
-        if self.ts && try self.TsSkipTypeSpecifier() {
-            if self.cur.kind != TokenKind.Comma {
-                break
+        if self.ts {
+            if self.opts.velox_schema_lowering {
+                if ts_sp := try self.TsParseVxTypeSpecifier() {
+                    try self.vx_type_imports.Push(VxTypeImport(
+                        local_name: ts_sp.second,
+                        imported_name: ts_sp.first,
+                        specifier: "",
+                        is_namespace: false,
+                        pos: ts_sp.pos,
+                    ))
+                    if self.cur.kind != TokenKind.Comma {
+                        break
+                    }
+                    _ = try self.Advance(LexGoal.Div)
+                    continue
+                }
+            } else if try self.TsSkipTypeSpecifier() {
+                if self.cur.kind != TokenKind.Comma {
+                    break
+                }
+                _ = try self.Advance(LexGoal.Div)
+                continue
             }
-            _ = try self.Advance(LexGoal.Div)
-            continue
         }
         spos := self.cur.start
         itok := self.cur
@@ -152,6 +199,17 @@ Parser.ParseNamedImports(mut self, specs: mut List[u32]): ParseResultError!void 
             loc_atom = try self.CookContextIdentAtom(itok, true, false)
         }
         try self.PushImportEntry(loc_atom, imp_atom, false, false, spos)
+        if self.ts && self.opts.velox_schema_lowering {
+            loc_str := try self.a.Dup(self.out.atoms.Name(loc_atom))
+            imp_str := try self.a.Dup(self.out.atoms.Name(imp_atom))
+            try self.vx_type_imports.Push(VxTypeImport(
+                local_name: loc_str,
+                imported_name: imp_str,
+                specifier: "",
+                is_namespace: false,
+                pos: spos,
+            ))
+        }
         try specs.Push(try self.CurBodyMut().AddNode(AstNode(kind: NodeKind.ImportSpecifier, flags: 0, pos: spos, a: imp_atom, b: loc_atom)))
         if self.cur.kind != TokenKind.Comma {
             break
@@ -273,7 +331,18 @@ Parser.ParseExportDefault(mut self, pos: u32): ParseResultError!u32 {
     var inner: u32 = 0
     if self.ts && self.IsContextual(self.cur, "interface") && self.PeekToken().kind == TokenKind.Ident {
         _ = try self.Advance(LexGoal.Div)
+        was_decls := self.vx_type_decls.Len()
         try self.TsSkipInterfaceRest()
+        if self.opts.velox_schema_lowering && self.vx_type_decls.Len() > was_decls {
+            dname := self.vx_type_decls.Items()[was_decls].name
+            try self.vx_type_reexports.Push(VxTypeReExport(
+                exported_name: "default",
+                target_name: dname,
+                specifier: none,
+                is_star: false,
+                pos: pos,
+            ))
+        }
         return try self.TsErased(pos)
     }
     if self.ts && self.cur.kind == TokenKind.At {
@@ -314,6 +383,18 @@ Parser.ParseExportStar(mut self, pos: u32): ParseResultError!u32 {
     var attrs := List[u32].New(self.a)
     spec_lit := try self.ParseFromClause(mut attrs)
     try self.ConsumeSemicolon(LexGoal.RegExp)
+    if self.ts && self.opts.velox_schema_lowering {
+        if sp := try self.VxLitStrDup(spec_lit) {
+            exp_name := if ns_atom != NoAtom { try self.a.Dup(self.out.atoms.Name(ns_atom)) } else { "" }
+            try self.vx_type_reexports.Push(VxTypeReExport(
+                exported_name: exp_name,
+                target_name: "",
+                specifier: some(sp),
+                is_star: true,
+                pos: pos,
+            ))
+        }
+    }
     try self.PushExportEntry(ns_atom, NoAtom, true, ns_atom == NoAtom, false, pos)
     b := self.CurBodyMut()
     ex := try b.PushExtra(spec_lit)
@@ -361,13 +442,31 @@ Parser.ParseExportNamed(mut self, pos: u32): ParseResultError!u32 {
     var specs := List[u32].New(self.a)
     var first_needs_from: i64 = -1
     entries_start := self.CurBody().exports.Len()
+    vx_rx_start := self.vx_type_reexports.Len()
     for self.cur.kind != TokenKind.RBrace && self.cur.kind != TokenKind.Eof {
-        if self.ts && try self.TsSkipTypeSpecifier() {
-            if self.cur.kind != TokenKind.Comma {
-                break
+        if self.ts {
+            if self.opts.velox_schema_lowering {
+                if ts_sp := try self.TsParseVxTypeSpecifier() {
+                    try self.vx_type_reexports.Push(VxTypeReExport(
+                        exported_name: ts_sp.second,
+                        target_name: ts_sp.first,
+                        specifier: none,
+                        is_star: false,
+                        pos: ts_sp.pos,
+                    ))
+                    if self.cur.kind != TokenKind.Comma {
+                        break
+                    }
+                    _ = try self.Advance(LexGoal.Div)
+                    continue
+                }
+            } else if try self.TsSkipTypeSpecifier() {
+                if self.cur.kind != TokenKind.Comma {
+                    break
+                }
+                _ = try self.Advance(LexGoal.Div)
+                continue
             }
-            _ = try self.Advance(LexGoal.Div)
-            continue
         }
         spos := self.cur.start
         loc := try self.ParseModuleExportName()
@@ -380,6 +479,17 @@ Parser.ParseExportNamed(mut self, pos: u32): ParseResultError!u32 {
             first_needs_from = i64(spos)
         }
         try self.PushExportEntry(exp_atom, loc.atom, false, false, false, spos)
+        if self.ts && self.opts.velox_schema_lowering {
+            loc_str := try self.a.Dup(self.out.atoms.Name(loc.atom))
+            exp_str := try self.a.Dup(self.out.atoms.Name(exp_atom))
+            try self.vx_type_reexports.Push(VxTypeReExport(
+                exported_name: exp_str,
+                target_name: loc_str,
+                specifier: none,
+                is_star: false,
+                pos: spos,
+            ))
+        }
         try specs.Push(try self.CurBodyMut().AddNode(AstNode(kind: NodeKind.ExportSpecifier, flags: 0, pos: spos, a: loc.atom, b: exp_atom)))
         if self.cur.kind != TokenKind.Comma {
             break
@@ -397,6 +507,15 @@ Parser.ParseExportNamed(mut self, pos: u32): ParseResultError!u32 {
             e := mut self.CurBodyMut().exports.ItemsMut()[ei]
             e.has_from = true
             e.local_atom = NoAtom
+        }
+        if self.ts && self.opts.velox_schema_lowering && self.vx_type_reexports.Len() > vx_rx_start {
+            if sp := try self.VxLitStrDup(spec_lit) {
+                for i in vx_rx_start..self.vx_type_reexports.Len() {
+                    self.vx_type_reexports.ItemsMut()[i].specifier = some(sp)
+                }
+            } else {
+                self.vx_type_reexports.Truncate(vx_rx_start)
+            }
         }
     } else if first_needs_from >= 0 {
         fail ParseError(kind: ParseErrorKind.UnexpectedToken, pos: Trunc[u32](first_needs_from), phase: ErrorPhase.Syntax)
@@ -416,10 +535,16 @@ Parser.ParseExportNamed(mut self, pos: u32): ParseResultError!u32 {
 // a `var`, `let`, `const`, function or class declaration, nothing else.
 Parser.ParseExportDeclaration(mut self, pos: u32): ParseResultError!u32 {
     dpos := self.cur.start
+    was_decls := self.vx_type_decls.Len()
     decl := try self.ParseStatementListItem(false, false)
     dn := self.CurBody().nodes.Items()[int(decl)]
     // `export type`, `export interface`, `export declare`, an exported overload: erased, they export nothing.
     if self.ts && dn.kind == NodeKind.EmptyStmt && dn.pos == dpos && self.src.bytes[int(dpos)] != 0x3B { // not `export ;`
+        if self.opts.velox_schema_lowering && self.cur_body_idx == 0 {
+            for i in was_decls..self.vx_type_decls.Len() {
+                self.vx_type_decls.ItemsMut()[i].is_exported = true
+            }
+        }
         return decl
     }
     is_decl := match dn.kind {

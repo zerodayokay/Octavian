@@ -1,13 +1,15 @@
-// Zero-copy binary I/O buffers for Node/Bun/Deno runtimes and WebGPU/Canvas hosts (`06-embedding.md` §2, `B9`, `O13`).
-// Provides `BytesView` (zero-copy `BlockTable.CellBytes`), `SharedBytesView` (tear-free `SharedBytes`),
-// `NewExternalArrayBuffer`, `AdoptBuffer` with exactly-once finalizer delivery on detach / Halo GC / teardown,
-// and bulk `WriteBufferBytes` — zero `unsafe` blocks.
+// Zero-copy binary I/O buffers for Velox / Node-free runtimes and WebGPU/Canvas hosts (`06-embedding.md` §2, `B9`, `O13`).
+// Provides `BytesView` (zero-copy `BlockTable.CellBytes` or `ExternalBytesTable.ViewSlice`), `SharedBytesView`
+// (tear-free `SharedBytes`), zero-copy `ExternalMem`-backed `AdoptBuffer` / `NewExternalArrayBuffer` /
+// `NewExternalArrayBufferMut` / `NewExternalArrayBufferWithHost` with O(1) free-list slot compaction and
+// exactly-once finalizer delivery on detach / Halo GC / teardown, plus bulk `WriteBufferBytes` — zero `unsafe` blocks.
 
 import oct_exec.builtins.buffer
 import oct_exec.builtins.collections
 import oct_exec.builtins.typedarray
 import oct_exec.runtime
 import oct_heap.cage
+import oct_heap.trusted
 import oct_heap.word
 import oct_object.cell
 import oct_object.closure
@@ -20,8 +22,33 @@ import std.dyn
 /// or released at agent teardown (`(host, ctx, byte_len)`).
 export type BufferFinalizerFn = fn(?dyn.SharedRef, u64, u64): void
 
+/// Host backing callbacks for `Inside.NewExternalArrayBufferWithHost`.
+/// Every callback receives `EnterHooks.buffer_host` (`?dyn.SharedRef`) and the caller's `ctx: u64`.
+export struct ExternalBufferHost {
+    export read_fn: ?runtime.HostExtReadFn
+    export write_fn: ?runtime.HostExtWriteFn
+    export on_finalize: ?BufferFinalizerFn
+}
+
+const ExtKindSlice: u8 = 0
+const ExtKindOwned: u8 = 1
+const ExtKindCallback: u8 = 2
+const ExtKindTrustedCopy: u8 = 3
+
+linear view struct OwnedExtBuf {
+    buf: HeapList[u8]
+    alloc: &Alloc
+}
+
+OwnedExtBuf.Release(self) {
+    OwnedExtBuf(buf, alloc) := self
+    buf.Free(alloc)
+}
+
 plain view struct ExternalBufferEntry {
     weak_ref_pin: u32
+    ext_id: u32
+    kind: u8
     byte_len: u64
     host: ?dyn.SharedRef
     ctx: u64
@@ -29,46 +56,131 @@ plain view struct ExternalBufferEntry {
     finalized: bool
 }
 
-/// Per-agent table tracking host-backed `ArrayBuffer` finalizers via Halo `InstanceWeakRef` cells (`0` unsafe).
-export view struct ExternalBufferTable {
+/// Per-agent table tracking zero-copy `ExternalMem` host-backed `ArrayBuffer` storage and finalizers with O(1)
+/// free-list slot compaction. Linear so every owned `HeapList[u8]` is released on teardown.
+export linear view struct ExternalBufferTable {
     entries: List[ExternalBufferEntry]
+    owned_bufs: HeapList[?OwnedExtBuf]
+    free_slots: List[u32]
+    live_count: u32
     default_host: ?dyn.SharedRef
+    table_alloc: &Alloc
+    copy_alloc: &trusted.AgentTrustedAlloc
 }
 
-/// Creates an empty `ExternalBufferTable` backed by arena `a` (with optional default host from `EnterHooks`).
-export ExternalBufferTable.New(a: &Arena): ExternalBufferTable from a {
-    return ExternalBufferTable(entries: List[ExternalBufferEntry].New(a), default_host: none)
+/// Creates an `ExternalBufferTable` bound to `default_host` and off-GC-heap allocators.
+export ExternalBufferTable.NewWithHostAndAlloc(
+    a: &Arena,
+    default_host: ?dyn.SharedRef,
+    table_alloc: &Alloc,
+    copy_alloc: &trusted.AgentTrustedAlloc,
+): ExternalBufferTable from a, default_host, table_alloc, copy_alloc {
+    return ExternalBufferTable(
+        entries: List[ExternalBufferEntry].New(a),
+        owned_bufs: HeapList[?OwnedExtBuf].New(table_alloc),
+        free_slots: List[u32].New(a),
+        live_count: 0,
+        default_host: default_host,
+        table_alloc: table_alloc,
+        copy_alloc: copy_alloc,
+    )
 }
 
-/// Creates an `ExternalBufferTable` pre-bound to `default_host` from `EnterHooks.buffer_host` (`O13`).
-export ExternalBufferTable.NewWithHost(a: &Arena, default_host: ?dyn.SharedRef into a): ExternalBufferTable from a {
-    return ExternalBufferTable(entries: List[ExternalBufferEntry].New(a), default_host: default_host)
-}
-
-/// Returns the number of registered external buffers whose finalizer has not yet run.
+/// Returns the number of registered external buffers whose finalizer has not yet run (O(1)).
 export ExternalBufferTable.LiveCount(&self): u32 {
-    var live: u32 = 0
-    for e in self.entries.Items() {
-        if !e.finalized {
-            live = live +% 1
-        }
-    }
-    return live
+    return self.live_count
 }
 
-/// Fires all remaining unfinalized buffer finalizers exactly once (called on agent teardown).
-export ExternalBufferTable.FinalizeAll(mut self) {
-    def_h := self.default_host
-    items := self.entries.ItemsMut()
-    for i in 0..items.Len() {
-        if !items[i].finalized {
-            items[i].finalized = true
-            if cb := items[i].on_finalize {
-                h := if items[i].host.IsSome() { items[i].host } else { def_h }
-                cb(h, items[i].ctx, items[i].byte_len)
-            }
+/// Returns total allocated tracking slot capacity (active + recycled free-list slots) for compaction verification.
+export ExternalBufferTable.TableCapacity(&self): u32 {
+    return Trunc[u32](Cast[u64](self.entries.Len()))
+}
+
+// Unregisters external backing and frees any owned `HeapList[u8]` at `idx` (always Unregister BEFORE Free!).
+ExternalBufferTable.ReleaseBackingAt(
+    mut self,
+    jobs: mut runtime.JobQueue,
+    idx: int,
+    ext_id: u32,
+    kind: u8,
+) {
+    if kind == ExtKindCallback {
+        _ = jobs.UnregisterHostExtCb(ext_id)
+    } else if kind == ExtKindTrustedCopy {
+        _ = jobs.ExtBytesMut().UnregisterWith(ext_id, some(self.copy_alloc))
+    } else {
+        _ = jobs.ExtBytesMut().Unregister(ext_id)
+    }
+    if idx < self.owned_bufs.Len() {
+        prev := Replace(mut self.owned_bufs.ItemsMut()[idx], none)
+        if o := prev {
+            o.Release()
         }
     }
+}
+
+// Clears entry metadata at `idx` and pushes `idx` onto `free_slots` in O(1).
+ExternalBufferTable.RecycleEntrySlot(mut self, idx: int) {
+    self.entries.ItemsMut()[idx] = ExternalBufferEntry(
+        weak_ref_pin: 0,
+        ext_id: 0,
+        kind: 0,
+        byte_len: 0,
+        host: none,
+        ctx: 0,
+        on_finalize: none,
+        finalized: true,
+    )
+    _ = self.free_slots.Push(Trunc[u32](Cast[u64](idx))) else {}
+}
+
+/// Fires all remaining unfinalized buffer finalizers exactly once and frees all owned backing buffers (teardown).
+export ExternalBufferTable.FinalizeAll(mut self, jobs: mut runtime.JobQueue) {
+    def_h := self.default_host
+    n := self.entries.Len()
+    for i in 0..n {
+        e := self.entries.Items()[i]
+        if e.finalized {
+            continue
+        }
+        ext_id := e.ext_id
+        kind := e.kind
+        ctx := e.ctx
+        byte_len := e.byte_len
+        h := if e.host.IsSome() { e.host } else { def_h }
+        cb_opt := e.on_finalize
+        if self.live_count > 0 {
+            self.live_count = self.live_count -% 1
+        }
+        self.ReleaseBackingAt(jobs, i, ext_id, kind)
+        self.RecycleEntrySlot(i)
+        if cb := cb_opt {
+            cb(h, ctx, byte_len)
+        }
+    }
+}
+
+/// Consumes `ExternalBufferTable`, running `FinalizeAll` and releasing its internal `owned_bufs` buffer (`0` leaks).
+export ExternalBufferTable.Close(self, jobs: mut runtime.JobQueue) {
+    var tab := self
+    tab.FinalizeAll(jobs)
+    ExternalBufferTable(
+        entries: _,
+        owned_bufs: ob,
+        free_slots: _,
+        live_count: _,
+        default_host: _,
+        table_alloc: ta,
+        copy_alloc: _,
+    ) := tab
+    var ob_v := ob
+    for {
+        item := ob_v.Pop() else { break }
+        if o := item {
+            o.Release()
+        }
+    }
+    ob_v.FreeEmpty(ta)
 }
 
 /// Allocates a Halo `InstanceWeakRef` cell referencing `target` without adding `target` to `KeptObjects`.
@@ -82,7 +194,7 @@ AllocTrackingWeakRef(env: mut runtime.Env, t: &runtime.Temps, target_slot: u64, 
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else {
         return false
     }
     t.Store(mut *env.vs, wr_slot, word.EncodeObjectUnchecked(o.idx))
@@ -90,33 +202,24 @@ AllocTrackingWeakRef(env: mut runtime.Env, t: &runtime.Temps, target_slot: u64, 
     return h.StoreValue(o.idx, cage.ObjectHeaderBytes +% 8, cage.ObjectHeaderBytes, t.Load(&*env.vs, target_slot))
 }
 
-// Extracts the underlying `InstanceArrayBuffer` cell index for an attached unshared ArrayBuffer/TypedArray/DataView.
-ResolveUnsharedBufIdx(env: &runtime.Env, val: word.Value): ?u32 {
-    if buffer.IsArrayBufferObj(env, val) {
-        return some(word.RefIndex(val))
-    }
-    if ta_kind := typedarray.TypedArrayKindOf(env, val) {
-        w := typedarray.MakeTypedArrayWithBufferWitnessRecord(env, word.RefIndex(val), ta_kind)
-        return some(w.buf_idx)
-    }
-    if buffer.IsDataViewObj(env, val) {
-        w := buffer.MakeDataViewWithBufferWitnessRecord(env, word.RefIndex(val))
-        return some(w.buf_idx)
-    }
-    return none
-}
-
 /// Returns a zero-copy, borrow-checked `[]u8` slice directly over the live backing store of an unshared, attached,
 /// in-bounds `ArrayBuffer`, `TypedArray`, or `DataView` (`O13`, `B9`).
-/// Returns `none` for non-buffers, detached buffers, out-of-bounds views, `SharedArrayBuffer`s, and non-moving
-/// DataStore/ExternalMem Wasm buffers (`B9`, W1D).
+/// Works for both Halo-managed buffers (`BlockTable.CellBytes`) and slice/`HeapList`-backed host `ExternalMem`
+/// buffers (`ExternalBytesTable.ViewSlice`). Returns `none` for non-buffers, detached buffers, OOB views,
+/// `SharedArrayBuffer`s, callback-backed host buffers, and Wasm DataStore/ExternalMem buffers.
 export Inside.BytesView(&self, val: word.Value): ?[]u8 from self {
-    (err, store_idx, byte_off, byte_len) := ResolveUnsharedBytesVal(&self.env, val)
+    (err, buf_idx, store_idx, byte_off, byte_len) := ResolveUnsharedBytesVal(&self.env, val)
     if err != 0 {
         return none
     }
     if byte_len == 0 {
         return some(b"")
+    }
+    if buffer.IsHostExtBuffer(&self.env, buf_idx) {
+        return self.env.HostExtViewSlice(buffer.BufferExternalMemId(&self.env, buf_idx), byte_off, byte_len)
+    }
+    if buffer.IsDataStoreBuffer(&self.env, buf_idx) || buffer.IsExternalMemBuffer(&self.env, buf_idx) {
+        return none
     }
     if store_idx == 0 {
         return none
@@ -132,10 +235,10 @@ export Inside.SharedBytesView(&self, val: word.Value): ?SharedBytes from self {
 }
 
 /// Bulk-copies `src` into an attached, unshared `ArrayBuffer`, `TypedArray`, or `DataView` at `offset` via
-/// `BlockTable.CellWriteBytes` or `buffer.WriteArrayBufferSlice` for DataStore/ExternalMem buffers (`O13`, W1D).
+/// `buffer.WriteArrayBufferSlice` (DataStore / ExternalMem / HostExt) or `BlockTable.CellWriteBytes` (`O13`).
 /// Returns `false` if detached, shared, non-buffer, or out of bounds.
 export Inside.WriteBufferBytes(mut self, val: word.Value, offset: u64, src: []u8): bool {
-    (err, store_idx, byte_off, byte_len) := ResolveUnsharedBytesVal(&self.env, val)
+    (err, buf_idx, store_idx, byte_off, byte_len) := ResolveUnsharedBytesVal(&self.env, val)
     if err != 0 {
         return false
     }
@@ -146,11 +249,11 @@ export Inside.WriteBufferBytes(mut self, val: word.Value, offset: u64, src: []u8
     if slen == 0 {
         return true
     }
-    if store_idx == 0 {
-        buf_idx := ResolveUnsharedBufIdx(&self.env, val) else {
-            return false
-        }
+    if buffer.IsDataStoreBuffer(&self.env, buf_idx) || buffer.IsExternalMemBuffer(&self.env, buf_idx) {
         return buffer.WriteArrayBufferSlice(&self.env, buf_idx, byte_off +% offset, src)
+    }
+    if store_idx == 0 {
+        return false
     }
     store_size := buffer.BufferStoreSize(&self.env, store_idx)
     return self.env.s.bt.CellWriteBytes(
@@ -225,9 +328,114 @@ PinExtBufferTempSlot(env: mut runtime.Env, t: &runtime.Temps, slot: u64): ?u32 {
     return runtime.PinJobRoot(env, t.Load(&*env.vs, slot))
 }
 
-/// Creates an `ArrayBuffer` populated from host-supplied `data` and registers `on_finalize(host, ctx, byte_len)` to
-/// run **exactly once** when the buffer is detached (by host or JS `transfer()`), collected by Halo GC, or at agent
-/// teardown (`O13`).
+// Pops a recycled slot from `free_slots`, or appends one inactive slot to both `entries` and `owned_bufs` atomically.
+Inside.ReserveExtBufferSlot(mut self): OutOfMemory!int {
+    if free_idx := self.ext_buffers.free_slots.Pop() {
+        return Cast[int](free_idx)
+    }
+    idx := self.ext_buffers.entries.Len()
+    try self.ext_buffers.entries.Push(ExternalBufferEntry(
+        weak_ref_pin: 0,
+        ext_id: 0,
+        kind: 0,
+        byte_len: 0,
+        host: none,
+        ctx: 0,
+        on_finalize: none,
+        finalized: true,
+    ))
+    empty_slot: ?OwnedExtBuf = none
+    self.ext_buffers.owned_bufs.Push(self.ext_buffers.table_alloc, empty_slot) else {
+        if o := empty_slot {
+            o.Release()
+        }
+        _ = self.ext_buffers.entries.Pop()
+        fail OutOfMemory
+    }
+    return idx
+}
+
+Inside.ReleaseUnusedExtBufferSlot(mut self, slot_idx: int) {
+    _ = self.ext_buffers.free_slots.Push(Trunc[u32](Cast[u64](slot_idx))) else {}
+}
+
+// Allocates the Halo `FlagBufferExternalMem | FlagBufferHostExt` `ArrayBuffer` + tracking `WeakRef` + root pin.
+// Stores the rooted `ArrayBuffer` in `t[0]` and returns `wr_pin` on success.
+Inside.AllocTrackedHostExtBuffer(
+    mut self,
+    t: &runtime.Temps,
+    ext_id: u32,
+    byte_len: u64,
+): EvalError!u32 {
+    ab := buffer.NewHostExternalArrayBuffer(mut self.env, ext_id, byte_len)
+    if ab == word.Exc {
+        fail runtime.ScriptThrow(phase: Phase.Runtime)
+    }
+    if ab == word.Term {
+        fail runtime.ScriptTerminated
+    }
+    t.Store(mut *self.env.vs, 0, ab)
+    if !AllocTrackingWeakRef(mut self.env, t, 0, 1) {
+        fail OutOfMemory
+    }
+    wr_pin := PinExtBufferTempSlot(mut self.env, t, 1) else {
+        fail OutOfMemory
+    }
+    return wr_pin
+}
+
+/// Adopts an owned `HeapList[u8]` buffer **zero-copy** into an `ExternalMem`-backed JS `ArrayBuffer`.
+/// The JS `ArrayBuffer` reads and writes `buf`'s memory directly with zero Halo GC-heap byte copies.
+/// On detach (host or JS `transfer()`), Halo GC collection, or agent teardown, the backing slot is unregistered
+/// first, `buf` is freed via `alloc`, and `on_finalize(host, ctx, byte_len)` fires **exactly once**.
+/// On error, `buf` remains owned by the caller per Mk's linear-on-failure rule.
+export Inside.AdoptBuffer(
+    mut self,
+    buf: HeapList[u8] into self,
+    alloc: &Alloc into self,
+    host: ?dyn.SharedRef into self,
+    ctx: u64,
+    on_finalize: ?BufferFinalizerFn,
+): EvalError!word.Value {
+    n := Cast[u64](buf.Len())
+    slot_idx := try self.ReserveExtBufferSlot()
+    ext_id := self.env.jobs.ExtBytesMut().RegisterOwnedBytes(buf.Items()) else {
+        self.ReleaseUnusedExtBufferSlot(slot_idx)
+        fail OutOfMemory
+    }
+    t := runtime.ReserveTop(mut self.env, 2) else {
+        _ = self.env.jobs.ExtBytesMut().Unregister(ext_id)
+        self.ReleaseUnusedExtBufferSlot(slot_idx)
+        fail OutOfMemory
+    }
+    defer runtime.Release(mut self.env, t)
+    wr_pin := self.AllocTrackedHostExtBuffer(&t, ext_id, n) else err {
+        _ = self.env.jobs.ExtBytesMut().Unregister(ext_id)
+        self.ReleaseUnusedExtBufferSlot(slot_idx)
+        fail err
+    }
+    // Infallible commit: store entry metadata first, then transfer linear `buf` ownership into `owned_bufs[slot_idx]`.
+    self.ext_buffers.entries.ItemsMut()[slot_idx] = ExternalBufferEntry(
+        weak_ref_pin: wr_pin,
+        ext_id: ext_id,
+        kind: ExtKindOwned,
+        byte_len: n,
+        host: host,
+        ctx: ctx,
+        on_finalize: on_finalize,
+        finalized: false,
+    )
+    prev := Replace(mut self.ext_buffers.owned_bufs.ItemsMut()[slot_idx], some(OwnedExtBuf(buf: buf, alloc: alloc)))
+    if p := prev {
+        p.Release()
+    }
+    self.ext_buffers.live_count = self.ext_buffers.live_count +% 1
+    return t.Load(&*self.env.vs, 0)
+}
+
+/// Creates a host `ExternalMem`-backed `ArrayBuffer` populated from read-only `data` (allocated off the Halo GC heap
+/// in the agent's freeable `AgentTrustedAlloc`, supporting zero-copy `BytesView` and O(1) slot compaction) and
+/// registers `on_finalize(host, ctx, byte_len)` to run **exactly once** on detach, Halo GC, or teardown (`O13`).
 export Inside.NewExternalArrayBuffer(
     mut self,
     data: []u8,
@@ -236,54 +444,114 @@ export Inside.NewExternalArrayBuffer(
     on_finalize: ?BufferFinalizerFn,
 ): EvalError!word.Value {
     n := Cast[u64](data.Len())
-    t := runtime.ReserveTop(mut self.env, 5) else { fail OutOfMemory }
-    defer runtime.Release(mut self.env, t)
-    t.Store(mut *self.env.vs, 0, self.env.realm.GetIntrinsic(realm.IntrinsicId.ArrayBuffer))
-    ab := buffer.AllocateArrayBuffer(mut self.env, &t, 0, 1, 2, n, false, n)
-    if ab == word.Exc {
-        fail runtime.ScriptThrow(phase: Phase.Runtime)
-    }
-    if ab == word.Term {
-        fail runtime.ScriptTerminated
-    }
-    if n > 0 {
-        ab_idx := word.RefIndex(t.Load(&*self.env.vs, 1))
-        store_idx := buffer.BufferStoreIdx(&self.env, ab_idx)
-        store_size := buffer.BufferStoreSize(&self.env, store_idx)
-        _ = self.env.s.bt.CellWriteBytes(self.env.s.c, store_idx, store_size, elements.StoreHeaderBytes, data)
-    }
-    if !AllocTrackingWeakRef(mut self.env, &t, 1, 3) {
+    slot_idx := try self.ReserveExtBufferSlot()
+    ext_id := self.env.jobs.ExtBytesMut().RegisterCopy(self.ext_buffers.copy_alloc, data) else {
+        self.ReleaseUnusedExtBufferSlot(slot_idx)
         fail OutOfMemory
     }
-    wr_pin := PinExtBufferTempSlot(mut self.env, &t, 3) else { fail OutOfMemory }
-    self.ext_buffers.entries.Push(ExternalBufferEntry(
+    t := runtime.ReserveTop(mut self.env, 2) else {
+        _ = self.env.jobs.ExtBytesMut().UnregisterWith(ext_id, some(self.ext_buffers.copy_alloc))
+        self.ReleaseUnusedExtBufferSlot(slot_idx)
+        fail OutOfMemory
+    }
+    defer runtime.Release(mut self.env, t)
+    wr_pin := self.AllocTrackedHostExtBuffer(&t, ext_id, n) else err {
+        _ = self.env.jobs.ExtBytesMut().UnregisterWith(ext_id, some(self.ext_buffers.copy_alloc))
+        self.ReleaseUnusedExtBufferSlot(slot_idx)
+        fail err
+    }
+    self.ext_buffers.entries.ItemsMut()[slot_idx] = ExternalBufferEntry(
         weak_ref_pin: wr_pin,
+        ext_id: ext_id,
+        kind: ExtKindTrustedCopy,
         byte_len: n,
         host: host,
         ctx: ctx,
         on_finalize: on_finalize,
         finalized: false,
-    )) else {
-        runtime.UnpinJobRoot(mut self.env, wr_pin)
-        fail OutOfMemory
-    }
-    return t.Load(&*self.env.vs, 1)
+    )
+    self.ext_buffers.live_count = self.ext_buffers.live_count +% 1
+    return t.Load(&*self.env.vs, 0)
 }
 
-/// Adopts an owned `HeapList[u8]` buffer into a JS `ArrayBuffer`, releasing `buf` via `alloc` on success
-/// (on error, `buf` remains owned by the caller per Mk's linear-on-failure rule) and registering
-/// `on_finalize(host, ctx, byte_len)` to run exactly once on detach, GC collection, or teardown (`O13`).
-export Inside.AdoptBuffer(
+/// Creates a **zero-copy** `ExternalMem`-backed `ArrayBuffer` directly over mutable host slice `data`.
+/// JS `Uint8Array` / `DataView` / `BytesView` read and mutate `data` in place with zero copies and zero heap
+/// allocations for payload bytes. `data` stays borrowed for the agent's lifetime (`into self`), and `on_finalize`
+/// runs **exactly once** on detach, Halo GC, or teardown.
+export Inside.NewExternalArrayBufferMut(
     mut self,
-    buf: HeapList[u8],
-    alloc: &Alloc,
+    data: mut []u8 into self,
     host: ?dyn.SharedRef into self,
     ctx: u64,
     on_finalize: ?BufferFinalizerFn,
 ): EvalError!word.Value {
-    res := try self.NewExternalArrayBuffer(buf.Items(), host, ctx, on_finalize)
-    buf.Free(alloc)
-    return res
+    n := Cast[u64](data.Len())
+    slot_idx := try self.ReserveExtBufferSlot()
+    ext_id := self.env.jobs.ExtBytesMut().RegisterSlice(data) else {
+        self.ReleaseUnusedExtBufferSlot(slot_idx)
+        fail OutOfMemory
+    }
+    t := runtime.ReserveTop(mut self.env, 2) else {
+        _ = self.env.jobs.ExtBytesMut().Unregister(ext_id)
+        self.ReleaseUnusedExtBufferSlot(slot_idx)
+        fail OutOfMemory
+    }
+    defer runtime.Release(mut self.env, t)
+    wr_pin := self.AllocTrackedHostExtBuffer(&t, ext_id, n) else err {
+        _ = self.env.jobs.ExtBytesMut().Unregister(ext_id)
+        self.ReleaseUnusedExtBufferSlot(slot_idx)
+        fail err
+    }
+    self.ext_buffers.entries.ItemsMut()[slot_idx] = ExternalBufferEntry(
+        weak_ref_pin: wr_pin,
+        ext_id: ext_id,
+        kind: ExtKindSlice,
+        byte_len: n,
+        host: host,
+        ctx: ctx,
+        on_finalize: on_finalize,
+        finalized: false,
+    )
+    self.ext_buffers.live_count = self.ext_buffers.live_count +% 1
+    return t.Load(&*self.env.vs, 0)
+}
+
+/// Creates a **zero-copy** callback-backed `ExternalMem` `ArrayBuffer` of `byte_len` bytes delegating reads, writes,
+/// and exact-once finalization to `backing` (`ExternalBufferHost`) with `EnterHooks.buffer_host` + `ctx`.
+export Inside.NewExternalArrayBufferWithHost(
+    mut self,
+    byte_len: u64,
+    backing: ExternalBufferHost,
+    ctx: u64,
+): EvalError!word.Value {
+    slot_idx := try self.ReserveExtBufferSlot()
+    ext_id := self.env.jobs.RegisterHostExtCb(ctx, byte_len, backing.read_fn, backing.write_fn) else {
+        self.ReleaseUnusedExtBufferSlot(slot_idx)
+        fail OutOfMemory
+    }
+    t := runtime.ReserveTop(mut self.env, 2) else {
+        _ = self.env.jobs.UnregisterHostExtCb(ext_id)
+        self.ReleaseUnusedExtBufferSlot(slot_idx)
+        fail OutOfMemory
+    }
+    defer runtime.Release(mut self.env, t)
+    wr_pin := self.AllocTrackedHostExtBuffer(&t, ext_id, byte_len) else err {
+        _ = self.env.jobs.UnregisterHostExtCb(ext_id)
+        self.ReleaseUnusedExtBufferSlot(slot_idx)
+        fail err
+    }
+    self.ext_buffers.entries.ItemsMut()[slot_idx] = ExternalBufferEntry(
+        weak_ref_pin: wr_pin,
+        ext_id: ext_id,
+        kind: ExtKindCallback,
+        byte_len: byte_len,
+        host: none,
+        ctx: ctx,
+        on_finalize: backing.on_finalize,
+        finalized: false,
+    )
+    self.ext_buffers.live_count = self.ext_buffers.live_count +% 1
+    return t.Load(&*self.env.vs, 0)
 }
 
 /// Detaches unshared `ArrayBuffer` `ab` and immediately fires its registered external finalizer (if any) once (`O13`).
@@ -303,8 +571,9 @@ export Inside.DetachArrayBuffer(mut self, ab: word.Value): bool {
 }
 
 /// Polls all registered external `ArrayBuffer`s: any buffer collected by Halo GC (its `InstanceWeakRef` target cleared
-/// to `undefined`) or detached (`IsDetachedBuffer`, including JS `ArrayBuffer.prototype.transfer`) has its finalizer
-/// invoked exactly once and its weak-ref tracking slot recycled (`O13`, `[B-5]`). Returns the count of finalizers invoked.
+/// to `undefined`) or detached (`IsDetachedBuffer`, including JS `ArrayBuffer.prototype.transfer`) unregisters its
+/// `ExternalMem` backing, frees any adopted `HeapList[u8]`, recycles its tracking slot in O(1), and invokes its
+/// finalizer **exactly once** (`O13`, `[B-5]`). Returns the count of finalizers settled.
 export Inside.PollBufferFinalizers(mut self): u32 {
     var sc := self.env.scratch.Sub() else {
         return 0
@@ -329,15 +598,23 @@ export Inside.PollBufferFinalizers(mut self): u32 {
             }
         }
         if should_finalize {
-            self.ext_buffers.entries.ItemsMut()[i].finalized = true
             pin := entry.weak_ref_pin
+            ext_id := entry.ext_id
+            kind := entry.kind
+            self.ext_buffers.entries.ItemsMut()[i].finalized = true
+            if self.ext_buffers.live_count > 0 {
+                self.ext_buffers.live_count = self.ext_buffers.live_count -% 1
+            }
             runtime.UnpinJobRoot(mut self.env, pin)
-            if entry.on_finalize.IsSome() {
-                due.Push(i) else {
-                    if cb := entry.on_finalize {
-                        h := if entry.host.IsSome() { entry.host } else { def_h }
-                        cb(h, entry.ctx, entry.byte_len)
-                    }
+            self.ext_buffers.ReleaseBackingAt(mut *self.env.jobs, i, ext_id, kind)
+            due.Push(i) else {
+                h := if entry.host.IsSome() { entry.host } else { def_h }
+                cb_opt := entry.on_finalize
+                ctx := entry.ctx
+                byte_len := entry.byte_len
+                self.ext_buffers.RecycleEntrySlot(i)
+                if cb := cb_opt {
+                    cb(h, ctx, byte_len)
                 }
             }
             fired = fired +% 1
@@ -345,19 +622,58 @@ export Inside.PollBufferFinalizers(mut self): u32 {
         i += 1
     }
     for idx in due.Items() {
-        items := self.ext_buffers.entries.Items()
-        if idx < items.Len() {
-            e := items[idx]
-            if cb := e.on_finalize {
-                h := if e.host.IsSome() { e.host } else { def_h }
-                cb(h, e.ctx, e.byte_len)
+        if idx < self.ext_buffers.entries.Len() {
+            e := self.ext_buffers.entries.Items()[idx]
+            h := if e.host.IsSome() { e.host } else { def_h }
+            cb_opt := e.on_finalize
+            ctx := e.ctx
+            byte_len := e.byte_len
+            self.ext_buffers.RecycleEntrySlot(idx)
+            if cb := cb_opt {
+                cb(h, ctx, byte_len)
             }
         }
     }
     return fired
 }
 
-/// Returns how many external/adopted `ArrayBuffer`s currently await finalization.
+/// Returns how many external/adopted `ArrayBuffer`s currently await finalization (O(1)).
 export Inside.LiveExternalBufferCount(&self): u32 {
     return self.ext_buffers.LiveCount()
+}
+
+/// Returns total allocated slot capacity of the external-buffer tracking table (active + recycled).
+export Inside.ExternalBufferTableCapacity(&self): u32 {
+    return self.ext_buffers.TableCapacity()
+}
+
+/// Returns total allocated slot capacity of the underlying `ExternalBytesTable` (active + recycled).
+export Inside.ExternalBytesTableCapacity(&self): u32 {
+    return self.env.jobs.ExtBytes().SlotCapacity()
+}
+
+/// Returns total allocated slot capacity of the callback-backed host buffer table (active + recycled).
+export Inside.ExternalCallbackTableCapacity(&self): u32 {
+    return self.env.jobs.HostExtCbCapacity()
+}
+
+/// Finalizes all remaining external buffers on this agent immediately (idempotent; also run by `Inside.Close`).
+/// Detaches every live tracked `InstanceArrayBuffer` cell BEFORE unpinning and recycling its backing `ext_id`,
+/// preventing both live-agent ABA slot aliasing and stale external backing references in captured app snapshots (`B-1`).
+export Inside.FinalizeExternalBuffers(mut self) {
+    n := self.ext_buffers.entries.Len()
+    for i in 0..n {
+        e := self.ext_buffers.entries.Items()[i]
+        if !e.finalized {
+            wr_val := runtime.GetPinnedJobRoot(&self.env, e.weak_ref_pin)
+            if word.IsObject(wr_val) {
+                target := collections.WeakRefTargetOf(&self.env, word.RefIndex(wr_val))
+                if word.IsObject(target) && !buffer.IsDetachedBuffer(&self.env, word.RefIndex(target)) {
+                    _ = buffer.DetachArrayBuffer(mut self.env, word.RefIndex(target))
+                }
+            }
+            runtime.UnpinJobRoot(mut self.env, e.weak_ref_pin)
+        }
+    }
+    self.ext_buffers.FinalizeAll(mut *self.env.jobs)
 }

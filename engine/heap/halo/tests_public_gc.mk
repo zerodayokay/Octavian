@@ -254,7 +254,7 @@ test "L6-01 H8 both-orders: mixed block half published, dropped, both collectors
         }
         var ag := ag_blk.Split()
         var hp := roots.Heap.Of(mut ag)
-        committed := CommitPublishBitsInCycle(&hp, &c, mut bt, mut cycle.pub_starts, entries[..], false, some(&pub_gc), 0)
+        committed := CommitPublishBitsInCycle(&hp, &c, mut bt, mut cycle.pub_starts, &entries, false, some(&pub_gc), 0)
         Assert(committed == 8 && bt.LoadState(blk) == trusted.BlockStateMixed)
         // Check all 8 pub_starts lines (lines 8..15) are marked live in pub_starts.
         for i in 0..8 {
@@ -807,7 +807,7 @@ test "L6-01 review: HandOffMixedBlocksWithGC coordinates in-flight PublicGC mark
         PublishEntry(idx: pub_live, size_bytes: 256, is_string: false, is_slice: false, slice_parent: 0),
         PublishEntry(idx: pub_dead, size_bytes: 256, is_string: false, is_slice: false, slice_parent: 0),
     ]
-    Assert(CommitPublishBitsInCycle(&hp, &c, mut bt, mut pub_starts, ents1[..], false, some(&pub_gc), 0) == 2)
+    Assert(CommitPublishBitsInCycle(&hp, &c, mut bt, mut pub_starts, &ents1, false, some(&pub_gc), 0) == 2)
     Assert(bt.LoadState(blk1) == trusted.BlockStateMixed)
 
     c1 := pub_gc.BeginPublicCycle(&c, &bt, layouts)
@@ -841,7 +841,7 @@ test "L6-01 review: HandOffMixedBlocksWithGC coordinates in-flight PublicGC mark
     var ents2: [1]PublishEntry = [
         PublishEntry(idx: pub2_dead, size_bytes: 256, is_string: false, is_slice: false, slice_parent: 0),
     ]
-    Assert(CommitPublishBitsInCycle(&hp, &c, mut bt, mut pub_starts, ents2[..], false, some(&pub_gc), 0) == 1)
+    Assert(CommitPublishBitsInCycle(&hp, &c, mut bt, mut pub_starts, &ents2, false, some(&pub_gc), 0) == 1)
     c2 := pub_gc.BeginPublicCycle(&c, &bt, layouts)
     Assert(c2 != 0)
     pub_gc.proto.EnterSweep(mut s)

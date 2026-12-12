@@ -13,6 +13,7 @@ import oct_heap.cage
 import oct_heap.cx
 import oct_heap.data
 import oct_heap.halo
+import oct_heap.image
 import oct_heap.trusted
 import oct_heap.word
 import oct_object.cell
@@ -28,7 +29,7 @@ import stdrt = std.runtime
 const SpawnAgentTrustedBytes: u64 = 1 << 20
 const SpawnShapesMax: u32 = 131_072
 const SpawnShapesInit: u32 = 64
-const SpawnDefaultNurseryBlocks: int = 8
+const SpawnDefaultNurseryBlocks: int = 0
 const SpawnChunksPerAgent: u32 = 8
 const SpawnDataPagesPerAgent: u32 = 2048
 
@@ -58,11 +59,13 @@ export struct AgentSpawnOptions {
     export start_gate_id: ?int
     /// Inbox queue byte cap for this agent (`queueLimit`).
     export queue_limit: u64
-    /// Optional sender+receiver memory limit (`0` = unlimited).
+    /// Optional sender+receiver memory limit (`0` = unlimited; `04 12.2`, Halo private memory cap).
     export memory_limit: u64
+    /// Optional per-agent RegExp step limit (`0` = inherit `ClusterOptions.regex_step_limit`).
+    export regex_step_limit: u64
 }
 
-/// Default agent spawn options (`can_block = true`, `keep_alive = false`, `nursery_blocks = 8`).
+/// Default agent spawn options (`can_block = true`, `keep_alive = false`, `nursery_blocks = 0` inheriting cluster/engine).
 export AgentSpawnOptions.Default(): AgentSpawnOptions {
     return AgentSpawnOptions(
         can_block: true,
@@ -76,6 +79,7 @@ export AgentSpawnOptions.Default(): AgentSpawnOptions {
         start_gate_id: none,
         queue_limit: agents.DefaultQueueLimit,
         memory_limit: 0,
+        regex_step_limit: 0,
     )
 }
 
@@ -133,6 +137,7 @@ PublicSyncCatalog.SyncTo(&self, pool: &trusted.TrustedPool, bt: mut trusted.Bloc
 // Disjoint non-overlapping 8 MiB (2-chunk) cage window allocator across active concurrent agents in a cluster.
 linear struct ChunkAllocState {
     next_chunk: u32
+    max_chunks: u32
     recycled: HeapList[u32]
 }
 
@@ -142,11 +147,12 @@ linear mut view struct ChunkWindowAllocator {
     state: atomic.Spin[ChunkAllocState]
 }
 
-ChunkWindowAllocator.New(h: &agents.ProcessHeap, first_chunk: u32): ChunkWindowAllocator from h {
+ChunkWindowAllocator.New(h: &agents.ProcessHeap, first_chunk: u32, max_chunks: u32): ChunkWindowAllocator from h {
     return ChunkWindowAllocator(
         heap: h,
         state: atomic.Spin[ChunkAllocState].New(ChunkAllocState(
             next_chunk: first_chunk,
+            max_chunks: max_chunks,
             recycled: HeapList[u32].New(h.Alloc()),
         )),
     )
@@ -154,7 +160,7 @@ ChunkWindowAllocator.New(h: &agents.ProcessHeap, first_chunk: u32): ChunkWindowA
 
 ChunkWindowAllocator.Close(self) {
     ChunkWindowAllocator(heap, state) := self
-    ChunkAllocState(next_chunk: _, recycled) := state.Into()
+    ChunkAllocState(next_chunk: _, max_chunks: _, recycled) := state.Into()
     recycled.Free(heap.Alloc())
 }
 
@@ -165,7 +171,8 @@ ChunkWindowAllocator.Acquire(&self): ?u32 {
         return some(ch)
     }
     ch := g.Ref().next_chunk
-    if ch > cage.TotalUsableChunks || SpawnChunksPerAgent > (cage.TotalUsableChunks -% ch) {
+    lim := g.Ref().max_chunks
+    if ch > lim || SpawnChunksPerAgent > (lim -% ch) {
         g.Unlock()
         return none
     }
@@ -249,6 +256,16 @@ mut view struct ClusterSupervisorShared {
     t262_agents: &Test262AgentBank
     heap: &agents.ProcessHeap
     boot_secret: hash.Secret
+    jsx: OwnedJsxOptions
+    velox_schema_lowering: bool
+    nursery_blocks: u32
+    freeze_intrinsics: bool
+    replay_hooks: ?ClusterReplayHooks
+    replay_seq: atomic.Atomic[u64]
+    app_fp: u64
+    boot_fp: u64
+    boot_snap: ?&image.SnapshotData
+    boot_snap_has_host_fns: bool
 }
 
 /// Per-spawned-agent session handle passed into `SpawnBodyFn`, wrapping scheduler controls & cluster services.
@@ -270,6 +287,8 @@ export view struct SpawnAgentSession {
     on_record_ctx: u64
     received_count: u64
     room_signals: u64
+    replay_hooks: ?runtime.ReplayHooks
+    deferred_inbox: &agents.DeferredInboxQueue
 }
 
 /// Returns this spawned agent's `AgentId` ({cluster, slot, signifier}).
@@ -289,13 +308,32 @@ export SpawnAgentSession.SlotState(&self): agents.AgentState {
 
 /// Polls interrupts including `YIELD`, `TERM`, and `FlagIntegrity`. Returns `true` if `TERM` or integrity loss was observed.
 export SpawnAgentSession.Poll(mut self, w: &Inside): bool {
-    if self.terminated || runtime.TermPending(&w.env) || w.HeapLost() {
+    if self.terminated || runtime.TermPending(&w.env) || w.env.pk.TermTaken(&*w.env.s.agent_cx) || w.HeapLost() {
         self.terminated = true
         return true
     }
     if w.env.pk.Has(agents.InterruptYieldBit) {
         _ = self.io.Yield() else {}
         self.yields = self.yields +% 1
+    }
+    return false
+}
+
+/// The process heap this agent's cluster runs on: host-side state the agent's task keeps beyond any one job
+/// (connection pools, I/O completion queues) allocates from it, with no ambient global.
+export SpawnAgentSession.Heap(&self): &agents.ProcessHeap from self {
+    return self.sup.heap
+}
+
+/// `Poll` through a shared borrow, for a host loop that keeps shared loans of the session (`Heap`) across its
+/// polls: observes `TERM` and integrity loss and honours `YIELD` like `Poll`, but records neither
+/// on the session, so the loop must stop at the first `true`.
+export SpawnAgentSession.PollShared(&self, w: &Inside): bool {
+    if self.terminated || runtime.TermPending(&w.env) || w.env.pk.TermTaken(&*w.env.s.agent_cx) || w.HeapLost() {
+        return true
+    }
+    if w.env.pk.Has(agents.InterruptYieldBit) {
+        _ = self.io.Yield() else {}
     }
     return false
 }
@@ -383,11 +421,24 @@ export SpawnAgentSession.SetRecordHandler(mut self, cb: ?SpawnRecordFn, ctx: u64
     self.on_record_ctx = ctx
 }
 
+/// Installs or clears per-agent deterministic replay hooks on this spawned agent session.
+export SpawnAgentSession.SetReplayHooks(mut self, hooks: ?runtime.ReplayHooks into self) {
+    self.replay_hooks = hooks
+}
+
+/// Returns the number of inbox messages currently deferred by a replay `before_deliver` barrier.
+export SpawnAgentSession.DeferredInboxCount(&self): int {
+    return self.deferred_inbox.Len()
+}
+
 /// Drains all currently queued `InboxRecord`s for this agent, invoking any host callback and/or
 /// installed `SpawnRecordFn`, moving sender->receiver byte accounting, and triggering `RoomAvailable` notices.
 export SpawnAgentSession.DrainInbox(mut self, w: mut Inside): int {
     ib := self.sup.inboxes else {
         return 0
+    }
+    if self.HasReplayHooks() || self.deferred_inbox.Len() > 0 {
+        return self.DrainInboxWithReplay(mut *w, ib)
     }
     var drained := 0
     for {
@@ -440,12 +491,25 @@ export SpawnAgentSession.PostRecordTo(&self, target: agents.AgentId, rec: agents
 
 /// Pushes raw payload bytes from this agent (`self.id` sender) to `target` with `accounted_bytes` & optional `"room"` wake.
 export SpawnAgentSession.PostBytesTo(&self, target: agents.AgentId, payload: []u8, accounted_bytes: u64, notify_room: bool): agents.InboxPushStatus {
+    return self.PostBytesWithIdTo(target, 0, payload, accounted_bytes, notify_room)
+}
+
+/// Pushes raw payload bytes tagged with deterministic replay `logical_id` to `target`.
+export SpawnAgentSession.PostBytesWithIdTo(
+    &self,
+    target: agents.AgentId,
+    logical_id: u64,
+    payload: []u8,
+    accounted_bytes: u64,
+    notify_room: bool,
+): agents.InboxPushStatus {
     ib := self.sup.inboxes else {
         return agents.InboxPushStatus.Closed
     }
-    rec := agents.InboxRecord.WithBytes(self.sup.heap, agents.InboxRecordKind.Data, self.id, payload, accounted_bytes) else {
+    var rec := agents.InboxRecord.WithBytes(self.sup.heap, agents.InboxRecordKind.Data, self.id, payload, accounted_bytes) else {
         return agents.InboxPushStatus.OutOfMemory
     }
+    rec.call_id = logical_id
     return ib.PushRecord(self.sup.reg, target, rec, notify_room)
 }
 
@@ -584,6 +648,11 @@ struct ClusterInitCfg {
     image_region_size: u64
     trusted_space_size: u64
     boot_secret: hash.Secret
+    jsx: OwnedJsxOptions
+    velox_schema_lowering: bool
+    nursery_blocks: u32
+    freeze_intrinsics: bool
+    replay_hooks: ?ClusterReplayHooks
 }
 
 /// Ensures this cluster's `ClusterSupervisorMain` task is running on `Engine.RootScope`.
@@ -617,6 +686,11 @@ Cluster.EnsureSupervisor(mut self, e: &Engine): EngineError!void {
         image_region_size: self.image_region_size,
         trusted_space_size: self.trusted_space_size,
         boot_secret: hash.Secret(k0: 0x4C36_3036_5350_4157, k1: 0x4E43_4C55_5354_4552),
+        jsx: self.jsx,
+        velox_schema_lowering: self.velox_schema_lowering,
+        nursery_blocks: if self.nursery_blocks > 0 { self.nursery_blocks } else { e.Options().nursery_blocks },
+        freeze_intrinsics: self.freeze_intrinsics,
+        replay_hooks: self.replay_hooks,
     )
 
     if !e.reg_host.RequestSupervisorStart(self.c_id, cfg, &self.host_fns) {
@@ -655,6 +729,7 @@ export Cluster.SpawnAgent(
         use_eval: false,
         bridge_slot: -1,
         eval_mode: SpawnModeDefault,
+        snap_id: 0,
     )
     id := mb.SendSpawnAndWait(e.Io(), req) else { fail Unsupported }
     return Agent(id: id, marker: Cell.New(0))
@@ -680,9 +755,112 @@ export Cluster.SpawnEval(
         use_eval: true,
         bridge_slot: -1,
         eval_mode: SpawnModeDefault,
+        snap_id: 0,
     )
     id := mb.SendSpawnWithEvalAndWait(e.Io(), req, sb) else { fail Unsupported }
     return Agent(id: id, marker: Cell.New(0))
+}
+
+/// Verifies and installs a binary `"OCTI"` snapshot into this cluster's supervisor mailbox.
+/// Returns a 1-based `snap_id` handle reusable across `SpawnAgentFromSnapshotId` and `SpawnEvalFromSnapshotId`.
+/// Deduplicates by BLAKE3 checksum. Installing a snapshot BEFORE the first spawn enables the zero-copy
+/// supervisor-decoded fast path (`boot_snap`) shared across all concurrently spawned agents.
+export Cluster.InstallSnapshot(mut self, e: &Engine, snap_bytes: []u8): SnapshotError!u32 {
+    info := try self.VerifySnapshot(snap_bytes)
+    has_host_fns := self.host_fns.Len() > 0 && info.abi_fingerprint == self.AppSnapshotFingerprint()
+    mb := e.MailboxOf(self.c_id) else { fail Unsupported }
+    id := mb.InstallSnapshotBytes(snap_bytes, info.checksum, has_host_fns) else { fail OutOfMemory }
+    self.snap_installed = true
+    return id
+}
+
+/// Spawns a new JavaScript agent restoring directly from a previously installed snapshot `snap_id`.
+export Cluster.SpawnAgentFromSnapshotId(
+    mut self,
+    e: &Engine,
+    opts: AgentSpawnOptions,
+    snap_id: u32,
+    arg: u64,
+    body: SpawnBodyFn,
+): EngineError!Agent {
+    if snap_id == 0 {
+        fail vm.RangeError
+    }
+    try self.EnsureSupervisor(e)
+    mb := e.MailboxOf(self.c_id) else { fail Unsupported }
+    req := SupervisorSpawnReq(
+        req_id: 0,
+        opts: opts,
+        arg: arg,
+        body: some(body),
+        eval_off: 0,
+        eval_len: 0,
+        use_eval: false,
+        bridge_slot: -1,
+        eval_mode: SpawnModeDefault,
+        snap_id: snap_id,
+    )
+    id := mb.SendSpawnAndWait(e.Io(), req) else { fail Unsupported }
+    return Agent(id: id, marker: Cell.New(0))
+}
+
+/// Spawns a new JavaScript agent restoring directly from verified `"OCTI"` `snap_bytes`.
+/// Verifies and installs `snap_bytes` before starting the supervisor so concurrent agents share the
+/// decoded `PreparedSnapshot` without re-running `install.Install` from scratch.
+export Cluster.SpawnAgentFromSnapshot(
+    mut self,
+    e: &Engine,
+    opts: AgentSpawnOptions,
+    snap_bytes: []u8,
+    arg: u64,
+    body: SpawnBodyFn,
+): SnapshotError!Agent {
+    snap_id := try self.InstallSnapshot(e, snap_bytes)
+    return try self.SpawnAgentFromSnapshotId(e, opts, snap_id, arg, body)
+}
+
+/// Spawns a new JavaScript agent restoring directly from a previously installed snapshot `snap_id`
+/// and evaluating `source`.
+export Cluster.SpawnEvalFromSnapshotId(
+    mut self,
+    e: &Engine,
+    opts: AgentSpawnOptions,
+    snap_id: u32,
+    source: str,
+): EngineError!Agent {
+    if snap_id == 0 {
+        fail vm.RangeError
+    }
+    sb := source.AsBytes()
+    try self.EnsureSupervisor(e)
+    mb := e.MailboxOf(self.c_id) else { fail Unsupported }
+    req := SupervisorSpawnReq(
+        req_id: 0,
+        opts: opts,
+        arg: 0,
+        body: none,
+        eval_off: 0,
+        eval_len: sb.Len(),
+        use_eval: true,
+        bridge_slot: -1,
+        eval_mode: SpawnModeDefault,
+        snap_id: snap_id,
+    )
+    id := mb.SendSpawnWithEvalAndWait(e.Io(), req, sb) else { fail Unsupported }
+    return Agent(id: id, marker: Cell.New(0))
+}
+
+/// Spawns a new JavaScript agent restoring directly from verified `"OCTI"` `snap_bytes`
+/// and evaluating `source`.
+export Cluster.SpawnEvalFromSnapshot(
+    mut self,
+    e: &Engine,
+    opts: AgentSpawnOptions,
+    snap_bytes: []u8,
+    source: str,
+): SnapshotError!Agent {
+    snap_id := try self.InstallSnapshot(e, snap_bytes)
+    return try self.SpawnEvalFromSnapshotId(e, opts, snap_id, source)
 }
 
 /// Returns total number of `agent` trace events (`AgentTraceSpawn`, `AgentTraceEnd`) recorded in this cluster (`04`, `18`).

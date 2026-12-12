@@ -105,12 +105,12 @@ Session(a: &Arena, io: Io, argv: []str, g: mut Guide, budget: int, timeout: time
     } else {
         try CrashSignature(a, str.From(errbuf[0..ended.stderr_len]) else { "" }, ended.code)
     }
-    try g.Record(last.Items(), kind, sig, no_ids[..])
+    try g.Record(last.Items(), kind, sig, &no_ids)
 }
 // Reads the hello and gives the target's input cap; 0 when the child sent none in time.
 ReadHello(io: Io, r: &proc.PipeReader, timeout: time.Duration): int {
     var b: [8]u8 = [0; 8]
-    if ReadTimed(io, r, mut b[..], timeout) != Reply.Answered {
+    if ReadTimed(io, r, mut b, timeout) != Reply.Answered {
         return 0
     }
     for i in 0..4 {
@@ -124,26 +124,26 @@ ReadHello(io: Io, r: &proc.PipeReader, timeout: time.Duration): int {
 // Sends `input` and reads its reply's ids into `ids`.
 Exchange(io: Io, w: &proc.PipeWriter, r: &proc.PipeReader, input: []u8, ids: mut List[u32], timeout: time.Duration): OutOfMemory!Reply {
     var head: [4]u8 = [0; 4]
-    PutU32(mut head[..], Trunc[u32](input.Len()))
-    w.WriteAll(io, head[..]) else {
+    PutU32(mut head, Trunc[u32](input.Len()))
+    w.WriteAll(io, &head) else {
         return Reply.Died
     }
     w.WriteAll(io, input) else {
         return Reply.Died
     }
-    st := ReadTimed(io, r, mut head[..], timeout)
+    st := ReadTimed(io, r, mut head, timeout)
     if st != Reply.Answered {
         return st
     }
-    n := GetU32(head[..])
+    n := GetU32(&head)
     if n > MaxReplyIds {
         return Reply.Died
     }
     for _ in 0..int(n) {
-        if ReadTimed(io, r, mut head[..], timeout) != Reply.Answered {
+        if ReadTimed(io, r, mut head, timeout) != Reply.Answered {
             return Reply.Died
         }
-        try ids.Push(GetU32(head[..]))
+        try ids.Push(GetU32(&head))
     }
     return Reply.Answered
 }

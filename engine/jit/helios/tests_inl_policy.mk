@@ -10,7 +10,7 @@ import oct_front.spectrum.ops
 // A record from `cb` whose bytecode is `n` bytes (the policy reads only the length and the flags).
 InlRecord(cb: mut lumen.CodeBuilder, n: int, flags: u16): layout.CompileError!lumen.CodeRecord from cb {
     cb.SetFlags(flags)
-    _ = cb.Emit(ops.Op.Return, [lumen.OpReg(0)][..]) else { fail layout.CompileError.Internal() }
+    _ = cb.Emit(ops.Op.Return, &[lumen.OpReg(0)]) else { fail layout.CompileError.Internal() }
     var rec := cb.Build() else { fail layout.CompileError.Internal() }
     rec.code.Resize(n, 0) else { fail layout.CompileError.Internal() }
     return rec
@@ -158,12 +158,12 @@ test "L5-08 inlining policy: a target with no code record is refused, and a refu
     callee := try gcb.Build()
     gprofs := try InlTestProfiles(&arena, 2)
     fns := [InlTestFn(index: 7, rec: &callee, profiles: gprofs[..], has_feedback: true, rest: false, no_debug: BuildNoCell)]
-    table := InlTestTable(fns: fns[..])
+    table := InlTestTable(fns: &fns)
     o1 := InlineLimitsO1()
     big := InlCaller(0, 100_000, 0)
-    p8 := InlTestCallProfile([u32(8)][..])
+    p8 := InlTestCallProfile(&[u32(8)])
     Assert(InlineDecide(&o1, &big, &table, &p8, 0, 2) == InlineRefusal.NoCallee)
-    p7 := InlTestCallProfile([u32(7)][..])
+    p7 := InlTestCallProfile(&[u32(7)])
     Assert(InlineDecide(&o1, &big, &table, &p7, 0, 2) == InlineRefusal.Inlined)
     // With `Function` in the call's ledger the build keeps the generic call and inlines nothing.
     cprofs := try InlTestProfiles(&arena, 1)

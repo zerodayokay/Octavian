@@ -234,14 +234,14 @@ test "worker pool exercises VT4 negative checks, async $DONE, crashes + restarts
 
     cfg1 := WorkerConfig(
         worker_bin: "python",
-        worker_args: w_args[..],
+        worker_args: &w_args,
         configuration: "ray",
         timeout_ms: 150,
         async_timeout_ms: 150,
         max_worker_tests: 2,
         jobs: 1,
     )
-    res1 := RunWorkerPool(sys.arena, sys.heap, sys.io, &cfg1, jobs[..], mut diag).Must()
+    res1 := RunWorkerPool(sys.arena, sys.heap, sys.io, &cfg1, &jobs, mut diag).Must()
     Assert(res1.Len() == 12)
     Assert(res1[0].outcome == RunOutcome.Pass && res1[0].worker_gen == 1)
     Assert(res1[1].outcome == RunOutcome.Pass && res1[1].worker_gen == 1)
@@ -264,7 +264,7 @@ test "worker pool exercises VT4 negative checks, async $DONE, crashes + restarts
     // 2. Concurrent pool (`jobs: 2`) returns sorted results for every job.
     cfg2 := WorkerConfig(
         worker_bin: "python",
-        worker_args: w_args[..],
+        worker_args: &w_args,
         configuration: "ray",
         timeout_ms: 300,
         async_timeout_ms: 300,
@@ -318,13 +318,13 @@ test "status summary, deterministic 10% sample, module map, snapshot diff, and R
     entries := ParseModuleMap(sys.arena, map_text, mut diag).Must()
     Assert(entries.Len() >= 27)
     mods := ["oct_exec.builtins/string"]
-    prefixes := ResolveModulePrefixes(sys.arena, entries, mods[..], mut diag).Must()
+    prefixes := ResolveModulePrefixes(sys.arena, entries, &mods, mut diag).Must()
     Assert(prefixes.Len() >= 1 && prefixes[0] == "built-ins/String/")
 
     // 3. Rejects Skip without skip_reason, and DiffOutcomeSnapshots detects regressions and fixes.
     bad_skip := [JobResult(id: 0, rel_path: "a.js", mode: RunMode.Strict, outcome: RunOutcome.Skip, message: "", skip_reason: "", ms: 0, worker_gen: 0)]
     var vt6_failed := false
-    _ = BuildSkipSummary(sys.arena, bad_skip[..], mut diag) else { vt6_failed = true }
+    _ = BuildSkipSummary(sys.arena, &bad_skip, mut diag) else { vt6_failed = true }
     Assert(vt6_failed)
 
     prev_snap := "a.js | strict | pass\nb.js | strict | fail\nc.js | sloppy | pass\n"
@@ -376,9 +376,9 @@ test "status summary, deterministic 10% sample, module map, snapshot diff, and R
         scope_file: scope_path,
         expectations_file: exp_path,
         map_file: sys.arena.Fmt("{r}/tools/test262/map.txt", (r: root)).Must(),
-        modules: no_mods[..],
+        modules: &no_mods,
         worker_bin: "python",
-        worker_args: w_args[..],
+        worker_args: &w_args,
         status_out: status_path,
         snapshot_out: snap_path,
         write_status: true,
@@ -432,18 +432,18 @@ test "L8-30 scope.txt flag features, --config=flags-on selection, worker --propo
 
     // 2. ParseCliOptions supports --config=flags-on, --config flags-on, --proposals, and --proposals=<list>.
     c1 := ["--config=flags-on"]
-    o1 := ParseCliOptions(a, c1[..], mut diag).Must()
+    o1 := ParseCliOptions(a, &c1, mut diag).Must()
     Assert(o1.config == "flags-on" && o1.proposals && o1.proposal_list.Len() == 0)
     c2 := ["--config", "flags-on"]
-    o2 := ParseCliOptions(a, c2[..], mut diag).Must()
+    o2 := ParseCliOptions(a, &c2, mut diag).Must()
     Assert(o2.config == "flags-on" && o2.proposals)
     c3 := ["--proposals=ShadowRealm,decorators"]
-    o3 := ParseCliOptions(a, c3[..], mut diag).Must()
+    o3 := ParseCliOptions(a, &c3, mut diag).Must()
     Assert(o3.proposals && o3.proposal_list == "ShadowRealm,decorators")
 
     for bad_cli in [["--config="], ["--proposals="]] {
         var failed := false
-        _ = ParseCliOptions(a, bad_cli[..], mut diag) else { failed = true }
+        _ = ParseCliOptions(a, &bad_cli, mut diag) else { failed = true }
         Assert(failed)
     }
 
@@ -505,7 +505,7 @@ test "L8-30 scope.txt flag features, --config=flags-on selection, worker --propo
         "--snapshot-out",
         snap_path,
     ]
-    opts := ParseCliOptions(a, cli[..], mut diag).Must()
+    opts := ParseCliOptions(a, &cli, mut diag).Must()
     rep := RunSuite(a, sys.heap, sys.io, &opts, mut diag).Must()
     Assert(rep.ci_ok)
     // Only flagged tests selected: ShadowRealm (pass), decorators (pass), not10 (skip: feature export-defer).
@@ -530,7 +530,7 @@ test "L8-30 scope.txt flag features, --config=flags-on selection, worker --propo
 
     // 4. Invalid --proposals=<unknown> fails RunSuite cleanly with Test262Error.
     bad_cli := ["--root", root, "--suite", suite_dir, "--milestone", "L8", "--scope", scope_path, "--expectations", exp_path, "--proposals=no-such-feature", "--dry-run"]
-    bad_opts := ParseCliOptions(a, bad_cli[..], mut diag).Must()
+    bad_opts := ParseCliOptions(a, &bad_cli, mut diag).Must()
     var bad_failed := false
     _ = RunSuite(a, sys.heap, sys.io, &bad_opts, mut diag) else { bad_failed = true }
     Assert(bad_failed && diag.Str().Has("unknown proposal"))

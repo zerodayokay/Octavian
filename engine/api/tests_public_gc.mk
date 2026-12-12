@@ -92,6 +92,7 @@ PgPublishWorker(w: mut Inside, sess: mut SpawnAgentSession, arg: u64) {
         target_constructs: false,
         target_callable: false,
         html_dda: false,
+        immutable_proto: false,
     )
     root_id := w.env.ss.GetOrCreateRootShape(none, rk) else { trusted.InvalidShapeId }
     if root_id != trusted.InvalidShapeId {
@@ -224,6 +225,7 @@ test "L6-01: PC3/PC5/PC6/PC7 under publish-all on 4 spawned agents passes HV1 af
         checks: ChecksRecord(slot: 0, stress: halo.StressPublishAll),
         coverage: 0,
         nursery_blocks: 8,
+        cluster_inbox_slots: 0,
     )
     try RunWithHeap[&PgMultiState](sys.arena, sys.heap, sys.io, opts, &st, BodyPgFourAgentsPublishAll)
     Assert(st.passed.Load(atomic.Acquire) == 1)
@@ -370,6 +372,7 @@ test "L6-01: WK7 WeakMap with public-key/private-value cycle under publish-all p
         checks: ChecksRecord(slot: 0, stress: halo.StressPublishAll),
         coverage: 0,
         nursery_blocks: 8,
+        cluster_inbox_slots: 0,
     )
     try RunWithHeap[&PgMultiState](sys.arena, sys.heap, sys.io, opts, &st, BodyWk7PublishAll)
     if st.passed.Load(atomic.Acquire) != 1 {
@@ -486,6 +489,7 @@ S20ShapeWorker(w: mut Inside, sess: mut SpawnAgentSession, arg: u64) {
         target_constructs: false,
         target_callable: false,
         html_dda: false,
+        immutable_proto: false,
     )
     root_id := w.env.ss.GetOrCreateRootShape(none, rk) else { trusted.InvalidShapeId }
     dead_shape := if root_id != trusted.InvalidShapeId {
@@ -660,6 +664,7 @@ test "L6-01: private-into-public with backstop ends offending agent with heap-in
         checks: ChecksRecord(slot: 0, stress: halo.StressPrivateIntoPublic),
         coverage: 0,
         nursery_blocks: 8,
+        cluster_inbox_slots: 0,
     )
     try RunWithHeap[&PgMultiState](sys.arena, sys.heap, sys.io, opts, &st, BodyPrivateIntoPublicBackstop)
     Assert(st.passed.Load(atomic.Acquire) == 1)
@@ -900,6 +905,7 @@ PgLargeOrphanWorker(w: mut Inside, sess: mut SpawnAgentSession, arg: u64) {
         target_constructs: false,
         target_callable: false,
         html_dda: false,
+        immutable_proto: false,
     )
     root_id := w.env.ss.GetOrCreateRootShape(none, rk) else { trusted.InvalidShapeId }
     if root_id != trusted.InvalidShapeId {
@@ -930,6 +936,7 @@ PgLargeKeepWorker(w: mut Inside, sess: mut SpawnAgentSession, arg: u64) {
         target_constructs: false,
         target_callable: false,
         html_dda: false,
+        immutable_proto: false,
     )
     root_id := w.env.ss.GetOrCreateRootShape(none, rk) else { trusted.InvalidShapeId }
     if root_id != trusted.InvalidShapeId {
@@ -1078,6 +1085,7 @@ test "L6-01 review: multi-agent H8 mixed sweep under publish-all and concurrent 
         checks: ChecksRecord(slot: 0, stress: halo.StressPublishAll),
         coverage: 0,
         nursery_blocks: 8,
+        cluster_inbox_slots: 0,
     )
     try RunWithHeap[&PgMultiState](sys.arena, sys.heap, sys.io, opts, &st, BodyH8AndMutatorDeferral)
     Assert(st.passed.Load(atomic.Acquire) == 1)
@@ -1135,7 +1143,7 @@ PgWeakRefPhaseWorker(w: mut Inside, sess: mut SpawnAgentSession, arg: u64) {
         halo.PublishEntry(idx: dead_idx, size_bytes: 32, is_string: false, is_slice: false, slice_parent: 0),
         halo.PublishEntry(idx: live_idx, size_bytes: 32, is_string: false, is_slice: false, slice_parent: 0),
     ]
-    if halo.CommitPublishBitsInCycle(&hp, w.env.s.c, mut *w.env.s.bt, mut w.env.cycle.pub_starts, ents[..], false, some(pgc), 0) != 3 {
+    if halo.CommitPublishBitsInCycle(&hp, w.env.s.c, mut *w.env.s.bt, mut w.env.cycle.pub_starts, &ents, false, some(pgc), 0) != 3 {
         _ = sess.EndJob(&*w)
         return
     }
@@ -1178,7 +1186,7 @@ PgWeakRefPhaseWorker(w: mut Inside, sess: mut SpawnAgentSession, arg: u64) {
         var f_ents: [1]halo.PublishEntry = [
             halo.PublishEntry(idx: fresh_idx, size_bytes: 32, is_string: false, is_slice: false, slice_parent: 0),
         ]
-        if halo.CommitPublishBitsInCycle(&hp, w.env.s.c, mut *w.env.s.bt, mut w.env.cycle.pub_starts, f_ents[..], false, some(pgc), 0) == 1 {
+        if halo.CommitPublishBitsInCycle(&hp, w.env.s.c, mut *w.env.s.bt, mut w.env.cycle.pub_starts, &f_ents, false, some(pgc), 0) == 1 {
             sw_res := w.Eval("wr_sw.js", "(wr_live.deref().tag === 22 && wr_wait.deref().tag === 33 && wr_fresh.deref().tag === 44) ? 1 : 0") else { word.BoxInt32(0) }
             fresh_ok = PgOptI32Eq(PgDecodeInt(sw_res), 1)
         }

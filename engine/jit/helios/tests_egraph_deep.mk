@@ -22,20 +22,20 @@ EgTestBuildChain(g: mut helios_ir.Graph, op: helios_ir.Op, n: int): layout.Compi
     ri := helios_ir.Rep.Int32
     b0 := try g.AddBlock()
     p := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
-    x := try g.Add(b0, helios_ir.Op.UnboxInt32, ri, [p][..])
+    x := try g.Add(b0, helios_ir.Op.UnboxInt32, ri, &[p])
     holes := Trunc[u32](g.NodeCount())
     for _ in 0..(n - 1) {
         _ = try g.AddImm(helios_ir.NoBlock, helios_ir.Op.ConstInt32, ri, 0, helios_ir.NoInputs)
     }
     first := Trunc[u32](g.NodeCount())
     for i in 0..(n - 1) {
-        _ = try g.Add(helios_ir.NoBlock, op, ri, [holes + Trunc[u32](i)][..])
+        _ = try g.Add(helios_ir.NoBlock, op, ri, &[holes + Trunc[u32](i)])
     }
-    _ = try g.Add(helios_ir.NoBlock, op, ri, [x][..])
+    _ = try g.Add(helios_ir.NoBlock, op, ri, &[x])
     for i in 0..(n - 1) {
         try g.ReplaceUses(holes + Trunc[u32](i), first + Trunc[u32](i + 1))
     }
-    r := try g.Add(b0, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [first][..])
+    r := try g.Add(b0, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[first])
     _ = try g.SetReturn(b0, r)
     return EgTestChain(x: x, first: first, links: n)
 }
@@ -96,14 +96,14 @@ EgTestRefuses(a: &Arena, payload: EgTestPayload): layout.CompileError!bool {
     var g := helios_ir.Graph.New(a)
     b0 := try g.AddBlock()
     p := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
-    x := try g.Add(b0, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, [p][..])
-    s := try g.Add(helios_ir.NoBlock, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, [x, x][..])
-    r := try g.Add(b0, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [s][..])
+    x := try g.Add(b0, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, &[p])
+    s := try g.Add(helios_ir.NoBlock, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, &[x, x])
+    r := try g.Add(b0, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[s])
     _ = try g.SetReturn(b0, r)
     match payload {
         .FrameState {
             // What `SetOp` leaves on a checked add whose check was removed, if its pass forgets the state.
-            fs := try g.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, [p, p, p, p][..])
+            fs := try g.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, &[p, p, p, p])
             try g.SetFrameState(s, fs)
         }
         .Effect {
@@ -137,8 +137,8 @@ EgTestFloodXor(eg: mut Egraph, n: EgraphId): layout.CompileError!void {
     ri := helios_ir.Rep.Int32
     for _ in 0..EgraphMaxRewrites {
         k := try eg.Make(helios_ir.Op.ConstInt32, ri, u64(Cast[u32](eg.Count())), EgraphNoArgs)
-        inner := try eg.Make(helios_ir.Op.Int32Xor, ri, 0, [n, k][..])
-        outer := try eg.Make(helios_ir.Op.Int32Xor, ri, 0, [inner, k][..])
+        inner := try eg.Make(helios_ir.Op.Int32Xor, ri, 0, &[n, k])
+        outer := try eg.Make(helios_ir.Op.Int32Xor, ri, 0, &[inner, k])
         if !try eg.Rewrite(n, outer) {
             return
         }
@@ -151,12 +151,12 @@ test "L7-03 e-graph intake: a limit failure leaves an e-graph that refuses every
     var g := helios_ir.Graph.New(&arena)
     b0 := try g.AddBlock()
     p := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
-    x := try g.Add(b0, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, [p][..])
-    r := try g.Add(b0, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [x][..])
+    x := try g.Add(b0, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, &[p])
+    r := try g.Add(b0, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[x])
     _ = try g.SetReturn(b0, r)
     // The last pure node in id order: once its matcher fails, entering it again would be a hash-cons hit, so a later
     // step would finish over the partial e-graph if nothing refused it.
-    _ = try g.Add(helios_ir.NoBlock, helios_ir.Op.Int32Xor, helios_ir.Rep.Int32, [x, x][..])
+    _ = try g.Add(helios_ir.NoBlock, helios_ir.Op.Int32Xor, helios_ir.Rep.Int32, &[x, x])
     var eg := try Egraph.New(&arena, &g, EgTestFloodXor)
     _ = RunStepped(mut eg, mut g, DefaultStepBudget) else {
         Assert(eg.Count() == eg.Limit())
@@ -174,20 +174,20 @@ EgTestRandomIr(a: &Arena, g: mut helios_ir.Graph, rng: mut EgTestRng, n: int): l
     var vals := List[helios_ir.NodeId].New(a)
     for i in 0..4 {
         p := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0 + u64(Cast[u32](i)), helios_ir.NoInputs)
-        vals.Push(try g.Add(b0, helios_ir.Op.UnboxInt32, ri, [p][..])) else { fail EgLimit() }
+        vals.Push(try g.Add(b0, helios_ir.Op.UnboxInt32, ri, &[p])) else { fail EgLimit() }
     }
     for _ in 0..n {
         op := EgTestOps[rng.Below(EgTestOps.Len())]
         x := vals[rng.Below(vals.Len())]
         y := vals[rng.Below(vals.Len())]
         v := if helios_ir.Info(op).fixed == 1 {
-            try g.Add(helios_ir.NoBlock, op, ri, [x][..])
+            try g.Add(helios_ir.NoBlock, op, ri, &[x])
         } else {
-            try g.Add(helios_ir.NoBlock, op, ri, [x, y][..])
+            try g.Add(helios_ir.NoBlock, op, ri, &[x, y])
         }
         vals.Push(v) else { fail EgLimit() }
     }
-    r := try g.Add(b0, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [vals[vals.Len() - 1]][..])
+    r := try g.Add(b0, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[vals[vals.Len() - 1]])
     _ = try g.SetReturn(b0, r)
 }
 

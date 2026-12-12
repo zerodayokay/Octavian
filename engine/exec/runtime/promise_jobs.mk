@@ -128,7 +128,7 @@ ReactionJobIn(env: mut Env, fp: u64, t: &Temps): word.Value {
         abrupt = !fulfilled
     } else {
         // e. Else, let handlerResult be Completion(HostCallJobCallback(handler, undefined, « argument »)).
-        res := CallFunction(env, handler, word.Undefined, [t.Load(&*env.vs, 0)][..])
+        res := CallFunction(env, handler, word.Undefined, &[t.Load(&*env.vs, 0)])
         if res == word.Term {
             return res
         }
@@ -170,7 +170,7 @@ export IsReactionJob(env: mut Env, job: word.Value): bool {
     if !word.IsObject(job) {
         return false
     }
-    t := ReserveTopWith(env, [job][..]) else {
+    t := ReserveTopWith(env, &[job]) else {
         return false
     }
     defer Release(env, t)
@@ -217,7 +217,7 @@ export PrepareReactionJobDebug(env: mut Env, t: &Temps, job_slot: u64, val_slot:
     if handler == word.Undefined {
         return some(PreparedReactionJob(fp: 0, has_handler: false, empty_abrupt: !fulfilled))
     }
-    fp := TryPushRayCall(env, handler, word.Undefined, [t.Load(&*env.vs, val_slot)][..]) else {
+    fp := TryPushRayCall(env, handler, word.Undefined, &[t.Load(&*env.vs, val_slot)]) else {
         return none
     }
     return some(PreparedReactionJob(fp: fp, has_handler: true, empty_abrupt: false))
@@ -233,7 +233,7 @@ export CompleteReactionJobDebug(env: mut Env, t: &Temps, job_slot: u64, val_slot
         }
         return word.Undefined
     }
-    t2 := ReserveTopWith(env, [cap_p0][..]) else {
+    t2 := ReserveTopWith(env, &[cap_p0]) else {
         return InternalIn(env)
     }
     defer Release(env, t2)
@@ -246,7 +246,7 @@ export CompleteReactionJobDebug(env: mut Env, t: &Temps, job_slot: u64, val_slot
 /// EXC or TERM with an error pending.
 SettleCapability(env: mut Env, promise: word.Value, f: word.Value, reject: bool, v: word.Value): word.Value {
     if f != word.Undefined {
-        res := CallFunction(env, f, word.Undefined, [v][..])
+        res := CallFunction(env, f, word.Undefined, &[v])
         return if word.IsSentinel(res) { res } else { word.Undefined }
     }
     p := word.RefIndex(promise)
@@ -269,12 +269,12 @@ RunThenableJob(env: mut Env, fp: u64): word.Value {
         return made
     }
     // b. Let thenCallResult be Completion(HostCallJobCallback(then, thenable, « resolve, reject »)).
-    res := CallFunction(env, PromiseSlot(env, fp, 3), PromiseSlot(env, fp, 2), [t.Load(&*env.vs, 1), t.Load(&*env.vs, 2)][..])
+    res := CallFunction(env, PromiseSlot(env, fp, 3), PromiseSlot(env, fp, 2), &[t.Load(&*env.vs, 1), t.Load(&*env.vs, 2)])
     if res != word.Exc {
         // d. Return ? thenCallResult.
         return res
     }
     // c. If thenCallResult is an abrupt completion, return ? Call(resolvingFunctions.[[Reject]], undefined,
     // « thenCallResult.[[Value]] »).
-    return CallFunction(env, t.Load(&*env.vs, 2), word.Undefined, [TakePending(env)][..])
+    return CallFunction(env, t.Load(&*env.vs, 2), word.Undefined, &[TakePending(env)])
 }

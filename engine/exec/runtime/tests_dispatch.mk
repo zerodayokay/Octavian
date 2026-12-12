@@ -36,7 +36,7 @@ MakeTestBuffer(env: mut Env, byte_len: u64, max_byte_len: u64, resizable: bool):
     }
     rec := env.ss.GetShape(sid)
     h = HeapOf(mut *env.s)
-    buf := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    buf := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else {
         return none
     }
     if store_idx != 0 && !h.StoreRef32(buf.idx, cage.ObjectHeaderBytes, cage.OffElements, store_idx) {
@@ -58,7 +58,7 @@ MakeTestTypedArray(env: mut Env, inst_type: u16, buf_idx: u32, byte_offset: u64,
     bw := word.EncodeObject(buf_idx) else {
         return none
     }
-    t := ReserveTopWith(env, [bw][..]) else {
+    t := ReserveTopWith(env, &[bw]) else {
         return none
     }
     defer Release(env, t)
@@ -68,7 +68,7 @@ MakeTestTypedArray(env: mut Env, inst_type: u16, buf_idx: u32, byte_offset: u64,
     rec := env.ss.GetShape(sid)
     ek := elements.KindTypedFirst +% Trunc[u8](inst_type -% cell.InstanceInt8Array)
     var h := HeapOf(mut *env.s)
-    ta := closure.NewObjectCell(mut h, sid, &rec, ek, closure.NoSlots[..]) else {
+    ta := closure.NewObjectCell(mut h, sid, &rec, ek, &closure.NoSlots) else {
         return none
     }
     b_cur := t.Load(&*env.vs, 0)
@@ -225,7 +225,7 @@ TypedArrayAllKindsTests(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
         return
     }
     bw := word.EncodeObjectUnchecked(buf)
-    t := ReserveTopWith(env, [bw, word.Undefined, word.Undefined][..]) else {
+    t := ReserveTopWith(env, &[bw, word.Undefined, word.Undefined]) else {
         ck.That(false)
         return
     }
@@ -319,7 +319,7 @@ TypedArrayAllKindsTests(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
     // BigInt64 & BigUint64 (plus TypeError on non-BigInt number, string conversion success)
     if ta := MakeTestTypedArray(env, cell.InstanceBigInt64Array, word.RefIndex(t.Load(&*env.vs, 0)), 0, 2, false) {
         t.Store(mut *env.vs, 1, word.EncodeObjectUnchecked(ta))
-        b_idx := bigint.NewBigInt(mut HeapOf(mut *env.s), true, [u64(9_000_000_000_000_000_000)][..]) else {
+        b_idx := bigint.NewBigInt(mut HeapOf(mut *env.s), true, &[u64(9_000_000_000_000_000_000)]) else {
             ck.That(false)
             return
         }
@@ -347,7 +347,7 @@ TypedArrayAllKindsTests(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
     }
     if ta := MakeTestTypedArray(env, cell.InstanceBigUint64Array, word.RefIndex(t.Load(&*env.vs, 0)), 0, 2, false) {
         t.Store(mut *env.vs, 1, word.EncodeObjectUnchecked(ta))
-        b_idx := bigint.NewBigInt(mut HeapOf(mut *env.s), true, [u64(1)][..]) else {
+        b_idx := bigint.NewBigInt(mut HeapOf(mut *env.s), true, &[u64(1)]) else {
             ck.That(false)
             return
         }
@@ -382,7 +382,7 @@ TypedArrayEdgeAndGcTestsIn(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
         ck.That(false)
         return
     }
-    t := ReserveTopWith(env, [bw, word.EncodeObjectUnchecked(ta), word.Undefined][..]) else {
+    t := ReserveTopWith(env, &[bw, word.EncodeObjectUnchecked(ta), word.Undefined]) else {
         ck.That(false)
         return
     }
@@ -443,7 +443,7 @@ TypedArrayEdgePartB(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
         ck.That(false)
         return
     }
-    t := ReserveTopWith(env, [bw, word.EncodeObjectUnchecked(ta)][..]) else {
+    t := ReserveTopWith(env, &[bw, word.EncodeObjectUnchecked(ta)]) else {
         ck.That(false)
         return
     }
@@ -494,7 +494,7 @@ test "TypedArray dispatch handles DefineOwnProperty, named OwnPropertyKeys and A
 TypedArrayGcDetachTests(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
     _ = fx
     fns := TaValueOfNatives
-    natives := RegisterNatives(mut *env.code, fns[..]) else {
+    natives := RegisterNatives(mut *env.code, &fns) else {
         ck.That(false)
         return
     }
@@ -547,7 +547,7 @@ TypedArrayGcDetachTestsIn(env: mut Env, ck: mut string.Checks) {
         ck.That(false)
         return
     }
-    t := ReserveTopWith(env, [bw, word.EncodeObjectUnchecked(ta), word.Undefined][..]) else {
+    t := ReserveTopWith(env, &[bw, word.EncodeObjectUnchecked(ta), word.Undefined]) else {
         ck.That(false)
         return
     }
@@ -599,7 +599,7 @@ TypedArrayGcDetachTestsIn(env: mut Env, ck: mut string.Checks) {
         ck.That(false)
         return
     }
-    t2 := ReserveTopWith(env, [word.EncodeObjectUnchecked(ta2), word.EncodeObjectUnchecked(sub), word.EncodeObjectUnchecked(obj_throw)][..]) else {
+    t2 := ReserveTopWith(env, &[word.EncodeObjectUnchecked(ta2), word.EncodeObjectUnchecked(sub), word.EncodeObjectUnchecked(obj_throw)]) else {
         ck.That(false)
         return
     }
@@ -632,7 +632,7 @@ test "TypedArray dispatch survives moving GC in valueOf and mid-set detach" (sys
 // ============================================================================
 
 MakeTestProxy(env: mut Env, target: word.Value, handler: word.Value, callable_ctor: bool): ?u32 {
-    t := ReserveTopWith(env, [target, handler][..]) else {
+    t := ReserveTopWith(env, &[target, handler]) else {
         return none
     }
     defer Release(env, t)
@@ -644,7 +644,7 @@ MakeTestProxy(env: mut Env, target: word.Value, handler: word.Value, callable_ct
     _ = flags
     rec := env.ss.GetShape(sid)
     var h := HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else {
         return none
     }
     if !h.InitValue(o.idx, o.size, 16, t.Load(&*env.vs, 0)) || !h.InitValue(o.idx, o.size, 24, t.Load(&*env.vs, 1)) {
@@ -654,7 +654,7 @@ MakeTestProxy(env: mut Env, target: word.Value, handler: word.Value, callable_ct
 }
 
 MakeCtorProxy(env: mut Env, target: word.Value, handler: word.Value): ?u32 {
-    t := ReserveTopWith(env, [target, handler][..]) else {
+    t := ReserveTopWith(env, &[target, handler]) else {
         return none
     }
     defer Release(env, t)
@@ -665,7 +665,7 @@ MakeCtorProxy(env: mut Env, target: word.Value, handler: word.Value): ?u32 {
     }
     rec := env.ss.GetShape(sid)
     var h := HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else {
         return none
     }
     if !h.InitValue(o.idx, o.size, 16, t.Load(&*env.vs, 0)) || !h.InitValue(o.idx, o.size, 24, t.Load(&*env.vs, 1)) {
@@ -757,7 +757,7 @@ MockProxyOwnKeys(env: mut Env, proxy: word.Value): word.Value {
     if word.IsSentinel(arr) {
         return arr
     }
-    t := ReserveTopWith(env, [arr][..]) else {
+    t := ReserveTopWith(env, &[arr]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -826,7 +826,7 @@ ProxyHooksDispatchTests(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
         ck.That(false)
         return
     }
-    t := ReserveTopWith(env, [pw, word.EncodeObjectUnchecked(p_nonctor), word.EncodeObjectUnchecked(p_ctor), word.Undefined][..]) else {
+    t := ReserveTopWith(env, &[pw, word.EncodeObjectUnchecked(p_nonctor), word.EncodeObjectUnchecked(p_ctor), word.Undefined]) else {
         ck.That(false)
         return
     }
@@ -857,7 +857,7 @@ ProxyHooksDispatchTests(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
     ck.That(own_keys_failed)
     env.s.agent_cx.pending = word.Undefined
     ck.That(Call0(env, t.Load(&*env.vs, 1), word.Undefined) == word.Exc)
-    ck.That(Construct(env, t.Load(&*env.vs, 2), [word.BoxInt32(1)][..], t.Load(&*env.vs, 2)) == word.Exc)
+    ck.That(Construct(env, t.Load(&*env.vs, 2), &[word.BoxInt32(1)], t.Load(&*env.vs, 2)) == word.Exc)
 
     // 2. Install TestMockProxyHooks and test all 13 internal methods + non-ctor IsCallable + Bound chain + cycle stop
     env.proxy = some(TestMockProxyHooks)
@@ -887,9 +887,9 @@ ProxyHooksDispatchTests(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
     c_w := t.Load(&*env.vs, 2)
     ck.That(IsCallable(env, nc_w) && !IsConstructor(env, nc_w))
     ck.That(IsCallable(env, c_w) && IsConstructor(env, c_w))
-    ck.That(Call(env, nc_w, word.BoxInt32(10), [word.BoxInt32(20), word.BoxInt32(30)][..]) == word.BoxInt32(60))
-    ck.That(ThrewTypeError(env, Construct(env, nc_w, [word.BoxInt32(1)][..], nc_w)))
-    ck.That(Construct(env, c_w, [word.BoxInt32(1), word.BoxInt32(2)][..], c_w) == word.BoxInt32(2))
+    ck.That(Call(env, nc_w, word.BoxInt32(10), &[word.BoxInt32(20), word.BoxInt32(30)]) == word.BoxInt32(60))
+    ck.That(ThrewTypeError(env, Construct(env, nc_w, &[word.BoxInt32(1)], nc_w)))
+    ck.That(Construct(env, c_w, &[word.BoxInt32(1), word.BoxInt32(2)], c_w) == word.BoxInt32(2))
 
     // Bound function over Proxy: gathers bound args + call args
     bf_sid := env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(cell.InstanceBoundFunction, realm.ProtoNull, 0, 3, env.realm.Subspace(), 0)) else {
@@ -898,12 +898,12 @@ ProxyHooksDispatchTests(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
     }
     var h2 := HeapOf(mut *env.s)
     bf_rec := env.ss.GetShape(bf_sid)
-    bf_idx := exotic.BoundFunctionCreate(mut h2, bf_sid, &bf_rec, t.Load(&*env.vs, 1), word.BoxInt32(5), [word.BoxInt32(6), word.BoxInt32(7)][..]) else {
+    bf_idx := exotic.BoundFunctionCreate(mut h2, bf_sid, &bf_rec, t.Load(&*env.vs, 1), word.BoxInt32(5), &[word.BoxInt32(6), word.BoxInt32(7)]) else {
         ck.That(false)
         return
     }
     bf_w := word.EncodeObjectUnchecked(bf_idx)
-    ck.That(Call(env, bf_w, word.BoxInt32(999), [word.BoxInt32(8)][..]) == word.BoxInt32(26))
+    ck.That(Call(env, bf_w, word.BoxInt32(999), &[word.BoxInt32(8)]) == word.BoxInt32(26))
 
     // SetPrototypeOf step 7.c.i cycle walk stops at Proxy (plain -> proxy; proxy's shape proto is null, wait: set plain's proto to proxy, no cycle even if target had cycles)
     plain := NewObj(env) else {
@@ -1017,7 +1017,7 @@ const IterTestNatives: [3]NativeFn = [IterTestSymFn, IterTestNextFn, IterTestRet
 
 IteratorProtocolTests(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
     fns := IterTestNatives
-    natives := RegisterNatives(mut *env.code, fns[..]) else {
+    natives := RegisterNatives(mut *env.code, &fns) else {
         ck.That(false)
         return
     }

@@ -91,7 +91,7 @@ test "O02 ReleaseRetiredShapesWithStore reclaims DescArray, EdgeTable, OwnKeyTab
 
     // Publish an OwnKeyTable on id2.
     hashes: [2]u32 = [11, 22]
-    okt := try OwnKeyTable.Build(&store, d, 2, hashes[..])
+    okt := try OwnKeyTable.Build(&store, d, 2, &hashes)
     Assert(st.Ref(id2).PublishOwnKeys(okt))
     Assert(store.Retained().blocks == 3)
 

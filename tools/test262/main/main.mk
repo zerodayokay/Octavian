@@ -413,7 +413,7 @@ export RunSuite(a: &Arena into a, h: &Heap, io: Io, opts: &CliOptions, diag: mut
     }
     scope_tbl := try ParseScopeFile(a, scope_text, diag)
     empty_str_list: [0]str = []
-    var enabled_proposals: []str = empty_str_list[..]
+    var enabled_proposals: []str = &empty_str_list
     var proposals_csv := ""
     if opts.proposal_list.Len() > 0 {
         enabled_proposals = try ParseProposalCsv(a, &scope_tbl, opts.proposal_list, diag)
@@ -434,7 +434,7 @@ export RunSuite(a: &Arena into a, h: &Heap, io: Io, opts: &CliOptions, diag: mut
     }
     exp_tbl := try ParseExpectations(a, exp_text, diag)
 
-    var prefix_filter: []str = (&EmptyStrSlice)[..]
+    var prefix_filter: []str = &EmptyStrSlice
     if opts.modules.Len() > 0 {
         map_text := fs.ReadText(a, io, opts.map_file) else e {
             _ = e

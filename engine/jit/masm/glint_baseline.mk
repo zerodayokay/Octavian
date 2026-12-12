@@ -311,8 +311,16 @@ export Glint.EmitGlintLoop(mut self, fn_index: u32, loop_pc: u32, weight: i32, t
     // Non-zero return from `TierCheck` carries a live Helios O2 OSR entry address in `rax`; invoke it directly
     // on the active native activation (preserving CT1.2 1:1 `NativeMarker` <-> `EntryRecord` pairing) and exit cleanly.
     self.Bind(tier_slow)
-    self.code.enc.MovImm32(masm_x64.RelocKind.Imm32Function, Gpr.Rdx, fn_index)
-    self.code.enc.MovRI(Width.W32, Gpr.R8, Trunc[i32](loop_pc))
+    a1 := self.ShimArg(1) else {
+        self.Refuse(Fault.BadForm)
+        return
+    }
+    a2 := self.ShimArg(2) else {
+        self.Refuse(Fault.BadForm)
+        return
+    }
+    self.code.enc.MovImm32(masm_x64.RelocKind.Imm32Function, a1, fn_index)
+    self.code.enc.MovRI(Width.W32, a2, Trunc[i32](loop_pc))
     _ = self.CallShim(ShimId.TierCheck, some(sentinel))
     self.code.enc.TestRR(Width.W64, Gpr.Rax, Gpr.Rax)
     self.Jcc(Cond.E, target)
@@ -426,12 +434,12 @@ export Glint.CallIcInterpret(mut self, op_code: u16, ops: &Operands): Label {
         self.Refuse(Fault.BadForm)
         return self.NewLabel()
     }
-    a1 := ShimArg(1) else { return self.NewLabel() }
-    a2 := ShimArg(2) else { return self.NewLabel() }
+    a1 := self.ShimArg(1) else { return self.NewLabel() }
+    a2 := self.ShimArg(2) else { return self.NewLabel() }
     self.code.enc.MovRI(Width.W32, a1, i32(op_code))
     self.code.enc.MovRI(Width.W32, a2, Trunc[i32](ops.pc))
     id := ShimId.IcInterpret
-    return CallShimSeq(mut self.code, depth, id, id.Effects(), some(Trunc[i32](layout.GlintLumenOffset)), some(ops.sentinel))
+    return CallShimSeq(mut self.code, self.frame.abi, depth, id, id.Effects(), some(Trunc[i32](layout.GlintLumenOffset)), some(ops.sentinel))
 }
 
 /// Calls `ShimId.IcMiss` with `(op_code, pc)`, populating Glint's IC table and executing the op on miss.
@@ -441,12 +449,12 @@ export Glint.CallIcMiss(mut self, op_code: u16, ops: &Operands): Label {
         self.Refuse(Fault.BadForm)
         return self.NewLabel()
     }
-    a1 := ShimArg(1) else { return self.NewLabel() }
-    a2 := ShimArg(2) else { return self.NewLabel() }
+    a1 := self.ShimArg(1) else { return self.NewLabel() }
+    a2 := self.ShimArg(2) else { return self.NewLabel() }
     self.code.enc.MovRI(Width.W32, a1, i32(op_code))
     self.code.enc.MovRI(Width.W32, a2, Trunc[i32](ops.pc))
     id := ShimId.IcMiss
-    return CallShimSeq(mut self.code, depth, id, id.Effects(), some(Trunc[i32](layout.GlintLumenOffset)), some(ops.sentinel))
+    return CallShimSeq(mut self.code, self.frame.abi, depth, id, id.Effects(), some(Trunc[i32](layout.GlintLumenOffset)), some(ops.sentinel))
 }
 
 /// Emits an inline direct native `CallJs` for `Op.Call` / `Op.CallUndefThis` when the callee is a primary-realm,

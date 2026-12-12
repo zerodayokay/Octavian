@@ -157,7 +157,7 @@ SabSliceBody(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     } else {
         ctor := t.Load(&*env.vs, 1)
         args: [1]word.Value = [SabLenWord(new_len)]
-        nb := runtime.Construct(env, ctor, args[..], ctor)
+        nb := runtime.Construct(env, ctor, &args, ctor)
         if word.IsSentinel(nb) {
             return nb
         }

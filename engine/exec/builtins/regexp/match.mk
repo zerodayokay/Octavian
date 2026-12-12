@@ -189,7 +189,7 @@ export RegExpProtoSymbolMatchAll(env: mut runtime.Env, fp: u64): word.Value {
     t.Store(mut *env.vs, MAFlags, flags_s)
     // 6. Let matcher be ? Construct(C, « R, flags »).
     c_args: [2]word.Value = [t.Load(&*env.vs, MAObj), t.Load(&*env.vs, MAFlags)]
-    matcher := runtime.Construct(env, t.Load(&*env.vs, MACtor), c_args[..], t.Load(&*env.vs, MACtor))
+    matcher := runtime.Construct(env, t.Load(&*env.vs, MACtor), &c_args, t.Load(&*env.vs, MACtor))
     if word.IsSentinel(matcher) {
         return matcher
     }
@@ -238,7 +238,7 @@ CreateRegExpStringIterator(
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindNone, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindNone, &closure.NoSlots) else {
         return runtime.InternalIn(env)
     }
     var tag: u64 = MagicRegExpStrIter

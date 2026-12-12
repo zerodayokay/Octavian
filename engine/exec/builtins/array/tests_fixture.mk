@@ -233,7 +233,7 @@ NewPlain(env: mut runtime.Env, proto: u64): string.HeapError!u32 {
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..])
+    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots)
     return o.idx
 }
 
@@ -243,7 +243,7 @@ FnObj(env: mut runtime.Env, i: u32, ctor: bool): string.HeapError!word.Value {
     sid := try env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(t, realm.EncodeIntrinsicProto(realm.IntrinsicId.FunctionProto), 0, Trunc[u8](closure.FunctionInternalWords(0)), env.realm.Subspace(), 0))
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    f := try closure.NewFunction(mut h, sid, &rec, env.natives.Index(i), word.Undefined, closure.NoSlots[..])
+    f := try closure.NewFunction(mut h, sid, &rec, env.natives.Index(i), word.Undefined, &closure.NoSlots)
     return word.EncodeObjectUnchecked(f)
 }
 

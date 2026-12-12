@@ -83,7 +83,7 @@ test "Sem records cases, enforces X1, X2, X8, X12, X14, operand types, and looks
     v21 := s.Operand(0)
     c21 := s.Case("bad-x8-throw", FbNone)
     args21 := [v21]
-    _ = s.CallRuntime(c21, "GenericAdd", args21[..])
+    _ = s.CallRuntime(c21, "GenericAdd", &args21)
     _ = s.GuardInt32(c21, v21)
     Assert(s.Failed())
 
@@ -95,9 +95,9 @@ test "Sem records cases, enforces X1, X2, X8, X12, X14, operand types, and looks
     l := s.GuardString(c3, s0)
     r := s.GuardString(c3, s1)
     args3 := [l, r]
-    _ = s.CallRuntime(c3, "StringConcat", args3[..])
+    _ = s.CallRuntime(c3, "StringConcat", &args3)
     args3b := [l, r]
-    _ = s.CallRuntime(c3, "StringConcat", args3b[..])
+    _ = s.CallRuntime(c3, "StringConcat", &args3b)
     Assert(s.Failed())
 
     // Reference-typed Val (Obj) used after AllocCell fails at record time
@@ -117,7 +117,7 @@ test "Sem records cases, enforces X1, X2, X8, X12, X14, operand types, and looks
     c32 := s.Case("ok-x12-reload", FbNone)
     _ = s.AllocCell(c32, v32)
     args32 := [o32, v32]
-    res32 := s.CallRuntime(c32, "GenericAdd", args32[..])
+    res32 := s.CallRuntime(c32, "GenericAdd", &args32)
     s.Return(c32, res32)
     Assert(!s.Failed())
 
@@ -159,7 +159,7 @@ test "Sem records cases, enforces X1, X2, X8, X12, X14, operand types, and looks
     c52 := s.Case("bad-x2-arity", FbNone)
     i52 := s.GuardInt32(c52, v52)
     bad_args := [i52]
-    _ = s.Step(c52, StepOp.AddOverflow, bad_args[..])
+    _ = s.Step(c52, StepOp.AddOverflow, &bad_args)
     Assert(s.Failed())
 
     // SlotKind mismatch against attached metadata fails at record time
@@ -258,14 +258,14 @@ test "Sem records cases, enforces X1, X2, X8, X12, X14, operand types, and looks
     v103 := s.Operand(0)
     c103 := s.Case("bad-call-rt", FbNone)
     args103 := [v103]
-    _ = s.CallRuntime(c103, "NoSuchHelper", args103[..])
+    _ = s.CallRuntime(c103, "NoSuchHelper", &args103)
     Assert(s.Failed())
 
     s.Begin(104)
     v104 := s.Operand(0)
     c104 := s.Case("bad-calljs-arity", FbNone)
     extra104 := [v104, v104, v104]
-    _ = s.CallJs(c104, v104, v104, extra104[..])
+    _ = s.CallJs(c104, v104, v104, &extra104)
     Assert(s.Failed())
 
     // RtEffects has no duplicate method names

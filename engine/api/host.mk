@@ -340,7 +340,7 @@ DefineOn(env: mut runtime.Env, o: word.Value, name: u32, v: word.Value): vm.Erro
 
 /// Defines global property `name` on this agent's global object with value `val`.
 export Inside.DefineGlobalValue(mut self, name: str, val: word.Value): vm.Error!void {
-    t := runtime.ReserveTopWith(mut self.env, [val][..]) else {
+    t := runtime.ReserveTopWith(mut self.env, &[val]) else {
         fail OutOfMemory
     }
     defer runtime.Release(mut self.env, t)
@@ -367,7 +367,13 @@ const EmptyHostFnBinding: HostFnBinding = HostFnBinding(
     name_len: 0,
     arity: 0,
     blocking: false,
+    may_throw: false,
+    may_collect: false,
+    may_run_script: false,
+    fast_ok: false,
+    arg_guards: 0,
     slow: NoOpHostNative,
+    fast_call: none,
     blocking_work: none,
 )
 
@@ -440,6 +446,38 @@ export HostFnTable.Get(&self, idx: u32): ?HostFnBinding {
     return none
 }
 
+/// Registers cluster `BrandSlot` native indices and `fast_ok` host metadata onto `jobs`.
+RegisterHostJobMeta(jobs: mut runtime.JobQueue, natives: runtime.NativeTable, host_fns: &HostFnTable) {
+    jobs.SetBrandSlotNatives(
+        natives.Index(HostNative(NativeBrandSlotGet)),
+        natives.Index(HostNative(NativeBrandSlotSet)),
+    )
+    n := host_fns.Len()
+    var native_idx := Trunc[u32](HostNatives.Len())
+    var i: u32 = 0
+    for i < n {
+        if hb := host_fns.Get(i) {
+            if hb.fast_ok && !hb.blocking && !hb.may_collect && !hb.may_run_script {
+                if fast_fn := hb.fast_call {
+                    var flags: u8 = 0
+                    if hb.may_throw {
+                        flags = flags | runtime.HostFastFlagMayThrow
+                    }
+                    _ = jobs.RegisterHostFast(runtime.HostFastMeta(
+                        fn_index: natives.Index(HostNative(native_idx)),
+                        arity: Trunc[u8](hb.arity),
+                        flags: flags,
+                        arg_guards: hb.arg_guards,
+                        fast_fn: fast_fn,
+                    ))
+                }
+            }
+            native_idx = native_idx +% 1
+        }
+        i = i +% 1
+    }
+}
+
 /// Installs cluster-registered bound host functions (`HostFnBinding`) onto `env`'s global object.
 InstallClusterHostBindings(env: mut runtime.Env, host_fns: &HostFnTable): vm.Error!void {
     n := host_fns.Len()
@@ -487,6 +525,9 @@ NewCapturedHostFunction(
         fail vm.RangeError
     }
     t_root.Store(mut *env.vs, 0, fv)
+    if !closure.InitFunctionRealm(mut h, word.RefIndex(t_root.Load(&*env.vs, 0)), size, k, env.realm.Id()) {
+        fail vm.RangeError
+    }
     if !h.InitValue(word.RefIndex(t_root.Load(&*env.vs, 0)), size, cell.InlineSlotOffset(words, 0), word.BoxInt32(Cast[i32](length))) {
         fail vm.RangeError
     }
@@ -525,8 +566,8 @@ export Inside.DefineHostFunction(mut self, name: str, binding: HostFnBinding): v
     }
     atom := try Atom(mut self.env, name)
     var caps: [1]word.Value = [word.BoxInt32(Cast[i32](dyn_id))]
-    f := try NewCapturedHostFunction(mut self.env, NativeDynamicHost, atom, binding.arity, false, caps[..])
-    t := runtime.ReserveTopWith(mut self.env, [f][..]) else {
+    f := try NewCapturedHostFunction(mut self.env, NativeDynamicHost, atom, binding.arity, false, &caps)
+    t := runtime.ReserveTopWith(mut self.env, &[f]) else {
         fail OutOfMemory
     }
     defer runtime.Release(mut self.env, t)

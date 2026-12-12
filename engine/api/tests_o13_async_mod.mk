@@ -217,7 +217,7 @@ O13HostImportDynamic(
     }
     t.Store(mut *env.vs, 3, ns)
     var args: [1]word.Value = [t.Load(&*env.vs, 3)]
-    _ = runtime.CallFunction(env, t.Load(&*env.vs, 1), word.Undefined, args[..])
+    _ = runtime.CallFunction(env, t.Load(&*env.vs, 1), word.Undefined, &args)
     return t.Load(&*env.vs, 0)
 }
 

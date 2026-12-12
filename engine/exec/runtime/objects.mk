@@ -52,7 +52,7 @@ ResolveProto(r: &realm.Realm, rec: &trusted.ShapeRecord): vm.Error!word.Value {
 /// Resolves `rec`'s `[[Prototype]]` in `env` (`A47`): public shapes (`realm_subspace == 0`) resolve intrinsic numbers in
 /// the agent's primary realm (`env.jobs.primary_intrinsics` or `subspace_realms[0]`), and secondary-realm shapes resolve
 /// cleanly in their own peer realm via `ResolveShapePrototypeOwned`.
-ResolveProtoParts(r: &realm.Realm, jobs: &JobQueue, rec: &trusted.ShapeRecord): vm.Error!word.Value {
+export ResolveProtoParts(r: &realm.Realm, jobs: &JobQueue, rec: &trusted.ShapeRecord): vm.Error!word.Value {
     if rec.realm_subspace == 0 && r.Subspace() != 0 {
         if intr_id := realm.DecodeIntrinsicProto(rec.prototype) {
             if jobs.primary_realm_id != realm.InvalidRealmId && jobs.primary_realm_id == r.SubspaceRealmId(0) {
@@ -117,6 +117,11 @@ SetProto(env: mut Env, obj: u32, v: word.Value): vm.Error!word.Value {
     // null, so SameValue is identity of the resolved words (an intrinsic prototype resolves to its object).
     if v_r.Get() == (try ResolveProtoParts(&*env.realm, &*env.jobs, &o.rec)) {
         return word.True
+    }
+    // ECMA-262 10.4.7.1 SetImmutablePrototype (`%Object.prototype%`):
+    // Since step 2 already returned true iff SameValue(V, current), any distinct prototype returns false.
+    if shape.IsImmutableProto(o.rec.flags) || IsAnyRealmObjectProto(&*env.realm, obj) {
+        return word.False
     }
     // 3. Let extensible be O.[[Extensible]]. 4. If extensible is false, return false.
     if (o.rec.flags & shape.ShapeFlagExtensible) == 0 {
@@ -436,7 +441,7 @@ MaterializeLazyPrototype(env: mut Env, fn_obj: u32): vm.Error!word.Value {
         fail vm.RangeError
     }
     init: [2]word.Value = [fn_w, word.Undefined]
-    temps := ReserveTopWith(env, init[..]) else {
+    temps := ReserveTopWith(env, &init) else {
         fail OutOfMemory
     }
     defer Release(env, temps)

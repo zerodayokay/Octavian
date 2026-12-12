@@ -22,7 +22,7 @@ export error BadKnown(line: int)
 /// O(program); allocates the 64 characters in a.
 export ProgramId(a: &Arena, program: []u8): OutOfMemory!str from a {
     digest := hash.Sha256(program)
-    return try encoding.HexEncode(a, digest[..])
+    return try encoding.HexEncode(a, &digest)
 }
 
 /// ParseKnown reads known.txt. Fails with BadKnown on a row without three

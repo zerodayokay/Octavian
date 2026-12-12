@@ -1,4 +1,4 @@
-// JS-backed WebAssembly cell accessors and linear-memory / table helper operations for `NativeWasmInst` (`plan/W1.md`, `L-677`).
+// JS-backed WebAssembly cell accessors and linear-memory / table helper operations for `NativeWasmInst`.
 // 100% pure safe Mk (zero unsafe); strict CS38 moving-GC rooting across every allocating operation.
 
 import front_wasm = oct_front.wasm
@@ -107,7 +107,7 @@ JsAllocAnyHolder(env: mut runtime.Env): ?word.Value {
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedAny, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedAny, &closure.NoSlots) else {
         return none
     }
     t.Store(mut *env.vs, 0, word.EncodeObjectUnchecked(o.idx))
@@ -798,7 +798,7 @@ JsWasmHelperTableGrow(inst: mut NativeWasmInst, tbl_idx: u32, init_ref: u64, del
             return WasmOutI32(-1)
         }
         init_js := JsResolveRef(&*env, fr, a.init_ref)
-        gt := runtime.ReserveTopWith(env, [tb, init_js][..]) else { return WasmOutI32(-1) }
+        gt := runtime.ReserveTopWith(env, &[tb, init_js]) else { return WasmOutI32(-1) }
         defer runtime.Release(env, gt)
         ti := word.RefIndex(gt.Load(&*env.vs, 0))
         old_len := JsAnySlotLen(&*env, ti)

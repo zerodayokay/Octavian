@@ -53,7 +53,7 @@ Check(a: &Arena, op: Op, cases: []Case): Failed!bool {
         }
         x := u64(Trunc[u32](c.x))
         y := u64(Trunc[u32](c.y))
-        m := Run(code, [(r: Gpr.Rax, v: x), (r: Gpr.Rcx, v: y)][..])
+        m := Run(code, &[(r: Gpr.Rax, v: x), (r: Gpr.Rcx, v: y)])
         ok := if c.taken { m.halt == Halt.End } else { m.halt == Halt.Trap && Reg(&m, Gpr.Rax) == u64(Trunc[u32](exact)) }
         if !ok {
             return false
@@ -74,16 +74,16 @@ test "masm 3.1: add and sub take the overflow label exactly past int32's boundar
         (x: Max, y: Max, taken: true), (x: Min, y: Min, taken: true), (x: -1, y: -1, taken: false),
         (x: 0x4000_0000, y: 0x4000_0000, taken: true), (x: 0x3FFF_FFFF, y: 0x4000_0000, taken: false),
     ]
-    Assert(try Check(a, Op.Add, adds[..]))
-    Assert(try Check(a, Op.AddImm, adds[..]))
+    Assert(try Check(a, Op.Add, &adds))
+    Assert(try Check(a, Op.AddImm, &adds))
     subs: [10]Case = [
         (x: Min, y: 1, taken: true), (x: Min + 1, y: 1, taken: false), (x: Max, y: -1, taken: true),
         (x: Max - 1, y: -1, taken: false), (x: 0, y: Min, taken: true), (x: -1, y: Min, taken: false),
         (x: Min, y: Min, taken: false), (x: Max, y: Min, taken: true), (x: Min, y: Max, taken: true),
         (x: 5, y: 1000, taken: false),
     ]
-    Assert(try Check(a, Op.Sub, subs[..]))
-    Assert(try Check(a, Op.SubImm, subs[..]))
+    Assert(try Check(a, Op.Sub, &subs))
+    Assert(try Check(a, Op.SubImm, &subs))
 }
 
 test "masm 3.1: mul takes the overflow label exactly past int32's boundaries and on -0" (sys: &System) {
@@ -96,7 +96,7 @@ test "masm 3.1: mul takes the overflow label exactly past int32's boundaries and
         (x: 0, y: -5, taken: true), (x: -5, y: 0, taken: true), (x: 0, y: Min, taken: true),
         (x: 0, y: 5, taken: false), (x: 0, y: 0, taken: false), (x: 7, y: -6, taken: false),
     ]
-    Assert(try Check(a, Op.Mul, muls[..]))
+    Assert(try Check(a, Op.Mul, &muls))
 }
 
 test "masm 3.3: a script constant of -128..127 takes the imm8 form, a wider one imm32" (sys: &System) {

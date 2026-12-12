@@ -126,7 +126,7 @@ test "masm_x64 J10: Finish refuses a planted unbound label with CompileError.Int
             4 { s.enc.Lea(Width.W64, Gpr.Rax, Mem.Rip(l)) }
             _ {
                 ls := [l]
-                _ = s.enc.JumpTable(ls[..])
+                _ = s.enc.JumpTable(&ls)
             }
         }
         Assert(s.enc.Failure() == Fault.None)

@@ -1,3 +1,4 @@
+import oct_heap.cx
 // Why: JIT-generated frames enter Ray or Mk native functions through an adapter prologue
 // that has already pushed an args-only frame and incremented call depth.
 // What: AdapterRunRay and AdapterCallNative.
@@ -7,6 +8,9 @@
 import oct_heap.stack
 import oct_heap.trusted
 import oct_heap.word
+import oct_object.cell
+import oct_object.closure
+import oct_object.shape
 
 // The generated caller pushed and published an args-only frame. The adapter prologue has counted its depth.
 AdpFrame(env: &Env, fp: u64): ?stack.LumenFrameHeader {
@@ -63,12 +67,37 @@ export AdapterRunRay(env: mut Env, fp: u64): word.Value {
         _ = PopFrame(mut *env.s.agent_cx, &*env.vs, fp)
     }
     env.s.agent_cx.lumen_pc = caller_pc
+    if (env.s.agent_cx.flags & cx.FlagIntegrity) != 0 {
+        return word.Term
+    }
     return res
 }
 
 AdpRayFail(env: mut Env, fp: u64): word.Value {
     _ = PopFrame(mut *env.s.agent_cx, &*env.vs, fp)
     return InternalIn(env)
+}
+
+/// True when callee `f` is exactly native function `fn_index` for a plain [[Call]]: a callable, non-class function
+/// object (not a Proxy, bound function or SharedStruct constructor) whose function index is `fn_index` and whose code
+/// entry is native, as `Classify` would report `Kind.Native(fn_index)`. Reads only: nothing here allocates or reaches a
+/// safepoint, so `f` needs no root (the root push and pop were a third of `Classify` on host-call-heavy
+/// Helios loops). Any other callee goes through `Classify`.
+AdpIsFrameNative(env: &Env, f: word.Value, fn_index: u32): bool {
+    if !word.IsObject(f) || fn_index == env.natives.ScopeIndex() {
+        return false
+    }
+    f_idx := word.RefIndex(f)
+    rec := LookShape(env, f_idx)
+    t := rec.instance_type
+    if (rec.flags & shape.ShapeFlagCallable) == 0 || !cell.IsFunctionType(t) || t == cell.InstanceClassConstructor {
+        return false
+    }
+    if env.s.bt.CellLoadRef32(env.s.c, f_idx, closure.OffCaptureCount, closure.OffFunctionIndex) != fn_index {
+        return false
+    }
+    e := env.code.GetFunction(fn_index) else { return false }
+    return e.Kind() == trusted.CodeKindNative
 }
 
 /// Calls a builtin or host function with the args-only frame prepared by a generated caller (12 §3.8).
@@ -81,13 +110,25 @@ export AdapterCallNative(env: mut Env, fp: u64): word.Value {
     }
     idx := stack.DecodeFrameFnIndex(h.code_cell)
     f := CalleeArg(&*env, fp)
+    if AdpIsFrameNative(&*env, f, idx) {
+        native := env.natives.Lookup(idx) else { return InternalIn(env) }
+        res := native(env, fp)
+        if (env.s.agent_cx.flags & cx.FlagIntegrity) != 0 {
+            return word.Term
+        }
+        return res
+    }
     match Classify(env, f, false) {
         Kind.Native(fn_index) {
             if fn_index != idx {
                 return InternalIn(env)
             }
             native := env.natives.Lookup(fn_index) else { return InternalIn(env) }
-            return native(env, fp)
+            res := native(env, fp)
+            if (env.s.agent_cx.flags & cx.FlagIntegrity) != 0 {
+                return word.Term
+            }
+            return res
         }
         Kind.SharedStruct {
             return ThrowIn(env, ErrorKind.TypeError, "Constructor SharedStruct requires 'new'")

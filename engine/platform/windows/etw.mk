@@ -99,7 +99,7 @@ WinEtwOp(
 /// `enable_callback` is either 0 (no callback) or the address of a Win64 `PENABLECALLBACK` routine.
 export EtwRegister(enable_callback: uint): EtwRegResult {
     empty: [0]u8 = []
-    res := WinEtwOp(WinEtwKind.Register, 0, enable_callback, 0, 0, 0, 0, empty[..], 0)
+    res := WinEtwOp(WinEtwKind.Register, 0, enable_callback, 0, 0, 0, 0, &empty, 0)
     if res.status != 0 || res.reg_handle == 0 {
         return EtwRegResult(ok: false, handle: 0, os_err: i64(res.status))
     }
@@ -130,7 +130,7 @@ export EtwWriteMethod(handle: u64, is_load: bool, code_addr: u64, code_size: u32
         name_len += 1
     }
     name_buf[name_len] = 0
-    res := WinEtwOp(WinEtwKind.Write, handle, 0, word0, code_addr, code_size, code_index, name_buf[..], name_len)
+    res := WinEtwOp(WinEtwKind.Write, handle, 0, word0, code_addr, code_size, code_index, &name_buf, name_len)
     return i64(res.status)
 }
 
@@ -141,5 +141,5 @@ export EtwUnregister(handle: u64): bool {
         return false
     }
     empty: [0]u8 = []
-    return WinEtwOp(WinEtwKind.Unregister, handle, 0, 0, 0, 0, 0, empty[..], 0).status == 0
+    return WinEtwOp(WinEtwKind.Unregister, handle, 0, 0, 0, 0, 0, &empty, 0).status == 0
 }

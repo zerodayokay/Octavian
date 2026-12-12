@@ -78,7 +78,7 @@ LoptShapedParse(a: &Arena, text: str): layout.CompileError!helios_ir.Graph from 
 
 // The shaped peeling graph with `every` and `check` in place of EVERY and CHECK.
 LoptPeelGraph(a: &Arena, every: str, check: str): layout.CompileError!helios_ir.Graph from a {
-    var g := try LoptParse(a, LoptPeelText, ["EVERY", "CHECK"][..], [every, check][..])
+    var g := try LoptParse(a, LoptPeelText, &["EVERY", "CHECK"], &[every, check])
     try LoopTestShape(mut g, a)
     return g
 }
@@ -120,7 +120,7 @@ test "L7-11 peeling: an invariant check every iteration runs peels one iteration
     // On a non-int32 x, both exit at i = 0, in the peeled iteration.
     inputs := HtInputs(word.Undefined, HtW(5))
     var m := try Model.New(a, 13, 6000)
-    e := try Run(a, &g, inputs[..], mut m)
+    e := try Run(a, &g, &inputs, mut m)
     Assert(e.kind == OutcomeKind.Exited && e.check == helios_ir.CheckKind.Int32 && e.frames[0].values[4] == HtW(0))
 }
 
@@ -151,7 +151,7 @@ test "L7-11 peeling: no peel for a check on some iterations, on a varying value,
     var x := pure.FirstPhi(1)
     one := RngFind(&pure, helios_ir.Op.ConstInt32, 1)
     for _ in 0..LoptPeelLimit {
-        x = try pure.Add(helios_ir.NoBlock, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, [x, one][..])
+        x = try pure.Add(helios_ir.NoBlock, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, &[x, one])
     }
     Assert((try LoptRunPeel(a, mut pure, DefaultStepBudget)) == 0)
 }

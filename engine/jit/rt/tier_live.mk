@@ -137,6 +137,8 @@ struct LiveHotEntry {
     glint_refills: u32
     failures: u8
     helios_failures: u8
+    /// Helios retirements taken for a `SlackTracker` settle exit (`V2`), bounded by `LiveMaxSlackRetires`.
+    slack_retires: u8
     helios_tier: u8
     compiled: bool
     helios_entry_failed: bool
@@ -238,9 +240,28 @@ struct LiveRxNativeState {
     pad: u32
 }
 
+// A runtime's code space: its own `ClusterCode` and the installer it installs through, either its own (`inst`) or the
+// process's shared one through a `LiveInstHold`.
 linear view struct LiveCodeSpace {
-    inst: CodeInstaller
+    hold: LiveInstHold
     cc: ClusterCode
+}
+
+// The installer this code space installs through.
+LiveCodeSpace.Inst(&self): &CodeInstaller from self {
+    return self.hold.Inst()
+}
+
+// Ends a code space on a placeholder or failed-setup path. A user of the shared installer first withdraws whatever its
+// failed setup took or published: its ranges leave the shared code map and its chunks holding no
+// unwind rows go back to the space, so no sibling-visible range outlives the released `ClusterCode`.
+LiveCodeSpace.Discard(self) {
+    LiveCodeSpace(hold, cc) := self
+    if hold.Shared() {
+        hold.Inst().WithdrawClusterCode(&cc)
+    }
+    cc.Release()
+    hold.Release()
 }
 
 const LiveTierMagic: u64 = 0x4F43_5454_4945_5231
@@ -255,6 +276,8 @@ linear view struct LiveTierState {
     pk: trusted.AgentPoke
     cfg: LiveTierConfig
     tier_mode: TierMode
+    // The `LiveSharedCode` to install through, or 0 for a runtime-owned installer.
+    shared_code: uint
     spaces: HeapList[?LiveCodeSpace]
     cur_chunk: ?vm.Chunk
     next_page: int
@@ -319,6 +342,7 @@ linear view struct LiveTierState {
     gc_collections: u32
     collect_ok: bool
     recon_ok: bool
+    last_helios_data_cage_mask: u64
     closed: bool
     wasm: LiveWasmState
 }
@@ -343,23 +367,19 @@ ReserveOptSpace(list: mut HeapList[?LiveCodeSpace], alloc: &Alloc): layout.Compi
     var slot: ?LiveCodeSpace = none
     list.Push(alloc, slot) else {
         if item := slot {
-            LiveCodeSpace(inst, cc) := item
-            cc.Release()
-            inst.Release()
+            item.Discard()
         }
         fail layout.CompileError(kind: layout.CompileErrorKind.Limit)
     }
     if popped := list.Pop() {
         if item := popped {
-            LiveCodeSpace(inst, cc) := item
-            cc.Release()
-            inst.Release()
+            item.Discard()
         }
     }
 }
 
 FreeEmptyTierState(s: LiveTierState, alloc: &Alloc) {
-    LiveTierState(magic: _, self_addr: _, state_lock: _, a: _, alloc: _, pk: _, cfg: _, tier_mode: _, spaces, cur_chunk: _, next_page: _,
+    LiveTierState(magic: _, self_addr: _, state_lock: _, a: _, alloc: _, pk: _, cfg: _, tier_mode: _, shared_code: _, spaces, cur_chunk: _, next_page: _,
         ray_region_base: _, ray_range: _, native_range: _, ray_maps: _, native_maps: _, region_stubs: _, entry_range: _, entry_gpr_range: _,
         entry_start: _, entry_gpr_start: _, entry_return: _, entry_gpr_return: _, closed_atomic: _, tier_mode_atomic: _, entry_route_full: _,
         entry_route_gpr: _, helios_entries: _, glint_entries: _, osr_entries: _, ic_stubs_compiled: _, rx_jit_runs: _, osr_seqs: _, osr_tags: _, osr_addrs: _, osr_pcs: _,
@@ -367,24 +387,34 @@ FreeEmptyTierState(s: LiveTierState, alloc: &Alloc) {
         owned_codes: _, fns: _, glint_fns: _, hot_fns: _, debug_disabled: _, resumes: _, ledger, code_gc: _, agent_overlays: _, rx_entries: _, rx_cache: _, rx_inputs: _,
         ic_stubs_installed: _, ic_stub_addrs: _,
         budget_queue: _, step_plan: _, gc_policy: _, validate_calls: _, exit_calls: _, resume_calls: _, inline_resumes: _, interrupt_calls: _,
-        on_budget_calls: _, worker_steps: _, gc_collections: _, collect_ok: _, recon_ok: _, closed: _, wasm) := s
+        on_budget_calls: _, worker_steps: _, gc_collections: _, collect_ok: _, recon_ok: _, last_helios_data_cage_mask: _, closed: _, wasm) := s
     FreeEmptyWasmState(wasm, alloc)
     ledger.Release()
     var sp := spaces
     for sp.Len() > 0 {
         if slot := sp.Pop() {
             if item := slot {
-                LiveCodeSpace(inst, cc) := item
-                // O10 [B-2]: unregister OS unwind metadata on every owned chunk BEFORE releasing chunks/spaces.
-                var g := inst.space.Lock()
-                for ci in 0..cc.st.chunks.n {
-                    if ch := cc.st.chunks.slots[ci].chunk {
-                        _ = g.UnregisterUnwind(ch)
+                LiveCodeSpace(hold, cc) := item
+                ir := hold.Inst()
+                if hold.Shared() {
+                    // [B-1]: other agents keep installing through the shared installer and run code in the
+                    // same regions, and `UnregisterUnwind` drops every row of a region, so this code's rows stay
+                    // registered: `WithdrawClusterCode` takes its ranges out of the code map and frees its chunks
+                    // holding no rows, while a chunk holding rows stays with the space (`FreeChunk`'s busy guard)
+                    // until the last user releases the installer and `CodeSpace.Release` unregisters every region.
+                    ir.WithdrawClusterCode(&cc)
+                } else {
+                    // O10 [B-2]: unregister OS unwind metadata on every owned chunk BEFORE releasing chunks/spaces.
+                    var g := ir.space.Lock()
+                    for ci in 0..cc.st.chunks.n {
+                        if ch := cc.st.chunks.slots[ci].chunk {
+                            _ = g.UnregisterUnwind(ch)
+                        }
                     }
+                    g.Unlock()
                 }
-                g.Unlock()
                 cc.Release()
-                inst.Release()
+                hold.Release()
             }
         }
     }
@@ -414,6 +444,7 @@ export LiveTierRuntime.New(a: &Arena, alloc: &Alloc, pk: trusted.AgentPoke, cfg:
         pk: pk,
         cfg: cfg,
         tier_mode: TierMode.Default,
+        shared_code: 0,
         spaces: HeapList[?LiveCodeSpace].New(alloc),
         cur_chunk: none,
         next_page: 0,
@@ -476,6 +507,7 @@ export LiveTierRuntime.New(a: &Arena, alloc: &Alloc, pk: trusted.AgentPoke, cfg:
         gc_collections: 0,
         collect_ok: true,
         recon_ok: true,
+        last_helios_data_cage_mask: 0,
         closed: false,
         wasm: NewLiveWasmState(a, alloc),
     )
@@ -528,7 +560,21 @@ export LiveTierRuntime.Hooks(mut self): runtime.TierHooks {
         LiveTierWriteBackNativeRoots,
     )
     hooks.sample_call_fn = some(LiveSampleCall)
+    // Ray samples the call sites of the builtins Helios O2 lowers by name (helios/low_builtin.mk), so a
+    // loop that tiers up from Ray directly (OSR) gets them too, not only code Glint profiled.
+    ords := helios.LowBuiltinOrdinals()
+    hooks.sampled_natives = [ords.floor, ords.push, ords.string]
     return hooks
+}
+
+/// Installs this runtime's code through the process's shared installer `owner` instead of an installer of
+/// its own, so every live agent of the process can JIT. Takes effect before the runtime's first install only. `owner`
+/// must outlive this runtime's `Close`.
+export LiveTierRuntime.ShareCode(mut self, owner: &LiveSharedCode) {
+    s := self.StateMut() else { return }
+    if s.spaces.Len() == 0 {
+        s.shared_code = raw.Addr(raw.Of(owner))
+    }
 }
 
 /// Configures the live tiering policy mode (`default`, `ray`, `glint-first`, `helios-o1-forced`, `helios-o2-forced`; `O11`).
@@ -545,7 +591,7 @@ export linear view struct LiveAgentBudget {
     tbl: ?trusted.TierBudgetTable
 }
 
-// Block-commit callback registered with `CodeTable.SetBlockHook` (`L-303`, `O11`).
+// Block-commit callback registered with `CodeTable.SetBlockHook`.
 // Runs exclusively under `CodeTable.code_lock` and never acquires `LiveTierState.state_lock`.
 LiveBudgetBlockHook(ctx: uint, block: u32): bool {
     if ctx == 0 || (ctx & 7) != 0 {
@@ -616,6 +662,13 @@ export LiveTierRuntime.SetEtwSink(mut self, sink: ?EtwMethodSink, ctx: uint) {
     s := self.StateMut() else { return }
     s.etw_sink = sink
     s.etw_ctx = ctx
+}
+
+/// Returns the cluster data-cage mask (`vm.CompactDataMask` / `vm.MicroDataMask` / `vm.BrowserDataMask`)
+/// threaded into the most recent Helios compile (`0` if no Helios compile ran yet; `[B-1]`).
+export LiveTierRuntime.LastHeliosDataCageMask(&self): u64 {
+    s := self.State() else { return 0 }
+    return s.last_helios_data_cage_mask
 }
 
 /// Returns current execution/GC/deopt counters.
@@ -715,7 +768,7 @@ LiveTierState.CodeIndexOf(&self, fn_index: u32): ?u32 {
 
 /// Returns the queued `fn_index` entries recorded by `OnBudget`.
 export LiveTierRuntime.BudgetQueue(&self): []u32 from self {
-    s := self.State() else { return self.empty_queue[..] }
+    s := self.State() else { return &self.empty_queue }
     return s.budget_queue.Items()
 }
 

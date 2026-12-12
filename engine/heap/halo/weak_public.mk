@@ -331,10 +331,14 @@ ClearDeadPublicWeakInHeap(
         return 0
     }
     var cleared := RunFinalPublicWeakClear(c, bt, mut *weak, pgc, pub_cycle)
-    ob := NurseryOpenBoundary(agent_cx)
+    ob := NurseryOpenBoundary(agent_cx, c.ObjUsableSize())
     blocks := bt.CommittedLen()
     var b: u32 = 0
     for b < blocks {
+        b = bt.NextPlacedBlock(b, blocks)
+        if b >= blocks {
+            break
+        }
         sf := bt.LoadStateFlags(b)
         if sf.state == trusted.BlockStateNursery && bt.GetDesc(b).owner == owner {
             base := b *% trusted.GranulesPerBlock

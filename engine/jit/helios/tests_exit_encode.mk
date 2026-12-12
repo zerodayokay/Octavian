@@ -49,7 +49,7 @@ ExitPairBuild(a: &Arena, seed: ExitPairSeed): layout.CompileError!ExitEncoding f
     argc := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Word64, helios_ir.ParamArgc, helios_ir.NoInputs)
     bits: u64 = if seed == ExitPairSeed.ArgcLarge { 0x1000_0000 } else { 0x0FFF_FFFF }
     argc_const := try g.AddImm(b0, helios_ir.Op.ConstWord64, helios_ir.Rep.Word64, bits, helios_ir.NoInputs)
-    index := try g.Add(b0, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [p][..])
+    index := try g.Add(b0, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, &[p])
     argc_val := match seed {
         .ArgcTagged { p }
         .ArgcConst | .ArgcWrongConst | .ArgcLarge { argc_const }
@@ -61,15 +61,15 @@ ExitPairBuild(a: &Arena, seed: ExitPairSeed): layout.CompileError!ExitEncoding f
         _ { p }
     }
     vals := [p, argc_val, p, p, v]
-    fs := try g.InternFrameState(0, 6, helios_ir.NoFrameState, helios_ir.NoReg, vals[..])
+    fs := try g.InternFrameState(0, 6, helios_ir.NoFrameState, helios_ir.NoReg, &vals)
     pending: u32 = if seed == ExitPairSeed.PendingThis { 0 } else if seed == ExitPairSeed.PendingPast { 2 } else { 1 }
     pending_vals := [p, argc_val, p, p, helios_ir.NoNode]
-    fs_pending := try g.InternFrameState(0, 6, helios_ir.NoFrameState, pending, pending_vals[..])
+    fs_pending := try g.InternFrameState(0, 6, helios_ir.NoFrameState, pending, &pending_vals)
     lazy := seed == ExitPairSeed.LazyNoDef || seed == ExitPairSeed.LazyDef || seed == ExitPairSeed.PendingThis || seed == ExitPairSeed.PendingPast || seed == ExitPairSeed.PendingRecipe
-    g0 := try g.Add(b0, helios_ir.Op.Guard, helios_ir.Rep.None, [p][..])
+    g0 := try g.Add(b0, helios_ir.Op.Guard, helios_ir.Rep.None, &[p])
     try g.SetCheckKind(g0, helios_ir.CheckKind.Int32)
     try g.SetFrameState(g0, fs)
-    g1 := try g.Add(b0, if lazy { helios_ir.Op.CallJs } else { helios_ir.Op.Guard }, if lazy { helios_ir.Rep.Tagged } else { helios_ir.Rep.None }, [p][..])
+    g1 := try g.Add(b0, if lazy { helios_ir.Op.CallJs } else { helios_ir.Op.Guard }, if lazy { helios_ir.Rep.Tagged } else { helios_ir.Rep.None }, &[p])
     try g.SetCheckKind(g1, if seed == ExitPairSeed.Kind { helios_ir.CheckKind.Shape } else { helios_ir.CheckKind.Int32 })
     fs1 := if seed == ExitPairSeed.EagerPending || lazy { fs_pending } else { fs }
     try g.SetFrameState(g1, fs1)
@@ -95,7 +95,7 @@ ExitPairBuild(a: &Arena, seed: ExitPairSeed): layout.CompileError!ExitEncoding f
     if lazy && seed != ExitPairSeed.LazyNoDef {
         try b.SetOperandLoc(&f, i1, 0, helios_ir.Location.InGpr(helios_ir.Gpr.Rax))
     }
-    _ = try b.AddRematObj(30, [ExitTP(helios_ir.RecipeTag.Arguments)][..])
+    _ = try b.AddRematObj(30, &[ExitTP(helios_ir.RecipeTag.Arguments)])
     var rs := [ExitTR(helios_ir.RecipeTag.Slot, 0, helios_ir.TagKind.Object, -3), ExitTP(helios_ir.RecipeTag.Keep), ExitTP(helios_ir.RecipeTag.Undefined), ExitTR(helios_ir.RecipeTag.Slot, 0, helios_ir.TagKind.Object, -5), ExitTG(helios_ir.RecipeTag.Reg, helios_ir.Gpr.Rbx)]
     b.SetFrameSlots(2)
     var rs1 := rs
@@ -120,8 +120,8 @@ ExitPairBuild(a: &Arena, seed: ExitPairSeed): layout.CompileError!ExitEncoding f
     } else if lazy && seed != ExitPairSeed.PendingRecipe {
         rs1[4] = ExitTP(helios_ir.RecipeTag.Undefined)
     }
-    try b.AddExit(i0, fs, 1, rs[..])
-    try b.AddExit(i1, fs1, 1, rs1[..])
+    try b.AddExit(i0, fs, 1, &rs)
+    try b.AddExit(i1, fs1, 1, &rs1)
     alloc := try b.Finish(a)
     return try ExitEncode(&g, &f, &alloc, a)
 }
@@ -197,7 +197,7 @@ ExitSelfRemat(a: &Arena): layout.CompileError![8]u32 {
     b0 := try g.AddBlock()
     p := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
     argc := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Word64, helios_ir.ParamArgc, helios_ir.NoInputs)
-    fs := try g.InternFrameState(0, 3, helios_ir.NoFrameState, helios_ir.NoReg, [p, argc, p, p, p][..])
+    fs := try g.InternFrameState(0, 3, helios_ir.NoFrameState, helios_ir.NoReg, &[p, argc, p, p, p])
     x := try g.SetExit(b0, helios_ir.CheckKind.Unreached, fs)
     var f := helios_ir.MachFunc.New(a, helios_ir.Abi.Win64)
     _ = try f.StartBlock(b0)
@@ -206,10 +206,10 @@ ExitSelfRemat(a: &Arena): layout.CompileError![8]u32 {
     try f.SetInstState(i, fs)
     try f.Finish(a)
     var b := try helios_ir.MachAllocBuild.New(a, &f)
-    _ = try b.AddRematObj(50, [helios_ir.Recipe.RematOf(0), helios_ir.Recipe.RematOf(1)][..])
-    _ = try b.AddRematObj(51, [helios_ir.Recipe.RematOf(0), helios_ir.Recipe.RematOf(1)][..])
+    _ = try b.AddRematObj(50, &[helios_ir.Recipe.RematOf(0), helios_ir.Recipe.RematOf(1)])
+    _ = try b.AddRematObj(51, &[helios_ir.Recipe.RematOf(0), helios_ir.Recipe.RematOf(1)])
     var rs := [ExitTR(helios_ir.RecipeTag.Slot, 0, helios_ir.TagKind.Object, -3), ExitTP(helios_ir.RecipeTag.Keep), ExitTP(helios_ir.RecipeTag.Undefined), ExitTP(helios_ir.RecipeTag.Undefined), helios_ir.Recipe.RematOf(0)]
-    try b.AddExit(i, fs, 1, rs[..])
+    try b.AddExit(i, fs, 1, &rs)
     alloc := try b.Finish(a)
     enc := try ExitEncode(&g, &f, &alloc, a)
     t := ExitTable.Open(enc.Bytes()) else { return out }
@@ -256,13 +256,13 @@ ExitWideRoundTrip(a: &Arena): layout.CompileError!bool {
     p := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
     argc := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Word64, helios_ir.ParamArgc, helios_ir.NoInputs)
     big: u32 = 0xFFFF_FFF0
-    fs := try g.InternFrameState(big, big + 1, helios_ir.NoFrameState, helios_ir.NoReg, [p, argc, p, p, p, p, p, p][..])
+    fs := try g.InternFrameState(big, big + 1, helios_ir.NoFrameState, helios_ir.NoReg, &[p, argc, p, p, p, p, p, p])
     kinds := [helios_ir.CheckKind.Int32, helios_ir.CheckKind.Shape, helios_ir.CheckKind.Shape]
     var f := helios_ir.MachFunc.New(a, helios_ir.Abi.Win64)
     top := helios_ir.Recipe.Constant(try f.AddConst(0, helios_ir.Rep.Tagged))
     _ = try f.StartBlock(b0)
     for k in 0..3 {
-        n := try g.Add(b0, helios_ir.Op.Guard, helios_ir.Rep.None, [p][..])
+        n := try g.Add(b0, helios_ir.Op.Guard, helios_ir.Rep.None, &[p])
         try g.SetCheckKind(n, kinds[k])
         try g.SetFrameState(n, fs)
         try g.SetSite(n, 0xFFFF_FFFE, 0xFFFF_FFFD - Trunc[u32](k))
@@ -276,13 +276,13 @@ ExitWideRoundTrip(a: &Arena): layout.CompileError!bool {
     o := helios_ir.TagKind.Object
     b.SetFrameSlots(0x7FFF_FFFD)
     keep := ExitTP(helios_ir.RecipeTag.Keep)
-    _ = try b.AddRematObj(0xFFFF_FFFF, [ExitTR(helios_ir.RecipeTag.SlotI32, 0, o, lo), top, helios_ir.Recipe.RematOf(0)][..])
+    _ = try b.AddRematObj(0xFFFF_FFFF, &[ExitTR(helios_ir.RecipeTag.SlotI32, 0, o, lo), top, helios_ir.Recipe.RematOf(0)])
     ra := [ExitTR(helios_ir.RecipeTag.Slot, 0, o, -3), keep, top, ExitTR(helios_ir.RecipeTag.Slot, 0, o, lo), ExitTR(helios_ir.RecipeTag.SlotU32, 0, o, lo), ExitTG(helios_ir.RecipeTag.Reg, helios_ir.Gpr.R13), ExitTR(helios_ir.RecipeTag.Xmm, 14, o, 0), helios_ir.Recipe.RematOf(0)]
     rb := [ExitTR(helios_ir.RecipeTag.Slot, 0, o, -3), keep, ExitTP(helios_ir.RecipeTag.Undefined), ExitTR(helios_ir.RecipeTag.Slot, 0, o, -4), ExitTR(helios_ir.RecipeTag.Slot, 0, o, -5), ExitTR(helios_ir.RecipeTag.Slot, 0, o, -6), ExitTR(helios_ir.RecipeTag.Slot, 0, o, -7), ExitTR(helios_ir.RecipeTag.Slot, 0, o, -8)]
     rc := [ExitTR(helios_ir.RecipeTag.Slot, 0, o, lo), keep, ExitTP(helios_ir.RecipeTag.True), ExitTR(helios_ir.RecipeTag.SlotBit, 0, o, lo), ExitTG(helios_ir.RecipeTag.Reg, helios_ir.Gpr.R12), ExitTR(helios_ir.RecipeTag.Xmm, 14, o, 0), ExitTG(helios_ir.RecipeTag.RegU32, helios_ir.Gpr.R10), ExitTR(helios_ir.RecipeTag.SlotF64, 0, o, lo)]
-    try b.AddExit(0, fs, 1, ra[..])
-    try b.AddExit(1, fs, 1, rb[..])
-    try b.AddExit(2, fs, 1, rc[..])
+    try b.AddExit(0, fs, 1, &ra)
+    try b.AddExit(1, fs, 1, &rb)
+    try b.AddExit(2, fs, 1, &rc)
     alloc := try b.Finish(a)
     enc := try ExitEncode(&g, &f, &alloc, a)
     t := ExitTable.Open(enc.Bytes()) else { return false }
@@ -294,8 +294,8 @@ ExitWideRoundTrip(a: &Arena): layout.CompileError!bool {
         if d.site.code != 0xFFFF_FFFE || d.site.offset != 0xFFFF_FFFD - Trunc[u32](k) {
             return false
         }
-        want := if k == 0 { ra[..] } else if k == 1 { rb[..] } else { rc[..] }
-        if !ExitTestDecodesTo(&t, &d, frame[..], want, ids[..], mut seen) {
+        want := if k == 0 { &ra } else if k == 1 { &rb } else { &rc }
+        if !ExitTestDecodesTo(&t, &d, &frame, want, &ids, mut seen) {
             return false
         }
     }

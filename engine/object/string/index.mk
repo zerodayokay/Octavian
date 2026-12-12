@@ -348,8 +348,8 @@ StrHeap.CopyRange(mut self, flat: u32, pf: Pos, pt: Pos, units: u64): OutOfMemor
                 n32 := Trunc[u32](bytes)
                 if bytes <= 8 {
                     var pack: [24]u8 = [0; 24]
-                    WriteLeU32(mut pack[..], 0, n32)
-                    WriteLeU32(mut pack[..], 8, n32)
+                    WriteLeU32(mut pack, 0, n32)
+                    WriteLeU32(mut pack, 8, n32)
                     for i in 0..src.Len() {
                         pack[16 + i] = src[i]
                     }
@@ -360,8 +360,8 @@ StrHeap.CopyRange(mut self, flat: u32, pf: Pos, pt: Pos, units: u64): OutOfMemor
                     return idx
                 }
                 var pack: [80]u8 = [0; 80]
-                WriteLeU32(mut pack[..], 0, n32)
-                WriteLeU32(mut pack[..], 8, n32)
+                WriteLeU32(mut pack, 0, n32)
+                WriteLeU32(mut pack, 8, n32)
                 (mut pack[16..16 + src.Len()]).CopyFrom(src)
                 body_len := Cast[int](size -% 8)
                 placed := try self.AllocPrivate(size, FormFlat, FlagAscii | FlagUtf8, 0)

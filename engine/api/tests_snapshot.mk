@@ -6,6 +6,7 @@ import oct_base.bits
 import oct_heap.halo
 import oct_heap.image
 import oct_heap.word
+import oct_jit.rt
 import oct_object.cell
 import oct_object.closure
 import oct_object.shape
@@ -551,8 +552,8 @@ RunV3B2SnapshotHijackSuite(e: mut Engine, sc: &Scope, ctx: mut SnapSuiteCtx) {
     fp := BootSnapshotFingerprint(opts)
 
     // 0. Probe the first CodeKindRegex code_index allocated by a fresh cluster for `/beta/`.
-    //    On non-Windows targets where live RegExp JIT is disabled, `code_idx` is 0; we still test capture & restore
-    //    scrubbing with a forged non-zero index (`1`).
+    //    On targets where live RegExp JIT is disabled, `code_idx` is 0; we still test capture & restore
+    //    scrubbing with a forged non-zero index (`1`). Win64 and Linux SysV x64 run it live.
     var probe_cl := e.NewCluster(a, opts) else { return }
     defer probe_cl.Close(mut *e)
     var probe_ctx := ProbeCodeIdxCtx(code_idx: 0, err: false)
@@ -560,7 +561,7 @@ RunV3B2SnapshotHijackSuite(e: mut Engine, sc: &Scope, ctx: mut SnapSuiteCtx) {
     if probe_ctx.err {
         return
     }
-    if Target.os == Os.Windows && Target.arch == Arch.X64 && probe_ctx.code_idx == 0 {
+    if rt.IsJsJitSupported() && probe_ctx.code_idx == 0 {
         return
     }
     forged_code_idx := if probe_ctx.code_idx != 0 { probe_ctx.code_idx } else { u32(1) }

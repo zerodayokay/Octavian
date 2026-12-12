@@ -252,7 +252,7 @@ StoreElementValue(h: mut elements.ObjectHeap, vs: &stack.VmStack, fp: u64): bool
 /// `allSettled`), or rejects it with an AggregateError holding it (`any`). Undefined, or EXC or TERM.
 FinishCombinator(env: mut Env, r: word.Value, any: bool, keyed: bool): word.Value {
     // Temporaries: 0 the record, 1 the result, 2 a key of the keyed result.
-    t := ReserveTopWith(env, [r, word.Undefined, word.Undefined][..]) else {
+    t := ReserveTopWith(env, &[r, word.Undefined, word.Undefined]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -335,7 +335,7 @@ NewAggregateError(env: mut Env, t: &Temps, at: u64): word.Value {
     rec := env.ss.GetShape(sid)
     var h := HeapOf(mut *env.s)
     slots := [t.Load(&*env.vs, at)]
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, slots[..]) else err {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &slots) else err {
         return Fault(env, err)
     }
     // The Error row's words (errors.mk): [[ErrorData]] raw 0, then its value word.

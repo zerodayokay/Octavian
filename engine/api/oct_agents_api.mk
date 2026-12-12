@@ -261,16 +261,20 @@ NotifyParentSpawnDone(
     _ = ib.PushRecord(sup.reg, parent, rec, false)
 }
 
-PinWordsInBank(sup: &ClusterSupervisorShared, ref_words: []u64) {
-    if ref_words.Len() == 0 {
-        return
-    }
-    ib := sup.inboxes else { return }
-    for rw in ref_words {
-        if pr := agents.VerifyClusterPublicFromSvc(sup.pub_meta, rw) {
-            ib.PinPublicCell(pr.Index())
+// Pins every cluster-public ref among `ref_words` as an in-flight `PublicGC` root, all or none:
+// returns false, with exactly this call's pins rolled back, when no bank or no pin-table slot can root one, so a
+// queued call or scope task never holds an unrooted `PublicRef`.
+PinWordsInBank(sup: &ClusterSupervisorShared, ref_words: []u64): bool {
+    for i in 0..ref_words.Len() {
+        if pr := agents.VerifyClusterPublicFromSvc(sup.pub_meta, ref_words[i]) {
+            ib := sup.inboxes else { return false }
+            if !ib.PinPublicCell(pr.Index()) {
+                UnpinWordsInBank(sup, ref_words[..i])
+                return false
+            }
         }
     }
+    return true
 }
 
 UnpinWordsInBank(sup: &ClusterSupervisorShared, ref_words: []u64) {
@@ -380,7 +384,7 @@ SendReplyToCaller(
 ) {
     var empty_r: [0]u64 = []
     var empty_b: [0]u64 = []
-    _ = SendReplyToCallerWithParts(sup, sender, caller, call_id, payload, empty_r[..], empty_b[..])
+    _ = SendReplyToCallerWithParts(sup, sender, caller, call_id, payload, &empty_r, &empty_b)
 }
 
 TerminateSlotImmediate(reg: &agents.AgentRegistry, target: agents.AgentId) {
@@ -425,7 +429,7 @@ WaitExitAndNotify(
         Trunc[u8](rcode),
         if held_locks { u8(1) } else { u8(0) },
     ]
-    SendReplyToCaller(sup, target, self_id, call_id, pay[..])
+    SendReplyToCaller(sup, target, self_id, call_id, &pay)
 }
 
 /// Computes `queueLimit`-accounted payload size for a `Call` record, excluding enclosed caller script text.

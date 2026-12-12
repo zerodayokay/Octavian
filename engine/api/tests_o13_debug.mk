@@ -72,7 +72,7 @@ BodySteppingIntoOverOut(w: mut Inside, p_ref: mut &O13Probe) {
         DebugAction.Continue,
     ]
     var h := O13StepScriptHandler(
-        actions: acts[..],
+        actions: &acts,
         cursor: 0,
         paused_lines: List[u32].New(w.a),
         paused_fns: List[u32].New(w.a),

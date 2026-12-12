@@ -17,6 +17,7 @@ import oct_heap.barrier
 import oct_heap.cage
 import oct_heap.halo
 import oct_heap.trusted
+import oct_front.spectrum.ops
 import oct_heap.word
 import oct_object.cell
 import oct_object.closure
@@ -55,6 +56,12 @@ export const HeliosClusterMegaSet: u32 = 14
 export const HeliosClusterRegExpDirect: u32 = 15
 /// Cluster-table relocation id: direct WebAssembly Exported Function / fallback C-ABI leaf helper (`Abs64Cluster`, `W1L`).
 export const HeliosClusterWasmDirect: u32 = 16
+/// Cluster-table relocation id: direct `Op.CreateClosure` leaf helper (`Abs64Cluster`).
+export const HeliosClusterCreateClosure: u32 = 17
+/// Cluster-table relocation id: live module-binding read leaf helper (`Abs64Cluster`).
+export const HeliosClusterLdModuleVar: u32 = 18
+/// Cluster-table relocation id: direct 3-arg builtin (`Array.prototype.push`, `String`) C-ABI leaf.
+export const HeliosClusterBuiltinDirect: u32 = 19
 
 /// `PipeWasmCallFast` scalar type tag: void (return only).
 export const PipeWasmValVoid: u8 = 0
@@ -750,19 +757,40 @@ PipeEmitCallFast(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
     host_idx := Trunc[u32](ins.imm & ~helios.LowHostEntryBit)
     abi := ctx.opts.abi
     ret := ctx.code.enc.NewLabel()
-    if host_idx == helios.LowHostRegExpDirect && nins == 3 {
+    if PipeDirectLeafId(host_idx) != 0 && nins == 3 {
         locs: [3]helios_ir.Location = [al.OperandLoc(f, ii, 0), al.OperandLoc(f, ii, 1), al.OperandLoc(f, ii, 2)]
         try PipeEmitDirectCallArgs3(mut ctx.code.enc, f, abi, locs)
         ctx.code.enc.MovMR(masm_x64.Width.W64, masm_x64.Mem.Plus(masm_x64.Gpr.R15, Trunc[i32](layout.CxExitFp)), masm_x64.Gpr.Rbp)
         ctx.code.enc.Lea(masm_x64.Width.W64, masm_x64.Gpr.Rax, masm_x64.Mem.Rip(ret))
         ctx.code.enc.MovMR(masm_x64.Width.W64, masm_x64.Mem.Plus(masm_x64.Gpr.R15, Trunc[i32](layout.CxExitPc)), masm_x64.Gpr.Rax)
         ctx.code.enc.MovRR(masm_x64.Width.W64, PipeAbiArgReg(abi, 0), masm_x64.Gpr.R15)
-        rx_slot := ctx.code.enc.Abs64(masm_x64.RelocKind.Abs64Cluster, HeliosClusterRegExpDirect)
+        leaf_id := PipeDirectLeafId(host_idx)
+        rx_slot := ctx.code.enc.Abs64(masm_x64.RelocKind.Abs64Cluster, leaf_id)
         ctx.code.CallM(masm_x64.Mem.Rip(rx_slot))
     } else if host_idx == helios.LowHostWasmDirect && nins >= 2 && nins <= 6 {
         try PipeEmitWasmDirectCall(ctx, ii, nins)
         return
+    } else if (host_idx & helios.LowHostCreateClosureBit) != 0 && nins >= 2 {
+        child_fn := host_idx & helios.LowHostCreateClosureFnMask
+        ncap := nins - 2
+        for k in 0..ncap {
+            slot_off := ctx.js_call_off + k * layout.FrameWordBytes
+            try PipeEmitStoreWordToSlot(mut ctx.code.enc, f, al.OperandLoc(f, ii, k + 2), slot_off)
+        }
+        ctx.code.enc.MovMR(masm_x64.Width.W64, masm_x64.Mem.Plus(masm_x64.Gpr.R15, Trunc[i32](layout.CxExitFp)), masm_x64.Gpr.Rbp)
+        ctx.code.enc.Lea(masm_x64.Width.W64, masm_x64.Gpr.Rax, masm_x64.Mem.Rip(ret))
+        ctx.code.enc.MovMR(masm_x64.Width.W64, masm_x64.Mem.Plus(masm_x64.Gpr.R15, Trunc[i32](layout.CxExitPc)), masm_x64.Gpr.Rax)
+        ctx.code.enc.MovRR(masm_x64.Width.W64, PipeAbiArgReg(abi, 0), masm_x64.Gpr.R15)
+        ctx.code.enc.MovRI(masm_x64.Width.W32, PipeAbiArgReg(abi, 1), Trunc[i32](child_fn))
+        ctx.code.enc.Lea(masm_x64.Width.W64, PipeAbiArgReg(abi, 2), masm_x64.Mem.Plus(masm_x64.Gpr.Rbp, Trunc[i32](ctx.js_call_off)))
+        ctx.code.enc.MovRI(masm_x64.Width.W32, PipeAbiArgReg(abi, 3), Trunc[i32](ncap))
+        cc_slot := ctx.code.enc.Abs64(masm_x64.RelocKind.Abs64Cluster, HeliosClusterCreateClosure)
+        ctx.code.CallM(masm_x64.Mem.Rip(cc_slot))
     } else {
+        if PipeIsBuiltinLeaf(host_idx) {
+            // The builtin shim id with another input count names no host-table entry: fail closed.
+            fail layout.CompileError.Internal()
+        }
         for k in 0..nins {
             slot_off := ctx.js_call_off + k * layout.FrameWordBytes
             try PipeEmitStoreWordToSlot(mut ctx.code.enc, f, al.OperandLoc(f, ii, k), slot_off)
@@ -781,10 +809,10 @@ PipeEmitCallFast(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
     if (ctx.g.NodeAt(ins.node).flags & helios_ir.CallMayCollect) != 0 {
         ctx.smap_sites.Push(PipeSmapSite(label: ret, inst: ii)) else { fail helios_ir.LimitError() }
     }
-    if (ctx.g.NodeAt(ins.node).flags & helios_ir.CallMayThrow) != 0 {
-        ctx.need_sentinel = true
-        ctx.frame.SentinelTest(mut ctx.code, ctx.sentinel_exit)
-    }
+    // Unconditionally test `rax` for `word.Exc`/`word.Term` on every `CallFast` leaf so even `may_throw == false`
+    // host fast entries never leak raw sentinel bits on rope-flatten OOM, scratch OOM, `EntInternal`, or termination (`B-2`).
+    ctx.need_sentinel = true
+    ctx.frame.SentinelTest(mut ctx.code, ctx.sentinel_exit)
     PipeEmitPostCallDepCheck(ctx, ii)
 }
 
@@ -844,6 +872,44 @@ PipeEmitCallStub(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
     PipeEmitPostCallDepCheck(ctx, ii)
 }
 
+// The module-binding slot of the `LdModuleVar` that `PipeResolveInsPc` resolves `fs_off` to, recorded at tier-up
+//; none when the site was not recorded, which keeps the generic leaf.
+PipeModuleVarSite(ctx: &PipeEmitCtx, op32: u32, fs_off: u32): ?PipeGlobalSetFast {
+    resolved := PipeResolveInsPc(ctx, op32, fs_off)
+    if (resolved & 0x8000_0000) == 0 {
+        return none
+    }
+    for gs in ctx.global_sets {
+        if gs.op_code == op32 && (gs.ins_pc | 0x8000_0000) == resolved && gs.slot != 0xFFFF_FFFF {
+            return some(gs)
+        }
+    }
+    return none
+}
+
+// a live module-binding read calls `HeliosClusterLdModuleVar(cx, (slot << 32) | resolved_pc)`, which
+// returns an initialized binding's value directly and hands a miss or TDZ hole to the generic op at `resolved_pc`
+// (which owns the throw): no frame staging, bytecode decode or `args_only` promotion on the hot path. The exit
+// frame, stack map site, sentinel test and post-call dependency check are those of the generic call it replaces; a
+// stack map site that cannot be recorded fails the compile like every other call site's.
+PipeEmitLdModuleVar(ctx: mut PipeEmitCtx, ii: u32, mv_slot: u32, resolved_pc: u32): layout.CompileError!void {
+    abi := ctx.opts.abi
+    w64 := masm_x64.Width.W64
+    ctx.need_sentinel = true
+    ret := ctx.code.enc.NewLabel()
+    ctx.code.enc.MovMR(w64, masm_x64.Mem.Plus(masm_x64.Gpr.R15, Trunc[i32](layout.CxExitFp)), masm_x64.Gpr.Rbp)
+    ctx.code.enc.Lea(w64, masm_x64.Gpr.Rax, masm_x64.Mem.Rip(ret))
+    ctx.code.enc.MovMR(w64, masm_x64.Mem.Plus(masm_x64.Gpr.R15, Trunc[i32](layout.CxExitPc)), masm_x64.Gpr.Rax)
+    ctx.code.enc.MovRR(w64, PipeAbiArgReg(abi, 0), masm_x64.Gpr.R15)
+    ctx.code.enc.MovImm64(PipeAbiArgReg(abi, 1), Trunc[i64]((u64(mv_slot) << 32) | u64(resolved_pc)))
+    slot := ctx.code.enc.Abs64(masm_x64.RelocKind.Abs64Cluster, HeliosClusterLdModuleVar)
+    ctx.code.CallM(masm_x64.Mem.Rip(slot))
+    ctx.code.enc.Bind(ret)
+    ctx.smap_sites.Push(PipeSmapSite(label: ret, inst: ii)) else { fail helios_ir.LimitError() }
+    ctx.frame.SentinelTest(mut ctx.code, ctx.sentinel_exit)
+    PipeEmitPostCallDepCheck(ctx, ii)
+}
+
 // ---- CallShim (`CallGeneric` & `CallRuntime` argument marshaling + `StackMap`) ----
 
 PipeEmitCallShim(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
@@ -867,6 +933,19 @@ PipeEmitCallShim(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
             fs_off = ctx.g.FrameStateAt(ins.state).offset
         }
         op32 := Trunc[u32](ins.imm)
+        if nins == 0 && op32 == u32(ops.OpCode(ops.Op.LdModuleVar)) {
+            if mv := PipeModuleVarSite(&*ctx, op32, fs_off) {
+                if mv.has_fold {
+                    // an initialized module-owned `const` primitive never changes again (no throw, no
+                    // safepoint, no allocation), so its read is the constant word itself, left in `rax` as the call's
+                    // result would be.
+                    ctx.code.enc.MovImm64(masm_x64.Gpr.Rax, Trunc[i64](mv.fold))
+                    return
+                }
+                try PipeEmitLdModuleVar(ctx, ii, mv.slot, PipeResolveInsPc(&*ctx, op32, fs_off))
+                return
+            }
+        }
         // `[B-11]` + `O12B`: fast path for non-configurable, writable, non-accessor `Mutable` `SetGlobal` sites:
         // inline store for non-ref values when not marking, and direct `HeliosClusterStoreGlobalRef` for heap refs
         // or active marking (skipping `HeliosClusterGenericOp` / `args_only` promotion / bytecode re-decode!).
@@ -887,13 +966,16 @@ PipeEmitCallShim(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
             r11 := masm_x64.Gpr.R11
             rax := masm_x64.Gpr.Rax
             r15 := masm_x64.Gpr.R15
-            byte_off := u64(gs.slot) *% Cast[u64](GlobalCellStride)
+            is_scope := (u64(gs.slot) & helios_ir.GlobalScopeSlotBit) != 0
+            raw_slot := u64(gs.slot) & ~helios_ir.GlobalScopeSlotBit
+            byte_off := raw_slot *% Cast[u64](GlobalCellStride)
+            tbl_off := if is_scope { layout.RealmScriptScope } else { layout.RealmGlobalDict }
             ref_store := ctx.code.enc.NewLabel()
             ctx.code.enc.MovRM(w64, r11, masm_x64.Mem.Plus(r15, Trunc[i32](layout.CxRealm)))
             ctx.code.enc.MovImm64(rax, Trunc[i64](gs.realm_addr))
             ctx.code.enc.AluRR(masm_x64.AluOp.Cmp, w64, r11, rax)
             ctx.code.enc.JccRelax(masm_x64.Cond.Ne, slow_gen)
-            ctx.code.enc.MovRM(w64, r11, masm_x64.Mem.Plus(r11, Trunc[i32](layout.RealmGlobalDict)))
+            ctx.code.enc.MovRM(w64, r11, masm_x64.Mem.Plus(r11, Trunc[i32](tbl_off)))
             ctx.code.enc.TestRR(w64, r11, r11)
             ctx.code.enc.JccRelax(masm_x64.Cond.E, slow_gen)
             if byte_off != 0 {
@@ -977,7 +1059,7 @@ PipeEmitCallShim(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
         r2 := PipeAbiArgReg(abi, 2)
         ctx.code.enc.AluRR(masm_x64.AluOp.Xor, masm_x64.Width.W32, r2, r2)
     }
-    is_str_concat := abi == helios_ir.Abi.Win64 && nins == 2 &&
+    is_str_concat := nins == 2 &&
         Cast[int](ins.imm) < sem.RtEffects.Len() && sem.RtEffects[Cast[int](ins.imm)].name == "StringConcat"
     slow_rt := ctx.code.enc.NewLabel()
     done_rt := ctx.code.enc.NewLabel()

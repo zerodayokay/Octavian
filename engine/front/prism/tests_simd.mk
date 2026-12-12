@@ -22,8 +22,8 @@ test "SIMD nibble classification matches scalar across all 256 byte values" {
     }
     var off := 0
     for off < 256 {
-        Assert(MasksEqual(ClassifyBlock16(all[..], off), ClassifyBlockScalar(all[..], off, 16)))
-        Assert(MasksEqual(ClassifyBlock32(all[..], off), ClassifyBlockScalar(all[..], off, 32)))
+        Assert(MasksEqual(ClassifyBlock16(&all, off), ClassifyBlockScalar(&all, off, 16)))
+        Assert(MasksEqual(ClassifyBlock32(&all, off), ClassifyBlockScalar(&all, off, 32)))
         off += 16
     }
 }

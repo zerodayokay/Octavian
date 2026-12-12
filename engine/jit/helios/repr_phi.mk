@@ -53,7 +53,7 @@ ReprUnboxed(g: mut helios_ir.Graph, x: helios_ir.NodeId, rep: helios_ir.Rep, p: 
         }
         if rep == helios_ir.Rep.Float64 {
             // An Int32 phi into a Float64 phi.
-            return try ReprAtEnd(g, p, helios_ir.Op.Int32ToFloat64, helios_ir.Rep.Float64, 0, [np][..])
+            return try ReprAtEnd(g, p, helios_ir.Op.Int32ToFloat64, helios_ir.Rep.Float64, 0, &[np])
         }
         // A Float64 phi into an Int32 phi (proved Int32 on this edge by a check): the tagged unbox below, behind
         // that check, never a truncation.
@@ -65,7 +65,7 @@ ReprUnboxed(g: mut helios_ir.Graph, x: helios_ir.NodeId, rep: helios_ir.Rep, p: 
         (op == helios_ir.Op.BoxBit && rep == helios_ir.Rep.Bit) {
         y := g.Input(x, 0)
         if op == helios_ir.Op.BoxInt32 && rep == helios_ir.Rep.Float64 {
-            return try ReprAtEnd(g, p, helios_ir.Op.Int32ToFloat64, helios_ir.Rep.Float64, 0, [y][..])
+            return try ReprAtEnd(g, p, helios_ir.Op.Int32ToFloat64, helios_ir.Rep.Float64, 0, &[y])
         }
         return y
     }
@@ -88,7 +88,7 @@ ReprUnboxed(g: mut helios_ir.Graph, x: helios_ir.NodeId, rep: helios_ir.Rep, p: 
         .Bit { helios_ir.Op.UnboxBit }
         _ { helios_ir.Op.UnboxFloat64 }
     }
-    return try ReprAtEnd(g, p, unbox, rep, 0, [x][..])
+    return try ReprAtEnd(g, p, unbox, rep, 0, &[x])
 }
 
 // Fills new phi `np` of converted phi `old`: one unboxed operand per predecessor edge. Edges from unreachable
@@ -119,7 +119,7 @@ ReprRetirePhi(g: mut helios_ir.Graph, old: helios_ir.NodeId, np: helios_ir.NodeI
         .Bit { helios_ir.Op.BoxBit }
         _ { helios_ir.Op.BoxFloat64 }
     }
-    t := try ReprAtStart(g, b, box, helios_ir.Rep.Tagged, [np][..])
+    t := try ReprAtStart(g, b, box, helios_ir.Rep.Tagged, &[np])
     try g.ReplaceUses(old, t)
     try g.Remove(old)
     return t

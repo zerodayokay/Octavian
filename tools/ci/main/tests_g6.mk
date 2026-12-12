@@ -73,11 +73,11 @@ test "oct_ci gates --g6 enforces G6 and CageTestArgv wires T1/T2 oct_cagetest ru
     t1_g6 := "cagetest | T1 | default | 7 | 0\ncagetest | T1 | ray | 7 | 0\ncagetest | T1 | ray-fallback | 7 | 0\ncagetest | T1 | lockdown | 7 | 0\n"
     full_t1 := a.Fmt("{g}{c}", (g: GoodT1Log, c: t1_g6)).Must()
     fs.WriteAll(sys.io, path, full_t1.AsBytes()).Must()
-    Assert(RunGatesLog(sys, ["--log", path, "--tier", "T1", "--g6"][..]).Must())
+    Assert(RunGatesLog(sys, &["--log", path, "--tier", "T1", "--g6"]).Must())
 
     bad_t1 := Planted(a, full_t1, "cagetest | T1 | ray-fallback | 7 | 0", "cagetest | T1 | ray-fallback | 7 | 2")
     fs.WriteAll(sys.io, path, bad_t1.AsBytes()).Must()
-    Assert(!RunGatesLog(sys, ["--log", path, "--tier", "T1", "--g6"][..]).Must())
+    Assert(!RunGatesLog(sys, &["--log", path, "--tier", "T1", "--g6"]).Must())
 
     // CageTestArgv for T1 vs T2.
     r1 := L1Run(tier: "T1", milestone: "L6", today: "2026-11-28", root: "R", bins: "B", mk: "mk", scratch: "S", jobs: 4, suite: "")
@@ -90,10 +90,10 @@ test "oct_ci gates --g6 enforces G6 and CageTestArgv wires T1/T2 oct_cagetest ru
 
     // ParseG6Args accepts valid flags and rejects invalid tier/unknown flags.
     g_args := ["--root", "R", "--bins", "B", "--tier", "T1"]
-    g_ok := ParseG6Args(g_args[..]).Must()
+    g_ok := ParseG6Args(&g_args).Must()
     Assert(g_ok.root == "R" && g_ok.bins == "B" && g_ok.tier == "T1")
     var rejected := false
-    _ = ParseG6Args(["--tier=T9"][..]) else {
+    _ = ParseG6Args(&["--tier=T9"]) else {
         rejected = true
     }
     Assert(rejected)
@@ -107,5 +107,5 @@ test "oct_ci g6 end-to-end runs oct_cagetest when binaries exist in workspace ro
     chk_exe := JoinPath(a, root, "octavian_check.exe").Must()
     _ = fs.Stat(sys.io, cagetest_exe) else { return }
     _ = fs.Stat(sys.io, chk_exe) else { return }
-    Assert(RunG6Command(sys, ["--root", root, "--bins", root, "--tier", "T1"][..]).Must())
+    Assert(RunG6Command(sys, &["--root", root, "--bins", root, "--tier", "T1"]).Must())
 }

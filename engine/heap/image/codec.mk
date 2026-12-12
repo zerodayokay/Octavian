@@ -23,19 +23,19 @@ BufWriter.PushU8(mut self, v: u8): ImageError!void {
 
 BufWriter.PushU16(mut self, v: u16): ImageError!void {
     var b: [2]u8 = [Trunc[u8](v & 0xFF), Trunc[u8]((v >> 8) & 0xFF)]
-    try self.PushBytes(b[..])
+    try self.PushBytes(&b)
 }
 
 BufWriter.PushU32(mut self, v: u32): ImageError!void {
     var b: [4]u8 = [0; 4]
-    _ = bits.WriteU32LE(mut b[..], 0, v)
-    try self.PushBytes(b[..])
+    _ = bits.WriteU32LE(mut b, 0, v)
+    try self.PushBytes(&b)
 }
 
 BufWriter.PushU64(mut self, v: u64): ImageError!void {
     var b: [8]u8 = [0; 8]
-    _ = bits.WriteU64LE(mut b[..], 0, v)
-    try self.PushBytes(b[..])
+    _ = bits.WriteU64LE(mut b, 0, v)
+    try self.PushBytes(&b)
 }
 
 BufWriter.PushBytes(mut self, src: []u8): ImageError!void {
@@ -298,7 +298,7 @@ export EncodeSnapshot(a: &Arena, snap: &SnapshotData): ImageError![]u8 from a {
     var w := BufWriter.New(a)
     // Reserve 64-byte header (filled after payload length and BLAKE3 are known).
     var zeros: [SnapshotHeaderBytes]u8 = [0; SnapshotHeaderBytes]
-    try w.PushBytes(zeros[..])
+    try w.PushBytes(&zeros)
 
     // Section counts & global object metadata (40 bytes).
     try w.PushU32(atom_n)
@@ -468,6 +468,16 @@ export EncodeSnapshot(a: &Arena, snap: &SnapshotData): ImageError![]u8 from a {
         try w.PushEncodedValue(g.val)
     }
 
+    // Section 8 (optional): App code & metadata bundle.
+    has_code := snap.code_bundle.Len() > 0
+    if has_code {
+        if Cast[u64](snap.code_bundle.Len()) > u64(MaxSnapshotCodeBundleBytes) {
+            fail LimitExceeded
+        }
+        try w.PushU32(Trunc[u32](Cast[u64](snap.code_bundle.Len())))
+        try w.PushBytes(snap.code_bundle)
+    }
+
     total_len := w.out.Len()
     if total_len > MaxSnapshotBytes {
         fail LimitExceeded
@@ -481,9 +491,11 @@ export EncodeSnapshot(a: &Arena, snap: &SnapshotData): ImageError![]u8 from a {
     for i in 0..4 {
         out[i] = SnapshotMagic[i]
     }
+    hdr_flags: u32 = if has_code { SnapshotExpectedFlags | SnapshotFlagHasCode } else { SnapshotExpectedFlags }
+    hdr_secs: u32 = if has_code { SnapshotAppSectionCount } else { SnapshotSectionCount }
     _ = bits.WriteU32LE(out, 4, SnapshotVersion)
-    _ = bits.WriteU32LE(out, 8, SnapshotExpectedFlags)
-    _ = bits.WriteU32LE(out, 12, SnapshotSectionCount)
+    _ = bits.WriteU32LE(out, 8, hdr_flags)
+    _ = bits.WriteU32LE(out, 12, hdr_secs)
     _ = bits.WriteU64LE(out, 16, snap.abi_fingerprint)
     _ = bits.WriteU64LE(out, 24, payload_len)
     sum := ComputeSnapshotChecksum(out[..])
@@ -513,11 +525,13 @@ VerifyHeaderAndCounts(bytes: []u8, expected_fingerprint: ?u64): ImageError!Snaps
         fail UnsupportedVersion
     }
     flags := bits.ReadU32LE(bytes, 8) else { fail CorruptHeader }
-    if flags != SnapshotExpectedFlags {
+    has_code := flags == (SnapshotExpectedFlags | SnapshotFlagHasCode)
+    if flags != SnapshotExpectedFlags && !has_code {
         fail BadFlags
     }
     sec_count := bits.ReadU32LE(bytes, 12) else { fail CorruptHeader }
-    if sec_count != SnapshotSectionCount {
+    expected_secs: u32 = if has_code { SnapshotAppSectionCount } else { SnapshotSectionCount }
+    if sec_count != expected_secs {
         fail CorruptHeader
     }
     fp := bits.ReadU64LE(bytes, 16) else { fail CorruptHeader }
@@ -535,7 +549,7 @@ VerifyHeaderAndCounts(bytes: []u8, expected_fingerprint: ?u64): ImageError!Snaps
         fail TrailingBytes
     }
     expected_sum := ComputeSnapshotChecksum(bytes)
-    if !simd.Equal(bytes[32..64], expected_sum[..]) {
+    if !simd.Equal(bytes[32..64], &expected_sum) {
         fail ChecksumMismatch
     }
     var r := BufReader.New(bytes[SnapshotHeaderBytes..])
@@ -684,6 +698,16 @@ export VerifySnapshot(bytes: []u8, expected_fingerprint: ?u64): ImageError!Snaps
         }
         _ = try r.ReadU8()
         _ = try r.ReadEncodedValue(info.atom_count, info.symbol_count, info.cell_count)
+    }
+    if (info.flags & SnapshotFlagHasCode) != 0 {
+        cb_len := try r.ReadU32()
+        if cb_len == 0 {
+            fail CorruptPayload
+        }
+        if cb_len > MaxSnapshotCodeBundleBytes {
+            fail LimitExceeded
+        }
+        _ = try r.ReadRange(int(cb_len))
     }
     if r.Remaining() != 0 {
         fail TrailingBytes
@@ -885,6 +909,20 @@ export DecodeSnapshot(a: &Arena, bytes: []u8, expected_fingerprint: ?u64): Image
         globals[i] = GlobalEntry(key: key, attrs: attrs, val: val)
     }
 
+    var code_bundle: []u8 = payload_bytes[0..0]
+    if (info.flags & SnapshotFlagHasCode) != 0 {
+        cb_len := try r.ReadU32()
+        if cb_len == 0 {
+            fail CorruptPayload
+        }
+        if cb_len > MaxSnapshotCodeBundleBytes {
+            fail LimitExceeded
+        }
+        cb_rng := try r.ReadRange(int(cb_len))
+        cb_start := Cast[int](cb_rng.off)
+        code_bundle = payload_bytes[cb_start..cb_start + Cast[int](cb_rng.len)]
+    }
+
     if r.Remaining() != 0 {
         fail TrailingBytes
     }
@@ -902,5 +940,6 @@ export DecodeSnapshot(a: &Arena, bytes: []u8, expected_fingerprint: ?u64): Image
         relocs: relocs[..],
         intrinsics: intrinsics[..],
         globals: globals[..],
+        code_bundle: code_bundle,
     )
 }

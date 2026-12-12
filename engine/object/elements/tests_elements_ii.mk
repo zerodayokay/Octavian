@@ -162,6 +162,123 @@ test "L1-21 E9 a[1e9] makes a small Dictionary store and the way back returns a 
     Assert(ck.failed == 0 && ck.seen > 0)
 }
 
+// ids issued, entries live at once, and the most entry slots the Dictionary store may hold for them.
+const ChurnIds: u32 = 20000
+const ChurnLive: u32 = 64
+const ChurnMaxSlots: u32 = 1024
+
+/// an object keyed by ever-increasing ids, each deleted `ChurnLive` ids later, moves to a Dictionary store
+/// once its holey store would grow under a quarter dense, and that store stays small however many ids pass through.
+IdChurnBody(h: mut ObjectHeap, ck: mut Checks, sys: &System) {
+    _ = sys
+    o := NewObject(h, ck, 0)
+    var id: u32 = 1
+    for id <= ChurnIds {
+        Put(h, ck, o, id, word.BoxInt32(Trunc[i32](id)))
+        if id > ChurnLive {
+            ck.That(DeleteElement(h, o, id -% ChurnLive, Extensible) else { false })
+        }
+        id = id +% 1
+    }
+    sv := ReadStore(&*h, o)
+    ck.That(sv.kind == KindDictionary && sv.cap <= ChurnMaxSlots)
+    // The live entries read back; the deleted ones are gone.
+    ck.That(Get(&*h, o, ChurnIds) == word.BoxInt32(Trunc[i32](ChurnIds)))
+    ck.That(GetElement(&*h, o, ChurnIds -% ChurnLive).IsNone() && GetElement(&*h, o, 1).IsNone())
+    // A dense holey store growing past the gap stays a lattice store.
+    d := NewObject(h, ck, 0)
+    var i: u32 = 0
+    for i < ChurnIds {
+        Put(h, ck, d, i +% 1, word.BoxInt32(1))
+        i = i +% 1
+    }
+    ck.That(IsLatticeKind(ReadStore(&*h, d).kind))
+    Verified(&*h, ck, o)
+    Verified(&*h, ck, d)
+}
+
+test "E9 a table of ever-increasing ids with old ones deleted moves to a small Dictionary store" (sys: &System) {
+    var ck := NoChecks
+    WithHeap(sys, TestSecret, IdChurnBody, mut ck)
+    Assert(ck.failed == 0 && ck.seen > 0)
+}
+
+// `new Array(2048)`'s length, the items pushed onto it, and the elements it holds when a push lands exactly on E9's
+// quarter-density line (2048 + 1 under 4 x (512 + 1), over 4 x (511 + 1)).
+const PreallocLen: u32 = 2048
+const PushedItems: u32 = 3
+const QuarterLive: u32 = 512
+
+/// `push(v)` as `Array.prototype.push`'s fast path does it: the element at the length, then the length.
+PushOne(h: mut ObjectHeap, ck: mut Checks, arr: u32, v: word.Value) {
+    n := ArrayLength(&*h, arr)
+    Put(h, ck, arr, n, v)
+    ck.That(SetArrayLengthField(h, arr, n +% 1))
+}
+
+/// `new Array(PreallocLen)` with its first `live` elements stored, then one push; returns the store's kind.
+QuarterPush(h: mut ObjectHeap, ck: mut Checks, live: u32): u8 {
+    arr := NewObject(h, ck, 1)
+    ck.That((SetArrayLength(h, arr, PreallocLen, Extensible) else { 0 }) == PreallocLen)
+    var i: u32 = 0
+    for i < live {
+        Put(h, ck, arr, i, word.BoxInt32(Trunc[i32](i)))
+        i = i +% 1
+    }
+    PushOne(h, ck, arr, word.BoxInt32(-1))
+    ck.That(ArrayLength(&*h, arr) == PreallocLen +% 1 && Get(&*h, arr, PreallocLen) == word.BoxInt32(-1))
+    ck.That(live == 0 || Get(&*h, arr, live -% 1) == word.BoxInt32(Trunc[i32](live -% 1)))
+    Verified(&*h, ck, arr)
+    return ReadStore(&*h, arr).kind
+}
+
+/// E9 with `push` onto `new Array(2048)`: an empty one puts the pushed items past 2048 holes, so they live in a small
+/// Dictionary store (the first trigger, as before ); a filled one grows its store fully live past
+/// `tuning.ElementsSparseGap` and stays a lattice kind ('s trigger counts live elements, so a dense array
+/// never meets it); and the quarter line holds exactly: 512 elements stay a lattice kind, 511 go Dictionary.
+PreallocPushBody(h: mut ObjectHeap, ck: mut Checks, sys: &System) {
+    _ = sys
+    e := NewObject(h, ck, 1)
+    ck.That((SetArrayLength(h, e, PreallocLen, Extensible) else { 0 }) == PreallocLen)
+    var k: u32 = 0
+    for k < PushedItems {
+        PushOne(h, ck, e, word.BoxInt32(Trunc[i32](k)))
+        k = k +% 1
+    }
+    es := ReadStore(&*h, e)
+    ck.That(es.kind == KindDictionary && es.cap <= ChurnMaxSlots)
+    ck.That(ArrayLength(&*h, e) == PreallocLen +% PushedItems)
+    ck.That(Get(&*h, e, PreallocLen) == word.BoxInt32(0) && Get(&*h, e, PreallocLen +% PushedItems -% 1) == word.BoxInt32(Trunc[i32](PushedItems -% 1)))
+    ck.That(GetElement(&*h, e, 0).IsNone() && GetElement(&*h, e, PreallocLen -% 1).IsNone())
+    Verified(&*h, ck, e)
+
+    f := NewObject(h, ck, 1)
+    ck.That((SetArrayLength(h, f, PreallocLen, Extensible) else { 0 }) == PreallocLen)
+    var i: u32 = 0
+    for i < PreallocLen {
+        Put(h, ck, f, i, word.BoxInt32(Trunc[i32](i)))
+        i = i +% 1
+    }
+    k = 0
+    for k < PushedItems {
+        PushOne(h, ck, f, word.BoxInt32(Trunc[i32](PreallocLen +% k)))
+        k = k +% 1
+    }
+    fs := ReadStore(&*h, f)
+    ck.That(IsLatticeKind(fs.kind) && fs.len == PreallocLen +% PushedItems)
+    ck.That(Get(&*h, f, 0) == word.BoxInt32(0) && Get(&*h, f, PreallocLen +% PushedItems -% 1) == word.BoxInt32(Trunc[i32](PreallocLen +% PushedItems -% 1)))
+    Verified(&*h, ck, f)
+
+    ck.That(IsLatticeKind(QuarterPush(h, ck, QuarterLive)))
+    ck.That(QuarterPush(h, ck, QuarterLive -% 1) == KindDictionary)
+}
+
+test "E9 push onto new Array(2048): empty goes Dictionary, filled stays a lattice kind, the quarter line holds" (sys: &System) {
+    var ck := NoChecks
+    WithHeap(sys, TestSecret, PreallocPushBody, mut ck)
+    Assert(ck.failed == 0 && ck.seen > 0)
+}
+
 /// Attributes of a writable, enumerable, non-configurable element.
 const AttrWritableEnumerable: u8 = 3
 

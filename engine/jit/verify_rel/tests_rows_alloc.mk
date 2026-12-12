@@ -82,7 +82,7 @@ AllocTestBuild(a: &Arena, seed: AllocSeed): layout.CompileError!AllocTest from a
     try f.Use(v1, helios_ir.Constraint.Reg)
     try f.Def(v2, helios_ir.Constraint.Reg)
     _ = try f.AddInst(5, 0, helios_ir.InstTerminator, helios_ir.RegSet.None())
-    _ = try f.AddSucc(1, [v0][..])
+    _ = try f.AddSucc(1, &[v0])
     _ = try f.StartBlock(helios_ir.NoBlock)
     try f.AddParam(v3)
     _ = try f.AddInst(6, 0, 0, helios_ir.RegSet.None())
@@ -124,9 +124,9 @@ AllocTestBuild(a: &Arena, seed: AllocSeed): layout.CompileError!AllocTest from a
     try b.AddMove(12, helios_ir.MachMove(src: rdx, dst: rax, rep: helios_ir.Rep.Tagged))
     // The safepoint's stack map.
     if seed == AllocSeed.MapExtra {
-        try b.AddStackMap(2, [helios_ir.MachMapSlot(slot: -4, index: false), helios_ir.MachMapSlot(slot: -5, index: false)][..])
+        try b.AddStackMap(2, &[helios_ir.MachMapSlot(slot: -4, index: false), helios_ir.MachMapSlot(slot: -5, index: false)])
     } else if seed != AllocSeed.MapMissing && seed != AllocSeed.RefInReg {
-        try b.AddStackMap(2, [helios_ir.MachMapSlot(slot: -4, index: false)][..])
+        try b.AddStackMap(2, &[helios_ir.MachMapSlot(slot: -4, index: false)])
     }
     b.SetFrameSlots(1)
     alloc := try b.Finish(a)
@@ -597,11 +597,11 @@ test "review: moves on a critical edge are refused; the entry block's parameters
     _ = try f.AddInst(1, 0, 0, helios_ir.RegSet.None())
     try f.Def(v, helios_ir.Constraint.Reg)
     _ = try f.AddInst(2, 0, helios_ir.InstTerminator, helios_ir.RegSet.None())
-    e01 := try f.AddSucc(2, [v][..])
+    e01 := try f.AddSucc(2, &[v])
     _ = try f.AddSucc(1, helios_ir.NoInputs)
     _ = try f.StartBlock(helios_ir.NoBlock)
     _ = try f.AddInst(3, 0, helios_ir.InstTerminator, helios_ir.RegSet.None())
-    e21 := try f.AddSucc(2, [v][..])
+    e21 := try f.AddSucc(2, &[v])
     _ = try f.StartBlock(helios_ir.NoBlock)
     try f.AddParam(p)
     _ = try f.AddInst(4, 0, helios_ir.InstTerminator, helios_ir.RegSet.None())
@@ -771,7 +771,7 @@ test "HI1 allocation J26: two recipes naming one late vreg cannot justify an ext
     t := try AllocCaseRun(&arena, &c)
     Assert(t.rows.IsNone() && t.check.IsNone())
     extra := [helios_ir.MachMapSlot(slot: -4, index: false), helios_ir.MachMapSlot(slot: -5, index: false)]
-    c.map = extra[..]
+    c.map = &extra
     Assert(AllocTestRowIs((try AllocCaseRun(&arena, &c)).rows, AllocRow.J26MapExtra, 1))
 }
 

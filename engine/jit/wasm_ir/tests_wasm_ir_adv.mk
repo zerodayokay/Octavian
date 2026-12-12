@@ -250,7 +250,7 @@ test "wasm_ir dead non-exiting block inside if-then still lowers reachable else 
     p1: [1]u8 = [0x7F]
     r1: [1]u8 = [0x7F]
     nl: [1]u8 = [0x00]
-    bytes := BuildTestModule(a, p1[..], r1[..], nl[..], code.out.Items(), false, false, false)
+    bytes := BuildTestModule(a, &p1, &r1, &nl, code.out.Items(), false, false, false)
     var m := wasm.ValidateModule(alloc, bytes).Must()
     defer m.Free(alloc)
 
@@ -276,7 +276,7 @@ test "opt: float constant folding edge cases (-0.0, round-to-even, trunc_sat) an
     no_p: [0]u8 = []
     r_f64: [1]u8 = [0x7C]
     nl: [1]u8 = [0x00]
-    b1 := BuildTestModule(a, no_p[..], r_f64[..], nl[..], code1.out.Items(), false, false, false)
+    b1 := BuildTestModule(a, &no_p, &r_f64, &nl, code1.out.Items(), false, false, false)
     var m1 := wasm.ValidateModule(alloc, b1).Must()
     defer m1.Free(alloc)
 
@@ -293,7 +293,7 @@ test "opt: float constant folding edge cases (-0.0, round-to-even, trunc_sat) an
     code2.F64Bits(0x4004_0000_0000_0000) // 2.5
     code2.B(wasm.OpF64Nearest)
     code2.B(wasm.OpEnd)
-    b2 := BuildTestModule(a, no_p[..], r_f64[..], nl[..], code2.out.Items(), false, false, false)
+    b2 := BuildTestModule(a, &no_p, &r_f64, &nl, code2.out.Items(), false, false, false)
     var m2 := wasm.ValidateModule(alloc, b2).Must()
     defer m2.Free(alloc)
     f2 := BuildAndOptimizeO2(a, &m2, 0, BuildOptions.Default(true), opts).Must()
@@ -312,7 +312,7 @@ test "opt: float constant folding edge cases (-0.0, round-to-even, trunc_sat) an
     code3.B(wasm.OpEnd)
     p_f64x2: [2]u8 = [0x7C, 0x7C]
     r_i32: [1]u8 = [0x7F]
-    b3 := BuildTestModule(a, p_f64x2[..], r_i32[..], nl[..], code3.out.Items(), false, false, false)
+    b3 := BuildTestModule(a, &p_f64x2, &r_i32, &nl, code3.out.Items(), false, false, false)
     var m3 := wasm.ValidateModule(alloc, b3).Must()
     defer m3.Free(alloc)
     f3 := BuildAndOptimizeO2(a, &m3, 0, BuildOptions.Default(true), opts).Must()
@@ -391,7 +391,7 @@ test "opt: nested loop LICM hoists to depth 0, loop MemoryGrow blocks GVN/LICM, 
     p3: [3]u8 = [0x7F, 0x7F, 0x7F]
     r1: [1]u8 = [0x7F]
     l4: [3]u8 = [0x01, 0x04, 0x7F]
-    b1 := BuildTestModule(a, p3[..], r1[..], l4[..], code1.out.Items(), false, false, false)
+    b1 := BuildTestModule(a, &p3, &r1, &l4, code1.out.Items(), false, false, false)
     var m1 := wasm.ValidateModule(alloc, b1).Must()
     defer m1.Free(alloc)
 
@@ -467,7 +467,7 @@ test "opt: nested loop LICM hoists to depth 0, loop MemoryGrow blocks GVN/LICM, 
 
     p1: [1]u8 = [0x7F]
     l1: [3]u8 = [0x01, 0x01, 0x7F]
-    b2 := BuildTestModule(a, p1[..], r1[..], l1[..], code2.out.Items(), true, false, false)
+    b2 := BuildTestModule(a, &p1, &r1, &l1, code2.out.Items(), true, false, false)
     var m2 := wasm.ValidateModule(alloc, b2).Must()
     defer m2.Free(alloc)
     f2 := BuildAndOptimizeO2(a, &m2, 0, BuildOptions.Default(true), opts).Must()
@@ -533,7 +533,7 @@ test "opt: pure-loop BCE hoists check to preheader while store-loop BCE preserve
     no_p: [0]u8 = []
     r1: [1]u8 = [0x7F]
     l2: [3]u8 = [0x01, 0x02, 0x7F]
-    bp := BuildTestModule(a, no_p[..], r1[..], l2[..], code_pure.out.Items(), true, false, false)
+    bp := BuildTestModule(a, &no_p, &r1, &l2, code_pure.out.Items(), true, false, false)
     var mp := wasm.ValidateModule(alloc, bp).Must()
     defer mp.Free(alloc)
 
@@ -597,7 +597,7 @@ test "opt: pure-loop BCE hoists check to preheader while store-loop BCE preserve
     code_store.U32(0)
     code_store.B(wasm.OpEnd)
 
-    bs := BuildTestModule(a, no_p[..], r1[..], l2[..], code_store.out.Items(), true, false, false)
+    bs := BuildTestModule(a, &no_p, &r1, &l2, code_store.out.Items(), true, false, false)
     var ms := wasm.ValidateModule(alloc, bs).Must()
     defer ms.Free(alloc)
 

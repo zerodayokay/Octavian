@@ -1,5 +1,6 @@
-// Helios x86-64 TypedArray, 4B scale-4 element, Float64 field, and seq-cst `Op.Atomic` macro expansions .
+// Helios x86-64 TypedArray, 4B scale-4 element, Float64 field, and seq-cst `Op.Atomic` macro expansions (`O12B`).
 
+import helios
 import helios_ir
 import layout
 import masm
@@ -309,7 +310,7 @@ PipeEmitElemByteOffset(e: mut masm_x64.Enc, f: &helios_ir.MachFunc, s_loc: helio
 }
 
 PipeTypedShift(kind: u64): u8 {
-    return match kind {
+    return match kind & helios.TypedKindRawMask {
         TypedKindInt8 | TypedKindUint8 | TypedKindUint8Clamped { 0 }
         TypedKindInt16 | TypedKindUint16 { 1 }
         TypedKindInt32 | TypedKindUint32 | TypedKindFloat32 { 2 }
@@ -317,12 +318,37 @@ PipeTypedShift(kind: u64): u8 {
     }
 }
 
+// Computes unshared object-cage TypedArray element address `r14 + u32(base)*8 + disp + (idx << shift)` into `r11`
+//. Uses 2 zero-spill `lea` instructions when both `base_loc` and `idx_loc` live in GPRs.
+PipeEmitObjCageElemAddr(e: mut masm_x64.Enc, f: &helios_ir.MachFunc, base_loc: helios_ir.Location, idx_loc: helios_ir.Location, shift: u8, disp: i32): layout.CompileError!void {
+    w32 := masm_x64.Width.W32
+    w64 := masm_x64.Width.W64
+    r11 := masm_x64.Gpr.R11
+    r14 := masm_x64.Gpr.R14
+    if base_loc.kind == helios_ir.LocKind.Gpr && idx_loc.kind == helios_ir.LocKind.Gpr {
+        e.Lea(w64, r11, masm_x64.Mem.Indexed(r14, PipeMasmGpr(base_loc.Gpr()), masm_x64.Scale.S8, disp))
+        e.Lea(w64, r11, masm_x64.Mem.Indexed(r11, PipeMasmGpr(idx_loc.Gpr()), Cast[masm_x64.Scale](shift), IselNoDisp))
+        return
+    }
+    try PipeLoadGpr(e, f, r11, idx_loc, w64)
+    if shift > 0 {
+        e.ShiftRI(masm_x64.ShiftOp.Shl, w64, r11, shift)
+    }
+    e.MovMR(w64, PipeRspMem(PipeAuxTmp1Off), r11)
+    try PipeLoadGpr(e, f, r11, base_loc, w32)
+    e.Lea(w64, r11, masm_x64.Mem.Indexed(r14, r11, masm_x64.Scale.S8, disp))
+    e.AluRM(masm_x64.AluOp.Add, w64, r11, PipeRspMem(PipeAuxTmp1Off))
+}
+
 PipeEmitLoadTypedArrayMacro(e: mut masm_x64.Enc, f: &helios_ir.MachFunc, al: &helios_ir.MachAlloc, ii: u32, kind: u64, rep: helios_ir.Rep, v3: bool): layout.CompileError!void {
     base_loc := al.OperandLoc(f, ii, 0)
     idx_loc := al.OperandLoc(f, ii, 1)
     d_loc := al.OperandLoc(f, ii, 2)
-    shift := PipeTypedShift(kind)
+    raw_kind := kind & helios.TypedKindRawMask
+    is_obj_cage := (kind & helios.TypedKindObjCageBit) != 0
+    shift := PipeTypedShift(raw_kind)
     r11 := masm_x64.Gpr.R11
+    r14 := masm_x64.Gpr.R14
     x15 := masm_x64.Xmm.X15
     w32 := masm_x64.Width.W32
     w64 := masm_x64.Width.W64
@@ -330,7 +356,15 @@ PipeEmitLoadTypedArrayMacro(e: mut masm_x64.Enc, f: &helios_ir.MachFunc, al: &he
 
     // Fast indexed addressing `[r11 + idx*scale]` when base and idx are both GPRs, else general `r11` byte address.
     var mem := masm_x64.Mem.At(r11)
-    if base_loc.kind == helios_ir.LocKind.Gpr && idx_loc.kind == helios_ir.LocKind.Gpr {
+    if is_obj_cage {
+        disp := Trunc[i32](Cast[u64](layout.ElemsHeaderBytes) +% (kind >> helios.TypedKindOffsetShift))
+        if base_loc.kind == helios_ir.LocKind.Gpr && idx_loc.kind == helios_ir.LocKind.Gpr {
+            e.Lea(w64, r11, masm_x64.Mem.Indexed(r14, PipeMasmGpr(base_loc.Gpr()), masm_x64.Scale.S8, disp))
+            mem = masm_x64.Mem.Indexed(r11, PipeMasmGpr(idx_loc.Gpr()), Cast[masm_x64.Scale](shift), IselNoDisp)
+        } else {
+            try PipeEmitObjCageElemAddr(e, f, base_loc, idx_loc, shift, disp)
+        }
+    } else if base_loc.kind == helios_ir.LocKind.Gpr && idx_loc.kind == helios_ir.LocKind.Gpr {
         dc := e.Abs64(masm_x64.RelocKind.Abs64Cluster, HeliosClusterDataCage)
         e.MovRM(w64, r11, masm_x64.Mem.Rip(dc))
         e.AluRR(masm_x64.AluOp.Add, w64, r11, PipeMasmGpr(base_loc.Gpr()))
@@ -339,7 +373,7 @@ PipeEmitLoadTypedArrayMacro(e: mut masm_x64.Enc, f: &helios_ir.MachFunc, al: &he
         try PipeEmitDataCageElemAddr(e, f, base_loc, idx_loc, shift)
     }
 
-    if kind == TypedKindFloat32 {
+    if raw_kind == TypedKindFloat32 {
         if v3 {
             e.VexLoad(masm_x64.VecMove.Movss, l128, x15, mem)
         } else {
@@ -355,7 +389,7 @@ PipeEmitLoadTypedArrayMacro(e: mut masm_x64.Enc, f: &helios_ir.MachFunc, al: &he
         }
         return
     }
-    if kind == TypedKindFloat64 {
+    if raw_kind == TypedKindFloat64 {
         if IselIsXmm(rep) {
             dst := if d_loc.kind == helios_ir.LocKind.Xmm { PipeMasmXmm(int(d_loc.reg)) } else { x15 }
             if v3 { e.VexLoad(masm_x64.VecMove.Movsd, l128, dst, mem) } else { e.SseLoad(masm_x64.VecMove.Movsd, dst, mem) }
@@ -369,7 +403,7 @@ PipeEmitLoadTypedArrayMacro(e: mut masm_x64.Enc, f: &helios_ir.MachFunc, al: &he
     }
     dst := if d_loc.kind == helios_ir.LocKind.Gpr { PipeMasmGpr(d_loc.Gpr()) } else { r11 }
     out_w := if IselNarrow(rep) { w32 } else { w64 }
-    match kind {
+    match raw_kind {
         TypedKindInt8 { e.MovsxRM(out_w, dst, masm_x64.Width.W8, mem) }
         TypedKindUint8 | TypedKindUint8Clamped { e.MovzxRM(w32, dst, masm_x64.Width.W8, mem) }
         TypedKindInt16 { e.MovsxRM(out_w, dst, masm_x64.Width.W16, mem) }
@@ -391,16 +425,23 @@ PipeEmitStoreTypedArrayMacro(e: mut masm_x64.Enc, f: &helios_ir.MachFunc, al: &h
     base_loc := al.OperandLoc(f, ii, 0)
     idx_loc := al.OperandLoc(f, ii, 1)
     v_loc := al.OperandLoc(f, ii, 2)
-    shift := PipeTypedShift(kind)
+    raw_kind := kind & helios.TypedKindRawMask
+    is_obj_cage := (kind & helios.TypedKindObjCageBit) != 0
+    shift := PipeTypedShift(raw_kind)
     r11 := masm_x64.Gpr.R11
     x15 := masm_x64.Xmm.X15
     w32 := masm_x64.Width.W32
     w64 := masm_x64.Width.W64
     l128 := masm_x64.VecLen.L128
 
-    try PipeEmitDataCageElemAddr(e, f, base_loc, idx_loc, shift)
+    if is_obj_cage {
+        disp := Trunc[i32](Cast[u64](layout.ElemsHeaderBytes) +% (kind >> helios.TypedKindOffsetShift))
+        try PipeEmitObjCageElemAddr(e, f, base_loc, idx_loc, shift, disp)
+    } else {
+        try PipeEmitDataCageElemAddr(e, f, base_loc, idx_loc, shift)
+    }
     mem := masm_x64.Mem.At(r11)
-    if kind == TypedKindFloat32 && IselIsXmm(val_rep) {
+    if raw_kind == TypedKindFloat32 && IselIsXmm(val_rep) {
         try PipeLoadXmm(e, f, x15, v_loc)
         // J6: canonicalize NaN to 0x7FC0_0000 before storing Float32.
         PipeSseOrVexUcomisd(e, x15, x15)
@@ -415,7 +456,7 @@ PipeEmitStoreTypedArrayMacro(e: mut masm_x64.Enc, f: &helios_ir.MachFunc, al: &h
         e.Bind(done)
         return
     }
-    if kind == TypedKindFloat64 && IselIsXmm(val_rep) {
+    if raw_kind == TypedKindFloat64 && IselIsXmm(val_rep) {
         try PipeLoadXmm(e, f, x15, v_loc)
         // J6: canonicalize NaN to `word.CanonicalNaN` before storing Float64.
         PipeSseOrVexUcomisd(e, x15, x15)
@@ -428,19 +469,19 @@ PipeEmitStoreTypedArrayMacro(e: mut masm_x64.Enc, f: &helios_ir.MachFunc, al: &h
         return
     }
     // Integer / raw word store (if `Uint8Clamped` from GPR Int32, clamp to [0, 255]!).
-    sw := match kind {
+    sw := match raw_kind {
         TypedKindInt8 | TypedKindUint8 | TypedKindUint8Clamped { masm_x64.Width.W8 }
         TypedKindInt16 | TypedKindUint16 { masm_x64.Width.W16 }
         TypedKindInt32 | TypedKindUint32 | TypedKindFloat32 { w32 }
         _ { w64 }
     }
-    if v_loc.kind == helios_ir.LocKind.Gpr && kind != TypedKindUint8Clamped {
+    if v_loc.kind == helios_ir.LocKind.Gpr && raw_kind != TypedKindUint8Clamped {
         e.MovMR(sw, mem, PipeMasmGpr(v_loc.Gpr()))
         return
     }
     e.MovMR(w64, PipeRspMem(PipeAuxTmp0Off), masm_x64.Gpr.Rax)
     try PipeLoadGpr(e, f, masm_x64.Gpr.Rax, v_loc, if sw == w64 { w64 } else { w32 })
-    if kind == TypedKindUint8Clamped {
+    if raw_kind == TypedKindUint8Clamped {
         e.AluRI(masm_x64.AluOp.Cmp, w32, masm_x64.Gpr.Rax, 0)
         e.MovMR(w64, PipeRspMem(PipeAuxTmp1Off), masm_x64.Gpr.Rdx)
         e.MovRI(w32, masm_x64.Gpr.Rdx, 0)

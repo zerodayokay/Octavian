@@ -29,20 +29,20 @@ StubRan(h: &roots.Heap, res: word.Value): bool {
 // `op r1, +5; Throw r1; Return r2`: answers r2 when the jump is taken, throws r1 when it falls through.
 CondJumpProgram(a: &Arena, op: ops.Op): lumen.LumenError!List[u8] from a {
     var out := List[u8].New(a)
-    _ = try lumen.EncodeInstruction(op, [lumen.OpReg(1), lumen.OpJump(5)][..], mut out)
-    _ = try lumen.EncodeInstruction(ops.Op.Throw, [lumen.OpReg(1)][..], mut out)
-    _ = try lumen.EncodeInstruction(ops.Op.Return, [lumen.OpReg(2)][..], mut out)
+    _ = try lumen.EncodeInstruction(op, &[lumen.OpReg(1), lumen.OpJump(5)], mut out)
+    _ = try lumen.EncodeInstruction(ops.Op.Throw, &[lumen.OpReg(1)], mut out)
+    _ = try lumen.EncodeInstruction(ops.Op.Return, &[lumen.OpReg(2)], mut out)
     return out
 }
 
 // `op r3, r1`, then Return r3.
 Un(a: &Arena, op: ops.Op): lumen.LumenError!List[u8] from a {
-    return try Program(a, [lumen.OpReg(3), lumen.OpReg(1)][..], op, 3)
+    return try Program(a, &[lumen.OpReg(3), lumen.OpReg(1)], op, 3)
 }
 
 // `op r3, r1, v` with an Imm and a slot, then Return r3.
 Imm(a: &Arena, op: ops.Op, v: i32): lumen.LumenError!List[u8] from a {
-    return try Program(a, [lumen.OpReg(3), lumen.OpReg(1), lumen.OpImm(v), lumen.OpSlot(0)][..], op, 3)
+    return try Program(a, &[lumen.OpReg(3), lumen.OpReg(1), lumen.OpImm(v), lumen.OpSlot(0)], op, 3)
 }
 
 test "defs/arith and defs/compare in Ray: AddImm, SubImm, ToObject, IsUndef, IsUndefOrNull run their cases" (sys: &System) {
@@ -123,19 +123,19 @@ test "defs/control in Ray: JmpNullish and JmpUndef both ways, Loop's back-edge, 
     // 0: JmpUndef r2, +8; 3: LdUndef r2; 5: Loop -5, f0; 8: Return r1. The first pass falls through, sets r2 and
     // jumps back; the second takes the exit.
     var lp := List[u8].New(&a)
-    _ = lumen.EncodeInstruction(ops.Op.JmpUndef, [lumen.OpReg(2), lumen.OpJump(8)][..], mut lp).Must()
-    _ = lumen.EncodeInstruction(ops.Op.LdUndef, [lumen.OpReg(2)][..], mut lp).Must()
-    _ = lumen.EncodeInstruction(ops.Op.Loop, [lumen.OpJump(-5), lumen.OpSlot(0)][..], mut lp).Must()
-    _ = lumen.EncodeInstruction(ops.Op.Return, [lumen.OpReg(1)][..], mut lp).Must()
+    _ = lumen.EncodeInstruction(ops.Op.JmpUndef, &[lumen.OpReg(2), lumen.OpJump(8)], mut lp).Must()
+    _ = lumen.EncodeInstruction(ops.Op.LdUndef, &[lumen.OpReg(2)], mut lp).Must()
+    _ = lumen.EncodeInstruction(ops.Op.Loop, &[lumen.OpJump(-5), lumen.OpSlot(0)], mut lp).Must()
+    _ = lumen.EncodeInstruction(ops.Op.Return, &[lumen.OpReg(1)], mut lp).Must()
     Assert(lp.Items()[5] == ops.OpCode(ops.Op.Loop) && lp.Items()[8] == ops.OpCode(ops.Op.Return))
     Assert(Exec(mut h, mut vs, lp.Items(), i(7), i(0)).Must() == i(7))
 
     // ReThrow throws its register's value, as Throw.
     rethrow := [ops.OpCode(ops.Op.ReThrow), 1]
-    Assert(Exec(mut h, mut vs, rethrow[..], i(13), i(0)).Must() == word.Exc && h.Cx().pending == i(13))
+    Assert(Exec(mut h, mut vs, &rethrow, i(13), i(0)).Must() == word.Exc && h.Cx().pending == i(13))
 
     // LdInt answers from its case at the narrow width.
-    ld := Program(&a, [lumen.OpReg(3), lumen.OpImm(-9)][..], ops.Op.LdInt, 3).Must()
+    ld := Program(&a, &[lumen.OpReg(3), lumen.OpImm(-9)], ops.Op.LdInt, 3).Must()
     Assert(Exec(mut h, mut vs, ld.Items(), i(0), i(0)).Must() == i(-9))
     vs.Release()
 }

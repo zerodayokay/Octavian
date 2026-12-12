@@ -35,7 +35,7 @@ test "W3B: LiveRxStackMicroCap == 16 zero-overflow execution, ExecFlagHasReqHit,
     Assert(LiveRxValsMicroCap == 12)
     Assert(LiveRxStackTinyCap == 16)
     Assert(LiveRxValsTinyCap == 12)
-    if Target.os != Os.Windows || Target.arch != Arch.X64 {
+    if !IsJsJitSupported() {
         return
     }
     a := sys.arena
@@ -79,7 +79,7 @@ test "W3B: LiveRxStackMicroCap == 16 zero-overflow execution, ExecFlagHasReqHit,
 
     // Compile both regexes and capture their `(code_idx, nregs)` hints.
     var caps1: [9]u32 = [0; 9]
-    Assert(hooks.ExecRegex(mut tbl, re1_pat.AsBytes(), ExecFlagSubjectAscii | ExecFlagReturnCodeHint, s0.AsBytes(), 0, false, 0, false, 0, mut caps1[..]) == 0)
+    Assert(hooks.ExecRegex(mut tbl, re1_pat.AsBytes(), ExecFlagSubjectAscii | ExecFlagReturnCodeHint, s0.AsBytes(), 0, false, 0, false, 0, mut caps1) == 0)
     Assert(caps1[0] == 9 && caps1[1] == 36 && caps1[2] == 9 && caps1[3] == 22 && caps1[6] == 34 && caps1[7] == 36)
     hint1 := caps1[8]
     code1 := hint1 >> 4
@@ -87,7 +87,7 @@ test "W3B: LiveRxStackMicroCap == 16 zero-overflow execution, ExecFlagHasReqHit,
     Assert(code1 != 0 && nregs1 == 0)
 
     var caps2: [9]u32 = [0; 9]
-    Assert(hooks.ExecRegex(mut tbl, re2_pat.AsBytes(), ExecFlagSubjectAscii | ExecFlagReturnCodeHint, s1.AsBytes(), 0, false, 0, false, 0, mut caps2[..]) == 0)
+    Assert(hooks.ExecRegex(mut tbl, re2_pat.AsBytes(), ExecFlagSubjectAscii | ExecFlagReturnCodeHint, s1.AsBytes(), 0, false, 0, false, 0, mut caps2) == 0)
     Assert(caps2[0] == 6 && caps2[1] == 59 && caps2[2] == 14 && caps2[3] == 32 && caps2[4] == 33 && caps2[5] == 37 && caps2[6] == 37 && caps2[7] == 59)
     hint2 := caps2[8]
     code2 := hint2 >> 4
@@ -139,15 +139,15 @@ test "W3B: MachLift lifts 3-arg LowHostRegExpDirect CallFast as InstCallShim wit
         p_arg1 := try g.AddImm(blk, helios_ir.Op.Param, helios_ir.Rep.Tagged, 3, helios_ir.NoInputs)
         call_imm := helios.LowHostEntryBit | u64(helios.LowHostRegExpDirect)
         call_flags := helios_ir.CallMayCollect | helios_ir.CallMayThrow | helios_ir.CallMayRunScript
-        c1 := try g.AddImm(blk, helios_ir.Op.CallFast, helios_ir.Rep.Tagged, call_imm, [p_callee, p_this, p_arg0][..])
+        c1 := try g.AddImm(blk, helios_ir.Op.CallFast, helios_ir.Rep.Tagged, call_imm, &[p_callee, p_this, p_arg0])
         try g.SetFlags(c1, call_flags)
         // Second call uses `p_callee`, `p_this`, and `p_arg1` across `c1`, proving callee-saved register preservation across `InstCallShim`.
-        c2 := try g.AddImm(blk, helios_ir.Op.CallFast, helios_ir.Rep.Tagged, call_imm, [p_callee, p_this, p_arg1][..])
+        c2 := try g.AddImm(blk, helios_ir.Op.CallFast, helios_ir.Rep.Tagged, call_imm, &[p_callee, p_this, p_arg1])
         try g.SetFlags(c2, call_flags)
-        _ = try g.SetTerminator(blk, helios_ir.Op.Return, [c2][..], no_blocks[..])
+        _ = try g.SetTerminator(blk, helios_ir.Op.Return, &[c2], &no_blocks)
 
         order: [1]u32 = [blk]
-        mf := try helios_ir.MachLift(&g, order[..], abi, a)
+        mf := try helios_ir.MachLift(&g, &order, abi, a)
         var found := 0
         for ii in 0..mf.InstCount() {
             idx := Trunc[u32](ii)
@@ -204,7 +204,7 @@ W3bMakeNativeObj(env: mut runtime.Env, fn_index: u32): word.Value {
     ) else { return word.Undefined }
     rec := env.ss.GetShape(root)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewFunction(mut h, root, &rec, fn_index, word.Undefined, closure.NoSlots[..]) else { return word.Undefined }
+    o := closure.NewFunction(mut h, root, &rec, fn_index, word.Undefined, &closure.NoSlots) else { return word.Undefined }
     return word.EncodeObjectUnchecked(o)
 }
 
@@ -230,7 +230,7 @@ W3bGetElem(env: mut runtime.Env, arr: word.Value, idx: u32): word.Value {
 }
 
 test "W3B: TryHeliosRegExpDirectWords / TryDirectRegExpInModule live execution, nursery refill, GC, and all fallbacks" (sys: &System) {
-    if Target.os != Os.Windows || Target.arch != Arch.X64 {
+    if !IsJsJitSupported() {
         return
     }
     a := sys.arena
@@ -312,7 +312,7 @@ test "W3B: TryHeliosRegExpDirectWords / TryDirectRegExpInModule live execution, 
         W3bCustomExec,
         W3bThrowingToString,
     ]
-    natives := try runtime.RegisterNatives(mut code_tbl, fns[..])
+    natives := try runtime.RegisterNatives(mut code_tbl, &fns)
     var out := List[u8].New(a)
     var jobs := runtime.JobQueue.New(a)
     var rem := halo.TrustedRemembered.New(a)
@@ -342,12 +342,12 @@ test "W3B: TryHeliosRegExpDirectWords / TryDirectRegExpInModule live execution, 
     obj_root := try env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(cell.InstanceOrdinary, realm.ProtoNull, 4, 0, env.realm.Subspace(), 0))
     obj_rec := env.ss.GetShape(obj_root)
     var h0 := runtime.HeapOf(mut *env.s)
-    obj_proto := try closure.NewObjectCell(mut h0, obj_root, &obj_rec, elements.KindPackedInt32, closure.NoSlots[..])
-    arr_proto := try closure.NewObjectCell(mut h0, obj_root, &obj_rec, elements.KindPackedInt32, closure.NoSlots[..])
-    fn_proto := try closure.NewObjectCell(mut h0, obj_root, &obj_rec, elements.KindPackedInt32, closure.NoSlots[..])
-    re_proto := try closure.NewObjectCell(mut h0, obj_root, &obj_rec, elements.KindPackedInt32, closure.NoSlots[..])
-    err_proto := try closure.NewObjectCell(mut h0, obj_root, &obj_rec, elements.KindPackedInt32, closure.NoSlots[..])
-    te_proto := try closure.NewObjectCell(mut h0, obj_root, &obj_rec, elements.KindPackedInt32, closure.NoSlots[..])
+    obj_proto := try closure.NewObjectCell(mut h0, obj_root, &obj_rec, elements.KindPackedInt32, &closure.NoSlots)
+    arr_proto := try closure.NewObjectCell(mut h0, obj_root, &obj_rec, elements.KindPackedInt32, &closure.NoSlots)
+    fn_proto := try closure.NewObjectCell(mut h0, obj_root, &obj_rec, elements.KindPackedInt32, &closure.NoSlots)
+    re_proto := try closure.NewObjectCell(mut h0, obj_root, &obj_rec, elements.KindPackedInt32, &closure.NoSlots)
+    err_proto := try closure.NewObjectCell(mut h0, obj_root, &obj_rec, elements.KindPackedInt32, &closure.NoSlots)
+    te_proto := try closure.NewObjectCell(mut h0, obj_root, &obj_rec, elements.KindPackedInt32, &closure.NoSlots)
     _ = env.realm.SetIntrinsic(realm.IntrinsicId.ObjectProto, word.EncodeObjectUnchecked(obj_proto.idx))
     _ = env.realm.SetIntrinsic(realm.IntrinsicId.ArrayProto, word.EncodeObjectUnchecked(arr_proto.idx))
     _ = env.realm.SetIntrinsic(realm.IntrinsicId.FunctionProto, word.EncodeObjectUnchecked(fn_proto.idx))
@@ -380,12 +380,12 @@ test "W3B: TryHeliosRegExpDirectWords / TryDirectRegExpInModule live execution, 
         word.EncodeStringUnchecked(subj_idx),
         word.EncodeStringUnchecked(miss_idx),
     ]
-    rt_roots := runtime.ReserveTopWith(mut env, roots_arr[..]).Must()
+    rt_roots := runtime.ReserveTopWith(mut env, &roots_arr).Must()
     defer runtime.Release(mut env, rt_roots)
 
     // Warm up MetaValid + MatchArray shape + CodeTable RxCode hint via 1 normal call.
     warm_args: [1]word.Value = [rt_roots.Load(&*env.vs, 4)]
-    warm_m := runtime.Call(mut env, rt_roots.Load(&*env.vs, 0), rt_roots.Load(&*env.vs, 3), warm_args[..])
+    warm_m := runtime.Call(mut env, rt_roots.Load(&*env.vs, 0), rt_roots.Load(&*env.vs, 3), &warm_args)
     Assert(W3bStrEquals(&env, W3bGetElem(mut env, warm_m, 1), "bench.octavian.dev"))
     Assert(W3bStrEquals(&env, W3bGetElem(mut env, warm_m, 2), "8443"))
 
@@ -418,27 +418,27 @@ test "W3B: TryHeliosRegExpDirectWords / TryDirectRegExpInModule live execution, 
     // `HeliosLeafRegExpDirect` falls back to `runtime.Call` and returns `"custom-override"`!
     Assert(TryHeliosRegExpDirectWords(mut env, rt_roots.Load(&*env.vs, 2), rt_roots.Load(&*env.vs, 3), rt_roots.Load(&*env.vs, 4)).IsNone())
     fb_args: [1]word.Value = [rt_roots.Load(&*env.vs, 4)]
-    fb_res := runtime.Call(mut env, rt_roots.Load(&*env.vs, 2), rt_roots.Load(&*env.vs, 3), fb_args[..])
+    fb_res := runtime.Call(mut env, rt_roots.Load(&*env.vs, 2), rt_roots.Load(&*env.vs, 3), &fb_args)
     Assert(W3bStrEquals(&env, fb_res, "custom-override"))
 
     // 4. Fallback: non-RegExp `this` (`{}`) MUST return `none` and `runtime.Call` throws `TypeError` (`word.Exc`)!
     var h1 := runtime.HeapOf(mut *env.s)
-    plain_o := try closure.NewObjectCell(mut h1, obj_root, &obj_rec, elements.KindPackedInt32, closure.NoSlots[..])
+    plain_o := try closure.NewObjectCell(mut h1, obj_root, &obj_rec, elements.KindPackedInt32, &closure.NoSlots)
     plain_w := word.EncodeObjectUnchecked(plain_o.idx)
     Assert(TryHeliosRegExpDirectWords(mut env, rt_roots.Load(&*env.vs, 0), plain_w, rt_roots.Load(&*env.vs, 4)).IsNone())
-    bad_this_res := runtime.Call(mut env, rt_roots.Load(&*env.vs, 0), plain_w, fb_args[..])
+    bad_this_res := runtime.Call(mut env, rt_roots.Load(&*env.vs, 0), plain_w, &fb_args)
     Assert(bad_this_res == word.Exc)
     env.s.agent_cx.pending = word.Undefined
 
     // 5. Fallback: object argument with throwing `toString` MUST return `none` and propagate exception!
     var h2 := runtime.HeapOf(mut *env.s)
-    bad_arg := try closure.NewObjectCell(mut h2, obj_root, &obj_rec, elements.KindPackedInt32, closure.NoSlots[..])
+    bad_arg := try closure.NewObjectCell(mut h2, obj_root, &obj_rec, elements.KindPackedInt32, &closure.NoSlots)
     ts_desc := runtime.PropertyDescriptor(present: runtime.DescValue | runtime.DescWritable | runtime.DescConfigurable, attrs: shape.AttrWritable | shape.AttrConfigurable, value: throw_ts_obj, get: word.Undefined, set: word.Undefined)
     _ = runtime.DefineOwnProperty(mut env, bad_arg.idx, prop.AtomPropertyKey(env.s.Cells(), env.names.to_string), &ts_desc)
     bad_arg_w := word.EncodeObjectUnchecked(bad_arg.idx)
     Assert(TryHeliosRegExpDirectWords(mut env, rt_roots.Load(&*env.vs, 0), rt_roots.Load(&*env.vs, 3), bad_arg_w).IsNone())
     bad_arg_slice: [1]word.Value = [bad_arg_w]
-    bad_arg_res := runtime.Call(mut env, rt_roots.Load(&*env.vs, 0), rt_roots.Load(&*env.vs, 3), bad_arg_slice[..])
+    bad_arg_res := runtime.Call(mut env, rt_roots.Load(&*env.vs, 0), rt_roots.Load(&*env.vs, 3), &bad_arg_slice)
     Assert(bad_arg_res == word.Exc)
     env.s.agent_cx.pending = word.Undefined
 
@@ -446,6 +446,6 @@ test "W3B: TryHeliosRegExpDirectWords / TryDirectRegExpInModule live execution, 
     env.s.agent_cx.collect_due = 1
     Assert(TryHeliosRegExpDirectWords(mut env, rt_roots.Load(&*env.vs, 0), rt_roots.Load(&*env.vs, 3), rt_roots.Load(&*env.vs, 4)).IsNone())
     gc_args: [1]word.Value = [rt_roots.Load(&*env.vs, 4)]
-    gc_m := runtime.Call(mut env, rt_roots.Load(&*env.vs, 0), rt_roots.Load(&*env.vs, 3), gc_args[..])
+    gc_m := runtime.Call(mut env, rt_roots.Load(&*env.vs, 0), rt_roots.Load(&*env.vs, 3), &gc_args)
     Assert(W3bStrEquals(&env, W3bGetElem(mut env, gc_m, 1), "bench.octavian.dev"))
 }

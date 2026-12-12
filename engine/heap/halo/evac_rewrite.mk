@@ -180,6 +180,10 @@ WalkOldCells(fw: mut Forwarder, slots: mut EvacSlots, layouts: Layouts, owner: u
     blocks := fw.bt.CommittedLen()
     var b: u32 = 0
     for b < blocks {
+        b = fw.bt.NextOwnBlock(b, blocks)
+        if b >= blocks {
+            break
+        }
         sf := fw.bt.LoadStateFlags(b)
         if sf.state == trusted.BlockStateOldPrivate && (sf.flags & trusted.BlockFlagLarge) == 0 && !InBits(fw.from, b << 12) && fw.bt.GetDesc(b).owner == owner {
             WalkBlock(mut *fw, mut *slots, layouts, b)

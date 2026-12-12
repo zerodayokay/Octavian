@@ -96,13 +96,13 @@ test "L-450 first Glint bundle seals exact rows and publishes only the three rea
     retain_mode := "first-glint-publish-retain-on-refusal"
     if sys.args.Len() != 3 || (sys.args[2] != mode && sys.args[2] != retain_mode) {
         Assert(sys.args.Len() >= 2)
-        out := try proc.Run(sys.arena, sys.io, [sys.args[0], sys.args[1], mode][..], b"", 1 << 20)
+        out := try proc.Run(sys.arena, sys.io, &[sys.args[0], sys.args[1], mode], b"", 1 << 20)
         if out.code != 0 {
             sys.Print("first Glint publication child exit {code}\n", (code: out.code)) else {}
         }
         Assert(out.code == 0)
         if Target.os == Os.Windows && Target.arch == Arch.X64 {
-            retained := try proc.Run(sys.arena, sys.io, [sys.args[0], sys.args[1], retain_mode][..], b"", 1 << 20)
+            retained := try proc.Run(sys.arena, sys.io, &[sys.args[0], sys.args[1], retain_mode], b"", 1 << 20)
             Assert(retained.code == 25)
         }
         return
@@ -132,14 +132,14 @@ test "L-450 first Glint bundle seals exact rows and publishes only the three rea
     shims := BuildFirstGlintShimTable().Must()
     var wrong_shims := shims
     wrong_shims[0] = 0
-    inst.SetShims(wrong_shims[..]).Must()
+    inst.SetShims(&wrong_shims).Must()
     rejected := StageFirstGlintBundle(a, &ct, index, cpu.FeatureSet.V2).Must()
     rejected_slots := [rejected.glint_slot.Index(), rejected.ray_slot.Index(), rejected.entry_slot.Index()]
     Assert(FirstBundleTestRefuses(mut cc, &inst, rejected) && vm.CodeRegionCount() == 0)
     for slot in rejected_slots {
         Assert(ct.GetCodeObject(slot).IsNone())
     }
-    inst.SetShims(shims[..]).Must()
+    inst.SetShims(&shims).Must()
     inst.SetRegionHook(some(InstTestRefuseRegion), 0)
     hooked := StageFirstGlintBundle(a, &ct, index, cpu.FeatureSet.V2).Must()
     Assert(FirstBundleTestRefuses(mut cc, &inst, hooked) && vm.CodeRegionCount() == 0)
@@ -164,7 +164,7 @@ test "L-450 first Glint bundle seals exact rows and publishes only the three rea
     Assert(entry_start - base == Trunc[u64](page + lead) && entry_end - entry_start == Trunc[u64](bundle.adapters.entry_end - bundle.adapters.entry_start))
     Assert(gr.start - base == Trunc[u64](2 * page + lead) && gr.end - gr.start == Trunc[u64](bundle.code.bytes.Len()))
     Assert(gr.code_index == slots[0] && gr.cluster_id == 41)
-    snap := vm.CodeMapSnapshot.Of(ranges[..]).Must()
+    snap := vm.CodeMapSnapshot.Of(&ranges).Must()
     Assert(snap.Lookup(ray_start).Must().code_index == slots[1] && snap.Lookup(ray_end).IsNone())
     Assert(snap.Lookup(entry_start).Must().code_index == slots[2] && snap.Lookup(entry_end).IsNone())
     Assert(snap.Lookup(gr.start).Must().code_index == slots[0] && snap.Lookup(gr.end).IsNone())
@@ -223,8 +223,8 @@ test "L-450 first Glint bundle seals exact rows and publishes only the three rea
         Assert(InstTestLeAt(shim_base + Trunc[u64](8 * i), 8) == shims[i])
     }
     var counts := [0; 2]
-    glint_maps := stack.StackMaps.Of(bundle.glint_maps[..])
-    ray_maps := stack.StackMaps.Of(bundle.adapters.ray_maps[..])
+    glint_maps := stack.StackMaps.Of(&bundle.glint_maps)
+    ray_maps := stack.StackMaps.Of(&bundle.adapters.ray_maps)
     Assert(glint_maps.Count() == 4 && ray_maps.Count() == 4)
     for r in bundle.code.relocs {
         if r.kind == masm_x64.RelocKind.SharedStub {

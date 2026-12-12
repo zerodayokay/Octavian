@@ -38,7 +38,7 @@ BodySharedStructA13AndAtomics(env: mut runtime.Env, a: &Arena, sys: &System, ck:
     _ = a
     _ = sys
     temps_init: [8]word.Value = [word.Undefined; 8]
-    t := runtime.ReserveTopWith(env, temps_init[..]) else {
+    t := runtime.ReserveTopWith(env, &temps_init) else {
         ck.That(false)
         return
     }
@@ -51,7 +51,7 @@ BodySharedStructA13AndAtomics(env: mut runtime.Env, a: &Arena, sys: &System, ck:
     f3 := NewAtom(env, "bi", ck)
     f4 := NewAtom(env, "sym", ck)
     field_atoms: [5]u32 = [f0, f1, f2, f3, f4]
-    ss_sid := env.ss.CreateSharedStructShape(0xAA01, word.Null, field_atoms[..], shape.AttrWritable | shape.AttrEnumerable) else {
+    ss_sid := env.ss.CreateSharedStructShape(0xAA01, word.Null, &field_atoms, shape.AttrWritable | shape.AttrEnumerable) else {
         ck.That(false)
         return
     }
@@ -100,18 +100,18 @@ BodySharedStructA13AndAtomics(env: mut runtime.Env, a: &Arena, sys: &System, ck:
     k_f0 := prop.AtomPropertyKey(env.s.Cells(), f0)
     k_f1 := prop.AtomPropertyKey(env.s.Cells(), f1)
     k_f4 := prop.AtomPropertyKey(env.s.Cells(), f4)
-    ck.That(CallAtomics(env, "load", [t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0)][..]) == word.Undefined)
-    ck.That(CallAtomics(env, "load", [t.Load(&*env.vs, 1), word.BoxInt32(0)][..]) == word.Undefined)
+    ck.That(CallAtomics(env, "load", &[t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0)]) == word.Undefined)
+    ck.That(CallAtomics(env, "load", &[t.Load(&*env.vs, 1), word.BoxInt32(0)]) == word.Undefined)
 
-    // 1. Allow primitives: undefined, null, boolean, int32, double, NaN, -0.
-    _ = CallAtomics(env, "store", [t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0), word.Null][..])
-    ck.That(CallAtomics(env, "load", [t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0)][..]) == word.Null)
-    _ = CallAtomics(env, "store", [t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0), word.True][..])
-    ck.That(CallAtomics(env, "load", [t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0)][..]) == word.True)
-    _ = CallAtomics(env, "store", [t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0), word.BoxInt32(-42)][..])
-    ck.That(CallAtomics(env, "load", [t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0)][..]) == word.BoxInt32(-42))
-    _ = CallAtomics(env, "store", [t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0), word.Box(3.5)][..])
-    ck.That(CallAtomics(env, "load", [t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0)][..]) == word.Box(3.5))
+    // 1. A13 allows primitives: undefined, null, boolean, int32, double, NaN, -0.
+    _ = CallAtomics(env, "store", &[t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0), word.Null])
+    ck.That(CallAtomics(env, "load", &[t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0)]) == word.Null)
+    _ = CallAtomics(env, "store", &[t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0), word.True])
+    ck.That(CallAtomics(env, "load", &[t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0)]) == word.True)
+    _ = CallAtomics(env, "store", &[t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0), word.BoxInt32(-42)])
+    ck.That(CallAtomics(env, "load", &[t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0)]) == word.BoxInt32(-42))
+    _ = CallAtomics(env, "store", &[t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0), word.Box(3.5)])
+    ck.That(CallAtomics(env, "load", &[t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0)]) == word.Box(3.5))
 
     // 2. Publish nursery flat string, UTF-16 rope, slice string, BigInt, and private symbol.
     lhs := env.s.NewFlat("nursery_".AsBytes()) else {
@@ -128,10 +128,10 @@ BodySharedStructA13AndAtomics(env: mut runtime.Env, a: &Arena, sys: &System, ck:
     }
     t.Store(mut *env.vs, 4, word.EncodeStringUnchecked(rope))
     ck.That((env.s.bt.CellLoadGc(env.s.c, word.RefIndex(t.Load(&*env.vs, 4)), cage.CellHeaderBytes) & cage.GcPublic) == 0)
-    stored_rope := CallAtomics(env, "store", [t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f2), t.Load(&*env.vs, 4)][..])
+    stored_rope := CallAtomics(env, "store", &[t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f2), t.Load(&*env.vs, 4)])
     ck.That(word.IsString(stored_rope))
     ck.That((env.s.bt.CellLoadGc(env.s.c, word.RefIndex(stored_rope), cage.CellHeaderBytes) & cage.GcPublic) != 0)
-    loaded_rope := CallAtomics(env, "load", [t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f2)][..])
+    loaded_rope := CallAtomics(env, "load", &[t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f2)])
     ck.That(loaded_rope == stored_rope)
     ck.That(env.s.Cells().Form(word.RefIndex(loaded_rope)) == string.FormFlat)
 
@@ -139,7 +139,7 @@ BodySharedStructA13AndAtomics(env: mut runtime.Env, a: &Arena, sys: &System, ck:
     bi := Bi(env, "-98765432101234")
     t.Store(mut *env.vs, 4, bi)
     ck.That((env.s.bt.CellLoadGc(env.s.c, word.RefIndex(bi), cage.CellHeaderBytes) & cage.GcPublic) == 0)
-    stored_bi := CallAtomics(env, "store", [t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f3), t.Load(&*env.vs, 4)][..])
+    stored_bi := CallAtomics(env, "store", &[t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f3), t.Load(&*env.vs, 4)])
     ck.That(word.IsBigInt(stored_bi))
     ck.That((env.s.bt.CellLoadGc(env.s.c, word.RefIndex(stored_bi), cage.CellHeaderBytes) & cage.GcPublic) != 0)
 
@@ -164,46 +164,46 @@ BodySharedStructA13AndAtomics(env: mut runtime.Env, a: &Arena, sys: &System, ck:
     // 3. Allow SharedStruct, SharedArray, Mutex, Condition via SharedWriteByKey & Atomics.store.
     t.Store(mut *env.vs, 5, t.Load(&*env.vs, 1))
     ck.That(SharedWriteByKey(env, &t, 0, 5, k_f1, true) == t.Load(&*env.vs, 1))
-    ck.That(CallAtomics(env, "store", [t.Load(&*env.vs, 1), word.BoxInt32(0), t.Load(&*env.vs, 2)][..]) == t.Load(&*env.vs, 2))
-    ck.That(CallAtomics(env, "store", [t.Load(&*env.vs, 1), word.BoxInt32(1), t.Load(&*env.vs, 3)][..]) == t.Load(&*env.vs, 3))
-    ck.That(CallAtomics(env, "load", [t.Load(&*env.vs, 1), word.BoxInt32(0)][..]) == t.Load(&*env.vs, 2))
-    ck.That(CallAtomics(env, "load", [t.Load(&*env.vs, 1), word.BoxInt32(1)][..]) == t.Load(&*env.vs, 3))
+    ck.That(CallAtomics(env, "store", &[t.Load(&*env.vs, 1), word.BoxInt32(0), t.Load(&*env.vs, 2)]) == t.Load(&*env.vs, 2))
+    ck.That(CallAtomics(env, "store", &[t.Load(&*env.vs, 1), word.BoxInt32(1), t.Load(&*env.vs, 3)]) == t.Load(&*env.vs, 3))
+    ck.That(CallAtomics(env, "load", &[t.Load(&*env.vs, 1), word.BoxInt32(0)]) == t.Load(&*env.vs, 2))
+    ck.That(CallAtomics(env, "load", &[t.Load(&*env.vs, 1), word.BoxInt32(1)]) == t.Load(&*env.vs, 3))
 
     // 4. Reject ordinary object, array, TypedArray, SharedArrayBuffer BEFORE mutating field/element.
     t.Store(mut *env.vs, 6, word.BoxInt32(123))
-    _ = CallAtomics(env, "store", [t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0), t.Load(&*env.vs, 6)][..])
-    _ = CallAtomics(env, "store", [t.Load(&*env.vs, 1), word.BoxInt32(2), word.BoxInt32(456)][..])
+    _ = CallAtomics(env, "store", &[t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0), t.Load(&*env.vs, 6)])
+    _ = CallAtomics(env, "store", &[t.Load(&*env.vs, 1), word.BoxInt32(2), word.BoxInt32(456)])
 
     plain_idx := NewPlain(env, realm.EncodeIntrinsicProto(realm.IntrinsicId.ObjectProto)) else {
         ck.That(false)
         return
     }
     plain_o := word.EncodeObjectUnchecked(plain_idx)
-    sab := NewSab(env, [word.BoxInt32(16)][..])
-    ta := NewTa(env, realm.IntrinsicId.Int32Array, [word.BoxInt32(4)][..])
+    sab := NewSab(env, &[word.BoxInt32(16)])
+    ta := NewTa(env, realm.IntrinsicId.Int32Array, &[word.BoxInt32(4)])
     for bad in [plain_o, sab, ta] {
         t.Store(mut *env.vs, 6, bad)
         ck.That(ThrewType(env, SharedWriteByKey(env, &t, 0, 6, k_f0, false)))
-        ck.That(CallAtomics(env, "load", [t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0)][..]) == word.BoxInt32(123))
-        ck.That(ThrewType(env, CallAtomics(env, "store", [t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0), t.Load(&*env.vs, 6)][..])))
-        ck.That(CallAtomics(env, "load", [t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0)][..]) == word.BoxInt32(123))
-        ck.That(ThrewType(env, CallAtomics(env, "exchange", [t.Load(&*env.vs, 1), word.BoxInt32(2), t.Load(&*env.vs, 6)][..])))
-        ck.That(CallAtomics(env, "load", [t.Load(&*env.vs, 1), word.BoxInt32(2)][..]) == word.BoxInt32(456))
-        ck.That(ThrewType(env, CallAtomics(env, "compareExchange", [t.Load(&*env.vs, 1), word.BoxInt32(2), word.BoxInt32(456), t.Load(&*env.vs, 6)][..])))
-        ck.That(CallAtomics(env, "load", [t.Load(&*env.vs, 1), word.BoxInt32(2)][..]) == word.BoxInt32(456))
+        ck.That(CallAtomics(env, "load", &[t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0)]) == word.BoxInt32(123))
+        ck.That(ThrewType(env, CallAtomics(env, "store", &[t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0), t.Load(&*env.vs, 6)])))
+        ck.That(CallAtomics(env, "load", &[t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0)]) == word.BoxInt32(123))
+        ck.That(ThrewType(env, CallAtomics(env, "exchange", &[t.Load(&*env.vs, 1), word.BoxInt32(2), t.Load(&*env.vs, 6)])))
+        ck.That(CallAtomics(env, "load", &[t.Load(&*env.vs, 1), word.BoxInt32(2)]) == word.BoxInt32(456))
+        ck.That(ThrewType(env, CallAtomics(env, "compareExchange", &[t.Load(&*env.vs, 1), word.BoxInt32(2), word.BoxInt32(456), t.Load(&*env.vs, 6)])))
+        ck.That(CallAtomics(env, "load", &[t.Load(&*env.vs, 1), word.BoxInt32(2)]) == word.BoxInt32(456))
     }
 
     // 5. Atomics.exchange & Atomics.compareExchange (value match including distinct equal nursery strings & -0/+0).
-    ex_prev := CallAtomics(env, "exchange", [t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0), word.Box(-0.0)][..])
+    ex_prev := CallAtomics(env, "exchange", &[t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0), word.Box(-0.0)])
     ck.That(ex_prev == word.BoxInt32(123))
     // +0.0 is NOT SameValue-equal to -0.0: compareExchange must fail without replacing.
-    cas_neg0_miss := CallAtomics(env, "compareExchange", [t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0), word.BoxInt32(0), word.BoxInt32(999)][..])
+    cas_neg0_miss := CallAtomics(env, "compareExchange", &[t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0), word.BoxInt32(0), word.BoxInt32(999)])
     ck.That(value.NumberValue(cas_neg0_miss) == 0.0 && (cas_neg0_miss & (1 << 63)) != 0)
-    ck.That(CallAtomics(env, "load", [t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0)][..]) == word.Box(-0.0))
+    ck.That(CallAtomics(env, "load", &[t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0)]) == word.Box(-0.0))
     // Exact -0.0 expected succeeds.
-    cas_neg0_hit := CallAtomics(env, "compareExchange", [t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0), word.Box(-0.0), word.BoxInt32(77)][..])
+    cas_neg0_hit := CallAtomics(env, "compareExchange", &[t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0), word.Box(-0.0), word.BoxInt32(77)])
     ck.That((cas_neg0_hit & (1 << 63)) != 0)
-    ck.That(CallAtomics(env, "load", [t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0)][..]) == word.BoxInt32(77))
+    ck.That(CallAtomics(env, "load", &[t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0)]) == word.BoxInt32(77))
 
     // Equal-by-value distinct nursery string matches published string in Atomics.compareExchange.
     dup_str := env.s.NewFlat("nursery_rope_value_0123456789_0123456789".AsBytes()) else {
@@ -216,21 +216,21 @@ BodySharedStructA13AndAtomics(env: mut runtime.Env, a: &Arena, sys: &System, ck:
         return
     }
     t.Store(mut *env.vs, 7, word.EncodeStringUnchecked(next_str))
-    cas_str := CallAtomics(env, "compareExchange", [t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f2), t.Load(&*env.vs, 6), t.Load(&*env.vs, 7)][..])
+    cas_str := CallAtomics(env, "compareExchange", &[t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f2), t.Load(&*env.vs, 6), t.Load(&*env.vs, 7)])
     eq_cas := runtime.SameValue(mut *env.s, cas_str, t.Load(&*env.vs, 6)) else { false }
     ck.That(eq_cas)
-    loaded_after_cas := CallAtomics(env, "load", [t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f2)][..])
+    loaded_after_cas := CallAtomics(env, "load", &[t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f2)])
     eq_loaded := runtime.SameValue(mut *env.s, loaded_after_cas, t.Load(&*env.vs, 7)) else { false }
     ck.That(eq_loaded)
 
     // Missing field, SharedArray.length, and SharedArray OOB reject in Atomics.
     miss_atom := NewAtom(env, "missing", ck)
-    ck.That(ThrewType(env, CallAtomics(env, "load", [t.Load(&*env.vs, 0), word.EncodeStringUnchecked(miss_atom)][..])))
-    ck.That(ThrewType(env, CallAtomics(env, "load", [t.Load(&*env.vs, 1), word.EncodeStringUnchecked(env.names.length)][..])))
-    ck.That(ThrewType(env, CallAtomics(env, "store", [t.Load(&*env.vs, 1), word.BoxInt32(4), word.BoxInt32(1)][..])))
+    ck.That(ThrewType(env, CallAtomics(env, "load", &[t.Load(&*env.vs, 0), word.EncodeStringUnchecked(miss_atom)])))
+    ck.That(ThrewType(env, CallAtomics(env, "load", &[t.Load(&*env.vs, 1), word.EncodeStringUnchecked(env.names.length)])))
+    ck.That(ThrewType(env, CallAtomics(env, "store", &[t.Load(&*env.vs, 1), word.BoxInt32(4), word.BoxInt32(1)])))
 
-    // 6. Reject Function, Proxy, and Array BEFORE mutating field/element.
-    _ = CallAtomics(env, "store", [t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0), word.BoxInt32(321)][..])
+    // 6. A13 rejects Function, Proxy, and Array BEFORE mutating field/element.
+    _ = CallAtomics(env, "store", &[t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0), word.BoxInt32(321)])
     fn_v := FnObj(env, 0, false, realm.IntrinsicId.FunctionProto) else {
         ck.That(false)
         return
@@ -242,7 +242,7 @@ BodySharedStructA13AndAtomics(env: mut runtime.Env, a: &Arena, sys: &System, ck:
     }
     proxy_rec := env.ss.GetShape(proxy_sid)
     var oh := runtime.HeapOf(mut *env.s)
-    proxy_o := closure.NewObjectCell(mut oh, proxy_sid, &proxy_rec, elements.KindNone, closure.NoSlots[..]) else {
+    proxy_o := closure.NewObjectCell(mut oh, proxy_sid, &proxy_rec, elements.KindNone, &closure.NoSlots) else {
         ck.That(false)
         return
     }
@@ -252,8 +252,8 @@ BodySharedStructA13AndAtomics(env: mut runtime.Env, a: &Arena, sys: &System, ck:
     for bad_obj in [fn_v, proxy_v, arr_v] {
         t.Store(mut *env.vs, 6, bad_obj)
         ck.That(ThrewType(env, SharedWriteByKey(env, &t, 0, 6, k_f0, true)))
-        ck.That(ThrewType(env, CallAtomics(env, "store", [t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0), t.Load(&*env.vs, 6)][..])))
-        ck.That(CallAtomics(env, "load", [t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0)][..]) == word.BoxInt32(321))
+        ck.That(ThrewType(env, CallAtomics(env, "store", &[t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0), t.Load(&*env.vs, 6)])))
+        ck.That(CallAtomics(env, "load", &[t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0)]) == word.BoxInt32(321))
     }
 
     // 7. Registered Symbol (SymbolFor) keeps identity; unregistered Symbol with 2-crumb FlatCrumbs (IndexCellSize == 24)
@@ -270,8 +270,8 @@ BodySharedStructA13AndAtomics(env: mut runtime.Env, a: &Arena, sys: &System, ck:
     }
     reg_sym_w := word.EncodeSymbolUnchecked(reg_sym)
     ck.That((env.s.bt.CellLoadGc(env.s.c, reg_sym, cage.CellHeaderBytes) & cage.GcPublic) != 0)
-    ck.That(CallAtomics(env, "store", [t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f4), reg_sym_w][..]) == reg_sym_w)
-    ck.That(CallAtomics(env, "load", [t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f4)][..]) == reg_sym_w)
+    ck.That(CallAtomics(env, "store", &[t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f4), reg_sym_w]) == reg_sym_w)
+    ck.That(CallAtomics(env, "load", &[t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f4)]) == reg_sym_w)
 
     // Build a 70-unit (140-byte) UTF-8 flat string -> CharCodeAt(65) allocates a 2-crumb IndexCellSize == 24 FlatCrumbs cell.
     u8_70 := a.Slice[u8](140) else {
@@ -299,7 +299,7 @@ BodySharedStructA13AndAtomics(env: mut runtime.Env, a: &Arena, sys: &System, ck:
     }
     ck.That(env.s.Cells().Form(crumb_slice) == string.FormSlice)
     t.Store(mut *env.vs, 7, word.EncodeStringUnchecked(crumb_slice))
-    pub_slice := CallAtomics(env, "store", [t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f2), t.Load(&*env.vs, 7)][..])
+    pub_slice := CallAtomics(env, "store", &[t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f2), t.Load(&*env.vs, 7)])
     ck.That(word.IsString(pub_slice))
     ck.That((env.s.bt.CellLoadGc(env.s.c, word.RefIndex(pub_slice), cage.CellHeaderBytes) & cage.GcPublic) != 0)
 
@@ -318,7 +318,7 @@ BodySharedStructA13AndAtomics(env: mut runtime.Env, a: &Arena, sys: &System, ck:
         return
     }
     t.Store(mut *env.vs, 6, word.EncodeSymbolUnchecked(crumb_sym))
-    pub_csym := CallAtomics(env, "store", [t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f4), t.Load(&*env.vs, 6)][..])
+    pub_csym := CallAtomics(env, "store", &[t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f4), t.Load(&*env.vs, 6)])
     ck.That(word.IsSymbol(pub_csym))
     ck.That((env.s.bt.CellLoadGc(env.s.c, word.RefIndex(pub_csym), cage.CellHeaderBytes) & cage.GcPublic) != 0)
 
@@ -340,7 +340,7 @@ BodySharedStructA13AndAtomics(env: mut runtime.Env, a: &Arena, sys: &System, ck:
         ck.That(false)
         return
     }
-    pub_lg_str := CallAtomics(env, "store", [t.Load(&*env.vs, 1), word.BoxInt32(2), t.Load(&*env.vs, 6)][..])
+    pub_lg_str := CallAtomics(env, "store", &[t.Load(&*env.vs, 1), word.BoxInt32(2), t.Load(&*env.vs, 6)])
     ck.That(word.IsString(pub_lg_str))
     ck.That((env.s.bt.CellLoadGc(env.s.c, word.RefIndex(pub_lg_str), cage.CellHeaderBytes) & (cage.GcPublic | cage.GcLarge)) == (cage.GcPublic | cage.GcLarge))
 
@@ -357,7 +357,7 @@ BodySharedStructA13AndAtomics(env: mut runtime.Env, a: &Arena, sys: &System, ck:
     lg_bi := Bi(env, hex_str)
     t.Store(mut *env.vs, 6, lg_bi)
     ck.That((env.s.bt.CellLoadGc(env.s.c, word.RefIndex(lg_bi), cage.CellHeaderBytes) & (cage.GcPublic | cage.GcLarge)) == cage.GcLarge)
-    pub_lg_bi := CallAtomics(env, "store", [t.Load(&*env.vs, 1), word.BoxInt32(3), t.Load(&*env.vs, 6)][..])
+    pub_lg_bi := CallAtomics(env, "store", &[t.Load(&*env.vs, 1), word.BoxInt32(3), t.Load(&*env.vs, 6)])
     ck.That(word.IsBigInt(pub_lg_bi))
     ck.That((env.s.bt.CellLoadGc(env.s.c, word.RefIndex(pub_lg_bi), cage.CellHeaderBytes) & (cage.GcPublic | cage.GcLarge)) == (cage.GcPublic | cage.GcLarge))
 
@@ -370,11 +370,11 @@ BodySharedStructA13AndAtomics(env: mut runtime.Env, a: &Arena, sys: &System, ck:
     ck.That(env.atoms.Find(env.s.Cells(), &miss_probe, miss_info.Key(env.s.secret)).IsNone())
 
     // 9. Atomics.compareExchange: Int32(3) vs Double(3.0), NaN vs NaN, and TermPending -> word.Term.
-    _ = CallAtomics(env, "store", [t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0), word.BoxInt32(3)][..])
-    ck.That(CallAtomics(env, "compareExchange", [t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0), word.Box(3.0), word.CanonicalNaN][..]) == word.BoxInt32(3))
-    ck.That(word.IsCanonicalNaN(CallAtomics(env, "load", [t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0)][..])))
-    ck.That(word.IsCanonicalNaN(CallAtomics(env, "compareExchange", [t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0), word.CanonicalNaN, word.BoxInt32(9)][..])))
-    ck.That(CallAtomics(env, "load", [t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0)][..]) == word.BoxInt32(9))
+    _ = CallAtomics(env, "store", &[t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0), word.BoxInt32(3)])
+    ck.That(CallAtomics(env, "compareExchange", &[t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0), word.Box(3.0), word.CanonicalNaN]) == word.BoxInt32(3))
+    ck.That(word.IsCanonicalNaN(CallAtomics(env, "load", &[t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0)])))
+    ck.That(word.IsCanonicalNaN(CallAtomics(env, "compareExchange", &[t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0), word.CanonicalNaN, word.BoxInt32(9)])))
+    ck.That(CallAtomics(env, "load", &[t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0)]) == word.BoxInt32(9))
 
     // Verify heap walk and string/symbol invariants across the populated heap (including published 2-crumb FlatCrumbs & large cells).
     var sums := verify.ShapeChecksums.New(4096, 32) else {
@@ -400,8 +400,8 @@ BodySharedStructA13AndAtomics(env: mut runtime.Env, a: &Arena, sys: &System, ck:
     }
     t.Store(mut *env.vs, 6, word.EncodeStringUnchecked(term_rope))
     runtime.RaiseTermForTest(&*env)
-    ck.That(CallAtomics(env, "compareExchange", [t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0), word.Box(3.0), word.BoxInt32(1)][..]) == word.Term)
-    ck.That(CallAtomics(env, "compareExchange", [t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f2), t.Load(&*env.vs, 6), word.BoxInt32(1)][..]) == word.Term)
+    ck.That(CallAtomics(env, "compareExchange", &[t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f0), word.Box(3.0), word.BoxInt32(1)]) == word.Term)
+    ck.That(CallAtomics(env, "compareExchange", &[t.Load(&*env.vs, 0), word.EncodeStringUnchecked(f2), t.Load(&*env.vs, 6), word.BoxInt32(1)]) == word.Term)
 }
 
 test "L6-28 A13 + 04 3.2 SharedStruct & SharedArray validation, publication, and Atomics" (sys: &System) {
@@ -541,7 +541,7 @@ BodyA12TearTest(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.Ch
     f0 := NewAtom(env, "w", ck)
     f1 := NewAtom(env, "seq", ck)
     field_atoms: [2]u32 = [f0, f1]
-    ss_sid := env.ss.CreateSharedStructShape(0xBB01, word.Null, field_atoms[..], shape.AttrWritable | shape.AttrEnumerable) else {
+    ss_sid := env.ss.CreateSharedStructShape(0xBB01, word.Null, &field_atoms, shape.AttrWritable | shape.AttrEnumerable) else {
         ck.That(false)
         return
     }
@@ -832,7 +832,7 @@ BodyPc2PublishAllHv1(env: mut runtime.Env, pub_gc: &halo.PublicGC, a: &Arena, sy
     f_val := NewAtom(env, "val", ck)
     f_next := NewAtom(env, "next", ck)
     field_atoms: [2]u32 = [f_val, f_next]
-    ss_sid := env.ss.CreateSharedStructShape(0xCC01, word.Null, field_atoms[..], shape.AttrWritable | shape.AttrEnumerable) else {
+    ss_sid := env.ss.CreateSharedStructShape(0xCC01, word.Null, &field_atoms, shape.AttrWritable | shape.AttrEnumerable) else {
         ck.That(false)
         return
     }
@@ -844,7 +844,7 @@ BodyPc2PublishAllHv1(env: mut runtime.Env, pub_gc: &halo.PublicGC, a: &Arena, sy
     sa_rec := env.ss.GetShape(sa_sid)
 
     temps_init: [20]word.Value = [word.Undefined; 20]
-    t := runtime.ReserveTopWith(env, temps_init[..]) else {
+    t := runtime.ReserveTopWith(env, &temps_init) else {
         ck.That(false)
         return
     }
@@ -900,12 +900,12 @@ BodyPc2PublishAllHv1(env: mut runtime.Env, pub_gc: &halo.PublicGC, a: &Arena, sy
             ck.That(false)
             return
         }
-        stored_r := CallAtomics(env, "store", [t.Load(&*env.vs, base_slot), word.EncodeStringUnchecked(f_val), word.EncodeStringUnchecked(rope)][..])
+        stored_r := CallAtomics(env, "store", &[t.Load(&*env.vs, base_slot), word.EncodeStringUnchecked(f_val), word.EncodeStringUnchecked(rope)])
         ck.That(word.IsString(stored_r))
-        _ = CallAtomics(env, "store", [t.Load(&*env.vs, base_slot), word.EncodeStringUnchecked(f_next), t.Load(&*env.vs, base_slot +% 1)][..])
-        _ = CallAtomics(env, "store", [t.Load(&*env.vs, 18), word.BoxInt32(1199), t.Load(&*env.vs, base_slot)][..])
+        _ = CallAtomics(env, "store", &[t.Load(&*env.vs, base_slot), word.EncodeStringUnchecked(f_next), t.Load(&*env.vs, base_slot +% 1)])
+        _ = CallAtomics(env, "store", &[t.Load(&*env.vs, 18), word.BoxInt32(1199), t.Load(&*env.vs, base_slot)])
         bi := Bi(env, "1000003777")
-        stored_b := CallAtomics(env, "store", [t.Load(&*env.vs, base_slot +% 2), word.BoxInt32(Trunc[i32](round % 8)), bi][..])
+        stored_b := CallAtomics(env, "store", &[t.Load(&*env.vs, base_slot +% 2), word.BoxInt32(Trunc[i32](round % 8)), bi])
         ck.That(word.IsBigInt(stored_b))
 
         // Heap walk check before PublicGC cycle.

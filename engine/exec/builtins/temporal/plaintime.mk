@@ -22,7 +22,7 @@ RequireRootedPlainTime(env: mut runtime.Env, t: &runtime.Temps, slot: u64): ?Tim
 
 FormatPlainTimeWord(env: mut runtime.Env, tr: TimeRecord, precision: FractionalPrecision): word.Value {
     var buf: [24]u8 = [0; 24]
-    n := FormatPlainTimeISO(mut buf[..], tr, precision)
+    n := FormatPlainTimeISO(mut buf, tr, precision)
     return string.NewString(env, buf[0..n])
 }
 

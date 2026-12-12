@@ -475,7 +475,7 @@ SettleResolverInCtx(ctx: mut InsideCtx, res_handle: u64, val_h: u64, is_reject: 
     var args: [1]octavian.Value = [val]
     prev_addr := PushCallbackInsideAddr(ctx)
     defer RelU64(&GCallbackInsideAddr, prev_addr)
-    _ = ctx.w.CallValue(settle_fn, octavian.CapiValueUndefined, args[..]) else err {
+    _ = ctx.w.CallValue(settle_fn, octavian.CapiValueUndefined, &args) else err {
         return EvalErrToStatus(ctx, err)
     }
     return StOk

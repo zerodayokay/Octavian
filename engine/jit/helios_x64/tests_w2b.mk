@@ -48,7 +48,7 @@ test "W2B VerifyAlloc: virtual RematObject vreg passes J26/J29/AllocCheck while 
     try ab.AddRange(v_leaf, helios_ir.PointBefore(i_call), helios_ir.PointBefore(i_ret), slot4)
     try ab.AddRange(v_leaf, helios_ir.PointBefore(i_ret), helios_ir.PointAfter(i_ret), rax)
     try ab.AddMove(helios_ir.PointBefore(i_ret), helios_ir.MachMove(src: slot4, dst: rax, rep: helios_ir.Rep.Tagged))
-    try ab.AddStackMap(i_call, [helios_ir.MachMapSlot(slot: helios_ir.SlotFirstSpill, index: false)][..])
+    try ab.AddStackMap(i_call, &[helios_ir.MachMapSlot(slot: helios_ir.SlotFirstSpill, index: false)])
     al_good := try ab.Finish(a)
     try verify_rel.VerifyAlloc(&f, &al_good, a)
     Assert((try verify_rel.AllocCheck(&f, &al_good, a)).IsNone())
@@ -76,13 +76,13 @@ test "W2B x64 AllocInline: constant-size packed AllocObject skips CxShapeTable a
     var g_dyn := helios_ir.Graph.New(a)
     b0 := try g_dyn.AddBlock()
     o0 := try g_dyn.AddImm(b0, helios_ir.Op.AllocObject, helios_ir.Rep.Index32, 0x101, helios_ir.NoInputs)
-    box0 := try g_dyn.AddImm(b0, helios_ir.Op.BoxIndex, helios_ir.Rep.Tagged, u64(u8(helios_ir.TagKind.Object)), [o0][..])
+    box0 := try g_dyn.AddImm(b0, helios_ir.Op.BoxIndex, helios_ir.Rep.Tagged, u64(u8(helios_ir.TagKind.Object)), &[o0])
     _ = try g_dyn.SetReturn(b0, box0)
 
     var g_const := helios_ir.Graph.New(a)
     c0 := try g_const.AddBlock()
     o1 := try g_const.AddImm(c0, helios_ir.Op.AllocObject, helios_ir.Rep.Index32, (u64(2) << 32) | 0x101, helios_ir.NoInputs)
-    box1 := try g_const.AddImm(c0, helios_ir.Op.BoxIndex, helios_ir.Rep.Tagged, u64(u8(helios_ir.TagKind.Object)), [o1][..])
+    box1 := try g_const.AddImm(c0, helios_ir.Op.BoxIndex, helios_ir.Rep.Tagged, u64(u8(helios_ir.TagKind.Object)), &[o1])
     _ = try g_const.SetReturn(c0, box1)
 
     empty := helios.ReprLedger.Empty()
@@ -126,8 +126,8 @@ test "W2B x64 LoadPropPoly and LoadPropMega: O1/O2 codegen, branchless cmove, 2-
     cb.SetRegisters(3, 3)
     k_x := try cb.consts.AddAtom(atom_x, "x")
     sl_get := try cb.AllocSlot(sem.SlotKind.Prop)
-    get_idx := try cb.Emit(ops.Op.GetNamed, [lumen.OpReg(2), lumen.OpReg(0), lumen.OpConst(k_x), lumen.OpSlot(sl_get)][..])
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(2)][..])
+    get_idx := try cb.Emit(ops.Op.GetNamed, &[lumen.OpReg(2), lumen.OpReg(0), lumen.OpConst(k_x), lumen.OpSlot(sl_get)])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(2)])
     rec := try cb.Build()
     pc_get := try O12bInstrPc(&rec, get_idx)
 
@@ -148,7 +148,7 @@ test "W2B x64 LoadPropPoly and LoadPropMega: O1/O2 codegen, branchless cmove, 2-
 
     var profs := [helios.BuildEmptyProfile()]
     profs[0].types = sem.FbInt32
-    input := helios.CompileInput(rec: &rec, profiles: profs[..])
+    input := helios.CompileInput(rec: &rec, profiles: &profs)
     cells := helios.LiveValidityCells(realm_cells: none, cluster_cells: none)
     callees := O12bCallees.Empty()
     pea := helios.ShapePeaLayout(shapes: &ss)
@@ -160,7 +160,7 @@ test "W2B x64 LoadPropPoly and LoadPropMega: O1/O2 codegen, branchless cmove, 2-
     for mode in [helios.PipelineMode.O1, helios.PipelineMode.O2] {
         art_poly := try CompileInlineBytecodePipelineWithShapes(
             a, &input, helios.LowClusterLive.New(src_poly), &callees, cells, pea, some(&ss),
-            0, 0, O12bOpts(mode, cpu.FeatureSet.Baseline, 1, false), PipeNoGlobalSets[..],
+            0, 0, O12bOpts(mode, cpu.FeatureSet.Baseline, 1, false), &PipeNoGlobalSets,
         )
         Assert(art_poly.code_len > 0 && art_poly.exit_count >= 1)
         Assert(O12bHasMnemonic(sys, art_poly.Text(), "cmp"))
@@ -180,14 +180,14 @@ test "W2B x64 LoadPropPoly and LoadPropMega: O1/O2 codegen, branchless cmove, 2-
     src_mega.ray_ic = some(&ric)
     art_mega_a := try CompileInlineBytecodePipelineWithShapes(
         a, &input, helios.LowClusterLive.New(src_mega), &callees, cells, pea, some(&ss),
-        0, 0, O12bOpts(helios.PipelineMode.O2, cpu.FeatureSet.Baseline, 2, false), PipeNoGlobalSets[..],
+        0, 0, O12bOpts(helios.PipelineMode.O2, cpu.FeatureSet.Baseline, 2, false), &PipeNoGlobalSets,
     )
     Assert(art_mega_a.code_len > 0 && art_mega_a.exit_count >= 1)
     Assert(O12bHasMnemonic(sys, art_mega_a.Text(), "imul"))
 
     art_mega_b := try CompileInlineBytecodePipelineWithShapes(
         a, &input, helios.LowClusterLive.New(src_mega), &callees, cells, pea, some(&ss),
-        0, 0, O12bOpts(helios.PipelineMode.O2, cpu.FeatureSet.Baseline, 3, true), PipeNoGlobalSets[..],
+        0, 0, O12bOpts(helios.PipelineMode.O2, cpu.FeatureSet.Baseline, 3, true), &PipeNoGlobalSets,
     )
     Assert(art_mega_b.code_len > 0)
     Assert(O12bHasMnemonic(sys, art_mega_b.Text(), "imul"))

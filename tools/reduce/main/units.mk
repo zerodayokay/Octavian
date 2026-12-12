@@ -83,7 +83,7 @@ IsBlock(text: []u8, toks: []Tok, k: int): bool {
     if Is(text, toks, p, ";") || Is(text, toks, p, "{") || Is(text, toks, p, "}") || Is(text, toks, p, ")") || Is(text, toks, p, "=>") {
         return true
     }
-    if IsOneOf(text, toks, p, ["else", "do", "try", "finally"][..]) {
+    if IsOneOf(text, toks, p, &["else", "do", "try", "finally"]) {
         return true
     }
     if !Is(text, toks, p, ":") {
@@ -134,17 +134,17 @@ Units(a: &Arena, text: []u8, toks: []Tok, body: Span): OutOfMemory![]Span from a
 // do's while continues it.
 StatementEnd(text: []u8, toks: []Tok, from: int, hi: int): int {
     var lead := from
-    for lead + 1 < hi && toks[lead].kind == TokKind.Name && Is(text, toks, lead + 1, ":") && !IsOneOf(text, toks, lead, ["case", "default"][..]) {
+    for lead + 1 < hi && toks[lead].kind == TokKind.Name && Is(text, toks, lead + 1, ":") && !IsOneOf(text, toks, lead, &["case", "default"]) {
         lead += 2
     }
-    block := IsOneOf(text, toks, lead, BlockStatements[..]) || Is(text, toks, lead, "{")
+    block := IsOneOf(text, toks, lead, &BlockStatements) || Is(text, toks, lead, "{")
     is_do := Is(text, toks, lead, "do")
     var i := from
     for i < hi {
         t := toks[i]
         if t.pair > i && (t.ch == 0x28 || t.ch == 0x5B || t.ch == 0x7B) {
             i = t.pair + 1
-            if t.ch == 0x7B && block && !(IsOneOf(text, toks, i, ["else", "catch", "finally"][..]) || (is_do && Is(text, toks, i, "while"))) {
+            if t.ch == 0x7B && block && !(IsOneOf(text, toks, i, &["else", "catch", "finally"]) || (is_do && Is(text, toks, i, "while"))) {
                 return if i > hi { hi } else { i }
             }
             continue
@@ -222,7 +222,7 @@ OperandEdits(text: []u8, toks: []Tok, span: Span, out: mut List[Edit]): OutOfMem
             k = t.pair + 1
             continue
         }
-        if k > span.lo && k + 1 < span.hi && IsOneOf(text, toks, k, BinaryOps[..]) && EndsOperand(text, toks, k - 1) {
+        if k > span.lo && k + 1 < span.hi && IsOneOf(text, toks, k, &BinaryOps) && EndsOperand(text, toks, k - 1) {
             try out.Push(Cut(toks[k - 1].end, toks[span.hi - 1].end))
             try out.Push(Cut(toks[span.lo].start, toks[k + 1].start))
         }
@@ -235,7 +235,7 @@ OperandEdits(text: []u8, toks: []Tok, span: Span, out: mut List[Edit]): OutOfMem
 EndsOperand(text: []u8, toks: []Tok, k: int): bool {
     t := toks[k]
     if t.kind != TokKind.Punct {
-        return !IsOneOf(text, toks, k, ["return", "typeof", "void", "delete", "new", "in", "instanceof", "case"][..])
+        return !IsOneOf(text, toks, k, &["return", "typeof", "void", "delete", "new", "in", "instanceof", "case"])
     }
     return t.ch == 0x29 || t.ch == 0x5D || t.ch == 0x7D
 }
@@ -260,7 +260,7 @@ Unwraps(text: []u8, toks: []Tok, out: mut List[Edit]): OutOfMemory!void {
 Grouping(text: []u8, toks: []Tok, k: int): bool {
     p := toks[k - 1]
     if p.kind == TokKind.Name {
-        return IsOneOf(text, toks, k - 1, ["return", "typeof", "void", "delete", "in", "instanceof", "case", "throw"][..])
+        return IsOneOf(text, toks, k - 1, &["return", "typeof", "void", "delete", "in", "instanceof", "case", "throw"])
     }
     return !(p.kind == TokKind.Punct && (p.ch == 0x29 || p.ch == 0x5D))
 }
@@ -313,13 +313,13 @@ Literals(text: []u8, toks: []Tok, out: mut List[Edit]): OutOfMemory!void {
 // Callee reports whether the name at k starts an expression: not after a
 // `.`, not a keyword, not the name a declaration declares.
 Callee(text: []u8, toks: []Tok, k: int): bool {
-    if IsOneOf(text, toks, k, Keywords[..]) {
+    if IsOneOf(text, toks, k, &Keywords) {
         return false
     }
     if k == 0 {
         return true
     }
-    return !(Is(text, toks, k - 1, ".") || IsOneOf(text, toks, k - 1, ["var", "let", "const", "function", "catch"][..]))
+    return !(Is(text, toks, k - 1, ".") || IsOneOf(text, toks, k - 1, &["var", "let", "const", "function", "catch"]))
 }
 
 // Reference reports whether the name at k is a value a literal may

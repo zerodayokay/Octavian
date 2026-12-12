@@ -13,6 +13,7 @@
 import helios
 import helios_ir
 import layout
+import masm_x64
 import oct_exec.ic
 import oct_front.lumen
 import oct_front.spectrum.ops
@@ -49,23 +50,23 @@ W4aEmitPropLoop(b: mut lumen.CodeBuilder, atom_x: u32): layout.CompileError!(idx
     sl_loop := b.AllocSlot(sem.SlotKind.Loop) else { fail layout.CompileError.Internal() }
     l_hdr := b.NewLabel() else { fail layout.CompileError.Internal() }
     l_exit := b.NewLabel() else { fail layout.CompileError.Internal() }
-    _ = b.Emit(ops.Op.LdInt, [lumen.OpReg(2), lumen.OpImm(0)][..]) else { fail layout.CompileError.Internal() }
-    _ = b.Emit(ops.Op.LdInt, [lumen.OpReg(3), lumen.OpImm(0)][..]) else { fail layout.CompileError.Internal() }
+    _ = b.Emit(ops.Op.LdInt, &[lumen.OpReg(2), lumen.OpImm(0)]) else { fail layout.CompileError.Internal() }
+    _ = b.Emit(ops.Op.LdInt, &[lumen.OpReg(3), lumen.OpImm(0)]) else { fail layout.CompileError.Internal() }
     b.BindLabel(l_hdr) else { fail layout.CompileError.Internal() }
-    _ = b.Emit(ops.Op.LdInt, [lumen.OpReg(4), lumen.OpImm(1000000)][..]) else { fail layout.CompileError.Internal() }
-    _ = b.Emit(ops.Op.Lt, [lumen.OpReg(4), lumen.OpReg(3), lumen.OpReg(4), lumen.OpSlot(sl_lt)][..]) else { fail layout.CompileError.Internal() }
+    _ = b.Emit(ops.Op.LdInt, &[lumen.OpReg(4), lumen.OpImm(1000000)]) else { fail layout.CompileError.Internal() }
+    _ = b.Emit(ops.Op.Lt, &[lumen.OpReg(4), lumen.OpReg(3), lumen.OpReg(4), lumen.OpSlot(sl_lt)]) else { fail layout.CompileError.Internal() }
     _ = b.EmitCondJump(ops.Op.JmpFalse, 4, l_exit) else { fail layout.CompileError.Internal() }
-    _ = b.Emit(ops.Op.LdInt, [lumen.OpReg(6), lumen.OpImm(3)][..]) else { fail layout.CompileError.Internal() }
-    _ = b.Emit(ops.Op.BitAnd, [lumen.OpReg(6), lumen.OpReg(3), lumen.OpReg(6), lumen.OpSlot(sl_and)][..]) else { fail layout.CompileError.Internal() }
-    idx_gk := b.Emit(ops.Op.GetKeyed, [lumen.OpReg(5), lumen.OpReg(1), lumen.OpReg(6), lumen.OpSlot(sl_gk)][..]) else { fail layout.CompileError.Internal() }
-    idx_gn := b.Emit(ops.Op.GetNamed, [lumen.OpReg(5), lumen.OpReg(5), lumen.OpConst(k_x), lumen.OpSlot(sl_gn)][..]) else { fail layout.CompileError.Internal() }
-    _ = b.Emit(ops.Op.Add, [lumen.OpReg(4), lumen.OpReg(2), lumen.OpReg(5), lumen.OpSlot(sl_add)][..]) else { fail layout.CompileError.Internal() }
-    _ = b.Emit(ops.Op.LdInt, [lumen.OpReg(5), lumen.OpImm(0)][..]) else { fail layout.CompileError.Internal() }
-    _ = b.Emit(ops.Op.BitOr, [lumen.OpReg(2), lumen.OpReg(4), lumen.OpReg(5), lumen.OpSlot(sl_or)][..]) else { fail layout.CompileError.Internal() }
-    _ = b.Emit(ops.Op.Inc, [lumen.OpReg(3), lumen.OpReg(3), lumen.OpSlot(sl_inc)][..]) else { fail layout.CompileError.Internal() }
+    _ = b.Emit(ops.Op.LdInt, &[lumen.OpReg(6), lumen.OpImm(3)]) else { fail layout.CompileError.Internal() }
+    _ = b.Emit(ops.Op.BitAnd, &[lumen.OpReg(6), lumen.OpReg(3), lumen.OpReg(6), lumen.OpSlot(sl_and)]) else { fail layout.CompileError.Internal() }
+    idx_gk := b.Emit(ops.Op.GetKeyed, &[lumen.OpReg(5), lumen.OpReg(1), lumen.OpReg(6), lumen.OpSlot(sl_gk)]) else { fail layout.CompileError.Internal() }
+    idx_gn := b.Emit(ops.Op.GetNamed, &[lumen.OpReg(5), lumen.OpReg(5), lumen.OpConst(k_x), lumen.OpSlot(sl_gn)]) else { fail layout.CompileError.Internal() }
+    _ = b.Emit(ops.Op.Add, &[lumen.OpReg(4), lumen.OpReg(2), lumen.OpReg(5), lumen.OpSlot(sl_add)]) else { fail layout.CompileError.Internal() }
+    _ = b.Emit(ops.Op.LdInt, &[lumen.OpReg(5), lumen.OpImm(0)]) else { fail layout.CompileError.Internal() }
+    _ = b.Emit(ops.Op.BitOr, &[lumen.OpReg(2), lumen.OpReg(4), lumen.OpReg(5), lumen.OpSlot(sl_or)]) else { fail layout.CompileError.Internal() }
+    _ = b.Emit(ops.Op.Inc, &[lumen.OpReg(3), lumen.OpReg(3), lumen.OpSlot(sl_inc)]) else { fail layout.CompileError.Internal() }
     _ = b.EmitLoop(l_hdr, sl_loop) else { fail layout.CompileError.Internal() }
     b.BindLabel(l_exit) else { fail layout.CompileError.Internal() }
-    _ = b.Emit(ops.Op.Return, [lumen.OpReg(2)][..]) else { fail layout.CompileError.Internal() }
+    _ = b.Emit(ops.Op.Return, &[lumen.OpReg(2)]) else { fail layout.CompileError.Internal() }
     return (idx_gk: idx_gk, idx_gn: idx_gn)
 }
 
@@ -130,7 +131,7 @@ test "W4A Target 1: lazy BoxIndex sinking, dead IselConst, UnboxInt32/Word64ToIn
     }
     profs[2].types = sem.FbAny
     profs[3].types = sem.FbAny
-    in_p := helios.CompileInput(rec: &rec_p, profiles: profs[..])
+    in_p := helios.CompileInput(rec: &rec_p, profiles: &profs)
     cells := helios.LiveValidityCells(realm_cells: none, cluster_cells: none)
     callees := O12bCallees.Empty()
     pea := helios.ShapePeaLayout(shapes: &ss)
@@ -139,7 +140,7 @@ test "W4A Target 1: lazy BoxIndex sinking, dead IselConst, UnboxInt32/Word64ToIn
     src_p.ray_ic = some(&ric)
     art := try CompileInlineBytecodePipelineWithShapes(
         a, &in_p, helios.LowClusterLive.New(src_p), &callees, cells, pea, some(&ss),
-        0, 0, O12bOpts(helios.PipelineMode.O2, cpu.FeatureSet.Baseline, 2, false), PipeNoGlobalSets[..],
+        0, 0, O12bOpts(helios.PipelineMode.O2, cpu.FeatureSet.Baseline, 2, false), &PipeNoGlobalSets,
     )
     try PipeVerifyArtifact(sys, a, &art, false)
     listing := IselTDisasm(sys, art.Text())
@@ -189,13 +190,13 @@ test "W4A Target 1: lazy BoxIndex sinking, dead IselConst, UnboxInt32/Word64ToIn
     sb0 := try g_safe.AddBlock()
     sp0 := try g_safe.AddImm(sb0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
     sp_argc := try g_safe.AddImm(sb0, helios_ir.Op.Param, helios_ir.Rep.Word64, helios_ir.ParamArgc, helios_ir.NoInputs)
-    su := try g_safe.Add(sb0, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [sp0][..])
-    sbox := try g_safe.AddImm(sb0, helios_ir.Op.BoxIndex, helios_ir.Rep.Tagged, u64(u8(helios_ir.TagKind.Object)), [su][..])
-    sfs := try g_safe.InternFrameState(0, 8, helios_ir.NoFrameState, helios_ir.NoReg, [sp0, sp_argc, sp0, sp0, sbox][..])
+    su := try g_safe.Add(sb0, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, &[sp0])
+    sbox := try g_safe.AddImm(sb0, helios_ir.Op.BoxIndex, helios_ir.Rep.Tagged, u64(u8(helios_ir.TagKind.Object)), &[su])
+    sfs := try g_safe.InternFrameState(0, 8, helios_ir.NoFrameState, helios_ir.NoReg, &[sp0, sp_argc, sp0, sp0, sbox])
     spoll := try g_safe.Add(sb0, helios_ir.Op.Poll, helios_ir.Rep.None, helios_ir.NoInputs)
     try g_safe.SetFrameState(spoll, sfs)
-    s_ex := try g_safe.AddExtra([u32(101)][..])
-    schk := try g_safe.AddImm(sb0, helios_ir.Op.CheckShape, helios_ir.Rep.None, s_ex, [su][..])
+    s_ex := try g_safe.AddExtra(&[u32(101)])
+    schk := try g_safe.AddImm(sb0, helios_ir.Op.CheckShape, helios_ir.Rep.None, s_ex, &[su])
     try g_safe.SetCheckKind(schk, helios_ir.CheckKind.Shape)
     try g_safe.SetFrameState(schk, sfs)
     _ = try g_safe.SetReturn(sb0, sp0)
@@ -267,7 +268,7 @@ test "W4A Target 2: LoadPropMega const_realm_id prologue guard, ElemBase preserv
     }
     profs[2].types = sem.FbAny
     profs[3].types = sem.FbAny
-    in_m := helios.CompileInput(rec: &rec_m, profiles: profs[..])
+    in_m := helios.CompileInput(rec: &rec_m, profiles: &profs)
     cells := helios.LiveValidityCells(realm_cells: none, cluster_cells: none)
     callees := O12bCallees.Empty()
     pea := helios.ShapePeaLayout(shapes: &ss)
@@ -280,7 +281,7 @@ test "W4A Target 2: LoadPropMega const_realm_id prologue guard, ElemBase preserv
     // hot 4x-unrolled `LoadPropMega` uses imm32 `0x7` compares AND preserves `r11` `ElemBase` across all 4 copies!
     art_const := try CompileInlineBytecodePipelineWithRealm(
         a, &in_m, helios.LowClusterLive.New(src_m), &callees, cells, pea, some(&ss),
-        0, 0, O12bOpts(helios.PipelineMode.O2, cpu.FeatureSet.Baseline, 5, false), PipeNoGlobalSets[..], 7,
+        0, 0, O12bOpts(helios.PipelineMode.O2, cpu.FeatureSet.Baseline, 5, false), &PipeNoGlobalSets, 7,
     )
     try PipeVerifyArtifact(sys, a, &art_const, false)
     list_c := IselTDisasm(sys, art_const.Text())
@@ -305,7 +306,7 @@ test "W4A Target 2: LoadPropMega const_realm_id prologue guard, ElemBase preserv
     // 2b. Compile with `const_realm_id = 0` (generic multi-realm): Way 0 realm mismatch reloads `shape_id` and probes Way 1!
     art_gen := try CompileInlineBytecodePipelineWithRealm(
         a, &in_m, helios.LowClusterLive.New(src_m), &callees, cells, pea, some(&ss),
-        0, 0, O12bOpts(helios.PipelineMode.O2, cpu.FeatureSet.Baseline, 6, false), PipeNoGlobalSets[..], 0,
+        0, 0, O12bOpts(helios.PipelineMode.O2, cpu.FeatureSet.Baseline, 6, false), &PipeNoGlobalSets, 0,
     )
     try PipeVerifyArtifact(sys, a, &art_gen, false)
     list_g := IselTDisasm(sys, art_gen.Text())
@@ -322,10 +323,10 @@ test "W4A Target 2: LoadPropMega const_realm_id prologue guard, ElemBase preserv
     bb0 := try g_bad.AddBlock()
     bp0 := try g_bad.AddImm(bb0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
     bp_argc := try g_bad.AddImm(bb0, helios_ir.Op.Param, helios_ir.Rep.Word64, helios_ir.ParamArgc, helios_ir.NoInputs)
-    bfs := try g_bad.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, [bp0, bp_argc, bp0, bp0][..])
-    bobj := try g_bad.Add(bb0, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [bp0][..])
-    bad_ex := try g_bad.AddExtra([u32(101), u32(0x8000_0000), u32(102), u32(24)][..])
-    bld := try g_bad.AddImm(bb0, helios_ir.Op.LoadPropPoly, helios_ir.Rep.Tagged, bad_ex, [bobj][..])
+    bfs := try g_bad.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, &[bp0, bp_argc, bp0, bp0])
+    bobj := try g_bad.Add(bb0, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, &[bp0])
+    bad_ex := try g_bad.AddExtra(&[u32(101), u32(0x8000_0000), u32(102), u32(24)])
+    bld := try g_bad.AddImm(bb0, helios_ir.Op.LoadPropPoly, helios_ir.Rep.Tagged, bad_ex, &[bobj])
     try g_bad.SetCheckKind(bld, helios_ir.CheckKind.Shape)
     try g_bad.SetFrameState(bld, bfs)
     try g_bad.SetLocs(bld, helios_ir.LocSet.Unknown().WithoutGlobals())
@@ -342,9 +343,9 @@ test "W4A Target 2: LoadPropMega const_realm_id prologue guard, ElemBase preserv
     cb0 := try g_c0.AddBlock()
     cp0 := try g_c0.AddImm(cb0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
     cp_argc := try g_c0.AddImm(cb0, helios_ir.Op.Param, helios_ir.Rep.Word64, helios_ir.ParamArgc, helios_ir.NoInputs)
-    cfs := try g_c0.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, [cp0, cp_argc, cp0, cp0][..])
+    cfs := try g_c0.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, &[cp0, cp_argc, cp0, cp0])
     c_zero := try g_c0.AddImm(cb0, helios_ir.Op.ConstIndex32, helios_ir.Rep.Index32, 0, helios_ir.NoInputs)
-    cld := try g_c0.AddImm(cb0, helios_ir.Op.LoadPropMega, helios_ir.Rep.Tagged, 0x1234, [c_zero][..])
+    cld := try g_c0.AddImm(cb0, helios_ir.Op.LoadPropMega, helios_ir.Rep.Tagged, 0x1234, &[c_zero])
     try g_c0.SetCheckKind(cld, helios_ir.CheckKind.IcMiss)
     try g_c0.SetFrameState(cld, cfs)
     try g_c0.SetLocs(cld, helios_ir.LocSet.Unknown().WithoutGlobals())
@@ -366,10 +367,10 @@ test "W4A Target 3: StringConcat out-of-line slow paths, single-branch header ch
         p_argc := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Word64, helios_ir.ParamArgc, helios_ir.NoInputs)
         p0 := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
         p1 := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0 + 1, helios_ir.NoInputs)
-        s0 := try g.Add(b0, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [p0][..])
-        s1 := try g.Add(b0, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [p1][..])
-        fs0 := try g.InternFrameState(0, 4, helios_ir.NoFrameState, helios_ir.NoReg, [p0, p_argc, p0, p0, p1][..])
-        cat := try g.AddImm(b0, helios_ir.Op.CallRuntime, helios_ir.Rep.Tagged, rt_concat, [s0, s1][..])
+        s0 := try g.Add(b0, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, &[p0])
+        s1 := try g.Add(b0, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, &[p1])
+        fs0 := try g.InternFrameState(0, 4, helios_ir.NoFrameState, helios_ir.NoReg, &[p0, p_argc, p0, p0, p1])
+        cat := try g.AddImm(b0, helios_ir.Op.CallRuntime, helios_ir.Rep.Tagged, rt_concat, &[s0, s1])
         try g.SetFlags(cat, helios_ir.CallMayCollect | helios_ir.CallMayThrow)
         try g.SetLocs(cat, helios_ir.LocSet.Empty())
         try g.SetFrameState(cat, fs0)
@@ -426,12 +427,12 @@ test "W4A Target 3: StringConcat out-of-line slow paths, single-branch header ch
     bp_argc := try g_b1.AddImm(bb0, helios_ir.Op.Param, helios_ir.Rep.Word64, helios_ir.ParamArgc, helios_ir.NoInputs)
     bp0 := try g_b1.AddImm(bb0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
     bp1 := try g_b1.AddImm(bb0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0 + 1, helios_ir.NoInputs)
-    b_obj := try g_b1.Add(bb0, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [bp0][..])
-    b_lf := try g_b1.AddImm(bb0, helios_ir.Op.LoadField, helios_ir.Rep.Tagged, 16, [b_obj][..])
+    b_obj := try g_b1.Add(bb0, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, &[bp0])
+    b_lf := try g_b1.AddImm(bb0, helios_ir.Op.LoadField, helios_ir.Rep.Tagged, 16, &[b_obj])
     try g_b1.SetLocs(b_lf, helios_ir.LocSet(bits: 1))
-    b_s1 := try g_b1.Add(bb0, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [bp1][..])
-    b_fs := try g_b1.InternFrameState(0, 4, helios_ir.NoFrameState, helios_ir.NoReg, [bp0, bp_argc, bp0, bp0, bp1][..])
-    b_cat := try g_b1.AddImm(bb0, helios_ir.Op.CallRuntime, helios_ir.Rep.Tagged, rt_concat, [b_lf, b_s1][..])
+    b_s1 := try g_b1.Add(bb0, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, &[bp1])
+    b_fs := try g_b1.InternFrameState(0, 4, helios_ir.NoFrameState, helios_ir.NoReg, &[bp0, bp_argc, bp0, bp0, bp1])
+    b_cat := try g_b1.AddImm(bb0, helios_ir.Op.CallRuntime, helios_ir.Rep.Tagged, rt_concat, &[b_lf, b_s1])
     try g_b1.SetFlags(b_cat, helios_ir.CallMayCollect | helios_ir.CallMayThrow)
     try g_b1.SetLocs(b_cat, helios_ir.LocSet.Empty())
     try g_b1.SetFrameState(b_cat, b_fs)
@@ -460,23 +461,23 @@ test "W4A Target 4: CheckedTarget in-place peephole with cold inverse fixup and 
     cp_argc := try g_chk.AddImm(cb0, helios_ir.Op.Param, helios_ir.Rep.Word64, helios_ir.ParamArgc, helios_ir.NoInputs)
     cp0 := try g_chk.AddImm(cb0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
     cp1 := try g_chk.AddImm(cb0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0 + 1, helios_ir.NoInputs)
-    cu0 := try g_chk.Add(cb0, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, [cp0][..])
-    cu1 := try g_chk.Add(cb0, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, [cp1][..])
+    cu0 := try g_chk.Add(cb0, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, &[cp0])
+    cu1 := try g_chk.Add(cb0, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, &[cp1])
     ck1 := try g_chk.AddImm(cb0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 1, helios_ir.NoInputs)
-    cfs1 := try g_chk.InternFrameState(0, 6, helios_ir.NoFrameState, helios_ir.NoReg, [cp0, cp_argc, cp0, cp0, cu0, cu1][..])
-    cadd := try g_chk.Add(cb0, helios_ir.Op.Int32AddChecked, helios_ir.Rep.Int32, [cu0, ck1][..])
+    cfs1 := try g_chk.InternFrameState(0, 6, helios_ir.NoFrameState, helios_ir.NoReg, &[cp0, cp_argc, cp0, cp0, cu0, cu1])
+    cadd := try g_chk.Add(cb0, helios_ir.Op.Int32AddChecked, helios_ir.Rep.Int32, &[cu0, ck1])
     try g_chk.SetCheckKind(cadd, helios_ir.CheckKind.NoOverflow)
     try g_chk.SetFrameState(cadd, cfs1)
-    cfs2 := try g_chk.InternFrameState(0, 8, helios_ir.NoFrameState, helios_ir.NoReg, [cp0, cp_argc, cp0, cp0, cadd, cu1][..])
-    csub := try g_chk.Add(cb0, helios_ir.Op.Int32SubChecked, helios_ir.Rep.Int32, [cadd, cu1][..])
+    cfs2 := try g_chk.InternFrameState(0, 8, helios_ir.NoFrameState, helios_ir.NoReg, &[cp0, cp_argc, cp0, cp0, cadd, cu1])
+    csub := try g_chk.Add(cb0, helios_ir.Op.Int32SubChecked, helios_ir.Rep.Int32, &[cadd, cu1])
     try g_chk.SetCheckKind(csub, helios_ir.CheckKind.NoOverflow)
     try g_chk.SetFrameState(csub, cfs2)
-    cfs3 := try g_chk.InternFrameState(0, 10, helios_ir.NoFrameState, helios_ir.NoReg, [cp0, cp_argc, cp0, cp0, csub, cu1][..])
-    cneg := try g_chk.Add(cb0, helios_ir.Op.Int32NegChecked, helios_ir.Rep.Int32, [csub][..])
+    cfs3 := try g_chk.InternFrameState(0, 10, helios_ir.NoFrameState, helios_ir.NoReg, &[cp0, cp_argc, cp0, cp0, csub, cu1])
+    cneg := try g_chk.Add(cb0, helios_ir.Op.Int32NegChecked, helios_ir.Rep.Int32, &[csub])
     try g_chk.SetCheckKind(cneg, helios_ir.CheckKind.NoOverflow)
     try g_chk.SetFrameState(cneg, cfs3)
-    cfinal := try g_chk.Add(cb0, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, [cneg, cu1][..])
-    cbox := try g_chk.Add(cb0, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [cfinal][..])
+    cfinal := try g_chk.Add(cb0, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, &[cneg, cu1])
+    cbox := try g_chk.Add(cb0, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[cfinal])
     _ = try g_chk.SetReturn(cb0, cbox)
     empty := helios.ReprLedger.Empty()
     art_chk := try CompileGraphPipeline(a, mut g_chk, &empty, O12bOpts(helios.PipelineMode.O1, cpu.FeatureSet.Baseline, 53, false).base)
@@ -523,24 +524,24 @@ test "W4A Target 4: CheckedTarget in-place peephole with cold inverse fixup and 
     ai_loop := try b_ai.AllocSlot(sem.SlotKind.Loop)
     ai_hdr := try b_ai.NewLabel()
     ai_exit := try b_ai.NewLabel()
-    _ = try b_ai.Emit(ops.Op.LdInt, [lumen.OpReg(2), lumen.OpImm(0)][..])
-    _ = try b_ai.Emit(ops.Op.LdInt, [lumen.OpReg(3), lumen.OpImm(0)][..])
+    _ = try b_ai.Emit(ops.Op.LdInt, &[lumen.OpReg(2), lumen.OpImm(0)])
+    _ = try b_ai.Emit(ops.Op.LdInt, &[lumen.OpReg(3), lumen.OpImm(0)])
     try b_ai.BindLabel(ai_hdr)
-    _ = try b_ai.Emit(ops.Op.LdInt, [lumen.OpReg(4), lumen.OpImm(1000)][..])
-    _ = try b_ai.Emit(ops.Op.Lt, [lumen.OpReg(4), lumen.OpReg(3), lumen.OpReg(4), lumen.OpSlot(ai_lt)][..])
+    _ = try b_ai.Emit(ops.Op.LdInt, &[lumen.OpReg(4), lumen.OpImm(1000)])
+    _ = try b_ai.Emit(ops.Op.Lt, &[lumen.OpReg(4), lumen.OpReg(3), lumen.OpReg(4), lumen.OpSlot(ai_lt)])
     _ = try b_ai.EmitCondJump(ops.Op.JmpFalse, 4, ai_exit)
-    i_gk1 := try b_ai.Emit(ops.Op.GetKeyed, [lumen.OpReg(5), lumen.OpReg(1), lumen.OpReg(3), lumen.OpSlot(ai_gk1)][..])
-    _ = try b_ai.Emit(ops.Op.LdInt, [lumen.OpReg(6), lumen.OpImm(1)][..])
-    _ = try b_ai.Emit(ops.Op.Add, [lumen.OpReg(5), lumen.OpReg(5), lumen.OpReg(6), lumen.OpSlot(ai_add1)][..])
-    i_sk := try b_ai.Emit(ops.Op.SetKeyed, [lumen.OpReg(1), lumen.OpReg(3), lumen.OpReg(5), lumen.OpSlot(ai_sk)][..])
-    i_gk2 := try b_ai.Emit(ops.Op.GetKeyed, [lumen.OpReg(5), lumen.OpReg(1), lumen.OpReg(3), lumen.OpSlot(ai_gk2)][..])
-    _ = try b_ai.Emit(ops.Op.Add, [lumen.OpReg(4), lumen.OpReg(2), lumen.OpReg(5), lumen.OpSlot(ai_add2)][..])
-    _ = try b_ai.Emit(ops.Op.LdInt, [lumen.OpReg(5), lumen.OpImm(0)][..])
-    _ = try b_ai.Emit(ops.Op.BitOr, [lumen.OpReg(2), lumen.OpReg(4), lumen.OpReg(5), lumen.OpSlot(ai_or)][..])
-    _ = try b_ai.Emit(ops.Op.Inc, [lumen.OpReg(3), lumen.OpReg(3), lumen.OpSlot(ai_inc)][..])
+    i_gk1 := try b_ai.Emit(ops.Op.GetKeyed, &[lumen.OpReg(5), lumen.OpReg(1), lumen.OpReg(3), lumen.OpSlot(ai_gk1)])
+    _ = try b_ai.Emit(ops.Op.LdInt, &[lumen.OpReg(6), lumen.OpImm(1)])
+    _ = try b_ai.Emit(ops.Op.Add, &[lumen.OpReg(5), lumen.OpReg(5), lumen.OpReg(6), lumen.OpSlot(ai_add1)])
+    i_sk := try b_ai.Emit(ops.Op.SetKeyed, &[lumen.OpReg(1), lumen.OpReg(3), lumen.OpReg(5), lumen.OpSlot(ai_sk)])
+    i_gk2 := try b_ai.Emit(ops.Op.GetKeyed, &[lumen.OpReg(5), lumen.OpReg(1), lumen.OpReg(3), lumen.OpSlot(ai_gk2)])
+    _ = try b_ai.Emit(ops.Op.Add, &[lumen.OpReg(4), lumen.OpReg(2), lumen.OpReg(5), lumen.OpSlot(ai_add2)])
+    _ = try b_ai.Emit(ops.Op.LdInt, &[lumen.OpReg(5), lumen.OpImm(0)])
+    _ = try b_ai.Emit(ops.Op.BitOr, &[lumen.OpReg(2), lumen.OpReg(4), lumen.OpReg(5), lumen.OpSlot(ai_or)])
+    _ = try b_ai.Emit(ops.Op.Inc, &[lumen.OpReg(3), lumen.OpReg(3), lumen.OpSlot(ai_inc)])
     _ = try b_ai.EmitLoop(ai_hdr, ai_loop)
     try b_ai.BindLabel(ai_exit)
-    _ = try b_ai.Emit(ops.Op.Return, [lumen.OpReg(2)][..])
+    _ = try b_ai.Emit(ops.Op.Return, &[lumen.OpReg(2)])
     rec_ai := try b_ai.Build()
 
     var ric_ai := ic.RayIcCache.New(a)
@@ -561,7 +562,7 @@ test "W4A Target 4: CheckedTarget in-place peephole with cold inverse fixup and 
     profs_ai[1].types = sem.FbAny
     profs_ai[3].types = sem.FbAny
     profs_ai[4].types = sem.FbAny
-    in_ai := helios.CompileInput(rec: &rec_ai, profiles: profs_ai[..])
+    in_ai := helios.CompileInput(rec: &rec_ai, profiles: &profs_ai)
     cells := helios.LiveValidityCells(realm_cells: none, cluster_cells: none)
     callees := O12bCallees.Empty()
     pea := helios.ShapePeaLayout(shapes: &ss)
@@ -570,7 +571,7 @@ test "W4A Target 4: CheckedTarget in-place peephole with cold inverse fixup and 
     src_ai.ray_ic = some(&ric_ai)
     art_ai := try CompileInlineBytecodePipelineWithShapes(
         a, &in_ai, helios.LowClusterLive.New(src_ai), &callees, cells, pea, some(&ss),
-        0, 0, O12bOpts(helios.PipelineMode.O2, cpu.FeatureSet.Baseline, 54, false), PipeNoGlobalSets[..],
+        0, 0, O12bOpts(helios.PipelineMode.O2, cpu.FeatureSet.Baseline, 54, false), &PipeNoGlobalSets,
     )
     try PipeVerifyArtifact(sys, a, &art_ai, false)
     list_ai := IselTDisasm(sys, art_ai.Text())
@@ -591,4 +592,57 @@ test "W4A Target 4: CheckedTarget in-place peephole with cold inverse fixup and 
         // Cold fixup stub emits exact inverse `sub ebx, 0x1` for overflow recovery.
         Assert(W4aCountSubstr(lines, "sub\tebx, 0x1") >= 1)
     }
+}
+
+// under SysV the inline ASCII rope fast path takes its operand indexes from the runtime call's arguments
+// 1 and 2 (`rsi`, `rdx`), never from Win64's `rdx`/`r8`, and keeps the single-branch header check, the zero-ext
+// elision on `UnboxIndex` inputs and the straight-line hit path.
+test "W4A Target 3 SysV: the StringConcat rope fast path indexes its operands by rsi and rdx" (sys: &System) {
+    var arena := try Arena.New(sys.heap)
+    defer arena.Free()
+    a := &arena
+    rt_concat := try W3dFindRtIndex("StringConcat")
+    var g := helios_ir.Graph.New(a)
+    b0 := try g.AddBlock()
+    p_argc := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Word64, helios_ir.ParamArgc, helios_ir.NoInputs)
+    p0 := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
+    p1 := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0 + 1, helios_ir.NoInputs)
+    s0 := try g.Add(b0, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, &[p0])
+    s1 := try g.Add(b0, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, &[p1])
+    fs0 := try g.InternFrameState(0, 4, helios_ir.NoFrameState, helios_ir.NoReg, &[p0, p_argc, p0, p0, p1])
+    cat := try g.AddImm(b0, helios_ir.Op.CallRuntime, helios_ir.Rep.Tagged, rt_concat, &[s0, s1])
+    try g.SetFlags(cat, helios_ir.CallMayCollect | helios_ir.CallMayThrow)
+    try g.SetLocs(cat, helios_ir.LocSet.Empty())
+    try g.SetFrameState(cat, fs0)
+    _ = try g.SetReturn(b0, cat)
+
+    empty := helios.ReprLedger.Empty()
+    var opts := O12bOpts(helios.PipelineMode.O2, cpu.FeatureSet.Baseline, 52, false).base
+    opts.abi = helios_ir.Abi.SysV
+    art := try CompileGraphPipeline(a, mut g, &empty, opts)
+    try PipeVerifyArtifact(sys, a, &art, false)
+
+    listing := IselTDisasm(sys, art.Text())
+    if !listing.found {
+        Assert(!masm_x64.ObjdumpRequired(sys))
+        return
+    }
+    lines := listing.lines.Items()
+    Assert(W4aCountSubstr(lines, "lea\trcx, [rax - 0x1]") == 1)
+    Assert(W4aCountSubstr(lines, "shl\trax, 0x1e") == 1)
+    Assert(W4aCountSubstr(lines, "[r14 + 8*rsi + ") >= 2 && W4aCountSubstr(lines, "[r14 + 8*rdx + ") >= 2)
+    Assert(W4aCountSubstr(lines, "[r14 + 8*r8 + ") == 0)
+    Assert(W4aCountSubstr(lines, "mov\tesi, esi") == 0 && W4aCountSubstr(lines, "mov\tedx, edx") == 0)
+    Assert(W4aCountSubstr(lines, "call\tqword ptr [rip +") >= 1)
+    var hot_or_idx := -1
+    var gen_thin_idx := -1
+    for idx, l in lines {
+        if hot_or_idx < 0 && l == "or\trax, r9" {
+            hot_or_idx = idx
+        }
+        if gen_thin_idx < 0 && l == "cmp\tr10d, 0x87" {
+            gen_thin_idx = idx
+        }
+    }
+    Assert(hot_or_idx > 0 && gen_thin_idx > hot_or_idx + 1)
 }

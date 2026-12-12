@@ -19,7 +19,7 @@ RulesTestSweep(heap: &Heap, matcher: EgraphMatcher, rules: []RulesRule, terms: [
             defer sub.Free()
             var f := false
             no_vectors: [0]u64 = []
-            if found := try RulesCheck(&sub, matcher, rules, terms, ri, consts[..], no_vectors[..], mut f) {
+            if found := try RulesCheck(&sub, matcher, rules, terms, ri, &consts, &no_vectors, mut f) {
                 return some(found)
             }
             if f {
@@ -77,8 +77,8 @@ test "L7-04 rules: each op the rules use is the op table's: pure, its operand co
     }
     // Every node of every left and right side, and its operands' reps.
     for i, r in RulesRules {
-        Assert(RulesTestOpTerm(RulesTerms[..], int(r.first)) == int(r.first) + int(r.count))
-        Assert(RulesTestOpTerm(RulesExprs[..], int(RulesFires[i].rhs)) == int(RulesFires[i].rhs) + int(RulesFires[i].nrhs))
+        Assert(RulesTestOpTerm(&RulesTerms, int(r.first)) == int(r.first) + int(r.count))
+        Assert(RulesTestOpTerm(&RulesExprs, int(RulesFires[i].rhs)) == int(RulesFires[i].rhs) + int(RulesFires[i].nrhs))
     }
     // What the old check let through: `Accepts` takes every rep for `Select`'s `Any` result; an exact rep does not.
     sel := helios_ir.Info(helios_ir.Op.Select).out
@@ -87,7 +87,7 @@ test "L7-04 rules: each op the rules use is the op table's: pure, its operand co
 
 test "L7-26 rules: every rule is sound on the operand boundaries under the generated matcher, and each left side is rewritten" (sys: &System) {
     var fired := sys.arena.Slice[bool](RulesRules.Len()) else { Panic("no arena") }
-    found := try RulesTestSweep(sys.heap, RulesMatch, RulesRules[..], RulesTerms[..], fired)
+    found := try RulesTestSweep(sys.heap, RulesMatch, &RulesRules, &RulesTerms, fired)
     Assert(found.IsNone())
     for ri in 0..RulesRules.Len() {
         Assert(fired[ri])
@@ -105,7 +105,7 @@ RulesTestPlanted(eg: mut Egraph, n: EgraphId): layout.CompileError!void {
             var m := eg.FirstNode(c)
             for m != EgraphNone {
                 if eg.Op(m) == helios_ir.Op.ConstInt32 {
-                    r := try eg.Make(helios_ir.Op.Int32Add, helios_ir.Rep.Int32, 0, [eg.Arg(n, 0), c][..])
+                    r := try eg.Make(helios_ir.Op.Int32Add, helios_ir.Rep.Int32, 0, &[eg.Arg(n, 0), c])
                     _ = try eg.Rewrite(n, r)
                     return
                 }
@@ -118,7 +118,7 @@ RulesTestPlanted(eg: mut Egraph, n: EgraphId): layout.CompileError!void {
             for m != EgraphNone {
                 if eg.Op(m) == helios_ir.Op.ConstInt32 && Trunc[u32](eg.Imm(m)) == 1 {
                     two := try eg.Make(helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 2, EgraphNoArgs)
-                    r := try eg.Make(helios_ir.Op.Int32Div, helios_ir.Rep.Int32, 0, [eg.Arg(n, 0), two][..])
+                    r := try eg.Make(helios_ir.Op.Int32Div, helios_ir.Rep.Int32, 0, &[eg.Arg(n, 0), two])
                     _ = try eg.Rewrite(n, r)
                     return
                 }
@@ -153,23 +153,23 @@ test "L7-26 rules: the checker catches planted wrong rules, and the generated ma
     // sub-as-add with c = 1: x - 1 is not x + 1 for any x.
     one: [2]u32 = [0, 1]
     var f := false
-    found := try RulesCheck(&arena, RulesTestPlanted, RulesTestPlantedRules[..], RulesTestPlantedTerms[..], 0, one[..], no_vectors[..], mut f)
+    found := try RulesCheck(&arena, RulesTestPlanted, &RulesTestPlantedRules, &RulesTestPlantedTerms, 0, &one, &no_vectors, mut f)
     Assert(f)
     got := found else { Panic("the planted sub-as-add rule was not caught") }
     Assert(got.kind == RulesFindingKind.Differs && got.rule == 0)
     // sar-as-div: -1 >> 1 is -1, -1 / 2 is 0; the boundary sweep has -1.
-    found2 := try RulesCheck(&arena, RulesTestPlanted, RulesTestPlantedRules[..], RulesTestPlantedTerms[..], 1, one[..], no_vectors[..], mut f)
+    found2 := try RulesCheck(&arena, RulesTestPlanted, &RulesTestPlantedRules, &RulesTestPlantedTerms, 1, &one, &no_vectors, mut f)
     got2 := found2 else { Panic("the planted sar-as-div rule was not caught") }
     Assert(got2.kind == RulesFindingKind.Differs && got2.rule == 1)
     // The planted matcher on the sweep: caught too.
     var fired := arena.Slice[bool](2) else { Panic("no arena") }
-    Assert(!(try RulesTestSweep(sys.heap, RulesTestPlanted, RulesTestPlantedRules[..], RulesTestPlantedTerms[..], fired)).IsNone())
+    Assert(!(try RulesTestSweep(sys.heap, RulesTestPlanted, &RulesTestPlantedRules, &RulesTestPlantedTerms, fired)).IsNone())
     // The generated matcher on the planted left sides is sound (it rewrites x - 1 and x >> 1 only correctly).
-    Assert((try RulesCheck(&arena, RulesMatch, RulesTestPlantedRules[..], RulesTestPlantedTerms[..], 0, one[..], no_vectors[..], mut f)).IsNone())
-    Assert((try RulesCheck(&arena, RulesMatch, RulesTestPlantedRules[..], RulesTestPlantedTerms[..], 1, one[..], no_vectors[..], mut f)).IsNone())
+    Assert((try RulesCheck(&arena, RulesMatch, &RulesTestPlantedRules, &RulesTestPlantedTerms, 0, &one, &no_vectors, mut f)).IsNone())
+    Assert((try RulesCheck(&arena, RulesMatch, &RulesTestPlantedRules, &RulesTestPlantedTerms, 1, &one, &no_vectors, mut f)).IsNone())
     // A matcher with no rules fires nothing, so the sweep's firing check fails for it.
     var none_fired := arena.Slice[bool](RulesRules.Len()) else { Panic("no arena") }
-    Assert((try RulesTestSweep(sys.heap, EgTestNoRules, RulesRules[..], RulesTerms[..], none_fired)).IsNone())
+    Assert((try RulesTestSweep(sys.heap, EgTestNoRules, &RulesRules, &RulesTerms, none_fired)).IsNone())
     for x in none_fired {
         Assert(!x)
     }

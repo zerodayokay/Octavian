@@ -664,7 +664,7 @@ FastSerializeArray(
     if rec.prototype != s.protos.arr_proto_intr && rec.prototype != s.protos.arr_proto_obj {
         return FastOutcome.Bail
     }
-    if rec.prop_count > 0 && rc.ss.LookupPropertyIn(sid, rec, s.protos.to_json_atom, s.protos.to_json_hash).IsSome() {
+    if rec.prop_count > 0 && s.protos.to_json_atom != 0 && rc.ss.LookupPropertyIn(sid, rec, s.protos.to_json_atom, s.protos.to_json_hash).IsSome() {
         return FastOutcome.Bail
     }
     if s.depth >= MaxNesting || ((s.depth & 7) == 7 && !rc.HasStackRoom(NestReserveBytes)) {

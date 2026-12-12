@@ -37,19 +37,19 @@ export Eq(s: mut sem.Sem) {
     s.GuardNullish(c_null, a)
     s.GuardNullish(c_null, b)
     var empty: [0]sem.Val = []
-    s.Return(c_null, s.ValueStep(c_null, sem.StepOp.TrueVal, empty[..]))
+    s.Return(c_null, s.ValueStep(c_null, sem.StepOp.TrueVal, &empty))
 
     c_str := s.Case("string", sem.FbString)
     sa := s.GuardString(c_str, a)
     sb := s.GuardString(c_str, b)
     s_args := [sa, sb]
-    s.Return(c_str, s.CallRuntime(c_str, "StringEq", s_args[..]))
+    s.Return(c_str, s.CallRuntime(c_str, "StringEq", &s_args))
 
     c_big := s.Case("bigint", sem.FbBigInt)
     ba := s.GuardBigInt(c_big, a)
     bb := s.GuardBigInt(c_big, b)
     b_args := [ba, bb]
-    s.Return(c_big, s.CallRuntime(c_big, "BigIntEq", b_args[..]))
+    s.Return(c_big, s.CallRuntime(c_big, "BigIntEq", &b_args))
 
     s.Otherwise("GenericEq")
 }
@@ -80,25 +80,25 @@ export StrictEq(s: mut sem.Sem) {
     s.GuardUndefined(c_undef, a)
     s.GuardUndefined(c_undef, b)
     var empty1: [0]sem.Val = []
-    s.Return(c_undef, s.ValueStep(c_undef, sem.StepOp.TrueVal, empty1[..]))
+    s.Return(c_undef, s.ValueStep(c_undef, sem.StepOp.TrueVal, &empty1))
 
     c_null := s.Case("null", sem.FbAny)
     s.GuardNull(c_null, a)
     s.GuardNull(c_null, b)
     var empty2: [0]sem.Val = []
-    s.Return(c_null, s.ValueStep(c_null, sem.StepOp.TrueVal, empty2[..]))
+    s.Return(c_null, s.ValueStep(c_null, sem.StepOp.TrueVal, &empty2))
 
     c_str := s.Case("string", sem.FbString)
     sa := s.GuardString(c_str, a)
     sb := s.GuardString(c_str, b)
     s_args := [sa, sb]
-    s.Return(c_str, s.CallRuntime(c_str, "StringEq", s_args[..]))
+    s.Return(c_str, s.CallRuntime(c_str, "StringEq", &s_args))
 
     c_big := s.Case("bigint", sem.FbBigInt)
     ga := s.GuardBigInt(c_big, a)
     gb := s.GuardBigInt(c_big, b)
     g_args := [ga, gb]
-    s.Return(c_big, s.CallRuntime(c_big, "BigIntEq", g_args[..]))
+    s.Return(c_big, s.CallRuntime(c_big, "BigIntEq", &g_args))
 
     s.Otherwise("GenericStrictEq")
 }
@@ -124,19 +124,19 @@ export Ne(s: mut sem.Sem) {
     s.GuardNullish(c_null, a)
     s.GuardNullish(c_null, b)
     var empty: [0]sem.Val = []
-    s.Return(c_null, s.ValueStep(c_null, sem.StepOp.FalseVal, empty[..]))
+    s.Return(c_null, s.ValueStep(c_null, sem.StepOp.FalseVal, &empty))
 
     c_str := s.Case("string", sem.FbString)
     sa := s.GuardString(c_str, a)
     sb := s.GuardString(c_str, b)
     s_args := [sa, sb]
-    s.Return(c_str, s.CallRuntime(c_str, "StringNe", s_args[..]))
+    s.Return(c_str, s.CallRuntime(c_str, "StringNe", &s_args))
 
     c_big := s.Case("bigint", sem.FbBigInt)
     ba := s.GuardBigInt(c_big, a)
     bb := s.GuardBigInt(c_big, b)
     b_args := [ba, bb]
-    s.Return(c_big, s.CallRuntime(c_big, "BigIntNe", b_args[..]))
+    s.Return(c_big, s.CallRuntime(c_big, "BigIntNe", &b_args))
 
     s.Otherwise("GenericNe")
 }
@@ -167,25 +167,25 @@ export StrictNe(s: mut sem.Sem) {
     s.GuardUndefined(c_undef, a)
     s.GuardUndefined(c_undef, b)
     var empty1: [0]sem.Val = []
-    s.Return(c_undef, s.ValueStep(c_undef, sem.StepOp.FalseVal, empty1[..]))
+    s.Return(c_undef, s.ValueStep(c_undef, sem.StepOp.FalseVal, &empty1))
 
     c_null := s.Case("null", sem.FbAny)
     s.GuardNull(c_null, a)
     s.GuardNull(c_null, b)
     var empty2: [0]sem.Val = []
-    s.Return(c_null, s.ValueStep(c_null, sem.StepOp.FalseVal, empty2[..]))
+    s.Return(c_null, s.ValueStep(c_null, sem.StepOp.FalseVal, &empty2))
 
     c_str := s.Case("string", sem.FbString)
     sa := s.GuardString(c_str, a)
     sb := s.GuardString(c_str, b)
     s_args := [sa, sb]
-    s.Return(c_str, s.CallRuntime(c_str, "StringNe", s_args[..]))
+    s.Return(c_str, s.CallRuntime(c_str, "StringNe", &s_args))
 
     c_big := s.Case("bigint", sem.FbBigInt)
     ga := s.GuardBigInt(c_big, a)
     gb := s.GuardBigInt(c_big, b)
     g_args := [ga, gb]
-    s.Return(c_big, s.CallRuntime(c_big, "BigIntNe", g_args[..]))
+    s.Return(c_big, s.CallRuntime(c_big, "BigIntNe", &g_args))
 
     s.Otherwise("GenericStrictNe")
 }
@@ -219,11 +219,11 @@ export IsUndefOrNull(s: mut sem.Sem) {
     c_yes := s.Case("nullish", sem.FbNone)
     s.GuardNullish(c_yes, a)
     var none1: [0]sem.Val = []
-    s.Return(c_yes, s.ValueStep(c_yes, sem.StepOp.TrueVal, none1[..]))
+    s.Return(c_yes, s.ValueStep(c_yes, sem.StepOp.TrueVal, &none1))
 
     c_no := s.Case("other", sem.FbNone)
     var none2: [0]sem.Val = []
-    s.Return(c_no, s.ValueStep(c_no, sem.StepOp.FalseVal, none2[..]))
+    s.Return(c_no, s.ValueStep(c_no, sem.StepOp.FalseVal, &none2))
 
     s.Otherwise("GenericIsUndefOrNull")
 }
@@ -237,11 +237,11 @@ export IsUndef(s: mut sem.Sem) {
     c_yes := s.Case("undefined", sem.FbNone)
     s.GuardUndefined(c_yes, a)
     var none1: [0]sem.Val = []
-    s.Return(c_yes, s.ValueStep(c_yes, sem.StepOp.TrueVal, none1[..]))
+    s.Return(c_yes, s.ValueStep(c_yes, sem.StepOp.TrueVal, &none1))
 
     c_no := s.Case("other", sem.FbNone)
     var none2: [0]sem.Val = []
-    s.Return(c_no, s.ValueStep(c_no, sem.StepOp.FalseVal, none2[..]))
+    s.Return(c_no, s.ValueStep(c_no, sem.StepOp.FalseVal, &none2))
 
     s.Otherwise("GenericIsUndef")
 }

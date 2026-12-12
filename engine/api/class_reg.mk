@@ -71,7 +71,7 @@ Inside.InstallNativeClassBody(mut self, desc: &NativeClassDesc, parent_idx: int,
     ctor_dyn_id := self.env.jobs.RegisterDynamicNative(ctor_fn) else { fail OutOfMemory }
     ctor_atom := try Atom(mut self.env, desc.name)
     var ctor_caps: [1]word.Value = [word.BoxInt32(Cast[i32](ctor_dyn_id))]
-    ctor_obj := try NewCapturedHostFunction(mut self.env, NativeDynamicHost, ctor_atom, 0, true, ctor_caps[..])
+    ctor_obj := try NewCapturedHostFunction(mut self.env, NativeDynamicHost, ctor_atom, 0, true, &ctor_caps)
     t.Store(mut *self.env.vs, 2, ctor_obj)
     ctor_pin := PinExtBufferTempSlot(mut self.env, &t, 2) else { fail OutOfMemory }
 
@@ -126,7 +126,7 @@ Inside.InstallNativeClassMembers(mut self, entry_idx: int, desc: &NativeClassDes
             word.BoxInt32(weak_flag),
         ]
         if bs.has_getter {
-            get_w = try NewCapturedHostFunction(mut self.env, NativeBrandSlotGet, prop_atom, 0, false, bcaps[..])
+            get_w = try NewCapturedHostFunction(mut self.env, NativeBrandSlotGet, prop_atom, 0, false, &bcaps)
         }
         t.Store(mut *self.env.vs, 1, get_w)
         if bs.has_getter {
@@ -135,7 +135,7 @@ Inside.InstallNativeClassMembers(mut self, entry_idx: int, desc: &NativeClassDes
             }
         }
         if bs.has_setter {
-            set_w = try NewCapturedHostFunction(mut self.env, NativeBrandSlotSet, prop_atom, 1, false, bcaps[..])
+            set_w = try NewCapturedHostFunction(mut self.env, NativeBrandSlotSet, prop_atom, 1, false, &bcaps)
         }
         t.Store(mut *self.env.vs, 2, set_w)
         if bs.has_setter {
@@ -159,7 +159,7 @@ Inside.InstallNativeClassMembers(mut self, entry_idx: int, desc: &NativeClassDes
         mdyn := self.env.jobs.RegisterDynamicNative(m.native_fn) else { fail OutOfMemory }
         matom := try Atom(mut self.env, m.name)
         var mcaps: [1]word.Value = [word.BoxInt32(Cast[i32](mdyn))]
-        mfn := try NewCapturedHostFunction(mut self.env, NativeDynamicHost, matom, m.arity, false, mcaps[..])
+        mfn := try NewCapturedHostFunction(mut self.env, NativeDynamicHost, matom, m.arity, false, &mcaps)
         try DefineOn(mut self.env, t.Load(&*self.env.vs, 0), matom, mfn)
     }
 }
@@ -174,7 +174,22 @@ export Inside.RegisterNativeClassesWithFlags(mut self, a: &Arena, descs: []Nativ
 /// Returns `ids` in the same order as `descs`.
 export Inside.RegisterNativeClasses(mut self, a: &Arena, descs: []NativeClassDesc): vm.Error!List[u32] from a {
     var empty_flags: [0]bool = []
-    return try self.RegisterNativeClassesCore(a, descs, empty_flags[..])
+    return try self.RegisterNativeClassesCore(a, descs, &empty_flags)
+}
+
+/// Registers `descs` like `RegisterNativeClasses`, writing the ids into `out` (same order, `out.Len() >= descs.Len()`)
+/// through a scratch sub-arena of the bound `Inside` arena, for embedders that hold no arena of their own.
+export Inside.RegisterNativeClassesInto(mut self, descs: []NativeClassDesc, out: mut []u32): vm.Error!void {
+    if out.Len() < descs.Len() {
+        fail vm.RangeError
+    }
+    a := self.a
+    var sc := try a.Sub()
+    defer sc.Free()
+    ids := try self.RegisterNativeClasses(&sc, descs)
+    for i in 0..ids.Len() {
+        out[i] = ids.Items()[i]
+    }
 }
 
 Inside.RegisterNativeClassesCore(mut self, a: &Arena, descs: []NativeClassDesc, htmldda_flags: []bool): vm.Error!List[u32] from a {
@@ -312,7 +327,7 @@ Inside.RegisterNativeClassesCore(mut self, a: &Arena, descs: []NativeClassDesc, 
         dda := bi < htmldda_flags.Len() && htmldda_flags[bi]
         entry_of[bi] = try self.InstallNativeClassBody(&descs[bi], real_p, eff_weaks[bi], dda)
     }
-    self.classes.RecomputeBrands(&self.env)
+    self.classes.RecomputeBrands(mut self.env)
     for ti in 0..n {
         bi := topo[ti]
         try self.InstallNativeClassMembers(entry_of[bi], &descs[bi])
@@ -349,7 +364,7 @@ export Inside.RegisterNativeClassWithFlags(mut self, desc: NativeClassDesc, is_h
     }
     eff_weak := try ValidateNativeClassDesc(&desc, p_members, p_weak)
     entry_idx := try self.InstallNativeClassBody(&desc, parent_idx, eff_weak, is_htmldda)
-    self.classes.RecomputeBrands(&self.env)
+    self.classes.RecomputeBrands(mut self.env)
     try self.InstallNativeClassMembers(entry_idx, &desc)
     return self.classes.classes.Items()[entry_idx].class_id
 }

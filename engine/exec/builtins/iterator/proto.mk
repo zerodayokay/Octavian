@@ -210,7 +210,7 @@ ReduceIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps, has_initial: bool): w
             return t.Load(&*env.vs, EAcc)
         }
         args := [t.Load(&*env.vs, EAcc), t.Load(&*env.vs, EVal), CountWord(counter)]
-        res := runtime.Call(env, t.Load(&*env.vs, ECb), word.Undefined, args[..])
+        res := runtime.Call(env, t.Load(&*env.vs, ECb), word.Undefined, &args)
         if word.IsSentinel(res) {
             return IfAbruptCloseIterator(env, t, EIter, EErr, EScratch, res)
         }
@@ -306,7 +306,7 @@ RunPredicateConsumer(env: mut runtime.Env, fp: u64, t: &runtime.Temps, mode: Pre
             }
         }
         args := [t.Load(&*env.vs, EVal), CountWord(counter)]
-        t.Store(mut *env.vs, EScratch, runtime.Call(env, t.Load(&*env.vs, ECb), word.Undefined, args[..]))
+        t.Store(mut *env.vs, EScratch, runtime.Call(env, t.Load(&*env.vs, ECb), word.Undefined, &args))
         if word.IsSentinel(t.Load(&*env.vs, EScratch)) {
             return IfAbruptCloseIterator(env, t, EIter, EErr, EScratch, t.Load(&*env.vs, EScratch))
         }

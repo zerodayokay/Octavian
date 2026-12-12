@@ -312,7 +312,7 @@ CheckPerimeterQueryJson(
     json_text: str,
     findings: mut List[PerimeterFinding],
 ): OutOfMemory!void {
-    doc := json.Parse(a, try DupStr(a, json_text)) else {
+    doc := json.ParseDom(a, try DupStr(a, json_text)) else {
         try AddFinding(a, findings, "SX1", "mk-query", "failed to parse mk query perimeter JSON")
         return
     }
@@ -716,7 +716,7 @@ RunPerimeterCheck(a: &Arena, io: Io, root: str, skip_query: bool): OutOfMemory!R
             for qr in roots {
                 qroot := try JoinPath(a, root, qr)
                 args := [mk_exe, "query", "perimeter", "--root", qroot, "--json"]
-                res := proc.Run(a, io, args[..], b"", 16_777_216) else {
+                res := proc.Run(a, io, &args, b"", 16_777_216) else {
                     try AddFinding(a, mut findings, "SX1", qr, "failed to invoke mk query perimeter")
                     continue
                 }

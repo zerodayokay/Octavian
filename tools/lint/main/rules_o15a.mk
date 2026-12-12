@@ -387,7 +387,7 @@ CheckFilterBudgetJson(
     stack_json: str into a,
     findings: mut List[Finding],
 ): OutOfMemory!void {
-    adoc := json.Parse(a, allocs_json) else {
+    adoc := json.ParseDom(a, allocs_json) else {
         try AddFinding(a, findings, FilterBudgetRule, rel_path, 1, "CS46: failed to parse mk query allocs JSON for fault filter")
         return
     }
@@ -418,7 +418,7 @@ CheckFilterBudgetJson(
         }
     }
 
-    sdoc := json.Parse(a, stack_json) else {
+    sdoc := json.ParseDom(a, stack_json) else {
         try AddFinding(a, findings, FilterBudgetRule, rel_path, 1, "CS46: failed to parse mk query stack JSON for fault filter")
         return
     }
@@ -486,7 +486,7 @@ RunFaultFilterQuery(
     plat_dir := try JoinPath(a, root, "engine/platform")
     subject := try a.Fmt("fault.{f}", (f: filter_name))
     args := [mk_exe, "query", query, "--root", plat_dir, subject, "--json"]
-    res := proc.Run(a, io, args[..], b"", 4_194_304) else {
+    res := proc.Run(a, io, &args, b"", 4_194_304) else {
         msg := try a.Fmt("CS46: failed to run mk query {q} {s}", (q: query, s: subject))
         try AddFinding(a, findings, FilterBudgetRule, rel_path, 1, msg)
         return none

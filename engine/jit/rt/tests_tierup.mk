@@ -11,6 +11,7 @@ import oct_front.spectrum.ops
 import oct_heap.trusted
 import oct_platform.cpu
 import oct_platform.vm
+import masm
 import masm_x64
 import tier
 import tuning
@@ -56,14 +57,14 @@ test "J03a in-agent Glint prepares two verified functions and fails both on one 
     var ct := table
     var build := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 1)
     ret := [lumen.OpReg(1)]
-    _ = build.Emit(ops.Op.Return, ret[..]).Must()
+    _ = build.Emit(ops.Op.Return, &ret).Must()
     record := build.Build().Must()
     first := lumen.MakeFunction(mut ct, &alloc, a, &record).Must()
     var build_second := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 1)
     build_second.SetRegisters(0, 1)
     tmp := [lumen.OpReg(2)]
-    _ = build_second.Emit(ops.Op.LdUndef, tmp[..]).Must()
-    _ = build_second.Emit(ops.Op.Return, tmp[..]).Must()
+    _ = build_second.Emit(ops.Op.LdUndef, &tmp).Must()
+    _ = build_second.Emit(ops.Op.Return, &tmp).Must()
     other_record := build_second.Build().Must()
     second := lumen.MakeFunction(mut ct, &alloc, a, &other_record).Must()
     r1 := ct.ReserveCodeObject(trusted.CodeKindGlintFn).Must()
@@ -136,13 +137,13 @@ test "J03a in-agent Glint prepares two verified functions and fails both on one 
 
     tables: [0]u64 = []
     objs := [
-        InstallObject(kind: trusted.CodeKindGlintFn, code: code1.bytes, relocs: code1.relocs, record_tables: tables[..],
+        InstallObject(kind: trusted.CodeKindGlintFn, code: code1.bytes, relocs: code1.relocs, record_tables: &tables,
             code_index: r1.Index(), lead_granules: 0),
-        InstallObject(kind: trusted.CodeKindGlintFn, code: code2.bytes, relocs: code2.relocs, record_tables: tables[..],
+        InstallObject(kind: trusted.CodeKindGlintFn, code: code2.bytes, relocs: code2.relocs, record_tables: &tables,
             code_index: r2.Index(), lead_granules: 0),
     ]
     reservations := [r1, r2]
-    cluster.PlaceReserved(&inst, &ct, objs[..], reservations[..]).Must()
+    cluster.PlaceReserved(&inst, &ct, &objs, &reservations).Must()
     for placed in cluster.Placed() {
         Assert(placed.failed.Must() == layout.CompileErrorKind.CodeSpace && placed.start == 0)
     }
@@ -172,20 +173,20 @@ test "J03a in-agent Glint prepares two verified functions and fails both on one 
     compile_input.code_object_index = reservation.Index()
     code_spectre := TierUpGlintWithOptions(
         a, &ct, &retry_job, reservation, &compile_input, emitters,
-        glint.GlintCompileOptions(spectre_index_mask: true),
+        glint.GlintCompileOptions(spectre_index_mask: true, abi: masm.ShimAbi.Win64),
     ).Must()
     code := TierUpGlint(a, &ct, &retry_job, reservation, &compile_input, emitters).Must()
     Assert(code_spectre.bytes.Len() == code.bytes.Len())
     var retry_inst := CodeInstaller.New(sys.heap.Alloc(), 1).Must()
     shims := ShimBodyTable()
-    retry_inst.SetShims(shims[..]).Must()
+    retry_inst.SetShims(&shims).Must()
     var retry_cluster := ClusterCode.New(sys.heap.Alloc(), 41).Must()
     retry_cluster.SetSharedStubs(BuildAdapterStubs(a).Must()).Must()
     ic: [1]u64 = [0]
-    ready := [InstallObject(kind: trusted.CodeKindGlintFn, code: code.bytes, relocs: code.relocs, record_tables: ic[..],
+    ready := [InstallObject(kind: trusted.CodeKindGlintFn, code: code.bytes, relocs: code.relocs, record_tables: &ic,
         code_index: reservation.Index(), lead_granules: 0)]
     fresh := [reservation]
-    retry_cluster.PlaceReserved(&retry_inst, &ct, ready[..], fresh[..]).Must()
+    retry_cluster.PlaceReserved(&retry_inst, &ct, &ready, &fresh).Must()
     placed := retry_cluster.Placed()[0]
     Assert(placed.failed.IsNone() && placed.code_index == reservation.Index() && placed.start != 0)
     Assert(ct.GetCodeObject(placed.code_index).IsNone() && vm.CodeMapLookup(placed.start).IsNone())

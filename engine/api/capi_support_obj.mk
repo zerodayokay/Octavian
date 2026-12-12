@@ -71,13 +71,13 @@ export Inside.NewObjectValue(mut self, proto_opt: ?word.Value): EvalError!word.V
         ) else { fail OutOfMemory }
         rec := self.env.ss.GetShape(sid)
         var h := runtime.HeapOf(mut *self.env.s)
-        o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else { fail OutOfMemory }
+        o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else { fail OutOfMemory }
         return word.EncodeObjectUnchecked(o.idx)
     }
     if !word.IsObject(proto) {
         fail OutOfMemory
     }
-    t := runtime.ReserveTopWith(mut self.env, [proto][..]) else { fail OutOfMemory }
+    t := runtime.ReserveTopWith(mut self.env, &[proto]) else { fail OutOfMemory }
     defer runtime.Release(mut self.env, t)
     var h := runtime.HeapOf(mut *self.env.s)
     info := runtime.PrototypeKey(mut h, self.env.ss, word.RefIndex(t.Load(&*self.env.vs, 0))) else { fail OutOfMemory }
@@ -88,7 +88,7 @@ export Inside.NewObjectValue(mut self, proto_opt: ?word.Value): EvalError!word.V
     ) else { fail OutOfMemory }
     rec := self.env.ss.GetShape(sid)
     var h2 := runtime.HeapOf(mut *self.env.s)
-    o := closure.NewObjectCell(mut h2, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else { fail OutOfMemory }
+    o := closure.NewObjectCell(mut h2, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else { fail OutOfMemory }
     return word.EncodeObjectUnchecked(o.idx)
 }
 
@@ -146,7 +146,7 @@ ToPropKeyRooted(env: mut runtime.Env, t: &runtime.Temps, key_slot: u64): EvalErr
 
 /// Reads property `key` from object `obj` (`oct_get`).
 export Inside.ObjGetValue(mut self, obj: word.Value, key: word.Value): EvalError!word.Value {
-    t := runtime.ReserveTopWith(mut self.env, [obj, key][..]) else { fail OutOfMemory }
+    t := runtime.ReserveTopWith(mut self.env, &[obj, key]) else { fail OutOfMemory }
     defer runtime.Release(mut self.env, t)
     return try CheckCapiSentinel(mut self.env, runtime.GenericGetKeyed(mut self.env, t.Load(&*self.env.vs, 0), t.Load(&*self.env.vs, 1)))
 }
@@ -157,7 +157,7 @@ export Inside.ObjSetValue(mut self, obj: word.Value, key: word.Value, val: word.
         _ = runtime.ThrowIn(mut self.env, runtime.ErrorKind.TypeError, "Target is not an object")
         fail runtime.ScriptThrow(phase: runtime.Phase.Runtime)
     }
-    t := runtime.ReserveTopWith(mut self.env, [obj, key, val][..]) else { fail OutOfMemory }
+    t := runtime.ReserveTopWith(mut self.env, &[obj, key, val]) else { fail OutOfMemory }
     defer runtime.Release(mut self.env, t)
     pk := try ToPropKeyRooted(mut self.env, &t, 1)
     cur_obj := t.Load(&*self.env.vs, 0)
@@ -190,7 +190,7 @@ export Inside.ObjHasValue(mut self, obj: word.Value, key: word.Value): EvalError
         _ = runtime.ThrowIn(mut self.env, runtime.ErrorKind.TypeError, "Target is not an object")
         fail runtime.ScriptThrow(phase: runtime.Phase.Runtime)
     }
-    t := runtime.ReserveTopWith(mut self.env, [obj, key][..]) else { fail OutOfMemory }
+    t := runtime.ReserveTopWith(mut self.env, &[obj, key]) else { fail OutOfMemory }
     defer runtime.Release(mut self.env, t)
     pk := try ToPropKeyRooted(mut self.env, &t, 1)
     r := try CheckCapiSentinel(mut self.env, runtime.ObjectHasProperty(mut self.env, word.RefIndex(t.Load(&*self.env.vs, 0)), pk))
@@ -203,7 +203,7 @@ export Inside.ObjHasOwnValue(mut self, obj: word.Value, key: word.Value): EvalEr
         _ = runtime.ThrowIn(mut self.env, runtime.ErrorKind.TypeError, "Target is not an object")
         fail runtime.ScriptThrow(phase: runtime.Phase.Runtime)
     }
-    t := runtime.ReserveTopWith(mut self.env, [obj, key][..]) else { fail OutOfMemory }
+    t := runtime.ReserveTopWith(mut self.env, &[obj, key]) else { fail OutOfMemory }
     defer runtime.Release(mut self.env, t)
     pk := try ToPropKeyRooted(mut self.env, &t, 1)
     st := runtime.GetOwnPropertyStatus(mut self.env, word.RefIndex(t.Load(&*self.env.vs, 0)), pk)
@@ -221,7 +221,7 @@ export Inside.ObjDeleteValue(mut self, obj: word.Value, key: word.Value): EvalEr
         _ = runtime.ThrowIn(mut self.env, runtime.ErrorKind.TypeError, "Target is not an object")
         fail runtime.ScriptThrow(phase: runtime.Phase.Runtime)
     }
-    t := runtime.ReserveTopWith(mut self.env, [obj, key][..]) else { fail OutOfMemory }
+    t := runtime.ReserveTopWith(mut self.env, &[obj, key]) else { fail OutOfMemory }
     defer runtime.Release(mut self.env, t)
     pk := try ToPropKeyRooted(mut self.env, &t, 1)
     r := try CheckCapiSentinel(mut self.env, runtime.DeleteProperty(mut self.env, word.RefIndex(t.Load(&*self.env.vs, 0)), pk))
@@ -234,7 +234,7 @@ export Inside.ObjDefinePropValue(mut self, obj: word.Value, key: word.Value, d: 
         _ = runtime.ThrowIn(mut self.env, runtime.ErrorKind.TypeError, "Target is not an object")
         fail runtime.ScriptThrow(phase: runtime.Phase.Runtime)
     }
-    t := runtime.ReserveTopWith(mut self.env, [obj, key, d.value, d.get, d.set][..]) else { fail OutOfMemory }
+    t := runtime.ReserveTopWith(mut self.env, &[obj, key, d.value, d.get, d.set]) else { fail OutOfMemory }
     defer runtime.Release(mut self.env, t)
     pk := try ToPropKeyRooted(mut self.env, &t, 1)
     desc := runtime.PropertyDescriptor(
@@ -254,7 +254,7 @@ export Inside.ObjGetOwnPropValue(mut self, obj: word.Value, key: word.Value): Ev
         _ = runtime.ThrowIn(mut self.env, runtime.ErrorKind.TypeError, "Target is not an object")
         fail runtime.ScriptThrow(phase: runtime.Phase.Runtime)
     }
-    t := runtime.ReserveTopWith(mut self.env, [obj, key][..]) else { fail OutOfMemory }
+    t := runtime.ReserveTopWith(mut self.env, &[obj, key]) else { fail OutOfMemory }
     defer runtime.Release(mut self.env, t)
     pk := try ToPropKeyRooted(mut self.env, &t, 1)
     st := runtime.GetOwnPropertyStatus(mut self.env, word.RefIndex(t.Load(&*self.env.vs, 0)), pk)
@@ -284,7 +284,7 @@ export Inside.ObjOwnKeysArray(mut self, obj: word.Value, flags: u32): EvalError!
     want_str := (flags & 1) != 0 || (flags & 3) == 0
     want_sym := (flags & 2) != 0 || (flags & 3) == 0
     enum_only := (flags & 4) != 0
-    t := runtime.ReserveTopWith(mut self.env, [obj, word.Undefined, word.Undefined][..]) else { fail OutOfMemory }
+    t := runtime.ReserveTopWith(mut self.env, &[obj, word.Undefined, word.Undefined]) else { fail OutOfMemory }
     defer runtime.Release(mut self.env, t)
     var sc := self.a.Sub() else { fail OutOfMemory }
     defer sc.Free()
@@ -402,7 +402,7 @@ export Inside.ObjSetIntegrity(mut self, obj: word.Value, freeze: bool): EvalErro
     if !word.IsObject(obj) {
         return true
     }
-    t := runtime.ReserveTopWith(mut self.env, [obj][..]) else { fail OutOfMemory }
+    t := runtime.ReserveTopWith(mut self.env, &[obj]) else { fail OutOfMemory }
     defer runtime.Release(mut self.env, t)
     lvl := if freeze { object.Level.Frozen } else { object.Level.Sealed }
     r := try CheckCapiSentinel(mut self.env, object.SetIntegrityLevel(mut self.env, word.RefIndex(t.Load(&*self.env.vs, 0)), lvl))
@@ -427,7 +427,7 @@ export Inside.NewCapiFunction(
     dyn_id := self.env.jobs.RegisterDynamicNative(dispatcher) else { fail OutOfMemory }
     atom := self.env.s.InternBytes(self.env.atoms, name.AsBytes()) else { fail OutOfMemory }
     var caps: [2]word.Value = [word.BoxInt32(Cast[i32](dyn_id)), word.BoxInt32(cb_id)]
-    return NewCapturedHostFunction(mut self.env, NativeDynamicHost, atom, arity, constructor, caps[..]) else {
+    return NewCapturedHostFunction(mut self.env, NativeDynamicHost, atom, arity, constructor, &caps) else {
         fail OutOfMemory
     }
 }
@@ -595,14 +595,14 @@ export Inside.NewTypedArrayValue(mut self, kind_code: u32, buf: word.Value, byte
     k := TaKindFromCode(kind_code) else { return none }
     spec := typedarray.SpecOf(k)
     ctor := self.env.realm.GetIntrinsic(spec.ctor_intrinsic)
-    t := runtime.ReserveTopWith(mut self.env, [ctor, buf][..]) else { fail OutOfMemory }
+    t := runtime.ReserveTopWith(mut self.env, &[ctor, buf]) else { fail OutOfMemory }
     defer runtime.Release(mut self.env, t)
     if length == CapiLengthTracking {
         var args: [2]word.Value = [t.Load(&*self.env.vs, 1), SyncBoxU64(byte_offset)]
-        return some(try self.ConstructValue(t.Load(&*self.env.vs, 0), args[..], t.Load(&*self.env.vs, 0)))
+        return some(try self.ConstructValue(t.Load(&*self.env.vs, 0), &args, t.Load(&*self.env.vs, 0)))
     }
     var args: [3]word.Value = [t.Load(&*self.env.vs, 1), SyncBoxU64(byte_offset), SyncBoxU64(length)]
-    return some(try self.ConstructValue(t.Load(&*self.env.vs, 0), args[..], t.Load(&*self.env.vs, 0)))
+    return some(try self.ConstructValue(t.Load(&*self.env.vs, 0), &args, t.Load(&*self.env.vs, 0)))
 }
 
 /// Inspects a TypedArray view's metadata (`oct_typedarray_info`).
@@ -628,12 +628,12 @@ export Inside.InspectTypedArray(&self, v: word.Value): ?CapiTypedArrayInfo {
 /// Constructs a `DataView` over `buf` at `byte_offset` with `length` (`CapiLengthTracking` for length-tracking).
 export Inside.NewDataViewValue(mut self, buf: word.Value, byte_offset: u64, length: u64): EvalError!word.Value {
     ctor := self.env.realm.GetIntrinsic(realm.IntrinsicId.DataView)
-    t := runtime.ReserveTopWith(mut self.env, [ctor, buf][..]) else { fail OutOfMemory }
+    t := runtime.ReserveTopWith(mut self.env, &[ctor, buf]) else { fail OutOfMemory }
     defer runtime.Release(mut self.env, t)
     if length == CapiLengthTracking {
         var args: [2]word.Value = [t.Load(&*self.env.vs, 1), SyncBoxU64(byte_offset)]
-        return try self.ConstructValue(t.Load(&*self.env.vs, 0), args[..], t.Load(&*self.env.vs, 0))
+        return try self.ConstructValue(t.Load(&*self.env.vs, 0), &args, t.Load(&*self.env.vs, 0))
     }
     var args: [3]word.Value = [t.Load(&*self.env.vs, 1), SyncBoxU64(byte_offset), SyncBoxU64(length)]
-    return try self.ConstructValue(t.Load(&*self.env.vs, 0), args[..], t.Load(&*self.env.vs, 0))
+    return try self.ConstructValue(t.Load(&*self.env.vs, 0), &args, t.Load(&*self.env.vs, 0))
 }

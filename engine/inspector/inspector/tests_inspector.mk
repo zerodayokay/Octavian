@@ -325,7 +325,7 @@ ContainsSubstr(hay: str, needle: str): bool {
 ExtractObjectId(a: &Arena, msg: str): ?str from a {
     var sc := a.Sub() else { return none }
     defer sc.Free()
-    v3 := json.Parse(&sc, msg) else { return none }
+    v3 := json.ParseDom(&sc, msg) else { return none }
     r := v3.Get("result") else { return none }
     ro := r.Get("result") else { return none }
     oid := ro.Get("objectId") else { return none }
@@ -337,7 +337,7 @@ ExtractObjectId(a: &Arena, msg: str): ?str from a {
 CheckCpuProfileJson(a: &Arena, msg: str): bool {
     var sc := a.Sub() else { return false }
     defer sc.Free()
-    v := json.Parse(&sc, msg) else { return false }
+    v := json.ParseDom(&sc, msg) else { return false }
     pr := v.Get("result") else { return false }
     prof := pr.Get("profile") else { return false }
     return prof.Get("nodes").IsSome() && prof.Get("samples").IsSome()
@@ -346,7 +346,7 @@ CheckCpuProfileJson(a: &Arena, msg: str): bool {
 AppendSnapshotChunk(a: &Arena, msg: str, out: mut List[u8]): bool {
     var sc := a.Sub() else { return false }
     defer sc.Free()
-    ev := json.Parse(&sc, msg) else { return false }
+    ev := json.ParseDom(&sc, msg) else { return false }
     ep := ev.Get("params") else { return false }
     ch := ep.Get("chunk") else { return false }
     cs := ch.Str() else { return false }
@@ -359,7 +359,7 @@ AppendSnapshotChunk(a: &Arena, msg: str, out: mut List[u8]): bool {
 CheckHeapSnapshotJson(a: &Arena, snap_str: str): bool {
     var sc := a.Sub() else { return false }
     defer sc.Free()
-    snap_json := json.Parse(&sc, snap_str) else { return false }
+    snap_json := json.ParseDom(&sc, snap_str) else { return false }
     return snap_json.Get("snapshot").IsSome() && snap_json.Get("nodes").IsSome() && snap_json.Get("edges").IsSome() && snap_json.Get("strings").IsSome()
 }
 
@@ -382,7 +382,7 @@ BodyCdpAllFourDomains(w: mut octavian.Inside, c_ref: mut &InspCase) {
     p.Check(FindMessageContaining(sink.Messages(), "\"Runtime.executionContextCreated\"").IsSome())
     p.Check(FindMessageContaining(sink.Messages(), "\"id\":2,\"result\":{\"result\":{\"type\":\"number\",\"value\":42").IsSome())
 
-    // Extract `objectId` from response #3 using std.json.Parse!
+    // Extract `objectId` from response #3 using std.json.ParseDom!
     var obj_id: str = ""
     if m3 := FindMessageContaining(sink.Messages(), "\"id\":3,") {
         if got := ExtractObjectId(&ar, m3) {
@@ -507,7 +507,7 @@ test "O13 Pillar 4B: CDP Inspector JSON-RPC Runtime + Debugger + Profiler + Heap
 IsValidJsonStr(a: &Arena, text: str): bool {
     var pa := a.Sub() else { return false }
     defer pa.Free()
-    _ = json.Parse(&pa, text) else { return false }
+    _ = json.ParseDom(&pa, text) else { return false }
     return true
 }
 

@@ -16,7 +16,7 @@ const TopWeights = [12, 3, 1, 2, 1, 1, 1, 1]
 
 /// TopItem appends one top-level item.
 Gen.TopItem(mut self): OutOfMemory!void {
-    match self.rng.Pick(TopWeights[..]) {
+    match self.rng.Pick(&TopWeights) {
         0 { try self.Stmt(0) }
         1 { try self.Function() }
         2 { try self.SideObject() }

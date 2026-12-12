@@ -24,7 +24,7 @@ struct StaticBindingHit {
 PushWithAt(env: mut Env, fp: u64, x: &Exited): word.Value {
     o := In(&*env, fp, x, 1)
     outer := In(&*env, fp, x, 2)
-    t := ReserveTopWith(env, [o, outer][..]) else {
+    t := ReserveTopWith(env, &[o, outer]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -43,7 +43,7 @@ PushWithAt(env: mut Env, fp: u64, x: &Exited): word.Value {
 // `Op.PushEvalScope d, outer`: creates a `DynEnvKind.EvalVars` record with lazy variable table (`undefined`).
 PushEvalScopeAt(env: mut Env, fp: u64, x: &Exited): word.Value {
     outer := In(&*env, fp, x, 1)
-    t := ReserveTopWith(env, [outer][..]) else {
+    t := ReserveTopWith(env, &[outer]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -64,7 +64,7 @@ PushStaticScopeAt(env: mut Env, fp: u64, x: &Exited): word.Value {
     const_idx := Trunc[u32](x.ins.operands[3].val)
     fn_index := stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))
 
-    t := ReserveTopWith(env, [outer, word.Undefined][..]) else {
+    t := ReserveTopWith(env, &[outer, word.Undefined]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -246,7 +246,7 @@ LdNameAt(env: mut Env, fp: u64, x: &Exited): word.Value {
         return InternalIn(env)
     }
     // Temps: 0=cur_dyn, 1=obj, 2=next_dyn.
-    t := ReserveTopWith(env, [dyn, word.Undefined, word.Undefined][..]) else {
+    t := ReserveTopWith(env, &[dyn, word.Undefined, word.Undefined]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -289,7 +289,7 @@ WithBaseObjectAt(env: mut Env, fp: u64, x: &Exited): Resume {
     if atom == NoAtom {
         return Resume(fp: fp, pc: x.ins.pc, raise: InternalIn(env))
     }
-    t := ReserveTopWith(env, [dyn, word.Undefined, word.Undefined][..]) else {
+    t := ReserveTopWith(env, &[dyn, word.Undefined, word.Undefined]) else {
         return Resume(fp: fp, pc: x.ins.pc, raise: word.Exc)
     }
     defer Release(env, t)
@@ -356,7 +356,7 @@ StNameAt(env: mut Env, fp: u64, x: &Exited): word.Value {
         return InternalIn(env)
     }
     // Temps: 0=cur_dyn, 1=obj, 2=next_dyn, 3=val.
-    t := ReserveTopWith(env, [dyn, word.Undefined, word.Undefined, v][..]) else {
+    t := ReserveTopWith(env, &[dyn, word.Undefined, word.Undefined, v]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -406,7 +406,7 @@ TypeOfNameAt(env: mut Env, fp: u64, x: &Exited): word.Value {
     if atom == NoAtom {
         return InternalIn(env)
     }
-    t := ReserveTopWith(env, [dyn, word.Undefined, word.Undefined][..]) else {
+    t := ReserveTopWith(env, &[dyn, word.Undefined, word.Undefined]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -459,7 +459,7 @@ DeleteNameAt(env: mut Env, fp: u64, x: &Exited): word.Value {
     if atom == NoAtom {
         return InternalIn(env)
     }
-    t := ReserveTopWith(env, [dyn, word.Undefined, word.Undefined][..]) else {
+    t := ReserveTopWith(env, &[dyn, word.Undefined, word.Undefined]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -496,7 +496,7 @@ DeleteNameAt(env: mut Env, fp: u64, x: &Exited): word.Value {
 /// Ensures the nearest `DynEnvKind.EvalVars` in `dyn` has a backing `null`-proto variable table and returns it,
 /// or `word.Undefined` when no `EvalVars` record exists in `dyn` (so sloppy eval `var`s go to the global object).
 EnsureNearestEvalVarTable(env: mut Env, dyn: word.Value): word.Value {
-    t := ReserveTopWith(env, [dyn, word.Undefined, word.Undefined][..]) else {
+    t := ReserveTopWith(env, &[dyn, word.Undefined, word.Undefined]) else {
         return word.Exc
     }
     defer Release(env, t)

@@ -62,10 +62,18 @@ export view struct OsrPass[L: BuildLowering, V: ValidityCells] {
 /// entry's dependency test and loads now (O(registers)) and readies graph building from `header` with `lower`.
 /// Guards whose cell holds in `cells` join `deps` instead.
 export OsrPass[L, V].New(a: &Arena, g: mut helios_ir.Graph, input: CompileInput, lower: L, cells: V, header: u32, guards: []OsrGuard): layout.CompileError!OsrPass[L, V] from a, input, lower, cells {
+    return try OsrPass[L, V].NewWithDataCageMask(a, g, input, lower, cells, header, guards, 0)
+}
+
+/// Like `OsrPass.New`, configuring `Builder.SetDataCageMask` when `data_cage_mask != 0`.
+export OsrPass[L, V].NewWithDataCageMask(a: &Arena, g: mut helios_ir.Graph, input: CompileInput, lower: L, cells: V, header: u32, guards: []OsrGuard, data_cage_mask: u64): layout.CompileError!OsrPass[L, V] from a, input, lower, cells {
     if g.BlockCount() != 0 {
         fail layout.CompileError.Internal()
     }
     var b := Builder.New(a, CompileInput(rec: input.rec, profiles: input.profiles), BuildFrame.Outer())
+    if data_cage_mask != 0 {
+        b.SetDataCageMask(data_cage_mask)
+    }
     code := b.Frame().code
     entry := try g.AddBlock()
     // First the dependency test (J44); INVALID exits in place at L.
@@ -195,7 +203,7 @@ OsrPass[L, V].Guards(mut self, g: mut helios_ir.Graph, live: []u64): layout.Comp
             // A guard on a register dead at L, or an op that is no check of one `Tagged` value.
             fail layout.CompileError.Internal()
         }
-        n := try g.InsertBefore(at, gd.op, helios_ir.Rep.None, [v][..])
+        n := try g.InsertBefore(at, gd.op, helios_ir.Rep.None, &[v])
         try g.SetImm(n, gd.imm)
         try g.SetCheckKind(n, gd.kind)
         try g.SetFrameState(n, fs)
@@ -239,7 +247,7 @@ OsrPass[L, V].Clear(mut self, g: mut helios_ir.Graph): layout.CompileError!void 
             undef = try g.InsertBefore(at, helios_ir.Op.ConstTagged, helios_ir.Rep.Tagged, helios_ir.NoInputs)
             try g.SetImm(undef, word.Undefined)
         }
-        st := try g.InsertBefore(at, helios_ir.Op.StoreRaw, helios_ir.Rep.None, [fp, undef][..])
+        st := try g.InsertBefore(at, helios_ir.Op.StoreRaw, helios_ir.Rep.None, &[fp, undef])
         try g.SetImm(st, 8 * (stack.CellThis + Trunc[u64](r)))
         try g.SetLocs(st, helios_ir.LocSet.Frame())
     }

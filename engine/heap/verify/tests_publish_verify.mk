@@ -156,7 +156,7 @@ test "L6-05 HV1: H1, H2, T15, H8 mixed-starts, and publication checksum catch pl
     mixed_pub := try old1.AllocOld(&c, &tbl, &pool, mut bt, mut chunks, &agent1_cx, 24, frozen_sid, 0, none)
     _ = bt.CellStoreValue(&c, mixed_pub, 24, cage.ObjectHeaderBytes, word.EncodeObjectUnchecked(pub_obj))
     var commit_list := [halo.PublishEntry(idx: mixed_pub, size_bytes: 24, is_string: false, is_slice: false, slice_parent: 0)]
-    _ = halo.CommitPublishBits(&hp, &c, mut bt, mut pub_starts, commit_list[..])
+    _ = halo.CommitPublishBits(&hp, &c, mut bt, mut pub_starts, &commit_list)
 
     pub_str := try pub.AllocPublic(&c, &tbl, &pool, mut bt, mut chunks, &agent1_cx, 32, u32(LayoutStringFlat), StringFlagHash | StringFlagCanonicalNumericComputed, true, none)
     _ = bt.CellStoreRef32(&c, pub_str, 32, 16, 4)
@@ -183,7 +183,7 @@ test "L6-05 HV1: H1, H2, T15, H8 mixed-starts, and publication checksum catch pl
 
     // Record publication checksums.
     var pub_list := [pub_obj, mixed_pub, pub_str, pub_crumbs, pub_sym, pub_bi, pub_nonascii]
-    Assert(pub_sums.RecordCells(&c, &bt, &shapes, &types, pub_list[..]))
+    Assert(pub_sums.RecordCells(&c, &bt, &shapes, &types, &pub_list))
 
     clean := try VerifyVis(sys.arena, &c, &bt, &shapes, &types, &hooks, &sums, &pub_sums, &pub_starts)
     Assert(clean.Ok())

@@ -180,7 +180,7 @@ O11BuildConst101(a: &Arena, g: mut helios_ir.Graph, arity: u16, regs: u16): layo
     _ = try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamNewTarget, helios_ir.NoInputs)
     _ = try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamThis, helios_ir.NoInputs)
     k := try g.AddImm(b0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 101, helios_ir.NoInputs)
-    boxed := try g.Add(b0, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [k][..])
+    boxed := try g.Add(b0, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[k])
     _ = try g.SetReturn(b0, boxed)
 }
 
@@ -269,9 +269,9 @@ O11BuildSpillAcrossCall(a: &Arena, g: mut helios_ir.Graph, arity: u16, regs: u16
     p_this := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamThis, helios_ir.NoInputs)
     p_cb := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
     p_obj := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0 + 1, helios_ir.NoInputs)
-    fs := try g.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, [p_cl, p_argc, p_nt, p_this, p_cb, p_obj][..])
-    // Call `cb` (discarding its return value) while `p_obj` lives in a native spill slot across the call!
-    call_id := try g.Add(b0, helios_ir.Op.CallJs, helios_ir.Rep.Tagged, [p_cb, p_this][..])
+    fs := try g.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, &[p_cl, p_argc, p_nt, p_this, p_cb, p_obj])
+    // Call `cb()` (discarding its return value) while `p_obj` lives in a native spill slot across the call!
+    call_id := try g.Add(b0, helios_ir.Op.CallJs, helios_ir.Rep.Tagged, &[p_cb, p_this])
     try g.SetFrameState(call_id, fs)
     // Return `p_obj` reloaded from the live Helios native spill slot after moving nursery GC!
     _ = try g.SetReturn(b0, p_obj)

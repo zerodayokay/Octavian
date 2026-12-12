@@ -44,7 +44,7 @@ export AllocateSharedArrayBuffer(
     if byte_len > data.MaxStoreBytes || effective_max > data.MaxStoreBytes {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "SharedArrayBuffer allocation failed: byte length exceeds limit")
     }
-    if !env.realm.CanReserveSab(effective_max) {
+    if !runtime.TryReserveExternalMemory(env, effective_max) {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "SharedArrayBuffer reservation exceeds agent budget")
     }
     flags := trusted.StoreFlagShared | (if has_max { trusted.StoreFlagResizable } else { 0 })
@@ -58,6 +58,7 @@ export AllocateSharedArrayBuffer(
             }
         }
     }
+    runtime.ChargeExternalMemory(env, effective_max, false)
     if !WriteSharedBufferStoreIdx(&*env, word.RefIndex(t.Load(&*env.vs, out_slot)), store_idx) {
         return runtime.InternalIn(env)
     }

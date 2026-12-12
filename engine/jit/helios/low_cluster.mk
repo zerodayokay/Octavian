@@ -93,10 +93,16 @@ export plain view struct LowClusterSource {
     export atomics_sites: []LowAtomicsSite
     /// Public interned string atom cage indices (`J5`).
     export public_atoms: []LowPublicAtom
-    /// Site-keyed `SharedArrayBuffer` data-cage descriptors for TypedArray keyed ops (`[B-1]`).
+    /// Site-keyed `SharedArrayBuffer` / unshared `ArrayBuffer` descriptors for TypedArray keyed ops (`[B-1]`).
     export data_buffer_sites: []LowDataBufferSite
     /// Realm VC2/VC3 prototype-chain validity cells guarding `PropKindAddInline` (`[B-5]`).
     export proto_cells: []LowProtoCell
+    /// Verified child closure inline-capture descriptors for `Op.CreateClosure` promotion.
+    export closures: []LowClosureDesc
+    /// Tiny pure Wasm-IR leaf bodies keyed by `(fn_index, pc)` for inline Helios IR lowering.
+    export wasm_inlines: []LowWasmInlineSite
+    /// The function index of the cluster's native 0 (`runtime.NativeTable.Index(0)`), or `LowNoOrdinal`.
+    export native_base: u32
 }
 
 const EmptyHostFast: []LowHostFastEntry = []
@@ -106,6 +112,8 @@ const EmptyAtomicsSites: []LowAtomicsSite = []
 const EmptyPublicAtoms: []LowPublicAtom = []
 const EmptyDataBufferSites: []LowDataBufferSite = []
 const EmptyProtoCells: []LowProtoCell = []
+const EmptyClosures: []LowClosureDesc = []
+const EmptyWasmInlines: []LowWasmInlineSite = []
 
 /// Empty `LowClusterSource` with no tables attached (convenience base for selective initialization).
 export LowClusterSource.Empty(): LowClusterSource {
@@ -126,6 +134,9 @@ export LowClusterSource.Empty(): LowClusterSource {
         public_atoms: EmptyPublicAtoms,
         data_buffer_sites: EmptyDataBufferSites,
         proto_cells: EmptyProtoCells,
+        closures: EmptyClosures,
+        wasm_inlines: EmptyWasmInlines,
+        native_base: LowNoOrdinal,
     )
 }
 
@@ -177,6 +188,10 @@ impl LowSource for LowClusterSource {
         return true
     }
 
+    NativeBase(&self): u32 {
+        return self.native_base
+    }
+
     HostFast(&self, target: u32): ?LowHostFast {
         for e in self.host_fast {
             if e.target == target {
@@ -187,12 +202,60 @@ impl LowSource for LowClusterSource {
     }
 
     HostEntry(&self, entry: u32): ?LowHostFast {
-        if entry == LowHostRegExpDirect || entry == LowHostWasmDirect || (entry & LowHostProtoBit) != 0 {
+        if entry == LowHostBuiltinDirect {
+            // `(callee, this, arg0)`, falling back to `runtime.Call` in the leaf (a full safepoint).
             return some(LowHostFast(
                 entry: entry,
                 arity: 1,
                 values: true,
                 flags: helios_ir.CallMayCollect | helios_ir.CallMayThrow | helios_ir.CallMayRunScript,
+                arg_guards: 0,
+            ))
+        }
+        if entry == LowHostInt32String {
+            // I4: `(callee, this, arg0)` behind the site's `CheckFunction`; allocates, runs no script.
+            return some(LowHostFast(
+                entry: entry,
+                arity: 1,
+                values: true,
+                flags: helios_ir.CallMayCollect | helios_ir.CallMayThrow,
+                arg_guards: 0,
+            ))
+        }
+        if entry == LowHostRegExpDirect {
+            return some(LowHostFast(
+                entry: entry,
+                arity: 1,
+                values: true,
+                flags: helios_ir.CallMayCollect | helios_ir.CallMayThrow | helios_ir.CallMayRunScript,
+                arg_guards: 0,
+            ))
+        }
+        if entry == LowHostWasmDirect {
+            return some(LowHostFast(
+                entry: entry,
+                arity: 4,
+                values: true,
+                flags: helios_ir.CallMayCollect | helios_ir.CallMayThrow | helios_ir.CallMayRunScript,
+                arg_guards: 0,
+            ))
+        }
+        if (entry & LowHostProtoBit) != 0 {
+            return some(LowHostFast(
+                entry: entry,
+                arity: 0,
+                values: true,
+                flags: helios_ir.CallMayCollect | helios_ir.CallMayThrow | helios_ir.CallMayRunScript,
+                arg_guards: 0,
+            ))
+        }
+        if (entry & LowHostCreateClosureBit) != 0 {
+            return some(LowHostFast(
+                entry: entry,
+                arity: 0,
+                values: true,
+                flags: helios_ir.CallMayCollect | helios_ir.CallMayThrow,
+                arg_guards: 0,
             ))
         }
         for e in self.host_fast {
@@ -593,6 +656,21 @@ impl LowSource for LowClusterSource {
         return rec.IsValid() && rec.instance_type == cell.InstanceSharedArrayBuffer
     }
 
+    IsArrayBufferShape(&self, shape_id: u32): bool {
+        ss := self.shapes else { return false }
+        rec := ss.GetShape(shape_id)
+        return rec.IsValid() && rec.instance_type == cell.InstanceArrayBuffer
+    }
+
+    ClosureDesc(&self, child_fn_index: u32): ?LowClosureDesc from self {
+        for c in self.closures {
+            if c.child_fn_index == child_fn_index {
+                return some(c)
+            }
+        }
+        return none
+    }
+
     AddInlineProtoCell(&self, shape_id: u32, key_atom: u32): u32 {
         for c in self.proto_cells {
             if c.shape_id == shape_id && c.key_atom == key_atom {
@@ -600,6 +678,15 @@ impl LowSource for LowClusterSource {
             }
         }
         return BuildNoCell
+    }
+
+    WasmInlineSite(&self, fn_index: u32, pc: u32): ?LowWasmInlineBody {
+        for w in self.wasm_inlines {
+            if w.fn_index == fn_index && w.pc == pc {
+                return some(w.body)
+            }
+        }
+        return none
     }
 }
 

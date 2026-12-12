@@ -54,7 +54,7 @@ test "install: J7 refuses an out-of-reach CodeRel32 with CompileError.Reach in b
     rs0 := r0.Done()
     offs0 := [0, 200]
     rr0 := [0, 2]
-    InstTestBatch(mut cc, &inst, mut ct, bs0[..], offs0[..], rs0[..], rr0[..]).Must()
+    InstTestBatch(mut cc, &inst, mut ct, bs0[..], &offs0, rs0[..], &rr0).Must()
     pa := cc.Placed()[0]
     Assert(pa.failed.IsNone())
     chunk := InstTestChunkOf(&cc, pa.code_index)
@@ -66,7 +66,7 @@ test "install: J7 refuses an out-of-reach CodeRel32 with CompileError.Reach in b
     near_len := cc.MaxObjectBytes()
     Assert(InstTestAppendObject(mut near_bytes, mut near_relocs, near_len, 8))
     near_offs := [0, near_len]
-    InstTestBatch(mut cc, &inst, mut ct, near_bytes.Items(), near_offs[..], near_relocs.Items(), rr0[..]).Must()
+    InstTestBatch(mut cc, &inst, mut ct, near_bytes.Items(), &near_offs, near_relocs.Items(), &rr0).Must()
     near := cc.Placed()[0]
     Assert(near.failed.IsNone() && InstTestChunkOf(&cc, near.code_index) != chunk)
     // Batch 1, normal mode: B calls far, C plain, D calls near, E calls A's entry 16.
@@ -80,7 +80,7 @@ test "install: J7 refuses an out-of-reach CodeRel32 with CompileError.Reach in b
     rs1 := r1.Done()
     offs1 := [0, 100, 200, 300, 400]
     rr1 := [0, 3, 5, 8, 11]
-    InstTestBatch(mut cc, &inst, mut ct, bs1[..], offs1[..], rs1[..], rr1[..]).Must()
+    InstTestBatch(mut cc, &inst, mut ct, bs1[..], &offs1, rs1[..], &rr1).Must()
     p1 := cc.Placed()
     hole := InstTestAlign(pa.start + u64(pa.length))
     Assert(p1[0].failed.Must() == layout.CompileErrorKind.Reach && p1[0].start == 0)
@@ -96,7 +96,7 @@ test "install: J7 refuses an out-of-reach CodeRel32 with CompileError.Reach in b
     rs2 := r2.Done()
     offs2 := [0, 64]
     rr2 := [0, 2]
-    InstTestBatch(mut cc, &inst, mut ct, bs2[..], offs2[..], rs2[..], rr2[..]).Must()
+    InstTestBatch(mut cc, &inst, mut ct, bs2[..], &offs2, rs2[..], &rr2).Must()
     Assert(cc.Placed()[0].start == hole)
     // Batch 3, far-chunks mode: far and near are both refused; A's own chunk stays in reach.
     cc.SetFarChunks(true)
@@ -109,7 +109,7 @@ test "install: J7 refuses an out-of-reach CodeRel32 with CompileError.Reach in b
     Assert(InstTestAppendCaller(mut b3, mut r3, 100, pa.code_index, 16))
     bs3 := b3.Done()
     rs3 := r3.Done()
-    InstTestBatch(mut cc, &inst, mut ct, bs3[..], offs3[..], rs3[..], rr3[..]).Must()
+    InstTestBatch(mut cc, &inst, mut ct, bs3[..], &offs3, rs3[..], &rr3).Must()
     p3 := cc.Placed()
     Assert(p3[0].failed.Must() == layout.CompileErrorKind.Reach)
     Assert(p3[1].failed.Must() == layout.CompileErrorKind.Reach)
@@ -127,7 +127,7 @@ test "install: J7 refuses an out-of-reach CodeRel32 with CompileError.Reach in b
     Assert(InstTestAppendCaller(mut b4, mut r4, 100, pa.code_index, pa.length))
     offs4 := [0, 100]
     rr4 := [0, 3]
-    InstTestBatch(mut cc, &inst, mut ct, b4.Items(), offs4[..], r4.Items(), rr4[..]).Must()
+    InstTestBatch(mut cc, &inst, mut ct, b4.Items(), &offs4, r4.Items(), &rr4).Must()
     Assert(cc.Placed()[0].failed.Must() == layout.CompileErrorKind.Internal)
     ct.Release()
     cc.Release()
@@ -166,9 +166,9 @@ test "install: an Imm32CodeObject site keeps its kind bits, Imm32 values stay as
     rs := r.Done()
     record_tables: [1]u64 = [0x1234_5678_9ABC_DEF0]
     cluster_tables: [1]u64 = [0xFEDC_BA98_7654_3210]
-    cc.SetClusterTables(cluster_tables[..]).Must()
-    objs := [InstTestObject(bs[..], 0, 32, rs[..], 0, 4, record_tables[..])]
-    cc.Install(&inst, mut ct, objs[..]).Must()
+    cc.SetClusterTables(&cluster_tables).Must()
+    objs := [InstTestObject(bs[..], 0, 32, rs[..], 0, 4, &record_tables)]
+    cc.Install(&inst, mut ct, &objs).Must()
     p := cc.Placed()[0]
     Assert(p.failed.IsNone())
     Assert(Trunc[u32](InstTestLeAt(p.start + 1, 4)) == desc && Trunc[u32](InstTestLeAt(p.start + 6, 4)) == 0x1234_5678)
@@ -299,7 +299,7 @@ InstTestClusterRun(inst: &CodeInstaller, heap: &Heap, cluster: u32, ok: &atomic.
     var starts: [120]u64 = [0; 120]
     var good := true
     for b in 0..30 {
-        cc.Install(inst, mut ct, objs[..]) else {
+        cc.Install(inst, mut ct, &objs) else {
             good = false
             break
         }
@@ -353,10 +353,10 @@ test "install: a refused region is held for release and never used for another b
     code: [1]u8 = [0xC3]
     relocs: [0]masm_x64.Reloc = []
     tables: [0]u64 = []
-    objs := [InstTestObject(code[..], 0, 1, relocs[..], 0, 0, tables[..])]
-    Assert(InstTestKind(cc.Place(&inst, &ct, objs[..])) == layout.CompileErrorKind.Internal)
+    objs := [InstTestObject(&code, 0, 1, &relocs, 0, 0, &tables)]
+    Assert(InstTestKind(cc.Place(&inst, &ct, &objs)) == layout.CompileErrorKind.Internal)
     Assert(vm.CodeRegionCount() == 1 && cc.Placed()[0].start == 0 && cc.Records().Len() == 0)
-    Assert(InstTestKind(cc.Install(&inst, mut ct, objs[..])) == layout.CompileErrorKind.Internal)
+    Assert(InstTestKind(cc.Install(&inst, mut ct, &objs)) == layout.CompileErrorKind.Internal)
     Assert(vm.CodeRegionCount() == 1)
     ct.Release()
     cc.Release()
@@ -372,12 +372,12 @@ test "install: a full code table rolls back the new entries, placements and reco
     code: [1]u8 = [0xC3]
     relocs: [0]masm_x64.Reloc = []
     tables: [0]u64 = []
-    obj := InstTestObject(code[..], 0, 1, relocs[..], 0, 0, tables[..])
+    obj := InstTestObject(&code, 0, 1, &relocs, 0, 0, &tables)
     first := [obj]
-    cc.Install(&inst, mut ct, first[..]).Must()
+    cc.Install(&inst, mut ct, &first).Must()
     older := cc.Placed()[0]
     objs := [obj, obj]
-    cc.Place(&inst, &ct, objs[..]).Must()
+    cc.Place(&inst, &ct, &objs).Must()
     start := cc.Placed()[0].start
     Assert(start != 0)
     Assert(InstTestKind(cc.Commit(&inst, mut ct)) == layout.CompileErrorKind.Internal)
@@ -396,14 +396,14 @@ test "install: a rejected range update preserves the old map and permits the nex
     inst := CodeInstaller.New(sys.heap.Alloc(), vm.MaxCodeRegions).Must()
     old := vm.CodeRange(start: 64, end: 128, code_index: 1, cluster_id: InstTestCluster)
     initial := [old]
-    snap := vm.CodeMapSnapshot.Of(initial[..]).Must()
+    snap := vm.CodeMapSnapshot.Of(&initial).Must()
     Assert(snap.Lookup(64).Must().code_index == 1 && snap.Lookup(128).IsNone())
-    inst.PublishRanges(initial[..]).Must()
+    inst.PublishRanges(&initial).Must()
     rejected := [vm.CodeRange(start: 64, end: 96, code_index: 2, cluster_id: InstTestCluster)]
-    Assert(InstTestKind(inst.PublishRanges(rejected[..])) == layout.CompileErrorKind.Internal)
+    Assert(InstTestKind(inst.PublishRanges(&rejected)) == layout.CompileErrorKind.Internal)
     Assert(vm.CodeMapLookup(64).Must().code_index == 1)
     next := [vm.CodeRange(start: 128, end: 192, code_index: 3, cluster_id: InstTestCluster)]
-    inst.PublishRanges(next[..]).Must()
+    inst.PublishRanges(&next).Must()
     Assert(vm.CodeMapLookup(64).Must().code_index == 1 && vm.CodeMapLookup(128).Must().code_index == 3)
     inst.Release()
 }

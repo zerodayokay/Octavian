@@ -138,7 +138,7 @@ InspectRunBody(e: mut octavian.Engine, sc: &Scope, ctx: &WsInspectCtx into sc) {
 IsHandshakeStartMethod(a: &Arena, raw_json: str): (start: bool, clear_brk: bool) {
     var sc := a.Sub() else { return (start: false, clear_brk: false) }
     defer sc.Free()
-    v := json.Parse(&sc, raw_json) else { return (start: false, clear_brk: false) }
+    v := json.ParseDom(&sc, raw_json) else { return (start: false, clear_brk: false) }
     mv := v.Get("method") else { return (start: false, clear_brk: false) }
     m := mv.Str() else { return (start: false, clear_brk: false) }
     if m == "Runtime.runIfWaitingForDebugger" {

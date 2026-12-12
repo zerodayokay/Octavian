@@ -90,7 +90,7 @@ PeaPass.Materialize(mut self, g: mut helios_ir.Graph, w: int, bits: u64, before:
     var left := all
     links := self.edge_mat.Len()
     for left != 0 {
-        v := self.NextToAllocate(refs[..], left)
+        v := self.NextToAllocate(&refs, left)
         if v < 0 {
             // A cycle of arguments objects alone cannot be (see NextToAllocate): a bug of this pass, reported as a
             // failed compile.
@@ -187,7 +187,7 @@ PeaPass.Allocate(mut self, g: mut helios_ir.Graph, w: int, v: int, vals: []helio
         }
         .Array {
             len := try self.ConstIndex(g, int(vt.cap))
-            m := try g.InsertBefore(at, helios_ir.Op.AllocArray, helios_ir.Rep.Index32, [len][..])
+            m := try g.InsertBefore(at, helios_ir.Op.AllocArray, helios_ir.Rep.Index32, &[len])
             try g.SetImm(m, vt.imm)
             m
         }
@@ -210,7 +210,7 @@ PeaPass.Allocate(mut self, g: mut helios_ir.Graph, w: int, v: int, vals: []helio
 PeaPass.EmitStore(mut self, g: mut helios_ir.Graph, v: int, m: helios_ir.NodeId, elems: helios_ir.NodeId, shape: u32, k: int, val: helios_ir.NodeId, flags: u8, at: helios_ir.NodeId): layout.CompileError!void {
     vt := self.virts[v]
     if vt.kind == PeaKind.Object {
-        s := try g.InsertBefore(at, helios_ir.Op.StoreField, helios_ir.Rep.None, [m, val][..])
+        s := try g.InsertBefore(at, helios_ir.Op.StoreField, helios_ir.Rep.None, &[m, val])
         try g.SetImm(s, self.shapes.Offset(shape, k))
         try g.SetLocs(s, self.shapes.Locs(shape, k))
         try g.SetFlags(s, flags)
@@ -218,7 +218,7 @@ PeaPass.EmitStore(mut self, g: mut helios_ir.Graph, v: int, m: helios_ir.NodeId,
         return
     }
     idx := try self.ConstIndex(g, k)
-    s := try g.InsertBefore(at, helios_ir.Op.StoreElement, helios_ir.Rep.None, [elems, idx, val][..])
+    s := try g.InsertBefore(at, helios_ir.Op.StoreElement, helios_ir.Rep.None, &[elems, idx, val])
     try g.SetImm(s, vt.imm)
     try g.SetLocs(s, helios_ir.LocSet.Elements(Trunc[u8](vt.imm)))
     try g.SetFlags(s, flags)

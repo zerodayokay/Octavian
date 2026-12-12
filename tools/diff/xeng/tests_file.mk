@@ -74,7 +74,7 @@ Refused(sys: &System, dir: str, vote: Vote, program: []u8, runs: []EngineRun, kn
 TestDir(sys: &System, name: str): str from sys {
     a := sys.arena
     var tag: [8]u8 = [0; 8]
-    sys.io.Random(mut tag[..]).Must()
+    sys.io.Random(mut tag).Must()
     var x: u64 = 0
     for b in tag {
         x = (x << 8) | u64(b)
@@ -88,29 +88,29 @@ test "VT9: the filing tool refuses a report without the reduced program or the f
     defer fs.RemoveAll(sys.io, dir) else {}
     runs := FourRuns(a)
     program := b"print([1].length + 1);\n"
-    Refused(sys, dir, Vote.OctMismatch, b"", runs, NoKnown[..], "program")
-    Refused(sys, dir, Vote.OctMismatch, b" \n\t\n", runs, NoKnown[..], "program")
-    Refused(sys, dir, Vote.OctMismatch, program, runs[..3], NoKnown[..], "outputs")
-    Refused(sys, dir, Vote.OctMismatch, program, runs[..1], NoKnown[..], "outputs")
+    Refused(sys, dir, Vote.OctMismatch, b"", runs, &NoKnown, "program")
+    Refused(sys, dir, Vote.OctMismatch, b" \n\t\n", runs, &NoKnown, "program")
+    Refused(sys, dir, Vote.OctMismatch, program, runs[..3], &NoKnown, "outputs")
+    Refused(sys, dir, Vote.OctMismatch, program, runs[..1], &NoKnown, "outputs")
     var unstarted := List[EngineRun].New(a)
     for r in runs {
         unstarted.Push(r).Must()
     }
     unstarted.ItemsMut()[2].run.exit = diff.Exit.NoStart
-    Refused(sys, dir, Vote.OctMismatch, program, unstarted.Items(), NoKnown[..], "outputs")
+    Refused(sys, dir, Vote.OctMismatch, program, unstarted.Items(), &NoKnown, "outputs")
     var twice := List[EngineRun].New(a)
     for r in runs {
         twice.Push(r).Must()
     }
     twice.ItemsMut()[3].engine = "d8"
-    Refused(sys, dir, Vote.OctMismatch, program, twice.Items(), NoKnown[..], "outputs")
-    Refused(sys, dir, Vote.Agree, program, runs, NoKnown[..], "nothing")
-    Refused(sys, dir, Vote.NoVerdict, program, runs, NoKnown[..], "nothing")
+    Refused(sys, dir, Vote.OctMismatch, program, twice.Items(), &NoKnown, "outputs")
+    Refused(sys, dir, Vote.Agree, program, runs, &NoKnown, "nothing")
+    Refused(sys, dir, Vote.NoVerdict, program, runs, &NoKnown, "nothing")
     id := ProgramId(a, program).Must()
     known := [Known(id: id, clause: "c", note: "")]
-    Refused(sys, dir, Vote.OctMismatch, program, runs, known[..], "known")
+    Refused(sys, dir, Vote.OctMismatch, program, runs, &known, "known")
     // A complete report is written: the program and the four outputs.
-    path := FileReport(a, sys.io, dir, Vote.OctMismatch, program, runs, NoKnown[..]).Must()
+    path := FileReport(a, sys.io, dir, Vote.OctMismatch, program, runs, &NoKnown).Must()
     Assert(path == a.Fmt("{d}/octavian-mismatch/{i}", (d: dir, i: id)).Must())
     Assert(simd.Equal(fs.ReadBytes(a, sys.io, a.Fmt("{p}/program.js", (p: path)).Must()).Must(), program))
     outputs := fs.ReadText(a, sys.io, a.Fmt("{p}/outputs.txt", (p: path)).Must()).Must()
@@ -122,9 +122,9 @@ test "VT9: the filing tool refuses a report without the reduced program or the f
         five.Push(r).Must()
     }
     five.Push(EngineRun(engine: "hermes", run: runs[1].run)).Must()
-    _ = FileReport(a, sys.io, dir, Vote.OctMismatch, b"print(5);\n", five.Items(), NoKnown[..]).Must()
+    _ = FileReport(a, sys.io, dir, Vote.OctMismatch, b"print(5);\n", five.Items(), &NoKnown).Must()
     // A peer split is filed for review even when known.txt lists the program.
-    split := FileReport(a, sys.io, dir, Vote.PeerSplit, program, runs, known[..]).Must()
+    split := FileReport(a, sys.io, dir, Vote.PeerSplit, program, runs, &known).Must()
     Assert(split.Has("/peer-split/"))
 }
 
@@ -150,12 +150,12 @@ test "real qjs runs: the prelude's print and normalize, a planted mismatch filed
     defer fs.RemoveAll(sys.io, work) else {}
     defer fs.RemoveAll(sys.io, dir) else {}
     budget := time.Millis(10000)
-    octavian := QjsConfig(sys, "octavian-planted", ["--std"][..])
-    peers := [QjsConfig(sys, "p1", NoFlags[..]), QjsConfig(sys, "p2", NoFlags[..]), QjsConfig(sys, "p3", NoFlags[..])]
+    octavian := QjsConfig(sys, "octavian-planted", &["--std"])
+    peers := [QjsConfig(sys, "p1", &NoFlags), QjsConfig(sys, "p2", &NoFlags), QjsConfig(sys, "p3", &NoFlags)]
     // The prelude: print joins its arguments with spaces through String;
     // normalize prints a math line and returns each kind's stand-in.
     prog := b"print(1, 'a', null, [2, 3]);\nprint(normalize('math', Math.sin(1)) + 1, normalize('math', -0), normalize('sort', [3, 1, 2]).join(), normalize('date-parse', 5), normalize('intl', 'x') === '');\ntry { normalize('nope', 1); } catch (e) { print(e instanceof TypeError); }\n"
-    runs := RunBallot(a, sys.io, &octavian, peers[..], prog, work, budget).Must()
+    runs := RunBallot(a, sys.io, &octavian, &peers, prog, work, budget).Must()
     Assert(runs.Len() == 4 && runs[0].engine == "octavian-planted" && runs[3].engine == "p3")
     want := a.Fmt("1 a null 2,3\n{m}0.8414709848078965\n{m}-0\n1 0 1,2,3 0 true\ntrue\n", (m: NormMarker)).Must()
     for r in runs {
@@ -164,12 +164,12 @@ test "real qjs runs: the prelude's print and normalize, a planted mismatch filed
     Assert(CastVote(runs) == Vote.Agree)
     // Planted: `--std` gives the "Octavian" run a global the peers lack.
     planted := b"print(typeof std);\n"
-    filed := RunAndFile(a, sys.io, &octavian, peers[..], planted, work, budget, NoKnown[..], dir).Must()
+    filed := RunAndFile(a, sys.io, &octavian, &peers, planted, work, budget, &NoKnown, dir).Must()
     Assert(filed.vote == Vote.OctMismatch)
     outputs := fs.ReadText(a, sys.io, a.Fmt("{p}/outputs.txt", (p: filed.path)).Must()).Must()
     Assert(outputs.Has("== octavian-planted exit=normal code=0 error=: \nobject\n") && outputs.Has("== p3 exit=normal code=0 error=: \nundefined\n"))
     known := [Known(id: ProgramId(a, planted).Must(), clause: "c", note: "")]
-    match RunAndFile(a, sys.io, &octavian, peers[..], planted, work, budget, known[..], dir) {
+    match RunAndFile(a, sys.io, &octavian, &peers, planted, work, budget, &known, dir) {
         ok(_) { Assert(false) }
         err(e) {
             match e {
@@ -180,7 +180,7 @@ test "real qjs runs: the prelude's print and normalize, a planted mismatch filed
     }
     // An uncaught error is compared by constructor name: no verdict to file.
     thrown := b"null.x;\n"
-    match RunAndFile(a, sys.io, &octavian, peers[..], thrown, work, budget, NoKnown[..], dir) {
+    match RunAndFile(a, sys.io, &octavian, &peers, thrown, work, budget, &NoKnown, dir) {
         ok(_) { Assert(false) }
         err(e) {
             match e {
@@ -195,11 +195,11 @@ test "SC2's two vote programs run to their end under the pinned qjs" (sys: &Syst
     a := sys.arena
     work := TestDir(sys, "sc2")
     defer fs.RemoveAll(sys.io, work) else {}
-    qjs := QjsConfig(sys, "qjs", NoFlags[..])
+    qjs := QjsConfig(sys, "qjs", &NoFlags)
     for name in ["legacy-regexp", "error-stack-accessor"] {
         path := a.Fmt("{r}/tools/diff/xeng/sc2/{n}.js", (r: TestRoot(a, sys.io), n: name)).Must()
         program := fs.ReadBytes(a, sys.io, path).Must()
-        runs := RunBallot(a, sys.io, &qjs, NoConfigs[..], program, work, time.Millis(10000)).Must()
+        runs := RunBallot(a, sys.io, &qjs, &NoConfigs, program, work, time.Millis(10000)).Must()
         o := &runs[0].run
         Assert(o.exit == diff.Exit.Normal)
         // The first line names the feature and an answer; which answer is

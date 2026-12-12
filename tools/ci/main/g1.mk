@@ -358,7 +358,7 @@ CheckStackQueryJson(
     max_frames: int,
     findings: mut List[CiFinding],
 ): OutOfMemory!void {
-    doc := json.Parse(a, try DupStr(a, json_text)) else {
+    doc := json.ParseDom(a, try DupStr(a, json_text)) else {
         try AddCiFinding(a, findings, "G1", try a.Fmt("target '{t}': invalid JSON from mk query stack", (t: target_name)))
         return
     }
@@ -547,7 +547,7 @@ RunG1Check(sys: &System, mk_exe: str, root: str): OutOfMemory!bool {
         if ar := FindStackAuditByTarget(parsed.audits.Items(), t.target) {
             member_root := try JoinPath(sys.arena, root, t.member_dir)
             q_argv := [mk_exe, "query", "stack", "--root", member_root, ar.stack_symbol, "--json"]
-            res := proc.Run(sys.arena, sys.io, q_argv[..], b"", 1_048_576) else {
+            res := proc.Run(sys.arena, sys.io, &q_argv, b"", 1_048_576) else {
                 try AddCiFinding(sys.arena, mut findings, "G1", try sys.arena.Fmt("active target '{t}': failed to invoke mk query stack", (t: t.target)))
                 continue
             }

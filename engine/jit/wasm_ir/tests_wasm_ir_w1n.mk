@@ -63,7 +63,7 @@ test "w1n: pure triangle (then/else, with arm params) and diamond if-conversion 
     ft.result_types.Push(IrType.I32).Must()
     p_cond := ft.AddBlockParam(EntryBlock, IrType.I32).Must()
     p_x := ft.AddBlockParam(EntryBlock, IrType.I32).Must()
-    c1 := ft.AllocInst(EntryBlock, IrOp.ConstI32, IrType.I32, InstFlagPure, NoVals, 1, 0, no_extra[..]).Must()
+    c1 := ft.AllocInst(EntryBlock, IrOp.ConstI32, IrType.I32, InstFlagPure, NoVals, 1, 0, &no_extra).Must()
     ft.LinkInstEnd(EntryBlock, c1)
     v_one := ft.insts[Cast[int](c1)].result
 
@@ -73,9 +73,9 @@ test "w1n: pure triangle (then/else, with arm params) and diamond if-conversion 
     mp := ft.AddBlockParam(bm, IrType.I32).Must()
 
     t_in_a: [1]ValId = [p_x]
-    t_in := ft.PushArgs(t_in_a[..]).Must()
+    t_in := ft.PushArgs(&t_in_a).Must()
     e_in_a: [1]ValId = [p_x]
-    e_in := ft.PushArgs(e_in_a[..]).Must()
+    e_in := ft.PushArgs(&e_in_a).Must()
     ft.blocks[0].term = Term.BrIf(
         cond: p_cond,
         then_blk: bt,
@@ -86,13 +86,13 @@ test "w1n: pure triangle (then/else, with arm params) and diamond if-conversion 
         else_args_len: e_in.len,
     )
     add_a: [2]ValId = [tp, v_one]
-    add_id := ft.AllocInst(bt, IrOp.I32Add, IrType.I32, InstFlagPure, add_a[..], 0, 0, no_extra[..]).Must()
+    add_id := ft.AllocInst(bt, IrOp.I32Add, IrType.I32, InstFlagPure, &add_a, 0, 0, &no_extra).Must()
     ft.LinkInstEnd(bt, add_id)
     tm_a: [1]ValId = [ft.insts[Cast[int](add_id)].result]
-    tm_s := ft.PushArgs(tm_a[..]).Must()
+    tm_s := ft.PushArgs(&tm_a).Must()
     ft.blocks[Cast[int](bt)].term = Term.Jump(target: bm, args_off: tm_s.off, args_len: tm_s.len)
     ret_a: [1]ValId = [mp]
-    ret_s := ft.PushArgs(ret_a[..]).Must()
+    ret_s := ft.PushArgs(&ret_a).Must()
     ft.blocks[Cast[int](bm)].term = Term.Return(vals_off: ret_s.off, vals_len: ret_s.len)
 
     ComputeCfg(a, mut ft).Must()
@@ -113,9 +113,9 @@ test "w1n: pure triangle (then/else, with arm params) and diamond if-conversion 
     fe.result_types.Push(IrType.I32).Must()
     e_c := fe.AddBlockParam(EntryBlock, IrType.I32).Must()
     e_x := fe.AddBlockParam(EntryBlock, IrType.I32).Must()
-    cz := fe.AllocInst(EntryBlock, IrOp.ConstI32, IrType.I32, InstFlagPure, NoVals, 0, 0, no_extra[..]).Must()
+    cz := fe.AllocInst(EntryBlock, IrOp.ConstI32, IrType.I32, InstFlagPure, NoVals, 0, 0, &no_extra).Must()
     fe.LinkInstEnd(EntryBlock, cz)
-    c7 := fe.AllocInst(EntryBlock, IrOp.ConstI32, IrType.I32, InstFlagPure, NoVals, 7, 0, no_extra[..]).Must()
+    c7 := fe.AllocInst(EntryBlock, IrOp.ConstI32, IrType.I32, InstFlagPure, NoVals, 7, 0, &no_extra).Must()
     fe.LinkInstEnd(EntryBlock, c7)
     vz := fe.insts[Cast[int](cz)].result
     v7 := fe.insts[Cast[int](c7)].result
@@ -124,7 +124,7 @@ test "w1n: pure triangle (then/else, with arm params) and diamond if-conversion 
     bm2 := fe.NewBlock().Must()
     mp2 := fe.AddBlockParam(bm2, IrType.I32).Must()
     ta2_a: [1]ValId = [e_x]
-    ta2 := fe.PushArgs(ta2_a[..]).Must()
+    ta2 := fe.PushArgs(&ta2_a).Must()
     fe.blocks[0].term = Term.BrCmpI32(
         cc: CmpEq,
         lhs: e_c,
@@ -137,13 +137,13 @@ test "w1n: pure triangle (then/else, with arm params) and diamond if-conversion 
         else_args_len: 0,
     )
     eadd_a: [2]ValId = [e_x, v7]
-    eadd := fe.AllocInst(be, IrOp.I32Add, IrType.I32, InstFlagPure, eadd_a[..], 0, 0, no_extra[..]).Must()
+    eadd := fe.AllocInst(be, IrOp.I32Add, IrType.I32, InstFlagPure, &eadd_a, 0, 0, &no_extra).Must()
     fe.LinkInstEnd(be, eadd)
     em_a: [1]ValId = [fe.insts[Cast[int](eadd)].result]
-    em_s := fe.PushArgs(em_a[..]).Must()
+    em_s := fe.PushArgs(&em_a).Must()
     fe.blocks[Cast[int](be)].term = Term.Jump(target: bm2, args_off: em_s.off, args_len: em_s.len)
     r2_a: [1]ValId = [mp2]
-    r2_s := fe.PushArgs(r2_a[..]).Must()
+    r2_s := fe.PushArgs(&r2_a).Must()
     fe.blocks[Cast[int](bm2)].term = Term.Return(vals_off: r2_s.off, vals_len: r2_s.len)
 
     ComputeCfg(a, mut fe).Must()
@@ -186,19 +186,19 @@ test "w1n: pure triangle (then/else, with arm params) and diamond if-conversion 
         else_args_len: 0,
     )
     dt_args: [2]ValId = [da, db]
-    dt_sub := fd.AllocInst(dt, IrOp.I64Sub, IrType.I64, InstFlagPure, dt_args[..], 0, 0, no_extra[..]).Must()
+    dt_sub := fd.AllocInst(dt, IrOp.I64Sub, IrType.I64, InstFlagPure, &dt_args, 0, 0, &no_extra).Must()
     fd.LinkInstEnd(dt, dt_sub)
     de_args: [2]ValId = [db, da]
-    de_sub := fd.AllocInst(de, IrOp.I64Sub, IrType.I64, InstFlagPure, de_args[..], 0, 0, no_extra[..]).Must()
+    de_sub := fd.AllocInst(de, IrOp.I64Sub, IrType.I64, InstFlagPure, &de_args, 0, 0, &no_extra).Must()
     fd.LinkInstEnd(de, de_sub)
     dtm_a: [2]ValId = [fd.insts[Cast[int](dt_sub)].result, df]
-    dtm_s := fd.PushArgs(dtm_a[..]).Must()
+    dtm_s := fd.PushArgs(&dtm_a).Must()
     fd.blocks[Cast[int](dt)].term = Term.Jump(target: dm, args_off: dtm_s.off, args_len: dtm_s.len)
     dem_a: [2]ValId = [fd.insts[Cast[int](de_sub)].result, df]
-    dem_s := fd.PushArgs(dem_a[..]).Must()
+    dem_s := fd.PushArgs(&dem_a).Must()
     fd.blocks[Cast[int](de)].term = Term.Jump(target: dm, args_off: dem_s.off, args_len: dem_s.len)
     dret_a: [1]ValId = [dm_i]
-    dret_s := fd.PushArgs(dret_a[..]).Must()
+    dret_s := fd.PushArgs(&dret_a).Must()
     fd.blocks[Cast[int](dm)].term = Term.Return(vals_off: dret_s.off, vals_len: dret_s.len)
 
     ComputeCfg(a, mut fd).Must()
@@ -223,66 +223,66 @@ test "w1n: Select algebraic simplifications (I32Eqz, I32Eq/Ne 0, identical arms,
     pt := f.AddBlockParam(EntryBlock, IrType.I32).Must()
     pf := f.AddBlockParam(EntryBlock, IrType.I32).Must()
 
-    c0_id := f.AllocInst(EntryBlock, IrOp.ConstI32, IrType.I32, InstFlagPure, NoVals, 0, 0, no_extra[..]).Must()
+    c0_id := f.AllocInst(EntryBlock, IrOp.ConstI32, IrType.I32, InstFlagPure, NoVals, 0, 0, &no_extra).Must()
     f.LinkInstEnd(EntryBlock, c0_id)
-    c1_id := f.AllocInst(EntryBlock, IrOp.ConstI32, IrType.I32, InstFlagPure, NoVals, 1, 0, no_extra[..]).Must()
+    c1_id := f.AllocInst(EntryBlock, IrOp.ConstI32, IrType.I32, InstFlagPure, NoVals, 1, 0, &no_extra).Must()
     f.LinkInstEnd(EntryBlock, c1_id)
     v0 := f.insts[Cast[int](c0_id)].result
     v1 := f.insts[Cast[int](c1_id)].result
 
     // 1. `Select(I32Eqz(pc), pt, pf)` -> `Select(pc, pf, pt)`
     eqz_a: [1]ValId = [pc]
-    eqz_id := f.AllocInst(EntryBlock, IrOp.I32Eqz, IrType.I32, InstFlagPure, eqz_a[..], 0, 0, no_extra[..]).Must()
+    eqz_id := f.AllocInst(EntryBlock, IrOp.I32Eqz, IrType.I32, InstFlagPure, &eqz_a, 0, 0, &no_extra).Must()
     f.LinkInstEnd(EntryBlock, eqz_id)
     s1_a: [3]ValId = [f.insts[Cast[int](eqz_id)].result, pt, pf]
-    s1_id := f.AllocInst(EntryBlock, IrOp.Select, IrType.I32, InstFlagPure, s1_a[..], 0, 0, no_extra[..]).Must()
+    s1_id := f.AllocInst(EntryBlock, IrOp.Select, IrType.I32, InstFlagPure, &s1_a, 0, 0, &no_extra).Must()
     f.LinkInstEnd(EntryBlock, s1_id)
 
     // 2. `Select(I32Eq(pc, 0), pt, pf)` -> `Select(pc, pf, pt)`
     eq0_a: [2]ValId = [pc, v0]
-    eq0_id := f.AllocInst(EntryBlock, IrOp.I32Eq, IrType.I32, InstFlagPure, eq0_a[..], 0, 0, no_extra[..]).Must()
+    eq0_id := f.AllocInst(EntryBlock, IrOp.I32Eq, IrType.I32, InstFlagPure, &eq0_a, 0, 0, &no_extra).Must()
     f.LinkInstEnd(EntryBlock, eq0_id)
     s2_a: [3]ValId = [f.insts[Cast[int](eq0_id)].result, pt, pf]
-    s2_id := f.AllocInst(EntryBlock, IrOp.Select, IrType.I32, InstFlagPure, s2_a[..], 0, 0, no_extra[..]).Must()
+    s2_id := f.AllocInst(EntryBlock, IrOp.Select, IrType.I32, InstFlagPure, &s2_a, 0, 0, &no_extra).Must()
     f.LinkInstEnd(EntryBlock, s2_id)
 
     // 3. `Select(I32Ne(pc, 0), pt, pf)` -> `Select(pc, pt, pf)`
     ne0_a: [2]ValId = [pc, v0]
-    ne0_id := f.AllocInst(EntryBlock, IrOp.I32Ne, IrType.I32, InstFlagPure, ne0_a[..], 0, 0, no_extra[..]).Must()
+    ne0_id := f.AllocInst(EntryBlock, IrOp.I32Ne, IrType.I32, InstFlagPure, &ne0_a, 0, 0, &no_extra).Must()
     f.LinkInstEnd(EntryBlock, ne0_id)
     s3_a: [3]ValId = [f.insts[Cast[int](ne0_id)].result, pt, pf]
-    s3_id := f.AllocInst(EntryBlock, IrOp.Select, IrType.I32, InstFlagPure, s3_a[..], 0, 0, no_extra[..]).Must()
+    s3_id := f.AllocInst(EntryBlock, IrOp.Select, IrType.I32, InstFlagPure, &s3_a, 0, 0, &no_extra).Must()
     f.LinkInstEnd(EntryBlock, s3_id)
 
     // 4. `Select(pc, pt, pt)` -> `pt`, `Select(1, pt, pf)` -> `pt`, `Select(0, pt, pf)` -> `pf`
     s4_a: [3]ValId = [pc, pt, pt]
-    s4_id := f.AllocInst(EntryBlock, IrOp.Select, IrType.I32, InstFlagPure, s4_a[..], 0, 0, no_extra[..]).Must()
+    s4_id := f.AllocInst(EntryBlock, IrOp.Select, IrType.I32, InstFlagPure, &s4_a, 0, 0, &no_extra).Must()
     f.LinkInstEnd(EntryBlock, s4_id)
     s5_a: [3]ValId = [v1, pt, pf]
-    s5_id := f.AllocInst(EntryBlock, IrOp.Select, IrType.I32, InstFlagPure, s5_a[..], 0, 0, no_extra[..]).Must()
+    s5_id := f.AllocInst(EntryBlock, IrOp.Select, IrType.I32, InstFlagPure, &s5_a, 0, 0, &no_extra).Must()
     f.LinkInstEnd(EntryBlock, s5_id)
     s6_a: [3]ValId = [v0, pt, pf]
-    s6_id := f.AllocInst(EntryBlock, IrOp.Select, IrType.I32, InstFlagPure, s6_a[..], 0, 0, no_extra[..]).Must()
+    s6_id := f.AllocInst(EntryBlock, IrOp.Select, IrType.I32, InstFlagPure, &s6_a, 0, 0, &no_extra).Must()
     f.LinkInstEnd(EntryBlock, s6_id)
 
     // Combine all 6 results so none are dead prior to simplification.
     sum1_a: [2]ValId = [f.insts[Cast[int](s1_id)].result, f.insts[Cast[int](s2_id)].result]
-    sum1 := f.AllocInst(EntryBlock, IrOp.I32Add, IrType.I32, InstFlagPure, sum1_a[..], 0, 0, no_extra[..]).Must()
+    sum1 := f.AllocInst(EntryBlock, IrOp.I32Add, IrType.I32, InstFlagPure, &sum1_a, 0, 0, &no_extra).Must()
     f.LinkInstEnd(EntryBlock, sum1)
     sum2_a: [2]ValId = [f.insts[Cast[int](sum1)].result, f.insts[Cast[int](s3_id)].result]
-    sum2 := f.AllocInst(EntryBlock, IrOp.I32Add, IrType.I32, InstFlagPure, sum2_a[..], 0, 0, no_extra[..]).Must()
+    sum2 := f.AllocInst(EntryBlock, IrOp.I32Add, IrType.I32, InstFlagPure, &sum2_a, 0, 0, &no_extra).Must()
     f.LinkInstEnd(EntryBlock, sum2)
     sum3_a: [2]ValId = [f.insts[Cast[int](sum2)].result, f.insts[Cast[int](s4_id)].result]
-    sum3 := f.AllocInst(EntryBlock, IrOp.I32Add, IrType.I32, InstFlagPure, sum3_a[..], 0, 0, no_extra[..]).Must()
+    sum3 := f.AllocInst(EntryBlock, IrOp.I32Add, IrType.I32, InstFlagPure, &sum3_a, 0, 0, &no_extra).Must()
     f.LinkInstEnd(EntryBlock, sum3)
     sum4_a: [2]ValId = [f.insts[Cast[int](sum3)].result, f.insts[Cast[int](s5_id)].result]
-    sum4 := f.AllocInst(EntryBlock, IrOp.I32Add, IrType.I32, InstFlagPure, sum4_a[..], 0, 0, no_extra[..]).Must()
+    sum4 := f.AllocInst(EntryBlock, IrOp.I32Add, IrType.I32, InstFlagPure, &sum4_a, 0, 0, &no_extra).Must()
     f.LinkInstEnd(EntryBlock, sum4)
     sum5_a: [2]ValId = [f.insts[Cast[int](sum4)].result, f.insts[Cast[int](s6_id)].result]
-    sum5 := f.AllocInst(EntryBlock, IrOp.I32Add, IrType.I32, InstFlagPure, sum5_a[..], 0, 0, no_extra[..]).Must()
+    sum5 := f.AllocInst(EntryBlock, IrOp.I32Add, IrType.I32, InstFlagPure, &sum5_a, 0, 0, &no_extra).Must()
     f.LinkInstEnd(EntryBlock, sum5)
     r_a: [1]ValId = [f.insts[Cast[int](sum5)].result]
-    r_s := f.PushArgs(r_a[..]).Must()
+    r_s := f.PushArgs(&r_a).Must()
     f.blocks[0].term = Term.Return(vals_off: r_s.off, vals_len: r_s.len)
 
     ComputeCfg(a, mut f).Must()
@@ -331,7 +331,7 @@ test "w1n: if-conversion soundness negative guards (load, store, div, call, RefF
     c_ld.I32(0)
     c_ld.B(wasm.OpEnd)
     c_ld.B(wasm.OpEnd)
-    m_ld := wasm.ValidateModule(alloc, BuildTestModule(a, p2[..], r1[..], no_loc.out.Items(), c_ld.out.Items(), true, false, false)).Must()
+    m_ld := wasm.ValidateModule(alloc, BuildTestModule(a, &p2, &r1, no_loc.out.Items(), c_ld.out.Items(), true, false, false)).Must()
     defer m_ld.Free(alloc)
     f_ld := BuildAndOptimizeO2(a, &m_ld, 0, bopt, opts).Must()
     Assert(W1nCountOp(&f_ld, IrOp.Select) == 0 && W1nCountCondBranches(&f_ld) == 1)
@@ -353,7 +353,7 @@ test "w1n: if-conversion soundness negative guards (load, store, div, call, RefF
     c_st.B(wasm.OpLocalGet)
     c_st.U32(1)
     c_st.B(wasm.OpEnd)
-    m_st := wasm.ValidateModule(alloc, BuildTestModule(a, p2[..], r1[..], no_loc.out.Items(), c_st.out.Items(), true, false, false)).Must()
+    m_st := wasm.ValidateModule(alloc, BuildTestModule(a, &p2, &r1, no_loc.out.Items(), c_st.out.Items(), true, false, false)).Must()
     defer m_st.Free(alloc)
     f_st := BuildAndOptimizeO2(a, &m_st, 0, bopt, opts).Must()
     Assert(W1nCountOp(&f_st, IrOp.Select) == 0 && W1nCountCondBranches(&f_st) == 1)
@@ -374,7 +374,7 @@ test "w1n: if-conversion soundness negative guards (load, store, div, call, RefF
     c_dv.I32(0)
     c_dv.B(wasm.OpEnd)
     c_dv.B(wasm.OpEnd)
-    m_dv := wasm.ValidateModule(alloc, BuildTestModule(a, p2[..], r1[..], no_loc.out.Items(), c_dv.out.Items(), false, false, false)).Must()
+    m_dv := wasm.ValidateModule(alloc, BuildTestModule(a, &p2, &r1, no_loc.out.Items(), c_dv.out.Items(), false, false, false)).Must()
     defer m_dv.Free(alloc)
     f_dv := BuildAndOptimizeO2(a, &m_dv, 0, bopt, opts).Must()
     Assert(W1nCountOp(&f_dv, IrOp.Select) == 0 && W1nCountCondBranches(&f_dv) == 1)
@@ -407,7 +407,7 @@ test "w1n: if-conversion soundness negative guards (load, store, div, call, RefF
     c_big.U32(1)
     c_big.B(wasm.OpEnd)
     c_big.B(wasm.OpEnd)
-    m_big := wasm.ValidateModule(alloc, BuildTestModule(a, p2[..], r1[..], no_loc.out.Items(), c_big.out.Items(), false, false, false)).Must()
+    m_big := wasm.ValidateModule(alloc, BuildTestModule(a, &p2, &r1, no_loc.out.Items(), c_big.out.Items(), false, false, false)).Must()
     defer m_big.Free(alloc)
     f_big := BuildAndOptimizeO2(a, &m_big, 0, bopt, opts).Must()
     Assert(W1nCountOp(&f_big, IrOp.Select) == 0 && W1nCountCondBranches(&f_big) == 1)
@@ -430,7 +430,7 @@ test "w1n: if-conversion soundness negative guards (load, store, div, call, RefF
     c_fp.B(wasm.OpEnd)
     pf2: [2]u8 = [0x7F, 0x7C]
     rf1: [1]u8 = [0x7C]
-    m_fp := wasm.ValidateModule(alloc, BuildTestModule(a, pf2[..], rf1[..], no_loc.out.Items(), c_fp.out.Items(), false, false, false)).Must()
+    m_fp := wasm.ValidateModule(alloc, BuildTestModule(a, &pf2, &rf1, no_loc.out.Items(), c_fp.out.Items(), false, false, false)).Must()
     defer m_fp.Free(alloc)
     f_fp := BuildAndOptimizeO2(a, &m_fp, 0, bopt, opts).Must()
     Assert(W1nCountOp(&f_fp, IrOp.Select) == 0 && W1nCountCondBranches(&f_fp) == 1)
@@ -441,21 +441,21 @@ test "w1n: if-conversion soundness negative guards (load, store, div, call, RefF
     fr.param_types.Push(IrType.I32).Must()
     fr.result_types.Push(IrType.Ref).Must()
     rc := fr.AddBlockParam(EntryBlock, IrType.I32).Must()
-    rn := fr.AllocInst(EntryBlock, IrOp.ConstRefNull, IrType.Ref, InstFlagPure, NoVals, 0, 0, no_extra[..]).Must()
+    rn := fr.AllocInst(EntryBlock, IrOp.ConstRefNull, IrType.Ref, InstFlagPure, NoVals, 0, 0, &no_extra).Must()
     fr.LinkInstEnd(EntryBlock, rn)
     rt := fr.NewBlock().Must()
     rm := fr.NewBlock().Must()
     rmp := fr.AddBlockParam(rm, IrType.Ref).Must()
     rnull_a: [1]ValId = [fr.insts[Cast[int](rn)].result]
-    rnull_s := fr.PushArgs(rnull_a[..]).Must()
+    rnull_s := fr.PushArgs(&rnull_a).Must()
     fr.blocks[0].term = Term.BrIf(cond: rc, then_blk: rt, then_args_off: 0, then_args_len: 0, else_blk: rm, else_args_off: rnull_s.off, else_args_len: rnull_s.len)
-    rfn := fr.AllocInst(rt, IrOp.RefFunc, IrType.Ref, InstFlagPure, NoVals, 0, 0, no_extra[..]).Must()
+    rfn := fr.AllocInst(rt, IrOp.RefFunc, IrType.Ref, InstFlagPure, NoVals, 0, 0, &no_extra).Must()
     fr.LinkInstEnd(rt, rfn)
     rtm_a: [1]ValId = [fr.insts[Cast[int](rfn)].result]
-    rtm_s := fr.PushArgs(rtm_a[..]).Must()
+    rtm_s := fr.PushArgs(&rtm_a).Must()
     fr.blocks[Cast[int](rt)].term = Term.Jump(target: rm, args_off: rtm_s.off, args_len: rtm_s.len)
     rret_a: [1]ValId = [rmp]
-    rret_s := fr.PushArgs(rret_a[..]).Must()
+    rret_s := fr.PushArgs(&rret_a).Must()
     fr.blocks[Cast[int](rm)].term = Term.Return(vals_off: rret_s.off, vals_len: rret_s.len)
     ComputeCfg(a, mut fr).Must()
     VerifyFunc(&fr).Must()
@@ -469,12 +469,12 @@ test "w1n: if-conversion soundness negative guards (load, store, div, call, RefF
     ot := fo.NewBlock().Must()
     om := fo.NewBlock().Must()
     fo.blocks[0].term = Term.BrIf(cond: oc, then_blk: ot, then_args_off: 0, then_args_len: 0, else_blk: om, else_args_off: 0, else_args_len: 0)
-    ot_id := fo.AllocInst(ot, IrOp.ConstI32, IrType.I32, InstFlagPure, NoVals, 42, 0, no_extra[..]).Must()
+    ot_id := fo.AllocInst(ot, IrOp.ConstI32, IrType.I32, InstFlagPure, NoVals, 42, 0, &no_extra).Must()
     fo.LinkInstEnd(ot, ot_id)
     ot_v := fo.insts[Cast[int](ot_id)].result
     fo.blocks[Cast[int](ot)].term = Term.Jump(target: om, args_off: 0, args_len: 0)
     oret_a: [1]ValId = [ot_v]
-    oret_s := fo.PushArgs(oret_a[..]).Must()
+    oret_s := fo.PushArgs(&oret_a).Must()
     fo.blocks[Cast[int](om)].term = Term.Return(vals_off: oret_s.off, vals_len: oret_s.len)
     ComputeCfg(a, mut fo).Must()
     Assert(!RunIfConvert(a, mut fo).Must())
@@ -620,7 +620,7 @@ test "w1n: wasm-sieve counting loop collapses diamond, eliminates I32Eqz, and un
     locs.B(0x7F)
     p1: [1]u8 = [0x7F]
     r1: [1]u8 = [0x7F]
-    bytes := BuildTestModule(a, p1[..], r1[..], locs.out.Items(), sv.out.Items(), true, false, false)
+    bytes := BuildTestModule(a, &p1, &r1, locs.out.Items(), sv.out.Items(), true, false, false)
     m := wasm.ValidateModule(alloc, bytes).Must()
     defer m.Free(alloc)
 
@@ -679,7 +679,7 @@ test "w1n: wasm-sieve counting loop collapses diamond, eliminates I32Eqz, and un
     locs2.U32(1)
     locs2.U32(2)
     locs2.B(0x7F)
-    bytes2 := BuildTestModule(a, p1[..], r1[..], locs2.out.Items(), sv2.out.Items(), true, false, false)
+    bytes2 := BuildTestModule(a, &p1, &r1, locs2.out.Items(), sv2.out.Items(), true, false, false)
     m2 := wasm.ValidateModule(alloc, bytes2).Must()
     defer m2.Free(alloc)
 

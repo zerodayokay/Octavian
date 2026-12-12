@@ -56,7 +56,7 @@ WarmChild(sys: &System, exe: str, source: str, repeats: int): ?str from sys {
         return none
     }
     if !wrote { return none }
-    run := proc.Run(a, sys.io, [exe, path][..], b"", 65536) else { return none }
+    run := proc.Run(a, sys.io, &[exe, path], b"", 65536) else { return none }
     if run.code != 0 {
         sys.PrintErr("{e}: {s}\n", (e: exe, s: str.From(run.stderr) else { "" })) else {}
         return none
@@ -65,7 +65,7 @@ WarmChild(sys: &System, exe: str, source: str, repeats: int): ?str from sys {
 }
 
 WarmProcess(a: &Arena, engine: str into a, pair: int, repeats: int, output: str into a): ?record.WarmProcess from a, engine {
-    v := json.Parse(a, output) else { return none }
+    v := json.ParseDom(a, output) else { return none }
     xs := match v {
         .Array(items) { items }
         _ { return none }
@@ -118,7 +118,7 @@ WarmBatchCount(text: str): ?int {
 }
 
 RunWarm(sys: &System, f: &Flags): int {
-    if !f.Only(["octavian", "peer", "kernel", "runs", "batch", "out"][..]) || f.rest.Len() != 0 { return -1 }
+    if !f.Only(&["octavian", "peer", "kernel", "runs", "batch", "out"]) || f.rest.Len() != 0 { return -1 }
     a := sys.arena
     pairs := CountFlag(f, "runs", MinRuns) else { return -1 }
     kernel := f.Get("kernel", "call")

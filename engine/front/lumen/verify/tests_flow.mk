@@ -179,7 +179,7 @@ test "LV13 rejects a Loop whose target does not dominate it, and a backward swit
     sw.BindLabel(top).Must()
     E2(mut sw, ops.Op.LdInt, R(2), lumen.OpImm(0)).Must()
     cases := [lumen.PendingSwitchCase(is_str: false, int_key: 1, str_atom: 0, target_label: out)]
-    k := sw.EmitSwitchTable(top, cases[..]).Must()
+    k := sw.EmitSwitchTable(top, &cases).Must()
     E2(mut sw, ops.Op.SwitchInt, R(2), lumen.OpConst(k)).Must()
     sw.BindLabel(out).Must()
     E1(mut sw, ops.Op.Return, R(2)).Must()
@@ -189,7 +189,7 @@ test "LV13 rejects a Loop whose target does not dominate it, and a backward swit
     end := fwd.NewLabel().Must()
     E2(mut fwd, ops.Op.LdInt, R(2), lumen.OpImm(0)).Must()
     fcases := [lumen.PendingSwitchCase(is_str: false, int_key: 1, str_atom: 0, target_label: end)]
-    fk := fwd.EmitSwitchTable(end, fcases[..]).Must()
+    fk := fwd.EmitSwitchTable(end, &fcases).Must()
     E2(mut fwd, ops.Op.SwitchInt, R(2), lumen.OpConst(fk)).Must()
     fwd.BindLabel(end).Must()
     E1(mut fwd, ops.Op.Return, R(2)).Must()
@@ -280,11 +280,11 @@ test "LV14 rejects a hole captured by value, but not one captured in a cell" (sy
     cb.AddName(1, lumen.NamePlace.Cell, 4).Must()
     rec := cb.Build().Must()
     by_value := [lumen.CaptureDesc(kind: lumen.CaptureKind.Value, src_kind: lumen.CaptureSrc.ParentReg, index: 2)]
-    Assert(Is(RuleOf(mut v, &rec, &Kids(caps: by_value[..])), Rule.Tdz))
+    Assert(Is(RuleOf(mut v, &rec, &Kids(caps: &by_value)), Rule.Tdz))
     in_cell := [lumen.CaptureDesc(kind: lumen.CaptureKind.Cell, src_kind: lumen.CaptureSrc.ParentCell, index: 4)]
-    Assert(Passes(mut v, &rec, &Kids(caps: in_cell[..])))
+    Assert(Passes(mut v, &rec, &Kids(caps: &in_cell)))
     other := [lumen.CaptureDesc(kind: lumen.CaptureKind.Value, src_kind: lumen.CaptureSrc.ParentReg, index: 1)]
-    Assert(Passes(mut v, &rec, &Kids(caps: other[..])))
+    Assert(Passes(mut v, &rec, &Kids(caps: &other)))
 }
 
 test "LV14 follows exception edges with the state before CheckTdz" (sys: &System) {
@@ -531,7 +531,7 @@ EmitRich(cb: mut lumen.CodeBuilder): lumen.LumenError!void {
     try EmitLoopTo(cb, h)
     try cb.BindLabel(x)
     cases := [lumen.PendingSwitchCase(is_str: false, int_key: 1, str_atom: 0, target_label: a)]
-    k := try cb.EmitSwitchTable(b, cases[..])
+    k := try cb.EmitSwitchTable(b, &cases)
     try E2(cb, ops.Op.SwitchInt, R(3), lumen.OpConst(k))
     try cb.BindLabel(a)
     try E1(cb, ops.Op.LdHole, R(2))
@@ -556,7 +556,7 @@ test "G1: mutations of a record that reaches every flow rule are decided without
     EmitRich(mut cb).Must()
     var rec := cb.Build().Must()
     caps := [lumen.CaptureDesc(kind: lumen.CaptureKind.Value, src_kind: lumen.CaptureSrc.ParentReg, index: 2)]
-    kids := Kids(caps: caps[..])
+    kids := Kids(caps: &caps)
     Assert(Passes(mut v, &rec, &kids))
     Assert(v.flow.rounds >= 1)
     var rejected := 0

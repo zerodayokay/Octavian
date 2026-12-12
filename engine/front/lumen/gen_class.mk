@@ -342,15 +342,15 @@ SynthesizeDefaultCtor[S: RecordSink](
     cb.SetMetadata(name_atom, 0, 0)
     if !cp.has_super {
         cb.SetRegisters(0, 1)
-        _ = try cb.Emit(ops.Op.LdUndef, [OpReg(1)][..])
-        _ = try cb.Emit(ops.Op.Return, [OpReg(1)][..])
+        _ = try cb.Emit(ops.Op.LdUndef, &[OpReg(1)])
+        _ = try cb.Emit(ops.Op.Return, &[OpReg(1)])
     } else {
         cb.SetRegisters(0, 2)
         slot := try cb.AllocSlot(ops.OpMetaOf(ops.Op.SuperCallSpread).slot_kind)
-        _ = try cb.Emit(ops.Op.CreateRest, [OpReg(1), OpImm(0)][..])
-        _ = try cb.Emit(ops.Op.SuperCallSpread, [OpReg(2), OpReg(1), OpSlot(slot)][..])
-        _ = try cb.Emit(ops.Op.BindThis, [OpReg(0), OpReg(2)][..])
-        _ = try cb.Emit(ops.Op.Return, [OpReg(0)][..])
+        _ = try cb.Emit(ops.Op.CreateRest, &[OpReg(1), OpImm(0)])
+        _ = try cb.Emit(ops.Op.SuperCallSpread, &[OpReg(2), OpReg(1), OpSlot(slot)])
+        _ = try cb.Emit(ops.Op.BindThis, &[OpReg(0), OpReg(2)])
+        _ = try cb.Emit(ops.Op.Return, &[OpReg(0)])
     }
     rec := try cb.Build()
     return try sink.Make(&rec)

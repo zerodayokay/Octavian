@@ -108,7 +108,7 @@ LinTModel(a: &Arena, cells: []LinTCell): layout.CompileError!Model from a {
 LinTRunWith(a: &Arena, g: &helios_ir.Graph, x: u64, y: u64, cells: []LinTCell): layout.CompileError!Outcome from a {
     var m := try LinTModel(a, cells)
     ins := HtInputs(x, y)
-    return try Run(a, g, ins[..], mut m)
+    return try Run(a, g, &ins, mut m)
 }
 
 // True when `before` and `after` end alike, with alike heaps, on every pair of `vals` as the two arguments.
@@ -118,8 +118,8 @@ LinTSameFor(a: &Arena, before: &helios_ir.Graph, after: &helios_ir.Graph, vals: 
             ins := HtInputs(x, y)
             var m1 := try LinTModel(a, cells)
             var m2 := try LinTModel(a, cells)
-            o1 := try Run(a, before, ins[..], mut m1)
-            o2 := try Run(a, after, ins[..], mut m2)
+            o1 := try Run(a, before, &ins, mut m1)
+            o2 := try Run(a, after, &ins, mut m2)
             if !o1.Same(&o2) || !m1.SameState(&m2) {
                 return false
             }
@@ -131,7 +131,7 @@ LinTSameFor(a: &Arena, before: &helios_ir.Graph, after: &helios_ir.Graph, vals: 
 // `LinTSameFor` on the standard numeric boundary values.
 LinTSameOn(a: &Arena, before: &helios_ir.Graph, after: &helios_ir.Graph, cells: []LinTCell): layout.CompileError!bool {
     vals := LinTBoundary()
-    return try LinTSameFor(a, before, after, vals[..], cells)
+    return try LinTSameFor(a, before, after, &vals, cells)
 }
 
 // Applies `passes` to `text` and checks the result runs like the original; returns the result.

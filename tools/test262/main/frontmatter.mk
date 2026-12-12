@@ -785,7 +785,7 @@ export ParseFrontmatter(a: &Arena, source: str into a, diag: mut Text): Test262E
         i += 1
 
         var scalar_val := ""
-        var seq_vals: []str = (&EmptyStrSlice)[..]
+        var seq_vals: []str = &EmptyStrSlice
         var has_seq := false
 
         if rest.Len() > 0 {
@@ -1109,7 +1109,7 @@ export ExpandRunModes(a: &Arena, fm: &Frontmatter): OutOfMemory![]RunMode {
 /// Returns the ordered list of harness files to preload before the test body (`assert.js`, `sta.js`, `includes`, plus `doneprintHandle.js` if `async`; empty for `raw`).
 export EffectiveIncludes(a: &Arena, fm: &Frontmatter): OutOfMemory![]str from a {
     if fm.has_raw {
-        return (&EmptyStrSlice)[..]
+        return &EmptyStrSlice
     }
     var out := List[str].New(a)
     try out.Push("assert.js")

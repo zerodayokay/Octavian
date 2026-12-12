@@ -92,7 +92,7 @@ LargeChunkedArrayGcBody(env: mut runtime.Env, ck: mut string.Checks) {
         ck.That(false)
         return
     }
-    arr_val := CallJ(env, "parse", [word.EncodeStringUnchecked(in_s)][..])
+    arr_val := CallJ(env, "parse", &[word.EncodeStringUnchecked(in_s)])
     if !array.IsArray(env, arr_val) {
         ck.That(false)
         return
@@ -112,7 +112,7 @@ LargeChunkedArrayGcBody(env: mut runtime.Env, ck: mut string.Checks) {
     ck.That(stats.copied >= 3000)
 
     // Round-trip `JSON.stringify` after nursery relocation: every one of the 3,000 objects must survive intact!
-    out_val := CallJ(env, "stringify", [env.global_object][..])
+    out_val := CallJ(env, "stringify", &[env.global_object])
     ck.That(IsText(env, out_val, json_objs.Items()))
 
     // 2. Build N = 3000 mixed JSON array (`KindPackedAny`, store size = 24 + 3000*8 = 24,024 > MediumMaxBytes).
@@ -166,7 +166,7 @@ LargeChunkedArrayGcBody(env: mut runtime.Env, ck: mut string.Checks) {
         ck.That(false)
         return
     }
-    mix_val := CallJ(env, "parse", [word.EncodeStringUnchecked(mix_s)][..])
+    mix_val := CallJ(env, "parse", &[word.EncodeStringUnchecked(mix_s)])
     if !array.IsArray(env, mix_val) {
         ck.That(false)
         return
@@ -181,7 +181,7 @@ LargeChunkedArrayGcBody(env: mut runtime.Env, ck: mut string.Checks) {
         return
     }
     ck.That(stats2.copied >= 1500)
-    mix_out := CallJ(env, "stringify", [env.global_object][..])
+    mix_out := CallJ(env, "stringify", &[env.global_object])
     ck.That(IsText(env, mix_out, json_mix.Items()))
 
     // 3. Also verify under StressBarrierSlow fallback path.
@@ -190,13 +190,13 @@ LargeChunkedArrayGcBody(env: mut runtime.Env, ck: mut string.Checks) {
         ck.That(false)
         return
     }
-    slow_val := CallJ(env, "parse", [word.EncodeStringUnchecked(slow_in)][..])
+    slow_val := CallJ(env, "parse", &[word.EncodeStringUnchecked(slow_in)])
     env.global_object = slow_val
     _ = runtime.CollectNursery(&sc, env) else {
         ck.That(false)
         return
     }
-    ck.That(IsText(env, CallJ(env, "stringify", [env.global_object][..]), json_objs.Items()))
+    ck.That(IsText(env, CallJ(env, "stringify", &[env.global_object]), json_objs.Items()))
     env.s.agent_cx.stress = env.s.agent_cx.stress & (0xFFFF_FFFF ^ barrier.StressBarrierSlow)
     env.global_object = word.Undefined
 }
@@ -236,7 +236,7 @@ ParseTextBoundaryBody(env: mut runtime.Env, ck: mut string.Checks) {
             ck.That(false)
             return
         }
-        v := CallJ(env, "parse", [word.EncodeStringUnchecked(s)][..])
+        v := CallJ(env, "parse", &[word.EncodeStringUnchecked(s)])
         ck.That(IsText(env, v, buf.Items()[1..target - 1]))
     }
 }

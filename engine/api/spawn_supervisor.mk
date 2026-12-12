@@ -9,6 +9,7 @@ import oct_heap.cage
 import oct_heap.cx
 import oct_heap.data
 import oct_heap.halo
+import oct_heap.image
 import oct_heap.trusted
 import oct_object.cell
 import oct_object.realm
@@ -23,6 +24,16 @@ struct ClusterBootstrapResult {
     wk: symbol.WellKnownSymbols
     names: runtime.Names
     chunks_opened: u32
+}
+
+DecodeSnapshotOpt(a: &Arena, bytes: []u8, app_fp: u64, boot_fp: u64): ?image.SnapshotData from a, bytes {
+    dec := image.DecodeSnapshot(a, bytes, none) else {
+        return none
+    }
+    if dec.abi_fingerprint != app_fp && dec.abi_fingerprint != boot_fp {
+        return none
+    }
+    return some(dec)
 }
 
 RunClusterBootstrap(
@@ -44,6 +55,7 @@ RunClusterBootstrap(
     var bt_b := trusted.BlockTable.NewDefaultWithCluster(pub_meta) else {
         return none
     }
+    bt_b.SetObjUsableSize(c.ObjUsableSize())
     defer bt_b.Release(pool)
     var ch_b := halo.ChunkPool.New(a, c)
     defer ch_b.Close()
@@ -183,10 +195,10 @@ RunClusterBootstrap(
     ))
 }
 
-// Per-engine supervisor dispatcher started on `Engine.RootScope()` BEFORE `Engine` construction (`L-109`),
+// Per-engine supervisor dispatcher started on `Engine.RootScope()` BEFORE `Engine` construction,
 // holding zero loan on `Engine` so `Cluster.Close(e: mut Engine)` never hits a borrow conflict.
 ClusterDispatcher(io: Io, h_opt: ?&agents.ProcessHeap, reg_host: &ClusterRegistryHost, wd: &watchdog.WatchdogScope) {
-    scope sup_scope := io.ScopeWith(Limits(tasks: 32, stack: StackSize.Large)) {
+    scope sup_scope := io.ScopeWith(Limits(tasks: MaxEngineClusters + 32, stack: StackSize.Large)) {
         for {
             // acquire; pairs with AcqRel FetchAdd in RequestSupervisorStart and StopDispatcher
             seq := reg_host.aux.dispatch_seq.Load(atomic.Acquire)
@@ -253,7 +265,7 @@ SpawnSlotWithGrowth(
     return reg.SpawnSlot(can_block, is_pool)
 }
 
-// Cluster bootstrap & supervisor task running inside `Engine.RootScope()` (`L-109`).
+// Cluster bootstrap & supervisor task running inside `Engine.RootScope()`.
 ClusterSupervisorMain(
     io: Io,
     h: &agents.ProcessHeap,
@@ -402,7 +414,7 @@ ClusterSupervisorMain(
         return
     }
     first_agent_chunk := c.FirstHeapChunk() +% (if boot.chunks_opened == 0 { u32(1) } else { boot.chunks_opened })
-    var chunk_alloc := ChunkWindowAllocator.New(h, first_agent_chunk)
+    var chunk_alloc := ChunkWindowAllocator.New(h, first_agent_chunk, c.TotalChunks())
     defer chunk_alloc.Close()
 
     var pub_req_q := halo.PublicRequestQueue.New() else {
@@ -416,6 +428,19 @@ ClusterSupervisorMain(
         return
     }
     defer t262_agents.Close()
+
+    app_fp := AppSnapshotFingerprintFlags(cfg.shared_memory, cfg.experimental_structs, cfg.proposals, &host_fns_owned)
+    boot_fp := BootSnapshotFingerprintFlags(cfg.shared_memory, cfg.experimental_structs, cfg.proposals)
+    var boot_snap_buf := List[u8].New(&a)
+    var boot_snap_val: ?image.SnapshotData = none
+    var boot_snap_has_host_fns := false
+    boot_snap_hf := mb.CopySnapshot(1, mut boot_snap_buf) else { none }
+    if boot_snap_hf.IsSome() {
+        if dec := DecodeSnapshotOpt(&a, boot_snap_buf.Items(), app_fp, boot_fp) {
+            boot_snap_has_host_fns = host_fns_owned.Len() > 0 && dec.abi_fingerprint == app_fp
+            boot_snap_val = some(dec)
+        }
+    }
 
     var shared := ClusterSupervisorShared(
         c_id: cfg.c_id,
@@ -469,6 +494,16 @@ ClusterSupervisorMain(
         t262_agents: &t262_agents,
         heap: h,
         boot_secret: cfg.boot_secret,
+        jsx: cfg.jsx,
+        velox_schema_lowering: cfg.velox_schema_lowering,
+        nursery_blocks: cfg.nursery_blocks,
+        freeze_intrinsics: cfg.freeze_intrinsics,
+        replay_hooks: cfg.replay_hooks,
+        replay_seq: atomic.Atomic[u64].New(0),
+        app_fp: app_fp,
+        boot_fp: boot_fp,
+        boot_snap: if bs := &boot_snap_val { some(&*bs) } else { none },
+        boot_snap_has_host_fns: boot_snap_has_host_fns,
     )
 
     if ib := inboxes {
@@ -807,6 +842,7 @@ RunPublicCollectorCoordinator(io: Io, sup: &ClusterSupervisorShared, mb: &Superv
     var pub_a := Arena.New(sup.heap) else { return }
     defer pub_a.Free()
     var pub_bt := trusted.BlockTable.NewDefaultWithCluster(sup.pub_meta) else { return }
+    pub_bt.SetObjUsableSize(sup.cage_val.ObjUsableSize())
     defer pub_bt.Release(sup.pool)
     var pub_chunks := halo.ChunkPool.New(&pub_a, sup.cage_val)
     defer pub_chunks.Close()

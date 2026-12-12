@@ -6,7 +6,7 @@ import oct_object.elements
 import oct_object.realm
 import runtime
 
-// Non-moving backing storage support for `InstanceArrayBuffer` (W1D, L-677).
+// Non-moving backing storage support for `InstanceArrayBuffer` (W1D).
 //
 // `InstanceArrayBuffer` carries two raw 64-bit internal words (`ArrayBufferCellBytes = 32`):
 // - word 2 (+16, `OffBufferMeta`): `byte_len` (bits 0..30), `FlagBufferDetached` (bit 31, preserved for Helios JIT),
@@ -37,6 +37,9 @@ export const FlagBufferDataStore: u64 = u64(1) << 35
 /// Flag bit 36 in `OffBufferExt`: `OffBufferMeta` lengths are scaled in 64 KiB Wasm pages (`byte_len = raw << 16`).
 export const FlagBufferLenInWasmPages: u64 = u64(1) << 36
 
+/// Flag bit 37 in `OffBufferExt`: host-backed external memory dispatched via `Env.HostExtRead`/`HostExtWrite`.
+export const FlagBufferHostExt: u64 = u64(1) << 37
+
 /// Reads the `OffBufferExt` word (+24) of an `InstanceArrayBuffer` cell `buf_idx`.
 export ReadBufferExt(env: &runtime.Env, buf_idx: u32): u64 {
     return env.s.bt.CellLoadValue(env.s.c, buf_idx, ArrayBufferCellBytes, OffBufferExt)
@@ -62,9 +65,15 @@ export IsDataStoreBuffer(env: &runtime.Env, buf_idx: u32): bool {
     return (ReadBufferExt(env, buf_idx) & FlagBufferDataStore) != 0
 }
 
-/// True when `InstanceArrayBuffer` `buf_idx` is backed by an external/guarded Wasm linear region via `WasmHooks`.
+/// True when `InstanceArrayBuffer` `buf_idx` is backed by an external memory region (Wasm linear memory or host `ExternalMem`).
 export IsExternalMemBuffer(env: &runtime.Env, buf_idx: u32): bool {
     return (ReadBufferExt(env, buf_idx) & FlagBufferExternalMem) != 0
+}
+
+/// True when `InstanceArrayBuffer` `buf_idx` is backed by a zero-copy host external memory slot.
+export IsHostExtBuffer(env: &runtime.Env, buf_idx: u32): bool {
+    ext := ReadBufferExt(env, buf_idx)
+    return (ext & FlagBufferExternalMem) != 0 && (ext & FlagBufferHostExt) != 0
 }
 
 /// Returns the `trusted.StoreIndex` stored in `OffBufferExt` of a DataStore-backed `ArrayBuffer`.
@@ -178,6 +187,54 @@ export NewExternalWasmArrayBuffer(
     return t.Load(&*env.vs, 0)
 }
 
+/// Allocates an unshared, detachable host-backed `ArrayBuffer` backed by zero-copy external slot `ext_id`,
+/// delegating byte reads/writes through `env.HostExtRead`/`HostExtWrite` (`FlagBufferExternalMem | FlagBufferHostExt`).
+export NewHostExternalArrayBuffer(
+    env: mut runtime.Env,
+    ext_id: u32,
+    byte_len: u64,
+): word.Value {
+    enc := EncodeExtLengths(env, byte_len, byte_len) else {
+        return word.Exc
+    }
+    t := runtime.ReserveTop(env, 2) else {
+        return word.Exc
+    }
+    defer runtime.Release(env, t)
+    t.Store(mut *env.vs, 1, word.Undefined)
+    if !AllocWithProto(env, &t, 0, 1, cell.InstanceArrayBuffer, 2, realm.IntrinsicId.ArrayBufferProto) {
+        return word.Exc
+    }
+    ext := u64(ext_id) | FlagBufferExternalMem | FlagBufferHostExt | enc.page_flag
+    buf_idx := word.RefIndex(t.Load(&*env.vs, 0))
+    if !WriteBufferMeta(&*env, buf_idx, enc.meta) || !WriteBufferExt(&*env, buf_idx, ext) {
+        return runtime.InternalIn(env)
+    }
+    return t.Load(&*env.vs, 0)
+}
+
+ExtMemRead(env: &runtime.Env, ext: u64, pos: u64, dst: mut []u8): bool {
+    mem_id := Trunc[u32](ext & BufferExtIdMask)
+    if (ext & FlagBufferHostExt) != 0 {
+        return env.HostExtRead(mem_id, pos, dst)
+    }
+    hooks := env.WasmHooks() else {
+        return false
+    }
+    return hooks.MemRead(mem_id, pos, dst)
+}
+
+ExtMemWrite(env: &runtime.Env, ext: u64, pos: u64, src: []u8): bool {
+    mem_id := Trunc[u32](ext & BufferExtIdMask)
+    if (ext & FlagBufferHostExt) != 0 {
+        return env.HostExtWrite(mem_id, pos, src)
+    }
+    hooks := env.WasmHooks() else {
+        return false
+    }
+    return hooks.MemWrite(mem_id, pos, src)
+}
+
 /// Detaches a cached WebAssembly `ArrayBuffer` (e.g., on `WebAssembly.Memory.prototype.grow()`), immediately setting
 /// `FlagBufferDetached` (bit 31), zeroing `byteLength`, and clearing `OffElements` and `OffBufferExt` WITHOUT freeing
 /// or decommitting the underlying `data.Stores` or external Wasm linear memory pages (W1D).
@@ -210,11 +267,8 @@ export ReadArrayBufferByte(env: &runtime.Env, buf_idx: u32, pos: u64): u8 {
         return env.s.c.DataLoad8(sv.offset +% pos)
     }
     if (ext & FlagBufferExternalMem) != 0 {
-        hooks := env.WasmHooks() else {
-            return 0
-        }
         var b: [1]u8 = [0]
-        if !hooks.MemRead(Trunc[u32](ext & BufferExtIdMask), pos, mut b[..]) {
+        if !ExtMemRead(env, ext, pos, mut b) {
             return 0
         }
         return b[0]
@@ -238,11 +292,8 @@ export WriteArrayBufferByte(env: &runtime.Env, buf_idx: u32, pos: u64, b: u8): b
         return true
     }
     if (ext & FlagBufferExternalMem) != 0 {
-        hooks := env.WasmHooks() else {
-            return false
-        }
         src: [1]u8 = [b]
-        return hooks.MemWrite(Trunc[u32](ext & BufferExtIdMask), pos, src[..])
+        return ExtMemWrite(env, ext, pos, &src)
     }
     store_idx := BufferStoreIdx(env, buf_idx)
     if store_idx == 0 {
@@ -263,11 +314,8 @@ export ReadArrayBufferU16(env: &runtime.Env, buf_idx: u32, pos: u64, little_endi
         return if little_endian { w } else { Swap16(w) }
     }
     if (ext & FlagBufferExternalMem) != 0 {
-        hooks := env.WasmHooks() else {
-            return 0
-        }
         var b: [2]u8 = [0; 2]
-        if !hooks.MemRead(Trunc[u32](ext & BufferExtIdMask), pos, mut b[..]) {
+        if !ExtMemRead(env, ext, pos, mut b) {
             return 0
         }
         return if little_endian { u16(b[0]) | (u16(b[1]) << 8) } else { (u16(b[0]) << 8) | u16(b[1]) }
@@ -292,13 +340,10 @@ export WriteArrayBufferU16(env: &runtime.Env, buf_idx: u32, pos: u64, v: u16, li
         return true
     }
     if (ext & FlagBufferExternalMem) != 0 {
-        hooks := env.WasmHooks() else {
-            return false
-        }
         b0 := Trunc[u8](v & 0xFF)
         b1 := Trunc[u8]((v >> 8) & 0xFF)
         src: [2]u8 = if little_endian { [b0, b1] } else { [b1, b0] }
-        return hooks.MemWrite(Trunc[u32](ext & BufferExtIdMask), pos, src[..])
+        return ExtMemWrite(env, ext, pos, &src)
     }
     store_idx := BufferStoreIdx(env, buf_idx)
     if store_idx == 0 {
@@ -319,11 +364,8 @@ export ReadArrayBufferU32(env: &runtime.Env, buf_idx: u32, pos: u64, little_endi
         return if little_endian { w } else { Swap32(w) }
     }
     if (ext & FlagBufferExternalMem) != 0 {
-        hooks := env.WasmHooks() else {
-            return 0
-        }
         var b: [4]u8 = [0; 4]
-        if !hooks.MemRead(Trunc[u32](ext & BufferExtIdMask), pos, mut b[..]) {
+        if !ExtMemRead(env, ext, pos, mut b) {
             return 0
         }
         if little_endian {
@@ -351,15 +393,12 @@ export WriteArrayBufferU32(env: &runtime.Env, buf_idx: u32, pos: u64, v: u32, li
         return true
     }
     if (ext & FlagBufferExternalMem) != 0 {
-        hooks := env.WasmHooks() else {
-            return false
-        }
         b0 := Trunc[u8](v & 0xFF)
         b1 := Trunc[u8]((v >> 8) & 0xFF)
         b2 := Trunc[u8]((v >> 16) & 0xFF)
         b3 := Trunc[u8]((v >> 24) & 0xFF)
         src: [4]u8 = if little_endian { [b0, b1, b2, b3] } else { [b3, b2, b1, b0] }
-        return hooks.MemWrite(Trunc[u32](ext & BufferExtIdMask), pos, src[..])
+        return ExtMemWrite(env, ext, pos, &src)
     }
     store_idx := BufferStoreIdx(env, buf_idx)
     if store_idx == 0 {
@@ -380,11 +419,8 @@ export ReadArrayBufferU64(env: &runtime.Env, buf_idx: u32, pos: u64, little_endi
         return if little_endian { w } else { Swap64(w) }
     }
     if (ext & FlagBufferExternalMem) != 0 {
-        hooks := env.WasmHooks() else {
-            return 0
-        }
         var b: [8]u8 = [0; 8]
-        if !hooks.MemRead(Trunc[u32](ext & BufferExtIdMask), pos, mut b[..]) {
+        if !ExtMemRead(env, ext, pos, mut b) {
             return 0
         }
         var out: u64 = 0
@@ -418,15 +454,12 @@ export WriteArrayBufferU64(env: &runtime.Env, buf_idx: u32, pos: u64, v: u64, li
         return true
     }
     if (ext & FlagBufferExternalMem) != 0 {
-        hooks := env.WasmHooks() else {
-            return false
-        }
         var src: [8]u8 = [0; 8]
         for k in 0..8 {
             sh := if little_endian { Cast[u64](k) << 3 } else { (7 -% Cast[u64](k)) << 3 }
             src[k] = Trunc[u8]((v >> sh) & 0xFF)
         }
-        return hooks.MemWrite(Trunc[u32](ext & BufferExtIdMask), pos, src[..])
+        return ExtMemWrite(env, ext, pos, &src)
     }
     store_idx := BufferStoreIdx(env, buf_idx)
     if store_idx == 0 {
@@ -450,10 +483,7 @@ export ReadArrayBufferSlice(env: &runtime.Env, buf_idx: u32, pos: u64, dst: mut 
         return env.s.c.DataCopyOut(dst, sv.offset +% pos)
     }
     if (ext & FlagBufferExternalMem) != 0 {
-        hooks := env.WasmHooks() else {
-            return false
-        }
-        return hooks.MemRead(Trunc[u32](ext & BufferExtIdMask), pos, dst)
+        return ExtMemRead(env, ext, pos, dst)
     }
     store_idx := BufferStoreIdx(env, buf_idx)
     if store_idx == 0 {
@@ -483,10 +513,7 @@ export WriteArrayBufferSlice(env: &runtime.Env, buf_idx: u32, pos: u64, src: []u
         return env.s.c.DataCopyIn(sv.offset +% pos, src)
     }
     if (ext & FlagBufferExternalMem) != 0 {
-        hooks := env.WasmHooks() else {
-            return false
-        }
-        return hooks.MemWrite(Trunc[u32](ext & BufferExtIdMask), pos, src)
+        return ExtMemWrite(env, ext, pos, src)
     }
     store_idx := BufferStoreIdx(env, buf_idx)
     if store_idx == 0 {
@@ -514,10 +541,6 @@ export MoveArrayBufferBytes(env: &runtime.Env, buf_idx: u32, dst_off: u64, src_o
         return word.True
     }
     if (ext & FlagBufferExternalMem) != 0 {
-        hooks := env.WasmHooks() else {
-            return word.Exc
-        }
-        mem_id := Trunc[u32](ext & BufferExtIdMask)
         var tmp: [256]u8 = [0; 256]
         if dst_off > src_off && (dst_off -% src_off) < count {
             var rem := count
@@ -528,7 +551,7 @@ export MoveArrayBufferBytes(env: &runtime.Env, buf_idx: u32, dst_off: u64, src_o
                 step := if rem > 256 { u64(256) } else { rem }
                 off := rem -% step
                 n := Cast[int](step)
-                if !hooks.MemRead(mem_id, src_off +% off, mut tmp[0..n]) || !hooks.MemWrite(mem_id, dst_off +% off, tmp[0..n]) {
+                if !ExtMemRead(env, ext, src_off +% off, mut tmp[0..n]) || !ExtMemWrite(env, ext, dst_off +% off, tmp[0..n]) {
                     return word.Exc
                 }
                 rem = off
@@ -543,7 +566,7 @@ export MoveArrayBufferBytes(env: &runtime.Env, buf_idx: u32, dst_off: u64, src_o
             rem := count -% done
             step := if rem > 256 { u64(256) } else { rem }
             n := Cast[int](step)
-            if !hooks.MemRead(mem_id, src_off +% done, mut tmp[0..n]) || !hooks.MemWrite(mem_id, dst_off +% done, tmp[0..n]) {
+            if !ExtMemRead(env, ext, src_off +% done, mut tmp[0..n]) || !ExtMemWrite(env, ext, dst_off +% done, tmp[0..n]) {
                 return word.Exc
             }
             done = done +% step

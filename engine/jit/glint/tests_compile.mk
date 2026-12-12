@@ -123,11 +123,11 @@ test "Glint L4-26 resolves forward targets and builds one pc pair per instructio
         _ = try b.EmitJump(end)
         empty: [0]lumen.Operand = []
         for _ in 0..n {
-            _ = try b.Emit(ops.Op.Nop, empty[..])
+            _ = try b.Emit(ops.Op.Nop, &empty)
         }
         try b.BindLabel(end)
         args := [lumen.OpReg(1)]
-        _ = try b.Emit(ops.Op.Return, args[..])
+        _ = try b.Emit(ops.Op.Return, &args)
         record := try b.Build()
         code := try CompileGlint(a, &record, &input, DrvNopEmitters, none)
         Assert(code.pc_pairs.Len() == n + 2)
@@ -137,7 +137,7 @@ test "Glint L4-26 resolves forward targets and builds one pc pair per instructio
         Assert(code.pc_pairs[1].code_pc == code.pc_pairs[n + 1].code_pc)
         try masm.DrvCheckGlintExecution(a, code.bytes, code.relocs, code.frame_size, 1, 0, 1, 1, word.BoxInt32(100))
         var mem_bytes: [16384]u8 = [0; 16384]
-        heap := mem.FixedHeap.New(mut mem_bytes[..])
+        heap := mem.FixedHeap.New(mut mem_bytes)
         var bounded := try Arena.NewIn(heap.Alloc())
         defer bounded.Free()
         match CompileGlint(&bounded, &record, &input, DrvNopEmitters, none) {
@@ -152,7 +152,7 @@ test "Glint L4-26 refuses bytecode beyond the section 11 limit" (sys: &System) {
     input := DrvTestInput()
     var b := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 0)
     args := [lumen.OpReg(0)]
-    _ = try b.Emit(ops.Op.Return, args[..])
+    _ = try b.Emit(ops.Op.Return, &args)
     var record := try b.Build()
     try record.code.Resize(DrvBytecodeLimit + 1, ops.OpCode(ops.Op.Nop))
     match CompileGlint(a, &record, &input, DrvNopEmitters, none) {
@@ -183,9 +183,9 @@ test "Glint G8 checking records precisely the four- and eight-byte plain script 
     var b := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 0)
     b.SetRegisters(0, 1)
     lit := [lumen.OpReg(1), lumen.OpImm(17)]
-    _ = try b.Emit(ops.Op.LdInt, lit[..])
+    _ = try b.Emit(ops.Op.LdInt, &lit)
     ret := [lumen.OpReg(1)]
-    _ = try b.Emit(ops.Op.Return, ret[..])
+    _ = try b.Emit(ops.Op.Return, &ret)
     record := try b.Build()
 
     normal := try CompileGlint(a, &record, &input, DrvScriptEmitters, none)
@@ -206,7 +206,7 @@ test "Glint refuses a code-object index outside the descriptor field" (sys: &Sys
     a := sys.arena
     var b := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 0)
     ret := [lumen.OpReg(0)]
-    _ = try b.Emit(ops.Op.Return, ret[..])
+    _ = try b.Emit(ops.Op.Return, &ret)
     record := try b.Build()
     var input := DrvTestInput()
     input.code_object_index = layout.DescriptorIndexMask + 1
@@ -237,9 +237,9 @@ test "Glint R15 routes default call bytecodes through the designated call loweri
     var b := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 3)
     slot := try b.AllocSlot(sem.SlotKind.Call)
     args := [lumen.OpReg(1), lumen.OpReg(2), lumen.OpRegRun(2, 2), lumen.OpSlot(slot)]
-    _ = try b.Emit(ops.Op.CallUndefThis, args[..])
+    _ = try b.Emit(ops.Op.CallUndefThis, &args)
     ret := [lumen.OpReg(1)]
-    _ = try b.Emit(ops.Op.Return, ret[..])
+    _ = try b.Emit(ops.Op.Return, &ret)
     record := try b.Build()
 
     Assert(GlintDriverOpcode(ops.Op.CallUndefThis) && !GlintDriverOpcode(ops.Op.CallIntrinsic))

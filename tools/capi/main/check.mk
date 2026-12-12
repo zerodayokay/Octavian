@@ -137,10 +137,10 @@ VerifyQuerySigEntry(sig: str, ex: &ExportDecl): bool {
 
 // Verifies parsed JSON output of `mk query sig --member oct_capi --json` against `model`.
 VerifyMkQuerySigJson(a: &Arena, model: &ApiModel, json_text: str): bool {
-    root := json.Parse(a, json_text) else { return false }
+    root := json.ParseDom(a, json_text) else { return false }
     fns_v := root.Get("functions") else { return false }
     fns := match fns_v {
-        json.Value.Array(items: arr) { arr }
+        json.DomValue.Array(items: arr) { arr }
         _ { return false }
     }
     var matched_count := 0

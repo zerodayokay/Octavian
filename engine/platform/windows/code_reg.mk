@@ -145,7 +145,7 @@ export SetValidCallTargets(base: u64, len: u64, offsets: []u64, valid: bool): Re
         info[2 * i + 1] = flags
         i += 1
     }
-    res := WinCodeRegOp(WinCodeRegKind.CfgTargets, base, len, 0, Trunc[u32](n), mut info[..])
+    res := WinCodeRegOp(WinCodeRegKind.CfgTargets, base, len, 0, Trunc[u32](n), mut info)
     if !res.ok {
         fail RegOsFailed(code: i64(res.err))
     }
@@ -159,7 +159,7 @@ export InstallUnwindCallback(base: u64, len: u64, callback: u64): RegError!Unwin
         fail RegBadArgs
     }
     var empty: [0]u64 = []
-    res := WinCodeRegOp(WinCodeRegKind.InstallCallback, base, len, callback, 0, mut empty[..])
+    res := WinCodeRegOp(WinCodeRegKind.InstallCallback, base, len, callback, 0, mut empty)
     if !res.ok {
         fail RegOsFailed(code: 0)
     }
@@ -171,5 +171,5 @@ export InstallUnwindCallback(base: u64, len: u64, callback: u64): RegError!Unwin
 export DeleteUnwindTable(t: UnwindTable): bool {
     UnwindTable(id) := t
     var empty: [0]u64 = []
-    return WinCodeRegOp(WinCodeRegKind.DeleteTable, 0, 0, id, 0, mut empty[..]).ok
+    return WinCodeRegOp(WinCodeRegKind.DeleteTable, 0, 0, id, 0, mut empty).ok
 }

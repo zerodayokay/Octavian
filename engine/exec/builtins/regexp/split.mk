@@ -72,7 +72,7 @@ export RegExpProtoSymbolSplit(env: mut runtime.Env, fp: u64): word.Value {
     }
     // 8. Let splitter be ? Construct(C, « rx, newFlags »).
     c_args: [2]word.Value = [t.Load(&*env.vs, SpRx), t.Load(&*env.vs, SpFlags)]
-    splitter := runtime.Construct(env, t.Load(&*env.vs, SpCtor), c_args[..], t.Load(&*env.vs, SpCtor))
+    splitter := runtime.Construct(env, t.Load(&*env.vs, SpCtor), &c_args, t.Load(&*env.vs, SpCtor))
     if word.IsSentinel(splitter) {
         return splitter
     }

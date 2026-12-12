@@ -34,37 +34,10 @@ export SyncBoxHostErrMsg(s_heap: mut string.StrHeap, err: HostThrow): (kind: run
     }
 }
 
-/// Constructs a synchronous `HostFnDesc`.
-export MakeSyncHostFnDesc(
-    name: str,
-    arity: u32,
-    may_throw: bool,
-    may_collect: bool,
-    may_run_script: bool,
-    fast_ok: bool,
-): HostFnDesc {
-    return HostFnDesc(
-        name: name,
-        arity: arity,
-        may_throw: may_throw,
-        may_collect: may_collect,
-        may_run_script: may_run_script,
-        fast_ok: fast_ok,
-        blocking: false,
-    )
-}
+/// Direct entry point for eligible synchronous host calls.
+export type HostFastFn = runtime.HostFastFn
 
-/// Constructs a `SyncHostFnBinding`.
-export MakeSyncHostFnBinding(desc: HostFnDesc, slow: runtime.NativeFn, has_fast: bool): SyncHostFnBinding {
-    return SyncHostFnBinding(desc: desc, slow: slow, has_fast: has_fast)
-}
-
-/// Constructs a plain `HostFnBinding` for a synchronous host function (`blocking: false`, `blocking_work: none`).
-export MakeSyncHostFnBindingRaw(desc: HostFnDesc, slow: runtime.NativeFn): HostFnBinding {
-    return agents.MakeSyncHostFnBindingRaw(desc, slow)
-}
-
-// ---- `gen octavian.Bind(...)` compile-time type inspection & emitter ----
+// ---- `gen octavian.Bind(...)` compile-time type inspection & emitter (`06 B6`-`B9`, `O13`) ----
 
 enum SyncParamKind {
     CtxEnv
@@ -174,6 +147,25 @@ IsFastScalarParam(k: SyncParamKind): bool {
     }
 }
 
+IsFastCallParam(k: SyncParamKind): bool {
+    return match k {
+        SyncParamKind.CtxHeap | SyncParamKind.Bool | SyncParamKind.I32 | SyncParamKind.U32 |
+            SyncParamKind.I64 | SyncParamKind.U64 | SyncParamKind.F64 | SyncParamKind.Value |
+            SyncParamKind.Str { true }
+        _ { false }
+    }
+}
+
+FastCallArgGuardNibble(k: SyncParamKind): u64 {
+    return match k {
+        SyncParamKind.I32 | SyncParamKind.U32 | SyncParamKind.I64 | SyncParamKind.U64 | SyncParamKind.F64 {
+            u64(runtime.HostFastArgNumber)
+        }
+        SyncParamKind.Str { u64(runtime.HostFastArgString) }
+        _ { u64(runtime.HostFastArgAny) }
+    }
+}
+
 IsFastScalarResult(k: SyncResultKind): bool {
     return match k {
         SyncResultKind.Void { true }
@@ -243,6 +235,7 @@ EmitSyncBinding(g: mut Gen, f: Method) {
     var pkinds := List[SyncParamKind].New(ar)
     var may_collect := false
     var may_run_script := false
+    var has_env_ctx := false
     var has_byte_slice := false
     var has_str := false
     var has_heap_ctx := false
@@ -255,6 +248,7 @@ EmitSyncBinding(g: mut Gen, f: Method) {
         }
         match k {
             .CtxEnv {
+                has_env_ctx = true
                 may_collect = true
                 may_run_script = true
             }
@@ -274,8 +268,9 @@ EmitSyncBinding(g: mut Gen, f: Method) {
             }
         }
     }
-    // B8: `[]u8` borrows live cage bytes directly and is refused whenever the host function may run script or collect.
-    if has_byte_slice && (may_run_script || may_collect) {
+    // B8: `[]u8` borrows live cage bytes directly during the host call and is refused whenever the host body itself
+    // may run script or collect (`mut NativeEnv`). Return-value boxing (`str`/`[]u8`) runs after the borrow ends.
+    if has_byte_slice && (may_run_script || has_env_ctx) {
         g.Fail("B8: []u8 parameter refused when bound host function may run script or collect (takes mut NativeEnv)")
         return
     }
@@ -303,13 +298,32 @@ EmitSyncBinding(g: mut Gen, f: Method) {
         may_collect = true
     }
 
-    // CT2.2 fast-call eligibility: no GC/script, all params & result are scalars (plus optional `&roots.Heap`).
-    var fast_ok := !may_collect && !may_run_script && !may_throw && IsFastScalarResult(rkind)
-    if fast_ok {
+    // CT2.2 unboxed Mk-to-Mk fast entry (`<Fn>Fast`): pure scalars + optional `&Heap`, non-throwing.
+    var unboxed_fast_ok := !may_collect && !may_run_script && !may_throw && IsFastScalarResult(rkind)
+    if unboxed_fast_ok {
         for k in pkinds.Items() {
             if !IsFastScalarParam(k) {
+                unboxed_fast_ok = false
+                break
+            }
+        }
+    }
+    // Live Helios zero-`VmStack` `CallFast` trampoline (`<Fn>FastCall`):
+    // allows non-collecting, non-script functions over scalars, `JsValue`, `str`, `&Heap`, and `HostThrow`.
+    var fast_ok := !may_collect && !may_run_script && js_arity <= runtime.HostFastMaxGuardedArgs &&
+        (IsFastScalarResult(rkind) || rkind == SyncResultKind.Value)
+    var arg_guards: u64 = 0
+    if fast_ok {
+        var g_idx: u32 = 0
+        for k in pkinds.Items() {
+            if !IsFastCallParam(k) {
                 fast_ok = false
                 break
+            }
+            if k != SyncParamKind.CtxHeap && k != SyncParamKind.CtxEnv {
+                nib := FastCallArgGuardNibble(k)
+                arg_guards = arg_guards | (nib << (u64(g_idx) *% runtime.HostFastArgGuardBits))
+                g_idx = g_idx +% 1
             }
         }
     }
@@ -336,9 +350,14 @@ EmitSyncBinding(g: mut Gen, f: Method) {
         g.Fail("B6: Bind generator out of memory")
         return
     })
+    fast_call_name := g.Ident(ConcatSuffix(ar, name, "FastCall") else {
+        g.Fail("B6: Bind generator out of memory")
+        return
+    })
 
     // Phase 1: evaluate/coerce JS arguments (before borrowing any live cage byte/string views!).
     var coerce_stmts := g.Block()
+    var resolve_non_str_stmts := g.Block()
     var borrow_non_str_stmts := g.Block()
     var borrow_str_stmts := g.Block()
     needs_copied_str := may_collect || rkind == SyncResultKind.Str || rkind == SyncResultKind.ByteSlice || is_host_throw
@@ -428,7 +447,7 @@ EmitSyncBinding(g: mut Gen, f: Method) {
                 v := g.Fresh("a")
                 i_u32 := js_idx
                 js_idx = js_idx +% 1
-                // Load after all coercions so GC during arg coercion never leaves a stale word.
+                // Load after all coercions so GC during arg coercion never leaves a stale word (`CS38`, `[B-2]`).
                 borrow_non_str_stmts.Add(quote {
                     $v := $(SyncEvalJsValue)(&*env, fp, $i_u32)
                 })
@@ -454,7 +473,7 @@ EmitSyncBinding(g: mut Gen, f: Method) {
                     })
                 } else {
                     borrow_str_stmts.Add(quote {
-                        $v := $(SyncDecodeStrFromTemp)(&*env, &str_ar, &t, $ts, false) else {
+                        $v := $(SyncDecodeStrFromTempDisjoint)(env.s.c, &*env.s.bt, &*env.vs, &str_ar, &t, $ts, false) else {
                             str_ar.Free()
                             return $(BlockingThrowRangeError)(env, "host string decode failed")
                         }
@@ -464,11 +483,18 @@ EmitSyncBinding(g: mut Gen, f: Method) {
             }
             .ByteSlice {
                 v := g.Fresh("a")
+                loc := g.Fresh("bl")
                 es := g.Fresh("es")
                 i_u32 := js_idx
                 js_idx = js_idx +% 1
+                resolve_non_str_stmts.Add(quote {
+                    $loc := $(SyncResolveUnsharedBytes)(&*env, fp, $i_u32)
+                    if $loc.err != 0 {
+                        return $(SyncThrowBufferTypeError)(env, "host []u8 argument requires attached unshared ArrayBuffer, TypedArray, or DataView")
+                    }
+                })
                 borrow_non_str_stmts.Add(quote {
-                    (err: $es, data: $v) := $(SyncBorrowUnsharedBytes)(&*env, fp, $i_u32)
+                    (err: $es, data: $v) := $(SyncViewUnsharedBytes)(env.s.c, &*env.s.bt, &*env.jobs, $loc)
                     if $es != 0 {
                         return $(SyncThrowBufferTypeError)(env, "host []u8 argument requires attached unshared ArrayBuffer, TypedArray, or DataView")
                     }
@@ -477,12 +503,16 @@ EmitSyncBinding(g: mut Gen, f: Method) {
             }
             .SharedBytes {
                 v := g.Fresh("a")
+                loc := g.Fresh("sl")
                 i_u32 := js_idx
                 js_idx = js_idx +% 1
-                borrow_non_str_stmts.Add(quote {
-                    $v := $(SyncBorrowSharedBytes)(&*env, fp, $i_u32) else {
+                resolve_non_str_stmts.Add(quote {
+                    $loc := $(SyncResolveSharedBytes)(&*env, fp, $i_u32) else {
                         return $(SyncThrowBufferTypeError)(env, "host SharedBytes argument requires SharedArrayBuffer or view over one")
                     }
+                })
+                borrow_non_str_stmts.Add(quote {
+                    $v := $(SyncMakeSharedBytes)(env.s.c, $loc)
                 })
                 arg_code = v
             }
@@ -516,14 +546,14 @@ EmitSyncBinding(g: mut Gen, f: Method) {
     if has_heap_ctx {
         if has_str {
             heap_ctx_stmts.Add(quote {
-                $heap_var := $(SyncMakeHeap)(env) else {
+                $heap_var := $(SyncMakeHeapFromCx)(mut *env.s.agent_cx, env.pk) else {
                     str_ar.Free()
                     return $(BlockingThrowRangeError)(env, "host heap witness failed")
                 }
             })
         } else {
             heap_ctx_stmts.Add(quote {
-                $heap_var := $(SyncMakeHeap)(env) else {
+                $heap_var := $(SyncMakeHeapFromCx)(mut *env.s.agent_cx, env.pk) else {
                     return $(BlockingThrowRangeError)(env, "host heap witness failed")
                 }
             })
@@ -635,13 +665,214 @@ EmitSyncBinding(g: mut Gen, f: Method) {
     }
 
     name_lit := g.Str(name)
+    fast_call_opt := if fast_ok { quote { some($fast_call_name) } } else { quote { none } }
+    if fast_ok {
+        var fc_str_count: int = 0
+        var fc_has_val := false
+        for k in pkinds.Items() {
+            if k == SyncParamKind.Str {
+                fc_str_count += 1
+            } else if k == SyncParamKind.Value {
+                fc_has_val = true
+            }
+        }
+        need_fc_temps := fc_str_count > 1 || (fc_str_count > 0 && fc_has_val)
+        var fc_temps_stmts := g.Block()
+        if need_fc_temps {
+            fc_temps_stmts.Add(quote {
+                t_fc := $(SyncFastReserve)(env, args) else {
+                    return $(BlockingThrowRangeError)(env, "host fast root reserve failed")
+                }
+                defer $(SyncFastRelease)(env, t_fc)
+            })
+        }
+        var fc_prep := g.Block()
+        var fc_flatten := g.Block()
+        var fc_str_decode := g.Block()
+        var fc_args := quote {}
+        var fc_first := true
+        var fc_uses_env := may_throw || has_heap_ctx || has_str || need_fc_temps
+        var fc_heap_var := g.Fresh("fh")
+        var fc_js_idx: int = 0
+        for idx in 0..pkinds.Len() {
+            k := pkinds.Items()[idx]
+            var ac := quote {}
+            match k {
+                .CtxHeap {
+                    ac = quote { &$fc_heap_var }
+                }
+                .Bool {
+                    v := g.Fresh("fa")
+                    ai := fc_js_idx
+                    fc_js_idx += 1
+                    fc_uses_env = true
+                    fc_prep.Add(quote { $v := $(SyncFastBool)(env, args[$ai]) })
+                    ac = v
+                }
+                .I32 {
+                    v := g.Fresh("fa")
+                    ai := fc_js_idx
+                    fc_js_idx += 1
+                    fc_prep.Add(quote { $v := $(SyncFastI32)(args[$ai]) })
+                    ac = v
+                }
+                .U32 {
+                    v := g.Fresh("fa")
+                    ai := fc_js_idx
+                    fc_js_idx += 1
+                    fc_prep.Add(quote { $v := $(SyncFastU32)(args[$ai]) })
+                    ac = v
+                }
+                .I64 {
+                    v := g.Fresh("fa")
+                    ai := fc_js_idx
+                    fc_js_idx += 1
+                    fc_prep.Add(quote { $v := $(SyncFastI64)(args[$ai]) })
+                    ac = v
+                }
+                .U64 {
+                    v := g.Fresh("fa")
+                    ai := fc_js_idx
+                    fc_js_idx += 1
+                    fc_prep.Add(quote { $v := $(SyncFastU64)(args[$ai]) })
+                    ac = v
+                }
+                .F64 {
+                    v := g.Fresh("fa")
+                    ai := fc_js_idx
+                    fc_js_idx += 1
+                    fc_prep.Add(quote { $v := $(SyncFastF64)(args[$ai]) })
+                    ac = v
+                }
+                .Value {
+                    v := g.Fresh("fa")
+                    ai := fc_js_idx
+                    fc_js_idx += 1
+                    if need_fc_temps {
+                        fc_str_decode.Add(quote { $v := $(SyncFastLoadJsValue)(&*env.vs, &t_fc, $ai) })
+                    } else {
+                        fc_prep.Add(quote { $v := $(SyncFastJsValue)(args[$ai]) })
+                    }
+                    ac = v
+                }
+                .Str {
+                    v := g.Fresh("fa")
+                    ai := fc_js_idx
+                    fc_js_idx += 1
+                    if need_fc_temps {
+                        fc_flatten.Add(quote {
+                            if !$(SyncFastFlattenInto)(env, &t_fc, $ai) {
+                                return $(BlockingThrowRangeError)(env, "host string flatten failed")
+                            }
+                        })
+                        fc_str_decode.Add(quote {
+                            $v := $(SyncFastDecodeTemp)(env.s.c, &*env.s.bt, &*env.vs, &str_ar, &t_fc, $ai, $is_host_throw) else {
+                                str_ar.Free()
+                                return $(BlockingThrowRangeError)(env, "host string decode failed")
+                            }
+                        })
+                    } else {
+                        fl := g.Fresh("fl")
+                        fc_flatten.Add(quote {
+                            $fl := $(SyncFastFlattenStr)(env, args[$ai]) else {
+                                return $(BlockingThrowRangeError)(env, "host string flatten failed")
+                            }
+                        })
+                        fc_str_decode.Add(quote {
+                            $v := $(SyncFastDecodeFlatStr)(env.s.c, &*env.s.bt, &str_ar, $fl, $is_host_throw) else {
+                                str_ar.Free()
+                                return $(BlockingThrowRangeError)(env, "host string decode failed")
+                            }
+                        })
+                    }
+                    ac = v
+                }
+                _ {}
+            }
+            if !fc_first {
+                fc_args = fc_args.Then(quote { , })
+            }
+            fc_first = false
+            fc_args = fc_args.Then(ac)
+        }
+        var fc_heap_stmts := g.Block()
+        if has_heap_ctx {
+            if has_str {
+                fc_heap_stmts.Add(quote {
+                    $fc_heap_var := $(SyncMakeHeapFromCx)(mut *env.s.agent_cx, env.pk) else {
+                        str_ar.Free()
+                        return $(BlockingThrowRangeError)(env, "host heap witness failed")
+                    }
+                })
+            } else {
+                fc_heap_stmts.Add(quote {
+                    $fc_heap_var := $(SyncMakeHeapFromCx)(mut *env.s.agent_cx, env.pk) else {
+                        return $(BlockingThrowRangeError)(env, "host heap witness failed")
+                    }
+                })
+            }
+        }
+        var fc_tail := quote {}
+        if rkind == SyncResultKind.Void {
+            if may_throw {
+                fc_tail = quote {
+                    $fname($fc_args) else err {
+                        $err_handler
+                    }
+                    $free_str_stmt
+                    return $(SyncUndefinedVal)
+                }
+            } else {
+                fc_tail = quote {
+                    $fname($fc_args)
+                    $free_str_stmt
+                    return $(SyncUndefinedVal)
+                }
+            }
+        } else {
+            rv := g.Fresh("fr")
+            bexpr := EmitSyncBoxExpr(rkind, rv)
+            if may_throw {
+                fc_tail = quote {
+                    $rv := $fname($fc_args) else err {
+                        $err_handler
+                    }
+                    $free_str_stmt
+                    return $bexpr
+                }
+            } else {
+                fc_tail = quote {
+                    $rv := $fname($fc_args)
+                    $free_str_stmt
+                    return $bexpr
+                }
+            }
+        }
+        fc_env_discard := if !fc_uses_env { quote { _ = env } } else { quote {} }
+        fc_args_discard := if js_arity == 0 { quote { _ = args } } else { quote {} }
+        g.Emit(quote {
+            export $fast_call_name(env: mut octavian.NativeEnv, this_val: u64, args: []u64): u64 {
+                $fc_env_discard
+                _ = this_val
+                $fc_args_discard
+                $fc_temps_stmts
+                $fc_prep
+                $fc_flatten
+                $str_arena_stmts
+                $fc_str_decode
+                $fc_heap_stmts
+                $fc_tail
+            }
+        })
+    }
     g.Emit(quote {
-        export const $desc_name: agents.HostFnDesc = $(MakeSyncHostFnDesc)($name_lit, $js_arity, $may_throw, $may_collect, $may_run_script, $fast_ok)
+        export const $desc_name: octavian.HostFnDesc = $(MakeSyncHostFnDesc)($name_lit, $js_arity, $may_throw, $may_collect, $may_run_script, $unboxed_fast_ok)
 
-        export $slow_name(env: mut agents.NativeEnv, fp: u64): u64 {
+        export $slow_name(env: mut octavian.NativeEnv, fp: u64): u64 {
             _ = fp
             $prelude_stmts
             $coerce_stmts
+            $resolve_non_str_stmts
             $borrow_non_str_stmts
             $str_arena_stmts
             $borrow_str_stmts
@@ -649,17 +880,17 @@ EmitSyncBinding(g: mut Gen, f: Method) {
             $call_tail
         }
 
-        export $sync_bind_name(): agents.SyncHostFnBinding {
-            return $(MakeSyncHostFnBinding)($desc_name, $slow_name, $fast_ok)
+        export $sync_bind_name(): octavian.SyncHostFnBinding {
+            return $(MakeSyncHostFnBindingFull)($desc_name, $slow_name, $fast_ok, $fast_call_opt, $arg_guards)
         }
 
-        export $bind_name(): agents.HostFnBinding {
-            return $(MakeSyncHostFnBindingRaw)($desc_name, $slow_name)
+        export $bind_name(): octavian.HostFnBinding {
+            return $(MakeSyncHostFnBindingFast)($desc_name, $slow_name, $fast_call_opt, $arg_guards)
         }
     })
 
-    // Emit direct unboxed `<Fn>Fast` entry when `fast_ok` (zero boxing, zero VmStack frame overhead).
-    if fast_ok {
+    // Emit direct unboxed `<Fn>Fast` entry when `unboxed_fast_ok` (`CT2.2` / `06 B6`: zero boxing, zero VmStack frame overhead).
+    if unboxed_fast_ok {
         var fast_params := quote {}
         var fast_call := quote {}
         var fp_first := true
@@ -672,7 +903,7 @@ EmitSyncBinding(g: mut Gen, f: Method) {
             }
             fp_first = false
             if k == SyncParamKind.CtxHeap {
-                fast_params = fast_params.Then(quote { $pvar: &roots.Heap })
+                fast_params = fast_params.Then(quote { $pvar: &octavian.Heap })
             } else {
                 pt := EmitSyncParamTypeCode(k)
                 fast_params = fast_params.Then(quote { $pvar: $pt })
@@ -696,7 +927,7 @@ EmitSyncBinding(g: mut Gen, f: Method) {
     }
 }
 
-/// Binds a synchronous Mk host function:
+/// Binds a synchronous Mk host function (`06-embedding.md` section 3, `B6`-`B9`, `O13`):
 /// enforces `B8` (`[]u8` refused when `may_run_script`/`may_collect`), emits `<Fn>Desc`, `<Fn>Slow`,
 /// `<Fn>SyncBinding`, `<Fn>Binding`, and direct unboxed `<Fn>Fast` when `fast_ok`.
 export Bind(g: mut Gen, f: Method) {

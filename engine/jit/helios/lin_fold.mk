@@ -241,7 +241,7 @@ LinReassocInt32Add(g: mut helios_ir.Graph, n: helios_ir.NodeId): layout.CompileE
     }
     new_c := try g.InsertBefore(n, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, helios_ir.NoInputs)
     try g.SetImm(new_c, u64(Trunc[u32](sum)))
-    try g.SetInputs(n, [x, new_c][..])
+    try g.SetInputs(n, &[x, new_c])
     return true
 }
 
@@ -286,7 +286,7 @@ LinReassocWord64Add(g: mut helios_ir.Graph, n: helios_ir.NodeId): layout.Compile
     }
     new_c := try g.InsertBefore(n, helios_ir.Op.ConstWord64, helios_ir.Rep.Word64, helios_ir.NoInputs)
     try g.SetImm(new_c, sum)
-    try g.SetInputs(n, [x, new_c][..])
+    try g.SetInputs(n, &[x, new_c])
     return true
 }
 

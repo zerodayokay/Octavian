@@ -16,15 +16,15 @@ BodyNurseryWeakSweepAndCleanup(env: mut runtime.Env, a: &Arena, sys: &System, ck
     defer runtime.Release(env, t)
 
     // Slots: 0 wm, 1 ws, 2 wr_live, 3 wr_dead, 4 fr, 5 live_key, 6 live_val, 7 out, 8 cb.
-    t.Store(mut *env.vs, 0, NewWeakMap(env, None[..]))
-    t.Store(mut *env.vs, 1, NewWeakSet(env, None[..]))
+    t.Store(mut *env.vs, 0, NewWeakMap(env, &None))
+    t.Store(mut *env.vs, 1, NewWeakSet(env, &None))
     t.Store(mut *env.vs, 5, Obj(env))
     t.Store(mut *env.vs, 6, Obj(env))
-    t.Store(mut *env.vs, 2, NewWeakRef(env, [t.Load(&*env.vs, 5)][..]))
-    t.Store(mut *env.vs, 7, ArrOf(env, None[..]))
+    t.Store(mut *env.vs, 2, NewWeakRef(env, &[t.Load(&*env.vs, 5)]))
+    t.Store(mut *env.vs, 7, ArrOf(env, &None))
     t.Store(mut *env.vs, 8, WeakCallback(env, 2))
     _ = SetProp(env, t.Load(&*env.vs, 8), "out", t.Load(&*env.vs, 7))
-    t.Store(mut *env.vs, 4, NewFr(env, [t.Load(&*env.vs, 8)][..]))
+    t.Store(mut *env.vs, 4, NewFr(env, &[t.Load(&*env.vs, 8)]))
 
     // Allocate unreachable targets in nursery inside an inner temp frame and drop strong refs before GC.
     if true {
@@ -39,19 +39,19 @@ BodyNurseryWeakSweepAndCleanup(env: mut runtime.Env, a: &Arena, sys: &System, ck
         dt.Store(mut *env.vs, 4, Obj(env)) // dead_tok (for dead_key1 FR registration)
         _ = SetProp(env, dt.Load(&*env.vs, 3), "marker", word.BoxInt32(4242))
 
-        t.Store(mut *env.vs, 3, NewWeakRef(env, [dt.Load(&*env.vs, 0)][..]))
-        _ = CallWeakMap(env, "set", t.Load(&*env.vs, 0), [dt.Load(&*env.vs, 0), dt.Load(&*env.vs, 2)][..])
-        _ = CallWeakMap(env, "set", t.Load(&*env.vs, 0), [t.Load(&*env.vs, 5), t.Load(&*env.vs, 6)][..])
-        _ = CallWeakMap(env, "set", t.Load(&*env.vs, 0), [dt.Load(&*env.vs, 1), word.BoxInt32(77)][..])
-        _ = CallWeakMap(env, "set", t.Load(&*env.vs, 0), [syms.unreg1, word.BoxInt32(88)][..])
+        t.Store(mut *env.vs, 3, NewWeakRef(env, &[dt.Load(&*env.vs, 0)]))
+        _ = CallWeakMap(env, "set", t.Load(&*env.vs, 0), &[dt.Load(&*env.vs, 0), dt.Load(&*env.vs, 2)])
+        _ = CallWeakMap(env, "set", t.Load(&*env.vs, 0), &[t.Load(&*env.vs, 5), t.Load(&*env.vs, 6)])
+        _ = CallWeakMap(env, "set", t.Load(&*env.vs, 0), &[dt.Load(&*env.vs, 1), word.BoxInt32(77)])
+        _ = CallWeakMap(env, "set", t.Load(&*env.vs, 0), &[syms.unreg1, word.BoxInt32(88)])
 
-        _ = CallWeakSet(env, "add", t.Load(&*env.vs, 1), [dt.Load(&*env.vs, 0)][..])
-        _ = CallWeakSet(env, "add", t.Load(&*env.vs, 1), [t.Load(&*env.vs, 5)][..])
-        _ = CallWeakSet(env, "add", t.Load(&*env.vs, 1), [dt.Load(&*env.vs, 1)][..])
-        _ = CallWeakSet(env, "add", t.Load(&*env.vs, 1), [syms.unreg1][..])
+        _ = CallWeakSet(env, "add", t.Load(&*env.vs, 1), &[dt.Load(&*env.vs, 0)])
+        _ = CallWeakSet(env, "add", t.Load(&*env.vs, 1), &[t.Load(&*env.vs, 5)])
+        _ = CallWeakSet(env, "add", t.Load(&*env.vs, 1), &[dt.Load(&*env.vs, 1)])
+        _ = CallWeakSet(env, "add", t.Load(&*env.vs, 1), &[syms.unreg1])
 
-        _ = CallFr(env, "register", t.Load(&*env.vs, 4), [dt.Load(&*env.vs, 0), dt.Load(&*env.vs, 3), dt.Load(&*env.vs, 4)][..])
-        _ = CallFr(env, "register", t.Load(&*env.vs, 4), [t.Load(&*env.vs, 5), word.BoxInt32(999)][..])
+        _ = CallFr(env, "register", t.Load(&*env.vs, 4), &[dt.Load(&*env.vs, 0), dt.Load(&*env.vs, 3), dt.Load(&*env.vs, 4)])
+        _ = CallFr(env, "register", t.Load(&*env.vs, 4), &[t.Load(&*env.vs, 5), word.BoxInt32(999)])
         runtime.Release(env, dt)
     }
 
@@ -63,7 +63,7 @@ BodyNurseryWeakSweepAndCleanup(env: mut runtime.Env, a: &Arena, sys: &System, ck
     ck.That(env.s.nursery.CollectionCount() == 1)
     ck.That(WeakTableEntryCount(&*env, word.RefIndex(t.Load(&*env.vs, 0)), WStrideMap) == 3)
     ck.That(WeakTableEntryCount(&*env, word.RefIndex(t.Load(&*env.vs, 1)), WStrideSet) == 3)
-    ck.That(word.IsObject(CallWeakRef(env, "deref", t.Load(&*env.vs, 3), None[..])))
+    ck.That(word.IsObject(CallWeakRef(env, "deref", t.Load(&*env.vs, 3), &None)))
     ck.That(FrPendingCount(&*env, word.RefIndex(t.Load(&*env.vs, 4))) == 0)
 
     // ClearKeptObjects (end of job) + Collection 2: now dt[0] MUST be collected!
@@ -74,22 +74,22 @@ BodyNurseryWeakSweepAndCleanup(env: mut runtime.Env, a: &Arena, sys: &System, ck
 
     // Dead WeakMap/WeakSet entries collected; live key + unreg1 still look up cleanly!
     ck.That(WeakTableEntryCount(&*env, word.RefIndex(t.Load(&*env.vs, 0)), WStrideMap) == 2)
-    ck.That(CallWeakMap(env, "get", t.Load(&*env.vs, 0), [t.Load(&*env.vs, 5)][..]) == t.Load(&*env.vs, 6))
-    ck.That(CallWeakMap(env, "get", t.Load(&*env.vs, 0), [syms.unreg1][..]) == word.BoxInt32(88))
+    ck.That(CallWeakMap(env, "get", t.Load(&*env.vs, 0), &[t.Load(&*env.vs, 5)]) == t.Load(&*env.vs, 6))
+    ck.That(CallWeakMap(env, "get", t.Load(&*env.vs, 0), &[syms.unreg1]) == word.BoxInt32(88))
 
     ck.That(WeakTableEntryCount(&*env, word.RefIndex(t.Load(&*env.vs, 1)), WStrideSet) == 2)
-    ck.That(CallWeakSet(env, "has", t.Load(&*env.vs, 1), [t.Load(&*env.vs, 5)][..]) == word.True)
-    ck.That(CallWeakSet(env, "has", t.Load(&*env.vs, 1), [syms.unreg1][..]) == word.True)
+    ck.That(CallWeakSet(env, "has", t.Load(&*env.vs, 1), &[t.Load(&*env.vs, 5)]) == word.True)
+    ck.That(CallWeakSet(env, "has", t.Load(&*env.vs, 1), &[syms.unreg1]) == word.True)
 
     // WeakRef: live survives (and deref adds to KeptObjects), dead cleared.
-    ck.That(CallWeakRef(env, "deref", t.Load(&*env.vs, 2), None[..]) == t.Load(&*env.vs, 5))
-    ck.That(word.IsUndefined(CallWeakRef(env, "deref", t.Load(&*env.vs, 3), None[..])))
+    ck.That(CallWeakRef(env, "deref", t.Load(&*env.vs, 2), &None) == t.Load(&*env.vs, 5))
+    ck.That(word.IsUndefined(CallWeakRef(env, "deref", t.Load(&*env.vs, 3), &None)))
     ck.That(word.IsUndefined(WeakRefTargetOf(&*env, word.RefIndex(t.Load(&*env.vs, 3)))))
 
     // FR: dead_key0 transitioned to pending and Safepoint queued cleanup onto env.jobs!
     ck.That(FrPendingCount(&*env, word.RefIndex(t.Load(&*env.vs, 4))) == 1)
     ck.That(FrActiveCount(&*env, word.RefIndex(t.Load(&*env.vs, 4))) == 2)
-    CheckWeakHeap(env, a, [t.Load(&*env.vs, 0), t.Load(&*env.vs, 1), t.Load(&*env.vs, 2), t.Load(&*env.vs, 3), t.Load(&*env.vs, 4)][..], ck)
+    CheckWeakHeap(env, a, &[t.Load(&*env.vs, 0), t.Load(&*env.vs, 1), t.Load(&*env.vs, 2), t.Load(&*env.vs, 3), t.Load(&*env.vs, 4)], ck)
 
     // DrainJobs fires the FR cleanup callback with surviving `held_obj`!
     runtime.DrainJobs(env) else {
@@ -101,7 +101,7 @@ BodyNurseryWeakSweepAndCleanup(env: mut runtime.Env, a: &Arena, sys: &System, ck
     held := TestArrAt(env, t.Load(&*env.vs, 7), 0)
     ck.That(word.IsObject(held))
     ck.That(Prop(env, held, "marker") == word.BoxInt32(4242))
-    CheckWeakHeap(env, a, [t.Load(&*env.vs, 0), t.Load(&*env.vs, 1), t.Load(&*env.vs, 2), t.Load(&*env.vs, 3), t.Load(&*env.vs, 4)][..], ck)
+    CheckWeakHeap(env, a, &[t.Load(&*env.vs, 0), t.Load(&*env.vs, 1), t.Load(&*env.vs, 2), t.Load(&*env.vs, 3), t.Load(&*env.vs, 4)], ck)
 }
 
 BodyKeptObjectsAndOldCycle(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.Checks, syms: &WeakTestSyms) {
@@ -115,12 +115,12 @@ BodyKeptObjectsAndOldCycle(env: mut runtime.Env, a: &Arena, sys: &System, ck: mu
     defer runtime.Release(env, t)
 
     // Slots: 0 wr, 1 wm, 2 live_key, 3 fr, 4 out, 5 cb.
-    t.Store(mut *env.vs, 1, NewWeakMap(env, None[..]))
+    t.Store(mut *env.vs, 1, NewWeakMap(env, &None))
     t.Store(mut *env.vs, 2, Obj(env))
-    t.Store(mut *env.vs, 4, ArrOf(env, None[..]))
+    t.Store(mut *env.vs, 4, ArrOf(env, &None))
     t.Store(mut *env.vs, 5, WeakCallback(env, 2))
     _ = SetProp(env, t.Load(&*env.vs, 5), "out", t.Load(&*env.vs, 4))
-    t.Store(mut *env.vs, 3, NewFr(env, [t.Load(&*env.vs, 5)][..]))
+    t.Store(mut *env.vs, 3, NewFr(env, &[t.Load(&*env.vs, 5)]))
 
     if true {
         dt := runtime.ReserveTop(env, 2) else {
@@ -129,21 +129,21 @@ BodyKeptObjectsAndOldCycle(env: mut runtime.Env, a: &Arena, sys: &System, ck: mu
         }
         dt.Store(mut *env.vs, 0, Obj(env)) // target held weakly by wr
         dt.Store(mut *env.vs, 1, Obj(env)) // obj_old for full GC
-        t.Store(mut *env.vs, 0, NewWeakRef(env, [dt.Load(&*env.vs, 0)][..]))
-        _ = CallWeakMap(env, "set", t.Load(&*env.vs, 1), [t.Load(&*env.vs, 2), word.BoxInt32(55)][..])
-        _ = CallWeakMap(env, "set", t.Load(&*env.vs, 1), [dt.Load(&*env.vs, 1), word.BoxInt32(66)][..])
-        _ = CallFr(env, "register", t.Load(&*env.vs, 3), [dt.Load(&*env.vs, 1), word.BoxInt32(999)][..])
-        _ = CallFr(env, "register", t.Load(&*env.vs, 3), [dt.Load(&*env.vs, 0), word.BoxInt32(888)][..])
+        t.Store(mut *env.vs, 0, NewWeakRef(env, &[dt.Load(&*env.vs, 0)]))
+        _ = CallWeakMap(env, "set", t.Load(&*env.vs, 1), &[t.Load(&*env.vs, 2), word.BoxInt32(55)])
+        _ = CallWeakMap(env, "set", t.Load(&*env.vs, 1), &[dt.Load(&*env.vs, 1), word.BoxInt32(66)])
+        _ = CallFr(env, "register", t.Load(&*env.vs, 3), &[dt.Load(&*env.vs, 1), word.BoxInt32(999)])
+        _ = CallFr(env, "register", t.Load(&*env.vs, 3), &[dt.Load(&*env.vs, 0), word.BoxInt32(888)])
 
-        // deref keeps dt[0] in KeptObjects before dt is released.
-        ck.That(CallWeakRef(env, "deref", t.Load(&*env.vs, 0), None[..]) == dt.Load(&*env.vs, 0))
+        // WK5: deref keeps dt[0] in KeptObjects before dt is released.
+        ck.That(CallWeakRef(env, "deref", t.Load(&*env.vs, 0), &None) == dt.Load(&*env.vs, 0))
         runtime.Release(env, dt)
     }
 
     // Collection 1 (dt released, KeptObjects NOT cleared yet): wr target MUST survive, dt[1] dies in nursery!
     env.s.agent_cx.collect_due = 1
     runtime.Safepoint(env)
-    derefed := CallWeakRef(env, "deref", t.Load(&*env.vs, 0), None[..])
+    derefed := CallWeakRef(env, "deref", t.Load(&*env.vs, 0), &None)
     ck.That(word.IsObject(derefed))
     ck.That(WeakTableEntryCount(&*env, word.RefIndex(t.Load(&*env.vs, 1)), WStrideMap) == 1)
 
@@ -156,10 +156,10 @@ BodyKeptObjectsAndOldCycle(env: mut runtime.Env, a: &Arena, sys: &System, ck: mu
     runtime.Safepoint(env)
 
     // Now wr target MUST be dead and cleared!
-    ck.That(word.IsUndefined(CallWeakRef(env, "deref", t.Load(&*env.vs, 0), None[..])))
+    ck.That(word.IsUndefined(CallWeakRef(env, "deref", t.Load(&*env.vs, 0), &None)))
     // FR had 999 (already pending) and now 888 (newly pending) -> pending == 2!
     ck.That(FrPendingCount(&*env, word.RefIndex(t.Load(&*env.vs, 3))) == 2)
-    CheckWeakHeap(env, a, [t.Load(&*env.vs, 0), t.Load(&*env.vs, 1), t.Load(&*env.vs, 2), t.Load(&*env.vs, 3)][..], ck)
+    CheckWeakHeap(env, a, &[t.Load(&*env.vs, 0), t.Load(&*env.vs, 1), t.Load(&*env.vs, 2), t.Load(&*env.vs, 3)], ck)
 
     // First DrainJobs hits 999 -> throws TypeError and re-queues remaining 888!
     var threw := false
@@ -177,7 +177,7 @@ BodyKeptObjectsAndOldCycle(env: mut runtime.Env, a: &Arena, sys: &System, ck: mu
     }
     ck.That(FrPendingCount(&*env, word.RefIndex(t.Load(&*env.vs, 3))) == 0)
     ck.That(TestArrAt(env, t.Load(&*env.vs, 4), 0) == word.BoxInt32(888))
-    CheckWeakHeap(env, a, [t.Load(&*env.vs, 0), t.Load(&*env.vs, 1), t.Load(&*env.vs, 2), t.Load(&*env.vs, 3)][..], ck)
+    CheckWeakHeap(env, a, &[t.Load(&*env.vs, 0), t.Load(&*env.vs, 1), t.Load(&*env.vs, 2), t.Load(&*env.vs, 3)], ck)
 }
 
 test "Weak GC auto: WK4 nursery clearing, WK5 KeptObjects pinning, WK3 old cycle, and WK6 cleanup re-queue" (sys: &System) {

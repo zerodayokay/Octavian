@@ -6,16 +6,16 @@ import drive
 
 test "oct_fuzzdrive run parses its options and refuses a run without a target or a child" {
     args := ["--target", "magic", "--exe", "octavian_fuzz.exe", "--execs", "500", "--seed", "9", "--unguided", "--timeout-ms", "100"]
-    o := ParseRunArgs(args[..]).Must()
+    o := ParseRunArgs(&args).Must()
     Assert(o.target == "magic" && o.exe == "octavian_fuzz.exe" && o.execs == 500 && o.seed == 9 && !o.guided && o.timeout_ms == 100)
     Assert(o.root == "." && o.out == "fuzz-out" && o.corpus.Len() == 0)
     no_exe := ["--target", "parse"]
     var bad := false
-    _ = ParseRunArgs(no_exe[..]) else { bad = true }
+    _ = ParseRunArgs(&no_exe) else { bad = true }
     Assert(bad)
     zero := ["--target", "parse", "--exe", "x", "--execs", "0"]
     var bad_zero := false
-    _ = ParseRunArgs(zero[..]) else { bad_zero = true }
+    _ = ParseRunArgs(&zero) else { bad_zero = true }
     Assert(bad_zero)
 }
 

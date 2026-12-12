@@ -48,8 +48,8 @@ EgTestGrow(eg: mut Egraph, n: EgraphId, count: int): layout.CompileError!void {
     ri := helios_ir.Rep.Int32
     for _ in 0..count {
         k := try eg.Make(helios_ir.Op.ConstInt32, ri, u64(Cast[u32](eg.Count())), EgraphNoArgs)
-        add := try eg.Make(helios_ir.Op.Int32Add, ri, 0, [n, k][..])
-        sub := try eg.Make(helios_ir.Op.Int32Sub, ri, 0, [add, k][..])
+        add := try eg.Make(helios_ir.Op.Int32Add, ri, 0, &[n, k])
+        sub := try eg.Make(helios_ir.Op.Int32Sub, ri, 0, &[add, k])
         if !try eg.Rewrite(n, sub) {
             return
         }
@@ -91,9 +91,9 @@ EgTestRandomGraph(eg: mut Egraph, rng: mut EgTestRng, steps: int): layout.Compil
         x := Trunc[u32](rng.Below(eg.Count()))
         y := Trunc[u32](rng.Below(eg.Count()))
         if helios_ir.Info(op).fixed == 1 {
-            _ = try eg.Make(op, ri, 0, [x][..])
+            _ = try eg.Make(op, ri, 0, &[x])
         } else {
-            _ = try eg.Make(op, ri, 0, [x, y][..])
+            _ = try eg.Make(op, ri, 0, &[x, y])
         }
     }
     return leaves
@@ -187,9 +187,9 @@ test "L7-03 e-graph classes: the oracle sees a wrong union" (sys: &System) {
     ri := helios_ir.Rep.Int32
     x := try eg.MakeLeaf(0, helios_ir.Op.UnboxInt32, ri)
     y := try eg.MakeLeaf(1, helios_ir.Op.UnboxInt32, ri)
-    _ = try eg.Make(helios_ir.Op.Int32Xor, ri, 0, [x, y][..])
+    _ = try eg.Make(helios_ir.Op.Int32Xor, ri, 0, &[x, y])
     vals: [2]u64 = [3, 5]
-    Assert(!try EgTestValuesAgree(&arena, mut eg, vals[..]))
+    Assert(!try EgTestValuesAgree(&arena, mut eg, &vals))
 }
 
 // Walks the class of `Int32Not`'s operand and, at its first e-node `m`, rewrites the `Not` to `m` (unsound by design),
@@ -227,10 +227,10 @@ test "L7-03 e-graph classes: a union into the class a matcher walks ends the wal
     zero := try eg.Make(helios_ir.Op.ConstInt32, ri, 0, EgraphNoArgs)
     one := try eg.Make(helios_ir.Op.ConstInt32, ri, 1, EgraphNoArgs)
     // x's class gains three e-nodes: x + 0, x * 1 and -(-x).
-    _ = try eg.Make(helios_ir.Op.Int32Add, ri, 0, [x, zero][..])
-    _ = try eg.Make(helios_ir.Op.Int32Mul, ri, 0, [x, one][..])
-    neg := try eg.Make(helios_ir.Op.Int32Neg, ri, 0, [x][..])
-    _ = try eg.Make(helios_ir.Op.Int32Neg, ri, 0, [neg][..])
+    _ = try eg.Make(helios_ir.Op.Int32Add, ri, 0, &[x, zero])
+    _ = try eg.Make(helios_ir.Op.Int32Mul, ri, 0, &[x, one])
+    neg := try eg.Make(helios_ir.Op.Int32Neg, ri, 0, &[x])
+    _ = try eg.Make(helios_ir.Op.Int32Neg, ri, 0, &[neg])
     var before: [8]EgraphId = [EgraphNone; 8]
     var nb := 0
     var m := eg.FirstNode(x)
@@ -241,7 +241,7 @@ test "L7-03 e-graph classes: a union into the class a matcher walks ends the wal
     }
     Assert(nb == 3)
     first := eg.Count()
-    inv := try eg.Make(helios_ir.Op.Int32Not, ri, 0, [x][..])
+    inv := try eg.Make(helios_ir.Op.Int32Not, ri, 0, &[x])
     // The Not e-node is the first id its creation made.
     inv_node := Trunc[u32](first)
     Assert(eg.Same(inv, x) && eg.Op(inv_node) == helios_ir.Op.Int32Not)
@@ -297,7 +297,7 @@ test "L7-03 e-graph classes: a rewrite into the node's own class makes no union 
     ri := helios_ir.Rep.Int32
     x := try eg.MakeLeaf(0, helios_ir.Op.UnboxInt32, ri)
     y := try eg.MakeLeaf(1, helios_ir.Op.UnboxInt32, ri)
-    r := try eg.Make(helios_ir.Op.Int32And, ri, 0, [x, y][..])
+    r := try eg.Make(helios_ir.Op.Int32And, ri, 0, &[x, y])
     // x, y, the node, one union for the rewrite to x, and a leaf and a union for each of the seven others.
     Assert(eg.Count() == 4 + 2 * 7 && eg.IsUnion(r) && eg.Same(r, x) && !eg.Same(r, y))
     Assert(EgTestRingsAreClasses(mut eg))
@@ -317,7 +317,7 @@ test "L7-03 e-graph classes: a right side of another representation is a Compile
     defer arena.Free()
     var eg := try Egraph.WithLimit(&arena, 0, 64, EgTestCrossRep)
     x := try eg.MakeLeaf(0, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32)
-    _ = eg.Make(helios_ir.Op.Int32Neg, helios_ir.Rep.Int32, 0, [x][..]) else {
+    _ = eg.Make(helios_ir.Op.Int32Neg, helios_ir.Rep.Int32, 0, &[x]) else {
         // Nothing was joined.
         for i in 0..eg.Count() {
             Assert(!eg.IsUnion(Trunc[u32](i)))

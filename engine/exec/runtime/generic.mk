@@ -150,7 +150,7 @@ GetKeyedIn(env: mut Env, base: word.Value, key: word.Value): vm.Error!word.Value
     }
     key_r := elements.PushWordRoot(env.root_scope, key)
     defer key_r.Pop()
-    t := ReserveTopWith(env, [base][..]) else {
+    t := ReserveTopWith(env, &[base]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -257,7 +257,7 @@ SetKeyedIn(env: mut Env, base: word.Value, key: word.Value, v: word.Value, stric
     }
     key_r := elements.PushWordRoot(env.root_scope, key)
     defer key_r.Pop()
-    t := ReserveTopWith(env, [base, v][..]) else {
+    t := ReserveTopWith(env, &[base, v]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -290,7 +290,7 @@ DefineKeyedIn(env: mut Env, obj: word.Value, key: word.Value, v: word.Value): vm
     }
     key_r := elements.PushWordRoot(env.root_scope, key)
     defer key_r.Pop()
-    t := ReserveTopWith(env, [obj, v][..]) else {
+    t := ReserveTopWith(env, &[obj, v]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -361,7 +361,7 @@ DeleteKeyedIn(env: mut Env, base: word.Value, key: word.Value, strict: bool): vm
     }
     key_r := elements.PushWordRoot(env.root_scope, key)
     defer key_r.Pop()
-    t := ReserveTopWith(env, [base][..]) else {
+    t := ReserveTopWith(env, &[base]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -420,7 +420,7 @@ HasKeyedIn(env: mut Env, base: word.Value, key: word.Value): vm.Error!word.Value
     }
     key_r := elements.PushWordRoot(env.root_scope, key)
     defer key_r.Pop()
-    t := ReserveTopWith(env, [base][..]) else {
+    t := ReserveTopWith(env, &[base]) else {
         return word.Exc
     }
     defer Release(env, t)

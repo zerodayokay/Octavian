@@ -11,9 +11,10 @@ import oct_platform.cpu
 import oct_platform.mpsc
 import oct_platform.vm
 import std.atomic
+import std.simd
 
 /// Maximum number of concurrent clusters tracked per Engine (reused across sequential Close calls).
-const MaxEngineClusters: int = 8
+export const MaxEngineClusters: int = 64
 
 /// Initial maximum slots reserved per cluster `AgentRegistry` (65, 536 max, 32 committed at start).
 const DefaultClusterMaxAgentSlots: int = agents.RegistryMaxSlots
@@ -232,6 +233,7 @@ struct SupervisorSpawnReq {
     use_eval: bool
     bridge_slot: int
     eval_mode: u32
+    snap_id: u32
 }
 
 const EmptySpawnReq: SupervisorSpawnReq = SupervisorSpawnReq(
@@ -244,6 +246,7 @@ const EmptySpawnReq: SupervisorSpawnReq = SupervisorSpawnReq(
     use_eval: false,
     bridge_slot: -1,
     eval_mode: SpawnModeDefault,
+    snap_id: 0,
 )
 
 struct SupervisorCmdSlot {
@@ -275,12 +278,21 @@ struct QueryReplySlot {
 const EmptySpawnReplySlot: SpawnReplySlot = SpawnReplySlot(req_id: 0, ok: false, id: agents.NewAgentId(0, 0, 0))
 const EmptyQueryReplySlot: QueryReplySlot = QueryReplySlot(req_id: 0, i_val: 0, b_val: false)
 
+struct InstalledSnapEntry {
+    checksum: [32]u8
+    off: int
+    len: int
+    has_host_fns: bool
+}
+
 linear struct SupervisorMailboxHeap {
     heap: &agents.ProcessHeap
     queue: HeapList[SupervisorCmdSlot]
     eval_pool: HeapList[u8]
     spawn_replies: HeapList[SpawnReplySlot]
     query_replies: HeapList[QueryReplySlot]
+    snap_pool: HeapList[u8]
+    snap_entries: HeapList[InstalledSnapEntry]
 }
 
 SupervisorMailboxHeap.New(h: &agents.ProcessHeap): SupervisorMailboxHeap {
@@ -291,16 +303,20 @@ SupervisorMailboxHeap.New(h: &agents.ProcessHeap): SupervisorMailboxHeap {
         eval_pool: HeapList[u8].New(alloc),
         spawn_replies: HeapList[SpawnReplySlot].New(alloc),
         query_replies: HeapList[QueryReplySlot].New(alloc),
+        snap_pool: HeapList[u8].New(alloc),
+        snap_entries: HeapList[InstalledSnapEntry].New(alloc),
     )
 }
 
 SupervisorMailboxHeap.Free(self) {
-    SupervisorMailboxHeap(heap, queue, eval_pool, spawn_replies, query_replies) := self
+    SupervisorMailboxHeap(heap, queue, eval_pool, spawn_replies, query_replies, snap_pool, snap_entries) := self
     alloc := heap.Alloc()
     queue.Free(alloc)
     eval_pool.Free(alloc)
     spawn_replies.Free(alloc)
     query_replies.Free(alloc)
+    snap_pool.Free(alloc)
+    snap_entries.Free(alloc)
 }
 
 linear struct SupervisorMailboxState {
@@ -419,6 +435,8 @@ SupervisorMailbox.Reset(&self) {
         s.eval_pool.Clear()
         s.spawn_replies.Clear()
         s.query_replies.Clear()
+        s.snap_pool.Clear()
+        s.snap_entries.Clear()
     }
     g.Mut().head = 0
     g.Mut().next_req_id = 1
@@ -533,6 +551,75 @@ SupervisorMailbox.CopyEval(&self, off: int, len: int, out: mut List[u8]): OutOfM
     g.Unlock()
 }
 
+// Installs verified `"OCTI"` snapshot bytes into this cluster's mailbox store (deduplicated by BLAKE3
+// checksum), returning its 1-based `snap_id`.
+SupervisorMailbox.InstallSnapshotBytes(&self, bytes: []u8, checksum: [32]u8, has_host_fns: bool): ?u32 {
+    if bytes.Len() == 0 {
+        return none
+    }
+    var g := self.buf.Lock()
+    var out_id: ?u32 = none
+    if s := mut g.Mut().hs {
+        entries := s.snap_entries.Items()
+        for i in 0..entries.Len() {
+            if simd.Equal(&entries[i].checksum, &checksum) && entries[i].has_host_fns == has_host_fns {
+                out_id = some(Trunc[u32](Cast[u64](i + 1)))
+                break
+            }
+        }
+        if out_id.IsNone() {
+            alloc := s.heap.Alloc()
+            off := s.snap_pool.Len()
+            var ok := true
+            s.snap_pool.Extend(alloc, bytes) else {
+                ok = false
+            }
+            if ok {
+                entry := InstalledSnapEntry(
+                    checksum: checksum,
+                    off: off,
+                    len: bytes.Len(),
+                    has_host_fns: has_host_fns,
+                )
+                s.snap_entries.Push(alloc, entry) else {
+                    ok = false
+                }
+            }
+            if ok {
+                out_id = some(Trunc[u32](Cast[u64](s.snap_entries.Len())))
+            }
+        }
+    }
+    g.Unlock()
+    return out_id
+}
+
+// Copies installed snapshot `snap_id` (1-based) into `out`, returning `some(has_host_fns)` if found.
+SupervisorMailbox.CopySnapshot(&self, snap_id: u32, out: mut List[u8]): OutOfMemory!?bool {
+    if snap_id == 0 {
+        return none
+    }
+    idx := Cast[int](snap_id -% 1)
+    var g := self.buf.Lock()
+    var has_hf: ?bool = none
+    if s := &g.Ref().hs {
+        entries := s.snap_entries.Items()
+        if idx >= 0 && idx < entries.Len() {
+            e := entries[idx]
+            pool := s.snap_pool.Items()
+            if e.off >= 0 && e.len > 0 && e.off + e.len <= pool.Len() {
+                out.Extend(pool[e.off..(e.off + e.len)]) else err {
+                    g.Unlock()
+                    fail err
+                }
+                has_hf = some(e.has_host_fns)
+            }
+        }
+    }
+    g.Unlock()
+    return has_hf
+}
+
 SupervisorMailbox.TryPopCmd(&self, io: Io): ?SupervisorCmdSlot {
     for {
         // acquire; pairs with BumpCmd
@@ -628,7 +715,7 @@ SupervisorMailbox.SendSpawnWithEvalAndWait(&self, io: Io, req: SupervisorSpawnRe
 
 SupervisorMailbox.SendSpawnAndWait(&self, io: Io, req: SupervisorSpawnReq): ?agents.AgentId {
     var empty: [0]u8 = []
-    return self.SendSpawnWithEvalAndWait(io, req, empty[..])
+    return self.SendSpawnWithEvalAndWait(io, req, &empty)
 }
 
 SupervisorMailbox.AckSpawn(&self, req_id: u64, ok: bool, id: agents.AgentId) {
@@ -784,6 +871,11 @@ const EmptyInitCfg: ClusterInitCfg = ClusterInitCfg(
     image_region_size: 0,
     trusted_space_size: 0,
     boot_secret: hash.Secret(k0: 0, k1: 0),
+    jsx: EmptyOwnedJsxOptions,
+    velox_schema_lowering: false,
+    nursery_blocks: 0,
+    freeze_intrinsics: false,
+    replay_hooks: none,
 )
 
 const ClusterSlotPending: u32 = 0xFFFF_FFFE

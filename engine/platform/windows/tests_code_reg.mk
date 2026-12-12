@@ -118,10 +118,10 @@ OsRefused(register: CfgRegister, base: u64, len: u64, offsets: []u64, valid: boo
 CfgRefusedWithoutCfg(register: CfgRegister, base: u64): bool {
     len := Cast[u64](CodeRegionBytes)
     offsets: [3]u64 = [0, 16, 65520]
-    if !OsRefused(register, base, len, offsets[..], true) {
+    if !OsRefused(register, base, len, &offsets, true) {
         return false
     }
-    if !OsRefused(register, base, len, offsets[..], false) {
+    if !OsRefused(register, base, len, &offsets, false) {
         return false
     }
     // The largest list the wrapper takes reaches the OS too.
@@ -131,7 +131,7 @@ CfgRefusedWithoutCfg(register: CfgRegister, base: u64): bool {
         most[i] = Cast[u64](i) * 1024
         i += 1
     }
-    return OsRefused(register, base, len, most[..], true)
+    return OsRefused(register, base, len, &most, true)
 }
 
 // Runs `body` with the base of 64 KiB of private PAGE_EXECUTE_READ memory, freed after it; false if the memory cannot
@@ -168,30 +168,30 @@ test "windows native SetValidCallTargets refuses offsets outside the caller's re
     }
     base: u64 = 0x1_0000_0000
     ok3: [3]u64 = [0, 16, 32]
-    Assert(outcome(0, 65536, ok3[..], true) == RegRefused)
-    Assert(outcome(base + 8, 65536, ok3[..], true) == RegRefused) // base not page-aligned
-    Assert(outcome(base, 65535, ok3[..], true) == RegRefused)     // length not page-aligned
-    Assert(outcome(base, 0, ok3[..], true) == RegRefused)
-    Assert(outcome(0xFFFF_FFFF_FFFF_F000, 0x2000, ok3[..], true) == RegRefused) // wraps
+    Assert(outcome(0, 65536, &ok3, true) == RegRefused)
+    Assert(outcome(base + 8, 65536, &ok3, true) == RegRefused) // base not page-aligned
+    Assert(outcome(base, 65535, &ok3, true) == RegRefused)     // length not page-aligned
+    Assert(outcome(base, 0, &ok3, true) == RegRefused)
+    Assert(outcome(0xFFFF_FFFF_FFFF_F000, 0x2000, &ok3, true) == RegRefused) // wraps
     none0: [0]u64 = []
-    Assert(outcome(base, 65536, none0[..], true) == RegRefused)
+    Assert(outcome(base, 65536, &none0, true) == RegRefused)
     past: [2]u64 = [16, 65536] // the region's end is outside it
-    Assert(outcome(base, 65536, past[..], true) == RegRefused)
+    Assert(outcome(base, 65536, &past, true) == RegRefused)
     far: [1]u64 = [0xFFFF_FFFF_FFFF_FFF0] // an offset that would wrap base + offset
-    Assert(outcome(base, 65536, far[..], true) == RegRefused)
+    Assert(outcome(base, 65536, &far, true) == RegRefused)
     odd: [2]u64 = [0, 8]
-    Assert(outcome(base, 65536, odd[..], true) == RegRefused)
+    Assert(outcome(base, 65536, &odd, true) == RegRefused)
     down: [2]u64 = [32, 16]
-    Assert(outcome(base, 65536, down[..], true) == RegRefused)
+    Assert(outcome(base, 65536, &down, true) == RegRefused)
     dup: [2]u64 = [16, 16]
-    Assert(outcome(base, 65536, dup[..], true) == RegRefused)
+    Assert(outcome(base, 65536, &dup, true) == RegRefused)
     var many: [MaxCallTargets + 1]u64 = [0; MaxCallTargets + 1]
     var i := 0
     for i <= MaxCallTargets {
         many[i] = Cast[u64](i) * 16
         i += 1
     }
-    Assert(outcome(base, 65536, many[..], true) == RegRefused)
+    Assert(outcome(base, 65536, &many, true) == RegRefused)
 }
 
 /// Checks the exact OS row in a live private fixture. Lookup is synchronous and retains no history.

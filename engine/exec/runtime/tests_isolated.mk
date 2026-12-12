@@ -118,11 +118,11 @@ CallFnOneShot(env: mut Env, fn_idx: u32): word.Value {
     }
     rec := env.ss.GetShape(sid)
     var h_obj := HeapOf(mut *env.s)
-    f_idx := closure.NewFunction(mut h_obj, sid, &rec, fn_idx, word.Undefined, closure.NoSlots[..]) else {
+    f_idx := closure.NewFunction(mut h_obj, sid, &rec, fn_idx, word.Undefined, &closure.NoSlots) else {
         return InternalIn(env)
     }
     callee := word.EncodeObjectUnchecked(f_idx)
-    t := ReserveTopWith(env, [callee][..]) else { return word.Exc }
+    t := ReserveTopWith(env, &[callee]) else { return word.Exc }
     defer Release(env, t)
     var hp := roots.Heap.New(mut *env.s.agent_cx, env.pk) else {
         return InternalIn(env)
@@ -246,7 +246,7 @@ RunAgent1IsoChecks(
     }
     nur_rec := env1.ss.GetShape(nur_sid)
     var nh := HeapOf(mut *env1.s)
-    nur_obj := closure.NewObjectCell(mut nh, nur_sid, &nur_rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    nur_obj := closure.NewObjectCell(mut nh, nur_sid, &nur_rec, elements.KindPackedInt32, &closure.NoSlots) else {
         return false
     }
     if !LinkImportCell(mut env1, 7, 0, x_atom, word.EncodeObjectUnchecked(nur_obj.idx)) {
@@ -362,7 +362,7 @@ test "L6-09 A10 runtime: two agents run one isolated fn with private ImportCell 
     defer ct.ReleaseWithVerifyCap(cap)
 
     no_fns: [0]NativeFn = []
-    natives := try RegisterNatives(mut ct, no_fns[..])
+    natives := try RegisterNatives(mut ct, &no_fns)
 
     var types := try trusted.InstanceTypeTable.NewDefault()
     defer types.Release()
@@ -452,7 +452,7 @@ TestA47Body(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
     }
     sec_op_rec := env.ss.GetShape(sec_op_sid)
     var h := HeapOf(mut *env.s)
-    sec_op := closure.NewObjectCell(mut h, sec_op_sid, &sec_op_rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    sec_op := closure.NewObjectCell(mut h, sec_op_sid, &sec_op_rec, elements.KindPackedInt32, &closure.NoSlots) else {
         ck.That(false)
         return
     }
@@ -481,7 +481,7 @@ TestA47Body(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
     }
     sh_obj_rec := env.ss.GetShape(sh_obj_sid_frozen)
     var h3 := HeapOf(mut *env.s)
-    sh_obj := closure.NewObjectCell(mut h3, sh_obj_sid_frozen, &sh_obj_rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    sh_obj := closure.NewObjectCell(mut h3, sh_obj_sid_frozen, &sh_obj_rec, elements.KindPackedInt32, &closure.NoSlots) else {
         ck.That(false)
         return
     }
@@ -508,7 +508,7 @@ TestA47Body(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
     }
     sec_priv_rec := env.ss.GetShape(sec_priv_sid)
     var h5 := HeapOf(mut *env.s)
-    sec_priv := closure.NewObjectCell(mut h5, sec_priv_sid, &sec_priv_rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    sec_priv := closure.NewObjectCell(mut h5, sec_priv_sid, &sec_priv_rec, elements.KindPackedInt32, &closure.NoSlots) else {
         ck.That(false)
         return
     }

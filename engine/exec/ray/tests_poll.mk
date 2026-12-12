@@ -51,9 +51,9 @@ Spinner(a: &Arena): lumen.LumenError!lumen.CodeBuilder from a {
     slot := try cb.AllocSlot(sem.SlotKind.Loop)
     var no_ops: [0]lumen.Operand = []
     try cb.BindLabel(head)
-    _ = try cb.Emit(ops.Op.Nop, no_ops[..])
+    _ = try cb.Emit(ops.Op.Nop, &no_ops)
     _ = try cb.EmitLoop(head, slot)
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(1)][..])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(1)])
     return cb
 }
 
@@ -138,8 +138,8 @@ test "Run's entry poll: a pending TERM ends the run before any step, and other b
 
     // LdInt r1, 5; Return r1.
     var fv := Fn(&a, 1)
-    _ = fv.Emit(ops.Op.LdInt, [lumen.OpReg(1), lumen.OpImm(5)][..]).Must()
-    _ = fv.Emit(ops.Op.Return, [lumen.OpReg(1)][..]).Must()
+    _ = fv.Emit(ops.Op.LdInt, &[lumen.OpReg(1), lumen.OpImm(5)]).Must()
+    _ = fv.Emit(ops.Op.Return, &[lumen.OpReg(1)]).Must()
     five := Publish(mut ct, &cap, &cta, &a, mut fv).Must()
 
     // A pending bit other than TERM, with no handler installed, stays pending and the run goes on (the agent loop's
@@ -180,13 +180,13 @@ test "Ray's Loop returns to the frame loop for a collection request without a po
     head := cb.NewLabel().Must()
     done := cb.NewLabel().Must()
     slot := cb.AllocSlot(sem.SlotKind.Loop).Must()
-    _ = cb.Emit(ops.Op.LdTrue, [lumen.OpReg(1)][..]).Must()
+    _ = cb.Emit(ops.Op.LdTrue, &[lumen.OpReg(1)]).Must()
     cb.BindLabel(head).Must()
     _ = cb.EmitCondJump(ops.Op.JmpFalse, 1, done).Must()
-    _ = cb.Emit(ops.Op.LdFalse, [lumen.OpReg(1)][..]).Must()
+    _ = cb.Emit(ops.Op.LdFalse, &[lumen.OpReg(1)]).Must()
     loop_index := cb.EmitLoop(head, slot).Must()
     cb.BindLabel(done).Must()
-    _ = cb.Emit(ops.Op.Return, [lumen.OpReg(1)][..]).Must()
+    _ = cb.Emit(ops.Op.Return, &[lumen.OpReg(1)]).Must()
     fn_image := cb.Build().Must()
     code := fn_image.code.Items()
     var loop_pc: u32 = 0
@@ -204,12 +204,12 @@ test "Ray's Loop returns to the frame loop for a collection request without a po
     var thrown: u32 = 0
     var consts: [0]u8 = []
     Assert(!h.AgentPoke().Pending())
-    Assert(ray_gen.RunFrame(mut h, mut vs, fp, consts[..], code, 0, mut thrown) == rt.Fallback)
+    Assert(ray_gen.RunFrame(mut h, mut vs, fp, &consts, code, 0, mut thrown) == rt.Fallback)
     Assert(thrown == loop_pc && h.Cx().lumen_pc == loop_pc && h.Cx().collect_due == 1)
     // RunIn clears the request at the safepoint, then runs from the verified loop header.
     h.CxMut().collect_due = 0
     header := runtime.RayRt.JumpTarget(code, loop_pc, 0).Must()
-    Assert(ray_gen.RunFrame(mut h, mut vs, fp, consts[..], code, header, mut thrown) == word.False)
+    Assert(ray_gen.RunFrame(mut h, mut vs, fp, &consts, code, header, mut thrown) == word.False)
     _ = block.Free()
 }
 

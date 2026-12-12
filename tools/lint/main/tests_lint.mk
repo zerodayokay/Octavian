@@ -34,7 +34,7 @@ test "rule 1 layout: unlisted module, manifest mismatch, SC10 wasm, AS13 extern/
     CheckLayoutSourceFile(sys.arena, &layout, &sf1, no_asm.Items(), mut f1).Must()
     Assert(f1.Items().Len() == 1 && f1.Items()[0].rule == "layout")
 
-    // Unlisted wasm module still fails check (1) (SC10 global name ban retired in L-677).
+    // Unlisted wasm module still fails check (1) (SC10 global name ban retired in).
     var f2 := List[Finding].New(sys.arena)
     sf2 := MakeSrc("oct_heap", "wasm_rt", "engine/heap/wasm_rt/a.mk", "a.mk", false, false, "export Foo(): int { return 1 }\n")
     CheckLayoutSourceFile(sys.arena, &layout, &sf2, no_asm.Items(), mut f2).Must()
@@ -129,7 +129,7 @@ test "rule 4 globals: module-level var outside L-165 places fails" (sys: &System
     CheckGlobalsFile(sys.arena, &sf_bad, mut f_bad).Must()
     Assert(f_bad.Items().Len() == 1 && f_bad.Items()[0].rule == "globals")
 
-    // Disallowed in oct_platform.windows (not one of the published tables of L-165).
+    // Disallowed in oct_platform.windows (not one of the published tables of).
     var f_nat := List[Finding].New(sys.arena)
     sf_nat := MakeSrc("oct_platform", "windows", "engine/platform/windows/native.mk", "native.mk", false, true, "var bad_global: int = 0\n")
     CheckGlobalsFile(sys.arena, &sf_nat, mut f_nat).Must()
@@ -258,7 +258,7 @@ test "rule 10 invariant-marks: source scan, panics JSON, L-319 contracts, and co
     CheckInvariantMarksSource(sys.arena, &sf_ok, mut f_ok).Must()
     Assert(f_ok.Items().Len() == 0)
 
-    // L-319 contract test through CheckInvariantMarksFromPanicsJson using temp files.
+    // contract test through CheckInvariantMarksFromPanicsJson using temp files.
     tmp_dir := fs.TempDir(sys.arena, sys.io).Must()
     root := JoinPath(sys.arena, tmp_dir, "oct_lint_l319_test").Must()
     mod_dir := JoinPath(sys.arena, root, "m").Must()
@@ -317,7 +317,7 @@ test "rule 11 exports: multi-line raw pointer, mk query sig JSON, aliased perime
     CheckExportsFile(sys.arena, &sf_perim, mut acc_p).Must()
     sf_caller := MakeSrc("oct_heap", "halo", "engine/heap/halo/halo.mk", "halo.mk", false, false, "import c = cage\nF() { _ = c.RawAddr() }\n")
     files := [sf_perim, sf_caller]
-    CheckRawPerimeterImports(sys.arena, &layout, files[..], acc_p.raw_perim_exports.Items(), mut acc_p.findings).Must()
+    CheckRawPerimeterImports(sys.arena, &layout, &files, acc_p.raw_perim_exports.Items(), mut acc_p.findings).Must()
     Assert(acc_p.findings.Items().Len() == 1 && acc_p.findings.Items()[0].rule == "exports")
 }
 
@@ -325,13 +325,13 @@ test "rule 12 gen-leaf: function in module with gen line fails, multi-line const
     var f_bad := List[Finding].New(sys.arena)
     sf_bad := MakeSrc("oct_exec", "ray_gen", "engine/exec/ray_gen/ray_gen.mk", "ray_gen.mk", false, false, "import gens\ngen gens.Emit() fuel 1_000_000\nHelper(): int { return 1 }\n")
     arr_bad := [sf_bad]
-    CheckGenLeafModule(sys.arena, arr_bad[..], mut f_bad).Must()
+    CheckGenLeafModule(sys.arena, &arr_bad, mut f_bad).Must()
     Assert(f_bad.Items().Len() == 1 && f_bad.Items()[0].rule == "gen-leaf")
 
     var f_ok := List[Finding].New(sys.arena)
     sf_ok := MakeSrc("oct_exec", "ray_gen", "engine/exec/ray_gen/ray_gen.mk", "ray_gen.mk", false, false, "import gens\nconst Tags: [2]int = [\n    1,\n    2,\n]\ngen gens.Emit() fuel 1_000_000\n")
     arr_ok := [sf_ok]
-    CheckGenLeafModule(sys.arena, arr_ok[..], mut f_ok).Must()
+    CheckGenLeafModule(sys.arena, &arr_ok, mut f_ok).Must()
     Assert(f_ok.Items().Len() == 0)
 }
 
@@ -339,13 +339,13 @@ test "rule 12 gen-leaf: a struct its own gen json.Codec line targets passes, any
     var f_ok := List[Finding].New(sys.arena)
     sf_ok := MakeSrc("oct_tool_bench", "record", "tools/bench/record/record.mk", "record.mk", false, false, "import std.json\nexport struct Row {\n    name: str\n}\nstruct Inner {\n    n: int\n}\ngen json.Codec(Row) fuel 4_000_000\ngen json.Codec(Inner) fuel 4_000_000\n")
     arr_ok := [sf_ok]
-    CheckGenLeafModule(sys.arena, arr_ok[..], mut f_ok).Must()
+    CheckGenLeafModule(sys.arena, &arr_ok, mut f_ok).Must()
     Assert(f_ok.Items().Len() == 0)
 
     var f_bad := List[Finding].New(sys.arena)
     sf_bad := MakeSrc("oct_tool_bench", "record", "tools/bench/record/record.mk", "record.mk", false, false, "import std.json\nexport struct Row {\n    name: str\n}\nexport struct Other {\n    n: int\n}\ngen json.Codec(Row) fuel 4_000_000\n")
     arr_bad := [sf_bad]
-    CheckGenLeafModule(sys.arena, arr_bad[..], mut f_bad).Must()
+    CheckGenLeafModule(sys.arena, &arr_bad, mut f_bad).Must()
     Assert(f_bad.Items().Len() == 1 && f_bad.Items()[0].rule == "gen-leaf" && f_bad.Items()[0].line == 5)
 }
 
@@ -394,12 +394,12 @@ test "rule 15 module-tests: implemented module without real test block fails, wi
     sf_impl := MakeSrc("oct_heap", "halo", "engine/heap/halo/halo.mk", "halo.mk", false, false, "/// Implemented.\nexport Foo(): int { return 1 }\n")
     sf_fake := MakeSrc("oct_heap", "halo", "engine/heap/halo/tests_halo.mk", "tests_halo.mk", true, false, "// test \"commented out\" {}\n")
     arr_bad := [sf_impl, sf_fake]
-    CheckModuleTests(sys.arena, "oct_heap", "halo", arr_bad[..], mut f_bad).Must()
+    CheckModuleTests(sys.arena, "oct_heap", "halo", &arr_bad, mut f_bad).Must()
     Assert(f_bad.Items().Len() == 1 && f_bad.Items()[0].rule == "module-tests")
 
     var f_ok := List[Finding].New(sys.arena)
     sf_test := MakeSrc("oct_heap", "halo", "engine/heap/halo/tests_halo.mk", "tests_halo.mk", true, false, "test \"ok\" { Assert(true) }\n")
     arr_ok := [sf_impl, sf_test]
-    CheckModuleTests(sys.arena, "oct_heap", "halo", arr_ok[..], mut f_ok).Must()
+    CheckModuleTests(sys.arena, "oct_heap", "halo", &arr_ok, mut f_ok).Must()
     Assert(f_ok.Items().Len() == 0)
 }

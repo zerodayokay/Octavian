@@ -277,6 +277,18 @@ TableStoreDescFieldsAtomic(descs: &vm.TrustedTable[BlockDesc], block_idx: u32, d
     return true
 }
 
+/// Reads a descriptor of a table grown by `GrowZeroed`, where an entry never written reads all zero bytes: that is
+/// Free with every field of `FreeBlockDesc` except `free_lines`, which a free block has all of. A Free
+/// entry with zero free lines is therefore read as one with all lines free; no path stores zero free lines on a
+/// free block, since a block turns Free with all of them free and only sweeping, which skips free blocks, lowers it.
+TableGetDesc(descs: &vm.TrustedTable[BlockDesc], block_idx: u32): BlockDesc {
+    var d := descs.Get(block_idx)
+    if d.state == BlockStateFree && d.free_lines == 0 {
+        d.free_lines = FreeBlockDesc.free_lines
+    }
+    return d
+}
+
 TableReadDescAtomic(descs: &vm.TrustedTable[BlockDesc], block_idx: u32): BlockDesc {
     state := TableLoadByte(descs, block_idx, OffBlockState, BlockStateFree)
     if state == BlockStateFree {

@@ -93,7 +93,7 @@ TrapRaceWriter(io: Io, st: &TrapRaceState, base_pc: u64) {
             TrapSite(fault_pc: base_pc +% 0x20, handler_pc: base_pc +% 0x9020, kind: u8(TrapKind.Unreachable)),
             TrapSite(fault_pc: base_pc +% 0x30, handler_pc: base_pc +% 0x9030, kind: u8(TrapKind.IntDivByZero)),
         ]
-        if !RegisterTrapSites(batch[..]) {
+        if !RegisterTrapSites(&batch) {
             // relaxed; failure flag read after scope join
             _ = st.bad.FetchAdd(1, atomic.Relaxed)
             return
@@ -119,13 +119,13 @@ test "trap table: register unsorted/sorted batches, binary search, duplicate and
 
     // Empty batch is a clean no-op.
     empty: [0]TrapSite = []
-    Assert(RegisterTrapSites(empty[..]))
+    Assert(RegisterTrapSites(&empty))
     Assert(TrapSiteCount() == 0)
 
     // Invalid entries (zero fault_pc, zero handler_pc, TrapKind.None) are rejected atomically.
-    Assert(!RegisterTrapSites([TrapSite(fault_pc: 0, handler_pc: 0x2000, kind: u8(TrapKind.OutOfBounds))][..]))
-    Assert(!RegisterTrapSites([TrapSite(fault_pc: 0x1000, handler_pc: 0, kind: u8(TrapKind.OutOfBounds))][..]))
-    Assert(!RegisterTrapSites([TrapSite(fault_pc: 0x1000, handler_pc: 0x2000, kind: u8(TrapKind.None))][..]))
+    Assert(!RegisterTrapSites(&[TrapSite(fault_pc: 0, handler_pc: 0x2000, kind: u8(TrapKind.OutOfBounds))]))
+    Assert(!RegisterTrapSites(&[TrapSite(fault_pc: 0x1000, handler_pc: 0, kind: u8(TrapKind.OutOfBounds))]))
+    Assert(!RegisterTrapSites(&[TrapSite(fault_pc: 0x1000, handler_pc: 0x2000, kind: u8(TrapKind.None))]))
     Assert(TrapSiteCount() == 0)
 
     // Unsorted batch exercises in-place heapsort and stores all 9 TrapKind variants accurately.
@@ -140,7 +140,7 @@ test "trap table: register unsorted/sorted batches, binary search, duplicate and
         TrapSite(fault_pc: 0x4000, handler_pc: 0x4F00, kind: u8(TrapKind.IntOverflow)),
         TrapSite(fault_pc: 0x6000, handler_pc: 0x6F00, kind: u8(TrapKind.IndirectCallTypeMismatch)),
     ]
-    Assert(RegisterTrapSites(unsorted[..]))
+    Assert(RegisterTrapSites(&unsorted))
     Assert(TrapSiteCount() == 9)
 
     for s in unsorted {
@@ -155,7 +155,7 @@ test "trap table: register unsorted/sorted batches, binary search, duplicate and
         TrapSite(fault_pc: 0xA000, handler_pc: 0xAF00, kind: u8(TrapKind.OutOfBounds)),
         TrapSite(fault_pc: 0xA000, handler_pc: 0xAF01, kind: u8(TrapKind.Unreachable)),
     ]
-    Assert(!RegisterTrapSites(dup_internal[..]))
+    Assert(!RegisterTrapSites(&dup_internal))
     Assert(TrapSiteCount() == 9)
     Assert(LookupTrapSite(0xA000).IsNone())
 
@@ -164,7 +164,7 @@ test "trap table: register unsorted/sorted batches, binary search, duplicate and
         TrapSite(fault_pc: 0x0500, handler_pc: 0x0F00, kind: u8(TrapKind.OutOfBounds)),
         TrapSite(fault_pc: 0x3000, handler_pc: 0x3FFF, kind: u8(TrapKind.OutOfBounds)),
     ]
-    Assert(!RegisterTrapSites(dup_existing[..]))
+    Assert(!RegisterTrapSites(&dup_existing))
     Assert(TrapSiteCount() == 9)
     Assert(LookupTrapSite(0x0500).IsNone())
     Assert(LookupTrapSite(0x3000).Must().handler_pc == 0x3F00)
@@ -175,7 +175,7 @@ test "trap table: register unsorted/sorted batches, binary search, duplicate and
         TrapSite(fault_pc: 0x3500, handler_pc: 0x3F50, kind: u8(TrapKind.Unreachable)),
         TrapSite(fault_pc: 0xA500, handler_pc: 0xAF50, kind: u8(TrapKind.TableOutOfBounds)),
     ]
-    Assert(RegisterTrapSites(interleaved[..]))
+    Assert(RegisterTrapSites(&interleaved))
     Assert(TrapSiteCount() == 12)
     Assert(LookupTrapSite(0x0500).Must().handler_pc == 0x0F00)
     Assert(LookupTrapSite(0x3500).Must().handler_pc == 0x3F50)
@@ -212,13 +212,13 @@ test "trap table: exact TrapTableCap fill, overflow refusal, and slot reuse afte
             pc := base +% Cast[u64](idx) *% 8
             batch[i] = TrapSite(fault_pc: pc, handler_pc: pc +% 4, kind: u8(TrapKind.OutOfBounds))
         }
-        Assert(RegisterTrapSites(batch[..]))
+        Assert(RegisterTrapSites(&batch))
     }
     Assert(Cast[int](TrapSiteCount()) == TrapTableCap)
 
     // One more entry overflows capacity and leaves the full table intact.
     extra := [TrapSite(fault_pc: 0x9000_0000, handler_pc: 0x9000_0004, kind: u8(TrapKind.Unreachable))]
-    Assert(!RegisterTrapSites(extra[..]))
+    Assert(!RegisterTrapSites(&extra))
     Assert(Cast[int](TrapSiteCount()) == TrapTableCap)
     Assert(LookupTrapSite(base).Must().handler_pc == base +% 4)
     last_pc := base +% Cast[u64](TrapTableCap - 1) *% 8
@@ -227,7 +227,7 @@ test "trap table: exact TrapTableCap fill, overflow refusal, and slot reuse afte
     // Removing one site frees room for the extra site.
     Assert(UnregisterTrapRange(base, base +% 8) == 1)
     Assert(Cast[int](TrapSiteCount()) == TrapTableCap - 1)
-    Assert(RegisterTrapSites(extra[..]))
+    Assert(RegisterTrapSites(&extra))
     Assert(Cast[int](TrapSiteCount()) == TrapTableCap)
     Assert(LookupTrapSite(0x9000_0000).Must().kind == u8(TrapKind.Unreachable))
 }
@@ -238,7 +238,7 @@ test "trap table: concurrent writers and readers never tear or lose entries" (sy
 
     anchor_pc: u64 = 0x2000_0008
     anchor_handler: u64 = 0x2000_9008
-    Assert(RegisterTrapSites([TrapSite(fault_pc: anchor_pc, handler_pc: anchor_handler, kind: u8(TrapKind.OutOfBounds))][..]))
+    Assert(RegisterTrapSites(&[TrapSite(fault_pc: anchor_pc, handler_pc: anchor_handler, kind: u8(TrapKind.OutOfBounds))]))
 
     var st := TrapRaceState(
         stop: atomic.Atomic[u32].New(0),
@@ -296,7 +296,7 @@ test "trap table: live hardware Access and Illegal faults redirect via Filter an
             return
         }
         defer region.Release()
-        Assert(TrapTestPutCode(mut region, snippet[..]))
+        Assert(TrapTestPutCode(mut region, &snippet))
 
         access_entry := region.Entry(0)
         illegal_entry := region.Entry(16)
@@ -305,7 +305,7 @@ test "trap table: live hardware Access and Illegal faults redirect via Filter an
             TrapSite(fault_pc: u64(access_entry), handler_pc: u64(access_entry) +% 7, kind: u8(TrapKind.OutOfBounds)),
             TrapSite(fault_pc: u64(illegal_entry), handler_pc: u64(illegal_entry) +% 7, kind: u8(TrapKind.Unreachable)),
         ]
-        Assert(RegisterTrapSites(sites[..]))
+        Assert(RegisterTrapSites(&sites))
 
         // 1. Unclaimed guard-page Access fault redirects to ret with rax = TrapKind.OutOfBounds (1).
         got_oob := TrapTestCallX64(access_entry, Trunc[uint](guard.Base() +% 16))

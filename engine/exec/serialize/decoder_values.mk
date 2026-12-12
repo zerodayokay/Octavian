@@ -111,7 +111,7 @@ AllocBigIntWrapper(env: mut runtime.Env, t: &runtime.Temps, bi_slot: u64, out_sl
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else {
         _ = runtime.InternalIn(env)
         return false
     }
@@ -141,7 +141,7 @@ DesReadDate(env: mut runtime.Env, t: &runtime.Temps, r: mut WireReader, st: mut 
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else {
         _ = runtime.InternalIn(env)
         return false
     }
@@ -669,7 +669,7 @@ DesReadError(env: mut runtime.Env, t: &runtime.Temps, r: mut WireReader, st: mut
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedAny, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedAny, &closure.NoSlots) else {
         _ = runtime.InternalIn(env)
         return false
     }

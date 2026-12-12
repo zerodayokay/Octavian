@@ -69,7 +69,7 @@ RjeEnterHook(ctx: uint, env: mut runtime.Env, addr: uint, fp: u64): word.Value {
     pc := env.s.agent_cx.lumen_pc
     out := env.out.Len()
     f := env.realm.GetGlobalBinding(Trunc[u32](ctx)).val
-    value := runtime.Call(env, f, word.Undefined, [mode][..])
+    value := runtime.Call(env, f, word.Undefined, &[mode])
     if env.s.agent_cx.lumen_fp != fp || env.s.agent_cx.vm_sp != sp || env.s.agent_cx.js_depth != depth + 1 ||
         env.s.agent_cx.lumen_pc != pc || env.out.Len() != out + 1 {
         return runtime.InternalIn(env)

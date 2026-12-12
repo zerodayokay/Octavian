@@ -18,8 +18,8 @@ LsraSameOutcomes(sys: &System, a: &Arena, g1: &helios_ir.Graph, g2: &helios_ir.G
         inputs := HtInputs(x, HtW(5))
         var m1 := try Model.New(a, 7, 20000)
         var m2 := try Model.New(a, 7, 20000)
-        o1 := try Run(a, g1, inputs[..], mut m1)
-        o2 := try Run(a, g2, inputs[..], mut m2)
+        o1 := try Run(a, g1, &inputs, mut m1)
+        o2 := try Run(a, g2, &inputs, mut m2)
         if o1.kind == OutcomeKind.Malformed || o1.kind == OutcomeKind.Unsupported || !o1.Same(&o2) || !m1.SameState(&m2) {
             _ = sys.Print("input {x:x}, fuel exhausted {f1}/{f2}: before n{n1} {w1}, after n{n2} {w2}\n", (x: x, f1: o1.kind == OutcomeKind.OutOfFuel, f2: o2.kind == OutcomeKind.OutOfFuel, n1: o1.node, w1: o1.why, n2: o2.node, w2: o2.why)) else {}
             return false

@@ -269,7 +269,7 @@ export const CallReplyTerminated: u8 = 2
 
 /// Constructs a 1-byte `Reply` record indicating the callee terminated before settling `call_id`.
 export InboxRecord.CallTerminatedReply(h: &Heap, sender: AgentId, call_id: u64): OutOfMemory!InboxRecord from h {
-    var rec := try InboxRecord.WithBytes(h, InboxRecordKind.Reply, sender, [CallReplyTerminated][..], 0)
+    var rec := try InboxRecord.WithBytes(h, InboxRecordKind.Reply, sender, &[CallReplyTerminated], 0)
     rec.call_id = call_id
     return rec
 }
@@ -306,7 +306,7 @@ export InboxRecord.WithKindCallIdAndParts(
 
 /// Optional wrapper over `CallTerminatedReply` for best-effort teardown cleanup (`04 17 step 6`).
 export InboxRecord.TryCallTerminatedReply(h: &Heap, sender: AgentId, call_id: u64): ?InboxRecord from h {
-    var rec := InboxRecord.WithBytes(h, InboxRecordKind.Reply, sender, [CallReplyTerminated][..], 0) else { return none }
+    var rec := InboxRecord.WithBytes(h, InboxRecordKind.Reply, sender, &[CallReplyTerminated], 0) else { return none }
     rec.call_id = call_id
     return some(rec)
 }

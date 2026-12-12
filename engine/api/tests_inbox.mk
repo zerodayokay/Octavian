@@ -908,6 +908,7 @@ test "L6-07 A24 agents-a24 cluster stress: tight spawn/terminate/reclaim with St
         checks: ChecksRecord(slot: 0, stress: halo.StressVerifyHeap | agents.StressAgentsA24),
         coverage: 0,
         nursery_blocks: 0,
+        cluster_inbox_slots: 0,
     )
     try RunWithHeap(&a, sys.heap, sys.io, opts, &st, BodyApiA24Stress)
     // acquire; pairs with Release store in BodyApiA24Stress

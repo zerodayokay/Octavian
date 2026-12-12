@@ -1,5 +1,5 @@
 // Helios x86-64 NaN-boxing, tag/truthiness/typeof, inline guards, globals/strings, data-cage/element memory,
-// and seq-cst `Op.Atomic` macro expansions (, engine docs 5.13, 5.15, 01 V4/E3/E4/O1, 04 A13/A36, J6/J35).
+// and seq-cst `Op.Atomic` macro expansions (engine docs 5.13, 5.15, 01 V4/E3/E4/O1, 04 A13/A36, J6/J35).
 
 import helios_ir
 import layout
@@ -11,6 +11,7 @@ import oct_heap.cage
 import oct_heap.trusted
 import oct_heap.word
 import oct_object.bigint
+import oct_object.cell
 import oct_object.closure
 import oct_object.protector
 import oct_object.shape
@@ -39,6 +40,9 @@ const TaBufferOff: i32 = Trunc[i32](typedarray.OffTaBuffer)
 const BufMetaOff: i32 = Trunc[i32](buffer.OffBufferMeta)
 // Bit 31 of `buffer.OffBufferMeta` (`oct_exec.builtins.buffer:40`, `FlagBufferDetached`).
 const BufDetachedMask: i32 = -0x8000_0000
+// `cell.InstanceNativeClass` type code and `OffNativeClassMeta` displacement for `CheckBrandRange`.
+const NativeClassInstType: i32 = Trunc[i32](cell.InstanceNativeClass)
+const NativeClassMetaDisp: i32 = Trunc[i32](cage.ObjectHeaderBytes)
 
 // ---- BoxMacro (7 NaN-box/unbox ops) ----
 
@@ -491,21 +495,32 @@ PipeEmitCheckGuard(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
             e.JccRelax(masm_x64.Cond.Ne, ex_lbl)
         }
         .CheckBrandRange {
-            // `a` is Index32: check `ShapeRecord.instance_type in [lo, hi]` (lo = imm >> 32, hi = imm & 0xFFFF_FFFF; 06 B11).
+            // `a` is Index32: verify `ShapeRecord.instance_type == InstanceNativeClass` and internal word 0
+            // `class_id` (`[r14 + a*8 + OffNativeClassMeta] & 0xFFFF_FFFF`) lies in `[lo, hi]` (`06 B10/B11`).
             lo := Trunc[u32](ins.imm >> 32)
             hi := Trunc[u32](ins.imm & 0xFFFF_FFFF)
-            span := hi -% lo
-            try PipeLoadGpr(e, f, r11, a_loc, w32)
-            e.MovRM(w32, r11, masm_x64.Mem.Indexed(r14, r11, masm_x64.Scale.S8, Trunc[i32](layout.ObjShapeId)))
-            e.AluRI(masm_x64.AluOp.And, w32, r11, 0x00FF_FFFF)
-            e.ShiftRI(masm_x64.ShiftOp.Shl, w64, r11, ShapeRecShift)
-            e.AluRM(masm_x64.AluOp.Add, w64, r11, masm_x64.Mem.Plus(r15, Trunc[i32](layout.CxShapeTable)))
-            e.MovzxRM(w32, r11, masm_x64.Width.W16, masm_x64.Mem.Plus(r11, ShapeRecInstanceOff))
-            if lo != 0 {
-                e.AluRI(masm_x64.AluOp.Sub, w32, r11, Trunc[i32](lo))
+            if hi < lo {
+                e.JmpRelax(ex_lbl)
+            } else {
+                span := hi -% lo
+                e.AluMI(masm_x64.AluOp.Cmp, w64, masm_x64.Mem.Plus(r15, Trunc[i32](layout.CxShapeTable)), 0)
+                e.JccRelax(masm_x64.Cond.E, ex_lbl)
+                try PipeLoadGpr(e, f, r11, a_loc, w32)
+                e.MovRM(w32, r11, masm_x64.Mem.Indexed(r14, r11, masm_x64.Scale.S8, Trunc[i32](layout.ObjShapeId)))
+                e.AluRI(masm_x64.AluOp.And, w32, r11, HeliosShapeIndexMask)
+                e.ShiftRI(masm_x64.ShiftOp.Shl, w64, r11, ShapeRecShift)
+                e.AluRM(masm_x64.AluOp.Add, w64, r11, masm_x64.Mem.Plus(r15, Trunc[i32](layout.CxShapeTable)))
+                e.MovzxRM(w32, r11, masm_x64.Width.W16, masm_x64.Mem.Plus(r11, ShapeRecInstanceOff))
+                e.AluRI(masm_x64.AluOp.Cmp, w32, r11, NativeClassInstType)
+                e.JccRelax(masm_x64.Cond.Ne, ex_lbl)
+                try PipeLoadGpr(e, f, r11, a_loc, w32)
+                e.MovRM(w32, r11, masm_x64.Mem.Indexed(r14, r11, masm_x64.Scale.S8, NativeClassMetaDisp))
+                if lo != 0 {
+                    e.AluRI(masm_x64.AluOp.Sub, w32, r11, Trunc[i32](lo))
+                }
+                e.AluRI(masm_x64.AluOp.Cmp, w32, r11, Trunc[i32](span))
+                e.JccRelax(masm_x64.Cond.A, ex_lbl)
             }
-            e.AluRI(masm_x64.AluOp.Cmp, w32, r11, Trunc[i32](span))
-            e.JccRelax(masm_x64.Cond.A, ex_lbl)
         }
         _ { fail layout.CompileError.Internal() }
     }
@@ -558,7 +573,10 @@ PipeEmitGlobalMacro(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
     }
     if op == helios_ir.Op.StoreGlobal {
         v_loc := al.OperandLoc(f, ii, 0)
-        byte_off := ins.imm *% Cast[u64](GlobalCellStride)
+        is_scope := (ins.imm & helios_ir.GlobalScopeSlotBit) != 0
+        raw_slot := ins.imm & ~helios_ir.GlobalScopeSlotBit
+        byte_off := raw_slot *% Cast[u64](GlobalCellStride)
+        tbl_off := if is_scope { layout.RealmScriptScope } else { layout.RealmGlobalDict }
         non_ref := ins.node != helios_ir.NoNode && int(ins.node) < ctx.g.NodeCount() &&
             ctx.g.InputCount(ins.node) >= 1 && PipeIsStaticNonRef(ctx.g, ctx.g.Input(ins.node, 0))
         slow_gl := ctx.code.enc.NewLabel()
@@ -575,7 +593,7 @@ PipeEmitGlobalMacro(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
         }
         // Fast inline store with ZERO stack spills when `v_loc` is already in a GPR!
         ctx.code.enc.MovRM(w64, r11, masm_x64.Mem.Plus(r15, Trunc[i32](layout.CxRealm)))
-        ctx.code.enc.MovRM(w64, r11, masm_x64.Mem.Plus(r11, Trunc[i32](layout.RealmGlobalDict)))
+        ctx.code.enc.MovRM(w64, r11, masm_x64.Mem.Plus(r11, Trunc[i32](tbl_off)))
         var dst_mem := masm_x64.Mem.At(r11)
         if byte_off != 0 {
             if byte_off <= 0x7FFF_FFFF {
@@ -617,9 +635,12 @@ PipeEmitGlobalMacro(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
         }
         .LoadGlobal {
             d_loc := al.OperandLoc(f, ii, 0)
-            byte_off := ins.imm *% Cast[u64](GlobalCellStride)
+            is_scope := (ins.imm & helios_ir.GlobalScopeSlotBit) != 0
+            raw_slot := ins.imm & ~helios_ir.GlobalScopeSlotBit
+            byte_off := raw_slot *% Cast[u64](GlobalCellStride)
+            tbl_off := if is_scope { layout.RealmScriptScope } else { layout.RealmGlobalDict }
             e.MovRM(w64, r11, masm_x64.Mem.Plus(r15, Trunc[i32](layout.CxRealm)))
-            e.MovRM(w64, r11, masm_x64.Mem.Plus(r11, Trunc[i32](layout.RealmGlobalDict)))
+            e.MovRM(w64, r11, masm_x64.Mem.Plus(r11, Trunc[i32](tbl_off)))
             if byte_off <= 0x7FFF_FFFF {
                 e.MovRM(w64, r11, masm_x64.Mem.Plus(r11, Trunc[i32](byte_off)))
             } else {

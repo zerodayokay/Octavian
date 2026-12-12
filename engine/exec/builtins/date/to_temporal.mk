@@ -29,14 +29,14 @@ DateInstantBigInt(env: mut runtime.Env, ns: num.I128): word.Value {
     neg := ns.IsNeg()
     mag := ns.Abs() else {
         limbs_min: [2]u64 = [0, 0x8000_0000_0000_0000]
-        return bigint.NewBigIntWord(env, true, limbs_min[..])
+        return bigint.NewBigIntWord(env, true, &limbs_min)
     }
     if mag.hi == 0 {
         limbs1: [1]u64 = [mag.lo]
-        return bigint.NewBigIntWord(env, neg, limbs1[..])
+        return bigint.NewBigIntWord(env, neg, &limbs1)
     }
     limbs2: [2]u64 = [mag.lo, Trunc[u64](mag.hi)]
-    return bigint.NewBigIntWord(env, neg, limbs2[..])
+    return bigint.NewBigIntWord(env, neg, &limbs2)
 }
 
 // Temporal 14.1.1 Date.prototype.toTemporalInstant (sec-date.prototype.totemporalinstant)
@@ -77,7 +77,7 @@ DateToTemporalInstantIn(env: mut runtime.Env, t: &runtime.Temps, ns: num.I128): 
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else {
         return runtime.InternalIn(env)
     }
     rooted_bi := t.Load(&*env.vs, 0)

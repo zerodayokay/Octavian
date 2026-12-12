@@ -163,7 +163,7 @@ IselTBin(a: &Arena, cs: mut IselTCases, op: helios_ir.Op, rep: helios_ir.Rep, l0
     b0 := try g.AddBlock()
     p0 := try g.AddImm(b0, helios_ir.Op.Param, rep, helios_ir.ParamArg0, helios_ir.NoInputs)
     p1 := try g.AddImm(b0, helios_ir.Op.Param, rep, helios_ir.ParamArg0 + 1, helios_ir.NoInputs)
-    s := try g.Add(b0, op, rep, [p0, p1][..])
+    s := try g.Add(b0, op, rep, &[p0, p1])
     _ = try g.SetReturn(b0, s)
     var locs := try IselTLocs(a, &g)
     locs[int(p0)] = l0
@@ -181,31 +181,31 @@ IselTIntCases(a: &Arena, cs: mut IselTCases): layout.CompileError!void {
     rcx := IselTR(helios_ir.Gpr.Rcx)
     rdx := IselTR(helios_ir.Gpr.Rdx)
     int32 := helios_ir.Rep.Int32
-    try IselTBin(a, cs, helios_ir.Op.Int32Add, int32, rcx, rdx, rax, [MopX64.Lea32, MopX64.Return][..])
-    try cs.Want(["lea\teax, [rcx + rdx]"][..])
-    try IselTBin(a, cs, helios_ir.Op.Int32Add, int32, rcx, rdx, rcx, [MopX64.Add32, MopX64.Return][..])
-    try cs.Want(["add\tecx, edx"][..])
-    try IselTBin(a, cs, helios_ir.Op.Int32Add, int32, rcx, rdx, rdx, [MopX64.Add32, MopX64.Return][..])
-    try cs.Want(["add\tedx, ecx"][..])
-    try IselTBin(a, cs, helios_ir.Op.Int32Sub, int32, rcx, rdx, rdx, [MopX64.Sub32, MopX64.Return][..])
-    try cs.Want(["mov\tr11d, ecx", "sub\tr11d, edx", "mov\tedx, r11d"][..])
-    try IselTBin(a, cs, helios_ir.Op.Int32Sub, int32, rcx, rdx, rax, [MopX64.Sub32, MopX64.Return][..])
-    try cs.Want(["mov\teax, ecx", "sub\teax, edx"][..])
-    try IselTBin(a, cs, helios_ir.Op.Int32Add, int32, rcx, helios_ir.Location.InSlot(-5), rcx, [MopX64.Add32, MopX64.Return][..])
-    try cs.Want(["add\tecx, dword ptr [rbp - 0x28]"][..])
-    try IselTBin(a, cs, helios_ir.Op.Int32Mul, int32, rcx, rdx, rax, [MopX64.Imul32, MopX64.Return][..])
-    try cs.Want(["mov\teax, ecx", "imul\teax, edx"][..])
-    try IselTBin(a, cs, helios_ir.Op.Word64Xor, helios_ir.Rep.Word64, rcx, rdx, rdx, [MopX64.Xor64, MopX64.Return][..])
-    try cs.Want(["xor\trdx, rcx"][..])
-    // A variable shift: the count is in rcx and the def is in rcx too, so it is computed in r11 (no BMI2 below v3).
-    try IselTBin(a, cs, helios_ir.Op.Int32Shl, int32, rax, rcx, rcx, [MopX64.Shl32, MopX64.Return][..])
-    try cs.Want(["mov\tr11d, eax", "shl\tr11d, cl", "mov\tecx, r11d"][..])
-    try IselTBin(a, cs, helios_ir.Op.Int32Min, int32, rcx, rdx, rax, [MopX64.Cmp32, MopX64.Cmov32, MopX64.Return][..])
-    try cs.Want(["cmp\tecx, edx", "mov\teax, edx", "cmovl\teax, ecx"][..])
-    try IselTBin(a, cs, helios_ir.Op.AddrAdd, helios_ir.Rep.Addr, rcx, rdx, rax, [MopX64.Lea64, MopX64.Return][..])
-    try cs.Want(["lea\trax, [rcx + rdx]"][..])
-    try IselTBin(a, cs, helios_ir.Op.IndexClamp, helios_ir.Rep.Word64, rcx, rdx, rax, [MopX64.Mov32I, MopX64.Cmp64, MopX64.Cmov64, MopX64.Return][..])
-    try cs.Want(["mov\tr11d, 0x0", "cmp\trcx, rdx", "mov\trax, rcx", "cmovae\trax, r11"][..])
+    try IselTBin(a, cs, helios_ir.Op.Int32Add, int32, rcx, rdx, rax, &[MopX64.Lea32, MopX64.Return])
+    try cs.Want(&["lea\teax, [rcx + rdx]"])
+    try IselTBin(a, cs, helios_ir.Op.Int32Add, int32, rcx, rdx, rcx, &[MopX64.Add32, MopX64.Return])
+    try cs.Want(&["add\tecx, edx"])
+    try IselTBin(a, cs, helios_ir.Op.Int32Add, int32, rcx, rdx, rdx, &[MopX64.Add32, MopX64.Return])
+    try cs.Want(&["add\tedx, ecx"])
+    try IselTBin(a, cs, helios_ir.Op.Int32Sub, int32, rcx, rdx, rdx, &[MopX64.Sub32, MopX64.Return])
+    try cs.Want(&["mov\tr11d, ecx", "sub\tr11d, edx", "mov\tedx, r11d"])
+    try IselTBin(a, cs, helios_ir.Op.Int32Sub, int32, rcx, rdx, rax, &[MopX64.Sub32, MopX64.Return])
+    try cs.Want(&["mov\teax, ecx", "sub\teax, edx"])
+    try IselTBin(a, cs, helios_ir.Op.Int32Add, int32, rcx, helios_ir.Location.InSlot(-5), rcx, &[MopX64.Add32, MopX64.Return])
+    try cs.Want(&["add\tecx, dword ptr [rbp - 0x28]"])
+    try IselTBin(a, cs, helios_ir.Op.Int32Mul, int32, rcx, rdx, rax, &[MopX64.Imul32, MopX64.Return])
+    try cs.Want(&["mov\teax, ecx", "imul\teax, edx"])
+    try IselTBin(a, cs, helios_ir.Op.Word64Xor, helios_ir.Rep.Word64, rcx, rdx, rdx, &[MopX64.Xor64, MopX64.Return])
+    try cs.Want(&["xor\trdx, rcx"])
+    // A variable shift: the count in rcx (5.12), the def in rcx too, so it is computed in r11 (no BMI2 below v3).
+    try IselTBin(a, cs, helios_ir.Op.Int32Shl, int32, rax, rcx, rcx, &[MopX64.Shl32, MopX64.Return])
+    try cs.Want(&["mov\tr11d, eax", "shl\tr11d, cl", "mov\tecx, r11d"])
+    try IselTBin(a, cs, helios_ir.Op.Int32Min, int32, rcx, rdx, rax, &[MopX64.Cmp32, MopX64.Cmov32, MopX64.Return])
+    try cs.Want(&["cmp\tecx, edx", "mov\teax, edx", "cmovl\teax, ecx"])
+    try IselTBin(a, cs, helios_ir.Op.AddrAdd, helios_ir.Rep.Addr, rcx, rdx, rax, &[MopX64.Lea64, MopX64.Return])
+    try cs.Want(&["lea\trax, [rcx + rdx]"])
+    try IselTBin(a, cs, helios_ir.Op.IndexClamp, helios_ir.Rep.Word64, rcx, rdx, rax, &[MopX64.Mov32I, MopX64.Cmp64, MopX64.Cmov64, MopX64.Return])
+    try cs.Want(&["mov\tr11d, 0x0", "cmp\trcx, rdx", "mov\trax, rcx", "cmovae\trax, r11"])
 }
 
 // A one-input case with a constant: `op(p0, k)` (rep `rep`), p0 in `l0`, the def in `ld`; with no constant, `op(p0)`.
@@ -216,9 +216,9 @@ IselTImm(a: &Arena, cs: mut IselTCases, op: helios_ir.Op, rep: helios_ir.Rep, ko
     var s := helios_ir.NoNode
     if ko := kop {
         c := try g.AddImm(b0, ko, if ko == helios_ir.Op.ConstWord64 { helios_ir.Rep.Word64 } else { helios_ir.Rep.Int32 }, k, helios_ir.NoInputs)
-        s = try g.Add(b0, op, rep, [p0, c][..])
+        s = try g.Add(b0, op, rep, &[p0, c])
     } else {
-        s = try g.AddImm(b0, op, rep, k, [p0][..])
+        s = try g.AddImm(b0, op, rep, k, &[p0])
     }
     _ = try g.SetReturn(b0, s)
     var locs := try IselTLocs(a, &g)
@@ -233,25 +233,25 @@ IselTImm(a: &Arena, cs: mut IselTCases, op: helios_ir.Op, rep: helios_ir.Rep, ko
 IselTImmCases(a: &Arena, cs: mut IselTCases): layout.CompileError!void {
     rax := IselTR(helios_ir.Gpr.Rax)
     rcx := IselTR(helios_ir.Gpr.Rcx)
-    try IselTImm(a, cs, helios_ir.Op.Int32Sub, helios_ir.Rep.Int32, some(helios_ir.Op.ConstInt32), 5, rcx, rax, [MopX64.Lea32, MopX64.Return][..])
-    try cs.Want(["lea\teax, [rcx - 0x5]"][..])
-    try IselTImm(a, cs, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, some(helios_ir.Op.ConstInt32), 100, rcx, rcx, [MopX64.Add32I, MopX64.Return][..])
-    try cs.Want(["add\tecx, 0x64"][..])
+    try IselTImm(a, cs, helios_ir.Op.Int32Sub, helios_ir.Rep.Int32, some(helios_ir.Op.ConstInt32), 5, rcx, rax, &[MopX64.Lea32, MopX64.Return])
+    try cs.Want(&["lea\teax, [rcx - 0x5]"])
+    try IselTImm(a, cs, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, some(helios_ir.Op.ConstInt32), 100, rcx, rcx, &[MopX64.Add32I, MopX64.Return])
+    try cs.Want(&["add\tecx, 0x64"])
     try IselTImm(a, cs, helios_ir.Op.Word64Xor, helios_ir.Rep.Word64, some(helios_ir.Op.ConstWord64), 0xFFFF_FFFF_FFFF_FFFF,
-        rcx, rcx, [MopX64.Xor64I, MopX64.Return][..])
-    try cs.Want(["xor\trcx, -0x1"][..])
+        rcx, rcx, &[MopX64.Xor64I, MopX64.Return])
+    try cs.Want(&["xor\trcx, -0x1"])
     try IselTImm(a, cs, helios_ir.Op.Word64Xor, helios_ir.Rep.Word64, some(helios_ir.Op.ConstWord64), 0x8000_0000_0000_0024,
-        rcx, rcx, [MopX64.Mov64I, MopX64.Xor64, MopX64.Return][..])
-    try cs.Want(["movabs\tr11, -0x7fffffffffffffdc", "xor\trcx, r11"][..])
-    try IselTImm(a, cs, helios_ir.Op.AddrAdd, helios_ir.Rep.Addr, some(helios_ir.Op.ConstWord64), 24, rcx, rax, [MopX64.Lea64, MopX64.Return][..])
-    try cs.Want(["lea\trax, [rcx + 0x18]"][..])
-    try IselTImm(a, cs, helios_ir.Op.Int32Shl, helios_ir.Rep.Int32, some(helios_ir.Op.ConstInt32), 35, rcx, rcx, [MopX64.Shl32I, MopX64.Return][..])
-    try cs.Want(["shl\tecx, 0x3"][..])
-    try IselTImm(a, cs, helios_ir.Op.CageMask, helios_ir.Rep.Word64, none, 0xFFFF, rcx, rax, [MopX64.And64I, MopX64.Return][..])
-    try cs.Want(["mov\trax, rcx", "and\trax, 0xffff"][..])
+        rcx, rcx, &[MopX64.Mov64I, MopX64.Xor64, MopX64.Return])
+    try cs.Want(&["movabs\tr11, -0x7fffffffffffffdc", "xor\trcx, r11"])
+    try IselTImm(a, cs, helios_ir.Op.AddrAdd, helios_ir.Rep.Addr, some(helios_ir.Op.ConstWord64), 24, rcx, rax, &[MopX64.Lea64, MopX64.Return])
+    try cs.Want(&["lea\trax, [rcx + 0x18]"])
+    try IselTImm(a, cs, helios_ir.Op.Int32Shl, helios_ir.Rep.Int32, some(helios_ir.Op.ConstInt32), 35, rcx, rcx, &[MopX64.Shl32I, MopX64.Return])
+    try cs.Want(&["shl\tecx, 0x3"])
+    try IselTImm(a, cs, helios_ir.Op.CageMask, helios_ir.Rep.Word64, none, 0xFFFF, rcx, rax, &[MopX64.And64I, MopX64.Return])
+    try cs.Want(&["mov\trax, rcx", "and\trax, 0xffff"])
     // A compare with 0 is `test`, one byte shorter than `cmp r, 0` with the same flags.
-    try IselTImm(a, cs, helios_ir.Op.Int32Eq, helios_ir.Rep.Int32, some(helios_ir.Op.ConstInt32), 0, rcx, rax, [MopX64.Test32, MopX64.Setcc, MopX64.Return][..])
-    try cs.Want(["test\tecx, ecx", "sete\tal", "movzx\teax, al"][..])
+    try IselTImm(a, cs, helios_ir.Op.Int32Eq, helios_ir.Rep.Int32, some(helios_ir.Op.ConstInt32), 0, rcx, rax, &[MopX64.Test32, MopX64.Setcc, MopX64.Return])
+    try cs.Want(&["test\tecx, ecx", "sete\tal", "movzx\teax, al"])
 }
 
 // The cage field load: one `[r14 + idx*8 + offset]` operand.
@@ -259,15 +259,15 @@ IselTCageCase(a: &Arena, cs: mut IselTCases): layout.CompileError!void {
     var g := helios_ir.Graph.New(a)
     b0 := try g.AddBlock()
     obj := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Index32, helios_ir.ParamArg0, helios_ir.NoInputs)
-    ld := try g.AddImm(b0, helios_ir.Op.LoadField, helios_ir.Rep.Int32, 16, [obj][..])
+    ld := try g.AddImm(b0, helios_ir.Op.LoadField, helios_ir.Rep.Int32, 16, &[obj])
     _ = try g.SetReturn(b0, ld)
     var locs := try IselTLocs(a, &g)
     locs[int(obj)] = IselTR(helios_ir.Gpr.Rcx)
     locs[int(ld)] = IselTR(helios_ir.Gpr.Rax)
     out := try IselTSel(a, &g, locs[..], IselTNoSlots, cpu.FeatureSet.Baseline)
-    try IselTCheck(IselTOpsAre(&out.func, [MopX64.LoadCage32, MopX64.Return][..]))
+    try IselTCheck(IselTOpsAre(&out.func, &[MopX64.LoadCage32, MopX64.Return]))
     try IselTEncodeAll(a, &out.func, cpu.FeatureSet.Baseline, mut cs.code)
-    try cs.Want(["mov\teax, dword ptr [r14 + 8*rcx + 0x10]"][..])
+    try cs.Want(&["mov\teax, dword ptr [r14 + 8*rcx + 0x10]"])
     // Refuse both the packed format and an offset that x64 would sign-extend below the base.
     for bad in [(u64(1) << 32) | 16, u64(0x8000_0000)] {
         try g.SetImm(ld, bad)
@@ -287,7 +287,7 @@ IselTCompareCases(a: &Arena, cs: mut IselTCases): layout.CompileError!void {
     b2 := try g.AddBlock()
     p0 := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Int32, helios_ir.ParamArg0, helios_ir.NoInputs)
     k := try g.AddImm(b0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 7, helios_ir.NoInputs)
-    lt := try g.Add(b0, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, [p0, k][..])
+    lt := try g.Add(b0, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, &[p0, k])
     _ = try g.SetBranch(b0, lt, b1, b2)
     _ = try g.SetReturn(b1, p0)
     _ = try g.SetReturn(b2, k)
@@ -295,16 +295,16 @@ IselTCompareCases(a: &Arena, cs: mut IselTCases): layout.CompileError!void {
     locs[int(p0)] = IselTR(helios_ir.Gpr.Rcx)
     locs[int(lt)] = IselTR(helios_ir.Gpr.Rax)
     out := try IselTSel(a, &g, locs[..], IselTNoSlots, cpu.FeatureSet.Baseline)
-    try IselTCheck(IselTOpsAre(&out.func, [MopX64.Cmp32I, MopX64.Jcc, MopX64.Return, MopX64.Return][..]))
+    try IselTCheck(IselTOpsAre(&out.func, &[MopX64.Cmp32I, MopX64.Jcc, MopX64.Return, MopX64.Return]))
     jcc := IselTFind(&out.func, MopX64.Jcc)
     try IselTCheck(out.func.InstAt(jcc).imm == u64(u8(masm_x64.Cond.L)) && (out.func.InstAt(jcc).flags & helios_ir.InstTerminator) != 0)
     // The fused compare's value is never materialized: no def, no range.
     try IselTCheck(out.alloc.RangesOf(lt).Len() == 0)
     try IselTEncodeAll(a, &out.func, cpu.FeatureSet.Baseline, mut cs.code)
-    try cs.Want(["cmp\tecx, 0x7"][..])
+    try cs.Want(&["cmp\tecx, 0x7"])
     // Not fused: the value is returned.
-    try IselTBin(a, cs, helios_ir.Op.Int32Lt, helios_ir.Rep.Int32, IselTR(helios_ir.Gpr.Rcx), IselTR(helios_ir.Gpr.Rdx), IselTR(helios_ir.Gpr.Rax), [MopX64.Cmp32, MopX64.Setcc, MopX64.Return][..])
-    try cs.Want(["cmp\tecx, edx", "setl\tal", "movzx\teax, al"][..])
+    try IselTBin(a, cs, helios_ir.Op.Int32Lt, helios_ir.Rep.Int32, IselTR(helios_ir.Gpr.Rcx), IselTR(helios_ir.Gpr.Rdx), IselTR(helios_ir.Gpr.Rax), &[MopX64.Cmp32, MopX64.Setcc, MopX64.Return])
+    try cs.Want(&["cmp\tecx, edx", "setl\tal", "movzx\teax, al"])
 }
 
 // A one-use raw load folded into the compare after it: `cmp rdx, qword ptr [rcx + 8]`.
@@ -315,8 +315,8 @@ IselTFoldCase(a: &Arena, cs: mut IselTCases): layout.CompileError!void {
     b2 := try g.AddBlock()
     addr := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Addr, helios_ir.ParamArg0, helios_ir.NoInputs)
     w := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Word64, helios_ir.ParamArg0 + 1, helios_ir.NoInputs)
-    ld := try g.AddImm(b0, helios_ir.Op.LoadRaw, helios_ir.Rep.Word64, 8, [addr][..])
-    eq := try g.Add(b0, helios_ir.Op.Word64Eq, helios_ir.Rep.Bit, [w, ld][..])
+    ld := try g.AddImm(b0, helios_ir.Op.LoadRaw, helios_ir.Rep.Word64, 8, &[addr])
+    eq := try g.Add(b0, helios_ir.Op.Word64Eq, helios_ir.Rep.Bit, &[w, ld])
     _ = try g.SetBranch(b0, eq, b1, b2)
     _ = try g.SetReturn(b1, w)
     _ = try g.SetReturn(b2, w)
@@ -326,10 +326,10 @@ IselTFoldCase(a: &Arena, cs: mut IselTCases): layout.CompileError!void {
     locs[int(ld)] = IselTR(helios_ir.Gpr.Rax)
     locs[int(eq)] = IselTR(helios_ir.Gpr.Rax)
     out := try IselTSel(a, &g, locs[..], IselTNoSlots, cpu.FeatureSet.Baseline)
-    try IselTCheck(IselTOpsAre(&out.func, [MopX64.Cmp64M, MopX64.Jcc, MopX64.Return, MopX64.Return][..]))
+    try IselTCheck(IselTOpsAre(&out.func, &[MopX64.Cmp64M, MopX64.Jcc, MopX64.Return, MopX64.Return]))
     try IselTCheck(out.alloc.RangesOf(ld).Len() == 0)
     try IselTEncodeAll(a, &out.func, cpu.FeatureSet.Baseline, mut cs.code)
-    try cs.Want(["cmp\trdx, qword ptr [rcx + 0x8]"][..])
+    try cs.Want(&["cmp\trdx, qword ptr [rcx + 0x8]"])
 }
 
 // A reference store with its barrier before it, then an element load of an Any store: the slot `(start + i) mod
@@ -340,9 +340,9 @@ IselTMemCases(a: &Arena, cs: mut IselTCases): layout.CompileError!void {
     obj := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Index32, helios_ir.ParamArg0, helios_ir.NoInputs)
     v := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0 + 1, helios_ir.NoInputs)
     i := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Int32, helios_ir.ParamArg0 + 2, helios_ir.NoInputs)
-    st := try g.AddImm(b0, helios_ir.Op.StoreField, helios_ir.Rep.None, 24, [obj, v][..])
+    st := try g.AddImm(b0, helios_ir.Op.StoreField, helios_ir.Rep.None, 24, &[obj, v])
     try g.SetFlags(st, helios_ir.StoreBarrier)
-    el := try g.AddImm(b0, helios_ir.Op.LoadElement, helios_ir.Rep.Tagged, u64(elements.KindHoleyAny), [obj, i][..])
+    el := try g.AddImm(b0, helios_ir.Op.LoadElement, helios_ir.Rep.Tagged, u64(elements.KindHoleyAny), &[obj, i])
     _ = try g.SetReturn(b0, el)
     var locs := try IselTLocs(a, &g)
     locs[int(obj)] = IselTR(helios_ir.Gpr.Rcx)
@@ -350,11 +350,11 @@ IselTMemCases(a: &Arena, cs: mut IselTCases): layout.CompileError!void {
     locs[int(i)] = IselTR(helios_ir.Gpr.R8)
     locs[int(el)] = IselTR(helios_ir.Gpr.Rax)
     out := try IselTSel(a, &g, locs[..], IselTNoSlots, cpu.FeatureSet.Baseline)
-    try IselTCheck(IselTOpsAre(&out.func, [MopX64.Barrier, MopX64.StoreCage64, MopX64.LoadCage32, MopX64.Add32, MopX64.Add64, MopX64.LoadCage64, MopX64.Return][..]))
+    try IselTCheck(IselTOpsAre(&out.func, &[MopX64.Barrier, MopX64.StoreCage64, MopX64.LoadCage32, MopX64.Add32, MopX64.Add64, MopX64.LoadCage64, MopX64.Return]))
     try IselTEncodeAll(a, &out.func, cpu.FeatureSet.Baseline, mut cs.code)
-    try cs.Want(["mov\tqword ptr [r14 + 8*rcx + 0x18], rdx"][..])
+    try cs.Want(&["mov\tqword ptr [r14 + 8*rcx + 0x18], rdx"])
     try cs.WantSlot(a, "rcx", "r8d")
-    try cs.Want([try IselTDisp(a, "mov\trax, qword ptr [r14 + 8*r11 + ", layout.ElemsHeaderBytes)][..])
+    try cs.Want(&[try IselTDisp(a, "mov\trax, qword ptr [r14 + 8*r11 + ", layout.ElemsHeaderBytes)])
 }
 
 // `pre` then llvm-objdump's hex of layout offset `off` and `]`.
@@ -368,7 +368,7 @@ IselTCases.WantSlot(mut self, a: &Arena, s: str, i: str): layout.CompileError!vo
     start := try IselTDisp(a, a.Fmt("mov	r11d, dword ptr [r14 + 8*{s} + ", (s: s)) else { "" }, layout.ElemsStart)
     add := a.Fmt("add	r11d, {i}", (i: i)) else { fail layout.CompileError.Internal() }
     wide := a.Fmt("add	r11, {s}", (s: s)) else { fail layout.CompileError.Internal() }
-    try self.Want([start, add, wide][..])
+    try self.Want(&[start, add, wide])
 }
 
 // Element accesses: a Double load and store through the decoded slot, an Any store with its barrier
@@ -380,11 +380,11 @@ IselTElemCases(a: &Arena, cs: mut IselTCases): layout.CompileError!void {
     i := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Int32, helios_ir.ParamArg0 + 1, helios_ir.NoInputs)
     v := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0 + 2, helios_ir.NoInputs)
     k := try g.AddImm(b0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 3, helios_ir.NoInputs)
-    ld := try g.AddImm(b0, helios_ir.Op.LoadElement, helios_ir.Rep.Float64, u64(elements.KindPackedDouble), [s, i][..])
-    _ = try g.AddImm(b0, helios_ir.Op.StoreElement, helios_ir.Rep.None, u64(elements.KindHoleyDouble), [s, i, ld][..])
-    sa := try g.AddImm(b0, helios_ir.Op.StoreElement, helios_ir.Rep.None, u64(elements.KindPackedAny), [s, i, v][..])
+    ld := try g.AddImm(b0, helios_ir.Op.LoadElement, helios_ir.Rep.Float64, u64(elements.KindPackedDouble), &[s, i])
+    _ = try g.AddImm(b0, helios_ir.Op.StoreElement, helios_ir.Rep.None, u64(elements.KindHoleyDouble), &[s, i, ld])
+    sa := try g.AddImm(b0, helios_ir.Op.StoreElement, helios_ir.Rep.None, u64(elements.KindPackedAny), &[s, i, v])
     try g.SetFlags(sa, helios_ir.StoreBarrier)
-    _ = try g.AddImm(b0, helios_ir.Op.StoreElement, helios_ir.Rep.None, u64(elements.KindHoleyDouble), [s, k, ld][..])
+    _ = try g.AddImm(b0, helios_ir.Op.StoreElement, helios_ir.Rep.None, u64(elements.KindHoleyDouble), &[s, k, ld])
     _ = try g.SetReturn(b0, v)
     var locs := try IselTLocs(a, &g)
     locs[int(s)] = IselTR(helios_ir.Gpr.Rsi)
@@ -392,12 +392,12 @@ IselTElemCases(a: &Arena, cs: mut IselTCases): layout.CompileError!void {
     locs[int(v)] = IselTR(helios_ir.Gpr.Rax)
     locs[int(ld)] = helios_ir.Location.InXmm(2)
     out := try IselTSel(a, &g, locs[..], IselTNoSlots, cpu.FeatureSet.Baseline)
-    try IselTCheck(IselTOpsAre(&out.func, [
+    try IselTCheck(IselTOpsAre(&out.func, &[
         MopX64.LoadCage32, MopX64.Add32, MopX64.Add64, MopX64.DecodeCage, MopX64.MovsdLoad,
         MopX64.LoadCage32, MopX64.Add32, MopX64.Add64, MopX64.DecodeCage, MopX64.MovsdStore,
         MopX64.Barrier, MopX64.LoadCage32, MopX64.Add32, MopX64.Add64, MopX64.StoreCage64,
         MopX64.LoadCage32, MopX64.Add32I, MopX64.Add64, MopX64.DecodeCage, MopX64.MovsdStore, MopX64.Return,
-    ][..]))
+    ]))
     // The barrier names the store, the value and the element index, and the slot's offset and 8-byte scale.
     bi := IselTFind(&out.func, MopX64.Barrier)
     bops := out.func.Operands(bi)
@@ -405,15 +405,15 @@ IselTElemCases(a: &Arena, cs: mut IselTCases): layout.CompileError!void {
     try IselTCheck(out.func.InstAt(bi).imm == MopDisp(Trunc[i32](layout.ElemsHeaderBytes), 3))
     try IselTEncodeAll(a, &out.func, cpu.FeatureSet.Baseline, mut cs.code)
     try cs.WantSlot(a, "rsi", "edi")
-    try cs.Want(["lea\tr11, [r14 + 8*r11]", try IselTDisp(a, "movsd\txmm2, qword ptr [r11 + ", layout.ElemsHeaderBytes)][..])
+    try cs.Want(&["lea\tr11, [r14 + 8*r11]", try IselTDisp(a, "movsd\txmm2, qword ptr [r11 + ", layout.ElemsHeaderBytes)])
     try cs.WantSlot(a, "rsi", "edi")
     dstore := try IselTDisp(a, "movsd\tqword ptr [r11 + ", layout.ElemsHeaderBytes)
-    try cs.Want(["lea\tr11, [r14 + 8*r11]", a.Fmt("{s}, xmm2", (s: dstore)) else { "" }][..])
+    try cs.Want(&["lea\tr11, [r14 + 8*r11]", a.Fmt("{s}, xmm2", (s: dstore)) else { "" }])
     store := try IselTDisp(a, "mov\tqword ptr [r14 + 8*r11 + ", layout.ElemsHeaderBytes)
     try cs.WantSlot(a, "rsi", "edi")
-    try cs.Want([a.Fmt("{s}, rax", (s: store)) else { "" }][..])
+    try cs.Want(&[a.Fmt("{s}, rax", (s: store)) else { "" }])
     try cs.WantSlot(a, "rsi", "0x3")
-    try cs.Want(["lea\tr11, [r14 + 8*r11]", a.Fmt("{s}, xmm2", (s: dstore)) else { "" }][..])
+    try cs.Want(&["lea\tr11, [r14 + 8*r11]", a.Fmt("{s}, xmm2", (s: dstore)) else { "" }])
 }
 
 // One element load of elements kind `kind` and representation `rep`, or (`barrier_k`) an Any store with a barrier
@@ -428,12 +428,12 @@ IselTElemRefused(a: &Arena, kind: u8, rep: helios_ir.Rep, barrier_k: bool): bool
     if barrier_k {
         k := g.AddImm(b0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 3, helios_ir.NoInputs) else { return false }
         v := g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0 + 2, helios_ir.NoInputs) else { return false }
-        st := g.AddImm(b0, helios_ir.Op.StoreElement, helios_ir.Rep.None, u64(kind), [s, k, v][..]) else { return false }
+        st := g.AddImm(b0, helios_ir.Op.StoreElement, helios_ir.Rep.None, u64(kind), &[s, k, v]) else { return false }
         g.SetFlags(st, helios_ir.StoreBarrier) else { return false }
         r = v
         konst = k
     } else {
-        r = g.AddImm(b0, helios_ir.Op.LoadElement, rep, u64(kind), [s, i][..]) else { return false }
+        r = g.AddImm(b0, helios_ir.Op.LoadElement, rep, u64(kind), &[s, i]) else { return false }
     }
     _ = g.SetReturn(b0, r) else { return false }
     var locs := IselTLocs(a, &g) else { return false }
@@ -492,7 +492,7 @@ IselTFloatCases(a: &Arena, cs: mut IselTCases): layout.CompileError!void {
         b0 := try g.AddBlock()
         p0 := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Float64, helios_ir.ParamArg0, helios_ir.NoInputs)
         p1 := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Float64, helios_ir.ParamArg0 + 1, helios_ir.NoInputs)
-        s := try g.Add(b0, helios_ir.Op.Float64Sub, helios_ir.Rep.Float64, [p0, p1][..])
+        s := try g.Add(b0, helios_ir.Op.Float64Sub, helios_ir.Rep.Float64, &[p0, p1])
         _ = try g.SetReturn(b0, s)
         var locs := try IselTLocs(a, &g)
         locs[int(p0)] = helios_ir.Location.InXmm(1)
@@ -500,10 +500,10 @@ IselTFloatCases(a: &Arena, cs: mut IselTCases): layout.CompileError!void {
         locs[int(s)] = helios_ir.Location.InXmm(if vex { 0 } else { 2 })
         set := if vex { cpu.FeatureSet.V3 } else { cpu.FeatureSet.Baseline }
         out := try IselTSel(a, &g, locs[..], IselTNoSlots, set)
-        try IselTCheck(IselTOpsAre(&out.func, [MopX64.Subsd, MopX64.Return][..]))
+        try IselTCheck(IselTOpsAre(&out.func, &[MopX64.Subsd, MopX64.Return]))
         try IselTEncodeAll(a, &out.func, set, mut cs.code)
     }
-    try cs.Want(["vsubsd\txmm0, xmm1, xmm2", "movaps\txmm15, xmm1", "subsd\txmm15, xmm2", "movaps\txmm2, xmm15"][..])
+    try cs.Want(&["vsubsd\txmm0, xmm1, xmm2", "movaps\txmm15, xmm1", "subsd\txmm15, xmm2", "movaps\txmm2, xmm15"])
 }
 
 // A constant the allocation keeps in a slot: its bits stored there through r11.
@@ -515,9 +515,9 @@ IselTConstSlotCase(a: &Arena, cs: mut IselTCases): layout.CompileError!void {
     var locs := try IselTLocs(a, &g)
     locs[int(k)] = helios_ir.Location.InSlot(-4)
     out := try IselTSel(a, &g, locs[..], IselTNoSlots, cpu.FeatureSet.Baseline)
-    try IselTCheck(IselTOpsAre(&out.func, [MopX64.Mov64I, MopX64.Mov64, MopX64.Return][..]))
+    try IselTCheck(IselTOpsAre(&out.func, &[MopX64.Mov64I, MopX64.Mov64, MopX64.Return]))
     try IselTEncodeAll(a, &out.func, cpu.FeatureSet.Baseline, mut cs.code)
-    try cs.Want(["mov\tr11d, 0x7", "mov\tqword ptr [rbp - 0x20], r11"][..])
+    try cs.Want(&["mov\tr11d, 0x7", "mov\tqword ptr [rbp - 0x20], r11"])
 }
 
 // A spilled cage index reloaded by a 32-bit move (its spill wrote 4 bytes); a select with a constant arm.
@@ -525,30 +525,30 @@ IselTSpillCases(a: &Arena, cs: mut IselTCases): layout.CompileError!void {
     var g := helios_ir.Graph.New(a)
     b0 := try g.AddBlock()
     obj := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Index32, helios_ir.ParamArg0, helios_ir.NoInputs)
-    ld := try g.AddImm(b0, helios_ir.Op.LoadField, helios_ir.Rep.Int32, 16, [obj][..])
+    ld := try g.AddImm(b0, helios_ir.Op.LoadField, helios_ir.Rep.Int32, 16, &[obj])
     _ = try g.SetReturn(b0, ld)
     var locs := try IselTLocs(a, &g)
     locs[int(obj)] = helios_ir.Location.InSlot(-4)
     locs[int(ld)] = IselTR(helios_ir.Gpr.Rax)
     out := try IselTSel(a, &g, locs[..], IselTNoSlots, cpu.FeatureSet.Baseline)
-    try IselTCheck(IselTOpsAre(&out.func, [MopX64.Mov32, MopX64.LoadCage32, MopX64.Return][..]))
+    try IselTCheck(IselTOpsAre(&out.func, &[MopX64.Mov32, MopX64.LoadCage32, MopX64.Return]))
     try IselTEncodeAll(a, &out.func, cpu.FeatureSet.Baseline, mut cs.code)
-    try cs.Want(["mov\tr11d, dword ptr [rbp - 0x20]", "mov\teax, dword ptr [r14 + 8*r11 + 0x10]"][..])
+    try cs.Want(&["mov\tr11d, dword ptr [rbp - 0x20]", "mov\teax, dword ptr [r14 + 8*r11 + 0x10]"])
     var h := helios_ir.Graph.New(a)
     c0 := try h.AddBlock()
     c := try h.AddImm(c0, helios_ir.Op.Param, helios_ir.Rep.Bit, helios_ir.ParamArg0, helios_ir.NoInputs)
     x := try h.AddImm(c0, helios_ir.Op.Param, helios_ir.Rep.Int32, helios_ir.ParamArg0 + 1, helios_ir.NoInputs)
     k := try h.AddImm(c0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 5, helios_ir.NoInputs)
-    sel := try h.Add(c0, helios_ir.Op.Select, helios_ir.Rep.Int32, [c, x, k][..])
+    sel := try h.Add(c0, helios_ir.Op.Select, helios_ir.Rep.Int32, &[c, x, k])
     _ = try h.SetReturn(c0, sel)
     var hl := try IselTLocs(a, &h)
     hl[int(c)] = IselTR(helios_ir.Gpr.Rcx)
     hl[int(x)] = IselTR(helios_ir.Gpr.Rdx)
     hl[int(sel)] = IselTR(helios_ir.Gpr.Rax)
     o2 := try IselTSel(a, &h, hl[..], IselTNoSlots, cpu.FeatureSet.Baseline)
-    try IselTCheck(IselTOpsAre(&o2.func, [MopX64.Mov32I, MopX64.Test32, MopX64.Cmov32, MopX64.Return][..]))
+    try IselTCheck(IselTOpsAre(&o2.func, &[MopX64.Mov32I, MopX64.Test32, MopX64.Cmov32, MopX64.Return]))
     try IselTEncodeAll(a, &o2.func, cpu.FeatureSet.Baseline, mut cs.code)
-    try cs.Want(["mov\tr11d, 0x5", "test\tecx, ecx", "mov\teax, r11d", "cmovne\teax, edx"][..])
+    try cs.Want(&["mov\tr11d, 0x5", "test\tecx, ecx", "mov\teax, r11d", "cmovne\teax, edx"])
 }
 
 test "isel 5.13: every selection pattern disassembles to the intended instructions (llvm-objdump)" (sys: &System) {
@@ -576,9 +576,9 @@ IselTSafepointGraph(a: &Arena, g: mut helios_ir.Graph): layout.CompileError!mut 
     p := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
     q := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Int32, helios_ir.ParamArg0 + 1, helios_ir.NoInputs)
     k := try g.AddImm(b0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 3, helios_ir.NoInputs)
-    lt := try g.Add(b0, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, [q, k][..])
-    gd := try g.Add(b0, helios_ir.Op.Guard, helios_ir.Rep.None, [lt][..])
-    fs := try g.InternFrameState(0, 4, helios_ir.NoFrameState, helios_ir.NoReg, [p, p, p, p, p][..])
+    lt := try g.Add(b0, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, &[q, k])
+    gd := try g.Add(b0, helios_ir.Op.Guard, helios_ir.Rep.None, &[lt])
+    fs := try g.InternFrameState(0, 4, helios_ir.NoFrameState, helios_ir.NoReg, &[p, p, p, p, p])
     try g.SetFrameState(gd, fs)
     o := try g.AddImm(b0, helios_ir.Op.AllocObject, helios_ir.Rep.Index32, 7, helios_ir.NoInputs)
     _ = try g.SetReturn(b0, p)
@@ -596,12 +596,12 @@ test "isel R6: the re-pointed allocation keeps every map and exit: J26 and J29 a
     locs := try IselTSafepointGraph(a, mut g)
     map := [helios_ir.MachMapSlot(slot: -4, index: false)]
     var order := [helios_ir.BlockId(0)]
-    lf := try helios_ir.MachLift(&g, order[..], helios_ir.Abi.Win64, a)
-    la := try IselTAlloc(a, &g, &lf, locs[..], map[..])
+    lf := try helios_ir.MachLift(&g, &order, helios_ir.Abi.Win64, a)
+    la := try IselTAlloc(a, &g, &lf, locs[..], &map)
     Assert((try verify_rel.AllocFirstFinding(&lf, &la, a)).IsNone())
     out := try IselRun(&g, &lf, &la, cpu.FeatureSet.Baseline, a)
     f := &out.func
-    Assert(IselTOpsAre(f, [MopX64.Cmp32I, MopX64.ExitIf, MopX64.AllocInline, MopX64.Return][..]))
+    Assert(IselTOpsAre(f, &[MopX64.Cmp32I, MopX64.ExitIf, MopX64.AllocInline, MopX64.Return]))
     // The guard's exit is at its ExitIf, on the compare's condition inverted, with the frame state's value last.
     x := IselTFind(f, MopX64.ExitIf)
     Assert(f.InstAt(x).imm == u64(u8(masm_x64.Cond.Ge)) && (f.InstAt(x).flags & helios_ir.InstExit) != 0)
@@ -631,20 +631,20 @@ test "isel R6: TypeOf selects cleanly and Float16 TypedArray fails cleanly, neve
     var g := helios_ir.Graph.New(a)
     b0 := try g.AddBlock()
     p := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
-    t := try g.Add(b0, helios_ir.Op.TypeOf, helios_ir.Rep.Tagged, [p][..])
+    t := try g.Add(b0, helios_ir.Op.TypeOf, helios_ir.Rep.Tagged, &[p])
     _ = try g.SetReturn(b0, t)
     var locs := try IselTLocs(a, &g)
     locs[int(p)] = IselTR(helios_ir.Gpr.Rcx)
     locs[int(t)] = IselTR(helios_ir.Gpr.Rax)
     out := try IselTSel(a, &g, locs[..], IselTNoSlots, cpu.FeatureSet.Baseline)
-    Assert(IselTOpsAre(&out.func, [MopX64.TagMacro, MopX64.Return][..]))
+    Assert(IselTOpsAre(&out.func, &[MopX64.TagMacro, MopX64.Return]))
 
     // Unsupported Float16 (kind 19) still refuses cleanly without panicking.
     var g16 := helios_ir.Graph.New(a)
     c0 := try g16.AddBlock()
     base := try g16.AddImm(c0, helios_ir.Op.Param, helios_ir.Rep.Word64, helios_ir.ParamArg0, helios_ir.NoInputs)
     idx := try g16.AddImm(c0, helios_ir.Op.Param, helios_ir.Rep.Word64, helios_ir.ParamArg0 + 1, helios_ir.NoInputs)
-    ld := try g16.AddImm(c0, helios_ir.Op.LoadTypedArray, helios_ir.Rep.Float64, 19, [base, idx][..])
+    ld := try g16.AddImm(c0, helios_ir.Op.LoadTypedArray, helios_ir.Rep.Float64, 19, &[base, idx])
     _ = try g16.SetReturn(c0, ld)
     var locs16 := try IselTLocs(a, &g16)
     locs16[int(base)] = IselTR(helios_ir.Gpr.Rcx)
@@ -661,9 +661,9 @@ test "isel R6: a dying input's range ends when a checked add overwrites it, befo
     b0 := try g.AddBlock()
     p := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Int32, helios_ir.ParamArg0, helios_ir.NoInputs)
     k := try g.AddImm(b0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 1, helios_ir.NoInputs)
-    add := try g.Add(b0, helios_ir.Op.Int32AddChecked, helios_ir.Rep.Int32, [p, k][..])
+    add := try g.Add(b0, helios_ir.Op.Int32AddChecked, helios_ir.Rep.Int32, &[p, k])
     _ = try g.SetReturn(b0, add)
-    lf := try helios_ir.MachLift(&g, [b0][..], helios_ir.Abi.Win64, a)
+    lf := try helios_ir.MachLift(&g, &[b0], helios_ir.Abi.Win64, a)
     var b := try helios_ir.MachAllocBuild.New(a, &lf)
     rax := IselTR(helios_ir.Gpr.Rax)
     for i in 0..lf.InstCount() {
@@ -692,12 +692,12 @@ test "isel R6: checked add keeps the old early frame-state register until after 
     b := try g.AddBlock()
     p := try g.AddImm(b, helios_ir.Op.Param, helios_ir.Rep.Int32, helios_ir.ParamArg0, helios_ir.NoInputs)
     k := try g.AddImm(b, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 1, helios_ir.NoInputs)
-    add := try g.Add(b, helios_ir.Op.Int32AddChecked, helios_ir.Rep.Int32, [p, k][..])
-    fs := try g.InternFrameState(0, 4, helios_ir.NoFrameState, helios_ir.NoReg, [p, p, p, p, p][..])
+    add := try g.Add(b, helios_ir.Op.Int32AddChecked, helios_ir.Rep.Int32, &[p, k])
+    fs := try g.InternFrameState(0, 4, helios_ir.NoFrameState, helios_ir.NoReg, &[p, p, p, p, p])
     try g.SetFrameState(add, fs)
     _ = try g.SetReturn(b, add)
     rax := IselTR(helios_ir.Gpr.Rax)
-    lf := try helios_ir.MachLift(&g, [b][..], helios_ir.Abi.Win64, a)
+    lf := try helios_ir.MachLift(&g, &[b], helios_ir.Abi.Win64, a)
     var alloc := try helios_ir.MachAllocBuild.New(a, &lf)
     for ii in 0..lf.InstCount() {
         i := Trunc[u32](ii)
@@ -707,11 +707,11 @@ test "isel R6: checked add keeps the old early frame-state register until after 
         }
     }
     recipe := helios_ir.Recipe.FromLocation(rax, helios_ir.Rep.Int32, helios_ir.TagKind.Object) else { fail layout.CompileError.Internal() }
-    try alloc.AddExit(2, fs, 1, [recipe, recipe, recipe, recipe, recipe][..])
+    try alloc.AddExit(2, fs, 1, &[recipe, recipe, recipe, recipe, recipe])
     la := try alloc.Finish(a)
     out := try IselRun(&g, &lf, &la, cpu.FeatureSet.Baseline, a)
     f := &out.func
-    Assert(IselTOpsAre(f, [MopX64.Add32I, MopX64.ExitIf, MopX64.Mov32, MopX64.Return][..]))
+    Assert(IselTOpsAre(f, &[MopX64.Add32I, MopX64.ExitIf, MopX64.Mov32, MopX64.Return]))
     i := IselTFind(f, MopX64.Add32I)
     x := IselTFind(f, MopX64.ExitIf)
     scratch := IselTR(helios_ir.Gpr.R11)
@@ -734,13 +734,13 @@ test "isel R10: a shim macro keeps cx-shifted arguments, safepoints and caller-s
     b := try g.AddBlock()
     p := try g.AddImm(b, helios_ir.Op.Param, helios_ir.Rep.Int32, helios_ir.ParamArg0, helios_ir.NoInputs)
     q := try g.AddImm(b, helios_ir.Op.Param, helios_ir.Rep.Int32, helios_ir.ParamArg0 + 1, helios_ir.NoInputs)
-    c := try g.AddImm(b, helios_ir.Op.CallRuntime, helios_ir.Rep.Tagged, 9, [q][..])
+    c := try g.AddImm(b, helios_ir.Op.CallRuntime, helios_ir.Rep.Tagged, 9, &[q])
     try g.SetFlags(c, helios_ir.CallMayCollect)
     _ = try g.SetReturn(b, p)
     rax := IselTR(helios_ir.Gpr.Rax)
     saved_win := IselTR(helios_ir.Gpr.Rdi)
     for abi in [helios_ir.Abi.Win64, helios_ir.Abi.SysV] {
-        lf := try helios_ir.MachLift(&g, [b][..], abi, a)
+        lf := try helios_ir.MachLift(&g, &[b], abi, a)
         arg := IselTR(if abi == helios_ir.Abi.Win64 { helios_ir.Gpr.Rdx } else { helios_ir.Gpr.Rsi })
         Assert(lf.Operands(2)[0].constraint == helios_ir.Constraint.Fixed && lf.Operands(2)[0].loc.Same(arg))
         // p lives through the call, then moves to the return location. RDI survives on Win64 only.
@@ -783,10 +783,10 @@ test "isel R6: moves, edge moves and split ranges are re-pointed at the selected
     p0 := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Word64, helios_ir.ParamArg0, helios_ir.NoInputs)
     p1 := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Word64, helios_ir.ParamArg0 + 1, helios_ir.NoInputs)
     k := try g.AddImm(b0, helios_ir.Op.ConstWord64, helios_ir.Rep.Word64, 9, helios_ir.NoInputs)
-    cl := try g.Add(b0, helios_ir.Op.IndexClamp, helios_ir.Rep.Word64, [p0, p1][..])
+    cl := try g.Add(b0, helios_ir.Op.IndexClamp, helios_ir.Rep.Word64, &[p0, p1])
     _ = try g.SetJump(b0, b1)
     _ = try g.SetReturn(b1, cl)
-    lf := try helios_ir.MachLift(&g, [b0, b1][..], helios_ir.Abi.Win64, a)
+    lf := try helios_ir.MachLift(&g, &[b0, b1], helios_ir.Abi.Win64, a)
     // Lifted: 0 p0, 1 p1, 2 k, 3 clamp, 4 jump, 5 return.
     var b := try helios_ir.MachAllocBuild.New(a, &lf)
     rcx := IselTR(helios_ir.Gpr.Rcx)
@@ -823,7 +823,7 @@ test "isel R6: moves, edge moves and split ranges are re-pointed at the selected
     out := try IselRun(&g, &lf, &la, cpu.FeatureSet.Baseline, a)
     f := &out.func
     // Selected: 0 Nop p0, 1 Nop p1, 2 Mov32I, 3 Cmp64, 4 Cmov64, 5 Jmp, 6 Return.
-    Assert(IselTOpsAre(f, [MopX64.Mov32I, MopX64.Cmp64, MopX64.Cmov64, MopX64.Jmp, MopX64.Return][..]))
+    Assert(IselTOpsAre(f, &[MopX64.Mov32I, MopX64.Cmp64, MopX64.Cmov64, MopX64.Jmp, MopX64.Return]))
     Assert(f.InstAt(2).op == u16(MopX64.Mov32I) && f.InstAt(4).op == u16(MopX64.Cmov64))
     // The constant's two points and the clamp's before point land before the clamp's first instruction, in order.
     before := out.alloc.MovesAt(helios_ir.PointBefore(2))
@@ -843,7 +843,7 @@ test "isel rejects a finished lifted instruction missing a graph operand" (sys: 
     var g := helios_ir.Graph.New(a)
     b := try g.AddBlock()
     p := try g.AddImm(b, helios_ir.Op.Param, helios_ir.Rep.Int32, helios_ir.ParamArg0, helios_ir.NoInputs)
-    add := try g.Add(b, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, [p, p][..])
+    add := try g.Add(b, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, &[p, p])
     ret := try g.SetReturn(b, add)
     var f := helios_ir.MachFunc.New(a, helios_ir.Abi.Win64)
     for n in [p, add, ret] {

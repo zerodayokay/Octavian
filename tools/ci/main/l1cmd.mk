@@ -100,7 +100,7 @@ RunL1Command(sys: &System, cmd: str, args: []str): OutOfMemory!bool {
         bins = try a.Fmt("{s}/bins", (s: scratch))
         fs.MakeDirAll(sys.io, bins) else { return false }
         bld := [abs_mk, "build", try a.Fmt("{r}/...", (r: abs_root))]
-        if !(try RunStepInDir(sys, "mk build ./... (dev, T2's bins)", bins, bld[..])) {
+        if !(try RunStepInDir(sys, "mk build ./... (dev, T2's bins)", bins, &bld)) {
             return false
         }
     } else {

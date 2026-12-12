@@ -67,7 +67,7 @@ export PrototypeFrom(env: mut runtime.Env, constructor: word.Value): ?word.Value
 /// object (OrdinaryCreateFromConstructor with the [[XData]] slot, as the Number, Boolean and String constructors make
 /// one), or a sentinel. Their natives call it with values, so it roots them in the frame on top (TopTemps).
 export WrapperFromConstructor(env: mut runtime.Env, new_target: word.Value, prim: word.Value): word.Value {
-    t := runtime.ReserveTopWith(env, [prim, new_target][..]) else {
+    t := runtime.ReserveTopWith(env, &[prim, new_target]) else {
         return word.Exc
     }
     defer runtime.Release(env, t)
@@ -341,7 +341,7 @@ SetIntegrityLevelProxy(env: mut runtime.Env, obj: u32, l: Level): word.Value {
     obj_w := word.EncodeObject(obj) else {
         return runtime.InternalIn(env)
     }
-    t := runtime.ReserveTopWith(env, [obj_w, word.Undefined][..]) else {
+    t := runtime.ReserveTopWith(env, &[obj_w, word.Undefined]) else {
         return word.Exc
     }
     defer runtime.Release(env, t)
@@ -449,7 +449,7 @@ TestIntegrityLevelProxy(env: mut runtime.Env, obj: u32, l: Level): word.Value {
     obj_w := word.EncodeObject(obj) else {
         return runtime.InternalIn(env)
     }
-    t := runtime.ReserveTopWith(env, [obj_w, word.Undefined][..]) else {
+    t := runtime.ReserveTopWith(env, &[obj_w, word.Undefined]) else {
         return word.Exc
     }
     defer runtime.Release(env, t)

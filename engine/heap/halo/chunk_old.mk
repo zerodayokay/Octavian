@@ -110,32 +110,63 @@ export WriteFillerCell(
     return true
 }
 
-/// Manages 4 MiB chunks `[cage.FirstHeapChunk() .. TotalUsableChunks)` and dispenses 32 KiB Immix blocks and contiguous
-/// whole chunks for large objects.
+/// Manages 4 MiB chunks `[cage.FirstHeapChunk() .. cage.TotalChunks())` and dispenses 32 KiB Immix blocks and contiguous
+/// whole chunks for large objects (02-heap.md IM1, IM2, AL4, AL6; hard private memory_limit).
 export linear view struct ChunkPool {
     free_blocks: List[u32]
     next_chunk: u32
     max_chunks: u32
     next_block_in_chunk: u32
     c_chunks_opened: u32
+    /// Hard post-bootstrap private Halo byte budget (`0` = unlimited).
+    mem_limit_bytes: u64
+    /// Private committed bytes (`nursery + old + large`) recorded when `SetMemoryLimit` armed the budget.
+    baseline_bytes: u64
+    /// Currently held private Immix block bytes (`BlockStateNursery` + `BlockStateOldPrivate`).
+    active_block_bytes: u64
+    /// Most recently synced live private large-object committed page bytes.
+    active_large_bytes: u64
+    /// Coupled external reservations (Data-Cage SAB / WebAssembly.Memory) sharing `mem_limit_bytes` (`[B-6]`).
+    external_reserved_bytes: u64
+    /// Reentrant GC reserve depth: copying/evacuating GC may acquire to-space blocks before freeing from-space.
+    in_gc_reserve: u32
+    /// True while a caller can synchronously run a full GC and retry once on budget exceed.
+    sync_retry_armed: bool
+    /// True once private usage crossed the soft threshold and needs a full collection at the next safepoint.
+    gc_retry_requested: bool
+    /// True once a full collection completed with private usage still at or above the soft threshold.
+    gc_attempted_over_soft: bool
+    /// True once hard `mem_limit_bytes` refused a private allocation (clean OOM termination).
+    oom_triggered: bool
 }
 
 /// Creates a ChunkPool starting at `c.FirstHeapChunk()` (after the 4 MiB null region and cluster image region).
 export ChunkPool.New(a: &Arena, c: &cage.Cage): ChunkPool from a {
-    return ChunkPool.NewRange(a, c, c.FirstHeapChunk(), cage.TotalUsableChunks)
+    return ChunkPool.NewRange(a, c, c.FirstHeapChunk(), c.TotalChunks())
 }
 
 /// Creates a bounded ChunkPool covering `[start_chunk, max_chunks)` inside `c`'s heap chunk range (`C8`).
 export ChunkPool.NewRange(a: &Arena, c: &cage.Cage, start_chunk: u32, max_chunks: u32): ChunkPool from a {
     first := c.FirstHeapChunk()
-    s := if start_chunk < first { first } else if start_chunk > cage.TotalUsableChunks { cage.TotalUsableChunks } else { start_chunk }
-    e := if max_chunks < s { s } else if max_chunks > cage.TotalUsableChunks { cage.TotalUsableChunks } else { max_chunks }
+    total := c.TotalChunks()
+    s := if start_chunk < first { first } else if start_chunk > total { total } else { start_chunk }
+    e := if max_chunks < s { s } else if max_chunks > total { total } else { max_chunks }
     return ChunkPool(
         free_blocks: List[u32].New(a),
         next_chunk: s,
         max_chunks: e,
         next_block_in_chunk: 0,
         c_chunks_opened: 0,
+        mem_limit_bytes: 0,
+        baseline_bytes: 0,
+        active_block_bytes: 0,
+        active_large_bytes: 0,
+        external_reserved_bytes: 0,
+        in_gc_reserve: 0,
+        sync_retry_armed: false,
+        gc_retry_requested: false,
+        gc_attempted_over_soft: false,
+        oom_triggered: false,
     )
 }
 
@@ -177,6 +208,10 @@ ChunkPool.AcquireBlockWithOpenHook(
     open_pub: ?&PublicBlockPool,
     hook: ?Hv4FailHook,
 ): vm.Error!u32 {
+    is_private := IsPrivateBlockState(new_state)
+    if is_private && !self.CheckPrivateBudget(cage.BlockSize) {
+        fail OutOfMemory
+    }
     var block_idx: u32 = 0
     if self.free_blocks.Items().Len() > 0 {
         if popped := self.free_blocks.Pop() {
@@ -222,6 +257,9 @@ ChunkPool.AcquireBlockWithOpenHook(
         c.DecommitObjectRange(tbl, block_off, cage.BlockSize) else {}
         fail vm.RangeError
     }
+    if is_private {
+        self.active_block_bytes = self.active_block_bytes +% cage.BlockSize
+    }
     return block_idx
 }
 
@@ -235,10 +273,18 @@ export ChunkPool.ReleaseBlock(
     decommit: bool,
     hook: ?Hv4FailHook,
 ): bool {
+    prev_state := bt.GetDesc(block_idx).state
     _ = bt.ClearAllStartBits(block_idx)
     _ = bt.ClearMarkBitmap(block_idx)
     if AssertHv4BlockTransition(mut *bt, block_idx, trusted.BlockStateFree, 0, 0, hook) != Hv4HaloStatus.Ok {
         return false
+    }
+    if IsPrivateBlockState(prev_state) {
+        if self.active_block_bytes >= cage.BlockSize {
+            self.active_block_bytes = self.active_block_bytes -% cage.BlockSize
+        } else {
+            self.active_block_bytes = 0
+        }
     }
     if decommit {
         block_off := u64(block_idx) *% cage.BlockSize
@@ -290,7 +336,23 @@ export ChunkPool.AcquireWholeChunks(
 
 /// Releases arena-backed metadata owned by this ChunkPool.
 export ChunkPool.Close(self) {
-    ChunkPool(free_blocks, next_chunk, max_chunks, next_block_in_chunk, c_chunks_opened) := self
+    ChunkPool(
+        free_blocks,
+        next_chunk,
+        max_chunks,
+        next_block_in_chunk,
+        c_chunks_opened,
+        mem_limit_bytes: _,
+        baseline_bytes: _,
+        active_block_bytes: _,
+        active_large_bytes: _,
+        external_reserved_bytes: _,
+        in_gc_reserve: _,
+        sync_retry_armed: _,
+        gc_retry_requested: _,
+        gc_attempted_over_soft: _,
+        oom_triggered: _,
+    ) := self
     _ = next_chunk
     _ = max_chunks
     _ = next_block_in_chunk

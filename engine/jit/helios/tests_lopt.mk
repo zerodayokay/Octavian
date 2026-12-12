@@ -128,8 +128,8 @@ LoptSameAt(a: &Arena, g1: &helios_ir.Graph, g2: &helios_ir.Graph, x: u64, y: u64
     inputs := HtInputs(x, y)
     var m1 := try Model.New(a, 13, 6000)
     var m2 := try Model.New(a, 13, 6000)
-    o1 := try Run(a, g1, inputs[..], mut m1)
-    o2 := try Run(a, g2, inputs[..], mut m2)
+    o1 := try Run(a, g1, &inputs, mut m1)
+    o2 := try Run(a, g2, &inputs, mut m2)
     return o1.kind != OutcomeKind.Malformed && o1.kind != OutcomeKind.Unsupported && RngSame(&o1, &o2) && m1.SameState(&m2)
 }
 
@@ -137,7 +137,7 @@ LoptSameAt(a: &Arena, g1: &helios_ir.Graph, g2: &helios_ir.Graph, x: u64, y: u64
 LoptRunN(a: &Arena, g: &helios_ir.Graph, n: i32): layout.CompileError!Outcome from a {
     inputs := HtInputs(HtObj(9), HtW(n))
     var m := try Model.New(a, 13, 6000)
-    return try Run(a, g, inputs[..], mut m)
+    return try Run(a, g, &inputs, mut m)
 }
 
 // Parses `text` with each placeholder of `olds` replaced by the matching `news` entry.
@@ -174,7 +174,7 @@ test "L7-11 induction variables: the basic variable, its exit test and 6.9's tri
         start: i64 = if k == 0 { 0 } else { 2 }
         step: i64 = if k == 0 { 3 } else { 1 }
         cmp := if k == 0 { helios_ir.CmpCode.Lt } else { helios_ir.CmpCode.Le }
-        g := try LoptParse(a, LoptCountText, olds[..], news[..])
+        g := try LoptParse(a, LoptCountText, &olds, &news)
         f := try LoptFacts.Build(a, &g)
         Assert(f.ivs.Count() == 2)
         iv := f.ivs.At(f.ivs.BasicOf(&g, g.FirstPhi(1)))
@@ -195,8 +195,8 @@ test "L7-11 overflow-check removal: the checked increment under i < n goes, in b
     o1 := "v10 = Int32AddChecked:I32 v7, v5 !NoOverflow @fs0"
     split := "v10 = Int32Add:I32 v7, v5\n      v30 = Int32AddFits:B v7, v5\n      v31 = Guard:- v30 !NoOverflow @fs0"
     for add in [o1, split] {
-        before := try LoptParse(a, LoptOverflowText, olds[..], ["Int32Lt", add][..])
-        var g := try LoptParse(a, LoptOverflowText, olds[..], ["Int32Lt", add][..])
+        before := try LoptParse(a, LoptOverflowText, &olds, &["Int32Lt", add])
+        var g := try LoptParse(a, LoptOverflowText, &olds, &["Int32Lt", add])
         Assert((try LoptRunOverflow(a, mut g, DefaultStepBudget)) == 1)
         Assert(RngCount(&g, helios_ir.Op.Int32AddChecked) == 0 && RngCount(&g, helios_ir.Op.Guard) == 0)
         Assert(RngCount(&g, helios_ir.Op.Int32Add) == 1 && (try LoopTestSsa(&g, a)))
@@ -223,13 +223,13 @@ test "L7-11 overflow-check removal keeps what the trip bound does not prove: i <
         ["Int32Lt", "v10 = Int32Add:I32 v7, v5\n      v30 = Int32AddFits:B v1, v5\n      v31 = Guard:- v30 !NoOverflow @fs0"],
     ]
     for k in cases {
-        before := try LoptParse(a, LoptOverflowText, olds[..], k[..])
-        var g := try LoptParse(a, LoptOverflowText, olds[..], k[..])
+        before := try LoptParse(a, LoptOverflowText, &olds, &k)
+        var g := try LoptParse(a, LoptOverflowText, &olds, &k)
         Assert((try LoptRunOverflow(a, mut g, DefaultStepBudget)) == 0)
         Assert(try LoptSameOn(a, &before, &g, HtObj(9)))
     }
     // The second case really overflows: at n = 2 its check exits on the second iteration (i = 1).
-    g := try LoptParse(a, LoptOverflowText, olds[..], cases[1][..])
+    g := try LoptParse(a, LoptOverflowText, &olds, &cases[1])
     o := try LoptRunN(a, &g, 2)
     Assert(o.kind == OutcomeKind.Exited && o.check == helios_ir.CheckKind.NoOverflow && o.frames[0].values[4] == HtW(1))
 }
@@ -240,8 +240,8 @@ test "L7-11 strength reduction: 4 * i + 1 used as an index becomes its own phi; 
     a := &arena
     olds := ["INDEX"]
     wrap := "v13 = Int32Mul:I32 v7, v6\n      v14 = Int32Add:I32 v13, v5"
-    before := try LoptParse(a, LoptStrengthText, olds[..], [wrap][..])
-    var g := try LoptParse(a, LoptStrengthText, olds[..], [wrap][..])
+    before := try LoptParse(a, LoptStrengthText, &olds, &[wrap])
+    var g := try LoptParse(a, LoptStrengthText, &olds, &[wrap])
     Assert((try LoptRunStrength(a, mut g, DefaultStepBudget)) == 1)
     load := RngFind(&g, helios_ir.Op.LoadElement, 0)
     idx := g.Input(load, 1)
@@ -253,11 +253,11 @@ test "L7-11 strength reduction: 4 * i + 1 used as an index becomes its own phi; 
     Assert(try LoptSameOn(a, &before, &g, HtObj(9)))
     // A chain through a checked multiply is overflow removal's, not this pass's.
     checked := "v13 = Int32MulChecked:I32 v7, v6 !NoOverflow @fs0\n      v14 = Int32Add:I32 v13, v5"
-    var c := try LoptParse(a, LoptStrengthText, olds[..], [checked][..])
+    var c := try LoptParse(a, LoptStrengthText, &olds, &[checked])
     Assert((try LoptRunStrength(a, mut c, DefaultStepBudget)) == 0)
     // A derived value not used as an index stays (here 4 * i feeds only the sum).
     plain := "v13 = Int32Mul:I32 v7, v6\n      v14 = Copy:I32 v7\n      v40 = Int32Add:I32 v20, v13"
-    var p := try LoptParse(a, LoptStrengthText, olds[..], [plain][..])
+    var p := try LoptParse(a, LoptStrengthText, &olds, &[plain])
     Assert((try LoptRunStrength(a, mut p, DefaultStepBudget)) == 0)
 }
 
@@ -266,13 +266,13 @@ test "L7-11 overflow removal and strength reduction stepped with budget 1 equal 
     defer arena.Free()
     a := &arena
     ov := ["Int32Lt", "v10 = Int32AddChecked:I32 v7, v5 !NoOverflow @fs0"]
-    var g1 := try LoptParse(a, LoptOverflowText, ["CMP", "ADD"][..], ov[..])
-    var g2 := try LoptParse(a, LoptOverflowText, ["CMP", "ADD"][..], ov[..])
+    var g1 := try LoptParse(a, LoptOverflowText, &["CMP", "ADD"], &ov)
+    var g2 := try LoptParse(a, LoptOverflowText, &["CMP", "ADD"], &ov)
     Assert((try LoptRunOverflow(a, mut g1, 1)) == (try LoptRunOverflow(a, mut g2, DefaultStepBudget)))
     Assert((try PrintGraph(a, &g1)) == (try PrintGraph(a, &g2)))
     wrap := ["v13 = Int32Mul:I32 v7, v6\n      v14 = Int32Add:I32 v13, v5"]
-    var s1 := try LoptParse(a, LoptStrengthText, ["INDEX"][..], wrap[..])
-    var s2 := try LoptParse(a, LoptStrengthText, ["INDEX"][..], wrap[..])
+    var s1 := try LoptParse(a, LoptStrengthText, &["INDEX"], &wrap)
+    var s2 := try LoptParse(a, LoptStrengthText, &["INDEX"], &wrap)
     Assert((try LoptRunStrength(a, mut s1, 1)) == (try LoptRunStrength(a, mut s2, DefaultStepBudget)))
     Assert((try PrintGraph(a, &s1)) == (try PrintGraph(a, &s2)))
 }
@@ -352,11 +352,11 @@ test "L7-11 malformed graphs fail or refuse cleanly without panicking (G1)" (sys
     bnd := try g2.AddImm(pre, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 10, helios_ir.NoInputs)
     _ = try g2.SetJump(pre, hdr)
     phi := try g2.AddPhi(hdr, helios_ir.Rep.Int32)
-    cmp := try g2.Add(hdr, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, [phi, bnd][..])
+    cmp := try g2.Add(hdr, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, &[phi, bnd])
     _ = try g2.SetBranch(hdr, cmp, latch, exit)
-    idx := try g2.Add(latch, helios_ir.Op.Int32Mul, helios_ir.Rep.Int32, [phi, one][..])
-    _ = try g2.Add(latch, helios_ir.Op.CageMask, helios_ir.Rep.Int32, [idx][..])
-    inc := try g2.Add(latch, helios_ir.Op.Int32AddChecked, helios_ir.Rep.Int32, [phi, one][..])
+    idx := try g2.Add(latch, helios_ir.Op.Int32Mul, helios_ir.Rep.Int32, &[phi, one])
+    _ = try g2.Add(latch, helios_ir.Op.CageMask, helios_ir.Rep.Int32, &[idx])
+    inc := try g2.Add(latch, helios_ir.Op.Int32AddChecked, helios_ir.Rep.Int32, &[phi, one])
     _ = try g2.SetJump(latch, hdr)
     _ = try g2.SetInput(phi, 0, zero)
     _ = try g2.SetInput(phi, 1, inc)

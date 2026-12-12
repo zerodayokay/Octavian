@@ -18,8 +18,8 @@ SetFunctionNameIn(env: mut Env, f: word.Value, name: word.Value, prefix: i32): w
     if !word.IsObject(f) {
         return InternalIn(env)
     }
-    // F and the name being built wait in temporaries across each String's allocation.
-    t := ReserveTopWith(env, [f, name][..]) else {
+    // F and the name being built wait in temporaries across each String's allocation).
+    t := ReserveTopWith(env, &[f, name]) else {
         return word.Exc
     }
     defer Release(env, t)

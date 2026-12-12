@@ -118,7 +118,7 @@ TEnvOnHeap(input: []u8, a: &Arena, s: mut objstr.StrHeap, henv: &objstr.HeapEnv,
         fail vm.Unsupported
     }
     fns := TemporalTestNatives
-    natives := try runtime.RegisterNatives(mut ct, fns[..])
+    natives := try runtime.RegisterNatives(mut ct, &fns)
     var out := List[u8].New(a)
     var trem := halo.TrustedRemembered.New(a)
     defer trem.Close()
@@ -177,7 +177,7 @@ MakeTProto(env: mut runtime.Env, proto_id: ?realm.IntrinsicId): word.Value {
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else {
         return word.Undefined
     }
     return word.EncodeObjectUnchecked(o.idx)
@@ -249,7 +249,7 @@ NewPlainObj(env: mut runtime.Env): word.Value {
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else {
         return word.Undefined
     }
     return word.EncodeObjectUnchecked(o.idx)
@@ -274,33 +274,33 @@ test "temporal: runtime Temporal.Instant lifecycle, errors, rounding, TZif forma
         defer runtime.Release(env, t)
 
         // 1. Constructor without `new` throws TypeError; valid BigInt succeeds
-        bad_call := CallFn(env, FnInstantCtor, 1, true, word.Undefined, TNoArgs[..])
+        bad_call := CallFn(env, FnInstantCtor, 1, true, word.Undefined, &TNoArgs)
         Assert(ExpectThrows(env, bad_call, realm.IntrinsicId.TypeErrorProto))
 
         bi_epoch := string.NewString(env, "2024-03-10T07:00:00.123456789Z".AsBytes())
         t.Store(mut *env.vs, 0, bi_epoch)
         a_from: [1]word.Value = [t.Load(&*env.vs, 0)]
-        inst := CallFn(env, FnInstantFrom, 1, false, word.Undefined, a_from[..])
+        inst := CallFn(env, FnInstantFrom, 1, false, word.Undefined, &a_from)
         Assert(!word.IsSentinel(inst) && IsTemporalInstant(env, inst))
         t.Store(mut *env.vs, 0, inst)
 
         // 2. Getters: epochNanoseconds (BigInt) and epochMilliseconds (Number)
-        ns_w := CallFn(env, FnInstantGetNs, 0, false, t.Load(&*env.vs, 0), TNoArgs[..])
+        ns_w := CallFn(env, FnInstantGetNs, 0, false, t.Load(&*env.vs, 0), &TNoArgs)
         Assert(word.IsBigInt(ns_w))
         t.Store(mut *env.vs, 1, ns_w)
         // `new Temporal.Instant(ns)` constructs identical epoch instant
         a_ctor: [1]word.Value = [t.Load(&*env.vs, 1)]
-        inst2 := CallConstruct(env, FnInstantCtor, a_ctor[..])
+        inst2 := CallConstruct(env, FnInstantCtor, &a_ctor)
         Assert(!word.IsSentinel(inst2) && IsTemporalInstant(env, inst2))
         t.Store(mut *env.vs, 2, inst2)
         a_eq: [1]word.Value = [t.Load(&*env.vs, 2)]
-        eq := CallFn(env, FnInstantEquals, 1, false, t.Load(&*env.vs, 0), a_eq[..])
+        eq := CallFn(env, FnInstantEquals, 1, false, t.Load(&*env.vs, 0), &a_eq)
         Assert(eq == word.True)
 
         // 3. Nursery GC mid-execution preserves Temporal.Instant and its BigInt [[EpochNanoseconds]]
         env.s.agent_cx.collect_due = 1
         runtime.Safepoint(env)
-        s_after_gc := CallFn(env, FnInstantToString, 0, false, t.Load(&*env.vs, 0), TNoArgs[..])
+        s_after_gc := CallFn(env, FnInstantToString, 0, false, t.Load(&*env.vs, 0), &TNoArgs)
         Assert(StrEquals(env, s_after_gc, "2024-03-10T07:00:00.123456789Z"))
 
         // 4. toString with TZif zone (`America/New_York` DST -> -04:00) and precision
@@ -310,57 +310,57 @@ test "temporal: runtime Temporal.Instant lifecycle, errors, rounding, TZif forma
         SetNamed(env, t.Load(&*env.vs, 3), "timeZone", tz_s)
         SetNamed(env, t.Load(&*env.vs, 3), "fractionalSecondDigits", word.BoxInt32(3))
         a_opts: [1]word.Value = [t.Load(&*env.vs, 3)]
-        s_ny := CallFn(env, FnInstantToString, 0, false, t.Load(&*env.vs, 0), a_opts[..])
+        s_ny := CallFn(env, FnInstantToString, 0, false, t.Load(&*env.vs, 0), &a_opts)
         Assert(StrEquals(env, s_ny, "2024-03-10T03:00:00.123-04:00"))
 
         // 5. add / subtract & day-unit rejection (RangeError)
         add_arg := string.NewString(env, "PT1H0.000000001S".AsBytes())
         t.Store(mut *env.vs, 1, add_arg)
         a_add: [1]word.Value = [t.Load(&*env.vs, 1)]
-        added := CallFn(env, FnInstantAdd, 1, false, t.Load(&*env.vs, 0), a_add[..])
+        added := CallFn(env, FnInstantAdd, 1, false, t.Load(&*env.vs, 0), &a_add)
         Assert(IsTemporalInstant(env, added))
         t.Store(mut *env.vs, 1, added)
-        s_add := CallFn(env, FnInstantToString, 0, false, t.Load(&*env.vs, 1), TNoArgs[..])
+        s_add := CallFn(env, FnInstantToString, 0, false, t.Load(&*env.vs, 1), &TNoArgs)
         Assert(StrEquals(env, s_add, "2024-03-10T08:00:00.12345679Z"))
 
         bad_day := string.NewString(env, "P1D".AsBytes())
         t.Store(mut *env.vs, 2, bad_day)
         a_bad_day: [1]word.Value = [t.Load(&*env.vs, 2)]
-        Assert(ExpectThrows(env, CallFn(env, FnInstantAdd, 1, false, t.Load(&*env.vs, 0), a_bad_day[..]), realm.IntrinsicId.RangeErrorProto))
+        Assert(ExpectThrows(env, CallFn(env, FnInstantAdd, 1, false, t.Load(&*env.vs, 0), &a_bad_day), realm.IntrinsicId.RangeErrorProto))
 
         // 6. round shorthand & compare
         unit_s := string.NewString(env, "second".AsBytes())
         t.Store(mut *env.vs, 2, unit_s)
         a_unit: [1]word.Value = [t.Load(&*env.vs, 2)]
-        rounded := CallFn(env, FnInstantRound, 1, false, t.Load(&*env.vs, 0), a_unit[..])
+        rounded := CallFn(env, FnInstantRound, 1, false, t.Load(&*env.vs, 0), &a_unit)
         t.Store(mut *env.vs, 2, rounded)
-        Assert(StrEquals(env, CallFn(env, FnInstantToJson, 0, false, t.Load(&*env.vs, 2), TNoArgs[..]), "2024-03-10T07:00:00Z"))
+        Assert(StrEquals(env, CallFn(env, FnInstantToJson, 0, false, t.Load(&*env.vs, 2), &TNoArgs), "2024-03-10T07:00:00Z"))
         a_cmp: [2]word.Value = [t.Load(&*env.vs, 0), t.Load(&*env.vs, 2)]
-        cmp := CallFn(env, FnInstantCompare, 2, false, word.Undefined, a_cmp[..])
+        cmp := CallFn(env, FnInstantCompare, 2, false, word.Undefined, &a_cmp)
         Assert(cmp == word.BoxInt32(1))
 
         // 7. valueOf always throws TypeError; fromEpochMilliseconds rejects non-integral
-        Assert(ExpectThrows(env, CallFn(env, FnInstantValueOf, 0, false, t.Load(&*env.vs, 0), TNoArgs[..]), realm.IntrinsicId.TypeErrorProto))
+        Assert(ExpectThrows(env, CallFn(env, FnInstantValueOf, 0, false, t.Load(&*env.vs, 0), &TNoArgs), realm.IntrinsicId.TypeErrorProto))
         bad_ms: [1]word.Value = [value.FromNumber(1.5)]
-        Assert(ExpectThrows(env, CallFn(env, FnInstantFromMs, 1, false, word.Undefined, bad_ms[..]), realm.IntrinsicId.RangeErrorProto))
+        Assert(ExpectThrows(env, CallFn(env, FnInstantFromMs, 1, false, word.Undefined, &bad_ms), realm.IntrinsicId.RangeErrorProto))
 
         // 8. Negative epochMilliseconds floor semantics (`-1n` -> `-1`)
         neg1 := I128ToBigIntWord(env, num.I128NegOne)
         t.Store(mut *env.vs, 2, neg1)
         a_neg1: [1]word.Value = [t.Load(&*env.vs, 2)]
-        inst_neg1 := CallFn(env, FnInstantFromNs, 1, false, word.Undefined, a_neg1[..])
+        inst_neg1 := CallFn(env, FnInstantFromNs, 1, false, word.Undefined, &a_neg1)
         t.Store(mut *env.vs, 2, inst_neg1)
-        ms_neg1 := CallFn(env, FnInstantGetMs, 0, false, t.Load(&*env.vs, 2), TNoArgs[..])
+        ms_neg1 := CallFn(env, FnInstantGetMs, 0, false, t.Load(&*env.vs, 2), &TNoArgs)
         Assert(ms_neg1 == word.BoxInt32(-1))
 
         // 9. Temporal.Now.timeZoneId() and timeZone validation
-        Assert(StrEquals(env, CallFn(env, FnNowTzId, 0, false, word.Undefined, TNoArgs[..]), "UTC"))
+        Assert(StrEquals(env, CallFn(env, FnNowTzId, 0, false, word.Undefined, &TNoArgs), "UTC"))
         bad_tz: [1]word.Value = [word.BoxInt32(42)]
-        Assert(ExpectThrows(env, CallFn(env, FnNowZdtIso, 0, false, word.Undefined, bad_tz[..]), realm.IntrinsicId.TypeErrorProto))
+        Assert(ExpectThrows(env, CallFn(env, FnNowZdtIso, 0, false, word.Undefined, &bad_tz), realm.IntrinsicId.TypeErrorProto))
         bad_tz2 := string.NewString(env, "Invalid/Zone".AsBytes())
         t.Store(mut *env.vs, 2, bad_tz2)
         a_bad_tz2: [1]word.Value = [t.Load(&*env.vs, 2)]
-        Assert(ExpectThrows(env, CallFn(env, FnNowZdtIso, 0, false, word.Undefined, a_bad_tz2[..]), realm.IntrinsicId.RangeErrorProto))
+        Assert(ExpectThrows(env, CallFn(env, FnNowZdtIso, 0, false, word.Undefined, &a_bad_tz2), realm.IntrinsicId.RangeErrorProto))
         ck.That(true)
     })
     Assert(ok)
@@ -401,12 +401,12 @@ test "O07A Temporal.Now wired to host ClockHooks (timeZoneId, instant, zonedDate
             return
         }
         defer runtime.Release(env, t)
-        Assert(StrEquals(env, CallFn(env, FnNowTzId, 0, false, word.Undefined, TNoArgs[..]), "America/New_York"))
-        inst := CallFn(env, FnNowInstant, 0, false, word.Undefined, TNoArgs[..])
+        Assert(StrEquals(env, CallFn(env, FnNowTzId, 0, false, word.Undefined, &TNoArgs), "America/New_York"))
+        inst := CallFn(env, FnNowInstant, 0, false, word.Undefined, &TNoArgs)
         Assert(!word.IsSentinel(inst) && IsTemporalInstant(env, inst))
         t.Store(mut *env.vs, 0, inst)
-        Assert(StrEquals(env, CallFn(env, FnInstantToString, 0, false, t.Load(&*env.vs, 0), TNoArgs[..]), "2024-03-10T08:00:00.123456789Z"))
-        zdt := CallFn(env, FnNowZdtIso, 0, false, word.Undefined, TNoArgs[..])
+        Assert(StrEquals(env, CallFn(env, FnInstantToString, 0, false, t.Load(&*env.vs, 0), &TNoArgs), "2024-03-10T08:00:00.123456789Z"))
+        zdt := CallFn(env, FnNowZdtIso, 0, false, word.Undefined, &TNoArgs)
         Assert(!word.IsSentinel(zdt) && word.IsObject(zdt))
         env.clock = none
         ck.That(true)

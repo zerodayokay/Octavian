@@ -44,6 +44,45 @@ export const ObjectGuardSize: u64 = 35_433_480_192
 /// Total number of 4 MiB chunks in the 32 GiB usable object cage (8192; chunk 0 is null region).
 export const TotalUsableChunks: u32 = 8192
 
+/// Usable object-cage size in bytes under ClusterPreset.Micro (2 GiB).
+export const MicroUsableCageSize: u64 = vm.MicroObjUsableBytes
+
+/// Total object-cage reservation size in bytes under ClusterPreset.Micro (4 GiB: 2 GiB usable + 2 GiB guard).
+export const MicroObjectCageTotalSize: u64 = vm.MicroObjTotalBytes
+
+/// Total number of 4 MiB chunks in the 2 GiB Micro usable object cage (512; chunk 0 is null region).
+export const MicroTotalUsableChunks: u32 = 512
+
+/// Bit shift dividing a byte offset by `ChunkSize` (4 MiB = 2^22).
+const ChunkByteShift: u64 = 22
+
+/// Returns the usable object-cage byte size for `preset` (32 GiB Compact/BrowserSite, 2 GiB Micro).
+export ObjUsableSizeForPreset(preset: vm.ClusterPreset): u64 {
+    return match preset {
+        .Compact { UsableCageSize }
+        .BrowserSite { UsableCageSize }
+        .Micro { MicroUsableCageSize }
+    }
+}
+
+/// Returns the total object-cage reservation byte size (usable + high guard) for `preset`.
+export ObjTotalSizeForPreset(preset: vm.ClusterPreset): u64 {
+    return match preset {
+        .Compact { ObjectCageTotalSize }
+        .BrowserSite { ObjectCageTotalSize }
+        .Micro { MicroObjectCageTotalSize }
+    }
+}
+
+/// Returns the number of usable 4 MiB chunks (including chunk 0 null region) for `preset`.
+export TotalChunksForPreset(preset: vm.ClusterPreset): u32 {
+    return match preset {
+        .Compact { TotalUsableChunks }
+        .BrowserSite { TotalUsableChunks }
+        .Micro { MicroTotalUsableChunks }
+    }
+}
+
 /// Layer witness for workspace dependency checks.
 export Layer(): int {
     return 1 + cx.Layer() + fault.Layer() + vm.Layer() + word.Layer()
@@ -60,6 +99,9 @@ export linear struct Cage {
     obj_addr: u64
     data_addr: u64
     jit_entropy_issuer: u64
+    o_usable: u64
+    o_total: u64
+    total_chunks: u32
     d_mask: u64
     d_usable: u64
     d_total: u64
@@ -82,32 +124,39 @@ export Cage.Reserve(
     preset: vm.ClusterPreset,
     image_region_size: u64,
 ): vm.Error!Cage {
+    obj_usable := ObjUsableSizeForPreset(preset)
+    obj_total := ObjTotalSizeForPreset(preset)
+    total_chunks := TotalChunksForPreset(preset)
     if (image_region_size & (ChunkSize -% 1)) != 0 {
         fail vm.Misaligned
     }
-    if image_region_size > (UsableCageSize -% NullRegionSize -% ChunkSize) {
+    if image_region_size > (obj_usable -% NullRegionSize -% ChunkSize) {
         fail vm.RangeError
     }
 
-    // Object cage: always 65 GiB via std.vm.Region.
-    obj_h := try table.Reserve(cluster_id, ObjectCageTotalSize, false)
+    // Object cage: 65 GiB (Compact/BrowserSite) or 4 GiB (Micro) via std.vm.Region (02-heap.md C10).
+    obj_h := try table.Reserve(cluster_id, obj_total, false)
 
-    // Data cage: Compact uses std.vm.Region (64 GiB + 64 KiB); BrowserSite uses native backend (1 TiB + 64 KiB).
+    // Data cage: Compact/Micro use std.vm.Region (64 GiB / 4 GiB + 64 KiB); BrowserSite uses native backend (1 TiB + 64 KiB).
     use_native_data := match preset {
         .Compact { false }
         .BrowserSite { true }
+        .Micro { false }
     }
     data_usable := match preset {
         .Compact { vm.CompactDataUsableBytes }
         .BrowserSite { vm.BrowserDataUsableBytes }
+        .Micro { vm.MicroDataUsableBytes }
     }
     data_total := match preset {
         .Compact { vm.CompactDataTotalBytes }
         .BrowserSite { vm.BrowserDataTotalBytes }
+        .Micro { vm.MicroDataTotalBytes }
     }
     data_mask := match preset {
         .Compact { vm.CompactDataMask }
         .BrowserSite { vm.BrowserDataMask }
+        .Micro { vm.MicroDataMask }
     }
 
     data_h := table.Reserve(cluster_id, data_total, use_native_data) else err {
@@ -116,7 +165,7 @@ export Cage.Reserve(
     }
     try ClaimRanges(table, cluster_id, obj_h, data_h)
 
-    img_chunks := Trunc[u32](image_region_size >> 22)
+    img_chunks := Trunc[u32](image_region_size >> ChunkByteShift)
     first_chunk := 1 +% img_chunks
     empty := EmptyHandle()
     return Cage(
@@ -127,6 +176,9 @@ export Cage.Reserve(
         obj_addr: obj_h.base,
         data_addr: data_h.base,
         jit_entropy_issuer: 0,
+        o_usable: obj_usable,
+        o_total: obj_total,
+        total_chunks: total_chunks,
         d_mask: data_mask,
         d_usable: data_usable,
         d_total: data_total,
@@ -197,6 +249,21 @@ export Cage.DataBase(&self): u64 {
     return self.data_addr
 }
 
+/// Returns the usable byte size of the object cage (32 GiB Compact/BrowserSite, 2 GiB Micro).
+export Cage.ObjUsableSize(&self): u64 {
+    return self.o_usable
+}
+
+/// Returns the total reserved byte size of the object cage (65 GiB Compact/BrowserSite, 4 GiB Micro).
+export Cage.ObjTotalSize(&self): u64 {
+    return self.o_total
+}
+
+/// Returns the total number of usable 4 MiB chunks in the object cage (8192 Compact/BrowserSite, 512 Micro).
+export Cage.TotalChunks(&self): u32 {
+    return self.total_chunks
+}
+
 /// Returns the data-cage offset mask (2^36 - 1 Compact, 2^40 - 1 BrowserSite).
 export Cage.DataMask(&self): u64 {
     return self.d_mask
@@ -240,6 +307,7 @@ export Cage.ReserveWasmGuard(
     is_browser := match self.kind {
         .Compact { false }
         .BrowserSite { true }
+        .Micro { false }
     }
     if !is_browser {
         fail vm.Unsupported
@@ -292,6 +360,9 @@ export Cage.Release(self, table: mut vm.ReservationTable) {
         obj_addr,
         data_addr,
         jit_entropy_issuer: _,
+        o_usable: _,
+        o_total: _,
+        total_chunks: _,
         d_mask,
         d_usable,
         d_total,
@@ -339,9 +410,9 @@ export Cage.DecodeData(&self, offset: u64): u64 {
     return self.data_addr +% (offset & self.d_mask)
 }
 
-/// C11 usable-cage membership check: returns true iff `(addr - obj_base) >> 35 == 0`.
+/// C11 usable-cage membership check: returns true iff `addr - obj_base < ObjUsableSize()`.
 export Cage.InCage(&self, addr: u64): bool {
-    return bits.InUsableCageOffset(addr, self.obj_addr)
+    return (addr -% self.obj_addr) < self.o_usable
 }
 
 /// Returns the 4 MiB chunk number for a 32-bit cage index (`index >> 19`).
@@ -354,18 +425,18 @@ export Cage.BlockIndex(index: u32): u32 {
     return index >> 12
 }
 
-/// Commits an entire 4 MiB usable chunk (`1 <= chunk_idx < TotalUsableChunks`), refusing null and guard regions (SX7).
+/// Commits an entire 4 MiB usable chunk (`1 <= chunk_idx < TotalChunks()`), refusing null and guard regions (SX7).
 export Cage.CommitChunk(&self, table: &vm.ReservationTable, chunk_idx: u32): vm.Error!void {
-    if chunk_idx == 0 || chunk_idx >= TotalUsableChunks {
+    if chunk_idx == 0 || chunk_idx >= self.total_chunks {
         fail vm.RangeError
     }
     off := u64(chunk_idx) *% ChunkSize
     try table.Commit(self.obj_h, off, ChunkSize)
 }
 
-/// Decommits an entire 4 MiB usable chunk (`1 <= chunk_idx < TotalUsableChunks`), refusing null and guard regions (SX7).
+/// Decommits an entire 4 MiB usable chunk (`1 <= chunk_idx < TotalChunks()`), refusing null and guard regions (SX7).
 export Cage.DecommitChunk(&self, table: &vm.ReservationTable, chunk_idx: u32): vm.Error!void {
-    if chunk_idx == 0 || chunk_idx >= TotalUsableChunks {
+    if chunk_idx == 0 || chunk_idx >= self.total_chunks {
         fail vm.RangeError
     }
     off := u64(chunk_idx) *% ChunkSize
@@ -374,7 +445,7 @@ export Cage.DecommitChunk(&self, table: &vm.ReservationTable, chunk_idx: u32): v
 
 /// Commits `[offset, offset + len)` inside the usable object cage past the 4 MiB null region (SX7).
 export Cage.CommitObjectRange(&self, table: &vm.ReservationTable, offset: u64, len: u64): vm.Error!void {
-    if len == 0 || offset < NullRegionSize || offset >= UsableCageSize || len > (UsableCageSize -% offset) {
+    if len == 0 || offset < NullRegionSize || offset >= self.o_usable || len > (self.o_usable -% offset) {
         fail vm.RangeError
     }
     try table.Commit(self.obj_h, offset, len)
@@ -382,7 +453,7 @@ export Cage.CommitObjectRange(&self, table: &vm.ReservationTable, offset: u64, l
 
 /// Decommits `[offset, offset + len)` inside the usable object cage past the 4 MiB null region (SX7).
 export Cage.DecommitObjectRange(&self, table: &vm.ReservationTable, offset: u64, len: u64): vm.Error!void {
-    if len == 0 || offset < NullRegionSize || offset >= UsableCageSize || len > (UsableCageSize -% offset) {
+    if len == 0 || offset < NullRegionSize || offset >= self.o_usable || len > (self.o_usable -% offset) {
         fail vm.RangeError
     }
     try table.Decommit(self.obj_h, offset, len)
@@ -390,7 +461,7 @@ export Cage.DecommitObjectRange(&self, table: &vm.ReservationTable, offset: u64,
 
 /// Protects committed pages `[offset, offset + len)` inside the usable object cage past the 4 MiB null region.
 export Cage.ProtectObjectRange(&self, table: &vm.ReservationTable, offset: u64, len: u64, p: vm.Prot): vm.Error!void {
-    if len == 0 || offset < NullRegionSize || offset >= UsableCageSize || len > (UsableCageSize -% offset) {
+    if len == 0 || offset < NullRegionSize || offset >= self.o_usable || len > (self.o_usable -% offset) {
         fail vm.RangeError
     }
     try table.Protect(self.obj_h, offset, len, p)
@@ -423,7 +494,7 @@ export Cage.ProtectDataRange(&self, table: &vm.ReservationTable, offset: u64, le
 /// Writes one byte at `offset` inside a committed usable object-cage range; returns false if outside usable bounds.
 /// Precondition: caller has committed the page containing `offset` as read-write.
 export Cage.WriteObjectByte(&self, offset: u64, val: u8): bool {
-    if offset < NullRegionSize || offset >= UsableCageSize {
+    if offset < NullRegionSize || offset >= self.o_usable {
         return false
     }
     CageWrite[u8](Trunc[uint](self.obj_addr +% offset), val)
@@ -433,7 +504,7 @@ export Cage.WriteObjectByte(&self, offset: u64, val: u8): bool {
 /// Reads one byte at `offset` inside a committed usable object-cage range; returns 0 if outside usable bounds.
 /// Precondition: caller has committed the page containing `offset` as readable.
 export Cage.ReadObjectByte(&self, offset: u64): u8 {
-    if offset < NullRegionSize || offset >= UsableCageSize {
+    if offset < NullRegionSize || offset >= self.o_usable {
         return 0
     }
     return Trunc[u8](CageReadData(Trunc[uint](self.obj_addr +% offset), 1))

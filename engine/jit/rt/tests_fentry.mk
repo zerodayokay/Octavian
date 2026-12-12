@@ -19,14 +19,14 @@ test "J45 stages committed SharedStubs and synthetic entries name the adapter pr
     native := ct.AllocNativeFunction().Must()
     Assert(ct.GetFunction(ray).Must().EntryAddr() == 0 && ct.GetFunction(native).Must().EntryAddr() == 0)
     shims := ShimBodyTable()
-    inst.SetShims(shims[..]).Must()
+    inst.SetShims(&shims).Must()
     img := BuildAdapterStubs(sys.arena).Must()
     cc.SetSharedStubs(img).Must()
     no_relocs: [0]masm_x64.Reloc = []
     no_tables: [0]u64 = []
-    objects := [InstallObject(kind: trusted.CodeKindGlintFn, code: b"\xC3", relocs: no_relocs[..], record_tables: no_tables[..],
+    objects := [InstallObject(kind: trusted.CodeKindGlintFn, code: b"\xC3", relocs: &no_relocs, record_tables: &no_tables,
         code_index: InstallNoIndex, lead_granules: 0)]
-    cc.Place(&inst, &ct, objects[..]).Must()
+    cc.Place(&inst, &ct, &objects).Must()
     chunk := cc.st.chunks.slots[cc.st.batch.items[0].slot].chunk.Must()
     region := chunk.RegionChunk().Base()
     Assert(AdpStageRefused(&cc, &ct, region))

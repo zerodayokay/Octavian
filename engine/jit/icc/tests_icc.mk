@@ -212,7 +212,7 @@ test "icc llvm-objdump decode across all StubKind templates on Win64 and SysV" (
             Op2(sem.StepOp.LoadSlot, 2, RegArg(0), ParamArg(1)),
             Op1(sem.StepOp.ReturnVal, NoStubReg, RegArg(2)),
         ]
-        t_get := CompileFromOps(a, ic.StubKindGet, 0, 2, get_slot_ops[..], abi).Must()
+        t_get := CompileFromOps(a, ic.StubKindGet, 0, 2, &get_slot_ops, abi).Must()
         ins_get := VerifyTemplateObjdump(sys, &t_get)
         Assert(ins_get.Len() > 0 && t_get.miss_site.IsSome() && AnyInsnContains(&ins_get, "ret"))
         if abi == IcAbi.Win64 {
@@ -231,7 +231,7 @@ test "icc llvm-objdump decode across all StubKind templates on Win64 and SysV" (
             Op2(sem.StepOp.LoadOverflow, 3, RegArg(2), ParamArg(3)),
             Op1(sem.StepOp.ReturnVal, NoStubReg, RegArg(3)),
         ]
-        t_proto := CompileFromOps(a, ic.StubKindGet, 1, 4, get_proto_ops[..], abi).Must()
+        t_proto := CompileFromOps(a, ic.StubKindGet, 1, 4, &get_proto_ops, abi).Must()
         ins_proto := VerifyTemplateObjdump(sys, &t_proto)
         Assert(ins_proto.Len() > 0 && t_proto.miss_site.IsSome() && AnyInsnContains(&ins_proto, "ret"))
 
@@ -244,7 +244,7 @@ test "icc llvm-objdump decode across all StubKind templates on Win64 and SysV" (
             Op2(sem.StepOp.SetShape, NoStubReg, RegArg(0), ParamArg(2)),
             Op1(sem.StepOp.ReturnVal, NoStubReg, RegArg(2)),
         ]
-        t_set := CompileFromOps(a, ic.StubKindSet, 2, 3, set_ops[..], abi).Must()
+        t_set := CompileFromOps(a, ic.StubKindSet, 2, 3, &set_ops, abi).Must()
         ins_set := VerifyTemplateObjdump(sys, &t_set)
         Assert(ins_set.Len() > 0 && t_set.miss_site.IsSome() && AnyInsnContains(&ins_set, "test") && AnyInsnContains(&ins_set, "ret"))
 
@@ -258,7 +258,7 @@ test "icc llvm-objdump decode across all StubKind templates on Win64 and SysV" (
             Op2(sem.StepOp.SetShape, NoStubReg, RegArg(0), ParamArg(3)),
             Op1(sem.StepOp.ReturnVal, NoStubReg, RegArg(2)),
         ]
-        t_def := CompileFromOps(a, ic.StubKindDefine, 3, 4, def_ops[..], abi).Must()
+        t_def := CompileFromOps(a, ic.StubKindDefine, 3, 4, &def_ops, abi).Must()
         ins_def := VerifyTemplateObjdump(sys, &t_def)
         Assert(ins_def.Len() > 0)
 
@@ -271,7 +271,7 @@ test "icc llvm-objdump decode across all StubKind templates on Win64 and SysV" (
             Op0(sem.StepOp.FalseVal, 2),
             Op1(sem.StepOp.ReturnVal, NoStubReg, RegArg(2)),
         ]
-        t_has := CompileFromOps(a, ic.StubKindHas, 4, 2, has_ops[..], abi).Must()
+        t_has := CompileFromOps(a, ic.StubKindHas, 4, 2, &has_ops, abi).Must()
         ins_has := VerifyTemplateObjdump(sys, &t_has)
         Assert(ins_has.Len() > 0)
 
@@ -286,7 +286,7 @@ test "icc llvm-objdump decode across all StubKind templates on Win64 and SysV" (
             Op0(sem.StepOp.TrueVal, 3),
             Op1(sem.StepOp.ReturnVal, NoStubReg, RegArg(3)),
         ]
-        t_del := CompileFromOps(a, ic.StubKindDelete, 5, 3, del_ops[..], abi).Must()
+        t_del := CompileFromOps(a, ic.StubKindDelete, 5, 3, &del_ops, abi).Must()
         ins_del := VerifyTemplateObjdump(sys, &t_del)
         Assert(ins_del.Len() > 0)
 
@@ -297,7 +297,7 @@ test "icc llvm-objdump decode across all StubKind templates on Win64 and SysV" (
             Op2(sem.StepOp.GuardSame, NoStubReg, RegArg(1), ParamArg(0)),
             Op1(sem.StepOp.CallJs, NoStubReg, OperandArg(0)),
         ]
-        t_call := CompileFromOps(a, ic.StubKindCall, 6, 1, call_ops[..], abi).Must()
+        t_call := CompileFromOps(a, ic.StubKindCall, 6, 1, &call_ops, abi).Must()
         ins_call := VerifyTemplateObjdump(sys, &t_call)
         Assert(ins_call.Len() > 0 && t_call.chain_site.IsSome() && AnyInsnContains(&ins_call, "jmp") && AnyInsnContains(&ins_call, "r11"))
 
@@ -313,7 +313,7 @@ test "icc llvm-objdump decode across all StubKind templates on Win64 and SysV" (
             Op1(sem.StepOp.BoxInt32, 4, RegArg(3)),
             Op1(sem.StepOp.ReturnVal, NoStubReg, RegArg(4)),
         ]
-        t_iter := CompileFromOps(a, ic.StubKindIterate, 7, 3, iter_ops[..], abi).Must()
+        t_iter := CompileFromOps(a, ic.StubKindIterate, 7, 3, &iter_ops, abi).Must()
         ins_iter := VerifyTemplateObjdump(sys, &t_iter)
         Assert(ins_iter.Len() > 0 && t_iter.uses_spills && AnyInsnContains(&ins_iter, "bt"))
 
@@ -326,7 +326,7 @@ test "icc llvm-objdump decode across all StubKind templates on Win64 and SysV" (
             Op2(sem.StepOp.LoadSlot, 2, RegArg(0), ParamArg(3)),
             Op1(sem.StepOp.ReturnVal, NoStubReg, RegArg(2)),
         ]
-        t_glob := CompileFromOps(a, ic.StubKindGlobal, 8, 4, glob_ops[..], abi).Must()
+        t_glob := CompileFromOps(a, ic.StubKindGlobal, 8, 4, &glob_ops, abi).Must()
         ins_glob := VerifyTemplateObjdump(sys, &t_glob)
         Assert(ins_glob.Len() > 0 && AnyInsnContains(&ins_glob, "ror"))
 
@@ -361,7 +361,7 @@ test "icc llvm-objdump decode across all StubKind templates on Win64 and SysV" (
             Op1(sem.StepOp.MovVal, 5, RegArg(4)),
             Op1(sem.StepOp.ReturnVal, NoStubReg, RegArg(5)),
         ]
-        t_elem_get := CompileFromOps(a, ic.StubKindGet, 9, 0, elem_get_ops[..], abi).Must()
+        t_elem_get := CompileFromOps(a, ic.StubKindGet, 9, 0, &elem_get_ops, abi).Must()
         ins_elem_get := VerifyTemplateObjdump(sys, &t_elem_get)
         Assert(ins_elem_get.Len() > 0 && t_elem_get.uses_spills && AnyInsnContains(&ins_elem_get, "ret"))
 
@@ -376,7 +376,7 @@ test "icc llvm-objdump decode across all StubKind templates on Win64 and SysV" (
             Op3(sem.StepOp.StoreElem, 5, RegArg(2), RegArg(1), OperandArg(2)),
             Op1(sem.StepOp.ReturnVal, NoStubReg, RegArg(5)),
         ]
-        t_elem_set := CompileFromOps(a, ic.StubKindSet, 10, 0, elem_set_ops[..], abi).Must()
+        t_elem_set := CompileFromOps(a, ic.StubKindSet, 10, 0, &elem_set_ops, abi).Must()
         ins_elem_set := VerifyTemplateObjdump(sys, &t_elem_set)
         Assert(ins_elem_set.Len() > 0 && AnyInsnContains(&ins_elem_set, "test") && AnyInsnContains(&ins_elem_set, "ret"))
 
@@ -391,7 +391,7 @@ test "icc llvm-objdump decode across all StubKind templates on Win64 and SysV" (
             Op2(sem.StepOp.LoadSlot, 2, RegArg(1), ParamArg(1)),
             Op1(sem.StepOp.ReturnVal, NoStubReg, RegArg(2)),
         ]
-        t_misc := CompileFromOps(a, ic.StubKindGet, 11, 2, misc_ops[..], abi).Must()
+        t_misc := CompileFromOps(a, ic.StubKindGet, 11, 2, &misc_ops, abi).Must()
         Assert(VerifyTemplateObjdump(sys, &t_misc).Len() > 0)
 
         null_ops := [
@@ -401,7 +401,7 @@ test "icc llvm-objdump decode across all StubKind templates on Win64 and SysV" (
             Op0(sem.StepOp.Null, 1),
             Op1(sem.StepOp.ReturnVal, NoStubReg, RegArg(1)),
         ]
-        t_null := CompileFromOps(a, ic.StubKindHas, 12, 0, null_ops[..], abi).Must()
+        t_null := CompileFromOps(a, ic.StubKindHas, 12, 0, &null_ops, abi).Must()
         Assert(VerifyTemplateObjdump(sys, &t_null).Len() > 0)
     }
 }
@@ -417,7 +417,7 @@ test "icc BrandSlot L-328 templates decode GuardBrandRange + LoadMember and barr
             Op2(sem.StepOp.LoadMember, 2, RegArg(0), ParamArg(3)),
             Op1(sem.StepOp.ReturnVal, NoStubReg, RegArg(2)),
         ]
-        tg := CompileFromOps(a, ic.StubKindGet, 10, 4, brand_get[..], abi).Must()
+        tg := CompileFromOps(a, ic.StubKindGet, 10, 4, &brand_get, abi).Must()
         ins_g := VerifyTemplateObjdump(sys, &tg)
         // Verify 16-bit instance_type zero-extension (`movzx`) and inclusive range check (`jb` / `ja`) + `ret`.
         Assert(ins_g.Len() > 0 && AnyInsnContains(&ins_g, "movzx") && AnyInsnContains(&ins_g, "jb") && AnyInsnContains(&ins_g, "ja") && AnyInsnContains(&ins_g, "ret"))
@@ -430,7 +430,7 @@ test "icc BrandSlot L-328 templates decode GuardBrandRange + LoadMember and barr
             Op3(sem.StepOp.StoreMember, 2, RegArg(0), ParamArg(3), OperandArg(2)),
             Op1(sem.StepOp.ReturnVal, NoStubReg, RegArg(2)),
         ]
-        ts := CompileFromOps(a, ic.StubKindSet, 11, 4, brand_set[..], abi).Must()
+        ts := CompileFromOps(a, ic.StubKindSet, 11, 4, &brand_set, abi).Must()
         ins_s := VerifyTemplateObjdump(sys, &ts)
         // StoreMember includes non-calling SATB barrier check (`test byte ptr [r15 + 0x60]` + `r14`).
         Assert(ins_s.Len() > 0 && AnyInsnContains(&ins_s, "movzx") && AnyInsnContains(&ins_s, "test") && AnyInsnContains(&ins_s, "ret"))
@@ -446,9 +446,9 @@ test "icc patchable miss-chain linking, RelocateTemplate, and table-chain Abs64C
         Op2(sem.StepOp.LoadSlot, 2, RegArg(0), ParamArg(1)),
         Op1(sem.StepOp.ReturnVal, NoStubReg, RegArg(2)),
     ]
-    t0 := CompileFromOps(a, ic.StubKindGet, 0, 2, ops[..], IcAbi.Win64).Must()
-    t1 := CompileFromOps(a, ic.StubKindGet, 1, 2, ops[..], IcAbi.Win64).Must()
-    t2 := CompileFromOps(a, ic.StubKindGet, 2, 2, ops[..], IcAbi.Win64).Must()
+    t0 := CompileFromOps(a, ic.StubKindGet, 0, 2, &ops, IcAbi.Win64).Must()
+    t1 := CompileFromOps(a, ic.StubKindGet, 1, 2, &ops, IcAbi.Win64).Must()
+    t2 := CompileFromOps(a, ic.StubKindGet, 2, 2, &ops, IcAbi.Win64).Must()
 
     s0 := t0.miss_site.Must()
     s1 := t1.miss_site.Must()
@@ -481,7 +481,7 @@ test "icc patchable miss-chain linking, RelocateTemplate, and table-chain Abs64C
     offsets: [3]u32 = [off0, off1, off2]
     sites: [3]u32 = [s0, s1, s2]
 
-    LinkStubChain(cb, base, offsets[..], sites[..], fallback_addr).Must()
+    LinkStubChain(cb, base, &offsets, &sites, fallback_addr).Must()
 
     want0 := masm_x64.Rel32(base + u64(off0 + s0), base + u64(off1)).Must()
     want1 := masm_x64.Rel32(base + u64(off1 + s1), base + u64(off2)).Must()
@@ -507,7 +507,7 @@ test "icc patchable miss-chain linking, RelocateTemplate, and table-chain Abs64C
         stub_table_id: DefaultStubTableClusterId,
         stub_table_mask: DefaultStubTableMask,
     )
-    t_tbl := CompileStubOps(a, ic.StubKindGet, 0, 2, ops[..], IcAbi.SysV, &chain_targets).Must()
+    t_tbl := CompileStubOps(a, ic.StubKindGet, 0, 2, &ops, IcAbi.SysV, &chain_targets).Must()
     ins_tbl := VerifyTemplateObjdump(sys, &t_tbl)
     Assert(ins_tbl.Len() > 0 && t_tbl.Relocs().Len() >= 2)
 
@@ -535,7 +535,7 @@ test "icc TemplateCache interns identical sequences and enforces 4096 template c
         Op1(sem.StepOp.BoxInt32, 2, RegArg(1)),
         Op1(sem.StepOp.ReturnVal, NoStubReg, RegArg(2)),
     ]
-    wire_list := EncodeStubOps(a, ops[..]).Must()
+    wire_list := EncodeStubOps(a, &ops).Must()
     wire := wire_list.Items()
     var small_cache := TemplateCache.NewWithCap(a, 2)
     r0 := small_cache.Intern(a, IcAbi.Win64, ic.StubKindGet, wire).Must()
@@ -577,7 +577,7 @@ test "icc G1 no-panic refusal on malformed StubRecords, ops, X8 violations, and 
         Op2(sem.StepOp.LoadSlot, 2, RegArg(0), ParamArg(1)),
         Op1(sem.StepOp.ReturnVal, NoStubReg, RegArg(2)),
     ]
-    valid_wire_list := EncodeStubOps(a, valid_ops[..]).Must()
+    valid_wire_list := EncodeStubOps(a, &valid_ops).Must()
     valid_wire := valid_wire_list.Items()
 
     // 1. op_count > MaxStubOps (33 > 32)
@@ -626,43 +626,43 @@ test "icc G1 no-panic refusal on malformed StubRecords, ops, X8 violations, and 
         next: ic.GenericStub, template: 0, ops: 0, case_id: 0,
         kind: ic.StubKindGet, op_count: 1, param_count: 1, chain_len: 1, params: [0; 5],
     )
-    Assert(IsStubErr(a, &one_op_rec, bad_opcode_bytes[..], IcAbi.Win64, IccErrorKind.UnsupportedOp))
+    Assert(IsStubErr(a, &one_op_rec, &bad_opcode_bytes, IcAbi.Win64, IccErrorKind.UnsupportedOp))
 
-    guard_obj_list := EncodeStubOps(a, [Op1(sem.StepOp.GuardObject, 0, OperandArg(0))][..]).Must()
+    guard_obj_list := EncodeStubOps(a, &[Op1(sem.StepOp.GuardObject, 0, OperandArg(0))]).Must()
     guard_obj_wire := guard_obj_list.Items()
     bad_tag_bytes: [4]u8 = [guard_obj_wire[0], 0, 1, 0xC0]
-    Assert(IsStubErr(a, &one_op_rec, bad_tag_bytes[..], IcAbi.Win64, IccErrorKind.InvalidStub))
+    Assert(IsStubErr(a, &one_op_rec, &bad_tag_bytes, IcAbi.Win64, IccErrorKind.InvalidStub))
 
     bad_reg_bytes: [4]u8 = [guard_obj_wire[0], 8, 1, 0x40]
-    Assert(IsStubErr(a, &one_op_rec, bad_reg_bytes[..], IcAbi.Win64, IccErrorKind.BadRegister))
+    Assert(IsStubErr(a, &one_op_rec, &bad_reg_bytes, IcAbi.Win64, IccErrorKind.BadRegister))
 
     bad_param_ref := [Op1(sem.StepOp.GuardObject, 0, OperandArg(0)), Op2(sem.StepOp.GuardShape, NoStubReg, RegArg(0), ParamArg(2))]
-    Assert(IsOpsErr(a, ic.StubKindGet, 1, bad_param_ref[..], IcAbi.SysV, IccErrorKind.BadParam))
+    Assert(IsOpsErr(a, ic.StubKindGet, 1, &bad_param_ref, IcAbi.SysV, IccErrorKind.BadParam))
 
     // 7. Store op inside StubKindGet refused, and guard after side-effect in StubKindSet refused
     store_in_get := [
         Op1(sem.StepOp.GuardObject, 0, OperandArg(0)),
         Op3(sem.StepOp.StoreSlot, 1, RegArg(0), ParamArg(0), OperandArg(2)),
     ]
-    Assert(IsOpsErr(a, ic.StubKindGet, 1, store_in_get[..], IcAbi.Win64, IccErrorKind.InvalidStub))
+    Assert(IsOpsErr(a, ic.StubKindGet, 1, &store_in_get, IcAbi.Win64, IccErrorKind.InvalidStub))
 
     guard_after_store := [
         Op1(sem.StepOp.GuardObject, 0, OperandArg(0)),
         Op3(sem.StepOp.StoreMember, 1, RegArg(0), ParamArg(0), OperandArg(2)),
         Op1(sem.StepOp.GuardValid, NoStubReg, ParamArg(1)),
     ]
-    Assert(IsOpsErr(a, ic.StubKindSet, 2, guard_after_store[..], IcAbi.Win64, IccErrorKind.InvalidStub))
+    Assert(IsOpsErr(a, ic.StubKindSet, 2, &guard_after_store, IcAbi.Win64, IccErrorKind.InvalidStub))
 
     // 8. PatchMissTarget & LinkStubChain bounds and reach refusal without panic
     var tiny: [8]u8 = [0; 8]
     var saw_bad_off := false
-    _ = PatchMissTarget(mut tiny[..], 0x1000, 6, 0x1020) else err {
+    _ = PatchMissTarget(mut tiny, 0x1000, 6, 0x1020) else err {
         Assert(err.kind == IccErrorKind.BadOffset)
         saw_bad_off = true
     }
     Assert(saw_bad_off)
     var saw_reach := false
-    _ = PatchMissTarget(mut tiny[..], 0x1000, 0, 0x2_0000_0000) else err {
+    _ = PatchMissTarget(mut tiny, 0x1000, 0, 0x2_0000_0000) else err {
         Assert(err.kind == IccErrorKind.ReachOutOfRange)
         saw_reach = true
     }
@@ -670,13 +670,13 @@ test "icc G1 no-panic refusal on malformed StubRecords, ops, X8 violations, and 
 
     // 9. Uninitialized reg read, non-Value return, missing terminator, failable op after effect, bad stub_table_mask
     uninit_reg := [Op2(sem.StepOp.GuardShape, NoStubReg, RegArg(0), ParamArg(0)), Op1(sem.StepOp.ReturnVal, NoStubReg, OperandArg(0))]
-    Assert(IsOpsErr(a, ic.StubKindGet, 1, uninit_reg[..], IcAbi.Win64, IccErrorKind.InvalidStub))
+    Assert(IsOpsErr(a, ic.StubKindGet, 1, &uninit_reg, IcAbi.Win64, IccErrorKind.InvalidStub))
 
     non_val_ret := [Op1(sem.StepOp.GuardObject, 0, OperandArg(0)), Op1(sem.StepOp.ReturnVal, NoStubReg, RegArg(0))]
-    Assert(IsOpsErr(a, ic.StubKindGet, 0, non_val_ret[..], IcAbi.Win64, IccErrorKind.InvalidStub))
+    Assert(IsOpsErr(a, ic.StubKindGet, 0, &non_val_ret, IcAbi.Win64, IccErrorKind.InvalidStub))
 
     no_term := [Op1(sem.StepOp.GuardObject, 0, OperandArg(0)), Op2(sem.StepOp.LoadSlot, 1, RegArg(0), ParamArg(0))]
-    Assert(IsOpsErr(a, ic.StubKindGet, 1, no_term[..], IcAbi.Win64, IccErrorKind.InvalidStub))
+    Assert(IsOpsErr(a, ic.StubKindGet, 1, &no_term, IcAbi.Win64, IccErrorKind.InvalidStub))
 
     failable_after_effect := [
         Op1(sem.StepOp.GuardObject, 0, OperandArg(0)),
@@ -684,7 +684,7 @@ test "icc G1 no-panic refusal on malformed StubRecords, ops, X8 violations, and 
         Op3(sem.StepOp.StoreSlot, 2, RegArg(0), ParamArg(1), OperandArg(2)),
         Op1(sem.StepOp.ReturnVal, NoStubReg, RegArg(2)),
     ]
-    Assert(IsOpsErr(a, ic.StubKindSet, 2, failable_after_effect[..], IcAbi.SysV, IccErrorKind.InvalidStub))
+    Assert(IsOpsErr(a, ic.StubKindSet, 2, &failable_after_effect, IcAbi.SysV, IccErrorKind.InvalidStub))
 
     box_u32_after_effect := [
         Op1(sem.StepOp.GuardObject, 0, OperandArg(0)),
@@ -694,13 +694,13 @@ test "icc G1 no-panic refusal on malformed StubRecords, ops, X8 violations, and 
         Op1(sem.StepOp.BoxUint32, 4, RegArg(2)),
         Op1(sem.StepOp.ReturnVal, NoStubReg, RegArg(4)),
     ]
-    Assert(IsOpsErr(a, ic.StubKindSet, 1, box_u32_after_effect[..], IcAbi.Win64, IccErrorKind.InvalidStub))
+    Assert(IsOpsErr(a, ic.StubKindSet, 1, &box_u32_after_effect, IcAbi.Win64, IccErrorKind.InvalidStub))
 
     var bad_tbl_targets := DefaultIcTargets()
     bad_tbl_targets.chain_via_table = true
     bad_tbl_targets.stub_table_mask = 6
     var saw_bad_mask := false
-    _ = CompileStubOps(a, ic.StubKindGet, 0, 2, valid_ops[..], IcAbi.Win64, &bad_tbl_targets) else err {
+    _ = CompileStubOps(a, ic.StubKindGet, 0, 2, &valid_ops, IcAbi.Win64, &bad_tbl_targets) else err {
         Assert(err.kind == IccErrorKind.BadParam)
         saw_bad_mask = true
     }
@@ -711,7 +711,7 @@ test "icc G1 no-panic refusal on malformed StubRecords, ops, X8 violations, and 
     bad_wrap_offs: [2]u32 = [0xFFFF_FFFC, 32]
     bad_wrap_sites: [2]u32 = [8, 4]
     var saw_wrap := false
-    _ = LinkStubChain(mut link_buf[..], 0x1000, bad_wrap_offs[..], bad_wrap_sites[..], 0x2000) else err {
+    _ = LinkStubChain(mut link_buf, 0x1000, &bad_wrap_offs, &bad_wrap_sites, 0x2000) else err {
         Assert(err.kind == IccErrorKind.BadOffset)
         saw_wrap = true
     }
@@ -726,18 +726,18 @@ test "icc G1 no-panic refusal on malformed StubRecords, ops, X8 violations, and 
     Assert(saw_bad_intern)
     var saw_short_intern := false
     var short_w: [2]u8 = [0, 0]
-    _ = cache.Intern(a, IcAbi.Win64, ic.StubKindGet, short_w[..]) else err {
+    _ = cache.Intern(a, IcAbi.Win64, ic.StubKindGet, &short_w) else err {
         Assert(err.kind == IccErrorKind.InvalidStub)
         saw_short_intern = true
     }
     Assert(saw_short_intern)
 
-    t_valid := CompileFromOps(a, ic.StubKindGet, 0, 2, valid_ops[..], IcAbi.Win64).Must()
+    t_valid := CompileFromOps(a, ic.StubKindGet, 0, 2, &valid_ops, IcAbi.Win64).Must()
     empty_targets: [0]u64 = []
     empty_reach := masm_x64.Reach(chunk: 0x1000, chunk_len: 0x1000, far: false)
     var saw_empty_reloc := false
     var empty_dst: [0]u8 = []
-    _ = RelocateTemplate(&t_valid, mut empty_dst[..], 0x1000, empty_targets[..], &empty_reach) else err {
+    _ = RelocateTemplate(&t_valid, mut empty_dst, 0x1000, &empty_targets, &empty_reach) else err {
         Assert(err.kind == IccErrorKind.BadOffset)
         saw_empty_reloc = true
     }
@@ -1529,7 +1529,7 @@ test "icc executes real Win64 and SysV machine bytes for slots, overflow, elems,
             Op2(sem.StepOp.LoadOverflow, 1, RegArg(0), ParamArg(1)),
             Op1(sem.StepOp.ReturnVal, NoStubReg, RegArg(1)),
         ]
-        ov_get := CompileFromOps(a, ic.StubKindGet, 20, 2, ov_get_ops[..], abi).Must()
+        ov_get := CompileFromOps(a, ic.StubKindGet, 20, 2, &ov_get_ops, abi).Must()
 
         var mem := NewEmuMem()
         // Obj 4 has shape 3 and overflow cell 5; overflow cell 5 keeps hash=0xDEAD_BEEF at +8, cap=2 at +12, slot 0 at +16.
@@ -1586,7 +1586,7 @@ test "icc executes real Win64 and SysV machine bytes for slots, overflow, elems,
             Op3(sem.StepOp.StoreOverflow, 1, RegArg(0), ParamArg(1), OperandArg(2)),
             Op1(sem.StepOp.ReturnVal, NoStubReg, RegArg(1)),
         ]
-        ov_set := CompileFromOps(a, ic.StubKindSet, 21, 2, ov_set_ops[..], abi).Must()
+        ov_set := CompileFromOps(a, ic.StubKindSet, 21, 2, &ov_set_ops, abi).Must()
         mem.WriteU8(ov8_addr + Cast[u64](layout.ObjGc), cage.GcBarrier)
         rec.params[1] = Cast[u64](layout.ObjectHeaderBytes) + 8
         s_addr = mem.WriteStubRec(2, &rec)
@@ -1613,7 +1613,7 @@ test "icc executes real Win64 and SysV machine bytes for slots, overflow, elems,
             Op2(sem.StepOp.LoadMember, 3, RegArg(0), ParamArg(2)),
             Op1(sem.StepOp.ReturnVal, NoStubReg, RegArg(3)),
         ]
-        brand_tmpl := CompileFromOps(a, ic.StubKindGet, 22, 3, brand_ops[..], abi).Must()
+        brand_tmpl := CompileFromOps(a, ic.StubKindGet, 22, 3, &brand_ops, abi).Must()
         mem.SetShapeRec(10, 40, realm.ProtoNull, 0)
         mem.WriteU32(EmuCageBase + 10 * 8 + Cast[u64](layout.ObjShapeId), 0x0F00_000A) // high gen bits masked cleanly
         mem.WriteU64(EmuCageBase + 10 * 8 + 16, word.BoxInt32(555))
@@ -1655,7 +1655,7 @@ test "icc executes real Win64 and SysV machine bytes for slots, overflow, elems,
             Op2(sem.StepOp.LoadSlot, 3, RegArg(2), ParamArg(1)),
             Op1(sem.StepOp.ReturnVal, NoStubReg, RegArg(3)),
         ]
-        proto_tmpl := CompileFromOps(a, ic.StubKindGet, 23, 2, proto_val_ops[..], abi).Must()
+        proto_tmpl := CompileFromOps(a, ic.StubKindGet, 23, 2, &proto_val_ops, abi).Must()
         // Hop 1: shape 20 -> EncodeIntrinsicProto(IntrinsicId.ObjectProto) in subspace 1 (`realm1`).
         // Obj 24 in `realm1.intrinsics` has shape 21 -> HiObject(obj 28). Obj 28 slot +16 holds 888.
         mem.SetShapeRec(20, cell.InstanceOrdinary, realm.EncodeIntrinsicProto(realm.IntrinsicId.ObjectProto), 1)
@@ -1696,7 +1696,7 @@ test "icc executes real Win64 and SysV machine bytes for slots, overflow, elems,
             Op2(sem.StepOp.LoadElem, 4, RegArg(2), RegArg(1)),
             Op1(sem.StepOp.ReturnVal, NoStubReg, RegArg(4)),
         ]
-        elem_get := CompileFromOps(a, ic.StubKindGet, 24, 0, elem_get_ops[..], abi).Must()
+        elem_get := CompileFromOps(a, ic.StubKindGet, 24, 0, &elem_get_ops, abi).Must()
         // Array object 32 with elems store 36: len=5, cap=8, start=0xFFFF_FFFE -> (0xFFFF_FFFE + 4) mod 2^32 = slot 2!
         obj32 := EmuCageBase + 32 * 8
         st36 := EmuCageBase + 36 * 8
@@ -1714,13 +1714,13 @@ test "icc executes real Win64 and SysV machine bytes for slots, overflow, elems,
         // Hole sentinel at index 5 (wrap slot 3) must miss!
         Assert(MountAndRun(mut mem, &elem_get, abi, 0, [word.EncodeObjectUnchecked(32), word.BoxInt32(5), 0, 0], false).outcome == EmuOutcome.Miss)
         // Unchecked index >= ElemsCapacity (without GuardInBounds) must STILL miss via ElemsCapacity guard!
-        unchecked_el := CompileFromOps(a, ic.StubKindGet, 25, 0, [
+        unchecked_el := CompileFromOps(a, ic.StubKindGet, 25, 0, &[
             Op1(sem.StepOp.GuardObject, 0, OperandArg(0)),
             Op1(sem.StepOp.GuardInt32, 1, OperandArg(1)),
             Op1(sem.StepOp.LoadElems, 2, RegArg(0)),
             Op2(sem.StepOp.LoadElem, 3, RegArg(2), RegArg(1)),
             Op1(sem.StepOp.ReturnVal, NoStubReg, RegArg(3)),
-        ][..], abi).Must()
+        ], abi).Must()
         mem.WriteU32(st36 + Cast[u64](layout.ElemsStart), 0)
         Assert(MountAndRun(mut mem, &unchecked_el, abi, 0, [word.EncodeObjectUnchecked(32), word.BoxInt32(8), 0, 0], false).outcome == EmuOutcome.Miss)
 
@@ -1731,7 +1731,7 @@ test "icc executes real Win64 and SysV machine bytes for slots, overflow, elems,
             Op2(sem.StepOp.GuardSame, NoStubReg, RegArg(1), ParamArg(0)),
             Op1(sem.StepOp.CallJs, NoStubReg, OperandArg(0)),
         ]
-        call_tmpl := CompileFromOps(a, ic.StubKindCall, 26, 1, call_ops[..], abi).Must()
+        call_tmpl := CompileFromOps(a, ic.StubKindCall, 26, 1, &call_ops, abi).Must()
         mem.SetShapeRec(40, cell.InstanceFunction, realm.ProtoNull, 0)
         mem.SetShapeRec(41, cell.InstanceOrdinary, realm.ProtoNull, 0)
         // Obj 48: real closure with shape 40 & ClosureFunctionIndex = 7
@@ -1760,7 +1760,7 @@ test "icc executes real Win64 and SysV machine bytes for slots, overflow, elems,
             Op2(sem.StepOp.LoadSlot, 2, RegArg(0), ParamArg(2)),
             Op1(sem.StepOp.ReturnVal, NoStubReg, RegArg(2)),
         ]
-        glob_tmpl := CompileFromOps(a, ic.StubKindGlobal, 27, 3, glob_ops[..], abi).Must()
+        glob_tmpl := CompileFromOps(a, ic.StubKindGlobal, 27, 3, &glob_ops, abi).Must()
         mem.WriteU64(EmuRealm0Base + Cast[u64](layout.RealmIntrinsics) + 16, word.EncodeObjectUnchecked(60))
         mem.WriteU32(EmuCageBase + 60 * 8 + Cast[u64](layout.ObjShapeId), 20)
         mem.WriteU64(EmuCageBase + 60 * 8 + 16, word.True)
@@ -1791,7 +1791,7 @@ test "icc executes real Win64 and SysV machine bytes for slots, overflow, elems,
             Op1(sem.StepOp.GuardUndefined, 0, OperandArg(0)),
             Op1(sem.StepOp.ReturnVal, NoStubReg, RegArg(0)),
         ]
-        tbl_tmpl := CompileStubOps(a, ic.StubKindGet, 28, 0, tbl_ops[..], abi, &tbl_targets).Must()
+        tbl_tmpl := CompileStubOps(a, ic.StubKindGet, 28, 0, &tbl_ops, abi, &tbl_targets).Must()
         // Stub 2 (next target) points to code entry 5 (CodeKindIcStub at EmuChainStubAddr).
         next_rec := ic.StubRecord(
             next: ic.GenericStub, template: (u32(trusted.CodeKindIcStub) << 28) | 5, ops: 0, case_id: 0,
@@ -1830,13 +1830,13 @@ test "icc executes real Win64 and SysV machine bytes for slots, overflow, elems,
         Assert(r_ch_kind.outcome == EmuOutcome.Miss && r_ch_kind.r10 == head_addr)
 
         // 7. LoadLength(elems==0 -> 0), StoreElem(start+idx + barrier), GuardBool -> GuardTrue / GuardFalse
-        len0_tmpl := CompileFromOps(a, ic.StubKindGet, 29, 0, [
+        len0_tmpl := CompileFromOps(a, ic.StubKindGet, 29, 0, &[
             Op1(sem.StepOp.GuardObject, 0, OperandArg(0)),
             Op1(sem.StepOp.LoadElems, 1, RegArg(0)),
             Op1(sem.StepOp.LoadLength, 2, RegArg(1)),
             Op1(sem.StepOp.BoxInt32, 3, RegArg(2)),
             Op1(sem.StepOp.ReturnVal, NoStubReg, RegArg(3)),
-        ][..], abi).Must()
+        ], abi).Must()
         // Corrupt NullRegion[ElemsLength] with non-zero canary to ensure elems==0 returns 0 without reading slot 0!
         mem.WriteU32(EmuCageBase + Cast[u64](layout.ElemsLength), 0xBEEF)
         mem.WriteU32(EmuCageBase + 64 * 8 + Cast[u64](layout.ObjShapeId), 1)
@@ -1844,14 +1844,14 @@ test "icc executes real Win64 and SysV machine bytes for slots, overflow, elems,
         r_len0 := MountAndRun(mut mem, &len0_tmpl, abi, 0, [word.EncodeObjectUnchecked(64), 0, 0, 0], false)
         Assert(r_len0.outcome == EmuOutcome.Hit && r_len0.rax == word.BoxInt32(0))
 
-        // StoreElem with ring wrap and SATB/generational barrier check on ElementsStore
-        el_set_tmpl := CompileFromOps(a, ic.StubKindSet, 30, 0, [
+        // StoreElem with ring wrap and CT6.2 barrier check on ElementsStore
+        el_set_tmpl := CompileFromOps(a, ic.StubKindSet, 30, 0, &[
             Op1(sem.StepOp.GuardObject, 0, OperandArg(0)),
             Op1(sem.StepOp.GuardInt32, 1, OperandArg(1)),
             Op1(sem.StepOp.LoadElems, 2, RegArg(0)),
             Op3(sem.StepOp.StoreElem, 3, RegArg(2), RegArg(1), OperandArg(2)),
             Op1(sem.StepOp.ReturnVal, NoStubReg, RegArg(3)),
-        ][..], abi).Must()
+        ], abi).Must()
         mem.WriteU32(st36 + Cast[u64](layout.ElemsStart), 0xFFFF_FFFE)
         mem.WriteU8(st36 + Cast[u64](layout.ObjGc), cage.GcBarrier)
         r_es_int := MountAndRun(mut mem, &el_set_tmpl, abi, 0, [word.EncodeObjectUnchecked(32), word.BoxInt32(4), word.BoxInt32(9876), 0], false)
@@ -1859,22 +1859,22 @@ test "icc executes real Win64 and SysV machine bytes for slots, overflow, elems,
         Assert(MountAndRun(mut mem, &el_set_tmpl, abi, 0, [word.EncodeObjectUnchecked(32), word.BoxInt32(4), word.EncodeObjectUnchecked(64), 0], false).outcome == EmuOutcome.Miss)
 
         // GuardBool -> GuardTrue / GuardFalse unboxed 0/1 Bool checks
-        bt_tmpl := CompileFromOps(a, ic.StubKindGet, 31, 0, [
+        bt_tmpl := CompileFromOps(a, ic.StubKindGet, 31, 0, &[
             Op1(sem.StepOp.GuardBool, 0, OperandArg(0)),
             Op1(sem.StepOp.GuardTrue, NoStubReg, RegArg(0)),
             Op0(sem.StepOp.TrueVal, 1),
             Op1(sem.StepOp.ReturnVal, NoStubReg, RegArg(1)),
-        ][..], abi).Must()
+        ], abi).Must()
         Assert(MountAndRun(mut mem, &bt_tmpl, abi, 0, [word.True, 0, 0, 0], false).outcome == EmuOutcome.Hit)
         Assert(MountAndRun(mut mem, &bt_tmpl, abi, 0, [word.False, 0, 0, 0], false).outcome == EmuOutcome.Miss)
         Assert(MountAndRun(mut mem, &bt_tmpl, abi, 0, [word.BoxInt32(1), 0, 0, 0], false).outcome == EmuOutcome.Miss)
 
-        bf_tmpl := CompileFromOps(a, ic.StubKindGet, 32, 0, [
+        bf_tmpl := CompileFromOps(a, ic.StubKindGet, 32, 0, &[
             Op1(sem.StepOp.GuardBool, 0, OperandArg(0)),
             Op1(sem.StepOp.GuardFalse, NoStubReg, RegArg(0)),
             Op0(sem.StepOp.FalseVal, 1),
             Op1(sem.StepOp.ReturnVal, NoStubReg, RegArg(1)),
-        ][..], abi).Must()
+        ], abi).Must()
         Assert(MountAndRun(mut mem, &bf_tmpl, abi, 0, [word.False, 0, 0, 0], false).outcome == EmuOutcome.Hit)
         Assert(MountAndRun(mut mem, &bf_tmpl, abi, 0, [word.True, 0, 0, 0], false).outcome == EmuOutcome.Miss)
     }
@@ -1905,18 +1905,18 @@ test "L8-06 icc: Spectre bounds-check index mask on LoadElem and StoreElem acros
     ]
 
     for abi in [IcAbi.Win64, IcAbi.SysV] {
-        base_get := CompileStubOps(a, ic.StubKindGet, 40, 0, elem_get_ops[..], abi, &targets).Must()
-        off_get := CompileStubOpsWithOptions(a, ic.StubKindGet, 40, 0, elem_get_ops[..], abi, &targets, off_opts).Must()
-        on_get := CompileStubOpsWithOptions(a, ic.StubKindGet, 40, 0, elem_get_ops[..], abi, &targets, on_opts).Must()
+        base_get := CompileStubOps(a, ic.StubKindGet, 40, 0, &elem_get_ops, abi, &targets).Must()
+        off_get := CompileStubOpsWithOptions(a, ic.StubKindGet, 40, 0, &elem_get_ops, abi, &targets, off_opts).Must()
+        on_get := CompileStubOpsWithOptions(a, ic.StubKindGet, 40, 0, &elem_get_ops, abi, &targets, on_opts).Must()
         Assert(base_get.code_len == off_get.code_len && off_get.Bytes().Len() == base_get.Bytes().Len())
         for i in 0..base_get.Bytes().Len() {
             Assert(base_get.Bytes()[i] == off_get.Bytes()[i])
         }
         Assert(on_get.code_len > base_get.code_len)
 
-        base_set := CompileStubOps(a, ic.StubKindSet, 41, 0, elem_set_ops[..], abi, &targets).Must()
-        off_set := CompileStubOpsWithOptions(a, ic.StubKindSet, 41, 0, elem_set_ops[..], abi, &targets, off_opts).Must()
-        on_set := CompileStubOpsWithOptions(a, ic.StubKindSet, 41, 0, elem_set_ops[..], abi, &targets, on_opts).Must()
+        base_set := CompileStubOps(a, ic.StubKindSet, 41, 0, &elem_set_ops, abi, &targets).Must()
+        off_set := CompileStubOpsWithOptions(a, ic.StubKindSet, 41, 0, &elem_set_ops, abi, &targets, off_opts).Must()
+        on_set := CompileStubOpsWithOptions(a, ic.StubKindSet, 41, 0, &elem_set_ops, abi, &targets, on_opts).Must()
         Assert(base_set.code_len == off_set.code_len && on_set.code_len > base_set.code_len)
 
         var mem := NewEmuMem()

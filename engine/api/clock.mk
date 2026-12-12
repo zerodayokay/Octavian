@@ -81,7 +81,7 @@ HostClockNowEpochNs(host: ?dyn.SharedRef, ctx: u64): i64 {
 
 ResolveSingleOffsetUncached(io: Io, utc_epoch_sec: i64): i32 {
     var scratch: [ClockScratchBytes]u8 = [0; ClockScratchBytes]
-    var fh := mem.FixedHeap.New(mut scratch[..])
+    var fh := mem.FixedHeap.New(mut scratch)
     var tmp := Arena.NewIn(fh.Alloc()) else {
         return 0
     }
@@ -92,7 +92,7 @@ ResolveSingleOffsetUncached(io: Io, utc_epoch_sec: i64): i32 {
 
 PopulateZoneCache(io: Io, c: &HostClockCache) {
     var scratch: [ClockScratchBytes]u8 = [0; ClockScratchBytes]
-    var fh := mem.FixedHeap.New(mut scratch[..])
+    var fh := mem.FixedHeap.New(mut scratch)
     var tmp := Arena.NewIn(fh.Alloc()) else {
         // relaxed; published by the release store on zone_state below
         c.zone_complete.Store(0, atomic.Relaxed)
@@ -212,7 +212,7 @@ HostClockLocalOffsetSec(host: ?dyn.SharedRef, ctx: u64, utc_epoch_sec: i64): i32
 
 ResolveTzNameUncached(io: Io, dst: mut []u8): int {
     var scratch: [16_384]u8 = [0; 16_384]
-    var fh := mem.FixedHeap.New(mut scratch[..])
+    var fh := mem.FixedHeap.New(mut scratch)
     var tmp := Arena.NewIn(fh.Alloc()) else {
         utc := b"UTC"
         n := if utc.Len() < dst.Len() { utc.Len() } else { dst.Len() }
@@ -233,7 +233,7 @@ ResolveTzNameUncached(io: Io, dst: mut []u8): int {
 
 PopulateTzNameCache(io: Io, c: &HostClockCache) {
     var buf: [ClockTzCap]u8 = [0; ClockTzCap]
-    n := ResolveTzNameUncached(io, mut buf[..])
+    n := ResolveTzNameUncached(io, mut buf)
     for w in 0..ClockTzWords {
         var acc: u64 = 0
         for b in 0..8 {

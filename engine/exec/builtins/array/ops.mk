@@ -1,3 +1,4 @@
+import oct_heap.cage
 // Why: Centralizes shared array helpers for creation, length coercion, species creation, element fast paths, generic property ops, and interrupt polling.
 // What: `MaxSafeLength`, `MaxIndex`, `PollMask`, `Poll`, `Atom`, `Num`, `Look`, `LookAt`, `Writable`, `ArrayLen`, `FastArray`, `ProtosElementFree`, `IsArrayStatus`, `IsArray`, `NewArray`, `StoreElement`, `LengthOf`, `ToLength`, `GetIndex`, `HasIndex`, `GetIfPresent`, `SetIndex`, `Refused`, `CreateIndex`, `DeleteIndex`, `SetLength`, `SpeciesCreate`.
 // How: Uses direct lattice-store reads and `exotic.ArraySetIndex` writes when shape flags and element-free prototypes guarantee no interceptors, falling back to full internal methods and rooting operands in `runtime.Temps` across script calls.
@@ -42,8 +43,14 @@ export Atom(env: mut runtime.Env, name: str): ?u32 {
     return some(atom)
 }
 
+/// The largest `n` that `Num` boxes as an Int32 word directly (2^31 - 1), the word `FromNumber` gives it.
+const NumInt32Max: u64 = 0x7FFF_FFFF
+
 /// A Number word for an integer `n` below 2^53.
 export Num(n: u64): word.Value {
+    if n <= NumInt32Max {
+        return word.BoxInt32(Cast[i32](n))
+    }
     return value.FromNumber(Cast[f64](n))
 }
 
@@ -89,23 +96,43 @@ export FastArray(env: mut runtime.Env, v: word.Value): ?u32 {
 /// True when no object on `obj`'s prototype chain holds an element or is exotic for its elements, so a hole or an
 /// index past the end reads `undefined` and a write there finds no setter: a walk of the (short) chain, one shape and
 /// one store header per prototype, in place of the no-elements protector.
-// OCT: checks the prototype chain directly until define paths invalidate the no-elements protector.
+// OCT: VC6's no-elements protector is not broken by the define paths yet, so the chain is checked here; when L1-64's
+// defines invalidate it, this becomes one protector read.
+// each step reads the object's header once (shape id, kind byte and elements index, one HV4 check) and its
+// shape once (flags and prototype word), where GetPrototypeOf, LookAt and ReadStore each read them again; a prototype
+// with no store (elements index 0) holds no element without its store header being read. Reads only, no safepoint.
 export ProtosElementFree(env: mut runtime.Env, obj: u32): bool {
-    var cur := obj
+    hdr := env.s.bt.ReadCell(env.s.c, obj, cage.ObjectHeaderBytes) else {
+        return false
+    }
+    var rec := env.ss.GetShape(hdr.U32(cage.OffShapeId))
     for {
-        p := runtime.GetPrototypeOf(env, cur)
+        if rec.instance_type == cell.InstanceProxy {
+            // A Proxy receiver's [[GetPrototypeOf]] is a trap: the generic path runs it.
+            return false
+        }
+        p := runtime.ResolveProtoParts(&*env.realm, &*env.jobs, &rec) else {
+            // A prototype no realm resolves takes the generic path, which reports it.
+            return false
+        }
         if !word.IsObject(p) {
-            // A sentinel (a prototype no realm resolves) takes the generic path, which reports it.
             return !word.IsSentinel(p)
         }
-        cur = word.RefIndex(p)
-        l := LookAt(env, cur)
-        if !elements.IsLatticeKind(l.kind) || (l.flags & (shape.ShapeFlagExoticGet | shape.ShapeFlagIntegerIndexed)) != 0 {
+        cur := word.RefIndex(p)
+        ph := env.s.bt.ReadCell(env.s.c, cur, cage.ObjectHeaderBytes) else {
             return false
         }
-        var h := runtime.HeapOf(mut *env.s)
-        if elements.ReadStore(&h, cur).len != 0 {
+        rec = env.ss.GetShape(ph.U32(cage.OffShapeId))
+        kind := ph.U8(cage.OffAux8) & cage.KindMask
+        if rec.instance_type == cell.InstanceProxy || !elements.IsLatticeKind(kind) ||
+            (rec.flags & (shape.ShapeFlagExoticGet | shape.ShapeFlagIntegerIndexed)) != 0 {
             return false
+        }
+        if ph.U32(cage.OffElements) != 0 {
+            var h := runtime.HeapOf(mut *env.s)
+            if elements.ReadStore(&h, cur).len != 0 {
+                return false
+            }
         }
     }
 }
@@ -370,7 +397,7 @@ export SetLength(env: mut runtime.Env, o: word.Value, len: u64): word.Value {
 /// ArraySpeciesCreate(original, length): obeys `@@species` and cross-realm `%Array%` reset (steps 1-8), rooting
 /// `original` and `C` across every JS/allocating call.
 export SpeciesCreate(env: mut runtime.Env, original: word.Value, len: u64): word.Value {
-    t := runtime.ReserveTopWith(env, [original, word.Undefined][..]) else {
+    t := runtime.ReserveTopWith(env, &[original, word.Undefined]) else {
         return word.Exc
     }
     defer runtime.Release(env, t)
@@ -432,5 +459,5 @@ SpeciesCreateIn(env: mut runtime.Env, t: &runtime.Temps, len: u64): word.Value {
     // 8. Return ? Construct(C, « 𝔽(length) »).
     ctor := t.Load(&*env.vs, 1)
     args := [Num(len)]
-    return runtime.Construct(env, ctor, args[..], ctor)
+    return runtime.Construct(env, ctor, &args, ctor)
 }

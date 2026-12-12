@@ -59,7 +59,7 @@ GetClassMetaPrivateName(env: mut Env): word.Value {
         return word.Exc
     }
     pn_w := word.EncodeSymbolUnchecked(pn)
-    t := ReserveTopWith(env, [pn_w][..]) else {
+    t := ReserveTopWith(env, &[pn_w]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -230,7 +230,7 @@ CreateClassAt(env: mut Env, fp: u64, x: &Exited): word.Value {
 
     // Temps: 0=parent, 1=ctor_proto, 2=proto_parent, 3=proto, 4=cls, 5=priv_arr, 6=fields_arr, 7=pm_arr, 8=scratch, 9=scratch2, 10=pn.
     init_cc := [In(&*env, fp, x, 2), word.Undefined, word.Undefined, word.Undefined, word.Undefined, word.Undefined, word.Undefined, word.Undefined, word.Undefined, word.Undefined, word.Undefined]
-    t := ReserveTopWith(env, init_cc[..]) else {
+    t := ReserveTopWith(env, &init_cc) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -391,7 +391,7 @@ CreateClassAt(env: mut Env, fp: u64, x: &Exited): word.Value {
             }
             var h_fe := HeapOf(mut *env.s)
             var f_entry: [3]word.Value = [word.BoxInt32(i32(fflags)), t.Load(&*env.vs, 8), t.Load(&*env.vs, 9)]
-            fe_cl := closure.NewCaptureList(mut h_fe, f_entry[..]) else err {
+            fe_cl := closure.NewCaptureList(mut h_fe, &f_entry) else err {
                 return Fault(env, err)
             }
             t.Store(mut *env.vs, 8, word.EncodeObjectUnchecked(fe_cl))
@@ -454,7 +454,7 @@ CreateClassAt(env: mut Env, fp: u64, x: &Exited): word.Value {
                     // Record instance private method/accessor in `t[7]` (`[pn_w, mflags, closure]`) for instance init.
                     var h_pm := HeapOf(mut *env.s)
                     var pm_e: [3]word.Value = [t.Load(&*env.vs, 10), word.BoxInt32(i32(mflags)), t.Load(&*env.vs, 8)]
-                    pm_cl := closure.NewCaptureList(mut h_pm, pm_e[..]) else err {
+                    pm_cl := closure.NewCaptureList(mut h_pm, &pm_e) else err {
                         return Fault(env, err)
                     }
                     t.Store(mut *env.vs, 9, word.EncodeObjectUnchecked(pm_cl))
@@ -479,7 +479,7 @@ CreateClassAt(env: mut Env, fp: u64, x: &Exited): word.Value {
         t.Store(mut *env.vs, 9, meta_pn)
         var h_m := HeapOf(mut *env.s)
         var meta_pair: [2]word.Value = [t.Load(&*env.vs, 6), t.Load(&*env.vs, 7)]
-        mcl := closure.NewCaptureList(mut h_m, meta_pair[..]) else err {
+        mcl := closure.NewCaptureList(mut h_m, &meta_pair) else err {
             return Fault(env, err)
         }
         t.Store(mut *env.vs, 8, word.EncodeObjectUnchecked(mcl))
@@ -517,7 +517,7 @@ InstallPrivateMethodOrAccessor(env: mut Env, t: &Temps, obj_slot: u64, pn_idx: u
                 if is_get { t.Load(&*env.vs, fn_slot) } else { old_g },
                 if is_set { t.Load(&*env.vs, fn_slot) } else { old_s },
             ]
-            new_cl := closure.NewCaptureList(mut h, next_pair[..]) else err {
+            new_cl := closure.NewCaptureList(mut h, &next_pair) else err {
                 return Fault(env, err)
             }
             key := prop.SymbolPropertyKey(prop.CellsOf(&h), pn_idx)
@@ -534,11 +534,11 @@ InstallPrivateMethodOrAccessor(env: mut Env, t: &Temps, obj_slot: u64, pn_idx: u
         if is_get { t.Load(&*env.vs, fn_slot) } else { word.Undefined },
         if is_set { t.Load(&*env.vs, fn_slot) } else { word.Undefined },
     ]
-    cl := closure.NewCaptureList(mut h2, pair[..]) else err {
+    cl := closure.NewCaptureList(mut h2, &pair) else err {
         return Fault(env, err)
     }
     init_pt := [word.EncodeObjectUnchecked(cl)]
-    pt := ReserveTopWith(env, init_pt[..]) else {
+    pt := ReserveTopWith(env, &init_pt) else {
         return word.Exc
     }
     defer Release(env, pt)
@@ -666,7 +666,7 @@ SuperCallAt(env: mut Env, fp: u64, pc: u32, x: &Exited, is_spread: bool): Resume
         _ = args.Done()
     }
     // Temps: 0=callee, 1=new_target, 2=super_ctor, 3=result.
-    t := ReserveTopWith(env, [callee, new_target, word.Undefined, word.Undefined][..]) else {
+    t := ReserveTopWith(env, &[callee, new_target, word.Undefined, word.Undefined]) else {
         return Resume(fp: fp, pc: pc, raise: word.Exc)
     }
     defer Release(env, t)
@@ -780,7 +780,7 @@ SetSuperAt(env: mut Env, fp: u64, x: &Exited): word.Value {
         return InternalIn(env)
     }
     val := In(&*env, fp, x, 1)
-    t := ReserveTopWith(env, [val, word.Undefined][..]) else {
+    t := ReserveTopWith(env, &[val, word.Undefined]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -802,7 +802,7 @@ SetSuperAt(env: mut Env, fp: u64, x: &Exited): word.Value {
 // `Op.GetSuperKeyed d, key, f`
 GetSuperKeyedAt(env: mut Env, fp: u64, x: &Exited): word.Value {
     key_v := In(&*env, fp, x, 1)
-    t := ReserveTopWith(env, [key_v, word.Undefined][..]) else {
+    t := ReserveTopWith(env, &[key_v, word.Undefined]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -826,7 +826,7 @@ GetSuperKeyedAt(env: mut Env, fp: u64, x: &Exited): word.Value {
 SetSuperKeyedAt(env: mut Env, fp: u64, x: &Exited): word.Value {
     key_v := In(&*env, fp, x, 0)
     val := In(&*env, fp, x, 1)
-    t := ReserveTopWith(env, [key_v, val, word.Undefined][..]) else {
+    t := ReserveTopWith(env, &[key_v, val, word.Undefined]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -864,7 +864,7 @@ DefinePrivateAt(env: mut Env, fp: u64, x: &Exited): word.Value {
     if !word.IsSymbol(pn_w) {
         return InternalIn(env)
     }
-    t := ReserveTopWith(env, [o, v, pn_w][..]) else {
+    t := ReserveTopWith(env, &[o, v, pn_w]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -881,7 +881,7 @@ GetPrivateAt(env: mut Env, fp: u64, x: &Exited): word.Value {
     if !word.IsSymbol(pn_w) {
         return InternalIn(env)
     }
-    t := ReserveTopWith(env, [o, pn_w, word.Undefined][..]) else {
+    t := ReserveTopWith(env, &[o, pn_w, word.Undefined]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -910,7 +910,7 @@ SetPrivateAt(env: mut Env, fp: u64, x: &Exited): word.Value {
     if !word.IsSymbol(pn_w) {
         return InternalIn(env)
     }
-    t := ReserveTopWith(env, [o, pn_w, v, word.Undefined][..]) else {
+    t := ReserveTopWith(env, &[o, pn_w, v, word.Undefined]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -924,7 +924,7 @@ SetPrivateAt(env: mut Env, fp: u64, x: &Exited): word.Value {
             return ThrowIn(env, ErrorKind.TypeError, "Private accessor was defined without a setter")
         }
         args := [t.Load(&*env.vs, 2)]
-        res := CallFunction(env, setter, t.Load(&*env.vs, 0), args[..])
+        res := CallFunction(env, setter, t.Load(&*env.vs, 0), &args)
         return if word.IsSentinel(res) { res } else { word.Undefined }
     }
     if (p.attrs & shape.AttrWritable) == 0 {

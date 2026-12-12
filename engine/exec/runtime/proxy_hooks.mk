@@ -172,7 +172,7 @@ ProxyReceiverSet(env: mut Env, receiver: u32, key: prop.PropertyKey, v: word.Val
     rw := word.EncodeObject(receiver) else {
         return InternalIn(env)
     }
-    t := ReserveTopWith(env, [rw, v][..]) else {
+    t := ReserveTopWith(env, &[rw, v]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -207,7 +207,7 @@ ProxyOwnKeysInto(env: mut Env, obj: u32, indexes: mut List[u32], names: mut List
     if !word.IsObject(arr) || LookShape(&*env, word.RefIndex(arr)).instance_type != shape.InstanceArray {
         return InternalIn(env)
     }
-    t := ReserveTopWith(env, [arr][..]) else {
+    t := ReserveTopWith(env, &[arr]) else {
         return word.Exc
     }
     defer Release(env, t)

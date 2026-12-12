@@ -236,9 +236,22 @@ export CallFunction(env: mut Env, f: word.Value, this: word.Value, args: []word.
     return call(env, f, this, args)
 }
 
-/// A storage failure a path cannot recover from (out of memory, or a cell the checks refuse): an internal error
-/// thrown as a real Error value, never a panic (G1).
+/// True iff the agent's integrity/OOM flag is set.
+export HeapLost(env: &Env): bool {
+    return halo.Flagged(&*env.s.agent_cx)
+}
+
+/// Returns `word.Term` when the agent has lost heap integrity / hit hard OOM, else `word.Exc`.
+export FailSentinel(env: &Env): word.Value {
+    return if halo.Flagged(&*env.s.agent_cx) { word.Term } else { word.Exc }
+}
+
+/// A storage failure a path cannot recover from (out of memory, or a cell the checks refuse): terminates cleanly when
+/// the agent's integrity/hard-OOM flag is set, otherwise throws an internal Error, never panics (G1).
 export Fault(env: mut Env, err: vm.Error): word.Value {
     _ = err
+    if halo.Flagged(&*env.s.agent_cx) {
+        return word.Term
+    }
     return ThrowIn(env, ErrorKind.Internal, "Internal error")
 }

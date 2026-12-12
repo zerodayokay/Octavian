@@ -36,7 +36,7 @@ test "opt: constant folding + strict trap preservation (1/0, INT_MIN/-1, trunc N
     no_p: [0]u8 = []
     res_i32: [1]u8 = [0x7F]
     no_l: [1]u8 = [0x00]
-    b1 := BuildTestModule(a, no_p[..], res_i32[..], no_l[..], code1.out.Items(), false, false, false)
+    b1 := BuildTestModule(a, &no_p, &res_i32, &no_l, code1.out.Items(), false, false, false)
     var m1 := wasm.ValidateModule(alloc, b1).Must()
     defer m1.Free(alloc)
 
@@ -62,7 +62,7 @@ test "opt: constant folding + strict trap preservation (1/0, INT_MIN/-1, trunc N
     code2.B(wasm.OpI32Const)
     code2.I32(7)
     code2.B(wasm.OpEnd)
-    b2 := BuildTestModule(a, no_p[..], res_i32[..], no_l[..], code2.out.Items(), false, false, false)
+    b2 := BuildTestModule(a, &no_p, &res_i32, &no_l, code2.out.Items(), false, false, false)
     var m2 := wasm.ValidateModule(alloc, b2).Must()
     defer m2.Free(alloc)
     f2 := BuildAndOptimizeO2(a, &m2, 0, BuildOptions.Default(true), opts).Must()
@@ -83,7 +83,7 @@ test "opt: constant folding + strict trap preservation (1/0, INT_MIN/-1, trunc N
     code3.B(wasm.OpI32DivS)
     code3.B(wasm.OpI32Add)
     code3.B(wasm.OpEnd)
-    b3 := BuildTestModule(a, no_p[..], res_i32[..], no_l[..], code3.out.Items(), false, false, false)
+    b3 := BuildTestModule(a, &no_p, &res_i32, &no_l, code3.out.Items(), false, false, false)
     var m3 := wasm.ValidateModule(alloc, b3).Must()
     defer m3.Free(alloc)
     f3 := BuildAndOptimizeO2(a, &m3, 0, BuildOptions.Default(true), opts).Must()
@@ -97,7 +97,7 @@ test "opt: constant folding + strict trap preservation (1/0, INT_MIN/-1, trunc N
     code4.F64Bits(0x7FF8_0000_0000_0000)
     code4.B(wasm.OpI32TruncF64S)
     code4.B(wasm.OpEnd)
-    b4 := BuildTestModule(a, no_p[..], res_i32[..], no_l[..], code4.out.Items(), false, false, false)
+    b4 := BuildTestModule(a, &no_p, &res_i32, &no_l, code4.out.Items(), false, false, false)
     var m4 := wasm.ValidateModule(alloc, b4).Must()
     defer m4.Free(alloc)
     f4 := BuildAndOptimizeO2(a, &m4, 0, BuildOptions.Default(true), opts).Must()
@@ -191,7 +191,7 @@ test "opt: magic-multiply unsigned div/rem mathematical accuracy & IR lowering" 
     p1: [1]u8 = [0x7F]
     r1: [1]u8 = [0x7F]
     nl: [1]u8 = [0x00]
-    bytes := BuildTestModule(a, p1[..], r1[..], nl[..], code.out.Items(), false, false, false)
+    bytes := BuildTestModule(a, &p1, &r1, &nl, code.out.Items(), false, false, false)
     var m := wasm.ValidateModule(alloc, bytes).Must()
     defer m.Free(alloc)
 
@@ -271,7 +271,7 @@ test "opt: algebraic identities, LeaScale, address-mode folding, and BrCmp fusio
     p1: [1]u8 = [0x7F]
     r1: [1]u8 = [0x7F]
     nl: [1]u8 = [0x00]
-    bytes := BuildTestModule(a, p1[..], r1[..], nl[..], code.out.Items(), true, false, false)
+    bytes := BuildTestModule(a, &p1, &r1, &nl, code.out.Items(), true, false, false)
     var m := wasm.ValidateModule(alloc, bytes).Must()
     defer m.Free(alloc)
 
@@ -370,7 +370,7 @@ test "opt: scoped GVN deduplicates LoadMemBase/ALU across dominators and respect
     p1: [1]u8 = [0x7F]
     r1: [1]u8 = [0x7F]
     nl: [1]u8 = [0x00]
-    bytes := BuildTestModule(a, p1[..], r1[..], nl[..], code.out.Items(), true, true, false)
+    bytes := BuildTestModule(a, &p1, &r1, &nl, code.out.Items(), true, true, false)
     var m := wasm.ValidateModule(alloc, bytes).Must()
     defer m.Free(alloc)
 
@@ -454,7 +454,7 @@ test "opt: LICM hoists invariant LoadMemBase & pure arithmetic, refuses to hoist
     params: [3]u8 = [0x7F, 0x7F, 0x7F]
     results: [1]u8 = [0x7F]
     locs: [3]u8 = [0x01, 0x02, 0x7F]
-    bytes := BuildTestModule(a, params[..], results[..], locs[..], code.out.Items(), true, false, false)
+    bytes := BuildTestModule(a, &params, &results, &locs, code.out.Items(), true, false, false)
     var m := wasm.ValidateModule(alloc, bytes).Must()
     defer m.Free(alloc)
 
@@ -533,7 +533,7 @@ test "opt: BCE eliminates constant-in-bounds, dominated checks, and counted-loop
     p1: [1]u8 = [0x7F]
     r1: [1]u8 = [0x7F]
     nl: [1]u8 = [0x00]
-    bytes := BuildTestModule(a, p1[..], r1[..], nl[..], code.out.Items(), true, false, false)
+    bytes := BuildTestModule(a, &p1, &r1, &nl, code.out.Items(), true, false, false)
     var m := wasm.ValidateModule(alloc, bytes).Must()
     defer m.Free(alloc)
 
@@ -593,7 +593,7 @@ test "opt: BCE eliminates constant-in-bounds, dominated checks, and counted-loop
 
     no_p: [0]u8 = []
     locs2: [3]u8 = [0x01, 0x02, 0x7F]
-    bytes2 := BuildTestModule(a, no_p[..], r1[..], locs2[..], code2.out.Items(), true, false, false)
+    bytes2 := BuildTestModule(a, &no_p, &r1, &locs2, code2.out.Items(), true, false, false)
     var m2 := wasm.ValidateModule(alloc, bytes2).Must()
     defer m2.Free(alloc)
 
@@ -610,7 +610,7 @@ test "opt: small-callee inlining + post-inline constant folding + recursion guar
 
     var mb := WasmBuf.New(a)
     mb.Header()
-    // Type 0: (i32, i32) -> (i32); Type 1: () -> (i32); Type 2: (i32) -> (i32)
+    // Type 0: (i32, i32) -> (i32); Type 1: -> (i32); Type 2: (i32) -> (i32)
     var tsec := WasmBuf.New(a)
     tsec.U32(3)
     tsec.B(0x60)

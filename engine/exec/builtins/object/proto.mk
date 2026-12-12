@@ -126,7 +126,7 @@ export ObjectToString(env: mut runtime.Env, this: word.Value): word.Value {
     if word.IsSentinel(o) {
         return o
     }
-    t := runtime.ReserveTopWith(env, [o, word.Undefined][..]) else {
+    t := runtime.ReserveTopWith(env, &[o, word.Undefined]) else {
         return word.Exc
     }
     defer runtime.Release(env, t)

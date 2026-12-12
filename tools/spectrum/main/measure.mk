@@ -45,17 +45,17 @@ CopyHead(a: &Arena, io: Io, m: &Measure): OutOfMemory!?str from a {
     fs.MakeDirAll(io, m.scratch) else { return none }
     tar := try a.Fmt("{s}/head.tar", (s: m.scratch))
     arch := ["git", "-C", m.root, "archive", "-o", tar, "HEAD"]
-    a1 := RunCapture(a, io, arch[..]) else { return none }
+    a1 := RunCapture(a, io, &arch) else { return none }
     if a1.code != 0 {
         return none
     }
     untar := ["tar", "-xf", tar, "-C", m.scratch]
-    a2 := RunCapture(a, io, untar[..]) else { return none }
+    a2 := RunCapture(a, io, &untar) else { return none }
     if a2.code != 0 {
         return none
     }
     rev := ["git", "-C", m.root, "rev-parse", "HEAD"]
-    r := RunCapture(a, io, rev[..]) else { return none }
+    r := RunCapture(a, io, &rev) else { return none }
     if r.code != 0 {
         return none
     }
@@ -72,7 +72,7 @@ CompilesAt(a: &Arena, io: Io, m: &Measure, gl: &GenLine, text: str, fuel: i64): 
     fs.WriteAll(io, path, rewritten.AsBytes()) else { return none }
     member := try s.Fmt("{r}/{d}", (r: m.scratch, d: gl.member))
     argv := [m.mk, "check", member]
-    out := RunCapture(&s, io, argv[..]) else { return none }
+    out := RunCapture(&s, io, &argv) else { return none }
     if out.code == 0 {
         return some(true)
     }
@@ -113,12 +113,12 @@ Max(x: i64, y: i64): i64 {
 WarmCheckMs(a: &Arena, io: Io, m: &Measure): OutOfMemory!?i64 {
     all := try a.Fmt("{r}/...", (r: m.root))
     argv := [m.mk, "check", all]
-    first := RunCapture(a, io, argv[..]) else { return none }
+    first := RunCapture(a, io, &argv) else { return none }
     if first.code != 0 {
         return none
     }
     start := time.Now(io)
-    second := RunCapture(a, io, argv[..]) else { return none }
+    second := RunCapture(a, io, &argv) else { return none }
     took := time.Now(io).Since(start)
     if second.code != 0 {
         return none

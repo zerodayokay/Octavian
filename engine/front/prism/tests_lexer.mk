@@ -427,7 +427,7 @@ test "lexer builds incremental LineTable across comments, strings, and templates
             rng = rng ^ (rng << 17)
             fuzz_buf[k] = Trunc[u8](rng)
         }
-        var flex := try Lexer.NewBytes(a, fuzz_buf[..], false, false)
+        var flex := try Lexer.NewBytes(a, &fuzz_buf, false, false)
         for _ in 0..64 {
             tok := flex.NextToken(LexGoal.RegExp) else { break }
             if tok.kind == TokenKind.Eof {
@@ -475,7 +475,7 @@ test "lexer tracks non-ASCII and U+2028/U+2029 inside strings and templates and 
     // RegExp literal containing a literal lone surrogate in WTF-8 (via Source.FromUtf16) validates without error.
     // Source: /<D800>/u
     rx_units: [4]u16 = [0x002F, 0xD800, 0x002F, 0x0075]
-    rx_src := try Source.FromUtf16(a, "surr_rx.js", rx_units[..], SourceKind.Script, ParseGoal.ScriptGoal)
+    rx_src := try Source.FromUtf16(a, "surr_rx.js", &rx_units, SourceKind.Script, ParseGoal.ScriptGoal)
     var rx_lex := try Lexer.New(a, &rx_src, false)
     rx_tok := try rx_lex.NextToken(LexGoal.RegExp)
     Assert(rx_tok.kind == TokenKind.RegExp)

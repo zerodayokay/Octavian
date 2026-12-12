@@ -45,7 +45,7 @@ test "L-450 staged EnterRay records the exact frozen extent and four empty spill
     Assert(ray.start == int(image.stubs[masm.SharedStubId.EnterRay.Id()]))
     Assert(ray.end == int(image.stubs[masm.SharedStubId.EnterNative.Id()]))
     Assert(staged.entry_start == int(image.stubs[SharedEntryStubId]) && staged.entry_end == image.code.Len())
-    maps := stack.StackMaps.Of(staged.ray_maps[..])
+    maps := stack.StackMaps.Of(&staged.ray_maps)
     Assert(maps.Count() == ray.shim_return_pcs.Len())
     for pc in ray.shim_return_pcs {
         at := Trunc[u32](pc)

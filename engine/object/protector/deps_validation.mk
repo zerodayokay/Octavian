@@ -47,7 +47,7 @@ export AssumptionTable.ValidatePendingNoDebugLeaf(mut self, deps: &DepTable, cod
     if Trunc[u32](stamp) < DynamicCellBase {
         return false
     }
-    return try self.ValidateRealmLeaf(deps, code_index, realm_id, [stamp][..], false)
+    return try self.ValidateRealmLeaf(deps, code_index, realm_id, &[stamp], false)
 }
 
 AssumptionTable.ValidateRealmLeaf(mut self, deps: &DepTable, code_index: u32, realm_id: u32,

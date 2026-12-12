@@ -112,7 +112,7 @@ IrBuildDiamond(g: mut Graph): layout.CompileError!IrDiamond {
     b3 := try g.AddBlock()
     b4 := try g.AddBlock()
     p := try g.AddImm(b0, Op.Param, Rep.Tagged, ParamArg0, NoInputs)
-    c := try g.Add(b0, Op.TagTest, Rep.Bit, [p][..])
+    c := try g.Add(b0, Op.TagTest, Rep.Bit, &[p])
     _ = try g.SetBranch(b0, c, b1, b2)
     one := try g.AddImm(b1, Op.ConstTagged, Rep.Tagged, 1, NoInputs)
     _ = try g.SetJump(b1, b3)
@@ -148,7 +148,7 @@ test "helios_ir builders: blocks, phis per predecessor edge, terminators and the
     b6 := try g.AddBlock()
     k := try g.AddImm(b5, Op.ConstInt32, Rep.Int32, 7, NoInputs)
     phi6 := try g.AddPhi(b6, Rep.Int32)
-    sw := try g.SetSwitch(b5, k, [u32(1), 2][..], [b6, b6][..], b6)
+    sw := try g.SetSwitch(b5, k, &[u32(1), 2], &[b6, b6], b6)
     Assert(g.Preds(b6).Len() == 3 && g.InputCount(phi6) == 3)
     Assert(g.Succs(b5).Len() == 3)
     run := g.ExtraRun(g.NodeAt(sw).imm)
@@ -182,8 +182,8 @@ test "helios_ir builders: lists, InsertBefore, Unlink and Place, Remove, Replace
     var g := Graph.New(&arena)
     b := try g.AddBlock()
     x := try g.AddImm(b, Op.ConstInt32, Rep.Int32, 1, NoInputs)
-    z := try g.Add(b, Op.Int32Add, Rep.Int32, [x, x][..])
-    y := try g.InsertBefore(z, Op.Int32Neg, Rep.Int32, [x][..])
+    z := try g.Add(b, Op.Int32Add, Rep.Int32, &[x, x])
+    y := try g.InsertBefore(z, Op.Int32Neg, Rep.Int32, &[x])
     Assert(g.First(b) == x && g.Next(x) == y && g.Next(y) == z && g.Last(b) == z && g.Prev(z) == y)
     // Detach y (O2's skeleton split) and place it again at the end.
     try g.Unlink(y)
@@ -196,10 +196,10 @@ test "helios_ir builders: lists, InsertBefore, Unlink and Place, Remove, Replace
     }
     Assert(f4)
     // A detached node made with NoBlock.
-    f := try g.Add(NoBlock, Op.Int32Not, Rep.Int32, [x][..])
+    f := try g.Add(NoBlock, Op.Int32Not, Rep.Int32, &[x])
     Assert(g.IsFloating(f))
     // Forwarding: every use of x reads y; frame-state entries too.
-    fs := try g.InternFrameState(0, 4, NoFrameState, NoReg, [x, NoNode, NoNode, NoNode, x][..])
+    fs := try g.InternFrameState(0, 4, NoFrameState, NoReg, &[x, NoNode, NoNode, NoNode, x])
     try g.ReplaceUses(x, y)
     Assert(g.Input(z, 0) == y && g.Input(z, 1) == y && g.Input(f, 0) == y)
     Assert(g.FrameStateValue(fs, 0) == y && g.FrameStateValue(fs, FsRegs) == y)
@@ -220,31 +220,31 @@ test "helios_ir frame states are interned per compile, with parents and pending 
     var g := Graph.New(&arena)
     b := try g.AddBlock()
     v := try g.AddImm(b, Op.ConstTagged, Rep.Tagged, 5, NoInputs)
-    outer := try g.InternFrameState(0, 10, NoFrameState, 3, [v, v, v, v, v, NoNode][..])
-    again := try g.InternFrameState(0, 10, NoFrameState, 3, [v, v, v, v, v, NoNode][..])
+    outer := try g.InternFrameState(0, 10, NoFrameState, 3, &[v, v, v, v, v, NoNode])
+    again := try g.InternFrameState(0, 10, NoFrameState, 3, &[v, v, v, v, v, NoNode])
     Assert(outer == again)
-    other := try g.InternFrameState(0, 10, NoFrameState, NoReg, [v, v, v, v, v, NoNode][..])
+    other := try g.InternFrameState(0, 10, NoFrameState, NoReg, &[v, v, v, v, v, NoNode])
     Assert(other != outer)
-    inner := try g.InternFrameState(1, 0, outer, NoReg, [v, v, v, v][..])
+    inner := try g.InternFrameState(1, 0, outer, NoReg, &[v, v, v, v])
     Assert(g.FrameStateAt(inner).parent == outer && g.FrameStateAt(outer).pending == 3)
     // Enough states to rehash the table several times; each stays found.
     var ids := List[FrameStateId].New(&arena)
     for i in 0..100 {
-        id := try g.InternFrameState(0, Trunc[u32](100 + i), NoFrameState, NoReg, [v, v, v, v][..])
+        id := try g.InternFrameState(0, Trunc[u32](100 + i), NoFrameState, NoReg, &[v, v, v, v])
         try ids.Push(id)
     }
     for i in 0..100 {
-        id := try g.InternFrameState(0, Trunc[u32](100 + i), NoFrameState, NoReg, [v, v, v, v][..])
+        id := try g.InternFrameState(0, Trunc[u32](100 + i), NoFrameState, NoReg, &[v, v, v, v])
         Assert(id == ids[i])
     }
     Assert(g.FrameStateCount() == 103)
     // Too few values for the header, or a bad parent, fail.
-    f6 := match g.InternFrameState(0, 0, NoFrameState, NoReg, [v][..]) {
+    f6 := match g.InternFrameState(0, 0, NoFrameState, NoReg, &[v]) {
         ok(_) { false }
         err(_) { true }
     }
     Assert(f6)
-    f7 := match g.InternFrameState(0, 0, 999, NoReg, [v, v, v, v][..]) {
+    f7 := match g.InternFrameState(0, 0, 999, NoReg, &[v, v, v, v]) {
         ok(_) { false }
         err(_) { true }
     }
@@ -290,13 +290,13 @@ test "helios_ir use index counts operands and frame-state entries of live nodes"
     var g := Graph.New(&arena)
     b := try g.AddBlock()
     x := try g.AddImm(b, Op.ConstInt32, Rep.Int32, 1, NoInputs)
-    y := try g.Add(b, Op.Int32Add, Rep.Int32, [x, x][..])
+    y := try g.Add(b, Op.Int32Add, Rep.Int32, &[x, x])
     t := try g.AddImm(b, Op.ConstTagged, Rep.Tagged, 0, NoInputs)
-    fs := try g.InternFrameState(0, 0, NoFrameState, NoReg, [t, t, t, t, NoNode][..])
-    chk := try g.Add(b, Op.Guard, Rep.None, [try g.Add(b, Op.Int32Eq, Rep.Bit, [y, x][..])][..])
+    fs := try g.InternFrameState(0, 0, NoFrameState, NoReg, &[t, t, t, t, NoNode])
+    chk := try g.Add(b, Op.Guard, Rep.None, [try g.Add(b, Op.Int32Eq, Rep.Bit, &[y, x])][..])
     try g.SetFrameState(chk, fs)
     _ = try g.SetReturn(b, t)
-    dead := try g.Add(b, Op.Int32Neg, Rep.Int32, [x][..])
+    dead := try g.Add(b, Op.Int32Neg, Rep.Int32, &[x])
     try g.Remove(dead)
     uses := try BuildUseIndex(&g, &arena)
     Assert(uses.Count(x) == 3)
@@ -334,7 +334,7 @@ test "helios_ir terminators stay off the lists: InsertBefore a terminator append
     b := try g.AddBlock()
     x := try g.AddImm(b, Op.ConstTagged, Rep.Tagged, 1, NoInputs)
     t := try g.SetReturn(b, x)
-    y := try g.InsertBefore(t, Op.Copy, Rep.Tagged, [x][..])
+    y := try g.InsertBefore(t, Op.Copy, Rep.Tagged, &[x])
     Assert(g.First(b) == x && g.Next(x) == y && g.Last(b) == y && g.Terminator(b) == t)
     u := try g.AddImm(NoBlock, Op.ConstTagged, Rep.Tagged, 2, NoInputs)
     try g.PlaceBefore(u, t)
@@ -379,8 +379,8 @@ test "helios_ir a forwarded node left on its list stays live with no uses until 
     var g := Graph.New(&arena)
     b := try g.AddBlock()
     p := try g.AddImm(b, Op.Param, Rep.Tagged, ParamArg0, NoInputs)
-    old := try g.Add(b, Op.Copy, Rep.Tagged, [p][..])
-    new := try g.Add(b, Op.Copy, Rep.Tagged, [p][..])
+    old := try g.Add(b, Op.Copy, Rep.Tagged, &[p])
+    new := try g.Add(b, Op.Copy, Rep.Tagged, &[p])
     _ = try g.SetReturn(b, old)
     try g.ReplaceUses(old, new)
     Assert(IsLiveNode(&g, old) && g.Input(g.Terminator(b), 0) == new)

@@ -29,19 +29,19 @@ ScopePreHoistStmtList(
             // A labelled `var` or (Annex B.3.1) function is declared like an unlabelled one.
             .LabelledStmt {
                 var one: [1]u32 = [n.b]
-                try ScopePreHoistStmtList(a, sb, br, one[..], scope_id, is_block_scope)
+                try ScopePreHoistStmtList(a, sb, br, &one, scope_id, is_block_scope)
             }
             .ExportDecl {
                 decl_n := br.extra[int(n.a)]
                 if decl_n != 0 {
                     var one: [1]u32 = [decl_n]
-                    try ScopePreHoistStmtList(a, sb, br, one[..], scope_id, is_block_scope)
+                    try ScopePreHoistStmtList(a, sb, br, &one, scope_id, is_block_scope)
                 }
             }
             .ExportDefaultDecl {
                 if br.nodes[int(n.a)].kind == NodeKind.FunctionDecl {
                     var one: [1]u32 = [n.a]
-                    try ScopePreHoistStmtList(a, sb, br, one[..], scope_id, is_block_scope)
+                    try ScopePreHoistStmtList(a, sb, br, &one, scope_id, is_block_scope)
                 }
             }
             _ {}
@@ -275,7 +275,7 @@ ScopeWalkStmt(
 ScopeWalkArm(a: &Arena into sb, sb: mut BodyScopeBuilder, br: &BodyRecord, stmt: u32, parent: u32, kind: ScopeKind): ParseResultError!void {
     sc := try sb.PushScope(a, parent, kind, false, ScopeOpener(stmt, true))
     var one: [1]u32 = [stmt]
-    try ScopePreHoistStmtList(a, sb, br, one[..], sc, true)
+    try ScopePreHoistStmtList(a, sb, br, &one, sc, true)
     try ScopeWalkStmt(a, sb, br, stmt, sc, 0, 0)
 }
 
@@ -459,7 +459,7 @@ ScopeWalkFor(a: &Arena into sb, sb: mut BodyScopeBuilder, br: &BodyRecord, idx: 
     if init_n != 0 {
         if br.nodes[int(init_n)].kind == NodeKind.VarDecl || is_lex_init {
             var one_i: [1]u32 = [init_n]
-            try ScopePreHoistStmtList(a, sb, br, one_i[..], f_sc, true)
+            try ScopePreHoistStmtList(a, sb, br, &one_i, f_sc, true)
             try ScopeWalkStmt(a, sb, br, init_n, f_sc, 0, 0)
         } else {
             try ScopeWalkExpr(a, sb, br, init_n, f_sc)
@@ -474,7 +474,7 @@ ScopeWalkFor(a: &Arena into sb, sb: mut BodyScopeBuilder, br: &BodyRecord, idx: 
         }
     }
     var one_b: [1]u32 = [body_n]
-    try ScopePreHoistStmtList(a, sb, br, one_b[..], f_sc, true)
+    try ScopePreHoistStmtList(a, sb, br, &one_b, f_sc, true)
     try ScopeWalkStmt(a, sb, br, body_n, f_sc, 1, 0)
 }
 
@@ -489,7 +489,7 @@ ScopeWalkForInOf(a: &Arena into sb, sb: mut BodyScopeBuilder, br: &BodyRecord, i
     f_sc := try sb.PushScope(a, scope_id, ScopeKind.Block, is_lex_lhs, ScopeOpener(idx, false))
     if is_lex_lhs || ln.kind == NodeKind.VarDecl {
         var one_l: [1]u32 = [lhs_n]
-        try ScopePreHoistStmtList(a, sb, br, one_l[..], f_sc, true)
+        try ScopePreHoistStmtList(a, sb, br, &one_l, f_sc, true)
         try ScopeWalkStmt(a, sb, br, lhs_n, f_sc, 0, 0)
     } else {
         try ScopeWalkWriteTarget(a, sb, br, lhs_n, f_sc)
@@ -497,6 +497,6 @@ ScopeWalkForInOf(a: &Arena into sb, sb: mut BodyScopeBuilder, br: &BodyRecord, i
     // ForIn/OfHeadEvaluation runs the right side in the enclosing scope (14.7.5.6).
     try ScopeWalkExpr(a, sb, br, rhs_n, scope_id)
     var one_b: [1]u32 = [body_n]
-    try ScopePreHoistStmtList(a, sb, br, one_b[..], f_sc, true)
+    try ScopePreHoistStmtList(a, sb, br, &one_b, f_sc, true)
     try ScopeWalkStmt(a, sb, br, body_n, f_sc, 1, 0)
 }

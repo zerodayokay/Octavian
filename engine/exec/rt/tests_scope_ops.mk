@@ -18,17 +18,17 @@ test "LoadCallee writes frame cell 5 to the instruction's register and answers t
     vs.WriteReg(fp, 3, word.Undefined)
     // LdCallee at pc 1, narrow and with a Wide prefix.
     narrow: [3]u8 = [ops.OpCode(ops.Op.Nop), ops.OpCode(ops.Op.LdCallee), 3]
-    Assert(LoadCallee(mut vs, fp, 1, narrow[..]).Must() == 3)
+    Assert(LoadCallee(mut vs, fp, 1, &narrow).Must() == 3)
     Assert(vs.ReadReg(fp, 3) == callee)
     vs.WriteReg(fp, 300, word.Undefined)
     wide: [4]u8 = [0xFE, ops.OpCode(ops.Op.LdCallee), 0x2C, 0x01]
-    Assert(LoadCallee(mut vs, fp, 0, wide[..]).Must() == 4)
+    Assert(LoadCallee(mut vs, fp, 0, &wide).Must() == 4)
     Assert(vs.ReadReg(fp, 300) == callee)
     // A truncated instruction or one with another operand count is refused, writing nothing.
     vs.WriteReg(fp, 3, word.Undefined)
     Assert(LoadCallee(mut vs, fp, 1, narrow[0..2]).IsNone())
     two: [3]u8 = [ops.OpCode(ops.Op.Mov), 3, 4]
-    Assert(LoadCallee(mut vs, fp, 0, two[..]).IsNone())
+    Assert(LoadCallee(mut vs, fp, 0, &two).IsNone())
     Assert(vs.ReadReg(fp, 3) == word.Undefined)
     vs.Release()
 }
@@ -60,7 +60,7 @@ test "Rt.GenericLdCallee runs LoadCallee and answers an internal error on a corr
     callee := word.EncodeObjectUnchecked(42)
     vs.WriteFrameCell(fp, stack.CellCallee, callee)
     code: [2]u8 = [ops.OpCode(ops.Op.LdCallee), 3]
-    Assert(Rt.GenericLdCallee(mut h, mut vs, fp, 0, code[..]) == 2)
+    Assert(Rt.GenericLdCallee(mut h, mut vs, fp, 0, &code) == 2)
     Assert(vs.ReadReg(fp, 3) == callee)
     Assert(Rt.GenericLdCallee(mut h, mut vs, fp, 0, code[0..1]) == word.Exc)
     Assert(runtime.PlaceholderKind(h.Cx().pending).Must() == runtime.ErrorKind.Internal)

@@ -90,14 +90,14 @@ BldEmitLoop(cb: mut lumen.CodeBuilder): lumen.LumenError![2]u32 {
     s2 := try cb.AllocSlot(sem.SlotKind.Loop)
     head := try cb.NewLabel()
     out := try cb.NewLabel()
-    _ = try cb.Emit(ops.Op.LdInt, [lumen.OpReg(2), lumen.OpImm(0)][..])
+    _ = try cb.Emit(ops.Op.LdInt, &[lumen.OpReg(2), lumen.OpImm(0)])
     try cb.BindLabel(head)
-    _ = try cb.Emit(ops.Op.Lt, [lumen.OpReg(3), lumen.OpReg(2), lumen.OpReg(1), lumen.OpSlot(s0)][..])
+    _ = try cb.Emit(ops.Op.Lt, &[lumen.OpReg(3), lumen.OpReg(2), lumen.OpReg(1), lumen.OpSlot(s0)])
     _ = try cb.EmitCondJump(ops.Op.JmpFalse, 3, out)
-    _ = try cb.Emit(ops.Op.AddImm, [lumen.OpReg(2), lumen.OpReg(2), lumen.OpImm(1), lumen.OpSlot(s1)][..])
+    _ = try cb.Emit(ops.Op.AddImm, &[lumen.OpReg(2), lumen.OpReg(2), lumen.OpImm(1), lumen.OpSlot(s1)])
     _ = try cb.EmitLoop(head, s2)
     try cb.BindLabel(out)
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(2)][..])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(2)])
     // Every instruction is narrow: LdInt 3 bytes, Lt 5, JmpFalse 3, AddImm 5, Loop 3.
     return [3, 19]
 }
@@ -149,14 +149,14 @@ BldEmitCold(cb: mut lumen.CodeBuilder): lumen.LumenError![2]u32 {
     s1 := try cb.AllocSlot(sem.SlotKind.Arith)
     l := try cb.NewLabel()
     m := try cb.NewLabel()
-    _ = try cb.Emit(ops.Op.Lt, [lumen.OpReg(2), lumen.OpReg(1), lumen.OpReg(1), lumen.OpSlot(s0)][..])
+    _ = try cb.Emit(ops.Op.Lt, &[lumen.OpReg(2), lumen.OpReg(1), lumen.OpReg(1), lumen.OpSlot(s0)])
     _ = try cb.EmitCondJump(ops.Op.JmpTrue, 2, l)
-    _ = try cb.Emit(ops.Op.AddImm, [lumen.OpReg(3), lumen.OpReg(1), lumen.OpImm(1), lumen.OpSlot(s1)][..])
+    _ = try cb.Emit(ops.Op.AddImm, &[lumen.OpReg(3), lumen.OpReg(1), lumen.OpImm(1), lumen.OpSlot(s1)])
     _ = try cb.EmitJump(m)
     try cb.BindLabel(l)
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(1)][..])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(1)])
     try cb.BindLabel(m)
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(3)][..])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(3)])
     // Lt 5 bytes, JmpTrue 3, AddImm 5, Jmp 2, Return 2.
     return [8, 17]
 }
@@ -199,11 +199,11 @@ BldEmitLatch(cb: mut lumen.CodeBuilder): lumen.LumenError!u32 {
     s1 := try cb.AllocSlot(sem.SlotKind.Loop)
     head := try cb.NewLabel()
     latch := try cb.NewLabel()
-    _ = try cb.Emit(ops.Op.LdInt, [lumen.OpReg(2), lumen.OpImm(0)][..])
+    _ = try cb.Emit(ops.Op.LdInt, &[lumen.OpReg(2), lumen.OpImm(0)])
     try cb.BindLabel(head)
-    _ = try cb.Emit(ops.Op.Lt, [lumen.OpReg(3), lumen.OpReg(2), lumen.OpReg(1), lumen.OpSlot(s0)][..])
+    _ = try cb.Emit(ops.Op.Lt, &[lumen.OpReg(3), lumen.OpReg(2), lumen.OpReg(1), lumen.OpSlot(s0)])
     _ = try cb.EmitCondJump(ops.Op.JmpTrue, 3, latch)
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(2)][..])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(2)])
     try cb.BindLabel(latch)
     _ = try cb.EmitLoop(head, s1)
     // LdInt 3 bytes, Lt 5, JmpTrue 3, Return 2.
@@ -238,13 +238,13 @@ BldEmitTry(cb: mut lumen.CodeBuilder): lumen.LumenError!u32 {
     h := try cb.NewLabel()
     try cb.AddHandler(t0, t1, h, lumen.HandlerKind.Catch)
     try cb.BindLabel(t0)
-    _ = try cb.Emit(ops.Op.LdInt, [lumen.OpReg(2), lumen.OpImm(1)][..])
-    _ = try cb.Emit(ops.Op.AddImm, [lumen.OpReg(2), lumen.OpReg(2), lumen.OpImm(5), lumen.OpSlot(s0)][..])
-    _ = try cb.Emit(ops.Op.AddImm, [lumen.OpReg(2), lumen.OpReg(2), lumen.OpImm(7), lumen.OpSlot(s1)][..])
+    _ = try cb.Emit(ops.Op.LdInt, &[lumen.OpReg(2), lumen.OpImm(1)])
+    _ = try cb.Emit(ops.Op.AddImm, &[lumen.OpReg(2), lumen.OpReg(2), lumen.OpImm(5), lumen.OpSlot(s0)])
+    _ = try cb.Emit(ops.Op.AddImm, &[lumen.OpReg(2), lumen.OpReg(2), lumen.OpImm(7), lumen.OpSlot(s1)])
     try cb.BindLabel(t1)
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(2)][..])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(2)])
     try cb.BindLabel(h)
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(2)][..])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(2)])
     // LdInt 3 bytes, AddImm 5, AddImm 5, Return 2.
     return 15
 }
@@ -286,7 +286,7 @@ test "L5-04 graph building: a may-throw call in a try gets its exceptional edge,
 // True when register `r` is live before the instruction at `pc` of `p`'s record.
 BldLiveAt(p: &BuildPass[BuildGeneric, BldCells], rec: &lumen.CodeRecord, pc: u32, r: int): layout.CompileError!bool {
     var out: [1]u64 = [0]
-    try p.Builder().Cfg().LiveBefore(rec, pc, mut out[..])
+    try p.Builder().Cfg().LiveBefore(rec, pc, mut out)
     return (out[0] >> Trunc[u64](r)) & 1 != 0
 }
 
@@ -303,13 +303,13 @@ test "L5-04 graph building: a handler's registers are live at its try's throwing
     h := try cb.NewLabel()
     try cb.AddHandler(t0, t1, h, lumen.HandlerKind.Catch)
     try cb.BindLabel(t0)
-    _ = try cb.Emit(ops.Op.AddImm, [lumen.OpReg(2), lumen.OpReg(1), lumen.OpImm(1), lumen.OpSlot(s0)][..])
-    _ = try cb.Emit(ops.Op.LdInt, [lumen.OpReg(3), lumen.OpImm(4)][..])
-    _ = try cb.Emit(ops.Op.AddImm, [lumen.OpReg(2), lumen.OpReg(2), lumen.OpImm(1), lumen.OpSlot(s1)][..])
+    _ = try cb.Emit(ops.Op.AddImm, &[lumen.OpReg(2), lumen.OpReg(1), lumen.OpImm(1), lumen.OpSlot(s0)])
+    _ = try cb.Emit(ops.Op.LdInt, &[lumen.OpReg(3), lumen.OpImm(4)])
+    _ = try cb.Emit(ops.Op.AddImm, &[lumen.OpReg(2), lumen.OpReg(2), lumen.OpImm(1), lumen.OpSlot(s1)])
     try cb.BindLabel(t1)
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(2)][..])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(2)])
     try cb.BindLabel(h)
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(3)][..])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(3)])
     rec := try cb.Build()
     profs := try BldProfiles(&arena, 2, true)
     var g := helios_ir.Graph.New(&arena)
@@ -329,12 +329,12 @@ test "L5-04 graph building: a handler's registers are live at its try's throwing
     sv := try cb3.AllocSlot(sem.SlotKind.Arith)
     try cb3.AddHandler(v0, v1, vh, lumen.HandlerKind.Catch)
     try cb3.BindLabel(v0)
-    _ = try cb3.Emit(ops.Op.LdInt, [lumen.OpReg(3), lumen.OpImm(4)][..])
-    _ = try cb3.Emit(ops.Op.AddImm, [lumen.OpReg(2), lumen.OpReg(3), lumen.OpImm(1), lumen.OpSlot(sv)][..])
+    _ = try cb3.Emit(ops.Op.LdInt, &[lumen.OpReg(3), lumen.OpImm(4)])
+    _ = try cb3.Emit(ops.Op.AddImm, &[lumen.OpReg(2), lumen.OpReg(3), lumen.OpImm(1), lumen.OpSlot(sv)])
     try cb3.BindLabel(v1)
-    _ = try cb3.Emit(ops.Op.Return, [lumen.OpReg(2)][..])
+    _ = try cb3.Emit(ops.Op.Return, &[lumen.OpReg(2)])
     try cb3.BindLabel(vh)
-    _ = try cb3.Emit(ops.Op.Return, [lumen.OpReg(3)][..])
+    _ = try cb3.Emit(ops.Op.Return, &[lumen.OpReg(3)])
     late := try cb3.Build()
     var g3 := helios_ir.Graph.New(&arena)
     p3 := try BldBuild(&arena, &late, profs[..], mut g3, DefaultStepBudget)
@@ -350,11 +350,11 @@ test "L5-04 graph building: a handler's registers are live at its try's throwing
     uh := try cb2.NewLabel()
     try cb2.AddHandler(u0, u1, uh, lumen.HandlerKind.Catch)
     try cb2.BindLabel(u0)
-    _ = try cb2.Emit(ops.Op.LdInt, [lumen.OpReg(2), lumen.OpImm(1)][..])
+    _ = try cb2.Emit(ops.Op.LdInt, &[lumen.OpReg(2), lumen.OpImm(1)])
     try cb2.BindLabel(u1)
-    _ = try cb2.Emit(ops.Op.Return, [lumen.OpReg(2)][..])
+    _ = try cb2.Emit(ops.Op.Return, &[lumen.OpReg(2)])
     try cb2.BindLabel(uh)
-    _ = try cb2.Emit(ops.Op.Return, [lumen.OpReg(3)][..])
+    _ = try cb2.Emit(ops.Op.Return, &[lumen.OpReg(3)])
     quiet := try cb2.Build()
     var g2 := helios_ir.Graph.New(&arena)
     p2 := try BldBuild(&arena, &quiet, profs[0..0], mut g2, DefaultStepBudget)
@@ -447,8 +447,8 @@ test "HI1 graph building: a call writing this is refused Unsupported, by design,
     var cb := lumen.CodeBuilder.New(&arena, lumen.FunctionKind.Normal, 1)
     cb.SetRegisters(1, 1)
     s0 := try cb.AllocSlot(sem.SlotKind.Arith)
-    _ = try cb.Emit(ops.Op.AddImm, [lumen.OpReg(0), lumen.OpReg(1), lumen.OpImm(1), lumen.OpSlot(s0)][..])
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(1)][..])
+    _ = try cb.Emit(ops.Op.AddImm, &[lumen.OpReg(0), lumen.OpReg(1), lumen.OpImm(1), lumen.OpSlot(s0)])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(1)])
     rec := try cb.Build()
     profs := try BldProfiles(&arena, 1, true)
     Assert(BldRefusedAs(&arena, &rec, profs[..], layout.CompileErrorKind.Unsupported))
@@ -457,7 +457,7 @@ test "HI1 graph building: a call writing this is refused Unsupported, by design,
     try b.EnterDefault(mut g)
     // The entry point for explicitly built states (not through Call) must enforce the same rule.
     live: [0]u64 = []
-    match b.StateAt(mut g, 0, live[..], 0) {
+    match b.StateAt(mut g, 0, &live, 0) {
         ok(_) { Assert(false) }
         err(e) { Assert(e.kind == layout.CompileErrorKind.Unsupported) }
     }
@@ -470,9 +470,9 @@ BldEmitBackJump(cb: mut lumen.CodeBuilder): lumen.LumenError!void {
     s0 := try cb.AllocSlot(sem.SlotKind.Arith)
     l := try cb.NewLabel()
     try cb.BindLabel(l)
-    _ = try cb.Emit(ops.Op.AddImm, [lumen.OpReg(2), lumen.OpReg(2), lumen.OpImm(1), lumen.OpSlot(s0)][..])
+    _ = try cb.Emit(ops.Op.AddImm, &[lumen.OpReg(2), lumen.OpReg(2), lumen.OpImm(1), lumen.OpSlot(s0)])
     _ = try cb.EmitCondJump(ops.Op.JmpTrue, 2, l)
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(2)][..])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(2)])
 }
 
 /// A jump into a handler ahead of the rest of its `try`, so the reverse post-order builds the handler before a block
@@ -492,14 +492,14 @@ BldEmitEarlyHandler(cb: mut lumen.CodeBuilder): lumen.LumenError!void {
     try cb.BindLabel(t0)
     _ = try cb.EmitJump(h)
     try cb.BindLabel(l)
-    _ = try cb.Emit(ops.Op.AddImm, [lumen.OpReg(2), lumen.OpReg(2), lumen.OpImm(1), lumen.OpSlot(s0)][..])
+    _ = try cb.Emit(ops.Op.AddImm, &[lumen.OpReg(2), lumen.OpReg(2), lumen.OpImm(1), lumen.OpSlot(s0)])
     _ = try cb.EmitJump(x)
     try cb.BindLabel(t1)
     try cb.BindLabel(h)
-    _ = try cb.Emit(ops.Op.AddImm, [lumen.OpReg(3), lumen.OpReg(2), lumen.OpImm(2), lumen.OpSlot(s1)][..])
+    _ = try cb.Emit(ops.Op.AddImm, &[lumen.OpReg(3), lumen.OpReg(2), lumen.OpImm(2), lumen.OpSlot(s1)])
     _ = try cb.EmitLoop(l, s2)
     try cb.BindLabel(x)
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(2)][..])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(2)])
 }
 
 test "L5-04 graph building: an edge into a block already built is refused, not a phi its code never reads (G1)" (sys: &System) {
@@ -523,12 +523,12 @@ test "O01 graph building: SwitchCompletion ends its block and is refused Unsuppo
     cb.SetRegisters(2, 2)
     target := try cb.NewLabel()
     cases: [1]lumen.PendingSwitchCase = [lumen.PendingSwitchCase(is_str: false, int_key: 1, str_atom: 0, target_label: target)]
-    k := try cb.EmitSwitchTable(target, cases[..])
-    _ = try cb.Emit(ops.Op.LdInt, [lumen.OpReg(2), lumen.OpImm(0)][..])
-    _ = try cb.Emit(ops.Op.SwitchCompletion, [lumen.OpReg(2), lumen.OpReg(1), lumen.OpConst(k)][..])
+    k := try cb.EmitSwitchTable(target, &cases)
+    _ = try cb.Emit(ops.Op.LdInt, &[lumen.OpReg(2), lumen.OpImm(0)])
+    _ = try cb.Emit(ops.Op.SwitchCompletion, &[lumen.OpReg(2), lumen.OpReg(1), lumen.OpConst(k)])
     try cb.BindLabel(target)
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(1)][..])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(1)])
     rec := try cb.Build()
     var empty: [0]SiteProfile = []
-    Assert(BldRefusedAs(&arena, &rec, empty[..], layout.CompileErrorKind.Unsupported))
+    Assert(BldRefusedAs(&arena, &rec, &empty, layout.CompileErrorKind.Unsupported))
 }

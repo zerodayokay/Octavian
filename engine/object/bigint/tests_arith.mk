@@ -76,7 +76,7 @@ test "kernels: carries, borrows and the one-limb products agree with std.big" (s
         bx := big.FromWords(x[..], false)
         by := big.FromWords(y[..], false)
         kw: [1]u64 = [k]
-        bk := big.FromWords(kw[..], false)
+        bk := big.FromWords(&kw, false)
         r := a.Slice[u64](n + 1).Must()
         // AddMag with its carry out.
         r[n] = AddMag(mut r[0..n], x[..], y[..])
@@ -103,8 +103,8 @@ test "kernels: carries, borrows and the one-limb products agree with std.big" (s
         rem := DivRem1(qx, d).Must()
         dw: [1]u64 = [d]
         remw: [1]u64 = [rem]
-        qr := bx.DivMod(&a, &big.FromWords(dw[..], false)).Must()
-        Assert(SameAs(qx[..], &qr.q) && SameAs(remw[..], &qr.r))
+        qr := bx.DivMod(&a, &big.FromWords(&dw, false)).Must()
+        Assert(SameAs(qx[..], &qr.q) && SameAs(&remw, &qr.r))
         // The shifts invert each other.
         s := Cast[int](rng.Below(64))
         sh := a.Slice[u64](n + 1).Must()

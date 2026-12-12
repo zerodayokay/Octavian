@@ -19,9 +19,9 @@ RulesBenchChain(a: &Arena, matcher: EgraphMatcher, len: int, mul: bool, limit: i
     var v := try eg.MakeLeaf(0, helios_ir.Op.Param, ri)
     for i in 0..len {
         c := try eg.Make(helios_ir.Op.ConstInt32, ri, u64(Cast[u32](i + 2)), EgraphNoArgs)
-        s := try eg.Make(helios_ir.Op.Int32Add, ri, 0, [v, c][..])
-        _ = try eg.Make(helios_ir.Op.Int32Add, ri, 0, [c, v][..])
-        v = if mul { try eg.Make(helios_ir.Op.Int32Mul, ri, 0, [s, one][..]) } else { s }
+        s := try eg.Make(helios_ir.Op.Int32Add, ri, 0, &[v, c])
+        _ = try eg.Make(helios_ir.Op.Int32Add, ri, 0, &[c, v])
+        v = if mul { try eg.Make(helios_ir.Op.Int32Mul, ri, 0, &[s, one]) } else { s }
     }
     return eg.Count()
 }
@@ -34,8 +34,8 @@ RulesBenchFlat(a: &Arena, matcher: EgraphMatcher, len: int): layout.CompileError
     q := try eg.MakeLeaf(1, helios_ir.Op.Param, ri)
     var v := p
     for _ in 0..len {
-        s := try eg.Make(helios_ir.Op.Int32Add, ri, 0, [v, q][..])
-        v = try eg.Make(helios_ir.Op.Int32Xor, ri, 0, [s, p][..])
+        s := try eg.Make(helios_ir.Op.Int32Add, ri, 0, &[v, q])
+        v = try eg.Make(helios_ir.Op.Int32Xor, ri, 0, &[s, p])
     }
     return eg.Count()
 }
@@ -103,7 +103,7 @@ RulesBenchRun(n: int, matcher: EgraphMatcher, flat: bool, want: int) {
     // Zeroed once: the repetitions reuse it, so the timing is the e-graph's, not the fill's.
     var buf: [RulesBenchBuffer]u8 = [0; RulesBenchBuffer]
     for _ in 0..n {
-        f := mem.Fixed.New(mut buf[..])
+        f := mem.Fixed.New(mut buf)
         var a := Arena.NewIn(f.Alloc()) else { return }
         made := if flat { RulesBenchFlat(&a, matcher, RulesBenchLen) else { 0 } } else { RulesBenchChain(&a, matcher, RulesBenchLen, true, 8 * RulesBenchLen) else { 0 } }
         // INVARIANT RB1: the builds are deterministic, so each makes the ids its benchmark names.

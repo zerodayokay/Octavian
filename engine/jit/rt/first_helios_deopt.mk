@@ -372,7 +372,7 @@ export MaterializeExitRemat(env: mut runtime.Env, remat: &ExitRematBuf): bool {
         sid := objs[oi].shape_id
         srec := env.ss.GetShape(sid)
         var h := runtime.HeapOf(mut *env.s)
-        o := closure.NewObjectCell(mut h, sid, &srec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+        o := closure.NewObjectCell(mut h, sid, &srec, elements.KindPackedInt32, &closure.NoSlots) else {
             return false
         }
         t.Store(mut *env.vs, Trunc[u64](nfields + oi), word.EncodeObjectUnchecked(o.idx))
@@ -393,7 +393,7 @@ export MaterializeExitRemat(env: mut runtime.Env, remat: &ExitRematBuf): bool {
     empty_cells: [0]u32 = []
     for ai in 0..nargs {
         cur_fp := args_fps[ai]
-        w := runtime.CreateArgumentsObject(env, cur_fp, false, empty_cells[..])
+        w := runtime.CreateArgumentsObject(env, cur_fp, false, &empty_cells)
         if word.IsSentinel(w) || !word.IsObject(w) {
             return false
         }

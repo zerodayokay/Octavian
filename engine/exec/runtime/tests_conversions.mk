@@ -206,11 +206,11 @@ Comparisons(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
     ck.That(IsLessThan(env, word.BoxInt32(1), nan, true) == word.Undefined)
     ck.That(IsLessThan(env, one, word.BoxInt32(2), true) == word.True)
     // U+1F600 is "😀" in UTF-16, so it sorts below U+FFFF, although its UTF-8 bytes sort above.
-    emoji := env.s.NewFlat([u8(0xF0), 0x9F, 0x98, 0x80][..]) else {
+    emoji := env.s.NewFlat(&[u8(0xF0), 0x9F, 0x98, 0x80]) else {
         ck.That(false)
         return
     }
-    top := env.s.NewFlat([u8(0xEF), 0xBF, 0xBF][..]) else {
+    top := env.s.NewFlat(&[u8(0xEF), 0xBF, 0xBF]) else {
         ck.That(false)
         return
     }
@@ -242,23 +242,23 @@ StrEquals(env: mut Env, got: word.Value, expected: str): bool {
 
 BigIntConversions(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
     _ = fx
-    zero := MakeBigIntWord(env, false, [u64(0)][..]) else {
+    zero := MakeBigIntWord(env, false, &[u64(0)]) else {
         ck.That(false)
         return
     }
-    one := MakeBigIntWord(env, false, [u64(1)][..]) else {
+    one := MakeBigIntWord(env, false, &[u64(1)]) else {
         ck.That(false)
         return
     }
-    neg_one := MakeBigIntWord(env, true, [u64(1)][..]) else {
+    neg_one := MakeBigIntWord(env, true, &[u64(1)]) else {
         ck.That(false)
         return
     }
-    two_64 := MakeBigIntWord(env, false, [u64(0), 1][..]) else {
+    two_64 := MakeBigIntWord(env, false, &[u64(0), 1]) else {
         ck.That(false)
         return
     }
-    neg_two_64 := MakeBigIntWord(env, true, [u64(0), 1][..]) else {
+    neg_two_64 := MakeBigIntWord(env, true, &[u64(0), 1]) else {
         ck.That(false)
         return
     }
@@ -284,7 +284,7 @@ BigIntConversions(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
         for j in 0..n_limbs + 1 {
             b_buf[j] = 0
         }
-        bigint.Mul(mut b_buf[0..n_limbs + 1], a_buf[0..n_limbs], ten18[..], mut empty_sc[..])
+        bigint.Mul(mut b_buf[0..n_limbs + 1], a_buf[0..n_limbs], &ten18, mut empty_sc)
         n_limbs += 1
         for n_limbs > 1 && b_buf[n_limbs - 1] == 0 {
             n_limbs -= 1
@@ -297,7 +297,7 @@ BigIntConversions(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
         ck.That(false)
         return
     }
-    t := ReserveTopWith(env, [big_w, neg_two_64, word.Undefined][..]) else {
+    t := ReserveTopWith(env, &[big_w, neg_two_64, word.Undefined]) else {
         ck.That(false)
         return
     }

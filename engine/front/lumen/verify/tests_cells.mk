@@ -111,7 +111,7 @@ test "cell typing: a ParentCell capture names a cell register of the parent (LV1
         E1(mut cb, ops.Op.Return, R(3)).Must()
         cb.AddName(1, lumen.NamePlace.Cell, 4).Must()
         caps := [lumen.CaptureDesc(kind: lumen.CaptureKind.Cell, src_kind: lumen.CaptureSrc.ParentCell, index: src)]
-        got := RuleOf(mut v, &cb.Build().Must(), &Kids(caps: caps[..]))
+        got := RuleOf(mut v, &cb.Build().Must(), &Kids(caps: &caps))
         // r4 is the cell register; r5 holds an ordinary value.
         Assert(if src == 4 { got.IsNone() } else { Is(got, Rule.Captures) })
     }

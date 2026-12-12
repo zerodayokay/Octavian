@@ -116,7 +116,7 @@ StepMap(env: mut runtime.Env, t: &runtime.Temps): HelperStep {
     }
     // 6.b.iii. Let mapped be Completion(Call(mapper, undefined, « value, F(counter) »)).
     args := [t.Load(&*env.vs, HVal), LoadAux(env, t, HSelf)]
-    t.Store(mut *env.vs, HVal, runtime.Call(env, t.Load(&*env.vs, HCb), word.Undefined, args[..]))
+    t.Store(mut *env.vs, HVal, runtime.Call(env, t.Load(&*env.vs, HCb), word.Undefined, &args))
     // 6.b.iv. IfAbruptCloseIterator(mapped, iterated).
     if word.IsSentinel(t.Load(&*env.vs, HVal)) {
         return HelperStep.Abrupt(sentinel: IfAbruptCloseIterator(env, t, HIter, HErr, HScratch, t.Load(&*env.vs, HVal)))
@@ -144,7 +144,7 @@ StepFilter(env: mut runtime.Env, t: &runtime.Temps): HelperStep {
         }
         // 6.b.iii. Let selected be Completion(Call(predicate, undefined, « value, F(counter) »)).
         args := [t.Load(&*env.vs, HVal), LoadAux(env, t, HSelf)]
-        t.Store(mut *env.vs, HScratch, runtime.Call(env, t.Load(&*env.vs, HCb), word.Undefined, args[..]))
+        t.Store(mut *env.vs, HScratch, runtime.Call(env, t.Load(&*env.vs, HCb), word.Undefined, &args))
         // 6.b.iv. IfAbruptCloseIterator(selected, iterated).
         if word.IsSentinel(t.Load(&*env.vs, HScratch)) {
             return HelperStep.Abrupt(sentinel: IfAbruptCloseIterator(env, t, HIter, HErr, HScratch, t.Load(&*env.vs, HScratch)))
@@ -246,7 +246,7 @@ StepFlatMap(env: mut runtime.Env, t: &runtime.Temps, inner_alive: bool): HelperS
         }
         // 5.b.iii. Let mapped be Completion(Call(mapper, undefined, « value, F(counter) »)).
         args := [t.Load(&*env.vs, HVal), LoadAux(env, t, HSelf)]
-        t.Store(mut *env.vs, HVal, runtime.Call(env, t.Load(&*env.vs, HCb), word.Undefined, args[..]))
+        t.Store(mut *env.vs, HVal, runtime.Call(env, t.Load(&*env.vs, HCb), word.Undefined, &args))
         // 5.b.iv. IfAbruptCloseIterator(mapped, iterated).
         if word.IsSentinel(t.Load(&*env.vs, HVal)) {
             return HelperStep.Abrupt(sentinel: IfAbruptCloseIterator(env, t, HIter, HErr, HScratch, t.Load(&*env.vs, HVal)))

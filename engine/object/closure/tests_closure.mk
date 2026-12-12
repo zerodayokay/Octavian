@@ -52,10 +52,10 @@ SizesBody(env: mut Env, ck: mut Checks) {
     }
     rec := env.ss.GetShape(sid)
     home := word.EncodeObjectUnchecked(o)
-    hf := NewFunction(mut *env.h, sid, &rec, 5, home, NoSlots[..]) else { 0 }
+    hf := NewFunction(mut *env.h, sid, &rec, 5, home, &NoSlots) else { 0 }
     ck.That(o != 0 && hf != 0 && HomeObject(&*env.h, hf) == home && WalksClean(&*env))
-    ck.That((NewFunction(mut *env.h, sid, &rec, 5, word.BoxInt32(1), NoSlots[..]) else { 0 }) == 0)
-    ck.That((NewFunction(mut *env.h, sid, &rec, 5, word.Hole, NoSlots[..]) else { 0 }) == 0 && WalksClean(&*env))
+    ck.That((NewFunction(mut *env.h, sid, &rec, 5, word.BoxInt32(1), &NoSlots) else { 0 }) == 0)
+    ck.That((NewFunction(mut *env.h, sid, &rec, 5, word.Hole, &NoSlots) else { 0 }) == 0 && WalksClean(&*env))
 }
 
 test "L1-22 CL1: a function with k captures, k from 0 to 16, has the size its layout gives" (sys: &System) {
@@ -85,8 +85,8 @@ CellsBody(env: mut Env, ck: mut Checks) {
     ck.That((LoadCellChecked(&*env.h, c) else { 0 }) == word.BoxInt32(7))
     w := CellCapture(c)
     ck.That(word.IsObject(w) && CaptureCell(w) == c)
-    f1 := Function(mut *env, 1, [w, word.BoxInt32(1)][..], 0)
-    f2 := Function(mut *env, 2, [word.True, w][..], 0)
+    f1 := Function(mut *env, 1, &[w, word.BoxInt32(1)], 0)
+    f2 := Function(mut *env, 2, &[word.True, w], 0)
     ck.That(f1 != 0 && f2 != 0)
     // f1 writes through its capture; f2 reads the write through its own (CL3: one cell, shared).
     ck.That(StoreCell(mut *env.h, CaptureCell(LoadCapture(&*env.h, f1, 2, 0)), word.Box(2.5)))
@@ -95,7 +95,7 @@ CellsBody(env: mut Env, ck: mut Checks) {
     o := Ordinary(mut *env)
     ck.That(o != 0 && StoreCell(mut *env.h, c, word.EncodeObjectUnchecked(o)) && WalksClean(&*env))
     // V7: the cell's capture word in a property slot is a JavaScript-visible reference to a non-object.
-    f3 := Function(mut *env, 3, [word.Null][..], 1)
+    f3 := Function(mut *env, 3, &[word.Null], 1)
     slot := cell.InlineSlotOffset(FunctionInternalWords(1), 0)
     ck.That(f3 != 0 && env.h.StoreValue(f3, FunctionCellSize(1, 1), slot, w))
     hooks := cx.NoVerifyHooks
@@ -124,12 +124,12 @@ BlockBody(env: mut Env, ck: mut Checks) {
         words[j] = if j == 69 { CellCapture(c) } else { word.BoxInt32(Trunc[i32](Cast[i64](j))) }
     }
     ck.That(Function(mut *env, 9, words[0..65], 0) == 0)
-    blk := NewCaptureList(mut *env.h, words[..]) else {
+    blk := NewCaptureList(mut *env.h, &words) else {
         ck.That(false)
         return
     }
     ck.That(env.h.ShapeId(blk) == CaptureListLayout && CaptureListLen(&*env.h, blk) == 70)
-    f := Function(mut *env, 9, [word.EncodeObjectUnchecked(blk)][..], 0)
+    f := Function(mut *env, 9, &[word.EncodeObjectUnchecked(blk)], 0)
     ck.That(f != 0)
     named := word.RefIndex(LoadCapture(&*env.h, f, 1, 0))
     ck.That(LoadCaptureListAt(&*env.h, named, 70, 0) == word.BoxInt32(0) && LoadCaptureListAt(&*env.h, named, 70, 68) == word.BoxInt32(68))
@@ -155,7 +155,7 @@ ModuleBody(env: mut Env, ck: mut Checks) {
         ck.That(false)
         return
     }
-    bindings := NewCaptureList(mut *env.h, [CellCapture(lex), CellCapture(v)][..]) else {
+    bindings := NewCaptureList(mut *env.h, &[CellCapture(lex), CellCapture(v)]) else {
         ck.That(false)
         return
     }
@@ -190,7 +190,7 @@ DynEnvBody(env: mut Env, ck: mut Checks) {
         ck.That(false)
         return
     }
-    cells := NewCaptureList(mut *env.h, [CellCapture(x), CellCapture(y)][..]) else {
+    cells := NewCaptureList(mut *env.h, &[CellCapture(x), CellCapture(y)]) else {
         ck.That(false)
         return
     }
@@ -318,14 +318,14 @@ FnStateBody(env: mut Env, ck: mut Checks) {
         ck.That(false)
         return
     }
-    f := Function(mut *env, idx, [word.Null][..], 0)
+    f := Function(mut *env, idx, &[word.Null], 0)
     ck.That(f != 0 && FunctionIndex(&*env.h, f) == idx)
     st := FunctionState(&*env.h, ct.States(), f) else {
         ck.That(false)
         return
     }
     ck.That(!st.HasImage() && !st.IsVerified())
-    g := Function(mut *env, idx +% 7, [word.Null][..], 0)
+    g := Function(mut *env, idx +% 7, &[word.Null], 0)
     ck.That(g != 0 && FunctionState(&*env.h, ct.States(), g).IsNone())
 }
 

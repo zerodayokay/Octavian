@@ -279,7 +279,7 @@ VarValues(d: trusted.InstanceTypeDesc, count_off: u64, kind: u8): trusted.Instan
 /// The row of internal layout `inst` (O10) with an 8-byte header and no word 1, `words` fixed internal words of
 /// `kinds`, and a variable part of `unit`-byte units of `kind` counted by the raw 32-bit field at byte `count_off`
 /// (O1, O9, O11; QR6); `flags` adds `InstFlagVarMinWord` or `InstFlagVarPresence`. The module that owns such a layout
-/// registers its row with it (L-344): `oct_object.string`'s strings and index, `oct_object.elements`' lattice stores.
+/// registers its row with it: `oct_object.string`'s strings and index, `oct_object.elements`' lattice stores.
 export InternalVarLayout(inst: u16, words: u8, kinds: [8]u8, flags: u8, count_off: u64, unit: u8, kind: u8): trusted.InstanceTypeDesc {
     return trusted.InstanceTypeDesc(
         instance_type: inst,
@@ -295,12 +295,12 @@ export InternalVarLayout(inst: u16, words: u8, kinds: [8]u8, flags: u8, count_of
 
 /// The row of an O7-shaped table cell `inst`: word 1 raw (a 32-bit field, then the slot count at `OffOverflowCap`,
 /// which sizes the cell, O1), then `value` slots that are property slots, so V7's slot rules apply (review QR1). The
-/// overflow store's row (a property dictionary is one, S18) and the Dictionary elements store's (E9; L-344).
+/// overflow store's row (a property dictionary is one, S18) and the Dictionary elements store's (E9;).
 export SlotTableLayout(inst: u16): trusted.InstanceTypeDesc {
     return VarValues(MakeDesc(inst, 0, trusted.InstFlagInternalLayout, 0, 0, 0, 0, 0), OffOverflowCap, trusted.VarSlots)
 }
 
-/// Populates `tbl` with every O10 instance type and its O9/O11 internal field-kind map (L-103), except the variable
+/// Populates `tbl` with every O10 instance type and its O9/O11 internal field-kind map, except the variable
 /// layouts whose owning module registers its own rows with their sizing rule (O1; heap-access ruling): the flat and
 /// thin strings and the breadcrumb index (`oct_object.string.RegisterTypes`) and the elements stores, 250 to 255
 /// (`oct_object.elements.RegisterStoreTypes`). The layouts of Array (E10), the bound function (EX2), Proxy (EX3), the
@@ -312,6 +312,7 @@ export PopulateInstanceTypeTable(tbl: mut trusted.InstanceTypeTable): vm.Error!v
     raw_k := trusted.FieldKindRaw
     ref_lo := trusted.FieldKindRef32Lo
     ref_hi := trusted.FieldKindRef32Hi
+    ref_pair := trusted.FieldKindRef32Pair
     int_now1 := trusted.InstFlagInternalLayout | trusted.InstFlagNoWord1
 
     try tbl.Register(MakeDesc(InstanceOrdinary, 0, 0, 1, 0, 0, 0, 0))
@@ -353,7 +354,7 @@ export PopulateInstanceTypeTable(tbl: mut trusted.InstanceTypeTable): vm.Error!v
         try tbl.Register(MakeDesc(ta, 4, 0, 1, val, raw_k, raw_k, raw_k))
         ta = ta +% 1
     }
-    try tbl.Register(MakeDesc(InstancePromise, 3, 0, 1, raw_k, val, val, 0))
+    try tbl.Register(MakeDesc(InstancePromise, 3, 0, 1, raw_k, val, ref_pair, 0))
     try tbl.Register(MakeDesc(InstanceGenerator, 3, 0, 1, raw_k, val, ref_lo, 0))
     try tbl.Register(MakeDesc(InstanceModuleNamespace, 2, 0, 1, raw_k, ref_lo, 0, 0))
     try tbl.Register(MakeDesc(InstanceWindowProxy, 1, 0, 1, val, 0, 0, 0))
@@ -361,7 +362,7 @@ export PopulateInstanceTypeTable(tbl: mut trusted.InstanceTypeTable): vm.Error!v
     // EX10: no word 1 references (no elements, no overflow); the lock word and the hash share the first raw word.
     try tbl.Register(MakeDesc(InstanceSharedStruct, 1, 0, 0, raw_k, 0, 0, 0))
 
-    // WebAssembly Core 2.0 host object cells (W1D, L-677).
+    // WebAssembly Core 2.0 host object cells (W1D).
     for wasm_one in [InstanceWasmModule, InstanceWasmTable, InstanceWasmGlobal] {
         try tbl.Register(MakeDesc(wasm_one, 1, 0, 1, raw_k, 0, 0, 0))
     }
@@ -370,7 +371,7 @@ export PopulateInstanceTypeTable(tbl: mut trusted.InstanceTypeTable): vm.Error!v
     }
 
     // Engine-internal layouts (O10, CL3, CL4, PR2, O7, T11, SY1). The BigInt cell's row, whose limb count sizes it, is
-    // `oct_object.bigint.RegisterTypes`'s (BG1, L-344, L-409).
+    // `oct_object.bigint.RegisterTypes`'s (BG1).
     try tbl.Register(MakeDesc(InstanceInternalDynEnv, 3, int_now1, 0, raw_k, val, val, 0))
     try tbl.Register(MakeDesc(InstanceInternalCell, 1, int_now1, 0, val, 0, 0, 0))
     // O7: word 1 is raw (the hash and the slot count), and the slot count at byte 12 sizes the cell (O1).
@@ -549,7 +550,7 @@ export GrowOverflowStore(
 
 /// The agent's HS3 identity-hash generator (01-values-objects.md HS3, O5): a counter through the keyed mix, seeded from
 /// the cluster secret and the agent id. Its state, the seed and the counter, lives in the HS3 words of the agent's
-/// object-state record (L-218, L-281), reached through the record's typed O(1) accessors (objects-core P8). The seed
+/// object-state record, reached through the record's typed O(1) accessors (objects-core P8). The seed
 /// never changes after New, so the handle keeps it; a draw reads and writes the counter.
 export view struct AgentHashGen {
     state: &halo.AgentObjectState

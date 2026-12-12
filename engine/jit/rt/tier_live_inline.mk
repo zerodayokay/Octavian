@@ -499,7 +499,7 @@ LiveTierState.PopulateInlineSites(
                 break
             }
             empty: [0]helios.SiteProfile = []
-            (img: _, profs: child) := PrepareHeliosProfiles(a, env, &self.ledger, tgt, empty[..]) else {
+            (img: _, profs: child) := PrepareHeliosProfiles(a, env, &self.ledger, tgt, &empty) else {
                 all_ok = false
                 break
             }
@@ -538,7 +538,7 @@ LiveTierState.PopulateInlineSites(
             }
             rec := try ReadVerifiedHeliosRecord(a, &*env.code, tgt)
             empty: [0]helios.SiteProfile = []
-            (img: _, profs: child) := try PrepareHeliosProfiles(a, env, &self.ledger, tgt, empty[..])
+            (img: _, profs: child) := try PrepareHeliosProfiles(a, env, &self.ledger, tgt, &empty)
             if depth > 1 {
                 try self.PopulateInlineSites(a, env, root_caller, tgt, &rec, child, out, depth - 1)
             }

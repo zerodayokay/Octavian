@@ -83,12 +83,12 @@ test "mismatch: a wrong wrapper changes output, a module flag changes this, a pr
 
     // Output: `this` at the top level is undefined in a module.
     module_cfgs := [configs[0], configs[2]]
-    r2 := TestRun(sys, module_cfgs[..], "print(typeof this);\n", work)
+    r2 := TestRun(sys, &module_cfgs, "print(typeof this);\n", work)
     Assert(r2.outcome == diff.Outcome.Mismatch && r2.config == "module" && r2.diff.output)
 
     // The global-state hash alone: same output, one more global property.
     extra_cfgs := [configs[0], configs[3]]
-    r3 := TestRun(sys, extra_cfgs[..], "var x = 1; print(x);\n", work)
+    r3 := TestRun(sys, &extra_cfgs, "var x = 1; print(x);\n", work)
     Assert(r3.outcome == diff.Outcome.Mismatch && r3.config == "extra")
     Assert(r3.diff.hash && !r3.diff.output && !r3.diff.exit)
 
@@ -135,7 +135,7 @@ test "inconclusive: the time budget, and a stack overflow against a peer" (sys: 
     Assert(internal.outcome == diff.Outcome.Agree)
     Assert(diff.IsStackOverflow(&internal.base))
     peer_cfgs := [configs[0], configs[2]]
-    vs_peer := TestRun(sys, peer_cfgs[..], "var d = 0; function f() { d++; f(); } try { f(); } catch (e) { print(d); }\nf();\n", work)
+    vs_peer := TestRun(sys, &peer_cfgs, "var d = 0; function f() { d++; f(); } try { f(); } catch (e) { print(d); }\nf();\n", work)
     Assert(vs_peer.outcome == diff.Outcome.Inconclusive && vs_peer.config == "peer")
     // Inconclusive for the overflow, not for a limit: the peer ran to its
     // uncaught RangeError, after printing another depth.
@@ -183,12 +183,12 @@ test "baseline-error: a baseline that crashes, and one that cannot start" (sys: 
     Assert(crashed.base.exit == diff.Exit.Crash && crashed.base.code == 101)
 
     no_start := [configs[1], configs[0]]
-    r := TestRun(sys, no_start[..], "print(1);\n", work)
+    r := TestRun(sys, &no_start, "print(1);\n", work)
     Assert(r.outcome == diff.Outcome.BaselineError && r.config == "missing" && r.base.exit == diff.Exit.NoStart)
 
     // The same crash in a configuration other than the baseline is a mismatch.
     late := [configs[0], configs[2]]
-    m := TestRun(sys, late[..], "print(1);\n", work)
+    m := TestRun(sys, &late, "print(1);\n", work)
     Assert(m.outcome == diff.Outcome.Mismatch && m.config == "crashing" && m.diff.exit && m.other.exit == diff.Exit.Crash)
 }
 

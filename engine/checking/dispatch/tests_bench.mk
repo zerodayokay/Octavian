@@ -46,18 +46,18 @@ BenchCode(kind: BenchKind, buf: mut [BenchCodeBytes]u8): int {
     match kind {
         BenchKind.Moves {
             for _ in 0..BenchOps / 2 {
-                at = Put(buf, at, ops.Op.LdConst, [u8(5), 0][..])
-                at = Put(buf, at, ops.Op.Mov, [u8(6), 5][..])
+                at = Put(buf, at, ops.Op.LdConst, &[u8(5), 0])
+                at = Put(buf, at, ops.Op.Mov, &[u8(6), 5])
             }
-            at = Put(buf, at, ops.Op.Return, [u8(6)][..])
+            at = Put(buf, at, ops.Op.Return, &[u8(6)])
         }
         BenchKind.Add {
-            at = Put(buf, at, ops.Op.LdInt, [u8(3), 0][..])
-            at = Put(buf, at, ops.Op.LdInt, [u8(4), 1][..])
+            at = Put(buf, at, ops.Op.LdInt, &[u8(3), 0])
+            at = Put(buf, at, ops.Op.LdInt, &[u8(4), 1])
             for _ in 0..BenchOps {
-                at = Put(buf, at, ops.Op.Add, [u8(3), 3, 4, 0][..])
+                at = Put(buf, at, ops.Op.Add, &[u8(3), 3, 4, 0])
             }
-            at = Put(buf, at, ops.Op.Return, [u8(3)][..])
+            at = Put(buf, at, ops.Op.Return, &[u8(3)])
         }
     }
     return at
@@ -125,7 +125,7 @@ BenchOnce(id: int, kind: BenchKind) {
     var h := roots.Heap.Of(mut c)
     for _ in 0..BenchRuns {
         // INVARIANT TEST-BENCH-VALUE: BenchCode's straight-line code answers `want` in every shape (the X9 tests).
-        Assert(RunCode(run, mut h, mut vs, consts[..], buf[0..len]) == want)
+        Assert(RunCode(run, mut h, mut vs, &consts, buf[0..len]) == want)
     }
     vs.Release()
 }

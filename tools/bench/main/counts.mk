@@ -149,7 +149,7 @@ CountsCmd(sys: &System, f: &Flags): int {
     a := sys.arena
     base_path := f.Get("base", "")
     head_path := f.Get("head", "")
-    if !f.Only(["base", "head"][..]) || base_path.Len() == 0 || head_path.Len() == 0 || f.rest.Len() > 0 {
+    if !f.Only(&["base", "head"]) || base_path.Len() == 0 || head_path.Len() == 0 || f.rest.Len() > 0 {
         return -1
     }
     base := ReadCountFile(sys, base_path) else {

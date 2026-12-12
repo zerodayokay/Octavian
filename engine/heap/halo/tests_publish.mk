@@ -348,7 +348,7 @@ test "L6-05 H8: Mixed block sweep preserves public starts/lines, clears dead pri
 
     var entries := [PublishEntry(idx: pub_cell, size_bytes: 24, is_string: false, is_slice: false, slice_parent: 0)]
     var hp := roots.Heap.Of(mut ag)
-    _ = CommitPublishBits(&hp, &c, mut bt, mut cycle.pub_starts, entries[..])
+    _ = CommitPublishBits(&hp, &c, mut bt, mut cycle.pub_starts, &entries)
     Assert(bt.LoadState(blk) == trusted.BlockStateMixed)
     Assert(bt.GetDesc(blk).pinned_count == 1)
 
@@ -364,7 +364,7 @@ test "L6-05 H8: Mixed block sweep preserves public starts/lines, clears dead pri
     pub_cell2 := (blk *% trusted.GranulesPerBlock) +% (2 *% GranulesPerLine)
     Assert(bt.SetStartBit(pub_cell2) && bt.CellInitWord0(&c, pub_cell2, 24, sids.obj_sid, 0, cage.GcBarrier, 0))
     var entries2 := [PublishEntry(idx: pub_cell2, size_bytes: 24, is_string: false, is_slice: false, slice_parent: 0)]
-    _ = CommitPublishBits(&hp, &c, mut bt, mut cycle.pub_starts, entries2[..])
+    _ = CommitPublishBits(&hp, &c, mut bt, mut cycle.pub_starts, &entries2)
     Assert(bt.GetDesc(blk).pinned_count == 2 && cycle.pub_starts.Has(pub_cell2))
     Assert(ClearMixedPublicCell(&c, mut bt, mut cycle.pub_starts, layouts, pub_cell2))
     Assert(bt.GetDesc(blk).pinned_count == 1 && !cycle.pub_starts.Has(pub_cell2) && !bt.HasStartBit(pub_cell2))

@@ -211,5 +211,5 @@ test "regexp early errors: one planted invalid pattern per rule" (sys: &System) 
 
     // WTF-8 raw bytes with lone surrogate validate cleanly via ParseBytesWithFlags
     lone_surr: [3]u8 = [0xED, 0xA0, 0x80]
-    _ = try ParseBytesWithFlags(a, lone_surr[..], ParseFlags("u").Must())
+    _ = try ParseBytesWithFlags(a, &lone_surr, ParseFlags("u").Must())
 }

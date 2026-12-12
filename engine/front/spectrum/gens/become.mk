@@ -301,8 +301,8 @@ EmitBecome(g: mut Gen, ar: &Arena, lg: &LoopGen, sh: &Shape, arms: &Arms, name: 
         wide_names[k] = wn
     }
 
-    n_entries := TableEntries(narrow_names[..], &at, bad, prefix, true)
-    w_entries := TableEntries(wide_names[..], &at, bad, prefix, false)
+    n_entries := TableEntries(&narrow_names, &at, bad, prefix, true)
+    w_entries := TableEntries(&wide_names, &at, bad, prefix, false)
     fn_name := g.Ident(name)
 
     var fp_check := quote {}

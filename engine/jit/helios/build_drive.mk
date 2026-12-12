@@ -181,7 +181,7 @@ BuildPass[L, V].Begin(mut self, g: mut helios_ir.Graph): layout.CompileError!voi
     try BldFill(mut self.b.bc_ir, nb, helios_ir.NoBlock)
     try BldFill(mut self.b.bc_vals, nb, BuildNoBc)
     try BldFill(mut self.b.bc_state, nb, BldNotYet)
-    try self.b.EndTo(g, helios_ir.Op.Jump, helios_ir.NoInputs, [start][..])
+    try self.b.EndTo(g, helios_ir.Op.Jump, helios_ir.NoInputs, &[start])
 }
 
 // One bytecode of the block at the cursor of the reverse post-order, or the block's entry.
@@ -273,14 +273,14 @@ BuildPass[L, V].EndBlock(mut self, g: mut helios_ir.Graph, t: u32, ins: &lumen.D
     succs := two[0..ns]
     match ins.op {
         ops.Op.Jmp {
-            try self.b.EndTo(g, helios_ir.Op.Jump, helios_ir.NoInputs, [succs[0]][..])
+            try self.b.EndTo(g, helios_ir.Op.Jump, helios_ir.NoInputs, &[succs[0]])
         }
         ops.Op.JmpTrue | ops.Op.JmpFalse | ops.Op.JmpNullish | ops.Op.JmpUndef {
             // The successors are the fall-through, then the target.
             if cond == helios_ir.NoNode || succs.Len() != 2 {
                 fail BldBad()
             }
-            try self.b.EndTo(g, helios_ir.Op.Branch, [cond][..], [succs[1], succs[0]][..])
+            try self.b.EndTo(g, helios_ir.Op.Branch, &[cond], &[succs[1], succs[0]])
         }
         ops.Op.Loop {
             try self.BackEdge(g, t)
@@ -319,7 +319,7 @@ BuildPass[L, V].EndSwitchInt(mut self, g: mut helios_ir.Graph, t: u32, ins: &lum
     }
     def_bc := targets[sw.count]
     if sw.count == 0 {
-        try self.b.EndTo(g, helios_ir.Op.Jump, helios_ir.NoInputs, [def_bc][..])
+        try self.b.EndTo(g, helios_ir.Op.Jump, helios_ir.NoInputs, &[def_bc])
         return
     }
     var keys := List[u32].New(self.arena)
@@ -334,19 +334,19 @@ BuildPass[L, V].EndSwitchInt(mut self, g: mut helios_ir.Graph, t: u32, ins: &lum
     blk_dbl := try g.AddBlock()
     blk_sw := try g.AddBlock()
     blk_def := try g.AddBlock()
-    is_i32 := try g.AddImm(entry_blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Int32)), [sel][..])
+    is_i32 := try g.AddImm(entry_blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Int32)), &[sel])
     _ = try g.SetBranch(entry_blk, is_i32, blk_i32, blk_chk_dbl)
-    i_val := try g.Add(blk_i32, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, [sel][..])
+    i_val := try g.Add(blk_i32, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, &[sel])
     _ = try g.SetJump(blk_i32, blk_sw)
-    is_dbl := try g.AddImm(blk_chk_dbl, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Double)), [sel][..])
+    is_dbl := try g.AddImm(blk_chk_dbl, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Double)), &[sel])
     _ = try g.SetBranch(blk_chk_dbl, is_dbl, blk_dbl, blk_def)
-    f_val := try g.Add(blk_dbl, helios_ir.Op.UnboxFloat64, helios_ir.Rep.Float64, [sel][..])
-    trunc_val := try g.Add(blk_dbl, helios_ir.Op.TruncateFloat64ToInt32, helios_ir.Rep.Int32, [f_val][..])
-    back_f := try g.Add(blk_dbl, helios_ir.Op.Int32ToFloat64, helios_ir.Rep.Float64, [trunc_val][..])
-    eq_f := try g.Add(blk_dbl, helios_ir.Op.Float64Eq, helios_ir.Rep.Bit, [f_val, back_f][..])
+    f_val := try g.Add(blk_dbl, helios_ir.Op.UnboxFloat64, helios_ir.Rep.Float64, &[sel])
+    trunc_val := try g.Add(blk_dbl, helios_ir.Op.TruncateFloat64ToInt32, helios_ir.Rep.Int32, &[f_val])
+    back_f := try g.Add(blk_dbl, helios_ir.Op.Int32ToFloat64, helios_ir.Rep.Float64, &[trunc_val])
+    eq_f := try g.Add(blk_dbl, helios_ir.Op.Float64Eq, helios_ir.Rep.Bit, &[f_val, back_f])
     _ = try g.SetBranch(blk_dbl, eq_f, blk_sw, blk_def)
     self.b.SetBlock(blk_def)
-    try self.b.EndTo(g, helios_ir.Op.Jump, helios_ir.NoInputs, [def_bc][..])
+    try self.b.EndTo(g, helios_ir.Op.Jump, helios_ir.NoInputs, &[def_bc])
     sw_phi := try g.AddPhi(blk_sw, helios_ir.Rep.Int32)
     try g.SetInput(sw_phi, 0, i_val)
     try g.SetInput(sw_phi, 1, trunc_val)
@@ -365,7 +365,7 @@ BuildPass[L, V].BackEdge(mut self, g: mut helios_ir.Graph, t: u32): layout.Compi
     poll := try g.Add(self.b.cur, helios_ir.Op.Poll, helios_ir.Rep.None, helios_ir.NoInputs)
     try g.SetFlags(poll, helios_ir.CallMayCollect)
     try g.SetFrameState(poll, fs)
-    try self.b.EndTo(g, helios_ir.Op.Jump, helios_ir.NoInputs, [h][..])
+    try self.b.EndTo(g, helios_ir.Op.Jump, helios_ir.NoInputs, &[h])
 }
 
 // A `Return` of its operand: a `Return` node, or, in an inlined frame, the jump to the inliner's join block with
@@ -453,17 +453,17 @@ BldLowerGeneric(b: mut Builder, g: mut helios_ir.Graph, ins: &lumen.DecodedInstr
     blk := b.Block()
     match ins.op {
         ops.Op.JmpTrue {
-            return try g.Add(blk, helios_ir.Op.ToBoolean, helios_ir.Rep.Bit, [try b.Reg(int(ins.operands[0].val))][..])
+            return try g.Add(blk, helios_ir.Op.ToBoolean, helios_ir.Rep.Bit, &[try b.Reg(int(ins.operands[0].val))])
         }
         ops.Op.JmpFalse {
-            t := try g.Add(blk, helios_ir.Op.ToBoolean, helios_ir.Rep.Bit, [try b.Reg(int(ins.operands[0].val))][..])
-            return try g.Add(blk, helios_ir.Op.BitNot, helios_ir.Rep.Bit, [t][..])
+            t := try g.Add(blk, helios_ir.Op.ToBoolean, helios_ir.Rep.Bit, &[try b.Reg(int(ins.operands[0].val))])
+            return try g.Add(blk, helios_ir.Op.BitNot, helios_ir.Rep.Bit, &[t])
         }
         ops.Op.JmpNullish {
-            return try g.AddImm(blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Nullish)), [try b.Reg(int(ins.operands[0].val))][..])
+            return try g.AddImm(blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Nullish)), &[try b.Reg(int(ins.operands[0].val))])
         }
         ops.Op.JmpUndef {
-            return try g.AddImm(blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Undefined)), [try b.Reg(int(ins.operands[0].val))][..])
+            return try g.AddImm(blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Undefined)), &[try b.Reg(int(ins.operands[0].val))])
         }
         _ {}
     }

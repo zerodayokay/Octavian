@@ -63,9 +63,19 @@ AppendDecimalU64(out: mut List[u8], v: u64): OutOfMemory!void {
 /// Returns the agent's internal GC-rooted null-prototype dictionary object (lazily created and pinned once in
 /// `env.jobs.pinned_roots`), or a sentinel on allocation failure.
 export GetInternalRegistry(env: mut Env): word.Value {
-    // Fast scan of existing pinned roots for the single `MagicInternalReg` holder cell.
-    pinned := env.jobs.pinned_roots.Items()
     gen_sz := cell.ObjectCellSize(GenInternalWords, 0)
+    // revalidate the cached holder pin before falling back to the scan below.
+    if pin := env.jobs.CachedInternalRegPin() {
+        w := GetPinnedJobRoot(&*env, pin)
+        if word.IsObject(w) {
+            idx := word.RefIndex(w)
+            if LookShape(&*env, idx).instance_type == cell.InstanceGenerator && env.s.bt.CellLoadValue(env.s.c, idx, gen_sz, GenOffMagic) == MagicInternalReg {
+                return env.s.bt.CellLoadValue(env.s.c, idx, gen_sz, GenOffVal)
+            }
+        }
+    }
+    // Scan existing pinned roots for the single `MagicInternalReg` holder cell.
+    pinned := env.jobs.pinned_roots.Items()
     for i in 0..pinned.Len() {
         w := pinned[i]
         if !word.IsObject(w) {
@@ -77,6 +87,7 @@ export GetInternalRegistry(env: mut Env): word.Value {
         }
         magic := env.s.bt.CellLoadValue(env.s.c, idx, gen_sz, GenOffMagic)
         if magic == MagicInternalReg {
+            env.jobs.CacheInternalRegPin(Trunc[u32](i))
             return env.s.bt.CellLoadValue(env.s.c, idx, gen_sz, GenOffVal)
         }
     }
@@ -94,16 +105,17 @@ export GetInternalRegistry(env: mut Env): word.Value {
     }
     rec := env.ss.GetShape(root)
     var h := HeapOf(mut *env.s)
-    holder := closure.NewObjectCell(mut h, root, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else err {
+    holder := closure.NewObjectCell(mut h, root, &rec, elements.KindPackedInt32, &closure.NoSlots) else err {
         return Fault(env, err)
     }
     if !h.StoreRaw64(holder.idx, holder.size, GenOffMagic, MagicInternalReg) || !h.InitValue(holder.idx, holder.size, GenOffVal, t.Load(&*env.vs, 0)) || !h.StoreRaw64(holder.idx, holder.size, GenOffRef, 0) {
         return InternalIn(env)
     }
     t.Store(mut *env.vs, 1, word.EncodeObjectUnchecked(holder.idx))
-    _ = PinJobRoot(env, t.Load(&*env.vs, 1)) else {
+    holder_pin := PinJobRoot(env, t.Load(&*env.vs, 1)) else {
         return Fault(env, OutOfMemory)
     }
+    env.jobs.CacheInternalRegPin(holder_pin)
     return t.Load(&*env.vs, 0)
 }
 
@@ -113,7 +125,7 @@ export InternalRegGetBytes(env: mut Env, key_bytes: []u8): word.Value {
     if word.IsSentinel(reg) {
         return reg
     }
-    t := ReserveTopWith(env, [reg][..]) else {
+    t := ReserveTopWith(env, &[reg]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -125,7 +137,7 @@ export InternalRegGetBytes(env: mut Env, key_bytes: []u8): word.Value {
 
 /// Stores `val` under ASCII key bytes in the internal registry.
 export InternalRegSetBytes(env: mut Env, key_bytes: []u8, val: word.Value): word.Value {
-    t := ReserveTopWith(env, [val, word.Undefined][..]) else {
+    t := ReserveTopWith(env, &[val, word.Undefined]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -146,7 +158,7 @@ export SetClosureHomeObject(env: mut Env, fn_val: word.Value, home_val: word.Val
         return
     }
     init_h := [fn_val, home_val]
-    t := ReserveTopWith(env, init_h[..]) else {
+    t := ReserveTopWith(env, &init_h) else {
         return
     }
     defer Release(env, t)
@@ -168,7 +180,7 @@ IsFunctionInstanceType(t: u16): bool {
 // CreateIterResultObject (7.4.8): creates an ordinary `{ value, done }` iterator result object, or a sentinel.
 /// Creates an ordinary `{ value, done }` iterator result object, or a sentinel.
 export CreateIterResultObject(env: mut Env, val: word.Value, done: bool): word.Value {
-    t := ReserveTopWith(env, [val, word.Undefined][..]) else {
+    t := ReserveTopWith(env, &[val, word.Undefined]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -215,7 +227,7 @@ FreezeObjectIn(env: mut Env, t: &Temps, obj_slot: u64): word.Value {
     if word.IsSentinel(key_arr) {
         return key_arr
     }
-    kt := ReserveTopWith(env, [key_arr][..]) else {
+    kt := ReserveTopWith(env, &[key_arr]) else {
         return word.Exc
     }
     defer Release(env, kt)
@@ -353,7 +365,7 @@ NewRegExpAt(env: mut Env, fp: u64, const_idx: u32): word.Value {
     }
     rec := env.ss.GetShape(sid)
     var h := HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else err {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else err {
         return Fault(env, err)
     }
     if !h.InitValue(o.idx, o.size, ReOffOriginalSource, t.Load(&*env.vs, 0)) || !h.StoreRaw64(o.idx, o.size, ReOffFlags, flags_mask) || !h.StoreRaw64(o.idx, o.size, ReOffReserved, 0) {
@@ -516,7 +528,7 @@ SpreadIntoAt(env: mut Env, fp: u64, d_reg: u32, s_reg: u32): word.Value {
     }
     s_val := env.vs.ReadReg(fp, s_reg)
     // Temps: 0=arr, 1=src, 2=iter, 3=next, 4=val, 5=scratch.
-    t := ReserveTopWith(env, [d_val, s_val, word.Undefined, word.Undefined, word.Undefined, word.Undefined][..]) else {
+    t := ReserveTopWith(env, &[d_val, s_val, word.Undefined, word.Undefined, word.Undefined, word.Undefined]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -559,7 +571,7 @@ CopyDataPropsAt(env: mut Env, fp: u64, x: &Exited): word.Value {
     excl_first := Trunc[u32](excl_op.val)
     excl_count := Cast[int](excl_op.count)
     // Temps: 0=target, 1=from, 2=excl_arr, 3=keys_arr, 4=cur_key, 5=cur_val.
-    t := ReserveTopWith(env, [target, source, word.Undefined, word.Undefined, word.Undefined, word.Undefined][..]) else {
+    t := ReserveTopWith(env, &[target, source, word.Undefined, word.Undefined, word.Undefined, word.Undefined]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -742,7 +754,7 @@ DefineMethodAt(env: mut Env, fp: u64, x: &Exited): word.Value {
         return key
     }
     init_k := [key]
-    tk := ReserveTopWith(env, init_k[..]) else {
+    tk := ReserveTopWith(env, &init_k) else {
         return word.Exc
     }
     defer Release(env, tk)
@@ -772,7 +784,7 @@ export ReadSpreadArgs(env: mut Env, arr_val: word.Value, out: mut List[word.Valu
     if !word.IsObject(arr_val) {
         return InternalIn(env)
     }
-    t := ReserveTopWith(env, [arr_val][..]) else {
+    t := ReserveTopWith(env, &[arr_val]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -828,7 +840,7 @@ CallSpreadAt(env: mut Env, fp: u64, pc: u32, x: &Exited, is_new: bool): Resume {
     }
     // Root fn & this_or_nt in case ReadSpreadArgs allocates or invokes JS.
     init_cs := [In(&*env, fp, x, 1), In(&*env, fp, x, 2)]
-    t := ReserveTopWith(env, init_cs[..]) else {
+    t := ReserveTopWith(env, &init_cs) else {
         return Resume(fp: fp, pc: pc, raise: word.Exc)
     }
     defer Release(env, t)

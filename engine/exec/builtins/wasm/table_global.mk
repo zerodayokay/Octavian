@@ -56,7 +56,7 @@ AllocWasmCellWithProto(
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elem_kind, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elem_kind, &closure.NoSlots) else {
         _ = runtime.InternalIn(env)
         return false
     }

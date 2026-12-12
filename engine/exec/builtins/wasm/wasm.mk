@@ -1,4 +1,4 @@
-// WebAssembly JavaScript API builtins (`oct_exec.builtins/wasm`, W1E, L-677):
+// WebAssembly JavaScript API builtins (`oct_exec.builtins/wasm`, W1E):
 // `WebAssembly.validate`, `WebAssembly.compile`, `WebAssembly.instantiate`, `WebAssembly.compileStreaming`,
 // `WebAssembly.instantiateStreaming`, `WebAssembly.{Module,Instance,Memory,Table,Global}`, and
 // `WebAssembly.{CompileError,LinkError,RuntimeError}`.
@@ -166,7 +166,7 @@ AllocAnyHolder(env: mut runtime.Env, len: u32): ?word.Value {
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedAny, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedAny, &closure.NoSlots) else {
         _ = runtime.InternalIn(env)
         return none
     }
@@ -458,95 +458,4 @@ WebAssemblyInstantiateBody(env: mut runtime.Env, fp: u64, t: &runtime.Temps): wo
 /// The native of `WebAssembly.instantiate(source[, importObject])`.
 export WebAssemblyInstantiate(env: mut runtime.Env, fp: u64): word.Value {
     return runtime.WithTemps(env, fp, 2, 8, WebAssemblyInstantiateBody)
-}
-
-// Extracts a BufferSource from a Response-like object (`source.arrayBuffer()`), or rejects cleanly with TypeError.
-ExtractStreamingBytes(env: mut runtime.Env, t: &runtime.Temps, src_slot: u64, tmp_slot: u64): word.Value {
-    src := t.Load(&*env.vs, src_slot)
-    if word.IsObject(src) {
-        if buffer.IsAnyBufferObj(&*env, src) || buffer.IsDataViewObj(&*env, src) || typedarray.IsTypedArrayObj(&*env, src) {
-            return src
-        }
-        ab_fn := GetNamedProp(env, t, src_slot, "arrayBuffer")
-        if word.IsSentinel(ab_fn) {
-            return ab_fn
-        }
-        t.Store(mut *env.vs, tmp_slot, ab_fn)
-        if runtime.IsCallable(env, t.Load(&*env.vs, tmp_slot)) {
-            var no_args: [0]word.Value = []
-            buf := runtime.Call(env, t.Load(&*env.vs, tmp_slot), t.Load(&*env.vs, src_slot), no_args[..])
-            if word.IsSentinel(buf) {
-                return buf
-            }
-            if word.IsObject(buf) && (buffer.IsAnyBufferObj(&*env, buf) || buffer.IsDataViewObj(&*env, buf) || typedarray.IsTypedArrayObj(&*env, buf)) {
-                return buf
-            }
-        }
-    }
-    return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "WebAssembly streaming API requires a Response object with arrayBuffer()")
-}
-
-WebAssemblyCompileStreamingBody(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
-    // Temps: 0..2 Promise capability, 3 src/buf, 4 out module, 5 proto/newTarget.
-    t.Store(mut *env.vs, 0, env.realm.GetIntrinsic(realm.IntrinsicId.Promise))
-    made := runtime.NewPromiseCapability(env, t, 0, false)
-    if word.IsSentinel(made) {
-        return made
-    }
-    t.Store(mut *env.vs, 3, runtime.Arg(&*env, fp, 0))
-    buf_w := ExtractStreamingBytes(env, t, 3, 4)
-    if word.IsSentinel(buf_w) {
-        return SettlePromiseResult(env, t, buf_w)
-    }
-    t.Store(mut *env.vs, 3, buf_w)
-    t.Store(mut *env.vs, 5, word.Undefined)
-    mod_w := CompileModuleFromSource(env, t, 4, 5, 3)
-    return SettlePromiseResult(env, t, mod_w)
-}
-
-/// The native of `WebAssembly.compileStreaming(source)`.
-export WebAssemblyCompileStreaming(env: mut runtime.Env, fp: u64): word.Value {
-    return runtime.WithTemps(env, fp, 1, 6, WebAssemblyCompileStreamingBody)
-}
-
-WebAssemblyInstantiateStreamingBody(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
-    // Temps: 0..2 Promise capability, 3 src/buf, 4 module, 5 instance, 6 result/proto, 7 importObject.
-    t.Store(mut *env.vs, 0, env.realm.GetIntrinsic(realm.IntrinsicId.Promise))
-    made := runtime.NewPromiseCapability(env, t, 0, false)
-    if word.IsSentinel(made) {
-        return made
-    }
-    t.Store(mut *env.vs, 3, runtime.Arg(&*env, fp, 0))
-    t.Store(mut *env.vs, 7, runtime.Arg(&*env, fp, 1))
-    buf_w := ExtractStreamingBytes(env, t, 3, 4)
-    if word.IsSentinel(buf_w) {
-        return SettlePromiseResult(env, t, buf_w)
-    }
-    t.Store(mut *env.vs, 3, buf_w)
-    t.Store(mut *env.vs, 6, word.Undefined)
-    mod_w := CompileModuleFromSource(env, t, 4, 6, 3)
-    if word.IsSentinel(mod_w) {
-        return SettlePromiseResult(env, t, mod_w)
-    }
-    t.Store(mut *env.vs, 4, mod_w)
-    t.Store(mut *env.vs, 6, word.Undefined)
-    inst_w := InstantiateModuleObj(env, t, 4, 7, 6, 0)
-    if word.IsSentinel(inst_w) {
-        return SettlePromiseResult(env, t, inst_w)
-    }
-    t.Store(mut *env.vs, 5, inst_w)
-    res_obj := runtime.OrdinaryCreateFromConstructor(env, word.Undefined, realm.IntrinsicId.ObjectProto)
-    if word.IsSentinel(res_obj) {
-        return SettlePromiseResult(env, t, res_obj)
-    }
-    t.Store(mut *env.vs, 6, res_obj)
-    if !DefineDataProp(env, t, 6, "module", 4, shape.AttrDefaultData) || !DefineDataProp(env, t, 6, "instance", 5, shape.AttrDefaultData) {
-        return SettlePromiseResult(env, t, word.Exc)
-    }
-    return SettlePromiseResult(env, t, t.Load(&*env.vs, 6))
-}
-
-/// The native of `WebAssembly.instantiateStreaming(source[, importObject])`.
-export WebAssemblyInstantiateStreaming(env: mut runtime.Env, fp: u64): word.Value {
-    return runtime.WithTemps(env, fp, 2, 8, WebAssemblyInstantiateStreamingBody)
 }

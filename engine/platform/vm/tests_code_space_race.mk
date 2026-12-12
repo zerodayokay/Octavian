@@ -75,12 +75,12 @@ RaceFlags.Running(&self): bool {
 RaceWriterRun(cs: &CodeSpace, f: &RaceFlags) {
     a := RaceSnapshotRanges(0)
     b := RaceSnapshotRanges(1)
-    sa := CodeMapSnapshot.Of(a[..]) else {
+    sa := CodeMapSnapshot.Of(&a) else {
         RaceFail(&f.errors)
         f.Done()
         return
     }
-    sb := CodeMapSnapshot.Of(b[..]) else {
+    sb := CodeMapSnapshot.Of(&b) else {
         RaceFail(&f.errors)
         f.Done()
         return
@@ -98,7 +98,7 @@ RaceWriterRun(cs: &CodeSpace, f: &RaceFlags) {
                 g.Unlock()
                 continue
             }
-            g.Write(got.chunk, 0, code[..]) else {
+            g.Write(got.chunk, 0, &code) else {
                 RaceFail(&f.errors)
             }
         }
@@ -325,7 +325,7 @@ WindowWriterRun(cs: &CodeSpace, a: Chunk, f: &RaceFlags) {
     code := [u8(0xC3); 16]
     for _ in 0..5000 {
         var g := cs.Lock()
-        g.Write(a, CodeChunkBytes - 16, code[..]) else {
+        g.Write(a, CodeChunkBytes - 16, &code) else {
             RaceFail(&f.errors)
         }
         g.Unlock()

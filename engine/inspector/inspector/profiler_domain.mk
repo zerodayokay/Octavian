@@ -32,7 +32,7 @@ CdpProtocol.HandleProfilerMethod[S: CdpSink](
     meta: mut octavian.DebugSessionMeta,
     req_id: i64,
     method: str,
-    params: ?&json.Value,
+    params: ?&json.DomValue,
     sink: mut S,
 ) {
     if method == "Profiler.enable" {
@@ -93,7 +93,7 @@ CdpProtocol.HandleHeapProfilerMethod[S: CdpSink](
     env: mut octavian.NativeEnv,
     req_id: i64,
     method: str,
-    params: ?&json.Value,
+    params: ?&json.DomValue,
     sink: mut S,
 ) {
     _ = params

@@ -149,7 +149,7 @@ EnvOnHeap(input: []u8, a: &Arena, s: mut string.StrHeap, henv: &string.HeapEnv, 
         fail vm.Unsupported
     }
     fns := TestNatives
-    natives := try runtime.RegisterNatives(mut ct, fns[..])
+    natives := try runtime.RegisterNatives(mut ct, &fns)
     var out := List[u8].New(a)
     var trem := halo.TrustedRemembered.New(a)
     defer trem.Close()
@@ -240,7 +240,7 @@ NewPlain(env: mut runtime.Env, proto: u64): string.HeapError!u32 {
     sid := try env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(cell.InstanceOrdinary, proto, 4, 0, env.realm.Subspace(), 0))
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    return (try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..])).idx
+    return (try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots)).idx
 }
 
 NewObj(env: mut runtime.Env): word.Value {
@@ -273,7 +273,7 @@ NativeFnObj(env: mut runtime.Env, i: u32, ctor: bool): word.Value {
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    idx := closure.NewFunction(mut h, sid, &rec, env.natives.Index(i), word.Undefined, closure.NoSlots[..]) else {
+    idx := closure.NewFunction(mut h, sid, &rec, env.natives.Index(i), word.Undefined, &closure.NoSlots) else {
         return word.Undefined
     }
     return word.EncodeObjectUnchecked(idx)
@@ -287,7 +287,7 @@ RevocableBuiltinObj(env: mut runtime.Env): word.Value {
     rec := env.ss.GetShape(sid)
     cap := [word.BoxInt32(Cast[i32](env.natives.Index(NProxyRevoke)))]
     var h := runtime.HeapOf(mut *env.s)
-    idx := closure.NewFunction(mut h, sid, &rec, env.natives.Index(NProxyRevocable), word.Undefined, cap[..]) else {
+    idx := closure.NewFunction(mut h, sid, &rec, env.natives.Index(NProxyRevocable), word.Undefined, &cap) else {
         return word.Undefined
     }
     return word.EncodeObjectUnchecked(idx)
@@ -456,17 +456,17 @@ TrapGetZeroNeg(env: mut runtime.Env, fp: u64): word.Value {
 
 TrapOwnKeysFixed(env: mut runtime.Env, fp: u64): word.Value {
     _ = fp
-    return NewArr(env, [Str(env, "a"), Str(env, "b")][..])
+    return NewArr(env, &[Str(env, "a"), Str(env, "b")])
 }
 
 TrapOwnKeysWithNum(env: mut runtime.Env, fp: u64): word.Value {
     _ = fp
-    return NewArr(env, [word.BoxInt32(1)][..])
+    return NewArr(env, &[word.BoxInt32(1)])
 }
 
 TrapOwnKeysDup(env: mut runtime.Env, fp: u64): word.Value {
     _ = fp
-    return NewArr(env, [Str(env, "a"), Str(env, "a")][..])
+    return NewArr(env, &[Str(env, "a"), Str(env, "a")])
 }
 
 /// Trap for `get(target, key, receiver)` that triggers a real moving nursery GC mid-trap!
@@ -483,7 +483,7 @@ TrapGcSafepointOwnKeys(env: mut runtime.Env, fp: u64): word.Value {
     _ = fp
     env.s.agent_cx.collect_due = 1
     runtime.Safepoint(env)
-    return NewArr(env, [Str(env, "k1"), Str(env, "k2")][..])
+    return NewArr(env, &[Str(env, "k1"), Str(env, "k2")])
 }
 
 /// Trap for `set(target, key, val, receiver)` that runs `RewriteRoots(target -> relocated_target)` mid-trap
@@ -528,33 +528,33 @@ ReflectApplyConstructBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks
     fn_add := NativeFnObj(env, NFnAddThisAndArgs, false)
     this_obj := NewObj(env)
     ck.That(Put(env, this_obj, "base", word.BoxInt32(100)))
-    args_arr := NewArr(env, [word.BoxInt32(20), word.BoxInt32(3)][..])
-    ck.That(CallN(env, NReflectApply, word.Undefined, [fn_add, this_obj, args_arr][..]) == word.BoxInt32(123))
+    args_arr := NewArr(env, &[word.BoxInt32(20), word.BoxInt32(3)])
+    ck.That(CallN(env, NReflectApply, word.Undefined, &[fn_add, this_obj, args_arr]) == word.BoxInt32(123))
 
     // Array-like object { length: 2, 0: 7, 1: 8 }.
     alike := NewObj(env)
     ck.That(Put(env, alike, "length", word.BoxInt32(2)) && Put(env, alike, "0", word.BoxInt32(7)) && Put(env, alike, "1", word.BoxInt32(8)))
-    ck.That(CallN(env, NReflectApply, word.Undefined, [fn_add, word.Undefined, alike][..]) == word.BoxInt32(15))
+    ck.That(CallN(env, NReflectApply, word.Undefined, &[fn_add, word.Undefined, alike]) == word.BoxInt32(15))
 
     // Reflect.apply TypeError cases: non-callable target, non-object argumentsList.
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectApply, word.Undefined, [word.BoxInt32(1), word.Undefined, args_arr][..])))
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectApply, word.Undefined, [this_obj, word.Undefined, args_arr][..])))
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectApply, word.Undefined, [fn_add, word.Undefined, word.Undefined][..])))
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectApply, word.Undefined, [fn_add, word.Undefined, word.Null][..])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectApply, word.Undefined, &[word.BoxInt32(1), word.Undefined, args_arr])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectApply, word.Undefined, &[this_obj, word.Undefined, args_arr])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectApply, word.Undefined, &[fn_add, word.Undefined, word.Undefined])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectApply, word.Undefined, &[fn_add, word.Undefined, word.Null])))
 
     // Reflect.construct: default newTarget == target, explicit newTarget, and error checks.
     ctor := NativeFnObj(env, NFnCtorInit, true)
     new_t := NativeFnObj(env, NTrapReturnTrue, true)
-    inst1 := CallN(env, NReflectConstruct, word.Undefined, [ctor, args_arr][..])
+    inst1 := CallN(env, NReflectConstruct, word.Undefined, &[ctor, args_arr])
     ck.That(word.IsObject(inst1) && GetOf(env, inst1, "sum") == word.BoxInt32(23) && GetOf(env, inst1, "nt") == ctor)
-    inst2 := CallN(env, NReflectConstruct, word.Undefined, [ctor, args_arr, new_t][..])
+    inst2 := CallN(env, NReflectConstruct, word.Undefined, &[ctor, args_arr, new_t])
     ck.That(word.IsObject(inst2) && GetOf(env, inst2, "sum") == word.BoxInt32(23) && GetOf(env, inst2, "nt") == new_t)
 
     // Explicit 3rd arg undefined must throw TypeError (different from omitted 3rd arg!).
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectConstruct, word.Undefined, [ctor, args_arr, word.Undefined][..])))
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectConstruct, word.Undefined, [ctor, args_arr, fn_add][..])))
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectConstruct, word.Undefined, [fn_add, args_arr][..])))
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectConstruct, word.Undefined, [ctor, word.Null][..])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectConstruct, word.Undefined, &[ctor, args_arr, word.Undefined])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectConstruct, word.Undefined, &[ctor, args_arr, fn_add])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectConstruct, word.Undefined, &[fn_add, args_arr])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectConstruct, word.Undefined, &[ctor, word.Null])))
 }
 
 test "Reflect.apply and Reflect.construct validate target, newTarget, and array-like arguments" (sys: &System) {
@@ -568,45 +568,45 @@ ReflectGetSetHasDeleteBody(env: mut runtime.Env, a: &Arena, ck: mut string.Check
     setter := NativeFnObj(env, NFnSetterReceiverVal, false)
     acc_desc := NewObj(env)
     ck.That(Put(env, acc_desc, "get", getter) && Put(env, acc_desc, "set", setter) && Put(env, acc_desc, "configurable", word.True))
-    ck.That(CallN(env, NReflectDefineProperty, word.Undefined, [proto, Str(env, "acc"), acc_desc][..]) == word.True)
+    ck.That(CallN(env, NReflectDefineProperty, word.Undefined, &[proto, Str(env, "acc"), acc_desc]) == word.True)
     ck.That(Put(env, proto, "inherited", word.BoxInt32(55)))
 
     obj := NewObj(env)
-    ck.That(CallN(env, NReflectSetPrototypeOf, word.Undefined, [obj, proto][..]) == word.True)
+    ck.That(CallN(env, NReflectSetPrototypeOf, word.Undefined, &[obj, proto]) == word.True)
     ck.That(Put(env, obj, "x", word.BoxInt32(77)))
 
     recv := NewObj(env)
     ck.That(Put(env, recv, "x", word.BoxInt32(88)))
 
     // Reflect.get: receiver defaults to target when omitted, explicit undefined passes undefined.
-    ck.That(CallN(env, NReflectGet, word.Undefined, [obj, Str(env, "acc")][..]) == word.BoxInt32(77))
-    ck.That(CallN(env, NReflectGet, word.Undefined, [obj, Str(env, "acc"), recv][..]) == word.BoxInt32(88))
-    ck.That(CallN(env, NReflectGet, word.Undefined, [obj, Str(env, "acc"), word.Undefined][..]) == word.BoxInt32(999))
-    ck.That(CallN(env, NReflectGet, word.Undefined, [obj, Str(env, "inherited")][..]) == word.BoxInt32(55))
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectGet, word.Undefined, [word.BoxInt32(1), Str(env, "x")][..])))
+    ck.That(CallN(env, NReflectGet, word.Undefined, &[obj, Str(env, "acc")]) == word.BoxInt32(77))
+    ck.That(CallN(env, NReflectGet, word.Undefined, &[obj, Str(env, "acc"), recv]) == word.BoxInt32(88))
+    ck.That(CallN(env, NReflectGet, word.Undefined, &[obj, Str(env, "acc"), word.Undefined]) == word.BoxInt32(999))
+    ck.That(CallN(env, NReflectGet, word.Undefined, &[obj, Str(env, "inherited")]) == word.BoxInt32(55))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectGet, word.Undefined, &[word.BoxInt32(1), Str(env, "x")])))
 
     // Reflect.set: invokes setter with receiver; returns false when setting non-writable or undefined receiver.
-    ck.That(CallN(env, NReflectSet, word.Undefined, [obj, Str(env, "acc"), word.BoxInt32(12), recv][..]) == word.True)
+    ck.That(CallN(env, NReflectSet, word.Undefined, &[obj, Str(env, "acc"), word.BoxInt32(12), recv]) == word.True)
     ck.That(GetOf(env, recv, "written") == word.BoxInt32(12))
-    ck.That(CallN(env, NReflectSet, word.Undefined, [obj, Str(env, "data"), word.BoxInt32(9), word.Undefined][..]) == word.False)
-    ck.That(CallN(env, NReflectSet, word.Undefined, [obj, Str(env, "data"), word.BoxInt32(9)][..]) == word.True)
+    ck.That(CallN(env, NReflectSet, word.Undefined, &[obj, Str(env, "data"), word.BoxInt32(9), word.Undefined]) == word.False)
+    ck.That(CallN(env, NReflectSet, word.Undefined, &[obj, Str(env, "data"), word.BoxInt32(9)]) == word.True)
     ck.That(GetOf(env, obj, "data") == word.BoxInt32(9))
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectSet, word.Undefined, [word.Null, Str(env, "x"), word.BoxInt32(1)][..])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectSet, word.Undefined, &[word.Null, Str(env, "x"), word.BoxInt32(1)])))
 
     // Reflect.has: own and prototype chain.
-    ck.That(CallN(env, NReflectHas, word.Undefined, [obj, Str(env, "x")][..]) == word.True)
-    ck.That(CallN(env, NReflectHas, word.Undefined, [obj, Str(env, "inherited")][..]) == word.True)
-    ck.That(CallN(env, NReflectHas, word.Undefined, [obj, Str(env, "missing")][..]) == word.False)
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectHas, word.Undefined, [word.Undefined, Str(env, "x")][..])))
+    ck.That(CallN(env, NReflectHas, word.Undefined, &[obj, Str(env, "x")]) == word.True)
+    ck.That(CallN(env, NReflectHas, word.Undefined, &[obj, Str(env, "inherited")]) == word.True)
+    ck.That(CallN(env, NReflectHas, word.Undefined, &[obj, Str(env, "missing")]) == word.False)
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectHas, word.Undefined, &[word.Undefined, Str(env, "x")])))
 
     // Reflect.deleteProperty: configurable -> true, non-configurable -> false.
-    ck.That(CallN(env, NReflectDeleteProperty, word.Undefined, [obj, Str(env, "data")][..]) == word.True)
-    ck.That(CallN(env, NReflectHas, word.Undefined, [obj, Str(env, "data")][..]) == word.False)
+    ck.That(CallN(env, NReflectDeleteProperty, word.Undefined, &[obj, Str(env, "data")]) == word.True)
+    ck.That(CallN(env, NReflectHas, word.Undefined, &[obj, Str(env, "data")]) == word.False)
     nc_desc := NewObj(env)
     ck.That(Put(env, nc_desc, "value", word.BoxInt32(1)) && Put(env, nc_desc, "configurable", word.False))
-    ck.That(CallN(env, NReflectDefineProperty, word.Undefined, [obj, Str(env, "locked"), nc_desc][..]) == word.True)
-    ck.That(CallN(env, NReflectDeleteProperty, word.Undefined, [obj, Str(env, "locked")][..]) == word.False)
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectDeleteProperty, word.Undefined, [word.True, Str(env, "x")][..])))
+    ck.That(CallN(env, NReflectDefineProperty, word.Undefined, &[obj, Str(env, "locked"), nc_desc]) == word.True)
+    ck.That(CallN(env, NReflectDeleteProperty, word.Undefined, &[obj, Str(env, "locked")]) == word.False)
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectDeleteProperty, word.Undefined, &[word.True, Str(env, "x")])))
 }
 
 test "Reflect.get, Reflect.set, Reflect.has, and Reflect.deleteProperty follow ECMA-262" (sys: &System) {
@@ -618,24 +618,24 @@ ReflectDescriptorsKeysProtoExtBody(env: mut runtime.Env, a: &Arena, ck: mut stri
     obj := NewObj(env)
     d1 := NewObj(env)
     ck.That(Put(env, d1, "value", word.BoxInt32(5)) && Put(env, d1, "writable", word.True) && Put(env, d1, "enumerable", word.True) && Put(env, d1, "configurable", word.False))
-    ck.That(CallN(env, NReflectDefineProperty, word.Undefined, [obj, Str(env, "p"), d1][..]) == word.True)
-    got_d := CallN(env, NReflectGetOwnPropertyDescriptor, word.Undefined, [obj, Str(env, "p")][..])
+    ck.That(CallN(env, NReflectDefineProperty, word.Undefined, &[obj, Str(env, "p"), d1]) == word.True)
+    got_d := CallN(env, NReflectGetOwnPropertyDescriptor, word.Undefined, &[obj, Str(env, "p")])
     ck.That(GetOf(env, got_d, "value") == word.BoxInt32(5) && GetOf(env, got_d, "configurable") == word.False)
-    ck.That(word.IsUndefined(CallN(env, NReflectGetOwnPropertyDescriptor, word.Undefined, [obj, Str(env, "none")][..])))
+    ck.That(word.IsUndefined(CallN(env, NReflectGetOwnPropertyDescriptor, word.Undefined, &[obj, Str(env, "none")])))
 
     // Redefining non-configurable property as configurable returns false (does not throw).
     d2 := NewObj(env)
     ck.That(Put(env, d2, "configurable", word.True))
-    ck.That(CallN(env, NReflectDefineProperty, word.Undefined, [obj, Str(env, "p"), d2][..]) == word.False)
+    ck.That(CallN(env, NReflectDefineProperty, word.Undefined, &[obj, Str(env, "p"), d2]) == word.False)
 
     // Invalid descriptor throws TypeError.
     bad := NewObj(env)
     ck.That(Put(env, bad, "value", word.BoxInt32(1)) && Put(env, bad, "get", NativeFnObj(env, NFnGetterReceiverX, false)))
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectDefineProperty, word.Undefined, [obj, Str(env, "q"), bad][..])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectDefineProperty, word.Undefined, &[obj, Str(env, "q"), bad])))
 
     // Reflect.ownKeys ordering: integer indexes ascending, then string keys in insertion order.
     ck.That(Put(env, obj, "z", word.BoxInt32(1)) && Put(env, obj, "2", word.BoxInt32(2)) && Put(env, obj, "0", word.BoxInt32(3)))
-    keys := CallN(env, NReflectOwnKeys, word.Undefined, [obj][..])
+    keys := CallN(env, NReflectOwnKeys, word.Undefined, &[obj])
     ck.That(GetOf(env, keys, "length") == word.BoxInt32(4))
     ck.That(IsStr(env, runtime.GenericGetKeyed(env, keys, word.BoxInt32(0)), "0"))
     ck.That(IsStr(env, runtime.GenericGetKeyed(env, keys, word.BoxInt32(1)), "2"))
@@ -643,27 +643,27 @@ ReflectDescriptorsKeysProtoExtBody(env: mut runtime.Env, a: &Arena, ck: mut stri
     ck.That(IsStr(env, runtime.GenericGetKeyed(env, keys, word.BoxInt32(3)), "z"))
 
     // Prototypes and extensibility.
-    ck.That(CallN(env, NReflectGetPrototypeOf, word.Undefined, [obj][..]) == env.realm.GetIntrinsic(realm.IntrinsicId.ObjectProto))
-    ck.That(CallN(env, NReflectSetPrototypeOf, word.Undefined, [obj, word.Null][..]) == word.True)
-    ck.That(word.IsNull(CallN(env, NReflectGetPrototypeOf, word.Undefined, [obj][..])))
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectSetPrototypeOf, word.Undefined, [obj, word.BoxInt32(42)][..])))
-    ck.That(CallN(env, NReflectIsExtensible, word.Undefined, [obj][..]) == word.True)
-    ck.That(CallN(env, NReflectPreventExtensions, word.Undefined, [obj][..]) == word.True)
-    ck.That(CallN(env, NReflectIsExtensible, word.Undefined, [obj][..]) == word.False)
+    ck.That(CallN(env, NReflectGetPrototypeOf, word.Undefined, &[obj]) == env.realm.GetIntrinsic(realm.IntrinsicId.ObjectProto))
+    ck.That(CallN(env, NReflectSetPrototypeOf, word.Undefined, &[obj, word.Null]) == word.True)
+    ck.That(word.IsNull(CallN(env, NReflectGetPrototypeOf, word.Undefined, &[obj])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectSetPrototypeOf, word.Undefined, &[obj, word.BoxInt32(42)])))
+    ck.That(CallN(env, NReflectIsExtensible, word.Undefined, &[obj]) == word.True)
+    ck.That(CallN(env, NReflectPreventExtensions, word.Undefined, &[obj]) == word.True)
+    ck.That(CallN(env, NReflectIsExtensible, word.Undefined, &[obj]) == word.False)
     // Setting a different prototype on non-extensible object returns false; setting same prototype returns true.
-    ck.That(CallN(env, NReflectSetPrototypeOf, word.Undefined, [obj, NewObj(env)][..]) == word.False)
-    ck.That(CallN(env, NReflectSetPrototypeOf, word.Undefined, [obj, word.Null][..]) == word.True)
+    ck.That(CallN(env, NReflectSetPrototypeOf, word.Undefined, &[obj, NewObj(env)]) == word.False)
+    ck.That(CallN(env, NReflectSetPrototypeOf, word.Undefined, &[obj, word.Null]) == word.True)
     // Defining new property on non-extensible object returns false.
-    ck.That(CallN(env, NReflectDefineProperty, word.Undefined, [obj, Str(env, "extra"), d2][..]) == word.False)
+    ck.That(CallN(env, NReflectDefineProperty, word.Undefined, &[obj, Str(env, "extra"), d2]) == word.False)
 
     // Non-object validation for remaining Reflect statics.
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectDefineProperty, word.Undefined, [word.Undefined, Str(env, "a"), d1][..])))
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectGetOwnPropertyDescriptor, word.Undefined, [word.BoxInt32(1), Str(env, "a")][..])))
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectGetPrototypeOf, word.Undefined, [word.Null][..])))
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectIsExtensible, word.Undefined, [word.False][..])))
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectOwnKeys, word.Undefined, [Str(env, "abc")][..])))
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectPreventExtensions, word.Undefined, [word.Undefined][..])))
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectSetPrototypeOf, word.Undefined, [word.BoxInt32(0), word.Null][..])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectDefineProperty, word.Undefined, &[word.Undefined, Str(env, "a"), d1])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectGetOwnPropertyDescriptor, word.Undefined, &[word.BoxInt32(1), Str(env, "a")])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectGetPrototypeOf, word.Undefined, &[word.Null])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectIsExtensible, word.Undefined, &[word.False])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectOwnKeys, word.Undefined, &[Str(env, "abc")])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectPreventExtensions, word.Undefined, &[word.Undefined])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectSetPrototypeOf, word.Undefined, &[word.BoxInt32(0), word.Null])))
 }
 
 test "Reflect.defineProperty, Reflect.getOwnPropertyDescriptor, Reflect.ownKeys, and proto/extensibility" (sys: &System) {
@@ -680,18 +680,18 @@ ProxyCtorRevocableBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     handler := NewObj(env)
 
     // Calling Proxy without `new` throws TypeError.
-    ck.That(ThrewTypeError(&*env, CallN(env, NProxyCtor, word.Undefined, [target, handler][..])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NProxyCtor, word.Undefined, &[target, handler])))
     // Non-object target or handler throws TypeError.
-    ck.That(ThrewTypeError(&*env, ConstructN(env, NProxyCtor, [word.Null, handler][..], NativeFnObj(env, NProxyCtor, true))))
-    ck.That(ThrewTypeError(&*env, ConstructN(env, NProxyCtor, [target, word.Undefined][..], NativeFnObj(env, NProxyCtor, true))))
+    ck.That(ThrewTypeError(&*env, ConstructN(env, NProxyCtor, &[word.Null, handler], NativeFnObj(env, NProxyCtor, true))))
+    ck.That(ThrewTypeError(&*env, ConstructN(env, NProxyCtor, &[target, word.Undefined], NativeFnObj(env, NProxyCtor, true))))
 
     // Proxy.revocable on callable constructor target.
     ctor_target := NativeFnObj(env, NFnCtorInit, true)
     rev_fn := RevocableBuiltinObj(env)
-    ck.That(ThrewTypeError(&*env, runtime.Call(env, rev_fn, word.Undefined, [word.BoxInt32(1), handler][..])))
-    ck.That(ThrewTypeError(&*env, runtime.Call(env, rev_fn, word.Undefined, [target, word.BoxInt32(1)][..])))
+    ck.That(ThrewTypeError(&*env, runtime.Call(env, rev_fn, word.Undefined, &[word.BoxInt32(1), handler])))
+    ck.That(ThrewTypeError(&*env, runtime.Call(env, rev_fn, word.Undefined, &[target, word.BoxInt32(1)])))
 
-    pair := runtime.Call(env, rev_fn, word.Undefined, [ctor_target, handler][..])
+    pair := runtime.Call(env, rev_fn, word.Undefined, &[ctor_target, handler])
     ck.That(word.IsObject(pair))
     p := GetOf(env, pair, "proxy")
     revoke := GetOf(env, pair, "revoke")
@@ -699,32 +699,32 @@ ProxyCtorRevocableBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     ck.That(runtime.IsCallable(env, p) && runtime.IsConstructor(env, p))
 
     // Operations work before revocation.
-    ck.That(CallN(env, NReflectIsExtensible, word.Undefined, [p][..]) == word.True)
+    ck.That(CallN(env, NReflectIsExtensible, word.Undefined, &[p]) == word.True)
     // Revoke twice (idempotent, returns undefined, ignores `this`).
-    ck.That(word.IsUndefined(runtime.Call(env, revoke, word.BoxInt32(99), NoArgs[..])))
-    ck.That(word.IsUndefined(runtime.Call(env, revoke, word.Undefined, NoArgs[..])))
+    ck.That(word.IsUndefined(runtime.Call(env, revoke, word.BoxInt32(99), &NoArgs)))
+    ck.That(word.IsUndefined(runtime.Call(env, revoke, word.Undefined, &NoArgs)))
 
     // Creating a Proxy wrapping a revoked Proxy is allowed by ProxyCreate (10.5.15).
-    outer := ConstructN(env, NProxyCtor, [p, handler][..], NativeFnObj(env, NProxyCtor, true))
+    outer := ConstructN(env, NProxyCtor, &[p, handler], NativeFnObj(env, NProxyCtor, true))
     ck.That(IsProxy(&*env, outer))
 
     // Every single one of the 13 internal methods on the revoked proxy must throw TypeError.
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectGetPrototypeOf, word.Undefined, [p][..])))
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectSetPrototypeOf, word.Undefined, [p, word.Null][..])))
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectIsExtensible, word.Undefined, [p][..])))
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectPreventExtensions, word.Undefined, [p][..])))
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectGetOwnPropertyDescriptor, word.Undefined, [p, Str(env, "x")][..])))
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectDefineProperty, word.Undefined, [p, Str(env, "x"), NewObj(env)][..])))
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectHas, word.Undefined, [p, Str(env, "x")][..])))
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectGet, word.Undefined, [p, Str(env, "x")][..])))
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectSet, word.Undefined, [p, Str(env, "x"), word.BoxInt32(1)][..])))
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectDeleteProperty, word.Undefined, [p, Str(env, "x")][..])))
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectOwnKeys, word.Undefined, [p][..])))
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectApply, word.Undefined, [p, word.Undefined, NewArr(env, NoArgs[..])][..])))
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectConstruct, word.Undefined, [p, NewArr(env, NoArgs[..])][..])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectGetPrototypeOf, word.Undefined, &[p])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectSetPrototypeOf, word.Undefined, &[p, word.Null])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectIsExtensible, word.Undefined, &[p])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectPreventExtensions, word.Undefined, &[p])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectGetOwnPropertyDescriptor, word.Undefined, &[p, Str(env, "x")])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectDefineProperty, word.Undefined, &[p, Str(env, "x"), NewObj(env)])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectHas, word.Undefined, &[p, Str(env, "x")])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectGet, word.Undefined, &[p, Str(env, "x")])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectSet, word.Undefined, &[p, Str(env, "x"), word.BoxInt32(1)])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectDeleteProperty, word.Undefined, &[p, Str(env, "x")])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectOwnKeys, word.Undefined, &[p])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectApply, word.Undefined, &[p, word.Undefined, NewArr(env, &NoArgs)])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectConstruct, word.Undefined, &[p, NewArr(env, &NoArgs)])))
 
     // Forwarding through outer Proxy to revoked inner Proxy also throws TypeError.
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectGet, word.Undefined, [outer, Str(env, "x")][..])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectGet, word.Undefined, &[outer, Str(env, "x")])))
 }
 
 test "Proxy constructor, Proxy.revocable, and all 13 internal methods refuse revoked proxies" (sys: &System) {
@@ -741,36 +741,36 @@ ProxyFallbackBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     p := ProxyCreate(env, target, handler)
     ck.That(IsProxy(&*env, p))
 
-    ck.That(CallN(env, NReflectGet, word.Undefined, [p, Str(env, "a")][..]) == word.BoxInt32(10))
+    ck.That(CallN(env, NReflectGet, word.Undefined, &[p, Str(env, "a")]) == word.BoxInt32(10))
     // OCT: passing `target` as receiver here because `runtime/access.mk` `SetOnReceiver` does not yet
     // dispatch `receiver.[[DefineOwnProperty]]` through `InstanceProxy` until `runtime/` wiring lands.
-    ck.That(CallN(env, NReflectSet, word.Undefined, [p, Str(env, "b"), word.BoxInt32(20), target][..]) == word.True)
+    ck.That(CallN(env, NReflectSet, word.Undefined, &[p, Str(env, "b"), word.BoxInt32(20), target]) == word.True)
     ck.That(GetOf(env, target, "b") == word.BoxInt32(20))
-    ck.That(CallN(env, NReflectHas, word.Undefined, [p, Str(env, "b")][..]) == word.True)
-    ck.That(CallN(env, NReflectDeleteProperty, word.Undefined, [p, Str(env, "a")][..]) == word.True)
-    ck.That(CallN(env, NReflectHas, word.Undefined, [p, Str(env, "a")][..]) == word.False)
-    ck.That(CallN(env, NReflectGetPrototypeOf, word.Undefined, [p][..]) == env.realm.GetIntrinsic(realm.IntrinsicId.ObjectProto))
-    ck.That(CallN(env, NReflectSetPrototypeOf, word.Undefined, [p, word.Null][..]) == word.True)
-    ck.That(word.IsNull(CallN(env, NReflectGetPrototypeOf, word.Undefined, [p][..])))
+    ck.That(CallN(env, NReflectHas, word.Undefined, &[p, Str(env, "b")]) == word.True)
+    ck.That(CallN(env, NReflectDeleteProperty, word.Undefined, &[p, Str(env, "a")]) == word.True)
+    ck.That(CallN(env, NReflectHas, word.Undefined, &[p, Str(env, "a")]) == word.False)
+    ck.That(CallN(env, NReflectGetPrototypeOf, word.Undefined, &[p]) == env.realm.GetIntrinsic(realm.IntrinsicId.ObjectProto))
+    ck.That(CallN(env, NReflectSetPrototypeOf, word.Undefined, &[p, word.Null]) == word.True)
+    ck.That(word.IsNull(CallN(env, NReflectGetPrototypeOf, word.Undefined, &[p])))
 
-    keys := CallN(env, NReflectOwnKeys, word.Undefined, [p][..])
+    keys := CallN(env, NReflectOwnKeys, word.Undefined, &[p])
     ck.That(GetOf(env, keys, "length") == word.BoxInt32(1) && IsStr(env, runtime.GenericGetKeyed(env, keys, word.BoxInt32(0)), "b"))
 
     d := NewObj(env)
     ck.That(Put(env, d, "value", word.BoxInt32(33)))
-    ck.That(CallN(env, NReflectDefineProperty, word.Undefined, [p, Str(env, "c"), d][..]) == word.True)
-    got_d := CallN(env, NReflectGetOwnPropertyDescriptor, word.Undefined, [p, Str(env, "c")][..])
+    ck.That(CallN(env, NReflectDefineProperty, word.Undefined, &[p, Str(env, "c"), d]) == word.True)
+    got_d := CallN(env, NReflectGetOwnPropertyDescriptor, word.Undefined, &[p, Str(env, "c")])
     ck.That(GetOf(env, got_d, "value") == word.BoxInt32(33))
 
-    ck.That(CallN(env, NReflectIsExtensible, word.Undefined, [p][..]) == word.True)
-    ck.That(CallN(env, NReflectPreventExtensions, word.Undefined, [p][..]) == word.True)
-    ck.That(CallN(env, NReflectIsExtensible, word.Undefined, [p][..]) == word.False)
+    ck.That(CallN(env, NReflectIsExtensible, word.Undefined, &[p]) == word.True)
+    ck.That(CallN(env, NReflectPreventExtensions, word.Undefined, &[p]) == word.True)
+    ck.That(CallN(env, NReflectIsExtensible, word.Undefined, &[p]) == word.False)
 
     // Non-callable non-nullish trap throws TypeError.
     bad_h := NewObj(env)
     ck.That(Put(env, bad_h, "get", word.BoxInt32(7)))
     bad_p := ProxyCreate(env, target, bad_h)
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectGet, word.Undefined, [bad_p, Str(env, "b")][..])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectGet, word.Undefined, &[bad_p, Str(env, "b")])))
 }
 
 test "Proxy trap fallbacks for undefined and null traps across all object operations" (sys: &System) {
@@ -788,37 +788,37 @@ ProxyProtoExtInvariantsBody(env: mut runtime.Env, a: &Arena, ck: mut string.Chec
     h1 := NewObj(env)
     ck.That(Put(env, h1, "getPrototypeOf", NativeFnObj(env, NTrapReturnNonObj, false)))
     p1 := ProxyCreate(env, target, h1)
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectGetPrototypeOf, word.Undefined, [p1][..])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectGetPrototypeOf, word.Undefined, &[p1])))
 
     // getPrototypeOf on extensible target allows returning null even though target proto is ObjectProto.
     h2 := NewObj(env)
     ck.That(Put(env, h2, "getPrototypeOf", NativeFnObj(env, NTrapGetProtoNull, false)))
     p2 := ProxyCreate(env, target, h2)
-    ck.That(word.IsNull(CallN(env, NReflectGetPrototypeOf, word.Undefined, [p2][..])))
+    ck.That(word.IsNull(CallN(env, NReflectGetPrototypeOf, word.Undefined, &[p2])))
 
     // Once target is non-extensible, returning different proto throws TypeError.
-    ck.That(CallN(env, NReflectPreventExtensions, word.Undefined, [target][..]) == word.True)
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectGetPrototypeOf, word.Undefined, [p2][..])))
+    ck.That(CallN(env, NReflectPreventExtensions, word.Undefined, &[target]) == word.True)
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectGetPrototypeOf, word.Undefined, &[p2])))
 
     // setPrototypeOf truthy on non-extensible target with different proto throws TypeError; same proto succeeds.
     h3 := NewObj(env)
     ck.That(Put(env, h3, "setPrototypeOf", NativeFnObj(env, NTrapReturnTrue, false)))
     p3 := ProxyCreate(env, target, h3)
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectSetPrototypeOf, word.Undefined, [p3, word.Null][..])))
-    ck.That(CallN(env, NReflectSetPrototypeOf, word.Undefined, [p3, env.realm.GetIntrinsic(realm.IntrinsicId.ObjectProto)][..]) == word.True)
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectSetPrototypeOf, word.Undefined, &[p3, word.Null])))
+    ck.That(CallN(env, NReflectSetPrototypeOf, word.Undefined, &[p3, env.realm.GetIntrinsic(realm.IntrinsicId.ObjectProto)]) == word.True)
 
     // isExtensible trap disagreeing with target throws TypeError.
     h4 := NewObj(env)
     ck.That(Put(env, h4, "isExtensible", NativeFnObj(env, NTrapReturnTrue, false)))
     p4 := ProxyCreate(env, target, h4)
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectIsExtensible, word.Undefined, [p4][..])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectIsExtensible, word.Undefined, &[p4])))
 
     // preventExtensions trap returning true while target is still extensible throws TypeError.
     ext_target := NewObj(env)
     h5 := NewObj(env)
     ck.That(Put(env, h5, "preventExtensions", NativeFnObj(env, NTrapReturnTrue, false)))
     p5 := ProxyCreate(env, ext_target, h5)
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectPreventExtensions, word.Undefined, [p5][..])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectPreventExtensions, word.Undefined, &[p5])))
 }
 
 test "Proxy invariants for getPrototypeOf, setPrototypeOf, isExtensible, and preventExtensions" (sys: &System) {
@@ -831,22 +831,22 @@ ProxyDescDefineInvariantsBody(env: mut runtime.Env, a: &Arena, ck: mut string.Ch
     // Define non-configurable writable data property `nw` on target, and configurable `cfg`.
     d_nw := NewObj(env)
     ck.That(Put(env, d_nw, "value", word.BoxInt32(10)) && Put(env, d_nw, "writable", word.True) && Put(env, d_nw, "configurable", word.False))
-    ck.That(CallN(env, NReflectDefineProperty, word.Undefined, [target, Str(env, "nw"), d_nw][..]) == word.True)
+    ck.That(CallN(env, NReflectDefineProperty, word.Undefined, &[target, Str(env, "nw"), d_nw]) == word.True)
     ck.That(Put(env, target, "cfg", word.BoxInt32(20)))
 
     // getOwnPropertyDescriptor: trap returning non-object non-undefined throws TypeError.
     h_bad := NewObj(env)
     ck.That(Put(env, h_bad, "getOwnPropertyDescriptor", NativeFnObj(env, NTrapReturnNonObj, false)))
     p_bad := ProxyCreate(env, target, h_bad)
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectGetOwnPropertyDescriptor, word.Undefined, [p_bad, Str(env, "nw")][..])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectGetOwnPropertyDescriptor, word.Undefined, &[p_bad, Str(env, "nw")])))
 
     // getOwnPropertyDescriptor: trap returning undefined for non-configurable prop throws TypeError.
     h_undef := NewObj(env)
     ck.That(Put(env, h_undef, "getOwnPropertyDescriptor", NativeFnObj(env, NTrapReturnUndefined, false)))
     p_undef := ProxyCreate(env, target, h_undef)
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectGetOwnPropertyDescriptor, word.Undefined, [p_undef, Str(env, "nw")][..])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectGetOwnPropertyDescriptor, word.Undefined, &[p_undef, Str(env, "nw")])))
     // Configurable prop on extensible target can be reported as undefined.
-    ck.That(word.IsUndefined(CallN(env, NReflectGetOwnPropertyDescriptor, word.Undefined, [p_undef, Str(env, "cfg")][..])))
+    ck.That(word.IsUndefined(CallN(env, NReflectGetOwnPropertyDescriptor, word.Undefined, &[p_undef, Str(env, "cfg")])))
 
     // defineProperty: cannot report true for defining non-configurable prop not on target.
     h_true := NewObj(env)
@@ -854,22 +854,22 @@ ProxyDescDefineInvariantsBody(env: mut runtime.Env, a: &Arena, ck: mut string.Ch
     p_true := ProxyCreate(env, target, h_true)
     d_new_nc := NewObj(env)
     ck.That(Put(env, d_new_nc, "value", word.BoxInt32(1)) && Put(env, d_new_nc, "configurable", word.False))
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectDefineProperty, word.Undefined, [p_true, Str(env, "missing"), d_new_nc][..])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectDefineProperty, word.Undefined, &[p_true, Str(env, "missing"), d_new_nc])))
 
     // defineProperty: cannot change configurable target prop to non-configurable without target change.
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectDefineProperty, word.Undefined, [p_true, Str(env, "cfg"), d_new_nc][..])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectDefineProperty, word.Undefined, &[p_true, Str(env, "cfg"), d_new_nc])))
 
     // defineProperty 16.c: cannot report non-configurable writable prop as non-writable!
     d_ro := NewObj(env)
     ck.That(Put(env, d_ro, "writable", word.False))
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectDefineProperty, word.Undefined, [p_true, Str(env, "nw"), d_ro][..])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectDefineProperty, word.Undefined, &[p_true, Str(env, "nw"), d_ro])))
 
     // Non-extensible target: cannot report undefined for configurable prop, nor define new prop.
-    ck.That(CallN(env, NReflectPreventExtensions, word.Undefined, [target][..]) == word.True)
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectGetOwnPropertyDescriptor, word.Undefined, [p_undef, Str(env, "cfg")][..])))
+    ck.That(CallN(env, NReflectPreventExtensions, word.Undefined, &[target]) == word.True)
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectGetOwnPropertyDescriptor, word.Undefined, &[p_undef, Str(env, "cfg")])))
     d_cfg := NewObj(env)
     ck.That(Put(env, d_cfg, "value", word.BoxInt32(1)) && Put(env, d_cfg, "configurable", word.True))
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectDefineProperty, word.Undefined, [p_true, Str(env, "missing"), d_cfg][..])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectDefineProperty, word.Undefined, &[p_true, Str(env, "missing"), d_cfg])))
 }
 
 test "Proxy invariants for getOwnPropertyDescriptor and defineProperty" (sys: &System) {
@@ -882,12 +882,12 @@ ProxyHasGetSetDeleteInvariantsBody(env: mut runtime.Env, a: &Arena, ck: mut stri
     // Non-configurable, non-writable data property `ro` = +0.
     d_ro := NewObj(env)
     ck.That(Put(env, d_ro, "value", word.BoxInt32(0)) && Put(env, d_ro, "writable", word.False) && Put(env, d_ro, "configurable", word.False))
-    ck.That(CallN(env, NReflectDefineProperty, word.Undefined, [target, Str(env, "ro"), d_ro][..]) == word.True)
+    ck.That(CallN(env, NReflectDefineProperty, word.Undefined, &[target, Str(env, "ro"), d_ro]) == word.True)
 
     // Non-configurable accessor with undefined getter and undefined setter.
     d_acc := NewObj(env)
     ck.That(Put(env, d_acc, "get", word.Undefined) && Put(env, d_acc, "set", word.Undefined) && Put(env, d_acc, "configurable", word.False))
-    ck.That(CallN(env, NReflectDefineProperty, word.Undefined, [target, Str(env, "acc"), d_acc][..]) == word.True)
+    ck.That(CallN(env, NReflectDefineProperty, word.Undefined, &[target, Str(env, "acc"), d_acc]) == word.True)
 
     // has: falsy on non-configurable property throws TypeError.
     h := NewObj(env)
@@ -897,31 +897,31 @@ ProxyHasGetSetDeleteInvariantsBody(env: mut runtime.Env, a: &Arena, ck: mut stri
     ck.That(Put(env, h, "set", NativeFnObj(env, NTrapReturnTrue, false)))
     p := ProxyCreate(env, target, h)
 
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectHas, word.Undefined, [p, Str(env, "ro")][..])))
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectDeleteProperty, word.Undefined, [p, Str(env, "ro")][..])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectHas, word.Undefined, &[p, Str(env, "ro")])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectDeleteProperty, word.Undefined, &[p, Str(env, "ro")])))
 
     // get: non-configurable non-writable data prop returning wrong value throws TypeError.
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectGet, word.Undefined, [p, Str(env, "ro")][..])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectGet, word.Undefined, &[p, Str(env, "ro")])))
     // get: non-configurable accessor with undefined getter returning non-undefined throws TypeError.
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectGet, word.Undefined, [p, Str(env, "acc")][..])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectGet, word.Undefined, &[p, Str(env, "acc")])))
 
     // SameValue(-0, +0) is false: returning -0 for +0 non-configurable non-writable prop throws TypeError.
     h_neg0 := NewObj(env)
     ck.That(Put(env, h_neg0, "get", NativeFnObj(env, NTrapGetZeroNeg, false)))
     p_neg0 := ProxyCreate(env, target, h_neg0)
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectGet, word.Undefined, [p_neg0, Str(env, "ro")][..])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectGet, word.Undefined, &[p_neg0, Str(env, "ro")])))
 
     // set: non-configurable non-writable data prop with different value throws TypeError; same value (+0) succeeds.
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectSet, word.Undefined, [p, Str(env, "ro"), word.BoxInt32(9)][..])))
-    ck.That(CallN(env, NReflectSet, word.Undefined, [p, Str(env, "ro"), word.BoxInt32(0)][..]) == word.True)
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectSet, word.Undefined, &[p, Str(env, "ro"), word.BoxInt32(9)])))
+    ck.That(CallN(env, NReflectSet, word.Undefined, &[p, Str(env, "ro"), word.BoxInt32(0)]) == word.True)
     // set: non-configurable accessor with undefined setter throws TypeError.
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectSet, word.Undefined, [p, Str(env, "acc"), word.BoxInt32(1)][..])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectSet, word.Undefined, &[p, Str(env, "acc"), word.BoxInt32(1)])))
 
     // Non-extensible target: configurable property cannot be hidden by `has` or deleted by `deleteProperty`.
     ck.That(Put(env, target, "cfg", word.BoxInt32(1)))
-    ck.That(CallN(env, NReflectPreventExtensions, word.Undefined, [target][..]) == word.True)
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectHas, word.Undefined, [p, Str(env, "cfg")][..])))
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectDeleteProperty, word.Undefined, [p, Str(env, "cfg")][..])))
+    ck.That(CallN(env, NReflectPreventExtensions, word.Undefined, &[target]) == word.True)
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectHas, word.Undefined, &[p, Str(env, "cfg")])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectDeleteProperty, word.Undefined, &[p, Str(env, "cfg")])))
 }
 
 test "Proxy invariants for has, get, set, and deleteProperty" (sys: &System) {
@@ -935,33 +935,33 @@ ProxyOwnKeysInvariantsBody(env: mut runtime.Env, a: &Arena, ck: mut string.Check
     ck.That(Put(env, target, "a", word.BoxInt32(1)))
     h_num := NewObj(env)
     ck.That(Put(env, h_num, "ownKeys", NativeFnObj(env, NTrapOwnKeysWithNum, false)))
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectOwnKeys, word.Undefined, [ProxyCreate(env, target, h_num)][..])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectOwnKeys, word.Undefined, &[ProxyCreate(env, target, h_num)])))
 
     // Duplicate keys throw TypeError.
     h_dup := NewObj(env)
     ck.That(Put(env, h_dup, "ownKeys", NativeFnObj(env, NTrapOwnKeysDup, false)))
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectOwnKeys, word.Undefined, [ProxyCreate(env, target, h_dup)][..])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectOwnKeys, word.Undefined, &[ProxyCreate(env, target, h_dup)])))
 
     // Valid extensible target with non-configurable `a` and configurable `c`: trap returns ["a", "b"] (extra key allowed on extensible target).
     d_nc := NewObj(env)
     ck.That(Put(env, d_nc, "value", word.BoxInt32(1)) && Put(env, d_nc, "configurable", word.False))
     t2 := NewObj(env)
-    ck.That(CallN(env, NReflectDefineProperty, word.Undefined, [t2, Str(env, "a"), d_nc][..]) == word.True)
+    ck.That(CallN(env, NReflectDefineProperty, word.Undefined, &[t2, Str(env, "a"), d_nc]) == word.True)
     h_fixed := NewObj(env)
     ck.That(Put(env, h_fixed, "ownKeys", NativeFnObj(env, NTrapOwnKeysFixed, false)))
     p2 := ProxyCreate(env, t2, h_fixed)
-    res := CallN(env, NReflectOwnKeys, word.Undefined, [p2][..])
+    res := CallN(env, NReflectOwnKeys, word.Undefined, &[p2])
     ck.That(GetOf(env, res, "length") == word.BoxInt32(2))
 
     // If `t2` becomes non-extensible and has extra/missing keys relative to ["a", "b"], it throws TypeError!
-    ck.That(CallN(env, NReflectPreventExtensions, word.Undefined, [t2][..]) == word.True)
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectOwnKeys, word.Undefined, [p2][..])))
+    ck.That(CallN(env, NReflectPreventExtensions, word.Undefined, &[t2]) == word.True)
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectOwnKeys, word.Undefined, &[p2])))
 
     // Omitting a non-configurable property `c` throws TypeError even when extensible.
     t3 := NewObj(env)
-    ck.That(CallN(env, NReflectDefineProperty, word.Undefined, [t3, Str(env, "c"), d_nc][..]) == word.True)
+    ck.That(CallN(env, NReflectDefineProperty, word.Undefined, &[t3, Str(env, "c"), d_nc]) == word.True)
     p3 := ProxyCreate(env, t3, h_fixed)
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectOwnKeys, word.Undefined, [p3][..])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectOwnKeys, word.Undefined, &[p3])))
 }
 
 test "Proxy invariants for ownKeys: element types, duplicates, non-configurable, and non-extensible" (sys: &System) {
@@ -976,14 +976,14 @@ ProxyCallConstructNestedBody(env: mut runtime.Env, a: &Arena, ck: mut string.Che
     // Non-constructor Proxy over function target: Reflect.apply works, Reflect.construct throws TypeError.
     h_fn := NewObj(env)
     p_fn := ProxyCreate(env, fn_target, h_fn)
-    ck.That(CallN(env, NReflectApply, word.Undefined, [p_fn, word.Undefined, NewArr(env, [word.BoxInt32(4), word.BoxInt32(5)][..])][..]) == word.BoxInt32(9))
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectConstruct, word.Undefined, [p_fn, NewArr(env, NoArgs[..])][..])))
+    ck.That(CallN(env, NReflectApply, word.Undefined, &[p_fn, word.Undefined, NewArr(env, &[word.BoxInt32(4), word.BoxInt32(5)])]) == word.BoxInt32(9))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectConstruct, word.Undefined, &[p_fn, NewArr(env, &NoArgs)])))
 
     // Construct trap returning non-object throws TypeError.
     h_bad_ctor := NewObj(env)
     ck.That(Put(env, h_bad_ctor, "construct", NativeFnObj(env, NTrapReturnNonObj, false)))
     p_bad_ctor := ProxyCreate(env, ctor_target, h_bad_ctor)
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectConstruct, word.Undefined, [p_bad_ctor, NewArr(env, NoArgs[..])][..])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectConstruct, word.Undefined, &[p_bad_ctor, NewArr(env, &NoArgs)])))
 
     // Proxy-as-handler: outer proxy's handler is itself a proxy with a `get` trap supplying TrapGetPlus42!
     meta_h := NewObj(env)
@@ -993,7 +993,7 @@ ProxyCallConstructNestedBody(env: mut runtime.Env, a: &Arena, ck: mut string.Che
     ck.That(Put(env, inner_handler, "get", NativeFnObj(env, NTrapGetPlus42, false)))
     proxy_handler := ProxyCreate(env, inner_handler, NewObj(env))
     p_meta := ProxyCreate(env, NewObj(env), proxy_handler)
-    ck.That(CallN(env, NReflectGet, word.Undefined, [p_meta, Str(env, "anything")][..]) == word.BoxInt32(42))
+    ck.That(CallN(env, NReflectGet, word.Undefined, &[p_meta, Str(env, "anything")]) == word.BoxInt32(42))
 
     // Deep nested trap-less Proxy chain (20 levels) forwards in a loop cleanly.
     var cur := NewObj(env)
@@ -1001,7 +1001,7 @@ ProxyCallConstructNestedBody(env: mut runtime.Env, a: &Arena, ck: mut string.Che
     for _ in 0..20 {
         cur = ProxyCreate(env, cur, NewObj(env))
     }
-    ck.That(CallN(env, NReflectGet, word.Undefined, [cur, Str(env, "deep")][..]) == word.BoxInt32(777))
+    ck.That(CallN(env, NReflectGet, word.Undefined, &[cur, Str(env, "deep")]) == word.BoxInt32(777))
 }
 
 test "Proxy call/construct traps, Proxy-as-handler, and nested Proxy chains" (sys: &System) {
@@ -1034,13 +1034,13 @@ ProxyMovingGcMidTrapBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks)
     t_root.Store(mut *env.vs, 0, p)
 
     before_gc := env.s.nursery.CollectionCount()
-    got := CallN(env, NReflectGet, word.Undefined, [t_root.Load(&*env.vs, 0), Str(env, "tag")][..])
+    got := CallN(env, NReflectGet, word.Undefined, &[t_root.Load(&*env.vs, 0), Str(env, "tag")])
     ck.That(env.s.nursery.CollectionCount() == before_gc + 1)
     ck.That(got == word.BoxInt32(909))
     ck.That(HeapHealthy(&*env, a))
 
     // Also run Reflect.ownKeys with moving nursery GC inside the `ownKeys` trap!
-    keys := CallN(env, NReflectOwnKeys, word.Undefined, [t_root.Load(&*env.vs, 0)][..])
+    keys := CallN(env, NReflectOwnKeys, word.Undefined, &[t_root.Load(&*env.vs, 0)])
     ck.That(env.s.nursery.CollectionCount() == before_gc + 2)
     ck.That(GetOf(env, keys, "length") == word.BoxInt32(2))
     ck.That(IsStr(env, runtime.GenericGetKeyed(env, keys, word.BoxInt32(0)), "k1"))
@@ -1060,7 +1060,7 @@ ProxyRewriteRootsMidTrapBody(env: mut runtime.Env, a: &Arena, ck: mut string.Che
     new_t := NewObj(env)
     d_nc := NewObj(env)
     ck.That(Put(env, d_nc, "value", word.BoxInt32(1)) && Put(env, d_nc, "writable", word.False) && Put(env, d_nc, "configurable", word.False))
-    ck.That(CallN(env, NReflectDefineProperty, word.Undefined, [new_t, Str(env, "x"), d_nc][..]) == word.True)
+    ck.That(CallN(env, NReflectDefineProperty, word.Undefined, &[new_t, Str(env, "x"), d_nc]) == word.True)
     mover := NativeFnObj(env, NTrapRewriteReceiver, false)
     ck.That(Put(env, mover, "from", old_t) && Put(env, mover, "to", new_t))
     h_rw := NewObj(env)
@@ -1072,7 +1072,7 @@ ProxyRewriteRootsMidTrapBody(env: mut runtime.Env, a: &Arena, ck: mut string.Che
     }
     defer runtime.Release(env, t_root)
     t_root.Store(mut *env.vs, 0, mover)
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectSet, word.Undefined, [p_rw, Str(env, "x"), word.BoxInt32(99)][..])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectSet, word.Undefined, &[p_rw, Str(env, "x"), word.BoxInt32(99)])))
     moved := GetOf(env, t_root.Load(&*env.vs, 0), "moved")
     ck.That(word.IsInt32(moved) && word.UnboxInt32(moved) > 0)
 }
@@ -1089,26 +1089,26 @@ ProxySymbolKeysBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     obj := NewObj(env)
     d := NewObj(env)
     ck.That(Put(env, d, "value", word.BoxInt32(55)) && Put(env, d, "configurable", word.False))
-    ck.That(CallN(env, NReflectDefineProperty, word.Undefined, [obj, sym1, d][..]) == word.True)
-    ck.That(CallN(env, NReflectGet, word.Undefined, [obj, sym1][..]) == word.BoxInt32(55))
-    ck.That(CallN(env, NReflectHas, word.Undefined, [obj, sym1][..]) == word.True)
+    ck.That(CallN(env, NReflectDefineProperty, word.Undefined, &[obj, sym1, d]) == word.True)
+    ck.That(CallN(env, NReflectGet, word.Undefined, &[obj, sym1]) == word.BoxInt32(55))
+    ck.That(CallN(env, NReflectHas, word.Undefined, &[obj, sym1]) == word.True)
 
     // Reflect.ownKeys includes symbol keys after string keys.
     ck.That(Put(env, obj, "a", word.BoxInt32(1)))
-    keys := CallN(env, NReflectOwnKeys, word.Undefined, [obj][..])
+    keys := CallN(env, NReflectOwnKeys, word.Undefined, &[obj])
     ck.That(GetOf(env, keys, "length") == word.BoxInt32(2))
     ck.That(IsStr(env, runtime.GenericGetKeyed(env, keys, word.BoxInt32(0)), "a"))
     ck.That(runtime.GenericGetKeyed(env, keys, word.BoxInt32(1)) == sym1)
 
     // Proxy wrapping Symbol-keyed target forwards and enforces non-configurable invariant on Symbol key!
     p := ProxyCreate(env, obj, NewObj(env))
-    ck.That(CallN(env, NReflectGet, word.Undefined, [p, sym1][..]) == word.BoxInt32(55))
-    ck.That(CallN(env, NReflectDeleteProperty, word.Undefined, [p, sym1][..]) == word.False)
+    ck.That(CallN(env, NReflectGet, word.Undefined, &[p, sym1]) == word.BoxInt32(55))
+    ck.That(CallN(env, NReflectDeleteProperty, word.Undefined, &[p, sym1]) == word.False)
 
     h_bad := NewObj(env)
     ck.That(Put(env, h_bad, "has", NativeFnObj(env, NTrapReturnFalse, false)))
     p_bad := ProxyCreate(env, obj, h_bad)
-    ck.That(ThrewTypeError(&*env, CallN(env, NReflectHas, word.Undefined, [p_bad, sym1][..])))
+    ck.That(ThrewTypeError(&*env, CallN(env, NReflectHas, word.Undefined, &[p_bad, sym1])))
 }
 
 test "Proxy and Reflect handle Symbol property keys and Symbol invariants" (sys: &System) {

@@ -227,7 +227,7 @@ After(env: mut runtime.Env, fp: u64, t: &runtime.Temps, m: &Merge, vw: &Views, i
     if !word.IsUndefined(runtime.Arg(&*env, fp, 0)) {
         p := ReadPair(env, &vw.sv, i, j)
         args := [p.x, p.y]
-        r := runtime.Call(env, runtime.Arg(&*env, fp, 0), word.Undefined, args[..])
+        r := runtime.Call(env, runtime.Arg(&*env, fp, 0), word.Undefined, &args)
         if word.IsSentinel(r) {
             return r
         }

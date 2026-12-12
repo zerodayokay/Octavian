@@ -537,7 +537,7 @@ export CountingRunInEnv(env: mut runtime.Env, base: u64, pc: u32): word.Value {
                 env.s.agent_cx.lumen_pc = caller_pc
                 return runtime.InternalIn(env)
             }
-            outcome = ExecuteCountedStep(host_ref.Get[SharedCountingState](), mut h, mut *env.vs, fp, empty_img[..], small_consts[0..consts_len], small_code[0..code_len], mut small_patched[0..code_len], at)
+            outcome = ExecuteCountedStep(host_ref.Get[SharedCountingState](), mut h, mut *env.vs, fp, &empty_img, small_consts[0..consts_len], small_code[0..code_len], mut small_patched[0..code_len], at)
         } else if big := RunLargeCountedStep(env, fp, at) {
             outcome = big
         } else {
@@ -707,6 +707,7 @@ export RunCountingCapture(
         checks: octavian.ChecksRecord(slot: checks_slot, stress: opts.stress | check_stress),
         coverage: 0,
         nursery_blocks: opts.nursery_blocks,
+        cluster_inbox_slots: 0,
     )
     ctx := CountingRunCtx(
         sys: sys,
@@ -720,7 +721,7 @@ export RunCountingCapture(
     }
     snap := try shared.Snapshot(a)
     count_text := if opts.count { try CountLines(a, snap) } else { "" }
-    case_text := if opts.dump_cases { try CaseLines(a, snap, case_idx.bases[..], case_idx.cases) } else { "" }
+    case_text := if opts.dump_cases { try CaseLines(a, snap, &case_idx.bases, case_idx.cases) } else { "" }
     // relaxed; written before octavian.Run returned synchronously above.
     return (code: Cast[int](ctx.exit_code.Load(atomic.Relaxed)), count_text: count_text, case_text: case_text)
 }

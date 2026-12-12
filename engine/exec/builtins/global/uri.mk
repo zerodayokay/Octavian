@@ -268,7 +268,7 @@ export Decode(env: mut runtime.Env, s: word.Value, reserved: bool): word.Value {
                 // vii. If n = 0: 1. Let asciiChar be the code unit whose numeric value is B. 2. If preserveEscapeSet
                 // contains asciiChar, set S to escape; otherwise set S to asciiChar.
                 esc := [b[k], b[k + 1], b[k + 2]]
-                ok := if reserved && InSet(lead, UriReservedHash) { out.Push(env, esc[..]) } else { out.PushByte(env, lead) }
+                ok := if reserved && InSet(lead, UriReservedHash) { out.Push(env, &esc) } else { out.PushByte(env, lead) }
                 if !ok {
                     return word.Exc
                 }

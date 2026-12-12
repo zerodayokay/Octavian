@@ -49,8 +49,8 @@ EgTestChainGraph(eg: mut Egraph, n: int): layout.CompileError!void {
     var v := try eg.MakeLeaf(0, helios_ir.Op.Param, ri)
     for i in 0..n {
         c := try eg.Make(helios_ir.Op.ConstInt32, ri, u64(Cast[u32](i + 2)), EgraphNoArgs)
-        s := try eg.Make(helios_ir.Op.Int32Add, ri, 0, [v, c][..])
-        v = try eg.Make(helios_ir.Op.Int32Mul, ri, 0, [s, one][..])
+        s := try eg.Make(helios_ir.Op.Int32Add, ri, 0, &[v, c])
+        v = try eg.Make(helios_ir.Op.Int32Mul, ri, 0, &[s, one])
     }
 }
 

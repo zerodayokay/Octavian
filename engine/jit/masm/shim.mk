@@ -92,23 +92,54 @@ export const InterruptContinue: i32 = 0
 /// `Break`s: the slow path exits in place to Ray at offset 0.
 export const InterruptStep: i32 = 1
 
-/// The bytes of Win64 shadow space above the return address of every call to Mk.
+/// The bytes of Win64 shadow space above the return address of every call to Mk (CT2.6, J12). Frames reserve
+/// them under SysV too, so every frame layout and fixed-slot offset is identical on both ABIs.
 export const ShimShadowBytes: int = 32
 
 /// The number of argument registers a shim call passes (Win64). Argument 0 is `cx`, which the macro
 /// loads.
 export const ShimArgCount: int = 4
 
-/// Argument register i of a shim call, 0 to 3: Win64's rcx, rdx, r8, r9; none past 3.
-// OCT: Win64 only; SysV uses rdi, rsi, rdx, rcx for Linux target support.
+/// The C calling convention generated code uses for every call to Mk (CT2 route 2, 12-jit.md 3.8). A frame
+/// carries one; `oct_jit.rt` chooses the host's for live code, and Win64 is the default of every emitter.
+export enum ShimAbi: u8 {
+    /// Microsoft x64: arguments rcx, rdx, r8, r9, then the stack above 32 bytes of shadow space.
+    Win64
+    /// System V AMD64: arguments rdi, rsi, rdx, rcx, r8, r9; rsi and rdi are caller-saved.
+    SysV
+}
+
+/// Argument register i of a Win64 shim call, 0 to 3: rcx, rdx, r8, r9 (CT2 route 2); none past 3.
 export ShimArg(i: int): ?Gpr {
+    return ShimArgFor(ShimAbi.Win64, i)
+}
+
+/// Argument register i of a shim call under `abi` (CT2 route 2): Win64 rcx, rdx, r8, r9 (none past 3, the fifth
+/// goes to `[rsp + ShimShadowBytes]`); SysV rdi, rsi, rdx, rcx, r8, r9 (none past 5). O(1).
+export ShimArgFor(abi: ShimAbi, i: int): ?Gpr {
+    if abi == ShimAbi.Win64 {
+        return match i {
+            0 { some(Gpr.Rcx) }
+            1 { some(Gpr.Rdx) }
+            2 { some(Gpr.R8) }
+            3 { some(Gpr.R9) }
+            _ { none }
+        }
+    }
     return match i {
-        0 { some(Gpr.Rcx) }
-        1 { some(Gpr.Rdx) }
-        2 { some(Gpr.R8) }
-        3 { some(Gpr.R9) }
+        0 { some(Gpr.Rdi) }
+        1 { some(Gpr.Rsi) }
+        2 { some(Gpr.Rdx) }
+        3 { some(Gpr.Rcx) }
+        4 { some(Gpr.R8) }
+        5 { some(Gpr.R9) }
         _ { none }
     }
+}
+
+// ShimArg0 is argument 0's register, the `cx` the call macro loads: rcx (Win64) or rdi (SysV).
+ShimArg0(abi: ShimAbi): Gpr {
+    return if abi == ShimAbi.Win64 { Gpr.Rcx } else { Gpr.Rdi }
 }
 
 /// A shared stub of the cluster's `SharedStubs` code object that generated code reaches by a `SharedStub(id)` site:

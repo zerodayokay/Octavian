@@ -117,9 +117,9 @@ test "masm_x64 J21: in stub mode M02's register-writing forms refuse rbx, rbp, r
             t := e.NewLabel()
             ts := [t]
             if k == 0 {
-                _ = e.Switch(Gpr.Rax, p, Gpr.Rdx, ts[..], t)
+                _ = e.Switch(Gpr.Rax, p, Gpr.Rdx, &ts, t)
             } else {
-                _ = e.Switch(Gpr.Rax, Gpr.Rcx, p, ts[..], t)
+                _ = e.Switch(Gpr.Rax, Gpr.Rcx, p, &ts, t)
             }
             e.Bind(t)
             Assert(e.Failure() == Fault.PinnedWrite && FinInternal(mut e) && e.Bytes().Len() == 0)
@@ -208,32 +208,32 @@ test "masm_x64 J7: the reach check over synthetic addresses, in both modes (L-19
     Assert(s.enc.Failure() == Fault.Finished && s.enc.Relocs().Len() == 5)
     // A direct call into the same chunk is in reach in both modes.
     inside := Targets(ChunkAt + 0x8000)
-    Assert(ReachKind(&s, inside[..], false).IsNone() && ReachKind(&s, inside[..], true).IsNone())
+    Assert(ReachKind(&s, &inside, false).IsNone() && ReachKind(&s, &inside, true).IsNone())
     // Into another chunk of the region: in reach, except in far mode, where only the own chunk is; the
     // stub and the shim slot, outside the chunk too, keep the rel32 rule there.
     other := Targets(ChunkAt + ChunkLen)
-    Assert(ReachKind(&s, other[..], false).IsNone())
-    Assert((ReachKind(&s, other[..], true) else { layout.CompileErrorKind.Verify }) == layout.CompileErrorKind.Reach)
+    Assert(ReachKind(&s, &other, false).IsNone())
+    Assert((ReachKind(&s, &other, true) else { layout.CompileErrorKind.Verify }) == layout.CompileErrorKind.Reach)
     before := Targets(ChunkAt - 1)
-    Assert((ReachKind(&s, before[..], true) else { layout.CompileErrorKind.Verify }) == layout.CompileErrorKind.Reach)
+    Assert((ReachKind(&s, &before, true) else { layout.CompileErrorKind.Verify }) == layout.CompileErrorKind.Reach)
     last := Targets(ChunkAt + ChunkLen - 1)
-    Assert(ReachKind(&s, last[..], true).IsNone())
+    Assert(ReachKind(&s, &last, true).IsNone())
     // Out of rel32 reach is refused in both modes, for each rel32 kind.
     for i in 0..3 {
         for far in [false, true] {
             var t := Targets(ChunkAt + 0x8000)
             t[i] = ChunkAt + 0x1_0000_0000
-            Assert((ReachKind(&s, t[..], far) else { layout.CompileErrorKind.Verify }) == layout.CompileErrorKind.Reach)
+            Assert((ReachKind(&s, &t, far) else { layout.CompileErrorKind.Verify }) == layout.CompileErrorKind.Reach)
         }
     }
     // A list of the wrong length, or a site outside the code, is a compiler bug.
     Assert((ReachKind(&s, inside[0..4], false) else { layout.CompileErrorKind.Verify }) == layout.CompileErrorKind.Internal)
     // The length is the whole object's: the code's alone leaves the Abs64 site, in the pool, outside it.
-    Assert(Is(CheckKind(s.enc.CodeLen(), ChunkAt + 0x100, s.enc.Relocs(), inside[..], &Reach(chunk: ChunkAt, chunk_len: ChunkLen, far: false)), layout.CompileErrorKind.Internal))
+    Assert(Is(CheckKind(s.enc.CodeLen(), ChunkAt + 0x100, s.enc.Relocs(), &inside, &Reach(chunk: ChunkAt, chunk_len: ChunkLen, far: false)), layout.CompileErrorKind.Internal))
     bad := [Reloc(kind: RelocKind.CodeRel32, at: 1000, arg: 0, aux: 0)]
     one := [ChunkAt]
     r := Reach(chunk: ChunkAt, chunk_len: ChunkLen, far: false)
-    Assert(Is(CheckKind(8, ChunkAt, bad[..], one[..], &r), layout.CompileErrorKind.Internal))
+    Assert(Is(CheckKind(8, ChunkAt, &bad, &one, &r), layout.CompileErrorKind.Internal))
 }
 
 test "masm_x64 J7: CheckReach takes each rel32 site at exactly -2^31 and 2^31 - 1 and refuses one byte further" (sys: &System) {
@@ -252,7 +252,7 @@ test "masm_x64 J7: CheckReach takes each rel32 site at exactly -2^31 and 2^31 - 
             for j in 0..4 {
                 var t := Targets(ChunkAt + 0x8000)
                 t[i] = end +% Trunc[u64](dists[j])
-                k := ReachKind(&s, t[..], far)
+                k := ReachKind(&s, &t, far)
                 Assert(if fits[j] && !near_only { k.IsNone() } else { Is(k, layout.CompileErrorKind.Reach) })
             }
         }
@@ -279,15 +279,15 @@ test "masm_x64 3.7: Relocate fills every kind, or writes nothing when a check fa
     }
     // Out of reach in far mode: nothing written.
     far := Targets(ChunkAt + ChunkLen)
-    Assert(Is(RelocateKind(code.ItemsMut(), base, s.enc.Relocs(), far[..], &r), layout.CompileErrorKind.Reach))
+    Assert(Is(RelocateKind(code.ItemsMut(), base, s.enc.Relocs(), &far, &r), layout.CompileErrorKind.Reach))
     // An Imm32 value past 32 bits: nothing written.
     var wide := t
     wide[3] = 0x1_0000_0000
-    Assert(Is(RelocateKind(code.ItemsMut(), base, s.enc.Relocs(), wide[..], &r), layout.CompileErrorKind.Internal))
+    Assert(Is(RelocateKind(code.ItemsMut(), base, s.enc.Relocs(), &wide, &r), layout.CompileErrorKind.Internal))
     for i in 0..code.Len() {
         Assert(code.Items()[i] == s.enc.Bytes()[i])
     }
-    Relocate(code.ItemsMut(), base, s.enc.Relocs(), t[..], &r) else {
+    Relocate(code.ItemsMut(), base, s.enc.Relocs(), &t, &r) else {
         Assert(false)
     }
     c := code.Items()
@@ -315,12 +315,12 @@ test "masm_x64 L-424: non-code-object Imm32 targets take 2^31 - 1 and refuse 2^3
         rs := s.enc.Relocs()
         // The first site's valid target would change its field, so a failed second site must leave it unpatched too.
         wide := [ChunkAt + 0x400, 0x8000_0000]
-        Assert(Is(RelocateKind(code.ItemsMut(), ChunkAt, rs, wide[..], &r), layout.CompileErrorKind.Internal))
+        Assert(Is(RelocateKind(code.ItemsMut(), ChunkAt, rs, &wide, &r), layout.CompileErrorKind.Internal))
         for i in 0..code.Len() {
             Assert(code.Items()[i] == s.enc.Bytes()[i])
         }
         fit := [wide[0], 0x7FFF_FFFF]
-        try Relocate(code.ItemsMut(), ChunkAt, rs, fit[..], &r)
+        try Relocate(code.ItemsMut(), ChunkAt, rs, &fit, &r)
         Assert(Le32At(code.Items(), Cast[int](rs[1].at)) == 0x7FFF_FFFF)
     }
 }
@@ -340,14 +340,14 @@ test "masm_x64 3.7, 8.6: an Imm32CodeObject site takes a new index in bits 27..0
     r := Reach(chunk: ChunkAt, chunk_len: ChunkLen, far: false)
     // An index past 28 bits is refused before anything is written.
     wide := [u64(layout.DescriptorIndexMask) + 1, 0x123]
-    Assert(Is(RelocateKind(code.ItemsMut(), ChunkAt, s.enc.Relocs(), wide[..], &r), layout.CompileErrorKind.Internal))
+    Assert(Is(RelocateKind(code.ItemsMut(), ChunkAt, s.enc.Relocs(), &wide, &r), layout.CompileErrorKind.Internal))
     for i in 0..code.Len() {
         Assert(code.Items()[i] == s.enc.Bytes()[i])
     }
     // Relocated (saved code's load): the descriptor to index 0x123 is still kind 2, and the displacement takes the
     // 28-bit maximum.
     t := [u64(0x123), u64(layout.DescriptorIndexMask)]
-    Relocate(code.ItemsMut(), ChunkAt, s.enc.Relocs(), t[..], &r) else {
+    Relocate(code.ItemsMut(), ChunkAt, s.enc.Relocs(), &t, &r) else {
         Assert(false)
     }
     c := code.Items()

@@ -482,7 +482,7 @@ export Builder.EndSwitch(mut self, g: mut helios_ir.Graph, key_i32: helios_ir.No
         succ[i] = try self.Target(g, t)
     }
     from := self.cur
-    term := try g.SetTerminator(from, helios_ir.Op.Switch, [key_i32][..], succ[..])
+    term := try g.SetTerminator(from, helios_ir.Op.Switch, &[key_i32], succ[..])
     try g.SetImm(term, extra)
     for i, t in targets {
         var seen_earlier := false
@@ -597,9 +597,9 @@ Builder.FinishCall(mut self, g: mut helios_ir.Graph, c: helios_ir.NodeId, flags:
     }
     out := try g.AddBlock()
     cont := try g.AddBlock()
-    s := try g.AddImm(self.cur, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Sentinel)), [c][..])
+    s := try g.AddImm(self.cur, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Sentinel)), &[c])
     _ = try g.SetBranch(self.cur, s, out, cont)
-    t := try g.AddImm(out, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Term)), [c][..])
+    t := try g.AddImm(out, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Term)), &[c])
     term := try self.TermBlock(g)
     h := self.cfg.Handler(self.bc)
     if h == BuildNoBc {

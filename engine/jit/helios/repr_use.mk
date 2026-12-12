@@ -18,7 +18,8 @@ ReprTruncates(g: &helios_ir.Graph, u: helios_ir.NodeId, k: int): bool {
 // True for the typed elements kinds whose stores wrap: Int8, Uint8, Int16, Uint16, Int32, Uint32;
 // not Uint8Clamped, which clamps.
 ReprModularKind(kind: u64): bool {
-    return kind == 12 || kind == 13 || kind == 15 || kind == 16 || kind == 17 || kind == 18
+    rk := kind & TypedKindRawMask
+    return rk == 12 || rk == 13 || rk == 15 || rk == 16 || rk == 17 || rk == 18
 }
 
 // True when operand `k` of `u` reads its value as an int32 whose sign of zero does not matter (beyond truncation):

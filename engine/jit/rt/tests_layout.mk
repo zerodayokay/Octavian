@@ -66,7 +66,7 @@ TestImage(a: &Arena, kind: lumen.FunctionKind): lumen.LumenError![]u8 from a {
     cb.SetRegisters(4, 9)
     cb.SetLength(2)
     cb.SetMetadata(0xA1B2_C3D4, 70_000, 1234)
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(0)][..])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(0)])
     rec := try cb.Build()
     return try lumen.WriteImage(a, &rec)
 }

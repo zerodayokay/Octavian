@@ -35,7 +35,7 @@ LowEmitTest(st: mut LowState, b: mut Builder, g: mut helios_ir.Graph, t: &LowTes
     if st.checks {
         var imm := t.imm
         if t.op == helios_ir.Op.CheckShape {
-            imm = try g.AddExtra([Trunc[u32](t.imm)][..])
+            imm = try g.AddExtra(&[Trunc[u32](t.imm)])
         }
         spec := Speculation(kind: t.kind, op: t.op, ins: t.ins, nins: t.nins, imm: imm, cell: Assumption(cluster: false, cell: BuildNoCell))
         r := try b.Speculate(g, &LowNoCells(unused: 0), &spec)
@@ -62,15 +62,15 @@ LowBranchTo(b: mut Builder, g: mut helios_ir.Graph, cond: helios_ir.NodeId, targ
 LowCond(st: mut LowState, b: mut Builder, g: mut helios_ir.Graph, t: &LowTest): layout.CompileError!helios_ir.NodeId {
     blk := b.Block()
     return match t.op {
-        .CheckTag { try g.AddImm(blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, t.imm, [t.ins[0]][..]) }
+        .CheckTag { try g.AddImm(blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, t.imm, &[t.ins[0]]) }
         .CheckShape {
             s := try LowShapeNode(st, g, blk, t.shape, t.ins[0])
             k := try g.AddImm(blk, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, t.imm & 0xFFFF_FFFF, helios_ir.NoInputs)
-            try g.Add(blk, helios_ir.Op.Int32Eq, helios_ir.Rep.Bit, [s, k][..])
+            try g.Add(blk, helios_ir.Op.Int32Eq, helios_ir.Rep.Bit, &[s, k])
         }
         .CheckBounds {
-            i := try g.Add(blk, helios_ir.Op.Int32ToUint32, helios_ir.Rep.Uint32, [t.ins[0]][..])
-            try g.Add(blk, helios_ir.Op.Uint32Lt, helios_ir.Rep.Bit, [i, t.ins[1]][..])
+            i := try g.Add(blk, helios_ir.Op.Int32ToUint32, helios_ir.Rep.Uint32, &[t.ins[0]])
+            try g.Add(blk, helios_ir.Op.Uint32Lt, helios_ir.Rep.Bit, &[i, t.ins[1]])
         }
         .Guard { t.ins[0] }
         _ { fail LowBad() }
@@ -96,7 +96,7 @@ LowShapeNode(st: mut LowState, g: mut helios_ir.Graph, blk: helios_ir.BlockId, v
 
 // A load of the field at byte `off` of object `obj`, of representation `rep`, reading that field's class.
 LowLoadField(g: mut helios_ir.Graph, blk: helios_ir.BlockId, obj: helios_ir.NodeId, off: u64, rep: helios_ir.Rep): layout.CompileError!helios_ir.NodeId {
-    n := try g.AddImm(blk, helios_ir.Op.LoadField, rep, off, [obj][..])
+    n := try g.AddImm(blk, helios_ir.Op.LoadField, rep, off, &[obj])
     try g.SetLocs(n, helios_ir.LocSet.Field(0, Trunc[u32](off)))
     return n
 }
@@ -152,7 +152,7 @@ LowEmitGuard(st: mut LowState, b: mut Builder, g: mut helios_ir.Graph, ins: &lum
         .GuardTrue { try LowGuardBit(st, b, g, st.miss, try LowNodeOf(st, b, g, ins, s.args[0])) }
         .GuardFalse {
             x := try LowNodeOf(st, b, g, ins, s.args[0])
-            try LowGuardBit(st, b, g, st.miss, try g.Add(b.Block(), helios_ir.Op.BitNot, helios_ir.Rep.Bit, [x][..]))
+            try LowGuardBit(st, b, g, st.miss, try g.Add(b.Block(), helios_ir.Op.BitNot, helios_ir.Rep.Bit, &[x]))
         }
         .GuardShape {
             obj := try LowNodeOf(st, b, g, ins, s.args[0])
@@ -169,7 +169,7 @@ LowEmitGuard(st: mut LowState, b: mut Builder, g: mut helios_ir.Graph, ins: &lum
         }
         .GuardInBounds {
             i := try LowNodeOf(st, b, g, ins, s.args[0])
-            len := try g.Add(b.Block(), helios_ir.Op.Int32ToUint32, helios_ir.Rep.Uint32, [try LowNodeOf(st, b, g, ins, s.args[1])][..])
+            len := try g.Add(b.Block(), helios_ir.Op.Int32ToUint32, helios_ir.Rep.Uint32, &[try LowNodeOf(st, b, g, ins, s.args[1])])
             tst := LowTest(kind: helios_ir.CheckKind.Bounds, op: helios_ir.Op.CheckBounds, ins: [i, len], nins: 2, imm: 0, shape: LowNoShape())
             try LowEmitTest(st, b, g, &tst)
             LowSet(st, s, i)
@@ -190,7 +190,7 @@ LowTagGuard(st: mut LowState, b: mut Builder, g: mut helios_ir.Graph, ins: &lume
     tst := LowTestOf(kind, helios_ir.Op.CheckTag, v, u64(u8(tag)))
     try LowEmitTest(st, b, g, &tst)
     if unbox != helios_ir.Op.Copy {
-        LowSet(st, s, try g.Add(b.Block(), unbox, rep, [v][..]))
+        LowSet(st, s, try g.Add(b.Block(), unbox, rep, &[v]))
     }
 }
 
@@ -208,9 +208,9 @@ LowGuardSame(st: mut LowState, b: mut Builder, g: mut helios_ir.Graph, ins: &lum
     y := try LowNodeOf(st, b, g, ins, s.args[1])
     blk := b.Block()
     eq := match s.args[0].ty {
-        .Value { try g.Add(blk, helios_ir.Op.TaggedEq, helios_ir.Rep.Bit, [x, y][..]) }
-        .Bool { try g.Add(blk, helios_ir.Op.BitNot, helios_ir.Rep.Bit, [try g.Add(blk, helios_ir.Op.BitXor, helios_ir.Rep.Bit, [x, y][..])][..]) }
-        _ { try g.Add(blk, helios_ir.Op.Int32Eq, helios_ir.Rep.Bit, [x, y][..]) }
+        .Value { try g.Add(blk, helios_ir.Op.TaggedEq, helios_ir.Rep.Bit, &[x, y]) }
+        .Bool { try g.Add(blk, helios_ir.Op.BitNot, helios_ir.Rep.Bit, &[try g.Add(blk, helios_ir.Op.BitXor, helios_ir.Rep.Bit, &[x, y])]) }
+        _ { try g.Add(blk, helios_ir.Op.Int32Eq, helios_ir.Rep.Bit, &[x, y]) }
     }
     try LowGuardBit(st, b, g, st.miss, eq)
 }
@@ -234,9 +234,9 @@ LowEmitOverflow(st: mut LowState, b: mut Builder, g: mut helios_ir.Graph, ins: &
         .ModInt { try LowChecked(st, b, g, [helios_ir.Op.Int32ModChecked, helios_ir.Op.Int32Mod, helios_ir.Op.Int32ModFits], x, y) }
         .NegOverflow { try LowChecked(st, b, g, [helios_ir.Op.Int32NegChecked, helios_ir.Op.Int32Neg, helios_ir.Op.Int32NegFits], x, helios_ir.NoNode) }
         .Shr {
-            u := try g.Add(b.Block(), helios_ir.Op.Int32Shr, helios_ir.Rep.Uint32, [x, y][..])
-            try LowGuardBit(st, b, g, helios_ir.CheckKind.NoOverflow, try g.Add(b.Block(), helios_ir.Op.Uint32FitsInt32, helios_ir.Rep.Bit, [u][..]))
-            try g.Add(b.Block(), helios_ir.Op.Uint32ToInt32, helios_ir.Rep.Int32, [u][..])
+            u := try g.Add(b.Block(), helios_ir.Op.Int32Shr, helios_ir.Rep.Uint32, &[x, y])
+            try LowGuardBit(st, b, g, helios_ir.CheckKind.NoOverflow, try g.Add(b.Block(), helios_ir.Op.Uint32FitsInt32, helios_ir.Rep.Bit, &[u]))
+            try g.Add(b.Block(), helios_ir.Op.Uint32ToInt32, helios_ir.Rep.Int32, &[u])
         }
         _ { fail LowBad() }
     }
@@ -249,12 +249,12 @@ LowEmitOverflow(st: mut LowState, b: mut Builder, g: mut helios_ir.Graph, ins: &
     // The -0 results JavaScript's `*`, `/`, `%` and unary `-` can give, which an int32 cannot hold.
     var nmz := helios_ir.NoNode
     match s.op {
-        .MulOverflow { nmz = try g.Add(b.Block(), helios_ir.Op.Int32MulNotMinusZero, helios_ir.Rep.Bit, [x, y][..]) }
-        .DivExact { nmz = try g.Add(b.Block(), helios_ir.Op.Int32DivNotMinusZero, helios_ir.Rep.Bit, [x, y][..]) }
-        .ModInt { nmz = try g.Add(b.Block(), helios_ir.Op.Int32ModNotMinusZero, helios_ir.Rep.Bit, [x, y][..]) }
+        .MulOverflow { nmz = try g.Add(b.Block(), helios_ir.Op.Int32MulNotMinusZero, helios_ir.Rep.Bit, &[x, y]) }
+        .DivExact { nmz = try g.Add(b.Block(), helios_ir.Op.Int32DivNotMinusZero, helios_ir.Rep.Bit, &[x, y]) }
+        .ModInt { nmz = try g.Add(b.Block(), helios_ir.Op.Int32ModNotMinusZero, helios_ir.Rep.Bit, &[x, y]) }
         .NegOverflow {
             zero := try g.AddImm(b.Block(), helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 0, helios_ir.NoInputs)
-            nmz = try g.Add(b.Block(), helios_ir.Op.Int32Ne, helios_ir.Rep.Bit, [x, zero][..])
+            nmz = try g.Add(b.Block(), helios_ir.Op.Int32Ne, helios_ir.Rep.Bit, &[x, zero])
         }
         _ {}
     }

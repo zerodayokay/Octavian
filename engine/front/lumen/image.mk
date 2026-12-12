@@ -10,6 +10,12 @@
 import oct_base.bits
 import spectrum.sem
 
+// The trusted-space image of a code record (03 2.1, 2.7; (2)): the bytes a function state record's code
+// pointer names. oct_heap.trusted copies them into trusted space (CodeTable.AllocLumenFunction) and knows only
+// their length. This file is the image's one writer (WriteImage) and one reader (ReadImage): lumen/verify runs
+// Verify over what ReadImage decodes from the trusted bytes before the verified bit is set), and Ray
+// reads the same bytes in place. Little-endian throughout; padding is written zero and read by nothing.
+//
 //   offset  bytes  header field
 //   0       1      kind (FunctionKindToU8), then a zero byte
 //   2       2      flags
@@ -37,13 +43,13 @@ import spectrum.sem
 //   captures   8      u8 kind (CaptureKindToU8, with TdzCapableFlag), u8 source (CaptureSrcToU8), 2 pad, u32 index
 //   tdz        1      the TDZ register bitmap
 //   positions  1      the checkpointed source map (EncodeSourceMap's form, read by LookupSourcePosEncoded)
-//   names      12     u32 atom, u32 index, u8 place (NamePlaceToU8, with TdzCapableFlag)
+//   names      12     u32 atom, u32 index, u8 place (NamePlaceToU8, with TdzCapableFlag and ConstBindingFlag)
 //
 // ReadImage refuses a directory whose offsets are not the ones its counts give, or whose end is not the image's,
 // so what Ray finds through the directory is what the verifier checked.
 
-/// Offset of the instruction array in an image, right after the header: `cx.code` is the image's address
-/// plus this offset.
+/// Offset of the instruction array in an image, right after the header: Ray's `cx.code` is the image's address
+/// plus this.
 export const ImageCodeOffset: int = 112
 
 /// Offset of the section directory: per section an offset (u32) and a count (u32), in section order.
@@ -261,7 +267,7 @@ PutSmallTables(img: mut []u8, lay: &Layout, rec: &CodeRecord) {
         nm := rec.names.Items()[i]
         Put32(img, at, nm.atom)
         Put32(img, at + 4, nm.index)
-        img[at + 8] = NamePlaceToU8(nm.place) | TdzFlagIf(rec.IsTdzName(i))
+        img[at + 8] = NamePlaceToU8(nm.place) | TdzFlagIf(rec.IsTdzName(i)) | ConstFlagIf(rec.IsConstName(i))
         at += SecEntryBytes[SecNames]
     }
 }
@@ -318,6 +324,7 @@ export ReadImage(a: &Arena, img: []u8): LumenError!CodeRecord from a {
         tdz_bitmap: try ByteList(a, Section(img, &lay, SecTdz)),
         tdz_captures: try TdzFlags(a, captures, SecEntryBytes[SecCaptures], 0),
         tdz_names: try TdzFlags(a, names, SecEntryBytes[SecNames], 8),
+        const_names: try EntryFlags(a, names, SecEntryBytes[SecNames], 8, ConstBindingFlag),
         positions: try DecodeSourceMap(a, positions),
         positions_encoded: try ByteList(a, positions),
         names: try ReadNames(a, names),
@@ -327,10 +334,15 @@ export ReadImage(a: &Arena, img: []u8): LumenError!CodeRecord from a {
 // The TDZ-capable bitmap of a section of `size`-byte entries whose byte `flag_at` carries
 // TdzCapableFlag.
 TdzFlags(a: &Arena, sec: []u8, size: int, flag_at: int): OutOfMemory!List[u8] from a {
+    return try EntryFlags(a, sec, size, flag_at, TdzCapableFlag)
+}
+
+// The bitmap of the entries of a section of `size`-byte entries whose byte `flag_at` carries `flag`.
+EntryFlags(a: &Arena, sec: []u8, size: int, flag_at: int, flag: u8): OutOfMemory!List[u8] from a {
     n := sec.Len() / size
     var bm := try NewBitmap(a, n)
     for i in 0..n {
-        if sec[i * size + flag_at] & TdzCapableFlag != 0 {
+        if sec[i * size + flag_at] & flag != 0 {
             SetBit(bm.ItemsMut(), i)
         }
     }
@@ -431,7 +443,7 @@ ReadNames(a: &Arena, sec: []u8): LumenError!List[NameSlot] from a {
     var l := List[NameSlot].New(a)
     for i in 0..sec.Len() / size {
         e := sec[i * size..(i + 1) * size]
-        place := NamePlaceFromU8(e[8] & ~TdzCapableFlag) else {
+        place := NamePlaceFromU8(e[8] & ~NamePlaceFlagMask) else {
             fail BadRecordTable
         }
         try l.Push(NameSlot(atom: U32Of(e, 0), place: place, index: U32Of(e, 4)))
@@ -490,6 +502,48 @@ export ImageCapture(img: []u8, i: int): ?CaptureDesc {
         return none
     }
     return some(CaptureDesc(kind: kind, src_kind: src, index: index))
+}
+
+/// The number of binding-name entries (`SecNames`) in image `img` (`03 2.1`). 0 if directory is truncated (`G1`).
+export ImageNameCount(img: []u8): int {
+    count := bits.ReadU32LE(img, ImageDirOffset + 8 * SecNames + 4) else {
+        return 0
+    }
+    return Cast[int](count)
+}
+
+/// Name slot `i` of image `img` (`SecNames`, `03 2.1`), read in place with no allocation; `none` if out of bounds or corrupt (`G1`).
+export ImageName(img: []u8, i: int): ?NameSlot {
+    off := bits.ReadU32LE(img, ImageDirOffset + 8 * SecNames) else {
+        return none
+    }
+    at := Cast[int](off) + i * SecEntryBytes[SecNames]
+    if i < 0 || i >= ImageNameCount(img) || at + SecEntryBytes[SecNames] > img.Len() {
+        return none
+    }
+    atom := bits.ReadU32LE(img, at) else {
+        return none
+    }
+    index := bits.ReadU32LE(img, at + 4) else {
+        return none
+    }
+    place := NamePlaceFromU8(img[at + 8] & ~NamePlaceFlagMask) else {
+        return none
+    }
+    return some(NameSlot(atom: atom, place: place, index: index))
+}
+
+/// Whether name slot `i` of image `img` binds an immutable binding (ConstBindingFlag: `const`, `using`, an
+/// import), read in place; false if out of bounds (`G1`). A debugger never writes such a binding.
+export ImageNameIsConst(img: []u8, i: int): bool {
+    off := bits.ReadU32LE(img, ImageDirOffset + 8 * SecNames) else {
+        return false
+    }
+    at := Cast[int](off) + i * SecEntryBytes[SecNames]
+    if i < 0 || i >= ImageNameCount(img) || at + SecEntryBytes[SecNames] > img.Len() {
+        return false
+    }
+    return img[at + 8] & ConstBindingFlag != 0
 }
 
 /// Flags word of verified image `img`, or 0 for an image shorter than `ImageCodeOffset`.

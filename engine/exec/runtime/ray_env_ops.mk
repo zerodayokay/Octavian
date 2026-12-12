@@ -252,7 +252,17 @@ export RayEnvOps.FastGetKeyedHit(
     return none
 }
 
-// Attempts to attach a dense-lattice keyed IC entry for `obj_val` (`Int32`/`Ref32`/`Double`/`Any`) without collecting.
+const RayTaOffBuffer: u64 = cage.ObjectHeaderBytes
+const RayTaOffByteOffset: u64 = cage.ObjectHeaderBytes +% 8
+const RayTaCellMinBytes: u64 = cage.ObjectHeaderBytes +% 32
+const RayBufOffMeta: u64 = cage.ObjectHeaderBytes
+const RayBufOffExt: u64 = cage.ObjectHeaderBytes +% 8
+const RayBufCellMinBytes: u64 = cage.ObjectHeaderBytes +% 16
+const RayBufFlagDetached: u64 = u64(1) << 31
+const RayBufFlagResizable: u64 = u64(1) << 63
+const RayBufFlagNonHeapMask: u64 = (u64(1) << 34) | (u64(1) << 35) | (u64(1) << 37)
+
+// Attempts to attach a dense-lattice or unshared TypedArray keyed IC entry without collecting (CS38).
 TryAttachRayKeyed(
     cells: string.Cells,
     ss: &shape.ShapeSpace,
@@ -271,7 +281,47 @@ TryAttachRayKeyed(
     }
     sid := cells.bt.CellLoadShapeId(cells.c, obj, cage.ObjectHeaderBytes)
     rec := ss.GetShape(sid)
-    if !IsPlainRayIcShape(&rec) || (rec.flags & shape.ShapeFlagIntegerIndexed) != 0 {
+    if !rec.IsValid() || (rec.flags & (shape.ShapeFlagDictionary | shape.ShapeFlagUnstable)) != 0 {
+        return
+    }
+    kind := cells.bt.CellLoadAux8(cells.c, obj, cage.ObjectHeaderBytes) & cage.KindMask
+    if (rec.flags & shape.ShapeFlagIntegerIndexed) != 0 {
+        if !cell.IsTypedArrayType(rec.instance_type) || kind < elements.KindTypedFirst || kind > elements.KindTypedLast {
+            return
+        }
+        slot := ray_ic.KeyedSlot(fn_index, pc)
+        if slot < 0 {
+            return
+        }
+        ray_ic.AttachKeyedEntry(slot, fn_index, pc, ic.KeyedIcEntry(
+            shape_id: sid,
+            elem_kind: kind,
+            is_array: false,
+            writable: true,
+        ))
+        buf_w := cells.bt.CellLoadValue(cells.c, obj, RayTaCellMinBytes, RayTaOffBuffer)
+        byte_off := cells.bt.CellLoadValue(cells.c, obj, RayTaCellMinBytes, RayTaOffByteOffset)
+        if word.IsObject(buf_w) && byte_off <= ic.KeyedIcMaxByteOff {
+            buf_idx := word.RefIndex(buf_w)
+            if HasValidRayHeader(cells.bt, buf_idx) {
+                buf_sid := cells.bt.CellLoadShapeId(cells.c, buf_idx, cage.ObjectHeaderBytes)
+                buf_rec := ss.GetShape(buf_sid)
+                if buf_rec.IsValid() && buf_rec.instance_type == cell.InstanceArrayBuffer {
+                    meta := cells.bt.CellLoadValue(cells.c, buf_idx, RayBufCellMinBytes, RayBufOffMeta)
+                    ext := cells.bt.CellLoadValue(cells.c, buf_idx, RayBufCellMinBytes, RayBufOffExt)
+                    store_idx := cells.bt.CellLoadRef32(cells.c, buf_idx, cage.ObjectHeaderBytes, cage.OffElements)
+                    if (meta & (RayBufFlagDetached | RayBufFlagResizable)) == 0 &&
+                        (ext & RayBufFlagNonHeapMask) == 0 && store_idx != 0 {
+                        ray_ic.AttachTypedArrayBuffer(slot, fn_index, pc, buf_sid, Trunc[u32](byte_off))
+                        return
+                    }
+                }
+            }
+        }
+        ray_ic.AttachTypedArrayBuffer(slot, fn_index, pc, 0, ic.KeyedIcNoByteOff)
+        return
+    }
+    if !IsPlainRayIcShape(&rec) {
         return
     }
     is_array := rec.instance_type == shape.InstanceArray
@@ -283,7 +333,6 @@ TryAttachRayKeyed(
             return
         }
     }
-    kind := cells.bt.CellLoadAux8(cells.c, obj, cage.ObjectHeaderBytes) & cage.KindMask
     if !elements.IsLatticeKind(kind) {
         return
     }
@@ -500,7 +549,7 @@ export RayEnvOps.FastNewObject(env: mut Env, fn_index: u32, pc: u32): word.Value
     env.jobs.ray_ic.has_last_alloc = !sites[slot].tracker.IsSettled()
     rec := env.ss.GetShape(alloc.root_shape)
     var h := HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, alloc.root_shape, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else err {
+    o := closure.NewObjectCell(mut h, alloc.root_shape, &rec, elements.KindPackedInt32, &closure.NoSlots) else err {
         return Fault(env, err)
     }
     return word.EncodeObject(o.idx) else {
@@ -648,9 +697,13 @@ export RayEnvOps.TryPushFastRayCall(
     e := env.code.GetFunction(callee_fn) else {
         return FastCallMiss
     }
-    if runtime.Unlikely(sample_slot != 0xFFFF_FFFF && e.Kind() != trusted.CodeKindNative) {
+    if runtime.Unlikely(sample_slot != 0xFFFF_FFFF) {
         if th := env.tier {
-            if sample := th.sample_call_fn { sample(th.ctx, caller_fn, sample_slot, callee_fn) }
+            // A JavaScript target, a bound `fast_ok` host function, or a builtin the optimizing tier lowers by name
+            //: other natives' sites are not sampled.
+            if e.Kind() != trusted.CodeKindNative || env.jobs.HasHostFast(callee_fn) || th.SamplesNative(env.natives.OrdinalOf(callee_fn) else { NoSampledNative }) {
+                if sample := th.sample_call_fn { sample(th.ctx, caller_fn, sample_slot, callee_fn) }
+            }
         }
     }
     if e.Kind() != trusted.CodeKindRay {

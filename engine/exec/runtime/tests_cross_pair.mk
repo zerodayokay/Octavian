@@ -17,7 +17,7 @@ const CrossTermBit: u32 = 1
 // runs and throws another error (undefined is not callable: a TypeError) and not `refused`. Clears the exception.
 CallThrows(env: mut Env, refused: bool): bool {
     var no_args: [0]word.Value = []
-    w := Call(env, word.Undefined, word.Undefined, no_args[..])
+    w := Call(env, word.Undefined, word.Undefined, &no_args)
     p := env.s.agent_cx.pending
     internal := p == PlaceholderError(ErrorKind.Internal) || (word.IsObject(p) && GetPrototypeOf(env, word.RefIndex(p)) == env.realm.GetIntrinsic(realm.IntrinsicId.ErrorProto))
     env.s.agent_cx.pending = word.Undefined

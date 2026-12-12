@@ -303,5 +303,5 @@ export EvaluateScopeWithProposals(a: &Arena, sc: &ScopeTable, milestone_num: int
 /// Evaluates whether `rel_path` with parsed `fm` runs or skips at `milestone_num`.
 export EvaluateScope(a: &Arena, sc: &ScopeTable, milestone_num: int, proposals: bool, rel_path: str, fm: &Frontmatter): OutOfMemory!FilterResult from a {
     empty: [0]str = []
-    return try EvaluateScopeWithProposals(a, sc, milestone_num, proposals, empty[..], rel_path, fm)
+    return try EvaluateScopeWithProposals(a, sc, milestone_num, proposals, &empty, rel_path, fm)
 }

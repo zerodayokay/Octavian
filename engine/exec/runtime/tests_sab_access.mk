@@ -54,7 +54,7 @@ SabValueOfGrowGcBigInt(env: mut Env, fp: u64): word.Value {
     }
     env.s.agent_cx.collect_due = 1
     Safepoint(env)
-    bi := bigint.NewBigInt(mut HeapOf(mut *env.s), true, [u64(99)][..]) else {
+    bi := bigint.NewBigInt(mut HeapOf(mut *env.s), true, &[u64(99)]) else {
         return InternalIn(env)
     }
     return word.EncodeBigIntUnchecked(bi)
@@ -103,7 +103,7 @@ SabEnvOnHeap(input: []u8, a: &Arena, s: mut string.StrHeap, henv: &string.HeapEn
         fail vm.Unsupported
     }
     fns := SabTestNatives
-    natives := try RegisterNatives(mut ct, fns[..])
+    natives := try RegisterNatives(mut ct, &fns)
     var out := List[u8].New(a)
     var trem := halo.TrustedRemembered.New(a)
     defer trem.Close()
@@ -168,7 +168,7 @@ MakeTestSab(env: mut Env, byte_len: u64, max_byte_len: u64, growable: bool): ?u3
     }
     rec := env.ss.GetShape(sid)
     var h := HeapOf(mut *env.s)
-    buf := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    buf := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else {
         return none
     }
     if !h.StoreRaw64(buf.idx, buf.size, OffBufferMeta, u64(store_idx.raw)) {
@@ -197,7 +197,7 @@ SabAllKindsBody(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
         return
     }
     bw := word.EncodeObjectUnchecked(buf)
-    t := ReserveTopWith(env, [bw, word.Undefined, word.Undefined][..]) else {
+    t := ReserveTopWith(env, &[bw, word.Undefined, word.Undefined]) else {
         ck.That(false)
         return
     }
@@ -294,7 +294,7 @@ SabAllKindsBody(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
     }
     if ta := MakeTestTypedArray(env, cell.InstanceBigInt64Array, word.RefIndex(t.Load(&*env.vs, 0)), 8, 2, false) {
         t.Store(mut *env.vs, 1, word.EncodeObjectUnchecked(ta))
-        bi := bigint.NewBigInt(mut HeapOf(mut *env.s), true, [u64(9_000_000_000_000_000_000)][..]) else {
+        bi := bigint.NewBigInt(mut HeapOf(mut *env.s), true, &[u64(9_000_000_000_000_000_000)]) else {
             ck.That(false)
             return
         }
@@ -320,7 +320,7 @@ SabAllKindsBody(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
     }
     if ta := MakeTestTypedArray(env, cell.InstanceBigUint64Array, word.RefIndex(t.Load(&*env.vs, 0)), 8, 2, false) {
         t.Store(mut *env.vs, 1, word.EncodeObjectUnchecked(ta))
-        bi := bigint.NewBigInt(mut HeapOf(mut *env.s), true, [u64(1)][..]) else {
+        bi := bigint.NewBigInt(mut HeapOf(mut *env.s), true, &[u64(1)]) else {
             ck.That(false)
             return
         }
@@ -357,7 +357,7 @@ SabGrowableAutoBody(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
         ck.That(false)
         return
     }
-    t := ReserveTopWith(env, [bw, word.EncodeObjectUnchecked(ta_auto), word.EncodeObjectUnchecked(ta_fixed)][..]) else {
+    t := ReserveTopWith(env, &[bw, word.EncodeObjectUnchecked(ta_auto), word.EncodeObjectUnchecked(ta_fixed)]) else {
         ck.That(false)
         return
     }
@@ -428,7 +428,7 @@ SabGrowableAutoBody(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
         ck.That(false)
         return
     }
-    zt := ReserveTopWith(env, [word.EncodeObjectUnchecked(zta)][..]) else {
+    zt := ReserveTopWith(env, &[word.EncodeObjectUnchecked(zta)]) else {
         ck.That(false)
         return
     }
@@ -461,7 +461,7 @@ SabRaceGcValueOfBody(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
         ck.That(false)
         return
     }
-    t := ReserveTopWith(env, [bw1, word.EncodeObjectUnchecked(ta_auto), word.EncodeObjectUnchecked(obj_vo1)][..]) else {
+    t := ReserveTopWith(env, &[bw1, word.EncodeObjectUnchecked(ta_auto), word.EncodeObjectUnchecked(obj_vo1)]) else {
         ck.That(false)
         return
     }
@@ -493,7 +493,7 @@ SabRaceGcValueOfBody(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
         ck.That(false)
         return
     }
-    t2 := ReserveTopWith(env, [bw2, word.EncodeObjectUnchecked(ta_fixed), word.EncodeObjectUnchecked(obj_vo2)][..]) else {
+    t2 := ReserveTopWith(env, &[bw2, word.EncodeObjectUnchecked(ta_fixed), word.EncodeObjectUnchecked(obj_vo2)]) else {
         ck.That(false)
         return
     }
@@ -520,7 +520,7 @@ SabRaceGcValueOfBody(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
         ck.That(false)
         return
     }
-    t3 := ReserveTopWith(env, [bw3, word.EncodeObjectUnchecked(ta_bi), word.EncodeObjectUnchecked(obj_vo3), word.Undefined][..]) else {
+    t3 := ReserveTopWith(env, &[bw3, word.EncodeObjectUnchecked(ta_bi), word.EncodeObjectUnchecked(obj_vo3), word.Undefined]) else {
         ck.That(false)
         return
     }

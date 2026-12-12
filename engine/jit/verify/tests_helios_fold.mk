@@ -80,7 +80,7 @@ test "Helios staged fold: verified ordinary 17 + 19 selects a constant return" (
         var profiles := [helios.BuildEmptyProfile()]
         profiles[0].types = sem.FbInt32
         var g := helios_ir.Graph.New(a)
-        var b := helios.Builder.New(a, helios.CompileInput(rec: &rec, profiles: profiles[..]), helios.BuildFrame.Outer())
+        var b := helios.Builder.New(a, helios.CompileInput(rec: &rec, profiles: &profiles), helios.BuildFrame.Outer())
         try b.EnterDefault(mut g)
         var p := helios.BuildPass.New(a, b, helios.LowSpectrum.New(a, helios.LowStubSource(unused: 0)), LowNoHeld(unused: 0), 0)
         _ = try helios.RunStepped(mut p, mut g, helios.DefaultStepBudget)
@@ -420,8 +420,8 @@ test "Helios staged blinded fold: exact seed and reserved index survive pool-inc
         masked := bits.ReadU64LE(relocated, masked_at).Must()
         key := bits.ReadU64LE(relocated, key_at).Must()
         var message: [8]u8 = [76, 72, 70, 1, 0, 0, 0, 0]
-        Assert(bits.WriteU32LE(mut message[..], 4, slot.Index()))
-        Assert(key != prior && key == hash.Sip13Bytes64(message[..], seed))
+        Assert(bits.WriteU32LE(mut message, 4, slot.Index()))
+        Assert(key != prior && key == hash.Sip13Bytes64(&message, seed))
         prior = key
         Assert((masked ^ key) == value)
         listing := masm_x64.Disassemble(sys, relocated[body..native.return_jump], false).Must()

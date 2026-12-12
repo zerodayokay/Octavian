@@ -74,12 +74,12 @@ NewTargetMoves(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
         return
     }
     SetProp(env, v, "valueOf", m)
-    w := runtime.Construct(env, nt1, [v][..], nt1)
+    w := runtime.Construct(env, nt1, &[v], nt1)
     moved := Prop(env, m, "moved")
     ck.That(moved != word.Undefined && moved != word.BoxInt32(0))
     ck.That(word.IsObject(w) && runtime.GetPrototypeOf(env, word.RefIndex(w)) == p2)
 }
 
 test "L-367: new Number reads its NewTarget from its frame after a root rewrite in ToNumeric" (sys: &System) {
-    Assert(try object.WithEnv(sys, RootNatives[..], NewTargetMoves))
+    Assert(try object.WithEnv(sys, &RootNatives, NewTargetMoves))
 }

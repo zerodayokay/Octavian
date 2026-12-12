@@ -24,7 +24,7 @@ test "NativeReg stages a private CT1.5 map and locates only the exact declared r
     index := try table.AllocCodeObject(trusted.CodeKindHeliosFn, HeliosTestPc)
     range := HeliosTestRange(index)
     ranges := [range]
-    snap := vm.CodeMapSnapshot.Of(ranges[..]) else {
+    snap := vm.CodeMapSnapshot.Of(&ranges) else {
         Assert(false)
         return
     }
@@ -33,7 +33,7 @@ test "NativeReg stages a private CT1.5 map and locates only the exact declared r
         return
     }
     var words: [11]u32 = [4, 12, 35, 70, 92, 9, 9, 9, 9, 1, slot]
-    staged := StageHeliosDefaultRoots(&table, range, words[..]) else {
+    staged := StageHeliosDefaultRoots(&table, range, &words) else {
         Assert(false)
         return
     }
@@ -71,9 +71,9 @@ test "NativeReg rejects a malformed or unconsolidated map before registration" {
     base: [11]u32 = [4, 12, 35, 70, 92, 9, 9, 9, 9, 1, slot]
     Assert(StageHeliosDefaultRoots(&table, range, base[0..10]).IsNone())
     cold_only: [9]u32 = [3, 35, 70, 92, 7, 7, 7, 1, slot]
-    Assert(StageHeliosDefaultRoots(&table, range, cold_only[..]).IsNone())
+    Assert(StageHeliosDefaultRoots(&table, range, &cold_only).IsNone())
     extra: [12]u32 = [4, 12, 35, 70, 92, 9, 9, 9, 9, 1, slot, 0]
-    Assert(StageHeliosDefaultRoots(&table, range, extra[..]).IsNone())
+    Assert(StageHeliosDefaultRoots(&table, range, &extra).IsNone())
     for m in [
         (at: 0, value: u32(3)), (at: 1, value: u32(0)), (at: 2, value: u32(12)),
         (at: 3, value: u32(34)), (at: 4, value: u32(70)), (at: 4, value: u32(100)),
@@ -83,23 +83,23 @@ test "NativeReg rejects a malformed or unconsolidated map before registration" {
     ] {
         var wrong := base
         wrong[m.at] = m.value
-        Assert(StageHeliosDefaultRoots(&table, range, wrong[..]).IsNone())
+        Assert(StageHeliosDefaultRoots(&table, range, &wrong).IsNone())
     }
     var alias := range
     alias.code_index += table.CommittedLen()
-    Assert(StageHeliosDefaultRoots(&table, alias, base[..]).IsNone())
+    Assert(StageHeliosDefaultRoots(&table, alias, &base).IsNone())
     alias.code_index = 0xFFFF_FFFF
-    Assert(StageHeliosDefaultRoots(&table, alias, base[..]).IsNone())
+    Assert(StageHeliosDefaultRoots(&table, alias, &base).IsNone())
     var malformed := range
     malformed.end = malformed.start
-    Assert(StageHeliosDefaultRoots(&table, malformed, base[..]).IsNone())
+    Assert(StageHeliosDefaultRoots(&table, malformed, &base).IsNone())
     malformed.end = malformed.start - 1
-    Assert(StageHeliosDefaultRoots(&table, malformed, base[..]).IsNone())
+    Assert(StageHeliosDefaultRoots(&table, malformed, &base).IsNone())
     malformed.end = malformed.start + 0x1_0000_0000
-    Assert(StageHeliosDefaultRoots(&table, malformed, base[..]).IsNone())
+    Assert(StageHeliosDefaultRoots(&table, malformed, &base).IsNone())
     malformed.start = 0
     malformed.end = range.end
-    Assert(StageHeliosDefaultRoots(&table, malformed, base[..]).IsNone())
+    Assert(StageHeliosDefaultRoots(&table, malformed, &base).IsNone())
 }
 
 test "NativeReg refuses wrong extent, descriptor and code-table object" {
@@ -117,7 +117,7 @@ test "NativeReg refuses wrong extent, descriptor and code-table object" {
         return
     }
     words: [11]u32 = [4, 12, 35, 70, 92, 9, 9, 9, 9, 1, slot]
-    staged := StageHeliosDefaultRoots(&table, range, words[..]) else {
+    staged := StageHeliosDefaultRoots(&table, range, &words) else {
         Assert(false)
         return
     }
@@ -139,7 +139,7 @@ test "NativeReg refuses wrong extent, descriptor and code-table object" {
     }
     for wrong_index in [glint, osr, moved, freed] {
         wrong := HeliosTestRange(wrong_index)
-        pending := StageHeliosDefaultRoots(&table, wrong, words[..]) else {
+        pending := StageHeliosDefaultRoots(&table, wrong, &words) else {
             Assert(false)
             return
         }
@@ -150,7 +150,7 @@ test "NativeReg refuses wrong extent, descriptor and code-table object" {
     defer prepared.Release()
     reserve := try prepared.ReservePreparedCodeObject(trusted.CodeKindHeliosFn)
     reserved_range := HeliosTestRange(reserve.Index())
-    unpub := StageHeliosDefaultRoots(&prepared, reserved_range, words[..]) else {
+    unpub := StageHeliosDefaultRoots(&prepared, reserved_range, &words) else {
         Assert(false)
         return
     }
@@ -173,7 +173,7 @@ test "NativeReg keeps exact unsigned return offsets and accepts the full address
         return
     }
     words: [11]u32 = [4, 1, 0x8000_0000, 0x8000_0002, 0xFFFF_FFFE, 9, 9, 9, 9, 1, slot]
-    staged := StageHeliosDefaultRoots(&table, range, words[..]) else {
+    staged := StageHeliosDefaultRoots(&table, range, &words) else {
         Assert(false)
         return
     }
@@ -202,7 +202,7 @@ test "NativeReg bounds the tagged word and header before returning a scalar addr
         return
     }
     words: [11]u32 = [4, 12, 35, 70, 92, 9, 9, 9, 9, 1, slot]
-    staged := StageHeliosDefaultRoots(&table, range, words[..]) else {
+    staged := StageHeliosDefaultRoots(&table, range, &words) else {
         Assert(false)
         return
     }
@@ -283,10 +283,10 @@ test "NativeReg visits only the owned tagged closure across Validate and every c
     wasm_index := try table.AllocFunction(trusted.CodeKindFnWasm, HeliosTestPc, 0, 1, 2)
     range := HeliosTestRange(index)
     ranges := [range]
-    snap := vm.CodeMapSnapshot.Of(ranges[..]).Must()
+    snap := vm.CodeMapSnapshot.Of(&ranges).Must()
     map: [11]u32 = [4, 12, 35, 70, 92, 9, 9, 9, 9, 1, EncodeMapSlot(-24, true).Must()]
-    staged := StageHeliosDefaultRoots(&table, range, map[..]).Must()
-    foreign := StageHeliosDefaultRoots(&other, range, map[..]).Must()
+    staged := StageHeliosDefaultRoots(&table, range, &map).Must()
+    foreign := StageHeliosDefaultRoots(&other, range, &map).Must()
     var vs := try VmStack.New(65_536, 65_536)
     defer vs.Release()
     var c := cx.NewCx()
@@ -315,7 +315,7 @@ test "NativeReg visits only the owned tagged closure across Validate and every c
     for off in [u64(12), 35, 70, 92] {
         c.exit_pc = Trunc[uint](range.start + off)
         slots[HeliosTestClosureAt] = HeliosTestBefore
-        (mut before[..]).CopyFrom(slots[..])
+        (mut before).CopyFrom(slots[..])
         vs.WriteFrameCell(lumen, CellCallee, HeliosTestBefore)
         vs.WriteFrameCell(outer, CellThis, HeliosTestBefore)
         var reloc := HeliosRelocator(native: 0, lumen: 0, vm_calls: 0, seen: 0)
@@ -340,20 +340,20 @@ test "NativeReg visits only the owned tagged closure across Validate and every c
     var wrong := range
     wrong.end -= 1
     short_range := [wrong]
-    short_snap := vm.CodeMapSnapshot.Of(short_range[..]).Must()
+    short_snap := vm.CodeMapSnapshot.Of(&short_range).Must()
     Assert(HeliosVisitRejected(&c, mut vs, &table, &staged, &short_snap, slots))
     wrong = range
     wrong.cluster_id += 1
     foreign_range := [wrong]
-    foreign_snap := vm.CodeMapSnapshot.Of(foreign_range[..]).Must()
+    foreign_snap := vm.CodeMapSnapshot.Of(&foreign_range).Must()
     Assert(HeliosVisitRejected(&c, mut vs, &table, &staged, &foreign_snap, slots))
     Assert(HeliosVisitRejected(&c, mut vs, &table, &staged, &snap, mut slots[..0]))
     Assert(HeliosVisitRejected(&c, mut vs, &table, &staged, &snap, mut slots[..HeliosTestSlots - 1]))
     Assert(HeliosVisitRejected(&c, mut vs, &table, &staged, &snap, mut slots[HeliosTestClosureAt + 1..]))
 
     var duplicate: [HeliosTestSlots]word.Value = [0; HeliosTestSlots]
-    (mut duplicate[..]).CopyFrom(slots[..])
-    Assert(HeliosVisitRejected(&c, mut vs, &table, &staged, &snap, mut duplicate[..]))
+    (mut duplicate).CopyFrom(slots[..])
+    Assert(HeliosVisitRejected(&c, mut vs, &table, &staged, &snap, mut duplicate))
     Assert(duplicate[HeliosTestClosureAt] == HeliosTestBefore)
     for pc in [range.start, range.start + 11, range.start + 13, range.end] {
         c.exit_pc = Trunc[uint](pc)
@@ -436,7 +436,7 @@ HeliosLiveColdRejected(c: &cx.Cx, vs: mut VmStack, table: &trusted.CodeTable, fr
 HeliosLivePublish(cs: &vm.CodeSpace, ranges: [3]vm.CodeRange): bool {
     var g := cs.Lock()
     defer g.Unlock()
-    snap := vm.CodeMapSnapshot.Of(ranges[..]) else { return false }
+    snap := vm.CodeMapSnapshot.Of(&ranges) else { return false }
     _ = g.Publish(&snap) else { return false }
     return true
 }
@@ -471,8 +471,8 @@ test "NativeReg walks live Win64 Helios activation, rewrites [rbp - 24], and rej
 
     helios_map: [11]u32 = [4, 12, 35, 70, 92, 9, 9, 9, 9, 1, EncodeMapSlot(-24, true).Must()]
     ray_maps: [10]u32 = [4, 8, 16, 24, 32, 9, 9, 9, 9, 0]
-    staged := StageHeliosDefaultRoots(&table, helios_range, helios_map[..]).Must()
-    foreign := StageHeliosDefaultRoots(&other, helios_range, helios_map[..]).Must()
+    staged := StageHeliosDefaultRoots(&table, helios_range, &helios_map).Must()
+    foreign := StageHeliosDefaultRoots(&other, helios_range, &helios_map).Must()
     entry_return := entry_range.start + 16
     var live_frame := LiveHeliosFrames(
         roots: staged,
@@ -663,7 +663,7 @@ WasmTestDescriptor(index: u32): u64 {
 WasmPublish2(cs: &vm.CodeSpace, ranges: [2]vm.CodeRange): bool {
     var g := cs.Lock()
     defer g.Unlock()
-    snap := vm.CodeMapSnapshot.Of(ranges[..]) else { return false }
+    snap := vm.CodeMapSnapshot.Of(&ranges) else { return false }
     _ = g.Publish(&snap) else { return false }
     return true
 }
@@ -671,7 +671,7 @@ WasmPublish2(cs: &vm.CodeSpace, ranges: [2]vm.CodeRange): bool {
 WasmPublish1(cs: &vm.CodeSpace, ranges: [1]vm.CodeRange): bool {
     var g := cs.Lock()
     defer g.Unlock()
-    snap := vm.CodeMapSnapshot.Of(ranges[..]) else { return false }
+    snap := vm.CodeMapSnapshot.Of(&ranges) else { return false }
     _ = g.Publish(&snap) else { return false }
     return true
 }
@@ -679,7 +679,7 @@ WasmPublish1(cs: &vm.CodeSpace, ranges: [1]vm.CodeRange): bool {
 WasmPublish4(cs: &vm.CodeSpace, ranges: [4]vm.CodeRange): bool {
     var g := cs.Lock()
     defer g.Unlock()
-    snap := vm.CodeMapSnapshot.Of(ranges[..]) else { return false }
+    snap := vm.CodeMapSnapshot.Of(&ranges) else { return false }
     _ = g.Publish(&snap) else { return false }
     return true
 }
@@ -704,23 +704,23 @@ test "FrameKindWasm: StageVariableStackMap accepts Wasm spill slots <= -16 and r
     slot_m8 := EncodeMapSlot(-8, true).Must()
 
     wasm_words: [6]u32 = [1, 20, 3, 2, slot_m16, slot_m24]
-    staged := StageVariableStackMap(&table, range, FrameKindWasm, wasm_words[..]) else {
+    staged := StageVariableStackMap(&table, range, FrameKindWasm, &wasm_words) else {
         Assert(false)
         return
     }
     Assert(staged.frame_kind == FrameKindWasm)
 
     // Helios frames must still reject -16 (reserved for lumen_fp); only Wasm allows -16.
-    Assert(StageVariableStackMap(&table, range, 2, wasm_words[..]).IsNone())
+    Assert(StageVariableStackMap(&table, range, 2, &wasm_words).IsNone())
 
     // Descriptor slot at [rbp - 8] must always be rejected even for Wasm.
     bad_desc_slot: [5]u32 = [1, 20, 3, 1, slot_m8]
-    Assert(StageVariableStackMap(&table, range, FrameKindWasm, bad_desc_slot[..]).IsNone())
+    Assert(StageVariableStackMap(&table, range, FrameKindWasm, &bad_desc_slot).IsNone())
 
     // Unknown frame kinds are rejected.
     valid_m24: [5]u32 = [1, 20, 3, 1, slot_m24]
     for bad_kind in [u32(0), 3, 5, 7] {
-        Assert(StageVariableStackMap(&table, range, bad_kind, valid_m24[..]).IsNone())
+        Assert(StageVariableStackMap(&table, range, bad_kind, &valid_m24).IsNone())
     }
 }
 
@@ -768,7 +768,7 @@ test "FrameKindWasm: zero-root numeric Wasm frame walks cleanly across JS-import
 
     // Empty provider (LookupFrameMap returns none): numeric Wasm frame fast-paths cleanly with 0 roots.
     empty_maps: [0]LiveNativeFrameMap = []
-    prov := SliceNativeMapProvider(maps: empty_maps[..])
+    prov := SliceNativeMapProvider(maps: &empty_maps)
     var snapped := List[u64].New(sys.arena)
     Assert(try SnapshotLiveNativeRoots(&c, &table, &prov, mut snapped))
     Assert(snapped.Items().Len() == 0)
@@ -776,7 +776,7 @@ test "FrameKindWasm: zero-root numeric Wasm frame walks cleanly across JS-import
 
     // Full WalkLiveNativeChain walks both the numeric Wasm native frame (0 roots) and Lumen VM stack roots.
     var reloc := HeliosRelocator(native: 0, lumen: 0, vm_calls: 0, seen: 0)
-    counts := try WalkLiveNativeChain(&c, mut vs, &table, empty_maps[..], mut reloc)
+    counts := try WalkLiveNativeChain(&c, mut vs, &table, &empty_maps, mut reloc)
     Assert(counts.activations == 1 && counts.frames == 1)
     Assert(reloc.native == 0 && reloc.lumen == 1)
     Assert(vs.ReadFrameCell(outer_lumen, CellThis) == HeliosTestAfter)
@@ -801,9 +801,9 @@ test "FrameKindWasm: spilled GC roots snapshot and write back across mixed Wasm 
     // Outer Wasm frame spills two tagged GC roots at [rbp - 16] and [rbp - 24] at safepoint PC offset 20.
     // Inner Wasm frame is pure numeric with no registered frame map (0 GC roots).
     outer_smap: [6]u32 = [1, 20, 3, 2, EncodeMapSlot(-16, true).Must(), EncodeMapSlot(-24, true).Must()]
-    staged_outer := StageVariableStackMap(&table, outer_range, FrameKindWasm, outer_smap[..]).Must()
+    staged_outer := StageVariableStackMap(&table, outer_range, FrameKindWasm, &outer_smap).Must()
     maps := [staged_outer]
-    prov := SliceNativeMapProvider(maps: maps[..])
+    prov := SliceNativeMapProvider(maps: &maps)
 
     var storage: [112]word.Value = [0; 112]
     align := Trunc[int]((HeliosTestAddress(&storage[0]) >> 3) & 1)
@@ -843,7 +843,7 @@ test "FrameKindWasm: spilled GC roots snapshot and write back across mixed Wasm 
     Assert(snapped.Items()[0] == root1_before && snapped.Items()[1] == root2_before)
 
     relocated := [u64(root1_after), u64(root2_after)]
-    try WriteBackLiveNativeRoots(&c, &table, &prov, relocated[..])
+    try WriteBackLiveNativeRoots(&c, &table, &prov, &relocated)
     Assert(slots[outer_at - 2] == root1_after)
     Assert(slots[outer_at - 3] == root2_after)
     Assert(slots[outer_at - 4] == untagged_sentinel)
@@ -890,7 +890,7 @@ test "FrameKindWasm: mismatched CodeKind, descriptor, or safepoint fails integri
 
     var out := List[u64].New(sys.arena)
     empty_maps: [0]LiveNativeFrameMap = []
-    empty_prov := SliceNativeMapProvider(maps: empty_maps[..])
+    empty_prov := SliceNativeMapProvider(maps: &empty_maps)
 
     // 1. Mismatched CodeKind (HeliosFn / GlintFn) with FrameKindWasm descriptor fails on 0-root path.
     slots[frame_at - 1] = WasmTestDescriptor(helios_idx)
@@ -908,17 +908,17 @@ test "FrameKindWasm: mismatched CodeKind, descriptor, or safepoint fails integri
 
     // 3. Mismatched CodeKind also fails on mapped-root path.
     smap_words: [5]u32 = [1, 12, 3, 1, EncodeMapSlot(-16, true).Must()]
-    bad_map := StageVariableStackMap(&table, helios_range, FrameKindWasm, smap_words[..]).Must()
+    bad_map := StageVariableStackMap(&table, helios_range, FrameKindWasm, &smap_words).Must()
     bad_maps := [bad_map]
-    bad_prov := SliceNativeMapProvider(maps: bad_maps[..])
+    bad_prov := SliceNativeMapProvider(maps: &bad_maps)
     slots[frame_at - 1] = WasmTestDescriptor(helios_idx)
     c.exit_pc = Trunc[uint](helios_range.start + 12)
     Assert(WasmSnapshotFails(&c, &table, &bad_prov, mut out))
 
     // 4. Valid Wasm code object: corrupted upper descriptor bits, wrong code_index, or bad safepoint PC fail.
-    good_map := StageVariableStackMap(&table, wasm_range, FrameKindWasm, smap_words[..]).Must()
+    good_map := StageVariableStackMap(&table, wasm_range, FrameKindWasm, &smap_words).Must()
     good_maps := [good_map]
-    good_prov := SliceNativeMapProvider(maps: good_maps[..])
+    good_prov := SliceNativeMapProvider(maps: &good_maps)
 
     slots[frame_at - 1] = WasmTestDescriptor(wasm_idx) | (u64(1) << 32)
     c.exit_pc = Trunc[uint](wasm_range.start + 12)
@@ -934,9 +934,9 @@ test "FrameKindWasm: mismatched CodeKind, descriptor, or safepoint fails integri
 
     // 5. Freed Wasm CodeTable entry fails cleanly on both 0-root and mapped-root paths.
     Assert(table.FreeEntry(wasm_idx))
-    freed_map := StageVariableStackMap(&table, wasm_range, FrameKindWasm, smap_words[..]).Must()
+    freed_map := StageVariableStackMap(&table, wasm_range, FrameKindWasm, &smap_words).Must()
     freed_maps := [freed_map]
-    freed_prov := SliceNativeMapProvider(maps: freed_maps[..])
+    freed_prov := SliceNativeMapProvider(maps: &freed_maps)
     c.exit_pc = Trunc[uint](wasm_range.start + 12)
     Assert(WasmSnapshotFails(&c, &table, &empty_prov, mut out))
     Assert(WasmSnapshotFails(&c, &table, &freed_prov, mut out))

@@ -137,7 +137,7 @@ BodyReviewB1AndB4(w: mut Inside, p_ref: mut &O13Probe) {
             trace: none,
         ),
     ]
-    ids := w.RegisterNativeClasses(w.a, batch[..]) else {
+    ids := w.RegisterNativeClasses(w.a, &batch) else {
         p.Check(false)
         return
     }
@@ -547,7 +547,7 @@ test "O13 review [B-10]: cyclic ES modules (A <-> B) live bindings and failed-mo
 
 BodyReviewB6BgAndCollision(w: mut Inside, p_ref: mut &O13Probe) {
     p := *p_ref
-    if Target.os != Os.Windows || Target.arch != Arch.X64 {
+    if !rt.IsJsJitSupported() {
         p.Check(true)
         return
     }
@@ -617,7 +617,7 @@ BodyReviewB6BgAndCollision(w: mut Inside, p_ref: mut &O13Probe) {
 }
 
 test "O13 review [B-6]: L8-16 stale bg_ring refusal and modulo-2048 hot_ticks collision safety" (sys: &System) {
-    if Target.os != Os.Windows || Target.arch != Arch.X64 {
+    if !rt.IsJsJitSupported() {
         return
     }
     Assert(RunO13Embed(sys, halo.StressVerifyHeap, false, false, BodyReviewB6BgAndCollision))
@@ -712,7 +712,7 @@ BodyReviewB11DebuggerRegressions(w: mut Inside, p_ref: mut &O13Probe) {
     }
     var acts2: [2]DebugAction = [DebugAction.StepOver, DebugAction.Continue]
     var h2 := O13StepScriptHandler(
-        actions: acts2[..],
+        actions: &acts2,
         cursor: 0,
         paused_lines: List[u32].New(w.a),
         paused_fns: List[u32].New(w.a),

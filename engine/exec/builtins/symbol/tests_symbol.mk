@@ -36,12 +36,12 @@ SymbolBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     ck.That(object.ThrewOf(env, SymbolConstructor(env, mut pinned, &hasher, s1, desc), realm.IntrinsicId.TypeErrorProto))
     bare := SymbolConstructor(env, mut pinned, &hasher, word.Undefined, word.Undefined)
     // toString, description and valueOf, on the symbol and on its wrapper.
-    ck.That(object.IsStr(env, object.CallNative(env, 2, s1, object.NoValues[..]), "Symbol(tag)"))
-    ck.That(object.IsStr(env, object.CallNative(env, 2, bare, object.NoValues[..]), "Symbol()"))
-    ck.That(object.IsStr(env, object.CallNative(env, 1, s1, object.NoValues[..]), "tag") && object.CallNative(env, 1, bare, object.NoValues[..]) == word.Undefined)
+    ck.That(object.IsStr(env, object.CallNative(env, 2, s1, &object.NoValues), "Symbol(tag)"))
+    ck.That(object.IsStr(env, object.CallNative(env, 2, bare, &object.NoValues), "Symbol()"))
+    ck.That(object.IsStr(env, object.CallNative(env, 1, s1, &object.NoValues), "tag") && object.CallNative(env, 1, bare, &object.NoValues) == word.Undefined)
     w := runtime.ToObject(env, s1)
-    ck.That(object.CallNative(env, 3, w, object.NoValues[..]) == s1 && object.CallNative(env, 3, s1, object.NoValues[..]) == s1)
-    ck.That(object.ThrewOf(env, object.CallNative(env, 3, desc, object.NoValues[..]), realm.IntrinsicId.TypeErrorProto))
+    ck.That(object.CallNative(env, 3, w, &object.NoValues) == s1 && object.CallNative(env, 3, s1, &object.NoValues) == s1)
+    ck.That(object.ThrewOf(env, object.CallNative(env, 3, desc, &object.NoValues), realm.IntrinsicId.TypeErrorProto))
     // Symbol.for: one symbol per key, which keyFor gives back; an unregistered symbol has no key.
     f1 := SymbolFor(env, &registry, &hasher, desc)
     other := object.Str(env, "tag") else {
@@ -50,13 +50,13 @@ SymbolBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     }
     f2 := SymbolFor(env, &registry, &hasher, other)
     ck.That(word.IsSymbol(f1) && f1 == f2 && f1 != s1)
-    ck.That(object.IsStr(env, object.CallNative(env, 0, word.Undefined, [f1][..]), "tag"))
-    ck.That(object.CallNative(env, 0, word.Undefined, [s1][..]) == word.Undefined)
-    ck.That(object.ThrewOf(env, object.CallNative(env, 0, word.Undefined, [desc][..]), realm.IntrinsicId.TypeErrorProto))
+    ck.That(object.IsStr(env, object.CallNative(env, 0, word.Undefined, &[f1]), "tag"))
+    ck.That(object.CallNative(env, 0, word.Undefined, &[s1]) == word.Undefined)
+    ck.That(object.ThrewOf(env, object.CallNative(env, 0, word.Undefined, &[desc]), realm.IntrinsicId.TypeErrorProto))
 }
 
 test "L1-75 Symbol, Symbol.for over the registry, Symbol.keyFor and Symbol.prototype (ECMA-262 20.4; SY2)" (sys: &System) {
-    Assert(try object.WithEnv(sys, Natives[..], SymbolBody))
+    Assert(try object.WithEnv(sys, &Natives, SymbolBody))
 }
 
 EnvWiredSymbolBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
@@ -110,15 +110,15 @@ EnvWiredSymbolBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
         ck.That(false)
         return
     }
-    s1 := object.CallNative(mut sub, 4, word.Undefined, [d][..])
-    s2 := object.CallNative(mut sub, 4, word.Undefined, [d][..])
+    s1 := object.CallNative(mut sub, 4, word.Undefined, &[d])
+    s2 := object.CallNative(mut sub, 4, word.Undefined, &[d])
     ck.That(word.IsSymbol(s1) && word.IsSymbol(s2) && s1 != s2)
-    f1 := object.CallNative(mut sub, 5, word.Undefined, [d][..])
-    f2 := object.CallNative(mut sub, 5, word.Undefined, [d][..])
+    f1 := object.CallNative(mut sub, 5, word.Undefined, &[d])
+    f2 := object.CallNative(mut sub, 5, word.Undefined, &[d])
     ck.That(word.IsSymbol(f1) && f1 == f2 && f1 != s1)
-    ck.That(object.IsStr(mut sub, object.CallNative(mut sub, 0, word.Undefined, [f1][..]), "wired"))
+    ck.That(object.IsStr(mut sub, object.CallNative(mut sub, 0, word.Undefined, &[f1]), "wired"))
 }
 
 test "O07A Symbol() and Symbol.for() natives wired to env.pinned_syms, symbol_reg, hash_gen, and root_scope" (sys: &System) {
-    Assert(try object.WithEnv(sys, Natives[..], EnvWiredSymbolBody))
+    Assert(try object.WithEnv(sys, &Natives, EnvWiredSymbolBody))
 }

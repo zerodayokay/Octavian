@@ -15,7 +15,7 @@ import oct_front.spectrum.sem
 import oct_heap.word
 
 // 1. Loop-carried virtual object phi WITH live `Poll` and `Guard` FrameStates referencing the header phi `v8` and body
-// object `v22` (`alloc-object.js` real-world O2 pattern). Before , `BuildUseIndex` included `FrameState` users in
+// object `v22` (`alloc-object.js` real-world O2 pattern). Before, `BuildUseIndex` included `FrameState` users in
 // `uses.Users(x)` so `FindPhiVirtuals` rejected every loop with a `Poll` or `Guard`.
 const W3dLoopPhiWithFrameStates: str = """
     b0:
@@ -212,36 +212,36 @@ W3dBuildBeforeTermMerge(a: &Arena, live_in_catch: bool): layout.CompileError!hel
     p0 := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
     p1 := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0 + 1, helios_ir.NoInputs)
     k42 := try g.AddImm(b0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 42, helios_ir.NoInputs)
-    w42 := try g.Add(b0, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [k42][..])
+    w42 := try g.Add(b0, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[k42])
     k_sent := try g.AddImm(b0, helios_ir.Op.ConstTagged, helios_ir.Rep.Tagged, word.Exc, helios_ir.NoInputs)
     k_term := try g.AddImm(b0, helios_ir.Op.ConstTagged, helios_ir.Rep.Tagged, word.Term, helios_ir.NoInputs)
-    s_idx := try g.Add(b0, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [p0][..])
+    s_idx := try g.Add(b0, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, &[p0])
 
     obj := try g.AddImm(b0, helios_ir.Op.AllocObject, helios_ir.Rep.Index32, 102, helios_ir.NoInputs)
-    st := try g.AddImm(b0, helios_ir.Op.StoreField, helios_ir.Rep.None, 16, [obj, w42][..])
+    st := try g.AddImm(b0, helios_ir.Op.StoreField, helios_ir.Rep.None, 16, &[obj, w42])
     try g.SetFlags(st, helios_ir.StoreInit)
     try g.SetLocs(st, PeaTField)
-    obj_box := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.BoxIndex, helios_ir.Rep.Tagged, u64(u8(helios_ir.TagKind.Object)), [obj][..])
+    obj_box := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.BoxIndex, helios_ir.Rep.Tagged, u64(u8(helios_ir.TagKind.Object)), &[obj])
 
-    fs0 := try g.InternFrameState(0, 10, helios_ir.NoFrameState, helios_ir.NoReg, [p0, p0, p0, p0, p1][..])
+    fs0 := try g.InternFrameState(0, 10, helios_ir.NoFrameState, helios_ir.NoReg, &[p0, p0, p0, p0, p1])
     // Call 1: StringConcat (does NOT run JS and does NOT escape `obj`!).
-    c1 := try g.AddImm(b0, helios_ir.Op.CallRuntime, helios_ir.Rep.Tagged, rt_concat, [s_idx, s_idx][..])
+    c1 := try g.AddImm(b0, helios_ir.Op.CallRuntime, helios_ir.Rep.Tagged, rt_concat, &[s_idx, s_idx])
     try g.SetFlags(c1, helios_ir.CallMayCollect | helios_ir.CallMayThrow)
     try g.SetLocs(c1, helios_ir.LocSet.Empty())
     try g.SetFrameState(c1, fs0)
-    eq1 := try g.Add(b0, helios_ir.Op.TaggedEq, helios_ir.Rep.Bit, [c1, k_sent][..])
+    eq1 := try g.Add(b0, helios_ir.Op.TaggedEq, helios_ir.Rep.Bit, &[c1, k_sent])
     _ = try g.SetBranch(b0, eq1, b_out, b1)
 
     // Call 2 in b1: CallJs escaping `obj_box`!
-    c2 := try g.Add(b1, helios_ir.Op.CallJs, helios_ir.Rep.Tagged, [p1, p0, obj_box][..])
+    c2 := try g.Add(b1, helios_ir.Op.CallJs, helios_ir.Rep.Tagged, &[p1, p0, obj_box])
     try g.SetFlags(c2, helios_ir.CallMayCollect | helios_ir.CallMayThrow | helios_ir.CallMayRunScript)
     try g.SetLocs(c2, helios_ir.LocSet.Unknown())
     try g.SetFrameState(c2, fs0)
-    eq2 := try g.Add(b1, helios_ir.Op.TaggedEq, helios_ir.Rep.Bit, [c2, k_sent][..])
+    eq2 := try g.Add(b1, helios_ir.Op.TaggedEq, helios_ir.Rep.Bit, &[c2, k_sent])
     _ = try g.SetBranch(b1, eq2, b_out, b_ok)
 
     // b_ok: normal return `obj.x`.
-    ld_ok := try g.AddImm(b_ok, helios_ir.Op.LoadField, helios_ir.Rep.Tagged, 16, [obj][..])
+    ld_ok := try g.AddImm(b_ok, helios_ir.Op.LoadField, helios_ir.Rep.Tagged, 16, &[obj])
     try g.SetLocs(ld_ok, PeaTField)
     _ = try g.SetReturn(b_ok, ld_ok)
 
@@ -249,12 +249,12 @@ W3dBuildBeforeTermMerge(a: &Arena, live_in_catch: bool): layout.CompileError!hel
     ph_sent := try g.AddPhi(b_out, helios_ir.Rep.Tagged)
     try g.SetInput(ph_sent, 0, c1)
     try g.SetInput(ph_sent, 1, c2)
-    is_term := try g.Add(b_out, helios_ir.Op.TaggedEq, helios_ir.Rep.Bit, [ph_sent, k_term][..])
+    is_term := try g.Add(b_out, helios_ir.Op.TaggedEq, helios_ir.Rep.Bit, &[ph_sent, k_term])
     _ = try g.SetBranch(b_out, is_term, b_term, b_exc)
 
     _ = try g.SetReturnSentinel(b_term, helios_ir.SentinelTerm)
     if live_in_catch {
-        ld_catch := try g.AddImm(b_exc, helios_ir.Op.LoadField, helios_ir.Rep.Tagged, 16, [obj][..])
+        ld_catch := try g.AddImm(b_exc, helios_ir.Op.LoadField, helios_ir.Rep.Tagged, 16, &[obj])
         try g.SetLocs(ld_catch, PeaTField)
         _ = try g.SetReturn(b_exc, ld_catch)
     } else {
@@ -298,28 +298,28 @@ W3dBuildUnpeeledTryCatch(a: &Arena): layout.CompileError!helios_ir.Graph from a 
     b_catch := try g.AddBlock()
     p0 := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
     k42 := try g.AddImm(b0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 42, helios_ir.NoInputs)
-    w42 := try g.Add(b0, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [k42][..])
+    w42 := try g.Add(b0, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[k42])
     k_sent := try g.AddImm(b0, helios_ir.Op.ConstTagged, helios_ir.Rep.Tagged, word.Exc, helios_ir.NoInputs)
     k_term := try g.AddImm(b0, helios_ir.Op.ConstTagged, helios_ir.Rep.Tagged, word.Term, helios_ir.NoInputs)
-    s_idx := try g.Add(b0, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [p0][..])
+    s_idx := try g.Add(b0, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, &[p0])
     obj := try g.AddImm(b0, helios_ir.Op.AllocObject, helios_ir.Rep.Index32, 102, helios_ir.NoInputs)
-    st := try g.AddImm(b0, helios_ir.Op.StoreField, helios_ir.Rep.None, 16, [obj, w42][..])
+    st := try g.AddImm(b0, helios_ir.Op.StoreField, helios_ir.Rep.None, 16, &[obj, w42])
     try g.SetFlags(st, helios_ir.StoreInit)
     try g.SetLocs(st, PeaTField)
-    fs0 := try g.InternFrameState(0, 10, helios_ir.NoFrameState, helios_ir.NoReg, [p0, p0, p0, p0][..])
-    c1 := try g.AddImm(b0, helios_ir.Op.CallRuntime, helios_ir.Rep.Tagged, rt_concat, [s_idx, s_idx][..])
+    fs0 := try g.InternFrameState(0, 10, helios_ir.NoFrameState, helios_ir.NoReg, &[p0, p0, p0, p0])
+    c1 := try g.AddImm(b0, helios_ir.Op.CallRuntime, helios_ir.Rep.Tagged, rt_concat, &[s_idx, s_idx])
     try g.SetFlags(c1, helios_ir.CallMayCollect | helios_ir.CallMayThrow)
     try g.SetLocs(c1, helios_ir.LocSet.Empty())
     try g.SetFrameState(c1, fs0)
-    eq1 := try g.Add(b0, helios_ir.Op.TaggedEq, helios_ir.Rep.Bit, [c1, k_sent][..])
+    eq1 := try g.Add(b0, helios_ir.Op.TaggedEq, helios_ir.Rep.Bit, &[c1, k_sent])
     _ = try g.SetBranch(b0, eq1, b_out, b_ok)
-    ld_ok := try g.AddImm(b_ok, helios_ir.Op.LoadField, helios_ir.Rep.Tagged, 16, [obj][..])
+    ld_ok := try g.AddImm(b_ok, helios_ir.Op.LoadField, helios_ir.Rep.Tagged, 16, &[obj])
     try g.SetLocs(ld_ok, PeaTField)
     _ = try g.SetReturn(b_ok, ld_ok)
-    is_term := try g.Add(b_out, helios_ir.Op.TaggedEq, helios_ir.Rep.Bit, [c1, k_term][..])
+    is_term := try g.Add(b_out, helios_ir.Op.TaggedEq, helios_ir.Rep.Bit, &[c1, k_term])
     _ = try g.SetBranch(b_out, is_term, b_term, b_catch)
     _ = try g.SetReturnSentinel(b_term, helios_ir.SentinelTerm)
-    ld_c := try g.AddImm(b_catch, helios_ir.Op.LoadField, helios_ir.Rep.Tagged, 16, [obj][..])
+    ld_c := try g.AddImm(b_catch, helios_ir.Op.LoadField, helios_ir.Rep.Tagged, 16, &[obj])
     try g.SetLocs(ld_c, PeaTField)
     _ = try g.SetReturn(b_catch, ld_c)
     return g
@@ -364,7 +364,7 @@ test "W3D LinConstFold: folds constant Select, BitNot Select, identical-arm Sele
     var arena := try Arena.New(sys.heap)
     defer arena.Free()
     a := &arena
-    g := try LinTCheck(a, W3dConstSelectAndUnbox, [LinTPass.Fold][..], LinTNoCells)
+    g := try LinTCheck(a, W3dConstSelectAndUnbox, &[LinTPass.Fold], LinTNoCells)
     Assert(LinTCount(&g, helios_ir.Op.Select) == 0)
     Assert(LinTCount(&g, helios_ir.Op.UnboxIndex) == 0)
     // Verify `StringLength` now directly consumes `ConstIndex32` (v10).
@@ -398,7 +398,7 @@ test "W3D LinRedundancy: propagates TagKind.String through loop/nested Phis and 
     p0 := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
     k_empty := try g.AddImm(b0, helios_ir.Op.ConstIndex32, helios_ir.Rep.Index32, 11, helios_ir.NoInputs)
     k_ab := try g.AddImm(b0, helios_ir.Op.ConstIndex32, helios_ir.Rep.Index32, 12, helios_ir.NoInputs)
-    box_empty := try g.AddImm(b0, helios_ir.Op.BoxIndex, helios_ir.Rep.Tagged, u64(u8(helios_ir.TagKind.String)), [k_empty][..])
+    box_empty := try g.AddImm(b0, helios_ir.Op.BoxIndex, helios_ir.Rep.Tagged, u64(u8(helios_ir.TagKind.String)), &[k_empty])
     k0 := try g.AddImm(b0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 0, helios_ir.NoInputs)
     k1 := try g.AddImm(b0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 1, helios_ir.NoInputs)
     k5 := try g.AddImm(b0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 5, helios_ir.NoInputs)
@@ -412,44 +412,44 @@ test "W3D LinRedundancy: propagates TagKind.String through loop/nested Phis and 
     try g.SetInput(ph_i, 0, k0)
     try g.SetInput(ph_t, 0, box_empty)
     try g.SetInput(ph_unproved, 0, box_empty)
-    lt := try g.Add(b1, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, [ph_i, k5][..])
+    lt := try g.Add(b1, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, &[ph_i, k5])
     _ = try g.SetBranch(b1, lt, b2, b_exit)
 
     // b2 <- b1: CheckTag(ph_t, String) + Guard(TagTest(ph_t, String)) (BOTH must go!),
     // CheckTag(ph_unproved, String) (must STAY!), then CallRuntime("StringConcat", UnboxIndex(ph_t), k_ab),
     // then `StringLength(UnboxIndex(cat))` TWICE + self-concat `StringLength(UnboxIndex(CallRuntime("StringConcat", k_ab, k_ab)))`.
-    fs0 := try g.InternFrameState(0, 20, helios_ir.NoFrameState, helios_ir.NoReg, [p0, p0, p0, p0, ph_t][..])
-    chk_t := try g.AddImm(b2, helios_ir.Op.CheckTag, helios_ir.Rep.None, u64(u8(helios_ir.TagKind.String)), [ph_t][..])
+    fs0 := try g.InternFrameState(0, 20, helios_ir.NoFrameState, helios_ir.NoReg, &[p0, p0, p0, p0, ph_t])
+    chk_t := try g.AddImm(b2, helios_ir.Op.CheckTag, helios_ir.Rep.None, u64(u8(helios_ir.TagKind.String)), &[ph_t])
     try g.SetCheckKind(chk_t, helios_ir.CheckKind.String)
     try g.SetFrameState(chk_t, fs0)
-    tt_t := try g.AddImm(b2, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.String)), [ph_t][..])
-    grd_t := try g.Add(b2, helios_ir.Op.Guard, helios_ir.Rep.None, [tt_t][..])
+    tt_t := try g.AddImm(b2, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.String)), &[ph_t])
+    grd_t := try g.Add(b2, helios_ir.Op.Guard, helios_ir.Rep.None, &[tt_t])
     try g.SetCheckKind(grd_t, helios_ir.CheckKind.String)
     try g.SetFrameState(grd_t, fs0)
-    chk_u := try g.AddImm(b2, helios_ir.Op.CheckTag, helios_ir.Rep.None, u64(u8(helios_ir.TagKind.String)), [ph_unproved][..])
+    chk_u := try g.AddImm(b2, helios_ir.Op.CheckTag, helios_ir.Rep.None, u64(u8(helios_ir.TagKind.String)), &[ph_unproved])
     try g.SetCheckKind(chk_u, helios_ir.CheckKind.String)
     try g.SetFrameState(chk_u, fs0)
 
-    a_idx := try g.Add(b2, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [ph_t][..])
-    cat := try g.AddImm(b2, helios_ir.Op.CallRuntime, helios_ir.Rep.Tagged, rt_concat, [a_idx, k_ab][..])
+    a_idx := try g.Add(b2, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, &[ph_t])
+    cat := try g.AddImm(b2, helios_ir.Op.CallRuntime, helios_ir.Rep.Tagged, rt_concat, &[a_idx, k_ab])
     try g.SetFlags(cat, helios_ir.CallMayCollect | helios_ir.CallMayThrow)
     try g.SetFrameState(cat, fs0)
-    cat_idx1 := try g.Add(b2, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [cat][..])
-    len1 := try g.Add(b2, helios_ir.Op.StringLength, helios_ir.Rep.Int32, [cat_idx1][..])
+    cat_idx1 := try g.Add(b2, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, &[cat])
+    len1 := try g.Add(b2, helios_ir.Op.StringLength, helios_ir.Rep.Int32, &[cat_idx1])
     try g.SetLocs(len1, helios_ir.LocSet.Empty())
     // Second StringLength on same `cat` (via a fresh UnboxIndex) must reuse folded `Int32Add`!
-    cat_idx2 := try g.Add(b2, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [cat][..])
-    len2 := try g.Add(b2, helios_ir.Op.StringLength, helios_ir.Rep.Int32, [cat_idx2][..])
+    cat_idx2 := try g.Add(b2, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, &[cat])
+    len2 := try g.Add(b2, helios_ir.Op.StringLength, helios_ir.Rep.Int32, &[cat_idx2])
     try g.SetLocs(len2, helios_ir.LocSet.Empty())
     // Self-concat `StringConcat(k_ab, k_ab)` reuses `StringLength(k_ab)` -> 0 extra StringLength loads!
-    self_cat := try g.AddImm(b2, helios_ir.Op.CallRuntime, helios_ir.Rep.Tagged, rt_concat, [k_ab, k_ab][..])
+    self_cat := try g.AddImm(b2, helios_ir.Op.CallRuntime, helios_ir.Rep.Tagged, rt_concat, &[k_ab, k_ab])
     try g.SetFlags(self_cat, helios_ir.CallMayCollect | helios_ir.CallMayThrow)
     try g.SetFrameState(self_cat, fs0)
-    self_idx := try g.Add(b2, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [self_cat][..])
-    len3 := try g.Add(b2, helios_ir.Op.StringLength, helios_ir.Rep.Int32, [self_idx][..])
+    self_idx := try g.Add(b2, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, &[self_cat])
+    len3 := try g.Add(b2, helios_ir.Op.StringLength, helios_ir.Rep.Int32, &[self_idx])
     try g.SetLocs(len3, helios_ir.LocSet.Empty())
-    len_sum := try g.Add(b2, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, [len2, len3][..])
-    gt := try g.Add(b2, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, [k1000, len1][..])
+    len_sum := try g.Add(b2, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, &[len2, len3])
+    gt := try g.Add(b2, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, &[k1000, len1])
     _ = try g.SetBranch(b2, gt, b3, b4)
 
     // b3 <- b2: reset branch
@@ -459,14 +459,14 @@ test "W3D LinRedundancy: propagates TagKind.String through loop/nested Phis and 
     ph_next := try g.AddPhi(b4, helios_ir.Rep.Tagged)
     try g.SetInput(ph_next, 0, cat)
     try g.SetInput(ph_next, 1, box_empty)
-    next_i := try g.Add(b4, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, [ph_i, k1][..])
+    next_i := try g.Add(b4, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, &[ph_i, k1])
     _ = try g.SetJump(b4, b1)
     try g.SetInput(ph_i, 1, next_i)
     try g.SetInput(ph_t, 1, ph_next)
     try g.SetInput(ph_unproved, 1, p0)
 
     // b_exit <- b1
-    box_sum := try g.Add(b_exit, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [ph_i][..])
+    box_sum := try g.Add(b_exit, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[ph_i])
     _ = try g.SetReturn(b_exit, box_sum)
     _ = len_sum
 
@@ -508,7 +508,7 @@ test "W3D LowEmitCall: StringConcat omits unreachable LowFallbackWord branch" (s
     xs := s.GuardString(cs, x)
     ys := s.GuardString(cs, y)
     args := [xs, ys]
-    s.Return(cs, s.CallRuntime(cs, "StringConcat", args[..]))
+    s.Return(cs, s.CallRuntime(cs, "StringConcat", &args))
     s.Otherwise("GenericAdd")
 
     var g := helios_ir.Graph.New(a)

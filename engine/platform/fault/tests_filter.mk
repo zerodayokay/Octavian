@@ -194,7 +194,7 @@ RunChildIfRequested(sys: &System): bool {
 }
 
 RunChild(sys: &System, mode: str): ?proc.Output from sys {
-    out := proc.Run(sys.arena, sys.io, [sys.args[0], sys.args[1], mode][..], b"", 1 << 20) else {
+    out := proc.Run(sys.arena, sys.io, &[sys.args[0], sys.args[1], mode], b"", 1 << 20) else {
         return none
     }
     return some(out)
@@ -477,7 +477,7 @@ test "fault diagnostic: CodeMapLookup attributes JIT code ranges in FormatDiag a
     c := g.NewChunk().Must().chunk
     base := c.Base()
     ranges := [vm.CodeRange(start: base, end: base +% 0x100, code_index: 42, cluster_id: 3)]
-    snap := vm.CodeMapSnapshot.Of(ranges[..]).Must()
+    snap := vm.CodeMapSnapshot.Of(&ranges).Must()
     _ = g.Publish(&snap).Must()
     g.Unlock()
 

@@ -252,7 +252,7 @@ ReprFloatPass.AsFloat(&self, g: mut helios_ir.Graph, x: helios_ir.NodeId, at: he
     if int(x) < self.f64of.Len() && self.f64of[int(x)] != helios_ir.NoNode {
         return self.f64of[int(x)]
     }
-    return try g.InsertBefore(at, helios_ir.Op.Int32ToFloat64, helios_ir.Rep.Float64, [x][..])
+    return try g.InsertBefore(at, helios_ir.Op.Int32ToFloat64, helios_ir.Rep.Float64, &[x])
 }
 
 // Fills marked node `r`'s double `d` with its operands as doubles, re-targets every user of `r` to `d` (see the file
@@ -305,7 +305,7 @@ ReprFloatPass.Retarget(&self, g: mut helios_ir.Graph, r: helios_ir.NodeId, d: he
     if cmp := ReprFloatCompare(op) {
         x := try self.AsFloat(g, g.Input(u, 0), u)
         y := try self.AsFloat(g, g.Input(u, 1), u)
-        c := try g.InsertBefore(u, cmp, helios_ir.Rep.Bit, [x, y][..])
+        c := try g.InsertBefore(u, cmp, helios_ir.Rep.Bit, &[x, y])
         try g.ReplaceUses(u, c)
         try g.Remove(u)
         return t
@@ -320,7 +320,7 @@ ReprFloatPass.Retarget(&self, g: mut helios_ir.Graph, r: helios_ir.NodeId, d: he
             fail helios_ir.UnsupportedError()
         }
         if trunc == helios_ir.NoNode {
-            trunc = try g.InsertBefore(r, helios_ir.Op.TruncateFloat64ToInt32, helios_ir.Rep.Int32, [d][..])
+            trunc = try g.InsertBefore(r, helios_ir.Op.TruncateFloat64ToInt32, helios_ir.Rep.Int32, &[d])
         }
         try g.SetInput(u, k, trunc)
     }

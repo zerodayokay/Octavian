@@ -3,6 +3,7 @@
 // How: Returns `PassThrough` when another agent owns the breakpoint, `DeferCFrame` when `c_frame_depth > 0`, or `Pause` with the side-table opcode for single-stepping.
 
 import oct_front.lumen
+import oct_front.spectrum.ops
 import oct_heap.cx
 import runtime
 
@@ -51,7 +52,12 @@ export ResolveDebugBreak(
         )
     }
     cx_ref.lumen_pc = pc
-    has_bp := agent.HasBreakpoint(fn_index, pc)
+    raw_bp := agent.HasBreakpoint(fn_index, pc)
+    // OCT: intentional:
+    // `Debugger.setBreakpointsActive(false)` gates only breakpoints the client set, while a source `debugger;`
+    // statement still pauses. This deviates from V8, whose deactivation also skips `debugger;`. The statement's site is
+    // patched like a breakpoint, so its original opcode is what tells it apart here.
+    has_bp := raw_bp && (agent.BreakpointsActive() || entry.orig_opcode == ops.OpCode(ops.Op.Debugger))
     has_step := agent.HasStepAt(fn_index, pc)
     is_q := runtime.IsQuickenedOpcode(entry.orig_opcode)
     if !has_bp && !has_step {

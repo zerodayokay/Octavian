@@ -213,7 +213,7 @@ ComputeDfsBrands(a: &Arena, parents: []int, out_min: mut []u32, out_max: mut []u
 
 /// Recomputes contiguous DFS `BrandRange` values for every registered class (`06 B10`) and updates
 /// previously installed `BrandSlot` accessor captures so parent accessors recognize newly added subclasses.
-NativeClassRegistry.RecomputeBrands(mut self, env: &runtime.Env) {
+NativeClassRegistry.RecomputeBrands(mut self, env: mut runtime.Env) {
     n := self.classes.Len()
     if n == 0 {
         return
@@ -236,16 +236,21 @@ NativeClassRegistry.RecomputeBrands(mut self, env: &runtime.Env) {
         self.classes.ItemsMut()[i].class_id = mins[i]
     }
     fn_size := closure.FunctionCellSize(4, 2)
+    var updated := false
     for sp in self.slot_fn_pins.Items() {
         if sp.entry_idx >= 0 && sp.entry_idx < n {
             b := self.classes.Items()[sp.entry_idx].brand
-            fv := runtime.GetPinnedJobRoot(env, sp.pin)
+            fv := runtime.GetPinnedJobRoot(&*env, sp.pin)
             if word.IsObject(fv) {
                 fidx := word.RefIndex(fv)
                 _ = env.s.bt.CellStoreValue(env.s.c, fidx, fn_size, closure.CaptureOffset(0), word.BoxInt32(Cast[i32](b.min)))
                 _ = env.s.bt.CellStoreValue(env.s.c, fidx, fn_size, closure.CaptureOffset(1), word.BoxInt32(Cast[i32](b.max)))
+                updated = true
             }
         }
+    }
+    if updated {
+        _ = env.realm.InvalidateProtoChain(1)
     }
 }
 
@@ -293,7 +298,7 @@ export NativeReadSlotCell(env: &runtime.Env, obj_idx: u32, slot_index: u32): wor
 
 /// Writes `Member` slot `slot_index` on `InstanceNativeClass` cell `obj_idx` through Halo's write barrier (`06 N1`/`B11`).
 export NativeWriteSlotCell(env: mut runtime.Env, obj_idx: u32, slot_index: u32, val: word.Value): bool {
-    t := runtime.ReserveTopWith(env, [val][..]) else { return false }
+    t := runtime.ReserveTopWith(env, &[val]) else { return false }
     defer runtime.Release(env, t)
     sid := env.s.bt.CellLoadShapeId(env.s.c, obj_idx, cage.ObjectHeaderBytes)
     rec := env.ss.GetShape(sid)
@@ -307,7 +312,7 @@ export NativeWriteSlotCell(env: mut runtime.Env, obj_idx: u32, slot_index: u32, 
 
 // Writes `val` into a `WeakMember` inline slot: wraps JS objects in a Halo `InstanceWeakRef` cell.
 NativeWriteWeakSlotObj(env: mut runtime.Env, obj: word.Value, slot_index: u32, val: word.Value): bool {
-    t := runtime.ReserveTopWith(env, [obj, val, val][..]) else { return false }
+    t := runtime.ReserveTopWith(env, &[obj, val, val]) else { return false }
     defer runtime.Release(env, t)
     if word.IsObject(t.Load(&*env.vs, 1)) {
         if !AllocTrackingWeakRef(env, &t, 1, 2) {
@@ -333,6 +338,7 @@ LoadBrandCaptureI32(env: &runtime.Env, fn_idx: u32, fn_size: u64, slot: u32): i3
 // HostNatives[37]: brand-checked `BrandSlot` inline getter.
 // Capture slots: [0] = brand_min, [1] = brand_max, [2] = member_offset, [3] = is_weak.
 HostBrandSlotGet(env: mut runtime.Env, fp: u64): word.Value {
+    env.jobs.brand_slot_slow_calls = env.jobs.brand_slot_slow_calls +% 1
     callee := runtime.CalleeArg(&*env, fp)
     if !word.IsObject(callee) {
         return runtime.InternalIn(env)
@@ -375,6 +381,7 @@ HostBrandSlotGet(env: mut runtime.Env, fp: u64): word.Value {
 // HostNatives[38]: brand-checked `BrandSlot` inline setter.
 // Capture slots: [0] = brand_min, [1] = brand_max, [2] = member_offset, [3] = is_weak.
 HostBrandSlotSet(env: mut runtime.Env, fp: u64): word.Value {
+    env.jobs.brand_slot_slow_calls = env.jobs.brand_slot_slow_calls +% 1
     callee := runtime.CalleeArg(&*env, fp)
     if !word.IsObject(callee) {
         return runtime.InternalIn(env)
@@ -394,7 +401,7 @@ HostBrandSlotSet(env: mut runtime.Env, fp: u64): word.Value {
         return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Illegal invocation: receiver is not a native class instance")
     }
     val := runtime.Arg(&*env, fp, 0)
-    t := runtime.ReserveTopWith(env, [recv, val, val][..]) else {
+    t := runtime.ReserveTopWith(env, &[recv, val, val]) else {
         return runtime.InternalIn(env)
     }
     defer runtime.Release(env, t)
@@ -448,7 +455,7 @@ NewProtoWithParent(env: mut runtime.Env, t: &runtime.Temps, parent_slot: u64): v
         shape.MakeRootShapeKey(cell.InstanceOrdinary, pkey, 4, 0, env.realm.Subspace(), owner),
     )
     rec := env.ss.GetShape(sid)
-    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..])
+    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots)
     return word.EncodeObject(o.idx) else { fail vm.RangeError }
 }
 
@@ -576,6 +583,28 @@ Inside.FindClassEntry(&self, class_id: u32): ?RegisteredNativeClass {
         }
     }
     return none
+}
+
+/// Returns the cumulative number of slow-path `HostBrandSlotGet`/`HostBrandSlotSet` calls in this agent.
+export Inside.BrandSlotSlowCalls(&self): u64 {
+    return self.env.jobs.brand_slot_slow_calls
+}
+
+/// Returns the cumulative number of direct zero-`VmStack` `fast_ok` host calls dispatched by Helios in this agent.
+export Inside.HostFastCalls(&self): u64 {
+    return self.env.jobs.host_fast_calls
+}
+
+/// Returns the cumulative number of builtin calls (`Array.prototype.push`, `String`) Helios O2's direct builtin leaf
+/// ran on its fast path in this agent.
+export Inside.BuiltinDirectCalls(&self): u64 {
+    return self.env.jobs.builtin_direct_calls
+}
+
+/// Returns the cumulative number of `String(int32)` calls Helios O2's dedicated `String(int32)` leaf formatted in this
+/// agent.
+export Inside.Int32StringCalls(&self): u64 {
+    return self.env.jobs.int32_string_calls
 }
 
 /// Returns the native `class_id` of `val`, or `none` if `val` is not an `InstanceNativeClass`.

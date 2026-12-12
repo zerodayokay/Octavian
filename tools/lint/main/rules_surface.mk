@@ -251,7 +251,7 @@ CheckExportSigJson(
     json_text: str,
     acc: mut ExportsAcc,
 ): OutOfMemory!void {
-    doc := json.Parse(a, try DupStr(a, json_text)) else { return }
+    doc := json.ParseDom(a, try DupStr(a, json_text)) else { return }
     ans_val := doc.Get("answer") else { return }
     var sig_line := ""
     var has_doc := false
@@ -405,7 +405,7 @@ CheckExportsQueryWorkspace(
         }
         mroot := try JoinPath(a, root, q.member_dir)
         args := [mk_exe, "query", "sig", subj, "--root", mroot, "--json"]
-        res := proc.Run(a, io, args[..], b"", 1_048_576) else { continue }
+        res := proc.Run(a, io, &args, b"", 1_048_576) else { continue }
         if res.code != 0 {
             continue
         }

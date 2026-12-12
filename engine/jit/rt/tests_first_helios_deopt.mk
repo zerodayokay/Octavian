@@ -93,12 +93,12 @@ test "L3 FirstHeliosDeopt exit frame reconstruction admits valid args-only exit 
     var save: [helios.ExitSaveAreaBytes / 8]u64 = [0; helios.ExitSaveAreaBytes / 8]
     save[helios.ExitSaveGprWord(u8(helios_ir.Gpr.Rdx)).Must()] = arg0_deopt
     empty_spill: [0]u64 = []
-    saved := ExitSavedWords(closure: closure, spill: empty_spill[..], save: save[..])
+    saved := ExitSavedWords(closure: closure, spill: &empty_spill, save: &save)
 
     // Negative cases: Full form, out-of-range descriptor, forged closure, forged new_target, bad caller_vm_sp, bad vm_sp.
     Assert(exits.ReconstructExitFrame(0, &saved, ExitFrameForm.Full, mut ctx, mut vs).IsNone())
     Assert(exits.ReconstructExitFrame(1, &saved, ExitFrameForm.ArgsOnly, mut ctx, mut vs).IsNone())
-    bad_closure := ExitSavedWords(closure: other_closure, spill: empty_spill[..], save: save[..])
+    bad_closure := ExitSavedWords(closure: other_closure, spill: &empty_spill, save: &save)
     Assert(exits.ReconstructExitFrame(0, &bad_closure, ExitFrameForm.ArgsOnly, mut ctx, mut vs).IsNone())
     vs.WriteFrameCell(fp, stack.CellNewTarget, word.False)
     Assert(exits.ReconstructExitFrame(0, &saved, ExitFrameForm.ArgsOnly, mut ctx, mut vs).IsNone())
@@ -315,7 +315,7 @@ test "L3 FirstHeliosDeopt installed exit link rejects DepUnvalidated, wrong exit
     var env_scratch := try a.Sub()
     defer env_scratch.Free()
     fns: [0]runtime.NativeFn = []
-    natives := try runtime.RegisterNatives(mut table, fns[..])
+    natives := try runtime.RegisterNatives(mut table, &fns)
     var out := List[u8].New(a)
     var jobs := runtime.JobQueue.New(a)
     var rem := halo.TrustedRemembered.New(a)
@@ -628,7 +628,7 @@ test "V2 CT4.3 AdmitExitWithRemat + ReconstructExitFrameWithRemat + MaterializeE
     var env_scratch := try a.Sub()
     defer env_scratch.Free()
     fns: [0]runtime.NativeFn = []
-    natives := try runtime.RegisterNatives(mut table, fns[..])
+    natives := try runtime.RegisterNatives(mut table, &fns)
     var out := List[u8].New(a)
     var jobs := runtime.JobQueue.New(a)
     var rem := halo.TrustedRemembered.New(a)
@@ -662,10 +662,10 @@ test "V2 CT4.3 AdmitExitWithRemat + ReconstructExitFrameWithRemat + MaterializeE
     s0a_rec := env.ss.GetShape(s0_a)
     live_init: [1]word.Value = [word.BoxInt32(999)]
     var obj_h := runtime.HeapOf(mut *env.s)
-    live_cell := try closure.NewObjectCell(mut obj_h, s0_a, &s0a_rec, elements.KindPackedInt32, live_init[..])
+    live_cell := try closure.NewObjectCell(mut obj_h, s0_a, &s0a_rec, elements.KindPackedInt32, &live_init)
     live_w := word.EncodeObject(live_cell.idx).Must()
     root_rec := env.ss.GetShape(root_sid)
-    cl_cell := try closure.NewObjectCell(mut obj_h, root_sid, &root_rec, elements.KindPackedInt32, closure.NoSlots[..])
+    cl_cell := try closure.NewObjectCell(mut obj_h, root_sid, &root_rec, elements.KindPackedInt32, &closure.NoSlots)
     cl_w := word.EncodeObject(cl_cell.idx).Must()
 
     nregs := u32(fn_entry.Arity()) +% u32(fn_entry.Regs())
@@ -676,7 +676,7 @@ test "V2 CT4.3 AdmitExitWithRemat + ReconstructExitFrameWithRemat + MaterializeE
     ]
     slots := try ExitTestAlloc(a, 0)
     valid_bytes := RematTestBuildStream(a, resume_pc, nregs, s0, 2, s1, 2, false)
-    exits := try StageExitRecords(a, a, &*env.code, [index][..], valid_bytes, constants[..], &slots)
+    exits := try StageExitRecords(a, a, &*env.code, &[index], valid_bytes, &constants, &slots)
 
     // Prepare ArgsOnly caller frame on VmStack.
     fp := FirstHeliosMarkerBytes
@@ -697,21 +697,21 @@ test "V2 CT4.3 AdmitExitWithRemat + ReconstructExitFrameWithRemat + MaterializeE
     var save: [helios.ExitSaveAreaBytes / 8]u64 = [0; helios.ExitSaveAreaBytes / 8]
     save[helios.ExitSaveGprWord(u8(helios_ir.Gpr.Rdx)).Must()] = live_w
     empty_spill: [0]u64 = []
-    saved := ExitSavedWords(closure: cl_w, spill: empty_spill[..], save: save[..])
+    saved := ExitSavedWords(closure: cl_w, spill: &empty_spill, save: &save)
 
     // Negative 1: Plain `AdmitExit` (without ShapeSpace) must reject Remat/Arguments descriptors.
     Assert(exits.AdmitExit(0, &saved, ExitFrameForm.ArgsOnly, &*env.s.agent_cx, &*env.vs).IsNone())
     // Negative 2: Bad shape id rejected by `AdmitExitWithRemat`.
     bad_shape_bytes := RematTestBuildStream(a, resume_pc, nregs, 999999, 2, s1, 2, false)
-    bad_shape_exits := try StageExitRecords(a, a, &*env.code, [index][..], bad_shape_bytes, constants[..], &slots)
+    bad_shape_exits := try StageExitRecords(a, a, &*env.code, &[index], bad_shape_bytes, &constants, &slots)
     Assert(bad_shape_exits.AdmitExitWithRemat(0, &saved, ExitFrameForm.ArgsOnly, &*env.s.agent_cx, &*env.vs, env.ss).IsNone())
     // Negative 3: `nfields != shape.prop_count` rejected by `AdmitExitWithRemat`.
     bad_nf_bytes := RematTestBuildStream(a, resume_pc, nregs, s0, 1, s1, 2, false)
-    bad_nf_exits := try StageExitRecords(a, a, &*env.code, [index][..], bad_nf_bytes, constants[..], &slots)
+    bad_nf_exits := try StageExitRecords(a, a, &*env.code, &[index], bad_nf_bytes, &constants, &slots)
     Assert(bad_nf_exits.AdmitExitWithRemat(0, &saved, ExitFrameForm.ArgsOnly, &*env.s.agent_cx, &*env.vs, env.ss).IsNone())
     // Negative 4: `Remat` in `FsCallee` rejected by `AdmitExitWithRemat`.
     bad_callee_bytes := RematTestBuildStream(a, resume_pc, nregs, s0, 2, s1, 2, true)
-    match StageExitRecords(a, a, &*env.code, [index][..], bad_callee_bytes, constants[..], &slots) {
+    match StageExitRecords(a, a, &*env.code, &[index], bad_callee_bytes, &constants, &slots) {
         ok(bad_callee_exits) {
             Assert(bad_callee_exits.AdmitExitWithRemat(0, &saved, ExitFrameForm.ArgsOnly, &*env.s.agent_cx, &*env.vs, env.ss).IsNone())
         }
@@ -779,7 +779,7 @@ test "V2 B3 EmitGlintCallDirect uses LOCK CMPXCHG for atomic 0->target call samp
         features: cpu.Read(),
         scratch_slots: 2,
     )
-    compiled := try glint.CompileGlintFull(a, &rec, &input, glint.GlintCompileOptions(spectre_index_mask: false))
+    compiled := try glint.CompileGlintFull(a, &rec, &input, glint.GlintCompileOptions.Default())
     // Verify emitted Glint call-site sampling contains two LOCK CMPXCHG QWORD ([rcx + disp], r8) instructions:
     // encoding: 0xF0 (LOCK), 0x4C (REX.WR), 0x0F, 0xB1 (CMPXCHG r/m64, r64).
     bytes := compiled.bytes
@@ -867,7 +867,7 @@ test "V2 B2 CollectAddInlineProtoCells rejects cross-realm prototype and non-pla
     var env_scratch := try a.Sub()
     defer env_scratch.Free()
     fns: [0]runtime.NativeFn = []
-    natives := try runtime.RegisterNatives(mut table, fns[..])
+    natives := try runtime.RegisterNatives(mut table, &fns)
     var out := List[u8].New(a)
     var jobs := runtime.JobQueue.New(a)
     var rem := halo.TrustedRemembered.New(a)
@@ -885,7 +885,7 @@ test "V2 B2 CollectAddInlineProtoCells rejects cross-realm prototype and non-pla
     foreign_proto_sid := try env.ss.GetOrCreateRootShape(none, foreign_k)
     foreign_proto_rec := env.ss.GetShape(foreign_proto_sid)
     var oh := runtime.HeapOf(mut *env.s)
-    foreign_proto := try closure.NewObjectCell(mut oh, foreign_proto_sid, &foreign_proto_rec, elements.KindPackedInt32, closure.NoSlots[..])
+    foreign_proto := try closure.NewObjectCell(mut oh, foreign_proto_sid, &foreign_proto_rec, elements.KindPackedInt32, &closure.NoSlots)
     foreign_proto_w := word.EncodeObject(foreign_proto.idx).Must()
     // Receiver shape inheriting from `foreign_proto` (same realm subspace as `env.realm`, prototype is cross-realm!).
     recv_k := shape.MakeRootShapeKey(shape.InstanceOrdinary, foreign_proto_w, 4, 0, env.realm.Subspace(), 0)
@@ -897,8 +897,8 @@ test "V2 B2 CollectAddInlineProtoCells rejects cross-realm prototype and non-pla
     k_p := try cb.consts.AddAtom(key_atom, "p")
     sl_p := try cb.AllocSlot(sem.SlotKind.Prop)
     set_pc: u32 = 0
-    _ = try cb.Emit(ops.Op.SetNamed, [lumen.OpReg(1), lumen.OpConst(k_p), lumen.OpReg(2), lumen.OpSlot(sl_p)][..])
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(2)][..])
+    _ = try cb.Emit(ops.Op.SetNamed, &[lumen.OpReg(1), lumen.OpConst(k_p), lumen.OpReg(2), lumen.OpSlot(sl_p)])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(2)])
     rec := try cb.Build()
     fn_idx: u32 = 10
     target_sid := try env.ss.AddDataProperty(recv_sid, key_atom, shape.AttrDefaultData)

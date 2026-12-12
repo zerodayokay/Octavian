@@ -154,7 +154,7 @@ OsrSuspPoint(rec: &lumen.CodeRecord, y: &lumen.DecodedInstr, gen_reg: u32): layo
 // Stores `v` to generator object `obj`'s field at byte offset `off`, at the end of block `b`, with the write barrier
 // (CT6) when `v` may be a reference.
 OsrSuspStore(g: mut helios_ir.Graph, b: helios_ir.BlockId, obj: helios_ir.NodeId, off: u64, v: helios_ir.NodeId, barrier: bool): layout.CompileError!void {
-    st := try g.AddImm(b, helios_ir.Op.StoreField, helios_ir.Rep.None, off, [obj, v][..])
+    st := try g.AddImm(b, helios_ir.Op.StoreField, helios_ir.Rep.None, off, &[obj, v])
     if barrier {
         try g.SetFlags(st, helios_ir.StoreBarrier)
     }
@@ -173,7 +173,7 @@ OsrSuspend(b: mut Builder, g: mut helios_ir.Graph, ins: &lumen.DecodedInstr, row
     fs := try b.EagerState(g)
     rec := b.Record()
     blk := b.Block()
-    obj := try g.Add(blk, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [try b.Reg(int(gen_reg))][..])
+    obj := try g.Add(blk, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, &[try b.Reg(int(gen_reg))])
     var k: u64 = 0
     hdr: [3]int = [helios_ir.FsCallee, helios_ir.FsNewTarget, helios_ir.FsThis]
     for slot in hdr {

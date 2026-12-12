@@ -74,12 +74,12 @@ Moved(env: mut runtime.Env, f: word.Value): bool {
 /// map keeps O in a temporary: its first callback moves O to an array of other contents, so the later elements are
 /// read from the moved array.
 MapMoves(env: mut runtime.Env, ck: mut string.Checks) {
-    a := Arr(env, [I(1), I(2), I(3)][..])
-    to := Arr(env, [I(10), I(20), I(30)][..])
+    a := Arr(env, &[I(1), I(2), I(3)])
+    to := Arr(env, &[I(10), I(20), I(30)])
     f := Mover(env, 7, a, to)
-    r := CallM(env, "map", a, [f][..])
+    r := CallM(env, "map", a, &[f])
     ck.That(Moved(env, f))
-    ck.That(Holds(env, r, [I(1), I(20), I(30)][..]))
+    ck.That(Holds(env, r, &[I(1), I(20), I(30)]))
 }
 
 test "L-367: Array.prototype.map reads its object from its temporaries after a root rewrite" (sys: &System) {
@@ -89,12 +89,12 @@ test "L-367: Array.prototype.map reads its object from its temporaries after a r
 /// sort keeps obj in a temporary: the comparator moves it, so the sorted items are written to the moved array, which
 /// sort returns, and the first array is left as it was.
 SortMoves(env: mut runtime.Env, ck: mut string.Checks) {
-    a := Arr(env, [I(3), I(1), I(2)][..])
-    to := Arr(env, [I(0), I(0), I(0)][..])
+    a := Arr(env, &[I(3), I(1), I(2)])
+    to := Arr(env, &[I(0), I(0), I(0)])
     f := Mover(env, 8, a, to)
-    r := CallM(env, "sort", a, [f][..])
+    r := CallM(env, "sort", a, &[f])
     ck.That(Moved(env, f))
-    ck.That(r == to && Holds(env, to, [I(1), I(2), I(3)][..]) && Holds(env, a, [I(3), I(1), I(2)][..]))
+    ck.That(r == to && Holds(env, to, &[I(1), I(2), I(3)]) && Holds(env, a, &[I(3), I(1), I(2)]))
 }
 
 test "L-367: Array.prototype.sort reads its object from its temporaries after a root rewrite" (sys: &System) {
@@ -104,12 +104,12 @@ test "L-367: Array.prototype.sort reads its object from its temporaries after a 
 /// join keeps O in a temporary: element 0's `toString` moves O to an array whose element 1 is 7, so the join reads
 /// 7 there.
 JoinMoves(env: mut runtime.Env, ck: mut string.Checks) {
-    e := Arr(env, None[..])
-    a := Arr(env, [e, I(5)][..])
-    to := Arr(env, [e, I(7)][..])
+    e := Arr(env, &None)
+    a := Arr(env, &[e, I(5)])
+    to := Arr(env, &[e, I(7)])
     f := Mover(env, 9, a, to)
     ck.That(SetProp(env, e, "toString", f))
-    r := CallM(env, "join", a, None[..])
+    r := CallM(env, "join", a, &None)
     ck.That(Moved(env, f))
     ck.That(IsText(env, r, "a,7".AsBytes()))
 }
@@ -124,14 +124,14 @@ JoinLongBody(env: mut runtime.Env, ck: mut string.Checks) {
     var x: [600]u8 = [0x78; 600]
     long := NewString(env, x[0..600])
     b := S(env, "b")
-    a := Arr(env, None[..])
+    a := Arr(env, &None)
     for i in 0..10 {
         _ = StoreElement(env, word.RefIndex(a), Trunc[u32](Cast[u64](2 * i)), long)
         _ = StoreElement(env, word.RefIndex(a), Trunc[u32](Cast[u64](2 * i + 1)), b)
     }
     _ = SetLength(env, a, 20)
     ck.That(ArrayLen(env, word.RefIndex(a)) == 20)
-    r := CallM(env, "join", a, None[..])
+    r := CallM(env, "join", a, &None)
     ck.That(word.IsString(r))
     ck.That(env.s.Cells().ByteLen(env.s.Cells().Unthin(word.RefIndex(r))) == 6029)
 }

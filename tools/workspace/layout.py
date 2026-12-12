@@ -139,8 +139,8 @@ MODULES: list[tuple[str, str, str, list[str]]] = [
     # oct_exec (41)
     ("oct_exec", "tuning", "oct_exec tuning constants", []),
     ("oct_exec", "ic", "inline cache side tables and feedback storage", ["oct_heap.trusted", "oct_platform.vm"]),
-    ("oct_exec", "runtime", "abstract operations, realms, modules, jobs, eval/Function, TierHooks, and HeapHooks", ["ic", "tuning", "oct_object.prop", "oct_object.realm", "oct_object.elements", "oct_object.closure", "oct_object.exotic", "oct_object.symbol", "oct_object.bigint", "oct_front.lumen", "oct_front.lumen/verify", "oct_front.prism"]),
     ("oct_exec", "regex", "RegExp analysis, backtracking and linear engines", ["oct_front.prism/regexp", "oct_object.string"]),
+    ("oct_exec", "runtime", "abstract operations, realms, modules, jobs, eval/Function, TierHooks, and HeapHooks", ["ic", "tuning", "regex", "oct_object.prop", "oct_object.realm", "oct_object.elements", "oct_object.closure", "oct_object.exotic", "oct_object.symbol", "oct_object.bigint", "oct_front.lumen", "oct_front.lumen/verify", "oct_front.prism"]),
     ("oct_exec", "builtins", "ECMAScript built-in library root", ["runtime", "regex"]),
     ("oct_exec", "builtins/object", "Object built-ins", ["builtins", "runtime"]),
     ("oct_exec", "builtins/function", "Function built-ins", ["builtins", "runtime", "builtins/object"]),

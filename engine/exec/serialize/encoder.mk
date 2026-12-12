@@ -65,7 +65,7 @@ SerializeEntry(
     var init: [SerTempCount]word.Value = [word.Undefined; SerTempCount]
     init[SerTSrcVal] = value
     init[SerTXferList] = transfer_list
-    t := runtime.ReserveTopWith(env, init[..]) else {
+    t := runtime.ReserveTopWith(env, &init) else {
         return none
     }
     defer runtime.Release(env, t)

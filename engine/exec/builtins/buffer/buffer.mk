@@ -40,10 +40,10 @@ export const MaxBufferBytes: u64 = 0x4000_0000
 const BufferLenMask: u64 = 0x7FFF_FFFF
 
 /// Flag bit 31 in `OffBufferMeta`: buffer is detached.
-const FlagBufferDetached: u64 = u64(1) << 31
+export const FlagBufferDetached: u64 = u64(1) << 31
 
 /// Flag bit 63 in `OffBufferMeta`: buffer is resizable (`[[ArrayBufferMaxByteLength]]` present).
-const FlagBufferResizable: u64 = u64(1) << 63
+export const FlagBufferResizable: u64 = u64(1) << 63
 
 /// Poll cadence mask for byte-copy loops (13-builtins.md section 1.4, BI3).
 const PollMask: u64 = 4095

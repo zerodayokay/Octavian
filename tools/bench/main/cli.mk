@@ -136,7 +136,7 @@ export Cli(sys: &System): int {
 // RunStartup is `oct_bench run startup`.
 RunStartup(sys: &System, f: &Flags): int {
     a := sys.arena
-    if !f.Only(["octavian", "script", "warmup", "runs", "out"][..]) || f.rest.Len() > 0 {
+    if !f.Only(&["octavian", "script", "warmup", "runs", "out"]) || f.rest.Len() > 0 {
         return -1
     }
     warmup := CountFlag(f, "warmup", DefaultWarmup) else { return -1 }
@@ -149,7 +149,7 @@ RunStartup(sys: &System, f: &Flags): int {
     argv := [octavian, f.Get("script", DefaultScript)]
     // OCT: load-average floor is not checked on Windows; the quiet declaration in machine.txt stands in for it.
     started := time.Wall(sys.io)
-    step := TimeStartup(a, sys.io, argv[..], warmup, runs) else {
+    step := TimeStartup(a, sys.io, &argv, warmup, runs) else {
         return 1
     }
     times := match step {
@@ -166,7 +166,7 @@ RunStartup(sys: &System, f: &Flags): int {
 // RunParse is `oct_bench run parse`.
 RunParse(sys: &System, f: &Flags): int {
     a := sys.arena
-    if !f.Only(["suites", "out", "mk"][..]) || f.rest.Len() > 0 {
+    if !f.Only(&["suites", "out", "mk"]) || f.rest.Len() > 0 {
         return -1
     }
     suites_path := f.Get("suites", DefaultSuites)
@@ -237,7 +237,7 @@ CountFlag(f: &Flags, name: str, dflt: int): ?int {
 
 // Build is the first line `octavian --version` prints, or "unknown".
 Build(sys: &System, octavian: str): str from sys {
-    out := proc.Run(sys.arena, sys.io, [octavian, "--version"][..], b"", 4096) else {
+    out := proc.Run(sys.arena, sys.io, &[octavian, "--version"], b"", 4096) else {
         return "unknown"
     }
     text := str.From(out.stdout) else {
@@ -312,7 +312,7 @@ CompareCmd(sys: &System, f: &Flags): int {
     a := sys.arena
     base_path := f.Get("base", "")
     head_path := f.Get("head", "")
-    if !f.Only(["base", "head"][..]) || base_path.Len() == 0 || head_path.Len() == 0 || f.rest.Len() > 0 {
+    if !f.Only(&["base", "head"]) || base_path.Len() == 0 || head_path.Len() == 0 || f.rest.Len() > 0 {
         return -1
     }
     base := ReadRecord(a, sys.io, base_path) else e {
@@ -335,7 +335,7 @@ CompareCmd(sys: &System, f: &Flags): int {
 // PublishCmd is `oct_bench publish`.
 PublishCmd(sys: &System, f: &Flags): int {
     a := sys.arena
-    if !f.Only(["machine", "peers", "out"][..]) || f.rest.Len() == 0 {
+    if !f.Only(&["machine", "peers", "out"]) || f.rest.Len() == 0 {
         return -1
     }
     var records := List[record.Record].New(a)

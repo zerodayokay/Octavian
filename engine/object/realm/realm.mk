@@ -175,18 +175,19 @@ linear struct RealmCore {
     protectors: protector.ProtectorRegistry
     global_object: exotic.GlobalObject
     intrinsics_sealed: bool
+    intrinsics_frozen: bool
     proto_cache: [tuning.ProtoLookupCacheCap]ProtoCacheEntry
     /// Live realm prototype-chain validity cell, allocated lazily on first prototype IC/cache store .
     proto_chain_cell: u32
     /// Monotonic prototype-chain version bumped on every prototype layout or `[[Prototype]]` mutation .
     proto_version: u64
-    /// Cached native `fn_index` of `%RegExp.prototype%.exec` (0 until populated; ).
+    /// Cached native `fn_index` of `%RegExp.prototype%.exec` (0 until populated).
     regexp_exec_fn_index: u32
-    /// Cached native `fn_index` of `%RegExp.prototype%.test` (0 until populated; ).
+    /// Cached native `fn_index` of `%RegExp.prototype%.test` (0 until populated).
     regexp_test_fn_index: u32
 }
 
-/// VH B10 ECMAScript Realm record (`01-values-objects.md` VC2, S3, S4, S5, S15, ).
+/// VH B10 ECMAScript Realm record (`01-values-objects.md` VC2, S3, S4, S5, S15).
 /// Holds all owned `RealmCore` entries (`peers[0]` = primary realm, `peers[1..]` = secondary agent realms,
 /// `04-agents.md` 13.2, `13-builtins.md` 21) and tracks `active_idx`, switching `active_idx` without moving cores.
 export linear view struct Realm {
@@ -199,7 +200,7 @@ export linear view struct Realm {
     next_subspace_id: u16
     /// Shared backing-store table attached by `octavian.Cluster.Enter` (`none` when unattached in low-level tests).
     stores: ?mut data.Stores
-    /// Shared cluster-wide backing-store table attached as `&data.Stores` (, `none` when unattached).
+    /// Shared cluster-wide backing-store table attached as `&data.Stores` (`none` when unattached).
     shared_stores: ?&data.Stores
     /// Optional owned shared backing-store table (for single-realm tests; released in `Realm.Release`).
     owned_stores: ?data.Stores
@@ -287,6 +288,7 @@ RealmCore.New(
         protectors: protectors,
         global_object: gobj,
         intrinsics_sealed: false,
+        intrinsics_frozen: false,
         proto_cache: [EmptyProtoCacheEntry; tuning.ProtoLookupCacheCap],
         proto_chain_cell: protector.InvalidCellId,
         proto_version: 1,
@@ -572,6 +574,20 @@ export Realm.SabReserved(&self): u64 {
     return self.sab_reserved
 }
 
+/// Charges external guarded linear-memory bytes (e.g. `WebAssembly.Memory`) against `sab_reserved` (`[B-6]`).
+export Realm.ChargeSabReserved(mut self, bytes: u64) {
+    self.sab_reserved = self.sab_reserved +% bytes
+}
+
+/// Releases external guarded linear-memory bytes from `sab_reserved` (`[B-6]`).
+export Realm.ReleaseSabReserved(mut self, bytes: u64) {
+    if self.sab_reserved >= bytes {
+        self.sab_reserved = self.sab_reserved -% bytes
+    } else {
+        self.sab_reserved = 0
+    }
+}
+
 /// Checks whether reserving `reservation_bytes` for a new `SharedArrayBuffer` would exceed this agent's budget (`04 14.2`).
 export Realm.CanReserveSab(&self, reservation_bytes: u64): bool {
     if limit := self.sab_budget_limit {
@@ -769,6 +785,16 @@ export Realm.SetIntrinsic(mut self, id: IntrinsicId, val: word.Value): bool {
 /// Refuses subsequent intrinsic installation when the agent attaches its moving nursery ( (5)).
 export Realm.SealIntrinsics(mut self) {
     self.ActiveMut().intrinsics_sealed = true
+}
+
+/// Marks whether `FreezeIntrinsics()` has been applied to this realm.
+export Realm.SetIntrinsicsFrozen(mut self, frozen: bool) {
+    self.ActiveMut().intrinsics_frozen = frozen
+}
+
+/// Returns true iff `FreezeIntrinsics()` is active on the current realm.
+export Realm.IntrinsicsFrozen(&self): bool {
+    return self.Active().intrinsics_frozen
 }
 
 /// Collector only: rewrites an intrinsic word to name the same object after relocation.
@@ -1029,7 +1055,7 @@ export Realm.ProtoVersion(&self): u64 {
     return self.Active().proto_version
 }
 
-/// Returns the cached native `fn_index` of `%RegExp.prototype%.exec` for the active realm (`0` if uncached; ).
+/// Returns the cached native `fn_index` of `%RegExp.prototype%.exec` for the active realm (`0` if uncached).
 export Realm.RegExpExecFnIndex(&self): u32 {
     return self.Active().regexp_exec_fn_index
 }
@@ -1039,7 +1065,7 @@ export Realm.SetRegExpExecFnIndex(mut self, fn_index: u32) {
     self.ActiveMut().regexp_exec_fn_index = fn_index
 }
 
-/// Returns the cached native `fn_index` of `%RegExp.prototype%.test` for the active realm (`0` if uncached; ).
+/// Returns the cached native `fn_index` of `%RegExp.prototype%.test` for the active realm (`0` if uncached).
 export Realm.RegExpTestFnIndex(&self): u32 {
     return self.Active().regexp_test_fn_index
 }
@@ -1126,12 +1152,12 @@ export Realm.DeleteGlobalProperty(mut self, key: u32, current_epoch: u64): bool 
     return core.global_object.DeleteGlobalProperty(key, mut core.assumptions, &core.deps, current_epoch)
 }
 
-/// Trusted-space base address of the active realm's `global_dict` cell table (`RealmRecord.dict_base`, ).
+/// Trusted-space base address of the active realm's `global_dict` cell table (`RealmRecord.dict_base`).
 export Realm.GlobalDictBaseAddr(&self): u64 {
     return self.Active().global_object.DictBaseAddr()
 }
 
-/// Trusted-space base address of the active realm's `script_scope` cell table (`RealmRecord.scope_base`, ).
+/// Trusted-space base address of the active realm's `script_scope` cell table (`RealmRecord.scope_base`).
 export Realm.ScriptScopeBaseAddr(&self): u64 {
     return self.Active().global_object.ScopeBaseAddr()
 }
@@ -1504,6 +1530,7 @@ RealmCore.Release(self) {
         protectors,
         global_object,
         intrinsics_sealed,
+        intrinsics_frozen,
         proto_cache,
         proto_chain_cell,
         proto_version,
@@ -1522,6 +1549,7 @@ RealmCore.Release(self) {
     _ = regexp_exec_fn_index
     _ = regexp_test_fn_index
     _ = intrinsics_sealed
+    _ = intrinsics_frozen
     global_object.Release()
     protectors.Release()
     assumptions.Release()

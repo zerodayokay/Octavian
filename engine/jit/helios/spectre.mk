@@ -4,21 +4,34 @@
 
 import helios_ir
 import layout
+import oct_platform.vm
 
-/// Compile options controlling Spectre hardening in Helios O1 and O2 pipelines.
+/// Compile options controlling Spectre hardening and data-cage masking in Helios O1 and O2 pipelines (07 12.2, 02 C9, L8-06).
 export struct PipelineOptions {
     /// Enforce and preserve `pow2_ceil(cap) - 1` bounds-check index masking across O1 and O2 passes (default false).
     export spectre_index_mask: bool
+    /// Cluster data-cage offset mask for J35 `Op.CageMask` (`02 C9`; `0` defaults to `vm.CompactDataMask`).
+    export data_cage_mask: u64
 }
 
-/// Default Helios pipeline options (`spectre_index_mask: false`).
+/// Default Helios pipeline options (`spectre_index_mask: false`, `data_cage_mask: vm.CompactDataMask`).
 export PipelineOptions.Default(): PipelineOptions {
-    return PipelineOptions(spectre_index_mask: false)
+    return PipelineOptions(spectre_index_mask: false, data_cage_mask: vm.CompactDataMask)
 }
 
 /// Returns a copy of `self` with `spectre_index_mask` set to `enabled`.
 export PipelineOptions.WithSpectreIndexMask(self, enabled: bool): PipelineOptions {
-    return PipelineOptions(spectre_index_mask: enabled)
+    return PipelineOptions(spectre_index_mask: enabled, data_cage_mask: self.EffectiveDataCageMask())
+}
+
+/// Returns a copy of `self` with `data_cage_mask` set to `mask`.
+export PipelineOptions.WithDataCageMask(self, mask: u64): PipelineOptions {
+    return PipelineOptions(spectre_index_mask: self.spectre_index_mask, data_cage_mask: mask)
+}
+
+/// Returns the effective non-zero data-cage mask (`vm.CompactDataMask` when unset; `[B-1]`).
+export PipelineOptions.EffectiveDataCageMask(&self): u64 {
+    return if self.data_cage_mask != 0 { self.data_cage_mask } else { vm.CompactDataMask }
 }
 
 /// Computes `pow2_ceil(cap) - 1`, returning `0` when `cap <= 1`.
@@ -365,10 +378,10 @@ export HeliosEmitSpectreConstMask(
     mask := u64(SpectreCapacityMask(cap))
     rep := g.RepOf(idx)
     if rep == helios_ir.Rep.Word64 {
-        return try SpectreInsertBeforeImm(g, before, helios_ir.Op.CageMask, helios_ir.Rep.Word64, mask, [idx][..])
+        return try SpectreInsertBeforeImm(g, before, helios_ir.Op.CageMask, helios_ir.Rep.Word64, mask, &[idx])
     }
     k := try SpectreInsertBeforeImm(g, before, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, u64(Trunc[u32](mask)), helios_ir.NoInputs)
-    return try g.InsertBefore(before, helios_ir.Op.Int32And, helios_ir.Rep.Int32, [idx, k][..])
+    return try g.InsertBefore(before, helios_ir.Op.Int32And, helios_ir.Rep.Int32, &[idx, k])
 }
 
 /// Emits a branchless dynamic-capacity Spectre mask (`Word64` result) before `before`.
@@ -378,20 +391,20 @@ export HeliosEmitSpectreCapMask(
 ): layout.CompileError!helios_ir.NodeId {
     zero := try SpectreInsertBeforeImm(g, before, helios_ir.Op.ConstWord64, helios_ir.Rep.Word64, 0, helios_ir.NoInputs)
     one := try SpectreInsertBeforeImm(g, before, helios_ir.Op.ConstWord64, helios_ir.Rep.Word64, 1, helios_ir.NoInputs)
-    cond := try g.InsertBefore(before, helios_ir.Op.Word64Le, helios_ir.Rep.Bit, [cap, one][..])
-    var v := try g.InsertBefore(before, helios_ir.Op.Word64Sub, helios_ir.Rep.Word64, [cap, one][..])
+    cond := try g.InsertBefore(before, helios_ir.Op.Word64Le, helios_ir.Rep.Bit, &[cap, one])
+    var v := try g.InsertBefore(before, helios_ir.Op.Word64Sub, helios_ir.Rep.Word64, &[cap, one])
     shifts: [6]u64 = [1, 2, 4, 8, 16, 32]
     for s in shifts {
         sc := try SpectreInsertBeforeImm(g, before, helios_ir.Op.ConstWord64, helios_ir.Rep.Word64, s, helios_ir.NoInputs)
-        sh := try g.InsertBefore(before, helios_ir.Op.Word64Shr, helios_ir.Rep.Word64, [v, sc][..])
-        v = try g.InsertBefore(before, helios_ir.Op.Word64Or, helios_ir.Rep.Word64, [v, sh][..])
+        sh := try g.InsertBefore(before, helios_ir.Op.Word64Shr, helios_ir.Rep.Word64, &[v, sc])
+        v = try g.InsertBefore(before, helios_ir.Op.Word64Or, helios_ir.Rep.Word64, &[v, sh])
     }
-    mask_w := try g.InsertBefore(before, helios_ir.Op.Select, helios_ir.Rep.Word64, [cond, zero, v][..])
+    mask_w := try g.InsertBefore(before, helios_ir.Op.Select, helios_ir.Rep.Word64, &[cond, zero, v])
     if g.RepOf(idx) == helios_ir.Rep.Word64 {
-        return try g.InsertBefore(before, helios_ir.Op.Word64And, helios_ir.Rep.Word64, [idx, mask_w][..])
+        return try g.InsertBefore(before, helios_ir.Op.Word64And, helios_ir.Rep.Word64, &[idx, mask_w])
     }
-    mask_i := try g.InsertBefore(before, helios_ir.Op.Word64ToInt32, helios_ir.Rep.Int32, [mask_w][..])
-    return try g.InsertBefore(before, helios_ir.Op.Int32And, helios_ir.Rep.Int32, [idx, mask_i][..])
+    mask_i := try g.InsertBefore(before, helios_ir.Op.Word64ToInt32, helios_ir.Rep.Int32, &[mask_w])
+    return try g.InsertBefore(before, helios_ir.Op.Int32And, helios_ir.Rep.Int32, &[idx, mask_i])
 }
 
 SpectreMarkTree(g: &helios_ir.Graph, n: helios_ir.NodeId, marked: mut []bool, depth: int) {

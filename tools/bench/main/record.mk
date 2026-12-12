@@ -12,8 +12,7 @@ export type ReadError = fs.Error | json.Error | OutOfMemory
 /// ReadRecord reads a record file. O(file); allocates in a.
 export ReadRecord(a: &Arena, io: Io, path: str): ReadError!record.Record from a {
     text := try fs.ReadText(a, io, path)
-    v := try json.Parse(a, text)
-    return try record.Record.FromJson(a, &v)
+    return try record.Record.ParseJson(a, text)
 }
 
 /// RecordJson is r as JSON with a final newline. O(record); allocates in a.

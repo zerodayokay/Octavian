@@ -273,7 +273,7 @@ RngRunLen(a: &Arena, g: &helios_ir.Graph, x: u64, n: i32, len: u64, locs: helios
     var m := try Model.New(a, 11, 4000)
     try m.Write(ModelClass.Field, 9, 0x10, locs, len)
     inputs := HtInputs(x, HtW(n))
-    return try Run(a, g, inputs[..], mut m)
+    return try Run(a, g, &inputs, mut m)
 }
 
 // True when `g1` and `g2` agree on every (length, n) pair here, over in-range and out-of-range indexes alike.
@@ -409,8 +409,8 @@ test "L7-10 overflow at 2^31 and 2^32 and an index changed through a call keep t
                 inputs := HtInputs(HtW(x), HtW(n))
                 var m1 := try Model.New(a, 5, 3000)
                 var m2 := try Model.New(a, 5, 3000)
-                o1 := try Run(a, &before, inputs[..], mut m1)
-                o2 := try Run(a, &g, inputs[..], mut m2)
+                o1 := try Run(a, &before, &inputs, mut m1)
+                o2 := try Run(a, &g, &inputs, mut m2)
                 Assert(o1.kind != OutcomeKind.Malformed && RngSame(&o1, &o2))
             }
         }
@@ -566,7 +566,7 @@ test "L7-10 adversarial BCE regressions: chained ABCD, 0-input Phi, wrong rep, i
     zb := try zphi.AddBlock()
     z_p := try zphi.AddPhi(zb, helios_ir.Rep.Int32)
     z_len := try zphi.AddImm(zb, helios_ir.Op.ConstUint32, helios_ir.Rep.Uint32, 4, helios_ir.NoInputs)
-    z_cb := try zphi.Add(zb, helios_ir.Op.CheckBounds, helios_ir.Rep.None, [z_p, z_len][..])
+    z_cb := try zphi.Add(zb, helios_ir.Op.CheckBounds, helios_ir.Rep.None, &[z_p, z_len])
     _ = try zphi.SetReturn(zb, z_p)
     Assert(z_cb != helios_ir.NoNode && (try BceRun(a, mut zphi, DefaultStepBudget)).Len() == 0 && RngChecks(&zphi) == 1)
     // 3. Word64 constant used as length of CheckBounds is rejected cleanly (no truncation unsoundness).
@@ -574,7 +574,7 @@ test "L7-10 adversarial BCE regressions: chained ABCD, 0-input Phi, wrong rep, i
     wb := try wlen.AddBlock()
     w_i := try wlen.AddImm(wb, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 10, helios_ir.NoInputs)
     w_l := try wlen.AddImm(wb, helios_ir.Op.ConstWord64, helios_ir.Rep.Word64, 0x1_0000_0005, helios_ir.NoInputs)
-    _ = try wlen.Add(wb, helios_ir.Op.CheckBounds, helios_ir.Rep.None, [w_i, w_l][..])
+    _ = try wlen.Add(wb, helios_ir.Op.CheckBounds, helios_ir.Rep.None, &[w_i, w_l])
     _ = try wlen.SetReturn(wb, w_i)
     Assert((try BceRun(a, mut wlen, DefaultStepBudget)).Len() == 0 && RngCount(&wlen, helios_ir.Op.CheckBounds) == 1)
     wfacts := try BceFacts.Build(a, &wlen)

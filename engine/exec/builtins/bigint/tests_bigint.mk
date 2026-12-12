@@ -63,7 +63,7 @@ SetProp(env: mut runtime.Env, o: word.Value, name: str, v: word.Value) {
 
 /// Calls `BigInt(arg)`.
 CallBigInt(env: mut runtime.Env, arg: word.Value): word.Value {
-    return object.CallNative(env, NBigInt, word.Undefined, [arg][..])
+    return object.CallNative(env, NBigInt, word.Undefined, &[arg])
 }
 
 /// Creates a BigInt from decimal/hex/binary/octal literal string `s`.
@@ -103,7 +103,7 @@ BiStrIs(env: mut runtime.Env, w: word.Value, want: str): bool {
     if !word.IsBigInt(w) {
         return false
     }
-    s := object.CallNative(env, NToString, w, object.NoValues[..])
+    s := object.CallNative(env, NToString, w, &object.NoValues)
     return object.IsStr(env, s, want)
 }
 
@@ -114,7 +114,7 @@ MakeBigIntWrapper(env: mut runtime.Env, bi: word.Value): word.Value {
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else {
         return word.Exc
     }
     if !h.InitValue(o.idx, o.size, object.OffPrimitiveData, bi) {
@@ -149,9 +149,9 @@ CtorNumsBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     }
     SetProp(env, m_throw, "ret", word.Box(1.5))
     SetProp(env, bad_arg, "valueOf", m_throw)
-    ck.That(object.ThrewOf(env, runtime.Construct(env, ctor, [bad_arg][..], ctor), realm.IntrinsicId.TypeErrorProto))
+    ck.That(object.ThrewOf(env, runtime.Construct(env, ctor, &[bad_arg], ctor), realm.IntrinsicId.TypeErrorProto))
     // BigInt() with no argument, undefined, null, Symbol throws TypeError.
-    ck.That(object.ThrewOf(env, object.CallNative(env, NBigInt, word.Undefined, object.NoValues[..]), realm.IntrinsicId.TypeErrorProto))
+    ck.That(object.ThrewOf(env, object.CallNative(env, NBigInt, word.Undefined, &object.NoValues), realm.IntrinsicId.TypeErrorProto))
     ck.That(object.ThrewOf(env, CallBigInt(env, word.Undefined), realm.IntrinsicId.TypeErrorProto))
     ck.That(object.ThrewOf(env, CallBigInt(env, word.Null), realm.IntrinsicId.TypeErrorProto))
     // Booleans and BigInt passthrough.
@@ -167,7 +167,7 @@ CtorNumsBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     ck.That(BiStrIs(env, CallBigInt(env, word.Box(-9007199254740992.0)), "-9007199254740992"))
     ck.That(BiStrIs(env, CallBigInt(env, word.Box(18446744073709551616.0)), "18446744073709551616"))
     max_f64 := f64.FromBits(0x7FEF_FFFF_FFFF_FFFF)
-    max_hex := object.CallNative(env, NToString, CallBigInt(env, word.Box(max_f64)), [word.BoxInt32(16)][..])
+    max_hex := object.CallNative(env, NToString, CallBigInt(env, word.Box(max_f64)), &[word.BoxInt32(16)])
     ck.That(object.IsStr(env, max_hex, "fffffffffffff800000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"))
     // Non-integral or non-finite doubles throw RangeError.
     for bad_num in [1.5, -0.5, 0.0 / 0.0, 1.0 / 0.0, -1.0 / 0.0] {
@@ -176,7 +176,7 @@ CtorNumsBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
 }
 
 test "BigInt(value) constructor: new rejection, numbers, Booleans (ECMA-262 21.2.1.1)" (sys: &System) {
-    Assert(try object.WithEnv(sys, Natives[..], CtorNumsBody))
+    Assert(try object.WithEnv(sys, &Natives, CtorNumsBody))
 }
 
 CtorStringsBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
@@ -185,7 +185,7 @@ CtorStringsBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     for zstr in ["", "   ", "\t\n\r \u{00A0}\u{1680}\u{2000}\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}", "0", "+0", "-0", "0000", "-0000", "0x0", "0b0", "0o0"] {
         ck.That(BiStrIs(env, Bi(env, zstr), "0"))
     }
-    vt_ff := word.EncodeStringUnchecked(env.s.NewFlat([u8(0x0B), 0x0C, 0x34, 0x32, 0x0B, 0x0C][..]) else { 0 })
+    vt_ff := word.EncodeStringUnchecked(env.s.NewFlat(&[u8(0x0B), 0x0C, 0x34, 0x32, 0x0B, 0x0C]) else { 0 })
     ck.That(BiStrIs(env, CallBigInt(env, vt_ff), "42"))
     ck.That(BiStrIs(env, Bi(env, "  +0042 \n"), "42"))
     ck.That(BiStrIs(env, Bi(env, "\u{3000}-999999999999999999999\u{FEFF}"), "-999999999999999999999"))
@@ -196,12 +196,12 @@ CtorStringsBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
         ck.That(object.ThrewOf(env, Bi(env, bad_str), realm.IntrinsicId.SyntaxErrorProto))
     }
     // Lone surrogate in string fails SyntaxError.
-    surr := word.EncodeStringUnchecked(env.s.NewFlat([u8(0x31), 0xED, 0xA0, 0x80][..]) else { 0 })
+    surr := word.EncodeStringUnchecked(env.s.NewFlat(&[u8(0x31), 0xED, 0xA0, 0x80]) else { 0 })
     ck.That(object.ThrewOf(env, CallBigInt(env, surr), realm.IntrinsicId.SyntaxErrorProto))
 }
 
 test "BigInt(value) constructor: strings, whitespace, radices, syntax errors (ECMA-262 21.2.1.1)" (sys: &System) {
-    Assert(try object.WithEnv(sys, Natives[..], CtorStringsBody))
+    Assert(try object.WithEnv(sys, &Natives, CtorStringsBody))
 }
 
 CtorToPrimBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
@@ -233,48 +233,48 @@ CtorToPrimBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
 }
 
 test "BigInt(value) constructor: ToPrimitive ordering (ECMA-262 21.2.1.1)" (sys: &System) {
-    Assert(try object.WithEnv(sys, Natives[..], CtorToPrimBody))
+    Assert(try object.WithEnv(sys, &Natives, CtorToPrimBody))
 }
 
 AsNBitsBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     // 0 bits and 0n.
-    ck.That(BiStrIs(env, object.CallNative(env, NAsIntN, word.Undefined, [word.BoxInt32(0), Bi(env, "-999")][..]), "0"))
-    ck.That(BiStrIs(env, object.CallNative(env, NAsUintN, word.Undefined, [word.BoxInt32(0), Bi(env, "-999")][..]), "0"))
-    ck.That(BiStrIs(env, object.CallNative(env, NAsIntN, word.Undefined, [word.Undefined, Bi(env, "123")][..]), "0"))
+    ck.That(BiStrIs(env, object.CallNative(env, NAsIntN, word.Undefined, &[word.BoxInt32(0), Bi(env, "-999")]), "0"))
+    ck.That(BiStrIs(env, object.CallNative(env, NAsUintN, word.Undefined, &[word.BoxInt32(0), Bi(env, "-999")]), "0"))
+    ck.That(BiStrIs(env, object.CallNative(env, NAsIntN, word.Undefined, &[word.Undefined, Bi(env, "123")]), "0"))
     // 1-bit edge cases.
-    ck.That(BiStrIs(env, object.CallNative(env, NAsIntN, word.Undefined, [word.BoxInt32(1), Bi(env, "1")][..]), "-1"))
-    ck.That(BiStrIs(env, object.CallNative(env, NAsIntN, word.Undefined, [word.BoxInt32(1), Bi(env, "-1")][..]), "-1"))
-    ck.That(BiStrIs(env, object.CallNative(env, NAsIntN, word.Undefined, [word.BoxInt32(1), Bi(env, "2")][..]), "0"))
-    ck.That(BiStrIs(env, object.CallNative(env, NAsUintN, word.Undefined, [word.BoxInt32(1), Bi(env, "-1")][..]), "1"))
+    ck.That(BiStrIs(env, object.CallNative(env, NAsIntN, word.Undefined, &[word.BoxInt32(1), Bi(env, "1")]), "-1"))
+    ck.That(BiStrIs(env, object.CallNative(env, NAsIntN, word.Undefined, &[word.BoxInt32(1), Bi(env, "-1")]), "-1"))
+    ck.That(BiStrIs(env, object.CallNative(env, NAsIntN, word.Undefined, &[word.BoxInt32(1), Bi(env, "2")]), "0"))
+    ck.That(BiStrIs(env, object.CallNative(env, NAsUintN, word.Undefined, &[word.BoxInt32(1), Bi(env, "-1")]), "1"))
     // 64-bit boundary.
-    ck.That(BiStrIs(env, object.CallNative(env, NAsIntN, word.Undefined, [word.BoxInt32(64), Bi(env, "9223372036854775807")][..]), "9223372036854775807"))
-    ck.That(BiStrIs(env, object.CallNative(env, NAsIntN, word.Undefined, [word.BoxInt32(64), Bi(env, "9223372036854775808")][..]), "-9223372036854775808"))
-    ck.That(BiStrIs(env, object.CallNative(env, NAsIntN, word.Undefined, [word.BoxInt32(64), Bi(env, "-9223372036854775808")][..]), "-9223372036854775808"))
-    ck.That(BiStrIs(env, object.CallNative(env, NAsIntN, word.Undefined, [word.BoxInt32(64), Bi(env, "-9223372036854775809")][..]), "9223372036854775807"))
-    ck.That(BiStrIs(env, object.CallNative(env, NAsUintN, word.Undefined, [word.BoxInt32(64), Bi(env, "-1")][..]), "18446744073709551615"))
+    ck.That(BiStrIs(env, object.CallNative(env, NAsIntN, word.Undefined, &[word.BoxInt32(64), Bi(env, "9223372036854775807")]), "9223372036854775807"))
+    ck.That(BiStrIs(env, object.CallNative(env, NAsIntN, word.Undefined, &[word.BoxInt32(64), Bi(env, "9223372036854775808")]), "-9223372036854775808"))
+    ck.That(BiStrIs(env, object.CallNative(env, NAsIntN, word.Undefined, &[word.BoxInt32(64), Bi(env, "-9223372036854775808")]), "-9223372036854775808"))
+    ck.That(BiStrIs(env, object.CallNative(env, NAsIntN, word.Undefined, &[word.BoxInt32(64), Bi(env, "-9223372036854775809")]), "9223372036854775807"))
+    ck.That(BiStrIs(env, object.CallNative(env, NAsUintN, word.Undefined, &[word.BoxInt32(64), Bi(env, "-1")]), "18446744073709551615"))
     // Exact ToIndex / ToBigInt error ordering and types.
-    ck.That(object.ThrewOf(env, object.CallNative(env, NAsIntN, word.Undefined, [word.BoxInt32(-1), word.BoxInt32(42)][..]), realm.IntrinsicId.RangeErrorProto))
-    ck.That(object.ThrewOf(env, object.CallNative(env, NAsIntN, word.Undefined, [word.Box(1.0 / 0.0), word.BoxInt32(42)][..]), realm.IntrinsicId.RangeErrorProto))
-    ck.That(object.ThrewOf(env, object.CallNative(env, NAsIntN, word.Undefined, [word.BoxInt32(8), word.BoxInt32(42)][..]), realm.IntrinsicId.TypeErrorProto))
-    ck.That(object.ThrewOf(env, object.CallNative(env, NAsUintN, word.Undefined, [word.BoxInt32(8), object.Str(env, "bad") else { word.Exc }][..]), realm.IntrinsicId.SyntaxErrorProto))
+    ck.That(object.ThrewOf(env, object.CallNative(env, NAsIntN, word.Undefined, &[word.BoxInt32(-1), word.BoxInt32(42)]), realm.IntrinsicId.RangeErrorProto))
+    ck.That(object.ThrewOf(env, object.CallNative(env, NAsIntN, word.Undefined, &[word.Box(1.0 / 0.0), word.BoxInt32(42)]), realm.IntrinsicId.RangeErrorProto))
+    ck.That(object.ThrewOf(env, object.CallNative(env, NAsIntN, word.Undefined, &[word.BoxInt32(8), word.BoxInt32(42)]), realm.IntrinsicId.TypeErrorProto))
+    ck.That(object.ThrewOf(env, object.CallNative(env, NAsUintN, word.Undefined, &[word.BoxInt32(8), object.Str(env, "bad") else { word.Exc }]), realm.IntrinsicId.SyntaxErrorProto))
     // Max safe bits (2^53 - 1) and exact bit-limit boundary (64 * BigIntMaxLimbs + 1) on negative asUintN.
     max_bits := word.Box(9007199254740991.0)
     bg2_bits := word.Box(Cast[f64](tuning.BigIntMaxLimbs *% 64 +% 1))
     neg_small := Bi(env, "-123456789012345678901234567890")
     pos_small := Bi(env, "123456789012345678901234567890")
-    ck.That(object.CallNative(env, NAsIntN, word.Undefined, [max_bits, neg_small][..]) == neg_small)
-    ck.That(object.CallNative(env, NAsUintN, word.Undefined, [max_bits, pos_small][..]) == pos_small)
-    ck.That(object.ThrewOf(env, object.CallNative(env, NAsUintN, word.Undefined, [max_bits, neg_small][..]), realm.IntrinsicId.RangeErrorProto))
-    ck.That(object.ThrewOf(env, object.CallNative(env, NAsUintN, word.Undefined, [bg2_bits, neg_small][..]), realm.IntrinsicId.RangeErrorProto))
+    ck.That(object.CallNative(env, NAsIntN, word.Undefined, &[max_bits, neg_small]) == neg_small)
+    ck.That(object.CallNative(env, NAsUintN, word.Undefined, &[max_bits, pos_small]) == pos_small)
+    ck.That(object.ThrewOf(env, object.CallNative(env, NAsUintN, word.Undefined, &[max_bits, neg_small]), realm.IntrinsicId.RangeErrorProto))
+    ck.That(object.ThrewOf(env, object.CallNative(env, NAsUintN, word.Undefined, &[bg2_bits, neg_small]), realm.IntrinsicId.RangeErrorProto))
     // Multi-limb property check against std.big.
     var rng := math.Rng.New(0x4153_4E5F_4249_3731)
     for bits in [2, 7, 63, 64, 65, 127, 128, 129, 200, 256] {
         var one_w: [1]u64 = [1]
-        pow_b := big.FromWords(one_w[..], false).Shl(a, bits) else {
+        pow_b := big.FromWords(&one_w, false).Shl(a, bits) else {
             ck.That(false)
             return
         }
-        half_b := big.FromWords(one_w[..], false).Shl(a, bits - 1) else {
+        half_b := big.FromWords(&one_w, false).Shl(a, bits - 1) else {
             ck.That(false)
             return
         }
@@ -300,7 +300,7 @@ AsNBitsBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
                     ck.That(false)
                     return
                 }
-                uint_res := object.CallNative(env, NAsUintN, word.Undefined, [word.BoxInt32(Cast[i32](bits)), bv][..])
+                uint_res := object.CallNative(env, NAsUintN, word.Undefined, &[word.BoxInt32(Cast[i32](bits)), bv])
                 ck.That(BigIntIs(env, uint_res, &mod_b))
                 sint_want := if mod_b.Cmp(&half_b) >= 0 {
                     mod_b.Sub(a, &pow_b) else {
@@ -310,7 +310,7 @@ AsNBitsBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
                 } else {
                     mod_b
                 }
-                int_res := object.CallNative(env, NAsIntN, word.Undefined, [word.BoxInt32(Cast[i32](bits)), bv][..])
+                int_res := object.CallNative(env, NAsIntN, word.Undefined, &[word.BoxInt32(Cast[i32](bits)), bv])
                 ck.That(BigIntIs(env, int_res, &sint_want))
             }
         }
@@ -318,7 +318,7 @@ AsNBitsBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
 }
 
 test "BigInt.asIntN and BigInt.asUintN: edge cases, BG2 bounds, and BI7 vs std.big (ECMA-262 21.2.2)" (sys: &System) {
-    Assert(try object.WithEnv(sys, Natives[..], AsNBitsBody))
+    Assert(try object.WithEnv(sys, &Natives, AsNBitsBody))
 }
 
 ProtoBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
@@ -329,30 +329,30 @@ ProtoBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     // Primitive and wrapper receivers.
     w := MakeBigIntWrapper(env, x)
     ck.That(!word.IsSentinel(w))
-    ck.That(object.CallNative(env, NValueOf, x, object.NoValues[..]) == x)
-    ck.That(object.CallNative(env, NValueOf, w, object.NoValues[..]) == x)
-    ck.That(object.IsStr(env, object.CallNative(env, NToString, x, object.NoValues[..]), "-255"))
-    ck.That(object.IsStr(env, object.CallNative(env, NToString, w, [word.BoxInt32(16)][..]), "-ff"))
-    ck.That(object.IsStr(env, object.CallNative(env, NToString, z, [word.BoxInt32(2)][..]), "0"))
-    ck.That(object.IsStr(env, object.CallNative(env, NToString, x, [word.Box(2.9)][..]), "-11111111"))
-    ck.That(object.IsStr(env, object.CallNative(env, NToString, Bi(env, "35"), [word.Box(36.9)][..]), "z"))
+    ck.That(object.CallNative(env, NValueOf, x, &object.NoValues) == x)
+    ck.That(object.CallNative(env, NValueOf, w, &object.NoValues) == x)
+    ck.That(object.IsStr(env, object.CallNative(env, NToString, x, &object.NoValues), "-255"))
+    ck.That(object.IsStr(env, object.CallNative(env, NToString, w, &[word.BoxInt32(16)]), "-ff"))
+    ck.That(object.IsStr(env, object.CallNative(env, NToString, z, &[word.BoxInt32(2)]), "0"))
+    ck.That(object.IsStr(env, object.CallNative(env, NToString, x, &[word.Box(2.9)]), "-11111111"))
+    ck.That(object.IsStr(env, object.CallNative(env, NToString, Bi(env, "35"), &[word.Box(36.9)]), "z"))
     // toLocaleString ignores reserved arguments and formats decimal.
-    ck.That(object.IsStr(env, object.CallNative(env, NToLocaleString, x, [object.Str(env, "en-US") else { word.Exc }][..]), "-255"))
-    ck.That(object.IsStr(env, object.CallNative(env, NToLocaleString, w, object.NoValues[..]), "-255"))
+    ck.That(object.IsStr(env, object.CallNative(env, NToLocaleString, x, &[object.Str(env, "en-US") else { word.Exc }]), "-255"))
+    ck.That(object.IsStr(env, object.CallNative(env, NToLocaleString, w, &object.NoValues), "-255"))
     // Invalid radix throws RangeError.
     for bad_r in [word.BoxInt32(0), word.BoxInt32(1), word.BoxInt32(37), word.BoxInt32(-1), word.Box(0.0 / 0.0), word.Box(1.0 / 0.0), word.Box(-1.0 / 0.0)] {
-        ck.That(object.ThrewOf(env, object.CallNative(env, NToString, x, [bad_r][..]), realm.IntrinsicId.RangeErrorProto))
+        ck.That(object.ThrewOf(env, object.CallNative(env, NToString, x, &[bad_r]), realm.IntrinsicId.RangeErrorProto))
     }
     // Incompatible receivers throw TypeError before checking radix.
     for bad_this in [word.Undefined, word.Null, word.BoxInt32(42), word.True, object.Str(env, "42") else { word.Exc }, object.NewObj(env) else { word.Exc }] {
-        ck.That(object.ThrewOf(env, object.CallNative(env, NValueOf, bad_this, object.NoValues[..]), realm.IntrinsicId.TypeErrorProto))
-        ck.That(object.ThrewOf(env, object.CallNative(env, NToLocaleString, bad_this, object.NoValues[..]), realm.IntrinsicId.TypeErrorProto))
-        ck.That(object.ThrewOf(env, object.CallNative(env, NToString, bad_this, [word.BoxInt32(99)][..]), realm.IntrinsicId.TypeErrorProto))
+        ck.That(object.ThrewOf(env, object.CallNative(env, NValueOf, bad_this, &object.NoValues), realm.IntrinsicId.TypeErrorProto))
+        ck.That(object.ThrewOf(env, object.CallNative(env, NToLocaleString, bad_this, &object.NoValues), realm.IntrinsicId.TypeErrorProto))
+        ck.That(object.ThrewOf(env, object.CallNative(env, NToString, bad_this, &[word.BoxInt32(99)]), realm.IntrinsicId.TypeErrorProto))
     }
 }
 
 test "BigInt.prototype.{toString, toLocaleString, valueOf} and BigInt wrappers (ECMA-262 21.2.3)" (sys: &System) {
-    Assert(try object.WithEnv(sys, Natives[..], ProtoBody))
+    Assert(try object.WithEnv(sys, &Natives, ProtoBody))
 }
 
 IsI64(env: mut runtime.Env, s: str, want: i64): bool {
@@ -393,7 +393,7 @@ HelpersBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
 }
 
 test "ToBigInt, ToBigInt64, ToBigUint64 helpers (ECMA-262 7.1.15, 7.1.17, 7.1.18)" (sys: &System) {
-    Assert(try object.WithEnv(sys, Natives[..], HelpersBody))
+    Assert(try object.WithEnv(sys, &Natives, HelpersBody))
 }
 
 DcAndPollBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
@@ -416,7 +416,7 @@ DcAndPollBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
                     ck.That(false)
                     return
                 }
-                got := object.CallNative(env, NToString, bv, [word.BoxInt32(Cast[i32](radix))][..])
+                got := object.CallNative(env, NToString, bv, &[word.BoxInt32(Cast[i32](radix))])
                 ck.That(object.IsStr(env, got, want))
                 if radix == 10 {
                     // Round-trip >64-limb decimal parse back to BigInt cell and compare against std.big.
@@ -435,19 +435,19 @@ DcAndPollBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
         ws80[i] = 0x9E37_79B9_7F4A_7C15 ^ Trunc[u64](i)
     }
     big80 := NewBigIntWord(env, false, ws80[..])
-    dec80 := object.CallNative(env, NToString, big80, [word.BoxInt32(10)][..])
+    dec80 := object.CallNative(env, NToString, big80, &[word.BoxInt32(10)])
     ck.That(word.IsString(dec80))
-    bin80 := object.CallNative(env, NToString, big80, [word.BoxInt32(2)][..])
+    bin80 := object.CallNative(env, NToString, big80, &[word.BoxInt32(2)])
     ck.That(word.IsString(bin80))
     runtime.RaiseTermForTest(&*env)
-    ck.That(object.CallNative(env, NToString, big80, [word.BoxInt32(10)][..]) == word.Term)
-    ck.That(object.CallNative(env, NToString, big80, [word.BoxInt32(3)][..]) == word.Term)
-    ck.That(object.CallNative(env, NToString, big80, [word.BoxInt32(2)][..]) == word.Term)
+    ck.That(object.CallNative(env, NToString, big80, &[word.BoxInt32(10)]) == word.Term)
+    ck.That(object.CallNative(env, NToString, big80, &[word.BoxInt32(3)]) == word.Term)
+    ck.That(object.CallNative(env, NToString, big80, &[word.BoxInt32(2)]) == word.Term)
     ck.That(CallBigInt(env, dec80) == word.Term)
 }
 
 test "BI7/BI3: divide-and-conquer >64-limb toString(2..36) & parse against std.big, and TERM polls" (sys: &System) {
-    Assert(try object.WithEnv(sys, Natives[..], DcAndPollBody))
+    Assert(try object.WithEnv(sys, &Natives, DcAndPollBody))
 }
 
 RootsBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
@@ -468,7 +468,7 @@ RootsBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
         return
     }
     SetProp(env, radix_obj, "valueOf", m1)
-    s1 := object.CallNative(env, NToString, old_bi, [radix_obj][..])
+    s1 := object.CallNative(env, NToString, old_bi, &[radix_obj])
     ck.That(Prop(env, m1, "moved") != word.BoxInt32(0))
     ck.That(object.IsStr(env, s1, "-987654321098765432109876543210"))
     // Case 2: BigInt.prototype.toString(radix) on a BigInt wrapper whose [[BigIntData]] moves during radix.valueOf.
@@ -481,7 +481,7 @@ RootsBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     SetProp(env, m2, "to", new_bi)
     SetProp(env, m2, "ret", word.BoxInt32(16))
     SetProp(env, radix_obj, "valueOf", m2)
-    s2 := object.CallNative(env, NToString, w, [radix_obj][..])
+    s2 := object.CallNative(env, NToString, w, &[radix_obj])
     ck.That(Prop(env, m2, "moved") != word.BoxInt32(0))
     ck.That(object.IsStr(env, s2, "-c7748819dffb62438d1c67eea"))
     // Case 3: BigInt.asIntN(bits, bigint) where bits.valueOf rewrites `bigint` in the frame cell.
@@ -497,12 +497,12 @@ RootsBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
         return
     }
     SetProp(env, bits_obj, "valueOf", m3)
-    res3 := object.CallNative(env, NAsIntN, word.Undefined, [bits_obj, old_bi][..])
+    res3 := object.CallNative(env, NAsIntN, word.Undefined, &[bits_obj, old_bi])
     ck.That(Prop(env, m3, "moved") != word.BoxInt32(0))
     // -987654321098765432109876543210 mod 256: -234 -> +22.
     ck.That(BiStrIs(env, res3, "22"))
 }
 
 test "CS38/L-367: BigInt.prototype.toString and BigInt.asIntN survive root rewriting across calls" (sys: &System) {
-    Assert(try object.WithEnv(sys, Natives[..], RootsBody))
+    Assert(try object.WithEnv(sys, &Natives, RootsBody))
 }

@@ -46,13 +46,13 @@ test "profiler WalkCopiedStackFrames returns zero on empty context and bounded o
     var out: [4]RawFrame = [RawFrame(kind: RawFrameKind.Lumen, id: 0, pc: 0); 4]
     empty_ctx := native.EmptyThreadContextSnap(0)
     var buf: [64]u8 = [0; 64]
-    Assert(WalkCopiedStackFrames(&empty_ctx, 0x1000, buf[..], mut out[..]) == 0)
+    Assert(WalkCopiedStackFrames(&empty_ctx, 0x1000, &buf, mut out) == 0)
 
     var bad_ctx := native.EmptyThreadContextSnap(0)
     bad_ctx.ok = true
     bad_ctx.rsp = 0x1000
     bad_ctx.rbp = 0x1000
-    Assert(WalkCopiedStackFrames(&bad_ctx, 0x1000, buf[..], mut out[..]) == 0)
+    Assert(WalkCopiedStackFrames(&bad_ctx, 0x1000, &buf, mut out) == 0)
 }
 
 test "profiler SamplerControl stop flag transitions cleanly" {
@@ -122,7 +122,7 @@ SamplerRaceWorker(
     }
     sampler_ready.Store(1, atomic.Release)
     for stop_flag.Load(atomic.Acquire) == 0 {
-        _ = SamplePreemptiveOnce(target, collector, mut cached_tid, mut cached_handle, mut stack_buf[..])
+        _ = SamplePreemptiveOnce(target, collector, mut cached_tid, mut cached_handle, mut stack_buf)
         _ = attempts.FetchAdd(1, atomic.AcqRel)
     }
 }
@@ -263,7 +263,7 @@ test "profiler O10: LineTableCache builds prism.LineTable once per script span a
     src := str.From(src_buf.Items()).Must()
     fns: [2]u32 = [10, 11]
     bodies: [2]u32 = [0, 1]
-    jq.RecordScriptSources(src, fns[..], bodies[..])
+    jq.RecordScriptSources(src, &fns, &bodies)
 
     var cache := LineTableCache.New(sys.arena)
     // First lookup builds the single LineTable for span 0; all 49 subsequent lookups across both functions hit cache.
@@ -295,7 +295,7 @@ test "profiler O10: WTF-8 to RFC 8259 JSON escaping handles lone surrogates, con
     ]
     var esc := List[u8].New(sys.arena)
     esc.Push(0x22).Must()
-    EscapeWtf8JsonBytes(raw_bytes[..], mut esc).Must()
+    EscapeWtf8JsonBytes(&raw_bytes, mut esc).Must()
     esc.Push(0x22).Must()
     json_str := DupProfileStr(sys.arena, str.From(esc.Items()).Must()).Must()
     Assert(json_str.Find("\\ud800").IsSome())
@@ -303,15 +303,15 @@ test "profiler O10: WTF-8 to RFC 8259 JSON escaping handles lone surrogates, con
     Assert(json_str.Find("\\u0000").IsSome())
     Assert(json_str.Find("\\u001f").IsSome())
     Assert(json_str.Find("\\ufffd").IsSome())
-    // Must be valid RFC 8259 JSON under std.json.ParseWtf8.
-    parsed := json.ParseWtf8(sys.arena, json_str).Must()
+    // Must be valid RFC 8259 JSON under std.json.ParseDomWtf8.
+    parsed := json.ParseDomWtf8(sys.arena, json_str).Must()
     ok_str := match parsed {
         .Text(s: _) { true }
         _ { false }
     }
     Assert(ok_str)
 
-    // Profile.ToJsonStr with quotes/controls/backslashes must parse cleanly under strict std.json.Parse.
+    // Profile.ToJsonStr with quotes/controls/backslashes must parse cleanly under strict std.json.ParseDom.
     var pb := ProfileBuilder.New(sys.arena, 100).Must()
     cf := CallFrameInfo(
         fn_name: "fn\"quote\\slash\n\t\x01",
@@ -324,10 +324,10 @@ test "profiler O10: WTF-8 to RFC 8259 JSON escaping handles lone surrogates, con
         code_index: 0,
         is_native: false,
     )
-    pb.AddSample(150, [cf][..]).Must()
+    pb.AddSample(150, &[cf]).Must()
     prof := pb.Finish(200)
     pjson := prof.ToJsonStr(sys.arena).Must()
-    pdoc := json.Parse(sys.arena, pjson).Must()
+    pdoc := json.ParseDom(sys.arena, pjson).Must()
     Assert(pdoc.Get("nodes").IsSome() && pdoc.Get("samples").IsSome())
 }
 
@@ -439,7 +439,7 @@ test "profiler O10: single-pass O(E) HeapSnapshot covers real multi-realm Realm.
     wtf8_bytes: [6]u8 = [0x61, 0xED, 0xA0, 0x80, 0x01, 0x62]
     wtf8_str_idx := ProfAllocCell(mut nursery, &c, &tbl, &pool, mut bt, mut chunks, mut agent_cx, mut old, 32, string.FormFlat, 0).Must()
     _ = bt.CellStoreRef32(&c, wtf8_str_idx, 32, string.OffByteLen, 6)
-    Assert(bt.CellWriteBytes(&c, wtf8_str_idx, 32, string.OffData, wtf8_bytes[..]))
+    Assert(bt.CellWriteBytes(&c, wtf8_str_idx, 32, string.OffData, &wtf8_bytes))
 
     // 2. Flat UTF-8 string containing a redacted secret key.
     secret_bytes := "prefix_TOP_SECRET_KEY_suffix".AsBytes()
@@ -502,7 +502,7 @@ test "profiler O10: single-pass O(E) HeapSnapshot covers real multi-realm Realm.
     )
     secret_key := "TOP_SECRET_KEY".AsBytes()
     redact: [1][]u8 = [secret_key]
-    opts := SnapshotOptions(chunk_bytes: 256, include_public: true, redact_keys: redact[..])
+    opts := SnapshotOptions(chunk_bytes: 256, include_public: true, redact_keys: &redact)
     var writer := BufferSnapshotWriter.New(sys.arena)
     summary := StreamHeapSnapshotWithIds(sys.arena, mut input, &walk.NoHeapWalkHooks, mut ids, &opts, mut writer, some(&meta)).Must()
 
@@ -518,7 +518,7 @@ test "profiler O10: single-pass O(E) HeapSnapshot covers real multi-realm Realm.
     Assert(json_text.Find("TOP_SECRET_KEY").IsNone())
 
     // Must parse cleanly as valid RFC 8259 JSON (WTF-8 mode handles \ud800 lone surrogates).
-    doc := json.ParseWtf8(sys.arena, json_text).Must()
+    doc := json.ParseDomWtf8(sys.arena, json_text).Must()
     var nodes_arr_len := 0
     var edges_arr_len := 0
     var edge_sum: u64 = 0

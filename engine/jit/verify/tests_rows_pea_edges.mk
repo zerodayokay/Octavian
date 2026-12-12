@@ -121,10 +121,10 @@ PeaVHeaderUnreachable(a: &Arena): layout.CompileError!helios_ir.Graph from a {
     b4 := try g.AddBlock()
     p := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
     v := try g.AddImm(b0, helios_ir.Op.AllocObject, helios_ir.Rep.Index32, 102, helios_ir.NoInputs)
-    st := try g.AddImm(b0, helios_ir.Op.StoreField, helios_ir.Rep.None, 16, [v, p][..])
+    st := try g.AddImm(b0, helios_ir.Op.StoreField, helios_ir.Rep.None, 16, &[v, p])
     try g.SetFlags(st, helios_ir.StoreInit)
     try g.SetLocs(st, helios_ir.LocSet(bits: 1))
-    vbox := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.BoxIndex, helios_ir.Rep.Tagged, u64(u8(helios_ir.TagKind.Object)), [v][..])
+    vbox := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.BoxIndex, helios_ir.Rep.Tagged, u64(u8(helios_ir.TagKind.Object)), &[v])
     // The edges in this order make b1's predecessors b2 (back), b3 (unreachable), b0 (forward).
     _ = try g.SetJump(b2, b1)
     _ = try g.SetJump(b3, b1)
@@ -133,7 +133,7 @@ PeaVHeaderUnreachable(a: &Arena): layout.CompileError!helios_ir.Graph from a {
     try g.SetInput(ph, 0, vbox)
     try g.SetInput(ph, 1, vbox)
     try g.SetInput(ph, 2, p)
-    c := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Int32)), [ph][..])
+    c := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Int32)), &[ph])
     _ = try g.SetBranch(b1, c, b2, b4)
     _ = try g.SetReturn(b4, ph)
     return g
@@ -156,21 +156,21 @@ test "L7-08 verify: J33 finds a recipe after materialization behind a recipe DAG
     b0 := try g.AddBlock()
     p := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
     m := try g.AddImm(b0, helios_ir.Op.AllocObject, helios_ir.Rep.Index32, 102, helios_ir.NoInputs)
-    bad := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.RematObject, helios_ir.Rep.Tagged, 102, [p][..])
+    bad := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.RematObject, helios_ir.Rep.Tagged, 102, &[p])
     // A chain of diamonds, 16 deep: walked once per path it is 2^16 visits; once per node, 17.
-    var r := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.RematObject, helios_ir.Rep.Tagged, 102, [p, p][..])
+    var r := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.RematObject, helios_ir.Rep.Tagged, 102, &[p, p])
     for _ in 0..16 {
-        r = try g.AddImm(helios_ir.NoBlock, helios_ir.Op.RematObject, helios_ir.Rep.Tagged, 102, [r, r][..])
+        r = try g.AddImm(helios_ir.NoBlock, helios_ir.Op.RematObject, helios_ir.Rep.Tagged, 102, &[r, r])
     }
     // The walk takes the last operand first, so the chain is explored before `bad`.
-    top := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.RematObject, helios_ir.Rep.Tagged, 102, [bad, r][..])
-    fs := try g.InternFrameState(0, 2, helios_ir.NoFrameState, helios_ir.NoReg, [p, p, p, p, top][..])
-    c := try g.Add(helios_ir.NoBlock, helios_ir.Op.TagTest, helios_ir.Rep.Bit, [p][..])
-    guard := try g.Add(b0, helios_ir.Op.Guard, helios_ir.Rep.None, [c][..])
+    top := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.RematObject, helios_ir.Rep.Tagged, 102, &[bad, r])
+    fs := try g.InternFrameState(0, 2, helios_ir.NoFrameState, helios_ir.NoReg, &[p, p, p, p, top])
+    c := try g.Add(helios_ir.NoBlock, helios_ir.Op.TagTest, helios_ir.Rep.Bit, &[p])
+    guard := try g.Add(b0, helios_ir.Op.Guard, helios_ir.Rep.None, &[c])
     try g.SetFrameState(guard, fs)
     _ = try g.SetReturn(b0, p)
     born := [helios_ir.EntryBlock]
-    f := try PeaCheckVirtual(&g, try PeaVMap(a, &g, [m, bad][..]), born[..], a) else { Panic("J33 missed a recipe behind a DAG") }
+    f := try PeaCheckVirtual(&g, try PeaVMap(a, &g, &[m, bad]), &born, a) else { Panic("J33 missed a recipe behind a DAG") }
     Assert(f.row == PeaRow.AfterMaterialized && f.node == guard && f.virt == 0)
 }
 
@@ -183,10 +183,10 @@ test "L7-08 verify: BR4's row takes an element store's object only through the e
         b0 := try g.AddBlock()
         p := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
         k := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 1, helios_ir.NoInputs)
-        arr := try g.AddImm(b0, helios_ir.Op.AllocArray, helios_ir.Rep.Index32, 2, [k][..])
-        e := try g.AddImm(b0, helios_ir.Op.LoadField, helios_ir.Rep.Index32, off, [arr][..])
+        arr := try g.AddImm(b0, helios_ir.Op.AllocArray, helios_ir.Rep.Index32, 2, &[k])
+        e := try g.AddImm(b0, helios_ir.Op.LoadField, helios_ir.Rep.Index32, off, &[arr])
         z := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 0, helios_ir.NoInputs)
-        st := try g.AddImm(b0, helios_ir.Op.StoreElement, helios_ir.Rep.None, 2, [e, z, p][..])
+        st := try g.AddImm(b0, helios_ir.Op.StoreElement, helios_ir.Rep.None, 2, &[e, z, p])
         try g.SetFlags(st, helios_ir.StoreInit)
         _ = try g.SetReturn(b0, p)
         found := PeaCheckInitStores(&g, 40)
@@ -308,8 +308,8 @@ test "L7-07 verify: nested loops, escapes on some iterations and objects kept ac
         ins := [u64(0), 0, 2, 0, 0x0001_0000_0000_0007]
         var m1 := try helios.Model.New(a, 7, 10000)
         var m2 := try helios.Model.New(a, 7, 10000)
-        o1 := try helios.Run(a, &g1, ins[..], mut m1)
-        o2 := try helios.Run(a, &g2, ins[..], mut m2)
+        o1 := try helios.Run(a, &g1, &ins, mut m1)
+        o2 := try helios.Run(a, &g2, &ins, mut m2)
         Assert(o1.kind == helios.OutcomeKind.Returned && o1.Same(&o2) && (o1.value & 0xFFFF_FFFF) == wants[i])
     }
 }
@@ -388,10 +388,10 @@ test "L3 HI2 escape analysis: an elements reload goes on the throwing call's nor
         var local := helios.ParseGraph(a, src) else { Panic("call edge graph does not parse") }
         entry := local.Terminator(0)
         len := try local.InsertBefore(entry, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, helios_ir.NoInputs)
-        arr := try local.InsertBefore(entry, helios_ir.Op.AllocArray, helios_ir.Rep.Index32, [len][..])
+        arr := try local.InsertBefore(entry, helios_ir.Op.AllocArray, helios_ir.Rep.Index32, &[len])
         p := BldFirstOp(&local, helios_ir.Op.Param)
         at := local.Terminator(b)
-        _ = try local.InsertBefore(at, helios_ir.Op.Refine, helios_ir.Rep.Index32, [arr, p][..])
+        _ = try local.InsertBefore(at, helios_ir.Op.Refine, helios_ir.Rep.Index32, &[arr, p])
         Assert((try FirstFinding(&local, a)).IsNone())
         _ = helios.PeaRun(a, mut local, &fake, 1000) else e {
             Assert(e.kind == layout.CompileErrorKind.Unsupported)
@@ -405,7 +405,7 @@ test "L3 HI2 escape analysis: an elements reload goes on the throwing call's nor
     saved := blocked.Input(blocked.FirstPhi(5), 0)
     sentinel_phi := try blocked.AddPhi(2, helios_ir.Rep.Index32)
     try blocked.SetInput(sentinel_phi, 0, saved)
-    _ = try blocked.InsertBefore(blocked.Terminator(4), helios_ir.Op.LoadField, helios_ir.Rep.Tagged, [sentinel_phi][..])
+    _ = try blocked.InsertBefore(blocked.Terminator(4), helios_ir.Op.LoadField, helios_ir.Rep.Tagged, &[sentinel_phi])
     Assert((try FirstFinding(&blocked, a)).IsNone())
     _ = helios.PeaRun(a, mut blocked, &fake, 1000) else e {
         Assert(e.kind == layout.CompileErrorKind.Unsupported)
@@ -424,20 +424,20 @@ test "L3 HI2 Refine: a used narrowing stays on its edge and does not block forwa
     yes := try g.AddBlock()
     no := try g.AddBlock()
     p := try g.AddImm(b, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
-    x := try g.Add(b, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, [p][..])
+    x := try g.Add(b, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, &[p])
     lim := try g.AddImm(b, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 9, helios_ir.NoInputs)
-    c := try g.Add(b, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, [x, lim][..])
+    c := try g.Add(b, helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, &[x, lim])
     _ = try g.SetBranch(b, c, yes, no)
     obj := try g.AddImm(yes, helios_ir.Op.AllocObject, helios_ir.Rep.Index32, 200, helios_ir.NoInputs)
-    st := try g.AddImm(yes, helios_ir.Op.StoreField, helios_ir.Rep.None, 16, [obj, p][..])
+    st := try g.AddImm(yes, helios_ir.Op.StoreField, helios_ir.Rep.None, 16, &[obj, p])
     locs := helios_ir.LocSet.Field(0, 16)
     try g.SetLocs(st, locs)
-    r := try g.AddImm(yes, helios_ir.Op.Refine, helios_ir.Rep.Int32, u64(u16(helios_ir.Op.Int32Lt)), [x, lim][..])
-    copy := try g.Add(yes, helios_ir.Op.Copy, helios_ir.Rep.Int32, [r][..])
-    val := try g.AddImm(yes, helios_ir.Op.LoadField, helios_ir.Rep.Tagged, 16, [obj][..])
+    r := try g.AddImm(yes, helios_ir.Op.Refine, helios_ir.Rep.Int32, u64(u16(helios_ir.Op.Int32Lt)), &[x, lim])
+    copy := try g.Add(yes, helios_ir.Op.Copy, helios_ir.Rep.Int32, &[r])
+    val := try g.AddImm(yes, helios_ir.Op.LoadField, helios_ir.Rep.Tagged, 16, &[obj])
     try g.SetLocs(val, locs)
-    _ = try g.AddImm(yes, helios_ir.Op.StoreField, helios_ir.Rep.None, 16, [obj, val][..])
-    boxed := try g.Add(yes, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [copy][..])
+    _ = try g.AddImm(yes, helios_ir.Op.StoreField, helios_ir.Rep.None, 16, &[obj, val])
+    boxed := try g.Add(yes, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[copy])
     _ = try g.SetReturn(yes, boxed)
     _ = try g.SetReturn(no, p)
     Assert((try FirstFinding(&g, a)).IsNone())
@@ -472,15 +472,15 @@ test "L3 HI2 Poll: unknown kills forwarding, empty still kills header values and
         var g := helios_ir.Graph.New(a)
         b := try g.AddBlock()
         p := try g.AddImm(b, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
-        obj := try g.Add(b, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [p][..])
-        fs := try g.InternFrameState(0, 1, helios_ir.NoFrameState, helios_ir.NoReg, [p, p, p, p][..])
+        obj := try g.Add(b, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, &[p])
+        fs := try g.InternFrameState(0, 1, helios_ir.NoFrameState, helios_ir.NoReg, &[p, p, p, p])
         offsets: [4]u32 = [16, 0, 24, 8]
         reps := [helios_ir.Rep.Tagged, helios_ir.Rep.Word64, helios_ir.Rep.Addr, helios_ir.Rep.Index32]
         for i in 0..offsets.Len() {
-            n := try g.AddImm(b, helios_ir.Op.LoadField, reps[i], u64(offsets[i]), [obj][..])
+            n := try g.AddImm(b, helios_ir.Op.LoadField, reps[i], u64(offsets[i]), &[obj])
             try g.SetLocs(n, helios_ir.LocSet.Field(0, offsets[i]))
         }
-        poll := if precise == 2 { try g.Add(b, helios_ir.Op.CallRuntime, helios_ir.Rep.Tagged, [p][..]) } else { try g.Add(b, helios_ir.Op.Poll, helios_ir.Rep.None, helios_ir.NoInputs) }
+        poll := if precise == 2 { try g.Add(b, helios_ir.Op.CallRuntime, helios_ir.Rep.Tagged, &[p]) } else { try g.Add(b, helios_ir.Op.Poll, helios_ir.Rep.None, helios_ir.NoInputs) }
         try g.SetFrameState(poll, fs)
         try g.SetFlags(poll, helios_ir.CallMayCollect)
         if precise != 0 {
@@ -488,10 +488,10 @@ test "L3 HI2 Poll: unknown kills forwarding, empty still kills header values and
         }
         first := g.NodeCount()
         for i in 0..offsets.Len() {
-            n := try g.AddImm(b, helios_ir.Op.LoadField, reps[i], u64(offsets[i]), [obj][..])
+            n := try g.AddImm(b, helios_ir.Op.LoadField, reps[i], u64(offsets[i]), &[obj])
             try g.SetLocs(n, helios_ir.LocSet.Field(0, offsets[i]))
         }
-        _ = try g.Add(b, helios_ir.Op.LoadRaw, helios_ir.Rep.Tagged, [Trunc[u32](first + 2)][..])
+        _ = try g.Add(b, helios_ir.Op.LoadRaw, helios_ir.Rep.Tagged, &[Trunc[u32](first + 2)])
         _ = try g.SetReturn(b, Trunc[u32](first))
         Assert(g.IsSafepoint(poll) && (try FirstFinding(&g, a)).IsNone())
         var elim := try helios.LinRedundancy.New(a, &g, helios.LinScope.Extended)
@@ -513,10 +513,10 @@ test "L3 HI2 Poll: BR4 and dead-store removal honor both poll location sets" (sy
         b := try g.AddBlock()
         p := try g.AddImm(b, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
         obj := try g.AddImm(b, helios_ir.Op.AllocObject, helios_ir.Rep.Index32, 200, helios_ir.NoInputs)
-        st := try g.AddImm(b, helios_ir.Op.StoreField, helios_ir.Rep.None, 16, [obj, p][..])
+        st := try g.AddImm(b, helios_ir.Op.StoreField, helios_ir.Rep.None, 16, &[obj, p])
         try g.SetFlags(st, helios_ir.StoreInit)
         poll := try g.Add(b, helios_ir.Op.Poll, helios_ir.Rep.None, helios_ir.NoInputs)
-        fs := try g.InternFrameState(0, 1, helios_ir.NoFrameState, helios_ir.NoReg, [p, p, p, p][..])
+        fs := try g.InternFrameState(0, 1, helios_ir.NoFrameState, helios_ir.NoReg, &[p, p, p, p])
         try g.SetFrameState(poll, fs)
         if mode != 0 {
             try g.SetLocs(poll, helios_ir.LocSet.Empty())
@@ -525,7 +525,7 @@ test "L3 HI2 Poll: BR4 and dead-store removal honor both poll location sets" (sy
             // Removing CallMayCollect must not grant a barrier exception while the Poll remains.
             try g.SetFlags(poll, 0)
         }
-        after := try g.AddImm(b, helios_ir.Op.StoreField, helios_ir.Rep.None, 16, [obj, p][..])
+        after := try g.AddImm(b, helios_ir.Op.StoreField, helios_ir.Rep.None, 16, &[obj, p])
         _ = try g.SetReturn(b, p)
         try g.SetFlags(after, helios_ir.StoreInit)
         bad := PeaCheckInitStores(&g, 40) else { Panic("BR4 accepted an init store after poll") }
@@ -545,10 +545,10 @@ test "L3 HI2 dead stores: a narrowed alias cannot inherit the BR4 initialization
     b := try g.AddBlock()
     p := try g.AddImm(b, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
     obj := try g.AddImm(b, helios_ir.Op.AllocObject, helios_ir.Rep.Index32, 200, helios_ir.NoInputs)
-    init := try g.AddImm(b, helios_ir.Op.StoreField, helios_ir.Rep.None, 16, [obj, p][..])
+    init := try g.AddImm(b, helios_ir.Op.StoreField, helios_ir.Rep.None, 16, &[obj, p])
     try g.SetFlags(init, helios_ir.StoreInit)
-    narrowed := try g.Add(b, helios_ir.Op.Refine, helios_ir.Rep.Index32, [obj, p][..])
-    st := try g.AddImm(b, helios_ir.Op.StoreField, helios_ir.Rep.None, 16, [narrowed, p][..])
+    narrowed := try g.Add(b, helios_ir.Op.Refine, helios_ir.Rep.Index32, &[obj, p])
+    st := try g.AddImm(b, helios_ir.Op.StoreField, helios_ir.Rep.None, 16, &[narrowed, p])
     try g.SetFlags(st, helios_ir.StoreBarrier)
     _ = try g.SetReturn(b, p)
     Assert((try FirstFinding(&g, a)).IsNone() && PeaCheckInitStores(&g, 40).IsNone())
@@ -565,14 +565,14 @@ test "L3 HI2 escape analysis: double elements retain their store conversion befo
     var g := helios_ir.Graph.New(a)
     b := try g.AddBlock()
     p := try g.AddImm(b, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
-    val := try g.Add(b, helios_ir.Op.UnboxFloat64, helios_ir.Rep.Float64, [p][..])
+    val := try g.Add(b, helios_ir.Op.UnboxFloat64, helios_ir.Rep.Float64, &[p])
     len := try g.AddImm(b, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 1, helios_ir.NoInputs)
     i := try g.AddImm(b, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 0, helios_ir.NoInputs)
-    arr := try g.Add(b, helios_ir.Op.AllocArray, helios_ir.Rep.Index32, [len][..])
-    elems := try g.AddImm(b, helios_ir.Op.LoadField, helios_ir.Rep.Index32, 40, [arr][..])
-    st := try g.Add(b, helios_ir.Op.StoreElement, helios_ir.Rep.None, [elems, i, val][..])
-    read := try g.Add(b, helios_ir.Op.LoadElement, helios_ir.Rep.Float64, [elems, i][..])
-    box := try g.Add(b, helios_ir.Op.BoxFloat64, helios_ir.Rep.Tagged, [read][..])
+    arr := try g.Add(b, helios_ir.Op.AllocArray, helios_ir.Rep.Index32, &[len])
+    elems := try g.AddImm(b, helios_ir.Op.LoadField, helios_ir.Rep.Index32, 40, &[arr])
+    st := try g.Add(b, helios_ir.Op.StoreElement, helios_ir.Rep.None, &[elems, i, val])
+    read := try g.Add(b, helios_ir.Op.LoadElement, helios_ir.Rep.Float64, &[elems, i])
+    box := try g.Add(b, helios_ir.Op.BoxFloat64, helios_ir.Rep.Tagged, &[read])
     _ = try g.SetReturn(b, box)
     Assert((try FirstFinding(&g, a)).IsNone())
     _ = try helios.PeaRun(a, mut g, &fake, 1)

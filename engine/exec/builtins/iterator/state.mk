@@ -112,7 +112,7 @@ AllocIterShell(env: mut runtime.Env, tag: u64, aux_num: ?f64, out_slot: u64, t: 
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else {
         _ = runtime.InternalIn(env)
         return false
     }

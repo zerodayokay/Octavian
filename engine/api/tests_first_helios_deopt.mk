@@ -170,7 +170,7 @@ FirstHeliosDeoptChildCheckLiveInner(env: mut runtime.Env, input: FirstHeliosChil
         return false
     }
     var arg_pass := [word.BoxInt32(17)]
-    if runtime.Call(env, fn_b.val, word.Undefined, arg_pass[..]) != word.BoxInt32(36) ||
+    if runtime.Call(env, fn_b.val, word.Undefined, &arg_pass) != word.BoxInt32(36) ||
         env.s.agent_cx.pending != word.Undefined {
         return false
     }
@@ -180,7 +180,7 @@ FirstHeliosDeoptChildCheckLiveInner(env: mut runtime.Env, input: FirstHeliosChil
         return false
     }
     var arg_fail := [arg_now.val]
-    if runtime.Call(env, fn_now.val, word.Undefined, arg_fail[..]) != word.BoxInt32(44) ||
+    if runtime.Call(env, fn_now.val, word.Undefined, &arg_fail) != word.BoxInt32(44) ||
         env.s.agent_cx.pending != word.Undefined {
         return false
     }
@@ -193,7 +193,7 @@ FirstHeliosDeoptChildCheckLiveInner(env: mut runtime.Env, input: FirstHeliosChil
         return false
     }
     var arg_null := [word.Null]
-    if runtime.Call(env, fn_throw.val, word.Undefined, arg_null[..]) != word.Exc ||
+    if runtime.Call(env, fn_throw.val, word.Undefined, &arg_null) != word.Exc ||
         env.s.agent_cx.pending == word.Undefined {
         return false
     }
@@ -214,12 +214,12 @@ FirstHeliosDeoptChildCheckParity(env: mut runtime.Env, input: FirstHeliosChildIn
     var a17 := [word.BoxInt32(17)]
     fn_b1 := env.realm.GetGlobalBinding(fn_atom)
     if fn_b1.status != exotic.GlobalReadStatus.Ok ||
-        runtime.Call(env, fn_b1.val, word.Undefined, a17[..]) != word.BoxInt32(36) {
+        runtime.Call(env, fn_b1.val, word.Undefined, &a17) != word.BoxInt32(36) {
         return false
     }
     fn_b2 := env.realm.GetGlobalBinding(fn_atom)
     if fn_b2.status != exotic.GlobalReadStatus.Ok ||
-        runtime.Call(env, fn_b2.val, word.Undefined, a17[..]) != word.BoxInt32(36) {
+        runtime.Call(env, fn_b2.val, word.Undefined, &a17) != word.BoxInt32(36) {
         return false
     }
     side_mid := env.realm.GetGlobalBinding(side_atom)
@@ -232,13 +232,13 @@ FirstHeliosDeoptChildCheckParity(env: mut runtime.Env, input: FirstHeliosChildIn
         return false
     }
     var a_deopt := [arg_b3.val]
-    if runtime.Call(env, fn_b3.val, word.Undefined, a_deopt[..]) != word.BoxInt32(44) ||
+    if runtime.Call(env, fn_b3.val, word.Undefined, &a_deopt) != word.BoxInt32(44) ||
         env.s.agent_cx.pending != word.Undefined {
         return false
     }
     fn_b4 := env.realm.GetGlobalBinding(fn_atom)
     if fn_b4.status != exotic.GlobalReadStatus.Ok ||
-        runtime.Call(env, fn_b4.val, word.Undefined, a17[..]) != word.BoxInt32(36) {
+        runtime.Call(env, fn_b4.val, word.Undefined, &a17) != word.BoxInt32(36) {
         return false
     }
     side_end := env.realm.GetGlobalBinding(side_atom)
@@ -254,7 +254,7 @@ FirstHeliosDeoptChildCheckParity(env: mut runtime.Env, input: FirstHeliosChildIn
         return false
     }
     var arg_null := [word.Null]
-    if runtime.Call(env, fn_b5.val, word.Undefined, arg_null[..]) != word.Exc ||
+    if runtime.Call(env, fn_b5.val, word.Undefined, &arg_null) != word.Exc ||
         env.s.agent_cx.pending == word.Undefined {
         return false
     }
@@ -305,13 +305,13 @@ test "L3 Wave C FirstHeliosDeopt forced deoptimization witness runs guard-pass, 
         }
     }
     for mode in [FirstHeliosDeoptChildLiveMode, FirstHeliosDeoptChildParityMode, FirstHeliosDeoptChildSpuriousMode] {
-        out := try proc.Run(sys.arena, sys.io, [sys.args[0], sys.args[1], mode][..], b"", 1 << 20)
+        out := try proc.Run(sys.arena, sys.io, &[sys.args[0], sys.args[1], mode], b"", 1 << 20)
         if out.code != 0 {
             err_msg := str.From(out.stderr) else { "" }
             sys.Print("first Helios deopt child {mode} exit {code}: {err_msg}\n", (mode: mode, code: out.code, err_msg)) else {}
         }
         Assert(out.code == 0)
     }
-    unrestored := try proc.Run(sys.arena, sys.io, [sys.args[0], sys.args[1], FirstHeliosDeoptChildUnrestoredMode][..], b"", 1 << 20)
+    unrestored := try proc.Run(sys.arena, sys.io, &[sys.args[0], sys.args[1], FirstHeliosDeoptChildUnrestoredMode], b"", 1 << 20)
     Assert(unrestored.code == FirstHeliosChildRetained)
 }

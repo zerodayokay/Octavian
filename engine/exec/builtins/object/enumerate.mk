@@ -722,7 +722,7 @@ export GroupBy(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
                 return t.Load(&*env.vs, GbObj)
             }
             // 6.d. Let key be Completion(Call(callback, undefined, « value, 𝔽(k) »)).
-            kv := runtime.Call(env, runtime.Arg(&*env, fp, 1), word.Undefined, [t.Load(&*env.vs, GbValue), value.FromNumber(Cast[f64](k))][..])
+            kv := runtime.Call(env, runtime.Arg(&*env, fp, 1), word.Undefined, &[t.Load(&*env.vs, GbValue), value.FromNumber(Cast[f64](k))])
             if word.IsSentinel(kv) {
                 return runtime.IfAbruptCloseIterator(env, t, GbIter, GbScratch, GbRet, kv)
             }
@@ -755,7 +755,7 @@ export GroupBy(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
             return val
         }
         t.Store(mut *env.vs, GbValue, val)
-        kv := runtime.Call(env, runtime.Arg(&*env, fp, 1), word.Undefined, [t.Load(&*env.vs, GbValue), IndexWord(k)][..])
+        kv := runtime.Call(env, runtime.Arg(&*env, fp, 1), word.Undefined, &[t.Load(&*env.vs, GbValue), IndexWord(k)])
         if word.IsSentinel(kv) {
             return kv
         }

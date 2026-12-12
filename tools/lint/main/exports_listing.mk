@@ -31,7 +31,7 @@ NewExportsListingIndex(
 
 // IndexExportListing reads functions and other exported items from a complete listing.
 IndexExportListing(a: &Arena into index, dir: str, text: str, index: mut Map[str, ListedAnswer]): OutOfMemory!void {
-    doc := json.Parse(a, try DupStr(a, text)) else { return }
+    doc := json.ParseDom(a, try DupStr(a, text)) else { return }
     if !IsCompleteListing(&doc) {
         return
     }

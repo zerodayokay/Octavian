@@ -43,10 +43,10 @@ export BumpAlloc(agent_cx: mut cx.Cx, size_bytes: u64): AllocError!u32 {
     return idx
 }
 
-/// AL1's bump of a size its caller has already checked (a multiple of 8, at least 8), so `Nursery.AllocCell` checks it
-/// once: the cell's index, or none when the open block lacks room or the cursors are unset or outside the cage (V2:
-/// never index 0).
-BumpChecked(agent_cx: mut cx.Cx, size_bytes: u64): ?u32 {
+/// AL1's bump of a size its caller has already checked (a multiple of 8, at least 8), bounded by `usable_size`
+/// (the active cage's `ObjUsableSize()`, `[B-1]`): returns the cell's index, or none when the open
+/// block lacks room or the cursors are unset or outside the cage (V2: never index 0).
+BumpCheckedBounded(agent_cx: mut cx.Cx, size_bytes: u64, usable_size: u64): ?u32 {
     base := agent_cx.cage_base
     top := u64(agent_cx.alloc_top)
     limit := u64(agent_cx.alloc_limit)
@@ -55,11 +55,15 @@ BumpChecked(agent_cx: mut cx.Cx, size_bytes: u64): ?u32 {
         return none
     }
     off := top -% base
-    if (off & 7) != 0 || off < cage.NullRegionSize || off >= cage.UsableCageSize || size_bytes > (cage.UsableCageSize -% off) {
+    if (off & 7) != 0 || off < cage.NullRegionSize || off >= usable_size || size_bytes > (usable_size -% off) {
         return none
     }
     agent_cx.alloc_top = Trunc[uint](top +% size_bytes)
     return some(Trunc[u32](off >> 3))
+}
+
+BumpChecked(agent_cx: mut cx.Cx, size_bytes: u64): ?u32 {
+    return BumpCheckedBounded(mut *agent_cx, size_bytes, cage.UsableCageSize)
 }
 
 /// Result of Halo HV4 cell-start and block-state verification checks.

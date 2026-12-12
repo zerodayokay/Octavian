@@ -1,4 +1,4 @@
-// Invariant code motion of skeleton loads (engine docs 6.9's fourth row; 04 14.7; , ; L7-11). Pure
+// Invariant code motion of skeleton loads (engine docs 6.9's fourth row; 04 14.7;, ; L7-11). Pure
 // nodes move by elaboration (6.5); this pass moves loads, which stay in the skeleton. A load moves to its loop's
 // preheader when:
 //
@@ -249,7 +249,7 @@ LoptLicm.TryHoistIndex32Group(mut self, g: mut helios_ir.Graph, l: LoopId, n: he
                 }
             }
         }
-        if !LoptHasId(eqs[..], neqs, u) {
+        if !LoptHasId(&eqs, neqs, u) {
             if neqs >= 8 {
                 return false
             }
@@ -269,7 +269,7 @@ LoptLicm.TryHoistIndex32Group(mut self, g: mut helios_ir.Graph, l: LoopId, n: he
                 if g.NodeAt(eu).block != b || g.NodeAt(eu).frame_state != helios_ir.NoFrameState || g.InputCount(eu) != 1 || g.Input(eu, 0) != u {
                     return false
                 }
-                if !LoptHasId(nots[..], nnots, eu) {
+                if !LoptHasId(&nots, nnots, eu) {
                     if nnots >= 8 {
                         return false
                     }
@@ -291,7 +291,7 @@ LoptLicm.TryHoistIndex32Group(mut self, g: mut helios_ir.Graph, l: LoopId, n: he
                         ck == helios_ir.CheckKind.Unreached || (self.preserve_spectre && ck == helios_ir.CheckKind.Bounds) {
                         return false
                     }
-                    if !LoptHasId(guards[..], nguards, gu) {
+                    if !LoptHasId(&guards, nguards, gu) {
                         if nguards >= 8 {
                             return false
                         }
@@ -308,7 +308,7 @@ LoptLicm.TryHoistIndex32Group(mut self, g: mut helios_ir.Graph, l: LoopId, n: he
                     ck == helios_ir.CheckKind.Unreached || (self.preserve_spectre && ck == helios_ir.CheckKind.Bounds) {
                     return false
                 }
-                if !LoptHasId(guards[..], nguards, eu) {
+                if !LoptHasId(&guards, nguards, eu) {
                     if nguards >= 8 {
                         return false
                     }
@@ -432,8 +432,8 @@ LoptLicm.TryReassocInt32Add(mut self, g: mut helios_ir.Graph, l: LoopId, n: heli
     if !LoptPlacedOutside(&*g, &self.facts.tree, l, inv1) || !LoptPlacedOutside(&*g, &self.facts.tree, l, inv2) {
         return false
     }
-    inv_sum := try g.InsertBefore(t, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, [inv1, inv2][..])
-    try g.SetInputs(n, [v, inv_sum][..])
+    inv_sum := try g.InsertBefore(t, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, &[inv1, inv2])
+    try g.SetInputs(n, &[v, inv_sum])
     return true
 }
 
@@ -565,15 +565,15 @@ LoptLicm.TryReassocLoopRecurrence(mut self, g: mut helios_ir.Graph, l: LoopId, n
     }
     if op == helios_ir.Op.Int32Sub && iop == helios_ir.Op.Int32Add {
         // `(s_phi + a) - b` -> `s_phi + (a - b)`.
-        ab := try g.InsertBefore(n, helios_ir.Op.Int32Sub, helios_ir.Rep.Int32, [a_val, b_val][..])
-        new_n := try g.InsertBefore(n, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, [s_phi, ab][..])
+        ab := try g.InsertBefore(n, helios_ir.Op.Int32Sub, helios_ir.Rep.Int32, &[a_val, b_val])
+        new_n := try g.InsertBefore(n, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, &[s_phi, ab])
         try g.ReplaceUses(n, new_n)
         try g.Remove(n)
         return true
     }
     // `(s_phi + a) + b` -> `s_phi + (a + b)` OR `(s_phi - a) - b` -> `s_phi - (a + b)`.
-    ab := try g.InsertBefore(n, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, [a_val, b_val][..])
-    try g.SetInputs(n, [s_phi, ab][..])
+    ab := try g.InsertBefore(n, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, &[a_val, b_val])
+    try g.SetInputs(n, &[s_phi, ab])
     return true
 }
 

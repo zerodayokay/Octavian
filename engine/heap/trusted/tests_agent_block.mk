@@ -297,3 +297,45 @@ test "hooks block: the interrupt slot passes its context word and the agent's vi
     Assert(hb.exec.CallRay(ag.Lend(), 8, 1).Must() == 109 && ag.Cx().pending == word.True)
     Assert(b.Free() == 0)
 }
+
+struct LazySlabItem {
+    tag: u64
+    seq: u32
+}
+
+MakeLazySlabItem(): LazySlabItem {
+    return LazySlabItem(tag: 0x51AB_C0DE_1234_5678, seq: 42)
+}
+
+test "BlockSlab.NewLazy commits zero blocks until first CommitFirst/CommitNext and releases cleanly" {
+    // Untouched lazy slab releases cleanly without reserving or committing.
+    var untouched := try BlockSlab[LazySlabItem].NewLazy(4)
+    Assert(untouched.MaxBlocks() == 4)
+    Assert(untouched.CommittedBlocks() == 0)
+    Assert(untouched.At(0).IsNone())
+    untouched.Release()
+
+    // CommitFirst reserves and commits block 0 only; repeated CommitFirst does not commit block 1.
+    var slab := try BlockSlab[LazySlabItem].NewLazy(3)
+    defer slab.Release()
+    Assert(slab.CommittedBlocks() == 0 && slab.At(0).IsNone())
+    r0 := try slab.CommitFirst(MakeLazySlabItem)
+    Assert(r0.committed && r0.blocks == 1)
+    Assert(slab.CommittedBlocks() == 1)
+    item0 := slab.At(0).Must()
+    Assert(item0.tag == 0x51AB_C0DE_1234_5678 && item0.seq == 42)
+    Assert(slab.At(1).IsNone())
+
+    r0_dup := try slab.CommitFirst(MakeLazySlabItem)
+    Assert(!r0_dup.committed && r0_dup.blocks == 1)
+    Assert(slab.CommittedBlocks() == 1)
+    Assert(slab.At(1).IsNone())
+
+    // CommitNext grows block 1 and preserves block 0.
+    r1 := try slab.CommitNext(MakeLazySlabItem)
+    Assert(r1.committed && r1.blocks == 2)
+    Assert(slab.CommittedBlocks() == 2)
+    Assert(slab.At(0).Must().tag == 0x51AB_C0DE_1234_5678)
+    Assert(slab.At(1).Must().seq == 42)
+    Assert(slab.At(2).IsNone())
+}

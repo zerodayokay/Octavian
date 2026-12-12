@@ -87,13 +87,13 @@ export ReprlSession.Handshake[T: ReprlTransport](mut self, tr: mut T): bool {
         return false
     }
     helo := EncodeHelo()
-    if !tr.WriteCtrl(helo[..]) {
+    if !tr.WriteCtrl(&helo) {
         self.phase = ReprlPhase.Closed
         return false
     }
     var ack: [4]u8 = [0; 4]
-    got := tr.ReadCtrl(mut ack[..])
-    if got != 4 || !VerifyHelo(ack[..]) {
+    got := tr.ReadCtrl(mut ack)
+    if got != 4 || !VerifyHelo(&ack) {
         self.phase = ReprlPhase.Closed
         return false
     }
@@ -113,7 +113,7 @@ export ReprlSession.StepOnce[T: ReprlTransport, E: ReprlExecutor](
         return ReprlStepResult.BadWire
     }
     var hdr: [12]u8 = [0; 12]
-    got := tr.ReadCtrl(mut hdr[..])
+    got := tr.ReadCtrl(mut hdr)
     if got == 0 {
         self.phase = ReprlPhase.Closed
         return ReprlStepResult.Eof
@@ -122,7 +122,7 @@ export ReprlSession.StepOnce[T: ReprlTransport, E: ReprlExecutor](
         self.phase = ReprlPhase.Closed
         return ReprlStepResult.BadWire
     }
-    raw_len := DecodeExecCommand(hdr[..]) else {
+    raw_len := DecodeExecCommand(&hdr) else {
         self.phase = ReprlPhase.Closed
         return ReprlStepResult.BadWire
     }
@@ -171,7 +171,7 @@ export ReprlSession.StepOnce[T: ReprlTransport, E: ReprlExecutor](
     }
 
     st_frame := EncodeStatus(self.last_status)
-    if !tr.WriteCtrl(st_frame[..]) {
+    if !tr.WriteCtrl(&st_frame) {
         self.phase = ReprlPhase.Closed
         return ReprlStepResult.BadWire
     }
@@ -434,8 +434,8 @@ impl ReprlTransport for PosixReprlTransport {
     PublishShm(mut self, cov: &ShmCoverage): bool {
         if sf := &self.shm_file {
             var hdr: [4]u8 = [0; 4]
-            _ = bits.WriteU32LE(mut hdr[..], 0, cov.EdgeCount())
-            _ = sf.WriteAt(self.io, 0, hdr[..]) else { return false }
+            _ = bits.WriteU32LE(mut hdr, 0, cov.EdgeCount())
+            _ = sf.WriteAt(self.io, 0, &hdr) else { return false }
         }
         return true
     }

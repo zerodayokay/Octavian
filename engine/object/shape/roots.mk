@@ -39,6 +39,9 @@ RootFlags(key: &RootShapeKey): u16 {
     if key.html_dda {
         f = f | ShapeFlagIsHtmlDda
     }
+    if key.immutable_proto {
+        f = f | ShapeFlagImmutableProto
+    }
     return f
 }
 

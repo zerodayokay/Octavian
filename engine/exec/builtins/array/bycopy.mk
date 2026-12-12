@@ -208,7 +208,7 @@ Flatten(env: mut runtime.Env, fp: u64, t: &runtime.Temps, l: &runtime.Temps, len
         // ii. If mapper is present: 1. Set element to ? Call(mapper, thisArg, « element, sourceIndex, source »).
         if mapping {
             args := [element, Num(k), l.Load(&*env.vs, FlSource)]
-            element = runtime.Call(env, runtime.Arg(&*env, fp, 0), runtime.Arg(&*env, fp, 1), args[..])
+            element = runtime.Call(env, runtime.Arg(&*env, fp, 0), runtime.Arg(&*env, fp, 1), &args)
             if word.IsSentinel(element) {
                 return Threw(element)
             }

@@ -17,9 +17,9 @@ test "L7-03 e-graph key: the representation, all 64 immediate bits and a double'
     // `Copy` chooses its representation per node: one value copied as Tagged and as Int32 is two values. (A `Param`
     // is a leaf, never hash-consed: it is pinned at the entry.)
     x := try eg.MakeLeaf(0, helios_ir.Op.Param, helios_ir.Rep.Tagged)
-    pt := try eg.Make(helios_ir.Op.Copy, helios_ir.Rep.Tagged, 0, [x][..])
-    pi := try eg.Make(helios_ir.Op.Copy, helios_ir.Rep.Int32, 0, [x][..])
-    pt2 := try eg.Make(helios_ir.Op.Copy, helios_ir.Rep.Tagged, 0, [x][..])
+    pt := try eg.Make(helios_ir.Op.Copy, helios_ir.Rep.Tagged, 0, &[x])
+    pi := try eg.Make(helios_ir.Op.Copy, helios_ir.Rep.Int32, 0, &[x])
+    pt2 := try eg.Make(helios_ir.Op.Copy, helios_ir.Rep.Tagged, 0, &[x])
     Assert(pt != pi && pt == pt2)
     // Immediates equal in their low 32 bits, differing above them and in bit 63 alone.
     rw := helios_ir.Rep.Word64
@@ -59,18 +59,18 @@ test "L7-03 e-graph key: a union that moves a root after hashing only loses shar
     a := try eg.MakeLeaf(0, helios_ir.Op.UnboxInt32, ri)
     b := try eg.MakeLeaf(1, helios_ir.Op.UnboxInt32, ri)
     c := try eg.MakeLeaf(2, helios_ir.Op.UnboxInt32, ri)
-    neg_b := try eg.Make(helios_ir.Op.Int32Neg, ri, 0, [b][..])
+    neg_b := try eg.Make(helios_ir.Op.Int32Neg, ri, 0, &[b])
     Assert(eg.Find(b) == b)
-    _ = try eg.Make(helios_ir.Op.Int32Xor, ri, 0, [a, b][..])
+    _ = try eg.Make(helios_ir.Op.Int32Xor, ri, 0, &[a, b])
     // b's class now has a's root, below the root `neg_b` was hashed with.
     Assert(eg.Find(b) == a && eg.Same(a, b))
     // The same node made again is a second node: the old entry's hash used the old root (missed sharing).
-    neg_b2 := try eg.Make(helios_ir.Op.Int32Neg, ri, 0, [b][..])
+    neg_b2 := try eg.Make(helios_ir.Op.Int32Neg, ri, 0, &[b])
     Assert(neg_b2 != neg_b && eg.IsNode(neg_b2))
     // A congruent node over the new root finds the new entry: sharing through the class, by current roots.
-    neg_a := try eg.Make(helios_ir.Op.Int32Neg, ri, 0, [a][..])
+    neg_a := try eg.Make(helios_ir.Op.Int32Neg, ri, 0, &[a])
     Assert(neg_a == neg_b2)
     // A node over another class is never one of them.
-    neg_c := try eg.Make(helios_ir.Op.Int32Neg, ri, 0, [c][..])
+    neg_c := try eg.Make(helios_ir.Op.Int32Neg, ri, 0, &[c])
     Assert(neg_c != neg_b && neg_c != neg_b2 && !eg.Same(neg_c, neg_b))
 }

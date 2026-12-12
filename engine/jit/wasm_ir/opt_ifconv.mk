@@ -285,12 +285,12 @@ MaterializeIfConvCond(f: mut Func, h: BlockId, info: CondTermInfo): WasmIrError!
         }
         cmp_op := CmpCCToOp(info.cc, false)
         cargs: [2]ValId = [info.lhs, info.rhs]
-        cid := try f.AppendInstFlags(h, cmp_op, IrType.I32, InstFlagPure, cargs[..], 0, 0)
+        cid := try f.AppendInstFlags(h, cmp_op, IrType.I32, InstFlagPure, &cargs, 0, 0)
         return (cond: f.insts[Cast[int](cid)].result, swap: false)
     }
     cmp_op := CmpCCToOp(info.cc, true)
     cargs: [2]ValId = [info.lhs, info.rhs]
-    cid := try f.AppendInstFlags(h, cmp_op, IrType.I32, InstFlagPure, cargs[..], 0, 0)
+    cid := try f.AppendInstFlags(h, cmp_op, IrType.I32, InstFlagPure, &cargs, 0, 0)
     return (cond: f.insts[Cast[int](cid)].result, swap: false)
 }
 
@@ -478,7 +478,7 @@ export RunIfConvert(a: &Arena, f: mut Func): WasmIrError!bool {
                 merged.Push(tv) else { fail WasmIrError.Oom() }
             } else {
                 sel_args: [3]ValId = if swap_sel { [cond_v, ev, tv] } else { [cond_v, tv, ev] }
-                sel_id := try f.AppendInstFlags(h, IrOp.Select, m_types[k], InstFlagPure, sel_args[..], 0, 0)
+                sel_id := try f.AppendInstFlags(h, IrOp.Select, m_types[k], InstFlagPure, &sel_args, 0, 0)
                 merged.Push(f.insts[Cast[int](sel_id)].result) else { fail WasmIrError.Oom() }
             }
         }

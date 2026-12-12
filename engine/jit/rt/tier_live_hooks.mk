@@ -169,7 +169,7 @@ LiveTierOnBudget(ctx: uint, cx_ref: mut cx.Cx, fn_idx: u32) {
 // Dispatches Glint & OSR via the lightweight GPR-only `EntryRoute` (saving 320B XMM save/restore traffic),
 // and Helios / agent-overlay entries via the full XMM `EntryRoute`.
 LiveTierEnter(ctx: uint, env: mut runtime.Env, code_addr: uint, fp: u64): word.Value {
-    if Target.os != Os.Windows || Target.arch != Arch.X64 || fp == 0 || code_addr == 0 || ctx == 0 || (ctx & 7) != 0 {
+    if !IsJsJitSupported() || fp == 0 || code_addr == 0 || ctx == 0 || (ctx & 7) != 0 {
         return EntInternal(env)
     }
     st := RtRef[LiveTierState](ctx)
@@ -322,7 +322,7 @@ LiveTierEnter(ctx: uint, env: mut runtime.Env, code_addr: uint, fp: u64): word.V
 // Lock-free O(1) OSR entry lookup (`O11`, `O12B`): matches Glint multi-PC OSR or Helios single-header `pc` OSR.
 LiveTierOsrEntry(ctx: uint, cx_ref: &cx.Cx, fn_idx: u32, pc: u32): uint {
     _ = cx_ref
-    if Target.os != Os.Windows || Target.arch != Arch.X64 || ctx == 0 || (ctx & 7) != 0 {
+    if !IsJsJitSupported() || ctx == 0 || (ctx & 7) != 0 {
         return 0
     }
     st := RtRef[LiveTierState](ctx)
@@ -357,7 +357,7 @@ struct LiveRunRxArgs {
 }
 
 LiveTierRunRegex(ctx: uint, pat_id: u32, input_ptr: uint, start_pos: i32): i32 {
-    if Target.os != Os.Windows || Target.arch != Arch.X64 || start_pos < 0 {
+    if !IsJsJitSupported() || start_pos < 0 {
         return -1
     }
     args := LiveRunRxArgs(pat_id: pat_id, input_ptr: input_ptr, start_pos: start_pos)
@@ -504,11 +504,11 @@ impl stack.LiveNativeMapProvider for LiveTierState {
                 rs := &self.region_stubs[i]
                 if rs.ray_range.start == got.start && rs.ray_range.end == got.end &&
                     rs.ray_range.cluster_id == got.cluster_id && rs.ray_range.code_index == got.code_index {
-                    return stack.StageVariableStackMap(code_table, rs.ray_range, 4, self.ray_maps[..])
+                    return stack.StageVariableStackMap(code_table, rs.ray_range, 4, &self.ray_maps)
                 }
                 if rs.native_range.start == got.start && rs.native_range.end == got.end &&
                     rs.native_range.cluster_id == got.cluster_id && rs.native_range.code_index == got.code_index {
-                    return stack.StageVariableStackMap(code_table, rs.native_range, 4, self.native_maps[..])
+                    return stack.StageVariableStackMap(code_table, rs.native_range, 4, &self.native_maps)
                 }
             }
             return none

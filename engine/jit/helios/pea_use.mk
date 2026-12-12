@@ -247,7 +247,7 @@ PeaPass.Real(mut self, g: mut helios_ir.Graph, al: u32, w: int, at: helios_ir.No
         // One detached box per materialized node: it is pure, so every use that `m` dominates may share it.
         if self.boxed_of[v] != m {
             self.boxed_of[v] = m
-            self.boxed[v] = try g.AddImm(helios_ir.NoBlock, helios_ir.Op.BoxIndex, helios_ir.Rep.Tagged, u64(u8(helios_ir.TagKind.Object)), [m][..])
+            self.boxed[v] = try g.AddImm(helios_ir.NoBlock, helios_ir.Op.BoxIndex, helios_ir.Rep.Tagged, u64(u8(helios_ir.TagKind.Object)), &[m])
         }
         return self.boxed[v]
     }
@@ -260,7 +260,7 @@ PeaPass.Real(mut self, g: mut helios_ir.Graph, al: u32, w: int, at: helios_ir.No
 // A load of materialized array `m`'s elements store, placed before `at`.
 PeaPass.ElementsOf(mut self, g: mut helios_ir.Graph, m: helios_ir.NodeId, at: helios_ir.NodeId): layout.CompileError!helios_ir.NodeId {
     anchor := try self.EffectAnchor(g, at)
-    e := try g.InsertBefore(anchor, helios_ir.Op.LoadField, helios_ir.Rep.Index32, [m][..])
+    e := try g.InsertBefore(anchor, helios_ir.Op.LoadField, helios_ir.Rep.Index32, &[m])
     try g.SetImm(e, self.shapes.elements_off)
     try g.SetLocs(e, self.shapes.elements_locs)
     return e

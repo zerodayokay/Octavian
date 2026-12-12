@@ -4,7 +4,6 @@
 
 import record
 import std.fs
-import std.json
 
 // Root is the repository root as seen from the test's directory.
 Root(sys: &System): str {
@@ -40,13 +39,13 @@ Qjs(sys: &System, root: str): str from sys {
 test "MedianCI: the median and the binomial interval, as mk bench gives them" (sys: &System) {
     a := sys.arena
     // 10 times: P(X <= 1) = 11/1024 <= 2.5% < P(X <= 2), so k = 2.
-    s := MedianCI(a, [9.0, 1.0, 8.0, 2.0, 7.0, 3.0, 6.0, 4.0, 5.0, 10.0][..]).Must()
+    s := MedianCI(a, &[9.0, 1.0, 8.0, 2.0, 7.0, 3.0, 6.0, 4.0, 5.0, 10.0]).Must()
     Assert(s.ok && s.median == 5.5 && s.lo == 2.0 && s.hi == 9.0)
     // 5 times: P(X = 0) = 1/32 > 2.5%, so no 95% interval exists.
-    t := MedianCI(a, [3.0, 1.0, 2.0, 5.0, 4.0][..]).Must()
+    t := MedianCI(a, &[3.0, 1.0, 2.0, 5.0, 4.0]).Must()
     Assert(!t.ok && t.median == 3.0 && t.lo == 1.0 && t.hi == 5.0)
     none_: [0]f64 = []
-    Assert(!MedianCI(a, none_[..]).Must().ok)
+    Assert(!MedianCI(a, &none_).Must().ok)
     // MaxTimes equal times: the interval collapses on them, no underflow.
     var many := List[f64].New(a)
     for i in 0..MaxTimes {
@@ -96,8 +95,7 @@ test "a record survives JSON: every field and raw time" (sys: &System) {
     rows.Push(StartupRow(a, times).Must()).Must()
     rec := record.Record(suite: "startup", command: "oct_bench run startup", machine: "m", mk: "634b9d2d", build: "octavian 0.1", time: "2026-11-25T00:00:00Z", mk_timing: false, rows: rows)
     text := RecordJson(a, &rec).Must()
-    v := json.Parse(a, text).Must()
-    back := record.Record.FromJson(a, &v).Must()
+    back := record.Record.ParseJson(a, text).Must()
     Assert(back.suite == "startup" && back.mk == "634b9d2d" && !back.mk_timing && back.rows.Len() == 1)
     Assert(back.rows[0].times_ns.Len() == 3 && back.rows[0].times_ns[2] == 1600000.0 && back.rows[0].median_ns == 1500000.0)
     Assert(back.rows[0].peer.IsNone())
@@ -108,7 +106,7 @@ test "run startup: fresh processes timed, warm-up dropped; a failing child fails
     root := Root(sys)
     qjs := Qjs(sys, root)
     empty := a.Fmt("{r}/tests/bench/empty.js", (r: root)).Must()
-    step := TimeStartup(a, sys.io, [qjs, "--script", empty][..], 2, 10).Must()
+    step := TimeStartup(a, sys.io, &[qjs, "--script", empty], 2, 10).Must()
     match step {
         .Times(list) {
             Assert(list.Len() == 10)
@@ -122,11 +120,11 @@ test "run startup: fresh processes timed, warm-up dropped; a failing child fails
     }
     // A script that throws exits 1: the measurement is refused.
     bad := a.Fmt("{r}/tests/bench/throws.js", (r: root)).Must()
-    match TimeStartup(a, sys.io, [qjs, "--script", bad][..], 0, 10).Must() {
+    match TimeStartup(a, sys.io, &[qjs, "--script", bad], 0, 10).Must() {
         .Failed(why) { Assert(why.Has("exited with 1")) }
         _ { Assert(false) }
     }
-    match TimeStartup(a, sys.io, ["./no-such-octavian.exe", empty][..], 0, 10).Must() {
+    match TimeStartup(a, sys.io, &["./no-such-octavian.exe", empty], 0, 10).Must() {
         .Failed(why) { Assert(why.Has("cannot start")) }
         _ { Assert(false) }
     }
@@ -181,17 +179,17 @@ test "publish: refused without MK_TIMING, the quiet word, a timed record on that
     a := sys.arena
     quiet := "name: quiet box\nquiet: yes 2026-12-01 owner\n"
     good := [OneRow(a, "startup", 10.0, 9.0, 11.0, true, none)]
-    Assert(CheckPublish(a, "", quiet, ["qjs"][..], good[..]).Must().Must().Has("MK_TIMING"))
-    Assert(CheckPublish(a, "1", "name: quiet box\nquiet: no\n", ["qjs"][..], good[..]).Must().Must().Has("quiet"))
+    Assert(CheckPublish(a, "", quiet, &["qjs"], &good).Must().Must().Has("MK_TIMING"))
+    Assert(CheckPublish(a, "1", "name: quiet box\nquiet: no\n", &["qjs"], &good).Must().Must().Has("quiet"))
     untimed := [OneRow(a, "startup", 10.0, 9.0, 11.0, false, none)]
-    Assert(CheckPublish(a, "1", quiet, ["qjs"][..], untimed[..]).Must().Must().Has("without MK_TIMING"))
+    Assert(CheckPublish(a, "1", quiet, &["qjs"], &untimed).Must().Must().Has("without MK_TIMING"))
     elsewhere := "name: another box\nquiet: yes 2026-12-01 owner\n"
-    Assert(CheckPublish(a, "1", elsewhere, ["qjs"][..], good[..]).Must().Must().Has("not the quiet machine"))
+    Assert(CheckPublish(a, "1", elsewhere, &["qjs"], &good).Must().Must().Has("not the quiet machine"))
     peer := [OneRow(a, "startup", 10.0, 9.0, 11.0, true, some("d8"))]
-    Assert(CheckPublish(a, "1", quiet, ["qjs"][..], peer[..]).Must().Must().Has("PF4"))
+    Assert(CheckPublish(a, "1", quiet, &["qjs"], &peer).Must().Must().Has("PF4"))
     // Everything in order: no refusal, and RESULTS.md carries the row.
-    Assert(CheckPublish(a, "1", quiet, ["qjs"][..], good[..]).Must().IsNone())
-    md := ResultsMd(a, quiet, good[..]).Must()
+    Assert(CheckPublish(a, "1", quiet, &["qjs"], &good).Must().IsNone())
+    md := ResultsMd(a, quiet, &good).Must()
     Assert(md.Has("Machine: quiet box") && md.Has("| startup | startup | 0.000 ms |"))
 }
 
@@ -219,6 +217,6 @@ test "warm batches report a sustained plateau or an absent onset" (sys: &System)
     var processes := List[record.WarmProcess].New(a)
     processes.Push(stable).Must()
     details := record.WarmDetails(iterations_per_batch: 4, peer_build: "peer", processes: processes)
-    encoded := json.Parse(a, WarmRecordJson(a, &summary, &details).Must()).Must()
-    Assert(record.Record.FromJson(a, &encoded).Must().suite == "warm")
+    encoded := WarmRecordJson(a, &summary, &details).Must()
+    Assert(record.Record.ParseJson(a, encoded).Must().suite == "warm")
 }

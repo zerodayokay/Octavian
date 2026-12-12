@@ -272,6 +272,10 @@ Marker.Rescan(mut self, owner: u32): u32 {
         blocks := self.bt.CommittedLen()
         var b: u32 = 0
         for b < blocks {
+            b = self.bt.NextOwnBlock(b, blocks)
+            if b >= blocks {
+                break
+            }
             sf := self.bt.LoadStateFlags(b)
             if (sf.flags & trusted.BlockFlagRescan) != 0 && IsAgentOld(self.bt, b, sf.state, owner) {
                 _ = self.bt.FetchAndFlags(b, 0xFF ^ trusted.BlockFlagRescan)

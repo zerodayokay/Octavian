@@ -18,7 +18,7 @@ export CanonicalizeLegacy(cu: u32): u32 {
     // 3. Let cp be the code point whose numeric value is the numeric value of ch. 4. Let u be toUppercase(« cp »),
     // according to the Unicode Default Case Conversion algorithm (UnicodeData.txt and SpecialCasing.txt's
     // unconditional mappings). 5. Let uStr be CodePointsToString(u).
-    packed := LookupPackedMap(UpperMapKeys[..], UpperMapVals[..], cu)
+    packed := LookupPackedMap(&UpperMapKeys, &UpperMapVals, cu)
     if packed == 0 {
         return cu
     }
@@ -37,10 +37,10 @@ export CanonicalizeLegacy(cu: u32): u32 {
 
 /// The code points simple case folding changes, sorted, and what each folds to (`CanonicalizeUnicode`'s pairs).
 export FoldPairs(): (keys: []u32, vals: []u32) {
-    return (keys: (&CaseFoldKeys)[..], vals: (&CaseFoldVals)[..])
+    return (keys: &CaseFoldKeys, vals: &CaseFoldVals)
 }
 
 /// The code points that may have a full uppercase mapping, sorted: `CanonicalizeLegacy` changes only these.
 export UpperKeys(): []u32 {
-    return (&UpperMapKeys)[..]
+    return &UpperMapKeys
 }

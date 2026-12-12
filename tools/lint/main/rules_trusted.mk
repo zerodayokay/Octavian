@@ -57,7 +57,7 @@ TrustedUseProblem(code: str, hit: int, name: str): str from code, name {
     }
     if end + 1 < bs.Len() && bs[end] == ByteDot {
         member := IdentStartingAt(code, end + 1)
-        if member.Len() > 0 && !ListHas(TrustedTableMethods[..], member) {
+        if member.Len() > 0 && !ListHas(&TrustedTableMethods, member) {
             return "SX8: access to a TrustedTable outside its methods; read it through `TrustedTable.Get`"
         }
     }

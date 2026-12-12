@@ -84,14 +84,14 @@ const RulesPlantedExprs: [31]RulesTerm = [
 
 // The planted rules, run by the reference matcher.
 RulesPlantedMatch(eg: mut Egraph, n: EgraphId): layout.CompileError!void {
-    try RulesRefMatchIn(eg, n, RulesPlantedRules[..], RulesPlantedFires[..], RulesPlantedTerms[..], RulesPlantedExprs[..])
+    try RulesRefMatchIn(eg, n, &RulesPlantedRules, &RulesPlantedFires, &RulesPlantedTerms, &RulesPlantedExprs)
 }
 
 // The checker's finding on planted rule `ri` with constants `consts` and operand vectors `vectors`, and whether the
 // rule's left side was rewritten.
 RulesPlantedCheck(a: &Arena, ri: int, consts: []u32, vectors: []u64): layout.CompileError!(found: ?RulesFinding, fired: bool) {
     var fired := false
-    found := try RulesCheck(a, RulesPlantedMatch, RulesPlantedRules[..], RulesPlantedTerms[..], ri, consts, vectors, mut fired)
+    found := try RulesCheck(a, RulesPlantedMatch, &RulesPlantedRules, &RulesPlantedTerms, ri, consts, vectors, mut fired)
     return (found: found, fired: fired)
 }
 
@@ -108,11 +108,11 @@ test "L7-26 rules: a planted wrong constant, missing mask and swapped operand ar
     no_vectors: [0]u64 = []
     small: [3]u32 = [0, 1, 2]
     big: [3]u32 = [0, 32, 0]
-    Assert(try RulesPlantedCaught(&arena, 0, small[..], no_vectors[..]))
-    Assert(try RulesPlantedCaught(&arena, 1, big[..], no_vectors[..]))
-    Assert(try RulesPlantedCaught(&arena, 2, small[..], no_vectors[..]))
+    Assert(try RulesPlantedCaught(&arena, 0, &small, &no_vectors))
+    Assert(try RulesPlantedCaught(&arena, 1, &big, &no_vectors))
+    Assert(try RulesPlantedCaught(&arena, 2, &small, &no_vectors))
     // shl-big is right on counts without bit 5 (it does not fire on them).
-    Assert((try RulesPlantedCheck(&arena, 1, small[..], no_vectors[..])).found.IsNone())
+    Assert((try RulesPlantedCheck(&arena, 1, &small, &no_vectors)).found.IsNone())
 }
 
 test "L7-26 rules: a planted rule right on every boundary is caught only on other operands, which the corpus gives" (sys: &System) {
@@ -121,12 +121,12 @@ test "L7-26 rules: a planted rule right on every boundary is caught only on othe
     no_vectors: [0]u64 = []
     zero: [1]u32 = [0]
     // The boundary sweep alone passes it: bits 1 and 2 agree in 0, 1, -1, 2^31 - 1, -2^31, 32 and 33.
-    passed := try RulesPlantedCheck(&arena, 3, zero[..], no_vectors[..])
+    passed := try RulesPlantedCheck(&arena, 3, &zero, &no_vectors)
     Assert(passed.fired && passed.found.IsNone())
     // One operand vector with x = 2 catches it: why each corpus seed carries vectors and T2 fuzzes them.
     var two: [RulesMaxVars]u64 = [0; RulesMaxVars]
     two[0] = 2
-    Assert(try RulesPlantedCaught(&arena, 3, zero[..], two[..]))
+    Assert(try RulesPlantedCaught(&arena, 3, &zero, &two))
 }
 
 test "L7-26 rules: a planted rule right for small shift counts only is caught on the shift-count edges" (sys: &System) {
@@ -134,12 +134,12 @@ test "L7-26 rules: a planted rule right for small shift counts only is caught on
     defer arena.Free()
     no_vectors: [0]u64 = []
     small: [3]u32 = [0, 1, 2]
-    Assert((try RulesPlantedCheck(&arena, 4, small[..], no_vectors[..])).found.IsNone())
+    Assert((try RulesPlantedCheck(&arena, 4, &small, &no_vectors)).found.IsNone())
     edge: [3]u32 = [0, 1, 31]
-    Assert(try RulesPlantedCaught(&arena, 4, edge[..], no_vectors[..]))
+    Assert(try RulesPlantedCaught(&arena, 4, &edge, &no_vectors))
     // The sweep's constant pairs include (1, 31): it catches the rule without help.
     var fired := arena.Slice[bool](RulesPlantedRules.Len()) else { Panic("no arena") }
-    found := (try RulesTestSweep(sys.heap, RulesPlantedMatch, RulesPlantedRules[4..5], RulesPlantedTerms[..], fired)) else { Panic("the sweep missed shl-shl") }
+    found := (try RulesTestSweep(sys.heap, RulesPlantedMatch, RulesPlantedRules[4..5], &RulesPlantedTerms, fired)) else { Panic("the sweep missed shl-shl") }
     Assert(found.kind == RulesFindingKind.Differs)
 }
 
@@ -154,7 +154,7 @@ RulesPlantedWide(eg: mut Egraph, n: EgraphId): layout.CompileError!void {
     for m != EgraphNone {
         if eg.Op(m) == helios_ir.Op.ConstInt32 && eg.Imm(m) == 0 {
             k := try eg.Make(helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 1 << 32, EgraphNoArgs)
-            r := try eg.Make(helios_ir.Op.Int32Or, helios_ir.Rep.Int32, 0, [eg.Arg(n, 0), k][..])
+            r := try eg.Make(helios_ir.Op.Int32Or, helios_ir.Rep.Int32, 0, &[eg.Arg(n, 0), k])
             _ = try eg.Rewrite(n, r)
             return
         }
@@ -174,9 +174,9 @@ test "L7-26 rules: a right side with a non-canonical constant is caught" (sys: &
     no_vectors: [0]u64 = []
     zero: [1]u32 = [0]
     var fired := false
-    found := try RulesCheck(&arena, RulesPlantedWide, RulesPlantedWideRules[..], RulesPlantedWideTerms[..], 0, zero[..], no_vectors[..], mut fired)
+    found := try RulesCheck(&arena, RulesPlantedWide, &RulesPlantedWideRules, &RulesPlantedWideTerms, 0, &zero, &no_vectors, mut fired)
     got := found else { Panic("the non-canonical constant was not caught") }
     Assert(fired && got.kind == RulesFindingKind.Noncanonical)
     // The generated matcher builds no such constant on it.
-    Assert((try RulesCheck(&arena, RulesMatch, RulesPlantedWideRules[..], RulesPlantedWideTerms[..], 0, zero[..], no_vectors[..], mut fired)).IsNone())
+    Assert((try RulesCheck(&arena, RulesMatch, &RulesPlantedWideRules, &RulesPlantedWideTerms, 0, &zero, &no_vectors, mut fired)).IsNone())
 }

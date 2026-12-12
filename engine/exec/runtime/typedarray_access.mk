@@ -62,6 +62,9 @@ const FlagBufferDataStore: u64 = u64(1) << 35
 /// Flag bit 36 in `OffBufferExt`: `OffBufferMeta` lengths are scaled in 64 KiB Wasm pages.
 const FlagBufferLenInWasmPages: u64 = u64(1) << 36
 
+/// Flag bit 37 in `OffBufferExt`: host-backed external memory dispatched via `Env.HostExtRead`/`HostExtWrite`.
+const FlagBufferHostExt: u64 = u64(1) << 37
+
 /// Mask for 31-bit byte length in `OffBufferMeta`.
 const BufferLenMask: u64 = 0x7FFF_FFFF
 
@@ -540,12 +543,18 @@ TaReadLocalBits(env: &Env, w: &TypedArrayWitness, pos: u64, shift: u64): ?u64 {
         }
     }
     if (ext & FlagBufferExternalMem) != 0 {
-        hooks := env.WasmHooks() else {
-            return none
-        }
         elem_bytes := Cast[int](u64(1) << shift)
         var b: [8]u8 = [0; 8]
-        if !hooks.MemRead(Trunc[u32](ext & BufferExtIdMask), pos, mut b[0..elem_bytes]) {
+        mem_id := Trunc[u32](ext & BufferExtIdMask)
+        ok := if (ext & FlagBufferHostExt) != 0 {
+            env.HostExtRead(mem_id, pos, mut b[0..elem_bytes])
+        } else {
+            hooks := env.WasmHooks() else {
+                return none
+            }
+            hooks.MemRead(mem_id, pos, mut b[0..elem_bytes])
+        }
+        if !ok {
             return none
         }
         var out: u64 = 0
@@ -609,7 +618,7 @@ export TypedArrayGetElement(env: mut Env, ta_idx: u32, inst_type: u16, num_idx: 
 TypedGetBigInt64(env: mut Env, u: u64): word.Value {
     s := Trunc[i64](u)
     if s == 0 {
-        bi := bigint.NewBigInt(mut HeapOf(mut *env.s), false, ZeroBigIntLimbs[..]) else err {
+        bi := bigint.NewBigInt(mut HeapOf(mut *env.s), false, &ZeroBigIntLimbs) else err {
             _ = err
             return Fault(env, OutOfMemory)
         }
@@ -617,14 +626,14 @@ TypedGetBigInt64(env: mut Env, u: u64): word.Value {
     }
     if s < 0 {
         mag: [1]u64 = [0 -% u]
-        bi := bigint.NewBigInt(mut HeapOf(mut *env.s), true, mag[..]) else err {
+        bi := bigint.NewBigInt(mut HeapOf(mut *env.s), true, &mag) else err {
             _ = err
             return Fault(env, OutOfMemory)
         }
         return word.EncodeBigInt(bi) else { Fault(env, vm.RangeError) }
     }
     mag: [1]u64 = [u]
-    bi := bigint.NewBigInt(mut HeapOf(mut *env.s), false, mag[..]) else err {
+    bi := bigint.NewBigInt(mut HeapOf(mut *env.s), false, &mag) else err {
         _ = err
         return Fault(env, OutOfMemory)
     }
@@ -633,14 +642,14 @@ TypedGetBigInt64(env: mut Env, u: u64): word.Value {
 
 TypedGetBigUint64(env: mut Env, u: u64): word.Value {
     if u == 0 {
-        bi := bigint.NewBigInt(mut HeapOf(mut *env.s), false, ZeroBigIntLimbs[..]) else err {
+        bi := bigint.NewBigInt(mut HeapOf(mut *env.s), false, &ZeroBigIntLimbs) else err {
             _ = err
             return Fault(env, OutOfMemory)
         }
         return word.EncodeBigInt(bi) else { Fault(env, vm.RangeError) }
     }
     mag: [1]u64 = [u]
-    bi := bigint.NewBigInt(mut HeapOf(mut *env.s), false, mag[..]) else err {
+    bi := bigint.NewBigInt(mut HeapOf(mut *env.s), false, &mag) else err {
         _ = err
         return Fault(env, OutOfMemory)
     }
@@ -709,15 +718,19 @@ TaWriteLocalBits(env: &Env, w: &TypedArrayWitness, pos: u64, shift: u64, raw: u6
         return true
     }
     if (ext & FlagBufferExternalMem) != 0 {
-        hooks := env.WasmHooks() else {
-            return false
-        }
         elem_bytes := Cast[int](u64(1) << shift)
         var b: [8]u8 = [0; 8]
         for k in 0..elem_bytes {
             b[k] = Trunc[u8]((raw >> (Cast[u64](k) << 3)) & 0xFF)
         }
-        return hooks.MemWrite(Trunc[u32](ext & BufferExtIdMask), pos, b[0..elem_bytes])
+        mem_id := Trunc[u32](ext & BufferExtIdMask)
+        if (ext & FlagBufferHostExt) != 0 {
+            return env.HostExtWrite(mem_id, pos, b[0..elem_bytes])
+        }
+        hooks := env.WasmHooks() else {
+            return false
+        }
+        return hooks.MemWrite(mem_id, pos, b[0..elem_bytes])
     }
     store_idx := env.s.bt.CellLoadRef32(env.s.c, w.buf_idx, cage.ObjectHeaderBytes, cage.OffElements)
     if store_idx == 0 {
@@ -971,7 +984,7 @@ export TypedArraySetElement(env: mut Env, obj: u32, inst_type: u16, num_idx: f64
     obj_w := word.EncodeObject(obj) else {
         return Fault(env, vm.RangeError)
     }
-    t := ReserveTopWith(env, [obj_w, v][..]) else {
+    t := ReserveTopWith(env, &[obj_w, v]) else {
         return word.Exc
     }
     defer Release(env, t)

@@ -51,6 +51,17 @@ BlockTable.CellSpanAddr(&self, c: &cage.Cage, idx: u32, cell_size: u64, off: u64
     return some(r.addr +% Trunc[uint](off))
 }
 
+/// The `len` bytes from byte `off` (at least 8) of a cell already read through `ReadCell` (and `Resize`d to its true
+/// size), as one slice borrowed as `CellBytes`' is; none when the range leaves the reader's size. The reader passed HV4's
+/// one check, so only the span is checked here: a caller reading a cell's header fields and then its body takes one
+/// check instead of one per field.
+export BlockTable.ReaderBytes(&self, r: &CellReader, off: u64, len: u64): ?[]u8 from self {
+    if off < cage.CellHeaderBytes || off > r.size || len > r.size -% off {
+        return none
+    }
+    return some(RawSliceBytes[BlockTable](self, u64(r.addr) +% off, Cast[int](len)))
+}
+
 /// HV4's assertion for a span `CellSpanAddr` refused, in non-Release builds: string code names only spans
 /// inside its own cells, so a refusal is an engine bug or a corrupted cell. Release builds return the refusal.
 AssertSpanRefusedHv4() {

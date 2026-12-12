@@ -83,7 +83,7 @@ test "masm 3.9: the prologue, the epilogue and both slow paths decode as 3.9's t
     }
     targets := [u64(rs[0].arg)]
     r := masm_x64.Reach(chunk: 0x1000_0000, chunk_len: 0x1_0000, far: false)
-    masm_x64.Relocate(copy.ItemsMut(), 0x1000_0000, rs[0..1], targets[..], &r) else {
+    masm_x64.Relocate(copy.ItemsMut(), 0x1000_0000, rs[0..1], &targets, &r) else {
         Assert(false)
     }
     for i in 0..copy.Len() {
@@ -281,11 +281,11 @@ test "masm J17: compact prologue reads each stack page in descending order befor
         Assert(cpu.r[11] == 0xA1B2_C3D4 && touched == fs / 4096 && bottom == (fs > 4096))
         if fs == 65544 {
             got := try CallListing(sys, code, resume, ends.allocation) else { return }
-            Assert(SameListing(sys, got.Items(), [
+            Assert(SameListing(sys, got.Items(), &[
                 "mov\trax, -0x1000", "test\tdword ptr [rsp + rax], eax", "sub\trax, 0x1000",
                 "cmp\trax, -0x10000", try BranchText(sys.arena, "jge", 7),
                 "lea\trax, [rsp - 0x10008]", "test\tdword ptr [rax], eax", "sub\trsp, 0x10008",
-            ][..]))
+            ]))
         }
     }
 }

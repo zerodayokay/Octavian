@@ -17,8 +17,8 @@ LoopSameOutcomes(a: &Arena, g1: &helios_ir.Graph, g2: &helios_ir.Graph): layout.
         inputs := HtInputs(x, HtW(5))
         var m1 := try Model.New(a, 7, 20000)
         var m2 := try Model.New(a, 7, 20000)
-        o1 := try Run(a, g1, inputs[..], mut m1)
-        o2 := try Run(a, g2, inputs[..], mut m2)
+        o1 := try Run(a, g1, &inputs, mut m1)
+        o2 := try Run(a, g2, &inputs, mut m2)
         if o1.kind == OutcomeKind.Malformed || o1.kind == OutcomeKind.Unsupported || !o1.Same(&o2) || !m1.SameState(&m2) {
             return false
         }
@@ -30,7 +30,7 @@ LoopSameOutcomes(a: &Arena, g1: &helios_ir.Graph, g2: &helios_ir.Graph): layout.
 LoopRunOn(a: &Arena, g: &helios_ir.Graph, x: u64): layout.CompileError!Outcome from a {
     inputs := HtInputs(x, HtW(5))
     var m := try Model.New(a, 7, 20000)
-    return try Run(a, g, inputs[..], mut m)
+    return try Run(a, g, &inputs, mut m)
 }
 
 test "L7-02 loop shaping keeps the Outcome: the nest with a multi-level exit, the merged preheader" (sys: &System) {

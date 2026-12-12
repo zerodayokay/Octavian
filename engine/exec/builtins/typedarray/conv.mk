@@ -131,6 +131,27 @@ const StoreKindHeap: u8 = 0
 const StoreKindShared: u8 = 1
 const StoreKindDataStore: u8 = 2
 const StoreKindExternalMem: u8 = 3
+const StoreKindHostExt: u8 = 4
+
+StoreExtRead(env: &runtime.Env, sr: &StoreRef, pos: u64, dst: mut []u8): bool {
+    if sr.backing_kind == StoreKindHostExt {
+        return env.HostExtRead(sr.wasm_mem_id, pos, dst)
+    }
+    hooks := env.WasmHooks() else {
+        return false
+    }
+    return hooks.MemRead(sr.wasm_mem_id, pos, dst)
+}
+
+StoreExtWrite(env: &runtime.Env, sr: &StoreRef, pos: u64, src: []u8): bool {
+    if sr.backing_kind == StoreKindHostExt {
+        return env.HostExtWrite(sr.wasm_mem_id, pos, src)
+    }
+    hooks := env.WasmHooks() else {
+        return false
+    }
+    return hooks.MemWrite(sr.wasm_mem_id, pos, src)
+}
 
 /// Opens a `StoreRef` for buffer cell `buf_idx` (ArrayBuffer or SharedArrayBuffer), or `none` if empty/unbacked.
 export OpenStoreRef(env: &runtime.Env, buf_idx: u32): ?StoreRef {
@@ -160,12 +181,13 @@ export OpenStoreRef(env: &runtime.Env, buf_idx: u32): ?StoreRef {
         ))
     }
     if (ext & buffer.FlagBufferExternalMem) != 0 {
+        kind := if (ext & buffer.FlagBufferHostExt) != 0 { StoreKindHostExt } else { StoreKindExternalMem }
         return some(StoreRef(
             is_shared: false,
             store_idx: 0,
             store_size: 0,
             shared_off: 0,
-            backing_kind: StoreKindExternalMem,
+            backing_kind: kind,
             data_len: buffer.ArrayBufferByteLength(env, buf_idx),
             wasm_mem_id: buffer.BufferExternalMemId(env, buf_idx),
         ))
@@ -196,12 +218,9 @@ export StoreReadByte(env: &runtime.Env, sr: &StoreRef, pos: u64): u8 {
         }
         return env.s.c.DataLoad8(sr.shared_off +% pos)
     }
-    if sr.backing_kind == StoreKindExternalMem {
-        hooks := env.WasmHooks() else {
-            return 0
-        }
+    if sr.backing_kind == StoreKindExternalMem || sr.backing_kind == StoreKindHostExt {
         var b: [1]u8 = [0]
-        if !hooks.MemRead(sr.wasm_mem_id, pos, mut b[..]) {
+        if !StoreExtRead(env, sr, pos, mut b) {
             return 0
         }
         return b[0]
@@ -222,12 +241,9 @@ export StoreWriteByte(env: &runtime.Env, sr: &StoreRef, pos: u64, b: u8): bool {
         env.s.c.DataStore8(sr.shared_off +% pos, b)
         return true
     }
-    if sr.backing_kind == StoreKindExternalMem {
-        hooks := env.WasmHooks() else {
-            return false
-        }
+    if sr.backing_kind == StoreKindExternalMem || sr.backing_kind == StoreKindHostExt {
         src: [1]u8 = [b]
-        return hooks.MemWrite(sr.wasm_mem_id, pos, src[..])
+        return StoreExtWrite(env, sr, pos, &src)
     }
     return buffer.WriteByte(env, sr.store_idx, sr.store_size, pos, b)
 }
@@ -243,12 +259,9 @@ export StoreReadU16(env: &runtime.Env, sr: &StoreRef, pos: u64): u16 {
         }
         return env.s.c.DataLoad16(sr.shared_off +% pos)
     }
-    if sr.backing_kind == StoreKindExternalMem {
-        hooks := env.WasmHooks() else {
-            return 0
-        }
+    if sr.backing_kind == StoreKindExternalMem || sr.backing_kind == StoreKindHostExt {
         var b: [2]u8 = [0; 2]
-        if !hooks.MemRead(sr.wasm_mem_id, pos, mut b[..]) {
+        if !StoreExtRead(env, sr, pos, mut b) {
             return 0
         }
         return u16(b[0]) | (u16(b[1]) << 8)
@@ -269,12 +282,9 @@ export StoreWriteU16(env: &runtime.Env, sr: &StoreRef, pos: u64, v: u16): bool {
         env.s.c.DataStore16(sr.shared_off +% pos, v)
         return true
     }
-    if sr.backing_kind == StoreKindExternalMem {
-        hooks := env.WasmHooks() else {
-            return false
-        }
+    if sr.backing_kind == StoreKindExternalMem || sr.backing_kind == StoreKindHostExt {
         src: [2]u8 = [Trunc[u8](v & 0xFF), Trunc[u8]((v >> 8) & 0xFF)]
-        return hooks.MemWrite(sr.wasm_mem_id, pos, src[..])
+        return StoreExtWrite(env, sr, pos, &src)
     }
     return buffer.WriteU16(env, sr.store_idx, sr.store_size, pos, v, true)
 }
@@ -290,12 +300,9 @@ export StoreReadU32(env: &runtime.Env, sr: &StoreRef, pos: u64): u32 {
         }
         return env.s.c.DataLoad32(sr.shared_off +% pos)
     }
-    if sr.backing_kind == StoreKindExternalMem {
-        hooks := env.WasmHooks() else {
-            return 0
-        }
+    if sr.backing_kind == StoreKindExternalMem || sr.backing_kind == StoreKindHostExt {
         var b: [4]u8 = [0; 4]
-        if !hooks.MemRead(sr.wasm_mem_id, pos, mut b[..]) {
+        if !StoreExtRead(env, sr, pos, mut b) {
             return 0
         }
         return u32(b[0]) | (u32(b[1]) << 8) | (u32(b[2]) << 16) | (u32(b[3]) << 24)
@@ -316,17 +323,14 @@ export StoreWriteU32(env: &runtime.Env, sr: &StoreRef, pos: u64, v: u32): bool {
         env.s.c.DataStore32(sr.shared_off +% pos, v)
         return true
     }
-    if sr.backing_kind == StoreKindExternalMem {
-        hooks := env.WasmHooks() else {
-            return false
-        }
+    if sr.backing_kind == StoreKindExternalMem || sr.backing_kind == StoreKindHostExt {
         src: [4]u8 = [
             Trunc[u8](v & 0xFF),
             Trunc[u8]((v >> 8) & 0xFF),
             Trunc[u8]((v >> 16) & 0xFF),
             Trunc[u8]((v >> 24) & 0xFF),
         ]
-        return hooks.MemWrite(sr.wasm_mem_id, pos, src[..])
+        return StoreExtWrite(env, sr, pos, &src)
     }
     return buffer.WriteU32(env, sr.store_idx, sr.store_size, pos, v, true)
 }
@@ -342,12 +346,9 @@ export StoreReadU64(env: &runtime.Env, sr: &StoreRef, pos: u64): u64 {
         }
         return env.s.c.DataLoad64(sr.shared_off +% pos)
     }
-    if sr.backing_kind == StoreKindExternalMem {
-        hooks := env.WasmHooks() else {
-            return 0
-        }
+    if sr.backing_kind == StoreKindExternalMem || sr.backing_kind == StoreKindHostExt {
         var b: [8]u8 = [0; 8]
-        if !hooks.MemRead(sr.wasm_mem_id, pos, mut b[..]) {
+        if !StoreExtRead(env, sr, pos, mut b) {
             return 0
         }
         var out: u64 = 0
@@ -372,15 +373,12 @@ export StoreWriteU64(env: &runtime.Env, sr: &StoreRef, pos: u64, v: u64): bool {
         env.s.c.DataStore64(sr.shared_off +% pos, v)
         return true
     }
-    if sr.backing_kind == StoreKindExternalMem {
-        hooks := env.WasmHooks() else {
-            return false
-        }
+    if sr.backing_kind == StoreKindExternalMem || sr.backing_kind == StoreKindHostExt {
         var src: [8]u8 = [0; 8]
         for k in 0..8 {
             src[k] = Trunc[u8]((v >> (Cast[u64](k) << 3)) & 0xFF)
         }
-        return hooks.MemWrite(sr.wasm_mem_id, pos, src[..])
+        return StoreExtWrite(env, sr, pos, &src)
     }
     return buffer.WriteU64(env, sr.store_idx, sr.store_size, pos, v, true)
 }
@@ -590,7 +588,8 @@ export AreSameUnderlyingBuffer(env: &runtime.Env, a_buf: u32, b_buf: u32): bool 
             return buffer.BufferDataStoreIdx(env, a_buf).raw == buffer.BufferDataStoreIdx(env, b_buf).raw
         }
         if buffer.IsExternalMemBuffer(env, a_buf) && buffer.IsExternalMemBuffer(env, b_buf) {
-            return buffer.BufferExternalMemId(env, a_buf) == buffer.BufferExternalMemId(env, b_buf)
+            return buffer.IsHostExtBuffer(env, a_buf) == buffer.IsHostExtBuffer(env, b_buf) &&
+                buffer.BufferExternalMemId(env, a_buf) == buffer.BufferExternalMemId(env, b_buf)
         }
     }
     return false
@@ -857,7 +856,7 @@ export CompareTypedArrayElements(
     // 2. If comparator is not undefined:
     if !word.IsUndefined(comparator) {
         args := [x, y]
-        r := runtime.Call(env, comparator, word.Undefined, args[..])
+        r := runtime.Call(env, comparator, word.Undefined, &args)
         if word.IsSentinel(r) {
             return none
         }

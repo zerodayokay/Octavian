@@ -23,9 +23,9 @@ test "RT1a: a switch table's default, its cases in order, the first of a repeate
         lumen.SwitchCase(is_str: false, int_key: -3, str_atom: 0, target_pc: 20),
         lumen.SwitchCase(is_str: false, int_key: 5, str_atom: 0, target_pc: 30),
     ]
-    kt := cb.consts.AddSwitchTable(&a, 40, cases[..]).Must()
+    kt := cb.consts.AddSwitchTable(&a, 40, &cases).Must()
     ki := cb.consts.AddInt32(5).Must()
-    _ = cb.Emit(ops.Op.Return, [lumen.OpReg(1)][..]).Must()
+    _ = cb.Emit(ops.Op.Return, &[lumen.OpReg(1)]).Must()
     rec := cb.Build().Must()
     img := lumen.WriteImage(&a, &rec).Must()
 

@@ -22,7 +22,7 @@ ParseNativeCallers(a: &Arena into findings, text: str into a, findings: mut List
         }
         name := FirstField(line)
         caller := TrimSpace(line[name.Len()..line.Len()])
-        if !ListHas(NativeRegistrationFns[..], name) || caller != NativeCallerModule || ListHas(allowed.Items(), name) {
+        if !ListHas(&NativeRegistrationFns, name) || caller != NativeCallerModule || ListHas(allowed.Items(), name) {
             try AddFinding(a, findings, NativeCallersRule, NativeCallersPath, ln, "L-401: expected one `<registration function> oct_jit.rt` row per function")
             continue
         }

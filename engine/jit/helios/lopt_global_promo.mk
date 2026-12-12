@@ -499,9 +499,9 @@ UnboxPhiInput(g: mut helios_ir.Graph, raw: helios_ir.NodeId, old_phi: helios_ir.
             return y
         }
         if floating {
-            return try g.Add(helios_ir.NoBlock, helios_ir.Op.Int32ToFloat64, helios_ir.Rep.Float64, [y][..])
+            return try g.Add(helios_ir.NoBlock, helios_ir.Op.Int32ToFloat64, helios_ir.Rep.Float64, &[y])
         }
-        return try g.InsertBefore(g.Terminator(pred), helios_ir.Op.Int32ToFloat64, helios_ir.Rep.Float64, [y][..])
+        return try g.InsertBefore(g.Terminator(pred), helios_ir.Op.Int32ToFloat64, helios_ir.Rep.Float64, &[y])
     }
     if nd.op == helios_ir.Op.BoxFloat64 || nd.op == helios_ir.Op.BoxBit {
         return g.Input(x, 0)
@@ -579,9 +579,9 @@ export O2UnboxBoxedPhis(a: &Arena, g: mut helios_ir.Graph, floating: bool): layo
                             _ { helios_ir.Op.BoxFloat64 }
                         }
                         boxed := if floating {
-                            try g.Add(helios_ir.NoBlock, box_op, helios_ir.Rep.Tagged, [np][..])
+                            try g.Add(helios_ir.NoBlock, box_op, helios_ir.Rep.Tagged, &[np])
                         } else {
-                            try ReprAtStart(g, b, box_op, helios_ir.Rep.Tagged, [np][..])
+                            try ReprAtStart(g, b, box_op, helios_ir.Rep.Tagged, &[np])
                         }
                         try g.ReplaceUses(phi, boxed)
                         try g.Remove(phi)

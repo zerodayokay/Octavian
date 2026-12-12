@@ -44,7 +44,7 @@ BldRunInt32[V: ValidityCells](b: mut Builder, g: mut helios_ir.Graph, cells: &V,
     if res.outcome == SpecOutcome.Generic {
         return none
     }
-    return some(try g.Add(b.Block(), helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, [v][..]))
+    return some(try g.Add(b.Block(), helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, &[v]))
 }
 
 // `AddImm d, s, imm`: an int32 add that exits on overflow, boxed.
@@ -57,7 +57,7 @@ BldRunAddImm[V: ValidityCells](b: mut Builder, g: mut helios_ir.Graph, cells: &V
         // With `NoOverflow` in the ledger the add is the generic one.
         return try BldLowerGeneric(b, g, ins)
     }
-    boxed := try g.Add(b.Block(), helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, [res.node][..])
+    boxed := try g.Add(b.Block(), helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[res.node])
     try b.SetReg(int(ins.operands[0].val), boxed)
     return helios_ir.NoNode
 }
@@ -66,8 +66,8 @@ BldRunAddImm[V: ValidityCells](b: mut Builder, g: mut helios_ir.Graph, cells: &V
 BldRunLt[V: ValidityCells](b: mut Builder, g: mut helios_ir.Graph, cells: &V, ins: &lumen.DecodedInstr): layout.CompileError!helios_ir.NodeId {
     x := try BldRunInt32(b, g, cells, ins.operands[1].val) else { return try BldLowerGeneric(b, g, ins) }
     y := try BldRunInt32(b, g, cells, ins.operands[2].val) else { return try BldLowerGeneric(b, g, ins) }
-    lt := try g.Add(b.Block(), helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, [x, y][..])
-    boxed := try g.Add(b.Block(), helios_ir.Op.BoxBit, helios_ir.Rep.Tagged, [lt][..])
+    lt := try g.Add(b.Block(), helios_ir.Op.Int32Lt, helios_ir.Rep.Bit, &[x, y])
+    boxed := try g.Add(b.Block(), helios_ir.Op.BoxBit, helios_ir.Rep.Tagged, &[lt])
     try b.SetReg(int(ins.operands[0].val), boxed)
     return helios_ir.NoNode
 }
@@ -108,7 +108,7 @@ BldRunForced(a: &Arena, g: &helios_ir.Graph, x: u64, seed: u64, forced: []BldFor
         try m.ForceCall(f.k, f.w)
     }
     ins: [5]u64 = [BldRunClosure(), word.Undefined, 1, word.Undefined, x]
-    return try Run(a, g, ins[..], mut m)
+    return try Run(a, g, &ins, mut m)
 }
 
 // Boundary inputs as value words: int32 0, -1, 1, 3, 2^31 - 1 and -2^31; -0, NaN, +Infinity, -Infinity,
@@ -200,7 +200,7 @@ test "L5-04 run: a counting loop returns what Ray does; a non-int32 bound exits 
         o := try BldRunOn(&arena, &g, x, 7)
         if !word.IsInt32(x) {
             // The bound fails Lt's guard on the first iteration: resume at Lt (the header) with i = 0, r3 and r4 dead.
-            Assert(BldExitedAt(&o, helios_ir.CheckKind.Int32, pcs[0], [x, word.BoxInt32(0), out, out][..]))
+            Assert(BldExitedAt(&o, helios_ir.CheckKind.Int32, pcs[0], &[x, word.BoxInt32(0), out, out]))
             continue
         }
         n := word.UnboxInt32(x)
@@ -229,9 +229,9 @@ test "L5-05 run: a guarded add returns x + 1, exits NoOverflow at 2^31 - 1 and I
     for x in BldBoundary() {
         o := try BldRunOn(&arena, &g, x, 7)
         if !word.IsInt32(x) {
-            Assert(BldExitedAt(&o, helios_ir.CheckKind.Int32, 0, [x, out][..]))
+            Assert(BldExitedAt(&o, helios_ir.CheckKind.Int32, 0, &[x, out]))
         } else if x == word.BoxInt32(2147483647) {
-            Assert(BldExitedAt(&o, helios_ir.CheckKind.NoOverflow, 0, [x, out][..]))
+            Assert(BldExitedAt(&o, helios_ir.CheckKind.NoOverflow, 0, &[x, out]))
         } else {
             Assert(BldReturned(&o, word.BoxInt32(word.UnboxInt32(x) + 1)))
         }
@@ -258,10 +258,10 @@ test "L5-04 run: a never-run block exits Unreached at its start with Ray's regis
     for x in BldBoundary() {
         o := try BldRunOn(&arena, &g, x, 7)
         if !word.IsInt32(x) {
-            Assert(BldExitedAt(&o, helios_ir.CheckKind.Int32, 0, [x, out, out][..]))
+            Assert(BldExitedAt(&o, helios_ir.CheckKind.Int32, 0, &[x, out, out]))
         } else {
             // x < x is false, so the cold add runs: it exits before it, with r1 live and r2, r3 dead.
-            Assert(BldExitedAt(&o, helios_ir.CheckKind.Unreached, pcs[0], [x, out, out][..]))
+            Assert(BldExitedAt(&o, helios_ir.CheckKind.Unreached, pcs[0], &[x, out, out]))
         }
     }
     // The ledger holding Unreached at the add's site compiles the block: x + 1, or the add's own overflow exit.
@@ -273,7 +273,7 @@ test "L5-04 run: a never-run block exits Unreached at its start with Ray's regis
         }
         o := try BldRunOn(&arena, &g2, x, 7)
         if x == word.BoxInt32(2147483647) {
-            Assert(BldExitedAt(&o, helios_ir.CheckKind.NoOverflow, pcs[0], [x, out, out][..]))
+            Assert(BldExitedAt(&o, helios_ir.CheckKind.NoOverflow, pcs[0], &[x, out, out]))
         } else {
             Assert(BldReturned(&o, word.BoxInt32(word.UnboxInt32(x) + 1)))
         }
@@ -296,7 +296,7 @@ test "L5-04 run: an exit in an inlined frame reports its frames innermost first,
     argc := try g.AddImm(entry, helios_ir.Op.Param, helios_ir.Rep.Word64, helios_ir.ParamArgc, helios_ir.NoInputs)
     this := try g.AddImm(entry, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamThis, helios_ir.NoInputs)
     x := try g.AddImm(entry, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
-    caller := try g.InternFrameState(0, 40, helios_ir.NoFrameState, 2, [clo, argc, nt, this, x, helios_ir.NoNode][..])
+    caller := try g.InternFrameState(0, 40, helios_ir.NoFrameState, 2, &[clo, argc, nt, this, x, helios_ir.NoNode])
     ret := try g.AddBlock()
     phi := try g.AddPhi(ret, helios_ir.Rep.Tagged)
     _ = try g.SetReturn(ret, phi)
@@ -320,9 +320,9 @@ test "L5-04 run: an exit in an inlined frame reports its frames innermost first,
         o := try BldRunOn(&arena, &g, v, 7)
         Assert(o.kind == OutcomeKind.Exited && o.check == helios_ir.CheckKind.Unreached && o.frames.Len() == 2)
         inner := &o.frames[0]
-        Assert(inner.code == 1 && inner.offset == pcs[0] && inner.pending == helios_ir.NoReg && BldFrameIs(inner, 1, [v, out, out][..]))
+        Assert(inner.code == 1 && inner.offset == pcs[0] && inner.pending == helios_ir.NoReg && BldFrameIs(inner, 1, &[v, out, out]))
         outer := &o.frames[1]
-        Assert(outer.code == 0 && outer.offset == 40 && outer.pending == 2 && BldFrameIs(outer, 1, [v, out][..]))
+        Assert(outer.code == 0 && outer.offset == 40 && outer.pending == 2 && BldFrameIs(outer, 1, &[v, out]))
     }
 }
 
@@ -343,17 +343,17 @@ BldEmitNested(cb: mut lumen.CodeBuilder): lumen.LumenError!void {
     try cb.AddHandler(t0i, t1i, hi, lumen.HandlerKind.Catch)
     try cb.AddHandler(t0o, t1o, ho, lumen.HandlerKind.Catch)
     try cb.BindLabel(t0o)
-    _ = try cb.Emit(ops.Op.AddImm, [lumen.OpReg(2), lumen.OpReg(1), lumen.OpImm(1), lumen.OpSlot(s0)][..])
+    _ = try cb.Emit(ops.Op.AddImm, &[lumen.OpReg(2), lumen.OpReg(1), lumen.OpImm(1), lumen.OpSlot(s0)])
     try cb.BindLabel(t0i)
-    _ = try cb.Emit(ops.Op.AddImm, [lumen.OpReg(3), lumen.OpReg(2), lumen.OpImm(2), lumen.OpSlot(s1)][..])
+    _ = try cb.Emit(ops.Op.AddImm, &[lumen.OpReg(3), lumen.OpReg(2), lumen.OpImm(2), lumen.OpSlot(s1)])
     try cb.BindLabel(t1i)
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(3)][..])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(3)])
     try cb.BindLabel(hi)
-    _ = try cb.Emit(ops.Op.AddImm, [lumen.OpReg(4), lumen.OpReg(2), lumen.OpImm(3), lumen.OpSlot(s2)][..])
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(4)][..])
+    _ = try cb.Emit(ops.Op.AddImm, &[lumen.OpReg(4), lumen.OpReg(2), lumen.OpImm(3), lumen.OpSlot(s2)])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(4)])
     try cb.BindLabel(t1o)
     try cb.BindLabel(ho)
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(1)][..])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(1)])
 }
 
 test "L5-04 run: EXC takes the innermost handler, TERM no handler from inside two trys (CT11.3)" (sys: &System) {
@@ -368,29 +368,29 @@ test "L5-04 run: EXC takes the innermost handler, TERM no handler from inside tw
     one := word.BoxInt32(11)
     // Call 1 throws: the outer handler returns the argument. Call 1 terminates: TERM, no handler.
     exc1 := [BldForced(k: 1, w: word.Exc)]
-    Assert(try BldSameForced(&arena, &g, &stepped, 7, exc1[..]))
+    Assert(try BldSameForced(&arena, &g, &stepped, 7, &exc1))
     for x in BldBoundary() {
-        o := try BldRunForced(&arena, &g, x, 7, exc1[..])
+        o := try BldRunForced(&arena, &g, x, 7, &exc1)
         Assert(BldReturned(&o, x))
     }
     term1 := [BldForced(k: 1, w: word.Term)]
-    Assert(try BldSameForced(&arena, &g, &stepped, 7, term1[..]))
-    o := try BldRunForced(&arena, &g, word.BoxInt32(1), 7, term1[..])
+    Assert(try BldSameForced(&arena, &g, &stepped, 7, &term1))
+    o := try BldRunForced(&arena, &g, word.BoxInt32(1), 7, &term1)
     Assert(o.kind == OutcomeKind.Sentinel && o.value == helios_ir.SentinelTerm)
     // Call 2 throws: the inner handler runs call 3 and returns its result. Call 2 terminates: TERM past both handlers.
     r3 := word.BoxInt32(33)
     exc2 := [BldForced(k: 1, w: one), BldForced(k: 2, w: word.Exc), BldForced(k: 3, w: r3)]
-    Assert(try BldSameForced(&arena, &g, &stepped, 7, exc2[..]))
-    o2 := try BldRunForced(&arena, &g, word.BoxInt32(1), 7, exc2[..])
+    Assert(try BldSameForced(&arena, &g, &stepped, 7, &exc2))
+    o2 := try BldRunForced(&arena, &g, word.BoxInt32(1), 7, &exc2)
     Assert(BldReturned(&o2, r3))
     term2 := [BldForced(k: 1, w: one), BldForced(k: 2, w: word.Term)]
-    Assert(try BldSameForced(&arena, &g, &stepped, 7, term2[..]))
-    o3 := try BldRunForced(&arena, &g, word.BoxInt32(1), 7, term2[..])
+    Assert(try BldSameForced(&arena, &g, &stepped, 7, &term2))
+    o3 := try BldRunForced(&arena, &g, word.BoxInt32(1), 7, &term2)
     Assert(o3.kind == OutcomeKind.Sentinel && o3.value == helios_ir.SentinelTerm)
     // No sentinel: call 2's result is returned.
     r2 := word.BoxInt32(22)
     plain := [BldForced(k: 1, w: one), BldForced(k: 2, w: r2)]
-    o4 := try BldRunForced(&arena, &g, word.BoxInt32(1), 7, plain[..])
+    o4 := try BldRunForced(&arena, &g, word.BoxInt32(1), 7, &plain)
     Assert(BldReturned(&o4, r2))
 }
 
@@ -434,12 +434,12 @@ test "L5-04 run: a may-throw call in a bytecode that cannot throw is refused or 
     h := try cb.NewLabel()
     try cb.AddHandler(t0, t1, h, lumen.HandlerKind.Catch)
     try cb.BindLabel(t0)
-    _ = try cb.Emit(ops.Op.LdInt, [lumen.OpReg(3), lumen.OpImm(1)][..])
-    _ = try cb.Emit(ops.Op.AddImm, [lumen.OpReg(2), lumen.OpReg(3), lumen.OpImm(5), lumen.OpSlot(s0)][..])
+    _ = try cb.Emit(ops.Op.LdInt, &[lumen.OpReg(3), lumen.OpImm(1)])
+    _ = try cb.Emit(ops.Op.AddImm, &[lumen.OpReg(2), lumen.OpReg(3), lumen.OpImm(5), lumen.OpSlot(s0)])
     try cb.BindLabel(t1)
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(2)][..])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(2)])
     try cb.BindLabel(h)
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(3)][..])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(3)])
     dead := try cb.Build()
     Assert(BldThrowyRefused(&arena, &dead, profs[..]))
     // `LdInt r3, 1; [try: AddImm r4, r3, 0; LdInt r3, 2; AddImm r2, r3, 5] Return r2; H: Return r3`: r3 is live into
@@ -453,24 +453,24 @@ test "L5-04 run: a may-throw call in a bytecode that cannot throw is refused or 
     v1 := try cb2.NewLabel()
     vh := try cb2.NewLabel()
     try cb2.AddHandler(v0, v1, vh, lumen.HandlerKind.Catch)
-    _ = try cb2.Emit(ops.Op.LdInt, [lumen.OpReg(3), lumen.OpImm(1)][..])
+    _ = try cb2.Emit(ops.Op.LdInt, &[lumen.OpReg(3), lumen.OpImm(1)])
     try cb2.BindLabel(v0)
-    _ = try cb2.Emit(ops.Op.AddImm, [lumen.OpReg(4), lumen.OpReg(3), lumen.OpImm(0), lumen.OpSlot(u0)][..])
-    _ = try cb2.Emit(ops.Op.LdInt, [lumen.OpReg(3), lumen.OpImm(2)][..])
-    _ = try cb2.Emit(ops.Op.AddImm, [lumen.OpReg(2), lumen.OpReg(3), lumen.OpImm(5), lumen.OpSlot(u1)][..])
+    _ = try cb2.Emit(ops.Op.AddImm, &[lumen.OpReg(4), lumen.OpReg(3), lumen.OpImm(0), lumen.OpSlot(u0)])
+    _ = try cb2.Emit(ops.Op.LdInt, &[lumen.OpReg(3), lumen.OpImm(2)])
+    _ = try cb2.Emit(ops.Op.AddImm, &[lumen.OpReg(2), lumen.OpReg(3), lumen.OpImm(5), lumen.OpSlot(u1)])
     try cb2.BindLabel(v1)
-    _ = try cb2.Emit(ops.Op.Return, [lumen.OpReg(2)][..])
+    _ = try cb2.Emit(ops.Op.Return, &[lumen.OpReg(2)])
     try cb2.BindLabel(vh)
-    _ = try cb2.Emit(ops.Op.Return, [lumen.OpReg(3)][..])
+    _ = try cb2.Emit(ops.Op.Return, &[lumen.OpReg(3)])
     live := try cb2.Build()
     g2 := try BldRunBuild(&arena, &live, profs[..], BldThrowyHook(unused: 0), DefaultStepBudget)
     c1 := word.BoxInt32(11)
     c2 := word.BoxInt32(12)
     c3 := word.BoxInt32(13)
     exc3 := [BldForced(k: 1, w: c1), BldForced(k: 2, w: c2), BldForced(k: 3, w: word.Exc)]
-    o3 := try BldRunForced(&arena, &g2, word.BoxInt32(1), 7, exc3[..])
+    o3 := try BldRunForced(&arena, &g2, word.BoxInt32(1), 7, &exc3)
     Assert(BldReturned(&o3, c1))
     exc4 := [BldForced(k: 1, w: c1), BldForced(k: 2, w: c2), BldForced(k: 3, w: c3), BldForced(k: 4, w: word.Exc)]
-    o4 := try BldRunForced(&arena, &g2, word.BoxInt32(1), 7, exc4[..])
+    o4 := try BldRunForced(&arena, &g2, word.BoxInt32(1), 7, &exc4)
     Assert(BldReturned(&o4, c3))
 }

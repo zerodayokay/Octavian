@@ -1,5 +1,5 @@
 // `CodeKindWasmFn` installation, OS unwind registration (Win64 `.pdata` & Linux `.eh_frame`),
-// W1A `N1` stack-map validation, hardware trap-table wiring (`oct_platform.fault`), and Tier-2 compile seam (`plan/W1.md`, `L-677`).
+// W1A `N1` stack-map validation, hardware trap-table wiring (`oct_platform.fault`), and Tier-2 compile seam.
 // 100% pure safe Mk (zero unsafe).
 
 import front_wasm = oct_front.wasm
@@ -59,7 +59,7 @@ BuildWasmWin64Prefix(region_bytes: u32, prefix_rva: u32, code_rva: u32, code_len
         return none
     }
     var out: [WasmUnwindPrefixBytes]u8 = [0; WasmUnwindPrefixBytes]
-    (mut out[0..UnwRuntimeFunctionBytes]).CopyFrom(row[..])
+    (mut out[0..UnwRuntimeFunctionBytes]).CopyFrom(&row)
     (mut out[Cast[int](template_off)..Cast[int](template_off) + template.Len()]).CopyFrom(template)
     return some(out)
 }
@@ -82,8 +82,8 @@ WriteLeU64(dst: mut []u8, off: int, v: u64) {
 BuildWasmLinuxEhFramePrefix(code_start: u64, code_len: u32): [WasmUnwindPrefixBytes]u8 {
     var out: [WasmUnwindPrefixBytes]u8 = [0; WasmUnwindPrefixBytes]
     // CIE (bytes 0..20): length=16, CIE_id=0, version=1, aug="", code_align=1, data_align=-8(0x78), ret_reg=16(RIP).
-    WriteLeU32(mut out[..], 0, 16)
-    WriteLeU32(mut out[..], 4, 0)
+    WriteLeU32(mut out, 0, 16)
+    WriteLeU32(mut out, 4, 0)
     out[8] = 1
     out[9] = 0
     out[10] = 1
@@ -98,10 +98,10 @@ BuildWasmLinuxEhFramePrefix(code_start: u64, code_len: u32): [WasmUnwindPrefixBy
     out[18] = 0
     out[19] = 0
     // FDE (bytes 20..56): length=32, CIE_pointer=24 (offset 24 back to offset 0), pc_begin(8B), pc_range(8B), CFA ops(12B).
-    WriteLeU32(mut out[..], 20, 32)
-    WriteLeU32(mut out[..], 24, 24)
-    WriteLeU64(mut out[..], 28, code_start)
-    WriteLeU64(mut out[..], 36, u64(code_len))
+    WriteLeU32(mut out, 20, 32)
+    WriteLeU32(mut out, 24, 24)
+    WriteLeU64(mut out, 28, code_start)
+    WriteLeU64(mut out, 36, u64(code_len))
     // After `push rbp` (+1): CFA = RSP + 16, RBP saved at CFA - 16 (factor 2).
     out[44] = 0x41
     out[45] = 0x0E
@@ -116,8 +116,9 @@ BuildWasmLinuxEhFramePrefix(code_start: u64, code_len: u32): [WasmUnwindPrefixBy
     return out
 }
 
-// Ensures `self.spaces[0]` holds a live `CodeInstaller` + `ClusterCode` ready for Wasm code installation
-// on BOTH Windows x64 (reusing `EnsureReady`) and Linux x64 (lazy fresh `CodeSpace` without Win64 JS stubs).
+// Ensures `self.spaces[0]` holds a live `CodeInstaller` + `ClusterCode` ready for Wasm code installation.
+// Wherever the JS JIT is live (Win64 and Linux SysV x64) it reuses `EnsureReady`, so a Wasm module
+// instantiated before the first JS tier-up still stages the JS ready pages; elsewhere a lazy fresh `CodeSpace`.
 LiveTierState.EnsureCodeSpaceForWasm(mut self, table: mut trusted.CodeTable): layout.CompileError!void {
     if !IsWasmJitSupported() {
         fail helios_ir.UnsupportedError()
@@ -128,7 +129,7 @@ LiveTierState.EnsureCodeSpaceForWasm(mut self, table: mut trusted.CodeTable): la
     if self.spaces.Len() > 0 {
         return
     }
-    if Target.os == Os.Windows {
+    if IsJsJitSupported() {
         try self.EnsureReady(table)
         return
     }
@@ -141,12 +142,10 @@ LiveTierState.EnsureCodeSpaceForWasm(mut self, table: mut trusted.CodeTable): la
         fail layout.CompileError(kind: layout.CompileErrorKind.Limit)
     }
     onerr cc.Release()
-    var opt_sp: ?LiveCodeSpace = some(LiveCodeSpace(inst: inst, cc: cc))
+    var opt_sp: ?LiveCodeSpace = some(LiveCodeSpace(hold: LiveInstHold.Own(inst), cc: cc))
     self.spaces.Push(self.alloc, opt_sp) else {
         if s2 := opt_sp {
-            LiveCodeSpace(inst: i2, cc: c2) := s2
-            c2.Release()
-            i2.Release()
+            s2.Discard()
         }
         fail layout.CompileError(kind: layout.CompileErrorKind.Limit)
     }
@@ -173,7 +172,7 @@ LiveTierState.AllocWasmPages(mut self, pages: int): layout.CompileError!(chunk: 
     sp.cc.st.chunks.Reserve(alloc, 1) else {
         fail layout.CompileError(kind: layout.CompileErrorKind.Limit)
     }
-    chunk := try sp.cc.TakeFreshBundleChunk(&sp.inst)
+    chunk := try sp.cc.TakeFreshBundleChunk(sp.hold.Inst())
     self.wasm.cur_chunk = some(chunk)
     self.wasm.next_page = pages
     return (chunk: chunk, page_off: 0)
@@ -270,11 +269,11 @@ LiveTierState.InstallWasmCodeObject(
         win_pfx := BuildWasmWin64Prefix(region_len, prefix_rva, code_rva, compiled.code_len) else {
             fail layout.CompileError.Verify()
         }
-        (mut staging[0..prefix]).CopyFrom(win_pfx[..])
+        (mut staging[0..prefix]).CopyFrom(&win_pfx)
         unwind_bytes = UnwRuntimeFunctionBytes
     } else if Target.os == Os.Linux {
         lin_pfx := BuildWasmLinuxEhFramePrefix(start, compiled.code_len)
-        (mut staging[0..prefix]).CopyFrom(lin_pfx[..])
+        (mut staging[0..prefix]).CopyFrom(&lin_pfx)
         unwind_bytes = WasmLinuxEhFrameBytes
     }
 
@@ -310,7 +309,7 @@ LiveTierState.InstallWasmCodeObject(
         _ = table.FreeEntry(resv.Index())
         fail layout.CompileError.Internal()
     }
-    sp2.inst.PublishRanges(ranges[..]) else err {
+    sp2.Inst().PublishRanges(&ranges) else err {
         _ = table.FreeEntry(resv.Index())
         fail err
     }
@@ -407,7 +406,7 @@ LiveTierState.UnregisterAllWasmTraps(mut self) {
 }
 
 /// Compiles defined function `def_func_idx` for Tier-2 promotion (invoked by `WasmHelperTierUp`)
-/// using the Tier 2 `Helios-Wasm O2` optimizing SSA compiler (`L-685`, `plan/W1.md`).
+/// using the Tier 2 `Helios-Wasm O2` optimizing SSA compiler.
 export CompileWasmTier2(
     a: &Arena,
     m: &front_wasm.WasmModule,

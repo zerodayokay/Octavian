@@ -60,6 +60,7 @@ FirstHeliosChildOptions(): Options {
         checks: ChecksRecord(slot: 0, stress: halo.StressVerifyHeap),
         coverage: 0,
         nursery_blocks: 8,
+        cluster_inbox_slots: 0,
     )
 }
 
@@ -205,7 +206,7 @@ FirstHeliosChildCheckModeInner(env: mut runtime.Env, input: FirstHeliosChildInpu
         return false
     }
     var no_args: [0]word.Value = []
-    return runtime.Call(env, binding.val, word.Undefined, no_args[..]) == word.BoxInt32(36) &&
+    return runtime.Call(env, binding.val, word.Undefined, &no_args) == word.BoxInt32(36) &&
         env.s.agent_cx.pending == word.Undefined && vm.CodeRegionCount() == before_regions
 }
 
@@ -261,13 +262,13 @@ test "L-507 dedicated Windows child activates blinded Helios with live moving GC
         }
     }
     for mode in [FirstHeliosChildLiveMode, FirstHeliosChildNoCollectMode, FirstHeliosChildBreakValidateMode, FirstHeliosChildSpuriousMode] {
-        out := try proc.Run(sys.arena, sys.io, [sys.args[0], sys.args[1], mode][..], b"", 1 << 20)
+        out := try proc.Run(sys.arena, sys.io, &[sys.args[0], sys.args[1], mode], b"", 1 << 20)
         if out.code != 0 {
             err_msg := str.From(out.stderr) else { "" }
             sys.Print("installed Helios child {mode} exit {code}: {err_msg}\n", (mode: mode, code: out.code, err_msg)) else {}
         }
         Assert(out.code == 0)
     }
-    unrestored := try proc.Run(sys.arena, sys.io, [sys.args[0], sys.args[1], FirstHeliosChildUnrestoredMode][..], b"", 1 << 20)
+    unrestored := try proc.Run(sys.arena, sys.io, &[sys.args[0], sys.args[1], FirstHeliosChildUnrestoredMode], b"", 1 << 20)
     Assert(unrestored.code == FirstHeliosChildRetained)
 }

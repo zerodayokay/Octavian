@@ -38,7 +38,7 @@ FoldMaskKey(seed: hash.Secret, index: u32): u64 {
     for i in 0..4 {
         input[4 + i] = Trunc[u8](index >> Trunc[u32](8 * i))
     }
-    return hash.Sip13Bytes64(input[..], seed)
+    return hash.Sip13Bytes64(&input, seed)
 }
 
 /// Stages the selected fold with a per-object masked return derived from the issuing table's cluster seed.
@@ -163,7 +163,7 @@ export HeliosBlindedFoldArtifact.Relocate(&self, a: &Arena, base: u64,
     }
     var bytes := a.Slice[u8](storage.Len()) else { fail layout.CompileError(kind: layout.CompileErrorKind.Limit) }
     bytes.CopyFrom(storage)
-    try masm_x64.Relocate(bytes, base, relocs, targets[..], reach)
+    try masm_x64.Relocate(bytes, base, relocs, &targets, reach)
     if masm.HasScriptConstant(bytes[..], word.BoxInt32(self.scalar), masm.Width.W64) {
         fail layout.CompileError.Verify()
     }

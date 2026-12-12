@@ -143,8 +143,10 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $root = Join-Path $env:RUNNER_TEMP 'mk'
           $script = Join-Path $env:RUNNER_TEMP 'install.ps1'
-          Invoke-WebRequest -UseBasicParsing "$env:MK_RELEASES_URL/latest/download/install.ps1" -OutFile $script
-          pwsh -NoProfile -File $script -Root $root -NoModifyPath
+          $version = (Get-Content MK_VERSION | Where-Object { $_ -match '^release: ' }) -replace '^release: ', ''
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid Mk release pin' }
+          Invoke-WebRequest -UseBasicParsing "$env:MK_RELEASES_URL/download/v$version/install.ps1" -OutFile $script
+          pwsh -NoProfile -File $script -Version $version -Root $root -NoModifyPath
           if ($LASTEXITCODE -ne 0) { throw "install.ps1 failed with exit code $LASTEXITCODE" }
           $mkBin = Join-Path $root 'current\bin'
           Add-Content -Path $env:GITHUB_PATH -Value $mkBin
@@ -156,7 +158,14 @@ jobs:
           if (Test-Path -LiteralPath $llvmBin) {
             Add-Content -Path $env:GITHUB_ENV -Value "MK_LLVM=$llvmBin"
           }
-          & (Join-Path $mkBin 'mk.exe') version
+          $expected = (Get-Content MK_VERSION | Where-Object { $_ -match '^version: ' }) -replace '^version: ', ''
+          $actual = & (Join-Path $mkBin 'mk.exe') version
+          $actual
+          if ($actual[0] -ne $expected) { throw "Expected $expected, got $($actual[0])" }
+          $build = (Get-Content MK_VERSION | Where-Object { $_ -match '^build: ' }) -replace '^build: ', ''
+          if ($build -cnotmatch '^[a-f0-9]{16}$' -or !$actual[1].StartsWith("mk build $build (")) {
+            throw "Expected Mk build $build, got $($actual[1])"
+          }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build release binary and C11 libraries
@@ -317,7 +326,10 @@ jobs:
       - name: Install Mk toolchain
         run: |
           root="$RUNNER_TEMP/mk"
-          curl -fsSL --retry 3 "$MK_RELEASES_URL/latest/download/install.sh" | sh -s -- --root "$root" --no-modify-path
+          version=$(awk '$1 == "release:" {print $2}' MK_VERSION | tr -d '\r')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          curl -fsSL --retry 3 "$MK_RELEASES_URL/download/v$version/install.sh" -o "$RUNNER_TEMP/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version "$version" --root "$root" --no-modify-path
           echo "$root/current/bin" >> "$GITHUB_PATH"
           if [ -d "$root/current/kits" ]; then
             echo "MK_KITS=$root/current/kits" >> "$GITHUB_ENV"
@@ -325,7 +337,14 @@ jobs:
           if [ -d "$root/current/llvm/bin" ]; then
             echo "MK_LLVM=$root/current/llvm/bin" >> "$GITHUB_ENV"
           fi
-          "$root/current/bin/mk" version
+          "$root/current/bin/mk" version | tee "$RUNNER_TEMP/mk-version.txt"
+          grep -Fx "$(sed -n 's/^version: //p' MK_VERSION | tr -d '\r')" "$RUNNER_TEMP/mk-version.txt"
+          build=$(awk '$1 == "build_linux:" {print $2}' MK_VERSION | tr -d '\r')
+          [[ "$build" =~ ^[a-f0-9]{16}$ ]]
+          grep -F "mk build $build (" "$RUNNER_TEMP/mk-version.txt"
+          # The checked-in stamp is for Windows. Embed the verified Linux compiler ID here.
+          sed -i -E "s/^(export const MkBuild: str = ).*/\1\"$build\"/" cmd/octavian/version/version.mk
+          grep -Fx "export const MkBuild: str = \"$build\"" cmd/octavian/version/version.mk
 
       - name: Build release binary and C11 libraries
         run: |

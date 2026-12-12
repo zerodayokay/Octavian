@@ -65,8 +65,8 @@ test "L7-31 text form: a graph built with the builders prints, parses and runs t
     parsed := ParseGraph(&arena, text) else { Panic("a printed graph does not parse") }
     Assert(text == try PrintGraph(&arena, &parsed))
     for n in [0, 3, 50] {
-        x := try HtRunOn(&arena, &built, [HtW(Trunc[i32](n)), HtW(0)][..])
-        y := try HtRunOn(&arena, &parsed, [HtW(Trunc[i32](n)), HtW(0)][..])
+        x := try HtRunOn(&arena, &built, &[HtW(Trunc[i32](n)), HtW(0)])
+        y := try HtRunOn(&arena, &parsed, &[HtW(Trunc[i32](n)), HtW(0)])
         Assert(x.Same(&y))
     }
     // A failing check's exit too: its frames are compared value by value.
@@ -74,8 +74,8 @@ test "L7-31 text form: a graph built with the builders prints, parses and runs t
     try HtRematExit(mut chk, HtW(4))
     ctext := try PrintGraph(&arena, &chk)
     cparsed := ParseGraph(&arena, ctext) else { Panic("a printed exit graph does not parse") }
-    a := try HtRunOn(&arena, &chk, [HtW(1), HtW(0)][..])
-    b := try HtRunOn(&arena, &cparsed, [HtW(1), HtW(0)][..])
+    a := try HtRunOn(&arena, &chk, &[HtW(1), HtW(0)])
+    b := try HtRunOn(&arena, &cparsed, &[HtW(1), HtW(0)])
     Assert(a.kind == OutcomeKind.Exited && a.Same(&b))
 }
 
@@ -131,7 +131,7 @@ test "L7-31 text form: the malformed corpus parses and runs to Malformed, never 
         g := ParseGraph(&arena, text) else { Panic("a corpus text does not parse") }
         params := HtInputs(HtW(2), HtW(0))
         var m := try Model.New(&arena, 1, 200)
-        o := try Run(&arena, &g, params[..], mut m)
+        o := try Run(&arena, &g, &params, mut m)
         Assert(o.kind == OutcomeKind.Malformed && o.why.StartsWith(InterpSentinel))
         _ = try PrintGraph(&arena, &g)
     }
@@ -199,7 +199,7 @@ HtParseRunPrint(arena: &Arena, bytes: []u8): layout.CompileError!void {
         ok(g) {
             params := HtInputs(HtW(2), HtW(0))
             var m := try Model.New(&scratch, 1, 200)
-            _ = try Run(&scratch, &g, params[..], mut m)
+            _ = try Run(&scratch, &g, &params, mut m)
             text := try PrintGraph(&scratch, &g)
             // What the printer writes parses again.
             // INVARIANT HT-TEST: a test helper's assertion; reached only from test blocks.

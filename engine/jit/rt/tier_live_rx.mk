@@ -19,7 +19,7 @@ export LiveTierRuntime.CompileAndInstallRegex(mut self, table: mut trusted.CodeT
 }
 
 LiveTierState.CompileAndInstallRegex(mut self, table: mut trusted.CodeTable, pat_id: u32): layout.CompileError!void {
-    if Target.os != Os.Windows || Target.arch != Arch.X64 {
+    if !IsJsJitSupported() {
         fail helios_ir.UnsupportedError()
     }
     var found := -1
@@ -77,7 +77,7 @@ LiveTierState.CompileAndInstallRegexWith(
     step_limit: u64,
     slice_budget: i64,
 ): layout.CompileError!void {
-    if Target.os != Os.Windows || Target.arch != Arch.X64 || slice_budget <= 0 {
+    if !IsJsJitSupported() || slice_budget <= 0 {
         fail helios_ir.UnsupportedError()
     }
     for i in 0..self.rx_entries.Len() {
@@ -199,7 +199,7 @@ LiveTierState.InstallCompiledRegex(mut self, table: mut trusted.CodeTable, slot:
     }
     ranges := [range]
     sp2 := self.Space() else { fail layout.CompileError.Internal() }
-    sp2.inst.PublishRanges(ranges[..]) else err {
+    sp2.Inst().PublishRanges(&ranges) else err {
         _ = table.FreeEntry(resv.Index())
         fail err
     }
@@ -440,7 +440,7 @@ LiveTierState.InstallCachedRegex(
         _ = table.FreeEntry(resv.Index())
         return none
     }
-    sp2.inst.PublishRanges(ranges[..]) else {
+    sp2.Inst().PublishRanges(&ranges) else {
         _ = table.FreeEntry(resv.Index())
         return none
     }
@@ -873,9 +873,9 @@ ExecRegexMicroStack(
         if res == rx.MatchResult.StackFull {
             return if st_ro.pk.Has(RxTermBit) { u8(3) } else { u8(5) }
         }
-        return ExecRegexMicroContinue(st_ro, resolved, b_ptr, b_len, start_loc, mut st, vals_buf[..], out_caps)
+        return ExecRegexMicroContinue(st_ro, resolved, b_ptr, b_len, start_loc, mut st, &vals_buf, out_caps)
     }
-    return ExecRegexStackSlice(st_ro, resolved, comp_flags, subj_ascii, subj_bytes, start_byte, start_odd, start_unit, sticky, step_limit, has_req_hit, req_hit_byte, mut stack_buf[..], mut vals_buf[..], out_caps)
+    return ExecRegexStackSlice(st_ro, resolved, comp_flags, subj_ascii, subj_bytes, start_byte, start_odd, start_unit, sticky, step_limit, has_req_hit, req_hit_byte, mut stack_buf, mut vals_buf, out_caps)
 }
 
 /// Medium unlocked stack tier (`nvals <= 32`, 32 backtrack frames).
@@ -899,7 +899,7 @@ ExecRegexFastStack(
     for i in 0..Cast[int](resolved.nslots) {
         vals_buf[i] = regex.NoLoc
     }
-    return ExecRegexStackSlice(st_ro, resolved, comp_flags, subj_ascii, subj_bytes, start_byte, start_odd, start_unit, sticky, step_limit, has_req_hit, req_hit_byte, mut stack_buf[..], mut vals_buf[..], out_caps)
+    return ExecRegexStackSlice(st_ro, resolved, comp_flags, subj_ascii, subj_bytes, start_byte, start_odd, start_unit, sticky, step_limit, has_req_hit, req_hit_byte, mut stack_buf, mut vals_buf, out_caps)
 }
 
 /// Resolves or compiles the cached regex entry while holding `state_lock`, returning an immutable snapshot.
@@ -945,7 +945,7 @@ LiveTierExecRegexMicroVals(
     req_hit_byte: u64,
     out_vals: mut [LiveRxValsMicroCap]u64,
 ): u8 {
-    if Target.os != Os.Windows || Target.arch != Arch.X64 || table.IsPrepared() || ctx == 0 || (ctx & 7) != 0 {
+    if !IsJsJitSupported() || table.IsPrepared() || ctx == 0 || (ctx & 7) != 0 {
         return 2
     }
     st_ro := RtRef[LiveTierState](ctx)
@@ -1032,7 +1032,7 @@ LiveTierExecRegex(
     step_limit: u64,
     out_caps: mut []u32,
 ): u8 {
-    if Target.os != Os.Windows || Target.arch != Arch.X64 || table.IsPrepared() || ctx == 0 || (ctx & 7) != 0 {
+    if !IsJsJitSupported() || table.IsPrepared() || ctx == 0 || (ctx & 7) != 0 {
         return 2
     }
     // Small explicit step limits use the interpreter for exact step-count parity.

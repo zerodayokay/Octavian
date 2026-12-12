@@ -47,37 +47,37 @@ CallApplyBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     one := word.BoxInt32(1)
     two := word.BoxInt32(2)
     // call: `this` is its first argument, the rest are the arguments.
-    ck.That(object.CallNative(env, 2, sum, [one, two, word.BoxInt32(3)][..]) == word.BoxInt32(105))
-    ck.That(object.ThrewOf(env, object.CallNative(env, 2, word.Null, [one][..]), realm.IntrinsicId.TypeErrorProto))
+    ck.That(object.CallNative(env, 2, sum, &[one, two, word.BoxInt32(3)]) == word.BoxInt32(105))
+    ck.That(object.ThrewOf(env, object.CallNative(env, 2, word.Null, &[one]), realm.IntrinsicId.TypeErrorProto))
     // apply: the elements of an array-like; undefined and null pass none; a primitive list is a TypeError.
-    list := object.CreateArrayFromList(env, [two, word.BoxInt32(4)][..])
-    ck.That(object.CallNative(env, 0, sum, [word.Undefined, list][..]) == word.BoxInt32(6))
-    ck.That(object.CallNative(env, 0, sum, [two, word.Null][..]) == word.BoxInt32(200))
-    ck.That(object.ThrewOf(env, object.CallNative(env, 0, sum, [word.Undefined, one][..]), realm.IntrinsicId.TypeErrorProto))
-    ck.That(object.ThrewOf(env, object.CallNative(env, 0, one, object.NoValues[..]), realm.IntrinsicId.TypeErrorProto))
+    list := object.CreateArrayFromList(env, &[two, word.BoxInt32(4)])
+    ck.That(object.CallNative(env, 0, sum, &[word.Undefined, list]) == word.BoxInt32(6))
+    ck.That(object.CallNative(env, 0, sum, &[two, word.Null]) == word.BoxInt32(200))
+    ck.That(object.ThrewOf(env, object.CallNative(env, 0, sum, &[word.Undefined, one]), realm.IntrinsicId.TypeErrorProto))
+    ck.That(object.ThrewOf(env, object.CallNative(env, 0, one, &object.NoValues), realm.IntrinsicId.TypeErrorProto))
 }
 
 test "L1-71 Function.prototype.call and apply (ECMA-262 20.2.3.1, 20.2.3.3, 7.3.19)" (sys: &System) {
-    Assert(try object.WithEnv(sys, Natives[..], CallApplyBody))
+    Assert(try object.WithEnv(sys, &Natives, CallApplyBody))
 }
 
 BindBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     _ = a
     sum := SumFunction(env)
     // bind(this 1, 10): calls add the bound argument first; `length` is 3 - 1 and `name` "bound sum".
-    bound := object.CallNative(env, 1, sum, [word.BoxInt32(1), word.BoxInt32(10)][..])
-    ck.That(word.IsObject(bound) && runtime.Call(env, bound, word.Undefined, [word.BoxInt32(5)][..]) == word.BoxInt32(115))
+    bound := object.CallNative(env, 1, sum, &[word.BoxInt32(1), word.BoxInt32(10)])
+    ck.That(word.IsObject(bound) && runtime.Call(env, bound, word.Undefined, &[word.BoxInt32(5)]) == word.BoxInt32(115))
     ck.That(runtime.GenericGetNamed(env, bound, env.names.length) == word.BoxInt32(2))
     ck.That(object.IsStr(env, runtime.GenericGetNamed(env, bound, env.names.name), "bound sum"))
     // Binding more arguments than `length` gives 0; binding a bound function nests the names.
-    many := object.CallNative(env, 1, sum, [word.Undefined, word.BoxInt32(1), word.BoxInt32(2), word.BoxInt32(3), word.BoxInt32(4)][..])
+    many := object.CallNative(env, 1, sum, &[word.Undefined, word.BoxInt32(1), word.BoxInt32(2), word.BoxInt32(3), word.BoxInt32(4)])
     ck.That(runtime.GenericGetNamed(env, many, env.names.length) == word.BoxInt32(0))
-    again := object.CallNative(env, 1, bound, object.NoValues[..])
+    again := object.CallNative(env, 1, bound, &object.NoValues)
     ck.That(object.IsStr(env, runtime.GenericGetNamed(env, again, env.names.name), "bound bound sum"))
-    ck.That(object.ThrewOf(env, object.CallNative(env, 1, word.True, object.NoValues[..]), realm.IntrinsicId.TypeErrorProto))
+    ck.That(object.ThrewOf(env, object.CallNative(env, 1, word.True, &object.NoValues), realm.IntrinsicId.TypeErrorProto))
     // toString: the NativeFunction form; a TypeError on a non-callable.
-    ck.That(object.IsStr(env, object.CallNative(env, 3, sum, object.NoValues[..]), "function sum() { [native code] }"))
-    ck.That(object.ThrewOf(env, object.CallNative(env, 3, word.Null, object.NoValues[..]), realm.IntrinsicId.TypeErrorProto))
+    ck.That(object.IsStr(env, object.CallNative(env, 3, sum, &object.NoValues), "function sum() { [native code] }"))
+    ck.That(object.ThrewOf(env, object.CallNative(env, 3, word.Null, &object.NoValues), realm.IntrinsicId.TypeErrorProto))
     // @@hasInstance: OrdinaryHasInstance over the constructor's `prototype`.
     ctor := object.NativeFunction(env, 5, true) else {
         ck.That(false)
@@ -90,12 +90,12 @@ BindBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     proto_atom := env.names.prototype
     ck.That(!word.IsSentinel(runtime.GenericDefineNamed(env, ctor, proto_atom, p)))
     child := object.OrdinaryObjectCreate(env, p)
-    ck.That(object.CallNative(env, 4, ctor, [child][..]) == word.True && object.CallNative(env, 4, ctor, [p][..]) == word.False)
-    ck.That(object.CallNative(env, 4, word.BoxInt32(1), [child][..]) == word.False)
+    ck.That(object.CallNative(env, 4, ctor, &[child]) == word.True && object.CallNative(env, 4, ctor, &[p]) == word.False)
+    ck.That(object.CallNative(env, 4, word.BoxInt32(1), &[child]) == word.False)
 }
 
 test "L1-71 Function.prototype.bind, toString and @@hasInstance (ECMA-262 20.2.3.2, 20.2.3.5, 20.2.3.6)" (sys: &System) {
-    Assert(try object.WithEnv(sys, Natives[..], BindBody))
+    Assert(try object.WithEnv(sys, &Natives, BindBody))
 }
 
 ToStringNoGetterBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
@@ -116,14 +116,14 @@ ToStringNoGetterBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     )
     ck.That(runtime.DefineOwnProperty(env, word.RefIndex(f), name_pk, &desc) == word.True)
     // Function.prototype.toString MUST NOT invoke the `.name` getter (ECMA-262 20.2.3.5)!
-    got := object.CallNative(env, 3, f, object.NoValues[..])
+    got := object.CallNative(env, 3, f, &object.NoValues)
     ck.That(object.IsStr(env, got, "function () { [native code] }"))
     // Bound function (whose own `.name` is `"bound sum"`) also never emits invalid syntax.
     f2 := SumFunction(env)
-    bound := object.CallNative(env, 1, f2, [word.Undefined][..])
-    ck.That(object.IsStr(env, object.CallNative(env, 3, bound, object.NoValues[..]), "function () { [native code] }"))
+    bound := object.CallNative(env, 1, f2, &[word.Undefined])
+    ck.That(object.IsStr(env, object.CallNative(env, 3, bound, &object.NoValues), "function () { [native code] }"))
 }
 
 test "O07A Function.prototype.toString never invokes user .name getters (ECMA-262 20.2.3.5)" (sys: &System) {
-    Assert(try object.WithEnv(sys, Natives[..], ToStringNoGetterBody))
+    Assert(try object.WithEnv(sys, &Natives, ToStringNoGetterBody))
 }

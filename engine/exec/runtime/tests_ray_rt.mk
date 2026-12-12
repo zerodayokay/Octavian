@@ -19,7 +19,7 @@ test "RayRt: the constants' section once per image, a constant's value word, and
     ki := cb.consts.AddInt32(-7).Must()
     ks := cb.consts.AddString("s").Must()
     ka := cb.consts.AddAtom(77, "a").Must()
-    _ = cb.Emit(ops.Op.Return, [lumen.OpReg(1)][..]).Must()
+    _ = cb.Emit(ops.Op.Return, &[lumen.OpReg(1)]).Must()
     rec := cb.Build().Must()
     img := lumen.WriteImage(&a, &rec).Must()
 
@@ -38,6 +38,6 @@ test "RayRt: the constants' section once per image, a constant's value word, and
 
     // Wide operands, little-endian, unsigned and sign-extended at 2 and 4 bytes.
     code: [6]u8 = [0, 0x34, 0xF2, 0xFF, 0xFF, 0]
-    Assert(RayRt.Operand(code[..], 1, 2) == 0xF234 && RayRt.SignedOperand(code[..], 1, 2) == -3532)
-    Assert(RayRt.Operand(code[..], 2, 4) == 0x00FF_FFF2 && RayRt.SignedOperand(code[..], 1, 4) == -3532)
+    Assert(RayRt.Operand(&code, 1, 2) == 0xF234 && RayRt.SignedOperand(&code, 1, 2) == -3532)
+    Assert(RayRt.Operand(&code, 2, 4) == 0x00FF_FFF2 && RayRt.SignedOperand(&code, 1, 4) == -3532)
 }

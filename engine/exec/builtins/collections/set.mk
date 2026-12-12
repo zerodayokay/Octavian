@@ -39,7 +39,7 @@ AddSetEntriesFromIterable(env: mut runtime.Env, t: &runtime.Temps): word.Value {
             if step == runtime.IterStep.Done {
                 return t.Load(&*env.vs, SCSet)
             }
-            res := runtime.Call(env, t.Load(&*env.vs, SCAdder), t.Load(&*env.vs, SCSet), [t.Load(&*env.vs, SCItem)][..])
+            res := runtime.Call(env, t.Load(&*env.vs, SCAdder), t.Load(&*env.vs, SCSet), &[t.Load(&*env.vs, SCItem)])
             if word.IsSentinel(res) {
                 return runtime.IfAbruptCloseIterator(env, t, SCIter, SCScratch3, SCItem, res)
             }
@@ -67,7 +67,7 @@ AddSetEntriesFromIterable(env: mut runtime.Env, t: &runtime.Temps): word.Value {
                     return elem
                 }
                 t.Store(mut *env.vs, SCItem, elem)
-                res := runtime.Call(env, t.Load(&*env.vs, SCAdder), t.Load(&*env.vs, SCSet), [t.Load(&*env.vs, SCItem)][..])
+                res := runtime.Call(env, t.Load(&*env.vs, SCAdder), t.Load(&*env.vs, SCSet), &[t.Load(&*env.vs, SCItem)])
                 if word.IsSentinel(res) {
                     return res
                 }
@@ -94,7 +94,7 @@ AddSetEntriesFromIterable(env: mut runtime.Env, t: &runtime.Temps): word.Value {
                 if !runtime.SetItemIn(env, t, SCItem, 0, t.Load(&*env.vs, SCScratch)) || !runtime.SetItemIn(env, t, SCItem, 1, t.Load(&*env.vs, SCScratch2)) {
                     return word.Exc
                 }
-                res := runtime.Call(env, t.Load(&*env.vs, SCAdder), t.Load(&*env.vs, SCSet), [t.Load(&*env.vs, SCItem)][..])
+                res := runtime.Call(env, t.Load(&*env.vs, SCAdder), t.Load(&*env.vs, SCSet), &[t.Load(&*env.vs, SCItem)])
                 if word.IsSentinel(res) {
                     return res
                 }
@@ -114,7 +114,7 @@ AddSetEntriesFromIterable(env: mut runtime.Env, t: &runtime.Temps): word.Value {
                 }
                 tbl := ViewTable(&*env, TableRefOf(&*env, src_idx), StrideSet)
                 t.Store(mut *env.vs, SCItem, EntryKey(&*env, &tbl, entry_idx))
-                res := runtime.Call(env, t.Load(&*env.vs, SCAdder), t.Load(&*env.vs, SCSet), [t.Load(&*env.vs, SCItem)][..])
+                res := runtime.Call(env, t.Load(&*env.vs, SCAdder), t.Load(&*env.vs, SCSet), &[t.Load(&*env.vs, SCItem)])
                 if word.IsSentinel(res) {
                     return res
                 }
@@ -135,7 +135,7 @@ AddSetEntriesFromIterable(env: mut runtime.Env, t: &runtime.Temps): word.Value {
                 if step == IterStep.Done {
                     return t.Load(&*env.vs, SCSet)
                 }
-                res := runtime.Call(env, t.Load(&*env.vs, SCAdder), t.Load(&*env.vs, SCSet), [t.Load(&*env.vs, SCItem)][..])
+                res := runtime.Call(env, t.Load(&*env.vs, SCAdder), t.Load(&*env.vs, SCSet), &[t.Load(&*env.vs, SCItem)])
                 if word.IsSentinel(res) {
                     return res
                 }
@@ -163,7 +163,7 @@ AddSetEntriesFromIterable(env: mut runtime.Env, t: &runtime.Temps): word.Value {
                 if step == IterStep.Done {
                     return t.Load(&*env.vs, SCSet)
                 }
-                res := runtime.Call(env, t.Load(&*env.vs, SCAdder), t.Load(&*env.vs, SCSet), [t.Load(&*env.vs, SCItem)][..])
+                res := runtime.Call(env, t.Load(&*env.vs, SCAdder), t.Load(&*env.vs, SCSet), &[t.Load(&*env.vs, SCItem)])
                 if res == word.Term {
                     return word.Term
                 }
@@ -307,7 +307,7 @@ export SetProtoForEach(env: mut runtime.Env, fp: u64): word.Value {
         }
         tbl := ViewTable(&*env, TableRefOf(&*env, col_idx), StrideSet)
         t.Store(mut *env.vs, 3, EntryKey(&*env, &tbl, entry_idx))
-        res := runtime.Call(env, t.Load(&*env.vs, 1), t.Load(&*env.vs, 2), [t.Load(&*env.vs, 3), t.Load(&*env.vs, 3), t.Load(&*env.vs, 0)][..])
+        res := runtime.Call(env, t.Load(&*env.vs, 1), t.Load(&*env.vs, 2), &[t.Load(&*env.vs, 3), t.Load(&*env.vs, 3), t.Load(&*env.vs, 0)])
         if word.IsSentinel(res) {
             return res
         }

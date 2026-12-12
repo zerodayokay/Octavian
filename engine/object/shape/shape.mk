@@ -101,6 +101,9 @@ export const ShapeFlagLengthReadOnly: u16 = 1 << 13
 /// Shape flag: cluster-shared immutable declaration shape that never transitions.
 export const ShapeFlagNoTransitions: u16 = 1 << 14
 
+/// Shape flag: immutable prototype exotic object (`%Object.prototype%`, ECMA-262 10.4.7).
+export const ShapeFlagImmutableProto: u16 = 1 << 15
+
 /// Property attribute: writable.
 export const AttrWritable: u8 = 1 << 0
 
@@ -250,6 +253,7 @@ export struct RootShapeKey {
     export target_constructs: bool
     export target_callable: bool
     export html_dda: bool
+    export immutable_proto: bool
 }
 
 /// Returns true for the instance types whose `[[Construct]]` follows their target's (a root-key bit):
@@ -289,6 +293,18 @@ export IsHtmlDda(flags: u16): bool {
     return (flags & ShapeFlagIsHtmlDda) != 0
 }
 
+/// `self` for an immutable prototype exotic object (`%Object.prototype%`, ECMA-262 10.4.7).
+export RootShapeKey.WithImmutableProto(&self): RootShapeKey {
+    var k := *self
+    k.immutable_proto = true
+    return k
+}
+
+/// True when shape flags `flags` mark an immutable prototype exotic object (ECMA-262 10.4.7).
+export IsImmutableProto(flags: u16): bool {
+    return (flags & ShapeFlagImmutableProto) != 0
+}
+
 /// The root key of `rec`'s current fields: its own root's key for a root, and for any other shape the
 /// key of the root its fields would have now, an `EdgeChangeProto` or `EdgeChangeCapacity` included, which is the root
 /// S18's dictionary shape hangs off. The target bits come from the callable/constructor flags, which no edge sets or clears.
@@ -303,6 +319,7 @@ RootKeyOf(rec: &trusted.ShapeRecord): RootShapeKey {
         target_constructs: ConstructsByTarget(rec.instance_type) && (rec.flags & ShapeFlagConstructor) != 0,
         target_callable: rec.instance_type == cell.InstanceProxy && (rec.flags & ShapeFlagCallable) != 0 && (rec.flags & ShapeFlagConstructor) == 0,
         html_dda: IsHtmlDda(rec.flags),
+        immutable_proto: IsImmutableProto(rec.flags),
     )
 }
 
@@ -326,6 +343,7 @@ export MakeRootShapeKey(
         target_constructs: false,
         target_callable: false,
         html_dda: false,
+        immutable_proto: false,
     )
 }
 
@@ -337,6 +355,9 @@ const RootWordHtmlDda: u64 = 1 << 49
 
 /// Bit of a root key's layout word holding `target_callable` (callable non-constructor Proxy, `O07B`).
 const RootWordTargetCallable: u64 = 1 << 50
+
+/// Bit of a root key's layout word holding `immutable_proto` (`ECMA-262 10.4.7`).
+const RootWordImmutableProto: u64 = 1 << 51
 
 /// A root key as the two words its table compares; the owner selects the table, so it is not one of them.
 struct RootWords {
@@ -354,6 +375,9 @@ RootShapeKey.Words(&self): RootWords {
     }
     if self.html_dda {
         layout = layout | RootWordHtmlDda
+    }
+    if self.immutable_proto {
+        layout = layout | RootWordImmutableProto
     }
     return RootWords(layout: layout, prototype: self.prototype)
 }

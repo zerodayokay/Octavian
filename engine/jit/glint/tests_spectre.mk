@@ -23,9 +23,9 @@ test "L8-06 glint: GlintCompileOptions defaults spectre_index_mask to false and 
     args_set := [lumen.OpReg(0), lumen.OpReg(1), lumen.OpReg(2), lumen.OpSlot(0)]
     args_get := [lumen.OpReg(3), lumen.OpReg(0), lumen.OpReg(1), lumen.OpSlot(1)]
     args_ret := [lumen.OpReg(3)]
-    _ = try b.Emit(ops.Op.SetKeyed, args_set[..])
-    _ = try b.Emit(ops.Op.GetKeyed, args_get[..])
-    _ = try b.Emit(ops.Op.Return, args_ret[..])
+    _ = try b.Emit(ops.Op.SetKeyed, &args_set)
+    _ = try b.Emit(ops.Op.GetKeyed, &args_get)
+    _ = try b.Emit(ops.Op.Return, &args_ret)
     record := try b.Build()
 
     input := GlintCompileInput(
@@ -54,15 +54,15 @@ test "L8-06 glint: GlintCompileOptions(spectre_index_mask: true) emits index mas
     args_set := [lumen.OpReg(0), lumen.OpReg(1), lumen.OpReg(2), lumen.OpSlot(0)]
     args_get := [lumen.OpReg(3), lumen.OpReg(0), lumen.OpReg(1), lumen.OpSlot(1)]
     args_ret := [lumen.OpReg(3)]
-    _ = try b.Emit(ops.Op.SetKeyed, args_set[..])
-    _ = try b.Emit(ops.Op.GetKeyed, args_get[..])
-    _ = try b.Emit(ops.Op.Return, args_ret[..])
+    _ = try b.Emit(ops.Op.SetKeyed, &args_set)
+    _ = try b.Emit(ops.Op.GetKeyed, &args_get)
+    _ = try b.Emit(ops.Op.Return, &args_ret)
     record := try b.Build()
 
     input := GlintCompileInput(
         function_index: 5, code_object_index: 3, ic_table: 2, features: cpu.FeatureSet.V2, scratch_slots: 0,
     )
-    opts := GlintCompileOptions(spectre_index_mask: true)
+    opts := GlintCompileOptions(spectre_index_mask: true, abi: masm.ShimAbi.Win64)
 
     on_elems := try CompileGlintWithOptions(a, &record, &input, LookupGlintSpectreElements, none, opts)
     Assert(on_elems.spectre_index_mask && on_elems.spectre_mask_sites.Len() == 2)
@@ -82,8 +82,8 @@ test "L8-06 glint: GlintCompileOptions(spectre_index_mask: true) emits index mas
     var b_get := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 2)
     get_args := [lumen.OpReg(2), lumen.OpReg(0), lumen.OpReg(1), lumen.OpSlot(0)]
     get_ret := [lumen.OpReg(2)]
-    _ = try b_get.Emit(ops.Op.GetKeyed, get_args[..])
-    _ = try b_get.Emit(ops.Op.Return, get_ret[..])
+    _ = try b_get.Emit(ops.Op.GetKeyed, &get_args)
+    _ = try b_get.Emit(ops.Op.Return, &get_ret)
     rec_get := try b_get.Build()
 
     on_ta := try CompileGlintCheckingWithOptions(a, &rec_get, &input, LookupGlintSpectreTypedArray, none, opts)

@@ -489,6 +489,7 @@ export enum StepMode {
 export view struct AgentDebugState {
     agent_id: u32
     breakpoints: List[AgentBreakpoint]
+    breakpoints_active: bool
     c_frame_depth: u32
     deferred_hit: ?BreakHit
     deferred_is_step: bool
@@ -509,6 +510,7 @@ export AgentDebugState.New(a: &Arena, agent_id: u32): AgentDebugState from a {
     return AgentDebugState(
         agent_id: agent_id,
         breakpoints: List[AgentBreakpoint].New(a),
+        breakpoints_active: true,
         c_frame_depth: 0,
         deferred_hit: none,
         deferred_is_step: false,
@@ -523,6 +525,17 @@ export AgentDebugState.New(a: &Arena, agent_id: u32): AgentDebugState from a {
         step_needs_bind: false,
         step_breaks: List[AgentBreakpoint].New(a),
     )
+}
+
+/// Returns true iff user breakpoints are active for this agent (`CDP Debugger.setBreakpointsActive`).
+export AgentDebugState.BreakpointsActive(&self): bool {
+    return self.breakpoints_active
+}
+
+/// Enables or disables user breakpoint pauses for this agent (`CDP Debugger.setBreakpointsActive`),
+/// without affecting explicit `debugger;` statements or stepping.
+export AgentDebugState.SetBreakpointsActive(mut self, active: bool) {
+    self.breakpoints_active = active
 }
 
 /// Returns this agent's id (`Cx.agent_id`).

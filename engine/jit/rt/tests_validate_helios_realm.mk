@@ -146,7 +146,7 @@ test "J32 real Realm NoDebug uses the issuing code lock and the RealmRecord depe
 
     occupied := final + 1
     no_cells: [0]u32 = []
-    Assert(live.ValidateCode(occupied, no_cells[..]).Must())
+    Assert(live.ValidateCode(occupied, &no_cells).Must())
     match StageHeliosRealmDep(a, mut code, mut live, function, image) {
         err(vm.RangeError) {}
         ok(refused) {
@@ -247,7 +247,7 @@ ActiveHeliosTestEnv(input: []u8, a: &Arena, s: mut string.StrHeap, h: &string.He
     verified := table.States().Verified(index) else { fail vm.RangeError }
     image := verified.Ref()
     fns: [0]runtime.NativeFn = []
-    natives := try runtime.RegisterNatives(mut table, fns[..])
+    natives := try runtime.RegisterNatives(mut table, &fns)
     var out := List[u8].New(a)
     var jobs := runtime.JobQueue.New(a)
     var rem := halo.TrustedRemembered.New(a)
@@ -288,16 +288,16 @@ CheckActiveHeliosFold(a: &Arena, owner: &ActiveHeliosRealmDep, index: u32, image
     encrypted := bits.ReadU64LE(storage, body + 7 + int(Trunc[i32](lo))) else { return false }
     key := bits.ReadU64LE(storage, body + 14 + int(Trunc[i32](hi))) else { return false }
     var domain: [8]u8 = [76, 72, 70, 1, 0, 0, 0, 0]
-    _ = bits.WriteU32LE(mut domain[..], 4, slot)
+    _ = bits.WriteU32LE(mut domain, 4, slot)
     value := word.BoxInt32(36)
-    return key == hash.Sip13Bytes64(domain[..], ActiveHeliosTestSeed) && (encrypted ^ key) == value &&
+    return key == hash.Sip13Bytes64(&domain, ActiveHeliosTestSeed) && (encrypted ^ key) == value &&
         placed.Bytes().Len() == fold.Native().Bytes().Len() && storage.Len() > placed.Bytes().Len() &&
         !masm.HasScriptConstant(storage, value, masm.Width.W64) && CheckHeliosSealedFold(a, &masked)
 }
 
 // An actual fresh write binds the blinded pool as well as the instructions, without publishing or entering Helios.
 CheckHeliosSealedFold(a: &Arena, masked: &helios_x64.HeliosBlindedFoldArtifact): bool {
-    if Target.os != Os.Windows || Target.arch != Arch.X64 {
+    if !IsJsJitSupported() {
         return true
     }
     space := vm.CodeSpace.NewFresh(1) else { return false }

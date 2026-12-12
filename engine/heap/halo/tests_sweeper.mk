@@ -64,7 +64,7 @@ FuzzSweeper(data: []u8) {
     }
     epoch := data[0] | 1
     m := BuildSweepModel(data, epoch)
-    ls := SweepLineMap(m.marks[..], epoch)
+    ls := SweepLineMap(&m.marks, epoch)
     var live: u32 = 0
     for l in 0..128 {
         bit := u64(1) << Cast[u64](l & 63)

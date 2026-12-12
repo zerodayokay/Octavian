@@ -164,8 +164,8 @@ RngSameOutcomes(a: &Arena, g1: &helios_ir.Graph, g2: &helios_ir.Graph): layout.C
         inputs := HtInputs(x, HtW(3))
         var m1 := try Model.New(a, 7, 5000)
         var m2 := try Model.New(a, 7, 5000)
-        o1 := try Run(a, g1, inputs[..], mut m1)
-        o2 := try Run(a, g2, inputs[..], mut m2)
+        o1 := try Run(a, g1, &inputs, mut m1)
+        o2 := try Run(a, g2, &inputs, mut m2)
         if o1.kind == OutcomeKind.Malformed || o1.kind == OutcomeKind.Unsupported || !RngSame(&o1, &o2) || !m1.SameState(&m2) {
             return false
         }
@@ -427,7 +427,7 @@ test "L7-09 chained edge refinements, cyclic Copy in IvStrip, and interval corne
     var cyc := helios_ir.Graph.New(a)
     b0 := try cyc.AddBlock()
     c := try cyc.Add(b0, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, helios_ir.NoInputs)
-    cp := try cyc.Add(b0, helios_ir.Op.Copy, helios_ir.Rep.Int32, [c][..])
+    cp := try cyc.Add(b0, helios_ir.Op.Copy, helios_ir.Rep.Int32, &[c])
     try cyc.SetInput(cp, 0, cp)
     _ = try cyc.SetReturn(b0, cp)
     Assert(IvStrip(&cyc, cp) == helios_ir.NoNode)

@@ -51,7 +51,7 @@ NewFirstHeliosTestInstaller(a: &Alloc): layout.CompileError!CodeInstaller from a
     shims := try BuildFirstHeliosTestShims()
     var inst := CodeInstaller.NewFresh(a, 1) else err { fail InstSpaceError(err) }
     onerr inst.Release()
-    try inst.SetShims(shims[..])
+    try inst.SetShims(&shims)
     return inst
 }
 
@@ -233,7 +233,7 @@ FirstHeliosTestExerciseValidateLink(env: mut runtime.Env, foreign_same_id: &real
     }
 
     if !FirstHeliosTestSetFrame(env, fn_idx, helios_idx, entry_raw, env_addr, installed.published.validate_return,
-        installed.published.entry_return, mut native_buf[..], ep, fp_idx) {
+        installed.published.entry_return, mut native_buf, ep, fp_idx) {
         return false
     }
 
@@ -321,24 +321,24 @@ test "L-505 first Helios blinded bundle seals protected pages, publishes O1, val
         sys.args[2] != FirstHeliosTestModeRetainTable && sys.args[2] != FirstHeliosTestModeRetainRealm &&
         sys.args[2] != FirstHeliosTestModeRetainSameIdRealm && sys.args[2] != FirstHeliosTestModeCloseValid) {
         Assert(sys.args.Len() >= 2)
-        out := try proc.Run(sys.arena, sys.io, [sys.args[0], sys.args[1], FirstHeliosTestModeNormal][..], b"", 1 << 20)
+        out := try proc.Run(sys.arena, sys.io, &[sys.args[0], sys.args[1], FirstHeliosTestModeNormal], b"", 1 << 20)
         if out.code != 0 {
             err_msg := str.From(out.stderr) else { "" }
             sys.Print("first Helios publication child exit {code}: {err_msg}\n", (code: out.code, err_msg)) else {}
         }
         Assert(out.code == 0)
-        out_valid := try proc.Run(sys.arena, sys.io, [sys.args[0], sys.args[1], FirstHeliosTestModeCloseValid][..], b"", 1 << 20)
+        out_valid := try proc.Run(sys.arena, sys.io, &[sys.args[0], sys.args[1], FirstHeliosTestModeCloseValid], b"", 1 << 20)
         if out_valid.code != 0 {
             err_msg := str.From(out_valid.stderr) else { "" }
             sys.Print("first Helios close-valid child exit {code}: {err_msg}\n", (code: out_valid.code, err_msg)) else {}
         }
         Assert(out_valid.code == 0)
         if Target.os == Os.Windows && Target.arch == Arch.X64 {
-            r1 := try proc.Run(sys.arena, sys.io, [sys.args[0], sys.args[1], FirstHeliosTestModeRetainTable][..], b"", 1 << 20)
+            r1 := try proc.Run(sys.arena, sys.io, &[sys.args[0], sys.args[1], FirstHeliosTestModeRetainTable], b"", 1 << 20)
             Assert(r1.code == 25)
-            r2 := try proc.Run(sys.arena, sys.io, [sys.args[0], sys.args[1], FirstHeliosTestModeRetainRealm][..], b"", 1 << 20)
+            r2 := try proc.Run(sys.arena, sys.io, &[sys.args[0], sys.args[1], FirstHeliosTestModeRetainRealm], b"", 1 << 20)
             Assert(r2.code == 25)
-            r3 := try proc.Run(sys.arena, sys.io, [sys.args[0], sys.args[1], FirstHeliosTestModeRetainSameIdRealm][..], b"", 1 << 20)
+            r3 := try proc.Run(sys.arena, sys.io, &[sys.args[0], sys.args[1], FirstHeliosTestModeRetainSameIdRealm], b"", 1 << 20)
             Assert(r3.code == 25)
         }
         return
@@ -458,7 +458,7 @@ test "L-505 first Helios blinded bundle seals protected pages, publishes O1, val
     var env_scratch := try a.Sub()
     defer env_scratch.Free()
     fns: [0]runtime.NativeFn = []
-    natives := try runtime.RegisterNatives(mut unseeded_table, fns[..])
+    natives := try runtime.RegisterNatives(mut unseeded_table, &fns)
     var out := List[u8].New(a)
     var jobs := runtime.JobQueue.New(a)
     var rem := halo.TrustedRemembered.New(a)
@@ -494,7 +494,7 @@ test "L-505 first Helios blinded bundle seals protected pages, publishes O1, val
         script: _, scratch: _, jobs: jobs_live, trusted_rem: rem_live, types: _, after_collect: _, proxy: _,
         clock: _, symbol_reg: _, hash_gen: _, pinned_syms: _, random_state: _, global_object: _, root_scope: _,
         interrupt_hooks: _, host_event_loop: _, module_hooks: _) := unseeded_env
-    seeded_natives := try runtime.RegisterNatives(mut table, fns[..])
+    seeded_natives := try runtime.RegisterNatives(mut table, &fns)
     var env := runtime.Env(s: s_live, pk: h.pk, cycle: cycle_live, ss: &ss, agent: none, atoms: h.atoms,
         realm: r_live, names: names, call: FirstGlintFixtureNoCall, vs: vs_live, code: mut table,
         ray: none, tier: none, first_glint_budget: none, natives: seeded_natives, out: out_live, script: none,
@@ -511,11 +511,11 @@ test "L-505 first Helios blinded bundle seals protected pages, publishes O1, val
     shims := BuildFirstHeliosTestShims().Must()
     var missing_validate := shims
     missing_validate[masm.ShimId.Validate.Slot()] = 0
-    inst.SetShims(missing_validate[..]).Must()
+    inst.SetShims(&missing_validate).Must()
     rejected_owner := StageActiveHeliosRealmDep(a, mut env, index, image).Must()
     Assert(FirstHeliosTestRefusesPlace(a, mut cc, &inst, &rejected_owner) && vm.CodeRegionCount() == 0)
     Assert(rejected_owner.Close(1))
-    inst.SetShims(shims[..]).Must()
+    inst.SetShims(&shims).Must()
 
     // 3. Region hook refusal must leave no live region.
     inst.SetRegionHook(some(InstTestRefuseRegion), 0)
@@ -619,9 +619,9 @@ test "L-505 first Helios blinded bundle seals protected pages, publishes O1, val
     var cross_buf: [4096]u8 = [0xCC; 4096]
     var cross_g := inst.Space().Lock()
     cross_chunk := cross_g.NewChunk().Must().chunk
-    cw0 := cross_g.WriteFreshCode(cross_chunk, 0, cross_buf[..], 96, 128).Must()
-    cw1 := cross_g.WriteFreshCode(cross_chunk, page, cross_buf[..], 96, 64).Must()
-    cw2 := cross_g.WriteFreshCode(cross_chunk, 2 * page, cross_buf[..], 96, 160).Must()
+    cw0 := cross_g.WriteFreshCode(cross_chunk, 0, &cross_buf, 96, 128).Must()
+    cw1 := cross_g.WriteFreshCode(cross_chunk, page, &cross_buf, 96, 64).Must()
+    cw2 := cross_g.WriteFreshCode(cross_chunk, 2 * page, &cross_buf, 96, 160).Must()
     (chunk: _, start: cs0, end: ce0) := cw0.Extent()
     (chunk: _, start: cs1, end: ce1) := cw1.Extent()
     (chunk: _, start: cs2, end: _) := cw2.Extent()
@@ -630,7 +630,7 @@ test "L-505 first Helios blinded bundle seals protected pages, publishes O1, val
         vm.CodeRange(start: cs1, end: ce1, code_index: cross_entry.Index(), cluster_id: cluster_id),
         vm.CodeRange(start: cs2, end: cs2 + 96, code_index: cross_helios.Index(), cluster_id: cluster_id),
     ]
-    cross_snap := vm.CodeMapSnapshot.Of(cross_ranges[..]).Must()
+    cross_snap := vm.CodeMapSnapshot.Of(&cross_ranges).Must()
     cw := cross_table.LockFirstHelios()
     crel := cw.PrepareFreshHelios(mut cross_g, &cross_snap, &[&cross_ray, &cross_entry, &cross_helios],
         &[cw0, cw1, cw2], cross_fn, cross_img, cluster_id).Must()

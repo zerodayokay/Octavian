@@ -1,4 +1,5 @@
 import ic
+import oct_front.prism.ts
 import oct_heap.cage
 import oct_heap.halo
 import oct_heap.trusted
@@ -6,6 +7,8 @@ import oct_heap.word
 import oct_object.cell
 import oct_object.closure
 import oct_object.realm
+import regex
+import std.dyn
 
 // The agent's microtask queue and its drain (L1-111; 06 11.6 `oct_microtask_checkpoint`, 04 12.3; ECMA-262 9.5
 // HostEnqueuePromiseJob, 9.9-9.12 KeptObjects / FinalizationRegistry cleanup): a FIFO of jobs, each a function called
@@ -52,6 +55,21 @@ export view struct JobQueue {
     script_spans: List[ScriptSpan]
     fn_bodies: Map[u32, FnBodyEntry]
     remote_iso_fns: Map[u32, u32]
+    /// Native `fn_index -> (gen << 32) | mod_rec pin` cache mirroring every `InternalRegistry` `__mod_<fn_index>` entry,
+    /// so `Op.LdModuleVar` / `Op.StModuleVar` / `Op.ImportMeta` skip the per-access key format, atom intern and registry
+    /// property lookup. Written through at module link and snapshot restore; generation-checked on every
+    /// hit so a recycled pin slot never resolves.
+    mod_rec_pins: Map[u32, u64]
+    /// The last `mod_rec_pins` entry a lookup found or a write made (`NoModRecFn` for none), checked before the map:
+    /// the module-variable reads of one hot function repeat its key. Every write of the map passes here.
+    mod_rec_last_fn: u32
+    mod_rec_last_handle: u64
+    /// Pinned-root index of the agent's `MagicInternalReg` holder cell once found or created, so `GetInternalRegistry`
+    /// stops scanning every pinned root per call; `none` until first use, revalidated on every hit.
+    internal_reg_pin: ?u32
+    /// Per-agent embedder data words: set by the embedder through `Inside.SetEmbedderSlot`, read by its
+    /// synchronous host functions through `NativeEmbedderSlotInEnv`; never interpreted by the engine.
+    export embedder_slots: [EmbedderSlotCount]u64
     native_base: u32
     svc_pipe: ?&SvcPipe
     self_cluster: u32
@@ -72,17 +90,65 @@ export view struct JobQueue {
     export ray_ic: ic.RayIcCache
     export slack_sites: List[SlackAllocSite]
     export cleanup_fr: ?fn(mut Env, word.Value): word.Value
+    /// Native UTF-8 JSON parser hook (`builtins.json.ParseJsonUtf8`) for ECMA-262 JSON Modules.
+    export json_parse_utf8: ?fn(mut Env, []u8): word.Value
     /// Agent-local persistent `JSON.parse` key-atom and shape-template cache (`W2D`).
     export json_parse_cache: JsonParseCache
     /// Agent-local persistent `JSON.stringify` clean-shape and output-size EMA cache (`W2D`).
     export json_stringify_cache: JsonStringifyCache
-    /// Installed CS41 WebAssembly backend hooks (`W1D`, `L-677`); `none` when no Wasm backend is attached.
+    /// Installed CS41 WebAssembly backend hooks (`W1D`); `none` when no Wasm backend is attached.
     export wasm_hooks: ?WasmHooks
+    /// Zero-copy host external `ArrayBuffer` byte table.
+    ext_bytes: trusted.ExternalBytesTable
+    /// Default host context (`EnterHooks.buffer_host`) passed to callback-backed host external buffers.
+    default_buffer_host: ?dyn.SharedRef
+    /// Callback-backed host external `ArrayBuffer` dispatch table.
+    host_ext_cbs: HostExtCbTable
     mod_link_runtime_throw: bool
+    jsx_mode: ts.JsxMode
+    jsx_factory: List[u8]
+    jsx_fragment_factory: List[u8]
+    jsx_import_source: List[u8]
+    jsx_ssr_template_lowering: bool
+    jsx_ssr_template_defs: bool
+    velox_schema_lowering: bool
+    /// Per-agent regex step limit (`0` = unlimited, wired from `ClusterOptions`/`AgentSpawnOptions`).
+    regex_step_limit: u64
+    /// Bounded per-agent LRU cache of compiled `regex.Program` instances backed by explicit freeable `Alloc`.
+    export regex_cache: ?mut regex.ProgramCache
+    /// Monotonic per-agent deterministic replay event sequence counter.
+    replay_seq: u64
+    /// Monotonic logical ID generator for host `PromiseHandle` replay events.
+    next_promise_logical_id: u64
+    /// Moving-GC-safe deferred `PromiseHandle` settlements held by `before_deliver == Defer`.
+    deferred_promises: List[DeferredPromiseSettle]
+    /// Registered `CodeTable` native `fn_index` of `HostBrandSlotGet` (`0` when unset).
+    brand_slot_get_fn: u32
+    /// Registered `CodeTable` native `fn_index` of `HostBrandSlotSet` (`0` when unset).
+    brand_slot_set_fn: u32
+    /// Slow-path host invocation counter for `HostBrandSlotGet` / `HostBrandSlotSet`.
+    export brand_slot_slow_calls: u64
+    /// Registered `fast_ok` cluster host functions for live Helios `CallFast` dispatch.
+    host_fast: List[HostFastMeta]
+    /// Direct zero-`VmStack` fast-call dispatch counter incremented in `HeliosLeafHostFastIn`.
+    export host_fast_calls: u64
+    /// Builtin calls Helios O2's direct builtin leaf ran on its fast path.
+    export builtin_direct_calls: u64
+    /// `String(int32)` calls Helios O2's dedicated leaf formatted.
+    export int32_string_calls: u64
 }
 
 /// An empty queue whose lists live in `a`.
 export JobQueue.New(a: &Arena): JobQueue from a {
+    return JobQueue.NewCore(a, none)
+}
+
+/// An empty queue whose lists live in `a` with an attached caller-owned linear `regex.ProgramCache` (`[B-3]`).
+export JobQueue.NewWithRegexCache(a: &Arena, cache: mut regex.ProgramCache): JobQueue from a, cache {
+    return JobQueue.NewCore(a, some(cache))
+}
+
+JobQueue.NewCore(a: &Arena, cache: ?mut regex.ProgramCache): JobQueue from a, cache {
     return JobQueue(
         jobs: List[word.Value].New(a),
         job_async_ctxs: List[u64].New(a),
@@ -118,6 +184,11 @@ export JobQueue.New(a: &Arena): JobQueue from a {
         script_spans: List[ScriptSpan].New(a),
         fn_bodies: Map[u32, FnBodyEntry].New(a),
         remote_iso_fns: Map[u32, u32].New(a),
+        mod_rec_pins: Map[u32, u64].New(a),
+        mod_rec_last_fn: NoModRecFn,
+        mod_rec_last_handle: 0,
+        internal_reg_pin: none,
+        embedder_slots: [0; EmbedderSlotCount],
         native_base: 0,
         svc_pipe: none,
         self_cluster: 0,
@@ -138,10 +209,93 @@ export JobQueue.New(a: &Arena): JobQueue from a {
         ray_ic: ic.RayIcCache.New(a),
         slack_sites: List[SlackAllocSite].New(a),
         cleanup_fr: none,
+        json_parse_utf8: none,
         json_parse_cache: JsonParseCache.New(a),
         json_stringify_cache: JsonStringifyCache.New(a),
         wasm_hooks: none,
+        ext_bytes: trusted.ExternalBytesTable.New(a),
+        default_buffer_host: none,
+        host_ext_cbs: HostExtCbTable.New(a),
         mod_link_runtime_throw: false,
+        jsx_mode: ts.JsxMode.Classic,
+        jsx_factory: List[u8].New(a),
+        jsx_fragment_factory: List[u8].New(a),
+        jsx_import_source: List[u8].New(a),
+        jsx_ssr_template_lowering: false,
+        jsx_ssr_template_defs: false,
+        velox_schema_lowering: false,
+        regex_step_limit: 0,
+        regex_cache: cache,
+        replay_seq: 0,
+        next_promise_logical_id: 1,
+        deferred_promises: List[DeferredPromiseSettle].New(a),
+        brand_slot_get_fn: 0,
+        brand_slot_set_fn: 0,
+        brand_slot_slow_calls: 0,
+        host_fast: List[HostFastMeta].New(a),
+        host_fast_calls: 0,
+        builtin_direct_calls: 0,
+        int32_string_calls: 0,
+    )
+}
+
+/// Enables or disables opt-in Phase-A Velox `schema<T>()` / `route.*<Req, Res>` lowering.
+export JobQueue.SetVeloxSchemaLowering(mut self, enabled: bool) {
+    self.velox_schema_lowering = enabled
+}
+
+/// Returns whether Phase-A Velox schema lowering is active on this agent.
+export JobQueue.VeloxSchemaLowering(&self): bool {
+    return self.velox_schema_lowering
+}
+
+/// Configures runtime JSX transform options for `.tsx`/`.jsx` sources.
+export JobQueue.SetJsxOptions(mut self, opts: ts.JsxOptions) {
+    self.jsx_mode = opts.mode
+    self.jsx_factory.Clear()
+    for b in opts.factory.AsBytes() {
+        self.jsx_factory.Push(b) else { break }
+    }
+    self.jsx_fragment_factory.Clear()
+    for b in opts.fragment_factory.AsBytes() {
+        self.jsx_fragment_factory.Push(b) else { break }
+    }
+    self.jsx_import_source.Clear()
+    for b in opts.import_source.AsBytes() {
+        self.jsx_import_source.Push(b) else { break }
+    }
+    self.jsx_ssr_template_lowering = opts.ssr_template_lowering
+    self.jsx_ssr_template_defs = opts.ssr_template_defs
+}
+
+/// Returns a copy of this agent's JSX options allocated in `a` (disjoint from `self`).
+export JobQueue.JsxOptionsIn(&self, a: &Arena): OutOfMemory!ts.JsxOptions from a {
+    def := ts.JsxOptions.Default()
+    fac := if self.jsx_factory.Len() > 0 {
+        s := str.From(self.jsx_factory.Items()) else { def.factory }
+        try a.Dup(s)
+    } else {
+        def.factory
+    }
+    frag := if self.jsx_fragment_factory.Len() > 0 {
+        s := str.From(self.jsx_fragment_factory.Items()) else { def.fragment_factory }
+        try a.Dup(s)
+    } else {
+        def.fragment_factory
+    }
+    imp := if self.jsx_import_source.Len() > 0 {
+        s := str.From(self.jsx_import_source.Items()) else { def.import_source }
+        try a.Dup(s)
+    } else {
+        def.import_source
+    }
+    return ts.JsxOptions(
+        mode: self.jsx_mode,
+        factory: fac,
+        fragment_factory: frag,
+        import_source: imp,
+        ssr_template_lowering: self.jsx_ssr_template_lowering,
+        ssr_template_defs: self.jsx_ssr_template_defs,
     )
 }
 
@@ -550,162 +704,6 @@ export JobQueue.AddPostSerializeStats(mut self, copied_string_bytes: u64, pub_re
     self.post_public_ref_count = self.post_public_ref_count +% pub_refs
 }
 
-// Advances a slot generation counter, skipping 0 so every valid generation tag is non-zero (`[B-9]`).
-BumpPinGen(g: u32): u32 {
-    next := g +% 1
-    return if next == 0 { u32(1) } else { next }
-}
-
-/// Pins a JS value in `JobQueue.pinned_roots` (strong GC root) and returns its slot index (`L6-08`).
-export PinJobRoot(env: mut Env, val: word.Value): ?u32 {
-    t := ReserveTopWith(env, [val][..]) else {
-        return none
-    }
-    defer Release(env, t)
-    v := t.Load(&*env.vs, 0)
-    young := halo.NamesNursery(&*env.s.bt, v)
-    for {
-        free_idx := env.jobs.pinned_free.Pop() else { break }
-        at := Cast[int](free_idx)
-        if at >= 0 && at < env.jobs.pinned_roots.Len() && at < env.jobs.pinned_active.Len() && at < env.jobs.pinned_gens.Len() && !env.jobs.pinned_active.Items()[at] {
-            env.jobs.pinned_roots.ItemsMut()[at] = v
-            env.jobs.pinned_active.ItemsMut()[at] = true
-            if env.jobs.pinned_gens.Items()[at] == 0 {
-                env.jobs.pinned_gens.ItemsMut()[at] = 1
-            }
-            if young {
-                rem_i := if free_idx > halo.RootIndexMask { halo.RootIndexMask +% 1 } else { free_idx }
-                env.trusted_rem.Add(RangeAgentPinned, rem_i)
-            }
-            return some(free_idx)
-        }
-    }
-    idx := Trunc[u32](env.jobs.pinned_roots.Len())
-    env.jobs.pinned_roots.Push(v) else {
-        return none
-    }
-    env.jobs.pinned_active.Push(true) else {
-        _ = env.jobs.pinned_roots.Pop()
-        return none
-    }
-    env.jobs.pinned_gens.Push(1) else {
-        _ = env.jobs.pinned_active.Pop()
-        _ = env.jobs.pinned_roots.Pop()
-        return none
-    }
-    if young {
-        rem_i := if idx > halo.RootIndexMask { halo.RootIndexMask +% 1 } else { idx }
-        env.trusted_rem.Add(RangeAgentPinned, rem_i)
-    }
-    return some(idx)
-}
-
-/// Reads a strongly-pinned value from `JobQueue.pinned_roots` (`L6-08`).
-export GetPinnedJobRoot(env: &Env, idx: u32): word.Value {
-    items := env.jobs.pinned_roots.Items()
-    at := Cast[int](idx)
-    return if at < items.Len() { items[at] } else { word.Undefined }
-}
-
-/// Rewrites (or clears to `undefined`) a strongly-pinned value in `JobQueue.pinned_roots` (`L6-08`).
-export SetPinnedJobRoot(env: mut Env, idx: u32, val: word.Value) {
-    t := ReserveTopWith(env, [val][..]) else { return }
-    defer Release(env, t)
-    v := t.Load(&*env.vs, 0)
-    at := Cast[int](idx)
-    if at < env.jobs.pinned_roots.Len() {
-        items := env.jobs.pinned_roots.ItemsMut()
-        items[at] = v
-        if at < env.jobs.pinned_active.Len() {
-            env.jobs.pinned_active.ItemsMut()[at] = true
-        }
-        if halo.NamesNursery(&*env.s.bt, v) {
-            rem_i := if idx > halo.RootIndexMask { halo.RootIndexMask +% 1 } else { idx }
-            env.trusted_rem.Add(RangeAgentPinned, rem_i)
-        }
-    }
-}
-
-/// Clears a strongly-pinned root slot to `undefined`, advances its generation, and recycles its index (`L6-08`, `[B-9]`).
-export UnpinJobRoot(env: mut Env, idx: u32) {
-    at := Cast[int](idx)
-    if at >= 0 && at < env.jobs.pinned_roots.Len() {
-        env.jobs.pinned_roots.ItemsMut()[at] = word.Undefined
-        if at < env.jobs.pinned_active.Len() && env.jobs.pinned_active.Items()[at] {
-            env.jobs.pinned_active.ItemsMut()[at] = false
-            if at < env.jobs.pinned_gens.Len() {
-                env.jobs.pinned_gens.ItemsMut()[at] = BumpPinGen(env.jobs.pinned_gens.Items()[at])
-            }
-            env.jobs.pinned_free.Push(idx) else {}
-        }
-    }
-}
-
-/// Pins `val` in `JobQueue.pinned_roots` and returns a generation-tagged `u64` handle `(gen << 32) | idx` (`[B-9]`).
-/// Recycled slots advance their generation so stale/double-released handles across Mk or C-ABI FFI cannot corrupt live pins.
-export PinJobRootGen(env: mut Env, val: word.Value): ?u64 {
-    idx := PinJobRoot(env, val) else {
-        return none
-    }
-    at := Cast[int](idx)
-    slot_gen := if at < env.jobs.pinned_gens.Len() { env.jobs.pinned_gens.Items()[at] } else { u32(1) }
-    return some((u64(slot_gen) << 32) | u64(idx))
-}
-
-/// Reads a generation-tagged pinned root handle `(gen << 32) | idx`, returning `undefined` on stale/invalid handle (`[B-9]`).
-export GetPinnedJobRootGen(env: &Env, handle: u64): word.Value {
-    slot_gen := Trunc[u32](handle >> 32)
-    idx := Trunc[u32](handle)
-    at := Cast[int](idx)
-    if slot_gen == 0 || at < 0 || at >= env.jobs.pinned_roots.Len() || at >= env.jobs.pinned_active.Len() || at >= env.jobs.pinned_gens.Len() {
-        return word.Undefined
-    }
-    if !env.jobs.pinned_active.Items()[at] || env.jobs.pinned_gens.Items()[at] != slot_gen {
-        return word.Undefined
-    }
-    return env.jobs.pinned_roots.Items()[at]
-}
-
-/// Updates a generation-tagged pinned root handle `(gen << 32) | idx`; returns `false` without mutating on stale handle (`[B-9]`).
-export SetPinnedJobRootGen(env: mut Env, handle: u64, val: word.Value): bool {
-    t := ReserveTopWith(env, [val][..]) else { return false }
-    defer Release(env, t)
-    slot_gen := Trunc[u32](handle >> 32)
-    idx := Trunc[u32](handle)
-    at := Cast[int](idx)
-    if slot_gen == 0 || at < 0 || at >= env.jobs.pinned_roots.Len() || at >= env.jobs.pinned_active.Len() || at >= env.jobs.pinned_gens.Len() {
-        return false
-    }
-    if !env.jobs.pinned_active.Items()[at] || env.jobs.pinned_gens.Items()[at] != slot_gen {
-        return false
-    }
-    v := t.Load(&*env.vs, 0)
-    env.jobs.pinned_roots.ItemsMut()[at] = v
-    if halo.NamesNursery(&*env.s.bt, v) {
-        rem_i := if idx > halo.RootIndexMask { halo.RootIndexMask +% 1 } else { idx }
-        env.trusted_rem.Add(RangeAgentPinned, rem_i)
-    }
-    return true
-}
-
-/// Unpins a generation-tagged pinned root handle `(gen << 32) | idx`, bumping its slot generation; stale/double unpin is a safe no-op (`[B-9]`).
-export UnpinJobRootGen(env: mut Env, handle: u64): bool {
-    slot_gen := Trunc[u32](handle >> 32)
-    idx := Trunc[u32](handle)
-    at := Cast[int](idx)
-    if slot_gen == 0 || at < 0 || at >= env.jobs.pinned_roots.Len() || at >= env.jobs.pinned_active.Len() || at >= env.jobs.pinned_gens.Len() {
-        return false
-    }
-    if !env.jobs.pinned_active.Items()[at] || env.jobs.pinned_gens.Items()[at] != slot_gen {
-        return false
-    }
-    env.jobs.pinned_roots.ItemsMut()[at] = word.Undefined
-    env.jobs.pinned_active.ItemsMut()[at] = false
-    env.jobs.pinned_gens.ItemsMut()[at] = BumpPinGen(slot_gen)
-    env.jobs.pinned_free.Push(idx) else {}
-    return true
-}
-
 ImportCellKey(module_id: u32, export_index: u32): u64 {
     return (u64(module_id) << 32) | u64(export_index)
 }
@@ -730,7 +728,7 @@ export AttachPrimaryRealm(env: mut Env) {
 
 /// Installs or updates an initialized binding `(module_id, export_index)` in this agent's private import-cell table (`04 4`, `A10`).
 export LinkImportCell(env: mut Env, module_id: u32, export_index: u32, name_atom: u32, val: word.Value): bool {
-    t := ReserveTopWith(env, [val][..]) else {
+    t := ReserveTopWith(env, &[val]) else {
         return false
     }
     defer Release(env, t)
@@ -825,31 +823,6 @@ export LoadImportCell(env: mut Env, module_id: u32, export_index: u32, fallback_
         return ThrowNamed(env, ErrorKind.ReferenceError, err_atom, " is not initialized in imported module")
     }
     return ThrowIn(env, ErrorKind.ReferenceError, "Cannot access uninitialized module import")
-}
-
-/// Looks up a cached isolated function for `orig` in this agent's identity cache (`04 4`, `A11`).
-export LookupIsolatedCache(env: &Env, orig: word.Value): ?word.Value {
-    ks := env.jobs.isolated_cache_keys.Items()
-    vs := env.jobs.isolated_cache_vals.Items()
-    for i in 0..ks.Len() {
-        if ks[i] == orig {
-            return some(vs[i])
-        }
-    }
-    return none
-}
-
-/// Records `orig -> iso` in this agent's identity cache (`04 4`, `A11`).
-export StoreIsolatedCache(env: mut Env, orig: word.Value, iso: word.Value) {
-    env.jobs.isolated_cache_misses = env.jobs.isolated_cache_misses +% 1
-    t := ReserveTopWith(env, [orig, iso][..]) else { return }
-    defer Release(env, t)
-    idx := Trunc[u32](env.jobs.isolated_cache_keys.Len())
-    env.jobs.isolated_cache_keys.Push(t.Load(&*env.vs, 0)) else { return }
-    env.jobs.isolated_cache_vals.Push(t.Load(&*env.vs, 1)) else { return }
-    if halo.NamesNursery(&*env.s.bt, t.Load(&*env.vs, 0)) {
-        env.trusted_rem.Add(RangeIsolatedCacheKeys, idx)
-    }
 }
 
 /// Enqueues `job` after every job already queued; `EnqueueJob` (safepoint.mk) is the engine's route, which also tells
@@ -986,7 +959,7 @@ export DrainJobs(env: mut Env): ScriptError!void {
                 res = f(env, job)
             }
         } else {
-            res = CallFunction(env, job, word.Undefined, none_args[..])
+            res = CallFunction(env, job, word.Undefined, &none_args)
         }
         if entered_ctx {
             if hel := env.host_event_loop {

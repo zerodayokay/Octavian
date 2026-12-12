@@ -49,7 +49,7 @@ export BoundFunctionCreate(
     store := try NewAnyStore(h, args)
     // 2-6. Let obj be MakeBasicObject(internalSlotsList) with [[Call]] and, for a constructor target, [[Construct]],
     // and [[Prototype]] proto: the instance type and the shape.
-    o := try closure.NewObjectCell(h, shape_id, rec, elements.KindPackedAny, closure.NoSlots[..])
+    o := try closure.NewObjectCell(h, shape_id, rec, elements.KindPackedAny, &closure.NoSlots)
     // 7. Set obj.[[BoundTargetFunction]] to targetFunction. 8. Set obj.[[BoundThis]] to boundThis.
     if !h.InitValue(o.idx, o.size, OffBoundTarget, target_r.Get()) || !h.InitValue(o.idx, o.size, OffBoundThis, this_r.Get()) {
         fail vm.RangeError

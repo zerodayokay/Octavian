@@ -43,13 +43,13 @@ PeaTArgsCycle(a: &Arena): layout.CompileError!helios_ir.Graph from a {
     var g := helios_ir.Graph.New(a)
     b0 := try g.AddBlock()
     p := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
-    args := try g.Add(helios_ir.NoBlock, helios_ir.Op.AllocArguments, helios_ir.Rep.Index32, [p][..])
+    args := try g.Add(helios_ir.NoBlock, helios_ir.Op.AllocArguments, helios_ir.Rep.Index32, &[p])
     obj := try g.AddImm(b0, helios_ir.Op.AllocObject, helios_ir.Rep.Index32, 102, helios_ir.NoInputs)
-    obj_box := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.BoxIndex, helios_ir.Rep.Tagged, u64(u8(helios_ir.TagKind.Object)), [obj][..])
+    obj_box := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.BoxIndex, helios_ir.Rep.Tagged, u64(u8(helios_ir.TagKind.Object)), &[obj])
     try g.SetInput(args, 0, obj_box)
     try g.Place(args, b0)
-    args_box := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.BoxIndex, helios_ir.Rep.Tagged, u64(u8(helios_ir.TagKind.Object)), [args][..])
-    st := try g.AddImm(b0, helios_ir.Op.StoreField, helios_ir.Rep.None, 16, [obj, args_box][..])
+    args_box := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.BoxIndex, helios_ir.Rep.Tagged, u64(u8(helios_ir.TagKind.Object)), &[args])
+    st := try g.AddImm(b0, helios_ir.Op.StoreField, helios_ir.Rep.None, 16, &[obj, args_box])
     try g.SetFlags(st, helios_ir.StoreInit)
     try g.SetLocs(st, PeaTField)
     _ = try g.SetReturn(b0, args_box)
@@ -272,7 +272,7 @@ PeaTManyBlocks(a: &Arena): layout.CompileError!helios_ir.Graph from a {
     p := try g.AddImm(b, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
     len := try g.AddImm(helios_ir.NoBlock, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 16, helios_ir.NoInputs)
     for _ in 0..PeaMaxVirtual {
-        _ = try g.AddImm(b, helios_ir.Op.AllocArray, helios_ir.Rep.Index32, 2, [len][..])
+        _ = try g.AddImm(b, helios_ir.Op.AllocArray, helios_ir.Rep.Index32, 2, &[len])
     }
     for _ in 0..4200 {
         next := try g.AddBlock()
@@ -314,8 +314,8 @@ test "L3 HI2 shape checks: an allocation's own shape gives the same checked outc
         for i in 0..before.NodeCount() {
             n := Trunc[u32](i)
             if before.Op(n) == helios_ir.Op.CheckShape {
-                try before.SetImm(n, try before.AddExtra([shape][..]))
-                try after.SetImm(n, try after.AddExtra([shape][..]))
+                try before.SetImm(n, try before.AddExtra(&[shape]))
+                try after.SetImm(n, try after.AddExtra(&[shape]))
             }
         }
         _ = try PeaRun(a, mut after, &fake, 1000)

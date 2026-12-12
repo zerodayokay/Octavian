@@ -900,12 +900,12 @@ Graph.ClearTerminator(mut self, b: BlockId): layout.CompileError!void {
 
 /// Ends `b` with `Jump` to `target`.
 export Graph.SetJump(mut self, b: BlockId, target: BlockId): layout.CompileError!NodeId {
-    return try self.SetTerminator(b, Op.Jump, NoInputs, [target][..])
+    return try self.SetTerminator(b, Op.Jump, NoInputs, &[target])
 }
 
 /// Ends `b` with `Branch` on `cond` (a `Bit`): to `if_true` on 1, else to `if_false`.
 export Graph.SetBranch(mut self, b: BlockId, cond: NodeId, if_true: BlockId, if_false: BlockId): layout.CompileError!NodeId {
-    return try self.SetTerminator(b, Op.Branch, [cond][..], [if_true, if_false][..])
+    return try self.SetTerminator(b, Op.Branch, &[cond], &[if_true, if_false])
 }
 
 /// Ends `b` with `Switch` on `key` (an `Int32`): to `targets[i]` when `key == cases[i]`, else to `default`.
@@ -914,14 +914,14 @@ export Graph.SetSwitch(mut self, b: BlockId, key: NodeId, cases: []u32, targets:
         fail IrBad()
     }
     imm := try self.AddExtra(cases)
-    t := try self.SetTerminatorTail(b, Op.Switch, [key][..], targets, default)
+    t := try self.SetTerminatorTail(b, Op.Switch, &[key], targets, default)
     self.nodes[int(t)].imm = imm
     return t
 }
 
 /// Ends `b` with `Return` of `value` (a `Tagged`).
 export Graph.SetReturn(mut self, b: BlockId, value: NodeId): layout.CompileError!NodeId {
-    return try self.SetTerminator(b, Op.Return, [value][..], NoInputs)
+    return try self.SetTerminator(b, Op.Return, &[value], NoInputs)
 }
 
 /// Ends `b` with `ReturnSentinel` of `which` (`SentinelExc` or `SentinelTerm`).

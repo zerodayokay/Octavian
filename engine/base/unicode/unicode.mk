@@ -109,22 +109,22 @@ LookupPackedMap(keys: []u32, vals: []u64, cp: u32): u64 {
 
 /// Returns true iff `cp` has Unicode `ID_Start` (UCD 17.0.0).
 export IsIdStart(cp: u32): bool {
-    return InRanges(IdStartRanges[..], cp)
+    return InRanges(&IdStartRanges, cp)
 }
 
 /// Returns true iff `cp` has Unicode `ID_Continue` or is U+200C (ZWNJ) or U+200D (ZWJ) per ECMA-262 12.7.
 export IsIdContinue(cp: u32): bool {
-    return InRanges(IdContinueRanges[..], cp)
+    return InRanges(&IdContinueRanges, cp)
 }
 
 /// Returns the simple case folding of `cp` from CaseFolding.txt (statuses C and S) for RegExp `u`/`v` Canonicalize.
 export SimpleCaseFold(cp: u32): u32 {
-    return LookupSimpleMap(CaseFoldKeys[..], CaseFoldVals[..], cp)
+    return LookupSimpleMap(&CaseFoldKeys, &CaseFoldVals, cp)
 }
 
 /// Returns the simple uppercase mapping of `cp` from UnicodeData.txt for non-Unicode RegExp Canonicalize.
 export SimpleUpper(cp: u32): u32 {
-    return LookupSimpleMap(SimpleUpperKeys[..], SimpleUpperVals[..], cp)
+    return LookupSimpleMap(&SimpleUpperKeys, &SimpleUpperVals, cp)
 }
 
 // Binary property IDs matching tables.mk's BinPropNames order.
@@ -149,7 +149,7 @@ export IsSoftDotted(cp: u32): bool {
 
 /// Returns true iff `cp` has Canonical_Combining_Class == 230 (Above).
 export IsCombiningAbove(cp: u32): bool {
-    return InRanges(Ccc230Ranges[..], cp)
+    return InRanges(&Ccc230Ranges, cp)
 }
 
 /// Returns true iff `cp` has Canonical_Combining_Class == 0.
@@ -157,22 +157,22 @@ export IsCombiningZero(cp: u32): bool {
     if cp > 0x10FFFF {
         return true
     }
-    return !InRanges(CccNonZeroRanges[..], cp)
+    return !InRanges(&CccNonZeroRanges, cp)
 }
 
 /// Resolves a General_Category canonical name or alias (exact ECMA-262 matching).
 export LookupGeneralCategory(name: str): ?u16 {
-    return LookupAlias(GcAliasNames[..], GcAliasIds[..], name)
+    return LookupAlias(&GcAliasNames, &GcAliasIds, name)
 }
 
 /// Resolves a Script or Script_Extensions canonical name or alias (exact ECMA-262 matching).
 export LookupScript(name: str): ?u16 {
-    return LookupAlias(ScriptAliasNames[..], ScriptAliasIds[..], name)
+    return LookupAlias(&ScriptAliasNames, &ScriptAliasIds, name)
 }
 
 /// Resolves an ECMA-262 Table 66 binary property canonical name or alias.
 export LookupBinaryProperty(name: str): ?u16 {
-    return LookupAlias(BinPropAliasNames[..], BinPropAliasIds[..], name)
+    return LookupAlias(&BinPropAliasNames, &BinPropAliasIds, name)
 }
 
 /// Resolves an ECMA-262 Table 67 property-of-strings name (`Basic_Emoji`, `RGI_Emoji`, etc.).
@@ -223,7 +223,7 @@ const EmptyU32: [0]u32 = []
 export GeneralCategoryRanges(gc_id: u16): []u32 {
     idx := int(gc_id)
     if idx >= GcRangeStarts.Len() {
-        return (&EmptyU32)[..]
+        return &EmptyU32
     }
     s := int(GcRangeStarts[idx])
     l := int(GcRangeLens[idx])
@@ -234,7 +234,7 @@ export GeneralCategoryRanges(gc_id: u16): []u32 {
 export ScriptRanges(sc_id: u16): []u32 {
     idx := int(sc_id)
     if idx >= ScriptRangeStarts.Len() {
-        return (&EmptyU32)[..]
+        return &EmptyU32
     }
     s := int(ScriptRangeStarts[idx])
     l := int(ScriptRangeLens[idx])
@@ -245,7 +245,7 @@ export ScriptRanges(sc_id: u16): []u32 {
 export ScriptExtensionRanges(sc_id: u16): []u32 {
     idx := int(sc_id)
     if idx >= ScxRangeStarts.Len() {
-        return (&EmptyU32)[..]
+        return &EmptyU32
     }
     s := int(ScxRangeStarts[idx])
     l := int(ScxRangeLens[idx])
@@ -256,7 +256,7 @@ export ScriptExtensionRanges(sc_id: u16): []u32 {
 export BinaryPropertyRanges(bin_id: u16): []u32 {
     idx := int(bin_id)
     if idx >= BinPropRangeStarts.Len() {
-        return (&EmptyU32)[..]
+        return &EmptyU32
     }
     s := int(BinPropRangeStarts[idx])
     l := int(BinPropRangeLens[idx])
@@ -265,7 +265,7 @@ export BinaryPropertyRanges(bin_id: u16): []u32 {
 
 /// Returns the static `[lo, hi, ...]` single-code-point range slice for `Basic_Emoji`.
 export BasicEmojiSingleRanges(): []u32 {
-    return (&BasicEmojiRanges)[..]
+    return &BasicEmojiRanges
 }
 
 /// Returns true iff `cp` belongs to General_Category `gc_id`.
@@ -301,7 +301,7 @@ export PropertyRanges(prop: UnicodeProperty): []u32 {
         .ScriptExtensions { ScriptExtensionRanges(prop.id) }
         .Binary { BinaryPropertyRanges(prop.id) }
         .StringProp {
-            if prop.id == 0 || prop.id == 6 { (&BasicEmojiRanges)[..] } else { (&EmptyU32)[..] }
+            if prop.id == 0 || prop.id == 6 { &BasicEmojiRanges } else { &EmptyU32 }
         }
     }
 }
@@ -314,7 +314,7 @@ export HasPropertyCodePoint(prop: UnicodeProperty, cp: u32): bool {
         .ScriptExtensions { InScriptExtension(prop.id, cp) }
         .Binary { HasBinaryProperty(prop.id, cp) }
         .StringProp {
-            if prop.id == 0 || prop.id == 6 { InRanges(BasicEmojiRanges[..], cp) } else { false }
+            if prop.id == 0 || prop.id == 6 { InRanges(&BasicEmojiRanges, cp) } else { false }
         }
     }
 }
@@ -384,12 +384,12 @@ export StringPropertySeqCount(prop_id: u16): int {
 /// Returns the `i`-th multi-codepoint sequence slice for string property `prop_id` (empty if out of bounds).
 export StringPropertySeqAt(prop_id: u16, i: int): []u32 {
     if i < 0 {
-        return (&EmptyU32)[..]
+        return &EmptyU32
     }
     idx := int(prop_id)
     if idx < 6 {
         if i >= int(EmojiPropSeqCount[idx]) {
-            return (&EmptyU32)[..]
+            return &EmptyU32
         }
         seq_idx := int(EmojiPropSeqFirst[idx]) + i
         s := int(EmojiSeqStarts[seq_idx])
@@ -409,7 +409,7 @@ export StringPropertySeqAt(prop_id: u16, i: int): []u32 {
             rem = rem - cnt
         }
     }
-    return (&EmptyU32)[..]
+    return &EmptyU32
 }
 
 /// Returns true iff code point sequence `cps` belongs to string property `prop_id` (ECMA-262 Table 67).
@@ -420,7 +420,7 @@ export HasStringProperty(prop_id: u16, cps: []u32): bool {
     idx := int(prop_id)
     if cps.Len() == 1 {
         if idx == 0 || idx == 6 {
-            return InRanges(BasicEmojiRanges[..], cps[0])
+            return InRanges(&BasicEmojiRanges, cps[0])
         }
         return false
     }
@@ -760,7 +760,7 @@ export ToLowerWtf8Bytes(a: &Arena, b: []u8, locale: str): OutOfMemory![]u8 from 
                 continue
             }
         }
-        packed := LookupPackedMap(LowerMapKeys[..], LowerMapVals[..], cp)
+        packed := LookupPackedMap(&LowerMapKeys, &LowerMapVals, cp)
         if packed != 0 {
             try PushPackedCps(mut out, packed)
         } else {
@@ -807,7 +807,7 @@ export ToUpperWtf8Bytes(a: &Arena, b: []u8, locale: str): OutOfMemory![]u8 from 
             i = next_i
             continue
         }
-        packed := LookupPackedMap(UpperMapKeys[..], UpperMapVals[..], cp)
+        packed := LookupPackedMap(&UpperMapKeys, &UpperMapVals, cp)
         if packed != 0 {
             try PushPackedCps(mut out, packed)
         } else {

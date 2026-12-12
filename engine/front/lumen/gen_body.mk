@@ -398,10 +398,11 @@ FnGen.NameAtom(&self): u32 {
     return self.map.Of(self.inferred_name)
 }
 
-// The `names` field: every declaration with a register or a cell, the
+// The `names` field (03 2.1, 01 CL8): every declaration with a register or a cell, the
 // `arguments` object when no declaration holds it (its chain cell, or its hidden register), then
-// every capture with a name; each marked TDZ-capable when its binding has a TDZ. Every
-// cell register is named, so the verifier can type cell operands using `names`.
+// every capture with a name; each marked TDZ-capable when its binding has a TDZ, and immutable when it is
+// `const`, `using` or an import. Every cell register is named, so the verifier can type cell
+// operands by `names`.
 FnGen.AddNames(mut self): GenError!void {
     var n: u32 = 0
     var args_declared := self.lay.args_decl >= 0
@@ -413,29 +414,33 @@ FnGen.AddNames(mut self): GenError!void {
         dec := &self.bs.decls[d]
         args_declared = args_declared || reg == self.lay.args_reg
         place := if dec.storage == prism.BindingStorage.Cell { NamePlace.Cell } else { NamePlace.Reg }
-        try self.AddName(mut n, dec.name_atom, place, reg, dec.has_tdz)
+        try self.AddName(mut n, dec.name_atom, place, reg, dec.has_tdz, IsImmutableDeclKind(dec.kind))
     }
     if self.lay.args_cell != NoReg {
-        try self.AddName(mut n, self.atoms.arguments, NamePlace.Cell, self.lay.args_cell, false)
+        try self.AddName(mut n, self.atoms.arguments, NamePlace.Cell, self.lay.args_cell, false, false)
     } else if self.lay.args_reg != NoReg && !args_declared {
-        try self.AddName(mut n, self.atoms.arguments, NamePlace.Reg, self.lay.args_reg, false)
+        try self.AddName(mut n, self.atoms.arguments, NamePlace.Reg, self.lay.args_reg, false, false)
     }
     if self.lay.derived_this_cell != NoReg {
-        try self.AddName(mut n, self.atoms.this_atom, NamePlace.Cell, self.lay.derived_this_cell, true)
+        try self.AddName(mut n, self.atoms.this_atom, NamePlace.Cell, self.lay.derived_this_cell, true, false)
     }
     caps := self.bs.captures
     for i in 0..caps.Len() {
         if !caps[i].is_synthetic && caps[i].name_atom != prism.NoAtom {
-            try self.AddName(mut n, caps[i].name_atom, NamePlace.Capture, Trunc[u32](i), self.lay.cap_tdz[i])
+            is_const := i < self.lay.cap_const.Len() && self.lay.cap_const[i]
+            try self.AddName(mut n, caps[i].name_atom, NamePlace.Capture, Trunc[u32](i), self.lay.cap_tdz[i], is_const)
         }
     }
 }
 
 // Adds `names` entry `n` for Prism atom `atom` (the agent's, of the unit's AtomMap) and counts it.
-FnGen.AddName(mut self, n: mut u32, atom: u32, place: NamePlace, index: u32, tdz: bool): GenError!void {
+FnGen.AddName(mut self, n: mut u32, atom: u32, place: NamePlace, index: u32, tdz: bool, is_const: bool): GenError!void {
     try self.cb.AddName(self.map.Of(atom), place, index)
     if tdz {
         try self.cb.MarkTdzName(*n)
+    }
+    if is_const {
+        try self.cb.MarkConstName(*n)
     }
     *n += 1
 }

@@ -21,8 +21,8 @@ BinBuf.Bytes(mut self, xs: []u8) {
 }
 
 BinBuf.Header(mut self) {
-    self.Bytes(WasmMagic[..])
-    self.Bytes(WasmVersion1[..])
+    self.Bytes(&WasmMagic)
+    self.Bytes(&WasmVersion1)
 }
 
 BinBuf.U32(mut self, val: u32) {
@@ -147,30 +147,30 @@ test "wasm layer witness" {
 test "LEB128 u32, i32, i64, s33 decoding and rejection of overlong/overflow/truncated" {
     // u32 valid edge values
     u0: [1]u8 = [0x00]
-    var r0 := BinaryReader.New(u0[..], 0)
+    var r0 := BinaryReader.New(&u0, 0)
     Assert(r0.ReadU32().Must() == 0)
 
     u127: [1]u8 = [0x7F]
-    var r1 := BinaryReader.New(u127[..], 0)
+    var r1 := BinaryReader.New(&u127, 0)
     Assert(r1.ReadU32().Must() == 127)
 
     u128: [2]u8 = [0x80, 0x01]
-    var r2 := BinaryReader.New(u128[..], 0)
+    var r2 := BinaryReader.New(&u128, 0)
     Assert(r2.ReadU32().Must() == 128)
 
     // Padded 5-byte zero (legal in Wasm spec)
     upad0: [5]u8 = [0x80, 0x80, 0x80, 0x80, 0x00]
-    var r3 := BinaryReader.New(upad0[..], 0)
+    var r3 := BinaryReader.New(&upad0, 0)
     Assert(r3.ReadU32().Must() == 0)
 
     // u32 max = 0xFFFF_FFFF
     umax: [5]u8 = [0xFF, 0xFF, 0xFF, 0xFF, 0x0F]
-    var r4 := BinaryReader.New(umax[..], 0)
+    var r4 := BinaryReader.New(&umax, 0)
     Assert(r4.ReadU32().Must() == 0xFFFF_FFFF)
 
     // u32 overflow in 5th byte (0x10)
     uovf: [5]u8 = [0x80, 0x80, 0x80, 0x80, 0x10]
-    var r5 := BinaryReader.New(uovf[..], 10)
+    var r5 := BinaryReader.New(&uovf, 10)
     var got_err := false
     _ = r5.ReadU32() else e {
         Assert(e.offset == 10)
@@ -181,7 +181,7 @@ test "LEB128 u32, i32, i64, s33 decoding and rejection of overlong/overflow/trun
 
     // u32 overlong (6 bytes)
     uover: [6]u8 = [0x80, 0x80, 0x80, 0x80, 0x80, 0x00]
-    var r6 := BinaryReader.New(uover[..], 0)
+    var r6 := BinaryReader.New(&uover, 0)
     got_err = false
     _ = r6.ReadU32() else {
         got_err = true
@@ -191,20 +191,20 @@ test "LEB128 u32, i32, i64, s33 decoding and rejection of overlong/overflow/trun
 
     // i32 boundaries: -1, -64, INT32_MAX, INT32_MIN
     i_neg1: [1]u8 = [0x7F]
-    var ri1 := BinaryReader.New(i_neg1[..], 0)
+    var ri1 := BinaryReader.New(&i_neg1, 0)
     Assert(ri1.ReadI32().Must() == -1)
 
     i_max: [5]u8 = [0xFF, 0xFF, 0xFF, 0xFF, 0x07]
-    var ri2 := BinaryReader.New(i_max[..], 0)
+    var ri2 := BinaryReader.New(&i_max, 0)
     Assert(ri2.ReadI32().Must() == 2147483647)
 
     i_min: [5]u8 = [0x80, 0x80, 0x80, 0x80, 0x78]
-    var ri3 := BinaryReader.New(i_min[..], 0)
+    var ri3 := BinaryReader.New(&i_min, 0)
     Assert(ri3.ReadI32().Must() == -2147483648)
 
     // i32 bad sign extension on 5th byte (0x08 has bit3=1 but bits4..6=0)
     i_bad: [5]u8 = [0x80, 0x80, 0x80, 0x80, 0x08]
-    var ri4 := BinaryReader.New(i_bad[..], 0)
+    var ri4 := BinaryReader.New(&i_bad, 0)
     got_err = false
     _ = ri4.ReadI32() else {
         got_err = true
@@ -214,16 +214,16 @@ test "LEB128 u32, i32, i64, s33 decoding and rejection of overlong/overflow/trun
 
     // i64 boundaries: INT64_MAX and INT64_MIN
     i64_max: [10]u8 = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00]
-    var r64a := BinaryReader.New(i64_max[..], 0)
+    var r64a := BinaryReader.New(&i64_max, 0)
     Assert(r64a.ReadI64().Must() == 9223372036854775807)
 
     i64_min: [10]u8 = [0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x7F]
-    var r64b := BinaryReader.New(i64_min[..], 0)
+    var r64b := BinaryReader.New(&i64_min, 0)
     Assert(r64b.ReadI64().Must() == -9223372036854775808)
 
     // i64 invalid 10th byte (0x01 or 0x7E)
     i64_bad: [10]u8 = [0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01]
-    var r64c := BinaryReader.New(i64_bad[..], 0)
+    var r64c := BinaryReader.New(&i64_bad, 0)
     got_err = false
     _ = r64c.ReadI64() else {
         got_err = true
@@ -233,12 +233,12 @@ test "LEB128 u32, i32, i64, s33 decoding and rejection of overlong/overflow/trun
 
     // s33: max non-negative u32 (0xFFFF_FFFF) and padded 0
     s33_max: [5]u8 = [0xFF, 0xFF, 0xFF, 0xFF, 0x0F]
-    var rs1 := BinaryReader.New(s33_max[..], 0)
+    var rs1 := BinaryReader.New(&s33_max, 0)
     Assert(rs1.ReadS33().Must() == 4294967295)
 
     // BlockType rejects 2-byte overlong -1 (0xFF 0x7F), accepts padded 2-byte type idx 0 (0x80 0x00)
     bt_ok: [2]u8 = [0x80, 0x00]
-    var rb1 := BinaryReader.New(bt_ok[..], 0)
+    var rb1 := BinaryReader.New(&bt_ok, 0)
     bt := rb1.ReadBlockType(true).Must()
     match bt {
         .TypeIdx(idx) { Assert(idx == 0) }
@@ -246,7 +246,7 @@ test "LEB128 u32, i32, i64, s33 decoding and rejection of overlong/overflow/trun
     }
 
     bt_bad: [2]u8 = [0xFF, 0x7F]
-    var rb2 := BinaryReader.New(bt_bad[..], 0)
+    var rb2 := BinaryReader.New(&bt_bad, 0)
     got_err = false
     _ = rb2.ReadBlockType(true) else {
         got_err = true
@@ -259,45 +259,45 @@ test "strict RFC 3629 UTF-8 validation rejects overlong, surrogates, and > U+10F
     // Valid: ASCII, 2-byte é, 3-byte €, 4-byte 😀, U+D7FF, U+E000, U+10FFFF
     Assert(IsValidUtf8(b"hello_wasm"))
     v_2b: [2]u8 = [0xC3, 0xA9]
-    Assert(IsValidUtf8(v_2b[..]))
+    Assert(IsValidUtf8(&v_2b))
     v_3b: [3]u8 = [0xE2, 0x82, 0xAC]
-    Assert(IsValidUtf8(v_3b[..]))
+    Assert(IsValidUtf8(&v_3b))
     v_4b: [4]u8 = [0xF0, 0x9F, 0x98, 0x80]
-    Assert(IsValidUtf8(v_4b[..]))
+    Assert(IsValidUtf8(&v_4b))
     v_d7ff: [3]u8 = [0xED, 0x9F, 0xBF]
-    Assert(IsValidUtf8(v_d7ff[..]))
+    Assert(IsValidUtf8(&v_d7ff))
     v_e000: [3]u8 = [0xEE, 0x80, 0x80]
-    Assert(IsValidUtf8(v_e000[..]))
+    Assert(IsValidUtf8(&v_e000))
     v_max: [4]u8 = [0xF4, 0x8F, 0xBF, 0xBF]
-    Assert(IsValidUtf8(v_max[..]))
+    Assert(IsValidUtf8(&v_max))
 
     // Invalid: overlong 2-byte, overlong 3-byte, overlong 4-byte
     bad_ov2: [2]u8 = [0xC0, 0x80]
-    Assert(!IsValidUtf8(bad_ov2[..]))
+    Assert(!IsValidUtf8(&bad_ov2))
     bad_ov2b: [2]u8 = [0xC1, 0xBF]
-    Assert(!IsValidUtf8(bad_ov2b[..]))
+    Assert(!IsValidUtf8(&bad_ov2b))
     bad_ov3: [3]u8 = [0xE0, 0x9F, 0xBF]
-    Assert(!IsValidUtf8(bad_ov3[..]))
+    Assert(!IsValidUtf8(&bad_ov3))
     bad_ov4: [4]u8 = [0xF0, 0x8F, 0xBF, 0xBF]
-    Assert(!IsValidUtf8(bad_ov4[..]))
+    Assert(!IsValidUtf8(&bad_ov4))
 
     // Invalid: UTF-16 surrogates U+D800 and U+DFFF
     bad_surr1: [3]u8 = [0xED, 0xA0, 0x80]
-    Assert(!IsValidUtf8(bad_surr1[..]))
+    Assert(!IsValidUtf8(&bad_surr1))
     bad_surr2: [3]u8 = [0xED, 0xBF, 0xBF]
-    Assert(!IsValidUtf8(bad_surr2[..]))
+    Assert(!IsValidUtf8(&bad_surr2))
 
     // Invalid: > U+10FFFF (U+110000 = F4 90 80 80) and 0xF5 lead
     bad_hi1: [4]u8 = [0xF4, 0x90, 0x80, 0x80]
-    Assert(!IsValidUtf8(bad_hi1[..]))
+    Assert(!IsValidUtf8(&bad_hi1))
     bad_hi2: [4]u8 = [0xF5, 0x80, 0x80, 0x80]
-    Assert(!IsValidUtf8(bad_hi2[..]))
+    Assert(!IsValidUtf8(&bad_hi2))
 
     // Invalid: lone continuation and truncated 3-byte
     bad_cont: [1]u8 = [0x80]
-    Assert(!IsValidUtf8(bad_cont[..]))
+    Assert(!IsValidUtf8(&bad_cont))
     bad_trunc: [2]u8 = [0xE2, 0x82]
-    Assert(!IsValidUtf8(bad_trunc[..]))
+    Assert(!IsValidUtf8(&bad_trunc))
 }
 
 test "header, section order, trailing bytes, DataCount, and locals overflow errors" (sys: &System) {
@@ -306,19 +306,19 @@ test "header, section order, trailing bytes, DataCount, and locals overflow erro
 
     // Empty / short / bad magic / bad version
     empty: [0]u8 = []
-    Assert(IsDecodeError(ExpectInvalid(alloc, empty[..])))
+    Assert(IsDecodeError(ExpectInvalid(alloc, &empty)))
 
     bad_magic: [8]u8 = [0x00, 0x61, 0x73, 0x00, 0x01, 0x00, 0x00, 0x00]
-    e_magic := ExpectInvalid(alloc, bad_magic[..])
+    e_magic := ExpectInvalid(alloc, &bad_magic)
     Assert(IsDecodeError(e_magic) && WasmErrorOffset(e_magic) == 0)
 
     bad_ver: [8]u8 = [0x00, 0x61, 0x73, 0x6D, 0x02, 0x00, 0x00, 0x00]
-    e_ver := ExpectInvalid(alloc, bad_ver[..])
+    e_ver := ExpectInvalid(alloc, &bad_ver)
     Assert(IsDecodeError(e_ver) && WasmErrorOffset(e_ver) == 4)
 
     // Minimal valid empty module (8 bytes)
     min_mod: [8]u8 = [0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]
-    Assert(ValidateBytes(alloc, min_mod[..]))
+    Assert(ValidateBytes(alloc, &min_mod))
 
     // Out-of-order sections: Function (3) before Type (1)
     var ooo := BinBuf.New(a)
@@ -401,7 +401,7 @@ test "header, section order, trailing bytes, DataCount, and locals overflow erro
     loc_ovf.B(0x7F)
     end_only: [1]u8 = [OpEnd]
     p_none: [0]u8 = []
-    mod_ovf := BuildSingleFuncModule(a, p_none[..], p_none[..], loc_ovf.out.Items(), end_only[..])
+    mod_ovf := BuildSingleFuncModule(a, &p_none, &p_none, loc_ovf.out.Items(), &end_only)
     Assert(IsDecodeError(ExpectInvalid(alloc, mod_ovf)))
 }
 
@@ -611,30 +611,30 @@ test "polymorphic unreachable stack, select, multi-value control, br_table, and 
 
     // 1. unreachable + i32.add -> valid for [i32] result
     c_unr1: [3]u8 = [OpUnreachable, OpI32Add, OpEnd]
-    Assert(ValidateBytes(alloc, BuildSingleFuncModule(a, p_none[..], res_i32[..], loc0[..], c_unr1[..])))
+    Assert(ValidateBytes(alloc, BuildSingleFuncModule(a, &p_none, &res_i32, &loc0, &c_unr1)))
 
     // 2. unreachable + i32.const 1 + i64.eqz -> INVALID (post-unreachable concrete type mismatch!)
     c_unr_bad: [5]u8 = [OpUnreachable, OpI32Const, 0x01, OpI64Eqz, OpEnd]
-    Assert(IsValidateError(ExpectInvalid(alloc, BuildSingleFuncModule(a, p_none[..], res_i32[..], loc0[..], c_unr_bad[..]))))
+    Assert(IsValidateError(ExpectInvalid(alloc, BuildSingleFuncModule(a, &p_none, &res_i32, &loc0, &c_unr_bad))))
 
     // 3. br 0 followed by drop and polymorphic select -> valid
     c_br_poly: [7]u8 = [OpI32Const, 0x01, OpBr, 0x00, OpDrop, OpSelect, OpEnd]
-    Assert(ValidateBytes(alloc, BuildSingleFuncModule(a, p_none[..], res_i32[..], loc0[..], c_br_poly[..])))
+    Assert(ValidateBytes(alloc, BuildSingleFuncModule(a, &p_none, &res_i32, &loc0, &c_br_poly)))
 
     // 4. untyped select on funcref (even after unreachable) MUST be rejected!
     c_sel_ref_bad: [7]u8 = [OpUnreachable, OpRefNull, 0x70, OpI32Const, 0x00, OpSelect, OpEnd]
-    Assert(IsValidateError(ExpectInvalid(alloc, BuildSingleFuncModule(a, p_none[..], p_none[..], loc0[..], c_sel_ref_bad[..]))))
+    Assert(IsValidateError(ExpectInvalid(alloc, BuildSingleFuncModule(a, &p_none, &p_none, &loc0, &c_sel_ref_bad))))
 
     // 5. typed select on externref -> VALID!
     c_sel_ref_ok: [12]u8 = [OpRefNull, 0x6F, OpRefNull, 0x6F, OpI32Const, 0x00, OpSelectTyped, 0x01, 0x6F, OpRefIsNull, OpDrop, OpEnd]
-    Assert(ValidateBytes(alloc, BuildSingleFuncModule(a, p_none[..], p_none[..], loc0[..], c_sel_ref_ok[..])))
+    Assert(ValidateBytes(alloc, BuildSingleFuncModule(a, &p_none, &p_none, &loc0, &c_sel_ref_ok)))
 
     // 6. if (result i32) without else -> INVALID (even when then is unreachable!)
     c_if_no_else: [6]u8 = [OpI32Const, 0x01, OpIf, 0x7F, OpUnreachable, OpEnd]
     var c_if_bad := BinBuf.New(a)
-    c_if_bad.Bytes(c_if_no_else[..])
+    c_if_bad.Bytes(&c_if_no_else)
     c_if_bad.B(OpEnd)
-    Assert(IsValidateError(ExpectInvalid(alloc, BuildSingleFuncModule(a, p_none[..], res_i32[..], loc0[..], c_if_bad.out.Items()))))
+    Assert(IsValidateError(ExpectInvalid(alloc, BuildSingleFuncModule(a, &p_none, &res_i32, &loc0, c_if_bad.out.Items()))))
 
     // 7. if (param i32) (result i32) without else -> VALID!
     var m_if_ok := BinBuf.New(a)
@@ -689,7 +689,7 @@ test "polymorphic unreachable stack, select, multi-value control, br_table, and 
     bt_bad.B(OpEnd)
     bt_bad.B(OpDrop)
     bt_bad.B(OpEnd)
-    Assert(IsValidateError(ExpectInvalid(alloc, BuildSingleFuncModule(a, p_none[..], p_none[..], loc0[..], bt_bad.out.Items()))))
+    Assert(IsValidateError(ExpectInvalid(alloc, BuildSingleFuncModule(a, &p_none, &p_none, &loc0, bt_bad.out.Items()))))
 
     // 9. br_table valid with matching [i32] labels
     var bt_ok := BinBuf.New(a)
@@ -708,7 +708,7 @@ test "polymorphic unreachable stack, select, multi-value control, br_table, and 
     bt_ok.B(OpEnd)
     bt_ok.B(OpEnd)
     bt_ok.B(OpEnd)
-    Assert(ValidateBytes(alloc, BuildSingleFuncModule(a, p_none[..], res_i32[..], loc0[..], bt_ok.out.Items())))
+    Assert(ValidateBytes(alloc, BuildSingleFuncModule(a, &p_none, &res_i32, &loc0, bt_ok.out.Items())))
 
     // 10. Multi-value loop: branching to loop pops loop's params ([i32, i64]), falling out requires results ([f32])
     var mv_loop := BinBuf.New(a)
@@ -757,7 +757,7 @@ test "polymorphic unreachable stack, select, multi-value control, br_table, and 
     tc_ok.B(OpReturnCall)
     tc_ok.U32(0)
     tc_ok.B(OpEnd)
-    mod_tc_ok := BuildSingleFuncModule(a, p_none[..], res_f32[..], loc0[..], tc_ok.out.Items())
+    mod_tc_ok := BuildSingleFuncModule(a, &p_none, &res_f32, &loc0, tc_ok.out.Items())
     Assert(ValidateBytes(alloc, mod_tc_ok))
     var no_tc := ValidateOptions.Default()
     no_tc.tail_call = false

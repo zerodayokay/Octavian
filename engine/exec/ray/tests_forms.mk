@@ -39,7 +39,7 @@ RunCode(h: mut roots.Heap, vs: mut stack.VmStack, code: []u8, x: word.Value, y: 
     vs.WriteReg(fp, 2, y)
     var consts: [0]u8 = []
     var thrown: u32 = 0
-    res := ray_gen.RunFrame(h, vs, fp, consts[..], code, 0, mut thrown)
+    res := ray_gen.RunFrame(h, vs, fp, &consts, code, 0, mut thrown)
     var clean := true
     for r in 0..FormRegs {
         clean = clean && vs.ReadReg(fp, Cast[u32](r)) < rt.Fallback
@@ -55,7 +55,7 @@ RunCode(h: mut roots.Heap, vs: mut stack.VmStack, code: []u8, x: word.Value, y: 
 Code(a: &Arena, op: ops.Op, ins: []lumen.Operand, w: lumen.OperandWidth, ret: u32): lumen.LumenError!List[u8] from a {
     var out := List[u8].New(a)
     _ = try lumen.EncodeInstructionWithWidth(op, ins, w, mut out)
-    _ = try lumen.EncodeInstruction(ops.Op.Return, [lumen.OpReg(ret)][..], mut out)
+    _ = try lumen.EncodeInstruction(ops.Op.Return, &[lumen.OpReg(ret)], mut out)
     return out
 }
 
@@ -77,20 +77,20 @@ test "Ray reaches value-form fallbacks with each input in its Ray form, and fram
     // An Imm input at every width: LdInt's case reads the decoded i32 as its int32 word, and the arm writes it to the
     // destination (the value-form GenericLdInt comes from the fallback-only dispatch fixture).
     for w in [narrow, lumen.OperandWidth.Wide, lumen.OperandWidth.ExtraWide] {
-        ldi := Code(&a, ops.Op.LdInt, [lumen.OpReg(3), lumen.OpImm(-7)][..], w, 3).Must()
+        ldi := Code(&a, ops.Op.LdInt, &[lumen.OpReg(3), lumen.OpImm(-7)], w, 3).Must()
         Assert(RunCode(mut h, mut vs, ldi.Items(), u, u).Must() == word.BoxInt32(-7))
     }
     // A register and an Imm: AddImm's int32 case answers; a non-number reaches its fallback, which may run script
     // and so takes the frame form (the MayRunScript ruling) and leaves the loop for the environment at its own offset
     // (the Fallback word, the offset in the loop's `thrown`), writing no register.
-    addi := Code(&a, ops.Op.AddImm, [lumen.OpReg(3), lumen.OpReg(1), lumen.OpImm(5), lumen.OpSlot(0)][..], narrow, 3).Must()
+    addi := Code(&a, ops.Op.AddImm, &[lumen.OpReg(3), lumen.OpReg(1), lumen.OpImm(5), lumen.OpSlot(0)], narrow, 3).Must()
     Assert(RunCode(mut h, mut vs, addi.Items(), word.BoxInt32(1), u).Must() == word.BoxInt32(6))
     Assert(RunCode(mut h, mut vs, addi.Items(), u, u).Must() == rt.Fallback)
 
     // Frame form, no case, two destinations: GetPending's fallback leaves the loop for the environment, which moves
     // the pending exception (runtime/drive.mk); the loop writes no register, `cx.pending` is untouched.
     h.CxMut().pending = word.BoxInt32(5)
-    gp := Code(&a, ops.Op.GetPending, [lumen.OpReg(3), lumen.OpReg(4)][..], lumen.OperandWidth.Wide, 4).Must()
+    gp := Code(&a, ops.Op.GetPending, &[lumen.OpReg(3), lumen.OpReg(4)], lumen.OperandWidth.Wide, 4).Must()
     Assert(RunCode(mut h, mut vs, gp.Items(), u, u).Must() == rt.Fallback)
     Assert(h.Cx().pending == word.BoxInt32(5))
     h.CxMut().pending = u
@@ -98,9 +98,9 @@ test "Ray reaches value-form fallbacks with each input in its Ray form, and fram
     // GenericJmpTrue leaves the loop for the environment (ToBoolean over the cell) with no jump taken.
     // JmpTrue r1, +5; Return r1; Return r2.
     var jt := List[u8].New(&a)
-    _ = lumen.EncodeInstruction(ops.Op.JmpTrue, [lumen.OpReg(1), lumen.OpJump(5)][..], mut jt).Must()
-    _ = lumen.EncodeInstruction(ops.Op.Return, [lumen.OpReg(1)][..], mut jt).Must()
-    _ = lumen.EncodeInstruction(ops.Op.Return, [lumen.OpReg(2)][..], mut jt).Must()
+    _ = lumen.EncodeInstruction(ops.Op.JmpTrue, &[lumen.OpReg(1), lumen.OpJump(5)], mut jt).Must()
+    _ = lumen.EncodeInstruction(ops.Op.Return, &[lumen.OpReg(1)], mut jt).Must()
+    _ = lumen.EncodeInstruction(ops.Op.Return, &[lumen.OpReg(2)], mut jt).Must()
     s := word.EncodeString(4).Must()
     Assert(RunCode(mut h, mut vs, jt.Items(), s, word.BoxInt32(9)).Must() == rt.Fallback)
     // Its cases still answer without the fallback: taken, and not taken.
@@ -115,9 +115,9 @@ test "RayRt.ConstAtom gives a value-form fallback an atom constant's id, NoAtom 
     consts[12] = 77
     consts[28] = lumen.ConstTagToU8(lumen.ConstTag.Atom)
     consts[32 + 28] = lumen.ConstTagToU8(lumen.ConstTag.Double)
-    Assert(runtime.RayRt.ConstAtom(consts[..], 0) == 77)
+    Assert(runtime.RayRt.ConstAtom(&consts, 0) == 77)
     // Not an atom, and an index past the section: NoAtom, never a read out of bounds.
-    Assert(runtime.RayRt.ConstAtom(consts[..], 1) == runtime.NoAtom)
-    Assert(runtime.RayRt.ConstAtom(consts[..], 2) == runtime.NoAtom)
-    Assert(runtime.RayRt.ConstAtom(consts[..], 0xFFFF_FFFF) == runtime.NoAtom)
+    Assert(runtime.RayRt.ConstAtom(&consts, 1) == runtime.NoAtom)
+    Assert(runtime.RayRt.ConstAtom(&consts, 2) == runtime.NoAtom)
+    Assert(runtime.RayRt.ConstAtom(&consts, 0xFFFF_FFFF) == runtime.NoAtom)
 }

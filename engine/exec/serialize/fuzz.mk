@@ -80,7 +80,7 @@ FuzzDeserializeBody(
         fail vm.Unsupported
     }
     no_natives: [0]runtime.NativeFn = []
-    natives := try runtime.RegisterNatives(mut ct, no_natives[..])
+    natives := try runtime.RegisterNatives(mut ct, &no_natives)
     var out := List[u8].New(a)
     var trem := halo.TrustedRemembered.New(a)
     defer trem.Close()
@@ -200,6 +200,6 @@ FuzzNewPlain(env: mut runtime.Env, proto: u64): string.HeapError!u32 {
     sid := try env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(cell.InstanceOrdinary, proto, 4, 0, env.realm.Subspace(), 0))
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..])
+    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots)
     return o.idx
 }

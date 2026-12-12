@@ -238,6 +238,11 @@ export Chunk.Base(&self): u64 {
     return self.exec
 }
 
+/// The index of the region this chunk lies in, within its code space.
+export Chunk.RegionIndex(&self): int {
+    return Cast[int](self.region)
+}
+
 /// Returns the chunk 0 of this chunk's region: the region's own chunk, for its header, shim table and unwind data.
 export Chunk.RegionChunk(&self): Chunk {
     return Chunk(
@@ -527,6 +532,16 @@ export CodeSpaceGuard.OwnsChunk(&self, c: Chunk): bool {
     return self.g.Ref().OwnsChunk(c)
 }
 
+/// True iff handed-out chunk `c` currently holds registered OS unwind metadata (`O10` B-1): read-only, so the
+/// sibling-close probe can show one agent's close never strips another's unwind rows.
+export CodeSpaceGuard.ChunkHasUnwind(&self, c: Chunk): bool {
+    pool := self.g.Ref()
+    if !pool.OwnsChunk(c) {
+        return false
+    }
+    return pool.Slots()[Cast[int](c.region)].HasUnwindChunk(Cast[int](c.index))
+}
+
 /// Whether this space uses append-only, page-sealed writes for staged installation.
 export CodeSpaceGuard.FreshPages(&self): bool {
     return self.g.Ref().fresh_pages
@@ -622,7 +637,7 @@ export CodeSpaceGuard.FreeChunk(mut self, c: Chunk): CodeSpaceError!bool {
         // stack walks never read uncommitted unwind metadata.
         if slot.unwind_registered {
             if ru := mut slot.region {
-                _ = CodeRegionMutOp(ru, RegionOpKind.UnregisterUnwind, 0, 0, 0, empty[..], mut ignored_fault) else {}
+                _ = CodeRegionMutOp(ru, RegionOpKind.UnregisterUnwind, 0, 0, 0, &empty, mut ignored_fault) else {}
             }
             slot.unwind_registered = false
             slot.unwind_chunks = [0; 16]
@@ -633,7 +648,7 @@ export CodeSpaceGuard.FreeChunk(mut self, c: Chunk): CodeSpaceError!bool {
         return true
     }
     if r := mut slot.region {
-        try CodeRegionMutOp(r, RegionOpKind.DecommitChunk, ci * CodeChunkBytes, CodeChunkBytes, 0, empty[..], mut ignored_fault)
+        try CodeRegionMutOp(r, RegionOpKind.DecommitChunk, ci * CodeChunkBytes, CodeChunkBytes, 0, &empty, mut ignored_fault)
     } else {
         fail RangeError
     }
@@ -662,7 +677,7 @@ export CodeSpaceGuard.ReleaseEmptyRegion(mut self, region_chunk: Chunk): bool {
     var ignored_fault: ?i64 = none
     if slot.unwind_registered {
         if ru := mut slot.region {
-            _ = CodeRegionMutOp(ru, RegionOpKind.UnregisterUnwind, 0, 0, 0, empty[..], mut ignored_fault) else {}
+            _ = CodeRegionMutOp(ru, RegionOpKind.UnregisterUnwind, 0, 0, 0, &empty, mut ignored_fault) else {}
         }
         slot.unwind_registered = false
         slot.unwind_chunks = [0; 16]
@@ -696,7 +711,7 @@ export CodeSpaceGuard.RegisterUnwind(mut self, c: Chunk, offset: int, len: int):
     empty: [0]u8 = []
     var ignored_fault: ?i64 = none
     if r := mut slot.region {
-        try CodeRegionMutOp(r, RegionOpKind.RegisterUnwind, ci * CodeChunkBytes + offset, len, 0, empty[..], mut ignored_fault)
+        try CodeRegionMutOp(r, RegionOpKind.RegisterUnwind, ci * CodeChunkBytes + offset, len, 0, &empty, mut ignored_fault)
         slot.unwind_registered = true
         slot.unwind_chunks[ci >> 6] |= u64(1) << Cast[u64](ci & 63)
         return
@@ -723,7 +738,7 @@ export CodeSpaceGuard.UnregisterUnwind(mut self, c: Chunk): bool {
     empty: [0]u8 = []
     var ignored_fault: ?i64 = none
     if r := mut slot.region {
-        _ = CodeRegionMutOp(r, RegionOpKind.UnregisterUnwind, 0, 0, 0, empty[..], mut ignored_fault) else {}
+        _ = CodeRegionMutOp(r, RegionOpKind.UnregisterUnwind, 0, 0, 0, &empty, mut ignored_fault) else {}
     }
     slot.unwind_registered = false
     slot.unwind_chunks = [0; 16]
@@ -914,7 +929,7 @@ CommitChunk(pool: mut CodePool, ri: int, ci: int): CodeSpaceError!void {
     if r := mut slot.region {
         empty: [0]u8 = []
         var ignored_fault: ?i64 = none
-        try CodeRegionMutOp(r, RegionOpKind.CommitChunk, ci * CodeChunkBytes, CodeChunkBytes, 0, empty[..], mut ignored_fault)
+        try CodeRegionMutOp(r, RegionOpKind.CommitChunk, ci * CodeChunkBytes, CodeChunkBytes, 0, &empty, mut ignored_fault)
         slot.used[ci >> 6] |= u64(1) << Cast[u64](ci & 63)
         return
     }

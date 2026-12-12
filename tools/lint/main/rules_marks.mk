@@ -8,7 +8,7 @@ import std.json
 // ParseOpenHoles reads tools/lint/defects.json and returns all OPEN MKH-<n> ids.
 ParseOpenHoles(a: &Arena, text: str into a): OutOfMemory!List[str] from a, text {
     var open_ids := List[str].New(a)
-    root := json.Parse(a, text) else { return open_ids }
+    root := json.ParseDom(a, text) else { return open_ids }
     recs_val := root.Get("records") else { return open_ids }
     match recs_val {
         .Array(items) {
@@ -515,7 +515,7 @@ CheckInvariantMarksFromPanicsJson(
     json_text: str into a,
     findings: mut List[Finding],
 ): OutOfMemory!void {
-    doc := json.Parse(a, json_text) else {
+    doc := json.ParseDom(a, json_text) else {
         try AddFinding(a, findings, "invariant-marks", member_dir, 1, "failed to parse mk query panics JSON")
         return
     }

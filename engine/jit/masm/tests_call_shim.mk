@@ -126,10 +126,10 @@ test "masm J14: on a planted shim of each effect, the exit record precedes exact
         for kind in [layout.FrameKindGlint, layout.FrameKindHelios] {
             p := try CallPlant(a, kind, eff)
             Assert(p.ret == p.to - (if eff.may_throw { 10 } else { 0 }))
-            Assert(HasBytes(p.code, p.from, CallExitBytes[..]) == eff.NeedsExitRecord())
+            Assert(HasBytes(p.code, p.from, &CallExitBytes) == eff.NeedsExitRecord())
             // The call ends at ret; the sentinel test, when there is one, is the next instruction.
             Assert(HasBytes(p.code, p.ret - 6, b"\xFF\x15\x00\x00\x00\x00"))
-            Assert(HasBytes(p.code, p.ret, CallSentinelBytes[..]) == eff.may_throw)
+            Assert(HasBytes(p.code, p.ret, &CallSentinelBytes) == eff.may_throw)
             glint := kind == layout.FrameKindGlint
             want := try CallShimLines(a, eff, glint, p.ret - p.from, p.sentinel - p.from)
             Assert(try CallChecked(sys, p.code, p.from, p.to, want.Items()))

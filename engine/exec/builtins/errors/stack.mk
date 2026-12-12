@@ -12,7 +12,7 @@ import oct_object.shape
 import oct_object.string
 import runtime
 
-// Error stack capture and V8-shape formatting (13-builtins.md section 19, 10-scope.md section 4; L3-40, L-329).
+// Error stack capture and V8-shape formatting (13-builtins.md section 19, 10-scope.md section 4; L3-40).
 //
 // An Error cell's [[ErrorData]] (cell.mk's Error row: OffErrorData raw word, OffErrorValue value word) tracks:
 // - ErrorStateUncaptured (0): no frames recorded (e.g. runtime.NewError or an empty VM stack), OffErrorValue is undefined.
@@ -23,7 +23,7 @@ import runtime
 //   - Frame 1 (optional) in OffErrorValue: `undefined` for 1 frame, or `BoxInt32` (bit 0 = is_no_pc, bits 1..15 = fn_index,
 //     bits 16..31 = pc) for 2 frames. Formatting decodes lazily on first `.stack` read and caches into ErrorStateFormatted.
 //
-// Rooting (13 1.2, L-367, CS38): every heap value kept across a call that may allocate or run script (Error objects,
+// Rooting (13 1.2, CS38): every heap value kept across a call that may allocate or run script (Error objects,
 // internal frame arrays, headers, atoms) lives in a VM-stack temporary (`runtime.Reserve` / `ReserveTop`) or in
 // `cx.pending` and is reloaded after each collecting call. Frame formatting builds its bytes in a scratch sub-arena
 // (`Env.scratch`) with a shared `&runtime.Env` so no GC occurs while reading atoms or code images.
@@ -217,7 +217,7 @@ export CaptureStackFrames(
     }
     opt := if is_opt_callable { runtime.Arg(&*env, fp, opt_arg) } else { word.Undefined }
     var raw: [WalkCap]runtime.FramePc = [runtime.FramePc(fn_index: 0, pc: 0); WalkCap]
-    raw_n := runtime.WalkStack(&*env, mut raw[..])
+    raw_n := runtime.WalkStack(&*env, mut raw)
     if raw_n == 0 {
         return 0
     }
@@ -361,7 +361,7 @@ export CaptureFramesIntoPending(env: mut runtime.Env): bool {
         }
     }
     var frames: [MaxStackFrames]runtime.FramePc = [runtime.FramePc(fn_index: 0, pc: 0); MaxStackFrames]
-    raw_n := runtime.WalkStack(&*env, mut frames[..])
+    raw_n := runtime.WalkStack(&*env, mut frames)
     if raw_n == 0 {
         return true
     }

@@ -122,7 +122,7 @@ RunCommand(sys: &System, args: []str): bool {
     var g := drive.Guide.New(a, cfg, seeds.Items(), dict.Items()) else { return false }
     flag := a.Fmt("--fuzz-target={t}", (t: o.target)) else { return false }
     argv := [o.exe, flag]
-    drive.RunChild(a, sys.io, argv[..], mut g, o.execs, time.Millis(i64(o.timeout_ms))) else {
+    drive.RunChild(a, sys.io, &argv, mut g, o.execs, time.Millis(i64(o.timeout_ms))) else {
         sys.PrintErr("oct_fuzzdrive run: cannot start {e}\n", (e: o.exe)) else {}
         return false
     }

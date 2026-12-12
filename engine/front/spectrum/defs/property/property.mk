@@ -30,26 +30,26 @@ export GetNamed(s: mut sem.Sem) {
     c := s.IcCase("own-inline-slot", sem.FbMono)
     obj := s.GuardObject(c, o)
     lk_args := [obj, key]
-    found := s.Attach(c, sem.AttachOp.LookupOwn, lk_args[..])
+    found := s.Attach(c, sem.AttachOp.LookupOwn, &lk_args)
     req_args := [found]
-    _ = s.Attach(c, sem.AttachOp.RequireInlineData, req_args[..])
+    _ = s.Attach(c, sem.AttachOp.RequireInlineData, &req_args)
     sh_args := [obj]
-    shape := s.Param(c, s.Attach(c, sem.AttachOp.ShapeOf, sh_args[..]))
-    off := s.Param(c, s.Attach(c, sem.AttachOp.SlotOffset, req_args[..]))
+    shape := s.Param(c, s.Attach(c, sem.AttachOp.ShapeOf, &sh_args))
+    off := s.Param(c, s.Attach(c, sem.AttachOp.SlotOffset, &req_args))
     _ = s.GuardShape(c, obj, shape)
     s.Return(c, s.LoadSlot(c, obj, off))
 
     c_proto := s.IcCase("proto-inline-slot", sem.FbPoly)
     pobj := s.GuardObject(c_proto, o)
     plk_args := [pobj, key]
-    pfound := s.Attach(c_proto, sem.AttachOp.LookupProto, plk_args[..])
+    pfound := s.Attach(c_proto, sem.AttachOp.LookupProto, &plk_args)
     preq_args := [pfound]
-    _ = s.Attach(c_proto, sem.AttachOp.RequireInlineData, preq_args[..])
+    _ = s.Attach(c_proto, sem.AttachOp.RequireInlineData, &preq_args)
     psh_args := [pobj]
-    pshape := s.Param(c_proto, s.Attach(c_proto, sem.AttachOp.ShapeOf, psh_args[..]))
-    pcell := s.Param(c_proto, s.Attach(c_proto, sem.AttachOp.LookupProto, psh_args[..]))
-    phops := s.Param(c_proto, s.Attach(c_proto, sem.AttachOp.LookupProto, preq_args[..]))
-    poff := s.Param(c_proto, s.Attach(c_proto, sem.AttachOp.SlotOffset, preq_args[..]))
+    pshape := s.Param(c_proto, s.Attach(c_proto, sem.AttachOp.ShapeOf, &psh_args))
+    pcell := s.Param(c_proto, s.Attach(c_proto, sem.AttachOp.LookupProto, &psh_args))
+    phops := s.Param(c_proto, s.Attach(c_proto, sem.AttachOp.LookupProto, &preq_args))
+    poff := s.Param(c_proto, s.Attach(c_proto, sem.AttachOp.SlotOffset, &preq_args))
     _ = s.GuardShape(c_proto, pobj, pshape)
     s.GuardValid(c_proto, sem.RealmSel.OfShape, pcell)
     pholder := s.LoadProtoHops(c_proto, pshape, phops)
@@ -59,12 +59,12 @@ export GetNamed(s: mut sem.Sem) {
     c_shared := s.IcCase("shared-struct-get", sem.FbPoly)
     sobj := s.GuardObject(c_shared, o)
     slk_args := [sobj, key]
-    sfound := s.Attach(c_shared, sem.AttachOp.LookupOwn, slk_args[..])
+    sfound := s.Attach(c_shared, sem.AttachOp.LookupOwn, &slk_args)
     sreq_args := [sfound]
-    _ = s.Attach(c_shared, sem.AttachOp.RequireInlineData, sreq_args[..])
+    _ = s.Attach(c_shared, sem.AttachOp.RequireInlineData, &sreq_args)
     ssh_args := [sobj]
-    sshape := s.Param(c_shared, s.Attach(c_shared, sem.AttachOp.ShapeOf, ssh_args[..]))
-    soff := s.Param(c_shared, s.Attach(c_shared, sem.AttachOp.SlotOffset, sreq_args[..]))
+    sshape := s.Param(c_shared, s.Attach(c_shared, sem.AttachOp.ShapeOf, &ssh_args))
+    soff := s.Param(c_shared, s.Attach(c_shared, sem.AttachOp.SlotOffset, &sreq_args))
     _ = s.GuardShape(c_shared, sobj, sshape)
     s.Return(c_shared, s.LoadSlot(c_shared, sobj, soff))
 
@@ -73,18 +73,18 @@ export GetNamed(s: mut sem.Sem) {
     c_wp := s.IcCase("window-proxy-get", sem.FbPoly)
     wobj := s.GuardObject(c_wp, o)
     wp_sh_args := [wobj]
-    wp_shape := s.Param(c_wp, s.Attach(c_wp, sem.AttachOp.ShapeOf, wp_sh_args[..]))
-    wp_off := s.Param(c_wp, s.Attach(c_wp, sem.AttachOp.SlotOffset, wp_sh_args[..]))
+    wp_shape := s.Param(c_wp, s.Attach(c_wp, sem.AttachOp.ShapeOf, &wp_sh_args))
+    wp_off := s.Param(c_wp, s.Attach(c_wp, sem.AttachOp.SlotOffset, &wp_sh_args))
     _ = s.GuardShape(c_wp, wobj, wp_shape)
     win_val := s.LoadSlot(c_wp, wobj, wp_off)
     win_obj := s.GuardObject(c_wp, win_val)
     win_lk_args := [win_obj, key]
-    win_found := s.Attach(c_wp, sem.AttachOp.LookupOwn, win_lk_args[..])
+    win_found := s.Attach(c_wp, sem.AttachOp.LookupOwn, &win_lk_args)
     win_req_args := [win_found]
-    _ = s.Attach(c_wp, sem.AttachOp.RequireInlineData, win_req_args[..])
+    _ = s.Attach(c_wp, sem.AttachOp.RequireInlineData, &win_req_args)
     win_sh_args := [win_obj]
-    win_shape := s.Param(c_wp, s.Attach(c_wp, sem.AttachOp.ShapeOf, win_sh_args[..]))
-    win_off := s.Param(c_wp, s.Attach(c_wp, sem.AttachOp.SlotOffset, win_req_args[..]))
+    win_shape := s.Param(c_wp, s.Attach(c_wp, sem.AttachOp.ShapeOf, &win_sh_args))
+    win_off := s.Param(c_wp, s.Attach(c_wp, sem.AttachOp.SlotOffset, &win_req_args))
     _ = s.GuardShape(c_wp, win_obj, win_shape)
     s.Return(c_wp, s.LoadSlot(c_wp, win_obj, win_off))
 
@@ -103,12 +103,12 @@ export SetNamed(s: mut sem.Sem) {
     c := s.IcCase("own-inline-slot-set", sem.FbMono)
     obj := s.GuardObject(c, o)
     lk_args := [obj, key]
-    found := s.Attach(c, sem.AttachOp.LookupOwn, lk_args[..])
+    found := s.Attach(c, sem.AttachOp.LookupOwn, &lk_args)
     req_args := [found]
-    _ = s.Attach(c, sem.AttachOp.RequireInlineData, req_args[..])
+    _ = s.Attach(c, sem.AttachOp.RequireInlineData, &req_args)
     sh_args := [obj]
-    shape := s.Param(c, s.Attach(c, sem.AttachOp.ShapeOf, sh_args[..]))
-    off := s.Param(c, s.Attach(c, sem.AttachOp.SlotOffset, req_args[..]))
+    shape := s.Param(c, s.Attach(c, sem.AttachOp.ShapeOf, &sh_args))
+    off := s.Param(c, s.Attach(c, sem.AttachOp.SlotOffset, &req_args))
     _ = s.GuardShape(c, obj, shape)
     s.Return(c, s.StoreSlot(c, obj, off, v))
 
@@ -117,18 +117,18 @@ export SetNamed(s: mut sem.Sem) {
     c_wp := s.IcCase("window-proxy-set", sem.FbPoly)
     wobj := s.GuardObject(c_wp, o)
     wp_sh_args := [wobj]
-    wp_shape := s.Param(c_wp, s.Attach(c_wp, sem.AttachOp.ShapeOf, wp_sh_args[..]))
-    wp_off := s.Param(c_wp, s.Attach(c_wp, sem.AttachOp.SlotOffset, wp_sh_args[..]))
+    wp_shape := s.Param(c_wp, s.Attach(c_wp, sem.AttachOp.ShapeOf, &wp_sh_args))
+    wp_off := s.Param(c_wp, s.Attach(c_wp, sem.AttachOp.SlotOffset, &wp_sh_args))
     _ = s.GuardShape(c_wp, wobj, wp_shape)
     win_val := s.LoadSlot(c_wp, wobj, wp_off)
     win_obj := s.GuardObject(c_wp, win_val)
     win_lk_args := [win_obj, key]
-    win_found := s.Attach(c_wp, sem.AttachOp.LookupOwn, win_lk_args[..])
+    win_found := s.Attach(c_wp, sem.AttachOp.LookupOwn, &win_lk_args)
     win_req_args := [win_found]
-    _ = s.Attach(c_wp, sem.AttachOp.RequireInlineData, win_req_args[..])
+    _ = s.Attach(c_wp, sem.AttachOp.RequireInlineData, &win_req_args)
     win_sh_args := [win_obj]
-    win_shape := s.Param(c_wp, s.Attach(c_wp, sem.AttachOp.ShapeOf, win_sh_args[..]))
-    win_off := s.Param(c_wp, s.Attach(c_wp, sem.AttachOp.SlotOffset, win_req_args[..]))
+    win_shape := s.Param(c_wp, s.Attach(c_wp, sem.AttachOp.ShapeOf, &win_sh_args))
+    win_off := s.Param(c_wp, s.Attach(c_wp, sem.AttachOp.SlotOffset, &win_req_args))
     _ = s.GuardShape(c_wp, win_obj, win_shape)
     s.Return(c_wp, s.StoreSlot(c_wp, win_obj, win_off, v))
 
@@ -146,8 +146,8 @@ export GetKeyed(s: mut sem.Sem) {
     obj := s.GuardObject(c, o)
     idx := s.GuardInt32(c, key)
     sh_args := [obj]
-    _ = s.Attach(c, sem.AttachOp.RequireDenseElems, sh_args[..])
-    shape := s.Param(c, s.Attach(c, sem.AttachOp.ShapeOf, sh_args[..]))
+    _ = s.Attach(c, sem.AttachOp.RequireDenseElems, &sh_args)
+    shape := s.Param(c, s.Attach(c, sem.AttachOp.ShapeOf, &sh_args))
     _ = s.GuardShape(c, obj, shape)
     elems := s.LoadElems(c, obj)
     len := s.LoadLength(c, elems)
@@ -169,8 +169,8 @@ export SetKeyed(s: mut sem.Sem) {
     obj := s.GuardObject(c, o)
     idx := s.GuardInt32(c, key)
     sh_args := [obj]
-    _ = s.Attach(c, sem.AttachOp.RequireDenseElems, sh_args[..])
-    shape := s.Param(c, s.Attach(c, sem.AttachOp.ShapeOf, sh_args[..]))
+    _ = s.Attach(c, sem.AttachOp.RequireDenseElems, &sh_args)
+    shape := s.Param(c, s.Attach(c, sem.AttachOp.ShapeOf, &sh_args))
     _ = s.GuardShape(c, obj, shape)
     elems := s.LoadElems(c, obj)
     len := s.LoadLength(c, elems)
@@ -190,46 +190,46 @@ export HasKeyed(s: mut sem.Sem) {
     c := s.IcCase("own-has-keyed", sem.FbMono)
     obj := s.GuardObject(c, o)
     lk_args := [obj, key]
-    found := s.Attach(c, sem.AttachOp.LookupOwn, lk_args[..])
+    found := s.Attach(c, sem.AttachOp.LookupOwn, &lk_args)
     req_args := [found]
-    _ = s.Attach(c, sem.AttachOp.RequireInlineData, req_args[..])
+    _ = s.Attach(c, sem.AttachOp.RequireInlineData, &req_args)
     sh_args := [obj]
-    shape := s.Param(c, s.Attach(c, sem.AttachOp.ShapeOf, sh_args[..]))
+    shape := s.Param(c, s.Attach(c, sem.AttachOp.ShapeOf, &sh_args))
     _ = s.GuardShape(c, obj, shape)
     var empty1: [0]sem.Val = []
-    s.Return(c, s.ValueStep(c, sem.StepOp.TrueVal, empty1[..]))
+    s.Return(c, s.ValueStep(c, sem.StepOp.TrueVal, &empty1))
 
     c_abs := s.IcCase("absent-has-keyed", sem.FbMono)
     aobj := s.GuardObject(c_abs, o)
     alk_args := [aobj, key]
-    _ = s.Attach(c_abs, sem.AttachOp.RequireAbsent, alk_args[..])
+    _ = s.Attach(c_abs, sem.AttachOp.RequireAbsent, &alk_args)
     ash_args := [aobj]
-    ashape := s.Param(c_abs, s.Attach(c_abs, sem.AttachOp.ShapeOf, ash_args[..]))
-    acell := s.Param(c_abs, s.Attach(c_abs, sem.AttachOp.RequireAbsent, alk_args[..]))
+    ashape := s.Param(c_abs, s.Attach(c_abs, sem.AttachOp.ShapeOf, &ash_args))
+    acell := s.Param(c_abs, s.Attach(c_abs, sem.AttachOp.RequireAbsent, &alk_args))
     _ = s.GuardShape(c_abs, aobj, ashape)
     s.GuardValid(c_abs, sem.RealmSel.OfShape, acell)
     var empty2: [0]sem.Val = []
-    s.Return(c_abs, s.ValueStep(c_abs, sem.StepOp.FalseVal, empty2[..]))
+    s.Return(c_abs, s.ValueStep(c_abs, sem.StepOp.FalseVal, &empty2))
 
     // WindowProxy forwarding stub: loads live Window internal field
     // (enforcing origin-key access check on every hit), guards Window shape where key is an own inline slot, and returns true.
     c_wp := s.IcCase("window-proxy-has-keyed", sem.FbPoly)
     wobj := s.GuardObject(c_wp, o)
     wp_sh_args := [wobj]
-    wp_shape := s.Param(c_wp, s.Attach(c_wp, sem.AttachOp.ShapeOf, wp_sh_args[..]))
-    wp_off := s.Param(c_wp, s.Attach(c_wp, sem.AttachOp.SlotOffset, wp_sh_args[..]))
+    wp_shape := s.Param(c_wp, s.Attach(c_wp, sem.AttachOp.ShapeOf, &wp_sh_args))
+    wp_off := s.Param(c_wp, s.Attach(c_wp, sem.AttachOp.SlotOffset, &wp_sh_args))
     _ = s.GuardShape(c_wp, wobj, wp_shape)
     win_val := s.LoadSlot(c_wp, wobj, wp_off)
     win_obj := s.GuardObject(c_wp, win_val)
     win_lk_args := [win_obj, key]
-    win_found := s.Attach(c_wp, sem.AttachOp.LookupOwn, win_lk_args[..])
+    win_found := s.Attach(c_wp, sem.AttachOp.LookupOwn, &win_lk_args)
     win_req_args := [win_found]
-    _ = s.Attach(c_wp, sem.AttachOp.RequireInlineData, win_req_args[..])
+    _ = s.Attach(c_wp, sem.AttachOp.RequireInlineData, &win_req_args)
     win_sh_args := [win_obj]
-    win_shape := s.Param(c_wp, s.Attach(c_wp, sem.AttachOp.ShapeOf, win_sh_args[..]))
+    win_shape := s.Param(c_wp, s.Attach(c_wp, sem.AttachOp.ShapeOf, &win_sh_args))
     _ = s.GuardShape(c_wp, win_obj, win_shape)
     var empty_wp: [0]sem.Val = []
-    s.Return(c_wp, s.ValueStep(c_wp, sem.StepOp.TrueVal, empty_wp[..]))
+    s.Return(c_wp, s.ValueStep(c_wp, sem.StepOp.TrueVal, &empty_wp))
 
     s.Otherwise("GenericHasKeyed")
 }
@@ -270,31 +270,31 @@ export GetNamedOpt(s: mut sem.Sem) {
     c_null := s.Case("nullish", sem.FbNone)
     s.GuardNullish(c_null, o)
     var empty_u: [0]sem.Val = []
-    s.Return(c_null, s.ValueStep(c_null, sem.StepOp.Undefined, empty_u[..]))
+    s.Return(c_null, s.ValueStep(c_null, sem.StepOp.Undefined, &empty_u))
 
     c := s.IcCase("own-inline-slot", sem.FbMono)
     obj := s.GuardObject(c, o)
     lk_args := [obj, key]
-    found := s.Attach(c, sem.AttachOp.LookupOwn, lk_args[..])
+    found := s.Attach(c, sem.AttachOp.LookupOwn, &lk_args)
     req_args := [found]
-    _ = s.Attach(c, sem.AttachOp.RequireInlineData, req_args[..])
+    _ = s.Attach(c, sem.AttachOp.RequireInlineData, &req_args)
     sh_args := [obj]
-    shape := s.Param(c, s.Attach(c, sem.AttachOp.ShapeOf, sh_args[..]))
-    off := s.Param(c, s.Attach(c, sem.AttachOp.SlotOffset, req_args[..]))
+    shape := s.Param(c, s.Attach(c, sem.AttachOp.ShapeOf, &sh_args))
+    off := s.Param(c, s.Attach(c, sem.AttachOp.SlotOffset, &req_args))
     _ = s.GuardShape(c, obj, shape)
     s.Return(c, s.LoadSlot(c, obj, off))
 
     c_proto := s.IcCase("proto-inline-slot", sem.FbPoly)
     pobj := s.GuardObject(c_proto, o)
     plk_args := [pobj, key]
-    pfound := s.Attach(c_proto, sem.AttachOp.LookupProto, plk_args[..])
+    pfound := s.Attach(c_proto, sem.AttachOp.LookupProto, &plk_args)
     preq_args := [pfound]
-    _ = s.Attach(c_proto, sem.AttachOp.RequireInlineData, preq_args[..])
+    _ = s.Attach(c_proto, sem.AttachOp.RequireInlineData, &preq_args)
     psh_args := [pobj]
-    pshape := s.Param(c_proto, s.Attach(c_proto, sem.AttachOp.ShapeOf, psh_args[..]))
-    pcell := s.Param(c_proto, s.Attach(c_proto, sem.AttachOp.LookupProto, psh_args[..]))
-    phops := s.Param(c_proto, s.Attach(c_proto, sem.AttachOp.LookupProto, preq_args[..]))
-    poff := s.Param(c_proto, s.Attach(c_proto, sem.AttachOp.SlotOffset, preq_args[..]))
+    pshape := s.Param(c_proto, s.Attach(c_proto, sem.AttachOp.ShapeOf, &psh_args))
+    pcell := s.Param(c_proto, s.Attach(c_proto, sem.AttachOp.LookupProto, &psh_args))
+    phops := s.Param(c_proto, s.Attach(c_proto, sem.AttachOp.LookupProto, &preq_args))
+    poff := s.Param(c_proto, s.Attach(c_proto, sem.AttachOp.SlotOffset, &preq_args))
     _ = s.GuardShape(c_proto, pobj, pshape)
     s.GuardValid(c_proto, sem.RealmSel.OfShape, pcell)
     pholder := s.LoadProtoHops(c_proto, pshape, phops)

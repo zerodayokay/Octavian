@@ -125,6 +125,10 @@ OldCycle.QueueSweep(mut self, bt: &trusted.BlockTable) {
     blocks := bt.CommittedLen()
     var b: u32 = 0
     for b < blocks {
+        b = bt.NextOwnBlock(b, blocks)
+        if b >= blocks {
+            break
+        }
         sf := bt.LoadStateFlags(b)
         // An evacuation candidate is freed by its slice, or queued when a slice drops it (evac.mk).
         skip := trusted.BlockFlagLarge | trusted.BlockFlagPinnedOnly | trusted.BlockFlagEvacCandidate
@@ -173,6 +177,7 @@ export FinishSweep(p: mut NurseryParts) {
 EndSweep(p: mut NurseryParts) {
     p.cycle.c_live_after = p.cycle.sweep_live
     p.cycle.DecommitIdle(p.c, p.tbl, &*p.bt)
+    p.chunks.SetLargeBytes(p.large.LivePageBytes())
     var s := sync.EngineSync.New()
     p.cycle.phases.Set(mut s, PhaseIdle)
 }
@@ -190,7 +195,7 @@ SweepBlock(p: mut NurseryParts, b: u32) {
             _ = p.bt.SetLineMark(b, Cast[u32](i), epoch)
         }
     }
-    ls := SweepLineMap(marks[..], epoch)
+    ls := SweepLineMap(&marks, epoch)
     cls := ls.Class()
     if cls == BlockSweep.Free && sf.state != trusted.BlockStateMixed {
         if p.chunks.ReleaseBlock(p.c, p.tbl, mut *p.bt, b, false, none) {
@@ -278,6 +283,47 @@ OldCycle.DecommitIdle(mut self, c: &cage.Cage, tbl: &vm.ReservationTable, bt: &t
 /// The free pool's blocks that the sweeper freed and that are still committed (OS12's committed size).
 export OldCycle.IdleCommittedBlocks(&self): int {
     return self.idle.Len()
+}
+
+/// The idle list's blocks (OS12) that are still free and committed, each counted once: a block freed, taken from the
+/// pool and freed again inside the decommit window is listed twice.
+export OldCycle.IdleFreeBlocks(&self, a: &Arena, bt: &trusted.BlockTable): OutOfMemory!u32 {
+    var seen := Map[u32, bool].New(a)
+    var n: u32 = 0
+    for e in self.idle.Items() {
+        if bt.LoadState(e.block) != trusted.BlockStateFree || seen.Has(&e.block) {
+            continue
+        }
+        try seen.Set(e.block, true)
+        n = n +% 1
+    }
+    return n
+}
+
+/// decommits now, without OS12's age, every idle-list block that is still free, each once, and empties
+/// the list; a block whose decommit failed stays listed (still committed, no less free). Returns the blocks
+/// decommitted. Each one is committed again when the pool hands it out (`ChunkPool.AcquireBlock` commits every block it hands out).
+export OldCycle.DecommitIdleNow(mut self, a: &Arena, c: &cage.Cage, tbl: &vm.ReservationTable, bt: &trusted.BlockTable): OutOfMemory!u32 {
+    var seen := Map[u32, bool].New(a)
+    items := self.idle.ItemsMut()
+    var kept := 0
+    var decommitted: u32 = 0
+    for j in 0..items.Len() {
+        e := items[j]
+        if bt.LoadState(e.block) != trusted.BlockStateFree || seen.Has(&e.block) {
+            continue
+        }
+        try seen.Set(e.block, true)
+        c.DecommitObjectRange(tbl, u64(e.block) *% cage.BlockSize, cage.BlockSize) else {
+            items[kept] = e
+            kept += 1
+            continue
+        }
+        decommitted = decommitted +% 1
+    }
+    self.idle.Truncate(kept)
+    self.c_stats.decommitted_blocks = self.c_stats.decommitted_blocks +% decommitted
+    return decommitted
 }
 
 /// Drops `b`, freed by the sweeper, from the allocator's block list.

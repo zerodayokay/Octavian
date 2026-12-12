@@ -61,7 +61,7 @@ export WrappedFunctionCreateCell(
         word.BoxInt32(bits.U32AsI32(caller_realm_id)),
         word.BoxInt32(bits.U32AsI32(target_realm_id)),
     ]
-    return try closure.NewFunction(h, shape_id, rec, wrapped_fn_index, word.Undefined, caps[..])
+    return try closure.NewFunction(h, shape_id, rec, wrapped_fn_index, word.Undefined, &caps)
 }
 
 /// Returns true iff `v` is an object cell representing a `WrappedFunction` exotic object.

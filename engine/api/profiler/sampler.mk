@@ -632,7 +632,7 @@ export SamplePreemptiveOnce(
     var sample := EmptyRawSample()
     sample.timestamp_ns = native.MonotonicNowNs()
     sample.is_preemptive = true
-    sample.len = WalkCopiedStackFrames(&snap.ctx, snap.stack_base, stack_buf[0..snap.stack_copied], mut sample.frames[..])
+    sample.len = WalkCopiedStackFrames(&snap.ctx, snap.stack_base, stack_buf[0..snap.stack_copied], mut sample.frames)
     collector.Push(&sample)
     // acq_rel; pairs with SampleTarget.PreemptiveHits Acquire load
     _ = target.preemptive_hits.FetchAdd(1, atomic.AcqRel)
@@ -652,7 +652,7 @@ export PollCooperativeSample(env: &runtime.Env, target: &SampleTarget, collector
 /// Unconditionally captures a cooperative Lumen stack sample from `env` into `collector`.
 export RecordCooperativeSample(env: &runtime.Env, target: ?&SampleTarget, collector: &SamplerCollector): bool {
     var lumen_buf: [MaxSampleFrames]runtime.FramePc = [runtime.FramePc(fn_index: 0, pc: 0); MaxSampleFrames]
-    n := runtime.WalkStack(env, mut lumen_buf[..])
+    n := runtime.WalkStack(env, mut lumen_buf)
     var sample := EmptyRawSample()
     sample.timestamp_ns = native.MonotonicNowNs()
     sample.is_preemptive = false
@@ -712,7 +712,7 @@ export RunSamplerLoop(
         _ = ctl.turns.FetchAdd(1, atomic.AcqRel)
         var did_preemptive := false
         if use_preemptive {
-            did_preemptive = SamplePreemptiveOnce(target, collector, mut cached_tid, mut cached_handle, mut stack_buf[..])
+            did_preemptive = SamplePreemptiveOnce(target, collector, mut cached_tid, mut cached_handle, mut stack_buf)
         }
         if !did_preemptive && mode != SamplerMode.Preemptive {
             target.RequestCooperativeSample()

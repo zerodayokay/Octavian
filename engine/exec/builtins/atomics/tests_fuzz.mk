@@ -239,9 +239,9 @@ AtomicsFuzzBody(env: mut runtime.Env, data: []u8, ck: mut string.Checks) {
         opts := Obj(env)
         t.Store(mut *env.vs, 0, opts)
         _ = SetProp(env, t.Load(&*env.vs, 0), "maxByteLength", word.BoxInt32(Trunc[i32](max_bytes)))
-        sab = NewSab(env, [word.BoxInt32(Trunc[i32](init_bytes)), t.Load(&*env.vs, 0)][..])
+        sab = NewSab(env, &[word.BoxInt32(Trunc[i32](init_bytes)), t.Load(&*env.vs, 0)])
     } else {
-        sab = NewSab(env, [word.BoxInt32(Trunc[i32](init_bytes))][..])
+        sab = NewSab(env, &[word.BoxInt32(Trunc[i32](init_bytes))])
     }
     if word.IsSentinel(sab) {
         _ = FuzzClearExc(env)
@@ -260,7 +260,7 @@ AtomicsFuzzBody(env: mut runtime.Env, data: []u8, ck: mut string.Checks) {
     if byte_off +% width > init_bytes {
         byte_off = 0
     }
-    ta := NewTa(env, FuzzCtorForSelector(kind_sel), [t.Load(&*env.vs, 0), word.BoxInt32(Trunc[i32](byte_off))][..])
+    ta := NewTa(env, FuzzCtorForSelector(kind_sel), &[t.Load(&*env.vs, 0), word.BoxInt32(Trunc[i32](byte_off))])
     if word.IsSentinel(ta) {
         _ = FuzzClearExc(env)
         return
@@ -297,20 +297,20 @@ AtomicsFuzzBody(env: mut runtime.Env, data: []u8, ck: mut string.Checks) {
             // Grow SAB safely to a larger byteLength <= max_bytes.
             next_bytes := cur_bytes + ((Cast[int](idx_byte & 3) + 1) * 8)
             clamped := if next_bytes > max_bytes { max_bytes } else { next_bytes }
-            gr := CallSab(env, "grow", t.Load(&*env.vs, 0), [word.BoxInt32(Trunc[i32](clamped))][..])
+            gr := CallSab(env, "grow", t.Load(&*env.vs, 0), &[word.BoxInt32(Trunc[i32](clamped))])
             ck.That(!word.IsSentinel(gr))
             cur_bytes = clamped
             continue
         }
         if opcode == 13 {
             // Atomics.isLockFree + Atomics.pause
-            ck.That(CallAtomics(env, "isLockFree", [word.BoxInt32(Trunc[i32](width))][..]) == word.True)
-            ck.That(CallAtomics(env, "pause", NoArgs[..]) == word.Undefined)
+            ck.That(CallAtomics(env, "isLockFree", &[word.BoxInt32(Trunc[i32](width))]) == word.True)
+            ck.That(CallAtomics(env, "pause", &NoArgs) == word.Undefined)
             continue
         }
         if opcode == 14 {
             // Intentional out-of-bounds index throws RangeError cleanly with zero panic.
-            oob := CallAtomics(env, "load", [t.Load(&*env.vs, 1), word.BoxInt32(Trunc[i32](elem_count))][..])
+            oob := CallAtomics(env, "load", &[t.Load(&*env.vs, 1), word.BoxInt32(Trunc[i32](elem_count))])
             ck.That(oob == word.Exc)
             _ = FuzzClearExc(env)
             continue
@@ -328,14 +328,14 @@ AtomicsFuzzBody(env: mut runtime.Env, data: []u8, ck: mut string.Checks) {
         idx_word := word.BoxInt32(Trunc[i32](idx))
 
         if opcode == 0 {
-            res := CallAtomics(env, "load", [t.Load(&*env.vs, 1), idx_word][..])
+            res := CallAtomics(env, "load", &[t.Load(&*env.vs, 1), idx_word])
             ck.That(!word.IsSentinel(res))
             expected := ShadowReadU64(&shadow, pos, width)
             if spec.is_bigint {
                 ck.That(BigIntLowU64(&*env, res) == expected)
             }
         } else if opcode == 1 {
-            res := CallAtomics(env, "store", [t.Load(&*env.vs, 1), idx_word, t.Load(&*env.vs, 2)][..])
+            res := CallAtomics(env, "store", &[t.Load(&*env.vs, 1), idx_word, t.Load(&*env.vs, 2)])
             ck.That(!word.IsSentinel(res))
             ShadowWriteU64(mut shadow, pos, width, arg_u & mask)
         } else if opcode >= 2 && opcode <= 7 {
@@ -348,7 +348,7 @@ AtomicsFuzzBody(env: mut runtime.Env, data: []u8, ck: mut string.Checks) {
                 _ { "exchange" }
             }
             old := ShadowReadU64(&shadow, pos, width)
-            res := CallAtomics(env, op_name, [t.Load(&*env.vs, 1), idx_word, t.Load(&*env.vs, 2)][..])
+            res := CallAtomics(env, op_name, &[t.Load(&*env.vs, 1), idx_word, t.Load(&*env.vs, 2)])
             ck.That(!word.IsSentinel(res))
             next := ShadowApplyRmw(opcode - 2, old, arg_u, mask)
             ShadowWriteU64(mut shadow, pos, width, next)
@@ -361,7 +361,7 @@ AtomicsFuzzBody(env: mut runtime.Env, data: []u8, ck: mut string.Checks) {
                 value.FromNumber(Cast[f64](exp_val))
             }
             t.Store(mut *env.vs, 3, exp_word)
-            res := CallAtomics(env, "compareExchange", [t.Load(&*env.vs, 1), idx_word, t.Load(&*env.vs, 3), t.Load(&*env.vs, 2)][..])
+            res := CallAtomics(env, "compareExchange", &[t.Load(&*env.vs, 1), idx_word, t.Load(&*env.vs, 3), t.Load(&*env.vs, 2)])
             ck.That(!word.IsSentinel(res))
             if (old & mask) == (exp_val & mask) {
                 ShadowWriteU64(mut shadow, pos, width, arg_u & mask)
@@ -369,7 +369,7 @@ AtomicsFuzzBody(env: mut runtime.Env, data: []u8, ck: mut string.Checks) {
         }
 
         // Verify shadow state matches Atomics.load after every mutating step.
-        chk := CallAtomics(env, "load", [t.Load(&*env.vs, 1), idx_word][..])
+        chk := CallAtomics(env, "load", &[t.Load(&*env.vs, 1), idx_word])
         ck.That(!word.IsSentinel(chk))
         expected_after := ShadowReadU64(&shadow, pos, width)
         if spec.is_bigint {

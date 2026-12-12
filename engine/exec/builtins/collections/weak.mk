@@ -92,7 +92,7 @@ NewWeakCell(
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements_kind, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements_kind, &closure.NoSlots) else {
         _ = runtime.InternalIn(env)
         return false
     }
@@ -556,7 +556,7 @@ export SweepWeakTable(env: mut runtime.Env, col_val: word.Value, stride: u32, is
     if !word.IsObject(col_val) {
         return 0
     }
-    t := runtime.ReserveTopWith(env, [col_val][..]) else {
+    t := runtime.ReserveTopWith(env, &[col_val]) else {
         return 0
     }
     defer runtime.Release(env, t)

@@ -32,7 +32,7 @@ test "BuildCaseIndexTable matches cov.CovOpBase and cov.CovSpectrumCases across 
 test "CounterTable records opcodes, cases, slow paths, and rejects out-of-range inputs safely" (sys: &System) {
     idx := BuildCaseIndexTable(sys.arena).Must()
     var tbl := CounterTable.New(sys.arena).Must()
-    Assert(ValidateCountingTable(tbl.Slots(), idx.bases[..], idx.cases))
+    Assert(ValidateCountingTable(tbl.Slots(), &idx.bases, idx.cases))
 
     Assert(tbl.CountOp(ops.Op.Add))
     Assert(tbl.CountOp(ops.Op.Add))

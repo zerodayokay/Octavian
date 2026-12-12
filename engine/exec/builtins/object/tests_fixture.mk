@@ -161,7 +161,7 @@ export NewPlain(env: mut runtime.Env, proto: u64): string.HeapError!u32 {
     sid := try env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(cell.InstanceOrdinary, proto, 4, 0, env.realm.Subspace(), 0))
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    return (try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..])).idx
+    return (try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots)).idx
 }
 
 /// A new ordinary object whose prototype is %Object.prototype%, as a value word.
@@ -175,7 +175,7 @@ export NativeFunction(env: mut runtime.Env, i: u32, ctor: bool): string.HeapErro
     sid := try env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(t, realm.EncodeIntrinsicProto(realm.IntrinsicId.FunctionProto), 0, Trunc[u8](closure.FunctionInternalWords(0)), env.realm.Subspace(), 0))
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    return word.EncodeObjectUnchecked(try closure.NewFunction(mut h, sid, &rec, env.natives.Index(i), word.Undefined, closure.NoSlots[..]))
+    return word.EncodeObjectUnchecked(try closure.NewFunction(mut h, sid, &rec, env.natives.Index(i), word.Undefined, &closure.NoSlots))
 }
 
 /// Calls native `i` through `runtime.Call` with `this` and `args`, as script calls a builtin.

@@ -23,6 +23,9 @@ const CrashTierRay: u32 = 0
 /// Undefined to go on.
 export PollSlow(h: mut roots.Heap, ih: &trusted.InterruptHooks, fn_index: u32, pc: u32): word.Value {
     RecordPoll(h.Cx(), fn_index, pc)
+    if (h.Cx().flags & cx.FlagIntegrity) != 0 {
+        return word.Term
+    }
     ap := h.AgentPoke()
     // When no cluster interrupt handler is installed (`NoInterruptHooks`), fall back to handling a TERM poke directly.
     if ih.handle.IsNone() && !ap.Has(TermBit) {

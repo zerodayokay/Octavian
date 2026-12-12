@@ -5,7 +5,11 @@
 import oct_exec.runtime
 import oct_heap.trusted
 import oct_object.realm
+import oct_platform.native
 import std.dyn
+
+/// Nanoseconds per millisecond for watchdog timeout deadline conversion.
+const WatchdogNsPerMs: u64 = 1_000_000
 
 /// Re-exported host event-loop and AsyncContext hook table.
 export type HostEventLoopHooks = runtime.HostEventLoopHooks
@@ -28,6 +32,11 @@ export const NoEnterHooks: EnterHooks = EnterHooks(
     buffer_host: none,
 )
 
+/// Returns an empty `EnterHooks` bundle.
+export EnterHooks.None(): EnterHooks {
+    return NoEnterHooks
+}
+
 /// Enters the cluster's agent with pre-installed `EnterHooks` (event loop, module loader, CSP, promise rejection tracker),
 /// ensuring all `dyn.SharedRef` host loans strictly outlive `Inside` cleanly.
 export Cluster.EnterWithHooks[C](
@@ -43,6 +52,70 @@ export Cluster.EnterWithHooks[C](
     defer {
         _ = blk.Free()
     }
+    return try self.EnterWithBlockAndHooks(e, a, SecretOf(seed), none, hooks, mut blk, ctx, body)
+}
+
+/// Enters the cluster's agent with both pre-installed `EnterHooks` and deterministic `ReplayHooks`,
+/// ensuring all `dyn.SharedRef` host loans strictly outlive `Inside` cleanly without `E0608` flow conflicts.
+export Cluster.EnterWithReplay[C](
+    mut self,
+    e: &Engine,
+    a: &Arena,
+    seed: ?u64,
+    hooks: EnterHooks into a,
+    replay: ?runtime.ReplayHooks,
+    ctx: mut C,
+    body: InsideBody[C],
+): EnterError!trusted.LeakCensus {
+    var blk := try trusted.AgentBlock.NewUnpublished()
+    defer {
+        _ = blk.Free()
+    }
+    return try self.EnterWithBlockAndReplay(e, a, SecretOf(seed), none, hooks, replay, mut blk, ctx, body)
+}
+
+/// Enters the cluster's agent with both pre-installed `EnterHooks` and a watchdog-enforced hard timeout in milliseconds
+/// (`--timeout`, `CT11`, `O08`, `O13`). Combines `EnterWithHooks` and `EnterWithTimeout`: registers a live slot in the
+/// cluster's `AgentRegistry`, arms `slot.SetDeadlines(now + timeout_ms, 0)`, wakes the watchdog carrier, and runs `body`.
+/// When `timeout_ms == 0`, behaves identically to `EnterWithHooks`.
+export Cluster.EnterWithHooksAndTimeout[C](
+    mut self,
+    e: &Engine,
+    a: &Arena,
+    seed: ?u64,
+    hooks: EnterHooks into a,
+    timeout_ms: u32,
+    ctx: mut C,
+    body: InsideBody[C],
+): EnterError!trusted.LeakCensus {
+    if timeout_ms == 0 {
+        return try self.EnterWithHooks(e, a, seed, hooks, ctx, body)
+    }
+    reg := e.RegistryOf(self.c_id) else {
+        return try self.EnterWithHooks(e, a, seed, hooks, ctx, body)
+    }
+    claim := reg.SpawnSlot(true, false) else {
+        return try self.EnterWithHooks(e, a, seed, hooks, ctx, body)
+    }
+    aid := reg.IdOf(&claim)
+    slot := reg.Slot(aid.slot) else {
+        _ = claim.Abandon()
+        return try self.EnterWithHooks(e, a, seed, hooks, ctx, body)
+    }
+    var blk := trusted.AgentBlock.New(claim)
+    defer {
+        _ = slot.TransitionToTerminating()
+        slot.CloseUsers()
+        _ = blk.Free()
+        _ = slot.MarkDead()
+        _ = slot.MarkReaped()
+        e.reg_host.NotifyReaped()
+    }
+    _ = slot.SetStartingToIdle()
+    now := native.MonotonicNowNs()
+    _ = slot.SetRunning(now)
+    slot.SetDeadlines(now +% (u64(timeout_ms) *% WatchdogNsPerMs), 0)
+    e.Watchdog().Signal()
     return try self.EnterWithBlockAndHooks(e, a, SecretOf(seed), none, hooks, mut blk, ctx, body)
 }
 

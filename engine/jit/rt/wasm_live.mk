@@ -1,6 +1,6 @@
 // Live WebAssembly Native Compilation, Instantiation, Execution, & Lifecycle State (`LiveWasmState`,
 // `LiveWasmModule`, `NativeWasmInst`, standalone `CompileWasmNative`/`InstantiateWasmNative`/`CallWasmNative`,
-// and `LiveTierRuntime.WasmHooks`; `plan/W1.md`, `L-677`).
+// and `LiveTierRuntime.WasmHooks`; `plan/W1.md`).
 // 100% pure safe Mk (zero unsafe).
 
 import front_wasm = oct_front.wasm
@@ -41,6 +41,8 @@ export struct LiveWasmStats {
     export trap_sites_registered: u32
     /// Total 10 GiB hardware-guarded `WasmLinearRegion` memories allocated.
     export guarded_memories: u32
+    /// Total tiny pure Wasm leaf call sites inlined directly into Helios JS O2 IR.
+    export inlined_sites: u32
 }
 
 /// Host import callback signature for standalone native Wasm instantiation (`InstantiateWasmNative`).
@@ -204,6 +206,7 @@ linear view struct LiveWasmState {
     fast_wrapper_calls: atomic.Atomic[u64]
     trap_sites_registered: atomic.Atomic[u32]
     guarded_memories: atomic.Atomic[u32]
+    inlined_sites: atomic.Atomic[u32]
 }
 
 NewLiveWasmState(a: &Arena, alloc: &Alloc): LiveWasmState from a, alloc {
@@ -222,6 +225,7 @@ NewLiveWasmState(a: &Arena, alloc: &Alloc): LiveWasmState from a, alloc {
         fast_wrapper_calls: atomic.Atomic[u64].New(0),
         trap_sites_registered: atomic.Atomic[u32].New(0),
         guarded_memories: atomic.Atomic[u32].New(0),
+        inlined_sites: atomic.Atomic[u32].New(0),
     )
 }
 
@@ -241,6 +245,7 @@ FreeEmptyWasmState(w: LiveWasmState, alloc: &Alloc) {
         fast_wrapper_calls: _,
         trap_sites_registered: _,
         guarded_memories: _,
+        inlined_sites: _,
     ) := w
     var insts := instances
     for insts.Len() > 0 {
@@ -286,6 +291,8 @@ LiveTierState.WasmStats(&self): LiveWasmStats {
     ts := self.wasm.trap_sites_registered.Load(atomic.Relaxed)
     // relaxed; monotonic telemetry counters read for observability
     gm := self.wasm.guarded_memories.Load(atomic.Relaxed)
+    // relaxed; monotonic telemetry counters read for observability
+    inl_sites := self.wasm.inlined_sites.Load(atomic.Relaxed)
     return LiveWasmStats(
         modules_compiled: mc,
         funcs_compiled: fc,
@@ -294,6 +301,7 @@ LiveTierState.WasmStats(&self): LiveWasmStats {
         fast_wrapper_calls: fw,
         trap_sites_registered: ts,
         guarded_memories: gm,
+        inlined_sites: inl_sites,
     )
 }
 
@@ -420,7 +428,7 @@ LiveTierState.CompileWasmModuleInternal(
             return none
         }
         fidx := m.num_imported_funcs +% Trunc[u32](di)
-        obj := self.InstallWasmCodeObject(table, &compiled, empty_smap[..], fidx, "oct:wasm:liftoff") else {
+        obj := self.InstallWasmCodeObject(table, &compiled, &empty_smap, fidx, "oct:wasm:liftoff") else {
             sc.Free()
             self.RollbackWasmCodeObjects(code_start)
             m.Free(alloc)
@@ -450,7 +458,7 @@ LiveTierState.CompileWasmModuleInternal(
             m.Free(alloc)
             return none
         }
-        obj := self.InstallWasmCodeObject(table, &bridge, empty_smap[..], Trunc[u32](ii), "oct:wasm:import") else {
+        obj := self.InstallWasmCodeObject(table, &bridge, &empty_smap, Trunc[u32](ii), "oct:wasm:import") else {
             sc.Free()
             self.RollbackWasmCodeObjects(code_start)
             m.Free(alloc)
@@ -475,7 +483,7 @@ LiveTierState.CompileWasmModuleInternal(
             m.Free(alloc)
             return none
         }
-        eobj := self.InstallWasmCodeObject(table, &entry, empty_smap[..], Trunc[u32](ti), "oct:wasm:entry") else {
+        eobj := self.InstallWasmCodeObject(table, &entry, &empty_smap, Trunc[u32](ti), "oct:wasm:entry") else {
             sc.Free()
             self.RollbackWasmCodeObjects(code_start)
             m.Free(alloc)
@@ -489,7 +497,7 @@ LiveTierState.CompileWasmModuleInternal(
                 m.Free(alloc)
                 return none
             }
-            fobj := self.InstallWasmCodeObject(table, &fast, empty_smap[..], Trunc[u32](ti), "oct:wasm:fastjs") else {
+            fobj := self.InstallWasmCodeObject(table, &fast, &empty_smap, Trunc[u32](ti), "oct:wasm:fastjs") else {
                 sc.Free()
                 self.RollbackWasmCodeObjects(code_start)
                 m.Free(alloc)

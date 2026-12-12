@@ -199,7 +199,7 @@ Lookup(env: mut Env, obj: u32, key: prop.PropertyKey, receiver: word.Value): vm.
         if word.IsUndefined(getter) {
             return some(word.Undefined)
         }
-        return some(CallFunction(env, getter, recv, NoArgs[..]))
+        return some(CallFunction(env, getter, recv, &NoArgs))
     }
 }
 
@@ -327,7 +327,7 @@ SetWithOwn(env: mut Env, start: &ObjView, holder: &ObjView, key: prop.PropertyKe
     // 3. Assert: IsAccessorDescriptor(ownDesc). 4. Let setter be ownDesc.[[Set]]. 5. If setter is undefined, return
     // false. 6. Perform ? Call(setter, Receiver, « V »). 7. Return true.
     init_sw := [v, receiver]
-    t := ReserveTopWith(env, init_sw[..]) else {
+    t := ReserveTopWith(env, &init_sw) else {
         fail OutOfMemory
     }
     defer Release(env, t)
@@ -337,7 +337,7 @@ SetWithOwn(env: mut Env, start: &ObjView, holder: &ObjView, key: prop.PropertyKe
         return word.False
     }
     args := [t.Load(&*env.vs, 0)]
-    r := CallFunction(env, setter, t.Load(&*env.vs, 1), args[..])
+    r := CallFunction(env, setter, t.Load(&*env.vs, 1), &args)
     if word.IsSentinel(r) {
         return r
     }
@@ -465,7 +465,7 @@ StoreElement(env: mut Env, o: &ObjView, i: u32, v: word.Value): vm.Error!?word.V
         return some(word.True)
     }
     operands := [o_r.Get(), v_r.Get()]
-    return some(GrowElement(env, operands[..], is_array, i, &g))
+    return some(GrowElement(env, &operands, is_array, i, &g))
 }
 
 // ECMA-262 7.3.5 CreateDataProperty (sec-createdataproperty)

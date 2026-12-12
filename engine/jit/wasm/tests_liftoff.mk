@@ -30,8 +30,8 @@ WBin.Bytes(mut self, xs: []u8) {
 }
 
 WBin.Header(mut self) {
-    self.Bytes(wasm.WasmMagic[..])
-    self.Bytes(wasm.WasmVersion1[..])
+    self.Bytes(&wasm.WasmMagic)
+    self.Bytes(&wasm.WasmVersion1)
 }
 
 WBin.U32(mut self, val: u32) {
@@ -261,7 +261,7 @@ test "wasm_abi_calling_convention_overflow" (sys: &System) {
         wasm.ValType.I32, wasm.ValType.I64, wasm.ValType.I32, wasm.ValType.I64, wasm.ValType.I32,
         wasm.ValType.F32, wasm.ValType.F64, wasm.ValType.V128, wasm.ValType.F64, wasm.ValType.V128,
     ]
-    abi := ComputeFuncAbi(a, params[..], results[..]).Must()
+    abi := ComputeFuncAbi(a, &params, &results).Must()
     // 8 GPR-class params -> 6 in regs + 2 overflow; 10 XMM-class params -> 8 in regs + 2 overflow => 4 overflow params!
     Assert(abi.param_overflow_slots == 4)
     // 5 GPR-class results -> 4 in regs + 1 overflow; 5 XMM-class results -> 4 in regs + 1 overflow => 2 overflow results!
@@ -278,9 +278,9 @@ test "wasm_abi_calling_convention_overflow" (sys: &System) {
     Assert(abi.results[4].kind == AbiLocKind.Overflow && abi.results[4].overflow_idx == 0)
     Assert(abi.results[9].kind == AbiLocKind.Overflow && abi.results[9].overflow_idx == 1)
 
-    var ft1 := BuildFuncType(alloc, [wasm.ValType.I32][..], [wasm.ValType.I32][..])
+    var ft1 := BuildFuncType(alloc, &[wasm.ValType.I32], &[wasm.ValType.I32])
     defer ft1.Free(alloc)
-    var ft2 := BuildFuncType(alloc, [wasm.ValType.I64][..], [wasm.ValType.I32][..])
+    var ft2 := BuildFuncType(alloc, &[wasm.ValType.I64], &[wasm.ValType.I32])
     defer ft2.Free(alloc)
     s1 := CanonicalSigId(&ft1)
     s2 := CanonicalSigId(&ft2)
@@ -658,12 +658,12 @@ test "wasm_b1_import_bridge_multivalue_order" (sys: &System) {
     empty_p: [0]wasm.ValType = []
     // 5-i32 return signature: results 0..3 -> GPRs [rax, rdx, rcx, rsi], result 4 -> Overflow(0) at ret_buf[0].
     res_i32 := [wasm.ValType.I32, wasm.ValType.I32, wasm.ValType.I32, wasm.ValType.I32, wasm.ValType.I32]
-    var ft_i32 := BuildFuncType(alloc, empty_p[..], res_i32[..])
+    var ft_i32 := BuildFuncType(alloc, &empty_p, &res_i32)
     defer ft_i32.Free(alloc)
 
     // 5-f64 return signature: results 0..3 -> XMMs [xmm0..xmm3], result 4 -> Overflow(0) at ret_buf[0].
     res_f64 := [wasm.ValType.F64, wasm.ValType.F64, wasm.ValType.F64, wasm.ValType.F64, wasm.ValType.F64]
-    var ft_f64 := BuildFuncType(alloc, empty_p[..], res_f64[..])
+    var ft_f64 := BuildFuncType(alloc, &empty_p, &res_f64)
     defer ft_f64.Free(alloc)
 
     // Assemble exact reference machine-code patterns using `masm_x64`.
@@ -706,7 +706,7 @@ test "wasm_b2_call_indirect_multitable_unsupported" (sys: &System) {
 
     var mod := WBin.New(a)
     mod.Header()
-    // Type 0: () -> ()
+    // Type 0: ->
     var tsec := WBin.New(a)
     tsec.U32(1)
     tsec.B(0x60)
@@ -783,7 +783,7 @@ test "wasm_b3_overflow_i32_f32_zero_extend_and_hi_zero" (sys: &System) {
     // Build a module with:
     //   - Func 0 (type 0): takes 7 i32 + 9 f32 (overflow 0 = i32, overflow 1 = f32),
     //                      returns 5 i32 + 5 f32 (overflow 0 = i32, overflow 1 = f32).
-    //   - Func 1 (type 1): () -> (), calls Func 0 with 7 i32 + 9 f32 constants and drops all 10 results.
+    //   - Func 1 (type 1): ->, calls Func 0 with 7 i32 + 9 f32 constants and drops all 10 results.
     var mod := WBin.New(a)
     mod.Header()
     var tsec := WBin.New(a)
@@ -804,7 +804,7 @@ test "wasm_b3_overflow_i32_f32_zero_extend_and_hi_zero" (sys: &System) {
     for _ in 0..5 {
         tsec.B(0x7D)
     }
-    // Type 1: () -> ()
+    // Type 1: ->
     tsec.B(0x60)
     tsec.U32(0)
     tsec.U32(0)
@@ -951,7 +951,7 @@ test "liftoff_w1j_loop_backedge_tier_up_and_r13_preserved" (sys: &System) {
     locs.U32(0)
     p1: [1]u8 = [0x7F]
     r1: [1]u8 = [0x7F]
-    bytes := BuildTestModule(a, p1[..], r1[..], locs.out.Items(), code.out.Items(), false)
+    bytes := BuildTestModule(a, &p1, &r1, locs.out.Items(), code.out.Items(), false)
     var m := wasm.ValidateModule(alloc, bytes).Must()
     defer m.Free(alloc)
 

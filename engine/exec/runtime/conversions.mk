@@ -42,7 +42,7 @@ export ToPrimitive(env: mut Env, input: word.Value, hint: Hint): word.Value {
         // 2. Return input.
         return input
     }
-    t := ReserveTopWith(env, [input][..]) else {
+    t := ReserveTopWith(env, &[input]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -77,7 +77,7 @@ ToPrimitiveRooted(env: mut Env, t: &Temps, hint: Hint): word.Value {
             }
             // 1.b.v. Let result be ? Call(exoticToPrim, input, « hint »): `input` read again after the getter.
             args := [AtomWord(h)]
-            result := Call(env, etp_r.Get(), t.Load(&*env.vs, 0), args[..])
+            result := Call(env, etp_r.Get(), t.Load(&*env.vs, 0), &args)
             // 1.b.vi. If result is not an Object, return result. 1.b.vii. Throw a TypeError exception.
             if word.IsSentinel(result) || !word.IsObject(result) {
                 return result
@@ -99,7 +99,7 @@ ToPrimitiveRooted(env: mut Env, t: &Temps, hint: Hint): word.Value {
 /// string; the first callable one's non-Object result, or a TypeError. `o` waits in a temporary across each Get and
 /// Call.
 export OrdinaryToPrimitive(env: mut Env, o: word.Value, number_first: bool): word.Value {
-    t := ReserveTopWith(env, [o][..]) else {
+    t := ReserveTopWith(env, &[o]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -278,7 +278,11 @@ export ToString(env: mut Env, argument: word.Value): word.Value {
     if argument == word.False {
         return AtomWord(env.names.false_)
     }
-    // 7. If argument is a Number, return Number::toString(argument, 10).
+    // 7. If argument is a Number, return Number::toString(argument, 10): an int32 word's digits come from the
+    // compile-time tables, the rest from Number::toString.
+    if word.IsInt32(argument) {
+        return Int32ToString(env, word.UnboxInt32(argument))
+    }
     if word.IsNumber(argument) {
         return NumberToStringIn(env, value.NumberValue(argument)) else err {
             Fault(env, err)
@@ -489,12 +493,75 @@ BigIntToString(env: mut Env, bi: word.Value): word.Value {
     return word.EncodeString(s) else { Fault(env, vm.RangeError) }
 }
 
+/// `num.SmallIntCount` as a double: the bound of the small integers whose Strings the agent caches.
+const SmallIntLimit: f64 = f64(num.SmallIntCount)
+/// The most digits a small integer has (`num.SmallIntDigits` packs them into one u32).
+const SmallIntMaxDigits: int = 4
+const SmallIntBitsPerByte: u32 = 8
+
+// The String of the small integer `v` (below `num.SmallIntCount`) from the agent's small-integer string cache
+//: the cached atom, else the atom of its compile-time digits (`num.SmallIntDigits`), interned (T14) and
+// cached on this first use; none when interning fails (out of memory), for the caller's allocating path. An atom never
+// moves and is never freed at L1 (T14), so the cache holds its word untraced, as the number-key cache does (PR1,
+//); the public collector that frees atoms (L3) must clear both.
+// OCT: an index-like atom carries its index (`FlagArrayIndex`, HS1), so `o[String(5)]` still names element 5.
+SmallIntStringIn(env: mut Env, v: u32): ?word.Value {
+    cached := env.s.state.SmallIntString(v)
+    if cached != 0 {
+        return some(cached)
+    }
+    if v >= num.SmallIntCount {
+        return none
+    }
+    packed := num.SmallIntDigits[Cast[int](v)]
+    n := num.SmallIntLen(v)
+    var digits: [SmallIntMaxDigits]u8 = [0; SmallIntMaxDigits]
+    for i in 0..n {
+        digits[i] = Trunc[u8](packed >> (Cast[u32](i) * SmallIntBitsPerByte))
+    }
+    atom := env.s.InternBytes(env.atoms, digits[0..n]) else {
+        return none
+    }
+    w := word.EncodeString(atom) else {
+        return none
+    }
+    _ = env.s.state.SetSmallIntString(v, w)
+    return some(w)
+}
+
+/// ECMA-262 6.1.6.1.20 Number::toString (sec-numeric-types-number-tostring) with radix 10 of an int32 `n` (
+/// I4): a small non-negative `n` is the agent's cached atom, any other its digits from `num.Int32Decimal` (two per
+/// table read) in one flat string, with no byte buffer. A String word, or a sentinel (out of memory).
+export Int32ToString(env: mut Env, n: i32): word.Value {
+    if n >= 0 && Cast[u32](n) < num.SmallIntCount {
+        if w := SmallIntStringIn(env, Cast[u32](n)) {
+            return w
+        }
+    }
+    d := num.Int32Decimal(n)
+    s := env.s.NewFlatAsciiWords(d.lo, d.hi, d.len) else {
+        return Fault(env, OutOfMemory)
+    }
+    return word.EncodeString(s) else { Fault(env, vm.RangeError) }
+}
+
 // ECMA-262 6.1.6.1.20 Number::toString (sec-numeric-types-number-tostring), radix 10: the shortest digits in a stack
-// buffer (oct_base.num), then one flat string.
+// buffer (oct_base.num), then one flat string; an integral value in 0..1023 (-0 included, step 2) is the agent's
+// cached atom.
 NumberToStringIn(env: mut Env, x: f64): vm.Error!word.Value {
+    if x >= 0.0 && x < SmallIntLimit {
+        u := Cast[u32](x)
+        if f64(u) == x {
+            if w := SmallIntStringIn(env, u) {
+                return w
+            }
+        }
+    }
     var buf: [num.NumberStringCap]u8 = [0; num.NumberStringCap]
     n := num.NumberToStringInto(mut buf, x)
-    s := env.s.NewFlat(buf[0..n]) else {
+    // Number::toString writes only ASCII (digits, '-', '.', 'e', '+', "NaN", "Infinity"), so the string
+    // skips `NewFlat`'s validation and summary scans and takes the open-nursery-block store for short digits.
+    s := env.s.NewFlatTrustedAscii(buf[0..n]) else {
         fail OutOfMemory
     }
     return word.EncodeString(s) else {
@@ -515,7 +582,7 @@ export ToObject(env: mut Env, argument: word.Value): word.Value {
         return ThrowIn(env, ErrorKind.TypeError, "Cannot convert undefined or null to object")
     }
     if word.IsBigInt(argument) {
-        t := ReserveTopWith(env, [argument][..]) else {
+        t := ReserveTopWith(env, &[argument]) else {
             return word.Exc
         }
         defer Release(env, t)
@@ -533,7 +600,7 @@ WrapBigIntIn(env: mut Env, t: &Temps): vm.Error!word.Value {
     sid := try env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(cell.InstanceBigIntWrapper, realm.EncodeIntrinsicProto(realm.IntrinsicId.BigIntProto), 0, 1, env.realm.Subspace(), 0))
     rec := env.ss.GetShape(sid)
     var h := HeapOf(mut *env.s)
-    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..])
+    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots)
     if !h.InitValue(o.idx, o.size, OffWrappedValue, t.Load(&*env.vs, 0)) {
         fail vm.RangeError
     }
@@ -574,7 +641,7 @@ WrapIn(env: mut Env, p: word.Value): vm.Error!word.Value {
     if t == cell.InstanceStringWrapper {
         obj = try exotic.StringCreate(mut h, sid, &rec, p_r.Get())
     } else {
-        o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..])
+        o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots)
         if !h.InitValue(o.idx, o.size, OffWrappedValue, p_r.Get()) {
             fail vm.RangeError
         }

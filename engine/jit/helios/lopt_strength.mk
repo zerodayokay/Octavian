@@ -201,8 +201,8 @@ LoptStrength.PhiFor(mut self, g: mut helios_ir.Graph, iv: IvBasic, lin: IvLinear
     t := g.Terminator(pre)
     ks := try LoptConstBefore(g, t, rep, lin.scale)
     ko := try LoptConstBefore(g, t, rep, lin.offset)
-    m := try g.InsertBefore(t, mul, rep, [iv.start, ks][..])
-    init := try g.InsertBefore(t, add, rep, [m, ko][..])
+    m := try g.InsertBefore(t, mul, rep, &[iv.start, ks])
+    init := try g.InsertBefore(t, add, rep, &[m, ko])
     // The step scale * step, wrapped to the width like every op of the chain.
     step := lin.scale *% iv.step
     p := try g.AddPhi(h, rep)
@@ -210,7 +210,7 @@ LoptStrength.PhiFor(mut self, g: mut helios_ir.Graph, iv: IvBasic, lin: IvLinear
     for e in self.latches.Items() {
         lt := g.Terminator(e.block)
         kd := try LoptConstBefore(g, lt, rep, step)
-        inc := try g.InsertBefore(lt, add, rep, [p, kd][..])
+        inc := try g.InsertBefore(lt, add, rep, &[p, kd])
         try g.SetInput(p, e.slot, inc)
     }
     self.made.Push(LoptReduced(basic: lin.basic, scale: lin.scale, offset: lin.offset, phi: p)) else { fail LoopOom() }

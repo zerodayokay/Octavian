@@ -73,13 +73,13 @@ ReviewFunction(env: mut Env, native: u32, captures: []word.Value): vm.Error!u32 
 
 ReviewReaction(env: mut Env, handler: u32, cap: word.Value): vm.Error!u32 {
     f := word.EncodeObjectUnchecked(handler)
-    return try ReviewFunction(env, TestPromiseInternal, [word.BoxInt32(KindReaction), word.Undefined, cap, word.Undefined, word.Undefined, f, f][..])
+    return try ReviewFunction(env, TestPromiseInternal, &[word.BoxInt32(KindReaction), word.Undefined, cap, word.Undefined, word.Undefined, f, f])
 }
 
 CheckedPromiseJobs(env: mut Env, ck: mut string.Checks): vm.Error!void {
     env.call = Call
-    handler := try ReviewFunction(env, TestPromiseLog, [word.BoxInt32(0)][..])
-    other_handler := try ReviewFunction(env, TestPromiseLog, [word.BoxInt32(1)][..])
+    handler := try ReviewFunction(env, TestPromiseLog, &[word.BoxInt32(0)])
+    other_handler := try ReviewFunction(env, TestPromiseLog, &[word.BoxInt32(1)])
     first := try NewPromiseWithPrototype(env, realm.ProtoNull, 0)
     second := try NewPromiseWithPrototype(env, realm.ProtoNull, 0)
     derived := try NewPromiseWithPrototype(env, realm.ProtoNull, 0)
@@ -125,7 +125,7 @@ ResolutionCell(env: mut Env, p: u32): vm.Error!u32 {
 }
 
 ReviewResolver(env: mut Env, kind: i32, cell: u32): vm.Error!u32 {
-    return try ReviewFunction(env, TestPromiseInternal, [word.BoxInt32(kind), closure.CellCapture(cell)][..])
+    return try ReviewFunction(env, TestPromiseInternal, &[word.BoxInt32(kind), closure.CellCapture(cell)])
 }
 
 CheckedResolveEdges(env: mut Env, ck: mut string.Checks): string.HeapError!void {
@@ -134,8 +134,8 @@ CheckedResolveEdges(env: mut Env, ck: mut string.Checks): string.HeapError!void 
     guard := try ResolutionCell(env, first)
     resolve := try ReviewResolver(env, KindResolve, guard)
     reject := try ReviewResolver(env, KindReject, guard)
-    ck.That(Call(env, word.EncodeObjectUnchecked(resolve), word.Undefined, [word.BoxInt32(7)][..]) == word.Undefined)
-    ck.That(Call(env, word.EncodeObjectUnchecked(reject), word.Undefined, [word.BoxInt32(8)][..]) == word.Undefined)
+    ck.That(Call(env, word.EncodeObjectUnchecked(resolve), word.Undefined, &[word.BoxInt32(7)]) == word.Undefined)
+    ck.That(Call(env, word.EncodeObjectUnchecked(reject), word.Undefined, &[word.BoxInt32(8)]) == word.Undefined)
     ck.That(PromiseStateOf(env, first) == PromiseFulfilled && PromiseResultOf(env, first) == word.BoxInt32(7))
 
     cycle := try NewPromiseWithPrototype(env, realm.ProtoNull, 0)

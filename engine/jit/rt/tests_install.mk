@@ -81,7 +81,7 @@ InstTestBatchSealedBeforeCommit(inst: &CodeInstaller, cc: &ClusterCode): bool {
 // Sets shims 0 to 2 of a test's installer.
 InstTestShims(inst: mut CodeInstaller): bool {
     shims := [InstTestShim0, InstTestShim1, InstTestShim2]
-    inst.SetShims(shims[..]) else {
+    inst.SetShims(&shims) else {
         return false
     }
     return true
@@ -102,7 +102,7 @@ InstTestSetStubs(cc: mut ClusterCode): bool {
         masm_x64.Reloc(kind: masm_x64.RelocKind.Imm32CodeObject, at: 100, arg: InstTestStubDesc & layout.DescriptorIndexMask, aux: 0),
     ]
     stubs: [2]u32 = [0, 64]
-    cc.SetSharedStubs(SharedStubsImage(code: code[..], relocs: relocs[..], stubs: stubs[..])) else {
+    cc.SetSharedStubs(SharedStubsImage(code: &code, relocs: &relocs, stubs: &stubs)) else {
         return false
     }
     return true
@@ -280,7 +280,7 @@ test "install: batches cross chunks, both views are sealed before commit and eve
     for i in 0..prefix.Len() {
         prefix[i] = InstTestByteAt(seen[0].start + Trunc[u64](i))
     }
-    decoded := masm_x64.Disassemble(sys, prefix[..], false).Must()
+    decoded := masm_x64.Disassemble(sys, &prefix, false).Must()
     if decoded.found {
         ops := masm_x64.Instructions(&arena, decoded.text).Must()
         Assert(ops.Len() == 2 && ops[0].StartsWith("jmp") && ops[1].StartsWith("call"))
@@ -376,10 +376,10 @@ test "install: a batch writes adjacent granules together after first fit revisit
     code: [65536]u8 = [0x90; 65536]
     relocs: [0]masm_x64.Reloc = []
     tables: [0]u64 = []
-    short := InstTestObject(code[..], 0, 64, relocs[..], 0, 0, tables[..])
-    long := InstTestObject(code[..], 0, vm.CodeChunkBytes, relocs[..], 0, 0, tables[..])
+    short := InstTestObject(&code, 0, 64, &relocs, 0, 0, &tables)
+    long := InstTestObject(&code, 0, vm.CodeChunkBytes, &relocs, 0, 0, &tables)
     objs := [short, long, short]
-    cc.Place(&inst, &ct, objs[..]).Must()
+    cc.Place(&inst, &ct, &objs).Must()
     p := cc.Placed()
     Assert(p[0].failed.IsNone() && p[1].failed.IsNone() && p[2].failed.IsNone())
     Assert(p[0].start + u64(p[0].length) == p[2].start && cc.st.batch.items[1].slot != cc.st.batch.items[0].slot)
@@ -403,16 +403,16 @@ test "install: a refused SharedStubs copy can be retried in its original chunk" 
     code: [16]u8 = [0x90; 16]
     stub_relocs := [masm_x64.Reloc(kind: masm_x64.RelocKind.Abs64Cluster, at: 8, arg: 0, aux: 0)]
     stubs: [1]u32 = [0]
-    cc.SetSharedStubs(SharedStubsImage(code: code[..], relocs: stub_relocs[..], stubs: stubs[..])).Must()
+    cc.SetSharedStubs(SharedStubsImage(code: &code, relocs: &stub_relocs, stubs: &stubs)).Must()
     relocs: [0]masm_x64.Reloc = []
     tables: [1]u64 = [63]
-    objs := [InstTestObject(code[..], 0, code.Len(), relocs[..], 0, 0, tables[0..0])]
-    cc.Install(&inst, mut ct, objs[..]).Must()
+    objs := [InstTestObject(&code, 0, code.Len(), &relocs, 0, 0, tables[0..0])]
+    cc.Install(&inst, mut ct, &objs).Must()
     Assert(cc.Placed()[0].failed.Must() == layout.CompileErrorKind.Internal && cc.Records().Len() == 0)
     chunk := cc.st.chunks.slots[0].chunk.Must()
     Assert(cc.SharedStubAddr(chunk.RegionChunk().Base(), 0).IsNone())
-    cc.SetClusterTables(tables[..]).Must()
-    cc.Install(&inst, mut ct, objs[..]).Must()
+    cc.SetClusterTables(&tables).Must()
+    cc.Install(&inst, mut ct, &objs).Must()
     Assert(cc.st.chunks.n == 1 && cc.Records().Len() == 2)
     placed := cc.Placed()[0]
     Assert(placed.failed.IsNone() && placed.start == chunk.Base() + 64)
@@ -437,10 +437,10 @@ test "install: fresh pages pack a batch, including gaps, and leave old protectio
     too_wide := [masm_x64.Reloc(kind: masm_x64.RelocKind.Imm32CodeObject, at: 0, arg: 0x1000_0000, aux: 0)]
     bad_code: [8]u8 = [0x91; 8]
     tables: [0]u64 = []
-    obj := InstTestObject(code[..], 0, code.Len(), relocs[..], 0, 0, tables[..])
-    bad := InstTestObject(bad_code[..], 0, bad_code.Len(), too_wide[..], 0, 1, tables[..])
+    obj := InstTestObject(&code, 0, code.Len(), &relocs, 0, 0, &tables)
+    bad := InstTestObject(&bad_code, 0, bad_code.Len(), &too_wide, 0, 1, &tables)
     batch := [obj, bad, obj]
-    cc.Place(&inst, &ct, batch[..]).Must()
+    cc.Place(&inst, &ct, &batch).Must()
     Assert(InstTestBatchSealedBeforeCommit(&inst, &cc))
     first := cc.Placed()[0].start
     last := cc.Placed()[2].start
@@ -453,14 +453,14 @@ test "install: fresh pages pack a batch, including gaps, and leave old protectio
 
     // This pending object covers two pages. A raw sibling write into the previous batch's page must refuse.
     large: [4097]u8 = [0x91; 4097]
-    next := [InstTestObject(large[..], 0, large.Len(), relocs[..], 0, 0, tables[..])]
-    cc.Place(&inst, &ct, next[..]).Must()
+    next := [InstTestObject(&large, 0, large.Len(), &relocs, 0, 0, &tables)]
+    cc.Place(&inst, &ct, &next).Must()
     Assert(InstTestBatchSealedBeforeCommit(&inst, &cc))
     Assert(cc.Placed()[0].start == first + vm.PageBytes)
     chunk := cc.Records()[0].chunk
     var g := inst.Space().Lock()
     var refused := false
-    g.Write(chunk, 32, code[..]) else err {
+    g.Write(chunk, 32, &code) else err {
         refused = match err {
             vm.RangeError { true }
             _ { false }
@@ -472,7 +472,7 @@ test "install: fresh pages pack a batch, including gaps, and leave old protectio
     cross := cc.Placed()[0]
     Assert(InstTestMapsWhole(InstTestInstalled(start: cross.start, length: large.Len(), code_index: cross.code_index, cluster: InstTestCluster)))
     again := [obj]
-    cc.Install(&inst, mut ct, again[..]).Must()
+    cc.Install(&inst, mut ct, &again).Must()
     Assert(cc.Placed()[0].start == first + 3 * vm.PageBytes)
     Assert(vm.CodeMapLookup(first).Must().code_index == first_idx && vm.CodeMapLookup(last).Must().code_index == last_idx)
     Assert(vm.CodeMapLookup(first + 64).IsNone() && InstTestByteAt(first) == code[0] && InstTestByteAt(last) == code[0])
@@ -496,19 +496,19 @@ test "install: fresh pages stay retired when a map refusal rolls back a pending 
     code: [1]u8 = [0x90]
     relocs: [0]masm_x64.Reloc = []
     tables: [0]u64 = []
-    objs := [InstTestObject(code[..], 0, code.Len(), relocs[..], 0, 0, tables[..])]
-    cc.Place(&inst, &ct, objs[..]).Must()
+    objs := [InstTestObject(&code, 0, code.Len(), &relocs, 0, 0, &tables)]
+    cc.Place(&inst, &ct, &objs).Must()
     old := cc.Placed()[0].start
     chunk := cc.st.chunks.slots[0].chunk.Must()
     base := chunk.Base()
     Assert(old == base + Trunc[u64](InstTestStubsLen) && InstTestBatchSealedBeforeCommit(&inst, &cc))
     conflicting := [vm.CodeRange(start: old, end: old + 1, code_index: 7, cluster_id: InstTestCluster)]
-    inst.PublishRanges(conflicting[..]).Must()
+    inst.PublishRanges(&conflicting).Must()
     Assert(InstTestKind(cc.Commit(&inst, mut ct)) == layout.CompileErrorKind.Internal)
     Assert(cc.Records().Len() == 0 && cc.st.chunks.slots[0].free == InstGranules)
     Assert(cc.SharedStubAddr(chunk.RegionChunk().Base(), 0).IsNone() && vm.CodeMapLookup(base).IsNone())
 
-    cc.Place(&inst, &ct, objs[..]).Must()
+    cc.Place(&inst, &ct, &objs).Must()
     Assert(cc.Placed()[0].start == old + vm.PageBytes && InstTestBatchSealedBeforeCommit(&inst, &cc))
     cc.Commit(&inst, mut ct).Must()
     Assert(cc.Records().Len() == 2 && cc.st.chunks.n == 1)
@@ -530,7 +530,7 @@ test "install: fresh pages order a retried stub copy before dependents in earlie
         stub_bytes: [4]u8 = [0; 4]
         stub_relocs := [masm_x64.Reloc(kind: masm_x64.RelocKind.Imm32CodeObject, at: 0, arg: stub_index, aux: 0)]
         stubs: [1]u32 = [0]
-        cc.SetSharedStubs(SharedStubsImage(code: stub_bytes[..], relocs: stub_relocs[..], stubs: stubs[..])).Must()
+        cc.SetSharedStubs(SharedStubsImage(code: &stub_bytes, relocs: &stub_relocs, stubs: &stubs)).Must()
         code: [4]u8 = [0; 4]
 
         // Recreate the free granules and retired page left by a rolled-back first install.
@@ -538,7 +538,7 @@ test "install: fresh pages order a retried stub copy before dependents in earlie
         var g := inst.Space().Lock()
         _ = cc.TakeChunk(&inst, mut g).Must()
         early := cc.st.chunks.slots[0].chunk.Must()
-        g.Write(early, 0, code[..]).Must()
+        g.Write(early, 0, &code).Must()
         g.Unlock()
 
         var large := List[u8].New(&arena)
@@ -546,10 +546,10 @@ test "install: fresh pages order a retried stub copy before dependents in earlie
         relocs := [masm_x64.Reloc(kind: masm_x64.RelocKind.SharedStub, at: 0, arg: 0, aux: 0)]
         tables: [0]u64 = []
         objs := [
-            InstTestObject(large.Items(), 0, large.Len(), relocs[..], 0, 1, tables[..]),
-            InstTestObject(code[..], 0, code.Len(), relocs[..], 0, 1, tables[..]),
+            InstTestObject(large.Items(), 0, large.Len(), &relocs, 0, 1, &tables),
+            InstTestObject(&code, 0, code.Len(), &relocs, 0, 1, &tables),
         ]
-        cc.Place(&inst, &ct, objs[..]).Must()
+        cc.Place(&inst, &ct, &objs).Must()
         Assert(InstTestBatchSealedBeforeCommit(&inst, &cc))
         Assert(cc.st.chunks.n == 2)
         late := cc.st.chunks.slots[1].chunk.Must()
@@ -587,10 +587,10 @@ test "install: fresh pages roll back a pending commit after an unverified window
     code: [1]u8 = [0x90]
     relocs: [0]masm_x64.Reloc = []
     tables: [0]u64 = []
-    objs := [InstTestObject(code[..], 0, code.Len(), relocs[..], 0, 0, tables[..])]
-    cc.Install(&inst, mut ct, objs[..]).Must()
+    objs := [InstTestObject(&code, 0, code.Len(), &relocs, 0, 0, &tables)]
+    cc.Install(&inst, mut ct, &objs).Must()
     old := cc.Placed()[0]
-    cc.Place(&inst, &ct, objs[..]).Must()
+    cc.Place(&inst, &ct, &objs).Must()
     next := cc.Placed()[0].start
     Assert(next == old.start + vm.PageBytes && InstTestBatchSealedBeforeCommit(&inst, &cc))
 
@@ -600,7 +600,7 @@ test "install: fresh pages roll back a pending commit after an unverified window
     Assert(InstTestKind(cc.Commit(&inst, mut ct)) == layout.CompileErrorKind.Internal)
     Assert(ct.AllocatedCount() == 1 && cc.Records().Len() == 1 && cc.Placed()[0].failed.IsSome())
     Assert(vm.CodeMapLookup(old.start).Must().code_index == old.code_index && vm.CodeMapLookup(next).IsNone())
-    Assert(InstTestKind(cc.Place(&inst, &ct, objs[..])) == layout.CompileErrorKind.Internal)
+    Assert(InstTestKind(cc.Place(&inst, &ct, &objs)) == layout.CompileErrorKind.Internal)
     if vm.QuerySupported() {
         var check := inst.Space().Lock()
         Assert(check.CodeViewsSealed(cc.Records()[0].chunk, 0, code.Len()).Must())
@@ -628,10 +628,10 @@ test "install: fresh pages region initialization hold blocks a pending commit an
     code: [1]u8 = [0x90]
     relocs: [0]masm_x64.Reloc = []
     tables: [0]u64 = []
-    objs := [InstTestObject(code[..], 0, code.Len(), relocs[..], 0, 0, tables[..])]
-    cc.Install(&inst, mut ct, objs[..]).Must()
+    objs := [InstTestObject(&code, 0, code.Len(), &relocs, 0, 0, &tables)]
+    cc.Install(&inst, mut ct, &objs).Must()
     old := cc.Placed()[0]
-    cc.Place(&inst, &ct, objs[..]).Must()
+    cc.Place(&inst, &ct, &objs).Must()
     next := cc.Placed()[0].start
     Assert(next == old.start + vm.PageBytes && InstTestBatchSealedBeforeCommit(&inst, &cc))
     var g := inst.Space().Lock()
@@ -639,7 +639,7 @@ test "install: fresh pages region initialization hold blocks a pending commit an
         _ = g.NewChunk().Must()
     }
     g.Unlock()
-    Assert(InstTestKind(other.Place(&inst, &ct, objs[..])) == layout.CompileErrorKind.Internal)
+    Assert(InstTestKind(other.Place(&inst, &ct, &objs)) == layout.CompileErrorKind.Internal)
     Assert(vm.CodeRegionCount() == 2)
     Assert(InstTestKind(cc.Commit(&inst, mut ct)) == layout.CompileErrorKind.Internal)
     Assert(ct.AllocatedCount() == 1 && cc.Records().Len() == 1 && cc.Placed()[0].failed.IsSome())
@@ -647,9 +647,9 @@ test "install: fresh pages region initialization hold blocks a pending commit an
     var held := inst.Space().Lock()
     var refused := 0
     _ = held.NewChunk() else { refused += 1 }
-    held.Write(cc.Records()[0].chunk, Cast[int](2 * vm.PageBytes), code[..]) else { refused += 1 }
+    held.Write(cc.Records()[0].chunk, Cast[int](2 * vm.PageBytes), &code) else { refused += 1 }
     pending := [vm.CodeRange(start: next, end: next + 1, code_index: 9, cluster_id: InstTestCluster)]
-    _ = held.Publish(&vm.CodeMapSnapshot.Of(pending[..]).Must()) else { refused += 1 }
+    _ = held.Publish(&vm.CodeMapSnapshot.Of(&pending).Must()) else { refused += 1 }
     held.Unlock()
     Assert(refused == 3 && vm.CodeMapLookup(old.start).Must().code_index == old.code_index && vm.CodeMapLookup(next).IsNone())
 }

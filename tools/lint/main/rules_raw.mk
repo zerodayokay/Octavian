@@ -53,7 +53,7 @@ TakesMutHeap(code: str): bool {
         if i + id.Len() < bs.Len() && bs[i + id.Len()] == ByteDot {
             id = IdentStartingAt(code, i + id.Len() + 1)
         }
-        if ListHas(HeapCapTypes[..], id) {
+        if ListHas(&HeapCapTypes, id) {
             return true
         }
     }
@@ -101,7 +101,7 @@ IsTestPath(path: str): bool {
 }
 
 // StrField returns entry field `key` as a string, "" when it is missing or not a string.
-StrField(entry: &json.Value, key: str): str from entry {
+StrField(entry: &json.DomValue, key: str): str from entry {
     v := entry.Get(key) else {
         return ""
     }
@@ -114,7 +114,7 @@ StrField(entry: &json.Value, key: str): str from entry {
 // which the caller reports, when the text is not a complete listing of version 1 or it or an entry lacks a field
 // this reads, so a listing whose form changed is never read as one with no callees.
 AddHeapSigsJson(a: &Arena into sigs, text: str into a, sigs: mut HeapSigs): OutOfMemory!bool {
-    doc := json.Parse(a, text) else {
+    doc := json.ParseDom(a, text) else {
         return false
     }
     fns := doc.Get("functions") else {
@@ -145,7 +145,7 @@ AddHeapSigsJson(a: &Arena into sigs, text: str into a, sigs: mut HeapSigs): OutO
                 dot := FindByteFrom(name, ByteDot, 0)
                 owner := if dot >= 0 { name[0..dot] } else { "" }
                 params := SigParts(sig).params
-                if (ListHas(HeapCapTypes[..], owner) && FindCodeSub(params, "mut self", 0) >= 0) || TakesMutHeap(params) {
+                if (ListHas(&HeapCapTypes, owner) && FindCodeSub(params, "mut self", 0) >= 0) || TakesMutHeap(params) {
                     has_self := FindCodeWord(params, "self", 0) >= 0
                     c := Callee(member: member, module: try DupStr(a, module), owner: try DupStr(a, owner), has_self: has_self, collects: true, returns_value: false, next: -1)
                     try AddCallee(sigs, try DupStr(a, name[dot + 1..name.Len()]), c)
@@ -160,8 +160,8 @@ AddHeapSigsJson(a: &Arena into sigs, text: str into a, sigs: mut HeapSigs): OutO
 }
 
 // IsCompleteListing returns true if a parsed `mk query sig --member --json` document is version 1 (whose fields this
-// rule reads; a schema change bumps the version) and lists every function.
-IsCompleteListing(doc: &json.Value): bool {
+// rule reads; a field removed or changed in meaning raises it, doc/tools.md 5.3@634b9d2d) and lists every function.
+IsCompleteListing(doc: &json.DomValue): bool {
     version := doc.Get("version") else {
         return false
     }

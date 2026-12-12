@@ -61,7 +61,7 @@ WasmHooksBody(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
     }
     inst_rec := env.ss.GetShape(inst_sid)
     var h := HeapOf(mut *env.s)
-    inst_o := closure.NewObjectCell(mut h, inst_sid, &inst_rec, elements.KindPackedAny, closure.NoSlots[..]) else {
+    inst_o := closure.NewObjectCell(mut h, inst_sid, &inst_rec, elements.KindPackedAny, &closure.NoSlots) else {
         ck.That(false)
         return
     }
@@ -77,7 +77,7 @@ WasmHooksBody(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
     }
     fn_rec0 := env.ss.GetShape(fn_sid0)
     h = HeapOf(mut *env.s)
-    f_home_idx := closure.NewFunction(mut h, fn_sid0, &fn_rec0, TestRayIndex, inst_w, closure.NoSlots[..]) else {
+    f_home_idx := closure.NewFunction(mut h, fn_sid0, &fn_rec0, TestRayIndex, inst_w, &closure.NoSlots) else {
         ck.That(false)
         return
     }
@@ -90,7 +90,7 @@ WasmHooksBody(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
     fn_rec1 := env.ss.GetShape(fn_sid1)
     h = HeapOf(mut *env.s)
     caps: [1]word.Value = [word.BoxInt32(77)]
-    f_cap_idx := closure.NewFunction(mut h, fn_sid1, &fn_rec1, TestRayIndex, word.Undefined, caps[..]) else {
+    f_cap_idx := closure.NewFunction(mut h, fn_sid1, &fn_rec1, TestRayIndex, word.Undefined, &caps) else {
         ck.That(false)
         return
     }
@@ -99,7 +99,7 @@ WasmHooksBody(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
     // Without WasmHooks installed, calling CodeKindFnWasm returns InternalIn without touching VM stack.
     top := TopOf(env)
     args: [2]word.Value = [word.BoxInt32(3), word.BoxInt32(5)]
-    ck.That(Call(env, f_home, word.Undefined, args[..]) == word.Exc && IsInternal(env.s.agent_cx.pending))
+    ck.That(Call(env, f_home, word.Undefined, &args) == word.Exc && IsInternal(env.s.agent_cx.pending))
     ck.That(SameTop(env, top))
 
     // 3. Install WasmHooks and verify CompileModule, MemRead, MemWrite, and CodeKindFnWasm dispatch.
@@ -116,23 +116,23 @@ WasmHooksBody(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
     }
 
     magic: [8]u8 = [0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]
-    cr := installed.CompileModule(env, magic[..])
+    cr := installed.CompileModule(env, &magic)
     ck.That(cr.ok && cr.handle == 18)
 
     var rb: [3]u8 = [0; 3]
-    ck.That(installed.MemRead(3, 10, mut rb[..]) && rb[0] == 15 && rb[1] == 16 && rb[2] == 17)
+    ck.That(installed.MemRead(3, 10, mut rb) && rb[0] == 15 && rb[1] == 16 && rb[2] == 17)
     wb: [2]u8 = [0xAA, 0xBB]
-    ck.That(installed.MemWrite(3, 8, wb[..]))
-    ck.That(!installed.MemWrite(3, 9, wb[..]))
+    ck.That(installed.MemWrite(3, 8, &wb))
+    ck.That(!installed.MemWrite(3, 9, &wb))
 
     // Dispatch via home_object instance_id = 42: 0x100 (256) + TestRayIndex + 42 + 3 + 5.
     want_home := Trunc[i32](WasmHookTestCtx) +% Trunc[i32](TestRayIndex) +% 42 +% 8
-    ck.That(Call(env, f_home, word.Undefined, args[..]) == word.BoxInt32(want_home))
+    ck.That(Call(env, f_home, word.Undefined, &args) == word.BoxInt32(want_home))
     ck.That(SameTop(env, top))
 
     // Dispatch via capture 0 instance_id = 77: 256 + TestRayIndex + 77 + 3 + 5.
     want_cap := Trunc[i32](WasmHookTestCtx) +% Trunc[i32](TestRayIndex) +% 77 +% 8
-    ck.That(Call(env, f_cap, word.Undefined, args[..]) == word.BoxInt32(want_cap))
+    ck.That(Call(env, f_cap, word.Undefined, &args) == word.BoxInt32(want_cap))
     ck.That(SameTop(env, top))
 
     // Bound Wasm function flattens bound args + call args into rooted VM stack frame cleanly.
@@ -143,22 +143,22 @@ WasmHooksBody(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
     b_rec := env.ss.GetShape(b_sid)
     h = HeapOf(mut *env.s)
     b_args: [1]word.Value = [word.BoxInt32(10)]
-    b_idx := exotic.BoundFunctionCreate(mut h, b_sid, &b_rec, f_home, word.Undefined, b_args[..]) else {
+    b_idx := exotic.BoundFunctionCreate(mut h, b_sid, &b_rec, f_home, word.Undefined, &b_args) else {
         ck.That(false)
         return
     }
     b_fn := word.EncodeObjectUnchecked(b_idx)
-    ck.That(Call(env, b_fn, word.Undefined, args[..]) == word.BoxInt32(want_home +% 10))
+    ck.That(Call(env, b_fn, word.Undefined, &args) == word.BoxInt32(want_home +% 10))
     ck.That(SameTop(env, top))
 
     // Construct on a Wasm function throws TypeError.
-    ck.That(Construct(env, f_home, args[..], f_home) == word.Exc)
+    ck.That(Construct(env, f_home, &args, f_home) == word.Exc)
     pending := env.s.agent_cx.pending
     ck.That(word.IsObject(pending) && GetPrototypeOf(env, word.RefIndex(pending)) == env.realm.GetIntrinsic(realm.IntrinsicId.TypeErrorProto))
 
     // Clearing WasmHooks restores InternalIn fallback.
     env.SetWasmHooks(none)
-    ck.That(Call(env, f_home, word.Undefined, args[..]) == word.Exc && IsInternal(env.s.agent_cx.pending))
+    ck.That(Call(env, f_home, word.Undefined, &args) == word.Exc && IsInternal(env.s.agent_cx.pending))
 }
 
 test "W1D CS41 WasmHooks seam dispatches CodeKindFnWasm with instance_id, bound args, and MemRead/MemWrite" (sys: &System) {
@@ -255,7 +255,7 @@ WasmGcRootingBody(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
     }
     fn_rec := env.ss.GetShape(fn_sid)
     var h := HeapOf(mut *env.s)
-    f_idx := closure.NewFunction(mut h, fn_sid, &fn_rec, TestRayIndex, word.Undefined, closure.NoSlots[..]) else {
+    f_idx := closure.NewFunction(mut h, fn_sid, &fn_rec, TestRayIndex, word.Undefined, &closure.NoSlots) else {
         ck.That(false)
         return
     }
@@ -274,7 +274,7 @@ WasmGcRootingBody(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
 
     // 1. Direct CallWasm with nursery String + Object: both survive forced moving nursery GC via `fp`!
     d_args: [2]word.Value = [t.Load(&*env.vs, 1), t.Load(&*env.vs, 2)]
-    ck.That(Call(env, t.Load(&*env.vs, 0), word.Undefined, d_args[..]) == word.BoxInt32(2))
+    ck.That(Call(env, t.Load(&*env.vs, 0), word.Undefined, &d_args) == word.BoxInt32(2))
 
     // 2. Bound CallWasm with nursery bound String ("bound") + fresh nursery String ("alpha") + Object: all 3 survive GC!
     sb := env.s.NewFlat("bound".AsBytes()) else {
@@ -289,7 +289,7 @@ WasmGcRootingBody(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
     b_rec := env.ss.GetShape(b_sid)
     h = HeapOf(mut *env.s)
     b_args: [1]word.Value = [t.Load(&*env.vs, 3)]
-    b_idx := exotic.BoundFunctionCreate(mut h, b_sid, &b_rec, t.Load(&*env.vs, 0), word.Undefined, b_args[..]) else {
+    b_idx := exotic.BoundFunctionCreate(mut h, b_sid, &b_rec, t.Load(&*env.vs, 0), word.Undefined, &b_args) else {
         ck.That(false)
         return
     }
@@ -300,7 +300,7 @@ WasmGcRootingBody(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
     }
     t.Store(mut *env.vs, 1, word.EncodeStringUnchecked(s_fresh))
     c_args: [2]word.Value = [t.Load(&*env.vs, 1), t.Load(&*env.vs, 2)]
-    ck.That(Call(env, t.Load(&*env.vs, 4), word.Undefined, c_args[..]) == word.BoxInt32(3))
+    ck.That(Call(env, t.Load(&*env.vs, 4), word.Undefined, &c_args) == word.BoxInt32(3))
 }
 
 test "W1D B1 CallWasm arguments stay rooted across moving nursery GC" (sys: &System) {

@@ -29,7 +29,11 @@ export BlockTable.ReadCell(&self, c: &cage.Cage, idx: u32, cell_size: u64): ?Cel
         return none
     }
     start := bits.CageOffset(idx)
-    return some(CellReader(addr: Trunc[uint](c.DecodeOffset(idx, 0)), room: cage.UsableCageSize -% start, size: cell_size))
+    usable := c.ObjUsableSize()
+    if start >= usable || cell_size > (usable -% start) {
+        return none
+    }
+    return some(CellReader(addr: Trunc[uint](c.DecodeOffset(idx, 0)), room: usable -% start, size: cell_size))
 }
 
 /// The same cell read as `cell_size` bytes, once the caller has bounded the cell by its block or its large run: only

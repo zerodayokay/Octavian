@@ -71,7 +71,7 @@ test "L-450 first Glint TierCheck refills only the owned invocation slot" {
 test "L-450 first Glint scalar TierCheck uses the entry's live Env loan" (sys: &System) {
     var ck := string.Checks.New()
     data: [0]u8 = []
-    try string.RunOnHeap(sys.arena, data[..], hash.Secret(k0: 17, k1: 23), FirstGlintTestEnvOnHeap, mut ck)
+    try string.RunOnHeap(sys.arena, &data, hash.Secret(k0: 17, k1: 23), FirstGlintTestEnvOnHeap, mut ck)
     Assert(ck.AllHeld())
 }
 
@@ -95,7 +95,7 @@ FirstGlintTestEnvOnHeap(input: []u8, a: &Arena, s: mut string.StrHeap, h: &strin
     var code := try trusted.CodeTable.New(16, 16)
     defer code.Release()
     fns: [0]runtime.NativeFn = []
-    natives := try runtime.RegisterNatives(mut code, fns[..])
+    natives := try runtime.RegisterNatives(mut code, &fns)
     var out := List[u8].New(a)
     var jobs := runtime.JobQueue.New(a)
     var rem := halo.TrustedRemembered.New(a)

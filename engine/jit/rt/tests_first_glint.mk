@@ -57,7 +57,7 @@ FirstGlintTestRelocRefusals(a: &Arena, code: &glint.GlintCode, index: u32, code_
 
 FirstGlintTestCompileLimit(table: mut trusted.CodeTable, index: u32): OutOfMemory!bool {
     var mem_bytes: [8192]u8 = [0; 8192]
-    heap := mem.FixedHeap.New(mut mem_bytes[..])
+    heap := mem.FixedHeap.New(mut mem_bytes)
     var a := try Arena.NewIn(heap.Alloc())
     defer a.Free()
     _ = try a.Slice[u8](3072)

@@ -56,11 +56,11 @@ Mover(env: mut runtime.Env, from: word.Value, to: word.Value): word.Value {
 /// The old object keeps b = 2, so a stale local would read 2 and define on it.
 ReviverMoves(env: mut runtime.Env, ck: mut string.Checks) {
     // The object the parse makes is known only inside the walk, so the reviver moves its own `this` (CbMoveHolder).
-    o2 := CallJ(env, "parse", [T(env, "{}")][..])
+    o2 := CallJ(env, "parse", &[T(env, "{}")])
     _ = SetProp(env, o2, "b", word.BoxInt32(7))
     m := Callback(env, 5)
     _ = SetProp(env, m, "to", o2)
-    r := CallJ(env, "parse", [T(env, "{\"a\":1,\"b\":2}"), m][..])
+    r := CallJ(env, "parse", &[T(env, "{\"a\":1,\"b\":2}"), m])
     to := Prop(env, m, "to")
     // The walk read "b" from the moved object (7, not 2) and defined "a" and "b" there, and the root level's call of
     // the reviver, and so the result, name the moved object.
@@ -88,8 +88,8 @@ test "L-367: JSON.parse's reviver walk reads its holder from its temporaries aft
 GapMoves(env: mut runtime.Env, ck: mut string.Checks) {
     gap := T(env, "--")
     m := Mover(env, gap, T(env, "**"))
-    o := CallJ(env, "parse", [T(env, "{\"a\":1}")][..])
-    r := CallJ(env, "stringify", [o, m, gap][..])
+    o := CallJ(env, "parse", &[T(env, "{\"a\":1}")])
+    r := CallJ(env, "stringify", &[o, m, gap])
     ck.That(Moved(env, m))
     ck.That(IsText(env, r, "{\n**\"a\": 1\n}".AsBytes()))
 }
@@ -124,7 +124,7 @@ ChunkMoves(env: mut runtime.Env, ck: mut string.Checks) {
     m := Callback(env, 7)
     _ = SetProp(env, m, "from", gap)
     _ = SetProp(env, m, "to", T(env, "**"))
-    r := CallJ(env, "stringify", [arr, m, gap][..])
+    r := CallJ(env, "stringify", &[arr, m, gap])
     // "[\n" (2) + 20 * (2 gap + 302 quoted) + 19 * 2 (",\n") + "\n]" (2) = 6,122 bytes.
     var want: [6122]u8 = [0; 6122]
     var at := 0
@@ -166,17 +166,17 @@ test "L-389: JSON.stringify buffers off-heap and reloads moved holder roots acro
 /// decoded bytes is a SyntaxError, and the parse after it runs on a sound frame (Release checks LIFO, (d)).
 LongStrings(env: mut runtime.Env, ck: mut string.Checks) {
     text := Repeated(env, "{\"".AsBytes(), "ab\\t".AsBytes(), 2500, "\":1}".AsBytes())
-    o := CallJ(env, "parse", [text][..])
-    ck.That(word.IsObject(o) && runtime.SameValueZero(env, CallJ(env, "stringify", [o][..]), text) == word.True)
-    v := CallJ(env, "parse", [Repeated(env, "\"".AsBytes(), "ab\\t".AsBytes(), 2500, "\"".AsBytes())][..])
+    o := CallJ(env, "parse", &[text])
+    ck.That(word.IsObject(o) && runtime.SameValueZero(env, CallJ(env, "stringify", &[o]), text) == word.True)
+    v := CallJ(env, "parse", &[Repeated(env, "\"".AsBytes(), "ab\\t".AsBytes(), 2500, "\"".AsBytes())])
     want := Repeated(env, "".AsBytes(), "ab\t".AsBytes(), 2500, "".AsBytes())
     ck.That(word.IsString(v) && runtime.SameValueZero(env, v, want) == word.True)
-    bad := Repeated(env, "\"".AsBytes(), "ab\\t".AsBytes(), 2000, [u8(0x01), 0x22][..])
-    ck.That(Threw(env, CallJ(env, "parse", [bad][..]), realm.IntrinsicId.SyntaxErrorProto))
-    ck.That(CallJ(env, "parse", [T(env, "[1]")][..]) != word.Exc)
+    bad := Repeated(env, "\"".AsBytes(), "ab\\t".AsBytes(), 2000, &[u8(0x01), 0x22])
+    ck.That(Threw(env, CallJ(env, "parse", &[bad]), realm.IntrinsicId.SyntaxErrorProto))
+    ck.That(CallJ(env, "parse", &[T(env, "[1]")]) != word.Exc)
     // A short escaped key takes the run buffer straight to an atom (no builder).
-    short := CallJ(env, "parse", [T(env, "{\"a\\tb\":1}")][..])
-    ck.That(runtime.SameValueZero(env, CallJ(env, "stringify", [short][..]), T(env, "{\"a\\tb\":1}")) == word.True)
+    short := CallJ(env, "parse", &[T(env, "{\"a\\tb\":1}")])
+    ck.That(runtime.SameValueZero(env, CallJ(env, "stringify", &[short]), T(env, "{\"a\\tb\":1}")) == word.True)
 }
 
 test "L-389: JSON.parse's long strings and keys go through the rooted builder, its errors release it" (sys: &System) {
@@ -186,11 +186,11 @@ test "L-389: JSON.parse's long strings and keys go through the rooted builder, i
 /// A token's source text past one read piece (Source's builder path): a 300-byte String element and a 300-digit
 /// number, each read back through `context.source` (callback 0).
 LongSources(env: mut runtime.Env, ck: mut string.Checks) {
-    r := CallJ(env, "parse", [Repeated(env, "[\"".AsBytes(), "a".AsBytes(), 300, "\"]".AsBytes()), Callback(env, 0)][..])
+    r := CallJ(env, "parse", &[Repeated(env, "[\"".AsBytes(), "a".AsBytes(), 300, "\"]".AsBytes()), Callback(env, 0)])
     quoted := Repeated(env, "\"".AsBytes(), "a".AsBytes(), 300, "\"".AsBytes())
     ck.That(runtime.SameValueZero(env, array.GetIndex(env, r, 0), quoted) == word.True)
     digits := Repeated(env, "1".AsBytes(), "0".AsBytes(), 300, "".AsBytes())
-    ck.That(runtime.SameValueZero(env, CallJ(env, "parse", [digits, Callback(env, 0)][..]), digits) == word.True)
+    ck.That(runtime.SameValueZero(env, CallJ(env, "parse", &[digits, Callback(env, 0)]), digits) == word.True)
 }
 test "L-389: a parse record's source text past one piece goes through the rooted builder" (sys: &System) {
     Assert(try WithEnv(sys, LongSources))

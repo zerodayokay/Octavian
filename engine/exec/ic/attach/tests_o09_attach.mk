@@ -58,7 +58,7 @@ test "O09 ic/attach: AttachGetNamedProto, AttachGetNamedOpt, and absent-has-keye
         rec_p := tbl_get.Record(ap.stub_index)
         ck.That(VerifyIcStubInTableX7(a, ops.Op.GetNamed, &tbl_get, &rec_p))
         g_ops: [2]word.Value = [child_val, sm]
-        ck.That((RunIcChain(env, &tbl_get, &head_get, g_ops[..]) else { word.Undefined }) == word.BoxInt32(42))
+        ck.That((RunIcChain(env, &tbl_get, &head_get, &g_ops) else { word.Undefined }) == word.BoxInt32(42))
 
         // 2. AttachGetNamedOpt: nullish (case 0) is inline (refused for IC), case 1 (own), case 2 (proto).
         var tbl_opt := ic.StubTable.New(ic.StubKindGet, 16, 256) else {
@@ -84,8 +84,8 @@ test "O09 ic/attach: AttachGetNamedProto, AttachGetNamedOpt, and absent-has-keye
 
         opt_own: [2]word.Value = [root_val, sm]
         opt_proto: [2]word.Value = [child_val, sm]
-        ck.That((RunIcChain(env, &tbl_opt, &head_opt, opt_own[..]) else { word.Undefined }) == word.BoxInt32(42))
-        ck.That((RunIcChain(env, &tbl_opt, &head_opt, opt_proto[..]) else { word.Undefined }) == word.BoxInt32(42))
+        ck.That((RunIcChain(env, &tbl_opt, &head_opt, &opt_own) else { word.Undefined }) == word.BoxInt32(42))
+        ck.That((RunIcChain(env, &tbl_opt, &head_opt, &opt_proto) else { word.Undefined }) == word.BoxInt32(42))
 
         // 3. AttachHasKeyed absent-has-keyed (case 1) for missing property `z`.
         var tbl_has := ic.StubTable.New(ic.StubKindGet, 16, 256) else {
@@ -101,15 +101,15 @@ test "O09 ic/attach: AttachGetNamedProto, AttachGetNamedOpt, and absent-has-keye
         rec_h := tbl_has.Record(ah.stub_index)
         ck.That(VerifyIcStubInTableX7(a, ops.Op.HasKeyed, &tbl_has, &rec_h))
         h_ops: [2]word.Value = [child_val, sz]
-        ck.That((RunIcChain(env, &tbl_has, &head_has, h_ops[..]) else { word.Undefined }) == word.False)
+        ck.That((RunIcChain(env, &tbl_has, &head_has, &h_ops) else { word.Undefined }) == word.False)
 
         // 4. Prototype mutation invalidates the shared prototype-chain validity cell -> proto & absent stubs miss!
         _ = runtime.DefineOwnProperty(env, mid_idx, prop.AtomPropertyKey(env.s.Cells(), az), &runtime.DataDescriptor(word.BoxInt32(7), shape.AttrWritable | shape.AttrEnumerable | shape.AttrConfigurable))
-        ck.That(RunIcChain(env, &tbl_get, &head_get, g_ops[..]).IsNone())
-        ck.That(RunIcChain(env, &tbl_opt, &head_opt, opt_proto[..]).IsNone())
-        ck.That(RunIcChain(env, &tbl_has, &head_has, h_ops[..]).IsNone())
+        ck.That(RunIcChain(env, &tbl_get, &head_get, &g_ops).IsNone())
+        ck.That(RunIcChain(env, &tbl_opt, &head_opt, &opt_proto).IsNone())
+        ck.That(RunIcChain(env, &tbl_has, &head_has, &h_ops).IsNone())
         // Own-slot stub remains unaffected!
-        ck.That((RunIcChain(env, &tbl_opt, &head_opt, opt_own[..]) else { word.Undefined }) == word.BoxInt32(42))
+        ck.That((RunIcChain(env, &tbl_opt, &head_opt, &opt_own) else { word.Undefined }) == word.BoxInt32(42))
     }).Must()
     Assert(ok)
 }

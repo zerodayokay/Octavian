@@ -271,7 +271,7 @@ ArgumentsBody(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
     args := [word.BoxInt32(1), word.BoxInt32(2)]
     cells := [c, u32(0)]
     slots := [word.BoxInt32(2), word.Undefined, word.Undefined]
-    o := exotic.CreateMappedArguments(mut h, sid, &rec, args[..], cells[..], slots[..]) else {
+    o := exotic.CreateMappedArguments(mut h, sid, &rec, &args, &cells, &slots) else {
         ck.That(false)
         return
     }

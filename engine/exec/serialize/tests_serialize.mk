@@ -190,7 +190,7 @@ EnvOnHeap(input: []u8, a: &Arena, s: mut string.StrHeap, henv: &string.HeapEnv, 
         fail vm.Unsupported
     }
     ns := Natives
-    natives := try runtime.RegisterNatives(mut ct, ns[..])
+    natives := try runtime.RegisterNatives(mut ct, &ns)
     var out := List[u8].New(a)
     var trem := halo.TrustedRemembered.New(a)
     defer trem.Close()
@@ -327,7 +327,7 @@ NewPlain(env: mut runtime.Env, proto: u64): string.HeapError!u32 {
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..])
+    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots)
     return o.idx
 }
 
@@ -338,7 +338,7 @@ FnObj(env: mut runtime.Env, i: u32, ctor: bool): word.Value {
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    f := closure.NewFunction(mut h, sid, &rec, env.natives.Index(i), word.Undefined, closure.NoSlots[..]) else {
+    f := closure.NewFunction(mut h, sid, &rec, env.natives.Index(i), word.Undefined, &closure.NoSlots) else {
         return word.Undefined
     }
     return word.EncodeObjectUnchecked(f)
@@ -550,7 +550,7 @@ NewSetVal(env: mut runtime.Env): word.Value {
 }
 
 MapPutVal(env: mut runtime.Env, m: word.Value, k: word.Value, v: word.Value) {
-    t := runtime.ReserveTopWith(env, [m, k, v][..]) else {
+    t := runtime.ReserveTopWith(env, &[m, k, v]) else {
         return
     }
     defer runtime.Release(env, t)
@@ -558,7 +558,7 @@ MapPutVal(env: mut runtime.Env, m: word.Value, k: word.Value, v: word.Value) {
 }
 
 SetAddVal(env: mut runtime.Env, s: word.Value, v: word.Value) {
-    t := runtime.ReserveTopWith(env, [s, v, word.Undefined][..]) else {
+    t := runtime.ReserveTopWith(env, &[s, v, word.Undefined]) else {
         return
     }
     defer runtime.Release(env, t)
@@ -571,7 +571,7 @@ NewDateVal(env: mut runtime.Env, tv: f64): word.Value {
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else {
         return word.Exc
     }
     _ = h.InitValue(o.idx, o.size, cage.ObjectHeaderBytes, value.FromNumber(tv))
@@ -584,14 +584,14 @@ NewErrorVal(env: mut runtime.Env, proto: realm.IntrinsicId, msg_opt: ?str): word
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedAny, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedAny, &closure.NoSlots) else {
         return word.Exc
     }
     _ = h.StoreRaw64(o.idx, o.size, errors.OffErrorData, errors.ErrorStateUncaptured)
     _ = h.InitValue(o.idx, o.size, errors.OffErrorValue, word.Undefined)
     ev := word.EncodeObjectUnchecked(o.idx)
     if m := msg_opt {
-        t := runtime.ReserveTopWith(env, [ev][..]) else {
+        t := runtime.ReserveTopWith(env, &[ev]) else {
             return word.Exc
         }
         defer runtime.Release(env, t)
@@ -637,12 +637,12 @@ BodyPrimitives(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.Che
     }
     // Lone surrogate WTF-8: "a" + U+D800 (ED A0 80) + "b"
     lone_bytes: [5]u8 = [0x61, 0xED, 0xA0, 0x80, 0x62]
-    lone_idx := env.s.NewFlat(lone_bytes[..]) else {
+    lone_idx := env.s.NewFlat(&lone_bytes) else {
         ck.That(false)
         return
     }
     lone_rt := RoundTrip(env, a, word.EncodeStringUnchecked(lone_idx))
-    ck.That(StrBytesEq(env, lone_rt, lone_bytes[..]))
+    ck.That(StrBytesEq(env, lone_rt, &lone_bytes))
     // Rope string (> 32 bytes concat).
     p1 := env.s.NewFlat("abcdefghijklmnopqrstuvwxyz0123456789".AsBytes()) else {
         ck.That(false)
@@ -663,7 +663,7 @@ BodyPrimitives(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.Che
     z_bi := RoundTrip(env, a, bigint.ZeroBigInt(env))
     ck.That(word.IsBigInt(z_bi) && collections.SameValueZero(&*env, z_bi, bigint.ZeroBigInt(env)))
     neg_limbs: [3]u64 = [0xDEAD_BEEF_CAFE_BABE, 0x1234_5678_9ABC_DEF0, 0x7FFF_FFFF_FFFF_FFFF]
-    big_src := bigint.NewBigIntWord(env, true, neg_limbs[..])
+    big_src := bigint.NewBigIntWord(env, true, &neg_limbs)
     big_rt := RoundTrip(env, a, big_src)
     ck.That(word.IsBigInt(big_rt) && collections.SameValueZero(&*env, big_rt, big_src))
 }
@@ -695,8 +695,8 @@ BodyWrappers(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.Check
     ck.That(Prop(env, sw_rt, "length") == word.BoxInt32(9))
 
     limbs: [2]u64 = [0x1111_2222_3333_4444, 0x5555_6666_7777_8888]
-    bi := bigint.NewBigIntWord(env, false, limbs[..])
-    t := runtime.ReserveTopWith(env, [bi][..]) else {
+    bi := bigint.NewBigIntWord(env, false, &limbs)
+    t := runtime.ReserveTopWith(env, &[bi]) else {
         ck.That(false)
         return
     }
@@ -707,7 +707,7 @@ BodyWrappers(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.Check
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    bo := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    bo := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else {
         ck.That(false)
         return
     }
@@ -876,7 +876,7 @@ BodyMapSet(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.Checks)
     ck.That(m_rt != m && object.InstanceTypeOf(env, word.RefIndex(m_rt)) == cell.InstanceMap)
     ck.That(CollectionLiveCount(&*env, word.RefIndex(m_rt), StrideMap) == 3)
     no_args: [0]word.Value = []
-    ck.That(runtime.Call(env, FnObj(env, CbNoop, false), m_rt, no_args[..]) == word.Undefined)
+    ck.That(runtime.Call(env, FnObj(env, CbNoop, false), m_rt, &no_args) == word.Undefined)
     // Verify insertion order [0]="alpha", [1]=cloned_kobj, [2]=m_rt.
     tbl := SerViewTable(&*env, SerTableRefOf(&*env, word.RefIndex(m_rt)), StrideMap)
     ck.That(StrEq(env, SerEntryKey(&*env, &tbl, 0), "alpha") && SerEntryVal(&*env, &tbl, 0) == word.BoxInt32(11))
@@ -1181,7 +1181,7 @@ BodyRejections(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.Che
         }
         rec := env.ss.GetShape(sid)
         var h := runtime.HeapOf(mut *env.s)
-        o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+        o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else {
             ck.That(false)
             return
         }
@@ -1239,53 +1239,53 @@ BodyUntrustedWire(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.
     _ = sys
     // Empty, bad magic, unsupported version, unknown flags, truncated header.
     empty_b: [0]u8 = []
-    AssertDataCloneError(env, ck, StructuredDeserializeBytes(env, empty_b[..], false))
+    AssertDataCloneError(env, ck, StructuredDeserializeBytes(env, &empty_b, false))
     bad_magic: [10]u8 = [0x42, 0x41, 0x44, 0x21, 1, 0, 0, 0, 1, 0]
-    AssertDataCloneError(env, ck, StructuredDeserializeBytes(env, bad_magic[..], false))
+    AssertDataCloneError(env, ck, StructuredDeserializeBytes(env, &bad_magic, false))
     bad_ver: [10]u8 = [0x4F, 0x43, 0x54, 0x53, 99, 0, 0, 0, 1, 0]
-    AssertDataCloneError(env, ck, StructuredDeserializeBytes(env, bad_ver[..], false))
+    AssertDataCloneError(env, ck, StructuredDeserializeBytes(env, &bad_ver, false))
     ver_zero: [10]u8 = [0x4F, 0x43, 0x54, 0x53, 0, 0, 0, 0, 1, 0]
-    AssertDataCloneError(env, ck, StructuredDeserializeBytes(env, ver_zero[..], false))
+    AssertDataCloneError(env, ck, StructuredDeserializeBytes(env, &ver_zero, false))
     bad_flags: [10]u8 = [0x4F, 0x43, 0x54, 0x53, 1, 0, 0x80, 0, 1, 0]
-    AssertDataCloneError(env, ck, StructuredDeserializeBytes(env, bad_flags[..], false))
+    AssertDataCloneError(env, ck, StructuredDeserializeBytes(env, &bad_flags, false))
     storage_xfer: [11]u8 = [0x4F, 0x43, 0x54, 0x53, 1, 0, 0x02, 0, 1, 0x00, 0x00]
-    AssertDataCloneError(env, ck, StructuredDeserializeBytes(env, storage_xfer[..], true))
+    AssertDataCloneError(env, ck, StructuredDeserializeBytes(env, &storage_xfer, true))
 
     // Valid header prefix helper: OCTS v1 flags=0 records=1: [4F 43 54 53 01 00 00 00 01 ...]
     // 1. Out-of-range back-reference.
     bad_ref: [12]u8 = [0x4F, 0x43, 0x54, 0x53, 1, 0, 0, 0, 1, TagBackRef, 0x00, 0x00]
-    AssertDataCloneError(env, ck, StructuredDeserializeBytes(env, bad_ref[..], false))
+    AssertDataCloneError(env, ck, StructuredDeserializeBytes(env, &bad_ref, false))
     // 2. Non-canonical BigInt (negative zero; trailing zero limb).
     bad_bi_neg0: [13]u8 = [0x4F, 0x43, 0x54, 0x53, 1, 0, 0, 0, 1, TagBigInt, 1, 0, 0]
-    AssertDataCloneError(env, ck, StructuredDeserializeBytes(env, bad_bi_neg0[..], false))
+    AssertDataCloneError(env, ck, StructuredDeserializeBytes(env, &bad_bi_neg0, false))
     bad_bi_zero_limb: [21]u8 = [0x4F, 0x43, 0x54, 0x53, 1, 0, 0, 0, 1, TagBigInt, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-    AssertDataCloneError(env, ck, StructuredDeserializeBytes(env, bad_bi_zero_limb[..], false))
+    AssertDataCloneError(env, ck, StructuredDeserializeBytes(env, &bad_bi_zero_limb, false))
     // 3. String with ascii bit set containing 0x80; invalid WTF-8 (0xFF).
     bad_str_ascii: [13]u8 = [0x4F, 0x43, 0x54, 0x53, 1, 0, 0, 0, 1, TagString, 3, 0x80, 0]
-    AssertDataCloneError(env, ck, StructuredDeserializeBytes(env, bad_str_ascii[..], false))
+    AssertDataCloneError(env, ck, StructuredDeserializeBytes(env, &bad_str_ascii, false))
     bad_str_wtf8: [13]u8 = [0x4F, 0x43, 0x54, 0x53, 1, 0, 0, 0, 1, TagString, 2, 0xFF, 0]
-    AssertDataCloneError(env, ck, StructuredDeserializeBytes(env, bad_str_wtf8[..], false))
+    AssertDataCloneError(env, ck, StructuredDeserializeBytes(env, &bad_str_wtf8, false))
     // 4. Invalid Date (1.5 ms, non-integer).
     bits_1_5 := (1.5).Bits()
     var bad_date: [19]u8 = [0x4F, 0x43, 0x54, 0x53, 1, 0, 0, 0, 1, TagDate, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     for k in 0..8 {
         bad_date[10 + k] = Trunc[u8]((bits_1_5 >> (k * 8)) & 0xFF)
     }
-    AssertDataCloneError(env, ck, StructuredDeserializeBytes(env, bad_date[..], false))
+    AssertDataCloneError(env, ck, StructuredDeserializeBytes(env, &bad_date, false))
     // 5. Invalid RegExp flags ("uv") and invalid RegExp pattern ("(").
     bad_re_flags: [16]u8 = [0x4F, 0x43, 0x54, 0x53, 1, 0, 0, 0, 1, TagRegExp, 3, 0x61, 5, 0x75, 0x76, 0]
-    AssertDataCloneError(env, ck, StructuredDeserializeBytes(env, bad_re_flags[..], false))
+    AssertDataCloneError(env, ck, StructuredDeserializeBytes(env, &bad_re_flags, false))
     bad_re_pat: [14]u8 = [0x4F, 0x43, 0x54, 0x53, 1, 0, 0, 0, 1, TagRegExp, 3, 0x28, 1, 0]
-    AssertDataCloneError(env, ck, StructuredDeserializeBytes(env, bad_re_pat[..], false))
+    AssertDataCloneError(env, ck, StructuredDeserializeBytes(env, &bad_re_pat, false))
     // 6. SX26: Map claiming 1_000_000 entries in a 15-byte buffer -> immediate DataCloneError without allocating!
     huge_map: [15]u8 = [0x4F, 0x43, 0x54, 0x53, 1, 0, 0, 0, 1, TagMap, 0xC0, 0x84, 0x3D, 0, 0]
-    AssertDataCloneError(env, ck, StructuredDeserializeBytes(env, huge_map[..], false))
+    AssertDataCloneError(env, ck, StructuredDeserializeBytes(env, &huge_map, false))
     // 7. Trailing bytes after valid record.
     trailing: [12]u8 = [0x4F, 0x43, 0x54, 0x53, 1, 0, 0, 0, 1, TagUndefined, 0, 0xAA]
-    AssertDataCloneError(env, ck, StructuredDeserializeBytes(env, trailing[..], false))
+    AssertDataCloneError(env, ck, StructuredDeserializeBytes(env, &trailing, false))
     // 8. Truncated ArrayBuffer length.
     trunc_ab: [12]u8 = [0x4F, 0x43, 0x54, 0x53, 1, 0, 0, 0, 1, TagArrayBuffer, 10, 1]
-    AssertDataCloneError(env, ck, StructuredDeserializeBytes(env, trunc_ab[..], false))
+    AssertDataCloneError(env, ck, StructuredDeserializeBytes(env, &trunc_ab, false))
     // 9. Mutate every single byte of a complex serialized record and ensure Deserialize never panics!
     complex := Obj(env)
     _ = SetProp(env, complex, "num", word.Box(2.5))
@@ -1446,7 +1446,7 @@ BodyEntryPoints(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.Ch
         }
         srec2 := env.ss.GetShape(sid)
         var h := runtime.HeapOf(mut *env.s)
-        it := closure.NewObjectCell(mut h, sid, &srec2, elements.KindPackedInt32, closure.NoSlots[..]) else {
+        it := closure.NewObjectCell(mut h, sid, &srec2, elements.KindPackedInt32, &closure.NoSlots) else {
             ck.That(false)
             return
         }
@@ -1614,7 +1614,7 @@ BodySz8Unit(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.Checks
 
     // Forged `TagPublicRef` in raw byte stream is rejected safely with DataCloneError without panic.
     forged: [12]u8 = [FormatMagic0, FormatMagic1, FormatMagic2, FormatMagic3, 1, 0, 0, 0, 1, TagPublicRef, 0x80, 0x01]
-    AssertDataCloneError(env, ck, StructuredDeserializeBytes(env, forged[..], false))
+    AssertDataCloneError(env, ck, StructuredDeserializeBytes(env, &forged, false))
 }
 
 test "L6-14 SZ8: long string fallback and forged TagPublicRef rejection" (sys: &System) {
@@ -1986,7 +1986,7 @@ BodyReviewHeaderAndViewBounds(env: mut runtime.Env, a: &Arena, sys: &System, ck:
     _ = a
     _ = sys
     bad_hdr_cnt: [15]u8 = [FormatMagic0, FormatMagic1, FormatMagic2, FormatMagic3, 1, 0, 0, 0, 1, TagArray, 0, TagInt32, 0, TagUndefined, TagPropEnd]
-    AssertDataCloneError(env, ck, StructuredDeserializeBytes(env, bad_hdr_cnt[..], false))
+    AssertDataCloneError(env, ck, StructuredDeserializeBytes(env, &bad_hdr_cnt, false))
 
     big_view: [20]u8 = [
         FormatMagic0, FormatMagic1, FormatMagic2, FormatMagic3, 1, 0, 0, 0, 2,
@@ -1995,7 +1995,7 @@ BodyReviewHeaderAndViewBounds(env: mut runtime.Env, a: &Arena, sys: &System, ck:
         0, 0,                         // byte_len = 0, arr_len = 0
         TagUndefined,
     ]
-    AssertDataCloneError(env, ck, StructuredDeserializeBytes(env, big_view[..], false))
+    AssertDataCloneError(env, ck, StructuredDeserializeBytes(env, &big_view, false))
 }
 
 test "L6-14 review SZ6: forged header record count and large view bounds reject cleanly" (sys: &System) {
@@ -2013,7 +2013,7 @@ TestHostSerHook(
     if !word.IsObject(v) {
         return HostEncodeResult(matched: false, ok: false, version: 0)
     }
-    t := runtime.ReserveTopWith(env, [v][..]) else {
+    t := runtime.ReserveTopWith(env, &[v]) else {
         return HostEncodeResult(matched: false, ok: false, version: 0)
     }
     defer runtime.Release(env, t)
@@ -2050,7 +2050,7 @@ TestHostDesHook(env: mut runtime.Env, ctx: u64, name: str, ver: u32, payload: []
     if word.IsSentinel(obj) {
         return obj
     }
-    t := runtime.ReserveTopWith(env, [obj][..]) else { return word.Exc }
+    t := runtime.ReserveTopWith(env, &[obj]) else { return word.Exc }
     defer runtime.Release(env, t)
     tag_atom := env.s.InternBytes(env.atoms, "__hostKind".AsBytes()) else { return runtime.InternalIn(env) }
     val_atom := env.s.InternBytes(env.atoms, "__hostPayload".AsBytes()) else { return runtime.InternalIn(env) }
@@ -2064,7 +2064,7 @@ TestHostCanTransfer(env: mut runtime.Env, v: word.Value, ctx: u64, out_name: mut
     if !word.IsObject(v) {
         return false
     }
-    t := runtime.ReserveTopWith(env, [v][..]) else { return false }
+    t := runtime.ReserveTopWith(env, &[v]) else { return false }
     defer runtime.Release(env, t)
     tag_atom := env.s.InternBytes(env.atoms, "__hostPort".AsBytes()) else { return false }
     k := runtime.GenericGetNamed(env, t.Load(&*env.vs, 0), tag_atom)
@@ -2085,7 +2085,7 @@ TestHostTransfer(
     out_payload: mut List[u8],
 ): HostEncodeResult {
     _ = ctx
-    t := runtime.ReserveTopWith(env, [v][..]) else {
+    t := runtime.ReserveTopWith(env, &[v]) else {
         return HostEncodeResult(matched: false, ok: false, version: 0)
     }
     defer runtime.Release(env, t)
@@ -2115,7 +2115,7 @@ TestHostReceiveTransfer(env: mut runtime.Env, ctx: u64, name: str, ver: u32, pay
     if word.IsSentinel(obj) {
         return obj
     }
-    t := runtime.ReserveTopWith(env, [obj][..]) else { return word.Exc }
+    t := runtime.ReserveTopWith(env, &[obj]) else { return word.Exc }
     defer runtime.Release(env, t)
     tag_atom := env.s.InternBytes(env.atoms, "__hostPort".AsBytes()) else { return runtime.InternalIn(env) }
     _ = runtime.GenericDefineNamed(env, t.Load(&*env.vs, 0), tag_atom, word.BoxInt32(i32(payload[0])))
@@ -2136,7 +2136,7 @@ BodyHostRecordsAndTransfers(env: mut runtime.Env, a: &Arena, sys: &System, ck: m
 
     // 1. TagHostRecord (0x40) round-trip + FlagHasHost + rejection without hooks.
     ho := runtime.OrdinaryCreateFromConstructor(env, word.Undefined, realm.IntrinsicId.ObjectProto)
-    t := runtime.ReserveTopWith(env, [ho, word.Undefined, word.Undefined, word.Undefined][..]) else {
+    t := runtime.ReserveTopWith(env, &[ho, word.Undefined, word.Undefined, word.Undefined]) else {
         ck.That(false)
         return
     }
@@ -2195,7 +2195,7 @@ BodyHostRecordsAndTransfers(env: mut runtime.Env, a: &Arena, sys: &System, ck: m
         1, 0, Trunc[u8](FlagHasHost), 0, 1,
         TagHostRecord, 0x05, 0x41, 0x42, 0x01,
     ]
-    AssertDataCloneError(env, ck, StructuredDeserializeBytes(env, bad_host[..], false))
+    AssertDataCloneError(env, ck, StructuredDeserializeBytes(env, &bad_host, false))
 }
 
 test "O08 serialize TagHostRecord (0x40) and TagHostTransferred (0x41) round-trip and G1 validation" (sys: &System) {

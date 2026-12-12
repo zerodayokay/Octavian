@@ -46,7 +46,7 @@ FormatZonedDateTimeWord(
     cal_mode: TemporalCalendarName,
 ): word.Value {
     var buf: [160]u8 = [0; 160]
-    n := FormatZonedDateTimeISO(mut buf[..], epoch_ns, tz, precision, offset_display, tz_display, cal_mode) else {
+    n := FormatZonedDateTimeISO(mut buf, epoch_ns, tz, precision, offset_display, tz_display, cal_mode) else {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "ZonedDateTime outside formattable range")
     }
     return string.NewString(env, buf[0..n])
@@ -154,8 +154,8 @@ export TemporalZonedDateTimeProtoMonthCodeGet(env: mut runtime.Env, fp: u64): wo
     z := RequireTemporalZonedDateTime(env, runtime.ThisArg(&*env, fp)) else { return word.Exc }
     dt := ZonedDateTimeLocalDT(env, z.epoch_ns, &z.tz) else { return word.Exc }
     var buf: [3]u8 = [0; 3]
-    _ = FormatMonthCode(mut buf[..], dt.date.month)
-    return string.NewString(env, buf[..])
+    _ = FormatMonthCode(mut buf, dt.date.month)
+    return string.NewString(env, &buf)
 }
 /// Returns local ISO day `1..31`.
 export TemporalZonedDateTimeProtoDayGet(env: mut runtime.Env, fp: u64): word.Value {
@@ -289,7 +289,7 @@ export TemporalZonedDateTimeProtoOffsetGet(env: mut runtime.Env, fp: u64): word.
     z := RequireTemporalZonedDateTime(env, runtime.ThisArg(&*env, fp)) else { return word.Exc }
     off_ns := GetTimeZoneOffsetNanoseconds(&z.tz, z.epoch_ns) else { return runtime.InternalIn(env) }
     var buf: [24]u8 = [0; 24]
-    n := FormatUTCOffsetNanoseconds(mut buf[..], off_ns)
+    n := FormatUTCOffsetNanoseconds(mut buf, off_ns)
     return string.NewString(env, buf[0..n])
 }
 

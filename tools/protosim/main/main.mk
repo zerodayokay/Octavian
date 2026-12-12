@@ -36,7 +36,7 @@ RunJob(sys: &System, root: str, milestone: u32): int {
     for at in 0..rows.Len() {
         PrintModel(sys, &pins, &rows.Items()[at], outcomes.Items()[at])
     }
-    missing := Missing(a, rows.Items(), DueProtocols[..], milestone) else { return 2 }
+    missing := Missing(a, rows.Items(), &DueProtocols, milestone) else { return 2 }
     for at in missing.Items() {
         sys.Print("missing | {p}\n", (p: DueProtocols[at].protocol)) else {}
     }
@@ -109,13 +109,13 @@ RunModel(sys: &System, root: str, row: &ModelRow): Outcome {
             }
             cfg := a.Fmt("{b}.cfg", (b: file[0..file.Len() - 4])) else { return Outcome.Error }
             argv := ["java", "-cp", jar, "tlc2.TLC", "-workers", "auto", "-config", cfg, file]
-            res := proc.Run(a, sys.io, argv[..], b"", OutputLimit) else { return Outcome.Error }
+            res := proc.Run(a, sys.io, &argv, b"", OutputLimit) else { return Outcome.Error }
             return TlcOutcome(res.code, str.From(res.stdout) else { "" })
         }
         .Genmc {
             bin := sys.Env("OCT_GENMC") else { "genmc" }
             argv := [bin, "--rc11", file]
-            res := proc.Run(a, sys.io, argv[..], b"", OutputLimit) else { return Outcome.Error }
+            res := proc.Run(a, sys.io, &argv, b"", OutputLimit) else { return Outcome.Error }
             out := str.From(res.stdout) else { "" }
             err := str.From(res.stderr) else { "" }
             // GenMC reports a violation on either stream.

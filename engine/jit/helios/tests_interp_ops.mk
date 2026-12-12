@@ -381,24 +381,24 @@ HtMoreCases(): [16]HtCase {
 
 test "L7-31 interpreter: ToInt32 of large magnitudes, remainders and powers of negative operands" {
     cases := HtMoreCases()
-    Assert(HtFirstFailure(cases[..]) == -1)
+    Assert(HtFirstFailure(&cases) == -1)
 }
 
 test "L7-31 interpreter: every int32 and uint32 op on its boundary values" {
     cases := HtInt32Cases()
-    Assert(HtFirstFailure(cases[..]) == -1)
+    Assert(HtFirstFailure(&cases) == -1)
 }
 
 test "L7-31 interpreter: every double op on minus zero, NaN, the infinities, 2^31, 2^32 - 1 and 2^53" {
     cases := HtFloatCases()
-    Assert(HtFirstFailure(cases[..]) == -1)
+    Assert(HtFirstFailure(&cases) == -1)
 }
 
 test "L7-31 interpreter: word, bit, conversion, boxing, tag and address ops on their boundary values" {
     cases := HtOtherCases()
-    Assert(HtFirstFailure(cases[..]) == -1)
+    Assert(HtFirstFailure(&cases) == -1)
     consts := HtConstCases()
-    Assert(HtFirstFailure(consts[..]) == -1)
+    Assert(HtFirstFailure(&consts) == -1)
 }
 
 // The ops tests_interp.mk's graphs run (the interpreter's skeleton and control semantics).

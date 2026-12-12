@@ -12,7 +12,7 @@ const SpecVersionPath: str = "tools/spec.version"
 // names the directory, else tools/spec.version's `ecma262_checkout_default`, relative to the root.
 const Ecma262DirEnv: str = "OCT_ECMA262_DIR"
 const SpecHtmlName: str = "spec.html"
-const SpecNamesHeader: str = "# Written by `oct_lint spec-names` from the ECMA-262 text tools/spec.version pins; never edit (CS8, L-255).\n# Each row: specification, algorithm, section, esid, separated by tabs.\n"
+const SpecNamesHeader: str = "# Written by `oct_lint spec-names` from the ECMA-262 specification pinned in tools/spec.version; do not edit by hand.\n# Each row: specification, algorithm, section, esid, separated by tabs.\n"
 const SpecLabels: [2]str = ["ECMA-262", "ECMA-402"]
 const AnnexLetters: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
@@ -136,7 +136,7 @@ ParseSpecHeader(line: str): SpecHeader from line {
     }
     name := TrimSpace(body[sp2 + 1..open - 1])
     esid := body[open + 1..body.Len() - 1]
-    ok := ListHas(SpecLabels[..], spec) && IsSectionNumber(section) && name.Len() > 0 && IsEsid(esid)
+    ok := ListHas(&SpecLabels, spec) && IsSectionNumber(section) && name.Len() > 0 && IsEsid(esid)
     return SpecHeader(ok: ok, spec: spec, section: section, name: name, esid: esid)
 }
 
@@ -482,10 +482,10 @@ GitBlobSha1(a: &Arena, data: []u8): OutOfMemory!str from a {
     prefix := try a.Fmt("blob {n}", (n: data.Len()))
     h.Bytes(prefix.AsBytes())
     zero: [1]u8 = [0]
-    h.Bytes(zero[..])
+    h.Bytes(&zero)
     h.Bytes(data)
     sum := h.Sum()
-    return try encoding.HexEncode(a, sum[..])
+    return try encoding.HexEncode(a, &sum)
 }
 
 // SpecTextPath returns where the pinned text is read: `--spec`'s file, else spec.html in the directory the

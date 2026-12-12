@@ -26,7 +26,7 @@ IrBenchBuild(a: &Arena): int {
         made += 1
         var x := phi
         for _ in 0..IrBenchNodesPerBlock {
-            x = g.Add(b, Op.Int32Add, Rep.Int32, [x, phi][..]) else { return made }
+            x = g.Add(b, Op.Int32Add, Rep.Int32, &[x, phi]) else { return made }
             made += 1
         }
         prev = b
@@ -38,7 +38,7 @@ IrBenchAppend(n: int) {
     // Zeroed once: the repetitions reuse it, so the timing is the graph's, not the fill's.
     var buf: [IrBenchBuffer]u8 = [0; IrBenchBuffer]
     for _ in 0..n {
-        f := mem.Fixed.New(mut buf[..])
+        f := mem.Fixed.New(mut buf)
         var a := Arena.NewIn(f.Alloc()) else { return }
         made := IrBenchBuild(&a)
         // INVARIANT IRB1: the buffer holds one repetition's graph; a short graph would time less than it claims.

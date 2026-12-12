@@ -11,6 +11,7 @@ import helios_ir
 import helios_x64
 import icc
 import layout
+import masm
 import oct_front.lumen
 import oct_heap.trusted
 import oct_platform.cpu
@@ -26,6 +27,17 @@ export const InitialRxStackCap: int = 16
 
 /// Maximum backtrack stack capacity a compiled regex session may grow to before failing with Limit.
 export const MaxRxStackCap: int = 1 << 20
+
+/// True iff the host runs the live JS JIT (Glint, Helios O1/O2, OSR and the regex JIT): x86-64 Windows (Win64) or
+/// Linux (SysV). Other targets keep Ray, the zero-RX oracle.
+export IsJsJitSupported(): bool {
+    return (Target.os == Os.Windows || Target.os == Os.Linux) && Target.arch == Arch.X64
+}
+
+/// Returns the host's shim ABI for Glint, the adapters and the route-3 entries.
+export HostJsAbi(): masm.ShimAbi {
+    return if Target.os == Os.Windows { masm.ShimAbi.Win64 } else { masm.ShimAbi.SysV }
+}
 
 /// Returns the default Helios IR ABI for the current host OS.
 export DefaultHeliosAbi(): helios_ir.Abi {
@@ -60,7 +72,7 @@ export struct TierHeliosJob {
     export abi: helios_ir.Abi
     /// Target CPU feature set.
     export features: cpu.FeatureSet
-    /// Emit `PrologueHeliosDefault` + cold return stack maps (Win64 only).
+    /// Emit `PrologueHeliosDefault` + cold return stack maps (Win64 and SysV hosts of the live JS JIT).
     export default_entry: bool
     /// Stepped execution budget per iteration (`1` for deterministic step parity, `DefaultStepBudget` normally).
     export step_budget: int
@@ -81,7 +93,7 @@ export TierHeliosJob.Default(function_index: u32, mode: helios.PipelineMode): Ti
         mode: mode,
         abi: DefaultHeliosAbi(),
         features: cpu.FeatureSet.Baseline,
-        default_entry: Target.os == Os.Windows,
+        default_entry: IsJsJitSupported(),
         step_budget: helios.DefaultStepBudget,
         limits: limits,
         start_pc: 0,
@@ -209,7 +221,7 @@ ClusterCode.PlaceReservedExtent(
     var g := inst.space.Lock()
     defer g.Unlock()
     empty_res: [0]trusted.CodeObjectReservation = []
-    try self.LayoutBatch(inst, mut g, table, objs, empty_res[..])
+    try self.LayoutBatch(inst, mut g, table, objs, &empty_res)
     if why := self.st.batch.placed[0].failed {
         for k in 0..self.st.batch.items.Len() {
             self.FailItem(k, why)
@@ -270,10 +282,10 @@ ClusterCode.InstallReservedExtent(
     place_obj.code_index = InstallNoIndex
     objs := [place_obj]
     empty_res: [0]trusted.CodeObjectReservation = []
-    self.Prepare(&*table, objs[..], empty_res[..], InstallNoIndex) else {
+    self.Prepare(&*table, &objs, &empty_res, InstallNoIndex) else {
         fail layout.CompileError.Internal()
     }
-    k_obj := try self.PlaceReservedExtent(inst, &*table, objs[..], exec_len, resv.Index(), patch_code_index)
+    k_obj := try self.PlaceReservedExtent(inst, &*table, &objs, exec_len, resv.Index(), patch_code_index)
     self.st.batch.items[k_obj].reservation = some(resv)
     self.st.batch.placed[0].code_index = resv.Index()
     self.st.batch.open = true
@@ -357,7 +369,7 @@ export TierUpHeliosBytecodeWithSpectre[S: helios.LowSource + Plain, V: helios.Va
     )
     art := try helios_x64.CompileBytecodePipelineWithSpectre(
         a, &input, src, cells, job.start_pc,
-        helios_x64.CompilePipelineSpectreOptions(base: opts, spectre_index_mask: spectre_index_mask),
+        helios_x64.CompilePipelineSpectreOptions(base: opts, spectre_index_mask: spectre_index_mask, data_cage_mask: 0),
     )
     return TierHeliosResult(
         function_index: job.function_index,
@@ -429,12 +441,12 @@ export TierInstallHeliosReserved(
         res.artifact.bytes,
         res.artifact.code_len,
         res.artifact.relocs,
-        empty_tables[..],
+        &empty_tables,
         true,
         layout.FrameKindHelios,
         res.code_index,
     )
-    obj := res.InstallObj(empty_tables[..])
+    obj := res.InstallObj(&empty_tables)
     if !InstFits(obj, cc.st.stubs.granules) {
         fail layout.CompileError.Internal()
     }
@@ -465,12 +477,12 @@ export TierInstallHelios(
         res.artifact.bytes,
         res.artifact.code_len,
         res.artifact.relocs,
-        empty_tables[..],
+        &empty_tables,
         true,
         layout.FrameKindHelios,
         res.code_index,
     )
-    obj := res.InstallObj(empty_tables[..])
+    obj := res.InstallObj(&empty_tables)
     if !InstFits(obj, cc.st.stubs.granules) {
         fail layout.CompileError.Internal()
     }

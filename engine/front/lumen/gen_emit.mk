@@ -38,42 +38,42 @@ FnGen.Slotted(mut self, op: ops.Op, operands: mut []Operand): GenError!void {
 // without a slot and with that many operands.
 FnGen.S2(mut self, op: ops.Op, o0: Operand, o1: Operand): GenError!void {
     var v := [o0, o1, OpSlot(0)]
-    try self.Slotted(op, mut v[..])
+    try self.Slotted(op, mut v)
 }
 
 FnGen.S3(mut self, op: ops.Op, o0: Operand, o1: Operand, o2: Operand): GenError!void {
     var v := [o0, o1, o2, OpSlot(0)]
-    try self.Slotted(op, mut v[..])
+    try self.Slotted(op, mut v)
 }
 
 FnGen.S4(mut self, op: ops.Op, o0: Operand, o1: Operand, o2: Operand, o3: Operand): GenError!void {
     var v := [o0, o1, o2, o3, OpSlot(0)]
-    try self.Slotted(op, mut v[..])
+    try self.Slotted(op, mut v)
 }
 
 FnGen.E0(mut self, op: ops.Op): GenError!void {
     var none_ops: [0]Operand = []
-    try self.Op(op, none_ops[..])
+    try self.Op(op, &none_ops)
 }
 
 FnGen.E1(mut self, op: ops.Op, o0: Operand): GenError!void {
     v := [o0]
-    try self.Op(op, v[..])
+    try self.Op(op, &v)
 }
 
 FnGen.E2(mut self, op: ops.Op, o0: Operand, o1: Operand): GenError!void {
     v := [o0, o1]
-    try self.Op(op, v[..])
+    try self.Op(op, &v)
 }
 
 FnGen.E3(mut self, op: ops.Op, o0: Operand, o1: Operand, o2: Operand): GenError!void {
     v := [o0, o1, o2]
-    try self.Op(op, v[..])
+    try self.Op(op, &v)
 }
 
 FnGen.E4(mut self, op: ops.Op, o0: Operand, o1: Operand, o2: Operand, o3: Operand): GenError!void {
     v := [o0, o1, o2, o3]
-    try self.Op(op, v[..])
+    try self.Op(op, &v)
 }
 
 // Emits a conditional jump on `reg` to `target`; JmpTrue and JmpFalse are throwing rows, so

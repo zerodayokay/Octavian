@@ -66,18 +66,24 @@ TsDeclarationWord(src: []u8, tok: Token): bool {
 
 // `Name TypeParameters? = Type ;` after `type`.
 Parser.TsSkipTypeAliasRest(mut self): ParseResultError!void {
-    _ = try self.Expect(TokenKind.Ident, LexGoal.Div)
+    decl_start := self.cur.start
+    name_tok := try self.Expect(TokenKind.Ident, LexGoal.Div)
     if self.cur.kind == TokenKind.Lt {
         try self.TsSkipTypeParams()
     }
     _ = try self.Expect(TokenKind.Eq, LexGoal.Div)
     try self.TsSkipType()
+    decl_end := self.prev_tok.start +% self.prev_tok.len
+    if self.opts.velox_schema_lowering {
+        try self.RecordVxTypeDecl(name_tok, false, decl_start, decl_end)
+    }
     try self.ConsumeSemicolon(LexGoal.RegExp)
 }
 
 // `Name TypeParameters? (extends A, B)? { members }` after `interface`.
 Parser.TsSkipInterfaceRest(mut self): ParseResultError!void {
-    _ = try self.Expect(TokenKind.Ident, LexGoal.Div)
+    decl_start := self.cur.start
+    name_tok := try self.Expect(TokenKind.Ident, LexGoal.Div)
     if self.cur.kind == TokenKind.Lt {
         try self.TsSkipTypeParams()
     }
@@ -86,6 +92,10 @@ Parser.TsSkipInterfaceRest(mut self): ParseResultError!void {
         try self.TsSkipTypeReferenceList()
     }
     try self.TsSkipTypeLiteral()
+    decl_end := self.prev_tok.start +% self.prev_tok.len
+    if self.opts.velox_schema_lowering {
+        try self.RecordVxTypeDecl(name_tok, true, decl_start, decl_end)
+    }
 }
 
 // `A<T>, B.C, ...`: an `extends` list of an interface, an `implements` list of a class.
@@ -221,13 +231,17 @@ Parser.TsSkipAmbientDeclarators(mut self): ParseResultError!void {
 }
 
 // A body begun as `new_id` that turns out to be an overload or abstract signature (no `{` after its
-// parameters): it and every body begun inside it are dropped, and its parent is current again.
+// parameters): it and every body begun inside it are dropped, and its parent is current again. Every
+// deferred JSX helper/template reference recorded since it began is dropped with it, so no later patch
+// indexes a dropped body or the body that reuses its slot (`B-2`).
 Parser.TsDropBody(mut self, new_id: u32) {
     parent := self.bodies.Items()[int(new_id)].parent_body_id
+    jsx_mark := self.bodies.Items()[int(new_id)].saved_jsx
     for self.bodies.Len() > int(new_id) {
         _ = self.bodies.Pop()
     }
     self.cur_body_idx = int(parent)
+    self.RewindJsxDeferred(jsx_mark)
 }
 
 // Whether the function begun as `new_id`, its parameters and return type parsed, is a signature
@@ -535,7 +549,11 @@ Parser.TsTypeOnlyImport(mut self): ParseResultError!bool {
         self.Rewind(m)
         return false
     }
-    try self.TsSkipTypeOnlyClause()
+    if self.opts.velox_schema_lowering {
+        try self.TsParseVxTypeOnlyImportClause()
+    } else {
+        try self.TsSkipTypeOnlyClause()
+    }
     return true
 }
 
@@ -590,7 +608,11 @@ Parser.TsExportFormErased(mut self): ParseResultError!bool {
         k := self.PeekToken().kind
         if k == TokenKind.LBrace || k == TokenKind.Star {
             _ = try self.Advance(LexGoal.Div) // 'type'
-            try self.TsSkipTypeOnlyClause()
+            if self.opts.velox_schema_lowering {
+                try self.TsParseVxTypeOnlyExportClause()
+            } else {
+                try self.TsSkipTypeOnlyClause()
+            }
             return true
         }
         return false

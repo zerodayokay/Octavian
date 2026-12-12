@@ -60,6 +60,28 @@ GoesSparse(sv: &StoreView, index: u32): bool {
     return index > sv.cap && past > tuning.ElementsSparseGap && !dense_enough
 }
 
+/// Returns true when holey store `sv`, which must grow to hold element `index`, would be under
+/// `1 / tuning.ElementsSparseDensityDen` dense with it (E9). A table keyed by ever-increasing ids whose old
+/// entries are deleted (an app's pending-request map) never jumps past `tuning.ElementsSparseGap`, so without this it
+/// keeps every past id as a hole: its store, and every scan the collector makes of it, grow with the ids ever issued
+/// rather than the entries live. Stores up to `tuning.ElementsSparseGap` slots never move. O(length), paid only when
+/// the store must grow anyway, which copies as much.
+SparseOnGrowth(h: &ObjectHeap, sv: &StoreView, index: u32): bool {
+    if !IsHoley(sv.kind) || u64(sv.start) +% u64(index) < u64(sv.cap) || u64(index) <= tuning.ElementsSparseGap {
+        return false
+    }
+    var live: u64 = 0
+    var i: u32 = 0
+    for i < sv.len {
+        if v := ReadSlot(h, sv, SlotOf(sv, i)) {
+            _ = v
+            live = live +% 1
+        }
+        i = i +% 1
+    }
+    return tuning.ElementsSparseDensityDen *% (live +% 1) < u64(index) +% 1
+}
+
 /// Returns true when shape flags `flags` make every element non-configurable (S10: sealed or frozen).
 ElementsSealed(flags: u16): bool {
     return (shape.EffectiveAttrs(flags, shape.AttrDefaultData) & shape.AttrConfigurable) == 0
@@ -147,7 +169,7 @@ StoreElementIn(h: mut ObjectHeap, obj: u32, index: u32, v: word.Value, in_place:
     if !IsLatticeKind(sv.kind) {
         fail vm.RangeError
     }
-    if index >= sv.len && GoesSparse(&sv, index) {
+    if index >= sv.len && (GoesSparse(&sv, index) || SparseOnGrowth(&*h, &sv, index)) {
         dv := try ToDictionary(h, obj, &sv)
         try DictPut(h, obj, &dv, index, v_r.Get(), shape.AttrDefaultData, false)
         return none

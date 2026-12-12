@@ -19,7 +19,7 @@ FindTestWorkspaceRoot(io: Io): ?str {
 
 test "version agreement detects mismatch and accepts stamped module" (sys: &System) {
     mk_ver := "commit: 0373fed227b8c64eb9e22760776b6ad5ac380703\nbuild: 09a07bb11cb5a1e8\npath: .toolchain/mk-0373fed2/bin/mk.exe\n"
-    good_ver := "// Stamped from MK_VERSION by oct_ci stamp (L-213, L-310). Do not edit by hand.\n\nexport const MkCommit: str = \"0373fed227b8c64eb9e22760776b6ad5ac380703\"\nexport const MkBuild: str = \"09a07bb11cb5a1e8\"\n"
+    good_ver := "// Stamped from MK_VERSION by oct_ci stamp. Do not edit by hand.\n\nexport const MkCommit: str = \"0373fed227b8c64eb9e22760776b6ad5ac380703\"\nexport const MkBuild: str = \"09a07bb11cb5a1e8\"\n"
     f_ok := CheckVersionAgreement(sys.arena, mk_ver, good_ver).Must()
     Assert(f_ok.Len() == 0)
 
@@ -95,8 +95,8 @@ test "real planted VirtualQuery binary fails llvm-objdump shipping import check"
 
     b_base := [abs_mk, "build", base_pkg]
     b_vq := [abs_mk, "build", vq_pkg]
-    Assert(RunQuietInDir(sys, out_dir, b_base[..]).Must())
-    Assert(RunQuietInDir(sys, out_dir, b_vq[..]).Must())
+    Assert(RunQuietInDir(sys, out_dir, &b_base).Must())
+    Assert(RunQuietInDir(sys, out_dir, &b_vq).Must())
 
     base_imp := ReadBinaryImports(sys, objdump, JoinPath(sys.arena, out_dir, "t_base.exe").Must()).Must().Must()
     vq_imp := ReadBinaryImports(sys, objdump, JoinPath(sys.arena, out_dir, "t_vq.exe").Must()).Must().Must()
@@ -192,13 +192,13 @@ test "gate CLI argument parsing accepts valid options and rejects empty or unkno
     Assert(!d.show_help)
 
     a1 := ["--root", "alt", "--milestone", "L1", "--today", "2026-11-24"]
-    p1 := ParseGateArgs(a1[..]).Must()
+    p1 := ParseGateArgs(&a1).Must()
     Assert(p1.root == "alt")
     Assert(p1.milestone == "L1")
     Assert(p1.today == "2026-11-24")
 
     a2 := ["--root=alt2", "--milestone=L3", "--today=2026-12-01", "-h"]
-    p2 := ParseGateArgs(a2[..]).Must()
+    p2 := ParseGateArgs(&a2).Must()
     Assert(p2.root == "alt2")
     Assert(p2.milestone == "L3")
     Assert(p2.today == "2026-12-01")
@@ -208,7 +208,7 @@ test "gate CLI argument parsing accepts valid options and rejects empty or unkno
     for b in bad_lists {
         arr := [b]
         var rejected := false
-        _ = ParseGateArgs(arr[..]) else {
+        _ = ParseGateArgs(&arr) else {
             rejected = true
         }
         Assert(rejected)
@@ -317,21 +317,21 @@ test "L1-12 barrier IR analyzer and real mk --emit-ll check" (sys: &System) {
     // Case 1: BR4 clean (inline store, zero barrier call) and BR1 inlined with cold slow path.
     ir_good := "define i1 @CallerBR4(ptr %c, i32 %idx) {\n  store atomic i64 42, ptr %c monotonic, align 8\n  ret i1 true\n}\n\ndefine i1 @CallerBR1(ptr %c, ptr %cx) {\n  br i1 false, label %slow, label %fast\nslow:\n  call void @BarrierSlow(ptr %c)\n  br label %fast\nfast:\n  store atomic i64 9, ptr %c monotonic, align 8\n  ret i1 true\n}\n"
     arr_good := [ir_good]
-    rep_good := AnalyzeBarrierIr(sys.arena, arr_good[..]).Must()
+    rep_good := AnalyzeBarrierIr(sys.arena, &arr_good).Must()
     Assert(rep_good.found_br4_fn && !rep_good.br4_calls_barrier && rep_good.br4_init_helper_clean)
     Assert(rep_good.found_br1_fn && rep_good.br1_inlined && rep_good.br1_calls_slow_cold)
 
     // Case 2: initializing-store elision clean, write-barrier calls WriteBarrierValue directly (non-inlined case).
     ir_mkh12 := "define i1 @\"pkg.CallerBR4\"(ptr %c) {\n  %r = call i1 @InitValueNoBarrier(ptr %c)\n  ret i1 %r\n}\n\ndefine i1 @InitValueNoBarrier(ptr %c) {\n  ret i1 true\n}\n\ndefine i1 @\"pkg.CallerBR1\"(ptr %c) {\n  %r = call i1 @WriteBarrierValue(ptr %c)\n  ret i1 %r\n}\n\ndefine i1 @WriteBarrierValue(ptr %c) #0 {\n  ret i1 true\n}\n"
     arr_mkh12 := [ir_mkh12]
-    rep_mkh12 := AnalyzeBarrierIr(sys.arena, arr_mkh12[..]).Must()
+    rep_mkh12 := AnalyzeBarrierIr(sys.arena, &arr_mkh12).Must()
     Assert(rep_mkh12.found_br4_fn && !rep_mkh12.br4_calls_barrier && rep_mkh12.br4_calls_init_helper && rep_mkh12.br4_init_helper_clean)
     Assert(rep_mkh12.found_br1_fn && !rep_mkh12.br1_inlined)
 
     // Case 3: BR4 mistakenly calls BarrierSlow -> fails clean elision check.
     ir_bad_br4 := "define i1 @CallerBR4(ptr %c) {\n  call void @BarrierSlow(ptr %c)\n  ret i1 true\n}\n\ndefine i1 @CallerBR1(ptr %c) {\n  ret i1 true\n}\n"
     arr_bad := [ir_bad_br4]
-    rep_bad := AnalyzeBarrierIr(sys.arena, arr_bad[..]).Must()
+    rep_bad := AnalyzeBarrierIr(sys.arena, &arr_bad).Must()
     Assert(rep_bad.found_br4_fn && rep_bad.br4_calls_barrier)
 
     // Case 4: Real `mk build --release --emit-ll` end-to-end check on temporary probe package in $TEMP.

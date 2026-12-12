@@ -33,8 +33,8 @@ impl BuildLowering for BldSpecHook {
 BldEmitAdd(cb: mut lumen.CodeBuilder): lumen.LumenError!void {
     cb.SetRegisters(1, 1)
     s0 := try cb.AllocSlot(sem.SlotKind.Arith)
-    _ = try cb.Emit(ops.Op.AddImm, [lumen.OpReg(2), lumen.OpReg(1), lumen.OpImm(1), lumen.OpSlot(s0)][..])
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(2)][..])
+    _ = try cb.Emit(ops.Op.AddImm, &[lumen.OpReg(2), lumen.OpReg(1), lumen.OpImm(1), lumen.OpSlot(s0)])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(2)])
 }
 
 // Builds `rec` with the speculating hook (cell `cell`) and cells that hold `held`, into `g`.

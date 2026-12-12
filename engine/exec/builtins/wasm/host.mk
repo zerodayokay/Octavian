@@ -265,7 +265,7 @@ impl wasm.WasmHost for JsWasmHost {
             return -1
         }
         init_js := self.WasmRefToJs(init)
-        gt := runtime.ReserveTopWith(mut *self.env, [tb, init_js][..]) else {
+        gt := runtime.ReserveTopWith(mut *self.env, &[tb, init_js]) else {
             return -1
         }
         defer runtime.Release(mut *self.env, gt)

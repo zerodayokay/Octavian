@@ -108,7 +108,7 @@ struct PeaTRunOf {
 PeaTRun(a: &Arena, g: &helios_ir.Graph, x: u64, y: u64): layout.CompileError!PeaTRunOf from a {
     var m := try Model.New(a, 7, 10000)
     ins := [word.Undefined, word.Undefined, 2, word.Undefined, x, y]
-    o := try Run(a, g, ins[..], mut m)
+    o := try Run(a, g, &ins, mut m)
     return PeaTRunOf(o: o, m: m)
 }
 
@@ -329,7 +329,7 @@ PeaTAgree(a: &Arena, g1: &helios_ir.Graph, g2: &helios_ir.Graph): layout.Compile
             return false
         }
         ins := [word.Undefined, word.Undefined, 2, word.Undefined, pair[0], pair[1]]
-        if !try PeaTSameRuns(a, g2, &r1, &r2, ins[..]) {
+        if !try PeaTSameRuns(a, g2, &r1, &r2, &ins) {
             return false
         }
     }
@@ -373,11 +373,11 @@ test "L7-07 escape analysis harness: the run comparison holds object identity an
     r1 := try PeaTRun(a, &one, PeaTObj(9), PeaTW(0))
     r2 := try PeaTRun(a, &two, PeaTObj(9), PeaTW(0))
     r3 := try PeaTRun(a, &one, PeaTObj(9), PeaTW(0))
-    Assert(try PeaTSameRuns(a, &one, &r1, &r3, ins[..]))
-    Assert(!try PeaTSameRuns(a, &two, &r1, &r2, ins[..]) && !try PeaTSameRuns(a, &one, &r2, &r1, ins[..]))
+    Assert(try PeaTSameRuns(a, &one, &r1, &r3, &ins))
+    Assert(!try PeaTSameRuns(a, &two, &r1, &r2, &ins) && !try PeaTSameRuns(a, &one, &r2, &r1, &ins))
     // A different returned value is told apart too.
     g := try PeaTParse(a, PeaTNoEscape)
     x := try PeaTRun(a, &g, PeaTW(1), PeaTW(2))
     y := try PeaTRun(a, &g, PeaTW(1), PeaTW(3))
-    Assert(!try PeaTSameRuns(a, &g, &x, &y, ins[..]))
+    Assert(!try PeaTSameRuns(a, &g, &x, &y, &ins))
 }

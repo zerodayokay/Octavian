@@ -238,7 +238,7 @@ test "liftoff_all_236_simd128_opcodes_baseline_v2_v3" (sys: &System) {
     // Confirm we tested EVERY SINGLE ONE of the 236 WebAssembly Core 2.0 SIMD128 opcodes!
     Assert(count == 236)
 
-    // Params: (i32, i64, f32, f64, v128, v128, v128) -> ()
+    // Params: (i32, i64, f32, f64, v128, v128, v128) ->
     bytes := BuildTestModule(a, b"\x7F\x7E\x7D\x7C\x7B\x7B\x7B", b"", b"\x00", body.out.Items(), true)
     var m := wasm.ValidateModule(alloc, bytes).Must()
     defer m.Free(alloc)
@@ -278,7 +278,7 @@ test "trampolines_win64_and_sysv_all_shapes" (sys: &System) {
     var ft0 := BuildFuncType(alloc, [wasm.ValType.I32][0..0], [wasm.ValType.I32][0..0])
     defer ft0.Free(alloc)
     // 2. Scalar fast-eligible `(i32, f32, f64, i32) -> f64`
-    var ft_fast := BuildFuncType(alloc, [wasm.ValType.I32, wasm.ValType.F32, wasm.ValType.F64, wasm.ValType.I32][..], [wasm.ValType.F64][..])
+    var ft_fast := BuildFuncType(alloc, &[wasm.ValType.I32, wasm.ValType.F32, wasm.ValType.F64, wasm.ValType.I32], &[wasm.ValType.F64])
     defer ft_fast.Free(alloc)
     // 3. Overflow + v128 + multi-value `(9 GPR, 10 XMM incl. v128) -> (6 GPR, 6 XMM incl. v128)`
     ovf_params := [
@@ -291,7 +291,7 @@ test "trampolines_win64_and_sysv_all_shapes" (sys: &System) {
         wasm.ValType.I32, wasm.ValType.I64, wasm.ValType.I32, wasm.ValType.I64, wasm.ValType.I32, wasm.ValType.I64,
         wasm.ValType.F32, wasm.ValType.F64, wasm.ValType.V128, wasm.ValType.F32, wasm.ValType.F64, wasm.ValType.V128,
     ]
-    var ft_ovf := BuildFuncType(alloc, ovf_params[..], ovf_results[..])
+    var ft_ovf := BuildFuncType(alloc, &ovf_params, &ovf_results)
     defer ft_ovf.Free(alloc)
 
     Assert(IsFastJsWrapperEligible(&ft0))
@@ -391,7 +391,7 @@ test "liftoff_bulk_memory_tables_globals_refs" (sys: &System) {
 
     var mod := WBin.New(a)
     mod.Header()
-    // Type 0: () -> ()
+    // Type 0: ->
     var tsec := WBin.New(a)
     tsec.U32(1)
     tsec.B(0x60)

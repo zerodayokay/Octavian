@@ -15,7 +15,7 @@ import oct_heap.word
 // execute the same protocol.
 
 /// Bit 0 of `cx.interrupt`, priority 1: end the agent (triggers teardown).
-export const InterruptTermBit: u32 = 1 << 0
+export const InterruptTermBit: u32 = trusted.TermInterruptMask
 
 /// Bit 1, priority 2: the public collector's handshake.
 export const InterruptGcBit: u32 = 1 << 1

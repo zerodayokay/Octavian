@@ -37,13 +37,13 @@ BigIntErrToJs(env: mut Env, err: bigint.BigIntError): word.Value {
 MakeSmallBigInt(env: mut Env, neg: bool, mag_val: u64): word.Value {
     var h := HeapOf(mut *env.s)
     if mag_val == 0 {
-        idx := bigint.NewBigInt(mut h, false, BiEmptyLimbs[..]) else err {
+        idx := bigint.NewBigInt(mut h, false, &BiEmptyLimbs) else err {
             return BigIntErrToJs(env, err)
         }
         return word.EncodeBigIntUnchecked(idx)
     }
     limbs: [1]u64 = [mag_val]
-    idx := bigint.NewBigInt(mut h, neg, limbs[..]) else err {
+    idx := bigint.NewBigInt(mut h, neg, &limbs) else err {
         return BigIntErrToJs(env, err)
     }
     return word.EncodeBigIntUnchecked(idx)

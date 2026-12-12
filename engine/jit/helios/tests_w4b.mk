@@ -36,6 +36,10 @@ impl LowSource for W4bLowSource {
         return true
     }
 
+    NativeBase(&self): u32 {
+        return LowNoOrdinal
+    }
+
     HostFast(&self, target: u32): ?LowHostFast {
         _ = target
         return none
@@ -48,6 +52,7 @@ impl LowSource for W4bLowSource {
                 arity: 1,
                 values: true,
                 flags: helios_ir.CallMayCollect | helios_ir.CallMayThrow | helios_ir.CallMayRunScript,
+                arg_guards: 0,
             ))
         }
         return none
@@ -103,8 +108,20 @@ impl LowSource for W4bLowSource {
         return self.stub.IsSharedArrayBufferShape(shape_id)
     }
 
+    IsArrayBufferShape(&self, shape_id: u32): bool {
+        return self.stub.IsArrayBufferShape(shape_id)
+    }
+
+    ClosureDesc(&self, child_fn_index: u32): ?LowClosureDesc from self {
+        return self.stub.ClosureDesc(child_fn_index)
+    }
+
     AddInlineProtoCell(&self, shape_id: u32, key_atom: u32): u32 {
         return self.stub.AddInlineProtoCell(shape_id, key_atom)
+    }
+
+    WasmInlineSite(&self, fn_index: u32, pc: u32): ?LowWasmInlineBody {
+        return self.stub.WasmInlineSite(fn_index, pc)
     }
 }
 
@@ -150,11 +167,11 @@ test "W4B: LowStringCharCodeAtMeta resolves dynamically and LowEmitStringCharCod
     sl0 := cb.AllocSlot(sem.SlotKind.Prop).Must()
     sl1 := cb.AllocSlot(sem.SlotKind.Call).Must()
     get_ops := [lumen.OpReg(2), lumen.OpReg(0), lumen.OpConst(k_atom), lumen.OpSlot(sl0)]
-    _ = cb.Emit(ops.Op.GetNamed, get_ops[..]).Must()
+    _ = cb.Emit(ops.Op.GetNamed, &get_ops).Must()
     call_ops := [lumen.OpReg(3), lumen.OpReg(2), lumen.OpReg(0), lumen.OpRegRun(1, 1), lumen.OpSlot(sl1)]
-    _ = cb.Emit(ops.Op.Call, call_ops[..]).Must()
+    _ = cb.Emit(ops.Op.Call, &call_ops).Must()
     ret_ops := [lumen.OpReg(3)]
-    _ = cb.Emit(ops.Op.Return, ret_ops[..]).Must()
+    _ = cb.Emit(ops.Op.Return, &ret_ops).Must()
     rec := cb.Build().Must()
 
     var sp_site := ic.EmptyPropIcSite
@@ -176,7 +193,7 @@ test "W4B: LowStringCharCodeAtMeta resolves dynamically and LowEmitStringCharCod
     var profs: [2]SiteProfile = [BuildEmptyProfile(), BuildEmptyProfile()]
     profs[0].types = sem.FbAny
     profs[1].types = sem.FbAny
-    input := CompileInput(rec: &rec, profiles: profs[..])
+    input := CompileInput(rec: &rec, profiles: &profs)
     cells := LiveValidityCells(realm_cells: none, cluster_cells: none)
     callees := O12aCallees.Empty()
     var g := helios_ir.Graph.New(a)
@@ -212,9 +229,9 @@ test "W4B: LowRayProp lowers user-prototype PropKindProtoInline to CallFast(LowH
     k_atom := cb.consts.AddAtom(99, "nextToken").Must()
     sl0 := cb.AllocSlot(sem.SlotKind.Prop).Must()
     get_ops := [lumen.OpReg(1), lumen.OpReg(0), lumen.OpConst(k_atom), lumen.OpSlot(sl0)]
-    get_pc := cb.Emit(ops.Op.GetNamed, get_ops[..]).Must()
+    get_pc := cb.Emit(ops.Op.GetNamed, &get_ops).Must()
     ret_ops := [lumen.OpReg(1)]
-    _ = cb.Emit(ops.Op.Return, ret_ops[..]).Must()
+    _ = cb.Emit(ops.Op.Return, &ret_ops).Must()
     rec := cb.Build().Must()
 
     var up_site := ic.EmptyPropIcSite
@@ -237,7 +254,7 @@ test "W4B: LowRayProp lowers user-prototype PropKindProtoInline to CallFast(LowH
     var low := W4bLowering(a: a, src: src)
     var profs: [1]SiteProfile = [BuildEmptyProfile()]
     profs[0].types = sem.FbAny
-    input := CompileInput(rec: &rec, profiles: profs[..])
+    input := CompileInput(rec: &rec, profiles: &profs)
     cells := LiveValidityCells(realm_cells: none, cluster_cells: none)
     callees := O12aCallees.Empty()
     var g := helios_ir.Graph.New(a)

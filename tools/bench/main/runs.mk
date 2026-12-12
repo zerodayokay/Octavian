@@ -96,7 +96,7 @@ export BenchRow(a: &Arena, out: str into a, bench: str, row_name: str into a, by
             last = line.Trim()
         }
     }
-    v := json.Parse(a, last) else {
+    v := json.ParseDom(a, last) else {
         return Step.Failed(why: "mk bench printed no JSON record")
     }
     results := v.Get("results") else {
@@ -140,7 +140,7 @@ export BenchRow(a: &Arena, out: str into a, bench: str, row_name: str into a, by
 }
 
 // Num is a number member of v, or 0.
-Num(v: &json.Value, key: str): f64 {
+Num(v: &json.DomValue, key: str): f64 {
     x := v.Get(key) else {
         return 0.0
     }

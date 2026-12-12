@@ -38,6 +38,6 @@ NewFirstHeliosInstaller(a: &Alloc): layout.CompileError!CodeInstaller from a {
     shims := try BuildFirstHeliosShimTable()
     var inst := CodeInstaller.NewFresh(a, 1) else err { fail InstSpaceError(err) }
     onerr inst.Release()
-    try inst.SetShims(shims[..])
+    try inst.SetShims(&shims)
     return inst
 }

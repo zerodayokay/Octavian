@@ -24,7 +24,7 @@ ResolveRemoteIsolatedTarget(env: mut runtime.Env, pub_fn: word.Value, body_id: u
     if !word.IsObject(pub_fn) {
         return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "isolated call target is not an object")
     }
-    t := runtime.ReserveTopWith(env, [pub_fn][..]) else { return word.Exc }
+    t := runtime.ReserveTopWith(env, &[pub_fn]) else { return word.Exc }
     defer runtime.Release(env, t)
 
     pub_idx0 := word.RefIndex(t.Load(&*env.vs, 0))
@@ -55,7 +55,7 @@ ResolveRemoteIsolatedTarget(env: mut runtime.Env, pub_fn: word.Value, body_id: u
             return runtime.InternalIn(env)
         }
         var no_imports: [0]lumen.ImportBindingMapEntry = []
-        local_fn_idx = runtime.CompileIsolatedBody(env, &hs.code, &sc, &unit, body_id, no_imports[..]) else {
+        local_fn_idx = runtime.CompileIsolatedBody(env, &hs.code, &sc, &unit, body_id, &no_imports) else {
             return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "isolated: failed to compile remote function bytecode")
         }
         env.jobs.CacheRemoteIsolatedFn(word.RefIndex(t.Load(&*env.vs, 0)), local_fn_idx)
@@ -112,7 +112,7 @@ export ExecuteCallPayload(
         _ = WriteU8(out_bytes, CallReplyErr)
         return CallExecResult(immediate: true, status: CallReplyErr)
     }
-    fn_root := runtime.ReserveTopWith(env, [word.Undefined][..]) else {
+    fn_root := runtime.ReserveTopWith(env, &[word.Undefined]) else {
         _ = WriteU8(out_bytes, CallReplyErr)
         return CallExecResult(immediate: true, status: CallReplyErr)
     }
@@ -143,7 +143,7 @@ export ExecuteCallPayload(
             }
             if word.IsSentinel(resolved_fn) {
                 err_v := runtime.TakePending(env)
-                et := runtime.ReserveTopWith(env, [err_v][..]) else {
+                et := runtime.ReserveTopWith(env, &[err_v]) else {
                     _ = WriteU8(out_bytes, CallReplyErr)
                     return CallExecResult(immediate: true, status: CallReplyErr)
                 }
@@ -175,7 +175,7 @@ export ExecuteCallPayload(
         if !runtime.IsCallable(env, fn_root.Load(&*env.vs, 0)) {
             _ = runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "agent.call: export is not a function")
             err_v := runtime.TakePending(env)
-            et := runtime.ReserveTopWith(env, [err_v][..]) else {
+            et := runtime.ReserveTopWith(env, &[err_v]) else {
                 _ = WriteU8(out_bytes, CallReplyErr)
                 return CallExecResult(immediate: true, status: CallReplyErr)
             }
@@ -346,7 +346,7 @@ export ExecuteCallPayload(
 }
 
 AttachCallReplyMeta(env: mut runtime.Env, fn_obj: word.Value, sender: AgentId, call_id: u64) {
-    t := runtime.ReserveTopWith(env, [fn_obj][..]) else { return }
+    t := runtime.ReserveTopWith(env, &[fn_obj]) else { return }
     defer runtime.Release(env, t)
     _ = DefineDataProp(env, t.Load(&*env.vs, 0), "__c", word.BoxInt32(Trunc[i32](sender.cluster)), HiddenAttrs)
     _ = DefineDataProp(env, t.Load(&*env.vs, 0), "__s", word.BoxInt32(Trunc[i32](sender.slot)), HiddenAttrs)
@@ -362,7 +362,7 @@ export ReadCallReplyMeta(env: mut runtime.Env, fn_obj: word.Value): ?(caller: Ag
         return none
     }
     // Slots: 0=fn_obj, 1=vc, 2=vs_, 3=vslo, 4=vshi, 5=vclo, 6=vchi
-    t := runtime.ReserveTopWith(env, [fn_obj, word.Undefined, word.Undefined, word.Undefined, word.Undefined, word.Undefined, word.Undefined][..]) else { return none }
+    t := runtime.ReserveTopWith(env, &[fn_obj, word.Undefined, word.Undefined, word.Undefined, word.Undefined, word.Undefined, word.Undefined]) else { return none }
     defer runtime.Release(env, t)
     c := InternStr(env, "__c") else { return none }
     s := InternStr(env, "__s") else { return none }
@@ -410,7 +410,7 @@ export SettleOutgoingCallReply(env: mut runtime.Env, call_id: u64, bytes: []u8):
     rej_fn := runtime.GetPinnedJobRoot(&*env, meta.reject_pin)
 
     // Clear pinned slots right after loading into Temps so the Promise can be collected after settlement.
-    t := runtime.ReserveTopWith(env, [p, res_fn, rej_fn, word.Undefined][..]) else {
+    t := runtime.ReserveTopWith(env, &[p, res_fn, rej_fn, word.Undefined]) else {
         runtime.UnpinJobRoot(env, meta.promise_pin)
         runtime.UnpinJobRoot(env, meta.resolve_pin)
         runtime.UnpinJobRoot(env, meta.reject_pin)
@@ -475,7 +475,7 @@ export SettlePendingSpawn(env: mut runtime.Env, spawn_id: u64, ok: bool, err_typ
     rej_fn := runtime.GetPinnedJobRoot(&*env, meta.reject_pin)
     ag_obj := runtime.GetPinnedJobRoot(&*env, meta.agent_obj_pin)
 
-    t := runtime.ReserveTopWith(env, [p, res_fn, rej_fn, ag_obj, word.Undefined][..]) else {
+    t := runtime.ReserveTopWith(env, &[p, res_fn, rej_fn, ag_obj, word.Undefined]) else {
         runtime.UnpinJobRoot(env, meta.promise_pin)
         runtime.UnpinJobRoot(env, meta.resolve_pin)
         runtime.UnpinJobRoot(env, meta.reject_pin)
@@ -520,7 +520,7 @@ export SettlePendingSpawn(env: mut runtime.Env, spawn_id: u64, ok: bool, err_typ
 }
 
 AttachScopeIdMeta(env: mut runtime.Env, obj: word.Value, scope_id: u64) {
-    t := runtime.ReserveTopWith(env, [obj][..]) else { return }
+    t := runtime.ReserveTopWith(env, &[obj]) else { return }
     defer runtime.Release(env, t)
     _ = DefineDataProp(env, t.Load(&*env.vs, 0), "__oct_scope_lo", word.Box(U64ToF64(scope_id & 0xFFFF_FFFF)), HiddenAttrs)
     _ = DefineDataProp(env, t.Load(&*env.vs, 0), "__oct_scope_hi", word.Box(U64ToF64(scope_id >> 32)), HiddenAttrs)
@@ -532,7 +532,7 @@ export ReadScopeId(env: mut runtime.Env, obj: word.Value): ?u64 {
         return none
     }
     // Slots: 0=obj, 1=vlo, 2=vhi
-    t := runtime.ReserveTopWith(env, [obj, word.Undefined, word.Undefined][..]) else { return none }
+    t := runtime.ReserveTopWith(env, &[obj, word.Undefined, word.Undefined]) else { return none }
     defer runtime.Release(env, t)
     slo := InternStr(env, "__oct_scope_lo") else { return none }
     shi := InternStr(env, "__oct_scope_hi") else { return none }
@@ -549,7 +549,7 @@ export ReadScopeId(env: mut runtime.Env, obj: word.Value): ?u64 {
 
 AbortScopeState(env: mut runtime.Env, sc_entry: mut runtime.ScopeEntry, reason: word.Value) {
     sig_r := runtime.GetPinnedJobRoot(&*env, sc_entry.signal_obj_pin)
-    t := runtime.ReserveTopWith(env, [reason, sig_r][..]) else { return }
+    t := runtime.ReserveTopWith(env, &[reason, sig_r]) else { return }
     defer runtime.Release(env, t)
     if !sc_entry.aborted {
         sc_entry.aborted = true
@@ -584,7 +584,7 @@ export TryFinishScope(env: mut runtime.Env, scope_id: u64): void {
     cb_val := if sc_entry.has_callback_val { runtime.GetPinnedJobRoot(&*env, sc_entry.callback_val_pin) } else { word.Undefined }
     rej_val := if sc_entry.has_reject_reason { runtime.GetPinnedJobRoot(&*env, sc_entry.reject_reason_pin) } else { word.Undefined }
 
-    t := runtime.ReserveTopWith(env, [p, res_fn, rej_fn, cb_val, rej_val][..]) else {
+    t := runtime.ReserveTopWith(env, &[p, res_fn, rej_fn, cb_val, rej_val]) else {
         runtime.UnpinJobRoot(env, sc_entry.outer_promise_pin)
         runtime.UnpinJobRoot(env, sc_entry.outer_resolve_pin)
         runtime.UnpinJobRoot(env, sc_entry.outer_reject_pin)
@@ -637,7 +637,7 @@ export NotifyScopeTaskSettled(env: mut runtime.Env, scope_id: u64, ok: bool, val
 
 /// Records settlement of `scope(fn)`'s outer callback return value/Promise (`04 6`).
 export HandleScopeThenSettled(env: mut runtime.Env, callee_fn: word.Value, ok: bool, val_or_err: word.Value): void {
-    t := runtime.ReserveTopWith(env, [val_or_err, callee_fn][..]) else { return }
+    t := runtime.ReserveTopWith(env, &[val_or_err, callee_fn]) else { return }
     defer runtime.Release(env, t)
     callee_w := t.Load(&*env.vs, 1)
     scope_id := ReadScopeId(env, callee_w) else { return }
@@ -713,7 +713,7 @@ export PinPromiseQuad(
 export StartScope(env: mut runtime.Env, fn_val: word.Value, concurrency: u32): word.Value {
     // Temporaries: 0=fn_val, 1=outer_p, 2=outer_res, 3=outer_rej, 4=sig_obj, 5=s_obj, 6=ret
     u := word.Undefined
-    var t := runtime.ReserveTopWith(env, [fn_val, u, u, u, u, u, u][..]) else { return word.Exc }
+    var t := runtime.ReserveTopWith(env, &[fn_val, u, u, u, u, u, u]) else { return word.Exc }
     defer runtime.Release(env, t)
     if !runtime.IsCallable(env, t.Load(&*env.vs, 0)) {
         return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "scope: callback must be a function")
@@ -767,7 +767,7 @@ export StartScope(env: mut runtime.Env, fn_val: word.Value, concurrency: u32): w
     env.jobs.IncActiveScopes()
 
     var call_args: [1]word.Value = [t.Load(&*env.vs, 5)]
-    ret := runtime.CallFunction(env, t.Load(&*env.vs, 0), word.Undefined, call_args[..])
+    ret := runtime.CallFunction(env, t.Load(&*env.vs, 0), word.Undefined, &call_args)
     if ret == word.Term {
         if sc_opt := env.jobs.GetScope(scope_id) {
             var sc_e := sc_opt
@@ -837,7 +837,7 @@ export SettleAgentExitReply(env: mut runtime.Env, call_id: u64, with_exit_record
     res_fn := runtime.GetPinnedJobRoot(&*env, meta.resolve_pin)
     rej_fn := runtime.GetPinnedJobRoot(&*env, meta.reject_pin)
 
-    t := runtime.ReserveTopWith(env, [p, res_fn, rej_fn, word.Undefined][..]) else {
+    t := runtime.ReserveTopWith(env, &[p, res_fn, rej_fn, word.Undefined]) else {
         runtime.UnpinJobRoot(env, meta.promise_pin)
         runtime.UnpinJobRoot(env, meta.resolve_pin)
         runtime.UnpinJobRoot(env, meta.reject_pin)

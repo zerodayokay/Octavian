@@ -412,6 +412,9 @@ export view struct AgentLoop {
     // In-job guard flag: true while a job or a microtask checkpoint is running (`RunJob`, `MicrotaskCheckpoint`).
     // Kept on AgentLoop rather than Cx because only this loop reads it, while `cx.entry_top` tracks activation entries.
     in_job: bool
+    // Optional deterministic replay hook table.
+    replay_hooks: ?exec_rt.ClusterReplayHooks
+    replay_seq: u64
 }
 
 /// Creates a new AgentLoop ready to run on the agent's task, over the views of the agent's block (`AgentBlock.Split`):
@@ -456,6 +459,8 @@ export AgentLoop.New(
         release_heap_ctx: 0,
         soft_thrown: false,
         in_job: false,
+        replay_hooks: none,
+        replay_seq: 0,
     )
 }
 
@@ -507,6 +512,11 @@ export AgentLoop.SetAfterTaskHook(mut self, hook: ?fn(mut AgentLoop)) {
 /// Installs an optional handler invoked for each non-job `InboxRecord` moved from the inbox.
 export AgentLoop.SetOnRecordHook(mut self, hook: ?fn(mut AgentLoop, InboxRecord): JobStatus) {
     self.on_record_fn = hook
+}
+
+/// Installs or clears optional deterministic replay hooks on this `AgentLoop`.
+export AgentLoop.SetReplayHooks(mut self, hooks: ?exec_rt.ClusterReplayHooks) {
+    self.replay_hooks = hooks
 }
 
 /// Appends a job to the agent's FIFO task queue.
@@ -741,7 +751,8 @@ export AgentLoop.MoveInbox(mut self): bool {
     }
 }
 
-/// Moves all timers whose deadline `<= now_ns` from the timer min-heap into the FIFO task queue.
+/// Moves all timers whose deadline `<= now_ns` from the timer min-heap into the FIFO task queue (04-agents.md 12.3).
+/// When `replay_hooks` is installed, gates each firing via `before_deliver` and logs via `on_event`.
 export AgentLoop.FireTimers(mut self, now_ns: u64): bool {
     for {
         top := self.timers.Peek() else {
@@ -749,6 +760,33 @@ export AgentLoop.FireTimers(mut self, now_ns: u64): bool {
         }
         if top.fire_at_ns > now_ns {
             return true
+        }
+        if rh := self.replay_hooks {
+            var ev := exec_rt.ReplayEvent(
+                seq: 0,
+                agent_id: self.rec.id.slot +% 1,
+                kind: exec_rt.ReplayEventKind.TimerFire,
+                logical_id: top.seq,
+                payload_hash: exec_rt.HashReplayU64(top.fire_at_ns, top.job.arg),
+            )
+            dec := rh.BeforeDeliver(ev)
+            if dec == exec_rt.ReplayDecision.Defer {
+                return true
+            }
+            popped := self.timers.Pop() else {
+                return true
+            }
+            if dec == exec_rt.ReplayDecision.Abort {
+                continue
+            }
+            self.timers_fired += 1
+            self.tasks.Push(popped.job) else {
+                return false
+            }
+            self.replay_seq = self.replay_seq +% 1
+            ev.seq = self.replay_seq
+            rh.OnEvent(ev)
+            continue
         }
         popped := self.timers.Pop() else {
             return true

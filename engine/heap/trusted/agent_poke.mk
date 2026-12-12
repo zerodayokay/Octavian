@@ -4,6 +4,7 @@
 
 import cx
 import oct_base.sync
+import std.atomic
 import std.raw
 
 // The agent's poke token. An environment's string heap holds the
@@ -25,6 +26,13 @@ export plain view struct AgentPoke {
 /// other Cx is refused. The Poke is never derived from the Cx: a Cx can live outside every block.
 export AgentPoke.Pairs(&self, c: &cx.Cx): bool {
     return raw.Addr(raw.Of(c)) == raw.Addr(raw.Of(self.p)) +% Trunc[uint](BlockCxOffset)
+}
+
+/// True after this agent has taken TERM, even if an inner JS poll already
+/// cleared the pending word. A shared caller cannot borrow the mutable tail.
+export AgentPoke.TermTaken(&self, c: &cx.Cx): bool {
+    // relaxed; only this task writes the latch and it never crosses tasks.
+    return self.p.term_taken.Load(atomic.Relaxed) != 0 && self.Pairs(c)
 }
 
 /// True when an interrupt bit is pending (the polls' fast path, CT11.2, RY4).

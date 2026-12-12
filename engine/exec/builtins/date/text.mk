@@ -45,12 +45,12 @@ DateLocalText(env: mut runtime.Env, tv: f64, kind: LocalFormatKind): word.Value 
     tv_ms := Ms(tv)
     offset_ms := LocalOffsetMsIn(&*env, tv_ms)
     var tz_buf: [64]u8 = [0; 64]
-    tz_len := WriteSystemTimeZoneIdIn(&*env, mut tz_buf[..])
+    tz_len := WriteSystemTimeZoneIdIn(&*env, mut tz_buf)
     var buf: [DateLocalTextCap]u8 = [0; DateLocalTextCap]
     n := match kind {
-        .ToString { FormatToStringWithZone(tv_ms, offset_ms, tz_buf[0..tz_len], mut buf[..]) }
-        .ToDateString { FormatToDateStringWithZone(tv_ms, offset_ms, mut buf[..]) }
-        .ToTimeString { FormatToTimeStringWithZone(tv_ms, offset_ms, tz_buf[0..tz_len], mut buf[..]) }
+        .ToString { FormatToStringWithZone(tv_ms, offset_ms, tz_buf[0..tz_len], mut buf) }
+        .ToDateString { FormatToDateStringWithZone(tv_ms, offset_ms, mut buf) }
+        .ToTimeString { FormatToTimeStringWithZone(tv_ms, offset_ms, tz_buf[0..tz_len], mut buf) }
     }
     return string.NewString(env, buf[0..n])
 }
@@ -128,7 +128,7 @@ export DateProtoToJson(env: mut runtime.Env, fp: u64): word.Value {
     if word.IsSentinel(f) {
         return f
     }
-    return runtime.Call(env, f, runtime.ThisArg(&*env, fp), NoArgs[..])
+    return runtime.Call(env, f, runtime.ThisArg(&*env, fp), &NoArgs)
 }
 
 const NoArgs: [0]word.Value = []

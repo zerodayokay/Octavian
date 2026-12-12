@@ -91,12 +91,12 @@ test "L1-59: a pre-decoded operand byte past the code's end reads as 0, and T4p 
     // LdInt r1, 5; Return r1, and nothing after: dispatching Return at pc 3, T6 pre-reads pc 5, past the slice.
     code: [5]u8 = [ops.OpCode(ops.Op.LdInt), 1, 5, ops.OpCode(ops.Op.Return), 1]
     for id in ShapeIds {
-        Assert(RunCode(ShapeLoop(id).Must(), mut h, mut vs, consts[..], code[..]) == word.BoxInt32(5))
+        Assert(RunCode(ShapeLoop(id).Must(), mut h, mut vs, &consts, &code) == word.BoxInt32(5))
     }
     // T4p packs fp into 32 bits: a larger one is the Fallback word before any read (never a truncated fp).
     t4p := ShapeLoop(tuning.DispatchT4p).Must()
     var thrown: u32 = Untouched
-    Assert(t4p(mut h, mut vs, u64(1) << 32, consts[..], code[..], 0, mut thrown) == rt.Fallback)
+    Assert(t4p(mut h, mut vs, u64(1) << 32, &consts, &code, 0, mut thrown) == rt.Fallback)
     Assert(thrown == 0)
     vs.Release()
 }

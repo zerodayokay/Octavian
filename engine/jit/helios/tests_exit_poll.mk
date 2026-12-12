@@ -24,15 +24,15 @@ ExitPollBuild(g: mut helios_ir.Graph, shape: ExitPollShape, op: helios_ir.Op): l
     b2 := try g.AddBlock()
     b3 := try g.AddBlock()
     p := try g.AddImm(b0, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
-    fs := try g.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, [p, p, p, p][..])
-    t := try g.AddImm(b0, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Int32)), [p][..])
+    fs := try g.InternFrameState(0, 0, helios_ir.NoFrameState, helios_ir.NoReg, &[p, p, p, p])
+    t := try g.AddImm(b0, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Int32)), &[p])
     var poll := helios_ir.NoNode
     match shape {
         .Irreducible {
             // b0 -> b1 | b2; b1 -> b2 | b3; b2: call, poll, jump b1 (b1 does not dominate b2).
             _ = try g.SetBranch(b0, t, b1, b2)
             _ = try g.SetBranch(b1, t, b2, b3)
-            _ = try g.Add(b2, op, helios_ir.Rep.Tagged, [p, p][..])
+            _ = try g.Add(b2, op, helios_ir.Rep.Tagged, &[p, p])
             poll = try g.Add(b2, helios_ir.Op.Poll, helios_ir.Rep.None, helios_ir.NoInputs)
             _ = try g.SetJump(b2, b1)
         }
@@ -42,7 +42,7 @@ ExitPollBuild(g: mut helios_ir.Graph, shape: ExitPollShape, op: helios_ir.Op): l
             b5 := try g.AddBlock()
             _ = try g.SetJump(b0, b1)
             _ = try g.SetBranch(b1, t, b2, b4)
-            _ = try g.Add(b2, op, helios_ir.Rep.Tagged, [p, p][..])
+            _ = try g.Add(b2, op, helios_ir.Rep.Tagged, &[p, p])
             _ = try g.SetJump(b2, b5)
             _ = try g.SetJump(b4, b5)
             b6 := try g.AddBlock()
@@ -54,11 +54,11 @@ ExitPollBuild(g: mut helios_ir.Graph, shape: ExitPollShape, op: helios_ir.Op): l
             // b1: (call); branch -> b2 | b3. b2: (call), poll, jump b1.
             _ = try g.SetJump(b0, b1)
             if shape == ExitPollShape.HeaderCall {
-                _ = try g.Add(b1, op, helios_ir.Rep.Tagged, [p, p][..])
+                _ = try g.Add(b1, op, helios_ir.Rep.Tagged, &[p, p])
             }
             _ = try g.SetBranch(b1, t, b2, b3)
             if shape == ExitPollShape.LatchCall {
-                _ = try g.Add(b2, op, helios_ir.Rep.Tagged, [p, p][..])
+                _ = try g.Add(b2, op, helios_ir.Rep.Tagged, &[p, p])
             }
             poll = try g.Add(b2, helios_ir.Op.Poll, helios_ir.Rep.None, helios_ir.NoInputs)
             _ = try g.SetJump(b2, b1)

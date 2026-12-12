@@ -259,7 +259,7 @@ test "o2_simd_all_236_live_opcodes_baseline_v2_v3_win_linux" (sys: &System) {
     // Params: (i32, i64, f32, f64, v128, v128, v128) -> Results: (i32, i64, f32, f64, v128)
     params: [7]u8 = [0x7F, 0x7E, 0x7D, 0x7C, 0x7B, 0x7B, 0x7B]
     results: [5]u8 = [0x7F, 0x7E, 0x7D, 0x7C, 0x7B]
-    bytes := BuildTestModule(a, params[..], results[..], locals.out.Items(), body.out.Items(), true)
+    bytes := BuildTestModule(a, &params, &results, locals.out.Items(), body.out.Items(), true)
     m := ValidateTestMod(alloc, bytes)
     defer m.Free(alloc)
 
@@ -313,7 +313,7 @@ test "o2_simd_guarded_all_22_mem_trap_sites_exact" (sys: &System) {
     locals.U32(0)
     params: [7]u8 = [0x7F, 0x7E, 0x7D, 0x7C, 0x7B, 0x7B, 0x7B]
     results: [1]u8 = [0x7B]
-    bytes := BuildTestModule(a, params[..], results[..], locals.out.Items(), body.out.Items(), true)
+    bytes := BuildTestModule(a, &params, &results, locals.out.Items(), body.out.Items(), true)
     m := ValidateTestMod(alloc, bytes)
     defer m.Free(alloc)
 
@@ -553,7 +553,7 @@ test "o2_simd_b1_vecbin_veccmp_scratch_no_self_clobber" (sys: &System) {
     no_locs.U32(0)
     ps2: [2]u8 = [0x7B, 0x7B]
     rs1: [1]u8 = [0x7B]
-    min_m := ValidateTestMod(alloc, BuildTestModule(a, ps2[..], rs1[..], no_locs.out.Items(), min_code.out.Items(), false))
+    min_m := ValidateTestMod(alloc, BuildTestModule(a, &ps2, &rs1, no_locs.out.Items(), min_code.out.Items(), false))
     defer min_m.Free(alloc)
 
     // 2. Spilled `f32x4.gt(p0, p1)`: call before & after so `p0`, `p1`, and `res` ALL cross calls -> `Spill16`!

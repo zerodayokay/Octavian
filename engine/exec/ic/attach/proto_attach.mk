@@ -193,7 +193,7 @@ export AttachGetNamedProto(
         return AttachOutcome(kind: AttachOutcomeKind.Refused, stub_index: ic.GenericStub, case_id: ic.CaseGeneric)
     }
     params: [4]u64 = [u64(pm.recv_shape_id), u64(pm.chain_cell), pm.hops, pm.byte_off]
-    return PublishCompiledStub(table, head, &compiled, params[..])
+    return PublishCompiledStub(table, head, &compiled, &params)
 }
 
 /// Attempts to attach a `GetNamedOpt` IC stub (`own-inline-slot` case 1 or `proto-inline-slot` case 2; case 0 `nullish` is inline).
@@ -217,14 +217,14 @@ export AttachGetNamedOpt(
             return AttachOutcome(kind: AttachOutcomeKind.Refused, stub_index: ic.GenericStub, case_id: ic.CaseGeneric)
         }
         params: [2]u64 = [u64(slot.shape_id), slot.byte_off]
-        return PublishCompiledStub(table, head, &compiled, params[..])
+        return PublishCompiledStub(table, head, &compiled, &params)
     }
     if pm := FindProtoInlineData(env, word.RefIndex(receiver), key) {
         compiled := CompileIcCase(a, ops.Op.GetNamedOpt, 2) else {
             return AttachOutcome(kind: AttachOutcomeKind.Refused, stub_index: ic.GenericStub, case_id: ic.CaseGeneric)
         }
         params: [4]u64 = [u64(pm.recv_shape_id), u64(pm.chain_cell), pm.hops, pm.byte_off]
-        return PublishCompiledStub(table, head, &compiled, params[..])
+        return PublishCompiledStub(table, head, &compiled, &params)
     }
     return AttachOutcome(kind: AttachOutcomeKind.Refused, stub_index: ic.GenericStub, case_id: ic.CaseGeneric)
 }

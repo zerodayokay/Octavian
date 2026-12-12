@@ -12,10 +12,10 @@ const HeliosDefaultKindShift: int = 28
 const HeliosNativeWordBytes: u64 = 8
 const HeliosLimitReserveBytes: u64 = 56
 
-/// CT1.4 native frame descriptor kind for compiled WebAssembly functions (`plan/W1.md`, `L-677`).
+/// CT1.4 native frame descriptor kind for compiled WebAssembly functions.
 export const FrameKindWasm: u32 = 6
 
-// L-484 and L-490: Validate and the three cold return PCs share the sole CT1.5 closure map.
+// and L-490: Validate and the three cold return PCs share the sole CT1.5 closure map.
 const HeliosDefaultSites: int = 4
 const HeliosDefaultMapAt: int = 1 + 2 * HeliosDefaultSites
 const HeliosDefaultMapWords: int = HeliosDefaultMapAt + 2
@@ -74,7 +74,7 @@ export StageHeliosDefaultRoots(table: &trusted.CodeTable, owned: vm.CodeRange, w
         return none
     }
     var copy: [HeliosDefaultMapWords]u32 = [0; HeliosDefaultMapWords]
-    (mut copy[..]).CopyFrom(words)
+    (mut copy).CopyFrom(words)
     return some(HeliosDefaultRoots(table: table, owned: owned, words: copy))
 }
 
@@ -95,7 +95,7 @@ export HeliosDefaultRoots.Locate(&self, got: &vm.CodeRange, pc: u64, descriptor:
         rbp > stop || stop - rbp < HeliosDefaultHeaderAbove {
         return none
     }
-    maps := StackMaps.Of(self.words[..])
+    maps := StackMaps.Of(&self.words)
     if maps.Lookup(Trunc[u32](pc - owned.start)).IsNone() {
         return none
     }
@@ -144,7 +144,7 @@ impl HeliosRootVisitor for HeliosPreflightVisitor {
     }
 }
 
-/// Variable-length CT1.5 stack-map entry for one compiled Glint, Helios, SharedStubs, or Wasm code extent (`O11`, `L-677`).
+/// Variable-length CT1.5 stack-map entry for one compiled Glint, Helios, SharedStubs, or Wasm code extent (`O11`).
 export view struct LiveNativeFrameMap {
     export table: &trusted.CodeTable
     export range: vm.CodeRange
@@ -152,7 +152,7 @@ export view struct LiveNativeFrameMap {
     export smap_words: []u32
 }
 
-/// Validates a variable-length CT1.5 `StackMaps` table for one compiled code extent (`O11`, `L-677`).
+/// Validates a variable-length CT1.5 `StackMaps` table for one compiled code extent (`O11`).
 /// Checks ascending safepoint PCs within `[0, range.end - range.start)`, valid map bounds, and 8-byte aligned
 /// negative `rbp` spill/closure offsets (`<= -16` for Wasm frames below `[rbp - 8]` descriptor, `<= -24` for
 /// JS frames), without panicking on malformed input (G1).
@@ -526,10 +526,10 @@ ValidateAndWalkLiveHelios[V: RootVisitor + HeliosRootVisitor](c: &cx.Cx, vs: mut
     }
     // Nested activations or multi-frame rbp chains delegate to the full variable-depth native chain walker (`O11`).
     if visit && (record.prev_entry_top != 0 || (c.exit_fp != 0 && u64(c.exit_fp) < entry && entry - u64(c.exit_fp) != FirstGlintEntryRbpGap)) {
-        m0 := LiveNativeFrameMap(table: code_table, range: frame.roots.owned, frame_kind: Trunc[u32](HeliosDefaultFrameKind), smap_words: frame.roots.words[..])
-        m1 := LiveNativeFrameMap(table: code_table, range: frame.ray, frame_kind: 4, smap_words: frame.ray_maps[..])
+        m0 := LiveNativeFrameMap(table: code_table, range: frame.roots.owned, frame_kind: Trunc[u32](HeliosDefaultFrameKind), smap_words: &frame.roots.words)
+        m1 := LiveNativeFrameMap(table: code_table, range: frame.ray, frame_kind: 4, smap_words: &frame.ray_maps)
         chain_maps := [m0, m1]
-        return try WalkLiveNativeChain(c, vs, code_table, chain_maps[..], v)
+        return try WalkLiveNativeChain(c, vs, code_table, &chain_maps, v)
     }
     fn_entry := code_table.GetFunction(frame.function) else { fail BrokenEntryChain(entry_record: entry) }
     if fn_entry.Kind() == trusted.CodeKindNative || fn_entry.Kind() == trusted.CodeKindFnWasm {

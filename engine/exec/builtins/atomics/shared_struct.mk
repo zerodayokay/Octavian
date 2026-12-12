@@ -151,7 +151,7 @@ PushStringPublishEntries(
 
 // Publishes a non-public String, BigInt, or Symbol cell into public space.
 PublishPrimitiveRef(env: mut runtime.Env, val: word.Value): ?word.Value {
-    t := runtime.ReserveTopWith(env, [val][..]) else {
+    t := runtime.ReserveTopWith(env, &[val]) else {
         return none
     }
     defer runtime.Release(env, t)
@@ -609,7 +609,7 @@ export SharedAtomicStoreIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): wo
     slot_val := SharedAtomicTargetSlot(env, t, SlotSharedObj, runtime.Arg(&*env, fp, 1)) else {
         return word.Exc
     }
-    t_slot := runtime.ReserveTopWith(env, [slot_val][..]) else {
+    t_slot := runtime.ReserveTopWith(env, &[slot_val]) else {
         return word.Exc
     }
     defer runtime.Release(env, t_slot)
@@ -640,7 +640,7 @@ export SharedAtomicExchangeIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps):
     slot_val := SharedAtomicTargetSlot(env, t, SlotSharedObj, runtime.Arg(&*env, fp, 1)) else {
         return word.Exc
     }
-    t_slot := runtime.ReserveTopWith(env, [slot_val][..]) else {
+    t_slot := runtime.ReserveTopWith(env, &[slot_val]) else {
         return word.Exc
     }
     defer runtime.Release(env, t_slot)
@@ -678,7 +678,7 @@ export SharedAtomicCompareExchangeIn(env: mut runtime.Env, fp: u64, t: &runtime.
     slot_val := SharedAtomicTargetSlot(env, t, SlotSharedObj, runtime.Arg(&*env, fp, 1)) else {
         return word.Exc
     }
-    t_slot := runtime.ReserveTopWith(env, [slot_val][..]) else {
+    t_slot := runtime.ReserveTopWith(env, &[slot_val]) else {
         return word.Exc
     }
     defer runtime.Release(env, t_slot)

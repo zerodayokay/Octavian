@@ -215,7 +215,10 @@ export RunInEnv(env: mut runtime.Env, base: u64, pc: u32): word.Value {
 
     // Entry poll before first frame run (03 4.1.6).
     runtime.SafepointIfDue(env)
-    if stdrt.Unlikely(env.pk.Pending()) {
+    if (env.s.agent_cx.flags & cx.FlagIntegrity) != 0 {
+        raising = true
+        raise_term = true
+    } else if stdrt.Unlikely(env.pk.Pending()) {
         var hp := roots.Heap.NewRunning(mut *env.s.agent_cx, env.pk, &*env.code) else {
             Leave(mut *env.s.agent_cx, &caller)
             return runtime.InternalIn(env)
@@ -226,6 +229,10 @@ export RunInEnv(env: mut runtime.Env, base: u64, pc: u32): word.Value {
             raise_term = polled == word.Term
         } else {
             runtime.SafepointIfDue(env)
+            if (env.s.agent_cx.flags & cx.FlagIntegrity) != 0 {
+                raising = true
+                raise_term = true
+            }
         }
     }
 
@@ -277,7 +284,11 @@ export RunInEnv(env: mut runtime.Env, base: u64, pc: u32): word.Value {
                             fp = e4.call_fp
                             at = 0
                             // Callee entry poll (03 4.1.6): guaranteed forward progress into callee at pc 0.
-                            if stdrt.Unlikely(env.pk.Pending()) {
+                            if (env.s.agent_cx.flags & cx.FlagIntegrity) != 0 {
+                                raising = true
+                                raise_term = true
+                                raise_fallback = false
+                            } else if stdrt.Unlikely(env.pk.Pending()) {
                                 if hp0 := roots.Heap.NewRunning(mut *env.s.agent_cx, env.pk, &*env.code) {
                                     var hp := hp0
                                     polled := EntryPoll(mut hp, &*env.vs, &env.interrupt_hooks, fp, 0)
@@ -298,6 +309,13 @@ export RunInEnv(env: mut runtime.Env, base: u64, pc: u32): word.Value {
                             poll_pc := e4.thrown
                             at = e4.call_next_pc
                             runtime.SafepointIfDue(env)
+                            if (env.s.agent_cx.flags & cx.FlagIntegrity) != 0 {
+                                at = poll_pc
+                                raising = true
+                                raise_term = true
+                                raise_fallback = false
+                                continue
+                            }
                             if env.pk.Pending() {
                                 if hp0 := roots.Heap.NewRunning(mut *env.s.agent_cx, env.pk, &*env.code) {
                                     var hp := hp0
@@ -378,7 +396,11 @@ export RunInEnv(env: mut runtime.Env, base: u64, pc: u32): word.Value {
                                 raise_fallback = rt.IsFallback(resume.raise)
                             } else {
                                 runtime.SafepointIfDue(env)
-                                if stdrt.Unlikely(env.pk.Pending()) {
+                                if (env.s.agent_cx.flags & cx.FlagIntegrity) != 0 {
+                                    raising = true
+                                    raise_term = true
+                                    raise_fallback = false
+                                } else if stdrt.Unlikely(env.pk.Pending()) {
                                     var hp := roots.Heap.NewRunning(mut *env.s.agent_cx, env.pk, &*env.code) else {
                                         Leave(mut *env.s.agent_cx, &caller)
                                         return runtime.InternalIn(env)
@@ -437,7 +459,7 @@ export RunInEnv(env: mut runtime.Env, base: u64, pc: u32): word.Value {
             raise_fallback = true
             continue
         }
-        term := res == word.Term
+        term := res == word.Term || (env.s.agent_cx.flags & cx.FlagIntegrity) != 0
         var hu := roots.Heap.NewRunning(mut *env.s.agent_cx, env.pk, &*env.code) else {
             Leave(mut *env.s.agent_cx, &caller)
             return if term { word.Term } else { word.Exc }
@@ -515,6 +537,9 @@ PollExitTarget(ct: &trusted.CodeTable, vs: &stack.VmStack, exit: &runtime.EnvExi
 // at `pc`, or Undefined to go on.
 EntryPoll(h: mut roots.Heap, vs: &stack.VmStack, ih: &trusted.InterruptHooks, fp: u64, pc: u32): word.Value {
     stdrt.Cold()
+    if (h.Cx().flags & cx.FlagIntegrity) != 0 {
+        return word.Term
+    }
     fn_index := stack.DecodeFrameFnIndex(vs.ReadFrameCell(fp, stack.CellCodeRecord))
     return rt.PollSlow(h, ih, fn_index, pc)
 }
@@ -555,7 +580,7 @@ export Step(
     h.CxMut().lumen_pc = pc
     // Run's entry poll (03 4.1.6): one relaxed load of the poke record and a not-taken branch; a poll's TERM or EXC is
     // raised at `pc` as an op's throw is. A raise already carries its sentinel, and the walk it starts polls nothing.
-    if !raising && stdrt.Unlikely(h.AgentPoke().Pending()) {
+    if !raising && ((h.Cx().flags & cx.FlagIntegrity) != 0 || stdrt.Unlikely(h.AgentPoke().Pending())) {
         polled := EntryPoll(h, &*vs, ih, start_fp, pc)
         if word.IsSentinel(polled) {
             raising = true
@@ -628,8 +653,8 @@ export Step(
         }
         // A sentinel (03 4.1.7): the Fallback word, which no `Rt` function leaves a frame with, becomes an internal
         // error thrown in the running frame's realm, as any error of its ops is; `res` is one of CT9.1's three
-        // constant words, so only whether it is TERM crosses the walk's pops.
-        term := res == word.Term
+        // constant words, so only whether it is TERM crosses the walk's pops (CS38's lint site).
+        term := res == word.Term || (h.Cx().flags & cx.FlagIntegrity) != 0
         // A value still on its way to a caller with no verified code dies with that frame.
         ret = none
         after_return = false

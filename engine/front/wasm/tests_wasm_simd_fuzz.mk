@@ -281,7 +281,7 @@ test "complete kitchen-sink Core 2.0 + SIMD128 module decode, validate, and insp
     cust0.Bytes(b"octavian-test")
     w.Section(SecCustom, cust0.out.Items())
 
-    // Type section: type 0 = ()->(), type 1 = (i32, i32)->(i32, i64), type 2 = (v128)->(v128)
+    // Type section: type 0 =->(), type 1 = (i32, i32)->(i32, i64), type 2 = (v128)->(v128)
     var ts := BinBuf.New(a)
     ts.U32(3)
     ts.B(0x60)
@@ -372,7 +372,7 @@ test "complete kitchen-sink Core 2.0 + SIMD128 module decode, validate, and insp
     exps.U32(1)
     w.Section(SecExport, exps.out.Items())
 
-    // Start section: func 0 (imported ()->())
+    // Start section: func 0 (imported->())
     var st := BinBuf.New(a)
     st.U32(0)
     w.Section(SecStart, st.out.Items())
@@ -553,7 +553,7 @@ test "DoS guard rejects excessive control nesting depth without panicking" (sys:
         deep.B(OpEnd)
     }
     deep.B(OpEnd)
-    mod_deep := BuildSingleFuncModule(a, p_none[..], p_none[..], loc0[..], deep.out.Items())
+    mod_deep := BuildSingleFuncModule(a, &p_none, &p_none, &loc0, deep.out.Items())
     Assert(IsValidateError(ExpectInvalid(alloc, mod_deep)))
 }
 
@@ -633,8 +633,8 @@ test "deterministic fuzz corpus of 320+ mutated and adversarial binaries never p
         buf.Clear()
         if iter % 4 == 0 {
             // Pure random bytes with valid 8-byte Wasm header
-            buf.Extend(WasmMagic[..]).Must()
-            buf.Extend(WasmVersion1[..]).Must()
+            buf.Extend(&WasmMagic).Must()
+            buf.Extend(&WasmVersion1).Must()
             extra := Cast[int](NextRng(mut rng) % 96)
             for _ in 0..extra {
                 buf.Push(Trunc[u8](NextRng(mut rng))).Must()

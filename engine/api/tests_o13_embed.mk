@@ -1,7 +1,11 @@
-// Why: dynamic HostFnTable scaling, native class BrandSlot hierarchies, and zero-copy external buffers need integrated API tests.
-// What: tests for 300+ dynamic host bindings, BrandSlot + AllocOld + SealHierarchy + TraceNativeGraph under moving GC, and BytesView/SharedBytesView/external finalizers.
-// How: verifies exact-once buffer finalizers on detach, GC, and teardown alongside HV1 heap integrity.
+// Comprehensive E2E tests for Lane O13 Pillars 1 & 2:
+// - Dynamic HostFnTable (256+ bindings, lifting the legacy [64] cap) + sync host bindings
+// - Native classes + BrandSlot inline descriptors + AllocOld pre-tenuring + SealHierarchy (`B10`)
+//   + brand-check `TypeError` (`B11`) + iterative `TraceNativeGraph` + moving-GC stress (`StressGcEveryN`) + HV1
+// - Zero-copy 1 MiB `BytesView` / `WriteBufferBytes` / `SharedBytesView` (U8/U16/U32/U64/SeqCst)
+//   + `NewExternalArrayBuffer` / `AdoptBuffer` finalizers called exactly once on detach, GC, and teardown (`O13`).
 
+import oct_exec.agents
 import oct_exec.runtime
 import oct_heap.halo
 import oct_heap.word
@@ -115,6 +119,7 @@ RunO13Embed(sys: &System, stress: u32, shared_memory: bool, pre_register_many: b
         checks: ChecksRecord(slot: 0, stress: stress),
         coverage: 0,
         nursery_blocks: 8,
+        cluster_inbox_slots: 0,
     )
     Run[&O13EmbedCase](sys.arena, sys.io, opts, &c, O13EmbedEngineBody) else {
         return false
@@ -219,7 +224,7 @@ BodyBrandSlotAllocOldGcStress(w: mut Inside, p_ref: mut &O13Probe) {
         member_count: 2,
         weak_slot_mask: 0,
         has_external: true,
-        brand_slots: O13DomNodeSlots[..],
+        brand_slots: &O13DomNodeSlots,
         methods: EmptyNativeClassMethods[..],
         ctor: none,
         trace: some(O13DomNodeTrace),
@@ -233,7 +238,7 @@ BodyBrandSlotAllocOldGcStress(w: mut Inside, p_ref: mut &O13Probe) {
         member_count: 3,
         weak_slot_mask: 0,
         has_external: true,
-        brand_slots: O13DomElemSlots[..],
+        brand_slots: &O13DomElemSlots,
         methods: EmptyNativeClassMethods[..],
         ctor: none,
         trace: some(O13DomNodeTrace),
@@ -251,7 +256,7 @@ BodyBrandSlotAllocOldGcStress(w: mut Inside, p_ref: mut &O13Probe) {
         member_count: 3,
         weak_slot_mask: 0,
         has_external: false,
-        brand_slots: O13DomElemSlots[..],
+        brand_slots: &O13DomElemSlots,
         methods: EmptyNativeClassMethods[..],
         ctor: none,
         trace: none,
@@ -331,7 +336,7 @@ O13OnBufferFinalize(host: ?dyn.SharedRef, ctx: u64, byte_len: u64) {
 // Helper using standard Enter so finalizer teardown is also observed after Enter returns!
 view struct O13BufRunCase {
     a: &Arena
-    alloc: &Alloc
+    heap: &agents.ProcessHeap
     probe: &O13Probe
     tracker: &O13FinalizerTracker
 }
@@ -355,8 +360,8 @@ O13BufInside(w: mut Inside, c_ref: mut &O13BufRunCase) {
         return
     }
     var patch: [4]u8 = [0xDE, 0xAD, 0xBE, 0xEF]
-    p.Check(w.WriteBufferBytes(ab, 0, patch[..]))
-    p.Check(w.WriteBufferBytes(ab, one_mib -% 4, patch[..]))
+    p.Check(w.WriteBufferBytes(ab, 0, &patch))
+    p.Check(w.WriteBufferBytes(ab, one_mib -% 4, &patch))
 
     v_js := w.Eval(
         "buf.js",
@@ -402,7 +407,7 @@ O13BufInside(w: mut Inside, c_ref: mut &O13BufRunCase) {
     // 3. NewExternalArrayBuffer + explicit DetachArrayBuffer: finalizer called EXACTLY ONCE, BytesView returns none.
     //    `host: none` automatically inherits `EnterHooks.buffer_host` (zero unsafe, zero E0608!).
     var ext_data: [16]u8 = [7; 16]
-    ext1 := w.NewExternalArrayBuffer(ext_data[..], none, 0x111, some(O13OnBufferFinalize)) else {
+    ext1 := w.NewExternalArrayBuffer(&ext_data, none, 0x111, some(O13OnBufferFinalize)) else {
         p.Check(false)
         return
     }
@@ -415,16 +420,17 @@ O13BufInside(w: mut Inside, c_ref: mut &O13BufRunCase) {
     p.Check(c.tracker.calls.Load(atomic.Acquire) == 1)
 
     // 4. AdoptBuffer (takes HeapList[u8]): stays live until agent teardown (FinalizeAll fires finalizer once!).
-    var hl := HeapList[u8].New(c.alloc)
+    h_alloc := c.heap.Alloc()
+    var hl := HeapList[u8].New(h_alloc)
     for i in 0..32 {
-        hl.Push(c.alloc, Trunc[u8](i)) else {
-            hl.Free(c.alloc)
+        hl.Push(h_alloc, Trunc[u8](i)) else {
+            hl.Free(h_alloc)
             p.Check(false)
             return
         }
     }
-    ext2 := w.AdoptBuffer(hl, c.alloc, none, 0x222, some(O13OnBufferFinalize)) else {
-        hl.Free(c.alloc)
+    ext2 := w.AdoptBuffer(hl, h_alloc, none, 0x222, some(O13OnBufferFinalize)) else {
+        hl.Free(h_alloc)
         p.Check(false)
         return
     }
@@ -472,7 +478,7 @@ test "O13 Pillar 2: zero-copy 1 MiB BytesView, SharedBytesView, NewExternalArray
         total_bytes: atomic.Atomic[u64].New(0),
         ctx_xor: atomic.Atomic[u64].New(0),
     )
-    rc := O13BufRunCase(a: sys.arena, alloc: sys.heap.Alloc(), probe: &probe, tracker: &tracker)
+    rc := O13BufRunCase(a: sys.arena, heap: sys.heap, probe: &probe, tracker: &tracker)
     opts := Options.Default()
     Run[&O13BufRunCase](sys.arena, sys.io, opts, &rc, O13BufEngine) else {
         Assert(false)

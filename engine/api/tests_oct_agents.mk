@@ -162,7 +162,7 @@ RunOptionsAndCanBlockBody(e: mut Engine, sc: &Scope, arg: mut OptsBodyArg) {
     req := SpawnEvalRequest(
         source_name: "big_async.js",
         source: src_str,
-        includes: incs[..],
+        includes: &incs,
         is_async: true,
         is_module: false,
         capture_output: false,

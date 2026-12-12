@@ -605,21 +605,21 @@ export AttachGetNamed(
             return AttachOutcome(kind: AttachOutcomeKind.Refused, stub_index: ic.GenericStub, case_id: ic.CaseGeneric)
         }
         params: [2]u64 = [u64(slot.shape_id), slot.byte_off]
-        return PublishCompiledStub(table, head, &compiled, params[..])
+        return PublishCompiledStub(table, head, &compiled, &params)
     }
     if sslot := FindSharedStructInlineData(env, word.RefIndex(receiver), key) {
         compiled := CompileIcCase(a, ops.Op.GetNamed, 2) else {
             return AttachOutcome(kind: AttachOutcomeKind.Refused, stub_index: ic.GenericStub, case_id: ic.CaseGeneric)
         }
         params: [2]u64 = [u64(sslot.shape_id), sslot.byte_off]
-        return PublishCompiledStub(table, head, &compiled, params[..])
+        return PublishCompiledStub(table, head, &compiled, &params)
     }
     if wp_slot := FindWindowProxyTargetSlot(env, receiver, key, false) {
         compiled := CompileIcCase(a, ops.Op.GetNamed, 3) else {
             return AttachOutcome(kind: AttachOutcomeKind.Refused, stub_index: ic.GenericStub, case_id: ic.CaseGeneric)
         }
         params: [4]u64 = [u64(wp_slot.wp_shape_id), exotic.OffWindowProxyTarget, u64(wp_slot.win_shape_id), wp_slot.win_byte_off]
-        return PublishCompiledStub(table, head, &compiled, params[..])
+        return PublishCompiledStub(table, head, &compiled, &params)
     }
     return AttachOutcome(kind: AttachOutcomeKind.Refused, stub_index: ic.GenericStub, case_id: ic.CaseGeneric)
 }
@@ -650,14 +650,14 @@ export AttachSetNamed(
             return AttachOutcome(kind: AttachOutcomeKind.Refused, stub_index: ic.GenericStub, case_id: ic.CaseGeneric)
         }
         params: [2]u64 = [u64(slot.shape_id), slot.byte_off]
-        return PublishCompiledStub(table, head, &compiled, params[..])
+        return PublishCompiledStub(table, head, &compiled, &params)
     }
     if wp_slot := FindWindowProxyTargetSlot(env, receiver, key, true) {
         compiled := CompileIcCase(a, ops.Op.SetNamed, 1) else {
             return AttachOutcome(kind: AttachOutcomeKind.Refused, stub_index: ic.GenericStub, case_id: ic.CaseGeneric)
         }
         params: [4]u64 = [u64(wp_slot.wp_shape_id), exotic.OffWindowProxyTarget, u64(wp_slot.win_shape_id), wp_slot.win_byte_off]
-        return PublishCompiledStub(table, head, &compiled, params[..])
+        return PublishCompiledStub(table, head, &compiled, &params)
     }
     return AttachOutcome(kind: AttachOutcomeKind.Refused, stub_index: ic.GenericStub, case_id: ic.CaseGeneric)
 }
@@ -708,7 +708,7 @@ export AttachGetKeyed(
         return AttachOutcome(kind: AttachOutcomeKind.Refused, stub_index: ic.GenericStub, case_id: ic.CaseGeneric)
     }
     params: [1]u64 = [u64(sid)]
-    return PublishCompiledStub(table, head, &compiled, params[..])
+    return PublishCompiledStub(table, head, &compiled, &params)
 }
 
 /// Attempts to attach a `SetKeyed` IC stub (`dense-element-set`) at `(table, head)` for `(receiver, key)`.
@@ -733,7 +733,7 @@ export AttachSetKeyed(
         return AttachOutcome(kind: AttachOutcomeKind.Refused, stub_index: ic.GenericStub, case_id: ic.CaseGeneric)
     }
     params: [1]u64 = [u64(sid)]
-    return PublishCompiledStub(table, head, &compiled, params[..])
+    return PublishCompiledStub(table, head, &compiled, &params)
 }
 
 // Finishes `AttachHasKeyed` once `receiver` and `pkey` are ready without crossing a collection point.
@@ -753,21 +753,21 @@ FinishAttachHasKeyed(
             return AttachOutcome(kind: AttachOutcomeKind.Refused, stub_index: ic.GenericStub, case_id: ic.CaseGeneric)
         }
         params: [1]u64 = [u64(slot.shape_id)]
-        return PublishCompiledStub(table, head, &compiled, params[..])
+        return PublishCompiledStub(table, head, &compiled, &params)
     }
     if wp_slot := FindWindowProxyTargetSlot(&*env, receiver, pkey, false) {
         compiled := CompileIcCase(a, ops.Op.HasKeyed, 2) else {
             return AttachOutcome(kind: AttachOutcomeKind.Refused, stub_index: ic.GenericStub, case_id: ic.CaseGeneric)
         }
         params: [3]u64 = [u64(wp_slot.wp_shape_id), exotic.OffWindowProxyTarget, u64(wp_slot.win_shape_id)]
-        return PublishCompiledStub(table, head, &compiled, params[..])
+        return PublishCompiledStub(table, head, &compiled, &params)
     }
     if abs := FindAbsentProtoChain(env, word.RefIndex(receiver), pkey) {
         compiled := CompileIcCase(a, ops.Op.HasKeyed, 1) else {
             return AttachOutcome(kind: AttachOutcomeKind.Refused, stub_index: ic.GenericStub, case_id: ic.CaseGeneric)
         }
         params: [2]u64 = [u64(abs.shape_id), u64(abs.chain_cell)]
-        return PublishCompiledStub(table, head, &compiled, params[..])
+        return PublishCompiledStub(table, head, &compiled, &params)
     }
     return AttachOutcome(kind: AttachOutcomeKind.Refused, stub_index: ic.GenericStub, case_id: ic.CaseGeneric)
 }
@@ -809,7 +809,7 @@ export AttachHasKeyed(
         return FinishAttachHasKeyed(a, env, table, head, receiver, pkey)
     }
     init: [2]word.Value = [receiver, key]
-    temps := runtime.ReserveTopWith(env, init[..]) else {
+    temps := runtime.ReserveTopWith(env, &init) else {
         return AttachOutcome(kind: AttachOutcomeKind.Refused, stub_index: ic.GenericStub, case_id: ic.CaseGeneric)
     }
     defer runtime.Release(env, temps)

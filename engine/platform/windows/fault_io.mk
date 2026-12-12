@@ -40,7 +40,7 @@ WinFaultIoOp(kind: WinFaultIoKind, h: u64, words: []u64, n: int, status: u32): u
 /// the fault filter.
 export StdErrHandle(): u64 {
     empty: [0]u64 = []
-    return WinFaultIoOp(WinFaultIoKind.StdErr, 0, empty[..], 0, 0)
+    return WinFaultIoOp(WinFaultIoKind.StdErr, 0, &empty, 0, 0)
 }
 
 /// Writes the first `len` bytes of `words`, a fault sink's preallocated diagnostic buffer, to handle `h` with one
@@ -58,5 +58,5 @@ export WriteDiag(h: u64, words: []u64, len: int) {
 /// and running no exit routine; returns only if the OS refuses.
 export EndProcess(status: u32) {
     empty: [0]u64 = []
-    _ = WinFaultIoOp(WinFaultIoKind.Exit, 0, empty[..], 0, status)
+    _ = WinFaultIoOp(WinFaultIoKind.Exit, 0, &empty, 0, status)
 }

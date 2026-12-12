@@ -258,6 +258,10 @@ export HandOffMixedBlocks(
     committed := bt.CommittedLen()
     var blk: u32 = 0
     for blk < committed {
+        blk = bt.NextPlacedBlock(blk, committed)
+        if blk >= committed {
+            break
+        }
         sf := bt.LoadStateFlags(blk)
         if sf.state != trusted.BlockStateMixed || bt.GetDesc(blk).owner != owner {
             blk = blk +% 1
@@ -325,6 +329,10 @@ export HandOffMixedBlocksWithGC(
     committed := bt.CommittedLen()
     var blk: u32 = 0
     for blk < committed {
+        blk = bt.NextPlacedBlock(blk, committed)
+        if blk >= committed {
+            break
+        }
         sf := bt.LoadStateFlags(blk)
         if sf.state != trusted.BlockStateMixed || bt.GetDesc(blk).owner != owner {
             blk = blk +% 1

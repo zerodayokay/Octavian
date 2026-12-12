@@ -461,7 +461,7 @@ export NumberToBigInt(env: mut runtime.Env, number: f64): word.Value {
     mant := (u64(1) << 52) | (raw & 0x000F_FFFF_FFFF_FFFF)
     if exp <= 52 {
         mag: [1]u64 = [mant >> (52 - exp)]
-        return NewBigIntWord(env, neg, mag[..])
+        return NewBigIntWord(env, neg, &mag)
     }
     shift := exp - 52
     word_shift := shift / 64

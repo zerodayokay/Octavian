@@ -205,7 +205,7 @@ test "L2-03 NU3: Cheney copy with forwarding, aging, promotion, death; HV1's for
     g.SetSlot(xb, 0, Obj(xa))
     g.SetSlot(xd, 1, Obj(xa))
     cells: [3]word.Value = [Obj(xa), word.Undefined, word.Undefined]
-    fp := PushFrame(mut *g.vs, mut *g.agent_cx, fn_idx, 0, true, cells[..])
+    fp := PushFrame(mut *g.vs, mut *g.agent_cx, fn_idx, 0, true, &cells)
     g.src.words[0] = Obj(xb)
     g.agent_cx.pending = Obj(xb)
     from_block := xa >> 12
@@ -524,7 +524,7 @@ test "L2-03 HV2: gc-every-alloc, gc-every-n, evacuate-all, nursery-every-safepoi
     shape := kit.ShapeFor(ObjBytes)
     var g := Gc(a: &a, c: &c, tbl: &tbl, pool: &pool, bt: mut bt, chunks: mut chunks, old: mut old, bctx: mut bctx, agent_cx: mut agent_cx, layouts: halo.Layouts(shapes: &shapes, types: &types), vs: mut vs, ct: &ct, src: mut src, trem: mut trem, n: mut n, cycle: mut cyc, large: mut lg, shapes: &shapes, types: &types, failed: false)
     cells: [3]word.Value = [word.Undefined, word.Undefined, word.Undefined]
-    fp := PushFrame(mut *g.vs, mut *g.agent_cx, fn_idx, 0, true, cells[..])
+    fp := PushFrame(mut *g.vs, mut *g.agent_cx, fn_idx, 0, true, &cells)
 
     // gc-every-alloc: every allocation collects first; the chain survives 50 moves of its head.
     g.agent_cx.stress = halo.StressGcEveryAlloc
@@ -624,7 +624,7 @@ test "L2-03 NU1: a full nursery collects at its capacity; sizes adapt by surviva
     shape := kit.ShapeFor(ObjBytes)
     var g := Gc(a: &a, c: &c, tbl: &tbl, pool: &pool, bt: mut bt, chunks: mut chunks, old: mut old, bctx: mut bctx, agent_cx: mut agent_cx, layouts: halo.Layouts(shapes: &shapes, types: &types), vs: mut vs, ct: &ct, src: mut src, trem: mut trem, n: mut n, cycle: mut cyc, large: mut lg, shapes: &shapes, types: &types, failed: false)
     cells: [3]word.Value = [word.Undefined, word.Undefined, word.Undefined]
-    fp := PushFrame(mut *g.vs, mut *g.agent_cx, fn_idx, 0, true, cells[..])
+    fp := PushFrame(mut *g.vs, mut *g.agent_cx, fn_idx, 0, true, &cells)
 
     // NU1's adaptation: starts at `NurseryStartBlocks` (64 = `NurseryDefaultBlocks`), grows past default when
     // survivors exceed 10% of condemned bytes (200 live cells of one block), and shrinks back toward default under 1%.

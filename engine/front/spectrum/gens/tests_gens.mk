@@ -207,15 +207,15 @@ test "CallRuntime's function takes its arguments' Ray forms, at most three" (sys
     c := s.Case("call", sem.FbNone)
     x := s.GuardInt32(c, a)
     one := [a, x]
-    _ = s.CallRuntime(c, "StringConcat", one[..])
+    _ = s.CallRuntime(c, "StringConcat", &one)
     four := [a, a, a, a]
-    _ = s.CallRuntime(c, "StringConcat", four[..])
+    _ = s.CallRuntime(c, "StringConcat", &four)
     // A guarded reference is passed as its cage index in Ray's lowered form.
     c_ref := s.Case("refs", sem.FbNone)
     gs := s.GuardString(c_ref, a)
     gb := s.GuardString(c_ref, s.Operand(2))
     refs := [gs, gb]
-    _ = s.CallRuntime(c_ref, "StringConcat", refs[..])
+    _ = s.CallRuntime(c_ref, "StringConcat", &refs)
     Assert(!s.Failed())
     var calls: int = 0
     for st in s.Steps() {

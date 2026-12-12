@@ -239,12 +239,12 @@ BodyO09BoolJumps(env: mut runtime.Env, sc: &runtime.ScriptCode, a: &Arena, ck: m
     var empty_mag: [0]u64 = []
     var one_mag: [1]u64 = [1]
     var h0 := runtime.HeapOf(mut *env.s)
-    bi0_idx := bigint.NewBigInt(mut h0, false, empty_mag[..]) else {
+    bi0_idx := bigint.NewBigInt(mut h0, false, &empty_mag) else {
         ck.That(false)
         return
     }
     var h1 := runtime.HeapOf(mut *env.s)
-    bi1_idx := bigint.NewBigInt(mut h1, false, one_mag[..]) else {
+    bi1_idx := bigint.NewBigInt(mut h1, false, &one_mag) else {
         ck.That(false)
         return
     }
@@ -306,7 +306,7 @@ BodyO09WindowProxyAndGc(env: mut runtime.Env, sc: &runtime.ScriptCode, a: &Arena
     }
     win_rec := env.ss.GetShape(win_sid)
     var hw := runtime.HeapOf(mut *env.s)
-    win_obj := closure.NewObjectCell(mut hw, win_sid, &win_rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    win_obj := closure.NewObjectCell(mut hw, win_sid, &win_rec, elements.KindPackedInt32, &closure.NoSlots) else {
         ck.That(false)
         return
     }

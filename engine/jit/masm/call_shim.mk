@@ -6,28 +6,13 @@ import layout
 import oct_heap.word
 import masm_x64
 
-// Shim call sequence (`Frame.CallShim` and `Glint.CallShim`):
-//     mov   [r15 + exit_fp], rbp            ; the exit record, only before a call that may collect or run script
-//     lea   rax, [rip + ret]                ;   two stores and one lea
-//     mov   [r15 + exit_pc], rax
-//     mov   rax, [rbp - 16]                 ; Glint's body only: its Lumen frame offset to cx.lumen_fp
-//     mov   [r15 + lumen_fp], rax
-//     mov   rcx, r15                        ; argument 0, cx (Win64; arguments 1 to 3 loaded by caller)
-//     call  [rip + ShimSlot(id)]            ; filled at install
-//   ret:
-//     cmp   rax, -2                         ; only after a call that may throw: EXC or TERM
-//     jae   sentinel
-// Alignment: the call is emitted only where the static stack depth is 0 mod 16, so rsp is 16-aligned at
-// the `call`; the 32 bytes at rsp are the callee's shadow space, kept free at the bottom of the frame.
-// The body check keeps those bytes clear of fixed slots; the tier keeps them clear of additional spills
-// and saved registers. The depth is never adjusted by push/pop pairs around a call.
-
 /// Emits a call of shim `id` at the frame's static depth, with the exit record, the stores and the sentinel test
-/// its declared effects require: `sentinel` is where an `EXC` or `TERM` answer jumps, given exactly when the shim
+/// its declared effects ask (J14): `sentinel` is where an `EXC` or `TERM` answer jumps, given exactly when the shim
 /// may throw. Refused (`BadForm`), with nothing emitted, before the prologue, at an unaligned static depth or one
-/// without room for shadow space below the fixed slots, or when `sentinel` disagrees with the effects.
+/// without room for shadow space below the fixed slots (J12), or when `sentinel` disagrees with the effects.
 /// Returns the label bound at the return address, the pc a
-/// stack map is keyed on. Clobbers rax, rcx, the caller-saved registers (Win64) and the flags. O(1).
+/// stack map is keyed on (CT1.5). Clobbers rax, argument 0's register, the caller-saved registers of the frame's ABI
+/// (`Frame.SetAbi`; SysV adds rsi and rdi to Win64's set) and the flags. O(1).
 export Frame.CallShim(&self, code: mut masm_x64.Asm, id: ShimId, sentinel: ?Label): Label {
     return self.CallShimWith(code, id, id.Effects(), sentinel)
 }
@@ -39,15 +24,16 @@ Frame.CallShimWith(&self, code: mut masm_x64.Asm, id: ShimId, eff: ShimEffects, 
         return code.enc.NewLabel()
     }
     lumen := if self.kind == layout.FrameKindGlint { some(Trunc[i32](layout.GlintLumenOffset)) } else { none }
-    return CallShimSeq(code, self.sp_off, id, eff, lumen, sentinel)
+    return CallShimSeq(code, self.abi, self.sp_off, id, eff, lumen, sentinel)
 }
 
-// CallShimSeq emits the shim call at static depth `depth` (rbp - rsp), refusing a depth that is not 0 mod 16.
+// CallShimSeq emits the shim call under `abi` at static depth `depth` (rbp - rsp), refusing a depth that is not 0 mod
+// 16 (J12).
 // `lumen` is the rbp displacement of the frame's Lumen offset slot when the call stores it to cx.lumen_fp (Glint's
-// body). Helios and the prologue slow paths keep the caller's cx.lumen_fp from the frame push.
+// body). Helios and the prologue slow paths keep the caller's cx.lumen_fp from the frame push (3.8).
 // A missing `sentinel` omits the test. The public macros check it against the effects, and a prologue slow path
 // may return the shim's answer directly to its caller.
-CallShimSeq(code: mut masm_x64.Asm, depth: int, id: ShimId, eff: ShimEffects, lumen: ?i32, sentinel: ?Label): Label {
+CallShimSeq(code: mut masm_x64.Asm, abi: ShimAbi, depth: int, id: ShimId, eff: ShimEffects, lumen: ?i32, sentinel: ?Label): Label {
     ret := code.enc.NewLabel()
     if depth % CallAlign != 0 {
         code.enc.Refuse(Fault.BadForm)
@@ -56,7 +42,7 @@ CallShimSeq(code: mut masm_x64.Asm, depth: int, id: ShimId, eff: ShimEffects, lu
     if eff.NeedsExitRecord() {
         CallExitRecord(mut code.enc, ret, lumen)
     }
-    code.enc.MovRR(Width.W64, Gpr.Rcx, Gpr.R15)
+    code.enc.MovRR(Width.W64, ShimArg0(abi), Gpr.R15)
     code.CallShim(id.Slot())
     code.enc.Bind(ret)
     if s := sentinel {
@@ -113,8 +99,8 @@ export Frame.SentinelTest(&self, code: mut masm_x64.Asm, sentinel: Label) {
 }
 
 /// `Frame.CallShim` for Glint's body: the exit record also stores `[rbp - 16]`, the Lumen frame's offset, to
-/// `cx.lumen_fp`. The caller has written every live value word back to its cell and loaded arguments 1 to 3
-/// into `ShimArg(1)` to `ShimArg(3)`. O(1).
+/// `cx.lumen_fp` (CT3.7). The caller has written every live value word back to its cell and loaded arguments 1 to 3
+/// into `Glint.ShimArg(1)` to `Glint.ShimArg(3)`. O(1).
 export Glint.CallShim(mut self, id: ShimId, sentinel: ?Label): Label {
     return self.frame.CallShim(mut self.code, id, sentinel)
 }
@@ -122,4 +108,15 @@ export Glint.CallShim(mut self, id: ShimId, sentinel: ?Label): Label {
 /// `Frame.SentinelTest` for Glint. O(1).
 export Glint.SentinelTest(mut self, sentinel: Label) {
     self.frame.SentinelTest(mut self.code, sentinel)
+}
+
+/// Sets the C calling convention of this Glint frame's shim calls (`Frame.SetAbi`); `oct_jit.rt` passes the
+/// host's before the prologue. O(1).
+export Glint.SetAbi(mut self, abi: ShimAbi) {
+    self.frame.SetAbi(abi)
+}
+
+/// Argument register i of this Glint frame's shim calls (`Frame.ShimArg`). O(1).
+export Glint.ShimArg(&self, i: int): ?Gpr {
+    return self.frame.ShimArg(i)
 }

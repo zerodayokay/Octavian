@@ -130,6 +130,9 @@ export ObjectHeap.Alloc(mut self, size_bytes: u64, layout: u32, aux8: u8): vm.Er
     }
     if class == halo.SizeClass.Large {
         return self.large.AllocLarge(self.c, self.tbl, self.pool, mut *self.bt, mut *self.chunks, &*self.agent_cx, size_bytes, layout, aux8, false, none) else {
+            if self.chunks.OomTriggered() {
+                self.agent_cx.flags = self.agent_cx.flags | cx.FlagIntegrity
+            }
             fail OutOfMemory
         }
     }
@@ -139,6 +142,9 @@ export ObjectHeap.Alloc(mut self, size_bytes: u64, layout: u32, aux8: u8): vm.Er
     }
     idx := halo.BumpAlloc(mut *self.agent_cx, size_bytes) else {
         got := self.nursery.Request(self.c, self.tbl, self.pool, mut *self.bt, mut *self.chunks, mut *self.agent_cx, size_bytes, true) else {
+            if self.chunks.OomTriggered() {
+                self.agent_cx.flags = self.agent_cx.flags | cx.FlagIntegrity
+            }
             fail OutOfMemory
         }
         young := got else {
@@ -157,6 +163,9 @@ export ObjectHeap.Alloc(mut self, size_bytes: u64, layout: u32, aux8: u8): vm.Er
 /// AL4's small and medium old-space allocation, with the initializing barrier bit and allocation-black marks.
 ObjectHeap.AllocPretenured(mut self, size_bytes: u64, layout: u32, aux8: u8): vm.Error!u32 {
     return self.old.AllocPretenured(self.c, self.tbl, self.pool, mut *self.bt, mut *self.chunks, &*self.agent_cx, size_bytes, layout, aux8, none) else {
+        if self.chunks.OomTriggered() {
+            self.agent_cx.flags = self.agent_cx.flags | cx.FlagIntegrity
+        }
         fail OutOfMemory
     }
 }

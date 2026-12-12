@@ -36,7 +36,7 @@ AllocSuppressedErrorCell(
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedAny, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedAny, &closure.NoSlots) else {
         _ = runtime.InternalIn(env)
         return false
     }
@@ -49,7 +49,7 @@ AllocSuppressedErrorCell(
     frame_n := if fp := fp_opt {
         errors.CaptureStackFrames(env, fp, errors.NoOptArg, true, mut frames)
     } else {
-        runtime.WalkStack(&*env, mut frames[..])
+        runtime.WalkStack(&*env, mut frames)
     }
     return errors.StoreCapturedFrames(env, t, obj_slot, scratch_slot, frames[0..frame_n])
 }

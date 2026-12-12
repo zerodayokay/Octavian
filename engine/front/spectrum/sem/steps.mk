@@ -11,49 +11,49 @@
 export Sem.GuardInt32(mut self, c: Case, v: Val): Val {
     self.ExpectType(v, SemType.Value, "X2 violation: GuardInt32 requires Value operand")
     a := [v]
-    return self.Record(c, StepOp.GuardInt32, SemType.Int32, a[..], "", 0, EffPure, false)
+    return self.Record(c, StepOp.GuardInt32, SemType.Int32, &a, "", 0, EffPure, false)
 }
 
 /// Guards that v is Double and returns unboxed Double.
 export Sem.GuardDouble(mut self, c: Case, v: Val): Val {
     self.ExpectType(v, SemType.Value, "X2 violation: GuardDouble requires Value operand")
     a := [v]
-    return self.Record(c, StepOp.GuardDouble, SemType.Double, a[..], "", 0, EffPure, false)
+    return self.Record(c, StepOp.GuardDouble, SemType.Double, &a, "", 0, EffPure, false)
 }
 
 /// Guards that v is Int32 or Double and returns Double.
 export Sem.GuardNumber(mut self, c: Case, v: Val): Val {
     self.ExpectType(v, SemType.Value, "X2 violation: GuardNumber requires Value operand")
     a := [v]
-    return self.Record(c, StepOp.GuardNumber, SemType.Double, a[..], "", 0, EffPure, false)
+    return self.Record(c, StepOp.GuardNumber, SemType.Double, &a, "", 0, EffPure, false)
 }
 
 /// Guards that v is String and returns Str cage index.
 export Sem.GuardString(mut self, c: Case, v: Val): Val {
     self.ExpectType(v, SemType.Value, "X2 violation: GuardString requires Value operand")
     a := [v]
-    return self.Record(c, StepOp.GuardString, SemType.Str, a[..], "", 0, EffPure, false)
+    return self.Record(c, StepOp.GuardString, SemType.Str, &a, "", 0, EffPure, false)
 }
 
 /// Guards that v is Object and returns Obj cage index.
 export Sem.GuardObject(mut self, c: Case, v: Val): Val {
     self.ExpectType(v, SemType.Value, "X2 violation: GuardObject requires Value operand")
     a := [v]
-    return self.Record(c, StepOp.GuardObject, SemType.Obj, a[..], "", 0, EffPure, false)
+    return self.Record(c, StepOp.GuardObject, SemType.Obj, &a, "", 0, EffPure, false)
 }
 
 /// Guards that v is Symbol and returns Sym cage index.
 export Sem.GuardSymbol(mut self, c: Case, v: Val): Val {
     self.ExpectType(v, SemType.Value, "X2 violation: GuardSymbol requires Value operand")
     a := [v]
-    return self.Record(c, StepOp.GuardSymbol, SemType.Sym, a[..], "", 0, EffPure, false)
+    return self.Record(c, StepOp.GuardSymbol, SemType.Sym, &a, "", 0, EffPure, false)
 }
 
 /// Guards that v is BigInt and returns Big cage index.
 export Sem.GuardBigInt(mut self, c: Case, v: Val): Val {
     self.ExpectType(v, SemType.Value, "X2 violation: GuardBigInt requires Value operand")
     a := [v]
-    return self.Record(c, StepOp.GuardBigInt, SemType.Big, a[..], "", 0, EffPure, false)
+    return self.Record(c, StepOp.GuardBigInt, SemType.Big, &a, "", 0, EffPure, false)
 }
 
 /// Guards that object o has shape id shape.
@@ -63,7 +63,7 @@ export Sem.GuardShape(mut self, c: Case, o: Val, shape: Val): Val {
         self.SetError("X2 violation: GuardShape requires Shape or IcParam shape operand")
     }
     a := [o, shape]
-    return self.Record(c, StepOp.GuardShape, SemType.Obj, a[..], "", 0, EffReads, false)
+    return self.Record(c, StepOp.GuardShape, SemType.Obj, &a, "", 0, EffReads, false)
 }
 
 /// Guards that object o has an elements kind matching kinds mask.
@@ -73,7 +73,7 @@ export Sem.GuardElemsKind(mut self, c: Case, o: Val, kinds: Val): Val {
         self.SetError("X2 violation: GuardElemsKind requires Word or IcParam kinds operand")
     }
     a := [o, kinds]
-    return self.Record(c, StepOp.GuardElemsKind, SemType.Obj, a[..], "", 0, EffReads, false)
+    return self.Record(c, StepOp.GuardElemsKind, SemType.Obj, &a, "", 0, EffReads, false)
 }
 
 /// Guards that shape lies in BrandSlot native class range [lo, hi].
@@ -88,7 +88,7 @@ export Sem.GuardBrandRange(mut self, c: Case, shape: Val, lo: Val, hi: Val): Val
         self.SetError("X2 violation: GuardBrandRange requires IcParam or Word hi operand")
     }
     a := [shape, lo, hi]
-    return self.Record(c, StepOp.GuardBrandRange, SemType.Bool, a[..], "", 0, EffPure, false)
+    return self.Record(c, StepOp.GuardBrandRange, SemType.Bool, &a, "", 0, EffPure, false)
 }
 
 /// Guards that index idx is in bounds of length len.
@@ -96,7 +96,7 @@ export Sem.GuardInBounds(mut self, c: Case, idx: Val, len: Val): Val {
     self.ExpectType(idx, SemType.Int32, "X2 violation: GuardInBounds requires Int32 index")
     self.ExpectType(len, SemType.Int32, "X2 violation: GuardInBounds requires Int32 length")
     a := [idx, len]
-    return self.Record(c, StepOp.GuardInBounds, SemType.Int32, a[..], "", 0, EffPure, false)
+    return self.Record(c, StepOp.GuardInBounds, SemType.Int32, &a, "", 0, EffPure, false)
 }
 
 /// Guards that realm validity cell is intact.
@@ -106,42 +106,42 @@ export Sem.GuardValid(mut self, c: Case, sel: RealmSel, cell: Val) {
     }
     a := [cell]
     s_imm: i64 = if sel == RealmSel.Current { 0 } else { 1 }
-    _ = self.Record(c, StepOp.GuardValid, SemType.Bool, a[..], "", s_imm, EffReads, false)
+    _ = self.Record(c, StepOp.GuardValid, SemType.Bool, &a, "", s_imm, EffReads, false)
 }
 
 /// Guards that boolean condition b is true.
 export Sem.GuardTrue(mut self, c: Case, b: Val) {
     self.ExpectType(b, SemType.Bool, "X2 violation: GuardTrue requires Bool operand")
     a := [b]
-    _ = self.Record(c, StepOp.GuardTrue, SemType.Bool, a[..], "", 0, EffPure, false)
+    _ = self.Record(c, StepOp.GuardTrue, SemType.Bool, &a, "", 0, EffPure, false)
 }
 
 /// Guards that boolean condition b is false.
 export Sem.GuardFalse(mut self, c: Case, b: Val) {
     self.ExpectType(b, SemType.Bool, "X2 violation: GuardFalse requires Bool operand")
     a := [b]
-    _ = self.Record(c, StepOp.GuardFalse, SemType.Bool, a[..], "", 0, EffPure, false)
+    _ = self.Record(c, StepOp.GuardFalse, SemType.Bool, &a, "", 0, EffPure, false)
 }
 
 /// Guards that value v is undefined.
 export Sem.GuardUndefined(mut self, c: Case, v: Val) {
     self.ExpectType(v, SemType.Value, "X2 violation: GuardUndefined requires Value operand")
     a := [v]
-    _ = self.Record(c, StepOp.GuardUndefined, SemType.Bool, a[..], "", 0, EffPure, false)
+    _ = self.Record(c, StepOp.GuardUndefined, SemType.Bool, &a, "", 0, EffPure, false)
 }
 
 /// Guards that value v is null.
 export Sem.GuardNull(mut self, c: Case, v: Val) {
     self.ExpectType(v, SemType.Value, "X2 violation: GuardNull requires Value operand")
     a := [v]
-    _ = self.Record(c, StepOp.GuardNull, SemType.Bool, a[..], "", 0, EffPure, false)
+    _ = self.Record(c, StepOp.GuardNull, SemType.Bool, &a, "", 0, EffPure, false)
 }
 
 /// Guards that value v is undefined or null.
 export Sem.GuardNullish(mut self, c: Case, v: Val) {
     self.ExpectType(v, SemType.Value, "X2 violation: GuardNullish requires Value operand")
     a := [v]
-    _ = self.Record(c, StepOp.GuardNullish, SemType.Bool, a[..], "", 0, EffPure, false)
+    _ = self.Record(c, StepOp.GuardNullish, SemType.Bool, &a, "", 0, EffPure, false)
 }
 
 /// Guards that a and b are identical.
@@ -150,14 +150,14 @@ export Sem.GuardSame(mut self, c: Case, a: Val, b: Val) {
         self.SetError("X2 violation: GuardSame requires matching operand types")
     }
     args := [a, b]
-    _ = self.Record(c, StepOp.GuardSame, SemType.Bool, args[..], "", 0, EffPure, false)
+    _ = self.Record(c, StepOp.GuardSame, SemType.Bool, &args, "", 0, EffPure, false)
 }
 
 /// Guards that v is a boolean Value word.
 export Sem.GuardBool(mut self, c: Case, v: Val): Val {
     self.ExpectType(v, SemType.Value, "X2 violation: GuardBool requires Value operand")
     a := [v]
-    return self.Record(c, StepOp.GuardBool, SemType.Bool, a[..], "", 0, EffPure, false)
+    return self.Record(c, StepOp.GuardBool, SemType.Bool, &a, "", 0, EffPure, false)
 }
 
 /// Records an Int32 overflow-checked or bitwise binary step (validating Int32 binary family).
@@ -182,7 +182,7 @@ export Sem.BinInt32(mut self, c: Case, op: StepOp, a: Val, b: Val): Val {
     self.ExpectType(a, SemType.Int32, "X2 violation: BinInt32 requires Int32 lhs")
     self.ExpectType(b, SemType.Int32, "X2 violation: BinInt32 requires Int32 rhs")
     args := [a, b]
-    return self.Record(c, op, SemType.Int32, args[..], "", 0, EffPure, false)
+    return self.Record(c, op, SemType.Int32, &args, "", 0, EffPure, false)
 }
 
 /// Records an Int32 unary step (validating Int32 unary family).
@@ -199,7 +199,7 @@ export Sem.UnInt32(mut self, c: Case, op: StepOp, a: Val): Val {
     }
     self.ExpectType(a, SemType.Int32, "X2 violation: UnInt32 requires Int32 operand")
     args := [a]
-    return self.Record(c, op, SemType.Int32, args[..], "", 0, EffPure, false)
+    return self.Record(c, op, SemType.Int32, &args, "", 0, EffPure, false)
 }
 
 /// Records an Int32 comparison step producing Bool (validating Int32 comparison family).
@@ -219,7 +219,7 @@ export Sem.CmpInt32(mut self, c: Case, op: StepOp, a: Val, b: Val): Val {
     self.ExpectType(a, SemType.Int32, "X2 violation: CmpInt32 requires Int32 lhs")
     self.ExpectType(b, SemType.Int32, "X2 violation: CmpInt32 requires Int32 rhs")
     args := [a, b]
-    return self.Record(c, op, SemType.Bool, args[..], "", 0, EffPure, false)
+    return self.Record(c, op, SemType.Bool, &args, "", 0, EffPure, false)
 }
 
 /// Records a Double binary step (validating Double binary family).
@@ -239,7 +239,7 @@ export Sem.BinDouble(mut self, c: Case, op: StepOp, a: Val, b: Val): Val {
     self.ExpectType(a, SemType.Double, "X2 violation: BinDouble requires Double lhs")
     self.ExpectType(b, SemType.Double, "X2 violation: BinDouble requires Double rhs")
     args := [a, b]
-    return self.Record(c, op, SemType.Double, args[..], "", 0, EffPure, false)
+    return self.Record(c, op, SemType.Double, &args, "", 0, EffPure, false)
 }
 
 /// Records a Double unary step (validating Double unary family).
@@ -255,7 +255,7 @@ export Sem.UnDouble(mut self, c: Case, op: StepOp, a: Val): Val {
     }
     self.ExpectType(a, SemType.Double, "X2 violation: UnDouble requires Double operand")
     args := [a]
-    return self.Record(c, op, SemType.Double, args[..], "", 0, EffPure, false)
+    return self.Record(c, op, SemType.Double, &args, "", 0, EffPure, false)
 }
 
 /// Records a Double comparison step producing Bool (validating Double comparison family).
@@ -275,7 +275,7 @@ export Sem.CmpDouble(mut self, c: Case, op: StepOp, a: Val, b: Val): Val {
     self.ExpectType(a, SemType.Double, "X2 violation: CmpDouble requires Double lhs")
     self.ExpectType(b, SemType.Double, "X2 violation: CmpDouble requires Double rhs")
     args := [a, b]
-    return self.Record(c, op, SemType.Bool, args[..], "", 0, EffPure, false)
+    return self.Record(c, op, SemType.Bool, &args, "", 0, EffPure, false)
 }
 
 /// Records a Bool comparison step (CmpEqB / CmpNeB) producing Bool.
@@ -286,84 +286,84 @@ export Sem.CmpBool(mut self, c: Case, op: StepOp, a: Val, b: Val): Val {
     self.ExpectType(a, SemType.Bool, "X2 violation: CmpBool requires Bool lhs")
     self.ExpectType(b, SemType.Bool, "X2 violation: CmpBool requires Bool rhs")
     args := [a, b]
-    return self.Record(c, op, SemType.Bool, args[..], "", 0, EffPure, false)
+    return self.Record(c, op, SemType.Bool, &args, "", 0, EffPure, false)
 }
 
 /// Negates a Bool value (logical NOT).
 export Sem.NotBool(mut self, c: Case, a: Val): Val {
     self.ExpectType(a, SemType.Bool, "X2 violation: NotBool requires Bool operand")
     args := [a]
-    return self.Record(c, StepOp.NotBool, SemType.Bool, args[..], "", 0, EffPure, false)
+    return self.Record(c, StepOp.NotBool, SemType.Bool, &args, "", 0, EffPure, false)
 }
 
 /// Converts Double to Int32 using modular ToInt32F.
 export Sem.ToInt32F(mut self, c: Case, a: Val): Val {
     self.ExpectType(a, SemType.Double, "X2 violation: ToInt32F requires Double operand")
     args := [a]
-    return self.Record(c, StepOp.ToInt32F, SemType.Int32, args[..], "", 0, EffPure, false)
+    return self.Record(c, StepOp.ToInt32F, SemType.Int32, &args, "", 0, EffPure, false)
 }
 
 /// Widens Int32 to Double.
 export Sem.Int32ToF(mut self, c: Case, a: Val): Val {
     self.ExpectType(a, SemType.Int32, "X2 violation: Int32ToF requires Int32 operand")
     args := [a]
-    return self.Record(c, StepOp.Int32ToF, SemType.Double, args[..], "", 0, EffPure, false)
+    return self.Record(c, StepOp.Int32ToF, SemType.Double, &args, "", 0, EffPure, false)
 }
 
 /// Boxes an Int32 into a Value word.
 export Sem.BoxInt32(mut self, c: Case, a: Val): Val {
     self.ExpectType(a, SemType.Int32, "X2 violation: BoxInt32 requires Int32 operand")
     args := [a]
-    return self.Record(c, StepOp.BoxInt32, SemType.Value, args[..], "", 0, EffPure, false)
+    return self.Record(c, StepOp.BoxInt32, SemType.Value, &args, "", 0, EffPure, false)
 }
 
 /// Boxes a u32 Word into a Value word (Int32 if <= MAX_I32, else Double).
 export Sem.BoxUint32(mut self, c: Case, a: Val): Val {
     self.ExpectType(a, SemType.Word, "X2 violation: BoxUint32 requires Word operand")
     args := [a]
-    return self.Record(c, StepOp.BoxUint32, SemType.Value, args[..], "", 0, EffPure, false)
+    return self.Record(c, StepOp.BoxUint32, SemType.Value, &args, "", 0, EffPure, false)
 }
 
 /// Boxes a Double into a Value word (canonicalizing NaN per V1).
 export Sem.BoxDouble(mut self, c: Case, a: Val): Val {
     self.ExpectType(a, SemType.Double, "X2 violation: BoxDouble requires Double operand")
     args := [a]
-    return self.Record(c, StepOp.BoxDouble, SemType.Value, args[..], "", 0, EffPure, false)
+    return self.Record(c, StepOp.BoxDouble, SemType.Value, &args, "", 0, EffPure, false)
 }
 
 /// Boxes a Bool into a True/False Value word.
 export Sem.BoxBool(mut self, c: Case, a: Val): Val {
     self.ExpectType(a, SemType.Bool, "X2 violation: BoxBool requires Bool operand")
     args := [a]
-    return self.Record(c, StepOp.BoxBool, SemType.Value, args[..], "", 0, EffPure, false)
+    return self.Record(c, StepOp.BoxBool, SemType.Value, &args, "", 0, EffPure, false)
 }
 
 /// Boxes an Obj cage index into an Object Value word.
 export Sem.BoxObj(mut self, c: Case, a: Val): Val {
     self.ExpectType(a, SemType.Obj, "X2 violation: BoxObj requires Obj operand")
     args := [a]
-    return self.Record(c, StepOp.BoxObj, SemType.Value, args[..], "", 0, EffPure, false)
+    return self.Record(c, StepOp.BoxObj, SemType.Value, &args, "", 0, EffPure, false)
 }
 
 /// Boxes a Str cage index into a String Value word.
 export Sem.BoxStr(mut self, c: Case, a: Val): Val {
     self.ExpectType(a, SemType.Str, "X2 violation: BoxStr requires Str operand")
     args := [a]
-    return self.Record(c, StepOp.BoxStr, SemType.Value, args[..], "", 0, EffPure, false)
+    return self.Record(c, StepOp.BoxStr, SemType.Value, &args, "", 0, EffPure, false)
 }
 
 /// Boxes a Sym cage index into a Symbol Value word.
 export Sem.BoxSym(mut self, c: Case, a: Val): Val {
     self.ExpectType(a, SemType.Sym, "X2 violation: BoxSym requires Sym operand")
     args := [a]
-    return self.Record(c, StepOp.BoxSym, SemType.Value, args[..], "", 0, EffPure, false)
+    return self.Record(c, StepOp.BoxSym, SemType.Value, &args, "", 0, EffPure, false)
 }
 
 /// Boxes a Big cage index into a BigInt Value word.
 export Sem.BoxBig(mut self, c: Case, a: Val): Val {
     self.ExpectType(a, SemType.Big, "X2 violation: BoxBig requires Big operand")
     args := [a]
-    return self.Record(c, StepOp.BoxBig, SemType.Value, args[..], "", 0, EffPure, false)
+    return self.Record(c, StepOp.BoxBig, SemType.Value, &args, "", 0, EffPure, false)
 }
 
 /// Produces a Value constant or special step (Undefined, Null, TrueVal, FalseVal, ConstVal, MovVal, TypeOfVal).
@@ -407,14 +407,14 @@ export Sem.ValueStep(mut self, c: Case, op: StepOp, args: []Val): Val {
 export Sem.ToBool(mut self, c: Case, v: Val): Val {
     self.ExpectType(v, SemType.Value, "X2 violation: ToBool requires Value operand")
     args := [v]
-    return self.Record(c, StepOp.ToBoolVal, SemType.Bool, args[..], "", 0, EffPure, false)
+    return self.Record(c, StepOp.ToBoolVal, SemType.Bool, &args, "", 0, EffPure, false)
 }
 
 /// Loads an object's shape id.
 export Sem.LoadShape(mut self, c: Case, o: Val): Val {
     self.ExpectType(o, SemType.Obj, "X2 violation: LoadShape requires Obj receiver")
     args := [o]
-    return self.Record(c, StepOp.LoadShape, SemType.Shape, args[..], "", 0, EffReads, false)
+    return self.Record(c, StepOp.LoadShape, SemType.Shape, &args, "", 0, EffReads, false)
 }
 
 /// Loads the prototype object of shape resolved in the current realm (S3).
@@ -423,7 +423,7 @@ export Sem.LoadProtoOf(mut self, c: Case, shape: Val): Val {
         self.SetError("X2 violation: LoadProtoOf requires Shape or IcParam")
     }
     args := [shape]
-    return self.Record(c, StepOp.LoadProtoOf, SemType.Obj, args[..], "", 0, EffReads, false)
+    return self.Record(c, StepOp.LoadProtoOf, SemType.Obj, &args, "", 0, EffReads, false)
 }
 
 /// Walks d prototype hops from guarded receiver shape to holder object.
@@ -435,7 +435,7 @@ export Sem.LoadProtoHops(mut self, c: Case, shape: Val, hops: Val): Val {
         self.SetError("X2 violation: LoadProtoHops requires IcParam or Word hop count")
     }
     args := [shape, hops]
-    return self.Record(c, StepOp.LoadProtoHops, SemType.Obj, args[..], "", 0, EffReads, false)
+    return self.Record(c, StepOp.LoadProtoHops, SemType.Obj, &args, "", 0, EffReads, false)
 }
 
 /// Loads an object's inline slot at offset off.
@@ -445,7 +445,7 @@ export Sem.LoadSlot(mut self, c: Case, o: Val, off: Val): Val {
         self.SetError("X2 violation: LoadSlot requires IcParam or Word offset")
     }
     args := [o, off]
-    return self.Record(c, StepOp.LoadSlot, SemType.Value, args[..], "", 0, EffReads, false)
+    return self.Record(c, StepOp.LoadSlot, SemType.Value, &args, "", 0, EffReads, false)
 }
 
 /// Loads an object's overflow slot at offset off.
@@ -455,7 +455,7 @@ export Sem.LoadOverflow(mut self, c: Case, o: Val, off: Val): Val {
         self.SetError("X2 violation: LoadOverflow requires IcParam or Word offset")
     }
     args := [o, off]
-    return self.Record(c, StepOp.LoadOverflow, SemType.Value, args[..], "", 0, EffReads, false)
+    return self.Record(c, StepOp.LoadOverflow, SemType.Value, &args, "", 0, EffReads, false)
 }
 
 /// Stores v into an object's inline slot at offset off.
@@ -466,7 +466,7 @@ export Sem.StoreSlot(mut self, c: Case, o: Val, off: Val, v: Val): Val {
     }
     self.ExpectType(v, SemType.Value, "X2 violation: StoreSlot requires Value payload")
     args := [o, off, v]
-    return self.Record(c, StepOp.StoreSlot, SemType.Value, args[..], "", 0, EffWrites, false)
+    return self.Record(c, StepOp.StoreSlot, SemType.Value, &args, "", 0, EffWrites, false)
 }
 
 /// Stores v into an object's overflow slot at offset off.
@@ -477,7 +477,7 @@ export Sem.StoreOverflow(mut self, c: Case, o: Val, off: Val, v: Val): Val {
     }
     self.ExpectType(v, SemType.Value, "X2 violation: StoreOverflow requires Value payload")
     args := [o, off, v]
-    return self.Record(c, StepOp.StoreOverflow, SemType.Value, args[..], "", 0, EffWrites, false)
+    return self.Record(c, StepOp.StoreOverflow, SemType.Value, &args, "", 0, EffWrites, false)
 }
 
 /// Updates an object's shape id after an add-property transition.
@@ -487,14 +487,14 @@ export Sem.SetShape(mut self, c: Case, o: Val, shape: Val): Val {
         self.SetError("X2 violation: SetShape requires Shape or IcParam")
     }
     args := [o, shape]
-    return self.Record(c, StepOp.SetShape, SemType.Obj, args[..], "", 0, EffWrites, false)
+    return self.Record(c, StepOp.SetShape, SemType.Obj, &args, "", 0, EffWrites, false)
 }
 
 /// Loads an object's elements storage.
 export Sem.LoadElems(mut self, c: Case, o: Val): Val {
     self.ExpectType(o, SemType.Obj, "X2 violation: LoadElems requires Obj receiver")
     args := [o]
-    return self.Record(c, StepOp.LoadElems, SemType.Elems, args[..], "", 0, EffReads, false)
+    return self.Record(c, StepOp.LoadElems, SemType.Elems, &args, "", 0, EffReads, false)
 }
 
 /// Loads the length of elements or string.
@@ -503,7 +503,7 @@ export Sem.LoadLength(mut self, c: Case, e: Val): Val {
         self.SetError("X2 violation: LoadLength requires Elems or Str operand")
     }
     args := [e]
-    return self.Record(c, StepOp.LoadLength, SemType.Int32, args[..], "", 0, EffReads, false)
+    return self.Record(c, StepOp.LoadLength, SemType.Int32, &args, "", 0, EffReads, false)
 }
 
 /// Loads a dense element at index idx.
@@ -511,7 +511,7 @@ export Sem.LoadElem(mut self, c: Case, e: Val, idx: Val): Val {
     self.ExpectType(e, SemType.Elems, "X2 violation: LoadElem requires Elems receiver")
     self.ExpectType(idx, SemType.Int32, "X2 violation: LoadElem requires Int32 index")
     args := [e, idx]
-    return self.Record(c, StepOp.LoadElem, SemType.Value, args[..], "", 0, EffReads, false)
+    return self.Record(c, StepOp.LoadElem, SemType.Value, &args, "", 0, EffReads, false)
 }
 
 /// Stores a dense element v at index idx.
@@ -520,27 +520,27 @@ export Sem.StoreElem(mut self, c: Case, e: Val, idx: Val, v: Val): Val {
     self.ExpectType(idx, SemType.Int32, "X2 violation: StoreElem requires Int32 index")
     self.ExpectType(v, SemType.Value, "X2 violation: StoreElem requires Value payload")
     args := [e, idx, v]
-    return self.Record(c, StepOp.StoreElem, SemType.Value, args[..], "", 0, EffWrites, false)
+    return self.Record(c, StepOp.StoreElem, SemType.Value, &args, "", 0, EffWrites, false)
 }
 
 /// Loads a dictionary shape's version word (S7).
 export Sem.LoadDictVersion(mut self, c: Case, o: Val): Val {
     self.ExpectType(o, SemType.Obj, "X2 violation: LoadDictVersion requires Obj receiver")
     args := [o]
-    return self.Record(c, StepOp.LoadDictVersion, SemType.Word, args[..], "", 0, EffReads, false)
+    return self.Record(c, StepOp.LoadDictVersion, SemType.Word, &args, "", 0, EffReads, false)
 }
 
 /// Loads a function object's code-table index.
 export Sem.LoadCodeIndex(mut self, c: Case, fn_obj: Val): Val {
     self.ExpectType(fn_obj, SemType.Obj, "X2 violation: LoadCodeIndex requires Obj function operand")
     args := [fn_obj]
-    return self.Record(c, StepOp.LoadCodeIndex, SemType.Word, args[..], "", 0, EffReads, false)
+    return self.Record(c, StepOp.LoadCodeIndex, SemType.Word, &args, "", 0, EffReads, false)
 }
 
 /// Loads the running function object (frame cell 5): a Value, always a function, never the hole.
 export Sem.LoadCallee(mut self, c: Case): Val {
     var empty: [0]Val = []
-    return self.Record(c, StepOp.LoadCallee, SemType.Value, empty[..], "", 0, EffReads, false)
+    return self.Record(c, StepOp.LoadCallee, SemType.Value, &empty, "", 0, EffReads, false)
 }
 
 /// Loads a BrandSlot native member word at byte offset.
@@ -550,7 +550,7 @@ export Sem.LoadMember(mut self, c: Case, o: Val, off: Val): Val {
         self.SetError("X2 violation: LoadMember requires IcParam or Word offset")
     }
     args := [o, off]
-    return self.Record(c, StepOp.LoadMember, SemType.Value, args[..], "", 0, EffReads, false)
+    return self.Record(c, StepOp.LoadMember, SemType.Value, &args, "", 0, EffReads, false)
 }
 
 /// Stores v into a BrandSlot native member word at byte offset with barrier.
@@ -561,7 +561,7 @@ export Sem.StoreMember(mut self, c: Case, o: Val, off: Val, v: Val): Val {
     }
     self.ExpectType(v, SemType.Value, "X2 violation: StoreMember requires Value payload")
     args := [o, off, v]
-    return self.Record(c, StepOp.StoreMember, SemType.Value, args[..], "", 0, EffWrites, false)
+    return self.Record(c, StepOp.StoreMember, SemType.Value, &args, "", 0, EffWrites, false)
 }
 
 /// Allocates an ordinary object with shape and inline capacity (EffAlloc | EffMayCollect).
@@ -573,7 +573,7 @@ export Sem.AllocObject(mut self, c: Case, shape: Val, cap: Val): Val {
         self.SetError("X2 violation: AllocObject requires Word or Int32 capacity")
     }
     args := [shape, cap]
-    return self.Record(c, StepOp.AllocObject, SemType.Obj, args[..], "", 0, EffAlloc | EffMayCollect, false)
+    return self.Record(c, StepOp.AllocObject, SemType.Obj, &args, "", 0, EffAlloc | EffMayCollect, false)
 }
 
 /// Allocates an array object with elements kind and length (EffAlloc | EffMayCollect).
@@ -583,21 +583,21 @@ export Sem.AllocArray(mut self, c: Case, kind: Val, len: Val): Val {
     }
     self.ExpectType(len, SemType.Int32, "X2 violation: AllocArray requires Int32 length")
     args := [kind, len]
-    return self.Record(c, StepOp.AllocArray, SemType.Obj, args[..], "", 0, EffAlloc | EffMayCollect, false)
+    return self.Record(c, StepOp.AllocArray, SemType.Obj, &args, "", 0, EffAlloc | EffMayCollect, false)
 }
 
 /// Allocates a closure cell with initial Value (EffAlloc | EffMayCollect).
 export Sem.AllocCell(mut self, c: Case, init_val: Val): Val {
     self.ExpectType(init_val, SemType.Value, "X2 violation: AllocCell requires Value initial payload")
     args := [init_val]
-    return self.Record(c, StepOp.AllocCell, SemType.Obj, args[..], "", 0, EffAlloc | EffMayCollect, false)
+    return self.Record(c, StepOp.AllocCell, SemType.Obj, &args, "", 0, EffAlloc | EffMayCollect, false)
 }
 
 /// Reads the cached UTF-16 length of string s.
 export Sem.StrLen16(mut self, c: Case, s: Val): Val {
     self.ExpectType(s, SemType.Str, "X2 violation: StrLen16 requires Str operand")
     args := [s]
-    return self.Record(c, StepOp.StrLen16, SemType.Int32, args[..], "", 0, EffReads, false)
+    return self.Record(c, StepOp.StrLen16, SemType.Int32, &args, "", 0, EffReads, false)
 }
 
 /// Reads a single byte at index idx of an ASCII string (T1).
@@ -605,14 +605,14 @@ export Sem.StrByteAt(mut self, c: Case, s: Val, idx: Val): Val {
     self.ExpectType(s, SemType.Str, "X2 violation: StrByteAt requires Str operand")
     self.ExpectType(idx, SemType.Int32, "X2 violation: StrByteAt requires Int32 index")
     args := [s, idx]
-    return self.Record(c, StepOp.StrByteAt, SemType.Int32, args[..], "", 0, EffReads, false)
+    return self.Record(c, StepOp.StrByteAt, SemType.Int32, &args, "", 0, EffReads, false)
 }
 
 /// Tests whether string s is ASCII-only.
 export Sem.StrIsAscii(mut self, c: Case, s: Val): Val {
     self.ExpectType(s, SemType.Str, "X2 violation: StrIsAscii requires Str operand")
     args := [s]
-    return self.Record(c, StepOp.StrIsAscii, SemType.Bool, args[..], "", 0, EffReads, false)
+    return self.Record(c, StepOp.StrIsAscii, SemType.Bool, &args, "", 0, EffReads, false)
 }
 
 /// Loads an intrinsic object from cx.realm by intrinsic number.
@@ -621,7 +621,7 @@ export Sem.Intrinsic(mut self, c: Case, num: Val): Val {
         self.SetError("X2 violation: Intrinsic requires Word or IcParam number")
     }
     args := [num]
-    return self.Record(c, StepOp.Intrinsic, SemType.Obj, args[..], "", 0, EffReads, false)
+    return self.Record(c, StepOp.Intrinsic, SemType.Obj, &args, "", 0, EffReads, false)
 }
 
 /// Loads a realm validity cell word.
@@ -630,7 +630,7 @@ export Sem.ValidityCell(mut self, c: Case, cell_id: Val): Val {
         self.SetError("X2 violation: ValidityCell requires Word or IcParam id")
     }
     args := [cell_id]
-    return self.Record(c, StepOp.ValidityCell, SemType.Word, args[..], "", 0, EffReads, false)
+    return self.Record(c, StepOp.ValidityCell, SemType.Word, &args, "", 0, EffReads, false)
 }
 
 /// Invokes a JavaScript callable (EffScript).
@@ -646,14 +646,14 @@ export Sem.CallJs(mut self, c: Case, callee: Val, this_val: Val, args: []Val): V
     }
     if args.Len() == 0 {
         call_args := [callee, this_val]
-        return self.Record(c, StepOp.CallJs, SemType.Value, call_args[..], "", 0, EffScript, false)
+        return self.Record(c, StepOp.CallJs, SemType.Value, &call_args, "", 0, EffScript, false)
     }
     if args.Len() == 1 {
         call_args := [callee, this_val, args[0]]
-        return self.Record(c, StepOp.CallJs, SemType.Value, call_args[..], "", 0, EffScript, false)
+        return self.Record(c, StepOp.CallJs, SemType.Value, &call_args, "", 0, EffScript, false)
     }
     call_args := [callee, this_val, args[0], args[1]]
-    return self.Record(c, StepOp.CallJs, SemType.Value, call_args[..], "", 0, EffScript, false)
+    return self.Record(c, StepOp.CallJs, SemType.Value, &call_args, "", 0, EffScript, false)
 }
 
 /// Records an attach-time IC probe step.
@@ -681,7 +681,7 @@ export Sem.Param(mut self, c: Case, v: Val): Val {
         return NullVal(SemType.IcParam, true)
     }
     args := [v]
-    return self.Record(c, StepOp.ParamStep, SemType.IcParam, args[..], "", 0, EffPure, true)
+    return self.Record(c, StepOp.ParamStep, SemType.IcParam, &args, "", 0, EffPure, true)
 }
 
 /// Calls a static runtime function on Rt; effects are taken from RtEffects.
@@ -975,7 +975,7 @@ export Sem.Step(mut self, c: Case, op: StepOp, args: []Val): Val {
 export Sem.Return(mut self, c: Case, v: Val) {
     self.ExpectType(v, SemType.Value, "X2 violation: Return requires Value operand")
     args := [v]
-    _ = self.Record(c, StepOp.ReturnVal, SemType.Value, args[..], "", 0, EffPure, false)
+    _ = self.Record(c, StepOp.ReturnVal, SemType.Value, &args, "", 0, EffPure, false)
     cid := Cast[int](c.id)
     if cid >= 0 && cid < self.case_list.Len() {
         cs := self.case_list.ItemsMut()
@@ -991,7 +991,7 @@ export Sem.Jump(mut self, c: Case, target: int) {
         }
     }
     var empty: [0]Val = []
-    _ = self.Record(c, StepOp.JumpRel, SemType.Word, empty[..], "", Cast[i64](target), EffPure, false)
+    _ = self.Record(c, StepOp.JumpRel, SemType.Word, &empty, "", Cast[i64](target), EffPure, false)
     cid := Cast[int](c.id)
     if cid >= 0 && cid < self.case_list.Len() {
         cs := self.case_list.ItemsMut()
@@ -1003,7 +1003,7 @@ export Sem.Jump(mut self, c: Case, target: int) {
 export Sem.Throw(mut self, c: Case, v: Val) {
     self.ExpectType(v, SemType.Value, "X2 violation: Throw requires Value operand")
     args := [v]
-    _ = self.Record(c, StepOp.ThrowVal, SemType.Value, args[..], "", 0, EffMayThrow, false)
+    _ = self.Record(c, StepOp.ThrowVal, SemType.Value, &args, "", 0, EffMayThrow, false)
     cid := Cast[int](c.id)
     if cid >= 0 && cid < self.case_list.Len() {
         cs := self.case_list.ItemsMut()

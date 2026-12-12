@@ -71,7 +71,7 @@ CbValueOf(env: mut runtime.Env, fp: u64): word.Value {
     resize_buf := Prop(env, t.Load(&*env.vs, 0), "resize_buf")
     if word.IsObject(resize_buf) {
         ns := Prop(env, t.Load(&*env.vs, 0), "resize_to")
-        _ = CallAb(env, "resize", resize_buf, [ns][..])
+        _ = CallAb(env, "resize", resize_buf, &[ns])
     }
     if Prop(env, t.Load(&*env.vs, 0), "do_gc") == word.True {
         env.s.agent_cx.collect_due = 1
@@ -311,7 +311,7 @@ NewPlainCap(env: mut runtime.Env, proto: u64, cap: u8): string.HeapError!u32 {
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..])
+    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots)
     return o.idx
 }
 
@@ -320,7 +320,7 @@ FnObjCap(env: mut runtime.Env, i: u32, ctor: bool, proto_id: realm.IntrinsicId, 
     sid := try env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(t, realm.EncodeIntrinsicProto(proto_id), cap, Trunc[u8](closure.FunctionInternalWords(0)), env.realm.Subspace(), 0))
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    f := try closure.NewFunction(mut h, sid, &rec, env.natives.Index(i), word.Undefined, closure.NoSlots[..])
+    f := try closure.NewFunction(mut h, sid, &rec, env.natives.Index(i), word.Undefined, &closure.NoSlots)
     return word.EncodeObjectUnchecked(f)
 }
 
@@ -386,7 +386,7 @@ Obj(env: mut runtime.Env): word.Value {
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else {
         return word.Undefined
     }
     return word.EncodeObjectUnchecked(o.idx)
@@ -483,16 +483,16 @@ BodyValidationAndRefusals(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut
     }
 
     // Non-TypedArray values -> TypeError on ValidateIntegerTypedArray and all Atomics.* ops.
-    ab := NewAb(env, [word.BoxInt32(16)][..])
-    dv := runtime.Construct(env, env.realm.GetIntrinsic(realm.IntrinsicId.DataView), [ab][..], env.realm.GetIntrinsic(realm.IntrinsicId.DataView))
+    ab := NewAb(env, &[word.BoxInt32(16)])
+    dv := runtime.Construct(env, env.realm.GetIntrinsic(realm.IntrinsicId.DataView), &[ab], env.realm.GetIntrinsic(realm.IntrinsicId.DataView))
     for bad in [word.Undefined, word.Null, word.BoxInt32(7), word.True, object.AtomString(env, "abc"), Obj(env), ab, dv] {
-        ck.That(ThrewType(env, CallAtomics(env, "load", [bad, word.BoxInt32(0)][..])))
-        ck.That(ThrewType(env, CallAtomics(env, "store", [bad, word.BoxInt32(0), word.BoxInt32(1)][..])))
-        ck.That(ThrewType(env, CallAtomics(env, "add", [bad, word.BoxInt32(0), word.BoxInt32(1)][..])))
-        ck.That(ThrewType(env, CallAtomics(env, "compareExchange", [bad, word.BoxInt32(0), word.BoxInt32(0), word.BoxInt32(1)][..])))
-        ck.That(ThrewType(env, CallAtomics(env, "wait", [bad, word.BoxInt32(0), word.BoxInt32(0)][..])))
-        ck.That(ThrewType(env, CallAtomics(env, "waitAsync", [bad, word.BoxInt32(0), word.BoxInt32(0)][..])))
-        ck.That(ThrewType(env, CallAtomics(env, "notify", [bad, word.BoxInt32(0)][..])))
+        ck.That(ThrewType(env, CallAtomics(env, "load", &[bad, word.BoxInt32(0)])))
+        ck.That(ThrewType(env, CallAtomics(env, "store", &[bad, word.BoxInt32(0), word.BoxInt32(1)])))
+        ck.That(ThrewType(env, CallAtomics(env, "add", &[bad, word.BoxInt32(0), word.BoxInt32(1)])))
+        ck.That(ThrewType(env, CallAtomics(env, "compareExchange", &[bad, word.BoxInt32(0), word.BoxInt32(0), word.BoxInt32(1)])))
+        ck.That(ThrewType(env, CallAtomics(env, "wait", &[bad, word.BoxInt32(0), word.BoxInt32(0)])))
+        ck.That(ThrewType(env, CallAtomics(env, "waitAsync", &[bad, word.BoxInt32(0), word.BoxInt32(0)])))
+        ck.That(ThrewType(env, CallAtomics(env, "notify", &[bad, word.BoxInt32(0)])))
     }
 
     // Non-integer / clamped TypedArrays -> TypeError.
@@ -502,14 +502,14 @@ BodyValidationAndRefusals(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut
         realm.IntrinsicId.Float32Array,
         realm.IntrinsicId.Float64Array,
     ] {
-        bad_ta := NewTa(env, bad_ctor, [word.BoxInt32(4)][..])
-        ck.That(ThrewType(env, CallAtomics(env, "load", [bad_ta, word.BoxInt32(0)][..])))
-        ck.That(ThrewType(env, CallAtomics(env, "store", [bad_ta, word.BoxInt32(0), word.BoxInt32(1)][..])))
-        ck.That(ThrewType(env, CallAtomics(env, "add", [bad_ta, word.BoxInt32(0), word.BoxInt32(1)][..])))
-        ck.That(ThrewType(env, CallAtomics(env, "exchange", [bad_ta, word.BoxInt32(0), word.BoxInt32(1)][..])))
-        ck.That(ThrewType(env, CallAtomics(env, "compareExchange", [bad_ta, word.BoxInt32(0), word.BoxInt32(0), word.BoxInt32(1)][..])))
-        ck.That(ThrewType(env, CallAtomics(env, "wait", [bad_ta, word.BoxInt32(0), word.BoxInt32(0)][..])))
-        ck.That(ThrewType(env, CallAtomics(env, "notify", [bad_ta, word.BoxInt32(0)][..])))
+        bad_ta := NewTa(env, bad_ctor, &[word.BoxInt32(4)])
+        ck.That(ThrewType(env, CallAtomics(env, "load", &[bad_ta, word.BoxInt32(0)])))
+        ck.That(ThrewType(env, CallAtomics(env, "store", &[bad_ta, word.BoxInt32(0), word.BoxInt32(1)])))
+        ck.That(ThrewType(env, CallAtomics(env, "add", &[bad_ta, word.BoxInt32(0), word.BoxInt32(1)])))
+        ck.That(ThrewType(env, CallAtomics(env, "exchange", &[bad_ta, word.BoxInt32(0), word.BoxInt32(1)])))
+        ck.That(ThrewType(env, CallAtomics(env, "compareExchange", &[bad_ta, word.BoxInt32(0), word.BoxInt32(0), word.BoxInt32(1)])))
+        ck.That(ThrewType(env, CallAtomics(env, "wait", &[bad_ta, word.BoxInt32(0), word.BoxInt32(0)])))
+        ck.That(ThrewType(env, CallAtomics(env, "notify", &[bad_ta, word.BoxInt32(0)])))
     }
 
     // Waitable validation rejects Int8, Uint8, Int16, Uint16, Uint32, BigUint64.
@@ -521,42 +521,42 @@ BodyValidationAndRefusals(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut
         realm.IntrinsicId.Uint32Array,
         realm.IntrinsicId.BigUint64Array,
     ] {
-        nw_ta := NewTa(env, nw_ctor, [word.BoxInt32(4)][..])
-        ck.That(ThrewType(env, CallAtomics(env, "wait", [nw_ta, word.BoxInt32(0), word.BoxInt32(0)][..])))
-        ck.That(ThrewType(env, CallAtomics(env, "waitAsync", [nw_ta, word.BoxInt32(0), word.BoxInt32(0)][..])))
-        ck.That(ThrewType(env, CallAtomics(env, "notify", [nw_ta, word.BoxInt32(0)][..])))
+        nw_ta := NewTa(env, nw_ctor, &[word.BoxInt32(4)])
+        ck.That(ThrewType(env, CallAtomics(env, "wait", &[nw_ta, word.BoxInt32(0), word.BoxInt32(0)])))
+        ck.That(ThrewType(env, CallAtomics(env, "waitAsync", &[nw_ta, word.BoxInt32(0), word.BoxInt32(0)])))
+        ck.That(ThrewType(env, CallAtomics(env, "notify", &[nw_ta, word.BoxInt32(0)])))
     }
 
     // Detached TypedArray -> TypeError before index coercion.
-    ab_det := NewAb(env, [word.BoxInt32(16)][..])
-    i32_det := NewTa(env, realm.IntrinsicId.Int32Array, [ab_det][..])
+    ab_det := NewAb(env, &[word.BoxInt32(16)])
+    i32_det := NewTa(env, realm.IntrinsicId.Int32Array, &[ab_det])
     _ = buffer.DetachArrayBuffer(env, word.RefIndex(ab_det))
     log_det := Arr(env)
     vo_det := MakeValueOf(env, word.BoxInt32(0))
     _ = SetProp(env, vo_det.cb, "log", log_det)
     _ = SetProp(env, vo_det.cb, "tag", word.BoxInt32(1))
-    ck.That(ThrewType(env, CallAtomics(env, "load", [i32_det, vo_det.obj][..])))
-    ck.That(ThrewType(env, CallAtomics(env, "store", [i32_det, vo_det.obj, word.BoxInt32(5)][..])))
-    ck.That(ThrewType(env, CallAtomics(env, "add", [i32_det, vo_det.obj, word.BoxInt32(5)][..])))
-    ck.That(ThrewType(env, CallAtomics(env, "compareExchange", [i32_det, vo_det.obj, word.BoxInt32(0), word.BoxInt32(1)][..])))
-    ck.That(ThrewType(env, CallAtomics(env, "wait", [i32_det, vo_det.obj, word.BoxInt32(0)][..])))
-    ck.That(ThrewType(env, CallAtomics(env, "notify", [i32_det, vo_det.obj][..])))
+    ck.That(ThrewType(env, CallAtomics(env, "load", &[i32_det, vo_det.obj])))
+    ck.That(ThrewType(env, CallAtomics(env, "store", &[i32_det, vo_det.obj, word.BoxInt32(5)])))
+    ck.That(ThrewType(env, CallAtomics(env, "add", &[i32_det, vo_det.obj, word.BoxInt32(5)])))
+    ck.That(ThrewType(env, CallAtomics(env, "compareExchange", &[i32_det, vo_det.obj, word.BoxInt32(0), word.BoxInt32(1)])))
+    ck.That(ThrewType(env, CallAtomics(env, "wait", &[i32_det, vo_det.obj, word.BoxInt32(0)])))
+    ck.That(ThrewType(env, CallAtomics(env, "notify", &[i32_det, vo_det.obj])))
     // Detached validation rejected before ToIndex(index) was called.
     var h := runtime.HeapOf(mut *env.s)
     ck.That(elements.ArrayLength(&h, word.RefIndex(log_det)) == 0)
 
     // Index validation: RangeError for negative, >= length, Infinity, >= 2^53; TypeError for Symbol/BigInt.
-    ta := NewTa(env, realm.IntrinsicId.Int32Array, [word.BoxInt32(3)][..])
-    ck.That(ThrewRange(env, CallAtomics(env, "load", [ta, word.BoxInt32(-1)][..])))
-    ck.That(ThrewRange(env, CallAtomics(env, "load", [ta, word.BoxInt32(3)][..])))
-    ck.That(ThrewRange(env, CallAtomics(env, "load", [ta, word.Box(math.Inf)][..])))
-    ck.That(ThrewRange(env, CallAtomics(env, "load", [ta, word.Box(9007199254740992.0)][..])))
-    ck.That(ThrewType(env, CallAtomics(env, "load", [ta, Bi(env, "0")][..])))
+    ta := NewTa(env, realm.IntrinsicId.Int32Array, &[word.BoxInt32(3)])
+    ck.That(ThrewRange(env, CallAtomics(env, "load", &[ta, word.BoxInt32(-1)])))
+    ck.That(ThrewRange(env, CallAtomics(env, "load", &[ta, word.BoxInt32(3)])))
+    ck.That(ThrewRange(env, CallAtomics(env, "load", &[ta, word.Box(math.Inf)])))
+    ck.That(ThrewRange(env, CallAtomics(env, "load", &[ta, word.Box(9007199254740992.0)])))
+    ck.That(ThrewType(env, CallAtomics(env, "load", &[ta, Bi(env, "0")])))
     // `undefined` and `NaN` and `-0.5` coerce via ToIndex to `0`.
-    _ = CallAtomics(env, "store", [ta, word.BoxInt32(0), word.BoxInt32(77)][..])
-    ck.That(CallAtomics(env, "load", [ta, word.Undefined][..]) == word.BoxInt32(77))
-    ck.That(CallAtomics(env, "load", [ta, word.CanonicalNaN][..]) == word.BoxInt32(77))
-    ck.That(CallAtomics(env, "load", [ta, word.Box(-0.5)][..]) == word.BoxInt32(77))
+    _ = CallAtomics(env, "store", &[ta, word.BoxInt32(0), word.BoxInt32(77)])
+    ck.That(CallAtomics(env, "load", &[ta, word.Undefined]) == word.BoxInt32(77))
+    ck.That(CallAtomics(env, "load", &[ta, word.CanonicalNaN]) == word.BoxInt32(77))
+    ck.That(CallAtomics(env, "load", &[ta, word.Box(-0.5)]) == word.BoxInt32(77))
 }
 
 test "Atomics: validation, refusals, and ValidateAtomicAccess edges" (sys: &System) {
@@ -570,75 +570,75 @@ BodyIntegerOps(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.Che
     _ = sys
 
     // Int8Array: wrapping, bitwise, exchange, compareExchange, store return value.
-    i8a := NewTa(env, realm.IntrinsicId.Int8Array, [word.BoxInt32(4)][..])
+    i8a := NewTa(env, realm.IntrinsicId.Int8Array, &[word.BoxInt32(4)])
     // store(300) stores 44 (300 mod 256) and returns coerced ToIntegerOrInfinity = 300!
-    ck.That(CallAtomics(env, "store", [i8a, word.BoxInt32(1), word.BoxInt32(300)][..]) == word.BoxInt32(300))
-    ck.That(CallAtomics(env, "load", [i8a, word.BoxInt32(1)][..]) == word.BoxInt32(44))
+    ck.That(CallAtomics(env, "store", &[i8a, word.BoxInt32(1), word.BoxInt32(300)]) == word.BoxInt32(300))
+    ck.That(CallAtomics(env, "load", &[i8a, word.BoxInt32(1)]) == word.BoxInt32(44))
     // store(Infinity) stores 0, returns Infinity; store(NaN) stores 0, returns 0.
-    ck.That(CallAtomics(env, "store", [i8a, word.BoxInt32(2), word.Box(math.Inf)][..]) == word.Box(math.Inf))
-    ck.That(CallAtomics(env, "load", [i8a, word.BoxInt32(2)][..]) == word.BoxInt32(0))
-    ck.That(CallAtomics(env, "store", [i8a, word.BoxInt32(2), word.CanonicalNaN][..]) == word.BoxInt32(0))
+    ck.That(CallAtomics(env, "store", &[i8a, word.BoxInt32(2), word.Box(math.Inf)]) == word.Box(math.Inf))
+    ck.That(CallAtomics(env, "load", &[i8a, word.BoxInt32(2)]) == word.BoxInt32(0))
+    ck.That(CallAtomics(env, "store", &[i8a, word.BoxInt32(2), word.CanonicalNaN]) == word.BoxInt32(0))
     // Wrapping add/sub across signed boundary: 127 + 1 = -128; -128 - 1 = 127.
-    _ = CallAtomics(env, "store", [i8a, word.BoxInt32(1), word.BoxInt32(127)][..])
-    ck.That(CallAtomics(env, "add", [i8a, word.BoxInt32(1), word.BoxInt32(1)][..]) == word.BoxInt32(127))
-    ck.That(CallAtomics(env, "load", [i8a, word.BoxInt32(1)][..]) == word.BoxInt32(-128))
-    ck.That(CallAtomics(env, "sub", [i8a, word.BoxInt32(1), word.BoxInt32(1)][..]) == word.BoxInt32(-128))
-    ck.That(CallAtomics(env, "load", [i8a, word.BoxInt32(1)][..]) == word.BoxInt32(127))
+    _ = CallAtomics(env, "store", &[i8a, word.BoxInt32(1), word.BoxInt32(127)])
+    ck.That(CallAtomics(env, "add", &[i8a, word.BoxInt32(1), word.BoxInt32(1)]) == word.BoxInt32(127))
+    ck.That(CallAtomics(env, "load", &[i8a, word.BoxInt32(1)]) == word.BoxInt32(-128))
+    ck.That(CallAtomics(env, "sub", &[i8a, word.BoxInt32(1), word.BoxInt32(1)]) == word.BoxInt32(-128))
+    ck.That(CallAtomics(env, "load", &[i8a, word.BoxInt32(1)]) == word.BoxInt32(127))
     // Neighbours 0 and 2 untouched.
-    ck.That(CallAtomics(env, "load", [i8a, word.BoxInt32(0)][..]) == word.BoxInt32(0))
-    ck.That(CallAtomics(env, "load", [i8a, word.BoxInt32(2)][..]) == word.BoxInt32(0))
+    ck.That(CallAtomics(env, "load", &[i8a, word.BoxInt32(0)]) == word.BoxInt32(0))
+    ck.That(CallAtomics(env, "load", &[i8a, word.BoxInt32(2)]) == word.BoxInt32(0))
     // Bitwise and/or/xor & exchange.
-    _ = CallAtomics(env, "store", [i8a, word.BoxInt32(1), word.BoxInt32(0x5A)][..])
-    ck.That(CallAtomics(env, "and", [i8a, word.BoxInt32(1), word.BoxInt32(0x3F)][..]) == word.BoxInt32(0x5A))
-    ck.That(CallAtomics(env, "load", [i8a, word.BoxInt32(1)][..]) == word.BoxInt32(0x1A))
-    ck.That(CallAtomics(env, "or", [i8a, word.BoxInt32(1), word.BoxInt32(0x81)][..]) == word.BoxInt32(0x1A))
-    ck.That(CallAtomics(env, "load", [i8a, word.BoxInt32(1)][..]) == word.BoxInt32(-101)) // 0x9B = -101
-    ck.That(CallAtomics(env, "xor", [i8a, word.BoxInt32(1), word.BoxInt32(0xFF)][..]) == word.BoxInt32(-101))
-    ck.That(CallAtomics(env, "load", [i8a, word.BoxInt32(1)][..]) == word.BoxInt32(0x64))
-    ck.That(CallAtomics(env, "exchange", [i8a, word.BoxInt32(1), word.BoxInt32(-5)][..]) == word.BoxInt32(0x64))
-    ck.That(CallAtomics(env, "load", [i8a, word.BoxInt32(1)][..]) == word.BoxInt32(-5))
+    _ = CallAtomics(env, "store", &[i8a, word.BoxInt32(1), word.BoxInt32(0x5A)])
+    ck.That(CallAtomics(env, "and", &[i8a, word.BoxInt32(1), word.BoxInt32(0x3F)]) == word.BoxInt32(0x5A))
+    ck.That(CallAtomics(env, "load", &[i8a, word.BoxInt32(1)]) == word.BoxInt32(0x1A))
+    ck.That(CallAtomics(env, "or", &[i8a, word.BoxInt32(1), word.BoxInt32(0x81)]) == word.BoxInt32(0x1A))
+    ck.That(CallAtomics(env, "load", &[i8a, word.BoxInt32(1)]) == word.BoxInt32(-101)) // 0x9B = -101
+    ck.That(CallAtomics(env, "xor", &[i8a, word.BoxInt32(1), word.BoxInt32(0xFF)]) == word.BoxInt32(-101))
+    ck.That(CallAtomics(env, "load", &[i8a, word.BoxInt32(1)]) == word.BoxInt32(0x64))
+    ck.That(CallAtomics(env, "exchange", &[i8a, word.BoxInt32(1), word.BoxInt32(-5)]) == word.BoxInt32(0x64))
+    ck.That(CallAtomics(env, "load", &[i8a, word.BoxInt32(1)]) == word.BoxInt32(-5))
     // compareExchange mismatch returns old without storing; match (with wrapped expected = 251) replaces and returns old.
-    ck.That(CallAtomics(env, "compareExchange", [i8a, word.BoxInt32(1), word.BoxInt32(99), word.BoxInt32(12)][..]) == word.BoxInt32(-5))
-    ck.That(CallAtomics(env, "load", [i8a, word.BoxInt32(1)][..]) == word.BoxInt32(-5))
-    ck.That(CallAtomics(env, "compareExchange", [i8a, word.BoxInt32(1), word.BoxInt32(251), word.BoxInt32(-129)][..]) == word.BoxInt32(-5))
-    ck.That(CallAtomics(env, "load", [i8a, word.BoxInt32(1)][..]) == word.BoxInt32(127))
+    ck.That(CallAtomics(env, "compareExchange", &[i8a, word.BoxInt32(1), word.BoxInt32(99), word.BoxInt32(12)]) == word.BoxInt32(-5))
+    ck.That(CallAtomics(env, "load", &[i8a, word.BoxInt32(1)]) == word.BoxInt32(-5))
+    ck.That(CallAtomics(env, "compareExchange", &[i8a, word.BoxInt32(1), word.BoxInt32(251), word.BoxInt32(-129)]) == word.BoxInt32(-5))
+    ck.That(CallAtomics(env, "load", &[i8a, word.BoxInt32(1)]) == word.BoxInt32(127))
 
     // Uint8Array: 255 + 2 = 1; 0 - 1 = 255.
-    u8a := NewTa(env, realm.IntrinsicId.Uint8Array, [word.BoxInt32(3)][..])
-    _ = CallAtomics(env, "store", [u8a, word.BoxInt32(0), word.BoxInt32(-1)][..])
-    ck.That(CallAtomics(env, "add", [u8a, word.BoxInt32(0), word.BoxInt32(2)][..]) == word.BoxInt32(255))
-    ck.That(CallAtomics(env, "load", [u8a, word.BoxInt32(0)][..]) == word.BoxInt32(1))
-    ck.That(CallAtomics(env, "sub", [u8a, word.BoxInt32(0), word.BoxInt32(2)][..]) == word.BoxInt32(1))
-    ck.That(CallAtomics(env, "load", [u8a, word.BoxInt32(0)][..]) == word.BoxInt32(255))
+    u8a := NewTa(env, realm.IntrinsicId.Uint8Array, &[word.BoxInt32(3)])
+    _ = CallAtomics(env, "store", &[u8a, word.BoxInt32(0), word.BoxInt32(-1)])
+    ck.That(CallAtomics(env, "add", &[u8a, word.BoxInt32(0), word.BoxInt32(2)]) == word.BoxInt32(255))
+    ck.That(CallAtomics(env, "load", &[u8a, word.BoxInt32(0)]) == word.BoxInt32(1))
+    ck.That(CallAtomics(env, "sub", &[u8a, word.BoxInt32(0), word.BoxInt32(2)]) == word.BoxInt32(1))
+    ck.That(CallAtomics(env, "load", &[u8a, word.BoxInt32(0)]) == word.BoxInt32(255))
 
     // Int16Array & Uint16Array with non-zero byteOffset.
-    ab16 := NewAb(env, [word.BoxInt32(12)][..])
-    i16a := NewTa(env, realm.IntrinsicId.Int16Array, [ab16, word.BoxInt32(4), word.BoxInt32(3)][..])
-    u16a := NewTa(env, realm.IntrinsicId.Uint16Array, [ab16, word.BoxInt32(4), word.BoxInt32(3)][..])
-    _ = CallAtomics(env, "store", [i16a, word.BoxInt32(1), word.BoxInt32(32767)][..])
-    ck.That(CallAtomics(env, "add", [i16a, word.BoxInt32(1), word.BoxInt32(1)][..]) == word.BoxInt32(32767))
-    ck.That(CallAtomics(env, "load", [i16a, word.BoxInt32(1)][..]) == word.BoxInt32(-32768))
-    ck.That(CallAtomics(env, "load", [u16a, word.BoxInt32(1)][..]) == word.BoxInt32(32768))
-    ck.That(CallAtomics(env, "sub", [u16a, word.BoxInt32(1), word.BoxInt32(32769)][..]) == word.BoxInt32(32768))
-    ck.That(CallAtomics(env, "load", [u16a, word.BoxInt32(1)][..]) == word.BoxInt32(65535))
-    ck.That(CallAtomics(env, "load", [i16a, word.BoxInt32(0)][..]) == word.BoxInt32(0))
-    ck.That(CallAtomics(env, "load", [i16a, word.BoxInt32(2)][..]) == word.BoxInt32(0))
+    ab16 := NewAb(env, &[word.BoxInt32(12)])
+    i16a := NewTa(env, realm.IntrinsicId.Int16Array, &[ab16, word.BoxInt32(4), word.BoxInt32(3)])
+    u16a := NewTa(env, realm.IntrinsicId.Uint16Array, &[ab16, word.BoxInt32(4), word.BoxInt32(3)])
+    _ = CallAtomics(env, "store", &[i16a, word.BoxInt32(1), word.BoxInt32(32767)])
+    ck.That(CallAtomics(env, "add", &[i16a, word.BoxInt32(1), word.BoxInt32(1)]) == word.BoxInt32(32767))
+    ck.That(CallAtomics(env, "load", &[i16a, word.BoxInt32(1)]) == word.BoxInt32(-32768))
+    ck.That(CallAtomics(env, "load", &[u16a, word.BoxInt32(1)]) == word.BoxInt32(32768))
+    ck.That(CallAtomics(env, "sub", &[u16a, word.BoxInt32(1), word.BoxInt32(32769)]) == word.BoxInt32(32768))
+    ck.That(CallAtomics(env, "load", &[u16a, word.BoxInt32(1)]) == word.BoxInt32(65535))
+    ck.That(CallAtomics(env, "load", &[i16a, word.BoxInt32(0)]) == word.BoxInt32(0))
+    ck.That(CallAtomics(env, "load", &[i16a, word.BoxInt32(2)]) == word.BoxInt32(0))
 
     // Int32Array & Uint32Array: signed/unsigned 32-bit wrap and >2^31-1 Number returns.
-    i32a := NewTa(env, realm.IntrinsicId.Int32Array, [word.BoxInt32(2)][..])
-    u32a := NewTa(env, realm.IntrinsicId.Uint32Array, [CallTa(env, "get buffer", i32a, NoArgs[..])][..])
-    _ = CallAtomics(env, "store", [i32a, word.BoxInt32(0), word.BoxInt32(2147483647)][..])
-    ck.That(CallAtomics(env, "add", [i32a, word.BoxInt32(0), word.BoxInt32(1)][..]) == word.BoxInt32(2147483647))
-    ck.That(CallAtomics(env, "load", [i32a, word.BoxInt32(0)][..]) == word.BoxInt32(-2147483648))
-    ck.That(CallAtomics(env, "load", [u32a, word.BoxInt32(0)][..]) == word.Box(2147483648.0))
-    ck.That(CallAtomics(env, "sub", [u32a, word.BoxInt32(0), word.Box(2147483649.0)][..]) == word.Box(2147483648.0))
-    ck.That(CallAtomics(env, "load", [u32a, word.BoxInt32(0)][..]) == word.Box(4294967295.0))
-    ck.That(CallAtomics(env, "compareExchange", [u32a, word.BoxInt32(0), word.Box(4294967295.0), word.Box(3000000000.0)][..]) == word.Box(4294967295.0))
-    ck.That(CallAtomics(env, "load", [u32a, word.BoxInt32(0)][..]) == word.Box(3000000000.0))
+    i32a := NewTa(env, realm.IntrinsicId.Int32Array, &[word.BoxInt32(2)])
+    u32a := NewTa(env, realm.IntrinsicId.Uint32Array, &[CallTa(env, "get buffer", i32a, &NoArgs)])
+    _ = CallAtomics(env, "store", &[i32a, word.BoxInt32(0), word.BoxInt32(2147483647)])
+    ck.That(CallAtomics(env, "add", &[i32a, word.BoxInt32(0), word.BoxInt32(1)]) == word.BoxInt32(2147483647))
+    ck.That(CallAtomics(env, "load", &[i32a, word.BoxInt32(0)]) == word.BoxInt32(-2147483648))
+    ck.That(CallAtomics(env, "load", &[u32a, word.BoxInt32(0)]) == word.Box(2147483648.0))
+    ck.That(CallAtomics(env, "sub", &[u32a, word.BoxInt32(0), word.Box(2147483649.0)]) == word.Box(2147483648.0))
+    ck.That(CallAtomics(env, "load", &[u32a, word.BoxInt32(0)]) == word.Box(4294967295.0))
+    ck.That(CallAtomics(env, "compareExchange", &[u32a, word.BoxInt32(0), word.Box(4294967295.0), word.Box(3000000000.0)]) == word.Box(4294967295.0))
+    ck.That(CallAtomics(env, "load", &[u32a, word.BoxInt32(0)]) == word.Box(3000000000.0))
 
     // BigInt value passed to non-BigInt integer TypedArray throws TypeError.
-    ck.That(ThrewType(env, CallAtomics(env, "store", [i32a, word.BoxInt32(0), Bi(env, "1")][..])))
-    ck.That(ThrewType(env, CallAtomics(env, "add", [i32a, word.BoxInt32(0), Bi(env, "1")][..])))
+    ck.That(ThrewType(env, CallAtomics(env, "store", &[i32a, word.BoxInt32(0), Bi(env, "1")])))
+    ck.That(ThrewType(env, CallAtomics(env, "add", &[i32a, word.BoxInt32(0), Bi(env, "1")])))
 }
 
 test "Atomics: Int8..Uint32 add/sub/and/or/xor/exchange/compareExchange/load/store" (sys: &System) {
@@ -651,43 +651,43 @@ BodyBigIntOps(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.Chec
     _ = a
     _ = sys
 
-    bi64 := NewTa(env, realm.IntrinsicId.BigInt64Array, [word.BoxInt32(3)][..])
-    bu64 := NewTa(env, realm.IntrinsicId.BigUint64Array, [CallTa(env, "get buffer", bi64, NoArgs[..])][..])
+    bi64 := NewTa(env, realm.IntrinsicId.BigInt64Array, &[word.BoxInt32(3)])
+    bu64 := NewTa(env, realm.IntrinsicId.BigUint64Array, &[CallTa(env, "get buffer", bi64, &NoArgs)])
 
     // Store >64-bit BigInt: stores wrapped low 64 bits, returns original BigInt!
     huge := Bi(env, "1267650600228229401496703205383") // (1n << 100n) + 7n
-    ret_huge := CallAtomics(env, "store", [bi64, word.BoxInt32(1), huge][..])
+    ret_huge := CallAtomics(env, "store", &[bi64, word.BoxInt32(1), huge])
     ck.That(BiEq(env, ret_huge, "1267650600228229401496703205383"))
-    ck.That(BiEq(env, CallAtomics(env, "load", [bi64, word.BoxInt32(1)][..]), "7"))
+    ck.That(BiEq(env, CallAtomics(env, "load", &[bi64, word.BoxInt32(1)]), "7"))
 
     // 64-bit signed wrapping: (2^63 - 1) + 1n = -2^63; (-2^63) - 1n = 2^63 - 1.
-    _ = CallAtomics(env, "store", [bi64, word.BoxInt32(0), Bi(env, "9223372036854775807")][..])
-    ck.That(BiEq(env, CallAtomics(env, "add", [bi64, word.BoxInt32(0), Bi(env, "1")][..]), "9223372036854775807"))
-    ck.That(BiEq(env, CallAtomics(env, "load", [bi64, word.BoxInt32(0)][..]), "-9223372036854775808"))
-    ck.That(BiEq(env, CallAtomics(env, "load", [bu64, word.BoxInt32(0)][..]), "9223372036854775808"))
-    ck.That(BiEq(env, CallAtomics(env, "sub", [bi64, word.BoxInt32(0), Bi(env, "1")][..]), "-9223372036854775808"))
-    ck.That(BiEq(env, CallAtomics(env, "load", [bi64, word.BoxInt32(0)][..]), "9223372036854775807"))
+    _ = CallAtomics(env, "store", &[bi64, word.BoxInt32(0), Bi(env, "9223372036854775807")])
+    ck.That(BiEq(env, CallAtomics(env, "add", &[bi64, word.BoxInt32(0), Bi(env, "1")]), "9223372036854775807"))
+    ck.That(BiEq(env, CallAtomics(env, "load", &[bi64, word.BoxInt32(0)]), "-9223372036854775808"))
+    ck.That(BiEq(env, CallAtomics(env, "load", &[bu64, word.BoxInt32(0)]), "9223372036854775808"))
+    ck.That(BiEq(env, CallAtomics(env, "sub", &[bi64, word.BoxInt32(0), Bi(env, "1")]), "-9223372036854775808"))
+    ck.That(BiEq(env, CallAtomics(env, "load", &[bi64, word.BoxInt32(0)]), "9223372036854775807"))
 
     // Unsigned 64-bit wrapping: (2^64 - 1) + 2n = 1n; 0n - 1n = 2^64 - 1.
-    _ = CallAtomics(env, "store", [bu64, word.BoxInt32(2), Bi(env, "-1")][..])
-    ck.That(BiEq(env, CallAtomics(env, "load", [bu64, word.BoxInt32(2)][..]), "18446744073709551615"))
-    ck.That(BiEq(env, CallAtomics(env, "add", [bu64, word.BoxInt32(2), Bi(env, "2")][..]), "18446744073709551615"))
-    ck.That(BiEq(env, CallAtomics(env, "load", [bu64, word.BoxInt32(2)][..]), "1"))
+    _ = CallAtomics(env, "store", &[bu64, word.BoxInt32(2), Bi(env, "-1")])
+    ck.That(BiEq(env, CallAtomics(env, "load", &[bu64, word.BoxInt32(2)]), "18446744073709551615"))
+    ck.That(BiEq(env, CallAtomics(env, "add", &[bu64, word.BoxInt32(2), Bi(env, "2")]), "18446744073709551615"))
+    ck.That(BiEq(env, CallAtomics(env, "load", &[bu64, word.BoxInt32(2)]), "1"))
 
     // Bitwise and/or/xor, exchange, compareExchange on 64-bit BigInt views.
-    _ = CallAtomics(env, "store", [bu64, word.BoxInt32(1), object.AtomString(env, "255")][..])
-    ck.That(BiEq(env, CallAtomics(env, "and", [bu64, word.BoxInt32(1), Bi(env, "15")][..]), "255"))
-    ck.That(BiEq(env, CallAtomics(env, "or", [bu64, word.BoxInt32(1), Bi(env, "240")][..]), "15"))
-    ck.That(BiEq(env, CallAtomics(env, "xor", [bu64, word.BoxInt32(1), Bi(env, "255")][..]), "255"))
-    ck.That(BiEq(env, CallAtomics(env, "exchange", [bu64, word.BoxInt32(1), Bi(env, "1234567890123456789")][..]), "0"))
-    ck.That(BiEq(env, CallAtomics(env, "compareExchange", [bu64, word.BoxInt32(1), Bi(env, "99"), Bi(env, "0")][..]), "1234567890123456789"))
-    ck.That(BiEq(env, CallAtomics(env, "compareExchange", [bu64, word.BoxInt32(1), Bi(env, "1234567890123456789"), Bi(env, "42")][..]), "1234567890123456789"))
-    ck.That(BiEq(env, CallAtomics(env, "load", [bu64, word.BoxInt32(1)][..]), "42"))
+    _ = CallAtomics(env, "store", &[bu64, word.BoxInt32(1), object.AtomString(env, "255")])
+    ck.That(BiEq(env, CallAtomics(env, "and", &[bu64, word.BoxInt32(1), Bi(env, "15")]), "255"))
+    ck.That(BiEq(env, CallAtomics(env, "or", &[bu64, word.BoxInt32(1), Bi(env, "240")]), "15"))
+    ck.That(BiEq(env, CallAtomics(env, "xor", &[bu64, word.BoxInt32(1), Bi(env, "255")]), "255"))
+    ck.That(BiEq(env, CallAtomics(env, "exchange", &[bu64, word.BoxInt32(1), Bi(env, "1234567890123456789")]), "0"))
+    ck.That(BiEq(env, CallAtomics(env, "compareExchange", &[bu64, word.BoxInt32(1), Bi(env, "99"), Bi(env, "0")]), "1234567890123456789"))
+    ck.That(BiEq(env, CallAtomics(env, "compareExchange", &[bu64, word.BoxInt32(1), Bi(env, "1234567890123456789"), Bi(env, "42")]), "1234567890123456789"))
+    ck.That(BiEq(env, CallAtomics(env, "load", &[bu64, word.BoxInt32(1)]), "42"))
 
     // Number or undefined fails ToBigInt with TypeError on BigInt TypedArrays.
-    ck.That(ThrewType(env, CallAtomics(env, "store", [bi64, word.BoxInt32(0), word.BoxInt32(1)][..])))
-    ck.That(ThrewType(env, CallAtomics(env, "add", [bi64, word.BoxInt32(0), word.Undefined][..])))
-    ck.That(ThrewType(env, CallAtomics(env, "compareExchange", [bu64, word.BoxInt32(0), word.BoxInt32(0), Bi(env, "1")][..])))
+    ck.That(ThrewType(env, CallAtomics(env, "store", &[bi64, word.BoxInt32(0), word.BoxInt32(1)])))
+    ck.That(ThrewType(env, CallAtomics(env, "add", &[bi64, word.BoxInt32(0), word.Undefined])))
+    ck.That(ThrewType(env, CallAtomics(env, "compareExchange", &[bu64, word.BoxInt32(0), word.BoxInt32(0), Bi(env, "1")])))
 }
 
 test "Atomics: BigInt64Array and BigUint64Array operations and wrapping" (sys: &System) {
@@ -702,50 +702,50 @@ BodyMiscAndWaitNotify(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut str
 
     // isLockFree: true for 1, 2, 4, 8; false for everything else.
     for sz in [i32(1), i32(2), i32(4), i32(8)] {
-        ck.That(CallAtomics(env, "isLockFree", [word.BoxInt32(sz)][..]) == word.True)
+        ck.That(CallAtomics(env, "isLockFree", &[word.BoxInt32(sz)]) == word.True)
     }
-    ck.That(CallAtomics(env, "isLockFree", [word.Box(1.9)][..]) == word.True)
-    ck.That(CallAtomics(env, "isLockFree", [object.AtomString(env, "4")][..]) == word.True)
+    ck.That(CallAtomics(env, "isLockFree", &[word.Box(1.9)]) == word.True)
+    ck.That(CallAtomics(env, "isLockFree", &[object.AtomString(env, "4")]) == word.True)
     vo8 := MakeValueOf(env, word.BoxInt32(8))
-    ck.That(CallAtomics(env, "isLockFree", [vo8.obj][..]) == word.True)
+    ck.That(CallAtomics(env, "isLockFree", &[vo8.obj]) == word.True)
     for bad_sz in [i32(0), i32(3), i32(5), i32(6), i32(7), i32(9), i32(16), i32(-1), i32(-4)] {
-        ck.That(CallAtomics(env, "isLockFree", [word.BoxInt32(bad_sz)][..]) == word.False)
+        ck.That(CallAtomics(env, "isLockFree", &[word.BoxInt32(bad_sz)]) == word.False)
     }
-    ck.That(CallAtomics(env, "isLockFree", [word.CanonicalNaN][..]) == word.False)
-    ck.That(CallAtomics(env, "isLockFree", [word.Box(math.Inf)][..]) == word.False)
-    ck.That(CallAtomics(env, "isLockFree", [word.Box(-math.Inf)][..]) == word.False)
-    ck.That(CallAtomics(env, "isLockFree", [word.Undefined][..]) == word.False)
-    ck.That(ThrewType(env, CallAtomics(env, "isLockFree", [Bi(env, "4")][..])))
+    ck.That(CallAtomics(env, "isLockFree", &[word.CanonicalNaN]) == word.False)
+    ck.That(CallAtomics(env, "isLockFree", &[word.Box(math.Inf)]) == word.False)
+    ck.That(CallAtomics(env, "isLockFree", &[word.Box(-math.Inf)]) == word.False)
+    ck.That(CallAtomics(env, "isLockFree", &[word.Undefined]) == word.False)
+    ck.That(ThrewType(env, CallAtomics(env, "isLockFree", &[Bi(env, "4")])))
 
     // pause(): returns undefined without throwing.
-    ck.That(CallAtomics(env, "pause", NoArgs[..]) == word.Undefined)
-    ck.That(CallAtomics(env, "pause", [word.BoxInt32(10)][..]) == word.Undefined)
+    ck.That(CallAtomics(env, "pause", &NoArgs) == word.Undefined)
+    ck.That(CallAtomics(env, "pause", &[word.BoxInt32(10)]) == word.Undefined)
 
     // wait and waitAsync on non-shared ArrayBuffer throw TypeError BEFORE evaluating index/value/timeout.
-    i32a := NewTa(env, realm.IntrinsicId.Int32Array, [word.BoxInt32(4)][..])
-    bi64 := NewTa(env, realm.IntrinsicId.BigInt64Array, [word.BoxInt32(4)][..])
+    i32a := NewTa(env, realm.IntrinsicId.Int32Array, &[word.BoxInt32(4)])
+    bi64 := NewTa(env, realm.IntrinsicId.BigInt64Array, &[word.BoxInt32(4)])
     log := Arr(env)
     vo := MakeValueOf(env, word.BoxInt32(0))
     _ = SetProp(env, vo.cb, "log", log)
     _ = SetProp(env, vo.cb, "tag", word.BoxInt32(1))
-    ck.That(ThrewType(env, CallAtomics(env, "wait", [i32a, vo.obj, vo.obj, vo.obj][..])))
-    ck.That(ThrewType(env, CallAtomics(env, "waitAsync", [bi64, vo.obj, vo.obj, vo.obj][..])))
+    ck.That(ThrewType(env, CallAtomics(env, "wait", &[i32a, vo.obj, vo.obj, vo.obj])))
+    ck.That(ThrewType(env, CallAtomics(env, "waitAsync", &[bi64, vo.obj, vo.obj, vo.obj])))
     var h := runtime.HeapOf(mut *env.s)
     ck.That(elements.ArrayLength(&h, word.RefIndex(log)) == 0)
 
     // notify on non-shared ArrayBuffer validates index/count and returns +0.
-    ck.That(CallAtomics(env, "notify", [i32a, word.BoxInt32(0), word.BoxInt32(1)][..]) == word.BoxInt32(0))
-    ck.That(CallAtomics(env, "notify", [bi64, word.BoxInt32(0)][..]) == word.BoxInt32(0))
-    ck.That(ThrewRange(env, CallAtomics(env, "notify", [i32a, word.BoxInt32(4)][..])))
+    ck.That(CallAtomics(env, "notify", &[i32a, word.BoxInt32(0), word.BoxInt32(1)]) == word.BoxInt32(0))
+    ck.That(CallAtomics(env, "notify", &[bi64, word.BoxInt32(0)]) == word.BoxInt32(0))
+    ck.That(ThrewRange(env, CallAtomics(env, "notify", &[i32a, word.BoxInt32(4)])))
     // count.valueOf() runs and propagates throws on notify; detaching in count.valueOf() still returns 0 per 25.4.10.
     vo_throw := MakeValueOf(env, word.BoxInt32(1))
     _ = SetProp(env, vo_throw.cb, "throw_range", word.True)
-    ck.That(ThrewRange(env, CallAtomics(env, "notify", [i32a, word.BoxInt32(0), vo_throw.obj][..])))
-    ab_n := NewAb(env, [word.BoxInt32(16)][..])
-    i32_n := NewTa(env, realm.IntrinsicId.Int32Array, [ab_n][..])
+    ck.That(ThrewRange(env, CallAtomics(env, "notify", &[i32a, word.BoxInt32(0), vo_throw.obj])))
+    ab_n := NewAb(env, &[word.BoxInt32(16)])
+    i32_n := NewTa(env, realm.IntrinsicId.Int32Array, &[ab_n])
     vo_det_n := MakeValueOf(env, word.BoxInt32(1))
     _ = SetProp(env, vo_det_n.cb, "detach_buf", ab_n)
-    ck.That(CallAtomics(env, "notify", [i32_n, word.BoxInt32(0), vo_det_n.obj][..]) == word.BoxInt32(0))
+    ck.That(CallAtomics(env, "notify", &[i32_n, word.BoxInt32(0), vo_det_n.obj]) == word.BoxInt32(0))
 }
 
 test "Atomics: isLockFree, pause, wait/waitAsync TypeError on non-shared, notify on non-shared" (sys: &System) {
@@ -760,22 +760,22 @@ BodyMidOpDetachAndResize(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut 
 
     // 1. index.valueOf() detaching buffer -> TypeError in load, store, add, compareExchange.
     for op in ["load", "store", "add", "compareExchange"] {
-        ab := NewAb(env, [word.BoxInt32(16)][..])
-        ta := NewTa(env, realm.IntrinsicId.Int32Array, [ab][..])
+        ab := NewAb(env, &[word.BoxInt32(16)])
+        ta := NewTa(env, realm.IntrinsicId.Int32Array, &[ab])
         vo := MakeValueOf(env, word.BoxInt32(0))
         _ = SetProp(env, vo.cb, "detach_buf", ab)
         if op == "load" {
-            ck.That(ThrewType(env, CallAtomics(env, op, [ta, vo.obj][..])))
+            ck.That(ThrewType(env, CallAtomics(env, op, &[ta, vo.obj])))
         } else if op == "compareExchange" {
-            ck.That(ThrewType(env, CallAtomics(env, op, [ta, vo.obj, word.BoxInt32(0), word.BoxInt32(1)][..])))
+            ck.That(ThrewType(env, CallAtomics(env, op, &[ta, vo.obj, word.BoxInt32(0), word.BoxInt32(1)])))
         } else {
-            ck.That(ThrewType(env, CallAtomics(env, op, [ta, vo.obj, word.BoxInt32(1)][..])))
+            ck.That(ThrewType(env, CallAtomics(env, op, &[ta, vo.obj, word.BoxInt32(1)])))
         }
     }
 
     // 2. value.valueOf() detaching buffer -> TypeError; expectedValue detaching in compareExchange still evaluates replacementValue!
-    ab_cx := NewAb(env, [word.BoxInt32(16)][..])
-    ta_cx := NewTa(env, realm.IntrinsicId.Int32Array, [ab_cx][..])
+    ab_cx := NewAb(env, &[word.BoxInt32(16)])
+    ta_cx := NewTa(env, realm.IntrinsicId.Int32Array, &[ab_cx])
     log_cx := Arr(env)
     vo_exp := MakeValueOf(env, word.BoxInt32(0))
     _ = SetProp(env, vo_exp.cb, "detach_buf", ab_cx)
@@ -784,44 +784,44 @@ BodyMidOpDetachAndResize(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut 
     vo_rep := MakeValueOf(env, word.BoxInt32(5))
     _ = SetProp(env, vo_rep.cb, "log", log_cx)
     _ = SetProp(env, vo_rep.cb, "tag", word.BoxInt32(2))
-    ck.That(ThrewType(env, CallAtomics(env, "compareExchange", [ta_cx, word.BoxInt32(0), vo_exp.obj, vo_rep.obj][..])))
+    ck.That(ThrewType(env, CallAtomics(env, "compareExchange", &[ta_cx, word.BoxInt32(0), vo_exp.obj, vo_rep.obj])))
     var h := runtime.HeapOf(mut *env.s)
     ck.That(elements.ArrayLength(&h, word.RefIndex(log_cx)) == 2)
 
     // 3. AUTO ResizableArrayBuffer shrinking mid-op past accessed element throws RangeError (25.4.3.4 step 6).
     opts := Obj(env)
     _ = SetProp(env, opts, "maxByteLength", word.BoxInt32(32))
-    rab := NewAb(env, [word.BoxInt32(16), opts][..])
-    auto_ta := NewTa(env, realm.IntrinsicId.Int32Array, [rab][..])
-    _ = CallAtomics(env, "store", [auto_ta, word.BoxInt32(3), word.BoxInt32(99)][..])
+    rab := NewAb(env, &[word.BoxInt32(16), opts])
+    auto_ta := NewTa(env, realm.IntrinsicId.Int32Array, &[rab])
+    _ = CallAtomics(env, "store", &[auto_ta, word.BoxInt32(3), word.BoxInt32(99)])
     vo_shrink := MakeValueOf(env, word.BoxInt32(1))
     _ = SetProp(env, vo_shrink.cb, "resize_buf", rab)
     _ = SetProp(env, vo_shrink.cb, "resize_to", word.BoxInt32(15)) // 12..15 not whole 4-byte element -> RangeError!
-    ck.That(ThrewRange(env, CallAtomics(env, "add", [auto_ta, word.BoxInt32(3), vo_shrink.obj][..])))
+    ck.That(ThrewRange(env, CallAtomics(env, "add", &[auto_ta, word.BoxInt32(3), vo_shrink.obj])))
 
     // 4. AUTO shrink leaving byteIndex + elemSize <= newByteLen succeeds!
-    _ = CallAb(env, "resize", rab, [word.BoxInt32(16)][..])
+    _ = CallAb(env, "resize", rab, &[word.BoxInt32(16)])
     vo_ok_shrink := MakeValueOf(env, word.BoxInt32(5))
     _ = SetProp(env, vo_ok_shrink.cb, "resize_buf", rab)
     _ = SetProp(env, vo_ok_shrink.cb, "resize_to", word.BoxInt32(8))
-    ck.That(CallAtomics(env, "add", [auto_ta, word.BoxInt32(1), vo_ok_shrink.obj][..]) == word.BoxInt32(0))
-    ck.That(CallAtomics(env, "load", [auto_ta, word.BoxInt32(1)][..]) == word.BoxInt32(5))
+    ck.That(CallAtomics(env, "add", &[auto_ta, word.BoxInt32(1), vo_ok_shrink.obj]) == word.BoxInt32(0))
+    ck.That(CallAtomics(env, "load", &[auto_ta, word.BoxInt32(1)]) == word.BoxInt32(5))
 
     // 5. AUTO view with byteOffset = 8 shrunk to 4 bytes -> IsTypedArrayOutOfBounds true -> TypeError (25.4.3.4 step 2).
-    _ = CallAb(env, "resize", rab, [word.BoxInt32(16)][..])
-    off_ta := NewTa(env, realm.IntrinsicId.Int32Array, [rab, word.BoxInt32(8)][..])
+    _ = CallAb(env, "resize", rab, &[word.BoxInt32(16)])
+    off_ta := NewTa(env, realm.IntrinsicId.Int32Array, &[rab, word.BoxInt32(8)])
     vo_oob := MakeValueOf(env, word.BoxInt32(1))
     _ = SetProp(env, vo_oob.cb, "resize_buf", rab)
     _ = SetProp(env, vo_oob.cb, "resize_to", word.BoxInt32(4))
-    ck.That(ThrewType(env, CallAtomics(env, "add", [off_ta, word.BoxInt32(0), vo_oob.obj][..])))
+    ck.That(ThrewType(env, CallAtomics(env, "add", &[off_ta, word.BoxInt32(0), vo_oob.obj])))
 
     // 6. Fixed-length slice on RAB shrunk below its [[ByteLength]] -> TypeError (25.4.3.4 step 2).
-    _ = CallAb(env, "resize", rab, [word.BoxInt32(16)][..])
-    fixed_ta := NewTa(env, realm.IntrinsicId.Int32Array, [rab, word.BoxInt32(0), word.BoxInt32(4)][..])
+    _ = CallAb(env, "resize", rab, &[word.BoxInt32(16)])
+    fixed_ta := NewTa(env, realm.IntrinsicId.Int32Array, &[rab, word.BoxInt32(0), word.BoxInt32(4)])
     vo_fix := MakeValueOf(env, word.BoxInt32(1))
     _ = SetProp(env, vo_fix.cb, "resize_buf", rab)
     _ = SetProp(env, vo_fix.cb, "resize_to", word.BoxInt32(8))
-    ck.That(ThrewType(env, CallAtomics(env, "store", [fixed_ta, word.BoxInt32(0), vo_fix.obj][..])))
+    ck.That(ThrewType(env, CallAtomics(env, "store", &[fixed_ta, word.BoxInt32(0), vo_fix.obj])))
 }
 
 test "Atomics: mid-op detachment and AUTO ResizableArrayBuffer resize edges" (sys: &System) {
@@ -838,16 +838,16 @@ BodyGcAndRewriteRoots(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut str
         ck.That(false)
         return
     }
-    t_rw.Store(mut *env.vs, 0, NewTa(env, realm.IntrinsicId.Int32Array, [word.BoxInt32(2)][..]))
-    t_rw.Store(mut *env.vs, 1, NewTa(env, realm.IntrinsicId.Int32Array, [word.BoxInt32(2)][..]))
-    _ = CallAtomics(env, "store", [t_rw.Load(&*env.vs, 1), word.BoxInt32(0), word.BoxInt32(500)][..])
+    t_rw.Store(mut *env.vs, 0, NewTa(env, realm.IntrinsicId.Int32Array, &[word.BoxInt32(2)]))
+    t_rw.Store(mut *env.vs, 1, NewTa(env, realm.IntrinsicId.Int32Array, &[word.BoxInt32(2)]))
+    _ = CallAtomics(env, "store", &[t_rw.Load(&*env.vs, 1), word.BoxInt32(0), word.BoxInt32(500)])
     vo_rw := MakeValueOf(env, word.BoxInt32(25))
     _ = SetProp(env, vo_rw.cb, "from", t_rw.Load(&*env.vs, 0))
     _ = SetProp(env, vo_rw.cb, "to", t_rw.Load(&*env.vs, 1))
-    old_rw := CallAtomics(env, "add", [t_rw.Load(&*env.vs, 0), word.BoxInt32(0), vo_rw.obj][..])
+    old_rw := CallAtomics(env, "add", &[t_rw.Load(&*env.vs, 0), word.BoxInt32(0), vo_rw.obj])
     ck.That(word.UnboxInt32(Prop(env, vo_rw.cb, "moved")) > 0)
     ck.That(old_rw == word.BoxInt32(500))
-    ck.That(CallAtomics(env, "load", [t_rw.Load(&*env.vs, 1), word.BoxInt32(0)][..]) == word.BoxInt32(525))
+    ck.That(CallAtomics(env, "load", &[t_rw.Load(&*env.vs, 1), word.BoxInt32(0)]) == word.BoxInt32(525))
     runtime.Release(env, t_rw)
 
     // Part 2: Real Halo moving nursery GC mid-Atomics calls + walk.Walk + verify.CheckRemembered.
@@ -858,36 +858,36 @@ BodyGcAndRewriteRoots(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut str
     }
     defer runtime.Release(env, t)
 
-    t.Store(mut *env.vs, 0, NewTa(env, realm.IntrinsicId.Int32Array, [word.BoxInt32(4)][..]))
+    t.Store(mut *env.vs, 0, NewTa(env, realm.IntrinsicId.Int32Array, &[word.BoxInt32(4)]))
     old_i32_idx := word.RefIndex(t.Load(&*env.vs, 0))
-    _ = CallAtomics(env, "store", [t.Load(&*env.vs, 0), word.BoxInt32(1), word.BoxInt32(100)][..])
+    _ = CallAtomics(env, "store", &[t.Load(&*env.vs, 0), word.BoxInt32(1), word.BoxInt32(100)])
 
     opts := Obj(env)
     _ = SetProp(env, opts, "maxByteLength", word.BoxInt32(32))
-    rab := NewAb(env, [word.BoxInt32(16), opts][..])
+    rab := NewAb(env, &[word.BoxInt32(16), opts])
     t.Store(mut *env.vs, 1, rab)
-    t.Store(mut *env.vs, 2, NewTa(env, realm.IntrinsicId.BigInt64Array, [t.Load(&*env.vs, 1)][..]))
-    _ = CallAtomics(env, "store", [t.Load(&*env.vs, 2), word.BoxInt32(0), Bi(env, "1000")][..])
+    t.Store(mut *env.vs, 2, NewTa(env, realm.IntrinsicId.BigInt64Array, &[t.Load(&*env.vs, 1)]))
+    _ = CallAtomics(env, "store", &[t.Load(&*env.vs, 2), word.BoxInt32(0), Bi(env, "1000")])
 
     // Nursery GC inside index.valueOf() on load, and inside value.valueOf() on add & BigInt64 store.
     vo_gc_idx := MakeValueOf(env, word.BoxInt32(1))
     _ = SetProp(env, vo_gc_idx.cb, "do_gc", word.True)
     t.Store(mut *env.vs, 3, vo_gc_idx.obj)
-    ck.That(CallAtomics(env, "load", [t.Load(&*env.vs, 0), t.Load(&*env.vs, 3)][..]) == word.BoxInt32(100))
+    ck.That(CallAtomics(env, "load", &[t.Load(&*env.vs, 0), t.Load(&*env.vs, 3)]) == word.BoxInt32(100))
 
     vo_gc_add := MakeValueOf(env, word.BoxInt32(23))
     _ = SetProp(env, vo_gc_add.cb, "do_gc", word.True)
     t.Store(mut *env.vs, 4, vo_gc_add.obj)
-    ck.That(CallAtomics(env, "add", [t.Load(&*env.vs, 0), word.BoxInt32(1), t.Load(&*env.vs, 4)][..]) == word.BoxInt32(100))
-    ck.That(CallAtomics(env, "load", [t.Load(&*env.vs, 0), word.BoxInt32(1)][..]) == word.BoxInt32(123))
+    ck.That(CallAtomics(env, "add", &[t.Load(&*env.vs, 0), word.BoxInt32(1), t.Load(&*env.vs, 4)]) == word.BoxInt32(100))
+    ck.That(CallAtomics(env, "load", &[t.Load(&*env.vs, 0), word.BoxInt32(1)]) == word.BoxInt32(123))
 
     // Store BigInt on AUTO BigInt64Array while value.valueOf() triggers nursery GC + returns nursery-allocated BigInt.
     vo_gc_bi := MakeValueOf(env, Bi(env, "99999999999999999999"))
     _ = SetProp(env, vo_gc_bi.cb, "do_gc", word.True)
     t.Store(mut *env.vs, 5, vo_gc_bi.obj)
-    stored_ret := CallAtomics(env, "store", [t.Load(&*env.vs, 2), word.BoxInt32(1), t.Load(&*env.vs, 5)][..])
+    stored_ret := CallAtomics(env, "store", &[t.Load(&*env.vs, 2), word.BoxInt32(1), t.Load(&*env.vs, 5)])
     ck.That(BiEq(env, stored_ret, "99999999999999999999"))
-    ck.That(BiEq(env, CallAtomics(env, "load", [t.Load(&*env.vs, 2), word.BoxInt32(1)][..]), "7766279631452241919"))
+    ck.That(BiEq(env, CallAtomics(env, "load", &[t.Load(&*env.vs, 2), word.BoxInt32(1)]), "7766279631452241919"))
 
     // Verify TypedArray was evacuated from nursery and heap walk + CheckRemembered invariants hold.
     ck.That(word.RefIndex(t.Load(&*env.vs, 0)) != old_i32_idx)
@@ -907,8 +907,8 @@ BodyGcAndRewriteRoots(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut str
         ck.That(hr.Ok())
         ck.That(rr.Ok())
     }
-    ck.That(CallAtomics(env, "load", [t.Load(&*env.vs, 0), word.BoxInt32(1)][..]) == word.BoxInt32(123))
-    ck.That(BiEq(env, CallAtomics(env, "load", [t.Load(&*env.vs, 2), word.BoxInt32(0)][..]), "1000"))
+    ck.That(CallAtomics(env, "load", &[t.Load(&*env.vs, 0), word.BoxInt32(1)]) == word.BoxInt32(123))
+    ck.That(BiEq(env, CallAtomics(env, "load", &[t.Load(&*env.vs, 2), word.BoxInt32(0)]), "1000"))
 }
 
 test "Atomics GC: RewriteRoots, Halo moving nursery evacuation + HV1 walk + CheckRemembered" (sys: &System) {
@@ -955,54 +955,54 @@ BodySabAtomics(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.Che
     defer runtime.Release(env, t)
 
     // 1. Fixed SharedArrayBuffer across Int32Array & Uint8Array & BigInt64Array via shared_mem.
-    sab := NewSab(env, [word.BoxInt32(16)][..])
+    sab := NewSab(env, &[word.BoxInt32(16)])
     ck.That(!word.IsSentinel(sab))
     t.Store(mut *env.vs, 0, sab)
 
-    i32v := NewTa(env, realm.IntrinsicId.Int32Array, [t.Load(&*env.vs, 0)][..])
+    i32v := NewTa(env, realm.IntrinsicId.Int32Array, &[t.Load(&*env.vs, 0)])
     t.Store(mut *env.vs, 1, i32v)
-    ck.That(CallAtomics(env, "store", [t.Load(&*env.vs, 1), word.BoxInt32(0), word.BoxInt32(42)][..]) == word.BoxInt32(42))
-    ck.That(CallAtomics(env, "load", [t.Load(&*env.vs, 1), word.BoxInt32(0)][..]) == word.BoxInt32(42))
-    ck.That(CallAtomics(env, "add", [t.Load(&*env.vs, 1), word.BoxInt32(0), word.BoxInt32(8)][..]) == word.BoxInt32(42))
-    ck.That(CallAtomics(env, "sub", [t.Load(&*env.vs, 1), word.BoxInt32(0), word.BoxInt32(5)][..]) == word.BoxInt32(50))
-    ck.That(CallAtomics(env, "and", [t.Load(&*env.vs, 1), word.BoxInt32(0), word.BoxInt32(0x27)][..]) == word.BoxInt32(45))
-    ck.That(CallAtomics(env, "or", [t.Load(&*env.vs, 1), word.BoxInt32(0), word.BoxInt32(0x10)][..]) == word.BoxInt32(37))
-    ck.That(CallAtomics(env, "xor", [t.Load(&*env.vs, 1), word.BoxInt32(0), word.BoxInt32(0x3F)][..]) == word.BoxInt32(53))
-    ck.That(CallAtomics(env, "exchange", [t.Load(&*env.vs, 1), word.BoxInt32(0), word.BoxInt32(-7)][..]) == word.BoxInt32(10))
-    ck.That(CallAtomics(env, "compareExchange", [t.Load(&*env.vs, 1), word.BoxInt32(0), word.BoxInt32(-7), word.BoxInt32(99)][..]) == word.BoxInt32(-7))
-    ck.That(CallAtomics(env, "compareExchange", [t.Load(&*env.vs, 1), word.BoxInt32(0), word.BoxInt32(0), word.BoxInt32(1)][..]) == word.BoxInt32(99))
-    ck.That(CallAtomics(env, "load", [t.Load(&*env.vs, 1), word.BoxInt32(0)][..]) == word.BoxInt32(99))
+    ck.That(CallAtomics(env, "store", &[t.Load(&*env.vs, 1), word.BoxInt32(0), word.BoxInt32(42)]) == word.BoxInt32(42))
+    ck.That(CallAtomics(env, "load", &[t.Load(&*env.vs, 1), word.BoxInt32(0)]) == word.BoxInt32(42))
+    ck.That(CallAtomics(env, "add", &[t.Load(&*env.vs, 1), word.BoxInt32(0), word.BoxInt32(8)]) == word.BoxInt32(42))
+    ck.That(CallAtomics(env, "sub", &[t.Load(&*env.vs, 1), word.BoxInt32(0), word.BoxInt32(5)]) == word.BoxInt32(50))
+    ck.That(CallAtomics(env, "and", &[t.Load(&*env.vs, 1), word.BoxInt32(0), word.BoxInt32(0x27)]) == word.BoxInt32(45))
+    ck.That(CallAtomics(env, "or", &[t.Load(&*env.vs, 1), word.BoxInt32(0), word.BoxInt32(0x10)]) == word.BoxInt32(37))
+    ck.That(CallAtomics(env, "xor", &[t.Load(&*env.vs, 1), word.BoxInt32(0), word.BoxInt32(0x3F)]) == word.BoxInt32(53))
+    ck.That(CallAtomics(env, "exchange", &[t.Load(&*env.vs, 1), word.BoxInt32(0), word.BoxInt32(-7)]) == word.BoxInt32(10))
+    ck.That(CallAtomics(env, "compareExchange", &[t.Load(&*env.vs, 1), word.BoxInt32(0), word.BoxInt32(-7), word.BoxInt32(99)]) == word.BoxInt32(-7))
+    ck.That(CallAtomics(env, "compareExchange", &[t.Load(&*env.vs, 1), word.BoxInt32(0), word.BoxInt32(0), word.BoxInt32(1)]) == word.BoxInt32(99))
+    ck.That(CallAtomics(env, "load", &[t.Load(&*env.vs, 1), word.BoxInt32(0)]) == word.BoxInt32(99))
 
     // 2. Growable SharedArrayBuffer: length-tracking TypedArray grows with SAB.grow().
     opts := Obj(env)
     t.Store(mut *env.vs, 2, opts)
     _ = SetProp(env, t.Load(&*env.vs, 2), "maxByteLength", word.BoxInt32(32))
-    gsab := NewSab(env, [word.BoxInt32(8), t.Load(&*env.vs, 2)][..])
+    gsab := NewSab(env, &[word.BoxInt32(8), t.Load(&*env.vs, 2)])
     t.Store(mut *env.vs, 2, gsab)
-    gi64 := NewTa(env, realm.IntrinsicId.BigInt64Array, [t.Load(&*env.vs, 2)][..])
+    gi64 := NewTa(env, realm.IntrinsicId.BigInt64Array, &[t.Load(&*env.vs, 2)])
     t.Store(mut *env.vs, 3, gi64)
-    ck.That(ThrewRange(env, CallAtomics(env, "load", [t.Load(&*env.vs, 3), word.BoxInt32(1)][..])))
-    ck.That(CallSab(env, "grow", t.Load(&*env.vs, 2), [word.BoxInt32(16)][..]) == word.Undefined)
-    ck.That(CallSab(env, "get byteLength", t.Load(&*env.vs, 2), NoArgs[..]) == word.BoxInt32(16))
+    ck.That(ThrewRange(env, CallAtomics(env, "load", &[t.Load(&*env.vs, 3), word.BoxInt32(1)])))
+    ck.That(CallSab(env, "grow", t.Load(&*env.vs, 2), &[word.BoxInt32(16)]) == word.Undefined)
+    ck.That(CallSab(env, "get byteLength", t.Load(&*env.vs, 2), &NoArgs) == word.BoxInt32(16))
     t.Store(mut *env.vs, 4, Bi(env, "-1234567890123"))
-    _ = CallAtomics(env, "store", [t.Load(&*env.vs, 3), word.BoxInt32(1), t.Load(&*env.vs, 4)][..])
-    ck.That(BiEq(env, CallAtomics(env, "load", [t.Load(&*env.vs, 3), word.BoxInt32(1)][..]), "-1234567890123"))
+    _ = CallAtomics(env, "store", &[t.Load(&*env.vs, 3), word.BoxInt32(1), t.Load(&*env.vs, 4)])
+    ck.That(BiEq(env, CallAtomics(env, "load", &[t.Load(&*env.vs, 3), word.BoxInt32(1)]), "-1234567890123"))
 
     // 3. wait / waitAsync / notify default hooks throw TypeError on SharedArrayBuffer; non-shared notify returns 0; pause updates hook flag.
-    ck.That(ThrewType(env, CallAtomics(env, "wait", [t.Load(&*env.vs, 1), word.BoxInt32(0), word.BoxInt32(99)][..])))
-    ck.That(ThrewType(env, CallAtomics(env, "waitAsync", [t.Load(&*env.vs, 1), word.BoxInt32(0), word.BoxInt32(99)][..])))
-    ck.That(ThrewType(env, CallAtomics(env, "notify", [t.Load(&*env.vs, 1), word.BoxInt32(0), word.BoxInt32(1)][..])))
-    ck.That(ThrewRange(env, CallAtomics(env, "wait", [t.Load(&*env.vs, 1), word.BoxInt32(99), word.BoxInt32(0)][..])))
-    ck.That(ThrewRange(env, CallAtomics(env, "notify", [t.Load(&*env.vs, 1), word.BoxInt32(99), word.BoxInt32(1)][..])))
-    unshared_i32 := NewTa(env, realm.IntrinsicId.Int32Array, [word.BoxInt32(4)][..])
+    ck.That(ThrewType(env, CallAtomics(env, "wait", &[t.Load(&*env.vs, 1), word.BoxInt32(0), word.BoxInt32(99)])))
+    ck.That(ThrewType(env, CallAtomics(env, "waitAsync", &[t.Load(&*env.vs, 1), word.BoxInt32(0), word.BoxInt32(99)])))
+    ck.That(ThrewType(env, CallAtomics(env, "notify", &[t.Load(&*env.vs, 1), word.BoxInt32(0), word.BoxInt32(1)])))
+    ck.That(ThrewRange(env, CallAtomics(env, "wait", &[t.Load(&*env.vs, 1), word.BoxInt32(99), word.BoxInt32(0)])))
+    ck.That(ThrewRange(env, CallAtomics(env, "notify", &[t.Load(&*env.vs, 1), word.BoxInt32(99), word.BoxInt32(1)])))
+    unshared_i32 := NewTa(env, realm.IntrinsicId.Int32Array, &[word.BoxInt32(4)])
     t.Store(mut *env.vs, 4, unshared_i32)
-    ck.That(CallAtomics(env, "notify", [t.Load(&*env.vs, 4), word.BoxInt32(0), word.BoxInt32(1)][..]) == word.BoxInt32(0))
-    ck.That(ThrewType(env, CallAtomics(env, "wait", [t.Load(&*env.vs, 4), word.BoxInt32(0), word.BoxInt32(0)][..])))
-    u32_shared := NewTa(env, realm.IntrinsicId.Uint32Array, [t.Load(&*env.vs, 0)][..])
+    ck.That(CallAtomics(env, "notify", &[t.Load(&*env.vs, 4), word.BoxInt32(0), word.BoxInt32(1)]) == word.BoxInt32(0))
+    ck.That(ThrewType(env, CallAtomics(env, "wait", &[t.Load(&*env.vs, 4), word.BoxInt32(0), word.BoxInt32(0)])))
+    u32_shared := NewTa(env, realm.IntrinsicId.Uint32Array, &[t.Load(&*env.vs, 0)])
     t.Store(mut *env.vs, 4, u32_shared)
-    ck.That(ThrewType(env, CallAtomics(env, "wait", [t.Load(&*env.vs, 4), word.BoxInt32(0), word.BoxInt32(0)][..])))
+    ck.That(ThrewType(env, CallAtomics(env, "wait", &[t.Load(&*env.vs, 4), word.BoxInt32(0), word.BoxInt32(0)])))
     ck.That(!env.realm.AtomicsHooks().pause_flag)
-    ck.That(CallAtomics(env, "pause", NoArgs[..]) == word.Undefined)
+    ck.That(CallAtomics(env, "pause", &NoArgs) == word.Undefined)
     ck.That(env.realm.AtomicsHooks().pause_flag)
 
     // 4. Custom AtomicsHooks dispatch for wait/notify.
@@ -1029,11 +1029,11 @@ BodySabAtomics(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.Che
         park_ack_idx: 0,
         park_ack_pin: 0,
     ))
-    wait_res := CallAtomics(env, "wait", [t.Load(&*env.vs, 1), word.BoxInt32(0), word.BoxInt32(99), word.BoxInt32(5)][..])
+    wait_res := CallAtomics(env, "wait", &[t.Load(&*env.vs, 1), word.BoxInt32(0), word.BoxInt32(99), word.BoxInt32(5)])
     t.Store(mut *env.vs, 4, wait_res)
     ok_str := object.AtomString(env, "ok")
     ck.That(word.IsString(t.Load(&*env.vs, 4)) && runtime.SameValueZero(env, t.Load(&*env.vs, 4), ok_str) == word.True)
-    ck.That(CallAtomics(env, "notify", [t.Load(&*env.vs, 1), word.BoxInt32(0), word.BoxInt32(3)][..]) == word.BoxInt32(2))
+    ck.That(CallAtomics(env, "notify", &[t.Load(&*env.vs, 1), word.BoxInt32(0), word.BoxInt32(3)]) == word.BoxInt32(2))
 }
 
 test "L6-04 Atomics over SharedArrayBuffer: RMW, growable SAB, hooks, and pause flag" (sys: &System) {

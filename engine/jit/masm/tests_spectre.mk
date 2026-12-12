@@ -47,7 +47,7 @@ test "L8-06 masm: dynamic SpectreMaskIndex matches SpectreCapacityMask under Cpu
         expected_mask := u64(SpectreCapacityMask(cap))
         for idx in idxs {
             regs: [2](r: Gpr, v: u64) = [(r: Gpr.Rax, v: idx), (r: Gpr.Rdx, v: u64(cap))]
-            m := Run(code, regs[..])
+            m := Run(code, &regs)
             Assert(m.halt == Halt.Trap)
             Assert(m.r[0] == (u64(Trunc[u32](idx)) & expected_mask))
             Assert(m.r[2] == u64(cap))

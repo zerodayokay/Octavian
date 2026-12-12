@@ -267,7 +267,7 @@ test "w1m: 4x loop unrolling, LCSSA promotion, I32Andn/I64Andn folding, and mult
     fib_locs.B(0x7F)
     p1: [1]u8 = [0x7F]
     r1: [1]u8 = [0x7F]
-    fib_bytes := BuildTestModule(a, p1[..], r1[..], fib_locs.out.Items(), fib_code.out.Items(), false, false, false)
+    fib_bytes := BuildTestModule(a, &p1, &r1, fib_locs.out.Items(), fib_code.out.Items(), false, false, false)
     var m_fib := wasm.ValidateModule(alloc, fib_bytes).Must()
     defer m_fib.Free(alloc)
 
@@ -307,7 +307,7 @@ test "w1m: 4x loop unrolling, LCSSA promotion, I32Andn/I64Andn folding, and mult
     var no_loc := WasmBuf.New(a)
     no_loc.U32(0)
     p3: [3]u8 = [0x7F, 0x7F, 0x7F]
-    sv_bytes := BuildTestModule(a, p3[..], r1[..], no_loc.out.Items(), sv.out.Items(), true, false, false)
+    sv_bytes := BuildTestModule(a, &p3, &r1, no_loc.out.Items(), sv.out.Items(), true, false, false)
     var m_sv := wasm.ValidateModule(alloc, sv_bytes).Must()
     defer m_sv.Free(alloc)
     f_sv := BuildAndOptimizeO2(a, &m_sv, 0, BuildOptions.Default(true), opts).Must()
@@ -334,7 +334,7 @@ test "w1m: 4x loop unrolling, LCSSA promotion, I32Andn/I64Andn folding, and mult
     andn_c.B(wasm.OpI32Xor)
     andn_c.B(wasm.OpEnd)
     p2: [2]u8 = [0x7F, 0x7F]
-    an_bytes := BuildTestModule(a, p2[..], r1[..], no_loc.out.Items(), andn_c.out.Items(), false, false, false)
+    an_bytes := BuildTestModule(a, &p2, &r1, no_loc.out.Items(), andn_c.out.Items(), false, false, false)
     var m_an := wasm.ValidateModule(alloc, an_bytes).Must()
     defer m_an.Free(alloc)
     f_an := BuildAndOptimizeO2(a, &m_an, 0, BuildOptions.Default(true), opts).Must()
@@ -345,15 +345,15 @@ test "w1m: 4x loop unrolling, LCSSA promotion, I32Andn/I64Andn folding, and mult
     no_extra: [0]IrType = []
     var cf := Func.New(a, 0, 0, 0, BuildOptions.Default(true)).Must()
     cf.result_types.Push(IrType.I64).Must()
-    c0_id := cf.AllocInst(EntryBlock, IrOp.ConstI64, IrType.I64, InstFlagPure, NoVals, 0xF0F0_0000_0000_00FF, 0, no_extra[..]).Must()
+    c0_id := cf.AllocInst(EntryBlock, IrOp.ConstI64, IrType.I64, InstFlagPure, NoVals, 0xF0F0_0000_0000_00FF, 0, &no_extra).Must()
     cf.LinkInstEnd(EntryBlock, c0_id)
-    c1_id := cf.AllocInst(EntryBlock, IrOp.ConstI64, IrType.I64, InstFlagPure, NoVals, 0xFFFF_FFFF_0000_00FF, 0, no_extra[..]).Must()
+    c1_id := cf.AllocInst(EntryBlock, IrOp.ConstI64, IrType.I64, InstFlagPure, NoVals, 0xFFFF_FFFF_0000_00FF, 0, &no_extra).Must()
     cf.LinkInstEnd(EntryBlock, c1_id)
     an_args: [2]ValId = [cf.insts[Cast[int](c0_id)].result, cf.insts[Cast[int](c1_id)].result]
-    an_id := cf.AllocInst(EntryBlock, IrOp.I64Andn, IrType.I64, InstFlagPure, an_args[..], 0, 0, no_extra[..]).Must()
+    an_id := cf.AllocInst(EntryBlock, IrOp.I64Andn, IrType.I64, InstFlagPure, &an_args, 0, 0, &no_extra).Must()
     cf.LinkInstEnd(EntryBlock, an_id)
     ret_v: [1]ValId = [cf.insts[Cast[int](an_id)].result]
-    ra := cf.PushArgs(ret_v[..]).Must()
+    ra := cf.PushArgs(&ret_v).Must()
     cf.blocks[0].term = Term.Return(vals_off: ra.off, vals_len: ra.len)
     ComputeCfg(a, mut cf).Must()
     VerifyFunc(&cf).Must()
@@ -368,9 +368,9 @@ test "w1m: 4x loop unrolling, LCSSA promotion, I32Andn/I64Andn folding, and mult
     gf.param_types.Push(IrType.I32).Must()
     gf.result_types.Push(IrType.I32).Must()
     n_v := gf.AddBlockParam(EntryBlock, IrType.I32).Must()
-    c_zero := gf.AllocInst(EntryBlock, IrOp.ConstI32, IrType.I32, InstFlagPure, NoVals, 0, 0, no_extra[..]).Must()
+    c_zero := gf.AllocInst(EntryBlock, IrOp.ConstI32, IrType.I32, InstFlagPure, NoVals, 0, 0, &no_extra).Must()
     gf.LinkInstEnd(EntryBlock, c_zero)
-    c_one := gf.AllocInst(EntryBlock, IrOp.ConstI32, IrType.I32, InstFlagPure, NoVals, 1, 0, no_extra[..]).Must()
+    c_one := gf.AllocInst(EntryBlock, IrOp.ConstI32, IrType.I32, InstFlagPure, NoVals, 1, 0, &no_extra).Must()
     gf.LinkInstEnd(EntryBlock, c_one)
     zero_v := gf.insts[Cast[int](c_zero)].result
     one_v := gf.insts[Cast[int](c_one)].result
@@ -384,18 +384,18 @@ test "w1m: 4x loop unrolling, LCSSA promotion, I32Andn/I64Andn folding, and mult
 
     // Entry -> L(0)
     e_args: [1]ValId = [zero_v]
-    ea := gf.PushArgs(e_args[..]).Must()
+    ea := gf.PushArgs(&e_args).Must()
     gf.blocks[0].term = Term.Jump(target: b_l, args_off: ea.off, args_len: ea.len)
 
     // L(i): next_i = i + 1; if (next_i <s n) -> L(next_i) else -> exit(0)
     add_args: [2]ValId = [l_i, one_v]
-    l_add := gf.AllocInst(b_l, IrOp.I32Add, IrType.I32, InstFlagPure, add_args[..], 0, 0, no_extra[..]).Must()
+    l_add := gf.AllocInst(b_l, IrOp.I32Add, IrType.I32, InstFlagPure, &add_args, 0, 0, &no_extra).Must()
     gf.LinkInstEnd(b_l, l_add)
     next_i := gf.insts[Cast[int](l_add)].result
     lt_args: [1]ValId = [next_i]
-    lta := gf.PushArgs(lt_args[..]).Must()
+    lta := gf.PushArgs(&lt_args).Must()
     le_args: [1]ValId = [zero_v]
-    lea := gf.PushArgs(le_args[..]).Must()
+    lea := gf.PushArgs(&le_args).Must()
     gf.blocks[Cast[int](b_l)].term = Term.BrCmpI32(
         cc: CmpLtS,
         lhs: next_i,
@@ -410,11 +410,11 @@ test "w1m: 4x loop unrolling, LCSSA promotion, I32Andn/I64Andn folding, and mult
 
     // exit(k): uses `next_i` directly from `L`! `k2 = k + next_i`; if (k2 <s n) -> exit(k2) else -> done
     ex_add_args: [2]ValId = [e_k, next_i]
-    ex_add := gf.AllocInst(b_exit, IrOp.I32Add, IrType.I32, InstFlagPure, ex_add_args[..], 0, 0, no_extra[..]).Must()
+    ex_add := gf.AllocInst(b_exit, IrOp.I32Add, IrType.I32, InstFlagPure, &ex_add_args, 0, 0, &no_extra).Must()
     gf.LinkInstEnd(b_exit, ex_add)
     k2 := gf.insts[Cast[int](ex_add)].result
     ex_back: [1]ValId = [k2]
-    eba := gf.PushArgs(ex_back[..]).Must()
+    eba := gf.PushArgs(&ex_back).Must()
     gf.blocks[Cast[int](b_exit)].term = Term.BrCmpI32(
         cc: CmpLtS,
         lhs: k2,
@@ -428,7 +428,7 @@ test "w1m: 4x loop unrolling, LCSSA promotion, I32Andn/I64Andn folding, and mult
     )
     // done: return k2 (well-dominated because `b_exit` is sole predecessor of `b_done`)
     done_ret: [1]ValId = [k2]
-    dra := gf.PushArgs(done_ret[..]).Must()
+    dra := gf.PushArgs(&done_ret).Must()
     gf.blocks[Cast[int](b_done)].term = Term.Return(vals_off: dra.off, vals_len: dra.len)
 
     ComputeCfg(a, mut gf).Must()

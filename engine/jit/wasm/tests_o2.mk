@@ -97,7 +97,7 @@ test "o2_regalloc_fib_zero_spill_and_pmove_cycles" (sys: &System) {
     locals.B(0x7F) // 4 x i32 locals (a, b, i, tmp)
     params: [1]u8 = [0x7F]
     results: [1]u8 = [0x7F]
-    bytes := BuildTestModule(a, params[..], results[..], locals.out.Items(), code.out.Items(), false)
+    bytes := BuildTestModule(a, &params, &results, locals.out.Items(), code.out.Items(), false)
     m := ValidateTestMod(alloc, bytes)
     defer m.Free(alloc)
 
@@ -215,7 +215,7 @@ test "o2_regalloc_high_pressure_gpr_and_v128_16b_align" (sys: &System) {
     locals.B(0x7B) // 18 x v128
     params: [2]u8 = [0x7E, 0x7B]
     results: [2]u8 = [0x7E, 0x7B]
-    bytes := BuildTestModule(a, params[..], results[..], locals.out.Items(), code.out.Items(), true)
+    bytes := BuildTestModule(a, &params, &results, locals.out.Items(), code.out.Items(), true)
     m := ValidateTestMod(alloc, bytes)
     defer m.Free(alloc)
 
@@ -382,7 +382,7 @@ test "o2_prologue_frame_kind_no_tier_countdown_and_large_frame" (sys: &System) {
     locals.U32(0)
     params: [1]u8 = [0x7F]
     results: [1]u8 = [0x7F]
-    bytes := BuildTestModule(a, params[..], results[..], locals.out.Items(), code.out.Items(), false)
+    bytes := BuildTestModule(a, &params, &results, locals.out.Items(), code.out.Items(), false)
     m := ValidateTestMod(alloc, bytes)
     defer m.Free(alloc)
 
@@ -451,7 +451,7 @@ test "o2_prologue_frame_kind_no_tier_countdown_and_large_frame" (sys: &System) {
     lg_locs.B(0x7B)
     no_p: [0]u8 = []
     v_r: [1]u8 = [0x7B]
-    lg_bytes := BuildTestModule(a, no_p[..], v_r[..], lg_locs.out.Items(), lg_code.out.Items(), true)
+    lg_bytes := BuildTestModule(a, &no_p, &v_r, lg_locs.out.Items(), lg_code.out.Items(), true)
     lg_m := ValidateTestMod(alloc, lg_bytes)
     defer lg_m.Free(alloc)
     lg_out := CompileHeliosO2(a, &lg_m, 0, O2TestOpts(cpu.FeatureSet.V3, TargetOs.Windows, true)).Must()
@@ -526,7 +526,7 @@ test "o2_hot_loops_strength_red_indexed_mem_and_bce" (sys: &System) {
     locals.B(0x7F) // i, sum
     no_p: [0]u8 = []
     r_i32: [1]u8 = [0x7F]
-    bytes := BuildTestModule(a, no_p[..], r_i32[..], locals.out.Items(), code.out.Items(), true)
+    bytes := BuildTestModule(a, &no_p, &r_i32, locals.out.Items(), code.out.Items(), true)
     m := ValidateTestMod(alloc, bytes)
     defer m.Free(alloc)
 
@@ -589,7 +589,7 @@ test "o2_hot_loops_strength_red_indexed_mem_and_bce" (sys: &System) {
     var sr_l := WBin.New(a)
     sr_l.U32(0)
     p1: [1]u8 = [0x7F]
-    sr_bytes := BuildTestModule(a, p1[..], r_i32[..], sr_l.out.Items(), sr.out.Items(), false)
+    sr_bytes := BuildTestModule(a, &p1, &r_i32, sr_l.out.Items(), sr.out.Items(), false)
     sr_m := ValidateTestMod(alloc, sr_bytes)
     defer sr_m.Free(alloc)
     sr_out := CompileHeliosO2(a, &sr_m, 0, O2TestOpts(cpu.FeatureSet.V3, TargetOs.Windows, true)).Must()
@@ -612,7 +612,7 @@ test "o2_from_ir_mulhi_leascale_addradd_and_large_offset" (sys: &System) {
     dl.U32(0)
     ps: [2]u8 = [0x7E, 0x7E]
     rs: [1]u8 = [0x7E]
-    bytes := BuildTestModule(a, ps[..], rs[..], dl.out.Items(), dummy.out.Items(), true)
+    bytes := BuildTestModule(a, &ps, &rs, dl.out.Items(), dummy.out.Items(), true)
     m := ValidateTestMod(alloc, bytes)
     defer m.Free(alloc)
 
@@ -628,38 +628,38 @@ test "o2_from_ir_mulhi_leascale_addradd_and_large_offset" (sys: &System) {
     j_param := f.AddBlockParam(b_join, wasm_ir.IrType.I64).Must()
 
     args2: [2]wasm_ir.ValId = [p0, p1]
-    id_mu := f.AppendInst(wasm_ir.EntryBlock, wasm_ir.IrOp.I64MulHiU, wasm_ir.IrType.I64, args2[..], 0, 0).Must()
+    id_mu := f.AppendInst(wasm_ir.EntryBlock, wasm_ir.IrOp.I64MulHiU, wasm_ir.IrType.I64, &args2, 0, 0).Must()
     v_mu := f.insts[Cast[int](id_mu)].result
-    id_ms := f.AppendInst(wasm_ir.EntryBlock, wasm_ir.IrOp.I64MulHiS, wasm_ir.IrType.I64, args2[..], 0, 0).Must()
+    id_ms := f.AppendInst(wasm_ir.EntryBlock, wasm_ir.IrOp.I64MulHiS, wasm_ir.IrType.I64, &args2, 0, 0).Must()
     v_ms := f.insts[Cast[int](id_ms)].result
     // `I64LeaScale` with 2 args and >2GiB 64-bit addend!
     lea_a: [2]wasm_ir.ValId = [v_mu, v_ms]
-    id_lea := f.AppendInst(wasm_ir.EntryBlock, wasm_ir.IrOp.I64LeaScale, wasm_ir.IrType.I64, lea_a[..], 0x1_2000_0000, 8).Must()
+    id_lea := f.AppendInst(wasm_ir.EntryBlock, wasm_ir.IrOp.I64LeaScale, wasm_ir.IrType.I64, &lea_a, 0x1_2000_0000, 8).Must()
     v_lea := f.insts[Cast[int](id_lea)].result
     // 1-arg `I64LeaScale` with scale 4
     lea1: [1]wasm_ir.ValId = [v_lea]
-    id_lea1 := f.AppendInst(wasm_ir.EntryBlock, wasm_ir.IrOp.I64LeaScale, wasm_ir.IrType.I64, lea1[..], 64, 4).Must()
+    id_lea1 := f.AppendInst(wasm_ir.EntryBlock, wasm_ir.IrOp.I64LeaScale, wasm_ir.IrType.I64, &lea1, 64, 4).Must()
     v_lea1 := f.insts[Cast[int](id_lea1)].result
 
     // `I32Wrap` + `AddrAdd` + `I32MulHiS` + `LoadIndexed`/`StoreIndexed` with >2GiB offset!
-    w0_id := f.AppendInst(wasm_ir.EntryBlock, wasm_ir.IrOp.I32WrapI64, wasm_ir.IrType.I32, [p0][..], 0, 0).Must()
+    w0_id := f.AppendInst(wasm_ir.EntryBlock, wasm_ir.IrOp.I32WrapI64, wasm_ir.IrType.I32, &[p0], 0, 0).Must()
     w0 := f.insts[Cast[int](w0_id)].result
-    w1_id := f.AppendInst(wasm_ir.EntryBlock, wasm_ir.IrOp.I32WrapI64, wasm_ir.IrType.I32, [p1][..], 0, 0).Must()
+    w1_id := f.AppendInst(wasm_ir.EntryBlock, wasm_ir.IrOp.I32WrapI64, wasm_ir.IrType.I32, &[p1], 0, 0).Must()
     w1 := f.insts[Cast[int](w1_id)].result
     w2: [2]wasm_ir.ValId = [w0, w1]
-    aa_id := f.AppendInst(wasm_ir.EntryBlock, wasm_ir.IrOp.AddrAdd, wasm_ir.IrType.I32, w2[..], 16, 4).Must()
+    aa_id := f.AppendInst(wasm_ir.EntryBlock, wasm_ir.IrOp.AddrAdd, wasm_ir.IrType.I32, &w2, 16, 4).Must()
     v_aa := f.insts[Cast[int](aa_id)].result
-    m32s_id := f.AppendInst(wasm_ir.EntryBlock, wasm_ir.IrOp.I32MulHiS, wasm_ir.IrType.I32, [v_aa, w1][..], 0, 0).Must()
+    m32s_id := f.AppendInst(wasm_ir.EntryBlock, wasm_ir.IrOp.I32MulHiS, wasm_ir.IrType.I32, &[v_aa, w1], 0, 0).Must()
     v_m32s := f.insts[Cast[int](m32s_id)].result
 
     no_vals: [0]wasm_ir.ValId = []
-    mb_id := f.AppendInst(wasm_ir.EntryBlock, wasm_ir.IrOp.LoadMemBase, wasm_ir.IrType.I64, no_vals[..], 0, 0).Must()
+    mb_id := f.AppendInst(wasm_ir.EntryBlock, wasm_ir.IrOp.LoadMemBase, wasm_ir.IrType.I64, &no_vals, 0, 0).Must()
     mb := f.insts[Cast[int](mb_id)].result
     li_imm2 := wasm_ir.PackIndexedImm2(0, 3, 3, wasm_ir.IndexedI64)
-    li_id := f.AppendInst(wasm_ir.EntryBlock, wasm_ir.IrOp.LoadIndexed, wasm_ir.IrType.I64, [mb, v_m32s][..], 0x9000_0000, li_imm2).Must()
+    li_id := f.AppendInst(wasm_ir.EntryBlock, wasm_ir.IrOp.LoadIndexed, wasm_ir.IrType.I64, &[mb, v_m32s], 0x9000_0000, li_imm2).Must()
     f.insts[Cast[int](li_id)].flags = f.insts[Cast[int](li_id)].flags | wasm_ir.InstFlagGuardedMem
     v_ld := f.insts[Cast[int](li_id)].result
-    si_id := f.AppendInst(wasm_ir.EntryBlock, wasm_ir.IrOp.StoreIndexed, wasm_ir.IrType.Void, [mb, v_m32s, v_ld][..], 0x9000_0008, li_imm2).Must()
+    si_id := f.AppendInst(wasm_ir.EntryBlock, wasm_ir.IrOp.StoreIndexed, wasm_ir.IrType.Void, &[mb, v_m32s, v_ld], 0x9000_0008, li_imm2).Must()
     f.insts[Cast[int](si_id)].flags = f.insts[Cast[int](si_id)].flags | wasm_ir.InstFlagGuardedMem
 
     // `BrCmpI64` to `b_then` vs `b_else`
@@ -674,11 +674,11 @@ test "o2_from_ir_mulhi_leascale_addradd_and_large_offset" (sys: &System) {
         else_args_off: 0,
         else_args_len: 0,
     )
-    sp_t := f.PushArgs([v_lea1][..]).Must()
+    sp_t := f.PushArgs(&[v_lea1]).Must()
     f.blocks[Cast[int](b_then)].term = wasm_ir.Term.Jump(target: b_join, args_off: sp_t.off, args_len: sp_t.len)
-    sp_e := f.PushArgs([v_ld][..]).Must()
+    sp_e := f.PushArgs(&[v_ld]).Must()
     f.blocks[Cast[int](b_else)].term = wasm_ir.Term.Jump(target: b_join, args_off: sp_e.off, args_len: sp_e.len)
-    sp_r := f.PushArgs([j_param][..]).Must()
+    sp_r := f.PushArgs(&[j_param]).Must()
     f.blocks[Cast[int](b_join)].term = wasm_ir.Term.Return(vals_off: sp_r.off, vals_len: sp_r.len)
 
     wasm_ir.ComputeCfg(a, mut f).Must()

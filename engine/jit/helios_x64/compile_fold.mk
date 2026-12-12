@@ -106,7 +106,7 @@ FoldSelect(a: &Arena, rec: &lumen.CodeRecord): layout.CompileError!IselOut from 
     var profiles := [helios.BuildEmptyProfile()]
     profiles[0].types = sem.FbInt32
     var g := helios_ir.Graph.New(a)
-    var b := helios.Builder.New(a, helios.CompileInput(rec: rec, profiles: profiles[..]), helios.BuildFrame.Outer())
+    var b := helios.Builder.New(a, helios.CompileInput(rec: rec, profiles: &profiles), helios.BuildFrame.Outer())
     try b.EnterDefault(mut g)
     var pass := helios.BuildPass.New(a, b, helios.LowSpectrum.New(a, helios.LowStubSource(unused: 0)), FoldNoCells(unused: 0), 0)
     _ = try helios.RunStepped(mut pass, mut g, helios.DefaultStepBudget)
@@ -129,7 +129,7 @@ FoldMapWords(a: &Arena, native: &masm.HeliosRayDepCode): layout.CompileError![]u
         if pc <= 0 || pc >= code_len {
             fail layout.CompileError.Verify()
         }
-        try maps.Add(a, Trunc[u32](pc), no_spills[..])
+        try maps.Add(a, Trunc[u32](pc), &no_spills)
     }
     return try maps.Finish(a)
 }

@@ -9,6 +9,12 @@ import std.atomic
 import std.json
 import std.mem
 
+// CDP JSON-RPC 2.0 fuzz target (`O13`, `O15B`, G1 panic-free).
+// `FuzzCdpJsonRpc` uses an explicit depth-bounded iterative JSON-RPC 2.0 envelope scanner + CDP
+// domain/method/remote-object-id validator (`mk query stack`: strictly bounded, zero recursion),
+// while `BodyCdp` exercises both the iterative scanner and `std.json.ParseDom` in the persistent child,
+// and `RunLiveCdpSmoke` exercises `oct_inspector.inspector.CdpSession.HandleMessage` end-to-end.
+
 /// Input cap for CDP JSON-RPC fuzzing.
 export const CdpFuzzMaxLen: int = 8192
 
@@ -155,7 +161,7 @@ export FuzzCdpJsonRpc(data: []u8) {
     _ = saw_params
 }
 
-/// Guided persistent-child target wrapper for `"cdp"` (runs both iterative validator and `std.json.Parse`).
+/// Guided persistent-child target wrapper for `"cdp"` (runs both iterative validator and `std.json.ParseDom`).
 export BodyCdp(hits: mut targets.CovHits, data: []u8) {
     hits.Hit(0x2100)
     FuzzCdpJsonRpc(data)
@@ -166,7 +172,7 @@ export BodyCdp(hits: mut targets.CovHits, data: []u8) {
 
     match str.From(data) {
         ok(raw) {
-            match json.Parse(&a, raw) {
+            match json.ParseDom(&a, raw) {
                 ok(val) {
                     hits.Hit(0x2101)
                     if m_v := val.Get("method") {

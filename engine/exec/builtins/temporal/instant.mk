@@ -41,7 +41,7 @@ FormatInstantStringWord(
     precision: FractionalPrecision,
 ): word.Value {
     var buf: [64]u8 = [0; 64]
-    n := FormatTemporalInstantISO(mut buf[..], epoch_ns, off_opt, precision) else {
+    n := FormatTemporalInstantISO(mut buf, epoch_ns, off_opt, precision) else {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Instant outside formattable range")
     }
     return string.NewString(env, buf[0..n])

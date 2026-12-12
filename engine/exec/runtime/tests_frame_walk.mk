@@ -72,7 +72,7 @@ test "RQ1 K4, K5: cell 2 at Mk-native and Ray pushes; the walk at lumen_pc, then
     var h := roots.Heap.Of(mut c)
 
     // An empty stack walks to nothing.
-    Assert(WalkIs(h.Cx(), &vs, NoSkip, 4, NoFrames[..]))
+    Assert(WalkIs(h.Cx(), &vs, NoSkip, 4, &NoFrames))
 
     // A Mk-native push (a script's body) at base 0: its cell 2 is the lumen_pc it found (K4).
     h.CxMut().lumen_pc = 77
@@ -90,7 +90,7 @@ test "RQ1 K4, K5: cell 2 at Mk-native and Ray pushes; the walk at lumen_pc, then
     // Inside the builtin: the builtin with no pc, B at its call (lumen_pc, handed down by the builtin's cell 2), A at
     // its call to B (B's cell 2), A being the bottom frame at base 0.
     want := [FramePc(fn_index: nat, pc: NoPc), FramePc(fn_index: fb, pc: 5), FramePc(fn_index: fa, pc: 14)]
-    Assert(WalkIs(h.Cx(), &vs, NoSkip, 4, want[..]))
+    Assert(WalkIs(h.Cx(), &vs, NoSkip, 4, &want))
     // The skipped function's frame is passed over and still hands its cell 2 down (the runtime scope frame).
     Assert(WalkIs(h.Cx(), &vs, nat, 4, want[1..]))
     // A full buffer ends the walk.
@@ -105,20 +105,20 @@ test "RQ1 K4, K5: cell 2 at Mk-native and Ray pushes; the walk at lumen_pc, then
     // A `lumen_fp` at or past `vm_sp`, or too close to it for a header, reads nothing.
     top := h.Cx().lumen_fp
     h.CxMut().lumen_fp = h.Cx().vm_sp
-    Assert(WalkIs(h.Cx(), &vs, NoSkip, 4, NoFrames[..]))
+    Assert(WalkIs(h.Cx(), &vs, NoSkip, 4, &NoFrames))
     h.CxMut().lumen_fp = h.Cx().vm_sp - 16
-    Assert(WalkIs(h.Cx(), &vs, NoSkip, 4, NoFrames[..]))
+    Assert(WalkIs(h.Cx(), &vs, NoSkip, 4, &NoFrames))
     h.CxMut().lumen_fp = 0xFFFF_FFFF_FFFF_0000
-    Assert(WalkIs(h.Cx(), &vs, NoSkip, 4, NoFrames[..]))
+    Assert(WalkIs(h.Cx(), &vs, NoSkip, 4, &NoFrames))
     h.CxMut().lumen_fp = top
-    Assert(WalkIs(h.Cx(), &vs, NoSkip, 4, want[..]))
+    Assert(WalkIs(h.Cx(), &vs, NoSkip, 4, &want))
 
     // Popping the builtin leaves B innermost, at the lumen_pc its own arm stored.
     _ = PopFrame(h.CxMut(), &vs, n)
     Assert(WalkIs(h.Cx(), &vs, NoSkip, 4, want[1..]))
     _ = PopFrame(h.CxMut(), &vs, b)
     _ = PopFrame(h.CxMut(), &vs, a)
-    Assert(WalkIs(h.Cx(), &vs, NoSkip, 4, NoFrames[..]))
+    Assert(WalkIs(h.Cx(), &vs, NoSkip, 4, &NoFrames))
     vs.Release()
     ct.Release()
 }

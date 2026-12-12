@@ -92,7 +92,7 @@ RuleMatchInt32Add(eg: mut Egraph, n: EgraphId, a0: EgraphId, a1: EgraphId): layo
             }
             .Int32Neg {
                 // add-neg
-                t1 := try eg.Make(helios_ir.Op.Int32Sub, helios_ir.Rep.Int32, 0, [a1, eg.Arg(m0, 0)][..])
+                t1 := try eg.Make(helios_ir.Op.Int32Sub, helios_ir.Rep.Int32, 0, &[a1, eg.Arg(m0, 0)])
                 if !try eg.Rewrite(n, t1) {
                     return false
                 }
@@ -122,7 +122,7 @@ RuleMatchInt32Add(eg: mut Egraph, n: EgraphId, a0: EgraphId, a1: EgraphId): layo
             }
             .Int32Neg {
                 // add-neg
-                t2 := try eg.Make(helios_ir.Op.Int32Sub, helios_ir.Rep.Int32, 0, [a0, eg.Arg(m1, 0)][..])
+                t2 := try eg.Make(helios_ir.Op.Int32Sub, helios_ir.Rep.Int32, 0, &[a0, eg.Arg(m1, 0)])
                 if !try eg.Rewrite(n, t2) {
                     return false
                 }
@@ -161,7 +161,7 @@ RuleMatchInt32Sub(eg: mut Egraph, n: EgraphId, a0: EgraphId, a1: EgraphId): layo
                 }
                 if Trunc[u32](eg.Imm(m0)) == u32(0) {
                     // zero-sub
-                    t1 := try eg.Make(helios_ir.Op.Int32Neg, helios_ir.Rep.Int32, 0, [a1][..])
+                    t1 := try eg.Make(helios_ir.Op.Int32Neg, helios_ir.Rep.Int32, 0, &[a1])
                     if !try eg.Rewrite(n, t1) {
                         return false
                     }
@@ -198,7 +198,7 @@ RuleMatchInt32Sub(eg: mut Egraph, n: EgraphId, a0: EgraphId, a1: EgraphId): layo
             }
             .Int32Neg {
                 // sub-neg
-                t2 := try eg.Make(helios_ir.Op.Int32Add, helios_ir.Rep.Int32, 0, [a0, eg.Arg(m1, 0)][..])
+                t2 := try eg.Make(helios_ir.Op.Int32Add, helios_ir.Rep.Int32, 0, &[a0, eg.Arg(m1, 0)])
                 if !try eg.Rewrite(n, t2) {
                     return false
                 }
@@ -248,7 +248,7 @@ RuleMatchInt32Mul(eg: mut Egraph, n: EgraphId, a0: EgraphId, a1: EgraphId): layo
             }
             if Trunc[u32](eg.Imm(m0)) == u32(4294967295) {
                 // mul-minus-one
-                t2 := try eg.Make(helios_ir.Op.Int32Neg, helios_ir.Rep.Int32, 0, [a1][..])
+                t2 := try eg.Make(helios_ir.Op.Int32Neg, helios_ir.Rep.Int32, 0, &[a1])
                 if !try eg.Rewrite(n, t2) {
                     return false
                 }
@@ -256,7 +256,7 @@ RuleMatchInt32Mul(eg: mut Egraph, n: EgraphId, a0: EgraphId, a1: EgraphId): layo
             if (Trunc[u32](eg.Imm(m0)) != 0 && (Trunc[u32](eg.Imm(m0)) & (Trunc[u32](eg.Imm(m0)) -% 1)) == 0) {
                 // mul-pow2
                 t3 := try eg.Make(helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, u64(Cast[u32](math.TrailingZeros32(Trunc[u32](eg.Imm(m0))))), EgraphNoArgs)
-                t4 := try eg.Make(helios_ir.Op.Int32Shl, helios_ir.Rep.Int32, 0, [a1, t3][..])
+                t4 := try eg.Make(helios_ir.Op.Int32Shl, helios_ir.Rep.Int32, 0, &[a1, t3])
                 if !try eg.Rewrite(n, t4) {
                     return false
                 }
@@ -282,7 +282,7 @@ RuleMatchInt32Mul(eg: mut Egraph, n: EgraphId, a0: EgraphId, a1: EgraphId): layo
             }
             if Trunc[u32](eg.Imm(m1)) == u32(4294967295) {
                 // mul-minus-one
-                t6 := try eg.Make(helios_ir.Op.Int32Neg, helios_ir.Rep.Int32, 0, [a0][..])
+                t6 := try eg.Make(helios_ir.Op.Int32Neg, helios_ir.Rep.Int32, 0, &[a0])
                 if !try eg.Rewrite(n, t6) {
                     return false
                 }
@@ -290,7 +290,7 @@ RuleMatchInt32Mul(eg: mut Egraph, n: EgraphId, a0: EgraphId, a1: EgraphId): layo
             if (Trunc[u32](eg.Imm(m1)) != 0 && (Trunc[u32](eg.Imm(m1)) & (Trunc[u32](eg.Imm(m1)) -% 1)) == 0) {
                 // mul-pow2
                 t7 := try eg.Make(helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, u64(Cast[u32](math.TrailingZeros32(Trunc[u32](eg.Imm(m1))))), EgraphNoArgs)
-                t8 := try eg.Make(helios_ir.Op.Int32Shl, helios_ir.Rep.Int32, 0, [a0, t7][..])
+                t8 := try eg.Make(helios_ir.Op.Int32Shl, helios_ir.Rep.Int32, 0, &[a0, t7])
                 if !try eg.Rewrite(n, t8) {
                     return false
                 }
@@ -321,7 +321,7 @@ RuleMatchInt32Neg(eg: mut Egraph, n: EgraphId, a0: EgraphId): layout.CompileErro
             }
             .Int32Sub {
                 // neg-sub
-                t1 := try eg.Make(helios_ir.Op.Int32Sub, helios_ir.Rep.Int32, 0, [eg.Arg(m0, 1), eg.Arg(m0, 0)][..])
+                t1 := try eg.Make(helios_ir.Op.Int32Sub, helios_ir.Rep.Int32, 0, &[eg.Arg(m0, 1), eg.Arg(m0, 0)])
                 if !try eg.Rewrite(n, t1) {
                     return false
                 }
@@ -329,7 +329,7 @@ RuleMatchInt32Neg(eg: mut Egraph, n: EgraphId, a0: EgraphId): layout.CompileErro
             .Int32Not {
                 // neg-not
                 t2 := try eg.Make(helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, u64(u32(1)), EgraphNoArgs)
-                t3 := try eg.Make(helios_ir.Op.Int32Add, helios_ir.Rep.Int32, 0, [eg.Arg(m0, 0), t2][..])
+                t3 := try eg.Make(helios_ir.Op.Int32Add, helios_ir.Rep.Int32, 0, &[eg.Arg(m0, 0), t2])
                 if !try eg.Rewrite(n, t3) {
                     return false
                 }
@@ -485,7 +485,7 @@ RuleMatchInt32Xor(eg: mut Egraph, n: EgraphId, a0: EgraphId, a1: EgraphId): layo
             }
             if Trunc[u32](eg.Imm(m0)) == u32(4294967295) {
                 // xor-ones
-                t1 := try eg.Make(helios_ir.Op.Int32Not, helios_ir.Rep.Int32, 0, [a1][..])
+                t1 := try eg.Make(helios_ir.Op.Int32Not, helios_ir.Rep.Int32, 0, &[a1])
                 if !try eg.Rewrite(n, t1) {
                     return false
                 }
@@ -504,7 +504,7 @@ RuleMatchInt32Xor(eg: mut Egraph, n: EgraphId, a0: EgraphId, a1: EgraphId): layo
             }
             if Trunc[u32](eg.Imm(m1)) == u32(4294967295) {
                 // xor-ones
-                t2 := try eg.Make(helios_ir.Op.Int32Not, helios_ir.Rep.Int32, 0, [a0][..])
+                t2 := try eg.Make(helios_ir.Op.Int32Not, helios_ir.Rep.Int32, 0, &[a0])
                 if !try eg.Rewrite(n, t2) {
                     return false
                 }
@@ -543,7 +543,7 @@ RuleMatchInt32Not(eg: mut Egraph, n: EgraphId, a0: EgraphId): layout.CompileErro
             .Int32Neg {
                 // not-neg
                 t1 := try eg.Make(helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, u64(u32(1)), EgraphNoArgs)
-                t2 := try eg.Make(helios_ir.Op.Int32Sub, helios_ir.Rep.Int32, 0, [eg.Arg(m0, 0), t1][..])
+                t2 := try eg.Make(helios_ir.Op.Int32Sub, helios_ir.Rep.Int32, 0, &[eg.Arg(m0, 0), t1])
                 if !try eg.Rewrite(n, t2) {
                     return false
                 }
@@ -586,7 +586,7 @@ RuleMatchInt32Shl(eg: mut Egraph, n: EgraphId, a0: EgraphId, a1: EgraphId): layo
             if ((Trunc[u32](eg.Imm(m1)) & u32(31)) != Trunc[u32](eg.Imm(m1))) {
                 // shl-mask
                 t1 := try eg.Make(helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, u64((Trunc[u32](eg.Imm(m1)) & u32(31))), EgraphNoArgs)
-                t2 := try eg.Make(helios_ir.Op.Int32Shl, helios_ir.Rep.Int32, 0, [a0, t1][..])
+                t2 := try eg.Make(helios_ir.Op.Int32Shl, helios_ir.Rep.Int32, 0, &[a0, t1])
                 if !try eg.Rewrite(n, t2) {
                     return false
                 }
@@ -611,7 +611,7 @@ RuleMatchInt32Sar(eg: mut Egraph, n: EgraphId, a0: EgraphId, a1: EgraphId): layo
             if ((Trunc[u32](eg.Imm(m1)) & u32(31)) != Trunc[u32](eg.Imm(m1))) {
                 // sar-mask
                 t0 := try eg.Make(helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, u64((Trunc[u32](eg.Imm(m1)) & u32(31))), EgraphNoArgs)
-                t1 := try eg.Make(helios_ir.Op.Int32Sar, helios_ir.Rep.Int32, 0, [a0, t0][..])
+                t1 := try eg.Make(helios_ir.Op.Int32Sar, helios_ir.Rep.Int32, 0, &[a0, t0])
                 if !try eg.Rewrite(n, t1) {
                     return false
                 }
@@ -629,7 +629,7 @@ RuleMatchInt32Shr(eg: mut Egraph, n: EgraphId, a0: EgraphId, a1: EgraphId): layo
         if eg.Op(m1) == helios_ir.Op.ConstInt32 {
             if ((Trunc[u32](eg.Imm(m1)) & u32(31)) == u32(0)) {
                 // shr-zero
-                t0 := try eg.Make(helios_ir.Op.Int32ToUint32, helios_ir.Rep.Uint32, 0, [a0][..])
+                t0 := try eg.Make(helios_ir.Op.Int32ToUint32, helios_ir.Rep.Uint32, 0, &[a0])
                 if !try eg.Rewrite(n, t0) {
                     return false
                 }
@@ -637,7 +637,7 @@ RuleMatchInt32Shr(eg: mut Egraph, n: EgraphId, a0: EgraphId, a1: EgraphId): layo
             if ((Trunc[u32](eg.Imm(m1)) & u32(31)) != Trunc[u32](eg.Imm(m1))) {
                 // shr-mask
                 t1 := try eg.Make(helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, u64((Trunc[u32](eg.Imm(m1)) & u32(31))), EgraphNoArgs)
-                t2 := try eg.Make(helios_ir.Op.Int32Shr, helios_ir.Rep.Uint32, 0, [a0, t1][..])
+                t2 := try eg.Make(helios_ir.Op.Int32Shr, helios_ir.Rep.Uint32, 0, &[a0, t1])
                 if !try eg.Rewrite(n, t2) {
                     return false
                 }

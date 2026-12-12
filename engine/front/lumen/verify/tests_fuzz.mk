@@ -23,7 +23,7 @@ test "bytecode: the verifier half accepts every generated record unmutated, with
         for j in 0..count {
             // A zero mask changes nothing.
             input := MutantInput(i, j, 0, 0)
-            Assert(VerifyMutant(&a, input[..]).Must() == MutantEnd.Accepted)
+            Assert(VerifyMutant(&a, &input).Must() == MutantEnd.Accepted)
         }
         a.Free()
     }
@@ -36,7 +36,7 @@ test "bytecode: mutations of generated records reach every outcome of the verifi
             for mask in [u8(0x01), u8(0x80), u8(0xFF)] {
                 var a := Arena.New(sys.heap).Must()
                 input := MutantInput(i, at, at, mask)
-                end := VerifyMutant(&a, input[..]).Must()
+                end := VerifyMutant(&a, &input).Must()
                 k := match end {
                     MutantEnd.Unreadable { 0 }
                     MutantEnd.Rejected { 1 }

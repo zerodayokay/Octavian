@@ -175,14 +175,14 @@ test "trace v1 panic header, exit70 header, agent slot, and 64-entry ring round 
 
 test "trace ReadCrashRecord rejects short, bad magic, and corrupt lengths without panic" (sys: &System) {
     var short_u8: [16]u8 = [0; 16]
-    h0 := ReadCrashRecord(sys.arena, short_u8[..]) else {
+    h0 := ReadCrashRecord(sys.arena, &short_u8) else {
         Assert(false)
         return
     }
     Assert(!h0.valid)
-    Assert(ReadAgentSlot(short_u8[..], 0).IsNone())
-    Assert(ReadAgentSlot(short_u8[..], CrashMaxAgentSlots).IsNone())
-    evs := ReadAgentTraceEvents(sys.arena, short_u8[..], 0) else {
+    Assert(ReadAgentSlot(&short_u8, 0).IsNone())
+    Assert(ReadAgentSlot(&short_u8, CrashMaxAgentSlots).IsNone())
+    evs := ReadAgentTraceEvents(sys.arena, &short_u8, 0) else {
         Assert(false)
         return
     }

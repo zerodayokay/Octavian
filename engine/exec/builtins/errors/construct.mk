@@ -13,7 +13,7 @@ import runtime
 // Error objects made by the constructors (ECMA-262 20.5.1.1, 20.5.6.1.1, 20.5.7.1): an object of the Error instance
 // type, whose [[ErrorData]] is cell.mk's Error row (a raw word, then a value word), its prototype `newTarget`'s
 // `prototype` or the realm's %NativeError.prototype%.
-// Rooting (13 1.2, L-367): a constructor keeps the error it makes, the value a step carries across a call that may
+// Rooting (13 1.2): a constructor keeps the error it makes, the value a step carries across a call that may
 // collect, and a key atom no shape names yet in temporaries of its frame (ErrObject, ErrValue, ErrKey); `message`,
 // `options` and `newTarget` are re-read from the frame. ThrowNative, which has no frame of its own, roots its error in
 // `cx.pending` (02 RT1) from the moment it is made.
@@ -45,7 +45,7 @@ MakeErrorCell(env: mut runtime.Env, fallback: realm.IntrinsicId): vm.Error!u32 {
     sid := try env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(cell.InstanceError, realm.EncodeIntrinsicProto(fallback), 3, 2, env.realm.Subspace(), 0))
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedAny, closure.NoSlots[..])
+    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedAny, &closure.NoSlots)
     if !h.StoreRaw64(o.idx, o.size, OffErrorData, 0) || !h.InitValue(o.idx, o.size, OffErrorValue, word.Undefined) {
         fail vm.RangeError
     }
@@ -118,7 +118,7 @@ MakeFastErrorCell(
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedAny, closure.NoSlots[..])
+    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedAny, &closure.NoSlots)
     if !h.StoreRaw64(o.idx, o.size, OffErrorData, packed.data) || !h.InitValue(o.idx, o.size, OffErrorValue, packed.Val()) {
         fail vm.RangeError
     }

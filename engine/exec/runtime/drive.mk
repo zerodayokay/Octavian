@@ -271,7 +271,7 @@ PerformValue(env: mut Env, fp: u64, x: &Exited): word.Value {
         ops.Op.LdModuleVar { LdModuleVarAt(env, fp, x) }
         ops.Op.StModuleVar { StModuleVarAt(env, fp, x) }
         ops.Op.ImportMeta { ImportMetaAt(env, fp) }
-        ops.Op.DynamicImport { PerformDynamicImportAt(env, In(&*env, fp, x, 1), In(&*env, fp, x, 2), Trunc[u32](x.ins.operands[3].val)) }
+        ops.Op.DynamicImport { PerformDynamicImportAt(env, fp, In(&*env, fp, x, 1), In(&*env, fp, x, 2), Trunc[u32](x.ins.operands[3].val)) }
         _ { OperatorAt(env, fp, x) }
     }
 }

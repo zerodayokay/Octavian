@@ -62,16 +62,16 @@ const ScriptLimits: verify.Limits = verify.Limits(intrinsics: realm.IntrinsicCou
 
 /// Auto-detects Prism `(SourceKind, ParseGoal)` from a source filename's extension (case-insensitive):
 ///   - `.ts` / `.cts`   -> `(TypeScript, ScriptGoal)`
-///   - `.tsx`           -> `(Tsx, ScriptGoal)`
+///   - `.tsx` / `.jsx`  -> `(Tsx, ScriptGoal)`
 ///   - `.mts`           -> `(TypeScriptModule, ModuleGoal)`
-///   - `.mtsx`          -> `(TsxModule, ModuleGoal)`
+///   - `.mtsx` / `.mjsx`-> `(TsxModule, ModuleGoal)`
 ///   - `.mjs`           -> `(Module, ModuleGoal)`
 ///   - otherwise        -> `(Script, ScriptGoal)`
 export SourceKindForName(name: str): (kind: prism.SourceKind, goal: prism.ParseGoal) {
-    if HasExtCI(name, ".mtsx") {
+    if HasExtCI(name, ".mtsx") || HasExtCI(name, ".mjsx") {
         return (kind: prism.SourceKind.TsxModule, goal: prism.ParseGoal.ModuleGoal)
     }
-    if HasExtCI(name, ".tsx") {
+    if HasExtCI(name, ".tsx") || HasExtCI(name, ".jsx") {
         return (kind: prism.SourceKind.Tsx, goal: prism.ParseGoal.ScriptGoal)
     }
     if HasExtCI(name, ".mts") {
@@ -161,7 +161,7 @@ impl BytecodeCache for MemoryBytecodeCache {
         blob := self.blob.Items()
         for i in 0..slots.Len() {
             sl := slots[i]
-            if simd.Equal(sl.key[..], key[..]) {
+            if simd.Equal(&sl.key, key) {
                 dup := try a.Slice[u8](sl.len)
                 (mut dup[..]).CopyFrom(blob[sl.off..sl.off + sl.len])
                 self.hits += 1
@@ -177,7 +177,7 @@ impl BytecodeCache for MemoryBytecodeCache {
         try self.blob.Extend(entry)
         slots := self.slots.ItemsMut()
         for i in 0..slots.Len() {
-            if simd.Equal(slots[i].key[..], key[..]) {
+            if simd.Equal(&slots[i].key, key) {
                 slots[i].off = off
                 slots[i].len = entry.Len()
                 self.stores += 1
@@ -192,7 +192,7 @@ impl BytecodeCache for MemoryBytecodeCache {
         self.corruptions += 1
         slots := self.slots.ItemsMut()
         for i in 0..slots.Len() {
-            if simd.Equal(slots[i].key[..], key[..]) {
+            if simd.Equal(&slots[i].key, key) {
                 last := slots.Len() - 1
                 slots[i] = slots[last]
                 _ = self.slots.Pop()
@@ -311,7 +311,28 @@ ScriptParseOptions(env: &Env): prism.ParseOptions {
     var parse_opts := prism.ParseOptions.Default()
     parse_opts.hash_key = env.s.secret.AsHashKey()
     parse_opts.experimental_structs = env.jobs.ExperimentalStructs()
+    parse_opts.velox_schema_lowering = env.jobs.VeloxSchemaLowering()
     return parse_opts
+}
+
+// Builds `prism.ParseOptions` in `a` (borrowing only `a`), wiring `hash_key`, `experimental_structs`, `jsx`, and `velox_schema_lowering`.
+ScriptParseOptionsIn(a: &Arena, env: &Env): OutOfMemory!prism.ParseOptions from a {
+    d := prism.ParseOptions.Default()
+    return prism.ParseOptions(
+        strict: d.strict,
+        stack_limit: d.stack_limit,
+        stack_reserve: d.stack_reserve,
+        hash_key: env.s.secret.AsHashKey(),
+        allow_new_target: d.allow_new_target,
+        allow_super_prop: d.allow_super_prop,
+        allow_super_call: d.allow_super_call,
+        in_class_field_init: d.in_class_field_init,
+        experimental_structs: env.jobs.ExperimentalStructs(),
+        jsx: try env.jobs.JsxOptionsIn(a),
+        velox_schema_lowering: env.jobs.VeloxSchemaLowering(),
+        vx_type_index: none,
+        vx_module_id: try a.Dup(""),
+    )
 }
 
 // ECMA-262 16.1.6 ScriptEvaluation (sec-runtime-semantics-scriptevaluation)
@@ -321,7 +342,7 @@ ScriptParseOptions(env: &Env): prism.ParseOptions {
 /// through its Ray entry on its VM stack: returns the script's completion value.
 export ScriptEvaluation(env: mut Env, code: &ScriptCode, a: &Arena, name: str, text: str): ScriptError!word.Value {
     sk := SourceKindForName(name)
-    parse_opts := ScriptParseOptions(&*env)
+    parse_opts := try ScriptParseOptionsIn(a, &*env)
     fn_index := try ParseAndCompile(env, code, a, name, text, sk.kind, sk.goal, &parse_opts)
     return try RunScript(env, fn_index, sk.goal == prism.ParseGoal.ModuleGoal)
 }
@@ -344,9 +365,23 @@ export ScriptEvaluationWithCache[C: BytecodeCache](
     build_id: &cache.BuildId,
 ): ScriptError!word.Value {
     sk := SourceKindForName(name)
-    parse_opts := ScriptParseOptions(&*env)
+    parse_opts := try ScriptParseOptionsIn(a, &*env)
     if sk.goal == prism.ParseGoal.ModuleGoal {
-        fn_index := try ParseAndCompile(env, code, a, name, text, sk.kind, sk.goal, &parse_opts)
+        // Live cross-file TypeScript schema lowering depends on mutable `HostModuleHooks` targets
+        // not captured by `cache.KeyOf`; skip `bcache` so imported DTO edits never serve stale schemas.
+        if parse_opts.velox_schema_lowering && sk.kind.IsTypeScript() &&
+            env.module_hooks.IsSome() && parse_opts.vx_type_index.IsNone() {
+            fn_index := try ParseAndCompile(env, code, a, name, text, sk.kind, sk.goal, &parse_opts)
+            return try RunScript(env, fn_index, true)
+        }
+        key := cache.KeyOf(text.AsBytes(), sk.kind, sk.goal, &parse_opts, build_id)
+        if cached := try bcache.Get(a, &key) {
+            if hit := try TryLoadVerifiedModuleCache(env, code, a, cached, some(&key), build_id, 0) {
+                return try RunScript(env, hit.fn_index, true)
+            }
+            bcache.OnCorrupt(&key)
+        }
+        fn_index := try ParseCompileModuleAndCache(env, code, a, name, text, sk.kind, sk.goal, &parse_opts, bcache, &key, build_id)
         return try RunScript(env, fn_index, true)
     }
     key := cache.KeyOf(text.AsBytes(), sk.kind, sk.goal, &parse_opts, build_id)
@@ -444,7 +479,11 @@ ParseAndCompile(
     goal: prism.ParseGoal,
     parse_opts: &prism.ParseOptions,
 ): ScriptError!u32 {
-    unit := try ParseSourceChecked(env, a, name, text, kind, goal, parse_opts)
+    unit := if goal == prism.ParseGoal.ModuleGoal {
+        try ParseModuleSourceChecked(env, a, name, text, kind, parse_opts, 0)
+    } else {
+        try ParseSourceChecked(env, a, name, text, kind, goal, parse_opts)
+    }
     map := try InternUnit(env, a, &unit)
     if unit.bodies.Len() > 0 && unit.bodies[0].kind == prism.FunctionKind.Module {
         res := try CompileModuleIn(env, code, a, &unit, &map, text, 0)
@@ -525,12 +564,16 @@ CompileModuleIn(
 /// and returns its live `InstanceModuleNamespace`.
 export ModuleEvaluationWithId(env: mut Env, code: &ScriptCode, a: &Arena, name: str, text: str, mod_id: u32): ScriptError!word.Value {
     sk := SourceKindForName(name)
-    kind := if sk.goal == prism.ParseGoal.ModuleGoal { sk.kind } else { prism.SourceKind.Module }
-    parse_opts := ScriptParseOptions(&*env)
-    unit := try ParseSourceChecked(env, a, name, text, kind, prism.ParseGoal.ModuleGoal, &parse_opts)
+    kind := match sk.kind {
+        .Tsx | .TsxModule { prism.SourceKind.TsxModule }
+        .TypeScript | .TypeScriptModule { prism.SourceKind.TypeScriptModule }
+        _ { prism.SourceKind.Module }
+    }
+    parse_opts := try ScriptParseOptionsIn(a, &*env)
+    unit := try ParseModuleSourceChecked(env, a, name, text, kind, &parse_opts, mod_id)
     map := try InternUnit(env, a, &unit)
     res := try CompileModuleIn(env, code, a, &unit, &map, text, mod_id)
-    t := ReserveTopWith(env, [res.ns][..]) else {
+    t := ReserveTopWith(env, &[res.ns]) else {
         fail ScriptThrow(phase: Phase.Runtime)
     }
     defer Release(env, t)

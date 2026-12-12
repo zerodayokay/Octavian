@@ -329,7 +329,9 @@ FsLoadModule(
     }
     if path.EndsWith(".json") || path.EndsWith(".JSON") {
         *out_kind = HostModuleKindJson
-    } else if path.EndsWith(".ts") || path.EndsWith(".mts") || path.EndsWith(".tsx") {
+    } else if path.EndsWith(".tsx") || path.EndsWith(".mtsx") || path.EndsWith(".jsx") || path.EndsWith(".mjsx") {
+        *out_kind = HostModuleKindTsx
+    } else if path.EndsWith(".ts") || path.EndsWith(".mts") {
         *out_kind = HostModuleKindTs
     } else {
         *out_kind = HostModuleKindJs
@@ -355,7 +357,7 @@ FsInitImportMeta(
     } else {
         sc.Fmt("file:///{p}", (p: path)) else { return HostModuleStatus.Unsupported }
     }
-    t := runtime.ReserveTopWith(env, [meta_obj][..]) else { return HostModuleStatus.Unsupported }
+    t := runtime.ReserveTopWith(env, &[meta_obj]) else { return HostModuleStatus.Unsupported }
     defer runtime.Release(env, t)
     url_atom := env.s.InternBytes(env.atoms, "url".AsBytes()) else { return HostModuleStatus.Unsupported }
     url_idx := env.s.NewFlat(url_txt.AsBytes()) else { return HostModuleStatus.Unsupported }

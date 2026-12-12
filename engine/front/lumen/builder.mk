@@ -103,6 +103,8 @@ export view struct CodeBuilder {
     // The captures and names whose binding has a TDZ (MarkTdzCapture, MarkTdzName).
     tdz_caps: List[u32]
     tdz_name_marks: List[u32]
+    // The names whose binding is immutable (MarkConstName; D3`).
+    const_name_marks: List[u32]
     names: List[NameSlot]
     switches: List[PendingSwitch]
     switch_cases: List[PendingSwitchCase]
@@ -134,6 +136,7 @@ export CodeBuilder.New(a: &Arena, kind: FunctionKind, param_count: u16): CodeBui
         tdz_regs: List[u16].New(a),
         tdz_caps: List[u32].New(a),
         tdz_name_marks: List[u32].New(a),
+        const_name_marks: List[u32].New(a),
         names: List[NameSlot].New(a),
         switches: List[PendingSwitch].New(a),
         switch_cases: List[PendingSwitchCase].New(a),
@@ -250,7 +253,7 @@ CodeBuilder.EmitWithLabel(
 /// Emits an unconditional jump (`Jmp`) targeting `target` with iterative relaxation.
 export CodeBuilder.EmitJump(mut self, target: LabelId): LumenError!u32 {
     ops_arr := [OpJump(0)]
-    return try self.EmitWithLabel(ops.Op.Jmp, ops_arr[..], 0, target)
+    return try self.EmitWithLabel(ops.Op.Jmp, &ops_arr, 0, target)
 }
 
 /// Emits a conditional jump (`JmpTrue`, `JmpFalse`, `JmpNullish`, `JmpUndef`) targeting `target`.
@@ -260,13 +263,13 @@ export CodeBuilder.EmitCondJump(mut self, op: ops.Op, cond_reg: u32, target: Lab
         fail BadOperandCount
     }
     ops_arr := [OpReg(cond_reg), OpJump(0)]
-    return try self.EmitWithLabel(op, ops_arr[..], 1, target)
+    return try self.EmitWithLabel(op, &ops_arr, 1, target)
 }
 
 /// Emits a `Loop` backward jump instruction targeting `header` with feedback `slot`.
 export CodeBuilder.EmitLoop(mut self, header: LabelId, slot: u32): LumenError!u32 {
     ops_arr := [OpJump(0), OpSlot(slot)]
-    return try self.EmitWithLabel(ops.Op.Loop, ops_arr[..], 0, header)
+    return try self.EmitWithLabel(ops.Op.Loop, &ops_arr, 0, header)
 }
 
 /// Emits a `ForInNext` instruction jumping to `done_target` when exhausted.
@@ -278,7 +281,7 @@ export CodeBuilder.EmitForInNext(
     slot: u32,
 ): LumenError!u32 {
     ops_arr := [OpReg(dst), OpReg(state_reg), OpJump(0), OpSlot(slot)]
-    return try self.EmitWithLabel(ops.Op.ForInNext, ops_arr[..], 2, done_target)
+    return try self.EmitWithLabel(ops.Op.ForInNext, &ops_arr, 2, done_target)
 }
 
 /// Allocates a SwitchTable constant-pool entry whose label targets are patched after jump relaxation.
@@ -398,6 +401,11 @@ export CodeBuilder.MarkTdzCapture(mut self, cap: u16): OutOfMemory!void {
 /// Marks `names` entry `name` TDZ-capable because its binding has a temporal dead zone.
 export CodeBuilder.MarkTdzName(mut self, name: u32): OutOfMemory!void {
     try self.tdz_name_marks.Push(name)
+}
+
+/// Marks `names` entry `name` immutable: its binding is `const`, `using` or an import.
+export CodeBuilder.MarkConstName(mut self, name: u32): OutOfMemory!void {
+    try self.const_name_marks.Push(name)
 }
 
 /// Appends a scope/binding name metadata entry.
@@ -564,6 +572,7 @@ export CodeBuilder.Build(mut self): LumenError!CodeRecord from self {
     }
     tdz_captures := try MarksBitmap(self.arena, self.captures.Len(), self.tdz_caps.Items())
     tdz_names := try MarksBitmap(self.arena, self.names.Len(), self.tdz_name_marks.Items())
+    const_names := try MarksBitmap(self.arena, self.names.Len(), self.const_name_marks.Items())
 
     // 8. Resolve and encode source position map. Every entry names an
     // instruction: a mark with none after it would sit at code_len, which LV15 rejects.
@@ -627,6 +636,7 @@ export CodeBuilder.Build(mut self): LumenError!CodeRecord from self {
         tdz_bitmap: tdz_bitmap,
         tdz_captures: tdz_captures,
         tdz_names: tdz_names,
+        const_names: const_names,
         positions: resolved_positions,
         positions_encoded: positions_encoded,
         names: final_names,

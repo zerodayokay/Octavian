@@ -16,6 +16,8 @@
   <a href="doc/security.md"><img src="https://img.shields.io/badge/unsafe%20blocks-90%20(0%20in%20core)-10b981" alt="Unsafe Perimeter"></a>
 </p>
 
+**New in [Octavian 0.5.0](CHANGELOG.md#050)** — Run the optimizing JIT on Linux x86-64, start agents from prepared application snapshots, and exchange UTF-8 JSON directly with the host. Source builds and CI use [Mk 0.10.0](MK_VERSION).
+
 ## Documentation
 
 | | |
@@ -188,20 +190,20 @@ octavian --version
 octavian -e 'print("hello from Octavian")'
 ```
 
-To install a specific version, set `$env:OCTAVIAN_VERSION = '0.4.0'` before the Windows command, or pass `| sh -s -- --version 0.4.0` on Linux. You can also download archives directly from the [Releases page](https://github.com/zerodayokay/Octavian/releases/latest) or inspect `tools/install/install.ps1` and `tools/install/install.sh` before running them.
+To install a specific version, set `$env:OCTAVIAN_VERSION = '0.5.0'` before the Windows command, or pass `| sh -s -- --version 0.5.0` on Linux. You can also download archives directly from the [Releases page](https://github.com/zerodayokay/Octavian/releases/latest) or inspect `tools/install/install.ps1` and `tools/install/install.sh` before running them.
 
 ### Building from source
 
-Install **Mk 0.9.1 or newer** (official release bundles include the matching LLVM 21 `clang` and `lld` toolchain — no separate LLVM or Go install is required):
+Install **[Mk 0.10.0](https://github.com/zerodayokay/Mk-Lang/releases/tag/v0.10.0)** (official release bundles include the matching LLVM 21 `clang` and `lld` toolchain — no separate LLVM or Go install is required):
 
 ```powershell
 # Windows (PowerShell)
-irm https://github.com/zerodayokay/Mk-Lang/releases/latest/download/install.ps1 | iex
+& ([scriptblock]::Create((irm https://github.com/zerodayokay/Mk-Lang/releases/download/v0.10.0/install.ps1))) -Version 0.10.0
 ```
 
 ```sh
 # Linux (x86-64 / AArch64) and Apple Silicon macOS
-curl -fsSL https://github.com/zerodayokay/Mk-Lang/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/zerodayokay/Mk-Lang/releases/download/v0.10.0/install.sh | sh -s -- --version 0.10.0
 ```
 
 Open a new terminal so `mk` is on `PATH`, then clone and build Octavian:

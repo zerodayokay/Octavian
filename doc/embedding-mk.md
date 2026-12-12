@@ -125,6 +125,18 @@ Inside an agent (`w: mut octavian.Inside`):
 - `w.AllocOldNativeInstance(class_id, ext_handle)` — pre-tenures directly into old space (`AllocOld`), skipping nursery promotion for long-lived objects such as DOM nodes or sockets.
 - `w.NativeClassId(val)`, `w.NativeIsInstance(val, class_id)`, `w.NativeGetSlot(obj, slot)`, `w.NativeSetSlot(obj, slot, val)`, `w.NativeExternalHandle(obj)`, and `w.TraceNativeGraph(root)`.
 
+## JSON at the host boundary
+
+Use `Inside.ParseJsonUtf8` when the host already has a byte slice. Invalid UTF-8 raises a JavaScript `SyntaxError`. For a response, pass the value and a mutable `List[u8]` to `Inside.StringifyJsonUtf8To`. This appends to the list, so record its length before the call if the buffer also contains a protocol header.
+
+| Result | What the host should do |
+|---|---|
+| `true` | Send the bytes added since the saved length. |
+| `false` | The top-level value has no JSON representation, as with `undefined`. The buffer is unchanged. Decide how your protocol represents an absent body. |
+| Error | The call leaves the buffer unchanged. Handle termination or take the pending exception with `TakeException`. |
+
+Serialization can call JavaScript through getters, proxies and `toJSON`. Follow the same rooting rules as for script execution.
+
 ## Zero-copy binary I/O buffers
 
 Octavian provides zero-`unsafe` buffer views and lifecycle-managed external buffers on `Inside`:
@@ -196,6 +208,16 @@ The `octavian.profiler` submodule (`engine/api/profiler`) provides:
 
 - `SamplerSession` with `SamplerMode.Auto`, `SamplerMode.Preemptive` (OS carrier sampling on Windows), and `SamplerMode.Cooperative` (safepoint sampling), producing Chrome `.cpuprofile` and folded-stack outputs.
 - Chunked `.heapsnapshot` streaming via the `SnapshotWriter` interface (`WriteChunk(chunk: []u8): bool`) so large heaps stream directly to disk or a socket without buffering the full JSON graph in memory.
+
+## Choosing what to cache
+
+| If the host needs to reuse… | Use |
+|---|---|
+| Compiled code before initialization | `CompileToLuma` and `VerifyLuma`. Evaluate scripts with `Inside.EvalLuma` and load modules with `Inside.LoadLumaModule`. |
+| An application after initialization | `CaptureAppSnapshot` with an initialization script, then prepare the snapshot once and enter it with `Cluster.EnterFromPreparedSnapshotWithHooks`. |
+| A live agent between requests | Inspect `Inside.IdleCommittedBytes`. Call `Inside.TrimIdle` at a quiet point if returning memory is worth the collection and subsequent page commitments. |
+
+Keep the source available. A cache entry that fails verification needs to be rebuilt. Recreate host resources and callbacks when restoring an application.
 
 ## `"OCTI"` snapshots
 

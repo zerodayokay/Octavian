@@ -300,7 +300,7 @@ CdpProtocol.HandleMessageSplit[S: CdpSink](
 ) {
     var pa := self.a.Sub() else { return }
     defer pa.Free()
-    root := json.Parse(&pa, raw_json) else {
+    root := json.ParseDom(&pa, raw_json) else {
         SendCdpError(&pa, 0, -32700, "Parse error", sink)
         return
     }
@@ -393,6 +393,11 @@ impl[S: CdpSink, D: CdpPauseDriver] octavian.DebugEnvHandler for CdpPauseHandler
         agent: mut octavian.AgentDebugState,
         info: &octavian.DebugPauseInfo,
     ): octavian.DebugAction {
+        // Honor `Debugger.setBreakpointsActive({ active: false })`: skip user breakpoints while
+        // still pausing on explicit `debugger;` statements and stepping targets.
+        if !self.proto.breakpoints_active && info.is_breakpoint && !info.is_step && !octavian.IsDebuggerStatementPause(info) {
+            return octavian.DebugAction.Continue
+        }
         self.proto.paused_active = true
         self.proto.pending_action = none
         var sc := self.proto.a.Sub() else {

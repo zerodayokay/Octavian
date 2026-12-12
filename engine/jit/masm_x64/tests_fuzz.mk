@@ -301,19 +301,19 @@ const Seed: [49]u8 = [3, 1, 0, 5, 2, 1, 1, 3, 2, 0, 4, 1, 3, 7, 0xF0, 0, 5, 0x10
 
 test "masm_x64 L4-46: the fuzz checks are not vacuous: a planted bad byte or an unfinished encoder fails them" (sys: &System) {
     a := sys.arena
-    var p := try Build(a, Seed[..])
+    var p := try Build(a, &Seed)
     Assert(p.Check() && p.steps.Len() == 16 && p.e.Bytes()[0] == 0xE9)
     // The first branch's displacement one off.
     Poke(mut p.e, 1, 1)
     Assert(!p.Check())
     // A pool constant changed.
-    var q := try Build(a, Seed[..])
+    var q := try Build(a, &Seed)
     load := q.steps.Items()[8]
     Assert(load.op == Op.Load && q.Check())
     Poke(mut q.e, q.At(load.l), 1)
     Assert(!q.Check())
     // A jump-table entry changed.
-    var r := try Build(a, Seed[..])
+    var r := try Build(a, &Seed)
     sw := r.steps.Items()[9]
     Assert(sw.op == Op.Switch && r.Check())
     c := r.e.Bytes()

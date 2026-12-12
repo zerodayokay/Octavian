@@ -39,6 +39,8 @@ Nursery.EvacuateSlice[S: RootSource](mut self, a: &Arena, p: mut NurseryParts, r
     if p.cycle.phases.Current() != PhaseEvacuating {
         return true
     }
+    p.chunks.BeginGcReserve()
+    defer p.chunks.EndGcReserve()
     // 1. The nursery and the remembered set emptied.
     _ = self.CollectWith(a, mut *p, mut *r, true) else {
         return false

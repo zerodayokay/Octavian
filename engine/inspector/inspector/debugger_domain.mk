@@ -84,7 +84,7 @@ CdpProtocol.HandleDebuggerMethod[S: CdpSink](
     meta: mut octavian.DebugSessionMeta,
     req_id: i64,
     method: str,
-    params: ?&json.Value,
+    params: ?&json.DomValue,
     sink: mut S,
 ) {
     if method == "Debugger.enable" {
@@ -138,7 +138,7 @@ CdpProtocol.HandleDebuggerMethod[S: CdpSink](
         return
     }
     if method == "Debugger.evaluateOnCallFrame" {
-        self.HandleEvaluateOnCallFrame(a, env, req_id, params, sink)
+        self.HandleEvaluateOnCallFrame(a, env, &*meta, req_id, params, sink)
         return
     }
     if method == "Debugger.getScriptSource" {
@@ -149,7 +149,10 @@ CdpProtocol.HandleDebuggerMethod[S: CdpSink](
         if p := params {
             if av := p.Get("active") {
                 match av {
-                    .Bool(b) { self.breakpoints_active = *b }
+                    .Bool(b) {
+                        self.breakpoints_active = *b
+                        agent.SetBreakpointsActive(*b)
+                    }
                     _ {}
                 }
             }
@@ -168,7 +171,7 @@ CdpProtocol.HandleSetBreakpointByUrl[S: CdpSink](
     agent: mut octavian.AgentDebugState,
     meta: mut octavian.DebugSessionMeta,
     req_id: i64,
-    params: ?&json.Value,
+    params: ?&json.DomValue,
     sink: mut S,
 ) {
     _ = self
@@ -225,7 +228,7 @@ CdpProtocol.HandleRemoveBreakpoint[S: CdpSink](
     agent: mut octavian.AgentDebugState,
     meta: mut octavian.DebugSessionMeta,
     req_id: i64,
-    params: ?&json.Value,
+    params: ?&json.DomValue,
     sink: mut S,
 ) {
     _ = self
@@ -262,12 +265,29 @@ CdpProtocol.HandleEvaluateOnCallFrame[S: CdpSink](
     mut self,
     a: &Arena,
     env: mut octavian.NativeEnv,
+    meta: &octavian.DebugSessionMeta,
     req_id: i64,
-    params: ?&json.Value,
+    params: ?&json.DomValue,
     sink: mut S,
 ) {
     p := params else {
         SendCdpError(a, req_id, -32602, "Missing params for Debugger.evaluateOnCallFrame", sink)
+        return
+    }
+    cfv := p.Get("callFrameId") else {
+        SendCdpError(a, req_id, -32602, "Missing callFrameId", sink)
+        return
+    }
+    cfstr := cfv.Str() else {
+        SendCdpError(a, req_id, -32602, "callFrameId must be a string", sink)
+        return
+    }
+    fid_i := cfstr.ParseInt() else {
+        SendCdpError(a, req_id, -32602, "Invalid callFrameId", sink)
+        return
+    }
+    if fid_i < 0 || fid_i > 0xFFFF_FFFF {
+        SendCdpError(a, req_id, -32602, "Invalid callFrameId", sink)
         return
     }
     ev := p.Get("expression") else {
@@ -278,13 +298,18 @@ CdpProtocol.HandleEvaluateOnCallFrame[S: CdpSink](
         SendCdpError(a, req_id, -32602, "expression must be a string", sink)
         return
     }
-    val := octavian.EvalExpressionInEnv(env, a, expr) else {
-        SendCdpResult(
-            a,
-            req_id,
-            "{\"result\":{\"type\":\"undefined\"},\"exceptionDetails\":{\"exceptionId\":1,\"text\":\"Uncaught\",\"lineNumber\":0,\"columnNumber\":0}}",
-            sink,
-        )
+    frame_id := Trunc[u32](fid_i)
+    val := octavian.EvaluateOnCallFrameSplit(env, meta, a, frame_id, expr) else err {
+        if octavian.IsEvalFrameRefused(err) {
+            SendCdpError(a, req_id, -32000, "Call frame not found", sink)
+        } else {
+            SendCdpResult(
+                a,
+                req_id,
+                "{\"result\":{\"type\":\"undefined\"},\"exceptionDetails\":{\"exceptionId\":1,\"text\":\"Uncaught\",\"lineNumber\":0,\"columnNumber\":0}}",
+                sink,
+            )
+        }
         return
     }
     robj := self.FormatRemoteObjectJson(a, env, val) else {
@@ -303,7 +328,7 @@ CdpProtocol.HandleGetScriptSource[S: CdpSink](
     a: &Arena,
     meta: &octavian.DebugSessionMeta,
     req_id: i64,
-    params: ?&json.Value,
+    params: ?&json.DomValue,
     sink: mut S,
 ) {
     _ = self

@@ -388,7 +388,7 @@ InternNodeName(a: &Arena, node: &walk.WalkNode, meta: ?&SnapshotEnvMeta, strings
         if m := meta {
             if cl := m.cells {
                 var raw_buf: [68]u8 = [0; 68]
-                got := ReadStringCellWtf8Prefix(cl, node.cell_idx, mut raw_buf[..])
+                got := ReadStringCellWtf8Prefix(cl, node.cell_idx, mut raw_buf)
                 if got > 0 {
                     return strings.InternBytes(raw_buf[0..got])
                 }

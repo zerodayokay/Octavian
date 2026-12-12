@@ -350,9 +350,9 @@ export EffectiveTimeoutMs(run: &RunArgs): u32 {
 /// The cluster options of a run: the frame loop is ray_gen's arms (`default`, `ray`, `glint-first`,
 /// `helios-o1-forced`, `helios-o2-forced`, `lockdown`, `flags-on`), the checking root's fallback-only arms under
 /// `--fallback-only` or `--config=ray-fallback`, or one dispatch shape's loop under `--dispatch=<shape>` or
-/// `--config=ray-<shape>` (through the root's `shape_loop`); none when the run asks for a configuration this
+/// `--config=ray-<shape>`; none when the run asks for a configuration this
 /// bin does not link, or for two loops at once.
-export RunClusterOptions(cfg: &BinConfig, parsed: &ParsedArgs): ?octavian.ClusterOptions {
+export RunClusterOptions(cfg: &BinConfig, parsed: &ParsedArgs): ?octavian.ClusterOptions from cfg {
     var opts := octavian.ClusterOptions.Default()
     opts.shared_memory = true
     name := parsed.config_name

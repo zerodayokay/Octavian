@@ -48,22 +48,22 @@ test "smap 5.13: maps name [rbp-24], identical maps are stored once, lookup by p
     spill := layout.FrameWordBytes
     // Added out of pc order, as a test may; two pairs of identical maps, one listing its slots in another order and
     // one naming the closure slot itself.
-    try b.Add(a, 0x40, [IselTSlot(-4, false), IselTSlot(-5, true)][..])
+    try b.Add(a, 0x40, &[IselTSlot(-4, false), IselTSlot(-5, true)])
     try b.Add(a, 0x10, empty.Items())
-    try b.Add(a, 0x30, [IselTSlot(-5, true), IselTSlot(-4, false)][..])
-    try b.Add(a, 0x20, [IselTSlot(helios_ir.SlotClosure, false)][..])
-    try b.Add(a, 0x50, [IselTSlot(-4, false)][..])
+    try b.Add(a, 0x30, &[IselTSlot(-5, true), IselTSlot(-4, false)])
+    try b.Add(a, 0x20, &[IselTSlot(helios_ir.SlotClosure, false)])
+    try b.Add(a, 0x50, &[IselTSlot(-4, false)])
     Assert(b.Count() == 5)
     Assert(b.MapCount() == 3)
     words := try b.Finish(a)
     t := stack.StackMaps.Of(words)
     Assert(t.Count() == 5)
     closure := i64(layout.HeliosClosure)
-    Assert(IselTHas(&t, 0x10, [closure][..], [true][..]))
-    Assert(IselTHas(&t, 0x20, [closure][..], [true][..]))
-    Assert(IselTHas(&t, 0x30, [closure, -4 * i64(spill), -5 * i64(spill)][..], [true, true, false][..]))
-    Assert(IselTHas(&t, 0x40, [closure, -4 * i64(spill), -5 * i64(spill)][..], [true, true, false][..]))
-    Assert(IselTHas(&t, 0x50, [closure, -4 * i64(spill)][..], [true, true][..]))
+    Assert(IselTHas(&t, 0x10, &[closure], &[true]))
+    Assert(IselTHas(&t, 0x20, &[closure], &[true]))
+    Assert(IselTHas(&t, 0x30, &[closure, -4 * i64(spill), -5 * i64(spill)], &[true, true, false]))
+    Assert(IselTHas(&t, 0x40, &[closure, -4 * i64(spill), -5 * i64(spill)], &[true, true, false]))
+    Assert(IselTHas(&t, 0x50, &[closure, -4 * i64(spill)], &[true, true]))
     // Shared maps are one stored map: the two pcs' map indexes are equal.
     Assert(words[1 + 5 + 0] == words[1 + 5 + 1])
     Assert(words[1 + 5 + 2] == words[1 + 5 + 3])
@@ -99,12 +99,12 @@ test "smap 5.13: many distinct maps grow the set; a repeated pc fails, never pan
     empty := List[helios_ir.MachMapSlot].New(a)
     var d := try SmapBuild.New(a)
     try d.Add(a, 8, empty.Items())
-    try d.Add(a, 8, [IselTSlot(-4, false)][..])
+    try d.Add(a, 8, &[IselTSlot(-4, false)])
     var failed := false
     _ = d.Finish(a) else { failed = true }
     Assert(failed)
     var conflict := try SmapBuild.New(a)
     failed = false
-    _ = conflict.Add(a, 8, [IselTSlot(-4, false), IselTSlot(-4, true)][..]) else { failed = true }
+    _ = conflict.Add(a, 8, &[IselTSlot(-4, false), IselTSlot(-4, true)]) else { failed = true }
     Assert(failed && conflict.Count() == 0)
 }

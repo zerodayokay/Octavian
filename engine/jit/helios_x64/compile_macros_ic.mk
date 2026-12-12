@@ -169,11 +169,15 @@ PipeIdxAlreadyZeroExt(g: &helios_ir.Graph, n: helios_ir.NodeId): bool {
     }
 }
 
-// Emits the hot inline `ASCII FormRope + ASCII FormFlat` fast path for `CallRuntime("StringConcat")` on Win64.
-// Falls straight through with ZERO taken jumps on hit (tagged String result in `rax`), branching out-of-line to
-// `general_path` / `ret_a` / `slow_rt` with `rdx`/`r8` (and `r10`/`r11` on `general_path`) completely intact (`W4A`).
+// Emits the hot inline `ASCII FormRope + ASCII FormFlat` fast path for `CallRuntime("StringConcat")`. The operand
+// indexes arrive in `ra`/`rb`, the runtime call's arguments 1 and 2 (`ShimArgGpr(abi, 1..2)`: Win64 `rdx`/`r8`, SysV
+// `rsi`/`rdx`), disjoint from the scratch `rax`, `rcx`, `r9`, `r10`, `r11`. Falls straight through with ZERO taken
+// jumps on hit (tagged String result in `rax`), branching out-of-line to `general_path` / `ret_a` / `slow_rt` with
+// `ra`/`rb` (and `r10`/`r11` on `general_path`) completely intact (`W4A`).
 PipeEmitStringConcatHot(
     e: mut masm_x64.Enc,
+    ra: masm_x64.Gpr,
+    rb: masm_x64.Gpr,
     need_zext_a: bool,
     need_zext_b: bool,
     general_path: masm_x64.Label,
@@ -185,8 +189,6 @@ PipeEmitStringConcatHot(
     w64 := masm_x64.Width.W64
     rax := masm_x64.Gpr.Rax
     rcx := masm_x64.Gpr.Rcx
-    rdx := masm_x64.Gpr.Rdx
-    r8 := masm_x64.Gpr.R8
     r9 := masm_x64.Gpr.R9
     r10 := masm_x64.Gpr.R10
     r11 := masm_x64.Gpr.R11
@@ -194,10 +196,10 @@ PipeEmitStringConcatHot(
     r15 := masm_x64.Gpr.R15
 
     if need_zext_a {
-        e.MovRR(w32, rdx, rdx)
+        e.MovRR(w32, ra, ra)
     }
     if need_zext_b {
-        e.MovRR(w32, r8, r8)
+        e.MovRR(w32, rb, rb)
     }
 
     // Bail under GC/barrier stress or pending nursery collection (`CxCollectDue != 0`).
@@ -208,8 +210,8 @@ PipeEmitStringConcatHot(
     e.JccRelax(masm_x64.Cond.Ne, slow_rt)
 
     // Fused 64-bit header loads (`word0 = form[0..31] | aux8[32..39] | gc[40..47] | depth[48..63]`).
-    e.MovRM(w64, r10, masm_x64.Mem.Indexed(r14, rdx, masm_x64.Scale.S8, Trunc[i32](layout.ObjShapeId)))
-    e.MovRM(w64, r11, masm_x64.Mem.Indexed(r14, r8, masm_x64.Scale.S8, Trunc[i32](layout.ObjShapeId)))
+    e.MovRM(w64, r10, masm_x64.Mem.Indexed(r14, ra, masm_x64.Scale.S8, Trunc[i32](layout.ObjShapeId)))
+    e.MovRM(w64, r11, masm_x64.Mem.Indexed(r14, rb, masm_x64.Scale.S8, Trunc[i32](layout.ObjShapeId)))
 
     // Single-branch combined form + `FlagAscii|FlagUtf8` check (`W4A`):
     // `FormFlat + 1 == FormRope` and `FlagAscii|FlagUtf8 == 0x3` (bits 32..33), so `shl rax, 30` checks bits 0..33
@@ -236,13 +238,13 @@ PipeEmitStringConcatHot(
         e.JccRelax(masm_x64.Cond.Ne, general_path)
     }
 
-    e.MovRM(w32, rcx, masm_x64.Mem.Indexed(r14, r8, masm_x64.Scale.S8, Trunc[i32](layout.StrUnits)))
+    e.MovRM(w32, rcx, masm_x64.Mem.Indexed(r14, rb, masm_x64.Scale.S8, Trunc[i32](layout.StrUnits)))
     e.TestRR(w32, rcx, rcx)
     e.JccRelax(masm_x64.Cond.E, ret_a)
     e.ShiftRI(masm_x64.ShiftOp.Shr, w64, r10, 48)
     e.AluRI(masm_x64.AluOp.Cmp, w32, r10, PipeMaxRopeDepth)
     e.JccRelax(masm_x64.Cond.Ae, slow_rt)
-    e.MovRM(w32, rax, masm_x64.Mem.Indexed(r14, rdx, masm_x64.Scale.S8, Trunc[i32](layout.StrUnits)))
+    e.MovRM(w32, rax, masm_x64.Mem.Indexed(r14, ra, masm_x64.Scale.S8, Trunc[i32](layout.StrUnits)))
     e.AluRR(masm_x64.AluOp.Add, w64, rax, rcx)
     e.AluRI(masm_x64.AluOp.Cmp, w64, rax, PipeStringMaxUnits)
     e.JccRelax(masm_x64.Cond.A, slow_rt)
@@ -262,8 +264,8 @@ PipeEmitStringConcatHot(
     e.MovMR(w64, masm_x64.Mem.At(r9), r10)
     e.MovMR(w64, masm_x64.Mem.Plus(r9, Trunc[i32](layout.StrUnits)), rax)
     e.MovMR(w32, masm_x64.Mem.Plus(r9, Trunc[i32](layout.StrByteLen)), rax)
-    e.MovMR(w32, masm_x64.Mem.Plus(r9, Trunc[i32](layout.StrRef)), rdx)
-    e.MovMR(w64, masm_x64.Mem.Plus(r9, Trunc[i32](layout.StrData)), r8)
+    e.MovMR(w32, masm_x64.Mem.Plus(r9, Trunc[i32](layout.StrRef)), ra)
+    e.MovMR(w64, masm_x64.Mem.Plus(r9, Trunc[i32](layout.StrData)), rb)
 
     // Inline tagged String encode into `rax` (falls straight through on out-of-line slow-path emission!).
     e.AluRR(masm_x64.AluOp.Sub, w64, r9, r14)
@@ -275,6 +277,8 @@ PipeEmitStringConcatHot(
 // Emits the cold `general_path` (empty identity, 32B/40B `FormFlat`, `general_rope`, `encode_ret`, `ret_b`, `ret_a`).
 PipeEmitStringConcatColdBody(
     e: mut masm_x64.Enc,
+    ra: masm_x64.Gpr,
+    rb: masm_x64.Gpr,
     general_path: masm_x64.Label,
     ret_a: masm_x64.Label,
     slow_rt: masm_x64.Label,
@@ -284,8 +288,6 @@ PipeEmitStringConcatColdBody(
     w64 := masm_x64.Width.W64
     rax := masm_x64.Gpr.Rax
     rcx := masm_x64.Gpr.Rcx
-    rdx := masm_x64.Gpr.Rdx
-    r8 := masm_x64.Gpr.R8
     r9 := masm_x64.Gpr.R9
     r10 := masm_x64.Gpr.R10
     r11 := masm_x64.Gpr.R11
@@ -311,10 +313,10 @@ PipeEmitStringConcatColdBody(
     e.JccRelax(masm_x64.Cond.E, slow_rt)
 
     // Fast empty-string identity (`"" + b -> b`, `a + "" -> a`) BEFORE UTF-8/depth checks.
-    e.MovRM(w32, rax, masm_x64.Mem.Indexed(r14, rdx, masm_x64.Scale.S8, Trunc[i32](layout.StrUnits)))
+    e.MovRM(w32, rax, masm_x64.Mem.Indexed(r14, ra, masm_x64.Scale.S8, Trunc[i32](layout.StrUnits)))
     e.TestRR(w32, rax, rax)
     e.JccRelax(masm_x64.Cond.E, ret_b)
-    e.MovRM(w32, rcx, masm_x64.Mem.Indexed(r14, r8, masm_x64.Scale.S8, Trunc[i32](layout.StrUnits)))
+    e.MovRM(w32, rcx, masm_x64.Mem.Indexed(r14, rb, masm_x64.Scale.S8, Trunc[i32](layout.StrUnits)))
     e.TestRR(w32, rcx, rcx)
     e.JccRelax(masm_x64.Cond.E, ret_a)
     e.MovRR(w32, r9, rax)
@@ -341,7 +343,7 @@ PipeEmitStringConcatColdBody(
     e.AluRI(masm_x64.AluOp.Cmp, w32, r11, PipeFormFlat)
     e.JccRelax(masm_x64.Cond.Ne, general_rope)
 
-    // `rax = total (2..12)`, `r9 = len_a (1..11)`, `rdx = a_idx`, `r8 = b_idx` (both untouched before commit).
+    // `rax = total (2..12)`, `r9 = len_a (1..11)`, `ra = a_idx`, `rb = b_idx` (both untouched before commit).
     e.MovRI(w32, r10, PipeFixedStrBytes)
     e.MovRI(w32, r11, PipeFlatCell40Bytes)
     e.AluRI(masm_x64.AluOp.Cmp, w32, rax, 8)
@@ -363,8 +365,8 @@ PipeEmitStringConcatColdBody(
     // 32-byte `FormFlat` (`2 <= total <= 8`, `1 <= len_a <= 7`, `1 <= len_b <= 7`): single masked 64-bit word merge.
     // Both input `FormFlat` cells are `>= 32` bytes so `[cell + StrData .. +31]` is always in-bounds; high bytes are
     // shifted out (`(64 - len*8) & 63 == 64 - len*8` for `1 <= len <= 7`) so zero-padding is exact.
-    e.MovRM(w64, r10, masm_x64.Mem.Indexed(r14, rdx, masm_x64.Scale.S8, Trunc[i32](layout.StrData)))
-    e.MovRM(w64, rdx, masm_x64.Mem.Indexed(r14, r8, masm_x64.Scale.S8, Trunc[i32](layout.StrData)))
+    e.MovRM(w64, r10, masm_x64.Mem.Indexed(r14, ra, masm_x64.Scale.S8, Trunc[i32](layout.StrData)))
+    e.MovRM(w64, ra, masm_x64.Mem.Indexed(r14, rb, masm_x64.Scale.S8, Trunc[i32](layout.StrData)))
     e.MovRR(w32, rcx, r9)
     e.ShiftRI(masm_x64.ShiftOp.Shl, w32, rcx, 3)
     e.UnaryR(masm_x64.UnOp.Neg, w32, rcx)
@@ -374,12 +376,12 @@ PipeEmitStringConcatColdBody(
     e.AluRR(masm_x64.AluOp.Sub, w32, rcx, r9)
     e.ShiftRI(masm_x64.ShiftOp.Shl, w32, rcx, 3)
     e.UnaryR(masm_x64.UnOp.Neg, w32, rcx)
-    e.ShiftRCl(masm_x64.ShiftOp.Shl, w64, rdx)
-    e.ShiftRCl(masm_x64.ShiftOp.Shr, w64, rdx)
+    e.ShiftRCl(masm_x64.ShiftOp.Shl, w64, ra)
+    e.ShiftRCl(masm_x64.ShiftOp.Shr, w64, ra)
     e.MovRR(w32, rcx, r9)
     e.ShiftRI(masm_x64.ShiftOp.Shl, w32, rcx, 3)
-    e.ShiftRCl(masm_x64.ShiftOp.Shl, w64, rdx)
-    e.AluRR(masm_x64.AluOp.Or, w64, r10, rdx)
+    e.ShiftRCl(masm_x64.ShiftOp.Shl, w64, ra)
+    e.AluRR(masm_x64.AluOp.Or, w64, r10, ra)
     e.MovMR(w64, masm_x64.Mem.Plus(r11, Trunc[i32](layout.StrData)), r10)
     e.MovRR(w64, r9, r11)
     e.JmpRelax(encode_ret)
@@ -391,32 +393,32 @@ PipeEmitStringConcatColdBody(
     e.AluRR(masm_x64.AluOp.Sub, w32, rax, r9)
     e.AluRR(masm_x64.AluOp.Xor, w32, rcx, rcx)
     e.MovMR(w64, masm_x64.Mem.Plus(r11, Trunc[i32](layout.StrData + layout.CellHeaderBytes)), rcx)
-    e.Lea(w64, rdx, masm_x64.Mem.Indexed(r14, rdx, masm_x64.Scale.S8, Trunc[i32](layout.StrData)))
-    e.MovRM(w64, r10, masm_x64.Mem.At(rdx))
+    e.Lea(w64, ra, masm_x64.Mem.Indexed(r14, ra, masm_x64.Scale.S8, Trunc[i32](layout.StrData)))
+    e.MovRM(w64, r10, masm_x64.Mem.At(ra))
     e.MovMR(w64, masm_x64.Mem.Plus(r11, Trunc[i32](layout.StrData)), r10)
     e.AluRI(masm_x64.AluOp.Cmp, w32, r9, 8)
     e.JccRelax(masm_x64.Cond.Be, flat40_a_done)
-    e.MovRM(w32, r10, masm_x64.Mem.Plus(rdx, Trunc[i32](layout.CellHeaderBytes)))
+    e.MovRM(w32, r10, masm_x64.Mem.Plus(ra, Trunc[i32](layout.CellHeaderBytes)))
     e.MovMR(w32, masm_x64.Mem.Plus(r11, Trunc[i32](layout.StrData + layout.CellHeaderBytes)), r10)
     e.Bind(flat40_a_done)
-    e.Lea(w64, r8, masm_x64.Mem.Indexed(r14, r8, masm_x64.Scale.S8, Trunc[i32](layout.StrData)))
-    e.Lea(w64, rdx, masm_x64.Mem.Indexed(r11, r9, masm_x64.Scale.S1, Trunc[i32](layout.StrData)))
+    e.Lea(w64, rb, masm_x64.Mem.Indexed(r14, rb, masm_x64.Scale.S8, Trunc[i32](layout.StrData)))
+    e.Lea(w64, ra, masm_x64.Mem.Indexed(r11, r9, masm_x64.Scale.S1, Trunc[i32](layout.StrData)))
     // Dispatch on `len_b` (`rax` in `1..11`): `<= 3` (4B store, `dst_b <= +35`), `4..8` (8B store, `dst_b <= +32`),
     // `9..11` (8B + 4B store, `dst_b <= +27` and `b.size == 40`).
     e.AluRI(masm_x64.AluOp.Cmp, w32, rax, 3)
     e.JccRelax(masm_x64.Cond.A, flat40_b_mid)
-    e.MovRM(w32, r10, masm_x64.Mem.At(r8))
+    e.MovRM(w32, r10, masm_x64.Mem.At(rb))
     e.MovRR(w32, rcx, rax)
     e.ShiftRI(masm_x64.ShiftOp.Shl, w32, rcx, 3)
     e.UnaryR(masm_x64.UnOp.Neg, w32, rcx)
     e.ShiftRCl(masm_x64.ShiftOp.Shl, w32, r10)
     e.ShiftRCl(masm_x64.ShiftOp.Shr, w32, r10)
-    e.MovMR(w32, masm_x64.Mem.At(rdx), r10)
+    e.MovMR(w32, masm_x64.Mem.At(ra), r10)
     e.JmpRelax(flat40_done)
     e.Bind(flat40_b_mid)
     e.AluRI(masm_x64.AluOp.Cmp, w32, rax, 8)
     e.JccRelax(masm_x64.Cond.A, flat40_b_hi)
-    e.MovRM(w64, r10, masm_x64.Mem.At(r8))
+    e.MovRM(w64, r10, masm_x64.Mem.At(rb))
     e.JccRelax(masm_x64.Cond.E, flat40_b_store8)
     e.MovRR(w32, rcx, rax)
     e.ShiftRI(masm_x64.ShiftOp.Shl, w32, rcx, 3)
@@ -424,19 +426,19 @@ PipeEmitStringConcatColdBody(
     e.ShiftRCl(masm_x64.ShiftOp.Shl, w64, r10)
     e.ShiftRCl(masm_x64.ShiftOp.Shr, w64, r10)
     e.Bind(flat40_b_store8)
-    e.MovMR(w64, masm_x64.Mem.At(rdx), r10)
+    e.MovMR(w64, masm_x64.Mem.At(ra), r10)
     e.JmpRelax(flat40_done)
     e.Bind(flat40_b_hi)
-    e.MovRM(w64, r10, masm_x64.Mem.At(r8))
-    e.MovMR(w64, masm_x64.Mem.At(rdx), r10)
-    e.MovRM(w32, r10, masm_x64.Mem.Plus(r8, Trunc[i32](layout.CellHeaderBytes)))
+    e.MovRM(w64, r10, masm_x64.Mem.At(rb))
+    e.MovMR(w64, masm_x64.Mem.At(ra), r10)
+    e.MovRM(w32, r10, masm_x64.Mem.Plus(rb, Trunc[i32](layout.CellHeaderBytes)))
     e.AluRI(masm_x64.AluOp.Sub, w32, rax, 8)
     e.MovRR(w32, rcx, rax)
     e.ShiftRI(masm_x64.ShiftOp.Shl, w32, rcx, 3)
     e.UnaryR(masm_x64.UnOp.Neg, w32, rcx)
     e.ShiftRCl(masm_x64.ShiftOp.Shl, w32, r10)
     e.ShiftRCl(masm_x64.ShiftOp.Shr, w32, r10)
-    e.MovMR(w32, masm_x64.Mem.Plus(rdx, Trunc[i32](layout.CellHeaderBytes)), r10)
+    e.MovMR(w32, masm_x64.Mem.Plus(ra, Trunc[i32](layout.CellHeaderBytes)), r10)
     e.Bind(flat40_done)
     e.MovRR(w64, r9, r11)
     e.JmpRelax(encode_ret)
@@ -463,8 +465,8 @@ PipeEmitStringConcatColdBody(
     e.MovRR(w64, r10, rax)
 
     // T11: require total `bytes >= RopeMinBytes` (`rax = ba + bb`); shorter non-ASCII/slice concats use slow path.
-    e.MovRM(w32, rax, masm_x64.Mem.Indexed(r14, rdx, masm_x64.Scale.S8, Trunc[i32](layout.StrByteLen)))
-    e.MovRM(w32, rcx, masm_x64.Mem.Indexed(r14, r8, masm_x64.Scale.S8, Trunc[i32](layout.StrByteLen)))
+    e.MovRM(w32, rax, masm_x64.Mem.Indexed(r14, ra, masm_x64.Scale.S8, Trunc[i32](layout.StrByteLen)))
+    e.MovRM(w32, rcx, masm_x64.Mem.Indexed(r14, rb, masm_x64.Scale.S8, Trunc[i32](layout.StrByteLen)))
     e.AluRR(masm_x64.AluOp.Add, w64, rax, rcx)
     e.AluRI(masm_x64.AluOp.Cmp, w64, rax, PipeRopeMinBytes)
     e.JccRelax(masm_x64.Cond.B, slow_rt)
@@ -480,8 +482,8 @@ PipeEmitStringConcatColdBody(
     e.MovMR(w64, masm_x64.Mem.At(r9), r11)
     e.MovMR(w64, masm_x64.Mem.Plus(r9, Trunc[i32](layout.StrUnits)), r10)
     e.MovMR(w32, masm_x64.Mem.Plus(r9, Trunc[i32](layout.StrByteLen)), rax)
-    e.MovMR(w32, masm_x64.Mem.Plus(r9, Trunc[i32](layout.StrRef)), rdx)
-    e.MovMR(w64, masm_x64.Mem.Plus(r9, Trunc[i32](layout.StrData)), r8)
+    e.MovMR(w32, masm_x64.Mem.Plus(r9, Trunc[i32](layout.StrRef)), ra)
+    e.MovMR(w64, masm_x64.Mem.Plus(r9, Trunc[i32](layout.StrData)), rb)
 
     // Return tagged String word `word.EncodeStringUnchecked((r9 - r14) >> 3)` in `rax`.
     e.Bind(encode_ret)
@@ -493,35 +495,32 @@ PipeEmitStringConcatColdBody(
 
     e.Bind(ret_b)
     e.MovImm64(rax, Trunc[i64](PipeStrTagHi))
-    e.AluRR(masm_x64.AluOp.Or, w64, rax, r8)
+    e.AluRR(masm_x64.AluOp.Or, w64, rax, rb)
     e.JmpRelax(done_rt)
 
     e.Bind(ret_a)
     e.MovImm64(rax, Trunc[i64](PipeStrTagHi))
-    e.AluRR(masm_x64.AluOp.Or, w64, rax, rdx)
+    e.AluRR(masm_x64.AluOp.Or, w64, rax, ra)
     e.JmpRelax(done_rt)
 }
 
 // Legacy inline wrapper retained for `compile_macros.mk`'s `PipeEmitCallShim` fallback path.
 PipeEmitStringConcatFast(ctx: mut PipeEmitCtx, slow_rt: masm_x64.Label, done_rt: masm_x64.Label) {
-    if ctx.opts.abi != helios_ir.Abi.Win64 {
-        return
-    }
+    abi := ctx.opts.abi
     e := mut ctx.code.enc
     general_path := e.NewLabel()
     ret_a := e.NewLabel()
-    PipeEmitStringConcatHot(e, true, true, general_path, ret_a, slow_rt)
+    ra := PipeAbiArgReg(abi, 1)
+    rb := PipeAbiArgReg(abi, 2)
+    PipeEmitStringConcatHot(e, ra, rb, true, true, general_path, ret_a, slow_rt)
     e.JmpRelax(done_rt)
-    PipeEmitStringConcatColdBody(e, general_path, ret_a, slow_rt, done_rt)
+    PipeEmitStringConcatColdBody(e, ra, rb, general_path, ret_a, slow_rt, done_rt)
 }
 
 // Out-of-line `CallRuntime("StringConcat")` fast-path emitter (`W4A`): emits ONLY the straight-line
 // `ASCII FormRope + ASCII FormFlat` fast path inline (ZERO taken jumps on hit!), and queues `general_path`,
 // `ret_a`, and the full `HeliosClusterCallRuntime` fallback + `SentinelTest` + `PostCallDepCheck` into `ctx.str_slows`.
 PipeTryEmitStringConcatCall(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!bool {
-    if ctx.opts.abi != helios_ir.Abi.Win64 {
-        return false
-    }
     ins := ctx.f.InstAt(ii)
     if ins.node == helios_ir.NoNode || int(ins.node) >= ctx.g.NodeCount() ||
         ctx.g.Op(ins.node) != helios_ir.Op.CallRuntime || ctx.g.InputCount(ins.node) != 2 {
@@ -536,7 +535,8 @@ PipeTryEmitStringConcatCall(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!
     ret_a := ctx.code.enc.NewLabel()
     slow_rt := ctx.code.enc.NewLabel()
     done_rt := ctx.code.enc.NewLabel()
-    PipeEmitStringConcatHot(mut ctx.code.enc, need_zext_a, need_zext_b, general_path, ret_a, slow_rt)
+    PipeEmitStringConcatHot(mut ctx.code.enc, PipeAbiArgReg(ctx.opts.abi, 1), PipeAbiArgReg(ctx.opts.abi, 2),
+        need_zext_a, need_zext_b, general_path, ret_a, slow_rt)
     ctx.code.enc.Bind(done_rt)
     ctx.str_slows.Push(PipeStringConcatSlow(
         general_path: general_path,
@@ -552,7 +552,8 @@ PipeTryEmitStringConcatCall(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!
 // Emits the queued out-of-line cold paths (`general_path` + `slow_rt` runtime call + `SentinelTest` + `PostCallDepCheck`)
 // for one `CallRuntime("StringConcat")` site (`W4A`).
 PipeEmitStringConcatSlow(ctx: mut PipeEmitCtx, s: &PipeStringConcatSlow): layout.CompileError!void {
-    PipeEmitStringConcatColdBody(mut ctx.code.enc, s.general_path, s.ret_a, s.slow_rt, s.done_rt)
+    PipeEmitStringConcatColdBody(mut ctx.code.enc, PipeAbiArgReg(ctx.opts.abi, 1), PipeAbiArgReg(ctx.opts.abi, 2),
+        s.general_path, s.ret_a, s.slow_rt, s.done_rt)
     ctx.code.enc.Bind(s.slow_rt)
     if ctx.uses_ymm {
         ctx.code.enc.Vzeroupper()
@@ -608,7 +609,7 @@ struct PipeWasmDirectSlow {
 // Resolves a matching monomorphic pure-scalar `PipeWasmCallFast` hint for `CallFast(LowHostWasmDirect)` at `ii`.
 // Strictly rejects nested inlined frame states (`parent != NoFrameState`) so outer PCs never alias inner callees.
 PipeLookupWasmCallHint(ctx: &PipeEmitCtx, ii: u32, argc: int): ?PipeWasmCallFast {
-    if ctx.wasm_calls.Len() == 0 || ctx.opts.abi != helios_ir.Abi.Win64 {
+    if ctx.wasm_calls.Len() == 0 {
         return none
     }
     ins := ctx.f.InstAt(ii)

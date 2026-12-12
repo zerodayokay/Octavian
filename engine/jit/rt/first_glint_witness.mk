@@ -108,7 +108,7 @@ FirstGlintCallOnce(env: mut runtime.Env, proof: &FirstGlintPublished, atom: u32,
     hooks.ctx = raw.Addr(raw.Of(&run))
     hooks.enter_fn = FirstGlintEnter
     env.tier = some(hooks)
-    r := runtime.Call(env, callee, word.Undefined, [word.BoxInt32(argument)][..])
+    r := runtime.Call(env, callee, word.Undefined, &[word.BoxInt32(argument)])
     // relaxed; the call has returned on this same task and only it ever sees the scope.
     phase := run.phase.Swap(FirstGlintClosed, atomic.Relaxed)
     env.tier = none

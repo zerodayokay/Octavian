@@ -14,7 +14,7 @@ import std.math
 // key scanning, hashing, interning, bloom-filtering, and shape-transition verification on repeated schemas), and allocates
 // plain objects with sized inline slots (`4/8/16/32/64`, 0 overflow stores) in one `closure.NewObjectCell` call and packed
 // arrays in one exact `NewLatticeStore` call.
-// Rooting (13 1.2, ): a single 256-slot VM-stack value buffer (`val_temps`) is reserved once per `ParseText` call;
+// Rooting (13 1.2): a single 256-slot VM-stack value buffer (`val_temps`) is reserved once per `ParseText` call;
 // heap references (`IsReference`) are rooted in `val_temps` (tracked by a 64-bit `ref_mask`), while non-reference
 // primitives (`Int32`, `Boolean`, `Null`, `Double`) stay in scratch `val_buf` so primitive properties pay zero VM-stack
 // stores, loads, or cleanup writes. Deep nesting or large containers spill cleanly to rooted object/array cells; reviver
@@ -215,6 +215,72 @@ Parser.PopValTemps(mut self, vs: mut stack.VmStack, from: u64) {
     self.val_sp = from
 }
 
+/// Parses UTF-8 JSON bytes directly without a reviver (ECMA-404 / ECMA-262 JSON Modules).
+/// Creates own `"__proto__"` data properties without mutating `[[Prototype]]` and throws `SyntaxError` on any non-JSON input.
+export ParseJsonUtf8(env: mut runtime.Env, bytes: []u8): word.Value {
+    // Establish a guaranteed top native frame for nested `runtime.Reserve(env, self.fp, 0, ...)` calls.
+    top_t := runtime.ReserveTop(env, 1) else {
+        return word.Exc
+    }
+    defer runtime.Release(env, top_t)
+    fp := env.s.agent_cx.lumen_fp
+    var input_ascii := true
+    for b in bytes {
+        if b >= 0x80 {
+            input_ascii = false
+            break
+        }
+    }
+    use_cache := env.jobs.json_parse_cache.Prepare(env.realm.Id(), env.realm.Subspace(), env.cycle.PublicShapeEpoch())
+    in_len := bytes.Len()
+    use_frame := use_cache && env.jobs.json_parse_cache.active_parses == 0 && in_len <= runtime.JsonInputFrameMaxBytes && (if in_len > 1024 {
+        env.jobs.json_parse_cache.PrepareLargeInput()
+    } else {
+        env.jobs.json_parse_cache.pools_reserved
+    })
+    var sc := if use_frame {
+        Arena.NewIn(env.scratch.Alloc()) else {
+            return runtime.InternalIn(env)
+        }
+    } else {
+        env.scratch.Sub() else {
+            return runtime.InternalIn(env)
+        }
+    }
+    defer sc.Free()
+    var vbuf_arr: [256]word.Value = [0; 256]
+    var kbuf_arr: [256]u32 = [0; 256]
+    vt := runtime.Reserve(env, fp, 0, ValTempsCap) else {
+        return word.Exc
+    }
+    defer runtime.Release(env, vt)
+    if use_cache {
+        env.jobs.json_parse_cache.active_parses = env.jobs.json_parse_cache.active_parses +% 1
+    }
+    var p := Parser(
+        buf: bytes,
+        pos: 0,
+        input_ascii: input_ascii,
+        fp: fp,
+        record: false,
+        count: 0,
+        sc: &sc,
+        val_temps: vt,
+        val_buf: mut vbuf_arr,
+        val_sp: 0,
+        key_buf: mut kbuf_arr,
+        key_sp: 0,
+        str_buf: List[u8].New(&sc),
+        use_cache: use_cache,
+        shape_stress: shape.ShapeStress(env.s.agent_cx.stress),
+    )
+    out := ParseTextRun(mut p, env, false)
+    if use_cache && env.jobs.json_parse_cache.active_parses > 0 {
+        env.jobs.json_parse_cache.active_parses = env.jobs.json_parse_cache.active_parses -% 1
+    }
+    return out.v
+}
+
 /// Parses the whole input, the String in temporary `in_cell` of `input` (reserved in the native frame at `fp`), as one
 /// JSON text (ECMA-404: a value with whitespace around it); a SyntaxError for anything after it.
 ParseText(env: mut runtime.Env, fp: u64, input: &runtime.Temps, in_cell: u64, record: bool): Parsed {
@@ -276,9 +342,9 @@ ParseText(env: mut runtime.Env, fp: u64, input: &runtime.Temps, in_cell: u64, re
         count: 0,
         sc: &sc,
         val_temps: vt,
-        val_buf: mut vbuf_arr[..],
+        val_buf: mut vbuf_arr,
         val_sp: 0,
-        key_buf: mut kbuf_arr[..],
+        key_buf: mut kbuf_arr,
         key_sp: 0,
         str_buf: List[u8].New(&sc),
         use_cache: use_cache,

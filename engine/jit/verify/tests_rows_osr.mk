@@ -34,7 +34,7 @@ test "L5-15 J44 row: an OSR entry passes J44 and the building rows; J26 holds na
     // An Int32 guard on the counter (r2) at the loop header (offset 3).
     guards: [1]helios.OsrGuard = [helios.OsrGuard(reg: 2, kind: helios_ir.CheckKind.Int32, op: helios_ir.Op.CheckTag, imm: u64(u8(helios_ir.TagKind.Int32)), site: 3, cell: helios.Assumption(cluster: false, cell: helios.BuildNoCell))]
     var g := helios_ir.Graph.New(&arena)
-    p := try OsrBuildAt(&arena, &rec, profs[..], 3, guards[..], mut g)
+    p := try OsrBuildAt(&arena, &rec, profs[..], 3, &guards, mut g)
     b := p.Builder()
     Assert(CheckEntryDep(&g).IsNone())
     var clear := g.First(p.EntryBlock())
@@ -135,12 +135,12 @@ test "L5-16 J44 row: a resume entry is clean and passes the SSA rows; a call ins
     // `LdInt r2, 1; Yield r3, r2, 0; GenResumeMode r2, r3; Return r3`.
     var cb := lumen.CodeBuilder.New(&arena, lumen.FunctionKind.Generator, 1)
     cb.SetRegisters(2, 2)
-    _ = try cb.Emit(ops.Op.LdInt, [lumen.OpReg(2), lumen.OpImm(1)][..])
-    y := try cb.Emit(ops.Op.Yield, [lumen.OpReg(3), lumen.OpReg(2), lumen.OpIndex(0)][..])
-    _ = try cb.Emit(ops.Op.GenResumeMode, [lumen.OpReg(2), lumen.OpReg(3)][..])
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(3)][..])
+    _ = try cb.Emit(ops.Op.LdInt, &[lumen.OpReg(2), lumen.OpImm(1)])
+    y := try cb.Emit(ops.Op.Yield, &[lumen.OpReg(3), lumen.OpReg(2), lumen.OpIndex(0)])
+    _ = try cb.Emit(ops.Op.GenResumeMode, &[lumen.OpReg(2), lumen.OpReg(3)])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(3)])
     live: [1]u16 = [0]
-    _ = try cb.AddSuspend(y, live[..])
+    _ = try cb.AddSuspend(y, &live)
     rec := try cb.Build()
     var g := helios_ir.Graph.New(&arena)
     profs := try BldRan(&arena, 1)

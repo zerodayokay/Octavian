@@ -12,7 +12,7 @@ export FunctionNative(env: mut runtime.Env, fp: u64): word.Value {
     if argc == 0 {
         no_params: [0]word.Value = []
         // 3. Return ? CreateDynamicFunction(C, NewTarget, normal, parameterArgs, bodyArg).
-        return runtime.CreateDynamicFunction(env, runtime.CalleeArg(&*env, fp), runtime.NewTargetArg(&*env, fp), no_params[..], word.EncodeStringUnchecked(env.names.empty))
+        return runtime.CreateDynamicFunction(env, runtime.CalleeArg(&*env, fp), runtime.NewTargetArg(&*env, fp), &no_params, word.EncodeStringUnchecked(env.names.empty))
     }
     n := Cast[int](argc)
     if n <= MaxStackArgs {

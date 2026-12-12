@@ -59,12 +59,12 @@ WasmErrorCtorsBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     ck.That(PutProp(env, opts, "cause", word.BoxInt32(99)))
 
     // Call without `new` and verify prototype, hidden message, cause, and Error.isError.
-    ce := object.CallNative(env, 0, word.Undefined, [msg, opts][..])
+    ce := object.CallNative(env, 0, word.Undefined, &[msg, opts])
     ck.That(word.IsObject(ce) && runtime.GetPrototypeOf(env, word.RefIndex(ce)) == env.realm.GetIntrinsic(realm.IntrinsicId.WebAssemblyCompileErrorProto))
     ck.That(object.IsStr(env, OwnHiddenProp(env, ce, "message"), "bad wasm") && OwnHiddenProp(env, ce, "cause") == word.BoxInt32(99))
-    ck.That(object.CallNative(env, 4, word.Undefined, [ce][..]) == word.True)
+    ck.That(object.CallNative(env, 4, word.Undefined, &[ce]) == word.True)
 
-    le := object.CallNative(env, 1, word.Undefined, [msg][..])
+    le := object.CallNative(env, 1, word.Undefined, &[msg])
     ck.That(word.IsObject(le) && runtime.GetPrototypeOf(env, word.RefIndex(le)) == env.realm.GetIntrinsic(realm.IntrinsicId.WebAssemblyLinkErrorProto))
     ck.That(object.IsStr(env, OwnHiddenProp(env, le, "message"), "bad wasm"))
 
@@ -78,15 +78,15 @@ WasmErrorCtorsBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
         return
     }
     ck.That(PutProp(env, sub, "prototype", custom_proto))
-    re := runtime.Construct(env, sub, [msg][..], sub)
+    re := runtime.Construct(env, sub, &[msg], sub)
     ck.That(word.IsObject(re) && runtime.GetPrototypeOf(env, word.RefIndex(re)) == custom_proto)
     ck.That(object.IsStr(env, OwnHiddenProp(env, re, "message"), "bad wasm"))
 
     // Missing BufferSource argument throws TypeError per WebAssembly JS API spec.
-    ck.That(object.CallNative(env, 3, word.Undefined, object.NoValues[..]) == word.Exc)
+    ck.That(object.CallNative(env, 3, word.Undefined, &object.NoValues) == word.Exc)
     _ = runtime.TakePending(env)
 }
 
 test "W1D WebAssembly CompileError, LinkError, RuntimeError reuse NativeError semantics" (sys: &System) {
-    Assert(try object.WithEnv(sys, WasmStubNatives[..], WasmErrorCtorsBody))
+    Assert(try object.WithEnv(sys, &WasmStubNatives, WasmErrorCtorsBody))
 }

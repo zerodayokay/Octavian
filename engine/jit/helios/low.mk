@@ -81,6 +81,8 @@ export view struct LowState {
     // The prelude's shared guarded operand and its shape word (icx.mk), or NoNode.
     pre_node: helios_ir.NodeId
     pre_shape: helios_ir.NodeId
+    // The builtin call intrinsics' function indexes (low_builtin.mk), resolved at the first call that needs them.
+    builtins: LowBuiltinOrds
 }
 
 /// The Spectrum lowering over source `src`: `impl BuildLowering`.
@@ -109,6 +111,7 @@ export LowSpectrum[S].New(a: &Arena, src: S): LowSpectrum[S] from a, src {
         miss_block: helios_ir.NoBlock,
         pre_node: helios_ir.NoNode,
         pre_shape: helios_ir.NoNode,
+        builtins: LowBuiltinOrdsUnresolved(),
     )
     return LowSpectrum[S](src: src, st: st)
 }

@@ -80,7 +80,7 @@ test "octavian.Run with Options.simulated runs cleanly under std.sim without acq
         wd_simulated: atomic.Atomic[u32].New(0),
         wd_ticks_observed: atomic.Atomic[u64].New(0),
     )
-    sim_opts := Options(simulated: true, checks: NoChecks, coverage: 0, nursery_blocks: 0)
+    sim_opts := Options(simulated: true, checks: NoChecks, coverage: 0, nursery_blocks: 0, cluster_inbox_slots: 0)
     Run[&ScopeOrderState](sys.arena, world.Io(), sim_opts, &st, BodySpawnsOnRootScope) else {
         Assert(false)
         return
@@ -227,6 +227,11 @@ BodyTwoClusters(e: mut Engine, sc: &Scope, st: mut ClusterTestState) {
         spectre_index_mask: false,
         mutex_policy: MutexPolicy.Barging,
         tier_mode: TierMode.Default,
+        jsx: JsxOptions.Default(),
+        velox_schema_lowering: false,
+        nursery_blocks: 0,
+        freeze_intrinsics: false,
+        replay_hooks: none,
     )
     bad_c := e.NewCluster(st.a, bad_opts) else {
         st.bad_cluster_rejected = true
@@ -401,7 +406,7 @@ test "two clusters reserve and release through root task table and populate hook
         distinct_cluster_ids: false,
         agent_ref_size: 0,
     )
-    chk_opts := Options(simulated: true, checks: ChecksRecord(slot: 0xDEAD_BEEF_1234, stress: 0), coverage: 0xCAFE_BABE, nursery_blocks: 0)
+    chk_opts := Options(simulated: true, checks: ChecksRecord(slot: 0xDEAD_BEEF_1234, stress: 0), coverage: 0xCAFE_BABE, nursery_blocks: 0, cluster_inbox_slots: 0)
     Run[mut ClusterTestState](sys.arena, sys.io, chk_opts, mut st1, BodyTwoClusters) else {
         Assert(false)
         return

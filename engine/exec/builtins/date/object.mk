@@ -90,7 +90,7 @@ AllocDate(env: mut runtime.Env, dv: f64): vm.Error!u32 {
     sid := try DateRoot(env)
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..])
+    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots)
     if !h.InitValue(o.idx, o.size, OffDateValue, value.FromNumber(dv)) {
         fail vm.RangeError
     }

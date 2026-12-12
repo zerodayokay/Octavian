@@ -119,7 +119,7 @@ Ordinary(env: mut Env): u32 {
         return 0
     }
     rec := env.ss.GetShape(sid)
-    o := NewObjectCell(mut *env.h, sid, &rec, elements.KindPackedAny, NoSlots[..]) else {
+    o := NewObjectCell(mut *env.h, sid, &rec, elements.KindPackedAny, &NoSlots) else {
         return 0
     }
     return o.idx

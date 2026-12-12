@@ -92,12 +92,12 @@ CallsCageAccessor(code: str): bool {
 // an `oct_object.cell` reader called as `cell.<Name>` or unqualified, or a `cage.<Prefix>` call.
 IsCageRead(code: str, c: CallSpan): bool {
     name := code[c.start..c.end]
-    if ListHas(CageWordAccessors[..], name) {
+    if ListHas(&CageWordAccessors, name) {
         return true
     }
     q := QualifierOf(code, c.start)
     if q == "cell" || c.start == 0 || code.AsBytes()[c.start - 1] != ByteDot {
-        return ListHas(CellWordReaders[..], name)
+        return ListHas(&CellWordReaders, name)
     }
     if q == "cage" {
         for p in CageModuleReadPrefixes {

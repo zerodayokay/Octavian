@@ -180,9 +180,9 @@ CbSpeciesCtor(env: mut runtime.Env, fp: u64): word.Value {
         return custom
     }
     if Prop(env, t.Load(&*env.vs, 0), "bigint") == word.True {
-        return runtime.Construct(env, env.realm.GetIntrinsic(realm.IntrinsicId.BigInt64Array), [runtime.Arg(&*env, fp, 0)][..], env.realm.GetIntrinsic(realm.IntrinsicId.BigInt64Array))
+        return runtime.Construct(env, env.realm.GetIntrinsic(realm.IntrinsicId.BigInt64Array), &[runtime.Arg(&*env, fp, 0)], env.realm.GetIntrinsic(realm.IntrinsicId.BigInt64Array))
     }
-    return runtime.Construct(env, env.realm.GetIntrinsic(realm.IntrinsicId.Int16Array), [runtime.Arg(&*env, fp, 0)][..], env.realm.GetIntrinsic(realm.IntrinsicId.Int16Array))
+    return runtime.Construct(env, env.realm.GetIntrinsic(realm.IntrinsicId.Int16Array), &[runtime.Arg(&*env, fp, 0)], env.realm.GetIntrinsic(realm.IntrinsicId.Int16Array))
 }
 
 // 8: Custom iterable factory `[Symbol.iterator]()` returning `{ next: CbCustomIterNext }`.
@@ -484,7 +484,7 @@ NewPlainCap(env: mut runtime.Env, proto: u64, cap: u8): string.HeapError!u32 {
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..])
+    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots)
     return o.idx
 }
 
@@ -493,7 +493,7 @@ FnObjCap(env: mut runtime.Env, i: u32, ctor: bool, proto_id: realm.IntrinsicId, 
     sid := try env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(t, realm.EncodeIntrinsicProto(proto_id), cap, Trunc[u8](closure.FunctionInternalWords(0)), env.realm.Subspace(), 0))
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    f := try closure.NewFunction(mut h, sid, &rec, env.natives.Index(i), word.Undefined, closure.NoSlots[..])
+    f := try closure.NewFunction(mut h, sid, &rec, env.natives.Index(i), word.Undefined, &closure.NoSlots)
     return word.EncodeObjectUnchecked(f)
 }
 
@@ -549,7 +549,7 @@ Obj(env: mut runtime.Env): word.Value {
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else {
         return word.Undefined
     }
     return word.EncodeObjectUnchecked(o.idx)
@@ -621,7 +621,7 @@ CallAb(env: mut runtime.Env, name: str, recv: word.Value, args: []word.Value): w
 }
 
 GetAt(env: mut runtime.Env, ta: word.Value, idx: u64): word.Value {
-    return CallTa(env, "at", ta, [LenWord(idx)][..])
+    return CallTa(env, "at", ta, &[LenWord(idx)])
 }
 
 Bi(env: mut runtime.Env, s: str): word.Value {
@@ -652,73 +652,73 @@ BodyAll12Kinds(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.Che
     _ = sys
     // %TypedArray% cannot be called or constructed directly.
     ta_base := env.realm.GetIntrinsic(realm.IntrinsicId.TypedArray)
-    ck.That(ThrewType(env, runtime.Call(env, ta_base, word.Undefined, NoArgs[..])))
-    ck.That(ThrewType(env, runtime.Construct(env, ta_base, NoArgs[..], ta_base)))
+    ck.That(ThrewType(env, runtime.Call(env, ta_base, word.Undefined, &NoArgs)))
+    ck.That(ThrewType(env, runtime.Construct(env, ta_base, &NoArgs, ta_base)))
     // Concrete constructor called without `new` throws TypeError.
     i8_ctor := env.realm.GetIntrinsic(realm.IntrinsicId.Int8Array)
-    ck.That(ThrewType(env, runtime.Call(env, i8_ctor, word.Undefined, [word.BoxInt32(4)][..])))
+    ck.That(ThrewType(env, runtime.Call(env, i8_ctor, word.Undefined, &[word.BoxInt32(4)])))
 
     // Check BYTES_PER_ELEMENT, [Symbol.toStringTag], ArrayBuffer.isView on all 12 kinds.
     for desc in ConcreteTypedArrays {
-        ta := NewTa(env, desc.ctor_id, [word.BoxInt32(2)][..])
+        ta := NewTa(env, desc.ctor_id, &[word.BoxInt32(2)])
         ck.That(IsTypedArrayObj(&*env, ta))
-        ck.That(runtime.Call(env, BufMethod(env, "ArrayBuffer", "isView"), word.Undefined, [ta][..]) == word.True)
+        ck.That(runtime.Call(env, BufMethod(env, "ArrayBuffer", "isView"), word.Undefined, &[ta]) == word.True)
         ck.That(Prop(env, env.realm.GetIntrinsic(desc.ctor_id), "BYTES_PER_ELEMENT") == word.BoxInt32(i32(desc.bytes_per_element)))
         ck.That(Prop(env, env.realm.GetIntrinsic(desc.proto_id), "BYTES_PER_ELEMENT") == word.BoxInt32(i32(desc.bytes_per_element)))
-        ck.That(CallTa(env, "get byteLength", ta, NoArgs[..]) == word.BoxInt32(2 *% i32(desc.bytes_per_element)))
-        ck.That(CallTa(env, "get length", ta, NoArgs[..]) == word.BoxInt32(2))
-        ck.That(object.IsStr(env, CallTa(env, "get [Symbol.toStringTag]", ta, NoArgs[..]), desc.name))
+        ck.That(CallTa(env, "get byteLength", ta, &NoArgs) == word.BoxInt32(2 *% i32(desc.bytes_per_element)))
+        ck.That(CallTa(env, "get length", ta, &NoArgs) == word.BoxInt32(2))
+        ck.That(object.IsStr(env, CallTa(env, "get [Symbol.toStringTag]", ta, &NoArgs), desc.name))
     }
-    ck.That(word.IsUndefined(CallTa(env, "get [Symbol.toStringTag]", Obj(env), NoArgs[..])))
+    ck.That(word.IsUndefined(CallTa(env, "get [Symbol.toStringTag]", Obj(env), &NoArgs)))
 
     // Int8 / Uint8 / Uint8Clamped conversions.
-    i8_a := NewTa(env, realm.IntrinsicId.Int8Array, [ArrFrom(env, [word.BoxInt32(-129), word.BoxInt32(128)][..])][..])
+    i8_a := NewTa(env, realm.IntrinsicId.Int8Array, &[ArrFrom(env, &[word.BoxInt32(-129), word.BoxInt32(128)])])
     ck.That(GetAt(env, i8_a, 0) == word.BoxInt32(127) && GetAt(env, i8_a, 1) == word.BoxInt32(-128))
-    u8_a := NewTa(env, realm.IntrinsicId.Uint8Array, [ArrFrom(env, [word.BoxInt32(-1), word.BoxInt32(258)][..])][..])
+    u8_a := NewTa(env, realm.IntrinsicId.Uint8Array, &[ArrFrom(env, &[word.BoxInt32(-1), word.BoxInt32(258)])])
     ck.That(GetAt(env, u8_a, 0) == word.BoxInt32(255) && GetAt(env, u8_a, 1) == word.BoxInt32(2))
-    u8c := NewTa(env, realm.IntrinsicId.Uint8ClampedArray, [ArrFrom(env, [word.BoxInt32(-5), word.BoxInt32(300), word.CanonicalNaN, word.Box(0.5), word.Box(1.5), word.Box(2.5), word.Box(254.5)][..])][..])
+    u8c := NewTa(env, realm.IntrinsicId.Uint8ClampedArray, &[ArrFrom(env, &[word.BoxInt32(-5), word.BoxInt32(300), word.CanonicalNaN, word.Box(0.5), word.Box(1.5), word.Box(2.5), word.Box(254.5)])])
     ck.That(GetAt(env, u8c, 0) == word.BoxInt32(0) && GetAt(env, u8c, 1) == word.BoxInt32(255) && GetAt(env, u8c, 2) == word.BoxInt32(0))
     ck.That(GetAt(env, u8c, 3) == word.BoxInt32(0) && GetAt(env, u8c, 4) == word.BoxInt32(2) && GetAt(env, u8c, 5) == word.BoxInt32(2) && GetAt(env, u8c, 6) == word.BoxInt32(254))
 
     // Int16 / Uint16 / Int32 / Uint32.
-    i16_a := NewTa(env, realm.IntrinsicId.Int16Array, [ArrFrom(env, [word.BoxInt32(32768), word.BoxInt32(-1)][..])][..])
+    i16_a := NewTa(env, realm.IntrinsicId.Int16Array, &[ArrFrom(env, &[word.BoxInt32(32768), word.BoxInt32(-1)])])
     ck.That(GetAt(env, i16_a, 0) == word.BoxInt32(-32768) && GetAt(env, i16_a, 1) == word.BoxInt32(-1))
-    u16_a := NewTa(env, realm.IntrinsicId.Uint16Array, [ArrFrom(env, [word.BoxInt32(-1), word.BoxInt32(65537)][..])][..])
+    u16_a := NewTa(env, realm.IntrinsicId.Uint16Array, &[ArrFrom(env, &[word.BoxInt32(-1), word.BoxInt32(65537)])])
     ck.That(GetAt(env, u16_a, 0) == word.BoxInt32(65535) && GetAt(env, u16_a, 1) == word.BoxInt32(1))
-    i32a := NewTa(env, realm.IntrinsicId.Int32Array, [ArrFrom(env, [word.Box(2147483648.0)][..])][..])
+    i32a := NewTa(env, realm.IntrinsicId.Int32Array, &[ArrFrom(env, &[word.Box(2147483648.0)])])
     ck.That(GetAt(env, i32a, 0) == word.BoxInt32(-2147483648))
-    u32_a := NewTa(env, realm.IntrinsicId.Uint32Array, [ArrFrom(env, [word.BoxInt32(-1)][..])][..])
+    u32_a := NewTa(env, realm.IntrinsicId.Uint32Array, &[ArrFrom(env, &[word.BoxInt32(-1)])])
     ck.That(GetAt(env, u32_a, 0) == word.Box(4294967295.0))
 
     // Float16 / Float32 / Float64.
-    f16 := NewTa(env, realm.IntrinsicId.Float16Array, [ArrFrom(env, [word.Box(1.5), word.Box(-0.0), word.Box(65520.0), word.Box(math.LdExp(1.0, -25)), word.CanonicalNaN][..])][..])
+    f16 := NewTa(env, realm.IntrinsicId.Float16Array, &[ArrFrom(env, &[word.Box(1.5), word.Box(-0.0), word.Box(65520.0), word.Box(math.LdExp(1.0, -25)), word.CanonicalNaN])])
     ck.That(GetAt(env, f16, 0) == word.Box(1.5))
     ck.That(word.UnboxDouble(GetAt(env, f16, 1)).Bits() == 0x8000_0000_0000_0000)
     ck.That(GetAt(env, f16, 2) == word.Box(1.0 / 0.0))
     ck.That(GetAt(env, f16, 3) == word.Box(0.0))
     ck.That(GetAt(env, f16, 4) == word.CanonicalNaN)
 
-    f32_a := NewTa(env, realm.IntrinsicId.Float32Array, [ArrFrom(env, [word.Box(1.0e40), word.Box(-0.0)][..])][..])
+    f32_a := NewTa(env, realm.IntrinsicId.Float32Array, &[ArrFrom(env, &[word.Box(1.0e40), word.Box(-0.0)])])
     ck.That(GetAt(env, f32_a, 0) == word.Box(1.0 / 0.0))
     ck.That(word.UnboxDouble(GetAt(env, f32_a, 1)).Bits() == 0x8000_0000_0000_0000)
 
-    f64_a := NewTa(env, realm.IntrinsicId.Float64Array, [ArrFrom(env, [word.Box(-123.625), word.CanonicalNaN][..])][..])
+    f64_a := NewTa(env, realm.IntrinsicId.Float64Array, &[ArrFrom(env, &[word.Box(-123.625), word.CanonicalNaN])])
     ck.That(GetAt(env, f64_a, 0) == word.Box(-123.625) && GetAt(env, f64_a, 1) == word.CanonicalNaN)
 
     // BigInt64 / BigUint64 & cross-type rules.
-    bi64 := NewTa(env, realm.IntrinsicId.BigInt64Array, [ArrFrom(env, [Bi(env, "-9223372036854775808"), Bi(env, "18446744073709551615")][..])][..])
+    bi64 := NewTa(env, realm.IntrinsicId.BigInt64Array, &[ArrFrom(env, &[Bi(env, "-9223372036854775808"), Bi(env, "18446744073709551615")])])
     ck.That(BiEq(env, GetAt(env, bi64, 0), "-9223372036854775808"))
     ck.That(BiEq(env, GetAt(env, bi64, 1), "-1"))
-    bu64 := NewTa(env, realm.IntrinsicId.BigUint64Array, [bi64][..])
+    bu64 := NewTa(env, realm.IntrinsicId.BigUint64Array, &[bi64])
     ck.That(BiEq(env, GetAt(env, bu64, 0), "9223372036854775808"))
     ck.That(BiEq(env, GetAt(env, bu64, 1), "18446744073709551615"))
     // Mixing BigInt and Number TypedArrays throws TypeError.
-    ck.That(ThrewType(env, NewTa(env, realm.IntrinsicId.Int32Array, [bi64][..])))
-    ck.That(ThrewType(env, NewTa(env, realm.IntrinsicId.BigInt64Array, [i32a][..])))
-    ck.That(ThrewType(env, NewTa(env, realm.IntrinsicId.BigInt64Array, [ArrFrom(env, [word.BoxInt32(1)][..])][..])))
+    ck.That(ThrewType(env, NewTa(env, realm.IntrinsicId.Int32Array, &[bi64])))
+    ck.That(ThrewType(env, NewTa(env, realm.IntrinsicId.BigInt64Array, &[i32a])))
+    ck.That(ThrewType(env, NewTa(env, realm.IntrinsicId.BigInt64Array, &[ArrFrom(env, &[word.BoxInt32(1)])])))
 
     // Copy constructor across different Number TypedArrays & iterable constructor & of/from.
-    i16_from_u8 := NewTa(env, realm.IntrinsicId.Int16Array, [u8_a][..])
+    i16_from_u8 := NewTa(env, realm.IntrinsicId.Int16Array, &[u8_a])
     ck.That(GetAt(env, i16_from_u8, 0) == word.BoxInt32(255) && GetAt(env, i16_from_u8, 1) == word.BoxInt32(2))
 
     iterable := Obj(env)
@@ -726,16 +726,16 @@ BodyAll12Kinds(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.Che
     sym_val := env.realm.GetGlobalBinding(atom_sym).val
     ik := prop.PropertyKey.Named(k: prop.SymbolPropertyKey(env.s.Cells(), word.RefIndex(sym_val)))
     _ = runtime.DefineOwnProperty(env, word.RefIndex(iterable), ik, &runtime.DataDescriptor(Callback(env, 8), shape.AttrConfigurable))
-    from_iter := NewTa(env, realm.IntrinsicId.Int32Array, [iterable][..])
-    ck.That(CallTa(env, "get length", from_iter, NoArgs[..]) == word.BoxInt32(3))
+    from_iter := NewTa(env, realm.IntrinsicId.Int32Array, &[iterable])
+    ck.That(CallTa(env, "get length", from_iter, &NoArgs) == word.BoxInt32(3))
     ck.That(GetAt(env, from_iter, 0) == word.BoxInt32(11) && GetAt(env, from_iter, 2) == word.BoxInt32(33))
 
-    of_ta := runtime.Call(env, TaMethod(env, realm.IntrinsicId.TypedArray, "of"), env.realm.GetIntrinsic(realm.IntrinsicId.Uint16Array), [word.BoxInt32(10), word.BoxInt32(20)][..])
-    ck.That(CallTa(env, "get length", of_ta, NoArgs[..]) == word.BoxInt32(2) && GetAt(env, of_ta, 1) == word.BoxInt32(20))
+    of_ta := runtime.Call(env, TaMethod(env, realm.IntrinsicId.TypedArray, "of"), env.realm.GetIntrinsic(realm.IntrinsicId.Uint16Array), &[word.BoxInt32(10), word.BoxInt32(20)])
+    ck.That(CallTa(env, "get length", of_ta, &NoArgs) == word.BoxInt32(2) && GetAt(env, of_ta, 1) == word.BoxInt32(20))
 
     cb_mul2 := Callback(env, 2)
     _ = SetProp(env, cb_mul2, "mul2", word.True)
-    from_ta := runtime.Call(env, TaMethod(env, realm.IntrinsicId.TypedArray, "from"), env.realm.GetIntrinsic(realm.IntrinsicId.Int32Array), [iterable, cb_mul2][..])
+    from_ta := runtime.Call(env, TaMethod(env, realm.IntrinsicId.TypedArray, "from"), env.realm.GetIntrinsic(realm.IntrinsicId.Int32Array), &[iterable, cb_mul2])
     ck.That(GetAt(env, from_ta, 0) == word.BoxInt32(22) && GetAt(env, from_ta, 2) == word.BoxInt32(66))
 }
 
@@ -750,57 +750,57 @@ BodyResizableAndDetached(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut 
     _ = sys
     opts := Obj(env)
     _ = SetProp(env, opts, "maxByteLength", word.BoxInt32(32))
-    rab := NewAb(env, [word.BoxInt32(12), opts][..])
+    rab := NewAb(env, &[word.BoxInt32(12), opts])
     // Alignment & bounds checks on constructor.
-    ck.That(ThrewRange(env, NewTa(env, realm.IntrinsicId.Int32Array, [rab, word.BoxInt32(2)][..])))
-    ck.That(ThrewRange(env, NewTa(env, realm.IntrinsicId.Int32Array, [rab, word.BoxInt32(16)][..])))
+    ck.That(ThrewRange(env, NewTa(env, realm.IntrinsicId.Int32Array, &[rab, word.BoxInt32(2)])))
+    ck.That(ThrewRange(env, NewTa(env, realm.IntrinsicId.Int32Array, &[rab, word.BoxInt32(16)])))
 
-    ta_auto := NewTa(env, realm.IntrinsicId.Int32Array, [rab, word.BoxInt32(4)][..])
-    ta_fixed := NewTa(env, realm.IntrinsicId.Int32Array, [rab, word.BoxInt32(4), word.BoxInt32(2)][..])
-    ck.That(CallTa(env, "get buffer", ta_auto, NoArgs[..]) == rab)
-    ck.That(CallTa(env, "get length", ta_auto, NoArgs[..]) == word.BoxInt32(2))
-    ck.That(CallTa(env, "get byteLength", ta_auto, NoArgs[..]) == word.BoxInt32(8))
-    ck.That(CallTa(env, "get byteOffset", ta_auto, NoArgs[..]) == word.BoxInt32(4))
+    ta_auto := NewTa(env, realm.IntrinsicId.Int32Array, &[rab, word.BoxInt32(4)])
+    ta_fixed := NewTa(env, realm.IntrinsicId.Int32Array, &[rab, word.BoxInt32(4), word.BoxInt32(2)])
+    ck.That(CallTa(env, "get buffer", ta_auto, &NoArgs) == rab)
+    ck.That(CallTa(env, "get length", ta_auto, &NoArgs) == word.BoxInt32(2))
+    ck.That(CallTa(env, "get byteLength", ta_auto, &NoArgs) == word.BoxInt32(8))
+    ck.That(CallTa(env, "get byteOffset", ta_auto, &NoArgs) == word.BoxInt32(4))
 
     // Resize to 19: (19 - 4) = 15 bytes -> Int32 AUTO length = floor(15 / 4) = 3, byteLength = 12 (not 15!).
-    _ = CallAb(env, "resize", rab, [word.BoxInt32(19)][..])
-    ck.That(CallTa(env, "get length", ta_auto, NoArgs[..]) == word.BoxInt32(3))
-    ck.That(CallTa(env, "get byteLength", ta_auto, NoArgs[..]) == word.BoxInt32(12))
-    ck.That(CallTa(env, "get length", ta_fixed, NoArgs[..]) == word.BoxInt32(2))
+    _ = CallAb(env, "resize", rab, &[word.BoxInt32(19)])
+    ck.That(CallTa(env, "get length", ta_auto, &NoArgs) == word.BoxInt32(3))
+    ck.That(CallTa(env, "get byteLength", ta_auto, &NoArgs) == word.BoxInt32(12))
+    ck.That(CallTa(env, "get length", ta_fixed, &NoArgs) == word.BoxInt32(2))
 
     // Shrink to 7: ta_fixed (4 + 8 = 12 > 7) becomes OOB; ta_auto (4 <= 7) stays in bounds with length 0!
-    _ = CallAb(env, "resize", rab, [word.BoxInt32(7)][..])
-    ck.That(CallTa(env, "get length", ta_fixed, NoArgs[..]) == word.BoxInt32(0))
-    ck.That(CallTa(env, "get byteLength", ta_fixed, NoArgs[..]) == word.BoxInt32(0))
-    ck.That(CallTa(env, "get byteOffset", ta_fixed, NoArgs[..]) == word.BoxInt32(0))
-    ck.That(ThrewType(env, CallTa(env, "at", ta_fixed, [word.BoxInt32(0)][..])))
-    ck.That(CallTa(env, "get length", ta_auto, NoArgs[..]) == word.BoxInt32(0))
-    ck.That(CallTa(env, "get byteOffset", ta_auto, NoArgs[..]) == word.BoxInt32(4))
+    _ = CallAb(env, "resize", rab, &[word.BoxInt32(7)])
+    ck.That(CallTa(env, "get length", ta_fixed, &NoArgs) == word.BoxInt32(0))
+    ck.That(CallTa(env, "get byteLength", ta_fixed, &NoArgs) == word.BoxInt32(0))
+    ck.That(CallTa(env, "get byteOffset", ta_fixed, &NoArgs) == word.BoxInt32(0))
+    ck.That(ThrewType(env, CallTa(env, "at", ta_fixed, &[word.BoxInt32(0)])))
+    ck.That(CallTa(env, "get length", ta_auto, &NoArgs) == word.BoxInt32(0))
+    ck.That(CallTa(env, "get byteOffset", ta_auto, &NoArgs) == word.BoxInt32(4))
     // ta_fixed has byteOffset 4 <= 7, so subarray() yields 0-length view.
-    sub_fixed_oob := CallTa(env, "subarray", ta_fixed, NoArgs[..])
-    ck.That(CallTa(env, "get length", sub_fixed_oob, NoArgs[..]) == word.BoxInt32(0))
+    sub_fixed_oob := CallTa(env, "subarray", ta_fixed, &NoArgs)
+    ck.That(CallTa(env, "get length", sub_fixed_oob, &NoArgs) == word.BoxInt32(0))
 
     // Shrink to 2: ta_auto (offset 4 > 2) becomes OOB too; subarray on AUTO with offset > byteLength throws RangeError.
-    _ = CallAb(env, "resize", rab, [word.BoxInt32(2)][..])
-    ck.That(CallTa(env, "get byteOffset", ta_auto, NoArgs[..]) == word.BoxInt32(0))
-    ck.That(ThrewType(env, CallTa(env, "fill", ta_auto, [word.BoxInt32(1)][..])))
-    ck.That(ThrewRange(env, CallTa(env, "subarray", ta_auto, NoArgs[..])))
+    _ = CallAb(env, "resize", rab, &[word.BoxInt32(2)])
+    ck.That(CallTa(env, "get byteOffset", ta_auto, &NoArgs) == word.BoxInt32(0))
+    ck.That(ThrewType(env, CallTa(env, "fill", ta_auto, &[word.BoxInt32(1)])))
+    ck.That(ThrewRange(env, CallTa(env, "subarray", ta_auto, &NoArgs)))
 
     // Grow back to 16: both views come back in bounds; subarray with undefined end tracks AUTO!
-    _ = CallAb(env, "resize", rab, [word.BoxInt32(16)][..])
-    ck.That(CallTa(env, "get length", ta_auto, NoArgs[..]) == word.BoxInt32(3))
-    ck.That(CallTa(env, "get length", ta_fixed, NoArgs[..]) == word.BoxInt32(2))
-    sub_auto := CallTa(env, "subarray", ta_auto, [word.BoxInt32(1)][..])
-    _ = CallAb(env, "resize", rab, [word.BoxInt32(20)][..])
-    ck.That(CallTa(env, "get length", sub_auto, NoArgs[..]) == word.BoxInt32(3))
+    _ = CallAb(env, "resize", rab, &[word.BoxInt32(16)])
+    ck.That(CallTa(env, "get length", ta_auto, &NoArgs) == word.BoxInt32(3))
+    ck.That(CallTa(env, "get length", ta_fixed, &NoArgs) == word.BoxInt32(2))
+    sub_auto := CallTa(env, "subarray", ta_auto, &[word.BoxInt32(1)])
+    _ = CallAb(env, "resize", rab, &[word.BoxInt32(20)])
+    ck.That(CallTa(env, "get length", sub_auto, &NoArgs) == word.BoxInt32(3))
 
     // Detach buffer: length/byteLength/byteOffset = 0, buffer returns rab, methods throw TypeError.
     _ = buffer.DetachArrayBuffer(env, word.RefIndex(rab))
-    ck.That(CallTa(env, "get buffer", ta_auto, NoArgs[..]) == rab)
-    ck.That(CallTa(env, "get length", ta_auto, NoArgs[..]) == word.BoxInt32(0))
-    ck.That(CallTa(env, "get byteLength", ta_auto, NoArgs[..]) == word.BoxInt32(0))
-    ck.That(ThrewType(env, CallTa(env, "slice", ta_auto, NoArgs[..])))
-    ck.That(ThrewType(env, NewTa(env, realm.IntrinsicId.Int32Array, [rab][..])))
+    ck.That(CallTa(env, "get buffer", ta_auto, &NoArgs) == rab)
+    ck.That(CallTa(env, "get length", ta_auto, &NoArgs) == word.BoxInt32(0))
+    ck.That(CallTa(env, "get byteLength", ta_auto, &NoArgs) == word.BoxInt32(0))
+    ck.That(ThrewType(env, CallTa(env, "slice", ta_auto, &NoArgs)))
+    ck.That(ThrewType(env, NewTa(env, realm.IntrinsicId.Int32Array, &[rab])))
 }
 
 test "TypedArray: resizable ArrayBuffer AUTO tracking, OOB, subarray, and detachment" (sys: &System) {
@@ -812,38 +812,38 @@ test "TypedArray: resizable ArrayBuffer AUTO tracking, OOB, subarray, and detach
 BodyProtoMethodsAndIterators(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.Checks) {
     _ = a
     _ = sys
-    ta := NewTa(env, realm.IntrinsicId.Int32Array, [ArrFrom(env, [word.BoxInt32(30), word.BoxInt32(10), word.BoxInt32(20), word.BoxInt32(10), word.BoxInt32(5)][..])][..])
+    ta := NewTa(env, realm.IntrinsicId.Int32Array, &[ArrFrom(env, &[word.BoxInt32(30), word.BoxInt32(10), word.BoxInt32(20), word.BoxInt32(10), word.BoxInt32(5)])])
 
     // at, indexOf, lastIndexOf, includes.
     ck.That(GetAt(env, ta, 0) == word.BoxInt32(30))
-    ck.That(CallTa(env, "at", ta, [word.BoxInt32(-1)][..]) == word.BoxInt32(5))
-    ck.That(word.IsUndefined(CallTa(env, "at", ta, [word.BoxInt32(99)][..])))
-    ck.That(CallTa(env, "indexOf", ta, [word.BoxInt32(10)][..]) == word.BoxInt32(1))
-    ck.That(CallTa(env, "lastIndexOf", ta, [word.BoxInt32(10)][..]) == word.BoxInt32(3))
-    ck.That(CallTa(env, "includes", ta, [word.BoxInt32(20)][..]) == word.True)
+    ck.That(CallTa(env, "at", ta, &[word.BoxInt32(-1)]) == word.BoxInt32(5))
+    ck.That(word.IsUndefined(CallTa(env, "at", ta, &[word.BoxInt32(99)])))
+    ck.That(CallTa(env, "indexOf", ta, &[word.BoxInt32(10)]) == word.BoxInt32(1))
+    ck.That(CallTa(env, "lastIndexOf", ta, &[word.BoxInt32(10)]) == word.BoxInt32(3))
+    ck.That(CallTa(env, "includes", ta, &[word.BoxInt32(20)]) == word.True)
 
     // Float64 includes(NaN) & -0 === +0, BigInt64Array BigInt equality.
-    fa := NewTa(env, realm.IntrinsicId.Float64Array, [ArrFrom(env, [word.Box(-0.0), word.CanonicalNaN, word.Box(3.5)][..])][..])
-    ck.That(CallTa(env, "includes", fa, [word.CanonicalNaN][..]) == word.True)
-    ck.That(CallTa(env, "indexOf", fa, [word.CanonicalNaN][..]) == word.BoxInt32(-1))
-    ck.That(CallTa(env, "indexOf", fa, [word.Box(0.0)][..]) == word.BoxInt32(0))
-    bia := NewTa(env, realm.IntrinsicId.BigInt64Array, [ArrFrom(env, [Bi(env, "10"), Bi(env, "-5"), Bi(env, "10")][..])][..])
-    ck.That(CallTa(env, "includes", bia, [Bi(env, "-5")][..]) == word.True)
-    ck.That(CallTa(env, "lastIndexOf", bia, [Bi(env, "10")][..]) == word.BoxInt32(2))
+    fa := NewTa(env, realm.IntrinsicId.Float64Array, &[ArrFrom(env, &[word.Box(-0.0), word.CanonicalNaN, word.Box(3.5)])])
+    ck.That(CallTa(env, "includes", fa, &[word.CanonicalNaN]) == word.True)
+    ck.That(CallTa(env, "indexOf", fa, &[word.CanonicalNaN]) == word.BoxInt32(-1))
+    ck.That(CallTa(env, "indexOf", fa, &[word.Box(0.0)]) == word.BoxInt32(0))
+    bia := NewTa(env, realm.IntrinsicId.BigInt64Array, &[ArrFrom(env, &[Bi(env, "10"), Bi(env, "-5"), Bi(env, "10")])])
+    ck.That(CallTa(env, "includes", bia, &[Bi(env, "-5")]) == word.True)
+    ck.That(CallTa(env, "lastIndexOf", bia, &[Bi(env, "10")]) == word.BoxInt32(2))
 
     // sort default: -0 < +0 < NaN on Float64Array, signed vs unsigned on BigInt64/BigUint64.
-    f_sort := NewTa(env, realm.IntrinsicId.Float64Array, [ArrFrom(env, [word.CanonicalNaN, word.Box(0.0), word.Box(-0.0), word.Box(-1.0)][..])][..])
-    _ = CallTa(env, "sort", f_sort, NoArgs[..])
+    f_sort := NewTa(env, realm.IntrinsicId.Float64Array, &[ArrFrom(env, &[word.CanonicalNaN, word.Box(0.0), word.Box(-0.0), word.Box(-1.0)])])
+    _ = CallTa(env, "sort", f_sort, &NoArgs)
     ck.That(GetAt(env, f_sort, 0) == word.Box(-1.0))
     ck.That(word.UnboxDouble(GetAt(env, f_sort, 1)).Bits() == 0x8000_0000_0000_0000)
     ck.That(word.UnboxDouble(GetAt(env, f_sort, 2)).Bits() == 0)
     ck.That(GetAt(env, f_sort, 3) == word.CanonicalNaN)
 
     // Stability of custom sort & toSorted.
-    st := NewTa(env, realm.IntrinsicId.Int32Array, [ArrFrom(env, [word.BoxInt32(25), word.BoxInt32(12), word.BoxInt32(21), word.BoxInt32(19)][..])][..])
+    st := NewTa(env, realm.IntrinsicId.Int32Array, &[ArrFrom(env, &[word.BoxInt32(25), word.BoxInt32(12), word.BoxInt32(21), word.BoxInt32(19)])])
     cb_tens := Callback(env, 4)
     _ = SetProp(env, cb_tens, "tens", word.True)
-    ts := CallTa(env, "toSorted", st, [cb_tens][..])
+    ts := CallTa(env, "toSorted", st, &[cb_tens])
     ck.That(GetAt(env, ts, 0) == word.BoxInt32(12) && GetAt(env, ts, 1) == word.BoxInt32(19) && GetAt(env, ts, 2) == word.BoxInt32(25) && GetAt(env, ts, 3) == word.BoxInt32(21))
     ck.That(GetAt(env, st, 0) == word.BoxInt32(25))
 
@@ -852,42 +852,42 @@ BodyProtoMethodsAndIterators(env: mut runtime.Env, a: &Arena, sys: &System, ck: 
     _ = SetProp(env, cb_even, "even", word.True)
     cb_gt10 := Callback(env, 2)
     _ = SetProp(env, cb_gt10, "gt10", word.True)
-    ck.That(CallTa(env, "every", ta, [cb_gt10][..]) == word.False)
-    ck.That(CallTa(env, "some", ta, [cb_gt10][..]) == word.True)
-    ck.That(CallTa(env, "find", ta, [cb_gt10][..]) == word.BoxInt32(30))
-    ck.That(CallTa(env, "findIndex", ta, [cb_gt10][..]) == word.BoxInt32(0))
-    ck.That(CallTa(env, "findLast", ta, [cb_gt10][..]) == word.BoxInt32(20))
-    ck.That(CallTa(env, "findLastIndex", ta, [cb_gt10][..]) == word.BoxInt32(2))
-    ck.That(CallTa(env, "reduce", ta, [Callback(env, 3)][..]) == word.BoxInt32(75))
-    ck.That(CallTa(env, "reduceRight", ta, [Callback(env, 3), word.BoxInt32(5)][..]) == word.BoxInt32(80))
-    ck.That(ThrewType(env, CallTa(env, "reduce", NewTa(env, realm.IntrinsicId.Int32Array, [word.BoxInt32(0)][..]), [Callback(env, 3)][..])))
+    ck.That(CallTa(env, "every", ta, &[cb_gt10]) == word.False)
+    ck.That(CallTa(env, "some", ta, &[cb_gt10]) == word.True)
+    ck.That(CallTa(env, "find", ta, &[cb_gt10]) == word.BoxInt32(30))
+    ck.That(CallTa(env, "findIndex", ta, &[cb_gt10]) == word.BoxInt32(0))
+    ck.That(CallTa(env, "findLast", ta, &[cb_gt10]) == word.BoxInt32(20))
+    ck.That(CallTa(env, "findLastIndex", ta, &[cb_gt10]) == word.BoxInt32(2))
+    ck.That(CallTa(env, "reduce", ta, &[Callback(env, 3)]) == word.BoxInt32(75))
+    ck.That(CallTa(env, "reduceRight", ta, &[Callback(env, 3), word.BoxInt32(5)]) == word.BoxInt32(80))
+    ck.That(ThrewType(env, CallTa(env, "reduce", NewTa(env, realm.IntrinsicId.Int32Array, &[word.BoxInt32(0)]), &[Callback(env, 3)])))
 
     cb_mul2 := Callback(env, 2)
     _ = SetProp(env, cb_mul2, "mul2", word.True)
-    mapped := CallTa(env, "map", ta, [cb_mul2][..])
+    mapped := CallTa(env, "map", ta, &[cb_mul2])
     ck.That(GetAt(env, mapped, 0) == word.BoxInt32(60) && GetAt(env, mapped, 4) == word.BoxInt32(10))
-    filtered := CallTa(env, "filter", ta, [cb_gt10][..])
-    ck.That(CallTa(env, "get length", filtered, NoArgs[..]) == word.BoxInt32(2) && GetAt(env, filtered, 1) == word.BoxInt32(20))
+    filtered := CallTa(env, "filter", ta, &[cb_gt10])
+    ck.That(CallTa(env, "get length", filtered, &NoArgs) == word.BoxInt32(2) && GetAt(env, filtered, 1) == word.BoxInt32(20))
 
     // join, toString, toLocaleString (both Number and BigInt).
-    ck.That(object.IsStr(env, CallTa(env, "join", ta, [object.AtomString(env, "-")][..]), "30-10-20-10-5"))
-    ck.That(object.IsStr(env, CallTa(env, "toString", ta, NoArgs[..]), "30,10,20,10,5"))
-    ck.That(object.IsStr(env, CallTa(env, "toLocaleString", bia, NoArgs[..]), "10,-5,10"))
+    ck.That(object.IsStr(env, CallTa(env, "join", ta, &[object.AtomString(env, "-")]), "30-10-20-10-5"))
+    ck.That(object.IsStr(env, CallTa(env, "toString", ta, &NoArgs), "30,10,20,10,5"))
+    ck.That(object.IsStr(env, CallTa(env, "toLocaleString", bia, &NoArgs), "10,-5,10"))
 
     // reverse, toReversed, with, copyWithin, set (same-buffer overlap & cross-type same-buffer overlap).
-    w_ta := CallTa(env, "with", ta, [word.BoxInt32(-1), word.BoxInt32(99)][..])
+    w_ta := CallTa(env, "with", ta, &[word.BoxInt32(-1), word.BoxInt32(99)])
     ck.That(GetAt(env, w_ta, 4) == word.BoxInt32(99) && GetAt(env, ta, 4) == word.BoxInt32(5))
-    tr := CallTa(env, "toReversed", ta, NoArgs[..])
+    tr := CallTa(env, "toReversed", ta, &NoArgs)
     ck.That(GetAt(env, tr, 0) == word.BoxInt32(5) && GetAt(env, tr, 4) == word.BoxInt32(30))
-    _ = CallTa(env, "copyWithin", tr, [word.BoxInt32(1), word.BoxInt32(0), word.BoxInt32(3)][..])
+    _ = CallTa(env, "copyWithin", tr, &[word.BoxInt32(1), word.BoxInt32(0), word.BoxInt32(3)])
     ck.That(GetAt(env, tr, 1) == word.BoxInt32(5) && GetAt(env, tr, 2) == word.BoxInt32(10) && GetAt(env, tr, 3) == word.BoxInt32(20))
 
     // Overlapping set on shared buffer across two different TypedArray types.
-    sh_ab := NewAb(env, [word.BoxInt32(16)][..])
-    sh_u8 := NewTa(env, realm.IntrinsicId.Uint8Array, [sh_ab, word.BoxInt32(0), word.BoxInt32(4)][..])
-    sh_u16 := NewTa(env, realm.IntrinsicId.Uint16Array, [sh_ab, word.BoxInt32(0), word.BoxInt32(4)][..])
-    _ = CallTa(env, "set", sh_u8, [ArrFrom(env, [word.BoxInt32(1), word.BoxInt32(2), word.BoxInt32(3), word.BoxInt32(4)][..])][..])
-    _ = CallTa(env, "set", sh_u16, [sh_u8, word.BoxInt32(0)][..])
+    sh_ab := NewAb(env, &[word.BoxInt32(16)])
+    sh_u8 := NewTa(env, realm.IntrinsicId.Uint8Array, &[sh_ab, word.BoxInt32(0), word.BoxInt32(4)])
+    sh_u16 := NewTa(env, realm.IntrinsicId.Uint16Array, &[sh_ab, word.BoxInt32(0), word.BoxInt32(4)])
+    _ = CallTa(env, "set", sh_u8, &[ArrFrom(env, &[word.BoxInt32(1), word.BoxInt32(2), word.BoxInt32(3), word.BoxInt32(4)])])
+    _ = CallTa(env, "set", sh_u16, &[sh_u8, word.BoxInt32(0)])
     ck.That(GetAt(env, sh_u16, 0) == word.BoxInt32(1) && GetAt(env, sh_u16, 3) == word.BoxInt32(4))
 
     // Custom @@species in slice & ContentType mismatch TypeError.
@@ -896,29 +896,29 @@ BodyProtoMethodsAndIterators(env: mut runtime.Env, a: &Arena, sys: &System, ck: 
     sym_sp := env.realm.GetGlobalBinding(atom_sp).val
     sp_key := prop.PropertyKey.Named(k: prop.SymbolPropertyKey(env.s.Cells(), word.RefIndex(sym_sp)))
     _ = runtime.DefineOwnProperty(env, word.RefIndex(sub_ctor), sp_key, &runtime.DataDescriptor(sub_ctor, shape.AttrConfigurable))
-    spec_ta := NewTa(env, realm.IntrinsicId.Int32Array, [word.BoxInt32(3)][..])
-    _ = CallTa(env, "fill", spec_ta, [word.BoxInt32(42)][..])
+    spec_ta := NewTa(env, realm.IntrinsicId.Int32Array, &[word.BoxInt32(3)])
+    _ = CallTa(env, "fill", spec_ta, &[word.BoxInt32(42)])
     _ = SetProp(env, spec_ta, "constructor", sub_ctor)
-    sl_res := CallTa(env, "slice", spec_ta, NoArgs[..])
+    sl_res := CallTa(env, "slice", spec_ta, &NoArgs)
     ck.That(TypedArrayKindOf(&*env, sl_res).IsSome())
-    ck.That(object.IsStr(env, CallTa(env, "get [Symbol.toStringTag]", sl_res, NoArgs[..]), "Int16Array"))
+    ck.That(object.IsStr(env, CallTa(env, "get [Symbol.toStringTag]", sl_res, &NoArgs), "Int16Array"))
     _ = SetProp(env, sub_ctor, "bigint", word.True)
-    ck.That(ThrewType(env, CallTa(env, "slice", spec_ta, NoArgs[..])))
+    ck.That(ThrewType(env, CallTa(env, "slice", spec_ta, &NoArgs)))
 
     // Iterators: keys(), values(), entries(), exhaustion stickiness, and detached mid-iteration TypeError.
-    it_v := CallTa(env, "values", bia, NoArgs[..])
+    it_v := CallTa(env, "values", bia, &NoArgs)
     n0 := CallMethodNext(env, it_v)
     ck.That(BiEq(env, Prop(env, n0, "value"), "10") && Prop(env, n0, "done") == word.False)
-    it_e := CallTa(env, "entries", bia, NoArgs[..])
+    it_e := CallTa(env, "entries", bia, &NoArgs)
     e0 := CallMethodNext(env, it_e)
     pair0 := Prop(env, e0, "value")
     ck.That(runtime.GenericGetKeyed(env, pair0, word.BoxInt32(0)) == word.BoxInt32(0) && BiEq(env, runtime.GenericGetKeyed(env, pair0, word.BoxInt32(1)), "10"))
-    it_k := CallTa(env, "keys", NewTa(env, realm.IntrinsicId.Uint8Array, [word.BoxInt32(1)][..]), NoArgs[..])
+    it_k := CallTa(env, "keys", NewTa(env, realm.IntrinsicId.Uint8Array, &[word.BoxInt32(1)]), &NoArgs)
     ck.That(Prop(env, CallMethodNext(env, it_k), "value") == word.BoxInt32(0))
     ck.That(Prop(env, CallMethodNext(env, it_k), "done") == word.True)
     ck.That(Prop(env, CallMethodNext(env, it_k), "done") == word.True)
     // Detach mid-iteration throws TypeError on next().
-    _ = buffer.DetachArrayBuffer(env, word.RefIndex(CallTa(env, "get buffer", bia, NoArgs[..])))
+    _ = buffer.DetachArrayBuffer(env, word.RefIndex(CallTa(env, "get buffer", bia, &NoArgs)))
     ck.That(ThrewType(env, CallMethodNext(env, it_v)))
 }
 
@@ -936,19 +936,19 @@ BodyMidOpDetachment(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut strin
     _ = a
     _ = sys
     // 1. sort comparator detaches buffer -> completes without crash and buffer becomes detached.
-    ab_s := NewAb(env, [word.BoxInt32(12)][..])
-    ta_s := NewTa(env, realm.IntrinsicId.Int32Array, [ab_s][..])
-    _ = CallTa(env, "set", ta_s, [ArrFrom(env, [word.BoxInt32(3), word.BoxInt32(1), word.BoxInt32(2)][..])][..])
+    ab_s := NewAb(env, &[word.BoxInt32(12)])
+    ta_s := NewTa(env, realm.IntrinsicId.Int32Array, &[ab_s])
+    _ = CallTa(env, "set", ta_s, &[ArrFrom(env, &[word.BoxInt32(3), word.BoxInt32(1), word.BoxInt32(2)])])
     cb_det_s := Callback(env, 5)
     _ = SetProp(env, cb_det_s, "buf", ab_s)
     _ = SetProp(env, cb_det_s, "at", word.BoxInt32(0))
     _ = SetProp(env, cb_det_s, "ret", word.BoxInt32(-1))
-    res_s := CallTa(env, "sort", ta_s, [cb_det_s][..])
-    ck.That(res_s == ta_s && CallTa(env, "get length", ta_s, NoArgs[..]) == word.BoxInt32(0))
+    res_s := CallTa(env, "sort", ta_s, &[cb_det_s])
+    ck.That(res_s == ta_s && CallTa(env, "get length", ta_s, &NoArgs) == word.BoxInt32(0))
 
     // 2. set(arrayLike) where getter detaches target -> throws TypeError!
-    ab_set := NewAb(env, [word.BoxInt32(8)][..])
-    ta_set := NewTa(env, realm.IntrinsicId.Int32Array, [ab_set][..])
+    ab_set := NewAb(env, &[word.BoxInt32(8)])
+    ta_set := NewTa(env, realm.IntrinsicId.Int32Array, &[ab_set])
     src_obj := Obj(env)
     _ = SetProp(env, src_obj, "length", word.BoxInt32(2))
     _ = SetProp(env, src_obj, "0", word.BoxInt32(7))
@@ -956,62 +956,62 @@ BodyMidOpDetachment(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut strin
     _ = SetProp(env, cb_det_set, "buf", ab_set)
     _ = SetProp(env, cb_det_set, "ret", word.BoxInt32(9))
     _ = SetAccessor(env, src_obj, "1", cb_det_set)
-    ck.That(ThrewType(env, CallTa(env, "set", ta_set, [src_obj][..])))
+    ck.That(ThrewType(env, CallTa(env, "set", ta_set, &[src_obj])))
 
     // 3. map callback detaches source -> remaining elements read as undefined (passed to mapper, written as 0 when mapper returns arg0).
-    ab_m := NewAb(env, [word.BoxInt32(12)][..])
-    ta_m := NewTa(env, realm.IntrinsicId.Int32Array, [ab_m][..])
-    _ = CallTa(env, "set", ta_m, [ArrFrom(env, [word.BoxInt32(5), word.BoxInt32(6), word.BoxInt32(7)][..])][..])
+    ab_m := NewAb(env, &[word.BoxInt32(12)])
+    ta_m := NewTa(env, realm.IntrinsicId.Int32Array, &[ab_m])
+    _ = CallTa(env, "set", ta_m, &[ArrFrom(env, &[word.BoxInt32(5), word.BoxInt32(6), word.BoxInt32(7)])])
     log_m := Arr(env)
     cb_det_m := Callback(env, 5)
     _ = SetProp(env, cb_det_m, "buf", ab_m)
     _ = SetProp(env, cb_det_m, "at", word.BoxInt32(0))
     _ = SetProp(env, cb_det_m, "ret", word.BoxInt32(99))
     _ = SetProp(env, cb_det_m, "log", log_m)
-    m_res := CallTa(env, "map", ta_m, [cb_det_m][..])
+    m_res := CallTa(env, "map", ta_m, &[cb_det_m])
     ck.That(GetAt(env, m_res, 0) == word.BoxInt32(99) && GetAt(env, m_res, 1) == word.BoxInt32(99))
-    ck.That(CallTa(env, "get length", ta_m, NoArgs[..]) == word.BoxInt32(0))
+    ck.That(CallTa(env, "get length", ta_m, &NoArgs) == word.BoxInt32(0))
 
     // 4. TypedArray.from where mapper detaches target -> completes safely.
-    ab_f := NewAb(env, [word.BoxInt32(8)][..])
-    ta_f := NewTa(env, realm.IntrinsicId.Int32Array, [ab_f][..])
+    ab_f := NewAb(env, &[word.BoxInt32(8)])
+    ta_f := NewTa(env, realm.IntrinsicId.Int32Array, &[ab_f])
     sp_f := CallbackCtor(env, 7)
     _ = SetProp(env, sp_f, "ret_ta", ta_f)
     cb_det_f := Callback(env, 5)
     _ = SetProp(env, cb_det_f, "buf", ab_f)
     _ = SetProp(env, cb_det_f, "at", word.BoxInt32(0))
     _ = SetProp(env, cb_det_f, "ret", word.BoxInt32(55))
-    f_res := runtime.Call(env, TaMethod(env, realm.IntrinsicId.TypedArray, "from"), sp_f, [ArrFrom(env, [word.BoxInt32(1), word.BoxInt32(2)][..]), cb_det_f][..])
-    ck.That(f_res == ta_f && CallTa(env, "get length", f_res, NoArgs[..]) == word.BoxInt32(0))
+    f_res := runtime.Call(env, TaMethod(env, realm.IntrinsicId.TypedArray, "from"), sp_f, &[ArrFrom(env, &[word.BoxInt32(1), word.BoxInt32(2)]), cb_det_f])
+    ck.That(f_res == ta_f && CallTa(env, "get length", f_res, &NoArgs) == word.BoxInt32(0))
 
     // 5. fill valueOf detaching buffer -> throws TypeError.
-    ab_fill := NewAb(env, [word.BoxInt32(8)][..])
-    ta_fill := NewTa(env, realm.IntrinsicId.Int32Array, [ab_fill][..])
+    ab_fill := NewAb(env, &[word.BoxInt32(8)])
+    ta_fill := NewTa(env, realm.IntrinsicId.Int32Array, &[ab_fill])
     vo_det := Obj(env)
     cb_det_fill := Callback(env, 5)
     _ = SetProp(env, cb_det_fill, "buf", ab_fill)
     _ = SetProp(env, cb_det_fill, "ret", word.BoxInt32(4))
     _ = SetProp(env, vo_det, "valueOf", cb_det_fill)
-    ck.That(ThrewType(env, CallTa(env, "fill", ta_fill, [vo_det][..])))
+    ck.That(ThrewType(env, CallTa(env, "fill", ta_fill, &[vo_det])))
 
     // 6. includes(undefined, fromIndex detaching) -> true, indexOf(undefined, fromIndex detaching) -> -1.
-    ab_inc := NewAb(env, [word.BoxInt32(8)][..])
-    ta_inc := NewTa(env, realm.IntrinsicId.Int32Array, [ab_inc][..])
+    ab_inc := NewAb(env, &[word.BoxInt32(8)])
+    ta_inc := NewTa(env, realm.IntrinsicId.Int32Array, &[ab_inc])
     vo_inc := Obj(env)
     cb_det_inc := Callback(env, 5)
     _ = SetProp(env, cb_det_inc, "buf", ab_inc)
     _ = SetProp(env, cb_det_inc, "ret", word.BoxInt32(0))
     _ = SetProp(env, vo_inc, "valueOf", cb_det_inc)
-    ck.That(CallTa(env, "includes", ta_inc, [word.Undefined, vo_inc][..]) == word.True)
+    ck.That(CallTa(env, "includes", ta_inc, &[word.Undefined, vo_inc]) == word.True)
 
-    ab_idx := NewAb(env, [word.BoxInt32(8)][..])
-    ta_idx := NewTa(env, realm.IntrinsicId.Int32Array, [ab_idx][..])
+    ab_idx := NewAb(env, &[word.BoxInt32(8)])
+    ta_idx := NewTa(env, realm.IntrinsicId.Int32Array, &[ab_idx])
     vo_idx := Obj(env)
     cb_det_idx := Callback(env, 5)
     _ = SetProp(env, cb_det_idx, "buf", ab_idx)
     _ = SetProp(env, cb_det_idx, "ret", word.BoxInt32(0))
     _ = SetProp(env, vo_idx, "valueOf", cb_det_idx)
-    ck.That(CallTa(env, "indexOf", ta_idx, [word.Undefined, vo_idx][..]) == word.BoxInt32(-1))
+    ck.That(CallTa(env, "indexOf", ta_idx, &[word.Undefined, vo_idx]) == word.BoxInt32(-1))
 }
 
 test "TypedArray: detachment mid-operation in sort, set, map, from, fill, includes, indexOf" (sys: &System) {
@@ -1028,12 +1028,12 @@ BodyGcAndTerm(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.Chec
         ck.That(false)
         return
     }
-    t_rw.Store(mut *env.vs, 0, NewTa(env, realm.IntrinsicId.Int32Array, [ArrFrom(env, [word.BoxInt32(1), word.BoxInt32(2), word.BoxInt32(3)][..])][..]))
-    t_rw.Store(mut *env.vs, 1, NewTa(env, realm.IntrinsicId.Int32Array, [ArrFrom(env, [word.BoxInt32(10), word.BoxInt32(20), word.BoxInt32(30)][..])][..]))
+    t_rw.Store(mut *env.vs, 0, NewTa(env, realm.IntrinsicId.Int32Array, &[ArrFrom(env, &[word.BoxInt32(1), word.BoxInt32(2), word.BoxInt32(3)])]))
+    t_rw.Store(mut *env.vs, 1, NewTa(env, realm.IntrinsicId.Int32Array, &[ArrFrom(env, &[word.BoxInt32(10), word.BoxInt32(20), word.BoxInt32(30)])]))
     cb_mv := Callback(env, 6)
     _ = SetProp(env, cb_mv, "from", t_rw.Load(&*env.vs, 0))
     _ = SetProp(env, cb_mv, "to", t_rw.Load(&*env.vs, 1))
-    map_mv := CallTa(env, "map", t_rw.Load(&*env.vs, 0), [cb_mv][..])
+    map_mv := CallTa(env, "map", t_rw.Load(&*env.vs, 0), &[cb_mv])
     ck.That(word.UnboxInt32(Prop(env, cb_mv, "moved")) > 0)
     ck.That(GetAt(env, map_mv, 0) == word.BoxInt32(1) && GetAt(env, map_mv, 1) == word.BoxInt32(20) && GetAt(env, map_mv, 2) == word.BoxInt32(30))
     runtime.Release(env, t_rw)
@@ -1045,22 +1045,22 @@ BodyGcAndTerm(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.Chec
         return
     }
     defer runtime.Release(env, t)
-    t.Store(mut *env.vs, 0, NewTa(env, realm.IntrinsicId.Float64Array, [ArrFrom(env, [word.Box(-2.5), word.Box(7.25)][..])][..]))
+    t.Store(mut *env.vs, 0, NewTa(env, realm.IntrinsicId.Float64Array, &[ArrFrom(env, &[word.Box(-2.5), word.Box(7.25)])]))
     old_ta0 := word.RefIndex(t.Load(&*env.vs, 0))
     opts := Obj(env)
     _ = SetProp(env, opts, "maxByteLength", word.BoxInt32(32))
-    rab := NewAb(env, [word.BoxInt32(8), opts][..])
+    rab := NewAb(env, &[word.BoxInt32(8), opts])
     t.Store(mut *env.vs, 1, rab)
-    t.Store(mut *env.vs, 2, NewTa(env, realm.IntrinsicId.Int32Array, [t.Load(&*env.vs, 1)][..]))
-    _ = CallTa(env, "set", t.Load(&*env.vs, 2), [ArrFrom(env, [word.BoxInt32(111), word.BoxInt32(222)][..])][..])
-    t.Store(mut *env.vs, 3, CallTa(env, "values", t.Load(&*env.vs, 2), NoArgs[..]))
+    t.Store(mut *env.vs, 2, NewTa(env, realm.IntrinsicId.Int32Array, &[t.Load(&*env.vs, 1)]))
+    _ = CallTa(env, "set", t.Load(&*env.vs, 2), &[ArrFrom(env, &[word.BoxInt32(111), word.BoxInt32(222)])])
+    t.Store(mut *env.vs, 3, CallTa(env, "values", t.Load(&*env.vs, 2), &NoArgs))
     // Advance iterator once before GC.
     ck.That(Prop(env, CallMethodNext(env, t.Load(&*env.vs, 3)), "value") == word.BoxInt32(111))
 
     // Callback-driven nursery collection mid `map` + explicit rounds with heap walk.
     cb_gc := Callback(env, 6)
     _ = SetProp(env, cb_gc, "do_gc", word.True)
-    t.Store(mut *env.vs, 4, CallTa(env, "map", t.Load(&*env.vs, 2), [cb_gc][..]))
+    t.Store(mut *env.vs, 4, CallTa(env, "map", t.Load(&*env.vs, 2), &[cb_gc]))
     ck.That(GetAt(env, t.Load(&*env.vs, 4), 1) == word.BoxInt32(222))
 
     for _ in 0..2 {
@@ -1084,9 +1084,9 @@ BodyGcAndTerm(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.Chec
     // Active ArrayIterator survived GC and yields 222 then done!
     ck.That(Prop(env, CallMethodNext(env, t.Load(&*env.vs, 3)), "value") == word.BoxInt32(222))
     ck.That(Prop(env, CallMethodNext(env, t.Load(&*env.vs, 3)), "done") == word.True)
-    // Resize promoted rab and verify heap walk + CheckRemembered again.
-    _ = CallAb(env, "resize", t.Load(&*env.vs, 1), [word.BoxInt32(16)][..])
-    ck.That(CallTa(env, "get length", t.Load(&*env.vs, 2), NoArgs[..]) == word.BoxInt32(4))
+    // Resize promoted rab and verify HV1 walk + CheckRemembered again.
+    _ = CallAb(env, "resize", t.Load(&*env.vs, 1), &[word.BoxInt32(16)])
+    ck.That(CallTa(env, "get length", t.Load(&*env.vs, 2), &NoArgs) == word.BoxInt32(4))
     env.s.agent_cx.collect_due = 1
     runtime.Safepoint(env)
     v2 := walk.HeapView(c: env.s.c, bt: &*env.s.bt, shapes: env.ss.Table(), types: env.types, open_top: env.s.nursery.OpenTop(&*env.s.agent_cx), open_block: env.s.nursery.OpenBlock())
@@ -1102,27 +1102,27 @@ BodyGcAndTerm(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.Chec
     ck.That(hr2.Ok())
     ck.That(rr2.Ok())
 
-    // Part 3: TERM polling on 10,000-element TypedArray operations.
-    big := NewTa(env, realm.IntrinsicId.Int32Array, [word.BoxInt32(10000)][..])
-    big2 := NewTa(env, realm.IntrinsicId.Int32Array, [word.BoxInt32(10000)][..])
+    // Part 3: BI3 TERM polling on 10,000-element TypedArray operations.
+    big := NewTa(env, realm.IntrinsicId.Int32Array, &[word.BoxInt32(10000)])
+    big2 := NewTa(env, realm.IntrinsicId.Int32Array, &[word.BoxInt32(10000)])
     runtime.RaiseTermForTest(&*env)
-    ck.That(CallTa(env, "fill", big, [word.BoxInt32(7)][..]) == word.Term)
+    ck.That(CallTa(env, "fill", big, &[word.BoxInt32(7)]) == word.Term)
     runtime.RaiseTermForTest(&*env)
-    ck.That(CallTa(env, "reverse", big, NoArgs[..]) == word.Term)
+    ck.That(CallTa(env, "reverse", big, &NoArgs) == word.Term)
     runtime.RaiseTermForTest(&*env)
-    ck.That(CallTa(env, "copyWithin", big, [word.BoxInt32(1), word.BoxInt32(0), word.BoxInt32(9000)][..]) == word.Term)
+    ck.That(CallTa(env, "copyWithin", big, &[word.BoxInt32(1), word.BoxInt32(0), word.BoxInt32(9000)]) == word.Term)
     runtime.RaiseTermForTest(&*env)
-    ck.That(CallTa(env, "set", big2, [big][..]) == word.Term)
+    ck.That(CallTa(env, "set", big2, &[big]) == word.Term)
     runtime.RaiseTermForTest(&*env)
-    ck.That(CallTa(env, "slice", big, NoArgs[..]) == word.Term)
+    ck.That(CallTa(env, "slice", big, &NoArgs) == word.Term)
     runtime.RaiseTermForTest(&*env)
-    ck.That(CallTa(env, "indexOf", big, [word.BoxInt32(99)][..]) == word.Term)
+    ck.That(CallTa(env, "indexOf", big, &[word.BoxInt32(99)]) == word.Term)
     runtime.RaiseTermForTest(&*env)
-    ck.That(CallTa(env, "includes", big, [word.BoxInt32(99)][..]) == word.Term)
+    ck.That(CallTa(env, "includes", big, &[word.BoxInt32(99)]) == word.Term)
     runtime.RaiseTermForTest(&*env)
-    ck.That(CallTa(env, "sort", big, NoArgs[..]) == word.Term)
+    ck.That(CallTa(env, "sort", big, &NoArgs) == word.Term)
     runtime.RaiseTermForTest(&*env)
-    ck.That(CallTa(env, "join", big, NoArgs[..]) == word.Term)
+    ck.That(CallTa(env, "join", big, &NoArgs) == word.Term)
 }
 
 test "TypedArray GC & BI3: RewriteRoots, Halo nursery evacuation + HV1 walk + CheckRemembered, and TERM poll" (sys: &System) {
@@ -1148,50 +1148,50 @@ BodySharedTypedArray(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut stri
     defer runtime.Release(env, t)
 
     // 1. Construct Int32Array & Uint8Array over SharedArrayBuffer, verify shared_mem fill/copyWithin/reverse/slice/set/sort/toReversed/with.
-    sab := NewSab(env, [word.BoxInt32(32)][..])
+    sab := NewSab(env, &[word.BoxInt32(32)])
     t.Store(mut *env.vs, 0, sab)
-    ta := NewTa(env, realm.IntrinsicId.Int32Array, [t.Load(&*env.vs, 0)][..])
+    ta := NewTa(env, realm.IntrinsicId.Int32Array, &[t.Load(&*env.vs, 0)])
     t.Store(mut *env.vs, 1, ta)
-    ck.That(CallTa(env, "get buffer", t.Load(&*env.vs, 1), NoArgs[..]) == t.Load(&*env.vs, 0))
-    ck.That(CallTa(env, "get length", t.Load(&*env.vs, 1), NoArgs[..]) == word.BoxInt32(8))
+    ck.That(CallTa(env, "get buffer", t.Load(&*env.vs, 1), &NoArgs) == t.Load(&*env.vs, 0))
+    ck.That(CallTa(env, "get length", t.Load(&*env.vs, 1), &NoArgs) == word.BoxInt32(8))
 
-    _ = CallTa(env, "fill", t.Load(&*env.vs, 1), [word.BoxInt32(11), word.BoxInt32(0), word.BoxInt32(4)][..])
-    _ = CallTa(env, "fill", t.Load(&*env.vs, 1), [word.BoxInt32(22), word.BoxInt32(4), word.BoxInt32(8)][..])
+    _ = CallTa(env, "fill", t.Load(&*env.vs, 1), &[word.BoxInt32(11), word.BoxInt32(0), word.BoxInt32(4)])
+    _ = CallTa(env, "fill", t.Load(&*env.vs, 1), &[word.BoxInt32(22), word.BoxInt32(4), word.BoxInt32(8)])
     // Copy overlapping range [0..4) -> [2..6).
-    _ = CallTa(env, "copyWithin", t.Load(&*env.vs, 1), [word.BoxInt32(2), word.BoxInt32(0), word.BoxInt32(4)][..])
+    _ = CallTa(env, "copyWithin", t.Load(&*env.vs, 1), &[word.BoxInt32(2), word.BoxInt32(0), word.BoxInt32(4)])
     ck.That(GetAt(env, t.Load(&*env.vs, 1), 2) == word.BoxInt32(11) && GetAt(env, t.Load(&*env.vs, 1), 5) == word.BoxInt32(11) && GetAt(env, t.Load(&*env.vs, 1), 6) == word.BoxInt32(22))
-    _ = CallTa(env, "reverse", t.Load(&*env.vs, 1), NoArgs[..])
+    _ = CallTa(env, "reverse", t.Load(&*env.vs, 1), &NoArgs)
     ck.That(GetAt(env, t.Load(&*env.vs, 1), 0) == word.BoxInt32(22) && GetAt(env, t.Load(&*env.vs, 1), 7) == word.BoxInt32(11))
 
     // Same-type CopyTypedElements (shared -> unshared via constructor, slice, with, set) and cross-type conversion.
-    clone_ta := NewTa(env, realm.IntrinsicId.Int32Array, [t.Load(&*env.vs, 1)][..])
+    clone_ta := NewTa(env, realm.IntrinsicId.Int32Array, &[t.Load(&*env.vs, 1)])
     t.Store(mut *env.vs, 2, clone_ta)
     ck.That(GetAt(env, t.Load(&*env.vs, 2), 0) == word.BoxInt32(22) && GetAt(env, t.Load(&*env.vs, 2), 7) == word.BoxInt32(11))
-    with_ta := CallTa(env, "with", t.Load(&*env.vs, 1), [word.BoxInt32(1), word.BoxInt32(99)][..])
+    with_ta := CallTa(env, "with", t.Load(&*env.vs, 1), &[word.BoxInt32(1), word.BoxInt32(99)])
     t.Store(mut *env.vs, 2, with_ta)
     ck.That(GetAt(env, t.Load(&*env.vs, 2), 1) == word.BoxInt32(99) && GetAt(env, t.Load(&*env.vs, 2), 0) == word.BoxInt32(22))
-    f64a := NewTa(env, realm.IntrinsicId.Float64Array, [word.BoxInt32(3)][..])
+    f64a := NewTa(env, realm.IntrinsicId.Float64Array, &[word.BoxInt32(3)])
     t.Store(mut *env.vs, 2, f64a)
-    _ = CallTa(env, "set", t.Load(&*env.vs, 2), [CallTa(env, "slice", t.Load(&*env.vs, 1), [word.BoxInt32(0), word.BoxInt32(3)][..])][..])
+    _ = CallTa(env, "set", t.Load(&*env.vs, 2), &[CallTa(env, "slice", t.Load(&*env.vs, 1), &[word.BoxInt32(0), word.BoxInt32(3)])])
     ck.That(GetAt(env, t.Load(&*env.vs, 2), 0) == word.Box(22.0))
 
     // 2. Growable SharedArrayBuffer with AUTO length-tracking Int32Array view.
     opts := Obj(env)
     t.Store(mut *env.vs, 3, opts)
     _ = SetProp(env, t.Load(&*env.vs, 3), "maxByteLength", word.BoxInt32(64))
-    gsab := NewSab(env, [word.BoxInt32(8), t.Load(&*env.vs, 3)][..])
+    gsab := NewSab(env, &[word.BoxInt32(8), t.Load(&*env.vs, 3)])
     t.Store(mut *env.vs, 3, gsab)
-    gta := NewTa(env, realm.IntrinsicId.Int32Array, [t.Load(&*env.vs, 3)][..])
+    gta := NewTa(env, realm.IntrinsicId.Int32Array, &[t.Load(&*env.vs, 3)])
     t.Store(mut *env.vs, 4, gta)
-    ck.That(CallTa(env, "get length", t.Load(&*env.vs, 4), NoArgs[..]) == word.BoxInt32(2))
-    ck.That(CallSab(env, "grow", t.Load(&*env.vs, 3), [word.BoxInt32(24)][..]) == word.Undefined)
-    ck.That(CallTa(env, "get length", t.Load(&*env.vs, 4), NoArgs[..]) == word.BoxInt32(6))
-    ck.That(CallTa(env, "get byteLength", t.Load(&*env.vs, 4), NoArgs[..]) == word.BoxInt32(24))
+    ck.That(CallTa(env, "get length", t.Load(&*env.vs, 4), &NoArgs) == word.BoxInt32(2))
+    ck.That(CallSab(env, "grow", t.Load(&*env.vs, 3), &[word.BoxInt32(24)]) == word.Undefined)
+    ck.That(CallTa(env, "get length", t.Load(&*env.vs, 4), &NoArgs) == word.BoxInt32(6))
+    ck.That(CallTa(env, "get byteLength", t.Load(&*env.vs, 4), &NoArgs) == word.BoxInt32(24))
 
-    // 3. Large (> 4,096 elements) overlapping shared copyWithin + TERM polling.
-    big_sab := NewSab(env, [word.BoxInt32(40000)][..])
+    // 3. Large (> 4,096 elements) overlapping shared copyWithin + BI3 TERM polling.
+    big_sab := NewSab(env, &[word.BoxInt32(40000)])
     t.Store(mut *env.vs, 0, big_sab)
-    big_ta := NewTa(env, realm.IntrinsicId.Int32Array, [t.Load(&*env.vs, 0)][..])
+    big_ta := NewTa(env, realm.IntrinsicId.Int32Array, &[t.Load(&*env.vs, 0)])
     t.Store(mut *env.vs, 1, big_ta)
     big_w := MakeTypedArrayWithBufferWitnessRecord(&*env, word.RefIndex(t.Load(&*env.vs, 1)), TypedArrayKind.Int32)
     big_sr := OpenStoreRef(&*env, big_w.buf_idx) else {
@@ -1203,14 +1203,14 @@ BodySharedTypedArray(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut stri
         ck.That(StoreWriteU32(&*env, &big_sr, idx << 2, Trunc[u32](idx +% 100)))
         idx = idx +% 1
     }
-    ck.That(CallTa(env, "copyWithin", t.Load(&*env.vs, 1), [word.BoxInt32(2), word.BoxInt32(0), word.BoxInt32(9000)][..]) == t.Load(&*env.vs, 1))
+    ck.That(CallTa(env, "copyWithin", t.Load(&*env.vs, 1), &[word.BoxInt32(2), word.BoxInt32(0), word.BoxInt32(9000)]) == t.Load(&*env.vs, 1))
     for k in [u64(0), u64(4095), u64(4096), u64(8191), u64(8999)] {
         ck.That(GetAt(env, t.Load(&*env.vs, 1), k +% 2) == word.BoxInt32(Trunc[i32](k +% 100)))
     }
     runtime.RaiseTermForTest(&*env)
-    ck.That(CallTa(env, "fill", t.Load(&*env.vs, 1), [word.BoxInt32(7)][..]) == word.Term)
+    ck.That(CallTa(env, "fill", t.Load(&*env.vs, 1), &[word.BoxInt32(7)]) == word.Term)
     runtime.RaiseTermForTest(&*env)
-    ck.That(CallTa(env, "copyWithin", t.Load(&*env.vs, 1), [word.BoxInt32(1), word.BoxInt32(0), word.BoxInt32(9000)][..]) == word.Term)
+    ck.That(CallTa(env, "copyWithin", t.Load(&*env.vs, 1), &[word.BoxInt32(1), word.BoxInt32(0), word.BoxInt32(9000)]) == word.Term)
     ck.That(true)
 }
 

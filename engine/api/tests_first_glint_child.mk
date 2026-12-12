@@ -253,7 +253,7 @@ FirstGlintChildCheckInstalledInner(env: mut runtime.Env, input: FirstGlintChildI
     if binding.status != exotic.GlobalReadStatus.Ok || !word.IsObject(binding.val) {
         return false
     }
-    return runtime.Call(env, binding.val, word.Undefined, [word.BoxInt32(251)][..]) == word.BoxInt32(251) &&
+    return runtime.Call(env, binding.val, word.Undefined, &[word.BoxInt32(251)]) == word.BoxInt32(251) &&
         env.s.agent_cx.pending == word.Undefined && vm.CodeRegionCount() == before
 }
 
@@ -288,14 +288,14 @@ test "L-450 dedicated Windows child prepares the verified Ray identity and its o
             proc.Exit(st.status)
         }
     }
-    out := try proc.Run(sys.arena, sys.io, [sys.args[0], sys.args[1], FirstGlintChildMode][..], b"", 1 << 20)
+    out := try proc.Run(sys.arena, sys.io, &[sys.args[0], sys.args[1], FirstGlintChildMode], b"", 1 << 20)
     if out.code != 0 {
         sys.Print("first Glint child exit {code}\n", (code: out.code)) else {}
     }
     Assert(out.code == 0)
-    retained := try proc.Run(sys.arena, sys.io, [sys.args[0], sys.args[1], FirstGlintChildRetainMode][..], b"", 1 << 20)
+    retained := try proc.Run(sys.arena, sys.io, &[sys.args[0], sys.args[1], FirstGlintChildRetainMode], b"", 1 << 20)
     Assert(retained.code == FirstGlintChildRetained)
-    unrestored := try proc.Run(sys.arena, sys.io, [sys.args[0], sys.args[1], FirstGlintChildUnrestoredMode][..], b"", 1 << 20)
+    unrestored := try proc.Run(sys.arena, sys.io, &[sys.args[0], sys.args[1], FirstGlintChildUnrestoredMode], b"", 1 << 20)
     Assert(unrestored.code == FirstGlintChildRetained)
 }
 
@@ -316,7 +316,7 @@ test "L-450 installed Windows Glint identity returns through CT2.3 and proves bu
         }
     }
     for mode in [FirstGlintChildInstalledMode, FirstGlintChildSpuriousMode] {
-        out := try proc.Run(sys.arena, sys.io, [sys.args[0], sys.args[1], mode][..], b"", 1 << 20)
+        out := try proc.Run(sys.arena, sys.io, &[sys.args[0], sys.args[1], mode], b"", 1 << 20)
         if out.code != 0 {
             sys.Print("installed Glint child {mode} exit {code}\n", (mode: mode, code: out.code)) else {}
         }

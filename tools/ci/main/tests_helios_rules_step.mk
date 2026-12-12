@@ -41,7 +41,7 @@ test "T1 runner wires RunHeliosRulesCheck right after the dev build and executes
     abs_mk := fs.Absolute(sys.arena, sys.io, mk_exe).Must()
     rules_pkg := JoinPath(sys.arena, abs_root, "tools/helios_rules").Must()
     bld := [abs_mk, "build", rules_pkg]
-    Assert(RunQuietInDir(sys, dev_dir, bld[..]).Must())
+    Assert(RunQuietInDir(sys, dev_dir, &bld).Must())
     Assert(RunHeliosRulesCheck(sys, dev_dir, abs_root).Must())
 
     // 4. Drifted matcher.mk in a scratch root fails RunHeliosRulesCheck.

@@ -67,7 +67,7 @@ GlintRecordHasUnsupportedOp(rec: &lumen.CodeRecord): bool {
 }
 
 LiveTierState.TierUpAndInstallGlint(mut self, env: mut runtime.Env, fn_index: u32): layout.CompileError!u32 {
-    if Target.os != Os.Windows || Target.arch != Arch.X64 || self.closed || env.code.IsPrepared() {
+    if !IsJsJitSupported() || self.closed || env.code.IsPrepared() {
         fail helios_ir.UnsupportedError()
     }
     if self.tier_mode == TierMode.RayOnly || env.s.agent_cx.tier_budget == 0 || self.IsDebugDisabled(fn_index) {
@@ -132,7 +132,7 @@ LiveTierState.TierUpAndInstallGlint(mut self, env: mut runtime.Env, fn_index: u3
         features: self.cfg.features,
         scratch_slots: 2,
     )
-    opts := glint.GlintCompileOptions(spectre_index_mask: self.cfg.spectre_index_mask)
+    opts := glint.GlintCompileOptions(spectre_index_mask: self.cfg.spectre_index_mask, abi: HostJsAbi())
     compiled := try glint.CompileGlintFull(&sc, &rec, &input, opts)
     cold := compiled.win64_cold else {
         fail layout.CompileError.Verify()
@@ -211,47 +211,67 @@ LiveTierState.TierUpAndInstallGlint(mut self, env: mut runtime.Env, fn_index: u3
     rows_at := win_len - rows_bytes
     start_rva := Trunc[u32](glint_start -% region)
     var osr_entry_addr: u64 = 0
+    var unwind_at := rows_at
+    var unwind_len := rows_bytes
     if has_osr {
         osr_off := compiled.osr_entry_offset else { fail layout.CompileError.Verify() }
         osr_uw := compiled.osr_unwind else { fail layout.CompileError.Verify() }
         if osr_off <= cold.limit_start || osr_off >= compiled.native_end {
             fail layout.CompileError.Verify()
         }
-        (frame: uw_frame, row: uw_cold) := FirstUnwindChainedFrame(region_len, start_rva,
-            osr_off, compiled.win64_prologue, cold) else {
-            fail layout.CompileError.Verify()
+        if Target.os == Os.Windows {
+            (frame: uw_frame, row: uw_cold) := FirstUnwindChainedFrame(region_len, start_rva,
+                osr_off, compiled.win64_prologue, cold) else {
+                fail layout.CompileError.Verify()
+            }
+            osr_info := BuildFrameUnwind(osr_uw) else {
+                fail layout.CompileError.Verify()
+            }
+            osr_prefix := FirstUnwindRecord(
+                region_len,
+                start_rva - Trunc[u32](2 * FirstUnwindPrefixBytes),
+                start_rva + Trunc[u32](osr_off),
+                start_rva + Trunc[u32](compiled.native_end),
+                &osr_info,
+            ) else {
+                fail layout.CompileError.Verify()
+            }
+            // Prefix layout: [0..96) = OSR unwind template, [96..192) = primary + chained cold template.
+            (mut staging[..FirstUnwindPrefixBytes]).CopyFrom(&osr_prefix)
+            (mut staging[FirstUnwindPrefixBytes..2 * FirstUnwindPrefixBytes]).CopyFrom(&uw_frame.prefix)
+            // Strictly ascending Win64 RUNTIME_FUNCTION rows: [start, cold), [cold, osr), [osr, native_end).
+            (mut staging[rows_at..rows_at + n]).CopyFrom(uw_frame.prefix[..n])
+            (mut staging[rows_at + n..rows_at + 2 * n]).CopyFrom(&uw_cold)
+            (mut staging[rows_at + 2 * n..win_len]).CopyFrom(osr_prefix[..n])
+        } else {
+            // Linux `.eh_frame`: one FDE for [start, osr) including the cold tail, one for the OSR entry.
+            var eh := EhFrameTable.New()
+            eh.Frame(glint_start, osr_off, compiled.win64_prologue)
+            eh.Frame(glint_start +% Trunc[u64](osr_off), compiled.native_end - osr_off, osr_uw)
+            unwind_len = EhWrite(mut staging[..prefix], mut eh) else { fail layout.CompileError.Verify() }
+            unwind_at = 0
         }
-        osr_info := BuildFrameUnwind(osr_uw) else {
-            fail layout.CompileError.Verify()
-        }
-        osr_prefix := FirstUnwindRecord(
-            region_len,
-            start_rva - Trunc[u32](2 * FirstUnwindPrefixBytes),
-            start_rva + Trunc[u32](osr_off),
-            start_rva + Trunc[u32](compiled.native_end),
-            &osr_info,
-        ) else {
-            fail layout.CompileError.Verify()
-        }
-        // Prefix layout: [0..96) = OSR unwind template, [96..192) = primary + chained cold template.
-        (mut staging[..FirstUnwindPrefixBytes]).CopyFrom(osr_prefix[..])
-        (mut staging[FirstUnwindPrefixBytes..2 * FirstUnwindPrefixBytes]).CopyFrom(uw_frame.prefix[..])
-        // Strictly ascending Win64 RUNTIME_FUNCTION rows: [start, cold), [cold, osr), [osr, native_end).
-        (mut staging[rows_at..rows_at + n]).CopyFrom(uw_frame.prefix[..n])
-        (mut staging[rows_at + n..rows_at + 2 * n]).CopyFrom(uw_cold[..])
-        (mut staging[rows_at + 2 * n..win_len]).CopyFrom(osr_prefix[..n])
         osr_entry_addr = glint_start +% Trunc[u64](osr_off)
-    } else {
+    } else if Target.os == Os.Windows {
         (frame: uw_frame, row: uw_cold) := FirstUnwindChainedFrame(region_len, start_rva,
             compiled.native_end, compiled.win64_prologue, cold) else {
             fail layout.CompileError.Verify()
         }
-        (mut staging[..FirstUnwindPrefixBytes]).CopyFrom(uw_frame.prefix[..])
+        (mut staging[..FirstUnwindPrefixBytes]).CopyFrom(&uw_frame.prefix)
         (mut staging[rows_at..rows_at + n]).CopyFrom(uw_frame.prefix[..n])
-        (mut staging[rows_at + n..win_len]).CopyFrom(uw_cold[..])
+        (mut staging[rows_at + n..win_len]).CopyFrom(&uw_cold)
+    } else {
+        if compiled.native_end <= cold.limit_start {
+            fail layout.CompileError.Verify()
+        }
+        unwind_len = EhWriteFrameTable(mut staging[..prefix], glint_start, compiled.native_end,
+            compiled.win64_prologue) else {
+            fail layout.CompileError.Verify()
+        }
+        unwind_at = 0
     }
 
-    try self.WriteChunkLockFree(chunk, page_off, staging[..], prefix, compiled.bytes.Len(), rows_at, rows_bytes)
+    try self.WriteChunkLockFree(chunk, page_off, staging[..], prefix, compiled.bytes.Len(), unwind_at, unwind_len)
 
     range := vm.CodeRange(
         start: glint_start,
@@ -267,7 +287,7 @@ LiveTierState.TierUpAndInstallGlint(mut self, env: mut runtime.Env, fn_index: u3
         _ = env.code.FreeEntry(code_index)
         fail layout.CompileError.Internal()
     }
-    sp_p.inst.PublishRanges(ranges[..]) else err {
+    sp_p.Inst().PublishRanges(&ranges) else err {
         _ = env.code.FreeEntry(code_index)
         fail err
     }
@@ -347,17 +367,17 @@ CompileCoreStubRecord(
 }
 
 AppendBrandSlotGet(sc: &Arena, tmpls: mut List[icc.CompiledTemplate], targets: &icc.IcTargets) {
-    t := icc.CompileBrandSlotInlineGet(sc, icc.IcAbi.Win64, targets, LiveBrandMemberOffset) else { return }
+    t := icc.CompileBrandSlotInlineGet(sc, DefaultIcAbi(), targets, LiveBrandMemberOffset) else { return }
     _ = tmpls.Push(t) else {}
 }
 
 AppendBrandSlotSet(sc: &Arena, tmpls: mut List[icc.CompiledTemplate], targets: &icc.IcTargets) {
-    t := icc.CompileBrandSlotInlineSet(sc, icc.IcAbi.Win64, targets, LiveBrandMemberOffset) else { return }
+    t := icc.CompileBrandSlotInlineSet(sc, DefaultIcAbi(), targets, LiveBrandMemberOffset) else { return }
     _ = tmpls.Push(t) else {}
 }
 
 AppendGlobalProbe(sc: &Arena, tmpls: mut List[icc.CompiledTemplate], targets: &icc.IcTargets) {
-    t := icc.CompileMegamorphicProbe(sc, ic.StubKindGlobal, icc.IcAbi.Win64, targets) else { return }
+    t := icc.CompileMegamorphicProbe(sc, ic.StubKindGlobal, DefaultIcAbi(), targets) else { return }
     _ = tmpls.Push(t) else {}
 }
 
@@ -365,7 +385,7 @@ AppendGlobalProbe(sc: &Arena, tmpls: mut List[icc.CompiledTemplate], targets: &i
 /// 3-instruction inline `BrandSlot` native-class Get/Set, polymorphic `GuardBrandRange` Get, monomorphic property
 /// Get/Set, dense array element Get/Set, and GlobalCell IC â€” all sealed through `WriteChunkLockFree`.
 LiveTierState.InstallCoreIcStubs(mut self, table: mut trusted.CodeTable) {
-    if self.ic_stubs_installed || self.closed || Target.os != Os.Windows || Target.arch != Arch.X64 {
+    if self.ic_stubs_installed || self.closed || !IsJsJitSupported() {
         return
     }
     self.ic_stubs_installed = true
@@ -373,7 +393,7 @@ LiveTierState.InstallCoreIcStubs(mut self, table: mut trusted.CodeTable) {
     defer sc.Free()
 
     targets := icc.DefaultIcTargets()
-    var cache := TierIcCache.NewWithOptions(&sc, icc.IcAbi.Win64, targets, self.cfg.spectre_index_mask)
+    var cache := TierIcCache.NewWithOptions(&sc, DefaultIcAbi(), targets, self.cfg.spectre_index_mask)
 
     var tmpls := List[icc.CompiledTemplate].New(&sc)
     // 0. BrandSlot 3-instruction inline native-class Get
@@ -388,7 +408,7 @@ LiveTierState.InstallCoreIcStubs(mut self, table: mut trusted.CodeTable) {
         IcOp2(sem.StepOp.LoadMember, 2, icc.RegArg(0), icc.ParamArg(2)),
         IcOp1(sem.StepOp.ReturnVal, icc.NoStubReg, icc.RegArg(2)),
     ]
-    if t := CompileCoreStubRecord(&sc, mut cache, ic.StubKindGet, 3, brand_ops[..]) {
+    if t := CompileCoreStubRecord(&sc, mut cache, ic.StubKindGet, 3, &brand_ops) {
         _ = tmpls.Push(t) else {}
     }
     // 3. Monomorphic property Get (GuardObject + GuardShape + LoadSlot)
@@ -398,7 +418,7 @@ LiveTierState.InstallCoreIcStubs(mut self, table: mut trusted.CodeTable) {
         IcOp2(sem.StepOp.LoadSlot, 1, icc.RegArg(0), icc.ParamArg(1)),
         IcOp1(sem.StepOp.ReturnVal, icc.NoStubReg, icc.RegArg(1)),
     ]
-    if t := CompileCoreStubRecord(&sc, mut cache, ic.StubKindGet, 2, mono_get_ops[..]) {
+    if t := CompileCoreStubRecord(&sc, mut cache, ic.StubKindGet, 2, &mono_get_ops) {
         _ = tmpls.Push(t) else {}
     }
     // 4. Monomorphic property Set (GuardObject + GuardShape + StoreSlot)
@@ -408,7 +428,7 @@ LiveTierState.InstallCoreIcStubs(mut self, table: mut trusted.CodeTable) {
         IcOp3(sem.StepOp.StoreSlot, icc.NoStubReg, icc.RegArg(0), icc.ParamArg(1), icc.OperandArg(1)),
         IcOp1(sem.StepOp.ReturnVal, icc.NoStubReg, icc.OperandArg(1)),
     ]
-    if t := CompileCoreStubRecord(&sc, mut cache, ic.StubKindSet, 2, mono_set_ops[..]) {
+    if t := CompileCoreStubRecord(&sc, mut cache, ic.StubKindSet, 2, &mono_set_ops) {
         _ = tmpls.Push(t) else {}
     }
     // 5. Dense array element Get (GuardObject + GuardInt32 + LoadElems + LoadElem)
@@ -419,7 +439,7 @@ LiveTierState.InstallCoreIcStubs(mut self, table: mut trusted.CodeTable) {
         IcOp2(sem.StepOp.LoadElem, 3, icc.RegArg(2), icc.RegArg(1)),
         IcOp1(sem.StepOp.ReturnVal, icc.NoStubReg, icc.RegArg(3)),
     ]
-    if t := CompileCoreStubRecord(&sc, mut cache, ic.StubKindGet, 0, arr_get_ops[..]) {
+    if t := CompileCoreStubRecord(&sc, mut cache, ic.StubKindGet, 0, &arr_get_ops) {
         _ = tmpls.Push(t) else {}
     }
     // 6. Dense array element Set (GuardObject + GuardInt32 + LoadElems + StoreElem)
@@ -430,7 +450,7 @@ LiveTierState.InstallCoreIcStubs(mut self, table: mut trusted.CodeTable) {
         IcOp3(sem.StepOp.StoreElem, icc.NoStubReg, icc.RegArg(2), icc.RegArg(1), icc.OperandArg(2)),
         IcOp1(sem.StepOp.ReturnVal, icc.NoStubReg, icc.OperandArg(2)),
     ]
-    if t := CompileCoreStubRecord(&sc, mut cache, ic.StubKindSet, 0, arr_set_ops[..]) {
+    if t := CompileCoreStubRecord(&sc, mut cache, ic.StubKindSet, 0, &arr_set_ops) {
         _ = tmpls.Push(t) else {}
     }
     // 7. GlobalCell IC megamorphic probe stub
@@ -505,7 +525,7 @@ LiveTierState.InstallCoreIcStubs(mut self, table: mut trusted.CodeTable) {
     }
     if ranges.Len() > 0 {
         if sp := self.Space() {
-            _ = sp.inst.PublishRanges(ranges.Items()) else {}
+            _ = sp.Inst().PublishRanges(ranges.Items()) else {}
         }
     }
     if count > 0 {
@@ -582,7 +602,7 @@ LiveTierState.FindOrAddHot(mut self, fn_idx: u32): ?int {
             return some(i)
         }
     }
-    self.hot_fns.Push(LiveHotEntry(calls: List[LiveCallSite].New(self.a), fn_index: fn_idx, ticks: 0, glint_refills: 0, failures: 0, helios_failures: 0, helios_tier: 0, compiled: false, helios_entry_failed: false)) else {
+    self.hot_fns.Push(LiveHotEntry(calls: List[LiveCallSite].New(self.a), fn_index: fn_idx, ticks: 0, glint_refills: 0, failures: 0, helios_failures: 0, slack_retires: 0, helios_tier: 0, compiled: false, helios_entry_failed: false)) else {
         return none
     }
     return some(self.hot_fns.Len() - 1)
@@ -624,7 +644,7 @@ LiveGlintOsrFallbackAddr(st: mut LiveTierState, code: &trusted.CodeTable, fn_idx
 /// compiles hot functions automatically to Tier 1 Glint (+ OSR) or Tier 2 Helios O1/O2 (+ Helios OSR), drains
 /// background compile queue requests, and returns the OSR entry address when `loop_pc != LiveNoLoopPc`.
 LiveTierOnHot(ctx: uint, env: mut runtime.Env, fn_idx: u32, ticks: u32, loop_pc: u32): uint {
-    if Target.os != Os.Windows || Target.arch != Arch.X64 || env.code.IsPrepared() || ctx == 0 || (ctx & 7) != 0 {
+    if !IsJsJitSupported() || env.code.IsPrepared() || ctx == 0 || (ctx & 7) != 0 {
         return 0
     }
     st_ro := RtRef[LiveTierState](ctx)
@@ -749,7 +769,7 @@ LiveTierOnHot(ctx: uint, env: mut runtime.Env, fn_idx: u32, ticks: u32, loop_pc:
                 } else {
                     empty_p: [0]helios.SiteProfile = []
                     var h_ok := true
-                    _ = st.TierUpAndInstallHelios(e, a.fn_idx, h_mode, empty_p[..], protector.InvalidCellId) else {
+                    _ = st.TierUpAndInstallHelios(e, a.fn_idx, h_mode, &empty_p, protector.InvalidCellId) else {
                         h_ok = false
                     }
                     if h_ok {

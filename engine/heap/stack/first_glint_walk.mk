@@ -21,6 +21,14 @@ export struct FirstGlintFrames {
 const FirstGlintEntrySpan: u64 = 304
 // EntryRoute puts the record 32 bytes above the call's rsp. The call and callee's push each add a word.
 const FirstGlintEntryRbpGap: u64 = 48
+// The SysV EntryRoute puts the record at the call's rsp: only the call's and the callee's words lie between.
+const SysVEntryRbpGap: u64 = 16
+
+// The least distance from a route-3 callee's rbp up to its entry record on this host. Win64 keeps the entry stub's
+// 32 bytes of shadow space below the record; SysV has none.
+NativeEntryRbpGap(): u64 {
+    return if Target.os == Os.Windows { FirstGlintEntryRbpGap } else { SysVEntryRbpGap }
+}
 
 LiveTaskStack.ReadFirstGlintEntry(&self, entry: u64): ?EntryRecord {
     if (entry & 15) != 0 || !self.Contains(entry, FirstGlintEntrySpan) {
@@ -70,7 +78,7 @@ struct NativeFrameHeader {
 }
 
 LiveTaskStack.ReadNativeFrame(&self, rbp: u64, floor: u64, stop: u64): ?NativeFrameHeader {
-    if (rbp & 15) != 0 || rbp < 8 || rbp >= stop || stop - rbp < FirstGlintEntryRbpGap {
+    if (rbp & 15) != 0 || rbp < 8 || rbp >= stop || stop - rbp < NativeEntryRbpGap() {
         return none
     }
     addr := rbp - 8
@@ -169,7 +177,7 @@ FirstGlintMap(words: &[10]u32, size: u64, pc_offset: u64): bool {
         }
         prev = at
     }
-    maps := StackMaps.Of(words[..])
+    maps := StackMaps.Of(words)
     m := maps.Lookup(Trunc[u32](pc_offset)) else { return false }
     return m.Len() == 0
 }

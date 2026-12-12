@@ -17,14 +17,14 @@ ElabTestMatch(eg: mut Egraph, n: EgraphId): layout.CompileError!void {
             x := EgTestOtherThanConst(&*eg, n, helios_ir.Op.ConstInt32, 2)
             if x != EgraphNone {
                 one := try eg.Make(helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 1, EgraphNoArgs)
-                shl := try eg.Make(helios_ir.Op.Int32Shl, helios_ir.Rep.Int32, 0, [x, one][..])
+                shl := try eg.Make(helios_ir.Op.Int32Shl, helios_ir.Rep.Int32, 0, &[x, one])
                 _ = try eg.Rewrite(n, shl)
             }
         }
         .Int32Shl {
             if EgTestIsConst(&*eg, eg.Arg(n, 1), helios_ir.Op.ConstInt32, 1) {
                 x := eg.Arg(n, 0)
-                add := try eg.Make(helios_ir.Op.Int32Add, helios_ir.Rep.Int32, 0, [x, x][..])
+                add := try eg.Make(helios_ir.Op.Int32Add, helios_ir.Rep.Int32, 0, &[x, x])
                 _ = try eg.Rewrite(n, add)
             }
         }
@@ -32,7 +32,7 @@ ElabTestMatch(eg: mut Egraph, n: EgraphId): layout.CompileError!void {
             x := EgTestOtherThanConst(&*eg, n, helios_ir.Op.ConstInt32, 0)
             if x != EgraphNone {
                 zero := try eg.Make(helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 0, EgraphNoArgs)
-                alt := try eg.Make(helios_ir.Op.Int32Or, helios_ir.Rep.Int32, 0, [x, zero][..])
+                alt := try eg.Make(helios_ir.Op.Int32Or, helios_ir.Rep.Int32, 0, &[x, zero])
                 _ = try eg.Rewrite(n, alt)
             }
         }
@@ -45,7 +45,7 @@ ElabTestEgraph(a: &Arena, g: mut helios_ir.Graph): layout.CompileError!Egraph fr
     b := try g.AddBlock()
     p := try g.AddImm(b, helios_ir.Op.Param, helios_ir.Rep.Tagged, helios_ir.ParamArg0, helios_ir.NoInputs)
     for _ in 0..63 {
-        _ = try g.AddImm(b, helios_ir.Op.LoadField, helios_ir.Rep.Int32, 8, [p][..])
+        _ = try g.AddImm(b, helios_ir.Op.LoadField, helios_ir.Rep.Int32, 8, &[p])
     }
     _ = try g.SetReturn(b, p)
     return try Egraph.New(a, &*g, ElabTestMatch)
@@ -60,13 +60,13 @@ test "L7-05 extraction: the cheaper form wins; ties go to fewer nodes, then to t
     two := try eg.Make(helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 2, EgraphNoArgs)
     zero := try eg.Make(helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 0, EgraphNoArgs)
     // x * 2 = x << 1 = x + x: the add (cost 1, one node) beats the shift (cost 1, two nodes) and the multiply (3).
-    mul := try eg.Make(helios_ir.Op.Int32Mul, helios_ir.Rep.Int32, 0, [x, two][..])
+    mul := try eg.Make(helios_ir.Op.Int32Mul, helios_ir.Rep.Int32, 0, &[x, two])
     // An Or made first, then the Xor the rule unions with it: equal cost and nodes, so the lower id, the Or.
-    or_first := try eg.Make(helios_ir.Op.Int32Or, helios_ir.Rep.Int32, 0, [x, zero][..])
-    xor := try eg.Make(helios_ir.Op.Int32Xor, helios_ir.Rep.Int32, 0, [x, zero][..])
+    or_first := try eg.Make(helios_ir.Op.Int32Or, helios_ir.Rep.Int32, 0, &[x, zero])
+    xor := try eg.Make(helios_ir.Op.Int32Xor, helios_ir.Rep.Int32, 0, &[x, zero])
     // A Xor alone in its class keeps itself.
     y := try eg.MakeLeaf(2, helios_ir.Op.LoadField, helios_ir.Rep.Int32)
-    xor_y := try eg.Make(helios_ir.Op.Int32Xor, helios_ir.Rep.Int32, 0, [y, zero][..])
+    xor_y := try eg.Make(helios_ir.Op.Int32Xor, helios_ir.Rep.Int32, 0, &[y, zero])
     var ext := try Extraction.New(&arena, eg, tuning.OpCostsX64)
     _ = try RunStepped(mut ext, mut g, 1 << 20)
     eg2 := ext.Graph()
@@ -113,7 +113,7 @@ test "L7-05 extraction: costs and node counts saturate along a chain of shared o
     var v := try eg.MakeLeaf(1, helios_ir.Op.LoadField, helios_ir.Rep.Int32)
     // v = v & v counts its operand twice, so the counted cost and node count double per level.
     for _ in 0..40 {
-        v = try eg.Make(helios_ir.Op.Int32And, helios_ir.Rep.Int32, 0, [v, v][..])
+        v = try eg.Make(helios_ir.Op.Int32And, helios_ir.Rep.Int32, 0, &[v, v])
     }
     var ext := try Extraction.New(&arena, eg, tuning.OpCostsX64)
     _ = try RunStepped(mut ext, mut g, 1 << 20)
@@ -149,7 +149,7 @@ test "L7-05 extraction: commutative constant on operand 0 still finds the cheape
     x := try eg.MakeLeaf(1, helios_ir.Op.LoadField, helios_ir.Rep.Int32)
     two := try eg.Make(helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, 2, EgraphNoArgs)
     // `2 * x` (constant on operand 0) matches through `EgTestOtherThanConst` and extracts as `x + x`.
-    mul := try eg.Make(helios_ir.Op.Int32Mul, helios_ir.Rep.Int32, 0, [two, x][..])
+    mul := try eg.Make(helios_ir.Op.Int32Mul, helios_ir.Rep.Int32, 0, &[two, x])
     var ext := try Extraction.New(&arena, eg, tuning.OpCostsX64)
     _ = try RunStepped(mut ext, mut g, 1 << 20)
     m := ext.Choice(mul)
@@ -179,7 +179,7 @@ test "L7-05 extraction: failed or unfinished e-graphs fail New cleanly and arena
         _ = try eg3.Make(helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, u64(Trunc[u32](k)), EgraphNoArgs)
     }
     var buf: [4352]u8 = [0; 4352]
-    f := mem.Fixed.New(mut buf[..])
+    f := mem.Fixed.New(mut buf)
     var tiny := try Arena.NewIn(f.Alloc())
     defer tiny.Free()
     var oom := false

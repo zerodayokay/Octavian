@@ -95,7 +95,8 @@ Lock-free structures (agent inboxes, watchdog request queues, registry CAS words
 | Rank | Lock | Where | Taken under it |
 |---|---|---|---|
 | 0 | The claim on a parked agent (`claimed`, park lock) | The agent's registry slot | A helper's scan, or the pauses of the agent's cycle, which reach the trusted allocator and the cluster's tables: locks of rank 4 or 5, and leaves |
-| 1 | A cluster's code lock | The cluster | The code-map range lock; the process code-space lock; `on_index_block`'s committer and any lock it takes |
+| 1 | A cluster's code lock | The cluster | The shared installer users lock, the code-map range lock, the process code-space lock, `on_index_block`'s committer and any lock it takes |
+| 1.25 | The shared installer users lock (`LiveSharedCode.users`), an `atomic.Spin` taken under the cluster code lock during initialisation | `oct_jit.rt` | The process code-space lock when the first runtime creates the installer or the last releases it. The code-map range lock is never taken here. |
 | 1.5 | The code-map range lock | `oct_jit.rt` (`CodeInstaller.map`) | The process code-space lock, while growing, merging, publishing or rolling back the canonical range table |
 | 2 | The process code-space lock | `oct_platform.vm` (`CodeSpace.pool`, an `atomic.Spin`) | The code-map area lock (leaf); otherwise none: chunk handout, a batch's write window and the code map's publication are OS calls and stores |
 | 3 | Any lock `on_index_block`'s committer takes | `octavian` | None |

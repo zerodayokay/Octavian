@@ -43,7 +43,7 @@ impl gens.IntrinsicHeap for InstallHeap {
         }
         var h := runtime.HeapOf(mut *self.s)
         kind := if cell.IsFunctionType(rec.instance_type) { elements.KindPackedAny } else { elements.KindPackedInt32 }
-        o := closure.NewObjectCell(mut h, shape_id, rec, kind, closure.NoSlots[..]) else {
+        o := closure.NewObjectCell(mut h, shape_id, rec, kind, &closure.NoSlots) else {
             return none
         }
         // : a value word through the initializing barrier, a raw word as it is.

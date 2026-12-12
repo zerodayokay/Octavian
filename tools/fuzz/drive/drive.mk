@@ -323,7 +323,7 @@ export FindAuditRow(audits: []StackAuditRow, target: str): ?StackAuditRow from a
 /// Validates a `mk query stack --json` output against `bound_kind` (`bounded` | `audited`) and `max_frames`.
 /// Returns the observed direct call chain depth on success.
 export VerifyStackQueryJson(a: &Arena, json_text: str, bound_kind: str, max_frames: int): FuzzError!int {
-    doc := json.Parse(a, try DupStr(a, json_text)) else { fail BadStackAudit }
+    doc := json.ParseDom(a, try DupStr(a, json_text)) else { fail BadStackAudit }
     found_val := doc.Get("found") else { fail BadStackAudit }
     found_b := match found_val {
         .Bool(b) { *b }

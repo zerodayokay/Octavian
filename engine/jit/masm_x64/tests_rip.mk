@@ -72,7 +72,7 @@ test "masm_x64 3.3: every memory form's RIP operand reaches its target from the 
     target := h.code.enc.NewLabel()
     rip := [Mem.Rip(target)]
     forms := try AllForms(a)
-    try h.RipSweep(&forms, rip[..])
+    try h.RipSweep(&forms, &rip)
     h.code.enc.Bind(target)
     h.code.enc.Ret()
     Assert(Fin(mut h.code.enc))

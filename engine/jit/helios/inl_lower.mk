@@ -149,7 +149,7 @@ InlineLowering[L, C].LowerArgs(mut self, b: mut Builder, g: mut helios_ir.Graph,
         fail BldUnsupported()
     }
     n := try g.Add(b.Block(), helios_ir.Op.AllocArguments, helios_ir.Rep.Index32, self.args.Items())
-    obj := try g.AddImm(b.Block(), helios_ir.Op.BoxIndex, helios_ir.Rep.Tagged, u64(u8(helios_ir.TagKind.Object)), [n][..])
+    obj := try g.AddImm(b.Block(), helios_ir.Op.BoxIndex, helios_ir.Rep.Tagged, u64(u8(helios_ir.TagKind.Object)), &[n])
     try b.SetReg(int(d.val), obj)
     return helios_ir.NoNode
 }
@@ -249,11 +249,11 @@ InlineLowering[L, C].LowerPolyCall[V: ValidityCells](mut self, b: mut Builder, g
     }
     // Step 1: prove `fnv` is a live closure object in this realm before loading its immutable function index.
     try InlGuard(b, g, cells, helios_ir.CheckKind.Object, helios_ir.Op.CheckTag, fnv, u64(u8(helios_ir.TagKind.Object)))
-    obj := try g.Add(b.Block(), helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, [fnv][..])
+    obj := try g.Add(b.Block(), helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, &[fnv])
     shape_extra := try g.AddExtra(shapes[0..nshapes])
     try InlGuard(b, g, cells, helios_ir.CheckKind.Shape, helios_ir.Op.CheckShape, obj, shape_extra)
     try InlGuard(b, g, cells, helios_ir.CheckKind.SameRealm, helios_ir.Op.CheckSameRealm, fnv, 0)
-    fn_idx := try g.AddImm(b.Block(), helios_ir.Op.LoadField, helios_ir.Rep.Int32, u64(layout.ClosureFunctionIndex), [obj][..])
+    fn_idx := try g.AddImm(b.Block(), helios_ir.Op.LoadField, helios_ir.Rep.Int32, u64(layout.ClosureFunctionIndex), &[obj])
     try g.SetLocs(fn_idx, helios_ir.LocSet.Empty())
 
     // Step 2: prepare shared join, handler, and eager IcMiss exit block.
@@ -278,7 +278,7 @@ InlineLowering[L, C].LowerPolyCall[V: ValidityCells](mut self, b: mut Builder, g
     }
     succs[n] = miss_blk
     sw_extra := try g.AddExtra(prof.targets[0..n])
-    sw := try g.SetTerminator(b.Block(), helios_ir.Op.Switch, [fn_idx][..], succs[0..n + 1])
+    sw := try g.SetTerminator(b.Block(), helios_ir.Op.Switch, &[fn_idx], succs[0..n + 1])
     try g.SetImm(sw, sw_extra)
 
     // Step 3: emit each arm's `CheckFunction` guard and schedule its callee build.

@@ -231,7 +231,7 @@ test "o2_w1m_extended_gpr_budget_sha256_and_leaf12_zero_spill_with_trap" (sys: &
     sha_locs.B(0x7F)
     p1: [1]u8 = [0x7F]
     r1: [1]u8 = [0x7F]
-    sha_bytes := BuildTestModule(a, p1[..], r1[..], sha_locs.out.Items(), sha.out.Items(), false)
+    sha_bytes := BuildTestModule(a, &p1, &r1, sha_locs.out.Items(), sha.out.Items(), false)
     m_sha := ValidateTestMod(alloc, sha_bytes)
     defer m_sha.Free(alloc)
 
@@ -281,7 +281,7 @@ test "o2_w1m_extended_gpr_budget_sha256_and_leaf12_zero_spill_with_trap" (sys: &
     lf_locs.U32(10)
     lf_locs.B(0x7F)
     p2: [2]u8 = [0x7F, 0x7F]
-    lf_bytes := BuildTestModule(a, p2[..], r1[..], lf_locs.out.Items(), lf.out.Items(), false)
+    lf_bytes := BuildTestModule(a, &p2, &r1, lf_locs.out.Items(), lf.out.Items(), false)
     m_lf := ValidateTestMod(alloc, lf_bytes)
     defer m_lf.Free(alloc)
 
@@ -488,7 +488,7 @@ test "o2_w1m_movmi_immediate_store_folding_all_widths_and_guarded_traps" (sys: &
     no_loc.U32(0)
     p1: [1]u8 = [0x7F]
     r0: [0]u8 = []
-    bytes := BuildTestModule(a, p1[..], r0[..], no_loc.out.Items(), code.out.Items(), true)
+    bytes := BuildTestModule(a, &p1, &r0, no_loc.out.Items(), code.out.Items(), true)
     m := ValidateTestMod(alloc, bytes)
     defer m.Free(alloc)
 
@@ -750,7 +750,7 @@ test "o2_w1m_liftoff_no_mem_preserves_rbx" (sys: &System) {
     var lopts := CompileOptions.Default(cpu.FeatureSet.V3, TargetOs.Windows)
     lopts.emit_tier_budget = true
     out_nomem := CompileLiftoff(a, &m0, 0, lopts).Must()
-    Assert(!W1mHasByteSeq(out_nomem.code[0..Cast[int](out_nomem.code_len)], mov_rbx_mem0[..]))
+    Assert(!W1mHasByteSeq(out_nomem.code[0..Cast[int](out_nomem.code_len)], &mov_rbx_mem0))
 
     // 2. Module WITH memory (`TotalMemories == 1`): Liftoff DOES reload `rbx` after call/tier-up!
     var mb1 := WBin.New(a)
@@ -767,5 +767,5 @@ test "o2_w1m_liftoff_no_mem_preserves_rbx" (sys: &System) {
     m1 := ValidateTestMod(alloc, mb1.Done())
     defer m1.Free(alloc)
     out_mem := CompileLiftoff(a, &m1, 0, lopts).Must()
-    Assert(W1mHasByteSeq(out_mem.code[0..Cast[int](out_mem.code_len)], mov_rbx_mem0[..]))
+    Assert(W1mHasByteSeq(out_mem.code[0..Cast[int](out_mem.code_len)], &mov_rbx_mem0))
 }

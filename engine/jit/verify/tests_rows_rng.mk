@@ -277,7 +277,7 @@ RngRunMask(a: &Arena, g: &helios_ir.Graph, idx: u64): layout.CompileError!helios
         try m.Write(helios.ModelClass.Typed, 0x1000, u64(Trunc[u32](k)), helios_ir.LocSet.Elements(12), 100 + u64(Trunc[u32](k)))
     }
     inputs := [u64(0), 0, 2, 0, idx, 0]
-    return try helios.Run(a, g, inputs[..], mut m)
+    return try helios.Run(a, g, &inputs, mut m)
 }
 
 test "L7-10 J35's wrong-proof test: a check removed on a wrong proof leaves the access in its region" (sys: &System) {
@@ -293,7 +293,7 @@ test "L7-10 J35's wrong-proof test: a check removed on a wrong proof leaves the 
     block := g.NodeAt(check).block
     try g.Remove(check)
     forged := [helios.BceProof(check: check, block: block, kind: helios.BceProofKind.Interval, index: helios.Interval.Of(0, 3), length: helios.Interval.Const(4), iv: helios_ir.NoNode, hoisted: helios_ir.NoNode)]
-    Assert(try RngFinds(&g, forged[..], a, 0))
+    Assert(try RngFinds(&g, &forged, a, 0))
     Assert(CheckJ35(&g).IsNone())
     // Out-of-range indexes (100, 4, -1, 2^31) read element 0 through the clamp, never past the four elements; an
     // in-range one reads its own.
@@ -338,7 +338,7 @@ test "L7-10 J34 rejects malformed proofs without panicking (bad block, dead oper
     hguard := bp[bhi].hoisted
     loop_phi := bad_fs.FirstPhi(1)
     p0 := RngFirst(&bad_fs, helios_ir.Op.Param)
-    fs_loop := try bad_fs.InternFrameState(0, 2, helios_ir.NoFrameState, helios_ir.NoReg, [p0, p0, p0, p0, loop_phi][..])
+    fs_loop := try bad_fs.InternFrameState(0, 2, helios_ir.NoFrameState, helios_ir.NoReg, &[p0, p0, p0, p0, loop_phi])
     try bad_fs.SetFrameState(hguard, fs_loop)
     Assert(try RngFinds(&bad_fs, bp, a, bhi))
     fs_pend := try bad_fs.InternFrameState(0, 2, helios_ir.NoFrameState, 0, [p0, p0, p0, p0, RngFirst(&bad_fs, helios_ir.Op.ConstInt32)][..])
@@ -366,25 +366,25 @@ test "L7-10 J35 rejects removed, intermediate-dead, malformed, and cyclic mask/c
     b0 := try g.AddBlock()
     base := try g.Add(b0, helios_ir.Op.ConstWord64, helios_ir.Rep.Word64, helios_ir.NoInputs)
     w0 := try g.Add(b0, helios_ir.Op.Word64ToInt32, helios_ir.Rep.Int32, helios_ir.NoInputs)
-    _ = try g.Add(b0, helios_ir.Op.LoadElement, helios_ir.Rep.Tagged, [base, w0][..])
+    _ = try g.Add(b0, helios_ir.Op.LoadElement, helios_ir.Rep.Tagged, &[base, w0])
     _ = try g.SetReturn(b0, base)
     Assert((RngMaskKind(&g) else { J35Kind.Offset }) == J35Kind.Index)
     var cyc := helios_ir.Graph.New(a)
     cb := try cyc.AddBlock()
     c0 := try cyc.Add(cb, helios_ir.Op.ConstWord64, helios_ir.Rep.Word64, helios_ir.NoInputs)
-    cp := try cyc.Add(cb, helios_ir.Op.Copy, helios_ir.Rep.Word64, [c0][..])
+    cp := try cyc.Add(cb, helios_ir.Op.Copy, helios_ir.Rep.Word64, &[c0])
     try cyc.SetInput(cp, 0, cp)
-    idx := try cyc.Add(cb, helios_ir.Op.IndexClamp, helios_ir.Rep.Word64, [c0, c0][..])
-    _ = try cyc.Add(cb, helios_ir.Op.LoadTypedArray, helios_ir.Rep.Word64, [cp, idx][..])
+    idx := try cyc.Add(cb, helios_ir.Op.IndexClamp, helios_ir.Rep.Word64, &[c0, c0])
+    _ = try cyc.Add(cb, helios_ir.Op.LoadTypedArray, helios_ir.Rep.Word64, &[cp, idx])
     _ = try cyc.SetReturn(cb, c0)
     Assert((RngMaskKind(&cyc) else { J35Kind.Index }) == J35Kind.Offset)
     // Removing an intermediate Copy before a valid CageMask also fails J35.
     var dcopy := helios_ir.Graph.New(a)
     db := try dcopy.AddBlock()
     dc0 := try dcopy.Add(db, helios_ir.Op.ConstWord64, helios_ir.Rep.Word64, helios_ir.NoInputs)
-    dmask := try dcopy.Add(db, helios_ir.Op.CageMask, helios_ir.Rep.Word64, [dc0][..])
-    dcp := try dcopy.Add(db, helios_ir.Op.Copy, helios_ir.Rep.Word64, [dmask][..])
-    _ = try dcopy.Add(db, helios_ir.Op.DataAddr, helios_ir.Rep.Addr, [dcp][..])
+    dmask := try dcopy.Add(db, helios_ir.Op.CageMask, helios_ir.Rep.Word64, &[dc0])
+    dcp := try dcopy.Add(db, helios_ir.Op.Copy, helios_ir.Rep.Word64, &[dmask])
+    _ = try dcopy.Add(db, helios_ir.Op.DataAddr, helios_ir.Rep.Addr, &[dcp])
     _ = try dcopy.SetReturn(db, dc0)
     try dcopy.Remove(dcp)
     Assert((RngMaskKind(&dcopy) else { J35Kind.Index }) == J35Kind.Offset)

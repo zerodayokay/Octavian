@@ -34,8 +34,8 @@ test "Helios generated AddImm preserves signed immediates, eager state, and fall
     a := sys.arena
     var cb := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 1)
     slot := try cb.AllocSlot(sem.SlotKind.Arith)
-    _ = try cb.Emit(ops.Op.AddImm, [lumen.OpReg(1), lumen.OpReg(1), lumen.OpImm(-300), lumen.OpSlot(slot)][..])
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(1)][..])
+    _ = try cb.Emit(ops.Op.AddImm, &[lumen.OpReg(1), lumen.OpReg(1), lumen.OpImm(-300), lumen.OpSlot(slot)])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(1)])
     rec := try cb.Build()
     ret := lumen.DecodeInstruction(rec.code.Items(), 0).Must().len
     src := LowStubSource(unused: 0)
@@ -46,9 +46,9 @@ test "Helios generated AddImm preserves signed immediates, eager state, and fall
     _ = try LowBuild(a, &rec, i32_profile[..], src, BuildNoCell, mut ints, DefaultStepBudget)
     Assert(BldReturned(&(try BldRunOn(a, &ints, word.BoxInt32(7), 7)), word.BoxInt32(-293)))
     overflow := try BldRunOn(a, &ints, min, 7)
-    Assert(BldExitedAt(&overflow, helios_ir.CheckKind.NoOverflow, 0, [min][..]))
+    Assert(BldExitedAt(&overflow, helios_ir.CheckKind.NoOverflow, 0, &[min]))
     wrong_tag := try BldRunOn(a, &ints, word.Undefined, 7)
-    Assert(BldExitedAt(&wrong_tag, helios_ir.CheckKind.Int32, 0, [word.Undefined][..]))
+    Assert(BldExitedAt(&wrong_tag, helios_ir.CheckKind.Int32, 0, &[word.Undefined]))
 
     var numbers := helios_ir.Graph.New(a)
     num_profile := try LowProfile(a, sem.FbInt32 | sem.FbDouble, 0)
@@ -56,7 +56,7 @@ test "Helios generated AddImm preserves signed immediates, eager state, and fall
     Assert(BldReturned(&(try BldRunOn(a, &numbers, min, 7)), word.Box(-2147483948.0)))
     Assert(BldReturned(&(try BldRunOn(a, &numbers, word.Box(0.5), 7)), word.Box(-299.5)))
     miss := try BldRunOn(a, &numbers, word.Undefined, 7)
-    Assert(BldExitedAt(&miss, helios_ir.CheckKind.CaseMiss, 0, [word.Undefined][..]))
+    Assert(BldExitedAt(&miss, helios_ir.CheckKind.CaseMiss, 0, &[word.Undefined]))
 
     var generic := helios_ir.Graph.New(a)
     other := try LowProfile(a, sem.FbAny, 0)
@@ -90,6 +90,10 @@ impl LowSource for LowFake {
 
     Exotic(&self, shape: u32): bool {
         return shape == self.exotic
+    }
+
+    NativeBase(&self): u32 {
+        return LowNoOrdinal
     }
 
     HostFast(&self, target: u32): ?LowHostFast {
@@ -163,10 +167,26 @@ impl LowSource for LowFake {
         return false
     }
 
+    IsArrayBufferShape(&self, shape_id: u32): bool {
+        _ = shape_id
+        return false
+    }
+
+    ClosureDesc(&self, child_fn_index: u32): ?LowClosureDesc from self {
+        _ = child_fn_index
+        return none
+    }
+
     AddInlineProtoCell(&self, shape_id: u32, key_atom: u32): u32 {
         _ = shape_id
         _ = key_atom
         return BuildNoCell
+    }
+
+    WasmInlineSite(&self, fn_index: u32, pc: u32): ?LowWasmInlineBody {
+        _ = fn_index
+        _ = pc
+        return none
     }
 }
 
@@ -190,8 +210,8 @@ LowBuild[S: LowSource + Plain](a: &Arena, rec: &lumen.CodeRecord, profs: []SiteP
 LowEmitBinary(cb: mut lumen.CodeBuilder, op: ops.Op, kind: sem.SlotKind): lumen.LumenError!void {
     cb.SetRegisters(1, 1)
     s0 := try cb.AllocSlot(kind)
-    _ = try cb.Emit(op, [lumen.OpReg(3), lumen.OpReg(1), lumen.OpReg(2), lumen.OpSlot(s0)][..])
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(3)][..])
+    _ = try cb.Emit(op, &[lumen.OpReg(3), lumen.OpReg(1), lumen.OpReg(2), lumen.OpSlot(s0)])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(3)])
 }
 
 // One profile that saw `types`, with ledger word `ledger`.
@@ -222,7 +242,7 @@ LowRecordAdd(s: mut sem.Sem) {
     xb := s.GuardBigInt(cb, x)
     yb := s.GuardBigInt(cb, y)
     args := [xb, yb]
-    s.Return(cb, s.CallRuntime(cb, "BigIntAdd", args[..]))
+    s.Return(cb, s.CallRuntime(cb, "BigIntAdd", &args))
     s.Otherwise("GenericAdd")
 }
 
@@ -282,7 +302,7 @@ LowFallsToGeneric(g: &helios_ir.Graph, c: helios_ir.NodeId): bool {
 LowRun2(a: &Arena, g: &helios_ir.Graph, x: u64, y: u64): layout.CompileError!Outcome from a {
     ins := [word.Undefined, word.Undefined, 2, word.Undefined, x, y]
     var m := try Model.New(a, 7, 10000)
-    return try Run(a, g, ins[..], mut m)
+    return try Run(a, g, &ins, mut m)
 }
 
 test "L5-07 lowering: the site's only case is checks; its effects are its steps'; boundary inputs run as Add defines" (sys: &System) {
@@ -408,8 +428,8 @@ test "L5-07 lowering: no rows, or a step with no Helios form, is the generic low
     Assert(LowRowsFor(ops.Op.Add).IsSome())
     var cb_del := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 2)
     cb_del.SetRegisters(1, 1)
-    _ = try cb_del.Emit(ops.Op.DeleteKeyed, [lumen.OpReg(3), lumen.OpReg(1), lumen.OpReg(2)][..])
-    _ = try cb_del.Emit(ops.Op.Return, [lumen.OpReg(3)][..])
+    _ = try cb_del.Emit(ops.Op.DeleteKeyed, &[lumen.OpReg(3), lumen.OpReg(1), lumen.OpReg(2)])
+    _ = try cb_del.Emit(ops.Op.Return, &[lumen.OpReg(3)])
     rec_del := try cb_del.Build()
     var g := helios_ir.Graph.New(a)
     var b := Builder.New(a, CompileInput(rec: &rec_del, profiles: profs[0..0]), BuildFrame.Outer())
@@ -451,9 +471,9 @@ LowEmitJmpTrue(cb: mut lumen.CodeBuilder): lumen.LumenError!void {
     cb.SetRegisters(0, 0)
     l := try cb.NewLabel()
     _ = try cb.EmitCondJump(ops.Op.JmpTrue, 1, l)
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(2)][..])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(2)])
     try cb.BindLabel(l)
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(1)][..])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(1)])
 }
 
 test "L5-07 lowering: a conditional jump keeps the driver's one test, never its cases and a phi of their bits" (sys: &System) {
@@ -530,8 +550,8 @@ test "HI1 Spectrum lowering: a global store still goes to the generic shim with 
     var cb := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 1)
     k := try cb.consts.AddAtom(7, "x")
     f := try cb.AllocSlot(sem.SlotKind.Prop)
-    _ = try cb.Emit(ops.Op.SetGlobal, [lumen.OpConst(k), lumen.OpReg(1), lumen.OpSlot(f)][..])
-    _ = try cb.Emit(ops.Op.Return, [lumen.OpReg(1)][..])
+    _ = try cb.Emit(ops.Op.SetGlobal, &[lumen.OpConst(k), lumen.OpReg(1), lumen.OpSlot(f)])
+    _ = try cb.Emit(ops.Op.Return, &[lumen.OpReg(1)])
     rec := try cb.Build()
     var s := sem.Sem.New(a)
     s.Begin(Cast[int](ops.OpCode(ops.Op.SetGlobal)))

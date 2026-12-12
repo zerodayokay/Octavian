@@ -68,7 +68,7 @@ IsAllowedFnOwnKey(names: &runtime.Names, cl: string.Cells, key_val: word.Value):
 
 /// Throws `TypeError` naming a disallowed own property key on `f`.
 ThrowDisallowedOwnProp(env: mut runtime.Env, key_val: word.Value): word.Value {
-    t := runtime.ReserveTopWith(env, [key_val][..]) else {
+    t := runtime.ReserveTopWith(env, &[key_val]) else {
         return word.Exc
     }
     defer runtime.Release(env, t)
@@ -197,7 +197,7 @@ CheckFnOwnProperties(
 export Isolated(env: mut runtime.Env, f: word.Value): word.Value {
     var stats := IsolatedStats(already_isolated: false, cache_hit: false, recompiled: false, capture_count: 0)
     no_imports: [0]lumen.ImportBindingMapEntry = []
-    return IsolatedWithSource(env, f, none, none, 0, no_imports[..], mut stats)
+    return IsolatedWithSource(env, f, none, none, 0, &no_imports, mut stats)
 }
 
 ValidateAndGetOrigFnIndex(env: mut runtime.Env, t: &runtime.Temps): ?u32 {
@@ -306,7 +306,7 @@ export IsolatedWithSource(
     if !word.IsObject(f) {
         return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "isolated: argument is not a function")
     }
-    t := runtime.ReserveTopWith(env, [f, word.Undefined, word.Undefined, word.Undefined, word.Undefined, word.Undefined][..]) else {
+    t := runtime.ReserveTopWith(env, &[f, word.Undefined, word.Undefined, word.Undefined, word.Undefined, word.Undefined]) else {
         return word.Exc
     }
     defer runtime.Release(env, t)
@@ -479,7 +479,7 @@ export IsolatedWithSource(
         }
         prec := env.ss.GetShape(psid)
         var ph := runtime.HeapOf(mut *env.s)
-        p_cell := closure.NewObjectCell(mut ph, psid, &prec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+        p_cell := closure.NewObjectCell(mut ph, psid, &prec, elements.KindPackedInt32, &closure.NoSlots) else {
             return runtime.InternalIn(env)
         }
         p_word := word.EncodeObject(p_cell.idx) else {

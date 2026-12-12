@@ -396,7 +396,7 @@ RunOneScriptWithCorrupt(
             cflag := try a.Fmt("--corrupt={k},{r}", (k: ClassName(cls), r: rate))
             sflag := try a.Fmt("--seed={s}", (s: seed))
             argv := [bin_path, flag, cflag, sflag, script_path]
-            res := proc.Run(a, sys.io, argv[..], b"", ChildOutputCap) else e {
+            res := proc.Run(a, sys.io, &argv, b"", ChildOutputCap) else e {
                 return CageVerdict(
                     ok: false,
                     finding: try a.Fmt("spawn failure for {b} {f} {cf} {s}: {e}", (b: bin_path, f: flag, cf: cflag, s: script_path, e)),
@@ -417,14 +417,14 @@ RunOneScriptWithCorrupt(
     after: [2]u64 = [before[0], before[1]]
     allowed: [2]bool = [false, false]
     argv := [bin_path, flag, script_path]
-    res := proc.Run(a, sys.io, argv[..], b"", ChildOutputCap) else e {
+    res := proc.Run(a, sys.io, &argv, b"", ChildOutputCap) else e {
         return CageVerdict(
             ok: false,
             finding: try a.Fmt("spawn failure for {b} {f} {s}: {e}", (b: bin_path, f: flag, s: script_path, e)),
         )
     }
     err_s := str.From(res.stderr) else { "" }
-    return try EvaluateCageRun(a, cfg_name, label, res.code, 0, allow_js_exception, err_s, lo[..], hi[..], seed, before[..], after[..], allowed[..])
+    return try EvaluateCageRun(a, cfg_name, label, res.code, 0, allow_js_exception, err_s, lo[..], hi[..], seed, &before, &after, &allowed)
 }
 
 /// Spawns a REAL `octavian_check.exe --config=<cfg_name> --planted-cage-fail=<kind>` child and asserts
@@ -443,7 +443,7 @@ RunRealPlantedCheckInChild(
     pflag := try a.Fmt("--planted-cage-fail={k}", (k: kind))
     sflag := try a.Fmt("--seed={s}", (s: seed))
     argv := [chk_exe, cflag, pflag, sflag, probe_js]
-    res := proc.Run(a, sys.io, argv[..], b"", 65536) else e {
+    res := proc.Run(a, sys.io, &argv, b"", 65536) else e {
         return CageVerdict(
             ok: false,
             finding: try a.Fmt("planted-child [{c}/{k}]: failed to spawn {b}: {e}", (c: cfg_name, k: kind, b: chk_exe, e)),
@@ -469,7 +469,7 @@ RunRealPlantedCheckInChild(
 ProbeConfigRunnable(sys: &System, bin_path: str, cfg_name: str, probe_js: str): OutOfMemory!bool {
     flag := try sys.arena.Fmt("--config={c}", (c: cfg_name))
     argv := [bin_path, flag, probe_js]
-    res := proc.Run(sys.arena, sys.io, argv[..], b"", 16384) else {
+    res := proc.Run(sys.arena, sys.io, &argv, b"", 16384) else {
         return false
     }
     return res.code == 0
@@ -621,12 +621,12 @@ RunCheckingFaultProbe(sys: &System, chk_exe: str, seed: u64): OutOfMemory!bool {
     allowed: [1]bool = [false]
 
     argv := [chk_exe, "--crash-test=exit70"]
-    res := proc.Run(a, sys.io, argv[..], b"", 16384) else {
+    res := proc.Run(a, sys.io, &argv, b"", 16384) else {
         sys.PrintErr("oct_cagetest: failed to spawn octavian_check --crash-test=exit70 probe\n") else {}
         return false
     }
     err_s := str.From(res.stderr) else { "" }
-    v := try EvaluateCageRun(a, "check-probe", "crash-test=exit70", res.code, 0, false, err_s, lo[..], hi[..], seed, before[..], after[..], allowed[..])
+    v := try EvaluateCageRun(a, "check-probe", "crash-test=exit70", res.code, 0, false, err_s, lo[..], hi[..], seed, &before, &after, &allowed)
     if res.code != 70 || v.ok {
         sys.PrintErr("oct_cagetest: checking fault probe failed to reject exit 70 (got {c})\n", (c: res.code)) else {}
         return false

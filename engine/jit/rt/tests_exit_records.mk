@@ -51,7 +51,7 @@ ExitTestAlloc(a: &Arena, slots: u32): layout.CompileError!helios_ir.MachAlloc fr
 
 ExitTestRecordRefused(a: &Arena, table: &trusted.CodeTable, index: u32,
     constants: []helios_ir.MachConst, slots: &helios_ir.MachAlloc): bool {
-    return match StageExitRecords(a, a, table, [index][..], ExitTestStream[..], constants, slots) {
+    return match StageExitRecords(a, a, table, &[index], &ExitTestStream, constants, slots) {
         ok(_) { false }
         err(e) { e.kind == layout.CompileErrorKind.Verify }
     }
@@ -83,11 +83,11 @@ ExitTestInlineStream(a: &Arena, caller: &lumen.CodeRecord): layout.CompileError!
         0, resume, pending, Trunc[u8](nregs), u8(helios_ir.RecipeTag.Slot), 5, u8(helios_ir.RecipeTag.Const), 0, u8(tag), u8(tag)]
     inner := [u8(1), 0, 0, 2, u8(helios_ir.RecipeTag.Reg), 0, u8(helios_ir.RecipeTag.Const), 0, u8(tag), u8(tag), u8(tag), u8(tag)]
     var bytes := a.Slice[u8](outer.Len() + nregs + inner.Len()) else { fail ExitLimit() }
-    (mut bytes[..outer.Len()]).CopyFrom(outer[..])
+    (mut bytes[..outer.Len()]).CopyFrom(&outer)
     for i in outer.Len()..outer.Len() + nregs {
         bytes[i] = u8(tag)
     }
-    (mut bytes[outer.Len() + nregs..]).CopyFrom(inner[..])
+    (mut bytes[outer.Len() + nregs..]).CopyFrom(&inner)
     return bytes[..]
 }
 
@@ -95,7 +95,7 @@ ExitTestInline(a: &Arena, table: &trusted.CodeTable, indices: []u32, caller: &lu
     slots: &helios_ir.MachAlloc, saved: &ExitSavedWords, vs: mut stack.VmStack): layout.CompileError!bool {
     constants := [helios_ir.MachConst(rep: helios_ir.Rep.Word64, bits: 1)]
     bytes := try ExitTestInlineStream(a, caller)
-    exit := try StageExitRecords(a, a, table, indices, bytes, constants[..], slots)
+    exit := try StageExitRecords(a, a, table, indices, bytes, &constants, slots)
     var ctx := cx.NewCx()
     ctx.vm_base = Trunc[uint](vs.Base())
     ctx.js_depth = 1
@@ -117,7 +117,7 @@ ExitTestInline(a: &Arena, table: &trusted.CodeTable, indices: []u32, caller: &lu
     ctx.vm_limit = total
     // Zero argc fits either frame but disagrees with the actual one-argument inline call.
     zero := [helios_ir.MachConst(rep: helios_ir.Rep.Word64, bits: 0)]
-    wrong_argc := try StageExitRecords(a, a, table, indices, bytes, zero[..], slots)
+    wrong_argc := try StageExitRecords(a, a, table, indices, bytes, &zero, slots)
     if wrong_argc.AdmitExit(0, saved, ExitFrameForm.Fresh, &ctx, &*vs).IsSome() {
         return false
     }
@@ -125,14 +125,14 @@ ExitTestInline(a: &Arena, table: &trusted.CodeTable, indices: []u32, caller: &lu
     changed.CopyFrom(bytes)
     // The verifier has a real instruction at zero, but it is not a call continuation.
     changed[14] = 0
-    wrong_pc := try StageExitRecords(a, a, table, indices, changed[..], constants[..], slots)
+    wrong_pc := try StageExitRecords(a, a, table, indices, changed[..], &constants, slots)
     if wrong_pc.AdmitExit(0, saved, ExitFrameForm.Fresh, &ctx, &*vs).IsSome() {
         return false
     }
     changed[14] = bytes[14]
     // Keep the new pending register in range and its placeholder Undefined, but name the wrong destination.
     changed[15] = if bytes[15] == 2 { 3 } else { 2 }
-    wrong_reg := try StageExitRecords(a, a, table, indices, changed[..], constants[..], slots)
+    wrong_reg := try StageExitRecords(a, a, table, indices, changed[..], &constants, slots)
     if wrong_reg.AdmitExit(0, saved, ExitFrameForm.Fresh, &ctx, &*vs).IsSome() {
         return false
     }
@@ -144,7 +144,7 @@ ExitTestInline(a: &Arena, table: &trusted.CodeTable, indices: []u32, caller: &lu
     constructed[inner_target] = u8(helios_ir.RecipeTag.Reg)
     constructed[inner_target + 1] = 0
     (mut constructed[inner_target + 2..]).CopyFrom(bytes[inner_target + 1..])
-    bad_target := try StageExitRecords(a, a, table, indices, constructed[..], constants[..], slots)
+    bad_target := try StageExitRecords(a, a, table, indices, constructed[..], &constants, slots)
     if bad_target.AdmitExit(0, saved, ExitFrameForm.Fresh, &ctx, &*vs).IsSome() {
         return false
     }
@@ -155,13 +155,13 @@ ExitTestInline(a: &Arena, table: &trusted.CodeTable, indices: []u32, caller: &lu
     lazy[12] = 1
     lazy[13] = u8(helios_ir.RecipeTag.True)
     (mut lazy[14..]).CopyFrom(bytes[13..outer_len])
-    lazy_exit := try StageExitRecords(a, a, table, indices, lazy[..], constants[..], slots)
+    lazy_exit := try StageExitRecords(a, a, table, indices, lazy[..], &constants, slots)
     planned := lazy_exit.AdmitExit(0, saved, ExitFrameForm.Fresh, &ctx, &*vs) else { return false }
     if planned.vm_sp != stack.LumenFrameBytes(caller.param_count, caller.reg_count, 1) || planned.js_depth != 1 || !planned.ledger.IsNone() {
         return false
     }
     lazy[16] = changed[15]
-    bad_lazy := try StageExitRecords(a, a, table, indices, lazy[..], constants[..], slots)
+    bad_lazy := try StageExitRecords(a, a, table, indices, lazy[..], &constants, slots)
     if bad_lazy.AdmitExit(0, saved, ExitFrameForm.Fresh, &ctx, &*vs).IsSome() {
         return false
     }
@@ -216,11 +216,11 @@ test "JR1a stages immutable verified exit records and checks the current CT4 fra
         helios_ir.MachConst(rep: helios_ir.Rep.Word64, bits: 1),
         helios_ir.MachConst(rep: helios_ir.Rep.Bit, bits: 1),
     ]
-    Assert(ExitTestRecordRefused(a, &ct, index, pool_entries[..], &slots))
+    Assert(ExitTestRecordRefused(a, &ct, index, &pool_entries, &slots))
     Assert(FirstGlintTestVerify(a, &ct, &cap, index))
-    Assert(ExitTestRecordRefused(a, &ct, index + ct.CommittedLen(), pool_entries[..], &slots))
+    Assert(ExitTestRecordRefused(a, &ct, index + ct.CommittedLen(), &pool_entries, &slots))
     oversized := ExitTestAlloc(a, 0x1000_0000).Must()
-    Assert(match StageExitRecords(a, a, &ct, [index][..], ExitTestStream[..], pool_entries[..], &oversized) {
+    Assert(match StageExitRecords(a, a, &ct, &[index], &ExitTestStream, &pool_entries, &oversized) {
         ok(_) { false }
         err(e) { e.kind == layout.CompileErrorKind.Limit }
     })
@@ -228,7 +228,7 @@ test "JR1a stages immutable verified exit records and checks the current CT4 fra
     var names := [index]
     var bytes := ExitTestStream
     scratch := Arena.New(sys.heap).Must()
-    exits := StageExitRecords(a, &scratch, &ct, names[..], bytes[..], pool_entries[..], &slots).Must()
+    exits := StageExitRecords(a, &scratch, &ct, &names, &bytes, &pool_entries, &slots).Must()
     scratch.Free()
     names[0] = index + ct.CommittedLen()
     bytes[0] = 0
@@ -254,7 +254,7 @@ test "JR1a stages immutable verified exit records and checks the current CT4 fra
     vs.WriteFrameCell(0, stack.CellNewTarget, word.Undefined)
     save[0] = other_closure
     spill := [u64(42)]
-    saved := ExitSavedWords(closure: closure, spill: spill[..], save: save[..])
+    saved := ExitSavedWords(closure: closure, spill: &spill, save: &save)
 
     got := exits.AdmitExit(0, &saved, ExitFrameForm.ArgsOnly, &ctx, &vs).Must()
     Assert(got.vm_sp == ctx.vm_sp && got.js_depth == 1)
@@ -279,18 +279,18 @@ test "JR1a stages immutable verified exit records and checks the current CT4 fra
     (mut keep_argc[..ExitTestArgcRecipe]).CopyFrom(ExitTestStream[..ExitTestArgcRecipe])
     keep_argc[ExitTestArgcRecipe] = u8(helios_ir.RecipeTag.Keep)
     (mut keep_argc[ExitTestArgcRecipe + 1..]).CopyFrom(ExitTestStream[ExitTestArgcRecipe + 2..])
-    keep_count := StageExitRecords(a, a, &ct, [index][..], keep_argc[..], pool_entries[..], &slots).Must()
+    keep_count := StageExitRecords(a, a, &ct, &[index], &keep_argc, &pool_entries, &slots).Must()
     vs.WriteFrameCell(0, stack.CellArgc, 2)
     Assert(keep_count.AdmitExit(0, &saved, ExitFrameForm.ArgsOnly, &ctx, &vs).IsNone())
     ctx.vm_sp = stack.LumenFrameBytes(1, 1, 2)
     Assert(keep_count.AdmitExit(0, &saved, ExitFrameForm.ArgsOnly, &ctx, &vs).Must().vm_sp == ctx.vm_sp)
     ctx.vm_sp = stack.LumenFrameBytes(1, 1, 1)
     vs.WriteFrameCell(0, stack.CellArgc, 1)
-    empty_spill := ExitSavedWords(closure: closure, spill: spill[0..0], save: save[..])
+    empty_spill := ExitSavedWords(closure: closure, spill: spill[0..0], save: &save)
     Assert(exits.AdmitExit(0, &empty_spill, ExitFrameForm.ArgsOnly, &ctx, &vs).IsNone())
-    short_save := ExitSavedWords(closure: closure, spill: spill[..], save: save[1..])
+    short_save := ExitSavedWords(closure: closure, spill: &spill, save: save[1..])
     Assert(exits.AdmitExit(0, &short_save, ExitFrameForm.ArgsOnly, &ctx, &vs).IsNone())
-    bad_closure := ExitSavedWords(closure: word.False, spill: spill[..], save: save[..])
+    bad_closure := ExitSavedWords(closure: word.False, spill: &spill, save: &save)
     Assert(exits.AdmitExit(0, &bad_closure, ExitFrameForm.ArgsOnly, &ctx, &vs).IsNone())
 
     pool_entries[0].bits = 1
@@ -311,7 +311,7 @@ test "JR1a stages immutable verified exit records and checks the current CT4 fra
     for change in malformed {
         var changed := ExitTestStream
         changed[change.at] = change.value
-        r := StageExitRecords(a, a, &ct, [index][..], changed[..], pool_entries[..], &slots).Must()
+        r := StageExitRecords(a, a, &ct, &[index], &changed, &pool_entries, &slots).Must()
         Assert(r.AdmitExit(0, &saved, ExitFrameForm.ArgsOnly, &ctx, &vs).IsNone())
     }
     for k in [
@@ -320,22 +320,22 @@ test "JR1a stages immutable verified exit records and checks the current CT4 fra
         helios_ir.MachConst(rep: helios_ir.Rep.Word64, bits: 0),
     ] {
         pool_entries[0] = k
-        r := StageExitRecords(a, a, &ct, [index][..], ExitTestStream[..], pool_entries[..], &slots).Must()
+        r := StageExitRecords(a, a, &ct, &[index], &ExitTestStream, &pool_entries, &slots).Must()
         Assert(r.AdmitExit(0, &saved, ExitFrameForm.ArgsOnly, &ctx, &vs).IsNone())
     }
     pool_entries[0] = helios_ir.MachConst(rep: helios_ir.Rep.Word64, bits: 1)
     bytes = ExitTestStream
     bytes[ExitTestGuard] = u8(helios_ir.CheckKind.TierUp)
-    tierup := StageExitRecords(a, a, &ct, [index][..], bytes[..], pool_entries[..], &slots).Must()
+    tierup := StageExitRecords(a, a, &ct, &[index], &bytes, &pool_entries, &slots).Must()
     Assert(tierup.AdmitExit(0, &saved, ExitFrameForm.ArgsOnly, &ctx, &vs).Must().ledger.IsNone())
     bytes[ExitTestConstantRecipe] = u8(helios_ir.RecipeTag.Arguments)
-    materialize := StageExitRecords(a, a, &ct, [index][..], bytes[..ExitTestConstantIndex], pool_entries[..], &slots).Must()
+    materialize := StageExitRecords(a, a, &ct, &[index], bytes[..ExitTestConstantIndex], &pool_entries, &slots).Must()
     Assert(materialize.AdmitExit(0, &saved, ExitFrameForm.ArgsOnly, &ctx, &vs).IsNone())
 
     keep := u8(helios_ir.RecipeTag.Keep)
     in_place := [u8(1), 0, 0, 0, 8, 0, 0, 0, 0, helios.ExitNoKind, 0, 0, 1, 0, 2, 0, 2,
         keep, keep, keep, keep, keep, keep]
-    kept := StageExitRecords(a, a, &ct, [index][..], in_place[..], pool_entries[..], &slots).Must()
+    kept := StageExitRecords(a, a, &ct, &[index], &in_place, &pool_entries, &slots).Must()
     Assert(kept.AdmitExit(0, &saved, ExitFrameForm.ArgsOnly, &ctx, &vs).IsNone())
     vs.ClearFrameArgsOnly(0)
     kept_top := kept.AdmitExit(0, &saved, ExitFrameForm.Full, &ctx, &vs).Must()
@@ -345,10 +345,10 @@ test "JR1a stages immutable verified exit records and checks the current CT4 fra
     caller := glint.DrvVerifiedFunction(a, "function outer(x) { return x(x) }").Must()
     caller_index := lumen.MakeFunction(mut ct, &alloc, a, &caller).Must()
     Assert(FirstGlintTestVerify(a, &ct, &cap, caller_index))
-    Assert(ExitTestInline(a, &ct, [caller_index, index][..], &caller, &slots, &saved, mut vs).Must())
+    Assert(ExitTestInline(a, &ct, &[caller_index, index], &caller, &slots, &saved, mut vs).Must())
 
     Assert(ct.FreeEntry(index))
-    Assert(ExitTestRecordRefused(a, &ct, index, pool_entries[..], &slots))
+    Assert(ExitTestRecordRefused(a, &ct, index, &pool_entries, &slots))
     _ = ct.FreeImages(&alloc)
     ct.ReleaseWithVerifyCap(cap)
     Assert(alloc.Release().leaked_blocks == 0)

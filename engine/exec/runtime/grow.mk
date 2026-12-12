@@ -24,7 +24,7 @@ AddOwn(env: mut Env, obj: u32, k: prop.PropKey, value: word.Value, attrs: u8): v
     if cap == 0 {
         return word.True
     }
-    t := ReserveTopWith(env, operands[..]) else {
+    t := ReserveTopWith(env, &operands) else {
         return word.Exc
     }
     defer Release(env, t)

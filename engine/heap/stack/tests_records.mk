@@ -106,7 +106,7 @@ test "stack maps: each safepoint's pc finds its map, identical maps shared, othe
         2, Slot(-24, true), Slot(-32, false),
         1, Slot(-40, true),
     ]
-    maps := StackMaps.Of(words[..])
+    maps := StackMaps.Of(&words)
     Assert(maps.Count() == 3)
     pcs: [3]u32 = [0x10, 0x24, 0x80]
     lens: [3]int = [2, 1, 2]
@@ -137,19 +137,19 @@ test "stack maps: each safepoint's pc finds its map, identical maps shared, othe
 
 test "stack maps: an empty or malformed table finds no map and never panics (G1)" {
     var empty: [0]u32 = []
-    Assert(StackMaps.Of(empty[..]).Count() == 0 && StackMaps.Of(empty[..]).Lookup(0).IsNone())
+    Assert(StackMaps.Of(&empty).Count() == 0 && StackMaps.Of(&empty).Lookup(0).IsNone())
     // N larger than the words hold.
     big: [3]u32 = [5, 0x10, 3]
-    Assert(StackMaps.Of(big[..]).Count() == 0 && StackMaps.Of(big[..]).Lookup(0x10).IsNone())
+    Assert(StackMaps.Of(&big).Count() == 0 && StackMaps.Of(&big).Lookup(0x10).IsNone())
     // A map index past the end.
     past: [4]u32 = [1, 0x10, 9, 0]
-    Assert(StackMaps.Of(past[..]).Lookup(0x10).IsNone())
+    Assert(StackMaps.Of(&past).Lookup(0x10).IsNone())
     // A slot count past the end.
     long: [5]u32 = [1, 0x10, 3, 4, Slot(-8, true)]
-    Assert(StackMaps.Of(long[..]).Lookup(0x10).IsNone())
+    Assert(StackMaps.Of(&long).Lookup(0x10).IsNone())
     // A map with no slots is a valid empty map (Glint, stubs).
     none_slots: [4]u32 = [1, 0x10, 3, 0]
-    empty_map := StackMaps.Of(none_slots[..])
+    empty_map := StackMaps.Of(&none_slots)
     m := empty_map.Lookup(0x10) else {
         Assert(false)
         return

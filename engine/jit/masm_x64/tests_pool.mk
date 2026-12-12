@@ -168,7 +168,7 @@ test "masm_x64 3.6: a jump table holds each target's offset from the table; its 
     t2 := e.NewLabel()
     dflt := e.NewLabel()
     ts := [t0, t1, t2]
-    _ = e.Switch(Gpr.Rax, Gpr.Rcx, Gpr.Rdx, ts[..], dflt)
+    _ = e.Switch(Gpr.Rax, Gpr.Rcx, Gpr.Rdx, &ts, dflt)
     e.Bind(t0)
     e.Ret()
     e.Bind(t1)
@@ -215,7 +215,7 @@ test "masm_x64 3.6: jump-table entries follow their targets when relaxation move
     t1 := e.NewLabel()
     far := e.NewLabel()
     ts := [t0, t1]
-    table := e.JumpTable(ts[..])
+    table := e.JumpTable(&ts)
     e.Bind(t0)
     e.JmpRelax(far)
     e.Bind(t1)

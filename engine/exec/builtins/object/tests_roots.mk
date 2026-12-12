@@ -32,7 +32,7 @@ WithMover(env: mut runtime.Env, from: word.Value, to: word.Value): word.Value {
     if !Put(env, m, "from", from) || !Put(env, m, "to", to) || !Put(env, desc, "get", m) || !Put(env, desc, "enumerable", word.True) {
         return word.Undefined
     }
-    if word.IsSentinel(CallNative(env, 2, word.Undefined, [o, a, desc][..])) || !Put(env, o, "b", word.BoxInt32(2)) {
+    if word.IsSentinel(CallNative(env, 2, word.Undefined, &[o, a, desc])) || !Put(env, o, "b", word.BoxInt32(2)) {
         return word.Undefined
     }
     _ = Put(env, o, "mover", m)
@@ -54,13 +54,13 @@ ValuesMoves(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     // The mover needs `o` as its `from`: made first with no mover, then pointed at itself.
     o := WithMover(env, word.Undefined, o2)
     ck.That(Put(env, GetOf(env, o, "mover"), "from", o))
-    r := CallNative(env, 0, word.Undefined, [o][..])
+    r := CallNative(env, 0, word.Undefined, &[o])
     ck.That(Moved(env, o))
     ck.That(runtime.GenericGetKeyed(env, r, word.BoxInt32(0)) == word.BoxInt32(7) && runtime.GenericGetKeyed(env, r, word.BoxInt32(1)) == word.BoxInt32(20))
 }
 
 test "L-367: Object.values reads its object from its temporaries after a root rewrite" (sys: &System) {
-    Assert(try WithEnv(sys, RootNatives[..], ValuesMoves))
+    Assert(try WithEnv(sys, &RootNatives, ValuesMoves))
 }
 
 /// Object.assign keeps its target in a temporary: the source's getter moves the target to another object, so `b` must
@@ -70,11 +70,11 @@ AssignMoves(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     target := NewObj(env) else { word.Undefined }
     moved_to := NewObj(env) else { word.Undefined }
     src := WithMover(env, target, moved_to)
-    r := CallNative(env, 1, word.Undefined, [target, src][..])
+    r := CallNative(env, 1, word.Undefined, &[target, src])
     ck.That(Moved(env, src) && r == moved_to)
     ck.That(GetOf(env, moved_to, "a") == word.BoxInt32(7) && GetOf(env, moved_to, "b") == word.BoxInt32(2))
 }
 
 test "L-367: Object.assign reads its target from its temporaries after a root rewrite" (sys: &System) {
-    Assert(try WithEnv(sys, RootNatives[..], AssignMoves))
+    Assert(try WithEnv(sys, &RootNatives, AssignMoves))
 }

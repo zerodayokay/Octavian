@@ -33,8 +33,21 @@ export const OffStateCursorCache: u64 = 32
 /// entry is (0, 0); bits 0 are +0, an array index, never looked up.
 export const OffStateNumKeyCache: u64 = 1056
 
-/// Total byte size of the agent object-state record allocated in trusted space.
-export const AgentObjectStateBytes: u64 = 5152
+/// Number of entries in the small-integer string cache: the Strings of 0 to `SmallIntStringEntries - 1` (I4;
+/// equal to `oct_base.num.SmallIntCount`, whose compile-time digit table fills it).
+export const SmallIntStringEntries: u32 = 1024
+
+/// Byte offset of the small-integer string cache inside the agent object-state record: one word per
+/// integer `v`, the String word of ToString(v) (an atom, interned on the first use, T14), or 0 until then. Right after
+/// the number-key cache (`OffStateNumKeyCache` + 256 entries of 16 bytes).
+export const OffStateSmallIntStrings: u64 = 5152
+
+/// Bytes of one small-integer string cache entry (one value word).
+const SmallIntStringEntryBytes: u64 = 8
+
+/// Total byte size of the agent object-state record allocated in trusted space: the small-integer string
+/// cache ends it.
+export const AgentObjectStateBytes: u64 = OffStateSmallIntStrings + u64(SmallIntStringEntries) * SmallIntStringEntryBytes
 
 /// Linear handle to an agent's trusted-space object-state record (`Cx.object_state`).
 /// Holds per-agent root shapes, transition overlay, identity-hash PRNG state,
@@ -189,6 +202,24 @@ export AgentObjectState.ClearNumKeyCache(&self) {
         _ = self.SetNumKeyCache(i, 0, 0)
         i = i +% 1
     }
+}
+
+/// The cached String word of the small integer `v`, or 0 when it is not cached yet or `v` is past
+/// `SmallIntStringEntries`.
+export AgentObjectState.SmallIntString(&self, v: u32): u64 {
+    if v >= SmallIntStringEntries {
+        return 0
+    }
+    return self.rec.Load(OffStateSmallIntStrings +% u64(v) *% SmallIntStringEntryBytes)
+}
+
+/// Caches `str_word`, the String word of ToString(`v`), for the small integer `v`; false past `SmallIntStringEntries`.
+/// The word must name a cell that never moves and is never freed while the agent lives (an atom, T14).
+export AgentObjectState.SetSmallIntString(&self, v: u32, str_word: u64): bool {
+    if v >= SmallIntStringEntries {
+        return false
+    }
+    return self.rec.Store(OffStateSmallIntStrings +% u64(v) *% SmallIntStringEntryBytes, str_word)
 }
 
 /// Releases the trusted-space agent object-state allocation and clears `agent_cx.object_state`.

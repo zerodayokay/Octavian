@@ -1,8 +1,5 @@
-// Why: Verifies JSON round-tripping and required-field validation for `Row` and `Record` codecs.
-// What: Two `test` blocks checking optional `peer` preservation and rejection of incomplete `Record` JSON.
-// How: Encodes and decodes `Row` and `Record` structs via `std.json` in an arena.
-
-import std.json
+// The codec the gen lines emit: a peer row round-trips its peer, and a
+// record missing a field is refused rather than defaulted.
 
 test "record codec: a peer row's peer survives JSON" (sys: &System) {
     a := sys.arena
@@ -13,8 +10,7 @@ test "record codec: a peer row's peer survives JSON" (sys: &System) {
     var w := t.Writer()
     rec.FormatJson(mut w).Must()
     w.Flush().Must()
-    v := json.Parse(a, t.Done()).Must()
-    back := Record.FromJson(a, &v).Must()
+    back := Record.ParseJson(a, t.Done()).Must()
     Assert(back.mk_timing && back.rows.Len() == 1 && back.rows[0].bytes == 7)
     if p := back.rows[0].peer {
         Assert(p == "qjs")
@@ -25,8 +21,7 @@ test "record codec: a peer row's peer survives JSON" (sys: &System) {
 
 test "record codec: a record missing a field is refused" (sys: &System) {
     a := sys.arena
-    v := json.Parse(a, "{\"suite\": \"startup\", \"rows\": []}").Must()
-    _ = Record.FromJson(a, &v) else {
+    _ = Record.ParseJson(a, "{\"suite\": \"startup\", \"rows\": []}") else {
         return
     }
     Assert(false)

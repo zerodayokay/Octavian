@@ -465,8 +465,8 @@ test "L1-27 6.1: Summarize counts lone surrogates, pairs and BMP text below its 
     // Lone high, lone low, low then high (two lone halves, canonical), the pair, two- and three-byte text; each with
     // its UTF-16 units and whether it is UTF-8.
     var low_high: [6]u8 = [0; 6]
-    (mut low_high[0..3]).CopyFrom(Low[..])
-    (mut low_high[3..6]).CopyFrom(High[..])
+    (mut low_high[0..3]).CopyFrom(&Low)
+    (mut low_high[3..6]).CopyFrom(&High)
     high := High
     low := Low
     pair := Pair

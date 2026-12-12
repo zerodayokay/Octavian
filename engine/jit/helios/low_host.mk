@@ -6,8 +6,9 @@ import helios_ir
 import layout
 import oct_front.lumen
 
-/// The bit of a `CallFast` immediate that marks a host fast entry, the rest being its host-table index.
-export const LowHostEntryBit: u64 = 1 << 63
+/// The bit of a `CallFast` immediate that marks a host fast entry (06 B1), the rest being its host-table index; owned
+/// by `helios_ir`, whose Mach lift recognises host entries below this layer.
+export const LowHostEntryBit: u64 = helios_ir.MachHostEntryBit
 
 /// True when `CallFast` node immediate `imm` names a host fast entry; its host-table index is then the low word.
 export LowIsHostEntry(imm: u64): bool {
@@ -26,9 +27,10 @@ LowHostCall[S: LowSource](st: mut LowState, src: &S, b: mut Builder, g: mut heli
     }
     h := src.HostFast(prof.targets[0]) else { return false }
     run := ins.operands[3]
-    // The fast entry takes exactly its arity (`argc` == A); a function that may collect or run script has
-    // no fast entry (`fast_ok` == false); and a held guard kind leaves the call generic.
-    if !h.values || run.count != u32(h.arity) || (h.flags & (helios_ir.CallMayCollect | helios_ir.CallMayRunScript)) != 0 {
+    // The fast entry takes exactly its arity (12 5.6's `argc` = A); a function that may collect or run script has
+    // no fast entry (06 B1's `fast_ok`); entries requiring per-argument tag guards must route through `LowEmitCallOp`;
+    // and J23: a held guard kind leaves the call generic.
+    if !h.values || run.count != u32(h.arity) || h.arg_guards != 0 || (h.flags & (helios_ir.CallMayCollect | helios_ir.CallMayRunScript)) != 0 {
         return false
     }
     if b.SiteHolds(helios_ir.CheckKind.Function) || b.SiteHolds(helios_ir.CheckKind.SameRealm) {

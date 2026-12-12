@@ -117,7 +117,7 @@ export LdConst(s: mut sem.Sem) {
     k := s.Operand(1)
     c := s.Case("const", sem.FbNone)
     args := [k]
-    s.Return(c, s.ValueStep(c, sem.StepOp.ConstVal, args[..]))
+    s.Return(c, s.ValueStep(c, sem.StepOp.ConstVal, &args))
     s.Otherwise("GenericLdConst")
 }
 
@@ -127,7 +127,7 @@ export Mov(s: mut sem.Sem) {
     src := s.Operand(1)
     c := s.Case("mov", sem.FbNone)
     args := [src]
-    s.Return(c, s.ValueStep(c, sem.StepOp.MovVal, args[..]))
+    s.Return(c, s.ValueStep(c, sem.StepOp.MovVal, &args))
     s.Otherwise("GenericMov")
 }
 
@@ -136,7 +136,7 @@ export LdUndef(s: mut sem.Sem) {
     s.Begin(Cast[int](ops.OpCode(ops.Op.LdUndef)))
     c := s.Case("undef", sem.FbNone)
     var empty: [0]sem.Val = []
-    s.Return(c, s.ValueStep(c, sem.StepOp.Undefined, empty[..]))
+    s.Return(c, s.ValueStep(c, sem.StepOp.Undefined, &empty))
     s.Otherwise("GenericLdUndef")
 }
 
@@ -145,7 +145,7 @@ export LdNull(s: mut sem.Sem) {
     s.Begin(Cast[int](ops.OpCode(ops.Op.LdNull)))
     c := s.Case("null", sem.FbNone)
     var empty: [0]sem.Val = []
-    s.Return(c, s.ValueStep(c, sem.StepOp.Null, empty[..]))
+    s.Return(c, s.ValueStep(c, sem.StepOp.Null, &empty))
     s.Otherwise("GenericLdNull")
 }
 
@@ -154,7 +154,7 @@ export LdTrue(s: mut sem.Sem) {
     s.Begin(Cast[int](ops.OpCode(ops.Op.LdTrue)))
     c := s.Case("true", sem.FbNone)
     var empty: [0]sem.Val = []
-    s.Return(c, s.ValueStep(c, sem.StepOp.TrueVal, empty[..]))
+    s.Return(c, s.ValueStep(c, sem.StepOp.TrueVal, &empty))
     s.Otherwise("GenericLdTrue")
 }
 
@@ -163,7 +163,7 @@ export LdFalse(s: mut sem.Sem) {
     s.Begin(Cast[int](ops.OpCode(ops.Op.LdFalse)))
     c := s.Case("false", sem.FbNone)
     var empty: [0]sem.Val = []
-    s.Return(c, s.ValueStep(c, sem.StepOp.FalseVal, empty[..]))
+    s.Return(c, s.ValueStep(c, sem.StepOp.FalseVal, &empty))
     s.Otherwise("GenericLdFalse")
 }
 
@@ -178,7 +178,7 @@ export LdInt(s: mut sem.Sem) {
     v := s.Operand(1)
     c := s.Case("imm", sem.FbNone)
     args := [v]
-    s.Return(c, s.ValueStep(c, sem.StepOp.MovVal, args[..]))
+    s.Return(c, s.ValueStep(c, sem.StepOp.MovVal, &args))
     s.Otherwise("GenericLdInt")
 }
 

@@ -110,7 +110,7 @@ export GetSubstitution(
     named_captures: word.Value,
     template: word.Value,
 ): word.Value {
-    gt := runtime.ReserveTopWith(env, [matched, s, captures, named_captures, template, word.Undefined][..]) else {
+    gt := runtime.ReserveTopWith(env, &[matched, s, captures, named_captures, template, word.Undefined]) else {
         return word.Exc
     }
     defer runtime.Release(env, gt)

@@ -18,7 +18,7 @@ WrappedBody(env: mut Env, ck: mut Checks) {
         return
     }
     fn_rec := env.ss.GetShape(fn_sid)
-    target_idx := closure.NewFunction(mut *env.h, fn_sid, &fn_rec, 77, word.Undefined, closure.NoSlots[..]) else {
+    target_idx := closure.NewFunction(mut *env.h, fn_sid, &fn_rec, 77, word.Undefined, &closure.NoSlots) else {
         ck.That(false)
         return
     }
@@ -52,7 +52,7 @@ WrappedBody(env: mut Env, ck: mut Checks) {
     ck.That((wf_rec.flags & shape.ShapeFlagConstructor) == 0)
 
     // Rejects invalid instance type or non-object target.
-    ord_sid := Shape(&*env, cell.InstanceOrdinary, 0, 0, WrappedTestAttrs[..]) else {
+    ord_sid := Shape(&*env, cell.InstanceOrdinary, 0, 0, &WrappedTestAttrs) else {
         ck.That(false)
         return
     }

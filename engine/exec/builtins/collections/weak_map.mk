@@ -177,7 +177,7 @@ export WeakMapProtoGetOrInsertComputed(env: mut runtime.Env, fp: u64): word.Valu
         return found.val
     }
     // 6. Let value be ? Call(callback, undefined, « key »).
-    val := runtime.Call(env, t.Load(&*env.vs, 2), word.Undefined, [t.Load(&*env.vs, 1)][..])
+    val := runtime.Call(env, t.Load(&*env.vs, 2), word.Undefined, &[t.Load(&*env.vs, 1)])
     if word.IsSentinel(val) {
         return val
     }

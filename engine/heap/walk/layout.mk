@@ -137,7 +137,7 @@ ResolveLayoutCached(v: &HeapView, idx: u32, limit: u32, cache: mut ShapeCache): 
         cached = loaded.entry
         cache.entries[slot] = cached
     }
-    var r := ResolveFromCached(&cell, idx, limit, &cached)
+    var r := ResolveFromCached(&cell, idx, limit, &cached, v.c.ObjUsableSize())
     r.layout.gc = gc
     r.layout.sid = sid
     r.layout.cell = cell
@@ -198,7 +198,7 @@ LoadCachedShape(v: &HeapView, sid: u32): LoadedShape {
     )
 }
 
-ResolveFromCached(cell: &trusted.CellReader, idx: u32, limit: u32, cached: &CachedShape): Resolved {
+ResolveFromCached(cell: &trusted.CellReader, idx: u32, limit: u32, cached: &CachedShape, usable_size: u64): Resolved {
     var count: u32 = 0
     var var_bytes: u64 = 0
     if cached.itype.var_kind != trusted.VarNone {
@@ -224,7 +224,7 @@ ResolveFromCached(cell: &trusted.CellReader, idx: u32, limit: u32, cached: &Cach
         }
     }
     bytes := cached.min_bytes +% var_bytes +% (u64(cached.slots) << 3)
-    if bytes >= cage.UsableCageSize {
+    if bytes >= usable_size {
         return Unresolved(Fault.BadShape)
     }
     lay := Layout(
@@ -253,7 +253,7 @@ ResolveShape(v: &HeapView, cell: &trusted.CellReader, idx: u32, limit: u32, sid:
         if u32(t.instance_type) != sid || (t.flags & trusted.InstFlagInternalLayout) == 0 {
             return Unresolved(Fault.BadShape)
         }
-        return ResolveTyped(cell, idx, limit, t, 0)
+        return ResolveTyped(cell, idx, limit, t, 0, v.c.ObjUsableSize())
     }
     shape := v.shapes.RefExact(sid) else {
         return Unresolved(Fault.BadShape)
@@ -263,7 +263,7 @@ ResolveShape(v: &HeapView, cell: &trusted.CellReader, idx: u32, limit: u32, sid:
     if t.instance_type != rec.instance_type || !t.IsValid() || (t.flags & trusted.InstFlagInternalLayout) != 0 {
         return Unresolved(Fault.BadShape)
     }
-    r := ResolveTyped(cell, idx, limit, t, u32(rec.inline_cap))
+    r := ResolveTyped(cell, idx, limit, t, u32(rec.inline_cap), v.c.ObjUsableSize())
     if r.fault != Fault.None {
         return r
     }
@@ -303,8 +303,8 @@ ResolveFiller(cell: &trusted.CellReader, idx: u32, limit: u32): Resolved {
 
 /// Sizes a cell of instance type `t` with `slots` inline slots: the fixed size, plus, for a variable layout, the
 /// variable part its count field gives (`InstanceTypeDesc.VarBytes`: units, a presence bitmap, a minimum word, or a
-/// size word), padded to words. A size word that is no cell is a fault.
-ResolveTyped(cell: &trusted.CellReader, idx: u32, limit: u32, t: trusted.InstanceTypeDesc, slots: u32): Resolved {
+/// size word), padded to words (O1, O9, QR6, halo-followups Q3). A size word that is no cell is a fault.
+ResolveTyped(cell: &trusted.CellReader, idx: u32, limit: u32, t: trusted.InstanceTypeDesc, slots: u32, usable_size: u64): Resolved {
     header: u64 = if (t.flags & trusted.InstFlagNoWord1) != 0 { cage.CellHeaderBytes } else { cage.ObjectHeaderBytes }
     fixed := u32(t.fixed_internal_words)
     if fixed > Trunc[u32](trusted.MaxFixedInternalWords) {
@@ -328,7 +328,7 @@ ResolveTyped(cell: &trusted.CellReader, idx: u32, limit: u32, t: trusted.Instanc
     }
     bytes := min_bytes +% var_bytes +% (u64(slots) << 3)
     // No cell spans the whole usable cage (its null region alone is no cell), and its granule count must fit a u32.
-    if bytes >= cage.UsableCageSize {
+    if bytes >= usable_size {
         return Unresolved(Fault.BadShape)
     }
     lay := Layout(
@@ -401,7 +401,8 @@ Walker.CheckGcAgainstBlock(mut self, idx: u32, d: &BlockMeta, gc: u8) {
 /// for a private cell and the cluster for a public one.
 Walker.CheckLargeSpan(mut self, idx: u32, b: u32, d: &BlockMeta, gc: u8, bytes: u64): bool {
     start := u64(idx) << 3
-    if bytes > (u64(self.v.bt.LoadLargeRun(idx)) *% halo.LargePageBytes) || bytes > cage.UsableCageSize -% start {
+    usable := self.v.c.ObjUsableSize()
+    if start >= usable || bytes > (u64(self.v.bt.LoadLargeRun(idx)) *% halo.LargePageBytes) || bytes > usable -% start {
         self.report.Add(Fault.LargeCell, idx, 0)
         return false
     }

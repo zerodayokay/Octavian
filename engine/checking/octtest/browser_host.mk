@@ -134,7 +134,7 @@ BwInitImportMeta(
     _ = ctx_w
     url_bytes: []u8 = if module_id == 1 { b"https://example.test/entry.mjs" } else { b"https://example.test/dep.mjs" }
     u_val := octavian.CapiNewStringInEnv(env, url_bytes) else { return octavian.HostModuleStatus.Unsupported }
-    t := runtime.ReserveTopWith(env, [meta_obj, u_val][..]) else { return octavian.HostModuleStatus.Unsupported }
+    t := runtime.ReserveTopWith(env, &[meta_obj, u_val]) else { return octavian.HostModuleStatus.Unsupported }
     defer runtime.Release(env, t)
     k_atom := env.s.InternBytes(env.atoms, b"url") else { return octavian.HostModuleStatus.Unsupported }
     _ = runtime.GenericSetNamed(env, t.Load(&*env.vs, 0), k_atom, t.Load(&*env.vs, 1), true)
@@ -199,7 +199,7 @@ BwAsyncLeave(host: ?dyn.SharedRef, ctx_w: u64, prior: u64) {
 BwIncumbentNative(env: mut octavian.NativeEnv, fp: u64): octavian.Value {
     _ = fp
     var frames: [64]runtime.FramePc = [runtime.FramePc(fn_index: 0, pc: runtime.NoPc); 64]
-    n := runtime.WalkStack(&*env, mut frames[..])
+    n := runtime.WalkStack(&*env, mut frames)
     var visited: u32 = 0
     for i in 0..n {
         visited = visited +% 1
@@ -327,7 +327,7 @@ Bw1AndBw4Body(w: mut octavian.Inside, rc: mut BwRunCtx) {
         has_external: true,
         ctor: none,
         methods: EmptyBwMethods,
-        brand_slots: et_slots[..],
+        brand_slots: &et_slots,
         trace: none,
     )) else { return }
     node_id := w.RegisterNativeClass(octavian.NativeClassDesc(
@@ -338,7 +338,7 @@ Bw1AndBw4Body(w: mut octavian.Inside, rc: mut BwRunCtx) {
         has_external: true,
         ctor: none,
         methods: EmptyBwMethods,
-        brand_slots: node_slots[..],
+        brand_slots: &node_slots,
         trace: none,
     )) else { return }
     elem_id := w.RegisterNativeClass(octavian.NativeClassDesc(
@@ -349,7 +349,7 @@ Bw1AndBw4Body(w: mut octavian.Inside, rc: mut BwRunCtx) {
         has_external: true,
         ctor: none,
         methods: EmptyBwMethods,
-        brand_slots: elem_slots[..],
+        brand_slots: &elem_slots,
         trace: none,
     )) else { return }
 

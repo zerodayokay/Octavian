@@ -72,27 +72,27 @@ R(r: u32): lumen.Operand {
 
 E0(cb: mut lumen.CodeBuilder, op: ops.Op): lumen.LumenError!void {
     var none_ops: [0]lumen.Operand = []
-    _ = try cb.Emit(op, none_ops[..])
+    _ = try cb.Emit(op, &none_ops)
 }
 
 E1(cb: mut lumen.CodeBuilder, op: ops.Op, x: lumen.Operand): lumen.LumenError!void {
     arr := [x]
-    _ = try cb.Emit(op, arr[..])
+    _ = try cb.Emit(op, &arr)
 }
 
 E2(cb: mut lumen.CodeBuilder, op: ops.Op, x: lumen.Operand, y: lumen.Operand): lumen.LumenError!void {
     arr := [x, y]
-    _ = try cb.Emit(op, arr[..])
+    _ = try cb.Emit(op, &arr)
 }
 
 E3(cb: mut lumen.CodeBuilder, op: ops.Op, x: lumen.Operand, y: lumen.Operand, z: lumen.Operand): lumen.LumenError!void {
     arr := [x, y, z]
-    _ = try cb.Emit(op, arr[..])
+    _ = try cb.Emit(op, &arr)
 }
 
 E4(cb: mut lumen.CodeBuilder, op: ops.Op, x: lumen.Operand, y: lumen.Operand, z: lumen.Operand, w: lumen.Operand): lumen.LumenError!void {
     arr := [x, y, z, w]
-    _ = try cb.Emit(op, arr[..])
+    _ = try cb.Emit(op, &arr)
 }
 
 // Add r3, r2, r1 with a fresh Arith slot.
@@ -254,7 +254,7 @@ test "LV3 rejects a switch-table target inside an instruction or out of the code
     end := cb.NewLabel().Must()
     E2(mut cb, ops.Op.LdInt, R(2), lumen.OpImm(0)).Must()
     cases := [lumen.PendingSwitchCase(is_str: false, int_key: 1, str_atom: 0, target_label: end)]
-    k := cb.EmitSwitchTable(end, cases[..]).Must()
+    k := cb.EmitSwitchTable(end, &cases).Must()
     E2(mut cb, ops.Op.SwitchInt, R(2), lumen.OpConst(k)).Must()
     cb.BindLabel(end).Must()
     E1(mut cb, ops.Op.Return, R(2)).Must()
@@ -441,14 +441,14 @@ test "LV12 rejects child captures that name no place of the parent" (sys: &Syste
         lumen.CaptureDesc(kind: lumen.CaptureKind.Value, src_kind: lumen.CaptureSrc.ParentReg, index: 5),
         lumen.CaptureDesc(kind: lumen.CaptureKind.Cell, src_kind: lumen.CaptureSrc.ParentCapture, index: 0),
     ]
-    Assert(RuleOf(mut v, &rec, &Kids(caps: good[..])).IsNone())
+    Assert(RuleOf(mut v, &rec, &Kids(caps: &good)).IsNone())
     Assert(Is(RuleOf(mut v, &rec, &Alone), Rule.Captures))
     out := [lumen.CaptureDesc(kind: lumen.CaptureKind.Value, src_kind: lumen.CaptureSrc.ParentReg, index: 6)]
-    Assert(Is(RuleOf(mut v, &rec, &Kids(caps: out[..])), Rule.Captures))
+    Assert(Is(RuleOf(mut v, &rec, &Kids(caps: &out)), Rule.Captures))
     kind := [lumen.CaptureDesc(kind: lumen.CaptureKind.Value, src_kind: lumen.CaptureSrc.ParentCapture, index: 0)]
-    Assert(Is(RuleOf(mut v, &rec, &Kids(caps: kind[..])), Rule.Captures))
+    Assert(Is(RuleOf(mut v, &rec, &Kids(caps: &kind)), Rule.Captures))
     missing := [lumen.CaptureDesc(kind: lumen.CaptureKind.Cell, src_kind: lumen.CaptureSrc.ParentCapture, index: 1)]
-    Assert(Is(RuleOf(mut v, &rec, &Kids(caps: missing[..])), Rule.Captures))
+    Assert(Is(RuleOf(mut v, &rec, &Kids(caps: &missing)), Rule.Captures))
 }
 
 test "LV15 rejects positions off instruction starts and names of undeclared places" (sys: &System) {
@@ -511,14 +511,14 @@ test "LV5 rejects a function or switch-table constant named by two instructions"
     E3(mut cb, ops.Op.CreateClosure, R(3), lumen.OpConst(f), lumen.OpSlot(s1)).Must()
     E1(mut cb, ops.Op.Return, R(2)).Must()
     caps: [0]lumen.CaptureDesc = []
-    Assert(Is(RuleOf(mut v, &cb.Build().Must(), &Kids(caps: caps[..])), Rule.Constants))
+    Assert(Is(RuleOf(mut v, &cb.Build().Must(), &Kids(caps: &caps)), Rule.Constants))
 
     // Two SwitchInts over one table, every target past both: the first passes, the second is LV5's.
     var sw := Strict(sys.arena)
     end := sw.NewLabel().Must()
     E2(mut sw, ops.Op.LdInt, R(2), lumen.OpImm(0)).Must()
     cases := [lumen.PendingSwitchCase(is_str: false, int_key: 1, str_atom: 0, target_label: end)]
-    k := sw.EmitSwitchTable(end, cases[..]).Must()
+    k := sw.EmitSwitchTable(end, &cases).Must()
     E2(mut sw, ops.Op.SwitchInt, R(2), lumen.OpConst(k)).Must()
     E2(mut sw, ops.Op.SwitchInt, R(2), lumen.OpConst(k)).Must()
     sw.BindLabel(end).Must()
@@ -687,12 +687,12 @@ test "O05B LV11: suspend table accepts valid Yield/Await rows and rejects every 
 
     // 1. Valid generator with Yield -> GenResumeMode + Await (in AsyncGenerator) with R-bit bitmaps.
     var ok := Fresh(a, lumen.FunctionKind.AsyncGenerator, lumen.FlagStrict)
-    y_idx := ok.Emit(ops.Op.Yield, [R(2), R(1), lumen.OpIndex(0)][..]).Must()
+    y_idx := ok.Emit(ops.Op.Yield, &[R(2), R(1), lumen.OpIndex(0)]).Must()
     E2(mut ok, ops.Op.GenResumeMode, R(3), R(4)).Must()
-    a_idx := ok.Emit(ops.Op.Await, [R(2), R(4), lumen.OpIndex(1)][..]).Must()
+    a_idx := ok.Emit(ops.Op.Await, &[R(2), R(4), lumen.OpIndex(1)]).Must()
     E1(mut ok, ops.Op.AsyncReturn, R(2)).Must()
-    _ = ok.AddSuspend(y_idx, [u16(0), u16(1)][..]).Must()
-    _ = ok.AddSuspend(a_idx, [u16(0)][..]).Must()
+    _ = ok.AddSuspend(y_idx, &[u16(0), u16(1)]).Must()
+    _ = ok.AddSuspend(a_idx, &[u16(0)]).Must()
     var rec := ok.Build().Must()
     Assert(RuleOf(mut v, &rec, &Alone).IsNone())
 
@@ -706,9 +706,9 @@ test "O05B LV11: suspend table accepts valid Yield/Await rows and rejects every 
 
     // 3. Yield NOT followed by GenResumeMode -> LV11.
     var no_rm := Fresh(a, lumen.FunctionKind.Generator, lumen.FlagStrict)
-    yi := no_rm.Emit(ops.Op.Yield, [R(2), R(1), lumen.OpIndex(0)][..]).Must()
+    yi := no_rm.Emit(ops.Op.Yield, &[R(2), R(1), lumen.OpIndex(0)]).Must()
     E1(mut no_rm, ops.Op.Return, R(2)).Must()
-    _ = no_rm.AddSuspend(yi, [u16(0)][..]).Must()
+    _ = no_rm.AddSuspend(yi, &[u16(0)]).Must()
     Assert(Is(RuleOf(mut v, &no_rm.Build().Must(), &Alone), Rule.SuspendTable))
 
     // 4. Wrong resume_pc (points past GenResumeMode) -> LV11.
@@ -729,11 +729,11 @@ test "O05B LV11: suspend table accepts valid Yield/Await rows and rejects every 
 
     // 7. Out-of-order suspend index on instructions -> LV11.
     var ooo := Fresh(a, lumen.FunctionKind.Async, lumen.FlagStrict)
-    ai0 := ooo.Emit(ops.Op.Await, [R(2), R(1), lumen.OpIndex(1)][..]).Must()
-    ai1 := ooo.Emit(ops.Op.Await, [R(3), R(2), lumen.OpIndex(0)][..]).Must()
+    ai0 := ooo.Emit(ops.Op.Await, &[R(2), R(1), lumen.OpIndex(1)]).Must()
+    ai1 := ooo.Emit(ops.Op.Await, &[R(3), R(2), lumen.OpIndex(0)]).Must()
     E1(mut ooo, ops.Op.AsyncReturn, R(3)).Must()
-    _ = ooo.AddSuspend(ai0, [u16(0)][..]).Must()
-    _ = ooo.AddSuspend(ai1, [u16(0)][..]).Must()
+    _ = ooo.AddSuspend(ai0, &[u16(0)]).Must()
+    _ = ooo.AddSuspend(ai1, &[u16(0)]).Must()
     Assert(Is(RuleOf(mut v, &ooo.Build().Must(), &Alone), Rule.SuspendTable))
 
     // 8. Extra trailing suspend row with no matching instruction -> LV11.
@@ -761,7 +761,7 @@ test "O05B LV16: debug and quickened copy verifier accepts valid copies and reje
 
     // 1. Identical copy with empty breaks passes LV16.
     no_breaks: [0]BreakSite = []
-    VerifyDebugCopy(mut v, &base, bcode, no_breaks[..]).Must()
+    VerifyDebugCopy(mut v, &base, bcode, &no_breaks).Must()
 
     // 2. Valid debug copy patching BOTH a narrow opcode (pc 0) and a Wide-prefixed opcode (pc 3, op_off 4).
     copy := a.Slice[u8](bcode.Len()).Must()
@@ -776,7 +776,7 @@ test "O05B LV16: debug and quickened copy verifier accepts valid copies and reje
         BreakSite(pc: 0, opcode_off: 0, orig_opcode: orig0),
         BreakSite(pc: 3, opcode_off: 4, orig_opcode: orig3),
     ]
-    VerifyDebugCopy(mut v, &base, copy[..], sites[..]).Must()
+    VerifyDebugCopy(mut v, &base, copy[..], &sites).Must()
 
     // 3. Valid quickened copy (opcode in 0xC0..0xFD) passes VerifyQuickenedCopy, rejected if allow_quicken=false.
     qcopy := a.Slice[u8](bcode.Len()).Must()
@@ -785,7 +785,7 @@ test "O05B LV16: debug and quickened copy verifier accepts valid copies and reje
     }
     qcopy[0] = lumen.QuickenOpcodeMin
     VerifyQuickenedCopy(mut v, &base, qcopy[..]).Must()
-    Assert(Is(CopyRuleOf(mut v, &base, qcopy[..], no_breaks[..], false), Rule.DebugCopy))
+    Assert(Is(CopyRuleOf(mut v, &base, qcopy[..], &no_breaks, false), Rule.DebugCopy))
 
     // 4. Mutating an operand byte -> LV16 rejection.
     bad_opr := a.Slice[u8](bcode.Len()).Must()
@@ -793,7 +793,7 @@ test "O05B LV16: debug and quickened copy verifier accepts valid copies and reje
         bad_opr[i] = bcode[i]
     }
     bad_opr[2] = 99
-    Assert(Is(CopyRuleOf(mut v, &base, bad_opr[..], no_breaks[..], true), Rule.DebugCopy))
+    Assert(Is(CopyRuleOf(mut v, &base, bad_opr[..], &no_breaks, true), Rule.DebugCopy))
 
     // 5. Replacing the Wide prefix byte itself with Break instead of the opcode byte after prefix -> LV16 rejection.
     bad_pref := a.Slice[u8](bcode.Len()).Must()
@@ -802,16 +802,16 @@ test "O05B LV16: debug and quickened copy verifier accepts valid copies and reje
     }
     bad_pref[3] = ops.OpCode(ops.Op.Break)
     bad_sites := [BreakSite(pc: 3, opcode_off: 3, orig_opcode: lumen.PrefixWide)]
-    Assert(Is(CopyRuleOf(mut v, &base, bad_pref[..], bad_sites[..], true), Rule.DebugCopy))
+    Assert(Is(CopyRuleOf(mut v, &base, bad_pref[..], &bad_sites, true), Rule.DebugCopy))
 
     // 6. Missing BreakSite for a Break byte -> LV16 rejection.
-    Assert(Is(CopyRuleOf(mut v, &base, copy[..], no_breaks[..], true), Rule.DebugCopy))
+    Assert(Is(CopyRuleOf(mut v, &base, copy[..], &no_breaks, true), Rule.DebugCopy))
 
     // 7. Stray BreakSite on an unmodified instruction -> LV16 rejection.
-    Assert(Is(CopyRuleOf(mut v, &base, bcode, sites[..], true), Rule.DebugCopy))
+    Assert(Is(CopyRuleOf(mut v, &base, bcode, &sites, true), Rule.DebugCopy))
 
     // 8. Length mismatch -> LV16 rejection.
-    Assert(Is(CopyRuleOf(mut v, &base, bcode[0..bcode.Len() - 1], no_breaks[..], true), Rule.DebugCopy))
+    Assert(Is(CopyRuleOf(mut v, &base, bcode[0..bcode.Len() - 1], &no_breaks, true), Rule.DebugCopy))
 }
 
 CopyRuleOf(v: mut Verifier, base: &lumen.CodeRecord, copy_code: []u8, breaks: []BreakSite, allow_quicken: bool): ?Rule {

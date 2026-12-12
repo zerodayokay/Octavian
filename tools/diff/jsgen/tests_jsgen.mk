@@ -120,7 +120,7 @@ test "the random source: Below stays in range, Pick follows the weights' zeros" 
         _ = i
         n := r.Below(7)
         Assert(n >= 0 && n < 7)
-        Assert(r.Pick([0, 3, 0, 1][..]) % 2 == 1)
+        Assert(r.Pick(&[0, 3, 0, 1]) % 2 == 1)
     }
     var s := ForProgram(1, 0)
     var t := ForProgram(1, 0)

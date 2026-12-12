@@ -20,12 +20,12 @@ test "JR1b J38 committed realm leaf does not alias or grow and never resurrects"
     defer cells.Release()
     empty: [0]u64 = []
 
-    Assert((try cells.ValidateCommittedRealmLeaf(&deps, 7, 1, empty[..])))
-    Assert(!(try cells.ValidateCommittedRealmLeaf(&deps, 71, 1, empty[..])))
-    Assert(!(try cells.ValidateCommittedRealmLeaf(&deps, 0xFFFF_FFFF, 1, empty[..])))
+    Assert((try cells.ValidateCommittedRealmLeaf(&deps, 7, 1, &empty)))
+    Assert(!(try cells.ValidateCommittedRealmLeaf(&deps, 71, 1, &empty)))
+    Assert(!(try cells.ValidateCommittedRealmLeaf(&deps, 0xFFFF_FFFF, 1, &empty)))
     Assert(deps.ReadCommittedDep(71).IsNone() && deps.CommittedLen() == 64)
     Assert(DepTestRead(&deps, 7) == DepValid)
-    Assert(!(try cells.ValidateCommittedRealmLeaf(&deps, 7, 1, empty[..])))
+    Assert(!(try cells.ValidateCommittedRealmLeaf(&deps, 7, 1, &empty)))
     Assert(DepTestRead(&deps, 7) == DepValid)
 
     old := try cells.AllocCell()
@@ -33,12 +33,12 @@ test "JR1b J38 committed realm leaf does not alias or grow and never resurrects"
     Assert(cells.BreakCommittedRealmCell(&deps, 1, stale[0], 1))
     Assert((try cells.ReclaimRetired(2)) == 1)
     Assert((try cells.AllocCell()) == old)
-    Assert(!(try cells.ValidateCommittedRealmLeaf(&deps, 9, 1, stale[..])))
+    Assert(!(try cells.ValidateCommittedRealmLeaf(&deps, 9, 1, &stale)))
     Assert(DepTestRead(&deps, 9) == DepInvalid)
     fresh := [cells.Stamp(old)]
     Assert(!cells.BreakCommittedRealmCell(&deps, 1, stale[0], 3))
     Assert(cells.IsValidStamp(fresh[0]))
-    Assert(!(try cells.ValidateCommittedRealmLeaf(&deps, 9, 1, fresh[..])))
+    Assert(!(try cells.ValidateCommittedRealmLeaf(&deps, 9, 1, &fresh)))
     Assert(DepTestRead(&deps, 9) == DepInvalid)
 }
 
@@ -59,15 +59,15 @@ test "JR1b CT12.2 leaf registers real realm dependents before publishing VALID" 
     in_r1 := [r1.Stamp(c1), r1.Stamp(c2), r1.Stamp(c1)]
     in_r2 := [r2.Stamp(c1), r2.Stamp(c2)]
     unrelated := [r1.Stamp(c2)]
-    Assert(try r1.ValidateCommittedRealmLeaf(&d1, 10, 1, in_r1[..]))
-    Assert(try r2.ValidateCommittedRealmLeaf(&d2, 10, 2, in_r2[..]))
-    Assert(try r1.ValidateCommittedRealmLeaf(&d1, 20, 1, unrelated[..]))
+    Assert(try r1.ValidateCommittedRealmLeaf(&d1, 10, 1, &in_r1))
+    Assert(try r2.ValidateCommittedRealmLeaf(&d2, 10, 2, &in_r2))
+    Assert(try r1.ValidateCommittedRealmLeaf(&d1, 20, 1, &unrelated))
     Assert(DepTestRead(&d1, 10) == DepValid && DepTestRead(&d2, 10) == DepValid)
 
     Assert(r1.BreakCommittedRealmCell(&d1, 1, in_r1[0], 1))
     Assert(DepTestRead(&d1, 10) == DepInvalid)
     Assert(DepTestRead(&d1, 20) == DepValid && DepTestRead(&d2, 10) == DepValid)
-    Assert(!(try r1.ValidateCommittedRealmLeaf(&d1, 30, 1, in_r1[..])))
+    Assert(!(try r1.ValidateCommittedRealmLeaf(&d1, 30, 1, &in_r1)))
     Assert(DepTestRead(&d1, 30) == DepInvalid)
     Assert(r1.BreakCommittedRealmCell(&d1, 1, in_r1[1], 2))
     Assert(DepTestRead(&d1, 20) == DepInvalid && DepTestRead(&d2, 10) == DepValid)
@@ -95,7 +95,7 @@ test "JR1b a refused map head publishes INVALID without linking a cell" (sys: &S
     old_map.Release()
     stamps := [cells.Stamp(ProtectorNoElements)]
     index: u32 = 10
-    Assert(DepExpectOutOfMemory(mut cells, &d, index, stamps[..]))
+    Assert(DepExpectOutOfMemory(mut cells, &d, index, &stamps))
     Assert(DepTestRead(&d, index) == DepInvalid && !cells.code_heads.Has(index))
     Assert(cells.edges_len == 0 && cells.metas.Get(0).head == 0)
 }
@@ -116,7 +116,7 @@ test "JR1b edge allocation failure rolls back new links and preserves any prior 
             Assert(try cells.AddDependent(ProtectorNoElements, index, 1))
         }
         shared := [cells.Stamp(ProtectorArrayIterator)]
-        Assert(try cells.ValidateCommittedRealmLeaf(&d, 13, 1, shared[..]))
+        Assert(try cells.ValidateCommittedRealmLeaf(&d, 13, 1, &shared))
         // The failed registration starts by reusing free slots and then fills the remaining edge capacity.
         Assert(try cells.AddDependent(ProtectorArraySpecies, 11, 1))
         Assert(try cells.AddDependent(ProtectorTypedArraySpecies, 11, 1))
@@ -132,7 +132,7 @@ test "JR1b edge allocation failure rolls back new links and preserves any prior 
         for i in 2..stamps.Len() {
             stamps[i] = cells.Stamp(Trunc[u32](i))
         }
-        Assert(DepExpectOutOfMemory(mut cells, &d, index, stamps[..]))
+        Assert(DepExpectOutOfMemory(mut cells, &d, index, &stamps))
         Assert(DepTestRead(&d, index) == DepInvalid && cells.code_heads.Has(index) == keep_head)
         Assert(cells.edges_len == old_len && cells.free_edges_len == 2)
         Assert(cells.free_edges.Get(0) == old_free[0] && cells.free_edges.Get(1) == old_free[1])
@@ -146,7 +146,7 @@ test "JR1b edge allocation failure rolls back new links and preserves any prior 
         }
         // The restored free slots can be reused by another code object.
         reuse := [cells.Stamp(ProtectorArraySpecies), cells.Stamp(ProtectorTypedArraySpecies)]
-        Assert(try cells.ValidateCommittedRealmLeaf(&d, 12, 1, reuse[..]))
+        Assert(try cells.ValidateCommittedRealmLeaf(&d, 12, 1, &reuse))
         Assert(cells.BreakCommittedRealmCell(&d, 1, reuse[0], 1))
         Assert(DepTestRead(&d, 12) == DepInvalid && DepTestRead(&d, 13) == DepValid)
         Assert(cells.BreakCommittedRealmCell(&d, 1, shared[0], 2))
@@ -188,7 +188,7 @@ test "JR1b J38 acquire dependency read sees writes before VALID publication" (sy
         s.go DepObservePublished(runtime.Dedicated(sys.io), &d, &phase, &observed)
         // Relaxed: only the dependency byte publishes the preceding write to the observer.
         phase.Store(1, atomic.Relaxed)
-        valid = cells.ValidateCommittedRealmLeaf(&d, 7, 1, stamps[..]) else { false }
+        valid = cells.ValidateCommittedRealmLeaf(&d, 7, 1, &stamps) else { false }
     }
     // Relaxed: the observer has joined.
     Assert(valid && observed.Load(atomic.Relaxed) == 1)

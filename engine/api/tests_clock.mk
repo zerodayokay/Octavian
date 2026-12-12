@@ -23,7 +23,7 @@ ClockCheckBody(w: mut Inside, ctx: mut &ClockCheckCtx) {
     }
     off := clk.LocalOffsetSec(now_ns / 1_000_000_000)
     var tz_buf: [64]u8 = [0; 64]
-    tz_len := clk.WriteLocalTzId(mut tz_buf[..])
+    tz_len := clk.WriteLocalTzId(mut tz_buf)
     rs := env.root_scope else {
         return
     }

@@ -62,6 +62,24 @@ PutAscii(out: mut [NumberStringCap]u8, s: str): int {
     return b.Len()
 }
 
+/// 2^53: every integer below it is exactly a double, with neighbours at most 1 apart.
+const NumExactIntLimit: f64 = 9007199254740992.0
+const NumAsciiMinus: u8 = 0x2D
+
+/// Writes `-` when `neg`, then the decimal digits of `v`, into `out` at 0 and returns the byte count (Number::toString
+/// step 6 for an integral value below 2^53, so at most 17 bytes), two digits per read of the compile-time pair table
+/// (decimal.mk).
+PutIntegral(out: mut [NumberStringCap]u8, neg: bool, v: u64): int {
+    var pos := 0
+    if neg {
+        out[0] = NumAsciiMinus
+        pos = 1
+    }
+    end := pos + DecimalLen64(v)
+    WriteDecimalDigits(mut out[0..NumberStringCap], end, v)
+    return end
+}
+
 /// Number::toString(x, 10) written into the caller's buffer `out`, with no allocation; returns the byte count.
 // ECMA-262 6.1.6.1.20 Number::toString ( x, 10 ) (sec-numeric-types-number-tostring)
 export NumberToStringInto(out: mut [NumberStringCap]u8, x: f64): int {
@@ -83,10 +101,19 @@ export NumberToStringInto(out: mut [NumberStringCap]u8, x: f64): int {
     if math.IsInf(mag) {
         return PutAscii(mut *out, if neg { "-Infinity" } else { "Infinity" })
     }
+    // an integral magnitude below 2^53 is its own shortest digits (neighbouring doubles are at most 1
+    // apart, so no decimal with fewer significant digits rounds to it), and below 10^21 step 6 prints it whole:
+    // its plain decimal digits, with no shortest-digits search.
+    if mag < NumExactIntLimit {
+        iv := math.CastSat[i64](mag)
+        if Cast[f64](iv) == mag {
+            return PutIntegral(mut *out, neg, Cast[u64](iv))
+        }
+    }
     // 5. Shortest decimal digits via std.math.ShortestDigitsInto, into the 17 bytes an f64's shortest digits need at most
     // (f64 shortest decimal digits never exceed 17 bytes).
     var digits: [17]u8 = [0; 17]
-    d := math.ShortestDigitsInto(mut digits[..], mag)
+    d := math.ShortestDigitsInto(mut digits, mag)
     k := d.len
     n := d.exp + 1
 
@@ -556,7 +583,7 @@ export ToExponential(a: &Arena, x: f64, fraction_digits: i32, has_arg: bool): Nu
     }
     if !has_arg {
         var digits: [17]u8 = [0; 17]
-        d := math.ShortestDigitsInto(mut digits[..], mag)
+        d := math.ShortestDigitsInto(mut digits, mag)
         buf[pos] = digits[0]
         pos += 1
         if d.len > 1 {

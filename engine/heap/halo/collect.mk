@@ -17,7 +17,7 @@ import word
 // While the agent's old space is marking (L2-05), the pause first drains the SATB buffers into the marker (BR3), so
 // no entry outlives the cell it names, and promoted cells are placed black (OS7, NU6).
 
-/// HV2's `gc-every-alloc`: every allocation collects first (17 7.1; bit 0 of `oct_checking.stress`'s table, ).
+/// HV2's `gc-every-alloc`: every allocation collects first (17 7.1; bit 0 of `oct_checking.stress`'s table).
 export const StressGcEveryAlloc: u32 = 1 << 0
 /// HV1 after every collection: the frame loop's safepoint runs the agent's verifier after each nursery collection it
 /// runs (bit 1, `verify-heap`; `octavian`'s `Env.after_collect`).
@@ -92,7 +92,7 @@ impl barrier.RootVisitor for RemGather {
     }
 }
 
-/// Sets NU1's capacity to `blocks` (held to 8..512) and fixes it (`--nursery=<blocks>`, ): no adaptation after.
+/// Sets NU1's capacity to `blocks` (held to 8..512) and fixes it (`--nursery=<blocks>`): no adaptation after.
 export Nursery.FixCapacity(mut self, blocks: u32) {
     self.capacity = ClampBlocks(blocks)
     self.fixed = true
@@ -106,6 +106,11 @@ export Nursery.CollectionCount(&self): u32 {
 /// NU1's capacity in blocks.
 export Nursery.CapacityBlocks(&self): u32 {
     return self.capacity
+}
+
+/// True iff this nursery's block capacity was explicitly fixed (`--nursery` / `nursery_blocks`).
+export Nursery.IsFixed(&self): bool {
+    return self.fixed
 }
 
 ClampBlocks(blocks: u32): u32 {
@@ -188,6 +193,8 @@ Nursery.CollectWithMode[S: RootSource](
     if !barrier.MayCollect(&*p.agent_cx) {
         fail CannotCollect
     }
+    p.chunks.BeginGcReserve()
+    defer p.chunks.EndGcReserve()
     // BR3: the SATB buffers drained before any cell moves (a no-op unless marking).
     SafepointDrain(mut *p)
     if Flagged(&*p.agent_cx) {
@@ -534,7 +541,7 @@ export Nursery.Alloc[S: RootSource](
         fail InvalidSize
     }
     gc_bits := gc | barrier.BarrierBitsAtAlloc(p.agent_cx.stress)
-    if idx := BumpChecked(mut *p.agent_cx, size_bytes) {
+    if idx := BumpCheckedBounded(mut *p.agent_cx, size_bytes, p.c.ObjUsableSize()) {
         if !self.InitPlacement(p.c, &*p.bt, idx, size_bytes, shape_id, aux8, gc_bits, 0) {
             fail OutOfMemory
         }
@@ -571,12 +578,12 @@ Nursery.AllocSlow[S: RootSource](
     if self.DriveOldSpace(a, mut *p, mut *r) {
         self.RestoreLimit(mut *p)
     }
-    var idx := BumpChecked(mut *p.agent_cx, size_bytes)
+    var idx := BumpCheckedBounded(mut *p.agent_cx, size_bytes, p.c.ObjUsableSize())
     if idx.IsNone() {
         if Trunc[u32](self.blocks.Len()) >= self.capacity {
             _ = self.Collect(a, mut *p, mut *r) else {}
             self.RestoreLimit(mut *p)
-            idx = BumpChecked(mut *p.agent_cx, size_bytes)
+            idx = BumpCheckedBounded(mut *p.agent_cx, size_bytes, p.c.ObjUsableSize())
         }
     }
     if idx.IsNone() {
@@ -585,7 +592,7 @@ Nursery.AllocSlow[S: RootSource](
             ClampForStress(mut *p.agent_cx)
             fail err
         }
-        idx = BumpChecked(mut *p.agent_cx, size_bytes)
+        idx = BumpCheckedBounded(mut *p.agent_cx, size_bytes, p.c.ObjUsableSize())
     }
     got := idx else {
         self.RecoverSampleCursor(p.c, mut *p.agent_cx, bumped)

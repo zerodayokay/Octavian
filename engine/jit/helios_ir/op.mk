@@ -407,3 +407,20 @@ export const ParamArg0: u64 = 4
 export const SentinelExc: u64 = 0
 /// `ReturnSentinel` immediate: the TERM sentinel.
 export const SentinelTerm: u64 = 1
+
+/// High-bit tag in `Op.LoadGlobal` / `Op.StoreGlobal` immediate selecting `RealmRecord.scope_base`
+/// (script-scope lexical bindings, `01 EX8`) instead of `RealmRecord.dict_base`.
+export const GlobalScopeSlotBit: u64 = 0x8000_0000
+
+/// The `Op.LoadGlobal` / `Op.StoreGlobal` immediate for slot `slot` of the script-scope table (`is_scope`) or of the
+/// global dictionary, or `none` when `slot` would collide with `GlobalScopeSlotBit` (review NB-9).
+// INVARIANT NB-9: a slot index never reaches `GlobalScopeSlotBit` (both tables are indexed far below 2^31), so the bit
+// alone selects the table and the low bits are the slot; a slot that would set it is refused, leaving the generic
+// path, instead of silently addressing the other table.
+export GlobalSlotImm(slot: u32, is_scope: bool): ?u64 {
+    raw := u64(slot)
+    if (raw & GlobalScopeSlotBit) != 0 {
+        return none
+    }
+    return some(if is_scope { GlobalScopeSlotBit | raw } else { raw })
+}

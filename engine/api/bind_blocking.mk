@@ -275,66 +275,96 @@ export BlockingPackFlatStrFromTemp(env: &runtime.Env, arena: &Arena, t: &runtime
     return ListPushBytes(buf, tmp[..])
 }
 
-ResolveUnsharedBytesVal(env: &runtime.Env, val: word.Value): (err: u32, store_idx: u32, byte_off: u64, byte_len: u64) {
+ResolveUnsharedBytesVal(env: &runtime.Env, val: word.Value): (err: u32, buf_idx: u32, store_idx: u32, byte_off: u64, byte_len: u64) {
     if buffer.IsArrayBufferObj(env, val) {
         buf_idx := word.RefIndex(val)
         if buffer.IsSharedArrayBufferCell(env, buf_idx) || buffer.IsDetachedBuffer(env, buf_idx) {
-            return (err: 1, store_idx: 0, byte_off: 0, byte_len: 0)
+            return (err: 1, buf_idx: 0, store_idx: 0, byte_off: 0, byte_len: 0)
         }
         sidx := buffer.BufferStoreIdx(env, buf_idx)
         blen := buffer.ArrayBufferByteLength(env, buf_idx)
         if blen > 0xFFFF_FFFF {
-            return (err: 2, store_idx: 0, byte_off: 0, byte_len: 0)
+            return (err: 2, buf_idx: 0, store_idx: 0, byte_off: 0, byte_len: 0)
         }
-        return (err: 0, store_idx: sidx, byte_off: 0, byte_len: blen)
+        return (err: 0, buf_idx: buf_idx, store_idx: sidx, byte_off: 0, byte_len: blen)
     }
     if ta_kind := typedarray.TypedArrayKindOf(env, val) {
         w := typedarray.MakeTypedArrayWithBufferWitnessRecord(env, word.RefIndex(val), ta_kind)
         if buffer.IsSharedArrayBufferCell(env, w.buf_idx) || typedarray.IsTypedArrayOutOfBounds(&w) {
-            return (err: 1, store_idx: 0, byte_off: 0, byte_len: 0)
+            return (err: 1, buf_idx: 0, store_idx: 0, byte_off: 0, byte_len: 0)
         }
         sidx := buffer.BufferStoreIdx(env, w.buf_idx)
         blen := typedarray.TypedArrayByteLength(&w)
         if blen > 0xFFFF_FFFF {
-            return (err: 2, store_idx: 0, byte_off: 0, byte_len: 0)
+            return (err: 2, buf_idx: 0, store_idx: 0, byte_off: 0, byte_len: 0)
         }
-        return (err: 0, store_idx: sidx, byte_off: w.byte_offset, byte_len: blen)
+        return (err: 0, buf_idx: w.buf_idx, store_idx: sidx, byte_off: w.byte_offset, byte_len: blen)
     }
     if buffer.IsDataViewObj(env, val) {
         w := buffer.MakeDataViewWithBufferWitnessRecord(env, word.RefIndex(val))
         if buffer.IsSharedArrayBufferCell(env, w.buf_idx) || buffer.IsDataViewOutOfBounds(&w) {
-            return (err: 1, store_idx: 0, byte_off: 0, byte_len: 0)
+            return (err: 1, buf_idx: 0, store_idx: 0, byte_off: 0, byte_len: 0)
         }
         sidx := buffer.BufferStoreIdx(env, w.buf_idx)
         blen := buffer.DataViewWitnessByteLength(&w)
         if blen > 0xFFFF_FFFF {
-            return (err: 2, store_idx: 0, byte_off: 0, byte_len: 0)
+            return (err: 2, buf_idx: 0, store_idx: 0, byte_off: 0, byte_len: 0)
         }
-        return (err: 0, store_idx: sidx, byte_off: w.view_offset, byte_len: blen)
+        return (err: 0, buf_idx: w.buf_idx, store_idx: sidx, byte_off: w.view_offset, byte_len: blen)
     }
-    return (err: 1, store_idx: 0, byte_off: 0, byte_len: 0)
+    return (err: 1, buf_idx: 0, store_idx: 0, byte_off: 0, byte_len: 0)
 }
 
-ResolveUnsharedBytesArg(env: &runtime.Env, fp: u64, idx: u32): (err: u32, store_idx: u32, byte_off: u64, byte_len: u64) {
+ResolveUnsharedBytesArg(env: &runtime.Env, fp: u64, idx: u32): (err: u32, buf_idx: u32, store_idx: u32, byte_off: u64, byte_len: u64) {
     return ResolveUnsharedBytesVal(env, runtime.Arg(env, fp, idx))
 }
 
 /// Validates JS argument `idx` is an unshared, attached, in-bounds `ArrayBuffer`, `TypedArray`, or `DataView`.
 /// Returns `0` on success, `1` for `TypeError`, or `2` for `RangeError`.
 export BlockingCheckBytes(env: &runtime.Env, fp: u64, idx: u32): u32 {
-    (err, store_idx: _, byte_off: _, byte_len: _) := ResolveUnsharedBytesArg(env, fp, idx)
+    (err, buf_idx: _, store_idx: _, byte_off: _, byte_len: _) := ResolveUnsharedBytesArg(env, fp, idx)
     return err
 }
 
-/// Validates and copies JS argument `idx` (unshared `ArrayBuffer`, `TypedArray`, `DataView`) into `buf` using a single
-/// HV4-checked `CellBytes` view rather than per-byte reads.
+/// Validates and copies JS argument `idx` (unshared `ArrayBuffer`/`TypedArray`/`DataView`) into `buf` using a single
+/// HV4-checked `CellBytes` view, `HostExtViewSlice`, or chunked `ReadArrayBufferSlice` (`06 B6`, `B9`).
 export BlockingPackBytes(env: &runtime.Env, fp: u64, idx: u32, buf: mut List[u8]): u32 {
-    (err, store_idx, byte_off, byte_len) := ResolveUnsharedBytesArg(env, fp, idx)
+    (err, buf_idx, store_idx, byte_off, byte_len) := ResolveUnsharedBytesArg(env, fp, idx)
     if err != 0 {
         return err
     }
     if byte_len == 0 {
         return if ListPushU32(buf, 0) { 0 } else { 2 }
+    }
+    if buffer.IsHostExtBuffer(env, buf_idx) {
+        if bytes := env.HostExtViewSlice(buffer.BufferExternalMemId(env, buf_idx), byte_off, byte_len) {
+            return if ListPushBytes(buf, bytes) { 0 } else { 2 }
+        }
+    }
+    if buffer.IsDataStoreBuffer(env, buf_idx) || buffer.IsExternalMemBuffer(env, buf_idx) {
+        if !ListPushU32(buf, Trunc[u32](byte_len)) {
+            return 2
+        }
+        var tmp: [256]u8 = [0; 256]
+        var done: u64 = 0
+        for done < byte_len {
+            rem := byte_len -% done
+            step := if rem > 256 { u64(256) } else { rem }
+            n := Cast[int](step)
+            if !buffer.ReadArrayBufferSlice(env, buf_idx, byte_off +% done, mut tmp[0..n]) {
+                return 1
+            }
+            for k in 0..n {
+                if !ListPushU8(buf, tmp[k]) {
+                    return 2
+                }
+            }
+            done = done +% step
+        }
+        return 0
+    }
+    if store_idx == 0 {
+        return 1
     }
     store_size := buffer.BufferStoreSize(env, store_idx)
     bytes := env.s.bt.CellBytes(env.s.c, store_idx, store_size, elements.StoreHeaderBytes +% byte_off, byte_len) else {

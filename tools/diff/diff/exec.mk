@@ -75,7 +75,7 @@ Launch(a: &Arena, io: Io, argv: []str, out: &fs.File, err: &fs.File, budget: tim
     c.stdout = proc.Stdio.File(f: out)
     c.stderr = proc.Stdio.File(f: err)
     env := EngineEnv
-    c.env = proc.Env.Extend(vars: env[..])
+    c.env = proc.Env.Extend(vars: &env)
     (child, stdin, stdout, stderr) := proc.Spawn(a, io, &c) else e {
         return Ended.Failed(why: a.Fmt("cannot start {p}: {e}", (p: argv[0], e)) else { "cannot start" })
     }

@@ -65,7 +65,7 @@ NewNullProtoIn(env: mut runtime.Env): vm.Error!word.Value {
     root := try env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(cell.InstanceOrdinary, realm.ProtoNull, 4, 0, env.realm.Subspace(), 0))
     rec := env.ss.GetShape(root)
     var h := runtime.HeapOf(mut *env.s)
-    o := try closure.NewObjectCell(mut h, root, &rec, elements.KindPackedInt32, closure.NoSlots[..])
+    o := try closure.NewObjectCell(mut h, root, &rec, elements.KindPackedInt32, &closure.NoSlots)
     return word.EncodeObject(o.idx) else {
         fail vm.RangeError
     }
@@ -83,7 +83,7 @@ AllocMatchArrayCell(
 ): vm.Error!word.Value {
     rec := env.ss.GetShape(match_sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := try closure.NewObjectCell(mut h, match_sid, &rec, elements.KindPackedAny, closure.NoSlots[..])
+    o := try closure.NewObjectCell(mut h, match_sid, &rec, elements.KindPackedAny, &closure.NoSlots)
     if !h.InitValue(o.idx, o.size, elements.OffArrayLength, word.BoxInt32(0)) {
         fail vm.RangeError
     }
@@ -234,10 +234,10 @@ AllocMatchArrayAndStoreInline(
     len_v := word.BoxInt32(Trunc[i32](num_elems))
     if rec.internal_words == 1 && rec.inline_cap == 3 && arr_size == 48 && halo.IndexInNursery(h.Blocks(), arr_idx) {
         var arr_pack: [40]u8 = [0; 40]
-        PackLeU64(mut arr_pack[..], 8, len_v)
-        PackLeU64(mut arr_pack[..], 16, index_val)
-        PackLeU64(mut arr_pack[..], 24, et.Load(&*env.vs, s_slot))
-        PackLeU64(mut arr_pack[..], 32, word.Undefined)
+        PackLeU64(mut arr_pack, 8, len_v)
+        PackLeU64(mut arr_pack, 16, index_val)
+        PackLeU64(mut arr_pack, 24, et.Load(&*env.vs, s_slot))
+        PackLeU64(mut arr_pack, 32, word.Undefined)
         if !h.Blocks().CellWriteBytes(h.Cage(), arr_idx, 48, cage.OffElements, arr_pack[0..40]) {
             fail vm.RangeError
         }
@@ -265,12 +265,12 @@ AllocMatchArrayAndStoreInline(
     sv_idx := try h.Alloc(store_size, elements.LayoutOfKind(elements.KindPackedAny), 0)
     if halo.IndexInNursery(h.Blocks(), sv_idx) {
         var sv_pack: [80]u8 = [0; 80]
-        PackLeU32(mut sv_pack[..], 0, num_elems)
-        PackLeU32(mut sv_pack[..], 4, num_elems)
+        PackLeU32(mut sv_pack, 0, num_elems)
+        PackLeU32(mut sv_pack, 4, num_elems)
         var j: u32 = 0
         for j < num_elems {
             v := et.Load(&*env.vs, cap_base +% u64(j))
-            PackLeU64(mut sv_pack[..], 16 + Cast[int](j) * 8, v)
+            PackLeU64(mut sv_pack, 16 + Cast[int](j) * 8, v)
             j = j +% 1
         }
         body_len := 16 + Cast[int](num_elems) * 8
@@ -674,7 +674,7 @@ export TryStampMatchFromValsBumpOnly(
     return some(StampFastMatchArrayCells(c, bounds, base_idx, empty_str_idx, subj_word, cached_sid, prep.match_start, subj_span, subj_bytes, subj_parent_uoff, &prep.plan))
 }
 
-/// Strictly non-collecting nursery block-refill capability (, CS38): carries only `Nursery.Request` inputs
+/// Strictly non-collecting nursery block-refill capability (CS38): carries only `Nursery.Request` inputs
 /// (never `StrHeap`, `OldAllocator`, or `Env`, statically proving GC cannot run across its call).
 export view struct NurseryRefillCap {
     export c: &cage.Cage

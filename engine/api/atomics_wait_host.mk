@@ -616,7 +616,7 @@ ResolveWaitAsyncPendingCall(env: mut runtime.Env, pc: runtime.PendingCallMeta, t
     p := runtime.GetPinnedJobRoot(&*env, pc.promise_pin)
     res_fn := runtime.GetPinnedJobRoot(&*env, pc.resolve_pin)
     rej_fn := runtime.GetPinnedJobRoot(&*env, pc.reject_pin)
-    t := runtime.ReserveTopWith(env, [p, res_fn, rej_fn, word.Undefined][..]) else {
+    t := runtime.ReserveTopWith(env, &[p, res_fn, rej_fn, word.Undefined]) else {
         runtime.UnpinJobRoot(env, pc.promise_pin)
         runtime.UnpinJobRoot(env, pc.resolve_pin)
         runtime.UnpinJobRoot(env, pc.reject_pin)
@@ -660,7 +660,7 @@ InstallAtomicsWaitHost(env: mut runtime.Env): vm.Error!void {
     if !word.IsObject(atomics_obj) {
         return
     }
-    t := runtime.ReserveTopWith(env, [atomics_obj][..]) else {
+    t := runtime.ReserveTopWith(env, &[atomics_obj]) else {
         fail OutOfMemory
     }
     defer runtime.Release(env, t)

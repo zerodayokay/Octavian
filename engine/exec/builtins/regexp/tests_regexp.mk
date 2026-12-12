@@ -11,48 +11,48 @@ import runtime
 
 CtorBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     _ = a
-    // Default new RegExp: source "(?:)", flags "", lastIndex 0.
-    r0 := NewRegExp(env, NoArgs[..])
+    // Default new RegExp(): source "(?:)", flags "", lastIndex 0.
+    r0 := NewRegExp(env, &NoArgs)
     ck.That(word.IsObject(r0))
     ck.That(StrIs(env, GetProp(env, r0, "source"), "(?:)"))
     ck.That(StrIs(env, GetProp(env, r0, "flags"), ""))
     ck.That(NumIs(GetProp(env, r0, "lastIndex"), 0))
-    ck.That(StrIs(env, CallNative(env, NObjectToString, r0, NoArgs[..]), "[object RegExp]"))
+    ck.That(StrIs(env, CallNative(env, NObjectToString, r0, &NoArgs), "[object RegExp]"))
 
     // new RegExp(undefined, "g") -> source "(?:)", flags "g".
-    r1 := NewRegExp(env, [word.Undefined, Str(env, "g")][..])
+    r1 := NewRegExp(env, &[word.Undefined, Str(env, "g")])
     ck.That(StrIs(env, GetProp(env, r1, "source"), "(?:)") && StrIs(env, GetProp(env, r1, "flags"), "g"))
 
     // RegExp(re) without `new` returns `re` identically when constructor matches and flags is undefined.
-    same := CallRegExp(env, [r1][..])
+    same := CallRegExp(env, &[r1])
     ck.That(same == r1)
 
     // RegExp(re, "i") without `new` allocates a new RegExp with flags "i".
-    re_i := CallRegExp(env, [r1, Str(env, "i")][..])
+    re_i := CallRegExp(env, &[r1, Str(env, "i")])
     ck.That(word.IsObject(re_i) && re_i != r1)
     ck.That(StrIs(env, GetProp(env, re_i, "source"), "(?:)") && StrIs(env, GetProp(env, re_i, "flags"), "i"))
 
     // new RegExp(re) always creates a fresh RegExp object.
-    cloned := NewRegExp(env, [r1][..])
+    cloned := NewRegExp(env, &[r1])
     ck.That(word.IsObject(cloned) && cloned != r1 && StrIs(env, GetProp(env, cloned, "flags"), "g"))
 
     // RegExp(re) when re.constructor !== RegExp creates a new RegExp.
     ck.That(SetProp(env, r1, "constructor", word.BoxInt32(123)))
-    diff_ctor := CallRegExp(env, [r1][..])
+    diff_ctor := CallRegExp(env, &[r1])
     ck.That(word.IsObject(diff_ctor) && diff_ctor != r1 && StrIs(env, GetProp(env, diff_ctor, "flags"), "g"))
 
     // Custom new.target (must be a constructor) with custom prototype object.
     custom_nt := NativeObject(env, NCtor, true) else { word.Undefined }
     custom_proto := NewPlainObj(env)
     ck.That(DefineProp(env, custom_nt, "prototype", custom_proto))
-    sub := ConstructRegExpAs(env, [Str(env, "abc"), Str(env, "m")][..], custom_nt)
+    sub := ConstructRegExpAs(env, &[Str(env, "abc"), Str(env, "m")], custom_nt)
     ck.That(word.IsObject(sub))
     ck.That(runtime.GetPrototypeOf(env, word.RefIndex(sub)) == custom_proto)
     ck.That(GetProp(env, sub, "source") == word.Undefined)
-    ck.That(StrIs(env, CallNative(env, NSource, sub, NoArgs[..]), "abc"))
-    ck.That(CallNative(env, NMultiline, sub, NoArgs[..]) == word.True)
-    ck.That(CallNative(env, NGlobal, sub, NoArgs[..]) == word.False)
-    ck.That(StrIs(env, CallNative(env, NFlags, sub, NoArgs[..]), ""))
+    ck.That(StrIs(env, CallNative(env, NSource, sub, &NoArgs), "abc"))
+    ck.That(CallNative(env, NMultiline, sub, &NoArgs) == word.True)
+    ck.That(CallNative(env, NGlobal, sub, &NoArgs) == word.False)
+    ck.That(StrIs(env, CallNative(env, NFlags, sub, &NoArgs), ""))
 
     // Object coercion via ToString on pattern and flags.
     p_obj := NewPlainObj(env)
@@ -63,7 +63,7 @@ CtorBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     ck.That(DefineProp(env, m_f, "ret", Str(env, "iy")))
     ck.That(DefineProp(env, p_obj, "toString", m_p))
     ck.That(DefineProp(env, f_obj, "toString", m_f))
-    coerced := NewRegExp(env, [p_obj, f_obj][..])
+    coerced := NewRegExp(env, &[p_obj, f_obj])
     ck.That(StrIs(env, GetProp(env, coerced, "source"), "a+b") && StrIs(env, GetProp(env, coerced, "flags"), "iy"))
     ck.That(true)
 }
@@ -75,17 +75,17 @@ test "RegExp constructor: new RegExp, call RegExp(re), defaults, coercion, custo
 ErrorsBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     _ = a
     // Unknown flag, duplicate flag, incompatible u+v, lone surrogate flag -> SyntaxError.
-    ck.That(ThrewOf(env, NewRegExp(env, [Str(env, "a"), Str(env, "x")][..]), realm.IntrinsicId.SyntaxErrorProto))
-    ck.That(ThrewOf(env, NewRegExp(env, [Str(env, "a"), Str(env, "gg")][..]), realm.IntrinsicId.SyntaxErrorProto))
-    ck.That(ThrewOf(env, NewRegExp(env, [Str(env, "a"), Str(env, "uv")][..]), realm.IntrinsicId.SyntaxErrorProto))
+    ck.That(ThrewOf(env, NewRegExp(env, &[Str(env, "a"), Str(env, "x")]), realm.IntrinsicId.SyntaxErrorProto))
+    ck.That(ThrewOf(env, NewRegExp(env, &[Str(env, "a"), Str(env, "gg")]), realm.IntrinsicId.SyntaxErrorProto))
+    ck.That(ThrewOf(env, NewRegExp(env, &[Str(env, "a"), Str(env, "uv")]), realm.IntrinsicId.SyntaxErrorProto))
     lone_surr: [3]u8 = [0xED, 0xA0, 0x80]
-    ck.That(ThrewOf(env, NewRegExp(env, [Str(env, "a"), BytesStr(env, lone_surr[..])][..]), realm.IntrinsicId.SyntaxErrorProto))
+    ck.That(ThrewOf(env, NewRegExp(env, &[Str(env, "a"), BytesStr(env, &lone_surr)]), realm.IntrinsicId.SyntaxErrorProto))
 
     // Invalid pattern syntax -> SyntaxError.
-    ck.That(ThrewOf(env, NewRegExp(env, [Str(env, "(")][..]), realm.IntrinsicId.SyntaxErrorProto))
-    ck.That(ThrewOf(env, NewRegExp(env, [Str(env, "[z-a]")][..]), realm.IntrinsicId.SyntaxErrorProto))
-    ck.That(ThrewOf(env, NewRegExp(env, [Str(env, "(?<a>x)(?<a>y)")][..]), realm.IntrinsicId.SyntaxErrorProto))
-    ck.That(ThrewOf(env, NewRegExp(env, [Str(env, "\\p{NoSuchProp}"), Str(env, "u")][..]), realm.IntrinsicId.SyntaxErrorProto))
+    ck.That(ThrewOf(env, NewRegExp(env, &[Str(env, "(")]), realm.IntrinsicId.SyntaxErrorProto))
+    ck.That(ThrewOf(env, NewRegExp(env, &[Str(env, "[z-a]")]), realm.IntrinsicId.SyntaxErrorProto))
+    ck.That(ThrewOf(env, NewRegExp(env, &[Str(env, "(?<a>x)(?<a>y)")]), realm.IntrinsicId.SyntaxErrorProto))
+    ck.That(ThrewOf(env, NewRegExp(env, &[Str(env, "\\p{NoSuchProp}"), Str(env, "u")]), realm.IntrinsicId.SyntaxErrorProto))
 
     // Evaluation order: RegExpAlloc reads newTarget.prototype before ToString(pattern).
     nt := NativeObject(env, NCtor, true) else { word.Undefined }
@@ -93,7 +93,7 @@ ErrorsBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     proto_atom := env.s.InternBytes(env.atoms, "prototype".AsBytes()) else { 0 }
     d := runtime.PropertyDescriptor(present: runtime.DescGet | runtime.DescConfigurable, attrs: shape.AttrConfigurable, value: word.Undefined, get: throw_fn, set: word.Undefined)
     _ = runtime.DefineOwnProperty(env, word.RefIndex(nt), prop.AtomPropertyKey(env.s.Cells(), proto_atom), &d)
-    ck.That(ThrewOf(env, ConstructRegExpAs(env, [Str(env, "("), Str(env, "bad")][..], nt), realm.IntrinsicId.TypeErrorProto))
+    ck.That(ThrewOf(env, ConstructRegExpAs(env, &[Str(env, "("), Str(env, "bad")], nt), realm.IntrinsicId.TypeErrorProto))
 }
 
 test "RegExp constructor errors: invalid/duplicate/u+v/surrogate flags, invalid patterns, order" (sys: &System) {
@@ -103,7 +103,7 @@ test "RegExp constructor errors: invalid/duplicate/u+v/surrogate flags, invalid 
 PropsBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     _ = a
     // Canonical flag sorting `dgimsuvy` (without u+v together: test `dgimsy` + `u`, and `dgimsy` + `v`).
-    re_u := NewRegExp(env, [Str(env, "a"), Str(env, "yusmigd")][..])
+    re_u := NewRegExp(env, &[Str(env, "a"), Str(env, "yusmigd")])
     ck.That(StrIs(env, GetProp(env, re_u, "flags"), "dgimsuy"))
     ck.That(GetProp(env, re_u, "hasIndices") == word.True)
     ck.That(GetProp(env, re_u, "global") == word.True)
@@ -114,11 +114,11 @@ PropsBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     ck.That(GetProp(env, re_u, "unicodeSets") == word.False)
     ck.That(GetProp(env, re_u, "sticky") == word.True)
 
-    re_v := NewRegExp(env, [Str(env, "a"), Str(env, "yvsmigd")][..])
+    re_v := NewRegExp(env, &[Str(env, "a"), Str(env, "yvsmigd")])
     ck.That(StrIs(env, GetProp(env, re_v, "flags"), "dgimsvy"))
     ck.That(GetProp(env, re_v, "unicode") == word.False && GetProp(env, re_v, "unicodeSets") == word.True)
 
-    re_none := NewRegExp(env, [Str(env, "a")][..])
+    re_none := NewRegExp(env, &[Str(env, "a")])
     ck.That(StrIs(env, GetProp(env, re_none, "flags"), ""))
     ck.That(GetProp(env, re_none, "global") == word.False && GetProp(env, re_none, "sticky") == word.False)
 
@@ -128,31 +128,31 @@ PropsBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     ck.That(StrIs(env, GetProp(env, re_proto, "flags"), ""))
     ck.That(GetProp(env, re_proto, "global") == word.Undefined)
     ck.That(GetProp(env, re_proto, "unicodeSets") == word.Undefined)
-    ck.That(StrIs(env, CallNative(env, NToString, re_proto, NoArgs[..]), "/(?:)/"))
+    ck.That(StrIs(env, CallNative(env, NToString, re_proto, &NoArgs), "/(?:)/"))
 
     // Non-RegExp receivers throw TypeError on slot getters, but flags & toString are generic.
     plain := NewPlainObj(env)
-    ck.That(ThrewOf(env, CallNative(env, NSource, plain, NoArgs[..]), realm.IntrinsicId.TypeErrorProto))
-    ck.That(ThrewOf(env, CallNative(env, NGlobal, plain, NoArgs[..]), realm.IntrinsicId.TypeErrorProto))
-    ck.That(ThrewOf(env, CallNative(env, NSource, word.BoxInt32(42), NoArgs[..]), realm.IntrinsicId.TypeErrorProto))
-    ck.That(ThrewOf(env, CallNative(env, NFlags, word.Null, NoArgs[..]), realm.IntrinsicId.TypeErrorProto))
+    ck.That(ThrewOf(env, CallNative(env, NSource, plain, &NoArgs), realm.IntrinsicId.TypeErrorProto))
+    ck.That(ThrewOf(env, CallNative(env, NGlobal, plain, &NoArgs), realm.IntrinsicId.TypeErrorProto))
+    ck.That(ThrewOf(env, CallNative(env, NSource, word.BoxInt32(42), &NoArgs), realm.IntrinsicId.TypeErrorProto))
+    ck.That(ThrewOf(env, CallNative(env, NFlags, word.Null, &NoArgs), realm.IntrinsicId.TypeErrorProto))
 
     ck.That(DefineProp(env, plain, "global", word.BoxInt32(1)))
     ck.That(DefineProp(env, plain, "sticky", word.True))
     ck.That(DefineProp(env, plain, "unicode", word.BoxInt32(1)))
     ck.That(DefineProp(env, plain, "dotAll", word.BoxInt32(0)))
-    ck.That(StrIs(env, CallNative(env, NFlags, plain, NoArgs[..]), "guy"))
+    ck.That(StrIs(env, CallNative(env, NFlags, plain, &NoArgs), "guy"))
     ck.That(DefineProp(env, plain, "source", Str(env, "xyz")))
     ck.That(DefineProp(env, plain, "flags", Str(env, "guy")))
-    ck.That(StrIs(env, CallNative(env, NToString, plain, NoArgs[..]), "/xyz/guy"))
+    ck.That(StrIs(env, CallNative(env, NToString, plain, &NoArgs), "/xyz/guy"))
 
     // EscapeRegExpPattern: slashes, already-escaped slashes, line terminators, lone surrogates.
-    ck.That(StrIs(env, GetProp(env, NewRegExp(env, [Str(env, "/")][..]), "source"), "\\/"))
-    ck.That(StrIs(env, GetProp(env, NewRegExp(env, [Str(env, "\\/")][..]), "source"), "\\/"))
-    ck.That(StrIs(env, GetProp(env, NewRegExp(env, [Str(env, "\\\\/")][..]), "source"), "\\\\\\/"))
-    ck.That(StrIs(env, GetProp(env, NewRegExp(env, [Str(env, "[a/b]")][..]), "source"), "[a\\/b]"))
-    ck.That(StrIs(env, GetProp(env, NewRegExp(env, [Str(env, "a\nb\rc\u{2028}d\u{2029}e")][..]), "source"), "a\\nb\\rc\\u2028d\\u2029e"))
-    ck.That(StrIs(env, CallNative(env, NToString, NewRegExp(env, [Str(env, "a/b"), Str(env, "gi")][..]), NoArgs[..]), "/a\\/b/gi"))
+    ck.That(StrIs(env, GetProp(env, NewRegExp(env, &[Str(env, "/")]), "source"), "\\/"))
+    ck.That(StrIs(env, GetProp(env, NewRegExp(env, &[Str(env, "\\/")]), "source"), "\\/"))
+    ck.That(StrIs(env, GetProp(env, NewRegExp(env, &[Str(env, "\\\\/")]), "source"), "\\\\\\/"))
+    ck.That(StrIs(env, GetProp(env, NewRegExp(env, &[Str(env, "[a/b]")]), "source"), "[a\\/b]"))
+    ck.That(StrIs(env, GetProp(env, NewRegExp(env, &[Str(env, "a\nb\rc\u{2028}d\u{2029}e")]), "source"), "a\\nb\\rc\\u2028d\\u2029e"))
+    ck.That(StrIs(env, CallNative(env, NToString, NewRegExp(env, &[Str(env, "a/b"), Str(env, "gi")]), &NoArgs), "/a\\/b/gi"))
     ck.That(true)
 }
 
@@ -163,9 +163,9 @@ test "RegExp getters, canonical flags, source escaping, and toString" (sys: &Sys
 ExecLastIndexBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     _ = a
     // Non-global, non-sticky: always starts at 0 and does not touch lastIndex (even if non-writable).
-    re_plain := NewRegExp(env, [Str(env, "a")][..])
+    re_plain := NewRegExp(env, &[Str(env, "a")])
     ck.That(SetProp(env, re_plain, "lastIndex", word.BoxInt32(5)))
-    m0 := CallNative(env, NExec, re_plain, [Str(env, "ba")][..])
+    m0 := CallNative(env, NExec, re_plain, &[Str(env, "ba")])
     ck.That(StrIs(env, GetElem(env, m0, 0), "a") && NumIs(GetProp(env, m0, "index"), 1))
     ck.That(NumIs(GetProp(env, re_plain, "lastIndex"), 5))
 
@@ -173,37 +173,37 @@ ExecLastIndexBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     li_atom := env.s.InternBytes(env.atoms, "lastIndex".AsBytes()) else { 0 }
     ro_desc := runtime.PropertyDescriptor(present: runtime.DescWritable, attrs: 0, value: word.Undefined, get: word.Undefined, set: word.Undefined)
     _ = runtime.DefineOwnProperty(env, word.RefIndex(re_plain), prop.AtomPropertyKey(env.s.Cells(), li_atom), &ro_desc)
-    m0b := CallNative(env, NExec, re_plain, [Str(env, "ba")][..])
+    m0b := CallNative(env, NExec, re_plain, &[Str(env, "ba")])
     ck.That(StrIs(env, GetElem(env, m0b, 0), "a"))
 
     // Global `g`: advances lastIndex across matches and resets to 0 on miss.
-    re_g := NewRegExp(env, [Str(env, "ab"), Str(env, "g")][..])
-    mg1 := CallNative(env, NExec, re_g, [Str(env, "xab_ab")][..])
+    re_g := NewRegExp(env, &[Str(env, "ab"), Str(env, "g")])
+    mg1 := CallNative(env, NExec, re_g, &[Str(env, "xab_ab")])
     ck.That(NumIs(GetProp(env, mg1, "index"), 1) && NumIs(GetProp(env, re_g, "lastIndex"), 3))
-    mg2 := CallNative(env, NExec, re_g, [Str(env, "xab_ab")][..])
+    mg2 := CallNative(env, NExec, re_g, &[Str(env, "xab_ab")])
     ck.That(NumIs(GetProp(env, mg2, "index"), 4) && NumIs(GetProp(env, re_g, "lastIndex"), 6))
-    mg3 := CallNative(env, NExec, re_g, [Str(env, "xab_ab")][..])
+    mg3 := CallNative(env, NExec, re_g, &[Str(env, "xab_ab")])
     ck.That(mg3 == word.Null && NumIs(GetProp(env, re_g, "lastIndex"), 0))
 
     // Sticky `y`: must match at lastIndex; miss resets lastIndex to 0.
-    re_y := NewRegExp(env, [Str(env, "b"), Str(env, "y")][..])
-    ck.That(CallNative(env, NExec, re_y, [Str(env, "ab")][..]) == word.Null && NumIs(GetProp(env, re_y, "lastIndex"), 0))
+    re_y := NewRegExp(env, &[Str(env, "b"), Str(env, "y")])
+    ck.That(CallNative(env, NExec, re_y, &[Str(env, "ab")]) == word.Null && NumIs(GetProp(env, re_y, "lastIndex"), 0))
     ck.That(SetProp(env, re_y, "lastIndex", word.BoxInt32(1)))
-    my := CallNative(env, NExec, re_y, [Str(env, "ab")][..])
+    my := CallNative(env, NExec, re_y, &[Str(env, "ab")])
     ck.That(StrIs(env, GetElem(env, my, 0), "b") && NumIs(GetProp(env, my, "index"), 1) && NumIs(GetProp(env, re_y, "lastIndex"), 2))
 
     // ToLength on lastIndex: negative -> 0, NaN -> 0, float -> truncated, > length -> reset to 0 + null.
     ck.That(SetProp(env, re_g, "lastIndex", word.BoxInt32(-10)))
-    ck.That(NumIs(GetProp(env, CallNative(env, NExec, re_g, [Str(env, "ab")][..]), "index"), 0))
+    ck.That(NumIs(GetProp(env, CallNative(env, NExec, re_g, &[Str(env, "ab")]), "index"), 0))
     ck.That(SetProp(env, re_g, "lastIndex", word.Box(1.9)))
-    ck.That(NumIs(GetProp(env, CallNative(env, NExec, re_g, [Str(env, "xab")][..]), "index"), 1))
+    ck.That(NumIs(GetProp(env, CallNative(env, NExec, re_g, &[Str(env, "xab")]), "index"), 1))
     ck.That(SetProp(env, re_g, "lastIndex", word.BoxInt32(999)))
-    ck.That(CallNative(env, NExec, re_g, [Str(env, "ab")][..]) == word.Null && NumIs(GetProp(env, re_g, "lastIndex"), 0))
+    ck.That(CallNative(env, NExec, re_g, &[Str(env, "ab")]) == word.Null && NumIs(GetProp(env, re_g, "lastIndex"), 0))
 
     // Non-writable lastIndex on global throws TypeError on match and on miss.
     _ = runtime.DefineOwnProperty(env, word.RefIndex(re_g), prop.AtomPropertyKey(env.s.Cells(), li_atom), &ro_desc)
-    ck.That(ThrewOf(env, CallNative(env, NExec, re_g, [Str(env, "ab")][..]), realm.IntrinsicId.TypeErrorProto))
-    ck.That(ThrewOf(env, CallNative(env, NExec, re_g, [Str(env, "zz")][..]), realm.IntrinsicId.TypeErrorProto))
+    ck.That(ThrewOf(env, CallNative(env, NExec, re_g, &[Str(env, "ab")]), realm.IntrinsicId.TypeErrorProto))
+    ck.That(ThrewOf(env, CallNative(env, NExec, re_g, &[Str(env, "zz")]), realm.IntrinsicId.TypeErrorProto))
 }
 
 test "RegExp exec & RegExpBuiltinExec: global, sticky, non-global, lastIndex ToLength & writability" (sys: &System) {
@@ -213,13 +213,13 @@ test "RegExp exec & RegExpBuiltinExec: global, sticky, non-global, lastIndex ToL
 EmptyAndUnicodeBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     _ = a
     // Empty match: /(?:)/g leaves lastIndex = 0; /a*/y at lastIndex == length matches "".
-    re_empty := NewRegExp(env, [Str(env, ""), Str(env, "g")][..])
-    me := CallNative(env, NExec, re_empty, [Str(env, "ab")][..])
+    re_empty := NewRegExp(env, &[Str(env, ""), Str(env, "g")])
+    me := CallNative(env, NExec, re_empty, &[Str(env, "ab")])
     ck.That(StrIs(env, GetElem(env, me, 0), "") && NumIs(GetProp(env, me, "index"), 0) && NumIs(GetProp(env, re_empty, "lastIndex"), 0))
 
-    re_star_y := NewRegExp(env, [Str(env, "a*"), Str(env, "y")][..])
+    re_star_y := NewRegExp(env, &[Str(env, "a*"), Str(env, "y")])
     ck.That(SetProp(env, re_star_y, "lastIndex", word.BoxInt32(3)))
-    ms := CallNative(env, NExec, re_star_y, [Str(env, "baa")][..])
+    ms := CallNative(env, NExec, re_star_y, &[Str(env, "baa")])
     ck.That(StrIs(env, GetElem(env, ms, 0), "") && NumIs(GetProp(env, ms, "index"), 3) && NumIs(GetProp(env, re_star_y, "lastIndex"), 3))
 
     // AdvanceStringIndex semantics.
@@ -230,41 +230,41 @@ EmptyAndUnicodeBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     ck.That((AdvanceStringIndex(env, emoji_a, 2, true) else { 999 }) == 3)
 
     lone_hi_x: [4]u8 = [0xED, 0xA0, 0x80, 0x78]
-    lone_s := BytesStr(env, lone_hi_x[..])
+    lone_s := BytesStr(env, &lone_hi_x)
     ck.That((AdvanceStringIndex(env, lone_s, 0, true) else { 999 }) == 1)
 
     // Without `u`, /./g splits surrogate pair into high and low halves.
-    re_dot_g := NewRegExp(env, [Str(env, "."), Str(env, "g")][..])
+    re_dot_g := NewRegExp(env, &[Str(env, "."), Str(env, "g")])
     emoji := Str(env, "\u{1F600}")
     hi_bytes: [3]u8 = [0xED, 0xA0, 0xBD]
     lo_bytes: [3]u8 = [0xED, 0xB8, 0x80]
-    m1 := CallNative(env, NExec, re_dot_g, [emoji][..])
-    ck.That(BytesStrIs(env, GetElem(env, m1, 0), hi_bytes[..]) && NumIs(GetProp(env, re_dot_g, "lastIndex"), 1))
-    m2 := CallNative(env, NExec, re_dot_g, [emoji][..])
-    ck.That(BytesStrIs(env, GetElem(env, m2, 0), lo_bytes[..]) && NumIs(GetProp(env, re_dot_g, "lastIndex"), 2))
-    ck.That(CallNative(env, NExec, re_dot_g, [emoji][..]) == word.Null)
+    m1 := CallNative(env, NExec, re_dot_g, &[emoji])
+    ck.That(BytesStrIs(env, GetElem(env, m1, 0), &hi_bytes) && NumIs(GetProp(env, re_dot_g, "lastIndex"), 1))
+    m2 := CallNative(env, NExec, re_dot_g, &[emoji])
+    ck.That(BytesStrIs(env, GetElem(env, m2, 0), &lo_bytes) && NumIs(GetProp(env, re_dot_g, "lastIndex"), 2))
+    ck.That(CallNative(env, NExec, re_dot_g, &[emoji]) == word.Null)
 
     // With `u`, /./gu matches whole code point [0, 2).
-    re_dot_gu := NewRegExp(env, [Str(env, "."), Str(env, "gu")][..])
-    mu1 := CallNative(env, NExec, re_dot_gu, [emoji][..])
+    re_dot_gu := NewRegExp(env, &[Str(env, "."), Str(env, "gu")])
+    mu1 := CallNative(env, NExec, re_dot_gu, &[emoji])
     ck.That(StrIs(env, GetElem(env, mu1, 0), "\u{1F600}") && NumIs(GetProp(env, re_dot_gu, "lastIndex"), 2))
-    ck.That(CallNative(env, NExec, re_dot_gu, [emoji][..]) == word.Null)
+    ck.That(CallNative(env, NExec, re_dot_gu, &[emoji]) == word.Null)
 
     // With `u` and lastIndex = 1 (inside surrogate pair):
     // 1) /(?:)/gu: match.index == 1, match[0] == "", lastIndex == 0.
-    re_empty_gu := NewRegExp(env, [Str(env, ""), Str(env, "gu")][..])
+    re_empty_gu := NewRegExp(env, &[Str(env, ""), Str(env, "gu")])
     ck.That(SetProp(env, re_empty_gu, "lastIndex", word.BoxInt32(1)))
-    meu := CallNative(env, NExec, re_empty_gu, [emoji][..])
+    meu := CallNative(env, NExec, re_empty_gu, &[emoji])
     ck.That(NumIs(GetProp(env, meu, "index"), 1) && StrIs(env, GetElem(env, meu, 0), "") && NumIs(GetProp(env, re_empty_gu, "lastIndex"), 0))
     // 2) /\u{1F600}/gu: match.index == 1, match[0] == "\uDE00", lastIndex == 2.
-    re_cp_gu := NewRegExp(env, [Str(env, "\\u{1F600}"), Str(env, "gu")][..])
+    re_cp_gu := NewRegExp(env, &[Str(env, "\\u{1F600}"), Str(env, "gu")])
     ck.That(SetProp(env, re_cp_gu, "lastIndex", word.BoxInt32(1)))
-    mcpu := CallNative(env, NExec, re_cp_gu, [emoji][..])
-    ck.That(NumIs(GetProp(env, mcpu, "index"), 1) && BytesStrIs(env, GetElem(env, mcpu, 0), lo_bytes[..]) && NumIs(GetProp(env, re_cp_gu, "lastIndex"), 2))
+    mcpu := CallNative(env, NExec, re_cp_gu, &[emoji])
+    ck.That(NumIs(GetProp(env, mcpu, "index"), 1) && BytesStrIs(env, GetElem(env, mcpu, 0), &lo_bytes) && NumIs(GetProp(env, re_cp_gu, "lastIndex"), 2))
     // 3) /a/gu: skips pair and matches 'a' at index 2.
-    re_a_gu := NewRegExp(env, [Str(env, "a"), Str(env, "gu")][..])
+    re_a_gu := NewRegExp(env, &[Str(env, "a"), Str(env, "gu")])
     ck.That(SetProp(env, re_a_gu, "lastIndex", word.BoxInt32(1)))
-    mau := CallNative(env, NExec, re_a_gu, [emoji_a][..])
+    mau := CallNative(env, NExec, re_a_gu, &[emoji_a])
     ck.That(NumIs(GetProp(env, mau, "index"), 2) && StrIs(env, GetElem(env, mau, 0), "a") && NumIs(GetProp(env, re_a_gu, "lastIndex"), 3))
 }
 
@@ -275,29 +275,29 @@ test "RegExp empty matches, AdvanceStringIndex, and u-flag lastIndex inside surr
 GroupsAndIndicesBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     _ = a
     // Numbered captures including non-participating optional group.
-    re_cap := NewRegExp(env, [Str(env, "(a)(b)?(c)")][..])
-    mc := CallNative(env, NExec, re_cap, [Str(env, "ac")][..])
+    re_cap := NewRegExp(env, &[Str(env, "(a)(b)?(c)")])
+    mc := CallNative(env, NExec, re_cap, &[Str(env, "ac")])
     ck.That(StrIs(env, GetElem(env, mc, 0), "ac") && StrIs(env, GetElem(env, mc, 1), "a"))
     ck.That(GetElem(env, mc, 2) == word.Undefined && StrIs(env, GetElem(env, mc, 3), "c"))
     ck.That(NumIs(GetProp(env, mc, "length"), 4) && GetProp(env, mc, "groups") == word.Undefined)
 
     // Named groups (including __proto__ property name) have null prototype.
-    re_named := NewRegExp(env, [Str(env, "(?<first>[a-z]+)-(?<__proto__>[0-9]+)")][..])
-    mn := CallNative(env, NExec, re_named, [Str(env, "foo-42")][..])
+    re_named := NewRegExp(env, &[Str(env, "(?<first>[a-z]+)-(?<__proto__>[0-9]+)")])
+    mn := CallNative(env, NExec, re_named, &[Str(env, "foo-42")])
     gr := GetProp(env, mn, "groups")
     ck.That(word.IsObject(gr) && runtime.GetPrototypeOf(env, word.RefIndex(gr)) == word.Null)
     ck.That(StrIs(env, GetProp(env, gr, "first"), "foo") && StrIs(env, GetProp(env, gr, "__proto__"), "42"))
 
     // Duplicate named groups in alternatives: winning alternative fills groups.x.
-    re_dup := NewRegExp(env, [Str(env, "(?<x>a)|(?<x>b)")][..])
-    md1 := CallNative(env, NExec, re_dup, [Str(env, "b")][..])
+    re_dup := NewRegExp(env, &[Str(env, "(?<x>a)|(?<x>b)")])
+    md1 := CallNative(env, NExec, re_dup, &[Str(env, "b")])
     ck.That(StrIs(env, GetProp(env, GetProp(env, md1, "groups"), "x"), "b"))
-    md2 := CallNative(env, NExec, re_dup, [Str(env, "a")][..])
+    md2 := CallNative(env, NExec, re_dup, &[Str(env, "a")])
     ck.That(StrIs(env, GetProp(env, GetProp(env, md2, "groups"), "x"), "a"))
 
     // `d` flag (hasIndices): indices array, pair arrays, undefined non-participating group, indices.groups.
-    re_d := NewRegExp(env, [Str(env, "(?<w>a)(b)?"), Str(env, "d")][..])
-    md := CallNative(env, NExec, re_d, [Str(env, "za")][..])
+    re_d := NewRegExp(env, &[Str(env, "(?<w>a)(b)?"), Str(env, "d")])
+    md := CallNative(env, NExec, re_d, &[Str(env, "za")])
     indices := GetProp(env, md, "indices")
     ck.That(word.IsObject(indices))
     p0 := GetElem(env, indices, 0)
@@ -317,30 +317,30 @@ test "RegExp capture groups, named groups, duplicate named groups, and d-flag in
 TestCompileLimitsBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     _ = a
     // RegExp.prototype.test: respects lastIndex, custom exec, and throws on primitive exec return.
-    re := NewRegExp(env, [Str(env, "\\d+"), Str(env, "g")][..])
-    ck.That(CallNative(env, NTest, re, [Str(env, "a1b")][..]) == word.True && NumIs(GetProp(env, re, "lastIndex"), 2))
-    ck.That(CallNative(env, NTest, re, [Str(env, "a1b")][..]) == word.False && NumIs(GetProp(env, re, "lastIndex"), 0))
+    re := NewRegExp(env, &[Str(env, "\\d+"), Str(env, "g")])
+    ck.That(CallNative(env, NTest, re, &[Str(env, "a1b")]) == word.True && NumIs(GetProp(env, re, "lastIndex"), 2))
+    ck.That(CallNative(env, NTest, re, &[Str(env, "a1b")]) == word.False && NumIs(GetProp(env, re, "lastIndex"), 0))
 
     custom_exec := NativeObject(env, NCustomExec, false) else { word.Undefined }
     ck.That(DefineProp(env, custom_exec, "custom_ret", word.Null))
     ck.That(SetProp(env, re, "exec", custom_exec))
-    ck.That(CallNative(env, NTest, re, [Str(env, "123")][..]) == word.False)
+    ck.That(CallNative(env, NTest, re, &[Str(env, "123")]) == word.False)
     ck.That(GetProp(env, custom_exec, "called") == word.True)
 
     bad_exec := NativeObject(env, NBadExec, false) else { word.Undefined }
     ck.That(SetProp(env, re, "exec", bad_exec))
-    ck.That(ThrewOf(env, CallNative(env, NTest, re, [Str(env, "123")][..]), realm.IntrinsicId.TypeErrorProto))
+    ck.That(ThrewOf(env, CallNative(env, NTest, re, &[Str(env, "123")]), realm.IntrinsicId.TypeErrorProto))
 
     // RegExp.prototype.compile (Annex B): updates source/flags and resets lastIndex = 0; refuses flags with RegExp.
-    re_c := NewRegExp(env, [Str(env, "abc"), Str(env, "g")][..])
+    re_c := NewRegExp(env, &[Str(env, "abc"), Str(env, "g")])
     ck.That(SetProp(env, re_c, "lastIndex", word.BoxInt32(2)))
-    ck.That(CallNative(env, NCompile, re_c, [Str(env, "xyz"), Str(env, "i")][..]) == re_c)
+    ck.That(CallNative(env, NCompile, re_c, &[Str(env, "xyz"), Str(env, "i")]) == re_c)
     ck.That(StrIs(env, GetProp(env, re_c, "source"), "xyz") && StrIs(env, GetProp(env, re_c, "flags"), "i") && NumIs(GetProp(env, re_c, "lastIndex"), 0))
-    ck.That(ThrewOf(env, CallNative(env, NCompile, re_c, [re_c, Str(env, "g")][..]), realm.IntrinsicId.TypeErrorProto))
+    ck.That(ThrewOf(env, CallNative(env, NCompile, re_c, &[re_c, Str(env, "g")]), realm.IntrinsicId.TypeErrorProto))
 
     // Step limit exceeded -> RangeError naming regex_step_limit and the limit.
-    re_evil := NewRegExp(env, [Str(env, "(a+)+(?=b)")][..])
-    err_res := CallNative(env, NLimitExec, re_evil, [Str(env, "aaaaaaaaaaaa!")][..])
+    re_evil := NewRegExp(env, &[Str(env, "(a+)+(?=b)")])
+    err_res := CallNative(env, NLimitExec, re_evil, &[Str(env, "aaaaaaaaaaaa!")])
     ck.That(err_res == word.Exc && word.IsObject(env.s.agent_cx.pending))
     pending := env.s.agent_cx.pending
     env.s.agent_cx.pending = word.Undefined
@@ -350,7 +350,7 @@ TestCompileLimitsBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
 
     // Pending TERM bit -> word.Term.
     runtime.RaiseTermForTest(&*env)
-    term_res := CallNative(env, NExec, re_evil, [Str(env, "aaaaaaaaaaaaaaaaaaaaaaaaaaaa!")][..])
+    term_res := CallNative(env, NExec, re_evil, &[Str(env, "aaaaaaaaaaaaaaaaaaaaaaaaaaaa!")])
     ck.That(term_res == word.Term)
     ck.That(true)
 }
@@ -376,27 +376,27 @@ MovingGcRewriteBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     }
     proto_desc := runtime.PropertyDescriptor(present: runtime.DescGet | runtime.DescConfigurable, attrs: shape.AttrConfigurable, value: word.Undefined, get: proto_getter, set: word.Undefined)
     ck.That(!word.IsSentinel(runtime.DefineOwnProperty(env, word.RefIndex(nt1), prop.AtomPropertyKey(env.s.Cells(), proto_atom), &proto_desc)))
-    built := ConstructRegExpAs(env, [pat1, Str(env, "g")][..], nt1)
+    built := ConstructRegExpAs(env, &[pat1, Str(env, "g")], nt1)
     ck.That(word.IsObject(built))
     ck.That(runtime.GetPrototypeOf(env, word.RefIndex(built)) == custom_proto)
-    ck.That(StrIs(env, CallNative(env, NSource, built, NoArgs[..]), "hello"))
+    ck.That(StrIs(env, CallNative(env, NSource, built, &NoArgs), "hello"))
 
     // 2) RewriteRoots inside `pat_obj.toString` moves target `re1 -> re2` across compile/RegExpInitialize.
-    re_a := NewRegExp(env, [Str(env, "old"), Str(env, "")][..])
-    re_b := NewRegExp(env, [Str(env, "other"), Str(env, "")][..])
+    re_a := NewRegExp(env, &[Str(env, "old"), Str(env, "")])
+    re_b := NewRegExp(env, &[Str(env, "other"), Str(env, "")])
     pat_obj := NewPlainObj(env)
     mover := NativeObject(env, NMoverGetter, false) else { word.Undefined }
     ck.That(DefineProp(env, mover, "from", re_a))
     ck.That(DefineProp(env, mover, "to", re_b))
     ck.That(DefineProp(env, mover, "ret", Str(env, "abc")))
     ck.That(DefineProp(env, pat_obj, "toString", mover))
-    compiled := CallNative(env, NCompile, re_a, [pat_obj, Str(env, "i")][..])
+    compiled := CallNative(env, NCompile, re_a, &[pat_obj, Str(env, "i")])
     ck.That(compiled == re_b)
     ck.That(StrIs(env, GetProp(env, re_b, "source"), "abc") && StrIs(env, GetProp(env, re_b, "flags"), "i"))
 
     // 3) RewriteRoots inside lastIndex.valueOf moves `re1 -> re2` across RegExpBuiltinExec.
-    re1 := NewRegExp(env, [Str(env, "hi"), Str(env, "g")][..])
-    re2 := NewRegExp(env, [Str(env, "hi"), Str(env, "g")][..])
+    re1 := NewRegExp(env, &[Str(env, "hi"), Str(env, "g")])
+    re2 := NewRegExp(env, &[Str(env, "hi"), Str(env, "g")])
     li_obj := NewPlainObj(env)
     li_mover := NativeObject(env, NMoverGetter, false) else { word.Undefined }
     ck.That(DefineProp(env, li_mover, "from", re1))
@@ -404,7 +404,7 @@ MovingGcRewriteBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     ck.That(DefineProp(env, li_mover, "ret", word.BoxInt32(2)))
     ck.That(DefineProp(env, li_obj, "valueOf", li_mover))
     ck.That(SetProp(env, re1, "lastIndex", li_obj))
-    res := CallNative(env, NExec, re1, [Str(env, "__hi!")][..])
+    res := CallNative(env, NExec, re1, &[Str(env, "__hi!")])
     ck.That(StrIs(env, GetElem(env, res, 0), "hi") && NumIs(GetProp(env, res, "index"), 2))
     ck.That(NumIs(GetProp(env, re2, "lastIndex"), 4))
     ck.That(true)
@@ -417,7 +417,7 @@ test "RegExp moving-GC RewriteRoots across constructor and exec" (sys: &System) 
 MovingNurseryBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     // Allocate a RegExp in the attached nursery (via YoungClone), build a rope + slice subject in the nursery,
     // and trigger a real nursery Safepoint inside lastIndex.valueOf during `exec`.
-    re_old := NewRegExp(env, [Str(env, "(?<k>[a-z]+)"), Str(env, "gd")][..])
+    re_old := NewRegExp(env, &[Str(env, "(?<k>[a-z]+)"), Str(env, "gd")])
     re_young := YoungClone(env, re_old) else {
         ck.That(false)
         return
@@ -442,7 +442,7 @@ MovingNurseryBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     ck.That(SetProp(env, re_young, "lastIndex", li_obj))
 
     before_gc := env.s.nursery.CollectionCount()
-    m1 := CallNative(env, NExec, re_young, [subj][..])
+    m1 := CallNative(env, NExec, re_young, &[subj])
     ck.That(env.s.nursery.CollectionCount() > before_gc)
     ck.That(word.IsObject(m1))
     ck.That(StrIs(env, GetElem(env, m1, 0), "alpha"))
@@ -463,47 +463,47 @@ test "RegExp moving-GC real nursery evacuation over ropes, slices, named groups,
 O07ARegExpMethodsBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     _ = a
     // 1. ES2025 RegExp.escape
-    ck.That(StrIs(env, CallNative(env, NEscape, word.Undefined, [Str(env, "a.b+c(d)")][..]), "\\x61\\.b\\+c\\(d\\)"))
-    ck.That(StrIs(env, CallNative(env, NEscape, word.Undefined, [Str(env, "")][..]), ""))
-    ck.That(ThrewOf(env, CallNative(env, NEscape, word.Undefined, [word.BoxInt32(42)][..]), realm.IntrinsicId.TypeErrorProto))
+    ck.That(StrIs(env, CallNative(env, NEscape, word.Undefined, &[Str(env, "a.b+c(d)")]), "\\x61\\.b\\+c\\(d\\)"))
+    ck.That(StrIs(env, CallNative(env, NEscape, word.Undefined, &[Str(env, "")]), ""))
+    ck.That(ThrewOf(env, CallNative(env, NEscape, word.Undefined, &[word.BoxInt32(42)]), realm.IntrinsicId.TypeErrorProto))
 
     // 2. RegExp.prototype[@@match] (global + non-global)
-    re_g := NewRegExp(env, [Str(env, "\\d+"), Str(env, "g")][..])
-    m_all := CallNative(env, NSymMatch, re_g, [Str(env, "a1b22c333")][..])
+    re_g := NewRegExp(env, &[Str(env, "\\d+"), Str(env, "g")])
+    m_all := CallNative(env, NSymMatch, re_g, &[Str(env, "a1b22c333")])
     ck.That(NumIs(GetProp(env, m_all, "length"), 3))
     ck.That(StrIs(env, GetElem(env, m_all, 0), "1") && StrIs(env, GetElem(env, m_all, 1), "22") && StrIs(env, GetElem(env, m_all, 2), "333"))
 
     // 3. RegExp.prototype[@@matchAll] + %RegExpStringIteratorPrototype%.next
-    it := CallNative(env, NSymMatchAll, re_g, [Str(env, "x10y20")][..])
+    it := CallNative(env, NSymMatchAll, re_g, &[Str(env, "x10y20")])
     ck.That(word.IsObject(it))
-    n1 := CallNative(env, NReIterNext, it, NoArgs[..])
+    n1 := CallNative(env, NReIterNext, it, &NoArgs)
     ck.That(GetProp(env, n1, "done") == word.False && StrIs(env, GetElem(env, GetProp(env, n1, "value"), 0), "10"))
-    n2 := CallNative(env, NReIterNext, it, NoArgs[..])
+    n2 := CallNative(env, NReIterNext, it, &NoArgs)
     ck.That(GetProp(env, n2, "done") == word.False && StrIs(env, GetElem(env, GetProp(env, n2, "value"), 0), "20"))
-    n3 := CallNative(env, NReIterNext, it, NoArgs[..])
+    n3 := CallNative(env, NReIterNext, it, &NoArgs)
     ck.That(GetProp(env, n3, "done") == word.True && GetProp(env, n3, "value") == word.Undefined)
 
-    // 4. RegExp.prototype[@@replace] with named capture `$<k>`, `$&`, `$$`, $` , `$'`
-    re_rep := NewRegExp(env, [Str(env, "(?<k>[a-z]+)=(\\d+)"), Str(env, "g")][..])
-    rep_out := CallNative(env, NSymReplace, re_rep, [Str(env, "a=1,b=2"), Str(env, "[$<k>:$2:$&$$]")][..])
+    // 4. RegExp.prototype[@@replace] with named capture `$<k>`, `$&`, `$$`, `` $` ``, `$'`
+    re_rep := NewRegExp(env, &[Str(env, "(?<k>[a-z]+)=(\\d+)"), Str(env, "g")])
+    rep_out := CallNative(env, NSymReplace, re_rep, &[Str(env, "a=1,b=2"), Str(env, "[$<k>:$2:$&$$]")])
     ck.That(StrIs(env, rep_out, "[a:1:a=1$],[b:2:b=2$]"))
 
     // 5. RegExp.prototype[@@search] preserves previous lastIndex
-    re_s := NewRegExp(env, [Str(env, "bc")][..])
+    re_s := NewRegExp(env, &[Str(env, "bc")])
     ck.That(SetProp(env, re_s, "lastIndex", word.BoxInt32(9)))
-    ck.That(NumIs(CallNative(env, NSymSearch, re_s, [Str(env, "abcd")][..]), 1))
+    ck.That(NumIs(CallNative(env, NSymSearch, re_s, &[Str(env, "abcd")]), 1))
     ck.That(NumIs(GetProp(env, re_s, "lastIndex"), 9))
 
     // 6. RegExp.prototype[@@split] with capture group & limit
-    re_sp := NewRegExp(env, [Str(env, "(-)")][..])
-    sp := CallNative(env, NSymSplit, re_sp, [Str(env, "a-b-c"), word.BoxInt32(4)][..])
+    re_sp := NewRegExp(env, &[Str(env, "(-)")])
+    sp := CallNative(env, NSymSplit, re_sp, &[Str(env, "a-b-c"), word.BoxInt32(4)])
     ck.That(NumIs(GetProp(env, sp, "length"), 4))
     ck.That(StrIs(env, GetElem(env, sp, 0), "a") && StrIs(env, GetElem(env, sp, 1), "-") && StrIs(env, GetElem(env, sp, 2), "b") && StrIs(env, GetElem(env, sp, 3), "-"))
 
     // 7. String.prototype.{replace, replaceAll, split} string paths (SIMD StringIndexOfWords)
-    ck.That(StrIs(env, CallNative(env, NStrReplace, Str(env, "foo bar foo"), [Str(env, "foo"), Str(env, "baz")][..]), "baz bar foo"))
-    ck.That(StrIs(env, CallNative(env, NStrReplaceAll, Str(env, "foo bar foo"), [Str(env, "foo"), Str(env, "baz")][..]), "baz bar baz"))
-    ssp := CallNative(env, NStrSplit, Str(env, "x::y::z"), [Str(env, "::")][..])
+    ck.That(StrIs(env, CallNative(env, NStrReplace, Str(env, "foo bar foo"), &[Str(env, "foo"), Str(env, "baz")]), "baz bar foo"))
+    ck.That(StrIs(env, CallNative(env, NStrReplaceAll, Str(env, "foo bar foo"), &[Str(env, "foo"), Str(env, "baz")]), "baz bar baz"))
+    ssp := CallNative(env, NStrSplit, Str(env, "x::y::z"), &[Str(env, "::")])
     ck.That(NumIs(GetProp(env, ssp, "length"), 3) && StrIs(env, GetElem(env, ssp, 0), "x") && StrIs(env, GetElem(env, ssp, 1), "y") && StrIs(env, GetElem(env, ssp, 2), "z"))
 }
 
@@ -514,20 +514,20 @@ test "O07A RegExp.escape, @@match/@@matchAll/@@replace/@@search/@@split, RegExpS
 V3TestFastPathBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     _ = a
     // 1. Zero-allocation fast path on plain, global, and sticky RegExps.
-    re_plain := NewRegExp(env, [Str(env, "([a-z]+)@([a-z]+)\\.([a-z]{2,})")][..])
-    ck.That(CallNative(env, NTest, re_plain, [Str(env, "contact: alice@example.org!")][..]) == word.True)
-    ck.That(CallNative(env, NTest, re_plain, [Str(env, "no email here")][..]) == word.False)
+    re_plain := NewRegExp(env, &[Str(env, "([a-z]+)@([a-z]+)\\.([a-z]{2,})")])
+    ck.That(CallNative(env, NTest, re_plain, &[Str(env, "contact: alice@example.org!")]) == word.True)
+    ck.That(CallNative(env, NTest, re_plain, &[Str(env, "no email here")]) == word.False)
 
-    re_g := NewRegExp(env, [Str(env, "[a-z]+"), Str(env, "g")][..])
-    ck.That(CallNative(env, NTest, re_g, [Str(env, "ab cd")][..]) == word.True && NumIs(GetProp(env, re_g, "lastIndex"), 2))
-    ck.That(CallNative(env, NTest, re_g, [Str(env, "ab cd")][..]) == word.True && NumIs(GetProp(env, re_g, "lastIndex"), 5))
-    ck.That(CallNative(env, NTest, re_g, [Str(env, "ab cd")][..]) == word.False && NumIs(GetProp(env, re_g, "lastIndex"), 0))
+    re_g := NewRegExp(env, &[Str(env, "[a-z]+"), Str(env, "g")])
+    ck.That(CallNative(env, NTest, re_g, &[Str(env, "ab cd")]) == word.True && NumIs(GetProp(env, re_g, "lastIndex"), 2))
+    ck.That(CallNative(env, NTest, re_g, &[Str(env, "ab cd")]) == word.True && NumIs(GetProp(env, re_g, "lastIndex"), 5))
+    ck.That(CallNative(env, NTest, re_g, &[Str(env, "ab cd")]) == word.False && NumIs(GetProp(env, re_g, "lastIndex"), 0))
 
-    re_y := NewRegExp(env, [Str(env, "cd"), Str(env, "y")][..])
-    ck.That(CallNative(env, NTest, re_y, [Str(env, "abcd")][..]) == word.False && NumIs(GetProp(env, re_y, "lastIndex"), 0))
+    re_y := NewRegExp(env, &[Str(env, "cd"), Str(env, "y")])
+    ck.That(CallNative(env, NTest, re_y, &[Str(env, "abcd")]) == word.False && NumIs(GetProp(env, re_y, "lastIndex"), 0))
     ck.That(SetProp(env, re_y, "lastIndex", word.BoxInt32(2)))
-    ck.That(CallNative(env, NTest, re_y, [Str(env, "abcd")][..]) == word.True && NumIs(GetProp(env, re_y, "lastIndex"), 4))
-    ck.That(CallNative(env, NTest, re_y, [Str(env, "abcd")][..]) == word.False && NumIs(GetProp(env, re_y, "lastIndex"), 0))
+    ck.That(CallNative(env, NTest, re_y, &[Str(env, "abcd")]) == word.True && NumIs(GetProp(env, re_y, "lastIndex"), 4))
+    ck.That(CallNative(env, NTest, re_y, &[Str(env, "abcd")]) == word.False && NumIs(GetProp(env, re_y, "lastIndex"), 0))
 
     // 2. Overriding RegExp.prototype.exec MUST disable the fast path and invoke the override!
     re_proto := env.realm.GetIntrinsic(realm.IntrinsicId.RegExpProto)
@@ -535,7 +535,7 @@ V3TestFastPathBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     custom_exec := NativeObject(env, NCustomExec, false) else { word.Undefined }
     ck.That(DefineProp(env, custom_exec, "custom_ret", word.Null))
     ck.That(SetProp(env, re_proto, "exec", custom_exec))
-    ck.That(CallNative(env, NTest, re_plain, [Str(env, "alice@example.org")][..]) == word.False)
+    ck.That(CallNative(env, NTest, re_plain, &[Str(env, "alice@example.org")]) == word.False)
     ck.That(GetProp(env, custom_exec, "called") == word.True)
 
     // 3. Turning RegExp.prototype.exec into a throwing accessor MUST invoke the getter (never bypass!).
@@ -543,16 +543,16 @@ V3TestFastPathBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     throw_fn := NativeObject(env, NThrowGetter, false) else { word.Undefined }
     acc_desc := runtime.PropertyDescriptor(present: runtime.DescGet | runtime.DescConfigurable, attrs: shape.AttrConfigurable, value: word.Undefined, get: throw_fn, set: word.Undefined)
     _ = runtime.DefineOwnProperty(env, word.RefIndex(re_proto), prop.AtomPropertyKey(env.s.Cells(), exec_atom), &acc_desc)
-    ck.That(ThrewOf(env, CallNative(env, NTest, re_plain, [Str(env, "alice@example.org")][..]), realm.IntrinsicId.TypeErrorProto))
+    ck.That(ThrewOf(env, CallNative(env, NTest, re_plain, &[Str(env, "alice@example.org")]), realm.IntrinsicId.TypeErrorProto))
 
     // 4. Setting RegExp.prototype.exec to a callable returning primitive throws TypeError.
     bad_exec := NativeObject(env, NBadExec, false) else { word.Undefined }
     ck.That(DefineProp(env, re_proto, "exec", bad_exec))
-    ck.That(ThrewOf(env, CallNative(env, NTest, re_plain, [Str(env, "alice@example.org")][..]), realm.IntrinsicId.TypeErrorProto))
+    ck.That(ThrewOf(env, CallNative(env, NTest, re_plain, &[Str(env, "alice@example.org")]), realm.IntrinsicId.TypeErrorProto))
 
     // 5. Deleting RegExp.prototype.exec (dictionary mode) disables fast path and falls back to RegExpBuiltinExec (ECMA-262 22.2.7.1 step 4).
     _ = runtime.DeleteProperty(env, word.RefIndex(re_proto), prop.AtomPropertyKey(env.s.Cells(), exec_atom))
-    ck.That(CallNative(env, NTest, re_plain, [Str(env, "alice@example.org")][..]) == word.True)
+    ck.That(CallNative(env, NTest, re_plain, &[Str(env, "alice@example.org")]) == word.True)
 
     // Restore original exec for cleanliness.
     _ = DefineProp(env, re_proto, "exec", orig_exec)
@@ -600,9 +600,9 @@ StaleHintMockExecRegex(
 
 V3StaleCodeHintBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     _ = a
-    re := NewRegExp(env, [Str(env, "abc")][..])
+    re := NewRegExp(env, &[Str(env, "abc")])
     // Populate MetaValid via one initial exec, then inject a stale cached code_idx = 99.
-    _ = CallNative(env, NExec, re, [Str(env, "abc")][..])
+    _ = CallNative(env, NExec, re, &[Str(env, "abc")])
     info := ThisRegExpConst(&*env, re) else {
         ck.That(false)
         return
@@ -620,7 +620,7 @@ V3StaleCodeHintBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     }
 
     // Exec with stale hint 99 -> mock returns status 2 -> exec.mk MUST clear MetaHasRxCode so BuiltinExecIn re-caches 42!
-    m := CallNative(env, NExec, re, [Str(env, "abc")][..])
+    m := CallNative(env, NExec, re, &[Str(env, "abc")])
     ck.That(StrIs(env, GetElem(env, m, 0), "abc"))
     after_res := env.s.bt.CellLoadValue(env.s.c, info.idx, info.size, OffReserved)
     ck.That((after_res & MetaHasRxCode) != 0 && (after_res >> 40) == 42)
@@ -633,11 +633,11 @@ test "V3 [B-2] stale CodeTable code_index hint clears MetaHasRxCode and re-resol
 W2cSingleBumpAndDirectBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     _ = a
     // 1. Single-bump MatchArray covering: flat ASCII capture (< 32B), FormSlice capture (>= 32B),
-    // empty capture, non-participating (`undefined`) capture, and whole-subject capture.
-    re := NewRegExp(env, [Str(env, "(head)-([a-z]{36})-(?:(opt)|())-(tail)")][..])
+    //    empty capture, non-participating (`undefined`) capture, and whole-subject capture.
+    re := NewRegExp(env, &[Str(env, "(head)-([a-z]{36})-(?:(opt)|())-(tail)")])
     subj_str := "head-abcdefghijklmnopqrstuvwxyzabcdefghij--tail"
     // Warm up MetaValid + cached MatchArray shape on first exec.
-    m0 := CallNative(env, NExec, re, [Str(env, subj_str)][..])
+    m0 := CallNative(env, NExec, re, &[Str(env, subj_str)])
     ck.That(StrIs(env, GetElem(env, m0, 0), subj_str))
     ck.That(StrIs(env, GetElem(env, m0, 1), "head"))
     ck.That(StrIs(env, GetElem(env, m0, 2), "abcdefghijklmnopqrstuvwxyzabcdefghij"))
@@ -653,14 +653,14 @@ W2cSingleBumpAndDirectBody(env: mut runtime.Env, a: &Arena, ck: mut string.Check
         return
     }
     sub_word := word.EncodeStringUnchecked(sub_idx)
-    re_slice := NewRegExp(env, [Str(env, "prefix_([0-9]{40})_end")][..])
-    _ = CallNative(env, NExec, re_slice, [sub_word][..])
+    re_slice := NewRegExp(env, &[Str(env, "prefix_([0-9]{40})_end")])
+    _ = CallNative(env, NExec, re_slice, &[sub_word])
     // Second exec hits `TryBuildFastMatchArraySingleBump` with `FormSlice` over an ASCII slice of a non-ASCII parent.
-    m1 := CallNative(env, NExec, re_slice, [sub_word][..])
+    m1 := CallNative(env, NExec, re_slice, &[sub_word])
     ck.That(StrIs(env, GetElem(env, m1, 1), "0123456789012345678901234567890123456789"))
     // Root `m1` across a forced moving nursery collection and verify all single-bump cells survive cleanly!
     roots_m1: [1]word.Value = [m1]
-    rt_m1 := runtime.ReserveTopWith(env, roots_m1[..]) else {
+    rt_m1 := runtime.ReserveTopWith(env, &roots_m1) else {
         ck.That(false)
         return
     }
@@ -672,9 +672,9 @@ W2cSingleBumpAndDirectBody(env: mut runtime.Env, a: &Arena, ck: mut string.Check
     ck.That(StrIs(env, GetElem(env, m1_after, 1), "0123456789012345678901234567890123456789"))
 
     // 3. `TryFastExecDirect`: global `.exec` / `.test` advances `lastIndex`, resets to 0 on miss,
-    // and leaves `lastIndex` strictly unmutated when falling back (`stress != 0` forces `none`!).
-    re_g := NewRegExp(env, [Str(env, "abc"), Str(env, "g")][..])
-    _ = CallNative(env, NExec, re_g, [Str(env, "abc abc")][..])
+    //    and leaves `lastIndex` strictly unmutated when falling back (`stress != 0` forces `none`!).
+    re_g := NewRegExp(env, &[Str(env, "abc"), Str(env, "g")])
+    _ = CallNative(env, NExec, re_g, &[Str(env, "abc abc")])
     ck.That(SetProp(env, re_g, "lastIndex", word.BoxInt32(0)))
     var hooks := runtime.TierHooks.Default()
     hooks.exec_regex_fn = StaleHintMockExecRegex
@@ -744,11 +744,11 @@ W3bRefillMockExecRegex(
 
 W3bNurseryRefillAndFastStampBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     _ = a
-    re := NewRegExp(env, [Str(env, "([a-z]+)[-_]([0-9]{40})@([a-z]+)")][..])
+    re := NewRegExp(env, &[Str(env, "([a-z]+)[-_]([0-9]{40})@([a-z]+)")])
     subj_str := "head-0123456789012345678901234567890123456789@tail"
     subj := Str(env, subj_str)
     // Warm up MetaValid + cached MatchArray shape on first exec (via interpreter).
-    m0 := CallNative(env, NExec, re, [subj][..])
+    m0 := CallNative(env, NExec, re, &[subj])
     ck.That(StrIs(env, GetElem(env, m0, 0), subj_str))
     ck.That(StrIs(env, GetElem(env, m0, 1), "head"))
     ck.That(StrIs(env, GetElem(env, m0, 2), "0123456789012345678901234567890123456789"))
@@ -756,7 +756,7 @@ W3bNurseryRefillAndFastStampBody(env: mut runtime.Env, a: &Arena, ck: mut string
 
     // Root `re` and `subj` so we can also force a moving GC cleanly (CS38).
     roots_buf: [2]word.Value = [re, subj]
-    rt := runtime.ReserveTopWith(env, roots_buf[..]) else {
+    rt := runtime.ReserveTopWith(env, &roots_buf) else {
         ck.That(false)
         return
     }
@@ -827,7 +827,7 @@ W3bNurseryRefillAndFastStampBody(env: mut runtime.Env, a: &Arena, ck: mut string
         rt.Load(&*env.vs, 1),
         prep.capture_count,
         prep.cached_sid,
-        vals_end[..],
+        &vals_end,
         prep.subj_span,
         prep.subj_parent_uoff,
     )

@@ -65,7 +65,7 @@ test "temporal: TZif DST transitions, fractional offsets, and far-future POSIX T
 
     // Offset formatting
     var buf: [6]u8 = FormatOffsetTimeZoneIdentifier(0)
-    Assert(BytesEq(buf[..], b"+00:00"))
+    Assert(BytesEq(&buf, b"+00:00"))
     buf = FormatOffsetTimeZoneIdentifier(-19_800 * NsPerSecond)
-    Assert(BytesEq(buf[..], b"-05:30"))
+    Assert(BytesEq(&buf, b"-05:30"))
 }

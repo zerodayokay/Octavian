@@ -7,11 +7,19 @@ import std.atomic
 import std.coll
 import tuning
 
-/// Default number of hash buckets in a cluster WaiterTable.
+// Cluster-shared WaiterTable and ParkingTable (L3-46, L6-12, L6-13; 04-agents.md 5.2, 15.2, A37, A38, A41).
+// `WaiterBucketCount` buckets (`oct_exec.tuning.WaiterTableBucketCount`), each protected by an Io-free leaf
+// `atomic.Spin` lock holding arrival-ordered `WaiterEntry` records in inline `[BucketCap]WaiterEntry` storage with
+// outside-lock `extra` spill chunks for unbounded `A45` counts (zero allocations under lock `A37`, 100% `Send + Share`).
+// No entry holds a cage reference (`Ref`, `Local`, `Global`) — only plain `(key, BlockRef, agent signifier, kind, ticket, entry_id, enqueued_at)`.
+
+/// Default number of hash buckets in a cluster WaiterTable (`04-agents.md` 15.2, `AES A-6`).
 export const WaiterBucketCount: int = tuning.WaiterTableBucketCount
 
-/// Pre-allocated arrival-ordered inline entry slots per bucket (zero allocations under bucket spin lock).
-const BucketCap: int = 64
+/// Pre-allocated arrival-ordered inline entry slots per bucket (zero allocations under bucket spin lock, `A37`). Eight
+/// keep a table of `WaiterBucketCount` buckets at a few hundred KiB, where 64 made two resident MiB-scale tables per
+/// cluster before any agent waits; a bucket past eight spills outside the lock as before (`A45`).
+const BucketCap: int = 8
 
 /// Number of histogram slots for bucket chain length measurement (0..62 exact, 63 = >=63).
 const ChainHistBins: int = 64
@@ -125,14 +133,14 @@ const EmptyWaiterEntry: WaiterEntry = WaiterEntry(
 )
 
 linear struct WaiterBucket {
-    entries: [64]WaiterEntry
+    entries: [BucketCap]WaiterEntry
     spill: HeapList[WaiterEntry]
     len: int
 }
 
 NewWaiterSpin(alloc: &Alloc): atomic.Spin[WaiterBucket] {
     return atomic.Spin[WaiterBucket].New(WaiterBucket(
-        entries: [EmptyWaiterEntry; 64],
+        entries: [EmptyWaiterEntry; BucketCap],
         spill: HeapList[WaiterEntry].New(alloc),
         len: 0,
     ))
@@ -186,9 +194,9 @@ impl NotifyAgentGuard for NoopNotifyAgentGuard {
     }
 }
 
-/// Cluster-shared waiter table.
-/// Every bucket lock is a leaf `atomic.Spin` taking no `Io`, no `mut Heap`, and doing zero allocations under lock.
-/// Buckets hold 64 inline entries plus dynamic `HeapList` spill grown strictly outside the bucket spin lock.
+/// Cluster-shared waiter table (`L3-46`, `L6-13`, `O08`, `04-agents.md` 15.2, A37, A38, A41, AES A-6).
+/// Every bucket lock is a leaf `atomic.Spin` taking no `Io`, no `mut Heap`, and doing zero allocations under lock (`A37`).
+/// Buckets hold `BucketCap` inline entries plus dynamic `HeapList` spill grown strictly outside the bucket spin lock (`A45`).
 export linear mut view struct WaiterTable {
     heap: &Heap
     // lock waiter-table
@@ -200,12 +208,13 @@ export linear mut view struct WaiterTable {
 }
 
 /// Constructs a `WaiterBucketCount`-bucket `WaiterTable` backed by `h` with O(1) inline slots per bucket
-/// plus outside-lock `HeapList` spill when a bucket exceeds 64 entries (`A37`, `A45`).
+/// plus outside-lock `HeapList` spill when a bucket exceeds `BucketCap` entries (`A37`, `A45`).
 export WaiterTable.New(h: &Heap, init_bucket_cap: int): OutOfMemory!WaiterTable from h {
     _ = init_bucket_cap
     alloc := h.Alloc()
+    // One allocation of the final size: pushing into a growing list left every outgrown copy behind.
     // lock waiter-table
-    var list := HeapList[atomic.Spin[WaiterBucket]].New(alloc)
+    var list := try HeapList[atomic.Spin[WaiterBucket]].WithCapacity(alloc, WaiterBucketCount)
     for _ in 0..WaiterBucketCount {
         sp := NewWaiterSpin(alloc)
         list.Push(alloc, sp) else err {
@@ -473,7 +482,7 @@ export WaiterTable.NotifyCheckedWith[S: sync.Sync, G: NotifyAgentGuard](
             return 0
         }
         if cur_len <= BucketCap || count <= Trunc[u32](BucketCap) {
-            var local_removed: [64]WaiterEntry = [EmptyWaiterEntry; 64]
+            var local_removed: [BucketCap]WaiterEntry = [EmptyWaiterEntry; BucketCap]
             var removed: int = 0
             var write_idx: int = 0
             max_take := if count > Trunc[u32](BucketCap) { BucketCap } else { Cast[int](count) }
@@ -517,7 +526,7 @@ export WaiterTable.NotifyCheckedWith[S: sync.Sync, G: NotifyAgentGuard](
             }
             return Trunc[u32](removed)
         }
-        // Bucket > 64 entries and count > 64: pre-size `removed_out` outside the bucket spin lock (`A37`, `A45`).
+        // Bucket > BucketCap entries and count > BucketCap: pre-size `removed_out` outside the bucket spin lock (`A37`, `A45`).
         g.Unlock()
         need_cap := cur_len
         try removed_out.Resize(old_len + need_cap, EmptyWaiterEntry)

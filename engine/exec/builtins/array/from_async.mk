@@ -205,7 +205,7 @@ AllocResumeCell(env: mut runtime.Env, t: &runtime.Temps, sid: u32, fn_idx: u32, 
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
     caps := [word.BoxInt32(kind), word.Undefined]
-    f := closure.NewFunction(mut h, sid, &rec, fn_idx, word.Undefined, caps[..]) else {
+    f := closure.NewFunction(mut h, sid, &rec, fn_idx, word.Undefined, &caps) else {
         return runtime.InternalIn(env)
     }
     size := closure.FunctionCellSize(2, 2)
@@ -535,7 +535,7 @@ MapOrStore(env: mut runtime.Env, t: &runtime.Temps): word.Value {
     t.Store(mut *env.vs, FaTmpA, StGet(env, t, StMapFn))
     k := StU64(env, t, StK)
     if SlotDefined(&*env, t, FaTmpA) {
-        mapped := runtime.Call(env, t.Load(&*env.vs, FaTmpA), StGet(env, t, StThisArg), [t.Load(&*env.vs, FaVal), Num(k)][..])
+        mapped := runtime.Call(env, t.Load(&*env.vs, FaTmpA), StGet(env, t, StThisArg), &[t.Load(&*env.vs, FaVal), Num(k)])
         if mapped == word.Term {
             return word.Term
         }

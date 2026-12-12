@@ -23,7 +23,7 @@ DefineWrappedFnProp(env: mut runtime.Env, f_val: word.Value, key: prop.PropertyK
     return object.DefinePropertyOrThrow(env, word.RefIndex(f_val), key, &runtime.DataDescriptor(v, FnPropAttrs))
 }
 
-// Spec (TC39 ShadowRealm Stage 2.7): 7.3.12 CopyNameAndLength (F, Target [ , prefix [ , argCount ] ]) (esid sec-copynameandlength)
+// Spec (TC39 ShadowRealm Stage 2.7): 7.3.12 CopyNameAndLength (F, Target [, prefix [, argCount ] ]) (esid sec-copynameandlength)
 /// Copies `length` and `name` from `t[target_slot]` onto wrapped function `t[wf_slot]` (`argCount = 0`).
 /// Returns `word.True` on success, or a sentinel (`word.Exc` / `word.Term`) on abrupt completion.
 CopyNameAndLength(env: mut runtime.Env, t: &runtime.Temps, wf_slot: u64, target_slot: u64): word.Value {
@@ -77,7 +77,7 @@ CopyNameAndLength(env: mut runtime.Env, t: &runtime.Temps, wf_slot: u64, target_
 /// Any abrupt non-`Term` error throws `TypeError` associated with `caller_realm_id`.
 export WrappedFunctionCreate(env: mut runtime.Env, caller_realm_id: u32, target_val: word.Value): word.Value {
     // Temporaries: 0 = Target, 1 = new wrapped function.
-    t := runtime.ReserveTopWith(env, [target_val, word.Undefined][..]) else {
+    t := runtime.ReserveTopWith(env, &[target_val, word.Undefined]) else {
         return word.Exc
     }
     defer runtime.Release(env, t)
@@ -138,7 +138,7 @@ export WrappedFunctionCreate(env: mut runtime.Env, caller_realm_id: u32, target_
 export GetWrappedValue(env: mut runtime.Env, caller_realm_id: u32, val: word.Value): word.Value {
     // 1. If value is an Object, then
     if word.IsObject(val) {
-        t := runtime.ReserveTopWith(env, [val][..]) else {
+        t := runtime.ReserveTopWith(env, &[val]) else {
             return word.Exc
         }
         defer runtime.Release(env, t)

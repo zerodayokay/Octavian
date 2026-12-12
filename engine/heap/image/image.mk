@@ -27,15 +27,23 @@ export const SnapshotHeaderBytes: int = 64
 /// Fixed section count in version 1 (`atoms`, `symbols`, `shapes`, `cells`, `relocs`, `intrinsics`, `globals`).
 export const SnapshotSectionCount: u32 = 7
 
+/// Section count when `SnapshotFlagHasCode` is set (sections 1-7 + Section 8 `code_bundle`).
+export const SnapshotAppSectionCount: u32 = 8
+
 /// Header flag: little-endian payload encoding.
 export const SnapshotFlagLittleEndian: u32 = 1 << 0
 /// Header flag: 64-bit NaN-boxed word model.
 export const SnapshotFlag64Bit: u32 = 1 << 1
 /// Header flag: relocatable pre-bootstrapped realm template (`IMG1`).
 export const SnapshotFlagRealmTemplate: u32 = 1 << 2
+/// Header flag: snapshot includes Section 8 `code_bundle` (compiled JS bytecode functions, ES module records, native class metadata).
+export const SnapshotFlagHasCode: u32 = 1 << 3
 
 /// Expected flags mask for host snapshots on 64-bit little-endian targets.
 export const SnapshotExpectedFlags: u32 = SnapshotFlagLittleEndian | SnapshotFlag64Bit | SnapshotFlagRealmTemplate
+
+/// Defensive G1 upper bound on Section 8 `code_bundle` byte length (`64 MiB`).
+export const MaxSnapshotCodeBundleBytes: u32 = 64 * 1024 * 1024
 
 /// Sentinel `ShapeEntry.parent` value denoting a root shape.
 export const NoParentShape: u32 = 0xFFFF_FFFF
@@ -244,6 +252,8 @@ export view struct SnapshotData {
     export relocs: []FieldReloc
     export intrinsics: []EncodedValue
     export globals: []GlobalEntry
+    /// Optional Section 8 app-snapshot code & metadata bundle (empty for pure 7-section boot snapshots).
+    export code_bundle: []u8
 }
 
 /// Returns the WTF-8 byte slice of atom `id` inside `self.blob`.

@@ -19,7 +19,7 @@ Builder.EmitMemAccessPrep(
         mem_size := self.f.insts[Cast[int](size_inst)].result
         end_off := u64(mem_offset) +% u64(access_bytes)
         chk_args: [2]ValId = [idx_val, mem_size]
-        _ = try self.f.AppendInst(self.cur_blk, IrOp.BoundsCheck, IrType.Void, chk_args[..], end_off, mem_idx)
+        _ = try self.f.AppendInst(self.cur_blk, IrOp.BoundsCheck, IrType.Void, &chk_args, end_off, mem_idx)
     }
     return mem_base
 }
@@ -28,7 +28,7 @@ Builder.EmitMemAccessPrep(
 Builder.EmitUnary(mut self, op: IrOp, ty: IrType): WasmIrError!void {
     x := try self.PopVal()
     args: [1]ValId = [x]
-    id := try self.f.AppendInst(self.cur_blk, op, ty, args[..], 0, 0)
+    id := try self.f.AppendInst(self.cur_blk, op, ty, &args, 0, 0)
     try self.PushInstResult(id)
 }
 
@@ -37,7 +37,7 @@ Builder.EmitBinary(mut self, op: IrOp, ty: IrType): WasmIrError!void {
     rhs := try self.PopVal()
     lhs := try self.PopVal()
     args: [2]ValId = [lhs, rhs]
-    id := try self.f.AppendInst(self.cur_blk, op, ty, args[..], 0, 0)
+    id := try self.f.AppendInst(self.cur_blk, op, ty, &args, 0, 0)
     try self.PushInstResult(id)
 }
 
@@ -190,7 +190,7 @@ Builder.LowerScalarMemOp(mut self, m: &wasm.WasmModule, op: u8, r: mut wasm.Bina
             ir_op,
             res_ty,
             DefaultFlags(ir_op) | guard_flag,
-            args[..],
+            &args,
             u64(ma.mem_offset),
             imm2,
         )
@@ -219,7 +219,7 @@ Builder.LowerScalarMemOp(mut self, m: &wasm.WasmModule, op: u8, r: mut wasm.Bina
         ir_op,
         IrType.Void,
         DefaultFlags(ir_op) | guard_flag,
-        args[..],
+        &args,
         u64(ma.mem_offset),
         imm2,
     )
@@ -250,7 +250,7 @@ Builder.LowerFcOp(mut self, r: mut wasm.BinaryReader): WasmIrError!void {
         s := try self.PopVal()
         d := try self.PopVal()
         args: [3]ValId = [d, s, n]
-        _ = try self.f.AppendInst(self.cur_blk, IrOp.MemoryInit, IrType.Void, args[..], u64(data_idx), mem_idx)
+        _ = try self.f.AppendInst(self.cur_blk, IrOp.MemoryInit, IrType.Void, &args, u64(data_idx), mem_idx)
         return
     }
     if sub == wasm.FcDataDrop {
@@ -265,7 +265,7 @@ Builder.LowerFcOp(mut self, r: mut wasm.BinaryReader): WasmIrError!void {
         s := try self.PopVal()
         d := try self.PopVal()
         args: [3]ValId = [d, s, n]
-        _ = try self.f.AppendInst(self.cur_blk, IrOp.MemoryCopy, IrType.Void, args[..], u64(dst_mem), src_mem)
+        _ = try self.f.AppendInst(self.cur_blk, IrOp.MemoryCopy, IrType.Void, &args, u64(dst_mem), src_mem)
         return
     }
     if sub == wasm.FcMemoryFill {
@@ -274,7 +274,7 @@ Builder.LowerFcOp(mut self, r: mut wasm.BinaryReader): WasmIrError!void {
         val := try self.PopVal()
         d := try self.PopVal()
         args: [3]ValId = [d, val, n]
-        _ = try self.f.AppendInst(self.cur_blk, IrOp.MemoryFill, IrType.Void, args[..], u64(mem_idx), 0)
+        _ = try self.f.AppendInst(self.cur_blk, IrOp.MemoryFill, IrType.Void, &args, u64(mem_idx), 0)
         return
     }
     if sub == wasm.FcTableInit {
@@ -284,7 +284,7 @@ Builder.LowerFcOp(mut self, r: mut wasm.BinaryReader): WasmIrError!void {
         s := try self.PopVal()
         d := try self.PopVal()
         args: [3]ValId = [d, s, n]
-        _ = try self.f.AppendInst(self.cur_blk, IrOp.TableInit, IrType.Void, args[..], u64(elem_idx), table_idx)
+        _ = try self.f.AppendInst(self.cur_blk, IrOp.TableInit, IrType.Void, &args, u64(elem_idx), table_idx)
         return
     }
     if sub == wasm.FcElemDrop {
@@ -299,7 +299,7 @@ Builder.LowerFcOp(mut self, r: mut wasm.BinaryReader): WasmIrError!void {
         s := try self.PopVal()
         d := try self.PopVal()
         args: [3]ValId = [d, s, n]
-        _ = try self.f.AppendInst(self.cur_blk, IrOp.TableCopy, IrType.Void, args[..], u64(dst_tbl), src_tbl)
+        _ = try self.f.AppendInst(self.cur_blk, IrOp.TableCopy, IrType.Void, &args, u64(dst_tbl), src_tbl)
         return
     }
     if sub == wasm.FcTableGrow {
@@ -307,7 +307,7 @@ Builder.LowerFcOp(mut self, r: mut wasm.BinaryReader): WasmIrError!void {
         delta := try self.PopVal()
         init_val := try self.PopVal()
         args: [2]ValId = [init_val, delta]
-        id := try self.f.AppendInst(self.cur_blk, IrOp.TableGrow, IrType.I32, args[..], u64(table_idx), 0)
+        id := try self.f.AppendInst(self.cur_blk, IrOp.TableGrow, IrType.I32, &args, u64(table_idx), 0)
         try self.PushInstResult(id)
         return
     }
@@ -323,7 +323,7 @@ Builder.LowerFcOp(mut self, r: mut wasm.BinaryReader): WasmIrError!void {
         val := try self.PopVal()
         dst := try self.PopVal()
         args: [3]ValId = [dst, val, n]
-        _ = try self.f.AppendInst(self.cur_blk, IrOp.TableFill, IrType.Void, args[..], u64(table_idx), 0)
+        _ = try self.f.AppendInst(self.cur_blk, IrOp.TableFill, IrType.Void, &args, u64(table_idx), 0)
         return
     }
     fail WasmIrError(kind: WasmIrErrorKind.Decode, block: NoBlock, inst: NoInst, message: "illegal 0xFC sub-opcode")
@@ -351,7 +351,7 @@ Builder.LowerScalarOp(mut self, m: &wasm.WasmModule, op: u8, r: mut wasm.BinaryR
         true_val := try self.PopVal()
         ty := self.f.ValType(true_val)
         args: [3]ValId = [cond, true_val, false_val]
-        id := try self.f.AppendInst(self.cur_blk, IrOp.Select, ty, args[..], 0, 0)
+        id := try self.f.AppendInst(self.cur_blk, IrOp.Select, ty, &args, 0, 0)
         try self.PushInstResult(id)
         return
     }
@@ -401,14 +401,14 @@ Builder.LowerScalarOp(mut self, m: &wasm.WasmModule, op: u8, r: mut wasm.BinaryR
         gidx := r.ReadU32() else e { fail DecodeErr(e) }
         v := try self.PopVal()
         args: [1]ValId = [v]
-        _ = try self.f.AppendInst(self.cur_blk, IrOp.GlobalSet, IrType.Void, args[..], u64(gidx), 0)
+        _ = try self.f.AppendInst(self.cur_blk, IrOp.GlobalSet, IrType.Void, &args, u64(gidx), 0)
         return
     }
     if op == wasm.OpTableGet {
         tidx := r.ReadU32() else e { fail DecodeErr(e) }
         idx := try self.PopVal()
         args: [1]ValId = [idx]
-        id := try self.f.AppendInst(self.cur_blk, IrOp.TableGet, IrType.Ref, args[..], u64(tidx), 0)
+        id := try self.f.AppendInst(self.cur_blk, IrOp.TableGet, IrType.Ref, &args, u64(tidx), 0)
         try self.PushInstResult(id)
         return
     }
@@ -417,7 +417,7 @@ Builder.LowerScalarOp(mut self, m: &wasm.WasmModule, op: u8, r: mut wasm.BinaryR
         val := try self.PopVal()
         idx := try self.PopVal()
         args: [2]ValId = [idx, val]
-        _ = try self.f.AppendInst(self.cur_blk, IrOp.TableSet, IrType.Void, args[..], u64(tidx), 0)
+        _ = try self.f.AppendInst(self.cur_blk, IrOp.TableSet, IrType.Void, &args, u64(tidx), 0)
         return
     }
     if op >= wasm.OpI32Load && op <= wasm.OpI64Store32 {
@@ -434,7 +434,7 @@ Builder.LowerScalarOp(mut self, m: &wasm.WasmModule, op: u8, r: mut wasm.BinaryR
         mem_idx := r.ReadU32() else e { fail DecodeErr(e) }
         delta := try self.PopVal()
         args: [1]ValId = [delta]
-        id := try self.f.AppendInst(self.cur_blk, IrOp.MemoryGrow, IrType.I32, args[..], u64(mem_idx), 0)
+        id := try self.f.AppendInst(self.cur_blk, IrOp.MemoryGrow, IrType.I32, &args, u64(mem_idx), 0)
         try self.PushInstResult(id)
         return
     }

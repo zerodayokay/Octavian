@@ -293,7 +293,7 @@ AllocModuleNamespace(env: mut Env, mod_id: u32, t: &Temps, entries_slot: u64): w
     }
     rec := env.ss.GetShape(sid)
     var h := HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedAny, closure.NoSlots[..]) else err {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedAny, &closure.NoSlots) else err {
         return Fault(env, err)
     }
     e_w := t.Load(&*env.vs, entries_slot)
@@ -311,30 +311,8 @@ AllocModuleNamespace(env: mut Env, mod_id: u32, t: &Temps, entries_slot: u64): w
 }
 
 // Looks up the module state CaptureList (`mod_rec`) for the function running in frame `fp`.
-// Stored as a boxed `JobQueue` pin index in `InternalRegistry` (so no `InstanceCaptureList` sits in `Place.Slot`, HV1).
 FindFrameModuleRec(env: mut Env, fp: u64): ?word.Value {
-    fn_idx := stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))
-    var sc := env.scratch.Sub() else {
-        return none
-    }
-    defer sc.Free()
-    key := RealmCacheKey(&sc, "__mod_", fn_idx) else {
-        return none
-    }
-    v := InternalRegGetBytes(env, key)
-    if word.IsInt32(v) {
-        raw := word.UnboxInt32(v)
-        if raw >= 0 {
-            mr := GetPinnedJobRoot(&*env, Trunc[u32](raw))
-            if word.IsObject(mr) {
-                return some(mr)
-            }
-        }
-    }
-    if word.IsObject(v) {
-        return some(v)
-    }
-    return none
+    return FindModuleRecForFn(env, stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord)))
 }
 
 // `Op.LdModuleVar d, idx`: reads live module variable cell `idx` (enforcing TDZ ReferenceError).
@@ -361,7 +339,7 @@ StModuleVarAt(env: mut Env, fp: u64, x: &Exited): word.Value {
     val := In(&*env, fp, x, 0)
     slot := Trunc[u32](x.ins.operands[1].val)
     init_st := [val, word.Undefined]
-    t := ReserveTopWith(env, init_st[..]) else {
+    t := ReserveTopWith(env, &init_st) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -397,7 +375,7 @@ ImportMetaAt(env: mut Env, fp: u64): word.Value {
             Fault(env, err)
         }
     }
-    t := ReserveTopWith(env, [mod_rec, word.Undefined][..]) else {
+    t := ReserveTopWith(env, &[mod_rec, word.Undefined]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -489,7 +467,7 @@ InitCompiledModule(env: mut Env, cm: &lumen.CompiledModule, made_fns: []u32, mod
     } else {
         var empty_w: [0]word.Value = []
         var h1 := HeapOf(mut *env.s)
-        c_cl := closure.NewCaptureList(mut h1, empty_w[..]) else err {
+        c_cl := closure.NewCaptureList(mut h1, &empty_w) else err {
             return Fault(env, err)
         }
         t.Store(mut *env.vs, 0, word.EncodeObjectUnchecked(c_cl))
@@ -773,16 +751,17 @@ InitCompiledModule(env: mut Env, cm: &lumen.CompiledModule, made_fns: []u32, mod
         t.Store(mut *env.vs, 3, ns_obj)
     }
 
-    // 5. Build `mod_rec` (`[id, cells_cl, Undefined, ns_obj, flags_cl]`) and register under every compiled fn_index!
+    // 5. Build `mod_rec` (`[host_mod_id, cells_cl, Undefined, ns_obj, flags_cl]`) and register under every compiled fn_index!
+    // B-4: store real host `mod_id` (`0` for anonymous modules, never `cm.root_fn`) so anonymous modules cannot spoof host `referrer_id`.
     var hm := HeapOf(mut *env.s)
     var mr_items: [5]word.Value = [
-        BoxU64Num(u64(effective_id)),
+        BoxU64Num(u64(mod_id)),
         t.Load(&*env.vs, 0),
         word.Undefined,
         t.Load(&*env.vs, 3),
         t.Load(&*env.vs, 1),
     ]
-    mr_cl := closure.NewCaptureList(mut hm, mr_items[..]) else err {
+    mr_cl := closure.NewCaptureList(mut hm, &mr_items) else err {
         return Fault(env, err)
     }
     t.Store(mut *env.vs, 4, word.EncodeObjectUnchecked(mr_cl))
@@ -796,6 +775,7 @@ InitCompiledModule(env: mut Env, cm: &lumen.CompiledModule, made_fns: []u32, mod
             if word.IsSentinel(r) {
                 return r
             }
+            env.jobs.CacheModRecPin(fi, mr_pin)
         }
     }
     linked_ok = true
@@ -850,7 +830,7 @@ ClearModIdCache(env: mut Env, mod_id: u32) {
     }
     var sc := env.scratch.Sub() else { return }
     defer sc.Free()
-    t := ReserveTopWith(env, [env.s.agent_cx.pending][..]) else { return }
+    t := ReserveTopWith(env, &[env.s.agent_cx.pending]) else { return }
     env.s.agent_cx.pending = word.Undefined
     defer {
         env.s.agent_cx.pending = t.Load(&*env.vs, 0)
@@ -872,7 +852,7 @@ HasU32(xs: &List[u32], needle: u32): bool {
 
 StoreArrayElemIn(env: mut Env, arr_idx: u32, i: u32, val: word.Value): bool {
     init_sa := [word.EncodeObjectUnchecked(arr_idx), val]
-    t := ReserveTopWith(env, init_sa[..]) else {
+    t := ReserveTopWith(env, &init_sa) else {
         return false
     }
     defer Release(env, t)
@@ -920,17 +900,23 @@ LoadAndEvalHostModule(env: mut Env, mod_id: u32): word.Value {
     hs := env.script else {
         return ThrowIn(env, ErrorKind.TypeError, "Script compiler is not configured on this agent")
     }
+    if mod_kind == HostModuleKindLuma {
+        build := DefaultCacheBuildId()
+        return LoadAndEvalLumaHostModule(env, &hs.code, &sc, src_buf.Items(), &build, mod_id)
+    }
     text := str.From(src_buf.Items()) else {
         return ThrowIn(env, ErrorKind.SyntaxError, "Module source is not valid UTF-8")
     }
     if mod_kind == HostModuleKindJson {
-        // JSON module: evaluate `(<json>)` and wrap as default export on a ModuleNamespace!
-        wrapped := sc.Fmt("export default ({j});", (j: text)) else {
-            return Fault(env, OutOfMemory)
-        }
-        return CompileAndEvalModuleWithId(env, &hs.code, &sc, "<json-module>", wrapped, prism.SourceKind.Module, mod_id)
+        return LoadAndEvalJsonHostModule(env, &sc, src_buf.Items(), mod_id)
     }
-    sk := if mod_kind == HostModuleKindTs { prism.SourceKind.TypeScriptModule } else { prism.SourceKind.Module }
+    sk := if mod_kind == HostModuleKindTsx {
+        prism.SourceKind.TsxModule
+    } else if mod_kind == HostModuleKindTs {
+        prism.SourceKind.TypeScriptModule
+    } else {
+        prism.SourceKind.Module
+    }
     return CompileAndEvalModuleWithId(env, &hs.code, &sc, "<module>", text, sk, mod_id)
 }
 
@@ -944,8 +930,10 @@ CompileAndEvalModuleWithId(
     kind: prism.SourceKind,
     mod_id: u32,
 ): word.Value {
-    parse_opts := ScriptParseOptions(&*env)
-    unit := ParseSourceChecked(env, a, name, text, kind, prism.ParseGoal.ModuleGoal, &parse_opts) else err {
+    parse_opts := ScriptParseOptionsIn(a, &*env) else {
+        return Fault(env, OutOfMemory)
+    }
+    unit := ParseModuleSourceChecked(env, a, name, text, kind, &parse_opts, mod_id) else err {
         return match err {
             ScriptThrow(phase: _) { word.Exc }
             ScriptTerminated { word.Term }
@@ -964,7 +952,7 @@ CompileAndEvalModuleWithId(
             _ { InternalIn(env) }
         }
     }
-    t := ReserveTopWith(env, [res.ns][..]) else {
+    t := ReserveTopWith(env, &[res.ns]) else {
         return word.Exc
     }
     defer Release(env, t)

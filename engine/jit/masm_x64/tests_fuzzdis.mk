@@ -325,8 +325,8 @@ test "masm_x64 3.12 L4-46: the masm corpus disassembles instruction by instructi
     }
     var data: [1 + 3 * MaxSteps]u8 = [0; 1 + 3 * MaxSteps]
     for i in 0..ReplayRandom {
-        RandomProgram(mut data[..], 0x9E37_79B9_7F4A_7C15 *% Cast[u64](i + 1))
-        k := try Replay(sys, try a.Fmt("random_{i}", (i: i)), data[..])
+        RandomProgram(mut data, 0x9E37_79B9_7F4A_7C15 *% Cast[u64](i + 1))
+        k := try Replay(sys, try a.Fmt("random_{i}", (i: i)), &data)
         files += 1
         if k == -1 {
             skipped = true
@@ -351,7 +351,7 @@ test "masm_x64 3.6: a jump table's bounds check and dispatch and the pool refere
     dflt := e.NewLabel()
     c := e.Const64(0x4009_21FB_5444_2D18)
     ts := [t0, t1]
-    _ = e.Switch(Gpr.R8, Gpr.R10, Gpr.R11, ts[..], dflt)
+    _ = e.Switch(Gpr.R8, Gpr.R10, Gpr.R11, &ts, dflt)
     e.Bind(t0)
     e.MovRM(Width.W64, Gpr.Rax, Mem.Rip(c))
     e.Bind(t1)

@@ -476,7 +476,7 @@ export StructuredDeserializeBytes(env: mut runtime.Env, bytes: []u8, for_storage
         target_oct_cluster_id: 0,
         publish_fn: none,
     )
-    return DeserializeEntry(env, bytes, empty_t[..], empty_b[..], empty_s[..], 0, false, for_storage, false, &ctx, &NoHostSerializeHooks).value
+    return DeserializeEntry(env, bytes, &empty_t, &empty_b, &empty_s, 0, false, for_storage, false, &ctx, &NoHostSerializeHooks).value
 }
 
 // HTML 2.7.9 StructuredDeserializeWithTransfer (sec-structureddeserializewithtransfer)
@@ -519,7 +519,7 @@ DeserializeWithTransferAndRelease(env: mut runtime.Env, rec: mut SerializedRecor
         &ctx,
         &NoHostSerializeHooks,
     ).value
-    t := runtime.ReserveTopWith(env, [out][..]) else {
+    t := runtime.ReserveTopWith(env, &[out]) else {
         rec.ReleaseSharedRefs(env)
         return word.Exc
     }
@@ -530,7 +530,7 @@ DeserializeWithTransferAndRelease(env: mut runtime.Env, rec: mut SerializedRecor
 
 /// Convenience helper implementing `structuredClone(value, { transfer })` over `env`'s scratch arena.
 export StructuredClone(env: mut runtime.Env, value: word.Value, transfer_list: word.Value): word.Value {
-    t := runtime.ReserveTopWith(env, [value, transfer_list][..]) else {
+    t := runtime.ReserveTopWith(env, &[value, transfer_list]) else {
         return word.Exc
     }
     defer runtime.Release(env, t)

@@ -108,14 +108,14 @@ test "L7-16 parallel moves: chains, a swap, a three-cycle, fan-out, slots and co
     t := helios_ir.Rep.Tagged
     f := helios_ir.Rep.Float64
     // A chain: rax <- rcx <- rdx.
-    Assert(try PmoveAgrees(mut r, [PmoveMv(rcx, rax, t), PmoveMv(rdx, rcx, t)][..], &arena))
+    Assert(try PmoveAgrees(mut r, &[PmoveMv(rcx, rax, t), PmoveMv(rdx, rcx, t)], &arena))
     // A swap and a three-cycle at once, with a fan-out from rbx.
-    Assert(try PmoveAgrees(mut r, [PmoveMv(rax, rcx, t), PmoveMv(rcx, rax, t), PmoveMv(rdx, s4, t), PmoveMv(s4, s5, t), PmoveMv(s5, rdx, t), PmoveMv(rbx, x0, t)][..], &arena))
+    Assert(try PmoveAgrees(mut r, &[PmoveMv(rax, rcx, t), PmoveMv(rcx, rax, t), PmoveMv(rdx, s4, t), PmoveMv(s4, s5, t), PmoveMv(s5, rdx, t), PmoveMv(rbx, x0, t)], &arena))
     // A slot swap (a cycle whose every move is slot-to-slot) and an XMM swap.
-    Assert(try PmoveAgrees(mut r, [PmoveMv(s4, s5, t), PmoveMv(s5, s4, t)][..], &arena))
-    Assert(try PmoveAgrees(mut r, [PmoveMv(x0, x1, f), PmoveMv(x1, x0, f), PmoveMv(s4, s5, f), PmoveMv(s5, s4, f)][..], &arena))
+    Assert(try PmoveAgrees(mut r, &[PmoveMv(s4, s5, t), PmoveMv(s5, s4, t)], &arena))
+    Assert(try PmoveAgrees(mut r, &[PmoveMv(x0, x1, f), PmoveMv(x1, x0, f), PmoveMv(s4, s5, f), PmoveMv(s5, s4, f)], &arena))
     // A constant into a register another move reads first, and a self-move (dropped).
-    Assert(try PmoveAgrees(mut r, [PmoveMv(helios_ir.Location.OfConst(3), rax, t), PmoveMv(rax, rcx, t), PmoveMv(rdx, rdx, t)][..], &arena))
+    Assert(try PmoveAgrees(mut r, &[PmoveMv(helios_ir.Location.OfConst(3), rax, t), PmoveMv(rax, rcx, t), PmoveMv(rdx, rdx, t)], &arena))
 }
 
 test "L7-16 parallel moves: a cycle is broken by r11 for a general value and xmm15 for a double" (sys: &System) {
@@ -125,7 +125,7 @@ test "L7-16 parallel moves: a cycle is broken by r11 for a general value and xmm
     rax := helios_ir.Location.InGpr(helios_ir.Gpr.Rax)
     rcx := helios_ir.Location.InGpr(helios_ir.Gpr.Rcx)
     var out := List[helios_ir.MachMove].New(&arena)
-    try r.Resolve([PmoveMv(rax, rcx, helios_ir.Rep.Int32), PmoveMv(rcx, rax, helios_ir.Rep.Int32)][..], mut out)
+    try r.Resolve(&[PmoveMv(rax, rcx, helios_ir.Rep.Int32), PmoveMv(rcx, rax, helios_ir.Rep.Int32)], mut out)
     Assert(out.Len() == 3)
     var used_r11 := false
     for m in out.Items() {
@@ -137,11 +137,11 @@ test "L7-16 parallel moves: a cycle is broken by r11 for a general value and xmm
     out.Clear()
     x2 := helios_ir.Location.InXmm(2)
     x3 := helios_ir.Location.InXmm(3)
-    try r.Resolve([PmoveMv(x2, x3, helios_ir.Rep.Float64), PmoveMv(x3, x2, helios_ir.Rep.Float64)][..], mut out)
+    try r.Resolve(&[PmoveMv(x2, x3, helios_ir.Rep.Float64), PmoveMv(x3, x2, helios_ir.Rep.Float64)], mut out)
     Assert(out.Len() == 3 && out[0].dst.Same(helios_ir.Location.InXmm(helios_ir.XmmScratch)))
     // No cycle, no scratch.
     out.Clear()
-    try r.Resolve([PmoveMv(rax, rcx, helios_ir.Rep.Tagged)][..], mut out)
+    try r.Resolve(&[PmoveMv(rax, rcx, helios_ir.Rep.Tagged)], mut out)
     Assert(out.Len() == 1 && out[0].src.Same(rax) && out[0].dst.Same(rcx))
 }
 
@@ -154,7 +154,7 @@ test "L7-16 parallel moves: two moves to one place, a scratch register and a con
     r11 := helios_ir.Location.InGpr(helios_ir.Gpr.R11)
     var out := List[helios_ir.MachMove].New(&arena)
     t := helios_ir.Rep.Tagged
-    Assert(PmoveRefused(mut r, [PmoveMv(rax, rcx, t), PmoveMv(rcx, rcx, t)][..], mut out))
-    Assert(PmoveRefused(mut r, [PmoveMv(r11, rcx, t)][..], mut out))
-    Assert(PmoveRefused(mut r, [PmoveMv(rax, helios_ir.Location.OfConst(0), t)][..], mut out))
+    Assert(PmoveRefused(mut r, &[PmoveMv(rax, rcx, t), PmoveMv(rcx, rcx, t)], mut out))
+    Assert(PmoveRefused(mut r, &[PmoveMv(r11, rcx, t)], mut out))
+    Assert(PmoveRefused(mut r, &[PmoveMv(rax, helios_ir.Location.OfConst(0), t)], mut out))
 }

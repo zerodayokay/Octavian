@@ -217,7 +217,7 @@ export CreateShadowRealmInstance(env: mut runtime.Env, t: &runtime.Temps, proto_
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, closure.NoSlots[..]) else {
+    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else {
         return runtime.InternalIn(env)
     }
     tag := MagicShadowRealm | u64(realm_id)

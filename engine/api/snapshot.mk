@@ -1,6 +1,8 @@
 import oct_base.bits
 import oct_exec.agents
+import oct_exec.builtins.collections
 import oct_exec.builtins.install
+import oct_exec.builtins.json
 import oct_exec.builtins.proxy
 import oct_exec.ray
 import oct_exec.runtime
@@ -25,7 +27,7 @@ import std.atomic
 import stdrt = std.runtime
 
 /// Combined error type for snapshot capture, verification, decoding, and snapshot-bootstrapped agent entry (`IMG4`, `O12B`).
-export type SnapshotError = EnterError | image.ImageError
+export type SnapshotError = EngineError | EnterError | image.ImageError
 
 const CanonicalCaptureSeed: u64 = 0x4F43_5449_424F_4F54
 
@@ -251,6 +253,7 @@ struct CaptureState {
     types: &trusted.InstanceTypeTable
     wk: &symbol.WellKnownSymbols
     native_base: u32
+    native_count: u32
     node_map: IdMap
     shape_map: IdMap
     blob: List[u8]
@@ -430,15 +433,15 @@ CaptureState.InternShape(mut self, s: mut string.StrHeap, sid: u32): SnapshotErr
     return self.shape_map.Get(sid) else { fail image.InvalidShapeGraph }
 }
 
-CaptureState.DrainWorklist(mut self, s: mut string.StrHeap): SnapshotError!void {
+CaptureState.DrainWorklist(mut self, env: mut runtime.Env, app_cap: mut AppCodeCapture): SnapshotError!void {
     layouts := halo.Layouts(shapes: self.ss.Table(), types: self.types)
     var sym_cursor := 0
     var cell_cursor := 0
     for sym_cursor < self.sym_src.Len() || cell_cursor < self.work_cells.Len() {
         for sym_cursor < self.sym_src.Len() {
             src_idx := self.sym_src.Items()[sym_cursor]
-            desc := symbol.Description(s.Cells(), src_idx)
-            enc_desc := try self.EncodeVal(mut *s, desc)
+            desc := symbol.Description(env.s.Cells(), src_idx)
+            enc_desc := try self.EncodeVal(mut *env.s, desc)
             self.symbols.ItemsMut()[sym_cursor].desc = enc_desc
             sym_cursor += 1
         }
@@ -446,45 +449,50 @@ CaptureState.DrainWorklist(mut self, s: mut string.StrHeap): SnapshotError!void 
             cid := self.work_cells.Items()[cell_cursor]
             cell_cursor += 1
             src_idx := self.cell_src.Items()[Cast[int](cid)]
-            hdr := s.bt.ReadCell(self.c, src_idx, cage.CellHeaderBytes) else {
+            hdr := env.s.bt.ReadCell(self.c, src_idx, cage.CellHeaderBytes) else {
                 fail image.CorruptPayload
             }
-            plan := layouts.Plan(&hdr, src_idx, halo.OldLimit(&*s.bt, src_idx)) else {
+            plan := layouts.Plan(&hdr, src_idx, halo.OldLimit(&*env.s.bt, src_idx)) else {
                 fail image.CorruptPayload
             }
             if plan.filler || plan.bytes < 8 || plan.bytes > u64(image.MaxSnapshotCellBytes) {
                 fail image.CorruptPayload
             }
-            sid := s.bt.CellLoadShapeId(self.c, src_idx, plan.bytes)
-            aux8 := s.bt.CellLoadAux8(self.c, src_idx, plan.bytes)
-            aux16 := s.bt.CellLoadAux16(self.c, src_idx, plan.bytes)
+            sid := env.s.bt.CellLoadShapeId(self.c, src_idx, plan.bytes)
+            aux8 := env.s.bt.CellLoadAux8(self.c, src_idx, plan.bytes)
+            aux16 := env.s.bt.CellLoadAux16(self.c, src_idx, plan.bytes)
             is_dyn := sid >= trusted.FirstDynamicShapeId
             var out_sid := sid
             if is_dyn {
-                out_sid = try self.InternShape(mut *s, sid)
+                out_sid = try self.InternShape(mut *env.s, sid)
             }
             payload_len := plan.bytes -% 8
             payload_off := Trunc[u32](Cast[u64](self.blob.Len()))
             if payload_len > 0 {
-                raw_bytes := s.bt.CellBytes(self.c, src_idx, plan.bytes, 8, payload_len) else {
+                raw_bytes := env.s.bt.CellBytes(self.c, src_idx, plan.bytes, 8, payload_len) else {
                     fail image.CorruptPayload
                 }
                 for b in raw_bytes {
                     try self.blob.Push(b)
                 }
             }
-            // Normalize native function table index to 0-based offset so restore works on any CodeTable base.
+            // Normalize native function table index to 0-based offset, or capture JS bytecode function
+            // into Section 8 `code_bundle` tagged with `FnIndexCodeFlag`.
             if cell.IsFunctionType(plan.instance_type) && payload_len >= 12 {
-                fn_idx := s.bt.CellLoadRef32(self.c, src_idx, plan.bytes, closure.OffFunctionIndex)
-                if fn_idx >= self.native_base {
+                fn_idx := env.s.bt.CellLoadRef32(self.c, src_idx, plan.bytes, closure.OffFunctionIndex)
+                if fn_idx >= self.native_base && fn_idx < self.native_base +% self.native_count {
                     blob_mut := self.blob.ItemsMut()
                     _ = bits.WriteU32LE(blob_mut, Cast[int](payload_off) + 8, fn_idx -% self.native_base)
+                } else {
+                    code_ord := try CaptureCodeFn(self, app_cap, env, fn_idx)
+                    blob_mut := self.blob.ItemsMut()
+                    _ = bits.WriteU32LE(blob_mut, Cast[int](payload_off) + 8, FnIndexCodeFlag | code_ord)
                 }
             }
             // `[B-2]`: scrub cluster-local cached MatchArray shape id (`OffFlags >> 32`) and cached regex
             // `CodeTable` code index / metadata (`OffReserved`) on every `InstanceRegExp` cell.
             if plan.instance_type == cell.InstanceRegExp && payload_len >= 32 {
-                flags_w := s.bt.CellLoadValue(self.c, src_idx, plan.bytes, cage.ObjectHeaderBytes +% 8)
+                flags_w := env.s.bt.CellLoadValue(self.c, src_idx, plan.bytes, cage.ObjectHeaderBytes +% 8)
                 blob_mut := self.blob.ItemsMut()
                 _ = bits.WriteU64LE(blob_mut, Cast[int](payload_off) + 16, flags_w & 0x1FF)
                 _ = bits.WriteU64LE(blob_mut, Cast[int](payload_off) + 24, 0)
@@ -497,9 +505,9 @@ CaptureState.DrainWorklist(mut self, s: mut string.StrHeap): SnapshotError!void 
             for fi in 0..fc.out.Len() {
                 f := fc.out.Items()[fi]
                 if f.is_ref32 {
-                    ref_idx := s.bt.CellLoadRef32(self.c, src_idx, plan.bytes, u64(f.off))
+                    ref_idx := env.s.bt.CellLoadRef32(self.c, src_idx, plan.bytes, u64(f.off))
                     if ref_idx != 0 {
-                        target := try self.InternNode(mut *s, ref_idx)
+                        target := try self.InternNode(mut *env.s, ref_idx)
                         try self.relocs.Push(image.FieldReloc(
                             cell_id: cid,
                             off: f.off,
@@ -514,10 +522,10 @@ CaptureState.DrainWorklist(mut self, s: mut string.StrHeap): SnapshotError!void 
                         }
                     }
                 } else {
-                    v := s.bt.CellLoadValue(self.c, src_idx, plan.bytes, u64(f.off))
+                    v := env.s.bt.CellLoadValue(self.c, src_idx, plan.bytes, u64(f.off))
                     vk := ValKindOfWord(v)
                     if vk != image.ValKind.Raw {
-                        target := try self.InternNode(mut *s, word.RefIndex(v))
+                        target := try self.InternNode(mut *env.s, word.RefIndex(v))
                         try self.relocs.Push(image.FieldReloc(
                             cell_id: cid,
                             off: f.off,
@@ -570,6 +578,8 @@ export Cluster.CaptureBootSnapshot(mut self, e: &Engine, a: &Arena, opts: Cluste
 }
 
 Cluster.CaptureBootSnapshotIn(mut self, e: &Engine, a: &Arena, opts: ClusterOptions, pre_eval: ?str): SnapshotError![]u8 from a {
+    var empty_hf := HostFnTable.New()
+    defer empty_hf.Close()
     var blk := try trusted.AgentBlock.NewUnpublished()
     defer {
         _ = blk.Free()
@@ -590,11 +600,50 @@ Cluster.CaptureBootSnapshotIn(mut self, e: &Engine, a: &Arena, opts: ClusterOpti
         tier_mode: self.tier_mode,
         features: self.features,
         spectre_index_mask: self.spectre_index_mask,
+        jsx: self.jsx,
+        velox_schema_lowering: self.velox_schema_lowering,
+        nursery_blocks: self.nursery_blocks,
+        regex_limit: self.regex_limit,
+        freeze_intrinsics: self.freeze_intrinsics,
+        replay_hooks: self.replay_hooks,
     )
     fp := BootSnapshotFingerprint(opts)
+    if src := pre_eval {
+        var pe := SnapPreEvalCtx(src: src, err: false)
+        bytes := if c := &self.cage_val.inner {
+            if ts := mut self.trusted_space {
+                try CaptureAppInSpace(c, ts, &*e.reservations, mut self.code_table, &self.verify_cap, &self.gc_requests, &empty_hf, cfg, e, a, fp, NoEnterHooks, mut blk, mut pe, RunSnapPreEvalBody)
+            } else {
+                var local_tbl := vm.ReservationTable.New(a)
+                defer local_tbl.Close()
+                var local_c := try cage.Cage.Reserve(mut local_tbl, self.c_id, self.c_preset, self.image_region_size)
+                defer local_c.Release(mut local_tbl)
+                var local_ts := try trusted.TrustedSpace.New(a, mut local_tbl, self.c_id, self.trusted_space_size)
+                defer {
+                    _ = local_ts.Teardown(mut local_tbl)
+                }
+                try CaptureAppInSpace(&local_c, mut local_ts, &local_tbl, mut self.code_table, &self.verify_cap, &self.gc_requests, &empty_hf, cfg, e, a, fp, NoEnterHooks, mut blk, mut pe, RunSnapPreEvalBody)
+            }
+        } else {
+            var local_tbl := vm.ReservationTable.New(a)
+            defer local_tbl.Close()
+            var local_c := try cage.Cage.Reserve(mut local_tbl, self.c_id, self.c_preset, self.image_region_size)
+            defer local_c.Release(mut local_tbl)
+            var local_ts := try trusted.TrustedSpace.New(a, mut local_tbl, self.c_id, self.trusted_space_size)
+            defer {
+                _ = local_ts.Teardown(mut local_tbl)
+            }
+            try CaptureAppInSpace(&local_c, mut local_ts, &local_tbl, mut self.code_table, &self.verify_cap, &self.gc_requests, &empty_hf, cfg, e, a, fp, NoEnterHooks, mut blk, mut pe, RunSnapPreEvalBody)
+        }
+        if pe.err {
+            fail image.CorruptPayload
+        }
+        return bytes
+    }
+    var empty := EmptySnapCtx()
     if c := &self.cage_val.inner {
         if ts := mut self.trusted_space {
-            return try CaptureInSpace(c, ts, &*e.reservations, mut self.code_table, &self.verify_cap, &self.gc_requests, cfg, e, a, fp, mut blk, pre_eval)
+            return try CaptureAppInSpace(c, ts, &*e.reservations, mut self.code_table, &self.verify_cap, &self.gc_requests, &empty_hf, cfg, e, a, fp, NoEnterHooks, mut blk, mut empty, NoopSnapInit)
         }
     }
     var local_tbl := vm.ReservationTable.New(a)
@@ -605,7 +654,7 @@ Cluster.CaptureBootSnapshotIn(mut self, e: &Engine, a: &Arena, opts: ClusterOpti
     defer {
         _ = local_ts.Teardown(mut local_tbl)
     }
-    return try CaptureInSpace(&local_c, mut local_ts, &local_tbl, mut self.code_table, &self.verify_cap, &self.gc_requests, cfg, e, a, fp, mut blk, pre_eval)
+    return try CaptureAppInSpace(&local_c, mut local_ts, &local_tbl, mut self.code_table, &self.verify_cap, &self.gc_requests, &empty_hf, cfg, e, a, fp, NoEnterHooks, mut blk, mut empty, NoopSnapInit)
 }
 
 struct SnapPreEvalCtx {
@@ -623,19 +672,22 @@ RunSnapPreEvalBody(w: mut Inside, ctx: mut SnapPreEvalCtx) {
     }
 }
 
-CaptureInSpace(
+CaptureAppInSpace[C](
     c: &cage.Cage,
     ts: mut trusted.TrustedSpace,
     tbl: &vm.ReservationTable,
     code_table: mut trusted.CodeTable,
     verify_cap: &trusted.VerifyCap,
     gc_requests: &atomic.Atomic[u32],
+    host_fns: &HostFnTable,
     cfg: EnterClusterCfg,
     e: &Engine,
     a: &Arena,
     fp: u64,
+    hooks: EnterHooks,
     blk: mut trusted.AgentBlock,
-    pre_eval: ?str,
+    ctx: mut C,
+    init: InsideBody[C],
 ): SnapshotError![]u8 from a {
     var scratch := try a.Sub()
     defer scratch.Free()
@@ -644,6 +696,7 @@ CaptureInSpace(
     var pool := trusted.TrustedPool.New(ts, tbl)
     defer pool.Close()
     var bt := try trusted.BlockTable.NewDefault()
+    bt.SetObjUsableSize(c.ObjUsableSize())
     defer bt.Release(&pool)
     var chunks := halo.ChunkPool.New(&scratch, c)
     defer chunks.Close()
@@ -719,6 +772,9 @@ CaptureInSpace(
     r1.SetSharedMemory(cfg.shared_memory)
     r1.SetExperimentalStructs(cfg.experimental_structs)
     r1.SetProposalsMask(RealmProposalsMask(cfg.proposals))
+    if pr := hooks.promise_rejection {
+        r1.SetPromiseRejectionHooks(pr)
+    }
     runtime.EnterRealm(mut *agent_cx, &r1)
     var s := string.StrHeap(
         c: c,
@@ -746,80 +802,106 @@ CaptureInSpace(
     for f in HostNatives {
         try fns.Push(f)
     }
+    hfn_n := host_fns.Len()
+    var hi: u32 = 0
+    for hi < hfn_n {
+        if hb := host_fns.Get(hi) {
+            try fns.Push(hb.slow)
+        }
+        hi = hi +% 1
+    }
+    native_count := Trunc[u32](Cast[u64](fns.Len()))
     natives := try runtime.RegisterNatives(mut *code_table, fns.Items())
     var ih := InstallHeap(s: mut s, ss: &ss, atoms: &atoms, names: &names, well_known: &wk, natives: natives, types: &types, subspace: r1.Subspace())
     try install.Install(mut ih, &ss, &types, mut r1)
     var out := List[u8].New(&scratch)
-    var jobs := runtime.JobQueue.New(&scratch)
+    var ext_alloc_backing := trusted.AgentTrustedAlloc.New(&pool, trusted.UnlimitedTrustedBytes)
+    defer {
+        _ = ext_alloc_backing.Release()
+    }
+    ext_alloc := ext_alloc_backing.AsAlloc()
+    var regex_cache := runtime.NewRegexProgramCache(&scratch, &ext_alloc)
+    defer regex_cache.Close()
+    var jobs := runtime.JobQueue.NewWithRegexCache(&scratch, mut regex_cache)
+    jobs.SetDefaultBufferHost(hooks.buffer_host)
     jobs.SetCanBlock(true)
     jobs.SetAgentsModule(cfg.agents_module)
     jobs.SetExperimentalStructs(cfg.experimental_structs)
     jobs.SetProposals(cfg.proposals)
+    jobs.SetJsxOptions(cfg.jsx.ToJsxOptions())
+    jobs.SetVeloxSchemaLowering(cfg.velox_schema_lowering)
     jobs.SetNativeBase(HostNativeBase())
+    RegisterHostJobMeta(mut jobs, natives, host_fns)
     jobs.SetOctAgentsBuilder(some(agents.BuildOctAgentsNamespace))
+    jobs.cleanup_fr = some(collections.CleanupFinalizationRegistryJob)
+    jobs.json_parse_utf8 = some(json.ParseJsonUtf8)
     var trem := halo.TrustedRemembered.New(&scratch)
     defer trem.Close()
     code := runtime.ScriptCode(cap: verify_cap, store: &cta)
-    var env := runtime.Env(
-        s: mut s,
-        pk: pk,
-        cycle: mut cycle,
-        ss: &ss,
-        agent: some(&agent),
-        atoms: &atoms,
-        realm: mut r1,
-        names: names,
-        call: runtime.Call,
-        vs: mut vs,
-        code: mut *code_table,
-        ray: some(runtime.RayEntry(step: ray.Step, frame: cfg.frame_loop, run_env: if cfg.use_env_ray { some(ray.RunInEnv) } else { none })),
-        tier: none,
-        first_glint_budget: none,
-        natives: natives,
-        out: mut out,
-        script: some(runtime.HostScript(code: code, a: &scratch)),
-        scratch: &scratch,
-        jobs: mut jobs,
-        trusted_rem: mut trem,
-        types: &types,
-        after_collect: none,
-        proxy: some(proxy.BuildProxyHooks()),
-        clock: some(BuildClockHooks(&host_clock)),
-        symbol_reg: some(&sym_reg),
-        hash_gen: some(&hash_gen),
-        pinned_syms: some(mut pinned_syms),
-        random_state: runtime.RandomState.Seed(secret, InsideAgent, u64(FirstRealm)),
-        global_object: word.Undefined,
-        root_scope: some(&root_scope),
-        interrupt_hooks: cfg.hooks_block.interrupt,
-        host_event_loop: none,
-        module_hooks: none,
+    var sums := try verify.ShapeChecksums.New(ShapesMax, ShapesInit)
+    defer sums.Release()
+    var w := Inside(
+        env: runtime.Env(
+            s: mut s,
+            pk: pk,
+            cycle: mut cycle,
+            ss: &ss,
+            agent: some(&agent),
+            atoms: &atoms,
+            realm: mut r1,
+            names: names,
+            call: runtime.Call,
+            vs: mut vs,
+            code: mut *code_table,
+            ray: some(runtime.RayEntry(step: ray.Step, frame: cfg.frame_loop, run_env: if cfg.use_env_ray { some(ray.RunInEnv) } else { none })),
+            tier: none,
+            first_glint_budget: none,
+            natives: natives,
+            out: mut out,
+            script: some(runtime.HostScript(code: code, a: &scratch)),
+            scratch: &scratch,
+            jobs: mut jobs,
+            trusted_rem: mut trem,
+            types: &types,
+            after_collect: none,
+            proxy: some(proxy.BuildProxyHooks()),
+            clock: some(BuildClockHooks(&host_clock)),
+            symbol_reg: some(&sym_reg),
+            hash_gen: some(&hash_gen),
+            pinned_syms: some(mut pinned_syms),
+            random_state: runtime.RandomState.Seed(secret, InsideAgent, u64(FirstRealm)),
+            global_object: word.Undefined,
+            root_scope: some(&root_scope),
+            interrupt_hooks: cfg.hooks_block.interrupt,
+            host_event_loop: hooks.event_loop,
+            module_hooks: hooks.module_hooks,
+        ),
+        code: code,
+        a: &scratch,
+        hv: VerifyView(c: c, types: &types, sums: &sums),
+        classes: NativeClassRegistry.New(&scratch),
+        ext_buffers: ExternalBufferTable.NewWithHostAndAlloc(&scratch, hooks.buffer_host, &ext_alloc, &ext_alloc_backing),
+        replay_hooks: none,
+        cluster_replay_hooks: none,
     )
-    try InstallHost(mut env)
-    if src := pre_eval {
-        var sums := try verify.ShapeChecksums.New(ShapesMax, ShapesInit)
-        defer sums.Release()
-        var w := Inside(
-            env: env,
-            code: code,
-            a: &scratch,
-            hv: VerifyView(c: c, types: &types, sums: &sums),
-            classes: NativeClassRegistry.New(&scratch),
-            ext_buffers: ExternalBufferTable.NewWithHost(&scratch, none),
-        )
-        var pe := SnapPreEvalCtx(src: src, err: false)
-        RunWithLiveTier(mut w, pk, cfg.lockdown, cfg.tier_mode, cfg.features, cfg.c_id, secret.k0, cfg.spectre_index_mask, mut pe, RunSnapPreEvalBody)
-        w.ext_buffers.FinalizeAll()
-        if pe.err {
-            _ = code_table.FreeImages(&cta)
-            fail image.CorruptPayload
-        }
-        encoded := try EncodeBootHeapSnapshot(a, &scratch, c, mut *w.env.s, &ss, &types, &wk, &*w.env.realm, natives.Index(0), fp)
-        _ = code_table.FreeImages(&cta)
-        return encoded
+    defer w.Close()
+    InstallHost(mut w.env) else err {
+        _ = w.env.code.FreeImages(&cta)
+        fail err
     }
-    encoded := try EncodeBootHeapSnapshot(a, &scratch, c, mut *env.s, &ss, &types, &wk, &*env.realm, natives.Index(0), fp)
-    _ = code_table.FreeImages(&cta)
+    if host_fns.Len() > 0 {
+        InstallClusterHostBindings(mut w.env, host_fns) else err {
+            _ = w.env.code.FreeImages(&cta)
+            fail err
+        }
+    }
+    RunWithLiveTier(mut w, pk, cfg.lockdown, cfg.tier_mode, cfg.features, cfg.c_id, secret.k0, cfg.spectre_index_mask, some(&e.reg_host.jit_code), ctx, init)
+    w.FinalizeExternalBuffers()
+    encoded := EncodeBootHeapSnapshot(a, &scratch, c, mut w.env, &w.classes, &ss, &types, &wk, natives.Index(0), native_count, fp) else err {
+        _ = w.env.code.FreeImages(&cta)
+        fail err
+    }
+    _ = w.env.code.FreeImages(&cta)
     return encoded
 }
 
@@ -827,12 +909,13 @@ EncodeBootHeapSnapshot(
     out_a: &Arena,
     parent_scratch: &Arena,
     c: &cage.Cage,
-    s: mut string.StrHeap,
+    env: mut runtime.Env,
+    classes: &NativeClassRegistry,
     ss: &shape.ShapeSpace,
     types: &trusted.InstanceTypeTable,
     wk: &symbol.WellKnownSymbols,
-    r: &realm.Realm,
     native_base: u32,
+    native_count: u32,
     fp: u64,
 ): SnapshotError![]u8 from out_a {
     var cap := try parent_scratch.Sub()
@@ -844,6 +927,7 @@ EncodeBootHeapSnapshot(
         types: types,
         wk: wk,
         native_base: native_base,
+        native_count: native_count,
         node_map: try IdMap.New(&cap, 4096),
         shape_map: try IdMap.New(&cap, 1024),
         blob: List[u8].New(&cap),
@@ -856,42 +940,75 @@ EncodeBootHeapSnapshot(
         sym_src: List[u32].New(&cap),
         work_cells: List[u32].New(&cap),
     )
+    var app_cap := AppCodeCapture.New(&cap)
 
     for wki in 0..symbol.WellKnownCount {
         id := WellKnownIdFromByte(Trunc[u8](Cast[u64](wki))) else { fail image.CorruptPayload }
-        _ = try cs.InternNode(mut *s, wk.Get(id))
+        _ = try cs.InternNode(mut *env.s, wk.Get(id))
     }
 
     intrinsics := try cap.Slice[image.EncodedValue](Cast[int](realm.IntrinsicCount))
     for i in 0..Cast[int](realm.IntrinsicCount) {
         id := realm.IntrinsicFromIndex(Cast[u32](i)) else { fail image.CorruptPayload }
-        val := r.GetIntrinsic(id)
-        intrinsics[i] = try cs.EncodeVal(mut *s, val)
+        val := env.realm.GetIntrinsic(id)
+        intrinsics[i] = try cs.EncodeVal(mut *env.s, val)
     }
 
     var globals := List[image.GlobalEntry].New(&cap)
-    dict_len := r.GlobalObject().Dict().Len()
+    dict_len := env.realm.GlobalObject().Dict().Len()
     for slot in 0..Cast[int](dict_len) {
-        if gcell := r.GlobalObject().ReadGlobalCellAt(Cast[u32](slot)) {
+        if gcell := env.realm.GlobalObject().ReadGlobalCellAt(Cast[u32](slot)) {
             if !gcell.deleted && gcell.key != 0 {
-                kref := try cs.InternNode(mut *s, gcell.key)
-                eval := try cs.EncodeVal(mut *s, gcell.val)
+                kref := try cs.InternNode(mut *env.s, gcell.key)
+                eval := try cs.EncodeVal(mut *env.s, gcell.val)
                 try globals.Push(image.GlobalEntry(key: kref, attrs: gcell.attrs, val: eval))
             }
         }
     }
 
+    // Capture registered NativeClasses.
+    for cls in classes.classes.Items() {
+        s_canon := try cs.InternShape(mut *env.s, cls.shape_id)
+        proto_w := runtime.GetPinnedJobRoot(&*env, cls.proto_pin)
+        if !word.IsObject(proto_w) {
+            continue
+        }
+        p_ref := try cs.InternNode(mut *env.s, word.RefIndex(proto_w))
+        ctor_w := runtime.GetPinnedJobRoot(&*env, cls.ctor_pin)
+        if !word.IsObject(ctor_w) {
+            continue
+        }
+        c_ref := try cs.InternNode(mut *env.s, word.RefIndex(ctor_w))
+        try app_cap.native_classes.Push(CapturedNativeClass(
+            class_id: cls.class_id,
+            parent_idx: Trunc[i32](Cast[i64](cls.parent_idx)),
+            brand_min: cls.brand.min,
+            brand_max: cls.brand.max,
+            member_count: cls.member_count,
+            weak_slot_mask: cls.weak_slot_mask,
+            shape_canon: s_canon,
+            cell_size: cls.cell_size,
+            proto_ref: p_ref,
+            ctor_ref: c_ref,
+            sealed_children: cls.sealed_children,
+            name_bytes: cls.name_bytes,
+            name_len: cls.name_len,
+        ))
+    }
+
     var gpk := image.ShapeProtoKind.Raw
-    var gproto_raw := r.GlobalObject().Prototype()
+    var gproto_raw := env.realm.GlobalObject().Prototype()
     var gproto_ref := image.NullNodeRef
     if realm.IsObjectProto(gproto_raw) {
         gpk = image.ShapeProtoKind.ObjectCell
-        gproto_ref = try cs.InternNode(mut *s, word.RefIndex(gproto_raw))
+        gproto_ref = try cs.InternNode(mut *env.s, word.RefIndex(gproto_raw))
         gproto_raw = 0
     }
-    gext := r.GlobalObject().IsExtensible()
+    gext := env.realm.GlobalObject().IsExtensible()
 
-    try cs.DrainWorklist(mut *s)
+    try cs.DrainWorklist(env, mut app_cap)
+
+    cb := try EncodeAppCodeBundle(&cap, &app_cap)
 
     snap := image.SnapshotData(
         abi_fingerprint: fp,
@@ -907,6 +1024,7 @@ EncodeBootHeapSnapshot(
         relocs: cs.relocs.Items(),
         intrinsics: intrinsics[..],
         globals: globals.Items(),
+        code_bundle: cb,
     )
     return try image.EncodeSnapshot(out_a, &snap)
 }

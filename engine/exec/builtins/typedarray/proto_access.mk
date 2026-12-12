@@ -566,10 +566,10 @@ SubarrayIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     is_auto := TypedArrayRawArrayLengthOf(&*env, ta_idx) == AutoLength
     if is_auto && word.IsUndefined(runtime.Arg(&*env, fp, 1)) {
         args: [2]word.Value = [buf_val, LenWord(begin_byte_off)]
-        return TypedArraySpeciesCreate(env, t, 0, 1, 2, 3, kind, args[..])
+        return TypedArraySpeciesCreate(env, t, 0, 1, 2, 3, kind, &args)
     }
     args: [3]word.Value = [buf_val, LenWord(begin_byte_off), LenWord(new_len)]
-    return TypedArraySpeciesCreate(env, t, 0, 1, 2, 3, kind, args[..])
+    return TypedArraySpeciesCreate(env, t, 0, 1, 2, 3, kind, &args)
 }
 
 // ECMA-262 23.2.3.30 %TypedArray%.prototype.subarray (sec-%typedarray%.prototype.subarray)
@@ -598,7 +598,7 @@ SliceIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     count := if final > k { final -% k } else { 0 }
     // 9. Let A be ? TypedArraySpeciesCreate(O, « 𝔽(count) »).
     args: [1]word.Value = [LenWord(count)]
-    if word.IsSentinel(TypedArraySpeciesCreate(env, t, 0, 1, 2, 3, src_kind, args[..])) {
+    if word.IsSentinel(TypedArraySpeciesCreate(env, t, 0, 1, 2, 3, src_kind, &args)) {
         return word.Exc
     }
     if count > 0 {

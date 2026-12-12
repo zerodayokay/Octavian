@@ -12,8 +12,8 @@ import masm_x64
 /// checked publication and the platform registration gate.
 export BuildAdapterStubs(a: &Arena): layout.CompileError!SharedStubsImage from a {
     var code := masm_x64.Asm.New(a)
-    ray := AdpEmit(mut code, masm.ShimId.RunRay)
-    native := AdpEmit(mut code, masm.ShimId.CallNative)
+    ray := AdpEmit(mut code, masm.ShimId.RunRay, masm.ShimAbi.Win64)
+    native := AdpEmit(mut code, masm.ShimId.CallNative, masm.ShimAbi.Win64)
     entry := EmitEntryStub(mut code)
     try code.enc.Finish()
     return try AdpImage(a, &code, [ray, native, entry])
@@ -30,13 +30,24 @@ view struct FirstAdapterStubs {
     ray_maps: [10]u32
 }
 
+// The one-shot bundles and their witnesses are Win64 (`.pdata`); the live tier stages its host's ABI.
 StageFirstAdapterStubs(a: &Arena): layout.CompileError!FirstAdapterStubs from a {
+    return try StageAdapterStubsFor(a, masm.ShimAbi.Win64)
+}
+
+// Stages EnterRay, EnterNative's frozen slot and the full route-3 entry for `abi`. Under SysV the entry is
+// `Frame.EntryRouteSysVUnwind`, checked for its `.eh_frame` FDE in place of the Win64 template.
+StageAdapterStubsFor(a: &Arena, abi: masm.ShimAbi): layout.CompileError!FirstAdapterStubs from a {
     var code := masm_x64.Asm.New(a)
-    ray_sites := masm.Frame.EmitEnterRayWithUnwind(mut code)
-    native := AdpEmit(mut code, masm.ShimId.CallNative)
+    ray_sites := masm.Frame.EmitEnterRayWithUnwind(mut code, abi)
+    native := AdpEmit(mut code, masm.ShimId.CallNative, abi)
     entry := code.enc.NewLabel()
     code.enc.Bind(entry)
-    entry_ends := masm.Frame.EntryRouteWin64Unwind(mut code)
+    entry_ends := if abi == masm.ShimAbi.Win64 {
+        masm.Frame.EntryRouteWin64Unwind(mut code)
+    } else {
+        masm.Frame.EntryRouteSysVUnwind(mut code)
+    }
     try code.enc.Finish()
     ray := ray_sites.Resolve(&code) else { fail layout.CompileError.Internal() }
     native_start := code.enc.LabelOffset(native) else { fail layout.CompileError.Internal() }
@@ -45,7 +56,7 @@ StageFirstAdapterStubs(a: &Arena): layout.CompileError!FirstAdapterStubs from a 
     if ray.start != 0 || ray.end != native_start || ray.end >= entry_start ||
         entry_start >= entry_end || entry_end != code.enc.Bytes().Len() ||
         entry_ends.call_return <= 0 || entry_ends.call_return >= entry_end - entry_start ||
-        BuildEntryUnwind(entry_ends).IsNone() || !AdpVerifyRay(code.enc.Bytes(), code.enc.Relocs(), &ray) {
+        !AdpEntryUnwindOk(entry_ends, abi, true) || !AdpVerifyRay(code.enc.Bytes(), code.enc.Relocs(), &ray) {
         fail layout.CompileError.Verify()
     }
     image := try AdpImage(a, &code, [ray_sites.start, native, entry])
@@ -55,8 +66,9 @@ StageFirstAdapterStubs(a: &Arena): layout.CompileError!FirstAdapterStubs from a 
         entry: entry_ends, ray_maps: ray_maps)
 }
 
-// Live cluster adapter stubs: EnterRay, standalone EnterNative (with Epilogue decrementing js_depth),
-// full Win64 EntryRoute (Helios), and lightweight GPR-only Win64 EntryRoute (Glint / OSR).
+// Live cluster adapter stubs: EnterRay, standalone EnterNative (with Epilogue decrementing js_depth, `O16`),
+// full EntryRoute (Helios), and lightweight GPR-only EntryRoute (Glint / OSR; `O11`). Under SysV both entry
+// slots hold the one SysV route, since SysV has no callee-saved XMM.
 view struct LiveAdapterStubs {
     first: FirstAdapterStubs
     native_bytes: []u8
@@ -67,10 +79,10 @@ view struct LiveAdapterStubs {
     gpr_entry: masm.EntryUnwind
 }
 
-StageLiveAdapterStubs(a: &Arena): layout.CompileError!LiveAdapterStubs from a {
-    first := try StageFirstAdapterStubs(a)
+StageLiveAdapterStubs(a: &Arena, abi: masm.ShimAbi): layout.CompileError!LiveAdapterStubs from a {
+    first := try StageAdapterStubsFor(a, abi)
     var nat_code := masm_x64.Asm.New(a)
-    nat_sites := masm.Frame.EmitEnterNativeWithUnwind(mut nat_code)
+    nat_sites := masm.Frame.EmitEnterNativeWithUnwind(mut nat_code, abi)
     try nat_code.enc.Finish()
     nat_uw := nat_sites.Resolve(&nat_code) else { fail layout.CompileError.Internal() }
     if nat_uw.start != 0 || nat_uw.end != nat_code.enc.Bytes().Len() ||
@@ -85,12 +97,16 @@ StageLiveAdapterStubs(a: &Arena): layout.CompileError!LiveAdapterStubs from a {
     nat_maps: [10]u32 = [4, Trunc[u32](npcs[0]), Trunc[u32](npcs[1]), Trunc[u32](npcs[2]), Trunc[u32](npcs[3]), 9, 9, 9, 9, 0]
 
     var gpr_code := masm_x64.Asm.New(a)
-    gpr_ends := masm.Frame.EntryRouteGprOnlyWin64Unwind(mut gpr_code)
+    gpr_ends := if abi == masm.ShimAbi.Win64 {
+        masm.Frame.EntryRouteGprOnlyWin64Unwind(mut gpr_code)
+    } else {
+        masm.Frame.EntryRouteSysVUnwind(mut gpr_code)
+    }
     try gpr_code.enc.Finish()
     gpr_len := gpr_code.enc.CodeLen()
     if gpr_len <= 0 || gpr_len != gpr_code.enc.Bytes().Len() ||
         gpr_ends.call_return <= 0 || gpr_ends.call_return >= gpr_len ||
-        BuildEntryGprOnlyUnwind(gpr_ends).IsNone() {
+        !AdpEntryUnwindOk(gpr_ends, abi, false) {
         fail layout.CompileError.Verify()
     }
     var buf := List[u8].New(a)
@@ -104,6 +120,14 @@ StageLiveAdapterStubs(a: &Arena): layout.CompileError!LiveAdapterStubs from a {
         gpr_entry_bytes: buf.Done()[..],
         gpr_entry: gpr_ends,
     )
+}
+
+// Win64 checks the entry's `.pdata` template (full or GPR-only); SysV checks the shape its `.eh_frame` FDE encodes.
+AdpEntryUnwindOk(ends: masm.EntryUnwind, abi: masm.ShimAbi, full: bool): bool {
+    if abi != masm.ShimAbi.Win64 {
+        return EhEntrySysVOk(ends)
+    }
+    return if full { BuildEntryUnwind(ends).IsSome() } else { BuildEntryGprOnlyUnwind(ends).IsSome() }
 }
 
 AdpImage(a: &Arena, code: &masm_x64.Asm, labels: [3]masm_x64.Label): layout.CompileError!SharedStubsImage from a {
@@ -203,10 +227,10 @@ AdpShortTail(bytes: []u8): bool {
     return true
 }
 
-AdpEmit(code: mut masm_x64.Asm, shim: masm.ShimId): masm_x64.Label {
+AdpEmit(code: mut masm_x64.Asm, shim: masm.ShimId, abi: masm.ShimAbi): masm_x64.Label {
     start := code.enc.NewLabel()
     code.enc.Bind(start)
-    _ = masm.Frame.EmitEntryAdapter(code, shim)
+    _ = masm.Frame.EmitEntryAdapter(code, shim, abi)
     return start
 }
 
