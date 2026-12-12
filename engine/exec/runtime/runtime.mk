@@ -27,7 +27,7 @@ export Layer(): int {
 }
 
 /// How many builtin natives a tier's call sampling can name (`TierHooks.sampled_natives`).
-export const SampledNativeCount: int = 3
+export const SampledNativeCount: int = 5
 
 /// An unused `TierHooks.sampled_natives` entry (no native has this ordinal).
 export const NoSampledNative: u32 = 0xFFFF_FFFF

@@ -77,8 +77,16 @@ export LowBuiltinOrdsUnresolved(): LowBuiltinOrds {
         push: LowNoOrdinal, string: LowNoOrdinal)
 }
 
-/// The builtins' native ordinals from the generated tables (their indexes in `install.Natives`): O(table rows).
+// Assign the same ordinals as the installer once at build time. The native
+// base is still a property of the current cluster.
+const InstalledBuiltinOrds: LowBuiltinOrds = BuildBuiltinOrds() fuel 4_000_000
+
+/// Native ordinals for the builtins lowered by Helios.
 export LowBuiltinOrdinals(): LowBuiltinOrds {
+    return InstalledBuiltinOrds
+}
+
+BuildBuiltinOrds(): LowBuiltinOrds {
     return LowBuiltinOrds(
         ready: true,
         floor: LowOrdinalOr(table.NativeOrdinalOfMethod(realm.IntrinsicId.Math, "floor")),

@@ -43,7 +43,13 @@ struct LowCharCodeAtMeta {
 
 /// Computes `%String.prototype%`'s property count, `charCodeAt` inline slot/offset, and `CodeTable` native `fn_index`
 /// directly from `table.Intrinsics` and `table.Props` (zero hardcoded indices; matches `gens.EmitInstaller` order).
+const CharCodeAtMeta: LowCharCodeAtMeta = BuildCharCodeAtMeta() fuel 2_000_000
+
 LowStringCharCodeAtMeta(): LowCharCodeAtMeta {
+    return CharCodeAtMeta
+}
+
+BuildCharCodeAtMeta(): LowCharCodeAtMeta {
     var native_idx: u32 = 0
     for row in table.Intrinsics {
         match row.form {

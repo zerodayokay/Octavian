@@ -1,5 +1,5 @@
 // Focused unit tests for Lane Helios IR lowering:
-// 1. `LowStringCharCodeAtMeta` resolves `%String.prototype%.charCodeAt` dynamically from `table.Props`
+// 1. `LowStringCharCodeAtMeta` resolves `%String.prototype%.charCodeAt` at compile time from `table.Props`
 // 2. `LowEmitCallOp` lowers `%String.prototype%.charCodeAt(i)` to `CheckFunction` + `TagTest` + `Uint32Lt` +
 // `CanonicalNaN` OOB arm + `FlagAscii` check + `Op.StringCodeUnit` + `Op.CallJs` fallback
 // 3. `LowRayProp` lowers user-prototype `PropKindProtoInline` (`proto_intrinsic == 0`, `win_byte_off == slot + 1`)
@@ -154,7 +154,7 @@ W4bCountOp(g: &helios_ir.Graph, op: helios_ir.Op): int {
     return n
 }
 
-test "W4B: LowStringCharCodeAtMeta resolves dynamically and LowEmitStringCharCodeAtCall emits guarded StringCodeUnit" (sys: &System) {
+test "W4B: LowStringCharCodeAtMeta uses the generated installer order and LowEmitStringCharCodeAtCall emits guarded StringCodeUnit" (sys: &System) {
     meta := LowStringCharCodeAtMeta()
     Assert(meta.valid)
     Assert(meta.prop_count > 0 && meta.prop_count <= 64)
