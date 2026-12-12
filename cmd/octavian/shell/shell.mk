@@ -411,11 +411,11 @@ StressBitOf(name: str, cfg: &BinConfig): UsageError!u32 {
     }
 }
 
-/// Formats the `--version` output line from `oct_shell.version` (`MkCommit` and `MkBuild`).
+/// Identifies both Octavian and the exact compiler used to build it.
 export FormatVersionLine(a: &Arena): OutOfMemory!str from a {
     return try a.Fmt(
-        "octavian mk {commit} build {build}\n",
-        (commit: version.MkCommit, build: version.MkBuild),
+        "octavian {release} (mk {commit} build {build})\n",
+        (release: octavian.Version, commit: version.MkCommit, build: version.MkBuild),
     )
 }
 

@@ -90,6 +90,12 @@ jobs:
             exit 1
           fi
 
+      - name: Check the engine version against the requested release
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          grep -Fx "export const Version: str = \"$VERSION\"" engine/api/version.mk
+
       - name: Verify CHANGELOG.md has release notes for version
         env:
           VERSION: ${{ steps.version.outputs.version }}

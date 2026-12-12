@@ -15,7 +15,7 @@ test "shell status enum covers L0 TL2 exit codes 0, 2, and 70" {
     Assert(chk.Code() == 70)
 }
 
-test "shell --version formats MK_VERSION commit and build from version module" (sys: &System) {
+test "shell --version prints both the engine release and its compiler stamp" (sys: &System) {
     line := FormatVersionLine(sys.arena) else {
         Assert(false)
         return
@@ -23,8 +23,8 @@ test "shell --version formats MK_VERSION commit and build from version module" (
     Assert(version.MkCommit.Len() == 40)
     Assert(version.MkBuild.Len() == 16)
     expected := sys.arena.Fmt(
-        "octavian mk {c} build {b}\n",
-        (c: version.MkCommit, b: version.MkBuild),
+        "octavian {v} (mk {c} build {b})\n",
+        (v: octavian.Version, c: version.MkCommit, b: version.MkBuild),
     ) else {
         Assert(false)
         return
