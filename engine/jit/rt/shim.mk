@@ -317,14 +317,13 @@ TryDirectRegExpInModule(
     re_word: word.Value,
     subj_word: word.Value,
     bool_only: bool,
-    fn_index: u32,
 ): ?word.Value {
     tier_hooks := env.tier else { return none }
     live_fn: LiveExecRegexFn = LiveTierExecRegex
     if EntBodyAddr(&tier_hooks.exec_regex_fn) != EntBodyAddr(&live_fn) {
         return none
     }
-    prep := regexp.TryPrepDirectRegExp(&*env, re_word, subj_word, bool_only, fn_index)
+    prep := regexp.TryPrepDirectRegExp(env, re_word, subj_word, bool_only)
     if prep.kind == 1 {
         return some(prep.imm_val)
     }
@@ -498,10 +497,10 @@ TryHeliosRegExpDirectWords(env: mut runtime.Env, callee: u64, this_val: u64, arg
             }
         }
     }
-    if fast := TryDirectRegExpInModule(env, this_val, arg0, bool_only, fn_index) {
+    if fast := TryDirectRegExpInModule(env, this_val, arg0, bool_only) {
         return some(fast)
     }
-    return regexp.TryFastExecDirect(env, this_val, arg0, bool_only, fn_index)
+    return regexp.TryFastExecDirect(env, this_val, arg0, bool_only)
 }
 
 TryHeliosRegExpDirect(env: mut runtime.Env, args_ptr: uint): ?word.Value {

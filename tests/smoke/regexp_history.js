@@ -60,4 +60,50 @@ for (let i = 0; i < 20000; ++i) {
     if (i % 4093 === 0) $262.gc();
     check(RegExp.lastMatch === w && RegExp.$1 === String(i), "hot state");
 }
+// The receiver and lastIndex are stable, but the subject is a new rope on
+// every iteration. A match can keep it alive through RegExp.input and slices.
+function use(rx, text) {
+    rx.lastIndex = 1;
+    return rx.test(text);
+}
+const prefix = "a".repeat(53);
+const record = /a+(\d+)!/y;
+for (let i = 0; i < 9000; i++) {
+    const text = prefix + i + "!";
+    check(use(record, text) && record.lastIndex === text.length, "sticky hit");
+    if (i % 997 === 0) $262.gc();
+    check(!use(record, prefix + i + ".") && record.lastIndex === 0, "sticky miss");
+    check(RegExp.input === text && RegExp.$1 === String(i), "saved rope");
+}
+const realExec = RegExp.prototype.exec;
+let calls = 0;
+function exec(text) {
+    check(this === record && text === "x", "custom receiver");
+    calls++;
+    return {};
+}
+RegExp.prototype.exec = exec;
+check(use(record, "x") && calls === 1 && record.lastIndex === 1, "prototype assignment");
+RegExp.prototype.exec = realExec;
+record.exec = exec;
+check(use(record, "x") && calls === 2, "own method");
+delete record.exec;
+let reads = 0;
+Object.defineProperty(RegExp.prototype, "exec", {
+    get() { reads++; return exec; },
+    configurable: true
+});
+check(use(record, "x") && calls === 3 && reads === 1, "prototype getter");
+Object.defineProperty(RegExp.prototype, "exec", {
+    value: realExec, writable: true, configurable: true
+});
+check(use(record, prefix + "4!") && calls === 3, "restored method");
+const pair = /(\u{1f600})(\d+)/uy;
+for (let i = 0; i < 1000; i++) {
+    const text = prefix + "\ud83d" + ("\ude00" + i);
+    pair.lastIndex = prefix.length;
+    const hit = pair.exec(text);
+    check(hit.input === text && hit[1] === "😀" && hit[2] === String(i), "surrogate seam");
+    check(hit.index === prefix.length && pair.lastIndex === text.length, "UTF-16 offsets");
+}
 print("regexp history ok");

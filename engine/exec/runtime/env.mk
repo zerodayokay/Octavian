@@ -32,6 +32,8 @@ export struct Names {
     export buffer: u32
     /// Key for JSON serialization hooks, interned once for the agent.
     export to_json: u32
+    /// The callable property read by RegExpExec (ECMA-262 22.2.7.1).
+    export regexp_exec: u32
     /// Interned iterator key `next`.
     export iter_next: u32
     /// Interned iterator key `done`.
@@ -92,6 +94,7 @@ export InternNames(s: mut string.StrHeap, atoms: &string.AtomTable): string.StrE
     byte_offset := try s.InternBytes(atoms, "byteOffset".AsBytes())
     buffer := try s.InternBytes(atoms, "buffer".AsBytes())
     to_json := try s.InternBytes(atoms, "toJSON".AsBytes())
+    regexp_exec := try s.InternBytes(atoms, "exec".AsBytes())
     iter_next := try s.InternBytes(atoms, "next".AsBytes())
     iter_done := try s.InternBytes(atoms, "done".AsBytes())
     iter_value := try s.InternBytes(atoms, "value".AsBytes())
@@ -117,6 +120,7 @@ export InternNames(s: mut string.StrHeap, atoms: &string.AtomTable): string.StrE
         byte_offset: byte_offset,
         buffer: buffer,
         to_json: to_json,
+        regexp_exec: regexp_exec,
         iter_next: iter_next,
         iter_done: iter_done,
         iter_value: iter_value,
