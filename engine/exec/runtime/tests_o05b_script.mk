@@ -5,8 +5,11 @@
 // verifies receiver `this` binding for scripts versus ES modules.
 
 import oct_base.hash
+import oct_front.lumen
 import oct_front.lumen.cache
 import oct_front.prism
+import oct_front.spectrum.ops
+import oct_front.spectrum.sem
 import oct_heap.cx
 import oct_heap.halo
 import oct_heap.roots
@@ -61,10 +64,28 @@ ScriptTestRay(
 ): word.Value {
     _ = run_frame
     _ = ih
-    _ = exit
     fn_idx := stack.DecodeFrameFnIndex(vs.ReadFrameCell(base, stack.CellCodeRecord))
-    verified := if st := ct.States().Get(fn_idx) { st.IsVerified() } else { false }
-    ok := pc == 0 && start_fp == base && raise == word.Undefined && verified
+    var expected: u32 = 0
+    // Return control to the actual declaration-instantiation handler. The
+    // module body must then start at the instruction following the marker.
+    if img := ct.States().Verified(fn_idx) {
+        code := CodeOf(img.Bytes())
+        var at: u32 = 0
+        for Cast[int](at) < code.Len() {
+            ins := lumen.DecodeInstruction(code, at) else { break }
+            if ins.op == ops.Op.ModuleBody {
+                if pc == 0 && start_fp == base && raise == word.Undefined {
+                    exit.fp = base
+                    exit.pc = at
+                    return sem.FallbackWord
+                }
+                expected = at +% ins.len
+                break
+            }
+            at += ins.len
+        }
+    }
+    ok := pc == expected && start_fp == base && raise == word.Undefined && ct.States().Verified(fn_idx).IsSome()
     this_w := vs.ReadFrameCell(base, stack.CellThis)
     _ = PopFrame(h.CxMut(), &*vs, base)
     if !ok {

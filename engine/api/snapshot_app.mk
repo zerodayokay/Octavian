@@ -28,7 +28,8 @@ const FnIndexCodeFlag: u32 = 0x8000_0000
 
 /// Magic `"OACB"` (Octavian App Code Bundle) for Section 8 of `"OCTI"` app snapshots.
 const AppCodeBundleMagic: u32 = 0x4243_414F
-const AppCodeBundleVersion: u32 = 1
+// Version 2 includes declaration instantiation and evaluation state in module records.
+const AppCodeBundleVersion: u32 = 2
 const MaxAppCodeFns: u32 = 256_000
 const MaxAppModRecs: u32 = 256_000
 const MaxAppNativeClasses: u32 = 65_536
@@ -657,16 +658,16 @@ DecodeAndVerifyAppCodeBundle(
         if ford >= fn_cnt || mref.kind != image.RefKind.Cell || Cast[int](mref.id) >= cell_count {
             fail image.InvalidReference
         }
-        // B-3: validate mod_rec cell layout is a CaptureList of length >= ModRecLen (5).
+        // B-3: require every runtime module slot before registering restored code.
         mr_ce := snap.cells[Cast[int](mref.id)]
-        if mr_ce.is_string_bytes || mr_ce.is_dynamic_shape || mr_ce.shape_id != closure.CaptureListLayout || u64(mr_ce.cell_bytes) < closure.CaptureListBytes(5) {
+        if mr_ce.is_string_bytes || mr_ce.is_dynamic_shape || mr_ce.shape_id != closure.CaptureListLayout || u64(mr_ce.cell_bytes) < closure.CaptureListBytes(runtime.ModRecLen) {
             fail image.CorruptPayload
         }
         mr_pay := snap.CellPayload(mref.id)
         mr_len := bits.ReadU32LE(mr_pay, 0) else {
             fail image.CorruptPayload
         }
-        if mr_len < 5 || u64(mr_ce.cell_bytes) < closure.CaptureListBytes(mr_len) {
+        if mr_len < runtime.ModRecLen || u64(mr_ce.cell_bytes) < closure.CaptureListBytes(mr_len) {
             fail image.CorruptPayload
         }
         try empty_mr.Push(CapturedModRec(fn_ord: ford, mr_ref: mref))

@@ -187,7 +187,7 @@ export LoadLumaModuleWithId(
     build_id: &cache.BuildId,
     mod_id: u32,
 ): LumaScriptError!word.Value {
-    return try ReadLumaModule(env, code, a, bytes, build_id, mod_id, none)
+    return try ReadLumaModule(env, code, a, bytes, build_id, mod_id, none, true)
 }
 
 ReadLumaModule(
@@ -198,6 +198,7 @@ ReadLumaModule(
     build_id: &cache.BuildId,
     mod_id: u32,
     staging: ?mut LinkGraph,
+    observe: bool,
 ): LumaScriptError!word.Value {
     hdr := try cache.VerifyLumaWithBuild(bytes, some(build_id))
     if !hdr.is_module {
@@ -253,8 +254,7 @@ ReadLumaModule(
         fail ScriptThrow(phase: Phase.Runtime)
     }
     defer Release(env, t)
-    _ = RunScript(env, cm.root_fn, true) else err {
-        ClearModIdCache(env, mod_id)
+    _ = StartModule(env, cm.root_fn, observe) else err {
         fail err
     }
     return t.Load(&*env.vs, 0)
@@ -270,7 +270,7 @@ LoadAndEvalLumaHostModule(
     mod_id: u32,
     staging: ?mut LinkGraph,
 ): word.Value {
-    ns := ReadLumaModule(env, code, a, bytes, build_id, mod_id, staging) else err {
+    ns := ReadLumaModule(env, code, a, bytes, build_id, mod_id, staging, false) else err {
         return match err {
             ScriptThrow(phase) {
                 if phase == Phase.Runtime {

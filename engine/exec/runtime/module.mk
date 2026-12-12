@@ -35,16 +35,26 @@ export ResolveModuleNamespace(env: mut Env, specifier: str): word.Value {
 
 /// Resolves `specifier` relative to `referrer_id` (`0` = root/script) to its Module Namespace object.
 export ResolveModuleNamespaceFrom(env: mut Env, referrer_id: u32, specifier: str): word.Value {
-    return ResolveModuleRequest(env, referrer_id, specifier, word.Undefined)
+    return ResolveModuleRequest(env, referrer_id, specifier, word.Undefined, false)
 }
 
-ResolveModuleRequest(env: mut Env, referrer_id: u32, specifier: str, attrs: word.Value): word.Value {
+/// Explicit embedder loads may retry a failed initialization, unlike ECMAScript import().
+export ImportModuleForHost(env: mut Env, specifier: str): word.Value {
+    return ResolveModuleRequest(env, 0, specifier, word.Undefined, true)
+}
+
+ResolveModuleRequest(env: mut Env, referrer_id: u32, specifier: str, attrs: word.Value, retry: bool): word.Value {
     var id: u32 = 0
     direct := ResolveModuleTarget(env, referrer_id, specifier, attrs, mut id)
     if !word.IsUndefined(direct) {
         return direct
     }
-    return LoadHostModule(env, id, none)
+    result := LoadHostModule(env, id, none)
+    if retry && result == word.Exc {
+        ClearModIdCache(env, id)
+        return word.Exc
+    }
+    return result
 }
 
 // Resolve without executing the requested module. Legacy and synthetic
@@ -241,11 +251,19 @@ export PerformDynamicImportFrom(env: mut Env, referrer_id: u32, spec_word: word.
         return RejectDynamicImport(env, &t, failed)
     }
     // 5. Resolve with a private snapshot of the string-valued attributes.
-    ns := ResolveModuleRequest(env, referrer_id, spec_str, t.Load(&*env.vs, 4))
+    ns := ResolveModuleRequest(env, referrer_id, spec_str, t.Load(&*env.vs, 4), false)
     if word.IsSentinel(ns) {
         return RejectDynamicImport(env, &t, ns)
     }
-    res := CapResolve(env, &t, 0, ns)
+    t.Store(mut *env.vs, 3, ns)
+    completion := ModuleNamespaceCompletion(env, t.Load(&*env.vs, 3))
+    if word.IsSentinel(completion) {
+        return RejectDynamicImport(env, &t, completion)
+    }
+    if !word.IsUndefined(completion) {
+        return ResolveAsyncNamespace(env, &t, completion)
+    }
+    res := CapResolve(env, &t, 0, t.Load(&*env.vs, 3))
     if word.IsSentinel(res) {
         return res
     }

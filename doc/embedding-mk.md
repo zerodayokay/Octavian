@@ -36,6 +36,8 @@ Inside an agent callback (`w: mut octavian.Inside`):
 - `w.GlobalObject()`, `w.GetGlobal(name)`, `w.SetGlobal(name, val)`, `w.GetPropertyNamed(obj, name)`, `w.SetPropertyNamed(obj, name, val)` — inspects and defines JS properties safely across moving GC.
 - `w.NewJsString(text)` and `w.ReadJsString(a, val)` — creates and reads UTF-8 strings.
 
+JavaScript `import()` waits for top-level `await` across the dependency graph. Repeated imports of a failed module reject with the original exception, including when the module threw before suspending. Explicit `w.ImportModule` calls keep the host's retry behavior after synchronous initialization errors. Use dynamic import and drain jobs when you need to observe asynchronous completion.
+
 ## Binding host functions (`gen octavian.Bind`)
 
 `gen octavian.Bind(Fn)` inspects a free Mk function at compile time and emits:
@@ -220,6 +222,8 @@ The `octavian.profiler` submodule (`engine/api/profiler`) provides:
 Keep the source available. A cache entry that fails verification needs to be rebuilt. Recreate host resources and callbacks when restoring an application.
 
 ## `"OCTI"` snapshots
+
+Regenerate app snapshots and bytecode caches when upgrading from 0.5.1-prealpha.3. The new module entry points and evaluation state require Lumen format 4 and app code bundle version 2.
 
 Capture a verified boot snapshot once and reuse it across agent entries:
 

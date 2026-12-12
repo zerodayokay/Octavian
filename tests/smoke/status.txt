@@ -85,5 +85,6 @@ promise_try pass
 generator_roots pass
 lexical_super pass
 private_eval pass
+module_async pass
 module_attributes pass
 module_link pass

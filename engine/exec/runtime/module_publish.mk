@@ -117,12 +117,17 @@ LinkGraph.PublishModules(&self, env: mut Env): word.Value {
     }
     for idx in self.order.Items() {
         node := self.nodes.Items()[idx]
+        cycle_root := self.nodes.Items()[node.component].root
+        if !StoreModuleState(env, node.record, ModSlotCycleRoot, BoxU64Num(u64(cycle_root))) {
+            return InternalIn(env)
+        }
         if node.id != 0 {
             key := RealmCacheKey(self.a, "__modid_", node.id) else {
                 return Fault(env, OutOfMemory)
             }
-            ns := GetPinnedJobRootGen(&*env, node.namespace_pin)
-            st := InternalRegSetBytes(env, key, ns)
+            // The same record pin serves namespace and evaluation lookups.
+            slot := Trunc[u32](node.record)
+            st := InternalRegSetBytes(env, key, word.BoxInt32(Cast[i32](slot)))
             if word.IsSentinel(st) {
                 return st
             }

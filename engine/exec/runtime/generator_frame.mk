@@ -169,9 +169,5 @@ PushAndRestoreGenFrame(env: mut Env, t: &Temps, gen_slot: u64): ?u64 {
         i = i +% 1
     }
     _ = GenSlotSetRaw(env, t, gen_slot, GenSlotActiveFp, BoxU64Num(fp))
-    greg := GenSlotGet(&*env, word.RefIndex(t.Load(&*env.vs, gen_slot)), GenSlotGenReg)
-    if word.IsInt32(greg) && word.UnboxInt32(greg) < 0 {
-        SetTlaEntry(env, fp, t.Load(&*env.vs, gen_slot))
-    }
     return some(fp)
 }

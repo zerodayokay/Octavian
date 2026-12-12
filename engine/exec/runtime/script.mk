@@ -851,7 +851,10 @@ export CompileIsolatedBody(
 // when uninstalled in isolated tests); ES modules receive `word.Undefined`
 // per ECMA-262 16.2.1.6.4.
 RunScript(env: mut Env, fn_index: u32, is_module: bool): ScriptError!word.Value {
-    return try RunScriptFrame(env, fn_index, is_module, false)
+    if is_module {
+        return try StartModule(env, fn_index, true)
+    }
+    return try RunScriptFrame(env, fn_index, false, false)
 }
 
 RunScriptFrame(env: mut Env, fn_index: u32, is_module: bool, instantiate: bool): ScriptError!word.Value {
@@ -887,7 +890,7 @@ RunScriptFrame(env: mut Env, fn_index: u32, is_module: bool, instantiate: bool):
         fail ScriptThrow(phase: Phase.Runtime)
     }
     Prologue(mut *env.vs, fp, e.Arity(), e.Regs(), 0)
-    if entry.env_reg != 0 && entry.env_reg < u32(e.Regs()) {
+    if entry.env_reg != 0 && entry.env_reg <= u32(e.Regs()) {
         env.vs.WriteReg(fp, entry.env_reg, RecordValue(&*env, entry.record, ModSlotEnv))
         _ = StoreModuleState(env, entry.record, ModSlotEnv, word.Undefined)
     }

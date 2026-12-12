@@ -20,7 +20,11 @@ struct LinkNode {
     first_request: int
     end_request: int
     first_export: int
-    has_tla: bool
+    // DFS low link, final cycle representative and evaluation order.
+    low: int
+    component: int
+    parent: int
+    position: int
 }
 
 struct ModuleEdge {
@@ -89,6 +93,8 @@ LinkGraph.ReleaseLinkRoots(&self, env: mut Env) {
 // identifies the same record without re-entering the parser or VM.
 LinkGraph.Discover(mut self, env: mut Env): word.Value {
     var stack := List[LinkCursor].New(self.a)
+    var active := List[int].New(self.a)
+    active.Push(0) else { return Fault(env, OutOfMemory) }
     stack.Push(LinkCursor(node: 0, next: self.nodes.Items()[0].first_request)) else {
         return Fault(env, OutOfMemory)
     }
@@ -97,6 +103,17 @@ LinkGraph.Discover(mut self, env: mut Env): word.Value {
         cursor := stack.Items()[top]
         node := self.nodes.Items()[cursor.node]
         if cursor.next == node.end_request {
+            if node.low == cursor.node {
+                for {
+                    member := active.Pop() else { return InternalIn(env) }
+                    self.nodes.ItemsMut()[member].component = cursor.node
+                    if member == cursor.node { break }
+                }
+            } else if top > 0 {
+                parent := stack.Items()[top - 1].node
+                self.Lower(parent, node.low)
+            }
+            self.nodes.ItemsMut()[cursor.node].position = self.order.Len()
             self.order.Push(cursor.node) else {
                 return Fault(env, OutOfMemory)
             }
@@ -109,7 +126,11 @@ LinkGraph.Discover(mut self, env: mut Env): word.Value {
             continue
         }
         if existing := self.by_id.Get(&edge.id) {
-            self.edges.ItemsMut()[cursor.next].target = *existing
+            target := *existing
+            self.edges.ItemsMut()[cursor.next].target = target
+            if self.nodes.Items()[target].component == MissingNode {
+                self.Lower(cursor.node, target)
+            }
             continue
         }
         child := self.nodes.Len()
@@ -127,12 +148,20 @@ LinkGraph.Discover(mut self, env: mut Env): word.Value {
         self.edges.ItemsMut()[cursor.next].target = child
         loaded := self.nodes.Items()[child]
         if loaded.record != NoBindingPin {
+            self.nodes.ItemsMut()[child].parent = cursor.node
+            active.Push(child) else { return Fault(env, OutOfMemory) }
             stack.Push(LinkCursor(node: child, next: loaded.first_request)) else {
                 return Fault(env, OutOfMemory)
             }
         }
     }
     return word.Undefined
+}
+
+LinkGraph.Lower(mut self, idx: int, low: int) {
+    if low < self.nodes.Items()[idx].low {
+        self.nodes.ItemsMut()[idx].low = low
+    }
 }
 
 LinkGraph.External(mut self, env: mut Env, id: u32, ns: word.Value): word.Value {
@@ -146,7 +175,8 @@ LinkGraph.External(mut self, env: mut Env, id: u32, ns: word.Value): word.Value 
     self.nodes.Push(LinkNode(
         id: id, root: 0, record: NoBindingPin, namespace_pin: pin,
         first_fn: 0, end_fn: 0, first_request: 0, end_request: 0,
-        first_export: MissingNode, has_tla: false,
+        first_export: MissingNode,
+        low: idx, component: idx, parent: MissingNode, position: MissingNode,
     )) else {
         return Fault(env, OutOfMemory)
     }
@@ -173,7 +203,8 @@ LinkGraph.Stage(mut self, env: mut Env, cm: &lumen.CompiledModule, made: []u32, 
         id: id, root: cm.root_fn, record: pin, namespace_pin: NoBindingPin,
         first_fn: self.made.Len(), end_fn: self.made.Len() + made.Len(),
         first_request: first, end_request: first + cm.requests.Len(),
-        first_export: MissingNode, has_tla: cm.has_tla,
+        first_export: MissingNode,
+        low: idx, component: MissingNode, parent: MissingNode, position: MissingNode,
     )) else {
         _ = UnpinJobRootGen(env, pin)
         return Fault(env, OutOfMemory)
@@ -265,17 +296,19 @@ InitCompiledModule(env: mut Env, cm: &lumen.CompiledModule, made: []u32, mod_id:
         }
     }
     for idx in graph.order.Items() {
-        if idx == 0 {
+        node := graph.nodes.Items()[idx]
+        ready := graph.WaitForImports(env, node)
+        if word.IsSentinel(ready) {
+            graph.AbortEvaluation(env, idx, ready)
+            return ready
+        }
+        if idx == 0 || ready == word.False {
             continue
         }
-        node := graph.nodes.Items()[idx]
-        _ = RunScript(env, node.root, true) else err {
-            for entry in graph.nodes.Items() {
-                if entry.record != NoBindingPin {
-                    ClearModIdCache(env, entry.id)
-                }
-            }
-            return ModuleLoadFailure(env, err)
+        _ = StartModule(env, node.root, false) else err {
+            status := ModuleLoadFailure(env, err)
+            graph.AbortEvaluation(env, idx, status)
+            return status
         }
     }
     return GetPinnedJobRootGen(&*env, graph.nodes.Items()[0].namespace_pin)

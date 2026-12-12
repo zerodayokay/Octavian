@@ -35,7 +35,8 @@ const OffModNsHeader: u64 = 16
 const OffModNsEntries: u64 = 24
 const ModNsCellBytes: u64 = 32
 
-const ModRecLen: u32 = 8
+/// Required capture-list length of a linked source module, also checked on app restore.
+export const ModRecLen: u32 = 13
 const ModSlotId: u32 = 0
 const ModSlotCells: u32 = 1
 const ModSlotMeta: u32 = 2
@@ -45,6 +46,16 @@ const ModSlotFlags: u32 = 4
 const ModSlotBodyPc: u32 = 5
 const ModSlotEnvReg: u32 = 6
 const ModSlotEnv: u32 = 7
+const ModSlotCompletion: u32 = 8
+const ModSlotPending: u32 = 9
+const ModSlotCycleRoot: u32 = 10
+// On a synchronous throw, the completion slot stores the exact thrown value.
+const ModSlotStatus: u32 = 11
+const ModuleLinked: word.Value = word.Undefined
+const ModuleStarted: word.Value = word.False
+const ModuleFailed: word.Value = word.True
+// Strong only while an await continuation is actively running.
+const ModSlotActiveAwait: u32 = 12
 
 const ModFlagConst: i32 = 1
 const ModFlagImport: i32 = 2
@@ -455,10 +466,10 @@ AllocateModuleRecord(env: mut Env, cm: &lumen.CompiledModule, mod_id: u32): word
         return ns
     }
     t.Store(mut *env.vs, 3, ns)
-    // 5. Build `mod_rec` (`[host_mod_id, cells_cl, Undefined, ns_obj, flags_cl]`) and register under every compiled fn_index!
+    // 5. The graph publishes this record only after resolving all declarations.
     // B-4: store real host `mod_id` (`0` for anonymous modules, never `cm.root_fn`) so anonymous modules cannot spoof host `referrer_id`.
     var hm := HeapOf(mut *env.s)
-    var mr_items: [8]word.Value = [
+    var mr_items: [13]word.Value = [
         BoxU64Num(u64(mod_id)),
         t.Load(&*env.vs, 0),
         word.Undefined,
@@ -466,6 +477,11 @@ AllocateModuleRecord(env: mut Env, cm: &lumen.CompiledModule, mod_id: u32): word
         t.Load(&*env.vs, 1),
         word.Undefined,
         word.Undefined,
+        word.Undefined,
+        word.Undefined,
+        word.BoxInt32(0),
+        word.Undefined,
+        ModuleLinked,
         word.Undefined,
     ]
     mr_cl := closure.NewCaptureList(mut hm, &mr_items) else err {
@@ -517,6 +533,16 @@ LoadHostModule(env: mut Env, mod_id: u32, staging: ?mut LinkGraph): word.Value {
         cached := InternalRegGetBytes(env, key)
         if word.IsSentinel(cached) || word.IsObject(cached) {
             return cached
+        }
+        if word.IsInt32(cached) {
+            mr := GetPinnedJobRoot(&*env, Trunc[u32](word.UnboxInt32(cached)))
+            if word.IsObject(mr) {
+                if staging.IsNone() && CachedModuleFailed(env, mr) {
+                    return word.Exc
+                }
+                current := GetPinnedJobRoot(&*env, Trunc[u32](word.UnboxInt32(cached)))
+                return CaptureListAtIn(&*env, word.RefIndex(current), ModRecLen, ModSlotNamespace)
+            }
         }
     }
     mh := env.module_hooks else {
@@ -607,8 +633,7 @@ CompileAndEvalModuleWithId(
         return word.Exc
     }
     defer Release(env, t)
-    ev := RunScript(env, res.fn_index, true) else err {
-        ClearModIdCache(env, mod_id)
+    ev := StartModule(env, res.fn_index, false) else err {
         return match err {
             ScriptThrow(phase) {
                 if phase == Phase.Runtime {

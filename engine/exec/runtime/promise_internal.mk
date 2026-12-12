@@ -194,6 +194,9 @@ export PromiseInternalNative(env: mut Env, fp: u64): word.Value {
         KindGenThrow { GenProtoMethodNative(env, fp, lumen.ResumeThrow) }
         KindAsyncResumeFulfill { AsyncResumeNative(env, fp, false) }
         KindAsyncResumeReject { AsyncResumeNative(env, fp, true) }
+        KindModuleReady { ModuleDependencySettled(env, fp, false) }
+        KindModuleFailed { ModuleDependencySettled(env, fp, true) }
+        KindModuleUnhandled { ReportModuleRejection(env, fp) }
         KindAsyncGenNext { AsyncGenProtoMethodNative(env, fp, lumen.ResumeNext) }
         KindAsyncGenReturn { AsyncGenProtoMethodNative(env, fp, lumen.ResumeReturn) }
         KindAsyncGenThrow { AsyncGenProtoMethodNative(env, fp, lumen.ResumeThrow) }

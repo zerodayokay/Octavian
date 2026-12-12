@@ -215,7 +215,7 @@ AllocGeneratorObj(env: mut Env, kind: u32, proto_w: word.Value): word.Value {
 }
 
 // Finds the exact active `InstanceGenerator` owning frame `fp` (unique via `active_fp == fp && gen_reg == r`,
-// falling back to `"__tla_<fp>"` in `InternalRegistry` for top-level-await ES modules without `GenStart`).
+// falling back to the module record for a top-level await without `GenStart`).
 FindFrameGenerator(env: mut Env, fp: u64): ?word.Value {
     fn_idx := stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))
     e := env.code.GetFunction(fn_idx) else {
@@ -238,29 +238,24 @@ FindFrameGenerator(env: mut Env, fp: u64): ?word.Value {
         }
         r = r +% 1
     }
-    var sc := env.scratch.Sub() else {
-        return none
-    }
-    defer sc.Free()
-    key := RealmCacheKey(&sc, "__tla_", Trunc[u32](fp)) else {
-        return none
-    }
-    tla := InternalRegGetBytes(env, key)
-    if IsGeneratorObj(&*env, tla) {
-        return some(tla)
+    if pin := env.jobs.CachedModRecPin(fn_idx) {
+        tla := RecordValue(&*env, pin, ModSlotActiveAwait)
+        if IsGeneratorObj(&*env, tla) {
+            return some(tla)
+        }
     }
     return none
 }
 
-SetTlaEntry(env: mut Env, fp: u64, val: word.Value) {
-    var sc := env.scratch.Sub() else {
-        return
+// The VM reuses frame addresses. Scope this reference to one invocation,
+// so a later module cannot resume an earlier module's completed generator.
+ActiveAwaitPin(env: &Env, fp: u64, t: &Temps): ?u64 {
+    reg := GenSlotGet(env, word.RefIndex(t.Load(&*env.vs, 0)), GenSlotGenReg)
+    if word.IsInt32(reg) && word.UnboxInt32(reg) < 0 {
+        fn_idx := stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))
+        return env.jobs.CachedModRecPin(fn_idx)
     }
-    defer sc.Free()
-    key := RealmCacheKey(&sc, "__tla_", Trunc[u32](fp)) else {
-        return
-    }
-    _ = InternalRegSetBytes(env, key, val)
+    return none
 }
 
 // `Op.GenStart d`: allocates the generator / async function / async generator state object and writes it to `d`.
@@ -502,10 +497,6 @@ AwaitAt(env: mut Env, fp: u64, x: &Exited): Resume {
     // Keep an async generator executing so concurrent .next() calls queue.
     next_state := if kind == GenKindAsyncGen { GenStateExecuting } else { GenStateSuspendedYield }
     _ = SetGenHeader(env, &t, 0, kind, next_state, flags | GenFlagInitialReturned)
-    gr_w := GenSlotGet(&*env, word.RefIndex(t.Load(&*env.vs, 0)), GenSlotGenReg)
-    if word.IsInt32(gr_w) && word.UnboxInt32(gr_w) < 0 {
-        SetTlaEntry(env, fp, word.Undefined)
-    }
     ret := if was_initial && kind == GenKindAsyncFn {
         GenSlotGet(&*env, word.RefIndex(t.Load(&*env.vs, 0)), GenSlotPromise)
     } else { word.Undefined }
@@ -632,6 +623,15 @@ AsyncResumeNative(env: mut Env, fp: u64, is_reject: bool): word.Value {
     }
     frame_fp := PushAndRestoreGenFrame(env, &t, 0) else {
         return word.Exc
+    }
+    owner := ActiveAwaitPin(&*env, frame_fp, &t)
+    if pin := owner {
+        _ = StoreModuleState(env, pin, ModSlotActiveAwait, t.Load(&*env.vs, 0))
+    }
+    defer {
+        if pin := owner {
+            _ = StoreModuleState(env, pin, ModSlotActiveAwait, word.Undefined)
+        }
     }
     g_now := word.RefIndex(t.Load(&*env.vs, 0))
     rpc_w := GenSlotGet(&*env, g_now, GenSlotResumePc)
