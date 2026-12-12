@@ -30,7 +30,8 @@ AsyncFromSyncContinuation(env: mut Env, t: &Temps, close_on_rejection: bool): wo
     if word.IsSentinel(done_v) {
         return RejectAbrupt(env, t, done_v)
     }
-    done := ToBoolean(env, done_v) == word.True
+    truth := ToBoolean(env, done_v)
+    done := truth == word.True
     value_atom := IterInternAtom(env, "value") else {
         return word.Exc
     }
@@ -76,7 +77,8 @@ AwaitIteratorValue(env: mut Env, t: &Temps, done: bool, close: bool, dispose: bo
 /// Close after rejection, preserving the original thrown value even if the
 /// return getter or method throws. IteratorClose takes ownership of pending.
 AsyncFromSyncCloseNative(env: mut Env, fp: u64): word.Value {
-    t := ReserveTopWith(env, &[PromiseSlot(env, fp, 1), word.Undefined, word.Undefined]) else {
+    initial := [PromiseSlot(env, fp, 1), word.Undefined, word.Undefined]
+    t := ReserveTopWith(env, &initial) else {
         return word.Exc
     }
     defer Release(env, t)
