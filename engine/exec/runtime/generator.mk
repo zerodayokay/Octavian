@@ -446,7 +446,7 @@ AwaitAt(env: mut Env, fp: u64, x: &Exited): Resume {
     t := ReserveTopWith(env, &init_aw) else {
         return Resume(fp: fp, pc: x.ins.pc, raise: word.Exc)
     }
-    direct := DefinitelyNoThen(&*env, t.Load(&*env.vs, 4))
+    direct := AwaitPlainValue(&*env, &t)
     prepared := PrepareAwait(env, &t, direct)
     if word.IsSentinel(prepared) {
         term := prepared == word.Term
@@ -553,15 +553,7 @@ FinishAsyncAbrupt(env: mut Env, t: &Temps, gen_slot: u64, err_slot: u64): word.V
 }
 
 // Resume after exactly one reaction job, with the original completion.
-AsyncResume(env: mut Env, gen_w: word.Value, arg: word.Value, is_reject: bool): word.Value {
-    if !IsGeneratorObj(&*env, gen_w) {
-        return word.Undefined
-    }
-    init_ar := [gen_w, arg]
-    t := ReserveTopWith(env, &init_ar) else {
-        return word.Exc
-    }
-    defer Release(env, t)
+AsyncResume(env: mut Env, t: Temps, is_reject: bool): word.Value {
     hdr := GenHeaderOf(&*env, word.RefIndex(t.Load(&*env.vs, 0)))
     kind := GenKindOfHeader(hdr)
     flags := GenFlagsOfHeader(hdr)

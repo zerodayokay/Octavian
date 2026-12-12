@@ -192,10 +192,12 @@ export CreateIterResultObject(env: mut Env, val: word.Value, done: bool): word.V
 export CreateIterResultIn(env: mut Env, t: &Temps, val_slot: u64, obj_slot: u64, done: bool): word.Value {
     // These are fresh own data properties. Inherited setters cannot
     // observe creation. Install both in specification order at allocation.
-    sid := IterResultShape(env) else err { return Fault(env, err) }
+    sid := IterResultShape(env) else err {
+        return Fault(env, err)
+    }
     rec := env.ss.GetShape(sid)
-    slots := [t.Load(&*env.vs, val_slot), word.BoxBool(done)]
     var h := HeapOf(mut *env.s)
+    slots := [t.Load(&*env.vs, val_slot), word.BoxBool(done)]
     result := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &slots) else err {
         return Fault(env, err)
     }

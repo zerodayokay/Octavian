@@ -1,4 +1,5 @@
 import oct_front.lumen
+import oct_heap.cage
 import oct_heap.roots
 import oct_heap.stack
 import oct_heap.trusted
@@ -89,6 +90,27 @@ export const NoRun: ArgRun = ArgRun(fp: 0, first: 0, count: 0)
 // The shared body of Call and Construct: resolve the bound chain (ECMA-262 10.4.1.1 and 10.4.1.2, a loop), push the
 // target's frame with the bound arguments then `args` and `run` (CT1), and run it by kind.
 Invoke(env: mut Env, f: word.Value, this: word.Value, new_target: word.Value, args: []word.Value, run: ArgRun, construct: bool): word.Value {
+    // The common path only reads metadata before the callee frame owns
+    // all values. Bound chains and constructors may need additional roots.
+    if !construct && NativeRoom(env.s.agent_cx.stack_limit, tuning.RecursionReserveBytes) {
+        k := Classify(&*env, f, false)
+        ordinary := Resolved(target: f, kind: k, this: this, new_target: word.Undefined, levels: 0, extra: 0)
+        match k {
+            Kind.Compiled(fn_index, entry) {
+                if env.tier.IsSome() && !env.pk.Has(InterruptStepBit) {
+                    return EnterJit(env, &ordinary, args, run, fn_index, entry)
+                }
+                return CallRay(env, f, &ordinary, args, run, fn_index, entry.Arity(), entry.Regs(), false)
+            }
+            Kind.Native(fn_index) {
+                return CallNative(env, f, &ordinary, args, run, fn_index, false)
+            }
+            Kind.Ray(fn_index, arity, regs) {
+                return CallRay(env, f, &ordinary, args, run, fn_index, arity, regs, false)
+            }
+            _ {}
+        }
+    }
     f_r := elements.PushWordRoot(env.root_scope, f)
     defer f_r.Pop()
     this_r := elements.PushWordRoot(env.root_scope, this)
@@ -154,7 +176,7 @@ InvokeResolved(env: mut Env, f: word.Value, r: &Resolved, args: []word.Value, ru
 Resolve(env: mut Env, f: word.Value, this: word.Value, new_target: word.Value, construct: bool): vm.Error!Resolved {
     var r := Resolved(target: f, kind: Kind.NotCallable, this: this, new_target: new_target, levels: 0, extra: 0)
     for {
-        r.kind = Classify(env, r.target, construct)
+        r.kind = Classify(&*env, r.target, construct)
         match r.kind {
             Kind.Bound {}
             Kind.Compiled(fn_index, entry) {
@@ -216,29 +238,27 @@ export TryPushRayCall(env: mut Env, f: word.Value, this: word.Value, args: []wor
 }
 
 /// What `f` is for a [[Call]] (or a [[Construct]], `construct`): one shape read, and for a function one entry read.
-Classify(env: mut Env, f: word.Value, construct: bool): Kind {
+Classify(env: &Env, f: word.Value, construct: bool): Kind {
     if !word.IsObject(f) {
         return Kind.NotCallable
     }
-    f_r := elements.PushWordRoot(env.root_scope, f)
-    defer f_r.Pop()
-    var h := HeapOf(mut *env.s)
-    o := LookObj(&h, env.ss, word.RefIndex(f_r.Get()))
-    t := o.rec.instance_type
+    object := env.s.bt.ReadCell(env.s.c, word.RefIndex(f), cage.ObjectHeaderBytes) else { return Kind.NotCallable }
+    rec := env.ss.GetShape(object.U32(cage.OffShapeId))
+    t := rec.instance_type
     if t == cell.InstanceProxy {
         if construct {
-            if (o.rec.flags & shape.ShapeFlagConstructor) == 0 {
+            if (rec.flags & shape.ShapeFlagConstructor) == 0 {
                 return Kind.NotCallable
             }
             return Kind.Proxy
         }
-        if (o.rec.flags & shape.ShapeFlagCallable) == 0 && !IsCallable(env, f_r.Get()) {
+        if (rec.flags & shape.ShapeFlagCallable) == 0 && !CallableTarget(env, f) {
             return Kind.NotCallable
         }
         return Kind.Proxy
     }
     need := if construct { shape.ShapeFlagConstructor } else { shape.ShapeFlagCallable }
-    if (o.rec.flags & need) == 0 {
+    if (rec.flags & need) == 0 {
         return Kind.NotCallable
     }
     if t == cell.InstanceBoundFunction {
@@ -251,10 +271,11 @@ Classify(env: mut Env, f: word.Value, construct: bool): Kind {
     if !construct && t == cell.InstanceClassConstructor {
         return Kind.ClassCall
     }
-    idx := closure.FunctionIndex(&h, word.RefIndex(f_r.Get()))
+    fn_cell := object.Resize(closure.OffCaptureCount) else { return Kind.Internal }
+    idx := fn_cell.U32(closure.OffFunctionIndex)
     // SharedStruct constructors always carry `env.natives.ScopeIndex()` as their function index (`shared_struct.mk`);
     // gate the extra shape/capture check so regular JS and native calls skip `SharedStructShapeOfCtor` (`O09`).
-    if idx == env.natives.ScopeIndex() && SharedStructShapeOfCtor(&*env, f_r.Get()).IsSome() {
+    if idx == env.natives.ScopeIndex() && SharedStructShapeOfCtor(env, f).IsSome() {
         return Kind.SharedStruct
     }
     e := env.code.GetFunction(idx) else {
@@ -281,13 +302,14 @@ Classify(env: mut Env, f: word.Value, construct: bool): Kind {
 // else 0), writes the bound arguments then `args` then `run` into it (CT1.1: before any safepoint), and returns its
 // base; EXC with a RangeError pending when the depth or the VM stack refuses it (CT1.6, CT1.7).
 PushCallee(env: mut Env, f: word.Value, r: &Resolved, args: []word.Value, run: ArgRun, fn_index: u32, arity: u16, regs: u16, return_state: u64): ?u64 {
-    f_r := elements.PushWordRoot(env.root_scope, f)
-    defer f_r.Pop()
     argc := r.extra +% Cast[u64](args.Len()) +% u64(run.count)
     if argc > u64(MaxArgs) {
         _ = ThrowIn(env, ErrorKind.RangeError, "too many arguments")
         return none
     }
+    // Only a bound prefix needs the outer function after the push.
+    bound := elements.PushWordRoot(env.root_scope, if r.extra != 0 { f } else { word.Undefined })
+    defer bound.Pop()
     fp := env.s.agent_cx.vm_sp
     callee_realm_addr := CalleeRealmAddr(env, r.target)
     frame := CallFrame(
@@ -304,7 +326,9 @@ PushCallee(env: mut Env, f: word.Value, r: &Resolved, args: []word.Value, run: A
     if word.IsSentinel(PushIn(env, &frame)) {
         return none
     }
-    WriteBoundArgs(env, f_r.Get(), r, fp)
+    if r.extra != 0 {
+        WriteBoundArgs(env, bound.Get(), r, fp)
+    }
     RjeWriteArgs(mut *env.vs, fp, r.extra, args, run)
     return some(fp)
 }
@@ -312,7 +336,7 @@ PushCallee(env: mut Env, f: word.Value, r: &Resolved, args: []word.Value, run: A
 // Returns the trusted-space realm record address for callable `target` (CT12.1), reading its owning realm id from
 // `closure.OffFunctionRealm` when installed and syncing `env.realm` if it belongs to another peer realm of this agent.
 CalleeRealmAddr(env: mut Env, target: word.Value): uint {
-    if !word.IsObject(target) {
+    if env.realm.SecondaryRealmCount() == 0 || !word.IsObject(target) {
         return env.s.agent_cx.realm
     }
     f_idx := word.RefIndex(target)
@@ -332,7 +356,7 @@ CalleeRealmAddr(env: mut Env, target: word.Value): uint {
 
 // Restores `env.realm` and `env.global_object` when a cross-realm closure call finishes (`CT12.5`).
 SwitchEnvToCalleeRealm(env: mut Env, target: word.Value): ?u32 {
-    if !word.IsObject(target) {
+    if env.realm.SecondaryRealmCount() == 0 || !word.IsObject(target) {
         return none
     }
     f_idx := word.RefIndex(target)
@@ -908,10 +932,14 @@ export InternalIn(env: mut Env): word.Value {
 /// True when `v` is an object with a [[Call]] internal method (its shape's callable flag S10, or a Proxy wrapping
 /// a callable target).
 export IsCallable(env: mut Env, v: word.Value): bool {
+    return CallableTarget(&*env, v)
+}
+
+CallableTarget(env: &Env, v: word.Value): bool {
     var cur := v
     for word.IsObject(cur) {
         c_idx := word.RefIndex(cur)
-        rec := LookShape(&*env, c_idx)
+        rec := LookShape(env, c_idx)
         if (rec.flags & shape.ShapeFlagCallable) != 0 {
             return true
         }

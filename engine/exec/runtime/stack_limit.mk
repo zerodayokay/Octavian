@@ -41,15 +41,17 @@ export StartAgentLimits(c: mut cx.Cx, pk: trusted.AgentPoke, vs: &stack.VmStack)
 /// (`std.raw`'s address of a local needs an unsafe grant `oct_exec` has not), so the compare is "remaining <
 /// (stack_limit - lo) + reserve", never against `native_limit`, which an interrupt poke sets to all-ones.
 export CheckStack(h: mut roots.Heap, reserve: u64): word.Value {
-    limit := h.Cx().stack_limit
-    if limit == 0 {
-        return word.Undefined
-    }
-    lo := u64(stdrt.StackBounds().lo)
-    floor := (limit -% lo) +% reserve
-    if u64(stdrt.StackRemaining()) < floor {
+    if !NativeRoom(h.Cx().stack_limit, reserve) {
         stdrt.Cold()
         return ThrowRangeError(mut *h, "Maximum call stack size exceeded")
     }
     return word.Undefined
+}
+
+// This predicate is allocation free. Callers may inspect arguments
+// before pushing a callee frame, abandoning them if the check fails.
+NativeRoom(limit: u64, reserve: u64): bool {
+    if limit == 0 { return true }
+    lo := u64(stdrt.StackBounds().lo)
+    return u64(stdrt.StackRemaining()) >= (limit -% lo) +% reserve
 }

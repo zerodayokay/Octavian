@@ -39,6 +39,10 @@ DefinitelyNoThen(env: &Env, v: word.Value): bool {
         pr.prototype == realm.ProtoNull && env.ss.LookupOwn(psid, &pr, key.Index(), key.hash).found.IsNone()
 }
 
+AwaitPlainValue(env: &Env, t: &Temps): bool {
+    return DefinitelyNoThen(env, t.Load(&*env.vs, 4))
+}
+
 // ECMA-262 27.7.5.3 Await (sec-await). PromiseResolve can call script and
 // throw synchronously. Complete that step before saving the frame.
 PrepareAwait(env: mut Env, t: &Temps, direct: bool): word.Value {
@@ -47,18 +51,20 @@ PrepareAwait(env: mut Env, t: &Temps, direct: bool): word.Value {
         if word.IsSentinel(p) { return p }
         t.Store(mut *env.vs, 1, p)
     }
-    var job := env.s.bt.CellLoadValue(env.s.c, TempIndex(&*env, t, 0), GenCellBytes, OffGenAwaitJob)
-    if !word.IsObject(job) {
-        job = NewPromiseRecord(env, KindAwaitPromise, ReactionCaptures) else err {
-            return Fault(env, err)
-        }
-        var h := HeapOf(mut *env.s)
-        if !closure.InitCapture(mut h, word.RefIndex(job), ReactionBytes(), AwaitGenerator, t.Load(&*env.vs, 0)) ||
-            !h.StoreValue(word.RefIndex(t.Load(&*env.vs, 0)), GenCellBytes, OffGenAwaitJob, job) {
-            return InternalIn(env)
-        }
+    cached := env.s.bt.CellLoadValue(env.s.c, TempIndex(&*env, t, 0), GenCellBytes, OffGenAwaitJob)
+    if word.IsObject(cached) {
+        t.Store(mut *env.vs, 2, cached)
+        return word.Undefined
+    }
+    job := NewPromiseRecord(env, KindAwaitPromise, ReactionCaptures) else err {
+        return Fault(env, err)
     }
     t.Store(mut *env.vs, 2, job)
+    var h := HeapOf(mut *env.s)
+    if !closure.InitCapture(mut h, word.RefIndex(t.Load(&*env.vs, 2)), ReactionBytes(), AwaitGenerator, t.Load(&*env.vs, 0)) ||
+        !h.StoreValue(word.RefIndex(t.Load(&*env.vs, 0)), GenCellBytes, OffGenAwaitJob, t.Load(&*env.vs, 2)) {
+        return InternalIn(env)
+    }
     return word.Undefined
 }
 
@@ -73,20 +79,19 @@ LinkAwait(env: mut Env, t: &Temps, direct: bool): word.Value {
             TrackRejection(env, t.Load(&*env.vs, 1), RejectionOp.Handle)
         }
     }
-    job := t.Load(&*env.vs, 2)
     kind := if direct { KindAwaitValue } else { KindAwaitPromise }
-    if !env.s.bt.CellStoreValue(env.s.c, word.RefIndex(job), ReactionBytes(), CaptureOff(0), word.BoxInt32(kind)) {
+    if !env.s.bt.CellStoreValue(env.s.c, TempIndex(&*env, t, 2), ReactionBytes(), CaptureOff(0), word.BoxInt32(kind)) {
         return InternalIn(env)
     }
     if state == PromisePending {
-        if !AppendReaction(env, TempIndex(&*env, t, 1), job) { return InternalIn(env) }
+        if !AppendReaction(env, TempIndex(&*env, t, 1), t.Load(&*env.vs, 2)) { return InternalIn(env) }
     } else {
-        value := t.Load(&*env.vs, if direct { 4 } else { 1 })
         var h := HeapOf(mut *env.s)
-        if !h.StoreValue(word.RefIndex(job), ReactionBytes(), CaptureOff(ReactionLink), value) {
+        value := t.Load(&*env.vs, if direct { 4 } else { 1 })
+        if !h.StoreValue(word.RefIndex(t.Load(&*env.vs, 2)), ReactionBytes(), CaptureOff(ReactionLink), value) {
             return InternalIn(env)
         }
-        r := QueueMicrotask(env, job, true)
+        r := QueueMicrotask(env, t.Load(&*env.vs, 2), true)
         if word.IsSentinel(r) { return r }
     }
     if !direct && !MarkHandled(env, TempIndex(&*env, t, 1)) { return InternalIn(env) }
@@ -95,22 +100,28 @@ LinkAwait(env: mut Env, t: &Temps, direct: bool): word.Value {
 
 RunAwaitJob(env: mut Env, job: word.Value, direct: bool): word.Value {
     j := word.RefIndex(job)
-    record := env.s.bt.ReadCell(env.s.c, j, ReactionBytes()) else { return InternalIn(env) }
-    generator := record.Value(CaptureOff(AwaitGenerator))
-    link := record.Value(CaptureOff(ReactionLink))
+    record := env.s.bt.ReadCell(env.s.c, j, ReactionBytes()) else {
+        return InternalIn(env)
+    }
+    generator := ReactionField(&record, AwaitGenerator)
+    link := ReactionField(&record, ReactionLink)
     var arg := link
     var reject := false
     if !direct {
-        if !word.IsObject(link) { return InternalIn(env) }
-        p := word.RefIndex(link)
-        reject = PromiseStateOf(env, p) == PromiseRejected
-        arg = PromiseResultOf(env, p)
+        p := SettledResult(&*env, link) else {
+            return InternalIn(env)
+        }
+        reject = p.rejected
+        arg = p.value
     }
-    // Releasing the old link is essential. The next await may immediately
-    // append this same record to an unrelated pending promise.
+    if !IsGeneratorObj(&*env, generator) { return word.Undefined }
+    t := ReserveTopWith(env, &[generator, arg]) else { return word.Exc }
+    defer Release(env, t)
+    // ReserveTopWith commits VM pages without collecting. Both words
+    // are now rooted for the next await, which may reuse this record.
     var h := HeapOf(mut *env.s)
     if !h.StoreValue(j, ReactionBytes(), CaptureOff(ReactionLink), word.Undefined) {
         return InternalIn(env)
     }
-    return AsyncResume(env, generator, arg, reject)
+    return AsyncResume(env, t, reject)
 }

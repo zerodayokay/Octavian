@@ -118,7 +118,7 @@ export AdapterCallNative(env: mut Env, fp: u64): word.Value {
         }
         return res
     }
-    match Classify(env, f, false) {
+    match Classify(&*env, f, false) {
         Kind.Native(fn_index) {
             if fn_index != idx {
                 return InternalIn(env)

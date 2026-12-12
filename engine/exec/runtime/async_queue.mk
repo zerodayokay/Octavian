@@ -7,6 +7,7 @@
 import oct_heap.trusted
 import oct_heap.word
 import oct_object.closure
+import oct_object.elements
 
 // AsyncGeneratorPrototype calls NewPromiseCapability(%Promise%) with an
 // unexposed executor. The resolver and rejector are always implicit.
@@ -58,34 +59,51 @@ GrowRequests(env: mut Env, t: &Temps, slot: u64, current: u32): word.Value {
     doubled := if current == 0 { InitialRequests } else { current *% 2 }
     capacity := if doubled > MaxAsyncRequests { MaxAsyncRequests } else { doubled }
     n := QueueHeader +% capacity *% AsyncReqStride
+    // Keep the replacement rooted until the generator owns it.
+    next := ReserveTop(env, 1) else { return word.Exc }
+    defer Release(env, next)
     var h := HeapOf(mut *env.s)
-    idx := closure.EmptyCaptureList(mut h, n) else err { return Fault(env, err) }
-    size := closure.CaptureListBytes(n)
+    idx := closure.EmptyCaptureList(mut h, n) else err {
+        return Fault(env, err)
+    }
+    next.Store(mut *env.vs, 0, word.EncodeObjectUnchecked(idx))
     if current != 0 {
-        old := ReadRequests(&*env, word.RefIndex(t.Load(&*env.vs, slot))) else { return InternalIn(env) }
-        if old.count != current { return InternalIn(env) }
-        for i in 0..current {
-            src := old.Base(i)
-            dst := QueueHeader +% i *% AsyncReqStride
-            for j in 0..AsyncReqStride {
-                var heap := HeapOf(mut *env.s)
-                if !heap.StoreValue(idx, size, closure.CaptureListBytes(dst +% j), GenField(&old.data, src +% j)) {
-                    return InternalIn(env)
-                }
-            }
+        old := ReadRequests(&*env, TempIndex(&*env, t, slot)) else {
+            return InternalIn(env)
+        }
+        if old.count != current {
+            return InternalIn(env)
+        }
+        var heap := HeapOf(mut *env.s)
+        if !CopyRequests(mut heap, word.RefIndex(next.Load(&*env.vs, 0)), closure.CaptureListBytes(n), &old) {
+            return InternalIn(env)
         }
     }
-    var out := HeapOf(mut *env.s)
-    if !out.StoreValue(idx, size, closure.CaptureListBytes(QueueHead), word.BoxInt32(0)) ||
-        !out.StoreValue(idx, size, closure.CaptureListBytes(QueueCount), word.BoxInt32(Trunc[i32](current))) {
+    st := GenStateListIdx(&*env, TempIndex(&*env, t, slot)) else {
         return InternalIn(env)
     }
-    st := GenStateListIdx(&*env, word.RefIndex(t.Load(&*env.vs, slot))) else { return InternalIn(env) }
-    var target := HeapOf(mut *env.s)
-    if !target.StoreValue(st, closure.CaptureListBytes(GenStateLen), closure.CaptureListBytes(GenSlotAsyncQueue), word.EncodeObjectUnchecked(idx)) {
+    var out := HeapOf(mut *env.s)
+    size := closure.CaptureListBytes(n)
+    dest := word.RefIndex(next.Load(&*env.vs, 0))
+    if !out.StoreValue(dest, size, closure.CaptureListBytes(QueueHead), word.BoxInt32(0)) ||
+        !out.StoreValue(word.RefIndex(next.Load(&*env.vs, 0)), size, closure.CaptureListBytes(QueueCount), word.BoxInt32(Trunc[i32](current))) ||
+        !out.StoreValue(st, closure.CaptureListBytes(GenStateLen), closure.CaptureListBytes(GenSlotAsyncQueue), next.Load(&*env.vs, 0)) {
         return InternalIn(env)
     }
     return word.Undefined
+}
+
+// Only barriered stores. No allocation or script between reading the old
+// slots and publishing the completed replacement.
+CopyRequests(h: mut elements.ObjectHeap, idx: u32, size: u64, old: &RequestQueue): bool {
+    for i in 0..old.count {
+        src := old.Base(i)
+        dst := QueueHeader +% i *% AsyncReqStride
+        for j in 0..AsyncReqStride {
+            if !h.StoreValue(idx, size, closure.CaptureListBytes(dst +% j), GenField(&old.data, src +% j)) { return false }
+        }
+    }
+    return true
 }
 
 AsyncGenEnqueue(env: mut Env, t: &Temps, gen_slot: u64, mode: i32, val_slot: u64, cap_base: u64): word.Value {

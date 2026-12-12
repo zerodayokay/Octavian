@@ -71,13 +71,13 @@ SaveFrameIntoGen(env: mut Env, fp: u64, t: &Temps, x: &Exited, dest_reg: u32): w
         if word.IsSentinel(made) {
             return made
         }
+        if !GenSlotSetRaw(env, t, 0, GenSlotFnIndex, BoxU64Num(u64(fn_idx))) {
+            return InternalIn(env)
+        }
         st = GenStateListIdx(&*env, word.RefIndex(t.Load(&*env.vs, 0))) else {
             return InternalIn(env)
         }
         saved = CaptureListAtIn(&*env, st, GenStateLen, GenSlotSavedRegs)
-        if !GenSlotSetRaw(env, t, 0, GenSlotFnIndex, BoxU64Num(u64(fn_idx))) {
-            return InternalIn(env)
-        }
     }
     if !SaveFrameWords(env, fp, st, word.RefIndex(saved), x, dest_reg, arity, regs, len) {
         return InternalIn(env)
@@ -162,7 +162,9 @@ PushAndRestoreGenFrame(env: mut Env, t: &Temps, gen_slot: u64): ?RestoredGen {
         return BadGenFrame(env)
     }
     saved_w := GenField(&state, GenSlotSavedRegs)
-    if !word.IsObject(saved_w) { return BadGenFrame(env) }
+    if !word.IsObject(saved_w) {
+        return BadGenFrame(env)
+    }
     hdr := env.s.bt.ReadCell(env.s.c, word.RefIndex(saved_w), closure.CaptureListBytes(FrameHeaderWords)) else {
         return BadGenFrame(env)
     }

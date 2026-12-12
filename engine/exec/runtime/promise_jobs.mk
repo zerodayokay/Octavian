@@ -5,6 +5,7 @@
 // How: repurposes reaction record closures from KindReaction to KindReactionJob upon
 // settlement with zero allocation and extracts handler calls for debugger stepping.
 
+import oct_heap.trusted
 import oct_heap.word
 import oct_object.cell
 import oct_object.closure
@@ -129,36 +130,61 @@ ReactionRoot.Load(&self, env: &Env): word.Value {
 
 DispatchReaction(env: mut Env, index: int): word.Value {
     job := env.jobs.jobs.Items()[index]
-    kind := env.s.bt.CellLoadValue(env.s.c, word.RefIndex(job), ReactionBytes(), CaptureOff(0))
-    if kind == word.BoxInt32(KindReactionJob) {
+    kind := QueuedReactionKind(&*env, job)
+    if kind == KindReactionJob {
         return React(env, ReactionRoot(index: index, fp: 0))
     }
-    if kind == word.BoxInt32(KindAwaitPromise) || kind == word.BoxInt32(KindAwaitValue) {
+    if kind == KindAwaitPromise || kind == KindAwaitValue {
         if word.IsSentinel(StackIn(env)) { return word.Exc }
-        return RunAwaitJob(env, env.jobs.jobs.Items()[index], kind == word.BoxInt32(KindAwaitValue))
+        return RunAwaitJob(env, env.jobs.jobs.Items()[index], kind == KindAwaitValue)
     }
     return InternalIn(env)
+}
+
+QueuedReactionKind(env: &Env, job: word.Value): i32 {
+    w := env.s.bt.CellLoadValue(env.s.c, word.RefIndex(job), ReactionBytes(), CaptureOff(0))
+    return if word.IsInt32(w) { word.UnboxInt32(w) } else { -1 }
+}
+
+ReactionField(record: &trusted.CellReader, slot: u32): word.Value {
+    return record.Value(CaptureOff(slot))
+}
+
+struct Settlement {
+    rejected: bool
+    value: word.Value
+}
+
+SettledResult(env: &Env, link: word.Value): ?Settlement {
+    if !word.IsObject(link) { return none }
+    p := env.s.bt.ReadCell(env.s.c, word.RefIndex(link), PromiseCellBytes()) else { return none }
+    state := p.U32(OffPromiseState) & PromiseStateMask
+    if state != PromiseFulfilled && state != PromiseRejected { return none }
+    return some(Settlement(rejected: state == PromiseRejected, value: p.Value(OffPromiseResult)))
 }
 
 // Both the debugger's native entry and the regular queue keep the complete
 // record rooted. Read the capability afresh once the callback has run.
 React(env: mut Env, root: ReactionRoot): word.Value {
-    record := env.s.bt.ReadCell(env.s.c, word.RefIndex(root.Load(&*env)), ReactionBytes()) else { return InternalIn(env) }
-    link := record.Value(CaptureOff(ReactionLink))
-    if !word.IsObject(link) { return InternalIn(env) }
-    p := env.s.bt.ReadCell(env.s.c, word.RefIndex(link), PromiseCellBytes()) else { return InternalIn(env) }
-    fulfilled := (p.U32(OffPromiseState) & PromiseStateMask) == PromiseFulfilled
-    handler := record.Value(CaptureOff(if fulfilled { ReactionOnFulfilled } else { ReactionOnRejected }))
-    var result := p.Value(OffPromiseResult)
-    var abrupt := !fulfilled
+    record := env.s.bt.ReadCell(env.s.c, word.RefIndex(root.Load(&*env)), ReactionBytes()) else {
+        return InternalIn(env)
+    }
+    p := SettledResult(&*env, ReactionField(&record, ReactionLink)) else {
+        return InternalIn(env)
+    }
+    handler := ReactionField(&record, if p.rejected { ReactionOnRejected } else { ReactionOnFulfilled })
+    var result := p.value
+    var abrupt := p.rejected
     if handler != word.Undefined {
         v := CallFunction(env, handler, word.Undefined, &[result])
         if v == word.Term { return v }
         abrupt = v == word.Exc
         result = if abrupt { TakePending(env) } else { v }
     }
-    fresh := env.s.bt.ReadCell(env.s.c, word.RefIndex(root.Load(&*env)), ReactionBytes()) else { return InternalIn(env) }
-    promise := fresh.Value(CaptureOff(ReactionCapPromise))
+    fresh := env.s.bt.ReadCell(env.s.c, word.RefIndex(root.Load(&*env)), ReactionBytes()) else {
+        return InternalIn(env)
+    }
+    promise := ReactionField(&fresh, ReactionCapPromise)
     if promise == word.Undefined {
         if abrupt {
             env.s.agent_cx.pending = result
@@ -166,7 +192,7 @@ React(env: mut Env, root: ReactionRoot): word.Value {
         }
         return word.Undefined
     }
-    f := fresh.Value(CaptureOff(if abrupt { ReactionCapReject } else { ReactionCapResolve }))
+    f := ReactionField(&fresh, if abrupt { ReactionCapReject } else { ReactionCapResolve })
     return SettleCapability(env, promise, f, abrupt, result)
 }
 
