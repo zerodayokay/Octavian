@@ -65,9 +65,10 @@ export RayEnvOps.TryFreshLiteral(
         at = at +% NarrowDefinition
     }
     // A cleared or invalid shape must go through the regular site path.
-    rec := env.ss.GetShape(sid)
-    if !IsPlainRayIcShape(&rec) || rec.instance_type != cell.InstanceOrdinary || rec.internal_words != 0 ||
-        rec.inline_cap != alloc.inline_cap || u32(rec.prop_count) != n || rec.realm_subspace != env.realm.Subspace() ||
+    shape_ref := env.ss.Table().Ref(sid)
+    rec := shape_ref.Header()
+    if !IsPlainRayIcType(rec.instance_type, rec.flags) || rec.instance_type != cell.InstanceOrdinary || rec.internal_words != 0 ||
+        rec.inline_cap != alloc.inline_cap || u32(rec.prop_count) != n || shape_ref.RealmSubspace() != env.realm.Subspace() ||
         alloc.cell_bytes != cage.ObjectHeaderBytes +% u64(alloc.inline_cap) *% Cast[u64](SizeOf[u64]()) {
         return none
     }
@@ -80,4 +81,23 @@ export RayEnvOps.TryFreshLiteral(
     env.s.agent_cx.flags = env.s.agent_cx.flags & ~cx.FlagTrackSlack
     env.jobs.ray_ic.prop_hits = env.jobs.ray_ic.prop_hits +% u64(n)
     return some((value: made, after: at))
+}
+
+/// Build a short array directly from Ray's live register window. This
+/// path cannot collect. A missing root, pending poll, hole or full
+/// nursery leaves all registers untouched for the regular frame exit.
+export RayEnvOps.TryArrayLiteral(env: mut Env, regs: &[256]u64, dest: u32, first: u32, count: u32): ?word.Value {
+    if count > u32(SmallArraySlots) || first > 256 || count > 256 -% first ||
+        (dest >= first && dest -% first < count) || env.pk.Pending() || !BuiltinShapesValid(&*env) { return none }
+    sid := env.jobs.builtin_shapes.array
+    if sid == 0 { return none }
+    if count == 0 {
+        body := [u64(0), word.BoxInt32(0)]
+        return TryFreshObject(env.s.c, &*env.s.bt, mut *env.s.nursery, mut *env.s.agent_cx, sid, &body)
+    }
+    values := regs[int(first)..int(first +% count)]
+    for v in values {
+        if word.IsSentinel(v) || word.IsInternalSpecial(v) { return none }
+    }
+    return TryFreshPackedArray(env.s.c, &*env.s.bt, mut *env.s.nursery, mut *env.s.agent_cx, sid, values)
 }

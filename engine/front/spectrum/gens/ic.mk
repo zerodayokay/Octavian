@@ -390,6 +390,35 @@ TryLowerEnvOp(g: &Gen, ar: &Arena, lg: &LoopGen, op: ops.Op): ?EnvOpArm {
                 },
             ))
         }
+        ops.Op.NewArrayFromRun {
+            some(EnvOpArm(
+                has_leaf: false,
+                narrow: quote {
+                    next_u64 := u64(ip) +% 5
+                    if runtime.Unlikely(next_u64 >= Cast[u64](code.Len())) {
+                        become $bad(ip, code, regs, fr)
+                    }
+                    d := u32(code[Cast[int](u64(ip) +% 1)])
+                    first := u32(code[Cast[int](u64(ip) +% 2)])
+                    count := u32(code[Cast[int](u64(ip) +% 3)])
+                    if v := $eops.TryArrayLiteral(mut *fr.env, &*regs, d, first, count) {
+                        if runtime.Unlikely(word.IsSentinel(v)) {
+                            fr.thrown = ip
+                            fr.env.s.agent_cx.lumen_pc = ip
+                            return v
+                        }
+                        regs[Cast[int](d)] = v
+                        become $ntbl[Cast[int](code[Cast[int](next_u64)])](Trunc[u32](next_u64), code, regs, fr)
+                    }
+                    $flush(&*regs, fr)
+                    fr.thrown = ip
+                    fr.env.s.agent_cx.lumen_pc = ip
+                    fr.call_action = $act_env
+                    return sem.FallbackWord
+                },
+                slow: quote {},
+            ))
+        }
         ops.Op.NewObject {
             some(EnvOpArm(
                 has_leaf: false,

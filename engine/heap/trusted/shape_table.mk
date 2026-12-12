@@ -378,6 +378,16 @@ export ShapeRecord.LookupView(&self): ShapeLookupView {
     return ShapeLookupView(flags: self.flags, prop_count: self.prop_count, descriptors: self.descriptors)
 }
 
+const OffRecSubspace: int = mem.OffsetOf[ShapeRecord]("realm_subspace")
+
+/// Read the immutable realm subspace without copying descriptors or
+/// transition data when checking a cached literal shape.
+export ShapeRef.RealmSubspace(&self): u16 {
+    // relaxed; the record is immutable after the shape is published.
+    w := RecordWord(self.slot, OffRecSubspace >> 3).Load(atomic.Relaxed)
+    return Trunc[u16](w >> (Cast[u64](OffRecSubspace & 7) << 3))
+}
+
 const OffRecPrototype: int = mem.OffsetOf[ShapeRecord]("prototype")
 const OffRecInstanceType: int = mem.OffsetOf[ShapeRecord]("instance_type")
 const OffRecInlineCap: int = mem.OffsetOf[ShapeRecord]("inline_cap")
