@@ -212,8 +212,7 @@ PutString(env: mut runtime.Env, s: word.Value): bool {
 }
 
 // `$262.evalScript(source)` (INTERPRETING.md): evaluates `source` as a classic script in the current realm,
-// its completion value or its throw. The source's text is copied into the cluster's arena, where its parse lives.
-// OCT: a source holding a lone surrogate, which no `str` holds, is a SyntaxError here.
+// returning the completion value or propagating the throw.
 HostEvalScript(env: mut runtime.Env, fp: u64): word.Value {
     sc := env.script else {
         return runtime.InternalIn(env)
@@ -222,17 +221,7 @@ HostEvalScript(env: mut runtime.Env, fp: u64): word.Value {
     if !word.IsString(v) {
         return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "evalScript expects a string")
     }
-    text := CopyText(env, sc.a, v) else {
-        return runtime.ThrowIn(env, runtime.ErrorKind.SyntaxError, "Invalid or unexpected token")
-    }
-    return runtime.ScriptEvaluation(env, &sc.code, sc.a, "evalScript", text) else err {
-        match err {
-            OutOfMemory { runtime.InternalIn(env) }
-            runtime.ScriptTerminated { word.Term }
-            runtime.ScriptRefused(why: _) { runtime.InternalIn(env) }
-            _ { word.Exc }
-        }
-    }
+    return runtime.EvalScriptString(env, &sc.code, v)
 }
 
 // String `v`'s text as UTF-8 in `a`; none when it holds a lone surrogate or memory ran out.

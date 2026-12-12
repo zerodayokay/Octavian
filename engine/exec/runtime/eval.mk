@@ -32,8 +32,9 @@ export HostEnsureCanCompileStrings(env: mut Env, parameter_strings: []word.Value
     return word.True
 }
 
-// Flattens JS String `s_word` and copies its WTF-8 bytes into scratch arena `sc` as a `str`.
-CopyJsStringToStr(env: mut Env, s_word: word.Value, sc: &Arena): ?str from sc {
+/// Copy a JavaScript source string to stable scratch storage without imposing
+/// host UTF-8 constraints on comments, string literals or regexp patterns.
+export CopyJsSource(env: mut Env, s_word: word.Value, sc: &Arena): ?[]u8 from sc {
     flat := env.s.Flatten(word.RefIndex(s_word)) else {
         _ = Fault(env, OutOfMemory)
         return none
@@ -50,11 +51,7 @@ CopyJsStringToStr(env: mut Env, s_word: word.Value, sc: &Arena): ?str from sc {
     if span.len > 0 {
         cl.ReadBytes(span.idx, span.size, span.off, mut raw[..])
     }
-    text := str.From(raw[..]) else {
-        _ = ThrowIn(env, ErrorKind.SyntaxError, "Invalid UTF-8 in source string")
-        return none
-    }
-    return some(text)
+    return some(raw[..])
 }
 
 // ECMA-262 19.2.1.3 EvalDeclarationInstantiation (sec-evaldeclarationinstantiation) for sloppy eval:
@@ -247,7 +244,7 @@ export PerformEvalIn(
     }
     defer sc.Free()
     s0 := t.Load(&*env.vs, 0)
-    text := CopyJsStringToStr(env, s0, &sc) else {
+    text := CopyJsSource(env, s0, &sc) else {
         return word.Exc
     }
     var parse_opts := ScriptParseOptions(&*env)
@@ -255,7 +252,7 @@ export PerformEvalIn(
     parse_opts.allow_new_target = direct && allow_new_target
     parse_opts.allow_super_prop = direct && allow_super_prop
     parse_opts.allow_super_call = direct && allow_super_call
-    unit := ParseSourceChecked(env, &sc, "<eval>", text, prism.SourceKind.Script, prism.ParseGoal.EvalGoal, &parse_opts) else err {
+    unit := ParseSourceBytesChecked(env, &sc, "<eval>", text, prism.SourceKind.Script, prism.ParseGoal.EvalGoal, &parse_opts) else err {
         return match err {
             ScriptThrow(phase: _) { word.Exc }
             ScriptTerminated { word.Term }
@@ -302,9 +299,14 @@ export PerformEval(env: mut Env, x: word.Value, strict_caller: bool, direct: boo
 /// Evaluates `text` in the active realm with a fresh per-evaluation lexical environment (for
 /// `ShadowRealm.prototype.evaluate`, TC39 ShadowRealm 3.2.2 steps 5–16), preserving `Parse` vs `Runtime` phase.
 export ShadowRealmEvalSource(env: mut Env, code: &ScriptCode, a: &Arena, name: str, text: str): ScriptError!word.Value {
+    return try ShadowRealmEvalBytes(env, code, a, name, text.AsBytes())
+}
+
+/// Evaluate the canonical WTF-8 form of a JS String in a ShadowRealm.
+export ShadowRealmEvalBytes(env: mut Env, code: &ScriptCode, a: &Arena, name: str, text: []u8): ScriptError!word.Value {
     var parse_opts := ScriptParseOptions(&*env)
     parse_opts.strict = false
-    unit := try ParseSourceChecked(env, a, name, text, prism.SourceKind.Script, prism.ParseGoal.EvalGoal, &parse_opts)
+    unit := try ParseSourceBytesChecked(env, a, name, text, prism.SourceKind.Script, prism.ParseGoal.EvalGoal, &parse_opts)
     map := try InternUnit(env, a, &unit)
     is_strict_eval := unit.bodies.Len() > 0 && unit.bodies[0].strict
     if !is_strict_eval {
@@ -458,11 +460,11 @@ CreateDynamicFunctionWithKind(env: mut Env, constructor: word.Value, new_target:
         return InternalIn(env)
     }
     p_w := t.Load(&*env.vs, 0)
-    p_str := CopyJsStringToStr(env, p_w, &sc) else {
+    p_str := CopyJsSource(env, p_w, &sc) else {
         return word.Exc
     }
     b_w := t.Load(&*env.vs, 1)
-    b_str := CopyJsStringToStr(env, b_w, &sc) else {
+    b_str := CopyJsSource(env, b_w, &sc) else {
         return word.Exc
     }
     parse_opts := ScriptParseOptions(&*env)
@@ -473,10 +475,10 @@ CreateDynamicFunctionWithKind(env: mut Env, constructor: word.Value, new_target:
         _ { "function" }
     }
     // 14-15. Separately validate FormalParameters and FunctionBody to prevent `)` / `}` breakout attacks.
-    param_check := sc.Fmt("{pre} anonymous({p}\n) {{}}", (pre: prefix, p: p_str)) else {
+    param_check := FunctionExpressionBytes(&sc, prefix, p_str, "".AsBytes()) else {
         return Fault(env, OutOfMemory)
     }
-    _ = ParseSourceChecked(env, &sc, "<Function:params>", param_check, prism.SourceKind.Script, prism.ParseGoal.ScriptGoal, &parse_opts) else err {
+    _ = ParseSourceBytesChecked(env, &sc, "<Function:params>", param_check, prism.SourceKind.Script, prism.ParseGoal.ScriptGoal, &parse_opts) else err {
         return match err {
             ScriptThrow(phase: _) { word.Exc }
             ScriptTerminated { word.Term }
@@ -485,7 +487,7 @@ CreateDynamicFunctionWithKind(env: mut Env, constructor: word.Value, new_target:
         }
     }
     if dyn_kind == 0 {
-        _ = ParseSourceChecked(env, &sc, "<Function:body>", b_str, prism.SourceKind.Script, prism.ParseGoal.FunctionGoal, &parse_opts) else err {
+        _ = ParseSourceBytesChecked(env, &sc, "<Function:body>", b_str, prism.SourceKind.Script, prism.ParseGoal.FunctionGoal, &parse_opts) else err {
             return match err {
                 ScriptThrow(phase: _) { word.Exc }
                 ScriptTerminated { word.Term }
@@ -494,10 +496,10 @@ CreateDynamicFunctionWithKind(env: mut Env, constructor: word.Value, new_target:
             }
         }
     } else {
-        body_check := sc.Fmt("({pre} anonymous() {{\n{b}\n}})", (pre: prefix, b: b_str)) else {
+        body_check := FunctionExpressionBytes(&sc, prefix, "".AsBytes(), b_str) else {
             return Fault(env, OutOfMemory)
         }
-        _ = ParseSourceChecked(env, &sc, "<Function:body>", body_check, prism.SourceKind.Script, prism.ParseGoal.ScriptGoal, &parse_opts) else err {
+        _ = ParseSourceBytesChecked(env, &sc, "<Function:body>", body_check, prism.SourceKind.Script, prism.ParseGoal.ScriptGoal, &parse_opts) else err {
             return match err {
                 ScriptThrow(phase: _) { word.Exc }
                 ScriptTerminated { word.Term }
@@ -507,10 +509,10 @@ CreateDynamicFunctionWithKind(env: mut Env, constructor: word.Value, new_target:
         }
     }
     // 13 & 16-31. Compile parenthesized function expression and evaluate to obtain the closure object.
-    whole := sc.Fmt("({pre} anonymous({p}\n) {{\n{b}\n}})", (pre: prefix, p: p_str, b: b_str)) else {
+    whole := FunctionExpressionBytes(&sc, prefix, p_str, b_str) else {
         return Fault(env, OutOfMemory)
     }
-    fn_val := ScriptEvaluation(env, &hs.code, &sc, "<Function>", whole) else err {
+    fn_val := EvaluateScriptBytes(env, &hs.code, &sc, "<Function>", whole) else err {
         return match err {
             ScriptThrow(phase: _) { word.Exc }
             ScriptTerminated { word.Term }

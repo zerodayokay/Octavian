@@ -392,16 +392,22 @@ export JobQueue.SelfClosed(&self): bool {
 
 /// Records script source bytes and maps each compiled function index to `(span_idx, body_id)` (`A10`, `L6-08`).
 export JobQueue.RecordScriptSources(mut self, text: str, fns: []u32, bodies: []u32) {
+    self.RecordScriptBytes(text.AsBytes(), fns, bodies)
+}
+
+// Dynamic sources are already canonical WTF-8. Preserve those exact bytes
+// for function source ranges, and use a single bulk append per script.
+JobQueue.RecordScriptBytes(mut self, tb: []u8, fns: []u32, bodies: []u32) {
     if fns.Len() != bodies.Len() || fns.Len() == 0 {
         return
     }
     start := self.source_bytes.Len()
-    tb := text.AsBytes()
-    for b in tb {
-        self.source_bytes.Push(b) else { return }
-    }
+    self.source_bytes.Extend(tb) else { return }
     span_idx := self.script_spans.Len()
-    self.script_spans.Push(ScriptSpan(start: start, len: tb.Len())) else { return }
+    self.script_spans.Push(ScriptSpan(start: start, len: tb.Len())) else {
+        self.source_bytes.Truncate(start)
+        return
+    }
     for i in 0..fns.Len() {
         self.fn_bodies.Set(fns[i], FnBodyEntry(span_idx: span_idx, body_id: bodies[i])) else {}
     }

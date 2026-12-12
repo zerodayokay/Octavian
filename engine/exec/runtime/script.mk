@@ -442,8 +442,22 @@ ParseSourceChecked(
     goal: prism.ParseGoal,
     parse_opts: &prism.ParseOptions,
 ): ScriptError!prism.ParseUnit from a {
+    return try ParseSourceBytesChecked(env, a, name, text.AsBytes(), kind, goal, parse_opts)
+}
+
+// JavaScript source strings may contain lone UTF-16 code units. Prism
+// accepts canonical WTF-8, so the parser can decide where each is legal.
+ParseSourceBytesChecked(
+    env: mut Env,
+    a: &Arena,
+    name: str,
+    bytes: []u8,
+    kind: prism.SourceKind,
+    goal: prism.ParseGoal,
+    parse_opts: &prism.ParseOptions,
+): ScriptError!prism.ParseUnit from a {
     kept := try a.Fmt("{n}", (n: name))
-    src := prism.Source.FromStr(a, kept, text, kind, goal) else err {
+    src := prism.Source.New(a, kept, bytes, kind, goal) else err {
         match err {
             OutOfMemory { fail OutOfMemory }
             _ {
@@ -489,7 +503,7 @@ ParseAndCompile(
         res := try CompileModuleIn(env, code, a, &unit, &map, text, 0)
         return res.fn_index
     }
-    return try Compile(mut *env.code, code, a, &unit, &map, text, mut *env.jobs)
+    return try Compile(mut *env.code, code, a, &unit, &map, text.AsBytes(), mut *env.jobs)
 }
 
 // Compiles, verifies, and publishes an ES Module unit into `table`, returning `(cm, made)` in arena `a`
@@ -743,7 +757,7 @@ BodyPostOrder(a: &Arena, bodies: []prism.BodyRecord): OutOfMemory![]u32 from a {
 
 // Generates every body of `unit` into the code table and publishes each record (LB7), children first, so a parent's
 // closure sites find their children's captures; returns the script or module body's function index.
-Compile(table: mut trusted.CodeTable, code: &ScriptCode, a: &Arena, unit: &prism.ParseUnit, map: &lumen.AtomMap, text: str, jobs: mut JobQueue): ScriptError!u32 {
+Compile(table: mut trusted.CodeTable, code: &ScriptCode, a: &Arena, unit: &prism.ParseUnit, map: &lumen.AtomMap, text: []u8, jobs: mut JobQueue): ScriptError!u32 {
     var sink := ScriptSink(
         inner: lumen.TrustedSink(code_table: mut *table, store: code.store, a: a),
         made: List[u32].New(a),
@@ -779,7 +793,7 @@ Compile(table: mut trusted.CodeTable, code: &ScriptCode, a: &Arena, unit: &prism
         }
     }
     post := try BodyPostOrder(a, unit.bodies)
-    jobs.RecordScriptSources(text, sink.made.Items(), post)
+    jobs.RecordScriptBytes(text, sink.made.Items(), post)
     return fn_index
 }
 

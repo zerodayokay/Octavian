@@ -128,18 +128,7 @@ HostEvalScriptRealm(env: mut runtime.Env, fp: u64): word.Value {
         }
     }
 
-    text := CopyText(env, sc.a, t.Load(&*env.vs, 0)) else {
-        return runtime.ThrowIn(env, runtime.ErrorKind.SyntaxError, "Invalid or unexpected token")
-    }
-
-    return runtime.ScriptEvaluation(env, &sc.code, sc.a, "evalScript", text) else err {
-        match err {
-            OutOfMemory { runtime.InternalIn(env) }
-            runtime.ScriptTerminated { word.Term }
-            runtime.ScriptRefused(why: _) { runtime.InternalIn(env) }
-            _ { word.Exc }
-        }
-    }
+    return runtime.EvalScriptString(env, &sc.code, t.Load(&*env.vs, 0))
 }
 
 // Creates a new secondary ECMAScript realm in `env`, installs full builtins/intrinsics on it, and returns its realm id.
