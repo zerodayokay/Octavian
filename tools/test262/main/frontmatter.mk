@@ -203,22 +203,21 @@ SplitLinesNormalized(a: &Arena, s: str into a): OutOfMemory!List[str] from a, s 
     var out := List[str].New(a)
     bs := s.AsBytes()
     var start := 0
-    for i in 0..bs.Len() {
-        if bs[i] == b'\n' {
-            var end := i
-            if end > start && bs[end - 1] == b'\r' {
-                end -= 1
+    // Test262 deliberately uses lone CR as well as CRLF and LF. Split
+    // the metadata only. The worker must run the original source bytes.
+    var i := 0
+    for i < bs.Len() {
+        if bs[i] == b'\r' || bs[i] == b'\n' {
+            try out.Push(s[start..i])
+            if bs[i] == b'\r' && i + 1 < bs.Len() && bs[i + 1] == b'\n' {
+                i += 1
             }
-            try out.Push(s[start..end])
             start = i + 1
         }
+        i += 1
     }
     if start < bs.Len() {
-        var end := bs.Len()
-        if end > start && bs[end - 1] == b'\r' {
-            end -= 1
-        }
-        try out.Push(s[start..end])
+        try out.Push(s[start..bs.Len()])
     }
     return out
 }
