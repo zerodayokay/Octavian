@@ -1,5 +1,5 @@
 // Lane x86-64 codegen tests (`engine/jit/helios_x64`):
-// 1. `PipeEmitStringConcatFast`: zero RIP-relative constant-pool loads (`bytes.Len == code_len`) +
+// 1. `PipeTryEmitStringConcatCall`: zero RIP-relative constant-pool loads (`bytes.Len == code_len`) +
 // inline 32B/40B `FormFlat` nursery bump (`cmova`, masked word shifts) and `FormRope` fast path
 // 2. O2 PEA loop-carried virtual object phi WITH live `Poll` & `Guard` FrameStates compiles end-to-end
 // with valid stack maps and exit descriptors
@@ -47,7 +47,7 @@ test "W3D x64 StringConcat: zero constant-pool RIP loads plus inline 32B/40B For
         art := try CompileGraphPipeline(a, mut g, &empty, opts)
         try PipeVerifyArtifact(sys, a, &art, false)
         // Zero `Const64` constant-pool entries: the trailing literal pool holds ONLY `Abs64` call-target relocations
-        // (all 7 RIP-relative `Const64` loads were eliminated from `PipeEmitStringConcatFast`!).
+        // (all 7 RIP-relative `Const64` loads were eliminated from `PipeTryEmitStringConcatCall`!).
         Assert(art.code_len > 0)
         pool_start := (art.code_len + 31) & ~31
         pool_bytes := if art.bytes.Len() > pool_start { art.bytes.Len() - pool_start } else { 0 }

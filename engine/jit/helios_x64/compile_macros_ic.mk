@@ -2,7 +2,7 @@
 //   - `PipeIsStaticNonRef`: static non-reference proof for write-barrier & `StoreGlobal` tag-check elision
 //   - `PipeResolveInsPc`: compile-time `next_pc -> ins_pc` lookup eliminating O(N) `FindGenericOpInst`
 //   - `PipeEmitMegaGetStub` / `PipeEmitMegaSetStub`: O(1) direct megamorphic property cache leaf dispatch
-//   - `PipeEmitStringConcatFast`: inline 32-byte nursery rope bump-pointer allocation + empty-string identity
+//   - `PipeTryEmitStringConcatCall`: inline 32-byte nursery rope bump-pointer allocation + empty-string identity
 
 import helios_ir
 import layout
@@ -25,7 +25,6 @@ struct PipeStringConcatSlow {
     slow_rt: masm_x64.Label
     done_rt: masm_x64.Label
     inst: u32
-    rt_imm: u64
 }
 
 const PipeRopeMinBytes: i32 = Trunc[i32](tuning.RopeMinBytes)
@@ -504,19 +503,6 @@ PipeEmitStringConcatColdBody(
     e.JmpRelax(done_rt)
 }
 
-// Legacy inline wrapper retained for `compile_macros.mk`'s `PipeEmitCallShim` fallback path.
-PipeEmitStringConcatFast(ctx: mut PipeEmitCtx, slow_rt: masm_x64.Label, done_rt: masm_x64.Label) {
-    abi := ctx.opts.abi
-    e := mut ctx.code.enc
-    general_path := e.NewLabel()
-    ret_a := e.NewLabel()
-    ra := PipeAbiArgReg(abi, 1)
-    rb := PipeAbiArgReg(abi, 2)
-    PipeEmitStringConcatHot(e, ra, rb, true, true, general_path, ret_a, slow_rt)
-    e.JmpRelax(done_rt)
-    PipeEmitStringConcatColdBody(e, ra, rb, general_path, ret_a, slow_rt, done_rt)
-}
-
 // Out-of-line `CallRuntime("StringConcat")` fast-path emitter (`W4A`): emits ONLY the straight-line
 // `ASCII FormRope + ASCII FormFlat` fast path inline (ZERO taken jumps on hit!), and queues `general_path`,
 // `ret_a`, and the full `HeliosClusterCallRuntime` fallback + `SentinelTest` + `PostCallDepCheck` into `ctx.str_slows`.
@@ -544,7 +530,6 @@ PipeTryEmitStringConcatCall(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!
         slow_rt: slow_rt,
         done_rt: done_rt,
         inst: ii,
-        rt_imm: ins.imm,
     )) else { fail helios_ir.LimitError() }
     return true
 }
@@ -558,20 +543,7 @@ PipeEmitStringConcatSlow(ctx: mut PipeEmitCtx, s: &PipeStringConcatSlow): layout
     if ctx.uses_ymm {
         ctx.code.enc.Vzeroupper()
     }
-    ctx.need_sentinel = true
-    ret := ctx.code.enc.NewLabel()
-    abi := ctx.opts.abi
-    ctx.code.enc.MovMR(masm_x64.Width.W64, masm_x64.Mem.Plus(masm_x64.Gpr.R15, Trunc[i32](layout.CxExitFp)), masm_x64.Gpr.Rbp)
-    ctx.code.enc.Lea(masm_x64.Width.W64, masm_x64.Gpr.Rax, masm_x64.Mem.Rip(ret))
-    ctx.code.enc.MovMR(masm_x64.Width.W64, masm_x64.Mem.Plus(masm_x64.Gpr.R15, Trunc[i32](layout.CxExitPc)), masm_x64.Gpr.Rax)
-    ctx.code.enc.MovRR(masm_x64.Width.W64, PipeAbiArgReg(abi, 0), masm_x64.Gpr.R15)
-    ctx.code.enc.MovRI(masm_x64.Width.W32, PipeAbiArgReg(abi, 3), Trunc[i32](s.rt_imm))
-    slot_rt := ctx.code.enc.Abs64(masm_x64.RelocKind.Abs64Cluster, HeliosClusterCallRuntime)
-    ctx.code.CallM(masm_x64.Mem.Rip(slot_rt))
-    ctx.code.enc.Bind(ret)
-    ctx.smap_sites.Push(PipeSmapSite(label: ret, inst: s.inst)) else { fail helios_ir.LimitError() }
-    ctx.frame.SentinelTest(mut ctx.code, ctx.sentinel_exit)
-    PipeEmitPostCallDepCheck(ctx, s.inst)
+    try PipeEmitRuntimeCall(ctx, s.inst)
     ctx.code.enc.JmpRelax(s.done_rt)
 }
 
