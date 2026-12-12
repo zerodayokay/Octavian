@@ -328,6 +328,9 @@ IncludesIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
         return word.False
     }
     start := RelativeIndex(n, len)
+    if answer := SearchHeap(&*env, fp, start, len, SearchMode.Includes) {
+        return answer
+    }
     for k in start..len {
         p := Poll(env, k)
         if word.IsSentinel(p) {
@@ -367,6 +370,9 @@ IndexOfIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
         return word.BoxInt32(-1)
     }
     start := RelativeIndex(n, len)
+    if answer := SearchHeap(&*env, fp, start, len, SearchMode.IndexOf) {
+        return answer
+    }
     for k in start..len {
         p := Poll(env, k)
         if word.IsSentinel(p) {
@@ -423,6 +429,9 @@ LastIndexOfIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps, has_from: bool):
             return word.BoxInt32(-1)
         }
         top = Cast[u64](r) +% 1
+    }
+    if answer := SearchHeap(&*env, fp, 0, top, SearchMode.LastIndexOf) {
+        return answer
     }
     var i := top
     for i > 0 {
@@ -738,6 +747,11 @@ SortIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     if len <= 1 {
         return t.Load(&*env.vs, 0)
     }
+    if word.IsUndefined(cmp) {
+        if fast := SortHeapView(&*env, &w, &w) {
+            return if fast == word.True { t.Load(&*env.vs, 0) } else if fast == word.Term { word.Term } else { runtime.InternalIn(env) }
+        }
+    }
     sorted := SortTypedArrayElements(env, fp, t, 0, 1, 2, 3, 4, len)
     if word.IsSentinel(sorted.sentinel) {
         return sorted.sentinel
@@ -774,16 +788,27 @@ ToSortedIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     len := TypedArrayLength(&w)
     kind := w.kind
     t.Store(mut *env.vs, 0, runtime.ThisArg(&*env, fp))
+    if len > MaxSortItems {
+        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "TypedArray too large to sort")
+    }
+    // Create the destination before sorting. Both witnesses must be rebuilt
+    // after allocation, even when no comparator can run script.
+    if word.IsSentinel(TypedArrayCreateSameType(env, t, 3, 4, 5, 6, kind, len)) {
+        return word.Exc
+    }
     if len == 0 {
-        return TypedArrayCreateSameType(env, t, 3, 4, 5, 6, kind, 0)
+        return t.Load(&*env.vs, 3)
+    }
+    if word.IsUndefined(runtime.Arg(&*env, fp, 0)) {
+        src := MakeTypedArrayWithBufferWitnessRecord(&*env, word.RefIndex(t.Load(&*env.vs, 0)), kind)
+        dst := MakeTypedArrayWithBufferWitnessRecord(&*env, word.RefIndex(t.Load(&*env.vs, 3)), kind)
+        if fast := SortHeapView(&*env, &src, &dst) {
+            return if fast == word.True { t.Load(&*env.vs, 3) } else if fast == word.Term { word.Term } else { runtime.InternalIn(env) }
+        }
     }
     sorted := SortTypedArrayElements(env, fp, t, 0, 1, 2, 7, 8, len)
     if word.IsSentinel(sorted.sentinel) {
         return sorted.sentinel
-    }
-    // Allocate A after sorting (per ECMA-262 23.2.3.33).
-    if word.IsSentinel(TypedArrayCreateSameType(env, t, 3, 4, 5, 6, kind, len)) {
-        return word.Exc
     }
     for k in 0..len {
         p := Poll(env, k)

@@ -19,6 +19,7 @@ FIXTURES = (
     "collection-clear", "collection-miss", "collection-refill",
     "json/export-fields", "json/order-prices", "json/order-response",
     "replace-csv", "replace-unicode", "last-index-path", "order-batches",
+    "scan-frames", "scan-ids", "sort-pixels", "sort-samples",
 )
 
 
