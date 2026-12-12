@@ -18,6 +18,8 @@ enum CtxKind {
     Iter
     // A `for await-of` loop: as Iter, and leaving it awaits AsyncIteratorClose.
     AsyncIter
+    // An array binding or assignment pattern interrupted by Generator.return.
+    Pattern
     // A `switch`: an unlabelled `break` targets it.
     Switch
     // A labelled statement that is not a loop: only a labelled `break` targets it.
@@ -37,9 +39,9 @@ struct JumpCtx {
     labels_end: u32
     break_label: LabelId
     continue_label: LabelId
-    // Iter: the iterator record; DynScope: the saved outer entry; Finally: the completion kind.
+    // Iter, AsyncIter, Pattern: the iterator record; DynScope: the saved outer entry; Finally: the completion kind.
     reg_a: u32
-    // Finally: the completion value.
+    // Finally: the completion value. Pattern: the iterator record's done register.
     reg_b: u32
     // Finally: the label of the finally block.
     entry: LabelId
@@ -66,7 +68,8 @@ export const CompletionJumpBase: i32 = 2
 
 // Whether leaving a context of `kind` needs an exit stub.
 Unwinds(kind: CtxKind): bool {
-    return kind == CtxKind.Iter || kind == CtxKind.AsyncIter || kind == CtxKind.DynScope || kind == CtxKind.Finally
+    return kind == CtxKind.Iter || kind == CtxKind.AsyncIter || kind == CtxKind.Pattern ||
+        kind == CtxKind.DynScope || kind == CtxKind.Finally
 }
 
 // Opens a jump context.
@@ -118,7 +121,7 @@ FnGen.TakeRoutes(mut self, c: &JumpCtx): OutOfMemory![]Route from self.a {
     return out.Done()[..]
 }
 
-// Closes the innermost context, an Iter or DynScope one, and emits its exit stubs: each undoes
+// Closes the innermost iterator, pattern or DynScope context and emits its exit stubs: each undoes
 // the context (IterClose; the saved `dynenv`) and continues its jump outward.
 FnGen.CloseUnwindCtx(mut self): GenError!void {
     c := self.ctx.Pop() else {
@@ -128,7 +131,7 @@ FnGen.CloseUnwindCtx(mut self): GenError!void {
     if routes.Len() == 0 {
         return
     }
-    // A DynScope's normal path falls through here; an Iter/AsyncIter loop's ends in its `Loop`.
+    // Patterns and DynScope fall through here. An Iter/AsyncIter loop ends in its `Loop`.
     is_iter := c.kind == CtxKind.Iter || c.kind == CtxKind.AsyncIter
     after := try self.Label()
     if !is_iter {
@@ -141,6 +144,11 @@ FnGen.CloseUnwindCtx(mut self): GenError!void {
             try self.E1(ops.Op.IterClose, OpReg(c.reg_a))
         } else if c.kind == CtxKind.AsyncIter {
             try self.EmitAsyncIterClose(c.reg_a, false)
+        } else if c.kind == CtxKind.Pattern {
+            skip := try self.Label()
+            try self.CondJump(ops.Op.JmpTrue, c.reg_b, skip)
+            try self.E1(ops.Op.IterClose, OpReg(c.reg_a))
+            try self.Bind(skip)
         } else {
             try self.Move(self.lay.dynenv_reg, c.reg_a)
         }

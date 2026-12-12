@@ -379,6 +379,13 @@ FnGen.BindArray(mut self, n: prism.AstNode, src: u32, mode: BindMode): GenError!
     _ = try self.Temp()
     done := try self.Temp()
     try self.S2(ops.Op.GetIterator, OpReg(rec), OpReg(src))
+    // A suspended default or target can resume with a return completion.
+    // It leaves through IteratorClose, outside this pattern's throw handler
+    // but still inside the enclosing pattern's protected range.
+    can_suspend := self.lay.gen_reg != NoReg
+    if can_suspend {
+        try self.PushCtx(CtxKind.Pattern, rec, done)
+    }
     start := try self.Label()
     end := try self.Label()
     try self.Bind(start)
@@ -411,6 +418,9 @@ FnGen.BindArray(mut self, n: prism.AstNode, src: u32, mode: BindMode): GenError!
         try self.CloseQuietlyHandler(start, end, rec, done)
     }
     try self.Bind(after)
+    if can_suspend {
+        try self.CloseUnwindCtx()
+    }
     self.FreeFrom(rec)
 }
 
