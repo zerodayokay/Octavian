@@ -65,7 +65,10 @@ RecordConstructor.ReadBody(mut self, bytes: []u8, arity: u32) {
     }
 }
 
-// Count distinct names written through the original this register.
+// Count distinct names written through this, including its temporaries.
+// The compiler captures this before evaluating a nontrivial right-hand
+// side. Track those moves until their destination is overwritten. This
+// linear estimate intentionally does not attempt a control-flow join.
 // This affects only capacity, never which writes execute. A conditional
 // write can overestimate it, and computed keys still use normal growth.
 // Keep the estimate stable so one allocation site does not introduce
@@ -84,13 +87,22 @@ FunctionCapacity(bytes: []u8): u8 {
     code := CodeOf(bytes)
     if len > MaxSizingBytes || Cast[int](len) > code.Len() { return DefaultReceiverSlots }
     var names: [ReceiverSlotLimit]u32 = [0; ReceiverSlotLimit]
+    var receiver: [ReceiverSlotLimit]bool = [false; ReceiverSlotLimit]
+    receiver[0] = true
     var used := 0
     var pc: u32 = 0
     for pc < len && used < ReceiverSlotLimit {
         ins := lumen.DecodeInstruction(code, pc) else { break }
         if ins.len == 0 { break }
         pc = pc +% ins.len
-        if ins.op != ops.Op.SetNamed || ins.operands[0].val != 0 { continue }
+        if ins.operand_count == 0 { continue }
+        reg := Trunc[u32](ins.operands[0].val)
+        if reg >= Cast[u32](ReceiverSlotLimit) { continue }
+        if ops.OpHasDest(ins.op) {
+            receiver[Cast[int](reg)] = ins.op == ops.Op.Mov && ins.operands[1].val == 0
+            continue
+        }
+        if ins.op != ops.Op.SetNamed || !receiver[Cast[int](reg)] { continue }
         id := Trunc[u32](ins.operands[1].val)
         var seen := false
         for i in 0..used {
