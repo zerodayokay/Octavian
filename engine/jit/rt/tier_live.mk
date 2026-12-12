@@ -82,6 +82,7 @@ struct LiveHeliosFn {
     dep_cells: []u32
     is_osr: bool
     exit_count: u32
+    learned_guard: bool
     exit_save_offset: int
     image: trusted.ImageRef
     exit_bytes: []u8
@@ -144,6 +145,7 @@ struct LiveHotEntry {
     failures: u8
     /// The compiled Glint body and unwind data cannot fit in a code chunk.
     glint_oversize: bool
+    direct_retires: u8
     helios_failures: u8
     /// Helios retirements taken for a `SlackTracker` settle exit (`V2`), bounded by `LiveMaxSlackRetires`.
     slack_retires: u8

@@ -69,6 +69,10 @@ const LiveMaxHeliosExits: u32 = 3
 /// the pre-slack shape and would otherwise recompile without bound.
 const LiveMaxSlackRetires: u8 = 2
 
+// A large uncompiled body may expose many independent checks. Allow
+// two extra retry budgets only while its speculation ledger is growing.
+const LiveMaxTrainingRetires: u8 = 2 * LiveMaxCompileFailures
+
 // Resolves a Glint `Op.Loop` backedge PC (`loop_ins_pc`) to its actual loop header bytecode PC .
 LiveResolveLoopHeaderPc(code: &trusted.CodeTable, fn_index: u32, loop_ins_pc: u32): u32 {
     img := code.States().Verified(fn_index) else { return loop_ins_pc }
@@ -695,7 +699,9 @@ LiveExitIn(env: mut runtime.Env, args: LiveExitShimArgs): u64 {
                 }
             }
             if allow {
-                _ = rt.ledger.Record(site.fn_index, site.offset, u8(site.kind))
+                if rt.ledger.Record(site.fn_index, site.offset, u8(site.kind)) {
+                    rt.fns[idx].learned_guard = true
+                }
             }
         }
         //, ,, : track per-code-object exits and retire/demote after `LiveMaxHeliosExits`, or
@@ -756,7 +762,9 @@ LiveExitIn(env: mut runtime.Env, args: LiveExitShimArgs): u64 {
                     // Without a Glint body there is no refill delay.
                     // Bound direct recompilations even when a function
                     // keeps reaching previously unseen branches.
-                    if rt.hot_fns[hi].helios_failures < LiveMaxCompileFailures {
+                    if rt.fns[idx].learned_guard && rt.hot_fns[hi].direct_retires < LiveMaxTrainingRetires {
+                        rt.hot_fns[hi].direct_retires += 1
+                    } else if rt.hot_fns[hi].helios_failures < LiveMaxCompileFailures {
                         rt.hot_fns[hi].helios_failures += 1
                     }
                     rt.hot_fns[hi].compiled = false

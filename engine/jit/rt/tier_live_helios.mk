@@ -800,7 +800,7 @@ LiveTierState.InstallHeliosArtifact(
         dep_cell: dep_cell,
         dep_cells: dep_cells,
         is_osr: is_osr,
-        exit_count: 0,
+        exit_count: 0, learned_guard: false,
         exit_save_offset: art.exit_save_offset,
         image: image,
         exit_bytes: eb[..],

@@ -644,7 +644,7 @@ LiveTierState.FindOrAddHot(mut self, fn_idx: u32): ?int {
             return some(i)
         }
     }
-    self.hot_fns.Push(LiveHotEntry(calls: List[LiveCallSite].New(self.a), fn_index: fn_idx, ticks: 0, glint_refills: 0, failures: 0, glint_oversize: false, helios_failures: 0, slack_retires: 0, helios_tier: 0, compiled: false, helios_entry_failed: false)) else {
+    self.hot_fns.Push(LiveHotEntry(calls: List[LiveCallSite].New(self.a), fn_index: fn_idx, ticks: 0, glint_refills: 0, failures: 0, glint_oversize: false, direct_retires: 0, helios_failures: 0, slack_retires: 0, helios_tier: 0, compiled: false, helios_entry_failed: false)) else {
         return none
     }
     return some(self.hot_fns.Len() - 1)
