@@ -251,6 +251,22 @@ ReadGuardedSlot(cells: string.Cells, obj: &trusted.CellReader, e: &ic.PropIcEntr
     return ReadGuardedOverflow(cells, obj, e.overflow_idx)
 }
 
+// An array or regexp normally names its realm's intrinsic directly.
+// Re-read the holder and shape on each lookup. A changed data value
+// need not change shape, so never cache a method or its cage index.
+GuardDataHolder(env: &Env, sid: u32, e: &ic.PropIcEntry): ?GuardedHolder {
+    if e.holder_hops != 1 || e.proto_intrinsic == 0 {
+        return WalkGuardedProtos(env, sid, Cast[int](e.holder_hops), &e.proto_shapes)
+    }
+    id := realm.IntrinsicFromIndex(u32(e.proto_intrinsic) -% 1) else { return none }
+    proto := env.realm.GetIntrinsic(id)
+    if !word.IsObject(proto) { return none }
+    idx := word.RefIndex(proto)
+    reader := env.s.bt.ReadCell(env.s.c, idx, cage.ObjectHeaderBytes) else { return none }
+    if reader.U32(cage.OffShapeId) != e.proto_shapes[0] { return none }
+    return some(GuardedHolder(idx: idx, reader: reader))
+}
+
 ReadGuardedOverflow(cells: string.Cells, obj: &trusted.CellReader, index: u32): ?word.Value {
     ov := obj.U32(cage.OffOverflow)
     if ov == 0 { return none }
@@ -356,7 +372,7 @@ ReadPropSite(env: mut Env, obj_val: word.Value, slot: int): ?word.Value {
         }
         if e.kind == ic.PropKindProtoInline || e.kind == ic.PropKindProtoOverflow {
             if e.proto_version != env.realm.ProtoVersion() { return none }
-            holder := WalkGuardedProtos(&*env, sid, Cast[int](e.holder_hops), &e.proto_shapes) else { return none }
+            holder := GuardDataHolder(&*env, sid, e) else { return none }
             if runtime.Unlikely(site.key_atom == env.names.prototype) {
                 hrec := env.ss.GetShape(holder.reader.U32(cage.OffShapeId))
                 if IsLazyPrototype(cells, holder.idx, &hrec) { return none }
@@ -720,6 +736,11 @@ TryAttachRayGetNamed(
             var ent := ic.EmptyPropIcEntry
             ent.shape_id = sid
             ent.holder_hops = Trunc[u8](hop)
+            if hop == 1 && rec.realm_subspace == r.Subspace() && p_rec.realm_subspace == r.Subspace() {
+                if id := realm.DecodeIntrinsicProto(rec.prototype) {
+                    ent.proto_intrinsic = Trunc[u16](realm.IntrinsicIndex(id)) +% 1
+                }
+            }
             ent.cell_size = Trunc[u32](cell.ObjectCellSize(u32(p_rec.internal_words), u32(p_rec.inline_cap)))
             ent.proto_version = r.ProtoVersion()
             ent.proto_shapes = proto_shapes

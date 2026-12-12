@@ -101,4 +101,49 @@ Object.defineProperty(leaf, "current", {get() {
 if (current(leaf) !== 27 || reads !== 1330) throw new Error("getter reentry");
 const wrapped = new Proxy(leaf, {get(o, k, r) { ++reads; return Reflect.get(o, k, r); }});
 if (current(wrapped) !== 27 || reads !== 1332) throw new Error("getter proxy");
+// Read through intrinsic links, then change values in place and replace
+// a data property with a getter. Keep cross-realm receivers in the mix.
+function pushOf(a) { return a.push; }
+function testOf(r) { return r.test; }
+function sliceOf(s) { return s.slice; }
+const list = [];
+const pattern = /tag/;
+const oldPush = Array.prototype.push;
+const oldTest = RegExp.prototype.test;
+const oldSlice = String.prototype.slice;
+for (let i = 0; i < 420; ++i) {
+    if (pushOf(list) !== oldPush || testOf(pattern) !== oldTest || sliceOf("item") !== oldSlice) {
+        throw new Error("intrinsic lookup");
+    }
+}
+const replacement = function() { return 11; };
+const otherGlobal = $262.createRealm().global;
+const otherList = new otherGlobal.Array();
+const otherPattern = new otherGlobal.RegExp("tag");
+try {
+    Array.prototype.push = replacement;
+    RegExp.prototype.test = replacement;
+    String.prototype.slice = replacement;
+    if (pushOf(list) !== replacement || testOf(pattern) !== replacement || sliceOf("item") !== replacement) {
+        throw new Error("method replacement");
+    }
+    if (pushOf(otherList) !== otherGlobal.Array.prototype.push || testOf(otherPattern) !== otherGlobal.RegExp.prototype.test) {
+        throw new Error("foreign method");
+    }
+    list.push = oldPush;
+    if (pushOf(list) !== oldPush) throw new Error("shadowed method");
+    delete list.push;
+    let visits = 0;
+    Object.defineProperty(Array.prototype, "push", {configurable: true, get() {
+        if (this !== list) throw new Error("intrinsic receiver");
+        ++visits;
+        $262.gc();
+        return oldPush;
+    }});
+    if (pushOf(list) !== oldPush || visits !== 1) throw new Error("intrinsic getter");
+} finally {
+    Object.defineProperty(Array.prototype, "push", {value: oldPush, writable: true, configurable: true});
+    RegExp.prototype.test = oldTest;
+    String.prototype.slice = oldSlice;
+}
 print("inherited reads ok");

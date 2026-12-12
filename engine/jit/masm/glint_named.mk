@@ -148,16 +148,33 @@ Glint.NamedOverflow(mut self, miss: Label) {
 
 // A one-hop object prototype is immutable in the receiver's shape. Guard
 // the actual holder's current shape before reading its own data slot.
-// Intrinsic prototypes need realm resolution and stay on the slow path.
+// For a same-realm intrinsic read the active realm's current holder.
 Glint.NamedHolder(mut self, miss: Label) {
     self.code.enc.AluMI(AluOp.Cmp, Width.W8, Mem.Plus(Gpr.R8, PropHops), 1)
     self.Jcc(Cond.Ne, miss)
+    direct := self.NewLabel()
+    holder := self.NewLabel()
+    // One plus a u8 intrinsic index. Zero takes the direct-object path.
+    // The low byte bounds the load to the record's intrinsic table. An
+    // encoded index of 256 also goes through the direct check and misses.
+    self.code.enc.MovzxRM(Width.W32, Gpr.Rcx, Width.W8, Mem.Plus(Gpr.R8, PropIntrinsic))
+    self.code.enc.TestRR(Width.W32, Gpr.Rcx, Gpr.Rcx)
+    self.code.enc.JccShort(Cond.E, direct)
+    self.code.enc.MovRM(Width.W64, Gpr.Rax, Mem.Plus(Gpr.R15, Trunc[i32](layout.CxRealm)))
+    self.code.enc.MovRM(Width.W64, Gpr.R10, Mem.Plus(Gpr.Rax, Trunc[i32](layout.RealmProtoVersion)))
+    self.code.enc.AluRM(AluOp.Cmp, Width.W64, Gpr.R10, Mem.Plus(Gpr.R8, PropVersion))
+    self.Jcc(Cond.Ne, miss)
+    off := Trunc[i32](layout.RealmIntrinsics - layout.RealmIntrinsicBytes)
+    self.code.enc.MovRM(Width.W64, Gpr.Rax, Mem.Indexed(Gpr.Rax, Gpr.Rcx, Scale.S8, off))
+    self.code.enc.JmpShort(holder)
+    self.Bind(direct)
     self.code.enc.MovRM(Width.W64, Gpr.Rax, Mem.Plus(Gpr.R15, Trunc[i32](layout.CxShapeTable)))
     self.code.enc.TestRR(Width.W64, Gpr.Rax, Gpr.Rax)
     self.Jcc(Cond.E, miss)
     self.code.enc.AluRI(AluOp.And, Width.W32, Gpr.Rdx, GlintShapeIndexMask)
     self.code.enc.ShiftRI(masm_x64.ShiftOp.Shl, Width.W64, Gpr.Rdx, GlintShapeSlotShift)
     self.code.enc.MovRM(Width.W64, Gpr.Rax, Mem.Indexed(Gpr.Rax, Gpr.Rdx, Scale.S1, ShapePrototype))
+    self.Bind(holder)
     self.GuardObjectCagePtr(Gpr.R9, Gpr.Rax, Gpr.Rcx, miss)
     self.code.enc.MovRM(Width.W32, Gpr.Rdx, Mem.Plus(Gpr.R9, Trunc[i32](layout.ObjShapeId)))
     self.code.enc.AluRM(AluOp.Cmp, Width.W32, Gpr.Rdx, Mem.Plus(Gpr.R8, PropFirstShape))
