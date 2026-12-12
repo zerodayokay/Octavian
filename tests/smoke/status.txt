@@ -59,3 +59,5 @@ sab_atomics pass
 buffer_ranges pass
 json_revoked pass
 collection_storage pass
+resized_views pass
+primitive_patterns pass

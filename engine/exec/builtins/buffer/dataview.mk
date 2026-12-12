@@ -244,7 +244,8 @@ export DataViewProtoByteLength(env: mut runtime.Env, fp: u64): word.Value {
     }
     w := MakeDataViewWithBufferWitnessRecord(&*env, word.RefIndex(this))
     if IsDataViewOutOfBounds(&w) {
-        return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "DataView is detached or out of bounds")
+        // 5. Unavailable views expose +0. GetViewValue still rejects access.
+        return word.BoxInt32(0)
     }
     return LenWord(DataViewWitnessByteLength(&w))
 }
@@ -258,7 +259,8 @@ export DataViewProtoByteOffset(env: mut runtime.Env, fp: u64): word.Value {
     }
     w := MakeDataViewWithBufferWitnessRecord(&*env, word.RefIndex(this))
     if IsDataViewOutOfBounds(&w) {
-        return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "DataView is detached or out of bounds")
+        // 5. Keep the original offset in the cell for a later buffer resize.
+        return word.BoxInt32(0)
     }
     return LenWord(w.view_offset)
 }

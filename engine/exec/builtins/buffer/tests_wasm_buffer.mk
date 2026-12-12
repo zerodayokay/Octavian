@@ -177,7 +177,9 @@ BodyWasmDataStoreBacking(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut 
     DetachWasmArrayBuffer(env, t.Load(&*env.vs, 0))
     ck.That(CallAb(env, "get detached", t.Load(&*env.vs, 0), &None) == word.True)
     ck.That(CallAb(env, "get byteLength", t.Load(&*env.vs, 0), &None) == word.BoxInt32(0))
-    ck.That(ThrewType(env, CallDv(env, "get byteLength", t.Load(&*env.vs, 4), &None)))
+    ck.That(CallDv(env, "get byteLength", t.Load(&*env.vs, 4), &None) == word.BoxInt32(0))
+    ck.That(CallDv(env, "get byteOffset", t.Load(&*env.vs, 4), &None) == word.BoxInt32(0))
+    ck.That(ThrewType(env, CallDv(env, "getUint8", t.Load(&*env.vs, 4), &[word.BoxInt32(0)])))
     ck.That(runtime.TypedArrayGetElement(env, word.RefIndex(t.Load(&*env.vs, 2)), cell.InstanceInt32Array, 0.0) == word.Undefined)
 
     // Underlying data.Stores bytes remain intact and committed!

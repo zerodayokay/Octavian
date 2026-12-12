@@ -66,8 +66,8 @@ export StringProtoMatch(env: mut runtime.Env, fp: u64): word.Value {
     defer runtime.Release(env, t)
     t.Store(mut *env.vs, SMStr, runtime.ThisArg(&*env, fp))
     t.Store(mut *env.vs, SMArg0, runtime.Arg(&*env, fp, 0))
-    // 2. If regexp is neither undefined nor null, delegate to GetMethod(regexp, @@match).
-    if !word.IsUndefinedOrNull(t.Load(&*env.vs, SMArg0)) {
+    // 2. If regexp is an Object, delegate to GetMethod(regexp, @@match).
+    if word.IsObject(t.Load(&*env.vs, SMArg0)) {
         matcher := GetMethodSym(env, t.Load(&*env.vs, SMArg0), env.names.match_)
         if word.IsSentinel(matcher) {
             return matcher
@@ -114,8 +114,8 @@ export StringProtoMatchAll(env: mut runtime.Env, fp: u64): word.Value {
     defer runtime.Release(env, t)
     t.Store(mut *env.vs, SMStr, runtime.ThisArg(&*env, fp))
     t.Store(mut *env.vs, SMArg0, runtime.Arg(&*env, fp, 0))
-    // 2. If regexp is neither undefined nor null: check IsRegExp + "g" flag, then delegate to @@matchAll.
-    if !word.IsUndefinedOrNull(t.Load(&*env.vs, SMArg0)) {
+    // 2. If regexp is an Object: check IsRegExp + "g" flag, then delegate to @@matchAll.
+    if word.IsObject(t.Load(&*env.vs, SMArg0)) {
         chk := CheckGlobalRegExpFlag(env, &t, SMArg0)
         if word.IsSentinel(chk) {
             return chk
@@ -172,8 +172,8 @@ export StringProtoReplace(env: mut runtime.Env, fp: u64): word.Value {
     t.Store(mut *env.vs, SMStr, runtime.ThisArg(&*env, fp))
     t.Store(mut *env.vs, SMArg0, runtime.Arg(&*env, fp, 0))
     t.Store(mut *env.vs, SMArg1, runtime.Arg(&*env, fp, 1))
-    // 2. If searchValue is neither undefined nor null, delegate to GetMethod(searchValue, @@replace).
-    if !word.IsUndefinedOrNull(t.Load(&*env.vs, SMArg0)) {
+    // 2. If searchValue is an Object, delegate to GetMethod(searchValue, @@replace).
+    if word.IsObject(t.Load(&*env.vs, SMArg0)) {
         replacer := GetMethodSym(env, t.Load(&*env.vs, SMArg0), env.names.replace)
         if word.IsSentinel(replacer) {
             return replacer
@@ -257,8 +257,8 @@ export StringProtoReplaceAll(env: mut runtime.Env, fp: u64): word.Value {
     t.Store(mut *env.vs, SMStr, runtime.ThisArg(&*env, fp))
     t.Store(mut *env.vs, SMArg0, runtime.Arg(&*env, fp, 0))
     t.Store(mut *env.vs, SMArg1, runtime.Arg(&*env, fp, 1))
-    // 2. If searchValue is neither undefined nor null: check IsRegExp + "g" flag, then delegate to @@replace.
-    if !word.IsUndefinedOrNull(t.Load(&*env.vs, SMArg0)) {
+    // 2. If searchValue is an Object: check IsRegExp + "g" flag, then delegate to @@replace.
+    if word.IsObject(t.Load(&*env.vs, SMArg0)) {
         chk := CheckGlobalRegExpFlag(env, &t, SMArg0)
         if word.IsSentinel(chk) {
             return chk
@@ -372,8 +372,8 @@ export StringProtoSearch(env: mut runtime.Env, fp: u64): word.Value {
     defer runtime.Release(env, t)
     t.Store(mut *env.vs, SMStr, runtime.ThisArg(&*env, fp))
     t.Store(mut *env.vs, SMArg0, runtime.Arg(&*env, fp, 0))
-    // 2. If regexp is neither undefined nor null, delegate to GetMethod(regexp, @@search).
-    if !word.IsUndefinedOrNull(t.Load(&*env.vs, SMArg0)) {
+    // 2. If regexp is an Object, delegate to GetMethod(regexp, @@search).
+    if word.IsObject(t.Load(&*env.vs, SMArg0)) {
         searcher := GetMethodSym(env, t.Load(&*env.vs, SMArg0), env.names.search)
         if word.IsSentinel(searcher) {
             return searcher
@@ -421,8 +421,8 @@ export StringProtoSplit(env: mut runtime.Env, fp: u64): word.Value {
     t.Store(mut *env.vs, SMStr, runtime.ThisArg(&*env, fp))
     t.Store(mut *env.vs, SMArg0, runtime.Arg(&*env, fp, 0))
     t.Store(mut *env.vs, SMArg1, runtime.Arg(&*env, fp, 1))
-    // 2. If separator is neither undefined nor null, delegate to GetMethod(separator, @@split).
-    if !word.IsUndefinedOrNull(t.Load(&*env.vs, SMArg0)) {
+    // 2. If separator is an Object, delegate to GetMethod(separator, @@split).
+    if word.IsObject(t.Load(&*env.vs, SMArg0)) {
         splitter := GetMethodSym(env, t.Load(&*env.vs, SMArg0), env.names.split)
         if word.IsSentinel(splitter) {
             return splitter

@@ -737,7 +737,10 @@ WithIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     src_w := MakeTypedArrayWithBufferWitnessRecord(&*env, word.RefIndex(t.Load(&*env.vs, 0)), kind)
     dst_w := MakeTypedArrayWithBufferWitnessRecord(&*env, word.RefIndex(t.Load(&*env.vs, 1)), kind)
     spec := SpecOf(kind)
-    cp := CopyTypedElements(&*env, dst_w.buf_idx, dst_w.byte_offset, src_w.buf_idx, src_w.byte_offset, len, spec.elem_shift)
+    // 10-11. The result keeps the original length. Coercion may have shortened
+    // a tracking view, so only the still-readable prefix can be copied as bytes.
+    readable := MinU64(len, TypedArrayLength(&src_w))
+    cp := CopyTypedElements(&*env, dst_w.buf_idx, dst_w.byte_offset, src_w.buf_idx, src_w.byte_offset, readable, spec.elem_shift)
     if word.IsSentinel(cp) {
         return cp
     }
@@ -747,6 +750,17 @@ WithIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
         }
         if !WriteTypedElementToStore(&*env, &dst_sr, dst_w.byte_offset +% (actual_idx << spec.elem_shift), kind, conv.num, conv.bi) {
             return runtime.InternalIn(env)
+        }
+    }
+    // The replacement passed IsValidIntegerIndex above and cannot fall in
+    // the missing suffix. Get on those indices yields undefined. The target
+    // converts it to zero, NaN or a TypeError according to its element kind.
+    for k in readable..len {
+        if (k & PollMask) == PollMask && runtime.TermPending(&*env) {
+            return word.Term
+        }
+        if !TypedArraySetElement(env, t, 1, k, word.Undefined) {
+            return word.Exc
         }
     }
     return t.Load(&*env.vs, 1)
