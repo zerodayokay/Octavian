@@ -53,4 +53,17 @@ buf.transfer();
 checkUnavailable(fixed);
 checkUnavailable(tracking);
 throws(TypeError, () => Object.getOwnPropertyDescriptor(DataView.prototype, "byteOffset").get.call({}));
+const resizable = new ArrayBuffer(4, {maxByteLength: 16});
+for (const a of [new Uint8Array(resizable), new Uint8Array(resizable, 0, 0), new Uint8Array(resizable, 4)]) {
+    check(!Reflect.preventExtensions(a) && Object.isExtensible(a), "variable typed keys");
+    throws(TypeError, () => Object.freeze(a));
+    throws(TypeError, () => Object.seal(a));
+}
+const shared = new SharedArrayBuffer(4, {maxByteLength: 16});
+check(Reflect.preventExtensions(new Uint8Array(shared, 0, 4)), "fixed shared");
+check(!Reflect.preventExtensions(new Uint8Array(shared)), "tracking shared");
+const a = new Uint8Array(1);
+throws(TypeError, () => Object.freeze(a));
+check(!Object.isExtensible(a) && !Object.isFrozen(a), "partial freeze");
+check(Object.isFrozen(Object.freeze(new Uint8Array(0))), "empty typed array");
 print("resized views ok");

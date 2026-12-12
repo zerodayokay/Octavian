@@ -411,8 +411,29 @@ SetIntegrityLevelProxy(env: mut runtime.Env, obj: u32, l: Level): word.Value {
 /// Applies level `l` to object `obj`: True, False (when a Proxy `preventExtensions` trap returns false), or a sentinel.
 /// Ordinary objects take a single interned integrity edge; Proxies route through all 4 traps.
 export SetIntegrityLevel(env: mut runtime.Env, obj: u32, l: Level): word.Value {
-    if InstanceTypeOf(env, obj) == cell.InstanceProxy {
+    kind := InstanceTypeOf(env, obj)
+    if kind == cell.InstanceProxy {
         return SetIntegrityLevelProxy(env, obj, l)
+    }
+    if kind == cell.InstanceModuleNamespace {
+        // No module namespace descriptor can change. The exact no-op
+        // cases are already at the requested level, including empty modules.
+        var sc := env.scratch.Sub() else {
+            return runtime.InternalIn(env)
+        }
+        defer sc.Free()
+        return TestIntegrityLevel(env, &sc, obj, l)
+    }
+    if (ShapeFlags(env, obj) & shape.ShapeFlagIntegerIndexed) != 0 {
+        status := runtime.PreventExtensions(env, obj)
+        if status != word.True {
+            return status
+        }
+        // Index 0 is the first own key when there are any elements. Its
+        // descriptor rejects configurable:false. Preserve non-extensibility.
+        if runtime.IsValidIntegerIndex(&*env, obj, kind, 0.0) {
+            return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Cannot redefine a TypedArray index")
+        }
     }
     var h := runtime.HeapOf(mut *env.s)
     // 6.b's defines make every index of a mapped arguments object non-writable, which unmaps it (10.4.4.2 step
@@ -492,6 +513,9 @@ export TestIntegrityLevel(env: mut runtime.Env, a: &Arena, obj: u32, l: Level): 
         return TestIntegrityLevelProxy(env, obj, l)
     }
     flags := ShapeFlags(env, obj)
+    if (flags & shape.ShapeFlagIntegerIndexed) != 0 && runtime.IsValidIntegerIndex(&*env, obj, InstanceTypeOf(env, obj), 0.0) {
+        return word.False
+    }
     if shape.IntegrityHolds(flags, EdgeOf(l)) {
         return word.True
     }

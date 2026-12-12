@@ -47,7 +47,7 @@ const BufferLenMask: u64 = 0x7FFF_FFFF
 export const FlagBufferDetached: u64 = u64(1) << 31
 
 /// Flag bit 63 in `OffBufferMeta`: buffer is resizable (`[[ArrayBufferMaxByteLength]]` present).
-export const FlagBufferResizable: u64 = u64(1) << 63
+export const FlagBufferResizable: u64 = runtime.FlagBufferResizable
 
 /// Poll cadence mask for byte-copy loops (13-builtins.md section 1.4, BI3).
 const PollMask: u64 = 4095
