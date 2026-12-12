@@ -143,4 +143,17 @@ for (let i = 0; i < 64; ++i) {
     check(scan(doubles, false) === 2032, "packed double");
 }
 check(scan([1, 2, 3, 4, 5, 6, 7, 8], true) === 79, "array mutation");
+// Each element layout has its own missing-value representation.
+function fillHole(items, expected) {
+    let reads = 0;
+    const proto = Object.create(Array.prototype);
+    Object.defineProperty(proto, "4", { get() { ++reads; return 100; } });
+    Object.setPrototypeOf(items, proto);
+    delete items[4];
+    check(scan(items, false) === expected && reads === 1, "inherited element");
+}
+fillHole(ints, 2112);
+fillHole(refs, 2112);
+fillHole(doubles, 2127.75);
+fillHole([0, 1, { n: 2 }, 3.5, 4, 5], 111.5);
 print("iterator exits ok");

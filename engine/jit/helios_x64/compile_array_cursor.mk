@@ -60,7 +60,10 @@ PipeArrayCursor(e: mut masm_x64.Enc, slow: masm_x64.Label, done: masm_x64.Label)
     // Slot address depends on both the length and capacity checks. A
     // shift can leave a nonzero start even when the array is still packed.
     e.MovzxRM(w32, r9, masm_x64.Width.W8, masm_x64.Mem.Plus(r10, Trunc[i32](layout.ObjAux8)))
-    e.AluRI(masm_x64.AluOp.And, w32, r9, i32(cage.KindMask))
+    // Holey Double, Any and Ref32 stores use the same layouts and hole
+    // sentinels checked below. The distinct holey Int32 bitmap layout
+    // still goes to the protocol helper.
+    e.AluRI(masm_x64.AluOp.And, w32, r9, i32(cage.KindMask & ~u8(1)))
     e.MovRM(w32, rax, masm_x64.Mem.Plus(r10, Trunc[i32](layout.ObjElements)))
     e.TestRR(w32, rax, rax)
     e.JccRelax(masm_x64.Cond.E, slow)
