@@ -5,7 +5,9 @@
 // Follow bound targets and proxies without observable property reads. Restore
 // the active realm on every return, including throws and termination.
 
+import oct_front.lumen
 import oct_heap.cage
+import oct_heap.trusted
 import oct_heap.word
 import oct_object.shape
 import oct_object.cell
@@ -162,6 +164,7 @@ OwnConstructorPrototype(env: &Env, ctor: word.Value): ?word.Value {
     rec := env.ss.GetShape(sid)
     if (rec.instance_type != cell.InstanceClassConstructor && rec.instance_type != cell.InstanceFunction) ||
         (rec.flags & (shape.ShapeFlagDictionary | shape.ShapeFlagExoticGet)) != 0 { return none }
+    if IsLazyPrototype(env.s.Cells(), word.RefIndex(ctor), &rec) { return none }
     d := rec.descriptors.FindNewest(u32(rec.prop_count), env.names.prototype) else { return none }
     if (shape.DescriptorAttrs(d) & shape.AttrAccessor) != 0 { return none }
     loc := shape.ResolveSlot(&rec, shape.DescriptorSlot(d))
@@ -169,4 +172,14 @@ OwnConstructorPrototype(env: &Env, ctor: word.Value): ?word.Value {
     r := header.Resize(cell.ObjectCellSize(u32(rec.internal_words), u32(rec.inline_cap))) else { return none }
     v := r.Value(loc.inline_byte_offset)
     return if word.IsObject(v) { some(v) } else { none }
+}
+
+// Derived constructors have an initially unbound this. RunDerivedBody
+// handles it on Ray. Glint still needs generic property stores in
+// ordinary function constructors.
+NeedsRayConstructor(env: &Env, fn_index: u32, entry: trusted.CodeTableEntry): bool {
+    img := env.code.States().Verified(fn_index) else { return true }
+    info := lumen.ImageFunction(img.Bytes()) else { return true }
+    return info.kind == lumen.FunctionKind.DerivedCtor ||
+        (entry.Kind() == trusted.CodeKindFnGlint && info.kind != lumen.FunctionKind.BaseCtor)
 }

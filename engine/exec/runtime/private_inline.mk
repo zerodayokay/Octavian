@@ -2,9 +2,11 @@
 // descriptor must still be private and the slot inline. A dictionary,
 // overflow slot, missing brand or exotic receiver uses the general path.
 
+import oct_front.spectrum.ops
 import oct_heap.cage
 import oct_heap.word
 import oct_object.cell
+import oct_object.elements
 import oct_object.shape
 
 struct PrivateSlot {
@@ -13,6 +15,10 @@ struct PrivateSlot {
     off: u64
     attrs: u8
     val: word.Value
+}
+
+PrivateSlot.StoreBrandedValue(&self, h: mut elements.ObjectHeap, v: word.Value): bool {
+    return h.StoreValue(self.obj, self.bytes, self.off, v)
 }
 
 InlinePrivate(env: &Env, receiver: word.Value, key: word.Value): ?PrivateSlot {
@@ -54,8 +60,22 @@ AddInlinePrivate(env: mut Env, t: &Temps, obj_slot: u64, key: u32, val_slot: u64
     bytes := cell.ObjectCellSize(u32(rec.internal_words), u32(rec.inline_cap))
     off := cell.InlineSlotOffset(u32(rec.internal_words), slot)
     var h := HeapOf(mut *env.s)
-    if !h.StoreValue(obj, bytes, off, t.Load(&*env.vs, val_slot)) || !h.SetShapeId(obj, child) {
+    current := word.RefIndex(t.Load(&*env.vs, obj_slot))
+    if !h.StoreValue(current, bytes, off, t.Load(&*env.vs, val_slot)) || !h.SetShapeId(current, child) {
         return some(InternalIn(env))
     }
     return some(word.Undefined)
+}
+
+/// Private accesses carry their own receiver, brand and optional value.
+/// Native callers can pass those operands directly. A getter or setter
+/// takes its own call frame, and pending polls keep the normal exit path.
+export TryPrivateOp(env: mut Env, op: ops.Op, pc: u32, args: []word.Value): ?word.Value {
+    if RayEnvOps.NeedsSafepoint(&*env) { return none }
+    old_pc := env.s.agent_cx.lumen_pc
+    env.s.agent_cx.lumen_pc = pc
+    defer { env.s.agent_cx.lumen_pc = old_pc }
+    if op == ops.Op.GetPrivate && args.Len() == 2 { return some(ReadPrivate(env, args[0], args[1])) }
+    if op == ops.Op.SetPrivate && args.Len() == 3 { return some(WritePrivate(env, args[0], args[1], args[2])) }
+    return none
 }

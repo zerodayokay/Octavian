@@ -530,8 +530,10 @@ DefinePrivateAt(env: mut Env, fp: u64, x: &Exited): word.Value {
 
 // `Op.GetPrivate d, o, n, f` (ECMA-262 7.3.30 PrivateGet)
 GetPrivateAt(env: mut Env, fp: u64, x: &Exited): word.Value {
-    pn_w := In(&*env, fp, x, 2)
-    o := In(&*env, fp, x, 1)
+    return ReadPrivate(env, In(&*env, fp, x, 1), In(&*env, fp, x, 2))
+}
+
+ReadPrivate(env: mut Env, o: word.Value, pn_w: word.Value): word.Value {
     if !word.IsObject(o) {
         return ThrowIn(env, ErrorKind.TypeError, "Cannot read private member from non-object")
     }
@@ -540,36 +542,44 @@ GetPrivateAt(env: mut Env, fp: u64, x: &Exited): word.Value {
     }
     if slot := InlinePrivate(&*env, o, pn_w) {
         if (slot.attrs & shape.AttrAccessor) == 0 { return slot.val }
-        getter := prop.PairGetter(&HeapOf(mut *env.s), slot.val)
-        if word.IsUndefined(getter) {
-            return ThrowIn(env, ErrorKind.TypeError, "Private accessor was defined without a getter")
-        }
-        return Call0(env, getter, o)
+        return PrivateGetter(env, o, slot.val)
     }
-    t := ReserveTopWith(env, &[o, pn_w, word.Undefined]) else {
+    t := ReserveTopWith(env, &[o, pn_w]) else {
         return word.Exc
     }
     defer Release(env, t)
     p := FindPrivateOnObj(env, word.RefIndex(t.Load(&*env.vs, 0)), word.RefIndex(t.Load(&*env.vs, 1))) else {
         return ThrowIn(env, ErrorKind.TypeError, "Cannot read private member from an object whose class did not declare it")
     }
-    t.Store(mut *env.vs, 2, p.value)
     if (p.attrs & shape.AttrAccessor) != 0 {
-        heap := HeapOf(mut *env.s)
-        getter := prop.PairGetter(&heap, t.Load(&*env.vs, 2))
-        if word.IsUndefined(getter) {
-            return ThrowIn(env, ErrorKind.TypeError, "Private accessor was defined without a getter")
-        }
-        return Call0(env, getter, t.Load(&*env.vs, 0))
+        return PrivateGetter(env, t.Load(&*env.vs, 0), p.value)
     }
-    return t.Load(&*env.vs, 2)
+    return p.value
+}
+
+PrivateGetter(env: mut Env, receiver: word.Value, pair: word.Value): word.Value {
+    getter := env.s.bt.CellLoadValue(env.s.c, word.RefIndex(pair), prop.AccessorPairBytes, prop.OffGetter)
+    if word.IsUndefined(getter) {
+        return ThrowIn(env, ErrorKind.TypeError, "Private accessor was defined without a getter")
+    }
+    return Call0(env, getter, receiver)
+}
+
+PrivateSetter(env: mut Env, receiver: word.Value, pair: word.Value, val: word.Value): word.Value {
+    setter := env.s.bt.CellLoadValue(env.s.c, word.RefIndex(pair), prop.AccessorPairBytes, prop.OffSetter)
+    if word.IsUndefined(setter) {
+        return ThrowIn(env, ErrorKind.TypeError, "Private accessor was defined without a setter")
+    }
+    result := CallFunction(env, setter, receiver, &[val])
+    return if word.IsSentinel(result) { result } else { word.Undefined }
 }
 
 // `Op.SetPrivate o, n, v, f` (ECMA-262 7.3.31 PrivateSet)
 SetPrivateAt(env: mut Env, fp: u64, x: &Exited): word.Value {
-    pn_w := In(&*env, fp, x, 1)
-    o := In(&*env, fp, x, 0)
-    v := In(&*env, fp, x, 2)
+    return WritePrivate(env, In(&*env, fp, x, 0), In(&*env, fp, x, 1), In(&*env, fp, x, 2))
+}
+
+WritePrivate(env: mut Env, o: word.Value, pn_w: word.Value, v: word.Value): word.Value {
     if !word.IsObject(o) {
         return ThrowIn(env, ErrorKind.TypeError, "Cannot write private member to non-object")
     }
@@ -578,37 +588,23 @@ SetPrivateAt(env: mut Env, fp: u64, x: &Exited): word.Value {
     }
     if slot := InlinePrivate(&*env, o, pn_w) {
         if (slot.attrs & shape.AttrAccessor) != 0 {
-            setter := prop.PairSetter(&HeapOf(mut *env.s), slot.val)
-            if word.IsUndefined(setter) {
-                return ThrowIn(env, ErrorKind.TypeError, "Private accessor was defined without a setter")
-            }
-            result := CallFunction(env, setter, o, &[v])
-            return if word.IsSentinel(result) { result } else { word.Undefined }
+            return PrivateSetter(env, o, slot.val, v)
         }
         if (slot.attrs & shape.AttrWritable) == 0 {
             return ThrowIn(env, ErrorKind.TypeError, "Private method is not writable")
         }
-        var heap := HeapOf(mut *env.s)
-        if !heap.StoreValue(slot.obj, slot.bytes, slot.off, v) { return InternalIn(env) }
+        if !slot.StoreBrandedValue(mut HeapOf(mut *env.s), v) { return InternalIn(env) }
         return word.Undefined
     }
-    t := ReserveTopWith(env, &[o, pn_w, v, word.Undefined]) else {
+    t := ReserveTopWith(env, &[o, pn_w, v]) else {
         return word.Exc
     }
     defer Release(env, t)
     p := FindPrivateOnObj(env, word.RefIndex(t.Load(&*env.vs, 0)), word.RefIndex(t.Load(&*env.vs, 1))) else {
         return ThrowIn(env, ErrorKind.TypeError, "Cannot write private member to an object whose class did not declare it")
     }
-    t.Store(mut *env.vs, 3, p.value)
     if (p.attrs & shape.AttrAccessor) != 0 {
-        heap := HeapOf(mut *env.s)
-        setter := prop.PairSetter(&heap, t.Load(&*env.vs, 3))
-        if word.IsUndefined(setter) {
-            return ThrowIn(env, ErrorKind.TypeError, "Private accessor was defined without a setter")
-        }
-        args := [t.Load(&*env.vs, 2)]
-        res := CallFunction(env, setter, t.Load(&*env.vs, 0), &args)
-        return if word.IsSentinel(res) { res } else { word.Undefined }
+        return PrivateSetter(env, t.Load(&*env.vs, 0), p.value, t.Load(&*env.vs, 2))
     }
     if (p.attrs & shape.AttrWritable) == 0 {
         return ThrowIn(env, ErrorKind.TypeError, "Private method is not writable")

@@ -90,23 +90,24 @@ export const NoRun: ArgRun = ArgRun(fp: 0, first: 0, count: 0)
 // The shared body of Call and Construct: resolve the bound chain (ECMA-262 10.4.1.1 and 10.4.1.2, a loop), push the
 // target's frame with the bound arguments then `args` and `run` (CT1), and run it by kind.
 Invoke(env: mut Env, f: word.Value, this: word.Value, new_target: word.Value, args: []word.Value, run: ArgRun, construct: bool): word.Value {
-    // The common path only reads metadata before the callee frame owns
-    // all values. Bound chains and constructors may need additional roots.
-    if !construct && NativeRoom(env.s.agent_cx.stack_limit, tuning.RecursionReserveBytes) {
-        k := Classify(&*env, f, false)
-        ordinary := Resolved(target: f, kind: k, this: this, new_target: word.Undefined, levels: 0, extra: 0)
+    // Direct JS calls reserve their frame (or traced constructor arguments)
+    // before any operation can collect. Bound functions still need Resolve.
+    if NativeRoom(env.s.agent_cx.stack_limit, tuning.RecursionReserveBytes) {
+        k := Classify(&*env, f, construct)
+        ordinary := Resolved(target: f, kind: k, this: this, new_target: if construct { new_target } else { word.Undefined }, levels: 0, extra: 0)
         match k {
             Kind.Compiled(fn_index, entry) {
                 if env.tier.IsSome() && !env.pk.Has(InterruptStepBit) {
+                    if construct { return ConstructCompiled(env, f, &ordinary, args, run, fn_index, entry) }
                     return EnterJit(env, &ordinary, args, run, fn_index, entry)
                 }
-                return CallRay(env, f, &ordinary, args, run, fn_index, entry.Arity(), entry.Regs(), false)
+                return CallRay(env, f, &ordinary, args, run, fn_index, entry.Arity(), entry.Regs(), construct)
             }
             Kind.Native(fn_index) {
-                return CallNative(env, f, &ordinary, args, run, fn_index, false)
+                return CallNative(env, f, &ordinary, args, run, fn_index, construct)
             }
             Kind.Ray(fn_index, arity, regs) {
-                return CallRay(env, f, &ordinary, args, run, fn_index, arity, regs, false)
+                return CallRay(env, f, &ordinary, args, run, fn_index, arity, regs, construct)
             }
             _ {}
         }
@@ -181,9 +182,8 @@ Resolve(env: mut Env, f: word.Value, this: word.Value, new_target: word.Value, c
             Kind.Bound {}
             Kind.Compiled(fn_index, entry) {
                 // Keep bound-function chains, stepping agents (`InterruptStepBit`), and no-tier environments on Ray.
-                // For `[[Construct]]`, enter compiled Tier 2 Helios (`O1`/`O2`) directly (`W4B`), while keeping Tier 1
-                // Glint constructors on Ray where `$pnone` inline `FastSetNamedHit` avoids Glint's `GenericOp` overhead.
-                if r.levels != 0 || env.tier.IsNone() || env.pk.Has(InterruptStepBit) || (construct && entry.Kind() == trusted.CodeKindFnGlint) {
+                // A Glint entry can also dispatch an agent-local Helios body.
+                if r.levels != 0 || env.tier.IsNone() || env.pk.Has(InterruptStepBit) {
                     r.kind = Kind.Ray(fn_index: fn_index, arity: entry.Arity(), regs: entry.Regs())
                 }
                 return r
@@ -648,19 +648,13 @@ ConstructCompiled(
     fn_index: u32,
     entry: trusted.CodeTableEntry,
 ): word.Value {
+    if NeedsRayConstructor(&*env, fn_index, entry) {
+        return CallRay(env, f, r, args, run, fn_index, entry.Arity(), entry.Regs(), true)
+    }
     t := ReserveTopWith2(env, &[f, r.target, r.new_target, word.Undefined], args) else {
         return word.Exc
     }
     defer Release(env, t)
-    var is_derived := false
-    if img := env.code.States().Verified(fn_index) {
-        if info := lumen.ImageFunction(img.Bytes()) {
-            is_derived = info.kind == lumen.FunctionKind.DerivedCtor
-        }
-    }
-    if is_derived {
-        return CallRay(env, t.Load(&*env.vs, 0), r, args, run, fn_index, entry.Arity(), entry.Regs(), true)
-    }
     nargs := args.Len()
     prev_realm := SwitchEnvToCalleeRealm(env, t.Load(&*env.vs, 1))
     defer RestoreEnvFromCalleeRealm(env, prev_realm)
@@ -684,7 +678,8 @@ ConstructCompiled(
     }
     k := cur_e.Kind()
     var res := word.Undefined
-    if env.tier.IsSome() && (k == trusted.CodeKindFnHeliosO1 || k == trusted.CodeKindFnHeliosO2) {
+    if env.tier.IsSome() && !env.pk.Has(InterruptStepBit) &&
+        (k == trusted.CodeKindFnGlint || k == trusted.CodeKindFnHeliosO1 || k == trusted.CodeKindFnHeliosO2) {
         res = EnterJitConstruct(env, &t, nargs, run, fn_index, cur_e)
     } else {
         ray := env.ray else {

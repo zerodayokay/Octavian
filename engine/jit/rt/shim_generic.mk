@@ -98,6 +98,9 @@ HeliosGenericOpIn(env: mut runtime.Env, a: HeliosGenericOpArg): u64 {
             args[i] = *RtRef[word.Value](a.stage_ptr +% Cast[uint](i) * 8)
         }
         match site.Op() {
+            .GetPrivate | .SetPrivate {
+                if hit := runtime.TryPrivateOp(env, site.Op(), ins_pc, args[..Cast[int](a.nins)]) { return hit }
+            }
             .GetIterator | .IterNext | .IterClose | .IterCloseQuiet | .GetPending {
                 return HeliosIteratorOp(env, site.Op(), ins_pc, args[..Cast[int](a.nins)])
             }
