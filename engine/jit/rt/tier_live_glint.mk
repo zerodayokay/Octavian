@@ -715,6 +715,18 @@ LiveTierOnHot(ctx: uint, env: mut runtime.Env, fn_idx: u32, ticks: u32, loop_pc:
             } else if st.hot_fns[hi].ticks <= 0xFFFF_FFFF -% 1 {
                 st.hot_fns[hi].ticks += 1
             }
+            // Retiring an OSR loop can also demote the ordinary entry
+            // to Ray. Keep backedge retries direct, but don't wait for a
+            // long loop to recompile a function called with short inputs.
+            if a.loop_pc == LiveNoLoopPc && st.hot_fns[hi].compiled &&
+                st.hot_fns[hi].helios_tier == 0 && !st.hot_fns[hi].helios_entry_failed {
+                if entry := e.code.GetFunction(a.fn_idx) {
+                    if entry.Kind() == trusted.CodeKindRay && !st.IsDebugDisabled(a.fn_idx) &&
+                        IsCallableFunctionKind(&*e.code, a.fn_idx) {
+                        st.hot_fns[hi].compiled = false
+                    }
+                }
+            }
             if st.hot_fns[hi].compiled {
                 if a.loop_pc != LiveNoLoopPc {
                     osr_hit := st.LookupOsrEntryAtLockFree(a.fn_idx, a.loop_pc)

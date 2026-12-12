@@ -618,6 +618,9 @@ test "W2C B1: RetireDepInvalidOsrLocked restores CodeKindFnGlint before Glint OS
     // 1. Install Glint (function entry + OSR; stays live & unretired).
     st := live_rt.StateMut().Must()
     glint_code := try st.TierUpAndInstallGlint(mut env, fn_idx)
+    // Match the state installed by LiveTierOnHot on a hot function.
+    hi := st.FindOrAddHot(fn_idx).Must()
+    st.hot_fns[hi].compiled = true
     Assert(env.code.GetFunction(fn_idx).Must().Kind() == trusted.CodeKindFnGlint)
     glint_osr := hooks.OsrEntry(&*env.s.agent_cx, fn_idx, loop_pc)
     Assert(glint_osr != 0)
@@ -642,6 +645,7 @@ test "W2C B1: RetireDepInvalidOsrLocked restores CodeKindFnGlint before Glint OS
 
     cur_fn := env.code.GetFunction(fn_idx).Must()
     Assert(cur_fn.Kind() == trusted.CodeKindFnGlint && cur_fn.CodeIndex() == glint_code)
+    Assert(st.hot_fns[hi].compiled)
     restored_osr := hooks.OsrEntry(&*env.s.agent_cx, fn_idx, loop_pc)
     Assert(restored_osr == glint_osr)
 
@@ -653,7 +657,6 @@ test "W2C B1: RetireDepInvalidOsrLocked restores CodeKindFnGlint before Glint OS
     // to `CodeKindRay`, and returns `word.Fallback` cleanly with zero `InternalError`.
     hosr2_addr := try st.TierUpAndInstallHeliosOsr(mut env, fn_idx, loop_pc, helios.PipelineMode.O2)
     Assert(hosr2_addr != 0)
-    hi := st.FindOrAddHot(fn_idx).Must()
     st.TryInstallHeliosEntryFromOsr(mut env, hi, fn_idx, helios.PipelineMode.O2)
     cur_h := env.code.GetFunction(fn_idx).Must()
     Assert(cur_h.Kind() == trusted.CodeKindFnHeliosO2)
@@ -672,6 +675,13 @@ test "W2C B1: RetireDepInvalidOsrLocked restores CodeKindFnGlint before Glint OS
     Assert(res3 == word.Fallback && env.s.agent_cx.pending == word.Undefined)
     Assert(env.code.GetFunction(fn_idx).Must().Kind() == trusted.CodeKindRay)
     Assert(hooks.OsrEntry(&*env.s.agent_cx, fn_idx, loop_pc) == 0)
+
+    // A short loop may never reach another backedge poll. Exercise a
+    // regular invocation with no loop PC and require a fresh live entry.
+    _ = hooks.OnHot(mut env, fn_idx, LiveGlintThresholdDefault, LiveNoLoopPc)
+    current := env.code.GetFunction(fn_idx).Must()
+    Assert(current.Kind() == trusted.CodeKindFnGlint && current.CodeIndex() != glint_code)
+    Assert(st.hot_fns[hi].compiled && !st.IsCodeRetiredLockFree(current.CodeIndex()))
 }
 
 test "W2C B2: DepInvalid OSR returns word.Fallback with no Glint and never clobbers newer valid Helios OSR" (sys: &System) {
