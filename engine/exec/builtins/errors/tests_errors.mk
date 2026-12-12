@@ -776,7 +776,7 @@ NestedFramesBody(
     ck.That(Put(env, t.Load(&*env.vs, 0), "name", custom_name))
     stack_w := object.CallNative(env, 4, t.Load(&*env.vs, 0), &object.NoValues)
     want_err := a.Fmt(
-        "MyErr: nested\n    at inner (<anonymous>@{p3})\n    at middle (<anonymous>@{p2})\n    at outer (<anonymous>@{p1})\n    at <script> (<anonymous>@{p0})",
+        "MyErr: nested\n    at inner (source byte {p3})\n    at middle (source byte {p2})\n    at outer (source byte {p1})\n    at <script> (source byte {p0})",
         (p3: inner_b.source_pos, p2: middle_b.source_pos, p1: outer_b.source_pos, p0: script_b.source_pos),
     ) else {
         ck.That(false)
@@ -784,11 +784,11 @@ NestedFramesBody(
     }
     ck.That(object.IsStr(env, stack_w, want_err))
 
-    // Verify host_target.stack includes <anonymous> (pc:12), <anonymous>@pos, and inner..script.
+    // Verify host_target.stack includes <anonymous> (pc:12), source byte pos, and inner..script.
     host_stack := OwnHidden(env, t.Load(&*env.vs, 1), "stack", HiddenAttrs)
     host_str := StrOf(env, a, host_stack)
     ck.That(host_str.Has("    at <anonymous> (pc:12)\n"))
-    anon_line := a.Fmt("    at <anonymous> (<anonymous>@{p})\n", (p: anon_b.source_pos)) else {
+    anon_line := a.Fmt("    at <anonymous> (source byte {p})\n", (p: anon_b.source_pos)) else {
         ck.That(false)
         return
     }
@@ -812,7 +812,7 @@ NestedFramesBody(
     }
     deep_stack_w := object.CallNative(env, 4, deep_err, &object.NoValues)
     deep_str := StrOf(env, a, deep_stack_w)
-    ck.That(CountSubstring(deep_str, "\n    at ") == MaxStackFrames)
+    ck.That(CountSubstring(deep_str, "\n    at ") == runtime.MaxStackFrames)
 }
 
 test "L3-40 Error.prototype.stack nested JS, anonymous, native, image-less frames and 64-frame cap" (sys: &System) {
@@ -946,14 +946,14 @@ CaptureStackTraceBody(
     PopJsFrame(env, fp0, saved_pc)
 
     want_all := a.Fmt(
-        "Error\n    at inner (<anonymous>@{p3})\n    at middle (<anonymous>@{p2})\n    at outer (<anonymous>@{p1})\n    at <script> (<anonymous>@{p0})",
+        "Error\n    at inner (source byte {p3})\n    at middle (source byte {p2})\n    at outer (source byte {p1})\n    at <script> (source byte {p0})",
         (p3: inner_b.source_pos, p2: middle_b.source_pos, p1: outer_b.source_pos, p0: script_b.source_pos),
     ) else {
         ck.That(false)
         return
     }
     want_opt := a.Fmt(
-        "Error\n    at outer (<anonymous>@{p1})\n    at <script> (<anonymous>@{p0})",
+        "Error\n    at outer (source byte {p1})\n    at <script> (source byte {p0})",
         (p1: outer_b.source_pos, p0: script_b.source_pos),
     ) else {
         ck.That(false)
@@ -1033,7 +1033,7 @@ MovingGcBody(
     stack_w := object.CallNative(env, 4, t.Load(&*env.vs, 0), &object.NoValues)
     ck.That(env.s.nursery.CollectionCount() > before_gc)
     want := a.Fmt(
-        "NurseryErr: GcMsg\n    at beta (<anonymous>@{p1})\n    at alpha (<anonymous>@{p0})",
+        "NurseryErr: GcMsg\n    at beta (source byte {p1})\n    at alpha (source byte {p0})",
         (p1: beta_b.source_pos, p0: alpha_b.source_pos),
     ) else {
         ck.That(false)
@@ -1057,7 +1057,7 @@ MovingGcBody(
     beta_live := env.vs.ReadFrameCell(fp1, stack.CellCallee)
     ck.That(object.CallNative(env, 3, word.Undefined, &[t.Load(&*env.vs, 0), beta_live]) == word.Undefined)
     ck.That(env.s.nursery.CollectionCount() > before_gc2)
-    want_cap := a.Fmt("Error: GcMsg\n    at alpha (<anonymous>@{p0})", (p0: alpha_b.source_pos)) else {
+    want_cap := a.Fmt("Error: GcMsg\n    at alpha (source byte {p0})", (p0: alpha_b.source_pos)) else {
         ck.That(false)
         return
     }
@@ -1079,8 +1079,9 @@ WasmStackFrameBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     }
     ck.That(env.code.UpdateFunctionTier(wasm_fn, trusted.CodeKindFnWasm, 0x4000, 0))
 
+    var lines := runtime.LineTableCache.New(a)
     var out_nopc := List[u8].New(a)
-    ck.That(FormatFrame(&*env, runtime.FramePc(fn_index: wasm_fn, pc: runtime.NoPc), mut out_nopc))
+    ck.That(FormatFrame(&*env, runtime.FramePc(fn_index: wasm_fn, pc: runtime.NoPc), mut lines, mut out_nopc))
     want_nopc := a.Fmt("    at wasm-function[{n}]", (n: wasm_fn)) else {
         ck.That(false)
         return
@@ -1092,7 +1093,7 @@ WasmStackFrameBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
     ck.That(got_nopc == want_nopc)
 
     var out_pc := List[u8].New(a)
-    ck.That(FormatFrame(&*env, runtime.FramePc(fn_index: wasm_fn, pc: 12), mut out_pc))
+    ck.That(FormatFrame(&*env, runtime.FramePc(fn_index: wasm_fn, pc: 12), mut lines, mut out_pc))
     want_pc := a.Fmt("    at wasm-function[{n}] (pc:12)", (n: wasm_fn)) else {
         ck.That(false)
         return

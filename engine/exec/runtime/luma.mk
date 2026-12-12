@@ -19,6 +19,7 @@ TryLoadVerifiedModuleCache(
     entry: []u8,
     expected_key: &cache.Key,
     build_id: &cache.BuildId,
+    name: str,
     text: str,
 ): ScriptError!?(fn_index: u32, ns: word.Value) {
     var sink := ScriptSink.New(lumen.TrustedSink(code_table: mut *env.code, store: code.store, a: a))
@@ -43,7 +44,7 @@ TryLoadVerifiedModuleCache(
             }
         }
     }
-    env.jobs.RecordScriptSources(text, sink.made.Items(), sink.bodies.Items())
+    try env.jobs.RecordScriptSources(name, text.AsBytes(), sink.made.Items(), sink.bodies.Items())
     made_copy := try a.Slice[u32](sink.made.Len())
     for i in 0..sink.made.Len() {
         made_copy[i] = sink.made.Items()[i]
@@ -111,7 +112,7 @@ ParseCompileModuleAndCache[C: BytecodeCache](
     for i in 0..sink.made.Len() {
         made_copy[i] = sink.made.Items()[i]
     }
-    env.jobs.RecordScriptSources(text, made_copy[..], sink.bodies.Items())
+    try env.jobs.RecordScriptSources(name, text.AsBytes(), made_copy[..], sink.bodies.Items())
     env.jobs.mod_link_runtime_throw = false
     ns := InitCompiledModule(env, &cm, made_copy[..], 0)
     if ns == word.Term {

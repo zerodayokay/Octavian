@@ -80,6 +80,7 @@ rest_params.js
 sab_atomics.js
 selfname.js
 set.js
+stack_locations.ts
 string_methods.js
 switch_int.js
 switch_str.js
@@ -95,6 +96,7 @@ typedarray.js
 typedarray_index.js
 typedarray_methods.js
 typeof.js
+uncaught.ts
 uncaught_error.js
 uncaught_value.js
 uri_strings.js

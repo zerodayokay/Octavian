@@ -12,7 +12,7 @@ import runtime
 // %Error.prototype%.toString, %Error.prototype%.stack accessor, Error.isError, Error.captureStackTrace and
 // AggregateError.
 // Rooting: `this` and the arguments are re-read from the frame; what a step makes and keeps across a
-// call that may collect (toString's name and message, stack header and captured frames array, the errors Array, a key
+// call that may collect (toString's name and message, stack header, the errors Array, a key
 // atom) lives in temporaries.
 
 /// Error.prototype.toString's temporaries: the object, its name String and its message String.
@@ -23,8 +23,7 @@ const StrCells: u64 = 3
 
 /// Stack formatting temporaries (extends StrThis..StrMsg so ErrorToString shares indices 0..2).
 const StackHeader: u64 = 3
-const StackFrames: u64 = 4
-const StackCells: u64 = 5
+const StackCells: u64 = 4
 
 // ECMA-262 20.5.3.4 Error.prototype.toString (sec-error.prototype.tostring)
 /// The String `name: message` of the value in StrThis of `t`, or a sentinel.
@@ -86,40 +85,14 @@ export IsError(env: mut runtime.Env, arg: word.Value): bool {
 // Error Stack Accessor proposal: get Error.prototype.stack
 /// Formats and caches `[[ErrorData]]`'s stack trace on first read of an Error instance; returns `undefined` for
 /// non-Error objects and throws `TypeError` for non-objects.
-ErrorStackGetterIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
+ErrorStackGetterIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps, frames: []runtime.FramePc): word.Value {
     t.Store(mut *env.vs, StrThis, runtime.ThisArg(&*env, fp))
-    var h_read := runtime.HeapOf(mut *env.s)
-    err_idx := word.RefIndex(t.Load(&*env.vs, StrThis))
-    rec := env.ss.GetShape(h_read.ShapeId(err_idx))
-    size := cell.ObjectCellSize(u32(rec.internal_words), u32(rec.inline_cap))
-    state := h_read.LoadValue(err_idx, size, OffErrorData)
-    val := h_read.LoadValue(err_idx, size, OffErrorValue)
-    if state == ErrorStateFormatted && word.IsString(val) {
-        return val
-    }
-    var frames: [MaxStackFrames]runtime.FramePc = [runtime.FramePc(fn_index: 0, pc: 0); MaxStackFrames]
-    is_inline := IsInlineErrorState(state)
-    inline_n := if is_inline {
-        t.Store(mut *env.vs, StackFrames, word.Undefined)
-        DecodeInlineFrames(state, val, mut frames)
-    } else if state == ErrorStateCaptured && word.IsObject(val) {
-        t.Store(mut *env.vs, StackFrames, val)
-        0
-    } else {
-        t.Store(mut *env.vs, StackFrames, word.Undefined)
-        0
-    }
     header := ErrorToString(env, t)
     if word.IsSentinel(header) {
         return header
     }
     t.Store(mut *env.vs, StackHeader, header)
-    frame_n := if is_inline {
-        inline_n
-    } else {
-        ReadCapturedFrames(env, t, StackFrames, mut frames)
-    }
-    full := AppendFormattedFrames(env, t, StackHeader, frames[0..frame_n])
+    full := AppendFormattedFrames(env, t, StackHeader, frames)
     if word.IsSentinel(full) {
         return full
     }
@@ -128,7 +101,7 @@ ErrorStackGetterIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value
     w_idx := word.RefIndex(t.Load(&*env.vs, StrThis))
     w_rec := env.ss.GetShape(h_write.ShapeId(w_idx))
     w_size := cell.ObjectCellSize(u32(w_rec.internal_words), u32(w_rec.inline_cap))
-    if !h_write.StoreValue(w_idx, w_size, OffErrorValue, t.Load(&*env.vs, StackHeader)) || !h_write.StoreRaw64(w_idx, w_size, OffErrorData, ErrorStateFormatted) {
+    if !h_write.StoreValue(w_idx, w_size, runtime.OffErrorValue, t.Load(&*env.vs, StackHeader)) || !h_write.StoreRaw64(w_idx, w_size, runtime.OffErrorData, runtime.ErrorStateFormatted) {
         return runtime.InternalIn(env)
     }
     return t.Load(&*env.vs, StackHeader)
@@ -147,16 +120,18 @@ export ErrorStackGetterNative(env: mut runtime.Env, fp: u64): word.Value {
     if !CheckStackRoom(env) {
         return word.Exc
     }
-    // Fast path: already formatted and cached in [[ErrorData]].
-    data := LoadThisErrorData(mut *env.s, &*env.vs, env.ss, fp)
-    if data.state == ErrorStateFormatted && word.IsString(data.val) {
-        return data.val
+    // Decode PCs before invoking name/message getters. Neither the frame
+    // array nor any raw heap words are needed across a user call.
+    var frames: [runtime.MaxStackFrames]runtime.FramePc = [runtime.FramePc(fn_index: 0, pc: 0); runtime.MaxStackFrames]
+    data := runtime.ReadErrorFrames(env, word.RefIndex(runtime.ThisArg(&*env, fp)), mut frames)
+    if word.IsString(data.cached) {
+        return data.cached
     }
     t := runtime.Reserve(env, fp, 0, StackCells) else {
         return word.Exc
     }
     defer runtime.Release(env, t)
-    return ErrorStackGetterIn(env, fp, &t)
+    return ErrorStackGetterIn(env, fp, &t, frames[0..data.count])
 }
 
 // Error Stack Accessor proposal: set Error.prototype.stack
@@ -193,7 +168,7 @@ export CaptureStackTrace(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word
         return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Error.captureStackTrace: target is not an object")
     }
     // 2. Capture the call stack, eliding `constructorOpt` and every frame above it when callable.
-    var frames: [MaxStackFrames]runtime.FramePc = [runtime.FramePc(fn_index: 0, pc: 0); MaxStackFrames]
+    var frames: [runtime.MaxStackFrames]runtime.FramePc = [runtime.FramePc(fn_index: 0, pc: 0); runtime.MaxStackFrames]
     frame_n := CaptureStackFrames(env, fp, 1, true, mut frames)
     // 3. Format the header from target's `name` and `message`, then append the captured frames.
     t.Store(mut *env.vs, StrThis, runtime.Arg(&*env, fp, 0))

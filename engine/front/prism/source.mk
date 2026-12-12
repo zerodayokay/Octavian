@@ -289,6 +289,27 @@ export LineTable.Lookup(&self, src_bytes: []u8, offset: u32): LineCol {
     )
 }
 
+/// Locate a single diagnostic without constructing a table for all
+/// lines. The second byte of CRLF still belongs to the preceding line.
+export SourcePosition(bytes: []u8, offset: u32): LineCol {
+    end := if int(offset) > bytes.Len() { bytes.Len() } else { int(offset) }
+    var start := 0
+    var line: u32 = 0
+    var i := 0
+    for i < end {
+        n := LineTerminatorLenAt(bytes, i)
+        if n != 0 && i + n <= end {
+            line += 1
+            i += n
+            start = i
+        } else {
+            i += 1
+        }
+    }
+    col := Utf16ColLen(bytes[start..end])
+    return LineCol(line: line + 1, col: col + 1, line0: line, col0: col, line_start: Trunc[u32](start))
+}
+
 /// Immutable source record retaining WTF-8 source bytes for a compiled script or module.
 /// A leading UTF-8 BOM (0xEF 0xBB 0xBF) is stripped and excluded from byte positions.
 export struct Source {
@@ -304,6 +325,15 @@ export struct Source {
     export bom_len: u32
 }
 
+/// Use the same BOM-relative byte coordinates for parsing, preserved
+/// function text and every consumer of source maps.
+export SourceContent(raw: []u8): []u8 from raw {
+    if raw.Len() >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF {
+        return raw[3..raw.Len()]
+    }
+    return raw
+}
+
 /// Creates an immutable `Source` record in `a` from raw UTF-8/WTF-8 bytes,
 /// stripping a leading UTF-8 BOM and rejecting inputs >= 4 GiB.
 export Source.New(
@@ -317,11 +347,8 @@ export Source.New(
         fail SourceTooLarge
     }
     _ = try ValidateSourceLen(Trunc[u64](raw_bytes.Len()))
-    var bom_len: u32 = 0
-    if raw_bytes.Len() >= 3 && raw_bytes[0] == 0xEF && raw_bytes[1] == 0xBB && raw_bytes[2] == 0xBF {
-        bom_len = 3
-    }
-    content := raw_bytes[int(bom_len)..raw_bytes.Len()]
+    content := SourceContent(raw_bytes)
+    bom_len := Trunc[u32](raw_bytes.Len() - content.Len())
     buf := try a.Slice[u8](content.Len())
     for i in 0..content.Len() {
         buf[i] = content[i]

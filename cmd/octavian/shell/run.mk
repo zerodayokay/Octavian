@@ -594,10 +594,7 @@ export FlushOutput(w: mut octavian.Inside, sys: &System) {
 export ReportFailure(w: mut octavian.Inside, sys: &System, err: octavian.EvalError): ExitStatus {
     f := octavian.FailureOf(err)
     if f == octavian.Failure.ThrewParse || f == octavian.Failure.ThrewResolution || f == octavian.Failure.ThrewRuntime {
-        info := w.Describe(sys.arena, w.TakeException()) else {
-            octavian.ExceptionInfo(error_type: "Error", message: "")
-        }
-        line := octavian.ReportLine(sys.arena, &info) else {
+        line := w.TakeExceptionReport(sys.arena) else {
             "Uncaught exception\n"
         }
         sys.PrintErr("{l}", (l: line)) else {}

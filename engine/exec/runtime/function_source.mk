@@ -6,31 +6,62 @@
 
 import oct_base.bits
 import oct_front.lumen
+import oct_front.prism
 import oct_heap.word
 import oct_object.cell
 import oct_object.closure
 
-/// Records script source bytes and maps each compiled function index to `(span_idx, body_id)` (`A10`, `L6-08`).
-export JobQueue.RecordScriptSources(mut self, text: str, fns: []u32, bodies: []u32) {
-    self.RecordScriptBytes(text.AsBytes(), fns, bodies)
+// Keep terminal controls and embedded line breaks in host labels out
+// of stack frames. Names are metadata, never input to module resolution.
+DisplaySourceName(name: str): str from name {
+    bytes := name.AsBytes()
+    for i in 0..bytes.Len() {
+        if bytes[i] < 0x20 || bytes[i] == 0x7F || (bytes[i] >= 0x80 && prism.LineTerminatorLenAt(bytes, i) != 0) {
+            return "<script>"
+        }
+    }
+    return if bytes.Len() == 0 { "<script>" } else { name }
 }
 
-// Dynamic sources are already canonical WTF-8. Preserve those exact bytes
-// for function source ranges, and use a single bulk append per script.
-JobQueue.RecordScriptBytes(mut self, tb: []u8, fns: []u32, bodies: []u32) {
+/// Save one named source for all compiled functions in a script. Keep
+/// WTF-8 even when a dynamic source contains a lone surrogate.
+export JobQueue.RecordScriptSources(mut self, name: str, text: []u8, fns: []u32, bodies: []u32): OutOfMemory!void {
     if fns.Len() != bodies.Len() || fns.Len() == 0 {
         return
     }
+    tb := prism.SourceContent(text)
+    label := DisplaySourceName(name).AsBytes()
     start := self.source_bytes.Len()
-    self.source_bytes.Extend(tb) else { return }
-    span_idx := self.script_spans.Len()
-    self.script_spans.Push(ScriptSpan(start: start, len: tb.Len())) else {
+    try self.source_bytes.Extend(tb)
+    self.source_bytes.Extend(label) else {
         self.source_bytes.Truncate(start)
-        return
+        fail OutOfMemory
+    }
+    span_idx := self.script_spans.Len()
+    self.script_spans.Push(ScriptSpan(start: start, len: tb.Len(), name_len: label.Len())) else {
+        self.source_bytes.Truncate(start)
+        fail OutOfMemory
     }
     for i in 0..fns.Len() {
-        self.fn_bodies.Set(fns[i], FnBodyEntry(span_idx: span_idx, body_id: bodies[i])) else {}
+        try self.fn_bodies.Set(fns[i], FnBodyEntry(span_idx: span_idx, body_id: bodies[i]))
     }
+}
+
+/// Returns the name used at evaluation time, including on a cache hit.
+export JobQueue.ScriptName(&self, fn_index: u32): ?str from self {
+    entry := self.FnBodyEntryOf(fn_index) else { return none }
+    spans := self.script_spans.Items()
+    if entry.span_idx < 0 || entry.span_idx >= spans.Len() {
+        return none
+    }
+    sp := spans[entry.span_idx]
+    start := sp.start + sp.len
+    all := self.source_bytes.Items()
+    if start < 0 || start + sp.name_len > all.Len() {
+        return none
+    }
+    label := str.From(all[start..(start + sp.name_len)]) else { return none }
+    return some(label)
 }
 
 /// Looks up the script source slice and `body_id` for `fn_index`, if compiled via `ScriptEvaluation` (`A10`, `L6-08`).

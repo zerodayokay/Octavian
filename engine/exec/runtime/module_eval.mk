@@ -618,12 +618,12 @@ CompileAndEvalModuleWithId(
         return Fault(env, OutOfMemory)
     }
     if graph := staging {
-        built := CompileModuleCode(mut *env.code, code, a, &unit, &map, text, mut *env.jobs) else err {
+        built := CompileModuleCode(mut *env.code, code, a, &unit, &map, name, text, mut *env.jobs) else err {
             return ModuleLoadFailure(env, err)
         }
         return graph.Stage(env, &built.cm, built.made, mod_id)
     }
-    res := CompileModuleIn(env, code, a, &unit, &map, text, mod_id) else err {
+    res := CompileModuleIn(env, code, a, &unit, &map, name, text, mod_id) else err {
         return match err {
             ScriptThrow(phase: _) { word.Exc }
             ScriptTerminated { word.Term }

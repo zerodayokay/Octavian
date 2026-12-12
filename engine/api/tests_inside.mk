@@ -128,11 +128,11 @@ EvalBody(w: mut Inside, p: mut &Probe) {
     }
     p.That(plain.error_type == "" && plain.message == "7")
     // The shell's line: `Uncaught 7` for a primitive, `Uncaught Name: message` for an error.
-    p.That((ReportLine(w.a, &plain) else { "" }) == "Uncaught 7\n")
+    p.That((FormatException(w.a, &plain, "") else { "" }) == "Uncaught 7\n")
     err_x := ExceptionInfo(error_type: "Error", message: "x")
-    p.That((ReportLine(w.a, &err_x) else { "" }) == "Uncaught Error: x\n")
+    p.That((FormatException(w.a, &err_x, "") else { "" }) == "Uncaught Error: x\n")
     err_t := ExceptionInfo(error_type: "TypeError", message: "")
-    p.That((ReportLine(w.a, &err_t) else { "" }) == "Uncaught TypeError\n")
+    p.That((FormatException(w.a, &err_t, "") else { "" }) == "Uncaught TypeError\n")
     // The agent goes on after both.
     again := w.Eval("t.js", "5;") else {
         p.That(false)

@@ -246,10 +246,11 @@ export SvcPipe.Close(self) {
     rep_q.CloseEach(DropSvcPacket)
 }
 
-/// Source-text slice span recorded for a compiled script unit so `isolated(f)` can recompile.
+/// Shared script bytes followed by the display name, both owned by the job queue.
 export struct ScriptSpan {
     export start: int
     export len: int
+    export name_len: int
 }
 
 /// Function-index to `(script_span_idx, body_id)` mapping.

@@ -587,8 +587,8 @@ NewErrorVal(env: mut runtime.Env, proto: realm.IntrinsicId, msg_opt: ?str): word
     o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedAny, &closure.NoSlots) else {
         return word.Exc
     }
-    _ = h.StoreRaw64(o.idx, o.size, errors.OffErrorData, errors.ErrorStateUncaptured)
-    _ = h.InitValue(o.idx, o.size, errors.OffErrorValue, word.Undefined)
+    _ = h.StoreRaw64(o.idx, o.size, runtime.OffErrorData, runtime.ErrorStateUncaptured)
+    _ = h.InitValue(o.idx, o.size, runtime.OffErrorValue, word.Undefined)
     ev := word.EncodeObjectUnchecked(o.idx)
     if m := msg_opt {
         t := runtime.ReserveTopWith(env, &[ev]) else {

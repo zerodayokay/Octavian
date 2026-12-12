@@ -493,6 +493,22 @@ export SuspendMap.KeepsReg(&self, reg: u32): bool {
     return reg < self.width && BitmapHas(self.bitmap, int(reg))
 }
 
+/// Resolve a bytecode PC through the image's checkpointed source map.
+/// Truncated, absent or invalid positions leave the caller with the PC.
+export ImageSourcePosition(img: []u8, pc: u32): ?u32 {
+    at := ImageDirOffset + DirEntryBytes * SecPositions
+    start := bits.ReadU32LE(img, at) else { return none }
+    len := bits.ReadU32LE(img, at + DirCountOffset) else { return none }
+    end := u64(start) +% u64(len)
+    if len == 0 || end > Cast[u64](img.Len()) {
+        return none
+    }
+    hit := (LookupSourcePosEncoded(img[int(start)..Cast[int](end)], pc) else { none }) else {
+        return none
+    }
+    return some(hit.source_pos)
+}
+
 /// Read a verified suspension map in place. Validate both directory
 /// entries, the matching instruction and register width before slicing.
 export ImageSuspendMap(img: []u8, index: u32, pc: u32, regs: u32): ?SuspendMap from img {

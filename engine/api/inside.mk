@@ -1,9 +1,10 @@
 // Why: entered host code needs a scoped capability to evaluate scripts, drain microtasks, clone values, and manage heap/realm state.
-// What: Phase, EvalError, EnterError, InsideBody, SecretOf, Inside (EnvMut, Eval, MicrotaskCheckpoint, EnqueueJob, TakeException, VerifyHeap, Describe, Output, StructuredSerialize*, StructuredDeserialize*, etc.), ExceptionInfo, ReportLine, Failure, and FailureOf.
+// What: Phase, EvalError, EnterError, InsideBody, SecretOf, Inside (EnvMut, Eval, MicrotaskCheckpoint, EnqueueJob, TakeException, VerifyHeap, Describe, Output, StructuredSerialize*, StructuredDeserialize*, etc.), ExceptionInfo, TakeExceptionReport, Failure, and FailureOf.
 // How: wraps a mutable runtime.Env inside a single-agent Inside view whose methods root temporaries and surface parse/runtime/termination errors.
 
 import oct_base.hash
 import oct_exec.agents
+import oct_exec.builtins.errors
 import oct_exec.runtime
 import oct_exec.serialize
 import oct_heap.cage
@@ -397,17 +398,47 @@ Inside.DescribeException(mut self, a: &Arena, v: word.Value, by_constructor: boo
     return ExceptionInfo(error_type: error_type, message: try self.StringText(a, m))
 }
 
-/// The line a host prints for an uncaught exception described by `info`: `Uncaught Name: message` as
-/// Error.prototype.toString joins them (ECMA-262 20.5.3.4: the name alone when the message is empty), or
-/// `Uncaught <String>` for a primitive.
-export ReportLine(a: &Arena, info: &ExceptionInfo): OutOfMemory!str from a {
+/// Consume the pending throw and format it for an uncaught diagnostic.
+/// Take PCs straight from the internal Error data before any name or
+/// message accessor runs. Never read a user-supplied stack property.
+export Inside.TakeExceptionReport(mut self, a: &Arena): OutOfMemory!str from a {
+    var frames: [runtime.MaxStackFrames]runtime.FramePc = [runtime.FramePc(fn_index: 0, pc: 0); runtime.MaxStackFrames]
+    var n := 0
+    if word.IsObject(self.env.s.agent_cx.pending) {
+        idx := word.RefIndex(self.env.s.agent_cx.pending)
+        data := runtime.ReadErrorFrames(mut self.env, idx, mut frames)
+        if word.IsString(data.cached) {
+            text := self.StringText(a, data.cached) else { "" }
+            if text.Len() > 0 {
+                _ = self.TakeException()
+                return try a.Fmt("Uncaught {text}\n", (text: text))
+            }
+        }
+        n = data.count
+    }
+    info := try self.Describe(a, self.TakeException())
+    if n == 0 {
+        return try FormatException(a, &info, "")
+    }
+    var scratch := try a.Sub()
+    defer scratch.Free()
+    var trace := List[u8].New(&scratch)
+    errors.FormatFrames(&self.env, &scratch, frames[0..n], mut trace) else {
+        return try FormatException(a, &info, "")
+    }
+    tail := str.From(trace.Items()) else { "" }
+    return try FormatException(a, &info, tail)
+}
+
+// Join name and message as Error.prototype.toString does (20.5.3.4).
+FormatException(a: &Arena, info: &ExceptionInfo, tail: str): OutOfMemory!str from a {
     if info.error_type.Len() == 0 {
-        return try a.Fmt("Uncaught {m}\n", (m: info.message))
+        return try a.Fmt("Uncaught {m}{s}\n", (m: info.message, s: tail))
     }
     if info.message.Len() == 0 {
-        return try a.Fmt("Uncaught {t}\n", (t: info.error_type))
+        return try a.Fmt("Uncaught {t}{s}\n", (t: info.error_type, s: tail))
     }
-    return try a.Fmt("Uncaught {t}: {m}\n", (t: info.error_type, m: info.message))
+    return try a.Fmt("Uncaught {t}: {m}{s}\n", (t: info.error_type, m: info.message, s: tail))
 }
 
 /// What the agent's host functions wrote since the last ClearOutput (`print`'s lines, host.mk), as WTF-8 bytes.

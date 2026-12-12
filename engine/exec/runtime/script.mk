@@ -269,7 +269,7 @@ PrepareCachedScript[C: BytecodeCache](
         }
         key := cache.KeyOf(text.AsBytes(), kind, goal, &parse_opts, build_id)
         if cached := try bcache.Get(a, &key) {
-            if hit := try TryLoadVerifiedModuleCache(env, code, a, cached, &key, build_id, text) {
+            if hit := try TryLoadVerifiedModuleCache(env, code, a, cached, &key, build_id, name, text) {
                 return hit.fn_index
             }
             bcache.OnCorrupt(&key)
@@ -278,7 +278,7 @@ PrepareCachedScript[C: BytecodeCache](
     }
     key := cache.KeyOf(text.AsBytes(), kind, goal, &parse_opts, build_id)
     if cached := try bcache.Get(a, &key) {
-        if hit_fn := try TryLoadVerifiedCache(env, code, a, cached, &key, build_id, text) {
+        if hit_fn := try TryLoadVerifiedCache(env, code, a, cached, &key, build_id, name, text) {
             return hit_fn
         }
         bcache.OnCorrupt(&key)
@@ -294,6 +294,7 @@ TryLoadVerifiedCache(
     entry: []u8,
     key: &cache.Key,
     build_id: &cache.BuildId,
+    name: str,
     text: str,
 ): OutOfMemory!?u32 {
     var sink := ScriptSink.New(lumen.TrustedSink(code_table: mut *env.code, store: code.store, a: a))
@@ -316,7 +317,7 @@ TryLoadVerifiedCache(
             }
         }
     }
-    env.jobs.RecordScriptSources(text, sink.made.Items(), sink.bodies.Items())
+    try env.jobs.RecordScriptSources(name, text.AsBytes(), sink.made.Items(), sink.bodies.Items())
     return some(root)
 }
 
@@ -371,13 +372,13 @@ ParseBytesWithPrivateNames(
     unit := ParseWithCallerNames(a, src, *parse_opts, names) else err {
         match err {
             OutOfMemory { fail OutOfMemory }
-            prism.ParseError(kind: pk, pos: _, phase: _) { ThrowEarly(env, pk) }
+            prism.ParseError(kind: pk, pos, phase: _) { try ThrowEarly(env, a, &src, pk, pos) }
             _ { _ = ThrowIn(env, ErrorKind.SyntaxError, "Invalid or unexpected token") }
         }
         fail ScriptThrow(phase: Phase.Parse)
     }
     if d := unit.canonical_error {
-        ThrowEarly(env, d.kind)
+        try ThrowEarly(env, a, &src, d.kind, d.pos)
         fail ScriptThrow(phase: Phase.Parse)
     }
     return unit
@@ -402,10 +403,10 @@ ParseAndCompile(
     }
     map := try InternUnit(env, a, &unit)
     if unit.bodies.Len() > 0 && unit.bodies[0].kind == prism.FunctionKind.Module {
-        res := try CompileModuleIn(env, code, a, &unit, &map, text, 0)
+        res := try CompileModuleIn(env, code, a, &unit, &map, name, text, 0)
         return res.fn_index
     }
-    return try Compile(mut *env.code, code, a, &unit, &map, text.AsBytes(), mut *env.jobs)
+    return try Compile(mut *env.code, code, a, &unit, &map, name, text.AsBytes(), mut *env.jobs)
 }
 
 // Compiles, verifies, and publishes an ES Module unit into `table`, returning `(cm, made)` in arena `a`
@@ -416,6 +417,7 @@ CompileModuleCode(
     a: &Arena,
     unit: &prism.ParseUnit,
     map: &lumen.AtomMap,
+    name: str,
     text: str,
     jobs: mut JobQueue,
 ): ScriptError!(cm: lumen.CompiledModule, made: []u32) from a {
@@ -437,7 +439,7 @@ CompileModuleCode(
             }
         }
     }
-    jobs.RecordScriptSources(text, sink.made.Items(), sink.bodies.Items())
+    try jobs.RecordScriptSources(name, text.AsBytes(), sink.made.Items(), sink.bodies.Items())
     made_copy := try a.Slice[u32](sink.made.Len())
     for i in 0..sink.made.Len() {
         made_copy[i] = sink.made.Items()[i]
@@ -452,10 +454,11 @@ CompileModuleIn(
     a: &Arena,
     unit: &prism.ParseUnit,
     map: &lumen.AtomMap,
+    name: str,
     text: str,
     mod_id: u32,
 ): ScriptError!(fn_index: u32, ns: word.Value) {
-    built := try CompileModuleCode(mut *env.code, code, a, unit, map, text, mut *env.jobs)
+    built := try CompileModuleCode(mut *env.code, code, a, unit, map, name, text, mut *env.jobs)
     env.jobs.mod_link_runtime_throw = false
     ns := InitCompiledModule(env, &built.cm, built.made, mod_id)
     if ns == word.Term {
@@ -497,7 +500,7 @@ PrepareModule(env: mut Env, code: &ScriptCode, parent: &Arena, name: str, text: 
     parse_opts := try ScriptParseOptionsIn(a, &*env)
     unit := try ParseModuleSourceChecked(env, a, name, text, kind, &parse_opts, mod_id)
     map := try InternUnit(env, a, &unit)
-    return try CompileModuleIn(env, code, a, &unit, &map, text, mod_id)
+    return try CompileModuleIn(env, code, a, &unit, &map, name, text, mod_id)
 }
 
 // Parses, compiles through `LumaWriter`, verifies, and stores into `bcache` only after LV1-LV15 pass.
@@ -538,14 +541,20 @@ ParseCompileAndCache[C: BytecodeCache](
     if sealed := sealed_opt {
         try bcache.Put(key, sealed)
     }
-    env.jobs.RecordScriptSources(text, sink.made.Items(), sink.bodies.Items())
+    try env.jobs.RecordScriptSources(name, text.AsBytes(), sink.made.Items(), sink.bodies.Items())
     return fn_index
 }
 
 // Makes pending the SyntaxError (or, for too deep nesting, the RangeError) of an early error of `kind`.
-ThrowEarly(env: mut Env, kind: prism.ParseErrorKind) {
+// Syntax failures may have no ParseUnit yet. Count only the prefix up to
+// the offending token, with the same CRLF and UTF-16 rules as Prism.
+ThrowEarly(env: mut Env, a: &Arena, src: &prism.Source, kind: prism.ParseErrorKind, pos: u32): OutOfMemory!void {
     k := if kind.IsRangeError() { ErrorKind.RangeError } else { ErrorKind.SyntaxError }
-    _ = ThrowIn(env, k, kind.Message())
+    coord := prism.SourcePosition(src.bytes, pos)
+    text := try a.Fmt("{message} ({file}:{line}:{col})", (
+        message: kind.Message(), file: DisplaySourceName(src.name), line: coord.line, col: coord.col,
+    ))
+    _ = ThrowIn(env, k, text)
 }
 
 // Interns `unit`'s atoms, string literals and template chunks into the agent's atom table (T14) and returns the map
@@ -601,7 +610,7 @@ InternIn(env: mut Env, b: []u8): OutOfMemory!u32 {
 
 // Generates every body of `unit` into the code table and publishes each record (LB7), children first, so a parent's
 // closure sites find their children's captures; returns the script or module body's function index.
-Compile(table: mut trusted.CodeTable, code: &ScriptCode, a: &Arena, unit: &prism.ParseUnit, map: &lumen.AtomMap, text: []u8, jobs: mut JobQueue): ScriptError!u32 {
+Compile(table: mut trusted.CodeTable, code: &ScriptCode, a: &Arena, unit: &prism.ParseUnit, map: &lumen.AtomMap, name: str, text: []u8, jobs: mut JobQueue): ScriptError!u32 {
     var sink := ScriptSink.New(lumen.TrustedSink(code_table: mut *table, store: code.store, a: a))
     var fn_index: u32 = 0
     var limits := ScriptLimits
@@ -631,7 +640,7 @@ Compile(table: mut trusted.CodeTable, code: &ScriptCode, a: &Arena, unit: &prism
             }
         }
     }
-    jobs.RecordScriptBytes(text, sink.made.Items(), sink.bodies.Items())
+    try jobs.RecordScriptSources(name, text, sink.made.Items(), sink.bodies.Items())
     return fn_index
 }
 

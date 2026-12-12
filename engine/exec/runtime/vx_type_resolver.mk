@@ -274,28 +274,28 @@ ParseModuleWithLiveResolver(
     src: prism.Source into a,
     opts: prism.ParseOptions,
     mod_id: u32,
-): OutOfMemory!(unit: ?prism.ParseUnit, status: LiveVxParseStatus, err_kind: prism.ParseErrorKind) from a, src {
+): OutOfMemory!(unit: ?prism.ParseUnit, status: LiveVxParseStatus, err_kind: prism.ParseErrorKind, pos: u32) from a, src {
     var res_arena := try a.Sub()
     defer res_arena.Free()
     var resolver := LiveVxTypeResolver.New(env, &res_arena, mod_id, opts.hash_key, opts.stack_limit, opts.stack_reserve)
     unit := prism.ParseSourceWithTypeResolver(a, src, opts, mut resolver) else err {
         if resolver.terminated {
-            return (unit: none, status: LiveVxParseStatus.Terminated, err_kind: prism.ParseErrorKind.UnexpectedToken)
+            return (unit: none, status: LiveVxParseStatus.Terminated, err_kind: prism.ParseErrorKind.UnexpectedToken, pos: 0)
         }
         return match err {
             OutOfMemory { fail OutOfMemory }
-            prism.ParseError(kind: pk, pos: _, phase: _) {
-                (unit: none, status: LiveVxParseStatus.ParseErr, err_kind: pk)
+            prism.ParseError(kind: pk, pos, phase: _) {
+                (unit: none, status: LiveVxParseStatus.ParseErr, err_kind: pk, pos: pos)
             }
             _ {
-                (unit: none, status: LiveVxParseStatus.OtherSyntaxErr, err_kind: prism.ParseErrorKind.UnexpectedToken)
+                (unit: none, status: LiveVxParseStatus.OtherSyntaxErr, err_kind: prism.ParseErrorKind.UnexpectedToken, pos: 0)
             }
         }
     }
     if resolver.terminated {
-        return (unit: none, status: LiveVxParseStatus.Terminated, err_kind: prism.ParseErrorKind.UnexpectedToken)
+        return (unit: none, status: LiveVxParseStatus.Terminated, err_kind: prism.ParseErrorKind.UnexpectedToken, pos: 0)
     }
-    return (unit: some(unit), status: LiveVxParseStatus.Ok, err_kind: prism.ParseErrorKind.UnexpectedToken)
+    return (unit: some(unit), status: LiveVxParseStatus.Ok, err_kind: prism.ParseErrorKind.UnexpectedToken, pos: 0)
 }
 
 // Parses an ES/TypeScript module under `(kind, parse_opts, mod_id)`, wiring a lazy `HostModuleHooks`-backed
@@ -324,11 +324,11 @@ ParseModuleSourceChecked(
     }
     var opts := *parse_opts
     opts.vx_module_id = if mod_id == 0 { try a.Dup(VxLiveAnonRootId) } else { try FormatLiveModId(a, mod_id) }
-    (unit: unit_opt, status, err_kind) := try ParseModuleWithLiveResolver(env, a, src, opts, mod_id)
+    (unit: unit_opt, status, err_kind, pos) := try ParseModuleWithLiveResolver(env, a, src, opts, mod_id)
     match status {
         .Terminated { fail ScriptTerminated }
         .ParseErr {
-            ThrowEarly(env, err_kind)
+            try ThrowEarly(env, a, &src, err_kind, pos)
             fail ScriptThrow(phase: Phase.Parse)
         }
         .OtherSyntaxErr {
@@ -341,7 +341,7 @@ ParseModuleSourceChecked(
         fail ScriptThrow(phase: Phase.Parse)
     }
     if d := unit.canonical_error {
-        ThrowEarly(env, d.kind)
+        try ThrowEarly(env, a, &src, d.kind, d.pos)
         fail ScriptThrow(phase: Phase.Parse)
     }
     return unit
