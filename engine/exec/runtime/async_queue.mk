@@ -161,18 +161,25 @@ TryAsyncRequestCall(
     return TryRunningRequest(env, receiver, argument, mode)
 }
 
-// Appending to a running generator cannot resume it. With room in both
-// the FIFO and nursery the caller's live frame roots both operands until
-// the last store. Nothing after the nursery bump can decline the call.
-TryRunningRequest(env: mut Env, receiver: word.Value, argument: word.Value, mode: i32): ?word.Value {
-    if !PromiseLocationsValid(&*env) { return none }
-    owner := GeneratorCell(&*env, receiver) else { return none }
+// Validate the receiver and read the queue in a single noncollecting
+// operation. No argument value is needed until these checks succeed.
+RunningRequestQueue(env: &Env, receiver: word.Value): ?RequestQueue {
+    if !PromiseLocationsValid(env) { return none }
+    owner := GeneratorCell(env, receiver) else { return none }
     header := owner.Value(OffGenHeader)
     if GenKindOfHeader(header) != GenKindAsyncGen { return none }
     state := GenStateOfHeader(header)
     if state != GenStateExecuting && state != GenStateAwaitingReturn { return none }
-    q := ReadRequestList(&*env, owner.Value(OffGenAsyncQueue)) else { return none }
+    q := ReadRequestList(env, owner.Value(OffGenAsyncQueue)) else { return none }
     if q.count == q.capacity { return none }
+    return some(q)
+}
+
+// Appending to a running generator cannot resume it. With room in both
+// the FIFO and nursery the caller's live frame roots both operands until
+// the last store. Nothing after the nursery bump can decline the call.
+TryRunningRequest(env: mut Env, receiver: word.Value, argument: word.Value, mode: i32): ?word.Value {
+    q := RunningRequestQueue(&*env, receiver) else { return none }
     sid := env.jobs.builtin_shapes.promise
     fresh := TryFreshObject(env.s.c, &*env.s.bt, mut *env.s.nursery, mut *env.s.agent_cx, sid, &PendingBody) else {
         return none

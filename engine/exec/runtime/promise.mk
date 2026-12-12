@@ -254,16 +254,23 @@ SettlePromise(env: mut Env, p: u32, state: u32, result: word.Value): word.Value 
             return FulfillAwait(env, p, generator, result)
         }
     }
-    t := ReserveTopWith(env, &[word.EncodeObjectUnchecked(p), result]) else {
+    pw := word.EncodeObjectUnchecked(p)
+    t := ReserveTopWith(env, &[pw, result]) else {
         return word.Exc
     }
     defer Release(env, t)
-    idx := TempIndex(&*env, &t, 0)
+    return SettleReactions(env, &t, state, bits)
+}
+
+// The rejection tracker can run host code. Keep the promise and result
+// in VM roots for that call and reload both when draining the list.
+SettleReactions(env: mut Env, t: &Temps, state: u32, bits: u32): word.Value {
+    idx := TempIndex(&*env, t, 0)
     if !StoreSettled(env.s.c, mut *env.s.bt, mut *env.s.bctx, mut *env.s.agent_cx, idx, bits, t.Load(&*env.vs, 1), true) {
         return InternalIn(env)
     }
     TrackSettled(env, idx, state)
-    return TriggerPromiseReactions(env, &t)
+    return TriggerPromiseReactions(env, t)
 }
 
 TrackSettled(env: mut Env, p: u32, state: u32) {
@@ -322,7 +329,9 @@ ResolvePromise(env: mut Env, p: u32, resolution: word.Value): word.Value {
         return RejectSelf(env, p)
     }
     // 8. If resolution is not an Object, then a. Perform FulfillPromise(promise, resolution). b. Return undefined.
-    if !word.IsObject(resolution) { return FulfillPromise(env, p, resolution) }
+    if !word.IsObject(resolution) {
+        return FulfillPromise(env, p, resolution)
+    }
     if proof := NoThenForObject(&*env, resolution) {
         env.jobs.builtin_shapes.no_then = proof
         return FulfillPromise(env, p, resolution)
