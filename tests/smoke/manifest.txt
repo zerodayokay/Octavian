@@ -13,6 +13,7 @@ atomics.js
 await_handoff.js
 await_images.js
 await_reuse.js
+await_roots.js
 bigint.js
 bigint_conv.js
 bind_collection.js
