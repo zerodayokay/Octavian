@@ -92,7 +92,7 @@ test "the caller loop ends a match on the host's interrupt and on regex_step_lim
             false
         }
         Assert(stopped == bt)
-        // Past the host's limit the match fails with the limit, at a poll or at its end, never silently.
+        // Exceeding the budget stops before the next host poll.
         var limited: u64 = 0
         var h2 := StopHost(b: b, polls: 0, after: 1000000)
         _ = r.Exec(&p, mut h2, string.Pos(byte: 0, odd: false), 0, false, 10000) else e {
@@ -105,8 +105,9 @@ test "the caller loop ends a match on the host's interrupt and on regex_step_lim
             false
         }
         Assert(limited == 10000 || !bt)
-        Assert(r.StepCount() > 10000 || !bt)
-        // A limit below a short match's steps fails at its end; off (0), the same match succeeds.
+        Assert(r.StepCount() == 10001 || !bt)
+        Assert(!bt || h2.polls == 2)
+        // Stop on the first over-budget step, even below the poll interval; off (0), the same match succeeds.
         q := try CompileParsed(a, &try ParseText(a, "a+!", ""), bt)
         var rq := try Runner.New(a, &q)
         var h3 := StopHost(b: b, polls: 0, after: 1000000)
@@ -121,6 +122,7 @@ test "the caller loop ends a match on the host's interrupt and on regex_step_lim
             false
         }
         Assert(short_limited)
+        Assert(rq.StepCount() == 6 && h3.polls == 0)
         Assert(try rq.Exec(&q, mut h3, string.Pos(byte: 0, odd: false), 0, false, 0))
     }
     // The RangeError's message names the limit.

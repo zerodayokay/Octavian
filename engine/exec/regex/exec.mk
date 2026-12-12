@@ -2,7 +2,7 @@
 // What: `Host`, `Interrupted`, `StepLimit`, `ExecError`, `StepLimitMessage`, `Runner`, and `Runner.{New,Exec,Captures,StepCount}`.
 // How: Polls the static generic `Host` every 4,096 steps, enforces `regex_step_limit`, and re-reads subject bytes from `Host.Subject()` after each poll in case GC moved the string.
 
-// The one caller loop of both engines. An engine returns `Status.Poll` after exactly every 4,096
+// The one caller loop of both engines. An engine returns `Status.Poll` at the first over-budget step or every 4,096
 // steps with its state as offsets only; this loop then applies the host's `regex_step_limit` and has its caller poll
 // the interrupt word, and resumes the engine over the subject's bytes read again. `oct_exec.regex` sits below
 // `oct_exec.runtime`, so the caller supplies the poll and the bytes as a `Host`, bound
@@ -48,6 +48,13 @@ export Runner.New(a: &Arena, p: &Program): OutOfMemory!Runner from a {
     return Runner(bt: false, pike: try Matcher.New(a, p), back: try Backtracker.Empty(a))
 }
 
+// Stop at the first over-budget step or at the next interrupt poll. A match ending
+// exactly at the limit is valid. Zero and the maximum u64 cannot trigger a budget stop.
+NextStop(steps: u64, limit: u64): u64 {
+    poll := steps +% PollSteps
+    return if limit != 0 && limit < poll { limit +% 1 } else { poll }
+}
+
 /// Searches the host's subject from UTF-16 index `unit` at position `from` (with `sticky`, only there): true on a
 /// match, whose captures `Captures` gives. `limit` is the host's `regex_step_limit`, 0 when off (the default).
 export Runner.Exec[H: Host](mut self, p: &Program, h: mut H, from: string.Pos, unit: u64, sticky: bool, limit: u64): ExecError!bool {
@@ -57,7 +64,8 @@ export Runner.Exec[H: Host](mut self, p: &Program, h: mut H, from: string.Pos, u
         self.pike.Begin(p, h.Subject(), from, unit, sticky)
     }
     for {
-        s := if self.bt { try self.back.Run(p, h.Subject()) } else { self.pike.Run(p, h.Subject()) }
+        stop := NextStop(self.StepCount(), limit)
+        s := if self.bt { try self.back.RunUntil(p, h.Subject(), stop) } else { self.pike.RunUntil(p, h.Subject(), stop) }
         // 13 9.5: a match that exceeds the limit throws, whether it ended or polled past it.
         if limit != 0 && self.StepCount() > limit {
             fail StepLimit(limit: limit)

@@ -196,9 +196,14 @@ export Matcher.Begin(mut self, p: &Program, b: []u8, from: string.Pos, unit: u64
 
 /// Steps the search on until it ends or polls. `b` is the subject's bytes, read again after every poll.
 export Matcher.Run(mut self, p: &Program, b: []u8): Status {
+    return self.RunUntil(p, b, self.steps +% PollSteps)
+}
+
+// The stop value is computed once per batch, including on resume after a moving collection.
+Matcher.RunUntil(mut self, p: &Program, b: []u8, stop: u64): Status {
     for !self.finished {
         if self.phase != PhaseNone {
-            if self.ScanStep(p, b) {
+            if self.ScanStep(p, b, stop) {
                 return Status.Poll
             }
             continue
@@ -210,7 +215,7 @@ export Matcher.Run(mut self, p: &Program, b: []u8): Status {
             // Seed started a prefix scan.
             continue
         }
-        if self.Step(p) {
+        if self.Step(p, stop) {
             return Status.Poll
         }
         if self.unit == NoUnit {
@@ -219,7 +224,7 @@ export Matcher.Run(mut self, p: &Program, b: []u8): Status {
         // Each position also takes a step, so a search whose threads all died still polls (BI3).
         self.Advance(b)
         self.steps += 1
-        if self.steps & (PollSteps - 1) == 0 {
+        if self.steps == stop {
             return Status.Poll
         }
     }
@@ -266,7 +271,7 @@ Matcher.Seed(mut self, p: &Program, b: []u8): bool {
 /// Steps the threads at this position from `idx`, in priority order; true when 4,096 steps call for a poll. The list
 /// also holds the epsilon instructions its closures passed (the sparse set's membership), which are not threads and
 /// take no step.
-Matcher.Step(mut self, p: &Program): bool {
+Matcher.Step(mut self, p: &Program, stop: u64): bool {
     c := self.cur
     for self.idx < self.lists[c].n {
         pc := self.lists[c].dense[Cast[int](self.idx)]
@@ -287,7 +292,7 @@ Matcher.Step(mut self, p: &Program): bool {
             continue
         }
         self.steps += 1
-        if self.steps & (PollSteps - 1) == 0 {
+        if self.steps == stop {
             return true
         }
     }
@@ -334,7 +339,7 @@ Matcher.MoveTo(mut self, b: []u8, c: Cursor) {
 
 /// One prefilter window (search.mk): the required byte before the search starts, or the prefix where no thread lives.
 /// True when the step calls for a poll.
-Matcher.ScanStep(mut self, p: &Program, b: []u8): bool {
+Matcher.ScanStep(mut self, p: &Program, b: []u8, stop: u64): bool {
     self.steps += 1
     if self.phase == PhaseRequired {
         r := p.analysis.required else {
@@ -364,7 +369,7 @@ Matcher.ScanStep(mut self, p: &Program, b: []u8): bool {
             .More {}
         }
     }
-    return !self.finished && self.steps & (PollSteps - 1) == 0
+    return !self.finished && self.steps == stop
 }
 /// Adds the thread at `pc0` and its epsilon closure to list `w` at UTF-16 index `pos`, between units `prev` and
 /// `cur`, in priority order: splits take their first branch first, saves and resets change the scratch slots for
