@@ -74,6 +74,12 @@ def check_row(row, meta):
 def check_directory(root, libraries=None, suite=None):
     meta, *comparison = records(root / "v8.jsonl")
     releases = records(root / "releases.jsonl")
+    stream_meta, *windows = records(root / "windows.jsonl")
+    for key in ("versions", "binaries", "pairs", "pre_seconds", "limit_pct"):
+        require(stream_meta[key] == meta[key], "windows", f"different {key}")
+    require([r["case"] for r in windows] == list(peer.WINDOWS), "windows", "wrong set of queue depths")
+    for r in windows:
+        require(r["output"] == "449985000\n", r["case"], "wrong stream sum")
     require((meta["pairs"], meta["excluded_batches"], meta["timed_batches"]) == (PAIRS, 4, 5),
             "v8", "unexpected sampling plan")
     against_v8 = {r["case"]: r for r in comparison}
@@ -87,7 +93,7 @@ def check_directory(root, libraries=None, suite=None):
     host = next(r["binaries"] for r in releases if r["case"].startswith("embed-"))
     require(baseline[1] == meta["binaries"][0], "releases", "different candidate shells")
     with tempfile.TemporaryDirectory() as work:
-        for r in comparison:
+        for r in comparison + windows:
             check_row(r, meta)
             name = r["case"]
             mode = "warm" if name in peer.BATCHES else "process"
@@ -117,7 +123,7 @@ def check_directory(root, libraries=None, suite=None):
             jobs = paired.worker_input(suite, 32, r["config"])
             require(paired.input_hash(name, requests=jobs) == r["sha256"], name, "different Test262 files")
 
-    for kind, rows in (("V8", comparison), ("releases", releases)):
+    for kind, rows in (("V8", comparison), ("windows", windows), ("releases", releases)):
         pairs = [pair for row in rows for pair in row["pairs"]]
         rejected = sum(len(row["rejected"]) for row in rows)
         waits = sum(len(p["waiting_pct"]) for r in rows for p in [r["prime"], *r["pairs"], *r["rejected"]])

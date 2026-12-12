@@ -84,6 +84,16 @@ class PairTests(unittest.TestCase):
             (b.parent / "routes/common.mjs").write_bytes(b"export const increment = 2;")
             self.assertNotEqual(h, paired.input_hash("graph-3", b))
 
+    def test_queue_depth_changes_only_the_window(self):
+        self.assertFalse(set(peer.WINDOWS).intersection(set(peer.BATCHES) | set(peer.COLD)))
+        source = (peer.HERE / "stream-window.js").read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as folder:
+            for name, depth in peer.WINDOWS.items():
+                self.assertGreaterEqual(depth, 1)
+                self.assertLessEqual(depth, 30000)
+                actual = peer.program(name, Path(folder), None).read_text(encoding="utf-8")
+                self.assertEqual(actual.replace(f"const windowSize = {depth};", "const windowSize = 8;"), source)
+
     def test_inputs_exist_and_cannot_silently_change(self):
         for name in peer.COLD:
             if name in corpus.PROGRAMS:

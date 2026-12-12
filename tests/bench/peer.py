@@ -21,6 +21,8 @@ BATCHES = {
     "pack": 8192, "wasm-call": 8192, "wasm-loop": 6144, "acorn": 4096,
 }
 WARM_UP, TIMED = 4, 5
+# Keep queue depth sensitivity separate from the default peer comparison.
+WINDOWS = {f"window-{n}": n for n in (1, 8, 64, 512, 4096, 16384, 30000)}
 COLD = tuple(sorted(list(corpus.PROGRAMS) +
                     [name for name in FIXTURES if name != "dynamic-literals"] +
                     ["l1/" + f.stem for f in (HERE / "l1").glob("*.js")]))
@@ -31,6 +33,14 @@ def sha(path):
 
 
 def program(name, folder, root):
+    if name in WINDOWS:
+        script = (HERE / "stream-window.js").read_text(encoding="utf-8")
+        setting = "const windowSize = 8;"
+        if script.count(setting) != 1:
+            raise ValueError("expected one stream window setting")
+        path = folder / (name + ".js")
+        path.write_bytes(script.replace(setting, f"const windowSize = {WINDOWS[name]};").encode())
+        return path
     if name in corpus.PROGRAMS:
         return corpus.program(root, folder, name)
     if name not in BATCHES:
@@ -108,8 +118,12 @@ def main():
     parser.add_argument("d8", type=Path)
     parser.add_argument("--pairs", type=int, default=10)
     parser.add_argument("--corpus", type=Path, help="verified libraries from tests/bench/corpus.py")
-    parser.add_argument("--cases", choices=COLD + tuple(BATCHES), nargs="+", default=COLD + tuple(BATCHES))
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--cases", choices=COLD + tuple(BATCHES), nargs="+", default=COLD + tuple(BATCHES))
+    selection.add_argument("--windows", action="store_true", help="vary pending async reads at a fixed record count")
     opts = parser.parse_args()
+    if opts.windows:
+        opts.cases = tuple(WINDOWS)
     if opts.pairs < 2 or opts.pairs % 2:
         parser.error("use an even number of measured pairs, at least two")
     if sys.platform != "win32":
