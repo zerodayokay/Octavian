@@ -187,7 +187,7 @@ Inside an agent, `w.DrainMicrotasks()`, `w.HasPendingMicrotasks()`, `w.PendingMi
 Install `octavian.HostModuleHooks` via `EnterHooks.module_hooks` or `w.SetHostModuleHooks`:
 
 - `resolve_module(host, ctx, env, referrer_id, spec, attrs, mut out_id)` — maps a module specifier and import attributes to a canonical `u32` module ID.
-- `load_module(host, ctx, env, mod_id, mut out_src, mut out_kind)` — provides source bytes and selects `HostModuleKindJs`, `HostModuleKindTs`, `HostModuleKindJson`, or `HostModuleKindSynthetic`.
+- `load_module(host, ctx, env, mod_id, mut payload)` fills a fresh `octavian.HostModuleSource`. Append source bytes to `payload.bytes` and optionally a UTF-8 display path to `payload.name` for stack traces, diagnostics and profiles. Set `payload.kind` to `octavian.HostModuleKind.Js` (the default), `.Ts`, `.Tsx`, `.Json` or `.Luma`. The numeric module ID controls identity. The buffers live only for the load.
 - `init_import_meta(host, ctx, env, mod_id, meta_obj)` — populates `import.meta` properties (for example `import.meta.url`).
 - `import_dynamic(host, ctx, env, referrer_id, spec, options)` — handles dynamic `import()`, returning a JS Promise.
 - `ensure_can_compile_strings(host, ctx, env, src, is_direct_eval)` — enforces Content Security Policy (`eval()` and `new Function()`); return `HostModuleStatus.Throw` to reject dynamic code compilation.

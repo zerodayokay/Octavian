@@ -135,20 +135,19 @@ JsxSsrHostLoad(
     ctx: u64,
     env: mut runtime.Env,
     module_id: u32,
-    out_source: mut List[u8],
-    out_kind: mut u8,
+    payload: mut HostModuleSource,
 ): HostModuleStatus {
     _ = host
     _ = ctx
     _ = env
     if module_id == SsrModIdRuntime {
-        *out_kind = HostModuleKindJs
-        out_source.Extend(JsxSsrRuntimeSrc.AsBytes()) else { return HostModuleStatus.Unsupported }
+        payload.kind = HostModuleKind.Js
+        payload.bytes.Extend(JsxSsrRuntimeSrc.AsBytes()) else { return HostModuleStatus.Unsupported }
         return HostModuleStatus.Ok
     }
     if module_id == SsrModIdInvoice {
-        *out_kind = HostModuleKindTsx
-        out_source.Extend(JsxSsrInvoiceTsxSrc.AsBytes()) else { return HostModuleStatus.Unsupported }
+        payload.kind = HostModuleKind.Tsx
+        payload.bytes.Extend(JsxSsrInvoiceTsxSrc.AsBytes()) else { return HostModuleStatus.Unsupported }
         return HostModuleStatus.Ok
     }
     return HostModuleStatus.Unsupported

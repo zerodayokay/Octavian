@@ -226,7 +226,7 @@ EvaluateLumaEntry(
     return t.Load(&*env.vs, 0)
 }
 
-// Host-module-hook entrypoint for `HostModuleKindLuma` payloads returned by `HostModuleHooks.load_module`.
+// Host-module-hook entrypoint for `HostModuleKind.Luma` payloads returned by `HostModuleHooks.load_module`.
 LoadAndEvalLumaHostModule(
     env: mut Env,
     code: &ScriptCode,

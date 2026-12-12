@@ -97,6 +97,27 @@ export enum LexErrorKind {
     InvalidTemplateEscape
 }
 
+/// Human-readable lexical diagnostics shared by scripts and modules.
+export LexErrorKind.Message(self): str {
+    return match self {
+        .UnexpectedChar { "Unexpected character" }
+        .UnterminatedComment { "Unterminated block comment" }
+        .UnterminatedString { "Unterminated string literal" }
+        .UnterminatedTemplate { "Unterminated template literal" }
+        .UnterminatedRegExp { "Unterminated regular expression" }
+        .MalformedNumber { "Invalid numeric literal" }
+        .NumberFollowedByIdent { "Identifier immediately after numeric literal" }
+        .LegacyOctalInStrict { "Octal literal in strict mode" }
+        .LegacyOctalEscapeInStrict { "Octal escape in strict mode" }
+        .InvalidEscape { "Invalid escape sequence" }
+        .InvalidUnicodeIdent { "Invalid Unicode escape in identifier" }
+        .InvalidPrivateIdent { "Invalid private identifier" }
+        .InvalidRegExpFlags { "Invalid regular expression flags" }
+        .InvalidRegExpPattern { "Invalid regular expression pattern" }
+        .InvalidTemplateEscape { "Invalid escape sequence in template literal" }
+    }
+}
+
 /// Error returned when the lexer encounters invalid lexical syntax at byte offset `pos`.
 export error LexError(kind: LexErrorKind, pos: u32)
 

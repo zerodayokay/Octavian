@@ -142,8 +142,7 @@ O13HostLoad(
     ctx: u64,
     env: mut runtime.Env,
     module_id: u32,
-    out_source: mut List[u8],
-    out_kind: mut u8,
+    payload: mut HostModuleSource,
 ): HostModuleStatus {
     _ = host
     _ = ctx
@@ -151,18 +150,18 @@ O13HostLoad(
     var src: str = ""
     if module_id == 101 {
         src = "export const baseVal: number = 7; export function getTypedVal(): number { return baseVal; }"
-        *out_kind = HostModuleKindTs
+        payload.kind = HostModuleKind.Ts
     } else if module_id == 102 {
         src = "{\"factor\": 10, \"label\": \"oct\"}"
-        *out_kind = HostModuleKindJson
+        payload.kind = HostModuleKind.Json
     } else if module_id == 103 {
         src = "export const dynVal = 77;"
-        *out_kind = HostModuleKindJs
+        payload.kind = HostModuleKind.Js
     } else {
         return HostModuleStatus.Unsupported
     }
     for b in src.AsBytes() {
-        out_source.Push(b) else { return HostModuleStatus.Unsupported }
+        payload.bytes.Push(b) else { return HostModuleStatus.Unsupported }
     }
     return HostModuleStatus.Ok
 }

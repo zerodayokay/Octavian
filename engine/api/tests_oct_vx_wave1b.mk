@@ -197,40 +197,39 @@ W1bLoad(
     ctx: u64,
     env: mut runtime.Env,
     module_id: u32,
-    out_source: mut List[u8],
-    out_kind: mut u8,
+    payload: mut HostModuleSource,
 ): HostModuleStatus {
     _ = ctx
     _ = env
     if module_id == W1bModPrecompiled {
         h := host else { return HostModuleStatus.Unsupported }
         st := h.Get[W1bHostState]()
-        *out_kind = HostModuleKindLuma
+        payload.kind = HostModuleKind.Luma
         for b in st.precompiled_luma {
-            out_source.Push(b) else { return HostModuleStatus.Unsupported }
+            payload.bytes.Push(b) else { return HostModuleStatus.Unsupported }
         }
         return HostModuleStatus.Ok
     }
     var src: str = ""
     if module_id == W1bModRoute {
         src = W1bLiveRouteSrc
-        *out_kind = HostModuleKindTs
+        payload.kind = HostModuleKind.Ts
     } else if module_id == W1bModBarrel {
         src = W1bBarrelSrc
-        *out_kind = HostModuleKindTs
+        payload.kind = HostModuleKind.Ts
     } else if module_id == W1bModOrder {
         if h := host {
             st := h.Get[W1bHostState]()
             _ = st.order_loads.FetchAdd(1, atomic.AcqRel)
         }
         src = W1bOrderSrc
-        *out_kind = HostModuleKindTs
+        payload.kind = HostModuleKind.Ts
     } else if module_id == W1bModMoney {
         src = W1bMoneySrc
-        *out_kind = HostModuleKindTs
+        payload.kind = HostModuleKind.Ts
     } else if module_id == W1bModPage {
         src = W1bPageSrc
-        *out_kind = HostModuleKindTs
+        payload.kind = HostModuleKind.Ts
     } else if module_id == W1bModDynamic {
         var ver: u32 = 1
         if h := host {
@@ -242,26 +241,26 @@ W1bLoad(
         } else {
             "export interface DynDto { ver: \"v1\"; count: Int; }"
         }
-        *out_kind = HostModuleKindTs
+        payload.kind = HostModuleKind.Ts
     } else if module_id == W1bModCycleA {
         if h := host {
             st := h.Get[W1bHostState]()
             _ = st.cycle_a_loads.FetchAdd(1, atomic.AcqRel)
         }
         src = "import type { B } from \"./cycle_b.ts\"; export interface A { b: B; }"
-        *out_kind = HostModuleKindTs
+        payload.kind = HostModuleKind.Ts
     } else if module_id == W1bModCycleB {
         if h := host {
             st := h.Get[W1bHostState]()
             _ = st.cycle_b_loads.FetchAdd(1, atomic.AcqRel)
         }
         src = "import type { A } from \"./cycle_a.ts\"; export interface B { a: A; }"
-        *out_kind = HostModuleKindTs
+        payload.kind = HostModuleKind.Ts
     } else {
         return HostModuleStatus.Unsupported
     }
     for b in src.AsBytes() {
-        out_source.Push(b) else { return HostModuleStatus.Unsupported }
+        payload.bytes.Push(b) else { return HostModuleStatus.Unsupported }
     }
     return HostModuleStatus.Ok
 }

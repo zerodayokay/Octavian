@@ -384,8 +384,7 @@ W1aHostLoad(
     ctx: u64,
     env: mut runtime.Env,
     module_id: u32,
-    out_source: mut List[u8],
-    out_kind: mut u8,
+    payload: mut HostModuleSource,
 ): HostModuleStatus {
     _ = host
     _ = ctx
@@ -393,24 +392,24 @@ W1aHostLoad(
     var src: str = ""
     if module_id == W1aModIdDep {
         src = "export const tag = 'dep-ok';"
-        *out_kind = HostModuleKindJs
+        payload.kind = HostModuleKind.Js
     } else if module_id == W1aModIdJsonProto {
         src = "{\"__proto__\":{\"polluted\":true},\"ok\":42,\"nested\":{\"arr\":[1,2,3]}}"
-        *out_kind = HostModuleKindJson
+        payload.kind = HostModuleKind.Json
     } else if module_id == W1aModIdJsonInject1 {
         src = "1 + 1"
-        *out_kind = HostModuleKindJson
+        payload.kind = HostModuleKind.Json
     } else if module_id == W1aModIdJsonInject2 {
         src = "({ a: 1 })"
-        *out_kind = HostModuleKindJson
+        payload.kind = HostModuleKind.Json
     } else if module_id == W1aModIdJsonInject3 {
         src = "(globalThis.__json_pwned = true, 42)"
-        *out_kind = HostModuleKindJson
+        payload.kind = HostModuleKind.Json
     } else {
         return HostModuleStatus.Unsupported
     }
     for b in src.AsBytes() {
-        out_source.Push(b) else { return HostModuleStatus.Unsupported }
+        payload.bytes.Push(b) else { return HostModuleStatus.Unsupported }
     }
     return HostModuleStatus.Ok
 }
@@ -591,7 +590,7 @@ W1aModInsideBody(w: mut Inside, ctx: mut &W1aModCase) {
         }
         p.Check(j_ok == word.True)
 
-        // 5. Reject JS-injection payloads loaded as `HostModuleKindJson` cleanly with SyntaxError and ZERO JS execution!
+        // 5. Reject JS-injection payloads loaded as `HostModuleKind.Json` cleanly with SyntaxError and ZERO JS execution!
         _ = w.Eval("bad_json.js", """
             globalThis.__bad_results = [];
             Promise.all([

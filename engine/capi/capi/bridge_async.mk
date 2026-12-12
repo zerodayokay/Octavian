@@ -354,8 +354,7 @@ CapiLoadModuleHook(
     ctx_w: u64,
     env: mut octavian.NativeEnv,
     module_id: u32,
-    out_source: mut List[u8],
-    out_kind: mut u8,
+    payload: mut octavian.HostModuleSource,
 ): octavian.HostModuleStatus {
     _ = host
     _ = ctx_w
@@ -379,11 +378,10 @@ CapiLoadModuleHook(
         RefToOpaquePtr(&src_buf[0]), 16384, VoidFromAddr(AddrOfMut(mut src_len)),
     )
     if st == StOk && src_len <= 16384 {
-        out_source.Clear()
-        for i in 0..Cast[int](src_len) {
-            out_source.Push(src_buf[i]) else { return octavian.HostModuleStatus.Unsupported }
-        }
-        *out_kind = octavian.HostModuleKindJs
+        if prep.extra_u64 > Cast[u64](key_buf.Len()) { return octavian.HostModuleStatus.Unsupported }
+        payload.name.Extend(key_buf[0..Cast[int](prep.extra_u64)]) else { return octavian.HostModuleStatus.Unsupported }
+        payload.bytes.Extend(src_buf[0..Cast[int](src_len)]) else { return octavian.HostModuleStatus.Unsupported }
+        payload.kind = octavian.HostModuleKind.Js
         return octavian.HostModuleStatus.Ok
     }
     if st == StThrown {

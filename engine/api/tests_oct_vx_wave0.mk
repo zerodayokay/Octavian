@@ -8,7 +8,7 @@
 //   - `MaxEngineClusters >= 64` (64 simultaneous Compact clusters in a single `Engine`).
 //   - `ClusterOptions.jsx` (`JsxMode.Automatic` + custom `import_source: "velox"`),
 //                `Inside.SetJsxOptions` / `Inside.JsxOptions`, offline `CompileToLuma`, `VerifyLuma`,
-//                `Inside.EvalLuma`, `Inside.LoadLumaModule`, `HostModuleKindLuma`, ES module cache hit,
+//                `Inside.EvalLuma`, `Inside.LoadLumaModule`, `HostModuleKind.Luma`, ES module cache hit,
 //                and G1 panic-free adversarial fuzzing.
 
 import oct_exec.agents
@@ -248,21 +248,20 @@ Wave0HostLoad(
     ctx: u64,
     env: mut runtime.Env,
     module_id: u32,
-    out_source: mut List[u8],
-    out_kind: mut u8,
+    payload: mut HostModuleSource,
 ): HostModuleStatus {
     _ = host
     _ = ctx
     var src: str = ""
     if module_id == 201 {
         src = VeloxJsxRuntimeSrc
-        *out_kind = HostModuleKindJs
+        payload.kind = HostModuleKind.Js
     } else if module_id == 202 {
         src = CounterTsSrc
-        *out_kind = HostModuleKindTs
+        payload.kind = HostModuleKind.Ts
     } else if module_id == 203 {
         src = ViewTsxSrc
-        *out_kind = HostModuleKindTsx
+        payload.kind = HostModuleKind.Tsx
     } else if module_id == 204 {
         // Precompile on demand inside loader using `CompileToLuma` so zero raw pointers are needed!
         var sc := env.scratch.Sub() else { return HostModuleStatus.Unsupported }
@@ -270,13 +269,13 @@ Wave0HostLoad(
         luma := CompileToLuma(&sc, "cached.ts", "export const magic: number = 1337; export function triple(x: number): number { return x * 3; }", true, JsxOptions.Default()) else {
             return HostModuleStatus.Unsupported
         }
-        out_source.Extend(luma) else { return HostModuleStatus.Unsupported }
-        *out_kind = HostModuleKindLuma
+        payload.bytes.Extend(luma) else { return HostModuleStatus.Unsupported }
+        payload.kind = HostModuleKind.Luma
         return HostModuleStatus.Ok
     } else {
         return HostModuleStatus.Unsupported
     }
-    out_source.Extend(src.AsBytes()) else { return HostModuleStatus.Unsupported }
+    payload.bytes.Extend(src.AsBytes()) else { return HostModuleStatus.Unsupported }
     return HostModuleStatus.Ok
 }
 
@@ -1007,7 +1006,7 @@ BodyTestJsxAndLuma(w: mut Inside, p_ref: mut &Wave0Probe) {
     }
     p.Check(word.IsInt32(luma_mod_ok) && word.UnboxInt32(luma_mod_ok) == 1)
 
-    // 4. `HostModuleKindLuma` via `HostModuleHooks` (`./cached.luma`).
+    // 4. `HostModuleKind.Luma` via `HostModuleHooks` (`./cached.luma`).
     host_luma_ns := w.ImportModule("./cached.luma") else {
         p.Check(false)
         return

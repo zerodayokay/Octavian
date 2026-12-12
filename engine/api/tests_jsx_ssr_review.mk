@@ -92,26 +92,25 @@ SsrRevHostLoad(
     ctx: u64,
     env: mut runtime.Env,
     module_id: u32,
-    out_source: mut List[u8],
-    out_kind: mut u8,
+    payload: mut HostModuleSource,
 ): HostModuleStatus {
     _ = host
     _ = ctx
     _ = env
     var src := ""
     if module_id == SsrRevModIdRuntime {
-        *out_kind = HostModuleKindJs
+        payload.kind = HostModuleKind.Js
         src = SsrRevRuntimeSrc
     } else if module_id == SsrRevModIdMain {
-        *out_kind = HostModuleKindTsx
+        payload.kind = HostModuleKind.Tsx
         src = SsrRevMainTsxSrc
     } else if module_id == SsrRevModIdShadow {
-        *out_kind = HostModuleKindTsx
+        payload.kind = HostModuleKind.Tsx
         src = SsrRevShadowTsxSrc
     } else {
         return HostModuleStatus.Unsupported
     }
-    out_source.Extend(src.AsBytes()) else { return HostModuleStatus.Unsupported }
+    payload.bytes.Extend(src.AsBytes()) else { return HostModuleStatus.Unsupported }
     return HostModuleStatus.Ok
 }
 

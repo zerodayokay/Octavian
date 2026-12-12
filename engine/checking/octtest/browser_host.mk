@@ -102,8 +102,7 @@ BwLoadModule(
     ctx_w: u64,
     env: mut octavian.NativeEnv,
     module_id: u32,
-    out_src: mut List[u8],
-    out_kind: mut u8,
+    payload: mut octavian.HostModuleSource,
 ): octavian.HostModuleStatus {
     _ = host
     _ = ctx_w
@@ -115,11 +114,8 @@ BwLoadModule(
     } else {
         return octavian.HostModuleStatus.Unsupported
     }
-    out_src.Clear()
-    for b in src {
-        out_src.Push(b) else { return octavian.HostModuleStatus.Unsupported }
-    }
-    *out_kind = octavian.HostModuleKindJs
+    payload.bytes.Extend(src) else { return octavian.HostModuleStatus.Unsupported }
+    payload.kind = octavian.HostModuleKind.Js
     return octavian.HostModuleStatus.Ok
 }
 

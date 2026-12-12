@@ -70,16 +70,16 @@ O06TestResolve(host: ?dyn.SharedRef, ctx: u64, env: mut runtime.Env, referrer: u
     return runtime.HostModuleStatus.Unsupported
 }
 
-O06TestLoad(host: ?dyn.SharedRef, ctx: u64, env: mut runtime.Env, mod_id: u32, out_src: mut List[u8], out_kind: mut u8): runtime.HostModuleStatus {
+O06TestLoad(host: ?dyn.SharedRef, ctx: u64, env: mut runtime.Env, mod_id: u32, payload: mut runtime.HostModuleSource): runtime.HostModuleStatus {
     _ = host
     _ = ctx
     _ = env
     if mod_id == 77 {
         src := "export let count = 10; export function inc() { count = count + 5; return count; } export const url = import.meta.url;"
-        out_src.Extend(src.AsBytes()) else {
+        payload.bytes.Extend(src.AsBytes()) else {
             return runtime.HostModuleStatus.Throw
         }
-        *out_kind = runtime.HostModuleKindJs
+        payload.kind = runtime.HostModuleKind.Js
         return runtime.HostModuleStatus.Ok
     }
     return runtime.HostModuleStatus.Unsupported

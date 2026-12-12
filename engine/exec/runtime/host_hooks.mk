@@ -1,6 +1,6 @@
 // Why: oct_exec cannot import Io or embedder layers directly, so host clock, event-loop,
 // and ES module loader callbacks cross the runtime boundary as typed hook structs.
-// What: ClockHooks, HostEventLoopHooks, HostModuleStatus, HostModuleKind* constants,
+// What: ClockHooks, HostEventLoopHooks, HostModuleStatus, HostModuleSource,
 // and HostModuleHooks with their wrapper methods.
 // How: pairs optional type-erased dyn.SharedRef host state and opaque context words with
 // zero-unsafe function pointers installed by the host.
@@ -117,23 +117,32 @@ export enum HostModuleStatus: u8 {
     Terminate
 }
 
-/// Module payload kind: standard ECMAScript JavaScript source (`HostModuleHooks.load_module`).
-export const HostModuleKindJs: u8 = 0
+/// Payload formats understood by the module loader. JavaScript,
+/// TypeScript, TSX and JSON are UTF-8. LUMA carries verified bytecode.
+export enum HostModuleKind: u8 {
+    Js
+    Ts
+    Tsx
+    Json
+    Luma
+}
 
-/// Module payload kind: TypeScript source (`HostModuleHooks.load_module`).
-export const HostModuleKindTs: u8 = 1
+/// One load result, backed by the caller's temporary arena. The optional
+/// UTF-8 display name never participates in resolution or module identity.
+export view struct HostModuleSource {
+    export bytes: List[u8]
+    export name: List[u8]
+    export kind: HostModuleKind
+}
 
-/// Module payload kind: JSON module source (`HostModuleHooks.load_module`).
-export const HostModuleKindJson: u8 = 2
+HostModuleSource.New(a: &Arena): HostModuleSource from a {
+    return HostModuleSource(bytes: List[u8].New(a), name: List[u8].New(a), kind: HostModuleKind.Js)
+}
 
-/// Module payload kind: host-provided synthetic module (`HostModuleHooks.load_module`).
-export const HostModuleKindSynthetic: u8 = 3
-
-/// Module payload kind: TypeScript + JSX (`.tsx`/`.mtsx`/`.jsx`) module.
-export const HostModuleKindTsx: u8 = 4
-
-/// Module payload kind: precompiled `"LUMA"` module bytecode cache envelope.
-export const HostModuleKindLuma: u8 = 5
+HostModuleSource.DisplayName(&self): str from self {
+    label := str.From(self.name.Items()) else { return "<module>" }
+    return if label.Len() == 0 { "<module>" } else { DisplaySourceName(label) }
+}
 
 /// Host ES module resolution, loading, `import.meta`, dynamic `import()`, and CSP hooks.
 export plain view struct HostModuleHooks {
@@ -145,8 +154,8 @@ export plain view struct HostModuleHooks {
     /// Attributes are undefined when empty, else an own string-to-string map with null prototype.
     /// Treat the map as unordered. Hosts decide which keys and values their loaders support.
     export resolve_module: ?fn(?dyn.SharedRef, u64, mut Env, u32, word.Value, word.Value, mut u32): HostModuleStatus
-    /// Loads source bytes for `module_id` into `out_source` and sets `out_kind` (`HostModuleKind*`).
-    export load_module: ?fn(?dyn.SharedRef, u64, mut Env, u32, mut List[u8], mut u8): HostModuleStatus
+    /// Fill bytes, kind and optionally a display name for the resolved module.
+    export load_module: ?fn(?dyn.SharedRef, u64, mut Env, u32, mut HostModuleSource): HostModuleStatus
     /// Populates host-defined properties on the `import.meta` object word for `module_id` (`ECMA-262 16.2.1.12`).
     export init_import_meta: ?fn(?dyn.SharedRef, u64, mut Env, u32, word.Value): HostModuleStatus
     /// Performs `HostLoadImportedModule` / dynamic `import(specifier, options)`, returning a Promise word or sentinel.

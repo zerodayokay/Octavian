@@ -403,10 +403,10 @@ RevCycResolve(
     return HostModuleStatus.Unsupported
 }
 
-RevCycLoad(host: ?dyn.SharedRef, ctx: u64, env: mut runtime.Env, mod_id: u32, out_src: mut List[u8], out_kind: mut u8): HostModuleStatus {
+RevCycLoad(host: ?dyn.SharedRef, ctx: u64, env: mut runtime.Env, mod_id: u32, payload: mut HostModuleSource): HostModuleStatus {
     _ = ctx
     _ = env
-    *out_kind = HostModuleKindJs
+    payload.kind = HostModuleKind.Js
     var src: str = ""
     if mod_id == 201 {
         src = "import { fromB, readA } from './cycB.mjs'; export const fromA = 10; export const sumA = fromA + fromB; export function checkCycle() { return sumA * 100 + readA(); }"
@@ -421,7 +421,7 @@ RevCycLoad(host: ?dyn.SharedRef, ctx: u64, env: mut runtime.Env, mod_id: u32, ou
         return HostModuleStatus.Unsupported
     }
     for b in src.AsBytes() {
-        out_src.Push(b) else { return HostModuleStatus.Unsupported }
+        payload.bytes.Push(b) else { return HostModuleStatus.Unsupported }
     }
     return HostModuleStatus.Ok
 }

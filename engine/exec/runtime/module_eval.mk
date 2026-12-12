@@ -553,12 +553,8 @@ LoadHostModule(env: mut Env, mod_id: u32, staging: ?mut LinkGraph): word.Value {
     load_fn := mh.load_module else {
         return ThrowIn(env, ErrorKind.TypeError, "Host load_module hook is not installed")
     }
-    var src_buf := List[u8].New(&sc)
-    defer {
-        _ = src_buf.Done()
-    }
-    var mod_kind: u8 = HostModuleKindJs
-    st := load_fn(mh.host, mh.ctx, env, mod_id, mut src_buf, mut mod_kind)
+    var payload := HostModuleSource.New(&sc)
+    st := load_fn(mh.host, mh.ctx, env, mod_id, mut payload)
     if st == HostModuleStatus.Terminate {
         return word.Term
     }
@@ -572,24 +568,24 @@ LoadHostModule(env: mut Env, mod_id: u32, staging: ?mut LinkGraph): word.Value {
     hs := env.script else {
         return ThrowIn(env, ErrorKind.TypeError, "Script compiler is not configured on this agent")
     }
-    if mod_kind == HostModuleKindLuma {
+    if payload.kind == HostModuleKind.Luma {
         build := DefaultCacheBuildId()
-        return LoadAndEvalLumaHostModule(env, &hs.code, &sc, src_buf.Items(), &build, mod_id, staging)
+        return LoadAndEvalLumaHostModule(env, &hs.code, &sc, payload.bytes.Items(), &build, mod_id, staging)
     }
-    text := str.From(src_buf.Items()) else {
+    text := str.From(payload.bytes.Items()) else {
         return ThrowIn(env, ErrorKind.SyntaxError, "Module source is not valid UTF-8")
     }
-    if mod_kind == HostModuleKindJson {
-        return LoadAndEvalJsonHostModule(env, &sc, src_buf.Items(), mod_id)
+    if payload.kind == HostModuleKind.Json {
+        return LoadAndEvalJsonHostModule(env, &sc, payload.bytes.Items(), mod_id)
     }
-    sk := if mod_kind == HostModuleKindTsx {
+    sk := if payload.kind == HostModuleKind.Tsx {
         prism.SourceKind.TsxModule
-    } else if mod_kind == HostModuleKindTs {
+    } else if payload.kind == HostModuleKind.Ts {
         prism.SourceKind.TypeScriptModule
     } else {
         prism.SourceKind.Module
     }
-    return CompileAndEvalModuleWithId(env, &hs.code, &sc, "<module>", text, sk, mod_id, staging)
+    return CompileAndEvalModuleWithId(env, &hs.code, &sc, payload.DisplayName(), text, sk, mod_id, staging)
 }
 
 // Compiles, links, registers under `mod_id` (for circular imports!), evaluates, and returns the ModuleNamespace.

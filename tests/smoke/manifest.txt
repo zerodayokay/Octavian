@@ -59,6 +59,7 @@ math.js
 module_async.js
 module_attributes.js
 module_link.js
+module_locations.mjs
 numeric_input.js
 object.js
 object_rest.js

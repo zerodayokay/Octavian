@@ -1,5 +1,5 @@
 // Why: embedders need first-class APIs for evaluating ES/TS/JSON modules, dynamic import(), strings, and global/object properties.
-// What: HostModuleHooks, HostModuleStatus, HostModuleKind* constants, and Inside.{SetHostModuleHooks, EvalModule, ImportModule, DynamicImport, NewJsString, ReadJsString, GetPropertyNamed, GlobalObject, GetGlobal, SetGlobal, SetPropertyNamed}.
+// What: HostModuleHooks, HostModuleStatus, HostModuleSource, and Inside.{SetHostModuleHooks, EvalModule, ImportModule, DynamicImport, NewJsString, ReadJsString, GetPropertyNamed, GlobalObject, GetGlobal, SetGlobal, SetPropertyNamed}.
 // How: delegates module resolution and loading to installed HostModuleHooks and settles dynamic imports via Promises.
 
 import oct_exec.runtime
@@ -11,23 +11,11 @@ export type HostModuleHooks = runtime.HostModuleHooks
 /// Re-exported status returned by `HostModuleHooks` callbacks.
 export type HostModuleStatus = runtime.HostModuleStatus
 
-/// Module payload kind: standard ECMAScript JavaScript module.
-export const HostModuleKindJs: u8 = runtime.HostModuleKindJs
+/// Module payload formats accepted from a host loader.
+export type HostModuleKind = runtime.HostModuleKind
 
-/// Module payload kind: TypeScript module (type-stripped by `oct_front.prism.ts`).
-export const HostModuleKindTs: u8 = runtime.HostModuleKindTs
-
-/// Module payload kind: JSON module (`export default <json>`).
-export const HostModuleKindJson: u8 = runtime.HostModuleKindJson
-
-/// Module payload kind: host-provided synthetic module.
-export const HostModuleKindSynthetic: u8 = runtime.HostModuleKindSynthetic
-
-/// Module payload kind: TSX (TypeScript + JSX) module.
-export const HostModuleKindTsx: u8 = runtime.HostModuleKindTsx
-
-/// Module payload kind: precompiled `"LUMA"` module bytecode cache envelope.
-export const HostModuleKindLuma: u8 = runtime.HostModuleKindLuma
+/// Host output buffers for one module load.
+export type HostModuleSource = runtime.HostModuleSource
 
 /// Updates this agent's runtime JSX transform options for `.tsx`/`.jsx` sources.
 export Inside.SetJsxOptions(mut self, opts: JsxOptions) {

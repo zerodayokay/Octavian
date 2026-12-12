@@ -373,7 +373,7 @@ ParseBytesWithPrivateNames(
         match err {
             OutOfMemory { fail OutOfMemory }
             prism.ParseError(kind: pk, pos, phase: _) { try ThrowEarly(env, a, &src, pk, pos) }
-            _ { _ = ThrowIn(env, ErrorKind.SyntaxError, "Invalid or unexpected token") }
+            prism.LexError(kind: lk, pos) { try ThrowDiagnostic(env, a, &src, ErrorKind.SyntaxError, lk.Message(), pos) }
         }
         fail ScriptThrow(phase: Phase.Parse)
     }
@@ -550,9 +550,13 @@ ParseCompileAndCache[C: BytecodeCache](
 // the offending token, with the same CRLF and UTF-16 rules as Prism.
 ThrowEarly(env: mut Env, a: &Arena, src: &prism.Source, kind: prism.ParseErrorKind, pos: u32): OutOfMemory!void {
     k := if kind.IsRangeError() { ErrorKind.RangeError } else { ErrorKind.SyntaxError }
+    try ThrowDiagnostic(env, a, src, k, kind.Message(), pos)
+}
+
+ThrowDiagnostic(env: mut Env, a: &Arena, src: &prism.Source, k: ErrorKind, message: str, pos: u32): OutOfMemory!void {
     coord := prism.SourcePosition(src.bytes, pos)
     text := try a.Fmt("{message} ({file}:{line}:{col})", (
-        message: kind.Message(), file: DisplaySourceName(src.name), line: coord.line, col: coord.col,
+        message: message, file: DisplaySourceName(src.name), line: coord.line, col: coord.col,
     ))
     _ = ThrowIn(env, k, text)
 }

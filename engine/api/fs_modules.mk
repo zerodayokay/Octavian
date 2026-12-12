@@ -309,8 +309,7 @@ FsLoadModule(
     ctx: u64,
     env: mut runtime.Env,
     module_id: u32,
-    out_source: mut List[u8],
-    out_kind: mut u8,
+    payload: mut HostModuleSource,
 ): HostModuleStatus {
     _ = ctx
     href := host_opt else { return HostModuleStatus.Unsupported }
@@ -323,20 +322,23 @@ FsLoadModule(
         return HostModuleStatus.Throw
     }
     raw := fs.ReadText(&sc, io, path) else {
-        _ = runtime.ThrowIn(env, runtime.ErrorKind.SyntaxError, "Cannot read imported module file")
+        label := runtime.DisplaySourceName(path)
+        msg := sc.Fmt("Cannot read imported module file '{file}'", (file: label)) else {
+            return HostModuleStatus.Unsupported
+        }
+        _ = runtime.ThrowIn(env, runtime.ErrorKind.SyntaxError, msg)
         return HostModuleStatus.Throw
     }
-    for b in raw.AsBytes() {
-        out_source.Push(b) else { return HostModuleStatus.Unsupported }
-    }
+    payload.name.Extend(path.AsBytes()) else { return HostModuleStatus.Unsupported }
+    payload.bytes.Extend(raw.AsBytes()) else { return HostModuleStatus.Unsupported }
     if path.EndsWith(".json") || path.EndsWith(".JSON") {
-        *out_kind = HostModuleKindJson
+        payload.kind = HostModuleKind.Json
     } else if path.EndsWith(".tsx") || path.EndsWith(".mtsx") || path.EndsWith(".jsx") || path.EndsWith(".mjsx") {
-        *out_kind = HostModuleKindTsx
+        payload.kind = HostModuleKind.Tsx
     } else if path.EndsWith(".ts") || path.EndsWith(".mts") {
-        *out_kind = HostModuleKindTs
+        payload.kind = HostModuleKind.Ts
     } else {
-        *out_kind = HostModuleKindJs
+        payload.kind = HostModuleKind.Js
     }
     return HostModuleStatus.Ok
 }

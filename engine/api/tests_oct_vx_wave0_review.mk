@@ -847,14 +847,13 @@ RevBadWtf8LumaHostLoad(
     ctx: u64,
     env: mut runtime.Env,
     module_id: u32,
-    out_source: mut List[u8],
-    out_kind: mut u8,
+    payload: mut HostModuleSource,
 ): HostModuleStatus {
     _ = host
     _ = ctx
     if module_id == 201 {
-        out_source.Extend(VeloxJsxRuntimeSrc.AsBytes()) else { return HostModuleStatus.Unsupported }
-        *out_kind = HostModuleKindJs
+        payload.bytes.Extend(VeloxJsxRuntimeSrc.AsBytes()) else { return HostModuleStatus.Unsupported }
+        payload.kind = HostModuleKind.Js
         return HostModuleStatus.Ok
     }
     if module_id == 204 {
@@ -881,8 +880,8 @@ RevBadWtf8LumaHostLoad(
         }
         sum := hash.Blake3(work[0..(work.Len() - 32)])
         for k in 0..32 { work[work.Len() - 32 + k] = sum[k] }
-        out_source.Extend(work[..]) else { return HostModuleStatus.Unsupported }
-        *out_kind = HostModuleKindLuma
+        payload.bytes.Extend(work[..]) else { return HostModuleStatus.Unsupported }
+        payload.kind = HostModuleKind.Luma
         return HostModuleStatus.Ok
     }
     return HostModuleStatus.Unsupported
@@ -890,7 +889,7 @@ RevBadWtf8LumaHostLoad(
 
 BodyTestB6AndB9E2E(w: mut Inside, p_ref: mut &Wave0Probe) {
     p := *p_ref
-    // 1. B-6 runtime: importing a HostModuleKindLuma with malformed WTF-8 must throw SyntaxError (NOT Fault OOM / HeapLost)!
+    // 1. B-6 runtime: importing a HostModuleKind.Luma with malformed WTF-8 must throw SyntaxError (NOT Fault OOM / HeapLost)!
     var got_syntax_err := false
     _ = w.ImportModule("./cached.luma") else err {
         got_syntax_err = match err {
