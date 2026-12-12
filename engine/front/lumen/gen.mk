@@ -408,6 +408,7 @@ view struct FnGen {
     body: int
     // Whether the body binds `this` itself (non-arrow) and reads it, so it is marked `uses this`.
     uses_this: bool
+    resolves_global: bool
     // The byte offset of the node being generated, for the source position table.
     pos: u32
     // Temporaries: registers temp_base + [0, temp_top), with peak depth temp_max.
@@ -494,6 +495,7 @@ FnGen.New(a: &Arena, unit: &prism.ParseUnit, plan: &UnitPlan, fn_index: []u32, b
         inferred_name: plan.inferred[bi],
         body: bi,
         uses_this: need_this && !br.kind.IsArrow(),
+        resolves_global: false,
         pos: br.start_pos,
         temp_base: lay.params + 1 + lay.locals,
         temp_top: 0,

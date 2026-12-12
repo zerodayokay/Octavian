@@ -74,6 +74,7 @@ function_realms pass
 error_and_json pass
 class_names pass
 dynamic_references pass
+expression_boundaries pass
 property_key_order pass
 eval_scopes pass
 uri_strings pass

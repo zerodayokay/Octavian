@@ -371,7 +371,7 @@ FnGen.FinishHeader(mut self): GenError!void {
     if br.has_direct_eval {
         flags = flags | FlagHasDirectEval
     }
-    if self.lay.dynenv_reg != NoReg {
+    if self.lay.dynenv_reg != NoReg || self.resolves_global {
         flags = flags | FlagUsesDynEnv
     }
     if br.needs_home_object || br.uses_super_prop || self.bs.captures_super {

@@ -134,7 +134,7 @@ Parser.CheckModuleItemAllowed(&self, tok: Token, is_top_level: bool, allow_impor
 
 // Explicit resource management: no `using` at a script's top level.
 Parser.CheckUsingAllowed(&self, tok: Token, is_top_level: bool): ParseError!void {
-    if is_top_level && self.CurBody().kind == FunctionKind.Script {
+    if is_top_level && (self.CurBody().kind == FunctionKind.Script || self.CurBody().kind == FunctionKind.Eval) {
         fail ParseError(kind: ParseErrorKind.InvalidUsingDeclaration, pos: tok.start, phase: ErrorPhase.Syntax)
     }
 }

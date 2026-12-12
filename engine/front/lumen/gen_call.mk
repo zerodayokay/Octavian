@@ -216,14 +216,14 @@ FnGen.EndCall(mut self, rv: Val, fnr: u32): GenError!Val {
     return rv
 }
 
-// Whether a call of `callee` passes a `this` value: a member/private/super callee (unless
-// parentheses close an optional chain inside it), or a dynamic identifier inside `with` (WithBaseObject).
+// Member references retain their receiver through parentheses, even at
+// the end of a chain. A dynamic identifier may also have a WithBaseObject.
 FnGen.CalleeHasThis(mut self, callee: u32): GenError!bool {
     inner := UnwrapParens(self.br, callee)
     link := ChainLinkOf(self.br, inner)
     k := self.br.nodes[int(link)].kind
     if k == prism.NodeKind.MemberExpr || k == prism.NodeKind.KeyedMemberExpr || k == prism.NodeKind.PrivateMemberExpr {
-        return inner == callee || !HasOptionalLink(self.br, inner)
+        return true
     }
     if k == prism.NodeKind.IdentRef {
         p := try self.PlaceOfRef(link)
@@ -255,8 +255,17 @@ FnGen.Callee(mut self, callee: u32, fnr: u32, thisr: u32, nil: ?LabelId): GenErr
         return false
     }
     if !in_chain && HasOptionalLink(self.br, inner) {
-        _ = try self.Expr(callee, some(fnr))
-        return false
+        // ECMA-262 13.2.10.1 preserves the Reference Record. Short circuit
+        // the inner chain only, so (null?.f)(arg()) still evaluates arg().
+        inner_nil := try self.Label()
+        end := try self.Label()
+        _ = try self.Callee(inner, fnr, thisr, some(inner_nil))
+        try self.Jump(end)
+        try self.Bind(inner_nil)
+        try self.E1(ops.Op.LdUndef, OpReg(fnr))
+        try self.E1(ops.Op.LdUndef, OpReg(thisr))
+        try self.Bind(end)
+        return true
     }
     // `super.m(...)` and `super[k](...)`: receiver is current `this` (ECMA-262 13.3.7.1).
     if (cn.kind == prism.NodeKind.MemberExpr || cn.kind == prism.NodeKind.KeyedMemberExpr) && self.br.nodes[int(cn.a)].kind == prism.NodeKind.SuperExpr {
@@ -461,7 +470,13 @@ struct Ref {
 // alive in a normal frame slot across GetValue, coercion and the RHS.
 FnGen.ResolveDynamic(mut self, p: &Place): GenError!Ref {
     slot := try self.Temp()
-    try self.S3(ops.Op.ResolveName, OpReg(slot), OpReg(self.lay.dynenv_reg), try self.AtomK(p.atom))
+    var start := self.lay.dynenv_reg
+    if p.kind == PlaceKind.Global {
+        self.resolves_global = true
+        start = slot
+        try self.E1(ops.Op.LdUndef, OpReg(start))
+    }
+    try self.S3(ops.Op.ResolveName, OpReg(slot), OpReg(start), try self.AtomK(p.atom))
     return Ref(kind: RefKind.Dynamic, obj: Val(reg: slot, temp: true), key: Val(reg: NoReg, temp: false), atom: p.atom)
 }
 

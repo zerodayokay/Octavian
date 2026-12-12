@@ -168,7 +168,11 @@ FnGen.CloseUsingScope(mut self, uf: UsingFrame): GenError!void {
     try self.Bind(entry)
     try self.E3(ops.Op.DisposeResources, OpReg(uf.stack), OpReg(uf.kind), OpReg(uf.val))
     if uf.is_async {
+        // An exit before the first await using leaves no promise to await.
+        done := try self.Label()
+        _ = try self.cb.EmitCondJump(ops.Op.JmpNullish, uf.stack, done)
         try self.EmitAwaitReg(uf.stack, uf.stack)
+        try self.Bind(done)
     }
     try self.EndFinally(uf.kind, uf.val, routes, uf.after)
     try self.Bind(uf.after)
@@ -286,6 +290,18 @@ FnGen.InitUndefined(mut self, ident: u32): GenError!void {
 // into it; the initializer's own reads of the name go through its TDZ check first.
 FnGen.BindInit(mut self, pattern: u32, init: u32, mode: BindMode): GenError!void {
     pn := self.br.nodes[int(pattern)]
+    if pn.kind == prism.NodeKind.BindingIdent && mode == BindMode.Var && self.lay.dynenv_reg != NoReg {
+        p := try self.PlaceOfDecl(pn.a, pn.pos)
+        if p.kind == PlaceKind.Dynamic {
+            // ECMA-262 14.3.2 resolves the target before the initializer.
+            ref := try self.ResolveDynamic(&p)
+            v := try self.ExprTemp(init)
+            try self.RefSet(&ref, v.reg)
+            self.Release(v)
+            self.CloseRef(&ref)
+            return
+        }
+    }
     if pn.kind == prism.NodeKind.BindingIdent && IsSingleWrite(self.br, init) {
         p := try self.PlaceOfDecl(pn.a, pn.pos)
         if p.kind == PlaceKind.Reg && mode == BindMode.Init {

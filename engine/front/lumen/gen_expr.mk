@@ -257,7 +257,7 @@ FnGen.Unary(mut self, n: prism.AstNode, dst: ?u32): GenError!Val {
         return v
     }
     if op == AstTypeof {
-        return try self.TypeOf(arg, dst)
+        return try self.TypeOf(UnwrapParens(self.br, arg), dst)
     }
     if op == AstDelete {
         return try self.Delete(arg, dst)

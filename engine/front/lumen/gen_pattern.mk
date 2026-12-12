@@ -59,7 +59,9 @@ FnGen.Assign(mut self, n: prism.AstNode, dst: ?u32): GenError!Val {
 // `x = e`: a register binding takes the value straight into its register.
 FnGen.AssignName(mut self, target: u32, rhs: u32, dst: ?u32): GenError!Val {
     p := try self.PlaceOfRef(target)
-    if p.kind == PlaceKind.Dynamic {
+    // Strict PutValue must reject a missing binding even when evaluation
+    // of the RHS has just created a global property of the same name.
+    if self.SaveBinding(&p, target) {
         v := try self.Dest(dst)
         ref := try self.ResolveDynamic(&p)
         _ = try self.Expr(rhs, some(v.reg))
@@ -231,20 +233,38 @@ FnGen.ApplyDefault(mut self, n: prism.AstNode, src: u32): GenError!void {
     try self.Bind(skip)
 }
 
+// A declaration in the same Script is known to exist. Only a free
+// name needs a runtime check for an unresolvable global reference.
+FnGen.SaveBinding(&self, p: &Place, target: u32): bool {
+    if p.kind != PlaceKind.Global || !self.br.strict || self.isolated {
+        return p.kind == PlaceKind.Dynamic
+    }
+    r := self.bs.ResolutionOf(target) else { return false }
+    return r.decl_body_id < 0
+}
+
 // A destructuring assignment evaluates an element's member target before it reads the value
 // (13.15.5.5 step 1, 13.15.5.6 step 1, 13.15.5.7 step 1): the target's reference, opened here and
-// kept across the read and any default, or none for a fixed binding, a pattern or a declaration.
+// kept across the read and any default, or none for a fixed binding or a pattern.
 FnGen.TargetRef(mut self, elem: u32, mode: BindMode): GenError!?Ref {
-    if mode != BindMode.Assign {
+    if mode == BindMode.Init {
         return none
     }
     en := self.br.nodes[int(elem)]
     has_default := en.kind == prism.NodeKind.AssignPattern
     target := UnwrapParens(self.br, if has_default { en.a } else { elem })
     k := self.br.nodes[int(target)].kind
+    if mode == BindMode.Var && k == prism.NodeKind.BindingIdent {
+        pn := self.br.nodes[int(target)]
+        p := try self.PlaceOfDecl(pn.a, pn.pos)
+        if p.kind == PlaceKind.Dynamic {
+            return some(try self.ResolveDynamic(&p))
+        }
+        return none
+    }
     if k == prism.NodeKind.IdentRef {
         p := try self.PlaceOfRef(target)
-        if p.kind == PlaceKind.Dynamic {
+        if self.SaveBinding(&p, target) {
             return some(try self.ResolveDynamic(&p))
         }
         return none
