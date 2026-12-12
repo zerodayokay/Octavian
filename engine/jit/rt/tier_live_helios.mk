@@ -366,7 +366,7 @@ LiveTierState.TierUpAndInstallHelios(
         fail layout.CompileError.Internal()
     }
     RestoreHeliosKeyedHints(env, saved_keyed)
-    try self.InstallHeliosArtifact(mut *env.code, mut *env.realm, fn_index, fn_name_buf, fn_name_len, img_ref, mode, resv, &art, dep_cell, some(&*env.s.agent_cx), some(env.pk), 0, env.s.c.DataBase(), LiveNoLoopPc)
+    try self.InstallHeliosArtifact(&sc, mut *env.code, mut *env.realm, fn_index, fn_name_buf, fn_name_len, img_ref, mode, resv, &art, dep_cell, some(&*env.s.agent_cx), some(env.pk), 0, env.s.c.DataBase(), LiveNoLoopPc)
     return resv.Index()
 }
 
@@ -474,7 +474,7 @@ LiveTierState.TierUpAndInstallHeliosOsr(
         fail layout.CompileError.Internal()
     }
     RestoreHeliosKeyedHints(env, saved_keyed)
-    try self.InstallHeliosArtifact(mut *env.code, mut *env.realm, fn_index, fn_name_buf, fn_name_len, img_ref, mode, resv, &art, protector.InvalidCellId, some(&*env.s.agent_cx), some(env.pk), 0, env.s.c.DataBase(), loop_pc)
+    try self.InstallHeliosArtifact(&sc, mut *env.code, mut *env.realm, fn_index, fn_name_buf, fn_name_len, img_ref, mode, resv, &art, protector.InvalidCellId, some(&*env.s.agent_cx), some(env.pk), 0, env.s.c.DataBase(), loop_pc)
     return self.fns[self.fns.Len() - 1].range.start
 }
 
@@ -524,8 +524,12 @@ LiveTierState.TierUpAndInstallHeliosGraph(
         fail layout.CompileError.Internal()
     }
     onerr { _ = env.code.CancelCodeObjectReservation(resv) }
-    var g := helios_ir.Graph.New(self.a)
-    try build(self.a, mut g, fn_entry.Arity(), fn_entry.Regs())
+    // Graph nodes and compiler tables live for one compilation. Keep
+    // them off the arena that owns installed code and shared metadata.
+    var sc := self.a.Sub() else { fail layout.CompileError.Internal() }
+    defer sc.Free()
+    var g := helios_ir.Graph.New(&sc)
+    try build(&sc, mut g, fn_entry.Arity(), fn_entry.Regs())
     owner_agent := try DetectGraphShapeOwner(&g, &*env, force_agent_owned)
     if owner_agent != 0 {
         if !self.code_gc.RegisterAgent(owner_agent, raw.Addr(raw.Of(&*env.s.agent_cx))) {
@@ -543,13 +547,14 @@ LiveTierState.TierUpAndInstallHeliosGraph(
     env.s.agent_cx.shape_table = Trunc[uint](env.ss.Table().TableBase())
     SyncMegaPropTable(mut *env.s.agent_cx, mut env.jobs.ray_ic)
     compile_realm_id := if env.realm.Id() != realm.InvalidRealmId { env.realm.Id() } else { u32(0) }
-    art := try helios_x64.CompileGraphPipelineWithRealm(self.a, mut g, &empty, opts, compile_realm_id)
-    try self.InstallHeliosArtifact(mut *env.code, mut *env.realm, fn_index, fn_name_buf, fn_name_len, img_ref, mode, resv, &art, dep_cell, some(&*env.s.agent_cx), some(env.pk), owner_agent, env.s.c.DataBase(), LiveNoLoopPc)
+    art := try helios_x64.CompileGraphPipelineWithRealm(&sc, mut g, &empty, opts, compile_realm_id)
+    try self.InstallHeliosArtifact(&sc, mut *env.code, mut *env.realm, fn_index, fn_name_buf, fn_name_len, img_ref, mode, resv, &art, dep_cell, some(&*env.s.agent_cx), some(env.pk), owner_agent, env.s.c.DataBase(), LiveNoLoopPc)
     return resv.Index()
 }
 
 LiveTierState.InstallHeliosArtifact(
     mut self,
+    scratch: &Arena,
     code: mut trusted.CodeTable,
     rlm: mut realm.Realm,
     fn_index: u32,
@@ -616,10 +621,12 @@ LiveTierState.InstallHeliosArtifact(
         fail layout.CompileError(kind: layout.CompileErrorKind.Limit)
     }
 
-    var staging := self.a.Slice[u8](win_len) else {
+    // WriteChunkLockFree copies the relocated window. Neither that
+    // temporary copy nor the relocation targets survive publication.
+    var staging := scratch.Slice[u8](win_len) else {
         fail layout.CompileError(kind: layout.CompileErrorKind.Limit)
     }
-    var targets := self.a.Slice[u64](art.relocs.Len()) else {
+    var targets := scratch.Slice[u64](art.relocs.Len()) else {
         fail layout.CompileError(kind: layout.CompileErrorKind.Limit)
     }
     nc := art.func.ConstCount()
