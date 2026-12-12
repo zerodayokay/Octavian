@@ -283,7 +283,11 @@ struct HeliosStrCuArg {
 HeliosLeafStrCodeUnit(cx_addr: uint, str_idx: u64, idx: u64): u64 {
     arg := HeliosStrCuArg(str_idx: Trunc[u32](str_idx), idx: idx)
     return EntDispatchEnv[HeliosStrCuArg](cx_addr, arg, fn(env: mut runtime.Env, a: HeliosStrCuArg): u64 {
-        cu := env.s.CharCodeAt(a.str_idx, a.idx) else { return 0 }
+        // This leaf has no exception channel. A failed rope flatten must
+        // still return the requested code unit, including a lone surrogate.
+        cu := env.s.CharCodeAt(a.str_idx, a.idx) else {
+            return u64(env.s.Cells().CodeUnitNoAlloc(a.str_idx, a.idx) else { 0 })
+        }
         if v := cu {
             return u64(v)
         }
