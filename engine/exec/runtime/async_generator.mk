@@ -329,13 +329,11 @@ AsyncGenResumeNext(env: mut Env, gen_w: word.Value): word.Value {
             RestoreEnvFromCalleeRealm(env, prev_realm)
             return InternalIn(env)
         }
-        frame_fp := PushAndRestoreGenFrame(env, &t, 0) else {
+        frame := PushAndRestoreGenFrame(env, &t, 0) else {
             RestoreEnvFromCalleeRealm(env, prev_realm)
             return word.Exc
         }
-        rpc_w := GenSlotGet(&*env, word.RefIndex(t.Load(&*env.vs, 0)), GenSlotResumePc)
-        resume_pc := Trunc[u32](UnboxU64Num(rpc_w))
-        res := ray.RunIn(env, frame_fp, resume_pc)
+        res := ray.RunIn(env, frame.fp, frame.resume_pc)
         is_term := res == word.Term
         RestoreEnvFromCalleeRealm(env, prev_realm)
         if is_term {

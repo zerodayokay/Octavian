@@ -621,9 +621,10 @@ AsyncResumeNative(env: mut Env, fp: u64, is_reject: bool): word.Value {
     ray := env.ray else {
         return InternalIn(env)
     }
-    frame_fp := PushAndRestoreGenFrame(env, &t, 0) else {
+    frame := PushAndRestoreGenFrame(env, &t, 0) else {
         return word.Exc
     }
+    frame_fp := frame.fp
     owner := ActiveAwaitPin(&*env, frame_fp, &t)
     if pin := owner {
         _ = StoreModuleState(env, pin, ModSlotActiveAwait, t.Load(&*env.vs, 0))
@@ -633,21 +634,13 @@ AsyncResumeNative(env: mut Env, fp: u64, is_reject: bool): word.Value {
             _ = StoreModuleState(env, pin, ModSlotActiveAwait, word.Undefined)
         }
     }
-    g_now := word.RefIndex(t.Load(&*env.vs, 0))
-    rpc_w := GenSlotGet(&*env, g_now, GenSlotResumePc)
-    resume_pc := Trunc[u32](UnboxU64Num(rpc_w))
-    spc_w := GenSlotGet(&*env, g_now, GenSlotSuspendPc)
-    suspend_pc := Trunc[u32](UnboxU64Num(spc_w))
-    dr_w := GenSlotGet(&*env, g_now, GenSlotDestReg)
-    dest_reg := Cast[u32](word.UnboxInt32(dr_w))
-
     var res := word.Undefined
     if is_reject {
         env.s.agent_cx.pending = t.Load(&*env.vs, 1)
-        res = ray.RunInWithRaise(env, frame_fp, suspend_pc, word.Exc)
+        res = ray.RunInWithRaise(env, frame_fp, frame.suspend_pc, word.Exc)
     } else {
-        env.vs.WriteReg(frame_fp, dest_reg, t.Load(&*env.vs, 1))
-        res = ray.RunIn(env, frame_fp, resume_pc)
+        env.vs.WriteReg(frame_fp, frame.dest_reg, t.Load(&*env.vs, 1))
+        res = ray.RunIn(env, frame_fp, frame.resume_pc)
     }
     if res == word.Term {
         return word.Term
@@ -721,12 +714,10 @@ GenProtoMethodNative(env: mut Env, fp: u64, mode: i32): word.Value {
     ray := env.ray else {
         return InternalIn(env)
     }
-    frame_fp := PushAndRestoreGenFrame(env, &t, 0) else {
+    frame := PushAndRestoreGenFrame(env, &t, 0) else {
         return word.Exc
     }
-    rpc_w := GenSlotGet(&*env, word.RefIndex(t.Load(&*env.vs, 0)), GenSlotResumePc)
-    resume_pc := Trunc[u32](UnboxU64Num(rpc_w))
-    res := ray.RunIn(env, frame_fp, resume_pc)
+    res := ray.RunIn(env, frame.fp, frame.resume_pc)
     t.Store(mut *env.vs, 1, res)
 
     st_after := GenStateOfHeader(GenHeaderOf(&*env, word.RefIndex(t.Load(&*env.vs, 0))))
