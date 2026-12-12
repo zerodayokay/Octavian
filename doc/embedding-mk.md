@@ -22,7 +22,7 @@ Octavian enforces structured lifecycles using linear types (`Engine`, `Cluster`)
 2. **`e.NewCluster(a, opts)`** creates a linear `Cluster` configured by `octavian.ClusterOptions` (`preset`, `lockdown`, `shared_memory`, `agents_module`, `experimental_structs`, `proposals`, `regex_step_limit`, `spectre_index_mask`, `mutex_policy`, `tier_mode`). Always consume it with `cl.Close(e)`.
 3. **`cl.Enter(&*e, a, seed, mut ctx, body)`** enters an agent and passes a mutable `octavian.Inside` handle to `body(w: mut Inside, ctx: mut C)`. Variants include:
    - `cl.EnterWithHooks(&*e, a, seed, hooks, mut ctx, body)` — pre-installs `EnterHooks` (`event_loop`, `module_hooks`, `promise_rejection`, `buffer_host`) whose `dyn.SharedRef` host state strictly outlives `Inside`.
-   - `cl.EnterWithTimeout(&*e, a, seed, timeout_ms, mut ctx, body)` — enforces a watchdog-driven hard deadline in milliseconds.
+   - `cl.EnterWithHooksAndTimeout(&*e, a, seed, hooks, timeout_ms, mut ctx, body)` — installs the same hooks and enforces a watchdog deadline in milliseconds. Pass `octavian.NoEnterHooks` for an empty bundle. A zero timeout disables the watchdog. If the engine cannot reserve a watchdog slot for a nonzero timeout, entry fails.
    - `cl.EnterFromSnapshot` / `cl.EnterFromPreparedSnapshot` — boots the realm from a verified `"OCTI"` snapshot.
 
 ### Evaluating scripts and inspecting results

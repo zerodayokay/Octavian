@@ -608,7 +608,7 @@ CorruptRunEngineBody(e: mut octavian.Engine, sc: &Scope, st: &CorruptRunState in
     }
     var cur := st
     if st.opts.timeout_ms > 0 {
-        _ = cl.EnterWithTimeout(&*e, st.sys.arena, st.opts.seed, st.opts.timeout_ms, mut cur, CorruptRunInside) else {
+        _ = cl.EnterWithHooksAndTimeout(&*e, st.sys.arena, st.opts.seed, octavian.NoEnterHooks, st.opts.timeout_ms, mut cur, CorruptRunInside) else {
             st.sys.PrintErr("octavian_check: cannot enter agent for --corrupt\n") else {}
             // relaxed; read after octavian.Run joins synchronously in RunCorruptScript.
             st.exit_code.Store(2, atomic.Relaxed)

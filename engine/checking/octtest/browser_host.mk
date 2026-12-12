@@ -605,7 +605,7 @@ BwTimeoutEngineMain(e: mut octavian.Engine, sc: &Scope, st: &BwTimeoutState) {
     var cl := e.NewCluster(st.a, octavian.ClusterOptions.Default()) else { return }
     defer cl.Close(mut *e)
     var rc := BwRunCtx(a: st.a, tel: st.tel, passed: false, detail: 0)
-    _ = cl.EnterWithTimeout(&*e, st.a, some(0x71AE), 40, mut rc, BwWatchdogBody) else {}
+    _ = cl.EnterWithHooksAndTimeout(&*e, st.a, some(0x71AE), octavian.NoEnterHooks, 40, mut rc, BwWatchdogBody) else {}
     if rc.passed {
         // release; pairs with acquire load of passed in watchdog test.
         st.passed.Store(1, atomic.Release)

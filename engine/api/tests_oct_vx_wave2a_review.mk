@@ -600,7 +600,7 @@ RunRevB5Body(e: mut Engine, sc: &Scope, st: mut RevB5State) {
         on_event: none,
         before_deliver: some(RevB5AlwaysDefer),
     ))
-    _ = cl2.EnterWithReplay(&*e, st.a, none, EnterHooks.None(), defer_hooks, mut st.pin_ctx, RevB5PinAndCapBody) else {
+    _ = cl2.EnterWithReplay(&*e, st.a, none, NoEnterHooks, defer_hooks, mut st.pin_ctx, RevB5PinAndCapBody) else {
         cl2.Close(e)
         return
     }

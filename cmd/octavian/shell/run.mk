@@ -481,20 +481,12 @@ RunScriptBody(e: mut octavian.Engine, sc: &Scope, arg: &RunScriptArg into sc) {
     }
     var j := job
     eff_to := EffectiveTimeoutMs(job.run)
-    if eff_to > 0 {
-        _ = cl.EnterWithTimeout(&*e, job.sys.arena, job.run.seed, eff_to, mut j, RunScriptInside) else {
-            job.sys.PrintErr("octavian: cannot enter the agent\n") else {}
-            // relaxed; pairs with RunMode's relaxed Load, which octavian.Run's join orders after it
-            job.status.Store(StatusIndex(ExitStatus.Usage), atomic.Relaxed)
-        }
-    } else {
-        var hooks := octavian.NoEnterHooks
-        hooks.module_hooks = some(arg.mod_hooks)
-        _ = cl.EnterWithHooks(&*e, job.sys.arena, job.run.seed, hooks, mut j, RunScriptInside) else {
-            job.sys.PrintErr("octavian: cannot enter the agent\n") else {}
-            // relaxed; pairs with RunMode's relaxed Load, which octavian.Run's join orders after it
-            job.status.Store(StatusIndex(ExitStatus.Usage), atomic.Relaxed)
-        }
+    var hooks := octavian.NoEnterHooks
+    hooks.module_hooks = some(arg.mod_hooks)
+    _ = cl.EnterWithHooksAndTimeout(&*e, job.sys.arena, job.run.seed, hooks, eff_to, mut j, RunScriptInside) else {
+        job.sys.PrintErr("octavian: cannot enter the agent\n") else {}
+        // relaxed; pairs with RunMode's relaxed Load, which octavian.Run's join orders after it
+        job.status.Store(StatusIndex(ExitStatus.Usage), atomic.Relaxed)
     }
     cl.Close(e)
 }
@@ -534,7 +526,7 @@ export DumpTierStats(w: &octavian.Inside, sys: &System) {
     }
 }
 
-// The run's steps and their status (`--timeout`/`--deadline` enforced via `Cluster.EnterWithTimeout` -> status 4).
+// The run's steps and their status (`--timeout`/`--deadline` enforced via `Cluster.EnterWithHooksAndTimeout` -> status 4).
 RunScriptSteps(w: mut octavian.Inside, job: &RunJob): ExitStatus {
     w.SetScriptArgs(job.run.script_args) else err {
         return ReportFailure(w, job.sys, err)

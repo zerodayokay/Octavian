@@ -71,7 +71,7 @@ impl fuzzio.ReprlExecutor for ClusterReprlExec {
         }
         self.seed = self.seed +% 1
         var run := OneScriptRun(script: src, out: out, cov: cov, status: fuzzio.ReprlStatusOk)
-        _ = self.cl.EnterWithTimeout(self.eng, self.sys.arena, some(self.seed), ReprlScriptTimeoutMs, mut run, ExecOneInside) else {
+        _ = self.cl.EnterWithHooksAndTimeout(self.eng, self.sys.arena, some(self.seed), octavian.NoEnterHooks, ReprlScriptTimeoutMs, mut run, ExecOneInside) else {
             return (status: fuzzio.ReprlStatusException, tainted: true)
         }
         return (status: run.status, tainted: run.status == fuzzio.ReprlStatusTimeout)

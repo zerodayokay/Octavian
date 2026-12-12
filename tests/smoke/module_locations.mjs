@@ -2,6 +2,7 @@
 // What: Runtime throws, malformed input and a missing file in dynamic imports.
 // How: Check both the parent and child frames and the rejection messages.
 // expect-exit: 0
+// expect-args: --timeout=15000
 // expect-stdout: module diagnostics ok
 import {run} from "./fixtures/../fixtures/named.mts";
 import {run as other} from "./fixtures/named.mts";
@@ -10,7 +11,7 @@ let caught;
 try { run(); } catch (error) { caught = error; }
 $262.gc();
 if (!caught.stack.includes("at run (tests/smoke/fixtures/named.mts:3:11)") ||
-    !caught.stack.includes("at <module> (tests/smoke/module_locations.mjs:10:7)")) throw Error(caught.stack);
+    !caught.stack.includes("at <module> (tests/smoke/module_locations.mjs:11:7)")) throw Error(caught.stack);
 async function failure(path, message) {
     try { await import(path); }
     catch (error) {
