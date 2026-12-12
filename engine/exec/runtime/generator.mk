@@ -6,7 +6,9 @@
 
 import oct_front.lumen
 import oct_front.spectrum.ops
+import oct_heap.cage
 import oct_heap.cx
+import oct_heap.trusted
 import oct_heap.stack
 import oct_heap.word
 import oct_object.cell
@@ -66,16 +68,17 @@ PackGenHeader(kind: u32, state: u32, flags: u32): u64 {
     return MagicGeneratorHigh | (u64(kind & 0xF) << 24) | (u64(state & 0xFF) << 16) | u64(flags & 0xFFFF)
 }
 
+GeneratorCell(env: &Env, v: word.Value): ?trusted.CellReader {
+    if !word.IsObject(v) { return none }
+    header := env.s.bt.ReadCell(env.s.c, word.RefIndex(v), cage.ObjectHeaderBytes) else { return none }
+    if env.ss.GetShape(header.U32(cage.OffShapeId)).instance_type != cell.InstanceGenerator { return none }
+    owner_cell := header.Resize(GenCellBytes) else { return none }
+    if (owner_cell.Value(OffGenHeader) & MagicGeneratorMask) != MagicGeneratorHigh { return none }
+    return some(owner_cell)
+}
+
 IsGeneratorObj(env: &Env, v: word.Value): bool {
-    if !word.IsObject(v) {
-        return false
-    }
-    idx := word.RefIndex(v)
-    if LookShape(env, idx).instance_type != cell.InstanceGenerator {
-        return false
-    }
-    hdr := env.s.bt.CellLoadValue(env.s.c, idx, GenCellBytes, OffGenHeader)
-    return (hdr & MagicGeneratorMask) == MagicGeneratorHigh
+    return GeneratorCell(env, v).IsSome()
 }
 
 GenHeaderOf(env: &Env, gen_idx: u32): u64 {
@@ -208,6 +211,22 @@ AllocGeneratorObj(env: mut Env, kind: u32, proto_w: word.Value): word.Value {
     return t.Load(&*env.vs, 2)
 }
 
+// Validate ownership even on a hint hit. A nested call can overwrite
+// the hint, and VM stack addresses are reused after every return.
+OwnsGenFrame(env: &Env, fp: u64, r: u32): ?word.Value {
+    v := env.vs.ReadReg(fp, r)
+    owner_cell := GeneratorCell(env, v) else { return none }
+    if GenStateOfHeader(owner_cell.Value(OffGenHeader)) != GenStateExecuting { return none }
+    st := owner_cell.U32(OffGenStateRef)
+    state := env.s.bt.ReadCell(env.s.c, st, closure.CaptureListBytes(GenStateLen)) else { return none }
+    reg := GenField(&state, GenSlotGenReg)
+    active := GenField(&state, GenSlotActiveFp)
+    if word.IsInt32(reg) && word.UnboxInt32(reg) == Trunc[i32](r) && !word.IsUndefined(active) && UnboxU64Num(active) == fp {
+        return some(env.vs.ReadReg(fp, r))
+    }
+    return none
+}
+
 // Finds the exact active `InstanceGenerator` owning frame `fp` (unique via `active_fp == fp && gen_reg == r`,
 // falling back to the module record for a top-level await without `GenStart`).
 FindFrameGenerator(env: mut Env, fp: u64): ?word.Value {
@@ -216,18 +235,16 @@ FindFrameGenerator(env: mut Env, fp: u64): ?word.Value {
         return none
     }
     total := u32(e.Arity()) +% u32(e.Regs())
+    hint := env.jobs.active_gen_reg
+    if hint != 0 && hint <= total {
+        if owner := OwnsGenFrame(&*env, fp, hint) { return some(owner) }
+    }
     var r: u32 = 1
     for r <= total {
-        v := env.vs.ReadReg(fp, r)
-        if IsGeneratorObj(&*env, v) {
-            g_idx := word.RefIndex(v)
-            hdr := GenHeaderOf(&*env, g_idx)
-            if GenStateOfHeader(hdr) == GenStateExecuting {
-                greg := GenSlotGet(&*env, g_idx, GenSlotGenReg)
-                afp := GenSlotGet(&*env, g_idx, GenSlotActiveFp)
-                if word.IsInt32(greg) && word.UnboxInt32(greg) == Trunc[i32](r) && !word.IsUndefined(afp) && UnboxU64Num(afp) == fp {
-                    return some(v)
-                }
+        if r != hint {
+            if owner := OwnsGenFrame(&*env, fp, r) {
+                env.jobs.active_gen_reg = r
+                return some(owner)
             }
         }
         r = r +% 1
@@ -321,6 +338,7 @@ GenStartAt(env: mut Env, fp: u64, x: &Exited): Resume {
     _ = GenSlotSetFrom(env, &t, 5, GenSlotCallee, 0)
     _ = GenSlotSetFrom(env, &t, 5, GenSlotNewTarget, 1)
     _ = GenSlotSetRaw(env, &t, 5, GenSlotFnIndex, BoxU64Num(u64(fn_idx)))
+    env.jobs.active_gen_reg = dest_reg
     _ = GenSlotSetRaw(env, &t, 5, GenSlotGenReg, word.BoxInt32(Trunc[i32](dest_reg)))
     _ = GenSlotSetRaw(env, &t, 5, GenSlotActiveFp, BoxU64Num(fp))
     env.vs.WriteReg(fp, dest_reg, t.Load(&*env.vs, 5))

@@ -25,6 +25,8 @@ import std.dyn
 /// Also holds the agent-private import-cell table (`A10`), primary-realm intrinsics (`A47`),
 /// per-agent `isolated(f)` identity cache (`A11`), cluster agent/module flags, and strong pinned roots (`L6-08`).
 export view struct JobQueue {
+    // A register hint only. Resuming another generator may replace it.
+    active_gen_reg: u32
     builtin_shapes: BuiltinShapes
     exits: List[ExitRecord]
     jobs: List[word.Value]
@@ -163,6 +165,7 @@ export JobQueue.NewWithRegexCache(a: &Arena, cache: mut regex.ProgramCache): Job
 
 JobQueue.NewCore(a: &Arena, cache: ?mut regex.ProgramCache): JobQueue from a, cache {
     return JobQueue(
+        active_gen_reg: 0,
         builtin_shapes: EmptyBuiltinShapes,
         exits: List[ExitRecord].New(a),
         jobs: List[word.Value].New(a),

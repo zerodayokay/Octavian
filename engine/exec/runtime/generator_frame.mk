@@ -211,6 +211,8 @@ PushAndRestoreGenFrame(env: mut Env, t: &Temps, gen_slot: u64): ?RestoredGen {
         env.vs.WriteFrameCell(fp, stack.CellArgsBase +% u64(i -% FrameHeaderWords), GenField(&saved, i))
     }
     env.vs.ClearFrameArgsOnly(fp)
+    r := GenField(&state, GenSlotGenReg)
+    env.jobs.active_gen_reg = if word.IsInt32(r) { Trunc[u32](word.UnboxInt32(r)) } else { u32(0) }
     _ = env.s.bt.CellStoreValue(env.s.c, st, closure.CaptureListBytes(GenStateLen), closure.CaptureListBytes(GenSlotActiveFp), BoxU64Num(fp))
     return some(RestoredGen(
         fp: fp,
