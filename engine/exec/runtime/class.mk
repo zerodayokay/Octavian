@@ -605,15 +605,15 @@ export InitializeInstanceElements(env: mut Env, t: &Temps, obj_slot: u64, ctor_s
                 ff_w := CaptureListAtIn(&*env, word.RefIndex(it.Load(&*env.vs, 2)), 3, 0)
                 fflags := Trunc[u8](Cast[u32](word.UnboxInt32(ff_w)))
                 it.Store(mut *env.vs, 3, CaptureListAtIn(&*env, word.RefIndex(it.Load(&*env.vs, 2)), 3, 1))
-                init_fn := CaptureListAtIn(&*env, word.RefIndex(it.Load(&*env.vs, 2)), 3, 2)
+                it.Store(mut *env.vs, 4, CaptureListAtIn(&*env, word.RefIndex(it.Load(&*env.vs, 2)), 3, 2))
                 is_priv := (fflags & lumen.ClassElemPrivate) != 0
-                if word.IsObject(init_fn) {
+                if word.IsObject(it.Load(&*env.vs, 4)) {
                     // 7.3.33 DefineField. A computed field initializer uses
                     // the original property key to name anonymous definitions.
                     res := if (fflags & lumen.ClassElemComputed) != 0 {
-                        Call(env, init_fn, t.Load(&*env.vs, obj_slot), &[it.Load(&*env.vs, 3)])
+                        Call(env, it.Load(&*env.vs, 4), t.Load(&*env.vs, obj_slot), &[it.Load(&*env.vs, 3)])
                     } else {
-                        Call0(env, init_fn, t.Load(&*env.vs, obj_slot))
+                        Call0(env, it.Load(&*env.vs, 4), t.Load(&*env.vs, obj_slot))
                     }
                     if word.IsSentinel(res) {
                         return res
