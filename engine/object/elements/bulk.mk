@@ -4,6 +4,7 @@
 // and evacuation records before publishing any new array storage.
 
 import oct_heap.barrier
+import oct_heap.cage
 import oct_heap.word
 
 const PresenceBits: u32 = 32
@@ -152,4 +153,30 @@ export InitPackedValues(h: mut ObjectHeap, dst: &StoreView, values: []word.Value
     }
     return h.bt.CellInitWords(h.c, dst.idx, dst.size, StoreHeaderBytes, values) &&
         FinishSlots(h, dst, StoreHeaderBytes, dst.len)
+}
+
+/// Copy a range of value slots into the same offsets of a fresh,
+/// unpublished store. Record nursery and evacuation edges before
+/// the owner links the store, just as InitValue does for one slot.
+export ObjectHeap.InitValueCopy(
+    mut self, src: u32, src_size: u64, dst: u32, dst_size: u64, off: u64, count: u32,
+): bool {
+    width := SlotWidth(CellAny)
+    if off < cage.ObjectHeaderBytes || off % width != 0 || off > src_size || off > dst_size ||
+        u64(count) > (src_size - off) / width || u64(count) > (dst_size - off) / width {
+        return false
+    }
+    if count == 0 { return true }
+    if src == dst || (self.agent_cx.stress & barrier.StressBarrierSlow) != 0 {
+        for i in 0..count {
+            pos := off +% u64(i) *% width
+            v := self.LoadValue(src, src_size, pos)
+            if !self.InitValue(dst, dst_size, pos, v) { return false }
+        }
+        return true
+    }
+    bytes := self.bt.CellBytes(self.c, src, src_size, off, u64(count) * width) else { return false }
+    if !self.bt.CellWriteBytes(self.c, dst, dst_size, off, bytes) { return false }
+    return barrier.FinishRange(self.c, mut *self.bt, mut *self.bctx, mut *self.agent_cx,
+        dst, dst_size, off, u64(count), false)
 }

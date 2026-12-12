@@ -1,3 +1,5 @@
+import cell
+import oct_heap.cage
 import oct_heap.halo
 import oct_heap.word
 
@@ -160,5 +162,60 @@ UnshiftReallocBody(h: mut ObjectHeap, ck: mut Checks, sys: &System) {
 test "B-1 E11 an unshift that reallocates keeps every element after the front gap in each lattice kind" (sys: &System) {
     var ck := NoChecks
     WithHeap(sys, TestSecret, UnshiftReallocBody, mut ck)
+    Assert(ck.failed == 0 && ck.seen > 0)
+}
+
+FreshOverflow(h: mut ObjectHeap, ck: mut Checks, cap: u32): u32 {
+    size := cell.OverflowCellSize(cap)
+    store := h.Alloc(size, cell.InternalShapeOverflowStore, 0).Must()
+    ck.That(h.StoreRaw32(store, size, cell.OffOverflowCap, cap))
+    ck.That(h.StoreRaw32(store, size, cell.OffOverflowHash, 0))
+    ck.That(h.bt.FillRawSlots(h.c, store, size, cell.OverflowHeaderBytes, cap, word.Undefined))
+    return store
+}
+
+// An unpublished old destination can be reserved before attaching the
+// nursery. No safepoint separates the two copies in this fixture.
+OverflowCopyBody(h: mut ObjectHeap, ck: mut Checks, sys: &System) {
+    _ = sys
+    obj := NewObject(h, ck, 0)
+    old_value := word.EncodeObjectUnchecked(NewObject(h, ck, 0))
+    start_size := cell.OverflowCellSize(4)
+    mid_size := cell.OverflowCellSize(8)
+    last_size := cell.OverflowCellSize(16)
+    start := FreshOverflow(h, ck, 4)
+    last := FreshOverflow(h, ck, 16)
+    ck.That(!halo.IndexInNursery(&*h.bt, start) && !halo.IndexInNursery(&*h.bt, last))
+    off := cell.OverflowHeaderBytes
+    ck.That(h.InitValue(start, start_size, cell.OverflowSlotOffset(0), old_value))
+    ck.That(h.InitValue(start, start_size, cell.OverflowSlotOffset(2), word.True))
+    ck.That(h.StoreRef32(obj, cage.ObjectHeaderBytes, cage.OffOverflow, start))
+
+    h.agent_cx.agent_id = 1
+    h.nursery.FixCapacity(1)
+    h.nursery.Attach(h.c, mut *h.agent_cx)
+    mid := FreshOverflow(h, ck, 8)
+    ck.That(halo.IndexInNursery(&*h.bt, mid))
+    ck.That(h.InitValueCopy(start, start_size, mid, mid_size, off, 4))
+    ck.That(h.StoreRef32(obj, cage.ObjectHeaderBytes, cage.OffOverflow, mid))
+    ck.That(h.bctx.RememberedLen() == 1)
+    young := NewObject(h, ck, 0)
+    ck.That(halo.IndexInNursery(&*h.bt, young))
+    young_value := word.EncodeObjectUnchecked(young)
+    ck.That(h.StoreValue(mid, mid_size, cell.OverflowSlotOffset(4), young_value))
+    ck.That(!h.InitValueCopy(mid, mid_size, last, last_size, off, 9))
+    ck.That(h.LoadValue(last, last_size, off) == word.Undefined)
+    ck.That(h.InitValueCopy(mid, mid_size, last, last_size, off, 8))
+    ck.That(h.bctx.RememberedLen() == 2)
+    ck.That(h.StoreRef32(obj, cage.ObjectHeaderBytes, cage.OffOverflow, last))
+    for i in 0..16 {
+        expected := if i == 0 { old_value } else if i == 2 { word.True } else if i == 4 { young_value } else { word.Undefined }
+        ck.That(h.LoadValue(last, last_size, cell.OverflowSlotOffset(Trunc[u32](i))) == expected)
+    }
+}
+
+test "overflow copies remember old-to-young edges both on linking and when growing into old space" (sys: &System) {
+    var ck := NoChecks
+    WithHeap(sys, TestSecret, OverflowCopyBody, mut ck)
     Assert(ck.failed == 0 && ck.seen > 0)
 }
