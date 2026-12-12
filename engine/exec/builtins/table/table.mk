@@ -461,8 +461,8 @@ export const Intrinsics: []IntrinsicRow = [
     Fun(realm.IntrinsicId.WebAssemblyLinkError, realm.IntrinsicId.Error, "LinkError", 1, wasm.WebAssemblyLinkErrorConstructor, true),
     Ord(realm.IntrinsicId.WebAssemblyRuntimeErrorProto, realm.IntrinsicId.ErrorProto),
     Fun(realm.IntrinsicId.WebAssemblyRuntimeError, realm.IntrinsicId.Error, "RuntimeError", 1, wasm.WebAssemblyRuntimeErrorConstructor, true),
-    NonCtor(realm.IntrinsicId.Escape, "escape", 1, global.EscapeNative),
-    NonCtor(realm.IntrinsicId.Unescape, "unescape", 1, global.UnescapeNative),
+    NonCtor(realm.IntrinsicId.Escape, "escape", 1, string.EscapeNative),
+    NonCtor(realm.IntrinsicId.Unescape, "unescape", 1, string.UnescapeNative),
 ]
 
 /// The global object's properties (ECMA-262 19): L1's constructors, namespaces and functions (10a, L-145), and the

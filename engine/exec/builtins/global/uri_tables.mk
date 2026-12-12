@@ -7,7 +7,8 @@ const ByteCount: int = 256
 const Percent: u8 = 0x25
 const LowerU: u8 = 0x75
 const EscapeBytes: int = 3
-const LongEscapeBytes: int = 6
+/// The length of the longest Annex B escape (%uXXXX).
+export const LongEscapeBytes: int = 6
 const NibbleBits: u8 = 4
 const NibbleMask: u8 = 0x0f
 const ByteBits: u16 = 8

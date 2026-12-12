@@ -219,7 +219,8 @@ WithBaseObjectAt(env: mut Env, fp: u64, x: &Exited): Resume {
         resume.raise = InternalIn(env)
         return resume
     }
-    t := ReserveTopWith(env, &[In(&*env, fp, x, 2), word.Undefined, word.Undefined]) else {
+    initial := [In(&*env, fp, x, 2), word.Undefined, word.Undefined]
+    t := ReserveTopWith(env, &initial) else {
         return resume
     }
     defer Release(env, t)

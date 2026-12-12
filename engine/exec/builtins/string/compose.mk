@@ -204,10 +204,10 @@ export StringFromCharCode(env: mut runtime.Env, fp: u64): word.Value {
     // surrogate pair without setting up an entire balanced rope builder.
     if argc == 1 || argc == 2 {
         a := runtime.Arg(&*env, fp, 0)
-        b := runtime.Arg(&*env, fp, 1)
-        if word.IsInt32(a) && (argc == 1 || word.IsInt32(b)) {
+        arg_b := runtime.Arg(&*env, fp, 1)
+        if word.IsInt32(a) && (argc == 1 || word.IsInt32(arg_b)) {
             first := Trunc[u16](word.UnboxInt32(a))
-            second := if argc == 2 { Trunc[u16](word.UnboxInt32(b)) } else { u16(0) }
+            second := if argc == 2 { Trunc[u16](word.UnboxInt32(arg_b)) } else { u16(0) }
             return ShortCharCodes(env, first, second, argc == 2)
         }
     }
