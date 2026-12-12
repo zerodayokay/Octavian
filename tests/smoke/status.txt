@@ -74,3 +74,4 @@ dynamic_references pass
 property_key_order pass
 eval_scopes pass
 uri_strings pass
+ray_frames pass

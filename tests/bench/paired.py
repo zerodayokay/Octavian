@@ -47,7 +47,7 @@ def peak_working_set(child):
     return counters.peak
 
 
-def worker_input(root, count):
+def worker_input(root, count, config):
     """Replay distinct, unmodified Unicode cases in a single warm cluster."""
     directory = root / "test/built-ins/RegExp/property-escapes/generated"
     files = sorted(directory.glob("Script_-_*.js"), key=lambda path: path.name)[:count]
@@ -57,7 +57,7 @@ def worker_input(root, count):
     for index, path in enumerate(files, 1):
         request = dict(id=index, path=path.resolve().as_posix(), mode="sloppy",
                        includes=["assert.js", "sta.js", "regExpUtils.js"],
-                       canBlock=True, configuration="default", timeout_ms=10000)
+                       canBlock=True, configuration=config, timeout_ms=10000)
         request["async"] = False
         lines.append(json.dumps(request) + "\n")
     return "".join(lines).encode()
@@ -76,8 +76,9 @@ def checked_results(stdout, count):
     return f"{count} pass {digest}".encode()
 
 
-def measure(exe, case, requests=None):
-    args = ["--test262", "--config=default"] if requests else [f"tests/bench/{case}.js"]
+def measure(exe, case, config, requests=None):
+    args = [f"--config={config}"]
+    args.append("--test262" if requests else f"tests/bench/{case}.js")
     command = [str(exe), *args]
     start = time.perf_counter_ns()
     with subprocess.Popen(command, stdin=subprocess.PIPE if requests else None,
@@ -97,12 +98,12 @@ def measure(exe, case, requests=None):
         return stdout, elapsed, peak_working_set(child)
 
 
-def compare(binaries, case, pairs, requests=None):
+def compare(binaries, case, pairs, config, requests=None):
     reference = None
     samples = [[], []]
     for iteration in range(pairs + 1):
         for index in ((1, 0) if iteration % 2 == 0 else (0, 1)):
-            output, elapsed, peak = measure(binaries[index], case, requests)
+            output, elapsed, peak = measure(binaries[index], case, config, requests)
             if reference is None:
                 reference = output
             if output != reference:
@@ -111,7 +112,7 @@ def compare(binaries, case, pairs, requests=None):
                 samples[index].append((elapsed, peak))
     times = [statistics.median(t for t, _ in group) for group in samples]
     peaks = [statistics.median(p for _, p in group) if group[0][1] else None for group in samples]
-    return dict(case=case, stdout=reference.decode().strip(), median_ms=times,
+    return dict(case=case, config=config, stdout=reference.decode().strip(), median_ms=times,
                 ratio=times[0] / times[1], median_peak_bytes=peaks, samples=samples)
 
 
@@ -120,6 +121,7 @@ if __name__ == "__main__":
     parser.add_argument("baseline", type=Path)
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--pairs", type=int, default=8)
+    parser.add_argument("--config", choices=("default", "ray"), default="default")
     parser.add_argument("--cases", nargs="+", choices=FIXTURES, default=FIXTURES)
     parser.add_argument("--worker-suite", type=Path,
                         help="instead of JS fixtures, use this pinned Test262 checkout")
@@ -131,8 +133,8 @@ if __name__ == "__main__":
     if args.worker_suite:
         if args.worker_count < 1:
             parser.error("worker count must be positive")
-        jobs = worker_input(args.worker_suite, args.worker_count)
-        print(json.dumps(compare(binaries, "worker-unicode", args.pairs, jobs)), flush=True)
+        jobs = worker_input(args.worker_suite, args.worker_count, args.config)
+        print(json.dumps(compare(binaries, "worker-unicode", args.pairs, args.config, jobs)), flush=True)
     else:
         for fixture in args.cases:
-            print(json.dumps(compare(binaries, fixture, args.pairs)), flush=True)
+            print(json.dumps(compare(binaries, fixture, args.pairs, args.config)), flush=True)
