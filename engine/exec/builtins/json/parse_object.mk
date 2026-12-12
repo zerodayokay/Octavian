@@ -195,7 +195,7 @@ Parser.ObjectFast(mut self, env: mut runtime.Env, depth: u32): word.Value {
         self.pos += 1
         return self.MaterializeObject(env, self.val_sp, self.key_sp, 0, 0, 0)
     }
-    if self.val_sp + 2 >= ValTempsCap {
+    if self.val_sp + 2 >= Cast[u64](self.val_buf.Len()) {
         return self.ObjectDeepSlow(env, depth)
     }
     vbase := self.val_sp
@@ -285,7 +285,7 @@ Parser.ObjectFast(mut self, env: mut runtime.Env, depth: u32): word.Value {
         if hit_way >= 0 {
             tpl := tpls[hit_way]
             tcount := u32(tpl.prop_count)
-            if vbase +% u64(tcount) +% 2 <= ValTempsCap {
+            if vbase +% u64(tcount) +% 2 <= Cast[u64](self.val_buf.Len()) {
                 ob := Cast[int](tpl.offs_base)
                 var idx: u32 = 1
                 var matched_all := true
@@ -457,7 +457,7 @@ Parser.ObjectFastLoop(
             return v
         }
         // Spill to a live object on array-index key (PR1), >64 unique properties, or `val_temps` capacity.
-        if kinfo.is_index || count >= MaxFastObjProps || self.val_sp + 1 >= ValTempsCap {
+        if kinfo.is_index || count >= MaxFastObjProps || self.val_sp + 1 >= Cast[u64](self.val_buf.Len()) {
             park := self.val_sp
             self.val_temps.Store(mut *env.vs, park, v)
             self.val_sp = park +% 1
