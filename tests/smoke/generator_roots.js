@@ -51,5 +51,32 @@ Promise.resolve().then(() => {
         check(it.next(2).value === 9 + i, "live arguments");
     }
     check(it.next().value === extra && it.next().done, "overflow argument");
+    // The two invocations suspend at the same PC but have different
+    // overflow argument spans. Each replacement must survive compaction.
+    function* repeat(first) {
+        let current = first, last = first;
+        for (;;) {
+            const sent = yield [current, arguments.length, arguments[2], this, last];
+            if (sent === null) return current;
+            last = current;
+            current = sent;
+        }
+    }
+    const receiver = {};
+    const pair = [repeat.call(receiver, extra), repeat.call(receiver, extra, 2, receiver)];
+    let previous = [extra, extra];
+    for (let i = 0; i < 32; ++i) {
+        for (let j = 0; j < pair.length; ++j) {
+            const next = {i, j};
+            const r = pair[j].next(next);
+            check(r.value[0] === (i === 0 ? previous[j] : next), "same PC");
+            check(r.value[1] === (j ? 3 : 1) && r.value[2] === (j ? receiver : undefined), "arity");
+            check(r.value[4] === previous[j], "live local");
+            check(r.value[3] === receiver, "this");
+            if (i !== 0) previous[j] = next;
+            $262.gc();
+        }
+    }
+    check(pair[0].next(null).value === previous[0] && pair[1].next(null).value === previous[1], "final send");
     print("generator roots ok");
 }).catch(e => print("failure", e));

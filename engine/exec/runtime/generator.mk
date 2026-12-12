@@ -227,11 +227,15 @@ struct FrameOwner {
     header: u64
     state: u32
     saved: u32
+    arity: u32
+    regs: u32
+    previous_pc: u32
+    same_this: bool
 }
 
 // Validate ownership even on a hint hit. A nested call can overwrite
 // the hint, and VM stack addresses are reused after every return.
-OwnsGenFrame(env: &Env, fp: u64, r: u32): ?FrameOwner {
+OwnsGenFrame(env: &Env, fp: u64, r: u32, arity: u32, regs: u32): ?FrameOwner {
     v := env.vs.ReadReg(fp, r)
     owner_cell := GeneratorCell(env, v) else { return none }
     header := owner_cell.Value(OffGenHeader)
@@ -243,7 +247,12 @@ OwnsGenFrame(env: &Env, fp: u64, r: u32): ?FrameOwner {
     if word.IsInt32(reg) && word.UnboxInt32(reg) == Trunc[i32](r) && !word.IsUndefined(active) && UnboxU64Num(active) == fp {
         saved := GenField(&state, GenSlotSavedRegs)
         idx := if word.IsObject(saved) { word.RefIndex(saved) } else { u32(0) }
-        return some(FrameOwner(reg: r, header: header, state: st, saved: idx))
+        pc := GenField(&state, GenSlotSuspendPc)
+        return some(FrameOwner(
+            reg: r, header: header, state: st, saved: idx, arity: arity, regs: regs,
+            previous_pc: if word.IsUndefined(pc) { u32(0xFFFF_FFFF) } else { Trunc[u32](UnboxU64Num(pc)) },
+            same_this: GenField(&state, GenSlotThis) == env.vs.ReadReg(fp, 0),
+        ))
     }
     return none
 }
@@ -253,15 +262,17 @@ FindFrameOwner(env: mut Env, fp: u64): ?FrameOwner {
     e := env.code.GetFunction(fn_idx) else {
         return none
     }
-    total := u32(e.Arity()) +% u32(e.Regs())
+    arity := u32(e.Arity())
+    regs := u32(e.Regs())
+    total := arity +% regs
     hint := env.jobs.active_gen_reg
     if hint != 0 && hint <= total {
-        if owner := OwnsGenFrame(&*env, fp, hint) { return some(owner) }
+        if owner := OwnsGenFrame(&*env, fp, hint, arity, regs) { return some(owner) }
     }
     var r: u32 = 1
     for r <= total {
         if r != hint {
-            if owner := OwnsGenFrame(&*env, fp, r) {
+            if owner := OwnsGenFrame(&*env, fp, r, arity, regs) {
                 env.jobs.active_gen_reg = r
                 return some(owner)
             }

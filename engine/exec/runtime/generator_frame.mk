@@ -13,6 +13,7 @@ import oct_heap.stack
 import oct_heap.word
 import oct_object.closure
 import oct_object.string
+import std.math
 
 // The frame prefix is invariant across suspensions of one invocation.
 // Arguments follow, then local registers, then any overflow arguments.
@@ -105,18 +106,75 @@ SaveFrameWords(env: mut Env, fp: u64, st: u32, saved: u32, x: &Exited, dest_reg:
     return h.StoreValue(st, size, closure.CaptureListBytes(GenSlotThis), env.vs.ReadReg(fp, 0))
 }
 
+// The formal arguments, live locals, and overflow arguments of a small
+// frame fit in one word. A verified function image is immutable, and its
+// address is never reused by the agent. The same PC and argument span
+// therefore describe exactly the same live fields on each suspension.
+const CompactCells: u32 = 64
+const FramePlanSlots: int = 4
+struct FramePlan {
+    address: uint
+    pc: u32
+    cells: u32
+    mask: u64
+}
+
+const EmptyPlan: FramePlan = FramePlan(address: 0, pc: 0, cells: 0, mask: 0)
+
+CompactFramePlan(env: mut Env, fp: u64, x: &Exited, arity: u32, regs: u32, cells: u32): ?FramePlan {
+    img := FrameImage(&*env.code, &*env.vs, fp) else { return none }
+    address := img.Ref().Addr()
+    slot := int((Trunc[u32](address >> 4) ^ x.ins.pc) & u32(FramePlanSlots - 1))
+    plan := env.jobs.frame_plans[slot]
+    if plan.address == address && plan.pc == x.ins.pc && plan.cells == cells {
+        return some(plan)
+    }
+    live := lumen.ImageSuspendMap(img.Bytes(), x.ins.operands[2].val, x.ins.pc, regs) else { return none }
+    var mask: u64 = 0
+    for i in 0..cells {
+        if i < arity || i >= arity +% regs || live.KeepsReg(i -% arity) {
+            mask = mask | (u64(1) << u64(i))
+        }
+    }
+    found := FramePlan(address: address, pc: x.ins.pc, cells: cells, mask: mask)
+    env.jobs.frame_plans[slot] = found
+    return some(found)
+}
+
+// Only for repeated suspensions at the same verified instruction. All
+// dead words were set to undefined at the preceding suspension. The
+// receiver and program counters are unchanged. The list still needs
+// barriers on every replacement, including during concurrent marking.
+ResaveFrame(env: mut Env, fp: u64, owner: &FrameOwner, plan: &FramePlan): bool {
+    size := closure.CaptureListBytes(FrameHeaderWords +% plan.cells)
+    r := env.s.bt.ReadCell(env.s.c, owner.saved, size) else { return false }
+    if r.U32(closure.OffCaptureListCount) != FrameHeaderWords +% plan.cells { return false }
+    var pending := plan.mask
+    for pending != 0 {
+        i := Trunc[u32](math.TrailingZeros64(pending))
+        pending = pending & (pending -% 1)
+        off := closure.CaptureListBytes(i +% FrameHeaderWords)
+        value := env.vs.ReadFrameCell(fp, stack.CellArgsBase +% u64(i))
+        if r.Value(off) == value { continue }
+        var h := HeapOf(mut *env.s)
+        if !h.StoreValue(owner.saved, size, off, value) { return false }
+    }
+    return env.s.bt.CellStoreValue(env.s.c, owner.state, closure.CaptureListBytes(GenStateLen), closure.CaptureListBytes(GenSlotActiveFp), word.Undefined)
+}
+
 // Once a frame has its traced list, saving touches neither the allocator
 // nor script. Both the generator and input stay rooted in the live frame.
 SaveOwnedFrame(env: mut Env, fp: u64, x: &Exited, owner: &FrameOwner): bool {
-    fn_idx := stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))
-    e := env.code.GetFunction(fn_idx) else {
-        return false
-    }
-    arity := u32(e.Arity())
-    regs := u32(e.Regs())
+    arity := owner.arity
+    regs := owner.regs
     argc := Trunc[u32](env.vs.ReadFrameCell(fp, stack.CellArgc))
     args := if argc > arity { argc } else { arity }
-    len := FrameHeaderWords +% args +% regs
+    cells := args +% regs
+    if cells <= CompactCells && owner.same_this && owner.previous_pc == x.ins.pc {
+        plan := CompactFramePlan(env, fp, x, arity, regs, cells) else { return false }
+        return ResaveFrame(env, fp, owner, &plan)
+    }
+    len := FrameHeaderWords +% cells
     return SaveFrameWords(env, fp, owner.state, owner.saved, x, Reg(x, 0), arity, regs, len)
 }
 

@@ -29,6 +29,7 @@ export view struct JobQueue {
     active_gen_reg: u32
     /// Fixed storage for native and interpreted character loads. Traced by AgentRoots.
     export ascii_units: [AsciiCount]word.Value
+    frame_plans: [FramePlanSlots]FramePlan
     builtin_shapes: BuiltinShapes
     exits: List[ExitRecord]
     jobs: List[word.Value]
@@ -169,6 +170,7 @@ JobQueue.NewCore(a: &Arena, cache: ?mut regex.ProgramCache): JobQueue from a, ca
     return JobQueue(
         active_gen_reg: 0,
         ascii_units: [word.Undefined; AsciiCount],
+        frame_plans: [EmptyPlan; FramePlanSlots],
         builtin_shapes: EmptyBuiltinShapes,
         exits: List[ExitRecord].New(a),
         jobs: List[word.Value].New(a),
