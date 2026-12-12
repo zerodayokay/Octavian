@@ -40,12 +40,11 @@ struct RequestQueue {
 // it in the generator's traced field. The less frequent pending-await
 // record belongs to the execution state and dies on completion.
 ReadRequests(env: &Env, g: u32): ?RequestQueue {
-    return ReadRequestList(env, env.s.bt.CellLoadValue(env.s.c, g, GenCellBytes, OffGenAsyncQueue))
+    return ReadRequestList(env, env.s.bt.CellLoadRef32(env.s.c, g, GenCellBytes, OffGenAsyncQueue))
 }
 
-ReadRequestList(env: &Env, q: word.Value): ?RequestQueue {
-    if !word.IsObject(q) { return none }
-    idx := word.RefIndex(q)
+ReadRequestList(env: &Env, idx: u32): ?RequestQueue {
+    if idx == 0 { return none }
     hdr := env.s.bt.ReadCell(env.s.c, idx, closure.CaptureListBytes(QueueHeader)) else { return none }
     n := hdr.U32(closure.OffCaptureListCount)
     if n <= QueueHeader || n > QueueHeader + MaxAsyncRequests * AsyncReqStride { return none }
@@ -96,7 +95,7 @@ GrowRequests(env: mut Env, t: &Temps, slot: u64, current: u32): word.Value {
     dest := word.RefIndex(next.Load(&*env.vs, 0))
     if !out.StoreValue(dest, size, closure.CaptureListBytes(QueueHead), word.BoxInt32(0)) ||
         !out.StoreValue(word.RefIndex(next.Load(&*env.vs, 0)), size, closure.CaptureListBytes(QueueCount), word.BoxInt32(Trunc[i32](current))) ||
-        !out.StoreValue(g, GenCellBytes, OffGenAsyncQueue, next.Load(&*env.vs, 0)) {
+        !out.StoreRef32(g, GenCellBytes, OffGenAsyncQueue, word.RefIndex(next.Load(&*env.vs, 0))) {
         return InternalIn(env)
     }
     return word.Undefined
@@ -170,7 +169,7 @@ RunningRequestQueue(env: &Env, receiver: word.Value): ?RequestQueue {
     if GenKindOfHeader(header) != GenKindAsyncGen { return none }
     state := GenStateOfHeader(header)
     if state != GenStateExecuting && state != GenStateAwaitingReturn { return none }
-    q := ReadRequestList(env, owner.Value(OffGenAsyncQueue)) else { return none }
+    q := ReadRequestList(env, owner.U32(OffGenAsyncQueue)) else { return none }
     if q.count == q.capacity { return none }
     return some(q)
 }
@@ -240,7 +239,7 @@ RemoveRequest(env: mut Env, gen_idx: u32, q: &RequestQueue): bool {
     // leaves. A short queue can be reused even across a full drain.
     if q.count == 1 && q.capacity > InitialRequests {
         var h := HeapOf(mut *env.s)
-        return h.StoreValue(gen_idx, GenCellBytes, OffGenAsyncQueue, word.Undefined)
+        return h.StoreRef32(gen_idx, GenCellBytes, OffGenAsyncQueue, 0)
     }
     return ShiftRequest(env.s.c, mut *env.s.bt, mut *env.s.bctx, mut *env.s.agent_cx, q)
 }

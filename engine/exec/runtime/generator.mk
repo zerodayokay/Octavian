@@ -1,8 +1,8 @@
 // Why: sync generators, async functions, and async generators suspend and resume frame
 // registers, promises, and execution state across yields and awaits.
 // What: internal runtime execution helpers for Generator, AsyncFunction, and AsyncGenerator.
-// How: backs suspended state on cell.InstanceGenerator with a GC-traced CaptureList of
-// live registers, pc, promise capability, and queued async requests.
+// How: an InstanceSuspension points to separate traced lists for live frame
+// registers and the async request queue. Either list can outlive the other.
 
 import oct_front.lumen
 import oct_front.spectrum.ops
@@ -18,11 +18,10 @@ import oct_object.realm
 import oct_object.shape
 
 // Generators, Async Functions, and Async Generators runtime execution (ECMA-262 27.5, 27.6, 27.7; O06 Step 6).
-// Uses `cell.InstanceGenerator` (3 fixed words: `+16` raw magic/kind/state/flags, `+24` FieldKindValue request queue,
-// `+32` FieldKindRef32Lo `state_cl` CaptureList cage index + `+36` raw `0`) so all live frame registers & promises
-// stay 100% GC-traced and HV1 V7-clean under moving nursery and evacuating GC.
+// The request queue can survive frame completion. Each half of the second
+// word is a traced cage index. Neither list is a JavaScript value.
 
-/// Distinct high-32 magic for real Generator / AsyncFunction / AsyncGenerator cells (vs ShadowRealm & InternalReg).
+/// Signature for the generator state word.
 const MagicGeneratorHigh: u64 = 0x4F43_474E_0000_0000
 const MagicGeneratorMask: u64 = 0xFFFF_FFFF_0000_0000
 
@@ -44,9 +43,8 @@ const GenFlagWrapYield: u32 = 1 << 2
 
 const OffGenHeader: u64 = 16
 const OffGenAsyncQueue: u64 = 24
-const OffGenStateRef: u64 = 32
-const OffGenStateHiPad: u64 = 36
-const GenCellBytes: u64 = 40
+const OffGenStateRef: u64 = 28
+const GenCellBytes: u64 = 32
 
 // Fixed prefix of the traced state list. The tail is the function's
 // suspendable frame in VM order. A missing argc means no saved frame yet.
@@ -77,7 +75,7 @@ PackGenHeader(kind: u32, state: u32, flags: u32): u64 {
 GeneratorCell(env: &Env, v: word.Value): ?trusted.CellReader {
     if !word.IsObject(v) { return none }
     header := env.s.bt.ReadCell(env.s.c, word.RefIndex(v), cage.ObjectHeaderBytes) else { return none }
-    if env.ss.Table().Ref(header.U32(cage.OffShapeId)).Header().instance_type != cell.InstanceGenerator { return none }
+    if env.ss.Table().Ref(header.U32(cage.OffShapeId)).Header().instance_type != cell.InstanceSuspension { return none }
     owner_cell := header.Resize(GenCellBytes) else { return none }
     if (owner_cell.Value(OffGenHeader) & MagicGeneratorMask) != MagicGeneratorHigh { return none }
     return some(owner_cell)
@@ -196,7 +194,7 @@ AllocGeneratorObj(env: mut Env, kind: u32, proto_w: word.Value, cells: u32): wor
     }
     t.Store(mut *env.vs, 1, word.EncodeObjectUnchecked(st_idx))
 
-    key := shape.MakeRootShapeKey(cell.InstanceGenerator, realm.EncodeIntrinsicProto(realm.IntrinsicId.ObjectProto), 0, 3, env.realm.Subspace(), 0)
+    key := shape.MakeRootShapeKey(cell.InstanceSuspension, realm.EncodeIntrinsicProto(realm.IntrinsicId.ObjectProto), 0, cell.SuspensionWords, env.realm.Subspace(), 0)
     sid := env.ss.GetOrCreateRootShape(none, key) else err {
         return Fault(env, err)
     }
@@ -206,8 +204,7 @@ AllocGeneratorObj(env: mut Env, kind: u32, proto_w: word.Value, cells: u32): wor
         return Fault(env, err)
     }
     if !h2.StoreRaw64(o.idx, o.size, OffGenHeader, PackGenHeader(kind, GenStateExecuting, 0)) ||
-        !h2.InitValue(o.idx, o.size, OffGenAsyncQueue, word.Undefined) ||
-        !h2.StoreRaw32(o.idx, o.size, OffGenStateHiPad, 0) ||
+        !h2.InitRef32(o.idx, o.size, OffGenAsyncQueue, 0) ||
         !h2.InitRef32(o.idx, o.size, OffGenStateRef, word.RefIndex(t.Load(&*env.vs, 1))) {
         return InternalIn(env)
     }
@@ -365,7 +362,7 @@ GenStartAt(env: mut Env, fp: u64, x: &Exited): Resume {
         }
         t.Store(mut *env.vs, 5, g)
     } else {
-        // AsyncFunction: allocate internal InstanceGenerator + NewPromiseCapability(%Promise%).
+        // AsyncFunction: allocate internal InstanceSuspension + NewPromiseCapability(%Promise%).
         t.Store(mut *env.vs, 2, PromiseConstructorOf(&*env))
         made := NewPromiseCapability(env, &t, 2, false)
         if word.IsSentinel(made) {

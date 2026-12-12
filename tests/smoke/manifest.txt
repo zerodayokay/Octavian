@@ -115,6 +115,7 @@ proxy.js
 proxy_dispatch.js
 proxy_forward.js
 proxy_lookup.js
+queue_lifetime.js
 ray_frames.js
 record_constructors.js
 reflect.js

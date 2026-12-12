@@ -150,7 +150,7 @@ export const InstanceBigUint64Array: u16 = 42
 /// O10 instance type: Promise object.
 export const InstancePromise: u16 = 43
 
-/// O10 instance type: generator instance object (CT10).
+/// Tagged utility cells such as array iterators. Suspended frames have a separate layout.
 export const InstanceGenerator: u16 = 44
 
 /// O10 instance type: module namespace exotic object (EX7).
@@ -192,6 +192,13 @@ export const InstanceMapIterator: u16 = 58
 
 /// The iterator returned by Set.prototype.values, keys and entries.
 export const InstanceSetIterator: u16 = 59
+
+/// A suspended generator or async function owns a frame and an optional
+/// request queue. Both point to internal capture lists, never JS objects.
+export const InstanceSuspension: u16 = 60
+
+/// The first word records the execution state. The second holds two traced references.
+export const SuspensionWords: u8 = 2
 
 /// Collections store a table index and the last live count in one word.
 export const CollectionWords: u8 = 1
@@ -374,6 +381,7 @@ export PopulateInstanceTypeTable(tbl: mut trusted.InstanceTypeTable): vm.Error!v
     }
     try tbl.Register(MakeDesc(InstancePromise, 3, 0, 1, raw_k, val, ref_pair, 0))
     try tbl.Register(MakeDesc(InstanceGenerator, 3, 0, 1, raw_k, val, ref_lo, 0))
+    try tbl.Register(MakeDesc(InstanceSuspension, SuspensionWords, 0, 1, raw_k, ref_pair, 0, 0))
     try tbl.Register(MakeDesc(InstanceModuleNamespace, 2, 0, 1, raw_k, ref_lo, 0, 0))
     try tbl.Register(MakeDesc(InstanceWindowProxy, 1, 0, 1, val, 0, 0, 0))
     try tbl.Register(MakeDesc(InstanceNativeClass, 2, 0, 1, raw_k, raw_k, 0, 0))
