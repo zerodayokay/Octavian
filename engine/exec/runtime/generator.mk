@@ -653,6 +653,14 @@ AsyncResume(env: mut Env, t: Temps, is_reject: bool, cache: ?mut RayFrameCache):
         if HeapLost(&*env) { return word.Term }
         if !env.pk.Pending() && ray.run_env.IsSome() {
             _ = SetGenHeader(env, &t, 0, kind, GenStateSuspendedYield, flags)
+            if kind == GenKindAsyncGen {
+                if advanced := TryAdvanceYield(env, t) {
+                    match advanced {
+                        .ResumeNext { return ResumeQueuedRequest(env, t, flags, cache) }
+                        .Done(status) { return status }
+                    }
+                }
+            }
             return ResolveYield(env, &t, cache)
         }
     }

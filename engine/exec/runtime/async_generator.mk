@@ -122,32 +122,36 @@ AsyncGenResumeNextIn(env: mut Env, t: Temps, cache: ?mut RayFrameCache): word.Va
             return AsyncGenAwaitReturn(env, &t, 0, 2)
         }
 
-        // SuspendedStart (with Next) or SuspendedYield (with any mode): resume generator body!
-        _ = SetGenHeader(env, &t, 0, GenKindAsyncGen, GenStateExecuting, flags)
-
-        var prev_realm: ?u32 = none
-        if env.realm.SecondaryRealmCount() != 0 {
-            callee := GenSlotGet(&*env, word.RefIndex(t.Load(&*env.vs, 0)), GenSlotCallee)
-            prev_realm = SwitchEnvToCalleeRealm(env, callee)
-        }
-        ray := env.ray else {
-            RestoreEnvFromCalleeRealm(env, prev_realm)
-            return InternalIn(env)
-        }
-        frame := PushAndRestoreGenFrame(env, &t, 0) else {
-            RestoreEnvFromCalleeRealm(env, prev_realm)
-            return word.Exc
-        }
-        mode := word.UnboxInt32(t.Load(&*env.vs, 1 +% u64(AsyncReqOffMode)))
-        start := ResumeYieldAt(env, &ray, &frame, &t, mode, 2)
-        res := ray.RunWithCache(env, frame.fp, start, cache)
-        is_term := res == word.Term
-        RestoreEnvFromCalleeRealm(env, prev_realm)
-        if is_term {
-            return word.Term
-        }
-        return word.Undefined
+        return ResumeQueuedRequest(env, t, flags, cache)
     }
+}
+
+ResumeQueuedRequest(env: mut Env, t: Temps, flags: u32, cache: ?mut RayFrameCache): word.Value {
+    // SuspendedStart (with Next) or SuspendedYield (with any mode): resume generator body!
+    _ = SetGenHeader(env, &t, 0, GenKindAsyncGen, GenStateExecuting, flags)
+
+    var prev_realm: ?u32 = none
+    if env.realm.SecondaryRealmCount() != 0 {
+        callee := GenSlotGet(&*env, word.RefIndex(t.Load(&*env.vs, 0)), GenSlotCallee)
+        prev_realm = SwitchEnvToCalleeRealm(env, callee)
+    }
+    ray := env.ray else {
+        RestoreEnvFromCalleeRealm(env, prev_realm)
+        return InternalIn(env)
+    }
+    frame := PushAndRestoreGenFrame(env, &t, 0) else {
+        RestoreEnvFromCalleeRealm(env, prev_realm)
+        return word.Exc
+    }
+    mode := word.UnboxInt32(t.Load(&*env.vs, 1 +% u64(AsyncReqOffMode)))
+    start := ResumeYieldAt(env, &ray, &frame, &t, mode, 2)
+    res := ray.RunWithCache(env, frame.fp, start, cache)
+    is_term := res == word.Term
+    RestoreEnvFromCalleeRealm(env, prev_realm)
+    if is_term {
+        return word.Term
+    }
+    return word.Undefined
 }
 
 // ECMA-262 27.6.3.5 AsyncGeneratorAwaitReturn(generator): awaits return value before settling head request.

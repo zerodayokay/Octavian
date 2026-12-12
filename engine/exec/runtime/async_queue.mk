@@ -229,20 +229,81 @@ PopRequestPromise(env: mut Env, gen_idx: u32, dst: &Temps, slot: u64): bool {
 }
 
 RemoveRequest(env: mut Env, gen_idx: u32, q: &RequestQueue): bool {
-    base := q.Base(0)
     // Let a burst's oversized backing store die when the last request
     // leaves. A short queue can be reused even across a full drain.
     if q.count == 1 && q.capacity > InitialRequests {
         var h := HeapOf(mut *env.s)
         return h.StoreValue(gen_idx, GenCellBytes, OffGenAsyncQueue, word.Undefined)
     }
-    var h := HeapOf(mut *env.s)
+    return ShiftRequest(env.s.c, mut *env.s.bt, mut *env.s.bctx, mut *env.s.agent_cx, q)
+}
+
+ShiftRequest(
+    c: &cage.Cage, bt: mut trusted.BlockTable, bctx: mut barrier.BarrierContext, agent: mut cx.Cx,
+    q: &RequestQueue,
+): bool {
+    base := q.Base(0)
     // Discard references with barriers. Clear the immediate mode with the cursors.
     if !word.IsUndefined(GenField(&q.data, base +% AsyncReqOffVal)) &&
-        !h.StoreValue(q.idx, q.size, closure.CaptureListBytes(base +% AsyncReqOffVal), word.Undefined) { return false }
-    if !h.StoreValue(q.idx, q.size, closure.CaptureListBytes(base +% AsyncReqOffPromise), word.Undefined) { return false }
+        !barrier.WriteBarrierValue(c, bt, bctx, agent, q.idx, q.size, closure.CaptureListBytes(base +% AsyncReqOffVal), word.Undefined) { return false }
+    if !barrier.WriteBarrierValue(c, bt, bctx, agent, q.idx, q.size, closure.CaptureListBytes(base +% AsyncReqOffPromise), word.Undefined) { return false }
     next := if q.count == 1 || q.head +% 1 == q.capacity { u32(0) } else { q.head +% 1 }
     offsets := [closure.CaptureListBytes(base +% AsyncReqOffMode), closure.CaptureListBytes(QueueHead), closure.CaptureListBytes(QueueCount)]
     values := [word.Undefined, word.BoxInt32(Trunc[i32](next)), word.BoxInt32(Trunc[i32](q.count -% 1))]
-    return env.s.bt.StoreRawFields(env.s.c, q.idx, q.size, &offsets, &values)
+    return bt.StoreRawFields(c, q.idx, q.size, &offsets, &values)
+}
+
+enum YieldAdvance {
+    ResumeNext
+    Done(status: word.Value)
+}
+
+// A plain iterator result cannot call script during resolution if its
+// prototype still lacks "then". With no listeners or just one awaiting
+// continuation, settlement only appends a job. In that case the next
+// request cannot change between the pop and resume. All other cases
+// reacquire the queue after resolution, including an inherited getter.
+TryAdvanceYield(env: mut Env, t: Temps): ?YieldAdvance {
+    if !CanQueueAwait(&*env) || !BuiltinShapesValid(&*env) { return none }
+    q := ReadRequests(&*env, TempIndex(&*env, &t, 0)) else { return none }
+    if q.count == 0 || (q.count == 1 && q.capacity > InitialRequests) { return none }
+    sid := env.jobs.builtin_shapes.iter_result
+    proof := NoThenForShape(&*env, sid) else { return none }
+    p := GenField(&q.data, q.Base(0) +% AsyncReqOffPromise)
+    if !word.IsObject(p) { return none }
+    idx := word.RefIndex(p)
+    promise := env.s.bt.ReadCell(env.s.c, idx, PromiseCellBytes()) else { return none }
+    bits := promise.U32(OffPromiseState)
+    if (bits & PromiseStateMask) != PromisePending { return none }
+    head := promise.U32(OffPromiseHeadRef)
+    if head != promise.U32(OffPromiseTailRef) { return none }
+    recipient := if head == 0 { none } else { SingleAwait(&*env, head) }
+    if head != 0 && recipient.IsNone() { return none }
+    v := t.Load(&*env.vs, 1)
+    if word.IsSentinel(v) || word.IsInternalSpecial(v) { return none }
+    body := [u64(0), v, word.False]
+    result := TryFreshObject(env.s.c, &*env.s.bt, mut *env.s.nursery, mut *env.s.agent_cx, sid, &body) else { return none }
+    if word.IsSentinel(result) { return some(YieldAdvance.Done(status: result)) }
+
+    // Neither the nursery bump nor these barriers can call or collect.
+    // Keep the promise rooted until the next job owns its result.
+    env.jobs.builtin_shapes.no_then = proof
+    if q.count > 1 {
+        next := q.Base(1)
+        t.Store(mut *env.vs, 1, GenField(&q.data, next +% AsyncReqOffMode))
+        t.Store(mut *env.vs, 2, GenField(&q.data, next +% AsyncReqOffVal))
+    }
+    t.Store(mut *env.vs, 3, p)
+    settled := (bits & PromiseHandledBit) | PromiseFulfilled
+    if !ShiftRequest(env.s.c, mut *env.s.bt, mut *env.s.bctx, mut *env.s.agent_cx, &q) ||
+        !StoreSettled(env.s.c, mut *env.s.bt, mut *env.s.bctx, mut *env.s.agent_cx, idx, settled, result, head != 0) {
+        return some(YieldAdvance.Done(status: InternalIn(env)))
+    }
+    if generator := recipient {
+        status := FulfillAwait(env, idx, generator, result)
+        if word.IsSentinel(status) { return some(YieldAdvance.Done(status: status)) }
+    }
+    if q.count == 1 { return some(YieldAdvance.Done(status: word.Undefined)) }
+    t.Store(mut *env.vs, 3, word.Undefined)
+    return some(YieldAdvance.ResumeNext)
 }
