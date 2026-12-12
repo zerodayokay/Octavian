@@ -50,11 +50,11 @@ ListLen(env: mut runtime.Env, t: &runtime.Temps, slot: u64): u32 {
 /// Looks up trap `trap_name` on `t[handler_slot]` via `DispatchGet`, storing `undefined` or the callable
 /// function into `t[trap_slot]`. Returns `false` with `cx.pending` set on throw or non-callable trap.
 export GetMethod(env: mut runtime.Env, t: &runtime.Temps, handler_slot: u64, trap_slot: u64, trap_name: str): bool {
-    key := object.NamedKey(env, trap_name) else {
+    key := MethodKey(env, trap_name) else {
         return false
     }
     h := t.Load(&*env.vs, handler_slot)
-    func := DispatchGet(env, h, key, h)
+    func := SimpleTrap(&*env, h, key) else { DispatchGet(env, h, key, h) }
     if word.IsSentinel(func) {
         return false
     }
@@ -63,7 +63,7 @@ export GetMethod(env: mut runtime.Env, t: &runtime.Temps, handler_slot: u64, tra
         return true
     }
     t.Store(mut *env.vs, trap_slot, func)
-    if !IsCallableValue(env, t.Load(&*env.vs, trap_slot)) {
+    if !runtime.IsCallable(env, t.Load(&*env.vs, trap_slot)) {
         _ = runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Proxy trap is not a function")
         return false
     }

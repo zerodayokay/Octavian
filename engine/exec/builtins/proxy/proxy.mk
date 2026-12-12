@@ -343,7 +343,7 @@ ReadDescAccessor(env: mut runtime.Env, t: &runtime.Temps, block: u64, cell: u64,
     }
     t.Store(mut *env.vs, block +% cell, f)
     g := t.Load(&*env.vs, block +% cell)
-    if !word.IsUndefined(g) && !IsCallableValue(env, g) {
+    if !word.IsUndefined(g) && !runtime.IsCallable(env, g) {
         _ = runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "getter or setter is not a function")
         return none
     }

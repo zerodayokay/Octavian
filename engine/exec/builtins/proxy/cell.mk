@@ -5,6 +5,7 @@
 // How: Allocates InstanceProxy cells with traced target/handler slots, walks Proxy target chains for IsCallable/IsConstructor, and clears slots to null on revocation.
 
 import builtins.object
+import oct_heap.cage
 import oct_heap.word
 import oct_object.cell
 import oct_object.closure
@@ -47,35 +48,20 @@ export ProxyHandler(h: &elements.ObjectHeap, ss: &shape.ShapeSpace, p: u32): wor
     return h.LoadValue(p, ProxyCellSize(h, ss, p), OffProxyHandler)
 }
 
-/// Returns true iff `v` is callable (ECMA-262 7.2.3 IsCallable), checking Proxy target chains
-/// when `shape.RootShapeKey` has not yet recorded non-constructor callability.
-export IsCallableValue(env: mut runtime.Env, v: word.Value): bool {
-    t := runtime.ReserveTopWith(env, &[v]) else {
-        return false
-    }
-    defer runtime.Release(env, t)
-    for {
-        cur := t.Load(&*env.vs, 0)
-        if runtime.IsCallable(env, cur) {
-            return true
-        }
-        cur2 := t.Load(&*env.vs, 0)
-        if !IsProxy(&*env, cur2) {
-            return false
-        }
-        p := word.RefIndex(cur2)
-        var h := runtime.HeapOf(mut *env.s)
-        tgt := ProxyTarget(&h, env.ss, p)
-        if !word.IsObject(tgt) {
-            return false
-        }
-        t.Store(mut *env.vs, 0, tgt)
-    }
-}
-
 /// Returns true iff `v` is a constructor (ECMA-262 7.2.4 IsConstructor).
 export IsConstructorValue(env: mut runtime.Env, v: word.Value): bool {
     return runtime.IsConstructor(env, v)
+}
+
+// Validate the cell once for both internal slots. Private properties can
+// extend the cell, but neither slot moves when they do.
+ReadProxy(env: &runtime.Env, proxy: word.Value): ?(target: word.Value, handler: word.Value) {
+    if !word.IsObject(proxy) { return none }
+    h := env.s.bt.ReadCell(env.s.c, word.RefIndex(proxy), cage.ObjectHeaderBytes) else { return none }
+    rec := env.ss.GetShape(h.U32(cage.OffShapeId))
+    if rec.instance_type != cell.InstanceProxy { return none }
+    r := h.Resize(ProxyFixedEnd) else { return none }
+    return some((target: r.Value(OffProxyTarget), handler: r.Value(OffProxyHandler)))
 }
 
 // ECMA-262 10.5.14 ValidateNonRevokedProxy (sec-validatenonrevokedproxy)
@@ -88,22 +74,13 @@ export ValidateNonRevokedProxy(
     slot_target: u64,
     slot_handler: u64,
 ): bool {
-    if !IsProxy(&*env, proxy) {
+    parts := ReadProxy(&*env, proxy) else {
         _ = runtime.InternalIn(env)
         return false
     }
-    p := word.RefIndex(proxy)
-    var h := runtime.HeapOf(mut *env.s)
-    size := ProxyCellSize(&h, env.ss, p)
-    target := h.LoadValue(p, size, OffProxyTarget)
-    // 1. If proxy.[[ProxyTarget]] is null, throw a TypeError exception.
-    if word.IsNull(target) || !word.IsObject(target) {
-        _ = runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Cannot perform operation on a Proxy that has been revoked")
-        return false
-    }
-    handler := h.LoadValue(p, size, OffProxyHandler)
-    // 2. Assert: proxy.[[ProxyHandler]] is not null.
-    if word.IsNull(handler) || !word.IsObject(handler) {
+    target := parts.target
+    handler := parts.handler
+    if !word.IsObject(target) || !word.IsObject(handler) {
         _ = runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Cannot perform operation on a Proxy that has been revoked")
         return false
     }
@@ -148,7 +125,7 @@ export ProxyCreateIn(env: mut runtime.Env, t: &runtime.Temps, target_slot: u64, 
     var key := shape.MakeRootShapeKey(cell.InstanceProxy, realm.ProtoNull, 0, 2, env.realm.Subspace(), 0)
     if IsConstructorValue(env, t.Load(&*env.vs, target_slot)) {
         key = key.WithConstructorTarget()
-    } else if IsCallableValue(env, t.Load(&*env.vs, target_slot)) {
+    } else if runtime.IsCallable(env, t.Load(&*env.vs, target_slot)) {
         key = key.WithCallableTarget()
     }
     sid := env.ss.GetOrCreateRootShape(none, key) else err {

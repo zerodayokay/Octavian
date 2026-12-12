@@ -34,6 +34,10 @@ export struct Names {
     export to_json: u32
     /// Key used to assimilate thenables on resolution.
     export promise_then: u32
+    /// Frequently queried handler trap names.
+    export proxy_get: u32
+    export proxy_set: u32
+    export proxy_apply: u32
     /// The callable property read by RegExpExec (ECMA-262 22.2.7.1).
     export regexp_exec: u32
     /// Interned iterator key `next`.
@@ -95,6 +99,9 @@ export InternNames(s: mut string.StrHeap, atoms: &string.AtomTable): string.StrE
     byte_length := try s.InternBytes(atoms, "byteLength".AsBytes())
     byte_offset := try s.InternBytes(atoms, "byteOffset".AsBytes())
     buffer := try s.InternBytes(atoms, "buffer".AsBytes())
+    proxy_get := try s.InternBytes(atoms, "get".AsBytes())
+    proxy_set := try s.InternBytes(atoms, "set".AsBytes())
+    proxy_apply := try s.InternBytes(atoms, "apply".AsBytes())
     promise_then := try s.InternBytes(atoms, "then".AsBytes())
     to_json := try s.InternBytes(atoms, "toJSON".AsBytes())
     regexp_exec := try s.InternBytes(atoms, "exec".AsBytes())
@@ -123,6 +130,9 @@ export InternNames(s: mut string.StrHeap, atoms: &string.AtomTable): string.StrE
         byte_offset: byte_offset,
         buffer: buffer,
         to_json: to_json,
+        proxy_get: proxy_get,
+        proxy_set: proxy_set,
+        proxy_apply: proxy_apply,
         promise_then: promise_then,
         regexp_exec: regexp_exec,
         iter_next: iter_next,
