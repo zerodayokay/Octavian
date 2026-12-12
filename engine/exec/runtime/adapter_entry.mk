@@ -1,10 +1,11 @@
-import oct_heap.cx
 // Why: JIT-generated frames enter Ray or Mk native functions through an adapter prologue
 // that has already pushed an args-only frame and incremented call depth.
 // What: AdapterRunRay and AdapterCallNative.
 // How: validates the prepared LumenFrameHeader via AdpFrame and dispatches either through
 // Env.ray or the registered NativeFn while keeping native stack ownership intact.
 
+import oct_front.lumen
+import oct_heap.cx
 import oct_heap.stack
 import oct_heap.trusted
 import oct_heap.word
@@ -50,7 +51,7 @@ export AdapterRunRay(env: mut Env, fp: u64): word.Value {
     arity := e.Arity()
     regs := e.Regs()
     if kind == trusted.CodeKindNative || kind == trusted.CodeKindFnWasm || env.code.States().Verified(idx).IsNone() ||
-        NewTargetArg(&*env, fp) != word.Undefined ||
+        !AdpRayTarget(&*env, fp, h.caller_vm_sp, idx) ||
         stack.LumenFrameBytes(arity, regs, h.argc) != env.s.agent_cx.vm_sp - fp {
         return AdpRayFail(env, fp)
     }
@@ -71,6 +72,31 @@ export AdapterRunRay(env: mut Env, fp: u64): word.Value {
         return word.Term
     }
     return res
+}
+
+// A failed entry guard can divert a compiled constructor to Ray before
+// its first instruction. EnterJitConstruct already allocated the receiver
+// and initialized its fields. Keep that receiver and new.target in the
+// existing frame. Ordinary calls still have no new.target.
+AdpRayTarget(env: &Env, fp: u64, caller: u64, idx: u32): bool {
+    target := NewTargetArg(env, fp)
+    if word.IsUndefined(target) { return true }
+    if fp < RjeMarkerBytes || caller != fp -% RjeMarkerBytes ||
+        !stack.IsNativeMarkerCell(env.vs.ReadFrameCell(caller, stack.CellCodeRecord)) ||
+        !word.IsObject(ThisArg(env, fp)) || !HasFlag(env, target, shape.ShapeFlagConstructor) {
+        return false
+    }
+    f := CalleeArg(env, fp)
+    if !word.IsObject(f) { return false }
+    obj := word.RefIndex(f)
+    rec := LookShape(env, obj)
+    if !cell.IsFunctionType(rec.instance_type) || (rec.flags & shape.ShapeFlagConstructor) == 0 ||
+        env.s.bt.CellLoadRef32(env.s.c, obj, closure.OffCaptureCount, closure.OffFunctionIndex) != idx {
+        return false
+    }
+    img := env.code.States().Verified(idx) else { return false }
+    info := lumen.ImageFunction(img.Bytes()) else { return false }
+    return info.kind == lumen.FunctionKind.BaseCtor || info.kind == lumen.FunctionKind.Normal
 }
 
 AdpRayFail(env: mut Env, fp: u64): word.Value {

@@ -8,6 +8,7 @@ array_batches.js
 arraybuffer.js
 ascii_index.js
 async_cleanup.js
+async_generator_calls.js
 atomics.js
 await_handoff.js
 await_reuse.js
@@ -106,6 +107,7 @@ proxy.js
 proxy_dispatch.js
 proxy_lookup.js
 ray_frames.js
+record_constructors.js
 reflect.js
 regexp.js
 regexp_history.js
