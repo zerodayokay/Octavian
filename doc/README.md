@@ -1,27 +1,33 @@
-# Octavian documentation
+---
+layout: OctavianHome
+title: Octavian
+titleTemplate: false
+sidebar: false
+description: Learn how to run a program, embed the engine and read its bytecode.
+---
 
-[The README](../README.md) introduces Octavian and shows how to build it from source. Start with the architecture or CLI guide, then read the embedding guide for your host language.
+## Read the manual
 
-## Using Octavian
+### Run a program
 
-- [CLI](cli.md): running JavaScript, TypeScript, JSX, and ES modules with `octavian`, DevTools debugging (`--inspect` / `--inspect-brk`), tier diagnostics, and `"OCTI"` snapshot images (`oct_mkimage`).
-- [Embedding in Mk](embedding-mk.md): native Mk API (`octavian`), clusters, `gen octavian.Bind`, `gen octavian.Class`, zero-copy buffers, promises, modules, debugging, profiling, and snapshots.
-- [Embedding in C](embedding-c.md): the 159-export C11 ABI (`engine/capi/octavian.h`), shared and static linking, host functions, native classes, browser hooks, and inspector sessions.
+[Install the shell](./install.md), [run a script](./start.md) and [load another file](./modules.md). Try a [WebAssembly module](./wasm.md) or [inspect a stack trace](./debugging.md).
 
-## Engine internals
+### Embed the engine
 
-- [Architecture](architecture.md): three-tier execution (`Ray`, `Glint`, `Helios`), single-source `Spectrum` semantics, Z3-proved rewrite rules, `Halo` GC, virtual cages, `"OCTI"` snapshots, and workspace layering.
-- [Concurrency](concurrency.md): clusters, multi-agent scheduling, realms, `SharedArrayBuffer` and `Atomics`, `octavian:agents`, experimental `shared struct` / `Atomics.Mutex` / `Atomics.Condition`, and the [Lock Hierarchy](concurrency.md#lock-hierarchy).
-- [Security](security.md): minimal audited `unsafe` perimeter, W^X code space, virtual cage guard pages and canaries, `oct_cagetest`, fuzzing, and panic-free input handling.
+Start with a complete host in [Mk](./embedding-mk.md) or [C](./embedding-c.md). Then connect [modules and promises](./host.md) or [reuse compiled code](./snapshots.md).
 
-## Quality & measurement
+### Follow a function
 
-- [Conformance](conformance.md): ECMAScript, TypeScript, and JSX coverage, Test262 results, and 1.0 scope boundaries.
-- [Benchmarks](benchmarks.md): measurement methodology, ThinLTO + PGO builds, `"OCTI"` cold-start latency, and peer benchmarks against V8 and QuickJS-ng.
+Trace [one call through the compiler](./architecture.md). See [what the collector keeps](./memory.md) and [what two agents can share](./concurrency.md).
 
-## Contributing
+### Check a detail
 
-- [Code style](style.md): `Why:` / `What:` / `How:` file headers, comment rules, zero-`unsafe` core, panic-freedom, spec citations, and file modularity.
-- [Contributing](../CONTRIBUTING.md): repository layout, building, verification gates, and submission rules.
-- [Security policy](../SECURITY.md): reporting vulnerabilities and security scope.
-- [Changelog](../CHANGELOG.md): user-facing release notes.
+Look up [command-line flags](./cli.md), [language coverage](./conformance.md) and [security boundaries](./security.md).
+
+### Compare the numbers
+
+Read the [V8 comparison](./benchmarks.md) and [release measurements](./changes.md), or [reproduce the runs](./measurement-guide.md) on another machine.
+
+### Change Octavian
+
+[Build from source](./building.md), [review the code conventions](./style.md) and [check a release](./releasing.md).

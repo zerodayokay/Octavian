@@ -110,6 +110,9 @@ jobs:
           ./oct_lint
           ./oct_helios_rules --check
 
+      - name: Check benchmark accounting and program inputs
+        run: python3 -I -X utf8 tests/bench/test_runner.py
+
       - name: Workspace layout manifest drift check
         run: |
           python3 -I -X utf8 -m py_compile tools/workspace/layout.py
@@ -242,6 +245,9 @@ jobs:
             mk build -j 4 $pkg
           }
 
+      - name: Check benchmark accounting and program inputs
+        run: python -I -X utf8 tests/bench/test_runner.py
+
       - name: Run engine, shell, and self-contained tool unit tests
         run: |
           $ErrorActionPreference = 'Stop'
@@ -261,6 +267,7 @@ jobs:
             './cmd/octavian',
             './tools/perimeter',
             './tools/lint',
+            './tools/bench',
             './tools/fuzz',
             './tools/mkimage',
             './tools/spectrum',
@@ -288,6 +295,12 @@ jobs:
           }
           .\oct_header.exe check
           .\oct_abitest.exe
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Run the README, manual, live debugger and both native hosts
+        run: python -I -X utf8 tests/docs/run.py ./octavian.exe --c --mk mk --debugger
 
       - name: Virtual cage corruption self-test and planted-fail probe
         run: |
@@ -385,9 +398,9 @@ jobs:
       - name: Cross-target type check
         run: mk check -j 4 --all-targets ./...
 
-      - name: Build CLI, perimeter, and fuzz driver
+      - name: Build CLI, C libraries, perimeter and fuzz driver
         run: |
-          for pkg in ./cmd/octavian ./tools/perimeter ./tools/fuzz; do
+          for pkg in ./cmd/octavian ./engine/capi ./tools/perimeter ./tools/fuzz; do
             mk build -j 4 "$pkg"
           done
 
@@ -419,6 +432,12 @@ jobs:
 
       - name: Run smoke suite
         run: python3 -I -X utf8 tests/smoke/run.py ./octavian
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Run the README, manual, live debugger and both native hosts
+        run: python3 -I -X utf8 tests/docs/run.py ./octavian --c --mk mk --debugger
 
       - name: Run checked Ray smoke suite
         run: python3 -I -X utf8 tests/smoke/run.py ./octavian_check --config=ray --timeout=90

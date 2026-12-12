@@ -192,6 +192,9 @@ jobs:
       - name: Verify Ray smoke suite on release binary
         run: python -I -X utf8 tests/smoke/run.py ./octavian.exe --config=ray
 
+      - name: Verify documented programs against release binaries
+        run: python -I -X utf8 tests/docs/run.py ./octavian.exe --c
+
       - name: Stage and package Windows x86-64 release archive
         id: package
         env:
@@ -299,6 +302,9 @@ jobs:
 
       - name: Verify Ray smoke suite on release binary
         run: python3 -I -X utf8 tests/smoke/run.py ./octavian --config=ray
+
+      - name: Verify documented programs against release binaries
+        run: python3 -I -X utf8 tests/docs/run.py ./octavian --c
 
       - name: Stage and package Linux x86-64 release archive
         id: package

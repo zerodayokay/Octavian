@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 604" width="840" height="604" role="img" aria-labelledby="title description">
+  <title id="title">Two references, one surviving object</title>
+  <desc id="description">A stack slot and a remembered old object both point at a young object A. The collector copies A once and updates both references. B is unreachable. A block containing a pinned object stays at its address.</desc>
+  <style>
+    svg { --paper: #f4f0e6; --ink: #22221e; --muted: #56554c; --rule: #c6c1b1; --red: #b63417; --soft: #f2ded0; }
+    @media (prefers-color-scheme: dark) {
+      svg { --paper: #242421; --ink: #fff5df; --muted: #c9c6b9; --rule: #57554e; --red: #ff8664; --soft: #482e24; }
+    }
+    text { font: 21px "Helvetica Neue", Arial, sans-serif; fill: var(--ink); }
+    .serif { font: 36px Georgia, "Times New Roman", serif; letter-spacing: -.8px; }
+    .caption { font: bold 17px "Courier New", monospace; letter-spacing: 2px; }
+    .mono { font: 20px "Courier New", monospace; }
+    .note { font-size: 19px; fill: var(--muted); }
+    .red { fill: var(--red); }
+    .paper { fill: var(--paper); }
+    .rule { fill: none; stroke: var(--rule); stroke-width: 1.5; }
+    .ink { fill: none; stroke: var(--ink); stroke-width: 2; }
+    .signal { fill: none; stroke: var(--red); stroke-width: 2.6; }
+    .flow { marker-end: url(#arrow); }
+    .accent { marker-end: url(#tip); }
+  </style>
+  <defs>
+    <marker id="arrow" orient="auto" markerWidth="7" markerHeight="7" refX="6" refY="3.5">
+      <path d="M0 0 7 3.5 0 7 1.6 3.5Z" fill="var(--ink)"/>
+    </marker>
+    <marker id="tip" orient="auto" markerWidth="6" markerHeight="6" refX="5" refY="3">
+      <path d="M0 0 6 3 0 6 1.35 3Z" fill="var(--red)"/>
+    </marker>
+    <pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse">
+      <path d="M-1 1 1 -1 M0 6 6 0 M5 7 7 5" class="rule"/>
+    </pattern>
+  </defs>
+  <rect width="840" height="604" class="paper"/>
+  <g aria-hidden="true">
+    <circle cx="51" cy="44" r="22" class="signal"/>
+    <text x="51" y="51" text-anchor="middle" class="red" style="font: bold 21px Georgia, serif">II</text>
+    <text x="92" y="50" class="caption">MEMORY</text>
+    <text x="802" y="50" text-anchor="end" class="caption red">NURSERY COLLECTION</text>
+    <path d="M36 80 H804" class="rule"/>
+  </g>
+  <path class="rule" d="M420 102 V182 M420 302 V422 M36 445 H804"/>
+  <text class="serif" x="40" y="133">Before</text>
+  <text class="serif" x="460" y="133">After</text>
+  <g text-anchor="middle">
+    <g class="ink">
+      <path d="M42 166 H210 V220 H42 Z M42 288 H210 V342 H42 Z"/>
+      <path d="M630 166 H798 V220 H630 Z M630 288 H798 V342 H630 Z"/>
+    </g>
+    <text x="126" y="200">Stack slot</text>
+    <text x="714" y="200">Stack slot</text>
+    <text x="126" y="322">Older object</text>
+    <text x="714" y="322">Older object</text>
+    <text class="note" x="126" y="374">Remembered</text>
+    <text class="note" x="714" y="374">Remembered</text>
+    <path class="ink flow" d="M210 193 H240 Q254 193 262 206 L279 231"/>
+    <path class="ink flow" d="M210 315 H240 Q254 315 262 302 L279 277"/>
+    <path class="signal accent" d="M630 193 H600 Q586 193 578 206 L561 231"/>
+    <path class="signal accent" d="M630 315 H600 Q586 315 578 302 L561 277"/>
+    <circle cx="313" cy="254" r="36" class="ink"/>
+    <circle cx="527" cy="254" r="36" class="signal" style="fill:var(--soft)"/>
+    <text class="serif" x="313" y="265">A</text>
+    <text class="serif red" x="527" y="265">A</text>
+    <path class="signal accent" d="M359 254 H482" stroke-dasharray="6 5"/>
+    <text class="mono red" x="420" y="235">copy</text>
+    <circle cx="313" cy="371" r="35" class="ink"/>
+    <text class="serif" x="313" y="382">B</text>
+    <circle cx="527" cy="371" r="35" stroke="var(--rule)" fill="url(#hatch)"/>
+    <text class="note" x="313" y="431">No references</text>
+    <text class="note" x="527" y="431">Reclaimed</text>
+  </g>
+
+  <text class="caption" x="42" y="487">PINNED BLOCK</text>
+  <rect x="42" y="507" width="244" height="52" stroke="var(--ink)" stroke-width="2" fill="url(#hatch)"/>
+  <path d="M103 507 V559 H164 V507Z" class="signal" style="fill:var(--soft)"/>
+  <path d="M128 518 H139 L138 531 144 539 H123 L129 531Z M133.5 539 V551" class="signal"/>
+  <text x="332" y="508">A pinned object stays at its address.</text>
+  <text x="332" y="540">Its block moves into the old generation</text>
+  <text x="332" y="572">without copying the object.</text>
+</svg>
