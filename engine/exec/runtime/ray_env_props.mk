@@ -273,6 +273,19 @@ export RayEnvOps.FastGetNamedHit(
                     env.jobs.ray_ic.prop_hits = env.jobs.ray_ic.prop_hits +% 1
                     return some(word.BoxInt32(Trunc[i32](env.s.Cells().Units(word.RefIndex(obj_val)))))
                 }
+                e := site.entries[i]
+                if e.kind == ic.PropKindStringProto {
+                    proto := env.realm.GetIntrinsic(realm.IntrinsicId.StringProto)
+                    if !word.IsObject(proto) { return none }
+                    holder := word.RefIndex(proto)
+                    cells := env.s.Cells()
+                    if !HasValidRayHeader(cells.bt, holder) ||
+                        cells.bt.CellLoadShapeId(cells.c, holder, cage.ObjectHeaderBytes) != e.proto_shapes[0] {
+                        return none
+                    }
+                    env.jobs.ray_ic.prop_hits = env.jobs.ray_ic.prop_hits +% 1
+                    return some(cells.bt.CellLoadValue(cells.c, holder, u64(e.cell_size), u64(e.byte_off)))
+                }
             }
         }
         return none
@@ -434,7 +447,35 @@ TryAttachRayGetNamed(
             var ent := ic.EmptyPropIcEntry
             ent.kind = ic.PropKindStringLength
             jobs.ray_ic.AttachPropEntry(slot, fn_index, pc, atom, r.Id(), ent)
+            return
         }
+        // A primitive's only own keys are length and string indices. Record
+        // non-index data properties, leaving getters and inherited keys alone.
+        key := match prop.AtomPropertyKey(cells, atom) {
+            .Named(k) { k }
+            .Index(i: _) { return }
+        }
+        proto := r.GetIntrinsic(realm.IntrinsicId.StringProto)
+        if !word.IsObject(proto) { return }
+        holder := word.RefIndex(proto)
+        if !HasValidRayHeader(cells.bt, holder) { return }
+        sid := cells.bt.CellLoadShapeId(cells.c, holder, cage.ObjectHeaderBytes)
+        rec := ss.GetShape(sid)
+        if !rec.IsValid() || rec.instance_type != cell.InstanceStringWrapper ||
+            (rec.flags & (shape.ShapeFlagDictionary | shape.ShapeFlagUnstable)) != 0 {
+            return
+        }
+        found := ss.LookupOwn(sid, &rec, key.Index(), key.hash).found else { return }
+        if (found.attrs & shape.AttrAccessor) != 0 { return }
+        loc := shape.ResolveSlot(&rec, found.slot)
+        if !loc.is_inline { return }
+        var ent := ic.EmptyPropIcEntry
+        ent.kind = ic.PropKindStringProto
+        ent.proto_shapes[0] = sid
+        ent.proto_intrinsic = Trunc[u16](realm.IntrinsicIndex(realm.IntrinsicId.StringProto)) +% 1
+        ent.cell_size = Trunc[u32](cell.ObjectCellSize(u32(rec.internal_words), u32(rec.inline_cap)))
+        ent.byte_off = Trunc[u32](loc.inline_byte_offset)
+        jobs.ray_ic.AttachPropEntry(slot, fn_index, pc, atom, r.Id(), ent)
         return
     }
     if !word.IsObject(obj_val) {

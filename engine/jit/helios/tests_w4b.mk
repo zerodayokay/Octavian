@@ -30,7 +30,7 @@ impl LowSource for W4bLowSource {
     }
 
     Exotic(&self, sh: u32): bool {
-        if sh == self.proto_site.entries[0].shape_id || sh == self.string_proto_site.entries[0].shape_id {
+        if sh == self.proto_site.entries[0].shape_id || sh == self.string_proto_site.entries[0].proto_shapes[0] {
             return false
         }
         return true
@@ -59,7 +59,7 @@ impl LowSource for W4bLowSource {
     }
 
     RayPropSite(&self, fn_index: u32, pc: u32, key_atom: u32): ?ic.PropIcSite {
-        if pc == 0xFFFF_FFFE && key_atom == self.string_proto_site.key_atom {
+        if fn_index == self.string_proto_site.fn_index && pc == self.string_proto_site.pc && key_atom == self.string_proto_site.key_atom {
             return some(self.string_proto_site)
         }
         if fn_index == self.proto_site.fn_index && pc == self.proto_site.pc && key_atom == self.proto_site.key_atom {
@@ -166,7 +166,7 @@ test "W4B: LowStringCharCodeAtMeta resolves dynamically and LowEmitStringCharCod
     var cb := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 2)
     cb.SetRegisters(2, 4)
     // r0 = param 0 (string), r1 = param 1 (index)
-    // r2 = GetNamed r0, key_atom=42, fb=0 (matches `%String.prototype%.charCodeAt` via sentinel pc=0xFFFF_FFFE)
+    // r2 = GetNamed r0, key_atom=42, fb=0 (matches `%String.prototype%.charCodeAt` at pc=0)
     // r3 = Call r2, this=r0, args=[r1], fb=1
     // Return r3
     k_atom := cb.consts.AddAtom(42, "charCodeAt").Must()
@@ -182,11 +182,12 @@ test "W4B: LowStringCharCodeAtMeta resolves dynamically and LowEmitStringCharCod
 
     var sp_site := ic.EmptyPropIcSite
     sp_site.fn_index = 1
-    sp_site.pc = 0xFFFF_FFFE
+    sp_site.pc = 0
     sp_site.key_atom = 42
     sp_site.count = 1
-    sp_site.entries[0].kind = ic.PropKindProtoInline
-    sp_site.entries[0].shape_id = 77
+    sp_site.entries[0].kind = ic.PropKindStringProto
+    sp_site.entries[0].proto_shapes[0] = 77
+    sp_site.entries[0].cell_size = Trunc[u32](meta.byte_off + 8)
     sp_site.entries[0].byte_off = Trunc[u32](meta.byte_off)
     sp_site.entries[0].proto_intrinsic = Trunc[u16](realm.IntrinsicIndex(realm.IntrinsicId.StringProto)) +% 1
 

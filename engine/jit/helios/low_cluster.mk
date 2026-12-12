@@ -9,7 +9,6 @@ import helios_ir
 import oct_exec.ic
 import oct_front.spectrum.ops
 import oct_heap.cage
-import oct_heap.trusted
 import oct_object.cell
 import oct_object.elements
 import oct_object.protector
@@ -272,60 +271,6 @@ impl LowSource for LowClusterSource {
     }
 
     RayPropSite(&self, fn_index: u32, pc: u32, key_atom: u32): ?ic.PropIcSite {
-        // Sentinel `pc == 0xFFFF_FFFE`: discover unmodified primary-realm `%String.prototype%` shapes for inline
-        // `String.prototype.charCodeAt` method loads (`W4B`).
-        if pc == 0xFFFF_FFFE && key_atom != 0 {
-            if self.realm_id != 1 {
-                return none
-            }
-            ss := self.shapes else { return none }
-            meta := LowStringCharCodeAtMeta()
-            if !meta.valid {
-                return none
-            }
-            want_proto := realm.EncodeIntrinsicProto(realm.IntrinsicId.ObjectProto)
-            committed := ss.Table().CommittedLen()
-            scan_lim := if committed < 8192 { committed } else { u32(8192) }
-            var out := ic.EmptyPropIcSite
-            out.fn_index = fn_index
-            out.pc = pc
-            out.key_atom = key_atom
-            out.realm_id = self.realm_id
-            var found: int = 0
-            var sid := trusted.FirstDynamicShapeId
-            for sid < scan_lim && found < ic.RayIcPolyMax {
-                rec := ss.GetShape(sid)
-                if rec.IsValid() && rec.owner == 0 && rec.realm_subspace == 0 &&
-                    rec.instance_type == cell.InstanceStringWrapper &&
-                    rec.prototype == want_proto &&
-                    rec.prop_count == meta.prop_count &&
-                    u16(rec.inline_cap) == meta.prop_count &&
-                    rec.internal_words == 1 &&
-                    // Note: `InstanceStringWrapper` sets `ShapeFlagExoticGet` for integer string indices; `"charCodeAt"`
-                    // is a non-index named property so only `ShapeFlagDictionary` disqualifies `%String.prototype%`.
-                    (rec.flags & shape.ShapeFlagDictionary) == 0 &&
-                    !rec.descriptors.IsNone() {
-                    desc := rec.descriptors.At(meta.slot)
-                    if shape.DescriptorKey(desc) == key_atom &&
-                        (shape.DescriptorAttrs(desc) & shape.AttrAccessor) == 0 &&
-                        shape.DescriptorSlot(desc) == meta.slot {
-                        var ent := ic.EmptyPropIcEntry
-                        ent.kind = ic.PropKindProtoInline
-                        ent.shape_id = sid
-                        ent.byte_off = Trunc[u32](meta.byte_off)
-                        ent.proto_intrinsic = Trunc[u16](realm.IntrinsicIndex(realm.IntrinsicId.StringProto)) +% 1
-                        out.entries[found] = ent
-                        found += 1
-                    }
-                }
-                sid = sid +% 1
-            }
-            if found == 0 {
-                return none
-            }
-            out.count = Trunc[u8](found)
-            return some(out)
-        }
         ric := self.ray_ic else { return none }
         if key_atom == 0 {
             sh := ric.LookupNewObjShape(fn_index, pc, self.realm_id) else { return none }

@@ -50,6 +50,8 @@ export const PropKindDefineInline: u8 = 10
 export const PropKindBrandSlot: u8 = 11
 /// Built-in TypedArray getter. The property slot is checked again on each hit.
 export const PropKindViewGetter: u8 = 12
+/// String primitive, live own data slot on the active realm's String.prototype.
+export const PropKindStringProto: u8 = 13
 
 /// Number of 2-way sets in the Megamorphic Property Cache (power of two; 2 ways * 32B = 64B cache line per set).
 export const MegaPropSets: int = 2048

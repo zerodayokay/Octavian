@@ -94,6 +94,7 @@ selfname.js
 set.js
 stack_locations.ts
 string_methods.js
+string_search.js
 switch_int.js
 switch_str.js
 syntax_error.js

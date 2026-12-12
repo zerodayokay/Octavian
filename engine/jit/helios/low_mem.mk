@@ -148,58 +148,26 @@ LowIsLengthConst(b: &Builder, const_idx: i64): bool {
     return bs.Len() == 6 && bs[0] == 0x6C && bs[1] == 0x65 && bs[2] == 0x6E && bs[3] == 0x67 && bs[4] == 0x74 && bs[5] == 0x68
 }
 
-// True when constant-pool entry `const_idx` is the 10-byte ASCII atom `"charCodeAt"` .
-LowIsCharCodeAtConst(b: &Builder, const_idx: i64): bool {
-    if const_idx < 0 {
-        return false
-    }
-    bs := b.Record().consts.AtomBytes(Trunc[u32](const_idx)) else { return false }
-    return bs.Len() == 10 &&
-        bs[0] == b'c' && bs[1] == b'h' && bs[2] == b'a' && bs[3] == b'r' &&
-        bs[4] == b'C' && bs[5] == b'o' && bs[6] == b'd' && bs[7] == b'e' &&
-        bs[8] == b'A' && bs[9] == b't'
-}
-
-// Lowers `GetNamed` of `"charCodeAt"` on a primitive String when Ray skips `PropIcSite` (`ray_env_props.mk:425`):
-// emits `CheckTag(String)` + `LoadIntrinsic(StringProto)` + `CheckShape(sp_sids)` + `LoadField(cc_off)` ,
-// feeding `LowEmitStringCharCodeAtCall` in `low_special.mk` for inline `Op.StringCodeUnit` lowering.
-LowTryStringCharCodeAtGet[S: LowSource, V: ValidityCells](
-    src: &S,
-    b: mut Builder,
-    g: mut helios_ir.Graph,
-    cells: &V,
-    ins: &lumen.DecodedInstr,
-    key_atom: u32,
+// Guard both the primitive tag and the live String.prototype shape. The
+// field is read again on every execution so value replacements are visible.
+LowTryStringProtoGet[V: ValidityCells](
+    b: mut Builder, g: mut helios_ir.Graph, cells: &V, ins: &lumen.DecodedInstr, ent: &ic.PropIcEntry,
 ): layout.CompileError!bool {
-    if ins.op != ops.Op.GetNamed || ins.operand_count != 4 || !LowIsCharCodeAtConst(&*b, ins.operands[2].val) {
+    if b.SiteHolds(helios_ir.CheckKind.String) || b.SiteHolds(helios_ir.CheckKind.Shape) ||
+        ent.proto_intrinsic == 0 || ent.proto_shapes[0] == 0 ||
+        ent.byte_off < Trunc[u32](layout.ObjectHeaderBytes) || u64(ent.byte_off) + 8 > u64(ent.cell_size) {
         return false
-    }
-    if b.SiteHolds(helios_ir.CheckKind.String) || b.SiteHolds(helios_ir.CheckKind.Shape) {
-        return false
-    }
-    sp := src.RayPropSite(b.FnIndex(), 0xFFFF_FFFE, key_atom) else { return false }
-    cnt := Cast[int](sp.count)
-    if cnt < 1 || cnt > ic.RayIcPolyMax || sp.entries[0].proto_intrinsic == 0 ||
-        sp.entries[0].byte_off < Trunc[u32](layout.ObjectHeaderBytes) {
-        return false
-    }
-    var sids: [ic.RayIcPolyMax]u32 = [0; ic.RayIcPolyMax]
-    for i in 0..cnt {
-        if sp.entries[i].shape_id == 0 {
-            return false
-        }
-        sids[i] = sp.entries[i].shape_id
     }
     recv_val := try b.Reg(int(ins.operands[1].val))
     try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.String, helios_ir.Op.CheckTag, recv_val, u64(u8(helios_ir.TagKind.String)))
     blk := b.Block()
-    intr_idx := u64(sp.entries[0].proto_intrinsic -% 1)
+    intr_idx := u64(ent.proto_intrinsic -% 1)
     proto_w := try g.AddImm(blk, helios_ir.Op.LoadIntrinsic, helios_ir.Rep.Tagged, intr_idx, helios_ir.NoInputs)
     try g.SetLocs(proto_w, helios_ir.LocSet.Empty())
     proto_idx := try g.Add(blk, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, &[proto_w])
-    psh_extra := try g.AddExtra(sids[0..cnt])
+    psh_extra := try g.AddExtra(&[ent.proto_shapes[0]])
     try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.Shape, helios_ir.Op.CheckShape, proto_idx, psh_extra)
-    res := try LowLoadField(g, b.Block(), proto_idx, u64(sp.entries[0].byte_off), helios_ir.Rep.Tagged)
+    res := try LowLoadField(g, b.Block(), proto_idx, u64(ent.byte_off), helios_ir.Rep.Tagged)
     try b.SetReg(int(ins.operands[0].val), res)
     return true
 }
@@ -353,14 +321,14 @@ LowRayProp[S: LowSource, V: ValidityCells](st: mut LowState, src: &S, b: mut Bui
             if try LowTryArrayLength(src, b, g, cells, ins) {
                 return true
             }
-            if try LowTryStringCharCodeAtGet(src, b, g, cells, ins, key_atom) {
-                return true
-            }
         }
         if !is_define && LowSiteUnreached(&*b, ins) && !b.SiteHolds(helios_ir.CheckKind.Unreached) {
             return try LowEmitUnreachedExit(b, g, dest)
         }
         return false
+    }
+    if is_get && !site.megamorphic && site.count == 1 && site.entries[0].kind == ic.PropKindStringProto {
+        return try LowTryStringProtoGet(b, g, cells, ins, &site.entries[0])
     }
     if is_get && !is_opt && !site.megamorphic && site.count == 1 &&
         site.entries[0].kind == ic.PropKindViewGetter {

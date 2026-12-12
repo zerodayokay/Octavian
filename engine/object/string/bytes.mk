@@ -1,8 +1,8 @@
-import oct_heap.cage
 // Why: string algorithms need bounds-checked, block-safe byte reads, writes, copies, and substring searches that never read past a block boundary.
 // What: ChunkBytes, Cells.Bytes, Cells.SpanBytes, Cells.ReadBytes, Cells.WriteBytes, Cells.CopyBytes, FindBytes, and Cells.BytesEqual.
 // How: validates spans against BlockTable.CellBytes and delegates chunked byte scanning to std.simd without raw pointer arithmetic.
 
+import oct_heap.cage
 import std.simd
 
 // Byte transport between string cells and slices, through the block table's checked spans: HV4's one check, then the
@@ -42,6 +42,25 @@ export Cells.FlatUtf8Bytes(self, idx: u32): ?[]u8 from self {
         return none
     }
     return self.bt.ReaderBytes(&full, OffData, n)
+}
+
+/// Bytes of ASCII text in a flat cell, possibly reached through the two
+/// thin links permitted by Resolve. Slices and ropes use SpanOf or Flatten.
+export Cells.AsciiBytes(self, idx: u32): ?[]u8 from self {
+    var next := idx
+    for _ in 0..3 {
+        r := self.bt.ReadCell(self.c, next, FixedCellBytes) else { return none }
+        form := r.U32(cage.OffShapeId)
+        if form == FormThin {
+            next = r.U32(OffRef)
+            continue
+        }
+        if form != FormFlat || (r.U8(cage.OffAux8) & FlagAscii) == 0 { return none }
+        n := u64(r.U32(OffByteLen))
+        full := r.Resize(FlatCellSize(n)) else { return none }
+        return self.bt.ReaderBytes(&full, OffData, n)
+    }
+    return none
 }
 
 /// The bytes of span `s`, in place; none when HV4 refuses its cell.

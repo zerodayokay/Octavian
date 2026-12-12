@@ -158,7 +158,7 @@ InlinePropSiteLowersDirect(env: &runtime.Env, ledger: &tier.ClusterLedger, calle
     if (led & (ic_miss_bit | case_miss_bit)) != 0 {
         return false
     }
-    if !is_set && n == 1 && site.entries[0].kind == ic.PropKindStringLength {
+    if !is_set && n == 1 && (site.entries[0].kind == ic.PropKindStringLength || site.entries[0].kind == ic.PropKindStringProto) {
         return (led & helios.BuildLedgerBit(helios_ir.CheckKind.String)) == 0
     }
     pver := env.realm.ProtoVersion()
