@@ -365,6 +365,15 @@ SetOnReceiver(env: mut Env, start: &ObjView, holder: &ObjView, holder_has: bool,
     if ro.rec.instance_type == cell.InstanceProxy {
         return ProxyReceiverSet(env, r, key, v)
     }
+    if ro.rec.instance_type == cell.InstanceModuleNamespace {
+        // @@toStringTag is non-writable. String exports must be read
+        // before the write, since a binding in its TDZ throws.
+        match key {
+            .Named(k) { if word.IsSymbol(k.word) { return word.False } }
+            .Index {}
+        }
+        return try ModuleNsDefineOwn(env, r, key, &ValueOnly(v))
+    }
     if ro.rec.instance_type == exotic.InstanceSharedStruct || ro.rec.instance_type == exotic.InstanceSharedArray {
         return SharedSetKey(env, r, key, v)
     }

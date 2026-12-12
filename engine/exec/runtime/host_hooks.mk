@@ -142,6 +142,8 @@ export plain view struct HostModuleHooks {
     /// Opaque host context word passed to callbacks.
     export ctx: u64
     /// Resolves `(referrer_id, specifier_word, attributes_word)` to a canonical module id (`out_module_id`).
+    /// Attributes are undefined when empty, else an own string-to-string map with null prototype.
+    /// Treat the map as unordered. Hosts decide which keys and values their loaders support.
     export resolve_module: ?fn(?dyn.SharedRef, u64, mut Env, u32, word.Value, word.Value, mut u32): HostModuleStatus
     /// Loads source bytes for `module_id` into `out_source` and sets `out_kind` (`HostModuleKind*`).
     export load_module: ?fn(?dyn.SharedRef, u64, mut Env, u32, mut List[u8], mut u8): HostModuleStatus

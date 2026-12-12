@@ -104,6 +104,17 @@ CopyDataPropsAt(env: mut Env, fp: u64, x: &Exited): word.Value {
             return Fault(env, OutOfMemory)
         }
     }
+    return CopySelectedData(env, &sc, &t, &excluded, CopyPurpose.ObjectRest)
+}
+
+enum CopyPurpose {
+    ObjectRest
+    ImportAttributes
+}
+
+// Both CopyDataProperties and import() snapshot keys, then interleave
+// descriptor checks and reads in trap order. Only imports omit symbols.
+CopySelectedData(env: mut Env, sc: &Arena, t: &Temps, excluded: &CopyKeys, purpose: CopyPurpose): word.Value {
     // 2-3. Snapshot [[OwnPropertyKeys]] once, before any descriptors or values.
     from := ToObject(env, t.Load(&*env.vs, CopySource))
     if word.IsSentinel(from) {
@@ -111,15 +122,15 @@ CopyDataPropsAt(env: mut Env, fp: u64, x: &Exited): word.Value {
     }
     t.Store(mut *env.vs, CopySource, from)
     if LookShape(&*env, word.RefIndex(from)).instance_type == cell.InstanceProxy {
-        return CopyProxyKeys(env, &t, &excluded)
+        return CopyProxyKeys(env, t, excluded, purpose)
     }
-    var indexes := List[u32].New(&sc)
-    var names := List[word.Value].New(&sc)
+    var indexes := List[u32].New(sc)
+    var names := List[word.Value].New(sc)
     status := OwnPropertyKeysStatus(env, word.RefIndex(t.Load(&*env.vs, CopySource)), mut indexes, mut names)
     if word.IsSentinel(status) {
         return status
     }
-    var keys := ReserveCopyKeys(env, &sc, Cast[u64](names.Len())) else {
+    var keys := ReserveCopyKeys(env, sc, Cast[u64](names.Len())) else {
         return word.Exc
     }
     defer keys.ReleaseKeys(env)
@@ -130,7 +141,7 @@ CopyDataPropsAt(env: mut Env, fp: u64, x: &Exited): word.Value {
     }
     for idx in indexes.Items() {
         t.Store(mut *env.vs, CopyKey, value.FromNumber(f64(idx)))
-        st := CopyEnumerable(env, &t, &excluded)
+        st := CopyEnumerable(env, t, excluded, purpose)
         if word.IsSentinel(st) {
             return st
         }
@@ -141,7 +152,7 @@ CopyDataPropsAt(env: mut Env, fp: u64, x: &Exited): word.Value {
             return key
         }
         t.Store(mut *env.vs, CopyKey, key)
-        st := CopyEnumerable(env, &t, &excluded)
+        st := CopyEnumerable(env, t, excluded, purpose)
         if word.IsSentinel(st) {
             return st
         }
@@ -151,7 +162,7 @@ CopyDataPropsAt(env: mut Env, fp: u64, x: &Exited): word.Value {
 
 // The Proxy hook returns a fresh List as an Array. Splitting indexes from
 // names here would reorder observable getOwnPropertyDescriptor and get traps.
-CopyProxyKeys(env: mut Env, t: &Temps, excluded: &CopyKeys): word.Value {
+CopyProxyKeys(env: mut Env, t: &Temps, excluded: &CopyKeys, purpose: CopyPurpose): word.Value {
     arr := ProxyOwnPropertyKeysHook(env, t.Load(&*env.vs, CopySource))
     if word.IsSentinel(arr) {
         return arr
@@ -165,7 +176,7 @@ CopyProxyKeys(env: mut Env, t: &Temps, excluded: &CopyKeys): word.Value {
             return key
         }
         t.Store(mut *env.vs, CopyKey, key)
-        st := CopyEnumerable(env, t, excluded)
+        st := CopyEnumerable(env, t, excluded, purpose)
         if word.IsSentinel(st) {
             return st
         }
@@ -175,7 +186,10 @@ CopyProxyKeys(env: mut Env, t: &Temps, excluded: &CopyKeys): word.Value {
 
 // 4. Exclusions precede [[GetOwnProperty]]. Re-read keys after each
 // observable operation because a trap or getter can trigger moving GC.
-CopyEnumerable(env: mut Env, t: &Temps, excluded: &CopyKeys): word.Value {
+CopyEnumerable(env: mut Env, t: &Temps, excluded: &CopyKeys, purpose: CopyPurpose): word.Value {
+    if purpose == CopyPurpose.ImportAttributes && word.IsSymbol(t.Load(&*env.vs, CopyKey)) {
+        return word.Undefined
+    }
     for i in 0..excluded.count {
         if excluded.ReadKey(&*env, i) == t.Load(&*env.vs, CopyKey) {
             return word.Undefined
@@ -202,5 +216,8 @@ CopyEnumerable(env: mut Env, t: &Temps, excluded: &CopyKeys): word.Value {
         return v
     }
     t.Store(mut *env.vs, CopyValue, v)
+    if purpose == CopyPurpose.ImportAttributes {
+        return AppendImportAttribute(env, t)
+    }
     return GenericDefineKeyed(env, t.Load(&*env.vs, CopyTarget), t.Load(&*env.vs, CopyKey), t.Load(&*env.vs, CopyValue))
 }

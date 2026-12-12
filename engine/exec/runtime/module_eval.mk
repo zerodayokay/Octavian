@@ -534,7 +534,11 @@ InitCompiledModule(env: mut Env, cm: &lumen.CompiledModule, made_fns: []u32, mod
             spec_str := str.From(cm.requests[ri].specifier) else {
                 return ThrowIn(env, ErrorKind.SyntaxError, "Invalid UTF-8 module specifier")
             }
-            ns := ResolveModuleNamespaceFrom(env, mod_id, spec_str)
+            attrs := StaticImportAttributes(env, cm.requests[ri].attrs)
+            if word.IsSentinel(attrs) {
+                return attrs
+            }
+            ns := ResolveModuleRequest(env, mod_id, spec_str, attrs)
             if word.IsSentinel(ns) {
                 return ns
             }

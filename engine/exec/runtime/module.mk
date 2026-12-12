@@ -35,6 +35,10 @@ export ResolveModuleNamespace(env: mut Env, specifier: str): word.Value {
 
 /// Resolves `specifier` relative to `referrer_id` (`0` = root/script) to its Module Namespace object.
 export ResolveModuleNamespaceFrom(env: mut Env, referrer_id: u32, specifier: str): word.Value {
+    return ResolveModuleRequest(env, referrer_id, specifier, word.Undefined)
+}
+
+ResolveModuleRequest(env: mut Env, referrer_id: u32, specifier: str, attrs: word.Value): word.Value {
     // 1. Synthetic `octavian:agents` interception precedes host hook whenever cluster `agents_module` is enabled.
     if env.jobs.AgentsModule() && specifier == "octavian:agents" {
         if pin := env.jobs.agents_module_ns_pin {
@@ -65,11 +69,15 @@ export ResolveModuleNamespaceFrom(env: mut Env, referrer_id: u32, specifier: str
     // 2. HostModuleHooks (`resolve_module` + `load_module`).
     if mh := env.module_hooks {
         if res_fn := mh.resolve_module {
+            t := ReserveTopWith(env, &[attrs]) else {
+                return word.Exc
+            }
+            defer Release(env, t)
             spec_atom := env.s.InternBytes(env.atoms, specifier.AsBytes()) else {
                 return Fault(env, OutOfMemory)
             }
             var mod_id: u32 = 0
-            st := res_fn(mh.host, mh.ctx, env, referrer_id, word.EncodeStringUnchecked(spec_atom), word.Undefined, mut mod_id)
+            st := res_fn(mh.host, mh.ctx, env, referrer_id, word.EncodeStringUnchecked(spec_atom), t.Load(&*env.vs, 0), mut mod_id)
             if st == HostModuleStatus.Terminate {
                 return word.Term
             }
@@ -185,8 +193,8 @@ export PerformDynamicImportFrom(env: mut Env, referrer_id: u32, spec_word: word.
             return res
         }
     }
-    // 1. Reserve temporaries: 0=PromiseCtor/[[Promise]], 1=[[Resolve]], 2=[[Reject]], 3=specifier
-    t := ReserveTopWith(env, &[word.Undefined, word.Undefined, word.Undefined, spec_word]) else {
+    // 1. Reserve temporaries: 0=PromiseCtor/[[Promise]], 1=[[Resolve]], 2=[[Reject]], 3=specifier, 4=options/attributes
+    t := ReserveTopWith(env, &[word.Undefined, word.Undefined, word.Undefined, spec_word, opts_word]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -200,44 +208,30 @@ export PerformDynamicImportFrom(env: mut Env, referrer_id: u32, spec_word: word.
     // 3. Let specifierString be Completion(ToString(specRef)).
     // 4. IfAbruptRejectPromise(specifierString, promiseCapability).
     sw := ToString(env, t.Load(&*env.vs, 3))
-    if sw == word.Term {
-        return word.Term
-    }
-    if sw == word.Exc {
-        err_v := TakePending(env)
-        rej := CapReject(env, &t, 0, err_v)
-        if word.IsSentinel(rej) {
-            return rej
-        }
-        return t.Load(&*env.vs, 0)
+    if word.IsSentinel(sw) {
+        return RejectDynamicImport(env, &t, sw)
     }
     t.Store(mut *env.vs, 3, sw)
     var sc := env.scratch.Sub() else {
         return Fault(env, OutOfMemory)
     }
     defer sc.Free()
+    if !word.IsUndefined(t.Load(&*env.vs, 4)) {
+        attrs := ImportAttributes(env, &sc, t.Load(&*env.vs, 4))
+        if word.IsSentinel(attrs) {
+            return RejectDynamicImport(env, &t, attrs)
+        }
+        t.Store(mut *env.vs, 4, attrs)
+    }
     spec_opt := ReadJsStringUtf8(env, &sc, t.Load(&*env.vs, 3))
     spec_str := spec_opt else {
-        _ = ThrowIn(env, ErrorKind.TypeError, "Invalid module specifier string")
-        err_v := TakePending(env)
-        rej := CapReject(env, &t, 0, err_v)
-        if word.IsSentinel(rej) {
-            return rej
-        }
-        return t.Load(&*env.vs, 0)
+        failed := ThrowIn(env, ErrorKind.TypeError, "Invalid module specifier string")
+        return RejectDynamicImport(env, &t, failed)
     }
-    // 5. Perform HostLoadImportedModule(referrer, specifierString, ~empty~, promiseCapability).
-    ns := ResolveModuleNamespaceFrom(env, referrer_id, spec_str)
-    if ns == word.Term {
-        return word.Term
-    }
-    if ns == word.Exc {
-        err_v := TakePending(env)
-        rej := CapReject(env, &t, 0, err_v)
-        if word.IsSentinel(rej) {
-            return rej
-        }
-        return t.Load(&*env.vs, 0)
+    // 5. Resolve with a private snapshot of the string-valued attributes.
+    ns := ResolveModuleRequest(env, referrer_id, spec_str, t.Load(&*env.vs, 4))
+    if word.IsSentinel(ns) {
+        return RejectDynamicImport(env, &t, ns)
     }
     res := CapResolve(env, &t, 0, ns)
     if word.IsSentinel(res) {
