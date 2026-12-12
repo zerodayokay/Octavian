@@ -3,6 +3,7 @@
 // How: Executes emitted bytes on `Cpu` over a full matrix of tagged values and IEEE 754 NaN/non-NaN bit patterns and checks every macro against `llvm-objdump` and `llvm-mc`.
 
 import layout
+import masm_x64
 import oct_heap.word
 
 // Emitted is true when g emitted exactly want and recorded no failure.
@@ -55,6 +56,19 @@ test "masm 3.1: a Lumen cell is [rbx + disp], disp8 through 120 and disp32 from 
     Assert(Refused(&g, Fault.BadForm))
     g = Glint.New(a)
     g.StoreInt32Cell(-8, Gpr.Rcx)
+    Assert(Refused(&g, Fault.BadForm))
+}
+
+test "masm: inline string literals use one atom relocation and a fixed string tag" (sys: &System) {
+    var g := Glint.New(sys.arena)
+    g.StoreAtomCell(Trunc[i32](layout.LumenThis), 77)
+    Assert(Emitted(&g, b"\xC7\x43\x38\x4D\x00\x00\x00\xC7\x43\x3C\x00\x00\xFC\xFF"))
+    try g.Finish()
+    relocs := g.Relocs()
+    Assert(relocs.Len() == 1 && relocs[0].kind == masm_x64.RelocKind.Imm32Atom)
+    Assert(relocs[0].arg == 77 && relocs[0].at == 3)
+    g = Glint.New(sys.arena)
+    g.StoreAtomCell(-8, 77)
     Assert(Refused(&g, Fault.BadForm))
 }
 

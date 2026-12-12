@@ -100,7 +100,7 @@ test "Glint compiles verified functions with try/catch handlers and CT9.4 sentin
     record := DrvVerifiedFunction(a, "function f(x) { try { throw x } catch { return x } }").Must()
     Assert(record.handlers.Len() != 0)
     input := DrvTestInput()
-    code := try CompileGlintFull(a, &record, &input, GlintCompileOptions.Default())
+    code := try CompileGlintFull(a, &record, &input, GlintCompileOptions.Default(), none)
     Assert(code.native_end > 0 && code.win64_cold.IsSome())
 }
 

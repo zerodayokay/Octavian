@@ -781,7 +781,7 @@ test "V2 B3 EmitGlintCallDirect uses LOCK CMPXCHG for atomic 0->target call samp
         features: cpu.Read(),
         scratch_slots: 2,
     )
-    compiled := try glint.CompileGlintFull(a, &rec, &input, glint.GlintCompileOptions.Default())
+    compiled := try glint.CompileGlintFull(a, &rec, &input, glint.GlintCompileOptions.Default(), none)
     // Verify emitted Glint call-site sampling contains two LOCK CMPXCHG QWORD ([rcx + disp], r8) instructions:
     // encoding: 0xF0 (LOCK), 0x4C (REX.WR), 0x0F, 0xB1 (CMPXCHG r/m64, r64).
     bytes := compiled.bytes

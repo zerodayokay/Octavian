@@ -48,24 +48,6 @@ export LiveTierUpGlint(env: mut runtime.Env, fn_index: u32): layout.CompileError
     }
 }
 
-GlintRecordHasUnsupportedOp(rec: &lumen.CodeRecord): bool {
-    code_bytes := rec.code.Items()
-    var pc: u32 = 0
-    for Cast[int](pc) < code_bytes.Len() {
-        ins := lumen.DecodeInstruction(code_bytes, pc) else { return true }
-        // `glint_gen.EmitForInNext` emits a plain `CallGeneric` without a conditional branch on exhaustion;
-        // keep functions containing `ForInNext` in Ray until Glint lowers its jump target.
-        if ins.op == ops.Op.ForInNext {
-            return true
-        }
-        if ins.len == 0 {
-            break
-        }
-        pc = pc +% Trunc[u32](ins.len)
-    }
-    return false
-}
-
 LiveTierState.TierUpAndInstallGlint(mut self, env: mut runtime.Env, fn_index: u32): layout.CompileError!u32 {
     if !IsJsJitSupported() || self.closed || env.code.IsPrepared() {
         fail helios_ir.UnsupportedError()
@@ -101,7 +83,7 @@ LiveTierState.TierUpAndInstallGlint(mut self, env: mut runtime.Env, fn_index: u3
         .Normal | .Arrow | .Method | .Getter | .Setter | .BaseCtor | .DerivedCtor | .FieldInit | .StaticBlock | .Script | .Eval { true }
         _ { false }
     }
-    if !is_sync || rec.suspends.Len() != 0 || GlintRecordHasUnsupportedOp(&rec) {
+    if !is_sync || rec.suspends.Len() != 0 {
         fail helios_ir.UnsupportedError()
     }
 
@@ -132,8 +114,8 @@ LiveTierState.TierUpAndInstallGlint(mut self, env: mut runtime.Env, fn_index: u3
         features: self.cfg.features,
         scratch_slots: 2,
     )
-    opts := glint.GlintCompileOptions(spectre_index_mask: self.cfg.spectre_index_mask, abi: HostJsAbi())
-    compiled := try glint.CompileGlintFull(&sc, &rec, &input, opts)
+    opts := glint.GlintCompileOptions(spectre_index_mask: self.cfg.spectre_index_mask, abi: HostJsAbi(), full_entry: true)
+    compiled := try glint.CompileGlintFull(&sc, &rec, &input, opts, some(env.s.Cells()))
     cold := compiled.win64_cold else {
         fail layout.CompileError.Verify()
     }
@@ -190,6 +172,8 @@ LiveTierState.TierUpAndInstallGlint(mut self, env: mut runtime.Env, fn_index: u3
         targets[i] = match r.kind {
             .Imm32CodeObject { u64(code_index) }
             .Imm32Function { u64(fn_index) }
+            // Glint accepts only pinned public atoms from this cluster.
+            .Imm32Atom { u64(r.arg) }
             .Abs64Record { ic_table_addr }
             .ShimSlot { stubs +% 8 * u64(r.arg) }
             .SharedStub {

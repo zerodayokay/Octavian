@@ -3,8 +3,18 @@
 // the generic operation, which sees the original unmodified registers.
 
 import layout
+import masm_x64
 import oct_heap.word
 import oct_object.closure
+
+/// Store a verified public, pinned atom as a tagged string. Record the
+/// atom relocation, so code installation can remap the cage index.
+export Glint.StoreAtomCell(mut self, dst: i32, atom: u32) {
+    if self.Cell(dst) {
+        self.code.enc.MovMImm32(masm_x64.RelocKind.Imm32Atom, Width.W32, Mem.Plus(Gpr.Rbx, dst), Trunc[i32](atom))
+        self.code.enc.MovMI(Width.W32, Mem.Plus(Gpr.Rbx, dst + Trunc[i32](layout.ValueHighHalf)), Trunc[i32](word.HiString))
+    }
+}
 
 /// With a tagged Int32, singleton or object on the left, raw equality
 /// works against any tagged right operand. Doubles (including two NaNs or

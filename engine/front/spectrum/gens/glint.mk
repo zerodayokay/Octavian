@@ -325,6 +325,9 @@ GlintEmitterBody(op: ops.Op, code_u16: int, gpr_ty: Code, cond_ty: Code): Code {
         .JmpFalse {
             quote { g.JmpTruthinessCell($(code_u16), &ops, false) }
         }
+        .ForInNext {
+            quote { g.ForInNext($(code_u16), &ops) }
+        }
         .JmpNullish {
             quote { g.JmpIfNullishCell(ops.cell[0], ops.target[1]) }
         }

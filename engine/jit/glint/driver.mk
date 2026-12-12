@@ -6,6 +6,8 @@ import layout
 import oct_base.bits
 import oct_front.lumen
 import oct_front.spectrum.ops
+import oct_heap.cage
+import oct_object.string
 import masm
 
 // Per-function bytecode size limit (1 MiB) for in-agent Glint compiles.
@@ -238,6 +240,7 @@ DrvEmit(
     emitters: GlintLookup,
     calls: ?GlintLookup,
     inline_consts: bool,
+    cells: ?string.Cells,
 ): layout.CompileError!void {
     op := instr.op
     match op {
@@ -256,6 +259,19 @@ DrvEmit(
                 k := Cast[int](operands.imm[1])
                 if k >= 0 && k < record.consts.entries.Len() {
                     ent := record.consts.entries.Items()[k]
+                    if ent.tag == lumen.ConstTag.Atom && ent.u32_a != 0 && ent.u32_a != lumen.ImageNoAtom {
+                        if cl := cells {
+                            // T14: only an interned, pinned, public string can
+                            // be named by a relocation in shared code.
+                            atom := ent.u32_a
+                            required := cage.GcPublic | cage.GcPinned
+                            if (cl.Gc(atom) & required) == required && (cl.Flags(atom) & string.FlagAtom) != 0 {
+                                g.StoreAtomCell(operands.cell[0], atom)
+                                try DrvEmissionError(g.Failure())
+                                return
+                            }
+                        }
+                    }
                     if ent.tag == lumen.ConstTag.Int32 {
                         g.StoreInt32ImmCell(operands.cell[0], ent.i32_val)
                         try DrvEmissionError(g.Failure())

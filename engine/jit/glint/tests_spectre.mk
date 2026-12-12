@@ -62,7 +62,7 @@ test "L8-06 glint: GlintCompileOptions(spectre_index_mask: true) emits index mas
     input := GlintCompileInput(
         function_index: 5, code_object_index: 3, ic_table: 2, features: cpu.FeatureSet.V2, scratch_slots: 0,
     )
-    opts := GlintCompileOptions(spectre_index_mask: true, abi: masm.ShimAbi.Win64)
+    opts := GlintCompileOptions(spectre_index_mask: true, abi: masm.ShimAbi.Win64, full_entry: false)
 
     on_elems := try CompileGlintWithOptions(a, &record, &input, LookupGlintSpectreElements, none, opts)
     Assert(on_elems.spectre_index_mask && on_elems.spectre_mask_sites.Len() == 2)

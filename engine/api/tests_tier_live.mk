@@ -466,7 +466,18 @@ TierLiveCheckGlintOsr(w: mut Inside, stage: mut int): bool {
         return false
     }
     *stage = 5
-    // 4. Exact Ray parity check for `arith-int` (compute reference in RayOnly mode).
+    // A single top-level loop forces a real Glint install. Falling back
+    // to Ray would compute the right answer even if the iterator branch
+    // or the atom relocation were unsupported.
+    before := TierStats(&w.env) else { return false }
+    key_sum := w.Eval("o11-enumerate.js",
+        "var data = {a: 1, b: 2, c: 3}, seen = 0; for (var n = 0; n < 2000; n++) { for (var key in data) { if (key === 'b') seen += data[key]; } } seen;") else { return false }
+    after := TierStats(&w.env) else { return false }
+    if key_sum != word.BoxInt32(4000) || after.glint_fns <= before.glint_fns || after.osr_entries <= before.osr_entries {
+        return false
+    }
+    *stage = 6
+    // Exact Ray parity check for `arith-int` (compute reference in RayOnly mode).
     if !TierSetMode(&w.env, rt.TierMode.RayOnly) {
         return false
     }

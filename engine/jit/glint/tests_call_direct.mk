@@ -3,6 +3,7 @@
 // How: Compiles a `CallUndefThis` function via `CompileGlint` and inspects raw x86-64 instruction byte offsets to prove `CxShapeTable` precedes `OffFunctionRealm` and `CxTierBudget` precedes `CxCodeTable`.
 
 import layout
+import masm
 import oct_front.lumen
 import oct_front.spectrum.ops
 import oct_front.spectrum.sem
@@ -51,4 +52,13 @@ test "O11 [B-2]/[B-4]: EmitGlintCallDirect checks CxShapeTable before closure re
     Assert(shape_load < realm_load)
     // TierBudget overlay guard strictly precedes CodeTable Glint kind check and CallJs.
     Assert(realm_load < budget_load && budget_load < code_load)
+
+    // A full entry can defer overlay selection until CallJs has reserved
+    // its frame. It still requires a valid JS code entry first.
+    opts := GlintCompileOptions(spectre_index_mask: false, abi: masm.ShimAbi.Win64, full_entry: true)
+    live := CompileGlintWithOptions(a, &record, &input, DrvNoEmitter, some(DefaultGlintCallLookup), opts).Must()
+    live_bytes := live.bytes[0..live.native_end]
+    live_budget := FindSeq4(live_bytes, 0x49, 0x8B, 0x4F, Trunc[u8](layout.CxTierBudget))
+    live_code := FindSeq4(live_bytes, 0x49, 0x8B, 0x4F, Trunc[u8](layout.CxCodeTable))
+    Assert(live_code >= 0 && live_budget > live_code)
 }

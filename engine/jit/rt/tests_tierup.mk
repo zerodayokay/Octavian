@@ -177,7 +177,7 @@ test "J03a in-agent Glint prepares two verified functions and fails both on one 
     compile_input.code_object_index = reservation.Index()
     code_spectre := TierUpGlintWithOptions(
         a, &ct, &retry_job, reservation, &compile_input, emitters,
-        glint.GlintCompileOptions(spectre_index_mask: true, abi: masm.ShimAbi.Win64),
+        glint.GlintCompileOptions(spectre_index_mask: true, abi: masm.ShimAbi.Win64, full_entry: false),
     ).Must()
     code := TierUpGlint(a, &ct, &retry_job, reservation, &compile_input, emitters).Must()
     Assert(code_spectre.bytes.Len() == code.bytes.Len())

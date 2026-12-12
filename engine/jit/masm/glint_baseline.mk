@@ -503,21 +503,24 @@ export Glint.EmitGlintCallDirect(
     self.code.enc.AluRM(AluOp.Cmp, Width.W32, Gpr.Rdx, Mem.Plus(Gpr.Rcx, Trunc[i32](layout.RealmIndex)))
     self.Jcc(Cond.Ne, d.entry)
     self.Bind(same_realm_ok)
-    // Guard 4: load `fn_idx`, bail to `CallGeneric` (`entry_route_full`) if an agent-owned Helios overlay is
-    // installed (``, protecting Win64 `xmm6..xmm15` from GPR-only `EntryRoute`), and require `CodeKindFnGlint`.
+    // Guard 4: a partial entry must leave through the runtime to call
+    // an agent-owned overlay. Live full entries already save XMM6..15.
+    // Frame.CallJs rechecks the active overlay after reserving the frame.
     self.code.enc.MovRM(Width.W32, Gpr.Rdx, Mem.Indexed(Gpr.R14, Gpr.Rax, Scale.S8, Trunc[i32](layout.ClosureFunctionIndex)))
     self.code.enc.AluRI(AluOp.And, Width.W32, Gpr.Rdx, Trunc[i32](layout.DescriptorIndexMask))
-    overlay_clear := self.NewLabel()
-    self.code.enc.MovRM(Width.W64, Gpr.Rcx, Mem.Plus(Gpr.R15, Trunc[i32](layout.CxTierBudget)))
-    self.code.enc.TestRR(Width.W64, Gpr.Rcx, Gpr.Rcx)
-    self.code.enc.JccShort(Cond.E, overlay_clear)
-    self.code.enc.AluRM(AluOp.Cmp, Width.W32, Gpr.Rdx, Mem.Plus(Gpr.Rcx, GlintBudgetHeaderDisp))
-    self.code.enc.JccShort(Cond.Ae, overlay_clear)
-    self.code.enc.MovRR(Width.W32, Gpr.R8, Gpr.Rdx)
-    self.code.enc.ShiftRI(masm_x64.ShiftOp.Shl, Width.W64, Gpr.R8, Trunc[u8](layout.BudgetEntryShift))
-    self.code.enc.AluMI(AluOp.Cmp, Width.W64, Mem.Indexed(Gpr.Rcx, Gpr.R8, Scale.S1, Trunc[i32](layout.BudgetOverlay)), GlintZeroDisp)
-    self.Jcc(Cond.Ne, d.entry)
-    self.Bind(overlay_clear)
+    if !ops.full_entry {
+        overlay_clear := self.NewLabel()
+        self.code.enc.MovRM(Width.W64, Gpr.Rcx, Mem.Plus(Gpr.R15, Trunc[i32](layout.CxTierBudget)))
+        self.code.enc.TestRR(Width.W64, Gpr.Rcx, Gpr.Rcx)
+        self.code.enc.JccShort(Cond.E, overlay_clear)
+        self.code.enc.AluRM(AluOp.Cmp, Width.W32, Gpr.Rdx, Mem.Plus(Gpr.Rcx, GlintBudgetHeaderDisp))
+        self.code.enc.JccShort(Cond.Ae, overlay_clear)
+        self.code.enc.MovRR(Width.W32, Gpr.R8, Gpr.Rdx)
+        self.code.enc.ShiftRI(masm_x64.ShiftOp.Shl, Width.W64, Gpr.R8, Trunc[u8](layout.BudgetEntryShift))
+        self.code.enc.AluMI(AluOp.Cmp, Width.W64, Mem.Indexed(Gpr.Rcx, Gpr.R8, Scale.S1, Trunc[i32](layout.BudgetOverlay)), GlintZeroDisp)
+        self.Jcc(Cond.Ne, d.entry)
+        self.Bind(overlay_clear)
+    }
     // Sample observed callee `fn_idx` into Glint's per-slot `ic_table` (2 atomic u64 words per feedback slot:
     // `[fn_idx + 1, target1 + 1]`, or `-1` when >2 targets) so Helios O2 inlines hot calls warmed in Glint (`V2`, `B3`).
     // Hot paths stay lock-free (`CMP` + `JE`); cold one-time `0 -> r8` transitions use `LOCK CMPXCHG` (with `Rax = 0`)
