@@ -295,7 +295,7 @@ test "HV1 walk: a clean heap of every layout and block kind, then one seeded cor
     Assert(r7.fault == Fault.StartInsideCell && r7.at == obj +% 1)
     Assert(bt.ClearStartBit(obj +% 1))
 
-    // AL2: `large` on a 32-byte cell; a cell above 8 KiB without it, in an ordinary block.
+    // AL2: `large` on a 32-byte cell; an oversized cell without it, in an ordinary block.
     _ = bt.CellFetchOrGc(&c, obj, 32, cage.GcLarge)
     Assert((try Run(&a, &c, &bt, &shapes, &types, 0, &hooks)).fault == Fault.SizeClass)
     _ = bt.CellFetchAndGc(&c, obj, 32, ~cage.GcLarge)
@@ -601,7 +601,7 @@ test "halo-followups Q3: a minimum word, a presence bitmap and a size word size 
     }
     Assert(bt.CellStoreRef32(&c, th, 48, 24, 48))
 
-    // strings Q6: a public cell past 8 KiB goes to a public large chunk (AL6), pinned, and the heap still walks clean.
+    // strings Q6: a public cell above the medium limit goes to a public large chunk (AL6), pinned, and the heap still walks clean.
     big_bytes: u64 = 16_384
     big := try public.AllocPublic(&c, &tbl, &pool, mut bt, mut chunks, &agent_cx, big_bytes, u32(TBytes), 0, true, none)
     Assert(bt.CellStoreRef32(&c, big, big_bytes, 8, Trunc[u32](big_bytes -% 16)))
@@ -755,7 +755,7 @@ test "HV1 walk: SharedArray layout (L-548) empty, non-empty VarElements, large s
     Assert(bt.CellStoreValue(&c, sa_nonempty, 72, 56, word.Undefined))
     Assert(bt.CellStoreValue(&c, sa_nonempty, 72, 64, word.Null))
 
-    // Large SharedArray (> 8 KiB: 1500 elements = 40 + 12000 = 12040 bytes) in a public large span.
+    // Large SharedArray (1500 elements = 40 + 12000 = 12040 bytes) in a public large span.
     sa_large_bytes: u64 = 40 +% (1500 *% 8)
     sa_large := try large.AllocLarge(&c, &tbl, &pool, mut bt, mut chunks, &agent_cx, sa_large_bytes, sa_shape, cage.GcPublic, true, none)
     Assert(bt.CellStoreValue(&c, sa_large, sa_large_bytes, 16, 0) && bt.CellStoreValue(&c, sa_large, sa_large_bytes, 24, 1500) && bt.CellStoreValue(&c, sa_large, sa_large_bytes, 32, 0))

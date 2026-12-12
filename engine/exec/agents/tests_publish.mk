@@ -1111,7 +1111,11 @@ TestReviewLargeBody(
     defer {
         _ = big_str_bytes.Done()
     }
-    for _ in 0..10_000 {
+    // Stay one page above the nursery limit for the string, magnitude
+    // and tagged array. All three must exercise large-object relocation.
+    payload := Cast[int](halo.MediumMaxBytes + halo.LargePageBytes)
+    words := payload / Cast[int](cage.CellHeaderBytes)
+    for _ in 0..payload {
         _ = big_str_bytes.Push(0x7A) else {}
     }
     big_str := env.s.NewFlat(big_str_bytes.Items()) else {
@@ -1125,7 +1129,7 @@ TestReviewLargeBody(
     defer {
         _ = mag.Done()
     }
-    for li in 0..1200 {
+    for li in 0..words {
         _ = mag.Push(Cast[u64](li) +% 1) else {}
     }
     var oh_bi := runtime.HeapOf(mut *env.s)
@@ -1146,7 +1150,7 @@ TestReviewLargeBody(
 
     arr_big := NewNurseryArr(env)
     t.Store(mut *env.vs, 2, arr_big)
-    for ai in 0..1200 {
+    for ai in 0..words {
         v := if ai == 0 { t.Load(&*env.vs, 0) } else { word.BoxInt32(Cast[i32](ai)) }
         SetArrElemHelper(env, word.RefIndex(t.Load(&*env.vs, 2)), Cast[u32](ai), v)
     }

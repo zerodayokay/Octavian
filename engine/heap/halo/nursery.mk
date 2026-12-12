@@ -242,7 +242,7 @@ export Nursery.OpenBounds(&self, agent_cx: &cx.Cx): cage.NurseryBounds {
     return cage.NurseryBounds(start_index: start, top_index: self.OpenTop(agent_cx), limit_index: end)
 }
 
-/// Allocates a small or medium cell of `size_bytes` (a multiple of 8, from 8 to 8 KiB) and initializes word 0 at its
+/// Allocates a small or medium cell of `size_bytes` (a multiple of 8, from 8 through `MediumMaxBytes`) and initializes word 0 at its
 /// field widths (AL1, O2); the caller initializes the rest before the next safepoint. A large size is `InvalidSize`:
 /// large cells are never in the nursery (AL2, AL6). Exhaustion is `OutOfMemory`, never a panic (AL3, ML3).
 export Nursery.AllocCell(

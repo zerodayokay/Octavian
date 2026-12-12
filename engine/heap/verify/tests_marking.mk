@@ -396,7 +396,7 @@ test "OS1 and OS13: attached assists charge private placements with bounded prog
     }
     Assert(g.old.AllocatedBytes() < halo.OldTriggerMinBytes && !g.cycle.Due(&*g.old, 0))
     // The rooted chain has enough marking work to observe each assist's exact budget.
-    chain_cells := 4000
+    chain_cells := 5000
     var head := g.OldObj(big, big_shape)
     g.src.words[0] = Obj(head)
     for _ in 1..chain_cells {
@@ -417,7 +417,7 @@ test "OS1 and OS13: attached assists charge private placements with bounded prog
     }
     Assert(young_cells * halo.MediumMaxBytes > halo.OldTriggerMinBytes && !g.Drive() && g.cycle.Phase() == halo.PhaseIdle)
     // Large placements above both thresholds also leave OS1 idle.
-    large_before_bytes := cage.ChunkSize + 8
+    large_before_bytes := cage.ChunkSize + cage.ChunkSize / 2 + 8
     large_before := try g.large.AllocLarge(g.c, g.tbl, g.pool, mut *g.bt, mut *g.chunks, &*g.agent_cx, large_before_bytes, kit.ShapeFor(large_before_bytes), 0, false, none)
     Assert(Finish(g.c, &*g.bt, large_before, large_before_bytes))
     Assert(large_before_bytes > (live >> 1) && large_before_bytes > halo.OldTriggerMinBytes && !g.cycle.Due(&*g.old, 0))
@@ -521,10 +521,12 @@ test "OS1 and OS13: attached assists charge private placements with bounded prog
     // With only a new large cell the same path pays down credit from logical bytes, including a partial final batch.
     large_trace := g.cycle.Stats().traced
     old_before_large := g.old.AllocatedBytes()
-    large_bytes: u64 = 8456
+    large_bytes := halo.MediumMaxBytes + cage.CellHeaderBytes
     large_only := try g.large.AllocLarge(g.c, g.tbl, g.pool, mut *g.bt, mut *g.chunks, &*g.agent_cx, large_bytes, kit.ShapeFor(large_bytes), 0, false, none)
     Assert(Finish(g.c, &*g.bt, large_only, large_bytes))
-    for i in 1..5 {
+    full_assists := Cast[int](large_bytes / 4 / halo.AssistCells)
+    Assert((large_bytes / 4) % halo.AssistCells != 0)
+    for i in 1..(full_assists + 1) {
         _ = g.Drive()
         Assert(g.cycle.Stats().traced -% large_trace == Cast[u64](i) * halo.AssistCells)
     }

@@ -127,7 +127,7 @@ ChainThreeBlocks(
         _ = try n.AllocCell(c, tbl, pool, mut *bt, mut *chunks, mut *agent_cx, MediumMaxBytes, 102, 0, 0, none)
     }
     tail := n.OpenTop(&*agent_cx)
-    ok = tail == c1 +% 2 +% (3 *% 1024) && n.OpenBlock() == b1 && ok
+    ok = tail == c1 +% 2 +% Trunc[u32](3 *% (MediumMaxBytes / cage.CellHeaderBytes)) && n.OpenBlock() == b1 && ok
     c2 := try n.AllocCell(c, tbl, pool, mut *bt, mut *chunks, mut *agent_cx, MediumMaxBytes, 103, 0, 0, none)
     ok = n.BlockCount() == 3 && (c2 >> 12) == n.OpenBlock() && (c2 >> 12) != b1 && ok
     ok = bt.CellLoadShapeId(c, tail, 8) == trusted.InvalidShapeId && c.ReadObjectByte((u64(tail) << 3) +% cage.OffAux8) == InternalLayoutFillerVar && ok

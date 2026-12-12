@@ -184,7 +184,7 @@ LongHashBody(input: []u8, a: &Arena, h: mut StrHeap, env: &HeapEnv, ck: mut Chec
     ck.That((try h.Intern(env.atoms, twin)) == atom && (try h.InternBytes(env.atoms, big[0..12000])) == atom)
 }
 
-test "L1-29 HS1: host bytes and cell bytes hash alike in one call at every length; an atom past 8 KiB" (sys: &System) {
+test "L1-29 HS1: host bytes and cell bytes hash alike in one call at every length; a large atom" (sys: &System) {
     Assert(try WithHeap(sys, TestSecret, LongHashBody))
 }
 

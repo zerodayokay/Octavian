@@ -406,7 +406,7 @@ NoteOldSweepCheck(env: mut runtime.Env, nursery_collected: bool) {
 }
 
 OldSweepChecksBody(w: mut Inside, p: mut &Probe) {
-    setup := "var SweepCtor = function() {}; var pinned = new SweepCtor(); var discard = []; for (var i = 0; i < 2048; i++) { discard[i] = { value: i }; } $262.gc(); discard = null;"
+    setup := "var SweepCtor = function() {}; var pinned = new SweepCtor(); var discard = []; for (var i = 0; i < 4096; i++) { discard[i] = { value: i }; } $262.gc(); discard = null;"
     p.That(Prints(w, setup, ""))
     w.env.after_collect = some(NoteOldSweepCheck)
     w.env.s.agent_cx.stress = w.env.s.agent_cx.stress | halo.StressMarkingAlways | halo.StressEvacuateAll

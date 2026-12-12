@@ -312,7 +312,7 @@ struct NurseryCells {
     ok: bool
 }
 
-/// Allocates through the agent's nursery (Q-G): a 32-byte object, three 8 KiB cells, then a fourth that takes a fresh
+/// Allocates through the agent's nursery (Q-G): a 32-byte object, three maximum-sized medium cells, then a fourth that takes a fresh
 /// block and leaves a tail filler, then an object in the open block; the two objects name each other across blocks.
 FillNursery(
     n: mut halo.Nursery,
@@ -332,7 +332,7 @@ FillNursery(
         ok = Finish(c, &*bt, big, halo.MediumMaxBytes) && ok
     }
     ok = n.BlockCount() == 2 && ok
-    tail := first +% 4 +% (3 *% 1024)
+    tail := first +% 4 +% Trunc[u32](3 *% (halo.MediumMaxBytes / cage.CellHeaderBytes))
     last := try n.AllocCell(c, tbl, pool, mut *bt, mut *chunks, mut *agent_cx, 32, kit.ShapeFor(32), 0, 0, none)
     ok = bt.CellInitWord1(c, last, 32, 0, 0) && ok
     to_last := word.EncodeObject(last) else {
@@ -369,7 +369,7 @@ WalkNursery(
     v := walk.HeapView(c: c, bt: &*bt, shapes: shapes, types: types, open_top: n.OpenTop(&*agent_cx), open_block: n.OpenBlock())
     clean := try VerifyHeap(a, &v, &hooks, sums)
     ok = clean.Ok() && clean.cells == 7 && ok
-    // A reference to the closed block's tail filler, or to an 8 KiB cell's interior, names no cell (DanglingRef).
+    // A reference to the closed block's tail filler, or to a medium cell's interior, names no cell (DanglingRef).
     for bad in [cells.tail, cells.first +% 8] {
         ok = bt.CellStoreValue(c, cells.last, 32, 24, word.EncodeObjectUnchecked(bad)) && ok
         r := try VerifyHeap(a, &v, &hooks, sums)

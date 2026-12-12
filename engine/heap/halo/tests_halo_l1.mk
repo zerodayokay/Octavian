@@ -20,7 +20,11 @@ test "L1-11 IM1 IM2 AL2 AL4 size classes every line offset filler cells and over
     Assert(ClassifySize(256) == SizeClass.Small)
     Assert(ClassifySize(264) == SizeClass.Medium)
     Assert(ClassifySize(8192) == SizeClass.Medium)
-    Assert(ClassifySize(8200) == SizeClass.Large)
+    Assert(ClassifySize(8200) == SizeClass.Medium)
+    Assert(ClassifySize(MediumMaxBytes) == SizeClass.Medium)
+    Assert(ClassifySize(MediumMaxBytes + cage.CellHeaderBytes) == SizeClass.Large)
+    Assert(cage.BlockSize / MediumMaxBytes == u64(MinMediumCellsPerBlock))
+    Assert(MediumMaxBytes % LineBytes == 0)
 
     var a := try Arena.New(sys.heap)
     defer a.Free()
@@ -88,7 +92,7 @@ test "L1-11 IM1 IM2 AL2 AL4 size classes every line offset filler cells and over
         Assert(bt.CellLoadShapeId(&c, lidx, LineBytes) == 2000 +% Cast[u32](ln))
     }
 
-    // Verify medium allocation (512..8192): when active hole is nearly full, medium routes to BlockFlagOverflow (AL4).
+    // Verify medium allocation: when active hole is nearly full, medium routes to BlockFlagOverflow (AL4).
     // Active block in fresh_old just filled 128 lines * 256B = 32 KiB, so let's seed a partially full active block.
     _ = old.AllocOld(&c, &tbl, &pool, mut bt, mut chunks, &agent_cx, 128, 3001, 0, none).Must()
     // Now force a medium 4096-byte allocation into a fresh 1-line hole block: reserve another OldAllocator with 1 free line.

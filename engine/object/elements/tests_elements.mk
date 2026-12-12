@@ -114,7 +114,8 @@ AllocationPolicy(h: mut ObjectHeap, ck: mut Checks): vm.Error!void {
         _ = try h.Alloc(halo.MediumMaxBytes, TestShape, 0)
     }
     for h.agent_cx.alloc_top < h.agent_cx.alloc_limit {
-        _ = try h.Alloc(halo.MediumMaxBytes, TestShape, 0)
+        tail := u64(h.agent_cx.alloc_limit -% h.agent_cx.alloc_top)
+        _ = try h.Alloc(if tail < halo.MediumMaxBytes { tail } else { halo.MediumMaxBytes }, TestShape, 0)
     }
     full := h.agent_cx.alloc_top
     h.agent_cx.barrier_state = barrier.BarrierStatePrivateMark

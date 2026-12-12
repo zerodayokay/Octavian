@@ -15,7 +15,7 @@ import std.build
 // `CellWriteBytes` for nursery/primitive cells (exact BR4 `InitValue` fallback on old-space spill with refs).
 // - Small arrays (<= 64 elements) and large arrays (> 64 elements, collected in 64-element nursery chunks) allocate their
 // final lattice store ONCE with exact `cap == count` and narrowest E5 kind, keeping arrays like `keys.json`'s
-// 2,000-object array (`8,024 <= 8,192` `MediumMaxBytes`) in the nursery with zero large-space promotion and writing
+// 2,000-object array (8,024 bytes) in the nursery with zero large-space promotion and writing
 // nursery/primitive stores via bulk `CellWriteBytes`.
 
 /// Writes little-endian 32-bit word `w` into `dst[off..off+4]`.

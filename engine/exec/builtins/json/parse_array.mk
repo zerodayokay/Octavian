@@ -14,7 +14,7 @@ import runtime
 /// Parses a JSON `[...]` array without a reviver: buffers up to 64 elements (`val_temps` + `val_buf` + `ref_mask`) to
 /// compute the exact narrowest E5 lattice kind and allocate once; longer arrays collect 64-element nursery chunks via
 /// `ArrayFinishChunked` so the final store is allocated ONCE with exact `cap == total_len` (keeping e.g. 2,000-object
-/// arrays inside `MediumMaxBytes = 8,192` nursery instead of spilling to large/old space).
+/// arrays inside `MediumMaxBytes` nursery instead of spilling to large/old space).
 Parser.ArrayFast(mut self, env: mut runtime.Env, depth: u32): word.Value {
     if (depth & 7) == 7 && !HasStackRoom(&*env, NestReserveBytes) {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Maximum call stack size exceeded")

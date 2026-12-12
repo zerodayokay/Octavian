@@ -14,9 +14,9 @@ export enum SizeClass {
     Invalid
     /// 8..256 bytes: Immix line-bumping fast small class.
     Small
-    /// 264..8192 bytes: medium class routed to overflow block if current hole lacks room.
+    /// Up to a third of a block. Use the overflow block if the current hole is smaller.
     Medium
-    /// > 8192 bytes: large-object page-run class in 4 MiB large chunks.
+    /// Larger cells use page runs in separate 4 MiB chunks.
     Large
 }
 
@@ -26,9 +26,6 @@ export const MinCellBytes: u64 = 8
 /// Maximum small object size in bytes (<= 256 bytes, one Immix line, IM1, AL2).
 export const SmallMaxBytes: u64 = 256
 
-/// Maximum medium object size in bytes (<= 8 KiB, AL2, AL4).
-export const MediumMaxBytes: u64 = 8192
-
 /// Immix line size in bytes (256 bytes, IM1).
 export const LineBytes: u64 = 256
 
@@ -37,6 +34,13 @@ export const GranulesPerLine: u32 = 32
 
 /// Number of Immix lines per 32 KiB block (128, IM1).
 export const LinesPerBlock: u32 = 128
+
+// Keep space for three full-sized cells per overflow block. Rounding
+// down to lines leaves the remaining lines available for small cells.
+const MinMediumCellsPerBlock: u32 = 3
+
+/// Largest heap cell placed by the nursery and Immix allocators (AL2, AL4).
+export const MediumMaxBytes: u64 = u64(LinesPerBlock / MinMediumCellsPerBlock) * LineBytes
 
 /// Number of 8-byte granules per 32 KiB block (4096, IM1).
 export const GranulesPerBlock: u32 = 4096

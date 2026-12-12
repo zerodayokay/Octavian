@@ -344,22 +344,25 @@ CheckLastSurvivorBlock(a: &Arena, n: mut Nursery, p: mut NurseryParts, r: mut Nu
     p.agent_cx.stress = 0
     n.Attach(p.c, mut *p.agent_cx)
     elements_layout := u32(TBoundsFirst +% 2)
-    slots := Trunc[u32]((MediumMaxBytes -% 16) >> 3)
+    // Use four cells of exactly one quarter-block so there is no tail.
+    cell_bytes := cage.BlockSize / 4
+    Assert(cell_bytes <= MediumMaxBytes)
+    slots := Trunc[u32]((cell_bytes -% 16) >> 3)
     var first: u32 = 0
     var prev: u32 = 0
-    for _ in 0..Cast[int](cage.BlockSize / MediumMaxBytes) {
-        idx := try n.AllocCell(p.c, p.tbl, p.pool, mut *p.bt, mut *p.chunks, mut *p.agent_cx, MediumMaxBytes, elements_layout, 0, 0, none)
-        if !p.bt.CellInitWord1(p.c, idx, MediumMaxBytes, slots, 0) {
+    for _ in 0..Cast[int](cage.BlockSize / cell_bytes) {
+        idx := try n.AllocCell(p.c, p.tbl, p.pool, mut *p.bt, mut *p.chunks, mut *p.agent_cx, cell_bytes, elements_layout, 0, 0, none)
+        if !p.bt.CellInitWord1(p.c, idx, cell_bytes, slots, 0) {
             return false
         }
         for i in 0..slots {
-            if !p.bt.CellInitValue(p.c, idx, MediumMaxBytes, 16 +% (u64(i) << 3), word.Undefined) {
+            if !p.bt.CellInitValue(p.c, idx, cell_bytes, 16 +% (u64(i) << 3), word.Undefined) {
                 return false
             }
         }
         if prev == 0 {
             first = idx
-        } else if !p.bt.CellStoreValue(p.c, prev, MediumMaxBytes, 16, word.EncodeObjectUnchecked(idx)) {
+        } else if !p.bt.CellStoreValue(p.c, prev, cell_bytes, 16, word.EncodeObjectUnchecked(idx)) {
             return false
         }
         prev = idx
@@ -375,7 +378,7 @@ CheckLastSurvivorBlock(a: &Arena, n: mut Nursery, p: mut NurseryParts, r: mut Nu
         return false
     }
     native_end := Trunc[uint](p.c.ObjBase() +% cage.UsableCageSize)
-    return !Flagged(&*p.agent_cx) && u64(stats.copied) == cage.BlockSize / MediumMaxBytes && stats.to_blocks == 1 &&
+    return !Flagged(&*p.agent_cx) && u64(stats.copied) == cage.BlockSize / cell_bytes && stats.to_blocks == 1 &&
         n.OpenBlock() == last && n.OpenTop(&*p.agent_cx) == 0 && word.RefIndex(p.agent_cx.pending) == last *% GranulesPerBlock &&
         p.agent_cx.alloc_top == native_end && p.agent_cx.alloc_limit == native_end
 }
