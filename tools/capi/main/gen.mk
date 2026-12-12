@@ -292,8 +292,8 @@ EmitStructLayoutAsserts(out: mut Text, oct_h: str): OutOfMemory!void {
         try out.Push("_Static_assert(offsetof(oct_event_loop_hooks, ctx) == 56, \"elh.ctx\");\n")
     }
     if Contains(oct_h, "struct oct_module_hooks") {
-        try out.Push("_Static_assert(sizeof(oct_module_hooks) == 40, \"oct_module_hooks size\");\n")
-        try out.Push("_Static_assert(offsetof(oct_module_hooks, ctx) == 32, \"mh.ctx\");\n")
+        try out.Push("_Static_assert(sizeof(oct_module_hooks) == 32, \"oct_module_hooks size\");\n")
+        try out.Push("_Static_assert(offsetof(oct_module_hooks, ctx) == 24, \"mh.ctx\");\n")
     }
     if Contains(oct_h, "struct oct_class_descriptor") {
         try out.Push("_Static_assert(sizeof(oct_class_descriptor) == 64, \"oct_class_descriptor size\");\n")

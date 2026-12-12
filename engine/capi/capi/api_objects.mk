@@ -1,5 +1,5 @@
 // Why: Exposes the C11 ABI `export extern` entry points for JS objects, arrays, properties, prototypes, functions, compiled scripts, buffers, promises, microtasks, event-loop/AsyncContext hooks, ES modules, and CSP checks.
-// What: `oct_object_new`, `oct_array_*`, `oct_get*`/`oct_set*`/`oct_has*`/`oct_delete`/`oct_*_property`/`oct_own_keys`, `oct_*_prototype`/`oct_prevent_extensions`/`oct_is_extensible`/`oct_freeze`/`oct_seal`/`oct_instance_of`, `oct_eval`/`oct_call`/`oct_construct`/`oct_function_new`, `oct_script_*`, `oct_arraybuffer_*`/`oct_shared*`/`oct_typedarray_*`/`oct_dataview_new`, `oct_promise_*`/`oct_microtask_*`/`oct_async_context_*`, and `oct_module_*`/`oct_set_module_hooks`/`oct_set_ensure_can_compile_strings_hook`.
+// What: `oct_object_new`, `oct_array_*`, `oct_get*`/`oct_set*`/`oct_has*`/`oct_delete`/`oct_*_property`/`oct_own_keys`, `oct_*_prototype`/`oct_prevent_extensions`/`oct_is_extensible`/`oct_freeze`/`oct_seal`/`oct_instance_of`, `oct_eval`/`oct_call`/`oct_construct`/`oct_function_new`, `oct_script_*`, `oct_arraybuffer_*`/`oct_shared*`/`oct_typedarray_*`/`oct_dataview_new`, `oct_promise_*`/`oct_microtask_*`/`oct_async_context_*`, and `oct_eval_module / oct_import_module`/`oct_set_module_hooks`/`oct_set_ensure_can_compile_strings_hook`.
 // How: Thin zero-`unsafe` wrappers forwarding to `Bridge*` implementations with `/// c-sig:` metadata for header generation.
 
 /// Creates a new JS object in `realm` (`NULL` for current realm) with prototype `proto` (`OCT_DEFAULT` for `%Object.prototype%`).
@@ -202,39 +202,15 @@ export extern oct_async_context_enter(agent: *u8, token: u64, out_prior: *u8): i
 /// c-sig: oct_status (oct_agent *agent, uint64_t prior)
 export extern oct_async_context_leave(agent: *u8, prior: u64): i32 { return BridgeAsyncContextLeave(agent, prior) }
 
-/// Compiles ES module source `(name, src)` into a handle `oct_module*`.
-/// c-sig: oct_status (oct_agent *agent, const char *name, size_t name_len, const char *src, size_t src_len, oct_module **out)
-export extern oct_module_compile(agent: *u8, name: *u8, name_len: uint, src: *u8, src_len: uint, out_mod: *u8): i32 { return BridgeModuleCompile(agent, name, name_len, src, src_len, out_mod) }
+/// Evaluate source. On success the promise fulfills with the namespace after top-level await.
+/// c-sig: oct_status (oct_agent *agent, const char *name, size_t name_len, const char *src, size_t src_len, oct_value *out_promise)
+export extern oct_eval_module(agent: *u8, name: *u8, name_len: uint, src: *u8, src_len: uint, out_promise: *u8): i32 { return BridgeEvalModule(agent, name, name_len, src, src_len, out_promise) }
 
-/// Links a compiled `oct_module*`.
-/// c-sig: oct_status (oct_agent *agent, oct_module *mod)
-export extern oct_module_link(agent: *u8, mod: *u8): i32 { return BridgeModuleLink(agent, mod) }
+/// Import through the installed module hooks and return the dynamic import promise.
+/// c-sig: oct_status (oct_agent *agent, const char *spec, size_t spec_len, oct_value *out_promise)
+export extern oct_import_module(agent: *u8, spec: *u8, spec_len: uint, out_promise: *u8): i32 { return BridgeImportModule(agent, spec, spec_len, out_promise) }
 
-/// Evaluates `mod` and writes its completion Promise into `out_promise`.
-/// c-sig: oct_status (oct_agent *agent, oct_module *mod, oct_value *out_promise)
-export extern oct_module_evaluate(agent: *u8, mod: *u8, out_promise: *u8): i32 { return BridgeModuleEvaluate(agent, mod, out_promise) }
-
-/// Returns the live Module Namespace exotic object of evaluated `mod`.
-/// c-sig: oct_status (oct_agent *agent, oct_module *mod, oct_value *out)
-export extern oct_module_namespace(agent: *u8, mod: *u8, out_val: *u8): i32 { return BridgeModuleNamespace(agent, mod, out_val) }
-
-/// Releases a compiled `oct_module*` handle and its pinned roots.
-/// c-sig: oct_status (oct_agent *agent, oct_module *mod)
-export extern oct_module_free(agent: *u8, mod: *u8): i32 { return BridgeModuleFree(agent, mod) }
-
-/// Completes a pending host module load exact-once (second call returns `OCT_INVALID_ARGUMENT`).
-/// c-sig: oct_status (oct_agent *agent, oct_payload payload, oct_status status, const char *src, size_t len)
-export extern oct_module_load_finish(agent: *u8, payload: u64, status: i32, src: *u8, len: uint): i32 { return BridgeModuleLoadFinish(agent, payload, status, src, len) }
-
-/// Evaluates ES/TypeScript module `(name, src)` directly and returns its Module Namespace object.
-/// c-sig: oct_status (oct_agent *agent, const char *name, size_t name_len, const char *src, size_t src_len, oct_value *out_ns)
-export extern oct_eval_module(agent: *u8, name: *u8, name_len: uint, src: *u8, src_len: uint, out_ns: *u8): i32 { return BridgeEvalModule(agent, name, name_len, src, src_len, out_ns) }
-
-/// Resolves, loads, evaluates, and caches module `spec` via installed module hooks, returning its namespace object.
-/// c-sig: oct_status (oct_agent *agent, const char *spec, size_t spec_len, oct_value *out_ns)
-export extern oct_import_module(agent: *u8, spec: *u8, spec_len: uint, out_ns: *u8): i32 { return BridgeImportModule(agent, spec, spec_len, out_ns) }
-
-/// Installs or clears (`hooks == NULL`) custom ES module resolve/load/CSP hooks on `agent`.
+/// Installs or clears (`hooks == NULL`) custom ES module resolve/load hooks on `agent`.
 /// c-sig: oct_status (oct_agent *agent, const oct_module_hooks *hooks)
 export extern oct_set_module_hooks(agent: *u8, hooks: *u8): i32 { return BridgeSetModuleHooks(agent, hooks) }
 

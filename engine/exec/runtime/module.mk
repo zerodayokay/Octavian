@@ -181,13 +181,19 @@ export PerformDynamicImportFrom(env: mut Env, referrer_id: u32, spec_word: word.
     }
     t.Store(mut *env.vs, 3, ns)
     completion := ModuleNamespaceCompletion(env, t.Load(&*env.vs, 3))
+    return FinishNamespaceImport(env, &t, completion)
+}
+
+// Slots 0..2 are the promise capability. Slot 3 roots the namespace while
+// dependency jobs run. Resolve exactly once, including a callable "then" export.
+FinishNamespaceImport(env: mut Env, t: &Temps, completion: word.Value): word.Value {
     if word.IsSentinel(completion) {
-        return RejectDynamicImport(env, &t, completion)
+        return RejectDynamicImport(env, t, completion)
     }
     if !word.IsUndefined(completion) {
-        return ResolveAsyncNamespace(env, &t, completion)
+        return ResolveAsyncNamespace(env, t, completion)
     }
-    res := CapResolve(env, &t, 0, t.Load(&*env.vs, 3))
+    res := CapResolve(env, t, 0, t.Load(&*env.vs, 3))
     if word.IsSentinel(res) {
         return res
     }

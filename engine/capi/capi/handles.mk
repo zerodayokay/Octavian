@@ -596,27 +596,6 @@ struct ScriptEntry {
     root_fn: u32
 }
 
-struct ModuleEntry {
-    active: bool
-    gen32: u32
-    name_off: int
-    name_len: int
-    src_off: int
-    src_len: int
-    linked: bool
-    evaluated: bool
-    ns_pin: u64
-    promise_pin: u64
-}
-
-struct PayloadEntry {
-    active: bool
-    completed: bool
-    gen32: u32
-    result_status: i32
-    result_mod_idx: int
-}
-
 struct TextSpanEntry {
     off: int
     len: int
@@ -709,8 +688,6 @@ export mut view struct AgentTables {
     text_pool: List[u8]
     resolvers: List[ResolverEntry]
     scripts: List[ScriptEntry]
-    modules: List[ModuleEntry]
-    payloads: List[PayloadEntry]
     realms: List[RealmEntry]
     entry_realm_stack: List[u32]
     script_ctx_stack: List[ScriptCtxEntry]
@@ -751,8 +728,6 @@ export AgentTables.New(a: &Arena): AgentTables from a {
         text_pool: List[u8].New(a),
         resolvers: List[ResolverEntry].New(a),
         scripts: List[ScriptEntry].New(a),
-        modules: List[ModuleEntry].New(a),
-        payloads: List[PayloadEntry].New(a),
         realms: realms,
         entry_realm_stack: List[u32].New(a),
         script_ctx_stack: List[ScriptCtxEntry].New(a),
@@ -826,14 +801,6 @@ export AgentTables.Cleanup(mut self, w: mut octavian.Inside) {
             _ = w.ReleasePin(r.resolve_pin)
             _ = w.ReleasePin(r.reject_pin)
             self.resolvers[i].active = false
-        }
-    }
-    for i in 0..self.modules.Len() {
-        m := self.modules[i]
-        if m.active {
-            if m.ns_pin != 0 { _ = w.ReleasePin(m.ns_pin) }
-            if m.promise_pin != 0 { _ = w.ReleasePin(m.promise_pin) }
-            self.modules[i].active = false
         }
     }
     for i in 0..self.instances.Len() {

@@ -1,10 +1,9 @@
 // Why: Implements the C ABI bridge for Promises, microtask checkpoints, event-loop/AsyncContext hooks, promise rejection tracking, ES modules, and CSP string-compilation checks.
-// What: `BridgePromise*`, `BridgeMicrotaskCheckpoint`, `BridgeContextStackEmpty`, `BridgeSetEventLoopHooks`, `BridgeSetPromiseRejectionHook`, `BridgeAsyncContext*`, `BridgeModule*`, `BridgeEvalModule`, `BridgeImportModule`, `BridgeSetModuleHooks`, and `BridgeSetCspHook`.
-// How: Extracts hook pointers into stack structs before dropping `mut InsideCtx` to invoke C callbacks, enforces exact-once completion on `oct_module_load_finish`, and translates engine errors cleanly to C ABI status codes.
+// What: `BridgePromise*`, `BridgeMicrotaskCheckpoint`, `BridgeContextStackEmpty`, `BridgeSetEventLoopHooks`, `BridgeSetPromiseRejectionHook`, `BridgeAsyncContext*`, `BridgeEvalModule`, `BridgeImportModule`, `BridgeSetModuleHooks`, and `BridgeSetCspHook`.
+// How: Extracts hook pointers into stack structs before dropping `mut InsideCtx` to invoke C callbacks, roots module values during evaluation, and translates engine errors cleanly to C ABI status codes.
 
 import octavian
 import std.dyn
-import std.runtime
 
 // =========================================================================
 // C Hook Trampolines Wired into `octavian.Inside`
@@ -276,6 +275,9 @@ InternModKeyInCtx(ctx: mut InsideCtx, ta: InsideCallArg): i32 {
     return StOk
 }
 
+const MaxModuleKeyBytes: int = 512
+const InitialModuleBytes: int = 16 * 1024
+
 CapiResolveModuleHook(
     host: ?dyn.SharedRef,
     ctx_w: u64,
@@ -287,7 +289,10 @@ CapiResolveModuleHook(
 ): octavian.HostModuleStatus {
     _ = host
     _ = ctx_w
-    _ = attrs_val
+    if attrs_val != octavian.CapiValueUndefined {
+        octavian.CapiEnsurePendingInEnv(env, "C module hooks do not accept import attributes")
+        return octavian.HostModuleStatus.Throw
+    }
     ctx_addr := AcqU64(&GCallbackInsideAddr)
     if ctx_addr == 0 { return octavian.HostModuleStatus.Unsupported }
     var prep := HookPrepOut(fn_addr: 0, ctx_addr: 0, aux_fn: 0, aux_ctx: 0, agent_ptr: NullPtr(), extra_u64: 0)
@@ -304,18 +309,18 @@ CapiResolveModuleHook(
         return octavian.HostModuleStatus.Unsupported
     }
     sl := spec_bytes.Items()
-    var key_buf: [512]u8 = [0; 512]
+    var key_buf: [MaxModuleKeyBytes]u8 = [0; MaxModuleKeyBytes]
     var key_len: uint = 0
     cb_st := CallModuleResolveFn(
         prep.fn_addr, VoidFromAddr(prep.ctx_addr), prep.agent_ptr, ref_id,
-        SliceDataPtr(sl), Cast[uint](sl.Len()), RefToOpaquePtr(&key_buf[0]), 512,
+        SliceDataPtr(sl), Cast[uint](sl.Len()), RefToOpaquePtr(&key_buf[0]), Cast[uint](key_buf.Len()),
         VoidFromAddr(AddrOfMut(mut key_len)),
     )
     if cb_st == StThrown {
         octavian.CapiEnsurePendingInEnv(env, "Module resolution failed")
         return octavian.HostModuleStatus.Throw
     }
-    if cb_st != StOk || key_len == 0 || key_len > 512 { return octavian.HostModuleStatus.Unsupported }
+    if cb_st != StOk || key_len == 0 || key_len > Cast[uint](key_buf.Len()) { return octavian.HostModuleStatus.Unsupported }
     var mid: u32 = 0
     ia := InsideCallArg(
         u64_arg: 0, u64_arg2: 0, u64_arg3: 0,
@@ -361,24 +366,37 @@ CapiLoadModuleHook(
     ctx_addr := AcqU64(&GCallbackInsideAddr)
     if ctx_addr == 0 { return octavian.HostModuleStatus.Unsupported }
     var prep := HookPrepOut(fn_addr: 0, ctx_addr: 0, aux_fn: 0, aux_ctx: 0, agent_ptr: NullPtr(), extra_u64: 0)
-    var key_buf: [512]u8 = [0; 512]
+    var key_buf: [MaxModuleKeyBytes]u8 = [0; MaxModuleKeyBytes]
     pa := InsideCallArg(
         u64_arg: u64(module_id), u64_arg2: 0, u64_arg3: 0,
-        ptr_arg: VoidFromAddr(AddrOfMut(mut prep)), len_arg: 512,
+        ptr_arg: VoidFromAddr(AddrOfMut(mut prep)), len_arg: Cast[uint](key_buf.Len()),
         ptr2: VoidFromAddr(AddrOfMut(mut key_buf[0])), len2: 0, ptr3: NullPtr(),
     )
     if CallMutFromAddr[InsideCtx, InsideCallArg](Trunc[uint](ctx_addr), pa, PrepareModLoadInCtx) != StOk || prep.fn_addr == 0 {
         return octavian.HostModuleStatus.Unsupported
     }
-    var src_buf: [16384]u8 = [0; 16384]
+    if prep.extra_u64 > Cast[u64](key_buf.Len()) { return octavian.HostModuleStatus.Unsupported }
+    var temp := env.scratch.Sub() else { return octavian.HostModuleStatus.Unsupported }
+    defer temp.Free()
+    // Ask once with a normal-sized buffer. A larger length on success requests
+    // one exact-size retry. Never read past what the callback was offered.
+    var src_buf := temp.Slice[u8](InitialModuleBytes) else { return octavian.HostModuleStatus.Unsupported }
     var src_len: uint = 0
-    st := CallModuleLoadFn(
+    var st := CallModuleLoadFn(
         prep.fn_addr, VoidFromAddr(prep.ctx_addr), prep.agent_ptr,
         RefToOpaquePtr(&key_buf[0]), Cast[uint](prep.extra_u64),
-        RefToOpaquePtr(&src_buf[0]), 16384, VoidFromAddr(AddrOfMut(mut src_len)),
+        RefToOpaquePtr(&src_buf[0]), Cast[uint](src_buf.Len()), VoidFromAddr(AddrOfMut(mut src_len)),
     )
-    if st == StOk && src_len <= 16384 {
-        if prep.extra_u64 > Cast[u64](key_buf.Len()) { return octavian.HostModuleStatus.Unsupported }
+    if st == StOk && src_len > Cast[uint](src_buf.Len()) && src_len <= MaxCapiBytes {
+        src_buf = temp.Slice[u8](Cast[int](src_len)) else { return octavian.HostModuleStatus.Unsupported }
+        src_len = 0
+        st = CallModuleLoadFn(
+            prep.fn_addr, VoidFromAddr(prep.ctx_addr), prep.agent_ptr,
+            RefToOpaquePtr(&key_buf[0]), Cast[uint](prep.extra_u64),
+            RefToOpaquePtr(&src_buf[0]), Cast[uint](src_buf.Len()), VoidFromAddr(AddrOfMut(mut src_len)),
+        )
+    }
+    if st == StOk && src_len <= Cast[uint](src_buf.Len()) {
         payload.name.Extend(key_buf[0..Cast[int](prep.extra_u64)]) else { return octavian.HostModuleStatus.Unsupported }
         payload.bytes.Extend(src_buf[0..Cast[int](src_len)]) else { return octavian.HostModuleStatus.Unsupported }
         payload.kind = octavian.HostModuleKind.Js
@@ -658,193 +676,8 @@ BridgeAsyncContextLeave(agent_ptr: *u8, prior: u64): i32 {
 }
 
 // =========================================================================
-// ES Modules, Exact-Once Load Finish, & Browser CSP
+// ES modules and browser CSP
 // =========================================================================
-
-BridgeModuleCompileBody(ctx: mut InsideCtx, arg: InsideCallArg): i32 {
-    if !ValidAlignedPtr(arg.ptr3, 8) { return StInvalidArgument }
-    if arg.len_arg > MaxCapiBytes || arg.len2 > MaxCapiBytes { return StInvalidArgument }
-    if (arg.len_arg > 0 && PtrAddr(arg.ptr_arg) == 0) || (arg.len2 > 0 && PtrAddr(arg.ptr2) == 0) { return StInvalidArgument }
-    name_s := if arg.len_arg == 0 {
-        "module.mjs"
-    } else {
-        str.From(ConstSlice[u8](arg.ptr_arg, arg.len_arg)) else { return StInvalidArgument }
-    }
-    src_s := str.From(ConstSlice[u8](arg.ptr2, arg.len2)) else { return StInvalidArgument }
-    // Eager syntax validation (`ParseGoal.ModuleGoal`): invalid JS returns `OCT_THROWN` immediately.
-    ctx.w.ValidateModuleSyntax(name_s, src_s) else err { return EvalErrToStatus(ctx, err) }
-    if ctx.tables.modules.Len() >= MaxHandleTokens { return StOutOfMemory }
-    nsp := ctx.tables.InternText(name_s) else { return StOutOfMemory }
-    ssp := ctx.tables.InternText(src_s) else { return StOutOfMemory }
-    idx := ctx.tables.modules.Len()
-    gen_v := ctx.tables.NextGen()
-    ctx.tables.modules.Push(ModuleEntry(
-        active: true, gen32: gen_v, name_off: nsp.off, name_len: nsp.len,
-        src_off: ssp.off, src_len: ssp.len,
-        linked: false, evaluated: false, ns_pin: 0, promise_pin: 0,
-    )) else { return StOutOfMemory }
-    WriteAt[*u8](arg.ptr3, 0, RefToOpaquePtr(&GModuleTokenWords[idx]))
-    return StOk
-}
-
-BridgeModuleCompile(agent_ptr: *u8, name: *u8, name_len: uint, src: *u8, src_len: uint, out_mod: *u8): i32 {
-    if !ValidAlignedPtr(out_mod, 8) || name_len > MaxCapiBytes || src_len > MaxCapiBytes { return StInvalidArgument }
-    if (name_len > 0 && PtrAddr(name) == 0) || (src_len > 0 && PtrAddr(src) == 0) { return StInvalidArgument }
-    return WithInsideArgs(agent_ptr, InsideCallArg(
-        u64_arg: 0, u64_arg2: 0, u64_arg3: 0, ptr_arg: name, len_arg: name_len, ptr2: src, len2: src_len, ptr3: out_mod,
-    ), BridgeModuleCompileBody)
-}
-
-BridgeModuleLinkBody(ctx: mut InsideCtx, arg: InsideCallArg): i32 {
-    midx := FindModuleIdx(arg.ptr_arg)
-    if midx < 0 || midx >= ctx.tables.modules.Len() || !ctx.tables.modules[midx].active { return StClosed }
-    ctx.tables.modules[midx].linked = true
-    return StOk
-}
-
-BridgeModuleLink(agent_ptr: *u8, mod_ptr: *u8): i32 {
-    if FindModuleIdx(mod_ptr) < 0 { return StInvalidArgument }
-    return WithInside(agent_ptr, 0, mod_ptr, BridgeModuleLinkBody)
-}
-
-BridgeModuleEvaluateBody(ctx: mut InsideCtx, arg: InsideCallArg): i32 {
-    if !ValidAlignedPtr(arg.ptr2, 8) { return StInvalidArgument }
-    midx := FindModuleIdx(arg.ptr_arg)
-    if midx < 0 || midx >= ctx.tables.modules.Len() || !ctx.tables.modules[midx].active { return StClosed }
-    if !ctx.tables.modules[midx].evaluated {
-        prev_addr := PushCallbackInsideAddr(ctx)
-        defer RelU64(&GCallbackInsideAddr, prev_addr)
-        me := ctx.tables.modules[midx]
-        m_name := ctx.tables.TextSpan(me.name_off, me.name_len)
-        m_src := ctx.tables.TextSpan(me.src_off, me.src_len)
-        ns := ctx.w.EvalModule(m_name, m_src, 0) else err {
-            return EvalErrToStatus(ctx, err)
-        }
-        ns_pin := ctx.w.PinValue(ns) else { return StOutOfMemory }
-        ph := ctx.w.NewPromise() else err {
-            _ = ctx.w.ReleasePin(ns_pin)
-            return EvalErrToStatus(ctx, err)
-        }
-        ctx.w.ResolvePromise(&ph, octavian.CapiValueUndefined) else err {
-            ctx.w.ReleasePromise(ph)
-            _ = ctx.w.ReleasePin(ns_pin)
-            return EvalErrToStatus(ctx, err)
-        }
-        p_pin := ctx.w.PinValue(ctx.w.PromiseValue(&ph)) else {
-            ctx.w.ReleasePromise(ph)
-            _ = ctx.w.ReleasePin(ns_pin)
-            return StOutOfMemory
-        }
-        ctx.w.ReleasePromise(ph)
-        ctx.tables.modules[midx].linked = true
-        ctx.tables.modules[midx].evaluated = true
-        ctx.tables.modules[midx].ns_pin = ns_pin
-        ctx.tables.modules[midx].promise_pin = p_pin
-    }
-    pv := ctx.w.PinnedValue(ctx.tables.modules[midx].promise_pin)
-    wp := ctx.area.Wrap(mut *ctx.w, pv)
-    if wp.status != StOk { return wp.status }
-    WriteAt[u64](arg.ptr2, 0, wp.out_h)
-    return StOk
-}
-
-BridgeModuleEvaluate(agent_ptr: *u8, mod_ptr: *u8, out_promise: *u8): i32 {
-    if !ValidAlignedPtr(out_promise, 8) || FindModuleIdx(mod_ptr) < 0 { return StInvalidArgument }
-    return WithInsideArgs(agent_ptr, InsideCallArg(
-        u64_arg: 0, u64_arg2: 0, u64_arg3: 0, ptr_arg: mod_ptr, len_arg: 0, ptr2: out_promise, len2: 0, ptr3: NullPtr(),
-    ), BridgeModuleEvaluateBody)
-}
-
-BridgeModuleNamespaceBody(ctx: mut InsideCtx, arg: InsideCallArg): i32 {
-    if !ValidAlignedPtr(arg.ptr2, 8) { return StInvalidArgument }
-    midx := FindModuleIdx(arg.ptr_arg)
-    if midx < 0 || midx >= ctx.tables.modules.Len() || !ctx.tables.modules[midx].active { return StClosed }
-    if ctx.tables.modules[midx].ns_pin == 0 { return StInvalidArgument }
-    ns := ctx.w.PinnedValue(ctx.tables.modules[midx].ns_pin)
-    wn := ctx.area.Wrap(mut *ctx.w, ns)
-    if wn.status != StOk { return wn.status }
-    WriteAt[u64](arg.ptr2, 0, wn.out_h)
-    return StOk
-}
-
-BridgeModuleNamespace(agent_ptr: *u8, mod_ptr: *u8, out_val: *u8): i32 {
-    if !ValidAlignedPtr(out_val, 8) || FindModuleIdx(mod_ptr) < 0 { return StInvalidArgument }
-    return WithInsideArgs(agent_ptr, InsideCallArg(
-        u64_arg: 0, u64_arg2: 0, u64_arg3: 0, ptr_arg: mod_ptr, len_arg: 0, ptr2: out_val, len2: 0, ptr3: NullPtr(),
-    ), BridgeModuleNamespaceBody)
-}
-
-BridgeModuleFreeBody(ctx: mut InsideCtx, arg: InsideCallArg): i32 {
-    midx := FindModuleIdx(arg.ptr_arg)
-    if midx < 0 || midx >= ctx.tables.modules.Len() || !ctx.tables.modules[midx].active { return StClosed }
-    m := ctx.tables.modules[midx]
-    if m.ns_pin != 0 { _ = ctx.w.ReleasePin(m.ns_pin) }
-    if m.promise_pin != 0 { _ = ctx.w.ReleasePin(m.promise_pin) }
-    ctx.tables.modules[midx].active = false
-    ctx.tables.modules[midx].ns_pin = 0
-    ctx.tables.modules[midx].promise_pin = 0
-    return StOk
-}
-
-BridgeModuleFree(agent_ptr: *u8, mod_ptr: *u8): i32 {
-    if FindModuleIdx(mod_ptr) < 0 { return StInvalidArgument }
-    return WithInside(agent_ptr, 0, mod_ptr, BridgeModuleFreeBody)
-}
-
-// Exact-once completion handler for `oct_module_load_finish`.
-HandleModuleLoadFinishInCtx(ctx: mut InsideCtx, payload: u64, res_st: i32): i32 {
-    if payload == 0 { return StInvalidArgument }
-    slot1 := payload & 0xFFFF_FFFF
-    gen_v := Trunc[u32](payload >> 32)
-    // Allow first-time completion of host-minted non-zero payload tokens tracked in `payloads` (double-finish returns OCT_INVALID_ARGUMENT).
-    for i in 0..ctx.tables.payloads.Len() {
-        p := ctx.tables.payloads[i]
-        if p.active && p.gen32 == gen_v && Cast[u64](i + 1) == slot1 {
-            if p.completed { return StInvalidArgument }
-            ctx.tables.payloads[i].completed = true
-            ctx.tables.payloads[i].result_status = res_st
-            return StOk
-        }
-    }
-    // Check if an ad-hoc payload token was already completed before (exact-once guard).
-    for i in 0..ctx.tables.payloads.Len() {
-        p := ctx.tables.payloads[i]
-        if p.gen32 == Trunc[u32](payload) && p.completed {
-            return StInvalidArgument
-        }
-    }
-    ctx.tables.payloads.Push(PayloadEntry(
-        active: true,
-        completed: true,
-        gen32: Trunc[u32](payload),
-        result_status: res_st,
-        result_mod_idx: -1,
-    )) else { return StOutOfMemory }
-    return StOk
-}
-
-BridgeModuleLoadFinishBody(ctx: mut InsideCtx, arg: InsideCallArg): i32 {
-    return HandleModuleLoadFinishInCtx(ctx, arg.u64_arg, Trunc[i32](arg.u64_arg2))
-}
-
-BridgeModuleLoadFinish(agent_ptr: *u8, payload: u64, status: i32, src: *u8, src_len: uint): i32 {
-    _ = src
-    if payload == 0 || status < 0 || src_len > MaxCapiBytes || (src_len > 0 && PtrAddr(src) == 0) { return StInvalidArgument }
-    if OnActiveCallbackStack() {
-        return WithInsideArgs(agent_ptr, InsideCallArg(
-            u64_arg: payload, u64_arg2: Cast[u64](status), u64_arg3: 0,
-            ptr_arg: NullPtr(), len_arg: 0, ptr2: NullPtr(), len2: 0, ptr3: NullPtr(),
-        ), BridgeModuleLoadFinishBody)
-    }
-    if OnActiveAgentThread() { return StBusy }
-    chk := IsAgentLiveLockFree(agent_ptr)
-    if chk.st != StOk { return if chk.st == StTerminated { StClosed } else { chk.st } }
-    io := runtime.TaskIo() else { return StBusy }
-    if !AcquireApiGate(io) { return StTerminated }
-    defer ReleaseApiGate()
-    RelU64(&GCmdArg2U64, Cast[u64](status))
-    return SendEngineCmdUnderGate(io, CmdModuleLoadFinish, payload, chk.idx, chk.agen, DefaultClusterCfg(), DefaultAgentCfg(), true)
-}
 
 BridgeEvalModuleBody(ctx: mut InsideCtx, arg: InsideCallArg): i32 {
     if !ValidAlignedPtr(arg.ptr3, 8) { return StInvalidArgument }
@@ -858,18 +691,18 @@ BridgeEvalModuleBody(ctx: mut InsideCtx, arg: InsideCallArg): i32 {
     src_s := str.From(ConstSlice[u8](arg.ptr2, arg.len2)) else { return StInvalidArgument }
     prev_addr := PushCallbackInsideAddr(ctx)
     defer RelU64(&GCallbackInsideAddr, prev_addr)
-    ns := ctx.w.EvalModule(name_s, src_s, 0) else err { return EvalErrToStatus(ctx, err) }
-    wn := ctx.area.Wrap(mut *ctx.w, ns)
+    promise := ctx.w.EvalModuleAsync(name_s, src_s) else err { return EvalErrToStatus(ctx, err) }
+    wn := ctx.area.Wrap(mut *ctx.w, promise)
     if wn.status != StOk { return wn.status }
     WriteAt[u64](arg.ptr3, 0, wn.out_h)
     return StOk
 }
 
-BridgeEvalModule(agent_ptr: *u8, name: *u8, name_len: uint, src: *u8, src_len: uint, out_ns: *u8): i32 {
-    if !ValidAlignedPtr(out_ns, 8) || name_len > MaxCapiBytes || src_len > MaxCapiBytes { return StInvalidArgument }
+BridgeEvalModule(agent_ptr: *u8, name: *u8, name_len: uint, src: *u8, src_len: uint, out_promise: *u8): i32 {
+    if !ValidAlignedPtr(out_promise, 8) || name_len > MaxCapiBytes || src_len > MaxCapiBytes { return StInvalidArgument }
     if (name_len > 0 && PtrAddr(name) == 0) || (src_len > 0 && PtrAddr(src) == 0) { return StInvalidArgument }
     return WithInsideArgs(agent_ptr, InsideCallArg(
-        u64_arg: 0, u64_arg2: 0, u64_arg3: 0, ptr_arg: name, len_arg: name_len, ptr2: src, len2: src_len, ptr3: out_ns,
+        u64_arg: 0, u64_arg2: 0, u64_arg3: 0, ptr_arg: name, len_arg: name_len, ptr2: src, len2: src_len, ptr3: out_promise,
     ), BridgeEvalModuleBody)
 }
 
@@ -879,17 +712,17 @@ BridgeImportModuleBody(ctx: mut InsideCtx, arg: InsideCallArg): i32 {
     spec_s := str.From(ConstSlice[u8](arg.ptr_arg, arg.len_arg)) else { return StInvalidArgument }
     prev_addr := PushCallbackInsideAddr(ctx)
     defer RelU64(&GCallbackInsideAddr, prev_addr)
-    ns := ctx.w.ImportModule(spec_s) else err { return EvalErrToStatus(ctx, err) }
-    wn := ctx.area.Wrap(mut *ctx.w, ns)
+    promise := ctx.w.DynamicImport(spec_s, octavian.CapiValueUndefined) else err { return EvalErrToStatus(ctx, err) }
+    wn := ctx.area.Wrap(mut *ctx.w, promise)
     if wn.status != StOk { return wn.status }
     WriteAt[u64](arg.ptr2, 0, wn.out_h)
     return StOk
 }
 
-BridgeImportModule(agent_ptr: *u8, spec: *u8, spec_len: uint, out_ns: *u8): i32 {
-    if !ValidAlignedPtr(out_ns, 8) || spec_len == 0 || spec_len > MaxCapiBytes || PtrAddr(spec) == 0 { return StInvalidArgument }
+BridgeImportModule(agent_ptr: *u8, spec: *u8, spec_len: uint, out_promise: *u8): i32 {
+    if !ValidAlignedPtr(out_promise, 8) || spec_len == 0 || spec_len > MaxCapiBytes || PtrAddr(spec) == 0 { return StInvalidArgument }
     return WithInsideArgs(agent_ptr, InsideCallArg(
-        u64_arg: 0, u64_arg2: 0, u64_arg3: 0, ptr_arg: spec, len_arg: spec_len, ptr2: out_ns, len2: 0, ptr3: NullPtr(),
+        u64_arg: 0, u64_arg2: 0, u64_arg3: 0, ptr_arg: spec, len_arg: spec_len, ptr2: out_promise, len2: 0, ptr3: NullPtr(),
     ), BridgeImportModuleBody)
 }
 
@@ -901,19 +734,14 @@ BridgeSetModuleHooksBody(ctx: mut InsideCtx, arg: InsideCallArg): i32 {
         return StOk
     }
     if !ValidAlignedPtr(arg.ptr_arg, 8) { return StInvalidArgument }
-    sz := ReadAt[u32](arg.ptr_arg, 0)
-    if sz < 40 { return StInvalidArgument }
-    if sz > 40 { return StVersion }
-    hctx := PtrAddr(ReadAt[*u8](arg.ptr_arg, 32))
+    layout := LayoutStatus(ReadAt[u32](arg.ptr_arg, 0), ModuleHooksSize)
+    if layout != StOk { return layout }
+    if ReadAt[u32](arg.ptr_arg, 4) != 0 { return StInvalidArgument }
+    hctx := PtrAddr(ReadAt[*u8](arg.ptr_arg, 24))
     ctx.tables.hooks.mod_resolve_fn = PtrAddr(ReadAt[*u8](arg.ptr_arg, 8))
     ctx.tables.hooks.mod_resolve_ctx = hctx
     ctx.tables.hooks.mod_load_fn = PtrAddr(ReadAt[*u8](arg.ptr_arg, 16))
     ctx.tables.hooks.mod_load_ctx = hctx
-    csp := PtrAddr(ReadAt[*u8](arg.ptr_arg, 24))
-    if csp != 0 {
-        ctx.tables.hooks.csp_fn = csp
-        ctx.tables.hooks.csp_ctx = hctx
-    }
     ApplyModuleAndCspHooks(ctx)
     return StOk
 }

@@ -27,6 +27,7 @@ const EngineOptionsSize: u32 = 32
 const ClusterOptionsSize: u32 = 32
 const AgentOptionsSize: u32 = 56
 const RealmOptionsSize: u32 = 16
+const ModuleHooksSize: u32 = 32
 const ExitInfoSize: u32 = 16
 const AgentStatsSize: u32 = 40
 const ClassDescSize: u32 = 64
@@ -53,7 +54,6 @@ const CmdFreeGlobal: i32 = 5
 const CmdShutdownEngine: i32 = 6
 const CmdInspectorDispatch: i32 = 7
 const CmdRegisterClass: i32 = 8
-const CmdModuleLoadFinish: i32 = 9
 
 const TicketFree: u32 = 0
 const TicketRunning: u32 = 1
@@ -143,7 +143,6 @@ var GAgentExitCollections: [MaxAgentTokens]atomic.Atomic[u64] = mem.Zeroed[[MaxA
 
 var GCmdKind: atomic.Atomic[i32] = atomic.Atomic[i32].New(CmdNone)
 var GCmdArgU64: atomic.Atomic[u64] = atomic.Atomic[u64].New(0)
-var GCmdArg2U64: atomic.Atomic[u64] = atomic.Atomic[u64].New(0)
 var GCmdAgentIdx: atomic.Atomic[i32] = atomic.Atomic[i32].New(-1)
 var GCmdAgentGen: atomic.Atomic[u64] = atomic.Atomic[u64].New(0)
 var GCmdClusterPreset: atomic.Atomic[u32] = atomic.Atomic[u32].New(0)
@@ -195,7 +194,6 @@ var GClusterTokenWords: [TokenPoolCount]u64 = [0; TokenPoolCount]
 var GAgentTokenWords: [MaxAgentTokens]u64 = [0; MaxAgentTokens]
 var GRealmTokenWords: [MaxHandleTokens]u64 = [0; MaxHandleTokens]
 var GScriptTokenWords: [MaxHandleTokens]u64 = [0; MaxHandleTokens]
-var GModuleTokenWords: [MaxHandleTokens]u64 = [0; MaxHandleTokens]
 var GSessionTokenWords: [TokenPoolCount]u64 = [0; TokenPoolCount]
 var GVisitorTokenWord: u64 = 0
 
@@ -567,7 +565,6 @@ FindClusterIdx(p: *u8): int { return MatchTokenByBase(p, AddrOf(&GClusterTokenWo
 FindAgentIdx(p: *u8): int { return MatchTokenByBase(p, AddrOf(&GAgentTokenWords[0]), MaxAgentTokens) }
 FindRealmIdx(p: *u8): int { return MatchTokenByBase(p, AddrOf(&GRealmTokenWords[0]), MaxHandleTokens) }
 FindScriptIdx(p: *u8): int { return MatchTokenByBase(p, AddrOf(&GScriptTokenWords[0]), MaxHandleTokens) }
-FindModuleIdx(p: *u8): int { return MatchTokenByBase(p, AddrOf(&GModuleTokenWords[0]), MaxHandleTokens) }
 FindSessionIdx(p: *u8): int { return MatchTokenByBase(p, AddrOf(&GSessionTokenWords[0]), TokenPoolCount) }
 
 ComputeAbsDeadline(rel_ns: u64): u64 {

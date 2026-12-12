@@ -510,6 +510,25 @@ export ModuleEvaluation(env: mut Env, code: &ScriptCode, a: &Arena, name: str, t
     return t.Load(&*env.vs, 0)
 }
 
+/// Evaluate anonymous source for a host that wants a promise for the namespace.
+/// Synchronous compilation and evaluation errors still follow the script error path.
+export ModuleEvaluationPromise(env: mut Env, code: &ScriptCode, a: &Arena, name: str, text: str): ScriptError!word.Value {
+    res := try PrepareModule(env, code, a, name, text, 0)
+    init := [PromiseConstructorOf(&*env), word.Undefined, word.Undefined, res.ns]
+    t := ReserveTopWith(env, &init) else {
+        fail ScriptThrow(phase: Phase.Runtime)
+    }
+    defer Release(env, t)
+    made := NewPromiseCapability(env, &t, 0, false)
+    if made == word.Term { fail ScriptTerminated }
+    if made == word.Exc { fail ScriptThrow(phase: Phase.Runtime) }
+    completion := try StartModule(env, res.fn_index, false)
+    result := FinishNamespaceImport(env, &t, completion)
+    if result == word.Term { fail ScriptTerminated }
+    if result == word.Exc { fail ScriptThrow(phase: Phase.Runtime) }
+    return result
+}
+
 // Keep the module's live namespace and published code. Parse trees,
 // atom maps and verifier buffers can go away before any body runs.
 PrepareModule(env: mut Env, code: &ScriptCode, parent: &Arena, name: str, text: str, mod_id: u32): ScriptError!(fn_index: u32, ns: word.Value) {

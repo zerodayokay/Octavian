@@ -56,6 +56,12 @@ export Inside.EvalModule(mut self, name: str, src: str, mod_id: u32): EvalError!
     return try runtime.ModuleEvaluation(mut self.env, &self.code, self.a, name, src, mod_id)
 }
 
+/// Evaluate anonymous source and return a promise for its namespace.
+/// The promise stays pending until the entry and all its dependencies have settled.
+export Inside.EvalModuleAsync(mut self, name: str, src: str): EvalError!word.Value {
+    return try runtime.ModuleEvaluationPromise(mut self.env, &self.code, self.a, name, src)
+}
+
 /// Whether evaluation of a module with this host id is waiting on a
 /// top-level await, including one in a transitive dependency.
 export Inside.ModulePending(mut self, mod_id: u32): EvalError!bool {
@@ -78,9 +84,10 @@ export Inside.ImportModule(mut self, specifier: str): EvalError!word.Value {
 
 /// Performs dynamic `import(specifier, options)` returning a JS Promise settled with the module namespace or error.
 export Inside.DynamicImport(mut self, specifier: str, options: word.Value): EvalError!word.Value {
-    spec_w := try self.NewJsString(specifier)
-    t := runtime.ReserveTopWith(mut self.env, &[spec_w, options]) else { fail OutOfMemory }
+    t := runtime.ReserveTopWith(mut self.env, &[word.Undefined, options]) else { fail OutOfMemory }
     defer runtime.Release(mut self.env, t)
+    spec_w := try self.NewJsString(specifier)
+    t.Store(mut *self.env.vs, 0, spec_w)
     res := runtime.PerformDynamicImportFrom(mut self.env, 0, t.Load(&*self.env.vs, 0), t.Load(&*self.env.vs, 1), 0)
     if res == word.Exc {
         fail runtime.ScriptThrow(phase: Phase.Runtime)

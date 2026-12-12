@@ -121,7 +121,6 @@ export const OctKindFunction: u32 = 8
 /// c: typedef uint64_t oct_global;
 /// c: typedef uint64_t oct_run;
 /// c: typedef uint64_t oct_resolver;
-/// c: typedef uint64_t oct_payload;
 /// c: typedef uint32_t oct_kind;
 /// c: typedef uint32_t oct_error_kind;
 /// c: typedef uint32_t oct_ta_kind;
@@ -133,7 +132,6 @@ export const OctKindFunction: u32 = 8
 /// c: typedef struct oct_agent oct_agent;
 /// c: typedef struct oct_realm oct_realm;
 /// c: typedef struct oct_script oct_script;
-/// c: typedef struct oct_module oct_module;
 /// c: typedef struct oct_session oct_session;
 /// c: typedef struct oct_visitor oct_visitor;
 /// c: typedef struct oct_scope {
@@ -259,7 +257,6 @@ export const OctKindFunction: u32 = 8
 /// c:     uint32_t reserved;
 /// c:     oct_module_resolve_fn resolve;
 /// c:     oct_module_load_fn load;
-/// c:     oct_csp_fn ensure_can_compile_strings;
 /// c:     void *ctx;
 /// c: } oct_module_hooks;
 /// c: typedef struct oct_class_descriptor {

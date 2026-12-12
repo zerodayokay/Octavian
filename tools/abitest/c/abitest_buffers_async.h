@@ -149,7 +149,14 @@ static oct_status abi_mod_load(
     if (key_len == 8 && oct_memcmp(key, "key:main", 8) == 0) {
         src = "import { base } from './dep.mjs'; export const total = base + 30;";
     } else if (key_len == 7 && oct_memcmp(key, "key:dep", 7) == 0) {
-        src = "export const base = 12;";
+        static const char dep[] = "export const base = await Promise.resolve(12);";
+        const size_t bytes = 32 * 1024;
+        *out_len = bytes;
+        if (out_cap >= bytes) {
+            oct_memset(out_src, ' ', bytes);
+            oct_memcpy(out_src, dep, sizeof(dep) - 1);
+        }
+        return OCT_OK;
     } else {
         return OCT_UNSUPPORTED;
     }
@@ -323,30 +330,30 @@ static oct_status run_buffers_async_suite(void *raw_ctx, oct_agent *a) {
     BCHK(f, oct_set_event_loop_hooks(a, NULL) == OCT_OK);
     BCHK(f, oct_set_promise_rejection_hook(a, NULL, NULL) == OCT_OK);
 
-    /* 5. ES Modules (Compile/Link/Evaluate/Namespace/Free + EvalModule + ImportModule + HK1) */
-    oct_module *mod = NULL;
-    const char *m_src = "export const val = 41; export const ans = val + 1;";
-    BCHK(f, oct_module_compile(a, "m1.mjs", 6, m_src, oct_strlen(m_src), &mod) == OCT_OK && mod != NULL);
-    BCHK(f, oct_module_link(a, mod) == OCT_OK);
+    /* Modules resolve to the live namespace, including delayed and rejected entries. */
     oct_value mod_p = 0, mod_ns = 0, k_ans = 0, ans_v = 0;
-    BCHK(f, oct_module_evaluate(a, mod, &mod_p) == OCT_OK);
-    BCHK(f, oct_module_namespace(a, mod, &mod_ns) == OCT_OK);
+    static const char src[] = "export const ans = await Promise.resolve(42);";
+    BCHK(f, oct_eval_module(a, "m1.mjs", 6, src, sizeof(src) - 1, &mod_p) == OCT_OK);
+    BCHK(f, oct_promise_state(a, mod_p, &pst, NULL) == OCT_OK && pst == OCT_PROMISE_PENDING);
+    BCHK(f, oct_agent_gc(a, OCT_GC_FULL) == OCT_OK);
+    BCHK(f, oct_microtask_checkpoint(a) == OCT_OK);
+    BCHK(f, oct_promise_state(a, mod_p, &pst, &mod_ns) == OCT_OK && pst == OCT_PROMISE_FULFILLED);
     BCHK(f, oct_string_new_utf8(a, "ans", 3, &k_ans) == OCT_OK);
     BCHK(f, oct_get(a, mod_ns, k_ans, &ans_v) == OCT_OK && oct_value_get_double(ans_v, &d) == OCT_OK && d == 42.0);
-    BCHK(f, oct_module_free(a, mod) == OCT_OK);
-    BCHK(f, oct_module_free(a, mod) == OCT_CLOSED);
 
-    /* [B-12]: oct_module_compile MUST validate ES module syntax eagerly and return OCT_THROWN! */
-    oct_module *bad_mod = NULL;
+    static const char rejected[] = "await Promise.reject(73);";
+    BCHK(f, oct_eval_module(a, "fail.mjs", 8, rejected, sizeof(rejected) - 1, &mod_p) == OCT_OK);
+    BCHK(f, oct_microtask_checkpoint(a) == OCT_OK);
+    BCHK(f, oct_promise_state(a, mod_p, &pst, &ans_v) == OCT_OK && pst == OCT_PROMISE_REJECTED);
+    BCHK(f, oct_value_get_double(ans_v, &d) == OCT_OK && d == 73.0);
+
     oct_value bad_mod_ex = 0;
-    BCHK(f, oct_module_compile(a, "bad.mjs", 7, "export const = ;", 16, &bad_mod) == OCT_THROWN && bad_mod == NULL);
+    BCHK(f, oct_eval_module(a, "bad.mjs", 7, "export const = ;", 16, &mod_p) == OCT_THROWN);
     BCHK(f, oct_take_exception(a, &bad_mod_ex) == OCT_OK && bad_mod_ex != oct_value_undefined());
-
-    /* oct_eval_module */
-    oct_value em_ns = 0;
-    const char *em_src = "export const ans = 7 * 6;";
-    BCHK(f, oct_eval_module(a, "em.mjs", 6, em_src, oct_strlen(em_src), &em_ns) == OCT_OK);
-    BCHK(f, oct_get(a, em_ns, k_ans, &ans_v) == OCT_OK && oct_value_get_double(ans_v, &d) == OCT_OK && d == 42.0);
+    static const char sync_src[] = "export const ans = 7 * 6;";
+    BCHK(f, oct_eval_module(a, "em.mjs", 6, sync_src, sizeof(sync_src) - 1, &mod_p) == OCT_OK);
+    BCHK(f, oct_promise_state(a, mod_p, &pst, &mod_ns) == OCT_OK && pst == OCT_PROMISE_FULFILLED);
+    BCHK(f, oct_get(a, mod_ns, k_ans, &ans_v) == OCT_OK && oct_value_get_double(ans_v, &d) == OCT_OK && d == 42.0);
 
     /* oct_set_module_hooks + oct_import_module */
     oct_module_hooks mh;
@@ -357,15 +364,13 @@ static oct_status run_buffers_async_suite(void *raw_ctx, oct_agent *a) {
     mh.ctx = &ahc;
     BCHK(f, oct_set_module_hooks(a, &mh) == OCT_OK);
     oct_value imp_ns = 0, k_tot = 0;
-    BCHK(f, oct_import_module(a, "app:main", 8, &imp_ns) == OCT_OK);
+    BCHK(f, oct_import_module(a, "app:main", 8, &mod_p) == OCT_OK);
+    BCHK(f, oct_promise_state(a, mod_p, &pst, NULL) == OCT_OK && pst == OCT_PROMISE_PENDING);
+    BCHK(f, oct_microtask_checkpoint(a) == OCT_OK);
+    BCHK(f, oct_promise_state(a, mod_p, &pst, &imp_ns) == OCT_OK && pst == OCT_PROMISE_FULFILLED);
     BCHK(f, oct_string_new_utf8(a, "total", 5, &k_tot) == OCT_OK);
     BCHK(f, oct_get(a, imp_ns, k_tot, &ans_v) == OCT_OK && oct_value_get_double(ans_v, &d) == OCT_OK && d == 42.0);
     BCHK(f, oct_set_module_hooks(a, NULL) == OCT_OK);
-
-    /* HK1 oct_module_load_finish exact-once payload completion */
-    BCHK(f, oct_module_load_finish(a, 0, OCT_OK, NULL, 0) == OCT_INVALID_ARGUMENT);
-    BCHK(f, oct_module_load_finish(a, 0x1001ULL, OCT_OK, "export const x = 1;", 19) == OCT_OK);
-    BCHK(f, oct_module_load_finish(a, 0x1001ULL, OCT_OK, "export const x = 1;", 19) == OCT_INVALID_ARGUMENT);
 
     /* 6. Browser CSP (`oct_set_ensure_can_compile_strings_hook`, BW6) */
     ahc.csp_calls = 0;

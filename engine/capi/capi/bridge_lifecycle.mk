@@ -177,11 +177,6 @@ AgentInsideBody(w: mut octavian.Inside, ag: mut AgentBodyArgs) {
             CompleteEngineCmd(ag.e_io, st)
             continue
         }
-        if cmd_kind == CmdModuleLoadFinish && cmd_pending {
-            st := HandleModuleLoadFinishInCtx(mut ctx, cmd_arg, Trunc[i32](AcqU64(&GCmdArg2U64)))
-            CompleteEngineCmd(ag.e_io, st)
-            continue
-        }
         if cmd_kind == CmdExitAgent && cmd_pending {
             if cmd_aidx == ag.agent_idx && cmd_agen == ag.agent_gen {
                 exit_loop = true
@@ -352,7 +347,7 @@ RunClusterLoop(e: mut octavian.Engine, parent_a: &Arena, alloc: &Alloc, checks_e
                 CompleteEngineCmd(e.Io(), StOk)
                 continue
             }
-            if cmd.kind == CmdFreeGlobal || cmd.kind == CmdInspectorDispatch || cmd.kind == CmdModuleLoadFinish {
+            if cmd.kind == CmdFreeGlobal || cmd.kind == CmdInspectorDispatch {
                 CompleteEngineCmd(e.Io(), StClosed)
                 continue
             }

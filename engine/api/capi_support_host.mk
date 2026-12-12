@@ -5,7 +5,6 @@
 import oct_exec.builtins.collections
 import oct_exec.runtime
 import oct_exec.serialize
-import oct_front.prism
 import oct_heap.cage
 import oct_heap.roots
 import oct_heap.word
@@ -604,40 +603,6 @@ export Inside.SerializeWithTransferSlice(
         }
     }
     try self.SerializeToBytes(a, t.Load(&*self.env.vs, 0), t.Load(&*self.env.vs, 1), for_storage, out)
-}
-
-/// Parses and syntax-validates ES module source `(name, src)` using `oct_front.prism` (`ParseGoal.ModuleGoal`),
-/// throwing a real JS `SyntaxError` / `RangeError` if invalid.
-export Inside.ValidateModuleSyntax(mut self, name: str, src: str): EvalError!void {
-    var pa := self.a.Sub() else { fail OutOfMemory }
-    defer pa.Free()
-    var parse_opts := prism.ParseOptions.Default()
-    parse_opts.hash_key = self.env.s.secret.AsHashKey()
-    parse_opts.experimental_structs = self.env.jobs.ExperimentalStructs()
-    sk := runtime.SourceKindForName(name)
-    psrc := prism.Source.FromStr(&pa, name, src, sk.kind, prism.ParseGoal.ModuleGoal) else err {
-        match err {
-            OutOfMemory { fail OutOfMemory }
-            _ {
-                _ = runtime.ThrowIn(mut self.env, runtime.ErrorKind.SyntaxError, "Invalid module source")
-                fail runtime.ScriptThrow(phase: runtime.Phase.Parse)
-            }
-        }
-    }
-    _ = prism.ParseSource(&pa, psrc, parse_opts) else err {
-        match err {
-            OutOfMemory { fail OutOfMemory }
-            prism.ParseError(kind: pk, pos: _, phase: _) {
-                k := if pk.IsRangeError() { runtime.ErrorKind.RangeError } else { runtime.ErrorKind.SyntaxError }
-                _ = runtime.ThrowIn(mut self.env, k, pk.Message())
-                fail runtime.ScriptThrow(phase: runtime.Phase.Parse)
-            }
-            _ {
-                _ = runtime.ThrowIn(mut self.env, runtime.ErrorKind.SyntaxError, "Invalid module token")
-                fail runtime.ScriptThrow(phase: runtime.Phase.Parse)
-            }
-        }
-    }
 }
 
 /// Performs iterative embedder graph tracing starting from JS value `v`,
