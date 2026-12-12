@@ -5,6 +5,7 @@
 // How: stores state/handled flags in raw word 0 and links pending reactions through
 // words 1-2, rooting values in Temps across user script and host hook calls.
 
+import oct_heap.barrier
 import oct_heap.cage
 import oct_heap.word
 import oct_object.cell
@@ -227,8 +228,7 @@ RejectPromise(env: mut Env, p: u32, reason: word.Value): word.Value {
 }
 
 StorePromiseResult(env: mut Env, p: u32, result: word.Value): bool {
-    var heap := HeapOf(mut *env.s)
-    return heap.StoreValue(p, PromiseCellBytes(), OffPromiseResult, result)
+    return barrier.WriteBarrierValue(env.s.c, mut *env.s.bt, mut *env.s.bctx, mut *env.s.agent_cx, p, PromiseCellBytes(), OffPromiseResult, result)
 }
 
 SettlePromise(env: mut Env, p: u32, state: u32, result: word.Value): word.Value {
@@ -239,7 +239,8 @@ SettlePromise(env: mut Env, p: u32, state: u32, result: word.Value): word.Value 
     promise := env.s.bt.ReadCell(env.s.c, p, size) else {
         return InternalIn(env)
     }
-    if promise.U32(OffPromiseHeadRef) == 0 {
+    head := promise.U32(OffPromiseHeadRef)
+    if head == 0 {
         bits := (promise.U32(OffPromiseState) & PromiseHandledBit) | state
         if result != word.Undefined && !StorePromiseResult(env, p, result) {
             return InternalIn(env)
@@ -249,6 +250,9 @@ SettlePromise(env: mut Env, p: u32, state: u32, result: word.Value): word.Value 
         }
         TrackSettled(env, p, state)
         return word.Undefined
+    }
+    if state == PromiseFulfilled && head == promise.U32(OffPromiseTailRef) && SingleAwait(&*env, head) {
+        return FulfillAwait(env, p, head, result)
     }
     pw := word.EncodeObjectUnchecked(p)
     t := ReserveTopWith(env, &[pw, result]) else {

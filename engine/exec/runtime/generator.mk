@@ -496,7 +496,8 @@ AwaitAt(env: mut Env, fp: u64, x: &Exited): Resume {
         return Resume(fp: fp, pc: x.ins.pc, raise: word.Exc)
     }
     direct := AwaitPlainValue(&*env, &t)
-    prepared := PrepareAwait(env, &t, direct)
+    queued_value := direct && CanQueueAwait(&*env)
+    prepared := if queued_value { word.Undefined } else { PrepareAwait(env, &t, direct) }
     if word.IsSentinel(prepared) {
         term := prepared == word.Term
         Release(env, t)
@@ -524,7 +525,11 @@ AwaitAt(env: mut Env, fp: u64, x: &Exited): Resume {
         Release(env, t)
         return Resume(fp: fp, pc: x.ins.pc, raise: if is_term { word.Term } else { word.Exc })
     }
-    then_r := LinkAwait(env, &t, direct)
+    then_r := if queued_value {
+        QueueAwait(env, t.Load(&*env.vs, 0), t.Load(&*env.vs, 4))
+    } else {
+        LinkAwait(env, &t, direct)
+    }
     if word.IsSentinel(then_r) {
         term := then_r == word.Term
         _ = GenSlotSetRaw(env, &t, 0, GenSlotActiveFp, BoxU64Num(fp))

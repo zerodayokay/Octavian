@@ -14,7 +14,7 @@ CanQueueSettled(env: &Env, t: &Temps, cap: u64): bool {
 // ECMA-262 PerformPromiseThen steps 10 to 14. The state is immutable.
 QueueSettled(env: mut Env, t: &Temps, base: u64, cap: u64, state: u32): word.Value {
     h := if state == PromiseFulfilled { base +% 1 } else { base +% 2 }
-    entry := JobMeta(token: 0, reaction: true, handler: t.Load(&*env.vs, h), derived: t.Load(&*env.vs, cap))
+    entry := JobMeta(token: 0, kind: JobKind.Settled, handler: t.Load(&*env.vs, h), derived: t.Load(&*env.vs, cap))
     PushJob(env, t.Load(&*env.vs, base), entry) else err {
         return Fault(env, err)
     }
@@ -33,7 +33,7 @@ MaterializeReaction(env: mut Env, i: int): word.Value {
     job := NewReactionRecord(env, &t, 3, 1, some(0))
     if word.IsSentinel(job) { return job }
     env.jobs.jobs.ItemsMut()[i] = job
-    env.jobs.job_meta.ItemsMut()[i] = JobMeta(token: entry.token, reaction: true, handler: word.Undefined, derived: word.Undefined)
+    env.jobs.job_meta.ItemsMut()[i] = JobMeta(token: entry.token, kind: JobKind.Reaction, handler: word.Undefined, derived: word.Undefined)
     RememberJobRoots(env, Trunc[u32](i))
     return word.Undefined
 }
@@ -81,7 +81,7 @@ export TryFulfilledThen(env: mut Env, parent: word.Value, handler: word.Value): 
     defer Release(env, t)
     child := NewPromiseValue(env, word.Undefined)
     if word.IsSentinel(child) { return some(child) }
-    entry := JobMeta(token: 0, reaction: true, handler: t.Load(&*env.vs, 1), derived: child)
+    entry := JobMeta(token: 0, kind: JobKind.Settled, handler: t.Load(&*env.vs, 1), derived: child)
     PushJob(env, t.Load(&*env.vs, 0), entry) else err {
         return some(Fault(env, err))
     }

@@ -8,6 +8,7 @@ array_batches.js
 arraybuffer.js
 async_cleanup.js
 atomics.js
+await_handoff.js
 await_reuse.js
 bigint.js
 bigint_conv.js

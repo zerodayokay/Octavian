@@ -252,7 +252,7 @@ CheckedCompactReaction(env: mut Env, ck: mut string.Checks): vm.Error!void {
     h := try YoungClone(env, handler)
     s := try YoungClone(env, source)
     c := try YoungClone(env, child)
-    entry := JobMeta(token: 0, reaction: true, handler: word.EncodeObjectUnchecked(h), derived: word.EncodeObjectUnchecked(c))
+    entry := JobMeta(token: 0, kind: JobKind.Settled, handler: word.EncodeObjectUnchecked(h), derived: word.EncodeObjectUnchecked(c))
     try PushJob(env, word.EncodeObjectUnchecked(s), entry)
     for _ in 0..JobPrefixThreshold {
         _ = PopNextJob(env) else { fail vm.RangeError }
@@ -279,4 +279,47 @@ CompactReactionBody(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
 
 test "promise queue traces a moved callback and child through debug handoff" (sys: &System) {
     Assert(WithEnv(sys, CompactReactionBody).Must())
+}
+
+// A compact await can be queued before the debugger starts. Move both
+// words in a minor collection and force PopNextJob's callable handoff.
+CheckAwaitHandoff(env: mut Env, ck: mut string.Checks): vm.Error!void {
+    env.call = Call
+    native := try ReviewFunction(env, TestPromiseInternal, &[word.BoxInt32(KindReactionJob)])
+    ck.That(env.realm.SetIntrinsic(realm.IntrinsicId.PromiseInternal, word.EncodeObjectUnchecked(native)))
+    generator := AllocGeneratorObj(env, GenKindAsyncFn, word.Undefined)
+    if !word.IsObject(generator) { fail vm.RangeError }
+    target := word.RefIndex(generator)
+    payload := try NewPromiseWithPrototype(env, realm.ProtoNull, 0)
+    for _ in 0..JobPrefixThreshold { try EnqueueJob(env, word.Undefined) }
+    env.s.nursery.Attach(env.s.c, mut *env.s.agent_cx)
+    g := try YoungClone(env, target)
+    v := try YoungClone(env, payload)
+    ck.That(QueueAwait(env, word.EncodeObjectUnchecked(g), word.EncodeObjectUnchecked(v)) == word.Undefined)
+    for _ in 0..JobPrefixThreshold {
+        _ = PopNextJob(env) else { fail vm.RangeError }
+        FinishJobTurn(env)
+    }
+    ck.That(env.jobs.head == 0 && env.jobs.Len() == 1)
+    env.s.agent_cx.collect_due = 1
+    Safepoint(env)
+    owner := word.RefIndex(env.jobs.jobs.Items()[0])
+    arg := word.RefIndex(env.jobs.job_meta.Items()[0].handler)
+    ck.That(owner != g && arg != v)
+    job := PopNextJob(env) else { fail vm.RangeError }
+    ck.That(env.jobs.job_meta.Items()[0].kind == JobKind.Reaction)
+    record := env.s.bt.ReadCell(env.s.c, word.RefIndex(job), ReactionBytes()) else { fail vm.RangeError }
+    ck.That(ReactionField(&record, 0) == word.BoxInt32(KindAwaitValue))
+    ck.That(ReactionField(&record, AwaitGenerator) == word.EncodeObjectUnchecked(owner))
+    ck.That(ReactionField(&record, ReactionLink) == word.EncodeObjectUnchecked(arg))
+    FinishJobTurn(env)
+}
+
+AwaitHandoffBody(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
+    _ = fx
+    CheckAwaitHandoff(env, ck) else { ck.That(false) }
+}
+
+test "compact await jobs keep both moved roots through debug handoff" (sys: &System) {
+    Assert(WithEnv(sys, AwaitHandoffBody).Must())
 }

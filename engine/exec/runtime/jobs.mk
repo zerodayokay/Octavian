@@ -818,8 +818,9 @@ export PopNextJob(env: mut Env): ?word.Value {
         return none
     }
     at := env.jobs.head
-    if env.jobs.job_meta.Items()[at].derived != word.Undefined {
-        v := MaterializeReaction(env, at)
+    kind := env.jobs.job_meta.Items()[at].kind
+    if kind == JobKind.Settled || kind == JobKind.AwaitValue {
+        v := if kind == JobKind.Settled { MaterializeReaction(env, at) } else { MaterializeAwait(env, at) }
         if word.IsSentinel(v) { return none }
     }
     job := env.jobs.jobs.Items()[at]
@@ -934,10 +935,13 @@ export DrainJobs(env: mut Env): ScriptError!void {
         // Only internal promise operations can tag an entry. User callbacks
         // still enter through CallFunction. Multi-realm jobs need the native
         // wrapper to select the owning realm, as do debugger call frames.
-        if meta.derived != word.Undefined {
+        if meta.kind == JobKind.AwaitValue {
+            res = DispatchAwait(env, idx)
+            if HeapLost(&*env) { res = word.Term }
+        } else if meta.kind == JobKind.Settled {
             res = DispatchSettled(env, idx)
             if HeapLost(&*env) { res = word.Term }
-        } else if meta.reaction && env.realm.SecondaryRealmCount() == 0 && !env.pk.Has(InterruptStepBit) {
+        } else if meta.kind == JobKind.Reaction && env.realm.SecondaryRealmCount() == 0 && !env.pk.Has(InterruptStepBit) {
             res = DispatchReaction(env, idx)
             if HeapLost(&*env) { res = word.Term }
         } else if IsFinalizationRegistryJob(&*env, job) {

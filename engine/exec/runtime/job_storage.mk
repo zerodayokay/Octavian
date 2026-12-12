@@ -7,20 +7,28 @@ import oct_heap.halo
 import oct_heap.word
 
 // The job root is a callable for ordinary jobs. A settled reaction
-// keeps the parent there and the handler and derived promise here.
+// keeps the parent there and the handler and derived promise here. An
+// await keeps the generator there and the value in the handler field.
 // RangeJobs traces all three, including while a handler is executing.
 const JobRootStride: u32 = 3
 const JobHandlerRoot: u32 = 1
 const JobDerivedRoot: u32 = 2
 const MaxQueueEntries: int = 0xFFFF_FFFF / 3
+enum JobKind: u8 {
+    Callable
+    Reaction
+    Settled
+    AwaitValue
+}
+
 struct JobMeta {
     token: u64
-    reaction: bool
+    kind: JobKind
     handler: word.Value
     derived: word.Value
 }
 
-const EmptyJobMeta: JobMeta = JobMeta(token: 0, reaction: false, handler: word.Undefined, derived: word.Undefined)
+const EmptyJobMeta: JobMeta = JobMeta(token: 0, kind: JobKind.Callable, handler: word.Undefined, derived: word.Undefined)
 
 /// A host timeout names a pinned callback or a pinned list containing the callback
 /// and its arguments. The scheduler never holds a raw heap word over a collection.
@@ -77,7 +85,7 @@ RememberJobRoots(env: mut Env, index: u32) {
     meta := env.jobs.job_meta.Items()[Cast[int](index)]
     start := index *% JobRootStride
     if halo.NamesNursery(&*env.s.bt, job) { env.trusted_rem.Add(RangeJobs, start) }
-    if meta.derived == word.Undefined { return }
+    if meta.kind != JobKind.Settled && meta.kind != JobKind.AwaitValue { return }
     if halo.NamesNursery(&*env.s.bt, meta.handler) { env.trusted_rem.Add(RangeJobs, start +% JobHandlerRoot) }
     if halo.NamesNursery(&*env.s.bt, meta.derived) { env.trusted_rem.Add(RangeJobs, start +% JobDerivedRoot) }
 }
