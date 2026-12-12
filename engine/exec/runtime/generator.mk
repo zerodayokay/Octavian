@@ -48,8 +48,9 @@ const OffGenStateRef: u64 = 32
 const OffGenStateHiPad: u64 = 36
 const GenCellBytes: u64 = 40
 
-// Fixed 16-slot state CaptureList indices.
-const GenStateLen: u32 = 16
+// Fixed prefix of the traced state list. The tail is the function's
+// suspendable frame in VM order. A missing argc means no saved frame yet.
+const GenStateLen: u32 = 18
 const GenSlotCallee: u32 = 0
 const GenSlotNewTarget: u32 = 1
 const GenSlotThis: u32 = 2
@@ -64,8 +65,10 @@ const GenSlotSuspendPc: u32 = 10
 const GenSlotDestReg: u32 = 11
 const GenSlotGenReg: u32 = 12
 const GenSlotActiveFp: u32 = 13
-const GenSlotSavedRegs: u32 = 14
-const GenSlotAwaitJob: u32 = 15
+const GenSlotAwaitJob: u32 = 14
+const FrameArgc: u32 = 15
+const FrameArity: u32 = 16
+const FrameRegs: u32 = 17
 
 PackGenHeader(kind: u32, state: u32, flags: u32): u64 {
     return MagicGeneratorHigh | (u64(kind & 0xF) << 24) | (u64(state & 0xFF) << 16) | u64(flags & 0xFFFF)
@@ -181,15 +184,14 @@ UnboxU64Num(v: word.Value): u64 {
     return 0
 }
 
-// Allocates a fresh `InstanceGenerator` cell with a 16-slot `state_cl` CaptureList and optional prototype `proto_w`.
-AllocGeneratorObj(env: mut Env, kind: u32, proto_w: word.Value): word.Value {
+// Allocate state and saved frame together. Nothing inside the list is a raw cage pointer.
+AllocGeneratorObj(env: mut Env, kind: u32, proto_w: word.Value, cells: u32): word.Value {
     t := ReserveTopWith(env, &[proto_w, word.Undefined, word.Undefined]) else {
         return word.Exc
     }
     defer Release(env, t)
-    var init_state: [16]word.Value = [word.Undefined; 16]
     var h1 := HeapOf(mut *env.s)
-    st_idx := closure.NewCaptureList(mut h1, &init_state) else err {
+    st_idx := closure.EmptyCaptureList(mut h1, GenStateLen +% cells) else err {
         return Fault(env, err)
     }
     t.Store(mut *env.vs, 1, word.EncodeObjectUnchecked(st_idx))
@@ -221,12 +223,13 @@ AllocGeneratorObj(env: mut Env, kind: u32, proto_w: word.Value): word.Value {
 }
 
 // A validated owner is usable only until the next safepoint. Keep the
-// private state and saved frame indices for the non-allocating yield path.
+// checked state reader for the non-allocating yield path.
 struct FrameOwner {
     reg: u32
     header: u64
     state: u32
-    saved: u32
+    data: trusted.CellReader
+    has_frame: bool
     arity: u32
     regs: u32
     previous_pc: u32
@@ -245,11 +248,10 @@ OwnsGenFrame(env: &Env, fp: u64, r: u32, arity: u32, regs: u32): ?FrameOwner {
     reg := GenField(&state, GenSlotGenReg)
     active := GenField(&state, GenSlotActiveFp)
     if word.IsInt32(reg) && word.UnboxInt32(reg) == Trunc[i32](r) && !word.IsUndefined(active) && UnboxU64Num(active) == fp {
-        saved := GenField(&state, GenSlotSavedRegs)
-        idx := if word.IsObject(saved) { word.RefIndex(saved) } else { u32(0) }
         pc := GenField(&state, GenSlotSuspendPc)
         return some(FrameOwner(
-            reg: r, header: header, state: st, saved: idx, arity: arity, regs: regs,
+            reg: r, header: header, state: st, data: state, arity: arity, regs: regs,
+            has_frame: word.IsInt32(GenField(&state, FrameArgc)),
             previous_pc: if word.IsUndefined(pc) { u32(0xFFFF_FFFF) } else { Trunc[u32](UnboxU64Num(pc)) },
             same_this: GenField(&state, GenSlotThis) == env.vs.ReadReg(fp, 0),
         ))
@@ -318,9 +320,11 @@ GenStartAt(env: mut Env, fp: u64, x: &Exited): Resume {
     nt := env.vs.ReadFrameCell(fp, stack.CellNewTarget)
     fn_idx := stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))
     var fkind := lumen.FunctionKind.Normal
+    var cells: u32 = 0
     if img := FrameImage(&*env.code, &*env.vs, fp) {
         if info := lumen.ImageFunction(img.Bytes()) {
             fkind = info.kind
+            if lumen.ImageHasSuspensions(img.Bytes()) { cells = FrameSlotCount(&*env, fp) }
         }
     }
     kind: u32 = match fkind {
@@ -355,7 +359,7 @@ GenStartAt(env: mut Env, fp: u64, x: &Exited): Resume {
             proto = def_p
         }
         t.Store(mut *env.vs, 2, proto)
-        g := AllocGeneratorObj(env, kind, t.Load(&*env.vs, 2))
+        g := AllocGeneratorObj(env, kind, t.Load(&*env.vs, 2), cells)
         if word.IsSentinel(g) {
             return Resume(fp: fp, pc: x.ins.pc, raise: g)
         }
@@ -367,7 +371,7 @@ GenStartAt(env: mut Env, fp: u64, x: &Exited): Resume {
         if word.IsSentinel(made) {
             return Resume(fp: fp, pc: x.ins.pc, raise: made)
         }
-        g := AllocGeneratorObj(env, GenKindAsyncFn, word.Undefined)
+        g := AllocGeneratorObj(env, GenKindAsyncFn, word.Undefined, cells)
         if word.IsSentinel(g) {
             return Resume(fp: fp, pc: x.ins.pc, raise: g)
         }
@@ -394,7 +398,7 @@ YieldAt(env: mut Env, fp: u64, x: &Exited, delegated: bool): Resume {
     owner := FindFrameOwner(env, fp) else {
         return Resume(fp: fp, pc: x.ins.pc, raise: InternalIn(env))
     }
-    if owner.saved != 0 && GenKindOfHeader(owner.header) == GenKindSync && (GenFlagsOfHeader(owner.header) & GenFlagInitialReturned) != 0 {
+    if owner.has_frame && GenKindOfHeader(owner.header) == GenKindSync && (GenFlagsOfHeader(owner.header) & GenFlagInitialReturned) != 0 {
         return SuspendSync(env, fp, x, &owner, delegated)
     }
     init_y := [env.vs.ReadReg(fp, owner.reg), In(&*env, fp, x, 1)]
@@ -491,7 +495,7 @@ AwaitAt(env: mut Env, fp: u64, x: &Exited): Resume {
         if word.IsSentinel(made) {
             return Resume(fp: fp, pc: x.ins.pc, raise: made)
         }
-        g := AllocGeneratorObj(env, GenKindAsyncFn, word.Undefined)
+        g := AllocGeneratorObj(env, GenKindAsyncFn, word.Undefined, FrameSlotCount(&*env, fp))
         if word.IsSentinel(g) {
             return Resume(fp: fp, pc: x.ins.pc, raise: g)
         }

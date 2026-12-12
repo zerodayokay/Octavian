@@ -384,7 +384,7 @@ CheckAwaitHandoff(env: mut Env, ck: mut string.Checks): vm.Error!void {
     env.call = Call
     native := try ReviewFunction(env, TestPromiseInternal, &[word.BoxInt32(KindReactionJob)])
     ck.That(env.realm.SetIntrinsic(realm.IntrinsicId.PromiseInternal, word.EncodeObjectUnchecked(native)))
-    generator := AllocGeneratorObj(env, GenKindAsyncFn, word.Undefined)
+    generator := AllocGeneratorObj(env, GenKindAsyncFn, word.Undefined, 0)
     if !word.IsObject(generator) { fail vm.RangeError }
     target := word.RefIndex(generator)
     payload := try NewPromiseWithPrototype(env, realm.ProtoNull, 0)

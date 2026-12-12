@@ -15,43 +15,18 @@ import oct_object.closure
 import oct_object.string
 import std.math
 
-// The frame prefix is invariant across suspensions of one invocation.
-// Arguments follow, then local registers, then any overflow arguments.
-const FrameArgc: u32 = 0
-const FrameArity: u32 = 1
-const FrameRegs: u32 = 2
-const FrameHeaderWords: u32 = 3
-
-// Only the initial suspension allocates. The source frame and the
-// generator in t[0] remain rooted until the list is installed.
-MakeSavedFrame(env: mut Env, t: &Temps, argc: u32, arity: u32, regs: u32, len: u32): word.Value {
-    var sc := env.scratch.Sub() else {
-        return InternalIn(env)
-    }
-    defer sc.Free()
-    words := sc.Slice[word.Value](int(len)) else {
-        return Fault(env, OutOfMemory)
-    }
-    words[int(FrameArgc)] = word.BoxInt32(Trunc[i32](argc))
-    words[int(FrameArity)] = word.BoxInt32(Trunc[i32](arity))
-    words[int(FrameRegs)] = word.BoxInt32(Trunc[i32](regs))
-    for i in int(FrameHeaderWords)..int(len) {
-        words[i] = word.Undefined
-    }
-    var h := HeapOf(mut *env.s)
-    saved := closure.NewCaptureList(mut h, words[..]) else err {
-        return Fault(env, err)
-    }
-    st := h.LoadU32(word.RefIndex(t.Load(&*env.vs, 0)), GenCellBytes, OffGenStateRef)
-    if !h.StoreValue(st, closure.CaptureListBytes(GenStateLen), closure.CaptureListBytes(GenSlotSavedRegs), word.EncodeObjectUnchecked(saved)) {
-        return InternalIn(env)
-    }
-    return word.Undefined
+// Lumen puts overflow arguments above the registers. The number of
+// slots is fixed by the active code entry and the actual argument count.
+FrameSlotCount(env: &Env, fp: u64): u32 {
+    fn_idx := stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))
+    e := env.code.GetFunction(fn_idx) else { return 0 }
+    argc := Trunc[u32](env.vs.ReadFrameCell(fp, stack.CellArgc))
+    arity := u32(e.Arity())
+    return u32(e.Regs()) +% if argc > arity { argc } else { arity }
 }
 
-// The only mutable words in the saved list are the argument and register
-// cells. A dead register is overwritten, including when it was live at a
-// different suspension point of this same generator.
+// The header is initialized on first suspension. Only the frame tail and
+// suspension coordinates can change on later saves.
 SaveFrameIntoGen(env: mut Env, fp: u64, t: &Temps, x: &Exited, dest_reg: u32): word.Value {
     fn_idx := stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))
     e := env.code.GetFunction(fn_idx) else {
@@ -62,25 +37,20 @@ SaveFrameIntoGen(env: mut Env, fp: u64, t: &Temps, x: &Exited, dest_reg: u32): w
     regs := u32(e.Regs())
     max_args := if argc > arity { argc } else { arity }
     cells := regs +% max_args
-    len := cells +% FrameHeaderWords
-    var st := GenStateListIdx(&*env, word.RefIndex(t.Load(&*env.vs, 0))) else {
+    len := cells +% GenStateLen
+    st := GenStateListIdx(&*env, word.RefIndex(t.Load(&*env.vs, 0))) else {
         return InternalIn(env)
     }
-    var saved := CaptureListAtIn(&*env, st, GenStateLen, GenSlotSavedRegs)
-    if !word.IsObject(saved) {
-        made := MakeSavedFrame(env, t, argc, arity, regs, len)
-        if word.IsSentinel(made) {
-            return made
-        }
-        if !GenSlotSetRaw(env, t, 0, GenSlotFnIndex, BoxU64Num(u64(fn_idx))) {
+    if word.IsUndefined(CaptureListAtIn(&*env, st, GenStateLen, FrameArgc)) {
+        offsets := [closure.CaptureListBytes(GenSlotFnIndex), closure.CaptureListBytes(FrameArgc),
+            closure.CaptureListBytes(FrameArity), closure.CaptureListBytes(FrameRegs)]
+        values := [BoxU64Num(u64(fn_idx)), word.BoxInt32(Trunc[i32](argc)),
+            word.BoxInt32(Trunc[i32](arity)), word.BoxInt32(Trunc[i32](regs))]
+        if !env.s.bt.StoreRawFields(env.s.c, st, closure.CaptureListBytes(GenStateLen), &offsets, &values) {
             return InternalIn(env)
         }
-        st = GenStateListIdx(&*env, word.RefIndex(t.Load(&*env.vs, 0))) else {
-            return InternalIn(env)
-        }
-        saved = CaptureListAtIn(&*env, st, GenStateLen, GenSlotSavedRegs)
     }
-    if !SaveFrameWords(env, fp, st, word.RefIndex(saved), x, dest_reg, arity, regs, len) {
+    if !SaveFrameWords(env, fp, st, x, dest_reg, arity, regs, len) {
         return InternalIn(env)
     }
     return word.Undefined
@@ -88,11 +58,11 @@ SaveFrameIntoGen(env: mut Env, fp: u64, t: &Temps, x: &Exited, dest_reg: u32): w
 
 // No allocation or script while borrowing both frame and image. The
 // suspension map covers only registers, never the argument areas.
-SaveFrameWords(env: mut Env, fp: u64, st: u32, saved: u32, x: &Exited, dest_reg: u32, arity: u32, regs: u32, len: u32): bool {
+SaveFrameWords(env: mut Env, fp: u64, st: u32, x: &Exited, dest_reg: u32, arity: u32, regs: u32, len: u32): bool {
     img := FrameImage(&*env.code, &*env.vs, fp) else { return false }
     row := x.ins.operands[2].val
     live := lumen.ImageSuspendMap(img.Bytes(), row, x.ins.pc, regs) else { return false }
-    if !WriteSuspendedFrame(mut *env.s, &*env.vs, fp, saved, &live, arity, regs, len) {
+    if !WriteSuspendedFrame(mut *env.s, &*env.vs, fp, st, &live, arity, regs, len) {
         return false
     }
     // These slots have only ever held numbers or undefined. The receiver
@@ -146,18 +116,18 @@ CompactFramePlan(env: mut Env, fp: u64, x: &Exited, arity: u32, regs: u32, cells
 // receiver and program counters are unchanged. The list still needs
 // barriers on every replacement, including during concurrent marking.
 ResaveFrame(env: mut Env, fp: u64, owner: &FrameOwner, plan: &FramePlan): bool {
-    size := closure.CaptureListBytes(FrameHeaderWords +% plan.cells)
-    r := env.s.bt.ReadCell(env.s.c, owner.saved, size) else { return false }
-    if r.U32(closure.OffCaptureListCount) != FrameHeaderWords +% plan.cells { return false }
+    size := closure.CaptureListBytes(GenStateLen +% plan.cells)
+    r := owner.data.Resize(size) else { return false }
+    if r.U32(closure.OffCaptureListCount) != GenStateLen +% plan.cells { return false }
     var pending := plan.mask
     for pending != 0 {
         i := Trunc[u32](math.TrailingZeros64(pending))
         pending = pending & (pending -% 1)
-        off := closure.CaptureListBytes(i +% FrameHeaderWords)
+        off := closure.CaptureListBytes(i +% GenStateLen)
         value := env.vs.ReadFrameCell(fp, stack.CellArgsBase +% u64(i))
         if r.Value(off) == value { continue }
         var h := HeapOf(mut *env.s)
-        if !h.StoreValue(owner.saved, size, off, value) { return false }
+        if !h.StoreValue(owner.state, size, off, value) { return false }
     }
     return env.s.bt.CellStoreValue(env.s.c, owner.state, closure.CaptureListBytes(GenStateLen), closure.CaptureListBytes(GenSlotActiveFp), word.Undefined)
 }
@@ -174,8 +144,8 @@ SaveOwnedFrame(env: mut Env, fp: u64, x: &Exited, owner: &FrameOwner): bool {
         plan := CompactFramePlan(env, fp, x, arity, regs, cells) else { return false }
         return ResaveFrame(env, fp, owner, &plan)
     }
-    len := FrameHeaderWords +% cells
-    return SaveFrameWords(env, fp, owner.state, owner.saved, x, Reg(x, 0), arity, regs, len)
+    len := GenStateLen +% cells
+    return SaveFrameWords(env, fp, owner.state, x, Reg(x, 0), arity, regs, len)
 }
 
 // A started synchronous generator already owns its saved frame. Until
@@ -211,10 +181,10 @@ WriteSuspendedFrame(s: mut string.StrHeap, vs: &stack.VmStack, fp: u64, saved: u
     var n := 0
     marking := (s.agent_cx.barrier_state & barrier.BarrierStateMarkingMask) != 0
     slow := (r.U8(cage.OffGc) & cage.GcBarrier) != 0
-    for i in 0..len -% FrameHeaderWords {
+    for i in 0..len -% GenStateLen {
         keep := i < arity || i >= arity +% regs || live.KeepsReg(i -% arity)
         v := if keep { vs.ReadFrameCell(fp, stack.CellArgsBase +% u64(i)) } else { word.Undefined }
-        off := closure.CaptureListBytes(i +% FrameHeaderWords)
+        off := closure.CaptureListBytes(i +% GenStateLen)
         if r.Value(off) == v { continue }
         if marking || (slow && word.IsReference(v)) || n == MaxFramePatch {
             var h := HeapOf(s)
@@ -231,8 +201,34 @@ WriteSuspendedFrame(s: mut string.StrHeap, vs: &stack.VmStack, fp: u64, saved: u
 // A completed iterator may still be referenced. Keep its brand, state
 // and any pending requests, but release the entire execution context.
 DiscardGenExecution(env: mut Env, t: &Temps) {
-    for slot in [GenSlotCallee, GenSlotNewTarget, GenSlotThis, GenSlotResumeVal, GenSlotSavedRegs, GenSlotActiveFp, GenSlotAwaitJob] {
-        _ = GenSlotSetRaw(env, t, 0, slot, word.Undefined)
+    g := TempIndex(&*env, t, 0)
+    if GenKindOfHeader(GenHeaderOf(&*env, g)) != GenKindAsyncFn {
+        // Completed generators need only their brand, flags and outstanding
+        // request queue. Its traced field is independent of the frame.
+        var h := HeapOf(mut *env.s)
+        _ = h.StoreRef32(g, GenCellBytes, OffGenStateRef, 0)
+        return
+    }
+    // Async functions still need the promise capability during settlement.
+    st := GenStateListIdx(&*env, g) else { return }
+    header := env.s.bt.ReadCell(env.s.c, st, closure.CaptureListBytes(GenStateLen)) else { return }
+    n := header.U32(closure.OffCaptureListCount)
+    if n < GenStateLen { return }
+    size := closure.CaptureListBytes(n)
+    if header.Resize(size).IsNone() { return }
+    // Removing edges needs the pre-barrier only during marking. Leave
+    // the three contiguous promise capability slots available to settle.
+    after := GenSlotReject +% 1
+    if (env.s.agent_cx.barrier_state & barrier.BarrierStateMarkingMask) == 0 {
+        _ = env.s.bt.FillRawSlots(env.s.c, st, size, closure.CaptureListBytes(0), GenSlotPromise, word.Undefined)
+        _ = env.s.bt.FillRawSlots(env.s.c, st, size, closure.CaptureListBytes(after), n -% after, word.Undefined)
+        return
+    }
+    var h := HeapOf(mut *env.s)
+    for slot in 0..n {
+        if slot < GenSlotPromise || slot >= after {
+            _ = h.StoreValue(st, size, closure.CaptureListBytes(slot), word.Undefined)
+        }
     }
 }
 
@@ -252,16 +248,9 @@ PushAndRestoreGenFrame(env: mut Env, t: &Temps, gen_slot: u64): ?RestoredGen {
     state := env.s.bt.ReadCell(env.s.c, st, closure.CaptureListBytes(GenStateLen)) else {
         return BadGenFrame(env)
     }
-    saved_w := GenField(&state, GenSlotSavedRegs)
-    if !word.IsObject(saved_w) {
-        return BadGenFrame(env)
-    }
-    hdr := env.s.bt.ReadCell(env.s.c, word.RefIndex(saved_w), closure.CaptureListBytes(FrameHeaderWords)) else {
-        return BadGenFrame(env)
-    }
-    argc_w := GenField(&hdr, FrameArgc)
-    arity_w := GenField(&hdr, FrameArity)
-    regs_w := GenField(&hdr, FrameRegs)
+    argc_w := GenField(&state, FrameArgc)
+    arity_w := GenField(&state, FrameArity)
+    regs_w := GenField(&state, FrameRegs)
     if !word.IsInt32(argc_w) || !word.IsInt32(arity_w) || !word.IsInt32(regs_w) || word.UnboxInt32(argc_w) < 0 {
         return BadGenFrame(env)
     }
@@ -269,9 +258,9 @@ PushAndRestoreGenFrame(env: mut Env, t: &Temps, gen_slot: u64): ?RestoredGen {
     arity := Trunc[u16](word.UnboxInt32(arity_w))
     regs := Trunc[u16](word.UnboxInt32(regs_w))
     args := if argc > u32(arity) { argc } else { u32(arity) }
-    len := FrameHeaderWords +% args +% u32(regs)
-    if hdr.U32(closure.OffCaptureListCount) != len { return BadGenFrame(env) }
-    saved := hdr.Resize(closure.CaptureListBytes(len)) else { return BadGenFrame(env) }
+    len := GenStateLen +% args +% u32(regs)
+    if state.U32(closure.OffCaptureListCount) != len { return BadGenFrame(env) }
+    saved := state.Resize(closure.CaptureListBytes(len)) else { return BadGenFrame(env) }
     fn_idx := Trunc[u32](UnboxU64Num(GenField(&state, GenSlotFnIndex)))
     callee := GenField(&state, GenSlotCallee)
     nt := GenField(&state, GenSlotNewTarget)
@@ -298,8 +287,8 @@ PushAndRestoreGenFrame(env: mut Env, t: &Temps, gen_slot: u64): ?RestoredGen {
     }
     // The list is already in frame order, including overflow arguments
     // and undefined holes. Publish only after filling every cell (CT1).
-    for i in FrameHeaderWords..len {
-        env.vs.WriteFrameCell(fp, stack.CellArgsBase +% u64(i -% FrameHeaderWords), GenField(&saved, i))
+    for i in GenStateLen..len {
+        env.vs.WriteFrameCell(fp, stack.CellArgsBase +% u64(i -% GenStateLen), GenField(&saved, i))
     }
     env.vs.ClearFrameArgsOnly(fp)
     r := GenField(&state, GenSlotGenReg)

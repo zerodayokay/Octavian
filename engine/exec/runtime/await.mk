@@ -171,7 +171,7 @@ enum AwaitSource {
 }
 
 AwaitSourceOf(env: mut Env, fp: u64, x: &Exited, owner: &FrameOwner): ?AwaitSource {
-    if owner.saved == 0 || (GenFlagsOfHeader(owner.header) & GenFlagInitialReturned) == 0 ||
+    if !owner.has_frame || (GenFlagsOfHeader(owner.header) & GenFlagInitialReturned) == 0 ||
         !CanQueueAwait(&*env) || env.pk.Pending() { return none }
     input := In(&*env, fp, x, 1)
     if !word.IsObject(input) { return some(AwaitSource.Plain) }

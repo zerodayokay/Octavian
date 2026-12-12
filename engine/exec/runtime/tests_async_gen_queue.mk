@@ -12,7 +12,7 @@ AsyncGenQueueGrowth(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
         return
     }
     defer Release(env, t)
-    g := AllocGeneratorObj(env, GenKindAsyncGen, word.Undefined)
+    g := AllocGeneratorObj(env, GenKindAsyncGen, word.Undefined, 0)
     ck.That(word.IsObject(g))
     t.Store(mut *env.vs, 0, g)
 
@@ -58,6 +58,13 @@ AsyncGenQueueGrowth(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
     }
     ck.That(GrowRequests(env, &t, 0, MaxAsyncRequests) == word.Exc)
     env.s.agent_cx.pending = word.Undefined
+
+    // Completion releases the suspended frame without detaching pending
+    // requests. Subsequent calls must also work with no execution state.
+    ck.That(GenStateListIdx(&*env, TempIndex(&*env, &t, 0)).IsSome())
+    ck.That(SetGenHeader(env, &t, 0, GenKindAsyncGen, GenStateCompleted, GenFlagInitialReturned))
+    DiscardGenExecution(env, &t)
+    ck.That(GenStateListIdx(&*env, TempIndex(&*env, &t, 0)).IsNone())
     for i in (QueueTestTurns - QueueTestBacklog)..(QueueTestTurns + extra) {
         for pop in [false, true] {
             ck.That(AsyncGenPeekOrPopInto(env, word.RefIndex(t.Load(&*env.vs, 0)), pop, &t, 7))

@@ -533,6 +533,13 @@ export ImageSuspendMap(img: []u8, index: u32, pc: u32, regs: u32): ?SuspendMap f
     return some(SuspendMap(bitmap: img[off + first..off + first + span], width: regs))
 }
 
+/// Whether a verified function has any suspension points. Async functions
+/// without await require a promise but no storage for a suspended frame.
+export ImageHasSuspensions(img: []u8): bool {
+    count := bits.ReadU32LE(img, ImageDirOffset + 8 * SecSuspends + 4) else { return false }
+    return count != 0
+}
+
 /// The number of capture descriptors of image `img`: what CreateClosure copies into the closure, or 0 for a
 /// directory outside `img`.
 export ImageCaptureCount(img: []u8): int {
