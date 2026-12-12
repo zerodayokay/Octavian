@@ -50,8 +50,12 @@ PipeIndexWrite(
     w64 := masm_x64.Width.W64
     size := i32(layout.FrameWordBytes)
     receiver := masm_x64.Mem.Plus(base, off + size)
-    key := masm_x64.Mem.Plus(base, off + 2 * size)
-    val := masm_x64.Mem.Plus(base, off + 3 * size)
+    key_off := off + 2 * size
+    val_off := key_off + size
+    seq_off := (t.stride - 1) * size
+    meta_off := seq_off - size
+    key := masm_x64.Mem.Plus(base, key_off)
+    val := masm_x64.Mem.Plus(base, val_off)
     rax := masm_x64.Gpr.Rax
     rcx := masm_x64.Gpr.Rcx
     rdx := masm_x64.Gpr.Rdx
@@ -60,10 +64,10 @@ PipeIndexWrite(
     r10 := masm_x64.Gpr.R10
     r11 := masm_x64.Gpr.R11
     r15 := masm_x64.Gpr.R15
-    e.AluMI(masm_x64.AluOp.Cmp, w32, masm_x64.Mem.Plus(base, off + 2 * size + IndexTagOff), Trunc[i32](word.HiInt32))
+    e.AluMI(masm_x64.AluOp.Cmp, w32, masm_x64.Mem.Plus(base, key_off + IndexTagOff), Trunc[i32](word.HiInt32))
     e.JccRelax(masm_x64.Cond.Ne, slow)
     if is_map {
-        e.AluMI(masm_x64.AluOp.Cmp, w32, masm_x64.Mem.Plus(base, off + 3 * size + IndexTagOff), Trunc[i32](word.HiInt32))
+        e.AluMI(masm_x64.AluOp.Cmp, w32, masm_x64.Mem.Plus(base, val_off + IndexTagOff), Trunc[i32](word.HiInt32))
         e.JccRelax(masm_x64.Cond.Ne, slow)
     }
     e.AluMI(masm_x64.AluOp.Cmp, masm_x64.Width.W8, masm_x64.Mem.Plus(r15, Trunc[i32](layout.CxBarrierState)), Trunc[i32](barrier.BarrierStateIdle))
@@ -77,7 +81,7 @@ PipeIndexWrite(
     e.AluRR(masm_x64.AluOp.Cmp, w32, r9, r8)
     e.JccRelax(masm_x64.Cond.A, slow)
     e.MovRM(w32, rcx, key)
-    e.Lea(w32, rdx, masm_x64.Mem.Indexed(r8, r8, masm_x64.Scale.S1, 0))
+    e.Lea(w32, rdx, masm_x64.Mem.Indexed(r8, r8, masm_x64.Scale.S1, IselNoDisp))
     IndexBelow(e, rcx, rdx, slow)
     e.Lea(w64, r10, masm_x64.Mem.Indexed(rax, rcx, masm_x64.Scale.S8, t.buckets))
     e.Lea(w64, rdx, masm_x64.Mem.Indexed(rax, rdx, masm_x64.Scale.S8, t.buckets))
@@ -102,7 +106,7 @@ PipeIndexWrite(
     e.ShiftRI(masm_x64.ShiftOp.Shr, w64, r11, t.seq_bits)
     e.JccRelax(masm_x64.Cond.Ne, slow)
     e.ImulRRI(w32, r11, r9, t.stride)
-    e.Lea(w64, rdx, masm_x64.Mem.Indexed(rdx, r11, masm_x64.Scale.S8, 0))
+    e.Lea(w64, rdx, masm_x64.Mem.Indexed(rdx, r11, masm_x64.Scale.S8, IselNoDisp))
     e.MovRM(w64, r11, key)
     e.MovMR(w64, masm_x64.Mem.At(rdx), r11)
     if is_map {
@@ -110,8 +114,8 @@ PipeIndexWrite(
         e.MovMR(w64, masm_x64.Mem.Plus(rdx, size), r11)
     }
     e.MovImm64(r11, t.live_bit)
-    e.MovMR(w64, masm_x64.Mem.Plus(rdx, (t.stride - 2) * size), r11)
-    e.MovMR(w64, masm_x64.Mem.Plus(rdx, (t.stride - 1) * size), rcx)
+    e.MovMR(w64, masm_x64.Mem.Plus(rdx, meta_off), r11)
+    e.MovMR(w64, masm_x64.Mem.Plus(rdx, seq_off), rcx)
     e.MovMR(w64, masm_x64.Mem.Plus(rax, t.seq), rcx)
     e.MovMR(w64, masm_x64.Mem.At(r10), r9)
     e.AluRI(masm_x64.AluOp.Add, w32, r9, 1)
@@ -179,7 +183,7 @@ IndexTable(e: mut masm_x64.Enc, is_map: bool, slow: masm_x64.Label) {
     e.MovRM(w32, rax, masm_x64.Mem.Indexed(r14, rcx, masm_x64.Scale.S8, t.table))
     e.TestRR(w32, rax, rax)
     e.JccRelax(masm_x64.Cond.E, slow)
-    e.Lea(w64, rax, masm_x64.Mem.Indexed(r14, rax, masm_x64.Scale.S8, 0))
+    e.Lea(w64, rax, masm_x64.Mem.Indexed(r14, rax, masm_x64.Scale.S8, IselNoDisp))
     e.AluMI(masm_x64.AluOp.Cmp, w32, masm_x64.Mem.Plus(rax, Trunc[i32](layout.ObjShapeId)), Trunc[i32](cell.InternalShapeOverflowStore))
     e.JccRelax(masm_x64.Cond.Ne, slow)
 
@@ -232,7 +236,7 @@ PipeIndexRead(e: mut masm_x64.Enc, target: u32, kind: u32, done: masm_x64.Label)
         // IndexTable leaves the table pointer in RAX and the direct
         // capacity in R8. Mask both the bucket and the resulting entry.
         e.MovRM(w32, rcx, key)
-        e.Lea(w32, rdx, masm_x64.Mem.Indexed(r8, r8, masm_x64.Scale.S1, 0))
+        e.Lea(w32, rdx, masm_x64.Mem.Indexed(r8, r8, masm_x64.Scale.S1, IselNoDisp))
         IndexBelow(e, rcx, rdx, slow)
         e.MovRM(w32, r9, masm_x64.Mem.Indexed(rax, rcx, masm_x64.Scale.S8, t.buckets))
         e.AluRI(masm_x64.AluOp.Cmp, w32, r9, Trunc[i32](coll.EmptyBucket))
