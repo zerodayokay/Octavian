@@ -74,4 +74,50 @@ for (const receiver of [Object.create(Map.prototype), new Proxy(m, {}), {set: se
     try { put(receiver, 1, 2); } catch (e) { error = e; }
     check(error instanceof TypeError);
 }
+// A getter replacement can keep the same shape. Check the current
+// function before reading the live count, even after a prototype hit.
+function mapSize(x) { return x.size; }
+function setSize(x) { return x.size; }
+const counts = new Map(), unique = new Set();
+for (let i = 0; i < 8192; ++i) {
+    const key = i & 63;
+    if (!key) { counts.clear(); unique.clear(); }
+    check(mapSize(counts) === key && setSize(unique) === key);
+    counts.set(key, i);
+    unique.add(key);
+    check(mapSize(counts) === key + 1 && setSize(unique) === key + 1);
+}
+const mapDesc = Object.getOwnPropertyDescriptor(Map.prototype, "size");
+const setDesc = Object.getOwnPropertyDescriptor(Set.prototype, "size");
+let sizeCalls = 0;
+Object.defineProperty(Map.prototype, "size", {
+    configurable: true,
+    get() {
+        check(this === counts);
+        ++sizeCalls;
+        this.delete(0);
+        return mapDesc.get.call(this) + 7;
+    }
+});
+check(mapSize(counts) === 70 && sizeCalls === 1);
+Object.defineProperty(Map.prototype, "size", mapDesc);
+check(mapSize(counts) === 63);
+Object.defineProperty(Set.prototype, "size", {
+    configurable: true,
+    get() { ++sizeCalls; throw kept; }
+});
+let thrown;
+try { setSize(unique); } catch (err) { thrown = err; }
+check(thrown === kept && sizeCalls === 2);
+Object.defineProperty(Set.prototype, "size", setDesc);
+check(setSize(unique) === 64);
+Object.defineProperty(counts, "size", {value: 31, configurable: true});
+check(mapSize(counts) === 31);
+delete counts.size;
+check(mapSize(counts) === 63 && mapSize(new Map()) === 0);
+for (const receiver of [Object.create(Map.prototype), new Proxy(counts, {})]) {
+    let error;
+    try { mapSize(receiver); } catch (err) { error = err; }
+    check(error instanceof TypeError);
+}
 print("collection calls ok");

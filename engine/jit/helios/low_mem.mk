@@ -331,6 +331,10 @@ LowRayProp[S: LowSource, V: ValidityCells](st: mut LowState, src: &S, b: mut Bui
         return try LowTryStringProtoGet(b, g, cells, ins, &site.entries[0])
     }
     if is_get && !is_opt && !site.megamorphic && site.count == 1 &&
+        site.entries[0].kind == ic.PropKindCollectionSize {
+        return try LowEmitCollectionSize(st, b, g, cells, ins, &site.entries[0], src.NativeBase())
+    }
+    if is_get && !is_opt && !site.megamorphic && site.count == 1 &&
         site.entries[0].kind == ic.PropKindViewGetter {
         info := src.ViewLength(key_atom, &site.entries[0]) else { return false }
         return try LowEmitViewLength(b, g, cells, ins, &info)

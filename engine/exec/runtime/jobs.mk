@@ -142,6 +142,8 @@ export view struct JobQueue {
     brand_slot_get_fn: u32
     /// Built-in TypedArray getter function indices in this cluster.
     export view_getters: ?ViewGetters
+    /// Built-in Map and Set size accessors in this cluster.
+    export size_getters: ?SizeGetters
     /// Function index for the standard Promise species accessor.
     export promise_species_getter: ?u32
     /// Registered `CodeTable` native `fn_index` of `HostBrandSlotSet` (`0` when unset).
@@ -259,6 +261,7 @@ JobQueue.NewCore(a: &Arena, cache: ?mut regex.ProgramCache): JobQueue from a, ca
         deferred_promises: List[DeferredPromiseSettle].New(a),
         brand_slot_get_fn: 0,
         view_getters: none,
+        size_getters: none,
         promise_species_getter: none,
         brand_slot_set_fn: 0,
         brand_slot_slow_calls: 0,

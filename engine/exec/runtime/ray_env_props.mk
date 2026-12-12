@@ -347,6 +347,11 @@ RayGetPropertyHit(env: mut Env, fn_index: u32, pc: u32, obj_val: word.Value, dyn
             ent := *e
             return FastBrandSlotGetHit(env, obj, &ent)
         }
+        if e.kind == ic.PropKindCollectionSize {
+            result := FastCollectionSize(&*env, &receiver, e) else { return none }
+            env.jobs.ray_ic.prop_hits = env.jobs.ray_ic.prop_hits +% 1
+            return some(result)
+        }
         if e.kind == ic.PropKindViewGetter {
             result := FastViewGetter(&*env, obj, site.key_atom, e) else { return none }
             env.jobs.ray_ic.prop_hits = env.jobs.ray_ic.prop_hits +% 1
@@ -636,15 +641,21 @@ TryAttachRayGetNamed(
             return
         }
         if found := ss.LookupOwn(p_sid, &p_rec, k.Index(), k.hash).found {
-            if is_view {
-                want := ViewGetterId(&*jobs, names, atom) else { return }
+            is_size := hop == 1 && (found.attrs & shape.AttrAccessor) != 0 &&
+                (rec.instance_type == cell.InstanceMap || rec.instance_type == cell.InstanceSet) &&
+                rec.realm_subspace == r.Subspace() && p_rec.realm_subspace == r.Subspace()
+            if is_view || is_size {
+                want := if is_view {
+                    ViewGetterId(&*jobs, names, atom)
+                } else { SizeGetterId(&*jobs, rec.instance_type) }
+                expected := want else { return }
                 if (found.attrs & shape.AttrAccessor) == 0 ||
-                    !MatchesIntrinsicGetter(cells, ss, p_idx, &p_rec, found.slot, want) {
+                    !MatchesIntrinsicGetter(cells, ss, p_idx, &p_rec, found.slot, expected) {
                     return
                 }
                 var ent := ic.EmptyPropIcEntry
-                ent.kind = ic.PropKindViewGetter
-                if atom == names.length {
+                ent.kind = if is_view { ic.PropKindViewGetter } else { ic.PropKindCollectionSize }
+                if is_view && atom == names.length {
                     // Helios guards this shape before reading the buffer flags.
                     buf := cells.bt.CellLoadValue(cells.c, obj, TypedArrayCellBytes, OffTaBuffer)
                     if word.IsObject(buf) && HasValidRayHeader(cells.bt, word.RefIndex(buf)) {

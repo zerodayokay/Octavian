@@ -408,6 +408,10 @@ const ViewBufferOrdinal = table.NativeOrdinalOfGetter(realm.IntrinsicId.TypedArr
 /// Registers cluster `BrandSlot` native indices and `fast_ok` host metadata onto `jobs`.
 RegisterHostJobMeta(jobs: mut runtime.JobQueue, natives: runtime.NativeTable, host_fns: &HostFnTable) {
     jobs.promise_species_getter = some(natives.Index(PromiseSpeciesOrdinal))
+    jobs.size_getters = some(runtime.SizeGetters(
+        map_get: natives.Index(table.MapSizeOrdinal),
+        set_get: natives.Index(table.SetSizeOrdinal),
+    ))
     jobs.view_getters = some(runtime.ViewGetters(
         length: natives.Index(ViewLengthOrdinal),
         byte_length: natives.Index(ViewByteLengthOrdinal),

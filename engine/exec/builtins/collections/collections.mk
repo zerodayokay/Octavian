@@ -24,7 +24,7 @@ export Layer(): int {
 }
 
 /// Byte offset of the backing table `ref32` inside an `InstanceMap` or `InstanceSet` cell (word 2 low).
-const OffTableRef: u64 = 16
+const OffTableRef: u64 = runtime.OffCollectionTable
 
 /// Word 2 high is raw. Collections remember their live count at the last
 /// clear here for reuse decisions.

@@ -61,17 +61,35 @@ IntrinsicViewLength(src: &LowClusterSource, key_atom: u32, e: &ic.PropIcEntry): 
     ))
 }
 
-LowGuardViewShape[V: ValidityCells](b: mut Builder, g: mut helios_ir.Graph, cells: &V, obj: helios_ir.NodeId, sid: u32): layout.CompileError!void {
+LowGuardGetterShape[V: ValidityCells](b: mut Builder, g: mut helios_ir.Graph, cells: &V, obj: helios_ir.NodeId, sid: u32): layout.CompileError!void {
     extra := try g.AddExtra(&[sid])
     try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.Shape, helios_ir.Op.CheckShape, obj, extra)
 }
 
-LowGuardViewProto[V: ValidityCells](b: mut Builder, g: mut helios_ir.Graph, cells: &V, intr: u32, sid: u32): layout.CompileError!helios_ir.NodeId {
+LowGuardGetterProto[V: ValidityCells](b: mut Builder, g: mut helios_ir.Graph, cells: &V, intr: u32, sid: u32): layout.CompileError!helios_ir.NodeId {
     val := try g.AddImm(b.Block(), helios_ir.Op.LoadIntrinsic, helios_ir.Rep.Tagged, u64(intr), helios_ir.NoInputs)
     try g.SetLocs(val, helios_ir.LocSet.Empty())
     obj := try g.Add(b.Block(), helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, &[val])
-    try LowGuardViewShape(b, g, cells, obj, sid)
+    try LowGuardGetterShape(b, g, cells, obj, sid)
     return obj
+}
+
+// Inspect the current accessor pair even when its holder kept the same shape.
+// An inline byte offset of zero denotes an overflow slot.
+LowGuardGetter[V: ValidityCells](
+    b: mut Builder, g: mut helios_ir.Graph, cells: &V, holder: helios_ir.NodeId, inline_off: u64,
+    overflow_index: u32, expected: u32,
+): layout.CompileError!void {
+    pair_word := if inline_off != 0 {
+        try LowLoadField(g, b.Block(), holder, inline_off, helios_ir.Rep.Tagged)
+    } else {
+        ov := try LowLoadField(g, b.Block(), holder, cage.OffOverflow, helios_ir.Rep.Index32)
+        try LowLoadField(g, b.Block(), ov, cell.OverflowSlotOffset(overflow_index), helios_ir.Rep.Tagged)
+    }
+    pair := try LowUnwrapObjIndex(b, g, cells, pair_word)
+    try LowGuardGetterShape(b, g, cells, pair, u32(cell.InstanceInternalAccessorPair))
+    getter := try LowLoadField(g, b.Block(), pair, prop.OffGetter, helios_ir.Rep.Tagged)
+    try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.Function, helios_ir.Op.CheckFunction, getter, u64(expected))
 }
 
 // ECMA-262 23.2.3.21 get %TypedArray%.prototype.length (sec-get-%typedarray%.prototype.length)
@@ -82,27 +100,19 @@ LowEmitViewLength[V: ValidityCells](b: mut Builder, g: mut helios_ir.Graph, cell
     }
     recv := try b.Reg(int(ins.operands[1].val))
     receiver := try LowUnwrapObjIndex(b, g, cells, recv)
-    try LowGuardViewShape(b, g, cells, receiver, info.receiver)
-    _ = try LowGuardViewProto(b, g, cells, info.concrete, info.middle)
+    try LowGuardGetterShape(b, g, cells, receiver, info.receiver)
+    _ = try LowGuardGetterProto(b, g, cells, info.concrete, info.middle)
     base := u32(realm.IntrinsicIndex(realm.IntrinsicId.TypedArrayProto))
-    holder := try LowGuardViewProto(b, g, cells, base, info.holder)
-    pair_word := if info.slot.is_inline {
-        try LowLoadField(g, b.Block(), holder, info.slot.inline_byte_offset, helios_ir.Rep.Tagged)
-    } else {
-        ov := try LowLoadField(g, b.Block(), holder, cage.OffOverflow, helios_ir.Rep.Index32)
-        try LowLoadField(g, b.Block(), ov, cell.OverflowSlotOffset(info.slot.overflow_slot_index), helios_ir.Rep.Tagged)
-    }
-    pair := try LowUnwrapObjIndex(b, g, cells, pair_word)
-    try LowGuardViewShape(b, g, cells, pair, u32(cell.InstanceInternalAccessorPair))
-    getter := try LowLoadField(g, b.Block(), pair, prop.OffGetter, helios_ir.Rep.Tagged)
-    try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.Function, helios_ir.Op.CheckFunction, getter, u64(info.getter))
+    holder := try LowGuardGetterProto(b, g, cells, base, info.holder)
+    inline_off := if info.slot.is_inline { info.slot.inline_byte_offset } else { u64(0) }
+    try LowGuardGetter(b, g, cells, holder, inline_off, info.slot.overflow_slot_index, info.getter)
 
     // Reject both detached and resizable buffers. A fixed-length view of
     // a resizable buffer can be out of bounds despite a nonzero length.
     buf_word := try g.AddImm(b.Block(), helios_ir.Op.LoadField, helios_ir.Rep.Tagged, typedarray.OffTaBuffer, &[receiver])
     try g.SetLocs(buf_word, helios_ir.LocSet.BufferState())
     buf := try LowUnwrapObjIndex(b, g, cells, buf_word)
-    try LowGuardViewShape(b, g, cells, buf, info.backing)
+    try LowGuardGetterShape(b, g, cells, buf, info.backing)
     meta := try g.AddImm(b.Block(), helios_ir.Op.LoadField, helios_ir.Rep.Word64, buffer.OffBufferMeta, &[buf])
     try g.SetLocs(meta, helios_ir.LocSet.BufferState())
     mask := try g.AddImm(b.Block(), helios_ir.Op.ConstWord64, helios_ir.Rep.Word64, buffer.FlagBufferDetached | buffer.FlagBufferResizable, helios_ir.NoInputs)

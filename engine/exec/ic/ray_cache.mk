@@ -54,6 +54,8 @@ export const PropKindViewGetter: u8 = 12
 export const PropKindStringProto: u8 = 13
 /// A new own data property fits the receiver's existing overflow store.
 export const PropKindAddOverflow: u8 = 14
+/// A checked Map or Set size getter on a prototype.
+export const PropKindCollectionSize: u8 = 17
 
 /// Number of 2-way sets in the Megamorphic Property Cache (power of two; 2 ways * 32B = 64B cache line per set).
 export const MegaPropSets: int = 2048

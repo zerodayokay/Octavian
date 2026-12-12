@@ -19,7 +19,7 @@ import runtime
 const StrideSet: u32 = 3
 const StrideMap: u32 = 4
 
-const TSlotLive: u32 = 0
+const TSlotLive: u32 = runtime.CollectionLiveSlot
 const TSlotUsed: u32 = 1
 const TSlotNextSeq: u32 = 2
 const TSlotBuckets: u32 = 3

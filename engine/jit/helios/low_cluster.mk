@@ -376,6 +376,10 @@ impl LowSource for LowClusterSource {
                 lim := if cnt < ic.RayIcPolyMax { cnt } else { ic.RayIcPolyMax }
                 for i in 0..lim {
                     ent := site.entries[i]
+                    if ent.kind == ic.PropKindCollectionSize {
+                        if !PrepareCollectionSize(self, mut site.entries[i]) { return none }
+                        continue
+                    }
                     if (ent.kind == ic.PropKindProtoInline || ent.kind == ic.PropKindProtoOverflow) &&
                         ent.proto_intrinsic == 0 && ent.shape_id != 0 {
                         rec := ss.GetShape(ent.shape_id)
