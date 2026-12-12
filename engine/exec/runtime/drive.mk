@@ -77,7 +77,7 @@ export RayEntry.DriveFrames(&self, env: mut Env, base: u64, fp: u64, pc: u32, in
 // The runtime consumes only u32 fields, reinterpreting signed immediates
 // with Trunc[i32]. Keep a copy while a nested call can evict this slot.
 const ExitSlots: int = 128
-const ExitMask: u32 = 127
+const ExitSetMask: u32 = Trunc[u32](ExitSlots / 2 - 1)
 
 struct ExitOperand {
     val: u32
@@ -90,9 +90,49 @@ struct ExitInstr {
     operands: [5]ExitOperand
 }
 
+// Two records per set, one cache line each. Co-locate the strict bit
+// with the opcode to keep all five value/count pairs in that line.
 struct ExitRecord {
     address: uint
-    value: Exited
+    op: ops.Op
+    strict: bool
+    // Only the first record needs this bit.
+    second_recent: bool
+    pc: u32
+    next: u32
+    k: u32
+    operands: [5]ExitOperand
+}
+
+ExitRecord.Load(&self): Exited {
+    return Exited(ins: ExitInstr(op: self.op, pc: self.pc, operands: self.operands), next: self.next, k: self.k, strict: self.strict)
+}
+
+// Don't let page-aligned image allocations all choose the same set at
+// PC zero. The high half of this Fibonacci hash mixes both coordinates.
+ExitSet(address: uint, pc: u32): int {
+    hash := (u64(address) +% u64(pc)) *% 0x9E37_79B9_7F4A_7C15
+    return Cast[int](Trunc[u32](hash >> 32) & ExitSetMask) * 2
+}
+
+LookupExit(records: mut []ExitRecord, slot: int, address: uint, pc: u32): ?Exited {
+    if records[slot].address == address && records[slot].pc == pc {
+        records[slot].second_recent = false
+        return some(records[slot].Load())
+    }
+    if records[slot + 1].address == address && records[slot + 1].pc == pc {
+        records[slot].second_recent = true
+        return some(records[slot + 1].Load())
+    }
+    return none
+}
+
+RememberExit(records: mut []ExitRecord, slot: int, address: uint, x: &Exited) {
+    use_second := records[slot].address != 0 && !records[slot].second_recent
+    records[slot].second_recent = use_second
+    victim := if use_second { slot + 1 } else { slot }
+    records[victim] = ExitRecord(address: address, op: x.ins.op, strict: x.strict, second_recent: false,
+        pc: x.ins.pc, next: x.next, k: x.k, operands: x.ins.operands)
 }
 
 PackExit(ins: &lumen.DecodedInstr): ExitInstr {
@@ -122,14 +162,24 @@ Decode(env: mut Env, fp: u64, pc: u32): ?Exited {
     // A function image is immutable. Retirement clears Verified above and
     // never recycles the address during this agent's lifetime.
     address := img.Ref().Addr()
-    slot := Cast[int]((Trunc[u32](address >> 4) ^ pc) & ExitMask)
+    slot := ExitSet(address, pc)
     if env.jobs.exits.Len() != 0 {
-        e := &env.jobs.exits.Items()[slot]
-        if e.address == address && e.value.ins.pc == pc {
-            return some(e.value)
+        if hit := LookupExit(env.jobs.exits.ItemsMut(), slot, address, pc) {
+            return some(hit)
         }
     }
-    bytes := img.Bytes()
+    x := DecodeExited(img.Bytes(), pc) else { return none }
+    if env.jobs.exits.Len() == 0 {
+        env.jobs.exits.Resize(ExitSlots, EmptyExitRecord) else { return some(x) }
+    }
+    RememberExit(env.jobs.exits.ItemsMut(), slot, address, &x)
+    return some(x)
+}
+
+const EmptyExitRecord: ExitRecord = ExitRecord(address: 0, op: ops.Op.Nop, strict: false, second_recent: false,
+    pc: 0, next: 0, k: NoAtom, operands: [ExitOperand(val: 0, count: 0); 5])
+
+DecodeExited(bytes: []u8, pc: u32): ?Exited {
     ins := lumen.DecodeInstruction(CodeOf(bytes), pc) else {
         return none
     }
@@ -147,12 +197,7 @@ Decode(env: mut Env, fp: u64, pc: u32): ?Exited {
             }
         }
     }
-    x := Exited(ins: PackExit(&ins), next: pc +% ins.len, k: k, strict: info.strict)
-    if env.jobs.exits.Len() == 0 {
-        env.jobs.exits.Resize(ExitSlots, ExitRecord(address: 0, value: x)) else { return some(x) }
-    }
-    env.jobs.exits.ItemsMut()[slot] = ExitRecord(address: address, value: x)
-    return some(x)
+    return some(Exited(ins: PackExit(&ins), next: pc +% ins.len, k: k, strict: info.strict))
 }
 
 /// Register operand `i` of `x`'s instruction.

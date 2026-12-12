@@ -194,6 +194,12 @@ ExecuteStaged(env: mut Env, fp: u64, x: &Exited): word.Value {
             return 0
         }
         ops.Op.LdConst {
+            // Decode has already checked the constant tag. Atoms are
+            // pinned, so the ID remains valid across collections.
+            if x.k != NoAtom && x.k != 0 {
+                env.vs.WriteReg(fp, Reg(x, 0), word.EncodeStringUnchecked(x.k))
+                return 0
+            }
             img := FrameImage(&*env.code, &*env.vs, fp) else { return InternalIn(env) }
             k := Trunc[u32](x.ins.operands[1].val)
             v := RayRt.Const(RayRt.Consts(img.Bytes()), k)
@@ -283,17 +289,14 @@ ExecuteStaged(env: mut Env, fp: u64, x: &Exited): word.Value {
                 env.vs.WriteReg(fp, Reg(x, 0), hit)
                 return 0
             }
-            img := FrameImage(&*env.code, &*env.vs, fp) else { return InternalIn(env) }
-            k_idx := Trunc[u32](x.ins.operands[1].val)
-            atom := ConstField(RayRt.Consts(img.Bytes()), k_idx, lumen.ConstTag.Atom)
-            gv := GenericGetGlobal(env, atom)
+            gv := GenericGetGlobal(env, x.k)
             if word.IsSentinel(gv) {
                 return gv
             }
             env.vs.WriteReg(fp, Reg(x, 0), gv)
             // Attach monomorphic GlobalCell IC entry for subsequent fast hits (re-reading atom after possible GC).
             if img2 := FrameImage(&*env.code, &*env.vs, fp) {
-                atom2 := ConstField(RayRt.Consts(img2.Bytes()), k_idx, lumen.ConstTag.Atom)
+                atom2 := ConstField(RayRt.Consts(img2.Bytes()), x.ins.operands[1].val, lumen.ConstTag.Atom)
                 if info := env.realm.LookupGlobalCellSlot(atom2) {
                     var is_acc := false
                     if !info.is_scope {
