@@ -191,6 +191,10 @@ export struct KeyedIcSite {
     export count: u8
     export megamorphic: bool
     export entries: [RayIcPolyMax]KeyedIcEntry
+    /// A packed append observed an ordinary chain with empty indexed stores.
+    export append_array_proto: u32
+    /// Terminal object prototype of the same chain.
+    export append_object_proto: u32
     /// Observed backing `ArrayBuffer` shape id for monomorphic unshared TypedArray sites (`0` = none/poly).
     export buf_shape_id: u32
     /// Observed `OffTaByteOffset` for monomorphic unshared TypedArray sites (`0xFFFF_FFFF` = polymorphic/invalid).
@@ -204,6 +208,8 @@ export const EmptyKeyedIcSite: KeyedIcSite = KeyedIcSite(
     count: 0,
     megamorphic: false,
     entries: [EmptyKeyedIcEntry; RayIcPolyMax],
+    append_array_proto: 0,
+    append_object_proto: 0,
     buf_shape_id: 0,
     ta_byte_off: 0,
 )

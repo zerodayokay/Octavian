@@ -4,6 +4,7 @@
 import helios_ir
 import layout
 import oct_exec.builtins.buffer
+import oct_exec.ic
 import oct_exec.builtins.typedarray
 import oct_front.lumen
 import oct_front.spectrum.defs.builtins
@@ -251,7 +252,7 @@ LowEmitSharedArrayKeyed[V: ValidityCells](b: mut Builder, g: mut helios_ir.Graph
 // Lowers monomorphic dense-array `GetKeyed` / `SetKeyed` (`KindPackedInt32`, `KindPackedDouble`, `KindPackedAny`,
 // load-only `KindHoleyAny`) into `CheckShape` + `CheckElementsKind` + `elems != 0` guard + `CheckBounds` + mask +
 // `LoadElement`/`StoreElement` (`[B-4]`, `O12B`).
-LowEmitDenseArrayKeyed[V: ValidityCells](b: mut Builder, g: mut helios_ir.Graph, cells: &V, ins: &lumen.DecodedInstr, shape_id: u32, elem_kind: u8, is_set: bool): layout.CompileError!bool {
+LowEmitDenseArrayKeyed[V: ValidityCells](st: mut LowState, b: mut Builder, g: mut helios_ir.Graph, cells: &V, ins: &lumen.DecodedInstr, site: &ic.KeyedIcSite, shape_id: u32, elem_kind: u8, is_set: bool, append: bool): layout.CompileError!bool {
     if !LowIsSupportedDenseElemKind(elem_kind, is_set) || b.SiteHolds(helios_ir.CheckKind.ElementsKind) || b.SiteHolds(helios_ir.CheckKind.CaseMiss) {
         return false
     }
@@ -298,6 +299,10 @@ LowEmitDenseArrayKeyed[V: ValidityCells](b: mut Builder, g: mut helios_ir.Graph,
     blk = b.Block()
     len_i := try g.AddImm(blk, helios_ir.Op.LoadField, helios_ir.Rep.Int32, elements.OffStoreLength, &[elems])
     try g.SetLocs(len_i, helios_ir.LocSet.Lengths())
+    if append {
+        try LowPackedAppend(st, b, g, cells, ins, site, obj, elems, idx, unboxed_val, len_i)
+        return true
+    }
     len_u := try g.Add(blk, helios_ir.Op.Int32ToUint32, helios_ir.Rep.Uint32, &[len_i])
     try LowEmitCheck2(b, g, cells, helios_ir.CheckKind.Bounds, helios_ir.Op.CheckBounds, idx, len_u)
     blk = b.Block()

@@ -7,6 +7,7 @@ import oct_heap.trusted
 import oct_heap.word
 import oct_object.cell
 import oct_object.elements
+import oct_object.realm
 import oct_object.shape
 
 /// Walk the live prototype chain. Indexed setters and proxies must remain
@@ -104,4 +105,32 @@ AppendToStore(h: mut elements.ObjectHeap, obj: u32, expected: ?u32, val: word.Va
         return none
     }
     return some(length)
+}
+
+// A successful append tells the optimizing compiler to expect a write at
+// length. Record only immutable shapes, never addresses. The compiler must
+// guard both live prototype shapes and both element stores on every hit.
+ObservePackedAppend(env: mut Env, slot: int, sid: u32, kind: u8) {
+    if kind != elements.KindPackedInt32 || env.realm.SecondaryRealmCount() != 0 { return }
+    site := &env.jobs.ray_ic.keyed.Items()[slot]
+    if site.count != 1 || site.append_array_proto != 0 || site.entries[0].shape_id != sid { return }
+    rec := env.ss.GetShape(sid)
+    if rec.prototype != realm.EncodeIntrinsicProto(realm.IntrinsicId.ArrayProto) ||
+        rec.realm_subspace != env.realm.Subspace() { return }
+    a := EmptyIndexPrototype(&*env, realm.IntrinsicId.ArrayProto, realm.EncodeIntrinsicProto(realm.IntrinsicId.ObjectProto)) else { return }
+    o := EmptyIndexPrototype(&*env, realm.IntrinsicId.ObjectProto, realm.ProtoNull) else { return }
+    env.jobs.ray_ic.keyed.ItemsMut()[slot].append_array_proto = a
+    env.jobs.ray_ic.keyed.ItemsMut()[slot].append_object_proto = o
+}
+
+EmptyIndexPrototype(env: &Env, id: realm.IntrinsicId, expected: u64): ?u32 {
+    p := env.realm.GetIntrinsic(id)
+    if !word.IsObject(p) { return none }
+    hdr := env.s.bt.ReadCell(env.s.c, word.RefIndex(p), cage.ObjectHeaderBytes) else { return none }
+    sid := hdr.U32(cage.OffShapeId)
+    rec := env.ss.GetShape(sid)
+    if rec.prototype != expected || !IsPlainRayIcShape(&rec) ||
+        rec.instance_type == cell.InstanceProxy || hdr.U32(cage.OffElements) != 0 ||
+        !elements.IsLatticeKind(hdr.U8(cage.OffAux8) & cage.KindMask) { return none }
+    return some(sid)
 }

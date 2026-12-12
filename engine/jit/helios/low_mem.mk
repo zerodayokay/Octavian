@@ -874,8 +874,10 @@ LowRayKeyed[S: LowSource, V: ValidityCells](st: mut LowState, src: &S, b: mut Bu
         return false
     }
     // J23: verify every required guard kind is clear in the ledger BEFORE emitting any node.
+    append := is_set && ent.is_array && ent.elem_kind == elements.KindPackedInt32 &&
+        site.append_array_proto != 0 && site.append_object_proto != 0
     if b.SiteHolds(helios_ir.CheckKind.Object) || b.SiteHolds(helios_ir.CheckKind.Int32) ||
-        b.SiteHolds(helios_ir.CheckKind.Shape) || b.SiteHolds(helios_ir.CheckKind.Bounds) {
+        b.SiteHolds(helios_ir.CheckKind.Shape) || (!append && b.SiteHolds(helios_ir.CheckKind.Bounds)) {
         return false
     }
     sk := src.ShapeKind(ent.shape_id)
@@ -886,7 +888,7 @@ LowRayKeyed[S: LowSource, V: ValidityCells](st: mut LowState, src: &S, b: mut Bu
         return try LowEmitTypedArrayKeyed(src, b, g, cells, ins, ent.shape_id, ent.elem_kind, is_set)
     }
     if !src.Exotic(ent.shape_id) && LowIsSupportedDenseElemKind(ent.elem_kind, is_set) {
-        return try LowEmitDenseArrayKeyed(b, g, cells, ins, ent.shape_id, ent.elem_kind, is_set)
+        return try LowEmitDenseArrayKeyed(st, b, g, cells, ins, &site, ent.shape_id, ent.elem_kind, is_set, append)
     }
     return false
 }

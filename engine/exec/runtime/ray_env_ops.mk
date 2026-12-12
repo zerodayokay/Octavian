@@ -435,6 +435,9 @@ export RayEnvOps.FastSetKeyedHit(
             if !e.is_array || !TryAppendElement(env, obj, sid, idx, val) {
                 return false
             }
+            if site.append_array_proto == 0 {
+                ObservePackedAppend(env, InlineSlot(fn_index, pc, u32(ic.KeyedIcCap - 1)), sid, kind)
+            }
             env.jobs.ray_ic.keyed_hits = env.jobs.ray_ic.keyed_hits +% 1
             return true
         }
