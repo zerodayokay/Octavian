@@ -1,0 +1,91 @@
+"""Compare two local Octavian binaries in alternating, fresh-process pairs.
+
+Print one JSON record per fixture including raw samples. The first pair warms
+the filesystem and checks the output. Run from the repository root.
+"""
+
+import argparse
+import ctypes
+import json
+from pathlib import Path
+import statistics
+import subprocess
+import sys
+import time
+
+
+FIXTURES = (
+    "buffer-move", "buffer-reuse",
+    "collection-clear", "collection-miss", "collection-refill",
+    "json/export-fields", "json/order-prices", "json/order-response",
+    "replace-csv", "replace-unicode", "last-index-path", "order-batches",
+)
+
+
+def peak_working_set(child):
+    """Read the Windows process high-water mark before closing its handle."""
+    if sys.platform != "win32":
+        return None
+
+    class ProcessMemoryCounters(ctypes.Structure):
+        _fields_ = [
+            ("cb", ctypes.c_uint32),
+            ("faults", ctypes.c_uint32),
+            ("peak", ctypes.c_size_t),
+            ("unused", ctypes.c_size_t * 7),
+        ]
+
+    counters = ProcessMemoryCounters()
+    counters.cb = ctypes.sizeof(counters)
+    handle = ctypes.c_void_p(int(child._handle))
+    if not ctypes.windll.psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
+        raise ctypes.WinError()
+    return counters.peak
+
+
+def measure(exe, case):
+    command = [str(exe), f"tests/bench/{case}.js"]
+    start = time.perf_counter_ns()
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+        try:
+            stdout, stderr = child.communicate(timeout=60)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
+            raise
+        elapsed = (time.perf_counter_ns() - start) / 1_000_000
+        if child.returncode or stderr or not stdout:
+            raise RuntimeError((command, child.returncode, stdout, stderr))
+        return stdout, elapsed, peak_working_set(child)
+
+
+def compare(binaries, case, pairs):
+    reference = None
+    samples = [[], []]
+    for iteration in range(pairs + 1):
+        for index in ((1, 0) if iteration % 2 == 0 else (0, 1)):
+            output, elapsed, peak = measure(binaries[index], case)
+            if reference is None:
+                reference = output
+            if output != reference:
+                raise RuntimeError((case, reference, output))
+            if iteration:
+                samples[index].append((elapsed, peak))
+    times = [statistics.median(t for t, _ in group) for group in samples]
+    peaks = [statistics.median(p for _, p in group) if group[0][1] else None for group in samples]
+    return dict(case=case, stdout=reference.decode().strip(), median_ms=times,
+                ratio=times[0] / times[1], median_peak_bytes=peaks, samples=samples)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("baseline", type=Path)
+    parser.add_argument("candidate", type=Path)
+    parser.add_argument("--pairs", type=int, default=8)
+    parser.add_argument("--cases", nargs="+", choices=FIXTURES, default=FIXTURES)
+    args = parser.parse_args()
+    if args.pairs < 2 or args.pairs % 2:
+        parser.error("use a positive even number of pairs to balance execution order")
+    binaries = [args.baseline.resolve(strict=True), args.candidate.resolve(strict=True)]
+    for fixture in args.cases:
+        print(json.dumps(compare(binaries, fixture, args.pairs)), flush=True)
