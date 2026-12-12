@@ -9,7 +9,7 @@
 import spectrum.ops
 import spectrum.sem
 
-test "spectrum/build builds all 159 ops deterministically (X1, X10, X13)" (sys: &System) {
+test "spectrum/build builds all ops deterministically (X1, X10, X13)" (sys: &System) {
     Assert(Layer() >= 1)
     var s1 := sem.Sem.New(sys.arena)
     var s2 := sem.Sem.New(sys.arena)

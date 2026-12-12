@@ -5,7 +5,7 @@
 // InstanceOf, In, GetNamedOpt, DefineNamed, DefineKeyed, DeleteNamed, GetPrivate, SetPrivate,
 // DefinePrivate, HasPrivate, GetSuper, SetSuper, GetSuperKeyed, SetSuperKeyed, GetGlobal, SetGlobal,
 // TypeOfGlobal, DeclareGlobals, LdName, TypeOfName, DeleteName, StName, PushWith, PushEvalScope,
-// PushStaticScope, InitGlobalLexical, DeleteGlobal, and WithBaseObject.
+// PushStaticScope, InitGlobalLexical, DeleteGlobal, WithBaseObject, and operations on resolved bindings.
 //
 // How: defines inline-cache attach/guard/load/store cases for own slots, prototype holders, shared
 // structs, dense array elements, and WindowProxy forwarding while falling back on generic/dynamic
@@ -381,6 +381,21 @@ export DeclareGlobals(s: mut sem.Sem) {
 /// Spectrum definition for LdName: lowers through its generic runtime fallback.
 export LdName(s: mut sem.Sem) {
     defs.StubDef(s, ops.Op.LdName, "GenericLdName")
+}
+
+/// Resolve a dynamic identifier to its environment before evaluating a right-hand side.
+export ResolveName(s: mut sem.Sem) {
+    defs.StubDef(s, ops.Op.ResolveName, "GenericResolveName")
+}
+
+/// Read the binding of an already resolved dynamic identifier.
+export LdResolvedName(s: mut sem.Sem) {
+    defs.StubDef(s, ops.Op.LdResolvedName, "GenericLdResolvedName")
+}
+
+/// Write a resolved binding without repeating @@unscopables or choosing another scope.
+export StResolvedName(s: mut sem.Sem) {
+    defs.StubDef(s, ops.Op.StResolvedName, "GenericStResolvedName")
 }
 
 /// Spectrum definition for TypeOfName: lowers through its generic runtime fallback.

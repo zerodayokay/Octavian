@@ -11,7 +11,7 @@ import oct_heap.word
 import spectrum.ops
 import spectrum.sem
 
-/// Fuel for the Glint emitter generator (covers all 159 Spectrum opcodes).
+/// Fuel for the Glint emitter generator (covers all Spectrum opcodes).
 export const GlintFuel: int = 80_000_000
 
 GlintIsDriverOp(op: ops.Op): bool {

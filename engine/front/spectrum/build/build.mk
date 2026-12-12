@@ -100,6 +100,9 @@ export Build(s: mut sem.Sem, op: ops.Op) {
         ops.Op.PushStaticScope { property.PushStaticScope(s) }
         ops.Op.InitGlobalLexical { property.InitGlobalLexical(s) }
         ops.Op.DeleteGlobal { property.DeleteGlobal(s) }
+        ops.Op.ResolveName { property.ResolveName(s) }
+        ops.Op.LdResolvedName { property.LdResolvedName(s) }
+        ops.Op.StResolvedName { property.StResolvedName(s) }
         ops.Op.WithBaseObject { property.WithBaseObject(s) }
 
         // defs/control (29)

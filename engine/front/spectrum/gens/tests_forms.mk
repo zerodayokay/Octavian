@@ -1,5 +1,5 @@
 // Why: verify that fallback naming conventions and MayRunScript frame-form promotion stay consistent
-// across all 159 Spectrum ops.
+// across all Spectrum ops.
 //
 // What: unit tests for Generic<Op> naming, DebugBreak exception, IsGenericOf, and FallbackRunsScript.
 //

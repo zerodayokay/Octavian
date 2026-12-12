@@ -59,6 +59,14 @@ FnGen.Assign(mut self, n: prism.AstNode, dst: ?u32): GenError!Val {
 // `x = e`: a register binding takes the value straight into its register.
 FnGen.AssignName(mut self, target: u32, rhs: u32, dst: ?u32): GenError!Val {
     p := try self.PlaceOfRef(target)
+    if p.kind == PlaceKind.Dynamic {
+        v := try self.Dest(dst)
+        ref := try self.ResolveDynamic(&p)
+        _ = try self.Expr(rhs, some(v.reg))
+        try self.RefSet(&ref, v.reg)
+        self.CloseRef(&ref)
+        return v
+    }
     if dst.IsNone() && IsSingleWrite(self.br, rhs) {
         if r := self.DirectTarget(&p) {
             _ = try self.Expr(rhs, some(r))
@@ -76,6 +84,13 @@ FnGen.CompoundAssign(mut self, op: ops.Op, target: u32, rhs: u32, dst: ?u32): Ge
     tn := self.br.nodes[int(target)]
     if tn.kind == prism.NodeKind.IdentRef {
         p := try self.PlaceOfRef(target)
+        if p.kind == PlaceKind.Dynamic {
+            v := try self.Dest(dst)
+            ref := try self.ResolveDynamic(&p)
+            try self.ApplyCompoundRef(op, &ref, v.reg, rhs)
+            self.CloseRef(&ref)
+            return v
+        }
         if dst.IsNone() {
             if r := self.DirectTarget(&p) {
                 if IsInert(self.br, rhs) {
@@ -97,12 +112,16 @@ FnGen.CompoundAssign(mut self, op: ops.Op, target: u32, rhs: u32, dst: ?u32): Ge
     }
     v := try self.Dest(dst)
     ref := try self.OpenRef(target, some(rhs))
-    old := try self.RefGet(&ref, none)
-    try self.ApplyOp(op, v.reg, old.reg, rhs)
-    self.Release(old)
-    try self.RefSet(&ref, v.reg)
+    try self.ApplyCompoundRef(op, &ref, v.reg, rhs)
     self.CloseRef(&ref)
     return v
+}
+
+FnGen.ApplyCompoundRef(mut self, op: ops.Op, ref: &Ref, dst: u32, rhs: u32): GenError!void {
+    old := try self.RefGet(ref, none)
+    try self.ApplyOp(op, dst, old.reg, rhs)
+    self.Release(old)
+    try self.RefSet(ref, dst)
 }
 
 // Loads `p` into a fresh temporary, so later evaluation cannot change the value read.
@@ -134,6 +153,16 @@ FnGen.LogicalAssign(mut self, code: u32, target: u32, rhs: u32, dst: ?u32): GenE
     end := try self.Label()
     if tn.kind == prism.NodeKind.IdentRef {
         p := try self.PlaceOfRef(target)
+        if p.kind == PlaceKind.Dynamic {
+            ref := try self.ResolveDynamic(&p)
+            _ = try self.RefGet(&ref, some(v.reg))
+            try self.SkipUnless(code, v.reg, end)
+            _ = try self.Expr(rhs, some(v.reg))
+            try self.RefSet(&ref, v.reg)
+            try self.Bind(end)
+            self.CloseRef(&ref)
+            return v
+        }
         _ = try self.Load(&p, some(v.reg))
         try self.SkipUnless(code, v.reg, end)
         _ = try self.Expr(rhs, some(v.reg))
@@ -204,7 +233,7 @@ FnGen.ApplyDefault(mut self, n: prism.AstNode, src: u32): GenError!void {
 
 // A destructuring assignment evaluates an element's member target before it reads the value
 // (13.15.5.5 step 1, 13.15.5.6 step 1, 13.15.5.7 step 1): the target's reference, opened here and
-// kept across the read and any default, or none for a name, a pattern or a declaration.
+// kept across the read and any default, or none for a fixed binding, a pattern or a declaration.
 FnGen.TargetRef(mut self, elem: u32, mode: BindMode): GenError!?Ref {
     if mode != BindMode.Assign {
         return none
@@ -213,6 +242,13 @@ FnGen.TargetRef(mut self, elem: u32, mode: BindMode): GenError!?Ref {
     has_default := en.kind == prism.NodeKind.AssignPattern
     target := UnwrapParens(self.br, if has_default { en.a } else { elem })
     k := self.br.nodes[int(target)].kind
+    if k == prism.NodeKind.IdentRef {
+        p := try self.PlaceOfRef(target)
+        if p.kind == PlaceKind.Dynamic {
+            return some(try self.ResolveDynamic(&p))
+        }
+        return none
+    }
     if k != prism.NodeKind.MemberExpr && k != prism.NodeKind.KeyedMemberExpr && k != prism.NodeKind.PrivateMemberExpr {
         return none
     }

@@ -196,7 +196,8 @@ Verifier.CheckPlacement(mut self, rec: &lumen.CodeRecord, ins: &lumen.DecodedIns
         }
         // Dynamic name lookups/stores allowed whenever the body captures or owns a DynEnv chain,
         // including strict functions/classes lexically nested inside a sloppy `with` (O05A/O05B).
-        ops.Op.LdName | ops.Op.TypeOfName | ops.Op.DeleteName | ops.Op.StName {
+        ops.Op.LdName | ops.Op.TypeOfName | ops.Op.DeleteName | ops.Op.StName |
+            ops.Op.ResolveName | ops.Op.LdResolvedName | ops.Op.StResolvedName | ops.Op.WithBaseObject {
             rec.flags & lumen.FlagUsesDynEnv != 0 && rec.flags & lumen.FlagIsolated == 0
         }
         // An isolated function must not perform direct module-env accesses, dynamic import, or super accesses.

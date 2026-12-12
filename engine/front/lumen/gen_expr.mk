@@ -531,6 +531,13 @@ FnGen.UpdateOf(mut self, n: prism.AstNode, dst: ?u32, postfix: bool): GenError!V
     target := UnwrapParens(self.br, n.b)
     if self.br.nodes[int(target)].kind == prism.NodeKind.IdentRef {
         p := try self.PlaceOfRef(target)
+        if p.kind == PlaceKind.Dynamic {
+            v := try self.Dest(dst)
+            ref := try self.ResolveDynamic(&p)
+            try self.UpdateRef(op, v.reg, &ref, postfix)
+            self.CloseRef(&ref)
+            return v
+        }
         if dst.IsNone() && !postfix {
             // `++x` on a register binding is one instruction in place.
             if r := self.DirectTarget(&p) {
@@ -548,12 +555,16 @@ FnGen.UpdateOf(mut self, n: prism.AstNode, dst: ?u32, postfix: bool): GenError!V
     }
     v := try self.Dest(dst)
     ref := try self.OpenRef(target, none)
-    old := try self.RefGet(&ref, none)
-    u := try self.Bump(op, v.reg, old.reg, postfix)
-    try self.RefSet(&ref, u)
-    try self.EndBump(u, v.reg, old)
+    try self.UpdateRef(op, v.reg, &ref, postfix)
     self.CloseRef(&ref)
     return v
+}
+
+FnGen.UpdateRef(mut self, op: ops.Op, dst: u32, ref: &Ref, postfix: bool): GenError!void {
+    old := try self.RefGet(ref, none)
+    u := try self.Bump(op, dst, old.reg, postfix)
+    try self.RefSet(ref, u)
+    try self.EndBump(u, dst, old)
 }
 
 // The update's arithmetic: the result goes to `res`; returns the register holding the value to

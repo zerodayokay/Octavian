@@ -82,6 +82,27 @@ test "O05A `with` call receiver emits WithBaseObject to preserve WithBaseObject 
     Assert(HasOp(&rec, ops.Op.Call).Must())
 }
 
+test "dynamic assignment opens one environment reference before the RHS" (sys: &System) {
+    a := sys.arena
+    for src in [
+        "function f(o) { with (o) { x *= 2; } }",
+        "function f(o) { with (o) { x &&= 2; } }",
+        "function f(o) { with (o) { x++; } }",
+    ] {
+        rec := FirstFn(a, src).Must()
+        Assert(CountOp(&rec, ops.Op.ResolveName).Must() == 1)
+        Assert(CountOp(&rec, ops.Op.LdResolvedName).Must() == 1)
+        Assert(CountOp(&rec, ops.Op.StResolvedName).Must() == 1)
+        Assert(!HasOp(&rec, ops.Op.StName).Must())
+    }
+    plain := FirstFn(a, "function f(o) { with (o) { x = 2; } }").Must()
+    Assert(HasOp(&plain, ops.Op.ResolveName).Must())
+    Assert(!HasOp(&plain, ops.Op.LdResolvedName).Must())
+    Assert(HasOp(&plain, ops.Op.StResolvedName).Must())
+    local := FirstFn(a, "function f(x) { x += 2; return x; }").Must()
+    Assert(!HasOp(&local, ops.Op.ResolveName).Must())
+}
+
 test "O05A SharedStructDecl preserves compact v1 blob and emits v2 register trailer for extends/computed/init" (sys: &System) {
     a := sys.arena
     var opts := prism.ParseOptions.Default()

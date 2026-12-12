@@ -458,6 +458,7 @@ FnGen.ChainDelete(mut self, node: u32, dst: ?u32): GenError!Val {
 // Kind of property reference kept open across read/op/write.
 enum RefKind {
     Named
+    Dynamic
     Keyed
     Private
     SuperNamed
@@ -470,8 +471,16 @@ struct Ref {
     kind: RefKind
     obj: Val
     key: Val
-    // Named/SuperNamed: atom id; Private: capture index.
+    // Named, Dynamic or SuperNamed: atom id. Private: capture index.
     atom: u32
+}
+
+// ECMA-262 9.1.2.1 GetIdentifierReference. Keep the selected environment
+// alive in a normal frame slot across GetValue, coercion and the RHS.
+FnGen.ResolveDynamic(mut self, p: &Place): GenError!Ref {
+    slot := try self.Temp()
+    try self.S3(ops.Op.ResolveName, OpReg(slot), OpReg(self.lay.dynenv_reg), try self.AtomK(p.atom))
+    return Ref(kind: RefKind.Dynamic, obj: Val(reg: slot, temp: true), key: Val(reg: NoReg, temp: false), atom: p.atom)
 }
 
 // Whether `node` is already a string or numeric literal property key (ToPropertyKey is an unobservable no-op).
@@ -545,6 +554,7 @@ FnGen.RefPart(mut self, node: u32, later: ?u32): GenError!Val {
 FnGen.RefGet(mut self, r: &Ref, dst: ?u32): GenError!Val {
     v := try self.Dest(dst)
     match r.kind {
+        .Dynamic { try self.S3(ops.Op.LdResolvedName, OpReg(v.reg), OpReg(r.obj.reg), try self.AtomK(r.atom)) }
         .Named { try self.S3(ops.Op.GetNamed, OpReg(v.reg), OpReg(r.obj.reg), try self.AtomK(r.atom)) }
         .Keyed { try self.S3(ops.Op.GetKeyed, OpReg(v.reg), OpReg(r.obj.reg), OpReg(r.key.reg)) }
         .Private { try self.S3(ops.Op.GetPrivate, OpReg(v.reg), OpReg(r.obj.reg), OpCapture(r.atom)) }
@@ -557,6 +567,7 @@ FnGen.RefGet(mut self, r: &Ref, dst: ?u32): GenError!Val {
 // Writes `v` through the reference (PutValue on a property/private/super reference).
 FnGen.RefSet(mut self, r: &Ref, v: u32): GenError!void {
     match r.kind {
+        .Dynamic { try self.S3(ops.Op.StResolvedName, OpReg(r.obj.reg), try self.AtomK(r.atom), OpReg(v)) }
         .Named { try self.S3(ops.Op.SetNamed, OpReg(r.obj.reg), try self.AtomK(r.atom), OpReg(v)) }
         .Keyed { try self.S3(ops.Op.SetKeyed, OpReg(r.obj.reg), OpReg(r.key.reg), OpReg(v)) }
         .Private { try self.S3(ops.Op.SetPrivate, OpReg(r.obj.reg), OpCapture(r.atom), OpReg(v)) }
@@ -573,7 +584,7 @@ FnGen.CloseRef(mut self, r: &Ref) {
             self.Release(r.obj)
         }
         .SuperKeyed { self.Release(r.key) }
-        .Named | .Private { self.Release(r.obj) }
+        .Named | .Private | .Dynamic { self.Release(r.obj) }
         .SuperNamed {}
     }
 }

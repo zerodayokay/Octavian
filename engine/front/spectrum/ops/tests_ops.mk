@@ -1,21 +1,21 @@
 // Why: verify opcode table completeness, group counts, opcode bijection, frame-cell flags, and base
 // opcode capacity.
 //
-// What: unit test validating all 159 Op variants and OpSpecs rows.
+// What: unit test validating all 162 Op variants and OpSpecs rows.
 //
 // How: checks OpCount <= 192, dense round-trip via OpCode/OpFromCode, group totals, operand metadata,
 // and terminator/fallthrough invariants.
 
 import spectrum.sem
 
-test "spectrum/ops has 159 base ops (<= 192), exact L-229/L-286/L-287/O05A groups, metadata, and bijective opcodes" {
+test "spectrum/ops has 162 base ops (<= 192), exact L-229/L-286/L-287/O05A groups, metadata, and bijective opcodes" {
     Assert(Layer() == 2)
-    Assert(OpCount == 159)
+    Assert(OpCount == 162)
     Assert(OpCount <= 192)
     Assert(AllOps.Len() == OpCount)
     Assert(GroupCount(GroupArith) == 25)
     Assert(GroupCount(GroupCompare) == 10)
-    Assert(GroupCount(GroupProperty) == 34)
+    Assert(GroupCount(GroupProperty) == 37)
     Assert(GroupCount(GroupControl) == 29)
     Assert(GroupCount(GroupCall) == 29)
     Assert(GroupCount(GroupObject) == 15)
@@ -106,6 +106,9 @@ test "spectrum/ops has 159 base ops (<= 192), exact L-229/L-286/L-287/O05A group
         Assert(OpMetaOf(op).frame_cells)
     }
     Assert(OpMetaOf(Op.WithBaseObject).write_mask == 3)
+    Assert(OpMetaOf(Op.ResolveName).write_mask == 1)
+    Assert(OpMetaOf(Op.LdResolvedName).write_mask == 1)
+    Assert(OpMetaOf(Op.StResolvedName).write_mask == 0)
     for op in [Op.Add, Op.Mov, Op.GetNamed, Op.Jmp, Op.Call, Op.Return] {
         Assert(!OpMetaOf(op).frame_cells)
     }
