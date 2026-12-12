@@ -70,12 +70,17 @@ InvokeProxyIn(env: mut runtime.Env, t: &runtime.Temps, construct: bool, n: int):
     }
     // 7. CreateArrayFromList(argumentsList), once and only for a visible trap.
     if word.IsUndefined(t.Load(&*env.vs, InvokeList)) {
-        if !runtime.NewListIn(env, t, InvokeList) {
-            return word.Exc
-        }
-        for j in 0..n {
-            if !runtime.SetItemIn(env, t, InvokeList, Trunc[u32](Cast[u64](j)), t.Load(&*env.vs, InvokeArgs +% Cast[u64](j))) {
+        if list := runtime.TryPackedListIn(env, t, InvokeArgs, n) {
+            if word.IsSentinel(list) { return list }
+            t.Store(mut *env.vs, InvokeList, list)
+        } else {
+            if !runtime.NewListIn(env, t, InvokeList) {
                 return word.Exc
+            }
+            for j in 0..n {
+                if !runtime.SetItemIn(env, t, InvokeList, Trunc[u32](Cast[u64](j)), t.Load(&*env.vs, InvokeArgs +% Cast[u64](j))) {
+                    return word.Exc
+                }
             }
         }
     }

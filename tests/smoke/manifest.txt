@@ -48,6 +48,7 @@ eval_literals.js
 eval_scopes.js
 expression_boundaries.js
 fib.js
+fresh_lists.js
 function_realms.js
 function_source.js
 gc_churn.js
