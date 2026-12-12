@@ -23,6 +23,9 @@ RunFastTopWire(
     val0: word.Value,
 ): FastOutcome {
     use_persist := pcache.Prepare(realm_id, subspace, protos.obj_proto_obj, pub_epoch)
+    if use_persist {
+        protos.Remember(pcache)
+    }
     var fast := NewFastState(aux, *protos, pcache, use_persist, 0, 0)
     return FastSerializeTop(rc, out, mut fast, val0)
 }

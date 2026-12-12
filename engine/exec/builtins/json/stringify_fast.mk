@@ -78,6 +78,8 @@ FastSerializeObjOrArr(rc: &FastReadCtx, out: mut JsonBuf, s: mut FastState, obj:
         return FastOutcome.Bail
     }
     sid := r0.U32(0)
+    // Member writers can emit a key speculatively. A callable bails here
+    // and the caller discards that output before invoking any user code.
     way := s.FindCleanShape(sid)
     if way >= 0 {
         meta := s.CleanMetaAt(way)
@@ -288,15 +290,6 @@ FastSerializeCleanCompactInline(
             if hi == word.HiBigInt {
                 return FastOutcome.Bail
             }
-            if hi == word.HiObject {
-                v_idx := Trunc[u32](val)
-                v_sid := bt.CellLoadShapeId(c, v_idx, cage.ObjectHeaderBytes)
-                if s.FindCleanShape(v_sid) < 0 {
-                    if (rc.ss.GetShape(v_sid).flags & shape.ShapeFlagCallable) != 0 {
-                        return FastOutcome.Bail
-                    }
-                }
-            }
             k0 := Cast[int](s.CleanOffAt(ob + i))
             k1 := Cast[int](s.CleanOffAt(ob + i + 1))
             ks := if any { k0 } else { k0 + 1 }
@@ -432,15 +425,6 @@ FastSerializeCleanGeneral(
             if hi == word.HiBigInt {
                 return FastOutcome.Bail
             }
-            if hi == word.HiObject {
-                v_idx := Trunc[u32](val)
-                v_sid := bt.CellLoadShapeId(c, v_idx, cage.ObjectHeaderBytes)
-                if s.FindCleanShape(v_sid) < 0 {
-                    if (rc.ss.GetShape(v_sid).flags & shape.ShapeFlagCallable) != 0 {
-                        return FastOutcome.Bail
-                    }
-                }
-            }
             k0 := Cast[int](s.CleanOffAt(ob + i))
             k1 := Cast[int](s.CleanOffAt(ob + i + 1))
             if s.has_gap {
@@ -500,14 +484,6 @@ FastEmitMemberVal(
     }
     if hi == word.HiBigInt {
         return FastOutcome.Bail
-    }
-    if hi == word.HiObject {
-        v_sid := rc.bt.CellLoadShapeId(rc.c, Trunc[u32](val), cage.ObjectHeaderBytes)
-        if s.FindCleanShape(v_sid) < 0 {
-            if (rc.ss.GetShape(v_sid).flags & shape.ShapeFlagCallable) != 0 {
-                return FastOutcome.Bail
-            }
-        }
     }
     FastSep(out, &*s, !*any) else {
         return FastOutcome.Oom

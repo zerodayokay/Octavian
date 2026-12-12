@@ -162,6 +162,9 @@ RunFastTop(
         env.cycle.PublicShapeEpoch(),
     )
     var rc := FastReadCtx(c: env.s.c, bt: &*env.s.bt, agent_cx: &*env.s.agent_cx, ss: env.ss, pk: env.pk)
+    if use_persist {
+        protos.Remember(mut env.jobs.json_stringify_cache)
+    }
     var fast := NewFastState(aux, *protos, mut env.jobs.json_stringify_cache, use_persist, 0, 0)
     if !fast.LoadGap(rc.Cells(), gap_w) {
         return (loaded: false, outcome: FastOutcome.Bail)

@@ -66,6 +66,7 @@ iterator_exits.js
 iterator_pipeline.js
 iterator_records.js
 json.js
+json_guards.js
 json_revoked.js
 let_top.js
 lexical_super.js

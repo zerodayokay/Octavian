@@ -302,6 +302,9 @@ export view struct JsonStringifyCache {
     export pub_shape_epoch: u32
     /// Exponential moving average of recent `JSON.stringify` output byte lengths for `JsonBuf` pre-sizing.
     export ema_out_len: u32
+    /// Shapes with no toJSON descriptor. Neither ID refers to a moving object.
+    export object_proto_sid: u32
+    export array_proto_sid: u32
     /// 2-way 256-entry table of verified compact clean shapes.
     export clean_meta: List[JsonCleanShapeMeta]
     /// Pre-quoted compact key bytes (`,"<key>":`) referenced by `clean_meta` (bounded by `JsonMaxCleanKeyBytes`).
@@ -321,6 +324,8 @@ export JsonStringifyCache.New(a: &Arena): JsonStringifyCache from a {
         obj_proto_obj: 0,
         pub_shape_epoch: 0,
         ema_out_len: 0,
+        object_proto_sid: 0,
+        array_proto_sid: 0,
         clean_meta: List[JsonCleanShapeMeta].New(a),
         clean_bytes: List[u8].New(a),
         clean_offs: List[u32].New(a),
@@ -330,6 +335,8 @@ export JsonStringifyCache.New(a: &Arena): JsonStringifyCache from a {
 
 /// Clears all cached compact clean-shape metadata while preserving `ema_out_len`.
 export JsonStringifyCache.ClearShapes(mut self) {
+    self.object_proto_sid = 0
+    self.array_proto_sid = 0
     cm := self.clean_meta.ItemsMut()
     for i in 0..cm.Len() {
         cm[i] = EmptyCleanShapeMeta
