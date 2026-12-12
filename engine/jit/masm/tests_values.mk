@@ -72,6 +72,24 @@ test "masm: inline string literals use one atom relocation and a fixed string ta
     Assert(Refused(&g, Fault.BadForm))
 }
 
+test "masm: charCodeAt checks the installed function and masks an indexed byte load" (sys: &System) {
+    for mask in [false, true] {
+        var g := Glint.New(sys.arena)
+        g.SetSpectreIndexMask(mask)
+        d := Deferred(entry: g.NewLabel(), resume: g.NewLabel())
+        recv := Trunc[i32](layout.LumenThis)
+        arg := Trunc[i32](layout.LumenArgs)
+        g.StringCharCodeAt(17, recv, recv, arg, d)
+        g.Bind(d.entry)
+        g.Bind(d.resume)
+        try g.Finish()
+        relocs := g.Relocs()
+        Assert(relocs.Len() == 1 && relocs[0].kind == masm_x64.RelocKind.Imm32Function)
+        Assert(relocs[0].arg == 17)
+        Assert((g.SpectreMaskSites().Len() > 0) == mask)
+    }
+}
+
 test "masm 3.2: a value macro never writes rsp, rbx, rbp, r14 or r15" (sys: &System) {
     a := sys.arena
     pinned := [Gpr.Rsp, Gpr.Rbx, Gpr.Rbp, Gpr.R14, Gpr.R15]

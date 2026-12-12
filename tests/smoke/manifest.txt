@@ -54,6 +54,7 @@ gc_churn.js
 generator_roots.js
 getter_in_try.js
 glint_named.js
+glint_strings.js
 inherited_data.js
 computed_keys.js
 for_in.js

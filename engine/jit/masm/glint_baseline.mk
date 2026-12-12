@@ -507,6 +507,11 @@ export Glint.EmitGlintCallDirect(
     // an agent-owned overlay. Live full entries already save XMM6..15.
     // Frame.CallJs rechecks the active overlay after reserving the frame.
     self.code.enc.MovRM(Width.W32, Gpr.Rdx, Mem.Indexed(Gpr.R14, Gpr.Rax, Scale.S8, Trunc[i32](layout.ClosureFunctionIndex)))
+    if ops.char_code_at != 0 && argc == 1 {
+        if recv := this_cell_opt {
+            self.StringCharCodeAt(ops.char_code_at, dst_cell, recv, args_cell, d)
+        }
+    }
     self.code.enc.AluRI(AluOp.And, Width.W32, Gpr.Rdx, Trunc[i32](layout.DescriptorIndexMask))
     if !ops.full_entry {
         overlay_clear := self.NewLabel()

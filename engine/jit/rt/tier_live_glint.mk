@@ -9,6 +9,7 @@ import icc
 import layout
 import masm
 import masm_x64
+import builtin_string = oct_exec.builtins.string
 import oct_exec.ic
 import oct_exec.runtime
 import oct_front.lumen
@@ -46,6 +47,18 @@ export LiveTierUpGlint(env: mut runtime.Env, fn_index: u32): layout.CompileError
         .Err(v: e) { fail e }
         _ { fail layout.CompileError.Internal() }
     }
+}
+
+// Resolve the real code-table index, including the native table's base.
+// A custom table without this intrinsic keeps the normal call path.
+LiveCharCodeAtIndex(env: &runtime.Env): u32 {
+    ordinal := helios.StringCharCodeAtOrdinal() else { return 0 }
+    index := env.natives.Index(ordinal)
+    body := env.natives.Lookup(index) else { return 0 }
+    intrinsic: runtime.NativeFn = builtin_string.StringProtoCharCodeAt
+    if EntBodyAddr(&body) != EntBodyAddr(&intrinsic) { return 0 }
+    entry := env.code.GetFunction(index) else { return 0 }
+    return if entry.Kind() == trusted.CodeKindNative { index } else { 0 }
 }
 
 LiveTierState.TierUpAndInstallGlint(mut self, env: mut runtime.Env, fn_index: u32): layout.CompileError!u32 {
@@ -115,7 +128,8 @@ LiveTierState.TierUpAndInstallGlint(mut self, env: mut runtime.Env, fn_index: u3
         scratch_slots: 2,
     )
     opts := glint.GlintCompileOptions(spectre_index_mask: self.cfg.spectre_index_mask, abi: HostJsAbi(), full_entry: true)
-    compiled := try glint.CompileGlintFull(&sc, &rec, &input, opts, some(env.s.Cells()))
+    live := glint.GlintLiveConstants(cells: env.s.Cells(), length_atom: env.names.length, char_code_at: LiveCharCodeAtIndex(&*env))
+    compiled := try glint.CompileGlintFull(&sc, &rec, &input, opts, some(live))
     cold := compiled.win64_cold else {
         fail layout.CompileError.Verify()
     }
@@ -171,7 +185,13 @@ LiveTierState.TierUpAndInstallGlint(mut self, env: mut runtime.Env, fn_index: u3
     for i, r in compiled.relocs {
         targets[i] = match r.kind {
             .Imm32CodeObject { u64(code_index) }
-            .Imm32Function { u64(fn_index) }
+            .Imm32Function {
+                // A site names the enclosing function or a verified builtin.
+                if r.arg != fn_index && (live.char_code_at == 0 || r.arg != live.char_code_at) {
+                    fail layout.CompileError.Verify()
+                }
+                u64(r.arg)
+            }
             // Glint accepts only pinned public atoms from this cluster.
             .Imm32Atom { u64(r.arg) }
             .Abs64Record { ic_table_addr }

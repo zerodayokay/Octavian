@@ -22,6 +22,12 @@ export struct Operands {
     export capture_count: int
     /// True only on a route that saves all nonvolatile vector registers.
     export full_entry: bool
+    /// The key is the canonical length atom.
+    export string_length: bool
+    /// Try an IC read on the primitive string prototype.
+    export string_method: bool
+    /// Candidate builtin for a call, always guarded against the callee.
+    export char_code_at: u32
     /// The instruction's IC site index (its `Slot` operand's site in the code record's IC table), or none.
     export ic_site: ?u32
     /// Where a sentinel answer of this instruction jumps: the handler covering its offset, or the frame's sentinel
@@ -39,7 +45,7 @@ export struct Operands {
 /// driver fills the operands its row names). O(1).
 export Operands.New(pc: u32, sentinel: Label): Operands {
     unset := masm_x64.Label(id: 0)
-    return Operands(pc: pc, fn_index: 0, capture_count: 0, full_entry: false, ic_site: none, sentinel: sentinel, cell: [0; 5], imm: [0; 5], target: [unset; 5])
+    return Operands(pc: pc, fn_index: 0, capture_count: 0, full_entry: false, string_length: false, string_method: false, char_code_at: 0, ic_site: none, sentinel: sentinel, cell: [0; 5], imm: [0; 5], target: [unset; 5])
 }
 
 /// A deferred slow path (`Glint.Defer`): the fast path jumps to `entry` on a miss and binds `resume` where it

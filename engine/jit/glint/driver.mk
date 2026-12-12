@@ -161,6 +161,28 @@ export DefaultGlintCallLookup(op: ops.Op): ?GlintEmitter {
     }
 }
 
+// Tracking a single method register avoids emitting a builtin check at
+// unrelated calls. Control flow and argument evaluation may replace the
+// register or prototype, so the call must still guard the actual callee.
+DrvStringHints(record: &lumen.CodeRecord, op: ops.Op, operands: mut masm.Operands, live: &GlintLiveConstants, method_cell: i32): i32 {
+    if op == ops.Op.GetNamed || op == ops.Op.GetNamedOpt {
+        key := Trunc[u32](operands.imm[2])
+        ent := record.consts.Get(key) else { return method_cell }
+        if ent.tag == lumen.ConstTag.Atom && ent.u32_a != 0 && ent.u32_a == live.length_atom {
+            operands.string_length = true
+        } else if name := record.consts.AtomStr(key) {
+            if name == "charCodeAt" {
+                operands.string_method = true
+                return operands.cell[0]
+            }
+        }
+    } else if op == ops.Op.Call && method_cell != 0 && operands.cell[1] == method_cell {
+        operands.char_code_at = live.char_code_at
+        return 0
+    }
+    return method_cell
+}
+
 DrvEmitCallDirect(g: mut masm.Glint, op: masm.Operands) {
     g.EmitGlintCallDirect(u16(ops.OpCode(ops.Op.Call)), &op, op.cell[0], op.cell[1], some(op.cell[2]), op.cell[3], Cast[int](op.imm[3]))
 }
@@ -240,7 +262,7 @@ DrvEmit(
     emitters: GlintLookup,
     calls: ?GlintLookup,
     inline_consts: bool,
-    cells: ?string.Cells,
+    live: ?GlintLiveConstants,
 ): layout.CompileError!void {
     op := instr.op
     match op {
@@ -260,7 +282,8 @@ DrvEmit(
                 if k >= 0 && k < record.consts.entries.Len() {
                     ent := record.consts.entries.Items()[k]
                     if ent.tag == lumen.ConstTag.Atom && ent.u32_a != 0 && ent.u32_a != lumen.ImageNoAtom {
-                        if cl := cells {
+                        if constants := live {
+                            cl := constants.cells
                             // T14: only an interned, pinned, public string can
                             // be named by a relocation in shared code.
                             atom := ent.u32_a

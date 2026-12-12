@@ -110,10 +110,21 @@ IsGlintSyncKind(kind: lumen.FunctionKind): bool {
     }
 }
 
+/// Constants from the cluster installing this code. None of the borrows
+/// escape compilation. The generated code uses only relocatable indices.
+export plain view struct GlintLiveConstants {
+    /// Validates pinned public atom literals.
+    export cells: string.Cells
+    /// Canonical property atom for length.
+    export length_atom: u32
+    /// Verified native function index, or zero when unavailable.
+    export char_code_at: u32
+}
+
 /// Compiles the already-verified record with full Tier 1 baseline coverage, inline constants, exception handlers,
 /// Win64 cold unwind, and OSR loop-entry support.
 export CompileGlintFull(
-    a: &Arena, record: &lumen.CodeRecord, input: &GlintCompileInput, options: GlintCompileOptions, cells: ?string.Cells,
+    a: &Arena, record: &lumen.CodeRecord, input: &GlintCompileInput, options: GlintCompileOptions, live: ?GlintLiveConstants,
 ): layout.CompileError!GlintCode from a {
     if !IsGlintSyncKind(record.kind) || record.suspends.Len() != 0 {
         fail DrvUnsupported()
@@ -124,7 +135,7 @@ export CompileGlintFull(
     }
     return try DrvCompileGlint(
         a, record, &full_in, glint_gen.LookupGlintEmitter, some(DefaultGlintCallLookup),
-        false, true, true, true, options, cells,
+        false, true, true, true, options, live,
     )
 }
 
@@ -165,7 +176,7 @@ export CompileGlintSingletonsWithOptions(
 
 DrvCompileGlint(
     a: &Arena, record: &lumen.CodeRecord, input: &GlintCompileInput, emitters: GlintLookup, calls: ?GlintLookup,
-    record_constants: bool, record_cold: bool, emit_osr: bool, inline_consts: bool, options: GlintCompileOptions, cells: ?string.Cells,
+    record_constants: bool, record_cold: bool, emit_osr: bool, inline_consts: bool, options: GlintCompileOptions, live: ?GlintLiveConstants,
 ): layout.CompileError!GlintCode from a {
     bc := record.code.Items()
     if bc.Len() > DrvBytecodeLimit {
@@ -189,6 +200,7 @@ DrvCompileGlint(
     try DrvEmissionError(g.Failure())
 
     var pc: u32 = 0
+    var method_cell: i32 = 0
     for int(pc) < bc.Len() {
         label := labels.Items()[int(pc)] else { fail layout.CompileError.Verify() }
         g.Bind(label)
@@ -198,7 +210,10 @@ DrvCompileGlint(
         operands.fn_index = input.function_index
         operands.capture_count = record.captures.Len()
         operands.full_entry = options.full_entry
-        try DrvEmit(a, g, record, input, &instr, operands, labels.Items(), emitters, calls, inline_consts, cells)
+        if constants := live {
+            method_cell = DrvStringHints(record, instr.op, mut operands, &constants, method_cell)
+        }
+        try DrvEmit(a, g, record, input, &instr, operands, labels.Items(), emitters, calls, inline_consts, live)
         pc += instr.len
     }
 

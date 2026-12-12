@@ -45,6 +45,12 @@ struct LowCharCodeAtMeta {
 /// directly from `table.Intrinsics` and `table.Props` (zero hardcoded indices; matches `gens.EmitInstaller` order).
 const CharCodeAtMeta: LowCharCodeAtMeta = BuildCharCodeAtMeta() fuel 2_000_000
 
+/// Ordinal in the intrinsic installer. The live compiler must resolve
+/// this against its own native table before emitting a callee guard.
+export StringCharCodeAtOrdinal(): ?u32 {
+    return if CharCodeAtMeta.valid { some(CharCodeAtMeta.fn_index) } else { none }
+}
+
 LowStringCharCodeAtMeta(): LowCharCodeAtMeta {
     return CharCodeAtMeta
 }

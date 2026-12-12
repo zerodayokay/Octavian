@@ -3,6 +3,7 @@
 
 import helios_ir
 import layout
+import masm
 import masm_x64
 import oct_exec.builtins.buffer
 import oct_exec.builtins.typedarray
@@ -15,7 +16,6 @@ import oct_object.cell
 import oct_object.closure
 import oct_object.protector
 import oct_object.shape
-import oct_object.string
 import oct_platform.cpu
 import std.mem
 
@@ -541,7 +541,7 @@ PipeEmitGlobalMacro(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
     r15 := masm_x64.Gpr.R15
 
     if op == helios_ir.Op.StringCodeUnit {
-        // Fast inline path for flat ASCII strings; fallback leaf helper for non-ASCII WTF-8/ropes/slices/thin.
+        // Fast inline path for flat ASCII strings; fallback leaf helper for non-ASCII WTF-8, ropes and slices.
         s_loc := al.OperandLoc(f, ii, 0)
         i_loc := al.OperandLoc(f, ii, 1)
         d_loc := al.OperandLoc(f, ii, 2)
@@ -552,11 +552,7 @@ PipeEmitGlobalMacro(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
         try PipeLoadGpr(mut ctx.code.enc, f, r11, i_loc, w32)
         ctx.code.enc.MovMR(w64, PipeRspMem(PipeAuxTmp2Off), r11)
         ctx.code.enc.MovRM(w32, r11, PipeRspMem(PipeAuxTmp1Off))
-        ctx.code.enc.AluMI(masm_x64.AluOp.Cmp, w32, masm_x64.Mem.Indexed(r14, r11, masm_x64.Scale.S8, Trunc[i32](layout.ObjShapeId)), Trunc[i32](string.FormFlat))
-        ctx.code.enc.JccRelax(masm_x64.Cond.Ne, slow)
-        // Non-ASCII `FormFlat` cells store WTF-8 bytes (not UTF-16 code units), so delegate directly to `slow`.
-        ctx.code.enc.TestMI(masm_x64.Width.W8, masm_x64.Mem.Indexed(r14, r11, masm_x64.Scale.S8, Trunc[i32](layout.ObjAux8)), i32(string.FlagAscii))
-        ctx.code.enc.JccRelax(masm_x64.Cond.E, slow)
+        masm.EmitFlatAsciiIndex(mut ctx.code.enc, slow)
         ctx.code.enc.ShiftRI(masm_x64.ShiftOp.Shl, w64, r11, 3)
         ctx.code.enc.AluRM(masm_x64.AluOp.Add, w64, r11, PipeRspMem(PipeAuxTmp2Off))
         ctx.code.enc.MovzxRM(w32, r11, masm_x64.Width.W8, masm_x64.Mem.Indexed(r14, r11, masm_x64.Scale.S1, Trunc[i32](layout.StrData)))

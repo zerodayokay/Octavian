@@ -24,12 +24,10 @@ const PropFirstShape: i32 = PropEntries + Trunc[i32](mem.OffsetOf[ic.PropIcEntry
 const ShapePrototype: i32 = Trunc[i32](mem.OffsetOf[trusted.ShapeRecord]("prototype"))
 const PropIndex: i32 = PropEntries + Trunc[i32](mem.OffsetOf[ic.PropIcEntry]("overflow_idx"))
 
-// r8 points at the site, r9 at the receiver. The candidate slot comes
-// from verified code. The dynamic mask always reflects the active table.
-Glint.NamedReceiver(mut self, fn_index: u32, pc: u32, recv: i32, miss: Label) {
+// r8 points at the site, rcx at the current realm. The candidate slot
+// comes from verified code. The mask reflects the active table.
+Glint.NamedSite(mut self, fn_index: u32, pc: u32, miss: Label) {
     slot := ic.SiteSlot(fn_index, pc, Trunc[u32](ic.PropIcCap - 1))
-    self.LoadCell(Gpr.Rax, recv)
-    self.GuardObjectCagePtr(Gpr.R9, Gpr.Rax, Gpr.Rcx, miss)
     self.code.enc.MovRM(Width.W64, Gpr.R8, Mem.Plus(Gpr.R15, Trunc[i32](layout.CxRayProps)))
     self.code.enc.TestRR(Width.W64, Gpr.R8, Gpr.R8)
     self.Jcc(Cond.E, miss)
@@ -53,6 +51,12 @@ Glint.NamedReceiver(mut self, fn_index: u32, pc: u32, recv: i32, miss: Label) {
     self.Jcc(Cond.E, miss)
     self.code.enc.AluMI(AluOp.Cmp, Width.W8, Mem.Plus(Gpr.R8, PropMega), 0)
     self.Jcc(Cond.Ne, miss)
+}
+
+// r9 points at the object whose shape matches this site's first arm.
+Glint.NamedReceiver(mut self, recv: i32, miss: Label) {
+    self.LoadCell(Gpr.Rax, recv)
+    self.GuardObjectCagePtr(Gpr.R9, Gpr.Rax, Gpr.Rcx, miss)
     self.code.enc.MovRM(Width.W32, Gpr.Rdx, Mem.Plus(Gpr.R9, Trunc[i32](layout.ObjShapeId)))
     self.code.enc.AluRM(AluOp.Cmp, Width.W32, Gpr.Rdx, Mem.Plus(Gpr.R8, PropShape))
     self.Jcc(Cond.Ne, miss)
@@ -128,10 +132,20 @@ export Glint.GetNamed(mut self, fn_index: u32, op: u16, ops: &Operands) {
         return
     }
     d := self.Defer(op, ops)
-    self.NamedReceiver(fn_index, ops.pc, ops.cell[1], d.entry)
-    self.NamedSlot(false, d.entry)
-    self.code.enc.MovRM(Width.W64, Gpr.Rax, Mem.Indexed(Gpr.R9, Gpr.Rdx, Scale.S1, NoDisp))
     dst := ops.cell[0]
+    recv := ops.cell[1]
+    if ops.string_length {
+        self.StringLength(dst, recv, d)
+    }
+    self.NamedSite(fn_index, ops.pc, d.entry)
+    ready := self.NewLabel()
+    if ops.string_method {
+        self.StringPrototypeSlot(recv, ready, d.entry)
+    }
+    self.NamedReceiver(recv, d.entry)
+    self.NamedSlot(false, d.entry)
+    self.Bind(ready)
+    self.code.enc.MovRM(Width.W64, Gpr.Rax, Mem.Indexed(Gpr.R9, Gpr.Rdx, Scale.S1, NoDisp))
     self.StoreCell(dst, Gpr.Rax)
     self.Bind(d.resume)
 }
@@ -144,7 +158,8 @@ export Glint.SetNamed(mut self, fn_index: u32, op: u16, ops: &Operands) {
         return
     }
     d := self.Defer(op, ops)
-    self.NamedReceiver(fn_index, ops.pc, ops.cell[0], d.entry)
+    self.NamedSite(fn_index, ops.pc, d.entry)
+    self.NamedReceiver(ops.cell[0], d.entry)
     self.NamedSlot(true, d.entry)
     src := ops.cell[2]
     self.LoadCell(Gpr.Rax, src)
