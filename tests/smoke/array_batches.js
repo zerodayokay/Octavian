@@ -27,6 +27,32 @@ for (const n of [0, 1, 7, 26, 4095, 4096, 4097, 16385]) {
     $262.gc();
     if (n) check(young[n - 1] === ref, "reference after collection");
 }
+// Old stores and nursery cards. Overwrite the original roots so the
+// wide copy owns the first and last live reference on each card.
+function widenRefs(size) {
+    const source = new Array(size).fill({id: -1});
+    for (let i = 1; i < size; i += 32) source[i] = {id: i};
+    const copy = clone(source);
+    copy[0] = null;
+    source.fill(null);
+    return copy;
+}
+const many = widenRefs(8195);
+$262.gc();
+for (let i = 1; i < many.length; i += 32) {
+    check(many[i].id === i && many[i + 1].id === -1, "remembered line");
+}
+const holes = new Array(261);
+fill(holes, -17, 0, 259);
+for (let i = 5; i < 259; i += 31) delete holes[i];
+fill(holes, 123, 36, 213);
+fill(holes, 0.25, 0, 1);
+for (let i = 1; i < holes.length; ++i) {
+    const covered = i >= 36 && i < 213;
+    const absent = i >= 259 || !covered && (i - 5) % 31 === 0;
+    check(absent ? !(i in holes) : holes[i] === (covered ? 123 : -17), "presence across widening");
+}
+
 const shifted = [1, 2, 3, 4];
 shifted.shift();
 shifted.length = 8;

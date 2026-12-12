@@ -245,14 +245,14 @@ InitHole(h: mut ObjectHeap, sv: &StoreView, s: u32): bool {
 
 /// Initializes slots `[from, to)` of a fresh store with holes.
 InitHoles(h: mut ObjectHeap, sv: &StoreView, from: u32, to: u32): bool {
-    var s := from
-    for s < to {
-        if !InitHole(h, sv, s) {
-            return false
-        }
-        s = s +% 1
+    if from >= to { return true }
+    c := CellOf(sv.kind)
+    off := SlotOffset(c, from)
+    if c == CellDouble || c == CellAny {
+        hole := if c == CellDouble { HoleNaN } else { word.Hole }
+        return h.bt.FillRawSlots(h.c, sv.idx, sv.size, off, to - from, hole)
     }
-    return true
+    return h.bt.FillRaw32Slots(h.c, sv.idx, sv.size, off, to - from, 0)
 }
 
 /// Allocates a lattice store of kind `k` with `cap` slots, length `len` and start `start`, with a hole in every slot
@@ -313,7 +313,7 @@ SetStoreWindow(h: &ObjectHeap, sv: mut StoreView, start: u32, len: u32): bool {
 /// by value, writing each destination slot once: E5's conversions are ReadSlot's boxing followed by WriteSlot's
 /// encoding (Int32 to Double exactly; Double, Int32 and Ref32 into Any boxed), and a hole becomes the destination's.
 CopyElementsAt(h: mut ObjectHeap, src: &StoreView, dst: &StoreView, n: u32, at: u32): vm.Error!void {
-    if CopySameKindNursery(&*h, src, dst, n, at) {
+    if CopySameKindNursery(&*h, src, dst, n, at) || ExpandSlots(h, src, dst, n, at) {
         return
     }
     var i: u32 = 0

@@ -84,6 +84,20 @@ test "CellBytes spans a cell's body after one HV4 check, refuses word 0 and anyt
     Assert(bt.CellLoadValue(&c, idx, size, 32) == 7 && bt.CellLoadValue(&c, idx, size, 40) == 7)
     Assert(bt.CellLoadValue(&c, idx, size, 24) == 0x1F1E_1D1C_1B1A_1918)
 
+    Assert(!bt.FillRaw32Slots(&c, idx, size, 37, 1, 42))
+    Assert(!bt.FillRaw32Slots(&c, idx, size, 36, 4, 42))
+    Assert(!bt.FillRaw32Slots(&c, idx, size, 4, 1, 42))
+    Assert(bt.CellLoadValue(&c, idx, size, 32) == 7 && bt.CellLoadValue(&c, idx, size, 40) == 7)
+    Assert(bt.FillRaw32Slots(&c, idx, size, 36, 2, 42))
+    Assert(bt.CellLoadValue(&c, idx, size, 32) == 0x0000_002A_0000_0007)
+    Assert(bt.CellLoadValue(&c, idx, size, 40) == 42)
+
+    Assert(!bt.CellInitWords(&c, idx, size, 36, &[u64(42)]))
+    Assert(!bt.CellInitWords(&c, idx, size, 40, &[u64(9), u64(11)]))
+    Assert(bt.CellLoadValue(&c, idx, size, 40) == 42)
+    Assert(bt.CellInitWords(&c, idx, size, 32, &[u64(9), u64(11)]))
+    Assert(bt.CellLoadValue(&c, idx, size, 32) == 9 && bt.CellLoadValue(&c, idx, size, 40) == 11)
+
     // Word 0's aux8 and aux16 at their own widths in an old block (strings Q3): a fetch-or keeps the old bits.
     Assert(bt.CellLoadAux8(&c, idx, size) == 0x21 && bt.CellLoadAux16(&c, idx, size) == 7)
     Assert(bt.CellFetchOrAux8(&c, idx, size, 0x0C) == 0x21 && bt.CellLoadAux8(&c, idx, size) == 0x2D)

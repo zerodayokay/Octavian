@@ -379,30 +379,6 @@ BarrierBackstop(
     }
 }
 
-/// A range barrier's duties for one moved reference to `ref_idx` in slot `slot_off` of `obj_idx`, whose block state
-/// is `obj_state` (BR8 steps 3 and 4): records the slot when the referent's block is an evacuation candidate and
-/// checks H9's backstop, reading the referent's descriptor once (V8). Returns true for a nursery referent.
-BarrierRangeReferent(
-    c: &cage.Cage,
-    bt: mut trusted.BlockTable,
-    bctx: mut BarrierContext,
-    agent_cx: mut cx.Cx,
-    obj_idx: u32,
-    obj_gc: u8,
-    obj_state: u8,
-    slot_off: u64,
-    ref_idx: u32,
-): bool {
-    ref := bt.LoadStateFlags(cage.Cage.BlockIndex(ref_idx))
-    if (ref.flags & trusted.BlockFlagEvacCandidate) != 0 {
-        if bctx.evac_set.Record(mut *bt, obj_idx, slot_off, ref_idx) {
-            bctx.b_evac_records = bctx.b_evac_records +% 1
-        }
-    }
-    BarrierBackstop(c, &*bt, mut *bctx, mut *agent_cx, obj_gc, obj_state, ref_idx, ref.state)
-    return ref.state == trusted.BlockStateNursery
-}
-
 /// Remembers `obj_idx`, an old private or mixed cell that now holds a nursery reference, unless `gc`'s GcRemembered
 /// bit says it already is, and clears its GcBarrier bit when `clear_barrier` (BR2 (c), BR8 step 3). A full remembered
 /// set takes BR3's fallback: the block's dirty flag and the agent's overflow flag.
@@ -712,31 +688,7 @@ export BarrierRangeValue(
     }
 
     // Step (3) & (4): generational (at most once), evacuation slots, and H9 visibility check if GcBarrier is set.
-    gc := bt.CellLoadGc(c, obj_idx, obj_size)
-    if runtime.Unlikely((gc & cage.GcBarrier) != 0) {
-        obj_state := bt.LoadState(cage.Cage.BlockIndex(obj_idx))
-        carded := obj_size > CardedStoreMin && IsOldPrivateState(obj_state)
-        var saw_nursery := false
-        var j: u64 = 0
-        for j < count {
-            slot_off := to_off +% (j *% 8)
-            moved := bt.CellLoadValue(c, obj_idx, obj_size, slot_off)
-            if word.IsReference(moved) {
-                ref_idx := word.RefIndex(moved)
-                if ref_idx != 0 && BarrierRangeReferent(c, mut *bt, mut *bctx, mut *agent_cx, obj_idx, gc, obj_state, slot_off, ref_idx) {
-                    saw_nursery = true
-                    if carded {
-                        _ = bctx.cards.Dirty(obj_idx, obj_size, slot_off)
-                    }
-                }
-            }
-            j = j +% 1
-        }
-        if saw_nursery && IsOldPrivateState(obj_state) {
-            RememberRange(c, mut *bt, mut *bctx, agent_cx.stress, obj_idx, obj_size, gc, carded)
-        }
-    }
-    return true
+    return FinishRange(c, mut *bt, mut *bctx, mut *agent_cx, obj_idx, obj_size, to_off, count, false)
 }
 
 /// Range write barrier for 32-bit `ref32` elements inside cell `obj_idx`.
@@ -784,26 +736,5 @@ export BarrierRangeRef32(
         return false
     }
 
-    gc := bt.CellLoadGc(c, obj_idx, obj_size)
-    if runtime.Unlikely((gc & cage.GcBarrier) != 0) {
-        obj_state := bt.LoadState(cage.Cage.BlockIndex(obj_idx))
-        carded := obj_size > CardedStoreMin && IsOldPrivateState(obj_state)
-        var saw_nursery := false
-        var j: u64 = 0
-        for j < count {
-            slot_off := to_off +% (j *% 4)
-            ref_idx := bt.CellLoadRef32(c, obj_idx, obj_size, slot_off)
-            if ref_idx != 0 && BarrierRangeReferent(c, mut *bt, mut *bctx, mut *agent_cx, obj_idx, gc, obj_state, slot_off, ref_idx) {
-                saw_nursery = true
-                if carded {
-                    _ = bctx.cards.Dirty(obj_idx, obj_size, slot_off)
-                }
-            }
-            j = j +% 1
-        }
-        if saw_nursery && IsOldPrivateState(obj_state) {
-            RememberRange(c, mut *bt, mut *bctx, agent_cx.stress, obj_idx, obj_size, gc, carded)
-        }
-    }
-    return true
+    return FinishRange(c, mut *bt, mut *bctx, mut *agent_cx, obj_idx, obj_size, to_off, count, true)
 }

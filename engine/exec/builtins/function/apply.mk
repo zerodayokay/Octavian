@@ -47,8 +47,9 @@ CopyAndCall(env: mut runtime.Env, fp: u64, buf: mut []word.Value): ?word.Value {
     var h := runtime.HeapOf(mut *env.s)
     a := word.RefIndex(env.vs.ReadFrameCell(fp, stack.CellArgsBase +% 1))
     sv := elements.ReadStore(&h, a)
+    reader := env.s.bt.ReadCell(env.s.c, sv.idx, sv.size) else { return none }
     for i in 0..buf.Len() {
-        v := elements.ReadSlot(&h, &sv, sv.start +% Trunc[u32](Cast[u64](i))) else {
+        v := elements.ReadStoreSlot(&reader, &sv, sv.start +% Trunc[u32](Cast[u64](i))) else {
             return none
         }
         buf[i] = v

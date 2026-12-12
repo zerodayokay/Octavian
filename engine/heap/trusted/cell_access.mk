@@ -80,9 +80,9 @@ export BlockTable.MoveBufferBytes(
     return true
 }
 
-/// Resets a contiguous range of aligned raw 64-bit slots with one bounds check. The caller
-/// must exclude reference-bearing slots, which require the heap write barrier. Returns false
-/// for a misaligned or out-of-cell range, before any stores occur.
+/// Fill aligned, barrier-free 64-bit slots after a single HV4 check. For a
+/// tagged slot the caller must prove neither SATB nor a remembered-set
+/// update is required. Reject the entire range before the first write.
 export BlockTable.FillRawSlots(&self, c: &cage.Cage, idx: u32, cell_size: u64, off: u64, count: u32, value: u64): bool {
     if off % 8 != 0 {
         return false
@@ -93,6 +93,40 @@ export BlockTable.FillRawSlots(&self, c: &cage.Cage, idx: u32, cell_size: u64, o
     for i in 0..count {
         // relaxed; the same tear-free slot update as CellStoreValue under concurrent marking.
         RawAtomicU64(u64(addr) +% u64(i) *% 8).Store(value, atomic.Relaxed)
+    }
+    return true
+}
+
+const InitSlotWidth: u64 = 8
+
+/// Initialize an aligned run of 64-bit fields in a newly allocated,
+/// unpublished cell. Callers handling references must finish the range
+/// barrier before publication. No part of a refused span is written.
+export BlockTable.CellInitWords(
+    &self, c: &cage.Cage, idx: u32, cell_size: u64, off: u64, words: []u64,
+): bool {
+    count := Cast[u64](words.Len())
+    if off % InitSlotWidth != 0 || count > cell_size / InitSlotWidth { return false }
+    addr := self.CellSpanAddr(c, idx, cell_size, off, count * InitSlotWidth) else {
+        return false
+    }
+    for i in 0..words.Len() {
+        RawWrite[u64](u64(addr) +% Cast[u64](i) *% InitSlotWidth, words[i])
+    }
+    return true
+}
+
+const Raw32SlotWidth: u64 = 4
+
+/// Like FillRawSlots for 32-bit fields. The relaxed atomic width matches
+/// the ordinary field store, including at an odd slot in a ref32 array.
+export BlockTable.FillRaw32Slots(&self, c: &cage.Cage, idx: u32, cell_size: u64, off: u64, count: u32, value: u32): bool {
+    if off % Raw32SlotWidth != 0 { return false }
+    addr := self.CellSpanAddr(c, idx, cell_size, off, u64(count) * Raw32SlotWidth) else {
+        return false
+    }
+    for i in 0..count {
+        RawAtomicU32(u64(addr) +% u64(i) *% Raw32SlotWidth).Store(value, atomic.Relaxed)
     }
     return true
 }

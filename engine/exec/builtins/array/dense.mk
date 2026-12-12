@@ -81,9 +81,6 @@ CopyDenseInput(env: mut runtime.Env, t: &runtime.Temps, method_slot: u64): ?word
     var dst := elements.NewLatticeStore(mut h, kind, count, 0, 0) else err {
         return some(runtime.Fault(env, err))
     }
-    if !elements.InstallStore(mut h, word.RefIndex(t.Load(&*env.vs, TmpA)), &dst) {
-        return some(runtime.InternalIn(env))
-    }
     source := word.RefIndex(t.Load(&*env.vs, TmpO))
     actual := elements.ReadStore(&h, source)
     reader := env.s.bt.ReadCell(env.s.c, actual.idx, actual.size) else {
@@ -96,6 +93,10 @@ CopyDenseInput(env: mut runtime.Env, t: &runtime.Temps, method_slot: u64): ?word
         }
         stop := BatchEnd(start, count)
         var out := runtime.HeapOf(mut *env.s)
+        if elements.CopyDenseRange(mut out, &actual, &dst, start, stop) {
+            start = stop
+            continue
+        }
         for i in start..stop {
             item := elements.ReadStoreSlot(&reader, &actual, actual.start +% i) else {
                 return some(runtime.InternalIn(env))
@@ -108,6 +109,7 @@ CopyDenseInput(env: mut runtime.Env, t: &runtime.Temps, method_slot: u64): ?word
     }
     var done := runtime.HeapOf(mut *env.s)
     if !elements.SetStoreLength(&done, mut dst, count) ||
+        !elements.InstallStore(mut done, word.RefIndex(t.Load(&*env.vs, TmpA)), &dst) ||
         !elements.SetArrayLengthField(mut done, word.RefIndex(t.Load(&*env.vs, TmpA)), count) {
         return some(runtime.InternalIn(env))
     }
@@ -155,10 +157,8 @@ FillDense(env: mut runtime.Env, fp: u64, t: &runtime.Temps, first: u64, end: u64
         stop := if next_poll == start || next_poll >= limit { BatchEnd(start, limit) } else { next_poll }
         var out := runtime.HeapOf(mut *env.s)
         val := env.vs.ReadFrameCell(fp, stack.CellArgsBase)
-        for i in start..stop {
-            if !elements.WriteSlot(mut out, &sv, sv.start +% i, val, false) {
-                return some(runtime.InternalIn(env))
-            }
+        if !elements.FillSlots(mut out, &sv, sv.start +% start, sv.start +% stop, val) {
+            return some(runtime.InternalIn(env))
         }
         if stop > sv.len && !elements.SetStoreLength(&out, mut sv, stop) {
             return some(runtime.InternalIn(env))
