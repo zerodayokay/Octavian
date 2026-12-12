@@ -569,7 +569,7 @@ export LiveTierRuntime.Hooks(mut self): runtime.TierHooks {
     // Ray samples call targets that Glint or Helios can specialize before
     // the function has run any native code of its own.
     ords := helios.LowBuiltinOrdinals()
-    hooks.sampled_natives = [ords.floor, ords.push, ords.string, ords.imul, ords.is_nan, ObjectHasOwnOrdinal, HasOwnPropertyOrdinal]
+    hooks.sampled_natives = [ords.floor, ords.push, ords.string, ords.imul, ords.is_nan, ObjectHasOwnOrdinal, HasOwnPropertyOrdinal, ords.call]
     return hooks
 }
 

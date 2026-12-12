@@ -22,6 +22,7 @@ import std.mem
 // Named `ShapeRecord` and `GlobalPropertyCell` offsets (zero raw integer literals for `oct_lint` `jit-disp`).
 const ShapeRecPrototypeOff: i32 = Trunc[i32](mem.OffsetOf[trusted.ShapeRecord]("prototype"))
 const ShapeRecInstanceOff: i32 = Trunc[i32](mem.OffsetOf[trusted.ShapeRecord]("instance_type"))
+const ShapeRecSubspaceOff: i32 = Trunc[i32](mem.OffsetOf[trusted.ShapeRecord]("realm_subspace"))
 const ShapeRecFlagsOff: i32 = Trunc[i32](mem.OffsetOf[trusted.ShapeRecord]("flags"))
 const ShapeRecInlineCapOff: i32 = Trunc[i32](mem.OffsetOf[trusted.ShapeRecord]("inline_cap"))
 const ShapeRecInternalWordsOff: i32 = Trunc[i32](mem.OffsetOf[trusted.ShapeRecord]("internal_words"))
@@ -480,11 +481,34 @@ PipeEmitCheckGuard(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
             // `a` is Tagged closure: check `[r14 + idx*8 + OffFunctionRealm] == [[r15 + CxRealm] + RealmIndex]`.
             try PipeLoadGpr(e, f, r11, a_loc, w32)
             e.MovRM(w32, r11, masm_x64.Mem.Indexed(r14, r11, masm_x64.Scale.S8, ClosureRealmOff))
+            // During builtin installation FunctionOwner can be implicit.
+            // Only accept a zero owner for a checked builtin in subspace
+            // zero when the active record is itself the primary record.
+            done := e.NewLabel()
+            if ins.imm != 0 {
+                explicit := e.NewLabel()
+                e.TestRR(w32, r11, r11)
+                e.Jcc(masm_x64.Cond.Ne, explicit)
+                try PipeLoadGpr(e, f, r11, a_loc, w32)
+                e.MovRM(w32, r11, masm_x64.Mem.Indexed(r14, r11, masm_x64.Scale.S8, Trunc[i32](layout.ObjShapeId)))
+                e.AluRI(masm_x64.AluOp.And, w32, r11, HeliosShapeIndexMask)
+                e.ShiftRI(masm_x64.ShiftOp.Shl, w64, r11, HeliosShapeSlotShift)
+                e.AluRM(masm_x64.AluOp.Add, w64, r11, masm_x64.Mem.Plus(r15, Trunc[i32](layout.CxShapeTable)))
+                e.MovzxRM(w32, r11, masm_x64.Width.W16, masm_x64.Mem.Plus(r11, ShapeRecSubspaceOff))
+                e.TestRR(w32, r11, r11)
+                e.JccRelax(masm_x64.Cond.Ne, ex_lbl)
+                e.MovRM(w64, r11, masm_x64.Mem.Plus(r15, Trunc[i32](layout.CxRealm)))
+                e.AluRM(masm_x64.AluOp.Cmp, w64, r11, masm_x64.Mem.Plus(r11, Trunc[i32](layout.RealmPrimary)))
+                e.JccRelax(masm_x64.Cond.Ne, ex_lbl)
+                e.Jmp(done)
+                e.Bind(explicit)
+            }
             e.MovMR(w32, PipeRspMem(PipeAuxTmp0Off), r11)
             e.MovRM(w64, r11, masm_x64.Mem.Plus(r15, Trunc[i32](layout.CxRealm)))
             e.MovRM(w32, r11, masm_x64.Mem.Plus(r11, Trunc[i32](layout.RealmIndex)))
             e.AluRM(masm_x64.AluOp.Cmp, w32, r11, PipeRspMem(PipeAuxTmp0Off))
             e.JccRelax(masm_x64.Cond.Ne, ex_lbl)
+            e.Bind(done)
         }
         .CheckNotDetached {
             // `a` is TypedArray Index32: load `OffTaBuffer` (Object), check `OffBufferMeta & FlagBufferDetached == 0`.

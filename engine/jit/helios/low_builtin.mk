@@ -46,6 +46,8 @@ export enum LowBuiltin: u8 {
     NumberIsNaN
     /// `%Array.prototype.push%`.
     ArrayPush
+    /// The call method on Function.prototype.
+    FunctionCall
     /// `%String%`.
     String
 }
@@ -63,6 +65,8 @@ export struct LowBuiltinOrds {
     export is_nan: u32
     /// `%Array.prototype.push%`'s, or `LowNoOrdinal`.
     export push: u32
+    /// Function.prototype.call, resolved from the installed builtin table.
+    export call: u32
     /// `%String%`'s, or `LowNoOrdinal`.
     export string: u32
 }
@@ -74,7 +78,7 @@ export const LowNoOrdinal: u32 = 0xFFFF_FFFF
 /// The unresolved ordinals (`LowState`'s initial value).
 export LowBuiltinOrdsUnresolved(): LowBuiltinOrds {
     return LowBuiltinOrds(ready: false, floor: LowNoOrdinal, imul: LowNoOrdinal, is_nan: LowNoOrdinal,
-        push: LowNoOrdinal, string: LowNoOrdinal)
+        push: LowNoOrdinal, call: LowNoOrdinal, string: LowNoOrdinal)
 }
 
 // Assign the same ordinals as the installer once at build time. The native
@@ -93,6 +97,7 @@ BuildBuiltinOrds(): LowBuiltinOrds {
         imul: LowOrdinalOr(table.NativeOrdinalOfMethod(realm.IntrinsicId.Math, "imul")),
         is_nan: LowOrdinalOr(table.NativeOrdinalOfMethod(realm.IntrinsicId.Number, "isNaN")),
         push: LowOrdinalOr(table.NativeOrdinalOfMethod(realm.IntrinsicId.ArrayProto, "push")),
+        call: LowOrdinalOr(table.NativeOrdinalOfMethod(realm.IntrinsicId.FunctionProto, "call")),
         string: LowOrdinalOr(table.NativeOrdinalOfIntrinsic(realm.IntrinsicId.String)),
     )
 }
@@ -107,6 +112,7 @@ export LowResolveBuiltinOrds(native_base: u32): LowBuiltinOrds {
         imul: LowFnIndexOf(native_base, ords.imul),
         is_nan: LowFnIndexOf(native_base, ords.is_nan),
         push: LowFnIndexOf(native_base, ords.push),
+        call: LowFnIndexOf(native_base, ords.call),
         string: LowFnIndexOf(native_base, ords.string),
     )
 }
@@ -137,6 +143,7 @@ export LowBuiltinOf(ords: &LowBuiltinOrds, target: u32): LowBuiltin {
     }
     if target == ords.imul { return LowBuiltin.MathImul }
     if target == ords.is_nan { return LowBuiltin.NumberIsNaN }
+    if target == ords.call { return LowBuiltin.FunctionCall }
     if target == ords.push {
         return LowBuiltin.ArrayPush
     }
@@ -161,7 +168,7 @@ LowEmitBuiltinCall[V: ValidityCells](
     dest: u32,
     has_this: bool,
 ): layout.CompileError!bool {
-    if prof.ntargets != 1 || (run.count != 1 && run.count != 2) {
+    if prof.ntargets != 1 {
         return false
     }
     if !st.builtins.ready {
@@ -169,7 +176,28 @@ LowEmitBuiltinCall[V: ValidityCells](
     }
     target := prof.targets[0]
     kind := LowBuiltinOf(&st.builtins, target)
-    if kind == LowBuiltin.None || (run.count == 2) != (kind == LowBuiltin.MathImul) {
+    if kind == LowBuiltin.FunctionCall && has_this && run.count > 0 {
+        if b.SiteHolds(helios_ir.CheckKind.Function) || b.SiteHolds(helios_ir.CheckKind.SameRealm) {
+            return false
+        }
+        // The target and its receiver are already in order. Guard the
+        // builtin, then let the ordinary call handle the target, including
+        // proxies, bound functions and the non-callable TypeError case.
+        try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.Function, helios_ir.Op.CheckFunction, callee, u64(target))
+        // A builtin installed during bootstrap can have an implicit primary owner.
+        try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.SameRealm, helios_ir.Op.CheckSameRealm, callee, 1)
+        st.args.Clear()
+        st.args.Push(this_n) else { fail LowOom() }
+        for i in int(run.val)..int(run.val) + int(run.count) {
+            st.args.Push(try b.Reg(i)) else { fail LowOom() }
+        }
+        flags := helios_ir.CallMayCollect | helios_ir.CallMayThrow | helios_ir.CallMayRunScript
+        result := try b.Call(g, helios_ir.Op.CallJs, 0, st.args.Items(), flags, dest)
+        try b.SetReg(int(dest), result)
+        return true
+    }
+    if kind == LowBuiltin.None || kind == LowBuiltin.FunctionCall ||
+        (run.count != 1 && run.count != 2) || (run.count == 2) != (kind == LowBuiltin.MathImul) {
         return false
     }
     arg0 := try b.Reg(int(run.val))
@@ -198,7 +226,7 @@ LowEmitBuiltinCall[V: ValidityCells](
                 try LowEmitStringCall(st, b, g, cells, callee, this_n, arg0, dest, target)
             }
         }
-        .None { false }
+        .None | .FunctionCall { false }
     }
 }
 
