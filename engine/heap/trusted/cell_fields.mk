@@ -49,10 +49,15 @@ ValidExtent(idx: u32, size: u64, usable: u64): bool {
 BlockTable.LiveStart(&self, idx: u32): bool {
     block := idx >> 12
     local := TableLoadState(&self.descs, block)
-    if local == BlockStateNursery { return true }
+    return local == BlockStateNursery || self.CheckStartBit(idx, local)
+}
+
+// Older cells need the exact start bit. Shared objects use their
+// cluster's descriptor and side tables as a pair.
+BlockTable.CheckStartBit(&self, idx: u32, local: u8): bool {
     if local != BlockStateOldPrivate {
         if cm := self.cluster_pub {
-            state := TableLoadState(&cm.descs, block)
+            state := TableLoadState(&cm.descs, idx >> 12)
             return state != BlockStateFree && (state == BlockStateNursery ||
                 HasStartBitIn(&cm.descs, &cm.chunk_sides, idx))
         }

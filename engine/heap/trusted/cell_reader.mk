@@ -25,14 +25,11 @@ export const NoCellReader: CellReader = CellReader(addr: 0, room: 0, size: 0)
 /// HV4's one check for the cell at `idx` with `cell_size` bytes (a live block, a start bit outside the nursery, the
 /// cell inside the usable cage), in every build; none when it fails. Never asserts: the walk reports, it does not stop.
 export BlockTable.ReadCell(&self, c: &cage.Cage, idx: u32, cell_size: u64): ?CellReader {
-    if self.CheckCellAccess(idx, 0, cage.CellHeaderBytes, cell_size) != cage.Hv4Status.Ok {
-        return none
-    }
-    start := bits.CageOffset(idx)
+    // ValidExtent also covers the aligned header at offset zero. Take
+    // the smaller of the two bounds before doing the shared HV4 check.
     usable := if self.obj_usable_size < c.ObjUsableSize() { self.obj_usable_size } else { c.ObjUsableSize() }
-    if start >= usable || cell_size > (usable -% start) {
-        return none
-    }
+    if !ValidExtent(idx, cell_size, usable) || !self.LiveStart(idx) { return none }
+    start := bits.CageOffset(idx)
     return some(CellReader(addr: Trunc[uint](c.DecodeOffset(idx, 0)), room: usable -% start, size: cell_size))
 }
 
