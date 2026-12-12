@@ -64,27 +64,23 @@ ArmReaction(h: mut elements.ObjectHeap, r: u32, p: u32): bool {
 /// allocation. One allocation.
 NewReactionRecord(env: mut Env, t: &Temps, cap: u64, handlers: u64, settled: ?u64): word.Value {
     kind := if settled.IsNone() { KindReaction } else { KindReactionJob }
-    r := NewPromiseRecord(env, kind, ReactionCaptures) else err {
+    sid := PromiseRecordShape(env, ReactionCaptures) else err {
         return Fault(env, err)
     }
-    ri := word.RefIndex(r)
+    idx := PromiseInternalIndex(env) else { return InternalIn(env) }
+    rec := env.ss.GetShape(sid)
+    // No safepoint between reading the roots and initializing this cell.
+    // Avoid initializing the captures to undefined only to rewrite them.
     var h := HeapOf(mut *env.s)
-    size := ReactionBytes()
-    for j in 0..3 {
-        if !closure.InitCapture(mut h, ri, size, ReactionCapPromise +% Trunc[u32](j), t.Load(&*env.vs, cap +% Cast[u64](j))) {
-            return InternalIn(env)
-        }
+    link := if sp := settled { t.Load(&*env.vs, sp) } else { word.Undefined }
+    captures: [ReactionCaptures]word.Value = [
+        word.BoxInt32(kind), link, t.Load(&*env.vs, cap), t.Load(&*env.vs, cap +% 1),
+        t.Load(&*env.vs, cap +% 2), t.Load(&*env.vs, handlers), t.Load(&*env.vs, handlers +% 1),
+    ]
+    r := closure.NewFunction(mut h, sid, &rec, idx, word.Undefined, &captures) else err {
+        return Fault(env, err)
     }
-    if !closure.InitCapture(mut h, ri, size, ReactionOnFulfilled, t.Load(&*env.vs, handlers)) || !closure.InitCapture(mut h, ri, size, ReactionOnRejected, t.Load(&*env.vs, handlers +% 1)) {
-        return InternalIn(env)
-    }
-    sp := settled else {
-        return word.EncodeObjectUnchecked(ri)
-    }
-    if !closure.InitCapture(mut h, ri, size, ReactionLink, t.Load(&*env.vs, sp)) {
-        return InternalIn(env)
-    }
-    return word.EncodeObjectUnchecked(ri)
+    return word.EncodeObjectUnchecked(r)
 }
 
 // ECMA-262 27.5.2.2 NewPromiseResolveThenableJob ( promiseToResolve, thenable, then ) (sec-newpromiseresolvethenablejob)
