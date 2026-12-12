@@ -52,7 +52,7 @@ DirectIteratorNext(env: &Env, input: word.Value, self_ordinal: u32): ?word.Value
     if env.ss.LookupOwn(ps, &pr, sym.Index(), sym.hash).found.IsSome() { return none }
     method := env.ss.LookupOwn(rs, &rr, sym.Index(), sym.hash).found else { return none }
     if (method.attrs & shape.AttrAccessor) != 0 { return none }
-    f := ReadSlotFromHeader(env.s.Cells(), &r, &rr, method.slot) else { return none }
+    f := ReadSlotFromHeader(env.s.Cells(), &r, rr.internal_words, rr.inline_cap, method.slot) else { return none }
     match Classify(env, f, false) {
         Kind.Native(fn_index) {
             if fn_index >= env.natives.ScopeIndex() || fn_index != env.natives.Index(self_ordinal) { return none }
@@ -68,6 +68,6 @@ DirectIteratorNext(env: &Env, input: word.Value, self_ordinal: u32): ?word.Value
     }
     next := env.ss.LookupOwn(ps, &pr, key.Index(), key.hash).found else { return none }
     if (next.attrs & shape.AttrAccessor) != 0 { return none }
-    value := ReadSlotFromHeader(env.s.Cells(), &p, &pr, next.slot) else { return none }
+    value := ReadSlotFromHeader(env.s.Cells(), &p, pr.internal_words, pr.inline_cap, next.slot) else { return none }
     return if word.IsSentinel(value) { none } else { some(value) }
 }
