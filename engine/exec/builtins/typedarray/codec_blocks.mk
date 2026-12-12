@@ -28,8 +28,8 @@ EncodeHexBlocks(dst: mut []u8, src: []u8): int {
         hi := HexAscii(b >> 4)
         lo := HexAscii(b & simd.Vec[u8, 16].Splat(NibbleMask))
         // Interleave high and low digits in source byte order.
-        hi.Shuffle(lo, [0,16,1,17,2,18,3,19,4,20,5,21,6,22,7,23]).CopyTo(dst, i * 2)
-        hi.Shuffle(lo, [8,24,9,25,10,26,11,27,12,28,13,29,14,30,15,31]).CopyTo(dst, i * 2 + CodecBlock)
+        hi.Shuffle(lo, [0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23]).CopyTo(dst, i * 2)
+        hi.Shuffle(lo, [8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31]).CopyTo(dst, i * 2 + CodecBlock)
         i += CodecBlock
     }
     return i
@@ -73,7 +73,7 @@ DecodeBase64Blocks(dst: mut []u8, src: []u8, url: bool): (read: int, wrote: int)
         pairs := sextets.Reinterpret[u16, 8]()
         joined := (((pairs & simd.Vec[u16, 8].Splat(u16(SextetMask))) << 6) | (pairs >> 8)).Reinterpret[u32, 4]()
         groups := (((joined & simd.Vec[u32, 4].Splat(PairSextetMask)) << PairSextets) | (joined >> 16)).Reinterpret[u8, 16]()
-        groups.Shuffle(groups, [2,1,0,6,5,4,10,9,8,14,13,12,0,0,0,0]).CopyTo(dst, o)
+        groups.Shuffle(groups, [2, 1, 0, 6, 5, 4, 10, 9, 8, 14, 13, 12, 0, 0, 0, 0]).CopyTo(dst, o)
         i += CodecBlock
         o += CodecBlock / Base64Quantum * Base64Group
     }

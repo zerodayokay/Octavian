@@ -62,6 +62,11 @@ ReadCellWord64(rr: &trusted.CellReader, off: u64): word.Value {
     return rr.Value(off)
 }
 
+// Reserved holds untagged capture counts, flags and a code index.
+ReadMatchMetadata(reader: &trusted.CellReader): u64 {
+    return reader.Value(OffReserved)
+}
+
 /// Writes `val` to inline slot 0 (`lastIndex`) of private RegExp cell `re_idx` directly (non-collecting fast path;
 /// caller already verified slot 0 holds an `Int32`, so neither old nor new value is a heap reference).
 export StoreFastLastIndexDirect(c: &cage.Cage, bt: &trusted.BlockTable, re_idx: u32, re_size: u64, val: u64): bool {
@@ -84,6 +89,8 @@ export struct DirectRxPrep {
     export code_idx: u32
     export nregs: u32
     export last_index: u64
+    /// Resolved subject. A slice has its own identity and a span in a different cell.
+    export subj_idx: u32
     export subj_span: string.Span
     export subj_parent_uoff: u64
     export has_required: bool
@@ -94,6 +101,7 @@ export struct DirectRxPrep {
 
 /// Span and UTF-16 bounds for a fast matcher. Its input may still be a thin string.
 struct FastSubject {
+    idx: u32
     span: string.Span
     units: u64
     parent_uoff: u64
@@ -116,12 +124,12 @@ ReadFastSubject(s: mut string.StrHeap, subj: word.Value): ?FastSubject {
         bytes := u64(sr.U32(string.OffByteLen))
         if form == string.FormFlat {
             span := string.Span(idx: idx, size: string.FlatCellSize(bytes), off: string.OffData, len: bytes)
-            return some(FastSubject(span: span, units: units, parent_uoff: 0))
+            return some(FastSubject(idx: idx, span: span, units: units, parent_uoff: 0))
         }
         if form == string.FormSlice {
             parent := u64(sr.U32(string.OffWord3Hi))
             span := s.Cells().SpanIn(string.Resolved(idx: idx, form: form)) else { return none }
-            return some(FastSubject(span: span, units: units, parent_uoff: parent))
+            return some(FastSubject(idx: idx, span: span, units: units, parent_uoff: parent))
         }
         if form != string.FormRope || s.agent_cx.stress != 0 || s.agent_cx.collect_due != 0 {
             return none
@@ -148,7 +156,7 @@ export TryPrepDirectRegExp(
     fb := DirectRxPrep(
         kind: 0, imm_val: word.Undefined, re_idx: 0, re_size: 0, cached_sid: 0,
         capture_count: 0, nslots: 0, code_idx: 0, nregs: 0, last_index: 0,
-        subj_span: string.Span(idx: 0, size: 0, off: 0, len: 0), subj_parent_uoff: 0,
+        subj_idx: 0, subj_span: string.Span(idx: 0, size: 0, off: 0, len: 0), subj_parent_uoff: 0,
         has_required: false, req_byte: 0, global: false, sticky: false,
     )
     if !word.IsObject(re_word) || !word.IsString(subj_word) {
@@ -184,7 +192,7 @@ export TryPrepDirectRegExp(
         return DirectRxPrep(
             kind: 1, imm_val: if bool_only { word.False } else { word.Null },
             re_idx: 0, re_size: 0, cached_sid: 0, capture_count: 0, nslots: 0, code_idx: 0, nregs: 0,
-            last_index: 0, subj_span: string.Span(idx: 0, size: 0, off: 0, len: 0), subj_parent_uoff: 0,
+            last_index: 0, subj_idx: 0, subj_span: string.Span(idx: 0, size: 0, off: 0, len: 0), subj_parent_uoff: 0,
             has_required: false, req_byte: 0, global: false, sticky: false,
         )
     }
@@ -192,7 +200,7 @@ export TryPrepDirectRegExp(
     if !bool_only && cached_sid == 0 {
         return fb
     }
-    reserved := ReadCellWord64(&rr, OffReserved)
+    reserved := ReadMatchMetadata(&rr)
     if (reserved & (MetaValid | MetaHasRxCode)) != (MetaValid | MetaHasRxCode) || (!bool_only && (reserved & MetaHasNamedGroups) != 0) {
         return fb
     }
@@ -238,7 +246,7 @@ export TryPrepDirectRegExp(
         return DirectRxPrep(
             kind: 1, imm_val: if bool_only { word.False } else { word.Null },
             re_idx: 0, re_size: 0, cached_sid: 0, capture_count: 0, nslots: 0, code_idx: 0, nregs: 0,
-            last_index: 0, subj_span: string.Span(idx: 0, size: 0, off: 0, len: 0), subj_parent_uoff: 0,
+            last_index: 0, subj_idx: 0, subj_span: string.Span(idx: 0, size: 0, off: 0, len: 0), subj_parent_uoff: 0,
             has_required: false, req_byte: 0, global: false, sticky: false,
         )
     }
@@ -253,6 +261,7 @@ export TryPrepDirectRegExp(
         code_idx: Trunc[u32](reserved >> 40),
         nregs: nregs,
         last_index: last_index,
+        subj_idx: subject.idx,
         subj_span: subj_span,
         subj_parent_uoff: subj_parent_uoff,
         has_required: (reserved & MetaHasRequired) != 0,
@@ -653,7 +662,7 @@ TryFastExecProtoCore(env: mut runtime.Env, fp: u64, bool_only: bool): ?word.Valu
     if (flags_word & FlagInitialized) == 0 {
         return some(if bool_only { word.False } else { word.Null })
     }
-    reserved := ReadCellWord64(&rr, OffReserved)
+    reserved := ReadMatchMetadata(&rr)
     if (reserved & MetaValid) == 0 || (!bool_only && (reserved & MetaHasNamedGroups) != 0) {
         return none
     }
@@ -1084,7 +1093,7 @@ export TryFastExecDirect(
     if (flags_word & FlagInitialized) == 0 {
         return some(if bool_only { word.False } else { word.Null })
     }
-    reserved := ReadCellWord64(&rr, OffReserved)
+    reserved := ReadMatchMetadata(&rr)
     if (reserved & MetaValid) == 0 || (!bool_only && (reserved & MetaHasNamedGroups) != 0) {
         return none
     }
@@ -1148,7 +1157,7 @@ export TryFastExecDirect(
         has_req_hit: false,
         req_hit_byte: 0,
     )
-    return DirectMatch(env, subj_word, &cx)
+    return DirectMatch(env, word.EncodeStringUnchecked(subject.idx), &cx)
 }
 
 // ECMA-262 22.2.6.2 RegExp.prototype.exec (sec-regexp.prototype.exec)

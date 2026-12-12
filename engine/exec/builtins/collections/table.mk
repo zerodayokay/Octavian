@@ -428,6 +428,12 @@ CollectionFind(env: mut runtime.Env, temps: &runtime.Temps, col_slot: u64, key_s
     return FindPrepared(&*env, word.RefIndex(temps.Load(&*env.vs, col_slot)), temps.Load(&*env.vs, key_slot), key_hash, stride)
 }
 
+// Only for the three untagged header counters. Keep key/value loads typed
+// as word.Value, since they may need rooting across a call.
+TableCount(reader: &trusted.CellReader, slot: u32): u64 {
+    return reader.Value(SlotOff(slot))
+}
+
 FindPrepared(env: &runtime.Env, col_idx: u32, key: word.Value, key_hash: u32, stride: u32): (found: bool, val: word.Value, ok: bool) {
     tbl_idx := TableRefOf(env, col_idx)
     if tbl_idx == 0 {
@@ -437,7 +443,7 @@ FindPrepared(env: &runtime.Env, col_idx: u32, key: word.Value, key_hash: u32, st
     r := env.s.bt.ReadCell(env.s.c, tbl_idx, tv.size) else {
         return (found: false, val: word.Undefined, ok: false)
     }
-    if tv.cap == 0 || r.Value(SlotOff(TSlotLive)) == 0 {
+    if tv.cap == 0 || TableCount(&r, TSlotLive) == 0 {
         return (found: false, val: word.Undefined, ok: true)
     }
     i := ProbeSlots(env, &tv, &r, key, key_hash).entry else {
@@ -481,16 +487,20 @@ WriteCollection(env: mut runtime.Env, receiver: word.Value, arg: word.Value, val
     tv := ViewTable(&*env, idx, stride)
     r := env.s.bt.ReadCell(env.s.c, idx, tv.size) else { return none }
     pr := ProbeSlots(&*env, &tv, &r, key, key_hash)
+    // A failed store can construct an exception. Never keep an unrooted
+    // receiver live across that boundary, even though success cannot collect.
+    root := elements.PushWordRoot(env.root_scope, receiver)
+    defer root.Pop()
     if entry := pr.entry {
         res := UpdateEntry(env, &tv, entry, val, stride, true)
-        return some(if res.ok { receiver } else { word.Exc })
+        return some(if res.ok { root.Get() } else { word.Exc })
     }
-    used := Trunc[u32](r.Value(SlotOff(TSlotUsed)))
-    last := r.Value(SlotOff(TSlotNextSeq))
+    used := Trunc[u32](TableCount(&r, TSlotUsed))
+    last := TableCount(&r, TSlotNextSeq)
     if used >= tv.cap || last >= MaxSeq { return none }
-    live := Trunc[u32](r.Value(SlotOff(TSlotLive)))
+    live := Trunc[u32](TableCount(&r, TSlotLive))
     out := AppendEntry(env, &tv, key, val, key_hash, pr.bucket, live, used, stride, last)
-    return some(if out.ok { receiver } else { word.Exc })
+    return some(if out.ok { root.Get() } else { word.Exc })
 }
 
 /// Allocation-free membership check for a key already canonicalized/prepared (or primitive/object) in `col_idx`.
@@ -544,17 +554,19 @@ CollectionPut(env: mut runtime.Env, temps: &runtime.Temps, col_slot: u64, key_sl
         }
         pr = ProbeTable(&*env, &tv, temps.Load(&*env.vs, key_slot), key_hash)
     }
-    return AppendEntry(env, &tv, temps.Load(&*env.vs, key_slot), temps.Load(&*env.vs, val_slot),
-        key_hash, pr.bucket, live, used, stride, TableNextSeq(&*env, &tv))
+    key := temps.Load(&*env.vs, key_slot)
+    value := temps.Load(&*env.vs, val_slot)
+    last := TableNextSeq(&*env, &tv)
+    return AppendEntry(env, &tv, key, value, key_hash, pr.bucket, live, used, stride, last)
 }
 
 UpdateEntry(
     env: mut runtime.Env, tv: &TableView, existing_idx: u32, val: word.Value, stride: u32, overwrite: bool,
 ): (inserted: bool, existing: word.Value, ok: bool) {
     if stride == StrideMap && overwrite {
-        var h := runtime.HeapOf(mut *env.s)
         s := EntrySlot(tv.cap, stride, existing_idx)
-        if !h.StoreValue(tv.idx, tv.size, SlotOff(s +% 1), val) {
+        if !barrier.WriteBarrierValue(env.s.c, mut *env.s.bt, mut *env.s.bctx, mut *env.s.agent_cx,
+            tv.idx, tv.size, SlotOff(s +% 1), val) {
             _ = runtime.InternalIn(env)
             return (inserted: false, existing: word.Undefined, ok: false)
         }
@@ -580,9 +592,10 @@ AppendEntry(
     raw := !word.IsReference(key) && (stride == StrideSet || !word.IsReference(val)) &&
         env.s.agent_cx.barrier_state == barrier.BarrierStateIdle && (env.s.agent_cx.stress & barrier.StressBarrierSlow) == 0
     if !raw {
-        var h := runtime.HeapOf(mut *env.s)
-        if !h.StoreValue(tv.idx, tv.size, SlotOff(es), key) ||
-            (stride == StrideMap && !h.StoreValue(tv.idx, tv.size, SlotOff(es +% 1), val)) {
+        if !barrier.WriteBarrierValue(env.s.c, mut *env.s.bt, mut *env.s.bctx, mut *env.s.agent_cx,
+            tv.idx, tv.size, SlotOff(es), key) ||
+            (stride == StrideMap && !barrier.WriteBarrierValue(env.s.c, mut *env.s.bt, mut *env.s.bctx,
+                mut *env.s.agent_cx, tv.idx, tv.size, SlotOff(es +% 1), val)) {
             _ = runtime.InternalIn(env)
             return (inserted: false, existing: word.Undefined, ok: false)
         }

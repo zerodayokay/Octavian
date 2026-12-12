@@ -89,21 +89,20 @@ Truthy(env: mut runtime.Env, v: word.Value): bool {
 }
 
 /// Checks that `v` is an object of `instance_type` (`InstanceMap` or `InstanceSet`) tagged `TagCollection`.
-IsCollectionOf(env: mut runtime.Env, v: word.Value, instance_type: u16): bool {
+IsCollectionOf(env: &runtime.Env, v: word.Value, instance_type: u16): bool {
     if !word.IsObject(v) {
         return false
     }
     idx := word.RefIndex(v)
-    var h := runtime.HeapOf(mut *env.s)
-    if env.ss.GetShape(h.ShapeId(idx)).instance_type != instance_type {
+    if env.ss.GetShape(env.s.bt.CellLoadShapeId(env.s.c, idx, cage.ObjectHeaderBytes)).instance_type != instance_type {
         return false
     }
-    return h.LoadU32(idx, CollectionCellBytes, OffColTag) == Trunc[u32](TagCollection)
+    return env.s.bt.CellLoadRef32(env.s.c, idx, CollectionCellBytes, OffColTag) == Trunc[u32](TagCollection)
 }
 
 /// Checks that `this` in frame `fp` is a `Map` (`InstanceMap`, `TagCollection`), throwing TypeError otherwise.
 RequireMap(env: mut runtime.Env, fp: u64): ?u32 {
-    if !IsCollectionOf(env, runtime.ThisArg(&*env, fp), cell.InstanceMap) {
+    if !IsCollectionOf(&*env, runtime.ThisArg(&*env, fp), cell.InstanceMap) {
         _ = runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Method called on incompatible receiver (expected Map)")
         return none
     }
@@ -112,7 +111,7 @@ RequireMap(env: mut runtime.Env, fp: u64): ?u32 {
 
 /// Checks that `this` in frame `fp` is a `Set` (`InstanceSet`, `TagCollection`), throwing TypeError otherwise.
 RequireSet(env: mut runtime.Env, fp: u64): ?u32 {
-    if !IsCollectionOf(env, runtime.ThisArg(&*env, fp), cell.InstanceSet) {
+    if !IsCollectionOf(&*env, runtime.ThisArg(&*env, fp), cell.InstanceSet) {
         _ = runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Method called on incompatible receiver (expected Set)")
         return none
     }

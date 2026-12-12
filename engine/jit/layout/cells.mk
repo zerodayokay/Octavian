@@ -90,6 +90,9 @@ export const StrRef: int = Cast[int](string.OffRef)
 /// A flat string's first data byte (24).
 export const StrData: int = Cast[int](string.OffData)
 
+/// Bias added to a flat string's byte count before rounding down to a cell word.
+export const FlatStringSizeBias: int = StrData + CellHeaderBytes - 1
+
 // ----- Closures (oct_object.closure, 01 CL1). -----
 
 /// The function index the closure runs, the guard of `Function` speculation and the code-table index of a call

@@ -346,6 +346,7 @@ CheckLastSurvivorBlock(a: &Arena, n: mut Nursery, p: mut NurseryParts, r: mut Nu
     elements_layout := u32(TBoundsFirst +% 2)
     // Use four cells of exactly one quarter-block so there is no tail.
     cell_bytes := cage.BlockSize / 4
+    // INVARIANT halo-four-cells: each cell must use the nursery, otherwise the test cannot fill a nursery block.
     Assert(cell_bytes <= MediumMaxBytes)
     slots := Trunc[u32]((cell_bytes -% 16) >> 3)
     var first: u32 = 0

@@ -11,6 +11,12 @@ import word
 const SlotsPerCard: u64 = barrier.CardLineBytes / cage.CellHeaderBytes
 const CompressedBytes: u64 = 4
 
+// The read of a known slot is bounded by the same validated view as the
+// surrounding scan. The scan holds the heap paused until it patches the run.
+ReadStoreWord(reader: &trusted.CellReader, off: u64, compressed: bool): word.Value {
+    return if compressed { u64(reader.U32(off)) } else { reader.Value(off) }
+}
+
 // ScanRange handles weak tables before this point and requires no trailing
 // inline slots. Let the normal visitor process any traced header words.
 // Like CellPlan.VarFields, include a field iff its first byte is in the
@@ -42,7 +48,7 @@ FieldForwarder.ScanStore(mut self, hdr: &trusted.CellReader, plan: &CellPlan, fr
     for at < end {
         off := at
         at = at +% width
-        raw := if compressed { u64(cell.U32(off)) } else { cell.Value(off) }
+        raw := ReadStoreWord(&cell, off, compressed)
         if compressed {
             if raw == 0 { continue }
         } else if !word.IsReference(raw) {
@@ -56,7 +62,7 @@ FieldForwarder.ScanStore(mut self, hdr: &trusted.CellReader, plan: &CellPlan, fr
         // edge as in the ordinary visitor.
         if self.cp.stats.thin_shortcuts == shortcuts {
             for at < end {
-                other := if compressed { u64(cell.U32(at)) } else { cell.Value(at) }
+                other := ReadStoreWord(&cell, at, compressed)
                 if other != raw { break }
                 at = at +% width
             }

@@ -382,7 +382,7 @@ TryDirectRegExpInModule(
                 return none
             }
         }
-        return FinishDirectMatch(env, subj_word, vals_buf[0..prep.nslots], word.True)
+        return FinishDirectMatch(env, word.EncodeStringUnchecked(prep.subj_idx), vals_buf[0..prep.nslots], word.True)
     }
     if arr := regexp.TryStampMatchFromValsBumpOnly(
         env.s.c,
@@ -391,7 +391,7 @@ TryDirectRegExpInModule(
         env.ss,
         env.realm.Subspace(),
         env.names.empty,
-        subj_word,
+        word.EncodeStringUnchecked(prep.subj_idx),
         prep.capture_count,
         prep.cached_sid,
         vals_buf[0..prep.nslots],
@@ -404,7 +404,7 @@ TryDirectRegExpInModule(
                 return none
             }
         }
-        return FinishDirectMatch(env, subj_word, vals_buf[0..prep.nslots], arr)
+        return FinishDirectMatch(env, word.EncodeStringUnchecked(prep.subj_idx), vals_buf[0..prep.nslots], arr)
     }
     var rc := regexp.NurseryRefillCap(
         c: env.s.c,
@@ -420,7 +420,7 @@ TryDirectRegExpInModule(
         env.ss,
         env.realm.Subspace(),
         env.names.empty,
-        subj_word,
+        word.EncodeStringUnchecked(prep.subj_idx),
         prep.capture_count,
         prep.cached_sid,
         vals_buf[0..prep.nslots],
@@ -434,7 +434,7 @@ TryDirectRegExpInModule(
             return none
         }
     }
-    return FinishDirectMatch(env, subj_word, vals_buf[0..prep.nslots], arr)
+    return FinishDirectMatch(env, word.EncodeStringUnchecked(prep.subj_idx), vals_buf[0..prep.nslots], arr)
 }
 
 // Updating the traced subject and offsets here is non-collecting, just

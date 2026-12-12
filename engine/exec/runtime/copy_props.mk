@@ -88,9 +88,9 @@ CopyPackedIndices(env: mut Env, t: &Temps, excluded: &RootedWords, count: int): 
         if word.IsNumber(excluded.RootAt(&*env, i)) { return word.False }
     }
     var h := HeapOf(mut *env.s)
-    sv := elements.ReadStore(&h, src)
+    sv := elements.ReadStore(&h, word.RefIndex(t.Load(&*env.vs, CopySource)))
     if !elements.IsLatticeKind(sv.kind) || elements.IsHoley(sv.kind) || int(sv.len) != count ||
-        elements.ReadStore(&h, dst).idx != 0 {
+        elements.ReadStore(&h, word.RefIndex(t.Load(&*env.vs, CopyTarget))).idx != 0 {
         return word.False
     }
     fresh := elements.NewLatticeStore(mut h, sv.kind, sv.len, sv.len, 0) else err {

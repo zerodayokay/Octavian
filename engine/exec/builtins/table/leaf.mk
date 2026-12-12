@@ -24,7 +24,9 @@ export CollectionLeaf(env: mut runtime.Env, index: u32, receiver: word.Value, ar
         return none
     }
     if argc != 1 { return none }
-    if index == SetAdd { return collections.TryPut(env, receiver, key, key, false) }
+    if index == SetAdd {
+        return collections.TryPut(env, receiver, key, key, false)
+    }
     if index == MapHas || index == MapGet || index == SetHas {
         return collections.TryRead(env, receiver, key, index != SetHas, index == MapGet)
     }

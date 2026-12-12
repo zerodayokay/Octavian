@@ -144,6 +144,7 @@ export BlockTable.FillRaw32Slots(&self, c: &cage.Cage, idx: u32, cell_size: u64,
         return false
     }
     for i in 0..count {
+        // relaxed; the same tear-free write as a single compressed reference.
         RawAtomicU32(u64(addr) +% u64(i) *% Raw32SlotWidth).Store(value, atomic.Relaxed)
     }
     return true

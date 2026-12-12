@@ -330,7 +330,7 @@ PipeEmitStringConcatColdBody(
     // like FlatCellSize. No input index is consumed before the limit check.
     data_off := Trunc[i32](layout.StrData)
     word_size := Trunc[i32](layout.CellHeaderBytes)
-    e.Lea(w64, r10, masm_x64.Mem.Plus(rax, data_off + word_size - 1))
+    e.Lea(w64, r10, masm_x64.Mem.Plus(rax, Trunc[i32](layout.FlatStringSizeBias)))
     e.AluRI(masm_x64.AluOp.And, w64, r10, -word_size)
     e.MovRM(w64, r11, masm_x64.Mem.Plus(r15, Trunc[i32](layout.CxAllocTop)))
     e.Lea(w64, rcx, masm_x64.Mem.Indexed(r11, r10, masm_x64.Scale.S1, IselNoDisp))
