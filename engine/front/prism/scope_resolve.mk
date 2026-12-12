@@ -31,6 +31,17 @@ struct BodyModes {
 // Runs scope analysis, closure conversion, capture-by-value analysis, `arguments`
 // and `this` mode selection, Annex B.3.2 hoisting, and `with` / direct `eval` descriptors.
 AnalyzeScopes(a: &Arena, atoms: &AtomTable, bodies: []BodyRecord, guard: StackGuard): ParseResultError![]BodyScope from a {
+    // Only the frozen descriptors and resolutions survive parsing. Return
+    // the scope builders and name lookup tables before emitting bytecode.
+    if bodies.Len() == 1 {
+        return try AnalyzeWithScratch(a, a, atoms, bodies, guard)
+    }
+    var scratch := try a.Sub()
+    defer scratch.Free()
+    return try AnalyzeWithScratch(a, &scratch, atoms, bodies, guard)
+}
+
+AnalyzeWithScratch(dest: &Arena, a: &Arena, atoms: &AtomTable, bodies: []BodyRecord, guard: StackGuard): ParseResultError![]BodyScope from dest {
     var sbs := List[BodyScopeBuilder].New(a)
     arguments_atom := atoms.Lookup("arguments")
     for bi in 0..bodies.Len() {
@@ -46,7 +57,7 @@ AnalyzeScopes(a: &Arena, atoms: &AtomTable, bodies: []BodyRecord, guard: StackGu
     for bi in 0..sbs.Len() {
         sbs.ItemsMut()[bi].AssignStorage(bodies[bi].kind == FunctionKind.Eval && !bodies[bi].strict)
     }
-    return try BuildBodyScopes(a, bodies, sbs.Items(), res, modes)
+    return try BuildBodyScopes(dest, a, bodies, sbs.Items(), res, modes)
 }
 
 // Pass 1 for one body: parameters, hoisted declarations, then the statements in order.
@@ -488,15 +499,16 @@ BodyScopeBuilder.AssignStorage(mut self, sloppy_eval: bool) {
 // Pass 6: each body's resolutions, flat-closure captures, scope records and descriptors.
 BuildBodyScopes(
     a: &Arena,
+    scratch: &Arena,
     bodies: []BodyRecord,
     sbs: []BodyScopeBuilder,
     res: [][]UseRes,
     modes: []BodyModes,
 ): OutOfMemory![]BodyScope from a {
     n := sbs.Len()
-    var captures := List[CaptureList].New(a)
+    var captures := List[CaptureList].New(scratch)
     for _ in 0..n {
-        try captures.Push(CaptureList(entries: List[CaptureEntry].New(a), index: Map[u64, u32].New(a)))
+        try captures.Push(CaptureList(entries: List[CaptureEntry].New(scratch), index: Map[u64, u32].New(scratch)))
     }
     // Every body's resolutions first: a use deep inside adds captures to each body between.
     var all_res := List[[]NameResolution].New(a)

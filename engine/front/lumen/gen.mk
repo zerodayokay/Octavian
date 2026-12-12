@@ -183,9 +183,7 @@ GenerateUnitWith[S: RecordSink](
         in_module_unit: mod_plan.IsSome(),
         mod_plan: mod_plan,
     )
-    for b in tree.post {
-        fn_index[int(b)] = try CompileBody(a, unit, &plan, fn_index[..], int(b), sink)
-    }
+    try CompileBodies(a, unit, &plan, tree.post, mut fn_index[..], sink)
     return fn_index[0]
 }
 
@@ -268,13 +266,7 @@ export GenerateIsolatedWith[S: RecordSink](
         in_module_unit: false,
         mod_plan: none,
     )
-    for b in tree.post {
-        bi := int(b)
-        if !in_sub[bi] {
-            continue
-        }
-        fn_index[bi] = try CompileBody(a, unit, &plan, fn_index[..], bi, sink)
-    }
+    try CompileBodies(a, unit, &plan, tree.post, mut fn_index[..], sink)
     return fn_index[int(body_id)]
 }
 
@@ -331,6 +323,33 @@ EmptyLayout(a: &Arena, no_u32: []u32, no_caps: []CaptureDesc, no_bools: []bool, 
         priv_caps: no_pcaps,
         priv_field_cap: NoCap,
     )
+}
+
+// Parents need a child's published index and layout. The emitter's labels,
+// fixups, registers and bytecode builder are dead as soon as Make returns.
+// Keep one scratch arena for the whole walk, including an isolated subtree.
+CompileBodies[S: RecordSink](
+    a: &Arena,
+    unit: &prism.ParseUnit,
+    plan: &UnitPlan,
+    post: []u32,
+    fn_index: mut []u32,
+    sink: mut S,
+): GenError!void {
+    if post.Len() == 1 {
+        fn_index[0] = try CompileBody(a, unit, plan, fn_index[..], 0, sink)
+        return
+    }
+    var body := try a.Sub()
+    defer body.Free()
+    for b in post {
+        bi := int(b)
+        if plan.isolated && !plan.in_subtree[bi] {
+            continue
+        }
+        fn_index[bi] = try CompileBody(&body, unit, plan, fn_index[..], bi, sink)
+        body.Reset()
+    }
 }
 
 // Compiles body `bi` and hands its record to `sink`: the one place a code record is made with

@@ -170,6 +170,33 @@ impl lumen.RecordSink for ScriptSink {
     }
 }
 
+// Verify the final image of every function, including cache hits. The
+// verifier keeps its high-water buffers. A decoded record is needed only
+// until that image passes verification and publication.
+ScriptSink.Publish(&self, a: &Arena, code: &ScriptCode, limits: &verify.Limits): (OutOfMemory | ScriptRefused)!void {
+    var v := verify.Verifier.New(a)
+    ids := self.made.Items()
+    if ids.Len() == 1 {
+        try self.PublishOne(mut v, a, code, limits, ids[0])
+        return
+    }
+    var image := try a.Sub()
+    defer image.Free()
+    for idx in ids {
+        try self.PublishOne(mut v, &image, code, limits, idx)
+        image.Reset()
+    }
+}
+
+ScriptSink.PublishOne(&self, v: mut verify.Verifier, a: &Arena, code: &ScriptCode, limits: &verify.Limits, idx: u32): (OutOfMemory | ScriptRefused)!void {
+    verify.VerifyAndPublish(v, a, code.cap, self.inner.code_table.States(), idx, limits, self) else err {
+        match err {
+            OutOfMemory { fail OutOfMemory }
+            _ { fail ScriptRefused(why: Refusal.Verifier) }
+        }
+    }
+}
+
 // Record `at`'s capture descriptors.
 ScriptSink.CapturesAt(&self, at: int): []lumen.CaptureDesc from self {
     end := self.cap_end.Items()
@@ -333,13 +360,10 @@ TryLoadVerifiedCache(
     root := root_opt else {
         return none
     }
-    var v := verify.Verifier.New(a)
-    for idx in sink.made.Items() {
-        verify.VerifyAndPublish(mut v, a, code.cap, sink.inner.code_table.States(), idx, &ScriptLimits, &sink) else err {
-            match err {
-                OutOfMemory { fail OutOfMemory }
-                _ { return none }
-            }
+    sink.Publish(a, code, &ScriptLimits) else err {
+        match err {
+            OutOfMemory { fail OutOfMemory }
+            _ { return none }
         }
     }
     try env.jobs.RecordScriptSources(name, text.AsBytes(), sink.made.Items(), sink.bodies.Items())
@@ -455,15 +479,7 @@ CompileModuleCode(
     }
     var limits := ScriptLimits
     limits.module_vars = cm.module_var_count
-    var v := verify.Verifier.New(a)
-    for idx in sink.made.Items() {
-        verify.VerifyAndPublish(mut v, a, code.cap, sink.inner.code_table.States(), idx, &limits, &sink) else err {
-            return match err {
-                OutOfMemory { fail OutOfMemory }
-                _ { fail ScriptRefused(why: Refusal.Verifier) }
-            }
-        }
-    }
+    try sink.Publish(a, code, &limits)
     try jobs.RecordScriptSources(name, text.AsBytes(), sink.made.Items(), sink.bodies.Items())
     made_copy := try a.Slice[u32](sink.made.Len())
     for i in 0..sink.made.Len() {
@@ -569,15 +585,7 @@ ParseCompileAndCache[C: BytecodeCache](
         }
     }
     (entry: sealed_opt, inner: sink) := writer.Seal(fn_index, key, build_id)
-    var v := verify.Verifier.New(a)
-    for idx in sink.made.Items() {
-        verify.VerifyAndPublish(mut v, a, code.cap, sink.inner.code_table.States(), idx, &ScriptLimits, &sink) else err {
-            return match err {
-                OutOfMemory { fail OutOfMemory }
-                _ { fail ScriptRefused(why: Refusal.Verifier) }
-            }
-        }
-    }
+    try sink.Publish(a, code, &ScriptLimits)
     if sealed := sealed_opt {
         try bcache.Put(key, sealed)
     }
@@ -675,15 +683,7 @@ Compile(table: mut trusted.CodeTable, code: &ScriptCode, a: &Arena, unit: &prism
             }
         }
     }
-    var v := verify.Verifier.New(a)
-    for idx in sink.made.Items() {
-        verify.VerifyAndPublish(mut v, a, code.cap, sink.inner.code_table.States(), idx, &limits, &sink) else err {
-            return match err {
-                OutOfMemory { fail OutOfMemory }
-                _ { fail ScriptRefused(why: Refusal.Verifier) }
-            }
-        }
-    }
+    try sink.Publish(a, code, &limits)
     try jobs.RecordScriptSources(name, text, sink.made.Items(), sink.bodies.Items())
     return fn_index
 }
@@ -706,15 +706,7 @@ export CompileIsolatedBody(
             _ { fail ScriptRefused(why: Refusal.Generator) }
         }
     }
-    var v := verify.Verifier.New(a)
-    for idx in sink.made.Items() {
-        verify.VerifyAndPublish(mut v, a, code.cap, sink.inner.code_table.States(), idx, &ScriptLimits, &sink) else err {
-            return match err {
-                OutOfMemory { fail OutOfMemory }
-                _ { fail ScriptRefused(why: Refusal.Verifier) }
-            }
-        }
-    }
+    try sink.Publish(a, code, &ScriptLimits)
     return fn_index
 }
 

@@ -1,6 +1,5 @@
 import oct_front.lumen
 import oct_front.lumen.cache
-import oct_front.lumen.verify
 import oct_front.prism
 import oct_heap.word
 
@@ -35,13 +34,10 @@ TryLoadVerifiedModuleCache(
     }
     var limits := ScriptLimits
     limits.module_vars = cm.module_var_count
-    var v := verify.Verifier.New(a)
-    for idx in sink.made.Items() {
-        verify.VerifyAndPublish(mut v, a, code.cap, sink.inner.code_table.States(), idx, &limits, &sink) else err {
-            return match err {
-                OutOfMemory { fail OutOfMemory }
-                _ { none }
-            }
+    sink.Publish(a, code, &limits) else err {
+        match err {
+            OutOfMemory { fail OutOfMemory }
+            _ { return none }
         }
     }
     try env.jobs.RecordScriptSources(name, text.AsBytes(), sink.made.Items(), sink.bodies.Items())
@@ -96,15 +92,7 @@ ParseCompileModuleAndCache[C: BytecodeCache](
     (entry: sealed_opt, inner: sink) := writer.SealModuleWithVxts(&cm, key, build_id, unit.vx_type_summary)
     var limits := ScriptLimits
     limits.module_vars = cm.module_var_count
-    var v := verify.Verifier.New(a)
-    for idx in sink.made.Items() {
-        verify.VerifyAndPublish(mut v, a, code.cap, sink.inner.code_table.States(), idx, &limits, &sink) else err {
-            return match err {
-                OutOfMemory { fail OutOfMemory }
-                _ { fail ScriptRefused(why: Refusal.Verifier) }
-            }
-        }
-    }
+    try sink.Publish(a, code, &limits)
     if sealed := sealed_opt {
         try bcache.Put(key, sealed)
     }
@@ -185,13 +173,10 @@ EvaluateLumaEntry(
     if meta := &compiled {
         limits.module_vars = meta.module_var_count
     }
-    var v := verify.Verifier.New(a)
-    for idx in sink.made.Items() {
-        verify.VerifyAndPublish(mut v, a, code.cap, sink.inner.code_table.States(), idx, &limits, &sink) else err {
-            return match err {
-                OutOfMemory { fail OutOfMemory }
-                _ { fail cache.LumaError(kind: cache.LumaErrorKind.VerifyFailed) }
-            }
+    sink.Publish(a, code, &limits) else err {
+        match err {
+            OutOfMemory { fail OutOfMemory }
+            _ { fail cache.LumaError(kind: cache.LumaErrorKind.VerifyFailed) }
         }
     }
     cm := compiled else {

@@ -358,6 +358,8 @@ DecodeAndVerifyAppCodeBundle(
         }
     }
     var v := verify.Verifier.New(a)
+    var record := try a.Sub()
+    defer record.Free()
     for i in 0..Cast[int](fn_cnt) {
         limits := verify.Limits(
             intrinsics: realm.IntrinsicCount,
@@ -365,12 +367,13 @@ DecodeAndVerifyAppCodeBundle(
             messages: lumen.MessageCount,
             module_vars: mvcs.Items()[i],
         )
-        verify.VerifyAndPublish(mut v, a, verify_cap, sink.inner.code_table.States(), made_map[i], &limits, &sink) else err {
+        verify.VerifyAndPublish(mut v, &record, verify_cap, sink.inner.code_table.States(), made_map[i], &limits, &sink) else err {
             return match err {
                 OutOfMemory { fail OutOfMemory }
                 _ { fail image.CorruptPayload }
             }
         }
+        record.Reset()
     }
     return DecodedCodeBundle(
         code_fn_map: made_map[..],
