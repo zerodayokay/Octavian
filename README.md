@@ -16,7 +16,7 @@
   <a href="doc/security.md"><img src="https://img.shields.io/badge/unsafe%20blocks-90%20(0%20in%20core)-10b981" alt="Unsafe Perimeter"></a>
 </p>
 
-**Testing the pre-alpha** — [0.5.1-prealpha.1](CHANGELOG.md#051-prealpha1) improves typed-array operations, JSON, strings and collection reuse. [See measured results and limitations](doc/prealpha-measurements.md).
+**Testing the pre-alpha** — [0.5.1-prealpha.2](CHANGELOG.md#051-prealpha2) fixes a Helios JIT error on Linux x86-64 and improves typed-array operations, JSON, strings and collection reuse. [See measured results and limitations](doc/prealpha-measurements.md).
 
 **New in [Octavian 0.5.0](CHANGELOG.md#050)** — Run the optimizing JIT on Linux x86-64, start agents from prepared application snapshots, and exchange UTF-8 JSON directly with the host. Source builds and CI use [Mk 0.10.0](MK_VERSION).
 

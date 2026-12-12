@@ -2,12 +2,13 @@
 
 All notable user-facing changes to Octavian are documented here.
 
-## 0.5.1-prealpha.1
+## 0.5.1-prealpha.2
 
 This pre-alpha targets applications that reuse buffers, process JSON records and keep collections between requests. It uses the same Mk 0.10.0 toolchain as 0.5.0.
 
 ### JavaScript behavior
 
+- Helios preserves a constant when the next instruction moves it into a fixed argument register. On Linux x86-64, a loop such as `arr.push(1)` could start pushing the loop counter after switching to optimized code.
 - `TypedArray.prototype.slice` now reads and writes in order when a species constructor returns a view that overlaps the source. Matching element types preserve the original bytes, including NaN payloads.
 - `TypedArray.prototype.set` continues reading and converting array-like input if a getter detaches the target. An initially detached target still throws.
 - JSON serialization and reviver walks propagate errors from revoked proxies before enumerating keys. A revoked proxy passed as a replacer also throws.
@@ -20,7 +21,11 @@ This pre-alpha targets applications that reuse buffers, process JSON records and
 - Literal `replaceAll` avoids per-match substrings and checks the result length before allocating it. Bounded `lastIndexOf` searches from the right on eligible strings.
 - JSON parsing handles short decimal tokens directly. Stringification uses inline space for small outputs and indexes wide replacer lists while preserving key order.
 
-See the [workloads and paired measurements](doc/prealpha-measurements.md) for the tested cases, tradeoffs and reproduction commands.
+See the [workloads and paired measurements](doc/prealpha-measurements.md) for the tested cases, tradeoffs and reproduction commands. A [targeted Test262 run](doc/conformance.md) across 13 built-in directories gained 12 passing variants with no regressions. There are still 48 known failures in those directories.
+
+## 0.5.1-prealpha.1
+
+This candidate was superseded before publication after Linux testing exposed the Helios constant argument bug. Use 0.5.1-prealpha.2.
 
 ## 0.5.0
 

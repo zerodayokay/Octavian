@@ -2,7 +2,13 @@
 
 Octavian targets modern ECMAScript (ES2025/ES2026) along with built-in TypeScript and JSX syntax support. Conformance is measured continuously against the official TC39 Test262 suite and Octavian's TypeScript/JSX conformance runner (`oct_tsconf`).
 
-## Test262 results
+## 0.5.1 pre-alpha spot check
+
+On Windows x86-64, the default configuration passed 6,814 variants, failed 48 and skipped 33 across 13 built-in directories at Test262 revision `2e58f87d8350ad51224617a041c6e041d52f8444`. The comparison build from [ed23d7b9](https://github.com/zerodayokay/Octavian/commit/ed23d7b9b3cfac79f2ffe4397cc121d5f94f8d72) passed 6,802 and failed 60 with the same skips. Twelve variants improved, none regressed, and neither run crashed or timed out.
+
+The sample covers JSON, RegExp, ArrayBuffer, Map, Set, WeakMap, WeakSet, String `replaceAll` and `lastIndexOf`, and TypedArray `fill`, `set`, `copyWithin` and `slice`. Remaining failures include cross-realm behavior and BigInt serialization. Eighteen old failure expectations were removed after the corresponding cases passed in both default and interpreter-only runs. Six already passed on the comparison build.
+
+## Previous full Test262 results
 
 Measured on the full non-`intl402` Test262 suite (pinned commit `2e58f87d8350ad51224617a041c6e041d52f8444`):
 
@@ -13,7 +19,7 @@ Measured on the full non-`intl402` Test262 suite (pinned commit `2e58f87d8350ad5
 | **Timeouts** | **0** | **0** |
 | **Interpreter vs JIT divergences** | **0 across all 98,069 entries** | **0 across all 98,069 entries** |
 
-Both configurations produce bit-for-bit identical pass/fail verdicts across the entire suite, confirming semantic equivalence between `Ray`, `Glint`, and `Helios`.
+Both configurations produced the same verdicts in this run. Individual tests may finish before reaching a higher compilation tier. The shell regression suite also exercises forced optimization.
 
 ## Supported ECMAScript features
 
