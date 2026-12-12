@@ -82,3 +82,4 @@ pattern_close pass
 iteration_scope pass
 delegated_results pass
 promise_try pass
+generator_roots pass

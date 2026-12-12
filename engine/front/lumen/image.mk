@@ -2,7 +2,7 @@
 // verifier decodes and Ray executes in place.
 //
 // What: ImageCodeOffset, ImageDirOffset, ImageSec*, ImageOff*, WriteImage, ReadImage,
-// ImageFunctionInfo, ImageFunction, ImageCaptureCount, ImageCapture, ImageFlags, and ImageImportCell.
+// ImageFunctionInfo, ImageFunction, ImageSuspendMap, ImageCaptureCount, ImageCapture, ImageFlags, and ImageImportCell.
 //
 // How: lays out a 112-byte little-endian header plus section directory followed by 8-byte-aligned
 // sections; ReadLayout validates every offset, alignment, and total size before decoding.
@@ -83,6 +83,14 @@ const SecCount: int = 11
 
 // Entry bytes of each section, in directory order.
 const SecEntryBytes: [SecCount]int = [1, ImageConstBytes, 1, 1, ImageHandlerBytes, 16, 1, 8, 1, 1, 12]
+
+// Section directory entries are (offset, count) u32 pairs. A suspension
+// row contains a PC pair followed by a bitmap offset and its width.
+const DirEntryBytes: int = 8
+const DirCountOffset: int = 4
+const SuspendMapOffset: int = 8
+const SuspendMapWidth: int = 12
+const MapBitsPerByte: int = 8
 
 // The header fields' offsets, exported for oct_jit.layout: generated code and the compilers read the header in place.
 
@@ -250,8 +258,8 @@ PutSmallTables(img: mut []u8, lay: &Layout, rec: &CodeRecord) {
     for sp in rec.suspends.Items() {
         Put32(img, at, sp.suspend_pc)
         Put32(img, at + 4, sp.resume_pc)
-        Put32(img, at + 8, sp.live_bitmap_off)
-        Put16(img, at + 12, sp.live_bitmap_bits)
+        Put32(img, at + SuspendMapOffset, sp.live_bitmap_off)
+        Put16(img, at + SuspendMapWidth, sp.live_bitmap_bits)
         at += SecEntryBytes[SecSuspends]
     }
     at = lay.offs[SecCaptures]
@@ -413,8 +421,8 @@ ReadSuspends(a: &Arena, sec: []u8): OutOfMemory!List[SuspendEntry] from a {
         try l.Push(SuspendEntry(
             suspend_pc: U32Of(e, 0),
             resume_pc: U32Of(e, 4),
-            live_bitmap_off: U32Of(e, 8),
-            live_bitmap_bits: U16Of(e, 12),
+            live_bitmap_off: U32Of(e, SuspendMapOffset),
+            live_bitmap_bits: U16Of(e, SuspendMapWidth),
         ))
     }
     return l
@@ -471,6 +479,44 @@ export ImageFunction(img: []u8): ?ImageFunctionInfo {
         return none
     }
     return some(ImageFunctionInfo(kind: kind, strict: (U16Of(img, ImageOffFlags) & FlagStrict) != 0, length: U16Of(img, ImageOffLength), name_atom: U32Of(img, ImageOffName)))
+}
+
+/// Live locals and temporaries of one suspension point. Register zero
+/// here is the first local, after this and the formal arguments.
+export view struct SuspendMap {
+    bitmap: []u8
+    width: u32
+}
+
+/// Whether the saved register must survive a suspension at this row.
+export SuspendMap.KeepsReg(&self, reg: u32): bool {
+    return reg < self.width && BitmapHas(self.bitmap, int(reg))
+}
+
+/// Read a verified suspension map in place. Validate both directory
+/// entries, the matching instruction and register width before slicing.
+export ImageSuspendMap(img: []u8, index: u32, pc: u32, regs: u32): ?SuspendMap from img {
+    if img.Len() < ImageCodeOffset {
+        return none
+    }
+    rows := ImageDirOffset + DirEntryBytes * SecSuspends
+    maps := ImageDirOffset + DirEntryBytes * SecBitmaps
+    if index >= U32Of(img, rows + DirCountOffset) {
+        return none
+    }
+    at := int(U32Of(img, rows)) + int(index) * SecEntryBytes[SecSuspends]
+    if at < ImageCodeOffset || at + SecEntryBytes[SecSuspends] > img.Len() ||
+        U32Of(img, at) != pc || u32(U16Of(img, at + SuspendMapWidth)) != regs {
+        return none
+    }
+    off := int(U32Of(img, maps))
+    len := int(U32Of(img, maps + DirCountOffset))
+    first := int(U32Of(img, at + SuspendMapOffset))
+    span := (int(regs) + MapBitsPerByte - 1) / MapBitsPerByte
+    if off < ImageCodeOffset || off + len > img.Len() || first + span > len {
+        return none
+    }
+    return some(SuspendMap(bitmap: img[off + first..off + first + span], width: regs))
 }
 
 /// The number of capture descriptors of image `img`: what CreateClosure copies into the closure, or 0 for a

@@ -295,7 +295,7 @@ AsyncGenResumeNext(env: mut Env, gen_w: word.Value): word.Value {
 
         if state == GenStateSuspendedStart && word.UnboxInt32(t.Load(&*env.vs, 3 +% u64(AsyncReqOffMode))) != lumen.ResumeNext {
             _ = SetGenHeader(env, &t, 0, GenKindAsyncGen, GenStateCompleted, flags)
-            _ = GenSlotSetRaw(env, &t, 0, GenSlotSavedRegs, word.Undefined)
+            DiscardGenExecution(env, &t)
             state = GenStateCompleted
         }
         if state == GenStateCompleted {

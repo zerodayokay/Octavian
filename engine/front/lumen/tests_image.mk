@@ -79,6 +79,21 @@ test "image: every table round-trips, and the writer's bytes are a fixed point o
     Assert(BytesEqual(WriteImage(sys.arena, &back).Must(), img))
 }
 
+test "image: suspend maps select live registers and reject wrong or truncated rows" (sys: &System) {
+    var cb := FullBuilder(sys.arena).Must()
+    rec := cb.Build().Must()
+    img := WriteImage(sys.arena, &rec).Must()
+    pc := rec.suspends.Items()[0].suspend_pc
+    regs := u32(rec.reg_count)
+    live := ImageSuspendMap(img, 0, pc, regs).Must()
+    Assert(!live.KeepsReg(0) && live.KeepsReg(1) && !live.KeepsReg(2) && live.KeepsReg(4))
+    Assert(!live.KeepsReg(regs) && ImageSuspendMap(img, 1, pc, regs).IsNone())
+    Assert(ImageSuspendMap(img, 0, pc + 1, regs).IsNone())
+    Assert(ImageSuspendMap(img, 0, pc, regs + 1).IsNone())
+    Assert(ImageSuspendMap(img[0..DirOff(img, SecBitmaps)], 0, pc, regs).IsNone())
+    Assert(ImageSuspendMap(img[0..ImageDirOffset], 0, pc, regs).IsNone())
+}
+
 test "image: the code sits at a constant offset, and constants and handler entries are O(1) from the directory" (sys: &System) {
     var cb := FullBuilder(sys.arena).Must()
     rec := cb.Build().Must()

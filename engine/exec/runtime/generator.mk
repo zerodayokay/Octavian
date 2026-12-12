@@ -6,7 +6,6 @@
 
 import oct_front.lumen
 import oct_heap.cx
-import oct_heap.roots
 import oct_heap.stack
 import oct_heap.word
 import oct_object.cell
@@ -232,7 +231,7 @@ FindFrameGenerator(env: mut Env, fp: u64): ?word.Value {
             if GenStateOfHeader(hdr) == GenStateExecuting {
                 greg := GenSlotGet(&*env, g_idx, GenSlotGenReg)
                 afp := GenSlotGet(&*env, g_idx, GenSlotActiveFp)
-                if word.IsInt32(greg) && u32(Cast[u32](word.UnboxInt32(greg))) == r && !word.IsUndefined(afp) && UnboxU64Num(afp) == fp {
+                if word.IsInt32(greg) && word.UnboxInt32(greg) == Trunc[i32](r) && !word.IsUndefined(afp) && UnboxU64Num(afp) == fp {
                     return some(v)
                 }
             }
@@ -251,129 +250,6 @@ FindFrameGenerator(env: mut Env, fp: u64): ?word.Value {
         return some(tla)
     }
     return none
-}
-
-// Saves all registers & overflow args of frame `fp` into `t[gen_slot]`'s state CaptureList cleanly under moving GC.
-// Allocates `saved_cl` FIRST (while `fp` is still live & rooted on VM stack), then copies frame cells without allocating!
-SaveFrameIntoGen(env: mut Env, fp: u64, t: &Temps, gen_slot: u64, resume_pc: u32, suspend_pc: u32, dest_reg: u32): word.Value {
-    fn_idx := stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))
-    e := env.code.GetFunction(fn_idx) else {
-        return InternalIn(env)
-    }
-    argc := Trunc[u32](env.vs.ReadFrameCell(fp, stack.CellArgc))
-    arity := u32(e.Arity())
-    regs := u32(e.Regs())
-    max_args := if argc > arity { argc } else { arity }
-    cell_count := regs +% max_args
-    saved_len := cell_count +% 3
-
-    var sc := env.scratch.Sub() else {
-        return InternalIn(env)
-    }
-    defer sc.Free()
-    undefs := sc.Slice[word.Value](Cast[int](saved_len)) else {
-        return Fault(env, OutOfMemory)
-    }
-    for i in 0..Cast[int](saved_len) {
-        undefs[i] = word.Undefined
-    }
-    // Allocate CaptureList filled with Undefined FIRST so any GC moves both `fp` cells and `t[gen_slot]` together!
-    var h1 := HeapOf(mut *env.s)
-    saved_idx := closure.NewCaptureList(mut h1, undefs[..]) else err {
-        return Fault(env, err)
-    }
-    // Zero allocations from here to return: copy live post-GC words straight from `fp` into `saved_idx`.
-    saved_bytes := closure.CaptureListBytes(saved_len)
-    if !h1.StoreValue(saved_idx, saved_bytes, closure.OffCaptureListWords, word.BoxInt32(Trunc[i32](argc))) ||
-        !h1.StoreValue(saved_idx, saved_bytes, closure.OffCaptureListWords +% 8, word.BoxInt32(Trunc[i32](arity))) ||
-        !h1.StoreValue(saved_idx, saved_bytes, closure.OffCaptureListWords +% 16, word.BoxInt32(Trunc[i32](regs))) {
-        return InternalIn(env)
-    }
-    var i: u32 = 0
-    for i < cell_count {
-        v := env.vs.ReadFrameCell(fp, stack.CellArgsBase +% u64(i))
-        off := closure.OffCaptureListWords +% (u64(i +% 3) << 3)
-        if !h1.StoreValue(saved_idx, saved_bytes, off, v) {
-            return InternalIn(env)
-        }
-        i = i +% 1
-    }
-    // Store saved_idx immediately via `h1` (zero allocations since `NewCaptureList`), then set remaining state slots via rooted `t[gen_slot]`.
-    st_bytes := closure.CaptureListBytes(GenStateLen)
-    if !h1.StoreValue(h1.LoadU32(word.RefIndex(t.Load(&*env.vs, gen_slot)), GenCellBytes, OffGenStateRef), st_bytes, closure.OffCaptureListWords +% (u64(GenSlotSavedRegs) << 3), word.EncodeObjectUnchecked(saved_idx)) {
-        return InternalIn(env)
-    }
-    _ = GenSlotSetRaw(env, t, gen_slot, GenSlotThis, env.vs.ReadReg(fp, 0))
-    _ = GenSlotSetRaw(env, t, gen_slot, GenSlotFnIndex, BoxU64Num(u64(fn_idx)))
-    _ = GenSlotSetRaw(env, t, gen_slot, GenSlotResumePc, BoxU64Num(u64(resume_pc)))
-    _ = GenSlotSetRaw(env, t, gen_slot, GenSlotSuspendPc, BoxU64Num(u64(suspend_pc)))
-    _ = GenSlotSetRaw(env, t, gen_slot, GenSlotDestReg, word.BoxInt32(Trunc[i32](dest_reg)))
-    _ = GenSlotSetRaw(env, t, gen_slot, GenSlotActiveFp, word.Undefined)
-    return word.Undefined
-}
-
-// Pushes a fresh Lumen frame for suspended generator `t[gen_slot]` and restores every saved cell (100% moving-GC-safe).
-PushAndRestoreGenFrame(env: mut Env, t: &Temps, gen_slot: u64): ?u64 {
-    g_idx := word.RefIndex(t.Load(&*env.vs, gen_slot))
-    saved_w := GenSlotGet(&*env, g_idx, GenSlotSavedRegs)
-    if !word.IsObject(saved_w) {
-        _ = InternalIn(env)
-        return none
-    }
-    saved_idx := word.RefIndex(saved_w)
-    saved_len := CaptureListLenIn(&*env, saved_idx)
-    if saved_len < 3 {
-        _ = InternalIn(env)
-        return none
-    }
-    argc_w := CaptureListAtIn(&*env, saved_idx, saved_len, 0)
-    argc := Cast[u32](word.UnboxInt32(argc_w))
-    arity_w := CaptureListAtIn(&*env, saved_idx, saved_len, 1)
-    arity := Trunc[u16](Cast[u32](word.UnboxInt32(arity_w)))
-    regs_w := CaptureListAtIn(&*env, saved_idx, saved_len, 2)
-    regs := Trunc[u16](Cast[u32](word.UnboxInt32(regs_w)))
-    fn_w := GenSlotGet(&*env, g_idx, GenSlotFnIndex)
-    fn_idx := Trunc[u32](UnboxU64Num(fn_w))
-    callee := GenSlotGet(&*env, g_idx, GenSlotCallee)
-    nt := GenSlotGet(&*env, g_idx, GenSlotNewTarget)
-    this_v := GenSlotGet(&*env, g_idx, GenSlotThis)
-
-    fp := env.s.agent_cx.vm_sp
-    f := CallFrame(
-        fn_index: fn_idx,
-        arity: arity,
-        regs: regs,
-        argc: argc,
-        return_state: 0,
-        callee: callee,
-        new_target: nt,
-        this: this_v,
-        realm: Trunc[uint](env.realm.RecordAddr()),
-    )
-    var rh := roots.Heap.New(mut *env.s.agent_cx, env.pk) else {
-        _ = InternalIn(env)
-        return none
-    }
-    if word.IsSentinel(PushFrame(mut rh, mut *env.vs, &f)) {
-        _ = ThrowIn(env, ErrorKind.RangeError, "Maximum call stack size exceeded")
-        return none
-    }
-    Prologue(mut *env.vs, fp, arity, regs, argc)
-    // Reload post-PushFrame `g_idx` and `saved_idx` (no allocations below).
-    g_now := word.RefIndex(t.Load(&*env.vs, gen_slot))
-    s_now := word.RefIndex(GenSlotGet(&*env, g_now, GenSlotSavedRegs))
-    s_len := CaptureListLenIn(&*env, s_now)
-    var i: u32 = 3
-    for i < s_len {
-        env.vs.WriteFrameCell(fp, stack.CellArgsBase +% u64(i -% 3), CaptureListAtIn(&*env, s_now, s_len, i))
-        i = i +% 1
-    }
-    _ = GenSlotSetRaw(env, t, gen_slot, GenSlotActiveFp, BoxU64Num(fp))
-    greg := GenSlotGet(&*env, word.RefIndex(t.Load(&*env.vs, gen_slot)), GenSlotGenReg)
-    if word.IsInt32(greg) && word.UnboxInt32(greg) < 0 {
-        SetTlaEntry(env, fp, t.Load(&*env.vs, gen_slot))
-    }
-    return some(fp)
 }
 
 SetTlaEntry(env: mut Env, fp: u64, val: word.Value) {
@@ -489,7 +365,7 @@ YieldAt(env: mut Env, fp: u64, x: &Exited, delegated: bool): Resume {
         return Resume(fp: fp, pc: x.ins.pc, raise: word.Exc)
     }
 
-    sv := SaveFrameIntoGen(env, fp, &t, 0, x.next, x.ins.pc, dest_reg)
+    sv := SaveFrameIntoGen(env, fp, &t, x, dest_reg)
     if word.IsSentinel(sv) {
         is_term := sv == word.Term
         Release(env, t)
@@ -545,6 +421,14 @@ GenResumeModeAt(env: mut Env, fp: u64, x: &Exited): Resume {
     rval := GenSlotGet(&*env, g_idx, GenSlotResumeVal)
     env.vs.WriteReg(fp, Reg(x, 0), if word.IsInt32(mode) { mode } else { word.BoxInt32(0) })
     env.vs.WriteReg(fp, Reg(x, 1), rval)
+    // The frame now owns the resumption value. Do not pin it for the
+    // lifetime of the generator if it is dead at the next suspension.
+    if word.IsReference(rval) {
+        if st := GenStateListIdx(&*env, g_idx) {
+            var h := HeapOf(mut *env.s)
+            _ = h.StoreValue(st, closure.CaptureListBytes(GenStateLen), closure.CaptureListBytes(GenSlotResumeVal), word.Undefined)
+        }
+    }
     return Resume(fp: fp, pc: x.next, raise: word.Undefined)
 }
 
@@ -598,7 +482,7 @@ AwaitAt(env: mut Env, fp: u64, x: &Exited): Resume {
         Release(env, t)
         return Resume(fp: fp, pc: x.ins.pc, raise: if term { word.Term } else { word.Exc })
     }
-    sv := SaveFrameIntoGen(env, fp, &t, 0, x.next, x.ins.pc, dest_reg)
+    sv := SaveFrameIntoGen(env, fp, &t, x, dest_reg)
     if word.IsSentinel(sv) {
         is_term := sv == word.Term
         Release(env, t)
@@ -672,8 +556,7 @@ AsyncFinishAt(env: mut Env, fp: u64, x: &Exited, is_throw: bool): Resume {
     flags := GenFlagsOfHeader(hdr)
     was_initial := (flags & GenFlagInitialReturned) == 0
     _ = SetGenHeader(env, &t0, 0, kind, GenStateCompleted, flags | GenFlagInitialReturned)
-    _ = GenSlotSetRaw(env, &t0, 0, GenSlotSavedRegs, word.Undefined)
-    _ = GenSlotSetRaw(env, &t0, 0, GenSlotActiveFp, word.Undefined)
+    DiscardGenExecution(env, &t0)
     gen_saved := t0.Load(&*env.vs, 0)
     val_saved := t0.Load(&*env.vs, 1)
     ReleaseAndPopGenFrame(mut *env.s.agent_cx, mut *env.vs, t0, fp)
@@ -778,14 +661,12 @@ AsyncResumeNative(env: mut Env, fp: u64, is_reject: bool): word.Value {
             env.s.agent_cx.pending = word.Undefined
             t.Store(mut *env.vs, 1, err_v)
             _ = SetGenHeader(env, &t, 0, kind, GenStateCompleted, flags)
-            _ = GenSlotSetRaw(env, &t, 0, GenSlotSavedRegs, word.Undefined)
-            _ = GenSlotSetRaw(env, &t, 0, GenSlotActiveFp, word.Undefined)
+            DiscardGenExecution(env, &t)
             _ = FinishAsyncAbrupt(env, &t, 0, 1)
         } else if kind == GenKindAsyncFn {
             t.Store(mut *env.vs, 1, res)
             _ = SetGenHeader(env, &t, 0, kind, GenStateCompleted, flags)
-            _ = GenSlotSetRaw(env, &t, 0, GenSlotSavedRegs, word.Undefined)
-            _ = GenSlotSetRaw(env, &t, 0, GenSlotActiveFp, word.Undefined)
+            DiscardGenExecution(env, &t)
             _ = FinishAsyncNormal(env, &t, 0, 1)
         }
     }
@@ -821,7 +702,7 @@ GenProtoMethodNative(env: mut Env, fp: u64, mode: i32): word.Value {
     // ECMA-262 27.5.3.4 GeneratorResumeAbrupt step 6: `.return` / `.throw` on SuspendedStart completes immediately!
     if state == GenStateSuspendedStart && mode != lumen.ResumeNext {
         _ = SetGenHeader(env, &t, 0, GenKindSync, GenStateCompleted, flags)
-        _ = GenSlotSetRaw(env, &t, 0, GenSlotSavedRegs, word.Undefined)
+        DiscardGenExecution(env, &t)
         if mode == lumen.ResumeThrow {
             env.s.agent_cx.pending = t.Load(&*env.vs, 1)
             return word.Exc
@@ -851,15 +732,13 @@ GenProtoMethodNative(env: mut Env, fp: u64, mode: i32): word.Value {
     st_after := GenStateOfHeader(GenHeaderOf(&*env, word.RefIndex(t.Load(&*env.vs, 0))))
     if word.IsSentinel(t.Load(&*env.vs, 1)) {
         _ = SetGenHeader(env, &t, 0, GenKindSync, GenStateCompleted, flags)
-        _ = GenSlotSetRaw(env, &t, 0, GenSlotSavedRegs, word.Undefined)
-        _ = GenSlotSetRaw(env, &t, 0, GenSlotActiveFp, word.Undefined)
+        DiscardGenExecution(env, &t)
         return t.Load(&*env.vs, 1)
     }
     // If YieldAt suspended, `st_after` is already `GenStateSuspendedYield` and `res` is `{ value, done: false }`.
     if st_after == GenStateExecuting {
         _ = SetGenHeader(env, &t, 0, GenKindSync, GenStateCompleted, flags)
-        _ = GenSlotSetRaw(env, &t, 0, GenSlotSavedRegs, word.Undefined)
-        _ = GenSlotSetRaw(env, &t, 0, GenSlotActiveFp, word.Undefined)
+        DiscardGenExecution(env, &t)
         return CreateIterResultObject(env, t.Load(&*env.vs, 1), true)
     }
     return t.Load(&*env.vs, 1)
