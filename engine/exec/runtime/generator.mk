@@ -363,16 +363,16 @@ YieldAt(env: mut Env, fp: u64, x: &Exited, delegated: bool): Resume {
     if delegated {
         return Resume(fp: SuspendReturnFp, pc: 0, raise: val_saved)
     }
+    if kind == GenKindSync {
+        // The caller owns the generator. The result helper roots the value.
+        return Resume(fp: SuspendReturnFp, pc: 0, raise: CreateIterResultObject(env, val_saved, false))
+    }
     // Re-root across post-pop allocations (`CreateIterResultObject` / `AsyncGenResolveNext`).
     init_y2 := [gen_saved, val_saved]
     t2 := ReserveTopWith(env, &init_y2) else {
         return Resume(fp: SuspendReturnFp, pc: 0, raise: word.Exc)
     }
     defer Release(env, t2)
-    if kind == GenKindSync {
-        ir := CreateIterResultObject(env, t2.Load(&*env.vs, 1), false)
-        return Resume(fp: SuspendReturnFp, pc: 0, raise: ir)
-    }
     // AsyncGenerator yield: resolve head queued request with `{ value, done: false }` and pump next queued request.
     return Resume(fp: SuspendReturnFp, pc: 0, raise: ResolveYield(env, &t2))
 }
@@ -680,8 +680,11 @@ GenProtoMethodNative(env: mut Env, fp: u64, mode: i32): word.Value {
 
     _ = SetGenHeader(env, &t, 0, GenKindSync, GenStateExecuting, flags)
 
-    callee := GenSlotGet(&*env, word.RefIndex(t.Load(&*env.vs, 0)), GenSlotCallee)
-    prev_realm := SwitchEnvToCalleeRealm(env, callee)
+    var prev_realm: ?u32 = none
+    if env.realm.SecondaryRealmCount() != 0 {
+        callee := GenSlotGet(&*env, word.RefIndex(t.Load(&*env.vs, 0)), GenSlotCallee)
+        prev_realm = SwitchEnvToCalleeRealm(env, callee)
+    }
     defer RestoreEnvFromCalleeRealm(env, prev_realm)
 
     ray := env.ray else {

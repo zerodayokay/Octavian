@@ -121,11 +121,16 @@ AsyncGenEnqueue(env: mut Env, t: &Temps, gen_slot: u64, mode: i32, val_slot: u64
 AppendRequest(env: mut Env, q: &RequestQueue, t: &Temps, mode: i32, val_slot: u64, cap_base: u64): word.Value {
     base := q.Base(q.count)
     var h := HeapOf(mut *env.s)
-    // Publish the length last. A free slot holds only undefined.
-    if !h.StoreValue(q.idx, q.size, closure.CaptureListBytes(base +% AsyncReqOffMode), word.BoxInt32(mode)) ||
-        !h.StoreValue(q.idx, q.size, closure.CaptureListBytes(base +% AsyncReqOffVal), t.Load(&*env.vs, val_slot)) ||
-        !h.StoreValue(q.idx, q.size, closure.CaptureListBytes(base +% AsyncReqOffPromise), t.Load(&*env.vs, cap_base)) ||
-        !h.StoreValue(q.idx, q.size, closure.CaptureListBytes(QueueCount), word.BoxInt32(Trunc[i32](q.count +% 1))) {
+    // Publish the length last. Unused value and promise slots hold undefined.
+    value := t.Load(&*env.vs, val_slot)
+    if (!word.IsUndefined(value) && !h.StoreValue(q.idx, q.size, closure.CaptureListBytes(base +% AsyncReqOffVal), value)) ||
+        !h.StoreValue(q.idx, q.size, closure.CaptureListBytes(base +% AsyncReqOffPromise), t.Load(&*env.vs, cap_base)) {
+        return InternalIn(env)
+    }
+    // Only immediate numbers occupy the mode and length fields.
+    offsets := [closure.CaptureListBytes(base +% AsyncReqOffMode), closure.CaptureListBytes(QueueCount)]
+    values := [word.BoxInt32(mode), word.BoxInt32(Trunc[i32](q.count +% 1))]
+    if !env.s.bt.StoreRawFields(env.s.c, q.idx, q.size, &offsets, &values) {
         return InternalIn(env)
     }
     return word.Undefined
@@ -147,10 +152,12 @@ AsyncGenPeekOrPopInto(env: mut Env, gen_idx: u32, pop: bool, dst: &Temps, dst_ba
         return h.StoreValue(st, closure.CaptureListBytes(GenStateLen), closure.CaptureListBytes(GenSlotAsyncQueue), word.Undefined)
     }
     var h := HeapOf(mut *env.s)
-    for i in 0..AsyncReqStride {
-        if !h.StoreValue(q.idx, q.size, closure.CaptureListBytes(base +% i), word.Undefined) { return false }
-    }
+    // Discard references with barriers. Clear the immediate mode with the cursors.
+    if !word.IsUndefined(dst.Load(&*env.vs, dst_base +% u64(AsyncReqOffVal))) &&
+        !h.StoreValue(q.idx, q.size, closure.CaptureListBytes(base +% AsyncReqOffVal), word.Undefined) { return false }
+    if !h.StoreValue(q.idx, q.size, closure.CaptureListBytes(base +% AsyncReqOffPromise), word.Undefined) { return false }
     next := if q.count == 1 || q.head +% 1 == q.capacity { u32(0) } else { q.head +% 1 }
-    return h.StoreValue(q.idx, q.size, closure.CaptureListBytes(QueueHead), word.BoxInt32(Trunc[i32](next))) &&
-        h.StoreValue(q.idx, q.size, closure.CaptureListBytes(QueueCount), word.BoxInt32(Trunc[i32](q.count -% 1)))
+    offsets := [closure.CaptureListBytes(base +% AsyncReqOffMode), closure.CaptureListBytes(QueueHead), closure.CaptureListBytes(QueueCount)]
+    values := [word.Undefined, word.BoxInt32(Trunc[i32](next)), word.BoxInt32(Trunc[i32](q.count -% 1))]
+    return env.s.bt.StoreRawFields(env.s.c, q.idx, q.size, &offsets, &values)
 }

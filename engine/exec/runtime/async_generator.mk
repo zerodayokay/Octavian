@@ -14,7 +14,10 @@ AsyncGenResolveHead(env: mut Env, t: &Temps, gen_slot: u64, val_slot: u64, done:
     if !AsyncGenPeekOrPopInto(env, word.RefIndex(t.Load(&*env.vs, gen_slot)), true, &rt_t, 0) {
         return word.Undefined
     }
-    ir := CreateIterResultObject(env, t.Load(&*env.vs, val_slot), done)
+    // Only the removed promise is still needed. Use the other two
+    // slots to root the value and its iterator result during allocation.
+    rt_t.Store(mut *env.vs, u64(AsyncReqOffVal), t.Load(&*env.vs, val_slot))
+    ir := CreateIterResultIn(env, &rt_t, u64(AsyncReqOffVal), u64(AsyncReqOffMode), done)
     if word.IsSentinel(ir) {
         return ir
     }
@@ -38,22 +41,22 @@ AsyncGenRejectHead(env: mut Env, t: &Temps, gen_slot: u64, err_slot: u64): word.
 AsyncGenProtoMethodNative(env: mut Env, fp: u64, mode: i32): word.Value {
     this_v := env.vs.ReadReg(fp, 0)
     arg := Arg(&*env, fp, 0)
-    // Temps: 0=this, 1=arg, 2=cap_p, 3=cap_res, 4=cap_rej.
-    init_agp := [this_v, arg, PromiseConstructorOf(&*env), word.Undefined, word.Undefined]
+    // %Promise% has a fixed prototype. The executor and its resolving
+    // functions are internal, so the only observable allocation is p.
+    init_agp := [this_v, arg, word.Undefined]
     t := ReserveTopWith(env, &init_agp) else {
         return word.Exc
     }
     defer Release(env, t)
-    made := NewPromiseCapability(env, &t, 2, false)
-    if word.IsSentinel(made) {
-        return made
-    }
+    made := NewPromiseValue(env, word.Undefined)
+    if word.IsSentinel(made) { return made }
+    t.Store(mut *env.vs, 2, made)
     if !IsGeneratorObj(&*env, t.Load(&*env.vs, 0)) || GenKindOfHeader(GenHeaderOf(&*env, word.RefIndex(t.Load(&*env.vs, 0)))) != GenKindAsyncGen {
         // ECMA-262 27.6.3.3 AsyncGeneratorValidate: reject returned promise with TypeError (never sync throw!).
         _ = ThrowIn(env, ErrorKind.TypeError, "Method AsyncGenerator.prototype method called on incompatible receiver")
         err_v := env.s.agent_cx.pending
         env.s.agent_cx.pending = word.Undefined
-        sr := CapReject(env, &t, 2, err_v)
+        sr := RejectPromise(env, word.RefIndex(t.Load(&*env.vs, 2)), err_v)
         if word.IsSentinel(sr) {
             return sr
         }
@@ -120,8 +123,11 @@ AsyncGenResumeNext(env: mut Env, gen_w: word.Value): word.Value {
         // SuspendedStart (with Next) or SuspendedYield (with any mode): resume generator body!
         _ = SetGenHeader(env, &t, 0, GenKindAsyncGen, GenStateExecuting, flags)
 
-        callee := GenSlotGet(&*env, word.RefIndex(t.Load(&*env.vs, 0)), GenSlotCallee)
-        prev_realm := SwitchEnvToCalleeRealm(env, callee)
+        var prev_realm: ?u32 = none
+        if env.realm.SecondaryRealmCount() != 0 {
+            callee := GenSlotGet(&*env, word.RefIndex(t.Load(&*env.vs, 0)), GenSlotCallee)
+            prev_realm = SwitchEnvToCalleeRealm(env, callee)
+        }
         ray := env.ray else {
             RestoreEnvFromCalleeRealm(env, prev_realm)
             return InternalIn(env)
