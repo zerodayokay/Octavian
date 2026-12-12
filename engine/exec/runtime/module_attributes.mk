@@ -27,8 +27,8 @@ ImportAttributes(env: mut Env, sc: &Arena, options: word.Value): word.Value {
         return ThrowIn(env, ErrorKind.TypeError, "Import attributes must be an object")
     }
     t.Store(mut *env.vs, CopySource, attrs)
-    var empty := ReserveCopyKeys(env, sc, 0) else { return word.Exc }
-    defer empty.ReleaseKeys(env)
+    var empty := ReserveRootedWords(env, sc, 0) else { return word.Exc }
+    defer empty.ReleaseRoots(env)
     copied := CopySelectedData(env, sc, &t, &empty, CopyPurpose.ImportAttributes)
     if copied == word.False {
         return ThrowIn(env, ErrorKind.TypeError, "Import attribute values must be strings")

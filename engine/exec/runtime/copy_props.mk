@@ -10,47 +10,6 @@ import oct_object.elements
 import oct_object.shape
 import oct_object.value
 
-// A small list lives on the VM stack. An unusually large list spills to
-// generation-checked pins so the native temporary limit is not a JS limit.
-view struct CopyKeys {
-    slots: Temps
-    pins: List[u64]
-    count: u64
-}
-
-ReserveCopyKeys(env: mut Env, a: &Arena, count: u64): ?CopyKeys from a {
-    n := if count <= MaxTemps { count } else { MaxTemps }
-    slots := ReserveTop(env, n) else { return none }
-    return some(CopyKeys(slots: slots, pins: List[u64].New(a), count: count))
-}
-
-CopyKeys.PinKey(mut self, env: mut Env, i: u64, v: word.Value): bool {
-    if i < self.slots.count {
-        self.slots.Store(mut *env.vs, i, v)
-        return true
-    }
-    pin := PinJobRootGen(env, v) else { return false }
-    self.pins.Push(pin) else {
-        _ = UnpinJobRootGen(env, pin)
-        return false
-    }
-    return true
-}
-
-CopyKeys.ReadKey(&self, env: &Env, i: u64): word.Value {
-    if i < self.slots.count {
-        return self.slots.Load(&*env.vs, i)
-    }
-    return GetPinnedJobRootGen(env, self.pins.Items()[Cast[int](i - self.slots.count)])
-}
-
-CopyKeys.ReleaseKeys(mut self, env: mut Env) {
-    for p in self.pins.Items() {
-        _ = UnpinJobRootGen(env, p)
-    }
-    Release(env, self.slots)
-}
-
 // ToPropertyKey permits a Number to stand for its string. Normalize both
 // sides once, including -0 and named numbers such as NaN or 4294967295.
 CanonicalCopyKey(env: mut Env, v: word.Value): word.Value {
@@ -91,16 +50,16 @@ CopyDataPropsAt(env: mut Env, fp: u64, x: &Exited): word.Value {
     }
     defer sc.Free()
     run := x.ins.operands[2]
-    var excluded := ReserveCopyKeys(env, &sc, u64(run.count)) else {
+    var excluded := ReserveRootedWords(env, &sc, u64(run.count)) else {
         return word.Exc
     }
-    defer excluded.ReleaseKeys(env)
+    defer excluded.ReleaseRoots(env)
     for i in 0..run.count {
         kw := CanonicalCopyKey(env, env.vs.ReadReg(fp, Trunc[u32](run.val) +% i))
         if word.IsSentinel(kw) {
             return kw
         }
-        if !excluded.PinKey(env, u64(i), kw) {
+        if !excluded.AppendRoot(env, kw) {
             return Fault(env, OutOfMemory)
         }
     }
@@ -114,7 +73,7 @@ enum CopyPurpose {
 
 // Both CopyDataProperties and import() snapshot keys, then interleave
 // descriptor checks and reads in trap order. Only imports omit symbols.
-CopySelectedData(env: mut Env, sc: &Arena, t: &Temps, excluded: &CopyKeys, purpose: CopyPurpose): word.Value {
+CopySelectedData(env: mut Env, sc: &Arena, t: &Temps, excluded: &RootedWords, purpose: CopyPurpose): word.Value {
     // 2-3. Snapshot [[OwnPropertyKeys]] once, before any descriptors or values.
     from := ToObject(env, t.Load(&*env.vs, CopySource))
     if word.IsSentinel(from) {
@@ -130,12 +89,12 @@ CopySelectedData(env: mut Env, sc: &Arena, t: &Temps, excluded: &CopyKeys, purpo
     if word.IsSentinel(status) {
         return status
     }
-    var keys := ReserveCopyKeys(env, sc, Cast[u64](names.Len())) else {
+    var keys := ReserveRootedWords(env, sc, Cast[u64](names.Len())) else {
         return word.Exc
     }
-    defer keys.ReleaseKeys(env)
+    defer keys.ReleaseRoots(env)
     for i in 0..names.Len() {
-        if !keys.PinKey(env, Cast[u64](i), names.Items()[i]) {
+        if !keys.AppendRoot(env, names.Items()[i]) {
             return Fault(env, OutOfMemory)
         }
     }
@@ -147,7 +106,7 @@ CopySelectedData(env: mut Env, sc: &Arena, t: &Temps, excluded: &CopyKeys, purpo
         }
     }
     for i in 0..keys.count {
-        key := CanonicalCopyKey(env, keys.ReadKey(&*env, i))
+        key := CanonicalCopyKey(env, keys.RootAt(&*env, i))
         if word.IsSentinel(key) {
             return key
         }
@@ -162,7 +121,7 @@ CopySelectedData(env: mut Env, sc: &Arena, t: &Temps, excluded: &CopyKeys, purpo
 
 // The Proxy hook returns a fresh List as an Array. Splitting indexes from
 // names here would reorder observable getOwnPropertyDescriptor and get traps.
-CopyProxyKeys(env: mut Env, t: &Temps, excluded: &CopyKeys, purpose: CopyPurpose): word.Value {
+CopyProxyKeys(env: mut Env, t: &Temps, excluded: &RootedWords, purpose: CopyPurpose): word.Value {
     arr := ProxyOwnPropertyKeysHook(env, t.Load(&*env.vs, CopySource))
     if word.IsSentinel(arr) {
         return arr
@@ -186,12 +145,12 @@ CopyProxyKeys(env: mut Env, t: &Temps, excluded: &CopyKeys, purpose: CopyPurpose
 
 // 4. Exclusions precede [[GetOwnProperty]]. Re-read keys after each
 // observable operation because a trap or getter can trigger moving GC.
-CopyEnumerable(env: mut Env, t: &Temps, excluded: &CopyKeys, purpose: CopyPurpose): word.Value {
+CopyEnumerable(env: mut Env, t: &Temps, excluded: &RootedWords, purpose: CopyPurpose): word.Value {
     if purpose == CopyPurpose.ImportAttributes && word.IsSymbol(t.Load(&*env.vs, CopyKey)) {
         return word.Undefined
     }
     for i in 0..excluded.count {
-        if excluded.ReadKey(&*env, i) == t.Load(&*env.vs, CopyKey) {
+        if excluded.RootAt(&*env, i) == t.Load(&*env.vs, CopyKey) {
             return word.Undefined
         }
     }
