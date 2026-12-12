@@ -57,15 +57,23 @@ LiveTierState.TryInstallHeliosEntryFromOsr(mut self, e: mut runtime.Env, hi: int
         return
     }
     empty_p: [0]helios.SiteProfile = []
-    var entry_ok := true
-    _ = self.TierUpAndInstallHelios(e, fn_index, h_mode, &empty_p, protector.InvalidCellId) else {
-        entry_ok = false
+    _ = self.TierUpAndInstallHelios(e, fn_index, h_mode, &empty_p, protector.InvalidCellId) else err {
+        // A loop can fit O2 while the enclosing function needs a less
+        // speculative pipeline. Keep its O2 loop and try one O1 entry.
+        // Forced runs stay in their selected tier.
+        if self.tier_mode != TierMode.Default || h_mode != helios.PipelineMode.O2 ||
+            (err.kind != layout.CompileErrorKind.Unsupported && err.kind != layout.CompileErrorKind.Limit) {
+            self.hot_fns[hi].helios_entry_failed = true
+            return
+        }
+        _ = self.TierUpAndInstallHelios(e, fn_index, helios.PipelineMode.O1, &empty_p, protector.InvalidCellId) else {
+            self.hot_fns[hi].helios_entry_failed = true
+            return
+        }
+        self.hot_fns[hi].helios_tier = 1
+        return
     }
-    if entry_ok {
-        self.hot_fns[hi].helios_tier = if h_mode == helios.PipelineMode.O2 { u8(2) } else { u8(1) }
-    } else {
-        self.hot_fns[hi].helios_entry_failed = true
-    }
+    self.hot_fns[hi].helios_tier = if h_mode == helios.PipelineMode.O2 { u8(2) } else { u8(1) }
 }
 
 // Live realm `ValidityCells` adapter reading `realm.Realm.IsAssumptionValid` (`O12B`).
