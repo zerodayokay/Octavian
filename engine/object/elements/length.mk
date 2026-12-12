@@ -89,10 +89,33 @@ LastElementEnd(h: &ObjectHeap, sv: &StoreView, from: u32): u32 {
     return from
 }
 
+// A one-element stack often goes back to zero. Reallocating a minimum
+// store there gains no space and makes every push/pop pair allocate.
+ShouldShrink(cap: u32, len: u32): bool {
+    return cap > tuning.ElementsMinGrowCap && len < cap / tuning.ElementsShrinkDivisor
+}
+
+/// Remove the last own element of a writable lattice array. The caller
+/// checks the shape. A hole needs the prototype walk, and a large sparse
+/// buffer needs the allocating length path. Neither miss changes the array.
+export PopOwn(h: mut ObjectHeap, arr: u32): ?word.Value {
+    var sv := ReadStore(&*h, arr)
+    if !IsLatticeKind(sv.kind) || sv.len == 0 || sv.len != ArrayLength(&*h, arr) ||
+        sv.start >= sv.cap || sv.len > sv.cap -% sv.start { return none }
+    idx := sv.len -% 1
+    if ShouldShrink(sv.cap, idx) { return none }
+    slot := SlotOf(&sv, idx)
+    v := ReadSlot(&*h, &sv, slot) else { return none }
+    if !WriteHole(h, &sv, slot) || !SetStoreLength(&*h, mut sv, idx) || !SetArrayLengthField(h, arr, idx) {
+        return some(word.Exc)
+    }
+    return some(v)
+}
+
 /// Clears lattice store `sv`'s elements `[new_len, len)` to holes and sets its length; under
 /// `1 / tuning.ElementsShrinkDivisor` of the capacity the store is replaced by one sized for the new length (E10, AL7).
 TruncateLattice(h: mut ObjectHeap, arr: u32, sv: mut StoreView, new_len: u32): vm.Error!void {
-    if new_len < sv.cap / tuning.ElementsShrinkDivisor {
+    if ShouldShrink(sv.cap, new_len) {
         _ = try Reallocate(h, arr, &*sv, sv.kind, GrowCap(new_len), new_len)
         return
     }

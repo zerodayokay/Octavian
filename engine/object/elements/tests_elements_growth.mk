@@ -222,3 +222,24 @@ test "overflow copies remember old-to-young edges both on linking and when growi
     WithHeap(sys, TestSecret, OverflowCopyBody, mut ck)
     Assert(ck.failed == 0 && ck.seen > 0)
 }
+
+SmallStackBody(h: mut ObjectHeap, ck: mut Checks, sys: &System) {
+    _ = sys
+    arr := NewObject(h, ck, 1)
+    Put(h, ck, arr, 0, word.BoxInt32(1))
+    ck.That(SetArrayLengthField(h, arr, 1))
+    id := ReadStore(&*h, arr).idx
+    ck.That((SetArrayLength(h, arr, 0, Extensible) else { 1 }) == 0)
+    ck.That(ReadStore(&*h, arr).idx == id && GetElement(&*h, arr, 0).IsNone())
+    Put(h, ck, arr, 0, word.BoxInt32(2))
+    ck.That(SetArrayLengthField(h, arr, 1))
+    ck.That((PopOwn(h, arr) else { word.Undefined }) == word.BoxInt32(2))
+    ck.That(ReadStore(&*h, arr).idx == id && ArrayLength(&*h, arr) == 0)
+    Verified(&*h, ck, arr)
+}
+
+test "a minimum array store survives truncation and pop" (sys: &System) {
+    var ck := NoChecks
+    WithHeap(sys, TestSecret, SmallStackBody, mut ck)
+    Assert(ck.failed == 0 && ck.seen > 0)
+}

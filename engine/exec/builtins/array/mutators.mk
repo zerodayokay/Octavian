@@ -5,6 +5,8 @@
 import oct_heap.stack
 import oct_heap.word
 import oct_object.elements
+import oct_object.shape
+import oct_object.cell
 import runtime
 
 /// The most arguments `unshift`'s fast path copies out of its frame (a stack buffer); more take the generic steps.
@@ -24,6 +26,13 @@ FastPlain(env: mut runtime.Env, o: word.Value): ?u32 {
 export ArrayPush(env: mut runtime.Env, fp: u64): word.Value {
     // 3. Let argCount be the number of elements in items.
     argc := runtime.ArgCount(&*env, fp)
+    if argc == 1 {
+        receiver := runtime.ThisArg(&*env, fp)
+        if len := runtime.TryPushElement(env, receiver, runtime.Arg(&*env, fp, 0)) {
+            runtime.ObservePush(env, word.RefIndex(runtime.ThisArg(&*env, fp)))
+            return Num(u64(len))
+        }
+    }
     if r := PushFast(env, fp, u64(argc)) {
         return r
     }
@@ -87,6 +96,18 @@ PushIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps, argc: u64): word.Value 
 // ECMA-262 23.1.3.22 Array.prototype.pop (sec-array.prototype.pop)
 /// `Array.prototype.pop()`.
 export ArrayPop(env: mut runtime.Env, fp: u64): word.Value {
+    receiver := runtime.ThisArg(&*env, fp)
+    if word.IsObject(receiver) {
+        var h := runtime.HeapOf(mut *env.s)
+        arr := word.RefIndex(env.vs.ReadFrameCell(fp, stack.CellThis))
+        rec := env.ss.GetShape(h.ShapeId(arr))
+        if rec.instance_type == cell.InstanceArray && shape.LengthWritable(rec.flags) &&
+            (rec.flags & (shape.ShapeFlagExtensible | shape.ShapeFlagIsPrototype | shape.ShapeFlagHasWatched)) == shape.ShapeFlagExtensible {
+            if v := elements.PopOwn(mut h, arr) {
+                return if word.IsSentinel(v) { runtime.InternalIn(env) } else { v }
+            }
+        }
+    }
     return runtime.WithTemps(env, fp, 0, TmpCells, PopIn)
 }
 
