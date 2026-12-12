@@ -85,50 +85,40 @@ export PromiseWithResolvers(env: mut runtime.Env, fp: u64): word.Value {
 }
 
 // ECMA-262 27.5.4.8 Promise.try (sec-promise.try)
-/// Promise.try: a new promise settled by calling callback with args now.
+/// Call the callback synchronously. Preserve matching Promise identity
+/// through PromiseResolve and turn a thrown exception into a rejection.
 export PromiseTry(env: mut runtime.Env, fp: u64): word.Value {
-    // 1. Let C be the this value. 2. If C is not an Object, throw a TypeError exception.
+    // 1-2. Reject a non-object receiver before invoking the callback.
     if ThisObject(&*env, fp).IsNone() {
         return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Promise.try called on a non-object")
     }
-    // The arguments stay readable below the capability's temporaries (arity: all of them, at least the callback's, so
-    // that `Promise.try()` reads its callback as undefined, not a temporary).
+    // Reserve the capability and a slot for the return value or exception.
+    // With no arguments, argument zero must still read as undefined.
     argc := runtime.ArgCount(&*env, fp)
     arity := if argc > 0 { argc } else { 1 }
-    t := runtime.Reserve(env, fp, arity, 3) else {
+    t := runtime.Reserve(env, fp, arity, 4) else {
         return word.Exc
     }
     defer runtime.Release(env, t)
     t.Store(mut *env.vs, 0, runtime.ThisArg(&*env, fp))
-    return TryIn(env, fp, &t, argc)
-}
-
-// try's steps 3 to 7 over its temporaries `t`, with the frame's `argc` arguments.
-TryIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps, argc: u32): word.Value {
-    // 3. Let promiseCapability be ? NewPromiseCapability(C).
-    made := runtime.NewPromiseCapability(env, t, 0, false)
-    if word.IsSentinel(made) {
-        return made
-    }
-    // 4. Let status be Completion(Call(callback, undefined, args)).
+    // 3. Let status be Completion(Call(callback, undefined, args)).
     status := CallWithRest(env, fp, argc)
     if status == word.Term {
         return status
     }
-    // 5. If status is an abrupt completion, perform ? Call(promiseCapability.[[Reject]], undefined,
-    // « status.[[Value]] »). 6. Else, perform ? Call(promiseCapability.[[Resolve]], undefined, « status.[[Value]] »).
+    // 4. On throw, root the reason before the constructor can run script.
     if status == word.Exc {
-        done := runtime.CapReject(env, t, 0, runtime.TakePending(env))
-        return Settled(&*env, t, done)
+        t.Store(mut *env.vs, 3, runtime.TakePending(env))
+        made := runtime.NewPromiseCapability(env, &t, 0, false)
+        if word.IsSentinel(made) {
+            return made
+        }
+        done := runtime.CapReject(env, &t, 0, t.Load(&*env.vs, 3))
+        return if word.IsSentinel(done) { done } else { t.Load(&*env.vs, 0) }
     }
-    done := runtime.CapResolve(env, t, 0, status)
-    return Settled(&*env, t, done)
-}
-
-/// 7. Return promiseCapability.[[Promise]] (temporary 0 of `t`) once its settling `done` returned normally; else
-/// `done`, a sentinel.
-Settled(env: &runtime.Env, t: &runtime.Temps, done: word.Value): word.Value {
-    return if word.IsSentinel(done) { done } else { t.Load(&*env.vs, 0) }
+    // 5. Return ? PromiseResolve(ctor, status.[[Value]]).
+    t.Store(mut *env.vs, 3, status)
+    return runtime.PromiseResolve(env, &t, 0)
 }
 
 /// Calls argument 0 of the frame at `fp` with `this` undefined and arguments 1 to `argc - 1`, copied out of the frame
