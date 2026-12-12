@@ -44,14 +44,6 @@ export DefaultLoop.Run(h: mut roots.Heap, vs: mut stack.VmStack, fp: u64, consts
     return ray_gen.RunFrame(h, vs, fp, consts, code, pc, thrown)
 }
 
-// Fast return descriptor for cross-function Ray-to-Ray calls in `RunInEnv`.
-struct FastRet {
-    callee_fp: u64
-    dest_reg: u32
-    next_pc: u32
-    caller_loop_limit: i32
-}
-
 /// Runs frames starting at `base` from `pc` through `ray_gen.RunFrameEnv` (`E4` `$pnone` threaded `become` with live
 /// GlobalCell/Property/Array ICs and inline Ray-to-Ray calls/returns, ``), maintaining exact parity with `Step`
 /// (`RY5`, `CT12.5`, `03 2.5` exception unwinding, interrupt polling, and `PerformEnvExit` for slow/native/JIT ops).
@@ -78,11 +70,7 @@ RunCached(env: mut runtime.Env, base: u64, pc: u32, caller: Caller, cache: mut r
     var raise_term := false
     var raise_fallback := false
 
-    var fast_rets: [64]FastRet = [FastRet(callee_fp: 0, dest_reg: 0, next_pc: 0, caller_loop_limit: 256); 64]
     var fast_top: int = 0
-
-    // Shared 256-slot register window reused across all frames in this `RunInEnv` (zero per-call 2 KiB memset!).
-    var regs: [256]u64 = [word.Undefined; 256]
 
     // Entry poll before first frame run (03 4.1.6).
     runtime.SafepointIfDue(env)
@@ -117,16 +105,16 @@ RunCached(env: mut runtime.Env, base: u64, pc: u32, caller: Caller, cache: mut r
             thrown = some(at)
         } else {
             fn_idx := stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))
-            if image := cache.Load(&*env, fp, fn_idx) {
+            if image := cache.images.Load(&*env, fp, fn_idx) {
                 if build.Profile != build.ProfileKind.Release {
                     CheckFrame(&*env.s.agent_cx, &*env.vs, &*env.code, fp)
                 }
                 env.s.agent_cx.code = image.address
-                res = ray_gen.RunFrameEnv(env, fp, fn_idx, image.strict, image.consts, image.code, at, mut regs, mut e4)
+                res = ray_gen.RunFrameEnv(env, fp, fn_idx, image.strict, image.consts, image.code, at, mut cache.regs, mut e4)
                 if rt.IsFallback(res) {
                     if e4.action == ray_gen.E4ActionCall {
                         if fast_top < 64 {
-                            fast_rets[fast_top] = FastRet(callee_fp: e4.call_fp, dest_reg: e4.call_dest, next_pc: e4.call_next_pc, caller_loop_limit: e4.loop_limit)
+                            cache.returns[fast_top] = runtime.RayReturn(callee_fp: e4.call_fp, dest_reg: e4.call_dest, next_pc: e4.call_next_pc, caller_loop_limit: e4.loop_limit)
                             fast_top = fast_top + 1
                         }
                         e4.loop_limit = 256
@@ -212,7 +200,7 @@ RunCached(env: mut runtime.Env, base: u64, pc: u32, caller: Caller, cache: mut r
                                                 Leave(mut *env.s.agent_cx, &caller)
                                                 return res
                                             }
-                                            if fast_top > 0 && fast_rets[fast_top - 1].callee_fp == fp {
+                                            if fast_top > 0 && cache.returns[fast_top - 1].callee_fp == fp {
                                                 fast_top = fast_top - 1
                                             }
                                             fp = prev
@@ -287,9 +275,9 @@ RunCached(env: mut runtime.Env, base: u64, pc: u32, caller: Caller, cache: mut r
                 Leave(mut *env.s.agent_cx, &caller)
                 return res
             }
-            if fast_top > 0 && fast_rets[fast_top - 1].callee_fp == fp {
+            if fast_top > 0 && cache.returns[fast_top - 1].callee_fp == fp {
                 fast_top = fast_top - 1
-                fr_ent := fast_rets[fast_top]
+                fr_ent := cache.returns[fast_top]
                 env.vs.WriteReg(prev, fr_ent.dest_reg, res)
                 e4.loop_limit = fr_ent.caller_loop_limit
                 fp = prev
@@ -322,7 +310,7 @@ RunCached(env: mut runtime.Env, base: u64, pc: u32, caller: Caller, cache: mut r
             Leave(mut *env.s.agent_cx, &caller)
             return if term { word.Term } else { word.Exc }
         }
-        for fast_top > 0 && fast_rets[fast_top - 1].callee_fp > to.fp {
+        for fast_top > 0 && cache.returns[fast_top - 1].callee_fp > to.fp {
             fast_top = fast_top - 1
         }
         fp = to.fp

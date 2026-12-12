@@ -3,9 +3,10 @@
 // What: Four copies of immutable verified instructions and constants.
 // How: Ordinary calls own their buffers. Async resumptions share buffers
 // for one drain only, checking the verified image address on each hit.
-// Neither a code-table loan nor a heap reference survives a user call.
+// Dispatch reloads the register window from the VM stack at every entry.
 
 import oct_front.lumen
+import oct_heap.word
 import std.build
 
 const CodeCacheSlots: int = 4
@@ -23,8 +24,33 @@ CodeEntry.New(a: &Arena): CodeEntry from a {
     return CodeEntry(valid: false, fn_index: 0, code_addr: 0, strict: false, code_len: 0, bytes: List[u8].New(a))
 }
 
-/// Code copies local to a call or a single drain, never stored in Env.
+/// A Ray-to-Ray return without decoding the caller a second time.
+export struct RayReturn {
+    export callee_fp: u64
+    export dest_reg: u32
+    export next_pc: u32
+    export caller_loop_limit: i32
+}
+
+const EmptyReturn: RayReturn = RayReturn(callee_fp: 0, dest_reg: 0, next_pc: 0, caller_loop_limit: 256)
+
+/// Dispatch owns all scratch exclusively. The return stack starts empty
+/// on every call. RunFrameEnv reloads all addressable registers from the
+/// live VM frame before its first instruction, as on a caller transition.
+/// No previous register contents are roots or inputs to the next call.
 export view struct RayFrameCache {
+    export images: RayCodeCache
+    export returns: [64]RayReturn
+    export regs: [256]u64
+}
+
+/// A fresh workspace for one call or an entire non-reentrant drain.
+export RayFrameCache.New(a: &Arena, shared: bool): RayFrameCache from a {
+    return RayFrameCache(images: RayCodeCache.New(a, shared), returns: [EmptyReturn; 64], regs: [word.Undefined; 256])
+}
+
+/// Code copies local to a call or a single drain, never stored in Env.
+export view struct RayCodeCache {
     entries: [CodeCacheSlots]CodeEntry
     next: int
     recent: int
@@ -32,13 +58,13 @@ export view struct RayFrameCache {
 }
 
 /// Shared caches must revalidate an image even in release builds.
-export RayFrameCache.New(a: &Arena, shared: bool): RayFrameCache from a {
-    return RayFrameCache(entries: [CodeEntry.New(a), CodeEntry.New(a), CodeEntry.New(a), CodeEntry.New(a)], next: 0, recent: 0, shared: shared)
+RayCodeCache.New(a: &Arena, shared: bool): RayCodeCache from a {
+    return RayCodeCache(entries: [CodeEntry.New(a), CodeEntry.New(a), CodeEntry.New(a), CodeEntry.New(a)], next: 0, recent: 0, shared: shared)
 }
 
 /// The caller or most recent native continuation normally hits immediately.
 /// Probe all slots so callers and callees with the same low bits coexist.
-RayFrameCache.Find(&self, fn_index: u32): ?int {
+RayCodeCache.Find(&self, fn_index: u32): ?int {
     if self.entries[self.recent].valid && self.entries[self.recent].fn_index == fn_index {
         return some(self.recent)
     }
@@ -53,7 +79,7 @@ RayFrameCache.Find(&self, fn_index: u32): ?int {
 /// A verified function image is immutable while its frame is running.
 /// Recheck the address and frame contract in checking builds. The caller
 /// unwinds on failure, so a partly written slot must never be a cache hit.
-RayFrameCache.Prepare(mut self, env: &Env, fp: u64, fn_index: u32): ?int {
+RayCodeCache.Prepare(mut self, env: &Env, fp: u64, fn_index: u32): ?int {
     hit := self.Find(fn_index)
     if !self.shared && build.Profile == build.ProfileKind.Release && hit.IsSome() {
         return hit
@@ -111,7 +137,7 @@ export view struct RayFrameBytes {
 }
 
 /// Verify and copy a miss before making it available to dispatch.
-export RayFrameCache.Load(mut self, env: &Env, fp: u64, fn_index: u32): ?RayFrameBytes from self {
+export RayCodeCache.Load(mut self, env: &Env, fp: u64, fn_index: u32): ?RayFrameBytes from self {
     slot := self.Prepare(env, fp, fn_index) else { return none }
     self.recent = slot
     entry := &self.entries[slot]
