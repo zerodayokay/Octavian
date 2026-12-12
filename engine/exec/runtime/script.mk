@@ -1,9 +1,8 @@
 // Why: scripts and ES modules must parse, verify, optionally load/store bytecode caches,
 // instantiate closures, and execute to completion with structured error phases.
 // What: Phase, ScriptThrow, ScriptTerminated, Refusal, ScriptRefused, ScriptError,
-// ScriptCode, SourceKindForName, DefaultCacheBuildId, BytecodeCache,
-// MemoryBytecodeCache, DiskCacheHooks, HostBytecodeCache, ScriptEvaluation,
-// ScriptEvaluationWithCache, ModuleEvaluation, CompileIsolatedBody.
+// ScriptCode, SourceKindForName, ScriptEvaluation, ScriptEvaluationWithCache,
+// ModuleEvaluation and CompileIsolatedBody.
 // How: compiles source via Prism/Lumen under VerifyCap, validates cached images on hit,
 // and dispatches top-level frames through Env.ray.
 
@@ -16,9 +15,6 @@ import oct_heap.trusted
 import oct_heap.word
 import oct_object.realm
 import oct_object.string
-import std.dyn
-import std.hash
-import std.simd
 
 /// The phase of a script's throw (17 3.2): parse for Prism's early errors, before any of the script runs;
 /// resolution for ES module linking/resolution errors; runtime for an uncaught execution exception.
@@ -104,155 +100,6 @@ HasExtCI(name: str, ext: str): bool {
         }
     }
     return true
-}
-
-// Compute the fingerprint once at build time. A format bump or intrinsic
-// table resize also invalidates envelopes compiled without a source key.
-const CacheFingerprint: cache.BuildId = BuildFingerprint(EvalArena()) fuel 1_000_000
-
-BuildFingerprint(a: &Arena): cache.BuildId {
-    text := a.Fmt("octavian-luma-{format}-{intrinsics}", (
-        format: lumen.LumenFormatVersion,
-        intrinsics: realm.IntrinsicCount,
-    )).Must()
-    return hash.Blake3(text.AsBytes())
-}
-
-/// Returns the deterministic cache build fingerprint for this Octavian Lumen bytecode format.
-export DefaultCacheBuildId(): cache.BuildId {
-    return CacheFingerprint
-}
-
-/// Abstract bytecode cache store for `ScriptEvaluationWithCache` (zero `Io` below `octavian`, `CS5`).
-export interface BytecodeCache {
-    /// Looks up a cached portable `"LUMA"` entry for `key`, copying/borrowing bytes into `a`.
-    Get(mut self, a: &Arena, key: &cache.Key): OutOfMemory!?[]u8 from a
-    /// Persists a verified, sealed `"LUMA"` entry for `key`.
-    Put(mut self, key: &cache.Key, entry: []u8): OutOfMemory!void
-    /// Called when a returned entry failed decoding, atom remapping, or LV1-LV15 verification (SX19).
-    OnCorrupt(mut self, key: &cache.Key)
-}
-
-// One slot index into `MemoryBytecodeCache.blob`.
-struct MemCacheSlot {
-    key: cache.Key
-    off: int
-    len: int
-}
-
-/// In-memory bytecode cache implementing `BytecodeCache` for instant repeat script startup without
-/// re-parsing or re-generating bytecode, with full atom remapping and LV1-LV15 verification on hit.
-export view struct MemoryBytecodeCache {
-    slots: List[MemCacheSlot]
-    blob: List[u8]
-    /// Number of cache hits whose entries loaded from the cache.
-    export hits: u64
-    /// Number of cache misses (compiled from source).
-    export misses: u64
-    /// Number of verified entries stored into the cache.
-    export stores: u64
-    /// Number of corrupt or unverified entries evicted via `OnCorrupt`.
-    export corruptions: u64
-}
-
-/// Creates an empty `MemoryBytecodeCache` backed by arena `a`.
-export MemoryBytecodeCache.New(a: &Arena): MemoryBytecodeCache from a {
-    return MemoryBytecodeCache(
-        slots: List[MemCacheSlot].New(a),
-        blob: List[u8].New(a),
-        hits: 0,
-        misses: 0,
-        stores: 0,
-        corruptions: 0,
-    )
-}
-
-impl BytecodeCache for MemoryBytecodeCache {
-    Get(mut self, a: &Arena, key: &cache.Key): OutOfMemory!?[]u8 from a {
-        slots := self.slots.Items()
-        blob := self.blob.Items()
-        for i in 0..slots.Len() {
-            sl := slots[i]
-            if simd.Equal(&sl.key, key) {
-                dup := try a.Slice[u8](sl.len)
-                (mut dup[..]).CopyFrom(blob[sl.off..sl.off + sl.len])
-                self.hits += 1
-                return some(dup[..])
-            }
-        }
-        self.misses += 1
-        return none
-    }
-
-    Put(mut self, key: &cache.Key, entry: []u8): OutOfMemory!void {
-        off := self.blob.Len()
-        try self.blob.Extend(entry)
-        slots := self.slots.ItemsMut()
-        for i in 0..slots.Len() {
-            if simd.Equal(&slots[i].key, key) {
-                slots[i].off = off
-                slots[i].len = entry.Len()
-                self.stores += 1
-                return
-            }
-        }
-        try self.slots.Push(MemCacheSlot(key: *key, off: off, len: entry.Len()))
-        self.stores += 1
-    }
-
-    OnCorrupt(mut self, key: &cache.Key) {
-        self.corruptions += 1
-        slots := self.slots.ItemsMut()
-        for i in 0..slots.Len() {
-            if simd.Equal(&slots[i].key, key) {
-                last := slots.Len() - 1
-                slots[i] = slots[last]
-                _ = self.slots.Pop()
-                return
-            }
-        }
-    }
-}
-
-/// Zero-`Io`, zero-`unsafe` host disk/external bytecode cache hook table.
-/// Hosts (e.g. `octavian` CLI or embedders) supply filesystem/KV backing via function pointers.
-export plain view struct DiskCacheHooks {
-    /// Optional type-erased host cache handle (`&HostDiskCache` in `octavian`; `none` for C ABI).
-    export host: ?dyn.SharedRef
-    /// Opaque host context word forwarded to every callback.
-    export ctx: u64
-    /// Reads cached bytes for `key` into `a`, returning `none` on miss.
-    export get: ?fn(host: ?dyn.SharedRef, ctx: u64, a: &Arena, key: &cache.Key): OutOfMemory!?[]u8 from a
-    /// Persists verified sealed `"LUMA"` bytes for `key`.
-    export put: ?fn(?dyn.SharedRef, u64, &cache.Key, []u8): OutOfMemory!void
-    /// Evicts a corrupt or rejected entry for `key` (SX19).
-    export on_corrupt: ?fn(?dyn.SharedRef, u64, &cache.Key): void
-}
-
-/// Adapts `DiskCacheHooks` to the `BytecodeCache` interface.
-export view struct HostBytecodeCache {
-    export hooks: DiskCacheHooks
-}
-
-impl BytecodeCache for HostBytecodeCache {
-    Get(mut self, a: &Arena, key: &cache.Key): OutOfMemory!?[]u8 from a {
-        if f := self.hooks.get {
-            return try f(self.hooks.host, self.hooks.ctx, a, key)
-        }
-        return none
-    }
-
-    Put(mut self, key: &cache.Key, entry: []u8): OutOfMemory!void {
-        if f := self.hooks.put {
-            try f(self.hooks.host, self.hooks.ctx, key, entry)
-        }
-    }
-
-    OnCorrupt(mut self, key: &cache.Key) {
-        if f := self.hooks.on_corrupt {
-            f(self.hooks.host, self.hooks.ctx, key)
-        }
-    }
 }
 
 // Adapts `Env`'s string heap and atom table to `cache.AtomInterner` (borrows disjoint fields from `env.code`).
