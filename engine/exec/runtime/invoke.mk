@@ -604,7 +604,8 @@ ConstructRay(env: mut Env, t: &Temps, r: &Resolved, nargs: int, run: ArgRun, fn_
     defer RestoreEnvFromCalleeRealm(env, prev_realm)
     // 10.2.2 3. If kind is base: a. Let thisArgument be ? OrdinaryCreateFromConstructor(newTarget,
     // "%Object.prototype%").
-    this := OrdinaryCreateFromConstructor(env, t.Load(&*env.vs, 2), realm.IntrinsicId.ObjectProto)
+    width := ReceiverCapacity(env, fn_index, arity)
+    this := CreateReceiver(env, t.Load(&*env.vs, 2), realm.IntrinsicId.ObjectProto, width)
     if word.IsSentinel(this) {
         return this
     }
@@ -659,7 +660,8 @@ ConstructCompiled(
     prev_realm := SwitchEnvToCalleeRealm(env, t.Load(&*env.vs, 1))
     defer RestoreEnvFromCalleeRealm(env, prev_realm)
     // 10.2.2 3.a. Let thisArgument be ? OrdinaryCreateFromConstructor(newTarget, "%Object.prototype%").
-    this := OrdinaryCreateFromConstructor(env, t.Load(&*env.vs, 2), realm.IntrinsicId.ObjectProto)
+    width := ReceiverCapacity(env, fn_index, entry.Arity())
+    this := CreateReceiver(env, t.Load(&*env.vs, 2), realm.IntrinsicId.ObjectProto, width)
     if word.IsSentinel(this) {
         return this
     }
@@ -869,12 +871,16 @@ CallWasm(env: mut Env, f: word.Value, r: &Resolved, args: []word.Value, run: Arg
 /// constructor realm's `default_proto` (10.1.14 GetPrototypeFromConstructor): the object, or a sentinel (a getter's throw).
 export OrdinaryCreateFromConstructor(env: mut Env, constructor: word.Value, default_proto: realm.IntrinsicId): word.Value {
     // 2. Let proto be ? GetPrototypeFromConstructor(constructor, intrinsicDefaultProto).
+    return CreateReceiver(env, constructor, default_proto, DefaultReceiverSlots)
+}
+
+CreateReceiver(env: mut Env, constructor: word.Value, default_proto: realm.IntrinsicId, width: u8): word.Value {
     proto := ConstructorPrototype(env, constructor, default_proto)
     if word.IsSentinel(proto) {
         return proto
     }
     // 3. Return OrdinaryObjectCreate(proto, internalSlotsList).
-    return NewOrdinaryObject(env, proto, default_proto) else err {
+    return NewReceiver(env, proto, default_proto, width) else err {
         Fault(env, err)
     }
 }
@@ -895,6 +901,10 @@ NewOrdinaryObjectWithNull(env: mut Env, proto: word.Value, fallback: realm.Intri
 
 // OrdinaryObjectCreate's object side: the prototype enters the interned root key only after it is stable (S9, S12).
 NewOrdinaryObject(env: mut Env, proto: word.Value, fallback: realm.IntrinsicId): vm.Error!word.Value {
+    return try NewReceiver(env, proto, fallback, DefaultReceiverSlots)
+}
+
+NewReceiver(env: mut Env, proto: word.Value, fallback: realm.IntrinsicId, width: u8): vm.Error!word.Value {
     def_proto := env.realm.GetIntrinsic(fallback)
     proto_idx := if word.IsObject(proto) && proto != def_proto { some(word.RefIndex(proto)) } else { none }
     var h := HeapOf(mut *env.s)
@@ -907,11 +917,11 @@ NewOrdinaryObject(env: mut Env, proto: word.Value, fallback: realm.IntrinsicId):
             owner = env.realm.AgentId()
         }
     }
-    sid := try env.ss.GetOrCreateRootShape(env.agent, shape.MakeRootShapeKey(cell.InstanceOrdinary, key, 4, 0, env.realm.Subspace(), owner))
-    // The shape above fixes the capacity at four with no internal words.
-    // Initialize the two ref32 halves and every unused slot in one store.
-    body := [u64(0), word.Undefined, word.Undefined, word.Undefined, word.Undefined]
-    if fresh := TryFreshObject(env.s.c, &*env.s.bt, mut *env.s.nursery, mut *env.s.agent_cx, sid, &body) {
+    sid := try env.ss.GetOrCreateRootShape(env.agent, shape.MakeRootShapeKey(cell.InstanceOrdinary, key, width, 0, env.realm.Subspace(), owner))
+    // The first word holds the two ref32 halves, the rest are slots.
+    var body: [RecordFieldLimit + 1]word.Value = [word.Undefined; RecordFieldLimit + 1]
+    body[0] = 0
+    if fresh := TryFreshObject(env.s.c, &*env.s.bt, mut *env.s.nursery, mut *env.s.agent_cx, sid, body[..1 + Cast[int](width)]) {
         return fresh
     }
     var target_heap := HeapOf(mut *env.s)
