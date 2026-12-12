@@ -51,7 +51,7 @@ InstantiateModule(env: mut Env, node: LinkNode): word.Value {
         }
         return word.Undefined
     }
-    _ = RunScriptFrame(env, node.root, true, true) else err {
+    _ = RunModuleFrame(env, node.root, true) else err {
         return ModuleLoadFailure(env, err)
     }
     if word.IsUndefined(RecordValue(&*env, node.record, ModSlotBodyPc)) {

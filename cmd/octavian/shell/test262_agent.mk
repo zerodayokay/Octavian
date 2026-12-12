@@ -16,7 +16,7 @@ view struct O16WorkerArg {
 O16RunOneReq(
     e: mut octavian.Engine,
     sys: &System,
-    job: &RunJob,
+    job: &WorkerJob,
     path: str,
     mode: str,
     warm_cl: ?octavian.Cluster,
@@ -47,7 +47,7 @@ O16Test262FullBody(e: mut octavian.Engine, sc: &Scope, arg: &O16WorkerArg into s
     dir := arg.dir
     var base := octavian.ClusterOptions.Default()
     base.shared_memory = true
-    job := RunJob(sys: sys, run: &NoRunArgs, cluster: base, name: "", src: "", gc_count: false, status: atomic.Atomic[u32].New(0))
+    job := WorkerJob(sys: sys, run: &NoRunArgs, cluster: base, status: atomic.Atomic[u32].New(0))
 
     var warm_cl: ?octavian.Cluster = none
     var ws := NewWorkerSessionState(base, WorkerClusterResetTests)

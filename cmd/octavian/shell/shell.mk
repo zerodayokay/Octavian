@@ -229,36 +229,45 @@ export enum CrashTestMode {
 export struct FlagSpec {
     /// Canonical flag name (e.g. `--version`, `--dispatch`).
     export name: str
+    /// Syntax following the option name, including its separator.
+    export suffix: str
+    /// Description for --help.
+    export description: str
     /// True iff this flag is accepted only in checking bins (`octavian_check`, `octavian_fuzz`).
     export checking_only: bool
 }
 
 /// Shell flag table.
-export const FlagTable: [24]FlagSpec = [
-    FlagSpec(name: "--version", checking_only: false),
-    FlagSpec(name: "--help", checking_only: false),
-    FlagSpec(name: "-h", checking_only: false),
-    FlagSpec(name: "-e", checking_only: false),
-    FlagSpec(name: "--config", checking_only: false),
-    FlagSpec(name: "--lockdown", checking_only: false),
-    FlagSpec(name: "--proposals", checking_only: false),
-    FlagSpec(name: "--experimental-structs", checking_only: false),
-    FlagSpec(name: "--mutex-policy", checking_only: false),
-    FlagSpec(name: "--spectre-index-mask", checking_only: false),
-    FlagSpec(name: "--crash-record", checking_only: false),
-    FlagSpec(name: "--dispatch", checking_only: true),
-    FlagSpec(name: "--ic", checking_only: true),
-    FlagSpec(name: "--fallback-only", checking_only: true),
-    FlagSpec(name: "--loop-guard-fail", checking_only: true),
-    FlagSpec(name: "--crash-test", checking_only: true),
-    FlagSpec(name: "--seed", checking_only: false),
-    FlagSpec(name: "--timeout", checking_only: false),
-    FlagSpec(name: "--deadline", checking_only: false),
-    FlagSpec(name: "--tiers", checking_only: false),
-    FlagSpec(name: "--dump", checking_only: false),
-    FlagSpec(name: "--module", checking_only: false),
-    FlagSpec(name: "--test262", checking_only: false),
-    FlagSpec(name: "--nursery", checking_only: false),
+export const FlagTable: [29]FlagSpec = [
+    FlagSpec(name: "-e", suffix: " <code>", description: "Evaluate an expression or a script.", checking_only: false),
+    FlagSpec(name: "--eval", suffix: " <code>", description: "Long form of -e. Also accepts --eval=<code>.", checking_only: false),
+    FlagSpec(name: "--module", suffix: "", description: "Run the entry as an ES module.", checking_only: false),
+    FlagSpec(name: "--timeout", suffix: "=ms", description: "Stop execution after this many milliseconds.", checking_only: false),
+    FlagSpec(name: "--deadline", suffix: "=ms", description: "Use the shorter positive limit if both are set.", checking_only: false),
+    FlagSpec(name: "--inspect", suffix: "[=[host:]port]", description: "Wait for a debugger on 127.0.0.1:9229 by default.", checking_only: false),
+    FlagSpec(name: "--inspect-brk", suffix: "[=[host:]port]", description: "Pause on entry. Use port 0 for a free port.", checking_only: false),
+    FlagSpec(name: "--dump", suffix: "=bytecode", description: "Print the bytecode before running the script.", checking_only: false),
+    FlagSpec(name: "--config", suffix: "=name", description: "Choose an engine configuration.", checking_only: false),
+    FlagSpec(name: "--tiers", suffix: "=list", description: "Select a tier policy. See the manual for lists.", checking_only: false),
+    FlagSpec(name: "--lockdown", suffix: "", description: "Use the interpreter without executable memory.", checking_only: false),
+    FlagSpec(name: "--seed", suffix: "=n", description: "Fix the hash seed and job ordering.", checking_only: false),
+    FlagSpec(name: "--nursery", suffix: "=blocks", description: "Fix the nursery size at 8 to 512 blocks.", checking_only: false),
+    FlagSpec(name: "--spectre-index-mask", suffix: "", description: "Mask array indices after bounds checks.", checking_only: false),
+    FlagSpec(name: "--mutex-policy", suffix: "=policy", description: "Choose barging or fifo for Atomics.Mutex.", checking_only: false),
+    FlagSpec(name: "--proposals", suffix: "=list", description: "Enable comma-separated language proposals.", checking_only: false),
+    FlagSpec(name: "--experimental-structs", suffix: "", description: "Allow experimental shared struct syntax.", checking_only: false),
+    FlagSpec(name: "--crash-record", suffix: "=path", description: "Open a file for fatal error reports.", checking_only: false),
+    FlagSpec(name: "--test262", suffix: "", description: "Run the Test262 worker protocol over stdio.", checking_only: false),
+    FlagSpec(name: "--version", suffix: "", description: "Print the engine and compiler versions.", checking_only: false),
+    FlagSpec(name: "--help", suffix: "", description: "Show this help.", checking_only: false),
+    FlagSpec(name: "-h", suffix: "", description: "Short form of --help.", checking_only: false),
+    FlagSpec(name: "--dispatch", suffix: "=mode", description: "Select a dispatch loop.", checking_only: true),
+    FlagSpec(name: "--ic", suffix: "=interpret", description: "Use interpreted inline caches.", checking_only: true),
+    FlagSpec(name: "--fallback-only", suffix: "", description: "Use fallback handlers.", checking_only: true),
+    FlagSpec(name: "--loop-guard-fail", suffix: "=k", description: "Fail a loop guard.", checking_only: true),
+    FlagSpec(name: "--crash-test", suffix: "=mode", description: "Trigger a test failure (panic or exit70).", checking_only: true),
+    FlagSpec(name: "--stress", suffix: "=mode", description: "Enable a stress mode.", checking_only: true),
+    FlagSpec(name: "--gc-count", suffix: "", description: "Print the number of nursery collections.", checking_only: true),
 ]
 
 /// Configuration-name table entry.
@@ -535,13 +544,16 @@ export ParseArgs(args: []str, cfg: &BinConfig): UsageError!ParsedArgs from args 
             }
             i += 1
         } else if arg == "-e" || arg == "--eval" {
-            if i + 1 >= args.Len() {
+            if out.run.has_eval || i + 1 >= args.Len() {
                 fail UsageError
             }
             out.run.eval_src = args[i + 1]
             out.run.has_eval = true
             i += 2
         } else if HasPrefix(arg, "--eval=") {
+            if out.run.has_eval {
+                fail UsageError
+            }
             out.run.eval_src = arg[7..arg.Len()]
             out.run.has_eval = true
             i += 1
@@ -580,28 +592,36 @@ export ParseArgs(args: []str, cfg: &BinConfig): UsageError!ParsedArgs from args 
     return out
 }
 
-PrintHelp(sys: &System, cfg: &BinConfig) {
-    match cfg.kind {
-        .Shipping {
-            sys.Print("usage: octavian [--version] [--help] [--config=<name>] [--lockdown] [--tiers=<list>] [--proposals=<list>] [--experimental-structs] [--mutex-policy=barging|fifo] [--spectre-index-mask] [--timeout=<ms>] [--deadline=<ms>] [--dump=bytecode|tier-stats] [--module] [--inspect[=[host:]port]] [--inspect-brk[=[host:]port]] [--crash-record=<file>] [-e <code>] [--] [file [args...]]\n") else {}
-        }
-        .Check {
-            sys.Print(
-                "usage: octavian_check [--version] [--help] [--config=<name>] [--lockdown] [--tiers=<list>] [--proposals=<list>] [--experimental-structs] [--mutex-policy=barging|fifo] [--spectre-index-mask] [--timeout=<ms>] [--deadline=<ms>] [--dump=bytecode|tier-stats] [--module] [--inspect[=[host:]port]] [--inspect-brk[=[host:]port]] [--crash-record=<file>] [--dispatch=match|t4|t4p|t6] [--ic=interpret] [--fallback-only] [--loop-guard-fail=<k>] [--crash-test=panic|exit70] [--stress=<mode>] [-e <code>] [--] [file [args...]]\n",
-            ) else {}
-        }
-        .Fuzz {
-            sys.Print(
-                "usage: octavian_fuzz [--version] [--help] [--config=<name>] [--lockdown] [--tiers=<list>] [--proposals=<list>] [--experimental-structs] [--mutex-policy=barging|fifo] [--spectre-index-mask] [--timeout=<ms>] [--deadline=<ms>] [--dump=bytecode|tier-stats] [--module] [--inspect[=[host:]port]] [--inspect-brk[=[host:]port]] [--crash-record=<file>] [--dispatch=match|t4|t4p|t6] [--ic=interpret] [--fallback-only] [--loop-guard-fail=<k>] [-e <code>] [--] [file [args...]]\n",
-            ) else {}
-        }
+const HelpColumn: int = 30
+
+PrintOption(sys: &System, name: str, suffix: str, description: str) {
+    sys.Print("  {n}{s}", (n: name, s: suffix)) else {}
+    for _ in name.Len() + suffix.Len()..HelpColumn {
+        sys.Print(" ") else {}
     }
+    sys.Print("{desc}\n", (desc: description)) else {}
 }
 
-RunShellEngineBody(e: mut octavian.Engine, sc: &Scope, cfg_checks: uint) {
-    _ = e.Options()
-    _ = sc
-    _ = cfg_checks
+PrintHelp(sys: &System, cfg: &BinConfig) {
+    name := match cfg.kind {
+        .Shipping { "octavian" }
+        .Check { "octavian_check" }
+        .Fuzz { "octavian_fuzz" }
+    }
+    sys.Print("Octavian {v}\n\n", (v: octavian.Version)) else {}
+    sys.Print("  {n} [options] [--] file [args...]\n", (n: name)) else {}
+    sys.Print("  {n} [options] -e <code> [-- args...]\n\n", (n: name)) else {}
+    sys.Print("Try  {n} -e 'print(6 * 7)'\n\nOptions\n", (n: name)) else {}
+    for flag in FlagTable {
+        if flag.checking_only && !cfg.HasCheckingFlag(flag.name) {
+            continue
+        }
+        PrintOption(sys, flag.name, flag.suffix, flag.description)
+        if flag.name == "--dump" {
+            PrintOption(sys, flag.name, "=tier-stats", "Write execution counters to standard error.")
+        }
+    }
+    sys.Print("\nhttps://zerodayokay.github.io/Octavian/cli\n") else {}
 }
 
 /// Runs the shell with explicit `args` (excluding argv[0]) and `cfg` and returns its ExitStatus.
@@ -610,7 +630,7 @@ export ExecuteWithArgs(sys: &System, cfg: BinConfig, args: []str): ExitStatus {
         if cfg.allow_checking_flags && cfg.check_sentinel.Len() > 0 {
             sys.PrintErr("octavian: invalid usage ({tag})\n", (tag: cfg.check_sentinel)) else {}
         } else {
-            sys.PrintErr("octavian: invalid usage\n") else {}
+            sys.PrintErr("octavian: invalid usage. Run octavian --help for options.\n") else {}
         }
         return ExitStatus.Usage
     }
@@ -621,7 +641,7 @@ export ExecuteWithArgs(sys: &System, cfg: BinConfig, args: []str): ExitStatus {
         sys.Print("{s}", (s: line)) else {}
         return ExitStatus.Ok
     }
-    if parsed.show_help {
+    if parsed.show_help || args.Len() == 0 {
         PrintHelp(sys, &cfg)
         return ExitStatus.Ok
     }
@@ -659,13 +679,11 @@ export ExecuteWithArgs(sys: &System, cfg: BinConfig, args: []str): ExitStatus {
     if parsed.run.test262 || parsed.run.script.Len() > 0 || parsed.run.has_eval {
         return RunMode(sys, &cfg, &parsed, opts)
     }
-    octavian.Run[uint](sys.arena, sys.io, opts, cfg.checks_slot, RunShellEngineBody) else {
-        return ExitStatus.Usage
-    }
-    return ExitStatus.Ok
+    sys.PrintErr("octavian: expected a file or -e <code>. Run octavian --help for examples.\n") else {}
+    return ExitStatus.Usage
 }
 
-/// Runs the shell with `cfg` and returns its ExitStatus (0, 2, or 70).
+/// Runs the shell with `cfg` and returns its exit status.
 export Execute(sys: &System, cfg: BinConfig): ExitStatus {
     rest := if sys.args.Len() > 1 {
         sys.args[1..sys.args.Len()]

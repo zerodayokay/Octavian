@@ -116,7 +116,8 @@ RunLiveInspectClient(io: Io, h: &Heap, bound_port: &Chan[int], res: &LiveInspect
         return
     }
     ver_body := str.From(ver_rep.body) else { return }
-    if !StrContains(ver_body, "Octavian/0.9.0") {
+    expected := a.Fmt("Octavian/{v}", (v: octavian.Version)) else { return }
+    if !StrContains(ver_body, expected) {
         return
     }
 
@@ -219,19 +220,21 @@ test "O13 Pillar 4C: live loopback --inspect-brk HTTP discovery + std.websocket 
 
     script_src := "globalThis.wsVal = 5;\nfunction work() {\n  globalThis.wsVal = globalThis.wsVal + 10;\n  globalThis.wsVal = globalThis.wsVal * 2;\n}\nwork();\n"
 
+    var run := NoRunArgs
+    run.inspect_port = 0
+    run.inspect_brk = true
+    run.seed = some(42)
     var exit_st := ExitStatus.Usage
     scope sc := sys.io.Scope() {
         sc.go RunLiveInspectClient(sys.io, sys.heap, &bound_port, &client_res)
         exit_st = RunInspectServer(
             sys,
-            "127.0.0.1",
-            0,
+            &run,
             "C:\\Users\\dev\\ws_app.js",
             script_src,
-            true,
             octavian.ClusterOptions.Default(),
             octavian.Options.Default(),
-            some(42),
+            false,
             some(&bound_port),
         )
     }
@@ -239,4 +242,13 @@ test "O13 Pillar 4C: live loopback --inspect-brk HTTP discovery + std.websocket 
     bound_port.FreeEmpty(sys.heap.Alloc())
     Assert(exit_st == ExitStatus.Ok)
     Assert(client_res.ok.Load(atomic.Acquire) == 1)
+}
+
+test "inspector limits browser origins to DevTools and allows native clients" {
+    Assert(InspectOrigin(""))
+    Assert(InspectOrigin("devtools://devtools"))
+    Assert(InspectOrigin("chrome-devtools://devtools"))
+    Assert(!InspectOrigin("null"))
+    Assert(!InspectOrigin("https://example.test"))
+    Assert(!InspectOrigin("http://127.0.0.1"))
 }

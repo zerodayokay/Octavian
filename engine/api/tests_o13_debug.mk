@@ -209,3 +209,46 @@ test "O13 Pillar 4A: L8-16 JIT breakpoint invalidation resets Glint to Ray, hits
     }
     Assert(RunO13Embed(sys, halo.StressVerifyHeap, false, false, BodyJitDebugInvalidation))
 }
+
+BodyDebugModule(w: mut Inside, p_ref: mut &O13Probe) {
+    p := *p_ref
+    var dbg := DebuggerSession.New(w.a, 1)
+    dbg.SetEnabled(true)
+    src := """
+        export function price(x) { /* taxed */ return x + 2 }
+        if (this !== undefined) throw "wrong this"
+        debugger;
+        globalThis.checkedSource = String(price)
+        globalThis.checkedTotal = await price(40)
+        """
+    rec := w.PrepareDebugEntry(mut dbg, "forced.js", src, some(FsEntryId)) else {
+        p.Check(false)
+        return
+    }
+    p.Check(rec.is_module)
+    p.Check(dbg.meta.ScriptFunctions(&rec).Len() >= 2)
+    var h := O13HitCounter(hits: 0, last_fn: 0)
+    _ = w.RunScriptDebugEnv(mut dbg, &rec, mut h) else {
+        p.Check(false)
+        return
+    }
+    p.Check(h.hits == 1)
+    p.Check(h.last_fn == rec.root_fn)
+    w.MicrotaskCheckpoint() else {
+        p.Check(false)
+        return
+    }
+    pending := w.ModulePending(FsEntryId) else { true }
+    p.Check(!pending)
+    res := w.Eval("check.js", "checkedSource.includes('/* taxed */') ? checkedTotal : 0") else {
+        p.Check(false)
+        return
+    }
+    p.Check(word.IsInt32(res) && word.UnboxInt32(res) == 42)
+    hv := w.VerifyHeap() else { 1 }
+    p.Check(hv == 0)
+}
+
+test "debugger runs a forced module with the original source and an async completion" (sys: &System) {
+    Assert(RunO13Embed(sys, halo.StressVerifyHeap, false, false, BodyDebugModule))
+}

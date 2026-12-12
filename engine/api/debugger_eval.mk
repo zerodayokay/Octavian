@@ -446,11 +446,8 @@ export StopCpuProfilerJsonMeta(env: &runtime.Env, meta: mut DebugSessionMeta, a:
     var syms := profiler.CodeSymbolTable.New(a)
     for rec in meta.scripts.Items() {
         u := meta.ScriptUrl(&rec)
-        var fi: u32 = rec.fn_start
-        end_fn := rec.fn_start +% rec.fn_count
-        for fi < end_fn {
+        for fi in meta.ScriptFunctions(&rec) {
             syms.RegisterFnUrl(fi, u) else {}
-            fi = fi +% 1
         }
     }
     cl := env.s.Cells()

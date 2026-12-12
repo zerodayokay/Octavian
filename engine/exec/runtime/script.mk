@@ -232,21 +232,27 @@ export ScriptParseOptionsIn(a: &Arena, env: &Env): OutOfMemory!prism.ParseOption
 /// `env`'s code table with `code`, verifies and publishes every record, and runs it in `env`'s agent
 /// through its Ray entry on its VM stack: returns the script's completion value.
 export ScriptEvaluation(env: mut Env, code: &ScriptCode, a: &Arena, name: str, text: str): ScriptError!word.Value {
-    sk := SourceKindForName(name)
-    fn_index := try PrepareScript(env, code, a, name, text, sk.kind, sk.goal)
-    return try RunScript(env, fn_index, sk.goal == prism.ParseGoal.ModuleGoal)
+    entry := try PrepareEntry(env, code, a, name, text, none)
+    return try RunScript(env, entry.fn_index, entry.is_module)
 }
 
-// Release all transient compiler state on early errors and before JS can
-// re-enter the host. Only verified code and owned source bytes survive.
-PrepareScript(
+/// Compile and link an entry for evaluation or inspection. A host ID
+/// forces module semantics even for a .js file or an inline expression.
+/// Release parser and verifier state before user code can enter the host.
+export PrepareEntry(
     env: mut Env, code: &ScriptCode, parent: &Arena,
-    name: str, text: str, kind: prism.SourceKind, goal: prism.ParseGoal,
-): ScriptError!u32 {
+    name: str, text: str, module_id: ?u32,
+): ScriptError!(fn_index: u32, is_module: bool) {
+    if id := module_id {
+        entry := try PrepareModule(env, code, parent, name, text, id)
+        return (fn_index: entry.fn_index, is_module: true)
+    }
+    sk := SourceKindForName(name)
     var sc := try parent.Sub()
     defer sc.Free()
     opts := try ScriptParseOptionsIn(&sc, &*env)
-    return try ParseAndCompile(env, code, &sc, name, text, kind, goal, &opts)
+    index := try ParseAndCompile(env, code, &sc, name, text, sk.kind, sk.goal, &opts)
+    return (fn_index: index, is_module: sk.goal == prism.ParseGoal.ModuleGoal)
 }
 
 /// Like `ScriptEvaluation`, backed by `bcache` (`MemoryBytecodeCache` or `HostBytecodeCache` disk hook):
@@ -698,13 +704,40 @@ export CompileIsolatedBody(
 // when uninstalled in isolated tests); ES modules receive `word.Undefined`
 // per ECMA-262 16.2.1.6.4.
 RunScript(env: mut Env, fn_index: u32, is_module: bool): ScriptError!word.Value {
-    if is_module {
-        return try StartModule(env, fn_index, true)
-    }
-    return try RunScriptFrame(env, fn_index, false, false)
+    var runner := DefaultScriptRunner()
+    return try RunEntryWith(env, fn_index, is_module, mut runner)
 }
 
-RunScriptFrame(env: mut Env, fn_index: u32, is_module: bool, instantiate: bool): ScriptError!word.Value {
+/// The frame driver is the only difference between inspection and evaluation.
+export interface ScriptRunner {
+    Drive(mut self, ray: RayEntry, env: mut Env, fp: u64, pc: u32): word.Value
+}
+
+struct DefaultScriptRunner {}
+
+impl ScriptRunner for DefaultScriptRunner {
+    Drive(mut self, ray: RayEntry, env: mut Env, fp: u64, pc: u32): word.Value {
+        return ray.RunIn(env, fp, pc)
+    }
+}
+
+/// Run a prepared script or module with the supplied frame driver. Module
+/// bodies waiting for dependencies resume through the regular job queue.
+export RunEntryWith[R: ScriptRunner](env: mut Env, fn_index: u32, is_module: bool, runner: mut R): ScriptError!word.Value {
+    if is_module {
+        return try StartModuleWith(env, fn_index, true, runner)
+    }
+    return try RunScriptFrameWith(env, fn_index, false, false, runner)
+}
+
+RunModuleFrame(env: mut Env, fn_index: u32, instantiate: bool): ScriptError!word.Value {
+    var runner := DefaultScriptRunner()
+    return try RunScriptFrameWith(env, fn_index, true, instantiate, mut runner)
+}
+
+RunScriptFrameWith[R: ScriptRunner](
+    env: mut Env, fn_index: u32, is_module: bool, instantiate: bool, runner: mut R,
+): ScriptError!word.Value {
     _ = EnsureGlobalObject(env)
     entry := if is_module && !instantiate { ModuleEntry(&*env, fn_index) } else { EmptyModuleEntry }
     e := env.code.GetFunction(fn_index) else {
@@ -741,7 +774,7 @@ RunScriptFrame(env: mut Env, fn_index: u32, is_module: bool, instantiate: bool):
         env.vs.WriteReg(fp, entry.env_reg, RecordValue(&*env, entry.record, ModSlotEnv))
         _ = StoreModuleState(env, entry.record, ModSlotEnv, word.Undefined)
     }
-    res := ray.RunIn(env, fp, entry.pc)
+    res := runner.Drive(ray, env, fp, entry.pc)
     if res == word.Exc {
         MaterializePendingError(env)
         fail ScriptThrow(phase: Phase.Runtime)

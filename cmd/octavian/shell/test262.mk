@@ -348,11 +348,19 @@ export CloseOptionalCluster(cl_opt: ?octavian.Cluster, e: mut octavian.Engine) {
     }
 }
 
+// Reused across requests without borrowing the interactive shell.
+view struct WorkerJob {
+    sys: &System
+    run: &RunArgs
+    cluster: octavian.ClusterOptions
+    status: atomic.Atomic[u32]
+}
+
 /// Runs the test262 worker until standard input ends and returns status 0, or 2 when the engine cannot start
 /// or a line is no request.
 export RunTest262(sys: &System, run: &RunArgs, cluster: octavian.ClusterOptions, opts: octavian.Options): ExitStatus {
-    job := RunJob(sys: sys, run: run, cluster: cluster, name: "", src: "", gc_count: false, status: atomic.Atomic[u32].New(0))
-    octavian.RunWithHeap[&RunJob](sys.arena, sys.heap, sys.io, opts, &job, Test262Body) else {
+    job := WorkerJob(sys: sys, run: run, cluster: cluster, status: atomic.Atomic[u32].New(0))
+    octavian.RunWithHeap[&WorkerJob](sys.arena, sys.heap, sys.io, opts, &job, Test262Body) else {
         return ExitStatus.Usage
     }
     // relaxed; octavian.RunWithHeap joined the body
@@ -360,7 +368,7 @@ export RunTest262(sys: &System, run: &RunArgs, cluster: octavian.ClusterOptions,
 }
 
 // octavian.RunWithHeap's body for the worker: a warm cluster across requests, each request in a fresh spawned agent.
-Test262Body(e: mut octavian.Engine, sc: &Scope, job: &RunJob into sc) {
+Test262Body(e: mut octavian.Engine, sc: &Scope, job: &WorkerJob into sc) {
     _ = sc
     RunTest262Loop(mut *e, job.sys, job)
 }
@@ -382,7 +390,7 @@ SavePendingLine(alloc: &Alloc, dst: mut HeapList[u8], line: str): bool {
 RunWarmClusterGeneration(
     e: mut octavian.Engine,
     sys: &System,
-    job: &RunJob,
+    job: &WorkerJob,
     input: mut Reader,
     ws: mut WorkerSessionState,
     pending: mut HeapList[u8],
@@ -460,7 +468,7 @@ RunWarmClusterGeneration(
     }
 }
 
-RunTest262Loop(e: mut octavian.Engine, sys: &System, job: &RunJob) {
+RunTest262Loop(e: mut octavian.Engine, sys: &System, job: &WorkerJob) {
     var input := sys.Stdin()
     var ws := NewWorkerSessionState(job.cluster, WorkerClusterResetTests)
     alloc := sys.heap.Alloc()
@@ -474,7 +482,7 @@ RunTest262Loop(e: mut octavian.Engine, sys: &System, job: &RunJob) {
 ExecuteTest262Request(
     e: mut octavian.Engine,
     a: &Arena into out,
-    job: &RunJob,
+    job: &WorkerJob,
     req: &Request,
     warm_cl: ?octavian.Cluster,
     ws: mut WorkerSessionState,
@@ -488,7 +496,7 @@ ExecuteTest262RequestIn(
     e: mut octavian.Engine,
     cl_a: &Arena,
     a: &Arena into out,
-    job: &RunJob,
+    job: &WorkerJob,
     req: &Request,
     warm_cl: ?octavian.Cluster,
     ws: mut WorkerSessionState,

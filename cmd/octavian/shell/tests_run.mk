@@ -225,7 +225,7 @@ OutcomeCode(o: &Outcome): u32 {
 WorkerEngine(e: mut octavian.Engine, sc: &Scope, p: &WorkerCase into sc) {
     _ = sc
     base := octavian.ClusterOptions.Default()
-    job := RunJob(sys: p.sys, run: &NoRunArgs, cluster: base, name: "", src: "", gc_count: false, status: atomic.Atomic[u32].New(0))
+    job := WorkerJob(sys: p.sys, run: &NoRunArgs, cluster: base, status: atomic.Atomic[u32].New(0))
     var warm_cl: ?octavian.Cluster = none
     var ws := NewWorkerSessionState(base, WorkerClusterResetTests)
     var codes: [3]u32 = [9, 9, 9]
@@ -274,7 +274,7 @@ test "test262 worker steps: a pass, a runtime throw and an early error give pass
 AsyncWorkerEngine(e: mut octavian.Engine, sc: &Scope, c: &WorkerCase into sc) {
     _ = sc
     base := octavian.ClusterOptions.Default()
-    job := RunJob(sys: c.sys, run: &NoRunArgs, cluster: base, name: "", src: "", gc_count: false, status: atomic.Atomic[u32].New(0))
+    job := WorkerJob(sys: c.sys, run: &NoRunArgs, cluster: base, status: atomic.Atomic[u32].New(0))
     fs.MakeDirAll(c.sys.io, c.sys.arena.Fmt("{d}/test", (d: c.dir)) else { return }) else { return }
     path := c.sys.arena.Fmt("{d}/test/body.js", (d: c.dir)) else { return }
     line := c.sys.arena.Fmt("{{\"id\":1,\"path\":{p},\"includes\":[\"doneprintHandle.js\"],\"async\":true}}", (p: JsonOrNull(c.sys.arena, path) else { return })) else { return }
@@ -626,7 +626,7 @@ L622WorkerBody(e: mut octavian.Engine, sc: &Scope, arg: &L622TestArg into sc) {
     sys := arg.sys
     dir := arg.dir
     base_cluster := octavian.ClusterOptions.Default()
-    job := RunJob(sys: sys, run: &NoRunArgs, cluster: base_cluster, name: "", src: "", gc_count: false, status: atomic.Atomic[u32].New(0))
+    job := WorkerJob(sys: sys, run: &NoRunArgs, cluster: base_cluster, status: atomic.Atomic[u32].New(0))
 
     // (a) Global isolation across consecutive requests in one warm cluster, plus (b) CanBlock propagation.
     p1 := WriteScript(sys, dir, "test/req1.js", "var __leaked = 42; __leaked_sloppy = 99; Array.prototype.__leaked_proto = 7; if (__leaked !== 42 || __leaked_sloppy !== 99 || Array.prototype.__leaked_proto !== 7) throw new Error('set failed');") else {
@@ -855,4 +855,11 @@ test "O16 review [B-2]/[B-3]: Helios SpreadInto, outer-loop OSR, >128-arg CallJs
         Assert(Status(sys, ShippingConfig(), [cfg, "-e", src_140][..]) == 0)
         Assert(Status(sys, ShippingConfig(), ["--experimental-structs", cfg, "-e", src_ss][..]) == 0)
     }
+}
+
+test "shell rejects multiple inline sources or flags without an entry" (sys: &System) {
+    Assert(Status(sys, ShippingConfig(), ["-e", "1", "--eval=2"][..]) == 2)
+    Assert(Status(sys, ShippingConfig(), ["--eval=1", "-e", "2"][..]) == 2)
+    Assert(Status(sys, ShippingConfig(), ["--module"][..]) == 2)
+    Assert(Status(sys, ShippingConfig(), ["--inspect"][..]) == 2)
 }

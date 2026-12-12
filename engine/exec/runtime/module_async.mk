@@ -280,7 +280,7 @@ ResumeModule(env: mut Env, fp: u64, fn_idx: u32, reject: bool): word.Value {
     if pending != 1 {
         return word.Undefined
     }
-    result := RunScriptFrame(env, fn_idx, true, false) else err {
+    result := RunModuleFrame(env, fn_idx, false) else err {
         st := ModuleLoadFailure(env, err)
         if st == word.Term {
             return st
@@ -299,6 +299,11 @@ ResumeModule(env: mut Env, fp: u64, fn_idx: u32, reject: bool): word.Value {
 // A direct host entry reports an uncaught async error at its checkpoint.
 // Dynamic import instead returns the rejection through its own capability.
 StartModule(env: mut Env, fn_idx: u32, observe: bool): ScriptError!word.Value {
+    var runner := DefaultScriptRunner()
+    return try StartModuleWith(env, fn_idx, observe, mut runner)
+}
+
+StartModuleWith[R: ScriptRunner](env: mut Env, fn_idx: u32, observe: bool, runner: mut R): ScriptError!word.Value {
     pin := env.jobs.CachedModRecPin(fn_idx) else {
         _ = InternalIn(env)
         fail ScriptThrow(phase: Phase.Runtime)
@@ -309,7 +314,7 @@ StartModule(env: mut Env, fn_idx: u32, observe: bool): ScriptError!word.Value {
         fail ScriptThrow(phase: Phase.Runtime)
     }
     if status == ModuleLinked {
-        result := RunScriptFrame(env, fn_idx, true, false) else err {
+        result := RunScriptFrameWith(env, fn_idx, true, false, runner) else err {
             match err {
                 ScriptThrow(phase: _) { RememberModuleError(env, pin) }
                 _ {}

@@ -32,7 +32,7 @@ impl lumen.RecordSink for DumpSink {
 }
 
 /// Disassemble with this agent's configuration, including JSX and proposal flags.
-export Inside.DumpBytecode(&self, a: &Arena, name: str into a, src: str, as_module: bool): (DumpFailed | OutOfMemory)!str from a {
+export Inside.DumpBytecode(&self, a: &Arena, name: str, src: str, as_module: bool): (DumpFailed | OutOfMemory)!str from a {
     opts := try runtime.ScriptParseOptionsIn(a, &self.env)
     return try DumpBytecode(a, name, src, as_module, opts)
 }
@@ -41,7 +41,7 @@ export Inside.DumpBytecode(&self, a: &Arena, name: str into a, src: str, as_modu
 /// for an inline expression or a file with an ordinary script extension.
 export DumpBytecode(
     a: &Arena,
-    name: str into a,
+    name: str,
     src: str,
     as_module: bool,
     opts: prism.ParseOptions,
@@ -51,7 +51,8 @@ export DumpBytecode(
     sk := runtime.SourceKindForName(name)
     goal := if as_module { prism.ParseGoal.ModuleGoal } else { sk.goal }
     kind := if as_module { runtime.ModuleSourceKind(sk.kind) } else { sk.kind }
-    source := prism.Source.FromStr(&sc, name, src, kind, goal) else { fail DumpFailed }
+    kept := try sc.Dup(name)
+    source := prism.Source.FromStr(&sc, kept, src, kind, goal) else { fail DumpFailed }
     unit := prism.ParseSource(&sc, source, opts) else { fail DumpFailed }
     if unit.canonical_error.IsSome() { fail DumpFailed }
     var sink := DumpSink(a: a, out: Text.New(a), count: 0)

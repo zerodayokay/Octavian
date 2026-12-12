@@ -29,7 +29,7 @@ BodyCdpBreakpointsActiveAndFrameEval(w: mut octavian.Inside, c_ref: mut &InspCas
 
     sess.HandleMessage(w, "{\"id\":1,\"method\":\"Debugger.enable\"}", mut sink)
     src := "function work(n) {\n  let x = n + 1;\n  debugger;\n  let y = x * 3;\n  return y;\n}\nfunction driver(k) {\n  let outerTag = k * 10;\n  return work(k) + outerTag;\n}\ndriver(4);\n"
-    rec := sess.CompileScript(w, "bp_active.js", src, mut sink) else {
+    rec := sess.CompileScript(w, "bp_active.js", src, none, mut sink) else {
         p.Check(false)
         return
     }

@@ -367,9 +367,10 @@ export CdpSession.CompileScript[S: CdpSink](
     w: mut octavian.Inside,
     url: str,
     src: str,
+    module_id: ?u32,
     sink: mut S,
 ): octavian.EvalError!octavian.DebugScriptRecord {
-    rec := try w.CompileScriptDebug(mut self.dbg, url, src)
+    rec := try w.PrepareDebugEntry(mut self.dbg, url, src, module_id)
     if self.proto.debugger_enabled {
         var sc := self.a.Sub() else { return rec }
         defer sc.Free()
@@ -458,6 +459,6 @@ export CdpSession.RunScript[S: CdpSink, D: CdpPauseDriver](
     sink: mut S,
     driver: mut D,
 ): octavian.EvalError!octavian.Value {
-    rec := try self.CompileScript(w, url, src, mut *sink)
+    rec := try self.CompileScript(w, url, src, none, mut *sink)
     return try self.RunCompiledScript(w, &rec, sink, driver)
 }
