@@ -449,64 +449,6 @@ WriteBoundArgs(env: mut Env, f: word.Value, r: &Resolved, fp: u64) {
     }
 }
 
-FillProxyArgs(env: mut Env, f: word.Value, r: &Resolved, args: []word.Value, run: ArgRun, out: mut []word.Value) {
-    var at := r.extra
-    var b := f
-    for _ in 0..r.levels {
-        var h := HeapOf(mut *env.s)
-        bi := word.RefIndex(b)
-        list := exotic.BoundArguments(&h, bi)
-        at = at -% u64(list.len)
-        for j in 0..list.len {
-            v := elements.ReadSlot(&h, &list, j) else { word.Undefined }
-            out[Cast[int](at +% u64(j))] = v
-        }
-        b = exotic.BoundTarget(&h, bi)
-    }
-    off := Cast[int](r.extra)
-    for j in 0..args.Len() {
-        out[off + j] = args[j]
-    }
-    run_off := off + args.Len()
-    for j in 0..u64(run.count) {
-        out[run_off + Cast[int](j)] = env.vs.ReadReg(run.fp, run.first +% Trunc[u32](j))
-    }
-}
-
-CallProxy(env: mut Env, f: word.Value, r: &Resolved, args: []word.Value, run: ArgRun, construct: bool): word.Value {
-    if r.levels == 0 && run.count == 0 {
-        if construct {
-            return ProxyConstructHook(env, r.target, args, r.new_target)
-        }
-        return ProxyCallHook(env, r.target, r.this, args)
-    }
-    total := r.extra +% Cast[u64](args.Len()) +% u64(run.count)
-    if total > u64(MaxArgs) {
-        return ThrowIn(env, ErrorKind.RangeError, "Maximum call stack size exceeded")
-    }
-    n := Cast[int](total)
-    if n <= 64 {
-        var stack_buf: [64]word.Value = [word.Undefined; 64]
-        FillProxyArgs(env, f, r, args, run, mut stack_buf[0..n])
-        if construct {
-            return ProxyConstructHook(env, r.target, stack_buf[0..n], r.new_target)
-        }
-        return ProxyCallHook(env, r.target, r.this, stack_buf[0..n])
-    }
-    var sc := env.scratch.Sub() else {
-        return InternalIn(env)
-    }
-    defer sc.Free()
-    buf := sc.Slice[word.Value](n) else {
-        return Fault(env, OutOfMemory)
-    }
-    FillProxyArgs(env, f, r, args, run, buf)
-    if construct {
-        return ProxyConstructHook(env, r.target, buf[..], r.new_target)
-    }
-    return ProxyCallHook(env, r.target, r.this, buf[..])
-}
-
 // ECMA-262 10.2.1 [[Call]] and 10.2.2 [[Construct]] of an ECMAScript function object (sec-ecmascript-function-
 // objects-call-thisargument-argumentslist, sec-ecmascript-function-objects-construct-argumentslist-newtarget), Ray's
 // side: the frame is pushed, the prologue run and the body run through Ray's entry (03 4.1.2 step 3).

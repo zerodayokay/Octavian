@@ -17,11 +17,13 @@ struct BuiltinShapes {
     iter_result: u32
     promise: u32
     promise_locations: PromiseLocations
+    handlers: [2]HandlerProof
     no_then: NoThenShapes
     reaction: u32
 }
 
 const EmptyBuiltinShapes: BuiltinShapes = BuiltinShapes(
+    handlers: [NoHandlerProof; 2],
     realm_id: realm.InvalidRealmId, subspace: 0, epoch: halo.PublicShapeEpochUncacheable,
     array: 0, iter_result: 0, promise: 0, promise_locations: NoPromiseLocations, no_then: NoThenProof, reaction: 0,
 )

@@ -150,6 +150,11 @@ Lookup(env: mut Env, obj: u32, key: prop.PropertyKey, receiver: word.Value): vm.
     for {
         rec := LookShape(&*env, cur)
         if rec.instance_type == cell.InstanceProxy {
+            if next := ForwardProxy(&*env, cur, false) {
+                env.jobs.builtin_shapes.RememberHandler(next.proof, env.realm.Id(), env.realm.Subspace(), env.cycle.PublicShapeEpoch())
+                cur = word.RefIndex(next.target)
+                continue
+            }
             pw := word.EncodeObject(cur) else {
                 return some(InternalIn(env))
             }

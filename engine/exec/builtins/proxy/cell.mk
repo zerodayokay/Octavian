@@ -18,10 +18,10 @@ import runtime
 export const OffProxyTarget: u64 = runtime.OffProxyTarget
 
 /// Byte offset of [[ProxyHandler]] in an `InstanceProxy` cell.
-export const OffProxyHandler: u64 = 24
+export const OffProxyHandler: u64 = runtime.OffProxyHandler
 
 /// Byte offset of the end of fixed internal words in an `InstanceProxy` cell.
-export const ProxyFixedEnd: u64 = 32
+export const ProxyFixedEnd: u64 = runtime.ProxyFixedEnd
 
 /// Returns true iff `v` is an Object with instance type `cell.InstanceProxy`.
 export IsProxy(env: &runtime.Env, v: word.Value): bool {
@@ -29,7 +29,7 @@ export IsProxy(env: &runtime.Env, v: word.Value): bool {
         return false
     }
     sid := env.s.bt.CellLoadShapeId(env.s.c, word.RefIndex(v), 16)
-    return env.ss.GetShape(sid).instance_type == cell.InstanceProxy
+    return env.ss.Table().Ref(sid).Header().instance_type == cell.InstanceProxy
 }
 
 /// Returns the byte size of Proxy cell `p` (accounts for any attached private fields).
@@ -58,7 +58,7 @@ export IsConstructorValue(env: mut runtime.Env, v: word.Value): bool {
 ReadProxy(env: &runtime.Env, proxy: word.Value): ?(target: word.Value, handler: word.Value) {
     if !word.IsObject(proxy) { return none }
     h := env.s.bt.ReadCell(env.s.c, word.RefIndex(proxy), cage.ObjectHeaderBytes) else { return none }
-    rec := env.ss.GetShape(h.U32(cage.OffShapeId))
+    rec := env.ss.Table().Ref(h.U32(cage.OffShapeId)).Header()
     if rec.instance_type != cell.InstanceProxy { return none }
     r := h.Resize(ProxyFixedEnd) else { return none }
     return some((target: r.Value(OffProxyTarget), handler: r.Value(OffProxyHandler)))

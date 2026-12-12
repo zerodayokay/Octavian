@@ -107,6 +107,7 @@ property_key_order.js
 property_pairs.js
 proxy.js
 proxy_dispatch.js
+proxy_forward.js
 proxy_lookup.js
 ray_frames.js
 record_constructors.js
