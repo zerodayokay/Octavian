@@ -39,6 +39,17 @@ export ResolveModuleNamespaceFrom(env: mut Env, referrer_id: u32, specifier: str
 }
 
 ResolveModuleRequest(env: mut Env, referrer_id: u32, specifier: str, attrs: word.Value): word.Value {
+    var id: u32 = 0
+    direct := ResolveModuleTarget(env, referrer_id, specifier, attrs, mut id)
+    if !word.IsUndefined(direct) {
+        return direct
+    }
+    return LoadHostModule(env, id, none)
+}
+
+// Resolve without executing the requested module. Legacy and synthetic
+// hooks can supply a namespace directly instead of a canonical module id.
+ResolveModuleTarget(env: mut Env, referrer_id: u32, specifier: str, attrs: word.Value, id: mut u32): word.Value {
     // 1. Synthetic `octavian:agents` interception precedes host hook whenever cluster `agents_module` is enabled.
     if env.jobs.AgentsModule() && specifier == "octavian:agents" {
         if pin := env.jobs.agents_module_ns_pin {
@@ -86,7 +97,8 @@ ResolveModuleRequest(env: mut Env, referrer_id: u32, specifier: str, attrs: word
                 return word.Exc
             }
             if st == HostModuleStatus.Ok {
-                return LoadAndEvalHostModule(env, mod_id)
+                *id = mod_id
+                return word.Undefined
             }
         }
     }

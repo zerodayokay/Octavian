@@ -1,7 +1,7 @@
 // Why: ES modules require cyclic linking, live export bindings via closure cells,
 // `import.meta`, and Module Namespace Exotic Objects.
 // What: internal module linking, evaluation, and InstanceModuleNamespace exotic object ops.
-// How: pre-registers module records and namespaces to break cyclic graphs, backs exports
+// How: allocates unexposed module records for graph linking, backs exports
 // with shared closure.Cell bindings, and roots exports in JobQueue pins.
 
 import oct_front.lumen
@@ -11,7 +11,6 @@ import oct_heap.word
 import oct_object.cell
 import oct_object.closure
 import oct_object.elements
-import oct_object.exotic
 import oct_object.prop
 import oct_object.realm
 import oct_object.shape
@@ -67,13 +66,21 @@ FindModuleNsEntry(env: &Env, ns_idx: u32, atom: u32): ?u32 {
         return none
     }
     n := CaptureListLenIn(env, e_idx)
-    target := word.EncodeStringUnchecked(atom)
-    var i: u32 = 0
-    for i +% 1 < n {
-        if CaptureListAtIn(env, e_idx, n, i) == target {
-            return some(i)
+    // Namespace creation orders the key/value pairs by UTF-16 code units.
+    // A comparison of pinned atom spans needs neither flattening nor scratch.
+    var low: u32 = 0
+    var high := n / 2
+    for low < high {
+        mid := low + (high - low) / 2
+        name := word.RefIndex(CaptureListAtIn(env, e_idx, n, mid * 2))
+        if name == atom {
+            return some(mid * 2)
         }
-        i = i +% 2
+        if FlatLess(env, name, atom) == word.True {
+            low = mid + 1
+        } else {
+            high = mid
+        }
     }
     return none
 }
@@ -243,48 +250,6 @@ ModuleNsOwnKeys(env: mut Env, ns_idx: u32, names: mut List[word.Value]): OutOfMe
     }
 }
 
-// Lexicographic byte comparison of two interned string atoms (ECMA-262 10.4.6 ModuleNamespaceCreate sorting).
-CompareAtomBytes(env: mut Env, a: u32, b: u32): i32 {
-    if a == b {
-        return 0
-    }
-    fa := env.s.Flatten(a) else {
-        return 0
-    }
-    fb := env.s.Flatten(b) else {
-        return 0
-    }
-    cl := env.s.Cells()
-    sa := cl.SpanOf(fa) else {
-        return 0
-    }
-    sb := cl.SpanOf(fb) else {
-        return 0
-    }
-    var sc := env.scratch.Sub() else {
-        return 0
-    }
-    defer sc.Free()
-    ba := sc.Slice[u8](Cast[int](sa.len)) else {
-        return 0
-    }
-    bb := sc.Slice[u8](Cast[int](sb.len)) else {
-        return 0
-    }
-    cl.ReadBytes(sa.idx, sa.size, sa.off, mut ba[..])
-    cl.ReadBytes(sb.idx, sb.size, sb.off, mut bb[..])
-    min_len := if ba.Len() < bb.Len() { ba.Len() } else { bb.Len() }
-    for i in 0..min_len {
-        if ba[i] < bb[i] {
-            return -1
-        }
-        if ba[i] > bb[i] {
-            return 1
-        }
-    }
-    return if ba.Len() < bb.Len() { -1 } else if ba.Len() > bb.Len() { 1 } else { 0 }
-}
-
 // Allocates a non-extensible `null`-prototype `InstanceModuleNamespace` exotic object with `entries_cl` rooted in `t[entries_slot]`.
 AllocModuleNamespace(env: mut Env, mod_id: u32, t: &Temps, entries_slot: u64): word.Value {
     key := shape.MakeRootShapeKey(cell.InstanceModuleNamespace, word.Null, 0, 2, env.realm.Subspace(), 0)
@@ -407,14 +372,12 @@ ImportMetaAt(env: mut Env, fp: u64): word.Value {
     return t.Load(&*env.vs, 1)
 }
 
-// Initializes a compiled ES Module (`cm`): allocates live `closure.Cell`s for every module variable,
-// links imports via `ResolveModuleNamespace`, constructs its sorted `InstanceModuleNamespace` exotic object,
-// and registers the module record under every function index in `made_fns` (and `mod_id` if non-zero).
-// Returns the `InstanceModuleNamespace` word (or sentinel on throw/OOM).
-InitCompiledModule(env: mut Env, cm: &lumen.CompiledModule, made_fns: []u32, mod_id: u32): word.Value {
+// Allocate one namespace and a stable set of cells per source module.
+// Neither the namespace nor the record is visible to scripts until linked.
+AllocateModuleRecord(env: mut Env, cm: &lumen.CompiledModule, mod_id: u32): word.Value {
     n_vars := cm.module_var_count
-    // Temps: 0=cells_cl, 1=flags_cl, 2=entries_cl, 3=ns_obj, 4=mod_rec, 5=req_ns_arr, 6=scratch, 7=scratch2.
-    t := ReserveTop(env, 8) else {
+    // Keep live cells, flags, the empty entry list and namespace rooted.
+    t := ReserveTop(env, 4) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -461,8 +424,10 @@ InitCompiledModule(env: mut Env, cm: &lumen.CompiledModule, made_fns: []u32, mod
                 return Fault(env, err)
             }
             off := closure.OffCaptureListWords +% (u64(Cast[u64](i)) << 3)
-            _ = hc.StoreValue(word.RefIndex(t.Load(&*env.vs, 0)), closure.CaptureListBytes(n_vars), off, closure.CellCapture(c))
-            _ = hc.StoreValue(word.RefIndex(t.Load(&*env.vs, 1)), closure.CaptureListBytes(n_vars), off, word.BoxInt32(fl))
+            if !hc.StoreValue(word.RefIndex(t.Load(&*env.vs, 0)), closure.CaptureListBytes(n_vars), off, closure.CellCapture(c)) ||
+                !hc.StoreValue(word.RefIndex(t.Load(&*env.vs, 1)), closure.CaptureListBytes(n_vars), off, word.BoxInt32(fl)) {
+                return InternalIn(env)
+            }
         }
     } else {
         var empty_w: [0]word.Value = []
@@ -474,287 +439,18 @@ InitCompiledModule(env: mut Env, cm: &lumen.CompiledModule, made_fns: []u32, mod
         t.Store(mut *env.vs, 1, t.Load(&*env.vs, 0))
     }
 
-    // 1.5. Pre-allocate and publish `InstanceModuleNamespace` with live local export cells BEFORE resolving
-    // `cm.requests` so cyclic module graphs (`A -> B -> A`) share live `closure.Cell`s without infinite recursion.
-    var linked_ok := false
-    defer {
-        if !linked_ok && mod_id != 0 {
-            ClearModIdCache(env, mod_id)
-        }
-    }
-    if mod_id != 0 {
-        pre_n := cm.local_exports.Len()
-        pre_undef := sc.Slice[word.Value](pre_n * 2) else {
-            return Fault(env, OutOfMemory)
-        }
-        for i in 0..(pre_n * 2) {
-            pre_undef[i] = word.Undefined
-        }
-        var hp := HeapOf(mut *env.s)
-        pre_entries := closure.NewCaptureList(mut hp, pre_undef[..]) else err {
-            return Fault(env, err)
-        }
-        c_idx_now := word.RefIndex(t.Load(&*env.vs, 0))
-        pbytes := closure.CaptureListBytes(Trunc[u32](Cast[u64](pre_n * 2)))
-        for i in 0..pre_n {
-            le := cm.local_exports[i]
-            off_k := closure.OffCaptureListWords +% (u64(Cast[u64](i * 2)) << 3)
-            off_v := off_k +% 8
-            cell_w := if le.local_slot < n_vars {
-                closure.LoadCaptureListAt(&hp, c_idx_now, n_vars, le.local_slot)
-            } else {
-                word.Undefined
-            }
-            _ = hp.StoreValue(pre_entries, pbytes, off_k, word.EncodeStringUnchecked(le.export_atom))
-            _ = hp.StoreValue(pre_entries, pbytes, off_v, cell_w)
-        }
-        t.Store(mut *env.vs, 2, word.EncodeObjectUnchecked(pre_entries))
-        pre_ns := AllocModuleNamespace(env, mod_id, &t, 2)
-        if word.IsSentinel(pre_ns) {
-            return pre_ns
-        }
-        t.Store(mut *env.vs, 3, pre_ns)
-        if key := RealmCacheKey(&sc, "__modid_", mod_id) {
-            r := InternalRegSetBytes(env, key, t.Load(&*env.vs, 3))
-            if word.IsSentinel(r) {
-                return r
-            }
-        }
-    }
-
-    // 2. Resolve each requested module specifier once into `t[5]` (`req_ns_arr`).
-    n_req := cm.requests.Len()
-    if n_req > 0 {
-        rarr := NewArrayIn(env)
-        if word.IsSentinel(rarr) {
-            return rarr
-        }
-        t.Store(mut *env.vs, 5, rarr)
-        for ri in 0..n_req {
-            spec_str := str.From(cm.requests[ri].specifier) else {
-                return ThrowIn(env, ErrorKind.SyntaxError, "Invalid UTF-8 module specifier")
-            }
-            attrs := StaticImportAttributes(env, cm.requests[ri].attrs)
-            if word.IsSentinel(attrs) {
-                return attrs
-            }
-            ns := ResolveModuleRequest(env, mod_id, spec_str, attrs)
-            if word.IsSentinel(ns) {
-                return ns
-            }
-            t.Store(mut *env.vs, 6, ns)
-            _ = StoreArrayElemIn(env, word.RefIndex(t.Load(&*env.vs, 5)), Trunc[u32](Cast[u64](ri)), t.Load(&*env.vs, 6))
-        }
-    }
-
-    // 3. Link `cm.imports` into `cells_cl[imp.local_slot]` (sharing live `closure.Cell` whenever exporter is `InstanceModuleNamespace`).
-    for imp in cm.imports {
-        if imp.local_slot >= n_vars || Cast[int](imp.request_index) >= n_req {
-            continue
-        }
-        ns_w := ReadArrayElemIn(env, word.RefIndex(t.Load(&*env.vs, 5)), imp.request_index)
-        if !word.IsObject(ns_w) {
-            return ThrowIn(env, ErrorKind.SyntaxError, "Imported module did not resolve to an object")
-        }
-        t.Store(mut *env.vs, 6, ns_w)
-        if imp.is_namespace {
-            c_idx := word.RefIndex(t.Load(&*env.vs, 0))
-            cell_w := CaptureListAtIn(&*env, c_idx, n_vars, imp.local_slot)
-            t.Store(mut *env.vs, 7, cell_w)
-            var h := HeapOf(mut *env.s)
-            _ = closure.StoreCell(mut h, word.RefIndex(t.Load(&*env.vs, 7)), t.Load(&*env.vs, 6))
-        } else {
-            imp_atom := if imp.is_default {
-                env.s.InternBytes(env.atoms, "default".AsBytes()) else { return Fault(env, OutOfMemory) }
-            } else {
-                imp.import_atom
-            }
-            ns_idx := word.RefIndex(t.Load(&*env.vs, 6))
-            if IsModuleNamespaceObj(&*env, ns_idx) {
-                raw := ModuleNsRawBinding(&*env, ns_idx, imp_atom) else {
-                    return ThrowIn(env, ErrorKind.SyntaxError, "Requested module does not provide the requested export")
-                }
-                t.Store(mut *env.vs, 7, raw)
-                off := closure.OffCaptureListWords +% (u64(imp.local_slot) << 3)
-                var h := HeapOf(mut *env.s)
-                raw_now := t.Load(&*env.vs, 7)
-                if word.IsObject(raw_now) && h.ShapeId(word.RefIndex(raw_now)) == closure.CellLayout {
-                    // Share live cell directly!
-                    _ = h.StoreValue(word.RefIndex(t.Load(&*env.vs, 0)), closure.CaptureListBytes(n_vars), off, raw_now)
-                } else {
-                    cell_w := closure.LoadCaptureListAt(&h, word.RefIndex(t.Load(&*env.vs, 0)), n_vars, imp.local_slot)
-                    _ = closure.StoreCell(mut h, word.RefIndex(cell_w), t.Load(&*env.vs, 7))
-                }
-            } else {
-                v := GenericGetNamed(env, t.Load(&*env.vs, 6), imp_atom)
-                if word.IsSentinel(v) {
-                    return v
-                }
-                t.Store(mut *env.vs, 7, v)
-                c_idx := word.RefIndex(t.Load(&*env.vs, 0))
-                cell_w := CaptureListAtIn(&*env, c_idx, n_vars, imp.local_slot)
-                t.Store(mut *env.vs, 6, cell_w)
-                var h := HeapOf(mut *env.s)
-                _ = closure.StoreCell(mut h, word.RefIndex(t.Load(&*env.vs, 6)), t.Load(&*env.vs, 7))
-            }
-        }
-    }
-
-    // 4. Collect exports (local + indirect + star), deduplicate, and sort lexicographically by name.
-    // Root each binding via generation-tagged `JobQueue` pins (NOT a JS Array `Place.Element`!) so `closure.Cell`
-    // bindings stay 100% HV1-clean (`NonObjectRef`) across every safepoint and collection.
-    var exp_atoms := List[u32].New(&sc)
-    var exp_pins := List[ModExportPin].New(&sc)
-    defer {
-        for ep in exp_pins.Items() {
-            _ = UnpinJobRootGen(env, ep.h)
-        }
-        _ = exp_pins.Done()
-        _ = exp_atoms.Done()
-    }
-    for le in cm.local_exports {
-        if le.local_slot < n_vars {
-            cell_w := CaptureListAtIn(&*env, word.RefIndex(t.Load(&*env.vs, 0)), n_vars, le.local_slot)
-            if !HasU32(&exp_atoms, le.export_atom) {
-                t.Store(mut *env.vs, 7, cell_w)
-                if !PushModExportPin(env, &t, 7, mut exp_pins) {
-                    return Fault(env, OutOfMemory)
-                }
-                exp_atoms.Push(le.export_atom) else { return Fault(env, OutOfMemory) }
-            }
-        }
-    }
-    for ie in cm.indirect_exports {
-        if Cast[int](ie.request_index) < n_req && !HasU32(&exp_atoms, ie.export_atom) {
-            ns_w := ReadArrayElemIn(env, word.RefIndex(t.Load(&*env.vs, 5)), ie.request_index)
-            if word.IsObject(ns_w) {
-                t.Store(mut *env.vs, 6, ns_w)
-                ns_idx := word.RefIndex(t.Load(&*env.vs, 6))
-                var bound := word.Undefined
-                if IsModuleNamespaceObj(&*env, ns_idx) {
-                    bound = ModuleNsRawBinding(&*env, ns_idx, ie.import_atom) else {
-                        return ThrowIn(env, ErrorKind.SyntaxError, "Re-exported binding not found in target module")
-                    }
-                } else {
-                    v := GenericGetNamed(env, t.Load(&*env.vs, 6), ie.import_atom)
-                    if word.IsSentinel(v) {
-                        return v
-                    }
-                    bound = v
-                }
-                t.Store(mut *env.vs, 7, bound)
-                if !PushModExportPin(env, &t, 7, mut exp_pins) {
-                    return Fault(env, OutOfMemory)
-                }
-                exp_atoms.Push(ie.export_atom) else { return Fault(env, OutOfMemory) }
-            }
-        }
-    }
-    default_atom := env.s.InternBytes(env.atoms, "default".AsBytes()) else {
-        return Fault(env, OutOfMemory)
-    }
-    for se in cm.star_exports {
-        if Cast[int](se.request_index) >= n_req {
-            continue
-        }
-        ns_w := ReadArrayElemIn(env, word.RefIndex(t.Load(&*env.vs, 5)), se.request_index)
-        if !word.IsObject(ns_w) {
-            continue
-        }
-        t.Store(mut *env.vs, 6, ns_w)
-        if se.as_atom != lumen.ImageNoAtom && se.as_atom != 0 {
-            if !HasU32(&exp_atoms, se.as_atom) {
-                if !PushModExportPin(env, &t, 6, mut exp_pins) {
-                    return Fault(env, OutOfMemory)
-                }
-                exp_atoms.Push(se.as_atom) else { return Fault(env, OutOfMemory) }
-            }
-            continue
-        }
-        // Bare `export * from "..."`: copy all non-"default" exports from target namespace.
-        ns_idx := word.RefIndex(t.Load(&*env.vs, 6))
-        if IsModuleNamespaceObj(&*env, ns_idx) {
-            e_idx := ModuleNsEntriesIdx(&*env, ns_idx)
-            if e_idx != 0 {
-                en := CaptureListLenIn(&*env, e_idx)
-                var j: u32 = 0
-                for j +% 1 < en {
-                    name_w := CaptureListAtIn(&*env, e_idx, en, j)
-                    if word.IsString(name_w) {
-                        na := word.RefIndex(name_w)
-                        if na != default_atom && !HasU32(&exp_atoms, na) {
-                            val_w := CaptureListAtIn(&*env, e_idx, en, j +% 1)
-                            t.Store(mut *env.vs, 7, val_w)
-                            if !PushModExportPin(env, &t, 7, mut exp_pins) {
-                                return Fault(env, OutOfMemory)
-                            }
-                            exp_atoms.Push(na) else { return Fault(env, OutOfMemory) }
-                        }
-                    }
-                    j = j +% 2
-                }
-            }
-        }
-    }
-
-    // Build sorted `entries_cl` (`2 * exp_count` slots).
-    exp_cnt := exp_atoms.Len()
-    order := sc.Slice[int](exp_cnt) else {
-        return Fault(env, OutOfMemory)
-    }
-    for i in 0..exp_cnt {
-        order[i] = i
-    }
-    // Insertion sort on indices by UTF-8 export name (stable & exact).
-    for i in 1..exp_cnt {
-        cur := order[i]
-        cur_atom := exp_atoms.Items()[cur]
-        var j := i
-        for j > 0 && CompareAtomBytes(env, exp_atoms.Items()[order[j - 1]], cur_atom) > 0 {
-            order[j] = order[j - 1]
-            j -= 1
-        }
-        order[j] = cur
-    }
-    entries_len := Trunc[u32](Cast[u64](exp_cnt * 2))
-    undef_e := sc.Slice[word.Value](exp_cnt * 2) else {
-        return Fault(env, OutOfMemory)
-    }
-    for i in 0..(exp_cnt * 2) {
-        undef_e[i] = word.Undefined
-    }
+    var empty: [0]word.Value = []
     var he := HeapOf(mut *env.s)
-    entries_cl := closure.NewCaptureList(mut he, undef_e[..]) else err {
+    entries := closure.NewCaptureList(mut he, &empty) else err {
         return Fault(env, err)
     }
-    // Fill `entries_cl` from rooted `exp_pins` without allocating (`env.jobs` is disjoint from `env.s`).
-    ebytes := closure.CaptureListBytes(entries_len)
-    pin_items := exp_pins.Items()
-    for i in 0..exp_cnt {
-        orig := order[i]
-        off_k := closure.OffCaptureListWords +% (u64(Cast[u64](i * 2)) << 3)
-        off_v := off_k +% 8
-        val := ReadPinnedFromQueue(&*env.jobs, pin_items[orig].h)
-        _ = he.StoreValue(entries_cl, ebytes, off_v, val)
-        _ = he.StoreValue(entries_cl, ebytes, off_k, word.EncodeStringUnchecked(exp_atoms.Items()[orig]))
-    }
-    t.Store(mut *env.vs, 2, word.EncodeObjectUnchecked(entries_cl))
-
+    t.Store(mut *env.vs, 2, word.EncodeObjectUnchecked(entries))
     effective_id := if mod_id != 0 { mod_id } else { cm.root_fn }
-    if mod_id != 0 {
-        // Update the pre-registered `InstanceModuleNamespace` in place with the final sorted `entries_cl`.
-        var hu := HeapOf(mut *env.s)
-        if !hu.StoreRef32(word.RefIndex(t.Load(&*env.vs, 3)), ModNsCellBytes, OffModNsEntries, word.RefIndex(t.Load(&*env.vs, 2))) {
-            return InternalIn(env)
-        }
-    } else {
-        ns_obj := AllocModuleNamespace(env, effective_id, &t, 2)
-        if word.IsSentinel(ns_obj) {
-            return ns_obj
-        }
-        t.Store(mut *env.vs, 3, ns_obj)
+    ns := AllocModuleNamespace(env, effective_id, &t, 2)
+    if word.IsSentinel(ns) {
+        return ns
     }
-
+    t.Store(mut *env.vs, 3, ns)
     // 5. Build `mod_rec` (`[host_mod_id, cells_cl, Undefined, ns_obj, flags_cl]`) and register under every compiled fn_index!
     // B-4: store real host `mod_id` (`0` for anonymous modules, never `cm.root_fn`) so anonymous modules cannot spoof host `referrer_id`.
     var hm := HeapOf(mut *env.s)
@@ -768,49 +464,7 @@ InitCompiledModule(env: mut Env, cm: &lumen.CompiledModule, made_fns: []u32, mod
     mr_cl := closure.NewCaptureList(mut hm, &mr_items) else err {
         return Fault(env, err)
     }
-    t.Store(mut *env.vs, 4, word.EncodeObjectUnchecked(mr_cl))
-    mr_pin := PinModRecTemp(env, &t, 4) else {
-        return Fault(env, OutOfMemory)
-    }
-    mr_pin_w := word.BoxInt32(Cast[i32](mr_pin))
-    for fi in made_fns {
-        if key := RealmCacheKey(&sc, "__mod_", fi) {
-            r := InternalRegSetBytes(env, key, mr_pin_w)
-            if word.IsSentinel(r) {
-                return r
-            }
-            env.jobs.CacheModRecPin(fi, mr_pin)
-        }
-    }
-    linked_ok = true
-    return t.Load(&*env.vs, 3)
-}
-
-// Pins a module record `CaptureList` from `t[slot]` into `env.jobs` (HV1-clean: avoids storing internal CaptureList in `Place.Slot`).
-PinModRecTemp(env: mut Env, t: &Temps, slot: u64): ?u32 {
-    return PinJobRoot(env, t.Load(&*env.vs, slot))
-}
-
-// Nominal wrapper around a generation-tagged `JobQueue` pin handle (distinct from `word.Value` for CS38).
-struct ModExportPin {
-    h: u64
-}
-
-// Pins a module export binding from `t[slot]` into `env.jobs` (HV1-clean alternative to JS Array).
-PinModExportSlot(env: mut Env, t: &Temps, slot: u64): ?u64 {
-    return PinJobRootGen(env, t.Load(&*env.vs, slot))
-}
-
-// Pins a module export binding from `t[slot]` into `env.jobs` and appends its handle to `pins`.
-PushModExportPin(env: mut Env, t: &Temps, slot: u64, pins: mut List[ModExportPin]): bool {
-    ep := PinModExportSlot(env, t, slot) else {
-        return false
-    }
-    pins.Push(ModExportPin(h: ep)) else {
-        _ = UnpinJobRootGen(env, ep)
-        return false
-    }
-    return true
+    return word.EncodeObjectUnchecked(mr_cl)
 }
 
 // Reads a generation-tagged pinned root directly from `jobs` (disjoint from `env.s`).
@@ -845,30 +499,9 @@ ClearModIdCache(env: mut Env, mod_id: u32) {
     }
 }
 
-HasU32(xs: &List[u32], needle: u32): bool {
-    for x in xs.Items() {
-        if x == needle {
-            return true
-        }
-    }
-    return false
-}
-
-StoreArrayElemIn(env: mut Env, arr_idx: u32, i: u32, val: word.Value): bool {
-    init_sa := [word.EncodeObjectUnchecked(arr_idx), val]
-    t := ReserveTopWith(env, &init_sa) else {
-        return false
-    }
-    defer Release(env, t)
-    var h := HeapOf(mut *env.s)
-    return exotic.ArraySetIndex(mut h, word.RefIndex(t.Load(&*env.vs, 0)), i, t.Load(&*env.vs, 1), true) else {
-        false
-    }
-}
-
 // Loads, compiles, links, evaluates, and caches a host-provided ES module (`HostModuleHooks.load_module`)
 // by its canonical `mod_id`, returning its `InstanceModuleNamespace` exotic object.
-LoadAndEvalHostModule(env: mut Env, mod_id: u32): word.Value {
+LoadHostModule(env: mut Env, mod_id: u32, staging: ?mut LinkGraph): word.Value {
     var sc := env.scratch.Sub() else {
         return Fault(env, OutOfMemory)
     }
@@ -906,7 +539,7 @@ LoadAndEvalHostModule(env: mut Env, mod_id: u32): word.Value {
     }
     if mod_kind == HostModuleKindLuma {
         build := DefaultCacheBuildId()
-        return LoadAndEvalLumaHostModule(env, &hs.code, &sc, src_buf.Items(), &build, mod_id)
+        return LoadAndEvalLumaHostModule(env, &hs.code, &sc, src_buf.Items(), &build, mod_id, staging)
     }
     text := str.From(src_buf.Items()) else {
         return ThrowIn(env, ErrorKind.SyntaxError, "Module source is not valid UTF-8")
@@ -921,7 +554,7 @@ LoadAndEvalHostModule(env: mut Env, mod_id: u32): word.Value {
     } else {
         prism.SourceKind.Module
     }
-    return CompileAndEvalModuleWithId(env, &hs.code, &sc, "<module>", text, sk, mod_id)
+    return CompileAndEvalModuleWithId(env, &hs.code, &sc, "<module>", text, sk, mod_id, staging)
 }
 
 // Compiles, links, registers under `mod_id` (for circular imports!), evaluates, and returns the ModuleNamespace.
@@ -933,6 +566,7 @@ CompileAndEvalModuleWithId(
     text: str,
     kind: prism.SourceKind,
     mod_id: u32,
+    staging: ?mut LinkGraph,
 ): word.Value {
     parse_opts := ScriptParseOptionsIn(a, &*env) else {
         return Fault(env, OutOfMemory)
@@ -947,6 +581,12 @@ CompileAndEvalModuleWithId(
     }
     map := InternUnit(env, a, &unit) else {
         return Fault(env, OutOfMemory)
+    }
+    if graph := staging {
+        built := CompileModuleCode(mut *env.code, code, a, &unit, &map, text, mut *env.jobs) else err {
+            return ModuleLoadFailure(env, err)
+        }
+        return graph.Stage(env, &built.cm, built.made, mod_id)
     }
     res := CompileModuleIn(env, code, a, &unit, &map, text, mod_id) else err {
         return match err {

@@ -187,6 +187,18 @@ export LoadLumaModuleWithId(
     build_id: &cache.BuildId,
     mod_id: u32,
 ): LumaScriptError!word.Value {
+    return try ReadLumaModule(env, code, a, bytes, build_id, mod_id, none)
+}
+
+ReadLumaModule(
+    env: mut Env,
+    code: &ScriptCode,
+    a: &Arena,
+    bytes: []u8,
+    build_id: &cache.BuildId,
+    mod_id: u32,
+    staging: ?mut LinkGraph,
+): LumaScriptError!word.Value {
     hdr := try cache.VerifyLumaWithBuild(bytes, some(build_id))
     if !hdr.is_module {
         fail cache.LumaError(kind: cache.LumaErrorKind.WrongKind)
@@ -222,6 +234,10 @@ export LoadLumaModuleWithId(
     for i in 0..sink.made.Len() {
         made_copy[i] = sink.made.Items()[i]
     }
+    if staging.IsSome() {
+        graph := staging else { return word.Exc }
+        return graph.Stage(env, &cm, made_copy[..], mod_id)
+    }
     env.jobs.mod_link_runtime_throw = false
     ns := InitCompiledModule(env, &cm, made_copy[..], mod_id)
     if ns == word.Term {
@@ -252,8 +268,9 @@ LoadAndEvalLumaHostModule(
     bytes: []u8,
     build_id: &cache.BuildId,
     mod_id: u32,
+    staging: ?mut LinkGraph,
 ): word.Value {
-    ns := LoadLumaModuleWithId(env, code, a, bytes, build_id, mod_id) else err {
+    ns := ReadLumaModule(env, code, a, bytes, build_id, mod_id, staging) else err {
         return match err {
             ScriptThrow(phase) {
                 if phase == Phase.Runtime {

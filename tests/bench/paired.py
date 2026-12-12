@@ -12,6 +12,7 @@ from pathlib import Path
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 
 
@@ -77,9 +78,31 @@ def checked_results(stdout, count):
     return f"{count} pass {digest}".encode()
 
 
-def measure(exe, case, config, requests=None):
+def make_module(directory, count):
+    """Generate a wide namespace in reverse order and read every live export."""
+    folder = Path(directory)
+    source = "".join(f"export let item{i:05} = {i};\n" for i in reversed(range(count)))
+    (folder / "items.mjs").write_text(source, encoding="utf8")
+    entry = folder / "main.mjs"
+    entry.write_text(
+        'import * as items from "./items.mjs";\n'
+        'const keys = Object.keys(items);\n'
+        f'if (keys.length !== {count}) throw new Error("missing exports");\n'
+        'let sum = 0;\n'
+        'for (let i = 0; i < 16; ++i) {\n'
+        '    for (let j = 0; j < keys.length; ++j) sum += items[keys[j]];\n'
+        '}\n'
+        f'if (sum !== {8 * count * (count - 1)}) throw new Error("invalid bindings");\n'
+        'print(keys.length, keys[0], keys[keys.length - 1], sum);\n', encoding="utf8")
+    return entry
+
+
+def measure(exe, case, config, requests=None, module=None):
     args = [f"--config={config}"]
-    args.append("--test262" if requests else f"tests/bench/{case}.js")
+    if module:
+        args.extend(["--module", str(module)])
+    else:
+        args.append("--test262" if requests else f"tests/bench/{case}.js")
     command = [str(exe), *args]
     start = time.perf_counter_ns()
     with subprocess.Popen(command, stdin=subprocess.PIPE if requests else None,
@@ -99,12 +122,12 @@ def measure(exe, case, config, requests=None):
         return stdout, elapsed, peak_working_set(child)
 
 
-def compare(binaries, case, pairs, config, requests=None):
+def compare(binaries, case, pairs, config, requests=None, module=None):
     reference = None
     samples = [[], []]
     for iteration in range(pairs + 1):
         for index in ((1, 0) if iteration % 2 == 0 else (0, 1)):
-            output, elapsed, peak = measure(binaries[index], case, config, requests)
+            output, elapsed, peak = measure(binaries[index], case, config, requests, module)
             if reference is None:
                 reference = output
             if output != reference:
@@ -127,11 +150,19 @@ if __name__ == "__main__":
     parser.add_argument("--worker-suite", type=Path,
                         help="instead of JS fixtures, use this pinned Test262 checkout")
     parser.add_argument("--worker-count", type=int, default=32)
+    parser.add_argument("--module-exports", type=int, help="benchmark a generated ES module of this width")
     args = parser.parse_args()
     if args.pairs < 2 or args.pairs % 2:
         parser.error("use a positive even number of pairs to balance execution order")
     binaries = [args.baseline.resolve(strict=True), args.candidate.resolve(strict=True)]
-    if args.worker_suite:
+    if args.module_exports is not None:
+        if args.worker_suite or not 1 <= args.module_exports <= 100_000:
+            parser.error("choose 1 to 100000 exports and omit --worker-suite")
+        with tempfile.TemporaryDirectory() as folder:
+            entry = make_module(folder, args.module_exports)
+            case = f"module-{args.module_exports}"
+            print(json.dumps(compare(binaries, case, args.pairs, args.config, module=entry)), flush=True)
+    elif args.worker_suite:
         if args.worker_count < 1:
             parser.error("worker count must be positive")
         jobs = worker_input(args.worker_suite, args.worker_count, args.config)
