@@ -608,7 +608,13 @@ export InitializeInstanceElements(env: mut Env, t: &Temps, obj_slot: u64, ctor_s
                 init_fn := CaptureListAtIn(&*env, word.RefIndex(it.Load(&*env.vs, 2)), 3, 2)
                 is_priv := (fflags & lumen.ClassElemPrivate) != 0
                 if word.IsObject(init_fn) {
-                    res := Call0(env, init_fn, t.Load(&*env.vs, obj_slot))
+                    // 7.3.33 DefineField. A computed field initializer uses
+                    // the original property key to name anonymous definitions.
+                    res := if (fflags & lumen.ClassElemComputed) != 0 {
+                        Call(env, init_fn, t.Load(&*env.vs, obj_slot), &[it.Load(&*env.vs, 3)])
+                    } else {
+                        Call0(env, init_fn, t.Load(&*env.vs, obj_slot))
+                    }
                     if word.IsSentinel(res) {
                         return res
                     }

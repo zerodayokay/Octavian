@@ -69,3 +69,4 @@ bind_collection pass
 argument_lists pass
 function_realms pass
 error_and_json pass
+class_names pass

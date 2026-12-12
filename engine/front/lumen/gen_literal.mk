@@ -189,13 +189,25 @@ FnGen.DefineProperty(mut self, obj: u32, pn: prism.AstNode): GenError!void {
         return
     }
     k := try self.KeyValue(pn.a)
-    val := try self.Expr(pn.b, none)
-    if IsAnonymousFunction(self.br, pn.b) {
-        try self.E3(ops.Op.SetFunctionName, OpReg(val.reg), OpReg(k), OpImm(NamePrefixNone))
-    }
+    val := try self.NamedValue(pn.b, k)
     try self.S3(ops.Op.DefineKeyed, OpReg(obj), OpReg(k), OpReg(val.reg))
     self.Release(val)
     self.Free(k)
+}
+
+// ECMA-262 8.4.5 NamedEvaluation with a property key evaluated at run time.
+FnGen.NamedValue(mut self, node: u32, key: u32): GenError!Val {
+    id := UnwrapParens(self.br, node)
+    if !IsAnonymousFunction(self.br, id) {
+        return try self.Expr(node, none)
+    }
+    inner := self.br.nodes[int(id)]
+    if inner.kind == prism.NodeKind.ClassExpr {
+        return try self.EmitClass(id, inner, none, key)
+    }
+    val := try self.Expr(node, none)
+    try self.E3(ops.Op.SetFunctionName, OpReg(val.reg), OpReg(key), OpImm(NamePrefixNone))
+    return val
 }
 
 // Whether `node` is an anonymous function or class definition (8.4.3 IsAnonymousFunctionDefinition).

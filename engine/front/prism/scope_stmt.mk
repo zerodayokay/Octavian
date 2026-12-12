@@ -411,16 +411,31 @@ ScopeWalkLexicalDecl(a: &Arena into sb, sb: mut BodyScopeBuilder, br: &BodyRecor
 // A class declaration binds its name in the enclosing scope and, immutably, in the class scope (15.7.14).
 ScopeWalkClassDecl(a: &Arena into sb, sb: mut BodyScopeBuilder, br: &BodyRecord, idx: u32, scope_id: u32): ParseResultError!void {
     n := br.nodes[int(idx)]
+    name_atom := br.extra[int(n.a)]
+    if name_atom != NoAtom {
+        wpath := try sb.SnapshotPath(a)
+        _ = try sb.AddDecl(a, scope_id, name_atom, DeclKind.Class, true, false, false, n.pos, scope_id, wpath)
+    }
+    try ScopeWalkClassDefinition(a, sb, br, idx, scope_id)
+}
+
+// ECMA-262 15.7.14 ClassDefinitionEvaluation steps 3-6. The inner name is
+// immutable. It shadows the outer binding even in the extends expression.
+ScopeWalkClassDefinition(a: &Arena into sb, sb: mut BodyScopeBuilder, br: &BodyRecord, idx: u32, scope_id: u32): ParseResultError!void {
+    n := br.nodes[int(idx)]
     ex_i := int(n.a)
     name_atom := br.extra[ex_i]
     super_expr := br.extra[ex_i + 1]
-    wpath := try sb.SnapshotPath(a)
-    cls_did := try sb.AddDecl(a, scope_id, name_atom, DeclKind.Class, true, false, false, n.pos, scope_id, wpath)
-    if super_expr != 0 {
-        try ScopeWalkInitializer(a, sb, br, super_expr, scope_id, Trunc[i32](cls_did))
-    }
     cls_scope := try sb.PushScope(a, scope_id, ScopeKind.Class, false, ScopeOpener(idx, false))
-    _ = try sb.AddDecl(a, cls_scope, name_atom, DeclKind.Class, true, false, false, n.pos, cls_scope, wpath)
+    var binding: i32 = -1
+    if name_atom != NoAtom {
+        wpath := try sb.SnapshotPath(a)
+        inner := try sb.AddDecl(a, cls_scope, name_atom, DeclKind.Const, true, false, false, n.pos, cls_scope, wpath)
+        binding = Trunc[i32](inner)
+    }
+    if super_expr != 0 {
+        try ScopeWalkInitializer(a, sb, br, super_expr, cls_scope, binding)
+    }
     for k in 0..int(br.extra[ex_i + 2]) {
         try ScopeWalkClassElem(a, sb, br, br.extra[ex_i + 3 + k], cls_scope)
     }

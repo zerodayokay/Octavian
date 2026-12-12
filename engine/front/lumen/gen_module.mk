@@ -518,7 +518,7 @@ FnGen.ExportDefaultStmt(mut self, n: prism.AstNode): GenError!void {
         if mp.default_slot < 0 {
             fail GenInternal(pos: n.pos)
         }
-        cls := try self.EmitClass(n.a, inner, none)
+        cls := try self.EmitClass(n.a, inner, none, NoReg)
         try self.E2(ops.Op.StModuleVar, OpReg(cls.reg), OpIndex(Trunc[u32](mp.default_slot)))
         self.Release(cls)
         return

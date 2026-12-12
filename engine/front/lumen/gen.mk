@@ -169,13 +169,13 @@ GenerateUnitWith[S: RecordSink](
         lay := try BuildLayoutWith(a, br, &unit.scopes[bi], parent, need_this[bi], need_nt[bi], need_args_cell[bi], atoms.arguments, false, in_eval, mut class_plans, bi)
         layouts.ItemsMut()[bi] = lay
     }
+    names := try InferNames(a, unit, mut class_plans)
     // Synthesize default constructors for classes without explicit constructors before compiling bodies.
     for ci in 0..class_plans.classes.Len() {
         if class_plans.classes[ci].ctor_body_id < 0 {
             class_plans.classes[ci].default_ctor_fn = try SynthesizeDefaultCtor(a, unit, map, &class_plans.classes[ci], sink)
         }
     }
-    names := try InferNames(a, unit)
     fn_index := try a.Slice[u32](n)
     plan := UnitPlan(
         layouts: layouts.Items(),
@@ -257,7 +257,7 @@ export GenerateIsolatedWith[S: RecordSink](
         lay := try BuildLayoutWith(a, br, &unit.scopes[bi], parent, need_this[bi], need_nt[bi], need_args_cell[bi], atoms.arguments, bi == int(body_id), false, mut class_plans, bi)
         layouts.ItemsMut()[bi] = lay
     }
-    names := try InferNames(a, unit)
+    names := try InferNames(a, unit, mut class_plans)
     fn_index := try a.Slice[u32](n)
     for i in 0..n {
         fn_index[i] = 0

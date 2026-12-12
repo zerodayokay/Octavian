@@ -185,10 +185,27 @@ Parser.ParseClassElement(mut self, has_super: bool, has_ctor: mut bool): ParseRe
     var init_body_id: u32 = 0
     if self.cur.kind == TokenKind.Eq {
         _ = try self.Advance(LexGoal.RegExp)
-        init_body_id = try self.ParseClassFieldInit(el_start, key.atom)
+        display := if key.is_private { try self.PrivateDisplayName(key.atom, "#") } else { key.atom }
+        init_body_id = try self.ParseClassFieldInit(el_start, display)
     }
     try self.ConsumeSemicolon(LexGoal.Div)
-    return try self.CurBodyMut().AddNode(AstNode(kind: NodeKind.ClassField, flags: flags, pos: el_start, a: key.node, b: init_body_id))
+    // Retain the actual private key separately from a field initializer's
+    // display name, including for uninitialized fields and cloned patterns.
+    var key_node := key.node
+    if key.is_private {
+        key_node = try self.CurBodyMut().AddNode(AstNode(kind: NodeKind.IdentRef, flags: NodeFlagPrivate, pos: key.pos, a: key.atom, b: 0))
+    }
+    return try self.CurBodyMut().AddNode(AstNode(kind: NodeKind.ClassField, flags: flags, pos: el_start, a: key_node, b: init_body_id))
+}
+
+// ECMA-262 10.2.9 SetFunctionName steps 3 and 5. A PrivateIdentifier
+// includes the leading hash even though its binding atom omits it.
+Parser.PrivateDisplayName(mut self, atom: u32, prefix: str): OutOfMemory!u32 {
+    var bytes := List[u8].New(self.a)
+    for b in prefix.AsBytes() { try bytes.Push(b) }
+    for b in self.out.atoms.Name(atom).AsBytes() { try bytes.Push(b) }
+    name := str.From(bytes.Done()[..]) else { return NoAtom }
+    return try self.out.atoms.Intern(name)
 }
 
 // ClassElementName: a PropertyName, or a PrivateIdentifier, which is declared in the class.
@@ -237,7 +254,11 @@ Parser.ParseClassMethod(
     } else {
         MethodKindOf(m)
     }
-    body_id := try self.ParseMethodBody(el_start, fkind, key.atom, m.is_get, m.is_set, true)
+    prefix := if m.is_get { "get #" } else if m.is_set { "set #" } else { "#" }
+    // The ClassBlueprint supplies the class name. The method key
+    // "constructor" is never the display name of an anonymous class.
+    display := if is_ctor { NoAtom } else if key.is_private { try self.PrivateDisplayName(key.atom, prefix) } else { key.atom }
+    body_id := try self.ParseMethodBody(el_start, fkind, display, m.is_get, m.is_set, true)
     // A TypeScript overload or abstract signature: erased, and no constructor yet; a private
     // name it declared goes with it, so its implementation declares the name once.
     if body_id == TsNoBody {

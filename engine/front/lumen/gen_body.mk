@@ -66,12 +66,14 @@ FnGen.EmitBody(mut self): GenError!void {
         try self.HoistFunctions(0, stmts)
     } else if br.kind == prism.FunctionKind.ClassFieldInit {
         try self.EnterRootScope(prism.ScopeKind.Block)
-        if self.lay.priv_field_cap != NoCap && stmts.Len() == 1 {
+        if (self.lay.priv_field_cap != NoCap || br.name_atom == prism.NoAtom) && stmts.Len() == 1 {
             rn := br.nodes[int(stmts[0])]
             if rn.kind == prism.NodeKind.ReturnStmt && rn.a != 0 {
                 self.pos = rn.pos
-                v := try self.Expr(rn.a, none)
-                try self.S3(ops.Op.DefinePrivate, OpReg(0), OpCapture(Trunc[u32](self.lay.priv_field_cap)), OpReg(v.reg))
+                v := if br.name_atom == prism.NoAtom { try self.NamedValue(rn.a, 1) } else { try self.Expr(rn.a, none) }
+                if self.lay.priv_field_cap != NoCap {
+                    try self.S3(ops.Op.DefinePrivate, OpReg(0), OpCapture(Trunc[u32](self.lay.priv_field_cap)), OpReg(v.reg))
+                }
                 try self.E1(ops.Op.Return, OpReg(v.reg))
                 self.Release(v)
                 try self.FinishHeader()
