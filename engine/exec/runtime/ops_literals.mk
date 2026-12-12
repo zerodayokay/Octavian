@@ -357,7 +357,8 @@ NewRegExpAt(env: mut Env, fp: u64, const_idx: u32): word.Value {
 
 RegExpFromLiteral(env: mut Env, src: u32, flags: u32): word.Value {
     flags_mask := (u64(flags) & 0xFF) | ReFlagInitialized
-    t := ReserveTopWith(env, &[word.EncodeStringUnchecked(src)]) else {
+    init := [word.EncodeStringUnchecked(src)]
+    t := ReserveTopWith(env, &init) else {
         return word.Exc
     }
     defer Release(env, t)
