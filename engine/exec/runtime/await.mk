@@ -86,7 +86,7 @@ PrepareAwait(env: mut Env, t: &Temps, direct: bool): word.Value {
         if word.IsSentinel(p) { return p }
         t.Store(mut *env.vs, 1, p)
     }
-    cached := env.s.bt.CellLoadValue(env.s.c, TempIndex(&*env, t, 0), GenCellBytes, OffGenAwaitJob)
+    cached := GenSlotGet(&*env, TempIndex(&*env, t, 0), GenSlotAwaitJob)
     if word.IsObject(cached) {
         t.Store(mut *env.vs, 2, cached)
         return word.Undefined
@@ -97,7 +97,7 @@ PrepareAwait(env: mut Env, t: &Temps, direct: bool): word.Value {
     t.Store(mut *env.vs, 2, job)
     var h := HeapOf(mut *env.s)
     if !closure.InitCapture(mut h, word.RefIndex(t.Load(&*env.vs, 2)), ReactionBytes(), AwaitGenerator, t.Load(&*env.vs, 0)) ||
-        !h.StoreValue(word.RefIndex(t.Load(&*env.vs, 0)), GenCellBytes, OffGenAwaitJob, t.Load(&*env.vs, 2)) {
+        !GenSlotSetFrom(env, t, 0, GenSlotAwaitJob, 2) {
         return InternalIn(env)
     }
     return word.Undefined
@@ -183,8 +183,7 @@ AwaitSourceOf(env: mut Env, fp: u64, x: &Exited, owner: &FrameOwner): ?AwaitSour
     bits := IntrinsicPromiseBitsFrom(&*env, &header) else { return none }
     if (bits & PromiseStateMask) == PromiseFulfilled { return some(AwaitSource.Fulfilled) }
     if (bits & PromiseStateMask) != PromisePending { return none }
-    g := word.RefIndex(env.vs.ReadReg(fp, owner.reg))
-    cached := env.s.bt.CellLoadValue(env.s.c, g, GenCellBytes, OffGenAwaitJob)
+    cached := CaptureListAtIn(&*env, owner.state, GenStateLen, GenSlotAwaitJob)
     if !word.IsObject(cached) { return none }
     record := env.s.bt.ReadCell(env.s.c, word.RefIndex(cached), ReactionBytes()) else { return none }
     if ReactionField(&record, 0) != word.BoxInt32(KindAwaitPromise) ||
@@ -192,7 +191,8 @@ AwaitSourceOf(env: mut Env, fp: u64, x: &Exited, owner: &FrameOwner): ?AwaitSour
     return some(AwaitSource.Pending)
 }
 
-LinkOwnedAwait(env: mut Env, fp: u64, x: &Exited, reg: u32, source: AwaitSource): word.Value {
+LinkOwnedAwait(env: mut Env, fp: u64, x: &Exited, owner: &FrameOwner, source: AwaitSource): word.Value {
+    reg := owner.reg
     if source == AwaitSource.Plain {
         return QueueAwait(env, env.vs.ReadReg(fp, reg), In(&*env, fp, x, 1))
     }
@@ -201,8 +201,7 @@ LinkOwnedAwait(env: mut Env, fp: u64, x: &Exited, reg: u32, source: AwaitSource)
         queued := QueueAwait(env, env.vs.ReadReg(fp, reg), PromiseWord(&*env, p, OffPromiseResult))
         if word.IsSentinel(queued) { return queued }
     } else {
-        g := word.RefIndex(env.vs.ReadReg(fp, reg))
-        cached := env.s.bt.CellLoadValue(env.s.c, g, GenCellBytes, OffGenAwaitJob)
+        cached := CaptureListAtIn(&*env, owner.state, GenStateLen, GenSlotAwaitJob)
         if !AppendReaction(env, word.RefIndex(In(&*env, fp, x, 1)), cached) { return InternalIn(env) }
     }
     if !MarkHandled(env, word.RefIndex(In(&*env, fp, x, 1))) { return InternalIn(env) }
@@ -235,7 +234,7 @@ SuspendAwait(env: mut Env, fp: u64, x: &Exited, owner: &FrameOwner, source: Awai
     if !SaveOwnedFrame(env, fp, &suspension, owner) {
         return Resume(fp: fp, pc: x.ins.pc, raise: InternalIn(env))
     }
-    result := LinkOwnedAwait(env, fp, x, owner.reg, source)
+    result := LinkOwnedAwait(env, fp, x, owner, source)
     if word.IsSentinel(result) {
         // Reporting an enqueue failure can collect. Recover the state index
         // from the live generator before restoring the active frame.

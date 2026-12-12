@@ -18,7 +18,7 @@ import oct_object.realm
 import oct_object.shape
 
 // Generators, Async Functions, and Async Generators runtime execution (ECMA-262 27.5, 27.6, 27.7; O06 Step 6).
-// Uses `cell.InstanceGenerator` (3 fixed words: `+16` raw magic/kind/state/flags, `+24` FieldKindValue await job,
+// Uses `cell.InstanceGenerator` (3 fixed words: `+16` raw magic/kind/state/flags, `+24` FieldKindValue request queue,
 // `+32` FieldKindRef32Lo `state_cl` CaptureList cage index + `+36` raw `0`) so all live frame registers & promises
 // stay 100% GC-traced and HV1 V7-clean under moving nursery and evacuating GC.
 
@@ -43,7 +43,7 @@ const GenFlagAwaitYield: u32 = 1 << 1
 const GenFlagWrapYield: u32 = 1 << 2
 
 const OffGenHeader: u64 = 16
-const OffGenAwaitJob: u64 = 24
+const OffGenAsyncQueue: u64 = 24
 const OffGenStateRef: u64 = 32
 const OffGenStateHiPad: u64 = 36
 const GenCellBytes: u64 = 40
@@ -65,7 +65,7 @@ const GenSlotDestReg: u32 = 11
 const GenSlotGenReg: u32 = 12
 const GenSlotActiveFp: u32 = 13
 const GenSlotSavedRegs: u32 = 14
-const GenSlotAsyncQueue: u32 = 15
+const GenSlotAwaitJob: u32 = 15
 
 PackGenHeader(kind: u32, state: u32, flags: u32): u64 {
     return MagicGeneratorHigh | (u64(kind & 0xF) << 24) | (u64(state & 0xFF) << 16) | u64(flags & 0xFFFF)
@@ -204,7 +204,7 @@ AllocGeneratorObj(env: mut Env, kind: u32, proto_w: word.Value): word.Value {
         return Fault(env, err)
     }
     if !h2.StoreRaw64(o.idx, o.size, OffGenHeader, PackGenHeader(kind, GenStateExecuting, 0)) ||
-        !h2.InitValue(o.idx, o.size, OffGenAwaitJob, word.Undefined) ||
+        !h2.InitValue(o.idx, o.size, OffGenAsyncQueue, word.Undefined) ||
         !h2.StoreRaw32(o.idx, o.size, OffGenStateHiPad, 0) ||
         !h2.InitRef32(o.idx, o.size, OffGenStateRef, word.RefIndex(t.Load(&*env.vs, 1))) {
         return InternalIn(env)

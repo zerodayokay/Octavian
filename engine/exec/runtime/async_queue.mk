@@ -36,8 +36,14 @@ struct RequestQueue {
     capacity: u32
 }
 
+// A request touches the queue at least twice (append, then pop). Keep
+// it in the generator's traced field. The less frequent pending-await
+// record belongs to the execution state and dies on completion.
 ReadRequests(env: &Env, g: u32): ?RequestQueue {
-    q := GenSlotGet(env, g, GenSlotAsyncQueue)
+    return ReadRequestList(env, env.s.bt.CellLoadValue(env.s.c, g, GenCellBytes, OffGenAsyncQueue))
+}
+
+ReadRequestList(env: &Env, q: word.Value): ?RequestQueue {
     if !word.IsObject(q) { return none }
     idx := word.RefIndex(q)
     hdr := env.s.bt.ReadCell(env.s.c, idx, closure.CaptureListBytes(QueueHeader)) else { return none }
@@ -84,15 +90,13 @@ GrowRequests(env: mut Env, t: &Temps, slot: u64, current: u32): word.Value {
             return InternalIn(env)
         }
     }
-    st := GenStateListIdx(&*env, TempIndex(&*env, t, slot)) else {
-        return InternalIn(env)
-    }
+    g := TempIndex(&*env, t, slot)
     var out := HeapOf(mut *env.s)
     size := closure.CaptureListBytes(n)
     dest := word.RefIndex(next.Load(&*env.vs, 0))
     if !out.StoreValue(dest, size, closure.CaptureListBytes(QueueHead), word.BoxInt32(0)) ||
         !out.StoreValue(word.RefIndex(next.Load(&*env.vs, 0)), size, closure.CaptureListBytes(QueueCount), word.BoxInt32(Trunc[i32](current))) ||
-        !out.StoreValue(st, closure.CaptureListBytes(GenStateLen), closure.CaptureListBytes(GenSlotAsyncQueue), next.Load(&*env.vs, 0)) {
+        !out.StoreValue(g, GenCellBytes, OffGenAsyncQueue, next.Load(&*env.vs, 0)) {
         return InternalIn(env)
     }
     return word.Undefined
@@ -162,10 +166,12 @@ TryAsyncRequestCall(
 // the last store. Nothing after the nursery bump can decline the call.
 TryRunningRequest(env: mut Env, receiver: word.Value, argument: word.Value, mode: i32): ?word.Value {
     if !PromiseLocationsValid(&*env) { return none }
-    header := GeneratorHeader(&*env, receiver, GenKindAsyncGen) else { return none }
+    owner := GeneratorCell(&*env, receiver) else { return none }
+    header := owner.Value(OffGenHeader)
+    if GenKindOfHeader(header) != GenKindAsyncGen { return none }
     state := GenStateOfHeader(header)
     if state != GenStateExecuting && state != GenStateAwaitingReturn { return none }
-    q := ReadRequests(&*env, word.RefIndex(receiver)) else { return none }
+    q := ReadRequestList(&*env, owner.Value(OffGenAsyncQueue)) else { return none }
     if q.count == q.capacity { return none }
     sid := env.jobs.builtin_shapes.promise
     fresh := TryFreshObject(env.s.c, &*env.s.bt, mut *env.s.nursery, mut *env.s.agent_cx, sid, &PendingBody) else {
@@ -227,9 +233,8 @@ RemoveRequest(env: mut Env, gen_idx: u32, q: &RequestQueue): bool {
     // Let a burst's oversized backing store die when the last request
     // leaves. A short queue can be reused even across a full drain.
     if q.count == 1 && q.capacity > InitialRequests {
-        st := GenStateListIdx(&*env, gen_idx) else { return false }
         var h := HeapOf(mut *env.s)
-        return h.StoreValue(st, closure.CaptureListBytes(GenStateLen), closure.CaptureListBytes(GenSlotAsyncQueue), word.Undefined)
+        return h.StoreValue(gen_idx, GenCellBytes, OffGenAsyncQueue, word.Undefined)
     }
     var h := HeapOf(mut *env.s)
     // Discard references with barriers. Clear the immediate mode with the cursors.

@@ -7,6 +7,8 @@
 
 import oct_heap.barrier
 import oct_heap.cage
+import oct_heap.cx
+import oct_heap.trusted
 import oct_heap.word
 import oct_object.cell
 import oct_object.elements
@@ -192,21 +194,21 @@ TempIndex(env: &Env, t: &Temps, i: u64): u32 {
     return word.RefIndex(t.Load(&*env.vs, i))
 }
 
-// Settles pending promise `p` with `state` and `result` (27.5.1.4 and 27.5.1.7, steps 2 to 6): head reactions stay
-// in OffPromiseHeadRef for TriggerPromiseReactions to drain, OffPromiseTailRef clears to 0, and OffPromiseResult
-// takes the settled JS result.
-Settle(env: mut Env, p: u32, state: u32, result: word.Value): bool {
-    return SettleIn(mut HeapOf(mut *env.s), p, state, result)
-}
-
-// Settle over the heap view `h`.
-SettleIn(h: mut elements.ObjectHeap, p: u32, state: u32, result: word.Value): bool {
+// Publish state last. The head keeps every reaction alive until it has a
+// queue root. No collector or callback can run between reading the pending
+// promise and finishing these stores. A pending result starts undefined.
+StoreSettled(
+    c: &cage.Cage, bt: mut trusted.BlockTable, bctx: mut barrier.BarrierContext, agent: mut cx.Cx,
+    p: u32, bits: u32, result: word.Value, has_tail: bool,
+): bool {
     size := PromiseCellBytes()
-    if !h.StoreRef32(p, size, OffPromiseTailRef, 0) || !h.StoreValue(p, size, OffPromiseResult, result) {
+    if has_tail && !barrier.WriteBarrierRef32(c, bt, bctx, agent, p, size, OffPromiseTailRef, 0) {
         return false
     }
-    handled := h.LoadU32(p, size, OffPromiseState) & PromiseHandledBit
-    return h.StoreRaw32(p, size, OffPromiseState, handled | state)
+    if result != word.Undefined && !barrier.WriteBarrierValue(c, bt, bctx, agent, p, size, OffPromiseResult, result) {
+        return false
+    }
+    return bt.CellStoreRef32(c, p, size, OffPromiseState, bits)
 }
 
 // ECMA-262 27.5.1.4 FulfillPromise ( promise, value ) (sec-fulfillpromise)
@@ -231,47 +233,37 @@ RejectPromise(env: mut Env, p: u32, reason: word.Value): word.Value {
     return SettlePromise(env, p, PromiseRejected, reason)
 }
 
-StorePromiseResult(env: mut Env, p: u32, result: word.Value): bool {
-    return barrier.WriteBarrierValue(env.s.c, mut *env.s.bt, mut *env.s.bctx, mut *env.s.agent_cx, p, PromiseCellBytes(), OffPromiseResult, result)
-}
-
 SettlePromise(env: mut Env, p: u32, state: u32, result: word.Value): word.Value {
-    // A pending promise without a reaction has a zero tail and an
-    // undefined result. Only write fields that change, preserving the
-    // handled bit and the ordinary barrier on every result reference.
-    size := PromiseCellBytes()
-    promise := env.s.bt.ReadCell(env.s.c, p, size) else {
+    promise := env.s.bt.ReadCell(env.s.c, p, PromiseCellBytes()) else {
         return InternalIn(env)
     }
     head := promise.U32(OffPromiseHeadRef)
+    bits := (promise.U32(OffPromiseState) & PromiseHandledBit) | state
     if head == 0 {
-        bits := (promise.U32(OffPromiseState) & PromiseHandledBit) | state
-        if result != word.Undefined && !StorePromiseResult(env, p, result) {
-            return InternalIn(env)
-        }
-        if !env.s.bt.CellStoreRef32(env.s.c, p, size, OffPromiseState, bits) {
+        if !StoreSettled(env.s.c, mut *env.s.bt, mut *env.s.bctx, mut *env.s.agent_cx, p, bits, result, false) {
             return InternalIn(env)
         }
         TrackSettled(env, p, state)
         return word.Undefined
     }
-    if state == PromiseFulfilled && head == promise.U32(OffPromiseTailRef) && SingleAwait(&*env, head) {
-        return FulfillAwait(env, p, head, result)
+    if state == PromiseFulfilled && head == promise.U32(OffPromiseTailRef) {
+        if generator := SingleAwait(&*env, head) {
+            if !StoreSettled(env.s.c, mut *env.s.bt, mut *env.s.bctx, mut *env.s.agent_cx, p, bits, result, true) {
+                return InternalIn(env)
+            }
+            return FulfillAwait(env, p, generator, result)
+        }
     }
-    pw := word.EncodeObjectUnchecked(p)
-    t := ReserveTopWith(env, &[pw, result]) else {
+    t := ReserveTopWith(env, &[word.EncodeObjectUnchecked(p), result]) else {
         return word.Exc
     }
     defer Release(env, t)
-    return SettlePromiseIn(env, &t, state)
-}
-
-SettlePromiseIn(env: mut Env, t: &Temps, state: u32): word.Value {
-    if !Settle(env, TempIndex(&*env, t, 0), state, t.Load(&*env.vs, 1)) {
+    idx := TempIndex(&*env, &t, 0)
+    if !StoreSettled(env.s.c, mut *env.s.bt, mut *env.s.bctx, mut *env.s.agent_cx, idx, bits, t.Load(&*env.vs, 1), true) {
         return InternalIn(env)
     }
-    TrackSettled(env, TempIndex(&*env, t, 0), state)
-    return TriggerPromiseReactions(env, t)
+    TrackSettled(env, idx, state)
+    return TriggerPromiseReactions(env, &t)
 }
 
 TrackSettled(env: mut Env, p: u32, state: u32) {

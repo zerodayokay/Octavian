@@ -231,9 +231,7 @@ WriteSuspendedFrame(s: mut string.StrHeap, vs: &stack.VmStack, fp: u64, saved: u
 // A completed iterator may still be referenced. Keep its brand, state
 // and any pending requests, but release the entire execution context.
 DiscardGenExecution(env: mut Env, t: &Temps) {
-    var h := HeapOf(mut *env.s)
-    _ = h.StoreValue(word.RefIndex(t.Load(&*env.vs, 0)), GenCellBytes, OffGenAwaitJob, word.Undefined)
-    for slot in [GenSlotCallee, GenSlotNewTarget, GenSlotThis, GenSlotResumeVal, GenSlotSavedRegs, GenSlotActiveFp] {
+    for slot in [GenSlotCallee, GenSlotNewTarget, GenSlotThis, GenSlotResumeVal, GenSlotSavedRegs, GenSlotActiveFp, GenSlotAwaitJob] {
         _ = GenSlotSetRaw(env, t, 0, slot, word.Undefined)
     }
 }

@@ -52,19 +52,18 @@ DispatchAwait(env: mut Env, i: int, cache: mut ?RayFrameCache): word.Value {
 // With only an await reaction, the fulfilled value is the continuation's
 // input. An ordinary then callback or a linked successor needs the full
 // reaction list walk.
-SingleAwait(env: &Env, head: u32): bool {
-    record := env.s.bt.ReadCell(env.s.c, head, ReactionBytes()) else { return false }
-    return ReactionField(&record, 0) == word.BoxInt32(KindAwaitPromise) &&
-        ReactionField(&record, ReactionLink) == word.Undefined && CanQueueAwait(env)
+SingleAwait(env: &Env, head: u32): ?word.Value {
+    record := env.s.bt.ReadCell(env.s.c, head, ReactionBytes()) else { return none }
+    if ReactionField(&record, 0) != word.BoxInt32(KindAwaitPromise) ||
+        ReactionField(&record, ReactionLink) != word.Undefined || !CanQueueAwait(env) { return none }
+    return some(ReactionField(&record, AwaitGenerator))
 }
 
 // Keep the record reachable from the promise until the continuation
 // has its own root in the microtask queue. A successful queue push and
 // the final barrier invoke neither user code nor a collection.
-FulfillAwait(env: mut Env, p: u32, head: u32, value: word.Value): word.Value {
-    if !Settle(env, p, PromiseFulfilled, value) { return InternalIn(env) }
-    record := env.s.bt.ReadCell(env.s.c, head, ReactionBytes()) else { return InternalIn(env) }
-    next := QueueAwait(env, ReactionField(&record, AwaitGenerator), PromiseWord(&*env, p, OffPromiseResult))
+FulfillAwait(env: mut Env, p: u32, generator: word.Value, value: word.Value): word.Value {
+    next := QueueAwait(env, generator, value)
     if word.IsSentinel(next) { return next }
     var h := HeapOf(mut *env.s)
     return if h.StoreRef32(p, PromiseCellBytes(), OffPromiseHeadRef, 0) { word.Undefined } else { InternalIn(env) }
