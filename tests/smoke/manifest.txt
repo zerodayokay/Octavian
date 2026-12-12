@@ -116,6 +116,7 @@ uri_strings.js
 view.tsx
 view_loops.js
 view_properties.js
+wasm_countdown.js
 wasm_prices.mjs
 weak_collections.js
 weak_gc.js
