@@ -283,6 +283,24 @@ LowEmitStringCall[V: ValidityCells](
     return true
 }
 
+/// Staged C-ABI call for a two-argument method loaded from Map.prototype.
+export const LowHostStagedSet: u32 = helios_ir.MachHostStagedSet
+
+LowEmitStagedSet(
+    st: mut LowState, b: mut Builder, g: mut helios_ir.Graph, callee: helios_ir.NodeId,
+    receiver: helios_ir.NodeId, key: helios_ir.NodeId, val: helios_ir.NodeId, dest: u32,
+): layout.CompileError!bool {
+    st.args.Clear()
+    st.args.Push(callee) else { fail LowOom() }
+    st.args.Push(receiver) else { fail LowOom() }
+    st.args.Push(key) else { fail LowOom() }
+    st.args.Push(val) else { fail LowOom() }
+    flags := helios_ir.CallMayCollect | helios_ir.CallMayThrow | helios_ir.CallMayRunScript
+    c := try b.Call(g, helios_ir.Op.CallFast, LowHostEntryBit | u64(LowHostStagedSet), st.args.Items(), flags, dest)
+    try b.SetReg(int(dest), c)
+    return true
+}
+
 // A direct 3-argument shim call `CallFast(LowHostEntryBit | entry)` on `(callee, this, arg0)`, a full safepoint whose
 // leaf checks the callee itself and falls back to `runtime.Call`: `LowHostBuiltinDirect` or
 // `LowHostRegExpDirect` (`W2C`).

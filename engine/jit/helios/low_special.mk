@@ -487,60 +487,6 @@ LowEmitSetGlobal[S: LowSource, V: ValidityCells](src: &S, b: mut Builder, g: mut
     return true
 }
 
-// True when `n` is a `LoadField` from `LoadIntrinsic(RegExpProto)` (inline or overflow slot).
-LowNodeFromRegExpProto(g: &helios_ir.Graph, n: helios_ir.NodeId): bool {
-    if n == helios_ir.NoNode || int(n) >= g.NodeCount() || g.IsDead(n) {
-        return false
-    }
-    var cur := n
-    for _ in 0..2 {
-        if g.Op(cur) != helios_ir.Op.Copy || g.InputCount(cur) != 1 {
-            break
-        }
-        cur = g.Input(cur, 0)
-        if cur == helios_ir.NoNode || int(cur) >= g.NodeCount() || g.IsDead(cur) {
-            return false
-        }
-    }
-    if g.Op(cur) != helios_ir.Op.LoadField || g.InputCount(cur) != 1 {
-        return false
-    }
-    var base := g.Input(cur, 0)
-    if base == helios_ir.NoNode || int(base) >= g.NodeCount() || g.IsDead(base) {
-        return false
-    }
-    if g.Op(base) == helios_ir.Op.LoadField && g.NodeAt(base).imm == cage.OffOverflow && g.InputCount(base) == 1 {
-        base = g.Input(base, 0)
-        if base == helios_ir.NoNode || int(base) >= g.NodeCount() || g.IsDead(base) {
-            return false
-        }
-    }
-    if g.Op(base) != helios_ir.Op.UnboxIndex || g.InputCount(base) != 1 {
-        return false
-    }
-    intr := g.Input(base, 0)
-    if intr == helios_ir.NoNode || int(intr) >= g.NodeCount() || g.IsDead(intr) {
-        return false
-    }
-    return g.Op(intr) == helios_ir.Op.LoadIntrinsic &&
-        g.NodeAt(intr).imm == u64(realm.IntrinsicIndex(realm.IntrinsicId.RegExpProto))
-}
-
-// True when `callee` is loaded from `%RegExp.prototype%` (directly or along any arm of a 1-level `Phi`).
-LowCalleeFromRegExpProto(g: &helios_ir.Graph, callee: helios_ir.NodeId): bool {
-    if LowNodeFromRegExpProto(g, callee) {
-        return true
-    }
-    if callee != helios_ir.NoNode && int(callee) < g.NodeCount() && !g.IsDead(callee) && g.Op(callee) == helios_ir.Op.Phi {
-        for i in 0..g.InputCount(callee) {
-            if LowNodeFromRegExpProto(g, g.Input(callee, i)) {
-                return true
-            }
-        }
-    }
-    return false
-}
-
 // True when `n` is a `LoadField(UnboxIndex(LoadIntrinsic(StringProto)), slot_off)` (`W4B`).
 LowNodeFromStringProtoSlot(g: &helios_ir.Graph, n: helios_ir.NodeId, slot_off: u64): bool {
     if n == helios_ir.NoNode || int(n) >= g.NodeCount() || g.IsDead(n) {
@@ -696,11 +642,15 @@ LowEmitCallOp[S: LowSource, V: ValidityCells](st: mut LowState, src: &S, b: mut 
         }
     }
 
-    // Direct 1-arg `%RegExp.prototype%.{exec,test}` fast host call (`W2C`): skips `VmStack` native-frame push,
-    // `EnterNative`, and `AdapterCallNative` when `callee` is unmodified intrinsic `exec`/`test`, falling back
-    // cleanly to `runtime.Call` on any mismatch or nursery full.
-    if has_this && run.count == 1 && LowCalleeFromRegExpProto(&*g, callee) {
-        return try LowEmitDirectShimCall(st, b, g, LowHostRegExpDirect, callee, this_n, try b.Reg(int(run.val)), dest)
+    if has_this && (run.count == 1 || run.count == 2) {
+        source := LowCalleeSource(&*g, callee)
+        if run.count == 1 && source != MethodSource.Other {
+            entry := if source == MethodSource.RegExp { LowHostRegExpDirect } else { LowHostBuiltinDirect }
+            return try LowEmitDirectShimCall(st, b, g, entry, callee, this_n, try b.Reg(int(run.val)), dest)
+        }
+        if run.count == 2 && source == MethodSource.Map {
+            return try LowEmitStagedSet(st, b, g, callee, this_n, try b.Reg(int(run.val)), try b.Reg(int(run.val) + 1), dest)
+        }
     }
 
     // Builtin call intrinsics with monomorphic feedback.

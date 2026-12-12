@@ -398,29 +398,27 @@ WeakGrowTable(env: mut runtime.Env, temps: &runtime.Temps, col_slot: u64, new_ec
     return some(nt)
 }
 
-/// Looks up `temps[key_slot]` in `temps[col_slot]`, returning `(found, val, ok)`.
-/// Lookup never allocates or installs identity hashes.
-WeakFind(env: mut runtime.Env, temps: &runtime.Temps, col_slot: u64, key_slot: u64, stride: u32): (found: bool, val: word.Value, ok: bool) {
-    key := temps.Load(&*env.vs, key_slot)
-    if !CanBeHeldWeakly(&*env, key) {
-        return (found: false, val: word.Undefined, ok: true)
+/// Look up a weak key without allocating or installing an identity hash.
+WeakFind(env: &runtime.Env, idx: u32, key: word.Value, stride: u32): (found: bool, val: word.Value) {
+    if !CanBeHeldWeakly(env, key) {
+        return (found: false, val: word.Undefined)
     }
-    tbl0 := WeakTableRef(&*env, word.RefIndex(temps.Load(&*env.vs, col_slot)))
+    key_hash := WeakLookupHash(env, key) else {
+        return (found: false, val: word.Undefined)
+    }
+    tbl0 := WeakTableRef(env, idx)
     if tbl0 == 0 {
-        return (found: false, val: word.Undefined, ok: true)
+        return (found: false, val: word.Undefined)
     }
-    tv := WeakViewTable(&*env, tbl0, stride)
-    if tv.ecap == 0 || WeakTableLive(&*env, &tv) == 0 {
-        return (found: false, val: word.Undefined, ok: true)
+    tv := WeakViewTable(env, tbl0, stride)
+    if tv.ecap == 0 || WeakTableLive(env, &tv) == 0 {
+        return (found: false, val: word.Undefined)
     }
-    key_hash := WeakLookupHash(&*env, key) else {
-        return (found: false, val: word.Undefined, ok: true)
+    i := WeakProbeTable(env, &tv, key, key_hash).entry else {
+        return (found: false, val: word.Undefined)
     }
-    i := WeakProbeTable(&*env, &tv, key, key_hash).entry else {
-        return (found: false, val: word.Undefined, ok: true)
-    }
-    val := if stride == WStrideMap { WeakEntryVal(&*env, &tv, i) } else { word.Undefined }
-    return (found: true, val: val, ok: true)
+    val := if stride == WStrideMap { WeakEntryVal(env, &tv, i) } else { word.Undefined }
+    return (found: true, val: val)
 }
 
 /// Inserts or updates weakly holdable `temps[key_slot]` (and `temps[val_slot]` for WeakMap) in `temps[col_slot]`.

@@ -206,11 +206,11 @@ impl LowSource for LowClusterSource {
     }
 
     HostEntry(&self, entry: u32): ?LowHostFast {
-        if entry == LowHostBuiltinDirect {
-            // `(callee, this, arg0)`, falling back to `runtime.Call` in the leaf (a full safepoint).
+        if entry == LowHostBuiltinDirect || entry == LowHostStagedSet {
+            // The leaf may need a full runtime call on an incompatible callee or receiver.
             return some(LowHostFast(
                 entry: entry,
-                arity: 1,
+                arity: if entry == LowHostStagedSet { 2 } else { 1 },
                 values: true,
                 flags: helios_ir.CallMayCollect | helios_ir.CallMayThrow | helios_ir.CallMayRunScript,
                 arg_guards: 0,

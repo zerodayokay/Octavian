@@ -104,19 +104,10 @@ export WeakSetProtoDelete(env: mut runtime.Env, fp: u64): word.Value {
 /// `WeakSet.prototype.has(value)`.
 export WeakSetProtoHas(env: mut runtime.Env, fp: u64): word.Value {
     // 1. Let S be the this value. 2. Perform ? RequireInternalSlot(S, [[WeakSetData]]).
-    _ = RequireWeakReceiver(env, fp, cell.InstanceWeakSet, "Method WeakSet.prototype.has called on incompatible receiver") else {
+    idx := RequireWeakReceiver(env, fp, cell.InstanceWeakSet, "Method WeakSet.prototype.has called on incompatible receiver") else {
         return word.Exc
     }
-    t := runtime.Reserve(env, fp, 1, 2) else {
-        return word.Exc
-    }
-    defer runtime.Release(env, t)
-    t.Store(mut *env.vs, 0, runtime.ThisArg(&*env, fp))
-    t.Store(mut *env.vs, 1, runtime.Arg(&*env, fp, 0))
-    // 3-5. Return true iff value can be held weakly and is present.
-    res := WeakFind(env, &t, 0, 1, WStrideSet)
-    if !res.ok {
-        return word.Exc
-    }
+    key := runtime.Arg(&*env, fp, 0)
+    res := WeakFind(&*env, idx, key, WStrideSet)
     return word.BoxBool(res.found)
 }

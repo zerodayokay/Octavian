@@ -19,6 +19,7 @@ catch_caller.js
 class_names.js
 class_storage.js
 closure.js
+collection_calls.js
 collection_storage.js
 compiled_realms.js
 compiled_traces.js

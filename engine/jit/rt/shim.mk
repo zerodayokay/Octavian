@@ -3,6 +3,7 @@ import helios_ir
 import helios_x64
 import layout
 import oct_exec.builtins.regexp
+import oct_exec.builtins.table
 import oct_exec.regex
 import oct_exec.runtime
 import oct_front.lumen
@@ -542,6 +543,24 @@ HeliosLeafHostFastIn(env: mut runtime.Env, a: &HeliosHostFastArg): u64 {
     if a.args_ptr == 0 || (a.args_ptr & (HeliosHostFastWordBytes -% 1)) != 0 ||
         a.argc < u32(HeliosHostFastFixedInputs) || a.argc > HeliosHostFastMaxStageCount {
         return EntInternal(env)
+    }
+    if a.host_idx == helios.LowHostStagedSet {
+        if a.argc != u32(HeliosHostFastFixedInputs + 2) { return EntInternal(env) }
+        callee := *RtRef[word.Value](a.args_ptr)
+        receiver := *RtRef[word.Value](a.args_ptr +% HeliosHostFastWordBytes)
+        key := *RtRef[word.Value](a.args_ptr +% HeliosHostFastWordBytes *% 2)
+        value := *RtRef[word.Value](a.args_ptr +% HeliosHostFastWordBytes *% 3)
+        if idx := BuiltinIndex(&*env, callee) {
+            if ordinal := env.natives.OrdinalOf(idx) {
+                if fast := table.CollectionLeaf(env, ordinal, receiver, 2, key, value) {
+                    return fast
+                }
+            }
+        }
+        // No allocation or mutation on a miss. This site always has a stack
+        // map, including for growth or a script replacing Map.prototype.set.
+        args: [2]word.Value = [key, value]
+        return runtime.Call(env, callee, receiver, &args)
     }
     if a.host_idx == helios.LowHostRegExpDirect && a.argc == u32(HeliosHostFastFixedInputs + 1) {
         if fast := TryHeliosRegExpDirect(env, a.args_ptr) {
