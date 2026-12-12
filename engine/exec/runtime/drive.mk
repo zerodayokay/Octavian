@@ -77,7 +77,10 @@ export RayEntry.DriveFrames(&self, env: mut Env, base: u64, fp: u64, pc: u32, in
 // The runtime consumes only u32 fields, reinterpreting signed immediates
 // with Trunc[i32]. Keep a copy while a nested call can evict this slot.
 const ExitSlots: int = 128
-const ExitSetMask: u32 = Trunc[u32](ExitSlots / 2 - 1)
+// Grow once after four cachefuls of evictions. Small agents keep the
+// 8 KiB table. A larger script can use at most 64 KiB of live entries.
+const LargeExitSlots: int = 1024
+const ExitEvictionLimit: u32 = Trunc[u32](ExitSlots * 4)
 
 struct ExitOperand {
     val: u32
@@ -110,9 +113,9 @@ ExitRecord.Load(&self): Exited {
 
 // Don't let page-aligned image allocations all choose the same set at
 // PC zero. The high half of this Fibonacci hash mixes both coordinates.
-ExitSet(address: uint, pc: u32): int {
+ExitSet(address: uint, pc: u32, slots: int): int {
     hash := (u64(address) +% u64(pc)) *% 0x9E37_79B9_7F4A_7C15
-    return Cast[int](Trunc[u32](hash >> 32) & ExitSetMask) * 2
+    return Cast[int](Trunc[u32](hash >> 32) & Trunc[u32](slots / 2 - 1)) * 2
 }
 
 LookupExit(records: mut []ExitRecord, slot: int, address: uint, pc: u32): ?Exited {
@@ -128,11 +131,29 @@ LookupExit(records: mut []ExitRecord, slot: int, address: uint, pc: u32): ?Exite
 }
 
 RememberExit(records: mut []ExitRecord, slot: int, address: uint, x: &Exited) {
-    use_second := records[slot].address != 0 && !records[slot].second_recent
+    use_second := records[slot].address != 0 && (records[slot + 1].address == 0 || !records[slot].second_recent)
     records[slot].second_recent = use_second
     victim := if use_second { slot + 1 } else { slot }
     records[victim] = ExitRecord(address: address, op: x.ins.op, strict: x.strict, second_recent: false,
         pc: x.ins.pc, next: x.next, k: x.k, operands: x.ins.operands)
+}
+
+// With a longer power-of-two mask, each entry either stays put or
+// moves entirely outside the old range. Keep the way within its new
+// set, so a pair that stays together also keeps its recency bit.
+GrowExitCache(jobs: mut JobQueue) {
+    jobs.exit_evictions = 0
+    jobs.exits.Resize(LargeExitSlots, EmptyExitRecord) else { return }
+    records := jobs.exits.ItemsMut()
+    for i in 0..ExitSlots {
+        record := records[i]
+        if record.address == 0 { continue }
+        dest := ExitSet(record.address, record.pc, LargeExitSlots)
+        if dest >= ExitSlots {
+            records[dest + (i & 1)] = record
+            records[i] = EmptyExitRecord
+        }
+    }
 }
 
 PackExit(ins: &lumen.DecodedInstr): ExitInstr {
@@ -162,15 +183,22 @@ Decode(env: mut Env, fp: u64, pc: u32): ?Exited {
     // A function image is immutable. Retirement clears Verified above and
     // never recycles the address during this agent's lifetime.
     address := img.Ref().Addr()
-    slot := ExitSet(address, pc)
-    if env.jobs.exits.Len() != 0 {
+    slots := env.jobs.exits.Len()
+    var slot := ExitSet(address, pc, if slots == 0 { ExitSlots } else { slots })
+    if slots != 0 {
         if hit := LookupExit(env.jobs.exits.ItemsMut(), slot, address, pc) {
             return some(hit)
         }
     }
     x := DecodeExited(img.Bytes(), pc) else { return none }
-    if env.jobs.exits.Len() == 0 {
+    if slots == 0 {
         env.jobs.exits.Resize(ExitSlots, EmptyExitRecord) else { return some(x) }
+    } else if slots == ExitSlots && env.jobs.exits.Items()[slot].address != 0 && env.jobs.exits.Items()[slot + 1].address != 0 {
+        env.jobs.exit_evictions = env.jobs.exit_evictions +% 1
+        if env.jobs.exit_evictions == ExitEvictionLimit {
+            GrowExitCache(mut *env.jobs)
+            slot = ExitSet(address, pc, env.jobs.exits.Len())
+        }
     }
     RememberExit(env.jobs.exits.ItemsMut(), slot, address, &x)
     return some(x)

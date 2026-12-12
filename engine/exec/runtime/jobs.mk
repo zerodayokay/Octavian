@@ -33,6 +33,7 @@ export view struct JobQueue {
     builtin_shapes: BuiltinShapes
     record_ctor: RecordConstructor
     exits: List[ExitRecord]
+    exit_evictions: u32
     jobs: List[word.Value]
     job_meta: List[JobMeta]
     head: int
@@ -175,6 +176,7 @@ JobQueue.NewCore(a: &Arena, cache: ?mut regex.ProgramCache): JobQueue from a, ca
         builtin_shapes: EmptyBuiltinShapes,
         record_ctor: NoRecordConstructor,
         exits: List[ExitRecord].New(a),
+        exit_evictions: 0,
         jobs: List[word.Value].New(a),
         job_meta: List[JobMeta].New(a),
         head: 0,

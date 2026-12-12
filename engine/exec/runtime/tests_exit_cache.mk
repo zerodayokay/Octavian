@@ -21,3 +21,36 @@ test "exit cache keeps both ways and evicts only the least recently used" {
     Assert(saved.ins.op == ops.Op.Call && saved.next == 23 && saved.k == NoAtom && saved.strict)
     Assert(saved.ins.operands[4].val == 255 && saved.ins.operands[4].count == 901)
 }
+
+test "exit cache growth rehashes both ways without replacing split sets" (sys: &System) {
+    var jobs := JobQueue.New(sys.arena)
+    jobs.exits.Resize(ExitSlots, EmptyExitRecord) else {
+        Assert(false)
+        return
+    }
+    var saved: [ExitSlots]ExitRecord = [EmptyExitRecord; ExitSlots]
+    var count := 0
+    for i in 0..(ExitSlots * 4) {
+        addr := Trunc[uint](i + 1)
+        pc := Trunc[u32](i)
+        old := ExitSet(addr, pc, ExitSlots)
+        x := Exited(ins: ExitInstr(op: ops.Op.Call, pc: pc, operands: EmptyExitRecord.operands), next: pc +% 1, k: NoAtom, strict: true)
+        RememberExit(jobs.exits.ItemsMut(), old, addr, &x)
+    }
+    for i in 0..ExitSlots {
+        saved[i] = jobs.exits.Items()[i]
+        if saved[i].address != 0 { count = count + 1 }
+    }
+    Assert(count > ExitSlots / 2)
+    jobs.exit_evictions = ExitEvictionLimit
+    GrowExitCache(mut jobs)
+    Assert(jobs.exits.Len() == LargeExitSlots && jobs.exit_evictions == 0)
+    for i in 0..ExitSlots {
+        e := saved[i]
+        if e.address == 0 { continue }
+        slot := ExitSet(e.address, e.pc, LargeExitSlots)
+        hit := LookupExit(jobs.exits.ItemsMut(), slot, e.address, e.pc).Must()
+        Assert(hit.ins.op == ops.Op.Call && hit.next == e.next && hit.strict)
+        Assert(LookupExit(jobs.exits.ItemsMut(), slot, e.address +% 1, e.pc).IsNone())
+    }
+}
