@@ -126,10 +126,10 @@ RaySetPropertyHit(env: mut Env, fn_index: u32, pc: u32, obj_val: word.Value, val
                 return false
             }
             // Write slot BEFORE publishing target shape id (O2 release store).
-            stored := if e.kind == ic.PropKindAddOverflow {
-                WriteRayOverflow(env, obj, e.overflow_idx, val)
-            } else {
+            stored := if e.kind == ic.PropKindAddInline {
                 barrier.WriteBarrierValue(env.s.c, mut *env.s.bt, mut *env.s.bctx, mut *env.s.agent_cx, obj, u64(e.cell_size), u64(e.byte_off), val)
+            } else {
+                WriteRayOverflow(env, obj, e.overflow_idx, val)
             }
             if !stored || !env.s.bt.CellStoreShapeId(env.s.c, obj, cage.ObjectHeaderBytes, e.target_shape_id) {
                 return false
