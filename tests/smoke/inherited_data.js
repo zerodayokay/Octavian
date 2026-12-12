@@ -57,4 +57,48 @@ if (match(receiver, "beta") !== 256) throw new Error("new slot value");
 let observed = 0;
 Object.defineProperty(root, "tag", {get() { observed++; return this.label; }});
 if (match(receiver, "gamma") !== 256 || observed !== 256) throw new Error("getter after inlining");
+// The descriptor can stay an accessor while the pair itself changes.
+// Check both the direct and computed sites, including an overflow slot.
+const holder = {};
+for (let k = 0; k < 24; ++k) holder["field" + k] = k;
+const middle = Object.create(holder);
+const leaf = Object.create(middle);
+leaf.id = 11;
+let reads = 0;
+function current(o) { return o.current; }
+function byKey(o, k) { return o[k]; }
+function replaceGetter(get) {
+    Object.defineProperty(holder, "current", {configurable: true, get});
+}
+replaceGetter(function() { ++reads; return this.id; });
+for (let n = 0; n < 512; ++n) {
+    if (current(leaf) !== 11 || byKey(leaf, "current") !== 11) throw new Error("getter receiver");
+}
+if (reads !== 1024) throw new Error("getter count");
+replaceGetter(function() { ++reads; $262.gc(); return this.id + 3; });
+if (current(leaf) !== 14 || byKey(leaf, "current") !== 14 || reads !== 1026) throw new Error("changed getter");
+replaceGetter(function() { ++reads; throw this.id; });
+let caught = 0;
+try { current(leaf); } catch (e) { caught = e; }
+if (caught !== 11 || reads !== 1027) throw new Error("repeated throwing getter");
+replaceGetter(undefined);
+if (current(leaf) !== undefined || byKey(leaf, "current") !== undefined) throw new Error("removed getter");
+replaceGetter(function() { ++reads; return 27; });
+Object.defineProperty(middle, "current", {value: 28, configurable: true});
+if (current(leaf) !== 28 || reads !== 1027) throw new Error("shadowed accessor");
+delete middle.current;
+if (byKey(leaf, "current") !== 27 || reads !== 1028) throw new Error("restored accessor");
+Object.defineProperty(leaf, "current", {configurable: true, get() {
+    ++reads;
+    return this.id + 31;
+}});
+for (let n = 0; n < 300; ++n) if (current(leaf) !== 42) throw new Error("own accessor");
+Object.defineProperty(leaf, "current", {get() {
+    ++reads;
+    delete this.current;
+    return current(this);
+}});
+if (current(leaf) !== 27 || reads !== 1330) throw new Error("getter reentry");
+const wrapped = new Proxy(leaf, {get(o, k, r) { ++reads; return Reflect.get(o, k, r); }});
+if (current(wrapped) !== 27 || reads !== 1332) throw new Error("getter proxy");
 print("inherited reads ok");

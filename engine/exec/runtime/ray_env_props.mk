@@ -300,7 +300,8 @@ RayGetPropertyHit(env: mut Env, fn_index: u32, pc: u32, obj_val: word.Value, dyn
         atom := site.key_atom
         return FastMegaGet(env.s.Cells(), mut env.jobs.ray_ic, env.realm.Id(), obj_val, atom)
     }
-    if site.count == 0 {
+    if site.count == 0 || (site.count == 1 && GetterArm(site.entries[0].kind)) {
+        // Calling a getter requires a rooted frame.
         return none
     }
     obj := word.RefIndex(obj_val)
@@ -570,7 +571,12 @@ TryAttachRayGetNamed(
         return
     }
     if found := ss.LookupOwn(sid, &rec, k.Index(), k.hash).found {
-        if is_view || (found.attrs & shape.AttrAccessor) != 0 {
+        if is_view { return }
+        if (found.attrs & shape.AttrAccessor) != 0 {
+            if rec.instance_type == shape.InstanceOrdinary && rec.realm_subspace == r.Subspace() {
+                ent := GetterEntry(sid, &rec, found.slot)
+                AttachRayPropEntry(ss, mut jobs.ray_ic, slot, fn_index, pc, atom, rid, ent)
+            }
             return
         }
         loc := shape.ResolveSlot(&rec, found.slot)
@@ -671,6 +677,15 @@ TryAttachRayGetNamed(
                 return
             }
             if (found.attrs & shape.AttrAccessor) != 0 {
+                if rec.instance_type == shape.InstanceOrdinary && p_rec.instance_type == shape.InstanceOrdinary &&
+                    rec.realm_subspace == r.Subspace() && p_rec.realm_subspace == r.Subspace() {
+                    var ent := GetterEntry(sid, &p_rec, found.slot)
+                    ent.holder_hops = Trunc[u8](hop)
+                    ent.proto_version = r.ProtoVersion()
+                    ent.proto_shapes = proto_shapes
+                    AttachRayPropEntry(ss, mut jobs.ray_ic, slot, fn_index, pc, atom, rid, ent)
+                    return
+                }
                 TryAttachBrandSlotProto(
                     cells, ss, r, jobs, slot, fn_index, pc, atom, rid,
                     sid, &rec, p_idx, &p_rec, found.slot, hop, proto_shapes, false,
@@ -719,11 +734,12 @@ export RayEnvOps.MissGetNamed(
 /// Rooted slow-path miss for `GetNamed` / `GetNamedOpt` with pre-decoded `atom`.
 export RayEnvOps.MissGetNamedAtom(env: mut Env, fp: u64, fn_index: u32, pc: u32, atom: u32, o_reg: u32, optional: bool): word.Value {
     runtime.Cold()
-    env.jobs.ray_ic.prop_misses = env.jobs.ray_ic.prop_misses +% 1
     obj_val := env.vs.ReadReg(fp, o_reg)
     if optional && (obj_val == word.Undefined || obj_val == word.Null) {
         return word.Undefined
     }
+    if value := TryCallGetter(env, fn_index, pc, obj_val, atom, false) { return value }
+    env.jobs.ray_ic.prop_misses = env.jobs.ray_ic.prop_misses +% 1
     res := GenericGetNamed(env, obj_val, atom)
     if !word.IsSentinel(res) {
         TryAttachRayGetNamed(env.s.Cells(), env.ss, mut *env.realm, &env.names, mut *env.jobs, fn_index, pc, env.vs.ReadReg(fp, o_reg), atom, false)

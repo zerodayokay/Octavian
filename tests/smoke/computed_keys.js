@@ -99,4 +99,35 @@ const proxied = new Proxy(defaults, {
 });
 write(proxied, "p3", 10);
 if (read(proxied, "p3") !== 21 || effects !== 4) throw new Error("proxy");
+// Warm the same growing store and then intercept an intermediate key.
+// A failed guard may not replay a getter or setter.
+const base = {};
+const probes = Object.keys(defaults);
+function copyWide(tag) {
+    const result = Object.create(base);
+    for (const name of probes) result[name] = {name, tag};
+    return result;
+}
+for (let i = 0; i < 360; ++i) {
+    const result = copyWide(i);
+    if (result.p0.tag !== i || result.p31.tag !== i || result.p63.tag !== i) throw new Error("wide copy");
+}
+let setCount = 0;
+let getCount = 0;
+Object.defineProperty(base, "p15", {configurable: true,
+    set(v) {
+        if (++setCount !== 1 || v.tag !== 99) throw new Error("repeated overflow setter");
+        $262.gc();
+        this.saved = v;
+    },
+    get() { ++getCount; return this.saved; }
+});
+const intercepted = copyWide(99);
+if (Object.hasOwn(intercepted, "p15") || setCount !== 1 || getCount !== 0) throw new Error("overflow interception");
+if (intercepted.p15.tag !== 99 || getCount !== 1 || intercepted.p63.name !== "p63") throw new Error("overflow getter");
+delete base.p15;
+const restored = copyWide(100);
+if (!Object.hasOwn(restored, "p15") || restored.p15.tag !== 100) throw new Error("overflow recovery");
+$262.gc();
+if (restored.p4.name !== "p4" || restored.p40.tag !== 100) throw new Error("overflow reference lost");
 print("computed keys ok");

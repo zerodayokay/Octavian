@@ -342,6 +342,44 @@ TryAttachRaySetNamed(env: mut Env, fn_index: u32, pc: u32, obj_val: word.Value, 
     }
 }
 
+// An AddOverflow hit can require a larger store. Only the rooted miss
+// path may allocate. Recheck the complete transition after installation,
+// and never run a setter or proxy before falling back.
+TryGrowProperty(
+    env: mut Env, fp: u64, fn_index: u32, pc: u32, o_reg: u32, v_reg: u32,
+    atom: u32, before_sid: u32, computed: bool,
+): ?word.Value {
+    if before_sid == 0 || shape.ShapeStress(env.s.agent_cx.stress) { return none }
+    dynamic_key := if computed { atom } else { 0 }
+    sites := env.jobs.ray_ic.props.Items()
+    slot := ic.LookupPropSlot(sites, fn_index, pc, env.realm.Id(), dynamic_key)
+    if slot < 0 { return none }
+    site := &sites[slot]
+    if site.megamorphic || site.key_atom != atom { return none }
+    for i in 0..Cast[int](site.count) {
+        e := &site.entries[i]
+        if e.shape_id != before_sid { continue }
+        if e.kind != ic.PropKindAddOverflow || !e.writable || e.proto_version != env.realm.ProtoVersion() ||
+            !VerifyAbsentProtoChain(&*env, before_sid, e) {
+            return none
+        }
+        rec := env.ss.GetShape(before_sid)
+        if shape.AddTrigger(&rec, env.ss.ChildCount(before_sid), 0) != shape.DictionaryTrigger.None { return none }
+        need := e.overflow_idx +% 1
+        obj := word.RefIndex(env.vs.ReadReg(fp, o_reg))
+        var h := HeapOf(mut *env.s)
+        cap := prop.OverflowGrowth(&h, obj, need) else { return none }
+        ov := prop.AllocOverflow(mut h, cap) else err { return some(Fault(env, err)) }
+        receiver := env.vs.ReadReg(fp, o_reg)
+        if !word.IsObject(receiver) || h.ShapeId(word.RefIndex(receiver)) != before_sid { return none }
+        prop.InstallOverflow(mut h, word.RefIndex(receiver), ov, cap) else err { return some(Fault(env, err)) }
+        value := env.vs.ReadReg(fp, v_reg)
+        if RaySetPropertyHit(env, fn_index, pc, receiver, value, dynamic_key) { return some(value) }
+        return none
+    }
+    return none
+}
+
 /// Rooted slow-path miss for `SetNamed` with pre-decoded `atom`.
 export RayEnvOps.MissSetNamedAtom(env: mut Env, fp: u64, fn_index: u32, pc: u32, atom: u32, strict: bool, o_reg: u32, v_reg: u32): word.Value {
     runtime.Cold()
@@ -355,13 +393,13 @@ export RayEnvOps.MissSetNamedAtom(env: mut Env, fp: u64, fn_index: u32, pc: u32,
             before_sid = cells.bt.CellLoadShapeId(cells.c, obj_idx, cage.ObjectHeaderBytes)
         }
     }
-    res := GenericSetNamed(env, obj_val, atom, env.vs.ReadReg(fp, v_reg), strict)
+    if answer := TryGrowProperty(env, fp, fn_index, pc, o_reg, v_reg, atom, before_sid, false) { return answer }
+    res := GenericSetNamed(env, env.vs.ReadReg(fp, o_reg), atom, env.vs.ReadReg(fp, v_reg), strict)
     if word.IsSentinel(res) {
         return res
     }
-    ok_bool := res == word.True
     TryAttachRaySetNamed(env, fn_index, pc, env.vs.ReadReg(fp, o_reg), atom, before_sid, false)
-    return word.BoxBool(ok_bool)
+    return env.vs.ReadReg(fp, v_reg)
 }
 
 /// Rooted slow-path miss for `SetNamed`: caller MUST have flushed `regs` to `env.vs` at `fp`.

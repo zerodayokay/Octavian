@@ -54,8 +54,16 @@ export const PropKindViewGetter: u8 = 12
 export const PropKindStringProto: u8 = 13
 /// A new own data property fits the receiver's existing overflow store.
 export const PropKindAddOverflow: u8 = 14
+/// Ordinary own descriptor present, independent of value or attributes.
+export const PropKindOwnPresent: u8 = 15
+/// Ordinary own descriptor missing. Inherited keys do not count.
+export const PropKindOwnMissing: u8 = 16
 /// A checked Map or Set size getter on a prototype.
 export const PropKindCollectionSize: u8 = 17
+/// Current accessor pair at an inline slot. A nonzero hop count identifies its holder.
+export const PropKindGetterInline: u8 = 18
+/// Current accessor pair in the holder's overflow store.
+export const PropKindGetterOverflow: u8 = 19
 
 /// Number of 2-way sets in the Megamorphic Property Cache (power of two; 2 ways * 32B = 64B cache line per set).
 export const MegaPropSets: int = 2048

@@ -371,9 +371,14 @@ export RayEnvOps.MissGetKeyed(
     k_reg: u32,
 ): word.Value {
     runtime.Cold()
-    env.jobs.ray_ic.keyed_misses = env.jobs.ray_ic.keyed_misses +% 1
     obj_val := env.vs.ReadReg(fp, o_reg)
     key_val := env.vs.ReadReg(fp, k_reg)
+    if word.IsObject(obj_val) && word.IsString(key_val) {
+        if atom := ComputedPropertyAtom(env.s.Cells(), key_val) {
+            if value := TryCallGetter(env, fn_index, pc, obj_val, atom, true) { return value }
+        }
+    }
+    env.jobs.ray_ic.keyed_misses = env.jobs.ray_ic.keyed_misses +% 1
     res := GenericGetKeyed(env, obj_val, key_val)
     if !word.IsSentinel(res) {
         k_after := env.vs.ReadReg(fp, k_reg)
@@ -529,7 +534,6 @@ export RayEnvOps.MissSetKeyed(
     env.jobs.ray_ic.keyed_misses = env.jobs.ray_ic.keyed_misses +% 1
     obj_val := env.vs.ReadReg(fp, o_reg)
     key_val := env.vs.ReadReg(fp, k_reg)
-    val := env.vs.ReadReg(fp, v_reg)
     var before_sid: u32 = 0
     if word.IsString(key_val) && word.IsObject(obj_val) {
         obj := word.RefIndex(obj_val)
@@ -537,13 +541,17 @@ export RayEnvOps.MissSetKeyed(
         if HasValidRayHeader(cells.bt, obj) {
             before_sid = cells.bt.CellLoadShapeId(cells.c, obj, cage.ObjectHeaderBytes)
         }
+        if atom := ComputedPropertyAtom(cells, key_val) {
+            if answer := TryGrowProperty(env, fp, fn_index, pc, o_reg, v_reg, atom, before_sid, true) { return answer }
+        }
     }
-    res := GenericSetKeyed(env, obj_val, key_val, val, strict)
+    res := GenericSetKeyed(env, env.vs.ReadReg(fp, o_reg), env.vs.ReadReg(fp, k_reg), env.vs.ReadReg(fp, v_reg), strict)
     if word.IsSentinel(res) {
         return res
     }
-    // `GenericSetKeyed` returns only boolean `True`/`False` when non-sentinel; keep as `bool` across `TryUndictionary`.
-    ok_bool := res == word.True
+    // GenericSetKeyed returns the assignment value, not a success bit.
+    // Validate the resulting descriptor and reload the rooted value
+    // after any conversion of the element store.
     o_after := env.vs.ReadReg(fp, o_reg)
     k_after := env.vs.ReadReg(fp, k_reg)
     if word.IsObject(o_after) && word.IsInt32(k_after) && word.UnboxInt32(k_after) >= 0 {
@@ -553,12 +561,12 @@ export RayEnvOps.MissSetKeyed(
             _ = elements.TryUndictionary(mut h, obj_idx) else {}
         }
         TryAttachRayKeyed(env.s.Cells(), env.ss, mut env.jobs.ray_ic, fn_index, pc, env.vs.ReadReg(fp, o_reg), true)
-    } else if before_sid != 0 && ok_bool {
+    } else if before_sid != 0 {
         if atom := ComputedPropertyAtom(env.s.Cells(), env.vs.ReadReg(fp, k_reg)) {
             TryAttachRaySetNamed(env, fn_index, pc, env.vs.ReadReg(fp, o_reg), atom, before_sid, true)
         }
     }
-    return word.BoxBool(ok_bool)
+    return env.vs.ReadReg(fp, v_reg)
 }
 
 // Interned strings are pinned and carry their array-index status (HS1).
