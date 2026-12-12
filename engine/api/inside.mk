@@ -327,8 +327,28 @@ export struct ExceptionInfo {
 /// getter); its exception is dropped and that part is the default. The thrown value stays pending as it was.
 // OCT: an internal error placeholder (runtime.PlaceholderError) is described as an `InternalError`.
 export Inside.Describe(mut self, a: &Arena, v: word.Value): OutOfMemory!ExceptionInfo from a {
+    return try self.DescribeException(a, v, false)
+}
+
+// Test262 INTERPRETING.md, negative.type, requires the thrown exception's
+// constructor name. Normal embedders report error.name instead. Neither the
+// getter for constructor nor the one for its name can be assumed pure.
+Inside.Test262ErrorName(mut self, a: &Arena, t: &runtime.Temps): OutOfMemory!str from a {
+    ctor := runtime.GenericGetNamed(mut self.env, t.Load(&*self.env.vs, 1), self.env.names.constructor)
+    if !word.IsObject(ctor) {
+        return ""
+    }
+    t.Store(mut *self.env.vs, 2, ctor)
+    if !runtime.IsCallable(mut self.env, t.Load(&*self.env.vs, 2)) {
+        return ""
+    }
+    name := runtime.GenericGetNamed(mut self.env, t.Load(&*self.env.vs, 2), self.env.names.name)
+    return try self.StringText(a, name)
+}
+
+Inside.DescribeException(mut self, a: &Arena, v: word.Value, by_constructor: bool): OutOfMemory!ExceptionInfo from a {
     saved := self.env.s.agent_cx.pending
-    t := runtime.ReserveTopWith(mut self.env, &[saved, v]) else {
+    t := runtime.ReserveTopWith(mut self.env, &[saved, v, word.Undefined]) else {
         self.env.s.agent_cx.pending = saved
         fail OutOfMemory
     }
@@ -351,6 +371,13 @@ export Inside.Describe(mut self, a: &Arena, v: word.Value): OutOfMemory!Exceptio
         return ExceptionInfo(error_type: "", message: try self.StringText(a, text))
     }
     // Either getter can call script and collect (CS38). Reload the described object before each lookup.
+    if by_constructor {
+        kind := try self.Test262ErrorName(a, &t)
+        // A throwing constructor getter is not the original exception.
+        self.env.s.agent_cx.pending = word.Undefined
+        message := runtime.GenericGetNamed(mut self.env, t.Load(&*self.env.vs, 1), self.env.names.message)
+        return ExceptionInfo(error_type: kind, message: try self.StringText(a, message))
+    }
     name := runtime.GenericGetNamed(mut self.env, t.Load(&*self.env.vs, 1), self.env.names.name)
     if word.IsSentinel(name) {
         return ExceptionInfo(error_type: "Error", message: "")

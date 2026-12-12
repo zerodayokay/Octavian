@@ -572,7 +572,7 @@ ExecuteTest262RequestIn(
     }
     ws.last_cluster_id = cl.Id()
     ws.tests_in_cluster += 1
-    ev_out := cl.SpawnEvalFull(&*e, a, spawn_opts, eval_req) else {
+    ev_out := cl.SpawnTest262(&*e, a, spawn_opts, eval_req) else {
         *out = Failed("", "InternalError", "cannot run request agent")
         return some(cl)
     }

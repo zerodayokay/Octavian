@@ -123,9 +123,13 @@ ReadStrBuf(a: &Arena, bytes: []u8, off: mut int): ?str from a {
 }
 
 EvalErrorDetails(w: mut Inside, a: &Arena, err: EvalError): (phase: str, error_type: str, message: str) from a {
+    return EvalErrorReport(w, a, err, false)
+}
+
+EvalErrorReport(w: mut Inside, a: &Arena, err: EvalError, by_constructor: bool): (phase: str, error_type: str, message: str) from a {
     f := FailureOf(err)
     if f == Failure.ThrewParse || f == Failure.ThrewResolution || f == Failure.ThrewRuntime {
-        info := w.Describe(a, w.TakeException()) else { ExceptionInfo(error_type: "Error", message: "") }
+        info := w.DescribeException(a, w.TakeException(), by_constructor) else { ExceptionInfo(error_type: "InternalError", message: "") }
         ph := match f {
             .ThrewParse { "parse" }
             .ThrewResolution { "resolution" }
@@ -141,7 +145,7 @@ EvalErrorDetails(w: mut Inside, a: &Arena, err: EvalError): (phase: str, error_t
     return (phase: "", error_type: et, message: "")
 }
 
-PackEvalFullReq(alloc: &Alloc, req: &SpawnEvalRequest): ?HeapList[u8] from alloc, req {
+PackEvalFullReq(alloc: &Alloc, req: &SpawnEvalRequest, by_constructor: bool): ?HeapList[u8] from alloc, req {
     var b := HeapList[u8].New(alloc)
     if !WriteU8Buf(alloc, mut b, if req.is_async { 1 } else { 0 }) {
         b.Free(alloc)
@@ -152,6 +156,10 @@ PackEvalFullReq(alloc: &Alloc, req: &SpawnEvalRequest): ?HeapList[u8] from alloc
         return none
     }
     if !WriteU8Buf(alloc, mut b, if req.capture_output { 1 } else { 0 }) {
+        b.Free(alloc)
+        return none
+    }
+    if !WriteU8Buf(alloc, mut b, if by_constructor { 1 } else { 0 }) {
         b.Free(alloc)
         return none
     }
@@ -246,6 +254,7 @@ ExecuteEvalFullPayload(w: mut Inside, sess: mut SpawnAgentSession, fs_mod: &FsMo
     is_async := (ReadU8Buf(bytes, mut off) else { 0 }) != 0
     is_module := (ReadU8Buf(bytes, mut off) else { 0 }) != 0
     cap_out := (ReadU8Buf(bytes, mut off) else { 0 }) != 0
+    by_constructor := (ReadU8Buf(bytes, mut off) else { 0 }) != 0
     src_name := ReadStrBuf(w.a, bytes, mut off) else { "spawn.js" }
     src := ReadStrBuf(w.a, bytes, mut off) else { "" }
     inc_n := Cast[int](ReadU32Buf(bytes, mut off) else { 0 })
@@ -288,7 +297,7 @@ ExecuteEvalFullPayload(w: mut Inside, sess: mut SpawnAgentSession, fs_mod: &FsMo
         inc_name := ReadStrBuf(w.a, bytes, mut off) else { "" }
         inc_src := ReadStrBuf(w.a, bytes, mut off) else { "" }
         _ = w.Eval(inc_name, inc_src) else err {
-            d := EvalErrorDetails(w, w.a, err)
+            d := EvalErrorReport(w, w.a, err, by_constructor)
             msg := w.a.Fmt("harness {n}: {m}", (n: inc_name, m: d.message)) else { d.message }
             _ = sess.EndJob(&*w)
             o.harness_failed = true
@@ -305,7 +314,7 @@ ExecuteEvalFullPayload(w: mut Inside, sess: mut SpawnAgentSession, fs_mod: &FsMo
     } else {
         w.Eval(src_name, src)
     }) else err {
-        d := EvalErrorDetails(w, w.a, err)
+        d := EvalErrorReport(w, w.a, err, by_constructor)
         _ = sess.EndJob(&*w)
         o.phase = d.phase
         o.error_type = d.error_type
@@ -314,7 +323,7 @@ ExecuteEvalFullPayload(w: mut Inside, sess: mut SpawnAgentSession, fs_mod: &FsMo
     }
     sess.SetResult(ev)
     w.MicrotaskCheckpoint() else err {
-        d := EvalErrorDetails(w, w.a, err)
+        d := EvalErrorReport(w, w.a, err, by_constructor)
         _ = sess.EndJob(&*w)
         o.phase = d.phase
         o.error_type = d.error_type
@@ -327,7 +336,7 @@ ExecuteEvalFullPayload(w: mut Inside, sess: mut SpawnAgentSession, fs_mod: &FsMo
         _ = sess.DrainInbox(w)
         if sess.BeginJob() {
             RunEvalTurn(w) else err {
-                d := EvalErrorDetails(w, w.a, err)
+                d := EvalErrorReport(w, w.a, err, by_constructor)
                 _ = sess.EndJob(&*w)
                 o.phase = d.phase
                 o.error_type = d.error_type
@@ -404,6 +413,16 @@ export Cluster.SpawnEvalFull(
     opts: AgentSpawnOptions,
     req: SpawnEvalRequest,
 ): EngineError!SpawnEvalOutcome from a {
+    return try self.SpawnEvalReported(e, a, opts, req, false)
+}
+
+/// Run a conformance job using constructor names for negative.type.
+/// Keep ordinary host exception display independent of the test protocol.
+export Cluster.SpawnTest262(mut self, e: &Engine, a: &Arena, opts: AgentSpawnOptions, req: SpawnEvalRequest): EngineError!SpawnEvalOutcome from a {
+    return try self.SpawnEvalReported(e, a, opts, req, true)
+}
+
+Cluster.SpawnEvalReported(mut self, e: &Engine, a: &Arena, opts: AgentSpawnOptions, req: SpawnEvalRequest, by_constructor: bool): EngineError!SpawnEvalOutcome from a {
     h := e.ProcessHeap() else { fail Unsupported }
     alloc := h.Alloc()
     try self.EnsureSupervisor(e)
@@ -418,7 +437,7 @@ export Cluster.SpawnEvalFull(
     pipe := e.BridgePipeAt(self.c_id, bslot) else { fail Unsupported }
     pipe.Reset(alloc)
 
-    pkt := PackEvalFullReq(alloc, &req) else { fail OutOfMemory }
+    pkt := PackEvalFullReq(alloc, &req, by_constructor) else { fail OutOfMemory }
     if !pipe.SendReq(pkt) {
         pipe.Reset(alloc)
         fail Unsupported

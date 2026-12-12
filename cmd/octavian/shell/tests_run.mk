@@ -294,6 +294,10 @@ AsyncWorkerEngine(e: mut octavian.Engine, sc: &Scope, c: &WorkerCase into sc) {
         (src: "var converted = false; print({toString: function () { converted = true; return 'Test262:AsyncTestComplete'; }}); if (!converted) throw new Error('missing coercion');", want: missing),
         (src: "print('prefix Test262:AsyncTestFailure: not a failure'); print('\\ud800'); $DONE();", want: Outcome(pass: true, phase: "", error_type: "", message: "", async_done: true)),
         (src: "$DONE(); throw new TypeError('eval broke');", want: Failed("runtime", "TypeError", "eval broke")),
+        (src: "function Test262Error(){this.message='custom'} throw new Test262Error();", want: Failed("runtime", "Test262Error", "custom")),
+        (src: "var e=new TypeError('original'); e.name='RangeError'; throw e;", want: Failed("runtime", "TypeError", "original")),
+        (src: "throw {get constructor(){$262.gc();return URIError},message:'collected'};", want: Failed("runtime", "URIError", "collected")),
+        (src: "throw {get constructor(){throw new SyntaxError()},name:'TypeError',message:'original'};", want: Failed("runtime", "", "original")),
         (src: "$DONE(); print({toString: function () { throw new TypeError('conversion broke'); }});", want: Failed("runtime", "TypeError", "conversion broke")),
     ]
     var warm_cl: ?octavian.Cluster = none
