@@ -15,7 +15,7 @@ import oct_object.realm
 import oct_object.shape
 
 // Generators, Async Functions, and Async Generators runtime execution (ECMA-262 27.5, 27.6, 27.7; O06 Step 6).
-// Uses `cell.InstanceGenerator` (3 fixed words: `+16` raw magic/kind/state/flags, `+24` FieldKindValue `undefined`,
+// Uses `cell.InstanceGenerator` (3 fixed words: `+16` raw magic/kind/state/flags, `+24` FieldKindValue await job,
 // `+32` FieldKindRef32Lo `state_cl` CaptureList cage index + `+36` raw `0`) so all live frame registers & promises
 // stay 100% GC-traced and HV1 V7-clean under moving nursery and evacuating GC.
 
@@ -36,7 +36,7 @@ const GenStateAwaitingReturn: u32 = 4
 const GenFlagInitialReturned: u32 = 1
 
 const OffGenHeader: u64 = 16
-const OffGenUnusedVal: u64 = 24
+const OffGenAwaitJob: u64 = 24
 const OffGenStateRef: u64 = 32
 const OffGenStateHiPad: u64 = 36
 const GenCellBytes: u64 = 40
@@ -198,7 +198,7 @@ AllocGeneratorObj(env: mut Env, kind: u32, proto_w: word.Value): word.Value {
         return Fault(env, err)
     }
     if !h2.StoreRaw64(o.idx, o.size, OffGenHeader, PackGenHeader(kind, GenStateExecuting, 0)) ||
-        !h2.InitValue(o.idx, o.size, OffGenUnusedVal, word.Undefined) ||
+        !h2.InitValue(o.idx, o.size, OffGenAwaitJob, word.Undefined) ||
         !h2.StoreRaw32(o.idx, o.size, OffGenStateHiPad, 0) ||
         !h2.InitRef32(o.idx, o.size, OffGenStateRef, word.RefIndex(t.Load(&*env.vs, 1))) {
         return InternalIn(env)
@@ -464,14 +464,13 @@ AwaitAt(env: mut Env, fp: u64, x: &Exited): Resume {
 
     // Await step 2 can execute a promise's constructor getter. Its throw
     // belongs to the current try/catch, before suspending or popping fp.
-    // 0 generator, 1..3 PromiseResolve capability then promise and handlers,
-    // 4 input, 5..7 empty result capability for PerformPromiseThen.
-    init_aw := [gen_w, PromiseConstructorOf(&*env), word.Undefined, word.Undefined,
-        In(&*env, fp, x, 1), word.Undefined, word.Undefined, word.Undefined]
+    // 0 generator, 1..3 PromiseResolve capability, 4 input.
+    init_aw := [gen_w, PromiseConstructorOf(&*env), word.Undefined, word.Undefined, In(&*env, fp, x, 1)]
     t := ReserveTopWith(env, &init_aw) else {
         return Resume(fp: fp, pc: x.ins.pc, raise: word.Exc)
     }
-    prepared := PrepareAwait(env, &t)
+    direct := DefinitelyNoThen(&*env, t.Load(&*env.vs, 4))
+    prepared := PrepareAwait(env, &t, direct)
     if word.IsSentinel(prepared) {
         term := prepared == word.Term
         Release(env, t)
@@ -483,7 +482,7 @@ AwaitAt(env: mut Env, fp: u64, x: &Exited): Resume {
         Release(env, t)
         return Resume(fp: fp, pc: x.ins.pc, raise: if is_term { word.Term } else { word.Exc })
     }
-    then_r := PerformPromiseThen(env, &t, 1, 5)
+    then_r := LinkAwait(env, &t, direct)
     if word.IsSentinel(then_r) {
         term := then_r == word.Term
         _ = GenSlotSetRaw(env, &t, 0, GenSlotActiveFp, BoxU64Num(fp))
@@ -502,27 +501,6 @@ AwaitAt(env: mut Env, fp: u64, x: &Exited): Resume {
     } else { word.Undefined }
     ReleaseAndPopGenFrame(mut *env.s.agent_cx, mut *env.vs, t, fp)
     return Resume(fp: SuspendReturnFp, pc: 0, raise: ret)
-}
-
-// ECMA-262 27.7.5.3 Await (sec-await)
-// Resolve and create the resumption procedures while the frame is active.
-PrepareAwait(env: mut Env, t: &Temps): word.Value {
-    p := PromiseResolve(env, t, 1)
-    if word.IsSentinel(p) {
-        return p
-    }
-    t.Store(mut *env.vs, 1, p)
-    on_f := NewPromiseFunction(env, KindAsyncResumeFulfill, 1, 2, t, 0)
-    if word.IsSentinel(on_f) {
-        return on_f
-    }
-    t.Store(mut *env.vs, 2, on_f)
-    on_r := NewPromiseFunction(env, KindAsyncResumeReject, 1, 2, t, 0)
-    if word.IsSentinel(on_r) {
-        return on_r
-    }
-    t.Store(mut *env.vs, 3, on_r)
-    return word.Undefined
 }
 
 // `Op.AsyncReturn s` / `Op.AsyncThrow s`: completes an async function or async generator.
@@ -597,10 +575,8 @@ FinishAsyncAbrupt(env: mut Env, t: &Temps, gen_slot: u64, err_slot: u64): word.V
     return AsyncGenResumeNext(env, t.Load(&*env.vs, gen_slot))
 }
 
-// Microtask reaction continuation for `Await` fulfillment (`is_reject=false`) or rejection (`is_reject=true`).
-AsyncResumeNative(env: mut Env, fp: u64, is_reject: bool): word.Value {
-    gen_w := PromiseSlot(env, fp, 1)
-    arg := Arg(&*env, fp, 0)
+// Resume after exactly one reaction job, with the original completion.
+AsyncResume(env: mut Env, gen_w: word.Value, arg: word.Value, is_reject: bool): word.Value {
     if !IsGeneratorObj(&*env, gen_w) {
         return word.Undefined
     }

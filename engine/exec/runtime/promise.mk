@@ -304,7 +304,7 @@ ResolvePromise(env: mut Env, p: u32, resolution: word.Value): word.Value {
         return RejectSelf(env, p)
     }
     // 8. If resolution is not an Object, then a. Perform FulfillPromise(promise, resolution). b. Return undefined.
-    if !word.IsObject(resolution) {
+    if DefinitelyNoThen(&*env, resolution) {
         return FulfillPromise(env, p, resolution)
     }
     // Steps 9 to 16 run script (Get may call a getter): the promise, the resolution and `then` go in temporaries.
@@ -319,9 +319,7 @@ ResolvePromise(env: mut Env, p: u32, resolution: word.Value): word.Value {
 // ResolvePromise's steps 9 to 16 with the promise in temporary 0 of `t`, the resolution (an object) in 1, and room for
 // `then` in 2: NewThenableJob's layout.
 ResolveThenable(env: mut Env, t: &Temps): word.Value {
-    then_atom := PromiseAtom(env, "then") else {
-        return InternalIn(env)
-    }
+    then_atom := env.names.promise_then
     // 9. Let then be Completion(Get(resolution, "then")).
     then := GenericGetNamed(env, t.Load(&*env.vs, 1), then_atom)
     if then == word.Term {

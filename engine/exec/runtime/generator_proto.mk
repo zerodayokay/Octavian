@@ -18,10 +18,10 @@ export const KindGenNext: i32 = 26
 export const KindGenReturn: i32 = 27
 /// PromiseInternalNative kind for `%GeneratorPrototype%.throw`.
 export const KindGenThrow: i32 = 28
-/// PromiseInternalNative kind for async `Await` fulfillment continuation.
-export const KindAsyncResumeFulfill: i32 = 29
-/// PromiseInternalNative kind for async `Await` rejection continuation.
-export const KindAsyncResumeReject: i32 = 30
+/// Await with the settled promise in the link field.
+const KindAwaitPromise: i32 = 29
+/// Await of a known non-thenable with the value in the link field.
+const KindAwaitValue: i32 = 30
 /// PromiseInternalNative kind for `%AsyncGeneratorPrototype%.next`.
 export const KindAsyncGenNext: i32 = 31
 /// PromiseInternalNative kind for `%AsyncGeneratorPrototype%.return`.

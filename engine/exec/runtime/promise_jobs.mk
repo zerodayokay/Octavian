@@ -48,7 +48,12 @@ CaptureOff(j: u32): u64 {
 // Turns reaction record `r` into the job of settled promise `p` (27.5.2.1 NewPromiseReactionJob): its kind and its
 // link, which TakeReaction has read.
 ArmReaction(h: mut elements.ObjectHeap, r: u32, p: u32): bool {
-    return h.StoreValue(r, ReactionBytes(), CaptureOff(0), word.BoxInt32(KindReactionJob)) && h.StoreValue(r, ReactionBytes(), CaptureOff(ReactionLink), word.EncodeObjectUnchecked(p))
+    // An await record already knows how to dispatch either outcome.
+    if h.LoadValue(r, ReactionBytes(), CaptureOff(0)) != word.BoxInt32(KindAwaitPromise) &&
+        !h.StoreValue(r, ReactionBytes(), CaptureOff(0), word.BoxInt32(KindReactionJob)) {
+        return false
+    }
+    return h.StoreValue(r, ReactionBytes(), CaptureOff(ReactionLink), word.EncodeObjectUnchecked(p))
 }
 
 // ECMA-262 27.5.1.2 PromiseReaction Records (sec-promisereaction-records); 27.5.5.4.1 steps 3 to 8
