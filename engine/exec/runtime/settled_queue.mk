@@ -76,17 +76,29 @@ export TryFulfilledThen(env: mut Env, parent: word.Value, handler: word.Value): 
     bits := env.s.bt.CellLoadRef32(env.s.c, word.RefIndex(parent), PromiseCellBytes(), OffPromiseState)
     if (bits & PromiseStateMask) != PromiseFulfilled { return none }
     handled := (bits & PromiseHandledBit) != 0
+    // A successful nursery bump cannot run script or collect, so the
+    // queue can take the two arguments without a temporary scope frame.
+    sid := env.jobs.builtin_shapes.promise
+    if fresh := TryFreshObject(env.s.c, &*env.s.bt, mut *env.s.nursery, mut *env.s.agent_cx, sid, &PendingBody) {
+        if word.IsSentinel(fresh) { return some(fresh) }
+        return some(PushFulfilled(env, parent, handler, fresh, handled))
+    }
     init := [parent, handler]
     t := ReserveTopWith(env, &init) else { return some(word.Exc) }
     defer Release(env, t)
     child := NewPromiseValue(env, word.Undefined)
     if word.IsSentinel(child) { return some(child) }
-    entry := JobMeta(token: 0, kind: JobKind.Settled, handler: t.Load(&*env.vs, 1), derived: child)
-    PushJob(env, t.Load(&*env.vs, 0), entry) else err {
-        return some(Fault(env, err))
+    return some(PushFulfilled(env, t.Load(&*env.vs, 0), t.Load(&*env.vs, 1), child, handled))
+}
+
+PushFulfilled(env: mut Env, parent: word.Value, handler: word.Value, child: word.Value, handled: bool): word.Value {
+    entry := JobMeta(token: 0, kind: JobKind.Settled, handler: handler, derived: child)
+    PushJob(env, parent, entry) else err {
+        return Fault(env, err)
     }
-    if !handled && !MarkHandled(env, TempIndex(&*env, &t, 0)) {
-        return some(InternalIn(env))
+    i := env.jobs.job_meta.Len() - 1
+    if !handled && !MarkHandled(env, word.RefIndex(env.jobs.jobs.Items()[i])) {
+        return InternalIn(env)
     }
-    return some(env.jobs.job_meta.Items()[env.jobs.job_meta.Len() - 1].derived)
+    return env.jobs.job_meta.Items()[i].derived
 }

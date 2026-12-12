@@ -46,14 +46,12 @@ PrototypeAccessor(
         return none
     }
     pair_idx := word.RefIndex(pair_val)
-    if cells.bt.CheckCellAccess(pair_idx, cage.OffShapeId, 4, prop.AccessorPairBytes) != cage.Hv4Status.Ok {
-        return none
-    }
-    if cells.bt.CellLoadShapeId(cells.c, pair_idx, prop.AccessorPairBytes) != u32(cell.InstanceInternalAccessorPair) {
+    pair := cells.bt.ReadCell(cells.c, pair_idx, prop.AccessorPairBytes) else { return none }
+    if pair.U32(cage.OffShapeId) != u32(cell.InstanceInternalAccessorPair) {
         return none
     }
     acc_off := if is_store { prop.OffSetter } else { prop.OffGetter }
-    fn_val := cells.bt.CellLoadValue(cells.c, pair_idx, prop.AccessorPairBytes, acc_off)
+    fn_val := pair.Value(acc_off)
     if !word.IsObject(fn_val) {
         return none
     }
@@ -270,19 +268,12 @@ ReadNamedSlot(cells: string.Cells, p_idx: u32, p_rec: &trusted.ShapeRecord, slot
         v = cells.bt.CellLoadValue(cells.c, p_idx, p_size, loc.inline_byte_offset)
     } else {
         ov := cells.bt.CellLoadRef32(cells.c, p_idx, cage.ObjectHeaderBytes, cage.OffOverflow)
-        if ov == 0 || !HasValidRayHeader(cells.bt, ov) {
-            return none
-        }
-        ov_cap := cells.bt.CellLoadRef32(cells.c, ov, cell.OverflowHeaderBytes, cell.OffOverflowCap)
-        if loc.overflow_slot_index >= ov_cap {
-            return none
-        }
-        v = cells.bt.CellLoadValue(
-            cells.c,
-            ov,
-            cell.OverflowCellSize(ov_cap),
-            cell.OverflowSlotOffset(loc.overflow_slot_index),
-        )
+        if ov == 0 { return none }
+        hdr := cells.bt.ReadCell(cells.c, ov, cell.OverflowHeaderBytes) else { return none }
+        cap := hdr.U32(cell.OffOverflowCap)
+        if loc.overflow_slot_index >= cap { return none }
+        data := hdr.Resize(cell.OverflowCellSize(cap)) else { return none }
+        v = data.Value(cell.OverflowSlotOffset(loc.overflow_slot_index))
     }
     return some(v)
 }

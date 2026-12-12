@@ -195,6 +195,14 @@ export CreateIterResultIn(env: mut Env, t: &Temps, val_slot: u64, obj_slot: u64,
     sid := IterResultShape(env) else err {
         return Fault(env, err)
     }
+    v := t.Load(&*env.vs, val_slot)
+    if !word.IsSentinel(v) && !word.IsInternalSpecial(v) {
+        body := [u64(0), v, word.BoxBool(done)]
+        if fresh := TryFreshObject(env.s.c, &*env.s.bt, mut *env.s.nursery, mut *env.s.agent_cx, sid, &body) {
+            if !word.IsSentinel(fresh) { t.Store(mut *env.vs, obj_slot, fresh) }
+            return fresh
+        }
+    }
     rec := env.ss.GetShape(sid)
     var h := HeapOf(mut *env.s)
     slots := [t.Load(&*env.vs, val_slot), word.BoxBool(done)]

@@ -44,6 +44,7 @@ const OffPromiseTailRef: u64 = cage.ObjectHeaderBytes +% 20
 
 /// A promise cell's internal words (cell.mk's Promise row).
 const PromiseWords: u32 = 3
+const PendingBody: [4]u64 = [0, u64(PromisePending), word.Undefined, 0]
 
 /// The byte size of every promise cell: three internal words, no inline slots (an expando goes to the overflow store).
 PromiseCellBytes(): u64 {
@@ -77,7 +78,11 @@ NewPromiseWithPrototype(env: mut Env, key: u64, owner: u32): vm.Error!u32 {
     var sid := if cache { env.jobs.builtin_shapes.promise } else { u32(0) }
     if sid == 0 {
         sid = try env.ss.GetOrCreateRootShape(env.agent, shape.MakeRootShapeKey(cell.InstancePromise, key, 0, Trunc[u8](PromiseWords), env.realm.Subspace(), owner))
-        if cache { env.jobs.builtin_shapes.promise = sid }
+        if cache {
+            guards := PromiseLocationsFor(&*env)
+            env.jobs.builtin_shapes.promise = sid
+            env.jobs.builtin_shapes.promise_locations = guards
+        }
     }
     // The fixed layout has no inline properties. Initialize word 1,
     // the pending state, undefined result and empty list in a single
@@ -85,8 +90,7 @@ NewPromiseWithPrototype(env: mut Env, key: u64, owner: u32): vm.Error!u32 {
     size := PromiseCellBytes()
     var h := HeapOf(mut *env.s)
     idx := try h.Alloc(size, sid, elements.KindPackedInt32)
-    init := [u64(0), u64(PromisePending), word.Undefined, u64(0)]
-    if !h.Blocks().CellInitWords(h.Cage(), idx, size, cage.CellHeaderBytes, &init) {
+    if !h.Blocks().CellInitWords(h.Cage(), idx, size, cage.CellHeaderBytes, &PendingBody) {
         fail vm.RangeError
     }
     return idx

@@ -15,12 +15,13 @@ struct BuiltinShapes {
     epoch: u32
     iter_result: u32
     promise: u32
+    promise_locations: PromiseLocations
     reaction: u32
 }
 
 const EmptyBuiltinShapes: BuiltinShapes = BuiltinShapes(
     realm_id: realm.InvalidRealmId, subspace: 0, epoch: halo.PublicShapeEpochUncacheable,
-    iter_result: 0, promise: 0, reaction: 0,
+    iter_result: 0, promise: 0, promise_locations: NoPromiseLocations, reaction: 0,
 )
 
 BuiltinShapes.Prepare(mut self, id: u32, subspace: u16, epoch: u32): bool {
