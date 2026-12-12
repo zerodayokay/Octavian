@@ -91,7 +91,12 @@ export IteratorNext(env: mut Env, t: &Temps, iter_slot: u64, next_slot: u64, has
         args := [t.Load(&*env.vs, value_slot)]
         result = CallFunction(env, t.Load(&*env.vs, next_slot), t.Load(&*env.vs, iter_slot), &args)
     }
-    // 3. If result is not an Object, throw a TypeError exception.
+    return CheckIteratorResult(env, result)
+}
+
+// IteratorNext step 3, yield* and AsyncIteratorClose validate the result
+// of the method call, after awaiting it for an async iterator.
+CheckIteratorResult(env: mut Env, result: word.Value): word.Value {
     if word.IsSentinel(result) {
         return result
     }

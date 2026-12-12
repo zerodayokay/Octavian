@@ -187,6 +187,7 @@ export Build(s: mut sem.Sem, op: ops.Op) {
         // defs/iteration (7)
         ops.Op.GetIterator { iteration.GetIterator(s) }
         ops.Op.GetAsyncIterator { iteration.GetAsyncIterator(s) }
+        ops.Op.CheckIterResult { iteration.CheckIterResult(s) }
         ops.Op.IterNext { iteration.IterNext(s) }
         ops.Op.IterClose { iteration.IterClose(s) }
         ops.Op.IterCloseQuiet { iteration.IterCloseQuiet(s) }
@@ -195,6 +196,7 @@ export Build(s: mut sem.Sem, op: ops.Op) {
 
         // defs/generator (6)
         ops.Op.GenStart { generator.GenStart(s) }
+        ops.Op.YieldResult { generator.YieldResult(s) }
         ops.Op.Yield { generator.Yield(s) }
         ops.Op.Await { generator.Await(s) }
         ops.Op.GenResumeMode { generator.GenResumeMode(s) }

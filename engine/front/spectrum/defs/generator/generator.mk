@@ -1,6 +1,6 @@
 // Why: generator and async control opcodes need Spectrum definitions registering their fallbacks.
 //
-// What: Layer and Sem builders for GenStart, Yield, Await, GenResumeMode, AsyncReturn, and AsyncThrow.
+// What: Layer and Sem builders for GenStart, Yield, YieldResult, Await, GenResumeMode, AsyncReturn, and AsyncThrow.
 //
 // How: delegates each opcode to defs.StubDef with its Generic* runtime handler.
 
@@ -16,6 +16,11 @@ export Layer(): int {
 /// Spectrum definition for GenStart: lowers through its generic runtime fallback.
 export GenStart(s: mut sem.Sem) {
     defs.StubDef(s, ops.Op.GenStart, "GenericGenStart")
+}
+
+/// Forward the delegate result unchanged from a sync generator.
+export YieldResult(s: mut sem.Sem) {
+    defs.StubDef(s, ops.Op.YieldResult, "GenericYieldResult")
 }
 
 /// Spectrum definition for Yield: lowers through its generic runtime fallback.

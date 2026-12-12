@@ -6,11 +6,13 @@
 
 import spectrum.sem
 
-test "defs/generator builds all 6 L3-stub generator/async definitions cleanly" (sys: &System) {
+test "defs/generator builds all 7 L3-stub generator/async definitions cleanly" (sys: &System) {
     Assert(Layer() >= 1)
     var s := sem.Sem.New(sys.arena)
     GenStart(mut s)
     Assert(!s.Failed() && s.Fallback() == "GenericGenStart")
+    YieldResult(mut s)
+    Assert(!s.Failed() && s.Fallback() == "GenericYieldResult")
     Yield(mut s)
     Assert(!s.Failed() && s.Fallback() == "GenericYield")
     Await(mut s)

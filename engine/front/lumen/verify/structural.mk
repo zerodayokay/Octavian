@@ -126,12 +126,12 @@ Verifier.ScanCode(mut self, rec: &lumen.CodeRecord, limits: &Limits): VerifyErro
         try self.CheckPlacement(rec, &ins, row)
         try self.CheckOperands(rec, limits, &ins, row)
         next := pc + int(ins.len)
-        if ins.op == ops.Op.Yield || ins.op == ops.Op.Await {
+        if ins.op == ops.Op.Yield || ins.op == ops.Op.YieldResult || ins.op == ops.Op.Await {
             try self.seen_suspends.Push(SeenSuspend(
                 pc: ins.pc,
                 next_pc: Trunc[u32](next),
                 index: Trunc[u32](ins.operands[2].val),
-                is_yield: ins.op == ops.Op.Yield,
+                is_yield: ins.op != ops.Op.Await,
             ))
         }
         // The instruction after a branch or a terminator starts a block (LV13, LV14).
@@ -365,7 +365,7 @@ IndexBound(rec: &lumen.CodeRecord, limits: &Limits, op: ops.Op): i64 {
         ops.Op.CallRuntime { i64(limits.runtime_fns) }
         ops.Op.LdModuleVar | ops.Op.StModuleVar { i64(limits.module_vars) }
         ops.Op.ThrowConstAssign | ops.Op.ThrowTypeError | ops.Op.ThrowReferenceError { i64(limits.messages) }
-        ops.Op.Yield | ops.Op.Await { i64(rec.suspends.Len()) }
+        ops.Op.Yield | ops.Op.YieldResult | ops.Op.Await { i64(rec.suspends.Len()) }
         _ { 0 }
     }
 }

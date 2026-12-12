@@ -268,6 +268,7 @@ FnGen.ForOfStmt(mut self, node: u32, n: prism.AstNode): GenError!void {
         step_res := try self.Temp()
         try self.S4(ops.Op.Call, OpReg(step_res), OpReg(next_fn), OpReg(rec), OpRegRun(self.temp_base + self.temp_top, 0))
         try self.EmitAwaitReg(step_res, step_res)
+        try self.E1(ops.Op.CheckIterResult, OpReg(step_res))
         try self.S3(ops.Op.GetNamed, OpReg(done), OpReg(step_res), try self.KnownAtomK(self.atoms.done, "done"))
         try self.CondJump(ops.Op.JmpTrue, done, exit)
         try self.S3(ops.Op.GetNamed, OpReg(v), OpReg(step_res), try self.KnownAtomK(self.atoms.value, "value"))

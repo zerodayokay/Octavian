@@ -58,7 +58,7 @@ OsrSuspEntry(a: &Arena, g: mut helios_ir.Graph, rec: &lumen.CodeRecord, code: u3
     for i in 0..n {
         row := rec.suspends.Items()[i]
         y := lumen.DecodeInstruction(rec.code.Items(), row.suspend_pc) else { fail layout.CompileError.Internal() }
-        if y.op == ops.Op.Await {
+        if y.op == ops.Op.Await || y.op == ops.Op.YieldResult {
             fail helios_ir.UnsupportedError()
         }
         if y.op != ops.Op.Yield || y.operands[2].val != i64(i) ||

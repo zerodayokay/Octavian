@@ -144,7 +144,8 @@ Perform(env: mut Env, fp: u64, pc: u32): Resume {
         ops.Op.AddDisposable { return AddDisposableAt(env, fp, &x) }
         ops.Op.DisposeResources { return DisposeResourcesAt(env, fp, &x) }
         ops.Op.GenStart { return GenStartAt(env, fp, &x) }
-        ops.Op.Yield { return YieldAt(env, fp, &x) }
+        ops.Op.Yield { return YieldAt(env, fp, &x, false) }
+        ops.Op.YieldResult { return YieldAt(env, fp, &x, true) }
         ops.Op.Await { return AwaitAt(env, fp, &x) }
         ops.Op.GenResumeMode { return GenResumeModeAt(env, fp, &x) }
         ops.Op.AsyncReturn { return AsyncReturnAt(env, fp, &x) }
@@ -255,6 +256,7 @@ PerformValue(env: mut Env, fp: u64, x: &Exited): word.Value {
         ops.Op.CheckTdz { CheckTdzIn(env, In(&*env, fp, x, 0), x.k) }
         ops.Op.InitGlobalLexical { InitGlobalLexicalIn(env, x.k, In(&*env, fp, x, 1)) }
         ops.Op.ForInPrepare { ForInPrepareAt(env, fp, x) }
+        ops.Op.CheckIterResult { CheckIteratorResult(env, In(&*env, fp, x, 0)) }
         ops.Op.CreateArgs { CreateArgsAt(env, fp, x) }
         ops.Op.CreateRest { CreateRestAt(env, fp, Reg(x, 0), Trunc[i32](x.ins.operands[1].val)) }
         ops.Op.BindThis { BindThisIn(env, In(&*env, fp, x, 0), In(&*env, fp, x, 1)) }

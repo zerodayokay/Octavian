@@ -1,16 +1,16 @@
 // Why: verify opcode table completeness, group counts, opcode bijection, frame-cell flags, and base
 // opcode capacity.
 //
-// What: unit test validating all 162 Op variants and OpSpecs rows.
+// What: unit test validating all 164 Op variants and OpSpecs rows.
 //
 // How: checks OpCount <= 192, dense round-trip via OpCode/OpFromCode, group totals, operand metadata,
 // and terminator/fallthrough invariants.
 
 import spectrum.sem
 
-test "spectrum/ops has 162 base ops (<= 192), exact L-229/L-286/L-287/O05A groups, metadata, and bijective opcodes" {
+test "spectrum/ops has 164 base ops (<= 192), exact L-229/L-286/L-287/O05A groups, metadata, and bijective opcodes" {
     Assert(Layer() == 2)
-    Assert(OpCount == 162)
+    Assert(OpCount == 164)
     Assert(OpCount <= 192)
     Assert(AllOps.Len() == OpCount)
     Assert(GroupCount(GroupArith) == 25)
@@ -19,8 +19,8 @@ test "spectrum/ops has 162 base ops (<= 192), exact L-229/L-286/L-287/O05A group
     Assert(GroupCount(GroupControl) == 29)
     Assert(GroupCount(GroupCall) == 29)
     Assert(GroupCount(GroupObject) == 15)
-    Assert(GroupCount(GroupIteration) == 7)
-    Assert(GroupCount(GroupGenerator) == 6)
+    Assert(GroupCount(GroupIteration) == 8)
+    Assert(GroupCount(GroupGenerator) == 7)
     Assert(GroupCount(GroupModule) == 4)
     Assert(GroupCount(GroupArith) + GroupCount(GroupCompare) + GroupCount(GroupProperty) + GroupCount(GroupControl) + GroupCount(GroupCall) + GroupCount(GroupObject) + GroupCount(GroupIteration) + GroupCount(GroupGenerator) + GroupCount(GroupModule) == OpCount)
 
@@ -95,6 +95,8 @@ test "spectrum/ops has 162 base ops (<= 192), exact L-229/L-286/L-287/O05A group
     Assert(OpMetaOf(Op.NewSharedStruct).slot_kind == sem.SlotKind.Alloc)
     Assert(OpMetaOf(Op.NewSharedStruct).can_throw)
     Assert(OpMetaOf(Op.Yield).fn_mask == sem.FnMaskGenerator)
+    Assert(OpMetaOf(Op.YieldResult).fn_mask == sem.FnGenerator)
+    Assert(OpMetaOf(Op.CheckIterResult).write_mask == 0)
     Assert(OpMetaOf(Op.Await).fn_mask == sem.FnMaskAsync)
     Assert(OpMetaOf(Op.SuperCall).fn_mask == sem.FnMaskDerivedCtor)
     Assert(OpMetaOf(Op.LdModuleVar).fn_mask == sem.FnMaskModule)

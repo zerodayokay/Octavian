@@ -17,6 +17,8 @@ test "O05B generators: function*, methods, initial suspend, yield, yield*, and s
     Assert(rec.kind == FunctionKind.Generator)
     Assert(try HasOp(&rec, ops.Op.GenStart))
     Assert(try HasOp(&rec, ops.Op.Yield))
+    Assert(try HasOp(&rec, ops.Op.CheckIterResult))
+    Assert(try HasOp(&rec, ops.Op.YieldResult))
     Assert(try HasOp(&rec, ops.Op.GenResumeMode))
     Assert(try HasOp(&rec, ops.Op.GetIterator))
     Assert(try HasOp(&rec, ops.Op.ThrowTypeError))

@@ -49,6 +49,11 @@ impl[L: BuildLowering] BuildLowering for SuspLowering[L] {
                 try OsrSuspend(b, g, ins, &point.row, self.gen_reg)
                 try self.Continue(b, g, ins, &point)
             }
+            ops.Op.YieldResult {
+                // The OSR suspension ABI wraps the yielded value. Keep
+                // identity and deferred accessors intact in the VM.
+                fail helios_ir.UnsupportedError()
+            }
             ops.Op.Await {
                 // OCT: Unsupported. Returning `s` as a `Yield` does would hand an ordinary JS caller
                 // the awaited value where async functions must return their promise.

@@ -80,3 +80,4 @@ dynamic_source pass
 object_rest pass
 pattern_close pass
 iteration_scope pass
+delegated_results pass

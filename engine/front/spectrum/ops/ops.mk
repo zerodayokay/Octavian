@@ -42,8 +42,8 @@ export const GroupGenerator: int = 8
 /// Group id for module operations (`defs/module`).
 export const GroupModule: int = 9
 
-/// Total number of Spectrum base operations (162 <= 192 base opcode cap 0x00..0xBF).
-export const OpCount: int = 162
+/// Total number of Spectrum base operations (164 <= 192 base opcode cap 0x00..0xBF).
+export const OpCount: int = 164
 
 /// Spectrum operation enum covering all Lumen base opcodes.
 /// Indices 0..161 assign dense base opcode numbers in fixed order across all operation groups.
@@ -420,6 +420,10 @@ export enum Op: u8 {
     LdResolvedName
     /// Write a resolved binding without repeating @@unscopables or choosing another scope.
     StResolvedName
+    /// Check an iterator method result before accessing its properties.
+    CheckIterResult
+    /// Suspend a sync generator with an existing delegated IteratorResult.
+    YieldResult
 }
 
 /// Single-source metadata specification for one Spectrum base operation.
@@ -834,6 +838,8 @@ export const OpSpecs: [OpCount]OpSpec = [
     SpecGetDyn(Op.ResolveName, "ResolveName"),
     SpecGetDyn(Op.LdResolvedName, "LdResolvedName"),
     SpecSetDyn(Op.StResolvedName, "StResolvedName"),
+    Spec(Op.CheckIterResult, "CheckIterResult", GroupIteration, 1, KReg, KNone, KNone, KNone, KNone, CNone, CNone, CNone, CNone, SNone, FAll, 0, false, false, true, "result"),
+    FrameCells(Spec(Op.YieldResult, "YieldResult", GroupGenerator, 3, KReg, KReg, KIdx, KNone, KNone, CNone, CNone, CNone, CNone, SNone, sem.FnGenerator, 1, false, false, true, "d, result, i")),
 ]
 
 BuildAllOps(): [OpCount]Op {
