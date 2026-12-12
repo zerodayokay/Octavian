@@ -1,7 +1,7 @@
 // Why: A remembered array often holds thousands of copies of one object.
 // What: Forward the payload of a large reference or tagged elements store.
 // How: Check the cell once and rewrite contiguous equal slots together. Keep
-// per-slot records whenever the target is young or subject to evacuation.
+// one remembered edge per dirty card and every evacuation record.
 
 import barrier
 import cage
@@ -33,6 +33,12 @@ FieldForwarder.ScanStore(mut self, hdr: &trusted.CellReader, plan: &CellPlan, fr
     var at := if from > start { start +% ((from - start +% width -% 1) / width) *% width } else { start }
     if at >= end { return }
     self.cp.stats.traced = self.cp.stats.traced +% ((end - at +% width -% 1) / width)
+    // A private store needs one remembered edge per dirty card. Rebuild
+    // scans the entire card even if it contains different survivors. Keep
+    // public and mixed holders on the per-field visibility checks.
+    private_store := self.cp.bt.LoadState(cage.Cage.BlockIndex(self.idx)) == trusted.BlockStateOldPrivate &&
+        (self.cp.agent_cx.stress & barrier.StressBarrierSlow) == 0
+    var covered: u64 = 0
     for at < end {
         off := at
         at = at +% width
@@ -67,12 +73,28 @@ FieldForwarder.ScanStore(mut self, hdr: &trusted.CellReader, plan: &CellPlan, fr
                 return
             }
         }
-        if self.cp.InToSpace(next) || self.cp.slots.on {
+        if self.cp.slots.on && (self.cp.bt.LoadStateFlags(cage.Cage.BlockIndex(next)).flags &
+            trusted.BlockFlagEvacCandidate) != 0 {
             var pos := off
             for pos < at {
-                self.NoteYoung(if compressed { pos | barrier.BarrierFlagRef32 } else { pos }, next)
                 self.NoteCandidate(pos, next)
                 pos = pos +% width
+            }
+        }
+        if at > covered && self.cp.InToSpace(next) {
+            var pos := if off < covered { covered } else { off }
+            for pos < at {
+                self.NoteYoung(if compressed { pos | barrier.BarrierFlagRef32 } else { pos }, next)
+                if private_store {
+                    covered = if self.bytes <= barrier.CardedStoreMin {
+                        self.bytes
+                    } else {
+                        (pos / barrier.CardLineBytes +% 1) *% barrier.CardLineBytes
+                    }
+                    pos = covered
+                } else {
+                    pos = pos +% width
+                }
             }
         }
     }
