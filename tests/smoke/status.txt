@@ -77,3 +77,4 @@ uri_strings pass
 ray_frames pass
 async_cleanup pass
 dynamic_source pass
+object_rest pass
