@@ -2,6 +2,8 @@
 
 This page documents Octavian's benchmark methodology, ThinLTO + PGO build pipeline, `"OCTI"` snapshot cold-start latency, and idle-machine head-to-head comparisons of **Octavian `v0.3.0`** directly against **standalone non-Node V8 `d8` (`16.1.74`)**.
 
+For a separate comparison of two Octavian builds on the same host, see the [0.5.1 pre-alpha measurements](prealpha-measurements.md). That experiment includes process startup and peak working set.
+
 ## Measurement rules and environment
 
 Every number reported here obeys strict reproducibility rules:

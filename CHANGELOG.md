@@ -2,6 +2,26 @@
 
 All notable user-facing changes to Octavian are documented here.
 
+## 0.5.1-prealpha.1
+
+This pre-alpha targets applications that reuse buffers, process JSON records and keep collections between requests. It uses the same Mk 0.10.0 toolchain as 0.5.0.
+
+### JavaScript behavior
+
+- `TypedArray.prototype.slice` now reads and writes in order when a species constructor returns a view that overlaps the source. Matching element types preserve the original bytes, including NaN payloads.
+- `TypedArray.prototype.set` continues reading and converting array-like input if a getter detaches the target. An initially detached target still throws.
+- JSON serialization and reviver walks propagate errors from revoked proxies before enumerating keys. A revoked proxy passed as a replacer also throws.
+- The RegExp interpreters return control on the first step past a configured budget. The regular interrupt polling cadence stays unchanged.
+
+### Memory and throughput
+
+- Unshared heap-backed buffers move bytes in checked chunks. Overlapping integer views with equivalent bit representations can use the same storage without a full temporary copy.
+- Repeated `Map` and `Set` batches retain useful capacity while one-off spikes can be reclaimed. Missing object lookups avoid allocating identity metadata on the key, including in weak collections.
+- Literal `replaceAll` avoids per-match substrings and checks the result length before allocating it. Bounded `lastIndexOf` searches from the right on eligible strings.
+- JSON parsing handles short decimal tokens directly. Stringification uses inline space for small outputs and indexes wide replacer lists while preserving key order.
+
+See the [workloads and paired measurements](doc/prealpha-measurements.md) for the tested cases, tradeoffs and reproduction commands.
+
 ## 0.5.0
 
 Octavian 0.5 brings the optimizing JIT to Linux x86-64 and gives embedders a shorter path from incoming bytes to running JavaScript. Compile a module once, restore an initialized application for each worker, and write a response directly into the host’s buffer.

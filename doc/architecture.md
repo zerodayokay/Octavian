@@ -63,7 +63,7 @@ Speculative guards in `Helios` carry compact exit descriptors mapping machine re
 
 ### RegExp JIT
 
-`engine/jit/rx` compiles hot ECMAScript regular expressions to native x86-64 machine code alongside the backtracking interpreter in `engine/exec/regex`. Both paths honor `ClusterOptions.regex_step_limit` when configured by the host.
+`engine/jit/rx` compiles hot ECMAScript regular expressions to native x86-64 machine code alongside the backtracking interpreter in `engine/exec/regex`. Both paths honor `ClusterOptions.regex_step_limit` when configured by the host. The backtracking and Pike interpreters compute their next stop before each batch. A positive step budget can end a batch before the regular 4,096-step interrupt poll. A match finishing exactly at the limit is valid.
 
 ### WebAssembly Core 2.0 + SIMD128 runtime
 
