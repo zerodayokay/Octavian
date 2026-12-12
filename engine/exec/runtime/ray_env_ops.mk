@@ -293,7 +293,7 @@ TryAttachRayKeyed(
         return
     }
     sid := cells.bt.CellLoadShapeId(cells.c, obj, cage.ObjectHeaderBytes)
-    rec := ss.GetShape(sid)
+    rec := ss.Table().Ref(sid).Header()
     if !rec.IsValid() || (rec.flags & (shape.ShapeFlagDictionary | shape.ShapeFlagUnstable)) != 0 {
         return
     }
@@ -318,7 +318,7 @@ TryAttachRayKeyed(
             buf_idx := word.RefIndex(buf_w)
             if HasValidRayHeader(cells.bt, buf_idx) {
                 buf_sid := cells.bt.CellLoadShapeId(cells.c, buf_idx, cage.ObjectHeaderBytes)
-                buf_rec := ss.GetShape(buf_sid)
+                buf_rec := ss.Table().Ref(buf_sid).Header()
                 if buf_rec.IsValid() && buf_rec.instance_type == cell.InstanceArrayBuffer {
                     meta := cells.bt.CellLoadValue(cells.c, buf_idx, ArrayBufferFullCellBytes, OffBufferMeta)
                     ext := cells.bt.CellLoadValue(cells.c, buf_idx, ArrayBufferFullCellBytes, OffBufferExt)
@@ -334,7 +334,7 @@ TryAttachRayKeyed(
         ray_ic.AttachTypedArrayBuffer(slot, fn_index, pc, 0, ic.KeyedIcNoByteOff)
         return
     }
-    if !IsPlainRayIcShape(&rec) {
+    if !IsPlainRayIcType(rec.instance_type, rec.flags) {
         return
     }
     is_array := rec.instance_type == shape.InstanceArray
@@ -715,7 +715,7 @@ export RayEnvOps.TryPushFastRayCall(
     }
     f_idx := word.RefIndex(callee_val)
     header := env.s.bt.ReadCell(env.s.c, f_idx, cage.ObjectHeaderBytes) else { return FastCallMiss }
-    rec := env.ss.GetShape(header.U32(cage.OffShapeId))
+    rec := env.ss.Table().Ref(header.U32(cage.OffShapeId)).Header()
     // Accept ordinary sync functions and builtin methods. Bound and
     // exotic calls must preserve their target's argument and realm rules.
     t := rec.instance_type

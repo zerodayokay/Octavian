@@ -43,7 +43,7 @@ MatchesIntrinsicGetter(
 }
 
 MatchesGetterHeader(ss: &shape.ShapeSpace, getter: &trusted.CellReader, expected: u32): bool {
-    fn_rec := ss.GetShape(getter.U32(cage.OffShapeId))
+    fn_rec := ss.Table().Ref(getter.U32(cage.OffShapeId)).Header()
     if !fn_rec.IsValid() || !cell.IsFunctionType(fn_rec.instance_type) {
         return false
     }
@@ -65,7 +65,7 @@ FastViewGetter(env: &Env, obj: u32, atom: u32, e: &ic.PropIcEntry): ?word.Value 
     if atom == env.names.buffer {
         return some(env.s.bt.CellLoadValue(env.s.c, obj, TypedArrayCellBytes, OffTaBuffer))
     }
-    instance := env.ss.GetShape(e.shape_id).instance_type
+    instance := env.ss.Table().Ref(e.shape_id).Header().instance_type
     w := MakeTypedArrayWitness(env, obj, instance)
     if atom == env.names.byte_offset {
         return some(if TaWitnessOutOfBounds(&w) { word.BoxInt32(0) } else { value.FromNumber(Cast[f64](w.byte_offset)) })

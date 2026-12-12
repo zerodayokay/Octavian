@@ -89,7 +89,7 @@ export ReadBrandSlotAccessor(
     }
     header := PrototypeAccessor(cells, p_idx, p_rec, acc_slot, is_store) else { return none }
     fn_sid := header.U32(cage.OffShapeId)
-    fn_rec := ss.GetShape(fn_sid)
+    fn_rec := ss.Table().Ref(fn_sid).Header()
     if !fn_rec.IsValid() ||
         fn_rec.instance_type != cell.InstanceMethodFunction ||
         fn_rec.internal_words != Trunc[u8](closure.FunctionInternalWords(BrandSlotCaptureCount)) {
@@ -260,13 +260,13 @@ FastBrandSlotSetHit(env: mut Env, obj: u32, e: &ic.PropIcEntry, val: word.Value)
 // Read an existing property from a checked non-dictionary shape.
 ReadNamedSlot(cells: string.Cells, p_idx: u32, p_rec: &trusted.ShapeRecord, slot: u32): ?word.Value {
     header := cells.bt.ReadCell(cells.c, p_idx, cage.ObjectHeaderBytes) else { return none }
-    return ReadSlotFromHeader(cells, &header, p_rec, slot)
+    return ReadSlotFromHeader(cells, &header, p_rec.internal_words, p_rec.inline_cap, slot)
 }
 
-ReadSlotFromHeader(cells: string.Cells, header: &trusted.CellReader, rec: &trusted.ShapeRecord, slot: u32): ?word.Value {
-    loc := shape.ResolveSlot(rec, slot)
+ReadSlotFromHeader(cells: string.Cells, header: &trusted.CellReader, internal_words: u8, inline_cap: u8, slot: u32): ?word.Value {
+    loc := shape.ResolveLayoutSlot(u32(internal_words), u32(inline_cap), slot)
     if loc.is_inline {
-        size := cell.ObjectCellSize(u32(rec.internal_words), u32(rec.inline_cap))
+        size := cell.ObjectCellSize(u32(internal_words), u32(inline_cap))
         data := header.Resize(size) else { return none }
         return some(data.Value(loc.inline_byte_offset))
     }

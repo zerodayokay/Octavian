@@ -136,13 +136,13 @@ AttachRayPropEntry(
 // Plain IC shape predicate matching `ic/attach.IsPlainIcShape` (rejects dictionary, exotic-get, unstable,
 // Proxy, GlobalObject, mapped arguments, WindowProxy, ModuleNamespace, SharedStruct/Array, Mutex/Condition).
 IsPlainRayIcShape(rec: &trusted.ShapeRecord): bool {
-    if !rec.IsValid() {
+    return IsPlainRayIcType(rec.instance_type, rec.flags)
+}
+
+IsPlainRayIcType(t: u16, flags: u16): bool {
+    if t == 0 || (flags & (shape.ShapeFlagDictionary | shape.ShapeFlagExoticGet | shape.ShapeFlagUnstable)) != 0 {
         return false
     }
-    if (rec.flags & (shape.ShapeFlagDictionary | shape.ShapeFlagExoticGet | shape.ShapeFlagUnstable)) != 0 {
-        return false
-    }
-    t := rec.instance_type
     if t == cell.InstanceProxy ||
         t == cell.InstanceGlobalObject ||
         t == cell.InstanceMappedArguments ||

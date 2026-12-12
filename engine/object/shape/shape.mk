@@ -228,11 +228,15 @@ export struct SlotLocation {
 
 /// Resolves slot `slot` of an object of shape `rec` to an inline offset or an overflow index (O7).
 export ResolveSlot(rec: &trusted.ShapeRecord, slot: u32): SlotLocation {
-    cap := u32(rec.inline_cap)
+    return ResolveLayoutSlot(u32(rec.internal_words), u32(rec.inline_cap), slot)
+}
+
+/// Resolve an already checked slot when only the object's layout is needed.
+export ResolveLayoutSlot(internal_words: u32, cap: u32, slot: u32): SlotLocation {
     if slot < cap {
         return SlotLocation(
             is_inline: true,
-            inline_byte_offset: cell.InlineSlotOffset(u32(rec.internal_words), slot),
+            inline_byte_offset: cell.InlineSlotOffset(internal_words, slot),
             overflow_slot_index: 0,
         )
     }

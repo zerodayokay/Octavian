@@ -892,7 +892,7 @@ IsFinalizationRegistryJob(env: &Env, v: word.Value): bool {
     if sid < trusted.FirstDynamicShapeId {
         return false
     }
-    return env.ss.GetShape(sid).instance_type == cell.InstanceFinalizationRegistry
+    return env.ss.Table().Ref(sid).Header().instance_type == cell.InstanceFinalizationRegistry
 }
 
 /// Runs the agent's queued jobs in order until the queue is empty, jobs a job enqueues running after it (04 12.3). A

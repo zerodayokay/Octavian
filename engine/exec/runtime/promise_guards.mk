@@ -56,9 +56,9 @@ GuardedPromiseProperty(env: &Env, holder: word.Value, sid: u32, slot: u32): ?wor
     if sid == 0 || !word.IsObject(holder) { return none }
     header := env.s.bt.ReadCell(env.s.c, word.RefIndex(holder), cage.ObjectHeaderBytes) else { return none }
     if header.U32(cage.OffShapeId) != sid { return none }
-    rec := env.ss.GetShape(sid)
-    if !IsPlainRayIcShape(&rec) { return none }
-    return ReadSlotFromHeader(env.s.Cells(), &header, &rec, slot)
+    rec := env.ss.Table().Ref(sid).Header()
+    if !IsPlainRayIcType(rec.instance_type, rec.flags) || slot >= u32(rec.prop_count) { return none }
+    return ReadSlotFromHeader(env.s.Cells(), &header, rec.internal_words, rec.inline_cap, slot)
 }
 
 IntrinsicPromiseBitsFrom(env: &Env, header: &trusted.CellReader): ?u32 {

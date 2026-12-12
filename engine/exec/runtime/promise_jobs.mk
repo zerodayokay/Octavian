@@ -214,7 +214,7 @@ export IsReactionJob(env: mut Env, job: word.Value): bool {
     }
     var h := HeapOf(mut *env.s)
     ji := word.RefIndex(t.Load(&*env.vs, 0))
-    ity := env.ss.GetShape(h.ShapeId(ji)).instance_type
+    ity := env.ss.Table().Ref(h.ShapeId(ji)).Header().instance_type
     if !cell.IsFunctionType(ity) {
         return false
     }

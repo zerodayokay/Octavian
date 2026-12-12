@@ -74,7 +74,7 @@ PackGenHeader(kind: u32, state: u32, flags: u32): u64 {
 GeneratorCell(env: &Env, v: word.Value): ?trusted.CellReader {
     if !word.IsObject(v) { return none }
     header := env.s.bt.ReadCell(env.s.c, word.RefIndex(v), cage.ObjectHeaderBytes) else { return none }
-    if env.ss.GetShape(header.U32(cage.OffShapeId)).instance_type != cell.InstanceGenerator { return none }
+    if env.ss.Table().Ref(header.U32(cage.OffShapeId)).Header().instance_type != cell.InstanceGenerator { return none }
     owner_cell := header.Resize(GenCellBytes) else { return none }
     if (owner_cell.Value(OffGenHeader) & MagicGeneratorMask) != MagicGeneratorHigh { return none }
     return some(owner_cell)

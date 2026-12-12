@@ -951,7 +951,8 @@ CallableTarget(env: &Env, v: word.Value): bool {
     var cur := v
     for word.IsObject(cur) {
         c_idx := word.RefIndex(cur)
-        rec := LookShape(env, c_idx)
+        sid := env.s.bt.CellLoadShapeId(env.s.c, c_idx, cage.ObjectHeaderBytes)
+        rec := env.ss.Table().Ref(sid).Header()
         if (rec.flags & shape.ShapeFlagCallable) != 0 {
             return true
         }

@@ -129,7 +129,7 @@ export IsPromise(env: mut Env, x: word.Value): bool {
     // 2. If x does not have a [[PromiseState]] internal slot, return false. 3. Return true.
     xi := word.RefIndex(x)
     var h := HeapOf(mut *env.s)
-    return env.ss.GetShape(h.ShapeId(xi)).instance_type == cell.InstancePromise
+    return env.ss.Table().Ref(h.ShapeId(xi)).Header().instance_type == cell.InstancePromise
 }
 
 // Word `off` of promise `p`.
