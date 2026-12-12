@@ -65,16 +65,17 @@ NoThenForShape(env: &Env, sid: u32): ?NoThenShapes {
     return some(NoThenShapes(first: sid, second: second, prototype: psid))
 }
 
-DefinitelyNoThen(env: mut Env, v: word.Value): bool {
-    if !word.IsObject(v) { return true }
+NoThenForObject(env: &Env, v: word.Value): ?NoThenShapes {
     sid := env.s.bt.CellLoadShapeId(env.s.c, word.RefIndex(v), cage.ObjectHeaderBytes)
-    proof := NoThenForShape(&*env, sid) else { return false }
-    env.jobs.builtin_shapes.no_then = proof
-    return true
+    return NoThenForShape(env, sid)
 }
 
 AwaitPlainValue(env: mut Env, t: &Temps): bool {
-    return DefinitelyNoThen(env, t.Load(&*env.vs, 4))
+    v := t.Load(&*env.vs, 4)
+    if !word.IsObject(v) { return true }
+    proof := NoThenForObject(&*env, v) else { return false }
+    env.jobs.builtin_shapes.no_then = proof
+    return true
 }
 
 // ECMA-262 27.7.5.3 Await (sec-await). PromiseResolve can call script and

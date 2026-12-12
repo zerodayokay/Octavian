@@ -227,13 +227,9 @@ test "L-412 (3) NU2 NU4: a full list sets the range's bit; the next collection s
     z2 := word.RefIndex(g.src.words[11])
     Assert(!g.failed && s2.promoted == 1 && z2 != z1 && State(&*g.bt, z2) == trusted.BlockStateOldPrivate)
     Assert(g.trem.Len() == 0 && !g.trem.ScansWhole(TestTrustedRange) && !g.Broken())
-    CheckRollingPrefix(mut g, shape)
-}
 
-// The same queue positions are repeatedly cleared and reused. Once a
-// nursery rebuild has dropped the empty slots, the next prefix must
-// register even a slot that was covered before that collection.
-CheckRollingPrefix(g: mut Gc, shape: u32) {
+    // Reuse the drained range after its prefix was dropped. Each
+    // position must be registered again in the next nursery cycle.
     g.src.words[11] = word.Undefined
     first := g.Obj(shape, 0)
     g.src.words[9] = Obj(first)
@@ -257,12 +253,12 @@ CheckRollingPrefix(g: mut Gc, shape: u32) {
     Assert(g.trem.Rebuild(&*g.src, &*g.bt) == 1)
     _ = g.CollectKept()
     Assert(g.trem.Len() == 0 && !g.failed)
-    a := word.RefIndex(g.src.words[9])
-    b := word.RefIndex(g.src.words[11])
+    old_first := word.RefIndex(g.src.words[9])
+    old_second := word.RefIndex(g.src.words[11])
     g.trem.AddPrefix(TestTrustedRange, 3)
     g.agent_cx.stress = halo.StressEvacuateAll
     Assert(g.OldCycle())
-    Assert(word.RefIndex(g.src.words[9]) != a && word.RefIndex(g.src.words[11]) != b && g.HeapOk())
+    Assert(word.RefIndex(g.src.words[9]) != old_first && word.RefIndex(g.src.words[11]) != old_second && g.HeapOk())
     g.agent_cx.stress = 0
     third := g.Obj(shape, 0)
     g.src.words[10] = Obj(third)

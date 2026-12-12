@@ -66,6 +66,12 @@ AccessorHeader(cells: string.Cells, pair_val: word.Value, is_store: bool): ?trus
     return cells.bt.ReadCell(cells.c, fn_idx, cage.ObjectHeaderBytes)
 }
 
+// Only the numeric capture is needed after each read.
+BrandCapture(getter: &trusted.CellReader, slot: u32): ?i32 {
+    value := getter.Value(closure.CaptureOffset(slot))
+    return if word.IsInt32(value) { some(word.UnboxInt32(value)) } else { none }
+}
+
 /// Inspects own accessor slot `acc_slot` on prototype cell `p_idx` (`p_rec`) and returns `BrandSlotInfo` iff
 /// its getter (`!is_store`) or setter (`is_store`) is the cluster's registered non-weak `HostBrandSlotGet`/`Set`.
 export ReadBrandSlotAccessor(
@@ -92,17 +98,10 @@ export ReadBrandSlotAccessor(
     fn_size := closure.FunctionCellSize(BrandSlotCaptureCount, u32(fn_rec.inline_cap))
     getter := header.Resize(fn_size) else { return none }
     if getter.U32(closure.OffFunctionIndex) != want_fn { return none }
-    bmin_w := getter.Value(closure.CaptureOffset(0))
-    bmax_w := getter.Value(closure.CaptureOffset(1))
-    moff_w := getter.Value(closure.CaptureOffset(2))
-    weak_w := getter.Value(closure.CaptureOffset(3))
-    if !word.IsInt32(bmin_w) || !word.IsInt32(bmax_w) || !word.IsInt32(moff_w) || !word.IsInt32(weak_w) {
-        return none
-    }
-    bmin := word.UnboxInt32(bmin_w)
-    bmax := word.UnboxInt32(bmax_w)
-    moff := word.UnboxInt32(moff_w)
-    is_weak := word.UnboxInt32(weak_w)
+    bmin := BrandCapture(&getter, 0) else { return none }
+    bmax := BrandCapture(&getter, 1) else { return none }
+    moff := BrandCapture(&getter, 2) else { return none }
+    is_weak := BrandCapture(&getter, 3) else { return none }
     if is_weak != 0 || bmin < 0 || bmax < bmin || moff < 0 {
         return none
     }

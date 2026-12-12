@@ -330,7 +330,9 @@ ResolvePromise(env: mut Env, p: u32, resolution: word.Value): word.Value {
         return RejectSelf(env, p)
     }
     // 8. If resolution is not an Object, then a. Perform FulfillPromise(promise, resolution). b. Return undefined.
-    if DefinitelyNoThen(env, resolution) {
+    if !word.IsObject(resolution) { return FulfillPromise(env, p, resolution) }
+    if proof := NoThenForObject(&*env, resolution) {
+        env.jobs.builtin_shapes.no_then = proof
         return FulfillPromise(env, p, resolution)
     }
     // Steps 9 to 16 run script (Get may call a getter): the promise, the resolution and `then` go in temporaries.
