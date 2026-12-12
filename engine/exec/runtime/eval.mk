@@ -10,9 +10,7 @@ import oct_front.prism
 import oct_heap.roots
 import oct_heap.word
 import oct_object.elements
-import oct_object.prop
 import oct_object.realm
-import oct_object.shape
 
 // ECMA-262 19.2.1.2 HostEnsureCanCompileStrings (sec-hostensurecancompilestrings)
 /// Invokes `env.module_hooks.ensure_can_compile_strings` when installed; otherwise permits compilation (`word.True`).
@@ -115,7 +113,9 @@ InstantiateSloppyEvalVars(env: mut Env, unit: &prism.ParseUnit, map: &lumen.Atom
         }
         return word.Undefined
     }
-    // Global target: check lexical conflict, then create configurable writable property if absent (19.2.1.3 step 16).
+    // ECMA-262 19.2.1.3 steps 3-16. Validate all names before creating
+    // a property. A conflicting lexical declaration takes precedence.
+    var refused: ?u32 = none
     for dec in decls {
         if dec.scope_id != 0 || (dec.kind != prism.DeclKind.Var && dec.kind != prism.DeclKind.Function) {
             continue
@@ -127,15 +127,13 @@ InstantiateSloppyEvalVars(env: mut Env, unit: &prism.ParseUnit, map: &lumen.Atom
         if env.realm.GlobalObject().ScriptScope().Lookup(atom).IsSome() {
             return ThrowIn(env, ErrorKind.SyntaxError, "Identifier has already been declared")
         }
+        if !CanDeclareGlobal(&*env, atom, dec.kind == prism.DeclKind.Function) {
+            refused = some(atom)
+        }
     }
-    g_obj := EnsureGlobalObject(env)
-    if word.IsSentinel(g_obj) {
-        return g_obj
+    if name := refused {
+        return ThrowNamed(env, ErrorKind.TypeError, name, " cannot be declared")
     }
-    gt := ReserveTopWith(env, &[g_obj]) else {
-        return word.Exc
-    }
-    defer Release(env, gt)
     for dec in decls {
         if dec.scope_id != 0 || (dec.kind != prism.DeclKind.Var && dec.kind != prism.DeclKind.Function) {
             continue
@@ -144,26 +142,9 @@ InstantiateSloppyEvalVars(env: mut Env, unit: &prism.ParseUnit, map: &lumen.Atom
         if atom == lumen.ImageNoAtom {
             continue
         }
-        pk := prop.AtomPropertyKey(env.s.Cells(), atom)
-        own := GetOwnPropertyStatus(env, word.RefIndex(gt.Load(&*env.vs, 0)), pk)
-        if own.outcome == ProxyOwnOutcome.Exc {
-            return word.Exc
-        }
-        if own.outcome == ProxyOwnOutcome.Term {
-            return word.Term
-        }
-        if own.outcome != ProxyOwnOutcome.Found {
-            desc := PropertyDescriptor(
-                present: DescValue | DescWritable | DescEnumerable | DescConfigurable,
-                attrs: shape.AttrWritable | shape.AttrEnumerable | shape.AttrConfigurable,
-                value: word.Undefined,
-                get: word.Undefined,
-                set: word.Undefined,
-            )
-            r := DefineOwnProperty(env, word.RefIndex(gt.Load(&*env.vs, 0)), pk, &desc)
-            if word.IsSentinel(r) {
-                return r
-            }
+        r := CreateGlobalBinding(env, atom, dec.kind == prism.DeclKind.Function, true)
+        if word.IsSentinel(r) {
+            return r
         }
     }
     return word.Undefined

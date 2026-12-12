@@ -246,6 +246,12 @@ BodyScopeBuilder.AddDecl(
         // (Annex B.3.2.4: a sloppy block may repeat a function) merge into it.
         if (kind == DeclKind.Var && (ek == DeclKind.Var || ek == DeclKind.Param || ek == DeclKind.Function)) ||
             (kind == DeclKind.Function && (ek == DeclKind.Var || ek == DeclKind.Function || ek == DeclKind.Param)) {
+            // A preceding var must not suppress the stronger checks for
+            // a global function in GlobalDeclarationInstantiation.
+            if kind == DeclKind.Function && ek == DeclKind.Var {
+                self.decls.ItemsMut()[int(existing)].kind = DeclKind.Function
+                self.decls.ItemsMut()[int(existing)].is_hoisted_fn = true
+            }
             if has_init {
                 self.decls.ItemsMut()[int(existing)].has_extra_write = true
             }
