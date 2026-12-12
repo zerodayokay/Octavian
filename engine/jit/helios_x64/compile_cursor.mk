@@ -6,6 +6,7 @@
 import layout
 import masm_x64
 import oct_exec.builtins.collections
+import oct_heap.barrier
 import oct_heap.word
 import oct_object.cell
 import oct_object.realm
@@ -118,12 +119,15 @@ PipeIteratorStep(e: mut masm_x64.Enc, off: i32, slow: masm_x64.Label, done: masm
     e.MovRM(w32, r11, masm_x64.Mem.Plus(r10, t.used))
     e.AluRR(masm_x64.AluOp.Cmp, w32, r11, rdx)
     e.JccRelax(masm_x64.Cond.A, slow)
-    IndexBelow(e, rax, r11, slow)
+    ended := e.NewLabel()
+    IndexBelow(e, rax, r11, ended)
     e.AluRI(masm_x64.AluOp.Cmp, w32, r9, Trunc[i32](cell.InstanceSet))
     e.JccRelax(masm_x64.Cond.E, on_set)
     PipeAdvanceCursor(e, true, slow, done)
     e.Bind(on_set)
     PipeAdvanceCursor(e, false, slow, done)
+    e.Bind(ended)
+    PipeCursorEnd(e, c.collection, slow, done)
     e.Bind(array)
     PipeArrayCursor(e, slow, done)
 }
@@ -166,5 +170,20 @@ PipeAdvanceCursor(e: mut masm_x64.Enc, is_map: bool, slow: masm_x64.Label, done:
     e.MovMR(w64, masm_x64.Mem.Plus(r8, c.hint), rax)
     e.MovMR(w64, masm_x64.Mem.Plus(r8, c.last_seq), rdx)
     e.MovRR(w64, rax, r9)
+    e.JmpRelax(done)
+}
+
+// The last step detaches the iterator, even if the collection later
+// grows. A reference overwrite requires an SATB log during marking, so
+// defer those stores to the protocol helper. Undefined never needs a
+// generational barrier. R8 points at the current owner slot's cell.
+PipeCursorEnd(e: mut masm_x64.Enc, owner: i32, slow: masm_x64.Label, done: masm_x64.Label) {
+    e.AluMI(masm_x64.AluOp.Cmp, masm_x64.Width.W32, masm_x64.Mem.Plus(masm_x64.Gpr.R15, Trunc[i32](layout.CxBarrierState)), Trunc[i32](barrier.BarrierStateIdle))
+    e.JccRelax(masm_x64.Cond.Ne, slow)
+    e.TestMI(masm_x64.Width.W32, masm_x64.Mem.Plus(masm_x64.Gpr.R15, Trunc[i32](layout.CxStress)), Trunc[i32](barrier.StressBarrierSlow))
+    e.JccRelax(masm_x64.Cond.Ne, slow)
+    e.MovImm64(masm_x64.Gpr.Rax, Trunc[i64](word.Undefined))
+    e.MovMR(masm_x64.Width.W64, masm_x64.Mem.Plus(masm_x64.Gpr.R8, owner), masm_x64.Gpr.Rax)
+    e.MovImm64(masm_x64.Gpr.Rax, Trunc[i64](word.Hole))
     e.JmpRelax(done)
 }

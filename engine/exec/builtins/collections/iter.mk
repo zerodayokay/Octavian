@@ -44,15 +44,41 @@ CreateCollectionIterator(env: mut runtime.Env, t: &runtime.Temps, col_slot: u64,
     if !h2.StoreRaw32(state_idx, state_size, cell.OffOverflowHash, 0) || !h2.StoreRaw32(state_idx, state_size, cell.OffOverflowCap, IterStateSlots) {
         return runtime.InternalIn(env)
     }
-    if !h2.InitValue(state_idx, state_size, SlotOff(ISlotCol), t.Load(&*env.vs, col_slot)) || !h2.InitValue(state_idx, state_size, SlotOff(ISlotHint), 0) || !h2.InitValue(state_idx, state_size, SlotOff(ISlotGen), 0) || !h2.InitValue(state_idx, state_size, SlotOff(ISlotLastSeq), 0) {
+    // Seed the generation from the rooted owner after both allocations.
+    // Growth or compaction before the first step still changes the
+    // generation and sends the cursor through the usual ordered search.
+    owner := t.Load(&*env.vs, col_slot)
+    generation := InitialCursorGeneration(&*env, word.RefIndex(owner), instance_type)
+    var init := runtime.HeapOf(mut *env.s)
+    if !init.InitValue(state_idx, state_size, SlotOff(ISlotCol), owner) ||
+        !init.InitValue(state_idx, state_size, SlotOff(ISlotHint), 0) ||
+        !init.InitValue(state_idx, state_size, SlotOff(ISlotGen), generation) ||
+        !init.InitValue(state_idx, state_size, SlotOff(ISlotLastSeq), 0) {
         return runtime.InternalIn(env)
     }
     // Link state_idx immediately after allocation while both `t[out_slot]` and `t[col_slot]` are rooted.
     iter_idx := word.RefIndex(t.Load(&*env.vs, out_slot))
-    if !h2.StoreRef32(iter_idx, CollectionCellBytes, OffTableRef, state_idx) {
+    if !init.StoreRef32(iter_idx, CollectionCellBytes, OffTableRef, state_idx) {
         return runtime.InternalIn(env)
     }
     return t.Load(&*env.vs, out_slot)
+}
+
+InitialCursorGeneration(env: &runtime.Env, owner: u32, instance_type: u16): u64 {
+    table := TableRefOf(env, owner)
+    if table == 0 {
+        return 0
+    }
+    stride := if instance_type == cell.InstanceMap { StrideMap } else { StrideSet }
+    tv := ViewTable(env, table, stride)
+    return CursorGeneration(tv.cap, TableCompactGen(env, &tv))
+}
+
+// Capacities are at most MaxTableEntries. The combined word cannot
+// be a reference tag, even at a generation wrap. Native readers check
+// the capacity against the table's physical slot count before using it.
+CursorGeneration(cap: u32, generation: u32): u64 {
+    return (u64(cap) << 32) | u64(generation)
 }
 
 /// Shared body for `%MapIteratorPrototype%.next` and `%SetIteratorPrototype%.next` (24.1.5.2.1, 24.2.6.2.1).
@@ -120,11 +146,7 @@ NextCollection(env: mut runtime.Env, iter: u32, is_map: bool, kind: u64): Collec
         tv := ViewTable(&*env, table_idx, stride)
         if i := NextInTable(&*env, &tv, mut cur) {
             offsets := [SlotOff(ISlotHint), SlotOff(ISlotGen), SlotOff(ISlotLastSeq)]
-            // Also cache the table capacity above the generation. It is
-            // bounded by MaxTableEntries, so the packed value cannot
-            // have a reference tag. Native steps verify it against the
-            // current table's physical slot count before using it.
-            generation := (u64(tv.cap) << 32) | u64(cur.compact_gen)
+            generation := CursorGeneration(tv.cap, cur.compact_gen)
             values := [u64(cur.hint_idx), generation, cur.last_seq]
             _ = env.s.bt.StoreRawFields(env.s.c, state, size, &offsets, &values)
             first := if is_map && kind == IterKindValues { EntryVal(&*env, &tv, i) } else { EntryKey(&*env, &tv, i) }
