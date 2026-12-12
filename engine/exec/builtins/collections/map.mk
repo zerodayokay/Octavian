@@ -500,10 +500,10 @@ export MapSpecies(env: mut runtime.Env, fp: u64): word.Value {
 // ECMA-262 24.1.3.1 Map.prototype.clear (sec-map.prototype.clear)
 /// `Map.prototype.clear()`.
 export MapProtoClear(env: mut runtime.Env, fp: u64): word.Value {
-    col_idx := RequireMap(env, fp) else {
+    _ = RequireMap(env, fp) else {
         return word.Exc
     }
-    if !CollectionClear(env, col_idx, StrideMap) {
+    if !CollectionClear(env, fp, StrideMap) {
         return word.Exc
     }
     return word.Undefined

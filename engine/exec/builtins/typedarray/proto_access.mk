@@ -1,3 +1,7 @@
+// Why: TypedArray methods must remain correct across user callbacks and aliased buffers.
+// What: Accessors, fill, copyWithin, reverse, set, slice, subarray, toReversed and with.
+// How: Revalidate views after coercion, then select a copy strategy based on kind and overlap.
+
 import builtins.array
 import builtins.buffer
 import oct_heap.word
@@ -96,6 +100,26 @@ export TypedArrayProtoAt(env: mut runtime.Env, fp: u64): word.Value {
 
 // ---- fill ----
 
+// Amortize the store lookup and the first few short moves over at least a cache line of bytes.
+const FillBulkMin: u64 = 64
+
+// Double the initialized prefix until it spans a poll interval. Reuse that prefix in bounded chunks.
+RepeatHeapElement(env: &runtime.Env, buf: u32, base: u64, width: u64, size: u64): word.Value {
+    var done := width
+    for done < size {
+        step := MinU64(done, MinU64(size -% done, PollMask +% 1))
+        if done +% step >= PollMask +% 1 && runtime.TermPending(env) {
+            return word.Term
+        }
+        r := buffer.MoveArrayBufferBytes(env, buf, base +% done, base, step)
+        if word.IsSentinel(r) {
+            return r
+        }
+        done = done +% step
+    }
+    return word.True
+}
+
 FillIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     // 1-2. ValidateTypedArray -> len.
     w0 := ValidateTypedArray(env, runtime.ThisArg(&*env, fp), "%TypedArray%.prototype.fill called on incompatible receiver") else {
@@ -132,6 +156,22 @@ FillIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
         spec := SpecOf(kind)
         sr := OpenStoreRef(&*env, w.buf_idx) else {
             return runtime.InternalIn(env)
+        }
+        // Store one converted element, then repeat its exact representation, including -0 and NaNs.
+        // The raw heap store is agent-local. External buffers retain their callback semantics.
+        if sr.backing_kind == StoreKindHeap && final -% k_start >= FillBulkMin {
+            base := w.byte_offset +% (k_start << spec.elem_shift)
+            if !WriteTypedElementToStore(&*env, &sr, base, kind, conv.num, conv.bi) {
+                return runtime.InternalIn(env)
+            }
+            result := RepeatHeapElement(&*env, w.buf_idx, base, spec.elem_size, (final -% k_start) << spec.elem_shift)
+            if result == word.Term {
+                return result
+            }
+            if word.IsSentinel(result) {
+                return runtime.InternalIn(env)
+            }
+            return t.Load(&*env.vs, 0)
         }
         for k in k_start..final {
             if (k & PollMask) == PollMask && runtime.TermPending(&*env) {
@@ -309,6 +349,26 @@ export TypedArrayProtoReverse(env: mut runtime.Env, fp: u64): word.Value {
 
 // ---- set ----
 
+// An integer conversion at equal width preserves the representation modulo 2^width.
+// A negative Int8 must saturate when targeting Uint8Clamped, so it cannot take this path.
+PreservesBits(src: TypedArrayKind, dst: TypedArrayKind): bool {
+    if src == dst {
+        return true
+    }
+    return match src {
+        TypedArrayKind.Int8 { dst == TypedArrayKind.Uint8 }
+        TypedArrayKind.Uint8 { dst == TypedArrayKind.Int8 || dst == TypedArrayKind.Uint8Clamped }
+        TypedArrayKind.Uint8Clamped { dst == TypedArrayKind.Int8 || dst == TypedArrayKind.Uint8 }
+        TypedArrayKind.Int16 { dst == TypedArrayKind.Uint16 }
+        TypedArrayKind.Uint16 { dst == TypedArrayKind.Int16 }
+        TypedArrayKind.Int32 { dst == TypedArrayKind.Uint32 }
+        TypedArrayKind.Uint32 { dst == TypedArrayKind.Int32 }
+        TypedArrayKind.BigInt64 { dst == TypedArrayKind.BigUint64 }
+        TypedArrayKind.BigUint64 { dst == TypedArrayKind.BigInt64 }
+        TypedArrayKind.Float16 | TypedArrayKind.Float32 | TypedArrayKind.Float64 { false }
+    }
+}
+
 // ECMA-262 23.2.3.26.2 SetTypedArrayFromTypedArray (sec-settypedarrayfromtypedarray)
 /// Copies elements from TypedArray `t[src_slot]` into `t[dst_slot]` starting at `target_off_f`.
 SetTypedArrayFromTypedArray(
@@ -348,8 +408,8 @@ SetTypedArrayFromTypedArray(
         return word.Undefined
     }
     same_buf := AreSameUnderlyingBuffer(&*env, src_w0.buf_idx, dst_w0.buf_idx)
-    if dst_w0.kind == src_w0.kind {
-        dst_byte_off := dst_w0.byte_offset +% (target_off << dst_spec.elem_shift)
+    dst_byte_off := dst_w0.byte_offset +% (target_off << dst_spec.elem_shift)
+    if PreservesBits(src_w0.kind, dst_w0.kind) {
         byte_count := src_len << dst_spec.elem_shift
         if same_buf {
             if buffer.IsSharedArrayBufferCell(&*env, dst_w0.buf_idx) {
@@ -374,9 +434,10 @@ SetTypedArrayFromTypedArray(
         }
         return word.Undefined
     }
-    // Cross-type copy: if same underlying buffer, snapshot source bytes into a scratch ArrayBuffer first.
-    if same_buf {
-        src_bytes := src_len << src_spec.elem_shift
+    // SetTypedArrayFromTypedArray: snapshot only when conversion writes can alter unread source bytes.
+    src_bytes := src_len << src_spec.elem_shift
+    dst_bytes := src_len << dst_spec.elem_shift
+    if same_buf && src_w0.byte_offset < dst_byte_off +% dst_bytes && dst_byte_off < src_w0.byte_offset +% src_bytes {
         t.Store(mut *env.vs, tmp_ctor_slot, env.realm.GetIntrinsic(realm.IntrinsicId.ArrayBuffer))
         scratch_ab := buffer.AllocateArrayBuffer(env, t, tmp_ctor_slot, tmp_buf_slot, tmp_proto_slot, src_bytes, false, 0)
         if word.IsSentinel(scratch_ab) {
@@ -406,7 +467,7 @@ SetTypedArrayFromTypedArray(
     return ConvertCopyLoop(&*env, &src_sr, src_w0.byte_offset, src_w0.kind, &dst_sr, dst_w0.byte_offset +% (target_off << dst_spec.elem_shift), dst_w0.kind, src_len)
 }
 
-/// Element-wise conversion copy between two non-overlapping backing stores (`src_kind.is_bigint == dst_kind.is_bigint`).
+/// Forward element-wise conversion. Only slice permits overlapping ranges (`src_kind.is_bigint == dst_kind.is_bigint`).
 ConvertCopyLoop(
     env: &runtime.Env,
     src_sr: &StoreRef,
@@ -453,7 +514,6 @@ SetTypedArrayFromArrayLike(
         return word.Exc
     }
     dst_len := TypedArrayLength(&dst_w0)
-    dst_kind := dst_w0.kind
     // 5-6. Let src be ? ToObject(source). Let srcLength be ? LengthOfArrayLike(src).
     src_obj := runtime.ToObject(env, t.Load(&*env.vs, src_slot))
     if word.IsSentinel(src_obj) {
@@ -471,8 +531,8 @@ SetTypedArrayFromArrayLike(
     if src_len > (dst_len -% target_off) {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Source is too large for TypedArray.prototype.set")
     }
-    // 10-15. Copy each element, converting and re-checking target for detachment/OOB per step.
-    spec := SpecOf(dst_kind)
+    // 8. TypedArraySetElement converts every source value, even when a getter or conversion
+    // detached the target or made it out of bounds. A later resize may restore the view.
     for k in 0..src_len {
         p := Poll(env, k)
         if word.IsSentinel(p) {
@@ -482,22 +542,8 @@ SetTypedArrayFromArrayLike(
         if word.IsSentinel(kv) {
             return kv
         }
-        conv := ConvertElementValue(env, dst_kind, kv) else {
+        if !TypedArraySetElement(env, t, dst_slot, target_off +% k, kv) {
             return word.Exc
-        }
-        tw := RevalidateTypedArray(env, t, dst_slot, "Target TypedArray was detached or out of bounds during set") else {
-            return word.Exc
-        }
-        cur_len := TypedArrayLength(&tw)
-        target_idx := target_off +% k
-        if target_idx < cur_len {
-            sr := OpenStoreRef(&*env, tw.buf_idx) else {
-                return runtime.InternalIn(env)
-            }
-            pos := tw.byte_offset +% (target_idx << spec.elem_shift)
-            if !WriteTypedElementToStore(&*env, &sr, pos, dst_kind, conv.num, conv.bi) {
-                return runtime.InternalIn(env)
-            }
         }
     }
     return word.Undefined
@@ -615,46 +661,37 @@ SliceIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
             src_w1 := MakeTypedArrayWithBufferWitnessRecord(&*env, word.RefIndex(t.Load(&*env.vs, 0)), src_kind)
             src_spec := SpecOf(src_kind)
             same_buf := AreSameUnderlyingBuffer(&*env, dst_w.buf_idx, src_w1.buf_idx)
+            src_off := src_w1.byte_offset +% (k << src_spec.elem_shift)
             if dst_w.kind == src_kind && !same_buf {
-                cp := CopyTypedElements(&*env, dst_w.buf_idx, dst_w.byte_offset, src_w1.buf_idx, src_w1.byte_offset +% (k << src_spec.elem_shift), actual_count, src_spec.elem_shift)
+                cp := CopyTypedElements(&*env, dst_w.buf_idx, dst_w.byte_offset, src_w1.buf_idx, src_off, actual_count, src_spec.elem_shift)
                 if word.IsSentinel(cp) {
                     return cp
                 }
-            } else if !same_buf {
+            } else {
                 src_sr := OpenStoreRef(&*env, src_w1.buf_idx) else {
                     return runtime.InternalIn(env)
                 }
                 dst_sr := OpenStoreRef(&*env, dst_w.buf_idx) else {
                     return runtime.InternalIn(env)
                 }
-                res := ConvertCopyLoop(&*env, &src_sr, src_w1.byte_offset +% (k << src_spec.elem_shift), src_w1.kind, &dst_sr, dst_w.byte_offset, dst_w.kind, actual_count)
-                if word.IsSentinel(res) {
-                    return res
-                }
-            } else {
-                // Species constructor returned a view over the same buffer; snapshot via scratch buffer.
-                src_bytes := actual_count << src_spec.elem_shift
-                t.Store(mut *env.vs, 3, env.realm.GetIntrinsic(realm.IntrinsicId.ArrayBuffer))
-                ab_res := buffer.AllocateArrayBuffer(env, t, 3, 4, 5, src_bytes, false, 0)
-                if word.IsSentinel(ab_res) {
-                    return ab_res
-                }
-                src_w2 := MakeTypedArrayWithBufferWitnessRecord(&*env, word.RefIndex(t.Load(&*env.vs, 0)), src_kind)
-                dst_w2 := MakeTypedArrayWithBufferWitnessRecord(&*env, word.RefIndex(t.Load(&*env.vs, 2)), dst_w.kind)
-                sc_idx := word.RefIndex(t.Load(&*env.vs, 4))
-                cp := CopyTypedElements(&*env, sc_idx, 0, src_w2.buf_idx, src_w2.byte_offset +% (k << src_spec.elem_shift), actual_count, src_spec.elem_shift)
-                if word.IsSentinel(cp) {
-                    return cp
-                }
-                sc_sr := OpenStoreRef(&*env, sc_idx) else {
-                    return runtime.InternalIn(env)
-                }
-                dst_sr := OpenStoreRef(&*env, dst_w2.buf_idx) else {
-                    return runtime.InternalIn(env)
-                }
-                res := ConvertCopyLoop(&*env, &sc_sr, 0, src_w2.kind, &dst_sr, dst_w2.byte_offset, dst_w2.kind, actual_count)
-                if word.IsSentinel(res) {
-                    return res
+                // ECMA-262 23.2.3.27 step 8: a species constructor may return an overlapping
+                // view. Each read observes earlier writes. Same-kind copies preserve every byte.
+                if dst_w.kind == src_kind {
+                    total := actual_count << src_spec.elem_shift
+                    for i in 0..total {
+                        if (i & PollMask) == PollMask && runtime.TermPending(&*env) {
+                            return word.Term
+                        }
+                        byte := StoreReadByte(&*env, &src_sr, src_off +% i)
+                        if !StoreWriteByte(&*env, &dst_sr, dst_w.byte_offset +% i, byte) {
+                            return runtime.InternalIn(env)
+                        }
+                    }
+                } else {
+                    res := ConvertCopyLoop(&*env, &src_sr, src_off, src_kind, &dst_sr, dst_w.byte_offset, dst_w.kind, actual_count)
+                    if word.IsSentinel(res) {
+                        return res
+                    }
                 }
             }
         }
@@ -665,7 +702,7 @@ SliceIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
 // ECMA-262 23.2.3.27 %TypedArray%.prototype.slice (sec-%typedarray%.prototype.slice)
 /// The native of `%TypedArray%.prototype.slice(start, end)`.
 export TypedArrayProtoSlice(env: mut runtime.Env, fp: u64): word.Value {
-    return runtime.WithTemps(env, fp, 2, 6, SliceIn)
+    return runtime.WithTemps(env, fp, 2, 4, SliceIn)
 }
 
 // ---- with ----

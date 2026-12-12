@@ -238,10 +238,10 @@ export SetProtoAdd(env: mut runtime.Env, fp: u64): word.Value {
 // ECMA-262 24.2.4.2 Set.prototype.clear (sec-set.prototype.clear)
 /// `Set.prototype.clear()`.
 export SetProtoClear(env: mut runtime.Env, fp: u64): word.Value {
-    col_idx := RequireSet(env, fp) else {
+    _ = RequireSet(env, fp) else {
         return word.Exc
     }
-    if !CollectionClear(env, col_idx, StrideSet) {
+    if !CollectionClear(env, fp, StrideSet) {
         return word.Exc
     }
     return word.Undefined

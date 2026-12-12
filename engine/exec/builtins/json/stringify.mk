@@ -1,3 +1,7 @@
+// Why: JSON.stringify must honor observable property access, toJSON, replacers and cycles.
+// What: JsonStringify and the ECMA-262 25.5.4 serialization record and traversal.
+// How: Try a non-observable fast traversal before falling back to rooted per-level temporaries.
+
 import builtins.array
 import oct_heap.cage
 import oct_heap.word
@@ -7,16 +11,9 @@ import oct_object.realm
 import oct_object.value
 import runtime
 
-// JSON.stringify (ECMA-262 25.5.4; 13 section 10; L1-77), streaming into an arena-backed `JsonBuf` (`List[u8]`):
-// plain objects and plain arrays with unmodified `%Object.prototype%`/`%Array.prototype%` and no replacer/PropertyList
-// take `stringify_fast.mk`'s zero-allocation fast path (`&runtime.Env`, direct shape descriptors + inline/overflow
-// slots + SIMD `QuoteString` + direct `i32` formatting + `NewFlatTrustedAscii`/`NewFlatTrustedWtf8`), falling back
-// cleanly to the full specification steps below for replacers, PropertyLists, Proxies, getters, `toJSON`, wrappers,
-// BigInts, callables, custom prototypes, or dictionary objects.
-// Rooting (13 1.2): slow-path serialization values live in temporaries of JSON.stringify's frame ([[Stack]],
+// Slow-path serialization values live in temporaries of JSON.stringify's frame ([[Stack]],
 // [[Gap]], [[PropertyList]], and wrapper in one run, and each slow nesting level's key list, key, value, and toJSON
-// in a run of its own). The output `JsonBuf` lives off the GC heap in a dedicated scratch sub-arena (`out_sc`), so it
-// grows in place and never requires VM-stack chunk rooting.
+// in a run of its own). The output buffer lives off the GC heap and needs no VM-stack chunk rooting.
 
 /// Byte offset of a Boolean, Number or String wrapper's one internal word, its primitive (O9; `runtime`'s
 /// OffWrappedValue, which is private).
@@ -102,7 +99,7 @@ export JsonStringify(env: mut runtime.Env, fp: u64): word.Value {
 /// Smart initial `JsonBuf` capacity clamped to `[512, 1 << 20]`, blending top-level container/string size hints
 /// (for cold first calls) with the agent-local output-length EMA (+12.5% headroom for zero-realloc warmed calls).
 EstimateStringifyCap(env: &runtime.Env, v: word.Value): int {
-    var est: u64 = 512
+    var est := Cast[u64](InlineOutputBytes)
     hi := Trunc[u32](v >> 32)
     ref_idx := Trunc[u32](v)
     if hi == word.HiString {
@@ -139,9 +136,6 @@ EstimateStringifyCap(env: &runtime.Env, v: word.Value): int {
             est = ema_est
         }
     }
-    if est < 512 {
-        return 512
-    }
     if est > u64(1 << 20) {
         return 1 << 20
     }
@@ -176,7 +170,7 @@ RunFastTop(
 
 /// JSON.stringify's steps over the record's temporaries `t`.
 Stringify(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
-    // Dedicated sub-arena for `out: JsonBuf` so its `List[u8]` always grows in place; separate sub-arena for cycle stack.
+    // Keep output spills separate from auxiliary traversal state.
     var out_sc := env.scratch.Sub() else {
         return runtime.InternalIn(env)
     }
@@ -196,13 +190,19 @@ Stringify(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     if word.IsObject(replacer) {
         if array.IsCallable(env, replacer) {
             has_replacer = true
-        } else if array.IsArray(env, runtime.Arg(&*env, fp, 1)) {
-            list := PropertyList(env, fp)
-            if word.IsSentinel(list) {
-                return list
+        } else {
+            is_array := array.IsArrayStatus(env, runtime.Arg(&*env, fp, 1))
+            if word.IsSentinel(is_array) {
+                return is_array
             }
-            t.Store(mut *env.vs, RecordList, list)
-            has_list = true
+            if is_array == word.True {
+                list := PropertyList(env, fp)
+                if word.IsSentinel(list) {
+                    return list
+                }
+                t.Store(mut *env.vs, RecordList, list)
+                has_list = true
+            }
         }
     }
     // 5-8. The gap from space.
@@ -214,11 +214,8 @@ Stringify(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     var protos := CheckProtosClean(&*env, to_json_atom)
     val0 := runtime.Arg(&*env, fp, 0)
     init_cap := EstimateStringifyCap(&*env, val0)
-    var out := NewJsonBuf(&out_sc, init_cap) else {
-        NewJsonBuf(&out_sc, 512) else {
-            return runtime.InternalIn(env)
-        }
-    }
+    var inline_buf: [InlineOutputBytes]u8 = [0; InlineOutputBytes]
+    var out := NewOutputBuf(&out_sc, mut inline_buf, init_cap)
     // Fast path: no replacer function and no PropertyList -> zero-allocation traversal straight into `JsonBuf`.
     if !has_replacer && !has_list {
         gap_w := t.Load(&*env.vs, RecordGap)
@@ -370,9 +367,20 @@ PropertyListIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     len := array.LengthOf(env, runtime.Arg(&*env, fp, 1)) else {
         return word.Exc
     }
+    var scratch := env.scratch.Sub() else {
+        return runtime.InternalIn(env)
+    }
+    defer scratch.Free()
+    small_list := len <= LinearListLimit
+    var heads := Map[u32, u32].New(&scratch)
+    var links := List[u32].New(&scratch)
     var n: u32 = 0
     // iii. Let k be 0. iv. Repeat, while k < len:
     for k in 0..len {
+        poll := array.Poll(env, k)
+        if word.IsSentinel(poll) {
+            return poll
+        }
         // 1-2. Let v be ? Get(replacer, ! ToString(𝔽(k))). 3. Let item be undefined.
         v := array.GetIndex(env, runtime.Arg(&*env, fp, 1), k)
         if word.IsSentinel(v) {
@@ -390,7 +398,18 @@ PropertyListIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
         }
         t.Store(mut *env.vs, ListItem, item)
         // 7. If item is not undefined and PropertyList does not contain item, append item to PropertyList.
-        if !Listed(env, t, n) {
+        seen := if small_list {
+            Listed(env, t, n)
+        } else {
+            info := env.s.HashOf(word.RefIndex(t.Load(&*env.vs, ListItem))) else {
+                return runtime.InternalIn(env)
+            }
+            IndexedListed(env, t, info.Key(env.s.secret), mut heads, mut links)
+        }
+        if word.IsSentinel(seen) {
+            return seen
+        }
+        if seen == word.False {
             r := array.StoreElement(env, word.RefIndex(t.Load(&*env.vs, ListOut)), n, t.Load(&*env.vs, ListItem))
             if word.IsSentinel(r) {
                 return r
@@ -401,15 +420,50 @@ PropertyListIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     return t.Load(&*env.vs, ListOut)
 }
 
-/// True when the first `n` elements of the list in `t` hold the item in `t`.
-Listed(env: mut runtime.Env, t: &runtime.Temps, n: u32): bool {
+/// Bound the cost of allocation-free linear scans on short replacer lists.
+const LinearListLimit: u64 = 16
+
+/// True when the first `n` elements of the list in `t` hold the item in `t`, or an exception.
+Listed(env: mut runtime.Env, t: &runtime.Temps, n: u32): word.Value {
     for j in 0..n {
-        e := array.GetIndex(env, t.Load(&*env.vs, ListOut), u64(j))
-        if runtime.SameValueZero(env, e, t.Load(&*env.vs, ListItem)) == word.True {
-            return true
+        equal := ListedAt(env, t, j)
+        if equal != word.False {
+            return equal
         }
     }
-    return false
+    return word.False
+}
+
+/// Compare only rooted strings. A previous lookup or hashing a rope may have triggered collection.
+ListedAt(env: mut runtime.Env, t: &runtime.Temps, index: u32): word.Value {
+    e := array.GetIndex(env, t.Load(&*env.vs, ListOut), u64(index))
+    if word.IsSentinel(e) {
+        return e
+    }
+    return runtime.SameValueZero(env, e, t.Load(&*env.vs, ListItem))
+}
+
+/// ECMA-262 25.5.4 step 4.b.iv.7. The index contains only one-based positions in the rooted list.
+/// Keep distinct strings with equal hashes chained and test equality before suppressing an entry.
+/// Grow with the number of unique strings, independent of a proxy's reported length.
+IndexedListed(env: mut runtime.Env, t: &runtime.Temps, hash: u32, heads: mut Map[u32, u32], links: mut List[u32]): word.Value {
+    head := if entry := heads.Get(&hash) { *entry } else { u32(0) }
+    var pos := head
+    for pos != 0 {
+        index := pos - 1
+        equal := ListedAt(env, t, index)
+        if equal != word.False {
+            return equal
+        }
+        pos = links.Items()[Cast[int](index)]
+    }
+    links.Push(head) else {
+        return runtime.InternalIn(env)
+    }
+    heads.Set(hash, Cast[u32](links.Len())) else {
+        return runtime.InternalIn(env)
+    }
+    return word.False
 }
 
 /// 25.5.4 steps 5 to 8: the gap String from `space0` (undefined for no gap), or a sentinel.
@@ -726,7 +780,11 @@ NestedLevel(env: mut runtime.Env, s: mut State): word.Value {
     }
     defer runtime.Release(env, inner)
     top := s.Holder(env)
-    return if array.IsArray(env, top) { SerializeArray(env, s, &inner) } else { SerializeObject(env, s, &inner) }
+    is_array := array.IsArrayStatus(env, top)
+    if word.IsSentinel(is_array) {
+        return is_array
+    }
+    return if is_array == word.True { SerializeArray(env, s, &inner) } else { SerializeObject(env, s, &inner) }
 }
 
 /// True when object `v` is on the serialization stack: one scan of the stack array's store (a fresh array of a

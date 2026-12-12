@@ -1,3 +1,7 @@
+// Why: Unshared ArrayBuffers can live on the heap or in external memory.
+// What: Backing descriptors, byte accessors and overlap-safe moves.
+// How: Dispatch by descriptor and keep raw byte spans local to a single checked operation.
+
 import oct_heap.cage
 import oct_heap.trusted
 import oct_heap.word
@@ -490,11 +494,13 @@ export ReadArrayBufferSlice(env: &runtime.Env, buf_idx: u32, pos: u64, dst: mut 
         return false
     }
     store_size := BufferStoreSize(env, store_idx)
-    var i: u64 = 0
-    for i < n {
-        dst[Cast[int](i)] = ReadByte(env, store_idx, store_size, pos +% i)
-        i = i +% 1
+    if pos > store_size || n > store_size -% pos {
+        return false
     }
+    bytes := env.s.bt.CellBytes(env.s.c, store_idx, store_size, elements.StoreHeaderBytes +% pos, n) else {
+        return false
+    }
+    dst.CopyFrom(bytes)
     return true
 }
 
@@ -545,7 +551,7 @@ export MoveArrayBufferBytes(env: &runtime.Env, buf_idx: u32, dst_off: u64, src_o
         if dst_off > src_off && (dst_off -% src_off) < count {
             var rem := count
             for rem > 0 {
-                if rem < count && (rem & PollMask) == 0 && runtime.TermPending(env) {
+                if rem < count && ((count -% rem) & PollMask) == 0 && runtime.TermPending(env) {
                     return word.Term
                 }
                 step := if rem > 256 { u64(256) } else { rem }
@@ -578,32 +584,7 @@ export MoveArrayBufferBytes(env: &runtime.Env, buf_idx: u32, dst_off: u64, src_o
         return word.Exc
     }
     store_size := BufferStoreSize(env, store_idx)
-    if dst_off > src_off && (dst_off -% src_off) < count {
-        var i := count
-        for i > 0 {
-            i = i -% 1
-            if (i & PollMask) == PollMask && runtime.TermPending(env) {
-                return word.Term
-            }
-            b := ReadByte(env, store_idx, store_size, src_off +% i)
-            if !WriteByte(env, store_idx, store_size, dst_off +% i, b) {
-                return word.Exc
-            }
-        }
-        return word.True
-    }
-    var i: u64 = 0
-    for i < count {
-        if (i & PollMask) == PollMask && runtime.TermPending(env) {
-            return word.Term
-        }
-        b := ReadByte(env, store_idx, store_size, src_off +% i)
-        if !WriteByte(env, store_idx, store_size, dst_off +% i, b) {
-            return word.Exc
-        }
-        i = i +% 1
-    }
-    return word.True
+    return MoveHeapBytes(env, store_idx, store_size, dst_off, store_idx, store_size, src_off, count)
 }
 
 /// Chunked copy helper for `CopyBufferBytes` whenever either unshared endpoint uses DataStore or ExternalMem backing.

@@ -1,0 +1,137 @@
+// Why: looking up a missing key and clearing a collection should not retain unrelated storage.
+// What: regression coverage for collection identity hashes and ordered-table reclamation.
+// How: inspect heap metadata between calls and drive live iterators through clear and re-insertion.
+
+import oct_heap.cage
+import oct_heap.word
+import oct_object.string
+import runtime
+
+HasOverflow(env: &runtime.Env, key: word.Value): bool {
+    return env.s.bt.CellLoadRef32(env.s.c, word.RefIndex(key), cage.ObjectHeaderBytes, cage.OffOverflow) != 0
+}
+
+StrongMissBody(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.Checks) {
+    _ = a
+    _ = sys
+    t := runtime.ReserveTop(env, 3) else {
+        ck.That(false)
+        return
+    }
+    defer runtime.Release(env, t)
+    t.Store(mut *env.vs, 0, NewMap(env, &None))
+    t.Store(mut *env.vs, 1, NewSet(env, &None))
+    t.Store(mut *env.vs, 2, Obj(env))
+    ck.That(!HasOverflow(&*env, t.Load(&*env.vs, 2)))
+    ck.That(CallMap(env, "has", t.Load(&*env.vs, 0), &[t.Load(&*env.vs, 2)]) == word.False)
+    ck.That(!HasOverflow(&*env, t.Load(&*env.vs, 2)))
+    _ = CallMap(env, "set", t.Load(&*env.vs, 0), &[word.True, word.False])
+    _ = CallSet(env, "add", t.Load(&*env.vs, 1), &[word.True])
+    ck.That(CallMap(env, "get", t.Load(&*env.vs, 0), &[t.Load(&*env.vs, 2)]) == word.Undefined)
+    ck.That(CallMap(env, "delete", t.Load(&*env.vs, 0), &[t.Load(&*env.vs, 2)]) == word.False)
+    ck.That(CallSet(env, "has", t.Load(&*env.vs, 1), &[t.Load(&*env.vs, 2)]) == word.False)
+    ck.That(CallSet(env, "delete", t.Load(&*env.vs, 1), &[t.Load(&*env.vs, 2)]) == word.False)
+    ck.That(!HasOverflow(&*env, t.Load(&*env.vs, 2)))
+    _ = CallMap(env, "set", t.Load(&*env.vs, 0), &[t.Load(&*env.vs, 2), word.True])
+    ck.That(HasOverflow(&*env, t.Load(&*env.vs, 2)))
+    ck.That(CallMap(env, "get", t.Load(&*env.vs, 0), &[t.Load(&*env.vs, 2)]) == word.True)
+}
+
+test "Table storage: Map and Set misses do not install identity hashes" (sys: &System) {
+    Assert(try WithEnv(sys, StrongMissBody))
+}
+
+WeakMissBody(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.Checks, syms: &WeakTestSyms) {
+    _ = a
+    _ = sys
+    t := runtime.ReserveTop(env, 3) else {
+        ck.That(false)
+        return
+    }
+    defer runtime.Release(env, t)
+    t.Store(mut *env.vs, 0, NewWeakMap(env, &None))
+    t.Store(mut *env.vs, 1, NewWeakSet(env, &None))
+    t.Store(mut *env.vs, 2, Obj(env))
+    _ = CallWeakMap(env, "set", t.Load(&*env.vs, 0), &[syms.unreg1, word.False])
+    _ = CallWeakSet(env, "add", t.Load(&*env.vs, 1), &[syms.unreg1])
+    ck.That(CallWeakMap(env, "get", t.Load(&*env.vs, 0), &[t.Load(&*env.vs, 2)]) == word.Undefined)
+    ck.That(CallWeakMap(env, "delete", t.Load(&*env.vs, 0), &[t.Load(&*env.vs, 2)]) == word.False)
+    ck.That(CallWeakSet(env, "has", t.Load(&*env.vs, 1), &[t.Load(&*env.vs, 2)]) == word.False)
+    ck.That(CallWeakSet(env, "delete", t.Load(&*env.vs, 1), &[t.Load(&*env.vs, 2)]) == word.False)
+    ck.That(!HasOverflow(&*env, t.Load(&*env.vs, 2)))
+    _ = CallWeakSet(env, "add", t.Load(&*env.vs, 1), &[t.Load(&*env.vs, 2)])
+    ck.That(HasOverflow(&*env, t.Load(&*env.vs, 2)))
+    ck.That(CallWeakSet(env, "has", t.Load(&*env.vs, 1), &[t.Load(&*env.vs, 2)]) == word.True)
+}
+
+test "Table storage: WeakMap and WeakSet misses do not install identity hashes" (sys: &System) {
+    Assert(try WeakWithEnv(sys, WeakMissBody))
+}
+
+ClearBody(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.Checks) {
+    _ = a
+    _ = sys
+    t := runtime.ReserveTop(env, 4) else {
+        ck.That(false)
+        return
+    }
+    defer runtime.Release(env, t)
+    t.Store(mut *env.vs, 0, NewMap(env, &None))
+    t.Store(mut *env.vs, 1, NewSet(env, &None))
+    for i in 0..64 {
+        k := word.BoxInt32(Cast[i32](i))
+        _ = CallMap(env, "set", t.Load(&*env.vs, 0), &[k, k])
+        _ = CallSet(env, "add", t.Load(&*env.vs, 1), &[k])
+    }
+    t.Store(mut *env.vs, 2, CallMap(env, "keys", t.Load(&*env.vs, 0), &None))
+    t.Store(mut *env.vs, 3, CallSet(env, "values", t.Load(&*env.vs, 1), &None))
+    for _ in 0..5 {
+        _ = CallIter(env, true, t.Load(&*env.vs, 2))
+        _ = CallIter(env, false, t.Load(&*env.vs, 3))
+    }
+    ck.That(CallMap(env, "clear", t.Load(&*env.vs, 0), &None) == word.Undefined)
+    ck.That(CallSet(env, "clear", t.Load(&*env.vs, 1), &None) == word.Undefined)
+    _ = CallMap(env, "set", t.Load(&*env.vs, 0), &[word.True, word.True])
+    _ = CallSet(env, "add", t.Load(&*env.vs, 1), &[word.True])
+    map_table := TableRefOf(&*env, word.RefIndex(t.Load(&*env.vs, 0)))
+    set_table := TableRefOf(&*env, word.RefIndex(t.Load(&*env.vs, 1)))
+    ck.That(ViewTable(&*env, map_table, StrideMap).cap == MinTableEntries)
+    ck.That(ViewTable(&*env, set_table, StrideSet).cap == MinTableEntries)
+    ck.That(CheckKeys(env, t.Load(&*env.vs, 2), true, &[word.True]))
+    ck.That(CheckKeys(env, t.Load(&*env.vs, 3), false, &[word.True]))
+}
+
+test "Table storage: clear releases large tables and preserves live iterators" (sys: &System) {
+    Assert(try WithEnv(sys, ClearBody))
+}
+
+RefillBody(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.Checks) {
+    _ = a
+    _ = sys
+    t := runtime.ReserveTop(env, 1) else {
+        ck.That(false)
+        return
+    }
+    defer runtime.Release(env, t)
+    t.Store(mut *env.vs, 0, NewMap(env, &None))
+    for round in 0..3 {
+        for i in 0..64 {
+            k := word.BoxInt32(Cast[i32](i))
+            _ = CallMap(env, "set", t.Load(&*env.vs, 0), &[k, k])
+        }
+        ck.That(MapSize(env, t.Load(&*env.vs, 0)) == 64)
+        ck.That(CallMap(env, "clear", t.Load(&*env.vs, 0), &None) == word.Undefined)
+        ck.That(MapSize(env, t.Load(&*env.vs, 0)) == 0)
+        table := TableRefOf(&*env, word.RefIndex(t.Load(&*env.vs, 0)))
+        want := if round == 0 { MinTableEntries } else { u32(64) }
+        ck.That(ViewTable(&*env, table, StrideMap).cap == want)
+    }
+    _ = CallMap(env, "set", t.Load(&*env.vs, 0), &[word.True, word.False])
+    ck.That(CallMap(env, "clear", t.Load(&*env.vs, 0), &None) == word.Undefined)
+    compact := TableRefOf(&*env, word.RefIndex(t.Load(&*env.vs, 0)))
+    ck.That(ViewTable(&*env, compact, StrideMap).cap == MinTableEntries)
+}
+
+test "Table storage: repeated dense refills reuse capacity until the next sparse batch" (sys: &System) {
+    Assert(try WithEnv(sys, RefillBody))
+}

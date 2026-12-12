@@ -1,3 +1,7 @@
+// Why: JSON output must escape control bytes and preserve UTF-16 code units, including lone surrogates.
+// What: JsonBuf, QuoteJSONString helpers and numeric output routines.
+// How: Keep short responses inline, grow in scratch storage, and scan clean string runs with SIMD.
+
 import builtins.array
 import oct_base.num
 import oct_heap.cage
@@ -29,12 +33,25 @@ const SwarQt8: u64 = 0x2222_2222_2222_2222
 const SwarBs8: u64 = 0x5C5C_5C5C_5C5C_5C5C
 const SwarAt8: u64 = 0x4040_4040_4040_4040
 
-/// Arena-backed growable byte buffer with direct mutable slice access (zero cross-package `List` overhead on appends).
+/// Small responses fit in this caller-owned buffer without allocating any output bytes in scratch.
+const InlineOutputBytes: int = 512
+
+/// Growable byte buffer with direct mutable slice access. Growth uses the arena even if the initial slice is inline.
 view struct JsonBuf {
     buf: mut []u8
     len: int
     a: &Arena
     ascii: bool
+}
+
+/// Use the caller's buffer for small values and as the fallback if the larger size estimate cannot be reserved.
+NewOutputBuf(a: &Arena, inline_buf: mut []u8, estimate: int): JsonBuf from a, inline_buf {
+    if estimate > inline_buf.Len() {
+        return NewJsonBuf(a, estimate) else {
+            JsonBuf(buf: inline_buf, len: 0, a: a, ascii: true)
+        }
+    }
+    return JsonBuf(buf: inline_buf, len: 0, a: a, ascii: true)
 }
 
 /// Creates a new `JsonBuf` backed by arena `a` with initial capacity `init_cap`.

@@ -56,3 +56,6 @@ typedarray_index pass
 proxy_dispatch pass
 promise_combinators pass
 sab_atomics pass
+buffer_ranges pass
+json_revoked pass
+collection_storage pass

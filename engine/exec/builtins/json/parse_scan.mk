@@ -436,9 +436,11 @@ DecodeEscapedString(
     return EscapedScan(end: n, ascii: false, ok: false, oom: false)
 }
 
-/// Parses a JSON number token directly from `buf[pos0..]` (ECMA-404: `-? int frac? exp?`): fast single-pass `i32`
-/// accumulation for integers fitting in 32 bits (preserving `-0.0`), and direct `num.StringToNumber` slice for floats
-/// or large integers with zero stack-buffer copying.
+/// Every integer with this many decimal digits and its power-of-ten scale fit exactly in binary64.
+const ExactDecimalDigits: int = 15
+
+/// ECMA-404 section 8, number. Accumulate short integers and fractions while scanning.
+/// Exponents and longer significands go through StringToNumber with the entire original token.
 ScanNumberFast(buf: []u8, pos0: int): NumberScan {
     n := buf.Len()
     var pos := pos0
@@ -453,8 +455,10 @@ ScanNumberFast(buf: []u8, pos0: int): NumberScan {
     if first < 0x30 || first > 0x39 {
         return NumberScan(v: word.Undefined, next_pos: pos, ok: false)
     }
+    var acc := i64(first - 0x30)
+    start := pos
+    pos += 1
     if first == 0x30 {
-        pos += 1
         if pos < n && buf[pos] >= 0x30 && buf[pos] <= 0x39 {
             return NumberScan(v: word.Undefined, next_pos: pos, ok: false)
         }
@@ -463,35 +467,25 @@ ScanNumberFast(buf: []u8, pos0: int): NumberScan {
             return NumberScan(v: v, next_pos: pos, ok: true)
         }
     } else {
-        var acc: i64 = i64(first - 0x30)
-        var digits := 1
-        pos += 1
         for pos < n {
             d := buf[pos]
             if d < 0x30 || d > 0x39 {
                 break
             }
-            if digits < 10 {
-                acc = acc * 10 + i64(d - 0x30)
-            }
-            digits += 1
+            // Wrapped accumulators are discarded for tokens longer than ExactDecimalDigits.
+            acc = acc *% 10 +% i64(d - 0x30)
             pos += 1
         }
         if pos >= n || (buf[pos] != 0x2E && buf[pos] != 0x65 && buf[pos] != 0x45) {
+            digits := pos - start
             if digits <= 9 {
                 n32 := if neg { Trunc[i32](-acc) } else { Trunc[i32](acc) }
                 v := (u64(word.TagInt32) << 48) | u64(Trunc[u32](n32))
                 return NumberScan(v: v, next_pos: pos, ok: true)
             }
-            if digits == 10 {
-                if !neg && acc <= 2147483647 {
-                    v := (u64(word.TagInt32) << 48) | u64(Trunc[u32](Trunc[i32](acc)))
-                    return NumberScan(v: v, next_pos: pos, ok: true)
-                }
-                if neg && acc <= 2147483648 {
-                    v := (u64(word.TagInt32) << 48) | u64(Trunc[u32](Trunc[i32](-acc)))
-                    return NumberScan(v: v, next_pos: pos, ok: true)
-                }
+            if digits <= ExactDecimalDigits {
+                v := value.FromNumber(Cast[f64](if neg { -acc } else { acc }))
+                return NumberScan(v: v, next_pos: pos, ok: true)
             }
             t := str.From(buf[pos0..pos]) else { "" }
             return NumberScan(v: value.FromNumber(num.StringToNumber(t)), next_pos: pos, ok: true)
@@ -501,11 +495,21 @@ ScanNumberFast(buf: []u8, pos0: int): NumberScan {
     if pos < n && buf[pos] == 0x2E {
         pos += 1
         before := pos
+        var scale: i64 = 1
         for pos < n && buf[pos] >= 0x30 && buf[pos] <= 0x39 {
+            acc = acc *% 10 +% i64(buf[pos] - 0x30)
+            scale = scale *% 10
             pos += 1
         }
         if pos == before {
             return NumberScan(v: word.Undefined, next_pos: pos, ok: false)
+        }
+        // Exclude the decimal point from the digit count. Exact operands require just one rounding
+        // operation, the division itself. Apply the sign afterwards to preserve negative zero.
+        if pos - start - 1 <= ExactDecimalDigits && (pos == n || (buf[pos] != 0x65 && buf[pos] != 0x45)) {
+            d := Cast[f64](acc) / Cast[f64](scale)
+            v := value.FromNumber(if neg { -d } else { d })
+            return NumberScan(v: v, next_pos: pos, ok: true)
         }
     }
     // exp: `e` or `E`, optional `+`/`-`, then one or more digits.

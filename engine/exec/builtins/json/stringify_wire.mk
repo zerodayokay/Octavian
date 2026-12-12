@@ -1,3 +1,7 @@
+// Why: Hosts need UTF-8 output without constructing an intermediate JS string.
+// What: StringifyJsonUtf8To and its non-collecting fast traversal.
+// How: Stage bytes privately, then append to the caller's list only after serialization succeeds.
+
 import builtins.array
 import oct_heap.word
 import oct_object.string
@@ -53,9 +57,8 @@ export StringifyJsonUtf8To(env: mut runtime.Env, val: word.Value, out: mut List[
     var to_json_atom := FindToJsonAtom(&*env)
     var protos := CheckProtosClean(&*env, to_json_atom)
     init_cap := EstimateStringifyCap(&*env, val)
-    var jbuf := NewJsonBuf(&out_sc, init_cap) else {
-        try NewJsonBuf(&out_sc, 512)
-    }
+    var inline_buf: [InlineOutputBytes]u8 = [0; InlineOutputBytes]
+    var jbuf := NewOutputBuf(&out_sc, mut inline_buf, init_cap)
     var rc := FastReadCtx(c: env.s.c, bt: &*env.s.bt, agent_cx: &*env.s.agent_cx, ss: env.ss, pk: env.pk)
     outcome := RunFastTopWire(
         &rc,

@@ -1,5 +1,5 @@
 // Why: unsafe address, slice, and atomic operations inside oct_heap.trusted must be confined to one audited helper module inaccessible outside the perimeter.
-// What: module-private RawWrite, RawRead, RawContextRef, RawRef, RawRefMut, RawAtomic*, RawPtrU8, RawCustomAlloc, RawSliceBytes, RawCopyBytes, RawAtomicCopy, RawReadPlainWords, RawWritePlainWords, RawPlainBytesEqual, and RawZero* helpers.
+// What: module-private RawWrite, RawRead, RawContextRef, RawRef, RawRefMut, RawAtomic*, RawPtrU8, RawCustomAlloc, RawSliceBytes, RawCopyBytes, RawMoveBytes, RawAtomicCopy, RawReadPlainWords, RawWritePlainWords, RawPlainBytesEqual, and RawZero* helpers.
 // How: every helper carries an explicit unsafe invariant block requiring callers in trusted to establish bounds, alignment, commit state, and ownership beforehand.
 
 import std.atomic
@@ -97,8 +97,13 @@ RawCopyBytes(dst_addr: u64, src: []u8) {
     if n <= 0 {
         return
     }
-    unsafe "invariant: [dst_addr, dst_addr + n) is committed writable memory and Move tolerates overlap with src; established by: caller fresh block allocation or CellSpanAddr bounds" {
-        raw.Move[u8](raw.FromAddr[u8](Trunc[uint](dst_addr)), raw.Data(src), n)
+    RawMoveBytes(Trunc[uint](dst_addr), raw.Addr(raw.Data(src)), n)
+}
+
+// Both addresses have already been checked. A caller may move bytes within one unshared store.
+RawMoveBytes(dst: uint, src: uint, n: int) {
+    unsafe "invariant: n bytes at dst are exclusively writable and n bytes at src are readable, with overlap allowed by Move; established by: fresh storage and a source slice or both CellSpanAddr checks on agent-local raw data" {
+        raw.Move[u8](raw.FromAddr[u8](dst), raw.FromAddr[u8](src), n)
     }
 }
 

@@ -4,6 +4,7 @@
 
 import oct_base.coll
 import oct_heap.cage
+import oct_heap.stack
 import oct_heap.trusted
 import oct_heap.word
 import oct_object.cell
@@ -26,6 +27,10 @@ const TLiveBit: u64 = 1 << 40
 const MaxSeq: u64 = 0xFFFF_FFFF_FFFF
 const MinTableEntries: u32 = 4
 const MaxTableEntries: u32 = 0x0800_0000
+
+// Reuse a grown table if two consecutive batches occupy at least a
+// quarter of it. This tolerates a capacity doubling between batches.
+const ReuseOccupancyDivisor: u32 = 4
 
 /// Iterator cursor over a collection's ordered table (survives mutation, compaction, growth, and clear).
 struct TableCursor {
@@ -406,11 +411,12 @@ GrowCollectionTable(env: mut runtime.Env, temps: &runtime.Temps, col_slot: u64, 
     return some(nt)
 }
 
-/// Looks up `temps[key_slot]` in `temps[col_slot]`, returning its `Value` (`Map`) or `Undefined` (`Set`), or `none` if absent;
-/// `found` is set via optional return (`some(val)` for Map hit, `some(Undefined)` for Set hit, `none` for miss or fault with `fault = true`).
+/// Looks up a key without installing an identity hash. A miss returns
+/// `found: false`, while a pending exception returns `ok: false`.
 CollectionFind(env: mut runtime.Env, temps: &runtime.Temps, col_slot: u64, key_slot: u64, stride: u32): (found: bool, val: word.Value, ok: bool) {
-    key_hash := PrepareKey(env, temps, key_slot) else {
-        return (found: false, val: word.Undefined, ok: false)
+    lookup := LookupKeyHash(env, temps, key_slot)
+    key_hash := lookup.key_hash else {
+        return (found: false, val: word.Undefined, ok: lookup.ok)
     }
     tbl_idx := TableRefOf(&*env, word.RefIndex(temps.Load(&*env.vs, col_slot)))
     if tbl_idx == 0 {
@@ -515,8 +521,9 @@ CollectionPut(env: mut runtime.Env, temps: &runtime.Temps, col_slot: u64, key_sl
 
 /// Deletes `temps[key_slot]` from `temps[col_slot]`, returning `some(deleted)` or `none` on fault.
 CollectionDelete(env: mut runtime.Env, temps: &runtime.Temps, col_slot: u64, key_slot: u64, stride: u32): ?bool {
-    key_hash := PrepareKey(env, temps, key_slot) else {
-        return none
+    lookup := LookupKeyHash(env, temps, key_slot)
+    key_hash := lookup.key_hash else {
+        return if lookup.ok { some(false) } else { none }
     }
     tbl_idx := TableRefOf(&*env, word.RefIndex(temps.Load(&*env.vs, col_slot)))
     if tbl_idx == 0 {
@@ -560,14 +567,43 @@ CollectionDelete(env: mut runtime.Env, temps: &runtime.Temps, col_slot: u64, key
     return some(true)
 }
 
-/// Clears all entries of `col_idx` in place, preserving `next_seq` and bumping `compact_gen`.
-CollectionClear(env: mut runtime.Env, col_idx: u32, stride: u32): bool {
+/// Clears the receiver, preserving `next_seq` and bumping `compact_gen` so
+/// live cursors see entries added after clear (ECMA-262 24.1.3.1, 24.2.4.2).
+CollectionClear(env: mut runtime.Env, fp: u64, stride: u32): bool {
+    col_idx := word.RefIndex(runtime.ThisArg(&*env, fp))
     tbl_idx := TableRefOf(&*env, col_idx)
     if tbl_idx == 0 {
         return true
     }
     tv := ViewTable(&*env, tbl_idx, stride)
+    // Reclaim one-off spikes and sparse tables. Two consecutive dense
+    // batches justify keeping capacity to avoid repeating every growth.
+    live := TableLive(&*env, &tv)
+    previous := env.s.bt.CellLoadRef32(env.s.c, col_idx, CollectionCellBytes, OffAux32)
+    if !env.s.bt.CellStoreRef32(env.s.c, col_idx, CollectionCellBytes, OffAux32, live) {
+        _ = runtime.InternalIn(env)
+        return false
+    }
+    threshold := tv.cap / ReuseOccupancyDivisor
+    cgen := TableCompactGen(&*env, &tv) +% 1
+    if tv.cap > MinTableEntries && (live < threshold || previous < threshold) {
+        next_seq := TableNextSeq(&*env, &tv)
+        empty := AllocTableCell(env, MinTableEntries, stride, next_seq, cgen) else {
+            return false
+        }
+        var h := runtime.HeapOf(mut *env.s)
+        // Read the rooted receiver from this frame only after the new table is allocated.
+        receiver := word.RefIndex(env.vs.ReadFrameCell(fp, stack.CellThis))
+        if !h.StoreRef32(receiver, CollectionCellBytes, OffTableRef, empty.idx) {
+            _ = runtime.InternalIn(env)
+            return false
+        }
+        return true
+    }
     used := TableUsed(&*env, &tv)
+    if used == 0 {
+        return true
+    }
     meta_off: u32 = if stride == StrideMap { 2 } else { 1 }
     var h := runtime.HeapOf(mut *env.s)
     var i: u32 = 0
@@ -597,7 +633,6 @@ CollectionClear(env: mut runtime.Env, col_idx: u32, stride: u32): bool {
         }
         b = b +% 1
     }
-    cgen := TableCompactGen(&*env, &tv) +% 1
     if !SetTableCounts(&*env, &tv, 0, 0) || !SetTableCompactGen(&*env, &tv, cgen) {
         _ = runtime.InternalIn(env)
         return false
