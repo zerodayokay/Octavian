@@ -119,9 +119,9 @@ NextCollection(env: mut runtime.Env, iter: u32, is_map: bool, kind: u64): Collec
         stride := if is_map { StrideMap } else { StrideSet }
         tv := ViewTable(&*env, table_idx, stride)
         if i := NextInTable(&*env, &tv, mut cur) {
-            _ = env.s.bt.CellStoreValue(env.s.c, state, size, SlotOff(ISlotHint), u64(cur.hint_idx))
-            _ = env.s.bt.CellStoreValue(env.s.c, state, size, SlotOff(ISlotGen), u64(cur.compact_gen))
-            _ = env.s.bt.CellStoreValue(env.s.c, state, size, SlotOff(ISlotLastSeq), cur.last_seq)
+            offsets := [SlotOff(ISlotHint), SlotOff(ISlotGen), SlotOff(ISlotLastSeq)]
+            values := [u64(cur.hint_idx), u64(cur.compact_gen), cur.last_seq]
+            _ = env.s.bt.StoreRawFields(env.s.c, state, size, &offsets, &values)
             first := if is_map && kind == IterKindValues { EntryVal(&*env, &tv, i) } else { EntryKey(&*env, &tv, i) }
             second := if is_map && kind == IterKindEntries { EntryVal(&*env, &tv, i) } else { first }
             return CollectionItem(done: false, value: first, second: second)

@@ -231,11 +231,16 @@ struct ProbeResult {
 
 /// Probes table `t` for prepared `key` (hash `key_hash`): no allocation.
 ProbeTable(env: &runtime.Env, t: &TableView, key: word.Value, key_hash: u32): ProbeResult {
+    r := env.s.bt.ReadCell(env.s.c, t.idx, t.size) else { return ProbeResult(entry: none, bucket: 0) }
+    return ProbeSlots(env, t, &r, key, key_hash)
+}
+
+ProbeSlots(env: &runtime.Env, t: &TableView, r: &trusted.CellReader, key: word.Value, key_hash: u32): ProbeResult {
     mask := t.cap *% 2 -% 1
     var b := key_hash & mask
     var free: ?u32 = none
     for _ in 0..Cast[int](t.cap *% 2) {
-        slot := Trunc[u32](TableSlot(env, t, TSlotBuckets +% b))
+        slot := Trunc[u32](r.Value(SlotOff(TSlotBuckets +% b)))
         if slot == coll.EmptyBucket {
             return ProbeResult(entry: none, bucket: free else { b })
         }
@@ -244,8 +249,9 @@ ProbeTable(env: &runtime.Env, t: &TableView, key: word.Value, key_hash: u32): Pr
                 free = some(b)
             }
         } else if slot < t.cap {
-            meta := EntryMeta(env, t, slot)
-            if (meta & TLiveBit) != 0 && Trunc[u32](meta) == key_hash && SameValueZero(env, EntryKey(env, t, slot), key) {
+            es := EntrySlot(t.cap, t.stride, slot)
+            meta := r.Value(SlotOff(es +% t.stride -% 2))
+            if (meta & TLiveBit) != 0 && Trunc[u32](meta) == key_hash && SameValueZero(env, r.Value(SlotOff(es)), key) {
                 return ProbeResult(entry: some(slot), bucket: b)
             }
         }
@@ -381,6 +387,15 @@ GrowCollectionTable(env: mut runtime.Env, temps: &runtime.Temps, col_slot: u64, 
     used := TableUsed(&*env, &ot)
     var dst: u32 = 0
     var src: u32 = 0
+    if used != 0 && used == TableLive(&*env, &ot) &&
+        (env.s.agent_cx.stress & barrier.StressBarrierSlow) == 0 {
+        if !CopyDenseTable(env, &nt, &ot, used) {
+            _ = runtime.InternalIn(env)
+            return none
+        }
+        src = used
+        dst = used
+    }
     for src < used {
         if (EntryMeta(&*env, &ot, src) & TLiveBit) != 0 {
             if !AppendCopiedEntry(env, &nt, &ot, src, dst) {
@@ -419,13 +434,16 @@ FindPrepared(env: &runtime.Env, col_idx: u32, key: word.Value, key_hash: u32, st
         return (found: false, val: word.Undefined, ok: true)
     }
     tv := ViewTable(env, tbl_idx, stride)
-    if tv.cap == 0 || TableLive(env, &tv) == 0 {
+    r := env.s.bt.ReadCell(env.s.c, tbl_idx, tv.size) else {
+        return (found: false, val: word.Undefined, ok: false)
+    }
+    if tv.cap == 0 || r.Value(SlotOff(TSlotLive)) == 0 {
         return (found: false, val: word.Undefined, ok: true)
     }
-    i := ProbeTable(env, &tv, key, key_hash).entry else {
+    i := ProbeSlots(env, &tv, &r, key, key_hash).entry else {
         return (found: false, val: word.Undefined, ok: true)
     }
-    val := if stride == StrideMap { EntryVal(env, &tv, i) } else { word.Undefined }
+    val := if stride == StrideMap { r.Value(SlotOff(EntrySlot(tv.cap, stride, i) +% 1)) } else { word.Undefined }
     return (found: true, val: val, ok: true)
 }
 
@@ -443,6 +461,7 @@ ReadCollection(env: &runtime.Env, col_idx: u32, arg: word.Value, stride: u32, ge
         PrimitiveHash(env, key)
     }
     res := FindPrepared(env, col_idx, key, key_hash, stride)
+    if !res.ok { return none }
     return some(if get { res.val } else { word.BoxBool(res.found) })
 }
 
@@ -460,15 +479,17 @@ WriteCollection(env: mut runtime.Env, receiver: word.Value, arg: word.Value, val
     idx := TableRefOf(&*env, word.RefIndex(receiver))
     if idx == 0 { return none }
     tv := ViewTable(&*env, idx, stride)
-    pr := ProbeTable(&*env, &tv, key, key_hash)
+    r := env.s.bt.ReadCell(env.s.c, idx, tv.size) else { return none }
+    pr := ProbeSlots(&*env, &tv, &r, key, key_hash)
     if entry := pr.entry {
         res := UpdateEntry(env, &tv, entry, val, stride, true)
         return some(if res.ok { receiver } else { word.Exc })
     }
-    used := TableUsed(&*env, &tv)
-    if used >= tv.cap || TableNextSeq(&*env, &tv) >= MaxSeq { return none }
-    live := TableLive(&*env, &tv)
-    out := AppendEntry(env, &tv, key, val, key_hash, pr.bucket, live, used, stride)
+    used := Trunc[u32](r.Value(SlotOff(TSlotUsed)))
+    last := r.Value(SlotOff(TSlotNextSeq))
+    if used >= tv.cap || last >= MaxSeq { return none }
+    live := Trunc[u32](r.Value(SlotOff(TSlotLive)))
+    out := AppendEntry(env, &tv, key, val, key_hash, pr.bucket, live, used, stride, last)
     return some(if out.ok { receiver } else { word.Exc })
 }
 
@@ -524,7 +545,7 @@ CollectionPut(env: mut runtime.Env, temps: &runtime.Temps, col_slot: u64, key_sl
         pr = ProbeTable(&*env, &tv, temps.Load(&*env.vs, key_slot), key_hash)
     }
     return AppendEntry(env, &tv, temps.Load(&*env.vs, key_slot), temps.Load(&*env.vs, val_slot),
-        key_hash, pr.bucket, live, used, stride)
+        key_hash, pr.bucket, live, used, stride, TableNextSeq(&*env, &tv))
 }
 
 UpdateEntry(
@@ -545,29 +566,33 @@ UpdateEntry(
 
 AppendEntry(
     env: mut runtime.Env, tv: &TableView, key: word.Value, val: word.Value, key_hash: u32, bucket: u32, live: u32,
-    used: u32, stride: u32,
+    used: u32, stride: u32, last: u64,
 ): (inserted: bool, existing: word.Value, ok: bool) {
-    seq := TableNextSeq(&*env, tv) +% 1
+    seq := last +% 1
     if seq > MaxSeq {
         _ = runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Collection sequence limit exceeded")
         return (inserted: false, existing: word.Undefined, ok: false)
     }
     es := EntrySlot(tv.cap, stride, used)
-    var h := runtime.HeapOf(mut *env.s)
-    if !h.StoreValue(tv.idx, tv.size, SlotOff(es), key) {
-        _ = runtime.InternalIn(env)
-        return (inserted: false, existing: word.Undefined, ok: false)
+    // Slots beyond used are empty after allocation, compaction and clear.
+    // Batch numeric keys and values with the metadata. All reference stores
+    // still pass through the normal marking and remembered-set barriers.
+    raw := !word.IsReference(key) && (stride == StrideSet || !word.IsReference(val)) &&
+        env.s.agent_cx.barrier_state == barrier.BarrierStateIdle && (env.s.agent_cx.stress & barrier.StressBarrierSlow) == 0
+    if !raw {
+        var h := runtime.HeapOf(mut *env.s)
+        if !h.StoreValue(tv.idx, tv.size, SlotOff(es), key) ||
+            (stride == StrideMap && !h.StoreValue(tv.idx, tv.size, SlotOff(es +% 1), val)) {
+            _ = runtime.InternalIn(env)
+            return (inserted: false, existing: word.Undefined, ok: false)
+        }
     }
-    if stride == StrideMap && !h.StoreValue(tv.idx, tv.size, SlotOff(es +% 1), val) {
-        _ = runtime.InternalIn(env)
-        return (inserted: false, existing: word.Undefined, ok: false)
-    }
-    meta_off: u32 = if stride == StrideMap { 2 } else { 1 }
-    seq_off: u32 = if stride == StrideMap { 3 } else { 2 }
-    offsets := [SlotOff(es +% meta_off), SlotOff(es +% seq_off), SlotOff(TSlotNextSeq),
-        SlotOff(TSlotBuckets +% bucket), SlotOff(TSlotLive), SlotOff(TSlotUsed)]
-    values := [MetaOf(key_hash), seq, seq, u64(used), u64(live +% 1), u64(used +% 1)]
-    if !env.s.bt.StoreRawFields(env.s.c, tv.idx, tv.size, &offsets, &values) {
+    // Place the optional map value first so Set omits just that word.
+    offsets := [SlotOff(es +% 1), SlotOff(es), SlotOff(es +% stride -% 2), SlotOff(es +% stride -% 1),
+        SlotOff(TSlotNextSeq), SlotOff(TSlotBuckets +% bucket), SlotOff(TSlotLive), SlotOff(TSlotUsed)]
+    values := [val, key, MetaOf(key_hash), seq, seq, u64(used), u64(live +% 1), u64(used +% 1)]
+    skip := if !raw { 2 } else if stride == StrideSet { 1 } else { 0 }
+    if !env.s.bt.StoreRawFields(env.s.c, tv.idx, tv.size, offsets[skip..], values[skip..]) {
         _ = runtime.InternalIn(env)
         return (inserted: false, existing: word.Undefined, ok: false)
     }
@@ -775,14 +800,16 @@ TableNextLive(env: &runtime.Env, col_idx: u32, stride: u32, cur: mut TableCursor
 }
 
 NextInTable(env: &runtime.Env, tv: &TableView, cur: mut TableCursor): ?u32 {
-    used := TableUsed(env, tv)
-    cgen := TableCompactGen(env, tv)
+    r := env.s.bt.ReadCell(env.s.c, tv.idx, tv.size) else { return none }
+    count := Trunc[u32](r.Value(SlotOff(TSlotUsed)))
+    used := if count > tv.cap { tv.cap } else { count }
+    cgen := r.U32(cell.OffOverflowHash)
     if cgen != cur.compact_gen {
         var lo: u32 = 0
         var hi := used
         for lo < hi {
             mid := lo +% ((hi -% lo) >> 1)
-            if EntrySeq(env, tv, mid) <= cur.last_seq {
+            if r.Value(SlotOff(EntrySlot(tv.cap, tv.stride, mid) +% tv.stride -% 1)) <= cur.last_seq {
                 lo = mid +% 1
             } else {
                 hi = mid
@@ -793,8 +820,9 @@ NextInTable(env: &runtime.Env, tv: &TableView, cur: mut TableCursor): ?u32 {
     }
     var i := cur.hint_idx
     for i < used {
-        if (EntryMeta(env, tv, i) & TLiveBit) != 0 {
-            cur.last_seq = EntrySeq(env, tv, i)
+        end := EntrySlot(tv.cap, tv.stride, i) +% tv.stride
+        if (r.Value(SlotOff(end -% 2)) & TLiveBit) != 0 {
+            cur.last_seq = r.Value(SlotOff(end -% 1))
             cur.hint_idx = i +% 1
             return some(i)
         }
