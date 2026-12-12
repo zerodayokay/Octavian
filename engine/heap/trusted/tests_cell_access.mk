@@ -69,6 +69,14 @@ test "CellBytes spans a cell's body after one HV4 check, refuses word 0 and anyt
     Assert(bt.MoveBufferBytes(&c, idx, size, 32, idx, size, 33, 8))
     Assert(bt.CellLoadValue(&c, idx, size, 32) == 0x2726_2524_2322_2120)
 
+    // A raw-slot fill must reject a misaligned or partial range without changing its prefix.
+    Assert(!bt.FillRawSlots(&c, idx, size, 31, 1, 7))
+    Assert(!bt.FillRawSlots(&c, idx, size, 32, 3, 7))
+    Assert(bt.CellLoadValue(&c, idx, size, 32) == 0x2726_2524_2322_2120)
+    Assert(bt.FillRawSlots(&c, idx, size, 32, 2, 7))
+    Assert(bt.CellLoadValue(&c, idx, size, 32) == 7 && bt.CellLoadValue(&c, idx, size, 40) == 7)
+    Assert(bt.CellLoadValue(&c, idx, size, 24) == 0x1F1E_1D1C_1B1A_1918)
+
     // Word 0's aux8 and aux16 at their own widths in an old block (strings Q3): a fetch-or keeps the old bits.
     Assert(bt.CellLoadAux8(&c, idx, size) == 0x21 && bt.CellLoadAux16(&c, idx, size) == 7)
     Assert(bt.CellFetchOrAux8(&c, idx, size, 0x0C) == 0x21 && bt.CellLoadAux8(&c, idx, size) == 0x2D)

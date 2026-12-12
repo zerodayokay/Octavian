@@ -108,6 +108,12 @@ EstimateStringifyCap(env: &runtime.Env, v: word.Value): int {
             est = s_est
         }
     } else if hi == word.HiObject {
+        // Repeated small responses can skip the shape lookup. A larger next value still grows normally.
+        ema := u64(env.jobs.json_stringify_cache.ema_out_len)
+        ema_est := ema +% (ema >> 3)
+        if ema != 0 && ema_est <= est {
+            return InlineOutputBytes
+        }
         c := env.s.c
         bt := &*env.s.bt
         if r0 := bt.ReadCell(c, ref_idx, cage.ObjectHeaderBytes) {
@@ -130,8 +136,6 @@ EstimateStringifyCap(env: &runtime.Env, v: word.Value): int {
                 }
             }
         }
-        ema := u64(env.jobs.json_stringify_cache.ema_out_len)
-        ema_est := ema +% (ema >> 3)
         if ema_est > est {
             est = ema_est
         }
@@ -206,7 +210,8 @@ Stringify(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
         }
     }
     // 5-8. The gap from space.
-    gap := Gap(env, runtime.Arg(&*env, fp, 2))
+    space := runtime.Arg(&*env, fp, 2)
+    gap := if space == word.Undefined { word.Undefined } else { Gap(env, space) }
     if word.IsSentinel(gap) {
         return gap
     }

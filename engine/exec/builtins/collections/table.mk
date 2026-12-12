@@ -275,15 +275,15 @@ FreeBucket(env: &runtime.Env, t: &TableView, key_hash: u32): ?u32 {
     return none
 }
 
+// Only the bucket indices are raw. The adjacent entries hold traced keys and values.
+ResetBuckets(env: &runtime.Env, t: &TableView): bool {
+    return env.s.bt.FillRawSlots(env.s.c, t.idx, t.size, SlotOff(TSlotBuckets), t.cap *% 2, u64(coll.EmptyBucket))
+}
+
 /// Rebuilds all buckets for compacted live entries `0..live`.
 ReindexBuckets(env: &runtime.Env, t: &TableView, live: u32): bool {
-    mask := t.cap *% 2 -% 1
-    var b: u32 = 0
-    for b <= mask {
-        if !SetTableRaw64(env, t, TSlotBuckets +% b, u64(coll.EmptyBucket)) {
-            return false
-        }
-        b = b +% 1
+    if !ResetBuckets(env, t) {
+        return false
     }
     var i: u32 = 0
     for i < live {
@@ -625,13 +625,9 @@ CollectionClear(env: mut runtime.Env, fp: u64, stride: u32): bool {
         }
         i = i +% 1
     }
-    var b: u32 = 0
-    for b < tv.cap *% 2 {
-        if !SetTableRaw64(&*env, &tv, TSlotBuckets +% b, u64(coll.EmptyBucket)) {
-            _ = runtime.InternalIn(env)
-            return false
-        }
-        b = b +% 1
+    if !ResetBuckets(&*env, &tv) {
+        _ = runtime.InternalIn(env)
+        return false
     }
     if !SetTableCounts(&*env, &tv, 0, 0) || !SetTableCompactGen(&*env, &tv, cgen) {
         _ = runtime.InternalIn(env)
@@ -798,12 +794,8 @@ export RehashCollectionTable(env: mut runtime.Env, col_idx: u32, is_map: bool): 
 
     // Clear all bucket slots to EmptyBucket before re-inserting live entries under fresh hashes.
     bucket_count := tv0.cap *% 2
-    var bi: u32 = 0
-    for bi < bucket_count {
-        if !SetTableRaw64(&*env, &tv0, TSlotBuckets +% bi, u64(coll.EmptyBucket)) {
-            fail vm.RangeError
-        }
-        bi = bi +% 1
+    if !ResetBuckets(&*env, &tv0) {
+        fail vm.RangeError
     }
 
     mask := bucket_count -% 1

@@ -1,5 +1,5 @@
 // Why: strings, scans, and hashes need zero-copy byte spans and atomic aux8/aux16 accessors over live object-cage cells after a single HV4 bounds check.
-// What: BlockTable.CellBytes, CellWriteBytes, MoveBufferBytes, CellLoadAux8, CellStoreAux8, CellFetchOrAux8, and CellLoadAux16.
+// What: BlockTable.CellBytes, CellWriteBytes, MoveBufferBytes, FillRawSlots, CellLoadAux8, CellStoreAux8, CellFetchOrAux8, and CellLoadAux16.
 // How: validates the cell and byte range (>= offset 8, excluding word 0) once via CellSpanAddr, asserts in non-Release builds on refusal, and accesses aux8/aux16 atomically at sub-word width.
 
 import cage
@@ -62,6 +62,23 @@ export BlockTable.MoveBufferBytes(
     }
     if count != 0 {
         RawMoveBytes(dst_addr, src_addr, Cast[int](count))
+    }
+    return true
+}
+
+/// Resets a contiguous range of aligned raw 64-bit slots with one bounds check. The caller
+/// must exclude reference-bearing slots, which require the heap write barrier. Returns false
+/// for a misaligned or out-of-cell range, before any stores occur.
+export BlockTable.FillRawSlots(&self, c: &cage.Cage, idx: u32, cell_size: u64, off: u64, count: u32, value: u64): bool {
+    if off % 8 != 0 {
+        return false
+    }
+    addr := self.CellSpanAddr(c, idx, cell_size, off, u64(count) * 8) else {
+        return false
+    }
+    // Use the same relaxed, tear-free stores as CellStoreValue under concurrent marking.
+    for i in 0..count {
+        RawAtomicU64(u64(addr) +% u64(i) *% 8).Store(value, atomic.Relaxed)
     }
     return true
 }
