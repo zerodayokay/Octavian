@@ -5,7 +5,9 @@
 // Follow bound targets and proxies without observable property reads. Restore
 // the active realm on every return, including throws and termination.
 
+import oct_heap.cage
 import oct_heap.word
+import oct_object.shape
 import oct_object.cell
 import oct_object.closure
 import oct_object.exotic
@@ -77,6 +79,7 @@ export ConstructorPrototype(env: mut Env, ctor: word.Value, fallback: realm.Intr
     if !word.IsObject(ctor) {
         return word.Undefined
     }
+    if proto := OwnConstructorPrototype(&*env, ctor) { return proto }
     t := ReserveTopWith(env, &[ctor]) else {
         return word.Exc
     }
@@ -148,4 +151,22 @@ DynamicPrototype(env: mut Env, t: &Temps, nt_slot: u64, kind: i32): word.Value {
         return CaptureListAtIn(&*env, word.RefIndex(cl), AsyncGenProtoSlotCount, AsyncGenFnProtoIndex)
     }
     return env.realm.GetIntrinsic(realm.IntrinsicId.FunctionProto)
+}
+
+// Avoid creating temporaries for an ordinary own data property. In
+// particular, an uninitialized lazy prototype, a proxy or a non-object
+// still needs the normal lookup and realm-dependent fallback.
+OwnConstructorPrototype(env: &Env, ctor: word.Value): ?word.Value {
+    header := env.s.bt.ReadCell(env.s.c, word.RefIndex(ctor), cage.ObjectHeaderBytes) else { return none }
+    sid := header.U32(cage.OffShapeId)
+    rec := env.ss.GetShape(sid)
+    if (rec.instance_type != cell.InstanceClassConstructor && rec.instance_type != cell.InstanceFunction) ||
+        (rec.flags & (shape.ShapeFlagDictionary | shape.ShapeFlagExoticGet)) != 0 { return none }
+    d := rec.descriptors.FindNewest(u32(rec.prop_count), env.names.prototype) else { return none }
+    if (shape.DescriptorAttrs(d) & shape.AttrAccessor) != 0 { return none }
+    loc := shape.ResolveSlot(&rec, shape.DescriptorSlot(d))
+    if !loc.is_inline { return none }
+    r := header.Resize(cell.ObjectCellSize(u32(rec.internal_words), u32(rec.inline_cap))) else { return none }
+    v := r.Value(loc.inline_byte_offset)
+    return if word.IsObject(v) { some(v) } else { none }
 }

@@ -63,6 +63,7 @@ FindPrivateOnObj(env: mut Env, obj_idx: u32, pn_idx: u32): ?elements.Property {
 // with value `t[val_slot]` and a descriptor matching its private element kind.
 // Throws TypeError if already present on `obj` (ECMA-262 7.3.27 / 7.3.28).
 AddPrivateOnRooted(env: mut Env, t: &Temps, obj_slot: u64, pn_idx: u32, val_slot: u64, kind: shape.PrivateKind): word.Value {
+    if hit := AddInlinePrivate(env, t, obj_slot, pn_idx, val_slot, kind) { return hit }
     attrs := shape.PrivateAttrs(kind)
     // Check existing & grow overflow store while obj + val stay rooted.
     res_check := CheckPrivateLayout(env, word.RefIndex(t.Load(&*env.vs, obj_slot)), pn_idx)
@@ -537,6 +538,14 @@ GetPrivateAt(env: mut Env, fp: u64, x: &Exited): word.Value {
     if !word.IsSymbol(pn_w) || !symbol.IsPrivateName(env.s.Cells(), word.RefIndex(pn_w)) {
         return InternalIn(env)
     }
+    if slot := InlinePrivate(&*env, o, pn_w) {
+        if (slot.attrs & shape.AttrAccessor) == 0 { return slot.val }
+        getter := prop.PairGetter(&HeapOf(mut *env.s), slot.val)
+        if word.IsUndefined(getter) {
+            return ThrowIn(env, ErrorKind.TypeError, "Private accessor was defined without a getter")
+        }
+        return Call0(env, getter, o)
+    }
     t := ReserveTopWith(env, &[o, pn_w, word.Undefined]) else {
         return word.Exc
     }
@@ -566,6 +575,22 @@ SetPrivateAt(env: mut Env, fp: u64, x: &Exited): word.Value {
     }
     if !word.IsSymbol(pn_w) || !symbol.IsPrivateName(env.s.Cells(), word.RefIndex(pn_w)) {
         return InternalIn(env)
+    }
+    if slot := InlinePrivate(&*env, o, pn_w) {
+        if (slot.attrs & shape.AttrAccessor) != 0 {
+            setter := prop.PairSetter(&HeapOf(mut *env.s), slot.val)
+            if word.IsUndefined(setter) {
+                return ThrowIn(env, ErrorKind.TypeError, "Private accessor was defined without a setter")
+            }
+            result := CallFunction(env, setter, o, &[v])
+            return if word.IsSentinel(result) { result } else { word.Undefined }
+        }
+        if (slot.attrs & shape.AttrWritable) == 0 {
+            return ThrowIn(env, ErrorKind.TypeError, "Private method is not writable")
+        }
+        var heap := HeapOf(mut *env.s)
+        if !heap.StoreValue(slot.obj, slot.bytes, slot.off, v) { return InternalIn(env) }
+        return word.Undefined
     }
     t := ReserveTopWith(env, &[o, pn_w, v, word.Undefined]) else {
         return word.Exc

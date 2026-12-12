@@ -913,8 +913,15 @@ NewOrdinaryObject(env: mut Env, proto: word.Value, fallback: realm.IntrinsicId):
         }
     }
     sid := try env.ss.GetOrCreateRootShape(env.agent, shape.MakeRootShapeKey(cell.InstanceOrdinary, key, 4, 0, env.realm.Subspace(), owner))
+    // The shape above fixes the capacity at four with no internal words.
+    // Initialize the two ref32 halves and every unused slot in one store.
+    body := [u64(0), word.Undefined, word.Undefined, word.Undefined, word.Undefined]
+    if fresh := TryFreshObject(env.s.c, &*env.s.bt, mut *env.s.nursery, mut *env.s.agent_cx, sid, &body) {
+        return fresh
+    }
+    var target_heap := HeapOf(mut *env.s)
     rec := env.ss.GetShape(sid)
-    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots)
+    o := try closure.NewObjectCell(mut target_heap, sid, &rec, elements.KindPackedInt32, &closure.NoSlots)
     return word.EncodeObject(o.idx) else {
         fail vm.RangeError
     }
