@@ -4,6 +4,8 @@
 //   - `Math.floor(x)` inline: `CheckFunction(callee, %Math.floor%)`, then a Number `x` takes `Float64Floor` and boxes
 //     an Int32 when the floor is one (never `-0`, which `Float64IsInt32` excludes), else a Double; any other `x`
 //     takes the generic `CallJs`, which runs `ToNumber` and may run script.
+//   - `Math.imul` on two Int32 operands and `Number.isNaN` on a Number
+//     lower to pure arithmetic. Guard failures resume at the original call.
 //   - `Array.prototype.push(v)`: a direct 3-argument shim call (`LowHostBuiltinDirect`,
 //     `HeliosClusterBuiltinDirect(cx, callee, this, arg0)`, like `W3B`'s RegExp leaf) that runs the builtin's fast
 //     path with no `VmStack` native frame, no `EnterNative` and no `AdapterCallNative`, after checking the callee is
@@ -38,6 +40,10 @@ export enum LowBuiltin: u8 {
     None
     /// `%Math.floor%`.
     MathFloor
+    /// %Math.imul%.
+    MathImul
+    /// %Number.isNaN%.
+    NumberIsNaN
     /// `%Array.prototype.push%`.
     ArrayPush
     /// `%String%`.
@@ -51,6 +57,10 @@ export struct LowBuiltinOrds {
     export ready: bool
     /// `%Math.floor%`'s, or `LowNoOrdinal`.
     export floor: u32
+    /// %Math.imul%, or LowNoOrdinal.
+    export imul: u32
+    /// %Number.isNaN%, or LowNoOrdinal.
+    export is_nan: u32
     /// `%Array.prototype.push%`'s, or `LowNoOrdinal`.
     export push: u32
     /// `%String%`'s, or `LowNoOrdinal`.
@@ -63,7 +73,8 @@ export const LowNoOrdinal: u32 = 0xFFFF_FFFF
 
 /// The unresolved ordinals (`LowState`'s initial value).
 export LowBuiltinOrdsUnresolved(): LowBuiltinOrds {
-    return LowBuiltinOrds(ready: false, floor: LowNoOrdinal, push: LowNoOrdinal, string: LowNoOrdinal)
+    return LowBuiltinOrds(ready: false, floor: LowNoOrdinal, imul: LowNoOrdinal, is_nan: LowNoOrdinal,
+        push: LowNoOrdinal, string: LowNoOrdinal)
 }
 
 /// The builtins' native ordinals from the generated tables (their indexes in `install.Natives`): O(table rows).
@@ -71,6 +82,8 @@ export LowBuiltinOrdinals(): LowBuiltinOrds {
     return LowBuiltinOrds(
         ready: true,
         floor: LowOrdinalOr(table.NativeOrdinalOfMethod(realm.IntrinsicId.Math, "floor")),
+        imul: LowOrdinalOr(table.NativeOrdinalOfMethod(realm.IntrinsicId.Math, "imul")),
+        is_nan: LowOrdinalOr(table.NativeOrdinalOfMethod(realm.IntrinsicId.Number, "isNaN")),
         push: LowOrdinalOr(table.NativeOrdinalOfMethod(realm.IntrinsicId.ArrayProto, "push")),
         string: LowOrdinalOr(table.NativeOrdinalOfIntrinsic(realm.IntrinsicId.String)),
     )
@@ -83,6 +96,8 @@ export LowResolveBuiltinOrds(native_base: u32): LowBuiltinOrds {
     return LowBuiltinOrds(
         ready: true,
         floor: LowFnIndexOf(native_base, ords.floor),
+        imul: LowFnIndexOf(native_base, ords.imul),
+        is_nan: LowFnIndexOf(native_base, ords.is_nan),
         push: LowFnIndexOf(native_base, ords.push),
         string: LowFnIndexOf(native_base, ords.string),
     )
@@ -112,6 +127,8 @@ export LowBuiltinOf(ords: &LowBuiltinOrds, target: u32): LowBuiltin {
     if target == ords.floor {
         return LowBuiltin.MathFloor
     }
+    if target == ords.imul { return LowBuiltin.MathImul }
+    if target == ords.is_nan { return LowBuiltin.NumberIsNaN }
     if target == ords.push {
         return LowBuiltin.ArrayPush
     }
@@ -121,7 +138,7 @@ export LowBuiltinOf(ords: &LowBuiltinOrds, target: u32): LowBuiltin {
     return LowBuiltin.None
 }
 
-// Lowers a 1-argument call of a builtin named by the site's single-target profile; false leaves the call to the rest
+// Lowers a builtin named by the site's single-target profile. False leaves the call to the rest
 // of `LowEmitCallOp`. `has_this` distinguishes `Call` (a method call) from `CallUndefThis`.
 LowEmitBuiltinCall[V: ValidityCells](
     st: mut LowState,
@@ -136,7 +153,7 @@ LowEmitBuiltinCall[V: ValidityCells](
     dest: u32,
     has_this: bool,
 ): layout.CompileError!bool {
-    if prof.ntargets != 1 || run.count != 1 {
+    if prof.ntargets != 1 || (run.count != 1 && run.count != 2) {
         return false
     }
     if !st.builtins.ready {
@@ -144,8 +161,18 @@ LowEmitBuiltinCall[V: ValidityCells](
     }
     target := prof.targets[0]
     kind := LowBuiltinOf(&st.builtins, target)
+    if kind == LowBuiltin.None || (run.count == 2) != (kind == LowBuiltin.MathImul) {
+        return false
+    }
     arg0 := try b.Reg(int(run.val))
     return match kind {
+        .MathImul {
+            arg1 := try b.Reg(int(run.val) + 1)
+            try LowEmitImul(b, g, cells, callee, arg0, arg1, dest, target)
+        }
+        .NumberIsNaN {
+            try LowEmitIsNaN(b, g, cells, callee, arg0, dest, target)
+        }
         .MathFloor {
             if !has_this || b.SiteHolds(helios_ir.CheckKind.Function) {
                 false
@@ -165,6 +192,45 @@ LowEmitBuiltinCall[V: ValidityCells](
         }
         .None { false }
     }
+}
+
+// ECMA-262 21.3.2.20 Math.imul (sec-math.imul)
+// On Int32 inputs, ToUint32 preserves all bits. The low word is the
+// signed result, including zero. Neither overflow nor -0 needs an exit.
+LowEmitImul[V: ValidityCells](
+    b: mut Builder, g: mut helios_ir.Graph, cells: &V, callee: helios_ir.NodeId,
+    left: helios_ir.NodeId, right: helios_ir.NodeId, dest: u32, target: u32,
+): layout.CompileError!bool {
+    if b.SiteHolds(helios_ir.CheckKind.Function) || b.SiteHolds(helios_ir.CheckKind.Int32) { return false }
+    try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.Function, helios_ir.Op.CheckFunction, callee, u64(target))
+    tag := u64(u8(helios_ir.TagKind.Int32))
+    try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.Int32, helios_ir.Op.CheckTag, left, tag)
+    try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.Int32, helios_ir.Op.CheckTag, right, tag)
+    blk := b.Block()
+    x := try g.Add(blk, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, &[left])
+    y := try g.Add(blk, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, &[right])
+    product := try g.Add(blk, helios_ir.Op.Int32Mul, helios_ir.Rep.Int32, &[x, y])
+    result := try g.Add(blk, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[product])
+    try b.SetReg(int(dest), result)
+    return true
+}
+
+// ECMA-262 21.1.2.4 Number.isNaN (sec-number.isnan)
+// This predicate never coerces its argument. Non-numeric arguments go
+// to the original call, which also handles a replaced method.
+LowEmitIsNaN[V: ValidityCells](
+    b: mut Builder, g: mut helios_ir.Graph, cells: &V, callee: helios_ir.NodeId,
+    arg: helios_ir.NodeId, dest: u32, target: u32,
+): layout.CompileError!bool {
+    if b.SiteHolds(helios_ir.CheckKind.Function) || b.SiteHolds(helios_ir.CheckKind.Number) { return false }
+    try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.Function, helios_ir.Op.CheckFunction, callee, u64(target))
+    try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.Number, helios_ir.Op.CheckTag, arg, u64(u8(helios_ir.TagKind.Number)))
+    blk := b.Block()
+    x := try g.Add(blk, helios_ir.Op.UnboxFloat64, helios_ir.Rep.Float64, &[arg])
+    test_nan := try g.Add(blk, helios_ir.Op.Float64IsNaN, helios_ir.Rep.Bit, &[x])
+    result := try g.Add(blk, helios_ir.Op.BoxBit, helios_ir.Rep.Tagged, &[test_nan])
+    try b.SetReg(int(dest), result)
+    return true
 }
 
 // ECMA-262 22.1.1.1 String ( value ) (sec-string-constructor-string-value), called (no NewTarget) with one argument:

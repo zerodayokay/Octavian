@@ -703,7 +703,7 @@ LowEmitCallOp[S: LowSource, V: ValidityCells](st: mut LowState, src: &S, b: mut 
         return try LowEmitDirectShimCall(st, b, g, LowHostRegExpDirect, callee, this_n, try b.Reg(int(run.val)), dest)
     }
 
-    // Builtin call intrinsics: `Math.floor`, `Array.prototype.push`, `String`.
+    // Builtin call intrinsics with monomorphic feedback.
     if try LowEmitBuiltinCall(st, b, g, cells, src.NativeBase(), &prof, callee, this_n, &run, dest, has_this) {
         return true
     }

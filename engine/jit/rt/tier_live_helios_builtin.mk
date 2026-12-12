@@ -1,6 +1,6 @@
 // Call-site hydration for Helios O2's builtin call intrinsics: a call site whose
-// merged Ray/Glint feedback names exactly one target that is a builtin the lowering knows (`Math.floor`,
-// `Array.prototype.push`, `String`) gets that target in its `SiteProfile`, as `PopulateHostFastHints` gives a bound
+// merged Ray/Glint feedback names one recognized builtin gets that target
+// in its `SiteProfile`, as `PopulateHostFastHints` gives a bound
 // host function's, in the compiled function and in every inlined callee. The lowering still checks the callee at run
 // time (a `CheckFunction` guard, or the direct leaf's own check), so feedback can only choose the code, never its
 // meaning.

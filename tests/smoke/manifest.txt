@@ -66,6 +66,7 @@ module_link.js
 module_locations.mjs
 module_pending.mjs
 module_urls.mjs
+numeric_calls.js
 numeric_input.js
 numeric_windows.js
 object.js
