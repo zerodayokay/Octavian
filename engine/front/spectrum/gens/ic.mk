@@ -609,10 +609,24 @@ TryLowerEnvOp(g: &Gen, ar: &Arena, lg: &LoopGen, op: ops.Op): ?EnvOpArm {
                         fr.call_regs = push.callee_regs
                         return sem.FallbackWord
                     }
-                    if push.threw {
-                        fr.thrown = ip
-                        fr.env.s.agent_cx.lumen_pc = ip
-                        return word.Exc
+                    if result := push.result {
+                        if runtime.Unlikely(word.IsSentinel(result)) {
+                            fr.thrown = ip
+                            fr.env.s.agent_cx.lumen_pc = ip
+                            return result
+                        }
+                        // The call flushed its operands. The result is now
+                        // newer than the caller's VM stack copy.
+                        regs[Cast[int](d)] = result
+                        fr.regs_flushed = false
+                        if runtime.Unlikely($eops.NeedsSafepoint(&*fr.env)) {
+                            $flush(&*regs, fr)
+                            fr.thrown = Trunc[u32](next_u64)
+                            fr.call_next_pc = Trunc[u32](next_u64)
+                            fr.call_action = $act_poll
+                            return sem.FallbackWord
+                        }
+                        become $ntbl[Cast[int](code[Cast[int](next_u64)])](Trunc[u32](next_u64), code, regs, fr)
                     }
                     fr.thrown = ip
                     fr.call_action = $act_env

@@ -37,10 +37,11 @@ import std.runtime
 /// Namespace type passed into `gen gens.RayDispatchEnv(rt.Rt, runtime.RayRt, runtime.RayEnvOps)`.
 export struct RayEnvOps {}
 
-/// Result of attempting a fast inline Ray-to-Ray call.
+/// An inline Ray call either pushed a frame, completed with a value
+/// (including an exception), or left the operands alone for the slow call.
 export struct FastCallPush {
     export ok: bool
-    export threw: bool
+    export result: ?word.Value
     export callee_fp: u64
     export callee_fn: u32
     export callee_regs: u32
@@ -49,12 +50,18 @@ export struct FastCallPush {
 
 const FastCallMiss: FastCallPush = FastCallPush(
     ok: false,
-    threw: false,
+    result: none,
     callee_fp: 0,
     callee_fn: 0,
     callee_regs: 0,
     same_fn: false,
 )
+
+CompletedCall(result: word.Value): FastCallPush {
+    var completed := FastCallMiss
+    completed.result = some(result)
+    return completed
+}
 
 // ============================================================================================================
 // 1. Monomorphic GlobalCell ICs (`GetGlobal` / `SetGlobal`)
@@ -707,10 +714,10 @@ export RayEnvOps.TryPushFastRayCall(
         return FastCallMiss
     }
     f_idx := word.RefIndex(callee_val)
-    cells := env.s.Cells()
-    sid := cells.bt.CellLoadShapeId(cells.c, f_idx, cage.ObjectHeaderBytes)
-    rec := env.ss.GetShape(sid)
-    // Fast guard: plain sync JS function closure (not Proxy, Bound, ClassConstructor, Generator, Async, or cross-realm).
+    header := env.s.bt.ReadCell(env.s.c, f_idx, cage.ObjectHeaderBytes) else { return FastCallMiss }
+    rec := env.ss.GetShape(header.U32(cage.OffShapeId))
+    // Accept ordinary sync functions and builtin methods. Bound and
+    // exotic calls must preserve their target's argument and realm rules.
     t := rec.instance_type
     if (rec.flags & shape.ShapeFlagCallable) == 0 ||
         !cell.IsFunctionType(t) ||
@@ -721,12 +728,12 @@ export RayEnvOps.TryPushFastRayCall(
         t == cell.InstanceAsyncGeneratorFunction {
         return FastCallMiss
     }
-    var h := HeapOf(mut *env.s)
-    callee_rid := closure.FunctionRealmId(&h, f_idx)
+    callee := header.Resize(closure.OffHomeObject) else { return FastCallMiss }
+    callee_rid := callee.U32(closure.OffFunctionRealm)
     if callee_rid != 0 && callee_rid != env.realm.Id() {
         return FastCallMiss
     }
-    callee_fn := closure.FunctionIndex(&h, f_idx)
+    callee_fn := callee.U32(closure.OffFunctionIndex)
     if callee_fn == env.natives.ScopeIndex() {
         return FastCallMiss
     }
@@ -743,7 +750,14 @@ export RayEnvOps.TryPushFastRayCall(
         }
     }
     if e.Kind() != trusted.CodeKindRay {
-        return FastCallMiss
+        if e.Kind() != trusted.CodeKindNative || t != cell.InstanceMethodFunction ||
+            rec.internal_words != Trunc[u8](closure.FunctionInternalWords(1)) ||
+            callee.U32(closure.OffCaptureCount) != 1 { return FastCallMiss }
+        result := TryAsyncRequestCall(env, &callee, callee_fn, this_val, caller_fp, first_arg_reg, argc) else {
+            return FastCallMiss
+        }
+        RayRt.Cov(&*env.s.agent_cx, CovCall)
+        return CompletedCall(result)
     }
     // Verify image is present before pushing.
     if env.code.States().Verified(callee_fn).IsNone() {
@@ -759,18 +773,18 @@ export RayEnvOps.TryPushFastRayCall(
     RayRt.Cov(&*env.s.agent_cx, CovCall)
     if env.s.agent_cx.js_depth >= env.s.agent_cx.js_depth_limit {
         _ = ThrowIn(env, ErrorKind.RangeError, "Maximum call stack size exceeded")
-        return FastCallPush(ok: false, threw: true, callee_fp: 0, callee_fn: 0, callee_regs: 0, same_fn: false)
+        return CompletedCall(word.Exc)
     }
     callee_fp := env.s.agent_cx.vm_sp
     bytes := stack.LumenFrameBytes(arity, regs, u64(argc))
     if bytes > Room(&*env.s.agent_cx, callee_fp) {
         var rh := roots.Heap.NewRunning(mut *env.s.agent_cx, env.pk, &*env.code) else {
             _ = InternalIn(env)
-            return FastCallPush(ok: false, threw: true, callee_fp: 0, callee_fn: 0, callee_regs: 0, same_fn: false)
+            return CompletedCall(word.Exc)
         }
         if word.IsSentinel(GrowVmStack(mut rh, mut *env.vs, callee_fp, bytes)) {
             MaterializePendingError(env)
-            return FastCallPush(ok: false, threw: true, callee_fp: 0, callee_fn: 0, callee_regs: 0, same_fn: false)
+            return CompletedCall(word.Exc)
         }
     }
     cf := CallFrame(
@@ -794,7 +808,7 @@ export RayEnvOps.TryPushFastRayCall(
     env.jobs.ray_ic.inline_calls = env.jobs.ray_ic.inline_calls +% 1
     return FastCallPush(
         ok: true,
-        threw: false,
+        result: none,
         callee_fp: callee_fp,
         callee_fn: callee_fn,
         callee_regs: total_regs,

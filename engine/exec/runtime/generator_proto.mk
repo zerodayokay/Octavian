@@ -465,7 +465,7 @@ SetupSpecialFunctionClosure(env: mut Env, fw: word.Value, inst_type: u16, size: 
     }
     defer Release(env, t)
     // Only attach full prototypes when the realm has PromiseInternalNative / FunctionProto installed.
-    if PromiseInternalIndex(env).IsNone() || !word.IsObject(env.realm.GetIntrinsic(realm.IntrinsicId.FunctionProto)) {
+    if PromiseInternalIndex(&*env).IsNone() || !word.IsObject(env.realm.GetIntrinsic(realm.IntrinsicId.FunctionProto)) {
         if inst_type == cell.InstanceGeneratorFunction || inst_type == cell.InstanceAsyncGeneratorFunction {
             gp := NewOrdinaryObject(env, word.Undefined, realm.IntrinsicId.ObjectProto) else err {
                 return Fault(env, err)

@@ -108,7 +108,7 @@ NewConstructiblePromiseFunction(env: mut Env, kind: i32, length: u32, k: u32, t:
 // A promise function cell of shape `sid` with `k` captures: capture 0 `kind`, the others undefined until the caller
 // installs them (closure.InitCapture, before its next allocation).
 NewPromiseFnCell(env: mut Env, sid: u32, kind: i32, k: u32): vm.Error!u32 {
-    idx := PromiseInternalIndex(env) else {
+    idx := PromiseInternalIndex(&*env) else {
         fail vm.RangeError
     }
     if k == 0 || k > MaxPromiseCaptures {

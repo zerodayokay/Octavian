@@ -4,9 +4,11 @@
 // How: A traced capture list holds two tagged cursors and a circular array.
 // Growth copies live entries in order before publishing the replacement.
 
+import oct_front.lumen
 import oct_heap.barrier
 import oct_heap.cage
 import oct_heap.cx
+import oct_heap.stack
 import oct_heap.trusted
 import oct_heap.word
 import oct_object.closure
@@ -121,22 +123,55 @@ AsyncGenEnqueue(env: mut Env, t: &Temps, gen_slot: u64, mode: i32, val_slot: u64
     return AppendRequest(env, &q, t, mode, val_slot, cap_base)
 }
 
-// While a generator is already running, appending a request cannot
-// resume it. With space in both the FIFO and nursery, the native call
-// frame roots the receiver and argument until the stores complete.
-TryRunningRequest(env: mut Env, fp: u64, mode: i32): ?word.Value {
+AsyncRequestMode(callee: &trusted.CellReader): ?i32 {
+    method := callee.Resize(closure.CaptureOffset(1)) else { return none }
+    kind := method.Value(closure.CaptureOffset(0))
+    if !word.IsInt32(kind) { return none }
+    return match word.UnboxInt32(kind) {
+        KindAsyncGenNext { some(lumen.ResumeNext) }
+        KindAsyncGenReturn { some(lumen.ResumeReturn) }
+        KindAsyncGenThrow { some(lumen.ResumeThrow) }
+        _ { none }
+    }
+}
+
+// Ray has already flushed the caller's registers. Check the actual
+// function and its private operation tag, never the method name. A miss
+// must happen before allocation or any change to the request queue.
+TryAsyncRequestCall(
+    env: mut Env, callee: &trusted.CellReader, fn_index: u32, receiver: word.Value,
+    fp: u64, first: u32, argc: u32,
+): ?word.Value {
+    if !word.IsObject(receiver) || env.host_event_loop.IsSome() ||
+        env.realm.SecondaryRealmCount() != 0 || env.pk.Pending() ||
+        env.s.agent_cx.js_depth >= env.s.agent_cx.js_depth_limit ||
+        stack.LumenFrameBytes(0, 0, u64(argc)) > Room(&*env.s.agent_cx, env.s.agent_cx.vm_sp) {
+        return none
+    }
+    ray := env.ray else { return none }
+    if ray.run_env.IsNone() { return none }
+    mode := AsyncRequestMode(callee) else { return none }
+    internal := PromiseInternalIndex(&*env) else { return none }
+    if internal != fn_index { return none }
+    argument := if argc == 0 { word.Undefined } else { env.vs.ReadReg(fp, first) }
+    return TryRunningRequest(env, receiver, argument, mode)
+}
+
+// Appending to a running generator cannot resume it. With room in both
+// the FIFO and nursery the caller's live frame roots both operands until
+// the last store. Nothing after the nursery bump can decline the call.
+TryRunningRequest(env: mut Env, receiver: word.Value, argument: word.Value, mode: i32): ?word.Value {
     if !PromiseLocationsValid(&*env) { return none }
-    header := GeneratorHeader(&*env, env.vs.ReadReg(fp, 0), GenKindAsyncGen) else { return none }
+    header := GeneratorHeader(&*env, receiver, GenKindAsyncGen) else { return none }
     state := GenStateOfHeader(header)
     if state != GenStateExecuting && state != GenStateAwaitingReturn { return none }
-    q := ReadRequests(&*env, word.RefIndex(env.vs.ReadReg(fp, 0))) else { return none }
+    q := ReadRequests(&*env, word.RefIndex(receiver)) else { return none }
     if q.count == q.capacity { return none }
     sid := env.jobs.builtin_shapes.promise
     fresh := TryFreshObject(env.s.c, &*env.s.bt, mut *env.s.nursery, mut *env.s.agent_cx, sid, &PendingBody) else {
         return none
     }
     if word.IsSentinel(fresh) { return some(fresh) }
-    argument := Arg(&*env, fp, 0)
     if !StoreRequest(env.s.c, mut *env.s.bt, mut *env.s.bctx, mut *env.s.agent_cx, &q, mode, argument, fresh) {
         return some(InternalIn(env))
     }

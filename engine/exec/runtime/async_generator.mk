@@ -35,7 +35,7 @@ AsyncGenRejectHead(env: mut Env, t: &Temps, gen_slot: u64, err_slot: u64): word.
 
 // ECMA-262 27.6.1.2-4 %AsyncGeneratorPrototype%.{next, throw, return} (ALWAYS returns a Promise!).
 AsyncGenProtoMethodNative(env: mut Env, fp: u64, mode: i32): word.Value {
-    if queued := TryRunningRequest(env, fp, mode) { return queued }
+    if queued := TryRunningRequest(env, env.vs.ReadReg(fp, 0), Arg(&*env, fp, 0), mode) { return queued }
     this_v := env.vs.ReadReg(fp, 0)
     arg := Arg(&*env, fp, 0)
     // %Promise% has a fixed prototype. The executor and its resolving

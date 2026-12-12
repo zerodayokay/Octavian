@@ -44,13 +44,10 @@ TrackRejection(env: mut Env, promise: word.Value, op: RejectionOp) {
 
 /// The function index of PromiseInternalNative (promise_internal.mk), which every function the promise operations
 /// make names; none when the realm has none (the caller fails with an internal error, G1).
-PromiseInternalIndex(env: mut Env): ?u32 {
-    var h := HeapOf(mut *env.s)
+PromiseInternalIndex(env: &Env): ?u32 {
     f := env.realm.GetIntrinsic(realm.IntrinsicId.PromiseInternal)
-    if !word.IsObject(f) {
-        return none
-    }
-    return some(closure.FunctionIndex(&h, word.RefIndex(f)))
+    if !word.IsObject(f) { return none }
+    return some(env.s.bt.CellLoadRef32(env.s.c, word.RefIndex(f), closure.OffCaptureCount, closure.OffFunctionIndex))
 }
 
 /// %Promise.prototype% as a root shape's prototype, or none in a realm without the Promise intrinsics.

@@ -102,7 +102,7 @@ export FreezeIntrinsics(env: mut Env): bool {
     var ok := true
 
     // 1. Eagerly materialize and freeze all 9 lazy generator/async primordials BEFORE freezing parent prototypes.
-    if PromiseInternalIndex(env).IsSome() && word.IsObject(env.realm.GetIntrinsic(realm.IntrinsicId.FunctionProto)) {
+    if PromiseInternalIndex(&*env).IsSome() && word.IsObject(env.realm.GetIntrinsic(realm.IntrinsicId.FunctionProto)) {
         gen_cl := GetGeneratorProtos(env)
         if word.IsObject(gen_cl) {
             if !FreezeCaptureListSlots(env, gen_cl, GenProtoSlotCount) {

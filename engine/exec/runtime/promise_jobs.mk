@@ -67,7 +67,7 @@ NewReactionRecord(env: mut Env, t: &Temps, cap: u64, handlers: u64, settled: ?u6
     sid := PromiseRecordShape(env, ReactionCaptures) else err {
         return Fault(env, err)
     }
-    idx := PromiseInternalIndex(env) else {
+    idx := PromiseInternalIndex(&*env) else {
         return InternalIn(env)
     }
     rec := env.ss.GetShape(sid)
@@ -209,7 +209,7 @@ export IsReactionJob(env: mut Env, job: word.Value): bool {
         return false
     }
     defer Release(env, t)
-    idx := PromiseInternalIndex(env) else {
+    idx := PromiseInternalIndex(&*env) else {
         return false
     }
     var h := HeapOf(mut *env.s)
