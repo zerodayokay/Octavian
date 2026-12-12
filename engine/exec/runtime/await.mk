@@ -158,14 +158,14 @@ LinkOwnedAwait(env: mut Env, fp: u64, x: &Exited, reg: u32, source: AwaitSource)
     if source == AwaitSource.Plain {
         return QueueAwait(env, env.vs.ReadReg(fp, reg), In(&*env, fp, x, 1))
     }
-    p := word.RefIndex(In(&*env, fp, x, 1))
     if source == AwaitSource.Fulfilled {
+        p := word.RefIndex(In(&*env, fp, x, 1))
         queued := QueueAwait(env, env.vs.ReadReg(fp, reg), PromiseWord(&*env, p, OffPromiseResult))
         if word.IsSentinel(queued) { return queued }
     } else {
         g := word.RefIndex(env.vs.ReadReg(fp, reg))
         cached := env.s.bt.CellLoadValue(env.s.c, g, GenCellBytes, OffGenAwaitJob)
-        if !AppendReaction(env, p, cached) { return InternalIn(env) }
+        if !AppendReaction(env, word.RefIndex(In(&*env, fp, x, 1)), cached) { return InternalIn(env) }
     }
     if !MarkHandled(env, word.RefIndex(In(&*env, fp, x, 1))) { return InternalIn(env) }
     return word.Undefined
