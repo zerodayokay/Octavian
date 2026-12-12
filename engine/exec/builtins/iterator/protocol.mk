@@ -1,11 +1,10 @@
-// Why: Implement shared ECMA-262 Clause 7.4 iterator protocol operations, interrupt polling, and `SetterThatIgnoresPrototypeProperties`.
-// What: `Poll`, `InternAtom`, `GetNamedProp`, `Truthy`, `CountWord`, `ToIntegerOrInfinityDouble`, `GetMethodNamed`, `GetMethodSymbol`, `GetIteratorDirect`, `GetIteratorFlattenable`, `IterStep`, `IteratorStep`, `IteratorStepValue`, `IteratorClose`, `IfAbruptCloseIterator`, `CreateIteratorResultObject`, and `SetterThatIgnoresPrototypeProperties`.
+// Why: Implement shared ECMA-262 Clause 7.4 iterator protocol operations and interrupt polling.
+// What: `Poll`, `InternAtom`, `GetNamedProp`, `Truthy`, `CountWord`, `ToIntegerOrInfinityDouble`, `GetMethodNamed`, `GetMethodSymbol`, `GetIteratorDirect`, `GetIteratorFlattenable`, `IterStep`, `IteratorStep`, `IteratorStepValue`, `IteratorClose`, `IfAbruptCloseIterator`, and `CreateIteratorResultObject`.
 // How: Polls the runtime interrupt word every 4,096 iterations in unbounded loops and stores every heap value surviving a `mut runtime.Env` call in `runtime.Temps`.
 
 import oct_heap.word
 import oct_object.prop
 import oct_object.realm
-import oct_object.shape
 import oct_object.value
 import runtime
 import stdmath = std.math
@@ -335,52 +334,4 @@ export CreateIteratorResultObject(env: mut runtime.Env, t: &runtime.Temps, val_s
     }
     // 5. Return obj.
     return t.Load(&*env.vs, obj_slot)
-}
-
-// ECMA-262 27.1.3.3.2.2 SetterThatIgnoresPrototypeProperties (sec-setterthatignoresprototypeproperties)
-/// `t[this_slot]` holds `this` and `t[val_slot]` holds `v`.
-SetterThatIgnoresPrototypeProperties(
-    env: mut runtime.Env,
-    t: &runtime.Temps,
-    this_slot: u64,
-    home: word.Value,
-    key: prop.PropertyKey,
-    val_slot: u64,
-): word.Value {
-    // 1. If this is not an Object, throw a TypeError exception.
-    this := t.Load(&*env.vs, this_slot)
-    if !word.IsObject(this) {
-        return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Cannot set property on non-object")
-    }
-    // 2. If SameValue(this, home) is true, throw a TypeError exception (both are objects: identity).
-    if this == home {
-        return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Cannot set property on Iterator.prototype")
-    }
-    // 3. Let desc be ? this.[[GetOwnProperty]](p).
-    desc := runtime.GetOwnProperty(env, word.RefIndex(this), key) else {
-        return runtime.InternalIn(env)
-    }
-    // 4. If desc is undefined, perform ? CreateDataPropertyOrThrow(this, p, v).
-    if desc.IsNone() {
-        d := runtime.DataDescriptor(t.Load(&*env.vs, val_slot), shape.AttrDefaultData)
-        ok := runtime.DefineOwnProperty(env, word.RefIndex(t.Load(&*env.vs, this_slot)), key, &d)
-        if word.IsSentinel(ok) {
-            return ok
-        }
-        if ok == word.False {
-            return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Cannot define property")
-        }
-        return word.Undefined
-    }
-    // 5. Else, perform ? Set(this, p, v, true).
-    obj := t.Load(&*env.vs, this_slot)
-    ok := runtime.SetProperty(env, word.RefIndex(obj), key, t.Load(&*env.vs, val_slot), obj)
-    if word.IsSentinel(ok) {
-        return ok
-    }
-    if ok == word.False {
-        return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Cannot assign to read only property")
-    }
-    // 6. Return undefined.
-    return word.Undefined
 }

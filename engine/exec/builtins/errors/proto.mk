@@ -7,7 +7,6 @@ import oct_heap.word
 import oct_object.cell
 import oct_object.prop
 import oct_object.realm
-import oct_object.shape
 import runtime
 
 // %Error.prototype%.toString, %Error.prototype%.stack accessor, Error.isError, Error.captureStackTrace and
@@ -161,33 +160,28 @@ export ErrorStackGetterNative(env: mut runtime.Env, fp: u64): word.Value {
 }
 
 // Error Stack Accessor proposal: set Error.prototype.stack
-/// The native setter of Error.prototype.stack: defines an own data property `stack` on `this`.
+/// Assigns a string to the receiver without replacing the prototype accessor.
 export ErrorStackSetterNative(env: mut runtime.Env, fp: u64): word.Value {
     // 1. Let E be the this value. 2. If Type(E) is not Object, throw a TypeError exception.
     if !word.IsObject(runtime.ThisArg(&*env, fp)) {
         return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Error.prototype.stack setter called on a non-object")
     }
-    t := runtime.Reserve(env, fp, 1, 1) else {
-        return word.Exc
+    // 3. Require a String without invoking ToString or coercion hooks.
+    if !word.IsString(runtime.Arg(&*env, fp, 0)) {
+        return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Error.prototype.stack requires a string")
     }
-    defer runtime.Release(env, t)
-    return ErrorStackSetterIn(env, fp, &t)
+    return runtime.WithTemps(env, fp, 1, object.PrototypeSetterCells, ErrorStackSetterIn)
 }
 
 ErrorStackSetterIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
-    if !RootName(env, t, 0, "stack") {
+    if !RootName(env, t, object.PrototypeSetterKey, "stack") {
         return word.Exc
     }
-    // 3. Perform ? CreateDataPropertyOrThrow(E, "stack", v).
-    d := runtime.DataDescriptor(runtime.Arg(&*env, fp, 0), shape.AttrDefaultData)
-    r := runtime.DefineOwnProperty(env, word.RefIndex(runtime.ThisArg(&*env, fp)), RootedKey(&*env, t, 0), &d)
-    if word.IsSentinel(r) {
-        return r
-    }
-    if r == word.False {
-        return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "cannot define stack property")
-    }
-    return word.Undefined
+    t.Store(mut *env.vs, 0, runtime.ThisArg(&*env, fp))
+    t.Store(mut *env.vs, 1, runtime.Arg(&*env, fp, 0))
+    // 4. An own property receives [[Set]], including its existing attributes.
+    home := env.realm.GetIntrinsic(realm.IntrinsicId.ErrorProto)
+    return object.SetterThatIgnoresPrototypeProperties(env, t, home, RootedKey(&*env, t, object.PrototypeSetterKey))
 }
 
 // V8's Error.captureStackTrace ( targetObject [ , constructorOpt ] )

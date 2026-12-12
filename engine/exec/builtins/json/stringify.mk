@@ -556,7 +556,7 @@ Resolve(env: mut runtime.Env, s: mut State, lt: &runtime.Temps): word.Value {
         lt.Store(mut *env.vs, SerValue, replaced)
     }
     // 4. If value is an Object: a. [[IsRawJSON]] (Emit writes its rawJSON). b. [[NumberData]]: ? ToNumber(value).
-    // c. [[StringData]]: ? ToString(value). d. [[BooleanData]]: value.[[BooleanData]]. e. [[BigIntData]] (L3's).
+    // c. [[StringData]]: ? ToString(value). d. [[BooleanData]]: value.[[BooleanData]]. e. [[BigIntData]]: unbox without coercion.
     if !word.IsObject(lt.Load(&*env.vs, SerValue)) {
         return lt.Load(&*env.vs, SerValue)
     }
@@ -569,7 +569,7 @@ Resolve(env: mut runtime.Env, s: mut State, lt: &runtime.Temps): word.Value {
     } else if t == cell.InstanceStringWrapper {
         prim = runtime.ToString(env, lt.Load(&*env.vs, SerValue))
         s.protos_dirty = true
-    } else if t == cell.InstanceBooleanWrapper {
+    } else if t == cell.InstanceBooleanWrapper || t == cell.InstanceBigIntWrapper {
         var h := runtime.HeapOf(mut *env.s)
         prim = h.LoadValue(word.RefIndex(lt.Load(&*env.vs, SerValue)), WrappedEnd, OffWrappedValue)
     }

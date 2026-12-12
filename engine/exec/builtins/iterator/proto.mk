@@ -2,6 +2,7 @@
 // What: `IteratorProtoMap`, `IteratorProtoFilter`, `IteratorProtoFlatMap`, `IteratorProtoTake`, `IteratorProtoDrop`, `IteratorProtoReduce`, `IteratorProtoToArray`, `IteratorProtoForEach`, `IteratorProtoSome`, `IteratorProtoEvery`, `IteratorProtoFind`, `IteratorProtoConstructorGet`, `IteratorProtoConstructorSet`, `IteratorProtoSymbolIterator`, `IteratorProtoDispose`, `IteratorProtoToStringTagGet`, and `IteratorProtoToStringTagSet`.
 // How: Shares prologue and loop helpers (`LazyCallbackSetup`, `LazyLimitSetup`, `EagerCallbackSetup`, `PredicateLoop`) and roots all heap values across `mut runtime.Env` calls in `runtime.Temps`.
 
+import builtins.object
 import oct_heap.word
 import oct_object.prop
 import oct_object.value
@@ -394,7 +395,7 @@ export IteratorProtoConstructorGet(env: mut runtime.Env, fp: u64): word.Value {
 // ECMA-262 27.1.3.3.2.2 set Iterator.prototype.constructor (sec-set-iterator.prototype.constructor)
 /// `set Iterator.prototype.constructor(v)`: `SetterThatIgnoresPrototypeProperties`.
 export IteratorProtoConstructorSet(env: mut runtime.Env, fp: u64): word.Value {
-    return runtime.WithTemps(env, fp, 1, 2, ConstructorSetIn)
+    return runtime.WithTemps(env, fp, 1, object.PrototypeSetterCells, ConstructorSetIn)
 }
 
 ConstructorSetIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
@@ -403,7 +404,7 @@ ConstructorSetIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     home := IteratorProtoObject(&*env)
     key := prop.AtomPropertyKey(env.s.Cells(), env.names.constructor)
     // 1. Perform ? SetterThatIgnoresPrototypeProperties(this value, %Iterator.prototype%, "constructor", v).
-    return SetterThatIgnoresPrototypeProperties(env, t, 0, home, key, 1)
+    return object.SetterThatIgnoresPrototypeProperties(env, t, home, key)
 }
 
 // ECMA-262 27.1.3.3.18 Iterator.prototype [ %Symbol.iterator% ] (sec-iterator.prototype-%symbol.iterator%)
@@ -453,7 +454,7 @@ export IteratorProtoToStringTagGet(env: mut runtime.Env, fp: u64): word.Value {
 // ECMA-262 27.1.3.3.19.2 set Iterator.prototype [ %Symbol.toStringTag% ] (sec-set-iterator.prototype-%symbol.tostringtag%)
 /// `set Iterator.prototype[Symbol.toStringTag](v)`: `SetterThatIgnoresPrototypeProperties`.
 export IteratorProtoToStringTagSet(env: mut runtime.Env, fp: u64): word.Value {
-    return runtime.WithTemps(env, fp, 1, 2, ToStringTagSetIn)
+    return runtime.WithTemps(env, fp, 1, object.PrototypeSetterCells, ToStringTagSetIn)
 }
 
 ToStringTagSetIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
@@ -465,5 +466,5 @@ ToStringTagSetIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     home := IteratorProtoObject(&*env)
     key := prop.PropertyKey.Named(k: prop.SymbolPropertyKey(env.s.Cells(), sym_idx))
     // 1. Perform ? SetterThatIgnoresPrototypeProperties(this value, %Iterator.prototype%, %Symbol.toStringTag%, v).
-    return SetterThatIgnoresPrototypeProperties(env, t, 0, home, key, 1)
+    return object.SetterThatIgnoresPrototypeProperties(env, t, home, key)
 }
