@@ -151,7 +151,7 @@ RunFastTop(
     env: mut runtime.Env,
     aux: &Arena,
     out: mut JsonBuf,
-    protos: mut FastProtos,
+    protos: &FastProtos,
     gap_w: word.Value,
     val0: word.Value,
 ): (loaded: bool, outcome: FastOutcome) {
@@ -164,28 +164,19 @@ RunFastTop(
     var rc := FastReadCtx(c: env.s.c, bt: &*env.s.bt, agent_cx: &*env.s.agent_cx, ss: env.ss, pk: env.pk)
     var fast := NewFastState(aux, *protos, mut env.jobs.json_stringify_cache, use_persist, 0, 0)
     if !fast.LoadGap(rc.Cells(), gap_w) {
-        *protos = fast.protos
         return (loaded: false, outcome: FastOutcome.Bail)
     }
     outcome := FastSerializeTop(&rc, out, mut fast, val0)
-    *protos = fast.protos
     return (loaded: true, outcome: outcome)
 }
 
 /// JSON.stringify's steps over the record's temporaries `t`.
 Stringify(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
-    // Keep output spills separate from auxiliary traversal state.
+    // One temporary arena covers output growth and fast traversal spills.
     var out_sc := env.scratch.Sub() else {
         return runtime.InternalIn(env)
     }
     defer out_sc.Free()
-    var aux_sc := env.scratch.Sub() else {
-        return runtime.InternalIn(env)
-    }
-    defer aux_sc.Free()
-    to_json_atom := array.Atom(env, "toJSON") else {
-        return word.Exc
-    }
     // 4. If replacer is an Object: a. If IsCallable(replacer), set ReplacerFunction to replacer. b. Else if IsArray:
     // the PropertyList.
     var has_replacer := false
@@ -216,7 +207,7 @@ Stringify(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
         return gap
     }
     t.Store(mut *env.vs, RecordGap, gap)
-    var protos := CheckProtosClean(&*env, to_json_atom)
+    protos := CheckProtosClean(&*env)
     val0 := runtime.Arg(&*env, fp, 0)
     init_cap := EstimateStringifyCap(&*env, val0)
     var inline_buf: [InlineOutputBytes]u8 = [0; InlineOutputBytes]
@@ -224,7 +215,7 @@ Stringify(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     // Fast path: no replacer function and no PropertyList -> zero-allocation traversal straight into `JsonBuf`.
     if !has_replacer && !has_list {
         gap_w := t.Load(&*env.vs, RecordGap)
-        run := RunFastTop(env, &aux_sc, mut out, mut protos, gap_w, val0)
+        run := RunFastTop(env, &out_sc, mut out, &protos, gap_w, val0)
         if run.loaded {
             if run.outcome == FastOutcome.Ok {
                 env.jobs.json_stringify_cache.RecordOutLen(out.Len())
@@ -695,7 +686,6 @@ RunFastSubtree(
         return (ran: false, outcome: FastOutcome.Bail, members: s.members)
     }
     outcome := FastSerializeObjOrArr(&rc, mut *s.out, mut fast, obj_idx)
-    s.protos = fast.protos
     return (ran: true, outcome: outcome, members: fast.members)
 }
 
@@ -706,7 +696,7 @@ TryFastSubtree(env: mut runtime.Env, s: mut State, v: word.Value): ?word.Value {
         return none
     }
     if s.protos_dirty {
-        s.protos = CheckProtosClean(&*env, s.protos.to_json_atom)
+        s.protos = CheckProtosClean(&*env)
         s.protos_dirty = false
     }
     var aux_sc := env.scratch.Sub() else {
@@ -957,7 +947,7 @@ SerializeArray(env: mut runtime.Env, s: mut State, lt: &runtime.Temps): word.Val
         var need_resolve := s.replacer
         if !need_resolve && (word.IsObject(got) || word.IsBigInt(got)) {
             if s.protos_dirty {
-                s.protos = CheckProtosClean(&*env, s.protos.to_json_atom)
+                s.protos = CheckProtosClean(&*env)
                 s.protos_dirty = false
             }
             need_resolve = !FastHasNoToJson(&*env, &s.protos, got)
