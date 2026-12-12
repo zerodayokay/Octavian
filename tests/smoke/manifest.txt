@@ -36,6 +36,7 @@ dataview.js
 define_resume.js
 delegated_results.js
 descriptor_lists.js
+descriptor_reads.js
 dispose.js
 dynamic_references.js
 dynamic_source.js

@@ -489,22 +489,38 @@ export DefineProperties(env: mut runtime.Env, a: &Arena, fp: u64, t: &runtime.Te
         }
     }
     var n := 0
+    var run := DescriptorRun(prior: none)
     // 4. Read every enumerable descriptor, including proxy traps, in order.
     for j in 0..keys.Len() {
-        enumerable := IsEnumerableOwn(env, word.RefIndex(t.Load(&*env.vs, DfProps)), keys.DescriptorKey(&*env, &words, j)) else {
+        bag := word.RefIndex(t.Load(&*env.vs, DfProps))
+        direct := PlainBag(&*env, bag)
+        if !direct { run.prior = none }
+        own := runtime.GetOwnPropertyStatus(env, bag, keys.DescriptorKey(&*env, &words, j))
+        if own.outcome == runtime.ProxyOwnOutcome.Exc || own.outcome == runtime.ProxyOwnOutcome.Term {
             return runtime.FailSentinel(&*env)
         }
-        if !enumerable {
+        if own.outcome != runtime.ProxyOwnOutcome.Found || (own.desc.attrs & shape.AttrEnumerable) == 0 {
             continue
         }
-        p := t.Load(&*env.vs, DfProps)
-        desc_obj := runtime.GetProperty(env, word.RefIndex(p), keys.DescriptorKey(&*env, &words, j), p)
-        if word.IsSentinel(desc_obj) {
-            return desc_obj
+        var desc_obj := own.desc.value
+        if !direct || !runtime.IsDataDescriptor(&own.desc) {
+            run.prior = none
+            p := t.Load(&*env.vs, DfProps)
+            desc_obj = runtime.GetProperty(env, word.RefIndex(p), keys.DescriptorKey(&*env, &words, j), p)
+            if word.IsSentinel(desc_obj) { return desc_obj }
         }
         t.Store(mut *env.vs, DfBlock +% BlockObj, desc_obj)
-        desc := ToPropertyDescriptor(env, t, DfBlock) else {
-            return runtime.FailSentinel(&*env)
+        var desc := runtime.PropertyDescriptor(present: 0, attrs: 0, value: word.Undefined, get: word.Undefined, set: word.Undefined)
+        if plain := run.Read(&*env, desc_obj) {
+            desc = plain
+            t.Store(mut *env.vs, DfBlock +% BlockValue, plain.value)
+            t.Store(mut *env.vs, DfBlock +% BlockGet, word.Undefined)
+            t.Store(mut *env.vs, DfBlock +% BlockSet, word.Undefined)
+        } else {
+            run.prior = none
+            desc = ToPropertyDescriptor(env, t, DfBlock) else {
+                return runtime.FailSentinel(&*env)
+            }
         }
         meta[n] = DescriptorInfo(key_index: j, present: desc.present, attrs: desc.attrs)
         for field in BlockValue..BlockCells {
