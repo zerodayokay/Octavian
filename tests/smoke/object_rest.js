@@ -52,6 +52,31 @@ const records = {
 const copy = {...records};
 check(copy.first === records && !("later" in copy) && !("extra" in copy), "snapshot");
 check(copy.__proto__ === 7 && Object.getPrototypeOf(copy) === Object.prototype, "data property");
+for (const values of [[4, 8, 15], [2.5, -0, NaN], [{}, {}, {}], ["x", undefined, 1n]]) {
+    const expected = values.slice();
+    Object.defineProperty(values, "after", {enumerable: true, get() {
+        values[1] = "changed";
+        $262.gc();
+        return 42;
+    }});
+    const copied = {...values};
+    $262.gc();
+    check(Object.keys(copied).join() === "0,1,2,after" && copied.after === 42, "index order");
+    check(expected.every((v, i) => Object.is(copied[i], v)), "independent storage");
+}
+const shifted = [{id: 0}, {id: 1}, {id: 2}];
+shifted.shift();
+const shiftedCopy = {...Object.freeze(shifted)};
+shiftedCopy[0] = 33;
+check(shifted[0].id === 1 && shiftedCopy[0] === 33 && shiftedCopy[1] === shifted[1], "start and attributes");
+const {1: one, ...tail} = [10, 11, 12];
+check(one === 11 && !(1 in tail) && tail[2] === 12, "exclude an index");
+const merged = {0: -1, 2: 42, ...[7, 9]};
+check(merged[0] === 7 && merged[2] === 42, "existing indices");
+const sparse = {...[1, , 3]};
+check(!(1 in sparse) && sparse[2] === 3, "holes");
+const hiddenIndex = {...Object.defineProperty({0: 1}, 1, {value: 2})};
+check(!(1 in hiddenIndex) && hiddenIndex[0] === 1, "nonenumerable index");
 const many = {get start() { $262.gc(); return 1; }};
 const count = 4200;
 for (let i = 0; i < count; ++i) many["k" + i] = i;

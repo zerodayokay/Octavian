@@ -71,6 +71,38 @@ enum CopyPurpose {
     ImportAttributes
 }
 
+// Packed elements are all enumerable data properties. For an ordinary
+// extensible target with no indices, creating these properties in order
+// cannot call script. Keep the snapshot of names for later getters.
+CopyPackedIndices(env: mut Env, t: &Temps, excluded: &RootedWords, count: int): word.Value {
+    src := word.RefIndex(t.Load(&*env.vs, CopySource))
+    dst := word.RefIndex(t.Load(&*env.vs, CopyTarget))
+    kind := LookShape(&*env, src).instance_type
+    if kind != shape.InstanceOrdinary && kind != shape.InstanceArray { return word.False }
+    target := LookShape(&*env, dst)
+    if target.instance_type != shape.InstanceOrdinary ||
+        (target.flags & (shape.ShapeFlagExtensible | shape.ShapeFlagIsPrototype)) != shape.ShapeFlagExtensible {
+        return word.False
+    }
+    for i in 0..excluded.count {
+        if word.IsNumber(excluded.RootAt(&*env, i)) { return word.False }
+    }
+    var h := HeapOf(mut *env.s)
+    sv := elements.ReadStore(&h, src)
+    if !elements.IsLatticeKind(sv.kind) || elements.IsHoley(sv.kind) || int(sv.len) != count ||
+        elements.ReadStore(&h, dst).idx != 0 {
+        return word.False
+    }
+    fresh := elements.NewLatticeStore(mut h, sv.kind, sv.len, sv.len, 0) else err {
+        return Fault(env, err)
+    }
+    elements.InstallCopy(mut h, word.RefIndex(t.Load(&*env.vs, CopySource)),
+        word.RefIndex(t.Load(&*env.vs, CopyTarget)), &fresh, fresh.len) else err {
+        return Fault(env, err)
+    }
+    return word.True
+}
+
 // Both CopyDataProperties and import() snapshot keys, then interleave
 // descriptor checks and reads in trap order. Only imports omit symbols.
 CopySelectedData(env: mut Env, sc: &Arena, t: &Temps, excluded: &RootedWords, purpose: CopyPurpose): word.Value {
@@ -98,11 +130,18 @@ CopySelectedData(env: mut Env, sc: &Arena, t: &Temps, excluded: &RootedWords, pu
             return Fault(env, OutOfMemory)
         }
     }
-    for idx in indexes.Items() {
-        t.Store(mut *env.vs, CopyKey, value.FromNumber(f64(idx)))
-        st := CopyEnumerable(env, t, excluded, purpose)
-        if word.IsSentinel(st) {
-            return st
+    var packed := word.False
+    if purpose == CopyPurpose.ObjectRest && indexes.Len() > 0 {
+        packed = CopyPackedIndices(env, t, excluded, indexes.Len())
+        if word.IsSentinel(packed) { return packed }
+    }
+    if packed != word.True {
+        for idx in indexes.Items() {
+            t.Store(mut *env.vs, CopyKey, value.FromNumber(f64(idx)))
+            st := CopyEnumerable(env, t, excluded, purpose)
+            if word.IsSentinel(st) {
+                return st
+            }
         }
     }
     for i in 0..keys.count {

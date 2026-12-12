@@ -217,12 +217,18 @@ export AllocGrowth(h: mut ObjectHeap, g: &Growth): vm.Error!StoreView {
 /// Installation step: copies the first `keep` elements of object `obj`, read again from its rooted place,
 /// into `dst` (AllocGrowth's) and points `obj` at it (Reallocate's second half, E1).
 export InstallGrowth(h: mut ObjectHeap, obj: u32, dst: &StoreView, keep: u32): vm.Error!void {
-    sv := ReadStore(&*h, obj)
-    if keep > sv.len {
+    try InstallCopy(h, obj, obj, dst, keep)
+}
+
+/// Copy the first `keep` elements into a fresh, compatible store. Resolve
+/// both objects after allocation and publish only the initialized store.
+export InstallCopy(h: mut ObjectHeap, src: u32, target: u32, dst: &StoreView, keep: u32): vm.Error!void {
+    sv := ReadStore(&*h, src)
+    if keep > sv.len || keep > dst.len {
         fail vm.RangeError
     }
     try CopyElementsAt(h, &sv, dst, keep, 0)
-    if !InstallStore(h, obj, dst) {
+    if !InstallStore(h, target, dst) {
         fail vm.RangeError
     }
 }
