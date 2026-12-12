@@ -36,7 +36,7 @@ Inside an agent callback (`w: mut octavian.Inside`):
 - `w.GlobalObject()`, `w.GetGlobal(name)`, `w.SetGlobal(name, val)`, `w.GetPropertyNamed(obj, name)`, `w.SetPropertyNamed(obj, name, val)` — inspects and defines JS properties safely across moving GC.
 - `w.NewJsString(text)` and `w.ReadJsString(a, val)` — creates and reads UTF-8 strings.
 
-JavaScript `import()` waits for top-level `await` across the dependency graph. Repeated imports of a failed module reject with the original exception, including when the module threw before suspending. Explicit `w.ImportModule` calls keep the host's retry behavior after synchronous initialization errors. Use dynamic import and drain jobs when you need to observe asynchronous completion.
+JavaScript `import()` waits for top-level `await` across the dependency graph. Repeated imports of a failed module reject with the original exception, including when the module threw before suspending. The same rule applies to `w.ImportModule`. The resolver must return a distinct canonical module ID to load a replacement after evaluation fails. Use dynamic import and drain jobs when you need to observe asynchronous completion.
 
 ## Binding host functions (`gen octavian.Bind`)
 

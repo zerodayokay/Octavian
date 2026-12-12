@@ -842,7 +842,7 @@ RunBridgeWorker(w: mut Inside, sess: mut SpawnAgentSession, bridge_slot: int) {
             gname := ReadStrBuf(w.a, bytes, mut off) else { "OctAgents" }
             var ok: u8 = 0
             if sess.BeginJob() {
-                ns := w.ResolveModuleNamespace("octavian:agents")
+                ns := w.ImportModule("octavian:agents") else { word.Exc }
                 if !word.IsSentinel(ns) {
                     w.DefineGlobalValue(gname, ns) else {}
                     ok = 1

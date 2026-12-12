@@ -1,7 +1,7 @@
 // Why: static and dynamic ES module loading must intercept built-in synthetic modules
 // before delegating resolution and loading to HostModuleHooks.
 // What: HasModuleLoader, ResolveModuleNamespace, ResolveModuleNamespaceFrom,
-// LoadImportedModule, and PerformDynamicImportAt.
+// and PerformDynamicImportAt.
 // How: resolves `"octavian:agents"` directly when enabled and otherwise forwards referrer,
 // specifier, and phase information through HostModuleHooks and module_eval.mk.
 
@@ -22,9 +22,13 @@ ReadJsStringUtf8(env: mut Env, a: &Arena, s: word.Value): ?str from a {
     return some(s_utf8)
 }
 
-/// Returns true when any module loader (`env.module_hooks`, `host_load_module_fn`, or `octavian:agents`) is active.
+/// Whether a canonical resolver or the synthetic agents module is installed.
 export HasModuleLoader(env: &Env): bool {
-    return env.module_hooks.IsSome() || env.jobs.host_load_module_fn.IsSome() || env.jobs.AgentsModule()
+    if env.jobs.AgentsModule() {
+        return true
+    }
+    hooks := env.module_hooks else { return false }
+    return hooks.resolve_module.IsSome()
 }
 
 /// Resolves module specifier `specifier` to its Module Namespace object (or sentinel on throw),
@@ -35,30 +39,20 @@ export ResolveModuleNamespace(env: mut Env, specifier: str): word.Value {
 
 /// Resolves `specifier` relative to `referrer_id` (`0` = root/script) to its Module Namespace object.
 export ResolveModuleNamespaceFrom(env: mut Env, referrer_id: u32, specifier: str): word.Value {
-    return ResolveModuleRequest(env, referrer_id, specifier, word.Undefined, false)
+    return ResolveModuleRequest(env, referrer_id, specifier, word.Undefined)
 }
 
-/// Explicit embedder loads may retry a failed initialization, unlike ECMAScript import().
-export ImportModuleForHost(env: mut Env, specifier: str): word.Value {
-    return ResolveModuleRequest(env, 0, specifier, word.Undefined, true)
-}
-
-ResolveModuleRequest(env: mut Env, referrer_id: u32, specifier: str, attrs: word.Value, retry: bool): word.Value {
+ResolveModuleRequest(env: mut Env, referrer_id: u32, specifier: str, attrs: word.Value): word.Value {
     var id: u32 = 0
     direct := ResolveModuleTarget(env, referrer_id, specifier, attrs, mut id)
     if !word.IsUndefined(direct) {
         return direct
     }
-    result := LoadHostModule(env, id, none)
-    if retry && result == word.Exc {
-        ClearModIdCache(env, id)
-        return word.Exc
-    }
-    return result
+    return LoadHostModule(env, id, none)
 }
 
-// Resolve without executing the requested module. Legacy and synthetic
-// hooks can supply a namespace directly instead of a canonical module id.
+// Resolve without executing the requested module. The synthetic agents
+// module supplies a namespace directly. Hosts return a canonical id.
 ResolveModuleTarget(env: mut Env, referrer_id: u32, specifier: str, attrs: word.Value, id: mut u32): word.Value {
     // 1. Synthetic `octavian:agents` interception precedes host hook whenever cluster `agents_module` is enabled.
     if env.jobs.AgentsModule() && specifier == "octavian:agents" {
@@ -113,77 +107,7 @@ ResolveModuleTarget(env: mut Env, referrer_id: u32, specifier: str, attrs: word.
         }
     }
 
-    // 3. Otherwise forward to legacy HostLoadImportedModule hook (`06 6.1`).
-    env.jobs.host_load_module_calls = env.jobs.host_load_module_calls +% 1
-    if hook := env.jobs.host_load_module_fn {
-        if loaded := hook(env, env.jobs.host_load_module_ctx, specifier) {
-            return loaded
-        }
-    }
     return ThrowIn(env, ErrorKind.TypeError, "Cannot resolve imported module")
-}
-
-/// ECMA-262 16.2.1.8 HostLoadImportedModule (referrer, specifier, state).
-/// If `resolve_cap_promise` is a pending Promise cell (or `undefined`), settles it with the resolved namespace or
-/// thrown error; returns the resolved namespace object when `promise_word` is `undefined`.
-export LoadImportedModule(env: mut Env, specifier_word: word.Value, promise_word: word.Value): word.Value {
-    // Slots: 0=specifier, 1=promise, 2=resolved_ns_or_err
-    t := ReserveTopWith(env, &[specifier_word, promise_word, word.Undefined]) else {
-        return word.Exc
-    }
-    defer Release(env, t)
-
-    sw := ToString(env, t.Load(&*env.vs, 0))
-    if sw == word.Term {
-        return word.Term
-    }
-    var has_err := false
-    if sw != word.Exc {
-        t.Store(mut *env.vs, 0, sw)
-        var sc := env.scratch.Sub() else {
-            return Fault(env, OutOfMemory)
-        }
-        defer sc.Free()
-        spec_opt := ReadJsStringUtf8(env, &sc, t.Load(&*env.vs, 0))
-        if spec_str := spec_opt {
-            res := ResolveModuleNamespace(env, spec_str)
-            if res == word.Term {
-                return word.Term
-            }
-            if res != word.Exc {
-                t.Store(mut *env.vs, 2, res)
-            } else {
-                ev := TakePending(env)
-                t.Store(mut *env.vs, 2, ev)
-                has_err = true
-            }
-        } else {
-            _ = ThrowIn(env, ErrorKind.TypeError, "Invalid module specifier string")
-            ev := TakePending(env)
-            t.Store(mut *env.vs, 2, ev)
-            has_err = true
-        }
-    } else {
-        ev := TakePending(env)
-        t.Store(mut *env.vs, 2, ev)
-        has_err = true
-    }
-
-    pw := t.Load(&*env.vs, 1)
-    if pw == word.Undefined {
-        if has_err {
-            env.s.agent_cx.pending = t.Load(&*env.vs, 2)
-            return word.Exc
-        }
-        return t.Load(&*env.vs, 2)
-    }
-    if word.IsObject(pw) {
-        if has_err {
-            return RejectPromise(env, word.RefIndex(pw), t.Load(&*env.vs, 2))
-        }
-        return FulfillPromise(env, word.RefIndex(pw), t.Load(&*env.vs, 2))
-    }
-    return word.Undefined
 }
 
 /// ECMA-262 13.3.10.1 EvaluateImportCall (`import(specifier, options)`) from active VM frame `fp`.
@@ -251,7 +175,7 @@ export PerformDynamicImportFrom(env: mut Env, referrer_id: u32, spec_word: word.
         return RejectDynamicImport(env, &t, failed)
     }
     // 5. Resolve with a private snapshot of the string-valued attributes.
-    ns := ResolveModuleRequest(env, referrer_id, spec_str, t.Load(&*env.vs, 4), false)
+    ns := ResolveModuleRequest(env, referrer_id, spec_str, t.Load(&*env.vs, 4))
     if word.IsSentinel(ns) {
         return RejectDynamicImport(env, &t, ns)
     }

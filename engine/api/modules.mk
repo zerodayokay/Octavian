@@ -76,9 +76,9 @@ export Inside.EvalModuleWithId(mut self, name: str, src: str, mod_id: u32): Eval
 
 /// Resolves, loads (JS, TS, JSON), links, populates `import.meta` with canonical `module_id`, evaluates,
 /// and caches module `specifier` via installed `HostModuleHooks`, returning its `InstanceModuleNamespace`.
-/// A synchronous initialization error leaves the explicit host request retryable.
+/// Repeated requests for an evaluated module reuse its namespace or its original exception.
 export Inside.ImportModule(mut self, specifier: str): EvalError!word.Value {
-    res := runtime.ImportModuleForHost(mut self.env, specifier)
+    res := runtime.ResolveModuleNamespace(mut self.env, specifier)
     if res == word.Exc {
         fail runtime.ScriptThrow(phase: Phase.Runtime)
     }

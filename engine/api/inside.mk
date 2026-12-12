@@ -1,5 +1,5 @@
 // Why: entered host code needs a scoped capability to evaluate scripts, drain microtasks, clone values, and manage heap/realm state.
-// What: Phase, EvalError, EnterError, InsideBody, SecretOf, Inside (EnvMut, Eval, MicrotaskCheckpoint, EnqueueJob, TakeException, VerifyHeap, Describe, Output, SetHostLoadImportedModule, StructuredSerialize*, StructuredDeserialize*, etc.), ExceptionInfo, ReportLine, Failure, and FailureOf.
+// What: Phase, EvalError, EnterError, InsideBody, SecretOf, Inside (EnvMut, Eval, MicrotaskCheckpoint, EnqueueJob, TakeException, VerifyHeap, Describe, Output, StructuredSerialize*, StructuredDeserialize*, etc.), ExceptionInfo, ReportLine, Failure, and FailureOf.
 // How: wraps a mutable runtime.Env inside a single-agent Inside view whose methods root temporaries and surface parse/runtime/termination errors.
 
 import oct_base.hash
@@ -432,21 +432,6 @@ export Inside.ExperimentalStructs(&self): bool {
 /// Returns the proposal flags bitmask configured on this agent's cluster.
 export Inside.Proposals(&self): u32 {
     return self.env.jobs.Proposals()
-}
-
-/// Installs the host's `HostLoadImportedModule` hook.
-export Inside.SetHostLoadImportedModule(mut self, ctx: u64, f: ?runtime.HostLoadImportedModuleFn) {
-    self.env.jobs.SetHostLoadImportedModule(ctx, f)
-}
-
-/// Returns how many times `HostLoadImportedModule` was invoked on this agent.
-export Inside.HostLoadModuleCalls(&self): u64 {
-    return self.env.jobs.HostLoadModuleCalls()
-}
-
-/// Resolves `specifier` through the module loader (`"octavian:agents"` interception BEFORE `HostLoadImportedModule`).
-export Inside.ResolveModuleNamespace(mut self, specifier: str): word.Value {
-    return runtime.ResolveModuleNamespace(mut self.env, specifier)
 }
 
 /// Returns `(hits, misses)` of this agent's `isolated(f)` identity cache.

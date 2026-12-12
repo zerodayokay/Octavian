@@ -52,9 +52,6 @@ export view struct JobQueue {
     agents_module_ns: word.Value
     agents_module_ns_pin: ?u32
     oct_agents_build_fn: ?BuildOctAgentsModuleFn
-    host_load_module_fn: ?HostLoadImportedModuleFn
-    host_load_module_ctx: u64
-    host_load_module_calls: u64
     isolated_cache_hits: u64
     isolated_cache_misses: u64
     post_string_bytes_copied: u64
@@ -184,9 +181,6 @@ JobQueue.NewCore(a: &Arena, cache: ?mut regex.ProgramCache): JobQueue from a, ca
         agents_module_ns: word.Undefined,
         agents_module_ns_pin: none,
         oct_agents_build_fn: none,
-        host_load_module_fn: none,
-        host_load_module_ctx: 0,
-        host_load_module_calls: 0,
         isolated_cache_hits: 0,
         isolated_cache_misses: 0,
         post_string_bytes_copied: 0,
@@ -627,17 +621,6 @@ export JobQueue.SetProposals(mut self, p: u32) {
 /// Sets the builder hook invoked when `"octavian:agents"` is resolved synthetically (`L6-08`).
 export JobQueue.SetOctAgentsBuilder(mut self, f: ?BuildOctAgentsModuleFn) {
     self.oct_agents_build_fn = f
-}
-
-/// Sets the host `HostLoadImportedModule` hook and context word (`06 6.1`, `L6-08`).
-export JobQueue.SetHostLoadImportedModule(mut self, ctx: u64, f: ?HostLoadImportedModuleFn) {
-    self.host_load_module_ctx = ctx
-    self.host_load_module_fn = f
-}
-
-/// Debug counter: how many times `HostLoadImportedModule` was invoked on this agent (`L6-08`).
-export JobQueue.HostLoadModuleCalls(&self): u64 {
-    return self.host_load_module_calls
 }
 
 /// Debug counters for `isolated(f)` identity cache (`A11`, `L6-08`).

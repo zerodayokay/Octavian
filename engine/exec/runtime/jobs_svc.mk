@@ -1,6 +1,6 @@
 // Why: worker and agent services exchange requests, async scope/call metadata, and slack
 // site records through lock-free structures shared with JobQueue.
-// What: ImportCellSlot, BuildOctAgentsModuleFn, HostLoadImportedModuleFn, SvcOp*,
+// What: ImportCellSlot, BuildOctAgentsModuleFn, SvcOp*,
 // SvcStatus*, SvcPacket, SvcPipe, ScopeEntry, SlackAllocSite, and dynamic native slots.
 // How: pairs linear MPSC SvcPacket queues with optional wakers and generation-safe
 // metadata records kept out of core JobQueue.
@@ -22,10 +22,6 @@ export struct ImportCellSlot {
 
 /// Hook called by `runtime` to build the synthetic `"octavian:agents"` module namespace.
 export type BuildOctAgentsModuleFn = fn(mut Env): word.Value
-
-/// Host hook implementing `HostLoadImportedModule` (`ECMA-262 16.2.1.8`).
-/// Returns `some(namespace_or_sentinel)` if handled (or `word.Exc`/`word.Term` on throw), or `none` if unresolved.
-export type HostLoadImportedModuleFn = fn(mut Env, u64, str): ?word.Value
 
 /// Service opcode: spawn a child agent.
 export const SvcOpSpawn: u32 = 1

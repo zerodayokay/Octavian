@@ -366,7 +366,7 @@ test "O13 review [B-9]+[N-Promote-1]: generational PinJobRootGen ABA safety and 
     Assert(RunO13Embed(sys, halo.StressVerifyHeap, false, false, BodyReviewB9AndTermDrain))
 }
 
-// ---- Cyclic ES module graph (A -> B -> A) live bindings + failed module rollback ----
+// ---- Cyclic ES module graph (A -> B -> A) live bindings + cached evaluation errors ----
 
 struct RevCycHost {
     throw_loads: atomic.Atomic[u32]
@@ -472,22 +472,30 @@ RevCycEngineBody(e: mut Engine, sc: &Scope, c: &RevCycCase into sc) {
         }
         p.Check(word.IsInt32(v) && word.UnboxInt32(v) == 1)
 
-        // 2. Throwing module fails cleanly AND clears __modid_203 so re-importing retries load_module (not poisoned cache)!
+        // 2. The canonical module id has a single evaluation. The next
+        // host import must rethrow the same object without loading again.
         var threw1 := false
         _ = w.ImportModule("./throwInit.mjs") else {
             threw1 = true
             word.Undefined
         }
         p.Check(threw1)
-        _ = w.TakeException()
+        first := w.TakeException()
+        p.Check(word.IsObject(first))
+        pin := runtime.PinJobRootGen(mut w.env, first) else {
+            p.Check(false)
+            return
+        }
         var threw2 := false
         _ = w.ImportModule("./throwInit.mjs") else {
             threw2 = true
             word.Undefined
         }
         p.Check(threw2)
-        _ = w.TakeException()
-        p.Check(cc.host.throw_loads.Load(atomic.Acquire) == 2)
+        second := w.TakeException()
+        p.Check(second == runtime.GetPinnedJobRootGen(&w.env, pin))
+        p.Check(runtime.UnpinJobRootGen(mut w.env, pin))
+        p.Check(cc.host.throw_loads.Load(atomic.Acquire) == 1)
         hv_v := w.HeapView()
         hv_vctx := trusted.VerifyContext.New(hv_v.c, hv_v.bt, hv_v.shapes)
         hv_hooks := ClusterVerifyHooks(hv_vctx.Ctx())
@@ -518,7 +526,7 @@ RevCycEngineBody(e: mut Engine, sc: &Scope, c: &RevCycCase into sc) {
     cl.Close(e)
 }
 
-test "O13 review [B-10]: cyclic ES modules (A <-> B) live bindings and failed-module cache rollback" (sys: &System) {
+test "O13 review [B-10]: cyclic ES modules (A <-> B) live bindings and cached module evaluation error identity" (sys: &System) {
     host := RevCycHost(throw_loads: atomic.Atomic[u32].New(0))
     probe := O13Probe(
         seen: atomic.Atomic[u32].New(0),

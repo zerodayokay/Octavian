@@ -91,7 +91,7 @@ BodyA49TenantA(w: mut Inside, sess: mut SpawnAgentSession, arg: u64) {
     if !sess.BeginJob() {
         return
     }
-    ns := w.ResolveModuleNamespace("octavian:agents")
+    ns := w.ImportModule("octavian:agents") else { word.Exc }
     if !word.IsObject(ns) {
         _ = sess.EndJob(&*w)
         return
@@ -582,7 +582,7 @@ BodyPubGcWaitingCall(w: mut Inside, sess: mut SpawnAgentSession, arg: u64) {
     if !sess.BeginJob() {
         return
     }
-    ns := w.ResolveModuleNamespace("octavian:agents")
+    ns := w.ImportModule("octavian:agents") else { word.Exc }
     if !word.IsObject(ns) {
         _ = sess.EndJob(&*w)
         return
