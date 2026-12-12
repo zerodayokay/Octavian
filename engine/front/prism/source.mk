@@ -1,6 +1,6 @@
 // Why: Manages immutable WTF-8 source text records, UTF-16 conversion, 4 GiB length validation, and `O(log L)` UTF-16 line/column resolution.
 // What: `MaxSourceBytes`, `ValidateSourceLen`, `DecodeWtf8At`, `LineTerminatorLenAt`, `Utf16ColLen`, `Utf16ToWtf8`, `LineCol`, `LineEntry`, `LineTableBuilder`, `LineTable`, and `Source`.
-// How: Strips any leading UTF-8 BOM, tracks non-ASCII lines during lexing so ASCII lines compute columns in `O(1)` while non-ASCII lines count UTF-16 code units, and binary-searches `LineTable`.
+// How: Strips the UTF-8 BOM of a file, tracks non-ASCII lines during lexing so ASCII lines compute columns in `O(1)` while non-ASCII lines count UTF-16 code units, and binary-searches `LineTable`.
 
 import std.simd
 
@@ -319,7 +319,7 @@ export struct Source {
     export kind: SourceKind
     /// Compilation goal.
     export goal: ParseGoal
-    /// BOM-stripped WTF-8 source bytes.
+    /// WTF-8 bytes used for offsets. Only files lose their leading BOM.
     export bytes: []u8
     /// Number of leading BOM bytes skipped (`0` or `3`).
     export bom_len: u32

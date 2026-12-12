@@ -24,21 +24,21 @@ export DisplaySourceName(name: str): str from name {
 }
 
 /// Save one named source for all compiled functions in a script. Keep
-/// WTF-8 even when a dynamic source contains a lone surrogate.
+/// the exact bytes indexed by the parser. An eval string can start with
+/// U+FEFF and can contain lone surrogates.
 export JobQueue.RecordScriptSources(mut self, name: str, text: []u8, fns: []u32, bodies: []u32): OutOfMemory!void {
     if fns.Len() != bodies.Len() || fns.Len() == 0 {
         return
     }
-    tb := prism.SourceContent(text)
     label := DisplaySourceName(name).AsBytes()
     start := self.source_bytes.Len()
-    try self.source_bytes.Extend(tb)
+    try self.source_bytes.Extend(text)
     self.source_bytes.Extend(label) else {
         self.source_bytes.Truncate(start)
         fail OutOfMemory
     }
     span_idx := self.script_spans.Len()
-    self.script_spans.Push(ScriptSpan(start: start, len: tb.Len(), name_len: label.Len())) else {
+    self.script_spans.Push(ScriptSpan(start: start, len: text.Len(), name_len: label.Len())) else {
         self.source_bytes.Truncate(start)
         fail OutOfMemory
     }

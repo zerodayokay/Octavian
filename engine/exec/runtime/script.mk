@@ -366,7 +366,7 @@ TryLoadVerifiedCache(
             _ { return none }
         }
     }
-    try env.jobs.RecordScriptSources(name, text.AsBytes(), sink.made.Items(), sink.bodies.Items())
+    try env.jobs.RecordScriptSources(name, prism.SourceContent(text.AsBytes()), sink.made.Items(), sink.bodies.Items())
     return some(root)
 }
 
@@ -452,10 +452,10 @@ ParseAndCompile(
     }
     map := try InternUnit(env, a, &unit)
     if unit.bodies.Len() > 0 && unit.bodies[0].kind == prism.FunctionKind.Module {
-        res := try CompileModuleIn(env, code, a, &unit, &map, name, text, 0)
+        res := try CompileModuleIn(env, code, a, &unit, &map, name, 0)
         return res.fn_index
     }
-    return try Compile(mut *env.code, code, a, &unit, &map, name, text.AsBytes(), mut *env.jobs)
+    return try Compile(mut *env.code, code, a, &unit, &map, name, mut *env.jobs)
 }
 
 // Compiles, verifies, and publishes an ES Module unit into `table`, returning `(cm, made)` in arena `a`
@@ -467,7 +467,6 @@ CompileModuleCode(
     unit: &prism.ParseUnit,
     map: &lumen.AtomMap,
     name: str,
-    text: str,
     jobs: mut JobQueue,
 ): ScriptError!(cm: lumen.CompiledModule, made: []u32) from a {
     var sink := ScriptSink.New(lumen.TrustedSink(code_table: mut *table, store: code.store, a: a))
@@ -480,7 +479,7 @@ CompileModuleCode(
     var limits := ScriptLimits
     limits.module_vars = cm.module_var_count
     try sink.Publish(a, code, &limits)
-    try jobs.RecordScriptSources(name, text.AsBytes(), sink.made.Items(), sink.bodies.Items())
+    try jobs.RecordScriptSources(name, unit.source_bytes, sink.made.Items(), sink.bodies.Items())
     made_copy := try a.Slice[u32](sink.made.Len())
     for i in 0..sink.made.Len() {
         made_copy[i] = sink.made.Items()[i]
@@ -496,10 +495,9 @@ CompileModuleIn(
     unit: &prism.ParseUnit,
     map: &lumen.AtomMap,
     name: str,
-    text: str,
     mod_id: u32,
 ): ScriptError!(fn_index: u32, ns: word.Value) {
-    built := try CompileModuleCode(mut *env.code, code, a, unit, map, name, text, mut *env.jobs)
+    built := try CompileModuleCode(mut *env.code, code, a, unit, map, name, mut *env.jobs)
     env.jobs.mod_link_runtime_throw = false
     ns := InitCompiledModule(env, &built.cm, built.made, mod_id)
     if ns == word.Term {
@@ -556,7 +554,7 @@ PrepareModule(env: mut Env, code: &ScriptCode, parent: &Arena, name: str, text: 
     parse_opts := try ScriptParseOptionsIn(a, &*env)
     unit := try ParseModuleSourceChecked(env, a, name, text, kind, &parse_opts, mod_id)
     map := try InternUnit(env, a, &unit)
-    return try CompileModuleIn(env, code, a, &unit, &map, name, text, mod_id)
+    return try CompileModuleIn(env, code, a, &unit, &map, name, mod_id)
 }
 
 // Parses, compiles through `LumaWriter`, verifies, and stores into `bcache` only after LV1-LV15 pass.
@@ -589,7 +587,7 @@ ParseCompileAndCache[C: BytecodeCache](
     if sealed := sealed_opt {
         try bcache.Put(key, sealed)
     }
-    try env.jobs.RecordScriptSources(name, text.AsBytes(), sink.made.Items(), sink.bodies.Items())
+    try env.jobs.RecordScriptSources(name, unit.source_bytes, sink.made.Items(), sink.bodies.Items())
     return fn_index
 }
 
@@ -662,7 +660,7 @@ InternIn(env: mut Env, b: []u8): OutOfMemory!u32 {
 
 // Generates every body of `unit` into the code table and publishes each record (LB7), children first, so a parent's
 // closure sites find their children's captures; returns the script or module body's function index.
-Compile(table: mut trusted.CodeTable, code: &ScriptCode, a: &Arena, unit: &prism.ParseUnit, map: &lumen.AtomMap, name: str, text: []u8, jobs: mut JobQueue): ScriptError!u32 {
+Compile(table: mut trusted.CodeTable, code: &ScriptCode, a: &Arena, unit: &prism.ParseUnit, map: &lumen.AtomMap, name: str, jobs: mut JobQueue): ScriptError!u32 {
     var sink := ScriptSink.New(lumen.TrustedSink(code_table: mut *table, store: code.store, a: a))
     var fn_index: u32 = 0
     var limits := ScriptLimits
@@ -684,7 +682,7 @@ Compile(table: mut trusted.CodeTable, code: &ScriptCode, a: &Arena, unit: &prism
         }
     }
     try sink.Publish(a, code, &limits)
-    try jobs.RecordScriptSources(name, text, sink.made.Items(), sink.bodies.Items())
+    try jobs.RecordScriptSources(name, unit.source_bytes, sink.made.Items(), sink.bodies.Items())
     return fn_index
 }
 

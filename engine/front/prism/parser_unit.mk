@@ -105,6 +105,7 @@ ParseWithPrivates[R: VxTypeResolver](
     // Scope analysis, closure conversion, capture-by-value, `arguments`/`this` modes, and `ScopeDescriptor`s.
     scopes := try AnalyzeScopes(a, &atoms, bodies, guard)
     return ParseUnit(
+        source_bytes: src.bytes,
         atoms: atoms,
         lits: lits,
         line_table: line_table,

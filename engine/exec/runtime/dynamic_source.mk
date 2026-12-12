@@ -26,7 +26,7 @@ EvaluateScriptBytes(env: mut Env, code: &ScriptCode, a: &Arena, name: str, text:
     opts := try ScriptParseOptionsIn(a, &*env)
     unit := try ParseSourceBytesChecked(env, a, name, text, prism.SourceKind.Script, prism.ParseGoal.ScriptGoal, &opts)
     map := try InternUnit(env, a, &unit)
-    fn_index := try Compile(mut *env.code, code, a, &unit, &map, name, text, mut *env.jobs)
+    fn_index := try Compile(mut *env.code, code, a, &unit, &map, name, mut *env.jobs)
     return try RunScript(env, fn_index, false)
 }
 

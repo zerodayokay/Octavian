@@ -287,7 +287,7 @@ PerformEvalWithContext(
             return inst
         }
     }
-    fn_index := Compile(mut *env.code, &hs.code, &sc, &unit, &map, "<eval>", text, mut *env.jobs) else err {
+    fn_index := Compile(mut *env.code, &hs.code, &sc, &unit, &map, "<eval>", mut *env.jobs) else err {
         return match err {
             OutOfMemory { Fault(env, OutOfMemory) }
             _ { InternalIn(env) }
@@ -353,7 +353,7 @@ export ShadowRealmEvalBytes(env: mut Env, code: &ScriptCode, a: &Arena, name: st
             fail ScriptThrow(phase: Phase.Runtime)
         }
     }
-    fn_index := try Compile(mut *env.code, code, a, &unit, &map, name, text, mut *env.jobs)
+    fn_index := try Compile(mut *env.code, code, a, &unit, &map, name, mut *env.jobs)
     eval_this := EnsureGlobalObject(env)
     if eval_this == word.Term {
         fail ScriptTerminated

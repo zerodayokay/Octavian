@@ -18,6 +18,12 @@ check(eval("#! /bin/js\n;\n<!-- comment\n;") === undefined, "script trivia");
 check(eval("\uFEFF/* lead */ ;") === undefined && eval("\uFEFF 123") === 123, "BOM is whitespace");
 check(eval(";\n/*\n*/--> comment\n;99") === 99, "Annex B comment boundary");
 check(eval(";/* lead */ /[;]+/.test(';;')") === true, "regexp after empty statement");
+const exact = "function f( ) { /* 文 */ return 8; }";
+const wrapped = "\uFEFF\uFEFF(" + exact + ") /* enough trailing text */";
+const direct = eval(wrapped);
+const indirect = (0, eval)(wrapped);
+$262.gc();
+check(direct.toString() === exact && indirect.toString() === exact, "eval source offsets");
 check(eval("1; ; 2;") === 2, "last expression");
 const readers = [];
 for (let i = 0; i < 4; ++i) {

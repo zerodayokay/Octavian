@@ -480,6 +480,8 @@ export struct BodyScope {
 
 /// Complete output of parsing, early-error checking, and scope analysis for a compilation unit.
 export view struct ParseUnit {
+    /// The bytes indexed by node spans and the line table, including eval whitespace.
+    export source_bytes: []u8
     /// Interned identifier/property atoms.
     export atoms: AtomTable
     /// Decoded literal values.

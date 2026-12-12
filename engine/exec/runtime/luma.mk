@@ -40,7 +40,7 @@ TryLoadVerifiedModuleCache(
             _ { return none }
         }
     }
-    try env.jobs.RecordScriptSources(name, text.AsBytes(), sink.made.Items(), sink.bodies.Items())
+    try env.jobs.RecordScriptSources(name, prism.SourceContent(text.AsBytes()), sink.made.Items(), sink.bodies.Items())
     made_copy := try a.Slice[u32](sink.made.Len())
     for i in 0..sink.made.Len() {
         made_copy[i] = sink.made.Items()[i]
@@ -100,7 +100,7 @@ ParseCompileModuleAndCache[C: BytecodeCache](
     for i in 0..sink.made.Len() {
         made_copy[i] = sink.made.Items()[i]
     }
-    try env.jobs.RecordScriptSources(name, text.AsBytes(), made_copy[..], sink.bodies.Items())
+    try env.jobs.RecordScriptSources(name, unit.source_bytes, made_copy[..], sink.bodies.Items())
     env.jobs.mod_link_runtime_throw = false
     ns := InitCompiledModule(env, &cm, made_copy[..], 0)
     if ns == word.Term {
