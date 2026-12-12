@@ -16,8 +16,12 @@ function check(input) {
         for (let i = 0; i < len; ++i) {
             scalar[0] = input[i];
             const x = scalar[0];
-            if (!Object.is(from[i], x) || !Object.is(ctor[i], x) || !Object.is(padded[i + 2], x))
-                throw new Error(T.name + " at " + i + " for " + input[i]);
+            const a = from[i], b = ctor[i], c = padded[i + 2];
+            // SameValue and === agree for every number except zero and NaN.
+            const same = x !== 0 && x === x
+                ? a === x && b === x && c === x
+                : Object.is(a, x) && Object.is(b, x) && Object.is(c, x);
+            if (!same) throw new Error(T.name + " at " + i + " for " + input[i]);
         }
         if (padded[0] !== 7 || padded[1] !== 7 || padded[len + 2] !== 7 || padded[len + 3] !== 7)
             throw new Error("overwrote adjacent element");
