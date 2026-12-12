@@ -1,4 +1,4 @@
-// Probe the current agent's first Ray property IC arm. The table contains
+// Probe the current agent's first two Ray property IC arms. The table contains
 // only shape IDs and slot metadata, so a collection can never leave an
 // embedded heap address behind. Every miss goes through the full IC handler.
 
@@ -16,6 +16,8 @@ const PropPc: i32 = Trunc[i32](mem.OffsetOf[ic.PropIcSite]("pc"))
 const PropRealm: i32 = Trunc[i32](mem.OffsetOf[ic.PropIcSite]("realm_id"))
 const PropAtom: i32 = Trunc[i32](mem.OffsetOf[ic.PropIcSite]("key_atom"))
 const PropMega: i32 = Trunc[i32](mem.OffsetOf[ic.PropIcSite]("megamorphic"))
+const PropCount: i32 = Trunc[i32](mem.OffsetOf[ic.PropIcSite]("count"))
+const PropArmBytes: i32 = Trunc[i32](SizeOf[ic.PropIcEntry]())
 const PropEntries: i32 = Trunc[i32](mem.OffsetOf[ic.PropIcSite]("entries"))
 const PropShape: i32 = PropEntries + Trunc[i32](mem.OffsetOf[ic.PropIcEntry]("shape_id"))
 const PropKind: i32 = PropEntries + Trunc[i32](mem.OffsetOf[ic.PropIcEntry]("kind"))
@@ -84,13 +86,22 @@ Glint.NamedSite(mut self, fn_index: u32, pc: u32, key: ?i32, miss: Label) {
     self.Jcc(Cond.Ne, miss)
 }
 
-// r9 points at the object whose shape matches this site's first arm.
+// The first arm can describe an initial constructor layout, with the
+// steady layout in the second. Rebase r8 only after all site-wide guards
+// so subsequent slot offsets work for either arm. r9 is the receiver.
 Glint.NamedReceiver(mut self, recv: i32, miss: Label) {
     self.LoadCell(Gpr.Rax, recv)
     self.GuardObjectCagePtr(Gpr.R9, Gpr.Rax, Gpr.Rcx, miss)
     self.code.enc.MovRM(Width.W32, Gpr.Rdx, Mem.Plus(Gpr.R9, Trunc[i32](layout.ObjShapeId)))
+    first := self.NewLabel()
     self.code.enc.AluRM(AluOp.Cmp, Width.W32, Gpr.Rdx, Mem.Plus(Gpr.R8, PropShape))
+    self.code.enc.JccShort(Cond.E, first)
+    self.code.enc.AluMI(AluOp.Cmp, Width.W8, Mem.Plus(Gpr.R8, PropCount), 2)
+    self.Jcc(Cond.B, miss)
+    self.code.enc.AluRM(AluOp.Cmp, Width.W32, Gpr.Rdx, Mem.Plus(Gpr.R8, PropShape + PropArmBytes))
     self.Jcc(Cond.Ne, miss)
+    self.code.enc.AluRI(AluOp.Add, Width.W64, Gpr.R8, PropArmBytes)
+    self.Bind(first)
 }
 
 // r9 becomes the backing store and rdx its checked byte offset.
@@ -207,6 +218,33 @@ Glint.WriteNamedSlot(mut self, fn_index: u32, ops: &Operands, key: ?i32, miss: L
     self.LoadCell(Gpr.Rax, src)
     self.GuardPreStoreBarrier(Gpr.R9, Gpr.Rax, Gpr.R10, miss)
     self.code.enc.MovMR(Width.W64, Mem.Indexed(Gpr.R9, Gpr.Rdx, Scale.S1, NoDisp), Gpr.Rax)
+}
+
+// The target index comes from a monomorphic call sample and the live
+// native registry. Match the closure again after evaluating arguments.
+// Own-key feedback lives at PC zero of that native function. A regular
+// property arm cannot answer a presence check or vice versa.
+Glint.HasOwn(mut self, builtin: u32, dst: i32, obj: i32, key: i32, d: Deferred) {
+    other := self.NewLabel()
+    present := self.NewLabel()
+    save := self.NewLabel()
+    self.code.enc.AluRImm32(masm_x64.RelocKind.Imm32Function, AluOp.Cmp, Width.W32, Gpr.Rdx, Trunc[i32](builtin))
+    self.Jcc(Cond.Ne, other)
+    self.TestCellHigh(key, word.HiString, d.entry)
+    self.NamedSite(builtin, 0, some(key), d.entry)
+    self.NamedReceiver(obj, d.entry)
+    self.code.enc.AluMI(AluOp.Cmp, Width.W8, Mem.Plus(Gpr.R8, PropKind), i32(ic.PropKindOwnPresent))
+    self.Jcc(Cond.E, present)
+    self.code.enc.AluMI(AluOp.Cmp, Width.W8, Mem.Plus(Gpr.R8, PropKind), i32(ic.PropKindOwnMissing))
+    self.Jcc(Cond.Ne, d.entry)
+    self.code.enc.MovAbs(Gpr.Rax, GlintFalseBits)
+    self.Jmp(save)
+    self.Bind(present)
+    self.code.enc.MovAbs(Gpr.Rax, GlintTrueBits)
+    self.Bind(save)
+    self.StoreCell(dst, Gpr.Rax)
+    self.Jmp(d.resume)
+    self.Bind(other)
 }
 
 /// A non-index atom can use the ordinary data slot guards. Integer keys,

@@ -566,10 +566,10 @@ export LiveTierRuntime.Hooks(mut self): runtime.TierHooks {
         LiveTierWriteBackNativeRoots,
     )
     hooks.sample_call_fn = some(LiveSampleCall)
-    // Ray samples the call sites of the builtins Helios O2 lowers by name (helios/low_builtin.mk), so a
-    // loop that tiers up from Ray directly (OSR) gets them too, not only code Glint profiled.
+    // Ray samples call targets that Glint or Helios can specialize before
+    // the function has run any native code of its own.
     ords := helios.LowBuiltinOrdinals()
-    hooks.sampled_natives = [ords.floor, ords.push, ords.string, ords.imul, ords.is_nan]
+    hooks.sampled_natives = [ords.floor, ords.push, ords.string, ords.imul, ords.is_nan, ObjectHasOwnOrdinal, HasOwnPropertyOrdinal]
     return hooks
 }
 

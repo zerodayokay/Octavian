@@ -9,7 +9,9 @@ import icc
 import layout
 import masm
 import masm_x64
+import builtin_object = oct_exec.builtins.object
 import builtin_string = oct_exec.builtins.string
+import builtin_table = oct_exec.builtins.table
 import oct_exec.ic
 import oct_exec.runtime
 import oct_front.lumen
@@ -17,6 +19,7 @@ import oct_front.spectrum.ops
 import oct_front.spectrum.sem
 import oct_heap.trusted
 import oct_object.protector
+import oct_object.realm
 import oct_object.shape
 import oct_platform.vm
 import std.atomic
@@ -49,16 +52,34 @@ export LiveTierUpGlint(env: mut runtime.Env, fn_index: u32): layout.CompileError
     }
 }
 
+const ObjectHasOwnOrdinal: u32 = builtin_table.NativeOrdinalOfMethod(realm.IntrinsicId.Object, "hasOwn").Must() fuel 2_000_000
+const HasOwnPropertyOrdinal: u32 = builtin_table.NativeOrdinalOfMethod(realm.IntrinsicId.ObjectProto, "hasOwnProperty").Must() fuel 2_000_000
+
 // Resolve the real code-table index, including the native table's base.
 // A custom table without this intrinsic keeps the normal call path.
-LiveCharCodeAtIndex(env: &runtime.Env): u32 {
-    ordinal := helios.StringCharCodeAtOrdinal() else { return 0 }
-    index := env.natives.Index(ordinal)
+LiveNativeIndex(env: &runtime.Env, ordinal: ?u32, intrinsic: runtime.NativeFn): u32 {
+    ord := ordinal else { return 0 }
+    index := env.natives.Index(ord)
     body := env.natives.Lookup(index) else { return 0 }
-    intrinsic: runtime.NativeFn = builtin_string.StringProtoCharCodeAt
     if EntBodyAddr(&body) != EntBodyAddr(&intrinsic) { return 0 }
     entry := env.code.GetFunction(index) else { return 0 }
     return if entry.Kind() == trusted.CodeKindNative { index } else { 0 }
+}
+
+LiveTierState.OwnCalls(&self, a: &Arena, fn_index: u32, has_own: u32, has_own_property: u32): List[glint.OwnCall] from a {
+    var sites := List[glint.OwnCall].New(a)
+    for hot in &self.hot_fns {
+        if hot.fn_index != fn_index { continue }
+        for s in &hot.calls {
+            if s.megamorphic || s.ntargets != 1 { continue }
+            target := s.targets[0]
+            if target != 0 && (target == has_own || target == has_own_property) {
+                sites.Push(glint.OwnCall(slot: s.slot, index: target, method: target == has_own_property)) else { break }
+            }
+        }
+        break
+    }
+    return sites
 }
 
 LiveTierState.TierUpAndInstallGlint(mut self, env: mut runtime.Env, fn_index: u32): layout.CompileError!u32 {
@@ -128,7 +149,15 @@ LiveTierState.TierUpAndInstallGlint(mut self, env: mut runtime.Env, fn_index: u3
         scratch_slots: 2,
     )
     opts := glint.GlintCompileOptions(spectre_index_mask: self.cfg.spectre_index_mask, abi: HostJsAbi(), full_entry: true)
-    live := glint.GlintLiveConstants(cells: env.s.Cells(), length_atom: env.names.length, char_code_at: LiveCharCodeAtIndex(&*env))
+    has_own := LiveNativeIndex(&*env, some(ObjectHasOwnOrdinal), builtin_object.HasOwnNative)
+    has_own_property := LiveNativeIndex(&*env, some(HasOwnPropertyOrdinal), builtin_object.HasOwnPropertyNative)
+    own_calls := self.OwnCalls(&sc, fn_index, has_own, has_own_property)
+    live := glint.GlintLiveConstants(
+        cells: env.s.Cells(),
+        length_atom: env.names.length,
+        char_code_at: LiveNativeIndex(&*env, helios.StringCharCodeAtOrdinal(), builtin_string.StringProtoCharCodeAt),
+        own_calls: own_calls.Items(),
+    )
     compiled := try glint.CompileGlintFull(&sc, &rec, &input, opts, some(live))
     cold := compiled.win64_cold else {
         fail layout.CompileError.Verify()
@@ -187,7 +216,7 @@ LiveTierState.TierUpAndInstallGlint(mut self, env: mut runtime.Env, fn_index: u3
             .Imm32CodeObject { u64(code_index) }
             .Imm32Function {
                 // A site names the enclosing function or a verified builtin.
-                if r.arg != fn_index && (live.char_code_at == 0 || r.arg != live.char_code_at) {
+                if r.arg != fn_index && (r.arg == 0 || (r.arg != live.char_code_at && r.arg != has_own && r.arg != has_own_property)) {
                     fail layout.CompileError.Verify()
                 }
                 u64(r.arg)

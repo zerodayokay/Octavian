@@ -2,7 +2,9 @@
 // What: `ObjectNative`, `DefinePropertyNative`, `FreezeNative`, `SealNative`, `FromEntriesNative`, `GetOwnPropertyDescriptorNative`, `GetPrototypeOfNative`, `GroupByNative`, `HasOwnNative`, `IsNative`, `IsExtensibleNative`, `PreventExtensionsNative`, `SetPrototypeOfNative`, `HasOwnPropertyNative`, `IsPrototypeOfNative`, `PropertyIsEnumerableNative`, `ToLocaleStringNative`, `ObjectToStringNative`, `ValueOfNative`, `ProtoGetterNative`, `ProtoSetterNative`, `DefineGetterNative`, `DefineSetterNative`, `LookupGetterNative`, and `LookupSetterNative`.
 // How: Unpacks frame arguments and delegates to `statics.mk`, `enumerate.mk`, or `proto.mk`, reserving `runtime.Temps` via `runtime.WithTemps` whenever values must survive GC or script calls.
 
+import ic
 import oct_heap.cage
+import oct_heap.stack
 import oct_heap.word
 import oct_object.shape
 import oct_object.string
@@ -51,7 +53,7 @@ export GroupByNative(env: mut runtime.Env, fp: u64): word.Value {
 // With an ordinary receiver and an interned non-index key both
 // conversions are identities. Only descriptor presence matters. An own
 // accessor counts without running its getter.
-PlainHasOwn(env: &runtime.Env, obj: word.Value, key: word.Value): ?word.Value {
+PlainHasOwn(env: mut runtime.Env, fp: u64, obj: word.Value, key: word.Value): ?word.Value {
     if !word.IsObject(obj) || !word.IsString(key) { return none }
     cells := env.s.Cells()
     atom := word.RefIndex(key)
@@ -61,17 +63,48 @@ PlainHasOwn(env: &runtime.Env, obj: word.Value, key: word.Value): ?word.Value {
         return none
     }
     sid := cells.bt.CellLoadShapeId(cells.c, word.RefIndex(obj), cage.ObjectHeaderBytes)
+    // Native functions have no bytecode sites. Their own function index at
+    // PC zero keeps this result independent of callers, including .call()
+    // and bound wrappers. Never create the property table just for a test.
+    fn_index := stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))
+    rid := env.realm.Id()
+    var slot: int = -1
+    if env.jobs.ray_ic.props.Len() != 0 && env.natives.OrdinalOf(fn_index).IsSome() {
+        slot = env.jobs.ray_ic.ReservePropSlot(fn_index, 0, rid, atom)
+        if slot >= 0 {
+            site := &env.jobs.ray_ic.props.Items()[slot]
+            if site.fn_index == fn_index && site.pc == 0 && site.key_atom == atom && site.realm_id == rid {
+                for i in 0..Cast[int](site.count) {
+                    arm := &site.entries[i]
+                    if arm.shape_id == sid {
+                        if arm.kind == ic.PropKindOwnPresent { return some(word.True) }
+                        if arm.kind == ic.PropKindOwnMissing { return some(word.False) }
+                    }
+                }
+                if site.megamorphic { slot = -1 }
+            }
+        }
+    }
     rec := env.ss.GetShape(sid)
     if rec.instance_type != shape.InstanceOrdinary ||
         (rec.flags & (shape.ShapeFlagDictionary | shape.ShapeFlagExoticGet | shape.ShapeFlagUnstable)) != 0 {
         return none
     }
-    return some(word.BoxBool(env.ss.LookupOwn(sid, &rec, atom, name.U32(string.OffHash)).found.IsSome()))
+    found := env.ss.LookupOwn(sid, &rec, atom, name.U32(string.OffHash)).found.IsSome()
+    if slot >= 0 {
+        var arm := ic.EmptyPropIcEntry
+        arm.kind = if found { ic.PropKindOwnPresent } else { ic.PropKindOwnMissing }
+        arm.shape_id = sid
+        env.jobs.ray_ic.AttachPropEntry(slot, fn_index, 0, atom, rid, arm)
+    }
+    return some(word.BoxBool(found))
 }
 
 /// The native of Object.hasOwn.
 export HasOwnNative(env: mut runtime.Env, fp: u64): word.Value {
-    if hit := PlainHasOwn(&*env, runtime.Arg(&*env, fp, 0), runtime.Arg(&*env, fp, 1)) { return hit }
+    obj := runtime.Arg(&*env, fp, 0)
+    key := runtime.Arg(&*env, fp, 1)
+    if hit := PlainHasOwn(env, fp, obj, key) { return hit }
     return runtime.WithTemps(env, fp, 2, 1, HasOwn)
 }
 
@@ -97,7 +130,9 @@ export SetPrototypeOfNative(env: mut runtime.Env, fp: u64): word.Value {
 
 /// The native of Object.prototype.hasOwnProperty.
 export HasOwnPropertyNative(env: mut runtime.Env, fp: u64): word.Value {
-    if hit := PlainHasOwn(&*env, runtime.ThisArg(&*env, fp), runtime.Arg(&*env, fp, 0)) { return hit }
+    obj := runtime.ThisArg(&*env, fp)
+    key := runtime.Arg(&*env, fp, 0)
+    if hit := PlainHasOwn(env, fp, obj, key) { return hit }
     return runtime.WithTemps(env, fp, 1, 1, HasOwnPropertyMethod)
 }
 

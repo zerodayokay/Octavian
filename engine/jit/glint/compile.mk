@@ -110,6 +110,17 @@ IsGlintSyncKind(kind: lumen.FunctionKind): bool {
     }
 }
 
+/// Monomorphic Ray feedback narrows the call sites that need an own-key
+/// probe. The machine code must still guard the actual callee and key.
+export struct OwnCall {
+    /// Call feedback slot in this code record.
+    export slot: u32
+    /// Verified native function index.
+    export index: u32
+    /// The object is the method receiver instead of argument zero.
+    export method: bool
+}
+
 /// Constants from the cluster installing this code. None of the borrows
 /// escape compilation. The generated code uses only relocatable indices.
 export plain view struct GlintLiveConstants {
@@ -119,6 +130,8 @@ export plain view struct GlintLiveConstants {
     export length_atom: u32
     /// Verified native function index, or zero when unavailable.
     export char_code_at: u32
+    /// Observed calls to registered own-key methods.
+    export own_calls: []OwnCall
 }
 
 /// Compiles the already-verified record with full Tier 1 baseline coverage, inline constants, exception handlers,
@@ -212,6 +225,9 @@ DrvCompileGlint(
         operands.full_entry = options.full_entry
         if constants := live {
             method_cell = DrvStringHints(record, instr.op, mut operands, &constants, method_cell)
+            if instr.op == ops.Op.Call || instr.op == ops.Op.CallUndefThis {
+                DrvOwnHint(instr.op, mut operands, constants.own_calls)
+            }
         }
         try DrvEmit(a, g, record, input, &instr, operands, labels.Items(), emitters, calls, inline_consts, live)
         pc += instr.len

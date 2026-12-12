@@ -183,6 +183,18 @@ DrvStringHints(record: &lumen.CodeRecord, op: ops.Op, operands: mut masm.Operand
     return method_cell
 }
 
+DrvOwnHint(op: ops.Op, operands: mut masm.Operands, sites: []OwnCall) {
+    slot := operands.ic_site else { return }
+    argc := if op == ops.Op.Call { operands.imm[3] } else { operands.imm[2] }
+    for site in sites {
+        if site.slot != slot { continue }
+        if (site.method && op == ops.Op.Call && argc == 1) || (!site.method && argc == 2) {
+            operands.has_own = site.index
+        }
+        return
+    }
+}
+
 DrvEmitCallDirect(g: mut masm.Glint, op: masm.Operands) {
     g.EmitGlintCallDirect(u16(ops.OpCode(ops.Op.Call)), &op, op.cell[0], op.cell[1], some(op.cell[2]), op.cell[3], Cast[int](op.imm[3]))
 }

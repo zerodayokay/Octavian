@@ -72,6 +72,22 @@ test "masm: inline string literals use one atom relocation and a fixed string ta
     Assert(Refused(&g, Fault.BadForm))
 }
 
+test "masm: hasOwn guards callee and probes only the same native function feedback" (sys: &System) {
+    var g := Glint.New(sys.arena)
+    d := Deferred(entry: g.NewLabel(), resume: g.NewLabel())
+    recv := Trunc[i32](layout.LumenThis)
+    key := Trunc[i32](layout.LumenArgs)
+    g.HasOwn(17, recv, recv, key, d)
+    g.Bind(d.entry)
+    g.Bind(d.resume)
+    try g.Finish()
+    relocs := g.Relocs()
+    Assert(relocs.Len() == 3)
+    for r in relocs {
+        Assert(r.kind == masm_x64.RelocKind.Imm32Function && r.arg == 17)
+    }
+}
+
 test "masm: charCodeAt checks the installed function and masks an indexed byte load" (sys: &System) {
     for mask in [false, true] {
         var g := Glint.New(sys.arena)
