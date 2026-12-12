@@ -4,9 +4,11 @@
 //
 // How: Validates Uint8Array receivers, roots heap values in runtime.Temps across option reads and allocations, and polls periodically for termination.
 
+import builtins.buffer
 import builtins.object
 import oct_heap.word
 import oct_object.realm
+import oct_object.tuning
 import runtime
 
 const Base64Std: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
@@ -20,7 +22,6 @@ const LastChunkStopPartial: u8 = 2
 const DecodeOk: u8 = 0
 const DecodeSyntaxError: u8 = 1
 const DecodeTerm: u8 = 2
-const DecodeOom: u8 = 3
 
 struct Base64Options {
     url: bool
@@ -34,18 +35,20 @@ struct DecodeOutcome {
     status: u8
 }
 
-/// Validates that `v` is a `Uint8Array` (not `Uint8ClampedArray` or other TypedArrays) and is not detached or
-/// out-of-bounds (`ValidateUint8Array`). Returns its witness or `none` with a TypeError pending.
+// ECMA-262 ValidateUint8Array checks the brand only. Option getters can still
+// restore an out-of-bounds view before ValidateTypedArrayBounds runs.
+HasUint8Brand(env: &runtime.Env, v: word.Value): bool {
+    k := TypedArrayKindOf(env, v) else { return false }
+    return k == TypedArrayKind.Uint8
+}
+
+/// Check both the brand and the current bounds when no more user code can run.
 ValidateUint8Array(env: mut runtime.Env, v: word.Value, msg: str): ?TypedArrayWitness {
-    k := TypedArrayKindOf(&*env, v) else {
+    if !HasUint8Brand(&*env, v) {
         _ = runtime.ThrowIn(env, runtime.ErrorKind.TypeError, msg)
         return none
     }
-    if k != TypedArrayKind.Uint8 {
-        _ = runtime.ThrowIn(env, runtime.ErrorKind.TypeError, msg)
-        return none
-    }
-    w := MakeTypedArrayWithBufferWitnessRecord(&*env, word.RefIndex(v), k)
+    w := MakeTypedArrayWithBufferWitnessRecord(&*env, word.RefIndex(v), TypedArrayKind.Uint8)
     if IsTypedArrayOutOfBounds(&w) {
         _ = runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Uint8Array buffer is detached or out of bounds")
         return none
@@ -190,55 +193,15 @@ IsAsciiWhitespace(c: u8): bool {
 }
 
 /// Advances `idx` past ASCII whitespace in `b`.
-SkipAsciiWhitespace(b: []u8, idx: int): int {
+SkipAsciiWhitespace(env: &runtime.Env, b: []u8, idx: int): ?int {
     var i := idx
     for i < b.Len() && IsAsciiWhitespace(b[i]) {
+        if PollShared(env, Cast[u64](i)) {
+            return none
+        }
         i += 1
     }
-    return i
-}
-
-/// Maps an ASCII byte to its 6-bit Base64 value (`0..63`), or `0xFF` if invalid in `url` alphabet.
-Base64Val(c: u8, url: bool): u8 {
-    if c >= 0x41 && c <= 0x5A {
-        return c -% 0x41
-    }
-    if c >= 0x61 && c <= 0x7A {
-        return (c -% 0x61) +% 26
-    }
-    if c >= 0x30 && c <= 0x39 {
-        return (c -% 0x30) +% 52
-    }
-    if url {
-        if c == 0x2D {
-            return 62
-        }
-        if c == 0x5F {
-            return 63
-        }
-        return 0xFF
-    }
-    if c == 0x2B {
-        return 62
-    }
-    if c == 0x2F {
-        return 63
-    }
-    return 0xFF
-}
-
-/// Maps an ASCII hex digit to `0..15`, or `0xFF` if invalid.
-HexVal(c: u8): u8 {
-    if c >= 0x30 && c <= 0x39 {
-        return c -% 0x30
-    }
-    if c >= 0x61 && c <= 0x66 {
-        return (c -% 0x61) +% 10
-    }
-    if c >= 0x41 && c <= 0x46 {
-        return (c -% 0x41) +% 10
-    }
-    return 0xFF
+    return some(i)
 }
 
 /// Termination poll helper taking shared `&runtime.Env` so callers holding flat-string spans do not conflict on `*env.s`.
@@ -254,114 +217,135 @@ DecodeBase64Bytes(
     url: bool,
     last_chunk: u8,
     max_len: u64,
-    out: mut List[u8],
+    out: mut []u8,
 ): DecodeOutcome {
     if max_len == 0 {
         return DecodeOutcome(read: 0, written: 0, status: DecodeOk)
     }
     var idx := 0
+    var written := 0
     var read: u64 = 0
-    var chunk: [4]u8 = [0; 4]
+    digits := if url { Base64UrlDigits } else { Base64Digits }
+    var chunk: [Base64Quantum]u8 = [0; Base64Quantum]
     var clen := 0
     var poll_i: u64 = 0
     for {
         if PollShared(env, poll_i) {
-            return DecodeOutcome(read: read, written: Cast[u64](out.Len()), status: DecodeTerm)
+            return DecodeOutcome(read: read, written: Cast[u64](written), status: DecodeTerm)
         }
         poll_i = poll_i +% 1
-        idx = SkipAsciiWhitespace(src, idx)
+        // A full unpadded quantum needs no whitespace, partial-input or pad handling.
+        // The first invalid byte falls through to the exact algorithm, without consuming anything.
+        if clen == 0 && out.Len() - written >= Base64Group && src.Len() - idx >= Base64Quantum {
+            a := digits[Cast[int](src[idx])]
+            b := digits[Cast[int](src[idx + 1])]
+            c := digits[Cast[int](src[idx + 2])]
+            d := digits[Cast[int](src[idx + Base64Quantum - 1])]
+            if (a | b | c | d) != CodecInvalid {
+                out[written] = (a << 2) | (b >> NibbleBits)
+                out[written + 1] = ((b & NibbleMask) << NibbleBits) | (c >> 2)
+                out[written + 2] = ((c & PairMask) << SextetBits) | d
+                written += Base64Group
+                idx += Base64Quantum
+                read = Cast[u64](idx)
+                if Cast[u64](written) == max_len {
+                    return DecodeOutcome(read: read, written: max_len, status: DecodeOk)
+                }
+                continue
+            }
+        }
+        idx = SkipAsciiWhitespace(env, src, idx) else {
+            return DecodeOutcome(read: read, written: Cast[u64](written), status: DecodeTerm)
+        }
         if idx >= src.Len() {
             if clen > 0 {
                 if last_chunk == LastChunkStopPartial {
-                    return DecodeOutcome(read: read, written: Cast[u64](out.Len()), status: DecodeOk)
+                    return DecodeOutcome(read: read, written: Cast[u64](written), status: DecodeOk)
                 }
                 if last_chunk == LastChunkLoose {
                     if clen == 1 {
-                        return DecodeOutcome(read: read, written: Cast[u64](out.Len()), status: DecodeSyntaxError)
+                        return DecodeOutcome(read: read, written: Cast[u64](written), status: DecodeSyntaxError)
                     }
-                    b0 := (chunk[0] << 2) | (chunk[1] >> 4)
-                    out.Push(b0) else {
-                        return DecodeOutcome(read: read, written: Cast[u64](out.Len()), status: DecodeOom)
+                    b0 := (chunk[0] << 2) | (chunk[1] >> NibbleBits)
+                    out[written] = b0
+                    written += 1
+                    if clen == Base64Group {
+                        b1 := ((chunk[1] & NibbleMask) << NibbleBits) | (chunk[2] >> 2)
+                        out[written] = b1
+                        written += 1
                     }
-                    if clen == 3 {
-                        b1 := ((chunk[1] & 0x0F) << 4) | (chunk[2] >> 2)
-                        out.Push(b1) else {
-                            return DecodeOutcome(read: read, written: Cast[u64](out.Len()), status: DecodeOom)
-                        }
-                    }
-                    return DecodeOutcome(read: Cast[u64](src.Len()), written: Cast[u64](out.Len()), status: DecodeOk)
+                    return DecodeOutcome(read: Cast[u64](src.Len()), written: Cast[u64](written), status: DecodeOk)
                 }
-                return DecodeOutcome(read: read, written: Cast[u64](out.Len()), status: DecodeSyntaxError)
+                return DecodeOutcome(read: read, written: Cast[u64](written), status: DecodeSyntaxError)
             }
-            return DecodeOutcome(read: Cast[u64](src.Len()), written: Cast[u64](out.Len()), status: DecodeOk)
+            return DecodeOutcome(read: Cast[u64](src.Len()), written: Cast[u64](written), status: DecodeOk)
         }
         c := src[idx]
         idx += 1
-        if c == 0x3D {
+        if c == CodecPad {
             if clen < 2 {
-                return DecodeOutcome(read: read, written: Cast[u64](out.Len()), status: DecodeSyntaxError)
+                return DecodeOutcome(read: read, written: Cast[u64](written), status: DecodeSyntaxError)
             }
-            idx = SkipAsciiWhitespace(src, idx)
+            idx = SkipAsciiWhitespace(env, src, idx) else {
+                return DecodeOutcome(read: read, written: Cast[u64](written), status: DecodeTerm)
+            }
             if clen == 2 {
                 if idx >= src.Len() {
                     if last_chunk == LastChunkStopPartial {
-                        return DecodeOutcome(read: read, written: Cast[u64](out.Len()), status: DecodeOk)
+                        return DecodeOutcome(read: read, written: Cast[u64](written), status: DecodeOk)
                     }
-                    return DecodeOutcome(read: read, written: Cast[u64](out.Len()), status: DecodeSyntaxError)
+                    return DecodeOutcome(read: read, written: Cast[u64](written), status: DecodeSyntaxError)
                 }
                 c2 := src[idx]
                 idx += 1
-                if c2 != 0x3D {
-                    return DecodeOutcome(read: read, written: Cast[u64](out.Len()), status: DecodeSyntaxError)
+                if c2 != CodecPad {
+                    return DecodeOutcome(read: read, written: Cast[u64](written), status: DecodeSyntaxError)
                 }
-                idx = SkipAsciiWhitespace(src, idx)
+                idx = SkipAsciiWhitespace(env, src, idx) else {
+                    return DecodeOutcome(read: read, written: Cast[u64](written), status: DecodeTerm)
+                }
             }
             if idx < src.Len() {
-                return DecodeOutcome(read: read, written: Cast[u64](out.Len()), status: DecodeSyntaxError)
+                return DecodeOutcome(read: read, written: Cast[u64](written), status: DecodeSyntaxError)
             }
             if last_chunk == LastChunkStrict {
-                if (clen == 2 && (chunk[1] & 0x0F) != 0) || (clen == 3 && (chunk[2] & 0x03) != 0) {
-                    return DecodeOutcome(read: read, written: Cast[u64](out.Len()), status: DecodeSyntaxError)
+                if (clen == 2 && (chunk[1] & NibbleMask) != 0) || (clen == Base64Group && (chunk[2] & PairMask) != 0) {
+                    return DecodeOutcome(read: read, written: Cast[u64](written), status: DecodeSyntaxError)
                 }
             }
-            b0 := (chunk[0] << 2) | (chunk[1] >> 4)
-            out.Push(b0) else {
-                return DecodeOutcome(read: read, written: Cast[u64](out.Len()), status: DecodeOom)
+            b0 := (chunk[0] << 2) | (chunk[1] >> NibbleBits)
+            out[written] = b0
+            written += 1
+            if clen == Base64Group {
+                b1 := ((chunk[1] & NibbleMask) << NibbleBits) | (chunk[2] >> 2)
+                out[written] = b1
+                written += 1
             }
-            if clen == 3 {
-                b1 := ((chunk[1] & 0x0F) << 4) | (chunk[2] >> 2)
-                out.Push(b1) else {
-                    return DecodeOutcome(read: read, written: Cast[u64](out.Len()), status: DecodeOom)
-                }
-            }
-            return DecodeOutcome(read: Cast[u64](src.Len()), written: Cast[u64](out.Len()), status: DecodeOk)
+            return DecodeOutcome(read: Cast[u64](src.Len()), written: Cast[u64](written), status: DecodeOk)
         }
-        remaining := max_len -% Cast[u64](out.Len())
-        if (remaining == 1 && clen == 2) || (remaining == 2 && clen == 3) {
-            return DecodeOutcome(read: read, written: Cast[u64](out.Len()), status: DecodeOk)
+        remaining := max_len -% Cast[u64](written)
+        if (remaining == 1 && clen == 2) || (remaining == 2 && clen == Base64Group) {
+            return DecodeOutcome(read: read, written: Cast[u64](written), status: DecodeOk)
         }
-        v := Base64Val(c, url)
-        if v == 0xFF {
-            return DecodeOutcome(read: read, written: Cast[u64](out.Len()), status: DecodeSyntaxError)
+        v := digits[Cast[int](c)]
+        if v == CodecInvalid {
+            return DecodeOutcome(read: read, written: Cast[u64](written), status: DecodeSyntaxError)
         }
         chunk[clen] = v
         clen += 1
-        if clen == 4 {
-            b0 := (chunk[0] << 2) | (chunk[1] >> 4)
-            b1 := ((chunk[1] & 0x0F) << 4) | (chunk[2] >> 2)
-            b2 := ((chunk[2] & 0x03) << 6) | chunk[3]
-            out.Push(b0) else {
-                return DecodeOutcome(read: read, written: Cast[u64](out.Len()), status: DecodeOom)
-            }
-            out.Push(b1) else {
-                return DecodeOutcome(read: read, written: Cast[u64](out.Len()), status: DecodeOom)
-            }
-            out.Push(b2) else {
-                return DecodeOutcome(read: read, written: Cast[u64](out.Len()), status: DecodeOom)
-            }
+        if clen == Base64Quantum {
+            b0 := (chunk[0] << 2) | (chunk[1] >> NibbleBits)
+            b1 := ((chunk[1] & NibbleMask) << NibbleBits) | (chunk[2] >> 2)
+            b2 := ((chunk[2] & PairMask) << SextetBits) | chunk[3]
+            out[written] = b0
+            written += 1
+            out[written] = b1
+            written += 1
+            out[written] = b2
+            written += 1
             clen = 0
             read = Cast[u64](idx)
-            if Cast[u64](out.Len()) == max_len {
+            if Cast[u64](written) == max_len {
                 return DecodeOutcome(read: read, written: max_len, status: DecodeOk)
             }
         }
@@ -369,28 +353,28 @@ DecodeBase64Bytes(
 }
 
 /// Decodes Hex bytes from `src` (flattened WTF-8 bytes with UTF-16 length `utf16_len`) into `out` (capped by `max_len`).
-DecodeHexBytes(env: &runtime.Env, src: []u8, utf16_len: u32, max_len: u64, out: mut List[u8]): DecodeOutcome {
+DecodeHexBytes(env: &runtime.Env, src: []u8, utf16_len: u32, max_len: u64, out: mut []u8): DecodeOutcome {
     if (utf16_len & 1) != 0 {
         return DecodeOutcome(read: 0, written: 0, status: DecodeSyntaxError)
     }
+    var written := 0
     var read: u64 = 0
     var poll_i: u64 = 0
-    for Cast[int](read) + 1 < src.Len() && Cast[u64](out.Len()) < max_len {
+    for Cast[int](read) + 1 < src.Len() && Cast[u64](written) < max_len {
         if PollShared(env, poll_i) {
-            return DecodeOutcome(read: read, written: Cast[u64](out.Len()), status: DecodeTerm)
+            return DecodeOutcome(read: read, written: Cast[u64](written), status: DecodeTerm)
         }
         poll_i = poll_i +% 1
-        hi := HexVal(src[Cast[int](read)])
-        lo := HexVal(src[Cast[int](read) + 1])
-        if hi == 0xFF || lo == 0xFF {
-            return DecodeOutcome(read: read, written: Cast[u64](out.Len()), status: DecodeSyntaxError)
+        hi := HexDigits[Cast[int](src[Cast[int](read)])]
+        lo := HexDigits[Cast[int](src[Cast[int](read) + 1])]
+        if hi == CodecInvalid || lo == CodecInvalid {
+            return DecodeOutcome(read: read, written: Cast[u64](written), status: DecodeSyntaxError)
         }
-        out.Push((hi << 4) | lo) else {
-            return DecodeOutcome(read: read, written: Cast[u64](out.Len()), status: DecodeOom)
-        }
+        out[written] = (hi << NibbleBits) | lo
+        written += 1
         read = read +% 2
     }
-    return DecodeOutcome(read: read, written: Cast[u64](out.Len()), status: DecodeOk)
+    return DecodeOutcome(read: read, written: Cast[u64](written), status: DecodeOk)
 }
 
 /// Allocates a new `%Uint8Array%` populated with `bytes` using `t` slots `0..4`.
@@ -406,13 +390,10 @@ MakeUint8ArrayFromBytes(env: mut runtime.Env, t: &runtime.Temps, bytes: []u8): w
     }
     if n > 0 {
         ta_idx := word.RefIndex(t.Load(&*env.vs, 1))
-        buf_idx := word.RefIndex(TypedArrayBufferOf(&*env, ta_idx))
-        if sr := OpenStoreRef(&*env, buf_idx) {
-            for i in 0..bytes.Len() {
-                if !StoreWriteByte(&*env, &sr, Cast[u64](i), bytes[i]) {
-                    return runtime.InternalIn(env)
-                }
-            }
+        w := MakeTypedArrayWithBufferWitnessRecord(&*env, ta_idx, TypedArrayKind.Uint8)
+        result := WriteBytesIntoUint8Array(env, &w, bytes)
+        if word.IsSentinel(result) {
+            return result
         }
     }
     return t.Load(&*env.vs, 1)
@@ -441,19 +422,37 @@ MakeReadWrittenObj(env: mut runtime.Env, t: &runtime.Temps, out_slot: u64, read:
 }
 
 /// Writes `bytes` into `into` (already re-validated as `w`) starting at `w.byte_offset`.
-WriteBytesIntoUint8Array(env: mut runtime.Env, w: &TypedArrayWitness, bytes: []u8): bool {
+WriteBytesIntoUint8Array(env: mut runtime.Env, w: &TypedArrayWitness, bytes: []u8): word.Value {
     if bytes.Len() == 0 {
-        return true
+        return word.True
     }
     sr := OpenStoreRef(&*env, w.buf_idx) else {
-        return false
+        return runtime.InternalIn(env)
     }
+    if sr.backing_kind == StoreKindHeap || sr.backing_kind == StoreKindDataStore {
+        var start := 0
+        for start < bytes.Len() {
+            if runtime.TermPending(&*env) {
+                return word.Term
+            }
+            end := if bytes.Len() - start > CodecPollBytes { start + CodecPollBytes } else { bytes.Len() }
+            if !buffer.WriteArrayBufferSlice(&*env, w.buf_idx, w.byte_offset +% Cast[u64](start), bytes[start..end]) {
+                return runtime.InternalIn(env)
+            }
+            start = end
+        }
+        return word.True
+    }
+    // Shared stores require ordered byte writes. Keep external backing hooks intact too.
     for i in 0..bytes.Len() {
+        if PollShared(&*env, Cast[u64](i)) {
+            return word.Term
+        }
         if !StoreWriteByte(&*env, &sr, w.byte_offset +% Cast[u64](i), bytes[i]) {
-            return false
+            return runtime.InternalIn(env)
         }
     }
-    return true
+    return word.True
 }
 
 // ============================================================================
@@ -484,7 +483,6 @@ FromBase64In(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
         return runtime.InternalIn(env)
     }
     defer sc.Free()
-    var bytes := List[u8].New(&sc)
     cl := env.s.Cells()
     span := cl.SpanOf(word.RefIndex(t.Load(&*env.vs, 0))) else {
         return runtime.InternalIn(env)
@@ -492,17 +490,19 @@ FromBase64In(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     src := cl.SpanBytes(span) else {
         return runtime.InternalIn(env)
     }
-    dec := DecodeBase64Bytes(&*env, src, opts.url, opts.last_chunk, 0xFFFF_FFFF_FFFF_FFFF, mut bytes)
+    // Whitespace, padding and malformed suffixes can only shorten the decoded prefix.
+    cap := MinU64(Cast[u64](src.Len()) * u64(Base64Group) / u64(Base64Quantum), CodecUnlimited)
+    bytes := sc.Slice[u8](Cast[int](cap)) else {
+        return runtime.InternalIn(env)
+    }
+    dec := DecodeBase64Bytes(&*env, src, opts.url, opts.last_chunk, CodecUnlimited, bytes)
     if dec.status == DecodeTerm {
         return word.Term
-    }
-    if dec.status == DecodeOom {
-        return runtime.InternalIn(env)
     }
     if dec.status == DecodeSyntaxError {
         return runtime.ThrowIn(env, runtime.ErrorKind.SyntaxError, "Invalid base64 string")
     }
-    return MakeUint8ArrayFromBytes(env, t, bytes.Items())
+    return MakeUint8ArrayFromBytes(env, t, bytes[0..Cast[int](dec.written)])
 }
 
 // ============================================================================
@@ -528,7 +528,6 @@ FromHexIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
         return runtime.InternalIn(env)
     }
     defer sc.Free()
-    var bytes := List[u8].New(&sc)
     cl := env.s.Cells()
     fidx := word.RefIndex(t.Load(&*env.vs, 0))
     utf16_len := cl.Units(fidx)
@@ -538,17 +537,28 @@ FromHexIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     src := cl.SpanBytes(span) else {
         return runtime.InternalIn(env)
     }
-    dec := DecodeHexBytes(&*env, src, utf16_len, 0xFFFF_FFFF_FFFF_FFFF, mut bytes)
+    // Whitespace, padding and malformed suffixes can only shorten the decoded prefix.
+    cap := MinU64(u64(utf16_len) / 2, CodecUnlimited)
+    bytes := sc.Slice[u8](Cast[int](cap)) else {
+        return runtime.InternalIn(env)
+    }
+    dec := DecodeHexBytes(&*env, src, utf16_len, CodecUnlimited, bytes)
     if dec.status == DecodeTerm {
         return word.Term
-    }
-    if dec.status == DecodeOom {
-        return runtime.InternalIn(env)
     }
     if dec.status == DecodeSyntaxError {
         return runtime.ThrowIn(env, runtime.ErrorKind.SyntaxError, "Invalid hex string")
     }
-    return MakeUint8ArrayFromBytes(env, t, bytes.Items())
+    return MakeUint8ArrayFromBytes(env, t, bytes[0..Cast[int](dec.written)])
+}
+
+// A verified heap slice is valid until the next allocation. Empty means the backing
+// store needs its own access protocol (shared, Wasm, host or DataStore).
+CodecByte(env: &runtime.Env, sr: &StoreRef, raw: []u8, offset: u64, i: u64): u8 {
+    if raw.Len() != 0 {
+        return raw[Cast[int](i)]
+    }
+    return StoreReadByte(env, sr, offset +% i)
 }
 
 // ============================================================================
@@ -564,8 +574,8 @@ ToBase64In(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     t.Store(mut *env.vs, 0, runtime.ThisArg(&*env, fp))
     t.Store(mut *env.vs, 1, runtime.Arg(&*env, fp, 0))
     // 1-2. ValidateUint8Array(O) before reading options.
-    _ = ValidateUint8Array(env, t.Load(&*env.vs, 0), "Uint8Array.prototype.toBase64 requires a Uint8Array receiver") else {
-        return word.Exc
+    if !HasUint8Brand(&*env, t.Load(&*env.vs, 0)) {
+        return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Uint8Array.prototype.toBase64 requires a Uint8Array receiver")
     }
     opts := ReadBase64Options(env, t, 1, true) else {
         return word.Exc
@@ -585,48 +595,52 @@ ToBase64In(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
         return runtime.InternalIn(env)
     }
     defer sc.Free()
-    full_groups := len / 3
-    rem := len % 3
-    out_len := full_groups *% 4 +% (if rem == 0 { u64(0) } else if opts.omit_padding { rem +% 1 } else { u64(4) })
+    full_groups := len / u64(Base64Group)
+    rem := len % u64(Base64Group)
+    out_len := full_groups *% u64(Base64Quantum) +% (if rem == 0 { u64(0) } else if opts.omit_padding { rem +% 1 } else { u64(Base64Quantum) })
+    if out_len > tuning.StringMaxUnits {
+        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Invalid string length")
+    }
     var out := sc.Slice[u8](Cast[int](out_len)) else {
         return runtime.InternalIn(env)
     }
     tbl := if opts.url { Base64Url.AsBytes() } else { Base64Std.AsBytes() }
+    raw := HeapViewBytes(&*env, &w) else { "".AsBytes() }
     var i: u64 = 0
     var p := 0
     for i + 2 < len {
         if PollShared(&*env, i) {
             return word.Term
         }
-        b0 := StoreReadByte(&*env, &sr, w.byte_offset +% i)
-        b1 := StoreReadByte(&*env, &sr, w.byte_offset +% i +% 1)
-        b2 := StoreReadByte(&*env, &sr, w.byte_offset +% i +% 2)
+        b0 := CodecByte(&*env, &sr, raw, w.byte_offset, i)
+        b1 := CodecByte(&*env, &sr, raw, w.byte_offset, i +% 1)
+        b2 := CodecByte(&*env, &sr, raw, w.byte_offset, i +% 2)
         out[p] = tbl[Cast[int](b0 >> 2)]
-        out[p + 1] = tbl[Cast[int](((b0 & 0x03) << 4) | (b1 >> 4))]
-        out[p + 2] = tbl[Cast[int](((b1 & 0x0F) << 2) | (b2 >> 6))]
-        out[p + 3] = tbl[Cast[int](b2 & 0x3F)]
-        i = i +% 3
-        p += 4
+        out[p + 1] = tbl[Cast[int](((b0 & PairMask) << NibbleBits) | (b1 >> NibbleBits))]
+        out[p + 2] = tbl[Cast[int](((b1 & NibbleMask) << 2) | (b2 >> SextetBits))]
+        out[p + Base64Quantum - 1] = tbl[Cast[int](b2 & SextetMask)]
+        i = i +% u64(Base64Group)
+        p += Base64Quantum
     }
     if rem == 1 {
-        b0 := StoreReadByte(&*env, &sr, w.byte_offset +% i)
+        b0 := CodecByte(&*env, &sr, raw, w.byte_offset, i)
         out[p] = tbl[Cast[int](b0 >> 2)]
-        out[p + 1] = tbl[Cast[int]((b0 & 0x03) << 4)]
+        out[p + 1] = tbl[Cast[int]((b0 & PairMask) << NibbleBits)]
         if !opts.omit_padding {
-            out[p + 2] = 0x3D
-            out[p + 3] = 0x3D
+            out[p + 2] = CodecPad
+            out[p + Base64Quantum - 1] = CodecPad
         }
     } else if rem == 2 {
-        b0 := StoreReadByte(&*env, &sr, w.byte_offset +% i)
-        b1 := StoreReadByte(&*env, &sr, w.byte_offset +% i +% 1)
+        b0 := CodecByte(&*env, &sr, raw, w.byte_offset, i)
+        b1 := CodecByte(&*env, &sr, raw, w.byte_offset, i +% 1)
         out[p] = tbl[Cast[int](b0 >> 2)]
-        out[p + 1] = tbl[Cast[int](((b0 & 0x03) << 4) | (b1 >> 4))]
-        out[p + 2] = tbl[Cast[int]((b1 & 0x0F) << 2)]
+        out[p + 1] = tbl[Cast[int](((b0 & PairMask) << NibbleBits) | (b1 >> NibbleBits))]
+        out[p + 2] = tbl[Cast[int]((b1 & NibbleMask) << 2)]
         if !opts.omit_padding {
-            out[p + 3] = 0x3D
+            out[p + Base64Quantum - 1] = CodecPad
         }
     }
-    s_idx := env.s.NewFlat(out[..]) else {
+    s_idx := env.s.NewFlatTrustedAscii(out[..]) else {
         return runtime.InternalIn(env)
     }
     return word.EncodeStringUnchecked(s_idx)
@@ -652,21 +666,25 @@ export Uint8ArrayProtoToHex(env: mut runtime.Env, fp: u64): word.Value {
         return runtime.InternalIn(env)
     }
     defer sc.Free()
+    if len > tuning.StringMaxUnits / 2 {
+        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Invalid string length")
+    }
     var out := sc.Slice[u8](Cast[int](len *% 2)) else {
         return runtime.InternalIn(env)
     }
     hex := HexLower.AsBytes()
+    raw := HeapViewBytes(&*env, &w) else { "".AsBytes() }
     var i: u64 = 0
     for i < len {
         if PollShared(&*env, i) {
             return word.Term
         }
-        b := StoreReadByte(&*env, &sr, w.byte_offset +% i)
-        out[Cast[int](i *% 2)] = hex[Cast[int](b >> 4)]
-        out[Cast[int](i *% 2 +% 1)] = hex[Cast[int](b & 0x0F)]
+        b := CodecByte(&*env, &sr, raw, w.byte_offset, i)
+        out[Cast[int](i *% 2)] = hex[Cast[int](b >> NibbleBits)]
+        out[Cast[int](i *% 2 +% 1)] = hex[Cast[int](b & NibbleMask)]
         i = i +% 1
     }
-    s_idx := env.s.NewFlat(out[..]) else {
+    s_idx := env.s.NewFlatTrustedAscii(out[..]) else {
         return runtime.InternalIn(env)
     }
     return word.EncodeStringUnchecked(s_idx)
@@ -686,8 +704,8 @@ SetFromBase64In(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     t.Store(mut *env.vs, 1, runtime.Arg(&*env, fp, 0))
     t.Store(mut *env.vs, 2, runtime.Arg(&*env, fp, 1))
     // 1-2. ValidateUint8Array(into) before checking string/options.
-    _ = ValidateUint8Array(env, t.Load(&*env.vs, 0), "Uint8Array.prototype.setFromBase64 requires a Uint8Array receiver") else {
-        return word.Exc
+    if !HasUint8Brand(&*env, t.Load(&*env.vs, 0)) {
+        return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Uint8Array.prototype.setFromBase64 requires a Uint8Array receiver")
     }
     // 3. If string is not a String, throw TypeError.
     if !word.IsString(t.Load(&*env.vs, 1)) {
@@ -709,7 +727,6 @@ SetFromBase64In(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
         return runtime.InternalIn(env)
     }
     defer sc.Free()
-    var bytes := List[u8].New(&sc)
     cl := env.s.Cells()
     span := cl.SpanOf(word.RefIndex(t.Load(&*env.vs, 1))) else {
         return runtime.InternalIn(env)
@@ -717,17 +734,20 @@ SetFromBase64In(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     src := cl.SpanBytes(span) else {
         return runtime.InternalIn(env)
     }
-    dec := DecodeBase64Bytes(&*env, src, opts.url, opts.last_chunk, max_len, mut bytes)
+    // Whitespace, padding and malformed suffixes can only shorten the decoded prefix.
+    cap := MinU64(Cast[u64](src.Len()) * u64(Base64Group) / u64(Base64Quantum), max_len)
+    bytes := sc.Slice[u8](Cast[int](cap)) else {
+        return runtime.InternalIn(env)
+    }
+    dec := DecodeBase64Bytes(&*env, src, opts.url, opts.last_chunk, max_len, bytes)
     if dec.status == DecodeTerm {
         return word.Term
     }
-    if dec.status == DecodeOom {
-        return runtime.InternalIn(env)
-    }
     // Re-acquire witness after Flatten (moving nursery GC safety) and write decoded bytes even before throwing error.
     w2 := MakeTypedArrayWithBufferWitnessRecord(&*env, word.RefIndex(t.Load(&*env.vs, 0)), TypedArrayKind.Uint8)
-    if !WriteBytesIntoUint8Array(env, &w2, bytes.Items()) {
-        return runtime.InternalIn(env)
+    result := WriteBytesIntoUint8Array(env, &w2, bytes[0..Cast[int](dec.written)])
+    if word.IsSentinel(result) {
+        return result
     }
     if dec.status == DecodeSyntaxError {
         return runtime.ThrowIn(env, runtime.ErrorKind.SyntaxError, "Invalid base64 string")
@@ -763,7 +783,6 @@ SetFromHexIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
         return runtime.InternalIn(env)
     }
     defer sc.Free()
-    var bytes := List[u8].New(&sc)
     cl := env.s.Cells()
     fidx := word.RefIndex(t.Load(&*env.vs, 1))
     utf16_len := cl.Units(fidx)
@@ -773,16 +792,19 @@ SetFromHexIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     src := cl.SpanBytes(span) else {
         return runtime.InternalIn(env)
     }
-    dec := DecodeHexBytes(&*env, src, utf16_len, max_len, mut bytes)
+    // Whitespace, padding and malformed suffixes can only shorten the decoded prefix.
+    cap := MinU64(u64(utf16_len) / 2, max_len)
+    bytes := sc.Slice[u8](Cast[int](cap)) else {
+        return runtime.InternalIn(env)
+    }
+    dec := DecodeHexBytes(&*env, src, utf16_len, max_len, bytes)
     if dec.status == DecodeTerm {
         return word.Term
     }
-    if dec.status == DecodeOom {
-        return runtime.InternalIn(env)
-    }
     w2 := MakeTypedArrayWithBufferWitnessRecord(&*env, word.RefIndex(t.Load(&*env.vs, 0)), TypedArrayKind.Uint8)
-    if !WriteBytesIntoUint8Array(env, &w2, bytes.Items()) {
-        return runtime.InternalIn(env)
+    result := WriteBytesIntoUint8Array(env, &w2, bytes[0..Cast[int](dec.written)])
+    if word.IsSentinel(result) {
+        return result
     }
     if dec.status == DecodeSyntaxError {
         return runtime.ThrowIn(env, runtime.ErrorKind.SyntaxError, "Invalid hex string")

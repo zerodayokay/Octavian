@@ -62,3 +62,4 @@ collection_storage pass
 resized_views pass
 primitive_patterns pass
 typed_numeric pass
+byte_codecs pass

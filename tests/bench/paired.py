@@ -20,7 +20,7 @@ FIXTURES = (
     "json/export-fields", "json/order-prices", "json/order-response",
     "replace-csv", "replace-unicode", "last-index-path", "order-batches",
     "scan-frames", "scan-ids", "sort-pixels", "sort-samples",
-    "promise-pump",
+    "promise-pump", "codec-base64", "codec-hex",
 )
 
 
