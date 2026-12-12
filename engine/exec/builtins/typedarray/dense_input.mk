@@ -75,9 +75,8 @@ CopyDenseNumbers(
     return some(word.Undefined)
 }
 
-// Enough space to cover a cache line several times. A single chunk has at
-// most PollMask + 1 elements, even for a byte view.
-const PackBytes: int = 1024
+// One interrupt interval of bytes. Wider views poll more frequently.
+const PackBytes: int = Cast[int](PollMask + 1)
 const IntSlotShift: u64 = 2
 const DoubleSlotShift: u64 = 3
 

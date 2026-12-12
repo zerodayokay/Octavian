@@ -39,7 +39,7 @@ check(doubles);
 // Also cover the scalar tail and the first chunk after the bailout.
 for (const edge of [-2147483648, 2147483648, NaN, -Infinity, 4294967297, -0]) {
     const samples = [];
-    for (let j = 0; j < 1067; ++j)
+    for (let j = 0; j < 4139; ++j)
         samples.push(j === 45 ? edge : (j & 1 ? 2147483647.75 - j : j - 2147483647.5));
     check(samples);
 }

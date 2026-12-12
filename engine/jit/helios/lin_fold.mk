@@ -11,6 +11,7 @@
 import helios_ir
 import layout
 import oct_heap.word
+import std.math
 
 /// Constant folding, in stepped form.
 export view struct LinConstFold {
@@ -290,6 +291,33 @@ LinReassocWord64Add(g: mut helios_ir.Graph, n: helios_ir.NodeId): layout.Compile
     return true
 }
 
+// An Int32 times a small integer has at most 53 significant bits.
+// Only replace the ToInt32 consumer. Other uses, including exit frames,
+// must keep the original double and its sign of zero.
+LinFoldTruncatedMul(g: mut helios_ir.Graph, n: helios_ir.NodeId, mul: helios_ir.NodeId): layout.CompileError!bool {
+    max_factor := 4194304.0 // 2^(53 - 31)
+    for side in 0..2 {
+        x := g.Resolve(g.Input(mul, side))
+        c := g.Resolve(g.Input(mul, 1 - side))
+        if x == helios_ir.NoNode || c == helios_ir.NoNode || int(x) >= g.NodeCount() || int(c) >= g.NodeCount() ||
+            g.IsDead(x) || g.IsDead(c) || g.Op(x) != helios_ir.Op.Int32ToFloat64 || g.InputCount(x) != 1 ||
+            g.Op(c) != helios_ir.Op.ConstFloat64 {
+            continue
+        }
+        k := f64.FromBits(g.NodeAt(c).imm)
+        if k < -max_factor || k > max_factor || !LinIsInt32(k) {
+            return false
+        }
+        value := g.Input(x, 0)
+        factor := try g.InsertBefore(n, helios_ir.Op.ConstInt32, helios_ir.Rep.Int32, helios_ir.NoInputs)
+        try g.SetImm(factor, LinOfI32(math.WrapI32(k)))
+        try g.SetOp(n, helios_ir.Op.Int32Mul)
+        try g.SetInputs(n, &[value, factor])
+        return true
+    }
+    return false
+}
+
 // Folds node `n` if it can; true when it changed the graph. A node an earlier pass forwarded has no use left and is
 // not looked at.
 LinFoldNode(g: mut helios_ir.Graph, n: helios_ir.NodeId): layout.CompileError!bool {
@@ -297,6 +325,21 @@ LinFoldNode(g: mut helios_ir.Graph, n: helios_ir.NodeId): layout.CompileError!bo
         return false
     }
     op := g.Op(n)
+    // All signed Int32 values survive a round trip through binary64.
+    if op == helios_ir.Op.TruncateFloat64ToInt32 && g.InputCount(n) == 1 {
+        widen := g.Resolve(g.Input(n, 0))
+        if widen == helios_ir.NoNode || int(widen) >= g.NodeCount() || g.IsDead(widen) {
+            return false
+        }
+        if g.Op(widen) == helios_ir.Op.Float64Mul && g.InputCount(widen) == 2 {
+            return try LinFoldTruncatedMul(g, n, widen)
+        }
+        if g.Op(widen) == helios_ir.Op.Int32ToFloat64 && g.InputCount(widen) == 1 {
+            try g.ReplaceUses(n, g.Input(widen, 0))
+            try g.Remove(n)
+            return true
+        }
+    }
     if op == helios_ir.Op.Select {
         // J2: a malformed select (fewer than its three operands) is left alone.
         if g.InputCount(n) != 3 {

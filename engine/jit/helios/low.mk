@@ -192,8 +192,16 @@ LowPlanOp[S: LowSource, V: ValidityCells](st: mut LowState, src: &S, b: &Builder
         return try LowPlanChain(st, src, b, cells, rows, prof.ic_head)
     }
     st.miss = helios_ir.CheckKind.CaseMiss
+    // The Number case accepts both Int32 and Double inputs. When both
+    // paths are hot, one numeric operation avoids a diamond and a boxed
+    // join. Keep the overflow check for a purely integer site.
+    numeric := prof.types == (sem.FbInt32 | sem.FbDouble) && match ins.op {
+        .Mul | .BitAnd | .BitXor | .BitOr { true }
+        _ { false }
+    }
     for c in 0..rows.cases.Len() {
         cr := rows.cases[c]
+        if numeric && cr.feedback == sem.FbInt32 { continue }
         if cr.is_ic || !LowTaken(cr.feedback, prof.types) {
             continue
         }
