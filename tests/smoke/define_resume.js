@@ -33,4 +33,28 @@ for (let i = 0; i < 256; ++i) {
 }
 const end = stream.next(input);
 check(end.done && end.value === input && writes === 0, "completion");
+// Input registers may contain references, and an initializer can run
+// arbitrary JavaScript between successive groups of plain definitions.
+function wrap(a, b, action) {
+    return {a, b, c: action(), a, d: b};
+}
+const key = {marker: 1};
+let calls = 0;
+function action() {
+    ++calls;
+    if (calls % 97 === 0) $262.gc();
+    if (calls === 256) throw key;
+    return calls;
+}
+for (let i = 1; i <= 768; ++i) {
+    const input = {i};
+    try {
+        const row = wrap(input, key, action);
+        check(row.a === input && row.b === key && row.d === key, "identity");
+        check(row.c === i && Object.keys(row).join() === "a,b,c,d", "order");
+    } catch (error) {
+        check(i === 256 && error === key, "abrupt initializer");
+    }
+}
+check(calls === 768, "initializer count");
 print("resumed definitions ok");

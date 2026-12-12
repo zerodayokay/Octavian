@@ -398,9 +398,18 @@ TryLowerEnvOp(g: &Gen, ar: &Arena, lg: &LoopGen, op: ops.Op): ?EnvOpArm {
                     if runtime.Unlikely(next_u64 >= Cast[u64](code.Len())) {
                         become $bad(ip, code, regs, fr)
                     }
+                    d := u32(code[Cast[int](u64(ip) +% 1)])
+                    if fresh := $eops.TryFreshLiteral(mut *fr.env, fr.fn_index, ip, d, Trunc[u32](next_u64), code, &*regs) {
+                        if runtime.Unlikely(word.IsSentinel(fresh.value)) {
+                            fr.thrown = ip
+                            fr.env.s.agent_cx.lumen_pc = ip
+                            return fresh.value
+                        }
+                        regs[Cast[int](d)] = fresh.value
+                        become $ntbl[Cast[int](code[Cast[int](fresh.after)])](fresh.after, code, regs, fr)
+                    }
                     $flush(&*regs, fr)
                     fr.env.s.agent_cx.lumen_pc = ip
-                    d := u32(code[Cast[int](u64(ip) +% 1)])
                     v := $eops.FastNewObject(mut *fr.env, fr.fn_index, ip)
                     $reload(regs, fr)
                     if runtime.Unlikely(word.IsSentinel(v)) {
