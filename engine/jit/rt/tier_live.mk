@@ -142,6 +142,8 @@ struct LiveHotEntry {
     ticks: u32
     glint_refills: u32
     failures: u8
+    /// The compiled Glint body and unwind data cannot fit in a code chunk.
+    glint_oversize: bool
     helios_failures: u8
     /// Helios retirements taken for a `SlackTracker` settle exit (`V2`), bounded by `LiveMaxSlackRetires`.
     slack_retires: u8
