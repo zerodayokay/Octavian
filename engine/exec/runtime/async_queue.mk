@@ -4,6 +4,9 @@
 // How: A traced capture list holds two tagged cursors and a circular array.
 // Growth copies live entries in order before publishing the replacement.
 
+import oct_heap.barrier
+import oct_heap.cage
+import oct_heap.cx
 import oct_heap.trusted
 import oct_heap.word
 import oct_object.closure
@@ -118,22 +121,51 @@ AsyncGenEnqueue(env: mut Env, t: &Temps, gen_slot: u64, mode: i32, val_slot: u64
     return AppendRequest(env, &q, t, mode, val_slot, cap_base)
 }
 
+// While a generator is already running, appending a request cannot
+// resume it. With space in both the FIFO and nursery, the native call
+// frame roots the receiver and argument until the stores complete.
+TryRunningRequest(env: mut Env, fp: u64, mode: i32): ?word.Value {
+    if !PromiseLocationsValid(&*env) { return none }
+    header := GeneratorHeader(&*env, env.vs.ReadReg(fp, 0), GenKindAsyncGen) else { return none }
+    state := GenStateOfHeader(header)
+    if state != GenStateExecuting && state != GenStateAwaitingReturn { return none }
+    q := ReadRequests(&*env, word.RefIndex(env.vs.ReadReg(fp, 0))) else { return none }
+    if q.count == q.capacity { return none }
+    sid := env.jobs.builtin_shapes.promise
+    fresh := TryFreshObject(env.s.c, &*env.s.bt, mut *env.s.nursery, mut *env.s.agent_cx, sid, &PendingBody) else {
+        return none
+    }
+    if word.IsSentinel(fresh) { return some(fresh) }
+    argument := Arg(&*env, fp, 0)
+    if !StoreRequest(env.s.c, mut *env.s.bt, mut *env.s.bctx, mut *env.s.agent_cx, &q, mode, argument, fresh) {
+        return some(InternalIn(env))
+    }
+    return some(fresh)
+}
+
 AppendRequest(env: mut Env, q: &RequestQueue, t: &Temps, mode: i32, val_slot: u64, cap_base: u64): word.Value {
-    base := q.Base(q.count)
-    var h := HeapOf(mut *env.s)
-    // Publish the length last. Unused value and promise slots hold undefined.
-    value := t.Load(&*env.vs, val_slot)
-    if (!word.IsUndefined(value) && !h.StoreValue(q.idx, q.size, closure.CaptureListBytes(base +% AsyncReqOffVal), value)) ||
-        !h.StoreValue(q.idx, q.size, closure.CaptureListBytes(base +% AsyncReqOffPromise), t.Load(&*env.vs, cap_base)) {
+    if !StoreRequest(env.s.c, mut *env.s.bt, mut *env.s.bctx, mut *env.s.agent_cx, q, mode, t.Load(&*env.vs, val_slot), t.Load(&*env.vs, cap_base)) {
         return InternalIn(env)
+    }
+    return word.Undefined
+}
+
+// These are the only capabilities required by the write barriers.
+// Neither queue growth nor collection is possible while q is borrowed.
+StoreRequest(
+    c: &cage.Cage, bt: mut trusted.BlockTable, bctx: mut barrier.BarrierContext, agent: mut cx.Cx,
+    q: &RequestQueue, mode: i32, value: word.Value, promise: word.Value,
+): bool {
+    base := q.Base(q.count)
+    // Publish the length last. Unused value and promise slots hold undefined.
+    if (!word.IsUndefined(value) && !barrier.WriteBarrierValue(c, bt, bctx, agent, q.idx, q.size, closure.CaptureListBytes(base +% AsyncReqOffVal), value)) ||
+        !barrier.WriteBarrierValue(c, bt, bctx, agent, q.idx, q.size, closure.CaptureListBytes(base +% AsyncReqOffPromise), promise) {
+        return false
     }
     // Only immediate numbers occupy the mode and length fields.
     offsets := [closure.CaptureListBytes(base +% AsyncReqOffMode), closure.CaptureListBytes(QueueCount)]
     values := [word.BoxInt32(mode), word.BoxInt32(Trunc[i32](q.count +% 1))]
-    if !env.s.bt.StoreRawFields(env.s.c, q.idx, q.size, &offsets, &values) {
-        return InternalIn(env)
-    }
-    return word.Undefined
+    return bt.StoreRawFields(c, q.idx, q.size, &offsets, &values)
 }
 
 AsyncGenPeekOrPopInto(env: mut Env, gen_idx: u32, pop: bool, dst: &Temps, dst_base: u64): bool {

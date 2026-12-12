@@ -4,6 +4,7 @@
 // How: Keep the job in a traced field, use the normal pending list and
 // microtask queue, and consume the link before entering the continuation.
 
+import oct_front.spectrum.ops
 import oct_heap.cage
 import oct_heap.word
 import oct_object.cell
@@ -124,4 +125,94 @@ RunAwaitJob(env: mut Env, job: word.Value, direct: bool): word.Value {
         return InternalIn(env)
     }
     return AsyncResume(env, t, reject)
+}
+
+// The awaited value and generator stay in the native VM frame until the
+// queue or promise owns them. Misses can still allocate, call user code
+// or raise synchronously via the ordinary PromiseResolve path.
+enum AwaitSource {
+    Plain
+    Fulfilled
+    Pending
+}
+
+AwaitSourceOf(env: &Env, fp: u64, x: &Exited, owner: &FrameOwner): ?AwaitSource {
+    if owner.saved == 0 || (GenFlagsOfHeader(owner.header) & GenFlagInitialReturned) == 0 ||
+        !CanQueueAwait(env) || env.pk.Pending() { return none }
+    input := In(env, fp, x, 1)
+    if DefinitelyNoThen(env, input) { return some(AwaitSource.Plain) }
+    if !HasIntrinsicPromiseConstructor(env, input) { return none }
+    bits := env.s.bt.CellLoadRef32(env.s.c, word.RefIndex(input), PromiseCellBytes(), OffPromiseState)
+    if (bits & PromiseStateMask) == PromiseFulfilled { return some(AwaitSource.Fulfilled) }
+    if (bits & PromiseStateMask) != PromisePending { return none }
+    g := word.RefIndex(env.vs.ReadReg(fp, owner.reg))
+    cached := env.s.bt.CellLoadValue(env.s.c, g, GenCellBytes, OffGenAwaitJob)
+    if !word.IsObject(cached) { return none }
+    record := env.s.bt.ReadCell(env.s.c, word.RefIndex(cached), ReactionBytes()) else { return none }
+    if ReactionField(&record, 0) != word.BoxInt32(KindAwaitPromise) ||
+        ReactionField(&record, ReactionLink) != word.Undefined { return none }
+    return some(AwaitSource.Pending)
+}
+
+LinkOwnedAwait(env: mut Env, fp: u64, x: &Exited, reg: u32, source: AwaitSource): word.Value {
+    if source == AwaitSource.Plain {
+        return QueueAwait(env, env.vs.ReadReg(fp, reg), In(&*env, fp, x, 1))
+    }
+    p := word.RefIndex(In(&*env, fp, x, 1))
+    if source == AwaitSource.Fulfilled {
+        queued := QueueAwait(env, env.vs.ReadReg(fp, reg), PromiseWord(&*env, p, OffPromiseResult))
+        if word.IsSentinel(queued) { return queued }
+    } else {
+        g := word.RefIndex(env.vs.ReadReg(fp, reg))
+        cached := env.s.bt.CellLoadValue(env.s.c, g, GenCellBytes, OffGenAwaitJob)
+        if !AppendReaction(env, p, cached) { return InternalIn(env) }
+    }
+    if !MarkHandled(env, word.RefIndex(In(&*env, fp, x, 1))) { return InternalIn(env) }
+    return word.Undefined
+}
+
+// The compiler emits Await d,d followed immediately by Yield x,d for
+// an async yield. For non-thenables the result cannot change. Save the
+// Yield map now, and always defer settlement to a separate reaction job.
+ForwardYield(env: mut Env, fp: u64, x: &Exited, kind: u32, flags: u32): ?Exited {
+    if kind == GenKindAsyncGen && (flags & GenFlagInitialReturned) != 0 &&
+        Reg(x, 0) == Reg(x, 1) && !env.pk.Pending() {
+        if y := Decode(env, fp, x.next) {
+            if y.ins.op == ops.Op.Yield && Reg(&y, 1) == Reg(x, 0) { return some(y) }
+        }
+    }
+    return none
+}
+
+SuspendAwait(env: mut Env, fp: u64, x: &Exited, owner: &FrameOwner, source: AwaitSource): Resume {
+    kind := GenKindOfHeader(owner.header)
+    var flags := GenFlagsOfHeader(owner.header)
+    var suspension := *x
+    if source == AwaitSource.Plain {
+        if y := ForwardYield(env, fp, x, kind, flags) {
+            suspension = y
+            flags = flags | GenFlagAwaitYield
+        }
+    }
+    if !SaveOwnedFrame(env, fp, &suspension, owner) {
+        return Resume(fp: fp, pc: x.ins.pc, raise: InternalIn(env))
+    }
+    result := LinkOwnedAwait(env, fp, x, owner.reg, source)
+    if word.IsSentinel(result) {
+        // Reporting an enqueue failure can collect. Recover the state index
+        // from the live generator before restoring the active frame.
+        idx := word.RefIndex(env.vs.ReadReg(fp, owner.reg))
+        if st := GenStateListIdx(&*env, idx) {
+            _ = env.s.bt.CellStoreValue(env.s.c, st, closure.CaptureListBytes(GenStateLen), closure.CaptureListBytes(GenSlotActiveFp), BoxU64Num(fp))
+        }
+        return Resume(fp: fp, pc: x.ins.pc, raise: result)
+    }
+    state := if kind == GenKindAsyncGen { GenStateExecuting } else { GenStateSuspendedYield }
+    header := PackGenHeader(kind, state, flags)
+    idx := word.RefIndex(env.vs.ReadReg(fp, owner.reg))
+    if !env.s.bt.CellStoreValue(env.s.c, idx, GenCellBytes, OffGenHeader, header) {
+        return Resume(fp: fp, pc: x.ins.pc, raise: InternalIn(env))
+    }
+    _ = PopFrame(mut *env.s.agent_cx, &*env.vs, fp)
+    return Resume(fp: SuspendReturnFp, pc: 0, raise: word.Undefined)
 }

@@ -276,6 +276,10 @@ FindFrameGenerator(env: mut Env, fp: u64): ?word.Value {
     if owner := FindFrameOwner(env, fp) {
         return some(env.vs.ReadReg(fp, owner.reg))
     }
+    return ModuleGenerator(&*env, fp)
+}
+
+ModuleGenerator(env: &Env, fp: u64): ?word.Value {
     fn_idx := stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))
     if pin := env.jobs.CachedModRecPin(fn_idx) {
         tla := RecordValue(&*env, pin, ModSlotActiveAwait)
@@ -288,10 +292,9 @@ FindFrameGenerator(env: mut Env, fp: u64): ?word.Value {
 
 // The VM reuses frame addresses. Scope this reference to one invocation,
 // so a later module cannot resume an earlier module's completed generator.
-ActiveAwaitPin(env: &Env, fp: u64, t: &Temps): ?u64 {
-    reg := GenSlotGet(env, word.RefIndex(t.Load(&*env.vs, 0)), GenSlotGenReg)
-    if word.IsInt32(reg) && word.UnboxInt32(reg) < 0 {
-        fn_idx := stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))
+ActiveAwaitPin(env: &Env, frame: &RestoredGen): ?u64 {
+    if frame.module_frame {
+        fn_idx := stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(frame.fp, stack.CellCodeRecord))
         return env.jobs.CachedModRecPin(fn_idx)
     }
     return none
@@ -455,9 +458,13 @@ GenResumeModeAt(env: mut Env, fp: u64, x: &Exited): Resume {
 
 // `Op.Await d, s, i`: suspends an async function, async generator, or top-level-await module on `PromiseResolve(s)`.
 AwaitAt(env: mut Env, fp: u64, x: &Exited): Resume {
-    dest_reg := Reg(x, 0)
     var gen_w := word.Undefined
-    if found := FindFrameGenerator(env, fp) {
+    if owner := FindFrameOwner(env, fp) {
+        if source := AwaitSourceOf(&*env, fp, x, &owner) {
+            return SuspendAwait(env, fp, x, &owner, source)
+        }
+        gen_w = env.vs.ReadReg(fp, owner.reg)
+    } else if found := ModuleGenerator(&*env, fp) {
         gen_w = found
     } else {
         // Lazily allocate an AsyncFn state object for top-level `await` in an ES Module frame.
@@ -506,17 +513,11 @@ AwaitAt(env: mut Env, fp: u64, x: &Exited): Resume {
     hdr := GenHeaderOf(&*env, word.RefIndex(t.Load(&*env.vs, 0)))
     kind := GenKindOfHeader(hdr)
     var flags := GenFlagsOfHeader(hdr)
-    // The compiler emits Await d,d followed immediately by Yield x,d for
-    // an async yield. When d is a known non-thenable its value cannot
-    // change. Save the Yield map now, but settle only in the queued job.
     var suspension := *x
-    if direct && kind == GenKindAsyncGen && (flags & GenFlagInitialReturned) != 0 &&
-        dest_reg == Reg(x, 1) && !env.pk.Pending() {
-        if y := Decode(env, fp, x.next) {
-            if y.ins.op == ops.Op.Yield && Reg(&y, 1) == dest_reg {
-                suspension = y
-                flags = flags | GenFlagAwaitYield
-            }
+    if direct {
+        if y := ForwardYield(env, fp, x, kind, flags) {
+            suspension = y
+            flags = flags | GenFlagAwaitYield
         }
     }
     sv := SaveFrameIntoGen(env, fp, &t, &suspension, Reg(&suspension, 0))
@@ -647,7 +648,7 @@ AsyncResume(env: mut Env, t: Temps, is_reject: bool): word.Value {
         return word.Exc
     }
     frame_fp := frame.fp
-    owner := ActiveAwaitPin(&*env, frame_fp, &t)
+    owner := ActiveAwaitPin(&*env, &frame)
     if pin := owner {
         _ = StoreModuleState(env, pin, ModSlotActiveAwait, t.Load(&*env.vs, 0))
     }

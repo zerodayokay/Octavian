@@ -39,6 +39,7 @@ AsyncGenRejectHead(env: mut Env, t: &Temps, gen_slot: u64, err_slot: u64): word.
 
 // ECMA-262 27.6.1.2-4 %AsyncGeneratorPrototype%.{next, throw, return} (ALWAYS returns a Promise!).
 AsyncGenProtoMethodNative(env: mut Env, fp: u64, mode: i32): word.Value {
+    if queued := TryRunningRequest(env, fp, mode) { return queued }
     this_v := env.vs.ReadReg(fp, 0)
     arg := Arg(&*env, fp, 0)
     // %Promise% has a fixed prototype. The executor and its resolving
@@ -51,7 +52,7 @@ AsyncGenProtoMethodNative(env: mut Env, fp: u64, mode: i32): word.Value {
     made := NewPromiseValue(env, word.Undefined)
     if word.IsSentinel(made) { return made }
     t.Store(mut *env.vs, 2, made)
-    if !IsGeneratorObj(&*env, t.Load(&*env.vs, 0)) || GenKindOfHeader(GenHeaderOf(&*env, word.RefIndex(t.Load(&*env.vs, 0)))) != GenKindAsyncGen {
+    if GeneratorHeader(&*env, t.Load(&*env.vs, 0), GenKindAsyncGen).IsNone() {
         // ECMA-262 27.6.3.3 AsyncGeneratorValidate: reject returned promise with TypeError (never sync throw!).
         _ = ThrowIn(env, ErrorKind.TypeError, "Method AsyncGenerator.prototype method called on incompatible receiver")
         err_v := env.s.agent_cx.pending

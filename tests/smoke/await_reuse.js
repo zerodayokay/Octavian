@@ -50,6 +50,33 @@ async function exercise() {
         check(await i === i, "primitive");
         check(timeline.slice(-3).join() === (i % 2 ? "r,a,R" : "f,a,F"), "FIFO");
     }
+    const ready = Promise.resolve(record);
+    for (let i = 0; i < 8; ++i) {
+        Promise.resolve().then(() => timeline.push("before"));
+        check(await ready === record, "fulfilled identity");
+        timeline.push("resumed");
+        check(timeline.slice(-2).join() === "before,resumed", "fulfilled order");
+        check(await i === i, "plain after fulfilled");
+    }
+    const descriptor = Object.getOwnPropertyDescriptor(Promise.prototype, "constructor");
+    let observed = 0;
+    Object.defineProperty(Promise.prototype, "constructor", {
+        configurable: true,
+        get() {
+            ++observed;
+            $262.gc();
+            throw error;
+        }
+    });
+    try {
+        await ready;
+        throw new Error("missing constructor lookup");
+    } catch (e) {
+        check(e === error && observed === 1, "constructor replaced");
+    } finally {
+        Object.defineProperty(Promise.prototype, "constructor", descriptor);
+    }
+    check(await ready === record, "constructor restored");
     async function* source() {
         yield await Promise.resolve(record);
         try { yield await Promise.reject(error); }

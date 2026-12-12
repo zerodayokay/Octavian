@@ -105,21 +105,27 @@ SaveFrameWords(env: mut Env, fp: u64, st: u32, saved: u32, x: &Exited, dest_reg:
     return h.StoreValue(st, size, closure.CaptureListBytes(GenSlotThis), env.vs.ReadReg(fp, 0))
 }
 
-// A started synchronous generator already owns its saved frame. Until
-// that frame is saved and popped, both the generator and its yield value
-// are roots in the live frame. There is no allocation or reentry between
-// checking the owner and returning to the caller's top-level reservation.
-SuspendSync(env: mut Env, fp: u64, x: &Exited, owner: &FrameOwner, delegated: bool): Resume {
+// Once a frame has its traced list, saving touches neither the allocator
+// nor script. Both the generator and input stay rooted in the live frame.
+SaveOwnedFrame(env: mut Env, fp: u64, x: &Exited, owner: &FrameOwner): bool {
     fn_idx := stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))
     e := env.code.GetFunction(fn_idx) else {
-        return Resume(fp: fp, pc: x.ins.pc, raise: InternalIn(env))
+        return false
     }
     arity := u32(e.Arity())
     regs := u32(e.Regs())
     argc := Trunc[u32](env.vs.ReadFrameCell(fp, stack.CellArgc))
     args := if argc > arity { argc } else { arity }
     len := FrameHeaderWords +% args +% regs
-    if !SaveFrameWords(env, fp, owner.state, owner.saved, x, Reg(x, 0), arity, regs, len) {
+    return SaveFrameWords(env, fp, owner.state, owner.saved, x, Reg(x, 0), arity, regs, len)
+}
+
+// A started synchronous generator already owns its saved frame. Until
+// that frame is saved and popped, both the generator and its yield value
+// are roots in the live frame. There is no allocation or reentry between
+// checking the owner and returning to the caller's top-level reservation.
+SuspendSync(env: mut Env, fp: u64, x: &Exited, owner: &FrameOwner, delegated: bool): Resume {
+    if !SaveOwnedFrame(env, fp, x, owner) {
         return Resume(fp: fp, pc: x.ins.pc, raise: InternalIn(env))
     }
     flags := GenFlagsOfHeader(owner.header) | if delegated { u32(0) } else { GenFlagWrapYield }
@@ -179,6 +185,7 @@ struct RestoredGen {
     resume_pc: u32
     suspend_pc: u32
     dest_reg: u32
+    module_frame: bool
 }
 
 // PushFrame may commit VM pages but never collects on success.
@@ -247,6 +254,7 @@ PushAndRestoreGenFrame(env: mut Env, t: &Temps, gen_slot: u64): ?RestoredGen {
         resume_pc: Trunc[u32](UnboxU64Num(GenField(&state, GenSlotResumePc))),
         suspend_pc: Trunc[u32](UnboxU64Num(GenField(&state, GenSlotSuspendPc))),
         dest_reg: Trunc[u32](UnboxU64Num(GenField(&state, GenSlotDestReg))),
+        module_frame: word.IsInt32(r) && word.UnboxInt32(r) < 0,
     ))
 }
 

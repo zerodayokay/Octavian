@@ -36,6 +36,28 @@ async function test() {
         check(seen.join() === "true,true", "sent and caught");
         seen.length = 0;
     }
+    let begin;
+    const gate = new Promise(resolve => { begin = resolve; });
+    async function* echo() {
+        let value = await gate;
+        for (;;) value = yield value;
+    }
+    const busy = echo();
+    const requests = [busy.next()];
+    const values = [a];
+    for (let i = 1; i < 64; ++i) {
+        values.push({i});
+        requests.push(busy.next(values[i]));
+        if (i % 9 === 0) $262.gc();
+    }
+    const closed = busy.return(d);
+    begin(a);
+    for (let i = 0; i < values.length; ++i) {
+        const r = await requests[i];
+        check(!r.done && r.value === values[i], "queued argument " + i);
+        if (i % 7 === 0) $262.gc();
+    }
+    check((await closed).value === d && (await busy.next()).done, "queued close");
     const g = inner();
     const first = g.next();
     let second;
