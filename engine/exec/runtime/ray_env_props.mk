@@ -243,6 +243,14 @@ ChainEndsAtNull(env: &Env, sid: u32, n: int, protos: &[ic.MaxRayProtoHops]u32): 
     return word.IsNull(p)
 }
 
+ReadGuardedSlot(cells: string.Cells, obj: &trusted.CellReader, e: &ic.PropIcEntry): ?word.Value {
+    if e.kind == ic.PropKindOwnInline || e.kind == ic.PropKindProtoInline {
+        full := obj.Resize(u64(e.cell_size)) else { return none }
+        return some(full.Value(u64(e.byte_off)))
+    }
+    return ReadGuardedOverflow(cells, obj, e.overflow_idx)
+}
+
 ReadGuardedOverflow(cells: string.Cells, obj: &trusted.CellReader, index: u32): ?word.Value {
     ov := obj.U32(cage.OffOverflow)
     if ov == 0 { return none }
@@ -342,12 +350,7 @@ ReadPropSite(env: mut Env, obj_val: word.Value, slot: int): ?word.Value {
                 srec := env.ss.GetShape(sid)
                 if IsLazyPrototype(cells, obj, &srec) { return none }
             }
-            val := if e.kind == ic.PropKindOwnInline {
-                full := receiver.Resize(u64(e.cell_size)) else { return none }
-                full.Value(u64(e.byte_off))
-            } else {
-                ReadGuardedOverflow(cells, &receiver, e.overflow_idx) else { return none }
-            }
+            val := ReadGuardedSlot(cells, &receiver, e) else { return none }
             env.jobs.ray_ic.prop_hits = env.jobs.ray_ic.prop_hits +% 1
             return some(val)
         }
@@ -358,12 +361,7 @@ ReadPropSite(env: mut Env, obj_val: word.Value, slot: int): ?word.Value {
                 hrec := env.ss.GetShape(holder.reader.U32(cage.OffShapeId))
                 if IsLazyPrototype(cells, holder.idx, &hrec) { return none }
             }
-            val := if e.kind == ic.PropKindProtoInline {
-                full := holder.reader.Resize(u64(e.cell_size)) else { return none }
-                full.Value(u64(e.byte_off))
-            } else {
-                ReadGuardedOverflow(cells, &holder.reader, e.overflow_idx) else { return none }
-            }
+            val := ReadGuardedSlot(cells, &holder.reader, e) else { return none }
             env.jobs.ray_ic.prop_hits = env.jobs.ray_ic.prop_hits +% 1
             return some(val)
         }
@@ -763,7 +761,7 @@ export RayEnvOps.MissGetNamedAtom(env: mut Env, fp: u64, fn_index: u32, pc: u32,
     }
     if value := TryCallGetter(env, fn_index, pc, obj_val, atom, false) { return value }
     env.jobs.ray_ic.prop_misses = env.jobs.ray_ic.prop_misses +% 1
-    res := GenericGetNamed(env, obj_val, atom)
+    res := GenericGetNamed(env, env.vs.ReadReg(fp, o_reg), atom)
     if !word.IsSentinel(res) {
         TryAttachRayGetNamed(env.s.Cells(), env.ss, mut *env.realm, &env.names, mut *env.jobs, fn_index, pc, env.vs.ReadReg(fp, o_reg), atom, false)
     }

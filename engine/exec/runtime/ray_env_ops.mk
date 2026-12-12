@@ -372,7 +372,7 @@ export RayEnvOps.MissGetKeyed(
         }
     }
     env.jobs.ray_ic.keyed_misses = env.jobs.ray_ic.keyed_misses +% 1
-    res := GenericGetKeyed(env, obj_val, key_val)
+    res := GenericGetKeyed(env, env.vs.ReadReg(fp, o_reg), env.vs.ReadReg(fp, k_reg))
     if !word.IsSentinel(res) {
         k_after := env.vs.ReadReg(fp, k_reg)
         if word.IsInt32(k_after) && word.UnboxInt32(k_after) >= 0 {

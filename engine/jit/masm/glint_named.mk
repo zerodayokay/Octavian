@@ -22,6 +22,7 @@ const PropMega: i32 = Trunc[i32](mem.OffsetOf[ic.PropIcSite]("megamorphic"))
 const PropCount: i32 = Trunc[i32](mem.OffsetOf[ic.PropIcSite]("count"))
 const PropArmBytes: i32 = Trunc[i32](SizeOf[ic.PropIcEntry]())
 const PropEntries: i32 = Trunc[i32](mem.OffsetOf[ic.PropIcSite]("entries"))
+const PropIndexMask: u32 = Trunc[u32](ic.PropIcCap - 1)
 const PropShape: i32 = PropEntries + Trunc[i32](mem.OffsetOf[ic.PropIcEntry]("shape_id"))
 const PropKind: i32 = PropEntries + Trunc[i32](mem.OffsetOf[ic.PropIcEntry]("kind"))
 const PropByteOff: i32 = PropEntries + Trunc[i32](mem.OffsetOf[ic.PropIcEntry]("byte_off"))
@@ -67,7 +68,7 @@ Glint.NamedSite(mut self, fn_index: u32, pc: u32, key: ?i32, miss: Label) {
     if disp := key {
         self.ComputedSlot(fn_index, pc, disp, miss)
     } else {
-        slot := ic.SiteSlot(fn_index, pc, Trunc[u32](ic.PropIcCap - 1))
+        slot := ic.SiteSlot(fn_index, pc, PropIndexMask)
         self.code.enc.MovRI(Width.W32, Gpr.Rdx, Trunc[i32](slot))
     }
     // Preserve Ray's neighbouring slot on collisions. Both indices are

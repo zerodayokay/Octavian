@@ -536,15 +536,27 @@ OverflowBody(h: mut elements.ObjectHeap, ck: mut Checks, ss: &shape.ShapeSpace, 
     _ = sys
     obj := NewObj(h, ck, env)
     old_value := word.EncodeObjectUnchecked(NewObj(h, ck, env))
-    start := AllocOverflow(h, 4).Must()
-    last := AllocOverflow(h, 16).Must()
-    InstallOverflow(h, obj, start, 4).Must()
+    start := AllocOverflow(h, 4) else {
+        ck.That(false)
+        return
+    }
+    last := AllocOverflow(h, 16) else {
+        ck.That(false)
+        return
+    }
+    InstallOverflow(h, obj, start, 4) else {
+        ck.That(false)
+        return
+    }
     start_size := cell.OverflowCellSize(4)
     ck.That(h.StoreRaw32(start, start_size, cell.OffOverflowHash, 73))
     ck.That(h.StoreValue(start, start_size, cell.OverflowSlotOffset(0), old_value))
     ck.That(h.StoreValue(start, start_size, cell.OverflowSlotOffset(2), word.True))
 
-    InstallOverflow(h, obj, last, 16).Must()
+    InstallOverflow(h, obj, last, 16) else {
+        ck.That(false)
+        return
+    }
     ck.That(OverflowOf(&*h, obj) == last)
     size := cell.OverflowCellSize(16)
     ck.That(h.LoadU32(last, size, cell.OffOverflowHash) == 73)

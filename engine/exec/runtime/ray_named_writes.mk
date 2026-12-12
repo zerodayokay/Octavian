@@ -376,15 +376,15 @@ TryGrowProperty(
         rec := env.ss.GetShape(before_sid)
         if shape.AddTrigger(&rec, env.ss.ChildCount(before_sid), 0) != shape.DictionaryTrigger.None { return none }
         need := e.overflow_idx +% 1
-        obj := word.RefIndex(env.vs.ReadReg(fp, o_reg))
         var h := HeapOf(mut *env.s)
+        obj := word.RefIndex(env.vs.ReadReg(fp, o_reg))
         cap := prop.OverflowGrowth(&h, obj, need) else { return none }
         ov := prop.AllocOverflow(mut h, cap) else err { return some(Fault(env, err)) }
         receiver := env.vs.ReadReg(fp, o_reg)
         if !word.IsObject(receiver) || h.ShapeId(word.RefIndex(receiver)) != before_sid { return none }
         prop.InstallOverflow(mut h, word.RefIndex(receiver), ov, cap) else err { return some(Fault(env, err)) }
         value := env.vs.ReadReg(fp, v_reg)
-        if RaySetPropertyHit(env, fn_index, pc, receiver, value, dynamic_key) { return some(value) }
+        if RaySetPropertyHit(env, fn_index, pc, env.vs.ReadReg(fp, o_reg), value, dynamic_key) { return some(value) }
         return none
     }
     return none

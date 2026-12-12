@@ -167,7 +167,10 @@ test "B-1 E11 an unshift that reallocates keeps every element after the front ga
 
 FreshOverflow(h: mut ObjectHeap, ck: mut Checks, cap: u32): u32 {
     size := cell.OverflowCellSize(cap)
-    store := h.Alloc(size, cell.InternalShapeOverflowStore, 0).Must()
+    store := h.Alloc(size, cell.InternalShapeOverflowStore, 0) else {
+        ck.That(false)
+        return 0
+    }
     ck.That(h.StoreRaw32(store, size, cell.OffOverflowCap, cap))
     ck.That(h.StoreRaw32(store, size, cell.OffOverflowHash, 0))
     ck.That(h.bt.FillRawSlots(h.c, store, size, cell.OverflowHeaderBytes, cap, word.Undefined))

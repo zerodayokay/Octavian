@@ -34,7 +34,7 @@ export TryFreshObject(
     return some(word.EncodeObjectUnchecked(idx))
 }
 
-// Keep the staging area bounded regardless of the number of arguments.
+/// Maximum number of staged values in a single nursery array allocation.
 export const SmallArraySlots: int = 8
 const StorePrefixWords: int = 2
 const SmallStoreWords: int = StorePrefixWords + SmallArraySlots

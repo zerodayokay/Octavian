@@ -63,11 +63,12 @@ ForwardProxy(env: &Env, obj: u32, call: bool): ?(target: word.Value, proof: Hand
     hooks := env.proxy else { return none }
     if !hooks.standard_forwarding { return none }
     p := env.s.bt.ReadCell(env.s.c, obj, ProxyFixedEnd) else { return none }
-    target := p.Value(OffProxyTarget)
     handler := p.Value(OffProxyHandler)
-    if !word.IsObject(target) || !word.IsObject(handler) { return none }
+    if !word.IsObject(handler) { return none }
     sid := env.s.bt.CellLoadShapeId(env.s.c, word.RefIndex(handler), cage.ObjectHeaderBytes)
     proof := InspectHandler(env, sid) else { return none }
+    target := p.Value(OffProxyTarget)
+    if !word.IsObject(target) { return none }
     if (call && !proof.no_apply) || (!call && !proof.no_get) { return none }
     return some((target: target, proof: proof))
 }

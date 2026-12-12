@@ -60,8 +60,9 @@ export NativeOrdinalOfGetter(holder: realm.IntrinsicId, name: str): ?u32 {
     return PropertyOrdinal(holder, name, true)
 }
 
-/// Native getter identities shared by property caches and Helios.
+/// The native getter for Map.prototype.size, used by property caches and Helios.
 export const MapSizeOrdinal = NativeOrdinalOfGetter(realm.IntrinsicId.MapProto, "size").Must() fuel 4_000_000
+/// The corresponding getter for Set.prototype.size.
 export const SetSizeOrdinal = NativeOrdinalOfGetter(realm.IntrinsicId.SetProto, "size").Must() fuel 4_000_000
 
 PropertyOrdinal(holder: realm.IntrinsicId, name: str, getter: bool): ?u32 {
