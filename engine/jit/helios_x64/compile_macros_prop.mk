@@ -1,6 +1,6 @@
-// Helios x86-64 single-block polymorphic & megamorphic property-load codegen :
-// - `PipeEmitLoadPropPoly`: branchless `cmove` dispatch over 2..4 `PropKindOwnInline` arms, preserving exact
-// failing `shape_id` in `r11d` for A-22 and J27 register restore on miss.
+// Why: Inline property reads need a precise shape miss for deoptimization.
+// What: Polymorphic shape dispatch and megamorphic table probes.
+// How: Group shapes by field offsets, keeping R11 free on register hits.
 // - `PipeEmitLoadPropMega`: Tier A single-block 2-way Fibonacci-hash inline probe via `Cx.mega_prop_table`
 // (zero safepoint, zero call clobbers; handles both `PropKindOwnInline` and `PropKindOwnOverflow`).
 // - `PipeEmitMegaGetFastProbe`: Tier B inline 2-way probe prepended to `PipeEmitMegaGetStub` (zero saves since
@@ -206,7 +206,7 @@ PipePropRegLiveAtExit(f: &helios_ir.MachFunc, al: &helios_ir.MachAlloc, lazy_box
 // On GPR receiver/dst, NEVER touches `r11` on the hit path (preserving block-local `ElemBase` cache!) and avoids
 // stack spills completely via `r_dst` (when not live at exit) or a provably dead caller-saved GPR (or direct memory
 // compares if all 6 caller-saved GPRs are live). Preserves failing `shape_id` in `r11d` for A-22 on miss (J27).
-PipeEmitLoadPropPoly(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
+PipeEmitLoadPropPoly(ctx: mut PipeEmitCtx, ii: u32, paired: bool): layout.CompileError!void {
     ins := ctx.f.InstAt(ii)
     desc := ctx.exits.DescriptorOf(ii)
     if desc == helios_ir.NoMachIndex || int(desc) >= ctx.exit_labels.Len() ||
@@ -215,12 +215,12 @@ PipeEmitLoadPropPoly(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
         fail layout.CompileError.Verify()
     }
     pairs := ctx.g.ExtraRun(ins.imm)
-    if pairs.Len() < 2 || (pairs.Len() & 1) != 0 || pairs.Len() > 32 {
+    if pairs.Len() < 2 || (pairs.Len() & 1) != 0 || pairs.Len() > 2 * PipeMaxInlineArms {
         fail layout.CompileError.Verify()
     }
     n_arms := pairs.Len() / 2
     for k in 0..n_arms {
-        if pairs[k * 2 + 1] < Trunc[u32](layout.ObjectHeaderBytes) || pairs[k * 2 + 1] > 0x7FFF_FFFF {
+        if pairs[k * 2 + 1] < Trunc[u32](layout.ObjectHeaderBytes) || pairs[k * 2 + 1] > PipeMaxInlineOffset {
             fail layout.CompileError.Verify()
         }
     }
@@ -245,16 +245,19 @@ PipeEmitLoadPropPoly(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
     r11 := masm_x64.Gpr.R11
     r14 := masm_x64.Gpr.R14
 
-    // Group arms by distinct inline byte offset so shapes sharing a slot layout share one load block.
-    var grp_offs: [16]u32 = [0; 16]
-    var grp_lbls: [16]masm_x64.Label = [masm_x64.Label(id: 0); 16]
-    var arm_grp: [16]int = [0; 16]
+    // Shapes sharing both offsets share a hit block.
+    others := if paired { ctx.g.ExtraRun(ctx.f.InstAt(ii + 1).imm) } else { pairs }
+    var next_offs: [PipeMaxInlineArms]u32 = [0; PipeMaxInlineArms]
+    var grp_offs: [PipeMaxInlineArms]u32 = [0; PipeMaxInlineArms]
+    var grp_lbls: [PipeMaxInlineArms]masm_x64.Label = [masm_x64.Label(id: 0); PipeMaxInlineArms]
+    var arm_grp: [PipeMaxInlineArms]int = [0; PipeMaxInlineArms]
     var n_grps := 0
     for k in 0..n_arms {
         off := pairs[k * 2 + 1]
+        other := if paired { others[k * 2 + 1] } else { u32(0) }
         var found := -1
         for gi in 0..n_grps {
-            if grp_offs[gi] == off {
+            if grp_offs[gi] == off && next_offs[gi] == other {
                 found = gi
                 break
             }
@@ -262,6 +265,7 @@ PipeEmitLoadPropPoly(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
         if found < 0 {
             found = n_grps
             grp_offs[n_grps] = off
+            next_offs[n_grps] = other
             grp_lbls[n_grps] = e.NewLabel()
             n_grps += 1
         }
@@ -269,7 +273,7 @@ PipeEmitLoadPropPoly(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
     }
 
     if obj_loc.kind == helios_ir.LocKind.Gpr && dst_loc.kind == helios_ir.LocKind.Gpr {
-        // Fast path: ZERO stack spills, ZERO `r11` clobber on hit (preserves `ctx.elem_base_valid`!).
+        // Preserve the element base register across hits.
         r_obj := PipeMasmGpr(obj_loc.Gpr())
         r_dst := PipeMasmGpr(dst_loc.Gpr())
         dst_is_obj := r_dst == r_obj
@@ -330,7 +334,7 @@ PipeEmitLoadPropPoly(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
         done_lbl := e.NewLabel()
         // Emit `last_grp` first so the final compare falls straight into its inline load.
         e.Bind(grp_lbls[last_grp])
-        e.MovRM(w64, r_dst, masm_x64.Mem.Indexed(r14, r_obj, masm_x64.Scale.S8, Trunc[i32](grp_offs[last_grp])))
+        try PipeEmitPolyHit(e, ctx.f, ctx.al, ii, r_obj, r_dst, grp_offs[last_grp], next_offs[last_grp])
         if n_grps > 1 {
             e.JmpRelax(done_lbl)
             var rem := n_grps - 1
@@ -340,7 +344,7 @@ PipeEmitLoadPropPoly(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
                 }
                 rem -= 1
                 e.Bind(grp_lbls[gi])
-                e.MovRM(w64, r_dst, masm_x64.Mem.Indexed(r14, r_obj, masm_x64.Scale.S8, Trunc[i32](grp_offs[gi])))
+                try PipeEmitPolyHit(e, ctx.f, ctx.al, ii, r_obj, r_dst, grp_offs[gi], next_offs[gi])
                 if rem > 0 {
                     e.JmpRelax(done_lbl)
                 }
@@ -851,101 +855,6 @@ PipeEmitMegaGetFastProbe(ctx: mut PipeEmitCtx, r_recv: masm_x64.Gpr, key_atom: u
     e.JmpRelax(done)
 
     e.Bind(slow_lbl)
-}
-
-// Peephole for `TagMacro(TagTest(Int32/Object/String/Symbol/BigInt)) + Test32(d, d) + ExitIf(Cond.E)` :
-// fuses all 3 into `mov d, a; shr d, 32; cmp d32, Hi*; jne exit_lbl` when `d` is a dead-after-exit GPR distinct
-// from `a` and not read by `ExitIf`'s frame state (J27-sound). Eliminates 4 instructions AND never clobbers `r11`,
-// preserving the block-local `ElemBase` cache across `CheckTag` guards inside unrolled loops!
-PipeTryEmitTagGuard3Op(ctx: mut PipeEmitCtx, blk: &helios_ir.MachBlock, k: int, ii: u32): layout.CompileError!bool {
-    if k + 2 >= int(blk.ninsts) {
-        return false
-    }
-    f := ctx.f
-    al := ctx.al
-    ins0 := f.InstAt(ii)
-    if ins0.op != u16(MopX64.TagMacro) {
-        return false
-    }
-    op0 := Cast[helios_ir.Op](Trunc[u16](ins0.imm & 0xFFFF))
-    if op0 != helios_ir.Op.TagTest {
-        return false
-    }
-    tag_imm := Trunc[u8]((ins0.imm >> 16) & 0xFF)
-    if int(tag_imm) >= helios_ir.TagKindCount {
-        return false
-    }
-    hi_word := match Cast[helios_ir.TagKind](tag_imm) {
-        .Int32 { word.HiInt32 }
-        .Object { word.HiObject }
-        .String { word.HiString }
-        .Symbol { word.HiSymbol }
-        .BigInt { word.HiBigInt }
-        _ { return false }
-    }
-    ins1 := f.InstAt(ii + 1)
-    ins2 := f.InstAt(ii + 2)
-    if ins1.op != u16(MopX64.Test32) || ins2.op != u16(MopX64.ExitIf) || ins2.imm != u64(u8(masm_x64.Cond.E)) {
-        return false
-    }
-    if al.MovesAt(helios_ir.PointAfter(ii)).Len() != 0 ||
-        al.MovesAt(helios_ir.PointBefore(ii + 1)).Len() != 0 ||
-        al.MovesAt(helios_ir.PointAfter(ii + 1)).Len() != 0 ||
-        al.MovesAt(helios_ir.PointBefore(ii + 2)).Len() != 0 {
-        return false
-    }
-    ops0 := f.Operands(ii)
-    ops1 := f.Operands(ii + 1)
-    ops2 := f.Operands(ii + 2)
-    if ops0.Len() != 2 || ops1.Len() != 2 {
-        return false
-    }
-    a_loc := al.OperandLoc(f, ii, 0)
-    d_loc := al.OperandLoc(f, ii, 1)
-    if a_loc.kind != helios_ir.LocKind.Gpr || d_loc.kind != helios_ir.LocKind.Gpr ||
-        a_loc.Gpr() == helios_ir.Gpr.R11 || d_loc.Gpr() == helios_ir.Gpr.R11 ||
-        a_loc.Same(d_loc) || IselBadLocation(a_loc) || IselBadLocation(d_loc) {
-        return false
-    }
-    if !ops1[0].loc.Same(d_loc) || !ops1[1].loc.Same(d_loc) {
-        return false
-    }
-    // J27 soundness: `d_loc` must not hold any live value in `ExitIf`'s frame-state operands or a sunk box source.
-    for ko in 0..ops2.Len() {
-        if al.OperandLoc(f, ii + 2, ko).Same(d_loc) {
-            return false
-        }
-    }
-    if PipeLazyBoxSourceGprAtExit(f, al, ctx.lazy_boxes, ii + 2, PipeMasmGpr(d_loc.Gpr())) {
-        return false
-    }
-    // `d_vreg` must be dead after `ExitIf` (no subsequent instruction or move reads the 0/1 bool result).
-    d_vreg := ops0[1].vreg
-    pa := helios_ir.PointAfter(ii + 2)
-    if !al.LocationAt(d_vreg, pa).IsNone() {
-        return false
-    }
-    for m in al.MovesAt(pa) {
-        if m.src.Same(d_loc) {
-            return false
-        }
-    }
-    desc := ctx.exits.DescriptorOf(ii + 2)
-    if desc == helios_ir.NoMachIndex || int(desc) >= ctx.exit_labels.Len() {
-        return false
-    }
-    exit_lbl := try PipeExitLabelFor(ctx, ii + 2, false)
-    a_gpr := PipeMasmGpr(a_loc.Gpr())
-    d_gpr := PipeMasmGpr(d_loc.Gpr())
-    e := mut ctx.code.enc
-    e.MovRR(masm_x64.Width.W64, d_gpr, a_gpr)
-    e.ShiftRI(masm_x64.ShiftOp.Shr, masm_x64.Width.W64, d_gpr, 32)
-    e.AluRI(masm_x64.AluOp.Cmp, masm_x64.Width.W32, d_gpr, Trunc[i32](hi_word))
-    e.JccRelax(masm_x64.Cond.Ne, exit_lbl)
-    if ctx.elem_base_valid && d_gpr == ctx.elem_base_gpr {
-        ctx.elem_base_valid = false
-    }
-    return true
 }
 
 // Peephole for `BoxMacro(BoxInt32 | BoxIndex)` when both source and destination are GPRs (`!= r11`): writes

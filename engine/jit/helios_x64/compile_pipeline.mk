@@ -406,6 +406,24 @@ CompileEmitIselWithWasm(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFunc, 
                 k += 3
                 continue
             }
+            if k + 1 < int(blk.ninsts) && PipeCanPairProps(&ctx, ii) {
+                try PipeEmitLoadPropPoly(mut ctx, ii, true)
+                next := ii + 1
+                if rbx_live && (PipeInstClobbersRbx(f, al, ii) || PipeInstClobbersRbx(f, al, next) ||
+                    PipeMovesWriteRbx(al, helios_ir.PointAfter(ii)) || PipeMovesWriteRbx(al, helios_ir.PointBefore(next)) ||
+                    PipeMovesWriteRbx(al, helios_ir.PointAfter(next))) {
+                    rbx_live = false
+                }
+                if ctx.elem_base_valid && (ctx.elem_base_gpr == PipeMasmGpr(al.OperandLoc(f, next, 1).Gpr()) ||
+                    PipeMovesInvalidateElemBase(al, helios_ir.PointAfter(ii), ctx.elem_base_gpr, ctx.elem_base_slot) ||
+                    PipeMovesInvalidateElemBase(al, helios_ir.PointBefore(next), ctx.elem_base_gpr, ctx.elem_base_slot) ||
+                    PipeMovesInvalidateElemBase(al, helios_ir.PointAfter(next), ctx.elem_base_gpr, ctx.elem_base_slot)) {
+                    ctx.elem_base_valid = false
+                }
+                try PipeEmitMovesAt(mut ctx.code.enc, f, al, helios_ir.PointAfter(next))
+                k += 2
+                continue
+            }
             // 4-op `LoadElement(CellAny)` peephole (`W3A`): fuses `IselElemIndex` + `LoadCage64` onto the block-local
             // `r11` `ElemBase` cache (`scale = 3`) without altering `IselRun`'s `MachFunc` shape for `MmaskCheck`.
             if try PipeTryEmitCellAnyLoadElemBase(mut ctx, blk, k, ii) {
@@ -435,9 +453,8 @@ CompileEmitIselWithWasm(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFunc, 
                 k += 3
                 continue
             }
-            // 3-op `TagTest + Test32 + ExitIf` peephole (`W3A`): fuses `TagTest(Int32/Object/String/Symbol/BigInt)` +
-            // `Guard` into `mov d, a; shr d, 32; cmp d32, Hi*; jne exit` with ZERO `r11` clobber (`ElemBase` survives!).
-            if try PipeTryEmitTagGuard3Op(mut ctx, blk, k, ii) {
+            // Branch directly on the operands when the predicate dies here.
+            if try PipeTryEmitGuard3Op(mut ctx, blk, k, ii) {
                 end_ii := ii + 2
                 if rbx_live && (PipeInstClobbersRbx(f, al, ii) || PipeInstClobbersRbx(f, al, end_ii) || PipeMovesWriteRbx(al, helios_ir.PointAfter(end_ii))) {
                     rbx_live = false
@@ -1195,7 +1212,7 @@ PipeEmitMacroOrTerm(ctx: mut PipeEmitCtx, bi: int, nb: int, blk: &helios_ir.Mach
             try PipeEmitMovesAt(mut ctx.code.enc, f, al, helios_ir.PointAfter(ii))
         }
         .LoadPropPoly {
-            try PipeEmitLoadPropPoly(ctx, ii)
+            try PipeEmitLoadPropPoly(ctx, ii, false)
             try PipeEmitMovesAt(mut ctx.code.enc, f, al, helios_ir.PointAfter(ii))
         }
         .LoadPropMega {

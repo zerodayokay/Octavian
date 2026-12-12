@@ -80,6 +80,7 @@ promise_combinators.js
 promise_jobs.js
 promise_try.js
 property_key_order.js
+property_pairs.js
 proxy.js
 proxy_dispatch.js
 ray_frames.js
