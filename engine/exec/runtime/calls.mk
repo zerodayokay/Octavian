@@ -51,6 +51,8 @@ export plain view struct NativeTable {
     base: u32
     scope_fn: u32
     fns: []NativeFn
+    /// Optional non-allocating next steps supplied by the builtin installer.
+    export iterator_step: ?IteratorStepFn
 }
 
 /// The Mk function of function entry `fn_index`, or none when it is not one of the table's.
@@ -101,7 +103,7 @@ export RegisterNatives(ct: mut trusted.CodeTable, fns: []NativeFn): vm.Error!Nat
             fail vm.RangeError
         }
     }
-    return NativeTable(base: base, scope_fn: base +% n, fns: fns)
+    return NativeTable(base: base, scope_fn: base +% n, fns: fns, iterator_step: none)
 }
 
 // The runtime scope frame's Mk function: no function object names its entry, so a call of it is an

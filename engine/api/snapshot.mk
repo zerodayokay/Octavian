@@ -6,6 +6,7 @@ import oct_base.bits
 import oct_exec.agents
 import oct_exec.builtins.collections
 import oct_exec.builtins.install
+import oct_exec.builtins.table
 import oct_exec.builtins.json
 import oct_exec.builtins.proxy
 import oct_exec.ray
@@ -793,7 +794,7 @@ CaptureAppInSpace[C](
         hi = hi +% 1
     }
     native_count := Trunc[u32](Cast[u64](fns.Len()))
-    natives := try runtime.RegisterNatives(mut *code_table, fns.Items())
+    natives := try table.RegisterNatives(mut *code_table, fns.Items())
     var ih := InstallHeap(s: mut s, ss: &ss, atoms: &atoms, names: &names, well_known: &wk, natives: natives, types: &types, subspace: r1.Subspace())
     try install.Install(mut ih, &ss, &types, mut r1)
     var out := List[u8].New(&scratch)

@@ -50,6 +50,7 @@ indexed_views.js
 iteration_scope.js
 iterator.js
 iterator_pipeline.js
+iterator_records.js
 json.js
 json_revoked.js
 let_top.js
@@ -65,6 +66,7 @@ module_locations.mjs
 module_pending.mjs
 module_urls.mjs
 numeric_input.js
+numeric_windows.js
 object.js
 object_rest.js
 order_pipeline.mts

@@ -119,22 +119,19 @@ RequireSet(env: mut runtime.Env, fp: u64): ?u32 {
     return some(word.RefIndex(runtime.ThisArg(&*env, fp)))
 }
 
-/// Checks that `this` in frame `fp` is an iterator of `instance_type` (`TagIterator`), returning its kind or none.
-RequireIterator(env: mut runtime.Env, fp: u64, instance_type: u16): ?u64 {
-    this := runtime.ThisArg(&*env, fp)
-    if !word.IsObject(this) {
-        _ = runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Iterator method called on incompatible receiver")
+// Fall back to a native call for an incompatible receiver so it throws
+// the ordinary TypeError in the method's realm.
+IteratorKind(env: &runtime.Env, iter: word.Value, instance_type: u16): ?u64 {
+    if !word.IsObject(iter) {
         return none
     }
-    idx := word.RefIndex(this)
-    var h := runtime.HeapOf(mut *env.s)
-    if env.ss.GetShape(h.ShapeId(idx)).instance_type != instance_type {
-        _ = runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Iterator method called on incompatible receiver")
+    idx := word.RefIndex(iter)
+    sid := env.s.bt.CellLoadShapeId(env.s.c, idx, cage.ObjectHeaderBytes)
+    if env.ss.GetShape(sid).instance_type != instance_type {
         return none
     }
-    tag := h.LoadValue(idx, CollectionCellBytes, OffColTag)
+    tag := env.s.bt.CellLoadValue(env.s.c, idx, CollectionCellBytes, OffColTag)
     if (tag & 0xFF) != TagIterator {
-        _ = runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Iterator method called on incompatible receiver")
         return none
     }
     return some(tag >> 8)

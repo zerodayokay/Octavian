@@ -23,6 +23,25 @@ export enum IterStep {
     Term
 }
 
+/// Unboxed next result. Only IteratorStepValue can consume it directly.
+/// Explicit calls to next must always create a fresh JavaScript object.
+export struct IteratorItem {
+    export done: bool
+    export value: word.Value
+}
+
+/// A builtin step cannot allocate, call script or retain either word.
+/// Decline before changing the iterator whenever a normal call is needed.
+export type IteratorStepFn = fn(mut Env, word.Value, word.Value): ?IteratorItem
+
+BuiltinStep(env: mut Env, iter: word.Value, next: word.Value): ?IteratorItem {
+    advance := env.natives.iterator_step else { return none }
+    if !word.IsObject(iter) || !word.IsObject(next) || TermPending(&*env) {
+        return none
+    }
+    return advance(env, iter, next)
+}
+
 // ECMA-262 7.4.4 GetIterator (sec-getiterator)
 /// Resolves sync iterator for `t[obj_slot]` via `%Symbol.iterator%`, storing the iterator object in `t[iter_slot]`
 /// and its `.next` method in `t[next_slot]` (`t[scratch_slot]` roots the method). Returns `word.Undefined` on
@@ -149,6 +168,17 @@ export IteratorStep(env: mut Env, t: &Temps, iter_slot: u64, next_slot: u64, scr
 /// Steps `t[iter_slot]` via `t[next_slot]`, storing the yielded `.value` in `t[val_slot]` (`t[scratch_slot]` roots
 /// the intermediate IteratorResult object).
 export IteratorStepValue(env: mut Env, t: &Temps, iter_slot: u64, next_slot: u64, val_slot: u64, scratch_slot: u64): IterStep {
+    if item := BuiltinStep(env, t.Load(&*env.vs, iter_slot), t.Load(&*env.vs, next_slot)) {
+        if item.done {
+            return IterStep.Done
+        }
+        t.Store(mut *env.vs, val_slot, item.value)
+        return IterStep.Value
+    }
+    return CallStepValue(env, t, iter_slot, next_slot, val_slot, scratch_slot)
+}
+
+CallStepValue(env: mut Env, t: &Temps, iter_slot: u64, next_slot: u64, val_slot: u64, scratch_slot: u64): IterStep {
     // 1-4. Let result be ? IteratorStep(iteratorRecord). If done, return done.
     step := IteratorStep(env, t, iter_slot, next_slot, scratch_slot)
     if step != IterStep.Value {

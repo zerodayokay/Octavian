@@ -68,7 +68,9 @@ test "L1-26 the intrinsic enum is dense, its tags are its indexes, and its proto
     Assert(IntrinsicIndex(IntrinsicId.WebAssemblyRuntimeError) == 157)
     Assert(IntrinsicIndex(IntrinsicId.Escape) == 158)
     Assert(IntrinsicIndex(IntrinsicId.Unescape) == 159)
-    Assert(IntrinsicIndex(IntrinsicId.ArrayIteratorNext) == 160 && IntrinsicIndex(IntrinsicId.ArrayIteratorNext) == IntrinsicCount - 1)
+    Assert(IntrinsicIndex(IntrinsicId.ArrayIteratorNext) == 160)
+    Assert(IntrinsicIndex(IntrinsicId.MapIteratorNext) == 161)
+    Assert(IntrinsicIndex(IntrinsicId.SetIteratorNext) == 162 && IntrinsicIndex(IntrinsicId.SetIteratorNext) == IntrinsicCount - 1)
     for i in 0..IntrinsicCount {
         id := IntrinsicFromIndex(i).Must()
         Assert(IntrinsicIndex(id) == i && ChainCellForIntrinsic(id) == protector.ChainCellBase +% i)

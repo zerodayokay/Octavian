@@ -467,6 +467,8 @@ export const Intrinsics: []IntrinsicRow = [
     NonCtor(realm.IntrinsicId.Escape, "escape", 1, string.EscapeNative),
     NonCtor(realm.IntrinsicId.Unescape, "unescape", 1, string.UnescapeNative),
     NonCtor(realm.IntrinsicId.ArrayIteratorNext, "next", 0, typedarray.ArrayIteratorNext),
+    NonCtor(realm.IntrinsicId.MapIteratorNext, "next", 0, collections.MapIteratorNext),
+    NonCtor(realm.IntrinsicId.SetIteratorNext, "next", 0, collections.SetIteratorNext),
 ]
 
 /// The global object's properties (ECMA-262 19): L1's constructors, namespaces and functions (10a, L-145), and the

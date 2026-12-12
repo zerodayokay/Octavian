@@ -7,6 +7,7 @@ import oct_base.hash
 import oct_exec.agents
 import oct_exec.builtins.collections
 import oct_exec.builtins.install
+import oct_exec.builtins.table
 import oct_exec.builtins.json
 import oct_exec.builtins.proxy
 import oct_exec.ray
@@ -764,7 +765,7 @@ EnterSnapshotWithSpace[C](
         }
         hi = hi +% 1
     }
-    natives := try runtime.RegisterNatives(mut *code_table, fns.Items())
+    natives := try table.RegisterNatives(mut *code_table, fns.Items())
 
     var names := try runtime.InternNames(mut s, &atoms)
     WireWellKnownNames(mut names, &wk)

@@ -2,6 +2,7 @@ import oct_base.hash
 import oct_exec.agents
 import oct_exec.builtins.collections
 import oct_exec.builtins.install
+import oct_exec.builtins.table
 import oct_exec.builtins.json
 import oct_exec.builtins.proxy
 import oct_exec.ray
@@ -402,7 +403,7 @@ EnterWithSpace[C](
         }
         hi = hi +% 1
     }
-    natives := try runtime.RegisterNatives(mut *code_table, fns.Items())
+    natives := try table.RegisterNatives(mut *code_table, fns.Items())
     // Realm 1's intrinsics and global properties from the builtin table (13 1.1, BI1; L1-111).
     var ih := InstallHeap(s: mut s, ss: &ss, atoms: &atoms, names: &names, well_known: &wk, natives: natives, types: &types, subspace: r1.Subspace())
     try install.Install(mut ih, &ss, &types, mut r1)

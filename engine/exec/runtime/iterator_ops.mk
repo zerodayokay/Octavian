@@ -256,6 +256,13 @@ IterNextAt(env: mut Env, fp: u64, x: &Exited): Resume {
         env.vs.WriteReg(fp, dst, word.Undefined)
         return Resume(fp: fp, pc: x.next, raise: word.Undefined)
     }
+    // The record holds next as captured by GetIterator. An intrinsic
+    // step without a call or allocation can use the live registers.
+    if item := BuiltinStep(env, env.vs.ReadReg(fp, rec), env.vs.ReadReg(fp, rec +% 1)) {
+        env.vs.WriteReg(fp, rec +% 2, if item.done { word.True } else { word.False })
+        env.vs.WriteReg(fp, dst, item.value)
+        return Resume(fp: fp, pc: x.next, raise: word.Undefined)
+    }
     // Temps: 0=iter, 1=next, 2=val, 3=scratch.
     init_t := [env.vs.ReadReg(fp, rec), env.vs.ReadReg(fp, rec +% 1), word.Undefined, word.Undefined]
     t := ReserveTopWith(env, &init_t) else {
@@ -263,7 +270,7 @@ IterNextAt(env: mut Env, fp: u64, x: &Exited): Resume {
         return Resume(fp: fp, pc: x.ins.pc, raise: word.Exc)
     }
     defer Release(env, t)
-    step := IteratorStepValue(env, &t, 0, 1, 2, 3)
+    step := CallStepValue(env, &t, 0, 1, 2, 3)
     return match step {
         IterStep.Done {
             env.vs.WriteReg(fp, rec +% 2, word.True)

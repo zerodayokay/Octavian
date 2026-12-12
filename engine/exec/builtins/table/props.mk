@@ -506,7 +506,7 @@ const CoreProps: []PropRow = [
     Meth(realm.IntrinsicId.Map, "groupBy", collections.MapGroupBy, 2, true),
     SymGet(realm.IntrinsicId.Map, oct_sym.WellKnownId.Species, collections.MapSpecies),
     // ECMA-262 24.1.5.2: %MapIteratorPrototype%.
-    Meth(realm.IntrinsicId.MapIteratorProto, "next", collections.MapIteratorNext, 0, false),
+    Link(realm.IntrinsicId.MapIteratorProto, "next", AttrBuiltin, realm.IntrinsicId.MapIteratorNext),
     SymText(realm.IntrinsicId.MapIteratorProto, oct_sym.WellKnownId.ToStringTag, "Map Iterator"),
     // ECMA-262 24.2.3: %Set.prototype% (`keys` and `[Symbol.iterator]` alias `values` with exact `===` identity).
     CtorOf(realm.IntrinsicId.SetProto, realm.IntrinsicId.Set),
@@ -532,7 +532,7 @@ const CoreProps: []PropRow = [
     ProtoOf(realm.IntrinsicId.Set, realm.IntrinsicId.SetProto),
     SymGet(realm.IntrinsicId.Set, oct_sym.WellKnownId.Species, collections.SetSpecies),
     // ECMA-262 24.2.5.2: %SetIteratorPrototype%.
-    Meth(realm.IntrinsicId.SetIteratorProto, "next", collections.SetIteratorNext, 0, false),
+    Link(realm.IntrinsicId.SetIteratorProto, "next", AttrBuiltin, realm.IntrinsicId.SetIteratorNext),
     SymText(realm.IntrinsicId.SetIteratorProto, oct_sym.WellKnownId.ToStringTag, "Set Iterator"),
     // ECMA-262 24.3.3: %WeakMap.prototype%.
     CtorOf(realm.IntrinsicId.WeakMapProto, realm.IntrinsicId.WeakMap),

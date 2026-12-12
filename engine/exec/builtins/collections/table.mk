@@ -706,14 +706,18 @@ TableNextLive(env: &runtime.Env, col_idx: u32, stride: u32, cur: mut TableCursor
         return none
     }
     tv := ViewTable(env, tbl_idx, stride)
-    used := TableUsed(env, &tv)
-    cgen := TableCompactGen(env, &tv)
+    return NextInTable(env, &tv, cur)
+}
+
+NextInTable(env: &runtime.Env, tv: &TableView, cur: mut TableCursor): ?u32 {
+    used := TableUsed(env, tv)
+    cgen := TableCompactGen(env, tv)
     if cgen != cur.compact_gen {
         var lo: u32 = 0
         var hi := used
         for lo < hi {
             mid := lo +% ((hi -% lo) >> 1)
-            if EntrySeq(env, &tv, mid) <= cur.last_seq {
+            if EntrySeq(env, tv, mid) <= cur.last_seq {
                 lo = mid +% 1
             } else {
                 hi = mid
@@ -724,8 +728,8 @@ TableNextLive(env: &runtime.Env, col_idx: u32, stride: u32, cur: mut TableCursor
     }
     var i := cur.hint_idx
     for i < used {
-        if (EntryMeta(env, &tv, i) & TLiveBit) != 0 {
-            cur.last_seq = EntrySeq(env, &tv, i)
+        if (EntryMeta(env, tv, i) & TLiveBit) != 0 {
+            cur.last_seq = EntrySeq(env, tv, i)
             cur.hint_idx = i +% 1
             return some(i)
         }

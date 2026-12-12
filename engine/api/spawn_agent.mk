@@ -7,6 +7,7 @@ import oct_base.sync
 import oct_exec.agents
 import oct_exec.builtins.collections
 import oct_exec.builtins.install
+import builtin_table = oct_exec.builtins.table
 import oct_exec.builtins.json
 import oct_exec.builtins.proxy
 import oct_exec.ray
@@ -247,7 +248,7 @@ RunSpawnedAgentBody(
         }
         hbi = hbi +% 1
     }
-    natives := runtime.RegisterNatives(mut code_table, fns.Items()) else {
+    natives := builtin_table.RegisterNatives(mut code_table, fns.Items()) else {
         return EmptyOutcome(agents.ExitReason.Memory, true, 1013)
     }
 

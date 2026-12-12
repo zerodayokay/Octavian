@@ -57,65 +57,88 @@ CreateCollectionIterator(env: mut runtime.Env, t: &runtime.Temps, col_slot: u64,
 
 /// Shared body for `%MapIteratorPrototype%.next` and `%SetIteratorPrototype%.next` (24.1.5.2.1, 24.2.6.2.1).
 CollectionIteratorNext(env: mut runtime.Env, fp: u64, is_map: bool): word.Value {
-    instance_type := if is_map { cell.InstanceMap } else { cell.InstanceSet }
-    kind := RequireIterator(env, fp, instance_type) else {
-        return word.Exc
-    }
-    t := runtime.Reserve(env, fp, 0, 4) else {
+    t := runtime.Reserve(env, fp, 0, 3) else {
         return word.Exc
     }
     defer runtime.Release(env, t)
-    return IteratorNextIn(env, fp, &t, is_map, kind)
+    iter := runtime.ThisArg(&*env, fp)
+    instance_type := if is_map { cell.InstanceMap } else { cell.InstanceSet }
+    kind := IteratorKind(&*env, iter, instance_type) else {
+        return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Iterator method called on incompatible receiver")
+    }
+    item := NextCollection(env, word.RefIndex(iter), is_map, kind)
+    t.Store(mut *env.vs, INVal1, item.value)
+    if item.done || kind != IterKindEntries {
+        return runtime.CreateIterResultIn(env, &t, INVal1, INObj, item.done)
+    }
+    t.Store(mut *env.vs, INVal2, item.second)
+    return EntryResult(env, &t)
 }
 
-/// Temporaries for `IteratorNextIn`: `0` iterator, `1` key / value, `2` map value, `3` pair array / result object.
-const INIter: u64 = 0
-const INVal1: u64 = 1
-const INVal2: u64 = 2
-const INObj: u64 = 3
+/// Steps an unmodified builtin method for keys or values. Entries still
+/// allocate a fresh pair, so they stay on the ordinary native call path.
+export StepCollection(env: mut runtime.Env, iter: word.Value, is_map: bool): ?runtime.IteratorItem {
+    instance_type := if is_map { cell.InstanceMap } else { cell.InstanceSet }
+    kind := IteratorKind(&*env, iter, instance_type) else { return none }
+    if kind != IterKindKeys && kind != IterKindValues {
+        return none
+    }
+    item := NextCollection(env, word.RefIndex(iter), is_map, kind)
+    return some(runtime.IteratorItem(done: item.done, value: item.value))
+}
 
-IteratorNextIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps, is_map: bool, kind: u64): word.Value {
-    t.Store(mut *env.vs, INIter, runtime.ThisArg(&*env, fp))
-    state_idx := TableRefOf(&*env, word.RefIndex(t.Load(&*env.vs, INIter)))
-    if state_idx == 0 {
-        t.Store(mut *env.vs, INVal1, word.Undefined)
-        return runtime.CreateIterResultIn(env, t, INVal1, INObj, true)
+struct CollectionItem {
+    done: bool
+    value: word.Value
+    second: word.Value
+}
+
+const CollectionDone: CollectionItem = CollectionItem(done: true, value: word.Undefined, second: word.Undefined)
+
+// No allocation between opening the cursor and returning its values.
+// Re-read the table on every step as even clear followed by insert is
+// observable to an iterator until the first time it reports done.
+NextCollection(env: mut runtime.Env, iter: u32, is_map: bool, kind: u64): CollectionItem {
+    state := TableRefOf(&*env, iter)
+    size := IterStateBytes()
+    if state == 0 {
+        return CollectionDone
     }
-    state_size := IterStateBytes()
-    col := env.s.bt.CellLoadValue(env.s.c, state_idx, state_size, SlotOff(ISlotCol))
-    if word.IsUndefined(col) {
-        t.Store(mut *env.vs, INVal1, word.Undefined)
-        return runtime.CreateIterResultIn(env, t, INVal1, INObj, true)
+    reader := env.s.bt.ReadCell(env.s.c, state, size) else { return CollectionDone }
+    col := reader.Value(SlotOff(ISlotCol))
+    if !word.IsObject(col) {
+        return CollectionDone
     }
+    table_idx := TableRefOf(&*env, word.RefIndex(col))
     var cur := TableCursor(
-        hint_idx: Trunc[u32](env.s.bt.CellLoadValue(env.s.c, state_idx, state_size, SlotOff(ISlotHint))),
-        compact_gen: Trunc[u32](env.s.bt.CellLoadValue(env.s.c, state_idx, state_size, SlotOff(ISlotGen))),
-        last_seq: env.s.bt.CellLoadValue(env.s.c, state_idx, state_size, SlotOff(ISlotLastSeq)),
+        hint_idx: Trunc[u32](reader.Value(SlotOff(ISlotHint))),
+        compact_gen: Trunc[u32](reader.Value(SlotOff(ISlotGen))),
+        last_seq: reader.Value(SlotOff(ISlotLastSeq)),
     )
-    stride := if is_map { StrideMap } else { StrideSet }
-    entry_idx := TableNextLive(&*env, word.RefIndex(col), stride, mut cur) else {
-        done_state := TableRefOf(&*env, word.RefIndex(t.Load(&*env.vs, INIter)))
-        _ = env.s.bt.CellStoreValue(env.s.c, done_state, state_size, SlotOff(ISlotCol), word.Undefined)
-        t.Store(mut *env.vs, INVal1, word.Undefined)
-        return runtime.CreateIterResultIn(env, t, INVal1, INObj, true)
+    if table_idx != 0 {
+        stride := if is_map { StrideMap } else { StrideSet }
+        tv := ViewTable(&*env, table_idx, stride)
+        if i := NextInTable(&*env, &tv, mut cur) {
+            _ = env.s.bt.CellStoreValue(env.s.c, state, size, SlotOff(ISlotHint), u64(cur.hint_idx))
+            _ = env.s.bt.CellStoreValue(env.s.c, state, size, SlotOff(ISlotGen), u64(cur.compact_gen))
+            _ = env.s.bt.CellStoreValue(env.s.c, state, size, SlotOff(ISlotLastSeq), cur.last_seq)
+            first := if is_map && kind == IterKindValues { EntryVal(&*env, &tv, i) } else { EntryKey(&*env, &tv, i) }
+            second := if is_map && kind == IterKindEntries { EntryVal(&*env, &tv, i) } else { first }
+            return CollectionItem(done: false, value: first, second: second)
+        }
     }
-    _ = env.s.bt.CellStoreValue(env.s.c, state_idx, state_size, SlotOff(ISlotHint), u64(cur.hint_idx))
-    _ = env.s.bt.CellStoreValue(env.s.c, state_idx, state_size, SlotOff(ISlotGen), u64(cur.compact_gen))
-    _ = env.s.bt.CellStoreValue(env.s.c, state_idx, state_size, SlotOff(ISlotLastSeq), cur.last_seq)
-    tbl_idx := TableRefOf(&*env, word.RefIndex(col))
-    tv := ViewTable(&*env, tbl_idx, stride)
-    key := EntryKey(&*env, &tv, entry_idx)
-    if kind == IterKindKeys {
-        t.Store(mut *env.vs, INVal1, key)
-        return runtime.CreateIterResultIn(env, t, INVal1, INObj, false)
-    }
-    if kind == IterKindValues {
-        val := if is_map { EntryVal(&*env, &tv, entry_idx) } else { key }
-        t.Store(mut *env.vs, INVal1, val)
-        return runtime.CreateIterResultIn(env, t, INVal1, INObj, false)
-    }
-    t.Store(mut *env.vs, INVal1, key)
-    t.Store(mut *env.vs, INVal2, if is_map { EntryVal(&*env, &tv, entry_idx) } else { key })
+    // Drop the old collection through the marking barrier. The cursor's
+    // other slots are bounded integer counters with no heap references.
+    var h := runtime.HeapOf(mut *env.s)
+    _ = h.StoreValue(state, size, SlotOff(ISlotCol), word.Undefined)
+    return CollectionDone
+}
+
+const INVal1: u64 = 0
+const INVal2: u64 = 1
+const INObj: u64 = 2
+
+EntryResult(env: mut runtime.Env, t: &runtime.Temps): word.Value {
     if !runtime.NewListIn(env, t, INObj) {
         return word.Exc
     }
