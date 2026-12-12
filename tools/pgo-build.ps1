@@ -1,15 +1,9 @@
-﻿# tools/pgo-build.ps1 — End-to-end Mk 0.9.0 Profile-Guided Optimization (PGO) build pipeline for Octavian (O12B).
+﻿# Train and verify a release build with the compiler pinned in MK_VERSION.
+# Python 3 runs every CLI contract in tests/smoke/manifest.txt. Additional
+# workloads cover the benchmark suite, JSON, RegExp and an object-based lexer.
 #
-# Pipeline (per V:\Mk\doc\tools.md §10):
-#   1. Build instrumented binary:   mk build --release --lto=<on|off> --pgo-gen --bin octavian -o <scratch>\octavian_pgo_gen.exe ./cmd/octavian
-#   2. Train under MK_PROFILE_DIR:  tests\smoke\*.js + tests\bench\l1\*.js (default + ray tiers)
-#   3. Merge profiles:              mk profile merge -o <merged.mkprof> <profDir>\*.mkprof
-#   4. Build PGO-optimized binary:  mk build --release --lto=<on|off> --pgo <merged.mkprof> --bin octavian -o <OutBin> ./cmd/octavian
-#   5. Verify smoke parity:         run all tests\smoke\*.js against tests\smoke\status.txt on the final PGO binary
-#
-# Usage:
 #   .\tools\pgo-build.ps1
-#   .\tools\pgo-build.ps1 -Jobs 4 -Lto off -OutBin F:\LuxJs-wt\oct-O12B\octavian-pgo.exe
+#   .\tools\pgo-build.ps1 -Jobs 4 -Lto off -OutBin .\octavian-pgo.exe -ProfileOut .\octavian.mkprof
 #Requires -Version 7.0
 [CmdletBinding()]
 param(
@@ -34,40 +28,19 @@ if ([string]::IsNullOrWhiteSpace($OutBin)) {
     $OutBin = Join-Path $repoRoot 'octavian.exe'
 }
 
-$scratchRoot = "C:\mkt\oct-pgo-$PID"
+$OutBin = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutBin)
+$scratchParent = Join-Path $repoRoot '.tmp'
+$scratchRoot = Join-Path $scratchParent ('oct-pgo-' + [guid]::NewGuid().ToString('N'))
 $profDir = Join-Path $scratchRoot 'profiles'
 $genExe = Join-Path $scratchRoot 'octavian_pgo_gen.exe'
 $mergedProf = if ([string]::IsNullOrWhiteSpace($ProfileOut)) {
     Join-Path $scratchRoot 'octavian.mkprof'
 } else {
-    $ProfileOut
+    $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ProfileOut)
 }
 
 function Write-Pgo([string]$msg) {
     Write-Host "[pgo-build] $msg"
-}
-
-function Read-SmokeMeta([string]$path) {
-    $exp = [pscustomobject]@{
-        Exit           = $null
-        Stdout         = [System.Collections.Generic.List[string]]::new()
-        StderrContains = $null
-        Args           = @()
-    }
-    foreach ($line in Get-Content -LiteralPath $path -Encoding UTF8) {
-        if ($line -match '^//\s*expect-exit:\s*(\d+)\s*$') {
-            $exp.Exit = [int]$Matches[1]
-        } elseif ($line -match '^//\s*expect-stdout:\s?(.*)$') {
-            $exp.Stdout.Add($Matches[1])
-        } elseif ($line -match '^//\s*expect-stderr-contains:\s*(.+?)\s*$') {
-            $exp.StderrContains = $Matches[1]
-        } elseif ($line -match '^//\s*args:\s*(.+?)\s*$') {
-            $exp.Args = @($Matches[1] -split '\s+' | Where-Object { $_ -ne '' })
-        } elseif (-not ($line -match '^//') -and $line.Trim() -ne '') {
-            break
-        }
-    }
-    return $exp
 }
 
 function Invoke-ProcessCaptured([string]$exe, [string[]]$argList, [int]$timeoutMs, [hashtable]$extraEnv = $null) {
@@ -100,12 +73,18 @@ function Invoke-ProcessCaptured([string]$exe, [string[]]$argList, [int]$timeoutM
 }
 
 $swTotal = [System.Diagnostics.Stopwatch]::StartNew()
-New-Item -ItemType Directory -Force -Path $profDir | Out-Null
+New-Item -ItemType Directory -Force -Path $scratchParent | Out-Null
+if ((Get-Item -LiteralPath $scratchParent -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+    throw "Profile directory must be local to the checkout: $scratchParent"
+}
+New-Item -ItemType Directory -Path $scratchRoot | Out-Null
+New-Item -ItemType Directory -Path $profDir | Out-Null
 $mergedParent = Split-Path -Parent $mergedProf
 if (-not [string]::IsNullOrWhiteSpace($mergedParent)) {
     New-Item -ItemType Directory -Force -Path $mergedParent | Out-Null
 }
 
+Push-Location -LiteralPath $repoRoot
 try {
     # ------------------------------------------------------------------
     # Stage 1: Build instrumented (--pgo-gen) binary
@@ -124,18 +103,18 @@ try {
     Write-Pgo "Stage 2/5: collecting profiles in $profDir"
     $sw.Restart()
     $trainEnv = @{ MK_PROFILE_DIR = $profDir }
-    $smokeDir = Join-Path $repoRoot 'tests\smoke'
-    $smokeScripts = @(Get-ChildItem -LiteralPath $smokeDir -Filter '*.js' -File | Sort-Object Name)
-    $trainRuns = 0
-    foreach ($s in $smokeScripts) {
-        $meta = Read-SmokeMeta $s.FullName
-        $argList = @($meta.Args | Where-Object { $_ }) + ('tests\smoke\' + $s.Name)
-        $r = Invoke-ProcessCaptured $genExe $argList 30000 $trainEnv
-        if ($null -eq $r.Exit) {
-            throw "Stage 2 training timed out on smoke $($s.Name)"
+    $smokeRunner = Join-Path $repoRoot 'tests\smoke\run.py'
+    $previousProfileDir = $env:MK_PROFILE_DIR
+    try {
+        $env:MK_PROFILE_DIR = $profDir
+        & python -I -X utf8 $smokeRunner $genExe --timeout 45
+        if ($LASTEXITCODE -ne 0) {
+            throw "Stage 2 failed: instrumented binary failed the smoke suite"
         }
-        $trainRuns += 1
+    } finally {
+        $env:MK_PROFILE_DIR = $previousProfileDir
     }
+    $trainRuns = @(Get-Content -LiteralPath 'tests\smoke\manifest.txt' | Where-Object { $_ -and $_ -notmatch '^#' }).Count
 
     $benchDir = Join-Path $repoRoot 'tests\bench\l1'
     if (Test-Path -LiteralPath $benchDir) {
@@ -310,41 +289,23 @@ if (sum === 0) throw new Error("empty");
     if (-not $SkipSmokeVerify) {
         Write-Pgo "Stage 5/5: verifying smoke suite on $OutBin"
         $sw.Restart()
-        $statusPath = Join-Path $smokeDir 'status.txt'
-        $status = @{}
-        foreach ($line in Get-Content -LiteralPath $statusPath -Encoding UTF8) {
-            $t = $line.Trim()
-            if ($t -eq '' -or $t.StartsWith('#')) { continue }
-            $parts = $t -split '\s+'
-            if ($parts.Count -ge 2) { $status[$parts[0]] = $parts[1] }
+        & python -I -X utf8 $smokeRunner $OutBin
+        if ($LASTEXITCODE -ne 0) {
+            throw "Stage 5 failed: optimized binary failed the smoke suite"
         }
-        $passCount = 0
-        $failCount = 0
-        foreach ($s in $smokeScripts) {
-            $name = [IO.Path]::GetFileNameWithoutExtension($s.Name)
-            $listed = if ($status.ContainsKey($name)) { $status[$name] } else { 'pass' }
-            $meta = Read-SmokeMeta $s.FullName
-            $argList = @($meta.Args | Where-Object { $_ }) + ('tests\smoke\' + $s.Name)
-            $r = Invoke-ProcessCaptured $OutBin $argList 20000
-            $wantOut = ($meta.Stdout | ForEach-Object { "$_`n" }) -join ''
-            $ok = ($null -ne $r.Exit) -and ($r.Exit -eq $meta.Exit) -and ($r.Stdout -ceq $wantOut) -and
-                  ((-not $meta.StderrContains) -or $r.Stderr.Contains($meta.StderrContains))
-            if ($ok) {
-                $passCount += 1
-            } elseif ($listed -eq 'pass') {
-                Write-Pgo "SMOKE FAIL: $name (exit=$($r.Exit) want=$($meta.Exit))"
-                $failCount += 1
-            }
-        }
-        if ($failCount -gt 0) {
-            throw "Stage 5 failed: $failCount smoke test(s) failed on PGO binary ($passCount/$($smokeScripts.Count) passed)"
-        }
-        Write-Pgo ("Stage 5/5 done in {0:N1}s ($passCount/$($smokeScripts.Count) smoke scripts passed)" -f $sw.Elapsed.TotalSeconds)
+        Write-Pgo ("Stage 5/5 done in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
     }
 
     Write-Pgo ("SUCCESS in {0:N1}s -> $OutBin" -f $swTotal.Elapsed.TotalSeconds)
 } finally {
+    Pop-Location
     if (-not $KeepProfiles -and (Test-Path -LiteralPath $scratchRoot)) {
-        Remove-Item -LiteralPath $scratchRoot -Recurse -Force
+        $scratch = Get-Item -LiteralPath $scratchRoot -Force
+        if ($scratch.FullName -ne $scratchRoot -or $scratch.Parent.FullName -ne $scratchParent -or
+            $scratch.Name -notmatch '^oct-pgo-[0-9a-f]{32}$' -or ($scratch.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            ($scratch.Parent.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Unexpected profile directory: $scratchRoot"
+        }
+        Remove-Item -LiteralPath $scratch.FullName -Recurse -Force
     }
 }

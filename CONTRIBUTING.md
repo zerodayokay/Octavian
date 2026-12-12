@@ -69,6 +69,24 @@ On Windows PowerShell, `tools/quick-gate.ps1` chains type-checking, member tests
 .\tools\quick-gate.ps1 -Jobs 4 -Members ./engine/exec -All
 ```
 
+### CLI smoke tests
+
+The gate, CI, profile training and release packaging all use [the same runner](tests/smoke/run.py).
+The runner uses the Python 3 standard library. Build all three shell binaries first.
+
+```sh
+mk build -j 4 ./cmd/octavian
+python3 -I -X utf8 tests/smoke/run.py ./octavian
+python3 -I -X utf8 tests/smoke/run.py ./octavian_check --config=ray --timeout=90
+python3 -I -X utf8 tests/smoke/run.py ./octavian --config=helios-o2-forced --timeout=90
+```
+
+On Windows use `python` and the `.exe` paths. Add each new script to [the manifest](tests/smoke/manifest.txt).
+Place imported dependencies under `tests/smoke/fixtures/`. In the leading comment block,
+declare `expect-exit` and one `expect-stdout` per line of output. Use `expect-args` for
+space-separated flags and `expect-stderr-contains` for an expected diagnostic. The runner
+requires empty output on any stream without an expectation.
+
 ### Verification tools
 
 Run the specialized verification tools whenever you touch their corresponding subsystem:

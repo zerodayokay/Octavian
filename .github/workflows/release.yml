@@ -180,77 +180,10 @@ jobs:
         run: mk test -j 4 --release --strict --run "regex_step_limit aborts" ./engine/api
 
       - name: Verify smoke suite on release binary
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          @'
-          import pathlib
-          import re
-          import subprocess
-          import sys
+        run: python -I -X utf8 tests/smoke/run.py ./octavian.exe
 
-          exe = pathlib.Path(sys.argv[1]).resolve()
-          smoke_dir = pathlib.Path("tests/smoke")
-          status: dict[str, str] = {}
-          for raw in (smoke_dir / "status.txt").read_text(encoding="utf-8").splitlines():
-              line = raw.strip()
-              if not line or line.startswith("#"):
-                  continue
-              m = re.match(r"^(\S+)\s+(pass|owed)$", line)
-              if not m:
-                  raise SystemExit(f"bad status.txt line: {line!r}")
-              status[m.group(1)] = m.group(2)
-
-          scripts = sorted(smoke_dir.glob("*.js"))
-          passed = 0
-          failed = 0
-          for script in scripts:
-              name = script.stem
-              listed = status.get(name)
-              if listed is None:
-                  print(f"FAIL {name}: not listed in tests/smoke/status.txt")
-                  failed += 1
-                  continue
-              exp_exit = None
-              exp_stdout: list[str] = []
-              exp_stderr = None
-              exp_args: list[str] = []
-              for line in script.read_text(encoding="utf-8").splitlines():
-                  if not re.match(r"^\s*//", line):
-                      break
-                  if m := re.match(r"^\s*//\s*expect-exit:\s*(-?\d+)\s*$", line):
-                      exp_exit = int(m.group(1))
-                  elif m := re.match(r"^\s*//\s*expect-stdout:(?: (.*))?$", line):
-                      exp_stdout.append(m.group(1) or "")
-                  elif m := re.match(r"^\s*//\s*expect-stderr-contains: (.+)$", line):
-                      exp_stderr = m.group(1)
-                  elif m := re.match(r"^\s*//\s*expect-args:\s*(\S.*)$", line):
-                      exp_args = m.group(1).strip().split()
-              rel = f"tests/smoke/{script.name}"
-              r = subprocess.run(
-                  [str(exe), *exp_args, rel],
-                  stdin=subprocess.DEVNULL,
-                  capture_output=True,
-                  timeout=20,
-              )
-              got_out = r.stdout.decode("utf-8", errors="replace")
-              got_err = r.stderr.decode("utf-8", errors="replace")
-              want_out = "".join(f"{ln}\n" for ln in exp_stdout)
-              ok = (
-                  r.returncode == exp_exit
-                  and got_out == want_out
-                  and (exp_stderr is None or exp_stderr in got_err)
-              )
-              if ok:
-                  passed += 1
-              elif listed == "pass":
-                  print(f"FAIL {name}: exit={r.returncode} want={exp_exit}")
-                  failed += 1
-
-          print(f"smoke: {passed}/{len(scripts)} passed ({failed} failed)")
-          if failed != 0 or passed != len(scripts):
-              raise SystemExit(1)
-          '@ | python -I -X utf8 - ./octavian.exe
+      - name: Verify Ray smoke suite on release binary
+        run: python -I -X utf8 tests/smoke/run.py ./octavian.exe --config=ray
 
       - name: Stage and package Windows x86-64 release archive
         id: package
@@ -359,75 +292,10 @@ jobs:
         run: mk test -j 4 --release --strict --run "regex_step_limit aborts" ./engine/api
 
       - name: Verify smoke suite on release binary
-        run: |
-          python3 -I -X utf8 - ./octavian <<'PY'
-          import pathlib
-          import re
-          import subprocess
-          import sys
+        run: python3 -I -X utf8 tests/smoke/run.py ./octavian
 
-          exe = pathlib.Path(sys.argv[1]).resolve()
-          smoke_dir = pathlib.Path("tests/smoke")
-          status: dict[str, str] = {}
-          for raw in (smoke_dir / "status.txt").read_text(encoding="utf-8").splitlines():
-              line = raw.strip()
-              if not line or line.startswith("#"):
-                  continue
-              m = re.match(r"^(\S+)\s+(pass|owed)$", line)
-              if not m:
-                  raise SystemExit(f"bad status.txt line: {line!r}")
-              status[m.group(1)] = m.group(2)
-
-          scripts = sorted(smoke_dir.glob("*.js"))
-          passed = 0
-          failed = 0
-          for script in scripts:
-              name = script.stem
-              listed = status.get(name)
-              if listed is None:
-                  print(f"FAIL {name}: not listed in tests/smoke/status.txt")
-                  failed += 1
-                  continue
-              exp_exit = None
-              exp_stdout: list[str] = []
-              exp_stderr = None
-              exp_args: list[str] = []
-              for line in script.read_text(encoding="utf-8").splitlines():
-                  if not re.match(r"^\s*//", line):
-                      break
-                  if m := re.match(r"^\s*//\s*expect-exit:\s*(-?\d+)\s*$", line):
-                      exp_exit = int(m.group(1))
-                  elif m := re.match(r"^\s*//\s*expect-stdout:(?: (.*))?$", line):
-                      exp_stdout.append(m.group(1) or "")
-                  elif m := re.match(r"^\s*//\s*expect-stderr-contains: (.+)$", line):
-                      exp_stderr = m.group(1)
-                  elif m := re.match(r"^\s*//\s*expect-args:\s*(\S.*)$", line):
-                      exp_args = m.group(1).strip().split()
-              rel = f"tests/smoke/{script.name}"
-              r = subprocess.run(
-                  [str(exe), *exp_args, rel],
-                  stdin=subprocess.DEVNULL,
-                  capture_output=True,
-                  timeout=20,
-              )
-              got_out = r.stdout.decode("utf-8", errors="replace")
-              got_err = r.stderr.decode("utf-8", errors="replace")
-              want_out = "".join(f"{ln}\n" for ln in exp_stdout)
-              ok = (
-                  r.returncode == exp_exit
-                  and got_out == want_out
-                  and (exp_stderr is None or exp_stderr in got_err)
-              )
-              if ok:
-                  passed += 1
-              elif listed == "pass":
-                  print(f"FAIL {name}: exit={r.returncode} want={exp_exit}")
-                  failed += 1
-
-          print(f"smoke: {passed}/{len(scripts)} passed ({failed} failed)")
-          if failed != 0 or passed != len(scripts):
-              raise SystemExit(1)
-          PY
+      - name: Verify Ray smoke suite on release binary
+        run: python3 -I -X utf8 tests/smoke/run.py ./octavian --config=ray
 
       - name: Stage and package Linux x86-64 release archive
         id: package

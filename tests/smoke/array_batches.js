@@ -24,7 +24,7 @@ for (const n of [0, 1, 7, 26, 4095, 4096, 4097, 16385]) {
     }
     const old = new Array(n).fill(ref);
     const young = clone(old);
-    if (typeof gc === "function") gc();
+    $262.gc();
     if (n) check(young[n - 1] === ref, "reference after collection");
 }
 const shifted = [1, 2, 3, 4];

@@ -13,7 +13,7 @@
 #   (b) mk test -j <Jobs> <member> for each -Members path
 #   (c) -Perimeter: build ./tools/perimeter, run oct_perimeter.exe (enforces SX1, SX2, SX5)
 #   (d) -Lint (or -NoQueryLint): build ./tools/lint, run oct_lint.exe against tests\lint\carried-baseline.txt
-#   (e) -Smoke: build ./cmd/octavian, run every tests\smoke\*.js through octavian.exe
+#   (e) -Smoke: build ./cmd/octavian, verify the complete smoke manifest with Python 3
 # Exit 0 only when every enabled step passes; 1 when a step fails; 2 for a usage or setup error.
 #Requires -Version 7.0
 [CmdletBinding()]
@@ -37,7 +37,6 @@ $Members = @($Members | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.T
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $mk = Join-Path $repoRoot 'tools\mk.ps1'
-$smokeTimeoutMs = 20000
 
 $script:results = [System.Collections.Generic.List[object]]::new()
 $script:failed = $false
@@ -97,89 +96,6 @@ function Invoke-Step([string]$name, [scriptblock]$body) {
     Write-Gate "$name $verdict (${secs}s)"
     $script:results.Add([pscustomobject]@{ Step = $name; Result = $verdict; Seconds = $secs })
     if (-not $ok) { $script:failed = $true }
-}
-
-function Invoke-Captured([string]$exe, [string[]]$argv, [int]$timeoutMs) {
-    $psi = [System.Diagnostics.ProcessStartInfo]::new($exe)
-    foreach ($arg in $argv) { $psi.ArgumentList.Add($arg) }
-    $psi.WorkingDirectory = $repoRoot
-    $psi.UseShellExecute = $false
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    $psi.RedirectStandardInput = $true
-    $psi.StandardOutputEncoding = [System.Text.UTF8Encoding]::new($false)
-    $psi.StandardErrorEncoding = [System.Text.UTF8Encoding]::new($false)
-    $p = [System.Diagnostics.Process]::Start($psi)
-    $p.StandardInput.Close()
-    $outTask = $p.StandardOutput.ReadToEndAsync()
-    $errTask = $p.StandardError.ReadToEndAsync()
-    if (-not $p.WaitForExit($timeoutMs)) {
-        try { $p.Kill($true) } catch { }
-        $killed = $p.WaitForExit(10000)
-        $o = if ($outTask.Wait(5000)) { $outTask.Result } else { '' }
-        $e = if ($errTask.Wait(5000)) { $errTask.Result } else { '' }
-        if (-not $killed) { $e += "`n[gate] process $($p.Id) did not exit within 10 s of the kill" }
-        return [pscustomobject]@{ Exit = $null; Stdout = $o; Stderr = $e }
-    }
-    $p.WaitForExit()
-    return [pscustomobject]@{ Exit = $p.ExitCode; Stdout = $outTask.Result; Stderr = $errTask.Result }
-}
-
-function Read-SmokeExpect([string]$path) {
-    $exp = [pscustomobject]@{
-        Exit = $null; Stdout = [System.Collections.Generic.List[string]]::new(); StderrContains = $null; Args = $null
-        Errors = [System.Collections.Generic.List[string]]::new()
-    }
-    foreach ($line in Get-Content -LiteralPath $path -Encoding UTF8) {
-        if ($line -notmatch '^\s*//') { break }
-        if ($line -match '^\s*//\s*expect-exit:\s*(-?\d+)\s*$') {
-            if ($null -ne $exp.Exit) { $exp.Errors.Add("two expect-exit lines") }
-            $exp.Exit = [int]$Matches[1]
-        }
-        elseif ($line -match '^\s*//\s*expect-stdout:(?: (.*))?$') { $exp.Stdout.Add([string]$Matches[1]) }
-        elseif ($line -match '^\s*//\s*expect-stderr-contains: (.+)$') {
-            if ($null -ne $exp.StderrContains) { $exp.Errors.Add("two expect-stderr-contains lines") }
-            $exp.StderrContains = $Matches[1]
-        }
-        elseif ($line -match '^\s*//\s*expect-args:\s*(\S.*)$') {
-            if ($null -ne $exp.Args) { $exp.Errors.Add("two expect-args lines") }
-            $exp.Args = @($Matches[1].Trim() -split '\s+')
-        }
-        elseif ($line -match '^\s*//\s*expect') { $exp.Errors.Add("unrecognized header line: $($line.Trim())") }
-    }
-    if ($null -eq $exp.Exit) { $exp.Errors.Add("no ``// expect-exit:`` line") }
-    return $exp
-}
-
-function Write-SmokeDiff($exp, $r, [string]$wantOut) {
-    $exitText = if ($null -eq $r.Exit) { 'none (killed at the timeout)' } else { "$($r.Exit)" }
-    if ($null -eq $r.Exit -or $r.Exit -ne $exp.Exit) { [Console]::Out.WriteLine("    exit:   got $exitText, want $($exp.Exit)") }
-    if ($r.Stdout -cne $wantOut) {
-        $gotText = $r.Stdout -replace "`r`n", "`n"
-        $got = @(if ($gotText -eq '') { } elseif ($gotText.EndsWith("`n")) { $gotText.Substring(0, $gotText.Length - 1) -split "`n" } else { ($gotText -split "`n") + '<no LF>' })
-        $want = @(if ($wantOut -eq '') { } else { $wantOut.Substring(0, $wantOut.Length - 1) -split "`n" })
-        [Console]::Out.WriteLine("    stdout differs (line: want | got):")
-        $n = [Math]::Max($got.Count, $want.Count)
-        $shown = 0
-        for ($i = 0; $i -lt $n -and $shown -lt 20; $i++) {
-            $w = if ($i -lt $want.Count) { Format-Short $want[$i] } else { '<none>' }
-            $g = if ($i -lt $got.Count) { Format-Short $got[$i] } else { '<none>' }
-            $mark = if ($w -ceq $g) { ' ' } else { '!' }
-            [Console]::Out.WriteLine("     $mark $($i + 1): $w | $g")
-            $shown++
-        }
-        if ($r.Stdout.Contains("`r")) { [Console]::Out.WriteLine("    (stdout has CR characters; the header wants LF line ends)") }
-    }
-    if ($exp.StderrContains -and -not $r.Stderr.Contains($exp.StderrContains)) {
-        [Console]::Out.WriteLine("    stderr: lacks $(Format-Short $exp.StderrContains)")
-    }
-    if ($r.Stderr) { [Console]::Out.WriteLine("    stderr was: $(Format-Short $r.Stderr)") }
-}
-
-function Format-Short([string]$s) {
-    $t = $s -replace "`r", '\r' -replace "`n", '\n'
-    if ($t.Length -gt 120) { $t = $t.Substring(0, 120) + '...' }
-    return '"' + $t + '"'
 }
 
 Push-Location -LiteralPath $repoRoot
@@ -322,71 +238,8 @@ try {
     if ($Smoke) {
         Invoke-Step 'smoke' {
             if (-not (Invoke-Mk @('build', '-j', "$Jobs", './cmd/octavian'))) { return $false }
-            $octExe = Join-Path $repoRoot 'octavian.exe'
-            $smokeDir = Join-Path $repoRoot 'tests\smoke'
-            $statusPath = Join-Path $smokeDir 'status.txt'
-            $status = @{}
-            if (-not (Test-Path -LiteralPath $statusPath)) { Write-Gate "no $statusPath"; return $false }
-            foreach ($line in Get-Content -LiteralPath $statusPath -Encoding UTF8) {
-                $t = $line.Trim()
-                if ($t -eq '' -or $t.StartsWith('#')) { continue }
-                if ($t -notmatch '^(\S+)\s+(pass|owed)$') { Write-Gate "bad status line: $t"; return $false }
-                if ($status.ContainsKey($Matches[1])) { Write-Gate "status.txt lists $($Matches[1]) twice"; return $false }
-                $status[$Matches[1]] = $Matches[2]
-            }
-            $ok = $true
-            $scripts = @(Get-ChildItem -LiteralPath $smokeDir -Filter '*.js' -File | Sort-Object Name)
-            $seen = @{}
-            $passCount = 0
-            foreach ($s in $scripts) {
-                $name = [IO.Path]::GetFileNameWithoutExtension($s.Name)
-                $seen[$name] = $true
-                $listed = if ($status.ContainsKey($name)) { $status[$name] } else { $null }
-                $exp = Read-SmokeExpect $s.FullName
-                if ($exp.Errors.Count -gt 0) {
-                    Write-Gate "smoke ${name} FAIL: bad header: $($exp.Errors -join '; ')"
-                    $ok = $false
-                    continue
-                }
-                if ($null -eq $listed) {
-                    Write-Gate "smoke ${name} FAIL: not listed in tests\smoke\status.txt (add ``$name pass`` or ``$name owed``)"
-                    $ok = $false
-                }
-                $rel = 'tests\smoke\' + $s.Name
-                $r = Invoke-Captured $octExe (@($exp.Args | Where-Object { $_ }) + $rel) $smokeTimeoutMs
-                $wantOut = ($exp.Stdout | ForEach-Object { "$_`n" }) -join ''
-                $why = $null
-                if ($null -eq $r.Exit) {
-                    $why = "timed out after $($smokeTimeoutMs / 1000)s"
-                } elseif ($r.Exit -ne $exp.Exit) {
-                    $why = "exit $($r.Exit), want $($exp.Exit); stdout $(Format-Short $r.Stdout); stderr $(Format-Short $r.Stderr)"
-                } elseif ($r.Stdout -cne $wantOut) {
-                    $why = "stdout $(Format-Short $r.Stdout), want $(Format-Short $wantOut)"
-                } elseif ($exp.StderrContains -and -not $r.Stderr.Contains($exp.StderrContains)) {
-                    $why = "stderr $(Format-Short $r.Stderr) lacks $(Format-Short $exp.StderrContains)"
-                }
-                if ($null -eq $why) {
-                    $passCount++
-                    if ($listed -eq 'pass') { continue }
-                    if ($listed -eq 'owed') { Write-Gate "NEWLY PASSING: $name" }
-                    else { Write-Gate "NEWLY PASSING: $name (not in status.txt)" }
-                } else {
-                    $label = if ($listed -eq 'pass') { 'FAIL' } elseif ($listed -eq 'owed') { 'owed' } else { 'unlisted' }
-                    Write-Gate "smoke $name ${label}: $why"
-                    if ($listed -eq 'pass') {
-                        $ok = $false
-                        Write-SmokeDiff $exp $r $wantOut
-                    }
-                }
-            }
-            foreach ($name in ($status.Keys | Sort-Object)) {
-                if (-not $seen.ContainsKey($name)) {
-                    Write-Gate "smoke $name FAIL: listed in status.txt ($($status[$name])) but tests\smoke\$name.js is missing"
-                    $ok = $false
-                }
-            }
-            Write-Gate "smoke: $passCount of $($scripts.Count) scripts match"
-            return $ok
+            & python -I -X utf8 tests/smoke/run.py ./octavian.exe 2>&1 | ForEach-Object { Write-Gate "$_" }
+            return ($LASTEXITCODE -eq 0)
         }
     }
 } finally {
