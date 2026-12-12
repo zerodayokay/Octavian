@@ -278,7 +278,10 @@ TryLowerEnvOp(g: &Gen, ar: &Arena, lg: &LoopGen, op: ops.Op): ?EnvOpArm {
                 },
             ))
         }
-        ops.Op.SetNamed {
+        ops.Op.SetNamed | ops.Op.DefineNamed {
+            // Both instructions use the same operands. A definition can take
+            // the inline transition but must never fall back to assignment.
+            hit := g.Ident(if op == ops.Op.DefineNamed { "FastDefineNamedHit" } else { "FastSetNamedHit" })
             some(EnvOpArm(
                 has_leaf: true,
                 narrow: quote {
@@ -288,12 +291,18 @@ TryLowerEnvOp(g: &Gen, ar: &Arena, lg: &LoopGen, op: ops.Op): ?EnvOpArm {
                     }
                     o := u32(code[Cast[int](u64(ip) +% 1)])
                     vr := u32(code[Cast[int](u64(ip) +% 3)])
-                    if $eops.FastSetNamedHit(mut *fr.env, fr.fn_index, ip, regs[Cast[int](o)], regs[Cast[int](vr)]) {
+                    if $eops.$hit(mut *fr.env, fr.fn_index, ip, regs[Cast[int](o)], regs[Cast[int](vr)]) {
                         become $ntbl[Cast[int](code[Cast[int](next_u64)])](Trunc[u32](next_u64), code, regs, fr)
                     }
                     become $slow_fn(ip, code, regs, fr)
                 },
-                slow: quote {
+                slow: if op == ops.Op.DefineNamed { quote {
+                    $flush(&*regs, fr)
+                    fr.thrown = ip
+                    fr.env.s.agent_cx.lumen_pc = ip
+                    fr.call_action = $act_env
+                    return sem.FallbackWord
+                } } else { quote {
                     $flush(&*regs, fr)
                     fr.env.s.agent_cx.lumen_pc = ip
                     o := u32(code[Cast[int](u64(ip) +% 1)])
@@ -308,7 +317,7 @@ TryLowerEnvOp(g: &Gen, ar: &Arena, lg: &LoopGen, op: ops.Op): ?EnvOpArm {
                     }
                     next_u64 := u64(ip) +% 5
                     become $ntbl[Cast[int](code[Cast[int](next_u64)])](Trunc[u32](next_u64), code, regs, fr)
-                },
+                } },
             ))
         }
         ops.Op.GetKeyed {
