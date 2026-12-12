@@ -86,13 +86,7 @@ impl helios.ValidityCells for LiveRealmValidityCells {
 // parent-frame Lumen registers outside its decoded operand list (`O16`: e.g. overflow/import `CreateClosure`,
 // `CreateClass`, `GetSuper*`/`SetSuper*`, `CallEval*`, multi-reg iterator/for-in/disposable/copy-data-props ops).
 // Inline-capture `CreateClosure` (`ncap <= MaxInlineCaptures`, no `ImportCell`) is promoted natively.
-HeliosRecordHasImplicitFrameOp(code: &trusted.CodeTable, fn_index: u32, rec: &lumen.CodeRecord, start_pc: u32): bool {
-    parent_inline_ok := if pimg := code.States().Verified(fn_index) {
-        pncap := lumen.ImageCaptureCount(pimg.Bytes())
-        pncap >= 0 && pncap <= Cast[int](closure.MaxInlineCaptures)
-    } else {
-        false
-    }
+HeliosRecordHasImplicitFrameOp(code: &trusted.CodeTable, rec: &lumen.CodeRecord, start_pc: u32): bool {
     code_bytes := rec.code.Items()
     var pc: u32 = 0
     for Cast[int](pc) < code_bytes.Len() {
@@ -115,13 +109,7 @@ HeliosRecordHasImplicitFrameOp(code: &trusted.CodeTable, fn_index: u32, rec: &lu
                                                 for j in 0..ncap {
                                                     if d := lumen.ImageCapture(cb, j) {
                                                         match d.src_kind {
-                                                            .ParentReg | .ParentCell {}
-                                                            .ParentCapture {
-                                                                if !parent_inline_ok {
-                                                                    needs_parent = true
-                                                                    break
-                                                                }
-                                                            }
+                                                            .ParentReg | .ParentCell | .ParentCapture {}
                                                             _ {
                                                                 needs_parent = true
                                                                 break
@@ -310,7 +298,7 @@ LiveTierState.TierUpAndInstallHelios(
         _ { false }
     }
     if !is_sync || record.suspends.Len() != 0 || record.handlers.Len() != 0 ||
-        HeliosRecordHasImplicitFrameOp(&*env.code, fn_index, &record, 0) {
+        HeliosRecordHasImplicitFrameOp(&*env.code, &record, 0) {
         fail helios_ir.UnsupportedError()
     }
     var fn_name_buf: [64]u8 = [0; 64]
@@ -400,7 +388,7 @@ LiveTierState.TierUpAndInstallHeliosOsr(
         _ { false }
     }
     if !is_sync || record.suspends.Len() != 0 || record.handlers.Len() != 0 ||
-        HeliosRecordHasImplicitFrameOp(&*env.code, fn_index, &record, 0) {
+        HeliosRecordHasImplicitFrameOp(&*env.code, &record, 0) {
         fail helios_ir.UnsupportedError()
     }
     resv := env.code.ReserveCodeObject(trusted.CodeKindHeliosFn) else {
