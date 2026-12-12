@@ -131,9 +131,26 @@ PipeEmitCallFast(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
     host_idx := Trunc[u32](ins.imm & ~helios.LowHostEntryBit)
     abi := ctx.opts.abi
     ret := ctx.code.enc.NewLabel()
+    done := ctx.code.enc.NewLabel()
+    hint := Trunc[u32]((ins.imm & ~helios.LowHostEntryBit) >> 32)
+    target := hint & layout.DescriptorIndexMask
+    kind := hint >> layout.DescriptorKindShift
     if PipeDirectLeafId(host_idx) != 0 && nins == 3 {
         locs: [3]helios_ir.Location = [al.OperandLoc(f, ii, 0), al.OperandLoc(f, ii, 1), al.OperandLoc(f, ii, 2)]
         try PipeEmitDirectCallArgs3(mut ctx.code.enc, f, abi, locs)
+        if host_idx == helios.LowHostBuiltinDirect && target != 0 {
+            for i in 0..3 {
+                ctx.code.enc.MovMR(masm_x64.Width.W64, PipeRspMem(PipeAuxTmp0Off + i * layout.FrameWordBytes), PipeAbiArgReg(abi, i + 1))
+            }
+            if kind == helios.HintWrite {
+                PipeIndexWrite(mut ctx.code.enc, masm_x64.Gpr.Rsp, Trunc[i32](PipeAuxTmp0Off), target, false, done)
+            } else {
+                PipeIndexRead(mut ctx.code.enc, target, kind, done)
+            }
+            for i in 0..3 {
+                ctx.code.enc.MovRM(masm_x64.Width.W64, PipeAbiArgReg(abi, i + 1), PipeRspMem(PipeAuxTmp0Off + i * layout.FrameWordBytes))
+            }
+        }
         ctx.code.enc.MovMR(masm_x64.Width.W64, masm_x64.Mem.Plus(masm_x64.Gpr.R15, Trunc[i32](layout.CxExitFp)), masm_x64.Gpr.Rbp)
         ctx.code.enc.Lea(masm_x64.Width.W64, masm_x64.Gpr.Rax, masm_x64.Mem.Rip(ret))
         ctx.code.enc.MovMR(masm_x64.Width.W64, masm_x64.Mem.Plus(masm_x64.Gpr.R15, Trunc[i32](layout.CxExitPc)), masm_x64.Gpr.Rax)
@@ -169,6 +186,9 @@ PipeEmitCallFast(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
             slot_off := ctx.js_call_off + k * layout.FrameWordBytes
             try PipeEmitStoreWordToSlot(mut ctx.code.enc, f, al.OperandLoc(f, ii, k), slot_off)
         }
+        if host_idx == helios.LowHostStagedSet && nins == 4 && target != 0 {
+            PipeIndexWrite(mut ctx.code.enc, masm_x64.Gpr.Rbp, Trunc[i32](ctx.js_call_off), target, true, done)
+        }
         ctx.code.enc.MovMR(masm_x64.Width.W64, masm_x64.Mem.Plus(masm_x64.Gpr.R15, Trunc[i32](layout.CxExitFp)), masm_x64.Gpr.Rbp)
         ctx.code.enc.Lea(masm_x64.Width.W64, masm_x64.Gpr.Rax, masm_x64.Mem.Rip(ret))
         ctx.code.enc.MovMR(masm_x64.Width.W64, masm_x64.Mem.Plus(masm_x64.Gpr.R15, Trunc[i32](layout.CxExitPc)), masm_x64.Gpr.Rax)
@@ -188,6 +208,7 @@ PipeEmitCallFast(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
     ctx.need_sentinel = true
     ctx.frame.SentinelTest(mut ctx.code, ctx.sentinel_exit)
     PipeEmitPostCallDepCheck(ctx, ii)
+    ctx.code.enc.Bind(done)
 }
 
 // ---- CallStub (safe Spectrum generic-op dispatch with exact GC rooting and StackMap, [B-8]) ----

@@ -151,8 +151,12 @@ export const MachHostInt32String: u32 = 0x1B00_0002
 /// their address to the C shim. Each source is read before the call.
 export const MachHostStagedSet: u32 = 0x1B00_0003
 
+// Optional expected builtin indices occupy bits 32..62. The actual ABI
+// depends on the host bit, the low 32-bit shim id and its operand count.
+const HostShimMask: u64 = MachHostEntryBit | 0xFFFF_FFFF
+
 MachIsStagedSet(g: &Graph, n: NodeId): bool {
-    return g.Op(n) == Op.CallFast && g.NodeAt(n).imm == (MachHostEntryBit | u64(MachHostStagedSet)) && g.InputCount(n) == 4
+    return g.Op(n) == Op.CallFast && (g.NodeAt(n).imm & HostShimMask) == (MachHostEntryBit | u64(MachHostStagedSet)) && g.InputCount(n) == 4
 }
 
 // Synthetic `CallFast` immediate for direct Helios O2 `RegExp.prototype.{exec,test}` shim dispatch (`W3B`).
@@ -169,7 +173,7 @@ const MachHostInt32StringImm: u64 = MachHostEntryBit | u64(MachHostInt32String)
 MachIsRegExpDirectFastCall(g: &Graph, n: NodeId): bool {
     nd := g.NodeAt(n)
     return nd.op == Op.CallFast &&
-        (nd.imm == MachHostRegExpDirectImm || nd.imm == MachHostBuiltinDirectImm || nd.imm == MachHostInt32StringImm) &&
+        (nd.imm == MachHostRegExpDirectImm || (nd.imm & HostShimMask) == MachHostBuiltinDirectImm || nd.imm == MachHostInt32StringImm) &&
         g.InputCount(n) == 3
 }
 

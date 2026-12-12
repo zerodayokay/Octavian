@@ -652,10 +652,11 @@ LowEmitCallOp[S: LowSource, V: ValidityCells](st: mut LowState, src: &S, b: mut 
         source := LowCalleeSource(&*g, callee)
         if run.count == 1 && source != MethodSource.Other {
             entry := if source == MethodSource.RegExp { LowHostRegExpDirect } else { LowHostBuiltinDirect }
-            return try LowEmitDirectShimCall(st, b, g, entry, callee, this_n, try b.Reg(int(run.val)), dest)
+            hint := LowSingleHint(src.NativeBase(), source, &prof)
+            return try LowEmitDirectShimCall(st, b, g, hint | u64(entry), callee, this_n, try b.Reg(int(run.val)), dest)
         }
         if run.count == 2 && source == MethodSource.Map {
-            return try LowEmitStagedSet(st, b, g, callee, this_n, try b.Reg(int(run.val)), try b.Reg(int(run.val) + 1), dest)
+            return try LowEmitStagedSet(src.NativeBase(), st, b, g, callee, this_n, try b.Reg(int(run.val)), try b.Reg(int(run.val) + 1), dest)
         }
     }
 

@@ -189,11 +189,11 @@ LowEmitBuiltinCall[V: ValidityCells](
             }
         }
         .ArrayPush {
-            if !has_this { false } else { try LowEmitDirectShimCall(st, b, g, LowHostBuiltinDirect, callee, this_n, arg0, dest) }
+            if !has_this { false } else { try LowEmitDirectShimCall(st, b, g, u64(LowHostBuiltinDirect), callee, this_n, arg0, dest) }
         }
         .String {
             if b.SiteHolds(helios_ir.CheckKind.Function) {
-                try LowEmitDirectShimCall(st, b, g, LowHostBuiltinDirect, callee, this_n, arg0, dest)
+                try LowEmitDirectShimCall(st, b, g, u64(LowHostBuiltinDirect), callee, this_n, arg0, dest)
             } else {
                 try LowEmitStringCall(st, b, g, cells, callee, this_n, arg0, dest, target)
             }
@@ -294,8 +294,53 @@ LowEmitStringCall[V: ValidityCells](
 /// Staged C-ABI call for a two-argument method loaded from Map.prototype.
 export const LowHostStagedSet: u32 = helios_ir.MachHostStagedSet
 
+// The upper payload of the host-call immediate carries an optional
+// expected native function index. Machine code must guard it on every call.
+const MapSetOrd: u32 = LowOrdinalOr(table.NativeOrdinalOfMethod(realm.IntrinsicId.MapProto, "set")) fuel 2_000_000
+const SetAddOrd: u32 = LowOrdinalOr(table.NativeOrdinalOfMethod(realm.IntrinsicId.SetProto, "add")) fuel 2_000_000
+
+const MapGetOrd: u32 = LowOrdinalOr(table.NativeOrdinalOfMethod(realm.IntrinsicId.MapProto, "get")) fuel 2_000_000
+const MapHasOrd: u32 = LowOrdinalOr(table.NativeOrdinalOfMethod(realm.IntrinsicId.MapProto, "has")) fuel 2_000_000
+const SetHasOrd: u32 = LowOrdinalOr(table.NativeOrdinalOfMethod(realm.IntrinsicId.SetProto, "has")) fuel 2_000_000
+const WeakMapHasOrd: u32 = LowOrdinalOr(table.NativeOrdinalOfMethod(realm.IntrinsicId.WeakMapProto, "has")) fuel 2_000_000
+const WeakSetHasOrd: u32 = LowOrdinalOr(table.NativeOrdinalOfMethod(realm.IntrinsicId.WeakSetProto, "has")) fuel 2_000_000
+
+/// Two-argument Map.set or single-argument Set.add.
+export const HintWrite: u32 = 0
+/// Map.prototype.has.
+export const HintMapHas: u32 = 1
+/// Map.prototype.get.
+export const HintMapGet: u32 = 2
+/// Set.prototype.has.
+export const HintSetHas: u32 = 3
+/// WeakMap.prototype.has.
+export const HintWeakMap: u32 = 4
+/// WeakSet.prototype.has.
+export const HintWeakSet: u32 = 5
+
+LowIndexHint(base: u32, ordinal: u32, kind: u32): u64 {
+    target := LowFnIndexOf(base, ordinal)
+    if target == LowNoOrdinal || target == 0 || target > layout.DescriptorIndexMask { return 0 }
+    return u64(target | (kind << layout.DescriptorKindShift)) << 32
+}
+
+LowSingleHint(base: u32, source: MethodSource, prof: &SiteProfile): u64 {
+    target := if prof.ntargets == 1 { prof.targets[0] } else { LowNoOrdinal }
+    if source == MethodSource.Map || source == MethodSource.MapGet {
+        if target == LowFnIndexOf(base, MapGetOrd) || source == MethodSource.MapGet { return LowIndexHint(base, MapGetOrd, HintMapGet) }
+        return LowIndexHint(base, MapHasOrd, HintMapHas)
+    }
+    if source == MethodSource.Set || source == MethodSource.SetHas {
+        if target == LowFnIndexOf(base, SetHasOrd) || source == MethodSource.SetHas { return LowIndexHint(base, SetHasOrd, HintSetHas) }
+        return LowIndexHint(base, SetAddOrd, HintWrite)
+    }
+    if source == MethodSource.WeakMap { return LowIndexHint(base, WeakMapHasOrd, HintWeakMap) }
+    if source == MethodSource.WeakSet { return LowIndexHint(base, WeakSetHasOrd, HintWeakSet) }
+    return 0
+}
+
 LowEmitStagedSet(
-    st: mut LowState, b: mut Builder, g: mut helios_ir.Graph, callee: helios_ir.NodeId,
+    base: u32, st: mut LowState, b: mut Builder, g: mut helios_ir.Graph, callee: helios_ir.NodeId,
     receiver: helios_ir.NodeId, key: helios_ir.NodeId, val: helios_ir.NodeId, dest: u32,
 ): layout.CompileError!bool {
     st.args.Clear()
@@ -304,7 +349,7 @@ LowEmitStagedSet(
     st.args.Push(key) else { fail LowOom() }
     st.args.Push(val) else { fail LowOom() }
     flags := helios_ir.CallMayCollect | helios_ir.CallMayThrow | helios_ir.CallMayRunScript
-    c := try b.Call(g, helios_ir.Op.CallFast, LowHostEntryBit | u64(LowHostStagedSet), st.args.Items(), flags, dest)
+    c := try b.Call(g, helios_ir.Op.CallFast, LowHostEntryBit | LowIndexHint(base, MapSetOrd, HintWrite) | u64(LowHostStagedSet), st.args.Items(), flags, dest)
     try b.SetReg(int(dest), c)
     return true
 }
@@ -316,7 +361,7 @@ LowEmitDirectShimCall(
     st: mut LowState,
     b: mut Builder,
     g: mut helios_ir.Graph,
-    entry: u32,
+    entry: u64,
     callee: helios_ir.NodeId,
     this_n: helios_ir.NodeId,
     arg0: helios_ir.NodeId,
