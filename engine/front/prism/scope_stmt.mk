@@ -509,8 +509,9 @@ ScopeWalkForInOf(a: &Arena into sb, sb: mut BodyScopeBuilder, br: &BodyRecord, i
     } else {
         try ScopeWalkWriteTarget(a, sb, br, lhs_n, f_sc)
     }
-    // ForIn/OfHeadEvaluation runs the right side in the enclosing scope (14.7.5.6).
-    try ScopeWalkExpr(a, sb, br, rhs_n, scope_id)
+    // ForIn/OfHeadEvaluation (14.7.5.6) creates uninitialized bindings
+    // before evaluating the RHS. A closure here retains these initial cells.
+    try ScopeWalkExpr(a, sb, br, rhs_n, if is_lex_lhs { f_sc } else { scope_id })
     var one_b: [1]u32 = [body_n]
     try ScopePreHoistStmtList(a, sb, br, &one_b, f_sc, true)
     try ScopeWalkStmt(a, sb, br, body_n, f_sc, 1, 0)

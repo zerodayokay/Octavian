@@ -111,7 +111,7 @@ FnGen.InitScope(mut self, sid: u32): GenError!u32 {
     if undef != NoReg {
         self.Free(undef)
     }
-    return try self.PushStaticScope(sid)
+    return try self.PushStaticScope(sid, NoReg)
 }
 
 // 15.2.5 step 3.e (InstantiateOrdinaryFunctionExpression): a named function expression's own name
@@ -215,8 +215,9 @@ FnGen.HoistFunctions(mut self, sid: u32, stmts: []u32): GenError!void {
 // PushStaticScope): its cells are one register run (gen_plan.mk), and its descriptor names
 // them in run order. The payload: per cell its atom (u32) and flags (ScopeEntryTdz,
 // ScopeEntryConst, ScopeEntryBlocksVar). The root scope extends the chain in place. An inner scope saves the outer
-// entry, which CloseScope and every jump out of the scope restore.
-FnGen.PushStaticScope(mut self, sid: u32): GenError!u32 {
+// entry, which CloseScope and every jump out of the scope restore. Replacing
+// a loop entry reuses its saved parent without opening another jump context.
+FnGen.PushStaticScope(mut self, sid: u32, saved_parent: u32): GenError!u32 {
     if self.lay.dynenv_reg == NoReg || !self.bs.scopes[int(sid)].needs_static_desc {
         return NoReg
     }
@@ -258,8 +259,10 @@ FnGen.PushStaticScope(mut self, sid: u32): GenError!u32 {
     k := try self.cb.consts.AddScopeDesc(count, payload.Items())
     env := self.lay.dynenv_reg
     var outer := env
-    var save := NoReg
-    if sid != 0 && sid != self.VarScope() {
+    var save := saved_parent
+    if saved_parent != NoReg {
+        outer = saved_parent
+    } else if sid != 0 && sid != self.VarScope() {
         save = try self.Temp()
         try self.Move(save, env)
         outer = save
