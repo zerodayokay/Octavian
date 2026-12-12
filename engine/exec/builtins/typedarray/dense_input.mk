@@ -154,7 +154,10 @@ PackChunk(
 // Eight lanes consume a cache line of packed doubles and produce a
 // complete 16-byte block for 16-bit samples on little-endian targets.
 const PackLanes: int = 8
-const Int32Limit: f64 = 2147483648.0
+// Consecutive integers in [2^52, 2^53) differ by one mantissa bit.
+// Bias by the midpoint of that interval. The bias has zero low bits.
+const PackLimit: f64 = 2251799813685248.0 // 2^51
+const PackBias: f64 = PackLimit * 3.0
 
 PackWidth[const LogSize: int](src: []u8, shift: u64, count: int, out: mut []u8): bool {
     var first := 0
@@ -164,11 +167,12 @@ PackWidth[const LogSize: int](src: []u8, shift: u64, count: int, out: mut []u8):
             simd.Vec[u8, 32].FromSlice(src, at).Reinterpret[i32, 8]()
         } else {
             block := simd.Vec[u8, 64].FromSlice(src, at).Reinterpret[f64, 8]()
-            // Truncation toward zero equals ToUint32 in this interval.
-            // On a nonfinite or wider input let the scalar loop handle
-            // this block and the rest of the chunk, including any tail.
-            if !(block.Abs() < simd.Vec[f64, 8].Splat(Int32Limit)).All() { break }
-            block.Cast[i32]()
+            // Add only after truncating. The sum is exact, so the low
+            // mantissa bits are ToUint32 even for negative integers.
+            // Leave wider and nonfinite lanes to the scalar encoder.
+            if !(block.Abs() < simd.Vec[f64, 8].Splat(PackLimit)).All() { break }
+            biased := block.RoundToZero() + simd.Vec[f64, 8].Splat(PackBias)
+            biased.Reinterpret[u64, 8]().Trunc[i32]()
         }
         pos := first << LogSize
         if LogSize == 0 {

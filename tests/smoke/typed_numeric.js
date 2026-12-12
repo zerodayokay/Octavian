@@ -70,4 +70,13 @@ middle[0] = 255;
 middle[4096] = -32768;
 middle.sort();
 check(middle[0] === -32768 && middle[4097] === -2 && middle[4098] === 255, "chunk boundary");
+for (const T of [BigInt64Array, BigUint64Array]) {
+    const ids = new T(4117).subarray(1, 4115);
+    const id = T === BigInt64Array ? -(1n << 63n) : 1n << 63n;
+    for (const at of [1, 5, 4099, 4100, 4112]) ids[at] = id;
+    check(ids.indexOf(id, 2) === 5 && ids.indexOf(id, 6) === 4099, "first lane");
+    check(ids.lastIndexOf(id, -3) === 4100 && ids.lastIndexOf(id, 4098) === 5, "last lane");
+    check(ids.includes(id, 4112) && !ids.includes(id, 4113), "partial block");
+    check(!ids.includes(id + (1n << 64n)) && !ids.includes(91n), "wide or missing key");
+}
 print("numeric views ok");

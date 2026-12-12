@@ -37,13 +37,20 @@ check(doubles);
 
 // Exercise several full vector blocks before a wide or nonfinite lane.
 // Also cover the scalar tail and the first chunk after the bailout.
-for (const edge of [-2147483648, 2147483648, NaN, -Infinity, 4294967297, -0]) {
+for (const edge of [-2147483648, 2147483648, NaN, -Infinity, 4294967297, -0,
+                    2 ** 51 - 0.25, -(2 ** 51) + 0.25, 2 ** 51, -(2 ** 51) - 1]) {
     const samples = [];
     for (let j = 0; j < 4139; ++j)
         samples.push(j === 45 ? edge : (j & 1 ? 2147483647.75 - j : j - 2147483647.5));
     check(samples);
 }
 
+const wide = [];
+for (let i = 1; i < 101; ++i) {
+    wide.push(2 ** 51 - i - 0.75, -(2 ** 51) + i + 0.25,
+              2 ** 40 - 3 * i - 0.5, -(2 ** 32) - 5 * i - 0.875);
+}
+check(wide);
 const changed = [1, 2, 3];
 const mapped = Int16Array.from(changed, x => { changed[1] = 0; return x; });
 if (mapped.join() !== "1,2,3") throw new Error("mapper ran before iteration finished");

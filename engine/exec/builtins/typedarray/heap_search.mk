@@ -185,12 +185,26 @@ BigIntNeedle(env: &runtime.Env, key: word.Value, kind: TypedArrayKind): ?u64 {
 
 const BigIntElementShift: u64 = 3
 
+// One cache line of 64-bit integers. Skip blocks without a match in either
+// direction. Search the first matching block in scalar order so repeated
+// values return the correct index even at an unaligned start or end.
+const BigIntLanes: u64 = 8
 FindBigInt(env: &runtime.Env, bytes: []u8, needle: u64, start: u64, limit: u64, mode: SearchMode): word.Value {
-    for i in 0..(limit -% start) {
-        if (i & PollMask) == PollMask && runtime.TermPending(env) {
+    backwards := mode == SearchMode.LastIndexOf
+    target := simd.Vec[u64, 8].Splat(needle)
+    var remaining := limit -% start
+    for remaining >= BigIntLanes {
+        off := if backwards { start +% remaining -% BigIntLanes } else { limit -% remaining }
+        keys := simd.Vec[u8, 64].FromSlice(bytes, Cast[int](off << BigIntElementShift)).Reinterpret[u64, 8]()
+        if (keys == target).Any() { break }
+        remaining = remaining -% BigIntLanes
+        if ((limit -% start -% remaining) & PollMask) == 0 && runtime.TermPending(env) {
             return word.Term
         }
-        k := if mode == SearchMode.LastIndexOf { limit -% 1 -% i } else { start +% i }
+    }
+    count := MinU64(remaining, BigIntLanes)
+    for i in 0..count {
+        k := if backwards { start +% remaining -% 1 -% i } else { limit -% remaining +% i }
         if ElementBits(bytes, k, BigIntElementShift) == needle {
             return SearchHit(mode, k)
         }
