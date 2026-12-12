@@ -212,6 +212,12 @@ export RayEnvOps.FastGetKeyedHit(
     obj_val: word.Value,
     key_val: word.Value,
 ): ?word.Value {
+    if word.IsString(obj_val) && word.IsInt32(key_val) {
+        raw := word.UnboxInt32(key_val)
+        if raw < 0 { return none }
+        b := IndexedAscii(&*env, obj_val, Trunc[u32](raw)) else { return none }
+        return CachedAsciiUnit(&*env, b)
+    }
     if !word.IsObject(obj_val) || !word.IsInt32(key_val) {
         return none
     }

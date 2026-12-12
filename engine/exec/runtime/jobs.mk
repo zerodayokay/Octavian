@@ -27,6 +27,7 @@ import std.dyn
 export view struct JobQueue {
     // A register hint only. Resuming another generator may replace it.
     active_gen_reg: u32
+    ascii_pins: [AsciiCount]u32
     builtin_shapes: BuiltinShapes
     exits: List[ExitRecord]
     jobs: List[word.Value]
@@ -166,6 +167,7 @@ export JobQueue.NewWithRegexCache(a: &Arena, cache: mut regex.ProgramCache): Job
 JobQueue.NewCore(a: &Arena, cache: ?mut regex.ProgramCache): JobQueue from a, cache {
     return JobQueue(
         active_gen_reg: 0,
+        ascii_pins: [0; AsciiCount],
         builtin_shapes: EmptyBuiltinShapes,
         exits: List[ExitRecord].New(a),
         jobs: List[word.Value].New(a),

@@ -133,6 +133,50 @@ export ExecuteGlintGenericOp(env: mut Env, fp: u64, op_code: u32, pc: u32): word
     x := Decode(env, fp, pc) else {
         return InternalIn(env)
     }
+    return ExecuteStaged(env, fp, &x)
+}
+
+/// A generic operation needs its source register numbers before the
+/// native stage can promote the frame. Keep this copy independent of
+/// the exit cache, which nested calls can evict.
+export struct GenericSite {
+    exit: Exited
+}
+
+/// Resolve the instruction while its immutable code is still verified.
+/// No heap indices or bytecode loans escape in the returned plan.
+export PrepareGenericSite(env: mut Env, fp: u64, pc: u32): ?GenericSite {
+    x := Decode(env, fp, pc) else { return none }
+    return some(GenericSite(exit: x))
+}
+
+/// The opcode whose metadata describes the native stage.
+export GenericSite.Op(&self): ops.Op {
+    return self.exit.ins.op
+}
+
+/// Register, constant or immediate operand from the verified instruction.
+export GenericSite.Operand(&self, i: int): u32 {
+    return self.exit.ins.operands[i].val
+}
+
+/// Number of consecutive registers in a run operand.
+export GenericSite.RunCount(&self, i: int): u32 {
+    return self.exit.ins.operands[i].count
+}
+
+/// Execute after the native frame's arguments have become traced Lumen
+/// registers. The site belongs to that same frame throughout the call.
+export ExecuteGenericSite(env: mut Env, fp: u64, site: &GenericSite): word.Value {
+    saved_pc := env.s.agent_cx.lumen_pc
+    env.s.agent_cx.lumen_pc = site.exit.ins.pc
+    defer { env.s.agent_cx.lumen_pc = saved_pc }
+    SafepointIfDue(env)
+    return ExecuteStaged(env, fp, &site.exit)
+}
+
+ExecuteStaged(env: mut Env, fp: u64, x: &Exited): word.Value {
+    pc := x.ins.pc
     op := x.ins.op
     // Fast inline/control cases that Ray handles without PerformEnvExit.
     match op {
@@ -154,66 +198,66 @@ export ExecuteGlintGenericOp(env: mut Env, fp: u64, op_code: u32, pc: u32): word
             k := Trunc[u32](x.ins.operands[1].val)
             v := RayRt.Const(RayRt.Consts(img.Bytes()), k)
             if v != sem.FallbackWord {
-                env.vs.WriteReg(fp, Reg(&x, 0), v)
+                env.vs.WriteReg(fp, Reg(x, 0), v)
                 return 0
             }
         }
         ops.Op.LdCallee {
-            env.vs.WriteReg(fp, Reg(&x, 0), env.vs.ReadFrameCell(fp, stack.CellCallee))
+            env.vs.WriteReg(fp, Reg(x, 0), env.vs.ReadFrameCell(fp, stack.CellCallee))
             return 0
         }
         ops.Op.LdModuleVar {
             // initialized live module binding read without `PerformEnvExit`; misses/TDZ fall through.
             fn_idx := stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))
             if mv := TryLoadModuleVarFast(env, fn_idx, Trunc[u32](x.ins.operands[1].val)) {
-                env.vs.WriteReg(fp, Reg(&x, 0), mv)
+                env.vs.WriteReg(fp, Reg(x, 0), mv)
                 return 0
             }
         }
         ops.Op.LdNewTarget {
-            env.vs.WriteReg(fp, Reg(&x, 0), env.vs.ReadFrameCell(fp, stack.CellNewTarget))
+            env.vs.WriteReg(fp, Reg(x, 0), env.vs.ReadFrameCell(fp, stack.CellNewTarget))
             return 0
         }
         ops.Op.Mov {
-            env.vs.WriteReg(fp, Reg(&x, 0), In(&*env, fp, &x, 1))
+            env.vs.WriteReg(fp, Reg(x, 0), In(&*env, fp, x, 1))
             return 0
         }
         ops.Op.LdInt {
-            env.vs.WriteReg(fp, Reg(&x, 0), word.BoxInt32(Trunc[i32](x.ins.operands[1].val)))
+            env.vs.WriteReg(fp, Reg(x, 0), word.BoxInt32(Trunc[i32](x.ins.operands[1].val)))
             return 0
         }
         ops.Op.LdUndef {
-            env.vs.WriteReg(fp, Reg(&x, 0), word.Undefined)
+            env.vs.WriteReg(fp, Reg(x, 0), word.Undefined)
             return 0
         }
         ops.Op.LdNull {
-            env.vs.WriteReg(fp, Reg(&x, 0), word.Null)
+            env.vs.WriteReg(fp, Reg(x, 0), word.Null)
             return 0
         }
         ops.Op.LdFalse {
-            env.vs.WriteReg(fp, Reg(&x, 0), word.False)
+            env.vs.WriteReg(fp, Reg(x, 0), word.False)
             return 0
         }
         ops.Op.LdTrue {
-            env.vs.WriteReg(fp, Reg(&x, 0), word.True)
+            env.vs.WriteReg(fp, Reg(x, 0), word.True)
             return 0
         }
         ops.Op.LdHole {
-            env.vs.WriteReg(fp, Reg(&x, 0), word.Hole)
+            env.vs.WriteReg(fp, Reg(x, 0), word.Hole)
             return 0
         }
         ops.Op.IsUndef {
-            env.vs.WriteReg(fp, Reg(&x, 0), word.BoxBool(In(&*env, fp, &x, 1) == word.Undefined))
+            env.vs.WriteReg(fp, Reg(x, 0), word.BoxBool(In(&*env, fp, x, 1) == word.Undefined))
             return 0
         }
         ops.Op.Throw | ops.Op.ReThrow {
-            env.s.agent_cx.pending = In(&*env, fp, &x, 0)
+            env.s.agent_cx.pending = In(&*env, fp, x, 0)
             return word.Exc
         }
         ops.Op.GetGlobal {
             fn_idx := stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))
             if hit := RayEnvOps.FastGetGlobalHit(env, fn_idx, pc) {
-                env.vs.WriteReg(fp, Reg(&x, 0), hit)
+                env.vs.WriteReg(fp, Reg(x, 0), hit)
                 return 0
             }
             img := FrameImage(&*env.code, &*env.vs, fp) else { return InternalIn(env) }
@@ -223,7 +267,7 @@ export ExecuteGlintGenericOp(env: mut Env, fp: u64, op_code: u32, pc: u32): word
             if word.IsSentinel(gv) {
                 return gv
             }
-            env.vs.WriteReg(fp, Reg(&x, 0), gv)
+            env.vs.WriteReg(fp, Reg(x, 0), gv)
             // Attach monomorphic GlobalCell IC entry for subsequent fast hits (re-reading atom after possible GC).
             if img2 := FrameImage(&*env.code, &*env.vs, fp) {
                 atom2 := ConstField(RayRt.Consts(img2.Bytes()), k_idx, lumen.ConstTag.Atom)
@@ -251,11 +295,11 @@ export ExecuteGlintGenericOp(env: mut Env, fp: u64, op_code: u32, pc: u32): word
         }
         ops.Op.SetGlobal {
             fn_idx := stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))
-            val := In(&*env, fp, &x, 1)
+            val := In(&*env, fp, x, 1)
             if RayEnvOps.FastSetGlobalHit(env, fn_idx, pc, val) {
                 return 0
             }
-            res := PerformDecoded(env, fp, pc, &x)
+            res := PerformDecoded(env, fp, pc, x)
             if word.IsSentinel(res.raise) {
                 return res.raise
             }
@@ -265,24 +309,24 @@ export ExecuteGlintGenericOp(env: mut Env, fp: u64, op_code: u32, pc: u32): word
         ops.Op.GetNamed | ops.Op.GetNamedOpt {
             fn_idx := stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))
             opt := op == ops.Op.GetNamedOpt
-            if hit := RayEnvOps.FastGetNamedHit(env, fn_idx, pc, In(&*env, fp, &x, 1), opt) {
-                env.vs.WriteReg(fp, Reg(&x, 0), hit)
+            if hit := RayEnvOps.FastGetNamedHit(env, fn_idx, pc, In(&*env, fp, x, 1), opt) {
+                env.vs.WriteReg(fp, Reg(x, 0), hit)
                 return 0
             }
-            v := RayEnvOps.MissGetNamedAtom(env, fp, fn_idx, pc, x.k, Reg(&x, 1), opt)
+            v := RayEnvOps.MissGetNamedAtom(env, fp, fn_idx, pc, x.k, Reg(x, 1), opt)
             if word.IsSentinel(v) {
                 return v
             }
-            env.vs.WriteReg(fp, Reg(&x, 0), v)
+            env.vs.WriteReg(fp, Reg(x, 0), v)
             SafepointIfDue(env)
             return 0
         }
         ops.Op.SetNamed {
             fn_idx := stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))
-            if RayEnvOps.FastSetNamedHit(env, fn_idx, pc, In(&*env, fp, &x, 0), In(&*env, fp, &x, 2)) {
+            if RayEnvOps.FastSetNamedHit(env, fn_idx, pc, In(&*env, fp, x, 0), In(&*env, fp, x, 2)) {
                 return 0
             }
-            r := RayEnvOps.MissSetNamedAtom(env, fp, fn_idx, pc, x.k, x.strict, Reg(&x, 0), Reg(&x, 2))
+            r := RayEnvOps.MissSetNamedAtom(env, fp, fn_idx, pc, x.k, x.strict, Reg(x, 0), Reg(x, 2))
             if word.IsSentinel(r) {
                 return r
             }
@@ -291,10 +335,10 @@ export ExecuteGlintGenericOp(env: mut Env, fp: u64, op_code: u32, pc: u32): word
         }
         ops.Op.DefineNamed {
             fn_idx := stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))
-            if RayEnvOps.FastDefineNamedHit(env, fn_idx, pc, In(&*env, fp, &x, 0), In(&*env, fp, &x, 2)) {
+            if RayEnvOps.FastDefineNamedHit(env, fn_idx, pc, In(&*env, fp, x, 0), In(&*env, fp, x, 2)) {
                 return 0
             }
-            r := RayEnvOps.MissDefineNamedAtom(env, fp, fn_idx, pc, x.k, Reg(&x, 0), Reg(&x, 2))
+            r := RayEnvOps.MissDefineNamedAtom(env, fp, fn_idx, pc, x.k, Reg(x, 0), Reg(x, 2))
             if word.IsSentinel(r) {
                 return r
             }
@@ -303,24 +347,24 @@ export ExecuteGlintGenericOp(env: mut Env, fp: u64, op_code: u32, pc: u32): word
         }
         ops.Op.GetKeyed {
             fn_idx := stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))
-            if hit := RayEnvOps.FastGetKeyedHit(env, fn_idx, pc, In(&*env, fp, &x, 1), In(&*env, fp, &x, 2)) {
-                env.vs.WriteReg(fp, Reg(&x, 0), hit)
+            if hit := RayEnvOps.FastGetKeyedHit(env, fn_idx, pc, In(&*env, fp, x, 1), In(&*env, fp, x, 2)) {
+                env.vs.WriteReg(fp, Reg(x, 0), hit)
                 return 0
             }
-            v := RayEnvOps.MissGetKeyed(env, fp, fn_idx, pc, Reg(&x, 1), Reg(&x, 2))
+            v := RayEnvOps.MissGetKeyed(env, fp, fn_idx, pc, Reg(x, 1), Reg(x, 2))
             if word.IsSentinel(v) {
                 return v
             }
-            env.vs.WriteReg(fp, Reg(&x, 0), v)
+            env.vs.WriteReg(fp, Reg(x, 0), v)
             SafepointIfDue(env)
             return 0
         }
         ops.Op.SetKeyed {
             fn_idx := stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))
-            if RayEnvOps.FastSetKeyedHit(env, fn_idx, pc, In(&*env, fp, &x, 0), In(&*env, fp, &x, 1), In(&*env, fp, &x, 2)) {
+            if RayEnvOps.FastSetKeyedHit(env, fn_idx, pc, In(&*env, fp, x, 0), In(&*env, fp, x, 1), In(&*env, fp, x, 2)) {
                 return 0
             }
-            r := RayEnvOps.MissSetKeyed(env, fp, fn_idx, pc, x.strict, Reg(&x, 0), Reg(&x, 1), Reg(&x, 2))
+            r := RayEnvOps.MissSetKeyed(env, fp, fn_idx, pc, x.strict, Reg(x, 0), Reg(x, 1), Reg(x, 2))
             if word.IsSentinel(r) {
                 return r
             }
@@ -333,7 +377,7 @@ export ExecuteGlintGenericOp(env: mut Env, fp: u64, op_code: u32, pc: u32): word
             if word.IsSentinel(v) {
                 return v
             }
-            env.vs.WriteReg(fp, Reg(&x, 0), v)
+            env.vs.WriteReg(fp, Reg(x, 0), v)
             SafepointIfDue(env)
             return 0
         }
@@ -341,7 +385,7 @@ export ExecuteGlintGenericOp(env: mut Env, fp: u64, op_code: u32, pc: u32): word
             k := Trunc[u32](x.ins.operands[1].val)
             img := FrameImage(&*env.code, &*env.vs, fp) else { return InternalIn(env) }
             bytes := img.Bytes()
-            sw_val := In(&*env, fp, &x, 0)
+            sw_val := In(&*env, fp, x, 0)
             // Mirror rt.SwitchIntKey (ECMA-262 14.12.3): match both Int32 and exact integer-valued f64 (-0.0, 1.0).
             var sw_key: ?u32 = none
             if word.IsInt32(sw_val) {
@@ -365,14 +409,14 @@ export ExecuteGlintGenericOp(env: mut Env, fp: u64, op_code: u32, pc: u32): word
             k := Trunc[u32](x.ins.operands[2].val)
             img := FrameImage(&*env.code, &*env.vs, fp) else { return InternalIn(env) }
             bytes := img.Bytes()
-            sw_comp := In(&*env, fp, &x, 0)
+            sw_comp := In(&*env, fp, x, 0)
             // Mirror rt.GenericSwitchCompletion (ECMA-262 14.15.3): corrupt kind -> InternalError; CompletionThrow -> rethrow pending.
             if !word.IsInt32(sw_comp) {
                 return InternalIn(env)
             }
             ck := word.UnboxInt32(sw_comp)
             if ck == lumen.CompletionThrow {
-                env.s.agent_cx.pending = In(&*env, fp, &x, 1)
+                env.s.agent_cx.pending = In(&*env, fp, x, 1)
                 return word.Exc
             }
             if tgt := SwitchFind(bytes, k, bits.I32Bits(ck)) {
@@ -383,7 +427,7 @@ export ExecuteGlintGenericOp(env: mut Env, fp: u64, op_code: u32, pc: u32): word
         }
         _ {}
     }
-    res := PerformDecoded(env, fp, pc, &x)
+    res := PerformDecoded(env, fp, pc, x)
     if word.IsSentinel(res.raise) {
         return res.raise
     }
@@ -397,7 +441,7 @@ export ExecuteGlintGenericOp(env: mut Env, fp: u64, op_code: u32, pc: u32): word
         if word.IsSentinel(val) {
             return val
         }
-        env.vs.WriteReg(fp, Reg(&x, 0), val)
+        env.vs.WriteReg(fp, Reg(x, 0), val)
         SafepointIfDue(env)
         return 0
     }
