@@ -447,3 +447,8 @@ export WithBaseObject(s: mut sem.Sem) {
 export LdSuperBase(s: mut sem.Sem) {
     defs.StubDef(s, ops.Op.LdSuperBase, "GenericLdSuperBase")
 }
+
+/// Allocate a fresh class private name before evaluating element keys.
+export NewPrivateName(s: mut sem.Sem) {
+    defs.StubDef(s, ops.Op.NewPrivateName, "GenericNewPrivateName")
+}

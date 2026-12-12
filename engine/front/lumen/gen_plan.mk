@@ -745,8 +745,6 @@ BuildCaptures(
             if pc.parent_priv_idx >= 0 {
                 p_cap := pl.priv_caps[int(pc.parent_priv_idx)].cap_index
                 try out.Push(CaptureDesc(kind: CaptureKind.Value, src_kind: CaptureSrc.ParentCapture, index: p_cap))
-            } else if int(class_plans.classes[int(pc.class_id)].owner_body_id) == bi {
-                try out.Push(CaptureDesc(kind: CaptureKind.Value, src_kind: CaptureSrc.ParentReg, index: 0))
             } else {
                 oreg := try FindPrivateOwnerReg(class_plans.classes[..], pc.class_id, pc.atom, br.start_pos)
                 try out.Push(CaptureDesc(kind: CaptureKind.Value, src_kind: CaptureSrc.ParentReg, index: oreg))
@@ -755,15 +753,14 @@ BuildCaptures(
         }
         return CapturePlan(descs: out.Done()[..], tdz: tdz.Done()[..], this_cap: this_cap, args_cap: args_cap, new_target_cap: new_target_cap, dynenv_cap: dynenv_cap)
     }
-    // Root body: append any direct self-class private capture slots (e.g. `[#x in o]()` in top-level class).
+    // Only an eval frame can inherit private captures at the root.
     bp := mut class_plans.bodies[bi]
     for i in 0..bp.priv_caps.Len() {
         bp.priv_caps[i].cap_index = Trunc[u32](out.Len())
-        if bp.priv_caps[i].class_id == EvalPrivateOwner {
-            try out.Push(CaptureDesc(kind: CaptureKind.Value, src_kind: CaptureSrc.ParentCapture, index: Trunc[u32](bp.priv_caps[i].parent_priv_idx)))
-        } else {
-            try out.Push(CaptureDesc(kind: CaptureKind.Value, src_kind: CaptureSrc.ParentReg, index: 0))
+        if bp.priv_caps[i].class_id != EvalPrivateOwner {
+            fail GenInternal(pos: br.start_pos)
         }
+        try out.Push(CaptureDesc(kind: CaptureKind.Value, src_kind: CaptureSrc.ParentCapture, index: Trunc[u32](bp.priv_caps[i].parent_priv_idx)))
         try tdz.Push(false)
     }
     return CapturePlan(descs: out.Done()[..], tdz: tdz.Done()[..], this_cap: NoCap, args_cap: NoCap, new_target_cap: NoCap, dynenv_cap: NoCap)

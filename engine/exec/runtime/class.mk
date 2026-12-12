@@ -44,6 +44,14 @@ AllocPrivateName(env: mut Env, desc_atom: u32): ?u32 {
     return some(idx)
 }
 
+// Each execution of ClassDefinitionEvaluation gets an independent brand.
+NewPrivateNameAt(env: mut Env, atom: u32): word.Value {
+    pn := AllocPrivateName(env, atom) else {
+        return word.Exc
+    }
+    return word.EncodeSymbolUnchecked(pn)
+}
+
 // Returns the single agent-private hidden PrivateName used to attach class metadata (`[[Fields]]`,
 // `[[PrivateMethods]]`) onto class constructors invisibly to JS reflection.
 GetClassMetaPrivateName(env: mut Env): word.Value {
@@ -265,8 +273,7 @@ CreateClassAt(env: mut Env, fp: u64, x: &Exited): word.Value {
     }
     t.Store(mut *env.vs, 3, proto)
 
-    // Step 6.a: Allocate all PrivateName cells and write them into the owner frame's `owner_reg`s BEFORE creating
-    // constructor / field-init / private-method closures so every closure captures the live PrivateName values!
+    // Keep the exact private names seen during computed key evaluation.
     if priv_cnt > 0 {
         parr := NewArrayIn(env)
         if word.IsSentinel(parr) {
@@ -275,20 +282,17 @@ CreateClassAt(env: mut Env, fp: u64, x: &Exited): word.Value {
         t.Store(mut *env.vs, 5, parr)
         for pi in 0..priv_cnt {
             at := 13 + pi * 7
-            patom := bits.ReadU32LE(blob, at) else {
-                return InternalIn(env)
-            }
             owner_reg := ReadU16LE(blob, at + 5) else {
                 return InternalIn(env)
             }
-            pn := AllocPrivateName(env, patom) else {
-                return word.Exc
+            if owner_reg == 0xFFFF {
+                return InternalIn(env)
             }
-            pn_w := word.EncodeSymbolUnchecked(pn)
+            pn_w := env.vs.ReadReg(fp, u32(owner_reg))
+            if !word.IsSymbol(pn_w) || !symbol.IsPrivateName(env.s.Cells(), word.RefIndex(pn_w)) {
+                return InternalIn(env)
+            }
             t.Store(mut *env.vs, 8, pn_w)
-            if owner_reg != 0xFFFF {
-                env.vs.WriteReg(fp, u32(owner_reg), t.Load(&*env.vs, 8))
-            }
             _ = exotic.ArraySetIndex(mut HeapOf(mut *env.s), word.RefIndex(t.Load(&*env.vs, 5)), Trunc[u32](Cast[u64](pi)), t.Load(&*env.vs, 8), true) else err {
                 return Fault(env, err)
             }
@@ -510,19 +514,14 @@ InstallPrivateMethodOrAccessor(env: mut Env, t: &Temps, obj_slot: u64, pn_idx: u
         if IsPrivateAccessorPair(&*env, existing.value) {
             pair_idx := word.RefIndex(existing.value)
             var h := HeapOf(mut *env.s)
-            old_g := closure.LoadCaptureListAt(&h, pair_idx, 2, 0)
-            old_s := closure.LoadCaptureListAt(&h, pair_idx, 2, 1)
-            var next_pair: [2]word.Value = [
-                if is_get { t.Load(&*env.vs, fn_slot) } else { old_g },
-                if is_set { t.Load(&*env.vs, fn_slot) } else { old_s },
-            ]
-            new_cl := closure.NewCaptureList(mut h, &next_pair) else err {
-                return Fault(env, err)
+            // Each target owns one pair. Fill its missing half once, retaining
+            // the write barrier if a collection has already promoted the pair.
+            slot := if is_get { u32(0) } else { u32(1) }
+            if !word.IsUndefined(closure.LoadCaptureListAt(&h, pair_idx, 2, slot)) {
+                return ThrowIn(env, ErrorKind.TypeError, "Cannot initialize private accessor twice on the same object")
             }
-            key := prop.SymbolPropertyKey(prop.CellsOf(&h), pn_idx)
-            keys := KeysOf(&h)
-            _ = prop.SetOwnValue[prop.CellKeys](mut h, env.ss, &keys, word.RefIndex(t.Load(&*env.vs, obj_slot)), key, word.EncodeObjectUnchecked(new_cl)) else err {
-                return Fault(env, err)
+            if !h.StoreValue(pair_idx, closure.CaptureListBytes(2), closure.CaptureListBytes(slot), t.Load(&*env.vs, fn_slot)) {
+                return InternalIn(env)
             }
             return word.Undefined
         }
@@ -810,12 +809,12 @@ DefinePrivateAt(env: mut Env, fp: u64, x: &Exited): word.Value {
 
 // `Op.GetPrivate d, o, n, f` (ECMA-262 7.3.30 PrivateGet)
 GetPrivateAt(env: mut Env, fp: u64, x: &Exited): word.Value {
-    pn_w := LdCaptureAt(env, fp, Reg(x, 2))
+    pn_w := In(&*env, fp, x, 2)
     o := In(&*env, fp, x, 1)
     if !word.IsObject(o) {
         return ThrowIn(env, ErrorKind.TypeError, "Cannot read private member from non-object")
     }
-    if !word.IsSymbol(pn_w) {
+    if !word.IsSymbol(pn_w) || !symbol.IsPrivateName(env.s.Cells(), word.RefIndex(pn_w)) {
         return InternalIn(env)
     }
     t := ReserveTopWith(env, &[o, pn_w, word.Undefined]) else {
@@ -838,13 +837,13 @@ GetPrivateAt(env: mut Env, fp: u64, x: &Exited): word.Value {
 
 // `Op.SetPrivate o, n, v, f` (ECMA-262 7.3.31 PrivateSet)
 SetPrivateAt(env: mut Env, fp: u64, x: &Exited): word.Value {
-    pn_w := LdCaptureAt(env, fp, Reg(x, 1))
+    pn_w := In(&*env, fp, x, 1)
     o := In(&*env, fp, x, 0)
     v := In(&*env, fp, x, 2)
     if !word.IsObject(o) {
         return ThrowIn(env, ErrorKind.TypeError, "Cannot write private member to non-object")
     }
-    if !word.IsSymbol(pn_w) {
+    if !word.IsSymbol(pn_w) || !symbol.IsPrivateName(env.s.Cells(), word.RefIndex(pn_w)) {
         return InternalIn(env)
     }
     t := ReserveTopWith(env, &[o, pn_w, v, word.Undefined]) else {
@@ -878,12 +877,12 @@ SetPrivateAt(env: mut Env, fp: u64, x: &Exited): word.Value {
 
 // `Op.HasPrivate d, o, n, f` (ECMA-262 13.10.1 `#x in o`)
 HasPrivateAt(env: mut Env, fp: u64, x: &Exited): word.Value {
-    pn_w := LdCaptureAt(env, fp, Reg(x, 2))
+    pn_w := In(&*env, fp, x, 2)
     o := In(&*env, fp, x, 1)
     if !word.IsObject(o) {
         return ThrowIn(env, ErrorKind.TypeError, "Cannot use 'in' operator to search for private field in non-object")
     }
-    if !word.IsSymbol(pn_w) {
+    if !word.IsSymbol(pn_w) || !symbol.IsPrivateName(env.s.Cells(), word.RefIndex(pn_w)) {
         return InternalIn(env)
     }
     return word.BoxBool(FindPrivateOnObj(env, word.RefIndex(o), word.RefIndex(pn_w)).IsSome())

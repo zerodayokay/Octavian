@@ -220,3 +220,10 @@ export Rt.GenericLdSuperConstructor(h: mut roots.Heap, vs: mut stack.VmStack, fp
     _ = code
     return NeedsEnv()
 }
+
+/// Runtime creates a pinned private identity for the declaring class.
+export Rt.GenericNewPrivateName(h: mut roots.Heap, atom: u32): word.Value {
+    _ = h
+    _ = atom
+    return NeedsEnv()
+}

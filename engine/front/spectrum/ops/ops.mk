@@ -42,8 +42,8 @@ export const GroupGenerator: int = 8
 /// Group id for module operations (`defs/module`).
 export const GroupModule: int = 9
 
-/// Total number of Spectrum base operations (166 <= 192 base opcode cap 0x00..0xBF).
-export const OpCount: int = 166
+/// Total number of Spectrum base operations (167 <= 192 base opcode cap 0x00..0xBF).
+export const OpCount: int = 167
 
 /// Spectrum operation enum covering all Lumen base opcodes.
 /// Indices 0..161 assign dense base opcode numbers in fixed order across all operation groups.
@@ -428,6 +428,8 @@ export enum Op: u8 {
     LdSuperBase
     /// Select the parent constructor before evaluating arguments.
     LdSuperConstructor
+    /// Allocate the private identity before evaluating class element keys.
+    NewPrivateName
 }
 
 /// Single-source metadata specification for one Spectrum base operation.
@@ -587,7 +589,7 @@ SpecSetKeyed(op: Op, name: str): OpSpec {
 }
 
 SpecGetPriv(op: Op, name: str): OpSpec {
-    return FrameCells(Spec(op, name, GroupProperty, 4, KReg, KReg, KCap, KSlot, KNone, CNone, CNone, CNone, CNone, SProp, FAll, 1, false, false, true, "d, o, n, f"))
+    return Spec(op, name, GroupProperty, 4, KReg, KReg, KReg, KSlot, KNone, CNone, CNone, CNone, CNone, SProp, FAll, 1, false, false, true, "d, o, n, f")
 }
 
 SpecSetPriv(op: Op, name: str): OpSpec {
@@ -716,7 +718,7 @@ export const OpSpecs: [OpCount]OpSpec = [
     SpecSetKeyed(Op.DefineKeyed, "DefineKeyed"),
     Spec(Op.DeleteNamed, "DeleteNamed", GroupProperty, 3, KReg, KReg, KConst, KNone, KNone, CNone, CNone, CAtom, CNone, SNone, FAll, 1, false, false, true, "d, o, k"),
     SpecGetPriv(Op.GetPrivate, "GetPrivate"),
-    SpecSetPriv(Op.SetPrivate, "SetPrivate"),
+    Spec(Op.SetPrivate, "SetPrivate", GroupProperty, 4, KReg, KReg, KReg, KSlot, KNone, CNone, CNone, CNone, CNone, SProp, FAll, 0, false, false, true, "o, n, v, f"),
     SpecSetPriv(Op.DefinePrivate, "DefinePrivate"),
     SpecGetPriv(Op.HasPrivate, "HasPrivate"),
     FrameCells(Spec(Op.GetSuper, "GetSuper", GroupProperty, 4, KReg, KConst, KReg, KSlot, KNone, CNone, CAtom, CNone, CNone, SProp, sem.FnMaskHomeObject, 1, false, false, true, "d, k, base, f")),
@@ -846,6 +848,7 @@ export const OpSpecs: [OpCount]OpSpec = [
     FrameCells(Spec(Op.YieldResult, "YieldResult", GroupGenerator, 3, KReg, KReg, KIdx, KNone, KNone, CNone, CNone, CNone, CNone, SNone, sem.FnGenerator, 1, false, false, true, "d, result, i")),
     FrameCells(Spec(Op.LdSuperBase, "LdSuperBase", GroupProperty, 1, KReg, KNone, KNone, KNone, KNone, CNone, CNone, CNone, CNone, SNone, sem.FnMaskHomeObject, 1, false, false, true, "d")),
     FrameCells(Spec(Op.LdSuperConstructor, "LdSuperConstructor", GroupCall, 1, KReg, KNone, KNone, KNone, KNone, CNone, CNone, CNone, CNone, SNone, sem.FnMaskDerivedCtor, 1, false, false, true, "d")),
+    Spec(Op.NewPrivateName, "NewPrivateName", GroupProperty, 2, KReg, KConst, KNone, KNone, KNone, CNone, CAtom, CNone, CNone, SNone, FAll, 1, false, false, true, "d, name"),
 ]
 
 BuildAllOps(): [OpCount]Op {

@@ -231,6 +231,7 @@ PerformValue(env: mut Env, fp: u64, x: &Exited): word.Value {
         ops.Op.SetSuper { SuperPropertyAt(env, fp, x, false, true) }
         ops.Op.GetSuperKeyed { SuperPropertyAt(env, fp, x, true, false) }
         ops.Op.SetSuperKeyed { SuperPropertyAt(env, fp, x, true, true) }
+        ops.Op.NewPrivateName { NewPrivateNameAt(env, x.k) }
         ops.Op.DefinePrivate { DefinePrivateAt(env, fp, x) }
         ops.Op.GetPrivate { GetPrivateAt(env, fp, x) }
         ops.Op.SetPrivate { SetPrivateAt(env, fp, x) }

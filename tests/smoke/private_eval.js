@@ -48,4 +48,29 @@ check(new Inner().read() === "99counter", "inner private shadows");
 throws(TypeError, () => read(new Other()));
 throws(SyntaxError, () => c.indirect());
 throws(SyntaxError, () => c.missing());
+function make() {
+    let test, read;
+    class Item {
+        [(test = o => #id in o, read = o => o.#id, "number")] = 3;
+        #id = 42;
+        [#id in {} ? "bad" : "ok"]() { return this.#id; }
+    }
+    return [new Item(), test, read];
+}
+const [first, owns, get] = make();
+const [second, nextOwns] = make();
+$262.gc();
+check(owns(first) && !owns(second) && !nextOwns(first), "fresh computed identity");
+check(first.number === 3 && first.ok() === get(first), "computed closure");
+throws(TypeError, () => { class A { #id; [first.#id] = 0; } });
+class StampBase { constructor(o) { return o; } }
+class Stamp extends StampBase {
+    set #slot(v) { this.value = v; }
+    get #slot() { return this.value; }
+    static exercise(o) { o.#slot = 12; return o.#slot; }
+}
+const stamped = new Stamp({});
+$262.gc();
+throws(TypeError, () => new Stamp(stamped));
+check(Stamp.exercise(stamped) === 12, "stamp survives duplicate");
 print("private eval ok");

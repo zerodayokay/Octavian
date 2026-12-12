@@ -160,6 +160,7 @@ test "O05A class, extends, super, #private, static block, and fields emit comple
     Assert(HasOpAny(a, &sink, ops.Op.GetSuperKeyed).Must())
     Assert(HasOpAny(a, &sink, ops.Op.SetSuperKeyed).Must())
     Assert(HasOpAny(a, &sink, ops.Op.DefinePrivate).Must())
+    Assert(HasOpAny(a, &sink, ops.Op.NewPrivateName).Must())
     Assert(HasOpAny(a, &sink, ops.Op.GetPrivate).Must())
     Assert(HasOpAny(a, &sink, ops.Op.SetPrivate).Must())
     Assert(HasOpAny(a, &sink, ops.Op.HasPrivate).Must())

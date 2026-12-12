@@ -80,10 +80,11 @@ FnGen.ChainInto(mut self, node: u32, dst: ?u32, nil: ?LabelId): GenError!Val {
         .PrivateMemberExpr {
             o := try self.ChainBase(n.a, nil)
             try self.NilCheck(n, o.reg, nil)
-            cap := try self.PrivateCapture(n.b, n.pos)
+            k := try self.PrivateKey(n.b, n.pos)
+            self.Release(k)
             self.Release(o)
             v := try self.Dest(dst)
-            try self.S3(ops.Op.GetPrivate, OpReg(v.reg), OpReg(o.reg), OpCapture(cap))
+            try self.S3(ops.Op.GetPrivate, OpReg(v.reg), OpReg(o.reg), OpReg(k.reg))
             v
         }
         .CallExpr { try self.Call(n, dst, nil) }
@@ -273,8 +274,9 @@ FnGen.Callee(mut self, callee: u32, fnr: u32, thisr: u32, nil: ?LabelId): GenErr
     if cn.kind == prism.NodeKind.MemberExpr {
         try self.S3(ops.Op.GetNamed, OpReg(fnr), OpReg(thisr), try self.AtomK(cn.b))
     } else if cn.kind == prism.NodeKind.PrivateMemberExpr {
-        cap := try self.PrivateCapture(cn.b, cn.pos)
-        try self.S3(ops.Op.GetPrivate, OpReg(fnr), OpReg(thisr), OpCapture(cap))
+        k := try self.PrivateKey(cn.b, cn.pos)
+        try self.S3(ops.Op.GetPrivate, OpReg(fnr), OpReg(thisr), OpReg(k.reg))
+        self.Release(k)
     } else {
         k := try self.Expr(cn.b, none)
         self.Release(k)
@@ -497,8 +499,8 @@ FnGen.OpenRef(mut self, node: u32, later: ?u32): GenError!Ref {
         }
         .PrivateMemberExpr {
             o := try self.RefPart(n.a, later)
-            cap := try self.PrivateCapture(n.b, n.pos)
-            return Ref(kind: RefKind.Private, obj: o, key: no_val, atom: cap)
+            k := try self.PrivateKey(n.b, n.pos)
+            return Ref(kind: RefKind.Private, obj: o, key: k, atom: 0)
         }
         _ { fail GenInternal(pos: n.pos) }
     }
@@ -566,7 +568,7 @@ FnGen.RefGet(mut self, r: &Ref, dst: ?u32): GenError!Val {
                 try self.S3(ops.Op.GetKeyed, OpReg(v.reg), OpReg(r.obj.reg), OpReg(r.key.reg))
             }
         }
-        .Private { try self.S3(ops.Op.GetPrivate, OpReg(v.reg), OpReg(r.obj.reg), OpCapture(r.atom)) }
+        .Private { try self.S3(ops.Op.GetPrivate, OpReg(v.reg), OpReg(r.obj.reg), OpReg(r.key.reg)) }
         .SuperNamed { try self.S3(ops.Op.GetSuper, OpReg(v.reg), try self.AtomK(r.atom), OpReg(r.obj.reg)) }
     }
     return v
@@ -578,7 +580,7 @@ FnGen.RefSet(mut self, r: &Ref, v: u32): GenError!void {
         .Dynamic { try self.S3(ops.Op.StResolvedName, OpReg(r.obj.reg), try self.AtomK(r.atom), OpReg(v)) }
         .Named { try self.S3(ops.Op.SetNamed, OpReg(r.obj.reg), try self.AtomK(r.atom), OpReg(v)) }
         .Keyed | .Computed { try self.S3(ops.Op.SetKeyed, OpReg(r.obj.reg), OpReg(r.key.reg), OpReg(v)) }
-        .Private { try self.S3(ops.Op.SetPrivate, OpReg(r.obj.reg), OpCapture(r.atom), OpReg(v)) }
+        .Private { try self.S3(ops.Op.SetPrivate, OpReg(r.obj.reg), OpReg(r.key.reg), OpReg(v)) }
         .SuperNamed { try self.S3(ops.Op.SetSuper, try self.AtomK(r.atom), OpReg(v), OpReg(r.obj.reg)) }
         .SuperKeyed { try self.S3(ops.Op.SetSuperKeyed, OpReg(r.key.reg), OpReg(v), OpReg(r.obj.reg)) }
     }
@@ -587,10 +589,10 @@ FnGen.RefSet(mut self, r: &Ref, v: u32): GenError!void {
 // Releases the reference's temporaries, newest first.
 FnGen.CloseRef(mut self, r: &Ref) {
     match r.kind {
-        .Keyed | .Computed | .SuperKeyed {
+        .Keyed | .Computed | .SuperKeyed | .Private {
             self.Release(r.key)
             self.Release(r.obj)
         }
-        .Named | .Private | .Dynamic | .SuperNamed { self.Release(r.obj) }
+        .Named | .Dynamic | .SuperNamed { self.Release(r.obj) }
     }
 }

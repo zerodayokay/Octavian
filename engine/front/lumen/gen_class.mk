@@ -304,17 +304,8 @@ EnsurePrivateCapChain(
     }
     owner := if decl_cls == EvalPrivateOwner { -1 } else { int(cplans[int(decl_cls)].owner_body_id) }
     if use_body == owner {
-        // Direct use inside the class's own owner body (e.g. computed key `[#x in o]()`).
-        // Add a local synthetic capture entry so LV7 (`n < rec.captures.Len()`) holds.
-        idx := Trunc[u32](cap_lists.Items()[use_body].Len())
-        try cap_lists.ItemsMut()[use_body].Push(PrivateCapPlan(
-            class_id: decl_cls,
-            atom: atom,
-            cap_index: 0,
-            parent_priv_idx: -1,
-        ))
-        try cap_maps.ItemsMut()[use_body].Set(key, idx)
-        return Trunc[i32](idx)
+        // Computed keys can read the owner register directly.
+        return -1
     }
     parent := unit.bodies[use_body].parent_body_id
     if parent < 0 {
@@ -383,14 +374,21 @@ SynthesizeDefaultCtor[S: RecordSink](
     return try sink.Make(&rec)
 }
 
-// Resolves a private name `#atom` at `pos` inside the current body to its `Capture` index (LV7).
-FnGen.PrivateCapture(&self, atom: u32, pos: u32): GenError!u32 {
-    decl_cls := ResolvePrivateDeclClass(self.unit, self.br.enclosing_class_idx, atom) else {
+// A computed key reads a fresh local identity. Closures capture that same
+// value, even when the surrounding body evaluates another class later.
+FnGen.PrivateKey(mut self, atom: u32, pos: u32): GenError!Val {
+    decl_cls := ResolvePrivateDeclClass(self.unit, self.active_private_class, atom) else {
         fail GenInternal(pos: pos)
+    }
+    if decl_cls != EvalPrivateOwner && int(self.class_plans.classes[int(decl_cls)].owner_body_id) == self.body {
+        local := try FindPrivateOwnerReg(self.class_plans.classes[..], decl_cls, atom, pos)
+        return Val(reg: local, temp: false)
     }
     for pc in self.lay.priv_caps {
         if pc.class_id == decl_cls && pc.atom == atom {
-            return pc.cap_index
+            reg := try self.Temp()
+            try self.E2(ops.Op.LdCapture, OpReg(reg), OpCapture(pc.cap_index))
+            return Val(reg: reg, temp: true)
         }
     }
     fail GenInternal(pos: pos)
@@ -450,10 +448,12 @@ FnGen.EmitClass(mut self, node: u32, n: prism.AstNode, dst: ?u32, name_reg: u32)
         try self.E1(ops.Op.LdNull, OpReg(parent_reg))
     }
 
-    // Initialize private name registers in this body before CreateClass populates them.
+    // Create private identities before a computed key can use or capture one.
+    outer_private := self.active_private_class
+    self.active_private_class = Trunc[i32](cls_id)
     for pr in cp.privates {
         if pr.owner_reg != NoReg {
-            try self.E1(ops.Op.LdUndef, OpReg(pr.owner_reg))
+            try self.E2(ops.Op.NewPrivateName, OpReg(pr.owner_reg), try self.AtomK(pr.atom))
         }
     }
 
@@ -481,6 +481,8 @@ FnGen.EmitClass(mut self, node: u32, n: prism.AstNode, dst: ?u32, name_reg: u32)
             try saved_keys.Push(SavedClassKey(elem_idx: idx, reg: kr))
         }
     }
+
+    self.active_private_class = outer_private
 
     // Build ClassBlueprint payload:
     // Header: name_atom(u32), has_super(u8), priv_count(u32), field_count(u32)

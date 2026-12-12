@@ -413,11 +413,12 @@ FnGen.Binary(mut self, n: prism.AstNode, dst: ?u32): GenError!Val {
     }
     if self.br.nodes[int(lhs)].kind == prism.NodeKind.PrivateIdentRef {
         ln := self.br.nodes[int(lhs)]
-        cap := try self.PrivateCapture(ln.a, ln.pos)
         o := try self.Expr(rhs, none)
+        k := try self.PrivateKey(ln.a, ln.pos)
+        self.Release(k)
         self.Release(o)
         v := try self.Dest(dst)
-        try self.S3(ops.Op.HasPrivate, OpReg(v.reg), OpReg(o.reg), OpCapture(cap))
+        try self.S3(ops.Op.HasPrivate, OpReg(v.reg), OpReg(o.reg), OpReg(k.reg))
         return v
     }
     return try self.BinaryOf(op, lhs, rhs, dst)

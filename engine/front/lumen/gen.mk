@@ -416,6 +416,8 @@ view struct FnGen {
     temp_max: u32
     // The innermost of Prism's scopes open at the node being generated.
     cur_scope: u32
+    // Includes the class whose computed element keys we are emitting.
+    active_private_class: i32
     // Per declaration: its declaration has run on every path to here (TDZ checks elided).
     inited: mut []bool
     // The innermost open `switch`'s scope (NoReg outside one) and the declarations of it
@@ -497,6 +499,7 @@ FnGen.New(a: &Arena, unit: &prism.ParseUnit, plan: &UnitPlan, fn_index: []u32, b
         temp_top: 0,
         temp_max: 0,
         cur_scope: 0,
+        active_private_class: br.enclosing_class_idx,
         inited: inited,
         switch_scope: NoReg,
         case_inits: List[u32].New(a),
