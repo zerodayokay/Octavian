@@ -142,7 +142,7 @@ export PerformPromiseThen(env: mut Env, t: &Temps, base: u64, cap: u64): word.Va
             return InternalIn(env)
         }
     } else {
-        queued := EnqueuePromiseJob(env, t.Load(&*env.vs, base +% 1))
+        queued := QueueMicrotask(env, t.Load(&*env.vs, base +% 1), true)
         if word.IsSentinel(queued) {
             return queued
         }

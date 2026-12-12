@@ -28,7 +28,7 @@ export view struct JobQueue {
     builtin_shapes: BuiltinShapes
     exits: List[ExitRecord]
     jobs: List[word.Value]
-    job_async_ctxs: List[u64]
+    job_meta: List[JobMeta]
     head: int
     draining_host: bool
     executing: bool
@@ -164,7 +164,7 @@ JobQueue.NewCore(a: &Arena, cache: ?mut regex.ProgramCache): JobQueue from a, ca
         builtin_shapes: EmptyBuiltinShapes,
         exits: List[ExitRecord].New(a),
         jobs: List[word.Value].New(a),
-        job_async_ctxs: List[u64].New(a),
+        job_meta: List[JobMeta].New(a),
         head: 0,
         draining_host: false,
         executing: false,
@@ -789,7 +789,7 @@ export LoadImportCell(env: mut Env, module_id: u32, export_index: u32, fallback_
 /// the collector.
 JobQueue.Push(mut self, job: word.Value): OutOfMemory!void {
     try self.jobs.Push(job)
-    self.job_async_ctxs.Push(0) else {
+    self.job_meta.Push(EmptyJobMeta) else {
         // Keep parallel AsyncContext list in lockstep with `jobs` on OOM.
         _ = self.jobs.Pop()
         fail OutOfMemory
@@ -901,8 +901,8 @@ export DrainJobs(env: mut Env): ScriptError!void {
     var none_args: [0]word.Value = []
     for env.jobs.head < env.jobs.jobs.Len() {
         idx := env.jobs.head
-        job := env.jobs.jobs.Items()[idx]
-        tok := if idx < env.jobs.job_async_ctxs.Len() { env.jobs.job_async_ctxs.Items()[idx] } else { u64(0) }
+        meta := env.jobs.job_meta.Items()[idx]
+        tok := meta.token
         env.jobs.head += 1
         outer := env.jobs.executing
         env.jobs.executing = true
@@ -915,7 +915,14 @@ export DrainJobs(env: mut Env): ScriptError!void {
             }
         }
         var res := word.Undefined
-        if IsFinalizationRegistryJob(&*env, job) {
+        job := env.jobs.jobs.Items()[idx]
+        // Only internal promise operations can tag an entry. User callbacks
+        // still enter through CallFunction. Multi-realm jobs need the native
+        // wrapper to select the owning realm, as do debugger call frames.
+        if meta.reaction && env.realm.SecondaryRealmCount() == 0 && !env.pk.Has(InterruptStepBit) {
+            res = DispatchReaction(env, idx)
+            if HeapLost(&*env) { res = word.Term }
+        } else if IsFinalizationRegistryJob(&*env, job) {
             if f := env.jobs.cleanup_fr {
                 res = f(env, job)
             }

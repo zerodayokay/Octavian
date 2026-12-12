@@ -43,7 +43,7 @@ RollingQueueBody(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
         }
         env.jobs.SetLastJobAsyncContext(Cast[u64](i + 1))
         if i >= QueueTestBacklog {
-            ck.That(env.jobs.job_async_ctxs.Items()[env.jobs.head] == Cast[u64](i - QueueTestBacklog + 1))
+            ck.That(env.jobs.job_meta.Items()[env.jobs.head].token == Cast[u64](i - QueueTestBacklog + 1))
             job := PopNextJob(env) else {
                 ck.That(false)
                 return
@@ -53,7 +53,7 @@ RollingQueueBody(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
         }
     }
     ck.That(env.jobs.Len() == QueueTestBacklog && env.jobs.jobs.Len() <= QueueTestMaxSlots)
-    ck.That(env.jobs.job_async_ctxs.Len() == env.jobs.jobs.Len())
+    ck.That(env.jobs.job_meta.Len() == env.jobs.jobs.Len())
     for i in (QueueTestTurns - QueueTestBacklog)..QueueTestTurns {
         job := PopNextJob(env) else {
             ck.That(false)

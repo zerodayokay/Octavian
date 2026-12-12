@@ -352,9 +352,9 @@ export JobQueue.DynamicNative(&self, id: u32): ?fn(mut Env, u64): word.Value {
 
 /// Associates AsyncContext snapshot token `tok` with the most recently pushed job in the queue.
 export JobQueue.SetLastJobAsyncContext(mut self, tok: u64) {
-    n := self.job_async_ctxs.Len()
+    n := self.job_meta.Len()
     if n > 0 {
-        self.job_async_ctxs.ItemsMut()[n - 1] = tok
+        self.job_meta.ItemsMut()[n - 1].token = tok
     }
 }
 

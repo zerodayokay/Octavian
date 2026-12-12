@@ -6,6 +6,14 @@
 import oct_heap.halo
 import oct_heap.word
 
+// Non-GC metadata moves in lockstep with the traced job queue.
+struct JobMeta {
+    token: u64
+    reaction: bool
+}
+
+const EmptyJobMeta: JobMeta = JobMeta(token: 0, reaction: false)
+
 /// A host timeout names a pinned callback or a pinned list containing the callback
 /// and its arguments. The scheduler never holds a raw heap word over a collection.
 export struct HostTimer {
@@ -22,7 +30,7 @@ const JobPrefixThreshold: int = 64
 RetireJob(env: mut Env, idx: int) {
     if idx >= 0 && idx < env.jobs.jobs.Len() {
         env.jobs.jobs.ItemsMut()[idx] = word.Undefined
-        env.jobs.job_async_ctxs.ItemsMut()[idx] = 0
+        env.jobs.job_meta.ItemsMut()[idx] = EmptyJobMeta
     }
     CompactJobs(env)
 }
@@ -36,7 +44,7 @@ CompactJobs(env: mut Env) {
     pending := env.jobs.jobs.Len() - head
     if pending == 0 {
         env.jobs.jobs.Clear()
-        env.jobs.job_async_ctxs.Clear()
+        env.jobs.job_meta.Clear()
         env.jobs.head = 0
         return
     }
@@ -45,9 +53,9 @@ CompactJobs(env: mut Env) {
     }
     for i in 0..pending {
         v := env.jobs.jobs.Items()[head + i]
-        token := env.jobs.job_async_ctxs.Items()[head + i]
+        meta := env.jobs.job_meta.Items()[head + i]
         env.jobs.jobs.ItemsMut()[i] = v
-        env.jobs.job_async_ctxs.ItemsMut()[i] = token
+        env.jobs.job_meta.ItemsMut()[i] = meta
         if halo.NamesNursery(&*env.s.bt, v) {
             // Stale positions beyond the shortened RangeLen are ignored by
             // TrustedRemembered.Scan. A new position needs its own entry.
@@ -55,6 +63,6 @@ CompactJobs(env: mut Env) {
         }
     }
     env.jobs.jobs.Truncate(pending)
-    env.jobs.job_async_ctxs.Truncate(pending)
+    env.jobs.job_meta.Truncate(pending)
     env.jobs.head = 0
 }

@@ -11,6 +11,10 @@ import oct_object.realm
 /// HostEnqueuePromiseJob(job, realm) (ECMA-262 9.5.5): `job` (a job record, promise_jobs.mk) goes on the agent's
 /// microtask queue, capturing any active host AsyncContext token and notifying `HostEventLoopHooks`.
 EnqueuePromiseJob(env: mut Env, job: word.Value): word.Value {
+    return QueueMicrotask(env, job, false)
+}
+
+QueueMicrotask(env: mut Env, job: word.Value, reaction: bool): word.Value {
     var async_tok: u64 = 0
     if hel := env.host_event_loop {
         async_tok = hel.SnapshotAsyncContext()
@@ -19,9 +23,8 @@ EnqueuePromiseJob(env: mut Env, job: word.Value): word.Value {
     host.Enqueue(env, job) else err {
         return Fault(env, err)
     }
-    if async_tok != 0 {
-        env.jobs.SetLastJobAsyncContext(async_tok)
-    }
+    pos := env.jobs.job_meta.Len() - 1
+    env.jobs.job_meta.ItemsMut()[pos] = JobMeta(token: async_tok, reaction: reaction)
     if hel := env.host_event_loop {
         hel.OnEnqueueMicrotask()
         hel.Wake()

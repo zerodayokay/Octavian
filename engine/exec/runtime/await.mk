@@ -86,7 +86,7 @@ LinkAwait(env: mut Env, t: &Temps, direct: bool): word.Value {
         if !h.StoreValue(word.RefIndex(job), ReactionBytes(), CaptureOff(ReactionLink), value) {
             return InternalIn(env)
         }
-        r := EnqueuePromiseJob(env, job)
+        r := QueueMicrotask(env, job, true)
         if word.IsSentinel(r) { return r }
     }
     if !direct && !MarkHandled(env, TempIndex(&*env, t, 1)) { return InternalIn(env) }

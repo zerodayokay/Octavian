@@ -276,7 +276,7 @@ TriggerPromiseReactions(env: mut Env, t: &Temps): word.Value {
             return word.Undefined
         }
         // b. Perform HostEnqueuePromiseJob(job.[[Job]], job.[[Realm]]).
-        done := EnqueuePromiseJob(env, job)
+        done := QueueMicrotask(env, job, true)
         if word.IsSentinel(done) {
             return done
         }
