@@ -180,6 +180,8 @@ LiveTierEnter(ctx: uint, env: mut runtime.Env, code_addr: uint, fp: u64): word.V
     // fixed-capacity table for this native entry and restore any outer
     // entry on reentrancy. PropSlot allocates just once and the API
     // rejects capacity changes after that first allocation.
+    old_ascii := env.s.agent_cx.ascii_units
+    env.s.agent_cx.ascii_units = raw.Addr(raw.Of(&env.jobs.ascii_units[0]))
     old_props := env.s.agent_cx.ray_props
     old_mask := env.s.agent_cx.ray_prop_mask
     old_atom := env.s.agent_cx.prototype_atom
@@ -192,6 +194,7 @@ LiveTierEnter(ctx: uint, env: mut runtime.Env, code_addr: uint, fp: u64): word.V
         env.s.agent_cx.ray_props = 0
     }
     defer {
+        env.s.agent_cx.ascii_units = old_ascii
         env.s.agent_cx.ray_props = old_props
         env.s.agent_cx.ray_prop_mask = old_mask
         env.s.agent_cx.prototype_atom = old_atom

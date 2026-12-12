@@ -6,6 +6,7 @@ array.js
 array_append.js
 array_batches.js
 arraybuffer.js
+ascii_index.js
 async_cleanup.js
 atomics.js
 await_handoff.js

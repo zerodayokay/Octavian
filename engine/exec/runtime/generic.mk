@@ -5,6 +5,8 @@
 // How: converts keys to PropertyKey (rooting across Object ToPrimitive) and dispatches to
 // access.mk, define.mk, TypedArrays, Proxies, or SharedStructs.
 
+import oct_heap.cx
+import oct_heap.halo
 import oct_heap.word
 import oct_object.elements
 import oct_object.prop
@@ -442,8 +444,8 @@ HasKeyedRooted(env: mut Env, t: &Temps, key: word.Value): word.Value {
 
 // A primitive's in-range code unit is an own, immutable property. Cache
 // at most one flat string per ASCII character, never a view of its source.
-// Pins, unlike heap addresses, survive a collection and realm switches.
-const AsciiCount: int = 128
+// Native readers reload the root from this fixed table after each collection.
+const AsciiCount: int = cx.AsciiUnitCount
 
 IndexedAscii(env: &Env, s: word.Value, i: u32): ?u8 {
     bytes := env.s.Cells().AsciiBytes(word.RefIndex(s)) else { return none }
@@ -453,16 +455,17 @@ IndexedAscii(env: &Env, s: word.Value, i: u32): ?u8 {
 }
 
 CachedAsciiUnit(env: &Env, b: u8): ?word.Value {
-    slot := env.jobs.ascii_pins[Cast[int](b)]
-    if slot == 0 { return none }
-    return some(GetPinnedJobRoot(env, slot -% 1))
+    v := env.jobs.ascii_units[Cast[int](b)]
+    return if v == word.Undefined { none } else { some(v) }
 }
 
 AsciiUnit(env: mut Env, b: u8): vm.Error!word.Value {
     if item := CachedAsciiUnit(&*env, b) { return item }
     s := env.s.NewFlatTrustedAscii(&[b]) else { fail OutOfMemory }
     v := word.EncodeStringUnchecked(s)
-    var pins := PinWriter(jobs: mut *env.jobs, bt: &*env.s.bt, rem: mut *env.trusted_rem)
-    if pin := pins.AddSlot(v) { env.jobs.ascii_pins[Cast[int](b)] = pin +% 1 }
+    env.jobs.ascii_units[Cast[int](b)] = v
+    if halo.NamesNursery(&*env.s.bt, v) {
+        env.trusted_rem.Add(RangeAscii, u32(b))
+    }
     return v
 }

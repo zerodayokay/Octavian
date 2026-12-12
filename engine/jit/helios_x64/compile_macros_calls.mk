@@ -332,6 +332,11 @@ PipeEmitCallShim(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
         slow_gen := ctx.code.enc.NewLabel()
         done_gen := ctx.code.enc.NewLabel()
         iter_step := nins == 3 && op32 == u32(ops.OpCode(ops.Op.IterNext))
+        ascii_index := nins == 2 && op32 == u32(ops.OpCode(ops.Op.GetKeyed))
+        if ascii_index {
+            PipeAsciiIndex(mut ctx.code.enc, Trunc[i32](ctx.js_call_off), slow_gen, done_gen)
+            ctx.code.enc.Bind(slow_gen)
+        }
         if iter_step {
             PipeIteratorStep(mut ctx.code.enc, Trunc[i32](ctx.js_call_off), slow_gen, done_gen)
             ctx.code.enc.Bind(slow_gen)
@@ -422,7 +427,7 @@ PipeEmitCallShim(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
         ctx.code.enc.Bind(ret)
         ctx.smap_sites.Push(PipeSmapSite(label: ret, inst: ii)) else { fail helios_ir.LimitError() }
         PipeEmitCallResult(ctx, ii)
-        if fast_gs.IsSome() || iter_step {
+        if fast_gs.IsSome() || iter_step || ascii_index {
             ctx.code.enc.Bind(done_gen)
         }
         return

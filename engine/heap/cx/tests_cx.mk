@@ -1,29 +1,29 @@
 import word
 
 // The number of Cx fields with a size (the zero-size `nosend` marker is not one).
-const CxFieldCount: int = 33
+const CxFieldCount: int = 34
 
-test "cx CT1: 224 bytes, every field at its frozen offset, packed in declaration order (L-163, L4-11)" {
+test "cx CT1: 232 bytes, every field at its frozen offset, packed in declaration order (L-163, L4-11)" {
     Assert(Layer() == 1 + word.Layer())
-    Assert(SizeOf[Cx]() == 224 && AlignOf[Cx]() == 8 && CxSize == 224)
+    Assert(SizeOf[Cx]() == 232 && AlignOf[Cx]() == 8 && CxSize == 232)
     // Each field in declaration order: its offset const, the offset 11 CT1 freezes, and its width. Each starts where
     // the one before it ends and the last ends at CxSize, so a field moved, resized or padded fails here.
     offs: [CxFieldCount]int = [
         OffCageBase, OffRealm, OffVmSp, OffVmLimit, OffJsDepth, OffJsDepthLimit, OffVmBase, OffExitFp, OffExitPc,
         OffTierBudget, OffSatbCursor, OffAllocTop, OffAllocLimit, OffBarrierState, OffLumenPc, OffCodeTable,
         OffShapeTable, OffLumenFp, OffSatbLimit, OffStackLimit, OffEntryTop, OffPending, OffCollectDue,
-        OffMegaPropTable, OffAgentId, OffFlags, OffStress, OffObjectState, OffHooks, OffCode, OffRayProps, OffRayPropMask, OffPrototypeAtom,
+        OffMegaPropTable, OffAgentId, OffFlags, OffStress, OffObjectState, OffHooks, OffCode, OffRayProps, OffRayPropMask, OffPrototypeAtom, OffAsciiUnits,
     ]
     frozen: [CxFieldCount]int = [
         0, 8, 16, 24, 32, 36, 40, 48, 56, 64, 72, 80, 88, 96, 100, 104, 112, 120, 128, 136, 144, 152, 160, 168, 176,
-        180, 184, 188, 192, 200, 208, 216, 220,
+        180, 184, 188, 192, 200, 208, 216, 220, 224,
     ]
     w64 := SizeOf[u64]()
     w32 := SizeOf[u32]()
     wu := SizeOf[uint]()
     widths: [CxFieldCount]int = [
         w64, wu, w64, w64, w32, w32, wu, wu, wu, wu, wu, wu, wu, w32, w32, wu, wu, w64, wu, w64, wu,
-        SizeOf[word.Value](), w64, wu, w32, w32, w32, w32, wu, wu, wu, w32, w32,
+        SizeOf[word.Value](), w64, wu, w32, w32, w32, w32, wu, wu, wu, w32, w32, wu,
     ]
     var at := 0
     for i in 0..CxFieldCount {
@@ -99,7 +99,7 @@ test "cx defaults flags and the heap and verify hooks" {
     Assert(c.object_state == 0)
     Assert(c.hooks == 0)
     Assert(c.code == 0)
-    Assert(c.ray_props == 0 && c.ray_prop_mask == 0 && c.prototype_atom == 0)
+    Assert(c.ray_props == 0 && c.ray_prop_mask == 0 && c.prototype_atom == 0 && c.ascii_units == 0)
 
     Assert(FlagIntegrity == 1)
     Assert(FlagNoCollect == 2)

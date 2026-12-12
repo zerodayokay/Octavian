@@ -7,7 +7,7 @@ import oct_heap.trusted
 // other the 4-byte form (12-jit.md 3.3): the Cx keeps the words generated code reads on hot paths below 128 (L4-11's
 // re-layout), which tests_layout.mk asserts field by field. Word 168 holds `Cx.mega_prop_table` (cold disp32; ).
 
-/// Total size in bytes of oct_heap.cx.Cx (224, CT1, J4).
+/// Total size in bytes of oct_heap.cx.Cx (232, CT1, J4).
 export const CxSize: int = cx.CxSize
 
 /// Byte offset of Cx.cage_base (0); generated code holds it in r14 and reads the field only to load r14.
@@ -110,6 +110,12 @@ export const CxRayPropMask: int = cx.OffRayPropMask
 
 /// Lazy function prototype accesses need the ordinary miss path (220).
 export const CxPrototypeAtom: int = cx.OffPrototypeAtom
+
+/// Pointer to the borrowed table of ASCII string roots.
+export const CxAsciiUnits: int = cx.OffAsciiUnits
+
+/// The largest index into Cx.ascii_units.
+export const AsciiUnitMask: i32 = Trunc[i32](cx.AsciiUnitCount - 1)
 
 // The poke record sits at the agent block's start and the Cx at `BlockCxOffset` in the same block
 // (oct_heap.trusted's agent_block.mk), so a poke word's displacement from r15 is its offset in the record less the

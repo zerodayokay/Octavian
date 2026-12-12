@@ -63,8 +63,10 @@ export const RangeEnvGlobalObj: u32 = 13
 export const RangeRootScope: u32 = 14
 /// Range 15: snapshotted live native Helios stack-map GC root words across `cx.entry_top` .
 export const RangeNativeRoots: u32 = 15
+/// Cached ASCII strings, each allocated on the first successful indexed read.
+const RangeAscii: u32 = 16
 /// The number of ranges.
-const AgentRangeCount: u32 = 16
+const AgentRangeCount: u32 = 17
 
 /// Builds an `AgentRoots` over all agent realms (`peers[0..PeerCount]`), job queue, and agent-local shapes.
 export AgentRoots.Of(r: mut realm.Realm, jobs: mut JobQueue, ss: &shape.ShapeSpace, agent: ?&shape.AgentShapes): AgentRoots from r, jobs, ss, agent {
@@ -203,6 +205,9 @@ impl halo.RootSource for AgentRoots {
         if r == RangeIsolatedCacheKeys {
             return Trunc[u32](self.jobs.isolated_cache_keys.Len())
         }
+        if r == RangeAscii {
+            return Trunc[u32](AsciiCount)
+        }
         if r == RangeAgentPinned {
             return Trunc[u32](self.jobs.pinned_roots.Len())
         }
@@ -320,6 +325,9 @@ impl halo.RootSource for AgentRoots {
             at := Cast[int](i)
             return if at < ks.Len() { ks[at] } else { word.Undefined }
         }
+        if r == RangeAscii {
+            return if Cast[int](i) < AsciiCount { self.jobs.ascii_units[Cast[int](i)] } else { word.Undefined }
+        }
         if r == RangeAgentPinned {
             ps := self.jobs.pinned_roots.Items()
             at := Cast[int](i)
@@ -399,6 +407,10 @@ impl halo.RootSource for AgentRoots {
             at := Cast[int](i)
             if at < ks.Len() {
                 ks[at] = w
+            }
+        } else if r == RangeAscii {
+            if Cast[int](i) < AsciiCount {
+                self.jobs.ascii_units[Cast[int](i)] = w
             }
         } else if r == RangeAgentPinned {
             ps := self.jobs.pinned_roots.ItemsMut()
