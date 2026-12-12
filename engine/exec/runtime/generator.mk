@@ -473,7 +473,7 @@ GenResumeModeAt(env: mut Env, fp: u64, x: &Exited): Resume {
 AwaitAt(env: mut Env, fp: u64, x: &Exited): Resume {
     var gen_w := word.Undefined
     if owner := FindFrameOwner(env, fp) {
-        if source := AwaitSourceOf(&*env, fp, x, &owner) {
+        if source := AwaitSourceOf(env, fp, x, &owner) {
             return SuspendAwait(env, fp, x, &owner, source)
         }
         gen_w = env.vs.ReadReg(fp, owner.reg)
@@ -515,7 +515,7 @@ AwaitAt(env: mut Env, fp: u64, x: &Exited): Resume {
     t := ReserveTopWith(env, &init_aw) else {
         return Resume(fp: fp, pc: x.ins.pc, raise: word.Exc)
     }
-    direct := AwaitPlainValue(&*env, &t)
+    direct := AwaitPlainValue(env, &t)
     queued_value := direct && CanQueueAwait(&*env)
     prepared := if queued_value { word.Undefined } else { PrepareAwait(env, &t, direct) }
     if word.IsSentinel(prepared) {

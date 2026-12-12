@@ -14,33 +14,66 @@ import oct_object.realm
 
 const AwaitGenerator: u32 = 2
 
-// The absence of "then" must cover the entire prototype chain. Only
-// ordinary records with null or the realm's original Object prototype
-// qualify. All other objects go through Get, including promise subclasses.
-DefinitelyNoThen(env: &Env, v: word.Value): bool {
-    if !word.IsObject(v) { return true }
-    key := match prop.AtomPropertyKey(env.s.Cells(), env.names.promise_then) {
-        .Named(k) { k }
-        .Index(i: _) { return false }
-    }
-    sid := env.s.bt.CellLoadShapeId(env.s.c, word.RefIndex(v), cage.ObjectHeaderBytes)
-    rec := env.ss.GetShape(sid)
-    if rec.instance_type != cell.InstanceOrdinary || !IsPlainRayIcShape(&rec) ||
-        rec.realm_subspace != env.realm.Subspace() ||
-        env.ss.LookupOwn(sid, &rec, key.Index(), key.hash).found.IsSome() {
-        return false
-    }
-    if rec.prototype == realm.ProtoNull { return true }
-    if rec.prototype != realm.EncodeIntrinsicProto(realm.IntrinsicId.ObjectProto) { return false }
-    proto := env.realm.GetIntrinsic(realm.IntrinsicId.ObjectProto)
-    if !word.IsObject(proto) { return false }
-    psid := env.s.bt.CellLoadShapeId(env.s.c, word.RefIndex(proto), cage.ObjectHeaderBytes)
-    pr := env.ss.GetShape(psid)
-    return pr.instance_type == cell.InstanceOrdinary && IsPlainRayIcShape(&pr) &&
-        pr.prototype == realm.ProtoNull && env.ss.LookupOwn(psid, &pr, key.Index(), key.hash).found.IsNone()
+// Async generators often alternate between yielded records and iterator
+// results. Both shapes must have no own "then" and share the same proof
+// about the intrinsic Object prototype. Cache no values or cage indices.
+struct NoThenShapes {
+    first: u32
+    second: u32
+    prototype: u32
 }
 
-AwaitPlainValue(env: &Env, t: &Temps): bool {
+const NoThenProof: NoThenShapes = NoThenShapes(first: 0, second: 0, prototype: 0)
+
+ObjectProtoShapeId(env: &Env): u32 {
+    proto := env.realm.GetIntrinsic(realm.IntrinsicId.ObjectProto)
+    if !word.IsObject(proto) { return 0 }
+    return env.s.bt.CellLoadShapeId(env.s.c, word.RefIndex(proto), cage.ObjectHeaderBytes)
+}
+
+// Only ordinary records with null or the realm's original Object
+// prototype qualify. A new property changes either the record shape or
+// its prototype shape. Dictionary shapes and proxies always use Get.
+NoThenForShape(env: &Env, sid: u32): ?NoThenShapes {
+    if sid == 0 { return none }
+    prior := env.jobs.builtin_shapes.no_then
+    cache := PromiseLocationsValid(env)
+    if cache {
+        if sid == env.jobs.builtin_shapes.promise { return none }
+        if (sid == prior.first || sid == prior.second) && prior.prototype == ObjectProtoShapeId(env) {
+            return some(prior)
+        }
+    }
+    rec := env.ss.GetShape(sid)
+    if rec.instance_type != cell.InstanceOrdinary || !IsPlainRayIcShape(&rec) ||
+        rec.realm_subspace != env.realm.Subspace() { return none }
+    key := match prop.AtomPropertyKey(env.s.Cells(), env.names.promise_then) {
+        .Named(k) { k }
+        .Index(i: _) { return none }
+    }
+    if env.ss.LookupOwn(sid, &rec, key.Index(), key.hash).found.IsSome() { return none }
+    if rec.prototype == realm.ProtoNull { return some(prior) }
+    if rec.prototype != realm.EncodeIntrinsicProto(realm.IntrinsicId.ObjectProto) { return none }
+    psid := ObjectProtoShapeId(env)
+    pr := env.ss.GetShape(psid)
+    if psid == 0 || pr.instance_type != cell.InstanceOrdinary || !IsPlainRayIcShape(&pr) ||
+        pr.prototype != realm.ProtoNull || env.ss.LookupOwn(psid, &pr, key.Index(), key.hash).found.IsSome() {
+        return none
+    }
+    if !cache { return some(prior) }
+    second := if prior.prototype == psid { prior.first } else { u32(0) }
+    return some(NoThenShapes(first: sid, second: second, prototype: psid))
+}
+
+DefinitelyNoThen(env: mut Env, v: word.Value): bool {
+    if !word.IsObject(v) { return true }
+    sid := env.s.bt.CellLoadShapeId(env.s.c, word.RefIndex(v), cage.ObjectHeaderBytes)
+    proof := NoThenForShape(&*env, sid) else { return false }
+    env.jobs.builtin_shapes.no_then = proof
+    return true
+}
+
+AwaitPlainValue(env: mut Env, t: &Temps): bool {
     return DefinitelyNoThen(env, t.Load(&*env.vs, 4))
 }
 
@@ -136,13 +169,17 @@ enum AwaitSource {
     Pending
 }
 
-AwaitSourceOf(env: &Env, fp: u64, x: &Exited, owner: &FrameOwner): ?AwaitSource {
+AwaitSourceOf(env: mut Env, fp: u64, x: &Exited, owner: &FrameOwner): ?AwaitSource {
     if owner.saved == 0 || (GenFlagsOfHeader(owner.header) & GenFlagInitialReturned) == 0 ||
-        !CanQueueAwait(env) || env.pk.Pending() { return none }
-    input := In(env, fp, x, 1)
-    if DefinitelyNoThen(env, input) { return some(AwaitSource.Plain) }
-    if !HasIntrinsicPromiseConstructor(env, input) { return none }
-    bits := env.s.bt.CellLoadRef32(env.s.c, word.RefIndex(input), PromiseCellBytes(), OffPromiseState)
+        !CanQueueAwait(&*env) || env.pk.Pending() { return none }
+    input := In(&*env, fp, x, 1)
+    if !word.IsObject(input) { return some(AwaitSource.Plain) }
+    header := env.s.bt.ReadCell(env.s.c, word.RefIndex(input), cage.ObjectHeaderBytes) else { return none }
+    if proof := NoThenForShape(&*env, header.U32(cage.OffShapeId)) {
+        env.jobs.builtin_shapes.no_then = proof
+        return some(AwaitSource.Plain)
+    }
+    bits := IntrinsicPromiseBitsFrom(&*env, &header) else { return none }
     if (bits & PromiseStateMask) == PromiseFulfilled { return some(AwaitSource.Fulfilled) }
     if (bits & PromiseStateMask) != PromisePending { return none }
     g := word.RefIndex(env.vs.ReadReg(fp, owner.reg))

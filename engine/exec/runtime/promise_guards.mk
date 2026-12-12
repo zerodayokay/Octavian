@@ -5,6 +5,7 @@
 // slot. Subclasses, proxies and user accessors follow the normal algorithm.
 
 import oct_heap.cage
+import oct_heap.trusted
 import oct_heap.word
 import oct_object.prop
 import oct_object.shape
@@ -49,31 +50,42 @@ PromiseLocationsValid(env: &Env): bool {
         shapes.realm_id == env.realm.Id() && shapes.subspace == env.realm.Subspace()
 }
 
-HasIntrinsicPromiseConstructor(env: &Env, value: word.Value): bool {
-    if !word.IsObject(value) || !PromiseLocationsValid(env) { return false }
-    shape_id := env.s.bt.CellLoadShapeId(env.s.c, word.RefIndex(value), cage.ObjectHeaderBytes)
-    if shape_id != env.jobs.builtin_shapes.promise { return false }
-    proto := PromiseProtoObject(env)
-    if !word.IsObject(proto) { return false }
-    idx := word.RefIndex(proto)
-    sid := env.s.bt.CellLoadShapeId(env.s.c, idx, cage.ObjectHeaderBytes)
-    guard := env.jobs.builtin_shapes.promise_locations
-    if sid == 0 || sid != guard.prototype { return false }
+// A data slot and its descriptor belong to the same checked holder.
+// The property can still change in place, so reread it on every hit.
+GuardedPromiseProperty(env: &Env, holder: word.Value, sid: u32, slot: u32): ?word.Value {
+    if sid == 0 || !word.IsObject(holder) { return none }
+    header := env.s.bt.ReadCell(env.s.c, word.RefIndex(holder), cage.ObjectHeaderBytes) else { return none }
+    if header.U32(cage.OffShapeId) != sid { return none }
     rec := env.ss.GetShape(sid)
-    if !IsPlainRayIcShape(&rec) { return false }
-    ctor := ReadNamedSlot(env.s.Cells(), idx, &rec, guard.constructor_slot) else { return false }
-    return word.IsObject(ctor) && ctor == PromiseConstructorOf(env)
+    if !IsPlainRayIcShape(&rec) { return none }
+    return ReadSlotFromHeader(env.s.Cells(), &header, &rec, slot)
+}
+
+IntrinsicPromiseBitsFrom(env: &Env, header: &trusted.CellReader): ?u32 {
+    if !PromiseLocationsValid(env) ||
+        header.U32(cage.OffShapeId) != env.jobs.builtin_shapes.promise { return none }
+    guard := env.jobs.builtin_shapes.promise_locations
+    ctor := GuardedPromiseProperty(env, PromiseProtoObject(env), guard.prototype, guard.constructor_slot) else { return none }
+    if !word.IsObject(ctor) || ctor != PromiseConstructorOf(env) { return none }
+    promise := header.Resize(PromiseCellBytes()) else { return none }
+    return some(promise.U32(OffPromiseState))
+}
+
+IntrinsicPromiseBits(env: &Env, value: word.Value): ?u32 {
+    if !word.IsObject(value) { return none }
+    header := env.s.bt.ReadCell(env.s.c, word.RefIndex(value), cage.ObjectHeaderBytes) else { return none }
+    return IntrinsicPromiseBitsFrom(env, &header)
+}
+
+HasIntrinsicPromiseConstructor(env: &Env, value: word.Value): bool {
+    return IntrinsicPromiseBits(env, value).IsSome()
 }
 
 HasPromiseSpeciesGetter(env: &Env): bool {
     if !PromiseLocationsValid(env) { return false }
     expected := env.jobs.promise_species_getter else { return false }
-    ctor := PromiseConstructorOf(env)
-    if !word.IsObject(ctor) { return false }
-    idx := word.RefIndex(ctor)
-    sid := env.s.bt.CellLoadShapeId(env.s.c, idx, cage.ObjectHeaderBytes)
     guard := env.jobs.builtin_shapes.promise_locations
-    if sid == 0 || sid != guard.constructor { return false }
-    rec := env.ss.GetShape(sid)
-    return IsPlainRayIcShape(&rec) && MatchesIntrinsicGetter(env.s.Cells(), env.ss, idx, &rec, guard.species_slot, expected)
+    pair := GuardedPromiseProperty(env, PromiseConstructorOf(env), guard.constructor, guard.species_slot) else { return false }
+    getter := AccessorHeader(env.s.Cells(), pair, false) else { return false }
+    return MatchesGetterHeader(env.ss, &getter, expected)
 }

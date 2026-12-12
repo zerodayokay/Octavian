@@ -39,12 +39,16 @@ MatchesIntrinsicGetter(
     slot: u32, expected: u32,
 ): bool {
     getter := PrototypeAccessor(cells, holder, rec, slot, false) else { return false }
-    sid := cells.bt.CellLoadShapeId(cells.c, getter, cage.ObjectHeaderBytes)
-    fn_rec := ss.GetShape(sid)
+    return MatchesGetterHeader(ss, &getter, expected)
+}
+
+MatchesGetterHeader(ss: &shape.ShapeSpace, getter: &trusted.CellReader, expected: u32): bool {
+    fn_rec := ss.GetShape(getter.U32(cage.OffShapeId))
     if !fn_rec.IsValid() || !cell.IsFunctionType(fn_rec.instance_type) {
         return false
     }
-    return cells.bt.CellLoadRef32(cells.c, getter, closure.OffCaptureCount, closure.OffFunctionIndex) == expected
+    fn_cell := getter.Resize(closure.OffCaptureCount) else { return false }
+    return fn_cell.U32(closure.OffFunctionIndex) == expected
 }
 
 FastViewGetter(env: &Env, obj: u32, atom: u32, e: &ic.PropIcEntry): ?word.Value {

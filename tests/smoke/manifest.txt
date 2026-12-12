@@ -123,6 +123,7 @@ switch_str.js
 syntax_error.js
 tdz.js
 temporal_boundaries.js
+then_lookup.js
 throw_ops.js
 top_tdz.js
 try_no_throw.js

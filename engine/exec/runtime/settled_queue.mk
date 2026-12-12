@@ -68,13 +68,14 @@ DispatchSettled(env: mut Env, i: int): word.Value {
 /// promise, called with one handler. All observable property reads and
 /// realm changes must go through the ordinary call. A miss never allocates.
 export TryFulfilledThen(env: mut Env, parent: word.Value, handler: word.Value): ?word.Value {
-    if env.host_event_loop.IsSome() || env.realm.SecondaryRealmCount() != 0 ||
-        env.pk.Pending() || !HasIntrinsicPromiseConstructor(&*env, parent) ||
+    if env.host_event_loop.IsSome() || env.realm.SecondaryRealmCount() != 0 || env.pk.Pending() {
+        return none
+    }
+    bits := IntrinsicPromiseBits(&*env, parent) else { return none }
+    if (bits & PromiseStateMask) != PromiseFulfilled ||
         !HasPromiseSpeciesGetter(&*env) || !CallableTarget(&*env, handler) {
         return none
     }
-    bits := env.s.bt.CellLoadRef32(env.s.c, word.RefIndex(parent), PromiseCellBytes(), OffPromiseState)
-    if (bits & PromiseStateMask) != PromiseFulfilled { return none }
     handled := (bits & PromiseHandledBit) != 0
     // A successful nursery bump cannot run script or collect, so the
     // queue can take the two arguments without a temporary scope frame.
