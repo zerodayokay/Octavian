@@ -576,25 +576,7 @@ FastCaptureOf(cells: string.Cells, vs: &stack.VmStack, fp: u64, cap_idx: u32): w
     if !word.IsObject(f) {
         return word.Undefined
     }
-    f_idx := word.RefIndex(f)
-    k := cells.bt.CellLoadRef32(cells.c, f_idx, closure.OffHomeObject, closure.OffCaptureCount)
-    if k == 1 {
-        cap0 := cells.bt.CellLoadValue(cells.c, f_idx, closure.CaptureOffset(1), closure.CaptureOffset(0))
-        if word.IsObject(cap0) {
-            c0_idx := word.RefIndex(cap0)
-            if cells.bt.CellLoadShapeId(cells.c, c0_idx, cage.CellHeaderBytes) == closure.CaptureListLayout {
-                n := cells.bt.CellLoadRef32(cells.c, c0_idx, closure.OffCaptureListWords, closure.OffCaptureListCount)
-                if cap_idx >= n {
-                    return word.Undefined
-                }
-                return cells.bt.CellLoadValue(cells.c, c0_idx, closure.CaptureListBytes(n), closure.OffCaptureListWords +% (u64(cap_idx) << 3))
-            }
-        }
-    }
-    if cap_idx >= k {
-        return word.Undefined
-    }
-    return cells.bt.CellLoadValue(cells.c, f_idx, closure.CaptureOffset(k), closure.CaptureOffset(cap_idx))
+    return closure.LoadCaptureAny(cells.c, cells.bt, word.RefIndex(f), cap_idx)
 }
 
 // Non-collecting local cell read through `cells`.

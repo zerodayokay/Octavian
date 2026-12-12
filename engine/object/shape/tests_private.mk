@@ -40,7 +40,7 @@ KeyLog.HasOnce(&self, key: u32): bool {
 
 /// A plain add of private name `name` to `shape_id` by `agent`, flag off; the result's fault is the caller's to check.
 AddField(ss: &ShapeSpace, agent: &AgentShapes, shape_id: u32, name: u32): vm.Error!PrivateAdd {
-    return try ss.AddPrivate(agent, shape_id, name, KeyHash(name), false, false)
+    return try ss.AddPrivate(agent, shape_id, name, KeyHash(name), PrivateKind.Field, false)
 }
 
 test "L3-08 PN2 PN3 PN5: a private add is an interned edge, a second add of a name and a read of an absent one are the TypeError" (sys: &System) {
@@ -80,8 +80,8 @@ test "L3-08 PN2 PN3 PN5: a private add is an interned edge, a second add of a na
     Assert(x.fault == PrivateFault.None && x.slot == 0 && x.shape != root)
     xr := ss.GetShape(x.shape)
     Assert(xr.owner == 1 && (xr.flags & ShapeFlagHasPrivate) != 0 && xr.transition_kind == EdgeAddPrivate)
-    Assert(ss.LookupTransition(some(&agent), root, PrivateEdge(PrivX, false), true).Must() == x.shape)
-    Assert(ss.Table().FindTransition(root, PrivateEdge(PrivX, false)).IsNone())
+    Assert(ss.LookupTransition(some(&agent), root, PrivateEdge(PrivX, PrivateKind.Field), true).Must() == x.shape)
+    Assert(ss.Table().FindTransition(root, PrivateEdge(PrivX, PrivateKind.Field)).IsNone())
     Assert(ss.LookupProperty(x.shape, PrivX, KeyHash(PrivX)).Must().attrs == AttrPrivateField)
     // The same add from the same shape is the same child (S2's interning).
     Assert((try AddField(&ss, &agent, root, PrivX)).shape == x.shape)
@@ -100,15 +100,15 @@ test "L3-08 PN2 PN3 PN5: a private add is an interned edge, a second add of a na
     // A second field takes slot 1 in the agent-local shape's own table.
     y := try AddField(&ss, &agent, x.shape, PrivY)
     Assert(y.fault == PrivateFault.None && y.slot == 1 && ss.FindPrivate(y.shape, PrivY, KeyHash(PrivY)).slot == 1)
-    Assert(ss.Table().FindTransition(x.shape, PrivateEdge(PrivY, false)).Must() == y.shape)
+    Assert(ss.Table().FindTransition(x.shape, PrivateEdge(PrivY, PrivateKind.Field)).Must() == y.shape)
     Assert(VerifyShapeS13Hook(ss.VerifyCtx(), y.shape) == cx.CheckPassed)
 
     // PN3: the brand is one more add, not writable; its check is one lookup; a second brand add is the TypeError.
-    b := try ss.AddPrivate(&agent, y.shape, Brand, KeyHash(Brand), true, false)
+    b := try ss.AddPrivate(&agent, y.shape, Brand, KeyHash(Brand), PrivateKind.Method, false)
     Assert(b.fault == PrivateFault.None && ss.LookupProperty(b.shape, Brand, KeyHash(Brand)).Must().attrs == AttrPrivateBrand)
     Assert(ss.FindPrivate(b.shape, Brand, KeyHash(Brand)).fault == PrivateFault.None)
     Assert(ss.FindPrivate(y.shape, Brand, KeyHash(Brand)).fault == PrivateFault.Absent)
-    Assert((try ss.AddPrivate(&agent, b.shape, Brand, KeyHash(Brand), true, false)).fault == PrivateFault.Present)
+    Assert((try ss.AddPrivate(&agent, b.shape, Brand, KeyHash(Brand), PrivateKind.Method, false)).fault == PrivateFault.Present)
 
     // A dictionary shape takes no edge: its object adds to its property dictionary (S18).
     dict := try ss.DictionaryShape(none, root)
@@ -163,16 +163,16 @@ test "L3-08 PN2 PN4: freeze, seal and prevent-extensions skip private fields; wi
         Assert(added.fault == PrivateFault.None && ss.LookupProperty(added.shape, PrivX, KeyHash(PrivX)).Must().attrs == AttrPrivateField)
         Assert((ss.GetShape(added.shape).flags & ShapeFlagExtensible) == 0)
         // With `nonextensible-applies-to-private` on, the same add is the TypeError, and no child is made (PN2).
-        ne := try ss.AddPrivate(&agent, locked, PrivY, KeyHash(PrivY), false, true)
+        ne := try ss.AddPrivate(&agent, locked, PrivY, KeyHash(PrivY), PrivateKind.Field, true)
         Assert(ne.fault == PrivateFault.NotExtensible && ne.shape == locked)
-        Assert(ss.LookupTransition(some(&agent), locked, PrivateEdge(PrivY, false), true).IsNone())
+        Assert(ss.LookupTransition(some(&agent), locked, PrivateEdge(PrivY, PrivateKind.Field), true).IsNone())
         Assert(ss.CheckPrivateAdd(locked, PrivY, KeyHash(PrivY), true) == PrivateFault.NotExtensible)
         // A brand is refused as well (PrivateMethodOrAccessorAdd under the proposal).
-        Assert((try ss.AddPrivate(&agent, locked, Brand, KeyHash(Brand), true, true)).fault == PrivateFault.NotExtensible)
+        Assert((try ss.AddPrivate(&agent, locked, Brand, KeyHash(Brand), PrivateKind.Method, true)).fault == PrivateFault.NotExtensible)
     }
     // The flag changes nothing on an extensible object, where a present name is still Present; on a non-extensible
     // one the proposal's extensible check comes first, so a present name there is NotExtensible.
-    Assert((try ss.AddPrivate(&agent, named, PrivY, KeyHash(PrivY), false, true)).fault == PrivateFault.None)
+    Assert((try ss.AddPrivate(&agent, named, PrivY, KeyHash(PrivY), PrivateKind.Field, true)).fault == PrivateFault.None)
     Assert(ss.CheckPrivateAdd(x.shape, PrivX, KeyHash(PrivX), true) == PrivateFault.Present)
     Assert(ss.CheckPrivateAdd(fx, PrivX, KeyHash(PrivX), true) == PrivateFault.NotExtensible)
     Assert(ss.CheckPrivateAdd(fx, PrivX, KeyHash(PrivX), false) == PrivateFault.Present)
@@ -270,7 +270,7 @@ test "L3-08 S12: an agent's shapes hold the keys they added, each visited once, 
     c7 := try ss.AddDataProperty(root, 7, AttrDefaultData)
     _ = try ss.AddDataProperty(c7, 8, AttrDefaultData)
     x := try AddField(&ss, &ag1, c7, PrivX)
-    b := try ss.AddPrivate(&ag1, x.shape, Brand, KeyHash(Brand), true, false)
+    b := try ss.AddPrivate(&ag1, x.shape, Brand, KeyHash(Brand), PrivateKind.Method, false)
     _ = try ss.Transition(some(&ag1), b.shape, DataEdge(9), false)
     // A non-add edge on an agent-local shape names no new key.
     _ = try ss.Transition(some(&ag1), b.shape, trusted.ShapeEdge(kind: EdgeSeal, attrs: 0, key: 0), false)

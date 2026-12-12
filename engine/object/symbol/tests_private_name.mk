@@ -197,7 +197,7 @@ test "L3-08 S12: an agent-local shape keyed by a private name keeps its owner an
     desc := Description(cl, name)
     // `class C { #secret = {} }` on a plain object: the field's shape is the agent's (S12), the value a nursery object.
     root := try ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(shape.InstanceOrdinary, 1, 2, 0, 0, 0))
-    add := try ss.AddPrivate(&agent, root, name, name_hash, false, false)
+    add := try ss.AddPrivate(&agent, root, name, name_hash, shape.PrivateKind.Field, false)
     Assert(add.fault == shape.PrivateFault.None && ss.GetShape(add.shape).owner == 1)
     val := NewObj(&c, &tbl, &pool, mut bt, mut chunks, mut agent_cx, mut n, root, word.Undefined).Must()
     obj := NewObj(&c, &tbl, &pool, mut bt, mut chunks, mut agent_cx, mut n, add.shape, word.Undefined).Must()

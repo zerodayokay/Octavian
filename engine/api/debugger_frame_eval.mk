@@ -120,7 +120,7 @@ ReadDebugFrameSlot(
             if !word.IsObject(callee) {
                 return none
             }
-            cw := closure.LoadCaptureAny(&h, word.RefIndex(callee), index)
+            cw := closure.LoadCaptureAny(h.Cage(), h.Blocks(), word.RefIndex(callee), index)
             match cap_kind {
                 lumen.CaptureKind.Value {
                     if word.IsSentinel(cw) || closure.IsTdz(cw) {
@@ -190,7 +190,7 @@ WriteDebugFrameSlotRooted(
             if !word.IsObject(callee) {
                 return
             }
-            cw := closure.LoadCaptureAny(&h, word.RefIndex(callee), b.index)
+            cw := closure.LoadCaptureAny(h.Cage(), h.Blocks(), word.RefIndex(callee), b.index)
             if !word.IsObject(cw) {
                 return
             }
