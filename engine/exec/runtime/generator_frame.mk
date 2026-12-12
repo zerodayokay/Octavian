@@ -9,6 +9,7 @@ import oct_heap.roots
 import oct_heap.stack
 import oct_heap.word
 import oct_object.closure
+import oct_object.string
 
 // The frame prefix is invariant across suspensions of one invocation.
 // Arguments follow, then local registers, then any overflow arguments.
@@ -79,7 +80,6 @@ SaveFrameIntoGen(env: mut Env, fp: u64, t: &Temps, x: &Exited, dest_reg: u32): w
 // No allocation or script while borrowing both frame and image. The
 // suspension map covers only registers, never the argument areas.
 SaveFrameWords(env: mut Env, fp: u64, t: &Temps, x: &Exited, arity: u32, regs: u32, len: u32): bool {
-    var h := HeapOf(mut *env.s)
     saved := word.RefIndex(GenSlotGet(&*env, word.RefIndex(t.Load(&*env.vs, 0)), GenSlotSavedRegs))
     if CaptureListLenIn(&*env, saved) != len {
         return false
@@ -87,10 +87,15 @@ SaveFrameWords(env: mut Env, fp: u64, t: &Temps, x: &Exited, arity: u32, regs: u
     img := FrameImage(&*env.code, &*env.vs, fp) else { return false }
     row := Trunc[u32](x.ins.operands[2].val)
     live := lumen.ImageSuspendMap(img.Bytes(), row, x.ins.pc, regs) else { return false }
+    return WriteSuspendedFrame(mut *env.s, &*env.vs, fp, saved, &live, arity, regs, len)
+}
+
+WriteSuspendedFrame(s: mut string.StrHeap, vs: &stack.VmStack, fp: u64, saved: u32, live: &lumen.SuspendMap, arity: u32, regs: u32, len: u32): bool {
+    var h := HeapOf(s)
     size := closure.CaptureListBytes(len)
     for i in 0..len -% FrameHeaderWords {
         keep := i < arity || i >= arity +% regs || live.KeepsReg(i -% arity)
-        v := if keep { env.vs.ReadFrameCell(fp, stack.CellArgsBase +% u64(i)) } else { word.Undefined }
+        v := if keep { vs.ReadFrameCell(fp, stack.CellArgsBase +% u64(i)) } else { word.Undefined }
         off := closure.CaptureListBytes(i +% FrameHeaderWords)
         if h.LoadValue(saved, size, off) != v && !h.StoreValue(saved, size, off, v) {
             return false
@@ -102,10 +107,8 @@ SaveFrameWords(env: mut Env, fp: u64, t: &Temps, x: &Exited, arity: u32, regs: u
 // A completed iterator may still be referenced. Keep its brand, state
 // and any pending requests, but release the entire execution context.
 DiscardGenExecution(env: mut Env, t: &Temps) {
-    var h := HeapOf(mut *env.s)
-    st := GenStateListIdx(&*env, word.RefIndex(t.Load(&*env.vs, 0))) else { return }
     for slot in [GenSlotCallee, GenSlotNewTarget, GenSlotThis, GenSlotResumeVal, GenSlotSavedRegs, GenSlotActiveFp] {
-        _ = h.StoreValue(st, closure.CaptureListBytes(GenStateLen), closure.CaptureListBytes(slot), word.Undefined)
+        _ = GenSlotSetRaw(env, t, 0, slot, word.Undefined)
     }
 }
 
