@@ -390,56 +390,6 @@ export JobQueue.SelfClosed(&self): bool {
     return self.self_closed
 }
 
-/// Records script source bytes and maps each compiled function index to `(span_idx, body_id)` (`A10`, `L6-08`).
-export JobQueue.RecordScriptSources(mut self, text: str, fns: []u32, bodies: []u32) {
-    self.RecordScriptBytes(text.AsBytes(), fns, bodies)
-}
-
-// Dynamic sources are already canonical WTF-8. Preserve those exact bytes
-// for function source ranges, and use a single bulk append per script.
-JobQueue.RecordScriptBytes(mut self, tb: []u8, fns: []u32, bodies: []u32) {
-    if fns.Len() != bodies.Len() || fns.Len() == 0 {
-        return
-    }
-    start := self.source_bytes.Len()
-    self.source_bytes.Extend(tb) else { return }
-    span_idx := self.script_spans.Len()
-    self.script_spans.Push(ScriptSpan(start: start, len: tb.Len())) else {
-        self.source_bytes.Truncate(start)
-        return
-    }
-    for i in 0..fns.Len() {
-        self.fn_bodies.Set(fns[i], FnBodyEntry(span_idx: span_idx, body_id: bodies[i])) else {}
-    }
-}
-
-/// Looks up the script source slice and `body_id` for `fn_index`, if compiled via `ScriptEvaluation` (`A10`, `L6-08`).
-export JobQueue.LookupFnBody(&self, fn_index: u32): ?(source: str, body_id: u32) from self {
-    entry := self.fn_bodies.Get(&fn_index) else { return none }
-    spans := self.script_spans.Items()
-    if entry.span_idx < 0 || entry.span_idx >= spans.Len() {
-        return none
-    }
-    sp := spans[entry.span_idx]
-    all := self.source_bytes.Items()
-    if sp.start < 0 || sp.start + sp.len > all.Len() {
-        return none
-    }
-    s := str.From(all[sp.start..(sp.start + sp.len)]) else { return none }
-    return some((source: s, body_id: entry.body_id))
-}
-
-/// Returns the `(span_idx, body_id)` entry for `fn_index` if registered (`L6-08`).
-export JobQueue.FnBodyEntryOf(&self, fn_index: u32): ?FnBodyEntry {
-    v := self.fn_bodies.Get(&fn_index) else { return none }
-    return some(*v)
-}
-
-/// Registers an `(span_idx, body_id)` entry for `fn_index` (e.g. an isolated recompile, `L6-08`).
-export JobQueue.RecordFnBodyEntry(mut self, fn_index: u32, entry: FnBodyEntry) {
-    self.fn_bodies.Set(fn_index, entry) else {}
-}
-
 /// Looks up a remote-compiled `isolated(f)` local `fn_index` keyed by its public closure cell index (`L6-08`).
 export JobQueue.LookupRemoteIsolatedFn(&self, pub_cell_idx: u32): ?u32 {
     v := self.remote_iso_fns.Get(&pub_cell_idx) else { return none }

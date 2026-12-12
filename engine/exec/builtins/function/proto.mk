@@ -266,11 +266,14 @@ const ToStringCells: u64 = 1
 
 // ECMA-262 20.2.3.5 Function.prototype.toString (sec-function.prototype.tostring)
 /// The native of Function.prototype.toString: the source text of `this`, or a sentinel.
-// OCT: every function answers the NativeFunction form when the code record does not provide [[SourceText]].
 export ToStringNative(env: mut runtime.Env, fp: u64): word.Value {
     // 1. Let func be the this value. 5. Throw a TypeError exception (not callable).
     if !runtime.IsCallable(env, runtime.ThisArg(&*env, fp)) {
         return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Function.prototype.toString requires that 'this' be a Function")
+    }
+    // 2. A verified source range is available for script closures.
+    if src := runtime.FunctionSource(env, runtime.ThisArg(&*env, fp)) {
+        return src
     }
     t := runtime.Reserve(env, fp, 0, ToStringCells) else {
         return word.Exc

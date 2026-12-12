@@ -71,6 +71,7 @@ iterator_pipeline pass
 bind_collection pass
 argument_lists pass
 function_realms pass
+function_source pass
 error_and_json pass
 class_names pass
 dynamic_references pass
