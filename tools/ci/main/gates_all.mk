@@ -334,7 +334,7 @@ RunLiveG5(sys: &System, root: str, bins: str): OutOfMemory!bool {
     return ok
 }
 
-/// Runs G7 live gate: `oct_perimeter` (strict ceiling check) and `oct_lint` (carried-baseline check).
+/// Runs G7 live gate: `oct_perimeter` (strict ceiling check) and `oct_lint` (all findings fail).
 RunLiveG7(sys: &System, root: str, bins: str): OutOfMemory!bool {
     a := sys.arena
     perim := try ToolExePath(a, bins, "oct_perimeter")

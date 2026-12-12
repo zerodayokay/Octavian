@@ -3,7 +3,7 @@
 # Usage:
 #   Fast lane inner-loop gate (check + member tests + perimeter + smoke, skips slow mk-query lint):
 #     .\tools\quick-gate.ps1 -Members ./engine/exec,./engine/heap -Fast
-#   Full merge gate (adds full carried-baseline oct_lint including CS38 raw-across-collect):
+#   Full merge gate (adds full oct_lint including CS38 raw-across-collect):
 #     .\tools\quick-gate.ps1 -Members ./engine/exec,./engine/heap -All
 #   Scoped fast check (check only -Members instead of ./... during rapid iteration):
 #     .\tools\quick-gate.ps1 -Members ./engine/exec -CheckMembers -Smoke
@@ -12,7 +12,7 @@
 #   (a) mk check -j <Jobs> ./... (or each -Members path when -CheckMembers is set); failure stops later steps
 #   (b) mk test -j <Jobs> <member> for each -Members path
 #   (c) -Perimeter: build ./tools/perimeter, run oct_perimeter.exe (enforces SX1, SX2, SX5)
-#   (d) -Lint (or -NoQueryLint): build ./tools/lint, run oct_lint.exe against tests\lint\carried-baseline.txt
+#   (d) -Lint (or -NoQueryLint): build ./tools/lint, run oct_lint.exe
 #   (e) -Smoke: build ./cmd/octavian, verify the complete smoke manifest with Python 3
 # Exit 0 only when every enabled step passes; 1 when a step fails; 2 for a usage or setup error.
 #Requires -Version 7.0
@@ -145,92 +145,16 @@ try {
         }
     }
 
-    # (d) lint: every rule against carried baseline (or fast --no-query lexical lint)
+    # (d) Lint. Require a successful exit and a complete report.
     if ($Lint -or $NoQueryLint) {
-        $stepLabel = if ($Lint) { 'lint (carried baseline)' } else { 'lint (--no-query)' }
+        $stepLabel = if ($Lint) { 'lint' } else { 'lint (--no-query)' }
         Invoke-Step $stepLabel {
             if (-not (Invoke-Mk @('build', '-j', "$Jobs", './tools/lint'))) { return $false }
-            $baselinePath = Join-Path $repoRoot 'tests\lint\carried-baseline.txt'
-            $baseline = @{}
-            if (Test-Path -LiteralPath $baselinePath) {
-                foreach ($line in Get-Content -LiteralPath $baselinePath -Encoding UTF8) {
-                    $t = $line.Trim()
-                    if ($t -eq '' -or $t.StartsWith('#')) { continue }
-                    if ($t -notmatch '^([a-z0-9-]+)\s+(\S+)\s+(\d+)$') { Write-Gate "bad baseline line: $t"; return $false }
-                    $baseline["$($Matches[1])|$($Matches[2])"] = [int]$Matches[3]
-                }
-            } else {
-                Write-Gate "no baseline at $baselinePath; every count's baseline is 0"
-            }
             $lintArgs = if ($Lint) { @() } else { @('--no-query') }
             $out = & (Join-Path $repoRoot 'oct_lint.exe') @lintArgs 2>&1 | ForEach-Object { "$_" }
             $code = $LASTEXITCODE
-            $summary = $out | Where-Object { $_ -match '^oct_lint: (ok|\d+ violation\(s\))$' } | Select-Object -Last 1
-            $want = $null
-            if ($summary -eq 'oct_lint: ok') { $want = 0 }
-            elseif ($summary -match '^oct_lint: (\d+) violation\(s\)$') { $want = [int]$Matches[1] }
-            $wantCode = if ($want -eq 0) { 0 } else { 1 }
-            if ($null -eq $want -or $code -ne $wantCode) {
-                $out | Select-Object -Last 40 | ForEach-Object { [Console]::Out.WriteLine("  $_") }
-                Write-Gate "oct_lint exited $code with summary $(if ($summary) { "'$summary'" } else { 'none' }); treated as a crash"
-                return $false
-            }
-            $perRule = @{}
-            $byKey = @{}
-            $keyLines = @{}
-            $rawByFile = @{}
-            $findingCount = 0
-            $ruleDidNotRun = $null
-            foreach ($line in $out) {
-                if ($line -notmatch '^(.+?):\d+: \[([a-z0-9-]+)\]') { continue }
-                $file = $Matches[1]; $rule = $Matches[2]
-                $findingCount++
-                $perRule[$rule] = 1 + [int]$perRule[$rule]
-                $key = "$rule|$file"
-                $byKey[$key] = 1 + [int]$byKey[$key]
-                if (-not $keyLines.ContainsKey($key)) { $keyLines[$key] = [System.Collections.Generic.List[string]]::new() }
-                $keyLines[$key].Add($line)
-                if ($line -match 'cannot locate pinned mk binary') { $ruleDidNotRun = $line }
-                if ($rule -eq 'raw-across-collect') {
-                    $rawByFile[$file] = 1 + [int]$rawByFile[$file]
-                }
-            }
-            $info = ($perRule.Keys | Sort-Object | ForEach-Object { "$_=$($perRule[$_])" }) -join ' '
-            Write-Gate "lint: $summary; by rule: $info"
-            if ($findingCount -ne $want) {
-                Write-Gate "oct_lint's summary says $want violation(s) but $findingCount finding lines were read; output lost"
-                return $false
-            }
-            if ($Lint) {
-                if ($ruleDidNotRun) {
-                    Write-Gate "raw-across-collect did not run: $ruleDidNotRun"
-                    return $false
-                }
-                $rawBase = ($baseline.Keys | Where-Object { $_.StartsWith('raw-across-collect|') } | ForEach-Object { $baseline[$_] } | Measure-Object -Sum).Sum
-                if ([int]$rawBase -gt 0 -and $rawByFile.Count -eq 0) {
-                    Write-Gate "raw-across-collect reported nothing against a baseline of $rawBase; the rule did not run, or the sweep emptied it and the baseline must be emptied too"
-                    return $false
-                }
-            }
-            $ok = $true
-            foreach ($key in ($byKey.Keys | Sort-Object)) {
-                $have = $byKey[$key]
-                $base = if ($baseline.ContainsKey($key)) { $baseline[$key] } else { 0 }
-                if ($have -gt $base) {
-                    $ok = $false
-                    Write-Gate "lint: [$($key.Replace('|', '] ')) has $have, baseline $base"
-                    $keyLines[$key] | ForEach-Object { [Console]::Out.WriteLine("  $_") }
-                }
-            }
-            if ($Lint) {
-                $below = @($baseline.Keys | Where-Object { [int]$byKey[$_] -lt $baseline[$_] } | Sort-Object)
-                if ($below.Count -gt 0) {
-                    Write-Gate "lint below baseline (lower tests\lint\carried-baseline.txt): $($below | ForEach-Object { "$_ $([int]$byKey[$_])<$($baseline[$_])" })"
-                }
-                $total = ($rawByFile.Values | Measure-Object -Sum).Sum
-                Write-Gate "raw-across-collect total $([int]$total); fatal over baseline: $(-not $ok)"
-            }
-            return $ok
+            foreach ($line in $out) { Write-Gate $line }
+            return ($code -eq 0 -and $out -contains 'oct_lint: ok')
         }
     }
 

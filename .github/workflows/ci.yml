@@ -5,7 +5,7 @@
 #
 # What: three parallel jobs on GitHub-hosted runners:
 #   - check-fmt (ubuntu-24.04): `mk fmt --check`, `mk check --all-targets`,
-#     `oct_perimeter`, `oct_lint --baseline tests/lint/carried-baseline.txt`,
+#     `oct_perimeter`, `oct_lint`,
 #     `oct_helios_rules --check`, and `tools/workspace/layout.py` drift check.
 #   - test-windows (windows-latest): full workspace `mk test ./...`, `oct_header
 #     check`, `oct_abitest`, `oct_cagetest` (`--self-test` & `--planted-fail`),
@@ -107,7 +107,7 @@ jobs:
             mk build -j 4 "$pkg"
           done
           ./oct_perimeter
-          ./oct_lint --baseline tests/lint/carried-baseline.txt
+          ./oct_lint
           ./oct_helios_rules --check
 
       - name: Workspace layout manifest drift check
