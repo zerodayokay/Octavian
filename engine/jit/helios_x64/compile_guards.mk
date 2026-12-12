@@ -8,6 +8,35 @@ import layout
 import masm_x64
 import oct_heap.word
 
+// A successful overflow check makes a zero product equivalent to at
+// least one zero input. Reuse the product only if the exact operands
+// and result are still in their registers after that check.
+PipeCheckedProduct(f: &helios_ir.MachFunc, al: &helios_ir.MachAlloc, k: int, ii: u32): ?masm_x64.Gpr {
+    if k < 2 || f.InstAt(ii - 2).op != u16(MopX64.Imul32) { return none }
+    guard := f.InstAt(ii - 1)
+    if guard.op != u16(MopX64.ExitIf) || guard.imm != u64(u8(masm_x64.Cond.O)) ||
+        al.MovesAt(helios_ir.PointAfter(ii - 2)).Len() != 0 ||
+        al.MovesAt(helios_ir.PointBefore(ii - 1)).Len() != 0 ||
+        al.MovesAt(helios_ir.PointAfter(ii - 1)).Len() != 0 ||
+        al.MovesAt(helios_ir.PointBefore(ii)).Len() != 0 {
+        return none
+    }
+    m := f.Operands(ii - 2)
+    p := f.Operands(ii)
+    if m.Len() != 3 || m[1].vreg != p[0].vreg || m[2].vreg != p[1].vreg {
+        return none
+    }
+    dst := al.OperandLoc(f, ii - 2, 0)
+    if dst.kind != helios_ir.LocKind.Gpr || dst.Gpr() == helios_ir.Gpr.R11 || IselBadLocation(dst) {
+        return none
+    }
+    for j in 0..2 {
+        input := al.OperandLoc(f, ii, j)
+        if input.Same(dst) || !input.Same(al.OperandLoc(f, ii - 2, j + 1)) { return none }
+    }
+    return some(PipeMasmGpr(dst.Gpr()))
+}
+
 PipeTryEmitGuard3Op(ctx: mut PipeEmitCtx, blk: &helios_ir.MachBlock, k: int, ii: u32): layout.CompileError!bool {
     if k + 2 >= int(blk.ninsts) {
         return false
@@ -82,9 +111,19 @@ PipeTryEmitGuard3Op(ctx: mut PipeEmitCtx, blk: &helios_ir.MachBlock, k: int, ii:
         b_gpr := PipeMasmGpr(b_loc.Gpr())
         exit_lbl := try PipeExitLabelFor(ctx, ii + 2, false)
         e := mut ctx.code.enc
-        check_b := e.NewLabel()
         done := e.NewLabel()
         w := masm_x64.Width.W32
+        if product := PipeCheckedProduct(f, al, k, ii) {
+            e.TestRR(w, product, product)
+            e.JccRelax(masm_x64.Cond.Ne, done)
+            e.TestRR(w, a_gpr, a_gpr)
+            e.JccRelax(masm_x64.Cond.L, exit_lbl)
+            e.TestRR(w, b_gpr, b_gpr)
+            e.JccRelax(masm_x64.Cond.L, exit_lbl)
+            e.Bind(done)
+            return true
+        }
+        check_b := e.NewLabel()
         e.TestRR(w, a_gpr, a_gpr)
         e.JccRelax(masm_x64.Cond.E, check_b)
         e.TestRR(w, b_gpr, b_gpr)

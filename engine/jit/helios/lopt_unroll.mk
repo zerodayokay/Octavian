@@ -194,7 +194,13 @@ LoptCountedPlan(g: &helios_ir.Graph, f: &LoptFacts, l: LoopId): ?LoptUnrollPlan 
         if !up && !down {
             continue
         }
-        target := if eff.has_poll && !eff.has_string_concat { 40 } else { LoptUnrollTarget }
+        target := if eff.has_dispatch && !eff.safepoint && eff.writes.IsEmpty() {
+            LoptDispatchTarget
+        } else if eff.has_poll && !eff.has_string_concat {
+            40
+        } else {
+            LoptUnrollTarget
+        }
         factor := if size * 4 <= target { 4 } else { 2 }
         drop_inner_polls := factor == 4 || eff.has_string_concat
         bn := up && iv.cmp == helios_ir.CmpCode.Lt && iv.step == 1 && LoptIsNonNegChunkBound(g, f, l, iv.phi, iv.start, iv.bound)
