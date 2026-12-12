@@ -8,6 +8,7 @@ array_batches.js
 arraybuffer.js
 async_cleanup.js
 atomics.js
+await_reuse.js
 bigint.js
 bigint_conv.js
 bind_collection.js
@@ -80,6 +81,7 @@ primitive_patterns.js
 print_unicode.js
 private_eval.js
 promise_combinators.js
+promise_guards.js
 promise_jobs.js
 promise_try.js
 property_key_order.js
@@ -125,3 +127,4 @@ weak_collections.js
 weak_gc.js
 well_known_symbols.js
 wide_closures.js
+yield_queue.js
