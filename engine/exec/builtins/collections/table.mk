@@ -3,6 +3,7 @@
 // How: Stores interleaved entries (`[key, (val,) meta, seq]`) and bucket indices in `InstanceInternalOverflow` with 48-bit monotonic `seq` numbers and `compact_gen` counters so cursors resume in O(1) amortized (O(log n) binary search after compaction) across mutations; implemented directly over overflow cells because `TableStore` views borrow `ObjectHeap`/`Arena`.
 
 import oct_base.coll
+import oct_heap.barrier
 import oct_heap.cage
 import oct_heap.stack
 import oct_heap.trusted
@@ -212,21 +213,12 @@ AllocTableCell(env: mut runtime.Env, ecap: u32, stride: u32, next_seq: u64, comp
         _ = runtime.InternalIn(env)
         return none
     }
-    var s := TSlotBuckets
-    first_entry := EntrySlot(ecap, stride, 0)
-    for s < first_entry {
-        if !h.StoreRaw64(idx, size, SlotOff(s), u64(coll.EmptyBucket)) {
-            _ = runtime.InternalIn(env)
-            return none
-        }
-        s = s +% 1
-    }
-    for s < slots {
-        if !h.InitValue(idx, size, SlotOff(s), word.Undefined) {
-            _ = runtime.InternalIn(env)
-            return none
-        }
-        s = s +% 1
+    // The cell is not published yet and Undefined has no outgoing edge.
+    first := EntrySlot(ecap, stride, 0)
+    if !env.s.bt.FillRawSlots(env.s.c, idx, size, SlotOff(TSlotBuckets), first -% TSlotBuckets, u64(coll.EmptyBucket)) ||
+        !env.s.bt.FillRawSlots(env.s.c, idx, size, SlotOff(first), slots -% first, word.Undefined) {
+        _ = runtime.InternalIn(env)
+        return none
     }
     return some(tv)
 }
@@ -418,19 +410,66 @@ CollectionFind(env: mut runtime.Env, temps: &runtime.Temps, col_slot: u64, key_s
     key_hash := lookup.key_hash else {
         return (found: false, val: word.Undefined, ok: lookup.ok)
     }
-    tbl_idx := TableRefOf(&*env, word.RefIndex(temps.Load(&*env.vs, col_slot)))
+    return FindPrepared(&*env, word.RefIndex(temps.Load(&*env.vs, col_slot)), temps.Load(&*env.vs, key_slot), key_hash, stride)
+}
+
+FindPrepared(env: &runtime.Env, col_idx: u32, key: word.Value, key_hash: u32, stride: u32): (found: bool, val: word.Value, ok: bool) {
+    tbl_idx := TableRefOf(env, col_idx)
     if tbl_idx == 0 {
         return (found: false, val: word.Undefined, ok: true)
     }
-    tv := ViewTable(&*env, tbl_idx, stride)
-    if tv.cap == 0 || TableLive(&*env, &tv) == 0 {
+    tv := ViewTable(env, tbl_idx, stride)
+    if tv.cap == 0 || TableLive(env, &tv) == 0 {
         return (found: false, val: word.Undefined, ok: true)
     }
-    i := ProbeTable(&*env, &tv, temps.Load(&*env.vs, key_slot), key_hash).entry else {
+    i := ProbeTable(env, &tv, key, key_hash).entry else {
         return (found: false, val: word.Undefined, ok: true)
     }
-    val := if stride == StrideMap { EntryVal(&*env, &tv, i) } else { word.Undefined }
+    val := if stride == StrideMap { EntryVal(env, &tv, i) } else { word.Undefined }
     return (found: true, val: val, ok: true)
+}
+
+// Only strings can allocate or throw while preparing a lookup key.
+// An object without an identity hash has never been inserted.
+ReadCollection(env: &runtime.Env, col_idx: u32, arg: word.Value, stride: u32, get: bool): ?word.Value {
+    if word.IsString(arg) { return none }
+    key := CanonicalizeKeyedCollectionKey(arg)
+    key_hash := if word.IsObject(key) {
+        h := ExistingIdentityHash(env, word.RefIndex(key)) else {
+            return some(if get { word.Undefined } else { word.False })
+        }
+        h
+    } else {
+        PrimitiveHash(env, key)
+    }
+    res := FindPrepared(env, col_idx, key, key_hash, stride)
+    return some(if get { res.val } else { word.BoxBool(res.found) })
+}
+
+// Reuse the caller's frame as the root set while no allocation can
+// occur. Decline before the first write if a grow or compaction could
+// invalidate the table view. All stores still use the same barriers.
+WriteCollection(env: mut runtime.Env, receiver: word.Value, arg: word.Value, val: word.Value, stride: u32): ?word.Value {
+    if word.IsString(arg) { return none }
+    key := CanonicalizeKeyedCollectionKey(arg)
+    key_hash := if word.IsObject(key) {
+        ExistingIdentityHash(&*env, word.RefIndex(key)) else { return none }
+    } else {
+        PrimitiveHash(&*env, key)
+    }
+    idx := TableRefOf(&*env, word.RefIndex(receiver))
+    if idx == 0 { return none }
+    tv := ViewTable(&*env, idx, stride)
+    pr := ProbeTable(&*env, &tv, key, key_hash)
+    if entry := pr.entry {
+        res := UpdateEntry(env, &tv, entry, val, stride, true)
+        return some(if res.ok { receiver } else { word.Exc })
+    }
+    used := TableUsed(&*env, &tv)
+    if used >= tv.cap || TableNextSeq(&*env, &tv) >= MaxSeq { return none }
+    live := TableLive(&*env, &tv)
+    out := AppendEntry(env, &tv, key, val, key_hash, pr.bucket, live, used, stride)
+    return some(if out.ok { receiver } else { word.Exc })
 }
 
 /// Allocation-free membership check for a key already canonicalized/prepared (or primitive/object) in `col_idx`.
@@ -463,17 +502,7 @@ CollectionPut(env: mut runtime.Env, temps: &runtime.Temps, col_slot: u64, key_sl
     var tv := ViewTable(&*env, tbl_idx, stride)
     var pr := ProbeTable(&*env, &tv, temps.Load(&*env.vs, key_slot), key_hash)
     if existing_idx := pr.entry {
-        if stride == StrideMap && overwrite {
-            var h := runtime.HeapOf(mut *env.s)
-            s := EntrySlot(tv.cap, stride, existing_idx)
-            if !h.StoreValue(tv.idx, tv.size, SlotOff(s +% 1), temps.Load(&*env.vs, val_slot)) {
-                _ = runtime.InternalIn(env)
-                return (inserted: false, existing: word.Undefined, ok: false)
-            }
-            return (inserted: false, existing: word.Undefined, ok: true)
-        }
-        val := if stride == StrideMap { EntryVal(&*env, &tv, existing_idx) } else { word.Undefined }
-        return (inserted: false, existing: val, ok: true)
+        return UpdateEntry(env, &tv, existing_idx, temps.Load(&*env.vs, val_slot), stride, overwrite)
     }
     var live := TableLive(&*env, &tv)
     var used := TableUsed(&*env, &tv)
@@ -494,25 +523,51 @@ CollectionPut(env: mut runtime.Env, temps: &runtime.Temps, col_slot: u64, key_sl
         }
         pr = ProbeTable(&*env, &tv, temps.Load(&*env.vs, key_slot), key_hash)
     }
-    seq := TableNextSeq(&*env, &tv) +% 1
+    return AppendEntry(env, &tv, temps.Load(&*env.vs, key_slot), temps.Load(&*env.vs, val_slot),
+        key_hash, pr.bucket, live, used, stride)
+}
+
+UpdateEntry(
+    env: mut runtime.Env, tv: &TableView, existing_idx: u32, val: word.Value, stride: u32, overwrite: bool,
+): (inserted: bool, existing: word.Value, ok: bool) {
+    if stride == StrideMap && overwrite {
+        var h := runtime.HeapOf(mut *env.s)
+        s := EntrySlot(tv.cap, stride, existing_idx)
+        if !h.StoreValue(tv.idx, tv.size, SlotOff(s +% 1), val) {
+            _ = runtime.InternalIn(env)
+            return (inserted: false, existing: word.Undefined, ok: false)
+        }
+        return (inserted: false, existing: word.Undefined, ok: true)
+    }
+    old := if stride == StrideMap { EntryVal(&*env, tv, existing_idx) } else { word.Undefined }
+    return (inserted: false, existing: old, ok: true)
+}
+
+AppendEntry(
+    env: mut runtime.Env, tv: &TableView, key: word.Value, val: word.Value, key_hash: u32, bucket: u32, live: u32,
+    used: u32, stride: u32,
+): (inserted: bool, existing: word.Value, ok: bool) {
+    seq := TableNextSeq(&*env, tv) +% 1
     if seq > MaxSeq {
         _ = runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Collection sequence limit exceeded")
         return (inserted: false, existing: word.Undefined, ok: false)
     }
     es := EntrySlot(tv.cap, stride, used)
-    bucket := pr.bucket
     var h := runtime.HeapOf(mut *env.s)
-    if !h.StoreValue(tv.idx, tv.size, SlotOff(es), temps.Load(&*env.vs, key_slot)) {
+    if !h.StoreValue(tv.idx, tv.size, SlotOff(es), key) {
         _ = runtime.InternalIn(env)
         return (inserted: false, existing: word.Undefined, ok: false)
     }
-    if stride == StrideMap && !h.StoreValue(tv.idx, tv.size, SlotOff(es +% 1), temps.Load(&*env.vs, val_slot)) {
+    if stride == StrideMap && !h.StoreValue(tv.idx, tv.size, SlotOff(es +% 1), val) {
         _ = runtime.InternalIn(env)
         return (inserted: false, existing: word.Undefined, ok: false)
     }
     meta_off: u32 = if stride == StrideMap { 2 } else { 1 }
     seq_off: u32 = if stride == StrideMap { 3 } else { 2 }
-    if !SetTableRaw64(&*env, &tv, es +% meta_off, MetaOf(key_hash)) || !SetTableRaw64(&*env, &tv, es +% seq_off, seq) || !SetTableRaw64(&*env, &tv, TSlotNextSeq, seq) || !SetTableRaw64(&*env, &tv, TSlotBuckets +% bucket, u64(used)) || !SetTableCounts(&*env, &tv, live +% 1, used +% 1) {
+    offsets := [SlotOff(es +% meta_off), SlotOff(es +% seq_off), SlotOff(TSlotNextSeq),
+        SlotOff(TSlotBuckets +% bucket), SlotOff(TSlotLive), SlotOff(TSlotUsed)]
+    values := [MetaOf(key_hash), seq, seq, u64(used), u64(live +% 1), u64(used +% 1)]
+    if !env.s.bt.StoreRawFields(env.s.c, tv.idx, tv.size, &offsets, &values) {
         _ = runtime.InternalIn(env)
         return (inserted: false, existing: word.Undefined, ok: false)
     }
@@ -604,26 +659,36 @@ CollectionClear(env: mut runtime.Env, fp: u64, stride: u32): bool {
     if used == 0 {
         return true
     }
-    meta_off: u32 = if stride == StrideMap { 2 } else { 1 }
-    var h := runtime.HeapOf(mut *env.s)
-    var i: u32 = 0
-    for i < used {
-        es := EntrySlot(tv.cap, stride, i)
-        if (h.LoadValue(tv.idx, tv.size, SlotOff(es +% meta_off)) & TLiveBit) != 0 {
-            if !h.StoreValue(tv.idx, tv.size, SlotOff(es), word.Undefined) {
-                _ = runtime.InternalIn(env)
-                return false
-            }
-            if stride == StrideMap && !h.StoreValue(tv.idx, tv.size, SlotOff(es +% 1), word.Undefined) {
-                _ = runtime.InternalIn(env)
-                return false
-            }
-            if !h.StoreRaw64(tv.idx, tv.size, SlotOff(es +% meta_off), 0) {
-                _ = runtime.InternalIn(env)
-                return false
-            }
+    // During marking the old keys and values must still be logged. When
+    // idle, reset all used entries to their initial state in one pass.
+    if env.s.agent_cx.barrier_state == barrier.BarrierStateIdle && (env.s.agent_cx.stress & barrier.StressBarrierSlow) == 0 {
+        first := EntrySlot(tv.cap, stride, 0)
+        if used > tv.cap || !env.s.bt.FillRawSlots(env.s.c, tv.idx, tv.size, SlotOff(first), used *% stride, word.Undefined) {
+            _ = runtime.InternalIn(env)
+            return false
         }
-        i = i +% 1
+    } else {
+        var h := runtime.HeapOf(mut *env.s)
+        meta_off: u32 = if stride == StrideMap { 2 } else { 1 }
+        var i: u32 = 0
+        for i < used {
+            es := EntrySlot(tv.cap, stride, i)
+            if (h.LoadValue(tv.idx, tv.size, SlotOff(es +% meta_off)) & TLiveBit) != 0 {
+                if !h.StoreValue(tv.idx, tv.size, SlotOff(es), word.Undefined) {
+                    _ = runtime.InternalIn(env)
+                    return false
+                }
+                if stride == StrideMap && !h.StoreValue(tv.idx, tv.size, SlotOff(es +% 1), word.Undefined) {
+                    _ = runtime.InternalIn(env)
+                    return false
+                }
+                if !h.StoreRaw64(tv.idx, tv.size, SlotOff(es +% meta_off), 0) {
+                    _ = runtime.InternalIn(env)
+                    return false
+                }
+            }
+            i = i +% 1
+        }
     }
     if !ResetBuckets(&*env, &tv) {
         _ = runtime.InternalIn(env)

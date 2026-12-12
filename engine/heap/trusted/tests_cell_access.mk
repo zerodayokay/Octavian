@@ -84,6 +84,17 @@ test "CellBytes spans a cell's body after one HV4 check, refuses word 0 and anyt
     Assert(bt.CellLoadValue(&c, idx, size, 32) == 7 && bt.CellLoadValue(&c, idx, size, 40) == 7)
     Assert(bt.CellLoadValue(&c, idx, size, 24) == 0x1F1E_1D1C_1B1A_1918)
 
+    // A bad final field must not change the first one.
+    edits := [u64(5), u64(9)]
+    Assert(!bt.StoreRawFields(&c, idx, size, &[u64(32)], &edits))
+    Assert(!bt.StoreRawFields(&c, idx, size, &[u64(32), 48], &edits))
+    Assert(!bt.StoreRawFields(&c, idx, size, &[u64(32), 39], &edits))
+    Assert(!bt.StoreRawFields(&c, idx, size, &[u64(32), 0], &edits))
+    Assert(bt.CellLoadValue(&c, idx, size, 32) == 7)
+    Assert(bt.StoreRawFields(&c, idx, size, &[u64(40), 32], &edits))
+    Assert(bt.CellLoadValue(&c, idx, size, 32) == 9 && bt.CellLoadValue(&c, idx, size, 40) == 5)
+    Assert(bt.FillRawSlots(&c, idx, size, 32, 2, 7))
+
     Assert(!bt.FillRaw32Slots(&c, idx, size, 37, 1, 42))
     Assert(!bt.FillRaw32Slots(&c, idx, size, 36, 4, 42))
     Assert(!bt.FillRaw32Slots(&c, idx, size, 4, 1, 42))

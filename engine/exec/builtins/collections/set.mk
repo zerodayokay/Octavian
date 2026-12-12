@@ -92,12 +92,17 @@ export SetProtoAdd(env: mut runtime.Env, fp: u64): word.Value {
     _ = RequireSet(env, fp) else {
         return word.Exc
     }
+    receiver := runtime.ThisArg(&*env, fp)
+    arg := runtime.Arg(&*env, fp, 0)
+    if result := WriteCollection(env, receiver, arg, arg, StrideSet) {
+        return result
+    }
     t := runtime.Reserve(env, fp, 1, 2) else {
         return word.Exc
     }
     defer runtime.Release(env, t)
     t.Store(mut *env.vs, 0, runtime.ThisArg(&*env, fp))
-    t.Store(mut *env.vs, 1, CanonicalizeKeyedCollectionKey(runtime.Arg(&*env, fp, 0)))
+    t.Store(mut *env.vs, 1, runtime.Arg(&*env, fp, 0))
     put := CollectionPut(env, &t, 0, 1, 1, StrideSet, true)
     if !put.ok {
         return word.Exc
@@ -188,8 +193,11 @@ export SetProtoForEach(env: mut runtime.Env, fp: u64): word.Value {
 // ECMA-262 24.2.4.8 Set.prototype.has (sec-set.prototype.has)
 /// `Set.prototype.has(value)`.
 export SetProtoHas(env: mut runtime.Env, fp: u64): word.Value {
-    _ = RequireSet(env, fp) else {
+    idx := RequireSet(env, fp) else {
         return word.Exc
+    }
+    if result := ReadCollection(&*env, idx, runtime.Arg(&*env, fp, 0), StrideSet, false) {
+        return result
     }
     t := runtime.Reserve(env, fp, 1, 2) else {
         return word.Exc

@@ -1,5 +1,5 @@
 // Why: strings, scans, and hashes need zero-copy byte spans and atomic aux8/aux16 accessors over live object-cage cells after a single HV4 bounds check.
-// What: BlockTable.CellBytes, CellWriteBytes, WriteBufferBytes, MoveBufferBytes, FillRawSlots, CellLoadAux8, CellStoreAux8, CellFetchOrAux8, and CellLoadAux16.
+// What: BlockTable.CellBytes, CellWriteBytes, WriteBufferBytes, MoveBufferBytes, FillRawSlots, StoreRawFields, CellLoadAux8, CellStoreAux8, CellFetchOrAux8, and CellLoadAux16.
 // How: validates the cell and byte range (>= offset 8, excluding word 0) once via CellSpanAddr, asserts in non-Release builds on refusal, and accesses aux8/aux16 atomically at sub-word width.
 
 import cage
@@ -93,6 +93,24 @@ export BlockTable.FillRawSlots(&self, c: &cage.Cage, idx: u32, cell_size: u64, o
     for i in 0..count {
         // relaxed; the same tear-free slot update as CellStoreValue under concurrent marking.
         RawAtomicU64(u64(addr) +% u64(i) *% 8).Store(value, atomic.Relaxed)
+    }
+    return true
+}
+
+/// Patch non-reference fields of one cell. Reject the whole patch if
+/// any field is misaligned or out of bounds. As with FillRawSlots, the
+/// caller must rule out both old and new edges that require barriers.
+export BlockTable.StoreRawFields(
+    &self, c: &cage.Cage, idx: u32, size: u64, offsets: []u64, values: []u64,
+): bool {
+    if offsets.Len() != values.Len() { return false }
+    r := self.ReadCell(c, idx, size) else { return false }
+    for off in offsets {
+        if off < cage.CellHeaderBytes || off % InitSlotWidth != 0 || off >= size { return false }
+    }
+    for i in 0..offsets.Len() {
+        // relaxed; matches CellStoreValue. Fields are tear-free individually.
+        RawAtomicU64(u64(r.addr) +% offsets[i]).Store(values[i], atomic.Relaxed)
     }
     return true
 }

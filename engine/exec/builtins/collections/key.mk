@@ -33,9 +33,6 @@ export CanonicalizeKeyedCollectionKey(key: word.Value): word.Value {
 PrepareKey(env: mut runtime.Env, t: &runtime.Temps, key_slot: u64): ?u32 {
     k := CanonicalizeKeyedCollectionKey(t.Load(&*env.vs, key_slot))
     t.Store(mut *env.vs, key_slot, k)
-    if word.IsNumber(k) {
-        return some(hash.MixF64(value.NumberValue(k), env.s.secret))
-    }
     if word.IsString(k) {
         res := env.s.Flattened(word.RefIndex(k)) else {
             _ = runtime.InternalIn(env)
@@ -51,13 +48,21 @@ PrepareKey(env: mut runtime.Env, t: &runtime.Temps, key_slot: u64): ?u32 {
     if word.IsObject(k) {
         return ObjectIdentityHash(env, t, key_slot)
     }
+    return some(PrimitiveHash(&*env, k))
+}
+
+// The caller has canonicalized numbers and excluded objects and strings.
+PrimitiveHash(env: &runtime.Env, k: word.Value): u32 {
+    if word.IsNumber(k) {
+        return hash.MixF64(value.NumberValue(k), env.s.secret)
+    }
     if word.IsSymbol(k) {
-        return some(symbol.KeyHash(env.s.Cells(), word.RefIndex(k)))
+        return symbol.KeyHash(env.s.Cells(), word.RefIndex(k))
     }
     if word.IsBigInt(k) {
-        return some(HashBigInt(&*env, word.RefIndex(k)))
+        return HashBigInt(env, word.RefIndex(k))
     }
-    return some(hash.MixU64(k, env.s.secret))
+    return hash.MixU64(k, env.s.secret)
 }
 
 /// Draws the next 32-bit non-zero identity hash from the agent's object-state record.

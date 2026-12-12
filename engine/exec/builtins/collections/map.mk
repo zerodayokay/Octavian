@@ -295,8 +295,11 @@ export MapProtoForEach(env: mut runtime.Env, fp: u64): word.Value {
 // ECMA-262 24.1.3.6 Map.prototype.get (sec-map.prototype.get)
 /// `Map.prototype.get(key)`.
 export MapProtoGet(env: mut runtime.Env, fp: u64): word.Value {
-    _ = RequireMap(env, fp) else {
+    idx := RequireMap(env, fp) else {
         return word.Exc
+    }
+    if result := ReadCollection(&*env, idx, runtime.Arg(&*env, fp, 0), StrideMap, true) {
+        return result
     }
     t := runtime.Reserve(env, fp, 1, 2) else {
         return word.Exc
@@ -370,8 +373,11 @@ export MapProtoGetOrInsertComputed(env: mut runtime.Env, fp: u64): word.Value {
 // ECMA-262 24.1.3.9 Map.prototype.has (sec-map.prototype.has)
 /// `Map.prototype.has(key)`.
 export MapProtoHas(env: mut runtime.Env, fp: u64): word.Value {
-    _ = RequireMap(env, fp) else {
+    idx := RequireMap(env, fp) else {
         return word.Exc
+    }
+    if result := ReadCollection(&*env, idx, runtime.Arg(&*env, fp, 0), StrideMap, false) {
+        return result
     }
     t := runtime.Reserve(env, fp, 1, 2) else {
         return word.Exc
@@ -406,12 +412,18 @@ export MapProtoSet(env: mut runtime.Env, fp: u64): word.Value {
     _ = RequireMap(env, fp) else {
         return word.Exc
     }
+    receiver := runtime.ThisArg(&*env, fp)
+    arg := runtime.Arg(&*env, fp, 0)
+    val := runtime.Arg(&*env, fp, 1)
+    if result := WriteCollection(env, receiver, arg, val, StrideMap) {
+        return result
+    }
     t := runtime.Reserve(env, fp, 2, 3) else {
         return word.Exc
     }
     defer runtime.Release(env, t)
     t.Store(mut *env.vs, 0, runtime.ThisArg(&*env, fp))
-    t.Store(mut *env.vs, 1, CanonicalizeKeyedCollectionKey(runtime.Arg(&*env, fp, 0)))
+    t.Store(mut *env.vs, 1, runtime.Arg(&*env, fp, 0))
     t.Store(mut *env.vs, 2, runtime.Arg(&*env, fp, 1))
     put := CollectionPut(env, &t, 0, 1, 2, StrideMap, true)
     if !put.ok {
