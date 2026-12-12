@@ -130,7 +130,7 @@ StepGroup(env: mut runtime.Env, t: &runtime.Temps, kind: u8): HelperStep {
         return FromIterStep(step)
     }
     position := value.NumberValue(LoadStateSlot(env, t, HSelf, SlotInnerNext, HelperStateSlots))
-    if !(position >= 0.0 && position < size) {
+    if !(position >= 0.0 && position < f64(width)) {
         return HelperStep.Abrupt(sentinel: runtime.InternalIn(env))
     }
     oldest := Cast[u32](position)

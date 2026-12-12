@@ -162,6 +162,11 @@ OpenKeyedSources(env: mut runtime.Env, t: &runtime.Temps, count: mut u32): word.
     if !object.RootNames(env, &keys, t, ZipAllKeys) {
         return word.Exc
     }
+    return OpenRootedSources(env, t, mut *count, &keys)
+}
+
+// Use only the rooted names after this point. Numeric indexes remain in scratch.
+OpenRootedSources(env: mut runtime.Env, t: &runtime.Temps, count: mut u32, keys: &object.OwnKeys): word.Value {
     for j in 0..keys.Len() {
         if Poll(env, Cast[u64](j)) == word.Term {
             return word.Term

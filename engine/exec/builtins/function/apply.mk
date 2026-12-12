@@ -21,7 +21,9 @@ TryArrayApply(env: mut runtime.Env, fp: u64, n: int): ?word.Value {
     }
     var sc := env.scratch.Sub() else { return some(runtime.InternalIn(env)) }
     defer sc.Free()
-    buf := sc.Slice[word.Value](n) else { return some(runtime.InternalIn(env)) }
+    buf := sc.Slice[word.Value](n) else {
+        return some(runtime.InternalIn(env))
+    }
     return CopyAndCall(env, fp, mut buf[..])
 }
 

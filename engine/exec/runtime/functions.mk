@@ -87,7 +87,8 @@ export NewBoundFromFrame(env: mut Env, fp: u64, count: u32): word.Value {
     if !word.IsObject(target) || u64(count) +% 1 > u64(ArgCount(&*env, fp)) {
         return ThrowIn(env, ErrorKind.TypeError, "Invalid bind frame")
     }
-    t := ReserveTopWith(env, &[target, Arg(&*env, fp, 0), word.Undefined]) else {
+    roots := [target, Arg(&*env, fp, 0), word.Undefined]
+    t := ReserveTopWith(env, &roots) else {
         return word.Exc
     }
     defer Release(env, t)

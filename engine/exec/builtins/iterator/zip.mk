@@ -39,16 +39,18 @@ CloseZip(env: mut runtime.Env, t: &runtime.Temps, count: u32, initial: word.Valu
 }
 
 ReturnZip(env: mut runtime.Env, t: &runtime.Temps, kind: u8, state: u8): word.Value {
-    count := ZipCount(env, t) else { return runtime.InternalIn(env) }
+    count := ZipCount(env, t) else {
+        return runtime.InternalIn(env)
+    }
     // Before the first next(), IteratorHelper.return marks the helper completed
     // before closing. At a suspended yield the generator is executing the return.
     closing := if state == GenSuspendedStart { GenCompleted } else { GenExecuting }
     StoreTag(env, t, HSelf, EncodeHelperTag(kind, closing, false))
-    closed := CloseZip(env, t, count, word.Undefined)
+    t.Store(mut *env.vs, HVal, CloseZip(env, t, count, word.Undefined))
     StoreTag(env, t, HSelf, EncodeHelperTag(kind, GenCompleted, false))
     ClearHelperState(env, t, HSelf)
-    if word.IsSentinel(closed) {
-        return closed
+    if word.IsSentinel(t.Load(&*env.vs, HVal)) {
+        return t.Load(&*env.vs, HVal)
     }
     t.Store(mut *env.vs, HVal, word.Undefined)
     return CreateIteratorResultObject(env, t, HVal, HScratch, true)
@@ -69,12 +71,13 @@ ZipMismatch(env: mut runtime.Env, t: &runtime.Temps, count: u32): HelperStep {
 
 // ECMA-262 27.1.3.4.1 IteratorZip (sec-iteratorzip)
 StepZip(env: mut runtime.Env, t: &runtime.Temps, kind: u8): HelperStep {
-    count := ZipCount(env, t) else { return HelperStep.Abrupt(sentinel: runtime.InternalIn(env)) }
+    count := ZipCount(env, t) else {
+        return HelperStep.Abrupt(sentinel: runtime.InternalIn(env))
+    }
     if count == 0 {
         return HelperStep.Done
     }
-    keyed := word.IsObject(t.Load(&*env.vs, HNext))
-    if keyed {
+    if word.IsObject(t.Load(&*env.vs, HNext)) {
         t.Store(mut *env.vs, HVal, word.Null)
         status := object.ObjectCreateIn(env, t, HVal)
         if word.IsSentinel(status) {
@@ -130,7 +133,7 @@ StepZip(env: mut runtime.Env, t: &runtime.Temps, kind: u8): HelperStep {
                 t.Store(mut *env.vs, HErr, runtime.ItemIn(env, t, HCb, i))
             }
         }
-        if keyed {
+        if word.IsObject(t.Load(&*env.vs, HNext)) {
             t.Store(mut *env.vs, HScratch, runtime.ItemIn(env, t, HNext, i))
             status := runtime.GenericDefineKeyed(env, t.Load(&*env.vs, HVal), t.Load(&*env.vs, HScratch), t.Load(&*env.vs, HErr))
             if word.IsSentinel(status) {

@@ -22,7 +22,9 @@ export IteratorConcat(env: mut runtime.Env, fp: u64): word.Value {
     if !runtime.NewListIn(env, &t, EIter) {
         return word.Exc
     }
-    sym := SymbolIteratorIndex(env) else { return runtime.InternalIn(env) }
+    sym := SymbolIteratorIndex(env) else {
+        return runtime.InternalIn(env)
+    }
     for i in 0..count {
         if Poll(env, u64(i)) == word.Term {
             return word.Term
@@ -88,10 +90,11 @@ StepConcat(env: mut runtime.Env, t: &runtime.Temps, inner_alive: bool): HelperSt
             if !(index >= 0.0 && index < f64(MaxConcatInputs)) {
                 return HelperStep.Abrupt(sentinel: runtime.InternalIn(env))
             }
-            if Poll(env, Cast[u64](index)) == word.Term {
+            source := Cast[u32](index)
+            if Poll(env, u64(source)) == word.Term {
                 return HelperStep.Abrupt(sentinel: word.Term)
             }
-            opened := OpenConcatSource(env, t, Cast[u32](index))
+            opened := OpenConcatSource(env, t, source)
             if word.IsSentinel(opened) {
                 return HelperStep.Abrupt(sentinel: opened)
             }
