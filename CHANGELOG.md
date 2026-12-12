@@ -2,6 +2,16 @@
 
 All notable user-facing changes to Octavian are documented here.
 
+## 0.5.1-prealpha.3
+
+Source builds now require [Mk 0.11.1](https://github.com/zerodayokay/Mk-Lang/releases/tag/v0.11.1). The workspace and both release builds use the same pinned compiler revision.
+
+- Standalone blocks limit the lifetime of guards around shared state. The blocks end before notifications, waits and follow-up work that may need the lock.
+- Blocking host bindings release their argument arena before handling the response. URI decoding and JIT resume paths use the same block form to end temporary borrows.
+- Tests use explicit block cleanup to release resources between phases, including heap, executable memory and agent lifecycle checks.
+
+The change preserves explicit cleanup. No destructor runs implicitly. This is a pre-alpha build for testing.
+
 ## 0.5.1-prealpha.2
 
 This pre-alpha targets applications that reuse buffers, process JSON records and keep collections between requests. It uses the same Mk 0.10.0 toolchain as 0.5.0.

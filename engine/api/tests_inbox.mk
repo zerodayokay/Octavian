@@ -121,22 +121,24 @@ VerifyGatedPost(e: &Engine, c: mut Cluster, gid: int): bool {
     var z_opts := AgentSpawnOptions.Default()
     z_opts.keep_alive = true
     z_opts.queue_limit = 0
-    zag := c.SpawnAgent(e, z_opts, 0, ApiPostReceiverWorker) else {
-        return false
+    {
+        zag := c.SpawnAgent(e, z_opts, 0, ApiPostReceiverWorker) else {
+            return false
+        }
+        defer zag.Close()
+        zref := zag.Ref()
+        if zref.Post(e, ApiPostCountedCb, 33) != agents.InboxPushStatus.WouldBlock {
+            ok = false
+        }
+        if zref.PostWithBytes(e, ApiPostCountedCb, 33, p1[0..3], 0) != agents.InboxPushStatus.WouldBlock {
+            ok = false
+        }
+        _ = zag.Terminate(e)
+        zex := WaitExit(&zag, e)
+        if !OptInboxExitEq(zex, agents.ExitReason.Terminated) {
+            ok = false
+        }
     }
-    zref := zag.Ref()
-    if zref.Post(e, ApiPostCountedCb, 33) != agents.InboxPushStatus.WouldBlock {
-        ok = false
-    }
-    if zref.PostWithBytes(e, ApiPostCountedCb, 33, p1[0..3], 0) != agents.InboxPushStatus.WouldBlock {
-        ok = false
-    }
-    _ = zag.Terminate(e)
-    zex := WaitExit(&zag, e)
-    if !OptInboxExitEq(zex, agents.ExitReason.Terminated) {
-        ok = false
-    }
-    zag.Close()
 
     // Closed/stale AgentRef returns Closed on Post & PostWithBytes.
     if gref.Post(e, ApiPostCountedCb, 3) != agents.InboxPushStatus.Closed {

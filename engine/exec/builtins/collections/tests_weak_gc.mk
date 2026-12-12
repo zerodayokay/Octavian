@@ -27,7 +27,7 @@ BodyNurseryWeakSweepAndCleanup(env: mut runtime.Env, a: &Arena, sys: &System, ck
     t.Store(mut *env.vs, 4, NewFr(env, &[t.Load(&*env.vs, 8)]))
 
     // Allocate unreachable targets in nursery inside an inner temp frame and drop strong refs before GC.
-    if true {
+    {
         dt := runtime.ReserveTop(env, 5) else {
             ck.That(false)
             return
@@ -122,7 +122,7 @@ BodyKeptObjectsAndOldCycle(env: mut runtime.Env, a: &Arena, sys: &System, ck: mu
     _ = SetProp(env, t.Load(&*env.vs, 5), "out", t.Load(&*env.vs, 4))
     t.Store(mut *env.vs, 3, NewFr(env, &[t.Load(&*env.vs, 5)]))
 
-    if true {
+    {
         dt := runtime.ReserveTop(env, 2) else {
             ck.That(false)
             return

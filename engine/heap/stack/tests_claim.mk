@@ -32,16 +32,18 @@ test "VM stack reservation is claimed while live, owned through Own, and unclaim
 test "SX29: a corrupted VM-stack offset in the uncommitted reservation ends the process with status 71" (sys: &System) {
     if sys.args.Len() > 2 && sys.args[2] == "vm-stack" {
         fault.InstallFilter()
-        vs := VmStack.New(DefaultVmStackReserveBytes, DefaultVmStackInitCommitBytes) else {
-            proc.Exit(3)
+        {
+            vs := VmStack.New(DefaultVmStackReserveBytes, DefaultVmStackInitCommitBytes) else {
+                proc.Exit(3)
+            }
+            defer vs.Release()
+            vs.Own(StackCluster, StackAgent)
+            // Past the committed 64 KiB, inside the 4 MiB reservation: the mask keeps it there.
+            v := vs.ReadCell(DefaultVmStackInitCommitBytes +% 8)
+            sys.Print("after fault {v}\n", (v)) else {}
+            var after := sys.Stdout()
+            after.Flush() else {}
         }
-        vs.Own(StackCluster, StackAgent)
-        // Past the committed 64 KiB, inside the 4 MiB reservation: the mask keeps it there.
-        v := vs.ReadCell(DefaultVmStackInitCommitBytes +% 8)
-        sys.Print("after fault {v}\n", (v)) else {}
-        var after := sys.Stdout()
-        after.Flush() else {}
-        vs.Release()
         proc.Exit(0)
     }
     out := proc.Run(sys.arena, sys.io, &[sys.args[0], sys.args[1], "vm-stack"], b"", 1 << 20) else {

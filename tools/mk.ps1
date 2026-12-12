@@ -43,7 +43,7 @@ if (-not $mkExe) {
 }
 
 if (-not $mkExe) {
-    [Console]::Error.WriteLine("mk.ps1: could not find 'mk'. Install Mk 0.9.1+ first:")
+    [Console]::Error.WriteLine("mk.ps1: could not find 'mk'. Install Mk 0.11.1 or newer first.")
     [Console]::Error.WriteLine("  irm https://github.com/zerodayokay/Mk-Lang/releases/latest/download/install.ps1 | iex")
     exit 2
 }

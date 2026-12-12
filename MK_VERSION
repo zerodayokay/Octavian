@@ -1,8 +1,8 @@
 # Compiler used for this release. Build IDs are the first 16 hex digits of the executable SHA-256.
-release: 0.10.0
-commit: 004c3ed9259786c984e1d46c2b7da63312ed74da
-version: mk 0.10.0 commit 004c3ed92597
-build: e6ad1087b532b595
-build_linux: eca5bc178434d4f7
-path: .toolchain/mk-004c3ed9/bin/mk.exe
-source: https://github.com/zerodayokay/Mk-Lang/releases/tag/v0.10.0
+release: 0.11.1
+commit: fc139dede466529e56e885d3c5eee6da1bd83dea
+version: mk 0.11.1 commit fc139dede466
+build: 6502a3260fb70b60
+build_linux: 121489580c1a03a7
+path: .toolchain/mk-fc139ded/bin/mk.exe
+source: https://github.com/zerodayokay/Mk-Lang/releases/tag/v0.11.1

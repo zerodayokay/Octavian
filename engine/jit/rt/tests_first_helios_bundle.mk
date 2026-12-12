@@ -82,9 +82,11 @@ FirstHeliosTestRefusesPublish(placed: &FirstHeliosBundlePlacement, a: &Arena, ex
     }
     (code, unwind_chunk, cell) := live
     _ = code
-    var g := placed.installer.space.Lock()
-    _ = g.UnregisterUnwind(unwind_chunk)
-    g.Unlock()
+    {
+        var g := placed.installer.space.Lock()
+        defer g.Unlock()
+        _ = g.UnregisterUnwind(unwind_chunk)
+    }
     cell.Release()
     return false
 }

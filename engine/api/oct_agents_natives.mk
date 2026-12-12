@@ -855,30 +855,32 @@ HandleOctAgentsSessionRecord(sess: mut SpawnAgentSession, w: mut Inside, rec: &a
     }
     if rec.kind == agents.InboxRecordKind.Call {
         if sess.BeginJob() {
-            var sc := w.env.scratch.Sub() else {
-                _ = sess.EndJob(&*w)
-                return
-            }
-            var rep_bytes := List[u8].New(&sc)
-            var rep_refs := List[u64].New(&sc)
-            var rep_blocks := List[u64].New(&sc)
-            exec_res := agents.ExecuteCallPayload(
-                mut w.env,
-                rec.sender,
-                rec.call_id,
-                rec.Bytes(),
-                mut rep_bytes,
-                mut rep_refs,
-                mut rep_blocks,
-            )
-            if exec_res.immediate {
-                if !SendReplyToCallerWithParts(sess.sup, sess.id, rec.sender, rec.call_id, rep_bytes.Items(), rep_refs.Items(), rep_blocks.Items()) {
+            {
+                var sc := w.env.scratch.Sub() else {
+                    _ = sess.EndJob(&*w)
+                    return
+                }
+                defer sc.Free()
+                var rep_bytes := List[u8].New(&sc)
+                var rep_refs := List[u64].New(&sc)
+                var rep_blocks := List[u64].New(&sc)
+                exec_res := agents.ExecuteCallPayload(
+                    mut w.env,
+                    rec.sender,
+                    rec.call_id,
+                    rec.Bytes(),
+                    mut rep_bytes,
+                    mut rep_refs,
+                    mut rep_blocks,
+                )
+                if exec_res.immediate {
+                    if !SendReplyToCallerWithParts(sess.sup, sess.id, rec.sender, rec.call_id, rep_bytes.Items(), rep_refs.Items(), rep_blocks.Items()) {
+                        agents.ReleasePackedBlockSharedRefs(mut w.env, rep_blocks.Items())
+                    }
+                } else {
                     agents.ReleasePackedBlockSharedRefs(mut w.env, rep_blocks.Items())
                 }
-            } else {
-                agents.ReleasePackedBlockSharedRefs(mut w.env, rep_blocks.Items())
             }
-            sc.Free()
             w.MicrotaskCheckpoint() else {}
             _ = sess.EndJob(&*w)
         }

@@ -143,12 +143,14 @@ export ClusterTrustedAlloc.AllocBytes(&self, size: u64, align: u64): OutOfMemory
 
     if cls >= 0 {
         var addr: u64 = 0
-        var g_pop := self.bins[cls].Lock()
-        hdr_addr := FindFreeInSlabList(g_pop.Ref().head_addr)
-        if hdr_addr != 0 {
-            addr = PopSlabSlot(hdr_addr)
+        {
+            var g_pop := self.bins[cls].Lock()
+            defer g_pop.Unlock()
+            hdr_addr := FindFreeInSlabList(g_pop.Ref().head_addr)
+            if hdr_addr != 0 {
+                addr = PopSlabSlot(hdr_addr)
+            }
         }
-        g_pop.Unlock()
         if addr == 0 {
             // Allocate a fresh 64 KiB slab outside the bin lock so leaf locks never nest (CS18).
             run := self.pool.AllocPages(SlabPages) else {
@@ -188,9 +190,11 @@ export ClusterTrustedAlloc.AllocBytes(&self, size: u64, align: u64): OutOfMemory
     _ = self.c_committed_bytes.FetchAdd(charge, atomic.AcqRel)
     // acq_rel; pairs with Acquire in LiveBlocks
     _ = self.c_live_blocks.FetchAdd(1, atomic.AcqRel)
-    var g_large := self.large_lock.Lock()
-    g_large.Mut().head_addr = LinkLargeHead(g_large.Ref().head_addr, node_addr)
-    g_large.Unlock()
+    {
+        var g_large := self.large_lock.Lock()
+        defer g_large.Unlock()
+        g_large.Mut().head_addr = LinkLargeHead(g_large.Ref().head_addr, node_addr)
+    }
     return run.Addr()
 }
 
@@ -210,14 +214,16 @@ ClusterTrustedAlloc.FreeBytes(&self, addr: u64, size: u64, align: u64): bool {
     if cls >= 0 {
         var freed := false
         var to_free: ?PageRun = none
-        var g_bin := self.bins[cls].Lock()
-        res := FreeInSlabList(g_bin.Ref().head_addr, addr, cls)
-        if res.ok {
-            g_bin.Mut().head_addr = res.new_head
-            to_free = res.empty_run
-            freed = true
+        {
+            var g_bin := self.bins[cls].Lock()
+            defer g_bin.Unlock()
+            res := FreeInSlabList(g_bin.Ref().head_addr, addr, cls)
+            if res.ok {
+                g_bin.Mut().head_addr = res.new_head
+                to_free = res.empty_run
+                freed = true
+            }
         }
-        g_bin.Unlock()
         if !freed {
             return false
         }
@@ -237,15 +243,17 @@ ClusterTrustedAlloc.FreeBytes(&self, addr: u64, size: u64, align: u64): bool {
     var freed_large := false
     var run_opt: ?PageRun = none
     var charge: u64 = 0
-    var g_large := self.large_lock.Lock()
-    lres := RemoveLargeNode(g_large.Ref().head_addr, addr)
-    if lres.ok {
-        g_large.Mut().head_addr = lres.new_head
-        run_opt = lres.run
-        charge = lres.charge
-        freed_large = true
+    {
+        var g_large := self.large_lock.Lock()
+        defer g_large.Unlock()
+        lres := RemoveLargeNode(g_large.Ref().head_addr, addr)
+        if lres.ok {
+            g_large.Mut().head_addr = lres.new_head
+            run_opt = lres.run
+            charge = lres.charge
+            freed_large = true
+        }
     }
-    g_large.Unlock()
     if !freed_large {
         return false
     }

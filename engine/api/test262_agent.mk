@@ -186,21 +186,23 @@ MarkTest262WorkerLeft(sup: &ClusterSupervisorShared, t262: mut Test262SvcState) 
     t262.worker_left = true
     if grp := sup.t262_agents.SlotAt(t262.group_slot) {
         var wake := false
-        var g := grp.state.Lock()
-        st := g.Mut()
-        if st.epoch == t262.group_gen {
-            if st.active_workers > 0 {
-                st.active_workers -= 1
+        {
+            var g := grp.state.Lock()
+            defer g.Unlock()
+            st := g.Mut()
+            if st.epoch == t262.group_gen {
+                if st.active_workers > 0 {
+                    st.active_workers -= 1
+                }
+                // Only drop bcast_target when this worker had NOT yet acked the in-flight broadcast.
+                if t262.last_bcast_seq < st.bcast_seq && st.bcast_target > 0 {
+                    st.bcast_target -= 1
+                }
+                // acq_rel; pairs with Acquire loads of wake_seq in Broadcast waiters
+                _ = grp.wake_seq.FetchAdd(1, atomic.AcqRel)
+                wake = true
             }
-            // Only drop bcast_target when this worker had NOT yet acked the in-flight broadcast.
-            if t262.last_bcast_seq < st.bcast_seq && st.bcast_target > 0 {
-                st.bcast_target -= 1
-            }
-            // acq_rel; pairs with Acquire loads of wake_seq in Broadcast waiters
-            _ = grp.wake_seq.FetchAdd(1, atomic.AcqRel)
-            wake = true
         }
-        g.Unlock()
         if wake {
             grp.wake_seq.Wake(true)
         }
@@ -227,23 +229,25 @@ CleanupTest262SvcGroup(io: Io, sup: &ClusterSupervisorShared, t262: mut Test262S
     var kids := HeapList[agents.AgentId].New(alloc)
     defer kids.Free(alloc)
     // Bump generation under grp.state lock and wake every waiter so none stay parked in receiveBroadcast.
-    var g := grp.state.Lock()
-    st := g.Mut()
-    st.epoch = st.epoch +% 1
-    st.active_workers = 0
-    st.bcast_target = 0
-    st.bcast_acks = 0
-    for cid in st.children.Items() {
-        _ = kids.Push(alloc, cid) else {}
+    {
+        var g := grp.state.Lock()
+        defer g.Unlock()
+        st := g.Mut()
+        st.epoch = st.epoch +% 1
+        st.active_workers = 0
+        st.bcast_target = 0
+        st.bcast_acks = 0
+        for cid in st.children.Items() {
+            _ = kids.Push(alloc, cid) else {}
+        }
+        st.children.Clear()
+        st.report_bytes.Clear()
+        st.report_offs.Clear()
+        st.report_lens.Clear()
+        st.report_head = 0
+        // acq_rel; pairs with Acquire loads of wake_seq in Start/Broadcast/RecvBroadcast waiters
+        _ = grp.wake_seq.FetchAdd(1, atomic.AcqRel)
     }
-    st.children.Clear()
-    st.report_bytes.Clear()
-    st.report_offs.Clear()
-    st.report_lens.Clear()
-    st.report_head = 0
-    // acq_rel; pairs with Acquire loads of wake_seq in Start/Broadcast/RecvBroadcast waiters
-    _ = grp.wake_seq.FetchAdd(1, atomic.AcqRel)
-    g.Unlock()
     grp.wake_seq.Wake(true)
 
     for cid in kids.Items() {
@@ -370,31 +374,38 @@ HandleTest262SvcRequest(
             snap_id: 0,
         )
         child_id := sup.mb.SendSpawnAndWait(io, sreq) else {
-            var g_rb := grp.state.Lock()
-            st_rb := g_rb.Mut()
-            if st_rb.epoch == t262.group_gen && st_rb.active_workers > 0 {
-                st_rb.active_workers -= 1
-                // acq_rel; pairs with Acquire loads of wake_seq in waiters
-                _ = grp.wake_seq.FetchAdd(1, atomic.AcqRel)
+            {
+                var g_rb := grp.state.Lock()
+                defer g_rb.Unlock()
+                st_rb := g_rb.Mut()
+                if st_rb.epoch == t262.group_gen && st_rb.active_workers > 0 {
+                    st_rb.active_workers -= 1
+                    // acq_rel; pairs with Acquire loads of wake_seq in waiters
+                    _ = grp.wake_seq.FetchAdd(1, atomic.AcqRel)
+                }
             }
-            g_rb.Unlock()
             grp.wake_seq.Wake(true)
             sup.mb.ReleaseBridgeSlot(bslot)
             rep.status = runtime.SvcStatusRangeError
             _ = pipe.PushRep(rep)
             return
         }
-        var g := grp.state.Lock()
-        _ = g.Mut().children.Push(alloc, child_id) else {}
-        g.Unlock()
+        {
+            var g := grp.state.Lock()
+            defer g.Unlock()
+            _ = g.Mut().children.Push(alloc, child_id) else {}
+        }
 
         // INTERPRETING.md: `$262.agent.start` blocks until the worker agent is running (or exited early).
         for {
             seq := ReadAtomicU32Acquire(&grp.wake_seq)
-            var g_chk := grp.state.Lock()
-            st_chk := g_chk.Ref()
-            done := st_chk.epoch != t262.group_gen || st_chk.started_workers > prev_started
-            g_chk.Unlock()
+            done: bool
+            {
+                var g_chk := grp.state.Lock()
+                defer g_chk.Unlock()
+                st_chk := g_chk.Ref()
+                done = st_chk.epoch != t262.group_gen || st_chk.started_workers > prev_started
+            }
             if done {
                 break
             }
@@ -403,14 +414,16 @@ HandleTest262SvcRequest(
                 break
             }
             if sup.exits.Find(child_id.signifier).IsSome() {
-                var g_ex := grp.state.Lock()
-                st_ex := g_ex.Mut()
-                if st_ex.epoch == t262.group_gen && st_ex.started_workers <= prev_started && st_ex.active_workers > 0 {
-                    st_ex.active_workers -= 1
-                    // acq_rel; pairs with Acquire loads of wake_seq in waiters
-                    _ = grp.wake_seq.FetchAdd(1, atomic.AcqRel)
+                {
+                    var g_ex := grp.state.Lock()
+                    defer g_ex.Unlock()
+                    st_ex := g_ex.Mut()
+                    if st_ex.epoch == t262.group_gen && st_ex.started_workers <= prev_started && st_ex.active_workers > 0 {
+                        st_ex.active_workers -= 1
+                        // acq_rel; pairs with Acquire loads of wake_seq in waiters
+                        _ = grp.wake_seq.FetchAdd(1, atomic.AcqRel)
+                    }
                 }
-                g_ex.Unlock()
                 grp.wake_seq.Wake(true)
                 break
             }
@@ -446,22 +459,25 @@ HandleTest262SvcRequest(
             _ = sup.stores.ReleaseShared(sup.cage_val, sup.tbl, store_idx)
         }
         var my_bcast: u32 = 0
-        var g := grp.state.Lock()
-        st := g.Mut()
-        active_ok := st.epoch == t262.group_gen
-        if active_ok {
-            st.bcast_store_raw = req.target_cluster
-            st.bcast_store_gen = req.target_slot
-            st.bcast_val_kind = Trunc[u8](req.u0)
-            st.bcast_val_bits = req.u1
-            st.bcast_target = st.active_workers
-            st.bcast_acks = 0
-            st.bcast_seq = st.bcast_seq +% 1
-            my_bcast = st.bcast_seq
-            // acq_rel; pairs with Acquire loads of wake_seq in worker RecvBroadcast
-            _ = grp.wake_seq.FetchAdd(1, atomic.AcqRel)
+        active_ok: bool
+        {
+            var g := grp.state.Lock()
+            defer g.Unlock()
+            st := g.Mut()
+            active_ok = st.epoch == t262.group_gen
+            if active_ok {
+                st.bcast_store_raw = req.target_cluster
+                st.bcast_store_gen = req.target_slot
+                st.bcast_val_kind = Trunc[u8](req.u0)
+                st.bcast_val_bits = req.u1
+                st.bcast_target = st.active_workers
+                st.bcast_acks = 0
+                st.bcast_seq = st.bcast_seq +% 1
+                my_bcast = st.bcast_seq
+                // acq_rel; pairs with Acquire loads of wake_seq in worker RecvBroadcast
+                _ = grp.wake_seq.FetchAdd(1, atomic.AcqRel)
+            }
         }
-        g.Unlock()
         if !active_ok {
             rep.status = runtime.SvcStatusOk
             _ = pipe.PushRep(rep)
@@ -472,10 +488,13 @@ HandleTest262SvcRequest(
         // INTERPRETING.md: broadcast blocks until all active agents at broadcast start have retrieved it.
         for {
             seq := ReadAtomicU32Acquire(&grp.wake_seq)
-            var g_w := grp.state.Lock()
-            st_w := g_w.Ref()
-            done := st_w.epoch != t262.group_gen || st_w.bcast_seq != my_bcast || st_w.bcast_acks >= st_w.bcast_target
-            g_w.Unlock()
+            done: bool
+            {
+                var g_w := grp.state.Lock()
+                defer g_w.Unlock()
+                st_w := g_w.Ref()
+                done = st_w.epoch != t262.group_gen || st_w.bcast_seq != my_bcast || st_w.bcast_acks >= st_w.bcast_target
+            }
             if done {
                 break
             }
@@ -550,14 +569,16 @@ HandleTest262SvcRequest(
         }
         _ = retained_stores.Push(raw_st) else {}
         t262.last_bcast_seq = got_seq
-        var g_ack := grp.state.Lock()
-        st_ack := g_ack.Mut()
-        if st_ack.epoch == t262.group_gen && st_ack.bcast_seq == got_seq {
-            st_ack.bcast_acks += 1
-            // acq_rel; pairs with Acquire loads of wake_seq in Broadcast waiter
-            _ = grp.wake_seq.FetchAdd(1, atomic.AcqRel)
+        {
+            var g_ack := grp.state.Lock()
+            defer g_ack.Unlock()
+            st_ack := g_ack.Mut()
+            if st_ack.epoch == t262.group_gen && st_ack.bcast_seq == got_seq {
+                st_ack.bcast_acks += 1
+                // acq_rel; pairs with Acquire loads of wake_seq in Broadcast waiter
+                _ = grp.wake_seq.FetchAdd(1, atomic.AcqRel)
+            }
         }
-        g_ack.Unlock()
         grp.wake_seq.Wake(true)
 
         rep.status = runtime.SvcStatusOk
@@ -641,15 +662,17 @@ RunTest262WorkerAgent(w: mut Inside, sess: mut SpawnAgentSession, group_slot: in
     // Notify `$262.agent.start` that this worker is now running!
     if grp := sess.sup.t262_agents.SlotAt(group_slot) {
         var wake := false
-        var g := grp.state.Lock()
-        st := g.Mut()
-        if st.epoch == group_gen {
-            st.started_workers += 1
-            // acq_rel; pairs with Acquire loads of wake_seq in Start waiter
-            _ = grp.wake_seq.FetchAdd(1, atomic.AcqRel)
-            wake = true
+        {
+            var g := grp.state.Lock()
+            defer g.Unlock()
+            st := g.Mut()
+            if st.epoch == group_gen {
+                st.started_workers += 1
+                // acq_rel; pairs with Acquire loads of wake_seq in Start waiter
+                _ = grp.wake_seq.FetchAdd(1, atomic.AcqRel)
+                wake = true
+            }
         }
-        g.Unlock()
         if wake {
             grp.wake_seq.Wake(true)
         }

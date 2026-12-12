@@ -13,5 +13,5 @@ const Package = pkg.Package(
         pkg.Dep(name: "oct_exec", path: "../exec"),
         pkg.Dep(name: "oct_jit", path: "../jit"),
     ],
-    mk: "0.9",
+    mk: "0.11",
 )

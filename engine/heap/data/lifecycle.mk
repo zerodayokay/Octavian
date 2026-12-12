@@ -28,46 +28,52 @@ export Stores.MarkEpoch(&self, agent: u32): u8 {
 /// Frees every live store agent `agent` owns that is not shared and whose entry the agent's current cycle did not
 /// mark, its bytes with it (XM4, OS2 step 5). Returns how many entries it freed.
 export Stores.Sweep(&self, c: &cage.Cage, rt: &vm.ReservationTable, agent: u32): u32 {
-    var g := self.state.Lock()
-    st := g.Mut()
-    epoch := st.accounts.Of(agent).epoch
-    var freed: u32 = 0
-    n := st.table.CommittedLen()
-    var i: u32 = 1
-    for i < n {
-        idx := trusted.StoreIndex(raw: i)
-        e := st.table.Get(idx)
-        live := (e.flags & trusted.StoreFlagLive) != 0
-        unmarked := live && e.owner == agent && (e.flags & trusted.StoreFlagShared) == 0 && e.mark != epoch
-        if unmarked && FreeEntryLocked(st, c, rt, idx, e) {
-            freed = freed +% 1
+    var freed: u32
+    {
+        var g := self.state.Lock()
+        defer g.Unlock()
+        st := g.Mut()
+        epoch := st.accounts.Of(agent).epoch
+        freed = 0
+        n := st.table.CommittedLen()
+        var i: u32 = 1
+        for i < n {
+            idx := trusted.StoreIndex(raw: i)
+            e := st.table.Get(idx)
+            live := (e.flags & trusted.StoreFlagLive) != 0
+            unmarked := live && e.owner == agent && (e.flags & trusted.StoreFlagShared) == 0 && e.mark != epoch
+            if unmarked && FreeEntryLocked(st, c, rt, idx, e) {
+                freed = freed +% 1
+            }
+            i = i +% 1
         }
-        i = i +% 1
     }
-    g.Unlock()
     return freed
 }
 
 /// Frees every non-shared live store owned by `agent` (detached or attached) as `agent` tears down.
 /// Leaves shared stores untouched (their charges move to owner 0 via `AgentEnded`). Returns freed count.
 export Stores.SweepAllAgentNonShared(&self, c: &cage.Cage, rt: &vm.ReservationTable, agent: u32): u32 {
-    var g := self.state.Lock()
-    st := g.Mut()
-    var freed: u32 = 0
-    n := st.table.CommittedLen()
-    var i: u32 = 1
-    for i < n {
-        idx := trusted.StoreIndex(raw: i)
-        e := st.table.Get(idx)
-        live := (e.flags & trusted.StoreFlagLive) != 0
-        if live && e.owner == agent && (e.flags & trusted.StoreFlagShared) == 0 {
-            if FreeEntryLocked(st, c, rt, idx, e) {
-                freed = freed +% 1
+    var freed: u32
+    {
+        var g := self.state.Lock()
+        defer g.Unlock()
+        st := g.Mut()
+        freed = 0
+        n := st.table.CommittedLen()
+        var i: u32 = 1
+        for i < n {
+            idx := trusted.StoreIndex(raw: i)
+            e := st.table.Get(idx)
+            live := (e.flags & trusted.StoreFlagLive) != 0
+            if live && e.owner == agent && (e.flags & trusted.StoreFlagShared) == 0 {
+                if FreeEntryLocked(st, c, rt, idx, e) {
+                    freed = freed +% 1
+                }
             }
+            i = i +% 1
         }
-        i = i +% 1
     }
-    g.Unlock()
     return freed
 }
 

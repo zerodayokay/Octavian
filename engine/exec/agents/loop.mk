@@ -215,10 +215,12 @@ export AgentInbox.TryRegisterRoomWaiterOrShouldRetry(&self, sender_id: AgentId, 
 AgentInbox.DrainRoomWaiters(&self): HeapList[AgentId] {
     alloc := self.heap.Alloc()
     var out := HeapList[AgentId].New(alloc)
-    var g := self.room_waiters.Lock()
-    _ = out.Extend(alloc, g.Ref().waiters.Items()) else {}
-    g.Mut().waiters.Clear()
-    g.Unlock()
+    {
+        var g := self.room_waiters.Lock()
+        defer g.Unlock()
+        _ = out.Extend(alloc, g.Ref().waiters.Items()) else {}
+        g.Mut().waiters.Clear()
+    }
     return out
 }
 

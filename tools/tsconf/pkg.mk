@@ -10,5 +10,5 @@ const Package = pkg.Package(
     deps: [
         pkg.Dep(name: "oct_front", path: "../../engine/front"),
     ],
-    mk: "0.9",
+    mk: "0.11",
 )

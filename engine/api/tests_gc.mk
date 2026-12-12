@@ -959,7 +959,7 @@ B5DirectCollectAndPublishBody(w: mut Inside, p: mut &Probe) {
     w.env.global_object = v_cgo
 
     var col_ok := true
-    if true {
+    {
         var sc1 := w.env.scratch.Sub() else {
             w.env.global_object = saved_go1
             p.That(false)
@@ -1014,7 +1014,7 @@ B5DirectCollectAndPublishBody(w: mut Inside, p: mut &Probe) {
     w.env.global_object = v_pgo
 
     var pub_ok := true
-    if true {
+    {
         var sc2 := w.env.scratch.Sub() else {
             w.env.global_object = saved_go2
             p.That(false)

@@ -83,9 +83,11 @@ test "J32 real Realm NoDebug uses the issuing code lock and the RealmRecord depe
     Assert(RefusesHeliosDepLock(&code, &reservation, unverified, image))
     Assert(RefusesHeliosDepLock(&code, &reservation, function + code.CommittedLen(), image))
     Assert(RefusesHeliosDepLock(&code, &wrong_kind, function, image))
-    held := code.LockPreparedHeliosDep(&reservation, function, image).Must()
-    Assert(held.Index() == reservation.Index())
-    held.Unlock()
+    {
+        held := code.LockPreparedHeliosDep(&reservation, function, image).Must()
+        defer held.Unlock()
+        Assert(held.Index() == reservation.Index())
+    }
     Assert(code.CancelPreparedCodeObjectReservation(&reservation))
     Assert(RefusesInstalledHelios(&code, &reservation, function, image, 0x1000))
     Assert(RefusesHeliosDepLock(&code, &reservation, function, image))

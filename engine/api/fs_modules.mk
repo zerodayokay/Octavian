@@ -40,12 +40,14 @@ export FsModuleHost.New(heap: &agents.ProcessHeap, root_path: str): FsModuleHost
 
 /// Resets the module table and registers `root_path` (if non-empty) as `module_id = 1`.
 export FsModuleHost.ResetRoot(&self, root_path: str) {
-    var g := self.state.Lock()
-    st := g.Mut()
-    st.data.Clear()
-    st.offs.Clear()
-    st.lens.Clear()
-    g.Unlock()
+    {
+        var g := self.state.Lock()
+        defer g.Unlock()
+        st := g.Mut()
+        st.data.Clear()
+        st.offs.Clear()
+        st.lens.Clear()
+    }
     if root_path.Len() > 0 {
         _ = self.InternNormalizedPath(root_path)
     }

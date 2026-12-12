@@ -377,9 +377,11 @@ export PublicGC.BeginPublicCycle(&self, c: &cage.Cage, bt: &trusted.BlockTable, 
     self.pub_pool.DisableAndDrainRecycled()
     self.PreparePublicBlockStates(bt)
     // Snapshot ShapeTable CommittedLen before PC1 so shapes created mid-cycle aren't reclaimed until the next cycle.
-    var gs := self.coord.Lock()
-    gs.Mut().pre_cycle_shapes = layouts.shapes.CommittedLen()
-    gs.Unlock()
+    {
+        var gs := self.coord.Lock()
+        defer gs.Unlock()
+        gs.Mut().pre_cycle_shapes = layouts.shapes.CommittedLen()
+    }
     // Raise marking epoch AFTER clearing pre-existing block bitmaps so concurrent AllocPublic cells keep black marks.
     self.pub_pool.SetMarkingEpoch(next_ep)
     next_c := self.proto.StartCycle(mut s)
@@ -782,33 +784,35 @@ PublicGC.SweepOrphanLarge(&self, c: &cage.Cage, tbl: &vm.ReservationTable, bt: m
         }
         i = i +% 1
     }
-    var goc := self.coord.Lock()
-    cur_n := goc.Ref().orphan_large_len
-    var write_i: u32 = 0
-    var scan_i: u32 = 0
-    for scan_i < orph_snap && scan_i < cur_n {
-        w0 := self.orphan_large.GetW0(scan_i)
-        w1 := self.orphan_large.GetW1(scan_i)
-        cidx := Trunc[u32](w0)
-        if bt.HasStartBit(cidx) {
+    {
+        var goc := self.coord.Lock()
+        defer goc.Unlock()
+        cur_n := goc.Ref().orphan_large_len
+        var write_i: u32 = 0
+        var scan_i: u32 = 0
+        for scan_i < orph_snap && scan_i < cur_n {
+            w0 := self.orphan_large.GetW0(scan_i)
+            w1 := self.orphan_large.GetW1(scan_i)
+            cidx := Trunc[u32](w0)
+            if bt.HasStartBit(cidx) {
+                if write_i != scan_i {
+                    self.orphan_large.SetPair(write_i, w0, w1)
+                }
+                write_i = write_i +% 1
+            }
+            scan_i = scan_i +% 1
+        }
+        for scan_i < cur_n {
+            w0 := self.orphan_large.GetW0(scan_i)
+            w1 := self.orphan_large.GetW1(scan_i)
             if write_i != scan_i {
                 self.orphan_large.SetPair(write_i, w0, w1)
             }
             write_i = write_i +% 1
+            scan_i = scan_i +% 1
         }
-        scan_i = scan_i +% 1
+        goc.Mut().orphan_large_len = write_i
     }
-    for scan_i < cur_n {
-        w0 := self.orphan_large.GetW0(scan_i)
-        w1 := self.orphan_large.GetW1(scan_i)
-        if write_i != scan_i {
-            self.orphan_large.SetPair(write_i, w0, w1)
-        }
-        write_i = write_i +% 1
-        scan_i = scan_i +% 1
-    }
-    goc.Mut().orphan_large_len = write_i
-    goc.Unlock()
     return freed
 }
 
@@ -975,16 +979,18 @@ export PublicGC.SweepPublicSpace(
         shapes_released = hooks.release_fn(hooks.ctx)
     }
 
-    var g1 := self.coord.Lock()
-    g1.Mut().pub_live_after = live_bytes
-    g1.Mut().alloc_at_end = self.pub_pool.AllocBytes() +% g1.Ref().published_bytes
-    g1.Mut().stats.cycles = g1.Ref().stats.cycles +% 1
-    g1.Mut().stats.pub_live_after = live_bytes
-    g1.Mut().stats.freed_blocks = g1.Ref().stats.freed_blocks +% freed
-    g1.Mut().stats.recycled_blocks = g1.Ref().stats.recycled_blocks +% recycled
-    g1.Mut().stats.shapes_freed = g1.Ref().stats.shapes_freed +% shapes_freed
-    g1.Mut().stats.shapes_released = g1.Ref().stats.shapes_released +% shapes_released
-    g1.Unlock()
+    {
+        var g1 := self.coord.Lock()
+        defer g1.Unlock()
+        g1.Mut().pub_live_after = live_bytes
+        g1.Mut().alloc_at_end = self.pub_pool.AllocBytes() +% g1.Ref().published_bytes
+        g1.Mut().stats.cycles = g1.Ref().stats.cycles +% 1
+        g1.Mut().stats.pub_live_after = live_bytes
+        g1.Mut().stats.freed_blocks = g1.Ref().stats.freed_blocks +% freed
+        g1.Mut().stats.recycled_blocks = g1.Ref().stats.recycled_blocks +% recycled
+        g1.Mut().stats.shapes_freed = g1.Ref().stats.shapes_freed +% shapes_freed
+        g1.Mut().stats.shapes_released = g1.Ref().stats.shapes_released +% shapes_released
+    }
 
     return (live_bytes: live_bytes, freed_blocks: freed, recycled_blocks: recycled, shapes_freed: shapes_freed)
 }
@@ -998,9 +1004,11 @@ export PublicGC.SweepClusterShapes[R: ClusterShapeReclaimer](&self, shapes: &tru
         return 0
     }
     var pre_shapes: u32 = 0
-    var g0 := self.coord.Lock()
-    pre_shapes = g0.Ref().pre_cycle_shapes
-    g0.Unlock()
+    {
+        var g0 := self.coord.Lock()
+        defer g0.Unlock()
+        pre_shapes = g0.Ref().pre_cycle_shapes
+    }
     var shapes_freed: u32 = 0
     for {
         var pass_freed: u32 = 0

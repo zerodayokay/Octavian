@@ -12,5 +12,5 @@ const Package = pkg.Package(
     test_deps: [
         pkg.Dep(name: "oct_platform", path: "../platform"),
     ],
-    mk: "0.9",
+    mk: "0.11",
 )

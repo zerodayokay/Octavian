@@ -16,5 +16,5 @@ const Package = pkg.Package(
         pkg.CSource(path: "c/abitest.c"),
     ],
     unsafe_modules: ["cdrive"],
-    mk: "0.9",
+    mk: "0.11",
 )

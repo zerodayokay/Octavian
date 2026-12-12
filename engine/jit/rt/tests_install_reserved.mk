@@ -199,9 +199,11 @@ test "CT8.8 prepared Glint composes the exact table, fresh placement and snapsho
     last := cc.PlacePreparedGlint(&inst, &ct, &refused, spare, robj).Must()
     next := last.Placed().start
     Assert(next == gap + vm.PageBytes)
-    var g := inst.Space().Lock()
-    _ = g.TestRefuseWriteOpen(31)
-    g.Unlock()
+    {
+        var g := inst.Space().Lock()
+        defer g.Unlock()
+        _ = g.TestRefuseWriteOpen(31)
+    }
     Assert(last.Commit().Must() == layout.CompileErrorKind.Internal)
     Assert(ct.GetFunction(spare).Must().Kind() == trusted.CodeKindRay && ct.GetFunction(f).Must().EntryAddr() == saved.start)
     Assert(!ct.CancelPreparedCodeObjectReservation(&refused) && ct.GetCodeObject(refused.Index()).IsNone())

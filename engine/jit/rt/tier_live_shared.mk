@@ -204,12 +204,14 @@ InstRanges.DropClusterCode(mut self, cc: &ClusterCode): int {
 /// Its unwind rows stay registered: `UnregisterUnwind` drops a whole region's rows, siblings' too, so
 /// a row-holding chunk keeps its committed code and rows until the last user's `CodeSpace.Release` unregisters them.
 CodeInstaller.WithdrawClusterCode(&self, cc: &ClusterCode) {
-    var m := self.map.Lock()
-    t := m.Mut()
-    if t.DropClusterCode(cc) > 0 {
-        _ = self.PublishSnapshot(t.All()) else {}
+    {
+        var m := self.map.Lock()
+        defer m.Unlock()
+        t := m.Mut()
+        if t.DropClusterCode(cc) > 0 {
+            _ = self.PublishSnapshot(t.All()) else {}
+        }
     }
-    m.Unlock()
     var g := self.space.Lock()
     for ci in 0..cc.st.chunks.n {
         if ch := cc.st.chunks.slots.Items()[ci].chunk {

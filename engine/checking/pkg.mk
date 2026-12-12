@@ -14,5 +14,5 @@ const Package = pkg.Package(
         pkg.Dep(name: "oct_jit", path: "../jit"),
         pkg.Dep(name: "octavian", path: "../api"),
     ],
-    mk: "0.9",
+    mk: "0.11",
 )

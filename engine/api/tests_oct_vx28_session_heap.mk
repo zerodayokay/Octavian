@@ -73,21 +73,23 @@ BodyVx28(e: mut Engine, sc: &Scope, st: &MultiScaleState into sc) {
         st.code.Store(Vx28CodeCluster, atomic.Release)
         return
     }
-    ag := c.SpawnAgent(&*e, AgentSpawnOptions.Default(), 0, Vx28Body) else {
-        st.code.Store(Vx28CodeSpawn, atomic.Release)
-        c.Close(e)
-        return
-    }
-    var no_ex: ?AgentExitEntry = none
-    ex_opt := ag.Wait(&*e, e.Io()) else { no_ex }
-    if ex := ex_opt {
-        if ex.exit.reason != agents.ExitReason.Returned || !OptI32Eq(DecodeIntWord(ex.result_word), Vx28Ok) {
-            st.code.Store(Vx28CodeResult, atomic.Release)
+    {
+        ag := c.SpawnAgent(&*e, AgentSpawnOptions.Default(), 0, Vx28Body) else {
+            st.code.Store(Vx28CodeSpawn, atomic.Release)
+            c.Close(e)
+            return
         }
-    } else {
-        st.code.Store(Vx28CodeNoExit, atomic.Release)
+        defer ag.Close()
+        var no_ex: ?AgentExitEntry = none
+        ex_opt := ag.Wait(&*e, e.Io()) else { no_ex }
+        if ex := ex_opt {
+            if ex.exit.reason != agents.ExitReason.Returned || !OptI32Eq(DecodeIntWord(ex.result_word), Vx28Ok) {
+                st.code.Store(Vx28CodeResult, atomic.Release)
+            }
+        } else {
+            st.code.Store(Vx28CodeNoExit, atomic.Release)
+        }
     }
-    ag.Close()
     c.Close(e)
     if st.code.Load(atomic.Acquire) == 0 {
         st.ok.Store(1, atomic.Release)

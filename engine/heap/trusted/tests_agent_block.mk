@@ -309,11 +309,13 @@ MakeLazySlabItem(): LazySlabItem {
 
 test "BlockSlab.NewLazy commits zero blocks until first CommitFirst/CommitNext and releases cleanly" {
     // Untouched lazy slab releases cleanly without reserving or committing.
-    var untouched := try BlockSlab[LazySlabItem].NewLazy(4)
-    Assert(untouched.MaxBlocks() == 4)
-    Assert(untouched.CommittedBlocks() == 0)
-    Assert(untouched.At(0).IsNone())
-    untouched.Release()
+    {
+        var untouched := try BlockSlab[LazySlabItem].NewLazy(4)
+        defer untouched.Release()
+        Assert(untouched.MaxBlocks() == 4)
+        Assert(untouched.CommittedBlocks() == 0)
+        Assert(untouched.At(0).IsNone())
+    }
 
     // CommitFirst reserves and commits block 0 only; repeated CommitFirst does not commit block 1.
     var slab := try BlockSlab[LazySlabItem].NewLazy(3)

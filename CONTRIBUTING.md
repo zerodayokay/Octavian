@@ -28,7 +28,7 @@ Octavian is a 28-member Mk workspace rooted at `pkg.mk`. Dependencies flow stric
 
 ## Building and testing
 
-Install **[Mk 0.10.0](https://github.com/zerodayokay/Mk-Lang/releases/tag/v0.10.0)** (official release bundles ship the matching LLVM 21 `clang` and `lld` toolchain).
+Install **[Mk 0.11.1](https://github.com/zerodayokay/Mk-Lang/releases/tag/v0.11.1)** (official release bundles ship the matching LLVM 21 `clang` and `lld` toolchain).
 
 ### Fast inner loop
 

@@ -496,20 +496,22 @@ test "TierPipeline icc TemplateCache, CompileStub, RelocateTemplate, LinkStubCha
     TierIcCompiled(lookup: _, template: tmpl_opt) := comp
     tmpl := tmpl_opt.Must()
     var ct := trusted.CodeTable.New(16, 16).Must()
-    var inst := CodeInstaller.New(sys.heap.Alloc(), 1).Must()
-    shims := ShimBodyTable()
-    inst.SetShims(&shims).Must()
-    var cluster := ClusterCode.New(sys.heap.Alloc(), 52).Must()
-    cluster.SetSharedStubs(BuildAdapterStubs(a).Must()).Must()
-    empty_tables: [0]u64 = []
-    objs := [TierIcInstallObject(&tmpl, &empty_tables)]
-    cluster.Install(&inst, mut ct, &objs).Must()
-    placed := cluster.Placed()[0]
-    Assert(placed.failed.IsNone() && placed.start != 0)
-    Assert(ct.GetCodeObject(placed.code_index).Must().Kind() == trusted.CodeKindIcStub)
-    Assert(vm.CodeMapLookup(placed.start).Must().code_index == placed.code_index)
-    cluster.Release()
-    inst.Release()
+    {
+        var inst := CodeInstaller.New(sys.heap.Alloc(), 1).Must()
+        defer inst.Release()
+        shims := ShimBodyTable()
+        inst.SetShims(&shims).Must()
+        var cluster := ClusterCode.New(sys.heap.Alloc(), 52).Must()
+        cluster.SetSharedStubs(BuildAdapterStubs(a).Must()).Must()
+        empty_tables: [0]u64 = []
+        objs := [TierIcInstallObject(&tmpl, &empty_tables)]
+        cluster.Install(&inst, mut ct, &objs).Must()
+        placed := cluster.Placed()[0]
+        Assert(placed.failed.IsNone() && placed.start != 0)
+        Assert(ct.GetCodeObject(placed.code_index).Must().Kind() == trusted.CodeKindIcStub)
+        Assert(vm.CodeMapLookup(placed.start).Must().code_index == placed.code_index)
+        cluster.Release()
+    }
     ct.Release()
 }
 
@@ -580,19 +582,21 @@ test "TierPipeline rx Compile, SX15 key check, StackFull/TERM/Budget hooks, G1 r
 
     // 4. Install compiled regex into ClusterCode as CodeKindRegex.
     rx_bin := CompileRegexProgram(a, &prog_lit, &cfg_host).Must()
-    var ct := trusted.CodeTable.New(16, 16).Must()
-    var inst := CodeInstaller.New(sys.heap.Alloc(), 1).Must()
-    var cluster := ClusterCode.New(sys.heap.Alloc(), 53).Must()
-    empty_tables: [0]u64 = []
-    objs := [TierRxInstallObject(&rx_bin, &empty_tables)]
-    cluster.Install(&inst, mut ct, &objs).Must()
-    placed := cluster.Placed()[0]
-    Assert(placed.failed.IsNone() && placed.start != 0)
-    Assert(ct.GetCodeObject(placed.code_index).Must().Kind() == trusted.CodeKindRegex)
-    Assert(vm.CodeMapLookup(placed.start).Must().code_index == placed.code_index)
-    cluster.Release()
-    inst.Release()
-    ct.Release()
+    {
+        var ct := trusted.CodeTable.New(16, 16).Must()
+        defer ct.Release()
+        var inst := CodeInstaller.New(sys.heap.Alloc(), 1).Must()
+        var cluster := ClusterCode.New(sys.heap.Alloc(), 53).Must()
+        empty_tables: [0]u64 = []
+        objs := [TierRxInstallObject(&rx_bin, &empty_tables)]
+        cluster.Install(&inst, mut ct, &objs).Must()
+        placed := cluster.Placed()[0]
+        Assert(placed.failed.IsNone() && placed.start != 0)
+        Assert(ct.GetCodeObject(placed.code_index).Must().Kind() == trusted.CodeKindRegex)
+        Assert(vm.CodeMapLookup(placed.start).Must().code_index == placed.code_index)
+        cluster.Release()
+        inst.Release()
+    }
 
     // 5. StackFull growth, Budget limit, and TERM (trusted.Agent) hook handling in TierRxSession.
     var block := trusted.AgentBlock.NewUnpublished().Must()
@@ -734,84 +738,87 @@ test "TierPipeline Helios install rollback, reservations, pool-CodeMap separatio
     var inst := CodeInstaller.New(sys.heap.Alloc(), 1).Must()
     shims := ShimBodyTable()
     inst.SetShims(&shims).Must()
-    var cluster := ClusterCode.New(sys.heap.Alloc(), 61).Must()
-    cluster.SetSharedStubs(BuildAdapterStubs(a).Must()).Must()
+    {
+        var cluster := ClusterCode.New(sys.heap.Alloc(), 61).Must()
+        defer cluster.Release()
+        cluster.SetSharedStubs(BuildAdapterStubs(a).Must()).Must()
 
-    // 3. Refused TierInstallHelios leaves CodeTable, ClusterCode.Records, and CodeMap untouched (zero orphan leaks).
-    alloc_before := ct.AllocatedCount()
-    pool_res.fn_kind = trusted.CodeKindNative
-    Assert(match TierInstallHelios(mut cluster, &inst, mut ct, &pool_res) {
-        ok(_) { false }
-        err(e) { e.kind == layout.CompileErrorKind.Internal }
-    })
-    pool_res.fn_kind = trusted.CodeKindFnHeliosO2
-    pool_res.function_index = fn_native
-    Assert(match TierInstallHelios(mut cluster, &inst, mut ct, &pool_res) {
-        ok(_) { false }
-        err(e) { e.kind == layout.CompileErrorKind.Internal }
-    })
-    pool_res.function_index = fn_js + ct.CommittedLen()
-    Assert(match TierInstallHelios(mut cluster, &inst, mut ct, &pool_res) {
-        ok(_) { false }
-        err(e) { e.kind == layout.CompileErrorKind.Internal }
-    })
-    pool_res.function_index = fn_js
-    pool_res.artifact.code_len = orig_bytes_len + 1
-    Assert(match TierInstallHelios(mut cluster, &inst, mut ct, &pool_res) {
-        ok(_) { false }
-        err(e) { e.kind == layout.CompileErrorKind.Verify }
-    })
-    pool_res.artifact.code_len = orig_code_len
-    Assert(ct.AllocatedCount() == alloc_before && cluster.Records().Len() == 0)
+        // 3. Refused TierInstallHelios leaves CodeTable, ClusterCode.Records, and CodeMap untouched (zero orphan leaks).
+        alloc_before := ct.AllocatedCount()
+        pool_res.fn_kind = trusted.CodeKindNative
+        Assert(match TierInstallHelios(mut cluster, &inst, mut ct, &pool_res) {
+            ok(_) { false }
+            err(e) { e.kind == layout.CompileErrorKind.Internal }
+        })
+        pool_res.fn_kind = trusted.CodeKindFnHeliosO2
+        pool_res.function_index = fn_native
+        Assert(match TierInstallHelios(mut cluster, &inst, mut ct, &pool_res) {
+            ok(_) { false }
+            err(e) { e.kind == layout.CompileErrorKind.Internal }
+        })
+        pool_res.function_index = fn_js + ct.CommittedLen()
+        Assert(match TierInstallHelios(mut cluster, &inst, mut ct, &pool_res) {
+            ok(_) { false }
+            err(e) { e.kind == layout.CompileErrorKind.Internal }
+        })
+        pool_res.function_index = fn_js
+        pool_res.artifact.code_len = orig_bytes_len + 1
+        Assert(match TierInstallHelios(mut cluster, &inst, mut ct, &pool_res) {
+            ok(_) { false }
+            err(e) { e.kind == layout.CompileErrorKind.Verify }
+        })
+        pool_res.artifact.code_len = orig_code_len
+        Assert(ct.AllocatedCount() == alloc_before && cluster.Records().Len() == 0)
 
-    // 4. Successful TierInstallHelios patches Imm32CodeObject descriptor and keeps constant pool copied yet outside CodeMap.
-    placed_pool := TierInstallHelios(mut cluster, &inst, mut ct, &pool_res).Must()
-    Assert(placed_pool.length == Trunc[u32](orig_code_len))
-    Assert(InstTestLeAt(placed_pool.start + 5, 4) == u64(placed_pool.code_index | (layout.FrameKindHelios << layout.DescriptorKindShift)))
-    pool_map_end := placed_pool.start + Cast[u64](orig_code_len)
-    Assert(InstTestByteAt(pool_map_end) == 0x5A && InstTestByteAt(pool_map_end + 15) == 0x5A)
-    Assert(vm.CodeMapLookup(pool_map_end - 1).Must().code_index == placed_pool.code_index)
-    Assert(vm.CodeMapLookup(pool_map_end).IsNone() && vm.CodeMapLookup(pool_map_end + 15).IsNone())
+        // 4. Successful TierInstallHelios patches Imm32CodeObject descriptor and keeps constant pool copied yet outside CodeMap.
+        placed_pool := TierInstallHelios(mut cluster, &inst, mut ct, &pool_res).Must()
+        Assert(placed_pool.length == Trunc[u32](orig_code_len))
+        Assert(InstTestLeAt(placed_pool.start + 5, 4) == u64(placed_pool.code_index | (layout.FrameKindHelios << layout.DescriptorKindShift)))
+        pool_map_end := placed_pool.start + Cast[u64](orig_code_len)
+        Assert(InstTestByteAt(pool_map_end) == 0x5A && InstTestByteAt(pool_map_end + 15) == 0x5A)
+        Assert(vm.CodeMapLookup(pool_map_end - 1).Must().code_index == placed_pool.code_index)
+        Assert(vm.CodeMapLookup(pool_map_end).IsNone() && vm.CodeMapLookup(pool_map_end + 15).IsNone())
 
-    // 5. TierInstallHeliosReserved enforces reservation match and cancels reservation cleanly on refusal / CodeSpaceFull.
-    ok_job2 := TierHeliosJob.Default(fn_js2, helios.PipelineMode.O2)
-    resv := ct.ReserveCodeObject(trusted.CodeKindHeliosFn).Must()
-    res_bad_idx := TierUpHeliosBytecode(a, &ct, &ok_job2, &prof_gen, src, cells, resv.Index() + 1).Must()
-    Assert(match TierInstallHeliosReserved(mut cluster, &inst, mut ct, resv, &res_bad_idx) {
-        ok(_) { false }
-        err(e) { e.kind == layout.CompileErrorKind.Internal }
-    })
-    Assert(ct.HasCodeObjectReservation(resv, trusted.CodeKindHeliosFn))
-    res_good_idx := TierUpHeliosBytecode(a, &ct, &ok_job2, &prof_gen, src, cells, resv.Index()).Must()
-    placed_resv := TierInstallHeliosReserved(mut cluster, &inst, mut ct, resv, &res_good_idx).Must()
-    Assert(placed_resv.code_index == resv.Index())
-    Assert(InstTestLeAt(placed_resv.start + 5, 4) == u64(resv.Index() | (layout.FrameKindHelios << layout.DescriptorKindShift)))
-    Assert(!ct.HasCodeObjectReservation(resv, trusted.CodeKindHeliosFn))
-
-    cluster.Release()
+        // 5. TierInstallHeliosReserved enforces reservation match and cancels reservation cleanly on refusal / CodeSpaceFull.
+        ok_job2 := TierHeliosJob.Default(fn_js2, helios.PipelineMode.O2)
+        resv := ct.ReserveCodeObject(trusted.CodeKindHeliosFn).Must()
+        res_bad_idx := TierUpHeliosBytecode(a, &ct, &ok_job2, &prof_gen, src, cells, resv.Index() + 1).Must()
+        Assert(match TierInstallHeliosReserved(mut cluster, &inst, mut ct, resv, &res_bad_idx) {
+            ok(_) { false }
+            err(e) { e.kind == layout.CompileErrorKind.Internal }
+        })
+        Assert(ct.HasCodeObjectReservation(resv, trusted.CodeKindHeliosFn))
+        res_good_idx := TierUpHeliosBytecode(a, &ct, &ok_job2, &prof_gen, src, cells, resv.Index()).Must()
+        placed_resv := TierInstallHeliosReserved(mut cluster, &inst, mut ct, resv, &res_good_idx).Must()
+        Assert(placed_resv.code_index == resv.Index())
+        Assert(InstTestLeAt(placed_resv.start + 5, 4) == u64(resv.Index() | (layout.FrameKindHelios << layout.DescriptorKindShift)))
+        Assert(!ct.HasCodeObjectReservation(resv, trusted.CodeKindHeliosFn))
+    }
     inst.Release()
 
     // CodeSpaceFull rollback leaves reservation canceled and records/CodeMap clean.
     ok_job3 := TierHeliosJob.Default(fn_js3, helios.PipelineMode.O2)
     resv_full := ct.ReserveCodeObject(trusted.CodeKindHeliosFn).Must()
     res_full := TierUpHeliosBytecode(a, &ct, &ok_job3, &prof_gen, src, cells, resv_full.Index()).Must()
-    var full_inst := CodeInstaller.New(sys.heap.Alloc(), 1).Must()
-    full_inst.SetShims(&shims).Must()
-    var full_cluster := ClusterCode.New(sys.heap.Alloc(), 62).Must()
-    var g_space := full_inst.Space().Lock()
-    for _ in 1..vm.CodeRegionBytes / vm.CodeChunkBytes {
-        _ = g_space.NewChunk().Must()
-    }
-    g_space.Unlock()
-    Assert(match TierInstallHeliosReserved(mut full_cluster, &full_inst, mut ct, resv_full, &res_full) {
-        ok(_) { false }
-        err(e) { e.kind == layout.CompileErrorKind.CodeSpace }
-    })
-    Assert(!ct.HasCodeObjectReservation(resv_full, trusted.CodeKindHeliosFn))
-    Assert(ct.GetCodeObject(resv_full.Index()).IsNone() && full_cluster.Records().Len() == 0)
+    {
+        var full_inst := CodeInstaller.New(sys.heap.Alloc(), 1).Must()
+        defer full_inst.Release()
+        full_inst.SetShims(&shims).Must()
+        var full_cluster := ClusterCode.New(sys.heap.Alloc(), 62).Must()
+        var g_space := full_inst.Space().Lock()
+        for _ in 1..vm.CodeRegionBytes / vm.CodeChunkBytes {
+            _ = g_space.NewChunk().Must()
+        }
+        g_space.Unlock()
+        Assert(match TierInstallHeliosReserved(mut full_cluster, &full_inst, mut ct, resv_full, &res_full) {
+            ok(_) { false }
+            err(e) { e.kind == layout.CompileErrorKind.CodeSpace }
+        })
+        Assert(!ct.HasCodeObjectReservation(resv_full, trusted.CodeKindHeliosFn))
+        Assert(ct.GetCodeObject(resv_full.Index()).IsNone() && full_cluster.Records().Len() == 0)
 
-    full_cluster.Release()
-    full_inst.Release()
+        full_cluster.Release()
+    }
     Assert(ct.FreeImages(&alloc) == 3)
     ct.ReleaseWithVerifyCap(cap)
     Assert(alloc.Release().leaked_blocks == 0)
@@ -888,35 +895,37 @@ test "TierPipeline rx TierInstallRegex pool exclusion, StackFull cap refusal, TE
     orig_rx_regs := rx_bin.nregs
 
     // 1. Install regex into a non-empty CodeTable via TierInstallRegex: updates Imm32CodeObject descriptor & separates pool.
-    var ct := trusted.CodeTable.New(16, 16).Must()
-    _ = ct.AllocRayFunction(1, 2).Must()
-    _ = ct.AllocRayFunction(2, 3).Must()
-    var inst := CodeInstaller.New(sys.heap.Alloc(), 1).Must()
-    var cluster := ClusterCode.New(sys.heap.Alloc(), 63).Must()
-    empty_tables: [0]u64 = []
-    placed := TierInstallRegex(mut cluster, &inst, mut ct, &rx_bin, &empty_tables).Must()
-    Assert(placed.code_index >= 2 && placed.length == Trunc[u32](orig_rx_code_len))
-    desc_off: u64 = if rx_bin.ibt { 9 } else { 5 }
-    Assert(InstTestLeAt(placed.start + desc_off, 4) == u64(placed.code_index | (layout.FrameKindRegex << layout.DescriptorKindShift)))
-    Assert(vm.CodeMapLookup(placed.start + Cast[u64](orig_rx_code_len) - 1).Must().code_index == placed.code_index)
-    if orig_rx_bytes_len > orig_rx_code_len {
-        Assert(vm.CodeMapLookup(placed.start + Cast[u64](orig_rx_code_len)).IsNone())
+    {
+        var ct := trusted.CodeTable.New(16, 16).Must()
+        defer ct.Release()
+        _ = ct.AllocRayFunction(1, 2).Must()
+        _ = ct.AllocRayFunction(2, 3).Must()
+        var inst := CodeInstaller.New(sys.heap.Alloc(), 1).Must()
+        var cluster := ClusterCode.New(sys.heap.Alloc(), 63).Must()
+        empty_tables: [0]u64 = []
+        placed := TierInstallRegex(mut cluster, &inst, mut ct, &rx_bin, &empty_tables).Must()
+        Assert(placed.code_index >= 2 && placed.length == Trunc[u32](orig_rx_code_len))
+        desc_off: u64 = if rx_bin.ibt { 9 } else { 5 }
+        Assert(InstTestLeAt(placed.start + desc_off, 4) == u64(placed.code_index | (layout.FrameKindRegex << layout.DescriptorKindShift)))
+        Assert(vm.CodeMapLookup(placed.start + Cast[u64](orig_rx_code_len) - 1).Must().code_index == placed.code_index)
+        if orig_rx_bytes_len > orig_rx_code_len {
+            Assert(vm.CodeMapLookup(placed.start + Cast[u64](orig_rx_code_len)).IsNone())
+        }
+
+        // 2. Corrupted code_len refuses without allocating/mutating CodeTable or ClusterCode.Records.
+        before_recs := cluster.Records().Len()
+        before_alloc := ct.AllocatedCount()
+        rx_bin.code_len = orig_rx_bytes_len + 4
+        Assert(match TierInstallRegex(mut cluster, &inst, mut ct, &rx_bin, &empty_tables) {
+            ok(_) { false }
+            err(e) { e.kind == layout.CompileErrorKind.Verify }
+        })
+        rx_bin.code_len = orig_rx_code_len
+        Assert(cluster.Records().Len() == before_recs && ct.AllocatedCount() == before_alloc)
+
+        cluster.Release()
+        inst.Release()
     }
-
-    // 2. Corrupted code_len refuses without allocating/mutating CodeTable or ClusterCode.Records.
-    before_recs := cluster.Records().Len()
-    before_alloc := ct.AllocatedCount()
-    rx_bin.code_len = orig_rx_bytes_len + 4
-    Assert(match TierInstallRegex(mut cluster, &inst, mut ct, &rx_bin, &empty_tables) {
-        ok(_) { false }
-        err(e) { e.kind == layout.CompileErrorKind.Verify }
-    })
-    rx_bin.code_len = orig_rx_code_len
-    Assert(cluster.Records().Len() == before_recs && ct.AllocatedCount() == before_alloc)
-
-    cluster.Release()
-    inst.Release()
-    ct.Release()
 
     // 3. TierRxSession.New input refusal on nslots+nregs u32 overflow, invalid slot parity, bad code_len, slice_budget <= 0.
     rx_bin.nslots = 0xFFFF_FFFF

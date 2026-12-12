@@ -267,28 +267,29 @@ test "BR4 initializing store elision nursery and old cells" (sys: &System) {
     Assert(bt.CellStoreRef32(&c, old_idx, cell_sz, 24, nur_idx))
 
     var agent_cx := cx.NewCx()
-    var bctx := BarrierContext.New(&a, &pool, mut agent_cx) else {
-        Assert(false)
-        bt.Release(&pool)
-        pool.Close()
-        _ = ts.Teardown(mut res_tbl)
-        return
+    {
+        var bctx := BarrierContext.New(&a, &pool, mut agent_cx) else {
+            Assert(false)
+            bt.Release(&pool)
+            pool.Close()
+            _ = ts.Teardown(mut res_tbl)
+            return
+        }
+        defer bctx.Release()
+        agent_cx.barrier_state = BarrierStatePrivateMark
+
+        // InitOldValueBarrier / InitOldRef32Barrier must NOT SATB-log stale old bytes, while still remembering nursery targets!
+        Assert(InitOldValueBarrier(&c, mut bt, mut bctx, mut agent_cx, old_idx, cell_sz, 16, BoxObj(nur_idx)))
+        Assert(bctx.SatbTotalLogged() == 0)
+        Assert(bctx.RememberedLen() == 1)
+        Assert(bctx.GetRemembered(0) == old_idx)
+
+        // Second InitOldRef32Barrier sees GcBarrier cleared -> no extra slow call and no SATB log.
+        prev_slow := bctx.SlowCallCount()
+        Assert(InitOldRef32Barrier(&c, mut bt, mut bctx, mut agent_cx, old_idx, cell_sz, 24, nur_idx))
+        Assert(bctx.SatbTotalLogged() == 0)
+        Assert(bctx.SlowCallCount() == prev_slow)
     }
-    agent_cx.barrier_state = BarrierStatePrivateMark
-
-    // InitOldValueBarrier / InitOldRef32Barrier must NOT SATB-log stale old bytes, while still remembering nursery targets!
-    Assert(InitOldValueBarrier(&c, mut bt, mut bctx, mut agent_cx, old_idx, cell_sz, 16, BoxObj(nur_idx)))
-    Assert(bctx.SatbTotalLogged() == 0)
-    Assert(bctx.RememberedLen() == 1)
-    Assert(bctx.GetRemembered(0) == old_idx)
-
-    // Second InitOldRef32Barrier sees GcBarrier cleared -> no extra slow call and no SATB log.
-    prev_slow := bctx.SlowCallCount()
-    Assert(InitOldRef32Barrier(&c, mut bt, mut bctx, mut agent_cx, old_idx, cell_sz, 24, nur_idx))
-    Assert(bctx.SatbTotalLogged() == 0)
-    Assert(bctx.SlowCallCount() == prev_slow)
-
-    bctx.Release()
     bt.Release(&pool)
     pool.Close()
     _ = ts.Teardown(mut res_tbl)

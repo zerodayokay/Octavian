@@ -107,7 +107,7 @@ if [ -z "$host" ]; then
 	case "$os" in
 	MINGW* | MSYS* | CYGWIN*) die "on Windows, install with PowerShell: irm https://github.com/zerodayokay/Octavian/releases/latest/download/install.ps1 | iex" ;;
 	esac
-	die "releases carry no pre-built binary for $os $arch yet (currently x86_64 Linux and x86_64 Windows); build from source with Mk 0.9.1+ as described in README.md"
+	die "releases carry no pre-built binary for $os $arch yet (currently x86_64 Linux and x86_64 Windows); build from source with the Mk release pinned in MK_VERSION"
 fi
 
 file_url() {

@@ -92,22 +92,24 @@ RunVx20Body(e: mut Engine, sc: &Scope, st: mut Vx20State) {
         return
     }
     st.spawned = 1
-    second := c.SpawnAgent(&*e, opts, 1, Vx20AgentBody) else {
-        _ = first.Wait(&*e, st.io) else { none }
+    {
+        second := c.SpawnAgent(&*e, opts, 1, Vx20AgentBody) else {
+            _ = first.Wait(&*e, st.io) else { none }
+            first.Close()
+            c.Close(e)
+            return
+        }
+        defer second.Close()
+        st.spawned = Vx20Agents
+        var no_ex: ?AgentExitEntry = none
+        if ex := (first.Wait(&*e, st.io) else { no_ex }) {
+            st.results[0] = if word.IsInt32(ex.result_word) { word.UnboxInt32(ex.result_word) } else { Vx20WrongResult }
+        }
+        if ex := (second.Wait(&*e, st.io) else { no_ex }) {
+            st.results[1] = if word.IsInt32(ex.result_word) { word.UnboxInt32(ex.result_word) } else { Vx20WrongResult }
+        }
         first.Close()
-        c.Close(e)
-        return
     }
-    st.spawned = Vx20Agents
-    var no_ex: ?AgentExitEntry = none
-    if ex := (first.Wait(&*e, st.io) else { no_ex }) {
-        st.results[0] = if word.IsInt32(ex.result_word) { word.UnboxInt32(ex.result_word) } else { Vx20WrongResult }
-    }
-    if ex := (second.Wait(&*e, st.io) else { no_ex }) {
-        st.results[1] = if word.IsInt32(ex.result_word) { word.UnboxInt32(ex.result_word) } else { Vx20WrongResult }
-    }
-    first.Close()
-    second.Close()
     c.Close(e)
 }
 

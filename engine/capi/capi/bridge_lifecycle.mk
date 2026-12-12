@@ -435,23 +435,25 @@ EngineThreadEntry(io: Io) {
         return
     }
     alloc := pool.MakeAlloc()
-    var a := Arena.NewIn(alloc) else {
-        pool.Close()
-        SignalStartResult(StOutOfMemory)
-        return
-    }
-    var targs := EngineThreadArgs(a: &a, alloc: alloc, checks_enabled: cfg.checks_enabled)
-    match octavian.Run(&a, io, cfg.opts, &targs, EngineRootBody) {
-        ok(_) {}
-        err(e) {
-            st := match e {
-                octavian.Unsupported { StUnsupported }
-                _ { StOutOfMemory }
+    {
+        var a := Arena.NewIn(alloc) else {
+            pool.Close()
+            SignalStartResult(StOutOfMemory)
+            return
+        }
+        defer a.Free()
+        var targs := EngineThreadArgs(a: &a, alloc: alloc, checks_enabled: cfg.checks_enabled)
+        match octavian.Run(&a, io, cfg.opts, &targs, EngineRootBody) {
+            ok(_) {}
+            err(e) {
+                st := match e {
+                    octavian.Unsupported { StUnsupported }
+                    _ { StOutOfMemory }
+                }
+                if AcqU32(&GStartDone) == 0 { SignalStartResult(st) }
             }
-            if AcqU32(&GStartDone) == 0 { SignalStartResult(st) }
         }
     }
-    a.Free()
     pool.Close()
 }
 

@@ -16,5 +16,5 @@ const Package = pkg.Package(
         pkg.Link(name: "kernelbase.dll", kind: "dynamic", target: "x86_64-windows", path: "windows/kernelbase.def"),
         pkg.Link(name: "advapi32.dll", kind: "dynamic", target: "x86_64-windows", path: "windows/advapi32.def"),
     ],
-    mk: "0.9",
+    mk: "0.11",
 )

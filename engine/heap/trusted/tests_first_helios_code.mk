@@ -227,9 +227,11 @@ test "L-505 PrepareFreshHelios enforces strict prefix, identity, ownership and o
 
     // LockInstalled succeeds on ct and rejects other/legacy.
     Assert(TestHeliosLockRefuses(&published, &other) && TestHeliosLockRefuses(&published, &legacy))
-    guard := published.LockInstalled(&ct).Must()
-    Assert(guard.Index() == helios_slot.Index() && published.AdmitsGuard(&guard))
-    guard.Unlock()
+    {
+        guard := published.LockInstalled(&ct).Must()
+        defer guard.Unlock()
+        Assert(guard.Index() == helios_slot.Index() && published.AdmitsGuard(&guard))
+    }
 
     // BeginRetirement rejects wrong table, succeeds on ct, restores Ray selector, and Finish clears all 3 objects.
     Assert(TestHeliosRetireRefuses(&published, &other) && TestHeliosRetireRefuses(&published, &legacy))
