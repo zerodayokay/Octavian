@@ -389,7 +389,7 @@ EngineTestAppSnapBasic(e: mut Engine, sc: &Scope, ctx: &Wave0Ctx into sc) {
         p.Check(false)
         return
     }
-    // Deterministic BLAKE3-authenticated capture.
+    // Deterministic capture with a BLAKE3 checksum.
     p.Check(simd.Equal(snap1, snap2))
 
     info := VerifyAppSnapshot(snap1, opts) else {

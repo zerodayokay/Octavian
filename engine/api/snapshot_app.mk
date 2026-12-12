@@ -768,7 +768,7 @@ export CaptureAppSnapshotWith[C](
 /// Captures a deterministic, relocatable `"OCTI"` app snapshot using `self`'s address space and
 /// registered host functions (`Cluster.RegisterHostFunction`), running `init(mut w, mut ctx)` under
 /// `hooks` and capturing all created JS objects, globals, bytecode functions, ES module live bindings,
-/// and `NativeClass` layouts into the BLAKE3-authenticated `"OCTI"` envelope.
+/// and `NativeClass` layouts into an `"OCTI"` envelope with a BLAKE3 checksum.
 export Cluster.CaptureAppSnapshotWith[C](
     mut self,
     e: &Engine,

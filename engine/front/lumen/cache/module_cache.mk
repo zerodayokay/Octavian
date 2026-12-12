@@ -113,7 +113,7 @@ struct LumaLayout {
 }
 
 // Validates header, BLAKE3 trailer, image index, atom table framing, and module metadata framing
-// without allocating (100% G1 panic-free on arbitrary bytes).
+// without allocating.
 CheckLumaLayout(bytes: []u8, expected_build: ?&BuildId, expected_key: ?&Key): LumaError!LumaLayout {
     if bytes.Len() < AtomHeaderBytes + TrailerBytes {
         fail LumaError(kind: LumaErrorKind.Truncated)
@@ -450,7 +450,7 @@ export ExtractLumaTypeSummary(bytes: []u8): LumaError!?[]u8 from bytes {
 }
 
 /// Verifies a `"LUMA"` binary cache envelope's header, version, optional `expected_build`, BLAKE3
-/// checksum, image index, atom table, and module metadata framing (100% G1 panic-free).
+/// checksum, image index, atom table, and module metadata framing.
 export VerifyLumaWithBuild(bytes: []u8, expected_build: ?&BuildId): LumaError!LumaHeader {
     lay := try CheckLumaLayout(bytes, expected_build, none)
     var bid: BuildId = [0; 32]

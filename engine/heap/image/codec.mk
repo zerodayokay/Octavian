@@ -279,7 +279,7 @@ ComputeSnapshotChecksum(bytes: []u8): [32]u8 {
     return st.Sum()
 }
 
-/// Encodes `snap` into a deterministic, BLAKE3-authenticated binary `"OCTI"` snapshot allocated in `a` (`IMG2`, `IMG6`).
+/// Encodes `snap` into a deterministic `"OCTI"` snapshot with a BLAKE3 checksum in `a`.
 /// Validates every count, reference, shape ordering, and cell relocation before emitting bytes.
 export EncodeSnapshot(a: &Arena, snap: &SnapshotData): ImageError![]u8 from a {
     atom_n := Cast[u32](snap.atoms.Len())

@@ -240,7 +240,7 @@ CompileToLumaInternal(
 }
 
 /// Compiles JS/TS/JSX/TSX source text offline (without creating an Engine or Cluster) into a
-/// deterministic, verified, BLAKE3-authenticated `"LUMA"` binary cache envelope.
+/// deterministic `"LUMA"` envelope with a BLAKE3 checksum. Verify the source separately.
 export CompileToLumaWithBuild(
     a: &Arena,
     source_name: str,
