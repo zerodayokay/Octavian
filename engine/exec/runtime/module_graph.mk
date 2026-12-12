@@ -299,16 +299,14 @@ InitCompiledModule(env: mut Env, cm: &lumen.CompiledModule, made: []u32, mod_id:
         node := graph.nodes.Items()[idx]
         ready := graph.WaitForImports(env, node)
         if word.IsSentinel(ready) {
-            graph.AbortEvaluation(env, idx, ready)
-            return ready
+            return graph.AbortEvaluation(env, idx, ready == word.Exc)
         }
         if idx == 0 || ready == word.False {
             continue
         }
         _ = StartModule(env, node.root, false) else err {
             status := ModuleLoadFailure(env, err)
-            graph.AbortEvaluation(env, idx, status)
-            return status
+            return graph.AbortEvaluation(env, idx, status == word.Exc)
         }
     }
     return GetPinnedJobRootGen(&*env, graph.nodes.Items()[0].namespace_pin)

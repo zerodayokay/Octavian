@@ -34,26 +34,25 @@ RememberModuleError(env: mut Env, pin: u64) {
     _ = StoreModuleState(env, pin, ModSlotStatus, ModuleFailed)
 }
 
-CachedModuleFailed(env: mut Env, mr: word.Value): bool {
-    root := CaptureListAtIn(&*env, word.RefIndex(mr), ModRecLen, ModSlotCycleRoot)
+CachedModuleError(env: &Env, mr: word.Value): ?word.Value {
+    root := CaptureListAtIn(env, word.RefIndex(mr), ModRecLen, ModSlotCycleRoot)
     if word.IsUndefined(root) {
-        return false
+        return none
     }
     pin := env.jobs.CachedModRecPin(Trunc[u32](UnboxU64Num(root))) else {
-        return false
+        return none
     }
-    if RecordValue(&*env, pin, ModSlotStatus) != ModuleFailed {
-        return false
+    if RecordValue(env, pin, ModSlotStatus) != ModuleFailed {
+        return none
     }
-    env.s.agent_cx.pending = RecordValue(&*env, pin, ModSlotCompletion)
-    return true
+    return some(RecordValue(env, pin, ModSlotCompletion))
 }
 
 // Keep the abrupt completion on the active DFS path. Siblings later in
 // the walk have only been instantiated and still need evaluation.
-LinkGraph.AbortEvaluation(&self, env: mut Env, idx: int, abrupt: word.Value) {
+LinkGraph.AbortEvaluation(&self, env: mut Env, idx: int, thrown: bool): word.Value {
     failure := self.nodes.Items()[idx]
-    if abrupt == word.Exc {
+    if thrown {
         var pos := idx
         for pos != MissingNode {
             node := self.nodes.Items()[pos]
@@ -67,6 +66,7 @@ LinkGraph.AbortEvaluation(&self, env: mut Env, idx: int, abrupt: word.Value) {
             ClearModIdCache(env, entry.id)
         }
     }
+    return if thrown { word.Exc } else { word.Term }
 }
 
 // Source modules cache a record pin. JSON and synthetic modules can
@@ -141,10 +141,11 @@ ModuleNamespaceCompletion(env: mut Env, ns: word.Value): word.Value {
 // Return the requested namespace only after successful evaluation. Use
 // the original capability so thenable exports are assimilated exactly once.
 ResolveAsyncNamespace(env: mut Env, outer: &Temps, completion: word.Value): word.Value {
-    t := ReserveTopWith(env, &[
+    init := [
         outer.Load(&*env.vs, 0), outer.Load(&*env.vs, 1), outer.Load(&*env.vs, 2),
         completion, word.Undefined, word.Undefined, outer.Load(&*env.vs, 3),
-    ]) else {
+    ]
+    t := ReserveTopWith(env, &init) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -204,10 +205,11 @@ LinkGraph.WaitForImports(&self, env: mut Env, node: LinkNode): word.Value {
 }
 
 WaitForModule(env: mut Env, node: LinkNode, completion: word.Value, first: bool): word.Value {
-    t := ReserveTopWith(env, &[
+    init := [
         word.Undefined, word.Undefined, word.Undefined, completion,
         word.Undefined, word.Undefined, BoxU64Num(u64(node.root)),
-    ]) else { return word.Exc }
+    ]
+    t := ReserveTopWith(env, &init) else { return word.Exc }
     defer Release(env, t)
     if PromiseStateOf(env, TempIndex(&*env, &t, ModuleSource)) == PromiseFulfilled {
         return word.False
@@ -236,7 +238,17 @@ WaitForModule(env: mut Env, node: LinkNode, completion: word.Value, first: bool)
 // the body once. A rejection prevents all subsequent attempts to start it.
 ModuleDependencySettled(env: mut Env, fp: u64, reject: bool): word.Value {
     fn_idx := Trunc[u32](UnboxU64Num(PromiseSlot(env, fp, 1)))
-    pin := env.jobs.CachedModRecPin(fn_idx) else { return InternalIn(env) }
+    return ResumeModule(env, fp, fn_idx, reject)
+}
+
+ModulePending(env: &Env, pin: u64): u64 {
+    return UnboxU64Num(RecordValue(env, pin, ModSlotPending))
+}
+
+ResumeModule(env: mut Env, fp: u64, fn_idx: u32, reject: bool): word.Value {
+    pin := env.jobs.CachedModRecPin(fn_idx) else {
+        return InternalIn(env)
+    }
     if RecordValue(&*env, pin, ModSlotStatus) == ModuleFailed {
         return word.Undefined
     }
@@ -249,7 +261,7 @@ ModuleDependencySettled(env: mut Env, fp: u64, reject: bool): word.Value {
     if reject {
         return CapReject(env, &t, ModuleCap, Arg(&*env, fp, 0))
     }
-    pending := UnboxU64Num(RecordValue(&*env, pin, ModSlotPending))
+    pending := ModulePending(&*env, pin)
     if pending == 0 {
         return word.Undefined
     }
@@ -310,20 +322,29 @@ StartModule(env: mut Env, fn_idx: u32, observe: bool): ScriptError!word.Value {
     return RecordValue(&*env, pin, ModSlotCompletion)
 }
 
-// Publish the result of the first frame. Ordinarily an awaiting frame
-// supplies its own promise and a synchronous frame needs no allocation.
-FinishModuleBody(env: mut Env, pin: u64, result: word.Value): word.Value {
+MarkModuleStarted(env: mut Env, pin: u64): word.Value {
     if !StoreModuleState(env, pin, ModSlotStatus, ModuleStarted) {
         return InternalIn(env)
     }
+    return word.Undefined
+}
+
+// Publish the result of the first frame. Ordinarily an awaiting frame
+// supplies its own promise and a synchronous frame needs no allocation.
+FinishModuleBody(env: mut Env, pin: u64, result: word.Value): word.Value {
     if word.IsUndefined(result) && word.IsUndefined(RecordValue(&*env, pin, ModSlotCompletion)) {
-        return word.Undefined
+        return MarkModuleStarted(env, pin)
     }
-    t := ReserveTopWith(env, &[
+    init := [
         RecordValue(&*env, pin, ModSlotCompletion), word.Undefined, word.Undefined,
         result, word.Undefined, word.Undefined,
-    ]) else { return word.Exc }
+    ]
+    t := ReserveTopWith(env, &init) else { return word.Exc }
     defer Release(env, t)
+    st := MarkModuleStarted(env, pin)
+    if word.IsSentinel(st) {
+        return st
+    }
     awaiting := IsPromise(env, t.Load(&*env.vs, ModuleSource))
     if word.IsUndefined(t.Load(&*env.vs, ModuleCap)) {
         if awaiting && !StoreModuleState(env, pin, ModSlotCompletion, t.Load(&*env.vs, ModuleSource)) {
@@ -338,10 +359,11 @@ FinishModuleBody(env: mut Env, pin: u64, result: word.Value): word.Value {
 }
 
 ObserveModule(env: mut Env, completion: word.Value): word.Value {
-    t := ReserveTopWith(env, &[
+    init := [
         word.Undefined, word.Undefined, word.Undefined, completion,
         word.Undefined, word.Undefined,
-    ]) else { return word.Exc }
+    ]
+    t := ReserveTopWith(env, &init) else { return word.Exc }
     defer Release(env, t)
     notify := NewPromiseFunction(env, KindModuleUnhandled, 1, 1, &t, 0)
     if word.IsSentinel(notify) {
@@ -352,7 +374,8 @@ ObserveModule(env: mut Env, completion: word.Value): word.Value {
 }
 
 ReportModuleRejection(env: mut Env, fp: u64): word.Value {
-    t := ReserveTopWith(env, &[Arg(&*env, fp, 0)]) else { return word.Exc }
+    init := [Arg(&*env, fp, 0)]
+    t := ReserveTopWith(env, &init) else { return word.Exc }
     defer Release(env, t)
     job := NewPromiseFunction(env, KindThrower, 0, 2, &t, 0)
     if word.IsSentinel(job) {

@@ -537,11 +537,13 @@ LoadHostModule(env: mut Env, mod_id: u32, staging: ?mut LinkGraph): word.Value {
         if word.IsInt32(cached) {
             mr := GetPinnedJobRoot(&*env, Trunc[u32](word.UnboxInt32(cached)))
             if word.IsObject(mr) {
-                if staging.IsNone() && CachedModuleFailed(env, mr) {
-                    return word.Exc
+                if staging.IsNone() {
+                    if reason := CachedModuleError(&*env, mr) {
+                        env.s.agent_cx.pending = reason
+                        return word.Exc
+                    }
                 }
-                current := GetPinnedJobRoot(&*env, Trunc[u32](word.UnboxInt32(cached)))
-                return CaptureListAtIn(&*env, word.RefIndex(current), ModRecLen, ModSlotNamespace)
+                return CaptureListAtIn(&*env, word.RefIndex(mr), ModRecLen, ModSlotNamespace)
             }
         }
     }

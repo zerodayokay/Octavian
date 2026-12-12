@@ -6,6 +6,7 @@
 
 import oct_front.lumen
 import oct_front.spectrum.ops
+import oct_heap.barrier
 import oct_heap.stack
 import oct_heap.word
 import oct_object.closure
@@ -30,9 +31,9 @@ ModuleEntry(env: &Env, fn_index: u32): ModuleEntryPoint {
 }
 
 StoreModuleState(env: mut Env, handle: u64, slot: u32, val: word.Value): bool {
-    var h := HeapOf(mut *env.s)
     record := ReadPinnedFromQueue(&*env.jobs, handle)
-    return word.IsObject(record) && h.StoreValue(word.RefIndex(record), closure.CaptureListBytes(ModRecLen), closure.CaptureListBytes(slot), val)
+    return word.IsObject(record) && barrier.WriteBarrierValue(env.s.c, mut *env.s.bt, mut *env.s.bctx,
+        mut *env.s.agent_cx, word.RefIndex(record), closure.CaptureListBytes(ModRecLen), closure.CaptureListBytes(slot), val)
 }
 
 FirstModuleOp(env: &Env, fn_index: u32): ?lumen.DecodedInstr {
