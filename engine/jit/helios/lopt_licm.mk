@@ -51,6 +51,7 @@ export view struct LoptLicm {
     entry_fs: helios_ir.FrameStateId
     entry_fs_done: bool
     preserve_spectre: bool
+    after_mask_unroll: bool
     orig_nodes: int
 }
 
@@ -87,6 +88,7 @@ export LoptLicm.NewWithSpectre(a: &Arena, g: &helios_ir.Graph, preserve_spectre:
         entry_fs: helios_ir.NoFrameState,
         entry_fs_done: false,
         preserve_spectre: preserve_spectre,
+        after_mask_unroll: false,
         orig_nodes: g.NodeCount(),
     )
 }
@@ -624,7 +626,17 @@ LoptLicm.VisitLoop(mut self, g: mut helios_ir.Graph, l: LoopId): layout.CompileE
             op := g.Op(n)
             var moved_multi := false
             if g.NodeAt(n).effect == helios_ir.Effect.Check {
-                if LoptIsStandaloneCheck(&*g, n, eff) && (try self.MovableStandaloneCheck(&*g, l, n, eff)) {
+                if self.after_mask_unroll && op == helios_ir.Op.LoadPropPoly && !eff.has_write && !eff.safepoint &&
+                    g.InputCount(n) == 1 && g.Input(n, 0) != helios_ir.NoNode &&
+                    g.NodeAt(g.Input(n, 0)).block == self.facts.tree.LoopAt(l).preheader {
+                    if proof := LoptPackedProof(&*g, self.facts.tree.LoopAt(l).preheader, g.Input(n, 0)) {
+                        self.related.Clear()
+                        try self.MoveCheck(g, l, n, proof)
+                        moved_multi = true
+                    } else {
+                        try self.Note(&*g, n, false)
+                    }
+                } else if LoptIsStandaloneCheck(&*g, n, eff) && (try self.MovableStandaloneCheck(&*g, l, n, eff)) {
                     if !self.entry_fs_done {
                         self.entry_fs = try LoptEntryState(g, &self.facts.tree, l, mut self.vals)
                         self.entry_fs_done = true
@@ -1242,6 +1254,9 @@ LoptLicm.Movable(mut self, g: mut helios_ir.Graph, l: LoopId, n: helios_ir.NodeI
     }
     h := self.facts.tree.LoopAt(l).header
     pre := self.facts.tree.LoopAt(l).preheader
+    if self.after_mask_unroll && !eff.has_write && !eff.safepoint && LoptPackedProof(&*g, pre, n).IsSome() {
+        return true
+    }
     if g.InputCount(n) == 0 {
         is_intr := g.Op(n) == helios_ir.Op.LoadIntrinsic
         for gi in 0..self.seen.Len() {

@@ -36,8 +36,8 @@ W4aCountSubstr(lines: []str, sub: str): int {
     return c
 }
 
-// Helper: emits the canonical `prop-get-poly` / `prop-get-mega` counted loop bytecode (`os[i & 3].x`).
-W4aEmitPropLoop(b: mut lumen.CodeBuilder, atom_x: u32): layout.CompileError!(idx_gk: u32, idx_gn: u32) {
+// Helper: emits the canonical `prop-get-poly` / `prop-get-mega` counted loop bytecode.
+W4aEmitPropLoop(b: mut lumen.CodeBuilder, atom_x: u32, mask: i32): layout.CompileError!(idx_gk: u32, idx_gn: u32) {
     b.SetRegisters(6, 10)
     k_x := b.consts.AddAtom(atom_x, "x") else { fail layout.CompileError.Internal() }
     sl_lt := b.AllocSlot(sem.SlotKind.Compare) else { fail layout.CompileError.Internal() }
@@ -56,7 +56,7 @@ W4aEmitPropLoop(b: mut lumen.CodeBuilder, atom_x: u32): layout.CompileError!(idx
     _ = b.Emit(ops.Op.LdInt, &[lumen.OpReg(4), lumen.OpImm(1000000)]) else { fail layout.CompileError.Internal() }
     _ = b.Emit(ops.Op.Lt, &[lumen.OpReg(4), lumen.OpReg(3), lumen.OpReg(4), lumen.OpSlot(sl_lt)]) else { fail layout.CompileError.Internal() }
     _ = b.EmitCondJump(ops.Op.JmpFalse, 4, l_exit) else { fail layout.CompileError.Internal() }
-    _ = b.Emit(ops.Op.LdInt, &[lumen.OpReg(6), lumen.OpImm(3)]) else { fail layout.CompileError.Internal() }
+    _ = b.Emit(ops.Op.LdInt, &[lumen.OpReg(6), lumen.OpImm(mask)]) else { fail layout.CompileError.Internal() }
     _ = b.Emit(ops.Op.BitAnd, &[lumen.OpReg(6), lumen.OpReg(3), lumen.OpReg(6), lumen.OpSlot(sl_and)]) else { fail layout.CompileError.Internal() }
     idx_gk := b.Emit(ops.Op.GetKeyed, &[lumen.OpReg(5), lumen.OpReg(1), lumen.OpReg(6), lumen.OpSlot(sl_gk)]) else { fail layout.CompileError.Internal() }
     idx_gn := b.Emit(ops.Op.GetNamed, &[lumen.OpReg(5), lumen.OpReg(5), lumen.OpConst(k_x), lumen.OpSlot(sl_gn)]) else { fail layout.CompileError.Internal() }
@@ -102,87 +102,122 @@ test "W4A Target 1: lazy BoxIndex sinking, dead IselConst, UnboxInt32/Word64ToIn
     ]
     offs: [4]u32 = [16, 24, 32, 40]
 
-    var b_p := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 1)
-    (idx_gk: idx_gk, idx_gn: idx_gn) := try W4aEmitPropLoop(mut b_p, atom_x)
-    rec_p := try b_p.Build()
-    pc_gk := try O12bInstrPc(&rec_p, idx_gk)
-    pc_gn := try O12bInstrPc(&rec_p, idx_gn)
-    var ric := ic.RayIcCache.New(a)
-    k_slot := ric.KeyedSlot(0, pc_gk)
-    var ke := ic.EmptyKeyedIcEntry
-    ke.shape_id = sh_arr
-    ke.elem_kind = elements.KindPackedRef32
-    ke.is_array = true
-    ke.writable = true
-    ric.AttachKeyedEntry(k_slot, 0, pc_gk, ke)
-    p_slot := ric.PropSlot(0, pc_gn)
-    for si in 0..4 {
-        var pe := ic.EmptyPropIcEntry
-        pe.shape_id = sids[si]
-        pe.kind = ic.PropKindOwnInline
-        pe.byte_off = offs[si]
-        pe.cell_size = 64
-        pe.writable = true
-        ric.AttachPropEntry(p_slot, 0, pc_gn, atom_x, 0, pe)
-    }
-    var profs: [8]helios.SiteProfile = [helios.BuildEmptyProfile(); 8]
-    for pi in 0..7 {
-        profs[pi].types = sem.FbInt32
-    }
-    profs[2].types = sem.FbAny
-    profs[3].types = sem.FbAny
-    in_p := helios.CompileInput(rec: &rec_p, profiles: &profs)
-    cells := helios.LiveValidityCells(realm_cells: none, cluster_cells: none)
-    callees := O12bCallees.Empty()
-    pea := helios.ShapePeaLayout(shapes: &ss)
-    var src_p := helios.LowClusterSource.Empty()
-    src_p.shapes = some(&ss)
-    src_p.ray_ic = some(&ric)
-    art := try CompileInlineBytecodePipelineWithShapes(
-        a, &in_p, helios.LowClusterLive.New(src_p), &callees, cells, pea, some(&ss),
-        0, 0, O12bOpts(helios.PipelineMode.O2, cpu.FeatureSet.Baseline, 2, false), &NoBytecodeSites,
-    )
-    try PipeVerifyArtifact(sys, a, &art, false)
-    listing := IselTDisasm(sys, art.Text())
-    if listing.found {
-        lines := listing.lines.Items()
-        // Zero RIP-relative `cmovae ..., qword ptr [rip + ...]` loads (uses 0-cycle `xor z32, z32; cmovae d, z`).
-        var cmovae_rip := 0
-        var cmovae_reg := 0
-        var self_mov32 := 0
-        var hot_rip_or := 0
-        var cold_rip_or := 0
-        var past_hot := false
-        for l in lines {
-            if l.Has("mov\tqword ptr [r15 + 0x30], rbp") {
-                past_hot = true
-            }
-            if l.Has("cmovae\t") {
-                if l.Has("[rip") {
-                    cmovae_rip += 1
-                } else {
-                    cmovae_reg += 1
-                }
-            }
-            if l == "mov\tr9d, r9d" || l == "mov\tedi, edi" {
-                self_mov32 += 1
-            }
-            if l.Has("or\t") && l.Has("qword ptr [rip +") {
-                if past_hot {
-                    cold_rip_or += 1
-                } else {
-                    hot_rip_or += 1
-                }
-            }
+    // Eight slots keep four distinct checks inside the unrolled
+    // body. Four slots allow the reads to move to the preheader.
+    for mask in [i32(7), i32(3)] {
+        var b_p := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 1)
+        (idx_gk: idx_gk, idx_gn: idx_gn) := try W4aEmitPropLoop(mut b_p, atom_x, mask)
+        rec_p := try b_p.Build()
+        pc_gk := try O12bInstrPc(&rec_p, idx_gk)
+        pc_gn := try O12bInstrPc(&rec_p, idx_gn)
+        var ric := ic.RayIcCache.New(a)
+        k_slot := ric.KeyedSlot(0, pc_gk)
+        var ke := ic.EmptyKeyedIcEntry
+        ke.shape_id = sh_arr
+        ke.elem_kind = elements.KindPackedRef32
+        ke.is_array = true
+        ke.writable = true
+        ric.AttachKeyedEntry(k_slot, 0, pc_gk, ke)
+        p_slot := ric.PropSlot(0, pc_gn)
+        for si in 0..4 {
+            var pe := ic.EmptyPropIcEntry
+            pe.shape_id = sids[si]
+            pe.kind = ic.PropKindOwnInline
+            pe.byte_off = offs[si]
+            pe.cell_size = 64
+            pe.writable = true
+            ric.AttachPropEntry(p_slot, 0, pc_gn, atom_x, 0, pe)
         }
-        Assert(cmovae_rip == 0 && cmovae_reg >= 4)
-        Assert(self_mov32 == 0)
-        // Hot loop + epilogue only has the single final `BoxInt32` return (`hot_rip_or == 1`); all 6
-        // FrameState-only `BoxIndex` materializations live in cold remat trampolines past the hot region!
-        Assert(hot_rip_or == 1 && cold_rip_or >= 6)
-        // `LoadPropPoly` preserves `cmp/je` (only strip-mining preheader may emit at most 1 `cmove`).
-        Assert(W4aCountSubstr(lines, "cmove\t") <= 1)
-        Assert(W4aCountSubstr(lines, "je\t") >= 12)
+        var profs: [8]helios.SiteProfile = [helios.BuildEmptyProfile(); 8]
+        for pi in 0..7 {
+            profs[pi].types = sem.FbInt32
+        }
+        profs[2].types = sem.FbAny
+        profs[3].types = sem.FbAny
+        in_p := helios.CompileInput(rec: &rec_p, profiles: &profs)
+        cells := helios.LiveValidityCells(realm_cells: none, cluster_cells: none)
+        callees := O12bCallees.Empty()
+        pea := helios.ShapePeaLayout(shapes: &ss)
+        var src_p := helios.LowClusterSource.Empty()
+        src_p.shapes = some(&ss)
+        src_p.ray_ic = some(&ric)
+        art := try CompileInlineBytecodePipelineWithShapes(
+            a, &in_p, helios.LowClusterLive.New(src_p), &callees, cells, pea, some(&ss),
+            0, 0, O12bOpts(helios.PipelineMode.O2, cpu.FeatureSet.Baseline, 2, false), &NoBytecodeSites,
+        )
+        try PipeVerifyArtifact(sys, a, &art, false)
+        // The mask of three is invariant in each lane of a four-way
+        // unroll. The main loop must not dispatch every time around. Only
+        // the remainder still reads a property on each iteration.
+        if mask == 3 {
+            var group := false
+            var remainder := false
+            for i in 0..art.func.BlockCount() {
+                bi := Trunc[u32](i)
+                block := art.func.BlockAt(bi)
+                var loads := 0
+                for j in 0..block.ninsts {
+                    if art.func.InstAt(block.insts_at +% j).op == u16(MopX64.LoadPropPoly) { loads += 1 }
+                }
+                if loads == 0 { continue }
+                var loop := false
+                for j in 0..block.nsuccs {
+                    dest := art.func.BlockAt(art.func.EdgeAt(block.succs_at +% j).to)
+                    for k in 0..dest.nsuccs {
+                        if art.func.EdgeAt(dest.succs_at +% k).to == bi { loop = true }
+                    }
+                }
+                if loop {
+                    Assert(loads == 1)
+                    remainder = true
+                } else if loads == 4 {
+                    group = true
+                }
+            }
+            Assert(group && remainder)
+            continue
+        }
+        listing := IselTDisasm(sys, art.Text())
+        if listing.found {
+            lines := listing.lines.Items()
+            // Zero RIP-relative `cmovae ..., qword ptr [rip + ...]` loads (uses 0-cycle `xor z32, z32; cmovae d, z`).
+            var cmovae_rip := 0
+            var cmovae_reg := 0
+            var self_mov32 := 0
+            var hot_rip_or := 0
+            var cold_rip_or := 0
+            var past_hot := false
+            for l in lines {
+                if l.Has("mov\tqword ptr [r15 + 0x30], rbp") {
+                    past_hot = true
+                }
+                if l.Has("cmovae\t") {
+                    if l.Has("[rip") {
+                        cmovae_rip += 1
+                    } else {
+                        cmovae_reg += 1
+                    }
+                }
+                if l == "mov\tr9d, r9d" || l == "mov\tedi, edi" {
+                    self_mov32 += 1
+                }
+                if l.Has("or\t") && l.Has("qword ptr [rip +") {
+                    if past_hot {
+                        cold_rip_or += 1
+                    } else {
+                        hot_rip_or += 1
+                    }
+                }
+            }
+            Assert(cmovae_rip == 0 && cmovae_reg >= 4)
+            Assert(self_mov32 == 0)
+            // Hot loop + epilogue only has the single final `BoxInt32` return (`hot_rip_or == 1`); all 6
+            // FrameState-only `BoxIndex` materializations live in cold remat trampolines past the hot region!
+            Assert(hot_rip_or == 1 && cold_rip_or >= 6)
+            // `LoadPropPoly` preserves `cmp/je` (only strip-mining preheader may emit at most 1 `cmove`).
+            Assert(W4aCountSubstr(lines, "cmove\t") <= 1)
+            Assert(W4aCountSubstr(lines, "je\t") >= 12)
+        }
     }
 
     // Soundness check: FrameState-only `BoxIndex` across a safepoint (`Poll`) must NOT be sunk!
@@ -240,7 +275,7 @@ test "W4A Target 2: LoadPropMega const_realm_id prologue guard, ElemBase preserv
     ]
 
     var b_m := lumen.CodeBuilder.New(a, lumen.FunctionKind.Normal, 1)
-    (idx_gk: idx_gk, idx_gn: idx_gn) := try W4aEmitPropLoop(mut b_m, atom_x)
+    (idx_gk: idx_gk, idx_gn: idx_gn) := try W4aEmitPropLoop(mut b_m, atom_x, 3)
     rec_m := try b_m.Build()
     pc_gk := try O12bInstrPc(&rec_m, idx_gk)
     pc_gn := try O12bInstrPc(&rec_m, idx_gn)

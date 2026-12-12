@@ -22,6 +22,45 @@ for (let i = 0; i < 30000; i++) {
     check(area(rows[index]) === (3 + index) * (11 + index), "field order");
     if ((i & 63) === 0) check(sum(rows) === normal, "sum");
 }
+// Each copy has a different low-bit phase. A chunk can start anywhere
+// and the original loop must still run any leftover iterations.
+function cycle(list, lo, end) {
+    let sum = 0;
+    for (let i = lo; i < end; ++i) {
+        const row = list[3 & i];
+        sum += row.x * row.y;
+    }
+    return sum;
+}
+function backwards(list, first, n) {
+    let sum = 0;
+    for (let i = first; i > n; i -= 3) sum += list[i & 3].x;
+    return sum;
+}
+function replace(list, end) {
+    let sum = 0;
+    for (let i = 0; i < end; i++) {
+        const row = list[i & 3];
+        sum += row.x * row.y;
+        if (i === 17) list[1] = {x: 1, y: 1};
+    }
+    return sum;
+}
+for (let run = 0; run < 128; ++run) {
+    const lo = (run & 15) - 8, end = 2048 + run;
+    let a = 0, b = 0;
+    for (let i = lo; i < end; ++i) a += [33, 48, 65, 84][i & 3];
+    for (let i = end; i > lo; i -= 3) b += (i & 3) + 3;
+    check(cycle(rows, lo, end) === a, "chunk entry");
+    check(backwards(rows, end, lo) === b, "negative step");
+    check(replace(rows.slice(), 516) === normal + 230 - 124 * 47, "in-loop write");
+}
+check(cycle(rows, 1, 3) === 113 && cycle([], 0, 0) === 0, "short loop");
+let reads = 0;
+const moved = rows.slice();
+moved[2] = {get x() { ++reads; return 5; }, y: 13};
+check(cycle(moved, 2, 2061) === 514 * 230 + 65 + 84 + 33 && reads === 515, "guard exit");
+check(cycle(moved, 0, 2) === 81 && reads === 515, "unvisited getter");
 const first = rows[0];
 first.x = 0;
 first.y = -2;

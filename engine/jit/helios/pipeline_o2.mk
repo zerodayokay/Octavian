@@ -641,6 +641,7 @@ HeliosO2PipelineWith[P].StepUnit(mut self, g: mut helios_ir.Graph): layout.Compi
             var pre_sh := try LoopShape.New(self.a, &*g)
             self.work = try PipelineRunLocal(mut pre_sh, g, self.limits, self.work)
             var unrolled := 0
+            var masked := false
             if self.options.spectre_index_mask && self.bce_proofs.Len() > 0 {
                 nb := g.BlockCount()
                 var skip := self.a.Slice[bool](nb) else { fail layout.CompileError(kind: layout.CompileErrorKind.Limit) }
@@ -652,16 +653,25 @@ HeliosO2PipelineWith[P].StepUnit(mut self, g: mut helios_ir.Graph): layout.Compi
                 var p := try LoptUnroll.NewWithSkipBlocks(self.a, &*g, skip[..])
                 self.work = try PipelineRunLocal(mut p, g, self.limits, self.work)
                 unrolled = p.Unrolled()
+                masked = p.masked
             } else {
                 var p := try LoptUnroll.New(self.a, &*g)
                 self.work = try PipelineRunLocal(mut p, g, self.limits, self.work)
                 unrolled = p.Unrolled()
+                masked = p.masked
             }
             if unrolled > 0 {
                 var sh := try LoopShape.New(self.a, &*g)
                 self.work = try PipelineRunLocal(mut sh, g, self.limits, self.work)
                 var cf := try LinConstFold.NewWithSpectre(self.a, &*g, self.options.spectre_index_mask)
                 self.work = try PipelineRunLocal(mut cf, g, self.limits, self.work)
+                // Only these loops can expose new invariant address chains.
+                // Leave the hardened pipeline and its recorded proofs alone.
+                if masked && !self.options.spectre_index_mask {
+                    var licm := try LoptLicm.New(self.a, &*g)
+                    licm.after_mask_unroll = true
+                    self.work = try PipelineRunLocal(mut licm, g, self.limits, self.work)
+                }
             }
             self.phase = O2Phase.SkelPost
         }

@@ -80,6 +80,8 @@ struct LoptEffects {
     has_store_elements: bool
     // A load dispatches on more than one shape.
     has_dispatch: bool
+    // Any call or write, including a store to a known global slot.
+    has_write: bool
     // True when the loop holds an `Op.Poll` node.
     has_poll: bool
     // True when the loop holds `Op.CallRuntime("StringConcat")` (inline-fast-pathed rope concat; /).
@@ -97,6 +99,7 @@ LoptEffectsOf(g: &helios_ir.Graph, tree: &LoopTree, l: LoopId): LoptEffects {
     var safepoint := false
     var has_store_elements := false
     var has_dispatch := false
+    var has_write := false
     var has_poll := false
     var has_string_concat := false
     for b in tree.Body(l) {
@@ -104,6 +107,7 @@ LoptEffectsOf(g: &helios_ir.Graph, tree: &LoopTree, l: LoopId): LoptEffects {
         for n != helios_ir.NoNode {
             nd := g.NodeAt(n)
             if nd.effect == helios_ir.Effect.Write || nd.effect == helios_ir.Effect.Call {
+                has_write = true
                 wl := BceWriteLocs(nd)
                 if nd.op == helios_ir.Op.StoreGlobal {
                     gw.AddSlot(nd.imm)
@@ -165,6 +169,7 @@ LoptEffectsOf(g: &helios_ir.Graph, tree: &LoopTree, l: LoopId): LoptEffects {
         safepoint: safepoint,
         has_store_elements: has_store_elements,
         has_dispatch: has_dispatch,
+        has_write: has_write,
         has_poll: has_poll,
         has_string_concat: has_string_concat,
     )

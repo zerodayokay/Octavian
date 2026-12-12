@@ -38,6 +38,7 @@ export view struct LoptUnroll {
     headers: []helios_ir.BlockId
     next: int
     unrolled: int
+    masked: bool
     factors: List[int]
     stale: bool
     vals: List[helios_ir.NodeId]
@@ -53,7 +54,7 @@ export LoptUnroll.New(a: &Arena, g: &helios_ir.Graph): layout.CompileError!LoptU
 export LoptUnroll.NewWithSkipBlocks(a: &Arena, g: &helios_ir.Graph, skip_blocks: []bool): layout.CompileError!LoptUnroll from a, skip_blocks {
     facts := try LoptFacts.Build(a, g)
     headers := try LoptInnermostHeaders(&facts.tree, a)
-    return LoptUnroll(arena: a, facts: facts, headers: headers, next: 0, unrolled: 0, factors: List[int].New(a), stale: false, vals: List[helios_ir.NodeId].New(a), skip_blocks: skip_blocks)
+    return LoptUnroll(arena: a, facts: facts, headers: headers, next: 0, unrolled: 0, masked: false, factors: List[int].New(a), stale: false, vals: List[helios_ir.NodeId].New(a), skip_blocks: skip_blocks)
 }
 
 /// The number of loops unrolled.
@@ -194,7 +195,7 @@ LoptCountedPlan(g: &helios_ir.Graph, f: &LoptFacts, l: LoopId): ?LoptUnrollPlan 
         if !up && !down {
             continue
         }
-        target := if eff.has_dispatch && !eff.safepoint && eff.writes.IsEmpty() {
+        target := if eff.has_dispatch && !eff.safepoint && !eff.has_write {
             LoptDispatchTarget
         } else if eff.has_poll && !eff.has_string_concat {
             40
@@ -223,13 +224,61 @@ LoptHeaderRepeatable(g: &helios_ir.Graph, h: helios_ir.BlockId): bool {
     return true
 }
 
+// For a factor F in {2,4}, advancing by F * step leaves the low
+// log2(F) bits of the induction variable unchanged. Track each copy of
+// a masked index so its low bits can come from the entry value. This
+// remains true on signed wrap and with a nonzero or negative start.
+struct LoptMaskedIndex {
+    node: helios_ir.NodeId
+    operand: int
+    lane: int
+}
+
+LoptUnroll.MaskedIndices(&self, g: &helios_ir.Graph, h: helios_ir.BlockId, plan: LoptUnrollPlan,
+    indices: mut List[LoptMaskedIndex]): layout.CompileError!void {
+    l := LoptLoopOf(g, &self.facts.tree, h)
+    if l == NoLoop || plan.start == helios_ir.NoNode || g.RepOf(plan.start) != helios_ir.Rep.Int32 ||
+        !IvIsInvariant(g, &self.facts.tree, l, plan.start) {
+        return
+    }
+    for block in self.facts.tree.Body(l) {
+        var n := g.First(block)
+        for n != helios_ir.NoNode {
+            if g.Op(n) == helios_ir.Op.Int32And && g.InputCount(n) == 2 {
+                for j in 0..2 {
+                    if IvStrip(g, g.Input(n, j)) != plan.phi { continue }
+                    k := IvConstOf(g, IvStrip(g, g.Input(n, 1 - j))) else { continue }
+                    if k > 0 && k < i64(plan.factor) {
+                        indices.Push(LoptMaskedIndex(node: n, operand: j, lane: 0)) else { fail LoopOom() }
+                    }
+                }
+            }
+            n = g.Next(n)
+        }
+    }
+}
+
 // Unrolls the loop headed by `h` by `plan` (see the file comment's steps).
 LoptUnroll.Unroll(mut self, g: mut helios_ir.Graph, h: helios_ir.BlockId, plan: LoptUnrollPlan): layout.CompileError!void {
+    var indices := List[LoptMaskedIndex].New(self.arena)
+    try self.MaskedIndices(&*g, h, plan, mut indices)
     try self.AddRemainder(g, h, plan.stay)
     var copies := 1
     for copies < plan.factor {
-        try self.Double(g, h, plan.stay, plan.drop_inner_polls)
+        try self.Double(g, h, plan.stay, plan.drop_inner_polls, copies, mut indices)
         copies *= 2
+    }
+    // The remainder still consumes its original induction variable.
+    for item in indices.Items() {
+        var x := plan.start
+        if item.lane != 0 {
+            pt := g.Terminator(plan.preheader)
+            step := i64(item.lane) * plan.step
+            k := try LoptConstBefore(g, pt, helios_ir.Rep.Int32, step)
+            x = try g.InsertBefore(pt, helios_ir.Op.Int32Add, helios_ir.Rep.Int32, &[plan.start, k])
+        }
+        try g.SetInput(item.node, item.operand, x)
+        self.masked = true
     }
     try LoptRemainTest(g, h, plan)
 }
@@ -255,7 +304,7 @@ LoptUnroll.AddRemainder(mut self, g: mut helios_ir.Graph, h: helios_ir.BlockId, 
 // Step 2: one doubling of the loop headed by `h`: a copy C after the body, C's header test folded.
 // When `drop_inner_polls` holds, drops cloned intermediate `Op.Poll` nodes from the earlier half so only
 // the final latch `Poll` runs once per unrolled iteration.
-LoptUnroll.Double(mut self, g: mut helios_ir.Graph, h: helios_ir.BlockId, stay: u32, drop_inner_polls: bool): layout.CompileError!void {
+LoptUnroll.Double(mut self, g: mut helios_ir.Graph, h: helios_ir.BlockId, stay: u32, drop_inner_polls: bool, copies: int, indices: mut List[LoptMaskedIndex]): layout.CompileError!void {
     try self.Refresh(&*g)
     l := LoptLoopOf(&*g, &self.facts.tree, h)
     if l == NoLoop || self.facts.tree.Latches(l).Len() != 1 {
@@ -264,6 +313,11 @@ LoptUnroll.Double(mut self, g: mut helios_ir.Graph, h: helios_ir.BlockId, stay: 
     x := self.facts.tree.Latches(l)[0]
     try LoptSaveEdge(&*g, x, h, mut self.vals)
     c := try CloneLoop(g, &self.facts.tree, l, h, self.arena)
+    before := indices.Len()
+    for i in 0..before {
+        item := indices.Items()[i]
+        indices.Push(LoptMaskedIndex(node: c.Node(item.node), operand: item.operand, lane: item.lane + copies)) else { fail LoopOom() }
+    }
     if drop_inner_polls {
         for b in self.facts.tree.Body(l) {
             var n := g.First(b)
