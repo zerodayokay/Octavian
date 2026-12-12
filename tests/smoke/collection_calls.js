@@ -22,6 +22,21 @@ for (let i = 0; i < 16000; ++i) {
     check(weak(kept) && !weak(fresh));
     if (i % 2000 === 0) { m.clear(); s.clear(); }
 }
+// Large and negative integer probes miss a direct table. The same
+// probes must keep working after a mixed write replaces its index.
+const direct = new Map();
+const primitives = [false, true, undefined, null, -0, 1.25, NaN, Infinity];
+for (let i = 0; i < 12000; i++) {
+    const key = i & 63, value = primitives[i & 7];
+    check(put(direct, key, value) === direct);
+    check(has(direct, key) && Object.is(get(direct, key), value));
+    check(!has(direct, -1) && get(direct, 2147483647) === undefined);
+    if ((i & 255) === 255) direct.clear();
+}
+for (const key of [-1, 2147483647]) {
+    check(put(direct, key, kept) === direct);
+    check(has(direct, key) && get(direct, key) === kept);
+}
 // The key and the value may occupy a single register at the call site.
 function putSame(map) {
     for (let n = 0; n < 12000; ++n) map.set(n, n);

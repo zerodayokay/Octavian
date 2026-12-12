@@ -721,6 +721,10 @@ CollectionClear(env: mut runtime.Env, fp: u64, stride: u32): bool {
     if used == 0 {
         return true
     }
+    // A retained direct table remains ready for its next integer insertion.
+    // The high word names its capacity. Keep that word only when the old
+    // index was direct and all records are about to be discarded.
+    direct := TableSlot(&*env, &tv, TSlotUsed) & DirectIndex
     // During marking the old keys and values must still be logged. When
     // idle, reset all used entries to their initial state in one pass.
     if env.s.agent_cx.barrier_state == barrier.BarrierStateIdle && (env.s.agent_cx.stress & barrier.StressBarrierSlow) == 0 {
@@ -756,7 +760,8 @@ CollectionClear(env: mut runtime.Env, fp: u64, stride: u32): bool {
         _ = runtime.InternalIn(env)
         return false
     }
-    if !SetTableCounts(&*env, &tv, 0, 0) || !SetTableCompactGen(&*env, &tv, cgen) {
+    if !SetTableRaw64(&*env, &tv, TSlotLive, 0) || !SetTableRaw64(&*env, &tv, TSlotUsed, direct) ||
+        !SetTableCompactGen(&*env, &tv, cgen) {
         _ = runtime.InternalIn(env)
         return false
     }

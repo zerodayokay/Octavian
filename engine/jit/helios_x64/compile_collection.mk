@@ -1,8 +1,9 @@
 // Inline the bounded integer index used by ordered Map and Set tables.
-// Arguments are already staged. Nothing is written until every guard has
+// Nothing is written to the collection until every guard has
 // succeeded. On a miss the usual call sees exactly its original arguments.
 
 import helios
+import helios_ir
 import layout
 import oct_heap.cage
 import masm_x64
@@ -39,8 +40,43 @@ IndexBelow(e: mut masm_x64.Enc, index: masm_x64.Gpr, limit: masm_x64.Gpr, fail_t
     e.AluRR(masm_x64.AluOp.And, w, index, tmp)
 }
 
+// A spilled operand is already in an addressable, stable frame slot. Keep
+// it there through the guards. Save register inputs before using volatile
+// scratch, then marshal the full native argument list only on a miss.
+PipeIndexCall(ctx: mut PipeEmitCtx, ii: u32, nins: int, target: u32, kind: u32, done: masm_x64.Label): layout.CompileError!void {
+    var slots: [4]i32 = [0, 0, 0, 0]
+    f := ctx.f
+    al := ctx.al
+    for i in 0..nins {
+        loc := al.OperandLoc(f, ii, i)
+        if loc.kind == helios_ir.LocKind.Slot {
+            slots[i] = loc.at * Trunc[i32](layout.FrameWordBytes)
+        } else {
+            dst := ctx.js_call_off + i * layout.FrameWordBytes
+            try PipeEmitStoreWordToSlot(mut ctx.code.enc, f, loc, dst)
+            slots[i] = Trunc[i32](dst)
+        }
+    }
+    if nins == 4 || kind == helios.HintWrite {
+        PipeIndexWrite(mut ctx.code.enc, slots, target, nins == 4, done)
+    } else {
+        PipeIndexRead(mut ctx.code.enc, slots, target, kind, done)
+    }
+    for i in 0..nins {
+        if nins == 3 {
+            arg := masm_x64.Mem.Plus(masm_x64.Gpr.Rbp, slots[i])
+            ctx.code.enc.MovRM(masm_x64.Width.W64, PipeAbiArgReg(ctx.opts.abi, i + 1), arg)
+        } else {
+            loc := al.OperandLoc(f, ii, i)
+            if loc.kind == helios_ir.LocKind.Slot {
+                try PipeEmitStoreWordToSlot(mut ctx.code.enc, f, loc, ctx.js_call_off + i * layout.FrameWordBytes)
+            }
+        }
+    }
+}
+
 PipeIndexWrite(
-    e: mut masm_x64.Enc, base: masm_x64.Gpr, off: i32, target: u32, is_map: bool, done: masm_x64.Label,
+    e: mut masm_x64.Enc, slots: [4]i32, target: u32, is_map: bool, done: masm_x64.Label,
 ) {
     t := collections.OrderedLayout(is_map)
     slow := e.NewLabel()
@@ -49,9 +85,11 @@ PipeIndexWrite(
     w32 := masm_x64.Width.W32
     w64 := masm_x64.Width.W64
     size := i32(layout.FrameWordBytes)
-    receiver := masm_x64.Mem.Plus(base, off + size)
-    key_off := off + 2 * size
-    val_off := key_off + size
+    base := masm_x64.Gpr.Rbp
+    receiver_off := slots[1]
+    receiver := masm_x64.Mem.Plus(base, receiver_off)
+    key_off := slots[2]
+    val_off := slots[3]
     seq_off := (t.stride - 1) * size
     meta_off := seq_off - size
     key := masm_x64.Mem.Plus(base, key_off)
@@ -67,15 +105,17 @@ PipeIndexWrite(
     e.AluMI(masm_x64.AluOp.Cmp, w32, masm_x64.Mem.Plus(base, key_off + IndexTagOff), Trunc[i32](word.HiInt32))
     e.JccRelax(masm_x64.Cond.Ne, slow)
     if is_map {
-        e.AluMI(masm_x64.AluOp.Cmp, w32, masm_x64.Mem.Plus(base, val_off + IndexTagOff), Trunc[i32](word.HiInt32))
-        e.JccRelax(masm_x64.Cond.Ne, slow)
+        // Only numbers and special primitives sort below the first
+        // reference tag. References and reserved words take the shim.
+        e.AluMI(masm_x64.AluOp.Cmp, w32, masm_x64.Mem.Plus(base, val_off + IndexTagOff), Trunc[i32](word.RefBase >> 32))
+        e.JccRelax(masm_x64.Cond.Ae, slow)
     }
     e.AluMI(masm_x64.AluOp.Cmp, masm_x64.Width.W8, masm_x64.Mem.Plus(r15, Trunc[i32](layout.CxBarrierState)), Trunc[i32](barrier.BarrierStateIdle))
     e.JccRelax(masm_x64.Cond.Ne, slow)
     e.TestMI(w32, masm_x64.Mem.Plus(r15, Trunc[i32](layout.CxStress)), Trunc[i32](barrier.StressBarrierSlow))
     e.JccRelax(masm_x64.Cond.Ne, slow)
 
-    IndexMethod(e, base, off, target, if is_map { cell.InstanceMap } else { cell.InstanceSet }, slow)
+    IndexMethod(e, slots, target, if is_map { cell.InstanceMap } else { cell.InstanceSet }, slow)
     IndexTable(e, is_map, slow)
     e.MovRM(w32, r9, masm_x64.Mem.Plus(rax, t.used))
     e.AluRR(masm_x64.AluOp.Cmp, w32, r9, r8)
@@ -120,9 +160,9 @@ PipeIndexWrite(
     e.MovMR(w64, masm_x64.Mem.At(r10), r9)
     e.AluRI(masm_x64.AluOp.Add, w32, r9, 1)
     e.MovMR(w64, masm_x64.Mem.Plus(rax, t.live), r9)
-    e.ShiftRI(masm_x64.ShiftOp.Shl, w64, r8, 32)
-    e.AluRR(masm_x64.AluOp.Or, w64, r8, r9)
-    e.MovMR(w64, masm_x64.Mem.Plus(rax, t.used), r8)
+    // The high word already holds the direct capacity and cannot
+    // change here. Publish only the low count, after the entry is ready.
+    e.MovMR(w32, masm_x64.Mem.Plus(rax, t.used), r9)
     e.Bind(success)
     e.MovRM(w64, rax, receiver)
     e.JmpRelax(done)
@@ -130,13 +170,15 @@ PipeIndexWrite(
 }
 
 IndexMethod(
-    e: mut masm_x64.Enc, base: masm_x64.Gpr, off: i32, target: u32, brand: u16, slow: masm_x64.Label,
+    e: mut masm_x64.Enc, slots: [4]i32, target: u32, brand: u16, slow: masm_x64.Label,
 ) {
     w32 := masm_x64.Width.W32
     w64 := masm_x64.Width.W64
-    size := i32(layout.FrameWordBytes)
+    base := masm_x64.Gpr.Rbp
+    off := slots[0]
+    receiver_off := slots[1]
     callee := masm_x64.Mem.Plus(base, off)
-    receiver := masm_x64.Mem.Plus(base, off + size)
+    receiver := masm_x64.Mem.Plus(base, receiver_off)
     rcx := masm_x64.Gpr.Rcx
     rdx := masm_x64.Gpr.Rdx
     r10 := masm_x64.Gpr.R10
@@ -144,7 +186,7 @@ IndexMethod(
     r15 := masm_x64.Gpr.R15
     e.AluMI(masm_x64.AluOp.Cmp, w32, masm_x64.Mem.Plus(base, off + IndexTagOff), Trunc[i32](word.HiObject))
     e.JccRelax(masm_x64.Cond.Ne, slow)
-    e.AluMI(masm_x64.AluOp.Cmp, w32, masm_x64.Mem.Plus(base, off + size + IndexTagOff), Trunc[i32](word.HiObject))
+    e.AluMI(masm_x64.AluOp.Cmp, w32, masm_x64.Mem.Plus(base, receiver_off + IndexTagOff), Trunc[i32](word.HiObject))
     e.JccRelax(masm_x64.Cond.Ne, slow)
     e.AluMI(masm_x64.AluOp.Cmp, w32, masm_x64.Mem.Plus(r15, Trunc[i32](layout.CxInterrupt)), 0)
     e.JccRelax(masm_x64.Cond.Ne, slow)
@@ -201,7 +243,7 @@ IndexTable(e: mut masm_x64.Enc, is_map: bool, slow: masm_x64.Label) {
 // A missing identity hash proves a private object has never been
 // inserted. No weak reference, allocation or property lookup is needed.
 // Integer keys may also use a direct table, with the same layout as writes.
-PipeIndexRead(e: mut masm_x64.Enc, target: u32, kind: u32, done: masm_x64.Label) {
+PipeIndexRead(e: mut masm_x64.Enc, slots: [4]i32, target: u32, kind: u32, done: masm_x64.Label) {
     weak := kind == helios.HintWeakSet || kind == helios.HintWeakMap
     get := kind == helios.HintMapGet
     is_map := kind == helios.HintMapHas || get
@@ -211,8 +253,8 @@ PipeIndexRead(e: mut masm_x64.Enc, target: u32, kind: u32, done: masm_x64.Label)
     slow := e.NewLabel()
     miss := e.NewLabel()
     t := collections.OrderedLayout(is_map)
-    base := masm_x64.Gpr.Rsp
-    off := Trunc[i32](PipeAuxTmp0Off)
+    base := masm_x64.Gpr.Rbp
+    key_off := slots[2]
     w32 := masm_x64.Width.W32
     w64 := masm_x64.Width.W64
     rax := masm_x64.Gpr.Rax
@@ -220,9 +262,9 @@ PipeIndexRead(e: mut masm_x64.Enc, target: u32, kind: u32, done: masm_x64.Label)
     rdx := masm_x64.Gpr.Rdx
     r8 := masm_x64.Gpr.R8
     r9 := masm_x64.Gpr.R9
-    key := PipeRspMem(PipeAuxTmp2Off)
-    tag := PipeRspMem(PipeAuxTmp2Off + int(IndexTagOff))
-    IndexMethod(e, base, off, target, brand, slow)
+    key := masm_x64.Mem.Plus(base, key_off)
+    tag := masm_x64.Mem.Plus(base, key_off + IndexTagOff)
+    IndexMethod(e, slots, target, brand, slow)
     // The receiver index remains in ECX.
     e.MovRM(w32, rax, key)
     if !weak {
@@ -237,7 +279,10 @@ PipeIndexRead(e: mut masm_x64.Enc, target: u32, kind: u32, done: masm_x64.Label)
         // capacity in R8. Mask both the bucket and the resulting entry.
         e.MovRM(w32, rcx, key)
         e.Lea(w32, rdx, masm_x64.Mem.Indexed(r8, r8, masm_x64.Scale.S1, IselNoDisp))
-        IndexBelow(e, rcx, rdx, slow)
+        // No direct table can contain a negative or out-of-range key.
+        e.TestRR(w32, r8, r8)
+        e.JccRelax(masm_x64.Cond.E, slow)
+        IndexBelow(e, rcx, rdx, miss)
         e.MovRM(w32, r9, masm_x64.Mem.Indexed(rax, rcx, masm_x64.Scale.S8, t.buckets))
         e.AluRI(masm_x64.AluOp.Cmp, w32, r9, Trunc[i32](coll.EmptyBucket))
         e.JccRelax(masm_x64.Cond.E, miss)

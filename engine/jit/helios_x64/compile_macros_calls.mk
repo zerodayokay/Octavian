@@ -136,20 +136,11 @@ PipeEmitCallFast(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
     target := hint & layout.DescriptorIndexMask
     kind := hint >> layout.DescriptorKindShift
     if PipeDirectLeafId(host_idx) != 0 && nins == 3 {
-        locs: [3]helios_ir.Location = [al.OperandLoc(f, ii, 0), al.OperandLoc(f, ii, 1), al.OperandLoc(f, ii, 2)]
-        try PipeEmitDirectCallArgs3(mut ctx.code.enc, f, abi, locs)
         if host_idx == helios.LowHostBuiltinDirect && target != 0 {
-            for i in 0..3 {
-                ctx.code.enc.MovMR(masm_x64.Width.W64, PipeRspMem(PipeAuxTmp0Off + i * layout.FrameWordBytes), PipeAbiArgReg(abi, i + 1))
-            }
-            if kind == helios.HintWrite {
-                PipeIndexWrite(mut ctx.code.enc, masm_x64.Gpr.Rsp, Trunc[i32](PipeAuxTmp0Off), target, false, done)
-            } else {
-                PipeIndexRead(mut ctx.code.enc, target, kind, done)
-            }
-            for i in 0..3 {
-                ctx.code.enc.MovRM(masm_x64.Width.W64, PipeAbiArgReg(abi, i + 1), PipeRspMem(PipeAuxTmp0Off + i * layout.FrameWordBytes))
-            }
+            try PipeIndexCall(ctx, ii, nins, target, kind, done)
+        } else {
+            locs: [3]helios_ir.Location = [al.OperandLoc(f, ii, 0), al.OperandLoc(f, ii, 1), al.OperandLoc(f, ii, 2)]
+            try PipeEmitDirectCallArgs3(mut ctx.code.enc, f, abi, locs)
         }
         ctx.code.enc.MovMR(masm_x64.Width.W64, masm_x64.Mem.Plus(masm_x64.Gpr.R15, Trunc[i32](layout.CxExitFp)), masm_x64.Gpr.Rbp)
         ctx.code.enc.Lea(masm_x64.Width.W64, masm_x64.Gpr.Rax, masm_x64.Mem.Rip(ret))
@@ -182,12 +173,13 @@ PipeEmitCallFast(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
             // The builtin shim id with another input count names no host-table entry: fail closed.
             fail layout.CompileError.Internal()
         }
-        for k in 0..nins {
-            slot_off := ctx.js_call_off + k * layout.FrameWordBytes
-            try PipeEmitStoreWordToSlot(mut ctx.code.enc, f, al.OperandLoc(f, ii, k), slot_off)
-        }
         if host_idx == helios.LowHostStagedSet && nins == 4 && target != 0 {
-            PipeIndexWrite(mut ctx.code.enc, masm_x64.Gpr.Rbp, Trunc[i32](ctx.js_call_off), target, true, done)
+            try PipeIndexCall(ctx, ii, nins, target, kind, done)
+        } else {
+            for k in 0..nins {
+                slot_off := ctx.js_call_off + k * layout.FrameWordBytes
+                try PipeEmitStoreWordToSlot(mut ctx.code.enc, f, al.OperandLoc(f, ii, k), slot_off)
+            }
         }
         ctx.code.enc.MovMR(masm_x64.Width.W64, masm_x64.Mem.Plus(masm_x64.Gpr.R15, Trunc[i32](layout.CxExitFp)), masm_x64.Gpr.Rbp)
         ctx.code.enc.Lea(masm_x64.Width.W64, masm_x64.Gpr.Rax, masm_x64.Mem.Rip(ret))

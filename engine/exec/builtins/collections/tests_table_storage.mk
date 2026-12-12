@@ -124,9 +124,16 @@ RefillBody(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.Checks)
         ck.That(MapSize(env, t.Load(&*env.vs, 0)) == 0)
         table := TableRefOf(&*env, word.RefIndex(t.Load(&*env.vs, 0)))
         want := if round == 0 { MinTableEntries } else { u32(64) }
-        ck.That(ViewTable(&*env, table, StrideMap).cap == want)
+        tv := ViewTable(&*env, table, StrideMap)
+        ck.That(tv.cap == want)
+        if round != 0 {
+            ck.That(TableSlot(&*env, &tv, TSlotUsed) == (u64(want) << CapacityShift))
+            ck.That(CallMap(env, "has", t.Load(&*env.vs, 0), &[word.BoxInt32(0)]) == word.False)
+        }
     }
     _ = CallMap(env, "set", t.Load(&*env.vs, 0), &[word.True, word.False])
+    ck.That(CallMap(env, "get", t.Load(&*env.vs, 0), &[word.True]) == word.False)
+    ck.That(CallMap(env, "has", t.Load(&*env.vs, 0), &[word.BoxInt32(0)]) == word.False)
     ck.That(CallMap(env, "clear", t.Load(&*env.vs, 0), &None) == word.Undefined)
     compact := TableRefOf(&*env, word.RefIndex(t.Load(&*env.vs, 0)))
     ck.That(ViewTable(&*env, compact, StrideMap).cap == MinTableEntries)

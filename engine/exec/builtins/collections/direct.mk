@@ -65,6 +65,9 @@ EnsureHashed(env: &runtime.Env, tv: &TableView): bool {
     if raw & DirectIndex == 0 { return true }
     count := Trunc[u32](raw)
     if (raw >> CapacityShift) != u64(tv.cap) || count > tv.cap || count > DirectCapacity { return false }
+    // clear() already reset every bucket. An empty direct table needs
+    // only the mode change when the next key or value requires hashing.
+    if count == 0 { return SetTableRaw64(env, tv, TSlotUsed, 0) }
     for i in 0..count {
         key := EntryKey(env, tv, i)
         if !word.IsInt32(key) { return false }
