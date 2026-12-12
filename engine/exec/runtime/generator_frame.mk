@@ -79,6 +79,7 @@ SaveFrameIntoGen(env: mut Env, fp: u64, t: &Temps, x: &Exited, dest_reg: u32): w
 // No allocation or script while borrowing both frame and image. The
 // suspension map covers only registers, never the argument areas.
 SaveFrameWords(env: mut Env, fp: u64, t: &Temps, x: &Exited, arity: u32, regs: u32, len: u32): bool {
+    var h := HeapOf(mut *env.s)
     saved := word.RefIndex(GenSlotGet(&*env, word.RefIndex(t.Load(&*env.vs, 0)), GenSlotSavedRegs))
     if CaptureListLenIn(&*env, saved) != len {
         return false
@@ -86,7 +87,6 @@ SaveFrameWords(env: mut Env, fp: u64, t: &Temps, x: &Exited, arity: u32, regs: u
     img := FrameImage(&*env.code, &*env.vs, fp) else { return false }
     row := Trunc[u32](x.ins.operands[2].val)
     live := lumen.ImageSuspendMap(img.Bytes(), row, x.ins.pc, regs) else { return false }
-    var h := HeapOf(mut *env.s)
     size := closure.CaptureListBytes(len)
     for i in 0..len -% FrameHeaderWords {
         keep := i < arity || i >= arity +% regs || live.KeepsReg(i -% arity)
@@ -102,8 +102,8 @@ SaveFrameWords(env: mut Env, fp: u64, t: &Temps, x: &Exited, arity: u32, regs: u
 // A completed iterator may still be referenced. Keep its brand, state
 // and any pending requests, but release the entire execution context.
 DiscardGenExecution(env: mut Env, t: &Temps) {
-    st := GenStateListIdx(&*env, word.RefIndex(t.Load(&*env.vs, 0))) else { return }
     var h := HeapOf(mut *env.s)
+    st := GenStateListIdx(&*env, word.RefIndex(t.Load(&*env.vs, 0))) else { return }
     for slot in [GenSlotCallee, GenSlotNewTarget, GenSlotThis, GenSlotResumeVal, GenSlotSavedRegs, GenSlotActiveFp] {
         _ = h.StoreValue(st, closure.CaptureListBytes(GenStateLen), closure.CaptureListBytes(slot), word.Undefined)
     }

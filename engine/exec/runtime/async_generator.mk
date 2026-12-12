@@ -72,8 +72,8 @@ AsyncGenEnqueue(env: mut Env, t: &Temps, gen_slot: u64, mode: i32, val_slot: u64
                 return InternalIn(env)
             }
         }
-        len := base_len +% AsyncReqStride
-        if !elements.SetStoreLength(&h_init, mut sv, len) || !elements.SetArrayLengthField(mut h_init, arr, len) {
+        len := sv.len +% AsyncReqStride
+        if !elements.SetStoreLength(&h_init, mut sv, len) || !elements.SetArrayLengthField(mut h_init, word.RefIndex(rt_t.Load(&*env.vs, 0)), len) {
             return InternalIn(env)
         }
         return word.Undefined
@@ -135,7 +135,7 @@ AsyncGenAdvanceOrCompactHead(env: mut Env, pt: &Temps) {
         if RepackAsyncRequests(mut h, arr, next_head, qlen) {
             next_head = 0
         } else if next_head == qlen {
-            _ = exotic.ArraySetLength(mut h, arr, 0, none, true, 0) else { return }
+            _ = exotic.ArraySetLength(mut h, word.RefIndex(pt.Load(&*env.vs, 1)), 0, none, true, 0) else { return }
             next_head = 0
         }
     }
