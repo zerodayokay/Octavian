@@ -16,7 +16,7 @@ import oct_object.string
 import oct_object.tuning
 
 // Out-of-line cold slow path for `CallRuntime("StringConcat")` (`W4A`): keeps the hot `ASCII FormRope + ASCII FormFlat`
-// bump-pointer path straight-line with ZERO taken jumps while emitting `general_path` (short 32B/40B `FormFlat`,
+// bump-pointer path straight-line with ZERO taken jumps while emitting `general_path` (short variable-size `FormFlat`,
 // `general_rope`, empty identity) and the `HeliosClusterCallRuntime` fallback + `SentinelTest` + `PostCallDepCheck` out-of-line.
 struct PipeStringConcatSlow {
     general_path: masm_x64.Label
@@ -35,7 +35,6 @@ const PipeFormRope: i32 = Trunc[i32](string.FormRope)
 const PipeFlagUtf8: i32 = i32(string.FlagUtf8)
 const PipeFlagAsciiUtf8: i32 = i32(string.FlagAscii | string.FlagUtf8)
 const PipeFixedStrBytes: i32 = Trunc[i32](string.FixedCellBytes)
-const PipeFlatCell40Bytes: i32 = Trunc[i32](string.FixedCellBytes + 8)
 // 64-bit header word 0 templates (`shape_id` [0..31], `aux8` [32..39], `gc` [40..47], `depth` [48..63]) and String tag.
 const PipeStrRopeAsciiWord0: u64 = u64(string.FormRope) | (u64(string.FlagAscii | string.FlagUtf8) << 32)
 const PipeStrFlatAsciiWord0: u64 = u64(string.FormFlat) | (u64(string.FlagAscii | string.FlagUtf8) << 32)
@@ -257,7 +256,7 @@ PipeEmitStringConcatHot(
     e.AluRR(masm_x64.AluOp.Or, w64, rax, r9)
 }
 
-// Emits the cold `general_path` (empty identity, 32B/40B `FormFlat`, `general_rope`, `encode_ret`, `ret_b`, `ret_a`).
+// Emits the cold `general_path` (empty identity, variable-size `FormFlat`, `general_rope`, `encode_ret`, `ret_b`, `ret_a`).
 PipeEmitStringConcatColdBody(
     e: mut masm_x64.Enc,
     ra: masm_x64.Gpr,
@@ -278,12 +277,13 @@ PipeEmitStringConcatColdBody(
     r15 := masm_x64.Gpr.R15
 
     general_rope := e.NewLabel()
-    flat_40 := e.NewLabel()
-    flat40_a_done := e.NewLabel()
-    flat40_b_mid := e.NewLabel()
-    flat40_b_hi := e.NewLabel()
-    flat40_b_store8 := e.NewLabel()
-    flat40_done := e.NewLabel()
+    flat_words := e.NewLabel()
+    lhs_words := e.NewLabel()
+    lhs_head := e.NewLabel()
+    rhs_words := e.NewLabel()
+    rhs_head := e.NewLabel()
+    rhs_short := e.NewLabel()
+    flat_done := e.NewLabel()
     encode_ret := e.NewLabel()
     ret_b := e.NewLabel()
 
@@ -315,8 +315,8 @@ PipeEmitStringConcatColdBody(
     e.TestRI(w32, rcx, PipeFlagUtf8)
     e.JccRelax(masm_x64.Cond.E, slow_rt)
 
-    // ---- Inline short `ASCII FormFlat + ASCII FormFlat` nursery bump (`2 <= total <= RopeMinBytes - 1 = 12`) ----
-    // Cell size matches `string.FlatCellSize(total)`: 32 bytes for `total <= 8`, 40 bytes for `9 <= total <= 12`.
+    // Flat ASCII inputs have one byte per unit. Keep the allocation and
+    // copies independent of the policy threshold for making a rope.
     e.AluRI(masm_x64.AluOp.Cmp, w64, rax, PipeRopeMinBytes)
     e.JccRelax(masm_x64.Cond.Ae, general_rope)
     e.AluRI(masm_x64.AluOp.Cmp, w32, rcx, PipeFlagAsciiUtf8)
@@ -326,11 +326,12 @@ PipeEmitStringConcatColdBody(
     e.AluRI(masm_x64.AluOp.Cmp, w32, r11, PipeFormFlat)
     e.JccRelax(masm_x64.Cond.Ne, general_rope)
 
-    // `rax = total (2..12)`, `r9 = len_a (1..11)`, `ra = a_idx`, `rb = b_idx` (both untouched before commit).
-    e.MovRI(w32, r10, PipeFixedStrBytes)
-    e.MovRI(w32, r11, PipeFlatCell40Bytes)
-    e.AluRI(masm_x64.AluOp.Cmp, w32, rax, 8)
-    e.CmovRR(masm_x64.Cond.A, w32, r10, r11)
+    // Round the full header and nonempty payload up to a whole word, just
+    // like FlatCellSize. No input index is consumed before the limit check.
+    data_off := Trunc[i32](layout.StrData)
+    word_size := Trunc[i32](layout.CellHeaderBytes)
+    e.Lea(w64, r10, masm_x64.Mem.Plus(rax, data_off + word_size - 1))
+    e.AluRI(masm_x64.AluOp.And, w64, r10, -word_size)
     e.MovRM(w64, r11, masm_x64.Mem.Plus(r15, Trunc[i32](layout.CxAllocTop)))
     e.Lea(w64, rcx, masm_x64.Mem.Indexed(r11, r10, masm_x64.Scale.S1, IselNoDisp))
     e.AluRM(masm_x64.AluOp.Cmp, w64, rcx, masm_x64.Mem.Plus(r15, Trunc[i32](layout.CxAllocLimit)))
@@ -338,12 +339,13 @@ PipeEmitStringConcatColdBody(
     e.MovMR(w64, masm_x64.Mem.Plus(r15, Trunc[i32](layout.CxAllocTop)), rcx)
 
     // Commit point passed: stamp header words 0..2 (`FormFlat`, `FlagAscii|FlagUtf8`, `gc=0`, `depth=0`, `hash=0`, `ref=0`).
+    e.MovMI(w64, masm_x64.Mem.Plus(rcx, -word_size), 0)
     e.MovImm64(rcx, Trunc[i64](PipeStrFlatAsciiWord0))
     e.MovMR(w64, masm_x64.Mem.At(r11), rcx)
     e.MovMR(w64, masm_x64.Mem.Plus(r11, Trunc[i32](layout.StrUnits)), rax)
     e.MovMR(w64, masm_x64.Mem.Plus(r11, Trunc[i32](layout.StrByteLen)), rax)
     e.AluRI(masm_x64.AluOp.Cmp, w32, rax, 8)
-    e.JccRelax(masm_x64.Cond.A, flat_40)
+    e.JccRelax(masm_x64.Cond.A, flat_words)
 
     // 32-byte `FormFlat` (`2 <= total <= 8`, `1 <= len_a <= 7`, `1 <= len_b <= 7`): single masked 64-bit word merge.
     // Both input `FormFlat` cells are `>= 32` bytes so `[cell + StrData .. +31]` is always in-bounds; high bytes are
@@ -369,60 +371,57 @@ PipeEmitStringConcatColdBody(
     e.MovRR(w64, r9, r11)
     e.JmpRelax(encode_ret)
 
-    // 40-byte `FormFlat` (`9 <= total <= 12`, `1 <= len_a <= 11`, `1 <= len_b <= 11`): loop-free word copy.
-    // Every load stays within `FlatCellSize(len_a/b)` (`>= 32B`, `40B` when `len >= 9`) and every store stays strictly
-    // inside `[r11 + 24..39]` with zeroed padding `[r11 + 24 + total .. 39]`.
-    e.Bind(flat_40)
-    e.AluRR(masm_x64.AluOp.Sub, w32, rax, r9)
-    e.AluRR(masm_x64.AluOp.Xor, w32, rcx, rcx)
-    e.MovMR(w64, masm_x64.Mem.Plus(r11, Trunc[i32](layout.StrData + layout.CellHeaderBytes)), rcx)
-    e.Lea(w64, ra, masm_x64.Mem.Indexed(r14, ra, masm_x64.Scale.S8, Trunc[i32](layout.StrData)))
+    // The destination has at least two words. Clear its tail once, then
+    // copy each input backwards from its last full word. The overlapping
+    // head covers any remainder. For a short left operand, the first
+    // eight-byte load is still in its cell and the right copy overwrites
+    // the extra bytes. Neither input needs to have zero padding.
+    e.Bind(flat_words)
+    e.Lea(w64, ra, masm_x64.Mem.Indexed(r14, ra, masm_x64.Scale.S8, data_off))
+    e.Lea(w64, rb, masm_x64.Mem.Indexed(r14, rb, masm_x64.Scale.S8, data_off))
+    e.MovRR(w32, rcx, r9)
+    e.AluRI(masm_x64.AluOp.Sub, w32, rcx, word_size)
+    e.JccRelax(masm_x64.Cond.Be, lhs_head)
+    e.Bind(lhs_words)
+    e.MovRM(w64, r10, masm_x64.Mem.Indexed(ra, rcx, masm_x64.Scale.S1, IselNoDisp))
+    e.MovMR(w64, masm_x64.Mem.Indexed(r11, rcx, masm_x64.Scale.S1, data_off), r10)
+    e.AluRI(masm_x64.AluOp.Sub, w32, rcx, word_size)
+    e.JccRelax(masm_x64.Cond.A, lhs_words)
+    e.Bind(lhs_head)
     e.MovRM(w64, r10, masm_x64.Mem.At(ra))
-    e.MovMR(w64, masm_x64.Mem.Plus(r11, Trunc[i32](layout.StrData)), r10)
-    e.AluRI(masm_x64.AluOp.Cmp, w32, r9, 8)
-    e.JccRelax(masm_x64.Cond.Be, flat40_a_done)
-    e.MovRM(w32, r10, masm_x64.Mem.Plus(ra, Trunc[i32](layout.CellHeaderBytes)))
-    e.MovMR(w32, masm_x64.Mem.Plus(r11, Trunc[i32](layout.StrData + layout.CellHeaderBytes)), r10)
-    e.Bind(flat40_a_done)
-    e.Lea(w64, rb, masm_x64.Mem.Indexed(r14, rb, masm_x64.Scale.S8, Trunc[i32](layout.StrData)))
-    e.Lea(w64, ra, masm_x64.Mem.Indexed(r11, r9, masm_x64.Scale.S1, Trunc[i32](layout.StrData)))
-    // Dispatch on `len_b` (`rax` in `1..11`): `<= 3` (4B store, `dst_b <= +35`), `4..8` (8B store, `dst_b <= +32`),
-    // `9..11` (8B + 4B store, `dst_b <= +27` and `b.size == 40`).
-    e.AluRI(masm_x64.AluOp.Cmp, w32, rax, 3)
-    e.JccRelax(masm_x64.Cond.A, flat40_b_mid)
-    e.MovRM(w32, r10, masm_x64.Mem.At(rb))
+    e.MovMR(w64, masm_x64.Mem.Plus(r11, data_off), r10)
+
+    e.AluRR(masm_x64.AluOp.Sub, w32, rax, r9)
+    e.Lea(w64, ra, masm_x64.Mem.Indexed(r11, r9, masm_x64.Scale.S1, data_off))
     e.MovRR(w32, rcx, rax)
-    e.ShiftRI(masm_x64.ShiftOp.Shl, w32, rcx, 3)
-    e.UnaryR(masm_x64.UnOp.Neg, w32, rcx)
-    e.ShiftRCl(masm_x64.ShiftOp.Shl, w32, r10)
-    e.ShiftRCl(masm_x64.ShiftOp.Shr, w32, r10)
-    e.MovMR(w32, masm_x64.Mem.At(ra), r10)
-    e.JmpRelax(flat40_done)
-    e.Bind(flat40_b_mid)
-    e.AluRI(masm_x64.AluOp.Cmp, w32, rax, 8)
-    e.JccRelax(masm_x64.Cond.A, flat40_b_hi)
+    e.AluRI(masm_x64.AluOp.Sub, w32, rcx, word_size)
+    e.JccRelax(masm_x64.Cond.B, rhs_short)
+    e.JccRelax(masm_x64.Cond.E, rhs_head)
+    e.Bind(rhs_words)
+    e.MovRM(w64, r10, masm_x64.Mem.Indexed(rb, rcx, masm_x64.Scale.S1, IselNoDisp))
+    e.MovMR(w64, masm_x64.Mem.Indexed(ra, rcx, masm_x64.Scale.S1, IselNoDisp), r10)
+    e.AluRI(masm_x64.AluOp.Sub, w32, rcx, word_size)
+    e.JccRelax(masm_x64.Cond.A, rhs_words)
+    e.Bind(rhs_head)
     e.MovRM(w64, r10, masm_x64.Mem.At(rb))
-    e.JccRelax(masm_x64.Cond.E, flat40_b_store8)
+    e.MovMR(w64, masm_x64.Mem.At(ra), r10)
+    e.JmpRelax(flat_done)
+
+    // For 1..7 bytes, preserve the leading bytes of the word ending at
+    // the exact payload end. Both shifts use nonzero counts below 64.
+    e.Bind(rhs_short)
+    last := masm_x64.Mem.Indexed(ra, rax, masm_x64.Scale.S1, -word_size)
+    e.MovRM(w64, r9, last)
+    e.MovRM(w64, r10, masm_x64.Mem.At(rb))
     e.MovRR(w32, rcx, rax)
     e.ShiftRI(masm_x64.ShiftOp.Shl, w32, rcx, 3)
+    e.ShiftRCl(masm_x64.ShiftOp.Shl, w64, r9)
+    e.ShiftRCl(masm_x64.ShiftOp.Shr, w64, r9)
     e.UnaryR(masm_x64.UnOp.Neg, w32, rcx)
     e.ShiftRCl(masm_x64.ShiftOp.Shl, w64, r10)
-    e.ShiftRCl(masm_x64.ShiftOp.Shr, w64, r10)
-    e.Bind(flat40_b_store8)
-    e.MovMR(w64, masm_x64.Mem.At(ra), r10)
-    e.JmpRelax(flat40_done)
-    e.Bind(flat40_b_hi)
-    e.MovRM(w64, r10, masm_x64.Mem.At(rb))
-    e.MovMR(w64, masm_x64.Mem.At(ra), r10)
-    e.MovRM(w32, r10, masm_x64.Mem.Plus(rb, Trunc[i32](layout.CellHeaderBytes)))
-    e.AluRI(masm_x64.AluOp.Sub, w32, rax, 8)
-    e.MovRR(w32, rcx, rax)
-    e.ShiftRI(masm_x64.ShiftOp.Shl, w32, rcx, 3)
-    e.UnaryR(masm_x64.UnOp.Neg, w32, rcx)
-    e.ShiftRCl(masm_x64.ShiftOp.Shl, w32, r10)
-    e.ShiftRCl(masm_x64.ShiftOp.Shr, w32, r10)
-    e.MovMR(w32, masm_x64.Mem.Plus(ra, Trunc[i32](layout.CellHeaderBytes)), r10)
-    e.Bind(flat40_done)
+    e.AluRR(masm_x64.AluOp.Or, w64, r10, r9)
+    e.MovMR(w64, last, r10)
+    e.Bind(flat_done)
     e.MovRR(w64, r9, r11)
     e.JmpRelax(encode_ret)
 

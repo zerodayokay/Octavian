@@ -24,6 +24,7 @@ compiled_realms.js
 compiled_traces.js
 concat.js
 concat_100k.js
+concat_boundaries.js
 concat_loop.js
 console.js
 const_assign.js
