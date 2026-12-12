@@ -851,7 +851,12 @@ export CompileIsolatedBody(
 // when uninstalled in isolated tests); ES modules receive `word.Undefined`
 // per ECMA-262 16.2.1.6.4.
 RunScript(env: mut Env, fn_index: u32, is_module: bool): ScriptError!word.Value {
+    return try RunScriptFrame(env, fn_index, is_module, false)
+}
+
+RunScriptFrame(env: mut Env, fn_index: u32, is_module: bool, instantiate: bool): ScriptError!word.Value {
     _ = EnsureGlobalObject(env)
+    entry := if is_module && !instantiate { ModuleEntry(&*env, fn_index) } else { EmptyModuleEntry }
     e := env.code.GetFunction(fn_index) else {
         fail ScriptRefused(why: Refusal.Verifier)
     }
@@ -882,7 +887,11 @@ RunScript(env: mut Env, fn_index: u32, is_module: bool): ScriptError!word.Value 
         fail ScriptThrow(phase: Phase.Runtime)
     }
     Prologue(mut *env.vs, fp, e.Arity(), e.Regs(), 0)
-    res := ray.RunIn(env, fp, 0)
+    if entry.env_reg != 0 && entry.env_reg < u32(e.Regs()) {
+        env.vs.WriteReg(fp, entry.env_reg, RecordValue(&*env, entry.record, ModSlotEnv))
+        _ = StoreModuleState(env, entry.record, ModSlotEnv, word.Undefined)
+    }
+    res := ray.RunIn(env, fp, entry.pc)
     if res == word.Exc {
         MaterializePendingError(env)
         fail ScriptThrow(phase: Phase.Runtime)

@@ -1,16 +1,16 @@
 // Why: verify opcode table completeness, group counts, opcode bijection, frame-cell flags, and base
 // opcode capacity.
 //
-// What: unit test validating all 167 Op variants and OpSpecs rows.
+// What: unit test validating all 168 Op variants and OpSpecs rows.
 //
 // How: checks OpCount <= 192, dense round-trip via OpCode/OpFromCode, group totals, operand metadata,
 // and terminator/fallthrough invariants.
 
 import spectrum.sem
 
-test "spectrum/ops has 167 base ops (<= 192), exact L-229/L-286/L-287/O05A groups, metadata, and bijective opcodes" {
+test "spectrum/ops has 168 base ops (<= 192), exact L-229/L-286/L-287/O05A groups, metadata, and bijective opcodes" {
     Assert(Layer() == 2)
-    Assert(OpCount == 167)
+    Assert(OpCount == 168)
     Assert(OpCount <= 192)
     Assert(AllOps.Len() == OpCount)
     Assert(GroupCount(GroupArith) == 25)
@@ -21,7 +21,7 @@ test "spectrum/ops has 167 base ops (<= 192), exact L-229/L-286/L-287/O05A group
     Assert(GroupCount(GroupObject) == 15)
     Assert(GroupCount(GroupIteration) == 8)
     Assert(GroupCount(GroupGenerator) == 7)
-    Assert(GroupCount(GroupModule) == 4)
+    Assert(GroupCount(GroupModule) == 5)
     Assert(GroupCount(GroupArith) + GroupCount(GroupCompare) + GroupCount(GroupProperty) + GroupCount(GroupControl) + GroupCount(GroupCall) + GroupCount(GroupObject) + GroupCount(GroupIteration) + GroupCount(GroupGenerator) + GroupCount(GroupModule) == OpCount)
 
     var i: int = 0
@@ -134,7 +134,7 @@ test "spectrum/ops has 167 base ops (<= 192), exact L-229/L-286/L-287/O05A group
     Assert(!OpIsSwitch(Op.Jmp) && OpHasJump(Op.Jmp) && OpEndsBlock(Op.Jmp) && !OpFallsThrough(Op.Jmp))
     Assert(!OpIsSwitch(Op.ForInNext) && OpHasJump(Op.ForInNext) && OpEndsBlock(Op.ForInNext) && OpFallsThrough(Op.ForInNext) && OpHasDest(Op.ForInNext))
     // Previously omitted write_mask == 0 ops report OpHasDest == false.
-    for op in [Op.SetPrivate, Op.DefinePrivate, Op.SetSuper, Op.SetSuperKeyed, Op.StName, Op.AddDisposable, Op.DisposeResources, Op.ThrowConstAssign, Op.ThrowTypeError, Op.ThrowReferenceError, Op.Debugger, Op.Break, Op.Nop, Op.IterClose, Op.IterCloseQuiet, Op.AsyncReturn, Op.AsyncThrow, Op.StModuleVar] {
+    for op in [Op.SetPrivate, Op.DefinePrivate, Op.SetSuper, Op.SetSuperKeyed, Op.StName, Op.AddDisposable, Op.DisposeResources, Op.ThrowConstAssign, Op.ThrowTypeError, Op.ThrowReferenceError, Op.Debugger, Op.Break, Op.Nop, Op.IterClose, Op.IterCloseQuiet, Op.AsyncReturn, Op.AsyncThrow, Op.StModuleVar, Op.ModuleBody] {
         Assert(!OpHasDest(op))
     }
 }

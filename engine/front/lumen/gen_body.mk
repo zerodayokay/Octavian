@@ -60,8 +60,12 @@ FnGen.EmitBody(mut self): GenError!void {
         try self.HoistFunctions(0, stmts)
     } else if br.kind == prism.FunctionKind.Module {
         try self.EnterRootScope(prism.ScopeKind.Module)
-        // 16.2.1.6.4: module function declarations (including exported and default) are hoisted at entry.
+        // Function bindings are visible throughout a cycle before any module
+        // body executes. Only a dynamic environment can cross this boundary
+        // in a frame register. All module bindings live in the module record.
         try self.HoistFunctions(0, stmts)
+        env_reg := if self.lay.dynenv_reg == NoReg { u32(0) } else { self.lay.dynenv_reg }
+        try self.E1(ops.Op.ModuleBody, OpReg(env_reg))
     } else if br.kind == prism.FunctionKind.StaticBlock {
         try self.EnterRootScope(prism.ScopeKind.StaticBlock)
         try self.HoistFunctions(0, stmts)

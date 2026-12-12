@@ -143,6 +143,7 @@ Perform(env: mut Env, fp: u64, pc: u32): Resume {
         ops.Op.SuperCallSpread { return SuperCallAt(env, fp, pc, &x, true) }
         ops.Op.AddDisposable { return AddDisposableAt(env, fp, &x) }
         ops.Op.DisposeResources { return DisposeResourcesAt(env, fp, &x) }
+        ops.Op.ModuleBody { return ModuleBodyAt(env, fp, &x) }
         ops.Op.GenStart { return GenStartAt(env, fp, &x) }
         ops.Op.Yield { return YieldAt(env, fp, &x, false) }
         ops.Op.YieldResult { return YieldAt(env, fp, &x, true) }

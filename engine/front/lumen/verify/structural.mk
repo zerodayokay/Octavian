@@ -205,7 +205,7 @@ Verifier.CheckPlacement(mut self, rec: &lumen.CodeRecord, ins: &lumen.DecodedIns
             rec.flags & lumen.FlagIsolated == 0 && (rec.kind == lumen.FunctionKind.DerivedCtor || rec.flags & lumen.FlagEvalSuperCall != 0)
         }
         ops.Op.BindThis { rec.kind == lumen.FunctionKind.DerivedCtor }
-        ops.Op.LdModuleVar | ops.Op.StModuleVar | ops.Op.ImportMeta | ops.Op.DynamicImport {
+        ops.Op.LdModuleVar | ops.Op.StModuleVar | ops.Op.ModuleBody | ops.Op.ImportMeta | ops.Op.DynamicImport {
             rec.flags & lumen.FlagIsolated == 0
         }
         _ { true }

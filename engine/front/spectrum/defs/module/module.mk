@@ -42,3 +42,8 @@ export DynamicImport(s: mut sem.Sem) {
 export ImportCell(s: mut sem.Sem) {
     defs.StubDef(s, ops.Op.LdCellChecked, "GenericLdCellChecked")
 }
+
+/// The linker stops here after instantiating the module's function declarations.
+export ModuleBody(s: mut sem.Sem) {
+    defs.StubDef(s, ops.Op.ModuleBody, "GenericModuleBody")
+}

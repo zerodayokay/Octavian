@@ -106,6 +106,7 @@ test "O05B ES modules: imports, exports, re-exports, import.meta, dynamic import
     Assert(try HasOp(&root, ops.Op.LdModuleVar))
     Assert(try HasOp(&root, ops.Op.StModuleVar))
     Assert(try HasOp(&root, ops.Op.DynamicImport))
+    Assert(try HasOp(&root, ops.Op.ModuleBody))
     Assert(try HasOp(&root, ops.Op.Await))
     Assert(root.suspends.Len() == 1)
 

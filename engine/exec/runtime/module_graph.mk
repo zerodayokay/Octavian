@@ -258,6 +258,13 @@ InitCompiledModule(env: mut Env, cm: &lumen.CompiledModule, made: []u32, mod_id:
     }
     graph.published = true
     for idx in graph.order.Items() {
+        node := graph.nodes.Items()[idx]
+        init := InstantiateModule(env, node)
+        if word.IsSentinel(init) {
+            return init
+        }
+    }
+    for idx in graph.order.Items() {
         if idx == 0 {
             continue
         }

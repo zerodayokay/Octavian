@@ -21,7 +21,7 @@ import oct_object.shape
 //   - word 1 (`+24`, ref_lo): low 32 bits = `entries_cl` CaptureList cage index (or 0); high 32 = 0.
 // `entries_cl` holds sorted pairs `[export_name_str_w, live_cell_or_val_w, ...]`.
 //
-// Per-module state record (`mod_rec`, 5-slot CaptureList stored in `InternalRegistry` under `"__mod_<fn_index>"`
+// Per-module state record (`mod_rec`, CaptureList stored in `InternalRegistry` under `"__mod_<fn_index>"`
 // for every function compiled in the module unit, plus `"__modid_<mod_id>"` when host-assigned):
 //   - 0 (`ModSlotId`):        boxed module_id (or root fn_index)
 //   - 1 (`ModSlotCells`):     CaptureList of `module_var_count` `closure.Cell`s (live bindings)
@@ -35,12 +35,16 @@ const OffModNsHeader: u64 = 16
 const OffModNsEntries: u64 = 24
 const ModNsCellBytes: u64 = 32
 
-const ModRecLen: u32 = 5
+const ModRecLen: u32 = 8
 const ModSlotId: u32 = 0
 const ModSlotCells: u32 = 1
 const ModSlotMeta: u32 = 2
 const ModSlotNamespace: u32 = 3
 const ModSlotFlags: u32 = 4
+// The instantiation prefix preserves its only live frame value here.
+const ModSlotBodyPc: u32 = 5
+const ModSlotEnvReg: u32 = 6
+const ModSlotEnv: u32 = 7
 
 const ModFlagConst: i32 = 1
 const ModFlagImport: i32 = 2
@@ -454,12 +458,15 @@ AllocateModuleRecord(env: mut Env, cm: &lumen.CompiledModule, mod_id: u32): word
     // 5. Build `mod_rec` (`[host_mod_id, cells_cl, Undefined, ns_obj, flags_cl]`) and register under every compiled fn_index!
     // B-4: store real host `mod_id` (`0` for anonymous modules, never `cm.root_fn`) so anonymous modules cannot spoof host `referrer_id`.
     var hm := HeapOf(mut *env.s)
-    var mr_items: [5]word.Value = [
+    var mr_items: [8]word.Value = [
         BoxU64Num(u64(mod_id)),
         t.Load(&*env.vs, 0),
         word.Undefined,
         t.Load(&*env.vs, 3),
         t.Load(&*env.vs, 1),
+        word.Undefined,
+        word.Undefined,
+        word.Undefined,
     ]
     mr_cl := closure.NewCaptureList(mut hm, &mr_items) else err {
         return Fault(env, err)

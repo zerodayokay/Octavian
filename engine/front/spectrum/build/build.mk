@@ -209,6 +209,7 @@ export Build(s: mut sem.Sem, op: ops.Op) {
         // defs/module (4)
         ops.Op.LdModuleVar { module.LdModuleVar(s) }
         ops.Op.StModuleVar { module.StModuleVar(s) }
+        ops.Op.ModuleBody { module.ModuleBody(s) }
         ops.Op.ImportMeta { module.ImportMeta(s) }
         ops.Op.DynamicImport { module.DynamicImport(s) }
     }

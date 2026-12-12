@@ -150,7 +150,7 @@ HeliosRecordHasImplicitFrameOp(code: &trusted.CodeTable, fn_index: u32, rec: &lu
                     ops.Op.ForInPrepare | ops.Op.ForInNext |
                     ops.Op.SpreadInto | ops.Op.CopyDataProps | ops.Op.AddDisposable | ops.Op.DisposeResources |
                     ops.Op.Yield | ops.Op.YieldResult | ops.Op.CheckIterResult | ops.Op.Await | ops.Op.GenStart | ops.Op.AsyncReturn | ops.Op.AsyncThrow |
-                    ops.Op.WithBaseObject | ops.Op.ResolveName | ops.Op.LdResolvedName | ops.Op.StResolvedName { true }
+                    ops.Op.ModuleBody | ops.Op.WithBaseObject | ops.Op.ResolveName | ops.Op.LdResolvedName | ops.Op.StResolvedName { true }
                 _ { false }
             }
             if bad {
