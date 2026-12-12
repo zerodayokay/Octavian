@@ -38,6 +38,9 @@ const GenStateAwaitingReturn: u32 = 4
 
 const GenFlagInitialReturned: u32 = 1
 const GenFlagAwaitYield: u32 = 1 << 1
+// A simple yield lets its caller wrap the returned value using the two
+// existing roots. A delegated yield already provides an iterator result.
+const GenFlagWrapYield: u32 = 1 << 2
 
 const OffGenHeader: u64 = 16
 const OffGenAwaitJob: u64 = 24
@@ -75,6 +78,12 @@ GeneratorCell(env: &Env, v: word.Value): ?trusted.CellReader {
     owner_cell := header.Resize(GenCellBytes) else { return none }
     if (owner_cell.Value(OffGenHeader) & MagicGeneratorMask) != MagicGeneratorHigh { return none }
     return some(owner_cell)
+}
+
+GeneratorHeader(env: &Env, v: word.Value, kind: u32): ?u64 {
+    owner := GeneratorCell(env, v) else { return none }
+    header := owner.Value(OffGenHeader)
+    return if GenKindOfHeader(header) == kind { some(header) } else { none }
 }
 
 IsGeneratorObj(env: &Env, v: word.Value): bool {
@@ -211,25 +220,35 @@ AllocGeneratorObj(env: mut Env, kind: u32, proto_w: word.Value): word.Value {
     return t.Load(&*env.vs, 2)
 }
 
+// A validated owner is usable only until the next safepoint. Keep the
+// private state and saved frame indices for the non-allocating yield path.
+struct FrameOwner {
+    reg: u32
+    header: u64
+    state: u32
+    saved: u32
+}
+
 // Validate ownership even on a hint hit. A nested call can overwrite
 // the hint, and VM stack addresses are reused after every return.
-OwnsGenFrame(env: &Env, fp: u64, r: u32): ?word.Value {
+OwnsGenFrame(env: &Env, fp: u64, r: u32): ?FrameOwner {
     v := env.vs.ReadReg(fp, r)
     owner_cell := GeneratorCell(env, v) else { return none }
-    if GenStateOfHeader(owner_cell.Value(OffGenHeader)) != GenStateExecuting { return none }
+    header := owner_cell.Value(OffGenHeader)
+    if GenStateOfHeader(header) != GenStateExecuting { return none }
     st := owner_cell.U32(OffGenStateRef)
     state := env.s.bt.ReadCell(env.s.c, st, closure.CaptureListBytes(GenStateLen)) else { return none }
     reg := GenField(&state, GenSlotGenReg)
     active := GenField(&state, GenSlotActiveFp)
     if word.IsInt32(reg) && word.UnboxInt32(reg) == Trunc[i32](r) && !word.IsUndefined(active) && UnboxU64Num(active) == fp {
-        return some(env.vs.ReadReg(fp, r))
+        saved := GenField(&state, GenSlotSavedRegs)
+        idx := if word.IsObject(saved) { word.RefIndex(saved) } else { u32(0) }
+        return some(FrameOwner(reg: r, header: header, state: st, saved: idx))
     }
     return none
 }
 
-// Finds the exact active `InstanceGenerator` owning frame `fp` (unique via `active_fp == fp && gen_reg == r`,
-// falling back to the module record for a top-level await without `GenStart`).
-FindFrameGenerator(env: mut Env, fp: u64): ?word.Value {
+FindFrameOwner(env: mut Env, fp: u64): ?FrameOwner {
     fn_idx := stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))
     e := env.code.GetFunction(fn_idx) else {
         return none
@@ -249,6 +268,15 @@ FindFrameGenerator(env: mut Env, fp: u64): ?word.Value {
         }
         r = r +% 1
     }
+    return none
+}
+
+// A top-level await has a module record instead of a GenStart register.
+FindFrameGenerator(env: mut Env, fp: u64): ?word.Value {
+    if owner := FindFrameOwner(env, fp) {
+        return some(env.vs.ReadReg(fp, owner.reg))
+    }
+    fn_idx := stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))
     if pin := env.jobs.CachedModRecPin(fn_idx) {
         tla := RecordValue(&*env, pin, ModSlotActiveAwait)
         if IsGeneratorObj(&*env, tla) {
@@ -349,10 +377,13 @@ GenStartAt(env: mut Env, fp: u64, x: &Exited): Resume {
 // its identity and any deferred value getter. Plain yield wraps its value.
 YieldAt(env: mut Env, fp: u64, x: &Exited, delegated: bool): Resume {
     dest_reg := Reg(x, 0)
-    gen_w := FindFrameGenerator(env, fp) else {
+    owner := FindFrameOwner(env, fp) else {
         return Resume(fp: fp, pc: x.ins.pc, raise: InternalIn(env))
     }
-    init_y := [gen_w, In(&*env, fp, x, 1)]
+    if owner.saved != 0 && GenKindOfHeader(owner.header) == GenKindSync && (GenFlagsOfHeader(owner.header) & GenFlagInitialReturned) != 0 {
+        return SuspendSync(env, fp, x, &owner, delegated)
+    }
+    init_y := [env.vs.ReadReg(fp, owner.reg), In(&*env, fp, x, 1)]
     t := ReserveTopWith(env, &init_y) else {
         return Resume(fp: fp, pc: x.ins.pc, raise: word.Exc)
     }
@@ -663,7 +694,7 @@ AsyncResume(env: mut Env, t: Temps, is_reject: bool): word.Value {
 GenProtoMethodNative(env: mut Env, fp: u64, mode: i32): word.Value {
     this_v := env.vs.ReadReg(fp, 0)
     arg := Arg(&*env, fp, 0)
-    if !IsGeneratorObj(&*env, this_v) || GenKindOfHeader(GenHeaderOf(&*env, word.RefIndex(this_v))) != GenKindSync {
+    hdr := GeneratorHeader(&*env, this_v, GenKindSync) else {
         return ThrowIn(env, ErrorKind.TypeError, "Method Generator.prototype method called on incompatible receiver")
     }
     init_gp := [this_v, arg]
@@ -671,9 +702,8 @@ GenProtoMethodNative(env: mut Env, fp: u64, mode: i32): word.Value {
         return word.Exc
     }
     defer Release(env, t)
-    hdr := GenHeaderOf(&*env, word.RefIndex(t.Load(&*env.vs, 0)))
     state := GenStateOfHeader(hdr)
-    flags := GenFlagsOfHeader(hdr)
+    flags := GenFlagsOfHeader(hdr) & ~GenFlagWrapYield
     if state == GenStateExecuting {
         return ThrowIn(env, ErrorKind.TypeError, "Generator is already executing")
     }
@@ -715,17 +745,22 @@ GenProtoMethodNative(env: mut Env, fp: u64, mode: i32): word.Value {
     res := ray.RunIn(env, frame.fp, start)
     t.Store(mut *env.vs, 1, res)
 
-    st_after := GenStateOfHeader(GenHeaderOf(&*env, word.RefIndex(t.Load(&*env.vs, 0))))
+    after := GenHeaderOf(&*env, word.RefIndex(t.Load(&*env.vs, 0)))
+    st_after := GenStateOfHeader(after)
     if word.IsSentinel(t.Load(&*env.vs, 1)) {
         _ = SetGenHeader(env, &t, 0, GenKindSync, GenStateCompleted, flags)
         DiscardGenExecution(env, &t)
         return t.Load(&*env.vs, 1)
     }
-    // If YieldAt suspended, `st_after` is already `GenStateSuspendedYield` and `res` is `{ value, done: false }`.
+    // A delegated yield returns the actual iterator result, preserving
+    // its identity and any getters. Wrap only a plain yield or completion.
+    if (GenFlagsOfHeader(after) & GenFlagWrapYield) != 0 {
+        return CreateIterResultIn(env, &t, 1, 0, false)
+    }
     if st_after == GenStateExecuting {
         _ = SetGenHeader(env, &t, 0, GenKindSync, GenStateCompleted, flags)
         DiscardGenExecution(env, &t)
-        return CreateIterResultObject(env, t.Load(&*env.vs, 1), true)
+        return CreateIterResultIn(env, &t, 1, 0, true)
     }
     return t.Load(&*env.vs, 1)
 }

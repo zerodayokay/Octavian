@@ -105,6 +105,34 @@ SaveFrameWords(env: mut Env, fp: u64, st: u32, saved: u32, x: &Exited, dest_reg:
     return h.StoreValue(st, size, closure.CaptureListBytes(GenSlotThis), env.vs.ReadReg(fp, 0))
 }
 
+// A started synchronous generator already owns its saved frame. Until
+// that frame is saved and popped, both the generator and its yield value
+// are roots in the live frame. There is no allocation or reentry between
+// checking the owner and returning to the caller's top-level reservation.
+SuspendSync(env: mut Env, fp: u64, x: &Exited, owner: &FrameOwner, delegated: bool): Resume {
+    fn_idx := stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))
+    e := env.code.GetFunction(fn_idx) else {
+        return Resume(fp: fp, pc: x.ins.pc, raise: InternalIn(env))
+    }
+    arity := u32(e.Arity())
+    regs := u32(e.Regs())
+    argc := Trunc[u32](env.vs.ReadFrameCell(fp, stack.CellArgc))
+    args := if argc > arity { argc } else { arity }
+    len := FrameHeaderWords +% args +% regs
+    if !SaveFrameWords(env, fp, owner.state, owner.saved, x, Reg(x, 0), arity, regs, len) {
+        return Resume(fp: fp, pc: x.ins.pc, raise: InternalIn(env))
+    }
+    flags := GenFlagsOfHeader(owner.header) | if delegated { u32(0) } else { GenFlagWrapYield }
+    header := PackGenHeader(GenKindSync, GenStateSuspendedYield, flags)
+    idx := word.RefIndex(env.vs.ReadReg(fp, owner.reg))
+    if !env.s.bt.CellStoreValue(env.s.c, idx, GenCellBytes, OffGenHeader, header) {
+        return Resume(fp: fp, pc: x.ins.pc, raise: InternalIn(env))
+    }
+    v := In(&*env, fp, x, 1)
+    _ = PopFrame(mut *env.s.agent_cx, &*env.vs, fp)
+    return Resume(fp: SuspendReturnFp, pc: 0, raise: v)
+}
+
 // A short suspension typically changes only a few words in the list.
 // Do not rescan or dirty unchanged references. During marking we still
 // need the pre-barrier for every change, including clears.
