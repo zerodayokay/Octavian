@@ -213,7 +213,7 @@ Parser.CheckParamExprIn(&self, bi: int, idx: u32, is_async: bool, depth: u32): P
         return
     }
     try self.CheckWalkDepth(depth)
-    b := &self.bodies.Items()[bi]
+    b := self.bodies.At(bi)
     n := b.nodes.Items()[int(idx)]
     extra := b.extra.Items()
     match n.kind {
@@ -230,8 +230,8 @@ Parser.CheckParamExprIn(&self, bi: int, idx: u32, is_async: bool, depth: u32): P
         }
         .ArrowExpr {
             inner := int(n.a)
-            if is_async && self.bodies.Items()[inner].params_node != 0 {
-                try self.CheckParamExprIn(inner, self.bodies.Items()[inner].params_node, true, depth + 1)
+            if is_async && self.bodies.At(inner).params_node != 0 {
+                try self.CheckParamExprIn(inner, self.bodies.At(inner).params_node, true, depth + 1)
             }
         }
         .ParenExpr | .SpreadExpr | .OptChainExpr | .RestElement | .MemberExpr | .PrivateMemberExpr {

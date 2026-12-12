@@ -236,8 +236,8 @@ Parser.ParseArrowBody(mut self, head_start: u32, is_async: bool, params: mut Arr
 // heads, so they are the run just before the arrow whose heads lie in its head.
 Parser.AdoptParamBodies(mut self, arrow_id: u32, parent_id: u32, head_start: u32) {
     var bi := int(arrow_id) - 1
-    for bi > int(parent_id) && self.bodies.Items()[bi].start_pos >= head_start {
-        rec := mut self.bodies.ItemsMut()[bi]
+    for bi > int(parent_id) && self.bodies.At(bi).start_pos >= head_start {
+        rec := self.bodies.AtMut(bi)
         if rec.parent_body_id == Trunc[i32](parent_id) {
             rec.parent_body_id = Trunc[i32](arrow_id)
         }

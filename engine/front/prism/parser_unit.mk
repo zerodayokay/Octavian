@@ -61,7 +61,7 @@ ParseWithPrivates[R: VxTypeResolver](
 
     // The root statement list and its directive prologue.
     span_idx := try p.ParseBodyStatements(true, is_mod, true)
-    // Phase A body analysis of the root body.
+    // The root closes last and runs Phase A over all the finished bodies.
     try p.EndBody(0, span_idx, src.Len())
 
     // Phase B cross-body early errors (AllPrivateIdentifiersValid, module exports).

@@ -81,7 +81,7 @@ struct BodyScopeBuilder {
     lex_root_scope_id: u32
     scopes: List[ScopeRecordMut]
     decls: List[DeclRecordMut]
-    // Each declaration by (scope id, atom): a name lookup is one probe, not a scan.
+    // Bodies with more than InlineDecls entries index (scope id, atom).
     decl_index: Map[u64, u32]
     uses: List[IdentUseSite]
     child_creations: List[ChildBodyCreationSite]
@@ -108,6 +108,15 @@ struct BodyScopeBuilder {
 }
 
 BodyScopeBuilder.New(a: &Arena, br: &BodyRecord, guard: StackGuard, arguments_atom: u32): OutOfMemory!BodyScopeBuilder from a {
+    // Each IdentRef records one use during the scope walk. Count nodes
+    // before interleaving name resolution with declaration and scope
+    // storage, where each list growth can strand the previous buffer.
+    var refs := 0
+    var bindings := 0
+    for node in br.nodes {
+        if node.kind == NodeKind.IdentRef { refs += 1 }
+        if node.kind == NodeKind.BindingIdent { bindings += 1 }
+    }
     var scopes := List[ScopeRecordMut].New(a)
     root_kind := match br.kind {
         .Script { ScopeKind.Global }
@@ -154,9 +163,9 @@ BodyScopeBuilder.New(a: &Arena, br: &BodyRecord, guard: StackGuard, arguments_at
         var_scope_id: var_scope_id,
         lex_root_scope_id: var_scope_id,
         scopes: scopes,
-        decls: List[DeclRecordMut].New(a),
+        decls: try List[DeclRecordMut].WithCapacity(a, bindings),
         decl_index: Map[u64, u32].New(a),
-        uses: List[IdentUseSite].New(a),
+        uses: try List[IdentUseSite].WithCapacity(a, refs),
         child_creations: List[ChildBodyCreationSite].New(a),
         uses_dynenv: br.has_with || br.has_sloppy_direct_eval,
         needs_eval_vars: br.has_sloppy_direct_eval && br.kind != FunctionKind.Script && br.kind != FunctionKind.Module,
@@ -214,7 +223,18 @@ DeclKey(scope_id: u32, atom: u32): u64 {
     return (u64(scope_id) << 32) | u64(atom)
 }
 
+// Up to four declarations fit the first growth of a list. Search in
+// source order so duplicates keep the first binding in both paths.
+const InlineDecls: int = 4
+
 BodyScopeBuilder.FindDeclInScope(&self, scope_id: u32, atom: u32): i32 {
+    if self.decls.Len() <= InlineDecls {
+        for i in 0..self.decls.Len() {
+            d := &self.decls.Items()[i]
+            if d.scope_id == scope_id && d.name_atom == atom { return Trunc[i32](i) }
+        }
+        return -1
+    }
     key := DeclKey(scope_id, atom)
     if did := self.decl_index.Get(&key) {
         return Trunc[i32](*did)
@@ -290,7 +310,15 @@ BodyScopeBuilder.AddDecl(
     ))
     try self.scopes.ItemsMut()[int(scope_id)].decl_ids.Push(did)
     // A name declared twice in one scope (an early error) keeps its first declaration.
-    _ = try self.decl_index.Ensure(DeclKey(scope_id, atom), did)
+    if self.decls.Len() == InlineDecls + 1 {
+        for i in 0..InlineDecls {
+            prev := &self.decls.Items()[i]
+            _ = try self.decl_index.Ensure(DeclKey(prev.scope_id, prev.name_atom), prev.decl_id)
+        }
+    }
+    if self.decls.Len() > InlineDecls {
+        _ = try self.decl_index.Ensure(DeclKey(scope_id, atom), did)
+    }
     _ = a
     return did
 }

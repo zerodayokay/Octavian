@@ -423,7 +423,7 @@ struct Parser {
     prev_tok: Token
     out: ParseOutput
     // Every body by id; their lists become the records' slices when the parse ends (FreezeBodies).
-    bodies: List[BodyBuilder]
+    bodies: BodyBuilders
     // The body being parsed; its parent link leads back out of it.
     cur_body_idx: int
     // Every class by id, and the private names each declares.
@@ -523,7 +523,7 @@ Parser.New(a: &Arena, src: Source, opts: ParseOptions): ParseResultError!Parser 
     root_body.allow_super_call = opts.allow_super_call
     root_body.forbids_arguments = opts.in_class_field_init
     root_body.allow_return = src.goal == ParseGoal.FunctionGoal
-    var bodies := List[BodyBuilder].New(a)
+    var bodies := BodyBuilders.New(a)
     try bodies.Push(root_body)
 
     first_tok := try lex.NextToken(LexGoal.HashbangOrRegExp)
@@ -571,7 +571,7 @@ Parser.New(a: &Arena, src: Source, opts: ParseOptions): ParseResultError!Parser 
 }
 
 // Every body's record, by id: each builder's lists become the record's slices.
-FreezeBodies(a: &Arena, builders: mut List[BodyBuilder]): OutOfMemory![]BodyRecord from a *builders into a {
+FreezeBodies(a: &Arena, builders: mut BodyBuilders): OutOfMemory![]BodyRecord from a *builders into a {
     var out := try List[BodyRecord].WithCapacity(a, builders.Len())
     // Builders are by id, so popping them gives the records last id first.
     for b := builders.Pop() {
@@ -612,12 +612,12 @@ struct ClassMeta {
 
 // The body being parsed.
 Parser.CurBody(&self): &BodyBuilder from self {
-    return &self.bodies.Items()[self.cur_body_idx]
+    return self.bodies.At(self.cur_body_idx)
 }
 
 Parser.CurBodyMut(mut self): mut BodyBuilder from self {
     i := self.cur_body_idx
-    return mut self.bodies.ItemsMut()[i]
+    return self.bodies.AtMut(i)
 }
 
 // Records an early error found while parsing or analysing a body (ranked deterministically at completion).
@@ -634,7 +634,7 @@ Parser.ScratchPush(mut self, v: u32): OutOfMemory!void {
 // returns where they start; the scratch stack is back at `mark`.
 Parser.ScratchToExtra(mut self, mark: int): OutOfMemory!u32 {
     i := self.cur_body_idx
-    b := mut self.bodies.ItemsMut()[i]
+    b := self.bodies.AtMut(i)
     start := Trunc[u32](b.extra.Len())
     for v in self.scratch.Items()[mark..] {
         try b.extra.Push(v)

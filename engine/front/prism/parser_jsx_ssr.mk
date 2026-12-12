@@ -510,12 +510,12 @@ Parser.InjectJsxSsrTemplates(mut self, mark: int, def_atom: u32): OutOfMemory!vo
 
     // Patch every deferred template IdentRef node across all parsed bodies. `TsDropBody` rewinds the list past
     // every dropped body (`B-2`), so each reference names a live body and node; a stale one is skipped (G1).
-    var bmut := self.bodies.ItemsMut()
+    bmut := mut self.bodies
     for r in self.jsx_ssr_tpl_refs.Items() {
         if r.body_idx < 0 || r.body_idx >= bmut.Len() || r.tpl_idx < 0 || r.tpl_idx >= n_tpls {
             continue
         }
-        nodes := bmut[r.body_idx].nodes.ItemsMut()
+        nodes := bmut.AtMut(r.body_idx).nodes.ItemsMut()
         if int(r.node_idx) < nodes.Len() {
             nodes[int(r.node_idx)].a = tpl_atoms[r.tpl_idx]
         }
