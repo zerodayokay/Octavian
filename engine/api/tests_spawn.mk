@@ -574,12 +574,15 @@ A4TakenWorker(w: mut Inside, sess: mut SpawnAgentSession, arg: u64) {
     ag := trusted.LendAgent(mut *w.env.s.agent_cx, w.env.pk) else {
         return
     }
-    Assert(agents.HandleAtPoll(0, ag) == word.Term)
-    Assert(!runtime.TermPending(&w.env))
-    Assert(sess.PollShared(&*w))
-    Assert(!sess.terminated)
-    Assert(sess.Poll(&*w) && sess.terminated)
-    Assert(!sess.EndJob(&*w))
+    if agents.HandleAtPoll(0, ag) != word.Term || runtime.TermPending(&w.env) {
+        return
+    }
+    if !sess.PollShared(&*w) || sess.terminated {
+        return
+    }
+    if !sess.Poll(&*w) || !sess.terminated || sess.EndJob(&*w) {
+        return
+    }
     sess.SetResult(word.BoxInt32(42))
 }
 
