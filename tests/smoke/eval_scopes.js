@@ -46,6 +46,14 @@ function strictOuter(p) {
     return read();
 }
 check(strictOuter(2) === 10, "strict outer cells");
+function withArguments() {
+    const read = o => { with (o) { return arguments; } };
+    arguments = "reassigned";
+    return read;
+}
+const read = withArguments();
+$262.gc();
+check(read({}) === "reassigned" && read({arguments: "shadow"}) === "shadow", "shared arguments");
 function noPartial() {
     const value = 1;
     let error;

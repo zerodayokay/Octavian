@@ -419,10 +419,14 @@ test "scope analysis: with and sloppy/strict direct eval ScopeDescriptors (L1-38
     Assert(!u_indir.scopes[1].uses_dynenv)
     Assert(FindDeclByName(&u_indir, 1, "x").Must().storage == BindingStorage.Register)
 
-    // 4. Strict direct `eval("...")` does NOT need `EvalVars` (`needs_eval_vars == false`, `uses_dynenv == false`).
+    // 4. Strict direct eval can read and write existing bindings but
+    // cannot introduce variable bindings into its caller.
     u_sev := ParseOk(a, "\"use strict\"; function f() { let x = 1; eval('var y = 2'); return x; }", false).Must()
     Assert(!u_sev.scopes[1].needs_eval_vars)
-    Assert(!u_sev.scopes[1].uses_dynenv)
+    Assert(u_sev.scopes[1].uses_dynenv)
+    Assert(!HasDescriptorKind(&u_sev.scopes[1], DynEnvKind.EvalVars))
+    Assert(StaticDescHasName(&u_sev, &u_sev.scopes[1], "x"))
+    Assert(FindDeclByName(&u_sev, 1, "x").Must().storage == BindingStorage.Cell)
 }
 
 test "scope analysis: a closure in an arrow's parameter default captures the arrow's parameters" (sys: &System) {
