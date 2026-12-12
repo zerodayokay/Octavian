@@ -321,23 +321,24 @@ A21ObserveTask(
     ready.Store(1, atomic.Release)
     var spins: u64 = 0
     for {
-        // Check compiled code's dep byte (CT12.3): while valid, any FeedbackDouble seen via acquire MUST already
-        // have invalidated d1, d1b, and d2 (A-21, CT12.4, S17).
-        dep1 := rs.d1.Get(17)
+        // S17 publishes the feedback after the field and all invalidations.
+        // Read that publication once, then sample the state it orders. A
+        // dependency read before the acquire can still legitimately be valid.
+        published := (fb.Read(fb_index) & protector.FeedbackDouble) != 0
         val := SharedStructLoadField(c, bt, ss_obj, ss_rec, 0) else {
             _ = errors.FetchAdd(1, atomic.AcqRel)
             return
         }
-        if !fb.NeedsGeneralize(fb_index, protector.FeedbackDouble) {
-            if rs.d1.Get(17) != protector.DepInvalid || rs.d1b.Get(17) != protector.DepInvalid || rs.d2.Get(17) != protector.DepInvalid {
+        if published {
+            if val != word.Box(3.5) || rs.d1.Get(17) != protector.DepInvalid ||
+                rs.d1b.Get(17) != protector.DepInvalid || rs.d2.Get(17) != protector.DepInvalid {
                 _ = errors.FetchAdd(1, atomic.AcqRel)
             }
             return
         }
-        if dep1 == protector.DepInvalid {
-            return
-        }
-        if word.IsDouble(val) && (fb.Read(fb_index) & protector.FeedbackDouble) != 0 && dep1 == protector.DepValid {
+        // Before publication the concurrent store may already be visible.
+        // A torn payload is invalid on either side of the transition.
+        if val != word.BoxInt32(42) && val != word.Box(3.5) {
             _ = errors.FetchAdd(1, atomic.AcqRel)
             return
         }
