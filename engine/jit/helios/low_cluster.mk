@@ -103,6 +103,9 @@ export plain view struct LowClusterSource {
     export wasm_inlines: []LowWasmInlineSite
     /// The function index of the cluster's native 0 (`runtime.NativeTable.Index(0)`), or `LowNoOrdinal`.
     export native_base: u32
+    /// Interned name and installed function for the intrinsic length getter.
+    export length_atom: u32
+    export view_length_fn: u32
 }
 
 const EmptyHostFast: []LowHostFastEntry = []
@@ -137,6 +140,8 @@ export LowClusterSource.Empty(): LowClusterSource {
         closures: EmptyClosures,
         wasm_inlines: EmptyWasmInlines,
         native_base: LowNoOrdinal,
+        length_atom: 0,
+        view_length_fn: 0,
     )
 }
 
@@ -603,6 +608,10 @@ impl LowSource for LowClusterSource {
             return none
         }
         return some(blueprint_shape)
+    }
+
+    ViewLength(&self, key_atom: u32, entry: &ic.PropIcEntry): ?LowViewLength {
+        return IntrinsicViewLength(self, key_atom, entry)
     }
 
     BrandAccessor(&self, fn_index: u32, pc: u32): ?LowBrandAccessor {

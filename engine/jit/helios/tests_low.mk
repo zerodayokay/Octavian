@@ -134,6 +134,12 @@ impl LowSource for LowFake {
         return none
     }
 
+    ViewLength(&self, key_atom: u32, entry: &ic.PropIcEntry): ?LowViewLength {
+        _ = key_atom
+        _ = entry
+        return none
+    }
+
     BrandAccessor(&self, fn_index: u32, pc: u32): ?LowBrandAccessor {
         _ = fn_index
         _ = pc

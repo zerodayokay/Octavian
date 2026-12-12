@@ -144,6 +144,12 @@ impl helios.LowSource for W2cGlobalSrc {
         return none
     }
 
+    ViewLength(&self, key_atom: u32, entry: &ic.PropIcEntry): ?helios.LowViewLength {
+        _ = key_atom
+        _ = entry
+        return none
+    }
+
     BrandAccessor(&self, fn_index: u32, pc: u32): ?helios.LowBrandAccessor {
         _ = fn_index
         _ = pc

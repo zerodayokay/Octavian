@@ -84,6 +84,12 @@ impl LowSource for W4bLowSource {
         return self.stub.ObjectBoilerplateShape(blueprint_shape)
     }
 
+    ViewLength(&self, key_atom: u32, entry: &ic.PropIcEntry): ?LowViewLength {
+        _ = key_atom
+        _ = entry
+        return none
+    }
+
     BrandAccessor(&self, fn_index: u32, pc: u32): ?LowBrandAccessor {
         return self.stub.BrandAccessor(fn_index, pc)
     }

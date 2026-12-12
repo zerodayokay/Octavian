@@ -626,6 +626,13 @@ TryAttachRayGetNamed(
                 }
                 var ent := ic.EmptyPropIcEntry
                 ent.kind = ic.PropKindViewGetter
+                if atom == names.length {
+                    // Helios guards this shape before reading the buffer flags.
+                    buf := cells.bt.CellLoadValue(cells.c, obj, TypedArrayCellBytes, OffTaBuffer)
+                    if word.IsObject(buf) && HasValidRayHeader(cells.bt, word.RefIndex(buf)) {
+                        ent.target_shape_id = cells.bt.CellLoadShapeId(cells.c, word.RefIndex(buf), cage.ObjectHeaderBytes)
+                    }
+                }
                 ent.shape_id = sid
                 ent.overflow_idx = found.slot
                 ent.holder_hops = Trunc[u8](hop)

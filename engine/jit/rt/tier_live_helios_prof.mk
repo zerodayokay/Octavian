@@ -404,6 +404,10 @@ BuildLiveLowSource(a: &Arena, env: &runtime.Env, proto_cells: []helios.LowProtoC
     src.public_atoms = pub_atoms
     src.proto_cells = proto_cells
     src.native_base = env.natives.Index(0)
+    if getters := env.jobs.view_getters {
+        src.length_atom = env.names.length
+        src.view_length_fn = getters.length
+    }
     return src
 }
 

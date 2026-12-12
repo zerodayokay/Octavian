@@ -104,6 +104,7 @@ export struct PropIcEntry {
     export byte_off: u32
     /// Overflow index for data properties or accessor slot for a view getter.
     export overflow_idx: u32
+    /// Shape of the transition target, or the viewed buffer for a view getter.
     export target_shape_id: u32
     export win_shape_id: u32
     export win_cell_size: u32

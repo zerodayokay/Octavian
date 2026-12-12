@@ -311,6 +311,8 @@ export interface LowSource {
     ObjectBoilerplateShape(&self, blueprint_shape: u32): ?u32
     /// Inline `BrandSlot` accessor feedback for `(fn_index, pc)`, or none.
     BrandAccessor(&self, fn_index: u32, pc: u32): ?LowBrandAccessor
+    /// The unshadowed intrinsic TypedArray length path, if observed.
+    ViewLength(&self, key_atom: u32, entry: &ic.PropIcEntry): ?LowViewLength
     /// Direct JS fast-entry descriptor for non-inlined target `target`, or none.
     JsFastTarget(&self, target: u32): ?LowJsFast
     /// Live `Atomics` call-site feedback for `(fn_index, pc)`, or none.
@@ -391,6 +393,12 @@ impl LowSource for LowStubSource {
 
     ObjectBoilerplateShape(&self, blueprint_shape: u32): ?u32 {
         _ = blueprint_shape
+        return none
+    }
+
+    ViewLength(&self, key_atom: u32, entry: &ic.PropIcEntry): ?LowViewLength {
+        _ = key_atom
+        _ = entry
         return none
     }
 
