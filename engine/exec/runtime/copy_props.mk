@@ -24,7 +24,7 @@ ReserveCopyKeys(env: mut Env, a: &Arena, count: u64): ?CopyKeys from a {
     return some(CopyKeys(slots: slots, pins: List[u64].New(a), count: count))
 }
 
-CopyKeys.Put(mut self, env: mut Env, i: u64, v: word.Value): bool {
+CopyKeys.PinKey(mut self, env: mut Env, i: u64, v: word.Value): bool {
     if i < self.slots.count {
         self.slots.Store(mut *env.vs, i, v)
         return true
@@ -37,14 +37,14 @@ CopyKeys.Put(mut self, env: mut Env, i: u64, v: word.Value): bool {
     return true
 }
 
-CopyKeys.Get(&self, env: &Env, i: u64): word.Value {
+CopyKeys.ReadKey(&self, env: &Env, i: u64): word.Value {
     if i < self.slots.count {
         return self.slots.Load(&*env.vs, i)
     }
     return GetPinnedJobRootGen(env, self.pins.Items()[Cast[int](i - self.slots.count)])
 }
 
-CopyKeys.Close(mut self, env: mut Env) {
+CopyKeys.ReleaseKeys(mut self, env: mut Env) {
     for p in self.pins.Items() {
         _ = UnpinJobRootGen(env, p)
     }
@@ -94,13 +94,13 @@ CopyDataPropsAt(env: mut Env, fp: u64, x: &Exited): word.Value {
     var excluded := ReserveCopyKeys(env, &sc, u64(run.count)) else {
         return word.Exc
     }
-    defer excluded.Close(env)
+    defer excluded.ReleaseKeys(env)
     for i in 0..run.count {
         kw := CanonicalCopyKey(env, env.vs.ReadReg(fp, Trunc[u32](run.val) +% i))
         if word.IsSentinel(kw) {
             return kw
         }
-        if !excluded.Put(env, u64(i), kw) {
+        if !excluded.PinKey(env, u64(i), kw) {
             return Fault(env, OutOfMemory)
         }
     }
@@ -122,9 +122,9 @@ CopyDataPropsAt(env: mut Env, fp: u64, x: &Exited): word.Value {
     var keys := ReserveCopyKeys(env, &sc, Cast[u64](names.Len())) else {
         return word.Exc
     }
-    defer keys.Close(env)
+    defer keys.ReleaseKeys(env)
     for i in 0..names.Len() {
-        if !keys.Put(env, Cast[u64](i), names.Items()[i]) {
+        if !keys.PinKey(env, Cast[u64](i), names.Items()[i]) {
             return Fault(env, OutOfMemory)
         }
     }
@@ -136,7 +136,7 @@ CopyDataPropsAt(env: mut Env, fp: u64, x: &Exited): word.Value {
         }
     }
     for i in 0..keys.count {
-        key := CanonicalCopyKey(env, keys.Get(&*env, i))
+        key := CanonicalCopyKey(env, keys.ReadKey(&*env, i))
         if word.IsSentinel(key) {
             return key
         }
@@ -177,7 +177,7 @@ CopyProxyKeys(env: mut Env, t: &Temps, excluded: &CopyKeys): word.Value {
 // observable operation because a trap or getter can trigger moving GC.
 CopyEnumerable(env: mut Env, t: &Temps, excluded: &CopyKeys): word.Value {
     for i in 0..excluded.count {
-        if excluded.Get(&*env, i) == t.Load(&*env.vs, CopyKey) {
+        if excluded.ReadKey(&*env, i) == t.Load(&*env.vs, CopyKey) {
             return word.Undefined
         }
     }
