@@ -96,25 +96,27 @@ test "Ray's Loop poll: a call-free infinite loop ends with TERM raised while it 
     var c := blk.Split()
     pk_c := c.AgentPoke()
     Assert(runtime.StartAgentLimits(c.CxMut(), pk_c, &vs))
-    budgets := trusted.TierBudgetTable.New(pk_c, 16, 16).Must()
-    Assert(budgets.Install(c.CxMut()))
+    {
+        budgets := trusted.TierBudgetTable.New(pk_c, 16, 16).Must()
+        defer budgets.Release()
+        Assert(budgets.Install(c.CxMut()))
 
-    var sp := Spinner(&a).Must()
-    spinner := Publish(mut ct, &cap, &cta, &a, mut sp).Must()
+        var sp := Spinner(&a).Must()
+        spinner := Publish(mut ct, &cap, &cta, &a, mut sp).Must()
 
-    var h := roots.Heap.WithBudget(c.CxMut(), pk_c, &budgets).Must()
-    before := SaveOf(h.Cx())
-    fp := Push(mut h, mut vs, &ct, spinner, 0).Must()
-    Assert(RunWith(TermMidLoop, mut h, mut vs, &ct, fp, fp, 0) == word.Term)
-    // The arms left at the Loop for the poll, then Step's entry poll at the header raised TERM; every frame popped.
-    Assert(h.Cx().pending == word.BoxInt32(SawLoopExit))
-    Assert(Same(h.Cx(), before))
-    // The budget: the entry spent 1 from the fresh 0, the default hook refilled it, and the one back-edge
-    // spent the Loop's weight.
-    Assert(h.BudgetSlot(spinner).Load().budget == tuning.BudgetRefill - SpinWeight)
+        var h := roots.Heap.WithBudget(c.CxMut(), pk_c, &budgets).Must()
+        before := SaveOf(h.Cx())
+        fp := Push(mut h, mut vs, &ct, spinner, 0).Must()
+        Assert(RunWith(TermMidLoop, mut h, mut vs, &ct, fp, fp, 0) == word.Term)
+        // The arms left at the Loop for the poll, then Step's entry poll at the header raised TERM; every frame popped.
+        Assert(h.Cx().pending == word.BoxInt32(SawLoopExit))
+        Assert(Same(h.Cx(), before))
+        // The budget: the entry spent 1 from the fresh 0, the default hook refilled it, and the one back-edge
+        // spent the Loop's weight.
+        Assert(h.BudgetSlot(spinner).Load().budget == tuning.BudgetRefill - SpinWeight)
 
-    Assert(budgets.Uninstall(c.CxMut()))
-    budgets.Release()
+        Assert(budgets.Uninstall(c.CxMut()))
+    }
     vs.Release()
     _ = ct.FreeImages(&cta)
     ct.ReleaseWithVerifyCap(cap)
@@ -134,37 +136,38 @@ test "Run's entry poll: a pending TERM ends the run before any step, and other b
     var cta := trusted.ClusterTrustedAlloc.New(&pool, trusted.UnlimitedTrustedBytes)
     (table, cap) := trusted.CodeTable.NewWithVerifyCap(16, 16).Must()
     var ct := table
-    var vs := stack.VmStack.New(stack.DefaultVmStackReserveBytes, stack.DefaultVmStackInitCommitBytes).Must()
+    {
+        var vs := stack.VmStack.New(stack.DefaultVmStackReserveBytes, stack.DefaultVmStackInitCommitBytes).Must()
+        defer vs.Release()
 
-    // LdInt r1, 5; Return r1.
-    var fv := Fn(&a, 1)
-    _ = fv.Emit(ops.Op.LdInt, &[lumen.OpReg(1), lumen.OpImm(5)]).Must()
-    _ = fv.Emit(ops.Op.Return, &[lumen.OpReg(1)]).Must()
-    five := Publish(mut ct, &cap, &cta, &a, mut fv).Must()
+        // LdInt r1, 5; Return r1.
+        var fv := Fn(&a, 1)
+        _ = fv.Emit(ops.Op.LdInt, &[lumen.OpReg(1), lumen.OpImm(5)]).Must()
+        _ = fv.Emit(ops.Op.Return, &[lumen.OpReg(1)]).Must()
+        five := Publish(mut ct, &cap, &cta, &a, mut fv).Must()
 
-    // A pending bit other than TERM, with no handler installed, stays pending and the run goes on (the agent loop's
-    // own poll takes it).
-    var blk := trusted.AgentBlock.NewUnpublished().Must()
-    var c := blk.Split()
-    pk_c := c.AgentPoke()
-    Assert(runtime.StartAgentLimits(c.CxMut(), pk_c, &vs))
-    var s := sync.EngineSync.New()
-    _ = pk_c.RaiseForTest(mut s, YieldBit)
-    var h := roots.Heap.Of(mut c)
-    before := SaveOf(h.Cx())
-    fp := Push(mut h, mut vs, &ct, five, 0).Must()
-    Assert(Run(mut h, mut vs, &ct, fp, 0) == word.BoxInt32(5))
-    Assert(h.AgentPoke().Has(YieldBit) && Same(h.Cx(), before))
+        // A pending bit other than TERM, with no handler installed, stays pending and the run goes on (the agent loop's
+        // own poll takes it).
+        var blk := trusted.AgentBlock.NewUnpublished().Must()
+        var c := blk.Split()
+        pk_c := c.AgentPoke()
+        Assert(runtime.StartAgentLimits(c.CxMut(), pk_c, &vs))
+        var s := sync.EngineSync.New()
+        _ = pk_c.RaiseForTest(mut s, YieldBit)
+        var h := roots.Heap.Of(mut c)
+        before := SaveOf(h.Cx())
+        fp := Push(mut h, mut vs, &ct, five, 0).Must()
+        Assert(Run(mut h, mut vs, &ct, fp, 0) == word.BoxInt32(5))
+        Assert(h.AgentPoke().Has(YieldBit) && Same(h.Cx(), before))
 
-    // TERM pending at Run's entry: the run ends with TERM and the frame is popped.
-    _ = h.AgentPoke().RaiseForTest(mut s, TermBit)
-    fp2 := Push(mut h, mut vs, &ct, five, 0).Must()
-    Assert(Run(mut h, mut vs, &ct, fp2, 0) == word.Term)
-    Assert(Same(h.Cx(), before) && !h.AgentPoke().Pending())
+        // TERM pending at Run's entry: the run ends with TERM and the frame is popped.
+        _ = h.AgentPoke().RaiseForTest(mut s, TermBit)
+        fp2 := Push(mut h, mut vs, &ct, five, 0).Must()
+        Assert(Run(mut h, mut vs, &ct, fp2, 0) == word.Term)
+        Assert(Same(h.Cx(), before) && !h.AgentPoke().Pending())
 
-    _ = blk.Free()
-
-    vs.Release()
+        _ = blk.Free()
+    }
     _ = ct.FreeImages(&cta)
     ct.ReleaseWithVerifyCap(cap)
     census := cta.Release()

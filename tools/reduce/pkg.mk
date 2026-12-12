@@ -7,5 +7,5 @@ const Package = pkg.Package(
     bins: [
         pkg.Bin(name: "oct_reduce", root: "main", subsystem: "console"),
     ],
-    mk: "0.9",
+    mk: "0.11",
 )

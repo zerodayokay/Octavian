@@ -69,10 +69,13 @@ test "code map: every pc of a published snapshot and one past each end, before a
         Assert(false)
         return
     }
-    g := cs.Lock()
-    var ok := true
-    _ = g.Publish(&snap) else { ok = false }
-    g.Unlock()
+    var ok: bool
+    {
+        g := cs.Lock()
+        defer g.Unlock()
+        ok = true
+        _ = g.Publish(&snap) else { ok = false }
+    }
     Assert(ok)
     for i in 0..5 {
         r := rs[i]
@@ -127,9 +130,11 @@ test "code map: every pc of a published snapshot and one past each end, before a
         Assert(false)
         return
     }
-    g3 := cs2.Lock()
-    _ = g3.Publish(&snap) else { ok = false }
-    g3.Unlock()
+    {
+        g3 := cs2.Lock()
+        defer g3.Unlock()
+        _ = g3.Publish(&snap) else { ok = false }
+    }
     Assert(ok && CodeMap.Head() > old_head && SameRange(CodeMapLookup(0x1000), rs[0]))
     cs2.Release()
 }
@@ -208,9 +213,11 @@ test "code map: the ring refuses a snapshot it has no room for until older ones 
     }
     // Reclaim never passes the published snapshot: a mark from the future is clamped.
     ring.Reclaim(SnapshotMark(pos: 0xFFFF_FFFF_FFFF))
-    var g := ring.area.Lock()
-    Assert(g.Ref().free_pos == ring.Head() - 1)
-    g.Unlock()
+    {
+        var g := ring.area.Lock()
+        defer g.Unlock()
+        Assert(g.Ref().free_pos == ring.Head() - 1)
+    }
     ring.Release()
 }
 
@@ -299,11 +306,13 @@ test "code map: positions stop at 2^63, so the head never wraps: a publication p
     var rs: [64]CodeRange = [CodeRange(start: 0, end: 1, code_index: 0, cluster_id: 0); 64]
     FillRanges(mut rs, 64, 0x10_0000, 1)
     // The ring as it would stand 1,000 bytes before the limit, everything handed back, so only the limit can refuse.
-    var g := ring.area.Lock()
-    a := g.Mut()
-    a.write_pos = RingPositionLimit - 1000
-    a.free_pos = RingPositionLimit - 1000
-    g.Unlock()
+    {
+        var g := ring.area.Lock()
+        defer g.Unlock()
+        a := g.Mut()
+        a.write_pos = RingPositionLimit - 1000
+        a.free_pos = RingPositionLimit - 1000
+    }
     // 64 ranges (1,544 bytes) skip the 1,000-byte tail to the next lap, which starts at the limit: refused.
     Assert(RefusedAsFull(&ring, &rs, 64) && ring.Head() == 0)
     // 40 ranges (968 bytes) end 32 bytes before it.

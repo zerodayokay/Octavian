@@ -140,56 +140,58 @@ test "install: an Imm32CodeObject site keeps its kind bits, Imm32 values stay as
     a := sys.heap.Alloc()
     var inst := CodeInstaller.New(a, vm.MaxCodeRegions).Must()
     Assert(InstTestShims(mut inst))
-    var cc := ClusterCode.New(a, InstTestCluster).Must()
-    Assert(InstTestSetStubs(mut cc))
-    var ct := trusted.CodeTable.New(4096, 1024).Must()
-    // push imm32 (a Glint descriptor: kind 1, index 5); cmp eax, imm32 (a shape id); padding.
-    desc: u32 = (layout.FrameKindGlint << layout.DescriptorKindShift) | 5
-    var b := List[u8].New(&arena)
-    b.Push(0x68).Must()
-    for k in 0..4 {
-        b.Push(Trunc[u8](desc >> Cast[u32](8 * k))).Must()
-    }
-    b.Push(0x3D).Must()
-    for k in 0..4 {
-        b.Push(Trunc[u8](u32(0x1234_5678) >> Cast[u32](8 * k))).Must()
-    }
-    for _ in 10..32 {
-        b.Push(0x90).Must()
-    }
-    var r := List[masm_x64.Reloc].New(&arena)
-    r.Push(masm_x64.Reloc(kind: masm_x64.RelocKind.Imm32CodeObject, at: 1, arg: desc & layout.DescriptorIndexMask, aux: 0)).Must()
-    r.Push(masm_x64.Reloc(kind: masm_x64.RelocKind.Imm32Shape, at: 6, arg: 0x1234_5678, aux: 0)).Must()
-    r.Push(masm_x64.Reloc(kind: masm_x64.RelocKind.Abs64Record, at: 16, arg: 0, aux: 0)).Must()
-    r.Push(masm_x64.Reloc(kind: masm_x64.RelocKind.Abs64Cluster, at: 24, arg: 0, aux: 0)).Must()
-    bs := b.Done()
-    rs := r.Done()
-    record_tables: [1]u64 = [0x1234_5678_9ABC_DEF0]
-    cluster_tables: [1]u64 = [0xFEDC_BA98_7654_3210]
-    cc.SetClusterTables(&cluster_tables).Must()
-    objs := [InstTestObject(bs[..], 0, 32, rs[..], 0, 4, &record_tables)]
-    cc.Install(&inst, mut ct, &objs).Must()
-    p := cc.Placed()[0]
-    Assert(p.failed.IsNone())
-    Assert(Trunc[u32](InstTestLeAt(p.start + 1, 4)) == desc && Trunc[u32](InstTestLeAt(p.start + 6, 4)) == 0x1234_5678)
-    Assert(InstTestLeAt(p.start + 16, 8) == record_tables[0] && InstTestLeAt(p.start + 24, 8) == cluster_tables[0])
-    // The copy: its own code-object entry of kind SharedStubs at its start, its own range in the code map.
-    var copies := 0
-    for rec in cc.Records() {
-        if rec.kind == trusted.CodeKindSharedStubs {
-            copies += 1
-            e := ct.GetCodeObject(rec.code_index).Must()
-            Assert(e.Kind() == trusted.CodeKindSharedStubs && e.EntryAddr() == rec.Start())
-            m := vm.CodeMapLookup(rec.Start()).Must()
-            Assert(m.code_index == rec.code_index && m.end == rec.End() && m.cluster_id == InstTestCluster)
-            Assert(Trunc[u32](InstTestLeAt(rec.Start() + 100, 4)) == InstTestStubDesc)
+    {
+        var cc := ClusterCode.New(a, InstTestCluster).Must()
+        defer cc.Release()
+        Assert(InstTestSetStubs(mut cc))
+        var ct := trusted.CodeTable.New(4096, 1024).Must()
+        // push imm32 (a Glint descriptor: kind 1, index 5); cmp eax, imm32 (a shape id); padding.
+        desc: u32 = (layout.FrameKindGlint << layout.DescriptorKindShift) | 5
+        var b := List[u8].New(&arena)
+        b.Push(0x68).Must()
+        for k in 0..4 {
+            b.Push(Trunc[u8](desc >> Cast[u32](8 * k))).Must()
         }
+        b.Push(0x3D).Must()
+        for k in 0..4 {
+            b.Push(Trunc[u8](u32(0x1234_5678) >> Cast[u32](8 * k))).Must()
+        }
+        for _ in 10..32 {
+            b.Push(0x90).Must()
+        }
+        var r := List[masm_x64.Reloc].New(&arena)
+        r.Push(masm_x64.Reloc(kind: masm_x64.RelocKind.Imm32CodeObject, at: 1, arg: desc & layout.DescriptorIndexMask, aux: 0)).Must()
+        r.Push(masm_x64.Reloc(kind: masm_x64.RelocKind.Imm32Shape, at: 6, arg: 0x1234_5678, aux: 0)).Must()
+        r.Push(masm_x64.Reloc(kind: masm_x64.RelocKind.Abs64Record, at: 16, arg: 0, aux: 0)).Must()
+        r.Push(masm_x64.Reloc(kind: masm_x64.RelocKind.Abs64Cluster, at: 24, arg: 0, aux: 0)).Must()
+        bs := b.Done()
+        rs := r.Done()
+        record_tables: [1]u64 = [0x1234_5678_9ABC_DEF0]
+        cluster_tables: [1]u64 = [0xFEDC_BA98_7654_3210]
+        cc.SetClusterTables(&cluster_tables).Must()
+        objs := [InstTestObject(bs[..], 0, 32, rs[..], 0, 4, &record_tables)]
+        cc.Install(&inst, mut ct, &objs).Must()
+        p := cc.Placed()[0]
+        Assert(p.failed.IsNone())
+        Assert(Trunc[u32](InstTestLeAt(p.start + 1, 4)) == desc && Trunc[u32](InstTestLeAt(p.start + 6, 4)) == 0x1234_5678)
+        Assert(InstTestLeAt(p.start + 16, 8) == record_tables[0] && InstTestLeAt(p.start + 24, 8) == cluster_tables[0])
+        // The copy: its own code-object entry of kind SharedStubs at its start, its own range in the code map.
+        var copies := 0
+        for rec in cc.Records() {
+            if rec.kind == trusted.CodeKindSharedStubs {
+                copies += 1
+                e := ct.GetCodeObject(rec.code_index).Must()
+                Assert(e.Kind() == trusted.CodeKindSharedStubs && e.EntryAddr() == rec.Start())
+                m := vm.CodeMapLookup(rec.Start()).Must()
+                Assert(m.code_index == rec.code_index && m.end == rec.End() && m.cluster_id == InstTestCluster)
+                Assert(Trunc[u32](InstTestLeAt(rec.Start() + 100, 4)) == InstTestStubDesc)
+            }
+        }
+        Assert(copies == 1)
+        e := ct.GetCodeObject(p.code_index).Must()
+        Assert(e.Kind() == trusted.CodeKindGlintFn && e.EntryAddr() == p.start)
+        ct.Release()
     }
-    Assert(copies == 1)
-    e := ct.GetCodeObject(p.code_index).Must()
-    Assert(e.Kind() == trusted.CodeKindGlintFn && e.EntryAddr() == p.start)
-    ct.Release()
-    cc.Release()
     inst.Release()
 }
 
@@ -242,30 +244,32 @@ test "install: refused forms and batch misuse fail without panic, two clusters s
     }
     Assert(InstTestSitesFilled(&cc, InstTestInstalled(start: x.start, length: 100, code_index: x.code_index, cluster: InstTestCluster)))
     // A second cluster on the same installer: its objects join the one code map, and the first cluster's stay.
-    var cc2 := ClusterCode.New(a, InstTestCluster + 1).Must()
-    Assert(InstTestSetStubs(mut cc2))
-    var ct2 := trusted.CodeTable.New(4096, 1024).Must()
-    var ys := List[InstallObject].New(&arena)
-    ys.Push(InstTestObject(bs[..], 0, 300, rs[..], 0, 2, no_tables[0..0])).Must()
-    cc2.Install(&inst, mut ct2, ys.Items()).Must()
-    y := cc2.Placed()[0]
-    Assert(y.failed.IsNone() && InstTestChunkOf(&cc2, y.code_index) != InstTestChunkOf(&cc, x.code_index))
-    Assert(InstTestMapsWhole(InstTestInstalled(start: x.start, length: 100, code_index: x.code_index, cluster: InstTestCluster)))
-    Assert(InstTestMapsWhole(InstTestInstalled(start: y.start, length: 300, code_index: y.code_index, cluster: InstTestCluster + 1)))
-    Assert(InstTestSitesFilled(&cc2, InstTestInstalled(start: y.start, length: 300, code_index: y.code_index, cluster: InstTestCluster + 1)))
-    // Function-entry binding: the entry names the installed code; an index naming no code object is refused.
-    f := ct.AllocRayFunction(2, 3).Must()
-    InstallFunctionEntry(mut ct, f, trusted.CodeKindFnGlint, x.code_index).Must()
-    fe := ct.GetFunction(f).Must()
-    Assert(fe.Kind() == trusted.CodeKindFnGlint && fe.EntryAddr() == x.start && fe.CodeIndex() == x.code_index)
-    Assert(fe.Arity() == 2 && fe.Regs() == 3)
-    Assert(InstTestKind(InstallFunctionEntry(mut ct, f, trusted.CodeKindFnHeliosO1, x.code_index)) == layout.CompileErrorKind.Internal)
-    Assert(ct.GetFunction(f).Must().Kind() == trusted.CodeKindFnGlint)
-    Assert(InstTestKind(InstallFunctionEntry(mut ct, f, trusted.CodeKindFnGlint, f)) == layout.CompileErrorKind.Internal)
-    unpublished := ct.AllocCodeObject(trusted.CodeKindGlintFn, x.start).Must()
-    Assert(InstTestKind(InstallFunctionEntry(mut ct, f, trusted.CodeKindFnGlint, unpublished)) == layout.CompileErrorKind.Internal)
-    ct2.Release()
-    cc2.Release()
+    {
+        var cc2 := ClusterCode.New(a, InstTestCluster + 1).Must()
+        defer cc2.Release()
+        Assert(InstTestSetStubs(mut cc2))
+        var ct2 := trusted.CodeTable.New(4096, 1024).Must()
+        var ys := List[InstallObject].New(&arena)
+        ys.Push(InstTestObject(bs[..], 0, 300, rs[..], 0, 2, no_tables[0..0])).Must()
+        cc2.Install(&inst, mut ct2, ys.Items()).Must()
+        y := cc2.Placed()[0]
+        Assert(y.failed.IsNone() && InstTestChunkOf(&cc2, y.code_index) != InstTestChunkOf(&cc, x.code_index))
+        Assert(InstTestMapsWhole(InstTestInstalled(start: x.start, length: 100, code_index: x.code_index, cluster: InstTestCluster)))
+        Assert(InstTestMapsWhole(InstTestInstalled(start: y.start, length: 300, code_index: y.code_index, cluster: InstTestCluster + 1)))
+        Assert(InstTestSitesFilled(&cc2, InstTestInstalled(start: y.start, length: 300, code_index: y.code_index, cluster: InstTestCluster + 1)))
+        // Function-entry binding: the entry names the installed code; an index naming no code object is refused.
+        f := ct.AllocRayFunction(2, 3).Must()
+        InstallFunctionEntry(mut ct, f, trusted.CodeKindFnGlint, x.code_index).Must()
+        fe := ct.GetFunction(f).Must()
+        Assert(fe.Kind() == trusted.CodeKindFnGlint && fe.EntryAddr() == x.start && fe.CodeIndex() == x.code_index)
+        Assert(fe.Arity() == 2 && fe.Regs() == 3)
+        Assert(InstTestKind(InstallFunctionEntry(mut ct, f, trusted.CodeKindFnHeliosO1, x.code_index)) == layout.CompileErrorKind.Internal)
+        Assert(ct.GetFunction(f).Must().Kind() == trusted.CodeKindFnGlint)
+        Assert(InstTestKind(InstallFunctionEntry(mut ct, f, trusted.CodeKindFnGlint, f)) == layout.CompileErrorKind.Internal)
+        unpublished := ct.AllocCodeObject(trusted.CodeKindGlintFn, x.start).Must()
+        Assert(InstTestKind(InstallFunctionEntry(mut ct, f, trusted.CodeKindFnGlint, unpublished)) == layout.CompileErrorKind.Internal)
+        ct2.Release()
+    }
     ct.Release()
     cc.Release()
     inst.Release()
@@ -346,49 +350,53 @@ InstTestRefuseRegion(ctx: uint, base: u64): bool {
 
 test "install: a refused region is held for release and never used for another batch" (sys: &System) {
     a := sys.heap.Alloc()
-    var inst := CodeInstaller.New(a, vm.MaxCodeRegions).Must()
-    inst.SetRegionHook(some(InstTestRefuseRegion), 0)
-    var cc := ClusterCode.New(a, InstTestCluster).Must()
-    var ct := trusted.CodeTable.New(2, 2).Must()
-    code: [1]u8 = [0xC3]
-    relocs: [0]masm_x64.Reloc = []
-    tables: [0]u64 = []
-    objs := [InstTestObject(&code, 0, 1, &relocs, 0, 0, &tables)]
-    Assert(InstTestKind(cc.Place(&inst, &ct, &objs)) == layout.CompileErrorKind.Internal)
-    Assert(vm.CodeRegionCount() == 1 && cc.Placed()[0].start == 0 && cc.Records().Len() == 0)
-    Assert(InstTestKind(cc.Install(&inst, mut ct, &objs)) == layout.CompileErrorKind.Internal)
-    Assert(vm.CodeRegionCount() == 1)
-    ct.Release()
-    cc.Release()
-    inst.Release()
+    {
+        var inst := CodeInstaller.New(a, vm.MaxCodeRegions).Must()
+        defer inst.Release()
+        inst.SetRegionHook(some(InstTestRefuseRegion), 0)
+        var cc := ClusterCode.New(a, InstTestCluster).Must()
+        var ct := trusted.CodeTable.New(2, 2).Must()
+        code: [1]u8 = [0xC3]
+        relocs: [0]masm_x64.Reloc = []
+        tables: [0]u64 = []
+        objs := [InstTestObject(&code, 0, 1, &relocs, 0, 0, &tables)]
+        Assert(InstTestKind(cc.Place(&inst, &ct, &objs)) == layout.CompileErrorKind.Internal)
+        Assert(vm.CodeRegionCount() == 1 && cc.Placed()[0].start == 0 && cc.Records().Len() == 0)
+        Assert(InstTestKind(cc.Install(&inst, mut ct, &objs)) == layout.CompileErrorKind.Internal)
+        Assert(vm.CodeRegionCount() == 1)
+        ct.Release()
+        cc.Release()
+    }
     Assert(vm.CodeRegionCount() == 0)
 }
 
 test "install: a full code table rolls back the new entries, placements and records" (sys: &System) {
     a := sys.heap.Alloc()
     var inst := CodeInstaller.New(a, vm.MaxCodeRegions).Must()
-    var cc := ClusterCode.New(a, InstTestCluster).Must()
-    var ct := trusted.CodeTable.New(2, 2).Must()
-    code: [1]u8 = [0xC3]
-    relocs: [0]masm_x64.Reloc = []
-    tables: [0]u64 = []
-    obj := InstTestObject(&code, 0, 1, &relocs, 0, 0, &tables)
-    first := [obj]
-    cc.Install(&inst, mut ct, &first).Must()
-    older := cc.Placed()[0]
-    objs := [obj, obj]
-    cc.Place(&inst, &ct, &objs).Must()
-    start := cc.Placed()[0].start
-    Assert(start != 0)
-    Assert(InstTestKind(cc.Commit(&inst, mut ct)) == layout.CompileErrorKind.Internal)
-    Assert(cc.Records().Len() == 1 && ct.GetCodeObject(older.code_index).IsSome())
-    Assert(ct.GetCodeObject(1 - older.code_index).IsNone())
-    Assert(vm.CodeMapLookup(older.start).IsSome() && vm.CodeMapLookup(start).IsNone())
-    for p in cc.Placed() {
-        Assert(p.failed.Must() == layout.CompileErrorKind.Internal && p.start == 0 && p.code_index == InstallNoIndex)
+    {
+        var cc := ClusterCode.New(a, InstTestCluster).Must()
+        defer cc.Release()
+        var ct := trusted.CodeTable.New(2, 2).Must()
+        code: [1]u8 = [0xC3]
+        relocs: [0]masm_x64.Reloc = []
+        tables: [0]u64 = []
+        obj := InstTestObject(&code, 0, 1, &relocs, 0, 0, &tables)
+        first := [obj]
+        cc.Install(&inst, mut ct, &first).Must()
+        older := cc.Placed()[0]
+        objs := [obj, obj]
+        cc.Place(&inst, &ct, &objs).Must()
+        start := cc.Placed()[0].start
+        Assert(start != 0)
+        Assert(InstTestKind(cc.Commit(&inst, mut ct)) == layout.CompileErrorKind.Internal)
+        Assert(cc.Records().Len() == 1 && ct.GetCodeObject(older.code_index).IsSome())
+        Assert(ct.GetCodeObject(1 - older.code_index).IsNone())
+        Assert(vm.CodeMapLookup(older.start).IsSome() && vm.CodeMapLookup(start).IsNone())
+        for p in cc.Placed() {
+            Assert(p.failed.Must() == layout.CompileErrorKind.Internal && p.start == 0 && p.code_index == InstallNoIndex)
+        }
+        ct.Release()
     }
-    ct.Release()
-    cc.Release()
     inst.Release()
 }
 

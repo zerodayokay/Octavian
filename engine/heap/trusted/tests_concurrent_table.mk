@@ -542,22 +542,24 @@ test "concurrent table compare-and-remove removes only the expected value (F28)"
     var res_tbl := vm.ReservationTable.New(&a)
     defer res_tbl.Close()
     var ts := try TrustedSpace.New(&a, mut res_tbl, 11, 1_048_576)
-    var pool := TrustedPool.New(mut ts, &res_tbl)
-    var ct := ConcurrentTable[u64, u64].New(&pool, 16, HashCollideZero, EqU64).Must()
+    {
+        var pool := TrustedPool.New(mut ts, &res_tbl)
+        defer pool.Close()
+        var ct := ConcurrentTable[u64, u64].New(&pool, 16, HashCollideZero, EqU64).Must()
 
-    _ = ct.Insert(&pool, 7, 70).Must()
-    _ = ct.Insert(&pool, 8, 80).Must()
-    // A free that read value 70 and lost the race to a re-insert of 71 leaves the newer entry (F28).
-    _ = ct.Insert(&pool, 7, 71).Must()
-    Assert(!ct.CompareAndRemove(7, 70) && ct.Get(7).Must() == 71 && ct.Len() == 2)
-    // The expected value removes it: tombstone tag, every lookup fails, the probe chain still finds 8.
-    Assert(ct.CompareAndRemove(7, 71) && ct.Get(7).IsNone() && ct.Get(8).Must() == 80 && ct.Len() == 1)
-    Assert(ct.SlotTagAt(0) == SlotTagTombstone && ct.Tombstones() == 1)
-    Assert(!ct.CompareAndRemove(7, 71) && !ct.CompareAndRemove(9, 90))
-    // A plain remove still removes whatever value the key holds.
-    Assert(ct.Remove(8) && ct.Len() == 0)
+        _ = ct.Insert(&pool, 7, 70).Must()
+        _ = ct.Insert(&pool, 8, 80).Must()
+        // A free that read value 70 and lost the race to a re-insert of 71 leaves the newer entry (F28).
+        _ = ct.Insert(&pool, 7, 71).Must()
+        Assert(!ct.CompareAndRemove(7, 70) && ct.Get(7).Must() == 71 && ct.Len() == 2)
+        // The expected value removes it: tombstone tag, every lookup fails, the probe chain still finds 8.
+        Assert(ct.CompareAndRemove(7, 71) && ct.Get(7).IsNone() && ct.Get(8).Must() == 80 && ct.Len() == 1)
+        Assert(ct.SlotTagAt(0) == SlotTagTombstone && ct.Tombstones() == 1)
+        Assert(!ct.CompareAndRemove(7, 71) && !ct.CompareAndRemove(9, 90))
+        // A plain remove still removes whatever value the key holds.
+        Assert(ct.Remove(8) && ct.Len() == 0)
 
-    ct.Release(&pool)
-    pool.Close()
+        ct.Release(&pool)
+    }
     _ = ts.Teardown(mut res_tbl)
 }

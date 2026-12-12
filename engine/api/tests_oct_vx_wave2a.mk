@@ -319,36 +319,42 @@ RunAg07MixedBody(e: mut Engine, sc: &Scope, st: mut Vx07MixedState) {
     var no_ex: ?AgentExitEntry = none
 
     // SpawnAgent inherits ClusterOptions.nursery_blocks = 64.
-    ag64 := ncl.SpawnAgent(&*e, AgentSpawnOptions.Default(), 0, CheckNursery64Worker) else {
-        ncl.Close(e)
-        return
+    {
+        ag64 := ncl.SpawnAgent(&*e, AgentSpawnOptions.Default(), 0, CheckNursery64Worker) else {
+            ncl.Close(e)
+            return
+        }
+        defer ag64.Close()
+        if ex := (ag64.Wait(&*e, st.io) else { no_ex }) {
+            st.nursery_spawn_ok = word.IsInt32(ex.result_word) && word.UnboxInt32(ex.result_word) == 1
+        }
     }
-    if ex := (ag64.Wait(&*e, st.io) else { no_ex }) {
-        st.nursery_spawn_ok = word.IsInt32(ex.result_word) && word.UnboxInt32(ex.result_word) == 1
-    }
-    ag64.Close()
 
     // AgentSpawnOptions.nursery_blocks = 32 overrides ClusterOptions.nursery_blocks = 64.
     var ov_opts := AgentSpawnOptions.Default()
     ov_opts.nursery_blocks = Cast[int](Wave2aNursery32)
-    ag32 := ncl.SpawnAgent(&*e, ov_opts, 0, CheckNursery32Worker) else {
-        ncl.Close(e)
-        return
+    {
+        ag32 := ncl.SpawnAgent(&*e, ov_opts, 0, CheckNursery32Worker) else {
+            ncl.Close(e)
+            return
+        }
+        defer ag32.Close()
+        if ex := (ag32.Wait(&*e, st.io) else { no_ex }) {
+            st.nursery_override_ok = word.IsInt32(ex.result_word) && word.UnboxInt32(ex.result_word) == 1
+        }
     }
-    if ex := (ag32.Wait(&*e, st.io) else { no_ex }) {
-        st.nursery_override_ok = word.IsInt32(ex.result_word) && word.UnboxInt32(ex.result_word) == 1
-    }
-    ag32.Close()
 
     // SpawnAgentFromSnapshot honors ClusterOptions.nursery_blocks = 64.
-    ag_snap := ncl.SpawnAgentFromSnapshot(&*e, AgentSpawnOptions.Default(), snap_bytes, 0, CheckNursery64Worker) else {
-        ncl.Close(e)
-        return
+    {
+        ag_snap := ncl.SpawnAgentFromSnapshot(&*e, AgentSpawnOptions.Default(), snap_bytes, 0, CheckNursery64Worker) else {
+            ncl.Close(e)
+            return
+        }
+        defer ag_snap.Close()
+        if ex := (ag_snap.Wait(&*e, st.io) else { no_ex }) {
+            st.nursery_snap_ok = word.IsInt32(ex.result_word) && word.UnboxInt32(ex.result_word) == 1
+        }
     }
-    if ex := (ag_snap.Wait(&*e, st.io) else { no_ex }) {
-        st.nursery_snap_ok = word.IsInt32(ex.result_word) && word.UnboxInt32(ex.result_word) == 1
-    }
-    ag_snap.Close()
 
     ncl.Close(e)
     st.live_res_after = e.LiveReservations()
@@ -485,17 +491,19 @@ RunAg08Body(e: mut Engine, sc: &Scope, st: mut Vx08State) {
     }
     st.frozen_enter_ok = c2.ok
 
-    ag := c_frz.SpawnEval(&*e, AgentSpawnOptions.Default(), Vx08FrozenJs) else {
-        c_frz.Close(e)
-        return
+    {
+        ag := c_frz.SpawnEval(&*e, AgentSpawnOptions.Default(), Vx08FrozenJs) else {
+            c_frz.Close(e)
+            return
+        }
+        defer ag.Close()
+        var no_ex: ?AgentExitEntry = none
+        if ex := (ag.Wait(&*e, st.io) else { no_ex }) {
+            st.frozen_spawn_ok = ex.exit.reason == agents.ExitReason.Returned &&
+                word.IsInt32(ex.result_word) &&
+                word.UnboxInt32(ex.result_word) == 1
+        }
     }
-    var no_ex: ?AgentExitEntry = none
-    if ex := (ag.Wait(&*e, st.io) else { no_ex }) {
-        st.frozen_spawn_ok = ex.exit.reason == agents.ExitReason.Returned &&
-            word.IsInt32(ex.result_word) &&
-            word.UnboxInt32(ex.result_word) == 1
-    }
-    ag.Close()
     c_frz.Close(e)
 }
 
@@ -621,17 +629,19 @@ RunAg09Body(e: mut Engine, sc: &Scope, st: mut Vx09State) {
     var c_sp := e.NewCluster(st.a, ClusterOptions.Default()) else { return }
     var sp_opts := AgentSpawnOptions.Default()
     sp_opts.regex_step_limit = Wave2aRegexStepLimit
-    ag := c_sp.SpawnEval(&*e, sp_opts, Vx09JitRedosJs) else {
-        c_sp.Close(e)
-        return
+    {
+        ag := c_sp.SpawnEval(&*e, sp_opts, Vx09JitRedosJs) else {
+            c_sp.Close(e)
+            return
+        }
+        defer ag.Close()
+        var no_ex: ?AgentExitEntry = none
+        if ex := (ag.Wait(&*e, st.io) else { no_ex }) {
+            st.spawn_redos_ok = ex.exit.reason == agents.ExitReason.Returned &&
+                word.IsInt32(ex.result_word) &&
+                word.UnboxInt32(ex.result_word) == 1
+        }
     }
-    var no_ex: ?AgentExitEntry = none
-    if ex := (ag.Wait(&*e, st.io) else { no_ex }) {
-        st.spawn_redos_ok = ex.exit.reason == agents.ExitReason.Returned &&
-            word.IsInt32(ex.result_word) &&
-            word.UnboxInt32(ex.result_word) == 1
-    }
-    ag.Close()
     c_sp.Close(e)
 }
 
@@ -833,16 +843,19 @@ Vx12InboxReceiverWorker(w: mut Inside, sess: mut SpawnAgentSession, arg: u64) {
         _ = shooks.park_fn(shooks.ctx, sess.slot.ParkWaker(), some(deadline))
     }
 
-    var g := rstate.buf.Lock()
-    l_ok := g.Ref().len == 2 &&
-        g.Ref().events[0].seq == 1 &&
-        g.Ref().events[0].kind == ReplayEventKind.InboxDeliver &&
-        g.Ref().events[0].logical_id == Wave2aInboxIdFirst &&
-        g.Ref().events[1].seq == 2 &&
-        g.Ref().events[1].kind == ReplayEventKind.InboxDeliver &&
-        g.Ref().events[1].logical_id == Wave2aInboxIdSecond &&
-        sess.DeferredInboxCount() == 0
-    g.Unlock()
+    l_ok: bool
+    {
+        var g := rstate.buf.Lock()
+        defer g.Unlock()
+        l_ok = g.Ref().len == 2 &&
+            g.Ref().events[0].seq == 1 &&
+            g.Ref().events[0].kind == ReplayEventKind.InboxDeliver &&
+            g.Ref().events[0].logical_id == Wave2aInboxIdFirst &&
+            g.Ref().events[1].seq == 2 &&
+            g.Ref().events[1].kind == ReplayEventKind.InboxDeliver &&
+            g.Ref().events[1].logical_id == Wave2aInboxIdSecond &&
+            sess.DeferredInboxCount() == 0
+    }
 
     v := w.Eval("inbox_check.js", "inboxOrder.length === 2 ? (inboxOrder[0] * 10 + inboxOrder[1]) : -1;") else { word.BoxInt32(-1) }
     code := if word.IsInt32(v) { word.UnboxInt32(v) } else { -1 }
@@ -907,12 +920,14 @@ RunAg12Body(e: mut Engine, sc: &Scope, st: mut Vx12RunState) {
     _ = cl.EnterWithReplay(&*e, st.a, none, EnterHooks.None(), rec_replay, mut rec_ctx, Vx12PromiseBody) else { return }
     st.rec_ok = rec_ctx.ok
     st.rec_order = rec_ctx.js_order_code
-    var g1 := rec_host.buf.Lock()
-    st.rec_len = g1.Ref().len
-    st.rec0 = g1.Ref().events[0]
-    st.rec1 = g1.Ref().events[1]
-    st.rec2 = g1.Ref().events[2]
-    g1.Unlock()
+    {
+        var g1 := rec_host.buf.Lock()
+        defer g1.Unlock()
+        st.rec_len = g1.Ref().len
+        st.rec0 = g1.Ref().events[0]
+        st.rec1 = g1.Ref().events[1]
+        st.rec2 = g1.Ref().events[2]
+    }
 
     // 2. Replay barrier mode: settle p2 (102) BEFORE p1 (101); barrier enforces [101, 102] -> JS observes [1, 2]!
     var exp_ids: [2]u64 = [Wave2aPromiseId1, Wave2aPromiseId2]
@@ -935,11 +950,13 @@ RunAg12Body(e: mut Engine, sc: &Scope, st: mut Vx12RunState) {
     st.rep_order = rep_ctx.js_order_code
     st.rep_def1 = rep_ctx.deferred_after_first
     st.rep_def2 = rep_ctx.deferred_after_second
-    var g2 := rep_host.buf.Lock()
-    st.rep_len = g2.Ref().len
-    st.rep0 = g2.Ref().events[0]
-    st.rep1 = g2.Ref().events[1]
-    g2.Unlock()
+    {
+        var g2 := rep_host.buf.Lock()
+        defer g2.Unlock()
+        st.rep_len = g2.Ref().len
+        st.rep0 = g2.Ref().events[0]
+        st.rep1 = g2.Ref().events[1]
+    }
 
     // 3. Spawned-agent AgentInbox record & deterministic reordering barrier ([20, 10] -> [10, 20]).
     recv_ag := cl.SpawnAgent(&*e, AgentSpawnOptions.Default(), 0, Vx12InboxReceiverWorker) else { return }

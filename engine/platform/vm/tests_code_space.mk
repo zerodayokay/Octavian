@@ -371,12 +371,14 @@ test "code space: no region exists before the first chunk request, and the first
 
 test "code space: the cap is checked, and one code space lives per process" {
     Assert(Refused(0) && Refused(MaxDynamicCodeRegions + 1))
-    cs := CodeSpace.New(1) else {
-        Assert(false)
-        return
+    {
+        cs := CodeSpace.New(1) else {
+            Assert(false)
+            return
+        }
+        defer cs.Release()
+        Assert(Refused(1))
     }
-    Assert(Refused(1))
-    cs.Release()
     again := CodeSpace.New(1) else {
         Assert(false)
         return
@@ -669,12 +671,14 @@ test "code space: 65 other live code regions do not exhaust the process, so a ch
     var empty := false
     match CodeSpace.New(MaxCodeRegions) {
         ok(cs) {
-            var g := cs.Lock()
-            match g.NewChunk() {
-                ok(got) { full = !got.new_region || CodeRegionCount() != 1 }
-                err(_) { full = true }
+            {
+                var g := cs.Lock()
+                defer g.Unlock()
+                match g.NewChunk() {
+                    ok(got) { full = !got.new_region || CodeRegionCount() != 1 }
+                    err(_) { full = true }
+                }
             }
-            g.Unlock()
             cs.Release()
             empty = CodeRegionCount() == 0
         }
@@ -844,9 +848,11 @@ test "code space: CodeRegion.Split / CodeChunkSlice enables lock-free concurrent
     rec := lease.WriteFreshCode(0, &[u8(0x90), 0xC3], 0, 2).Must()
     Assert(rec.Extent().start == c0.Base() && lease.FreshFloor() == Cast[int](PageBytes))
     lease.Finish()
-    var g_after := cs.Lock()
-    Assert(g_after.FreshFloor(c0) == Cast[int](PageBytes))
-    g_after.Unlock()
+    {
+        var g_after := cs.Lock()
+        defer g_after.Unlock()
+        Assert(g_after.FreshFloor(c0) == Cast[int](PageBytes))
+    }
 
     // 3 dedicated OS carriers concurrently emit into disjoint chunks (c1, c2, c3) of the SAME region without locking CodeSpace.
     ready := atomic.Atomic[u32].New(0)
@@ -883,58 +889,60 @@ test "code space: CodeRegion.Split / CodeChunkSlice enables lock-free concurrent
 }
 
 test "code space: RegisterUnwind and UnregisterUnwind via Mk 0.9 std.vm.CodeRegion" {
-    cs := CodeSpace.New(2).Must()
-    var g := cs.Lock()
-    c := g.NewChunk().Must().chunk
-    // Write a minimal valid unwind payload into chunk 1 (Win64 .pdata + UNWIND_INFO on Windows; zero-terminated .eh_frame on Linux/macOS).
-    var payload: [32]u8 = [0; 32]
-    is_windows := match Target.os {
-        .Windows { true }
-        _ { false }
+    {
+        cs := CodeSpace.New(2).Must()
+        defer cs.Release()
+        var g := cs.Lock()
+        c := g.NewChunk().Must().chunk
+        // Write a minimal valid unwind payload into chunk 1 (Win64 .pdata + UNWIND_INFO on Windows; zero-terminated .eh_frame on Linux/macOS).
+        var payload: [32]u8 = [0; 32]
+        is_windows := match Target.os {
+            .Windows { true }
+            _ { false }
+        }
+        if is_windows {
+            // Code at chunk 1 offset 0 (RVA = 65536..65540), UNWIND_INFO at chunk 1 offset 16 (RVA = 65552), RUNTIME_FUNCTION at offset 0?
+            // Put code at offset 0 (ret), RUNTIME_FUNCTION at offset 4 (12 bytes), UNWIND_INFO at offset 16 (4 bytes: ver=1, prolog=0, codes=0, frame=0).
+            payload[0] = 0xC3
+            // BeginAddress = CodeChunkBytes (0x0001_0000)
+            payload[4] = 0x00
+            payload[5] = 0x00
+            payload[6] = 0x01
+            payload[7] = 0x00
+            // EndAddress = CodeChunkBytes + 1 (0x0001_0001)
+            payload[8] = 0x01
+            payload[9] = 0x00
+            payload[10] = 0x01
+            payload[11] = 0x00
+            // UnwindData = CodeChunkBytes + 16 (0x0001_0010)
+            payload[12] = 0x10
+            payload[13] = 0x00
+            payload[14] = 0x01
+            payload[15] = 0x00
+            // UNWIND_INFO version 1, flags 0
+            payload[16] = 0x01
+            g.Write(c, 0, &payload).Must()
+            // Misaligned / bad length refused.
+            var bad_len := false
+            g.RegisterUnwind(c, 4, 8) else { bad_len = true }
+            Assert(bad_len)
+            g.RegisterUnwind(c, 4, 12).Must()
+        } else {
+            // Minimal 4-byte zero terminator .eh_frame payload.
+            g.Write(c, 0, payload[0..8]).Must()
+            g.RegisterUnwind(c, 0, 4).Must()
+        }
+        Assert(g.UnregisterUnwind(c))
+        // Re-register then let FreeChunk automatically unregister unwind and release the empty region.
+        if is_windows {
+            g.RegisterUnwind(c, 4, 12).Must()
+        } else {
+            g.RegisterUnwind(c, 0, 4).Must()
+        }
+        Assert(g.FreeChunk(c).Must())
+        Assert(CodeRegionCount() == 0)
+        g.Unlock()
     }
-    if is_windows {
-        // Code at chunk 1 offset 0 (RVA = 65536..65540), UNWIND_INFO at chunk 1 offset 16 (RVA = 65552), RUNTIME_FUNCTION at offset 0?
-        // Put code at offset 0 (ret), RUNTIME_FUNCTION at offset 4 (12 bytes), UNWIND_INFO at offset 16 (4 bytes: ver=1, prolog=0, codes=0, frame=0).
-        payload[0] = 0xC3
-        // BeginAddress = CodeChunkBytes (0x0001_0000)
-        payload[4] = 0x00
-        payload[5] = 0x00
-        payload[6] = 0x01
-        payload[7] = 0x00
-        // EndAddress = CodeChunkBytes + 1 (0x0001_0001)
-        payload[8] = 0x01
-        payload[9] = 0x00
-        payload[10] = 0x01
-        payload[11] = 0x00
-        // UnwindData = CodeChunkBytes + 16 (0x0001_0010)
-        payload[12] = 0x10
-        payload[13] = 0x00
-        payload[14] = 0x01
-        payload[15] = 0x00
-        // UNWIND_INFO version 1, flags 0
-        payload[16] = 0x01
-        g.Write(c, 0, &payload).Must()
-        // Misaligned / bad length refused.
-        var bad_len := false
-        g.RegisterUnwind(c, 4, 8) else { bad_len = true }
-        Assert(bad_len)
-        g.RegisterUnwind(c, 4, 12).Must()
-    } else {
-        // Minimal 4-byte zero terminator .eh_frame payload.
-        g.Write(c, 0, payload[0..8]).Must()
-        g.RegisterUnwind(c, 0, 4).Must()
-    }
-    Assert(g.UnregisterUnwind(c))
-    // Re-register then let FreeChunk automatically unregister unwind and release the empty region.
-    if is_windows {
-        g.RegisterUnwind(c, 4, 12).Must()
-    } else {
-        g.RegisterUnwind(c, 0, 4).Must()
-    }
-    Assert(g.FreeChunk(c).Must())
-    Assert(CodeRegionCount() == 0)
-    g.Unlock()
-    cs.Release()
     Assert(CodeRegionCount() == 0)
 }
 
@@ -971,102 +979,108 @@ WriteMinimalUnwindPayload(g: mut CodeSpaceGuard, c: Chunk): CodeSpaceError!(off:
 }
 
 test "code space: B-1 unwind chunk guards FreeChunk, RegisterUnwind on leased chunk, and last-chunk teardown order" {
-    cs := CodeSpace.New(2).Must()
-    var g := cs.Lock()
-    c1 := g.NewChunk().Must().chunk
-    c2 := g.NewChunk().Must().chunk
-    u1 := WriteMinimalUnwindPayload(mut g, c1).Must()
-    u2 := WriteMinimalUnwindPayload(mut g, c2).Must()
-    g.RegisterUnwind(c1, u1.off, u1.len).Must()
-    // (a) FreeChunk on unwind-bearing chunk with live sibling must fail with Os(170) and keep c1 owned.
-    var free_unwind_busy := false
-    _ = g.FreeChunk(c1) else err {
-        free_unwind_busy = HasOsCode(err, 170)
-        false
+    {
+        cs := CodeSpace.New(2).Must()
+        defer cs.Release()
+        var g := cs.Lock()
+        c1 := g.NewChunk().Must().chunk
+        c2 := g.NewChunk().Must().chunk
+        u1 := WriteMinimalUnwindPayload(mut g, c1).Must()
+        u2 := WriteMinimalUnwindPayload(mut g, c2).Must()
+        g.RegisterUnwind(c1, u1.off, u1.len).Must()
+        // (a) FreeChunk on unwind-bearing chunk with live sibling must fail with Os(170) and keep c1 owned.
+        var free_unwind_busy := false
+        _ = g.FreeChunk(c1) else err {
+            free_unwind_busy = HasOsCode(err, 170)
+            false
+        }
+        Assert(free_unwind_busy && g.OwnsChunk(c1))
+        g.Unlock()
+        // (b) RegisterUnwind on a chunk currently leased by CodeChunkSlice must fail with Os(170).
+        var sl := cs.SplitChunk(c2).Must()
+        var g2 := cs.Lock()
+        var reg_leased_busy := false
+        g2.RegisterUnwind(c2, u2.off, u2.len) else err {
+            reg_leased_busy = HasOsCode(err, 170)
+        }
+        g2.Unlock()
+        sl.Finish()
+        Assert(reg_leased_busy)
+        // After UnregisterUnwind, c1 frees cleanly; then c2 (last chunk with unwind) unregisters before teardown.
+        var g3 := cs.Lock()
+        Assert(g3.UnregisterUnwind(c1))
+        Assert(!g3.FreeChunk(c1).Must())
+        g3.RegisterUnwind(c2, u2.off, u2.len).Must()
+        Assert(g3.FreeChunk(c2).Must())
+        Assert(CodeRegionCount() == 0 && g3.LiveRegions() == 0)
+        g3.Unlock()
     }
-    Assert(free_unwind_busy && g.OwnsChunk(c1))
-    g.Unlock()
-    // (b) RegisterUnwind on a chunk currently leased by CodeChunkSlice must fail with Os(170).
-    var sl := cs.SplitChunk(c2).Must()
-    var g2 := cs.Lock()
-    var reg_leased_busy := false
-    g2.RegisterUnwind(c2, u2.off, u2.len) else err {
-        reg_leased_busy = HasOsCode(err, 170)
-    }
-    g2.Unlock()
-    sl.Finish()
-    Assert(reg_leased_busy)
-    // After UnregisterUnwind, c1 frees cleanly; then c2 (last chunk with unwind) unregisters before teardown.
-    var g3 := cs.Lock()
-    Assert(g3.UnregisterUnwind(c1))
-    Assert(!g3.FreeChunk(c1).Must())
-    g3.RegisterUnwind(c2, u2.off, u2.len).Must()
-    Assert(g3.FreeChunk(c2).Must())
-    Assert(CodeRegionCount() == 0 && g3.LiveRegions() == 0)
-    g3.Unlock()
-    cs.Release()
     Assert(CodeRegionCount() == 0)
 }
 
 test "code space: B-2 CodeChunkSlice.Decommit refuses fresh_pages, chunk 0, unwind chunks, and latched write_fault" {
     // 1. fresh_pages: Decommit must fail with RangeError and never lower FreshFloor.
-    cs_fresh := CodeSpace.NewFresh(1).Must()
-    var gf := cs_fresh.Lock()
-    cf := gf.NewChunk().Must().chunk
-    gf.Unlock()
-    var slf := cs_fresh.SplitChunk(cf).Must()
-    _ = slf.WriteFreshCode(0, &[u8(0x90), 0xC3], 0, 2).Must()
-    var fresh_decommit_refused := false
-    slf.Decommit(0, Cast[int](PageBytes)) else err {
-        fresh_decommit_refused = match err {
-            RangeError { true }
-            _ { false }
+    {
+        cs_fresh := CodeSpace.NewFresh(1).Must()
+        defer cs_fresh.Release()
+        var gf := cs_fresh.Lock()
+        cf := gf.NewChunk().Must().chunk
+        gf.Unlock()
+        var slf := cs_fresh.SplitChunk(cf).Must()
+        _ = slf.WriteFreshCode(0, &[u8(0x90), 0xC3], 0, 2).Must()
+        var fresh_decommit_refused := false
+        slf.Decommit(0, Cast[int](PageBytes)) else err {
+            fresh_decommit_refused = match err {
+                RangeError { true }
+                _ { false }
+            }
         }
+        Assert(fresh_decommit_refused && slf.FreshFloor() == Cast[int](PageBytes))
+        slf.Finish()
     }
-    Assert(fresh_decommit_refused && slf.FreshFloor() == Cast[int](PageBytes))
-    slf.Finish()
-    cs_fresh.Release()
 
     // 2. chunk 0, unwind-bearing chunk, and latched write_fault on Commit/Decommit.
-    cs := CodeSpace.New(1).Must()
-    var g := cs.Lock()
-    c1 := g.NewChunk().Must().chunk
-    u1 := WriteMinimalUnwindPayload(mut g, c1).Must()
-    g.RegisterUnwind(c1, u1.off, u1.len).Must()
-    g.Unlock()
-    // Chunk 0 Decommit must fail with RangeError.
-    var sl0 := cs.SplitChunk(c1.RegionChunk()).Must()
-    var chunk0_refused := false
-    sl0.Decommit(0, Cast[int](PageBytes)) else err {
-        chunk0_refused = match err {
-            RangeError { true }
-            _ { false }
+    {
+        cs := CodeSpace.New(1).Must()
+        defer cs.Release()
+        var g := cs.Lock()
+        c1 := g.NewChunk().Must().chunk
+        u1 := WriteMinimalUnwindPayload(mut g, c1).Must()
+        g.RegisterUnwind(c1, u1.off, u1.len).Must()
+        g.Unlock()
+        // Chunk 0 Decommit must fail with RangeError.
+        var sl0 := cs.SplitChunk(c1.RegionChunk()).Must()
+        var chunk0_refused := false
+        sl0.Decommit(0, Cast[int](PageBytes)) else err {
+            chunk0_refused = match err {
+                RangeError { true }
+                _ { false }
+            }
         }
+        sl0.Finish()
+        Assert(chunk0_refused)
+        // Unwind-bearing chunk Decommit must fail with Os(170).
+        var sl1 := cs.SplitChunk(c1).Must()
+        var unwind_decommit_busy := false
+        sl1.Decommit(0, Cast[int](PageBytes)) else err {
+            unwind_decommit_busy = HasOsCode(err, 170)
+        }
+        Assert(unwind_decommit_busy)
+        // Latched write_fault must refuse both Commit and Decommit with that OS error code.
+        sl1.write_fault = some(5)
+        var commit_faulted := false
+        sl1.Commit(0, Cast[int](PageBytes)) else err {
+            commit_faulted = HasOsCode(err, 5)
+        }
+        var decommit_faulted := false
+        sl1.Decommit(0, Cast[int](PageBytes)) else err {
+            decommit_faulted = HasOsCode(err, 5)
+        }
+        Assert(commit_faulted && decommit_faulted)
+        // Clear synthetic fault before Finish so cleanup tests stay clean.
+        sl1.write_fault = none
+        sl1.Finish()
     }
-    sl0.Finish()
-    Assert(chunk0_refused)
-    // Unwind-bearing chunk Decommit must fail with Os(170).
-    var sl1 := cs.SplitChunk(c1).Must()
-    var unwind_decommit_busy := false
-    sl1.Decommit(0, Cast[int](PageBytes)) else err {
-        unwind_decommit_busy = HasOsCode(err, 170)
-    }
-    Assert(unwind_decommit_busy)
-    // Latched write_fault must refuse both Commit and Decommit with that OS error code.
-    sl1.write_fault = some(5)
-    var commit_faulted := false
-    sl1.Commit(0, Cast[int](PageBytes)) else err {
-        commit_faulted = HasOsCode(err, 5)
-    }
-    var decommit_faulted := false
-    sl1.Decommit(0, Cast[int](PageBytes)) else err {
-        decommit_faulted = HasOsCode(err, 5)
-    }
-    Assert(commit_faulted && decommit_faulted)
-    // Clear synthetic fault before Finish so cleanup tests stay clean.
-    sl1.write_fault = none
-    sl1.Finish()
-    cs.Release()
     Assert(CodeRegionCount() == 0)
 }
 
@@ -1075,20 +1089,22 @@ test "code space: B-3 AddRegion OOM rollback preserves CodeRegionCount without u
     // Tiny FixedHeap cannot allocate HeapList[RegionSlot], forcing CodePoolRegionsOp OOM after MakeRegion succeeds.
     var tiny: [128]u8 = [0; 128]
     var fh := mem.FixedHeap.New(mut tiny)
-    cs := MakeCodeSpace(raw.Addr(raw.Of(fh.Alloc())), 4, false).Must()
-    var g := cs.Lock()
-    var got_oom := false
-    _ = g.NewChunk() else err {
-        got_oom = match err {
-            OutOfMemory { true }
-            _ { false }
+    {
+        cs := MakeCodeSpace(raw.Addr(raw.Of(fh.Alloc())), 4, false).Must()
+        defer cs.Release()
+        var g := cs.Lock()
+        var got_oom := false
+        _ = g.NewChunk() else err {
+            got_oom = match err {
+                OutOfMemory { true }
+                _ { false }
+            }
+            (chunk: Chunk(space: 0, region: 0, index: 0, exec: 0), new_region: false)
         }
-        (chunk: Chunk(space: 0, region: 0, index: 0, exec: 0), new_region: false)
+        Assert(got_oom)
+        Assert(g.LiveRegions() == 0)
+        Assert(CodeRegionCount() == 0)
+        g.Unlock()
     }
-    Assert(got_oom)
-    Assert(g.LiveRegions() == 0)
-    Assert(CodeRegionCount() == 0)
-    g.Unlock()
-    cs.Release()
     Assert(CodeRegionCount() == 0)
 }

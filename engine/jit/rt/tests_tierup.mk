@@ -108,14 +108,16 @@ test "J03a in-agent Glint prepares two verified functions and fails both on one 
     Assert(TupCompileError(a, &ct, &q1, r2, &i2, emitters).Must() == layout.CompileErrorKind.Internal)
     Assert(TupCompileError(a, &ct, &q2, r2, &i2, TupNoEmitter).Must() == layout.CompileErrorKind.Unsupported)
 
-    var foreign_table := trusted.CodeTable.New(16, 16).Must()
-    _ = foreign_table.AllocRayFunction(0, 0).Must()
-    _ = foreign_table.AllocRayFunction(0, 0).Must()
-    foreign := foreign_table.ReserveCodeObject(trusted.CodeKindGlintFn).Must()
-    Assert(foreign.Index() == r1.Index())
-    Assert(TupCompileError(a, &ct, &q1, foreign, &i1, emitters).Must() == layout.CompileErrorKind.Internal)
-    Assert(foreign_table.CancelCodeObjectReservation(foreign))
-    foreign_table.Release()
+    {
+        var foreign_table := trusted.CodeTable.New(16, 16).Must()
+        defer foreign_table.Release()
+        _ = foreign_table.AllocRayFunction(0, 0).Must()
+        _ = foreign_table.AllocRayFunction(0, 0).Must()
+        foreign := foreign_table.ReserveCodeObject(trusted.CodeKindGlintFn).Must()
+        Assert(foreign.Index() == r1.Index())
+        Assert(TupCompileError(a, &ct, &q1, foreign, &i1, emitters).Must() == layout.CompileErrorKind.Internal)
+        Assert(foreign_table.CancelCodeObjectReservation(foreign))
+    }
 
     var bad_input := i1
     bad_input.function_index = first + ct.CommittedLen()
@@ -131,30 +133,32 @@ test "J03a in-agent Glint prepares two verified functions and fails both on one 
     Assert(code1.features == i1.features && code2.features == i2.features)
     Assert(code1.pc_pairs.Len() == 1 && code2.pc_pairs.Len() == 2)
 
-    inst := CodeInstaller.New(sys.heap.Alloc(), 1).Must()
-    var cluster := ClusterCode.New(sys.heap.Alloc(), 41).Must()
-    TupFillCodeSpace(inst.Space()).Must()
+    {
+        inst := CodeInstaller.New(sys.heap.Alloc(), 1).Must()
+        defer inst.Release()
+        var cluster := ClusterCode.New(sys.heap.Alloc(), 41).Must()
+        TupFillCodeSpace(inst.Space()).Must()
 
-    tables: [0]u64 = []
-    objs := [
-        InstallObject(kind: trusted.CodeKindGlintFn, code: code1.bytes, relocs: code1.relocs, record_tables: &tables,
-            code_index: r1.Index(), lead_granules: 0),
-        InstallObject(kind: trusted.CodeKindGlintFn, code: code2.bytes, relocs: code2.relocs, record_tables: &tables,
-            code_index: r2.Index(), lead_granules: 0),
-    ]
-    reservations := [r1, r2]
-    cluster.PlaceReserved(&inst, &ct, &objs, &reservations).Must()
-    for placed in cluster.Placed() {
-        Assert(placed.failed.Must() == layout.CompileErrorKind.CodeSpace && placed.start == 0)
+        tables: [0]u64 = []
+        objs := [
+            InstallObject(kind: trusted.CodeKindGlintFn, code: code1.bytes, relocs: code1.relocs, record_tables: &tables,
+                code_index: r1.Index(), lead_granules: 0),
+            InstallObject(kind: trusted.CodeKindGlintFn, code: code2.bytes, relocs: code2.relocs, record_tables: &tables,
+                code_index: r2.Index(), lead_granules: 0),
+        ]
+        reservations := [r1, r2]
+        cluster.PlaceReserved(&inst, &ct, &objs, &reservations).Must()
+        for placed in cluster.Placed() {
+            Assert(placed.failed.Must() == layout.CompileErrorKind.CodeSpace && placed.start == 0)
+        }
+        cluster.Commit(&inst, mut ct).Must()
+        Assert(cluster.Records().Len() == 0)
+        Assert(ct.GetCodeObject(r1.Index()).IsNone() && ct.GetCodeObject(r2.Index()).IsNone())
+        Assert(ct.CancelCodeObjectReservation(r1) && ct.CancelCodeObjectReservation(r2))
+        Assert(TupCompileError(a, &ct, &q1, r1, &i1, emitters).Must() == layout.CompileErrorKind.Internal)
+        Assert(ct.GetFunction(first).Must().Kind() == trusted.CodeKindRay && ct.GetFunction(second).Must().Kind() == trusted.CodeKindRay)
+        cluster.Release()
     }
-    cluster.Commit(&inst, mut ct).Must()
-    Assert(cluster.Records().Len() == 0)
-    Assert(ct.GetCodeObject(r1.Index()).IsNone() && ct.GetCodeObject(r2.Index()).IsNone())
-    Assert(ct.CancelCodeObjectReservation(r1) && ct.CancelCodeObjectReservation(r2))
-    Assert(TupCompileError(a, &ct, &q1, r1, &i1, emitters).Must() == layout.CompileErrorKind.Internal)
-    Assert(ct.GetFunction(first).Must().Kind() == trusted.CodeKindRay && ct.GetFunction(second).Must().Kind() == trusted.CodeKindRay)
-    cluster.Release()
-    inst.Release()
 
     state1.TierFinishGlint(true)
     state2.TierFinishGlint(true)
@@ -177,35 +181,37 @@ test "J03a in-agent Glint prepares two verified functions and fails both on one 
     ).Must()
     code := TierUpGlint(a, &ct, &retry_job, reservation, &compile_input, emitters).Must()
     Assert(code_spectre.bytes.Len() == code.bytes.Len())
-    var retry_inst := CodeInstaller.New(sys.heap.Alloc(), 1).Must()
-    shims := ShimBodyTable()
-    retry_inst.SetShims(&shims).Must()
-    var retry_cluster := ClusterCode.New(sys.heap.Alloc(), 41).Must()
-    retry_cluster.SetSharedStubs(BuildAdapterStubs(a).Must()).Must()
-    ic: [1]u64 = [0]
-    ready := [InstallObject(kind: trusted.CodeKindGlintFn, code: code.bytes, relocs: code.relocs, record_tables: &ic,
-        code_index: reservation.Index(), lead_granules: 0)]
-    fresh := [reservation]
-    retry_cluster.PlaceReserved(&retry_inst, &ct, &ready, &fresh).Must()
-    placed := retry_cluster.Placed()[0]
-    Assert(placed.failed.IsNone() && placed.code_index == reservation.Index() && placed.start != 0)
-    Assert(ct.GetCodeObject(placed.code_index).IsNone() && vm.CodeMapLookup(placed.start).IsNone())
-    retry_cluster.Commit(&retry_inst, mut ct).Must()
-    range := vm.CodeMapLookup(placed.start).Must()
-    Assert(range.code_index == reservation.Index() && range.cluster_id == 41 && range.start == placed.start)
-    Assert(range.end - range.start == u64(placed.length) && ct.GetCodeObject(placed.code_index).Must().EntryAddr() == placed.start)
-    Assert(ct.GetFunction(second).Must().Kind() == trusted.CodeKindRay)
-    Assert(InstTestLeAt(placed.start + 5, 4) == u64(reservation.Index() | (layout.FrameKindGlint << layout.DescriptorKindShift)))
-    var saw_function_index := false
-    for r in code.relocs {
-        if r.kind == masm_x64.RelocKind.Imm32Function {
-            Assert(InstTestLeAt(placed.start + u64(r.at), 4) == u64(second))
-            saw_function_index = true
+    {
+        var retry_inst := CodeInstaller.New(sys.heap.Alloc(), 1).Must()
+        defer retry_inst.Release()
+        shims := ShimBodyTable()
+        retry_inst.SetShims(&shims).Must()
+        var retry_cluster := ClusterCode.New(sys.heap.Alloc(), 41).Must()
+        retry_cluster.SetSharedStubs(BuildAdapterStubs(a).Must()).Must()
+        ic: [1]u64 = [0]
+        ready := [InstallObject(kind: trusted.CodeKindGlintFn, code: code.bytes, relocs: code.relocs, record_tables: &ic,
+            code_index: reservation.Index(), lead_granules: 0)]
+        fresh := [reservation]
+        retry_cluster.PlaceReserved(&retry_inst, &ct, &ready, &fresh).Must()
+        placed := retry_cluster.Placed()[0]
+        Assert(placed.failed.IsNone() && placed.code_index == reservation.Index() && placed.start != 0)
+        Assert(ct.GetCodeObject(placed.code_index).IsNone() && vm.CodeMapLookup(placed.start).IsNone())
+        retry_cluster.Commit(&retry_inst, mut ct).Must()
+        range := vm.CodeMapLookup(placed.start).Must()
+        Assert(range.code_index == reservation.Index() && range.cluster_id == 41 && range.start == placed.start)
+        Assert(range.end - range.start == u64(placed.length) && ct.GetCodeObject(placed.code_index).Must().EntryAddr() == placed.start)
+        Assert(ct.GetFunction(second).Must().Kind() == trusted.CodeKindRay)
+        Assert(InstTestLeAt(placed.start + 5, 4) == u64(reservation.Index() | (layout.FrameKindGlint << layout.DescriptorKindShift)))
+        var saw_function_index := false
+        for r in code.relocs {
+            if r.kind == masm_x64.RelocKind.Imm32Function {
+                Assert(InstTestLeAt(placed.start + u64(r.at), 4) == u64(second))
+                saw_function_index = true
+            }
         }
+        Assert(saw_function_index)
+        retry_cluster.Release()
     }
-    Assert(saw_function_index)
-    retry_cluster.Release()
-    retry_inst.Release()
     state2.TierFinishGlint(false)
     retry.TierRefill()
     Assert(budgets.Uninstall(agent.CxMut()))

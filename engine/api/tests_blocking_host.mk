@@ -43,7 +43,7 @@ HostBlockingSleep100Slow(env: mut NativeEnv, fp: u64): Value {
     (sent: es1, val: ev1) := BlockingEvalI32(env, fp, 1)
     if es1 != word.Undefined { return es1 }
     var err_code: u32 = 0
-    if true {
+    {
         var arena := BlockingArgsArena(&*env) else {
             return BlockingThrowArenaError(env)
         }
@@ -97,7 +97,7 @@ HostBlockingEchoStrSlow(env: mut NativeEnv, fp: u64): Value {
     s0 := BlockingEvalStrToTemp(env, fp, 0, &t, 0)
     if s0 != word.Undefined { return s0 }
     var err_code: u32 = 0
-    if true {
+    {
         var arena := BlockingArgsArena(&*env) else {
             return BlockingThrowArenaError(env)
         }
@@ -160,7 +160,7 @@ HostBlockingCheckBytesSlow(env: mut NativeEnv, fp: u64): Value {
         return BlockingThrowCode(env, c1)
     }
     var err_code: u32 = 0
-    if true {
+    {
         var arena := BlockingArgsArena(&*env) else {
             return BlockingThrowArenaError(env)
         }
@@ -215,7 +215,7 @@ HostBlockingEchoBytesSlow(env: mut NativeEnv, fp: u64): Value {
         return BlockingThrowCode(env, c0)
     }
     var err_code: u32 = 0
-    if true {
+    {
         var arena := BlockingArgsArena(&*env) else {
             return BlockingThrowArenaError(env)
         }
@@ -277,7 +277,7 @@ HostBlockingClampNumsSlow(env: mut NativeEnv, fp: u64): Value {
     (sent: es1, val: ev1) := BlockingEvalU64(env, fp, 1)
     if es1 != word.Undefined { return es1 }
     var err_code: u32 = 0
-    if true {
+    {
         var arena := BlockingArgsArena(&*env) else {
             return BlockingThrowArenaError(env)
         }

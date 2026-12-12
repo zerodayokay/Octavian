@@ -337,17 +337,19 @@ export AgentGate.CloseUsers(&self) {
 /// `Wake` on the park `Waker`, then the count released. False when the slot is closed, reused or empty. Generic over
 /// the atomics interface so deterministic scheduler tests run it; the count's own words are the engine's.
 export AgentGate.Poke[S: sync.Sync](&self, s: mut S, sig: u64, bits: u32): bool {
-    count := self.TryAcquireUser(sig) else {
-        return false
+    {
+        count := self.TryAcquireUser(sig) else {
+            return false
+        }
+        defer count.Release()
+        // acquire; pairs with Claim's release store of the block, made before the signifier this count matched
+        base := self.block.Load(atomic.Acquire)
+        if base > BlockClaiming {
+            p := PokeAt(base)
+            CountsAt(base).Raise(PokeWords(mut *s, p, bits))
+        }
+        self.park.Wake()
     }
-    // acquire; pairs with Claim's release store of the block, made before the signifier this count matched
-    base := self.block.Load(atomic.Acquire)
-    if base > BlockClaiming {
-        p := PokeAt(base)
-        CountsAt(base).Raise(PokeWords(mut *s, p, bits))
-    }
-    self.park.Wake()
-    count.Release()
     return true
 }
 

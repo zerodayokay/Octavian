@@ -142,9 +142,11 @@ SampleTarget.ClearBoundAndDrain(&self) {
 
 // Publishes `tid` and `bounds` while `StateBound == 0` and `StateSampling == 0`, then atomically sets `StateBound`.
 SampleTarget.PublishBound(&self, tid: u32, b: native.TaskStackBounds) {
-    var g := self.bounds.Lock()
-    *g.Mut() = b
-    g.Unlock()
+    {
+        var g := self.bounds.Lock()
+        defer g.Unlock()
+        *g.Mut() = b
+    }
     // release; pairs with acquire loads in TryAcquireSampleLease and Tid
     self.tid.Store(tid, atomic.Release)
     // acquire; pairs with ClearBoundAndDrain and ReleaseSampleLease acq_rel CAS
@@ -432,13 +434,15 @@ export SamplerCollector.Stats(&self): SamplerStats {
 export SamplerCollector.CopySamples(&self, out: mut List[RawSample]): OutOfMemory!void {
     var local: [128]RawSample = [EmptyRawSample(); 128]
     var n := 0
-    var g := self.ring.Lock()
-    st := g.Ref()
-    n = st.count
-    for i in 0..n {
-        local[i] = st.items[(st.head + i) % SampleRingCap]
+    {
+        var g := self.ring.Lock()
+        defer g.Unlock()
+        st := g.Ref()
+        n = st.count
+        for i in 0..n {
+            local[i] = st.items[(st.head + i) % SampleRingCap]
+        }
     }
-    g.Unlock()
     for i in 0..n {
         try out.Push(local[i])
     }

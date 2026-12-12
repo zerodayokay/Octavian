@@ -237,15 +237,17 @@ test "debug copies block quickening under budget interim, skip flush-all (LB12),
         _ = blk.Free()
     }
     var ab := blk.Split()
-    tbl := trusted.TierBudgetTable.New(ab.AgentPoke(), 16, 16).Must()
-    Assert(tbl.Install(ab.CxMut()))
-    slot_a := tbl.SlotOf(ab.Cx(), fn_a)
-    slot_a.Reset(0, 0)
-    if slot_a.Spend(1) {
-        OnBudgetInterim(slot_a, fn_a, mut cluster)
+    {
+        tbl := trusted.TierBudgetTable.New(ab.AgentPoke(), 16, 16).Must()
+        defer tbl.Release()
+        Assert(tbl.Install(ab.CxMut()))
+        slot_a := tbl.SlotOf(ab.Cx(), fn_a)
+        slot_a.Reset(0, 0)
+        if slot_a.Spend(1) {
+            OnBudgetInterim(slot_a, fn_a, mut cluster)
+        }
+        Assert(cluster.StepOf(fn_a) == TierStep.Debug)
     }
-    Assert(cluster.StepOf(fn_a) == TierStep.Debug)
-    tbl.Release()
 
     // Meanwhile fn_b publishes a quickened copy.
     var qb := List[u8].New(&a)

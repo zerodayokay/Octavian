@@ -428,7 +428,7 @@ EmitBlockingBinding(g: mut Gen, f: Method) {
             defer $(BlockingRelease)(env, t)
             $eval_stmts
             var err_code: u32 = 0
-            if true {
+            {
                 var arena := $(BlockingArgsArena)(&*env) else {
                     return $(BlockingThrowArenaError)(env)
                 }

@@ -117,49 +117,51 @@ export AgentExitTable.PublishFull(
     carriers_seen: int,
     yields_done: u64,
 ) {
-    var g := self.buf.Lock()
-    if !g.Ref().ready {
-        if tbl_new := NewExitTableOpt() {
-            var fresh: ?vm.TrustedTable[AgentExitEntry] = some(tbl_new)
-            Swap(mut g.Mut().exit_tbl, mut fresh)
-            g.Mut().ready = true
-            if prev := fresh {
-                prev.Release()
+    {
+        var g := self.buf.Lock()
+        defer g.Unlock()
+        if !g.Ref().ready {
+            if tbl_new := NewExitTableOpt() {
+                var fresh: ?vm.TrustedTable[AgentExitEntry] = some(tbl_new)
+                Swap(mut g.Mut().exit_tbl, mut fresh)
+                g.Mut().ready = true
+                if prev := fresh {
+                    prev.Release()
+                }
             }
         }
-    }
-    entry := AgentExitEntry(
-        signifier: signifier,
-        exit: exit,
-        hv1_ok: hv1_ok,
-        result_word: result_word,
-        boundaries_len: boundaries_len,
-        carriers_seen: carriers_seen,
-        yields_done: yields_done,
-    )
-    if tbl := &g.Ref().exit_tbl {
-        pos := g.Ref().write_pos
-        cap_n := tbl.CommittedLen()
-        if pos >= cap_n {
-            if cap_n < MaxClusterExitEntries {
-                _ = tbl.GrowZeroed() else {}
+        entry := AgentExitEntry(
+            signifier: signifier,
+            exit: exit,
+            hv1_ok: hv1_ok,
+            result_word: result_word,
+            boundaries_len: boundaries_len,
+            carriers_seen: carriers_seen,
+            yields_done: yields_done,
+        )
+        if tbl := &g.Ref().exit_tbl {
+            pos := g.Ref().write_pos
+            cap_n := tbl.CommittedLen()
+            if pos >= cap_n {
+                if cap_n < MaxClusterExitEntries {
+                    _ = tbl.GrowZeroed() else {}
+                }
+            }
+            cur_cap := tbl.CommittedLen()
+            if cur_cap > 0 {
+                slot_pos := pos % cur_cap
+                _ = tbl.Set(slot_pos, entry)
+                g.Mut().write_pos = if cur_cap < MaxClusterExitEntries { pos +% 1 } else { (slot_pos +% 1) % MaxClusterExitEntries }
+                if g.Ref().len < cur_cap {
+                    g.Mut().len = g.Ref().len +% 1
+                }
             }
         }
-        cur_cap := tbl.CommittedLen()
-        if cur_cap > 0 {
-            slot_pos := pos % cur_cap
-            _ = tbl.Set(slot_pos, entry)
-            g.Mut().write_pos = if cur_cap < MaxClusterExitEntries { pos +% 1 } else { (slot_pos +% 1) % MaxClusterExitEntries }
-            if g.Ref().len < cur_cap {
-                g.Mut().len = g.Ref().len +% 1
-            }
+        g.Mut().total_count = g.Ref().total_count + 1
+        if !hv1_ok {
+            g.Mut().any_hv1_failed = true
         }
     }
-    g.Mut().total_count = g.Ref().total_count + 1
-    if !hv1_ok {
-        g.Mut().any_hv1_failed = true
-    }
-    g.Unlock()
     // acq_rel; pairs with Acquire in Agent.Wait before Find so no exit notification wake is lost
     _ = self.changed_seq.FetchAdd(1, atomic.AcqRel)
     self.changed_seq.Wake(true)
@@ -194,9 +196,12 @@ export AgentExitTable.Len(&self): int {
 
 /// Checks whether every recorded teardown HV1 verification succeeded.
 export AgentExitTable.AllHv1Ok(&self): bool {
-    var g := self.buf.Lock()
-    ok := !g.Ref().any_hv1_failed
-    g.Unlock()
+    ok: bool
+    {
+        var g := self.buf.Lock()
+        defer g.Unlock()
+        ok = !g.Ref().any_hv1_failed
+    }
     return ok
 }
 
@@ -429,25 +434,27 @@ SupervisorMailbox.ReleaseBridgeSlot(&self, slot: int) {
 }
 
 SupervisorMailbox.Reset(&self) {
-    var g := self.buf.Lock()
-    if s := mut g.Mut().hs {
-        s.queue.Clear()
-        s.eval_pool.Clear()
-        s.spawn_replies.Clear()
-        s.query_replies.Clear()
-        s.snap_pool.Clear()
-        s.snap_entries.Clear()
+    {
+        var g := self.buf.Lock()
+        defer g.Unlock()
+        if s := mut g.Mut().hs {
+            s.queue.Clear()
+            s.eval_pool.Clear()
+            s.spawn_replies.Clear()
+            s.query_replies.Clear()
+            s.snap_pool.Clear()
+            s.snap_entries.Clear()
+        }
+        g.Mut().head = 0
+        g.Mut().next_req_id = 1
+        g.Mut().ready = false
+        g.Mut().ready_ok = false
+        g.Mut().done = false
+        g.Mut().shutdown = false
+        g.Mut().hooks_addr = 0
+        g.Mut().hooks_checks = 0
+        g.Mut().hooks_coverage = 0
     }
-    g.Mut().head = 0
-    g.Mut().next_req_id = 1
-    g.Mut().ready = false
-    g.Mut().ready_ok = false
-    g.Mut().done = false
-    g.Mut().shutdown = false
-    g.Mut().hooks_addr = 0
-    g.Mut().hooks_checks = 0
-    g.Mut().hooks_coverage = 0
-    g.Unlock()
     // release; pairs with Acquire load in AcquireBridgeSlot
     self.bridge_used.Store(0, atomic.Release)
     // acq_rel; pairs with Acquire load in AcquireBridgeSlot
@@ -472,13 +479,15 @@ SupervisorMailbox.SetReady(&self, ok: bool) {
 }
 
 SupervisorMailbox.SetReadyWithHooks(&self, ok: bool, hooks_addr: u64, hooks_checks: uint, hooks_coverage: uint) {
-    var g := self.buf.Lock()
-    g.Mut().ready = true
-    g.Mut().ready_ok = ok
-    g.Mut().hooks_addr = hooks_addr
-    g.Mut().hooks_checks = hooks_checks
-    g.Mut().hooks_coverage = hooks_coverage
-    g.Unlock()
+    {
+        var g := self.buf.Lock()
+        defer g.Unlock()
+        g.Mut().ready = true
+        g.Mut().ready_ok = ok
+        g.Mut().hooks_addr = hooks_addr
+        g.Mut().hooks_checks = hooks_checks
+        g.Mut().hooks_coverage = hooks_coverage
+    }
     self.BumpReply()
 }
 
@@ -507,9 +516,11 @@ SupervisorMailbox.WaitReady(&self, io: Io): bool {
 }
 
 SupervisorMailbox.SetDone(&self) {
-    var g := self.buf.Lock()
-    g.Mut().done = true
-    g.Unlock()
+    {
+        var g := self.buf.Lock()
+        defer g.Unlock()
+        g.Mut().done = true
+    }
     self.BumpReply()
 }
 
@@ -517,9 +528,12 @@ SupervisorMailbox.WaitDone(&self, io: Io) {
     for {
         // acquire; pairs with BumpReply
         seq := self.reply_seq.Load(atomic.Acquire)
-        var g := self.buf.Lock()
-        is_done := g.Ref().done
-        g.Unlock()
+        is_done: bool
+        {
+            var g := self.buf.Lock()
+            defer g.Unlock()
+            is_done = g.Ref().done
+        }
         if is_done {
             return
         }
@@ -528,9 +542,11 @@ SupervisorMailbox.WaitDone(&self, io: Io) {
 }
 
 SupervisorMailbox.PostShutdown(&self) {
-    var g := self.buf.Lock()
-    g.Mut().shutdown = true
-    g.Unlock()
+    {
+        var g := self.buf.Lock()
+        defer g.Unlock()
+        g.Mut().shutdown = true
+    }
     self.BumpCmd()
 }
 

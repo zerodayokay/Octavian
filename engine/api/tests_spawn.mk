@@ -81,35 +81,37 @@ BodySpawnEvalAndTrace(e: mut Engine, sc: &Scope, st: &SpawnEvalTestState into sc
         st.code.Store(2, atomic.Release)
         return
     }
-    ag := c.SpawnEval(&*e, AgentSpawnOptions.Default(), "1 + 2") else err {
-        _ = err
-        st.code.Store(3, atomic.Release)
-        c.Close(e)
-        return
-    }
-    var no_exit: ?AgentExitEntry = none
-    exit_opt := ag.Wait(&*e, e.Io()) else { no_exit }
-    if entry := exit_opt {
-        st.reason_u32.Store(agents.ExitReasonCode(entry.exit.reason), atomic.Release)
-        st.res_word.Store(entry.result_word, atomic.Release)
-        decoded := DecodeIntWord(entry.result_word)
-        if entry.exit.reason == agents.ExitReason.Returned && OptI32Eq(decoded, 3) {
-            if tc := c.AgentTraceCount(&*e) {
-                if tc == 2 {
-                    st.passed.Store(1, atomic.Release)
+    {
+        ag := c.SpawnEval(&*e, AgentSpawnOptions.Default(), "1 + 2") else err {
+            _ = err
+            st.code.Store(3, atomic.Release)
+            c.Close(e)
+            return
+        }
+        defer ag.Close()
+        var no_exit: ?AgentExitEntry = none
+        exit_opt := ag.Wait(&*e, e.Io()) else { no_exit }
+        if entry := exit_opt {
+            st.reason_u32.Store(agents.ExitReasonCode(entry.exit.reason), atomic.Release)
+            st.res_word.Store(entry.result_word, atomic.Release)
+            decoded := DecodeIntWord(entry.result_word)
+            if entry.exit.reason == agents.ExitReason.Returned && OptI32Eq(decoded, 3) {
+                if tc := c.AgentTraceCount(&*e) {
+                    if tc == 2 {
+                        st.passed.Store(1, atomic.Release)
+                    } else {
+                        st.code.Store(4, atomic.Release)
+                    }
                 } else {
-                    st.code.Store(4, atomic.Release)
+                    st.code.Store(5, atomic.Release)
                 }
             } else {
-                st.code.Store(5, atomic.Release)
+                st.code.Store(6, atomic.Release)
             }
         } else {
-            st.code.Store(6, atomic.Release)
+            st.code.Store(7, atomic.Release)
         }
-    } else {
-        st.code.Store(7, atomic.Release)
     }
-    ag.Close()
     c.Close(e)
 }
 

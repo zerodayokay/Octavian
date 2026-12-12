@@ -350,16 +350,18 @@ test "L3 FirstHeliosDeopt installed exit link rejects DepUnvalidated, wrong exit
 
     // Before Validate, dep is DepUnvalidated so LockInstalledExitLink must refuse even if exit_pc matches.
     cx_addr := raw.Addr(raw.Of(&*env.s.agent_cx))
-    other_table := trusted.CodeTable.NewPrepared(32, 16).Must()
-    if l := installed.LockInstalledExitLink(&env, &*env.code, cx_addr) {
-        l.Unlock()
-        Assert(false)
+    {
+        other_table := trusted.CodeTable.NewPrepared(32, 16).Must()
+        defer other_table.Release()
+        if l := installed.LockInstalledExitLink(&env, &*env.code, cx_addr) {
+            l.Unlock()
+            Assert(false)
+        }
+        if l := installed.LockInstalledExitLink(&env, &other_table, cx_addr) {
+            l.Unlock()
+            Assert(false)
+        }
     }
-    if l := installed.LockInstalledExitLink(&env, &other_table, cx_addr) {
-        l.Unlock()
-        Assert(false)
-    }
-    other_table.Release()
 
     saved_exit_pc := env.s.agent_cx.exit_pc
     env.s.agent_cx.exit_pc = Trunc[uint](installed.published.exit_return)

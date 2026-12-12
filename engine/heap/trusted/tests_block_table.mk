@@ -262,66 +262,67 @@ test "SatbPool flush and BR3 rescan fallback, RememberedSet dirty fallback, and 
 
     // EvacuationSet capacity 1 -> 2nd record clears BlockFlagEvacCandidate (BR3).
     Assert(bt.FetchOrFlags(128, BlockFlagEvacCandidate))
-    var eset := EvacuationSet.New(&pool, 1) else {
-        Assert(false)
-        rset.Release()
-        satb.Release()
-        bt.Release(&pool)
-        pool.Close()
-        _ = ts.Teardown(mut res_tbl)
-        return
+    {
+        var eset := EvacuationSet.New(&pool, 1) else {
+            Assert(false)
+            rset.Release()
+            satb.Release()
+            bt.Release(&pool)
+            pool.Close()
+            _ = ts.Teardown(mut res_tbl)
+            return
+        }
+        defer eset.Release()
+        Assert(eset.Record(mut bt, old_idx, 16, old_idx))
+        Assert(!eset.Record(mut bt, old_idx, 24, old_idx))
+        Assert(eset.OverflowCount() == 1)
+        Assert((bt.GetDesc(128).flags & BlockFlagEvacCandidate) == 0)
+
+        // CopyRelaxedWordsInCell overlap directions (forward, backward, non-overlapping) over 128-byte cell.
+        cell_sz: u64 = 128
+        Assert(bt.CellInitWord0(&c, old_idx, cell_sz, 10, 0, cage.GcBarrier, 0))
+        for slot in 0..8 {
+            off := 16 +% (Cast[u64](slot) *% 8)
+            Assert(bt.CellStoreValue(&c, old_idx, cell_sz, off, word.BoxInt32(Cast[i32](slot + 1))))
+        }
+        // Backward overlap: copy slots 0..3 -> slots 2..5 (dst > src).
+        Assert(CopyRelaxedWordsInCell(&c, &bt, old_idx, cell_sz, 32, 16, 4))
+        Assert(word.UnboxInt32(bt.CellLoadValue(&c, old_idx, cell_sz, 32)) == 1)
+        Assert(word.UnboxInt32(bt.CellLoadValue(&c, old_idx, cell_sz, 40)) == 2)
+        Assert(word.UnboxInt32(bt.CellLoadValue(&c, old_idx, cell_sz, 48)) == 3)
+        Assert(word.UnboxInt32(bt.CellLoadValue(&c, old_idx, cell_sz, 56)) == 4)
+
+        // Forward overlap: copy slots 2..5 -> slots 1..4 (dst < src).
+        Assert(CopyRelaxedWordsInCell(&c, &bt, old_idx, cell_sz, 24, 32, 4))
+        Assert(word.UnboxInt32(bt.CellLoadValue(&c, old_idx, cell_sz, 24)) == 1)
+        Assert(word.UnboxInt32(bt.CellLoadValue(&c, old_idx, cell_sz, 32)) == 2)
+        Assert(word.UnboxInt32(bt.CellLoadValue(&c, old_idx, cell_sz, 40)) == 3)
+        Assert(word.UnboxInt32(bt.CellLoadValue(&c, old_idx, cell_sz, 48)) == 4)
+
+        // Non-overlapping: write fresh values to slots 0..1 and copy -> slots 6..7.
+        Assert(bt.CellStoreValue(&c, old_idx, cell_sz, 16, word.BoxInt32(101)))
+        Assert(bt.CellStoreValue(&c, old_idx, cell_sz, 24, word.BoxInt32(102)))
+        Assert(CopyRelaxedWordsInCell(&c, &bt, old_idx, cell_sz, 64, 16, 2))
+        Assert(word.UnboxInt32(bt.CellLoadValue(&c, old_idx, cell_sz, 64)) == 101)
+        Assert(word.UnboxInt32(bt.CellLoadValue(&c, old_idx, cell_sz, 72)) == 102)
+
+        // Offset 8, a no-word-1 layout's first internal word, takes one 8-byte init, store and load; word 0 never does
+        // CopyRelaxedWordsInCell overlap checks.
+        Assert(bt.CellInitValue(&c, old_idx, cell_sz, 8, word.True) && bt.CellLoadValue(&c, old_idx, cell_sz, 8) == word.True)
+        Assert(bt.CellStoreValue(&c, old_idx, cell_sz, 8, word.BoxInt32(7)) && bt.CellLoadValue(&c, old_idx, cell_sz, 8) == word.BoxInt32(7))
+        Assert(!bt.CellInitValue(&c, old_idx, cell_sz, 0, word.True) && !bt.CellStoreValue(&c, old_idx, cell_sz, 0, word.True))
+        // CellReader: HV4 check once, then loads bounded by the size it reads.
+        r := bt.ReadCell(&c, old_idx, cell_sz).Must()
+        Assert(r.Value(8) == word.BoxInt32(7) && r.U32(cage.OffShapeId) == 10 && r.U8(cage.OffGc) == cage.GcBarrier)
+        Assert(r.Value(0) == word.Undefined && r.Value(cell_sz -% 4) == word.Undefined && r.Value(cell_sz) == word.Undefined)
+        Assert(r.U32(cell_sz -% 2) == 0 && r.U32(6) == 0 && r.U8(cell_sz) == 0)
+        Assert(r.Resize(cell_sz +% 8).IsSome() && r.Resize(12).IsNone() && r.Resize(cage.UsableCageSize).IsNone())
+        // No start bit, or no cell at all, gives no reader.
+        Assert(bt.ReadCell(&c, old_idx +% 1, 8).IsNone() && bt.ReadCell(&c, 0, 8).IsNone())
+
+        // Out-of-bounds copy rejected cleanly.
+        Assert(!CopyRelaxedWordsInCell(&c, &bt, old_idx, cell_sz, 112, 16, 4))
     }
-    Assert(eset.Record(mut bt, old_idx, 16, old_idx))
-    Assert(!eset.Record(mut bt, old_idx, 24, old_idx))
-    Assert(eset.OverflowCount() == 1)
-    Assert((bt.GetDesc(128).flags & BlockFlagEvacCandidate) == 0)
-
-    // CopyRelaxedWordsInCell overlap directions (forward, backward, non-overlapping) over 128-byte cell.
-    cell_sz: u64 = 128
-    Assert(bt.CellInitWord0(&c, old_idx, cell_sz, 10, 0, cage.GcBarrier, 0))
-    for slot in 0..8 {
-        off := 16 +% (Cast[u64](slot) *% 8)
-        Assert(bt.CellStoreValue(&c, old_idx, cell_sz, off, word.BoxInt32(Cast[i32](slot + 1))))
-    }
-    // Backward overlap: copy slots 0..3 -> slots 2..5 (dst > src).
-    Assert(CopyRelaxedWordsInCell(&c, &bt, old_idx, cell_sz, 32, 16, 4))
-    Assert(word.UnboxInt32(bt.CellLoadValue(&c, old_idx, cell_sz, 32)) == 1)
-    Assert(word.UnboxInt32(bt.CellLoadValue(&c, old_idx, cell_sz, 40)) == 2)
-    Assert(word.UnboxInt32(bt.CellLoadValue(&c, old_idx, cell_sz, 48)) == 3)
-    Assert(word.UnboxInt32(bt.CellLoadValue(&c, old_idx, cell_sz, 56)) == 4)
-
-    // Forward overlap: copy slots 2..5 -> slots 1..4 (dst < src).
-    Assert(CopyRelaxedWordsInCell(&c, &bt, old_idx, cell_sz, 24, 32, 4))
-    Assert(word.UnboxInt32(bt.CellLoadValue(&c, old_idx, cell_sz, 24)) == 1)
-    Assert(word.UnboxInt32(bt.CellLoadValue(&c, old_idx, cell_sz, 32)) == 2)
-    Assert(word.UnboxInt32(bt.CellLoadValue(&c, old_idx, cell_sz, 40)) == 3)
-    Assert(word.UnboxInt32(bt.CellLoadValue(&c, old_idx, cell_sz, 48)) == 4)
-
-    // Non-overlapping: write fresh values to slots 0..1 and copy -> slots 6..7.
-    Assert(bt.CellStoreValue(&c, old_idx, cell_sz, 16, word.BoxInt32(101)))
-    Assert(bt.CellStoreValue(&c, old_idx, cell_sz, 24, word.BoxInt32(102)))
-    Assert(CopyRelaxedWordsInCell(&c, &bt, old_idx, cell_sz, 64, 16, 2))
-    Assert(word.UnboxInt32(bt.CellLoadValue(&c, old_idx, cell_sz, 64)) == 101)
-    Assert(word.UnboxInt32(bt.CellLoadValue(&c, old_idx, cell_sz, 72)) == 102)
-
-    // Offset 8, a no-word-1 layout's first internal word, takes one 8-byte init, store and load; word 0 never does
-    // CopyRelaxedWordsInCell overlap checks.
-    Assert(bt.CellInitValue(&c, old_idx, cell_sz, 8, word.True) && bt.CellLoadValue(&c, old_idx, cell_sz, 8) == word.True)
-    Assert(bt.CellStoreValue(&c, old_idx, cell_sz, 8, word.BoxInt32(7)) && bt.CellLoadValue(&c, old_idx, cell_sz, 8) == word.BoxInt32(7))
-    Assert(!bt.CellInitValue(&c, old_idx, cell_sz, 0, word.True) && !bt.CellStoreValue(&c, old_idx, cell_sz, 0, word.True))
-    // CellReader: HV4 check once, then loads bounded by the size it reads.
-    r := bt.ReadCell(&c, old_idx, cell_sz).Must()
-    Assert(r.Value(8) == word.BoxInt32(7) && r.U32(cage.OffShapeId) == 10 && r.U8(cage.OffGc) == cage.GcBarrier)
-    Assert(r.Value(0) == word.Undefined && r.Value(cell_sz -% 4) == word.Undefined && r.Value(cell_sz) == word.Undefined)
-    Assert(r.U32(cell_sz -% 2) == 0 && r.U32(6) == 0 && r.U8(cell_sz) == 0)
-    Assert(r.Resize(cell_sz +% 8).IsSome() && r.Resize(12).IsNone() && r.Resize(cage.UsableCageSize).IsNone())
-    // No start bit, or no cell at all, gives no reader.
-    Assert(bt.ReadCell(&c, old_idx +% 1, 8).IsNone() && bt.ReadCell(&c, 0, 8).IsNone())
-
-    // Out-of-bounds copy rejected cleanly.
-    Assert(!CopyRelaxedWordsInCell(&c, &bt, old_idx, cell_sz, 112, 16, 4))
-
-    eset.Release()
     rset.Release()
     satb.Release()
     bt.Release(&pool)

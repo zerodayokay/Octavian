@@ -276,7 +276,7 @@ def fmt_root_pkg() -> str:
     lines = [
         "const Package = pkg.Package(",
         '    name: "octavian_workspace",',
-        '    mk: "0.9",',
+        '    mk: "0.11",',
         "    members: [",
     ]
     for mdir, *_ in MEMBERS:
@@ -348,7 +348,7 @@ def fmt_member_pkg(
         for name, kind, target, path in links:
             lines.append(f'        pkg.Link(name: "{name}", kind: "{kind}", target: "{target}", path: "{path}"),')
         lines.append("    ],")
-    lines.append('    mk: "0.9",')
+    lines.append('    mk: "0.11",')
     lines.append(")")
     return "\n".join(lines) + "\n"
 

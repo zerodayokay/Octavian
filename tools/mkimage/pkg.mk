@@ -10,5 +10,5 @@ const Package = pkg.Package(
     deps: [
         pkg.Dep(name: "octavian", path: "../../engine/api"),
     ],
-    mk: "0.9",
+    mk: "0.11",
 )

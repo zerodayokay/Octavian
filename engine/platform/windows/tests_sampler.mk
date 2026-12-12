@@ -107,9 +107,11 @@ struct DedSamplerShared {
 DedTargetTask(sh: &DedSamplerShared) {
     tid := CurrentThreadIdTeb()
     b := CaptureTaskStackBounds()
-    var g := sh.bounds.Lock()
-    *g.Mut() = b
-    g.Unlock()
+    {
+        var g := sh.bounds.Lock()
+        defer g.Unlock()
+        *g.Mut() = b
+    }
     sh.tid.Store(tid, atomic.Release)
     sh.bounds_ready.Store(1, atomic.Release)
 

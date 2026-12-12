@@ -595,60 +595,60 @@ test "L1-15 S9 S11 S12: agent roots and the overlay live in the agent's tables, 
     acx2.agent_id = 2
     var st2 := try halo.AgentObjectState.New(&alloc, ts_base, 3, 4, mut acx2)
     defer st2.Release(mut acx2)
-    var ag2 := try AgentShapes.New(&alloc, &st2, 2)
-    onerr ag2.Release()
+    {
+        var ag2 := try AgentShapes.New(&alloc, &st2, 2)
+        defer ag2.Release()
 
-    // An agent-local root (private prototype) is interned in its agent's table and ids from its own segment (VH B2).
-    key1 := MakeRootShapeKey(InstanceOrdinary, EncodePrivateProtoForTest(), 8, 0, 0, 1)
-    r1 := try ss.GetOrCreateRootShape(some(&ag1), key1)
-    Assert(try ss.GetOrCreateRootShape(some(&ag1), key1) == r1)
-    Assert(ss.Table().SegmentOwner(r1).Must() == 1 && st1.RootShapeTableAddr() != 0)
-    var wrong_agent := false
-    _ = ss.GetOrCreateRootShape(some(&ag2), key1) else { wrong_agent = true }
-    Assert(wrong_agent)
-    r2 := try ss.GetOrCreateRootShape(some(&ag2), MakeRootShapeKey(InstanceOrdinary, EncodePrivateProtoForTest(), 8, 0, 0, 2))
-    Assert(r2 != r1 && ss.Table().SegmentOwner(r2).Must() == 2)
+        // An agent-local root (private prototype) is interned in its agent's table and ids from its own segment (VH B2).
+        key1 := MakeRootShapeKey(InstanceOrdinary, EncodePrivateProtoForTest(), 8, 0, 0, 1)
+        r1 := try ss.GetOrCreateRootShape(some(&ag1), key1)
+        Assert(try ss.GetOrCreateRootShape(some(&ag1), key1) == r1)
+        Assert(ss.Table().SegmentOwner(r1).Must() == 1 && st1.RootShapeTableAddr() != 0)
+        var wrong_agent := false
+        _ = ss.GetOrCreateRootShape(some(&ag2), key1) else { wrong_agent = true }
+        Assert(wrong_agent)
+        r2 := try ss.GetOrCreateRootShape(some(&ag2), MakeRootShapeKey(InstanceOrdinary, EncodePrivateProtoForTest(), 8, 0, 0, 2))
+        Assert(r2 != r1 && ss.Table().SegmentOwner(r2).Must() == 2)
 
-    // A private child of a cluster parent is in the agent's overlay only: other agents and the parent's table never
-    // see it, and the parent's descriptors are untouched (S11).
-    root := try ss.GetOrCreateRootShape(none, MakeRootShapeKey(InstanceOrdinary, 1, 8, 0, 0, 0))
-    e := trusted.ShapeEdge(kind: EdgeAddPrivate, attrs: AttrPrivate, key: 0xFACE)
-    pc := try ss.Transition(some(&ag1), root, e, true)
-    Assert(ss.GetShape(pc).owner == 1 && st1.TransitionOverlayAddr() != 0)
-    Assert(ss.LookupTransition(some(&ag1), root, e, true).Must() == pc)
-    Assert(ss.LookupTransition(some(&ag2), root, e, true).IsNone() && ss.LookupTransition(none, root, e, true).IsNone())
-    Assert(ss.Table().FindTransition(root, e).IsNone() && ss.GetShape(root).descriptors.IsNone())
-    Assert(try ss.Transition(some(&ag1), root, e, true) == pc)
-    // A private name is a private cell whatever the caller's flag says: the same overlay child, never a duplicate.
-    Assert(try ss.Transition(some(&ag1), root, e, false) == pc)
-    Assert(ss.LookupTransition(some(&ag1), root, e, false).Must() == pc)
-    Assert(!ss.FreeShape(pc))
-    pc2 := try ss.Transition(some(&ag2), root, e, true)
-    Assert(pc2 != pc && ss.GetShape(pc2).owner == 2)
+        // A private child of a cluster parent is in the agent's overlay only: other agents and the parent's table never
+        // see it, and the parent's descriptors are untouched (S11).
+        root := try ss.GetOrCreateRootShape(none, MakeRootShapeKey(InstanceOrdinary, 1, 8, 0, 0, 0))
+        e := trusted.ShapeEdge(kind: EdgeAddPrivate, attrs: AttrPrivate, key: 0xFACE)
+        pc := try ss.Transition(some(&ag1), root, e, true)
+        Assert(ss.GetShape(pc).owner == 1 && st1.TransitionOverlayAddr() != 0)
+        Assert(ss.LookupTransition(some(&ag1), root, e, true).Must() == pc)
+        Assert(ss.LookupTransition(some(&ag2), root, e, true).IsNone() && ss.LookupTransition(none, root, e, true).IsNone())
+        Assert(ss.Table().FindTransition(root, e).IsNone() && ss.GetShape(root).descriptors.IsNone())
+        Assert(try ss.Transition(some(&ag1), root, e, true) == pc)
+        // A private name is a private cell whatever the caller's flag says: the same overlay child, never a duplicate.
+        Assert(try ss.Transition(some(&ag1), root, e, false) == pc)
+        Assert(ss.LookupTransition(some(&ag1), root, e, false).Must() == pc)
+        Assert(!ss.FreeShape(pc))
+        pc2 := try ss.Transition(some(&ag2), root, e, true)
+        Assert(pc2 != pc && ss.GetShape(pc2).owner == 2)
 
-    // An agent-local parent's children stay in its own table and are its agent's alone (S12).
-    pcc := try ss.Transition(some(&ag1), pc, DataEdge(7), false)
-    Assert(ss.GetShape(pcc).owner == 1 && ss.Table().FindTransition(pc, DataEdge(7)).Must() == pcc)
-    var foreign := false
-    _ = ss.Transition(some(&ag2), pc, DataEdge(8), false) else { foreign = true }
-    Assert(foreign)
-    // AddDataProperty finds an agent-local parent's child, but making one needs the agent.
-    Assert(try ss.AddDataProperty(pc, 7, AttrDefaultData) == pcc)
-    var needs_owner := false
-    _ = ss.AddDataProperty(pc, 9, AttrDefaultData) else { needs_owner = true }
-    Assert(needs_owner)
+        // An agent-local parent's children stay in its own table and are its agent's alone (S12).
+        pcc := try ss.Transition(some(&ag1), pc, DataEdge(7), false)
+        Assert(ss.GetShape(pcc).owner == 1 && ss.Table().FindTransition(pc, DataEdge(7)).Must() == pcc)
+        var foreign := false
+        _ = ss.Transition(some(&ag2), pc, DataEdge(8), false) else { foreign = true }
+        Assert(foreign)
+        // AddDataProperty finds an agent-local parent's child, but making one needs the agent.
+        Assert(try ss.AddDataProperty(pc, 7, AttrDefaultData) == pcc)
+        var needs_owner := false
+        _ = ss.AddDataProperty(pc, 9, AttrDefaultData) else { needs_owner = true }
+        Assert(needs_owner)
 
-    // A cluster parent's agent-local child by a non-add edge (a private prototype) copies the parent's descriptors, so
-    // its own adds never take the cluster parent's tail, and the cluster's next child still appends in place (S11).
-    cp := try ss.AddDataProperty(root, 50, AttrDefaultData)
-    oc := try ss.Transition(some(&ag1), cp, trusted.ShapeEdge(kind: EdgeChangeProto, attrs: 0, key: EncodePrivateProtoForTest()), true)
-    Assert(ss.GetShape(oc).owner == 1 && ss.GetShape(oc).descriptors.Token() != ss.GetShape(cp).descriptors.Token())
-    occ := try ss.Transition(some(&ag1), oc, DataEdge(51), false)
-    Assert(ss.LookupProperty(occ, 51, KeyHash(51)).Must().slot == 1 && VerifyShapeS13Hook(ss.VerifyCtx(), occ) == cx.CheckPassed)
-    cpc := try ss.AddDataProperty(cp, 52, AttrDefaultData)
-    Assert(ss.GetShape(cpc).descriptors.Token() == ss.GetShape(cp).descriptors.Token())
-
-    ag2.Release()
+        // A cluster parent's agent-local child by a non-add edge (a private prototype) copies the parent's descriptors, so
+        // its own adds never take the cluster parent's tail, and the cluster's next child still appends in place (S11).
+        cp := try ss.AddDataProperty(root, 50, AttrDefaultData)
+        oc := try ss.Transition(some(&ag1), cp, trusted.ShapeEdge(kind: EdgeChangeProto, attrs: 0, key: EncodePrivateProtoForTest()), true)
+        Assert(ss.GetShape(oc).owner == 1 && ss.GetShape(oc).descriptors.Token() != ss.GetShape(cp).descriptors.Token())
+        occ := try ss.Transition(some(&ag1), oc, DataEdge(51), false)
+        Assert(ss.LookupProperty(occ, 51, KeyHash(51)).Must().slot == 1 && VerifyShapeS13Hook(ss.VerifyCtx(), occ) == cx.CheckPassed)
+        cpc := try ss.AddDataProperty(cp, 52, AttrDefaultData)
+        Assert(ss.GetShape(cpc).descriptors.Token() == ss.GetShape(cp).descriptors.Token())
+    }
     ag1.Release()
     Assert(st1.RootShapeTableAddr() == 0 && st1.TransitionOverlayAddr() == 0)
 }

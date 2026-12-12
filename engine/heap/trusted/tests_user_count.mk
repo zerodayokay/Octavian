@@ -14,11 +14,13 @@ test "user count: the guard is one word, and the count it holds is the gate's" {
     var gate := AgentGate.New()
     var b := AgentBlock.New(gate.Claim(0x10001).Must())
     c1 := gate.TryAcquireUser(0x10001).Must()
-    c2 := gate.TryAcquireUser(0x10001).Must()
-    // relaxed; read on the one task that took both counts
-    Assert((gate.users.Load(atomic.Relaxed) & UsersCountMask) == 2)
-    c1.Release()
-    c2.Release()
+    {
+        c2 := gate.TryAcquireUser(0x10001).Must()
+        defer c2.Release()
+        // relaxed; read on the one task that took both counts
+        Assert((gate.users.Load(atomic.Relaxed) & UsersCountMask) == 2)
+        c1.Release()
+    }
     // relaxed; as above
     Assert(gate.users.Load(atomic.Relaxed) == 0)
     Assert(b.Free() == 0)
@@ -80,13 +82,15 @@ test "user count: a claim reopens the count without wiping an increment in fligh
     // relaxed; one task. A store reopening the word would leave 0 here, and the stale decrement below would then end
     // the next holder's count.
     Assert(gate.users.Load(atomic.Relaxed) == 1)
-    c := gate.TryAcquireUser(0x10001).Must()
-    // The stale poker's re-check fails (the signifier is not its own) and it gives its increment back.
-    // release; as TryAcquireUser's refuse path
-    _ = gate.users.FetchSub(1, atomic.Release)
-    // relaxed; one task: the live guard's count is still held
-    Assert(gate.users.Load(atomic.Relaxed) == 1)
-    c.Release()
+    {
+        c := gate.TryAcquireUser(0x10001).Must()
+        defer c.Release()
+        // The stale poker's re-check fails (the signifier is not its own) and it gives its increment back.
+        // release; as TryAcquireUser's refuse path
+        _ = gate.users.FetchSub(1, atomic.Release)
+        // relaxed; one task: the live guard's count is still held
+        Assert(gate.users.Load(atomic.Relaxed) == 1)
+    }
     Assert(b.Free() == 0)
 }
 

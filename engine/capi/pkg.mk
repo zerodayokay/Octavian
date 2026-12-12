@@ -13,5 +13,5 @@ const Package = pkg.Package(
         pkg.Dep(name: "oct_inspector", path: "../inspector"),
     ],
     unsafe_modules: ["capi"],
-    mk: "0.9",
+    mk: "0.11",
 )

@@ -1,10 +1,10 @@
 // Why: Declares the root `octavian_workspace` package manifest and its workspace members.
 // What: `Package` listing all 28 engine, CLI, and tool members.
-// How: Enumerates the ordered workspace member directories built and tested together under Mk 0.9.
+// How: Enumerates the ordered workspace member directories built and tested together under Mk 0.11.
 
 const Package = pkg.Package(
     name: "octavian_workspace",
-    mk: "0.9",
+    mk: "0.11",
     members: [
         "engine/base",
         "engine/platform",

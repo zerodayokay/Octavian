@@ -193,20 +193,24 @@ BodyTwoClusters(e: mut Engine, sc: &Scope, st: mut ClusterTestState) {
     st.live_before = e.LiveReservations()
 
     // Sequential clusters: create & close two clusters in turn.
-    seq1 := e.NewCluster(st.a, ClusterOptions.Default()) else {
-        st.ok = false
-        return
+    {
+        seq1 := e.NewCluster(st.a, ClusterOptions.Default()) else {
+            st.ok = false
+            return
+        }
+        defer seq1.Close(e)
+        st.live_after_seq1 = e.LiveReservations()
     }
-    st.live_after_seq1 = e.LiveReservations()
-    seq1.Close(e)
     st.live_after_seq1_close = e.LiveReservations()
 
-    seq2 := e.NewCluster(st.a, ClusterOptions.Default()) else {
-        st.ok = false
-        return
+    {
+        seq2 := e.NewCluster(st.a, ClusterOptions.Default()) else {
+            st.ok = false
+            return
+        }
+        defer seq2.Close(e)
+        st.live_after_seq2 = e.LiveReservations()
     }
-    st.live_after_seq2 = e.LiveReservations()
-    seq2.Close(e)
     st.live_after_seq2_close = e.LiveReservations()
 
     // Failure path rollback: invalid trusted_space_size must fail and release its Cage reservations.
@@ -263,20 +267,21 @@ BodyTwoClusters(e: mut Engine, sc: &Scope, st: mut ClusterTestState) {
         var limited := ClusterOptions.Default()
         limited.regex_step_limit = 5000
         limited.spectre_index_mask = true
-        c2 := e.NewCluster(st.a, limited) else {
+        {
+            c2 := e.NewCluster(st.a, limited) else {
+                c1.Close(e)
+                st.ok = false
+                return
+            }
+            defer c2.Close(e)
+            // INVARIANT API: Cluster retains explicit spectre_index_mask: true from ClusterOptions.
+            Assert(c2.SpectreIndexMask())
+            st.live_after_c2 = e.LiveReservations()
+            st.distinct_cluster_ids = c2.Id() != c1.Id() && c1.RegexStepLimit() == 0 && c2.RegexStepLimit() == 5000
+
             c1.Close(e)
-            st.ok = false
-            return
+            st.live_after_close_c1 = e.LiveReservations()
         }
-        // INVARIANT API: Cluster retains explicit spectre_index_mask: true from ClusterOptions.
-        Assert(c2.SpectreIndexMask())
-        st.live_after_c2 = e.LiveReservations()
-        st.distinct_cluster_ids = c2.Id() != c1.Id() && c1.RegexStepLimit() == 0 && c2.RegexStepLimit() == 5000
-
-        c1.Close(e)
-        st.live_after_close_c1 = e.LiveReservations()
-
-        c2.Close(e)
         st.live_after_close_c2 = e.LiveReservations()
         st.ok = true
         return

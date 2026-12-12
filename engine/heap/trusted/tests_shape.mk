@@ -22,59 +22,60 @@ test "shape table: masked ids, free to the invalid shape, growth by block, one-l
     var res_tbl := vm.ReservationTable.New(&a)
     defer res_tbl.Close()
     var ts := try TrustedSpace.New(&a, mut res_tbl, 9, 65_536)
-    var st := ShapeTable.New(4096, 16) else {
-        Assert(false)
-        _ = ts.Teardown(mut res_tbl)
-        return
+    {
+        var st := ShapeTable.New(4096, 16) else {
+            Assert(false)
+            _ = ts.Teardown(mut res_tbl)
+            return
+        }
+        defer st.Release()
+
+        // A record is 48 bytes and a slot one 64-byte line.
+        Assert(SizeOf[ShapeRecord]() == 48 && SizeOf[ShapeSlot]() == Cast[int](ShapeSlotBytes))
+
+        Assert(!st.Get(InvalidShapeId).IsValid())
+        Assert(!st.FreeShape(InvalidShapeId))
+        Assert(!st.FreeShape(1)) // not yet allocated
+        // Ids 1 to 255 are the internal layouts', so the cluster's first id is 256 (section 2).
+        id1 := st.AllocShape(TestRecord(0)).Must()
+        Assert(id1 == 256 && id1 == FirstDynamicShapeId && st.Get(id1).IsValid() && st.Get(id1).prototype == 1)
+        Assert(st.CommittedLen() == 512)
+
+        // An id past the committed size reads the entry it masks to, and never touches an uncommitted page.
+        if vm.QuerySupported() {
+            Assert(!st.QueryEntryPage(2048).is_committed)
+        }
+        Assert(st.Get(2048 +% id1).IsValid() && st.Get(2048 +% id1).prototype == 1)
+        Assert(st.RefExact(2048 +% id1).IsNone() && !st.RefExact(id1).IsNone())
+        if vm.QuerySupported() {
+            Assert(!st.QueryEntryPage(2048).is_committed)
+        }
+
+        // The slot table grows by doubling as ids pass its committed size.
+        var last := id1
+        for last < 520 {
+            last = st.AllocShape(TestRecord(0)).Must()
+        }
+        Assert(st.CommittedLen() == 1024)
+
+        // A freed id stops being live at once, but its record stays readable until the epoch; ReleaseRetiredShapes then
+        // overwrites its slot with the invalid shape and hands the id out again.
+        Assert(st.FreeShape(300))
+        Assert(st.RefExact(300).IsNone() && st.Get(300).IsValid() && st.Get(300).prototype == 1)
+        Assert(!st.FreeShape(300))
+        Assert(st.AllocShape(TestRecord(0)).Must() == 521)
+        Assert(st.ReleaseRetiredShapes() == 1)
+        Assert(!st.Get(300).IsValid() && st.RefExact(300).IsNone() && st.Ref(300).OwnKeys().IsEmpty())
+        var reused := TestRecord(0)
+        reused.prototype = 7
+        Assert(st.AllocShape(reused).Must() == 300)
+        Assert(st.Get(300).prototype == 7 && st.RefExact(300).IsSome() && st.Ref(300).Transitions() == 0)
+
+        // An invalid record is refused.
+        var refused := false
+        _ = st.AllocShape(InvalidShapeRecord) else { refused = true }
+        Assert(refused)
     }
-
-    // A record is 48 bytes and a slot one 64-byte line.
-    Assert(SizeOf[ShapeRecord]() == 48 && SizeOf[ShapeSlot]() == Cast[int](ShapeSlotBytes))
-
-    Assert(!st.Get(InvalidShapeId).IsValid())
-    Assert(!st.FreeShape(InvalidShapeId))
-    Assert(!st.FreeShape(1)) // not yet allocated
-    // Ids 1 to 255 are the internal layouts', so the cluster's first id is 256 (section 2).
-    id1 := st.AllocShape(TestRecord(0)).Must()
-    Assert(id1 == 256 && id1 == FirstDynamicShapeId && st.Get(id1).IsValid() && st.Get(id1).prototype == 1)
-    Assert(st.CommittedLen() == 512)
-
-    // An id past the committed size reads the entry it masks to, and never touches an uncommitted page.
-    if vm.QuerySupported() {
-        Assert(!st.QueryEntryPage(2048).is_committed)
-    }
-    Assert(st.Get(2048 +% id1).IsValid() && st.Get(2048 +% id1).prototype == 1)
-    Assert(st.RefExact(2048 +% id1).IsNone() && !st.RefExact(id1).IsNone())
-    if vm.QuerySupported() {
-        Assert(!st.QueryEntryPage(2048).is_committed)
-    }
-
-    // The slot table grows by doubling as ids pass its committed size.
-    var last := id1
-    for last < 520 {
-        last = st.AllocShape(TestRecord(0)).Must()
-    }
-    Assert(st.CommittedLen() == 1024)
-
-    // A freed id stops being live at once, but its record stays readable until the epoch; ReleaseRetiredShapes then
-    // overwrites its slot with the invalid shape and hands the id out again.
-    Assert(st.FreeShape(300))
-    Assert(st.RefExact(300).IsNone() && st.Get(300).IsValid() && st.Get(300).prototype == 1)
-    Assert(!st.FreeShape(300))
-    Assert(st.AllocShape(TestRecord(0)).Must() == 521)
-    Assert(st.ReleaseRetiredShapes() == 1)
-    Assert(!st.Get(300).IsValid() && st.RefExact(300).IsNone() && st.Ref(300).OwnKeys().IsEmpty())
-    var reused := TestRecord(0)
-    reused.prototype = 7
-    Assert(st.AllocShape(reused).Must() == 300)
-    Assert(st.Get(300).prototype == 7 && st.RefExact(300).IsSome() && st.Ref(300).Transitions() == 0)
-
-    // An invalid record is refused.
-    var refused := false
-    _ = st.AllocShape(InvalidShapeRecord) else { refused = true }
-    Assert(refused)
-
-    st.Release()
     _ = ts.Teardown(mut res_tbl)
 }
 
@@ -147,50 +148,52 @@ test "descriptor arrays: one append per tail, copies stay private, scans see onl
     var res_tbl := vm.ReservationTable.New(&a)
     defer res_tbl.Close()
     var ts := try TrustedSpace.New(&a, mut res_tbl, 10, 1_048_576)
-    var pool := TrustedPool.New(mut ts, &res_tbl)
-    var store := ClusterTrustedAlloc.New(&pool, UnlimitedTrustedBytes)
-    shapes_store := ShapeStore.New(&store)
+    {
+        var pool := TrustedPool.New(mut ts, &res_tbl)
+        defer pool.Close()
+        var store := ClusterTrustedAlloc.New(&pool, UnlimitedTrustedBytes)
+        shapes_store := ShapeStore.New(&store)
 
-    Assert(NoDescArray.IsNone() && NoDescArray.Cap() == 0 && NoDescArray.At(0) == 0)
-    Assert(NoDescArray.FindNewest(4, 1).IsNone() && !NoDescArray.TryAppend(0, 1))
+        Assert(NoDescArray.IsNone() && NoDescArray.Cap() == 0 && NoDescArray.At(0) == 0)
+        Assert(NoDescArray.FindNewest(4, 1).IsNone() && !NoDescArray.TryAppend(0, 1))
 
-    d := DescArray.NewCopy(&shapes_store, 4, NoDescArray, 0).Must()
-    Assert(d.Cap() == 4 && d.Len() == 0)
-    Assert(d.TryAppend(0, 0xA))
-    // Two shapes with n == 1 share the array: only the first claims slot 1 (S13).
-    Assert(d.TryAppend(1, 0xB))
-    Assert(!d.TryAppend(1, 0xC))
-    Assert(d.Len() == 2 && d.At(0) == 0xA && d.At(1) == 0xB && d.At(9) == 0)
-    Assert(d.FindNewest(2, 0xB).Must() == 0xB && d.FindNewest(1, 0xB).IsNone() && d.FindNewest(99, 0xA).Must() == 0xA)
-    // The scan returns the newest descriptor of a key: an attribute change re-enters the key above the old one.
-    Assert(d.TryAppend(2, (u64(7) << 32) | 0xA) && d.FindNewest(3, 0xA).Must() == ((u64(7) << 32) | 0xA))
+        d := DescArray.NewCopy(&shapes_store, 4, NoDescArray, 0).Must()
+        Assert(d.Cap() == 4 && d.Len() == 0)
+        Assert(d.TryAppend(0, 0xA))
+        // Two shapes with n == 1 share the array: only the first claims slot 1 (S13).
+        Assert(d.TryAppend(1, 0xB))
+        Assert(!d.TryAppend(1, 0xC))
+        Assert(d.Len() == 2 && d.At(0) == 0xA && d.At(1) == 0xB && d.At(9) == 0)
+        Assert(d.FindNewest(2, 0xB).Must() == 0xB && d.FindNewest(1, 0xB).IsNone() && d.FindNewest(99, 0xA).Must() == 0xA)
+        // The scan returns the newest descriptor of a key: an attribute change re-enters the key above the old one.
+        Assert(d.TryAppend(2, (u64(7) << 32) | 0xA) && d.FindNewest(3, 0xA).Must() == ((u64(7) << 32) | 0xA))
 
-    // The loser copies its first n descriptors and appends in its own array.
-    e := DescArray.NewCopy(&shapes_store, 4, d, 1).Must()
-    Assert(e.Len() == 1 && e.TryAppend(1, 0xC))
-    Assert(e.At(1) == 0xC && d.At(1) == 0xB)
-    Assert(!e.TryAppend(4, 0xD))
+        // The loser copies its first n descriptors and appends in its own array.
+        e := DescArray.NewCopy(&shapes_store, 4, d, 1).Must()
+        Assert(e.Len() == 1 && e.TryAppend(1, 0xC))
+        Assert(e.At(1) == 0xC && d.At(1) == 0xB)
+        Assert(!e.TryAppend(4, 0xD))
 
-    // Own-key tables find each key by its hash (S14).
-    var big := DescArray.NewCopy(&shapes_store, 16, NoDescArray, 0).Must()
-    var hashes: [12]u32 = [0; 12]
-    for i in 0..12 {
-        k := Trunc[u32](100 + i)
-        Assert(big.TryAppend(Trunc[u32](i), u64(k)))
-        hashes[i] = Trunc[u32](Mix64(u64(k)))
+        // Own-key tables find each key by its hash (S14).
+        var big := DescArray.NewCopy(&shapes_store, 16, NoDescArray, 0).Must()
+        var hashes: [12]u32 = [0; 12]
+        for i in 0..12 {
+            k := Trunc[u32](100 + i)
+            Assert(big.TryAppend(Trunc[u32](i), u64(k)))
+            hashes[i] = Trunc[u32](Mix64(u64(k)))
+        }
+        t := OwnKeyTable.Build(&shapes_store, big, 12, hashes[0..12]).Must()
+        Assert(!t.IsEmpty())
+        for i in 0..12 {
+            Assert(t.Find(Trunc[u32](100 + i), hashes[i]).Must() == Trunc[u32](i))
+        }
+        Assert(t.Find(999, Trunc[u32](Mix64(999))).IsNone())
+        var short := false
+        _ = OwnKeyTable.Build(&shapes_store, big, 12, hashes[0..3]) else { short = true }
+        Assert(short)
+
+        _ = store.Release()
     }
-    t := OwnKeyTable.Build(&shapes_store, big, 12, hashes[0..12]).Must()
-    Assert(!t.IsEmpty())
-    for i in 0..12 {
-        Assert(t.Find(Trunc[u32](100 + i), hashes[i]).Must() == Trunc[u32](i))
-    }
-    Assert(t.Find(999, Trunc[u32](Mix64(999))).IsNone())
-    var short := false
-    _ = OwnKeyTable.Build(&shapes_store, big, 12, hashes[0..3]) else { short = true }
-    Assert(short)
-
-    _ = store.Release()
-    pool.Close()
     _ = ts.Teardown(mut res_tbl)
 }
 
@@ -323,27 +326,29 @@ test "agent shape maps: roots and overlay edges, grown and found" (sys: &System)
     var res_tbl := vm.ReservationTable.New(&a)
     defer res_tbl.Close()
     var ts := try TrustedSpace.New(&a, mut res_tbl, 11, 1_048_576)
-    var pool := TrustedPool.New(mut ts, &res_tbl)
-    var alloc := AgentTrustedAlloc.New(&pool, 262_144)
-    var maps := AgentShapeMaps.New(&alloc, 3)
+    {
+        var pool := TrustedPool.New(mut ts, &res_tbl)
+        defer pool.Close()
+        var alloc := AgentTrustedAlloc.New(&pool, 262_144)
+        var maps := AgentShapeMaps.New(&alloc, 3)
 
-    Assert(maps.AgentId() == 3 && maps.RootTableAddr() == 0 && maps.FindRoot(1, 2).IsNone())
-    for i in 0..100 {
-        k := Trunc[u64](i)
-        maps.AddRoot(k, k *% 3, Trunc[u32](1000 + i)).Must()
-    }
-    for i in 0..100 {
-        k := Trunc[u64](i)
-        Assert(maps.FindRoot(k, k *% 3).Must() == Trunc[u32](1000 + i))
-    }
-    Assert(maps.FindRoot(5, 16).IsNone() && maps.FindEdge(5, 15).IsNone())
-    maps.AddEdge(5, 15, 77).Must()
-    Assert(maps.FindEdge(5, 15).Must() == 77 && maps.EdgeTableAddr() != 0)
+        Assert(maps.AgentId() == 3 && maps.RootTableAddr() == 0 && maps.FindRoot(1, 2).IsNone())
+        for i in 0..100 {
+            k := Trunc[u64](i)
+            maps.AddRoot(k, k *% 3, Trunc[u32](1000 + i)).Must()
+        }
+        for i in 0..100 {
+            k := Trunc[u64](i)
+            Assert(maps.FindRoot(k, k *% 3).Must() == Trunc[u32](1000 + i))
+        }
+        Assert(maps.FindRoot(5, 16).IsNone() && maps.FindEdge(5, 15).IsNone())
+        maps.AddEdge(5, 15, 77).Must()
+        Assert(maps.FindEdge(5, 15).Must() == 77 && maps.EdgeTableAddr() != 0)
 
-    maps.Release()
-    census := alloc.Release()
-    Assert(census.leaked_blocks == 0)
-    pool.Close()
+        maps.Release()
+        census := alloc.Release()
+        Assert(census.leaked_blocks == 0)
+    }
     _ = ts.Teardown(mut res_tbl)
 }
 

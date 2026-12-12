@@ -98,27 +98,30 @@ Stores.NewWindowWithMax(
 /// Releases and decommits all non-shared live stores and slabs held by this `Stores` window before closing.
 /// Returns `true` iff no live `StoreFlagShared` store remained, making the page window safe to recycle.
 export Stores.ReleaseAll(&self, c: &cage.Cage, rt: &vm.ReservationTable): bool {
-    var g := self.state.Lock()
-    st := g.Mut()
-    var has_live_shared := false
-    n := st.table.CommittedLen()
-    var i: u32 = 1
-    for i < n {
-        idx := trusted.StoreIndex(raw: i)
-        e := st.table.Get(idx)
-        if (e.flags & trusted.StoreFlagLive) != 0 {
-            if (e.flags & trusted.StoreFlagShared) != 0 && e.refs > 0 {
-                has_live_shared = true
-            } else {
-                _ = FreeEntryLocked(st, c, rt, idx, e)
+    var has_live_shared: bool
+    {
+        var g := self.state.Lock()
+        defer g.Unlock()
+        st := g.Mut()
+        has_live_shared = false
+        n := st.table.CommittedLen()
+        var i: u32 = 1
+        for i < n {
+            idx := trusted.StoreIndex(raw: i)
+            e := st.table.Get(idx)
+            if (e.flags & trusted.StoreFlagLive) != 0 {
+                if (e.flags & trusted.StoreFlagShared) != 0 && e.refs > 0 {
+                    has_live_shared = true
+                } else {
+                    _ = FreeEntryLocked(st, c, rt, idx, e)
+                }
             }
+            i = i +% 1
         }
-        i = i +% 1
+        if !has_live_shared {
+            st.slabs.DecommitAll(c, rt)
+        }
     }
-    if !has_live_shared {
-        st.slabs.DecommitAll(c, rt)
-    }
-    g.Unlock()
     return !has_live_shared
 }
 

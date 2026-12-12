@@ -31,32 +31,34 @@ test "Rt stubs in their forms: Fallback for the L0 spike's, an internal error fo
 
     var h := roots.Heap.Of(mut c)
     u := word.Undefined
-    var vs := stack.VmStack.New(stack.DefaultVmStackReserveBytes, stack.DefaultVmStackInitCommitBytes).Must()
-    // L0 spike stubs keep returning Fallback: value-form fallbacks take each input in its Ray form (03 3.1); one
-    // that may run script takes the frame form (the MayRunScript ruling; oct_front.spectrum/gens' forms.mk).
-    Assert(IsFallback(Rt.GenericAdd(mut h, mut vs, 0, 0, &no_code)))
-    Assert(IsFallback(Rt.GenericTypeOf(mut h, u)))
-    Assert(IsFallback(Rt.GenericGetNamed(mut h, mut vs, 0, 0, &no_code)))
-    Assert(IsFallback(Rt.GenericDeleteKeyed(mut h, mut vs, 0, 0, &no_code)))
-    // A frame-form fallback that needs the environment leaves the loop with Fallback alone: the loop reports its
-    // offset (ray.Step's `thrown`), so nothing is written to the VM stack.
-    Assert(IsFallback(Rt.GenericCall(mut h, mut vs, 0, 9, &no_code)))
-    Assert(IsFallback(Rt.GenericGetGlobal(mut h, mut vs, 0, 11, &no_code)))
+    {
+        var vs := stack.VmStack.New(stack.DefaultVmStackReserveBytes, stack.DefaultVmStackInitCommitBytes).Must()
+        defer vs.Release()
+        // L0 spike stubs keep returning Fallback: value-form fallbacks take each input in its Ray form (03 3.1); one
+        // that may run script takes the frame form (the MayRunScript ruling; oct_front.spectrum/gens' forms.mk).
+        Assert(IsFallback(Rt.GenericAdd(mut h, mut vs, 0, 0, &no_code)))
+        Assert(IsFallback(Rt.GenericTypeOf(mut h, u)))
+        Assert(IsFallback(Rt.GenericGetNamed(mut h, mut vs, 0, 0, &no_code)))
+        Assert(IsFallback(Rt.GenericDeleteKeyed(mut h, mut vs, 0, 0, &no_code)))
+        // A frame-form fallback that needs the environment leaves the loop with Fallback alone: the loop reports its
+        // offset (ray.Step's `thrown`), so nothing is written to the VM stack.
+        Assert(IsFallback(Rt.GenericCall(mut h, mut vs, 0, 9, &no_code)))
+        Assert(IsFallback(Rt.GenericGetGlobal(mut h, mut vs, 0, 11, &no_code)))
 
-    // LdHole writes the TDZ special; CheckTdz passes a value and leaves for the environment on the hole.
-    Assert(Rt.GenericLdHole(mut h) == word.Hole)
-    Assert(Rt.GenericCheckTdz(mut h, word.BoxInt32(1), 0) == word.Undefined && IsFallback(Rt.GenericCheckTdz(mut h, word.Hole, 0)))
-    // Corrupt-frame Jmp fails as an internal error: EXC with Internal pending.
-    Assert(IsFallback(Rt.GenericCallSpread(mut h, mut vs, 0, 0, &no_code)))
-    Assert(IsFallback(Rt.GenericYield(mut h, mut vs, 0, 0, &no_code)))
-    Assert(IsFallback(Rt.GenericDynamicImport(mut h, mut vs, 0, 0, &no_code)))
-    for w in [Rt.GenericJmp(mut h, mut vs, 0, 0, &no_code), Rt.GenericJmp(mut h, mut vs, 0, 0, &one_byte)] {
-        Assert(w == word.Exc)
-        Assert(runtime.PlaceholderKind(h.Cx().pending).Must() == runtime.ErrorKind.Internal)
+        // LdHole writes the TDZ special; CheckTdz passes a value and leaves for the environment on the hole.
+        Assert(Rt.GenericLdHole(mut h) == word.Hole)
+        Assert(Rt.GenericCheckTdz(mut h, word.BoxInt32(1), 0) == word.Undefined && IsFallback(Rt.GenericCheckTdz(mut h, word.Hole, 0)))
+        // Corrupt-frame Jmp fails as an internal error: EXC with Internal pending.
+        Assert(IsFallback(Rt.GenericCallSpread(mut h, mut vs, 0, 0, &no_code)))
+        Assert(IsFallback(Rt.GenericYield(mut h, mut vs, 0, 0, &no_code)))
+        Assert(IsFallback(Rt.GenericDynamicImport(mut h, mut vs, 0, 0, &no_code)))
+        for w in [Rt.GenericJmp(mut h, mut vs, 0, 0, &no_code), Rt.GenericJmp(mut h, mut vs, 0, 0, &one_byte)] {
+            Assert(w == word.Exc)
+            Assert(runtime.PlaceholderKind(h.Cx().pending).Must() == runtime.ErrorKind.Internal)
+        }
+        // Nop's fallback has a body: nothing happens and it answers undefined.
+        Assert(Rt.GenericNop(mut h) == word.Undefined)
     }
-    // Nop's fallback has a body: nothing happens and it answers undefined.
-    Assert(Rt.GenericNop(mut h) == word.Undefined)
-    vs.Release()
 
     // Control fallbacks for fallback-only dispatch: moves, constants, Return, Throw.
     seven := word.BoxInt32(7)

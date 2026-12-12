@@ -1203,11 +1203,13 @@ L615J38CreatorWorker(
         var max_blk_seen: u32 = 0
         unsafe "invariant: reg_addr names the stack-pinned L615J38Registry; established by: J38 test" {
             reg := mut *raw.FromAddr[L615J38Registry](reg_addr)
-            var g := reg.mu.Lock()
-            end_init := (reg.max_block +% 1) *% trusted.CodeIndexBlockSize -% 1
-            r.EnsureCodeDepCommitted(end_init) else { ok = false }
-            reg.realm_addrs.Push(reg.alloc, r_addr) else { ok = false }
-            g.Unlock()
+            {
+                var g := reg.mu.Lock()
+                defer g.Unlock()
+                end_init := (reg.max_block +% 1) *% trusted.CodeIndexBlockSize -% 1
+                r.EnsureCodeDepCommitted(end_init) else { ok = false }
+                reg.realm_addrs.Push(reg.alloc, r_addr) else { ok = false }
+            }
 
             var g2 := reg.mu.Lock()
             max_blk_seen = reg.max_block

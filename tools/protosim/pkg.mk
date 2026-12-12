@@ -12,5 +12,5 @@ const Package = pkg.Package(
         pkg.Dep(name: "oct_heap", path: "../../engine/heap"),
         pkg.Dep(name: "oct_exec", path: "../../engine/exec"),
     ],
-    mk: "0.9",
+    mk: "0.11",
 )

@@ -494,7 +494,7 @@ struct LiveResumeArg {
 
 LiveValidateIn(env: mut runtime.Env, cx_addr: u64): u64 {
     var exit_pc: u64 = 0
-    if true {
+    {
         c := &*env.s.agent_cx
         if u64(raw.Addr(raw.Of(c))) != cx_addr || !env.pk.Pairs(c) {
             return word.Exc
@@ -834,7 +834,7 @@ LiveShimResumeBaseline(cx_addr: uint): u64 {
 LiveResumeIn(env: mut runtime.Env, cx_addr: u64): u64 {
     var exit_pc: u64 = 0
     var lumen_fp: u64 = 0
-    if true {
+    {
         c := &*env.s.agent_cx
         if u64(raw.Addr(raw.Of(c))) != cx_addr || !env.pk.Pairs(c) {
             return word.Exc

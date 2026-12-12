@@ -16,9 +16,9 @@
   <a href="doc/security.md"><img src="https://img.shields.io/badge/unsafe%20blocks-90%20(0%20in%20core)-10b981" alt="Unsafe Perimeter"></a>
 </p>
 
-**Testing the pre-alpha** — [0.5.1-prealpha.2](CHANGELOG.md#051-prealpha2) fixes a Helios JIT error on Linux x86-64 and improves typed-array operations, JSON, strings and collection reuse. [See measured results and limitations](doc/prealpha-measurements.md).
+**Testing the pre-alpha** — [0.5.1-prealpha.3](CHANGELOG.md#051-prealpha3) uses Mk 0.11.1 to limit the lifetime of locks, scratch arenas and temporary borrows. [Measurements for pre-alpha 2](doc/prealpha-measurements.md) cover the earlier runtime changes.
 
-**New in [Octavian 0.5.0](CHANGELOG.md#050)** — Run the optimizing JIT on Linux x86-64, start agents from prepared application snapshots, and exchange UTF-8 JSON directly with the host. Source builds and CI use [Mk 0.10.0](MK_VERSION).
+**New in [Octavian 0.5.0](CHANGELOG.md#050)** — Run the optimizing JIT on Linux x86-64, start agents from prepared application snapshots, and exchange UTF-8 JSON directly with the host.
 
 ## Documentation
 
@@ -196,16 +196,16 @@ To install a specific version, set `$env:OCTAVIAN_VERSION = '0.5.0'` before the 
 
 ### Building from source
 
-Install **[Mk 0.10.0](https://github.com/zerodayokay/Mk-Lang/releases/tag/v0.10.0)** (official release bundles include the matching LLVM 21 `clang` and `lld` toolchain — no separate LLVM or Go install is required):
+Install **[Mk 0.11.1](https://github.com/zerodayokay/Mk-Lang/releases/tag/v0.11.1)** (official release bundles include the matching LLVM 21 `clang` and `lld` toolchain — no separate LLVM or Go install is required):
 
 ```powershell
 # Windows (PowerShell)
-& ([scriptblock]::Create((irm https://github.com/zerodayokay/Mk-Lang/releases/download/v0.10.0/install.ps1))) -Version 0.10.0
+& ([scriptblock]::Create((irm https://github.com/zerodayokay/Mk-Lang/releases/download/v0.11.1/install.ps1))) -Version 0.11.1
 ```
 
 ```sh
 # Linux (x86-64 / AArch64) and Apple Silicon macOS
-curl -fsSL https://github.com/zerodayokay/Mk-Lang/releases/download/v0.10.0/install.sh | sh -s -- --version 0.10.0
+curl -fsSL https://github.com/zerodayokay/Mk-Lang/releases/download/v0.11.1/install.sh | sh -s -- --version 0.11.1
 ```
 
 Open a new terminal so `mk` is on `PATH`, then clone and build Octavian:

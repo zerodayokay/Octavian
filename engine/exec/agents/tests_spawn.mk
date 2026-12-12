@@ -245,17 +245,19 @@ test "O08 WaiterTable dynamic HeapList spill (> 64 waiters on one address) + FIF
 
 test "AgentRegistry.NewLazy starts uncommitted and lazily commits Block 0 on first SpawnSlot" {
     // Untouched lazy registry closes cleanly with zero committed blocks.
-    var unused := try AgentRegistry.NewLazy(5, 65536)
-    Assert(unused.MaxCapacity() == 65536)
-    Assert(unused.CommittedBlocks() == 0)
-    Assert(unused.Capacity() == 0)
-    Assert(unused.Slot(0).IsNone())
-    Assert(unused.Generation(0).IsNone())
-    Assert(unused.LookupLive(NewAgentId(5, 0, 1)).IsNone())
-    Assert(unused.SweepReaped(1) == 0)
-    unused.ResetForCluster(8)
-    Assert(unused.CommittedBlocks() == 0 && unused.Capacity() == 0)
-    unused.Close()
+    {
+        var unused := try AgentRegistry.NewLazy(5, 65536)
+        defer unused.Close()
+        Assert(unused.MaxCapacity() == 65536)
+        Assert(unused.CommittedBlocks() == 0)
+        Assert(unused.Capacity() == 0)
+        Assert(unused.Slot(0).IsNone())
+        Assert(unused.Generation(0).IsNone())
+        Assert(unused.LookupLive(NewAgentId(5, 0, 1)).IsNone())
+        Assert(unused.SweepReaped(1) == 0)
+        unused.ResetForCluster(8)
+        Assert(unused.CommittedBlocks() == 0 && unused.Capacity() == 0)
+    }
 
     // Active lazy registry stays uncommitted across ResetForCluster / reads / sweeps until first SpawnSlot.
     var reg := try AgentRegistry.NewLazy(7, 65536)

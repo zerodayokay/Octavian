@@ -93,12 +93,14 @@ Vx06HostRead(host: ?dyn.SharedRef, ctx: u64, off: u64, dst: mut []u8): bool {
         return false
     }
     _ = st.cb_reads.FetchAdd(1, atomic.AcqRel)
-    var g := st.cb_data.Lock()
-    buf := g.Ref()
-    for i in 0..dst.Len() {
-        dst[i] = (*buf)[Cast[int](off) + i]
+    {
+        var g := st.cb_data.Lock()
+        defer g.Unlock()
+        buf := g.Ref()
+        for i in 0..dst.Len() {
+            dst[i] = (*buf)[Cast[int](off) + i]
+        }
     }
-    g.Unlock()
     return true
 }
 
@@ -111,12 +113,14 @@ Vx06HostWrite(host: ?dyn.SharedRef, ctx: u64, off: u64, src: []u8): bool {
         return false
     }
     _ = st.cb_writes.FetchAdd(1, atomic.AcqRel)
-    var g := st.cb_data.Lock()
-    buf := g.Mut()
-    for i in 0..src.Len() {
-        (*buf)[Cast[int](off) + i] = src[i]
+    {
+        var g := st.cb_data.Lock()
+        defer g.Unlock()
+        buf := g.Mut()
+        for i in 0..src.Len() {
+            (*buf)[Cast[int](off) + i] = src[i]
+        }
     }
-    g.Unlock()
     return true
 }
 

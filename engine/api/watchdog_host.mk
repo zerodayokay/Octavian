@@ -136,12 +136,14 @@ ClusterAuxHost.InstallAt(&self, idx: int, cluster_id: u32) {
     off := idx & 7
     self.banks[bk].exits[off].Reset()
     self.banks[bk].mailboxes[off].Reset()
-    var g := self.banks[bk].start_reqs[off].Lock()
-    if p := mut g.Mut().hs {
-        p.cfg.Clear()
-        p.host_fns.Clear()
+    {
+        var g := self.banks[bk].start_reqs[off].Lock()
+        defer g.Unlock()
+        if p := mut g.Mut().hs {
+            p.cfg.Clear()
+            p.host_fns.Clear()
+        }
     }
-    g.Unlock()
     // release; pairs with Acquire load in SlotIndexOf
     self.banks[bk].cluster_ids[off].Store(cluster_id, atomic.Release)
 }
@@ -149,12 +151,14 @@ ClusterAuxHost.InstallAt(&self, idx: int, cluster_id: u32) {
 ClusterAuxHost.RemoveAt(&self, idx: int) {
     bk := idx >> 3
     off := idx & 7
-    var g := self.banks[bk].start_reqs[off].Lock()
-    if p := mut g.Mut().hs {
-        p.cfg.Clear()
-        p.host_fns.Clear()
+    {
+        var g := self.banks[bk].start_reqs[off].Lock()
+        defer g.Unlock()
+        if p := mut g.Mut().hs {
+            p.cfg.Clear()
+            p.host_fns.Clear()
+        }
     }
-    g.Unlock()
     // release; pairs with Acquire load in SlotIndexOf
     self.banks[bk].cluster_ids[off].Store(0, atomic.Release)
 }

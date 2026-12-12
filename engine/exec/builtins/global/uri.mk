@@ -207,7 +207,7 @@ DecodeShort(env: mut runtime.Env, b: []u8, reserved: bool): word.Value {
 export Decode(env: mut runtime.Env, s: word.Value, reserved: bool): word.Value {
     var short_buf: [64]u8 = [0; 64]
     var short_len := -1
-    if true {
+    {
         cl0 := env.s.Cells()
         if span0 := cl0.SpanOf(word.RefIndex(s)) {
             if b0 := cl0.SpanBytes(span0) {

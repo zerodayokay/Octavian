@@ -453,12 +453,15 @@ export PublicMixedMap.CommittedBytes(&self): u64 {
     if self.has_tables.Load(atomic.Acquire) == 0 {
         return 0
     }
-    var g := self.inner.Lock()
-    var bytes: u64 = 0
-    if tbls := &*g.Ref() {
-        bytes = tbls.CommittedBytes()
+    var bytes: u64
+    {
+        var g := self.inner.Lock()
+        defer g.Unlock()
+        bytes = 0
+        if tbls := &*g.Ref() {
+            bytes = tbls.CommittedBytes()
+        }
     }
-    g.Unlock()
     return bytes
 }
 
@@ -534,18 +537,21 @@ export PublicMixedMap.IsMarked(&self, cage_idx: u32, cycle: u32): bool {
     gran := cage_idx & (trusted.GranulesPerBlock -% 1)
     w := gran >> 6
     bit := u64(1) << u64(gran & 63)
-    var g := self.inner.Lock()
-    var res := false
-    if tbls := &*g.Ref() {
-        one_based := tbls.LookupSlot(blk)
-        if one_based != 0 {
-            slot := one_based -% 1
-            if slot < tbls.slot_cycle.CommittedLen() && tbls.slot_cycle.Get(slot) == cycle {
-                res = (tbls.GetWord(slot, w) & bit) != 0
+    var res: bool
+    {
+        var g := self.inner.Lock()
+        defer g.Unlock()
+        res = false
+        if tbls := &*g.Ref() {
+            one_based := tbls.LookupSlot(blk)
+            if one_based != 0 {
+                slot := one_based -% 1
+                if slot < tbls.slot_cycle.CommittedLen() && tbls.slot_cycle.Get(slot) == cycle {
+                    res = (tbls.GetWord(slot, w) & bit) != 0
+                }
             }
         }
     }
-    g.Unlock()
     return res
 }
 

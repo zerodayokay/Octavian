@@ -104,27 +104,29 @@ test "J03a sums consumed units once per due check and requests one in-agent comp
 test "J03a leaves Ray alone for a masked tier, lockdown or a debug copy and refills the local slot" {
     var block := trusted.AgentBlock.NewUnpublished().Must()
     var agent := block.Split()
-    table := trusted.TierBudgetTable.New(agent.AgentPoke(), 16, 16).Must()
-    Assert(table.Install(agent.CxMut()))
-    slot := table.SlotOf(agent.Cx(), 3)
-    state := TierState.New()
-    for disabled in 0..4 {
-        options := TierOptions(tier_mask: if disabled == 0 { 0 } else { TierMaskGlint }, lockdown: disabled == 1, spectre_index_mask: false)
-        // Default Spectre index masking is off and preserves tier policy when toggled.
-        Assert(!TierOptions.Default().spectre_index_mask)
-        Assert(options.WithSpectreIndexMask(true).spectre_index_mask && !options.spectre_index_mask)
-        input := TierBudgetInput(function_index: 3, prior_refill: 0, has_debug_copy: disabled == 2,
-            function_kind: if disabled == 3 { trusted.CodeKindFnGlint } else { trusted.CodeKindRay })
-        slot.Reset(0, 7)
-        Assert(slot.Spend(Trunc[i32](tuning.TierGlintThreshold)))
-        due := TierOnBudget(slot, &input, &options, &state).Must()
-        Assert(due.request.IsNone() && due.refill == tuning.TierBudgetRefill - 1)
-        due.TierRefill()
-        Assert(slot.Load().budget == due.refill && slot.Load().quick_fails == 7)
-        Assert(state.TierHotness() == Trunc[u64](disabled + 1) * tuning.TierGlintThreshold && state.TierGlintFailures() == 0)
+    {
+        table := trusted.TierBudgetTable.New(agent.AgentPoke(), 16, 16).Must()
+        defer table.Release()
+        Assert(table.Install(agent.CxMut()))
+        slot := table.SlotOf(agent.Cx(), 3)
+        state := TierState.New()
+        for disabled in 0..4 {
+            options := TierOptions(tier_mask: if disabled == 0 { 0 } else { TierMaskGlint }, lockdown: disabled == 1, spectre_index_mask: false)
+            // Default Spectre index masking is off and preserves tier policy when toggled.
+            Assert(!TierOptions.Default().spectre_index_mask)
+            Assert(options.WithSpectreIndexMask(true).spectre_index_mask && !options.spectre_index_mask)
+            input := TierBudgetInput(function_index: 3, prior_refill: 0, has_debug_copy: disabled == 2,
+                function_kind: if disabled == 3 { trusted.CodeKindFnGlint } else { trusted.CodeKindRay })
+            slot.Reset(0, 7)
+            Assert(slot.Spend(Trunc[i32](tuning.TierGlintThreshold)))
+            due := TierOnBudget(slot, &input, &options, &state).Must()
+            Assert(due.request.IsNone() && due.refill == tuning.TierBudgetRefill - 1)
+            due.TierRefill()
+            Assert(slot.Load().budget == due.refill && slot.Load().quick_fails == 7)
+            Assert(state.TierHotness() == Trunc[u64](disabled + 1) * tuning.TierGlintThreshold && state.TierGlintFailures() == 0)
+        }
+        Assert(table.Uninstall(agent.CxMut()))
     }
-    Assert(table.Uninstall(agent.CxMut()))
-    table.Release()
     _ = block.Free()
 }
 
@@ -138,27 +140,29 @@ TierTestSpend(io: Io, state: &TierState, wins: &atomic.Atomic[u32], barrier: &sy
     _ = barrier.Wait(io) else { return }
     var block := trusted.AgentBlock.NewUnpublished() else { return }
     var agent := block.Split()
-    table := trusted.TierBudgetTable.New(agent.AgentPoke(), 16, 16) else {
-        _ = block.Free()
-        return
-    }
-    if table.Install(agent.CxMut()) {
-        slot := table.SlotOf(agent.Cx(), 3)
-        if slot.Spend(Trunc[i32](tuning.TierGlintThreshold)) {
-            input := TierBudgetInput(function_index: 3, prior_refill: 0, function_kind: trusted.CodeKindRay, has_debug_copy: false)
-            opts := TierOptions.Default()
-            if due := TierOnBudget(slot, &input, &opts, state) {
-                // Keep the mock job pending until both agents join.
-                if due.request.IsSome() {
-                    // Relaxed: the parent reads the sum after both contender scopes finish.
-                    _ = wins.FetchAdd(1, atomic.Relaxed)
-                }
-                due.TierRefill()
-            }
+    {
+        table := trusted.TierBudgetTable.New(agent.AgentPoke(), 16, 16) else {
+            _ = block.Free()
+            return
         }
-        _ = table.Uninstall(agent.CxMut())
+        defer table.Release()
+        if table.Install(agent.CxMut()) {
+            slot := table.SlotOf(agent.Cx(), 3)
+            if slot.Spend(Trunc[i32](tuning.TierGlintThreshold)) {
+                input := TierBudgetInput(function_index: 3, prior_refill: 0, function_kind: trusted.CodeKindRay, has_debug_copy: false)
+                opts := TierOptions.Default()
+                if due := TierOnBudget(slot, &input, &opts, state) {
+                    // Keep the mock job pending until both agents join.
+                    if due.request.IsSome() {
+                        // Relaxed: the parent reads the sum after both contender scopes finish.
+                        _ = wins.FetchAdd(1, atomic.Relaxed)
+                    }
+                    due.TierRefill()
+                }
+            }
+            _ = table.Uninstall(agent.CxMut())
+        }
     }
-    table.Release()
     _ = block.Free()
 }
 

@@ -9,5 +9,5 @@ const Package = pkg.Package(
         pkg.Dep(name: "oct_platform", path: "../platform"),
     ],
     unsafe_modules: ["cage", "trusted", "stack", "shared_mem"],
-    mk: "0.9",
+    mk: "0.11",
 )

@@ -14,5 +14,5 @@ const Package = pkg.Package(
     test_deps: [
         pkg.Dep(name: "ecmaregex", kit: "ecmaregex"),
     ],
-    mk: "0.9",
+    mk: "0.11",
 )

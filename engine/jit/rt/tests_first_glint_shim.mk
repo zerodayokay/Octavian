@@ -23,47 +23,49 @@ test "L-450 first Glint TierCheck refills only the owned invocation slot" {
     var other_block := trusted.AgentBlock.NewUnpublished().Must()
     var agent := block.Split()
     var other := other_block.Split()
-    budgets := trusted.TierBudgetTable.New(agent.AgentPoke(), 1024, 16).Must()
-    alternate := trusted.TierBudgetTable.New(agent.AgentPoke(), 1024, 16).Must()
-    Assert(budgets.Install(agent.CxMut()))
+    {
+        budgets := trusted.TierBudgetTable.New(agent.AgentPoke(), 1024, 16).Must()
+        defer budgets.Release()
+        alternate := trusted.TierBudgetTable.New(agent.AgentPoke(), 1024, 16).Must()
+        Assert(budgets.Install(agent.CxMut()))
 
-    index: u32 = 5
-    pc := masm.TierCheckInvocationPc
-    budget := some(runtime.FirstGlintBudget(table: &budgets, function_index: index))
-    slot := FirstGlintBudgetSlot(budget, agent.Cx(), index)
-    Assert(slot.IsSome())
-    Assert(!FirstGlintRefill(budget, agent.Cx(), index, pc))
-    slot.Reset(0, 7)
-    Assert(slot.Spend(1))
+        index: u32 = 5
+        pc := masm.TierCheckInvocationPc
+        budget := some(runtime.FirstGlintBudget(table: &budgets, function_index: index))
+        slot := FirstGlintBudgetSlot(budget, agent.Cx(), index)
+        Assert(slot.IsSome())
+        Assert(!FirstGlintRefill(budget, agent.Cx(), index, pc))
+        slot.Reset(0, 7)
+        Assert(slot.Spend(1))
 
-    // Neither a guessed offset nor a copied Cx mirror supplies the loan or its ownership proof.
-    other.CxMut().tier_budget = agent.Cx().tier_budget
-    Assert(!FirstGlintRefill(budget, other.Cx(), index, pc))
-    other.CxMut().tier_budget = 0
-    Assert(!FirstGlintRefill(some(runtime.FirstGlintBudget(table: &alternate, function_index: index)), agent.Cx(), index, pc))
-    Assert(!FirstGlintRefill(none, agent.Cx(), index, pc))
-    Assert(!FirstGlintRefill(budget, agent.Cx(), index, 0))
-    Assert(!FirstGlintRefill(budget, agent.Cx(), index + 1, pc))
-    Assert(!FirstGlintRefill(some(runtime.FirstGlintBudget(table: &budgets, function_index: 16)), agent.Cx(), 16, pc))
-    Assert(!FirstGlintRefill(some(runtime.FirstGlintBudget(table: &budgets, function_index: 0xFFFF_FFFF)), agent.Cx(), 0xFFFF_FFFF, pc))
-    Assert(slot.Load().budget == -1)
-    Assert(budgets.Uninstall(agent.CxMut()))
-    Assert(!FirstGlintRefill(budget, agent.Cx(), index, pc))
-    Assert(budgets.Install(agent.CxMut()))
+        // Neither a guessed offset nor a copied Cx mirror supplies the loan or its ownership proof.
+        other.CxMut().tier_budget = agent.Cx().tier_budget
+        Assert(!FirstGlintRefill(budget, other.Cx(), index, pc))
+        other.CxMut().tier_budget = 0
+        Assert(!FirstGlintRefill(some(runtime.FirstGlintBudget(table: &alternate, function_index: index)), agent.Cx(), index, pc))
+        Assert(!FirstGlintRefill(none, agent.Cx(), index, pc))
+        Assert(!FirstGlintRefill(budget, agent.Cx(), index, 0))
+        Assert(!FirstGlintRefill(budget, agent.Cx(), index + 1, pc))
+        Assert(!FirstGlintRefill(some(runtime.FirstGlintBudget(table: &budgets, function_index: 16)), agent.Cx(), 16, pc))
+        Assert(!FirstGlintRefill(some(runtime.FirstGlintBudget(table: &budgets, function_index: 0xFFFF_FFFF)), agent.Cx(), 0xFFFF_FFFF, pc))
+        Assert(slot.Load().budget == -1)
+        Assert(budgets.Uninstall(agent.CxMut()))
+        Assert(!FirstGlintRefill(budget, agent.Cx(), index, pc))
+        Assert(budgets.Install(agent.CxMut()))
 
-    Assert(FirstGlintRefill(budget, agent.Cx(), index, pc))
-    Assert(slot.Load().budget == tuning.TierBudgetRefill - 1 && slot.Load().quick_fails == 7)
-    Assert(!FirstGlintRefill(budget, agent.Cx(), index, pc))
-    Assert(budgets.SlotOf(agent.Cx(), index + 1).Load().budget == 0)
-    for _ in 1..tuning.TierBudgetRefill {
-        Assert(!slot.Spend(1))
+        Assert(FirstGlintRefill(budget, agent.Cx(), index, pc))
+        Assert(slot.Load().budget == tuning.TierBudgetRefill - 1 && slot.Load().quick_fails == 7)
+        Assert(!FirstGlintRefill(budget, agent.Cx(), index, pc))
+        Assert(budgets.SlotOf(agent.Cx(), index + 1).Load().budget == 0)
+        for _ in 1..tuning.TierBudgetRefill {
+            Assert(!slot.Spend(1))
+        }
+        Assert(slot.Spend(1))
+        slot.Reset(-2, 7)
+        Assert(!FirstGlintRefill(budget, agent.Cx(), index, pc) && slot.Load().budget == -2)
+        Assert(budgets.Uninstall(agent.CxMut()))
+        alternate.Release()
     }
-    Assert(slot.Spend(1))
-    slot.Reset(-2, 7)
-    Assert(!FirstGlintRefill(budget, agent.Cx(), index, pc) && slot.Load().budget == -2)
-    Assert(budgets.Uninstall(agent.CxMut()))
-    alternate.Release()
-    budgets.Release()
     _ = other_block.Free()
     _ = block.Free()
 }

@@ -15,5 +15,5 @@ const Package = pkg.Package(
         pkg.Dep(name: "oct_checking", path: "../../engine/checking"),
     ],
     unsafe_modules: ["hook"],
-    mk: "0.9",
+    mk: "0.11",
 )

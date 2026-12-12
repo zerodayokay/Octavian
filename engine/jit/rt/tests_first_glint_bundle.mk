@@ -168,14 +168,16 @@ test "L-450 first Glint bundle seals exact rows and publishes only the three rea
     Assert(snap.Lookup(ray_start).Must().code_index == slots[1] && snap.Lookup(ray_end).IsNone())
     Assert(snap.Lookup(entry_start).Must().code_index == slots[2] && snap.Lookup(entry_end).IsNone())
     Assert(snap.Lookup(gr.start).Must().code_index == slots[0] && snap.Lookup(gr.end).IsNone())
-    var window := inst.Space().Lock()
-    Assert(window.OwnsFreshWrite(&p.ray) && window.OwnsFreshWrite(&p.entry) && window.OwnsFreshWrite(&p.glint))
-    Assert(window.FreshFloor(chunk) == 3 * page)
-    if vm.QuerySupported() {
-        Assert(window.CodeViewsSealed(chunk, 0, 3 * page).Must())
-        Assert(window.CodeViewsSealed(chunk.RegionChunk(), InstallShimTableOffset, 8 * inst.ShimCount()).Must())
+    {
+        var window := inst.Space().Lock()
+        defer window.Unlock()
+        Assert(window.OwnsFreshWrite(&p.ray) && window.OwnsFreshWrite(&p.entry) && window.OwnsFreshWrite(&p.glint))
+        Assert(window.FreshFloor(chunk) == 3 * page)
+        if vm.QuerySupported() {
+            Assert(window.CodeViewsSealed(chunk, 0, 3 * page).Must())
+            Assert(window.CodeViewsSealed(chunk.RegionChunk(), InstallShimTableOffset, 8 * inst.ShimCount()).Must())
+        }
     }
-    window.Unlock()
 
     staging := p.cluster.st.batch.staging.Items()
     ray_tail := Cast[int](ray_end - base)
@@ -261,12 +263,14 @@ test "L-450 first Glint bundle seals exact rows and publishes only the three rea
         Assert(vm.CodeMapLookup(start).IsNone())
     }
     Assert(ct.GetFunction(index).Must().Kind() == trusted.CodeKindRay)
-    var after := inst.Space().Lock()
-    Assert(after.FreshFloor(chunk) == 3 * page)
-    if vm.QuerySupported() {
-        Assert(after.CodeViewsSealed(chunk, 0, 3 * page).Must())
+    {
+        var after := inst.Space().Lock()
+        defer after.Unlock()
+        Assert(after.FreshFloor(chunk) == 3 * page)
+        if vm.QuerySupported() {
+            Assert(after.CodeViewsSealed(chunk, 0, 3 * page).Must())
+        }
     }
-    after.Unlock()
 
     mixed := StageFirstGlintBundle(a, &ct, index, cpu.FeatureSet.V2).Must()
     var misplaced := cc.PlaceFirstGlintBundle(&inst, mixed).Must()
