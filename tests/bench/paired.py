@@ -100,7 +100,9 @@ def make_module(directory, count):
 
 def measure(exe, case, config, requests=None, module=None):
     args = [f"--config={config}"]
-    if module:
+    if case.startswith("embed-"):
+        args = [case.removeprefix("embed-")]
+    elif module:
         args.extend(["--module", str(module)])
     else:
         args.append("--test262" if requests else f"tests/bench/{case}.js")
@@ -147,18 +149,24 @@ if __name__ == "__main__":
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--pairs", type=int, default=8)
     parser.add_argument("--config", choices=("default", "ray"), default="default")
-    parser.add_argument("--cases", nargs="+", choices=FIXTURES, default=FIXTURES)
-    parser.add_argument("--worker-suite", type=Path,
-                        help="instead of JS fixtures, use this pinned Test262 checkout")
+    workloads = parser.add_mutually_exclusive_group()
+    workloads.add_argument("--cases", nargs="+", choices=FIXTURES, default=FIXTURES)
+    workloads.add_argument("--worker-suite", type=Path, help="use this pinned Test262 checkout")
+    workloads.add_argument("--embed", action="store_true", help="compare two tests/bench/embed binaries")
+    workloads.add_argument("--module-exports", type=int, help="benchmark a generated ES module of this width")
     parser.add_argument("--worker-count", type=int, default=32)
-    parser.add_argument("--module-exports", type=int, help="benchmark a generated ES module of this width")
     args = parser.parse_args()
     if args.pairs < 2 or args.pairs % 2:
         parser.error("use a positive even number of pairs to balance execution order")
     binaries = [args.baseline.resolve(strict=True), args.candidate.resolve(strict=True)]
-    if args.module_exports is not None:
-        if args.worker_suite or not 1 <= args.module_exports <= 100_000:
-            parser.error("choose 1 to 100000 exports and omit --worker-suite")
+    if args.embed:
+        if args.config != "default":
+            parser.error("embedding workloads use the default engine configuration")
+        for workload in ("source", "luma", "syntax"):
+            print(json.dumps(compare(binaries, f"embed-{workload}", args.pairs, args.config)), flush=True)
+    elif args.module_exports is not None:
+        if not 1 <= args.module_exports <= 100_000:
+            parser.error("choose 1 to 100000 exports")
         with tempfile.TemporaryDirectory() as folder:
             entry = make_module(folder, args.module_exports)
             case = f"module-{args.module_exports}"
