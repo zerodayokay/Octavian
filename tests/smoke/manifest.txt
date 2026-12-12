@@ -76,6 +76,7 @@ numeric_windows.js
 object.js
 object_rest.js
 order_pipeline.mts
+ordered_indexes.js
 packed_append.js
 pattern_close.js
 primitive_patterns.js

@@ -103,14 +103,21 @@ export BlockTable.FillRawSlots(&self, c: &cage.Cage, idx: u32, cell_size: u64, o
 export BlockTable.StoreRawFields(
     &self, c: &cage.Cage, idx: u32, size: u64, offsets: []u64, values: []u64,
 ): bool {
-    if offsets.Len() != values.Len() { return false }
     r := self.ReadCell(c, idx, size) else { return false }
+    return r.StoreRawFields(offsets, values)
+}
+
+/// Update non-reference fields on a checked cell before any allocation,
+/// collection or callback. The caller must exclude edges needing barriers,
+/// just as for BlockTable.StoreRawFields.
+export CellReader.StoreRawFields(&self, offsets: []u64, values: []u64): bool {
+    if offsets.Len() != values.Len() { return false }
     for off in offsets {
-        if off < cage.CellHeaderBytes || off % InitSlotWidth != 0 || off >= size { return false }
+        if off < cage.CellHeaderBytes || off % InitSlotWidth != 0 || off >= self.size { return false }
     }
     for i in 0..offsets.Len() {
         // relaxed; matches CellStoreValue. Fields are tear-free individually.
-        RawAtomicU64(u64(r.addr) +% offsets[i]).Store(values[i], atomic.Relaxed)
+        RawAtomicU64(u64(self.addr) +% offsets[i]).Store(values[i], atomic.Relaxed)
     }
     return true
 }
