@@ -95,9 +95,8 @@ FnGen.EmitResumeDispatch(mut self, dst: u32, is_async_gen: bool): GenError!void 
     after := try self.Label()
     k_reg := try self.Temp()
 
-    try self.E2(ops.Op.LdInt, OpReg(k_reg), OpImm(ResumeNext))
-    try self.S3(ops.Op.StrictEq, OpReg(k_reg), OpReg(mode), OpReg(k_reg))
-    try self.CondJump(ops.Op.JmpFalse, k_reg, not_next)
+    // The resume mode is always an integer. Next is the sole zero case.
+    try self.CondJump(ops.Op.JmpTrue, mode, not_next)
     try self.Move(dst, rval)
     try self.Jump(after)
 

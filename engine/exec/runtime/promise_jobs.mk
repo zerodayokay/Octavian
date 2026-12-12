@@ -67,7 +67,9 @@ NewReactionRecord(env: mut Env, t: &Temps, cap: u64, handlers: u64, settled: ?u6
     sid := PromiseRecordShape(env, ReactionCaptures) else err {
         return Fault(env, err)
     }
-    idx := PromiseInternalIndex(env) else { return InternalIn(env) }
+    idx := PromiseInternalIndex(env) else {
+        return InternalIn(env)
+    }
     rec := env.ss.GetShape(sid)
     // No safepoint between reading the roots and initializing this cell.
     // Avoid initializing the captures to undefined only to rewrite them.

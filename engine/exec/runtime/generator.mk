@@ -5,6 +5,7 @@
 // live registers, pc, promise capability, and queued async requests.
 
 import oct_front.lumen
+import oct_front.spectrum.ops
 import oct_heap.cx
 import oct_heap.stack
 import oct_heap.word
@@ -34,6 +35,7 @@ const GenStateCompleted: u32 = 3
 const GenStateAwaitingReturn: u32 = 4
 
 const GenFlagInitialReturned: u32 = 1
+const GenFlagAwaitYield: u32 = 1 << 1
 
 const OffGenHeader: u64 = 16
 const OffGenAwaitJob: u64 = 24
@@ -372,15 +374,13 @@ YieldAt(env: mut Env, fp: u64, x: &Exited, delegated: bool): Resume {
         return Resume(fp: SuspendReturnFp, pc: 0, raise: ir)
     }
     // AsyncGenerator yield: resolve head queued request with `{ value, done: false }` and pump next queued request.
-    res := AsyncGenResolveHead(env, &t2, 0, 1, false)
-    if word.IsSentinel(res) {
-        return Resume(fp: SuspendReturnFp, pc: 0, raise: res)
-    }
-    pump := AsyncGenResumeNext(env, t2.Load(&*env.vs, 0))
-    if word.IsSentinel(pump) {
-        return Resume(fp: SuspendReturnFp, pc: 0, raise: pump)
-    }
-    return Resume(fp: SuspendReturnFp, pc: 0, raise: word.Undefined)
+    return Resume(fp: SuspendReturnFp, pc: 0, raise: ResolveYield(env, &t2))
+}
+
+ResolveYield(env: mut Env, t: &Temps): word.Value {
+    res := AsyncGenResolveHead(env, t, 0, 1, false)
+    if word.IsSentinel(res) { return res }
+    return AsyncGenResumeNext(env, t.Load(&*env.vs, 0))
 }
 
 // `Op.GenResumeMode mode, val`: writes `(resume_mode, resume_val)` from active generator into `(op0, op1)`.
@@ -453,7 +453,23 @@ AwaitAt(env: mut Env, fp: u64, x: &Exited): Resume {
         Release(env, t)
         return Resume(fp: fp, pc: x.ins.pc, raise: if term { word.Term } else { word.Exc })
     }
-    sv := SaveFrameIntoGen(env, fp, &t, x, dest_reg)
+    hdr := GenHeaderOf(&*env, word.RefIndex(t.Load(&*env.vs, 0)))
+    kind := GenKindOfHeader(hdr)
+    var flags := GenFlagsOfHeader(hdr)
+    // The compiler emits Await d,d followed immediately by Yield x,d for
+    // an async yield. When d is a known non-thenable its value cannot
+    // change. Save the Yield map now, but settle only in the queued job.
+    var suspension := *x
+    if direct && kind == GenKindAsyncGen && (flags & GenFlagInitialReturned) != 0 &&
+        dest_reg == Reg(x, 1) && !env.pk.Pending() {
+        if y := Decode(env, fp, x.next) {
+            if y.ins.op == ops.Op.Yield && Reg(&y, 1) == dest_reg {
+                suspension = y
+                flags = flags | GenFlagAwaitYield
+            }
+        }
+    }
+    sv := SaveFrameIntoGen(env, fp, &t, &suspension, Reg(&suspension, 0))
     if word.IsSentinel(sv) {
         is_term := sv == word.Term
         Release(env, t)
@@ -466,9 +482,6 @@ AwaitAt(env: mut Env, fp: u64, x: &Exited): Resume {
         Release(env, t)
         return Resume(fp: fp, pc: x.ins.pc, raise: if term { word.Term } else { word.Exc })
     }
-    hdr := GenHeaderOf(&*env, word.RefIndex(t.Load(&*env.vs, 0)))
-    kind := GenKindOfHeader(hdr)
-    flags := GenFlagsOfHeader(hdr)
     was_initial := (flags & GenFlagInitialReturned) == 0
     // Keep an async generator executing so concurrent .next() calls queue.
     next_state := if kind == GenKindAsyncGen { GenStateExecuting } else { GenStateSuspendedYield }
@@ -556,16 +569,26 @@ FinishAsyncAbrupt(env: mut Env, t: &Temps, gen_slot: u64, err_slot: u64): word.V
 AsyncResume(env: mut Env, t: Temps, is_reject: bool): word.Value {
     hdr := GenHeaderOf(&*env, word.RefIndex(t.Load(&*env.vs, 0)))
     kind := GenKindOfHeader(hdr)
-    flags := GenFlagsOfHeader(hdr)
-    _ = SetGenHeader(env, &t, 0, kind, GenStateExecuting, flags)
-
-    callee := GenSlotGet(&*env, word.RefIndex(t.Load(&*env.vs, 0)), GenSlotCallee)
-    prev_realm := SwitchEnvToCalleeRealm(env, callee)
+    flags := GenFlagsOfHeader(hdr) & ~GenFlagAwaitYield
+    forward := (GenFlagsOfHeader(hdr) & GenFlagAwaitYield) != 0
+    var prev_realm: ?u32 = none
+    if env.realm.SecondaryRealmCount() != 0 {
+        callee := GenSlotGet(&*env, word.RefIndex(t.Load(&*env.vs, 0)), GenSlotCallee)
+        prev_realm = SwitchEnvToCalleeRealm(env, callee)
+    }
     defer RestoreEnvFromCalleeRealm(env, prev_realm)
-
     ray := env.ray else {
         return InternalIn(env)
     }
+    if forward {
+        SafepointIfDue(env)
+        if HeapLost(&*env) { return word.Term }
+        if !env.pk.Pending() && ray.run_env.IsSome() {
+            _ = SetGenHeader(env, &t, 0, kind, GenStateSuspendedYield, flags)
+            return ResolveYield(env, &t)
+        }
+    }
+    _ = SetGenHeader(env, &t, 0, kind, GenStateExecuting, flags)
     frame := PushAndRestoreGenFrame(env, &t, 0) else {
         return word.Exc
     }
@@ -580,7 +603,14 @@ AsyncResume(env: mut Env, t: Temps, is_reject: bool): word.Value {
         }
     }
     var res := word.Undefined
-    if is_reject {
+    if forward {
+        // An interrupt arrived while queued. Enter Ray at Yield so the
+        // ordinary entry poll and debugger see the correct instruction.
+        if y := Decode(env, frame_fp, frame.suspend_pc) {
+            env.vs.WriteReg(frame_fp, Reg(&y, 1), t.Load(&*env.vs, 1))
+        }
+        res = ray.RunIn(env, frame_fp, frame.suspend_pc)
+    } else if is_reject {
         env.s.agent_cx.pending = t.Load(&*env.vs, 1)
         res = ray.RunInWithRaise(env, frame_fp, frame.suspend_pc, word.Exc)
     } else {
@@ -648,8 +678,6 @@ GenProtoMethodNative(env: mut Env, fp: u64, mode: i32): word.Value {
         return CreateIterResultObject(env, t.Load(&*env.vs, 1), true)
     }
 
-    _ = GenSlotSetRaw(env, &t, 0, GenSlotResumeMode, word.BoxInt32(mode))
-    _ = GenSlotSetFrom(env, &t, 0, GenSlotResumeVal, 1)
     _ = SetGenHeader(env, &t, 0, GenKindSync, GenStateExecuting, flags)
 
     callee := GenSlotGet(&*env, word.RefIndex(t.Load(&*env.vs, 0)), GenSlotCallee)
@@ -662,7 +690,8 @@ GenProtoMethodNative(env: mut Env, fp: u64, mode: i32): word.Value {
     frame := PushAndRestoreGenFrame(env, &t, 0) else {
         return word.Exc
     }
-    res := ray.RunIn(env, frame.fp, frame.resume_pc)
+    start := ResumeYieldAt(env, &ray, &frame, &t, mode, 1)
+    res := ray.RunIn(env, frame.fp, start)
     t.Store(mut *env.vs, 1, res)
 
     st_after := GenStateOfHeader(GenHeaderOf(&*env, word.RefIndex(t.Load(&*env.vs, 0))))
@@ -678,4 +707,22 @@ GenProtoMethodNative(env: mut Env, fp: u64, mode: i32): word.Value {
         return CreateIterResultObject(env, t.Load(&*env.vs, 1), true)
     }
     return t.Load(&*env.vs, 1)
+}
+
+// LV11 requires GenResumeMode as the first instruction after Yield. Copy
+// the completion from its caller roots straight into the restored frame.
+// The debugger needs to see that instruction, so it keeps the slot path.
+ResumeYieldAt(env: mut Env, ray: &RayEntry, frame: &RestoredGen, t: &Temps, mode: i32, value: u64): u32 {
+    if ray.run_env.IsSome() && !env.pk.Pending() {
+        if x := Decode(env, frame.fp, frame.resume_pc) {
+            if x.ins.op == ops.Op.GenResumeMode {
+                env.vs.WriteReg(frame.fp, Reg(&x, 0), word.BoxInt32(mode))
+                env.vs.WriteReg(frame.fp, Reg(&x, 1), t.Load(&*env.vs, value))
+                return x.next
+            }
+        }
+    }
+    _ = GenSlotSetRaw(env, t, 0, GenSlotResumeMode, word.BoxInt32(mode))
+    _ = GenSlotSetFrom(env, t, 0, GenSlotResumeVal, value)
+    return frame.resume_pc
 }

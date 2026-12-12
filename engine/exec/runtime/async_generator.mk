@@ -118,8 +118,6 @@ AsyncGenResumeNext(env: mut Env, gen_w: word.Value): word.Value {
         }
 
         // SuspendedStart (with Next) or SuspendedYield (with any mode): resume generator body!
-        _ = GenSlotSetRaw(env, &t, 0, GenSlotResumeMode, t.Load(&*env.vs, 1 +% u64(AsyncReqOffMode)))
-        _ = GenSlotSetFrom(env, &t, 0, GenSlotResumeVal, 2)
         _ = SetGenHeader(env, &t, 0, GenKindAsyncGen, GenStateExecuting, flags)
 
         callee := GenSlotGet(&*env, word.RefIndex(t.Load(&*env.vs, 0)), GenSlotCallee)
@@ -132,7 +130,9 @@ AsyncGenResumeNext(env: mut Env, gen_w: word.Value): word.Value {
             RestoreEnvFromCalleeRealm(env, prev_realm)
             return word.Exc
         }
-        res := ray.RunIn(env, frame.fp, frame.resume_pc)
+        mode := word.UnboxInt32(t.Load(&*env.vs, 1 +% u64(AsyncReqOffMode)))
+        start := ResumeYieldAt(env, &ray, &frame, &t, mode, 2)
+        res := ray.RunIn(env, frame.fp, start)
         is_term := res == word.Term
         RestoreEnvFromCalleeRealm(env, prev_realm)
         if is_term {
