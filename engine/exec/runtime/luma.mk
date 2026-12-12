@@ -17,18 +17,13 @@ TryLoadVerifiedModuleCache(
     code: &ScriptCode,
     a: &Arena,
     entry: []u8,
-    expected_key: ?&cache.Key,
+    expected_key: &cache.Key,
     build_id: &cache.BuildId,
-    mod_id: u32,
+    text: str,
 ): ScriptError!?(fn_index: u32, ns: word.Value) {
-    var sink := ScriptSink(
-        inner: lumen.TrustedSink(code_table: mut *env.code, store: code.store, a: a),
-        made: List[u32].New(a),
-        cap_end: List[u32].New(a),
-        caps: List[lumen.CaptureDesc].New(a),
-    )
+    var sink := ScriptSink.New(lumen.TrustedSink(code_table: mut *env.code, store: code.store, a: a))
     var interner := EnvAtomInterner(s: mut *env.s, atoms: env.atoms)
-    cm_opt := cache.LoadModule(a, entry, expected_key, build_id, mut sink, mut interner) else err {
+    cm_opt := cache.LoadModule(a, entry, some(expected_key), build_id, mut sink, mut interner) else err {
         return match err {
             OutOfMemory { fail OutOfMemory }
             _ { none }
@@ -48,12 +43,13 @@ TryLoadVerifiedModuleCache(
             }
         }
     }
+    env.jobs.RecordScriptSources(text, sink.made.Items(), sink.bodies.Items())
     made_copy := try a.Slice[u32](sink.made.Len())
     for i in 0..sink.made.Len() {
         made_copy[i] = sink.made.Items()[i]
     }
     env.jobs.mod_link_runtime_throw = false
-    ns := InitCompiledModule(env, &cm, made_copy[..], mod_id)
+    ns := InitCompiledModule(env, &cm, made_copy[..], 0)
     if ns == word.Term {
         fail ScriptTerminated
     }
@@ -88,12 +84,7 @@ ParseCompileModuleAndCache[C: BytecodeCache](
     }
     map := try InternUnit(env, a, &unit)
     lookup := try cache.MapAtomLookup.FromUnit(a, &unit, &map)
-    inner_sink := ScriptSink(
-        inner: lumen.TrustedSink(code_table: mut *env.code, store: code.store, a: a),
-        made: List[u32].New(a),
-        cap_end: List[u32].New(a),
-        caps: List[lumen.CaptureDesc].New(a),
-    )
+    inner_sink := ScriptSink.New(lumen.TrustedSink(code_table: mut *env.code, store: code.store, a: a))
     var writer := try cache.LumaWriter.New(a, inner_sink, lookup)
     cm := lumen.GenerateModuleWith(a, &unit, mut writer, &map) else err {
         return match err {
@@ -120,8 +111,7 @@ ParseCompileModuleAndCache[C: BytecodeCache](
     for i in 0..sink.made.Len() {
         made_copy[i] = sink.made.Items()[i]
     }
-    post := try BodyPostOrder(a, unit.bodies)
-    env.jobs.RecordScriptSources(text, made_copy[..], post)
+    env.jobs.RecordScriptSources(text, made_copy[..], sink.bodies.Items())
     env.jobs.mod_link_runtime_throw = false
     ns := InitCompiledModule(env, &cm, made_copy[..], 0)
     if ns == word.Term {
@@ -179,12 +169,7 @@ EvaluateLumaEntry(
     if module_only && !reader.IsModule() {
         fail cache.LumaError(kind: cache.LumaErrorKind.WrongKind)
     }
-    var sink := ScriptSink(
-        inner: lumen.TrustedSink(code_table: mut *env.code, store: code.store, a: a),
-        made: List[u32].New(a),
-        cap_end: List[u32].New(a),
-        caps: List[lumen.CaptureDesc].New(a),
-    )
+    var sink := ScriptSink.New(lumen.TrustedSink(code_table: mut *env.code, store: code.store, a: a))
     var interner := EnvAtomInterner(s: mut *env.s, atoms: env.atoms)
     loaded := reader.Decode(a, mut sink, mut interner) else err {
         return match err {

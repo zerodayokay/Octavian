@@ -357,7 +357,8 @@ SynthesizeDefaultCtor[S: RecordSink](
     }
     cb.SetFlags(flags)
     name_atom := if cp.name_atom != prism.NoAtom { map.Of(cp.name_atom) } else { 0 }
-    cb.SetMetadata(name_atom, 0, 0)
+    cls := &unit.classes[int(cp.class_id)]
+    cb.SetMetadata(name_atom, cls.start_pos, cls.end_pos - cls.start_pos)
     if !cp.has_super {
         cb.SetRegisters(0, 1)
         _ = try cb.Emit(ops.Op.LdUndef, &[OpReg(1)])
@@ -371,7 +372,7 @@ SynthesizeDefaultCtor[S: RecordSink](
         _ = try cb.Emit(ops.Op.Return, &[OpReg(0)])
     }
     rec := try cb.Build()
-    return try sink.Make(&rec)
+    return try sink.Make(&rec, NoSourceBody)
 }
 
 // A computed key reads a fresh local identity. Closures capture that same

@@ -80,6 +80,10 @@ export struct ClassPrivateInfo {
     export parent_class_id: i32
     /// Owning body id.
     export owner_body_id: u32
+    /// Byte range from the class keyword through the closing brace.
+    export start_pos: u32
+    /// Exclusive end of the class definition in the source text.
+    export end_pos: u32
     /// Declared private names in this class.
     export decls: []PrivateNameDecl
 }

@@ -4,6 +4,7 @@
 
 // The modifiers read before a class element's or object property's name.
 struct ElementMods {
+    method_start: u32
     is_static: bool
     is_async: bool
     is_gen: bool
@@ -56,7 +57,10 @@ Parser.ParseClassCommon(mut self, is_expr: bool, require_name: bool): ParseResul
 
     cls_id := Trunc[u32](self.classes.Len())
     parent_cls := self.CurBody().enclosing_class_idx
-    try self.classes.Push(ClassMeta(class_id: cls_id, parent_class_id: parent_cls, owner_body_id: self.CurBody().body_id))
+    try self.classes.Push(ClassMeta(
+        class_id: cls_id, parent_class_id: parent_cls, owner_body_id: self.CurBody().body_id,
+        start_pos: ctok.start, end_pos: ctok.start,
+    ))
     try self.class_decls.Push(List[PrivateNameDecl].New(self.a))
     self.CurBodyMut().enclosing_class_idx = Trunc[i32](cls_id)
 
@@ -79,7 +83,8 @@ Parser.ParseClassCommon(mut self, is_expr: bool, require_name: bool): ParseResul
     // The token after the class is lexed with the enclosing code's strictness.
     self.CurBodyMut().strict = saved_strict
     self.lex.SetStrict(saved_strict)
-    _ = try self.Expect(TokenKind.RBrace, if is_expr { LexGoal.Div } else { LexGoal.RegExp })
+    close := try self.Expect(TokenKind.RBrace, if is_expr { LexGoal.Div } else { LexGoal.RegExp })
+    self.classes.ItemsMut()[int(cls_id)].end_pos = close.start + close.len
 
     count := Trunc[u32](self.scratch.Len() - mark)
     ex_i := try self.CurBodyMut().PushExtra(name_atom)
@@ -99,7 +104,7 @@ Parser.ParseClassCommon(mut self, is_expr: bool, require_name: bool): ParseResul
 // `async` (no line break after it), `*`, `get` or `set`. A modifier word that
 // no name follows is the name itself (`get() {}`, `static = 1`).
 Parser.ParseElementModifiers(mut self, is_class: bool): ParseResultError!ElementMods {
-    var m := ElementMods(is_static: false, is_async: false, is_gen: false, is_get: false, is_set: false, ts_erase: false)
+    var m := ElementMods(method_start: 0, is_static: false, is_async: false, is_gen: false, is_get: false, is_set: false, ts_erase: false)
     if is_class && self.ts {
         var is_static := false
         m.ts_erase = try self.TsSkipMemberModifiers(mut is_static)
@@ -107,6 +112,9 @@ Parser.ParseElementModifiers(mut self, is_class: bool): ParseResultError!Element
     } else {
         m.is_static = is_class && try self.TakeModifierWord("static", false, true)
     }
+    // MethodDefinition begins after the class element's static modifier,
+    // before async, *, get or set. A method named static keeps that name.
+    m.method_start = self.cur.start
     m.is_async = try self.TakeModifierWord("async", true, true)
     if self.cur.kind == TokenKind.Star {
         m.is_gen = true
@@ -258,7 +266,7 @@ Parser.ParseClassMethod(
     // The ClassBlueprint supplies the class name. The method key
     // "constructor" is never the display name of an anonymous class.
     display := if is_ctor { NoAtom } else if key.is_private { try self.PrivateDisplayName(key.atom, prefix) } else { key.atom }
-    body_id := try self.ParseMethodBody(el_start, fkind, display, m.is_get, m.is_set, true)
+    body_id := try self.ParseMethodBody(m.method_start, fkind, display, m.is_get, m.is_set, true)
     // A TypeScript overload or abstract signature: erased, and no constructor yet; a private
     // name it declared goes with it, so its implementation declares the name once.
     if body_id == TsNoBody {

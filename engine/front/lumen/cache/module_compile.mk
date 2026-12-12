@@ -17,7 +17,7 @@ view struct OfflineVerifySink {
 }
 
 impl lumen.RecordSink for OfflineVerifySink {
-    Make(mut self, rec: &lumen.CodeRecord): lumen.LumenError!u32 {
+    Make(mut self, rec: &lumen.CodeRecord, body_id: u32): lumen.LumenError!u32 {
         raw := try lumen.WriteImage(self.a, rec)
         copy := try lumen.ReadImage(self.a, raw)
         idx := Trunc[u32](Cast[u64](self.recs.Len()))

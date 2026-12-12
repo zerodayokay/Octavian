@@ -54,7 +54,7 @@ view struct ConfSink {
 }
 
 impl lumen.RecordSink for ConfSink {
-    Make(mut self, rec: &lumen.CodeRecord): lumen.LumenError!u32 {
+    Make(mut self, rec: &lumen.CodeRecord, body_id: u32): lumen.LumenError!u32 {
         img := try lumen.WriteImage(self.a, rec)
         try self.images.Push(img)
         src_caps := rec.captures.Items()

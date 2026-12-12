@@ -542,7 +542,7 @@ export ExportCleanRecords[S: lumen.RecordSink](
                 entries[j].u32_a = *mapped
             }
         }
-        sink_idx := try writer.Make(&rec)
+        sink_idx := try writer.Make(&rec, lumen.NoSourceBody)
         try idx_to_ord.Set(fn_index, sink_idx)
     }
     root_mapped := idx_to_ord.Get(&root_fn_index) else {

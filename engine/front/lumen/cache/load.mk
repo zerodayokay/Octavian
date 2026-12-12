@@ -54,12 +54,12 @@ export LumaReader.Decode[S: lumen.RecordSink, I: AtomInterner](
 ): lumen.LumenError!?(root: u32, compiled: ?lumen.CompiledModule) from a {
     entry := self.entry
     lay := self.layout
-    // The length table has already been checked against the minimum
+    // The image index has already been checked against the minimum
     // image size. Allocate once for precisely the validated count.
     var recs := try List[lumen.CodeRecord].WithCapacity(a, lay.count)
     var at := lay.hdr_bytes
     for i in 0..lay.count {
-        n := int(U32At(entry, lay.lens_at + 4 * i))
+        n := int(U32At(entry, lay.index_at + IndexEntryBytes * i))
         rec := lumen.ReadImage(a, entry[at..at + n]) else err {
             match err {
                 OutOfMemory { fail OutOfMemory }
@@ -84,7 +84,8 @@ export LumaReader.Decode[S: lumen.RecordSink, I: AtomInterner](
     made := try a.Slice[u32](lay.count)
     for i in 0..lay.count {
         ApplyRemap(mut recs.ItemsMut()[i], remap, made[..])
-        made[i] = try sink.Make(&recs.Items()[i])
+        id := U32At(entry, lay.index_at + IndexEntryBytes * i + BodyIdOffset)
+        made[i] = try sink.Make(&recs.Items()[i], id)
     }
     root := made[lay.root]
     if cm := module_opt {

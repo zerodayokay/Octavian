@@ -36,6 +36,9 @@ JobQueue.RecordScriptBytes(mut self, tb: []u8, fns: []u32, bodies: []u32) {
 /// Looks up the script source slice and `body_id` for `fn_index`, if compiled via `ScriptEvaluation` (`A10`, `L6-08`).
 export JobQueue.LookupFnBody(&self, fn_index: u32): ?(source: str, body_id: u32) from self {
     entry := self.FnBodyEntryOf(fn_index) else { return none }
+    if entry.body_id == lumen.NoSourceBody {
+        return none
+    }
     data := self.ScriptBytes(&entry) else { return none }
     s := str.From(data) else { return none }
     return some((source: s, body_id: entry.body_id))
@@ -75,8 +78,7 @@ export FunctionSource(env: mut Env, func: word.Value): ?word.Value {
     }
     idx := word.RefIndex(func)
     kind := LookShape(&*env, idx).instance_type
-    // A constructor body covers only the constructor method, not the class.
-    if !cell.IsFunctionType(kind) || kind == cell.InstanceClassConstructor {
+    if !cell.IsFunctionType(kind) {
         return none
     }
     fi := env.s.bt.CellLoadRef32(env.s.c, idx, closure.OffCaptureCount, closure.OffFunctionIndex)

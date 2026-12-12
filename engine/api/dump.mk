@@ -17,7 +17,7 @@ view struct DumpSink {
 }
 
 impl lumen.RecordSink for DumpSink {
-    Make(mut self, rec: &lumen.CodeRecord): lumen.LumenError!u32 {
+    Make(mut self, rec: &lumen.CodeRecord, body_id: u32): lumen.LumenError!u32 {
         img := try lumen.WriteImage(self.a, rec)
         try self.recs.Push(try lumen.ReadImage(self.a, img))
         return Trunc[u32](self.recs.Len())

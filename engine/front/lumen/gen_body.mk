@@ -414,7 +414,13 @@ FnGen.FinishHeader(mut self): GenError!void {
     self.cb.SetRegisters(Trunc[u16](self.lay.locals), Trunc[u16](regs))
     try self.FinishSuspends()
     self.cb.SetLength(br.length_count)
-    self.cb.SetMetadata(self.NameAtom(), br.start_pos, br.end_pos - br.start_pos)
+    // A constructor's [[SourceText]] is the entire class definition.
+    if br.kind == prism.FunctionKind.ClassConstructor || br.kind == prism.FunctionKind.DerivedConstructor {
+        cls := &self.unit.classes[int(br.enclosing_class_idx)]
+        self.cb.SetMetadata(self.NameAtom(), cls.start_pos, cls.end_pos - cls.start_pos)
+    } else {
+        self.cb.SetMetadata(self.NameAtom(), br.start_pos, br.end_pos - br.start_pos)
+    }
     for i in 0..self.lay.caps.Len() {
         ce := self.lay.caps[i]
         cap := try self.cb.AddCapture(ce.kind, ce.src_kind, ce.index)

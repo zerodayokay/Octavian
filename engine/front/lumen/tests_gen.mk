@@ -20,7 +20,7 @@ view struct KeepSink {
 }
 
 impl RecordSink for KeepSink {
-    Make(mut self, rec: &CodeRecord): LumenError!u32 {
+    Make(mut self, rec: &CodeRecord, body_id: u32): LumenError!u32 {
         enc := try rec.Encode(self.a)
         try self.recs.Push(enc)
         return Trunc[u32](self.recs.Len())

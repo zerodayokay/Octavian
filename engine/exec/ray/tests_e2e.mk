@@ -234,8 +234,8 @@ view struct E2EDebugSink {
 }
 
 impl lumen.RecordSink for E2EDebugSink {
-    Make(mut self, rec: &lumen.CodeRecord): lumen.LumenError!u32 {
-        idx := try self.inner.Make(rec)
+    Make(mut self, rec: &lumen.CodeRecord, body_id: u32): lumen.LumenError!u32 {
+        idx := try self.inner.Make(rec, body_id)
         for c in rec.captures.Items() {
             try self.caps.Push(c)
         }

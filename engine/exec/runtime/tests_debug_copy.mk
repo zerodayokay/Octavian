@@ -304,7 +304,7 @@ view struct CleanVerifySink {
 }
 
 impl lumen.RecordSink for CleanVerifySink {
-    Make(mut self, rec: &lumen.CodeRecord): lumen.LumenError!u32 {
+    Make(mut self, rec: &lumen.CodeRecord, body_id: u32): lumen.LumenError!u32 {
         if !VerifyCleanCode(rec.code.Items()) {
             self.saw_dirty = true
         }

@@ -584,13 +584,15 @@ FreezeBodies(a: &Arena, builders: mut List[BodyBuilder]): OutOfMemory![]BodyReco
 
 // Every class's private names, by id.
 FreezeClasses(a: &Arena, metas: &List[ClassMeta], decls: mut List[List[PrivateNameDecl]]): OutOfMemory![]ClassPrivateInfo from a *decls into a {
-    var out := List[ClassPrivateInfo].New(a)
+    var out := try List[ClassPrivateInfo].WithCapacity(a, metas.Len())
     for d := decls.Pop() {
         m := metas.Items()[decls.Len()]
         try out.Push(ClassPrivateInfo(
             class_id: m.class_id,
             parent_class_id: m.parent_class_id,
             owner_body_id: m.owner_body_id,
+            start_pos: m.start_pos,
+            end_pos: m.end_pos,
             decls: d.Done()[..],
         ))
     }
@@ -601,6 +603,8 @@ FreezeClasses(a: &Arena, metas: &List[ClassMeta], decls: mut List[List[PrivateNa
 
 // A class's place among the classes of the source.
 struct ClassMeta {
+    start_pos: u32
+    end_pos: u32
     class_id: u32
     parent_class_id: i32
     owner_body_id: u32

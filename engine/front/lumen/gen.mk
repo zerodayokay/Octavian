@@ -22,13 +22,17 @@ export error GenInternal(pos: u32)
 /// Everything the generator can fail with.
 export type GenError = IsolatedRejected | GenStackOverflow | GenInternal | LumenError
 
+/// A compiler-generated record with no parsed body to recompile in isolation.
+export const NoSourceBody: u32 = 0xFFFF_FFFF
+
 /// Where the generator hands each code record it makes: the sink creates the
 /// record's function, its function entry and function state record at one index, and returns that
 /// index, which the parent's `Function` constant names. The engine's sink is TrustedSink; tests
 /// keep the records.
 export interface RecordSink {
-    /// Makes `rec`'s function and returns its function index.
-    Make(mut self, rec: &CodeRecord): LumenError!u32
+    /// Make the function and return its index. The source body ID comes
+    /// from Prism, or is NoSourceBody for a synthetic constructor.
+    Make(mut self, rec: &CodeRecord, body_id: u32): LumenError!u32
 }
 
 /// The engine's sink: each record's function is made by MakeFunction, with its function state
@@ -43,7 +47,7 @@ export view struct TrustedSink {
 }
 
 impl RecordSink for TrustedSink {
-    Make(mut self, rec: &CodeRecord): LumenError!u32 {
+    Make(mut self, rec: &CodeRecord, body_id: u32): LumenError!u32 {
         return try MakeFunction(mut *self.code_table, self.store, self.a, rec)
     }
 }
@@ -335,7 +339,7 @@ CompileBody[S: RecordSink](a: &Arena, unit: &prism.ParseUnit, plan: &UnitPlan, f
     var fg := try FnGen.New(a, unit, plan, fn_index, bi)
     try fg.EmitBody()
     rec := try fg.cb.Build()
-    return try sink.Make(&rec)
+    return try sink.Make(&rec, Trunc[u32](bi))
 }
 
 // Atoms the generator recognises by name (Prism's atom ids).

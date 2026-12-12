@@ -29,7 +29,7 @@ view struct Images {
 }
 
 impl lumen.RecordSink for Images {
-    Make(mut self, rec: &lumen.CodeRecord): lumen.LumenError!u32 {
+    Make(mut self, rec: &lumen.CodeRecord, body_id: u32): lumen.LumenError!u32 {
         img := try lumen.WriteImage(self.a, rec)
         var kept := List[u8].New(self.a)
         try kept.Resize(img.Len(), 0)
@@ -346,10 +346,10 @@ test "cache: every truncation and every flipped bit of the trailer or the body i
     }
 }
 
-// Whether `w.Make(rec)` fails with BadConstEntry.
+// Whether `w.Make(rec, lumen.NoSourceBody)` fails with BadConstEntry.
 MakeRefused(w: mut LumaWriter[Images], rec: &lumen.CodeRecord): bool {
     var refused := false
-    _ = w.Make(rec) else err {
+    _ = w.Make(rec, lumen.NoSourceBody) else err {
         match err {
             lumen.BadConstEntry { refused = true }
             _ {}
@@ -374,19 +374,19 @@ test "cache: the writer refuses a Function constant naming no function made thro
     _ = self_cb.consts.AddFunction(2).Must()
     names_self := self_cb.Build().Must()
     var w_self := LumaWriter.New(a, NewImages(a), MapAtomLookup.New(a)).Must()
-    Assert(w_self.Make(&plain).Must() == 1)
+    Assert(w_self.Make(&plain, lumen.NoSourceBody).Must() == 1)
     Assert(MakeRefused(mut w_self, &names_self))
     // A root the writer never made seals no entry.
     var w_root := LumaWriter.New(a, NewImages(a), MapAtomLookup.New(a)).Must()
-    made := w_root.Make(&plain).Must()
+    made := w_root.Make(&plain, lumen.NoSourceBody).Must()
     Assert(w_root.Seal(made + 1, &key, &BuildA).entry.IsNone())
     // A parent made after the child it names seals, the child named by its ordinal, 0, not its index, 1.
     var w_ok := LumaWriter.New(a, NewImages(a), MapAtomLookup.New(a)).Must()
-    child := w_ok.Make(&plain).Must()
+    child := w_ok.Make(&plain, lumen.NoSourceBody).Must()
     var parent_cb := lumen.CodeBuilder.New(a, lumen.FunctionKind.Script, 0)
     _ = parent_cb.consts.AddFunction(child).Must()
     parent_rec := parent_cb.Build().Must()
-    parent := w_ok.Make(&parent_rec).Must()
+    parent := w_ok.Make(&parent_rec, lumen.NoSourceBody).Must()
     (entry, inner) := w_ok.Seal(parent, &key, &BuildA)
     body := Body(entry.Must())
     Assert(child == 1 && inner.recs.Len() == 2)
@@ -511,10 +511,10 @@ Gapped(a: &Arena, body: []u8, at: int, n: int): OutOfMemory![]u8 from a {
 // The offset in `body`, an entry without its trailer, of the function index in image `ordinal`'s first Function
 // constant; none when the image has none.
 FnConstAt(body: []u8, ordinal: int): ?int {
-    lens_at := body.Len() - int(U32At(body, OffAtomSecLen)) - 4 * int(U32At(body, OffCount))
+    index_at := body.Len() - int(U32At(body, OffAtomSecLen)) - IndexEntryBytes * int(U32At(body, OffCount))
     var at := AtomHeaderBytes
     for i in 0..ordinal {
-        at += int(U32At(body, lens_at + 4 * i))
+        at += int(U32At(body, index_at + IndexEntryBytes * i))
     }
     dir := at + lumen.ImageDirOffset + 8 * lumen.ImageSecConsts
     consts := at + int(U32At(body, dir))
@@ -527,28 +527,30 @@ FnConstAt(body: []u8, ordinal: int): ?int {
     return none
 }
 
-test "cache: a resealed entry whose version, count, root, length table or Function constant is wrong is a miss that makes nothing" (sys: &System) {
+test "cache: a resealed entry whose version, count, root, image index or Function constant is wrong is a miss that makes nothing" (sys: &System) {
     a := sys.arena
     body := Body(Written(a, TwoFns).Must().entry)
-    lens_at := body.Len() - int(U32At(body, OffAtomSecLen)) - 8
-    len0 := U32At(body, lens_at)
-    len1 := U32At(body, lens_at + 4)
+    index_at := body.Len() - int(U32At(body, OffAtomSecLen)) - 2 * IndexEntryBytes
+    len0 := U32At(body, index_at)
+    len1 := U32At(body, index_at + IndexEntryBytes)
     fn_at := FnConstAt(body, 1).Must()
     // As written: two functions, the root last, its Function constant naming its child, ordinal 0.
     Assert(U32At(body, OffCount) == 2 && U32At(body, OffRoot) == 1 && U32At(body, fn_at) == 0)
     Assert(LoadAlone(sys, body).Must() == Reload.Accepted)
     // Format 1 used two operands for CreateArgs. Reject it before decoding any cached function.
     Assert(LoadAlone(sys, Patched(a, body, OffVersion, 1).Must()).Must() == Reload.Miss)
+    // Source body IDs are dense and cannot exceed the function count.
+    Assert(LoadAlone(sys, Patched(a, body, index_at + BodyIdOffset, U32At(body, OffCount)).Must()).Must() == Reload.Miss)
     // The count, the root, one length.
     Assert(LoadAlone(sys, Patched(a, body, OffCount, 3).Must()).Must() == Reload.Miss)
     Assert(LoadAlone(sys, Patched(a, body, OffCount, 1).Must()).Must() == Reload.Miss)
     Assert(LoadAlone(sys, Patched(a, body, OffRoot, 2).Must()).Must() == Reload.Miss)
-    Assert(LoadAlone(sys, Patched(a, body, lens_at, len0 + 1).Must()).Must() == Reload.Miss)
+    Assert(LoadAlone(sys, Patched(a, body, index_at, len0 + 1).Must()).Must() == Reload.Miss)
     // A length past the entry's end, and bytes between the images and the table that no length covers.
-    Assert(LoadAlone(sys, Patched(a, body, lens_at + 4, len1 + 4096).Must()).Must() == Reload.Miss)
-    Assert(LoadAlone(sys, Gapped(a, body, lens_at, 8).Must()).Must() == Reload.Miss)
+    Assert(LoadAlone(sys, Patched(a, body, index_at + IndexEntryBytes, len1 + 4096).Must()).Must() == Reload.Miss)
+    Assert(LoadAlone(sys, Gapped(a, body, index_at, 8).Must()).Must() == Reload.Miss)
     // Lengths that still add up but split the images in the wrong place.
-    Assert(LoadAlone(sys, Patched(a, Patched(a, body, lens_at, len0 + 8).Must(), lens_at + 4, len1 - 8).Must()).Must() == Reload.Miss)
+    Assert(LoadAlone(sys, Patched(a, Patched(a, body, index_at, len0 + 8).Must(), index_at + IndexEntryBytes, len1 - 8).Must()).Must() == Reload.Miss)
     // A Function constant naming its own ordinal, a later one, or one far past the count.
     Assert(LoadAlone(sys, Patched(a, body, fn_at, 1).Must()).Must() == Reload.Miss)
     Assert(LoadAlone(sys, Patched(a, body, fn_at, 2).Must()).Must() == Reload.Miss)

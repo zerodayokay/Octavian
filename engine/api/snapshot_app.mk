@@ -504,8 +504,8 @@ view struct SnapCodeSink {
 }
 
 impl lumen.RecordSink for SnapCodeSink {
-    Make(mut self, rec: &lumen.CodeRecord): lumen.LumenError!u32 {
-        idx := try self.inner.Make(rec)
+    Make(mut self, rec: &lumen.CodeRecord, body_id: u32): lumen.LumenError!u32 {
+        idx := try self.inner.Make(rec, body_id)
         for c in rec.captures.Items() {
             try self.caps.Push(c)
         }
@@ -775,7 +775,7 @@ DecodeAndVerifyAppCodeBundle(
     made_map := try a.Slice[u32](Cast[int](fn_cnt))
     for i in 0..Cast[int](fn_cnt) {
         cache.ApplyRemap(mut recs.ItemsMut()[i], remap, made_map[..])
-        made_map[i] = sink.Make(&recs.Items()[i]) else err {
+        made_map[i] = sink.Make(&recs.Items()[i], lumen.NoSourceBody) else err {
             return match err {
                 OutOfMemory { fail OutOfMemory }
                 _ { fail image.CorruptPayload }

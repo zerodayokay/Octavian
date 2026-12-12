@@ -20,7 +20,7 @@ view struct DrvLumenSink {
 }
 
 impl lumen.RecordSink for DrvLumenSink {
-    Make(mut self, rec: &lumen.CodeRecord): lumen.LumenError!u32 {
+    Make(mut self, rec: &lumen.CodeRecord, body_id: u32): lumen.LumenError!u32 {
         try self.records.Push(try rec.Encode(self.a))
         return Trunc[u32](self.records.Len())
     }

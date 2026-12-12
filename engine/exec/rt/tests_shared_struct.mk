@@ -345,7 +345,7 @@ view struct RtCaptureSink {
 }
 
 impl lumen.RecordSink for RtCaptureSink {
-    Make(mut self, rec: &lumen.CodeRecord): lumen.LumenError!u32 {
+    Make(mut self, rec: &lumen.CodeRecord, body_id: u32): lumen.LumenError!u32 {
         img := try lumen.WriteImage(self.a, rec)
         self.imgs.Push(img) else {
             fail OutOfMemory

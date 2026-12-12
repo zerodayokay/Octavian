@@ -275,17 +275,30 @@ impl cache.AtomInterner for EnvAtomInterner {
 view struct ScriptSink {
     inner: lumen.TrustedSink
     made: List[u32]
+    bodies: List[u32]
     cap_end: List[u32]
     caps: List[lumen.CaptureDesc]
 }
 
+// Keep original Prism body IDs alongside the real emission order. A
+// synthetic class constructor has a source range and no parsed body.
+ScriptSink.New(inner: lumen.TrustedSink): ScriptSink from inner {
+    a := inner.a
+    return ScriptSink(
+        inner: inner,
+        made: List[u32].New(a),
+        bodies: List[u32].New(a),
+        cap_end: List[u32].New(a),
+        caps: List[lumen.CaptureDesc].New(a),
+    )
+}
+
 impl lumen.RecordSink for ScriptSink {
-    Make(mut self, rec: &lumen.CodeRecord): lumen.LumenError!u32 {
-        idx := try self.inner.Make(rec)
-        for c in rec.captures.Items() {
-            try self.caps.Push(c)
-        }
+    Make(mut self, rec: &lumen.CodeRecord, body_id: u32): lumen.LumenError!u32 {
+        idx := try self.inner.Make(rec, body_id)
+        try self.caps.Extend(rec.captures.Items())
         try self.made.Push(idx)
+        try self.bodies.Push(body_id)
         try self.cap_end.Push(Trunc[u32](self.caps.Len()))
         return idx
     }
@@ -409,7 +422,7 @@ PrepareCachedScript[C: BytecodeCache](
         }
         key := cache.KeyOf(text.AsBytes(), kind, goal, &parse_opts, build_id)
         if cached := try bcache.Get(a, &key) {
-            if hit := try TryLoadVerifiedModuleCache(env, code, a, cached, some(&key), build_id, 0) {
+            if hit := try TryLoadVerifiedModuleCache(env, code, a, cached, &key, build_id, text) {
                 return hit.fn_index
             }
             bcache.OnCorrupt(&key)
@@ -418,7 +431,7 @@ PrepareCachedScript[C: BytecodeCache](
     }
     key := cache.KeyOf(text.AsBytes(), kind, goal, &parse_opts, build_id)
     if cached := try bcache.Get(a, &key) {
-        if hit_fn := try TryLoadVerifiedCache(env, code, a, cached, &key, build_id) {
+        if hit_fn := try TryLoadVerifiedCache(env, code, a, cached, &key, build_id, text) {
             return hit_fn
         }
         bcache.OnCorrupt(&key)
@@ -434,13 +447,9 @@ TryLoadVerifiedCache(
     entry: []u8,
     key: &cache.Key,
     build_id: &cache.BuildId,
+    text: str,
 ): OutOfMemory!?u32 {
-    var sink := ScriptSink(
-        inner: lumen.TrustedSink(code_table: mut *env.code, store: code.store, a: a),
-        made: List[u32].New(a),
-        cap_end: List[u32].New(a),
-        caps: List[lumen.CaptureDesc].New(a),
-    )
+    var sink := ScriptSink.New(lumen.TrustedSink(code_table: mut *env.code, store: code.store, a: a))
     var interner := EnvAtomInterner(s: mut *env.s, atoms: env.atoms)
     root_opt := cache.LoadScript(a, entry, some(key), build_id, mut sink, mut interner) else err {
         match err {
@@ -460,6 +469,7 @@ TryLoadVerifiedCache(
             }
         }
     }
+    env.jobs.RecordScriptSources(text, sink.made.Items(), sink.bodies.Items())
     return some(root)
 }
 
@@ -562,12 +572,7 @@ CompileModuleCode(
     text: str,
     jobs: mut JobQueue,
 ): ScriptError!(cm: lumen.CompiledModule, made: []u32) from a {
-    var sink := ScriptSink(
-        inner: lumen.TrustedSink(code_table: mut *table, store: code.store, a: a),
-        made: List[u32].New(a),
-        cap_end: List[u32].New(a),
-        caps: List[lumen.CaptureDesc].New(a),
-    )
+    var sink := ScriptSink.New(lumen.TrustedSink(code_table: mut *table, store: code.store, a: a))
     cm := lumen.GenerateModuleWith(a, unit, mut sink, map) else err {
         return match err {
             OutOfMemory { fail OutOfMemory }
@@ -585,8 +590,7 @@ CompileModuleCode(
             }
         }
     }
-    post := try BodyPostOrder(a, unit.bodies)
-    jobs.RecordScriptSources(text, sink.made.Items(), post)
+    jobs.RecordScriptSources(text, sink.made.Items(), sink.bodies.Items())
     made_copy := try a.Slice[u32](sink.made.Len())
     for i in 0..sink.made.Len() {
         made_copy[i] = sink.made.Items()[i]
@@ -666,12 +670,7 @@ ParseCompileAndCache[C: BytecodeCache](
     unit := try ParseSourceChecked(env, a, name, text, kind, goal, parse_opts)
     map := try InternUnit(env, a, &unit)
     lookup := try cache.MapAtomLookup.FromUnit(a, &unit, &map)
-    inner_sink := ScriptSink(
-        inner: lumen.TrustedSink(code_table: mut *env.code, store: code.store, a: a),
-        made: List[u32].New(a),
-        cap_end: List[u32].New(a),
-        caps: List[lumen.CaptureDesc].New(a),
-    )
+    inner_sink := ScriptSink.New(lumen.TrustedSink(code_table: mut *env.code, store: code.store, a: a))
     var writer := try cache.LumaWriter.New(a, inner_sink, lookup)
     fn_index := lumen.GenerateScriptWith(a, &unit, mut writer, &map) else err {
         return match err {
@@ -692,8 +691,7 @@ ParseCompileAndCache[C: BytecodeCache](
     if sealed := sealed_opt {
         try bcache.Put(key, sealed)
     }
-    post := try BodyPostOrder(a, unit.bodies)
-    env.jobs.RecordScriptSources(text, sink.made.Items(), post)
+    env.jobs.RecordScriptSources(text, sink.made.Items(), sink.bodies.Items())
     return fn_index
 }
 
@@ -754,65 +752,10 @@ InternIn(env: mut Env, b: []u8): OutOfMemory!u32 {
     }
 }
 
-// Post-order body traversal matching `lumen.BuildBodyTree.post`.
-BodyPostOrder(a: &Arena, bodies: []prism.BodyRecord): OutOfMemory![]u32 from a {
-    n := bodies.Len()
-    start := try a.Slice[u32](n + 1)
-    for i in 0..(n + 1) {
-        start[i] = 0
-    }
-    for b in bodies {
-        if b.parent_body_id >= 0 && int(b.parent_body_id) < n {
-            start[int(b.parent_body_id) + 1] += 1
-        }
-    }
-    for i in 0..n {
-        start[i + 1] += start[i]
-    }
-    ids := try a.Slice[u32](n)
-    fill := try a.Slice[u32](n)
-    for i in 0..n {
-        fill[i] = start[i]
-    }
-    for i in 0..n {
-        p := bodies[i].parent_body_id
-        if p >= 0 && int(p) < n {
-            ids[int(fill[int(p)])] = Trunc[u32](i)
-            fill[int(p)] += 1
-        }
-    }
-    post := try a.Slice[u32](n)
-    var count := 0
-    var stack := List[u32].New(a)
-    if n > 0 {
-        try stack.Push(0)
-        fill[0] = start[0]
-    }
-    for stack.Len() > 0 {
-        top := int(stack.Items()[stack.Len() - 1])
-        if fill[top] < start[top + 1] {
-            c := ids[int(fill[top])]
-            fill[top] += 1
-            fill[int(c)] = start[int(c)]
-            try stack.Push(c)
-        } else {
-            post[count] = Trunc[u32](top)
-            count += 1
-            _ = stack.Pop()
-        }
-    }
-    return post[0..count]
-}
-
 // Generates every body of `unit` into the code table and publishes each record (LB7), children first, so a parent's
 // closure sites find their children's captures; returns the script or module body's function index.
 Compile(table: mut trusted.CodeTable, code: &ScriptCode, a: &Arena, unit: &prism.ParseUnit, map: &lumen.AtomMap, text: []u8, jobs: mut JobQueue): ScriptError!u32 {
-    var sink := ScriptSink(
-        inner: lumen.TrustedSink(code_table: mut *table, store: code.store, a: a),
-        made: List[u32].New(a),
-        cap_end: List[u32].New(a),
-        caps: List[lumen.CaptureDesc].New(a),
-    )
+    var sink := ScriptSink.New(lumen.TrustedSink(code_table: mut *table, store: code.store, a: a))
     var fn_index: u32 = 0
     var limits := ScriptLimits
     if unit.bodies.Len() > 0 && unit.bodies[0].kind == prism.FunctionKind.Module {
@@ -841,8 +784,7 @@ Compile(table: mut trusted.CodeTable, code: &ScriptCode, a: &Arena, unit: &prism
             }
         }
     }
-    post := try BodyPostOrder(a, unit.bodies)
-    jobs.RecordScriptBytes(text, sink.made.Items(), post)
+    jobs.RecordScriptBytes(text, sink.made.Items(), sink.bodies.Items())
     return fn_index
 }
 
@@ -857,12 +799,7 @@ export CompileIsolatedBody(
     imports: []lumen.ImportBindingMapEntry,
 ): ScriptError!u32 {
     map := try InternUnit(env, a, unit)
-    var sink := ScriptSink(
-        inner: lumen.TrustedSink(code_table: mut *env.code, store: code.store, a: a),
-        made: List[u32].New(a),
-        cap_end: List[u32].New(a),
-        caps: List[lumen.CaptureDesc].New(a),
-    )
+    var sink := ScriptSink.New(lumen.TrustedSink(code_table: mut *env.code, store: code.store, a: a))
     fn_index := lumen.GenerateIsolatedWith(a, unit, body_id, mut sink, &map, imports) else err {
         return match err {
             OutOfMemory { fail OutOfMemory }
