@@ -365,10 +365,12 @@ CompileEmitIselWithWasm(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFunc, 
         elem_base_scale: 0,
     )
 
+    var carry_base := false
     for bi in 0..nb {
         b := Trunc[u32](bi)
         ctx.code.enc.Bind(block_labels[bi])
-        ctx.elem_base_valid = false
+        ctx.elem_base_valid = carry_base
+        carry_base = false
         blk := f.BlockAt(b)
         var rbx_live := bi == 0 && opts.default_entry
         var k := 0
@@ -524,6 +526,14 @@ CompileEmitIselWithWasm(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFunc, 
                 try PipeEmitMovesAt(mut ctx.code.enc, f, al, helios_ir.PointAfter(ii))
                 k += 1
                 continue
+            }
+            // Inlining can leave a block boundary between successive reads.
+            // A sole fallthrough with no register moves emits no instructions.
+            // Reuse R11 only along this edge, never across a join or backedge.
+            if ctx.elem_base_valid && info.op == MopX64.Jmp && k + 1 == int(blk.ninsts) &&
+                blk.nsuccs == 1 && bi + 1 < nb && al.EdgeMoves(blk.succs_at).Len() == 0 {
+                to := f.EdgeAt(blk.succs_at).to
+                carry_base = int(to) == bi + 1 && f.BlockAt(to).npreds == 1
             }
             if info.op != MopX64.MemMacro && info.op != MopX64.ExitIf && info.op != MopX64.Exit && info.op != MopX64.LoadPropPoly && info.op != MopX64.LoadPropMega {
                 ctx.elem_base_valid = false
