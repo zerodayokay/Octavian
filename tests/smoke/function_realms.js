@@ -53,5 +53,11 @@ revocable = Proxy.revocable(nt, {
 let error;
 try { Reflect.construct(Object, [], revocable.proxy); } catch (e) { error = e; }
 check(error instanceof TypeError, "revoked newTarget");
+for (const source of ["", "thisProbe = () => this;", "eval('1')"]) {
+    const C = a.eval("var thisProbe; (class extends Object { constructor() {" + source + "} })");
+    let missing;
+    try { new C(); } catch (e) { missing = e; }
+    check(missing instanceof ReferenceError, "caller realm for missing super");
+}
 check((new Function("return globalThis"))() === globalThis, "realm restored");
 print("function realms ok");

@@ -534,15 +534,21 @@ RunDerivedBody(env: mut Env, t: &Temps, r: &Resolved, nargs: int, run: ArgRun, f
     }
     Prologue(mut *env.vs, fp, arity, regs, Trunc[u32](env.vs.ReadFrameCell(fp, stack.CellArgc)))
     res := ray.RunIn(env, fp, 0)
-    if word.IsUndefined(res) {
-        ctx := ContextOf(&*env, fp)
-        bound_this := ReceiverValue(env, fp, &ctx)
-        if word.IsSentinel(bound_this) {
-            return bound_this
-        }
-        t.Store(mut *env.vs, 3, bound_this)
+    if !word.IsUndefined(res) {
+        return res
     }
-    return res
+    // Save the binding, including an uninitialized one. ConstructRay
+    // tests it after restoring the caller's realm (10.2.2 step 15).
+    ctx := ContextOf(&*env, fp)
+    var bound_this := ReceiverBinding(env, fp, &ctx)
+    if ctx.SharedThis() {
+        bound_this = LoadCellIn(env, bound_this, false)
+    }
+    if word.IsSentinel(bound_this) {
+        return bound_this
+    }
+    t.Store(mut *env.vs, 3, bound_this)
+    return word.Undefined
 }
 
 // CallRay's [[Construct]] with F, the target, newTarget and thisArgument in temporaries 0 to 3 of `t`.
