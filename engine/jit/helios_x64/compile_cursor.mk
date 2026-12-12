@@ -24,6 +24,7 @@ PipeIteratorStep(e: mut masm_x64.Enc, off: i32, slow: masm_x64.Label, done: masm
     w32 := masm_x64.Width.W32
     w64 := masm_x64.Width.W64
     size := i32(layout.FrameWordBytes)
+    done_off := off + 2 * size
     rax := masm_x64.Gpr.Rax
     rcx := masm_x64.Gpr.Rcx
     rdx := masm_x64.Gpr.Rdx
@@ -41,7 +42,7 @@ PipeIteratorStep(e: mut masm_x64.Enc, off: i32, slow: masm_x64.Label, done: masm
     e.AluMI(masm_x64.AluOp.Cmp, w32, masm_x64.Mem.Plus(r15, Trunc[i32](layout.CxInterrupt)), 0)
     e.JccRelax(masm_x64.Cond.Ne, slow)
     e.MovImm64(rax, Trunc[i64](word.False))
-    e.AluRM(masm_x64.AluOp.Cmp, w64, rax, masm_x64.Mem.Plus(rbp, off + 2 * size))
+    e.AluRM(masm_x64.AluOp.Cmp, w64, rax, masm_x64.Mem.Plus(rbp, done_off))
     e.JccRelax(masm_x64.Cond.Ne, slow)
     e.AluMI(masm_x64.AluOp.Cmp, w32, masm_x64.Mem.Plus(rbp, off + IndexTagOff), Trunc[i32](word.HiObject))
     e.JccRelax(masm_x64.Cond.Ne, slow)
@@ -82,7 +83,7 @@ PipeIteratorStep(e: mut masm_x64.Enc, off: i32, slow: masm_x64.Label, done: masm
     e.MovRM(w32, r8, masm_x64.Mem.Indexed(r14, rax, masm_x64.Scale.S8, t.table))
     e.TestRR(w32, r8, r8)
     e.JccRelax(masm_x64.Cond.E, slow)
-    e.Lea(w64, r8, masm_x64.Mem.Indexed(r14, r8, masm_x64.Scale.S8, 0))
+    e.Lea(w64, r8, masm_x64.Mem.Indexed(r14, r8, masm_x64.Scale.S8, IselNoDisp))
     e.AluMI(masm_x64.AluOp.Cmp, w32, masm_x64.Mem.Plus(r8, Trunc[i32](layout.ObjShapeId)), Trunc[i32](cell.InternalShapeOverflowStore))
     e.JccRelax(masm_x64.Cond.Ne, slow)
     e.AluMI(masm_x64.AluOp.Cmp, w32, masm_x64.Mem.Plus(r8, Trunc[i32](cell.OffOverflowCap)), c.slots)
@@ -101,7 +102,7 @@ PipeIteratorStep(e: mut masm_x64.Enc, off: i32, slow: masm_x64.Label, done: masm
     e.MovRM(w32, r10, masm_x64.Mem.Indexed(r14, rax, masm_x64.Scale.S8, t.table))
     e.TestRR(w32, r10, r10)
     e.JccRelax(masm_x64.Cond.E, slow)
-    e.Lea(w64, r10, masm_x64.Mem.Indexed(r14, r10, masm_x64.Scale.S8, 0))
+    e.Lea(w64, r10, masm_x64.Mem.Indexed(r14, r10, masm_x64.Scale.S8, IselNoDisp))
     e.AluMI(masm_x64.AluOp.Cmp, w32, masm_x64.Mem.Plus(r10, Trunc[i32](layout.ObjShapeId)), Trunc[i32](cell.InternalShapeOverflowStore))
     e.JccRelax(masm_x64.Cond.Ne, slow)
     e.MovRM(w32, rax, masm_x64.Mem.Plus(r8, c.generation))
@@ -138,22 +139,24 @@ PipeAdvanceCursor(e: mut masm_x64.Enc, is_map: bool, slow: masm_x64.Label, done:
     r10 := masm_x64.Gpr.R10
     r11 := masm_x64.Gpr.R11
 
+    seq_off := (t.stride - 1) * size
+    meta_off := seq_off - size
     // The table contains a header, two buckets per entry, then the entries.
     e.ImulRRI(w32, r9, rdx, t.stride + 2)
     e.AluRI(masm_x64.AluOp.Add, w32, r9, t.header)
     e.AluRM(masm_x64.AluOp.Cmp, w32, r9, masm_x64.Mem.Plus(r10, Trunc[i32](cell.OffOverflowCap)))
     e.JccRelax(masm_x64.Cond.Ne, slow)
     e.ImulRRI(w32, r9, rax, t.stride)
-    e.Lea(w32, r9, masm_x64.Mem.Indexed(r9, rdx, masm_x64.Scale.S2, 0))
+    e.Lea(w32, r9, masm_x64.Mem.Indexed(r9, rdx, masm_x64.Scale.S2, IselNoDisp))
     e.Lea(w64, r10, masm_x64.Mem.Indexed(r10, r9, masm_x64.Scale.S8, t.buckets))
     e.MovImm64(r11, t.live_bit)
-    e.TestMR(w64, masm_x64.Mem.Plus(r10, (t.stride - 2) * size), r11)
+    e.TestMR(w64, masm_x64.Mem.Plus(r10, meta_off), r11)
     e.JccRelax(masm_x64.Cond.E, slow)
-    e.MovRM(w64, rdx, masm_x64.Mem.Plus(r10, (t.stride - 1) * size))
+    e.MovRM(w64, rdx, masm_x64.Mem.Plus(r10, seq_off))
     e.MovRR(w64, r11, rdx)
     e.ShiftRI(masm_x64.ShiftOp.Shr, w64, r11, t.seq_bits)
     e.JccRelax(masm_x64.Cond.Ne, slow)
-    e.MovRM(w64, r9, masm_x64.Mem.Indexed(r10, rcx, masm_x64.Scale.S8, 0))
+    e.MovRM(w64, r9, masm_x64.Mem.Indexed(r10, rcx, masm_x64.Scale.S8, IselNoDisp))
     e.AluRI(masm_x64.AluOp.Add, w32, rax, 1)
     e.MovMR(w64, masm_x64.Mem.Plus(r8, c.hint), rax)
     e.MovMR(w64, masm_x64.Mem.Plus(r8, c.last_seq), rdx)
