@@ -49,8 +49,12 @@ const MaxPromiseCaptures: u32 = 8
 
 /// Capture `j` of the function running in the native frame at `fp`.
 PromiseSlot(env: mut Env, fp: u64, j: u32): word.Value {
-    var h := HeapOf(mut *env.s)
-    return SlotIn(&h, &*env.vs, fp, j)
+    idx := word.RefIndex(env.vs.ReadFrameCell(fp, stack.CellCallee))
+    header := env.s.bt.ReadCell(env.s.c, idx, closure.OffHomeObject) else { return word.Undefined }
+    count := header.U32(closure.OffCaptureCount)
+    if j >= count { return word.Undefined }
+    method := header.Resize(closure.CaptureOffset(count)) else { return word.Undefined }
+    return method.Value(closure.CaptureOffset(j))
 }
 
 /// Capture `j` of the function running in the native frame at `fp`, over the heap view `h` and the VM stack `vs`.
