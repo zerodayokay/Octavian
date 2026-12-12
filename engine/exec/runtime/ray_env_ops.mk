@@ -203,7 +203,7 @@ ValueFitsElemCell(cell_type: u8, val: word.Value): bool {
     return !word.IsSentinel(val) && !word.IsInternalSpecial(val)
 }
 
-/// Zero-allocation fast-hit path for `GetKeyed` across dense `Int32` / `Ref32` / `Double` / `Any` stores.
+/// Non-allocating GetKeyed across dense stores and fixed numeric TypedArrays.
 /// Returns `none` on hole, out-of-bounds, non-Int32 key, or shape miss so `GenericGetKeyed` walks the prototype chain.
 export RayEnvOps.FastGetKeyedHit(
     env: mut Env,
@@ -231,6 +231,11 @@ export RayEnvOps.FastGetKeyedHit(
     cells := env.s.Cells()
     sid := cells.bt.CellLoadShapeId(cells.c, obj, cage.ObjectHeaderBytes)
     idx := Trunc[u32](raw_i)
+    if site.buf_shape_id != 0 && site.count == 1 {
+        hit := CachedTypedRead(env, &site, obj, sid, idx) else { return none }
+        env.jobs.ray_ic.keyed_hits = env.jobs.ray_ic.keyed_hits +% 1
+        return some(hit)
+    }
     var h := HeapOf(mut *env.s)
     sv := elements.ReadStore(&h, obj)
     slot_idx := sv.start +% idx
@@ -252,17 +257,8 @@ export RayEnvOps.FastGetKeyedHit(
     return none
 }
 
-const RayTaOffBuffer: u64 = cage.ObjectHeaderBytes
-const RayTaOffByteOffset: u64 = cage.ObjectHeaderBytes +% 8
-const RayTaCellMinBytes: u64 = cage.ObjectHeaderBytes +% 32
-const RayBufOffMeta: u64 = cage.ObjectHeaderBytes
-const RayBufOffExt: u64 = cage.ObjectHeaderBytes +% 8
-const RayBufCellMinBytes: u64 = cage.ObjectHeaderBytes +% 16
-const RayBufFlagDetached: u64 = u64(1) << 31
-const RayBufFlagResizable: u64 = u64(1) << 63
-const RayBufFlagNonHeapMask: u64 = (u64(1) << 34) | (u64(1) << 35) | (u64(1) << 37)
+const NonHeapBacking: u64 = FlagBufferExternalMem | FlagBufferDataStore | FlagBufferHostExt
 
-// Attempts to attach a dense-lattice or unshared TypedArray keyed IC entry without collecting (CS38).
 TryAttachRayKeyed(
     cells: string.Cells,
     ss: &shape.ShapeSpace,
@@ -299,19 +295,19 @@ TryAttachRayKeyed(
             is_array: false,
             writable: true,
         ))
-        buf_w := cells.bt.CellLoadValue(cells.c, obj, RayTaCellMinBytes, RayTaOffBuffer)
-        byte_off := cells.bt.CellLoadValue(cells.c, obj, RayTaCellMinBytes, RayTaOffByteOffset)
+        buf_w := cells.bt.CellLoadValue(cells.c, obj, TypedArrayCellBytes, OffTaBuffer)
+        byte_off := cells.bt.CellLoadValue(cells.c, obj, TypedArrayCellBytes, OffTaByteOffset)
         if word.IsObject(buf_w) && byte_off <= ic.KeyedIcMaxByteOff {
             buf_idx := word.RefIndex(buf_w)
             if HasValidRayHeader(cells.bt, buf_idx) {
                 buf_sid := cells.bt.CellLoadShapeId(cells.c, buf_idx, cage.ObjectHeaderBytes)
                 buf_rec := ss.GetShape(buf_sid)
                 if buf_rec.IsValid() && buf_rec.instance_type == cell.InstanceArrayBuffer {
-                    meta := cells.bt.CellLoadValue(cells.c, buf_idx, RayBufCellMinBytes, RayBufOffMeta)
-                    ext := cells.bt.CellLoadValue(cells.c, buf_idx, RayBufCellMinBytes, RayBufOffExt)
+                    meta := cells.bt.CellLoadValue(cells.c, buf_idx, ArrayBufferFullCellBytes, OffBufferMeta)
+                    ext := cells.bt.CellLoadValue(cells.c, buf_idx, ArrayBufferFullCellBytes, OffBufferExt)
                     store_idx := cells.bt.CellLoadRef32(cells.c, buf_idx, cage.ObjectHeaderBytes, cage.OffElements)
-                    if (meta & (RayBufFlagDetached | RayBufFlagResizable)) == 0 &&
-                        (ext & RayBufFlagNonHeapMask) == 0 && store_idx != 0 {
+                    if (meta & (FlagBufferDetached | FlagBufferResizable)) == 0 &&
+                        (ext & NonHeapBacking) == 0 && store_idx != 0 {
                         ray_ic.AttachTypedArrayBuffer(slot, fn_index, pc, buf_sid, Trunc[u32](byte_off))
                         return
                     }
@@ -371,7 +367,7 @@ export RayEnvOps.MissGetKeyed(
     return res
 }
 
-/// In-place dense writes and exact-end array appends. Only appends re-check the
+/// Fixed numeric views, in-place dense writes and exact-end array appends. Only appends re-check the
 /// inherited indexed properties. Holes, growth and widening use the generic path.
 export RayEnvOps.FastSetKeyedHit(
     env: mut Env,
@@ -399,6 +395,13 @@ export RayEnvOps.FastSetKeyedHit(
     obj := word.RefIndex(obj_val)
     cells := env.s.Cells()
     sid := cells.bt.CellLoadShapeId(cells.c, obj, cage.ObjectHeaderBytes)
+    if site.buf_shape_id != 0 && site.count == 1 {
+        if !CachedTypedWrite(&*env, &site, obj, sid, Trunc[u32](raw_i), val) {
+            return false
+        }
+        env.jobs.ray_ic.keyed_hits = env.jobs.ray_ic.keyed_hits +% 1
+        return true
+    }
     kind := cells.bt.CellLoadAux8(cells.c, obj, cage.ObjectHeaderBytes) & cage.KindMask
     store_idx := cells.bt.CellLoadRef32(cells.c, obj, cage.ObjectHeaderBytes, cage.OffElements)
     if store_idx == 0 {
