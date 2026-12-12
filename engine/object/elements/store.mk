@@ -5,6 +5,7 @@
 import oct_base.bits
 import oct_heap.cage
 import oct_heap.halo
+import oct_heap.trusted
 import oct_heap.word
 import oct_platform.vm
 import tuning
@@ -105,22 +106,32 @@ BitmapWordOffset(cap: u32, s: u32): u64 {
 /// Reads slot `s` of the store; none for a hole (E8). Int32 reads box to Int32, Ref32 to Object, and Double and Any
 /// words are returned as stored (every Double store word is safe, E8).
 export ReadSlot(h: &ObjectHeap, sv: &StoreView, s: u32): ?word.Value {
+    return ReadStoreSlot(&h.ReadCell(sv.idx, sv.size), sv, s)
+}
+
+/// Reads a numeric or tagged slot through an already checked store cell.
+/// The reader and header must describe the same live cell. Both expire
+/// before any allocation, safepoint or mutation of the source array.
+export ReadStoreSlot(reader: &trusted.CellReader, sv: &StoreView, s: u32): ?word.Value {
+    if s >= sv.cap {
+        return none
+    }
     c := CellOf(sv.kind)
     off := SlotOffset(c, s)
     if c == CellAny {
-        w := h.LoadValue(sv.idx, sv.size, off)
+        w := reader.Value(off)
         return if w == word.Hole { none } else { some(w) }
     }
     if c == CellDouble {
-        w := h.LoadValue(sv.idx, sv.size, off)
+        w := reader.Value(off)
         return if w == HoleNaN { none } else { some(w) }
     }
-    raw := h.LoadU32(sv.idx, sv.size, off)
+    raw := reader.U32(off)
     if c == CellRef32 {
         return if raw == 0 { none } else { some(word.EncodeObjectUnchecked(raw)) }
     }
     if sv.kind == KindHoleyInt32 {
-        bm := h.LoadU32(sv.idx, sv.size, BitmapWordOffset(sv.cap, s))
+        bm := reader.U32(BitmapWordOffset(sv.cap, s))
         if (bm & (u32(1) << (s & 31))) == 0 {
             return none
         }
@@ -145,25 +156,12 @@ export CopyPackedElements(h: &ObjectHeap, obj: u32, n: u32, out: mut []word.Valu
     r := h.bt.ReadCell(h.c, sv.idx, sv.size) else {
         return false
     }
-    c := CellOf(sv.kind)
+    if sv.start > sv.cap || n > sv.cap -% sv.start {
+        return false
+    }
     for i in 0..n {
-        off := SlotOffset(c, SlotOf(&sv, i))
-        if c == CellAny || c == CellDouble {
-            w := r.Value(off)
-            if (c == CellAny && w == word.Hole) || (c == CellDouble && w == HoleNaN) {
-                return false
-            }
-            out[Cast[int](i)] = w
-        } else {
-            raw := r.U32(off)
-            if c == CellRef32 {
-                if raw == 0 {
-                    return false
-                }
-                out[Cast[int](i)] = word.EncodeObjectUnchecked(raw)
-            } else {
-                out[Cast[int](i)] = bits.TagWord(word.TagInt32, raw)
-            }
+        out[Cast[int](i)] = ReadStoreSlot(&r, &sv, SlotOf(&sv, i)) else {
+            return false
         }
     }
     return true

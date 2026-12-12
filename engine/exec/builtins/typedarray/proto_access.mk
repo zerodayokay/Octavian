@@ -531,6 +531,17 @@ SetTypedArrayFromArrayLike(
     if src_len > (dst_len -% target_off) {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Source is too large for TypedArray.prototype.set")
     }
+    copied := CopyArrayLike(env, t, dst_slot, src_slot, target_off, src_len)
+    return if word.IsSentinel(copied) { copied } else { word.Undefined }
+}
+
+// Constructors, from and set share the same read, convert and write order.
+CopyArrayLike(
+    env: mut runtime.Env, t: &runtime.Temps, dst_slot: u64, src_slot: u64, target_off: u64, src_len: u64,
+): word.Value {
+    if result := CopyDenseNumbers(env, t, dst_slot, src_slot, target_off, src_len) {
+        return if word.IsSentinel(result) { result } else { t.Load(&*env.vs, dst_slot) }
+    }
     // 8. TypedArraySetElement converts every source value, even when a getter or conversion
     // detached the target or made it out of bounds. A later resize may restore the view.
     for k in 0..src_len {
@@ -546,7 +557,7 @@ SetTypedArrayFromArrayLike(
             return word.Exc
         }
     }
-    return word.Undefined
+    return t.Load(&*env.vs, dst_slot)
 }
 
 SetIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {

@@ -315,23 +315,11 @@ export InitializeTypedArrayFromElements(
             return word.Exc
         }
     }
-    if word.IsSentinel(AllocateTypedArrayBuffer(env, t, out_slot, buf_slot, tmp1_slot, tmp2_slot, kind, len)) {
-        return word.Exc
+    allocated := AllocateTypedArrayBuffer(env, t, out_slot, buf_slot, tmp1_slot, tmp2_slot, kind, len)
+    if word.IsSentinel(allocated) {
+        return allocated
     }
-    for k in 0..len {
-        p := Poll(env, k)
-        if word.IsSentinel(p) {
-            return p
-        }
-        kv := array.GetIndex(env, t.Load(&*env.vs, src_slot), k)
-        if word.IsSentinel(kv) {
-            return kv
-        }
-        if !TypedArraySetElement(env, t, out_slot, k, kv) {
-            return word.Exc
-        }
-    }
-    return t.Load(&*env.vs, out_slot)
+    return CopyArrayLike(env, t, out_slot, src_slot, 0, len)
 }
 
 /// Temporaries for concrete TypedArray constructors:
@@ -389,6 +377,10 @@ TypedArrayCtorBody(env: mut runtime.Env, fp: u64, t: &runtime.Temps, kind: Typed
         }
         if !word.IsUndefined(method) {
             t.Store(mut *env.vs, CtorScratch, method)
+            if !SpecOf(kind).is_bigint && DefaultArrayIterator(env, t, CtorScratch) &&
+                DenseNumbers(env, t, CtorSrc).IsSome() {
+                return InitializeTypedArrayFromElements(env, t, CtorOut, CtorSrc, CtorIter, CtorProto, CtorNext, kind, true)
+            }
             status := runtime.GetIteratorFromMethod(env, t, CtorSrc, CtorScratch, CtorIter, CtorNext)
             if word.IsSentinel(status) {
                 return status
@@ -568,10 +560,6 @@ const FromVal: u64 = 6
 const FromScratch: u64 = 7
 const FromCells: u64 = 8
 
-IsFromTypedArray(env: &runtime.Env, t: &runtime.Temps, slot: u64): bool {
-    return IsTypedArrayObj(env, t.Load(&*env.vs, slot))
-}
-
 FromIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     // 1. Let C be the this value. 2. If IsConstructor(C) is false, throw TypeError.
     if !IsConstructor(&*env, runtime.ThisArg(&*env, fp)) {
@@ -593,83 +581,52 @@ FromIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
         }
         if !word.IsUndefined(method) {
             t.Store(mut *env.vs, FromScratch, method)
-            status := runtime.GetIteratorFromMethod(env, t, FromSrc, FromScratch, FromIter, FromNext)
-            if word.IsSentinel(status) {
-                return status
-            }
-            drained := IteratorToListArray(env, t, FromIter, FromNext, FromList, FromVal, FromScratch)
-            if word.IsSentinel(drained) {
-                return drained
-            }
-            len := u64(array.ArrayLen(env, word.RefIndex(t.Load(&*env.vs, FromList))))
-            args := [LenWord(len)]
-            if word.IsSentinel(TypedArrayCreateFromConstructor(env, t, FromCtor, FromOut, &args)) {
-                return word.Exc
-            }
-            for k in 0..len {
-                p := Poll(env, k)
-                if word.IsSentinel(p) {
-                    return p
+            if mapping || !NumberConstructor(&*env, t.Load(&*env.vs, FromCtor)) ||
+                !DefaultArrayIterator(env, t, FromScratch) || DenseNumbers(env, t, FromSrc).IsNone() {
+                status := runtime.GetIteratorFromMethod(env, t, FromSrc, FromScratch, FromIter, FromNext)
+                if word.IsSentinel(status) {
+                    return status
                 }
-                t.Store(mut *env.vs, FromVal, array.GetIndex(env, t.Load(&*env.vs, FromList), k))
-                if word.IsSentinel(t.Load(&*env.vs, FromVal)) {
-                    return t.Load(&*env.vs, FromVal)
+                drained := IteratorToListArray(env, t, FromIter, FromNext, FromList, FromVal, FromScratch)
+                if word.IsSentinel(drained) {
+                    return drained
                 }
-                if mapping {
-                    m_args := [t.Load(&*env.vs, FromVal), LenWord(k)]
-                    t.Store(mut *env.vs, FromVal, runtime.Call(env, runtime.Arg(&*env, fp, 1), runtime.Arg(&*env, fp, 2), &m_args))
-                    if word.IsSentinel(t.Load(&*env.vs, FromVal)) {
-                        return t.Load(&*env.vs, FromVal)
-                    }
-                }
-                if !TypedArraySetElement(env, t, FromOut, k, t.Load(&*env.vs, FromVal)) {
-                    return word.Exc
-                }
+                t.Store(mut *env.vs, FromSrc, t.Load(&*env.vs, FromList))
             }
-            return t.Load(&*env.vs, FromOut)
         }
     }
-    // 7-13. Array-like path (and direct TypedArray support if @@iterator is not wired).
+    // 7-9. Without an iterator even a TypedArray is an array-like object.
+    // Its length property can be shadowed or read as zero after detachment.
     src_obj := runtime.ToObject(env, t.Load(&*env.vs, FromSrc))
     if word.IsSentinel(src_obj) {
         return src_obj
     }
     t.Store(mut *env.vs, FromSrc, src_obj)
-    src_is_ta := IsFromTypedArray(&*env, t, FromSrc)
-    var len: u64 = 0
-    if src_is_ta {
-        sw := RevalidateTypedArray(env, t, FromSrc, "Source TypedArray is detached or out of bounds") else {
-            return word.Exc
-        }
-        len = TypedArrayLength(&sw)
-    } else {
-        len = array.LengthOf(env, t.Load(&*env.vs, FromSrc)) else {
-            return word.Exc
-        }
+    len := array.LengthOf(env, src_obj) else {
+        return word.Exc
     }
     args := [LenWord(len)]
-    if word.IsSentinel(TypedArrayCreateFromConstructor(env, t, FromCtor, FromOut, &args)) {
-        return word.Exc
+    result := TypedArrayCreateFromConstructor(env, t, FromCtor, FromOut, &args)
+    if word.IsSentinel(result) {
+        return result
+    }
+    // 10-13. Map the captured list or read the live array-like source.
+    if !mapping {
+        return CopyArrayLike(env, t, FromOut, FromSrc, 0, len)
     }
     for k in 0..len {
         p := Poll(env, k)
         if word.IsSentinel(p) {
             return p
         }
-        if src_is_ta {
-            t.Store(mut *env.vs, FromVal, ReadRootedElement(env, t, FromSrc, k))
-        } else {
-            t.Store(mut *env.vs, FromVal, array.GetIndex(env, t.Load(&*env.vs, FromSrc), k))
-        }
+        t.Store(mut *env.vs, FromVal, array.GetIndex(env, t.Load(&*env.vs, FromSrc), k))
         if word.IsSentinel(t.Load(&*env.vs, FromVal)) {
             return t.Load(&*env.vs, FromVal)
         }
-        if mapping {
-            m_args := [t.Load(&*env.vs, FromVal), LenWord(k)]
-            t.Store(mut *env.vs, FromVal, runtime.Call(env, runtime.Arg(&*env, fp, 1), runtime.Arg(&*env, fp, 2), &m_args))
-            if word.IsSentinel(t.Load(&*env.vs, FromVal)) {
-                return t.Load(&*env.vs, FromVal)
-            }
+        m_args := [t.Load(&*env.vs, FromVal), LenWord(k)]
+        t.Store(mut *env.vs, FromVal, runtime.Call(env, runtime.Arg(&*env, fp, 1), runtime.Arg(&*env, fp, 2), &m_args))
+        if word.IsSentinel(t.Load(&*env.vs, FromVal)) {
+            return t.Load(&*env.vs, FromVal)
         }
         if !TypedArraySetElement(env, t, FromOut, k, t.Load(&*env.vs, FromVal)) {
             return word.Exc
