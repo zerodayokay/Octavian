@@ -144,12 +144,13 @@ MakeTypedArrayWitness(env: &Env, ta_idx: u32, inst_type: u16): TypedArrayWitness
         return DetachedTypedArrayWitness(inst_type)
     }
     meta := buf.Value(OffBufferMeta)
+    detached := (meta & FlagBufferDetached) != 0
+    resizable := (meta & FlagBufferResizable) != 0
+    raw_len := meta & BufferLenMask
     full := buf.Resize(ArrayBufferFullCellBytes) else {
         return DetachedTypedArrayWitness(inst_type)
     }
     ext := full.Value(OffBufferExt)
-    detached := (meta & FlagBufferDetached) != 0
-    raw_len := meta & BufferLenMask
     cached_len := if detached {
         u64(0)
     } else if (ext & FlagBufferLenInWasmPages) != 0 {
@@ -158,7 +159,7 @@ MakeTypedArrayWitness(env: &Env, ta_idx: u32, inst_type: u16): TypedArrayWitness
         raw_len
     }
     return TypedArrayWitness(
-        buf_shape: sid, backing: ext, resizable: (meta & FlagBufferResizable) != 0,
+        buf_shape: sid, backing: ext, resizable: resizable,
         buf_idx: buf_idx,
         inst_type: inst_type,
         byte_offset: byte_offset,
