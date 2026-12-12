@@ -122,12 +122,14 @@ request_order.js
 resized_views.js
 rest_params.js
 resume_completion.js
+resume_registers.js
 sab_atomics.js
 scalar_runs.js
 selfname.js
 set.js
 short_string_ops.js
 stack_locations.ts
+stack_pop.js
 string_methods.js
 string_search.js
 switch_int.js
