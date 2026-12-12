@@ -1,18 +1,6 @@
-// Why: Tier 0 Ray executes global/keyed ICs, object allocation, closure cells, inline
-// Ray-to-Ray calls, and safepoints directly inside $pnone without NeedsEnv exits.
-// What: RayEnvOps, FastCallPush, FastGetGlobalHit/Miss, FastSetGlobalHit/Miss,
-// FastGetKeyedHit/Miss, FastSetKeyedHit/Miss, FastNewObject, FastLd*/St*Cell*,
-// TryPushFastRayCall, PopFastRayReturn, NeedsSafepoint, and Safepoint.
-// How: pairs zero-alloc fast-hit checks with slow misses that flush registers before
-// allocating or calling generic fallbacks.
-
-// Live Tier 0 Ray `$pnone` runtime fast-path operations:
-// - Monomorphic `GlobalCell` ICs (`FastGetGlobalHit`/`MissGetGlobal`, `FastSetGlobalHit`/`MissSetGlobal`)
-// - 4-shape polymorphic dense-array ICs (`FastGetKeyedHit`/`MissGetKeyed`, `FastSetKeyedHit`/`MissSetKeyed` + `TryUndictionary`)
-// - `NewObject` with `shape.SlackTracker` (`FastNewObject`)
-// - Inline closure/local cell ops (`FastLdCapture`, `FastLdCell`, `FastStCell`, `FastLdLocalCell`, `FastStLocalCell`)
-// - Inline Ray-to-Ray call/return frame helpers (`TryPushFastRayCall`, `PopFastRayReturn`)
-// - Safepoint + interrupt poll (`FastEnvPoll`)
+// Ray handles indexed access, globals, allocation, closure cells, direct
+// calls and safepoints here. A miss flushes the live interpreter registers
+// before a helper can invoke script or collect.
 
 import ic
 import oct_front.lumen
@@ -246,17 +234,21 @@ export RayEnvOps.FastGetKeyedHit(
     }
     obj := word.RefIndex(obj_val)
     cells := env.s.Cells()
-    sid := cells.bt.CellLoadShapeId(cells.c, obj, cage.ObjectHeaderBytes)
+    receiver := cells.bt.ReadCell(cells.c, obj, cage.ObjectHeaderBytes) else { return none }
+    sid := receiver.U32(cage.OffShapeId)
     idx := Trunc[u32](raw_i)
     if site.buf_shape_id != 0 && site.count == 1 {
         hit := CachedTypedRead(env, &site, obj, sid, idx) else { return none }
         env.jobs.ray_ic.keyed_hits = env.jobs.ray_ic.keyed_hits +% 1
         return some(hit)
     }
-    var h := HeapOf(mut *env.s)
-    sv := elements.ReadStore(&h, obj)
+    kind := receiver.U8(cage.OffAux8) & cage.KindMask
+    store_idx := receiver.U32(cage.OffElements)
+    if store_idx == 0 || !elements.IsLatticeKind(kind) { return none }
+    hdr := cells.bt.ReadCell(cells.c, store_idx, elements.StoreHeaderBytes) else { return none }
+    sv := elements.LatticeView(&hdr, store_idx, kind)
     slot_idx := sv.start +% idx
-    if idx >= sv.len || slot_idx >= sv.cap {
+    if idx >= sv.len || slot_idx < sv.start || slot_idx >= sv.cap {
         return none
     }
     n := Cast[int](site.count)
@@ -265,7 +257,8 @@ export RayEnvOps.FastGetKeyedHit(
         if e.shape_id != sid || e.elem_kind != sv.kind {
             continue
         }
-        val := elements.ReadSlot(&h, &sv, slot_idx) else {
+        reader := hdr.Resize(sv.size) else { return none }
+        val := elements.ReadStoreSlot(&reader, &sv, slot_idx) else {
             return none
         }
         env.jobs.ray_ic.keyed_hits = env.jobs.ray_ic.keyed_hits +% 1
@@ -422,7 +415,8 @@ export RayEnvOps.FastSetKeyedHit(
     }
     obj := word.RefIndex(obj_val)
     cells := env.s.Cells()
-    sid := cells.bt.CellLoadShapeId(cells.c, obj, cage.ObjectHeaderBytes)
+    receiver := cells.bt.ReadCell(cells.c, obj, cage.ObjectHeaderBytes) else { return false }
+    sid := receiver.U32(cage.OffShapeId)
     if site.buf_shape_id != 0 && site.count == 1 {
         if !CachedTypedWrite(&*env, &site, obj, sid, Trunc[u32](raw_i), val) {
             return false
@@ -430,17 +424,16 @@ export RayEnvOps.FastSetKeyedHit(
         env.jobs.ray_ic.keyed_hits = env.jobs.ray_ic.keyed_hits +% 1
         return true
     }
-    kind := cells.bt.CellLoadAux8(cells.c, obj, cage.ObjectHeaderBytes) & cage.KindMask
-    store_idx := cells.bt.CellLoadRef32(cells.c, obj, cage.ObjectHeaderBytes, cage.OffElements)
-    if store_idx == 0 {
-        return false
-    }
+    kind := receiver.U8(cage.OffAux8) & cage.KindMask
+    store_idx := receiver.U32(cage.OffElements)
+    if store_idx == 0 || !elements.IsLatticeKind(kind) { return false }
     idx := Trunc[u32](raw_i)
-    store_len := cells.bt.CellLoadRef32(cells.c, store_idx, elements.StoreHeaderBytes, elements.OffStoreLength)
-    store_cap := cells.bt.CellLoadRef32(cells.c, store_idx, elements.StoreHeaderBytes, elements.OffStoreCapacity)
-    store_start := cells.bt.CellLoadRef32(cells.c, store_idx, elements.StoreHeaderBytes, elements.OffStoreStart)
+    header := cells.bt.ReadCell(cells.c, store_idx, elements.StoreHeaderBytes) else { return false }
+    store_len := header.U32(elements.OffStoreLength)
+    store_cap := header.U32(elements.OffStoreCapacity)
+    store_start := header.U32(elements.OffStoreStart)
     slot_idx := store_start +% idx
-    if idx > store_len || slot_idx >= store_cap {
+    if idx > store_len || slot_idx < store_start || slot_idx >= store_cap {
         return false
     }
     n := Cast[int](site.count)

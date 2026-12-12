@@ -75,6 +75,12 @@ export ReadStore(h: &ObjectHeap, obj: u32): StoreView {
         return DictStoreView(&t)
     }
     sh := h.ReadCell(idx, StoreHeaderBytes)
+    return LatticeView(&sh, idx, kind)
+}
+
+/// Read a lattice store's length, capacity and window from a checked
+/// header. The same reader can then be resized for ReadStoreSlot.
+export LatticeView(sh: &trusted.CellReader, idx: u32, kind: u8): StoreView {
     cap := sh.U32(OffStoreCapacity)
     return StoreView(
         idx: idx,

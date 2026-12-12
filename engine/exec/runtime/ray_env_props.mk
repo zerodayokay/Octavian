@@ -275,6 +275,23 @@ RayGetPropertyHit(env: mut Env, fn_index: u32, pc: u32, obj_val: word.Value, dyn
     slot := ic.LookupPropSlot(sites, fn_index, pc, env.realm.Id(), dynamic_key)
     if slot < 0 { return none }
     site := &sites[slot]
+    // A monomorphic data property needs one checked cell and one
+    // shape comparison. Keep getters and lazy prototypes on the
+    // shared path, including when a cached shape no longer matches.
+    if site.count == 1 && !site.megamorphic && word.IsObject(obj_val) &&
+        site.entries[0].kind == ic.PropKindOwnInline && site.key_atom != env.names.prototype {
+        e := &site.entries[0]
+        reader := env.s.bt.ReadCell(env.s.c, word.RefIndex(obj_val), u64(e.cell_size)) else { return none }
+        if reader.U32(cage.OffShapeId) != e.shape_id { return none }
+        result := reader.Value(u64(e.byte_off))
+        env.jobs.ray_ic.prop_hits = env.jobs.ray_ic.prop_hits +% 1
+        return some(result)
+    }
+    return ReadPropSite(env, obj_val, slot)
+}
+
+ReadPropSite(env: mut Env, obj_val: word.Value, slot: int): ?word.Value {
+    site := &env.jobs.ray_ic.props.Items()[slot]
     if word.IsString(obj_val) {
         if !site.megamorphic {
             for i in 0..Cast[int](site.count) {
