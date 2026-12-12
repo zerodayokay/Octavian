@@ -115,6 +115,7 @@ regexp.js
 regexp_history.js
 resized_views.js
 rest_params.js
+resume_completion.js
 sab_atomics.js
 scalar_runs.js
 selfname.js
