@@ -81,77 +81,87 @@ AsyncGenResumeNext(env: mut Env, gen_w: word.Value): word.Value {
         return word.Exc
     }
     defer Release(env, t)
-    return AsyncGenResumeNextIn(env, t, none)
+    return AsyncGenResumeNextIn(env, t, none, none)
 }
 
-// Reload both state and request queue after any call to ResolvePromise.
-AsyncGenResumeNextIn(env: mut Env, t: Temps, cache: ?mut RayFrameCache): word.Value {
+// A plain yield can supply the next request directly. Once resolution or
+// rejection can call out, reload both state and the head for each attempt.
+AsyncGenResumeNextIn(env: mut Env, t: Temps, cache: ?mut RayFrameCache, ready: ?u32): word.Value {
+    var first := ready
     for {
-        hdr := GenHeaderOf(&*env, word.RefIndex(t.Load(&*env.vs, 0)))
-        var state := GenStateOfHeader(hdr)
-        flags := GenFlagsOfHeader(hdr)
-        if state == GenStateExecuting || state == GenStateAwaitingReturn {
-            return word.Undefined
-        }
-        if !AsyncGenPeekOrPopInto(env, word.RefIndex(t.Load(&*env.vs, 0)), false, &t, 1) {
-            return word.Undefined
-        }
-
-        if state == GenStateSuspendedStart && word.UnboxInt32(t.Load(&*env.vs, 1 +% u64(AsyncReqOffMode))) != lumen.ResumeNext {
-            _ = SetGenHeader(env, &t, 0, GenKindAsyncGen, GenStateCompleted, flags)
-            DiscardGenExecution(env, &t)
-            state = GenStateCompleted
-        }
-        if state == GenStateCompleted {
-            if word.UnboxInt32(t.Load(&*env.vs, 1 +% u64(AsyncReqOffMode))) == lumen.ResumeNext {
-                t.Store(mut *env.vs, 2, word.Undefined)
-                r := AsyncGenResolveHead(env, &t, 0, 2, true)
-                if word.IsSentinel(r) {
-                    return r
-                }
-                continue
+        var flags: u32 = 0
+        if known := first {
+            flags = known
+            first = none
+        } else {
+            hdr := GenHeaderOf(&*env, word.RefIndex(t.Load(&*env.vs, 0)))
+            var state := GenStateOfHeader(hdr)
+            flags = GenFlagsOfHeader(hdr)
+            if state == GenStateExecuting || state == GenStateAwaitingReturn {
+                return word.Undefined
             }
-            if word.UnboxInt32(t.Load(&*env.vs, 1 +% u64(AsyncReqOffMode))) == lumen.ResumeThrow {
-                r := AsyncGenRejectHead(env, &t, 0, 2)
-                if word.IsSentinel(r) {
-                    return r
-                }
-                continue
+            if !AsyncGenPeekOrPopInto(env, word.RefIndex(t.Load(&*env.vs, 0)), false, &t, 1) {
+                return word.Undefined
             }
-            // mode == ResumeReturn on Completed / SuspendedStart: AsyncGeneratorAwaitReturn (27.6.3.5).
-            return AsyncGenAwaitReturn(env, &t, 0, 2)
+
+            if state == GenStateSuspendedStart && word.UnboxInt32(t.Load(&*env.vs, 1 +% u64(AsyncReqOffMode))) != lumen.ResumeNext {
+                _ = SetGenHeader(env, &t, 0, GenKindAsyncGen, GenStateCompleted, flags)
+                DiscardGenExecution(env, &t)
+                state = GenStateCompleted
+            }
+            if state == GenStateCompleted {
+                if word.UnboxInt32(t.Load(&*env.vs, 1 +% u64(AsyncReqOffMode))) == lumen.ResumeNext {
+                    t.Store(mut *env.vs, 2, word.Undefined)
+                    r := AsyncGenResolveHead(env, &t, 0, 2, true)
+                    if word.IsSentinel(r) {
+                        return r
+                    }
+                    continue
+                }
+                if word.UnboxInt32(t.Load(&*env.vs, 1 +% u64(AsyncReqOffMode))) == lumen.ResumeThrow {
+                    r := AsyncGenRejectHead(env, &t, 0, 2)
+                    if word.IsSentinel(r) {
+                        return r
+                    }
+                    continue
+                }
+                // mode == ResumeReturn on Completed / SuspendedStart: AsyncGeneratorAwaitReturn (27.6.3.5).
+                return AsyncGenAwaitReturn(env, &t, 0, 2)
+            }
         }
 
-        return ResumeQueuedRequest(env, t, flags, cache)
-    }
-}
-
-ResumeQueuedRequest(env: mut Env, t: Temps, flags: u32, cache: ?mut RayFrameCache): word.Value {
-    // SuspendedStart (with Next) or SuspendedYield (with any mode): resume generator body!
-    _ = SetGenHeader(env, &t, 0, GenKindAsyncGen, GenStateExecuting, flags)
-
-    var prev_realm: ?u32 = none
-    if env.realm.SecondaryRealmCount() != 0 {
-        callee := GenSlotGet(&*env, word.RefIndex(t.Load(&*env.vs, 0)), GenSlotCallee)
-        prev_realm = SwitchEnvToCalleeRealm(env, callee)
-    }
-    ray := env.ray else {
+        var prev_realm: ?u32 = none
+        if env.realm.SecondaryRealmCount() != 0 {
+            callee := GenSlotGet(&*env, word.RefIndex(t.Load(&*env.vs, 0)), GenSlotCallee)
+            prev_realm = SwitchEnvToCalleeRealm(env, callee)
+        }
+        ray := env.ray else {
+            RestoreEnvFromCalleeRealm(env, prev_realm)
+            return InternalIn(env)
+        }
+        frame := PushAndRestoreGenFrame(env, &t, 0) else {
+            // No JavaScript ran. Reject just this request and leave the
+            // generator suspended. Reacquire the FIFO after any host hook.
+            failure := TakeResumeError(env, &t, 2)
+            failed := word.IsSentinel(failure)
+            terminated := failure == word.Term
+            RestoreEnvFromCalleeRealm(env, prev_realm)
+            if failed { return if terminated { word.Term } else { word.Exc } }
+            rejected := AsyncGenRejectHead(env, &t, 0, 2)
+            if word.IsSentinel(rejected) { return rejected }
+            continue
+        }
+        _ = SetGenHeader(env, &t, 0, GenKindAsyncGen, GenStateExecuting, flags)
+        mode := word.UnboxInt32(t.Load(&*env.vs, 1 +% u64(AsyncReqOffMode)))
+        start := ResumeYieldAt(env, &ray, &frame, &t, mode, 2)
+        res := ray.RunWithCache(env, frame.fp, start, cache)
+        is_term := res == word.Term
         RestoreEnvFromCalleeRealm(env, prev_realm)
-        return InternalIn(env)
+        if is_term {
+            return word.Term
+        }
+        return word.Undefined
     }
-    frame := PushAndRestoreGenFrame(env, &t, 0) else {
-        RestoreEnvFromCalleeRealm(env, prev_realm)
-        return word.Exc
-    }
-    mode := word.UnboxInt32(t.Load(&*env.vs, 1 +% u64(AsyncReqOffMode)))
-    start := ResumeYieldAt(env, &ray, &frame, &t, mode, 2)
-    res := ray.RunWithCache(env, frame.fp, start, cache)
-    is_term := res == word.Term
-    RestoreEnvFromCalleeRealm(env, prev_realm)
-    if is_term {
-        return word.Term
-    }
-    return word.Undefined
 }
 
 // ECMA-262 27.6.3.5 AsyncGeneratorAwaitReturn(generator): awaits return value before settling head request.

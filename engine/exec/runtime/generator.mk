@@ -449,7 +449,7 @@ YieldAt(env: mut Env, fp: u64, x: &Exited, delegated: bool): Resume {
 ResolveYield(env: mut Env, t: &Temps, cache: ?mut RayFrameCache): word.Value {
     res := ResolveRequestIn(env, t, 0, t, 1, false)
     if word.IsSentinel(res) { return res }
-    return AsyncGenResumeNextIn(env, *t, cache)
+    return AsyncGenResumeNextIn(env, *t, cache, none)
 }
 
 // `Op.GenResumeMode mode, val`: writes `(resume_mode, resume_val)` from active generator into `(op0, op1)`.
@@ -637,6 +637,18 @@ FinishAsyncAbrupt(env: mut Env, t: &Temps, gen_slot: u64, err_slot: u64): word.V
     return AsyncGenResumeNext(env, t.Load(&*env.vs, gen_slot))
 }
 
+// A refused frame push has no script completion. Move its error into
+// scanned storage before settlement can call a rejection tracker.
+TakeResumeError(env: mut Env, t: &Temps, slot: u64): word.Value {
+    if TermPending(&*env) || HeapLost(&*env) { return word.Term }
+    MaterializePendingError(env)
+    if TermPending(&*env) || HeapLost(&*env) { return word.Term }
+    if !word.IsObject(env.s.agent_cx.pending) { return word.Exc }
+    t.Store(mut *env.vs, slot, env.s.agent_cx.pending)
+    env.s.agent_cx.pending = word.Undefined
+    return word.Undefined
+}
+
 // Resume after exactly one reaction job, with the original completion.
 AsyncResume(env: mut Env, t: Temps, is_reject: bool, cache: ?mut RayFrameCache): word.Value {
     hdr := GenHeaderOf(&*env, word.RefIndex(t.Load(&*env.vs, 0)))
@@ -660,7 +672,7 @@ AsyncResume(env: mut Env, t: Temps, is_reject: bool, cache: ?mut RayFrameCache):
             if kind == GenKindAsyncGen {
                 if advanced := TryAdvanceYield(env, t) {
                     match advanced {
-                        .ResumeNext { return ResumeQueuedRequest(env, t, flags, cache) }
+                        .ResumeNext { return AsyncGenResumeNextIn(env, t, cache, some(flags)) }
                         .Done(status) { return status }
                     }
                 }
@@ -668,10 +680,16 @@ AsyncResume(env: mut Env, t: Temps, is_reject: bool, cache: ?mut RayFrameCache):
             return ResolveYield(env, &t, cache)
         }
     }
-    _ = SetGenHeader(env, &t, 0, kind, GenStateExecuting, flags)
     frame := PushAndRestoreGenFrame(env, &t, 0) else {
-        return word.Exc
+        // The reaction has already been consumed. No caller can retry it.
+        // Complete the continuation and settle the requests it owns.
+        failure := TakeResumeError(env, &t, 1)
+        if word.IsSentinel(failure) { return failure }
+        _ = SetGenHeader(env, &t, 0, kind, GenStateCompleted, flags)
+        DiscardGenExecution(env, &t)
+        return FinishAsyncAbrupt(env, &t, 0, 1)
     }
+    _ = SetGenHeader(env, &t, 0, kind, GenStateExecuting, flags)
     frame_fp := frame.fp
     owner := ActiveAwaitPin(&*env, &frame)
     if pin := owner {
@@ -751,8 +769,6 @@ GenProtoMethodNative(env: mut Env, fp: u64, mode: i32): word.Value {
         return CreateIterResultObject(env, t.Load(&*env.vs, 1), true)
     }
 
-    _ = SetGenHeader(env, &t, 0, GenKindSync, GenStateExecuting, flags)
-
     var prev_realm: ?u32 = none
     if env.realm.SecondaryRealmCount() != 0 {
         callee := GenSlotGet(&*env, word.RefIndex(t.Load(&*env.vs, 0)), GenSlotCallee)
@@ -766,6 +782,9 @@ GenProtoMethodNative(env: mut Env, fp: u64, mode: i32): word.Value {
     frame := PushAndRestoreGenFrame(env, &t, 0) else {
         return word.Exc
     }
+    // A refused push has not entered the body. Leave the suspension
+    // intact so a caller with more stack space can retry the operation.
+    _ = SetGenHeader(env, &t, 0, GenKindSync, GenStateExecuting, flags)
     start := ResumeYieldAt(env, &ray, &frame, &t, mode, 1)
     res := ray.RunIn(env, frame.fp, start)
     if word.IsSentinel(res) {
