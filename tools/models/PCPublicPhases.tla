@@ -1,9 +1,9 @@
 --------------------------- MODULE PCPublicPhases ---------------------------
 (***************************************************************************)
-(* 02-heap.md PC1-PC5: the cluster public collector cycle, PC1 flag copy   *)
+(* Model the public cycle in halo/public_protocol.mk, including flag copy *)
 (* (and Dekker Join/StartCycle ordering), PC3 cluster marking helpers,     *)
 (* PC4 SATB flush handshake rounds, and PC5 join/leave participation.      *)
-(* Checked by TLC in T2 (HV3, VT18).                                       *)
+(* Agent join and leave are atomic here. Scheduler tests check the stores. *)
 (* Safety: flag_word active exactly from PC1 through WK7 wait; helpers     *)
 (* mark only while cycle active; PC6 sweep runs only after all active      *)
 (* agents reported, the worklist is empty, and an empty SATB drain round   *)
@@ -12,7 +12,7 @@
 (* Liveness: every public cycle that starts returns to idle (bounded SATB  *)
 (* disturbances / finite work).                                            *)
 (***************************************************************************)
-EXTENDS Naturals
+EXTENDS Naturals, FiniteSets
 
 CONSTANTS Agents,       \* set of agent slots (e.g., {a1, a2})
           Helpers,      \* cluster marking helper tasks (PC3)
@@ -26,18 +26,20 @@ VARIABLES phase,        \* "idle", "mark", "drain", "weak_wait", "weak_clear", "
           reported,     \* agents that reported their PC1 local roots
           acked,        \* agents that acked the current PC4 drain round
           work,         \* items on PublicWorklist
+          unseen,       \* unmarked cells that tracing can still discover
           satb_budget,  \* remaining concurrent SATB mutations possible before quiescent
           busy          \* marking helpers currently tracing a packet
 
-vars == <<phase, flag_on, active, copied, reported, acked, work, satb_budget, busy>>
+vars == <<phase, flag_on, active, copied, reported, acked, work, satb_budget, busy, unseen>>
 
 Init == /\ phase = "idle"
         /\ flag_on = FALSE
-        /\ active \subseteq Agents /\ active # {}
+        /\ active \in SUBSET Agents /\ active # {}
         /\ copied = {}
         /\ reported = {}
         /\ acked = {}
         /\ work = 0
+        /\ unseen = 0
         /\ satb_budget = MaxSatbEvents
         /\ busy = {}
 
@@ -49,7 +51,9 @@ StartCycle == /\ phase = "idle"
               /\ reported' = {}
               /\ acked' = {}
               /\ satb_budget' = MaxSatbEvents
-              /\ UNCHANGED <<active, copied, busy>>
+              /\ unseen' = MaxWork - work'
+              /\ copied' = {}
+              /\ UNCHANGED <<active, busy>>
 
 \* PC1: active agent copies flag_word, greys roots, and reports after local marking.
 AgentCopyAndReport(a) ==
@@ -58,7 +62,7 @@ AgentCopyAndReport(a) ==
     /\ a \notin reported
     /\ copied' = copied \cup {a}
     /\ reported' = reported \cup {a}
-    /\ UNCHANGED <<phase, flag_on, active, acked, work, satb_budget, busy>>
+    /\ UNCHANGED <<phase, flag_on, active, acked, work, satb_budget, busy, unseen>>
 
 \* PC3: cluster marking helper traces a public worklist item.
 HelperBegin(h) ==
@@ -68,11 +72,14 @@ HelperBegin(h) ==
     /\ h \notin busy
     /\ busy' = busy \cup {h}
     /\ work' = work - 1
-    /\ UNCHANGED <<phase, flag_on, active, copied, reported, acked, satb_budget>>
+    /\ UNCHANGED <<phase, flag_on, active, copied, reported, acked, satb_budget, unseen>>
 
 HelperEnd(h) ==
     /\ h \in busy
-    /\ \E pushed \in 0..1 : work' = IF work + pushed <= MaxWork THEN work + pushed ELSE work
+    /\ \E pushed \in 0..unseen :
+          /\ work + pushed <= MaxWork
+          /\ work' = work + pushed
+          /\ unseen' = unseen - pushed
     /\ busy' = busy \ {h}
     /\ UNCHANGED <<phase, flag_on, active, copied, reported, acked, satb_budget>>
 
@@ -80,12 +87,13 @@ HelperEnd(h) ==
 AgentJoin(a) ==
     /\ a \in Agents \ active
     /\ active' = active \cup {a}
-    /\ IF flag_on
-          THEN /\ copied' = copied \cup {a}
+    \* SlotJoinAt advances the report and drain stamps even in sweep.
+    /\ IF flag_on \/ phase = "sweep"
+          THEN /\ copied' = IF flag_on THEN copied \cup {a} ELSE copied
                /\ reported' = reported \cup {a}
                /\ acked' = acked \cup {a}
           ELSE /\ UNCHANGED <<copied, reported, acked>>
-    /\ UNCHANGED <<phase, flag_on, work, satb_budget, busy>>
+    /\ UNCHANGED <<phase, flag_on, work, satb_budget, busy, unseen>>
 
 \* PC5: agent exits/tears down (04 17 step 1b: leave drops slot from participation).
 AgentLeave(a) ==
@@ -95,7 +103,7 @@ AgentLeave(a) ==
     /\ copied' = copied \ {a}
     /\ reported' = reported \ {a}
     /\ acked' = acked \ {a}
-    /\ UNCHANGED <<phase, flag_on, work, satb_budget, busy>>
+    /\ UNCHANGED <<phase, flag_on, work, satb_budget, busy, unseen>>
 
 \* PC4: once all active agents reported and initial worklist is drained, start SATB flush round.
 EnterDrainRound ==
@@ -105,7 +113,7 @@ EnterDrainRound ==
     /\ active \subseteq reported
     /\ phase' = "drain"
     /\ acked' = {}
-    /\ UNCHANGED <<flag_on, active, copied, reported, work, satb_budget, busy>>
+    /\ UNCHANGED <<flag_on, active, copied, reported, work, satb_budget, busy, unseen>>
 
 \* PC4: active agent drains SATB buffer (optionally pushing public refs onto PublicWorklist) and acks round.
 AgentAckDrain(a) ==
@@ -115,10 +123,11 @@ AgentAckDrain(a) ==
     /\ acked' = acked \cup {a}
     /\ IF satb_budget > 0
           THEN \E push \in 0..1 :
-               /\ work' = IF work + push <= MaxWork THEN work + push ELSE work
+               /\ work + push <= MaxWork
+               /\ work' = work + push
                /\ satb_budget' = satb_budget - push
           ELSE UNCHANGED <<work, satb_budget>>
-    /\ UNCHANGED <<phase, flag_on, active, copied, reported, busy>>
+    /\ UNCHANGED <<phase, flag_on, active, copied, reported, busy, unseen>>
 
 \* PC4 decision: if SATB drain pushed work, return to marking; else advance to WK7 wait.
 FinishDrainRound ==
@@ -127,7 +136,7 @@ FinishDrainRound ==
     /\ IF work > 0
           THEN phase' = "mark"
           ELSE phase' = "weak_wait"
-    /\ UNCHANGED <<flag_on, active, copied, reported, acked, work, satb_budget, busy>>
+    /\ UNCHANGED <<flag_on, active, copied, reported, acked, work, satb_budget, busy, unseen>>
 
 \* WK7 wait -> WK7 clear (`flag_word` remains raised until PC6 sweep).
 EnterWeakClear ==
@@ -135,20 +144,20 @@ EnterWeakClear ==
     /\ work = 0
     /\ busy = {}
     /\ phase' = "weak_clear"
-    /\ copied' = {}
-    /\ UNCHANGED <<flag_on, active, reported, acked, work, satb_budget, busy>>
+    /\ UNCHANGED <<flag_on, active, copied, reported, acked, work, satb_budget, busy, unseen>>
 
 \* PC6 sweep -> idle (drops active marking `flag_word`).
 EnterSweep ==
     /\ phase = "weak_clear"
     /\ phase' = "sweep"
     /\ flag_on' = FALSE
-    /\ UNCHANGED <<active, copied, reported, acked, work, satb_budget, busy>>
+    /\ copied' = {}
+    /\ UNCHANGED <<active, reported, acked, work, satb_budget, busy, unseen>>
 
 FinishSweep ==
     /\ phase = "sweep"
     /\ phase' = "idle"
-    /\ UNCHANGED <<flag_on, active, copied, reported, acked, work, satb_budget, busy>>
+    /\ UNCHANGED <<flag_on, active, copied, reported, acked, work, satb_budget, busy, unseen>>
 
 Next ==
     \/ StartCycle
@@ -168,7 +177,7 @@ Spec ==
     /\ WF_vars(EnterSweep)
     /\ WF_vars(FinishSweep)
     /\ \A a \in Agents : WF_vars(AgentCopyAndReport(a)) /\ WF_vars(AgentAckDrain(a))
-    /\ \A h \in Helpers : WF_vars(HelperEnd(h))
+    /\ \A h \in Helpers : WF_vars(HelperBegin(h)) /\ WF_vars(HelperEnd(h))
 
 TypeOK ==
     /\ phase \in {"idle", "mark", "drain", "weak_wait", "weak_clear", "sweep"}
@@ -178,10 +187,12 @@ TypeOK ==
     /\ reported \subseteq Agents
     /\ acked \subseteq Agents
     /\ work \in 0..MaxWork
+    /\ unseen \in 0..MaxWork
     /\ satb_budget \in 0..MaxSatbEvents
     /\ busy \subseteq Helpers
 
 FlagWordMatchesMarking == flag_on <=> (phase \in {"mark", "drain", "weak_wait", "weak_clear"})
+ReportsRequireBarrier == flag_on => (reported \subseteq copied /\ copied \subseteq active)
 HelpersOnlyWhilePublicMarking == busy # {} => flag_on
 SweepOnlyAfterReportAndEmptyDrain ==
     phase = "sweep" => (work = 0 /\ busy = {} /\ active \subseteq reported /\ active \subseteq acked)

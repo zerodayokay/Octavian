@@ -1,10 +1,7 @@
-# GenMC pin for the heap protocol model checker (`oct_protosim models`).
-# Runs GenMC (from OCT_GENMC or `genmc` on PATH) under RC11 on Linux.
-# Provisional until GenMC is installed and verified on a Linux runner.
-
-pinned_on: 2026-11-25
+# Source checkout for the standalone GenMC model checker on Linux.
+pinned_on: 2026-12-12
 tool: genmc
-version: 0.10.1
-url: https://github.com/MPI-SWS/genmc/releases/tag/v0.10.1
+version: 0.20.0
+url: https://github.com/MPI-SWS/genmc/tree/fab5bba7d9efaf76990227c2f59d62c11c7ea2a3
 model: rc11
-commit: owed (first T2 run)
+commit: fab5bba7d9efaf76990227c2f59d62c11c7ea2a3

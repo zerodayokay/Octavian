@@ -154,14 +154,14 @@ export TlcOutcome(code: int, out: str): Outcome {
     return Outcome.Error
 }
 
-/// GenMC's outcome from its exit code and output: "No errors were detected" with 0 passes; an "Error detected"
-/// report fails; anything else did not check.
+/// GenMC prints a success summary after completing verification. A failed assertion
+/// or other reported violation fails the model. Compiler and setup errors stay distinct.
 export GenmcOutcome(code: int, out: str): Outcome {
-    if code == 0 && out.Has("No errors were detected") {
-        return Outcome.Pass
-    }
-    if out.Has("Error detected") {
+    if out.Has("Error: Safety violation!") || out.Has("Assertion violation:") || (code == 42 && out.Has("Error: ")) {
         return Outcome.Fail
+    }
+    if code == 0 && out.Has("No errors were detected.") && out.Has("Number of complete executions explored:") {
+        return Outcome.Pass
     }
     return Outcome.Error
 }

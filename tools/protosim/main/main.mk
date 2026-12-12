@@ -2,7 +2,9 @@
 // What: `Main`, `RunJob`, `RunSims`, `RunReplay`, `RunReport`, and checker process runners.
 // How: Executes pinned TLC/GenMC checks or `oct_heap.verify` protocol simulations and exits 0 only when all due models and simulations pass.
 
+import std.encoding
 import std.fs
+import std.hash
 import std.proc
 
 // The most output one checker run may write (both streams).
@@ -31,8 +33,8 @@ export Main(sys: &System) {
 RunJob(sys: &System, root: str, milestone: u32): int {
     a := sys.arena
     rows := LoadTable(sys, root) else { return 2 }
-    outcomes := RunModels(sys, root, rows.Items()) else { return 2 }
     pins := ReadPins(sys, root)
+    outcomes := RunModels(sys, root, rows.Items(), &pins) else { return 2 }
     for at in 0..rows.Len() {
         PrintModel(sys, &pins, &rows.Items()[at], outcomes.Items()[at])
     }
@@ -60,7 +62,10 @@ LoadTable(sys: &System, root: str): ?List[ModelRow] from sys {
 }
 
 // Runs every row's model; `outcomes[i]` is `rows[i]`'s.
-RunModels(sys: &System, root: str, rows: []ModelRow): ?List[Outcome] from sys {
+RunModels(sys: &System, root: str, rows: []ModelRow, pins: &Pins): ?List[Outcome] from sys {
+    if !CheckPins(sys, pins) {
+        return none
+    }
     var outcomes := List[Outcome].New(sys.arena)
     for row in rows {
         outcomes.Push(RunModel(sys, root, &row)) else { return none }
@@ -72,10 +77,17 @@ RunModels(sys: &System, root: str, rows: []ModelRow): ?List[Outcome] from sys {
 struct Pins {
     tlc: str
     genmc: str
+    jar_sha256: str
 }
 
 ReadPins(sys: &System, root: str): Pins from sys {
-    return Pins(tlc: PinnedVersion(sys, root, "tlc"), genmc: PinnedVersion(sys, root, "genmc"))
+    tlc := PinFile(sys, root, "tlc")
+    genmc := PinFile(sys, root, "genmc")
+    return Pins(
+        tlc: VersionField(tlc, "version") else { "" },
+        genmc: VersionField(genmc, "version") else { "" },
+        jar_sha256: VersionField(tlc, "sha256") else { "" },
+    )
 }
 
 // The checker's name and pinned version, as a report line prints them.
@@ -89,11 +101,51 @@ PrintModel(sys: &System, pins: &Pins, row: &ModelRow, o: Outcome) {
     sys.Print("model | {p} | {o} | {c} {v}\n", (p: row.protocol, o: o.Word(), c: pin.tool, v: pin.version)) else {}
 }
 
-// The `version:` of tools/<tool>.version, or "unpinned".
-PinnedVersion(sys: &System, root: str, tool: str): str from sys {
-    path := sys.arena.Fmt("{r}/tools/{t}.version", (r: root, t: tool)) else { return "unpinned" }
-    text := fs.ReadText(sys.arena, sys.io, path) else { return "unpinned" }
-    return VersionField(text, "version") else { "unpinned" }
+PinFile(sys: &System, root: str, tool: str): str from sys {
+    path := sys.arena.Fmt("{r}/tools/{t}.version", (r: root, t: tool)) else { return "" }
+    return fs.ReadText(sys.arena, sys.io, path) else { "" }
+}
+
+GenmcVersionMatches(out: str, version: str): bool {
+    if version.Len() == 0 {
+        return false
+    }
+    for line in out.Lines() {
+        rest := line.Trim().SplitOnce("GenMC v") else { continue }
+        if rest.before.Len() != 0 {
+            continue
+        }
+        parts := rest.after.SplitOnce(" ") else { continue }
+        return parts.before == version
+    }
+    return false
+}
+
+JarMatches(sys: &System, want: str): bool {
+    jar := sys.Env("OCT_TLC_JAR") else { return false }
+    bytes := fs.ReadBytes(sys.arena, sys.io, jar) else { return false }
+    digest := hash.Sha256(bytes)
+    actual := encoding.HexEncode(sys.arena, digest[..]) else { return false }
+    return actual == want
+}
+
+GenmcMatches(sys: &System, want: str): bool {
+    bin := sys.Env("OCT_GENMC") else { "genmc" }
+    res := proc.Run(sys.arena, sys.io, [bin, "--version"][..], b"", OutputLimit) else { return false }
+    return res.code == 0 && GenmcVersionMatches(str.From(res.stdout) else { "" }, want)
+}
+
+// Never label a result with a version read from disk without checking the tool.
+CheckPins(sys: &System, pins: &Pins): bool {
+    if pins.tlc.Len() == 0 || !JarMatches(sys, pins.jar_sha256) {
+        sys.PrintErr("oct_protosim: OCT_TLC_JAR is missing or differs from tools/tlc.version\n") else {}
+        return false
+    }
+    if !GenmcMatches(sys, pins.genmc) {
+        sys.PrintErr("oct_protosim: genmc --version must match tools/genmc.version (set OCT_GENMC)\n") else {}
+        return false
+    }
+    return true
 }
 
 // Runs one model with its checker: TLC from the jar at OCT_TLC_JAR with the model's .cfg beside it, GenMC from
@@ -114,12 +166,12 @@ RunModel(sys: &System, root: str, row: &ModelRow): Outcome {
         }
         .Genmc {
             bin := sys.Env("OCT_GENMC") else { "genmc" }
-            argv := [bin, "--rc11", file]
+            argv := [bin, "--rc11", "--disable-estimation", file]
             res := proc.Run(a, sys.io, &argv, b"", OutputLimit) else { return Outcome.Error }
             out := str.From(res.stdout) else { "" }
             err := str.From(res.stderr) else { "" }
             // GenMC reports a violation on either stream.
-            if err.Has("Error detected") {
+            if GenmcOutcome(res.code, err) == Outcome.Fail {
                 return Outcome.Fail
             }
             return GenmcOutcome(res.code, out)

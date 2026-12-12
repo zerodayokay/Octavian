@@ -98,7 +98,7 @@ export RunProtocol[P: verify.Protocol](io: Io, name: str, p: mut P, cfg: &RunCon
 
 /// The registered protocol simulations, by the protocol names of `DueProtocols` and tools/models/models.txt. The
 /// registration point: a new protocol adds its name here and its arm in `RunRegistered`.
-export const Registered: [8]str = [
+export const Registered: [12]str = [
     "BR1 BR3 buffers",
     "PC1 to PC4",
     "WK7 public weak",
@@ -107,6 +107,10 @@ export const Registered: [8]str = [
     "A25 claims",
     "A39 waiter",
     "CT11.7 poke",
+    "OS2 phases",
+    "NU5 claim",
+    "O5 hash CAS",
+    "T13 S17 order",
 ]
 
 /// Public-collector protocols implemented over `oct_base.sync` (also included in `Registered`).
@@ -126,35 +130,51 @@ export RegisteredIndex(name: str): ?int {
 RunRegistered(a: &Arena, io: Io, at: int, cfg: &RunConfig, trace: mut List[u8]): OutOfMemory!SimRow from a {
     if at == 0 {
         var race := NewDrainRace(a, false)
-        return try RunProtocol(io, Registered[0], mut race, cfg, mut *trace)
+        return try RunProtocol(io, Registered[at], mut race, cfg, mut *trace)
     }
     if at == 1 {
         var race := NewPc14Race(false)
-        return try RunProtocol(io, Registered[1], mut race, cfg, mut *trace)
+        return try RunProtocol(io, Registered[at], mut race, cfg, mut *trace)
     }
     if at == 2 {
         var race := NewWk7Race(false)
-        return try RunProtocol(io, Registered[2], mut race, cfg, mut *trace)
+        return try RunProtocol(io, Registered[at], mut race, cfg, mut *trace)
     }
     if at == 3 {
         var race := NewA14MutexRace(false)
-        return try RunProtocol(io, Registered[3], mut race, cfg, mut *trace)
+        return try RunProtocol(io, Registered[at], mut race, cfg, mut *trace)
     }
     if at == 4 {
         var race := NewA24UsersRace(false)
-        return try RunProtocol(io, Registered[4], mut race, cfg, mut *trace)
+        return try RunProtocol(io, Registered[at], mut race, cfg, mut *trace)
     }
     if at == 5 {
         var race := NewA25ClaimsRace(false)
-        return try RunProtocol(io, Registered[5], mut race, cfg, mut *trace)
+        return try RunProtocol(io, Registered[at], mut race, cfg, mut *trace)
     }
     if at == 6 {
         var race := NewA39WaiterRace(false)
-        return try RunProtocol(io, Registered[6], mut race, cfg, mut *trace)
+        return try RunProtocol(io, Registered[at], mut race, cfg, mut *trace)
     }
     if at == 7 {
         var race := NewCt117PokeRace(false)
-        return try RunProtocol(io, Registered[7], mut race, cfg, mut *trace)
+        return try RunProtocol(io, Registered[at], mut race, cfg, mut *trace)
+    }
+    if at == 8 {
+        var race := verify.NewPhaseRace(false)
+        return try RunProtocol(io, Registered[at], mut race, cfg, mut *trace)
+    }
+    if at == 9 {
+        var race := verify.NewScavengeRace(0, false)
+        return try RunProtocol(io, Registered[at], mut race, cfg, mut *trace)
+    }
+    if at == 10 {
+        var race := NewHashRace(false)
+        return try RunProtocol(io, Registered[at], mut race, cfg, mut *trace)
+    }
+    if at == 11 {
+        var race := NewPublicationRace(false)
+        return try RunProtocol(io, Registered[at], mut race, cfg, mut *trace)
     }
     // A name with no arm fails as a protocol with no tasks would, so a forgotten arm fails the run, never passes it.
     unarmed := verify.Outcome(verdict: verify.Verdict.BadTasks, code: 0, steps: 0, seed: cfg.first)

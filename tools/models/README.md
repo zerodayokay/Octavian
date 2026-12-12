@@ -1,25 +1,37 @@
-# Protocol models (02-heap.md HV3; 17-testing.md section 10)
+# Heap and agent protocol checks
 
-External models of the heap protocols, run in T2 by `oct_protosim models` (L2-26) with the checker versions pinned in
-`tools/tlc.version` and `tools/genmc.version`; never linked into the engine. `models.txt` lists each protocol, its
-checker and its file; a protocol due by the milestone with no row, or a model that fails or does not run, fails the job.
+Each row of [models.txt](models.txt) names an external model. The [simulation runner](../protosim/models/models.mk) exercises the same protocol one shared operation at a time. The two checks answer different questions. An interleaving can expose a missed wake. A memory model can also expose missing synchronization even if the interleaving looks harmless.
 
-| File | Protocol | Checker |
-|---|---|---|
-| `OS2Phases.tla`, `OS2Phases.cfg` | OS2's phases, the marking helpers and the final pause's bounded retries | TLC |
-| `nu5_claim.c` | NU5's claim of a nursery cell by two parallel scavengers | GenMC (RC11) |
-| `satb_buffers.c` | BR1's buffer hand-over and BR3's racing marks with the rescan fallback | GenMC (RC11) |
-| `o5_hash_cas.c` | O5's identity-hash compare-and-swap | GenMC (RC11) |
-| `t13_s17_order.c` | T13's breadcrumb publication and S17's monotone generalization | GenMC (RC11) |
+## Run on Linux
 
-```
-oct_protosim models --root <repository> [--milestone L3]
+Install Mk as described in [Build and test](../../doc/building.md). Provide Java on the path, the [TLC archive](../tlc.version) and a Linux build of [GenMC](../genmc.version). GenMC uses Clang to translate the small programs in this directory. None of them links into Octavian.
+
+```sh
+mk build -j 4 --release ./tools/protosim
+export OCT_TLC_JAR=/path/to/tla2tools.jar
+export OCT_GENMC=/path/to/genmc
+./oct_protosim report --milestone L8 --tier t2
 ```
 
-Environment: `OCT_TLC_JAR` (the pinned `tla2tools.jar`; `java` on PATH) and `OCT_GENMC` (else `genmc` on PATH).
+The runner verifies the jar digest and the GenMC version before running the models. A missing entry, checker failure or counterexample fails the report. To run only the deterministic scheduler, use `./oct_protosim sim`. To repeat one schedule, use `./oct_protosim replay --protocol "A24 users" --seed 42`.
 
-Results: owed. T2 is suspended (velocity mode, L-354), and neither TLC nor GenMC is installed on the development PC
-(checked 2026-11-25: `oct_protosim models --root .` printed `error` for each of the five models and exited 1). The
-first T2 run records each result with provenance (rule 12).
+## What the checks cover
 
-`a24/` holds A-24's probe (L2-12): one protocol step over `oct_base.sync` against the same step over `Atomic[T]`.
+| File | Race or state transition | Search |
+| --- | --- | ---: |
+| [OS2Phases](OS2Phases.tla) | Marking helpers, a final pause and its four retries | 213 states |
+| [PCPublicPhases](PCPublicPhases.tla) | Agent joins, roots, drain acknowledgements and the move to sweeping | 2,684 states |
+| [WK7PublicWeak](WK7PublicWeak.tla) | All four combinations of a rooted key and a live weak map | 21 states |
+| [nu5_claim.c](nu5_claim.c) | Two helpers claim one copy and publish its index and forwarding bit together | 8 executions |
+| [satb_buffers.c](satb_buffers.c) | Buffer publication and two competing marks with a rescan fallback | 2 executions |
+| [o5_hash_cas.c](o5_hash_cas.c) | Two first hashes of a shared object | 4 executions |
+| [t13_s17_order.c](t13_s17_order.c) | String index publication and field feedback after code invalidation | 24 executions |
+| [a14_mutex.c](a14_mutex.c) | One contender sets the parking bit during unlock | 4 executions |
+| [a24_users.c](a24_users.c) | A handle checks a slot as it closes and gains a new occupant | 10 executions |
+| [a25_claim.c](a25_claim.c) | A parked scan competes with an agent resuming work | 4 executions |
+| [a39_wait.c](a39_wait.c) | A waiter checks the value as the notifier locks the bucket | 3 executions |
+| [ct117_poke.c](ct117_poke.c) | Two interrupts arrive as the agent restores its stack limit | 22 executions |
+
+On 12 December 2026 the combined command above passed all 12 models and one million scheduler seeds per protocol with search depth 12. The run used x86-64 Debian under WSL, Mk 0.11.1, TLC 2.19 from the TLA+ tools 1.7.4 release, OpenJDK 21 and GenMC 0.20.0 with LLVM 19.1.7. The search column gives TLC's distinct reachable states with the checked-in configurations and GenMC's complete executions under `--rc11 --disable-estimation`. A state count and a schedule count measure different things.
+
+These models bound the number of participants and operations. For example, the private cycle allows at most three cells and two helpers. The public cycle allows three agent slots and two extra buffer pushes. The scanner claim checks a protocol used by the simulator. These checks cannot establish that every execution of a real application is safe.
