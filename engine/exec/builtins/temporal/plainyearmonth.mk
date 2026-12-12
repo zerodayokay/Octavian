@@ -213,8 +213,12 @@ AddOrSubPlainYearMonthIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps, is_su
     if !dur.weeks.IsZero() || !dur.days.IsZero() || !time_ns.IsZero() {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "PlainYearMonth arithmetic accepts only years and months")
     }
-    years := dur.years.ToI64() else { return runtime.InternalIn(env) }
-    months := dur.months.ToI64() else { return runtime.InternalIn(env) }
+    years := dur.years.ToI64() else {
+        return runtime.InternalIn(env)
+    }
+    months := dur.months.ToI64() else {
+        return runtime.InternalIn(env)
+    }
     sign: i64 = if is_sub { -1 } else { 1 }
     first := ISODate(year: ym.date.year, month: ym.date.month, day: 1)
     if !ISODateWithinLimits(first) {

@@ -95,3 +95,4 @@ private_eval pass
 module_async pass
 module_attributes pass
 module_link pass
+temporal_boundaries pass
