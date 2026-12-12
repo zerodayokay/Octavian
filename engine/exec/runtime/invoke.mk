@@ -519,6 +519,28 @@ CallRay(env: mut Env, f: word.Value, r: &Resolved, args: []word.Value, run: ArgR
     return ConstructRay(env, &t, r, args.Len(), run, fn_index, arity, regs, &ray)
 }
 
+// ECMA-262 10.2.2 [[Construct]] steps 4-11. Return from the callee's
+// context before validating its result. The popped frame still holds this
+// until another call, so copy it immediately into the caller's traced slot.
+RunDerivedBody(env: mut Env, t: &Temps, r: &Resolved, nargs: int, run: ArgRun, fn_index: u32, arity: u16, regs: u16, ray: &RayEntry): word.Value {
+    prev := SwitchEnvToCalleeRealm(env, t.Load(&*env.vs, 1))
+    defer RestoreEnvFromCalleeRealm(env, prev)
+    var rr := *r
+    rr.target = t.Load(&*env.vs, 1)
+    rr.new_target = t.Load(&*env.vs, 2)
+    rr.this = closure.TdzSpecial
+    fp := PushCalleeTemps(env, &rr, t, nargs, run, fn_index, arity, regs) else {
+        return word.Exc
+    }
+    Prologue(mut *env.vs, fp, arity, regs, Trunc[u32](env.vs.ReadFrameCell(fp, stack.CellArgc)))
+    res := ray.RunIn(env, fp, 0)
+    if word.IsUndefined(res) {
+        bound_this := env.vs.ReadReg(fp, 0)
+        t.Store(mut *env.vs, 3, bound_this)
+    }
+    return res
+}
+
 // CallRay's [[Construct]] with F, the target, newTarget and thisArgument in temporaries 0 to 3 of `t`.
 ConstructRay(env: mut Env, t: &Temps, r: &Resolved, nargs: int, run: ArgRun, fn_index: u32, arity: u16, regs: u16, ray: &RayEntry): word.Value {
     var is_derived := false
@@ -527,24 +549,8 @@ ConstructRay(env: mut Env, t: &Temps, r: &Resolved, nargs: int, run: ArgRun, fn_
             is_derived = info.kind == lumen.FunctionKind.DerivedCtor
         }
     }
-    prev_realm := SwitchEnvToCalleeRealm(env, t.Load(&*env.vs, 1))
-    defer RestoreEnvFromCalleeRealm(env, prev_realm)
     if is_derived {
-        // ECMA-262 10.2.2 [[Construct]] derived branch: `this` starts unbound (`TdzSpecial`) until `super()`.
-        var rr := *r
-        rr.target = t.Load(&*env.vs, 1)
-        rr.new_target = t.Load(&*env.vs, 2)
-        rr.this = closure.TdzSpecial
-        fp := PushCalleeTemps(env, &rr, t, nargs, run, fn_index, arity, regs) else {
-            return word.Exc
-        }
-        Prologue(mut *env.vs, fp, arity, regs, Trunc[u32](env.vs.ReadFrameCell(fp, stack.CellArgc)))
-        res := ray.RunIn(env, fp, 0)
-        // Read frame's `r0` immediately after pop (no allocation occurred since `Return` popped `fp`).
-        bound_this := env.vs.ReadReg(fp, 0)
-        // Return validation runs after the derived constructor context has
-        // been removed. Its TypeError or ReferenceError belongs to the caller.
-        RestoreEnvFromCalleeRealm(env, prev_realm)
+        res := RunDerivedBody(env, t, r, nargs, run, fn_index, arity, regs, ray)
         if word.IsSentinel(res) || word.IsObject(res) {
             return res
         }
@@ -554,11 +560,14 @@ ConstructRay(env: mut Env, t: &Temps, r: &Resolved, nargs: int, run: ArgRun, fn_
         if !word.IsUndefined(res) {
             return ThrowIn(env, ErrorKind.TypeError, "Derived constructors may only return object or undefined")
         }
+        bound_this := t.Load(&*env.vs, 3)
         if closure.IsTdz(bound_this) {
             return ThrowIn(env, ErrorKind.ReferenceError, "Must call super constructor in derived class before accessing 'this' or returning from derived constructor")
         }
         return bound_this
     }
+    prev_realm := SwitchEnvToCalleeRealm(env, t.Load(&*env.vs, 1))
+    defer RestoreEnvFromCalleeRealm(env, prev_realm)
     // 10.2.2 3. If kind is base: a. Let thisArgument be ? OrdinaryCreateFromConstructor(newTarget,
     // "%Object.prototype%").
     this := OrdinaryCreateFromConstructor(env, t.Load(&*env.vs, 2), realm.IntrinsicId.ObjectProto)

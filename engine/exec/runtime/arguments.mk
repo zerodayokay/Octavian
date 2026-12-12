@@ -158,6 +158,12 @@ ArgsIn(env: mut Env, fp: u64, mapped: bool, param_cells: []u32, buf: mut []word.
     return try ArgsFromFrame(env, fp, mapped, param_cells, mut all_args[..])
 }
 
+// Shape selection needs only presence. Read each intrinsic again at the
+// point of installation, after allocation of the arguments accessor pair.
+ArgumentsHasIntrinsic(env: &Env, id: realm.IntrinsicId): bool {
+    return word.IsObject(env.realm.GetIntrinsic(id))
+}
+
 ArgsFromFrame(env: mut Env, fp: u64, mapped: bool, param_cells: []u32, buf: mut []word.Value): vm.Error!word.Value {
     e := env.code.GetFunction(stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))) else {
         fail vm.RangeError
@@ -168,13 +174,13 @@ ArgsFromFrame(env: mut Env, fp: u64, mapped: bool, param_cells: []u32, buf: mut 
     root := try env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(t, realm.EncodeIntrinsicProto(realm.IntrinsicId.ObjectProto), Cast[u8](ArgsInlineSlots), Trunc[u8](words), env.realm.Subspace(), 0))
     var sid := try env.ss.AddDataProperty(root, env.names.length, ArgsPropAttrs)
     // 7 / 20. Use the original intrinsic even if Array.prototype.values changed.
-    has_iterator := env.names.iterator != 0 && word.IsObject(env.realm.GetIntrinsic(realm.IntrinsicId.ArrayProtoValues))
+    has_iterator := env.names.iterator != 0 && ArgumentsHasIntrinsic(&*env, realm.IntrinsicId.ArrayProtoValues)
     if has_iterator {
         sid = try env.ss.AddDataProperty(sid, env.names.iterator, ArgsPropAttrs)
     }
     // 8 / 21. The unmapped callee is a non-configurable accessor pair. In a
     // bootstrap realm with no installed builtins the thrower does not yet exist.
-    has_thrower := !mapped && word.IsObject(env.realm.GetIntrinsic(realm.IntrinsicId.ThrowTypeError))
+    has_thrower := !mapped && ArgumentsHasIntrinsic(&*env, realm.IntrinsicId.ThrowTypeError)
     if mapped {
         sid = try env.ss.AddDataProperty(sid, env.names.callee, ArgsPropAttrs)
     } else if has_thrower {
