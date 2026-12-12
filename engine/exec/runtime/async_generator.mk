@@ -60,6 +60,24 @@ AsyncGenEnqueue(env: mut Env, t: &Temps, gen_slot: u64, mode: i32, val_slot: u64
     if base_len > AsyncGenMaxQueueSlots -% AsyncReqStride {
         return Fault(env, OutOfMemory)
     }
+    // A live queue normally has room in a mixed-value store already.
+    // Commit both lengths only after writing a whole request.
+    arr := word.RefIndex(rt_t.Load(&*env.vs, 0))
+    var sv := elements.ReadStore(&h_init, arr)
+    if sv.kind == elements.KindPackedAny && sv.start == 0 && sv.len == base_len && base_len +% AsyncReqStride <= sv.cap {
+        request := [word.BoxInt32(mode), t.Load(&*env.vs, val_slot), t.Load(&*env.vs, cap_base),
+            t.Load(&*env.vs, cap_base +% 1), t.Load(&*env.vs, cap_base +% 2)]
+        for i in 0..AsyncReqStride {
+            if !elements.WriteSlot(mut h_init, &sv, base_len +% i, request[int(i)], false) {
+                return InternalIn(env)
+            }
+        }
+        len := base_len +% AsyncReqStride
+        if !elements.SetStoreLength(&h_init, mut sv, len) || !elements.SetArrayLengthField(mut h_init, arr, len) {
+            return InternalIn(env)
+        }
+        return word.Undefined
+    }
     rt_t.Store(mut *env.vs, 1, BoxU64Num(u64(base_len)))
     r0 := AsyncGenAppendI32(env, &rt_t, mode)
     if word.IsSentinel(r0) { return r0 }
@@ -72,18 +90,56 @@ AsyncGenEnqueue(env: mut Env, t: &Temps, gen_slot: u64, mode: i32, val_slot: u64
     return AsyncGenAppendSlot(env, &rt_t, t, cap_base +% 2)
 }
 
-// Advances queue head by `AsyncReqStride`, or resets `head = 0` and truncates `qarr` to length `0` when drained (B-5).
+// Queue backing arrays never escape and only contain dense, complete
+// requests. Retire the prefix in batches when the move costs no more than
+// the consumed requests. Keep a small empty store warm for the next read.
+const AsyncPrefixSlots: u32 = u32(JobPrefixThreshold) * AsyncReqStride
+const AsyncRetainSlots: u32 = AsyncPrefixSlots * 2
+// The second capture follows the queue array reference.
+const AsyncHeadOffset: u64 = closure.CaptureListBytes(1)
+
+// No allocation or call to script while the store view is in use.
+RepackAsyncRequests(h: mut elements.ObjectHeap, arr: u32, head: u32, len: u32): bool {
+    var sv := elements.ReadStore(&*h, arr)
+    if !elements.IsLatticeKind(sv.kind) || sv.len != len || sv.start > sv.cap || len > sv.cap -% sv.start || head > len {
+        return false
+    }
+    if head == len && sv.cap > AsyncRetainSlots {
+        // Let the regular array path release capacity after a large burst.
+        return false
+    }
+    remaining := len -% head
+    for i in 0..remaining {
+        v := elements.ReadSlot(&*h, &sv, sv.start +% head +% i) else { return false }
+        if !elements.WriteSlot(h, &sv, sv.start +% i, v, false) {
+            return false
+        }
+    }
+    // The old tail must stop retaining capability functions and their
+    // closures. All overwrites use the ordinary SATB and nursery barriers.
+    for i in remaining..len {
+        if !elements.WriteHole(h, &sv, sv.start +% i) {
+            return false
+        }
+    }
+    return elements.SetStoreLength(&*h, mut sv, remaining) && elements.SetArrayLengthField(h, arr, remaining)
+}
+
 AsyncGenAdvanceOrCompactHead(env: mut Env, pt: &Temps) {
     var h := HeapOf(mut *env.s)
-    qlen := elements.ArrayLength(&h, word.RefIndex(pt.Load(&*env.vs, 1)))
+    arr := word.RefIndex(pt.Load(&*env.vs, 1))
+    qlen := elements.ArrayLength(&h, arr)
     cur_head := Cast[u32](word.UnboxInt32(pt.Load(&*env.vs, 2)))
-    next_head := cur_head +% AsyncReqStride
-    if next_head < qlen {
-        _ = h.StoreValue(word.RefIndex(pt.Load(&*env.vs, 0)), closure.CaptureListBytes(2), closure.OffCaptureListWords +% 8, word.BoxInt32(Cast[i32](next_head)))
-        return
+    var next_head := cur_head +% AsyncReqStride
+    if next_head == qlen || (next_head >= AsyncPrefixSlots && next_head >= qlen -% next_head) {
+        if RepackAsyncRequests(mut h, arr, next_head, qlen) {
+            next_head = 0
+        } else if next_head == qlen {
+            _ = exotic.ArraySetLength(mut h, arr, 0, none, true, 0) else { return }
+            next_head = 0
+        }
     }
-    _ = h.StoreValue(word.RefIndex(pt.Load(&*env.vs, 0)), closure.CaptureListBytes(2), closure.OffCaptureListWords +% 8, word.BoxInt32(0))
-    _ = exotic.ArraySetLength(mut h, word.RefIndex(pt.Load(&*env.vs, 1)), 0, none, true, 0) else {}
+    _ = h.StoreValue(word.RefIndex(pt.Load(&*env.vs, 0)), closure.CaptureListBytes(2), AsyncHeadOffset, word.BoxInt32(Cast[i32](next_head)))
 }
 
 // Peeks head 5-slot request into `dst[dst_base..dst_base+5]` (returns false if empty); if `pop` is true, clears slots and advances/compacts queue.
@@ -107,6 +163,22 @@ AsyncGenPeekOrPopInto(env: mut Env, gen_idx: u32, pop: bool, dst: &Temps, dst_ba
     defer Release(env, pt)
     if Cast[u32](word.UnboxInt32(pt.Load(&*env.vs, 2))) +% AsyncReqStride > ArrayLenIn(env, word.RefIndex(pt.Load(&*env.vs, 1))) {
         return false
+    }
+    var storage := HeapOf(mut *env.s)
+    packed := elements.ReadStore(&storage, word.RefIndex(pt.Load(&*env.vs, 1)))
+    head := Cast[u32](word.UnboxInt32(pt.Load(&*env.vs, 2)))
+    if packed.kind == elements.KindPackedAny && packed.start == 0 && packed.len <= packed.cap && head +% AsyncReqStride <= packed.len {
+        for i in 0..AsyncReqStride {
+            v := elements.ReadSlot(&storage, &packed, head +% i) else { return false }
+            dst.Store(mut *env.vs, dst_base +% u64(i), v)
+            if pop && !elements.WriteSlot(mut storage, &packed, head +% i, word.Undefined, false) {
+                return false
+            }
+        }
+        if pop {
+            AsyncGenAdvanceOrCompactHead(env, &pt)
+        }
+        return true
     }
     var k: u32 = 0
     for k < AsyncReqStride {

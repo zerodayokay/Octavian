@@ -1,6 +1,6 @@
-// White-box regression tests for [B-5]`:
-// 1. `AsyncGenPeekOrPopInto` compacts `qarr` to length `0` and resets `head = 0` once drained (zero unbounded growth).
-// 2. `AsyncGenRollbackQueue` restores `qarr.length` cleanly to `base_len` on partial-write failure (`len % 5 == 0` invariant).
+// Why: A long-running async iterator may always have several requests pending.
+// What: [B-5] checks compaction before drain, full drain and rollback on error.
+// How: Track the physical array length as each popped value is checked in FIFO order.
 
 import oct_heap.word
 import oct_object.closure
@@ -30,6 +30,35 @@ AsyncGenQueueCompactionAndRollback(env: mut Env, fx: &Fixture, ck: mut string.Ch
     }
     t.Store(mut *env.vs, 2, word.EncodeObjectUnchecked(qcl))
     ck.That(GenSlotSetFrom(env, &t, 0, GenSlotAsyncQueue, 2))
+
+    // Maintain a nonempty queue over multiple compactions. A fresh object
+    // in the capability forces a reference-bearing store and write barriers.
+    env.s.nursery.Attach(env.s.c, mut *env.s.agent_cx)
+    for turn in 0..QueueTestTurns {
+        t.Store(mut *env.vs, 3, word.BoxInt32(Trunc[i32](turn)))
+        item := NewArrayIn(env)
+        ck.That(word.IsObject(item))
+        t.Store(mut *env.vs, 4, item)
+        ck.That(SetItemIn(env, &t, 4, 0, t.Load(&*env.vs, 3)))
+        ck.That(AsyncGenEnqueue(env, &t, 0, 0, 3, 4) == word.Undefined)
+        if turn < QueueTestBacklog {
+            continue
+        }
+        t.Store(mut *env.vs, 4, word.Undefined)
+        if (turn - QueueTestBacklog) % JobPrefixThreshold == 0 {
+            env.s.agent_cx.collect_due = 1
+            Safepoint(env)
+        }
+        ck.That(AsyncGenPeekOrPopInto(env, word.RefIndex(t.Load(&*env.vs, 0)), true, &t, 7))
+        expected := word.BoxInt32(Trunc[i32](turn - QueueTestBacklog))
+        ck.That(t.Load(&*env.vs, 7 +% u64(AsyncReqOffVal)) == expected)
+        ck.That(ItemIn(env, &t, 7 +% u64(AsyncReqOffPromise), 0) == expected)
+        ck.That(ArrayLenIn(env, word.RefIndex(t.Load(&*env.vs, 1))) <= u32(QueueTestMaxSlots) * AsyncReqStride)
+    }
+    for _ in 0..QueueTestBacklog {
+        ck.That(AsyncGenPeekOrPopInto(env, word.RefIndex(t.Load(&*env.vs, 0)), true, &t, 7))
+    }
+    ck.That(ArrayLenIn(env, word.RefIndex(t.Load(&*env.vs, 1))) == 0)
 
     // 1. Drain 100 sequential single-item requests and verify compaction resets `qarr.length == 0` and `head == 0` every time!
     var i: i32 = 0

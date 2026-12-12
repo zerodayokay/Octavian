@@ -23,6 +23,7 @@ FIXTURES = (
     "scan-frames", "scan-ids", "sort-pixels", "sort-samples",
     "promise-pump", "codec-base64", "codec-hex", "unicode-blocks", "proxy-calls",
     "argument-batches", "uri-payload", "uri-scalars", "object-rest",
+    "async-stream",
 )
 
 
