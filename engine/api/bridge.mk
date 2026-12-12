@@ -275,6 +275,15 @@ ExecuteEvalFullPayload(w: mut Inside, sess: mut SpawnAgentSession, fs_mod: &FsMo
             return o
         }
     }
+    if is_async {
+        InstallTest262Timers(mut w.env) else {
+            _ = sess.EndJob(&*w)
+            o.error_type = "InternalError"
+            o.message = "cannot install test262 timers"
+            return o
+        }
+    }
+    defer CancelTest262Timers(mut w.env)
     for _ in 0..inc_n {
         inc_name := ReadStrBuf(w.a, bytes, mut off) else { "" }
         inc_src := ReadStrBuf(w.a, bytes, mut off) else { "" }
@@ -314,13 +323,20 @@ ExecuteEvalFullPayload(w: mut Inside, sess: mut SpawnAgentSession, fs_mod: &FsMo
     }
     _ = sess.EndJob(&*w)
     hooks_ef := agents.SchedulerHooks.Default()
-    for !sess.terminated && !AgentTermObserved(w) && !w.HeapLost() && w.env.jobs.HasPendingAsyncWork() {
+    for !sess.terminated && !AgentTermObserved(w) && !w.HeapLost() && HasEvalWork(&*w) {
         _ = sess.DrainInbox(w)
         if sess.BeginJob() {
-            w.MicrotaskCheckpoint() else {}
+            RunEvalTurn(w) else err {
+                d := EvalErrorDetails(w, w.a, err)
+                _ = sess.EndJob(&*w)
+                o.phase = d.phase
+                o.error_type = d.error_type
+                o.message = d.message
+                return o
+            }
             _ = sess.EndJob(&*w)
         }
-        if !w.env.jobs.HasPendingAsyncWork() || sess.terminated || AgentTermObserved(w) || w.HeapLost() {
+        if !HasEvalWork(&*w) || sess.terminated || AgentTermObserved(w) || w.HeapLost() {
             break
         }
         if ib := sess.sup.inboxes {
@@ -330,8 +346,14 @@ ExecuteEvalFullPayload(w: mut Inside, sess: mut SpawnAgentSession, fs_mod: &FsMo
                 }
             }
         }
+        deadline := NextEvalDeadline(&*w)
+        if due := deadline {
+            if due <= hooks_ef.now_fn(hooks_ef.ctx) {
+                continue
+            }
+        }
         _ = sess.slot.SetIdle()
-        pres := hooks_ef.park_fn(hooks_ef.ctx, sess.slot.ParkWaker(), none)
+        pres := hooks_ef.park_fn(hooks_ef.ctx, sess.slot.ParkWaker(), deadline)
         if pres == agents.ParkResult.Cancelled || AgentTermObserved(w) {
             sess.terminated = true
             break

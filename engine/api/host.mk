@@ -20,7 +20,7 @@ import std.simd
 
 /// The host's native functions, registered after the builtins' (enter.mk): function entry
 /// `natives.Index(HostNative(i))` calls HostNatives[i].
-export const HostNatives: [51]runtime.NativeFn = [
+export const HostNatives: [53]runtime.NativeFn = [
     HostPrint,
     HostEvalScript,
     HostGc,
@@ -72,6 +72,8 @@ export const HostNatives: [51]runtime.NativeFn = [
     HostTest262AgentLeaving,
     HostTest262AgentSleep,
     HostTest262AgentMonotonicNow,
+    HostTest262SetTimeout,
+    HostTest262ClearTimeout,
 ]
 
 // HostNatives' indexes, offset in the cluster's native table by HostNative.

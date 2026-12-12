@@ -282,6 +282,11 @@ AsyncWorkerEngine(e: mut octavian.Engine, sc: &Scope, c: &WorkerCase into sc) {
     missing := Failed("", "", "async test completed without $DONE")
     cases := [
         (src: "Promise.resolve().then(function () { $DONE(); });", want: Outcome(pass: true, phase: "", error_type: "", message: "", async_done: true)),
+        (src: "var order=''; setTimeout(function(){order+='a'; Promise.resolve().then(function(){order+='b'});},0); setTimeout(function(){if(order==='pab')$DONE();},0); Promise.resolve().then(function(){order+='p'});", want: Outcome(pass: true, phase: "", error_type: "", message: "", async_done: true)),
+        (src: "var id=setTimeout(function(){$DONE('cancelled')},0);clearTimeout(id);setTimeout(function(a,b){if(a.x+b===42)$DONE();},1,{x:40},2);$262.gc();", want: Outcome(pass: true, phase: "", error_type: "", message: "", async_done: true)),
+        (src: "setTimeout(function(){throw new TypeError('timer broke')},0);", want: Failed("runtime", "TypeError", "timer broke")),
+        (src: "var id=setTimeout($DONE,0);clearTimeout(id);", want: missing),
+        (src: "setTimeout(function(){$DONE('watchdog')},1000);$DONE();", want: Outcome(pass: true, phase: "", error_type: "", message: "", async_done: true)),
         (src: "$DONE(); Promise.resolve().then(function () { $DONE('failed\\nlate'); $DONE('ignored'); $DONE(); });", want: Outcome(pass: false, phase: "", error_type: "", message: "Test262Error: failed\nlate", async_done: true)),
         (src: "$DONE('before\\ud800after');", want: Outcome(pass: false, phase: "", error_type: "", message: "Test262Error: before�after", async_done: true)),
         (src: "Promise.resolve().then(function () { print('unrelated'); });", want: missing),

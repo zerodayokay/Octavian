@@ -30,6 +30,9 @@ export view struct JobQueue {
     head: int
     draining_host: bool
     executing: bool
+    /// Optional host tasks. The host supplies the clock and runs them between checkpoints.
+    export timers: List[HostTimer]
+    export next_timer_id: u64
     dyn_natives: List[DynNativeSlot]
     kept_objects: List[word.Value]
     import_cells: List[ImportCellSlot]
@@ -160,6 +163,8 @@ JobQueue.NewCore(a: &Arena, cache: ?mut regex.ProgramCache): JobQueue from a, ca
         head: 0,
         draining_host: false,
         executing: false,
+        timers: List[HostTimer].New(a),
+        next_timer_id: 1,
         dyn_natives: List[DynNativeSlot].New(a),
         kept_objects: List[word.Value].New(a),
         import_cells: List[ImportCellSlot].New(a),

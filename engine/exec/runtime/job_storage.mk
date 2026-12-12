@@ -6,6 +6,15 @@
 import oct_heap.halo
 import oct_heap.word
 
+/// A host timeout names a pinned callback or a pinned list containing the callback
+/// and its arguments. The scheduler never holds a raw heap word over a collection.
+export struct HostTimer {
+    export id: u64
+    export deadline_ns: u64
+    export pin: u32
+    export argc: u32
+}
+
 // Allow a short consumed prefix to avoid shifting a small queue on every turn.
 // Waiting until the prefix is at least as long as the suffix amortizes the move.
 const JobPrefixThreshold: int = 64
