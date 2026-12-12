@@ -303,6 +303,8 @@ export interface LowSource {
     RayPropSite(&self, fn_index: u32, pc: u32, key_atom: u32): ?ic.PropIcSite
     /// Live Ray `KeyedIcSite` feedback for `(fn_index, pc)`, or none.
     RayKeyedSite(&self, fn_index: u32, pc: u32): ?ic.KeyedIcSite
+    /// A one-item packed push seen by the current agent, if available.
+    PackedPushSite(&self): ?ic.PackedPush
     /// Live EX8/VC7 global cell state for `(fn_index, pc, key_atom)`, or none.
     GlobalInfo(&self, fn_index: u32, pc: u32, key_atom: u32): ?LowGlobalInfo
     /// Live `ShapeSpace` classification of `shape_id`.
@@ -376,6 +378,10 @@ impl LowSource for LowStubSource {
     RayKeyedSite(&self, fn_index: u32, pc: u32): ?ic.KeyedIcSite {
         _ = fn_index
         _ = pc
+        return none
+    }
+
+    PackedPushSite(&self): ?ic.PackedPush {
         return none
     }
 

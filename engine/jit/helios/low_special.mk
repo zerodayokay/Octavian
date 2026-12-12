@@ -661,6 +661,11 @@ LowEmitCallOp[S: LowSource, V: ValidityCells](st: mut LowState, src: &S, b: mut 
     }
 
     // Builtin call intrinsics with monomorphic feedback.
+    if has_this && run.count == 1 && prof.ntargets == 1 {
+        target := LowFnIndexOf(src.NativeBase(), LowBuiltinOrdinals().push)
+        if target != LowNoOrdinal && prof.targets[0] == target &&
+            (try LowTryPush(st, src, b, g, cells, ins, callee, target)) { return true }
+    }
     if try LowEmitBuiltinCall(st, b, g, cells, src.NativeBase(), &prof, callee, this_n, &run, dest, has_this) {
         return true
     }

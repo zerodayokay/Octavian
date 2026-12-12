@@ -256,9 +256,20 @@ export const EmptyNewObjIcEntry: NewObjIcEntry = NewObjIcEntry(
     shape_id: 0,
 )
 
+/// A recent successful one-argument Array.push. Only immutable shape IDs
+/// and an element representation. No object addresses survive a safepoint.
+export struct PackedPush {
+    export realm_id: u32
+    export sid: u32
+    export array_proto: u32
+    export object_proto: u32
+    export kind: u8
+}
+
 /// Per-agent live Ray Inline Cache store : lazily sized on first probe in the agent's arena.
 /// Contains ZERO heap `word.Value` or cage object indices (safe across moving nursery GC).
 export view struct RayIcCache {
+    export push: ?PackedPush
     export globals: List[GlobalIcEntry]
     export props: List[PropIcSite]
     export keyed: List[KeyedIcSite]
@@ -282,6 +293,7 @@ export view struct RayIcCache {
 /// Creates an empty, zero-allocation `RayIcCache` bound to arena `a`.
 export RayIcCache.New(a: &Arena): RayIcCache from a {
     return RayIcCache(
+        push: none,
         globals: List[GlobalIcEntry].New(a),
         props: List[PropIcSite].New(a),
         keyed: List[KeyedIcSite].New(a),

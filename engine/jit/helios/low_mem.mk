@@ -888,7 +888,9 @@ LowRayKeyed[S: LowSource, V: ValidityCells](st: mut LowState, src: &S, b: mut Bu
         return try LowEmitTypedArrayKeyed(src, b, g, cells, ins, ent.shape_id, ent.elem_kind, is_set)
     }
     if !src.Exotic(ent.shape_id) && LowIsSupportedDenseElemKind(ent.elem_kind, is_set) {
-        return try LowEmitDenseArrayKeyed(st, b, g, cells, ins, &site, ent.shape_id, ent.elem_kind, is_set, append)
+        hint := ic.PackedPush(realm_id: 0, sid: ent.shape_id, kind: ent.elem_kind,
+            array_proto: site.append_array_proto, object_proto: site.append_object_proto)
+        return try LowEmitDenseArrayKeyed(st, b, g, cells, ins, &hint, is_set, append)
     }
     return false
 }

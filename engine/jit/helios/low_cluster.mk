@@ -482,6 +482,12 @@ impl LowSource for LowClusterSource {
         return some(site)
     }
 
+    PackedPushSite(&self): ?ic.PackedPush {
+        ric := self.ray_ic else { return none }
+        hint := ric.push else { return none }
+        return if hint.realm_id == self.realm_id { some(hint) } else { none }
+    }
+
     GlobalInfo(&self, fn_index: u32, pc: u32, key_atom: u32): ?LowGlobalInfo {
         // EX8: top-level lexical bindings in script_scope always shadow global_dict.
         if sc := self.script_scope {

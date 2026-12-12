@@ -58,6 +58,7 @@ PushFast(env: mut runtime.Env, fp: u64, argc: u64): ?word.Value {
     if !elements.SetArrayLengthField(mut h, word.RefIndex(env.vs.ReadFrameCell(fp, stack.CellThis)), Trunc[u32](len +% argc)) {
         return some(runtime.InternalIn(env))
     }
+    if argc == 1 { runtime.ObservePush(env, word.RefIndex(env.vs.ReadFrameCell(fp, stack.CellThis))) }
     return some(Num(len +% argc))
 }
 

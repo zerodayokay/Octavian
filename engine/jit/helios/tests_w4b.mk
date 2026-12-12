@@ -72,6 +72,10 @@ impl LowSource for W4bLowSource {
         return self.stub.RayKeyedSite(fn_index, pc)
     }
 
+    PackedPushSite(&self): ?ic.PackedPush {
+        return none
+    }
+
     GlobalInfo(&self, fn_index: u32, pc: u32, key_atom: u32): ?LowGlobalInfo {
         return self.stub.GlobalInfo(fn_index, pc, key_atom)
     }

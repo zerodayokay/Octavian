@@ -102,6 +102,10 @@ impl helios.LowSource for W2cGlobalSrc {
         return none
     }
 
+    PackedPushSite(&self): ?ic.PackedPush {
+        return none
+    }
+
     GlobalInfo(&self, fn_index: u32, pc: u32, key_atom: u32): ?helios.LowGlobalInfo {
         _ = fn_index
         _ = pc

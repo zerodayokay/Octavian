@@ -2,6 +2,7 @@
 // What: ProtosElementFree and TryAppendElement guard array builtins and keyed stores.
 // How: Read the live prototype chain and both lengths, then publish one barriered slot without allocating.
 
+import ic
 import oct_heap.cage
 import oct_heap.trusted
 import oct_heap.word
@@ -114,13 +115,34 @@ ObservePackedAppend(env: mut Env, slot: int, sid: u32, kind: u8) {
     if kind != elements.KindPackedInt32 || env.realm.SecondaryRealmCount() != 0 { return }
     site := &env.jobs.ray_ic.keyed.Items()[slot]
     if site.count != 1 || site.append_array_proto != 0 || site.entries[0].shape_id != sid { return }
+    hint := PackedHint(&*env, sid, kind) else { return }
+    env.jobs.ray_ic.keyed.ItemsMut()[slot].append_array_proto = hint.array_proto
+    env.jobs.ray_ic.keyed.ItemsMut()[slot].append_object_proto = hint.object_proto
+}
+
+/// Sample the receiver after the ordinary builtin has finished. A shape
+/// mismatch in optimized code returns to generic execution before writing.
+export ObservePush(env: mut Env, obj: u32) {
+    hdr := env.s.bt.ReadCell(env.s.c, obj, cage.ObjectHeaderBytes) else { return }
+    sid := hdr.U32(cage.OffShapeId)
+    kind := hdr.U8(cage.OffAux8) & cage.KindMask
+    if h := env.jobs.ray_ic.push {
+        if h.realm_id == env.realm.Id() && h.sid == sid && h.kind == kind { return }
+    }
+    if kind != elements.KindPackedInt32 && kind != elements.KindPackedRef32 && kind != elements.KindPackedAny { return }
+    if env.realm.SecondaryRealmCount() != 0 { return }
+    env.jobs.ray_ic.push = PackedHint(&*env, sid, kind)
+}
+
+PackedHint(env: &Env, sid: u32, kind: u8): ?ic.PackedPush {
     rec := env.ss.GetShape(sid)
-    if rec.prototype != realm.EncodeIntrinsicProto(realm.IntrinsicId.ArrayProto) ||
-        rec.realm_subspace != env.realm.Subspace() { return }
-    a := EmptyIndexPrototype(&*env, realm.IntrinsicId.ArrayProto, realm.EncodeIntrinsicProto(realm.IntrinsicId.ObjectProto)) else { return }
-    o := EmptyIndexPrototype(&*env, realm.IntrinsicId.ObjectProto, realm.ProtoNull) else { return }
-    env.jobs.ray_ic.keyed.ItemsMut()[slot].append_array_proto = a
-    env.jobs.ray_ic.keyed.ItemsMut()[slot].append_object_proto = o
+    if rec.instance_type != cell.InstanceArray || !shape.LengthWritable(rec.flags) ||
+        (rec.flags & (shape.ShapeFlagExtensible | shape.ShapeFlagIsPrototype | shape.ShapeFlagHasWatched)) != shape.ShapeFlagExtensible ||
+        rec.prototype != realm.EncodeIntrinsicProto(realm.IntrinsicId.ArrayProto) ||
+        rec.realm_subspace != env.realm.Subspace() { return none }
+    a := EmptyIndexPrototype(env, realm.IntrinsicId.ArrayProto, realm.EncodeIntrinsicProto(realm.IntrinsicId.ObjectProto)) else { return none }
+    o := EmptyIndexPrototype(env, realm.IntrinsicId.ObjectProto, realm.ProtoNull) else { return none }
+    return some(ic.PackedPush(realm_id: env.realm.Id(), sid: sid, array_proto: a, object_proto: o, kind: kind))
 }
 
 EmptyIndexPrototype(env: &Env, id: realm.IntrinsicId, expected: u64): ?u32 {
