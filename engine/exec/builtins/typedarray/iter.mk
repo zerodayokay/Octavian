@@ -40,6 +40,53 @@ const OffIterNextIdx: u64 = cage.ObjectHeaderBytes +% 20
 const MagicArrayIter: u64 = 0x4C58_4149_0000_0000
 const MagicMask: u64 = 0xFFFF_FFFF_0000_0000
 
+ArrayValuesBody(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
+    // ECMA-262 23.1.3.38 Array.prototype.values (sec-array.prototype.values)
+    // 1. Let O be ? ToObject(this value).
+    o := runtime.ToObject(env, runtime.ThisArg(&*env, fp))
+    if word.IsSentinel(o) {
+        return o
+    }
+    t.Store(mut *env.vs, 0, o)
+    // 2. Return CreateArrayIterator(O, value).
+    return CreateArrayIterator(env, t, 0, IterKindValues)
+}
+
+/// %Array.prototype.values% and %Array.prototype%[@@iterator] (ECMA-262 23.1.3.38).
+export ArrayValuesNative(env: mut runtime.Env, fp: u64): word.Value {
+    return runtime.WithTemps(env, fp, 0, 1, ArrayValuesBody)
+}
+
+ArrayKeysBody(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
+    // ECMA-262 23.1.3.18 Array.prototype.keys (sec-array.prototype.keys)
+    o := runtime.ToObject(env, runtime.ThisArg(&*env, fp))
+    if word.IsSentinel(o) {
+        return o
+    }
+    t.Store(mut *env.vs, 0, o)
+    return CreateArrayIterator(env, t, 0, IterKindKeys)
+}
+
+/// %Array.prototype.keys% (ECMA-262 23.1.3.18).
+export ArrayKeysNative(env: mut runtime.Env, fp: u64): word.Value {
+    return runtime.WithTemps(env, fp, 0, 1, ArrayKeysBody)
+}
+
+ArrayEntriesBody(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
+    // ECMA-262 23.1.3.6 Array.prototype.entries (sec-array.prototype.entries)
+    o := runtime.ToObject(env, runtime.ThisArg(&*env, fp))
+    if word.IsSentinel(o) {
+        return o
+    }
+    t.Store(mut *env.vs, 0, o)
+    return CreateArrayIterator(env, t, 0, IterKindEntries)
+}
+
+/// %Array.prototype.entries% (ECMA-262 23.1.3.6).
+export ArrayEntriesNative(env: mut runtime.Env, fp: u64): word.Value {
+    return runtime.WithTemps(env, fp, 0, 1, ArrayEntriesBody)
+}
+
 // ECMA-262 23.1.5.1 CreateArrayIterator (sec-createarrayiterator)
 /// Allocates an `%ArrayIteratorPrototype%` iterator over `t[target_slot]` with `kind` (`keys`/`values`/`entries`).
 export CreateArrayIterator(env: mut runtime.Env, t: &runtime.Temps, target_slot: u64, kind: u8): word.Value {

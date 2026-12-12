@@ -394,7 +394,7 @@ export const Intrinsics: []IntrinsicRow = [
     NonCtor(realm.IntrinsicId.DecodeUriComponent, "decodeURIComponent", 1, global.DecodeUriComponentNative),
     NonCtor(realm.IntrinsicId.EncodeUri, "encodeURI", 1, global.EncodeUriNative),
     NonCtor(realm.IntrinsicId.EncodeUriComponent, "encodeURIComponent", 1, global.EncodeUriComponentNative),
-    NonCtor(realm.IntrinsicId.ArrayProtoValues, "values", 0, ArrayValuesNative),
+    NonCtor(realm.IntrinsicId.ArrayProtoValues, "values", 0, typedarray.ArrayValuesNative),
     NonCtor(realm.IntrinsicId.StringProtoTrimStart, "trimStart", 0, string.StringProtoTrimStart),
     NonCtor(realm.IntrinsicId.StringProtoTrimEnd, "trimEnd", 0, string.StringProtoTrimEnd),
     NonCtor(realm.IntrinsicId.DateProtoToUtcString, "toUTCString", 0, date.DateProtoToUtcString),

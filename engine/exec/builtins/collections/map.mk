@@ -1,9 +1,10 @@
 // Why: Implements the `Map` constructor, `Map.groupBy`, `Map[Symbol.species]`, `%Map.prototype%` methods/getters, and `%MapIteratorPrototype%.next`.
 // What: `MapConstructor`, `MapGroupBy`, `MapSpecies`, `MapProtoClear`, `MapProtoDelete`, `MapProtoEntries`, `MapProtoForEach`, `MapProtoGet`, `MapProtoGetOrInsert`, `MapProtoGetOrInsertComputed`, `MapProtoHas`, `MapProtoKeys`, `MapProtoSet`, `MapProtoSize`, `MapProtoValues`, `MapIteratorNext`.
-// How: Routes iterable population through `runtime.GetIterator` + `IteratorClose` when `@@iterator` is wired, keeps all receivers, keys, callbacks, and iterators rooted in `runtime.Temps`, and polls interrupts during loops.
+// How: Routes iterable population through `runtime.GetIterator` + `IteratorClose`, keeps all receivers, keys, callbacks, and iterators rooted in `runtime.Temps`, and polls interrupts during loops.
 
 import oct_heap.word
 import oct_object.cell
+import oct_object.elements
 import oct_object.realm
 import runtime
 
@@ -50,156 +51,32 @@ AddMapPair(env: mut runtime.Env, t: &runtime.Temps): word.Value {
 
 // ECMA-262 24.1.1.2 AddEntriesFromIterable (sec-add-entries-from-iterable)
 /// Populates map `t[MCMap]` using `t[MCAdder]` from iterable `t[MCIter]`, routing through `runtime.GetIterator` +
-/// `IteratorClose` on abrupt completions when `%Symbol.iterator%` is wired (`env.names.iterator != 0`).
+/// `IteratorClose` on abrupt completions.
 AddEntriesFromIterable(env: mut runtime.Env, t: &runtime.Temps): word.Value {
-    if env.names.iterator != 0 {
-        gi := runtime.GetIterator(env, t, MCIter, MCIter, MCScratch, MCScratch2)
-        if word.IsSentinel(gi) {
-            return gi
-        }
-        var i: u64 = 0
-        for {
-            if Poll(env, i) == word.Term {
-                return word.Term
-            }
-            step := runtime.IteratorStepValue(env, t, MCIter, MCScratch, MCItem, MCScratch2)
-            if step == runtime.IterStep.Term {
-                return word.Term
-            }
-            if step == runtime.IterStep.Throw {
-                return word.Exc
-            }
-            if step == runtime.IterStep.Done {
-                return t.Load(&*env.vs, MCMap)
-            }
-            res := AddMapPair(env, t)
-            if word.IsSentinel(res) {
-                return runtime.IfAbruptCloseIterator(env, t, MCIter, MCScratch2, MCRet, res)
-            }
-            i = i +% 1
-        }
+    gi := runtime.GetIterator(env, t, MCIter, MCIter, MCScratch, MCScratch2)
+    if word.IsSentinel(gi) {
+        return gi
     }
-    match ClassifyIterable(env, t.Load(&*env.vs, MCIter)) {
-        BuiltinIterableKind.Invalid {
-            return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Map constructor argument is not iterable")
+    var i: u64 = 0
+    for {
+        if Poll(env, i) == word.Term {
+            return word.Term
         }
-        BuiltinIterableKind.Array {
-            var i: u64 = 0
-            for {
-                if Poll(env, i) == word.Term {
-                    return word.Term
-                }
-                len := ArrayLengthOf(env, t, MCIter) else {
-                    return word.Exc
-                }
-                if i >= len {
-                    return t.Load(&*env.vs, MCMap)
-                }
-                elem := ArrayGetIndex(env, t, MCIter, i)
-                if word.IsSentinel(elem) {
-                    return elem
-                }
-                t.Store(mut *env.vs, MCItem, elem)
-                res := AddMapPair(env, t)
-                if word.IsSentinel(res) {
-                    return res
-                }
-                i = i +% 1
-            }
+        step := runtime.IteratorStepValue(env, t, MCIter, MCScratch, MCItem, MCScratch2)
+        if step == runtime.IterStep.Term {
+            return word.Term
         }
-        BuiltinIterableKind.Map {
-            var cur := TableCursor(hint_idx: 0, compact_gen: 0, last_seq: 0)
-            var i: u64 = 0
-            for {
-                if Poll(env, i) == word.Term {
-                    return word.Term
-                }
-                src_idx := word.RefIndex(t.Load(&*env.vs, MCIter))
-                entry_idx := TableNextLive(&*env, src_idx, StrideMap, mut cur) else {
-                    return t.Load(&*env.vs, MCMap)
-                }
-                tbl := ViewTable(&*env, TableRefOf(&*env, src_idx), StrideMap)
-                t.Store(mut *env.vs, MCKey, EntryKey(&*env, &tbl, entry_idx))
-                t.Store(mut *env.vs, MCVal, EntryVal(&*env, &tbl, entry_idx))
-                res := runtime.Call(env, t.Load(&*env.vs, MCAdder), t.Load(&*env.vs, MCMap), &[t.Load(&*env.vs, MCKey), t.Load(&*env.vs, MCVal)])
-                if word.IsSentinel(res) {
-                    return res
-                }
-                i = i +% 1
-            }
+        if step == runtime.IterStep.Throw {
+            return word.Exc
         }
-        BuiltinIterableKind.Set {
-            var cur := TableCursor(hint_idx: 0, compact_gen: 0, last_seq: 0)
-            var i: u64 = 0
-            for {
-                if Poll(env, i) == word.Term {
-                    return word.Term
-                }
-                src_idx := word.RefIndex(t.Load(&*env.vs, MCIter))
-                entry_idx := TableNextLive(&*env, src_idx, StrideSet, mut cur) else {
-                    return t.Load(&*env.vs, MCMap)
-                }
-                tbl := ViewTable(&*env, TableRefOf(&*env, src_idx), StrideSet)
-                t.Store(mut *env.vs, MCItem, EntryKey(&*env, &tbl, entry_idx))
-                res := AddMapPair(env, t)
-                if word.IsSentinel(res) {
-                    return res
-                }
-                i = i +% 1
-            }
+        if step == runtime.IterStep.Done {
+            return t.Load(&*env.vs, MCMap)
         }
-        BuiltinIterableKind.String {
-            var pos: u64 = 0
-            var i: u64 = 0
-            for {
-                if Poll(env, i) == word.Term {
-                    return word.Term
-                }
-                step := NextStringCodePoint(env, t, MCIter, MCScratch, MCItem, mut pos)
-                if step == IterStep.Error {
-                    return word.Exc
-                }
-                if step == IterStep.Done {
-                    return t.Load(&*env.vs, MCMap)
-                }
-                res := AddMapPair(env, t)
-                if word.IsSentinel(res) {
-                    return res
-                }
-                i = i +% 1
-            }
+        res := AddMapPair(env, t)
+        if word.IsSentinel(res) {
+            return runtime.IfAbruptCloseIterator(env, t, MCIter, MCScratch2, MCRet, res)
         }
-        BuiltinIterableKind.IteratorObj {
-            next_fn := GetNamedProp(env, t, MCIter, "next")
-            if word.IsSentinel(next_fn) {
-                return next_fn
-            }
-            t.Store(mut *env.vs, MCScratch, next_fn)
-            if !runtime.IsCallable(env, t.Load(&*env.vs, MCScratch)) {
-                return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Iterator .next is not a function")
-            }
-            var i: u64 = 0
-            for {
-                if Poll(env, i) == word.Term {
-                    return word.Term
-                }
-                step := IteratorStepValue(env, t, MCIter, MCScratch, MCItem, MCScratch2)
-                if step == IterStep.Error {
-                    return word.Exc
-                }
-                if step == IterStep.Done {
-                    return t.Load(&*env.vs, MCMap)
-                }
-                res := AddMapPair(env, t)
-                if res == word.Term {
-                    return word.Term
-                }
-                if res == word.Exc {
-                    return IteratorClose(env, t, MCIter, MCScratch2, MCItem, true, false)
-                }
-                i = i +% 1
-            }
-        }
+        i = i +% 1
     }
 }
 
@@ -256,14 +133,13 @@ GroupByAppend(env: mut runtime.Env, t: &runtime.Temps): bool {
         return put.ok
     }
     t.Store(mut *env.vs, MGGroup, found.val)
-    glen := ArrayLengthOf(env, t, MGGroup) else {
-        return false
-    }
+    var h := runtime.HeapOf(mut *env.s)
+    glen := elements.ArrayLength(&h, word.RefIndex(t.Load(&*env.vs, MGGroup)))
     if glen >= 0xFFFF_FFFF {
         _ = runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Group array exceeds maximum length")
         return false
     }
-    return runtime.SetItemIn(env, t, MGGroup, Trunc[u32](glen), t.Load(&*env.vs, MGItem))
+    return runtime.SetItemIn(env, t, MGGroup, glen, t.Load(&*env.vs, MGItem))
 }
 
 /// Boxes non-negative loop index `k` as a JS number.
@@ -289,197 +165,43 @@ export MapGroupBy(env: mut runtime.Env, fp: u64): word.Value {
     defer runtime.Release(env, t)
     t.Store(mut *env.vs, MGItems, runtime.Arg(&*env, fp, 0))
     t.Store(mut *env.vs, MGCb, runtime.Arg(&*env, fp, 1))
-    if env.names.iterator != 0 {
-        gi := runtime.GetIterator(env, &t, MGItems, MGItems, MGScratch, MGScratch2)
-        if word.IsSentinel(gi) {
-            return gi
-        }
-        t.Store(mut *env.vs, MGScratch2, word.Undefined)
-        if !NewCollectionCell(env, &t, MGMap, MGScratch2, cell.InstanceMap, realm.IntrinsicId.MapProto) {
-            return word.Exc
-        }
-        var i: u64 = 0
-        for {
-            if Poll(env, i) == word.Term {
-                return word.Term
-            }
-            if i >= 0x1F_FFFF_FFFF_FFFF {
-                _ = runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Map.groupBy exceeded maximum safe integer")
-                return runtime.IfAbruptCloseIterator(env, &t, MGItems, MGScratch2, MGRet, word.Exc)
-            }
-            step := runtime.IteratorStepValue(env, &t, MGItems, MGScratch, MGItem, MGScratch2)
-            if step == runtime.IterStep.Term {
-                return word.Term
-            }
-            if step == runtime.IterStep.Throw {
-                return word.Exc
-            }
-            if step == runtime.IterStep.Done {
-                return t.Load(&*env.vs, MGMap)
-            }
-            k := runtime.Call(env, t.Load(&*env.vs, MGCb), word.Undefined, &[t.Load(&*env.vs, MGItem), GroupIndexWord(i)])
-            if word.IsSentinel(k) {
-                return runtime.IfAbruptCloseIterator(env, &t, MGItems, MGScratch2, MGRet, k)
-            }
-            t.Store(mut *env.vs, MGKey, k)
-            if !GroupByAppend(env, &t) {
-                sent := if runtime.TermPending(&*env) { word.Term } else { word.Exc }
-                return runtime.IfAbruptCloseIterator(env, &t, MGItems, MGScratch2, MGRet, sent)
-            }
-            i = i +% 1
-        }
+    gi := runtime.GetIterator(env, &t, MGItems, MGItems, MGScratch, MGScratch2)
+    if word.IsSentinel(gi) {
+        return gi
     }
-    t.Store(mut *env.vs, MGScratch, word.Undefined)
-    if !NewCollectionCell(env, &t, MGMap, MGScratch, cell.InstanceMap, realm.IntrinsicId.MapProto) {
+    t.Store(mut *env.vs, MGScratch2, word.Undefined)
+    if !NewCollectionCell(env, &t, MGMap, MGScratch2, cell.InstanceMap, realm.IntrinsicId.MapProto) {
         return word.Exc
     }
-    match ClassifyIterable(env, t.Load(&*env.vs, MGItems)) {
-        BuiltinIterableKind.Invalid {
-            return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Map.groupBy items argument is not iterable")
+    var i: u64 = 0
+    for {
+        if Poll(env, i) == word.Term {
+            return word.Term
         }
-        BuiltinIterableKind.Array {
-            var i: u64 = 0
-            for {
-                if Poll(env, i) == word.Term {
-                    return word.Term
-                }
-                len := ArrayLengthOf(env, &t, MGItems) else {
-                    return word.Exc
-                }
-                if i >= len {
-                    return t.Load(&*env.vs, MGMap)
-                }
-                elem := ArrayGetIndex(env, &t, MGItems, i)
-                if word.IsSentinel(elem) {
-                    return elem
-                }
-                t.Store(mut *env.vs, MGItem, elem)
-                k := runtime.Call(env, t.Load(&*env.vs, MGCb), word.Undefined, &[t.Load(&*env.vs, MGItem), GroupIndexWord(i)])
-                if word.IsSentinel(k) {
-                    return k
-                }
-                t.Store(mut *env.vs, MGKey, k)
-                if !GroupByAppend(env, &t) {
-                    return word.Exc
-                }
-                i = i +% 1
-            }
+        if i >= 0x1F_FFFF_FFFF_FFFF {
+            _ = runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Map.groupBy exceeded maximum safe integer")
+            return runtime.IfAbruptCloseIterator(env, &t, MGItems, MGScratch2, MGRet, word.Exc)
         }
-        BuiltinIterableKind.Map {
-            var cur := TableCursor(hint_idx: 0, compact_gen: 0, last_seq: 0)
-            var i: u64 = 0
-            for {
-                if Poll(env, i) == word.Term {
-                    return word.Term
-                }
-                src_idx := word.RefIndex(t.Load(&*env.vs, MGItems))
-                entry_idx := TableNextLive(&*env, src_idx, StrideMap, mut cur) else {
-                    return t.Load(&*env.vs, MGMap)
-                }
-                tbl := ViewTable(&*env, TableRefOf(&*env, src_idx), StrideMap)
-                t.Store(mut *env.vs, MGKey, EntryKey(&*env, &tbl, entry_idx))
-                t.Store(mut *env.vs, MGScratch, EntryVal(&*env, &tbl, entry_idx))
-                if !runtime.NewListIn(env, &t, MGItem) {
-                    return word.Exc
-                }
-                if !runtime.SetItemIn(env, &t, MGItem, 0, t.Load(&*env.vs, MGKey)) || !runtime.SetItemIn(env, &t, MGItem, 1, t.Load(&*env.vs, MGScratch)) {
-                    return word.Exc
-                }
-                k := runtime.Call(env, t.Load(&*env.vs, MGCb), word.Undefined, &[t.Load(&*env.vs, MGItem), GroupIndexWord(i)])
-                if word.IsSentinel(k) {
-                    return k
-                }
-                t.Store(mut *env.vs, MGKey, k)
-                if !GroupByAppend(env, &t) {
-                    return word.Exc
-                }
-                i = i +% 1
-            }
+        step := runtime.IteratorStepValue(env, &t, MGItems, MGScratch, MGItem, MGScratch2)
+        if step == runtime.IterStep.Term {
+            return word.Term
         }
-        BuiltinIterableKind.Set {
-            var cur := TableCursor(hint_idx: 0, compact_gen: 0, last_seq: 0)
-            var i: u64 = 0
-            for {
-                if Poll(env, i) == word.Term {
-                    return word.Term
-                }
-                src_idx := word.RefIndex(t.Load(&*env.vs, MGItems))
-                entry_idx := TableNextLive(&*env, src_idx, StrideSet, mut cur) else {
-                    return t.Load(&*env.vs, MGMap)
-                }
-                tbl := ViewTable(&*env, TableRefOf(&*env, src_idx), StrideSet)
-                t.Store(mut *env.vs, MGItem, EntryKey(&*env, &tbl, entry_idx))
-                k := runtime.Call(env, t.Load(&*env.vs, MGCb), word.Undefined, &[t.Load(&*env.vs, MGItem), GroupIndexWord(i)])
-                if word.IsSentinel(k) {
-                    return k
-                }
-                t.Store(mut *env.vs, MGKey, k)
-                if !GroupByAppend(env, &t) {
-                    return word.Exc
-                }
-                i = i +% 1
-            }
+        if step == runtime.IterStep.Throw {
+            return word.Exc
         }
-        BuiltinIterableKind.String {
-            var pos: u64 = 0
-            var i: u64 = 0
-            for {
-                if Poll(env, i) == word.Term {
-                    return word.Term
-                }
-                step := NextStringCodePoint(env, &t, MGItems, MGScratch, MGItem, mut pos)
-                if step == IterStep.Error {
-                    return word.Exc
-                }
-                if step == IterStep.Done {
-                    return t.Load(&*env.vs, MGMap)
-                }
-                k := runtime.Call(env, t.Load(&*env.vs, MGCb), word.Undefined, &[t.Load(&*env.vs, MGItem), GroupIndexWord(i)])
-                if word.IsSentinel(k) {
-                    return k
-                }
-                t.Store(mut *env.vs, MGKey, k)
-                if !GroupByAppend(env, &t) {
-                    return word.Exc
-                }
-                i = i +% 1
-            }
+        if step == runtime.IterStep.Done {
+            return t.Load(&*env.vs, MGMap)
         }
-        BuiltinIterableKind.IteratorObj {
-            next_fn := GetNamedProp(env, &t, MGItems, "next")
-            if word.IsSentinel(next_fn) {
-                return next_fn
-            }
-            t.Store(mut *env.vs, MGScratch, next_fn)
-            if !runtime.IsCallable(env, t.Load(&*env.vs, MGScratch)) {
-                return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Iterator .next is not a function")
-            }
-            var i: u64 = 0
-            for {
-                if Poll(env, i) == word.Term {
-                    return word.Term
-                }
-                step := IteratorStepValue(env, &t, MGItems, MGScratch, MGItem, MGScratch2)
-                if step == IterStep.Error {
-                    return word.Exc
-                }
-                if step == IterStep.Done {
-                    return t.Load(&*env.vs, MGMap)
-                }
-                k := runtime.Call(env, t.Load(&*env.vs, MGCb), word.Undefined, &[t.Load(&*env.vs, MGItem), GroupIndexWord(i)])
-                if k == word.Term {
-                    return word.Term
-                }
-                if k == word.Exc {
-                    return IteratorClose(env, &t, MGItems, MGScratch2, MGItem, true, false)
-                }
-                t.Store(mut *env.vs, MGKey, k)
-                if !GroupByAppend(env, &t) {
-                    return IteratorClose(env, &t, MGItems, MGScratch2, MGItem, true, false)
-                }
-                i = i +% 1
-            }
+        k := runtime.Call(env, t.Load(&*env.vs, MGCb), word.Undefined, &[t.Load(&*env.vs, MGItem), GroupIndexWord(i)])
+        if word.IsSentinel(k) {
+            return runtime.IfAbruptCloseIterator(env, &t, MGItems, MGScratch2, MGRet, k)
         }
+        t.Store(mut *env.vs, MGKey, k)
+        if !GroupByAppend(env, &t) {
+            sent := if runtime.TermPending(&*env) { word.Term } else { word.Exc }
+            return runtime.IfAbruptCloseIterator(env, &t, MGItems, MGScratch2, MGRet, sent)
+        }
+        i = i +% 1
     }
 }
 

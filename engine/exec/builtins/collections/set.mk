@@ -17,162 +17,32 @@ const SCScratch2: u64 = 5
 const SCScratch3: u64 = 6
 
 /// Populates set `t[SCSet]` using `t[SCAdder]` from iterable `t[SCIter]`, routing through `runtime.GetIterator` +
-/// `IteratorClose` on abrupt completions when `%Symbol.iterator%` is wired (`env.names.iterator != 0`) (24.2.2.1 step 6-8).
+/// `IteratorClose` on abrupt completions (24.2.2.1 step 6-8).
 AddSetEntriesFromIterable(env: mut runtime.Env, t: &runtime.Temps): word.Value {
-    if env.names.iterator != 0 {
-        gi := runtime.GetIterator(env, t, SCIter, SCIter, SCScratch, SCScratch2)
-        if word.IsSentinel(gi) {
-            return gi
-        }
-        var i: u64 = 0
-        for {
-            if Poll(env, i) == word.Term {
-                return word.Term
-            }
-            step := runtime.IteratorStepValue(env, t, SCIter, SCScratch, SCItem, SCScratch2)
-            if step == runtime.IterStep.Term {
-                return word.Term
-            }
-            if step == runtime.IterStep.Throw {
-                return word.Exc
-            }
-            if step == runtime.IterStep.Done {
-                return t.Load(&*env.vs, SCSet)
-            }
-            res := runtime.Call(env, t.Load(&*env.vs, SCAdder), t.Load(&*env.vs, SCSet), &[t.Load(&*env.vs, SCItem)])
-            if word.IsSentinel(res) {
-                return runtime.IfAbruptCloseIterator(env, t, SCIter, SCScratch3, SCItem, res)
-            }
-            i = i +% 1
-        }
+    gi := runtime.GetIterator(env, t, SCIter, SCIter, SCScratch, SCScratch2)
+    if word.IsSentinel(gi) {
+        return gi
     }
-    match ClassifyIterable(env, t.Load(&*env.vs, SCIter)) {
-        .Invalid {
-            return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Set constructor argument is not iterable")
+    var i: u64 = 0
+    for {
+        if Poll(env, i) == word.Term {
+            return word.Term
         }
-        .Array {
-            var i: u64 = 0
-            for {
-                if Poll(env, i) == word.Term {
-                    return word.Term
-                }
-                len := ArrayLengthOf(env, t, SCIter) else {
-                    return word.Exc
-                }
-                if i >= len {
-                    return t.Load(&*env.vs, SCSet)
-                }
-                elem := ArrayGetIndex(env, t, SCIter, i)
-                if word.IsSentinel(elem) {
-                    return elem
-                }
-                t.Store(mut *env.vs, SCItem, elem)
-                res := runtime.Call(env, t.Load(&*env.vs, SCAdder), t.Load(&*env.vs, SCSet), &[t.Load(&*env.vs, SCItem)])
-                if word.IsSentinel(res) {
-                    return res
-                }
-                i = i +% 1
-            }
+        step := runtime.IteratorStepValue(env, t, SCIter, SCScratch, SCItem, SCScratch2)
+        if step == runtime.IterStep.Term {
+            return word.Term
         }
-        .Map {
-            var cur := TableCursor(hint_idx: 0, compact_gen: 0, last_seq: 0)
-            var i: u64 = 0
-            for {
-                if Poll(env, i) == word.Term {
-                    return word.Term
-                }
-                src_idx := word.RefIndex(t.Load(&*env.vs, SCIter))
-                entry_idx := TableNextLive(&*env, src_idx, StrideMap, mut cur) else {
-                    return t.Load(&*env.vs, SCSet)
-                }
-                tbl := ViewTable(&*env, TableRefOf(&*env, src_idx), StrideMap)
-                t.Store(mut *env.vs, SCScratch, EntryKey(&*env, &tbl, entry_idx))
-                t.Store(mut *env.vs, SCScratch2, EntryVal(&*env, &tbl, entry_idx))
-                if !runtime.NewListIn(env, t, SCItem) {
-                    return word.Exc
-                }
-                if !runtime.SetItemIn(env, t, SCItem, 0, t.Load(&*env.vs, SCScratch)) || !runtime.SetItemIn(env, t, SCItem, 1, t.Load(&*env.vs, SCScratch2)) {
-                    return word.Exc
-                }
-                res := runtime.Call(env, t.Load(&*env.vs, SCAdder), t.Load(&*env.vs, SCSet), &[t.Load(&*env.vs, SCItem)])
-                if word.IsSentinel(res) {
-                    return res
-                }
-                i = i +% 1
-            }
+        if step == runtime.IterStep.Throw {
+            return word.Exc
         }
-        .Set {
-            var cur := TableCursor(hint_idx: 0, compact_gen: 0, last_seq: 0)
-            var i: u64 = 0
-            for {
-                if Poll(env, i) == word.Term {
-                    return word.Term
-                }
-                src_idx := word.RefIndex(t.Load(&*env.vs, SCIter))
-                entry_idx := TableNextLive(&*env, src_idx, StrideSet, mut cur) else {
-                    return t.Load(&*env.vs, SCSet)
-                }
-                tbl := ViewTable(&*env, TableRefOf(&*env, src_idx), StrideSet)
-                t.Store(mut *env.vs, SCItem, EntryKey(&*env, &tbl, entry_idx))
-                res := runtime.Call(env, t.Load(&*env.vs, SCAdder), t.Load(&*env.vs, SCSet), &[t.Load(&*env.vs, SCItem)])
-                if word.IsSentinel(res) {
-                    return res
-                }
-                i = i +% 1
-            }
+        if step == runtime.IterStep.Done {
+            return t.Load(&*env.vs, SCSet)
         }
-        .String {
-            var pos: u64 = 0
-            var i: u64 = 0
-            for {
-                if Poll(env, i) == word.Term {
-                    return word.Term
-                }
-                step := NextStringCodePoint(env, t, SCIter, SCScratch, SCItem, mut pos)
-                if step == IterStep.Error {
-                    return word.Exc
-                }
-                if step == IterStep.Done {
-                    return t.Load(&*env.vs, SCSet)
-                }
-                res := runtime.Call(env, t.Load(&*env.vs, SCAdder), t.Load(&*env.vs, SCSet), &[t.Load(&*env.vs, SCItem)])
-                if word.IsSentinel(res) {
-                    return res
-                }
-                i = i +% 1
-            }
+        res := runtime.Call(env, t.Load(&*env.vs, SCAdder), t.Load(&*env.vs, SCSet), &[t.Load(&*env.vs, SCItem)])
+        if word.IsSentinel(res) {
+            return runtime.IfAbruptCloseIterator(env, t, SCIter, SCScratch3, SCItem, res)
         }
-        .IteratorObj {
-            next_fn := GetNamedProp(env, t, SCIter, "next")
-            if word.IsSentinel(next_fn) {
-                return next_fn
-            }
-            t.Store(mut *env.vs, SCScratch, next_fn)
-            if !runtime.IsCallable(env, t.Load(&*env.vs, SCScratch)) {
-                return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Iterator .next is not a function")
-            }
-            var i: u64 = 0
-            for {
-                if Poll(env, i) == word.Term {
-                    return word.Term
-                }
-                step := IteratorStepValue(env, t, SCIter, SCScratch, SCItem, SCScratch2)
-                if step == IterStep.Error {
-                    return word.Exc
-                }
-                if step == IterStep.Done {
-                    return t.Load(&*env.vs, SCSet)
-                }
-                res := runtime.Call(env, t.Load(&*env.vs, SCAdder), t.Load(&*env.vs, SCSet), &[t.Load(&*env.vs, SCItem)])
-                if res == word.Term {
-                    return word.Term
-                }
-                if res == word.Exc {
-                    return IteratorClose(env, t, SCIter, SCScratch3, SCItem, true, false)
-                }
-                i = i +% 1
-            }
-        }
+        i = i +% 1
     }
 }
 

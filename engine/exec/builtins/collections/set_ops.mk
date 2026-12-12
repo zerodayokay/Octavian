@@ -50,27 +50,30 @@ export SetProtoUnion(env: mut runtime.Env, fp: u64): word.Value {
         return status
     }
     if !NewResultSet(env, &t) {
-        return IteratorClose(env, &t, SOIter, SOScratch, SOVal, true, false)
+        return runtime.IfAbruptCloseIterator(env, &t, SOIter, SOScratch, SOVal, word.Exc)
     }
     if !CollectionCopy(env, &t, SOThis, SOResult, StrideSet) {
-        return IteratorClose(env, &t, SOIter, SOScratch, SOVal, true, false)
+        return runtime.IfAbruptCloseIterator(env, &t, SOIter, SOScratch, SOVal, word.Exc)
     }
     var i: u64 = 0
     for {
         if Poll(env, i) == word.Term {
             return word.Term
         }
-        step := IteratorStepValue(env, &t, SOIter, SONext, SOVal, SOScratch)
-        if step == IterStep.Error {
+        step := runtime.IteratorStepValue(env, &t, SOIter, SONext, SOVal, SOScratch)
+        if step == runtime.IterStep.Term {
+            return word.Term
+        }
+        if step == runtime.IterStep.Throw {
             return word.Exc
         }
-        if step == IterStep.Done {
+        if step == runtime.IterStep.Done {
             return t.Load(&*env.vs, SOResult)
         }
         t.Store(mut *env.vs, SOVal, CanonicalizeKeyedCollectionKey(t.Load(&*env.vs, SOVal)))
         put := CollectionPut(env, &t, SOResult, SOVal, SOVal, StrideSet, false)
         if !put.ok {
-            return IteratorClose(env, &t, SOIter, SOScratch, SOVal, true, false)
+            return runtime.IfAbruptCloseIterator(env, &t, SOIter, SOScratch, SOVal, word.Exc)
         }
         i = i +% 1
     }
@@ -129,22 +132,25 @@ export SetProtoIntersection(env: mut runtime.Env, fp: u64): word.Value {
         if Poll(env, i) == word.Term {
             return word.Term
         }
-        step := IteratorStepValue(env, &t, SOIter, SONext, SOVal, SOScratch)
-        if step == IterStep.Error {
+        step := runtime.IteratorStepValue(env, &t, SOIter, SONext, SOVal, SOScratch)
+        if step == runtime.IterStep.Term {
+            return word.Term
+        }
+        if step == runtime.IterStep.Throw {
             return word.Exc
         }
-        if step == IterStep.Done {
+        if step == runtime.IterStep.Done {
             return t.Load(&*env.vs, SOResult)
         }
         t.Store(mut *env.vs, SOVal, CanonicalizeKeyedCollectionKey(t.Load(&*env.vs, SOVal)))
         found := CollectionFind(env, &t, SOThis, SOVal, StrideSet)
         if !found.ok {
-            return IteratorClose(env, &t, SOIter, SOScratch, SOVal, true, false)
+            return runtime.IfAbruptCloseIterator(env, &t, SOIter, SOScratch, SOVal, word.Exc)
         }
         if found.found {
             put := CollectionPut(env, &t, SOResult, SOVal, SOVal, StrideSet, false)
             if !put.ok {
-                return IteratorClose(env, &t, SOIter, SOScratch, SOVal, true, false)
+                return runtime.IfAbruptCloseIterator(env, &t, SOIter, SOScratch, SOVal, word.Exc)
             }
         }
         i = i +% 1
@@ -202,16 +208,19 @@ export SetProtoDifference(env: mut runtime.Env, fp: u64): word.Value {
         if Poll(env, i) == word.Term {
             return word.Term
         }
-        step := IteratorStepValue(env, &t, SOIter, SONext, SOVal, SOScratch)
-        if step == IterStep.Error {
+        step := runtime.IteratorStepValue(env, &t, SOIter, SONext, SOVal, SOScratch)
+        if step == runtime.IterStep.Term {
+            return word.Term
+        }
+        if step == runtime.IterStep.Throw {
             return word.Exc
         }
-        if step == IterStep.Done {
+        if step == runtime.IterStep.Done {
             return t.Load(&*env.vs, SOResult)
         }
         t.Store(mut *env.vs, SOVal, CanonicalizeKeyedCollectionKey(t.Load(&*env.vs, SOVal)))
         _ = CollectionDelete(env, &t, SOResult, SOVal, StrideSet) else {
-            return IteratorClose(env, &t, SOIter, SOScratch, SOVal, true, false)
+            return runtime.IfAbruptCloseIterator(env, &t, SOIter, SOScratch, SOVal, word.Exc)
         }
         i = i +% 1
     }
@@ -235,39 +244,42 @@ export SetProtoSymmetricDifference(env: mut runtime.Env, fp: u64): word.Value {
         return status
     }
     if !NewResultSet(env, &t) || !CollectionCopy(env, &t, SOThis, SOResult, StrideSet) {
-        return IteratorClose(env, &t, SOIter, SOScratch, SOVal, true, false)
+        return runtime.IfAbruptCloseIterator(env, &t, SOIter, SOScratch, SOVal, word.Exc)
     }
     var i: u64 = 0
     for {
         if Poll(env, i) == word.Term {
             return word.Term
         }
-        step := IteratorStepValue(env, &t, SOIter, SONext, SOVal, SOScratch)
-        if step == IterStep.Error {
+        step := runtime.IteratorStepValue(env, &t, SOIter, SONext, SOVal, SOScratch)
+        if step == runtime.IterStep.Term {
+            return word.Term
+        }
+        if step == runtime.IterStep.Throw {
             return word.Exc
         }
-        if step == IterStep.Done {
+        if step == runtime.IterStep.Done {
             return t.Load(&*env.vs, SOResult)
         }
         t.Store(mut *env.vs, SOVal, CanonicalizeKeyedCollectionKey(t.Load(&*env.vs, SOVal)))
         in_res := CollectionFind(env, &t, SOResult, SOVal, StrideSet)
         if !in_res.ok {
-            return IteratorClose(env, &t, SOIter, SOScratch, SOVal, true, false)
+            return runtime.IfAbruptCloseIterator(env, &t, SOIter, SOScratch, SOVal, word.Exc)
         }
         in_this := CollectionFind(env, &t, SOThis, SOVal, StrideSet)
         if !in_this.ok {
-            return IteratorClose(env, &t, SOIter, SOScratch, SOVal, true, false)
+            return runtime.IfAbruptCloseIterator(env, &t, SOIter, SOScratch, SOVal, word.Exc)
         }
         if in_this.found {
             if in_res.found {
                 _ = CollectionDelete(env, &t, SOResult, SOVal, StrideSet) else {
-                    return IteratorClose(env, &t, SOIter, SOScratch, SOVal, true, false)
+                    return runtime.IfAbruptCloseIterator(env, &t, SOIter, SOScratch, SOVal, word.Exc)
                 }
             }
         } else if !in_res.found {
             put := CollectionPut(env, &t, SOResult, SOVal, SOVal, StrideSet, false)
             if !put.ok {
-                return IteratorClose(env, &t, SOIter, SOScratch, SOVal, true, false)
+                return runtime.IfAbruptCloseIterator(env, &t, SOIter, SOScratch, SOVal, word.Exc)
             }
         }
         i = i +% 1
@@ -340,19 +352,22 @@ export SetProtoIsSupersetOf(env: mut runtime.Env, fp: u64): word.Value {
         if Poll(env, i) == word.Term {
             return word.Term
         }
-        step := IteratorStepValue(env, &t, SOIter, SONext, SOVal, SOScratch)
-        if step == IterStep.Error {
+        step := runtime.IteratorStepValue(env, &t, SOIter, SONext, SOVal, SOScratch)
+        if step == runtime.IterStep.Term {
+            return word.Term
+        }
+        if step == runtime.IterStep.Throw {
             return word.Exc
         }
-        if step == IterStep.Done {
+        if step == runtime.IterStep.Done {
             return word.True
         }
         found := CollectionFind(env, &t, SOThis, SOVal, StrideSet)
         if !found.ok {
-            return IteratorClose(env, &t, SOIter, SOScratch, SOVal, true, false)
+            return runtime.IfAbruptCloseIterator(env, &t, SOIter, SOScratch, SOVal, word.Exc)
         }
         if !found.found {
-            return IteratorClose(env, &t, SOIter, SOScratch, SOVal, false, true)
+            return runtime.IteratorClose(env, &t, SOIter, SOScratch, SOVal, false, word.False)
         }
         i = i +% 1
     }
@@ -404,19 +419,22 @@ export SetProtoIsDisjointFrom(env: mut runtime.Env, fp: u64): word.Value {
         if Poll(env, i) == word.Term {
             return word.Term
         }
-        step := IteratorStepValue(env, &t, SOIter, SONext, SOVal, SOScratch)
-        if step == IterStep.Error {
+        step := runtime.IteratorStepValue(env, &t, SOIter, SONext, SOVal, SOScratch)
+        if step == runtime.IterStep.Term {
+            return word.Term
+        }
+        if step == runtime.IterStep.Throw {
             return word.Exc
         }
-        if step == IterStep.Done {
+        if step == runtime.IterStep.Done {
             return word.True
         }
         found := CollectionFind(env, &t, SOThis, SOVal, StrideSet)
         if !found.ok {
-            return IteratorClose(env, &t, SOIter, SOScratch, SOVal, true, false)
+            return runtime.IfAbruptCloseIterator(env, &t, SOIter, SOScratch, SOVal, word.Exc)
         }
         if found.found {
-            return IteratorClose(env, &t, SOIter, SOScratch, SOVal, false, true)
+            return runtime.IteratorClose(env, &t, SOIter, SOScratch, SOVal, false, word.False)
         }
         i = i +% 1
     }

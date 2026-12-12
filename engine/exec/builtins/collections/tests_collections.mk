@@ -19,6 +19,7 @@ import oct_object.prop
 import oct_object.realm
 import oct_object.shape
 import oct_object.string
+import oct_object.symbol
 import oct_platform.vm
 import runtime
 
@@ -223,7 +224,7 @@ TestArrAt(env: mut runtime.Env, arr: word.Value, k: u64): word.Value {
     }
     defer runtime.Release(env, t)
     t.Store(mut *env.vs, 0, arr)
-    return ArrayGetIndex(env, &t, 0, k)
+    return runtime.GenericGetKeyed(env, t.Load(&*env.vs, 0), word.Box(Cast[f64](k)))
 }
 
 /// Callback 11: custom iterator `.next()` reading `this._items` and `this._idx`.
@@ -313,6 +314,7 @@ EnvOnHeap(input: []u8, a: &Arena, s: mut string.StrHeap, henv: &string.HeapEnv, 
     var r1 := try realm.Realm.New(a, &ss, none, 1, 0, TestAgent, realm.EncodeIntrinsicProto(realm.IntrinsicId.ObjectProto), run.secret)
     defer r1.Release()
     names := try runtime.InternNames(mut *s, henv.atoms)
+    wk := try symbol.NewWellKnownSymbols(mut *s, henv.atoms, henv.hasher)
     var vs := try stack.VmStack.New(stack.DefaultVmStackReserveBytes, stack.DefaultVmStackInitCommitBytes)
     defer vs.Release()
     var ct := try trusted.CodeTable.New(1024, 1024)
@@ -326,6 +328,10 @@ EnvOnHeap(input: []u8, a: &Arena, s: mut string.StrHeap, henv: &string.HeapEnv, 
     }
     for f in Callbacks {
         try fns.Push(f)
+    }
+    iter_base := Trunc[u32](Cast[u64](fns.Items().Len()))
+    for method in FixtureIterations {
+        try fns.Push(method)
     }
     natives := try runtime.RegisterNatives(mut ct, fns.Items())
     var out := List[u8].New(a)
@@ -375,7 +381,11 @@ EnvOnHeap(input: []u8, a: &Arena, s: mut string.StrHeap, henv: &string.HeapEnv, 
         host_event_loop: none,
         module_hooks: none,
     )
+    env.names.iterator = wk.Get(symbol.WellKnownId.Iterator)
     run.ck.That(try InstallIntrinsics(mut env))
+    run.ck.That(try InstallTestIterators(mut env, iter_base))
+    run.ck.That(SetIterMethod(mut env, realm.IntrinsicId.MapProto, Method(mut env, "Map", "entries")))
+    run.ck.That(SetIterMethod(mut env, realm.IntrinsicId.SetProto, Method(mut env, "Set", "values")))
     run.body(mut env, a, run.sys, mut run.ck)
 }
 
@@ -398,7 +408,12 @@ InstallIntrinsics(env: mut runtime.Env): string.HeapError!bool {
         realm.IntrinsicId.SetProto,
         realm.IntrinsicId.SetIteratorProto,
     ] {
-        o := try NewPlain(env, realm.EncodeIntrinsicProto(realm.IntrinsicId.ObjectProto))
+        proto := if id == realm.IntrinsicId.SetIteratorProto || id == realm.IntrinsicId.MapIteratorProto {
+            realm.IntrinsicId.IteratorProto
+        } else {
+            realm.IntrinsicId.ObjectProto
+        }
+        o := try NewPlain(env, realm.EncodeIntrinsicProto(proto))
         if !env.realm.SetIntrinsic(id, word.EncodeObjectUnchecked(o)) {
             return false
         }
