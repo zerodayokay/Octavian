@@ -590,8 +590,12 @@ ReadMonthCodeProp(env: mut runtime.Env, t: &runtime.Temps, obj_slot: u64): ?(?Mo
     if word.IsUndefined(raw) {
         return some(none)
     }
-    sv := runtime.ToString(env, raw)
+    sv := runtime.ToPrimitive(env, raw, runtime.Hint.String)
     if word.IsSentinel(sv) {
+        return none
+    }
+    if !word.IsString(sv) {
+        _ = runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Temporal monthCode must resolve to a string")
         return none
     }
     b := StringWordBytes(env, sv) else {

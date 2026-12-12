@@ -380,7 +380,7 @@ DurationRoundIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
             return word.Exc
         }
         // Alphabetical: largestUnit, relativeTo, roundingIncrement, roundingMode, smallestUnit.
-        largest = GetTemporalUnitOption(env, t, DurOptsSlot, "largestUnit", true, true, true, false) else { return word.Exc }
+        largest = GetTemporalUnitOption(env, t, DurOptsSlot, "largestUnit", false) else { return word.Exc }
         rel := ToRelativeTemporalObject(env, t, DurOptsSlot, DurRelSlot) else { return word.Exc }
         rel_kind = rel.kind
         rel_dt = rel.dt
@@ -388,9 +388,12 @@ DurationRoundIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
         rel_tz = rel.tz
         inc = GetRoundingIncrementOption(env, t, DurOptsSlot) else { return word.Exc }
         mode = GetRoundingModeOption(env, t, DurOptsSlot, RoundingMode.HalfExpand) else { return word.Exc }
-        smallest = GetTemporalUnitOption(env, t, DurOptsSlot, "smallestUnit", true, true, false, false) else { return word.Exc }
+        smallest = GetTemporalUnitOption(env, t, DurOptsSlot, "smallestUnit", false) else { return word.Exc }
     }
 
+    if smallest == TemporalUnit.Auto {
+        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Invalid smallestUnit for Duration.prototype.round")
+    }
     if smallest == TemporalUnit.Unset && largest == TemporalUnit.Unset {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "At least one of largestUnit or smallestUnit is required")
     }
@@ -404,10 +407,11 @@ DurationRoundIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     if u8(largest) > u8(smallest) {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "smallestUnit cannot be larger than largestUnit")
     }
-    if IsTimeUnit(smallest) {
-        if !ValidateTemporalRoundingIncrement(env, inc, TimeUnitDividend(smallest), false) {
-            return word.Exc
-        }
+    if IsDateUnit(smallest) && inc > 1 && largest != smallest {
+        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "A calendar rounding increment cannot be balanced to a larger unit")
+    }
+    if !ValidateTemporalRoundingIncrement(env, inc, TimeUnitDividend(smallest), false) {
+        return word.Exc
     }
     if rel_kind == RelativeToKind.Zoned {
         rounded_z := RoundZonedRelativeDuration(&d, rel_ep, &rel_tz, largest, smallest, inc, mode) else {
@@ -461,7 +465,10 @@ DurationTotalIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
         rel_dt = rel.dt
         rel_ep = rel.epoch_ns
         rel_tz = rel.tz
-        unit = GetTemporalUnitOption(env, t, DurOptsSlot, "unit", true, true, false, true) else { return word.Exc }
+        unit = GetTemporalUnitOption(env, t, DurOptsSlot, "unit", true) else { return word.Exc }
+        if unit == TemporalUnit.Auto {
+            return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Invalid unit for Duration.prototype.total")
+        }
     }
     if rel_kind == RelativeToKind.Zoned {
         res_z := TotalZonedRelativeDuration(&d, rel_ep, &rel_tz, unit) else {
@@ -491,9 +498,9 @@ DurationToStringIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value
     // Alphabetical: fractionalSecondDigits, roundingMode, smallestUnit.
     frac := GetFractionalSecondDigitsOption(env, t, DurOptsSlot) else { return word.Exc }
     mode := GetRoundingModeOption(env, t, DurOptsSlot, RoundingMode.Trunc) else { return word.Exc }
-    smallest := GetTimeUnitOption(env, t, DurOptsSlot, "smallestUnit", false, false) else { return word.Exc }
-    if smallest == TemporalUnit.Hour || smallest == TemporalUnit.Minute {
-        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "smallestUnit 'hour'/'minute' is invalid in Duration.prototype.toString")
+    smallest := GetTemporalUnitOption(env, t, DurOptsSlot, "smallestUnit", false) else { return word.Exc }
+    if smallest != TemporalUnit.Unset && u8(smallest) < u8(TemporalUnit.Second) {
+        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Invalid smallestUnit for Temporal string precision")
     }
     sp := ResolveSecondsStringPrecision(smallest, frac)
     var out := d
