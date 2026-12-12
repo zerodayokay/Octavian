@@ -63,4 +63,21 @@ check(fixed.toBase64({get alphabet() { growing.resize(3); }}) === "AAA=", "resto
 growing.resize(0);
 fixed.setFromBase64("Zm8=", {get alphabet() { growing.resize(3); }});
 check(fixed.toHex() === "666f", "restored write");
+// Cross the termination poll and SIMD boundaries with both clean and malformed suffixes.
+const many = 4096;
+const source = new Uint8Array(many * 3 + 1).fill(255);
+const transport = source.toBase64(url);
+check(transport === "_".repeat(many * 4) + "_w", "long url encode");
+check(Uint8Array.fromBase64(transport, url).toHex() === "ff".repeat(source.length), "long url decode");
+const target = new Uint8Array(many + 8).fill(41);
+const before = "YWFh".repeat(many / 4);
+throws(() => target.setFromBase64(before + "YQ!a"), SyntaxError, "invalid after complete blocks");
+const prefix = many / 4 * 3;
+check(target[prefix - 1] === 97 && target[prefix] === 41, "no extra bytes from base64 block");
+const part = target.subarray(0, prefix).setFromBase64(before + "!");
+check(part.read === many && part.written === prefix, "stopped before invalid input");
+const spaced = target.setFromBase64(before + " \nYg==");
+check(spaced.read === many + 6 && spaced.written === prefix + 1 && target[prefix] === 98, "skip whitespace");
+throws(() => target.setFromHex("Ab".repeat(many) + "0g"), SyntaxError, "hex error after blocks");
+check(target[many - 1] === 171 && target[many] === 41, "no extra hex bytes");
 print("byte codecs ok");

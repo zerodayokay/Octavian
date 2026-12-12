@@ -15,6 +15,12 @@ const Base64Quantum: int = 4
 const Base64Group: int = 3
 const CodecUnlimited: u64 = 0xffff_ffff_ffff_ffff
 const CodecPollBytes: int = Cast[int](PollMask + 1)
+const CodecBlock: int = 16 // one 128-bit vector of input bytes
+
+// Bound the work between termination polls, even for a single long ASCII run.
+WindowEnd(length: int, at: int): int {
+    return if length - at > CodecPollBytes { at + CodecPollBytes } else { length }
+}
 
 const Base64Digits: []u8 = BuildDigits(EvalArena(), Base64Std, "").Must() fuel 1_000_000
 const Base64UrlDigits: []u8 = BuildDigits(EvalArena(), Base64Url, "").Must() fuel 1_000_000

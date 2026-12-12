@@ -10,6 +10,7 @@ import oct_heap.word
 import oct_object.realm
 import oct_object.tuning
 import runtime
+import std.encoding
 
 const Base64Std: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 const Base64Url: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
@@ -222,9 +223,24 @@ DecodeBase64Bytes(
     if max_len == 0 {
         return DecodeOutcome(read: 0, written: 0, status: DecodeOk)
     }
+    // The kernel stops before the first block containing whitespace, padding
+    // or a non-alphabet byte. Resume at that block to preserve the exact read
+    // count, including the early return when the destination fills.
     var idx := 0
     var written := 0
-    var read: u64 = 0
+    for src.Len() - idx >= CodecBlock && out.Len() - written >= CodecBlock {
+        if runtime.TermPending(env) {
+            return DecodeOutcome(read: Cast[u64](idx), written: Cast[u64](written), status: DecodeTerm)
+        }
+        step := DecodeBase64Blocks(mut out[written..], src[idx..WindowEnd(src.Len(), idx)], url)
+        if step.read == 0 { break }
+        idx += step.read
+        written += step.wrote
+    }
+    var read := Cast[u64](idx)
+    if Cast[u64](written) == max_len {
+        return DecodeOutcome(read: read, written: max_len, status: DecodeOk)
+    }
     digits := if url { Base64UrlDigits } else { Base64Digits }
     var chunk: [Base64Quantum]u8 = [0; Base64Quantum]
     var clen := 0
@@ -358,7 +374,16 @@ DecodeHexBytes(env: &runtime.Env, src: []u8, utf16_len: u32, max_len: u64, out: 
         return DecodeOutcome(read: 0, written: 0, status: DecodeSyntaxError)
     }
     var written := 0
-    var read: u64 = 0
+    for out.Len() - written >= CodecBlock {
+        if runtime.TermPending(env) {
+            return DecodeOutcome(read: Cast[u64](written * 2), written: Cast[u64](written), status: DecodeTerm)
+        }
+        at := written * 2
+        n := DecodeHexBlocks(mut out[written..], src[at..WindowEnd(src.Len(), at)])
+        if n == 0 { break }
+        written += n
+    }
+    var read := Cast[u64](written * 2)
     var poll_i: u64 = 0
     for Cast[int](read) + 1 < src.Len() && Cast[u64](written) < max_len {
         if PollShared(env, poll_i) {
@@ -608,6 +633,18 @@ ToBase64In(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     raw := HeapViewBytes(&*env, &w) else { "".AsBytes() }
     var i: u64 = 0
     var p := 0
+    // Only an ordinary heap view admits unordered loads. Shared and external
+    // stores continue to use CodecByte for every input byte.
+    for raw.Len() - Cast[int](i) >= CodecBlock {
+        if runtime.TermPending(&*env) { return word.Term }
+        at := Cast[int](i)
+        // Split at a full quantum, keeping final padding under ECMA-262 control.
+        avail := WindowEnd(raw.Len(), at) - at
+        n := avail - avail % Base64Group
+        alphabet := if opts.url { encoding.Base64UrlRaw } else { encoding.Base64Raw }
+        p += encoding.Base64EncodeTo(mut out[p..], raw[at..at + n], alphabet)
+        i = i +% Cast[u64](n)
+    }
     for i + 2 < len {
         if PollShared(&*env, i) {
             return word.Term
@@ -675,6 +712,13 @@ export Uint8ArrayProtoToHex(env: mut runtime.Env, fp: u64): word.Value {
     hex := HexLower.AsBytes()
     raw := HeapViewBytes(&*env, &w) else { "".AsBytes() }
     var i: u64 = 0
+    for raw.Len() - Cast[int](i) >= CodecBlock {
+        if runtime.TermPending(&*env) { return word.Term }
+        at := Cast[int](i)
+        n := EncodeHexBlocks(mut out[at * 2..], raw[at..WindowEnd(raw.Len(), at)])
+        if n == 0 { break }
+        i = i +% Cast[u64](n)
+    }
     for i < len {
         if PollShared(&*env, i) {
             return word.Term
