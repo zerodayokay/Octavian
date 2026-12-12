@@ -76,8 +76,8 @@ export BlockTable.FillRawSlots(&self, c: &cage.Cage, idx: u32, cell_size: u64, o
     addr := self.CellSpanAddr(c, idx, cell_size, off, u64(count) * 8) else {
         return false
     }
-    // Use the same relaxed, tear-free stores as CellStoreValue under concurrent marking.
     for i in 0..count {
+        // relaxed; the same tear-free slot update as CellStoreValue under concurrent marking.
         RawAtomicU64(u64(addr) +% u64(i) *% 8).Store(value, atomic.Relaxed)
     }
     return true
