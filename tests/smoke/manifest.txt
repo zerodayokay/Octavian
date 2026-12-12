@@ -54,6 +54,7 @@ generator_roots.js
 getter_in_try.js
 glint_named.js
 inherited_data.js
+computed_keys.js
 global_instantiation.js
 global_roots.js
 indexed_views.js

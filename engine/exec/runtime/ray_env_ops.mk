@@ -219,6 +219,10 @@ export RayEnvOps.FastGetKeyedHit(
         return CachedAsciiUnit(&*env, b)
     }
     if !word.IsObject(obj_val) || !word.IsInt32(key_val) {
+        if word.IsString(key_val) {
+            atom := ComputedPropertyAtom(env.s.Cells(), key_val) else { return none }
+            return RayGetPropertyHit(env, fn_index, pc, obj_val, atom)
+        }
         return none
     }
     raw_i := word.UnboxInt32(key_val)
@@ -368,6 +372,8 @@ export RayEnvOps.MissGetKeyed(
         k_after := env.vs.ReadReg(fp, k_reg)
         if word.IsInt32(k_after) && word.UnboxInt32(k_after) >= 0 {
             TryAttachRayKeyed(env.s.Cells(), env.ss, mut env.jobs.ray_ic, fn_index, pc, env.vs.ReadReg(fp, o_reg), false)
+        } else if atom := ComputedPropertyAtom(env.s.Cells(), k_after) {
+            TryAttachRayGetNamed(env.s.Cells(), env.ss, mut *env.realm, &env.names, mut *env.jobs, fn_index, pc, env.vs.ReadReg(fp, o_reg), atom, true)
         }
     }
     return res
@@ -384,6 +390,10 @@ export RayEnvOps.FastSetKeyedHit(
     val: word.Value,
 ): bool {
     if !word.IsObject(obj_val) || !word.IsInt32(key_val) {
+        if word.IsObject(obj_val) && word.IsString(key_val) {
+            atom := ComputedPropertyAtom(env.s.Cells(), key_val) else { return false }
+            return RaySetPropertyHit(env, fn_index, pc, obj_val, val, atom)
+        }
         return false
     }
     raw_i := word.UnboxInt32(key_val)
@@ -513,6 +523,14 @@ export RayEnvOps.MissSetKeyed(
     obj_val := env.vs.ReadReg(fp, o_reg)
     key_val := env.vs.ReadReg(fp, k_reg)
     val := env.vs.ReadReg(fp, v_reg)
+    var before_sid: u32 = 0
+    if word.IsString(key_val) && word.IsObject(obj_val) {
+        obj := word.RefIndex(obj_val)
+        cells := env.s.Cells()
+        if HasValidRayHeader(cells.bt, obj) {
+            before_sid = cells.bt.CellLoadShapeId(cells.c, obj, cage.ObjectHeaderBytes)
+        }
+    }
     res := GenericSetKeyed(env, obj_val, key_val, val, strict)
     if word.IsSentinel(res) {
         return res
@@ -528,8 +546,26 @@ export RayEnvOps.MissSetKeyed(
             _ = elements.TryUndictionary(mut h, obj_idx) else {}
         }
         TryAttachRayKeyed(env.s.Cells(), env.ss, mut env.jobs.ray_ic, fn_index, pc, env.vs.ReadReg(fp, o_reg), true)
+    } else if before_sid != 0 && ok_bool {
+        if atom := ComputedPropertyAtom(env.s.Cells(), env.vs.ReadReg(fp, k_reg)) {
+            TryAttachRaySetNamed(env, fn_index, pc, env.vs.ReadReg(fp, o_reg), atom, before_sid, true)
+        }
     }
     return word.BoxBool(ok_bool)
+}
+
+// Interned strings are pinned and carry their array-index status (HS1).
+// Never intern or run ToPropertyKey speculatively. Arbitrary computed
+// values, numeric strings and symbols retain the ordinary keyed path.
+ComputedPropertyAtom(cells: string.Cells, key: word.Value): ?u32 {
+    if !word.IsString(key) {
+        return none
+    }
+    atom := word.RefIndex(key)
+    if atom == 0 || (cells.Flags(atom) & (string.FlagAtom | string.FlagArrayIndex)) != string.FlagAtom {
+        return none
+    }
+    return some(atom)
 }
 
 // ============================================================================================================

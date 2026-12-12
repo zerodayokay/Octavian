@@ -1,0 +1,65 @@
+// A single computed property site sees many atoms and an occasional
+// ordinary string, index, symbol or object. A miss must still coerce once.
+// expect-args: --nursery=8
+// expect-exit: 0
+// expect-stdout: computed keys ok
+function read(o, k) { return o[k]; }
+function write(o, k, x) { "use strict"; o[k] = x; }
+const defaults = {};
+for (let i = 0; i < 64; i++) defaults["p" + i] = i;
+function copy(source) {
+    const out = {};
+    for (const k in source) write(out, k, read(source, k));
+    return out;
+}
+for (let i = 0; i < 300; i++) {
+    const o = copy(defaults);
+    for (let k in o) {
+        if (read(o, k) !== defaults[k]) throw new Error("key mismatch");
+        write(o, k, i);
+    }
+    if (o.p0 !== i || o.p63 !== i) throw new Error("different slots");
+}
+$262.gc();
+if (read(copy(defaults), "p63") !== 63) throw new Error("moved overflow");
+let effects = 0;
+const computed = { [Symbol.toPrimitive]() { effects++; return "p1"; } };
+write(defaults, computed, "changed");
+if (read(defaults, computed) !== "changed" || effects !== 2) throw new Error("coercion");
+const sym = Symbol("p1");
+write(defaults, sym, 77);
+if (read(defaults, sym) !== 77 || read(defaults, "p1") !== "changed") throw new Error("symbol");
+const array = [];
+write(array, "2", 80);
+write(array, "02", 81);
+if (read(array, "2") !== 80 || read(array, "02") !== 81 || array.length !== 3) throw new Error("index");
+write(array, "length", 1);
+if (read(array, "2") !== undefined || read(array, "length") !== 1) throw new Error("length");
+
+const proto = {};
+function fresh(v) {
+    const target = Object.create(proto);
+    write(target, "key", v);
+    return target;
+}
+for (let i = 0; i < 500; i++) {
+    if (read(fresh(i), "key") !== i) throw new Error("transition");
+}
+let assigned;
+Object.defineProperty(proto, "key", {
+    set(x) { assigned = x; },
+    get() { return 64; }
+});
+const after = fresh(31);
+if (assigned !== 31 || read(after, "key") !== 64 || Object.hasOwn(after, "key")) throw new Error("inherited setter");
+const frozen = Object.freeze({key: 7});
+let failed = false;
+try { write(frozen, "key", 8); } catch (e) { failed = e instanceof TypeError; }
+if (!failed || read(frozen, "key") !== 7) throw new Error("read only");
+const proxied = new Proxy(defaults, {
+    get(o, key) { effects++; return 1 + o[key]; },
+    set(o, key, value) { effects++; o[key] = 2 * value; return true; }
+});
+write(proxied, "p3", 10);
+if (read(proxied, "p3") !== 21 || effects !== 4) throw new Error("proxy");
+print("computed keys ok");

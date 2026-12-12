@@ -39,6 +39,10 @@ export RayEnvOps.FastSetNamedHit(
     obj_val: word.Value,
     val: word.Value,
 ): bool {
+    return RaySetPropertyHit(env, fn_index, pc, obj_val, val, 0)
+}
+
+RaySetPropertyHit(env: mut Env, fn_index: u32, pc: u32, obj_val: word.Value, val: word.Value, dynamic_key: u32): bool {
     if !word.IsObject(obj_val) {
         return false
     }
@@ -46,13 +50,15 @@ export RayEnvOps.FastSetNamedHit(
     if sites.Len() == 0 {
         return false
     }
-    slot := InlineSlot(fn_index, pc, Trunc[u32](sites.Len() - 1))
-    site := sites[slot]
-    if site.fn_index != fn_index || site.pc != pc || site.realm_id != env.realm.Id() {
+    slot := InlineSlot(fn_index, pc ^ dynamic_key, Trunc[u32](sites.Len() - 1))
+    site := &sites[slot]
+    if site.fn_index != fn_index || site.pc != pc || site.realm_id != env.realm.Id() ||
+        (dynamic_key != 0 && site.key_atom != dynamic_key) {
         return false
     }
     if site.megamorphic {
-        return FastMegaSet(env.s.c, mut *env.s.bt, mut *env.s.bctx, mut *env.s.agent_cx, mut env.jobs.ray_ic, env.realm.Id(), obj_val, site.key_atom, val)
+        atom := site.key_atom
+        return FastMegaSet(env.s.c, mut *env.s.bt, mut *env.s.bctx, mut *env.s.agent_cx, mut env.jobs.ray_ic, env.realm.Id(), obj_val, atom, val)
     }
     if site.count == 0 {
         return false
@@ -152,11 +158,11 @@ export RayEnvOps.FastSetNamedHit(
 
 // Attempts to attach a `SetNamed` IC entry after `GenericSetNamed` succeeded.
 // Refuses `SharedStruct` / `SharedArray` so writes never bypass `A13`.
-TryAttachRaySetNamed(env: mut Env, fn_index: u32, pc: u32, obj_val: word.Value, atom: u32, before_sid: u32) {
+TryAttachRaySetNamed(env: mut Env, fn_index: u32, pc: u32, obj_val: word.Value, atom: u32, before_sid: u32, computed: bool) {
     if !word.IsObject(obj_val) || atom == NoAtom || atom == 0 {
         return
     }
-    slot := env.jobs.ray_ic.PropSlot(fn_index, pc)
+    slot := env.jobs.ray_ic.PropSlot(fn_index, if computed { pc ^ atom } else { pc })
     if slot < 0 {
         return
     }
@@ -222,7 +228,7 @@ TryAttachRaySetNamed(env: mut Env, fn_index: u32, pc: u32, obj_val: word.Value, 
     if before_sid != 0 &&
         before_sid != after_sid &&
         after_rec.parent == before_sid &&
-        after_rec.transition_kind == shape.EdgeAddData &&
+        after_rec.transition_kind == shape.EdgeAddData && after_rec.transition_attrs == shape.AttrDefaultData &&
         after_rec.transition_key == u64(atom) &&
         (after_rec.flags & shape.ShapeFlagIsPrototype) == 0 {
         before_rec := env.ss.GetShape(before_sid)
@@ -339,7 +345,7 @@ export RayEnvOps.MissSetNamedAtom(env: mut Env, fp: u64, fn_index: u32, pc: u32,
         return res
     }
     ok_bool := res == word.True
-    TryAttachRaySetNamed(env, fn_index, pc, env.vs.ReadReg(fp, o_reg), atom, before_sid)
+    TryAttachRaySetNamed(env, fn_index, pc, env.vs.ReadReg(fp, o_reg), atom, before_sid, false)
     return word.BoxBool(ok_bool)
 }
 

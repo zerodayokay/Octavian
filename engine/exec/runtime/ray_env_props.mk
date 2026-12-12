@@ -257,13 +257,20 @@ export RayEnvOps.FastGetNamedHit(
     if optional && (obj_val == word.Undefined || obj_val == word.Null) {
         return some(word.Undefined)
     }
+    return RayGetPropertyHit(env, fn_index, pc, obj_val, 0)
+}
+
+// Named operations have a fixed atom at this PC. A computed property must
+// match the current atom as well, even if two keys share a table slot.
+RayGetPropertyHit(env: mut Env, fn_index: u32, pc: u32, obj_val: word.Value, dynamic_key: u32): ?word.Value {
     sites := env.jobs.ray_ic.props.Items()
     if sites.Len() == 0 {
         return none
     }
-    slot := InlineSlot(fn_index, pc, Trunc[u32](sites.Len() - 1))
-    site := sites[slot]
-    if site.fn_index != fn_index || site.pc != pc || site.realm_id != env.realm.Id() {
+    slot := InlineSlot(fn_index, pc ^ dynamic_key, Trunc[u32](sites.Len() - 1))
+    site := &sites[slot]
+    if site.fn_index != fn_index || site.pc != pc || site.realm_id != env.realm.Id() ||
+        (dynamic_key != 0 && site.key_atom != dynamic_key) {
         return none
     }
     if word.IsString(obj_val) {
@@ -294,7 +301,8 @@ export RayEnvOps.FastGetNamedHit(
         return none
     }
     if site.megamorphic {
-        return FastMegaGet(env.s.Cells(), mut env.jobs.ray_ic, env.realm.Id(), obj_val, site.key_atom)
+        atom := site.key_atom
+        return FastMegaGet(env.s.Cells(), mut env.jobs.ray_ic, env.realm.Id(), obj_val, atom)
     }
     if site.count == 0 {
         return none
@@ -434,11 +442,12 @@ TryAttachRayGetNamed(
     pc: u32,
     obj_val: word.Value,
     atom: u32,
+    computed: bool,
 ) {
     if atom == NoAtom || atom == 0 {
         return
     }
-    slot := jobs.ray_ic.PropSlot(fn_index, pc)
+    slot := jobs.ray_ic.PropSlot(fn_index, if computed { pc ^ atom } else { pc })
     if slot < 0 {
         return
     }
@@ -738,7 +747,7 @@ export RayEnvOps.MissGetNamedAtom(env: mut Env, fp: u64, fn_index: u32, pc: u32,
     }
     res := GenericGetNamed(env, obj_val, atom)
     if !word.IsSentinel(res) {
-        TryAttachRayGetNamed(env.s.Cells(), env.ss, mut *env.realm, &env.names, mut *env.jobs, fn_index, pc, env.vs.ReadReg(fp, o_reg), atom)
+        TryAttachRayGetNamed(env.s.Cells(), env.ss, mut *env.realm, &env.names, mut *env.jobs, fn_index, pc, env.vs.ReadReg(fp, o_reg), atom, false)
     }
     return res
 }
