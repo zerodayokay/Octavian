@@ -213,8 +213,8 @@ export view struct Env {
     /// check, the generational check and the root census). A field, not a call, because the verifier and the checks
     /// record that selects it (`octavian.ChecksRecord`) are `octavian`'s, above the runtime. None in every shipping path:
     /// `octavian` sets it only under the `verify-heap` stress bit, which only the checking roots set; none in the tests'
-    /// environments.
-    export after_collect: ?fn(mut Env): void
+    /// environments. The flag distinguishes a nursery collection from an old-space phase change alone.
+    export after_collect: ?fn(mut Env, bool): void
     /// Proxy exotic internal method dispatch hooks (EX3); `none` in isolated tests without `builtins.proxy`.
     export proxy: ?ProxyHooks
     /// Host wall-clock and local time-zone hooks provided by `octavian` (zero-`Io` below API, `CS5`, `O07A`).

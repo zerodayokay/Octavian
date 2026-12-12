@@ -38,7 +38,8 @@ const L615RjeMarkerBytes: u64 = stack.NativeMarkerCells * stack.VmStackCellBytes
 const L615BaseAgentShapeId: u32 = trusted.ShapeSegmentSize
 const L615BlindingSeed: u64 = 0x5A5A_1234_ABCD_9877
 
-L615AfterCollectTierProbe(env: mut runtime.Env) {
+L615AfterCollectTierProbe(env: mut runtime.Env, nursery_collected: bool) {
+    Assert(nursery_collected)
     // Regression: LiveExitIn must release state_lock across nursery GC so after_collect can query env.tier without deadlock.
     if st := LiveTierStatsOf(&*env) {
         if st.exit_calls > 0 {

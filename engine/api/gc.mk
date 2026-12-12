@@ -26,7 +26,7 @@ AttachNursery(env: mut runtime.Env, blocks: u32) {
 
 /// The verifier the safepoint runs after each collection: HV1's check under the `verify-heap` stress bit, which the
 /// checking roots set by default (`oct_checking.stress`), else none.
-AfterCollectCheck(stress: u32): ?fn(mut runtime.Env): void {
+AfterCollectCheck(stress: u32): ?fn(mut runtime.Env, bool): void {
     if (stress & halo.StressVerifyHeap) == 0 {
         return none
     }
@@ -37,7 +37,7 @@ AfterCollectCheck(stress: u32): ?fn(mut runtime.Env): void {
 /// `forwarded` bit left behind (O6) and every structure check of the cluster's verifier hooks; the generational
 /// check (every old cell naming a nursery cell is remembered); and the root census, every root naming a cell
 /// start in a live block (RT1). A failure sets the agent's integrity flag, which the host reports (`Inside.HeapLost`).
-CheckAfterCollect(env: mut runtime.Env) {
+CheckAfterCollect(env: mut runtime.Env, nursery_collected: bool) {
     var sc := env.scratch.Sub() else {
         env.s.agent_cx.flags = env.s.agent_cx.flags | cx.FlagIntegrity
         return
@@ -50,12 +50,12 @@ CheckAfterCollect(env: mut runtime.Env) {
             return
         }
         unswept_opt: ?&Map[u32, bool] = if unswept.Len() > 0 { some(&unswept) } else { none }
-        if !HeapWalkOk(&sc, &*env, unswept_opt) || !RootsOk(env, unswept_opt) {
+        if !HeapWalkOk(&sc, env, unswept_opt, nursery_collected) || !RootsOk(env, unswept_opt) {
             env.s.agent_cx.flags = env.s.agent_cx.flags | cx.FlagIntegrity
         }
         return
     }
-    if !HeapWalkOk(&sc, &*env, none) || !RootsOk(env, none) {
+    if !HeapWalkOk(&sc, env, none, nursery_collected) || !RootsOk(env, none) {
         env.s.agent_cx.flags = env.s.agent_cx.flags | cx.FlagIntegrity
     }
 }
@@ -87,7 +87,7 @@ CheckDeadWithShape(ctx: uint, idx: u32, sid: u32): u32 {
 }
 
 /// The cell walk and the generational check over the agent's heap.
-HeapWalkOk(a: &Arena, env: &runtime.Env, unswept: ?&Map[u32, bool]): bool {
+HeapWalkOk(a: &Arena, env: mut runtime.Env, unswept: ?&Map[u32, bool], nursery_collected: bool): bool {
     n := &*env.s.nursery
     v := walk.HeapView(
         c: env.s.c,
@@ -103,29 +103,33 @@ HeapWalkOk(a: &Arena, env: &runtime.Env, unswept: ?&Map[u32, bool]): bool {
     res := verify.CheckWalkAndRememberedFastWithUnswept(a, &v, &hooks, &dead_hooks, CheckLiveWithShape, CheckDeadWithShape, &*env.s.bctx, unswept) else {
         return false
     }
-    return res.walk_report.Ok() && res.gen_report.Ok() && ShapePrototypesOk(env)
+    return res.walk_report.Ok() && res.gen_report.Ok() && ShapePrototypesOk(env, nursery_collected)
 }
 
-/// HV1 checks the immutable fields skipped by the nursery root scanner: each prototype is a live object start
-/// with a stable index. A pinned nursery prototype is already promoted at this point.
-ShapePrototypesOk(env: &runtime.Env): bool {
+/// HV1 checks each prototype's header, ownership, pin and shape. A nursery
+/// collection promotes every pinned prototype. An old-space phase change
+/// alone can see a new pin waiting for the next nursery collection.
+ShapePrototypesOk(env: mut runtime.Env, nursery_collected: bool): bool {
     if agent := env.agent {
-        bt := &*env.s.bt
+        h := runtime.HeapOf(mut *env.s)
         var i: u32 = 0
         for i < agent.ObjectProtoCount() {
             w := env.ss.ObjectProtoAt(agent, i)
             if word.IsObject(w) {
                 idx := word.RefIndex(w)
-                hdr := bt.ReadCell(env.s.c, idx, cage.ObjectHeaderBytes) else {
+                hdr := h.PrototypeHeader(idx) else {
                     return false
                 }
-                desc := bt.GetDesc(idx >> 12)
-                gc := hdr.U8(cage.OffGc)
-                public := (gc & cage.GcPublic) != 0 || desc.state == trusted.BlockStatePublic || desc.state == trusted.BlockStateImage
-                if desc.state == trusted.BlockStateNursery || (!public && ((gc & cage.GcPinned) == 0 || desc.owner != agent.Id())) {
+                desc := h.Blocks().GetDesc(idx / trusted.GranulesPerBlock)
+                if desc.state == trusted.BlockStateNursery {
+                    if nursery_collected || desc.pinned_count == 0 || (hdr.gc & cage.GcPublic) != 0 {
+                        return false
+                    }
+                }
+                if (hdr.gc & cage.GcPublic) == 0 && ((hdr.gc & cage.GcPinned) == 0 || desc.owner != agent.Id()) {
                     return false
                 }
-                if env.ss.Table().RefExact(hdr.U32(cage.OffShapeId)).IsNone() {
+                if env.ss.Table().RefExact(hdr.shape_id).IsNone() {
                     return false
                 }
             }

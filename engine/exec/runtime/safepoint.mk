@@ -958,8 +958,9 @@ export Safepoint(env: mut Env) {
     if check := env.after_collect {
         // A successful OS10 slice includes a nursery collection. A phase change also covers final marking, which
         // can reclaim large cells before the ordinary sweep advances.
-        if env.s.nursery.CollectionCount() != before || phase_before != env.cycle.Phase() {
-            check(env)
+        nursery_collected := env.s.nursery.CollectionCount() != before
+        if nursery_collected || phase_before != env.cycle.Phase() {
+            check(env, nursery_collected)
         }
     }
 }

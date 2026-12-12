@@ -419,7 +419,7 @@ LiveCollectNursery(env: mut runtime.Env): bool {
         return false
     }
     if check := env.after_collect {
-        check(env)
+        check(env, true)
     }
     return !halo.Flagged(&*env.s.agent_cx) && stats.unsized == 0
 }

@@ -43,12 +43,12 @@ SliceMarksOk(env: mut runtime.Env): bool {
 }
 
 // Schedule a single OS1 cycle, then record one cumulative moved-byte count from each real OS10 safepoint.
-ObserveEvacuation(env: mut runtime.Env) {
+ObserveEvacuation(env: mut runtime.Env, nursery_collected: bool) {
     phase := env.cycle.Phase()
     if phase == halo.PhaseMarking {
         env.s.agent_cx.stress = env.s.agent_cx.stress & (0xFFFF_FFFF ^ halo.StressMarkingAlways)
     }
-    CheckAfterCollect(env)
+    CheckAfterCollect(env, nursery_collected)
     st := env.cycle.EvacStats()
     seen := env.out.Len() / 8
     if st.slices == Cast[u32](seen) {
