@@ -22,6 +22,7 @@ const HCells: u64 = 9
 /// Result of advancing one step of an iterator helper generator body.
 enum HelperStep {
     Yield
+    LastYield
     Done
     Abrupt(sentinel: word.Value)
 }
@@ -50,18 +51,24 @@ HelperNextIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     inner_alive := TagInnerAlive(tag)
     // Enter executing state before running user callbacks or underlying iterator methods.
     StoreTag(env, t, HSelf, EncodeHelperTag(kind, GenExecuting, inner_alive))
-    t.Store(mut *env.vs, HIter, LoadStateSlot(env, t, HSelf, SlotIter, 5))
-    t.Store(mut *env.vs, HNext, LoadStateSlot(env, t, HSelf, SlotNext, 5))
-    t.Store(mut *env.vs, HCb, LoadStateSlot(env, t, HSelf, SlotCallback, 5))
+    t.Store(mut *env.vs, HIter, LoadStateSlot(env, t, HSelf, SlotIter, HelperStateSlots))
+    t.Store(mut *env.vs, HNext, LoadStateSlot(env, t, HSelf, SlotNext, HelperStateSlots))
+    t.Store(mut *env.vs, HCb, LoadStateSlot(env, t, HSelf, SlotCallback, HelperStateSlots))
     if inner_alive {
-        t.Store(mut *env.vs, HInnerIter, LoadStateSlot(env, t, HSelf, SlotInnerIter, 5))
-        t.Store(mut *env.vs, HInnerNext, LoadStateSlot(env, t, HSelf, SlotInnerNext, 5))
+        t.Store(mut *env.vs, HInnerIter, LoadStateSlot(env, t, HSelf, SlotInnerIter, HelperStateSlots))
+        t.Store(mut *env.vs, HInnerNext, LoadStateSlot(env, t, HSelf, SlotInnerNext, HelperStateSlots))
     }
     outcome := AdvanceHelper(env, t, kind, inner_alive)
     match outcome {
         HelperStep.Yield {
             cur_tag := LoadTag(env, t, HSelf)
             StoreTag(env, t, HSelf, EncodeHelperTag(kind, GenSuspendedYield, TagInnerAlive(cur_tag)))
+            return CreateIteratorResultObject(env, t, HVal, HScratch, false)
+        }
+        HelperStep.LastYield {
+            // A final partial group has already consumed the done result.
+            StoreTag(env, t, HSelf, EncodeHelperTag(kind, GenCompleted, false))
+            ClearHelperState(env, t, HSelf)
             return CreateIteratorResultObject(env, t, HVal, HScratch, false)
         }
         HelperStep.Done {
@@ -94,6 +101,15 @@ AdvanceHelper(env: mut runtime.Env, t: &runtime.Temps, kind: u8, inner_alive: bo
     }
     if kind == HelperFlatMap {
         return StepFlatMap(env, t, inner_alive)
+    }
+    if kind == HelperChunks || kind == HelperWindows || kind == HelperPartialWindows {
+        return StepGroup(env, t, kind)
+    }
+    if kind == HelperConcat {
+        return StepConcat(env, t, inner_alive)
+    }
+    if IsZip(kind) {
+        return StepZip(env, t, kind)
     }
     return HelperStep.Abrupt(sentinel: runtime.InternalIn(env))
 }
@@ -288,9 +304,15 @@ HelperReturnIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     }
     kind := TagKind(tag)
     inner_alive := TagInnerAlive(tag)
-    t.Store(mut *env.vs, HIter, LoadStateSlot(env, t, HSelf, SlotIter, 5))
+    t.Store(mut *env.vs, HIter, LoadStateSlot(env, t, HSelf, SlotIter, HelperStateSlots))
     if inner_alive {
-        t.Store(mut *env.vs, HInnerIter, LoadStateSlot(env, t, HSelf, SlotInnerIter, 5))
+        t.Store(mut *env.vs, HInnerIter, LoadStateSlot(env, t, HSelf, SlotInnerIter, HelperStateSlots))
+    }
+    if kind == HelperConcat {
+        return ReturnConcat(env, t, inner_alive)
+    }
+    if IsZip(kind) {
+        return ReturnZip(env, t, kind, state)
     }
     // 4. If O.[[GeneratorState]] is suspendedStart: set completed, IteratorCloseAll(underlying), return done.
     if state == GenSuspendedStart {

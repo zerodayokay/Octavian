@@ -702,6 +702,7 @@ const CoreProps: []PropRow = [
     ProtoOf(realm.IntrinsicId.BigUint64Array, realm.IntrinsicId.BigUint64ArrayProto),
     // ECMA-262 27.1.3.3: %Iterator.prototype%.
     GetSet(realm.IntrinsicId.IteratorProto, "constructor", iterator.IteratorProtoConstructorGet, iterator.IteratorProtoConstructorSet),
+    Meth(realm.IntrinsicId.IteratorProto, "chunks", iterator.IteratorProtoChunks, 1, false),
     Meth(realm.IntrinsicId.IteratorProto, "drop", iterator.IteratorProtoDrop, 1, false),
     Meth(realm.IntrinsicId.IteratorProto, "every", iterator.IteratorProtoEvery, 1, true),
     Meth(realm.IntrinsicId.IteratorProto, "filter", iterator.IteratorProtoFilter, 1, false),
@@ -715,6 +716,7 @@ const CoreProps: []PropRow = [
     Meth(realm.IntrinsicId.IteratorProto, "some", iterator.IteratorProtoSome, 1, true),
     Meth(realm.IntrinsicId.IteratorProto, "take", iterator.IteratorProtoTake, 1, false),
     Meth(realm.IntrinsicId.IteratorProto, "toArray", iterator.IteratorProtoToArray, 0, true),
+    Meth(realm.IntrinsicId.IteratorProto, "windows", iterator.IteratorProtoWindows, 1, false),
     SymMeth(realm.IntrinsicId.IteratorProto, oct_sym.WellKnownId.Iterator, iterator.IteratorProtoSymbolIterator, 0, false),
     SymMeth(realm.IntrinsicId.IteratorProto, oct_sym.WellKnownId.Dispose, iterator.IteratorProtoDispose, 0, false),
     SymGetSet(realm.IntrinsicId.IteratorProto, oct_sym.WellKnownId.ToStringTag, iterator.IteratorProtoToStringTagGet, iterator.IteratorProtoToStringTagSet),
@@ -739,7 +741,10 @@ const CoreProps: []PropRow = [
     Meth(realm.IntrinsicId.Proxy, "revocable", proxy.ProxyRevocable, 2, false),
     // ECMA-262 27.1.3.2: %Iterator%.
     ProtoOf(realm.IntrinsicId.Iterator, realm.IntrinsicId.IteratorProto),
+    Meth(realm.IntrinsicId.Iterator, "concat", iterator.IteratorConcat, 0, true),
     Meth(realm.IntrinsicId.Iterator, "from", iterator.IteratorFrom, 1, false),
+    Meth(realm.IntrinsicId.Iterator, "zip", iterator.IteratorZip, 1, true),
+    Meth(realm.IntrinsicId.Iterator, "zipKeyed", iterator.IteratorZipKeyed, 1, true),
     // ECMA-262 27.1.2.1: %IteratorHelperPrototype%.
     Meth(realm.IntrinsicId.IteratorHelperProto, "next", iterator.IteratorHelperNext, 0, true),
     Meth(realm.IntrinsicId.IteratorHelperProto, "return", iterator.IteratorHelperReturn, 0, false),
