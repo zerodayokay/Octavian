@@ -475,6 +475,9 @@ export WriteArrayBufferU64(env: &runtime.Env, buf_idx: u32, pos: u64, v: u64, li
 /// Copies `dst.Len()` bytes starting at `pos` from unshared `InstanceArrayBuffer` `buf_idx` into `dst`.
 export ReadArrayBufferSlice(env: &runtime.Env, buf_idx: u32, pos: u64, dst: mut []u8): bool {
     n := Cast[u64](dst.Len())
+    if !BufferRangeFits(ArrayBufferByteLength(env, buf_idx), pos, n) {
+        return false
+    }
     if n == 0 {
         return true
     }
@@ -494,7 +497,7 @@ export ReadArrayBufferSlice(env: &runtime.Env, buf_idx: u32, pos: u64, dst: mut 
         return false
     }
     store_size := BufferStoreSize(env, store_idx)
-    if pos > store_size || n > store_size -% pos {
+    if store_size < elements.StoreHeaderBytes || !BufferRangeFits(store_size -% elements.StoreHeaderBytes, pos, n) {
         return false
     }
     bytes := env.s.bt.CellBytes(env.s.c, store_idx, store_size, elements.StoreHeaderBytes +% pos, n) else {
@@ -507,6 +510,9 @@ export ReadArrayBufferSlice(env: &runtime.Env, buf_idx: u32, pos: u64, dst: mut 
 /// Copies `src` into unshared `InstanceArrayBuffer` `buf_idx` starting at byte offset `pos`.
 export WriteArrayBufferSlice(env: &runtime.Env, buf_idx: u32, pos: u64, src: []u8): bool {
     n := Cast[u64](src.Len())
+    if !BufferRangeFits(ArrayBufferByteLength(env, buf_idx), pos, n) {
+        return false
+    }
     if n == 0 {
         return true
     }
@@ -526,12 +532,16 @@ export WriteArrayBufferSlice(env: &runtime.Env, buf_idx: u32, pos: u64, src: []u
         return false
     }
     store_size := BufferStoreSize(env, store_idx)
-    return env.s.bt.CellWriteBytes(env.s.c, store_idx, store_size, elements.StoreHeaderBytes +% pos, src)
+    return env.s.bt.WriteBufferBytes(env.s.c, store_idx, store_size, elements.StoreHeaderBytes +% pos, src)
 }
 
 /// Moves `count` bytes within unshared `InstanceArrayBuffer` `buf_idx` from `src_off` to `dst_off`
 /// (overlap-safe across Heap, DataStore, and ExternalMem backing modes) with BI3 `TermPending` polling.
 export MoveArrayBufferBytes(env: &runtime.Env, buf_idx: u32, dst_off: u64, src_off: u64, count: u64): word.Value {
+    length := ArrayBufferByteLength(env, buf_idx)
+    if !BufferRangeFits(length, src_off, count) || !BufferRangeFits(length, dst_off, count) {
+        return word.Exc
+    }
     if count == 0 || dst_off == src_off {
         return word.True
     }

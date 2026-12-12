@@ -583,11 +583,21 @@ export WriteSharedU64(env: &runtime.Env, base_off: u64, pos: u64, v: u64, little
     }
 }
 
+// Range checks use the live byte length. The backing store can include spare
+// capacity, alignment padding and bytes held for a future resize.
+BufferRangeFits(length: u64, pos: u64, count: u64): bool {
+    return pos <= length && count <= length -% pos
+}
+
 /// Copies `count` bytes from `src_buf[src_off..src_off+count]` to `dst_buf[dst_off..dst_off+count]` with BI3 polling.
 /// Routes all SharedArrayBuffer reads/writes strictly through `oct_heap.shared_mem` (`04 14.3`, `14.5`).
 export CopyBufferBytes(env: &runtime.Env, dst_buf: u32, dst_off: u64, src_buf: u32, src_off: u64, count: u64): word.Value {
     if count == 0 {
         return word.True
+    }
+    if !BufferRangeFits(AnyBufferByteLength(env, src_buf), src_off, count) ||
+        !BufferRangeFits(AnyBufferByteLength(env, dst_buf), dst_off, count) {
+        return word.Exc
     }
     dst_shared := IsSharedArrayBufferCell(env, dst_buf)
     src_shared := IsSharedArrayBufferCell(env, src_buf)

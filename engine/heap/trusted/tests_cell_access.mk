@@ -69,10 +69,17 @@ test "CellBytes spans a cell's body after one HV4 check, refuses word 0 and anyt
     Assert(bt.MoveBufferBytes(&c, idx, size, 32, idx, size, 33, 8))
     Assert(bt.CellLoadValue(&c, idx, size, 32) == 0x2726_2524_2322_2120)
 
+    Assert(!bt.WriteBufferBytes(&c, idx, size, 47, patch[0..2]))
+    Assert(!bt.WriteBufferBytes(&c, idx, size, 0, patch[0..2]))
+    // The earlier rightward move left the original byte 39 at offset 40.
+    Assert(bt.CellLoadValue(&c, idx, size, 40) == 0xBBAA_2D2C_2B2A_2927)
+    Assert(bt.WriteBufferBytes(&c, idx, size, 32, patch[0..2]))
+    Assert(bt.CellLoadValue(&c, idx, size, 32) == 0x2726_2524_2322_BBAA)
+
     // A raw-slot fill must reject a misaligned or partial range without changing its prefix.
     Assert(!bt.FillRawSlots(&c, idx, size, 31, 1, 7))
     Assert(!bt.FillRawSlots(&c, idx, size, 32, 3, 7))
-    Assert(bt.CellLoadValue(&c, idx, size, 32) == 0x2726_2524_2322_2120)
+    Assert(bt.CellLoadValue(&c, idx, size, 32) == 0x2726_2524_2322_BBAA)
     Assert(bt.FillRawSlots(&c, idx, size, 32, 2, 7))
     Assert(bt.CellLoadValue(&c, idx, size, 32) == 7 && bt.CellLoadValue(&c, idx, size, 40) == 7)
     Assert(bt.CellLoadValue(&c, idx, size, 24) == 0x1F1E_1D1C_1B1A_1918)

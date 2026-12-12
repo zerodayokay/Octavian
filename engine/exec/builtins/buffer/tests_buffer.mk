@@ -556,6 +556,17 @@ BodyArrayBufferOps(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string
     // Shrink to 3 -> bytes 3..5 discarded; grow to 8 -> bytes 3..7 must be 0.
     ck.That(CallAb(env, "resize", rab, &[word.BoxInt32(3)]) == word.Undefined)
     ck.That(CallAb(env, "get byteLength", rab, &None) == word.BoxInt32(3))
+    // A resizable buffer may retain storage past its current length. Reject a
+    // partial request in either direction without touching its valid prefix.
+    idx := word.RefIndex(rab)
+    var probe: [2]u8 = [1, 1]
+    ck.That(!ReadArrayBufferSlice(&*env, idx, 2, mut probe))
+    ck.That(probe[0] == 1 && probe[1] == 1)
+    ck.That(!WriteArrayBufferSlice(&*env, idx, 2, probe[..]))
+    ck.That(MoveArrayBufferBytes(&*env, idx, 0, 2, 2) == word.Exc)
+    ck.That(CopyBufferBytes(&*env, idx, 2, idx, 0, 2) == word.Exc)
+    ck.That(ReadArrayBufferSlice(&*env, idx, 1, mut probe))
+    ck.That(probe[0] == 11 && probe[1] == 12)
     ck.That(CallAb(env, "resize", rab, &[word.BoxInt32(8)]) == word.Undefined)
     ck.That(CallAb(env, "get byteLength", rab, &None) == word.BoxInt32(8))
     ck.That(CallDv(env, "getUint8", dv, &[word.BoxInt32(0)]) == word.BoxInt32(10))

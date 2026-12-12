@@ -1,5 +1,5 @@
 // Why: strings, scans, and hashes need zero-copy byte spans and atomic aux8/aux16 accessors over live object-cage cells after a single HV4 bounds check.
-// What: BlockTable.CellBytes, CellWriteBytes, MoveBufferBytes, FillRawSlots, CellLoadAux8, CellStoreAux8, CellFetchOrAux8, and CellLoadAux16.
+// What: BlockTable.CellBytes, CellWriteBytes, WriteBufferBytes, MoveBufferBytes, FillRawSlots, CellLoadAux8, CellStoreAux8, CellFetchOrAux8, and CellLoadAux16.
 // How: validates the cell and byte range (>= offset 8, excluding word 0) once via CellSpanAddr, asserts in non-Release builds on refusal, and accesses aux8/aux16 atomically at sub-word width.
 
 import cage
@@ -36,6 +36,20 @@ export BlockTable.CellWriteBytes(&self, c: &cage.Cage, idx: u32, cell_size: u64,
         return false
     }
     RawCopyBytes(u64(addr), src)
+    return true
+}
+
+/// Copies a non-overlapping source into a live, unshared ArrayBuffer payload.
+/// The caller establishes agent-local, untraced bytes, no outstanding loan of
+/// the destination and bounds within the current logical length. Reject an
+/// invalid cell span before writing any bytes.
+export BlockTable.WriteBufferBytes(&self, c: &cage.Cage, idx: u32, cell_size: u64, off: u64, src: []u8): bool {
+    addr := self.CellSpanAddr(c, idx, cell_size, off, Cast[u64](src.Len())) else {
+        return false
+    }
+    if src.Len() != 0 {
+        RawCopyBytes(u64(addr), src)
+    }
     return true
 }
 
