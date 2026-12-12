@@ -3,7 +3,6 @@
 // How: The small fixtures register these functions after their own callbacks.
 // Both strong and weak constructors now receive real iterable inputs.
 
-import builtins.iterator
 import jsstr = builtins.string
 import builtins.typedarray
 import oct_heap.word
@@ -18,7 +17,7 @@ const FixtureStringNext: u32 = 3
 const FixtureSelf: u32 = 4
 const FixtureIterations: [5]runtime.NativeFn = [
     typedarray.ArrayValuesNative, typedarray.ArrayIteratorNext,
-    jsstr.StringProtoSymbolIterator, jsstr.StringIteratorNext, iterator.IteratorProtoSymbolIterator,
+    jsstr.StringProtoSymbolIterator, jsstr.StringIteratorNext, runtime.IteratorSelfNative,
 ]
 
 SetIterMethod(env: mut runtime.Env, holder: realm.IntrinsicId, method: word.Value): bool {

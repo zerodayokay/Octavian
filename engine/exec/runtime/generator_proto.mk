@@ -89,11 +89,6 @@ InstallProtoMethod(env: mut Env, t: &Temps, obj_slot: u64, scratch_slot: u64, na
     return DefineDataAtomProp(env, t, obj_slot, name_atom, t.Load(&*env.vs, scratch_slot), shape.AttrWritable | shape.AttrConfigurable)
 }
 
-// Helper: returns `this` unchanged (`%AsyncIteratorPrototype%[@@asyncIterator]`).
-ReturnThisNative(env: mut Env, fp: u64): word.Value {
-    return env.vs.ReadReg(fp, 0)
-}
-
 // Dynamic constructor native for `%AsyncFunction%` (`dyn_kind=1`), `%GeneratorFunction%` (`dyn_kind=2`),
 // and `%AsyncGeneratorFunction%` (`dyn_kind=3`).
 DynamicSpecialFnNative(env: mut Env, fp: u64, dyn_kind: i32): word.Value {

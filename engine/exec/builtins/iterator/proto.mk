@@ -1,5 +1,5 @@
-// Why: Implement `%Iterator.prototype%` lazy helper constructors, eager consumers, `[Symbol.iterator]`, `[Symbol.dispose]`, `constructor`, and `[Symbol.toStringTag]` accessors (ECMA-262 27.1.3.3).
-// What: `IteratorProtoMap`, `IteratorProtoFilter`, `IteratorProtoFlatMap`, `IteratorProtoTake`, `IteratorProtoDrop`, `IteratorProtoReduce`, `IteratorProtoToArray`, `IteratorProtoForEach`, `IteratorProtoSome`, `IteratorProtoEvery`, `IteratorProtoFind`, `IteratorProtoConstructorGet`, `IteratorProtoConstructorSet`, `IteratorProtoSymbolIterator`, `IteratorProtoDispose`, `IteratorProtoToStringTagGet`, and `IteratorProtoToStringTagSet`.
+// Why: Implement `%Iterator.prototype%` lazy helper constructors, eager consumers, `[Symbol.dispose]`, `constructor`, and `[Symbol.toStringTag]` accessors (ECMA-262 27.1.3.3).
+// What: `IteratorProtoMap`, `IteratorProtoFilter`, `IteratorProtoFlatMap`, `IteratorProtoTake`, `IteratorProtoDrop`, `IteratorProtoReduce`, `IteratorProtoToArray`, `IteratorProtoForEach`, `IteratorProtoSome`, `IteratorProtoEvery`, `IteratorProtoFind`, `IteratorProtoConstructorGet`, `IteratorProtoConstructorSet`, `IteratorProtoDispose`, `IteratorProtoToStringTagGet`, and `IteratorProtoToStringTagSet`.
 // How: Shares prologue and loop helpers (`LazyCallbackSetup`, `LazyLimitSetup`, `EagerCallbackSetup`, `PredicateLoop`) and roots all heap values across `mut runtime.Env` calls in `runtime.Temps`.
 
 import builtins.object
@@ -405,13 +405,6 @@ ConstructorSetIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     key := prop.AtomPropertyKey(env.s.Cells(), env.names.constructor)
     // 1. Perform ? SetterThatIgnoresPrototypeProperties(this value, %Iterator.prototype%, "constructor", v).
     return object.SetterThatIgnoresPrototypeProperties(env, t, home, key)
-}
-
-// ECMA-262 27.1.3.3.18 Iterator.prototype [ %Symbol.iterator% ] (sec-iterator.prototype-%symbol.iterator%)
-/// `Iterator.prototype[Symbol.iterator]()`: returns `this`.
-export IteratorProtoSymbolIterator(env: mut runtime.Env, fp: u64): word.Value {
-    // 1. Return the this value.
-    return runtime.ThisArg(&*env, fp)
 }
 
 // ECMA-262 27.1.3.3.17 Iterator.prototype [ %Symbol.dispose% ] (sec-iterator.prototype-%symbol.dispose%)

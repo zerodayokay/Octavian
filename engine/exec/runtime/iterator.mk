@@ -8,6 +8,13 @@
 import oct_heap.word
 import oct_object.prop
 
+// ECMA-262 27.1.3.3.18 Iterator.prototype [ %Symbol.iterator% ] (sec-iterator.prototype-%symbol.iterator%)
+/// The self-returning method shared by synchronous and asynchronous iterator prototypes.
+export IteratorSelfNative(env: mut Env, fp: u64): word.Value {
+    // 1. Return the this value.
+    return ThisArg(&*env, fp)
+}
+
 /// Outcome of `IteratorStep` (7.4.9) and `IteratorStepValue` (7.4.10).
 export enum IterStep {
     Value

@@ -202,7 +202,7 @@ export PromiseInternalNative(env: mut Env, fp: u64): word.Value {
         KindAsyncGenThrow { AsyncGenProtoMethodNative(env, fp, lumen.ResumeThrow) }
         KindAsyncGenReturnFulfill { AsyncGenAwaitReturnSettleNative(env, fp, false) }
         KindAsyncGenReturnReject { AsyncGenAwaitReturnSettleNative(env, fp, true) }
-        KindReturnThis { ReturnThisNative(env, fp) }
+        KindReturnThis { IteratorSelfNative(env, fp) }
         KindAsyncFnCtor { DynamicSpecialFnNative(env, fp, 1) }
         KindGenFnCtor { DynamicSpecialFnNative(env, fp, 2) }
         KindAsyncGenFnCtor { DynamicSpecialFnNative(env, fp, 3) }

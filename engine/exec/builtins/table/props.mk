@@ -25,6 +25,7 @@ import builtins.typedarray
 import oct_object.realm
 import oct_object.shape
 import oct_sym = oct_object.symbol
+import runtime
 import stdmath = std.math
 
 /// Ordered intrinsic properties, assembled once for the generated installer.
@@ -737,7 +738,7 @@ const CoreProps: []PropRow = [
     Meth(realm.IntrinsicId.IteratorProto, "take", iterator.IteratorProtoTake, 1, false),
     Meth(realm.IntrinsicId.IteratorProto, "toArray", iterator.IteratorProtoToArray, 0, true),
     Meth(realm.IntrinsicId.IteratorProto, "windows", iterator.IteratorProtoWindows, 1, false),
-    SymMeth(realm.IntrinsicId.IteratorProto, oct_sym.WellKnownId.Iterator, iterator.IteratorProtoSymbolIterator, 0, false),
+    SymMeth(realm.IntrinsicId.IteratorProto, oct_sym.WellKnownId.Iterator, runtime.IteratorSelfNative, 0, false),
     SymMeth(realm.IntrinsicId.IteratorProto, oct_sym.WellKnownId.Dispose, iterator.IteratorProtoDispose, 0, false),
     SymGetSet(realm.IntrinsicId.IteratorProto, oct_sym.WellKnownId.ToStringTag, iterator.IteratorProtoToStringTagGet, iterator.IteratorProtoToStringTagSet),
     // ECMA-262 27.5.5: %Promise.prototype%.

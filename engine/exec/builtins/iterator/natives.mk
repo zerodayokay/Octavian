@@ -59,7 +59,7 @@ export const Natives: []Native = [
     Proto("toArray", 0, IteratorProtoToArray, true),
     Proto("windows", 1, IteratorProtoWindows, false),
     Proto("[Symbol.dispose]", 0, IteratorProtoDispose, false),
-    Proto("[Symbol.iterator]", 0, IteratorProtoSymbolIterator, false),
+    Proto("[Symbol.iterator]", 0, runtime.IteratorSelfNative, false),
     Proto("get [Symbol.toStringTag]", 0, IteratorProtoToStringTagGet, false),
     Proto("set [Symbol.toStringTag]", 1, IteratorProtoToStringTagSet, false),
 ]
