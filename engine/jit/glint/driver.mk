@@ -4,9 +4,11 @@
 
 import layout
 import oct_base.bits
+import builtin_table = oct_exec.builtins.table
 import oct_front.lumen
 import oct_front.spectrum.ops
 import oct_heap.cage
+import oct_object.realm
 import oct_object.string
 import masm
 
@@ -161,6 +163,22 @@ export DefaultGlintCallLookup(op: ops.Op): ?GlintEmitter {
     }
 }
 
+// A caller may tier up before its first string lookup. Derive candidate
+// names from the installer at build time instead of relying on feedback
+// being present. The machine code always checks the live IC and holder.
+const StringProtoNames: []str = CollectStringProtoNames(EvalArena()).Must() fuel 2_000_000
+
+CollectStringProtoNames(a: &Arena): OutOfMemory![]str from a {
+    var names := List[str].New(a)
+    for row in builtin_table.Props {
+        if row.holder != realm.IntrinsicId.StringProto { continue }
+        if name := row.prop.key.NameStr() {
+            if name != "constructor" && name != "length" { try names.Push(name) }
+        }
+    }
+    return names.Done()[..]
+}
+
 // Tracking a single method register avoids emitting a builtin check at
 // unrelated calls. Control flow and argument evaluation may replace the
 // register or prototype, so the call must still guard the actual callee.
@@ -171,9 +189,11 @@ DrvStringHints(record: &lumen.CodeRecord, op: ops.Op, operands: mut masm.Operand
         if ent.tag == lumen.ConstTag.Atom && ent.u32_a != 0 && ent.u32_a == live.length_atom {
             operands.string_length = true
         } else if name := record.consts.AtomStr(key) {
-            if name == "charCodeAt" {
+            for candidate in StringProtoNames {
+                if name != candidate { continue }
                 operands.string_method = true
-                return operands.cell[0]
+                if name == "charCodeAt" { return operands.cell[0] }
+                break
             }
         }
     } else if op == ops.Op.Call && method_cell != 0 && operands.cell[1] == method_cell {

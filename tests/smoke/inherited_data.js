@@ -130,6 +130,17 @@ try {
     if (pushOf(otherList) !== otherGlobal.Array.prototype.push || testOf(otherPattern) !== otherGlobal.RegExp.prototype.test) {
         throw new Error("foreign method");
     }
+    const boxed = Object("item");
+    boxed.slice = oldSlice;
+    if (sliceOf(boxed) !== oldSlice || sliceOf("item") !== replacement) throw new Error("boxed method");
+    let stringVisits = 0;
+    Object.defineProperty(String.prototype, "slice", {configurable: true, get() {
+        "use strict";
+        if (this !== "item") throw new Error("primitive getter receiver");
+        ++stringVisits;
+        return oldSlice;
+    }});
+    if (sliceOf("item") !== oldSlice || stringVisits !== 1) throw new Error("primitive getter");
     list.push = oldPush;
     if (pushOf(list) !== oldPush) throw new Error("shadowed method");
     delete list.push;
@@ -144,6 +155,6 @@ try {
 } finally {
     Object.defineProperty(Array.prototype, "push", {value: oldPush, writable: true, configurable: true});
     RegExp.prototype.test = oldTest;
-    String.prototype.slice = oldSlice;
+    Object.defineProperty(String.prototype, "slice", {value: oldSlice, writable: true, configurable: true});
 }
 print("inherited reads ok");
