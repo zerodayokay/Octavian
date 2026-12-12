@@ -273,35 +273,19 @@ RegexParser.ParseAtomEscape(mut self, esc_pos: u32): ParseError!(node: u32, is_a
         n := try self.AddNode(RegNode(kind: RegNodeKind.Backref, val: if ov { 0xFFFF_FFFF } else { Trunc[u32](val) }, aux_a: 0, aux_b: 0, flags: 0, prop_kind: 0))
         return (node: n, is_assertion: false)
     }
-    if ec == 0x6B {
-        // \k<name>
+    if ec == NamedReferenceLetter {
         _ = self.cur.Next()
-        lt := self.cur.PeekByte()
-        if !lt.ok || lt.b != 0x3C {
-            // '<'
-            if self.flags.IsUnicode() {
-                fail RegexParseError(kind: RegexErrorKind.InvalidEscape, pos: esc_pos)
-            }
-            try self.bare_k_positions.Push(esc_pos)
-            n := try self.AddNode(RegNode(kind: RegNodeKind.Literal, val: 0x6B, aux_a: 0, aux_b: 0, flags: 0, prop_kind: 0))
+        // Without named captures the escape consumes only the k. Angle
+        // brackets, quantifiers and captures after it retain their grammar.
+        if !self.NamedReferences() {
+            n := try self.AddNode(RegNode(kind: RegNodeKind.Literal, val: ec, aux_a: 0, aux_b: 0, flags: 0, prop_kind: 0))
             return (node: n, is_assertion: false)
         }
-        if self.flags.IsUnicode() {
-            _ = self.cur.Next()
-            gspan := try self.ParseGroupName(esc_pos)
-            n := try self.AddNode(RegNode(kind: RegNodeKind.NamedBackref, val: 0, aux_a: 0, aux_b: 0, flags: 0, prop_kind: 0))
-            try self.pending_named_refs.Push(PendingNamedRef(pos: esc_pos, span: gspan, node_idx: n))
-            return (node: n, is_assertion: false)
+        lt := self.cur.Next()
+        if !lt.ok || lt.unit != u32(NameOpen) {
+            fail RegexParseError(kind: RegexErrorKind.InvalidEscape, pos: esc_pos)
         }
-        // In Annex B, `\k<name>` is only a named backreference if the pattern contains at least one named capturing group.
-        saved_k := self.cur.Save()
-        _ = self.cur.Next()
-        gspan := self.ParseGroupName(esc_pos) else {
-            self.cur.Restore(saved_k)
-            try self.bare_k_positions.Push(esc_pos)
-            n := try self.AddNode(RegNode(kind: RegNodeKind.Literal, val: 0x6B, aux_a: 0, aux_b: 0, flags: 0, prop_kind: 0))
-            return (node: n, is_assertion: false)
-        }
+        gspan := try self.ParseGroupName(esc_pos)
         n := try self.AddNode(RegNode(kind: RegNodeKind.NamedBackref, val: 0, aux_a: 0, aux_b: 0, flags: 0, prop_kind: 0))
         try self.pending_named_refs.Push(PendingNamedRef(pos: esc_pos, span: gspan, node_idx: n))
         return (node: n, is_assertion: false)
