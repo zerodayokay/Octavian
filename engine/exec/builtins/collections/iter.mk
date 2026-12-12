@@ -120,7 +120,12 @@ NextCollection(env: mut runtime.Env, iter: u32, is_map: bool, kind: u64): Collec
         tv := ViewTable(&*env, table_idx, stride)
         if i := NextInTable(&*env, &tv, mut cur) {
             offsets := [SlotOff(ISlotHint), SlotOff(ISlotGen), SlotOff(ISlotLastSeq)]
-            values := [u64(cur.hint_idx), u64(cur.compact_gen), cur.last_seq]
+            // Also cache the table capacity above the generation. It is
+            // bounded by MaxTableEntries, so the packed value cannot
+            // have a reference tag. Native steps verify it against the
+            // current table's physical slot count before using it.
+            generation := (u64(tv.cap) << 32) | u64(cur.compact_gen)
+            values := [u64(cur.hint_idx), generation, cur.last_seq]
             _ = env.s.bt.StoreRawFields(env.s.c, state, size, &offsets, &values)
             first := if is_map && kind == IterKindValues { EntryVal(&*env, &tv, i) } else { EntryKey(&*env, &tv, i) }
             second := if is_map && kind == IterKindEntries { EntryVal(&*env, &tv, i) } else { first }
