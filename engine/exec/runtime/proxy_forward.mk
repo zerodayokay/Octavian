@@ -60,6 +60,8 @@ InspectHandler(env: &Env, sid: u32): ?HandlerProof {
 // The caller has checked the instance type. Keep the original receiver
 // through the whole walk. An inherited getter still sees the outer proxy.
 ForwardProxy(env: &Env, obj: u32, call: bool): ?(target: word.Value, proof: HandlerProof) {
+    hooks := env.proxy else { return none }
+    if !hooks.standard_forwarding { return none }
     p := env.s.bt.ReadCell(env.s.c, obj, ProxyFixedEnd) else { return none }
     target := p.Value(OffProxyTarget)
     handler := p.Value(OffProxyHandler)

@@ -787,6 +787,7 @@ MockProxyConstruct(env: mut Env, proxy: word.Value, args: []word.Value, new_targ
 }
 
 const TestMockProxyHooks: ProxyHooks = ProxyHooks(
+    standard_forwarding: false,
     get_prototype_of: MockProxyGetProto,
     set_prototype_of: MockProxySetProto,
     is_extensible: MockProxyIsExtensible,

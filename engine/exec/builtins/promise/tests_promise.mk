@@ -781,6 +781,7 @@ CombAllKeyedProxyErrorsBody(env: mut runtime.Env, ck: mut string.Checks) {
 
     // 1. Proxy ownKeys trap throwing TypeError rejects returned Promise with TypeError (NOT InternalError)
     env.proxy = some(runtime.ProxyHooks(
+        standard_forwarding: false,
         get_prototype_of: KeyedStub1,
         set_prototype_of: KeyedStub2,
         is_extensible: KeyedStub1,
