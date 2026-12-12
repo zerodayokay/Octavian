@@ -2,6 +2,7 @@
 // What: CreateCollectionIterator, CollectionIteratorNext and GetSetRecord.
 // How: Store the collection, lookup hint and sequence in traced iterator state.
 
+import oct_heap.cage
 import oct_heap.word
 import oct_object.cell
 import oct_object.closure
@@ -12,19 +13,30 @@ import oct_object.value
 import runtime
 import stdmath = std.math
 
-const IterStateSlots: u32 = 4
-const ISlotCol: u32 = 0
-const ISlotHint: u32 = 1
-const ISlotGen: u32 = 2
-const ISlotLastSeq: u32 = 3
+// The owner is the only traced field. The high half of the lookup
+// hint holds the immutable iteration kind. Keeping them in one cell
+// lets a moving collector update the iterator and its owner directly.
+const CursorBytes: u64 = cell.ObjectCellSize(u32(cell.CollectionIteratorWords), 0)
+const OffCursorOwner: u64 = cage.ObjectHeaderBytes
+const OffCursorHint: u64 = OffCursorOwner + 8
+const OffCursorKind: u64 = OffCursorHint + 4
+const OffCursorGen: u64 = OffCursorHint + 8
+const OffCursorCap: u64 = OffCursorGen + 4
+const OffCursorSeq: u64 = OffCursorGen + 8
 
-IterStateBytes(): u64 {
-    return cell.OverflowCellSize(IterStateSlots)
+CursorPosition(hint: u32, kind: u64): u64 {
+    return (kind << 32) | u64(hint)
 }
 
-/// Allocates a collection iterator object in `t[out_slot]` over `t[col_slot]` (ECMA-262 24.1.5.1, 24.2.6.1).
-CreateCollectionIterator(env: mut runtime.Env, t: &runtime.Temps, col_slot: u64, out_slot: u64, instance_type: u16, proto_id: realm.IntrinsicId, kind: u64): word.Value {
-    sid := env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(instance_type, realm.EncodeIntrinsicProto(proto_id), 0, 2, env.realm.Subspace(), 0)) else {
+CursorClass(is_map: bool): u16 {
+    return if is_map { cell.InstanceMapIterator } else { cell.InstanceSetIterator }
+}
+
+/// Allocate an ordered iterator (ECMA-262 24.1.5.1, 24.2.6.1).
+CreateCollectionIterator(env: mut runtime.Env, t: &runtime.Temps, col_slot: u64, out_slot: u64, is_map: bool, kind: u64): word.Value {
+    proto := if is_map { realm.IntrinsicId.MapIteratorProto } else { realm.IntrinsicId.SetIteratorProto }
+    key := shape.MakeRootShapeKey(CursorClass(is_map), realm.EncodeIntrinsicProto(proto), 0, cell.CollectionIteratorWords, env.realm.Subspace(), 0)
+    sid := env.ss.GetOrCreateRootShape(none, key) else {
         return runtime.InternalIn(env)
     }
     rec := env.ss.GetShape(sid)
@@ -32,45 +44,25 @@ CreateCollectionIterator(env: mut runtime.Env, t: &runtime.Temps, col_slot: u64,
     o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else {
         return runtime.InternalIn(env)
     }
-    if !h.StoreRaw32(o.idx, o.size, OffTableRef, 0) || !h.StoreRaw32(o.idx, o.size, OffAux32, 0) || !h.StoreRaw64(o.idx, o.size, OffColTag, TagIterator | (kind << 8)) {
+    // Reload the owner after allocation. Growth before the first step
+    // will change the generation and trigger the usual ordered search.
+    owner := word.RefIndex(t.Load(&*env.vs, col_slot))
+    generation := InitialCursorGeneration(&*env, owner, is_map)
+    var init := runtime.HeapOf(mut *env.s)
+    if !init.InitValue(o.idx, o.size, OffCursorOwner, t.Load(&*env.vs, col_slot)) ||
+        !init.StoreRaw64(o.idx, o.size, OffCursorHint, CursorPosition(0, kind)) ||
+        !init.StoreRaw64(o.idx, o.size, OffCursorGen, generation) ||
+        !init.StoreRaw64(o.idx, o.size, OffCursorSeq, 0) {
         return runtime.InternalIn(env)
     }
     t.Store(mut *env.vs, out_slot, word.EncodeObjectUnchecked(o.idx))
-    state_size := IterStateBytes()
-    var h2 := runtime.HeapOf(mut *env.s)
-    state_idx := h2.Alloc(state_size, cell.InternalShapeOverflowStore, 0) else {
-        return runtime.InternalIn(env)
-    }
-    if !h2.StoreRaw32(state_idx, state_size, cell.OffOverflowHash, 0) || !h2.StoreRaw32(state_idx, state_size, cell.OffOverflowCap, IterStateSlots) {
-        return runtime.InternalIn(env)
-    }
-    // Seed the generation from the rooted owner after both allocations.
-    // Growth or compaction before the first step still changes the
-    // generation and sends the cursor through the usual ordered search.
-    owner := t.Load(&*env.vs, col_slot)
-    generation := InitialCursorGeneration(&*env, word.RefIndex(owner), instance_type)
-    var init := runtime.HeapOf(mut *env.s)
-    if !init.InitValue(state_idx, state_size, SlotOff(ISlotCol), t.Load(&*env.vs, col_slot)) ||
-        !init.InitValue(state_idx, state_size, SlotOff(ISlotHint), 0) ||
-        !init.InitValue(state_idx, state_size, SlotOff(ISlotGen), generation) ||
-        !init.InitValue(state_idx, state_size, SlotOff(ISlotLastSeq), 0) {
-        return runtime.InternalIn(env)
-    }
-    // Link state_idx immediately after allocation while both `t[out_slot]` and `t[col_slot]` are rooted.
-    iter_idx := word.RefIndex(t.Load(&*env.vs, out_slot))
-    if !init.StoreRef32(iter_idx, CollectionCellBytes, OffTableRef, state_idx) {
-        return runtime.InternalIn(env)
-    }
     return t.Load(&*env.vs, out_slot)
 }
 
-InitialCursorGeneration(env: &runtime.Env, owner: u32, instance_type: u16): u64 {
+InitialCursorGeneration(env: &runtime.Env, owner: u32, is_map: bool): u64 {
     table := TableRefOf(env, owner)
-    if table == 0 {
-        return 0
-    }
-    stride := if instance_type == cell.InstanceMap { StrideMap } else { StrideSet }
-    tv := ViewTable(env, table, stride)
+    if table == 0 { return 0 }
+    tv := ViewTable(env, table, if is_map { StrideMap } else { StrideSet })
     return CursorGeneration(tv.cap, TableCompactGen(env, &tv))
 }
 
@@ -88,8 +80,7 @@ CollectionIteratorNext(env: mut runtime.Env, fp: u64, is_map: bool): word.Value 
     }
     defer runtime.Release(env, t)
     iter := runtime.ThisArg(&*env, fp)
-    instance_type := if is_map { cell.InstanceMap } else { cell.InstanceSet }
-    kind := IteratorKind(&*env, iter, instance_type) else {
+    kind := IteratorKind(&*env, iter, CursorClass(is_map)) else {
         return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Iterator method called on incompatible receiver")
     }
     item := NextCollection(env, word.RefIndex(iter), is_map, kind)
@@ -104,8 +95,7 @@ CollectionIteratorNext(env: mut runtime.Env, fp: u64, is_map: bool): word.Value 
 /// Steps an unmodified builtin method for keys or values. Entries still
 /// allocate a fresh pair, so they stay on the ordinary native call path.
 export StepCollection(env: mut runtime.Env, iter: word.Value, is_map: bool): ?runtime.IteratorItem {
-    instance_type := if is_map { cell.InstanceMap } else { cell.InstanceSet }
-    kind := IteratorKind(&*env, iter, instance_type) else { return none }
+    kind := IteratorKind(&*env, iter, CursorClass(is_map)) else { return none }
     if kind != IterKindKeys && kind != IterKindValues {
         return none
     }
@@ -125,30 +115,25 @@ const CollectionDone: CollectionItem = CollectionItem(done: true, value: word.Un
 // Re-read the table on every step as even clear followed by insert is
 // observable to an iterator until the first time it reports done.
 NextCollection(env: mut runtime.Env, iter: u32, is_map: bool, kind: u64): CollectionItem {
-    state := TableRefOf(&*env, iter)
-    size := IterStateBytes()
-    if state == 0 {
-        return CollectionDone
-    }
-    reader := env.s.bt.ReadCell(env.s.c, state, size) else { return CollectionDone }
-    col := reader.Value(SlotOff(ISlotCol))
-    if !word.IsObject(col) {
+    reader := env.s.bt.ReadCell(env.s.c, iter, CursorBytes) else { return CollectionDone }
+    col := reader.Value(OffCursorOwner)
+    if !IsCollectionOf(&*env, col, if is_map { cell.InstanceMap } else { cell.InstanceSet }) {
         return CollectionDone
     }
     table_idx := TableRefOf(&*env, word.RefIndex(col))
     var cur := TableCursor(
-        hint_idx: Trunc[u32](reader.Value(SlotOff(ISlotHint))),
-        compact_gen: Trunc[u32](reader.Value(SlotOff(ISlotGen))),
-        last_seq: reader.Value(SlotOff(ISlotLastSeq)),
+        hint_idx: Trunc[u32](reader.Value(OffCursorHint)),
+        compact_gen: Trunc[u32](reader.Value(OffCursorGen)),
+        last_seq: reader.Value(OffCursorSeq),
     )
     if table_idx != 0 {
         stride := if is_map { StrideMap } else { StrideSet }
         tv := ViewTable(&*env, table_idx, stride)
         if i := NextInTable(&*env, &tv, mut cur) {
-            offsets := [SlotOff(ISlotHint), SlotOff(ISlotGen), SlotOff(ISlotLastSeq)]
+            offsets := [OffCursorHint, OffCursorGen, OffCursorSeq]
             generation := CursorGeneration(tv.cap, cur.compact_gen)
-            values := [u64(cur.hint_idx), generation, cur.last_seq]
-            _ = env.s.bt.StoreRawFields(env.s.c, state, size, &offsets, &values)
+            values := [CursorPosition(cur.hint_idx, kind), generation, cur.last_seq]
+            _ = reader.StoreRawFields(&offsets, &values)
             first := if is_map && kind == IterKindValues { EntryVal(&*env, &tv, i) } else { EntryKey(&*env, &tv, i) }
             second := if is_map && kind == IterKindEntries { EntryVal(&*env, &tv, i) } else { first }
             return CollectionItem(done: false, value: first, second: second)
@@ -157,7 +142,7 @@ NextCollection(env: mut runtime.Env, iter: u32, is_map: bool, kind: u64): Collec
     // Drop the old collection through the marking barrier. The cursor's
     // other slots are bounded integer counters with no heap references.
     var h := runtime.HeapOf(mut *env.s)
-    _ = h.StoreValue(state, size, SlotOff(ISlotCol), word.Undefined)
+    _ = h.StoreValue(iter, CursorBytes, OffCursorOwner, word.Undefined)
     return CollectionDone
 }
 

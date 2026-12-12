@@ -1438,9 +1438,9 @@ BodyEntryPoints(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.Ch
     cloned_prim := StructuredClone(env, word.BoxInt32(99), word.Undefined)
     ck.That(cloned_prim == word.BoxInt32(99))
 
-    // MapIterator / SetIterator (InstanceMap/Set with TagIterator) rejected with DataCloneError.
-    for pair in [(inst: cell.InstanceMap), (inst: cell.InstanceSet)] {
-        sid := env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(pair.inst, realm.EncodeIntrinsicProto(realm.IntrinsicId.ObjectProto), 0, 2, env.realm.Subspace(), 0)) else {
+    // MapIterator / SetIterator rejected with DataCloneError.
+    for pair in [(inst: cell.InstanceMapIterator), (inst: cell.InstanceSetIterator)] {
+        sid := env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(pair.inst, realm.EncodeIntrinsicProto(realm.IntrinsicId.ObjectProto), 0, cell.CollectionIteratorWords, env.realm.Subspace(), 0)) else {
             ck.That(false)
             return
         }
@@ -1450,9 +1450,10 @@ BodyEntryPoints(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.Ch
             ck.That(false)
             return
         }
-        _ = h.StoreRaw32(it.idx, it.size, 16, 0)
-        _ = h.StoreRaw32(it.idx, it.size, 20, 0)
-        _ = h.StoreRaw64(it.idx, it.size, 24, 1)
+        _ = h.InitValue(it.idx, it.size, cage.ObjectHeaderBytes, word.Undefined)
+        _ = h.StoreRaw64(it.idx, it.size, cage.ObjectHeaderBytes + 8, 0)
+        _ = h.StoreRaw64(it.idx, it.size, cage.ObjectHeaderBytes + 16, 0)
+        _ = h.StoreRaw64(it.idx, it.size, cage.ObjectHeaderBytes + 24, 0)
         AssertDataCloneError(env, ck, RoundTrip(env, a, word.EncodeObjectUnchecked(it.idx)))
     }
 

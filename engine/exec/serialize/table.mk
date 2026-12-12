@@ -27,10 +27,7 @@ const TSlotBuckets: u32 = 3
 
 const OffTableRef: u64 = 16
 const OffAux32: u64 = 20
-const OffColTag: u64 = 24
-const CollectionCellBytes: u64 = 32
-
-const TagCollection: u64 = 0
+const CollectionCellBytes: u64 = cell.ObjectCellSize(u32(cell.CollectionWords), 0)
 
 const TLiveBit: u64 = 1 << 40
 const MaxSeq: u64 = 0xFFFF_FFFF_FFFF
@@ -131,10 +128,7 @@ IsRealCollection(env: &runtime.Env, v: word.Value, instance_type: u16): bool {
     }
     idx := word.RefIndex(v)
     sid := env.s.bt.CellLoadShapeId(env.s.c, idx, cage.ObjectHeaderBytes)
-    if env.ss.GetShape(sid).instance_type != instance_type {
-        return false
-    }
-    return env.s.bt.CellLoadRef32(env.s.c, idx, CollectionCellBytes, OffColTag) == Trunc[u32](TagCollection)
+    return env.ss.GetShape(sid).instance_type == instance_type
 }
 
 /// Live entry count of collection `col_idx`.
@@ -149,7 +143,7 @@ CollectionLiveCount(env: &runtime.Env, col_idx: u32, stride: u32): u32 {
 
 /// Allocates an empty `Map` or `Set` cell into `temps[out_slot]`.
 AllocCollectionCell(env: mut runtime.Env, temps: &runtime.Temps, out_slot: u64, instance_type: u16, proto: realm.IntrinsicId): bool {
-    sid := env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(instance_type, realm.EncodeIntrinsicProto(proto), 0, 2, env.realm.Subspace(), 0)) else {
+    sid := env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(instance_type, realm.EncodeIntrinsicProto(proto), 0, cell.CollectionWords, env.realm.Subspace(), 0)) else {
         _ = runtime.InternalIn(env)
         return false
     }
@@ -159,7 +153,7 @@ AllocCollectionCell(env: mut runtime.Env, temps: &runtime.Temps, out_slot: u64, 
         _ = runtime.InternalIn(env)
         return false
     }
-    if !h.StoreRaw32(o.idx, o.size, OffTableRef, 0) || !h.StoreRaw32(o.idx, o.size, OffAux32, 0) || !h.StoreRaw64(o.idx, o.size, OffColTag, TagCollection) {
+    if !h.StoreRaw32(o.idx, o.size, OffTableRef, 0) || !h.StoreRaw32(o.idx, o.size, OffAux32, 0) {
         _ = runtime.InternalIn(env)
         return false
     }

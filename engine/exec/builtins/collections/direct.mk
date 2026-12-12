@@ -99,13 +99,13 @@ IndexAfterGrowth(env: &runtime.Env, tv: &TableView, count: u32): bool {
 }
 
 /// Layout consumed by native collection writes. Keep all byte offsets,
-/// tag values and counter bounds here with the interpreted implementation.
+/// field widths and counter bounds here with the interpreted implementation.
 export OrderedLayout(is_map: bool): (
-    table: i32, tag: i32, brand: i32, live: i32, used: i32, seq: i32, buckets: i32,
+    table: i32, live: i32, used: i32, seq: i32, buckets: i32,
     stride: i32, header: i32, cap: i32, live_bit: i64, seq_bits: u8,
 ) {
     return (
-        table: Trunc[i32](OffTableRef), tag: Trunc[i32](OffColTag), brand: Trunc[i32](TagCollection),
+        table: Trunc[i32](OffTableRef),
         live: Trunc[i32](cell.OverflowSlotOffset(TSlotLive)), used: Trunc[i32](cell.OverflowSlotOffset(TSlotUsed)),
         seq: Trunc[i32](cell.OverflowSlotOffset(TSlotNextSeq)), buckets: Trunc[i32](cell.OverflowSlotOffset(TSlotBuckets)),
         stride: Trunc[i32](if is_map { StrideMap } else { StrideSet }), header: Trunc[i32](TSlotBuckets),

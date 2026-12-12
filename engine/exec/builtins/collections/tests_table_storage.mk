@@ -142,3 +142,47 @@ RefillBody(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.Checks)
 test "Table storage: repeated dense refills reuse capacity until the next sparse batch" (sys: &System) {
     Assert(try WithEnv(sys, RefillBody))
 }
+
+CursorRootBody(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.Checks) {
+    _ = a
+    _ = sys
+    env.s.nursery.Attach(env.s.c, mut *env.s.agent_cx)
+    t := runtime.ReserveTop(env, 2) else {
+        ck.That(false)
+        return
+    }
+    defer runtime.Release(env, t)
+    t.Store(mut *env.vs, 0, NewMap(env, &None))
+    t.Store(mut *env.vs, 1, NewSet(env, &None))
+    for i in 0..16 {
+        k := word.BoxInt32(Cast[i32](i))
+        v := word.BoxInt32(Cast[i32](i + 32))
+        _ = CallMap(env, "set", t.Load(&*env.vs, 0), &[k, v])
+        _ = CallSet(env, "add", t.Load(&*env.vs, 1), &[v])
+    }
+
+    // The two cursors now supply the only roots for their owners.
+    t.Store(mut *env.vs, 0, CallMap(env, "values", t.Load(&*env.vs, 0), &None))
+    t.Store(mut *env.vs, 1, CallSet(env, "keys", t.Load(&*env.vs, 1), &None))
+    for i in 0..16 {
+        if i == 1 || i == 8 {
+            env.s.agent_cx.collect_due = 1
+            runtime.Safepoint(env)
+        }
+        for j in 0..2 {
+            step := CallIter(env, j == 0, t.Load(&*env.vs, Cast[u64](j)))
+            ck.That(Prop(env, step, "value") == word.BoxInt32(Cast[i32](i + 32)))
+        }
+    }
+    ck.That(env.s.nursery.CollectionCount() == 2)
+    for j in 0..2 {
+        step := CallIter(env, j == 0, t.Load(&*env.vs, Cast[u64](j)))
+        ck.That(Prop(env, step, "done") == word.True)
+        idx := word.RefIndex(t.Load(&*env.vs, Cast[u64](j)))
+        ck.That(env.s.bt.CellLoadValue(env.s.c, idx, CursorBytes, OffCursorOwner) == word.Undefined)
+    }
+}
+
+test "An iterator alone keeps its owner alive across evacuation and releases it on exhaustion" (sys: &System) {
+    Assert(try WithEnv(sys, CursorRootBody))
+}

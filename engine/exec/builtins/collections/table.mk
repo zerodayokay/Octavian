@@ -178,7 +178,7 @@ NewCollectionCell(env: mut runtime.Env, t: &runtime.Temps, out_slot: u64, proto_
             owner = env.realm.AgentId()
         }
     }
-    sid := env.ss.GetOrCreateRootShape(env.agent, shape.MakeRootShapeKey(instance_type, key, 0, 2, env.realm.Subspace(), owner)) else {
+    sid := env.ss.GetOrCreateRootShape(env.agent, shape.MakeRootShapeKey(instance_type, key, 0, cell.CollectionWords, env.realm.Subspace(), owner)) else {
         _ = runtime.InternalIn(env)
         return false
     }
@@ -188,7 +188,7 @@ NewCollectionCell(env: mut runtime.Env, t: &runtime.Temps, out_slot: u64, proto_
         _ = runtime.InternalIn(env)
         return false
     }
-    if !h.StoreRaw32(o.idx, o.size, OffTableRef, 0) || !h.StoreRaw32(o.idx, o.size, OffAux32, 0) || !h.StoreRaw64(o.idx, o.size, OffColTag, TagCollection) {
+    if !h.StoreRaw32(o.idx, o.size, OffTableRef, 0) || !h.StoreRaw32(o.idx, o.size, OffAux32, 0) {
         _ = runtime.InternalIn(env)
         return false
     }

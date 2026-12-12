@@ -151,7 +151,7 @@ export SetProtoEntries(env: mut runtime.Env, fp: u64): word.Value {
     }
     defer runtime.Release(env, t)
     t.Store(mut *env.vs, 0, runtime.ThisArg(&*env, fp))
-    return CreateCollectionIterator(env, &t, 0, 1, cell.InstanceSet, realm.IntrinsicId.SetIteratorProto, IterKindEntries)
+    return CreateCollectionIterator(env, &t, 0, 1, false, IterKindEntries)
 }
 
 // ECMA-262 24.2.4.7 Set.prototype.forEach (sec-set.prototype.foreach)
@@ -236,7 +236,7 @@ export SetProtoValues(env: mut runtime.Env, fp: u64): word.Value {
     }
     defer runtime.Release(env, t)
     t.Store(mut *env.vs, 0, runtime.ThisArg(&*env, fp))
-    return CreateCollectionIterator(env, &t, 0, 1, cell.InstanceSet, realm.IntrinsicId.SetIteratorProto, IterKindValues)
+    return CreateCollectionIterator(env, &t, 0, 1, false, IterKindValues)
 }
 
 // ECMA-262 24.2.6.2.1 %SetIteratorPrototype%.next (sec-%setiteratorprototype%.next)

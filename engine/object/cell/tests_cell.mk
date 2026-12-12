@@ -118,13 +118,13 @@ test "L1-17 O9 O10 O11 instance-type table populated from oct_object.cell in tru
         return
     }
 
-    // Every O10 type (1..49, 53..57) and engine-internal layout (128..137) is registered except the flat and thin
+    // Every O10 type (1..49, 53..59) and engine-internal layout (128..137) is registered except the flat and thin
     // strings, whose rows `oct_object.string` registers with their sizing rules (heap-access ruling), and the BigInt
     // cell, whose row `oct_object.bigint` registers with its limb count (BG1, L-409); 50..52 are owned by
     // `oct_object.exotic` (SharedArray, Mutex, Condition). And the exotic-get flag is set exactly for PR4's types.
     var t: u16 = 1
     for t <= 137 {
-        if t <= 49 || (t >= InstanceWasmModule && t <= InstanceWasmGlobal) || t >= 128 {
+        if t <= 49 || (t >= InstanceWasmModule && t <= InstanceSetIterator) || t >= 128 {
             d := tbl.Get(t)
             owned_elsewhere := t == InstanceInternalStringFlat || t == InstanceInternalStringThin || t == InstanceInternalBigInt
             Assert(d.IsValid() == !owned_elsewhere)
@@ -135,6 +135,16 @@ test "L1-17 O9 O10 O11 instance-type table populated from oct_object.cell in tru
     Assert(!tbl.Get(138).IsValid())
     Assert(IsExoticGetType(InstanceGlobalObject) && IsExoticGetType(InstanceFloat64Array))
     Assert(!IsExoticGetType(InstanceBoundFunction) && !IsExoticGetType(InstanceUnmappedArguments))
+
+    for col in [InstanceMap, InstanceSet] {
+        d := tbl.Get(col)
+        Assert(d.CellSize(0) == 24 && d.FieldKindAt(0) == trusted.FieldKindRef32Lo)
+    }
+    for cursor in [InstanceMapIterator, InstanceSetIterator] {
+        d := tbl.Get(cursor)
+        Assert(d.CellSize(0) == 48 && d.FieldKindAt(0) == trusted.FieldKindValue)
+        Assert(d.FieldKindAt(1) == trusted.FieldKindRaw && d.FieldKindAt(2) == trusted.FieldKindRaw && d.FieldKindAt(3) == trusted.FieldKindRaw)
+    }
 
     // ArrayBuffer carries 2 raw internal words (+16 meta, +24 ext); SharedArrayBuffer stays at 1 raw word.
     d_ab := tbl.Get(InstanceArrayBuffer)

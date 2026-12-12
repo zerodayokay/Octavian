@@ -43,6 +43,10 @@ export BootSnapshotFingerprint(opts: ClusterOptions): u64 {
 
 BootSnapshotFingerprintFlags(shared_memory: bool, experimental_structs: bool, proposals: u32): u64 {
     var fp := image.BaseAbiFingerprint()
+    // Map and Set iterators have their own shapes and keep a traced
+    // owner in the cell. Images with the old layouts cannot be restored.
+    fp = image.MixFingerprint(fp, u64(cell.CollectionWords))
+    fp = image.MixFingerprint(fp, u64(cell.CollectionIteratorWords))
     fp = image.MixFingerprint(fp, u64(realm.IntrinsicCount))
     fp = image.MixFingerprint(fp, Cast[u64](install.Natives.Len()))
     fp = image.MixFingerprint(fp, Cast[u64](HostNatives.Len()))

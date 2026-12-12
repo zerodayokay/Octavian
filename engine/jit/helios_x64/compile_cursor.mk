@@ -60,38 +60,28 @@ PipeIteratorStep(e: mut masm_x64.Enc, off: i32, slow: masm_x64.Label, done: masm
     e.MovRM(w64, r8, masm_x64.Mem.Plus(rbp, off + size))
     e.AluRI(masm_x64.AluOp.Cmp, w32, r9, Trunc[i32](cell.InstanceGenerator))
     e.JccRelax(masm_x64.Cond.E, array)
-    e.AluRI(masm_x64.AluOp.Cmp, w32, r9, Trunc[i32](cell.InstanceSet))
+    e.AluRI(masm_x64.AluOp.Cmp, w32, r9, Trunc[i32](cell.InstanceSetIterator))
     e.JccRelax(masm_x64.Cond.E, is_set)
-    e.AluRI(masm_x64.AluOp.Cmp, w32, r9, Trunc[i32](cell.InstanceMap))
+    e.AluRI(masm_x64.AluOp.Cmp, w32, r9, Trunc[i32](cell.InstanceMapIterator))
     e.JccRelax(masm_x64.Cond.Ne, slow)
     e.AluRM(masm_x64.AluOp.Cmp, w64, r8, masm_x64.Mem.Plus(r11, IteratorMethod(realm.IntrinsicId.MapIteratorNext)))
     e.JccRelax(masm_x64.Cond.Ne, slow)
-    e.MovRI(w32, rcx, 1)
+    e.MovRI(w32, r9, Trunc[i32](cell.InstanceMap))
     e.JmpRelax(checked)
     e.Bind(is_set)
     e.AluRM(masm_x64.AluOp.Cmp, w64, r8, masm_x64.Mem.Plus(r11, IteratorMethod(realm.IntrinsicId.SetIteratorNext)))
     e.JccRelax(masm_x64.Cond.Ne, slow)
-    e.MovRI(w32, rcx, 0)
+    e.MovRI(w32, r9, Trunc[i32](cell.InstanceSet))
 
-    // Map and MapIterator share an instance type. Only the discriminator
-    // establishes an iterator brand. Entries require fresh arrays.
+    // The field selector is zero for keys and one for Map values.
+    // Entries need fresh pairs, and Set keys and values share a slot.
     e.Bind(checked)
-    e.MovRM(w64, rdx, masm_x64.Mem.Indexed(r14, rax, masm_x64.Scale.S8, t.tag))
-    tag_ok := e.NewLabel()
-    e.AluRI(masm_x64.AluOp.Cmp, w64, rdx, c.values)
-    e.JccRelax(masm_x64.Cond.E, tag_ok)
-    e.AluRI(masm_x64.AluOp.Cmp, w64, rdx, c.keys)
-    e.JccRelax(masm_x64.Cond.Ne, slow)
-    e.MovRI(w32, rcx, 0)
-    e.Bind(tag_ok)
-    e.MovRM(w32, r8, masm_x64.Mem.Indexed(r14, rax, masm_x64.Scale.S8, t.table))
-    e.TestRR(w32, r8, r8)
-    e.JccRelax(masm_x64.Cond.E, slow)
-    e.Lea(w64, r8, masm_x64.Mem.Indexed(r14, r8, masm_x64.Scale.S8, IselNoDisp))
-    e.AluMI(masm_x64.AluOp.Cmp, w32, masm_x64.Mem.Plus(r8, Trunc[i32](layout.ObjShapeId)), Trunc[i32](cell.InternalShapeOverflowStore))
-    e.JccRelax(masm_x64.Cond.Ne, slow)
-    e.AluMI(masm_x64.AluOp.Cmp, w32, masm_x64.Mem.Plus(r8, Trunc[i32](cell.OffOverflowCap)), c.slots)
-    e.JccRelax(masm_x64.Cond.Ne, slow)
+    e.Lea(w64, r8, masm_x64.Mem.Indexed(r14, rax, masm_x64.Scale.S8, IselNoDisp))
+    e.MovRM(w32, rcx, masm_x64.Mem.Plus(r8, c.kind))
+    e.AluRI(masm_x64.AluOp.Cmp, w32, rcx, c.values)
+    e.JccRelax(masm_x64.Cond.A, slow)
+    // Bound the field even if the kind guard is mispredicted.
+    e.AluRI(masm_x64.AluOp.And, w32, rcx, c.values)
 
     // Exhaustion clears the owner through the write barrier. Its slot
     // is then Undefined and no later insertion can revive this iterator.
@@ -100,8 +90,6 @@ PipeIteratorStep(e: mut masm_x64.Enc, off: i32, slow: masm_x64.Label, done: masm
     e.MovRM(w32, rax, masm_x64.Mem.Plus(r8, c.collection))
     IndexBrand(e, rax, slow)
     e.AluRR(masm_x64.AluOp.Cmp, w32, rdx, r9)
-    e.JccRelax(masm_x64.Cond.Ne, slow)
-    e.AluMI(masm_x64.AluOp.Cmp, w64, masm_x64.Mem.Indexed(r14, rax, masm_x64.Scale.S8, t.tag), t.brand)
     e.JccRelax(masm_x64.Cond.Ne, slow)
     e.MovRM(w32, r10, masm_x64.Mem.Indexed(r14, rax, masm_x64.Scale.S8, t.table))
     e.TestRR(w32, r10, r10)
@@ -125,6 +113,7 @@ PipeIteratorStep(e: mut masm_x64.Enc, off: i32, slow: masm_x64.Label, done: masm
     e.JccRelax(masm_x64.Cond.E, on_set)
     PipeAdvanceCursor(e, true, slow, done)
     e.Bind(on_set)
+    e.MovRI(w32, rcx, 0)
     PipeAdvanceCursor(e, false, slow, done)
     e.Bind(ended)
     PipeCursorEnd(e, c.collection, slow, done)
@@ -167,7 +156,8 @@ PipeAdvanceCursor(e: mut masm_x64.Enc, is_map: bool, slow: masm_x64.Label, done:
     e.JccRelax(masm_x64.Cond.Ne, slow)
     e.MovRM(w64, r9, masm_x64.Mem.Indexed(r10, rcx, masm_x64.Scale.S8, IselNoDisp))
     e.AluRI(masm_x64.AluOp.Add, w32, rax, 1)
-    e.MovMR(w64, masm_x64.Mem.Plus(r8, c.hint), rax)
+    // The high word holds the immutable iteration kind.
+    e.MovMR(w32, masm_x64.Mem.Plus(r8, c.hint), rax)
     e.MovMR(w64, masm_x64.Mem.Plus(r8, c.last_seq), rdx)
     e.MovRR(w64, rax, r9)
     e.JmpRelax(done)
@@ -178,7 +168,7 @@ PipeAdvanceCursor(e: mut masm_x64.Enc, is_map: bool, slow: masm_x64.Label, done:
 // defer those stores to the protocol helper. Undefined never needs a
 // generational barrier. R8 points at the current owner slot's cell.
 PipeCursorEnd(e: mut masm_x64.Enc, owner: i32, slow: masm_x64.Label, done: masm_x64.Label) {
-    e.AluMI(masm_x64.AluOp.Cmp, masm_x64.Width.W32, masm_x64.Mem.Plus(masm_x64.Gpr.R15, Trunc[i32](layout.CxBarrierState)), Trunc[i32](barrier.BarrierStateIdle))
+    e.AluMI(masm_x64.AluOp.Cmp, masm_x64.Width.W8, masm_x64.Mem.Plus(masm_x64.Gpr.R15, Trunc[i32](layout.CxBarrierState)), Trunc[i32](barrier.BarrierStateIdle))
     e.JccRelax(masm_x64.Cond.Ne, slow)
     e.TestMI(masm_x64.Width.W32, masm_x64.Mem.Plus(masm_x64.Gpr.R15, Trunc[i32](layout.CxStress)), Trunc[i32](barrier.StressBarrierSlow))
     e.JccRelax(masm_x64.Cond.Ne, slow)

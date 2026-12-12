@@ -252,7 +252,7 @@ export MapProtoEntries(env: mut runtime.Env, fp: u64): word.Value {
     }
     defer runtime.Release(env, t)
     t.Store(mut *env.vs, 0, runtime.ThisArg(&*env, fp))
-    return CreateCollectionIterator(env, &t, 0, 1, cell.InstanceMap, realm.IntrinsicId.MapIteratorProto, IterKindEntries)
+    return CreateCollectionIterator(env, &t, 0, 1, true, IterKindEntries)
 }
 
 // ECMA-262 24.1.3.5 Map.prototype.forEach (sec-map.prototype.foreach)
@@ -403,7 +403,7 @@ export MapProtoKeys(env: mut runtime.Env, fp: u64): word.Value {
     }
     defer runtime.Release(env, t)
     t.Store(mut *env.vs, 0, runtime.ThisArg(&*env, fp))
-    return CreateCollectionIterator(env, &t, 0, 1, cell.InstanceMap, realm.IntrinsicId.MapIteratorProto, IterKindKeys)
+    return CreateCollectionIterator(env, &t, 0, 1, true, IterKindKeys)
 }
 
 // ECMA-262 24.1.3.11 Map.prototype.set (sec-map.prototype.set)
@@ -456,7 +456,7 @@ export MapProtoValues(env: mut runtime.Env, fp: u64): word.Value {
     }
     defer runtime.Release(env, t)
     t.Store(mut *env.vs, 0, runtime.ThisArg(&*env, fp))
-    return CreateCollectionIterator(env, &t, 0, 1, cell.InstanceMap, realm.IntrinsicId.MapIteratorProto, IterKindValues)
+    return CreateCollectionIterator(env, &t, 0, 1, true, IterKindValues)
 }
 
 // ECMA-262 24.1.5.2.1 %MapIteratorPrototype%.next (sec-%mapiteratorprototype%.next)

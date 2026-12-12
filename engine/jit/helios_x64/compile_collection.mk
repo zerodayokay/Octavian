@@ -206,11 +206,6 @@ IndexMethod(
     IndexBrand(e, rcx, slow)
     e.AluRI(masm_x64.AluOp.Cmp, w32, rdx, Trunc[i32](brand))
     e.JccRelax(masm_x64.Cond.Ne, slow)
-    if brand == cell.InstanceMap || brand == cell.InstanceSet {
-        t := collections.OrderedLayout(brand == cell.InstanceMap)
-        e.AluMI(masm_x64.AluOp.Cmp, w32, masm_x64.Mem.Indexed(r14, rcx, masm_x64.Scale.S8, t.tag), t.brand)
-        e.JccRelax(masm_x64.Cond.Ne, slow)
-    }
 }
 
 IndexTable(e: mut masm_x64.Enc, is_map: bool, slow: masm_x64.Label) {

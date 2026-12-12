@@ -186,6 +186,20 @@ export const InstanceWasmTable: u16 = 56
 /// O10 instance type: `WebAssembly.Global` object (1 raw internal handle word at +16).
 export const InstanceWasmGlobal: u16 = 57
 
+/// A Map or Set iterator keeps the traced owner and its cursor in one cell.
+/// Distinct brands let the native next methods reject each other's receivers.
+export const InstanceMapIterator: u16 = 58
+
+/// The iterator returned by Set.prototype.values, keys and entries.
+export const InstanceSetIterator: u16 = 59
+
+/// Collections store a table index and the last live count in one word.
+export const CollectionWords: u8 = 1
+
+/// Only the first iterator field is traced. The others hold kind and hint,
+/// capacity and generation, and the sequence number of the last entry.
+export const CollectionIteratorWords: u8 = 4
+
 /// Byte offset of the raw 64-bit store handle word on every `InstanceWasm*` cell (+16).
 export const OffWasmHandle: u64 = cage.ObjectHeaderBytes
 
@@ -340,8 +354,12 @@ export PopulateInstanceTypeTable(tbl: mut trusted.InstanceTypeTable): vm.Error!v
     }
     try tbl.Register(MakeDesc(InstanceRegExp, 3, 0, 1, val, raw_k, raw_k, 0))
     try tbl.Register(MakeDesc(InstanceError, 2, 0, 1, raw_k, val, 0, 0))
-    try tbl.Register(MakeDesc(InstanceMap, 2, 0, 1, ref_lo, raw_k, 0, 0))
-    try tbl.Register(MakeDesc(InstanceSet, 2, 0, 1, ref_lo, raw_k, 0, 0))
+    for col in [InstanceMap, InstanceSet] {
+        try tbl.Register(MakeDesc(col, CollectionWords, 0, 1, ref_lo, 0, 0, 0))
+    }
+    for cursor in [InstanceMapIterator, InstanceSetIterator] {
+        try tbl.Register(MakeDesc(cursor, CollectionIteratorWords, 0, 1, val, raw_k, raw_k, raw_k))
+    }
     for raw_one in [InstanceWeakMap, InstanceWeakSet, InstanceSharedArrayBuffer, InstanceGlobalObject] {
         try tbl.Register(MakeDesc(raw_one, 1, 0, 1, raw_k, 0, 0, 0))
     }

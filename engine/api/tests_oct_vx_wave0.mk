@@ -328,6 +328,11 @@ globalThis.appMap.set("alpha", 11);
 globalThis.appMap.set(42, "forty-two");
 globalThis.appMap.set(globalThis.keyObj, 999);
 globalThis.appSet = new Set(["red", "green", 7]);
+globalThis.appEntries = appMap.entries();
+appEntries.next();
+// The cursor is the sole remaining reference to this Set.
+globalThis.appValues = new Set([10, 11, 12]).values();
+appValues.next();
 
 globalThis.dictObj = { a: 1, b: 2, c: 3, d: 4 };
 delete globalThis.dictObj.a;
@@ -356,7 +361,11 @@ const ok6 = symHolder[Symbol.for("ag.wave0.shared")] === 77 && symHolder[privSym
 appMap.set("beta", 22);
 dictObj.f = 60;
 const ok7 = appMap.get("beta") === 22 && appMap.size === 4 && dictObj.f === 60;
-(ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && ok7) ? 1 : 0;
+const first = appEntries.next().value;
+const cursorOk = first[0] === 42 && first[1] === "forty-two" && appEntries.next().value[0] === keyObj &&
+    appEntries.next().value[0] === "beta" && appEntries.next().done &&
+    appValues.next().value === 11 && appValues.next().value === 12 && appValues.next().done;
+(ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && ok7 && cursorOk) ? 1 : 0;
 """
 
 struct Wave0Ctx {
