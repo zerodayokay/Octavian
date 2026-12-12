@@ -179,8 +179,7 @@ ClosureHeaderOf(env: &Env, fn_index: u32): ?ClosureHeader {
         return none
     }
     n := lumen.ImageCaptureCount(bytes)
-    arrow := info.kind == lumen.FunctionKind.Arrow || info.kind == lumen.FunctionKind.AsyncArrow
-    lexical_home := arrow && (lumen.ImageFlags(bytes) & lumen.FlagNeedsHomeObject) != 0
+    lexical_home := InheritsHomeObject(info.kind, lumen.ImageFlags(bytes))
     return some(ClosureHeader(info: info, t: t, n: n, lexical_home: lexical_home))
 }
 
@@ -329,9 +328,16 @@ NewClosure(env: mut Env, fp: u64, dest: u32, fn_index: u32, home: word.Value, sp
     return fw
 }
 
-/// True when `kind` maps to a supported closure instance type for `CreateClosureWithCaptures`.
-export ClosureKindSupported(kind: lumen.FunctionKind): bool {
-    return !ClosureType(kind).IsNone()
+// A method receives its own home during definition. Only an arrow can
+// require the enclosing frame's callee when creating a closure.
+InheritsHomeObject(kind: lumen.FunctionKind, flags: u16): bool {
+    arrow := kind == lumen.FunctionKind.Arrow || kind == lumen.FunctionKind.AsyncArrow
+    return arrow && (flags & lumen.FlagNeedsHomeObject) != 0
+}
+
+/// True if Helios can create this closure from its explicit captures alone.
+export ClosureKindSupported(kind: lumen.FunctionKind, flags: u16): bool {
+    return !ClosureType(kind).IsNone() && !InheritsHomeObject(kind, flags)
 }
 
 /// Creates a closure for verified function `fn_index` from explicit inline capture words,
@@ -340,7 +346,7 @@ export CreateClosureWithCaptures(env: mut Env, fn_index: u32, caps: []word.Value
     spec := ClosureHeaderOf(&*env, fn_index) else {
         return InternalIn(env)
     }
-    if spec.n != caps.Len() || spec.n > Cast[int](closure.MaxInlineCaptures) {
+    if spec.lexical_home || spec.n != caps.Len() || spec.n > Cast[int](closure.MaxInlineCaptures) {
         return InternalIn(env)
     }
     return NewClosureWithCaptures(env, fn_index, &spec, caps) else err {

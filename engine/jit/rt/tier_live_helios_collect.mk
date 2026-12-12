@@ -294,7 +294,7 @@ AppendLiveClosuresFrom(
                             cb := child_img.Bytes()
                             if info := lumen.ImageFunction(cb) {
                                 ncap := lumen.ImageCaptureCount(cb)
-                                if runtime.ClosureKindSupported(info.kind) && (lumen.ImageFlags(cb) & lumen.FlagNeedsHomeObject) == 0 && ncap >= 0 && ncap <= Cast[int](closure.MaxInlineCaptures) {
+                                if runtime.ClosureKindSupported(info.kind, lumen.ImageFlags(cb)) && ncap >= 0 && ncap <= Cast[int](closure.MaxInlineCaptures) {
                                     var caps := List[lumen.CaptureDesc].New(a)
                                     var ok := true
                                     for j in 0..ncap {
