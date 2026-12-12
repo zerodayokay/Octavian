@@ -20,10 +20,11 @@ for (let pass = 0; pass < 4; pass++) {
             const b = rhs[n - split];
             const result = combine(a, b);
             if (result.length !== n) throw new Error("length");
-            for (let j = 0; j < n; j++) {
-                const expected = j < split ? a.charCodeAt(j) : b.charCodeAt(j - split);
-                if (result.charCodeAt(j) !== expected) throw new Error([n, split, j].join("/"));
-            }
+            // These ranges are disjoint and cover the whole result. Compare
+            // both in bulk, then read the two code units at the join directly.
+            if (!result.startsWith(a) || !result.endsWith(b)) throw new Error("text " + n + "/" + split);
+            if (split && result.charCodeAt(split - 1) !== a.charCodeAt(split - 1)) throw new Error("left");
+            if (split < n && result.charCodeAt(split) !== b.charCodeAt(0)) throw new Error("right");
         }
     }
 }
