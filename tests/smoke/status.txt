@@ -72,6 +72,7 @@ bind_collection pass
 argument_lists pass
 function_realms pass
 function_source pass
+compiled_realms pass
 error_and_json pass
 class_names pass
 dynamic_references pass

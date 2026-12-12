@@ -44,7 +44,16 @@ EnterJit(env: mut Env, r: &Resolved, args: []word.Value, run: ArgRun, fn_index: 
         return_state: u64(caller_pc), callee: r.target, new_target: word.Undefined, this: r.this, realm: caller_realm)
     WriteCalleeFrame(mut *env.s.agent_cx, mut *env.vs, fp, bytes, &frame)
     RjeWriteArgs(mut *env.vs, fp, 0, args, run)
+    // CT12.1. The frame above saved the caller realm. A generated call
+    // that failed its same-realm guard reaches this entry too. Switch
+    // both the trusted realm pointer and the environment before the
+    // first global lookup, including any deoptimization back to Ray.
+    var prev: ?u32 = none
+    if env.realm.SecondaryRealmCount() != 0 {
+        prev = SwitchEnvToCalleeRealm(env, CalleeArg(&*env, fp))
+    }
     res := hooks.Enter(env, Trunc[uint](entry.EntryAddr()), fp)
+    RestoreEnvFromCalleeRealm(env, prev)
     // Also valid when an interrupt redirected the callee to Ray and Ray already popped the Lumen frame.
     env.s.agent_cx.vm_sp = marker
     env.s.agent_cx.lumen_fp = caller_fp
