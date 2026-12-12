@@ -479,7 +479,7 @@ DifferenceZonedDateTimeIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps, is_s
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "ZonedDateTime difference overflow")
     }
     bal_unit := if IsTimeUnit(settings.largest) { settings.largest } else { TemporalUnit.Hour }
-    var dur := ZonedDiffToDuration(&raw, bal_unit) else {
+    var dur := DurationFromInternal(&raw, bal_unit) else {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "ZonedDateTime difference balance overflow")
     }
     if settings.smallest != TemporalUnit.Nanosecond || settings.inc != 1 {

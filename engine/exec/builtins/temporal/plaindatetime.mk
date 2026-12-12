@@ -5,7 +5,6 @@
 // How: Stores ISODate, TimeRecord, and sub-second nanoseconds in GC-safe Temporal cells and executes calendar/time arithmetic in exact I128.
 
 import builtins.string
-import oct_base.num
 import oct_heap.word
 import runtime
 
@@ -350,21 +349,9 @@ DifferencePlainDateTimeIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps, is_s
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "PlainDateTime difference overflow")
     }
     bal_unit := if IsTimeUnit(settings.largest) { settings.largest } else { TemporalUnit.Hour }
-    bal := BalanceTimeDuration(diff.time_ns, bal_unit) else {
+    var dur := DurationFromInternal(&diff, bal_unit) else {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "PlainDateTime difference balance overflow")
     }
-    var dur := DurationRecord(
-        years: num.I128.FromI64(diff.years),
-        months: num.I128.FromI64(diff.months),
-        weeks: num.I128.FromI64(diff.weeks),
-        days: num.I128.FromI64(diff.days).Add(bal.days) else { return runtime.InternalIn(env) },
-        hours: bal.hours,
-        minutes: bal.minutes,
-        seconds: bal.seconds,
-        milliseconds: bal.milliseconds,
-        microseconds: bal.microseconds,
-        nanoseconds: bal.nanoseconds,
-    )
     if settings.smallest != TemporalUnit.Nanosecond || settings.inc != 1 {
         eff_mode := if is_since { NegateRoundingMode(settings.mode) } else { settings.mode }
         dur = RoundRelativeDuration(&dur, some(dt1.dt), settings.largest, settings.smallest, settings.inc, eff_mode) else {

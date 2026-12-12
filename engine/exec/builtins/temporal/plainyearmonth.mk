@@ -205,45 +205,24 @@ AddOrSubPlainYearMonthIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps, is_su
     }
     overflow := GetTemporalOverflowOption(env, t, PymOptsSlot) else { return word.Exc }
 
-    total_ns := DurationToTotalTimeNs(&dur) else {
+    // Validate the options first. The operation has no reference day on
+    // which to balance a lower unit, even an integral number of days.
+    time_ns := DurationToTimeNs(&dur) else {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "PlainYearMonth duration out of range")
     }
-    div_days := total_ns.DivI64(NsPerDay) else {
-        return runtime.InternalIn(env)
+    if !dur.weeks.IsZero() || !dur.days.IsZero() || !time_ns.IsZero() {
+        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "PlainYearMonth arithmetic accepts only years and months")
     }
-    bal_days := div_days.ToI64() else {
-        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "PlainYearMonth duration out of range")
+    years := dur.years.ToI64() else { return runtime.InternalIn(env) }
+    months := dur.months.ToI64() else { return runtime.InternalIn(env) }
+    sign: i64 = if is_sub { -1 } else { 1 }
+    first := ISODate(year: ym.date.year, month: ym.date.month, day: 1)
+    if !ISODateWithinLimits(first) {
+        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "PlainYearMonth reference date out of range")
     }
-    var years := dur.years.ToI64() else {
-        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "PlainYearMonth duration out of range")
-    }
-    var months := dur.months.ToI64() else {
-        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "PlainYearMonth duration out of range")
-    }
-    var weeks := dur.weeks.ToI64() else {
-        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "PlainYearMonth duration out of range")
-    }
-    var days := bal_days
-    raw_sign := DurationSign(&dur)
-    eff_sign := if is_sub { -raw_sign } else { raw_sign }
-    if is_sub {
-        years = -years
-        months = -months
-        weeks = -weeks
-        days = -days
-    }
-    inter_day: i32 = if eff_sign < 0 { ISODaysInMonth(ym.date.year, ym.date.month) } else { 1 }
-    inter_date := ISODate(year: ym.date.year, month: ym.date.month, day: inter_day)
-    if !ISODateWithinLimits(inter_date) {
-        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "PlainYearMonth intermediate date out of range")
-    }
-    next_date := ISODateAddRaw(inter_date, years, months, weeks, days, overflow) else {
+    res := ISODateAdd(first, sign * years, sign * months, 0, 0, overflow) else {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "PlainYearMonth arithmetic out of range")
     }
-    if !ISODateWithinLimits(next_date) {
-        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "PlainYearMonth arithmetic out of range")
-    }
-    res := ISODate(year: next_date.year, month: next_date.month, day: 1)
     return CreateTemporalPlainYearMonth(env, t, res, ym.calendar, word.Undefined, PymProtoSlot, PymAuxSlot)
 }
 

@@ -734,7 +734,7 @@ export CalendarISODateUntil(one: ISODate, two: ISODate, largest_unit: TemporalUn
 
 // Temporal 5.5.8 DifferenceISODateTime (sec-temporal-differenceisodatetime)
 /// Computes exact `InternalDurationRecord` difference `dt2 - dt1` balanced up to `largest_unit`.
-export DifferenceISODateTime(dt1: ISODateTime, dt2: ISODateTime, largest_unit: TemporalUnit): num.I128Overflow!(years: i64, months: i64, weeks: i64, days: i64, time_ns: num.I128) {
+export DifferenceISODateTime(dt1: ISODateTime, dt2: ISODateTime, largest_unit: TemporalUnit): num.I128Overflow!InternalDuration {
     var time_dur := TimeRecordToNs(dt2.time) - TimeRecordToNs(dt1.time)
     date_sign := CompareISODate(dt2.date, dt1.date)
     var adjusted := dt2.date
@@ -750,9 +750,9 @@ export DifferenceISODateTime(dt1: ISODateTime, dt2: ISODateTime, largest_unit: T
     if IsTimeUnit(largest_unit) {
         day_ns := try num.I128.FromI64(dd.days).MulI64(NsPerDay)
         combined := try day_ns.AddI64(time_dur)
-        return (years: 0, months: 0, weeks: 0, days: 0, time_ns: combined)
+        return InternalDuration(years: 0, months: 0, weeks: 0, days: 0, time_ns: combined)
     }
-    return (years: dd.years, months: dd.months, weeks: dd.weeks, days: dd.days, time_ns: num.I128.FromI64(time_dur))
+    return InternalDuration(years: dd.years, months: dd.months, weeks: dd.weeks, days: dd.days, time_ns: num.I128.FromI64(time_dur))
 }
 
 /// Writes `monthCode` (`"M01".."M12"`) into `buf[0..3]`.

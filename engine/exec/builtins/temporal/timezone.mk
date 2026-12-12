@@ -837,7 +837,11 @@ export InterpretISODateTimeOffset(
         }
         return some(ns)
     }
-    // `TemporalOffsetOption.Prefer` or `TemporalOffsetOption.Reject`.
+    // For Prefer and Reject the wall-clock date must pass the ISO day
+    // check before we compare offsets. Use and Ignore resolve the instant directly.
+    if !CheckISODaysRange(iso_dt.date) {
+        return none
+    }
     poss := GetPossibleEpochNanoseconds(tz, iso_dt) else { return none }
     if poss.count >= 1 {
         cand_off0 := GetTimeZoneOffsetNanoseconds(tz, poss.ep0) else { return none }
