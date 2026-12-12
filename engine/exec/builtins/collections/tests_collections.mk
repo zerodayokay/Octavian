@@ -240,12 +240,12 @@ CbCustomIterNext(env: mut runtime.Env, fp: u64): word.Value {
     len := Cast[i32](elements.ArrayLength(&h, word.RefIndex(items)))
     if idx >= len {
         t.Store(mut *env.vs, 1, word.Undefined)
-        return CreateIterResult(env, &t, 1, 2, true)
+        return runtime.CreateIterResultIn(env, &t, 1, 2, true)
     }
     _ = SetProp(env, t.Load(&*env.vs, 0), "_idx", word.BoxInt32(idx +% 1))
     val := TestArrAt(env, items, Cast[u64](idx))
     t.Store(mut *env.vs, 1, val)
-    return CreateIterResult(env, &t, 1, 2, false)
+    return runtime.CreateIterResultIn(env, &t, 1, 2, false)
 }
 
 /// Callback 12: custom iterator `.return()` setting `this._closed = true` and returning `{ done: true }`.
@@ -257,7 +257,7 @@ CbCustomIterReturn(env: mut runtime.Env, fp: u64): word.Value {
     t.Store(mut *env.vs, 0, runtime.ThisArg(&*env, fp))
     _ = SetProp(env, t.Load(&*env.vs, 0), "_closed", word.True)
     t.Store(mut *env.vs, 1, word.Undefined)
-    return CreateIterResult(env, &t, 1, 2, true)
+    return runtime.CreateIterResultIn(env, &t, 1, 2, true)
 }
 
 /// Callback 13: `Map.prototype.forEach` root-rewriting callback: moves `callee.from` to `callee.to` on first

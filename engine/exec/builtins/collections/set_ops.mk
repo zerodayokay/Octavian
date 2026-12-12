@@ -45,8 +45,9 @@ export SetProtoUnion(env: mut runtime.Env, fp: u64): word.Value {
     _ = PrepareSetOp(env, fp, &t) else {
         return word.Exc
     }
-    if !GetIteratorFromMethod(env, &t, SOOther, SOKeys, SOIter, SONext) {
-        return word.Exc
+    status := runtime.GetIteratorFromMethod(env, &t, SOOther, SOKeys, SOIter, SONext)
+    if word.IsSentinel(status) {
+        return status
     }
     if !NewResultSet(env, &t) {
         return IteratorClose(env, &t, SOIter, SOScratch, SOVal, true, false)
@@ -119,8 +120,9 @@ export SetProtoIntersection(env: mut runtime.Env, fp: u64): word.Value {
             i = i +% 1
         }
     }
-    if !GetIteratorFromMethod(env, &t, SOOther, SOKeys, SOIter, SONext) {
-        return word.Exc
+    status := runtime.GetIteratorFromMethod(env, &t, SOOther, SOKeys, SOIter, SONext)
+    if word.IsSentinel(status) {
+        return status
     }
     var i: u64 = 0
     for {
@@ -191,8 +193,9 @@ export SetProtoDifference(env: mut runtime.Env, fp: u64): word.Value {
             i = i +% 1
         }
     }
-    if !GetIteratorFromMethod(env, &t, SOOther, SOKeys, SOIter, SONext) {
-        return word.Exc
+    status := runtime.GetIteratorFromMethod(env, &t, SOOther, SOKeys, SOIter, SONext)
+    if word.IsSentinel(status) {
+        return status
     }
     var i: u64 = 0
     for {
@@ -227,8 +230,9 @@ export SetProtoSymmetricDifference(env: mut runtime.Env, fp: u64): word.Value {
     _ = PrepareSetOp(env, fp, &t) else {
         return word.Exc
     }
-    if !GetIteratorFromMethod(env, &t, SOOther, SOKeys, SOIter, SONext) {
-        return word.Exc
+    status := runtime.GetIteratorFromMethod(env, &t, SOOther, SOKeys, SOIter, SONext)
+    if word.IsSentinel(status) {
+        return status
     }
     if !NewResultSet(env, &t) || !CollectionCopy(env, &t, SOThis, SOResult, StrideSet) {
         return IteratorClose(env, &t, SOIter, SOScratch, SOVal, true, false)
@@ -327,8 +331,9 @@ export SetProtoIsSupersetOf(env: mut runtime.Env, fp: u64): word.Value {
     if Cast[f64](this_size) < other_size {
         return word.False
     }
-    if !GetIteratorFromMethod(env, &t, SOOther, SOKeys, SOIter, SONext) {
-        return word.Exc
+    status := runtime.GetIteratorFromMethod(env, &t, SOOther, SOKeys, SOIter, SONext)
+    if word.IsSentinel(status) {
+        return status
     }
     var i: u64 = 0
     for {
@@ -390,8 +395,9 @@ export SetProtoIsDisjointFrom(env: mut runtime.Env, fp: u64): word.Value {
             i = i +% 1
         }
     }
-    if !GetIteratorFromMethod(env, &t, SOOther, SOKeys, SOIter, SONext) {
-        return word.Exc
+    status := runtime.GetIteratorFromMethod(env, &t, SOOther, SOKeys, SOIter, SONext)
+    if word.IsSentinel(status) {
+        return status
     }
     var i: u64 = 0
     for {

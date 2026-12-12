@@ -75,7 +75,7 @@ GroupIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps, windows: bool): word.V
             }
         }
     }
-    next := GetIteratorDirect(env, t, EIter, ENext)
+    next := runtime.GetIteratorDirect(env, t, EIter, ENext)
     if word.IsSentinel(next) {
         return next
     }
@@ -92,9 +92,9 @@ FillGroup(env: mut runtime.Env, t: &runtime.Temps, kind: u8, width: u32): Helper
         if Poll(env, u64(i)) == word.Term {
             return HelperStep.Abrupt(sentinel: word.Term)
         }
-        step := IteratorStepValue(env, t, HIter, HNext, HVal, HScratch)
-        if step != IterStep.Value {
-            if step == IterStep.Done && i != 0 && kind != HelperWindows {
+        step := runtime.IteratorStepValue(env, t, HIter, HNext, HVal, HScratch)
+        if step != runtime.IterStep.Value {
+            if step == runtime.IterStep.Done && i != 0 && kind != HelperWindows {
                 t.Store(mut *env.vs, HVal, t.Load(&*env.vs, HCb))
                 return HelperStep.LastYield
             }
@@ -125,8 +125,8 @@ StepGroup(env: mut runtime.Env, t: &runtime.Temps, kind: u8): HelperStep {
     if kind == HelperChunks || word.IsUndefined(t.Load(&*env.vs, HCb)) {
         return FillGroup(env, t, kind, width)
     }
-    step := IteratorStepValue(env, t, HIter, HNext, HVal, HScratch)
-    if step != IterStep.Value {
+    step := runtime.IteratorStepValue(env, t, HIter, HNext, HVal, HScratch)
+    if step != runtime.IterStep.Value {
         return FromIterStep(step)
     }
     position := value.NumberValue(LoadStateSlot(env, t, HSelf, SlotInnerNext, HelperStateSlots))

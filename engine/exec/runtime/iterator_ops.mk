@@ -72,9 +72,7 @@ GetAsyncIteratorAt(env: mut Env, fp: u64, x: &Exited): Resume {
             return Resume(fp: fp, pc: x.ins.pc, raise: ThrowIn(env, ErrorKind.TypeError, "Async iterator result is not an object"))
         }
         t.Store(mut *env.vs, 1, iter)
-        next_atom := env.s.InternBytes(env.atoms, "next".AsBytes()) else {
-            return Resume(fp: fp, pc: x.ins.pc, raise: Fault(env, OutOfMemory))
-        }
+        next_atom := env.names.iter_next
         next_fn := GenericGetNamed(env, t.Load(&*env.vs, 1), next_atom)
         if word.IsSentinel(next_fn) {
             return Resume(fp: fp, pc: x.ins.pc, raise: next_fn)
@@ -95,9 +93,7 @@ GetAsyncIteratorAt(env: mut Env, fp: u64, x: &Exited): Resume {
         return Resume(fp: fp, pc: x.ins.pc, raise: wrap)
     }
     t.Store(mut *env.vs, 4, wrap)
-    next_atom := env.s.InternBytes(env.atoms, "next".AsBytes()) else {
-        return Resume(fp: fp, pc: x.ins.pc, raise: Fault(env, OutOfMemory))
-    }
+    next_atom := env.names.iter_next
     next_fn := GenericGetNamed(env, t.Load(&*env.vs, 4), next_atom)
     if word.IsSentinel(next_fn) {
         return Resume(fp: fp, pc: x.ins.pc, raise: next_fn)
@@ -127,9 +123,7 @@ CreateAsyncFromSyncIterator(env: mut Env, t: &Temps, iter_slot: u64, next_slot: 
         return next_fn
     }
     bt.Store(mut *env.vs, 2, next_fn)
-    next_atom := env.s.InternBytes(env.atoms, "next".AsBytes()) else {
-        return Fault(env, OutOfMemory)
-    }
+    next_atom := env.names.iter_next
     r1 := GenericDefineNamed(env, t.Load(&*env.vs, out_slot), next_atom, bt.Load(&*env.vs, 2))
     if word.IsSentinel(r1) {
         return r1
@@ -139,9 +133,7 @@ CreateAsyncFromSyncIterator(env: mut Env, t: &Temps, iter_slot: u64, next_slot: 
         return ret_fn
     }
     bt.Store(mut *env.vs, 2, ret_fn)
-    ret_atom := env.s.InternBytes(env.atoms, "return".AsBytes()) else {
-        return Fault(env, OutOfMemory)
-    }
+    ret_atom := env.names.iter_return
     r2 := GenericDefineNamed(env, t.Load(&*env.vs, out_slot), ret_atom, bt.Load(&*env.vs, 2))
     if word.IsSentinel(r2) {
         return r2
@@ -325,9 +317,7 @@ IterCloseAt(env: mut Env, fp: u64, x: &Exited, quiet: bool): Resume {
         return Resume(fp: fp, pc: x.next, raise: word.Undefined)
     }
     // Quiet close: run .return if present & callable, swallow any JS error (keep only Term).
-    ret_atom := env.s.InternBytes(env.atoms, "return".AsBytes()) else {
-        return Resume(fp: fp, pc: x.next, raise: word.Undefined)
-    }
+    ret_atom := env.names.iter_return
     ret_fn := GenericGetNamed(env, t.Load(&*env.vs, 0), ret_atom)
     if word.IsSentinel(ret_fn) {
         if ret_fn == word.Term {

@@ -32,7 +32,7 @@ CloseZip(env: mut runtime.Env, t: &runtime.Temps, count: u32, initial: word.Valu
         i = i -% 1
         t.Store(mut *env.vs, HInnerIter, runtime.ItemIn(env, t, HIter, i *% ZipPair))
         if word.IsObject(t.Load(&*env.vs, HInnerIter)) {
-            status = IteratorClose(env, t, HInnerIter, HErr, HScratch, status == word.Exc, word.Undefined)
+            status = runtime.IteratorClose(env, t, HInnerIter, HErr, HScratch, status == word.Exc, word.Undefined)
         }
     }
     return status
@@ -53,7 +53,7 @@ ReturnZip(env: mut runtime.Env, t: &runtime.Temps, kind: u8, state: u8): word.Va
         return t.Load(&*env.vs, HVal)
     }
     t.Store(mut *env.vs, HVal, word.Undefined)
-    return CreateIteratorResultObject(env, t, HVal, HScratch, true)
+    return runtime.CreateIterResultIn(env, t, HVal, HScratch, true)
 }
 
 FinishZip(env: mut runtime.Env, t: &runtime.Temps, count: u32, status: word.Value): HelperStep {
@@ -100,11 +100,11 @@ StepZip(env: mut runtime.Env, t: &runtime.Temps, kind: u8): HelperStep {
             // When strict mode's first input ends, only check 'done' on the rest.
             // The value getter of a longer input must never run.
             step := if check_done {
-                IteratorStep(env, t, HInnerIter, HInnerNext, HScratch)
+                runtime.IteratorStep(env, t, HInnerIter, HInnerNext, HScratch)
             } else {
-                IteratorStepValue(env, t, HInnerIter, HInnerNext, HErr, HScratch)
+                runtime.IteratorStepValue(env, t, HInnerIter, HInnerNext, HErr, HScratch)
             }
-            if step == IterStep.Value {
+            if step == runtime.IterStep.Value {
                 if check_done {
                     return ZipMismatch(env, t, count)
                 }
@@ -114,7 +114,7 @@ StepZip(env: mut runtime.Env, t: &runtime.Temps, kind: u8): HelperStep {
                     !runtime.SetItemIn(env, t, HIter, off +% 1, word.Undefined) {
                     return HelperStep.Abrupt(sentinel: word.Exc)
                 }
-                if step != IterStep.Done || kind == HelperZipShortest {
+                if step != runtime.IterStep.Done || kind == HelperZipShortest {
                     return FinishZip(env, t, count, StepStatus(step))
                 }
                 if kind == HelperZipStrict {

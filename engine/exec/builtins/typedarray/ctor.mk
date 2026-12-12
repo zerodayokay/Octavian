@@ -389,8 +389,9 @@ TypedArrayCtorBody(env: mut runtime.Env, fp: u64, t: &runtime.Temps, kind: Typed
         }
         if !word.IsUndefined(method) {
             t.Store(mut *env.vs, CtorScratch, method)
-            if !GetIteratorFromMethod(env, t, CtorSrc, CtorScratch, CtorIter, CtorNext) {
-                return word.Exc
+            status := runtime.GetIteratorFromMethod(env, t, CtorSrc, CtorScratch, CtorIter, CtorNext)
+            if word.IsSentinel(status) {
+                return status
             }
             drained := IteratorToListArray(env, t, CtorIter, CtorNext, CtorSrc, CtorVal, CtorScratch)
             if word.IsSentinel(drained) {
@@ -592,8 +593,9 @@ FromIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
         }
         if !word.IsUndefined(method) {
             t.Store(mut *env.vs, FromScratch, method)
-            if !GetIteratorFromMethod(env, t, FromSrc, FromScratch, FromIter, FromNext) {
-                return word.Exc
+            status := runtime.GetIteratorFromMethod(env, t, FromSrc, FromScratch, FromIter, FromNext)
+            if word.IsSentinel(status) {
+                return status
             }
             drained := IteratorToListArray(env, t, FromIter, FromNext, FromList, FromVal, FromScratch)
             if word.IsSentinel(drained) {

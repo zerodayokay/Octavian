@@ -62,7 +62,7 @@ OpenConcatSource(env: mut runtime.Env, t: &runtime.Temps, index: u32): word.Valu
         return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Iterator method must return an object")
     }
     t.Store(mut *env.vs, HInnerIter, iter)
-    next := GetIteratorDirect(env, t, HInnerIter, HInnerNext)
+    next := runtime.GetIteratorDirect(env, t, HInnerIter, HInnerNext)
     if word.IsSentinel(next) {
         return next
     }
@@ -99,11 +99,11 @@ StepConcat(env: mut runtime.Env, t: &runtime.Temps, inner_alive: bool): HelperSt
                 return HelperStep.Abrupt(sentinel: opened)
             }
         }
-        step := IteratorStepValue(env, t, HInnerIter, HInnerNext, HVal, HScratch)
-        if step == IterStep.Value {
+        step := runtime.IteratorStepValue(env, t, HInnerIter, HInnerNext, HVal, HScratch)
+        if step == runtime.IterStep.Value {
             return HelperStep.Yield
         }
-        if step != IterStep.Done {
+        if step != runtime.IterStep.Done {
             return FromIterStep(step)
         }
         ClearInnerState(env, t, HSelf)
@@ -114,7 +114,7 @@ StepConcat(env: mut runtime.Env, t: &runtime.Temps, inner_alive: bool): HelperSt
 ReturnConcat(env: mut runtime.Env, t: &runtime.Temps, inner_alive: bool): word.Value {
     StoreTag(env, t, HSelf, EncodeHelperTag(HelperConcat, GenExecuting, false))
     if inner_alive {
-        t.Store(mut *env.vs, HVal, IteratorClose(env, t, HInnerIter, HErr, HScratch, false, word.Undefined))
+        t.Store(mut *env.vs, HVal, runtime.IteratorClose(env, t, HInnerIter, HErr, HScratch, false, word.Undefined))
     }
     StoreTag(env, t, HSelf, EncodeHelperTag(HelperConcat, GenCompleted, false))
     ClearHelperState(env, t, HSelf)
@@ -122,5 +122,5 @@ ReturnConcat(env: mut runtime.Env, t: &runtime.Temps, inner_alive: bool): word.V
         return t.Load(&*env.vs, HVal)
     }
     t.Store(mut *env.vs, HVal, word.Undefined)
-    return CreateIteratorResultObject(env, t, HVal, HScratch, true)
+    return runtime.CreateIterResultIn(env, t, HVal, HScratch, true)
 }

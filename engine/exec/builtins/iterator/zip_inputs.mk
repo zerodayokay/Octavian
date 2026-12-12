@@ -123,7 +123,7 @@ OpenZipRecord(env: mut runtime.Env, t: &runtime.Temps, count: mut u32): word.Val
     off := *count *% ZipPair
     if !runtime.SetItemIn(env, t, HIter, off, t.Load(&*env.vs, HInnerIter)) ||
         !runtime.SetItemIn(env, t, HIter, off +% 1, t.Load(&*env.vs, HInnerNext)) {
-        return IfAbruptCloseIterator(env, t, HInnerIter, HErr, HScratch, word.Exc)
+        return runtime.IfAbruptCloseIterator(env, t, HInnerIter, HErr, HScratch, word.Exc)
     }
     *count = *count +% 1
     return word.Undefined
@@ -138,8 +138,8 @@ OpenZipSources(env: mut runtime.Env, t: &runtime.Temps, count: mut u32): word.Va
         if Poll(env, u64(*count)) == word.Term {
             return word.Term
         }
-        step := IteratorStepValue(env, t, ZipOuter, ZipOuterNext, HVal, HScratch)
-        if step != IterStep.Value {
+        step := runtime.IteratorStepValue(env, t, ZipOuter, ZipOuterNext, HVal, HScratch)
+        if step != runtime.IterStep.Value {
             return StepStatus(step)
         }
         status := OpenZipRecord(env, t, mut *count)
@@ -148,7 +148,7 @@ OpenZipSources(env: mut runtime.Env, t: &runtime.Temps, count: mut u32): word.Va
             // list, so its return runs last. Avoid closing the records again in StartZip.
             closed := CloseZip(env, t, *count, status)
             *count = 0
-            return IfAbruptCloseIterator(env, t, ZipOuter, HErr, HScratch, closed)
+            return runtime.IfAbruptCloseIterator(env, t, ZipOuter, HErr, HScratch, closed)
         }
     }
 }
@@ -222,8 +222,8 @@ ReadZipPadding(env: mut runtime.Env, t: &runtime.Temps, count: u32, keyed: bool)
                 return t.Load(&*env.vs, HVal)
             }
         } else {
-            step := IteratorStepValue(env, t, ZipOuter, ZipOuterNext, HVal, HScratch)
-            if step != IterStep.Value {
+            step := runtime.IteratorStepValue(env, t, ZipOuter, ZipOuterNext, HVal, HScratch)
+            if step != runtime.IterStep.Value {
                 // Unfilled private list slots read as undefined, with no prototype lookup.
                 return StepStatus(step)
             }
@@ -235,13 +235,13 @@ ReadZipPadding(env: mut runtime.Env, t: &runtime.Temps, count: u32, keyed: bool)
     if keyed {
         return word.Undefined
     }
-    return IteratorClose(env, t, ZipOuter, HErr, HScratch, false, word.Undefined)
+    return runtime.IteratorClose(env, t, ZipOuter, HErr, HScratch, false, word.Undefined)
 }
 
-StepStatus(step: IterStep): word.Value {
+StepStatus(step: runtime.IterStep): word.Value {
     return match step {
-        IterStep.Done { word.Undefined }
-        IterStep.Term { word.Term }
+        runtime.IterStep.Done { word.Undefined }
+        runtime.IterStep.Term { word.Term }
         _ { word.Exc }
     }
 }

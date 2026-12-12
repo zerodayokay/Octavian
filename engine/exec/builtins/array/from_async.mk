@@ -182,9 +182,7 @@ GetSymMethodInto(env: mut runtime.Env, t: &runtime.Temps, v: word.Value, sym: u3
 
 /// `GetMethod(st[StSrc], "return")`: stores callable or `undefined` into `t[FaTmpA]`, returning `word.Undefined` or sentinel.
 GetReturnMethodInto(env: mut runtime.Env, t: &runtime.Temps): word.Value {
-    ret_atom := Atom(env, "return") else {
-        return word.Exc
-    }
+    ret_atom := env.names.iter_return
     func := runtime.GenericGetNamed(env, StGet(env, t, StSrc), ret_atom)
     if word.IsSentinel(func) {
         return func
@@ -381,9 +379,7 @@ FromAsyncStartIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
             return RejectSetup(env, t, runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Iterator is not an object"))
         }
         t.Store(mut *env.vs, FaVal, iter)
-        next_atom := Atom(env, "next") else {
-            return RejectSetup(env, t, word.Exc)
-        }
+        next_atom := env.names.iter_next
         next_fn := runtime.GenericGetNamed(env, t.Load(&*env.vs, FaVal), next_atom)
         if word.IsSentinel(next_fn) {
             return RejectSetup(env, t, next_fn)
@@ -493,9 +489,7 @@ FromAsyncDrive(env: mut runtime.Env, t: &runtime.Temps): word.Value {
         return RejectOuter(env, t, runtime.TakePending(env))
     }
     t.Store(mut *env.vs, FaVal, next_res)
-    done_atom := Atom(env, "done") else {
-        return RejectOuter(env, t, runtime.TakePending(env))
-    }
+    done_atom := env.names.iter_done
     done_w := runtime.GenericGetNamed(env, t.Load(&*env.vs, FaVal), done_atom)
     if done_w == word.Term {
         return word.Term
@@ -504,9 +498,7 @@ FromAsyncDrive(env: mut runtime.Env, t: &runtime.Temps): word.Value {
         return RejectOuter(env, t, runtime.TakePending(env))
     }
     is_done := IsTruthy(env, done_w)
-    val_atom := Atom(env, "value") else {
-        return RejectOuter(env, t, runtime.TakePending(env))
-    }
+    val_atom := env.names.iter_value
     val_w := runtime.GenericGetNamed(env, t.Load(&*env.vs, FaVal), val_atom)
     if val_w == word.Term {
         return word.Term
@@ -624,10 +616,7 @@ FromAsyncResumeIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value 
             _ = RejectOuter(env, t, runtime.TakePending(env))
             return word.Undefined
         }
-        done_atom := Atom(env, "done") else {
-            _ = RejectOuter(env, t, runtime.TakePending(env))
-            return word.Undefined
-        }
+        done_atom := env.names.iter_done
         done_w := runtime.GenericGetNamed(env, t.Load(&*env.vs, FaVal), done_atom)
         if done_w == word.Term {
             return word.Term
@@ -649,10 +638,7 @@ FromAsyncResumeIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value 
             _ = ResolveOuter(env, t, StGet(env, t, StArr))
             return word.Undefined
         }
-        val_atom := Atom(env, "value") else {
-            _ = RejectOuter(env, t, runtime.TakePending(env))
-            return word.Undefined
-        }
+        val_atom := env.names.iter_value
         val_w := runtime.GenericGetNamed(env, t.Load(&*env.vs, FaVal), val_atom)
         if val_w == word.Term {
             return word.Term

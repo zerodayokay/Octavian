@@ -1,7 +1,7 @@
 import protector
 
 /// Number of intrinsic slots, one per `IntrinsicId` (L-171).
-export const IntrinsicCount: u32 = 160
+export const IntrinsicCount: u32 = 161
 
 /// The intrinsic numbers, a handwritten dense enum (L-171): `oct_front.lumen` names them in its operands, the realm's
 /// intrinsic table is indexed by them, and L1-70 extends them with every intrinsic the builtin table installs: the
@@ -331,6 +331,8 @@ export enum IntrinsicId: u8 {
     Escape
     /// Annex B unescape (index 159).
     Unescape
+    /// The original next method of %ArrayIteratorPrototype% (index 160).
+    ArrayIteratorNext
 }
 
 /// Returns `id`'s dense index in `0..IntrinsicCount` (L-171).

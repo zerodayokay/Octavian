@@ -138,7 +138,7 @@ WrapReturnIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     // 6. If returnMethod is undefined, return CreateIteratorResultObject(undefined, true).
     if word.IsUndefined(ret_fn) {
         t.Store(mut *env.vs, WRVal, word.Undefined)
-        return CreateIteratorResultObject(env, t, WRVal, WRObj, true)
+        return runtime.CreateIterResultIn(env, t, WRVal, WRObj, true)
     }
     // 7. Return ? Call(returnMethod, iterator).
     t.Store(mut *env.vs, WRVal, ret_fn)

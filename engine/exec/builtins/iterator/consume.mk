@@ -42,7 +42,7 @@ IncludesIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
             return CloseWithError(env, t, runtime.ErrorKind.RangeError, "Invalid number of skipped elements")
         }
     }
-    next := GetIteratorDirect(env, t, EIter, ENext)
+    next := runtime.GetIteratorDirect(env, t, EIter, ENext)
     if word.IsSentinel(next) {
         return next
     }
@@ -51,9 +51,9 @@ IncludesIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
         if Poll(env, i) == word.Term {
             return word.Term
         }
-        step := IteratorStepValue(env, t, EIter, ENext, EVal, EScratch)
-        if step != IterStep.Value {
-            return if step == IterStep.Done { word.False } else if step == IterStep.Term { word.Term } else { word.Exc }
+        step := runtime.IteratorStepValue(env, t, EIter, ENext, EVal, EScratch)
+        if step != runtime.IterStep.Value {
+            return if step == runtime.IterStep.Done { word.False } else if step == runtime.IterStep.Term { word.Term } else { word.Exc }
         }
         // Read .value even when skipping. +Infinity consumes the entire source.
         if Cast[f64](i) >= skip {
@@ -62,7 +62,7 @@ IncludesIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
                 return eq
             }
             if eq == word.True {
-                return IteratorClose(env, t, EIter, EErr, EScratch, false, word.True)
+                return runtime.IteratorClose(env, t, EIter, EErr, EScratch, false, word.True)
             }
         }
         i = i +% 1
@@ -71,7 +71,7 @@ IncludesIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
 
 CloseWithError(env: mut runtime.Env, t: &runtime.Temps, kind: runtime.ErrorKind, message: str): word.Value {
     err := runtime.ThrowIn(env, kind, message)
-    return IfAbruptCloseIterator(env, t, EIter, EErr, EScratch, err)
+    return runtime.IfAbruptCloseIterator(env, t, EIter, EErr, EScratch, err)
 }
 
 // ECMA-262 27.1.3.3.10 Iterator.prototype.join (sec-iterator.prototype.join)
@@ -95,10 +95,10 @@ JoinIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     sep := runtime.Arg(&*env, fp, 0)
     str_sep := if word.IsUndefined(sep) { array.AtomString(env, ",") } else { runtime.ToString(env, sep) }
     if word.IsSentinel(str_sep) {
-        return IfAbruptCloseIterator(env, t, EIter, EErr, EScratch, str_sep)
+        return runtime.IfAbruptCloseIterator(env, t, EIter, EErr, EScratch, str_sep)
     }
     t.Store(mut *env.vs, EAcc, str_sep)
-    next := GetIteratorDirect(env, t, EIter, ENext)
+    next := runtime.GetIteratorDirect(env, t, EIter, ENext)
     if word.IsSentinel(next) {
         return next
     }
@@ -108,12 +108,12 @@ JoinIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
         if Poll(env, i) == word.Term {
             return word.Term
         }
-        step := IteratorStepValue(env, t, EIter, ENext, EVal, EScratch)
-        if step == IterStep.Done {
+        step := runtime.IteratorStepValue(env, t, EIter, ENext, EVal, EScratch)
+        if step == runtime.IterStep.Done {
             return builder.Finish(env)
         }
-        if step != IterStep.Value {
-            return if step == IterStep.Term { word.Term } else { word.Exc }
+        if step != runtime.IterStep.Value {
+            return if step == runtime.IterStep.Term { word.Term } else { word.Exc }
         }
         if i != 0 {
             r := builder.Str(env, t.Load(&*env.vs, EAcc))
@@ -125,7 +125,7 @@ JoinIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
         if !word.IsUndefinedOrNull(elem) {
             text := runtime.ToString(env, elem)
             if word.IsSentinel(text) {
-                return IfAbruptCloseIterator(env, t, EIter, EErr, EScratch, text)
+                return runtime.IfAbruptCloseIterator(env, t, EIter, EErr, EScratch, text)
             }
             r := builder.Str(env, text)
             if word.IsSentinel(r) {

@@ -142,7 +142,7 @@ const CoreProps: []PropRow = [
     Meth(realm.IntrinsicId.Array, "of", array.ArrayOf, 0, false),
     SymGet(realm.IntrinsicId.Array, oct_sym.WellKnownId.Species, array.ArraySpecies),
     // ECMA-262 23.1.5.2: %ArrayIteratorPrototype%.
-    Meth(realm.IntrinsicId.ArrayIteratorProto, "next", typedarray.ArrayIteratorNext, 0, false),
+    Link(realm.IntrinsicId.ArrayIteratorProto, "next", AttrBuiltin, realm.IntrinsicId.ArrayIteratorNext),
     SymText(realm.IntrinsicId.ArrayIteratorProto, oct_sym.WellKnownId.ToStringTag, "Array Iterator"),
     // ECMA-262 22.1.3 and EX5: %String.prototype%'s `length` is +0, fixed, an own property in its shape.
     Const(realm.IntrinsicId.StringProto, "length", 0.0),

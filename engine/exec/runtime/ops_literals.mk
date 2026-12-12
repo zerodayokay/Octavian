@@ -177,32 +177,35 @@ IsFunctionInstanceType(t: u16): bool {
     return t == cell.InstanceFunction || t == cell.InstanceArrowFunction || t == cell.InstanceMethodFunction || t == cell.InstanceClassConstructor || t == cell.InstanceGeneratorFunction || t == cell.InstanceAsyncFunction || t == cell.InstanceAsyncGeneratorFunction
 }
 
-// CreateIterResultObject (7.4.8): creates an ordinary `{ value, done }` iterator result object, or a sentinel.
+// ECMA-262 7.4.17 CreateIteratorResultObject (sec-createiterresultobject)
 /// Creates an ordinary `{ value, done }` iterator result object, or a sentinel.
 export CreateIterResultObject(env: mut Env, val: word.Value, done: bool): word.Value {
     t := ReserveTopWith(env, &[val, word.Undefined]) else {
         return word.Exc
     }
     defer Release(env, t)
+    return CreateIterResultIn(env, &t, 0, 1, done)
+}
+
+// ECMA-262 7.4.17 CreateIteratorResultObject (sec-createiterresultobject)
+/// Creates an iterator result using two existing roots for its value and the new object.
+export CreateIterResultIn(env: mut Env, t: &Temps, val_slot: u64, obj_slot: u64, done: bool): word.Value {
+    // 1-2. Let obj be OrdinaryObjectCreate(%Object.prototype%).
     obj := NewOrdinaryObject(env, word.Undefined, realm.IntrinsicId.ObjectProto) else err {
         return Fault(env, err)
     }
-    t.Store(mut *env.vs, 1, obj)
-    val_atom := env.s.InternBytes(env.atoms, "value".AsBytes()) else {
-        return Fault(env, OutOfMemory)
-    }
-    done_atom := env.s.InternBytes(env.atoms, "done".AsBytes()) else {
-        return Fault(env, OutOfMemory)
-    }
-    r1 := GenericDefineNamed(env, t.Load(&*env.vs, 1), val_atom, t.Load(&*env.vs, 0))
+    t.Store(mut *env.vs, obj_slot, obj)
+    // 3-4. Define the two own data properties in insertion order.
+    r1 := GenericDefineNamed(env, t.Load(&*env.vs, obj_slot), env.names.iter_value, t.Load(&*env.vs, val_slot))
     if word.IsSentinel(r1) {
         return r1
     }
-    r2 := GenericDefineNamed(env, t.Load(&*env.vs, 1), done_atom, word.BoxBool(done))
+    r2 := GenericDefineNamed(env, t.Load(&*env.vs, obj_slot), env.names.iter_done, word.BoxBool(done))
     if word.IsSentinel(r2) {
         return r2
     }
-    return t.Load(&*env.vs, 1)
+    // 5. Return obj.
+    return t.Load(&*env.vs, obj_slot)
 }
 
 /// Freezes an Array or Object in place (ECMA-262 7.3.15 SetIntegrityLevel(O, frozen)): marks every own

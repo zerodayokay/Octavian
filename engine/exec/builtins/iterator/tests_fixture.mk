@@ -130,13 +130,13 @@ FnArrIterNext(env: mut runtime.Env, fp: u64): word.Value {
     len := Cast[i32](elements.ArrayLength(&h, word.RefIndex(arr)))
     if idx >= len {
         t.Store(mut *env.vs, 1, word.Undefined)
-        return CreateIteratorResultObject(env, &t, 1, 2, true)
+        return runtime.CreateIterResultIn(env, &t, 1, 2, true)
     }
     _ = SetProp(env, t.Load(&*env.vs, 0), "_idx", word.BoxInt32(idx +% 1))
     t.Store(mut *env.vs, 1, arr)
     val := runtime.GenericGetKeyed(env, t.Load(&*env.vs, 1), word.BoxInt32(idx))
     t.Store(mut *env.vs, 1, val)
-    return CreateIteratorResultObject(env, &t, 1, 2, false)
+    return runtime.CreateIterResultIn(env, &t, 1, 2, false)
 }
 
 /// `String.prototype[Symbol.iterator]()` test implementation.
@@ -177,7 +177,7 @@ FnStrIterNext(env: mut runtime.Env, fp: u64): word.Value {
     len := u64(cl.Units(flat_idx))
     if pos >= len {
         t.Store(mut *env.vs, 1, word.Undefined)
-        return CreateIteratorResultObject(env, &t, 1, 2, true)
+        return runtime.CreateIterResultIn(env, &t, 1, 2, true)
     }
     span := cl.SpanOf(flat_idx) else {
         return runtime.InternalIn(env)
@@ -202,7 +202,7 @@ FnStrIterNext(env: mut runtime.Env, fp: u64): word.Value {
     }
     t.Store(mut *env.vs, 1, word.EncodeStringUnchecked(sub))
     _ = SetProp(env, t.Load(&*env.vs, 0), "_pos", word.BoxInt32(Trunc[i32](pos +% step)))
-    return CreateIteratorResultObject(env, &t, 1, 2, false)
+    return runtime.CreateIterResultIn(env, &t, 1, 2, false)
 }
 
 /// Range iterator `.next()`: yields `_cur` while `_cur < _end` (or forever if `_end < 0`), increments `_nextCalls`,
@@ -228,7 +228,7 @@ FnRangeNext(env: mut runtime.Env, fp: u64): word.Value {
     }
     if end >= 0 && cur >= end {
         t.Store(mut *env.vs, 1, word.Undefined)
-        return CreateIteratorResultObject(env, &t, 1, 2, true)
+        return runtime.CreateIterResultIn(env, &t, 1, 2, true)
     }
     throw_at := Prop(env, t.Load(&*env.vs, 0), "_throwAt")
     if word.IsInt32(throw_at) && calls == word.UnboxInt32(throw_at) {
@@ -250,7 +250,7 @@ FnRangeNext(env: mut runtime.Env, fp: u64): word.Value {
         return t.Load(&*env.vs, 2)
     }
     t.Store(mut *env.vs, 1, word.BoxInt32(cur))
-    return CreateIteratorResultObject(env, &t, 1, 2, false)
+    return runtime.CreateIterResultIn(env, &t, 1, 2, false)
 }
 
 /// Range iterator `.return()`: marks `_closed = true`, increments `_returnCalls`, returns `{ value: undefined, done: true }`.
@@ -264,7 +264,7 @@ FnRangeReturn(env: mut runtime.Env, fp: u64): word.Value {
     rc := word.UnboxInt32(Prop(env, t.Load(&*env.vs, 0), "_returnCalls")) +% 1
     _ = SetProp(env, t.Load(&*env.vs, 0), "_returnCalls", word.BoxInt32(rc))
     t.Store(mut *env.vs, 1, word.Undefined)
-    return CreateIteratorResultObject(env, &t, 1, 2, true)
+    return runtime.CreateIterResultIn(env, &t, 1, 2, true)
 }
 
 /// `.return()` that marks `_closed = true` and returns primitive `42` (non-object -> TypeError).

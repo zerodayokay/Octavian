@@ -32,6 +32,14 @@ export struct Names {
     export buffer: u32
     /// Key for JSON serialization hooks, interned once for the agent.
     export to_json: u32
+    /// Interned iterator key `next`.
+    export iter_next: u32
+    /// Interned iterator key `done`.
+    export iter_done: u32
+    /// Interned iterator key `value`.
+    export iter_value: u32
+    /// Interned iterator key `return`.
+    export iter_return: u32
     /// The atom `message` (ECMA-262 20.5.6.1.1 step 3).
     export message: u32
     /// The atom `callee` (ECMA-262 10.4.4.7 step 20).
@@ -84,6 +92,10 @@ export InternNames(s: mut string.StrHeap, atoms: &string.AtomTable): string.StrE
     byte_offset := try s.InternBytes(atoms, "byteOffset".AsBytes())
     buffer := try s.InternBytes(atoms, "buffer".AsBytes())
     to_json := try s.InternBytes(atoms, "toJSON".AsBytes())
+    iter_next := try s.InternBytes(atoms, "next".AsBytes())
+    iter_done := try s.InternBytes(atoms, "done".AsBytes())
+    iter_value := try s.InternBytes(atoms, "value".AsBytes())
+    iter_return := try s.InternBytes(atoms, "return".AsBytes())
     message := try s.InternBytes(atoms, "message".AsBytes())
     callee := try s.InternBytes(atoms, "callee".AsBytes())
     name := try s.InternBytes(atoms, "name".AsBytes())
@@ -105,6 +117,10 @@ export InternNames(s: mut string.StrHeap, atoms: &string.AtomTable): string.StrE
         byte_offset: byte_offset,
         buffer: buffer,
         to_json: to_json,
+        iter_next: iter_next,
+        iter_done: iter_done,
+        iter_value: iter_value,
+        iter_return: iter_return,
         message: message,
         callee: callee,
         name: name,

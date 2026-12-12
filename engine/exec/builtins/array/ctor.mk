@@ -204,22 +204,11 @@ FromIterableIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps, mapping: bool):
     }
     t.Store(mut *env.vs, TmpA, a)
     // 5.c. Let iteratorRecord be ? GetIteratorFromMethod(items, usingIterator).
-    iter := runtime.Call0(env, t.Load(&*env.vs, FromScratch), runtime.Arg(&*env, fp, 0))
-    if word.IsSentinel(iter) {
-        return iter
+    t.Store(mut *env.vs, TmpO, runtime.Arg(&*env, fp, 0))
+    status := runtime.GetIteratorFromMethod(env, t, TmpO, FromScratch, FromIter, FromNext)
+    if word.IsSentinel(status) {
+        return status
     }
-    if !word.IsObject(iter) {
-        return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Iterator result is not an object")
-    }
-    t.Store(mut *env.vs, FromIter, iter)
-    next_atom := Atom(env, "next") else {
-        return word.Exc
-    }
-    next_fn := runtime.GenericGetNamed(env, t.Load(&*env.vs, FromIter), next_atom)
-    if word.IsSentinel(next_fn) {
-        return next_fn
-    }
-    t.Store(mut *env.vs, FromNext, next_fn)
     // 5.d. Let k be 0. 5.e. Repeat,
     var k: u64 = 0
     for {

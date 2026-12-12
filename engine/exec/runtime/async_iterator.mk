@@ -23,18 +23,14 @@ const AsyncCaptureCount: u32 = 2
 // ECMA-262 27.1.4.4 AsyncFromSyncIteratorContinuation (sec-asyncfromsynciteratorcontinuation)
 AsyncFromSyncContinuation(env: mut Env, t: &Temps, close_on_rejection: bool): word.Value {
     // 1-4. A throwing done or value getter rejects without closing the source.
-    done_atom := IterInternAtom(env, "done") else {
-        return word.Exc
-    }
+    done_atom := env.names.iter_done
     done_v := GenericGetNamed(env, t.Load(&*env.vs, AsyncValue), done_atom)
     if word.IsSentinel(done_v) {
         return RejectAbrupt(env, t, done_v)
     }
     truth := ToBoolean(env, done_v)
     done := truth == word.True
-    value_atom := IterInternAtom(env, "value") else {
-        return word.Exc
-    }
+    value_atom := env.names.iter_value
     val := GenericGetNamed(env, t.Load(&*env.vs, AsyncValue), value_atom)
     if word.IsSentinel(val) {
         return RejectAbrupt(env, t, val)
@@ -100,9 +96,7 @@ AsyncIteratorDisposeNative(env: mut Env, fp: u64): word.Value {
         return made
     }
     // 3-5. A missing return method completes immediately.
-    atom := IterInternAtom(env, "return") else {
-        return word.Exc
-    }
+    atom := env.names.iter_return
     method := GenericGetNamed(env, t.Load(&*env.vs, AsyncSource), atom)
     if word.IsSentinel(method) {
         return RejectAbrupt(env, &t, method)

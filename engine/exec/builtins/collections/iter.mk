@@ -81,13 +81,13 @@ IteratorNextIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps, is_map: bool, k
     state_idx := TableRefOf(&*env, word.RefIndex(t.Load(&*env.vs, INIter)))
     if state_idx == 0 {
         t.Store(mut *env.vs, INVal1, word.Undefined)
-        return CreateIterResult(env, t, INVal1, INObj, true)
+        return runtime.CreateIterResultIn(env, t, INVal1, INObj, true)
     }
     state_size := IterStateBytes()
     col := env.s.bt.CellLoadValue(env.s.c, state_idx, state_size, SlotOff(ISlotCol))
     if word.IsUndefined(col) {
         t.Store(mut *env.vs, INVal1, word.Undefined)
-        return CreateIterResult(env, t, INVal1, INObj, true)
+        return runtime.CreateIterResultIn(env, t, INVal1, INObj, true)
     }
     var cur := TableCursor(
         hint_idx: Trunc[u32](env.s.bt.CellLoadValue(env.s.c, state_idx, state_size, SlotOff(ISlotHint))),
@@ -99,7 +99,7 @@ IteratorNextIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps, is_map: bool, k
         done_state := TableRefOf(&*env, word.RefIndex(t.Load(&*env.vs, INIter)))
         _ = env.s.bt.CellStoreValue(env.s.c, done_state, state_size, SlotOff(ISlotCol), word.Undefined)
         t.Store(mut *env.vs, INVal1, word.Undefined)
-        return CreateIterResult(env, t, INVal1, INObj, true)
+        return runtime.CreateIterResultIn(env, t, INVal1, INObj, true)
     }
     _ = env.s.bt.CellStoreValue(env.s.c, state_idx, state_size, SlotOff(ISlotHint), u64(cur.hint_idx))
     _ = env.s.bt.CellStoreValue(env.s.c, state_idx, state_size, SlotOff(ISlotGen), u64(cur.compact_gen))
@@ -109,12 +109,12 @@ IteratorNextIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps, is_map: bool, k
     key := EntryKey(&*env, &tv, entry_idx)
     if kind == IterKindKeys {
         t.Store(mut *env.vs, INVal1, key)
-        return CreateIterResult(env, t, INVal1, INObj, false)
+        return runtime.CreateIterResultIn(env, t, INVal1, INObj, false)
     }
     if kind == IterKindValues {
         val := if is_map { EntryVal(&*env, &tv, entry_idx) } else { key }
         t.Store(mut *env.vs, INVal1, val)
-        return CreateIterResult(env, t, INVal1, INObj, false)
+        return runtime.CreateIterResultIn(env, t, INVal1, INObj, false)
     }
     t.Store(mut *env.vs, INVal1, key)
     t.Store(mut *env.vs, INVal2, if is_map { EntryVal(&*env, &tv, entry_idx) } else { key })
@@ -124,36 +124,7 @@ IteratorNextIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps, is_map: bool, k
     if !runtime.SetItemIn(env, t, INObj, 0, t.Load(&*env.vs, INVal1)) || !runtime.SetItemIn(env, t, INObj, 1, t.Load(&*env.vs, INVal2)) {
         return word.Exc
     }
-    return CreateIterResult(env, t, INObj, INVal1, false)
-}
-
-// ECMA-262 7.4.17 CreateIteratorResultObject (sec-createiterresultobject)
-/// Creates `{ value: t[val_slot], done }` using `t[obj_slot]` as scratch temporary.
-CreateIterResult(env: mut runtime.Env, t: &runtime.Temps, val_slot: u64, obj_slot: u64, done: bool): word.Value {
-    // 1. Assert: done is a Boolean. 2. Let obj be OrdinaryObjectCreate(%Object.prototype%).
-    obj := runtime.OrdinaryCreateFromConstructor(env, word.Undefined, realm.IntrinsicId.ObjectProto)
-    if word.IsSentinel(obj) {
-        return obj
-    }
-    t.Store(mut *env.vs, obj_slot, obj)
-    // 3. Perform ! CreateDataPropertyOrThrow(obj, "value", value).
-    av := InternAtom(env, "value") else {
-        return word.Exc
-    }
-    rv := runtime.GenericDefineNamed(env, t.Load(&*env.vs, obj_slot), av, t.Load(&*env.vs, val_slot))
-    if word.IsSentinel(rv) {
-        return rv
-    }
-    // 4. Perform ! CreateDataPropertyOrThrow(obj, "done", done).
-    ad := InternAtom(env, "done") else {
-        return word.Exc
-    }
-    rd := runtime.GenericDefineNamed(env, t.Load(&*env.vs, obj_slot), ad, word.BoxBool(done))
-    if word.IsSentinel(rd) {
-        return rd
-    }
-    // 5. Return obj.
-    return t.Load(&*env.vs, obj_slot)
+    return runtime.CreateIterResultIn(env, t, INObj, INVal1, false)
 }
 
 /// ToIntegerOrInfinity on an already-converted Number `d` (7.1.5 steps 2-6).
@@ -220,30 +191,6 @@ GetSetRecord(env: mut runtime.Env, t: &runtime.Temps, obj_slot: u64, has_slot: u
     }
     // 12. Return the Set Record.
     return some(int_size)
-}
-
-// ECMA-262 7.4.3 GetIteratorFromMethod (sec-getiteratorfrommethod)
-/// Calls `t[method_slot]` with `t[obj_slot]` as `this`, validates the returned iterator object, and stores the
-/// iterator and its `.next` property into `t[iter_slot]` and `t[next_slot]`.
-GetIteratorFromMethod(env: mut runtime.Env, t: &runtime.Temps, obj_slot: u64, method_slot: u64, iter_slot: u64, next_slot: u64): bool {
-    // 1. Let iterator be ? Call(method, obj).
-    iter := runtime.Call0(env, t.Load(&*env.vs, method_slot), t.Load(&*env.vs, obj_slot))
-    if word.IsSentinel(iter) {
-        return false
-    }
-    // 2. If iterator is not an Object, throw a TypeError exception.
-    if !word.IsObject(iter) {
-        _ = runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Iterator result is not an object")
-        return false
-    }
-    t.Store(mut *env.vs, iter_slot, iter)
-    // 3. Return ? GetIteratorDirect(iterator): Get(iterator, "next").
-    next_fn := GetNamedProp(env, t, iter_slot, "next")
-    if word.IsSentinel(next_fn) {
-        return false
-    }
-    t.Store(mut *env.vs, next_slot, next_fn)
-    return true
 }
 
 /// Outcome of `IteratorStepValue` (7.4.10).

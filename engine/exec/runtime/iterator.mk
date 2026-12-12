@@ -16,14 +16,6 @@ export enum IterStep {
     Term
 }
 
-IterInternAtom(env: mut Env, name: str): ?u32 {
-    atom := env.s.InternBytes(env.atoms, name.AsBytes()) else {
-        _ = InternalIn(env)
-        return none
-    }
-    return some(atom)
-}
-
 // ECMA-262 7.4.4 GetIterator (sec-getiterator)
 /// Resolves sync iterator for `t[obj_slot]` via `%Symbol.iterator%`, storing the iterator object in `t[iter_slot]`
 /// and its `.next` method in `t[next_slot]` (`t[scratch_slot]` roots the method). Returns `word.Undefined` on
@@ -52,25 +44,35 @@ export GetIterator(env: mut Env, t: &Temps, obj_slot: u64, iter_slot: u64, next_
         return ThrowIn(env, ErrorKind.TypeError, "Symbol.iterator is not a function")
     }
     // 3. Return ? GetIteratorFromMethod(obj, method).
-    // ECMA-262 7.4.2 GetIteratorFromMethod: a. Let iterator be ? Call(method, obj).
-    iterator := Call0(env, t.Load(&*env.vs, scratch_slot), t.Load(&*env.vs, obj_slot))
+    return GetIteratorFromMethod(env, t, obj_slot, scratch_slot, iter_slot, next_slot)
+}
+
+// ECMA-262 7.4.3 GetIteratorFromMethod (sec-getiteratorfrommethod)
+/// Calls the supplied method once, rooting its iterator and next method in the given slots.
+export GetIteratorFromMethod(env: mut Env, t: &Temps, obj_slot: u64, method_slot: u64, iter_slot: u64, next_slot: u64): word.Value {
+    // 1. Let iterator be ? Call(method, obj).
+    iterator := Call0(env, t.Load(&*env.vs, method_slot), t.Load(&*env.vs, obj_slot))
     if word.IsSentinel(iterator) {
         return iterator
     }
-    // b. If iterator is not an Object, throw a TypeError exception.
+    // 2. If iterator is not an Object, throw a TypeError exception.
     if !word.IsObject(iterator) {
         return ThrowIn(env, ErrorKind.TypeError, "Iterator result is not an object")
     }
     t.Store(mut *env.vs, iter_slot, iterator)
-    // c. Let nextMethod be ? Get(iterator, "next").
-    next_atom := IterInternAtom(env, "next") else {
-        return word.Exc
-    }
-    next_fn := GenericGetNamed(env, t.Load(&*env.vs, iter_slot), next_atom)
+    // 3. Return ? GetIteratorDirect(iterator).
+    return GetIteratorDirect(env, t, iter_slot, next_slot)
+}
+
+// ECMA-262 7.4.2 GetIteratorDirect (sec-getiteratordirect)
+/// Completes an iterator record by reading next exactly once.
+export GetIteratorDirect(env: mut Env, t: &Temps, iter_slot: u64, next_slot: u64): word.Value {
+    // 1. Let nextMethod be ? Get(obj, "next").
+    next_fn := GenericGetNamed(env, t.Load(&*env.vs, iter_slot), env.names.iter_next)
     if word.IsSentinel(next_fn) {
         return next_fn
     }
-    // d. Return Iterator Record { [[Iterator]]: iterator, [[NextMethod]]: nextMethod, [[Done]]: false }.
+    // 2-3. Return Iterator Record { [[Iterator]]: iterator, [[NextMethod]]: nextMethod, [[Done]]: false }.
     t.Store(mut *env.vs, next_slot, next_fn)
     return word.Undefined
 }
@@ -120,9 +122,7 @@ export IteratorStep(env: mut Env, t: &Temps, iter_slot: u64, next_slot: u64, scr
     }
     t.Store(mut *env.vs, scratch_slot, res)
     // 2. Let done be Completion(IteratorComplete(result)).
-    done_atom := IterInternAtom(env, "done") else {
-        return IterStep.Throw
-    }
+    done_atom := env.names.iter_done
     done := GenericGetNamed(env, t.Load(&*env.vs, scratch_slot), done_atom)
     if done == word.Term {
         return IterStep.Term
@@ -148,9 +148,7 @@ export IteratorStepValue(env: mut Env, t: &Temps, iter_slot: u64, next_slot: u64
         return step
     }
     // 5-7. Let value be Completion(IteratorValue(result)).
-    val_atom := IterInternAtom(env, "value") else {
-        return IterStep.Throw
-    }
+    val_atom := env.names.iter_value
     val := GenericGetNamed(env, t.Load(&*env.vs, scratch_slot), val_atom)
     if val == word.Term {
         return IterStep.Term
@@ -172,12 +170,7 @@ export IteratorClose(env: mut Env, t: &Temps, iter_slot: u64, err_slot: u64, ret
         t.Store(mut *env.vs, err_slot, TakePending(env))
     }
     // 3. Let innerResult be Completion(GetMethod(iterator, "return")).
-    ret_atom := IterInternAtom(env, "return") else {
-        if is_throw {
-            env.s.agent_cx.pending = t.Load(&*env.vs, err_slot)
-        }
-        return word.Exc
-    }
+    ret_atom := env.names.iter_return
     ret_fn := GenericGetNamed(env, t.Load(&*env.vs, iter_slot), ret_atom)
     if word.IsSentinel(ret_fn) {
         if ret_fn == word.Term {
