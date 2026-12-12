@@ -46,6 +46,8 @@ export const Natives: []Native = [
     Proto("find", 1, IteratorProtoFind, true),
     Proto("flatMap", 1, IteratorProtoFlatMap, false),
     Proto("forEach", 1, IteratorProtoForEach, true),
+    Proto("includes", 1, IteratorProtoIncludes, true),
+    Proto("join", 1, IteratorProtoJoin, true),
     Proto("map", 1, IteratorProtoMap, false),
     Proto("reduce", 1, IteratorProtoReduce, true),
     Proto("some", 1, IteratorProtoSome, true),

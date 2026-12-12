@@ -6,6 +6,7 @@ import oct_heap.word
 import oct_object.prop
 import oct_object.value
 import runtime
+import stdmath = std.math
 
 /// Temporaries for lazy helper constructors (`map`, `filter`, `take`, `drop`, `flatMap`).
 const LHIter: u64 = 0
@@ -61,6 +62,11 @@ CreateLimitHelper(env: mut runtime.Env, fp: u64, t: &runtime.Temps, kind: u8): w
     // 6. If numLimit is NaN, return ? IteratorClose(iterated, ThrowCompletion(RangeError)).
     if d != d {
         _ = runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Iterator limit must not be NaN")
+        return IteratorClose(env, t, LHIter, LHErr, LHScratch, true, word.Undefined)
+    }
+    // The finite upper bound prevents losing decrements above Number.MAX_SAFE_INTEGER.
+    if d > MaxIteratorCount && !stdmath.IsInf(d) {
+        _ = runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Iterator limit exceeds Number.MAX_SAFE_INTEGER")
         return IteratorClose(env, t, LHIter, LHErr, LHScratch, true, word.Undefined)
     }
     // 7. Let integerLimit be ! ToIntegerOrInfinity(numLimit).
