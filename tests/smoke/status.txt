@@ -66,3 +66,4 @@ byte_codecs pass
 array_append pass
 iterator_pipeline pass
 bind_collection pass
+argument_lists pass

@@ -46,6 +46,9 @@ export ApplyNative(env: mut runtime.Env, fp: u64): word.Value {
     if n == 0 {
         return CallWith(env, fp, &object.NoValues)
     }
+    if direct := TryArrayApply(env, fp, n) {
+        return direct
+    }
     if Cast[u64](n) > runtime.MaxTemps {
         return ApplyStored(env, fp, n)
     }
@@ -151,7 +154,11 @@ ArrayLikeLength(env: mut runtime.Env, fp: u64): ?int {
         return none
     }
     // 3. Let len be ? LengthOfArrayLike(obj).
-    lw := runtime.ToLength(env, runtime.GenericGetNamed(env, obj, env.names.length))
+    length := runtime.GenericGetNamed(env, obj, env.names.length)
+    if word.IsSentinel(length) {
+        return none
+    }
+    lw := runtime.ToLength(env, length)
     if word.IsSentinel(lw) {
         return none
     }
