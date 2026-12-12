@@ -27,6 +27,9 @@ FnGen.Assign(mut self, n: prism.AstNode, dst: ?u32): GenError!Val {
     target := UnwrapParens(self.br, self.br.extra[ex + 1])
     rhs := self.br.extra[ex + 2]
     tn := self.br.nodes[int(target)]
+    if tn.kind == prism.NodeKind.CallExpr {
+        return try self.RejectCallTarget(target, dst)
+    }
     if code == prism.AstOpEq {
         return match tn.kind {
             .IdentRef { try self.AssignName(target, rhs, dst) }
@@ -54,6 +57,15 @@ FnGen.Assign(mut self, n: prism.AstNode, dst: ?u32): GenError!Val {
         fail GenInternal(pos: n.pos)
     }
     return try self.CompoundAssign(op, target, rhs, dst)
+}
+
+// ECMA-262 13.15.2, 13.4 and 14.7.5.7. Evaluate the call once and
+// propagate abrupt completion before throwing, without evaluating the
+// assignment RHS or coercing the return value.
+FnGen.RejectCallTarget(mut self, target: u32, dst: ?u32): GenError!Val {
+    v := try self.Expr(target, dst)
+    try self.E1(ops.Op.ThrowReferenceError, OpIndex(MsgCallTarget))
+    return v
 }
 
 // `x = e`: a register binding takes the value straight into its register.
@@ -205,6 +217,10 @@ FnGen.BindPattern(mut self, node: u32, src: u32, mode: BindMode): GenError!void 
             try self.Store(&p, src)
         }
         .ParenExpr { try self.BindPattern(n.a, src, mode) }
+        .CallExpr {
+            v := try self.RejectCallTarget(node, none)
+            self.Release(v)
+        }
         .MemberExpr | .KeyedMemberExpr | .PrivateMemberExpr {
             // A target outside a pattern element (a `for-in`/`for-of` head): its reference
             // after the value, as 14.7.5.7 step 6.h.i takes it.

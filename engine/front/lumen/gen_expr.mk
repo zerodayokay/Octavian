@@ -546,6 +546,9 @@ FnGen.Update(mut self, n: prism.AstNode, dst: ?u32): GenError!Val {
 FnGen.UpdateOf(mut self, n: prism.AstNode, dst: ?u32, postfix: bool): GenError!Val {
     op := if n.a == AstInc { ops.Op.Inc } else { ops.Op.Dec }
     target := UnwrapParens(self.br, n.b)
+    if self.br.nodes[int(target)].kind == prism.NodeKind.CallExpr {
+        return try self.RejectCallTarget(target, dst)
+    }
     if self.br.nodes[int(target)].kind == prism.NodeKind.IdentRef {
         p := try self.PlaceOfRef(target)
         if p.kind == PlaceKind.Dynamic {

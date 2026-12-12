@@ -217,10 +217,13 @@ RestAppendIn(env: mut Env, fp: u64, d: u32, n: u32, v: word.Value): word.Value {
 }
 
 /// The message of id `m` of a ThrowConstAssign, ThrowTypeError or ThrowReferenceError (03 2.3's `m Index`): Lumen's
-/// message table, whose one entry is MsgConstAssign's (gen_name.mk; ScriptLimits' `messages`, verified by LV7).
+/// message table (gen_name.mk; ScriptLimits' `messages`, verified by LV7).
 MessageText(m: u32): str {
     if m == lumen.MsgConstAssign {
         return "Assignment to constant variable."
+    }
+    if m == lumen.MsgCallTarget {
+        return "Invalid left-hand side in assignment"
     }
     if m == lumen.MsgDeleteSuper {
         return "Unsupported reference to 'super'"

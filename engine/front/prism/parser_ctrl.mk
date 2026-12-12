@@ -264,7 +264,9 @@ Parser.ValidateForInOfLhs(mut self, lhs: u32, is_decl: bool, is_var: bool, is_fo
         }
         return
     }
-    try self.RewriteExprAsAssignTarget(lhs, true)
+    if !self.LegacyCallTarget(lhs) {
+        try self.RewriteExprAsAssignTarget(lhs, true)
+    }
 }
 
 Parser.ParseSwitchStmt(mut self): ParseResultError!u32 {

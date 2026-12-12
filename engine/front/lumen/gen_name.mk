@@ -17,6 +17,8 @@ export const MsgConstAssign: u32 = 0
 export const MsgDeleteSuper: u32 = 1
 /// The message id of ThrowTypeError for `yield*` receiving `.throw()` when inner iterator has no `.throw` method.
 export const MsgYieldStarNoThrow: u32 = 2
+/// Web-compatibility ReferenceError after evaluating a call used as an assignment target.
+export const MsgCallTarget: u32 = 3
 /// Total number of generator-emitted Throw* message ids (for `verify.Limits.messages`).
 export const MessageCount: u32 = 4
 

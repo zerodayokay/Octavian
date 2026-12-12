@@ -16,6 +16,23 @@ try { (null?.method)(calls++); } catch (e) { error = e; }
 check(error instanceof TypeError && calls === 1, "ordinary call");
 (null?.method)?.(calls++);
 check(calls === 1, "optional call");
+let count = 0;
+function left() {
+    ++count;
+    return {valueOf() { throw new Error("coerced call result"); }};
+}
+function right() { throw new Error("evaluated RHS"); }
+for (const source of ["left() = right()", "(left()) += right()", "++left()",
+                      "left()--", "for(left() in [1]){}", "for(left() of [1]){}"]) {
+    try { eval(source); throw new Error("bad target"); }
+    catch (e) { check(e instanceof ReferenceError, source); }
+}
+check(count === 6, "call target count");
+for (const source of ["'use strict'; left() = 1", "left() &&= 1", "[left()] = [1]"]) {
+    try { eval(source); throw new Error("accepted invalid target"); }
+    catch (e) { check(e instanceof SyntaxError, source); }
+}
+check(count === 6, "early error called function");
 check(typeof (((missingName))) === "undefined", "typeof");
 with (obj) { var x = delete obj.x; }
 check(obj.x === true && x === undefined, "early var target");

@@ -496,7 +496,7 @@ test "every throwing opcode the generator can emit appears in the unit sources (
         "class S extends B { static f = 1; static { this.f += 1; } }",
         "function u(xs) { using r = g(); for (using x of xs) { if (x) break; } }",
         "function ev(a) { eval('1'); eval(...a); return new.target; }",
-        "function misc(o, p) { var x = { __proto__: p }; with (o) { fn(1); } }",
+        "function misc(o, p) { var x = { __proto__: p }; with (o) { fn(1); for (y in x) break; } }",
         "function delg() { return delete gvar; }",
     ]
     for src in o05a_sources {
@@ -531,6 +531,12 @@ test "every throwing opcode the generator can emit appears in the unit sources (
             }
         }
     }
+    eval_src := prism.Source.FromStr(a, "<eval>", "function f() {}", prism.SourceKind.Script, prism.ParseGoal.EvalGoal).Must()
+    eunit := prism.ParseSource(a, eval_src, prism.ParseOptions.Default()).Must()
+    var esink := KeepSink(a: a, recs: List[List[u8]].New(a))
+    eval_index := GenerateScript(a, &eunit, mut esink).Must()
+    root := try RecordOf(a, &esink, eval_index)
+    seen[int(ops.OpCode(ops.Op.InitEvalFunction))] = try HasOp(&root, ops.Op.InitEvalFunction)
     munit := prism.ParseModule(a, "m.mjs", "import { x } from './d.mjs'; export let y = x; export function inc() { y += 1; return import.meta; }", prism.ParseOptions.Default()).Must()
     var msink := KeepSink(a: a, recs: List[List[u8]].New(a))
     _ = GenerateModule(a, &munit, mut msink).Must()
