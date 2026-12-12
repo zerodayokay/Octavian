@@ -8,6 +8,7 @@ import oct_front.lumen
 import oct_heap.cx
 import oct_heap.stack
 import oct_heap.trusted
+import oct_heap.cage
 import oct_heap.word
 import oct_object.cell
 import oct_object.closure
@@ -113,13 +114,14 @@ AdpIsFrameNative(env: &Env, f: word.Value, fn_index: u32): bool {
     if !word.IsObject(f) || fn_index == env.natives.ScopeIndex() {
         return false
     }
-    f_idx := word.RefIndex(f)
-    rec := LookShape(env, f_idx)
+    header := env.s.bt.ReadCell(env.s.c, word.RefIndex(f), cage.ObjectHeaderBytes) else { return false }
+    rec := env.ss.Table().Ref(header.U32(cage.OffShapeId)).Header()
     t := rec.instance_type
     if (rec.flags & shape.ShapeFlagCallable) == 0 || !cell.IsFunctionType(t) || t == cell.InstanceClassConstructor {
         return false
     }
-    if env.s.bt.CellLoadRef32(env.s.c, f_idx, closure.OffCaptureCount, closure.OffFunctionIndex) != fn_index {
+    fn_cell := header.Resize(closure.OffCaptureCount) else { return false }
+    if fn_cell.U32(closure.OffFunctionIndex) != fn_index {
         return false
     }
     e := env.code.GetFunction(fn_index) else { return false }

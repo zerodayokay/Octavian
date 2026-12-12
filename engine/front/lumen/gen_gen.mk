@@ -91,16 +91,12 @@ FnGen.EmitResumeDispatch(mut self, dst: u32, is_async_gen: bool): GenError!void 
     mode := try self.Temp()
     rval := try self.Temp()
     try self.E2(ops.Op.GenResumeMode, OpReg(mode), OpReg(rval))
-    not_next := try self.Label()
-    after := try self.Label()
+    normal := try self.Label()
     k_reg := try self.Temp()
 
-    // The resume mode is always an integer. Next is the sole zero case.
-    try self.CondJump(ops.Op.JmpTrue, mode, not_next)
-    try self.Move(dst, rval)
-    try self.Jump(after)
-
-    try self.Bind(not_next)
+    // Next is the sole zero case. Both abrupt paths terminate, so Next
+    // can jump straight to the move without writing dst on an exception.
+    try self.CondJump(ops.Op.JmpFalse, mode, normal)
     is_ret := try self.Label()
     try self.E2(ops.Op.LdInt, OpReg(k_reg), OpImm(ResumeThrow))
     try self.S3(ops.Op.StrictEq, OpReg(k_reg), OpReg(mode), OpReg(k_reg))
@@ -114,7 +110,8 @@ FnGen.EmitResumeDispatch(mut self, dst: u32, is_async_gen: bool): GenError!void 
     }
     try self.ReturnFromReg(rval)
 
-    try self.Bind(after)
+    try self.Bind(normal)
+    try self.Move(dst, rval)
     self.Free(k_reg)
     self.Free(rval)
     self.Free(mode)
