@@ -200,12 +200,51 @@ export StringProtoPadEnd(env: mut runtime.Env, fp: u64): word.Value {
 export StringFromCharCode(env: mut runtime.Env, fp: u64): word.Value {
     // The argument count, read before the builder's reservation counts its temporaries in cell 3.
     argc := runtime.ArgCount(&*env, fp)
+    // Integer primitives need no user coercions. Handle a character or
+    // surrogate pair without setting up an entire balanced rope builder.
+    if argc == 1 || argc == 2 {
+        a := runtime.Arg(&*env, fp, 0)
+        b := runtime.Arg(&*env, fp, 1)
+        if word.IsInt32(a) && (argc == 1 || word.IsInt32(b)) {
+            first := Trunc[u16](word.UnboxInt32(a))
+            second := if argc == 2 { Trunc[u16](word.UnboxInt32(b)) } else { u16(0) }
+            return ShortCharCodes(env, first, second, argc == 2)
+        }
+    }
     // 1. Let result be the empty String.
     var b := NewBuilder(fp)
     defer b.ReleaseTemps(env)
     done := FromCharCodeInto(env, fp, argc, mut b)
     // 3. Return result.
     return b.End(env, done)
+}
+
+const ScalarBytes: int = 4
+const PairBytes: int = 2 * ScalarBytes
+
+/// Encode up to two units. Adjacent high and low halves must become a
+/// single four-byte sequence, all other units retain their own encoding.
+ShortCharCodes(env: mut runtime.Env, a: u16, b: u16, both: bool): word.Value {
+    var buf: [PairBytes]u8 = [0; PairBytes]
+    var part: [ScalarBytes]u8 = [0; ScalarBytes]
+    var n := EncodeWtf8(u32(a), mut part)
+    (mut buf[0..n]).CopyFrom(part[0..n])
+    if both {
+        m := EncodeWtf8(u32(b), mut part)
+        if string.EndsWithHigh(buf[0..n]) && string.StartsWithLow(part[0..m]) {
+            var joined: [ScalarBytes]u8 = [0; ScalarBytes]
+            string.JoinPair(buf[0..n], part[0..m], mut joined)
+            (mut buf[0..ScalarBytes]).CopyFrom(&joined)
+            n = ScalarBytes
+        } else {
+            (mut buf[n..n + m]).CopyFrom(part[0..m])
+            n += m
+        }
+    }
+    idx := env.s.NewFlatTrustedWtf8(buf[0..n]) else err {
+        return StrFault(env, err)
+    }
+    return StrWord(idx)
 }
 
 /// fromCharCode's step 2 over its `argc` arguments, into `b`: True, or a sentinel.

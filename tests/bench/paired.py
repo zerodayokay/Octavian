@@ -22,7 +22,7 @@ FIXTURES = (
     "replace-csv", "replace-unicode", "last-index-path", "order-batches",
     "scan-frames", "scan-ids", "sort-pixels", "sort-samples",
     "promise-pump", "codec-base64", "codec-hex", "unicode-blocks", "proxy-calls",
-    "argument-batches",
+    "argument-batches", "uri-payload", "uri-scalars",
 )
 
 

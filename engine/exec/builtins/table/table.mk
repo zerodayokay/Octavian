@@ -461,6 +461,8 @@ export const Intrinsics: []IntrinsicRow = [
     Fun(realm.IntrinsicId.WebAssemblyLinkError, realm.IntrinsicId.Error, "LinkError", 1, wasm.WebAssemblyLinkErrorConstructor, true),
     Ord(realm.IntrinsicId.WebAssemblyRuntimeErrorProto, realm.IntrinsicId.ErrorProto),
     Fun(realm.IntrinsicId.WebAssemblyRuntimeError, realm.IntrinsicId.Error, "RuntimeError", 1, wasm.WebAssemblyRuntimeErrorConstructor, true),
+    NonCtor(realm.IntrinsicId.Escape, "escape", 1, global.EscapeNative),
+    NonCtor(realm.IntrinsicId.Unescape, "unescape", 1, global.UnescapeNative),
 ]
 
 /// The global object's properties (ECMA-262 19): L1's constructors, namespaces and functions (10a, L-145), and the
@@ -480,6 +482,8 @@ export const Globals: []Prop = [
     Global("decodeURIComponent", realm.IntrinsicId.DecodeUriComponent),
     Global("encodeURI", realm.IntrinsicId.EncodeUri),
     Global("encodeURIComponent", realm.IntrinsicId.EncodeUriComponent),
+    Global("escape", realm.IntrinsicId.Escape),
+    Global("unescape", realm.IntrinsicId.Unescape),
     // ECMA-262 19.3: the constructor properties in L1's scope and L3 wired families.
     Global("AggregateError", realm.IntrinsicId.AggregateError),
     Global("Array", realm.IntrinsicId.Array),
