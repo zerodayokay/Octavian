@@ -30,6 +30,23 @@ ObserveSlackProps(jobs: mut JobQueue, prop_count: u16) {
     }
 }
 
+// The overflow array can be larger than the shape currently needs.
+// Re-read both its identity and capacity on every hit. A missing or
+// full array still needs a rooted allocation on the ordinary path.
+WriteRayOverflow(env: mut Env, obj: u32, index: u32, val: word.Value): bool {
+    cells := env.s.Cells()
+    ov := cells.bt.CellLoadRef32(cells.c, obj, cage.ObjectHeaderBytes, cage.OffOverflow)
+    if ov == 0 {
+        return false
+    }
+    cap := cells.bt.CellLoadRef32(cells.c, ov, cell.OverflowHeaderBytes, cell.OffOverflowCap)
+    if index >= cap {
+        return false
+    }
+    return barrier.WriteBarrierValue(env.s.c, mut *env.s.bt, mut *env.s.bctx, mut *env.s.agent_cx, ov,
+        cell.OverflowCellSize(cap), cell.OverflowSlotOffset(index), val)
+}
+
 /// Zero-allocation fast-hit path for `SetNamed` in Ray.
 /// Returns `true` on IC hit; `false` on miss. Never caches `SharedStruct`/`SharedArray` (`A13`).
 export RayEnvOps.FastSetNamedHit(
@@ -92,21 +109,13 @@ RaySetPropertyHit(env: mut Env, fn_index: u32, pc: u32, obj_val: word.Value, val
                     return false
                 }
             }
-            ov := cells.bt.CellLoadRef32(cells.c, obj, cage.ObjectHeaderBytes, cage.OffOverflow)
-            if ov == 0 {
-                return false
-            }
-            ov_cap := cells.bt.CellLoadRef32(cells.c, ov, cell.OverflowHeaderBytes, cell.OffOverflowCap)
-            if e.overflow_idx >= ov_cap {
-                return false
-            }
-            if !barrier.WriteBarrierValue(env.s.c, mut *env.s.bt, mut *env.s.bctx, mut *env.s.agent_cx, ov, cell.OverflowCellSize(ov_cap), cell.OverflowSlotOffset(e.overflow_idx), val) {
+            if !WriteRayOverflow(env, obj, e.overflow_idx, val) {
                 return false
             }
             env.jobs.ray_ic.prop_hits = env.jobs.ray_ic.prop_hits +% 1
             return true
         }
-        if e.kind == ic.PropKindAddInline && e.writable {
+        if (e.kind == ic.PropKindAddInline || e.kind == ic.PropKindAddOverflow) && e.writable {
             if e.proto_version != env.realm.ProtoVersion() {
                 return false
             }
@@ -117,8 +126,12 @@ RaySetPropertyHit(env: mut Env, fn_index: u32, pc: u32, obj_val: word.Value, val
                 return false
             }
             // Write slot BEFORE publishing target shape id (O2 release store).
-            if !barrier.WriteBarrierValue(env.s.c, mut *env.s.bt, mut *env.s.bctx, mut *env.s.agent_cx, obj, u64(e.cell_size), u64(e.byte_off), val) ||
-                !env.s.bt.CellStoreShapeId(env.s.c, obj, cage.ObjectHeaderBytes, e.target_shape_id) {
+            stored := if e.kind == ic.PropKindAddOverflow {
+                WriteRayOverflow(env, obj, e.overflow_idx, val)
+            } else {
+                barrier.WriteBarrierValue(env.s.c, mut *env.s.bt, mut *env.s.bctx, mut *env.s.agent_cx, obj, u64(e.cell_size), u64(e.byte_off), val)
+            }
+            if !stored || !env.s.bt.CellStoreShapeId(env.s.c, obj, cage.ObjectHeaderBytes, e.target_shape_id) {
                 return false
             }
             trec := env.ss.GetShape(e.target_shape_id)
@@ -224,7 +237,7 @@ TryAttachRaySetNamed(env: mut Env, fn_index: u32, pc: u32, obj_val: word.Value, 
     }
     ObserveSlackProps(mut *env.jobs, after_rec.prop_count)
 
-    // Case A: Adding a new inline data property (`before_sid -> after_sid` along `EdgeAddData`).
+    // Case A: Adding a new data property (`before_sid -> after_sid` along `EdgeAddData`).
     if before_sid != 0 &&
         before_sid != after_sid &&
         after_rec.parent == before_sid &&
@@ -236,62 +249,64 @@ TryAttachRaySetNamed(env: mut Env, fn_index: u32, pc: u32, obj_val: word.Value, 
         if IsPlainAddInlineProtoShape(&before_rec, subspace) && (before_rec.flags & shape.ShapeFlagExtensible) != 0 && (before_rec.flags & shape.ShapeFlagIsPrototype) == 0 {
             prop_slot := u32(before_rec.prop_count)
             loc := shape.ResolveSlot(&before_rec, prop_slot)
-            if loc.is_inline {
-                // Verify every prototype up to `null` is same-realm, plain, non-global, and absent of `atom` (`B2`).
-                var proto_shapes: [ic.MaxRayProtoHops]u32 = [0; ic.MaxRayProtoHops]
-                var cur_rec := before_rec
-                var chain_len: int = 0
-                var ok := true
-                for {
-                    p := ResolveProtoIn(&*env, &cur_rec) else {
-                        ok = false
-                        break
-                    }
-                    if word.IsNull(p) {
-                        break
-                    }
-                    if !word.IsObject(p) || chain_len >= ic.MaxRayProtoHops {
-                        ok = false
-                        break
-                    }
-                    p_idx := word.RefIndex(p)
-                    c2 := env.s.Cells()
-                    if !HasValidRayHeader(c2.bt, p_idx) {
-                        ok = false
-                        break
-                    }
-                    p_sid := c2.bt.CellLoadShapeId(c2.c, p_idx, cage.ObjectHeaderBytes)
-                    p_rec := env.ss.GetShape(p_sid)
-                    if !IsPlainAddInlineProtoShape(&p_rec, subspace) {
-                        ok = false
-                        break
-                    }
-                    if p_rec.instance_type == shape.InstanceArray && atom == env.names.length {
-                        ok = false
-                        break
-                    }
-                    if env.ss.LookupOwn(p_sid, &p_rec, k.Index(), k.hash).found.IsSome() {
-                        ok = false
-                        break
-                    }
-                    proto_shapes[chain_len] = p_sid
-                    chain_len = chain_len + 1
-                    cur_rec = p_rec
+            // Verify every prototype up to `null` is same-realm, plain, non-global, and absent of `atom` (`B2`).
+            var proto_shapes: [ic.MaxRayProtoHops]u32 = [0; ic.MaxRayProtoHops]
+            var cur_rec := before_rec
+            var chain_len: int = 0
+            var ok := true
+            for {
+                p := ResolveProtoIn(&*env, &cur_rec) else {
+                    ok = false
+                    break
                 }
-                if ok {
-                    var ent := ic.EmptyPropIcEntry
-                    ent.kind = ic.PropKindAddInline
-                    ent.shape_id = before_sid
-                    ent.target_shape_id = after_sid
-                    ent.cell_size = Trunc[u32](cell.ObjectCellSize(u32(before_rec.internal_words), u32(before_rec.inline_cap)))
+                if word.IsNull(p) {
+                    break
+                }
+                if !word.IsObject(p) || chain_len >= ic.MaxRayProtoHops {
+                    ok = false
+                    break
+                }
+                p_idx := word.RefIndex(p)
+                c2 := env.s.Cells()
+                if !HasValidRayHeader(c2.bt, p_idx) {
+                    ok = false
+                    break
+                }
+                p_sid := c2.bt.CellLoadShapeId(c2.c, p_idx, cage.ObjectHeaderBytes)
+                p_rec := env.ss.GetShape(p_sid)
+                if !IsPlainAddInlineProtoShape(&p_rec, subspace) {
+                    ok = false
+                    break
+                }
+                if p_rec.instance_type == shape.InstanceArray && atom == env.names.length {
+                    ok = false
+                    break
+                }
+                if env.ss.LookupOwn(p_sid, &p_rec, k.Index(), k.hash).found.IsSome() {
+                    ok = false
+                    break
+                }
+                proto_shapes[chain_len] = p_sid
+                chain_len = chain_len + 1
+                cur_rec = p_rec
+            }
+            if ok {
+                var ent := ic.EmptyPropIcEntry
+                ent.kind = if loc.is_inline { ic.PropKindAddInline } else { ic.PropKindAddOverflow }
+                ent.shape_id = before_sid
+                ent.target_shape_id = after_sid
+                ent.cell_size = Trunc[u32](cell.ObjectCellSize(u32(before_rec.internal_words), u32(before_rec.inline_cap)))
+                if loc.is_inline {
                     ent.byte_off = Trunc[u32](loc.inline_byte_offset)
-                    ent.chain_len = Trunc[u8](chain_len)
-                    ent.writable = true
-                    ent.proto_version = env.realm.ProtoVersion()
-                    ent.proto_shapes = proto_shapes
-                    AttachRayPropEntry(env.ss, mut env.jobs.ray_ic, slot, fn_index, pc, atom, rid, ent)
-                    return
+                } else {
+                    ent.overflow_idx = loc.overflow_slot_index
                 }
+                ent.chain_len = Trunc[u8](chain_len)
+                ent.writable = true
+                ent.proto_version = env.realm.ProtoVersion()
+                ent.proto_shapes = proto_shapes
+                AttachRayPropEntry(env.ss, mut env.jobs.ray_ic, slot, fn_index, pc, atom, rid, ent)
+                return
             }
         }
     }

@@ -52,6 +52,43 @@ Object.defineProperty(proto, "key", {
 });
 const after = fresh(31);
 if (assigned !== 31 || read(after, "key") !== 64 || Object.hasOwn(after, "key")) throw new Error("inherited setter");
+const wideProto = {};
+function extend(v) {
+    const target = Object.create(wideProto);
+    for (const k in defaults) write(target, k, defaults[k]);
+    write(target, "last", v);
+    return target;
+}
+for (let i = 0; i < 300; i++) {
+    const result = extend({n: i});
+    if (result.last.n !== i || result.p63 !== 63) throw new Error("overflow transition");
+}
+const live = extend({n: 22});
+$262.gc();
+if (live.last.n !== 22) throw new Error("barrier");
+Object.defineProperty(wideProto, "last", {set(x) { assigned = x; }});
+if (Object.hasOwn(extend(90), "last") || assigned !== 90) throw new Error("overflow setter");
+
+// The setter's descriptor belongs only to the first object. Once it
+// removes itself, assignment on the next object uses ordinary attributes.
+const once = {};
+Object.defineProperty(once, "x", {configurable: true, set(v) {
+    delete once.x;
+    Object.defineProperty(this, "x", {value: v});
+}});
+function make(v) {
+    const o = Object.create(once);
+    o.x = v;
+    return Object.getOwnPropertyDescriptor(o, "x");
+}
+for (let i = 0; i < 4; i++) {
+    const d = make(i);
+    const expected = i !== 0;
+    if (d.value !== i || d.writable !== expected || d.configurable !== expected || d.enumerable !== expected) {
+        throw new Error("setter descriptors leaked");
+    }
+}
+
 const frozen = Object.freeze({key: 7});
 let failed = false;
 try { write(frozen, "key", 8); } catch (e) { failed = e instanceof TypeError; }

@@ -52,6 +52,8 @@ export const PropKindBrandSlot: u8 = 11
 export const PropKindViewGetter: u8 = 12
 /// String primitive, live own data slot on the active realm's String.prototype.
 export const PropKindStringProto: u8 = 13
+/// A new own data property fits the receiver's existing overflow store.
+export const PropKindAddOverflow: u8 = 14
 
 /// Number of 2-way sets in the Megamorphic Property Cache (power of two; 2 ways * 32B = 64B cache line per set).
 export const MegaPropSets: int = 2048
