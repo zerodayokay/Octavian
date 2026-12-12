@@ -56,6 +56,7 @@ fresh_lists.js
 function_realms.js
 function_source.js
 gc_churn.js
+generator_depth.js
 generator_roots.js
 getter_in_try.js
 glint_named.js
