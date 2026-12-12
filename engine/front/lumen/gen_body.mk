@@ -36,6 +36,7 @@ FnGen.EmitBody(mut self): GenError!void {
         try self.E0(ops.Op.CoerceThis)
     }
     try self.InitDynEnv()
+    try self.PushFunctionNameEntry()
     if self.lay.new_target_reg != NoReg {
         try self.E1(ops.Op.LdNewTarget, OpReg(self.lay.new_target_reg))
     }

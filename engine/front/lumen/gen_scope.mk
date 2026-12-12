@@ -16,6 +16,8 @@ export const ScopeEntryTdz: u8 = 1
 export const ScopeEntryConst: u8 = 2
 /// EvalDeclarationInstantiation must not hoist a var past this binding.
 export const ScopeEntryBlocksVar: u8 = 1 << 2
+/// A function expression's immutable binding only rejects strict writes.
+export const ScopeEntryFunctionName: u8 = 1 << 3
 
 // Opens Prism's scope 0, which must be `kind`, and instantiates its bindings.
 FnGen.EnterRootScope(mut self, kind: prism.ScopeKind): GenError!void {
@@ -75,7 +77,9 @@ FnGen.InitScope(mut self, sid: u32): GenError!u32 {
         reg := self.lay.decl_reg[d]
         self.NoteTdzRegister(reg, if dec.has_tdz && dec.storage != prism.BindingStorage.Cell { Trunc[i32](d) } else { -1 })
         if dec.kind == prism.DeclKind.FunctionName {
-            try self.InitFunctionName(dec, reg)
+            if !self.bs.scopes[s].needs_static_desc {
+                try self.InitFunctionName(dec, reg)
+            }
             self.inited[d] = true
             continue
         }
@@ -112,6 +116,28 @@ FnGen.InitScope(mut self, sid: u32): GenError!u32 {
         self.Free(undef)
     }
     return try self.PushStaticScope(sid, NoReg)
+}
+
+// ECMA-262 15.2.5 InstantiateOrdinaryFunctionExpression (sec-runtime-semantics-instantiateordinaryfunctionexpression)
+// The binding lives outside parameters and eval-created vars. Give it a
+// separate static entry before either of those environments is pushed.
+FnGen.PushFunctionNameEntry(mut self): GenError!void {
+    env := self.lay.dynenv_reg
+    if env == NoReg || self.br.name_atom == prism.NoAtom || !self.bs.scopes[0].needs_static_desc {
+        return
+    }
+    d := self.DeclIn(0, self.br.name_atom) else { return }
+    dec := &self.bs.decls[d]
+    if dec.kind != prism.DeclKind.FunctionName {
+        return
+    }
+    reg := self.lay.decl_reg[d]
+    try self.InitFunctionName(dec, reg)
+    var payload := List[u8].New(self.a)
+    try PushU32LE(mut payload, self.map.Of(dec.name_atom))
+    try payload.Push(ScopeEntryFunctionName)
+    k := try self.cb.consts.AddScopeDesc(1, payload.Items())
+    try self.E4(ops.Op.PushStaticScope, OpReg(env), OpRegRun(reg, 1), OpReg(env), OpConst(k))
 }
 
 // 15.2.5 step 3.e (InstantiateOrdinaryFunctionExpression): a named function expression's own name
@@ -228,7 +254,9 @@ FnGen.PushStaticScope(mut self, sid: u32, saved_parent: u32): GenError!u32 {
     for k in int(self.lay.scope_start[s])..int(self.lay.scope_start[s + 1]) {
         d := int(self.lay.scope_decls[k])
         dec := &self.bs.decls[d]
-        if dec.storage != prism.BindingStorage.Cell {
+        // DeclareFunctionNames appended this after the other declarations.
+        // Its outer entry already exists, leaving the other cells contiguous.
+        if dec.storage != prism.BindingStorage.Cell || dec.kind == prism.DeclKind.FunctionName {
             continue
         }
         if first == NoReg {

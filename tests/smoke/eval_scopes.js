@@ -61,4 +61,24 @@ function noPartial() {
     check(error instanceof SyntaxError && value === 1 && typeof leaked === "undefined", "atomic check");
 }
 noPartial();
+const self = function owner() {
+    eval("owner = 1");
+    check(owner === self, "sloppy function name");
+    let caught;
+    try { eval("'use strict'; owner = 2"); } catch (e) { caught = e; }
+    check(caught instanceof TypeError && owner === self, "strict function name");
+    eval("var owner = 7");
+    return owner;
+};
+check(self() === 7, "eval var shadows name");
+const named = function outerName() {
+    return () => eval("outerName");
+};
+check(named()() === named, "eval-only function name");
+const param = function localName(arg = eval("localName")) {
+    var localName = 1;
+    return [arg, localName];
+};
+const pair = param();
+check(pair[0] === param && pair[1] === 1, "parameter name");
 print("eval scopes ok");

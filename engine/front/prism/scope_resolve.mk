@@ -37,9 +37,9 @@ AnalyzeScopes(a: &Arena, atoms: &AtomTable, bodies: []BodyRecord, guard: StackGu
         try sbs.Push(try BodyScopeBuilder.New(a, &bodies[bi], guard, arguments_atom))
         try BuildBodyScope(a, mut sbs.ItemsMut()[bi], &bodies[bi])
     }
-    try DeclareFunctionNames(a, mut sbs, bodies, arguments_atom)
     sites := try IndexCreationSites(a, sbs.Items())
     PropagateDynamicScopes(mut sbs, bodies, sites)
+    try DeclareFunctionNames(a, mut sbs, bodies, arguments_atom)
     res := try ResolveUses(a, mut sbs, sites)
     MarkCapturesNotByValue(mut sbs, res, sites)
     modes := try ComputeBodyModes(a, bodies, mut sbs, atoms)
@@ -168,6 +168,11 @@ ResolveName(sbs: []BodyScopeBuilder, sites: []CreationSite, body: int, start_sco
         for sc >= 0 && int(sc) < sb.scopes.Len() {
             did := sb.FindDeclInScope(Trunc[u32](sc), atom)
             if did >= 0 {
+                // A function expression's own name encloses the function
+                // environment. An eval var in that environment shadows it.
+                if sb.needs_eval_vars && sb.decls.Items()[int(did)].kind == DeclKind.FunctionName {
+                    crossed = true
+                }
                 return UseRes(body: Trunc[i32](b), decl: did, via: via, crossed_dyn: crossed)
             }
             // A sloppy direct `eval` may add a `var` of this name to the body's

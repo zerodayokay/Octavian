@@ -145,7 +145,10 @@ WriteBinding(env: mut Env, t: &Temps, info: &BindingInfo, atom: u32, strict: boo
                     return checked
                 }
             }
-            if (info.flags & lumen.ScopeEntryConst) != 0 {
+            if (info.flags & lumen.ScopeEntryFunctionName) != 0 && !strict {
+                return t.Load(&*env.vs, BindingValue)
+            }
+            if (info.flags & (lumen.ScopeEntryConst | lumen.ScopeEntryFunctionName)) != 0 {
                 return ThrowIn(env, ErrorKind.TypeError, "Assignment to constant variable.")
             }
             return StoreCellIn(env, t.Load(&*env.vs, 1), t.Load(&*env.vs, BindingValue), tdz)
