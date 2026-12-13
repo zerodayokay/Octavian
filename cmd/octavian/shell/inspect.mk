@@ -250,7 +250,7 @@ HandleInspectHttp(
         _ = req.Header("Upgrade") else {
             fail http.Status(code: 400)
         }
-        // Only one upgrade can attach to this script.
+        // acq_rel pairs with the release on a failed upgrade. Only one client can attach.
         if c.claimed.Swap(1, atomic.AcqRel) != 0 {
             res.Status(409)
             try res.Body("Inspector session already attached".AsBytes())
