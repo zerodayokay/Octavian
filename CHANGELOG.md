@@ -22,6 +22,7 @@ Start with the [manual](https://zerodayokay.github.io/Octavian/). It includes a 
 - Static and dynamic imports agree on relative paths. A rejection in a cycle of asynchronous modules reaches the importer. The shell reports an entry module that never settles.
 - The shell exposes `console.log`, `info`, `debug`, `warn`, `error` and `assert`. A failed string conversion no longer leaves a partial output line. The debugger uses the same module loader, deadlines and output path as an ordinary run.
 - When a generator hits the stack limit, the caller can retry. An interrupted `await` rejects its promise and queued async generator requests settle in order. A failed global read or write in a catch handler now preserves the original `RangeError`.
+- A plain HTTP request to the inspector can no longer take the debugger's only connection slot. DevTools can connect immediately after the HTTP 400 response.
 
 ### Time and memory
 

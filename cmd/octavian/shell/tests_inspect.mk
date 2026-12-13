@@ -1,11 +1,10 @@
-// Why: End-to-end tests for `--inspect` and `--inspect-brk` CLI parsing, HTTP `/json` discovery responses, and live WebSocket CDP breakpoint stepping.
-// What: Two `test` blocks covering inspect flag parsing and a live loopback HTTP + `std.websocket` CDP debug session.
-// How: Starts `RunInspectServer` on an ephemeral loopback port, queries `/json/version` and `/json/list`, verifies non-WebSocket HTTP requests return 400 without locking out DevTools, and steps over a breakpoint over WebSocket.
+// Exercise HTTP discovery and step through a script over a live WebSocket.
 
 import octavian
 import std.atomic
 import std.http
 import std.json
+import std.time
 import std.url
 import std.websocket
 
@@ -101,7 +100,13 @@ view struct LiveInspectClientResult {
 const NoHttpHeaders: []http.Header = []
 const NoHttpBody: []u8 = []
 
-RunLiveInspectClient(io: Io, h: &Heap, bound_port: &Chan[int], res: &LiveInspectClientResult) {
+RunLiveInspectClient(io: Io, h: &Heap, bound_port: &Chan[int], res: &LiveInspectClientResult, sc: &Scope) {
+    // If discovery fails there will be no debugger to finish the server's event loop.
+    defer {
+        if res.ok.Load(atomic.Acquire) == 0 {
+            sc.Cancel()
+        }
+    }
     port := bound_port.Recv(io) else { return }
     if port <= 0 {
         return
@@ -226,7 +231,8 @@ test "O13 Pillar 4C: live loopback --inspect-brk HTTP discovery + std.websocket 
     run.seed = some(42)
     var exit_st := ExitStatus.Usage
     scope sc := sys.io.Scope() {
-        sc.go RunLiveInspectClient(sys.io, sys.heap, &bound_port, &client_res)
+        sc.CancelAfter(time.Seconds(30))
+        sc.go RunLiveInspectClient(sys.io, sys.heap, &bound_port, &client_res, &sc)
         exit_st = RunInspectServer(
             sys,
             &run,

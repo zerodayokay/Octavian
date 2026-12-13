@@ -1,6 +1,4 @@
-// Why: Verifies `oct_bench` statistics, suite-manifest parsing, JSON record round-tripping, startup/parse runners, record comparison, and publish gating.
-// What: Helper functions (`Root`, `Qjs`, `OneRow`) and six `test` blocks covering `MedianCI`, `ParseSuites`, `RecordJson`/`ReadRecord`, `TimeStartup`, `ParseRow`, `Compare`, and `CheckPublish`/`ResultsMd`.
-// How: Uses the pinned `qjs` shell for startup timing tests and tests every refusal condition of `CheckPublish`.
+// Statistics, suite manifests, process timing, record comparison and publication checks.
 
 import record
 import std.fs
@@ -15,25 +13,6 @@ Root(sys: &System): str {
     }
     Assert(false)
     return "."
-}
-
-// Qjs is the pinned qjs's path (tools/bench/peers.txt's path column).
-Qjs(sys: &System, root: str): str from sys {
-    a := sys.arena
-    text := fs.ReadText(a, sys.io, a.Fmt("{r}/tools/bench/peers.txt", (r: root)).Must()).Must()
-    for line in text.Lines() {
-        if line.StartsWith("QuickJS-ng |") {
-            var k := 0
-            for part in line.Split("|") {
-                if k == 6 {
-                    return part.Trim()
-                }
-                k += 1
-            }
-        }
-    }
-    Assert(false)
-    return ""
 }
 
 test "MedianCI: the median and the binomial interval, as mk bench gives them" (sys: &System) {
@@ -103,10 +82,12 @@ test "a record survives JSON: every field and raw time" (sys: &System) {
 
 test "run startup: fresh processes timed, warm-up dropped; a failing child fails the run" (sys: &System) {
     a := sys.arena
-    root := Root(sys)
-    qjs := Qjs(sys, root)
-    empty := a.Fmt("{r}/tests/bench/empty.js", (r: root)).Must()
-    step := TimeStartup(a, sys.io, &[qjs, "--script", empty], 2, 10).Must()
+    // Only process lifetime and exit status matter. A fresh checkout has no peer binaries.
+    step := if Target.os == Os.Windows {
+        TimeStartup(a, sys.io, &["cmd.exe", "/d", "/c", "exit", "0"], 2, 10).Must()
+    } else {
+        TimeStartup(a, sys.io, &["/bin/true"], 2, 10).Must()
+    }
     match step {
         .Times(list) {
             Assert(list.Len() == 10)
@@ -118,13 +99,16 @@ test "run startup: fresh processes timed, warm-up dropped; a failing child fails
         }
         _ { Assert(false) }
     }
-    // A script that throws exits 1: the measurement is refused.
-    bad := a.Fmt("{r}/tests/bench/throws.js", (r: root)).Must()
-    match TimeStartup(a, sys.io, &[qjs, "--script", bad], 0, 10).Must() {
+    failed := if Target.os == Os.Windows {
+        TimeStartup(a, sys.io, &["cmd.exe", "/d", "/c", "exit", "1"], 0, 10).Must()
+    } else {
+        TimeStartup(a, sys.io, &["/bin/false"], 0, 10).Must()
+    }
+    match failed {
         .Failed(why) { Assert(why.Has("exited with 1")) }
         _ { Assert(false) }
     }
-    match TimeStartup(a, sys.io, &["./no-such-octavian.exe", empty], 0, 10).Must() {
+    match TimeStartup(a, sys.io, &["./no-such-octavian.exe"], 0, 10).Must() {
         .Failed(why) { Assert(why.Has("cannot start")) }
         _ { Assert(false) }
     }

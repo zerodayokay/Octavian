@@ -1,6 +1,4 @@
-// Why: Implements the `--inspect` and `--inspect-brk` HTTP discovery endpoints and WebSocket Chrome DevTools Protocol server for live script debugging.
-// What: `RunInspectServer`, `InspectEntry`, and internal `ParseInspectEndpoint`, JSON discovery, and WebSocket CDP session helpers.
-// How: Serves `/json` and `/json/list` over `std.http`, admits a single WebSocket client via atomic swap, processes initial `--inspect-brk` handshake messages, and drives `oct_inspector.inspector.CdpSession` with zero `unsafe`.
+// HTTP discovery and a single WebSocket debugging session for --inspect and --inspect-brk.
 
 import octavian
 import oct_inspector.inspector
@@ -247,7 +245,12 @@ HandleInspectHttp(
         return
     }
     if req.path == "/octavian-1" || req.path == "/" {
-        // acq_rel; pairs with concurrent HandleInspectHttp upgrade attempts to admit one DevTools client
+        // A plain GET must never claim the debugger slot. A client can receive
+        // the HTTP refusal and reconnect before the handler returns.
+        _ = req.Header("Upgrade") else {
+            fail http.Status(code: 400)
+        }
+        // Only one upgrade can attach to this script.
         if c.claimed.Swap(1, atomic.AcqRel) != 0 {
             res.Status(409)
             try res.Body("Inspector session already attached".AsBytes())
